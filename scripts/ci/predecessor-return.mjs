@@ -89,6 +89,7 @@ try {
     'ouf.onboarding.udp-identity.token-file': '/ci/object-token',
     'ouf.onboarding.default-owner': 'ci-owner',
     'ouf.onboarding.source-api.gateway-base-url': fixture.issuer,
+    'ouf.onboarding.source-api.binding-titles.ci': 'CI source gateway',
     'ouf.onboarding.source-api.workload-tenant': tenant,
     'ouf.onboarding.source-api.token-file': '/ci/object-token',
     'ouf.onboarding.source-api.conversation-enabled': true,
