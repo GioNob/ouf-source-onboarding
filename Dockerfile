@@ -4,6 +4,7 @@ COPY pom.xml .
 COPY src src
 COPY catalogue/*-capabilities.json catalogue/
 COPY authorization-sdk authorization-sdk
+ARG MAVEN_OPTS
 RUN cd authorization-sdk && sha256sum -c SOURCE_SHA256SUMS && timeout --signal=TERM --kill-after=30s 10m mvn -B -ntp clean install
 COPY scripts/ci/package-container.sh scripts/ci/package-container.sh
 RUN timeout --signal=TERM --kill-after=30s 15m bash scripts/ci/package-container.sh
