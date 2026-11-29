@@ -54,7 +54,7 @@ class SourceApiSchemaComparisonTest {
     var parent=Map.<String,Object>of("onboarding_version_id",UUID.randomUUID(),"configuration_hash","frozen-hash","configuration",configuration());
     var comparison=SourceApiSchemaComparison.build(notice,parent,before,after,configuration(),Map.of("unitRef","collection:0"));
     var rows=ManagedReviewSnapshot.list(comparison.get("differences")).stream().map(ManagedReviewSnapshot::object).toList();
-    assertThat(rows).extracting(row -> row.get("changes"))
+    assertThat(rows).<Object>extracting(row -> row.get("changes"))
         .containsExactly(List.of("REMOVED"),List.of("TYPE_CHANGED","NULLABILITY_CHANGED"),List.of("ADDED"));
     assertThat(comparison.get("frozenCheckpointRef")).isEqualTo("checkpoint:frozen");
     assertThat(ManagedReviewSnapshot.child(comparison,"observed").get("recoveryWindow")).isEqualTo("P7D");
