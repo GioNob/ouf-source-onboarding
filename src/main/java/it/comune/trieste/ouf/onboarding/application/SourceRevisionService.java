@@ -231,7 +231,15 @@ public class SourceRevisionService {
   }
 
   static boolean revisionOpen(JdbcClient db,Object source) {
-    return db.sql("select exists(select 1 from ouf_onboarding.onboarding_version where source_id=:s and state in ('DRAFT','IN_REVIEW','APPROVED'))")
+    return db.sql("""
+        select exists(select 1 from ouf_onboarding.onboarding_version v
+          where v.source_id=:s and v.state in ('DRAFT','IN_REVIEW','APPROVED')
+            and not exists (select 1 from ouf_onboarding.api_conversation_schema_revision r
+              join ouf_onboarding.api_conversation_schema_notice n using(tenant_id,source_id,incident_key)
+              where r.version_id=v.onboarding_version_id and (n.state<>'OPEN'
+                or n.observation_generation<>r.observation_generation or n.observed_schema_ref<>r.observed_schema_ref
+                or n.position_expires_at<=clock_timestamp())))
+        """)
         .param("s",source).query(Boolean.class).single();
   }
 

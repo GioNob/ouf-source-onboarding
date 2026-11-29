@@ -9,10 +9,15 @@ export const csv = Buffer.from('name,unused\nKiosk,1\n');
 export const caps = {
   apiCollections: 'ouf.source.api.collections.read', onboardingRead: 'ouf.managed-source.onboarding.read',
   apiPrepare: 'ouf.source.api.prepare', apiRead: 'ouf.source.api.read',
+  apiRegister: 'ouf.source.api.registration.prepare', apiSelect: 'ouf.source.api.collections.select',
+  apiCadence: 'ouf.source.api.cadence.set',
   upload: 'ouf.managed-source.file.upload', profile: 'ouf.managed-source.file.profile',
   preview: 'ouf.managed-source.preview', create: 'ouf.managed-source.onboarding.create',
   prepare: 'ouf.managed-source.onboarding.review.prepare', write: 'ouf.onboarding.configuration.write',
 };
+const workloadSubject = 'ci-ingestion';
+const workloadCaps = {feed: 'ouf.onboarding.configuration.read', attest: 'ouf.ingestion.configuration.attest',
+  runReceipt: 'ouf.source.api.run-receipt.report'};
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const encode = object => Buffer.from(JSON.stringify(object)).toString('base64url');
 const audience = 'ci-onboarding';
@@ -26,11 +31,17 @@ export function policy() {
     capabilities: Object.values(caps).map(capabilityId => ({
       capabilityId, operation: [caps.preview, caps.apiRead, caps.apiCollections, caps.onboardingRead].includes(capabilityId) ? 'READ' : 'COMMAND',
       requiredScope: capabilityId, allowedActors: ['HUMAN'],
-    })),
+    })).concat(Object.values(workloadCaps).map(capabilityId => ({
+      capabilityId, operation: capabilityId === workloadCaps.feed ? 'READ' : 'COMMAND',
+      requiredScope: capabilityId, allowedActors: ['SERVICE'],
+    }))),
     grants: Object.values(caps).map(capabilityId => ({
       grantId: 'ci-' + capabilityId, capabilityId, tenantId: tenant, subjectId: subject,
       validFrom: new Date(now - 60_000).toISOString(), validUntil: new Date(now + 3600_000).toISOString(),
-    })),
+    })).concat(Object.values(workloadCaps).map(capabilityId => ({
+      grantId: 'ci-' + capabilityId, capabilityId, tenantId: tenant, subjectId: workloadSubject,
+      validFrom: new Date(now - 60_000).toISOString(), validUntil: new Date(now + 3600_000).toISOString(),
+    }))),
   };
 }
 
@@ -52,12 +63,17 @@ export async function startFixture() {
     return jwt({aud: audience, tenant_id: tenant, acr: 'ci-human', ouf_actor_type: 'HUMAN',
       scope: Object.values(caps).join(' ')});
   }
+  function workload() {
+    return jwt({sub: workloadSubject, aud: audience, tenant_id: tenant, acr: 'ci-service',
+      client_id: workloadSubject, ouf_actor_type: 'SERVICE',
+      scope: Object.values(workloadCaps).join(' ')});
+  }
   function receipt(path, capability, body, idempotencyKey) {
     const purpose = path.includes('/source-api/') ? 'source-api-owner' : 'managed-file-owner';
     const now = Math.floor(Date.now() / 1000);
     const payload = encode({v: 1, purpose, method: 'POST', path,
       bodyHash: sha256(body), capability, iat: now, exp: now + 30, issuer, audience,
-      workload: 'ouf-mcp-server', subject, tenant, acr: 'ci-human', roles: '', scope: capability === caps.apiCollections ? [capability, caps.apiRead, caps.onboardingRead].join(' ') : capability, idempotencyKey});
+      workload: 'ouf-mcp-server', subject, tenant, acr: 'ci-human', roles: '', scope: Object.values(caps).join(' '), idempotencyKey});
     return payload + '.' + createHmac('sha256', key).update('ouf-' + purpose + '-v1.' + payload).digest('base64url');
   }
   const server = createServer(async (req, res) => {
@@ -121,11 +137,48 @@ export async function startFixture() {
           assert.equal(parameters.collection, schema.collection);
           return send({...schema, fields, key: ['id']});
         }
-        case '/api/trusted-human/v1/ingestion/onboarding-readiness':
+        case '/internal/sources/v1/registration/resolve':
+          assert.equal(req.headers.authorization, 'Bearer ' + objectToken);
+          return send({bindingRef: 'gateway://sources/ci', credentialRef: 'secret://ci-slot'});
+        case '/internal/sources/v1/registration/confirm':
+          assert.equal(req.headers.authorization, 'Bearer ' + objectToken);
+          return send({bindingRef: 'gateway://sources/ci', status: 'ACTIVE'});
+        case '/internal/sources/v1/quota':
+          assert.equal(req.headers.authorization, 'Bearer ' + objectToken);
+          return send({windows: [{limitRef: 'ci', windowSeconds: 3600, maxRequests: 10}]});
+        case '/api/udp/v1/governance/internal/identity/preflight':
+          assert.equal(req.headers.authorization, 'Bearer ' + objectToken);
+          return send({valid: true, sourceId: url.searchParams.get('sourceId'),
+            configurationHash: url.searchParams.get('configurationHash'), tenantId: tenant,
+            canonicalClass: 'https://example.org/onto/Place', policyRef: 'urn:fixture:identity',
+            policyVersion: '1', coverageRef: 'coverage://ci'});
+        case '/api/trusted-human/v1/ingestion/onboarding-readiness': {
           assert.equal(req.method, 'POST');
           assert.ok(req.headers.authorization?.startsWith('Bearer '));
+          let body = '';
+          for await (const chunk of req) body += chunk;
+          const review = JSON.parse(body);
+          if (review.sourceId === 'api-ci-return') {
+            const attested = await fetch(app + '/api/internal/v1/onboarding/compatibility/ingestion-runtime', {
+              method: 'POST', signal: AbortSignal.timeout(10000),
+              headers: {Authorization: 'Bearer ' + workload(), 'Content-Type': 'application/json'},
+              body: JSON.stringify({...review, compatible: true, detail: 'CI time zero'}),
+            });
+            assert.equal(attested.status, 201);
+            return send({...review, status: 'PASS', attestationSubmitted: true});
+          }
           res.writeHead(422);
           return res.end();
+        }
+        case '/api/udp/v1/governance/identity/preflight': {
+          assert.equal(req.method, 'POST');
+          assert.ok(req.headers.authorization?.startsWith('Bearer '));
+          let body = '';
+          for await (const chunk of req) body += chunk;
+          const {sourceId, configurationHash} = JSON.parse(body);
+          assert.equal(sourceId, 'api-ci-return');
+          return send({valid: true, sourceId, configurationHash});
+        }
         default:
           res.writeHead(404);
           res.end();
@@ -139,5 +192,5 @@ export async function startFixture() {
   });
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
   issuer = 'http://127.0.0.1:' + server.address().port;
-  return {issuer, audience, client, clientSecret, objectToken, key, bearer, receipt, close: () => server.close()};
+  return {issuer, audience, client, clientSecret, objectToken, key, bearer, workload, receipt, close: () => server.close()};
 }

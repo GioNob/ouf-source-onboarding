@@ -86,6 +86,11 @@ public class SourceApiSchemaNotices {
           on conflict(tenant_id,source_id,incident_key) do update
               set observed_schema_ref=excluded.observed_schema_ref,observed_fingerprint=excluded.observed_fingerprint,
                 observed_schema_version=excluded.observed_schema_version,state=excluded.state,observed_at=excluded.observed_at,
+                observation_generation=api_conversation_schema_notice.observation_generation + case when
+                  (api_conversation_schema_notice.observed_schema_ref,api_conversation_schema_notice.observed_fingerprint,
+                   api_conversation_schema_notice.observed_schema_version,api_conversation_schema_notice.state)
+                    is distinct from (excluded.observed_schema_ref,excluded.observed_fingerprint,
+                                      excluded.observed_schema_version,excluded.state) then 1 else 0 end,
                 observation_polls=greatest(api_conversation_schema_notice.observation_polls,excluded.observation_polls),
                 differences=excluded.differences
           where excluded.observed_at>api_conversation_schema_notice.observed_at
@@ -112,6 +117,7 @@ public class SourceApiSchemaNotices {
     var prior = revisionCommand(p,command,hash);
     if (prior.isPresent()) return prior.get();
     var row = matchingNotice(p, command);
+    var generation = row.get("observation_generation");
     var current = onboarding.version(command.sourceId(), command.parentVersionId());
     verifyParent(command, current);
     var base = sources.verify(command.unitProfileRef(), p.tenantId(), p.subjectId());
@@ -130,7 +136,7 @@ public class SourceApiSchemaNotices {
     prepareArgs.put("name", source.get("name"));
     prepareArgs.put("owner", source.get("owner_ref"));
     prepareArgs.put("extraction", extraction);
-    prepareArgs.put("commandKey", profileCommand(p, command));
+    prepareArgs.put("commandKey", profileCommand(p, command, generation));
     var prepared = sources.prepare(p.tenantId(), p.subjectId(), json.valueToTree(prepareArgs), correlation, () -> authorize(p,command));
     if (!"READY".equals(prepared.get("workflowState")) || !row.get("observed_schema_version").equals(prepared.get("schemaVersion"))
         || !withoutAlgorithm((String)row.get("observed_fingerprint")).equals(prepared.get("fieldsSha256"))
@@ -144,12 +150,13 @@ public class SourceApiSchemaNotices {
       authorize(p, command);
       var winner = revisionCommand(p,command,hash);
       if (winner.isPresent()) return winner.get();
-      matchingNotice(p, command);
+      if (!generation.equals(matchingNotice(p, command).get("observation_generation")))
+        throw conflict("ONB_API_SCHEMA_OBSERVATION_CHANGED");
       verifyParent(command, onboarding.version(command.sourceId(), command.parentVersionId()));
       var existing = conversation.db.sql("select version_id from " + REVISIONS
-          + " where tenant_id=:t and source_id=:s and incident_key=:i and observed_schema_ref=:obs")
+          + " where tenant_id=:t and source_id=:s and incident_key=:i and observation_generation=:generation")
           .param("t",p.tenantId()).param("s",command.sourceId()).param("i",command.incidentKey())
-          .param("obs",command.observedSchemaRef()).query(UUID.class).optional();
+          .param("generation",generation).query(UUID.class).optional();
       if (existing.isPresent() || SourceRevisionService.revisionOpen(conversation.db,command.sourceId()))
         throw conflict("ONB_REVISION_OPEN_VERSION_EXISTS");
       var actor = new OnboardingService.Actor(p.subjectId(),"HUMAN_USER",Set.of(SourceRevisionService.PREPARE));
@@ -160,18 +167,24 @@ public class SourceApiSchemaNotices {
       draft = onboarding.patchVersion(command.sourceId(),version,((Number)draft.get("lock_version")).longValue(),configuration,actor,correlation);
       var frozen = onboarding.submit(command.sourceId(),version,((Number)draft.get("lock_version")).longValue(),actor,correlation);
       var review = reviews.registerReview(p,command.sourceId(),version,"api-schema:"+command.commandKey(),hash,frozen,actor,correlation);
-      conversation.db.sql("insert into " + REVISIONS + " values(:t,:s,:i,:obs,:key,:hash,:v)")
+      conversation.db.sql("insert into " + REVISIONS
+          + " (tenant_id,source_id,incident_key,observed_schema_ref,command_key,request_hash,version_id,observation_generation)"
+          + " values(:t,:s,:i,:obs,:key,:hash,:v,:generation)")
           .param("t",p.tenantId()).param("s",command.sourceId()).param("i",command.incidentKey())
-          .param("obs",command.observedSchemaRef()).param("key",command.commandKey()).param("hash",hash).param("v",version).update();
+          .param("obs",command.observedSchemaRef()).param("key",command.commandKey()).param("hash",hash).param("v",version)
+          .param("generation",generation).update();
       return revisionResult(command, review, collection(base));
     });
   }
 
   private Optional<Map<String,Object>> revisionCommand(PrincipalContext p, Prepare command, String hash) {
-    return conversation.db.sql("select request_hash,version_id from " + REVISIONS + " where tenant_id=:t and source_id=:s and command_key=:key")
+    return conversation.db.sql("select request_hash,version_id,observation_generation from " + REVISIONS
+        + " where tenant_id=:t and source_id=:s and command_key=:key")
         .param("t",p.tenantId()).param("s",command.sourceId()).param("key",command.commandKey()).query().listOfRows().stream()
         .findFirst().map(row -> {
           if (!hash.equals(row.get("request_hash"))) throw conflict("ONB_REVISION_COMMAND_CONFLICT");
+          if (!row.get("observation_generation").equals(matchingNotice(p,command).get("observation_generation")))
+            throw conflict("ONB_API_SCHEMA_OBSERVATION_CHANGED");
           var version = onboarding.version(command.sourceId(),(UUID)row.get("version_id"));
           var review = reviews.readApiConversation(p,command.sourceId(),
               UUID.fromString((String)selected(version).get("apiProfileId"))).orElseThrow();
@@ -358,8 +371,9 @@ public class SourceApiSchemaNotices {
   @SuppressWarnings("unchecked")
   private static Map<String,Object> object(Object value) { return (Map<String,Object>)ManagedReviewSnapshot.object(value); }
 
-  private static String profileCommand(PrincipalContext p, Prepare command) {
-    var seed = String.join("\n","revision",p.tenantId(),p.subjectId(),command.sourceId(),command.incidentKey(),command.observedSchemaRef());
+  private static String profileCommand(PrincipalContext p, Prepare command, Object generation) {
+    var seed = String.join("\n","revision",p.tenantId(),p.subjectId(),command.sourceId(),command.incidentKey(),
+        command.observedSchemaRef(),generation.toString());
     var id = UUID.nameUUIDFromBytes(seed.getBytes(StandardCharsets.UTF_8));
     return new UUID((id.getMostSignificantBits()&~0xf000L)|0x4000L,id.getLeastSignificantBits()).toString();
   }

@@ -14,6 +14,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class OnboardingService {
+  @Value("${ouf.onboarding.source-api.time-zero-publication-enabled:false}")
+  private boolean apiTimeZeroPublicationEnabled;
   private final JdbcClient db; private final ObjectMapper json; private final CanonicalHash hashes; private final ConfigurationValidator validator; private final PublishedBundleCompiler bundles;private final RuntimeProjectionService projections;private final SchemaSurveillanceService surveillance;private final UdpIdentityActivationVerifier identityVerifier; private final Duration challengeTtl;
   private final DatatypeResolver datatypeResolver;
   private final ObjectProvider<ManagedFileService> managedFiles;
@@ -220,19 +222,7 @@ public class OnboardingService {
       throw new DomainFailure(HttpStatus.PRECONDITION_FAILED,"ONB_REVISION_PARENT_DRIFT","Publication changed after draft creation");
     surveillance.assertActivationAllowed(sourceId);
     Map<String,Object> v=version(sourceId,versionId);if(!"APPROVED".equals(v.get("state")))throw invalid("Version must be APPROVED");
-    var cadence = db.sql("""
-        select c.publication_id,c.publication_ref,c.publication_time,c.receipt_id,c.collection,c.poll_seconds,c.configuration_hash,
-          c.lock_version,p.tenant_id
-        from ouf_onboarding.api_conversation_cadence c join ouf_onboarding.api_conversation p using(practice_id)
-        where c.version_id=:v and c.decision='CONFIRMED' and c.receipt_id is not null
-        """).param("v",versionId).query().listOfRows().stream().findFirst();
-    boolean timeZeroRequired = db.sql("""
-        select exists(select 1 from ouf_onboarding.api_conversation_selection s
-          where s.source_id=:s and not s.already_bound)
-        and not exists(select 1 from ouf_onboarding.published_configuration where source_id=:s)
-        """).param("s",sourceId).query(Boolean.class).single();
-    if (timeZeroRequired && cadence.isEmpty())
-      throw SourceApiConversation.conflict("SOURCE_API_TIME_ZERO_CONFIRMATION_REQUIRED");
+    var cadence = admittedApiCadence(sourceId, versionId);
     var bundle = cadence.isEmpty() ? compilePublication(v) : cadencedPublication(v,
         ((Number)cadence.get().get("poll_seconds")).longValue(), Instant.parse((String)cadence.get().get("publication_time")));
     UUID publicationId = cadence.map(row -> (UUID)row.get("publication_id")).orElseGet(UUID::randomUUID);
@@ -280,6 +270,33 @@ public class OnboardingService {
         (UUID)version.get("onboarding_version_id"),version.get("version"),bundle.get("checksum"),storedPublication(bundle));
   }
 
+  Optional<Map<String,Object>> admittedApiCadence(String source, UUID version) {
+    var cadence = db.sql("""
+        select c.*,p.tenant_id,coalesce(c.quota_expires_at,c.expires_at)>clock_timestamp() as quota_held
+        from ouf_onboarding.api_conversation_cadence c join ouf_onboarding.api_conversation p using(practice_id)
+        where c.source_id=:s and c.version_id=:v
+        """).param("s",source).param("v",version).query().listOfRows().stream().findFirst();
+    if (cadence.isEmpty()) {
+      if (apiTimeZeroPending(source)) throw SourceApiConversation.conflict("SOURCE_API_TIME_ZERO_CONFIRMATION_REQUIRED");
+      return cadence;
+    }
+    var receipt = cadence.get();
+    if (!"CONFIRMED".equals(receipt.get("decision")) || receipt.get("receipt_id") == null)
+      throw SourceApiConversation.conflict("SOURCE_API_TIME_ZERO_CONFIRMATION_REQUIRED");
+    if (!apiTimeZeroPublicationEnabled) throw SourceApiConversation.conflict(SourceApiCadence.BRIDGE_REQUIRED);
+    if (!Boolean.TRUE.equals(receipt.get("quota_held")))
+      throw SourceApiConversation.conflict("SOURCE_API_TIME_ZERO_QUOTA_EXPIRED");
+    return cadence;
+  }
+
+  boolean apiTimeZeroPending(String source) {
+    return db.sql("""
+        select exists(select 1 from ouf_onboarding.api_conversation_selection
+          where source_id=:s and (not already_bound or profile_id is not null))
+        and not exists(select 1 from ouf_onboarding.published_configuration where source_id=:s)
+        """).param("s",source).query(Boolean.class).single();
+  }
+
   void auditEnvelopeWithdrawal(String source,UUID version,Actor actor,String correlation,RuntimePublicationEnvelope.Size size){
     audit(source,version,correlation,actor,"PUBLICATION_ENVELOPE_WITHDRAWN",
         Map.of("code",RuntimePublicationEnvelope.TOO_LARGE,"bytes",size.bytes(),"limitBytes",size.limitBytes()));
@@ -300,9 +317,9 @@ public class OnboardingService {
         version.get("version"), (String)version.get("configuration_hash"), configuration, publicationTime);
   }
 
-  private void requireCurrentApiRevision(UUID version) {
+  void requireCurrentApiRevision(UUID version) {
     var notices = db.sql("""
-        select n.state,n.observed_schema_ref as current_ref,r.observed_schema_ref as reviewed_ref,
+        select n.state,(n.observation_generation=r.observation_generation and n.observed_schema_ref=r.observed_schema_ref) observation_current,
           coalesce(n.position_expires_at<=clock_timestamp(),false) as position_expired
         from ouf_onboarding.api_conversation_schema_revision r
         join ouf_onboarding.api_conversation_schema_notice n using(tenant_id,source_id,incident_key)
@@ -312,7 +329,7 @@ public class OnboardingService {
     var current = notices.getFirst();
     if ("POSITION_LOST".equals(current.get("state")) || Boolean.TRUE.equals(current.get("position_expired")))
       throw SourceApiConversation.conflict("POSITION_LOST");
-    if (!"OPEN".equals(current.get("state")) || !Objects.equals(current.get("current_ref"),current.get("reviewed_ref")))
+    if (!"OPEN".equals(current.get("state")) || !Boolean.TRUE.equals(current.get("observation_current")))
       throw SourceApiConversation.conflict("ONB_API_SCHEMA_OBSERVATION_CHANGED");
   }
 

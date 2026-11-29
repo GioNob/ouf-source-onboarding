@@ -797,7 +797,7 @@ public class ManagedOnboardingReviewService {
     card.put("onboardingState",version.get("state"));card.put("lockVersion",version.get("lock_version"));
     var progress=receipt(version,review);
     card.put("progress",progress);card.put("onboardingState",progress.get("state"));
-    if (apiTimeZeroPending((String)version.get("source_id"))) card.put("sourceApiConversation",true);
+    if (onboarding.apiTimeZeroPending((String)version.get("source_id"))) card.put("sourceApiConversation",true);
     if(progress.containsKey("publicationEnvelopeBlock")){
       card.remove("configuration");
       return card;
@@ -999,11 +999,8 @@ public class ManagedOnboardingReviewService {
     var current=onboarding.version(source,version);String hash=String.valueOf(current.get("configuration_hash"));
     if(decision==null||!Objects.equals(decision.configurationHash(),hash)||!Objects.equals(review.get("configuration_hash"),hash))throw fail(HttpStatus.PRECONDITION_FAILED,"ONB_REVIEW_STALE_CARD");
     if("ACTIVE".equals(current.get("state")))return new ActivationClaim(challenge,version,source,hash,((Number)current.get("lock_version")).longValue(),0,Map.of(),receipt(current,review),true,false);
-    if (apiTimeZeroPending(source) && !db.sql("""
-        select exists(select 1 from ouf_onboarding.api_conversation_cadence
-          where version_id=:v and decision='CONFIRMED' and receipt_id is not null)
-        """).param("v",version).query(Boolean.class).single())
-      throw fail(HttpStatus.CONFLICT,"SOURCE_API_TIME_ZERO_CONFIRMATION_REQUIRED");
+    onboarding.requireCurrentApiRevision(version);
+    onboarding.admittedApiCadence(source,version);
     if(!approvedReview(current,onboarding.approvalCard(challenge).get("status")))throw fail(HttpStatus.CONFLICT,"ONB_REVIEW_APPROVAL_REQUIRED");
     if(((Number)current.get("lock_version")).longValue()!=decision.expectedVersion())throw fail(HttpStatus.PRECONDITION_FAILED,"ONB_REVIEW_STALE_CARD");
     onboarding.previewPublication(current).requireFits();
@@ -1171,11 +1168,5 @@ public class ManagedOnboardingReviewService {
     return receipt(onboarding.version(source,id),review);
   }
 
-  private boolean apiTimeZeroPending(String source) {
-    return db.sql("""
-        select exists(select 1 from ouf_onboarding.api_conversation_selection where source_id=:s and not already_bound)
-          and not exists(select 1 from ouf_onboarding.published_configuration where source_id=:s)
-        """).param("s", source).query(Boolean.class).single();
-  }
 }
 

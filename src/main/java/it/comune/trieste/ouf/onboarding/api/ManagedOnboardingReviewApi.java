@@ -118,7 +118,7 @@ public class ManagedOnboardingReviewApi {
         String source = args.path("sourceId").textValue();
         var result = validator.isMissingNode()?reviews.readLatest(caller.principal(),source)
             :reviews.readLatest(caller.principal(),source,validator.textValue());
-        return conversation == null || !validator.isMissingNode() ? result : conversation.projectReview(caller.principal(), source, result);
+        return conversation == null || !validator.isMissingNode() ? result : conversation.projectLatest(caller.principal(), source, result);
       }
       requireText(args,"onboardingVersionId");
       var command=decode(args,Read.class);

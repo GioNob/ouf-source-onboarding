@@ -8,6 +8,7 @@ import java.nio.file.*;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.attribute.UserDefinedFileAttributeView;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -58,19 +59,30 @@ public class SourceApiFileCustody implements SourceApiCustody {
   }
 
   @Override public String readReceipt(String tenant, String slot, UUID command) {
+    return reconcile(tenant,slot,command).orElseThrow(SourceApiFileCustody::unconfirmed);
+  }
+
+  @Override public Optional<String> reconcile(String tenant, String slot, UUID command) {
     var file = target(tenant,slot);
     try {
       checkDirectory();
+      if (!Files.notExists(directory.resolve(".ouf-source-write-" + command), NO_LINK)) throw unconfirmed();
+      if (Files.notExists(file,NO_LINK)) {
+        syncDirectory();
+        return Optional.empty();
+      }
       if (!Files.isRegularFile(file,NO_LINK) || !Long.valueOf(1).equals(((Number)Files.getAttribute(file,"unix:nlink",NO_LINK)).longValue()))
         throw unconfirmed();
       var attrs = witness(file);
       if (attrs.size(RECEIPT) != 36) throw unconfirmed();
       var proof = ByteBuffer.allocate(36);
       attrs.read(RECEIPT,proof);
-      if (!command.toString().equals(StandardCharsets.US_ASCII.decode(proof.flip()).toString())) throw unconfirmed();
+      var stored = StandardCharsets.US_ASCII.decode(proof.flip()).toString();
+      var storedCommand = UUID.fromString(stored);
+      if (!stored.equals(storedCommand.toString())) throw unconfirmed();
       syncDirectory();
-      return slot;
-    } catch (IOException | UnsupportedOperationException failed) {
+      return command.equals(storedCommand) ? Optional.of(slot) : Optional.empty();
+    } catch (IOException | UnsupportedOperationException | IllegalArgumentException failed) {
       throw unconfirmed();
     }
   }

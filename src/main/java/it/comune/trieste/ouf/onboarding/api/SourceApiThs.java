@@ -75,12 +75,13 @@ public class SourceApiThs {
     var csrf = csrf(request);
     String body;
     if ("BINDING_AVAILABLE".equals(card.get("state"))) body = "<p>Credenziale registrata. Puoi riprendere la pratica.</p>";
-    else if (!Instant.parse((String)card.get("expiresAt")).isAfter(Instant.now())) body = "<p>Il modulo è scaduto. Riapri la pratica.</p>";
     else if ("CUSTODY_PENDING".equals(card.get("state"))) {
       body = """
           <p>Verifica l’esito del deposito prima di proseguire.</p>
           <form action="%s/reconcile" method="post">%s<button>Verifica il deposito</button></form>
           """.formatted(prefix, hidden(csrf.getParameterName(), csrf.getToken()));
+    } else if (!Instant.parse((String)card.get("expiresAt")).isAfter(Instant.now())) {
+      body = "<p>Il modulo è scaduto. Riapri la pratica.</p>";
     } else {
       body = """
           <p>Inserisci la credenziale solo qui. Non incollarla in chat.</p>
@@ -145,7 +146,9 @@ public class SourceApiThs {
         + esc(card.get("pollInterval")) + "</p>";
     if (Boolean.TRUE.equals(card.get("published"))) return page("Prima acquisizione confermata", summary);
     if ("DEFERRED".equals(card.get("decision"))) return page("Prima acquisizione rinviata", summary);
-    if (!Instant.parse((String)card.get("expiresAt")).isAfter(Instant.now()))
+    if (!Boolean.TRUE.equals(card.get("publicationEnabled")))
+      return page("Prima acquisizione in attesa", summary + "<p>La conferma sarà disponibile dopo l’aggiornamento del feed.</p>");
+    if (!card.containsKey("decision") && !Instant.parse((String)card.get("expiresAt")).isAfter(Instant.now()))
       return page("Conferma scaduta", summary + "<p>La prima acquisizione resta in attesa.</p>");
     String fields = hidden(csrf.getParameterName(), csrf.getToken()) + hidden("publicationRef", card.get("publicationRef"));
     String defer = card.containsKey("decision") ? "" : "<button name=\"decision\" value=\"defer\">Rinvia</button>";

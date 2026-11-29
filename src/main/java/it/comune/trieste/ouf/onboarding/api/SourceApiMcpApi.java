@@ -179,7 +179,7 @@ public class SourceApiMcpApi {
 
   @PostMapping("/prepare") public Map<String,Object> prepare(@RequestBody byte[] raw, HttpServletRequest request) {
     var call = verify(raw, request, PREPARE);
-    SourceApiService.forbidPlaintextArguments(call.arguments());
+    SourceApiService.forbidPreparePlaintext(call.arguments());
     String source = text(call.arguments(),"sourceId");
     authorize(call, PREPARE, "source", source);
     Runnable check = () -> {

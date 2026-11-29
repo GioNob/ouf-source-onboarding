@@ -20,6 +20,7 @@ public class SourceApiCadence {
   private static final String QUOTA = "ouf_onboarding.api_conversation_quota";
   private static final String WRITE = "ouf.onboarding.configuration.write";
   private static final String REQUIRED = "SOURCE_API_TIME_ZERO_CONFIRMATION_REQUIRED";
+  static final String BRIDGE_REQUIRED = "ONB_API_TIME_ZERO_PREDECESSOR_REQUIRED";
   private static final String CADENCE_TOOL = "source.api.cadence.set";
   private final SourceApiConversation conversation;
   private final SourceApiService sources;
@@ -28,10 +29,13 @@ public class SourceApiCadence {
   private final RuntimePublicationEnvelope envelopes;
   private final CanonicalHash hashes;
   private final int expectedPages;
+  // Enable only once the rollback predecessor can serve the time-zero receipt in its feed.
+  private final boolean publicationEnabled;
 
   SourceApiCadence(SourceApiConversation conversation, SourceApiService sources, OnboardingService onboarding,
       ManagedOnboardingReviewService reviews, RuntimePublicationEnvelope envelopes, CanonicalHash hashes,
-      @Value("${ouf.onboarding.source-api.expected-pages-per-poll:0}") int expectedPages) {
+      @Value("${ouf.onboarding.source-api.expected-pages-per-poll:0}") int expectedPages,
+      @Value("${ouf.onboarding.source-api.time-zero-publication-enabled:false}") boolean publicationEnabled) {
     this.conversation = conversation;
     this.sources = sources;
     this.onboarding = onboarding;
@@ -39,6 +43,7 @@ public class SourceApiCadence {
     this.envelopes = envelopes;
     this.hashes = hashes;
     this.expectedPages = expectedPages;
+    this.publicationEnabled = publicationEnabled;
   }
 
   public Map<String,Object> set(PrincipalContext p, UUID practice, String collection, String source, UUID version,
@@ -46,6 +51,7 @@ public class SourceApiCadence {
     var row = conversation.owned(p, practice, CADENCE, "COMMAND");
     if (collection == null || source == null || interval == null || interval.length() > 64) throw invalid();
     conversation.require(p, CADENCE, "source", source, "COMMAND");
+    if (!publicationEnabled) throw conflict(BRIDGE_REQUIRED);
     var poll = SourceApiReadiness.duration(interval);
     if (poll == null || poll.getNano() != 0 || poll.getSeconds() < 60 || poll.getSeconds() > 2678400)
       throw cadenceInvalid("SOURCE_API_CADENCE_INVALID");
@@ -89,7 +95,7 @@ public class SourceApiCadence {
       boolean feasible = true;
       Map<String,Object> quota = null;
       for (var window : windows) {
-        var used = committed(window);
+        var used = committed(window, null);
         var demand = calls(window.seconds(), poll.getSeconds(), expectedPages);
         var limit = BigDecimal.valueOf(window.maximum());
         long minimumForWindow = expectedPages > window.maximum() ? 0 : minimumInterval(window.seconds(), limit.subtract(used), expectedPages);
@@ -179,17 +185,45 @@ public class SourceApiCadence {
     return Math.max(60, interval.longValueExact());
   }
 
-  private BigDecimal committed(Window window) {
+  private BigDecimal committed(Window window, UUID excludedPublication) {
     return conversation.db.sql("""
         select coalesce(sum(q.requests),0) from ouf_onboarding.api_conversation_quota q
         join ouf_onboarding.api_conversation_cadence c using(publication_id)
         where q.limit_ref=:ref and q.window_seconds=:w
-          and (c.decision='CONFIRMED' or (c.decision is null and c.expires_at>clock_timestamp()))
-        """).param("ref", window.ref()).param("w", window.seconds()).query(BigDecimal.class).single();
+          and c.publication_id is distinct from :excluded
+          and ((c.decision is null and c.expires_at>clock_timestamp()) or
+            (c.decision='CONFIRMED' and (coalesce(c.quota_expires_at,c.expires_at)>clock_timestamp()
+              or exists(select 1 from ouf_onboarding.published_configuration pub where pub.publication_id=c.publication_id))))
+        """).param("ref", window.ref()).param("w", window.seconds())
+        .param("excluded", excludedPublication, java.sql.Types.OTHER).query(BigDecimal.class).single();
   }
 
   Optional<Map<String,Object>> observe(PrincipalContext p, Map<String,Object> practice, Map<String,Object> entry, Map<String,Object> fields) {
-    return find(id(practice), (String)entry.get("collection")).map(row -> waiting(fields, row));
+    var own = find(id(practice), (String)entry.get("collection"));
+    if (own.isPresent() || !Boolean.TRUE.equals(entry.get("already_bound")) || entry.get("profile_id") == null)
+      return own.map(row -> waiting(fields, row));
+    return conversation.db.sql("""
+        select c.*,true as published from ouf_onboarding.api_conversation_cadence c
+        join ouf_onboarding.api_conversation owner using(practice_id)
+        join ouf_onboarding.published_configuration pub using(publication_id)
+        where owner.tenant_id=:t and owner.subject_id=:u and c.source_id=:s and c.collection=:c
+          and c.decision='CONFIRMED' and c.receipt_id is not null
+        order by c.decided_at,c.publication_id limit 1
+        """).param("t",p.tenantId()).param("u",p.subjectId()).param("s",entry.get("source_id")).param("c",entry.get("collection"))
+        .query().listOfRows().stream().findFirst().map(row -> waiting(fields, row));
+  }
+
+  boolean completeBoundSelections(PrincipalContext p, UUID practice) {
+    return conversation.db.sql("""
+        update ouf_onboarding.api_conversation_selection s set completed_at=clock_timestamp()
+        where s.practice_id=:id and s.already_bound and s.profile_id is not null and s.completed_at is null
+          and exists (
+            select 1 from ouf_onboarding.api_conversation_cadence c
+            join ouf_onboarding.api_conversation owner using(practice_id)
+            join ouf_onboarding.published_configuration pub using(publication_id)
+            where owner.tenant_id=:t and owner.subject_id=:u and c.source_id=s.source_id and c.collection=s.collection
+              and c.decision='CONFIRMED' and c.receipt_id is not null and c.run_id is not null and c.confirmed_position_ref is not null)
+        """).param("id",practice).param("t",p.tenantId()).param("u",p.subjectId()).update() > 0;
   }
 
   private Map<String,Object> waiting(Map<String,Object> original, Map<String,Object> row) {
@@ -214,6 +248,24 @@ public class SourceApiCadence {
       return answer("TIME_ZERO_RUNNING", reason, fields, next);
     }
     var expires = instant(row, "expires_at");
+    if (!publicationEnabled && !"DEFERRED".equals(row.get("decision")))
+      return answer("BLOCKED", BRIDGE_REQUIRED, fields,
+          SourceApiNext.blocked(BRIDGE_REQUIRED, "OPERATOR", List.of(), "Il feed compatibile con la conferma deve essere disponibile anche al ritorno."));
+    if ("CONFIRMED".equals(row.get("decision"))) {
+      var reason = "SOURCE_API_TIME_ZERO_ACTIVATION_PENDING";
+      fields.put("reviewUrl", conversation.publicUrl(ROOT + "/time-zero/" + publication));
+      var waitUntil = instant(row, "decided_at").plus(Duration.ofHours(24));
+      fields.put("expiresAt", waitUntil.toString());
+      if (waitUntil.isAfter(Instant.now())) {
+        // Bound MCP observation of the retained decision separately from the original form expiry.
+        return answer("TIME_ZERO_CONFIRMATION_REQUIRED", reason, fields,
+            waitStep(fields, "CONFIRM_SOURCE_TIME_ZERO", reason, "Riprendi l’avvio dalla THS."));
+      }
+      var form = Map.of("reviewUrl", fields.get("reviewUrl"), "decisionKind", "CONFIRM_SOURCE_TIME_ZERO");
+      var action = Map.of("action", "WAIT_FOR_HUMAN", "reasonCode", reason,
+          "userMessage", "Riprendi l’avvio dalla THS.", "human", form);
+      return answer("BLOCKED", reason, fields, SourceApiNext.blocked(reason, "HUMAN_THS", List.of(action), "La conferma è registrata."));
+    }
     if ("DEFERRED".equals(row.get("decision")) || !expires.isAfter(Instant.now())) {
       var reason = "DEFERRED".equals(row.get("decision")) ? "SOURCE_API_TIME_ZERO_DEFERRED" : "SOURCE_API_TIME_ZERO_EXPIRED";
       return answer("BLOCKED", reason, fields, SourceApiNext.blocked(reason, "HUMAN_THS", List.of(), "La prima acquisizione resta in attesa."));
@@ -233,6 +285,7 @@ public class SourceApiCadence {
     card.put("expiresAt", instant(row, "expires_at").toString());
     if (row.get("decision") != null) card.put("decision", row.get("decision"));
     card.put("published", row.get("published"));
+    card.put("publicationEnabled", publicationEnabled);
     return card;
   }
 
@@ -240,6 +293,12 @@ public class SourceApiCadence {
 
   public TimeZero decide(PrincipalContext p, UUID publication, String publicationRef, boolean confirm) {
     var row = ownedPublication(p, publication);
+    if (!Objects.equals(publicationRef, row.get("publication_ref"))) throw conflict("ONB_REVIEW_STALE_CARD");
+    if (confirm && !Boolean.TRUE.equals(row.get("published")) && !publicationEnabled) throw conflict(BRIDGE_REQUIRED);
+    var limits = confirm && !Boolean.TRUE.equals(row.get("published"))
+        ? windows(conversation.control(p, "quota", (String)row.get("binding_ref"),
+            Map.of("bindingRef", row.get("binding_ref"), "collection", row.get("collection"))))
+        : List.<Window>of();
     return conversation.tx.execute(status -> {
       conversation.lock("practice:" + id(row));
       var active = ownedPublication(p, publication);
@@ -248,14 +307,16 @@ public class SourceApiCadence {
       if (active.get("decision") != null && !outcome.equals(active.get("decision"))) throw conflict("SOURCE_API_TIME_ZERO_DECISION_CONFLICT");
       if (Boolean.TRUE.equals(active.get("published")) || "DEFERRED".equals(active.get("decision")))
         return new TimeZero(null, null, 0, false);
-      var limits = conversation.db.sql("select distinct limit_ref from " + QUOTA + " where publication_id=:pub order by limit_ref")
+      var reservedLimits = conversation.db.sql("select distinct limit_ref from " + QUOTA + " where publication_id=:pub order by limit_ref")
           .param("pub", publication).query(String.class).list();
-      for (var limit : limits) conversation.lock("quota:" + limit);
-      if (!instant(active, "expires_at").isAfter(Instant.now())) throw conflict("SOURCE_API_TIME_ZERO_EXPIRED");
+      for (var limit : reservedLimits) conversation.lock("quota:" + limit);
+      if (active.get("decision") == null && !instant(active, "expires_at").isAfter(Instant.now()))
+        throw conflict("SOURCE_API_TIME_ZERO_EXPIRED");
       var entry = current(id(active), (String)active.get("collection"), (String)active.get("source_id"));
       long lock = ((Number)active.get("lock_version")).longValue();
       var accepted = approved(p, entry, (UUID)active.get("version_id"), lock);
       if (!Objects.equals(active.get("configuration_hash"), accepted.get("configurationHash"))) throw conflict("ONB_REVIEW_STALE_CARD");
+      if (confirm) reserveActivation(publication, limits);
       if (active.get("decision") == null) {
         int changed = conversation.db.sql("update " + TABLE
             + " set decision=:d,receipt_id=:r,decided_at=clock_timestamp(),decided_by=:u"
@@ -265,6 +326,24 @@ public class SourceApiCadence {
       }
       return new TimeZero((UUID)accepted.get("challengeId"), (String)accepted.get("configurationHash"), lock, confirm);
     });
+  }
+
+  private void reserveActivation(UUID publication, List<Window> limits) {
+    var demands = conversation.db.sql("select limit_ref,window_seconds,requests from " + QUOTA + " where publication_id=:pub")
+        .param("pub",publication).query().listOfRows();
+    if (limits.size() != demands.size()) throw conflict("ONB_API_QUOTA_EVIDENCE_REQUIRED");
+    int pages = conversation.db.sql("select pages_per_poll from " + TABLE + " where publication_id=:pub")
+        .param("pub",publication).query(Integer.class).single();
+    for (var limit : limits) {
+      var demand = demands.stream().filter(q -> limit.ref().equals(q.get("limit_ref"))
+          && limit.seconds() == ((Number)q.get("window_seconds")).longValue()).findFirst()
+          .map(q -> (BigDecimal)q.get("requests")).orElseThrow(() -> conflict("ONB_API_QUOTA_EVIDENCE_REQUIRED"));
+      var load = committed(limit, publication).add(demand);
+      if (pages > limit.maximum() || load.compareTo(BigDecimal.valueOf(limit.maximum())) > 0)
+        throw conflict("SOURCE_API_QUOTA_EXCEEDED");
+    }
+    conversation.db.sql("update " + TABLE + " set quota_expires_at=clock_timestamp()+interval '2 minutes' where publication_id=:pub")
+        .param("pub",publication).update();
   }
 
   public record RunReceipt(UUID publicationId, String publicationRef, UUID receiptId, UUID runId,
@@ -308,7 +387,7 @@ public class SourceApiCadence {
   }
 
   private Optional<Map<String,Object>> byPublication(UUID publication) {
-    return conversation.db.sql("select c.*,p.tenant_id," + published() + " from " + TABLE + " c "
+    return conversation.db.sql("select c.*,p.tenant_id,p.binding_ref," + published() + " from " + TABLE + " c "
         + "join ouf_onboarding.api_conversation p using(practice_id) where c.publication_id=:pub")
         .param("pub", publication).query().listOfRows().stream().findFirst();
   }

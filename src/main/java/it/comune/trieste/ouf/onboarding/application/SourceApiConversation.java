@@ -235,6 +235,7 @@ public class SourceApiConversation {
   }
 
   public Map<String,Object> prepare(PrincipalContext p, UUID practice, JsonNode args, String correlation, Runnable recheck) {
+    SourceApiService.forbidPreparePlaintext(args);
     var row = owned(p, practice, READ, "READ");
     var entry = current(practice).orElseThrow(() -> conflict("SOURCE_API_SELECTION_CHANGED"));
     checkCurrent(row, entry, args.path("bindingRef").asText(), args.path("collection").asText(), args.path("sourceId").asText());
@@ -319,6 +320,43 @@ public class SourceApiConversation {
         });
   }
 
+  public Map<String,Object> projectLatest(PrincipalContext p, String source, Map<String,Object> response) {
+    if (enabled && source != null && p.scopes().contains(READ) && sources.ownsSource(p.tenantId(), p.subjectId(), source)) {
+      var version = response.get("onboardingVersionId");
+      for (var entry : db.sql("""
+          select s.*,p.binding_ref from ouf_onboarding.api_conversation_selection s
+          join ouf_onboarding.api_conversation p using(practice_id)
+          where p.tenant_id=:t and p.subject_id=:u and p.credential_state='BINDING_AVAILABLE'
+            and s.source_id=:s and s.already_bound and s.profile_id is null and s.completed_at is null
+            and not exists (select 1 from ouf_onboarding.api_conversation_selection earlier
+              where earlier.practice_id=s.practice_id and earlier.ordinal<s.ordinal and earlier.completed_at is null)
+          """).param("t",p.tenantId()).param("u",p.subjectId()).param("s",source).query().listOfRows()) {
+        if (!permitted(p, READ, "binding", (String)entry.get("binding_ref"), "READ")
+            || !permitted(p, READ, "source", source, "READ")) continue;
+        var profile = version == null
+            ? db.sql("""
+                select profile_id::text from ouf_onboarding.api_unit_snapshot
+                where source_id=:s and tenant_id=:t and prepared_by=:u and status='READY'
+                order by profile_version desc limit 1
+                """).param("s",source).param("t",p.tenantId()).param("u",p.subjectId()).query(String.class).optional()
+            : db.sql("""
+                select configuration#>>'{extractionProfile,selection,apiProfileId}'
+                from ouf_onboarding.onboarding_version where source_id=:s and onboarding_version_id=:v
+                """).param("s",source).param("v",UUID.fromString(version.toString())).query(String.class).optional();
+        if (profile.isEmpty()) continue;
+        db.sql("""
+            update ouf_onboarding.api_conversation_selection s set profile_id=a.profile_id
+            from ouf_onboarding.api_unit_snapshot a
+            where s.practice_id=:id and s.collection=:c and s.profile_id is null and s.completed_at is null
+              and a.profile_id=:profile and a.tenant_id=:t and a.prepared_by=:u and a.source_id=s.source_id
+              and a.binding_ref=:binding and a.collection=s.collection and a.status='READY'
+            """).param("id",id(entry)).param("c",entry.get("collection")).param("profile",UUID.fromString(profile.get()))
+            .param("t",p.tenantId()).param("u",p.subjectId()).param("binding",entry.get("binding_ref")).update();
+      }
+    }
+    return projectReview(p, source, response);
+  }
+
   public Map<String,Object> projectReview(PrincipalContext p, String source, Map<String,Object> response) {
     if (!enabled || source == null || !p.scopes().contains(READ)) return response;
     // The analysis owner supplies an execution proposal when a draft still needs one.
@@ -326,14 +364,17 @@ public class SourceApiConversation {
     var practice = db.sql("""
         select s.practice_id from ouf_onboarding.api_conversation_selection s
         join ouf_onboarding.api_conversation p using(practice_id)
-        where p.tenant_id=:t and p.subject_id=:u and s.source_id=:s and not s.already_bound
+        where p.tenant_id=:t and p.subject_id=:u and s.source_id=:s
           and s.completed_at is null and s.profile_id is not null
+          and not exists (select 1 from ouf_onboarding.api_conversation_selection earlier
+            where earlier.practice_id=s.practice_id and earlier.ordinal<s.ordinal and earlier.completed_at is null)
+        order by s.already_bound,p.practice_id limit 1
         """).param("t", p.tenantId()).param("u", p.subjectId()).param("s", source).query(UUID.class).optional();
     if (practice.isEmpty()) return response;
     var entry = current(practice.get());
     if (entry.isEmpty() || !source.equals(entry.get().get("source_id"))) return response;
     var state = open(p, practice.get(), null);
-    if (response.get("onboardingVersionId") != null && state.get("onboardingVersionId") != null
+    if (source.equals(state.get("sourceId")) && response.get("onboardingVersionId") != null && state.get("onboardingVersionId") != null
         && !response.get("onboardingVersionId").toString().equals(state.get("onboardingVersionId"))) return response;
     var result = new LinkedHashMap<>(response);
     result.put("sourceAPI", state);
@@ -360,17 +401,25 @@ public class SourceApiConversation {
       if (!instant(current, "credential_expires_at").isAfter(Instant.now())) throw conflict("SOURCE_API_CREDENTIAL_EXPIRED");
       if (!Set.of("CREDENTIAL_REQUIRED", "CREDENTIAL_REJECTED").contains(state))
         throw conflict("ONB_API_CUSTODY_RECONCILIATION_REQUIRED");
-      lock("custody:" + p.tenantId() + ":" + current.get("custody_slot"));
+      lockCustody(p, current);
       if (db.sql("select exists(select 1 from " + PRACTICE
           + " where tenant_id=:t and custody_slot=:slot and credential_state='CUSTODY_PENDING')")
           .param("t", p.tenantId()).param("slot", current.get("custody_slot")).query(Boolean.class).single())
         throw conflict("ONB_API_CUSTODY_RECONCILIATION_REQUIRED");
-      db.sql("update " + PRACTICE + " set credential_state='CUSTODY_PENDING' where practice_id=:id").param("id", practice).update();
-      return current;
+      db.sql("update " + PRACTICE + " set credential_state='CUSTODY_PENDING',version=version+1 where practice_id=:id")
+          .param("id", practice).update();
+      return byCredentialChallenge(p, challenge);
     });
     if ("BINDING_AVAILABLE".equals(row.get("credential_state"))) return credentialView(row);
-    // Once a slot write starts, recovery must use the deposit receipt, never resend the secret.
-    String reference = deposit.store(p.tenantId(), (String)row.get("custody_slot"), challenge, value);
+    String reference = tx.execute(status -> {
+      lock("practice:" + practice);
+      var current = byCredentialChallenge(p, challenge);
+      if (!"CUSTODY_PENDING".equals(current.get("credential_state")) || !row.get("version").equals(current.get("version")))
+        throw conflict("ONB_API_CUSTODY_RECONCILIATION_REQUIRED");
+      if (!instant(current, "credential_expires_at").isAfter(Instant.now())) throw conflict("SOURCE_API_CREDENTIAL_EXPIRED");
+      lockCustody(p, current);
+      return deposit.store(p.tenantId(), (String)current.get("custody_slot"), challenge, value);
+    });
     return confirmCredential(p, challenge, practice, reference);
   }
 
@@ -379,12 +428,32 @@ public class SourceApiConversation {
     if (!"CUSTODY_PENDING".equals(row.get("credential_state"))) return credentialView(row);
     var deposit = custody.getIfAvailable();
     if (deposit == null) throw unavailable("ONB_API_CUSTODY_UNCONFIGURED");
-    return confirmCredential(p, challenge, id(row), deposit.readReceipt(p.tenantId(), (String)row.get("custody_slot"), challenge));
+    var practice = id(row);
+    var reference = tx.execute(status -> {
+      lock("practice:" + practice);
+      var current = byCredentialChallenge(p, challenge);
+      if (!"CUSTODY_PENDING".equals(current.get("credential_state"))) return Optional.<String>empty();
+      lockCustody(p, current);
+      var evidence = deposit.reconcile(p.tenantId(), (String)current.get("custody_slot"), challenge);
+      if (evidence.isEmpty()) db.sql("update " + PRACTICE
+          + " set credential_state='CREDENTIAL_REQUIRED',version=version+1 where practice_id=:id").param("id", practice).update();
+      return evidence;
+    });
+    return reference.isPresent() ? confirmCredential(p, challenge, practice, reference.get())
+        : credentialView(byCredentialChallenge(p, challenge));
+  }
+
+  private void lockCustody(PrincipalContext p, Map<String,Object> row) {
+    boolean locked = db.sql("select pg_try_advisory_xact_lock(hashtextextended(:k,0))")
+        .param("k", "api-conversation:custody:" + p.tenantId() + ":" + row.get("custody_slot")).query(Boolean.class).single();
+    if (!locked) throw conflict("ONB_API_CUSTODY_RECONCILIATION_REQUIRED");
   }
 
   private Map<String,Object> confirmCredential(PrincipalContext p, UUID challenge, UUID practice, String reference) {
     var row = byCredentialChallenge(p, challenge);
     if (!row.get("custody_slot").equals(reference)) throw conflict("ONB_API_CUSTODY_RECEIPT_INVALID");
+    if ("BINDING_AVAILABLE".equals(row.get("credential_state"))) return credentialView(row);
+    if (!instant(row, "credential_expires_at").isAfter(Instant.now())) throw conflict("SOURCE_API_CREDENTIAL_EXPIRED");
     String binding = (String)row.get("binding_ref");
     var proof = control(p, "confirm", binding, Map.of("bindingRef", binding, "credentialRef", reference));
     if (!binding.equals(proof.get("bindingRef")) || !"ACTIVE".equals(proof.get("status")))
@@ -427,6 +496,14 @@ public class SourceApiConversation {
     }
     var reason = "CREDENTIAL_REJECTED".equals(state) ? "SOURCE_CREDENTIAL_REJECTED" : "SOURCE_API_CREDENTIAL_REQUIRED";
     var expires = instant(row, "credential_expires_at");
+    if ("CUSTODY_PENDING".equals(state) && !expires.isAfter(Instant.now())) {
+      reason = "ONB_API_CUSTODY_RECONCILIATION_REQUIRED";
+      fields.put("reviewUrl", publicUrl(ROOT + "/credential/" + row.get("credential_challenge")));
+      fields.put("expiresAt",expires.toString());
+      var form = Map.of("reviewUrl",fields.get("reviewUrl"),"decisionKind","ENTER_SOURCE_CREDENTIAL");
+      var action = Map.of("action","WAIT_FOR_HUMAN","reasonCode",reason,"userMessage","Verifica l’esito del deposito.","human",form);
+      return answer("BLOCKED",reason,fields,SourceApiNext.blocked(reason,"HUMAN_THS",List.of(action),"Verifica l’esito del deposito nella THS."));
+    }
     if (!expires.isAfter(Instant.now())) return answer("BLOCKED", "SOURCE_API_CREDENTIAL_EXPIRED", fields,
         input("SOURCE_API_CREDENTIAL_EXPIRED", REGISTER_TOOL, "Apri una nuova pratica per ottenere un modulo valido."));
     fields.put("reviewUrl", publicUrl(ROOT + "/credential/" + row.get("credential_challenge")));
@@ -465,6 +542,7 @@ public class SourceApiConversation {
     var fields = details(row);
     var visible = list.stream().filter(entry -> permitted(p, READ, "source", (String)entry.get("source_id"), "READ")).toList();
     if (visible.size() != list.size()) throw denied();
+    if (cadence.getObject().completeBoundSelections(p, id(row))) visible = selection(id(row));
     fields.put("selectionCount", visible.size());
     fields.put("selection", visible.stream().map(entry -> Map.of("collection", entry.get("collection"),
         "sourceId", entry.get("source_id"), "state", entry.get("completed_at") == null ? "PENDING" : "COMPLETE")).toList());
@@ -484,7 +562,8 @@ public class SourceApiConversation {
       var pin = sources.result(sources.snapshot(profile).orElseThrow()).get("unitProfileRef");
       fields.put("unitProfileRef", pin);
       var review = reviews.readApiConversation(p, source, profile);
-      if (review.isPresent()) return reviewView(fields, review.get());
+      if (review.isPresent() && !(Boolean.TRUE.equals(entry.get("already_bound")) && "ACTIVE".equals(review.get().get("state"))))
+        return reviewView(fields, review.get());
       return unitRequired(row, entry, Map.of("unitProfileRef", pin, "selection", fields.get("selection"), "selectionCount", visible.size()));
     }
     var state = ((int)entry.get("ordinal")) == 0 ? "COLLECTION_SELECTED" : "NEXT_COLLECTION";

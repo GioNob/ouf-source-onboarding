@@ -29,7 +29,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 /** source.api.collections.read, prepare and read on PostgreSQL, with a Gateway fetch fixture of ouf.source-api.v1 §2.2. */
 @SpringBootTest(properties = {"ouf.onboarding.default-owner=fixture-owner","ouf.onboarding.source-api.binding-titles.lab-mock=Verticale di prova","ouf.onboarding.source-api.snapshot-guarantees.lab-mock=RESUME,EXPLICIT_DELETES","ouf.authorization.ths.public-origin=https://review.example",
-    "ouf.onboarding.source-api.conversation-enabled=true","ouf.onboarding.source-api.expected-pages-per-poll=1","ouf.runtime-publications.tenant-id=tenant-a"})
+    "ouf.onboarding.source-api.conversation-enabled=true","ouf.onboarding.source-api.expected-pages-per-poll=1",
+    "ouf.onboarding.source-api.time-zero-publication-enabled=true","ouf.runtime-publications.tenant-id=tenant-a"})
 class SourceApiRuntimeTest {
   @DynamicPropertySource static void database(DynamicPropertyRegistry props) {
     props.add("spring.datasource.url", () -> System.getenv("OUF_ONB_DB_URL"));
@@ -40,12 +41,13 @@ class SourceApiRuntimeTest {
   /** The Gateway fixture: unchanged bytes per resource, or a typed failure. Records every call. */
   static final class FakeGateway implements SourceApiFetchPort {
     final List<Map<String,Object>> calls = new CopyOnWriteArrayList<>();
+    volatile int quotaMaximum = 3;
     volatile Function<Map<String,Object>,Object> answer;
     @Override public Map<String,Object> control(String operation, Map<String,Object> args) {
       return switch (operation) {
         case "resolve" -> Map.of("bindingRef", BINDING, "credentialRef", "secret://fixture-slot");
         case "confirm" -> Map.of("bindingRef", BINDING, "status", "ACTIVE");
-        case "quota" -> Map.of("windows", List.of(Map.of("limitRef","shared-fixture","windowSeconds",3600,"maxRequests",3)));
+        case "quota" -> Map.of("windows", List.of(Map.of("limitRef","shared-fixture","windowSeconds",3600,"maxRequests",quotaMaximum)));
         default -> throw new IllegalStateException(operation);
       };
     }
@@ -70,6 +72,7 @@ class SourceApiRuntimeTest {
           return slot;
         }
         @Override public String readReceipt(String tenant,String slot,UUID command) { return receipts.get(command); }
+        @Override public Optional<String> reconcile(String tenant,String slot,UUID command) { return Optional.ofNullable(receipts.get(command)); }
       };
     }
   }
@@ -100,6 +103,7 @@ class SourceApiRuntimeTest {
     db.sql("truncate ouf_onboarding.api_fetch_incident,ouf_onboarding.api_prepare_intent,ouf_onboarding.api_fetch_recovery,ouf_onboarding.api_prepare_command,ouf_onboarding.api_unit_registration,ouf_onboarding.api_unit_snapshot,ouf_onboarding.source cascade").update();
     db.sql("truncate ouf_onboarding.api_conversation cascade").update();
     gateway.calls.clear();
+    gateway.quotaMaximum = 3;
     var hashes = new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(json);
     var parsed = new ArrayList<SourceApiSchema.Field>();
     for (JsonNode f : json.readTree(FIELDS_JSON)) parsed.add(new SourceApiSchema.Field(f.get("name").asText(), f.get("type").asText(), f.get("nullable").asBoolean(), f.get("description").asText()));
@@ -210,7 +214,8 @@ class SourceApiRuntimeTest {
       long lock=((Number)activation.get("lock_version")).longValue();
       var quota=cadence.set(p,practice,collection,source,version,lock,collection.equals("edicole")?"PT1M":"PT20M",UUID.randomUUID(),"quota");
       assertThat(quota).containsEntry("state","QUOTA_EXCEEDED");
-      var waiting=cadence.set(p,practice,collection,source,version,lock,"PT1H",UUID.randomUUID(),"cadence");
+      var waiting=cadence.set(p,practice,collection,source,version,lock,collection.equals("edicole")?"PT20M":"PT1H",
+          UUID.randomUUID(),"cadence");
       assertThat(waiting).containsEntry("state","TIME_ZERO_CONFIRMATION_REQUIRED");
       var publication=UUID.fromString((String)waiting.get("publicationId"));
       var ref=(String)waiting.get("publicationRef");
@@ -223,9 +228,37 @@ class SourceApiRuntimeTest {
           """).param("id",UUID.randomUUID()).param("s",source).param("v",version).update())
           .hasMessageContaining("ONB_API_TIME_ZERO_CONFIRMATION_REQUIRED");
       assertThat(cadence.decide(p,publication,ref,true)).isEqualTo(cadence.decide(p,publication,ref,true));
+      var approval = new ManagedOnboardingReviewService.Decision((String)activation.get("configuration_hash"),lock);
+      ManagedOnboardingReviewService.ActivationClaim resumed = null;
+      if (collection.equals("edicole")) {
+        var claim = reviews.claimActivation(p,challenge,approval);
+        reviews.activationFailure(claim,"ONB_READINESS_DEPENDENCY_UNAVAILABLE",true);
+        db.sql("""
+            update ouf_onboarding.managed_onboarding_review set readiness_started_at=clock_timestamp()-interval '2 hours',
+              readiness_next_at=clock_timestamp()-interval '1 hour' where challenge_id=:c
+            """).param("c",challenge).update();
+        var pausedReceipt = db.sql("select receipt_id from ouf_onboarding.api_conversation_cadence where publication_id=:p")
+            .param("p",publication).query(UUID.class).single();
+        db.sql("""
+            update ouf_onboarding.api_conversation_cadence set expires_at=clock_timestamp()-interval '2 hours',
+              quota_expires_at=clock_timestamp()-interval '2 hours' where publication_id=:p
+            """).param("p",publication).update();
+        assertThat(conversation.open(p,practice,null)).containsEntry("reasonCode","SOURCE_API_TIME_ZERO_ACTIVATION_PENDING")
+            .containsEntry("publicationId",publication.toString()).containsKey("reviewUrl");
+        expect(()->reviews.claimActivation(p,challenge,approval),"SOURCE_API_TIME_ZERO_QUOTA_EXPIRED");
+        gateway.quotaMaximum = 2;
+        expect(()->cadence.decide(p,publication,ref,true),"SOURCE_API_QUOTA_EXCEEDED");
+        gateway.quotaMaximum = 3;
+        assertThat(cadence.decide(p,publication,ref,true).activate()).isTrue();
+        assertThat(db.sql("select receipt_id from ouf_onboarding.api_conversation_cadence where publication_id=:p")
+            .param("p",publication).query(UUID.class).single()).isEqualTo(pausedReceipt);
+        resumed = reviews.claimActivation(p,challenge,approval);
+        assertThat(resumed.generation()).isGreaterThan(claim.generation());
+      }
       var publisher=new OnboardingService.Actor("ingestion-fixture","SERVICE",Set.of("ouf.ingestion.configuration.attest"));
       onboarding.attestIngestionCompatibility(source,version,true,"fixture",publisher,"compatible");
-      onboarding.activate(source,version,human,"activate");
+      if (resumed == null) onboarding.activate(source,version,human,"activate");
+      else reviews.finishActivation(p,resumed,"test-auth");
       assertThat(cadence.decide(p,publication,ref,true).activate()).isFalse();
       var receipt=db.sql("select receipt_id from ouf_onboarding.api_conversation_cadence where publication_id=:p")
           .param("p",publication).query(UUID.class).single();
@@ -235,9 +268,25 @@ class SourceApiRuntimeTest {
       var proof=new SourceApiCadence.RunReceipt(publication,ref,receipt,run,"api-position:fixture/1",true,true);
       assertThat(cadence.observeRun(TENANT,source,proof)).isEqualTo(cadence.observeRun(TENANT,source,proof));
       publications.put(collection,Map.of("source",source,"version",version,"ref",ref,"unit",unitProfileRef));
+      gateway.quotaMaximum = 4;
     }
     assertThat(conversation.open(p,practice,null)).containsEntry("state","SELECTION_COMPLETE");
     assertThat(db.sql("select count(*) from ouf_onboarding.published_configuration").query(Long.class).single()).isEqualTo(2);
+
+    var another = conversation.register(p,endpoint,UUID.randomUUID());
+    var anotherPractice = UUID.fromString((String)another.get("practiceRef"));
+    var anotherChallenge = UUID.fromString(java.net.URI.create((String)another.get("reviewUrl")).getPath().split("/")[5]);
+    var anotherBinding = conversation.storeCredential(p,anotherChallenge,UUID.randomUUID().toString().getBytes(StandardCharsets.US_ASCII));
+    var bound = conversation.select(p,anotherPractice,BINDING,order,((Number)anotherBinding.get("expectedVersion")).longValue(),
+        UUID.randomUUID(),"select-existing");
+    assertThat(map(bound.get("next"))).containsEntry("tool","source.onboarding.read");
+    for (var collection : order) {
+      var source = (String)publications.get(collection).get("source");
+      conversation.projectLatest(p,source,reviews.readLatest(p,source));
+      assertThat(conversation.open(p,anotherPractice,null)).containsEntry("state",
+          collection.equals("edicole") ? "NEXT_COLLECTION" : "SELECTION_COMPLETE");
+    }
+    assertThat(db.sql("select count(*) from ouf_onboarding.api_conversation_cadence").query(Long.class).single()).isEqualTo(2);
 
     var edicole=publications.get("edicole");
     String source=(String)edicole.get("source");
@@ -259,8 +308,29 @@ class SourceApiRuntimeTest {
     assertThat(map(request.get("sourceAPI"))).containsEntry("state","REVISION_PENDING");
     var repeatedRevision=notices.prepare(p,revision,"schema-replay");
     assertThat(repeatedRevision.get("onboardingVersionId")).isEqualTo(request.get("onboardingVersionId"));
-    notice.put("state","RESOLVED");
+    var staleChallenge=(UUID)request.get("challengeId");
+    var staleDecision=new ManagedOnboardingReviewService.Decision((String)request.get("configurationHash"),
+        ((Number)request.get("lockVersion")).longValue());
+    String newerRef="api-schema:fixture/v3";
     notice.put("observedAt",observedAt.plusSeconds(1).toString());
+    notice.put("observedSchema",Map.of("schemaVersion","v3","fieldsSha256",fields));
+    notices.report(TENANT,source,newerRef,fields,notice);
+    expect(()->reviews.humanAction(p,staleChallenge,"confirm",staleDecision,"test-auth"),"ONB_API_SCHEMA_OBSERVATION_CHANGED");
+    expect(()->notices.prepare(p,revision,"stale-replay"),"ONB_API_SCHEMA_OBSERVATION_CHANGED");
+    gateway.answer=source(order,"v3","v3");
+    var newerRevision=new SourceApiSchemaNotices.Prepare(source,revision.parentVersionId(),revision.expectedVersion(),
+        revision.configurationHash(),UUID.randomUUID().toString(),revision.publicationEffect(),revision.incidentKey(),newerRef,revision.unitProfileRef());
+    assertThat(notices.prepare(p,newerRevision,"newer-review").get("onboardingVersionId")).isNotEqualTo(request.get("onboardingVersionId"));
+    notice.put("observedAt",observedAt.plusSeconds(2).toString());
+    notice.put("observedSchema",Map.of("schemaVersion","v2","fieldsSha256",fields));
+    notices.report(TENANT,source,observedRef,fields,notice);
+    expect(()->notices.prepare(p,revision,"stale-even-after-return"),"ONB_API_SCHEMA_OBSERVATION_CHANGED");
+    gateway.answer=source(order,"v2","v2");
+    var returnedRevision=new SourceApiSchemaNotices.Prepare(source,revision.parentVersionId(),revision.expectedVersion(),
+        revision.configurationHash(),UUID.randomUUID().toString(),revision.publicationEffect(),revision.incidentKey(),observedRef,revision.unitProfileRef());
+    assertThat(notices.prepare(p,returnedRevision,"returned-schema").get("onboardingVersionId")).isNotEqualTo(request.get("onboardingVersionId"));
+    notice.put("state","RESOLVED");
+    notice.put("observedAt",observedAt.plusSeconds(3).toString());
     notice.put("confirmedCheckpointRef","api-position:fixture/1");
     expect(()->notices.report(TENANT,source,observedRef,fields,notice),"ONB_API_SCHEMA_RESOLUTION_UNATTESTED");
     notice.put("confirmedCheckpointRef","api-position:fixture/2");
@@ -506,6 +576,32 @@ class SourceApiRuntimeTest {
     assertThatThrownBy(() -> service.prepare(TENANT, ALICE, args("edicole", "s", null, UUID.fromString("00000000-0000-1000-8000-000000000001")), "c"))
         .isInstanceOf(IllegalArgumentException.class);
     assertThat(gateway.calls).isEmpty();
+  }
+
+  @Test void legacyPrepareRejectsOpaqueThsCredentialsBeforeSavingAnIntent() throws Exception {
+    for (var field : List.of("name","owner")) {
+      var args = (com.fasterxml.jackson.databind.node.ObjectNode)args("edicole","api-opaque",null,UUID.randomUUID());
+      args.put(field, UUID.randomUUID().toString());
+      expect(()->service.prepare(TENANT,ALICE,args,"opaque-metadata"),"ONB_API_PLAINTEXT_FORBIDDEN");
+    }
+    assertThat(gateway.calls).isEmpty();
+    assertThat(db.sql("select count(*) from ouf_onboarding.api_prepare_intent").query(Long.class).single()).isZero();
+    assertThat(db.sql("select count(*) from ouf_onboarding.source").query(Long.class).single()).isZero();
+  }
+
+  @Test void custodyCanReopenTheSameFormAfterReservationWithoutADepositWrite() {
+    setGrants(true);
+    var p = principal(ALICE,SourceApiConversation.REGISTRATION);
+    var opened = conversation.register(p,"https://vertical.example",UUID.randomUUID());
+    var practice = UUID.fromString((String)opened.get("practiceRef"));
+    var challenge = db.sql("select credential_challenge from ouf_onboarding.api_conversation where practice_id=:p")
+        .param("p",practice).query(UUID.class).single();
+    db.sql("update ouf_onboarding.api_conversation set credential_state='CUSTODY_PENDING' where practice_id=:p")
+        .param("p",practice).update();
+    var recovered = conversation.reconcileCredential(p,challenge);
+    assertThat(recovered).containsEntry("state","CREDENTIAL_REQUIRED").containsEntry("expiresAt",opened.get("expiresAt"));
+    assertThat(conversation.storeCredential(p,challenge,UUID.randomUUID().toString().getBytes(StandardCharsets.US_ASCII)))
+        .containsEntry("state","BINDING_AVAILABLE");
   }
 
   @Test void catalogueIsPaginatedDerivesArgumentsAndShowsBoundSourcesOnlyToTheirOwner() throws Exception {

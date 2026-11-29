@@ -144,7 +144,8 @@ public class SourceApiService {
     out.put("bindingRef", bindingRef);
     out.put("collection", entry.collection());
     out.put("sourceId", slug);
-    out.put("name", entry.title().length() > 256 ? entry.title().substring(0, 256) : entry.title());
+    var title = entry.title().length() > 256 ? entry.title().substring(0, 256) : entry.title();
+    out.put("name", opaqueCredential(title) ? "Collezione " + entry.collection() : title);
     out.put("owner", defaultOwner);
     return out;
   }
@@ -272,7 +273,7 @@ public class SourceApiService {
 
   PrepareRequest prepareRequest(JsonNode args) {
     if (args == null || !args.isObject()) throw new IllegalArgumentException("Invalid prepare arguments");
-    forbidPlaintext(args);
+    forbidPreparePlaintext(args);
     for (var names = args.fieldNames(); names.hasNext();) if (!PREPARE_KEYS.contains(names.next())) throw new IllegalArgumentException("Invalid prepare arguments");
     String binding = SourceApiSchema.text(args, "bindingRef"), collection = SourceApiSchema.text(args, "collection"),
         source = SourceApiSchema.text(args, "sourceId"), name = SourceApiSchema.text(args, "name"),
@@ -290,6 +291,13 @@ public class SourceApiService {
   }
 
   public static void forbidPlaintextArguments(JsonNode node) { forbidPlaintext(node); }
+
+  public static void forbidPreparePlaintext(JsonNode args) {
+    forbidPlaintext(args);
+    if (args == null) return;
+    if (opaqueCredential(args.path("name").textValue()) || opaqueCredential(args.path("owner").textValue()))
+      throw failure(HttpStatus.UNPROCESSABLE_ENTITY, "ONB_API_PLAINTEXT_FORBIDDEN", false);
+  }
 
   public static void forbidRegistrationPlaintext(JsonNode node) {
     var arguments = ((com.fasterxml.jackson.databind.node.ObjectNode)node).deepCopy();
@@ -322,6 +330,10 @@ public class SourceApiService {
     return value.indexOf('@') >= 0 || value.indexOf('?') >= 0 || value.indexOf('#') >= 0
         || SECRET_VALUE.matcher(java.net.URLDecoder.decode(value.replace("+", "%2B").replaceAll("%(?![0-9a-fA-F]{2})", "%25"),
             StandardCharsets.UTF_8)).find();
+  }
+
+  private static boolean opaqueCredential(String value) {
+    return value != null && SourceApiFileCustody.validSecret(value.strip().getBytes(StandardCharsets.UTF_8));
   }
 
   record SchemaRead(SourceApiSchema.Entry entry, SourceApiSchema.Schema schema) {}
