@@ -14,9 +14,17 @@ central_retry_opts=(
 
 if [[ "${1:-}" == --warm-sdk-maven ]]; then
   sdk_maven=${2:?Missing SDK Maven repository path}
+  maven_image=$(awk '$1 == "FROM" && $3 == "AS" && $4 == "build" { print $2; exit }' Dockerfile)
+  test -n "$maven_image"
+  mkdir -p "$sdk_maven"
+  # Write repository provenance with the same Maven Resolver as the image builds.
   # Share external dependencies. Each image installs its SDK from its own verified sources.
-  MAVEN_OPTS="${MAVEN_OPTS:-} ${central_retry_opts[*]}" exec bash scripts/install-authorization-sdk.sh \
-    "-Dmaven.repo.local=$sdk_maven" -Dmaven.install.skip=true
+  exec docker run --rm --user "$(id -u):$(id -g)" \
+    --env HOME=/tmp --env "MAVEN_OPTS=-Duser.home=/tmp ${central_retry_opts[*]}" \
+    --mount "type=bind,source=$PWD,target=/build" \
+    --mount "type=bind,source=$(realpath "$sdk_maven"),target=/maven-repository" \
+    --workdir /build --entrypoint bash "$maven_image" scripts/install-authorization-sdk.sh \
+    -Dmaven.repo.local=/maven-repository -Dmaven.install.skip=true
 fi
 
 ref=${PREDECESSOR:-20e90de2d8e6aee541243de2abba5a235adb1def}
