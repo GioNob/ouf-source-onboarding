@@ -638,7 +638,7 @@ public class SourceApiConversation {
   static DomainFailure conflict(String code) { return SourceApiService.failure(HttpStatus.CONFLICT, code, false); }
   static DomainFailure unavailable(String code) { return SourceApiService.failure(HttpStatus.SERVICE_UNAVAILABLE, code, false); }
   static IllegalArgumentException invalid() { return new IllegalArgumentException("Invalid source API arguments"); }
-  static String ref(Map<String,Object> body, String key, String pattern) {
+  static String ref(Map<?,?> body, String key, String pattern) {
     if (!(body.get(key) instanceof String value) || !value.matches(pattern)) throw unavailable("SOURCE_RESPONSE_INVALID");
     return value;
   }
