@@ -41,9 +41,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-${{ hashFiles('**/pom.xml') }}-${{ matrix.predecessor }}
       - name: Build both revisions and exercise the return on candidate data
         env:
           PREDECESSOR: ${{ matrix.predecessor }}
           CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           OUF_ONB_DB_PASSWORD: local-ci-only
+          MAVEN_OPTS: >-
+            -Daether.connector.http.retryHandler.count=5
+            -Daether.connector.http.retryHandler.interval=5000
+            -Daether.connector.http.retryHandler.serviceUnavailable=429,503
         run: bash scripts/ci/predecessor-return.sh

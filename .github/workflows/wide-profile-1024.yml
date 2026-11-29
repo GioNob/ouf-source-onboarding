@@ -20,6 +20,14 @@ jobs:
       OUF_ONB_DB_URL: jdbc:postgresql://localhost:5432/ouf_onboarding
       OUF_ONB_DB_USER: ouf_onboarding
       OUF_ONB_DB_PASSWORD: ci-only-password
+      MAVEN_OPTS: >-
+        -Daether.transport.http.retryHandler.count=5
+        -Daether.transport.http.retryHandler.interval=5000
+        -Daether.transport.http.retryHandler.intervalMax=1800000
+        -Daether.transport.http.retryHandler.serviceUnavailable=429,502,503,504
+        -Daether.connector.http.retryHandler.count=5
+        -Daether.connector.http.retryHandler.interval=5000
+        -Daether.connector.http.retryHandler.serviceUnavailable=429,503
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4

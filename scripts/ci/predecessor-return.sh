@@ -10,11 +10,16 @@ test "$candidate" = "${GITHUB_SHA:-$candidate}"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+cache_build="$(dirname "${BASH_SOURCE[0]}")/docker-build-with-maven-cache.sh"
 build_revision() {
   local sha=$1 dir="$work/$1"
   mkdir "$dir"
   git archive "$sha" | tar -x -C "$dir"
-  docker build --iidfile "$dir.iid" --label "org.opencontainers.image.revision=$sha" "$dir"
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    bash "$cache_build" "$dir" --iidfile "$dir.iid" --label "org.opencontainers.image.revision=$sha"
+  else
+    docker build --iidfile "$dir.iid" --label "org.opencontainers.image.revision=$sha" "$dir"
+  fi
   local image
   image=$(cat "$dir.iid")
   test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$sha"
