@@ -70,7 +70,7 @@ V47 stores each unit’s source in `ouf_onboarding.managed_file_unit_binding`, k
 
 ## Source API registration (D-065, D-080, task-61j)
 
-V49 follows V47 (62b) and V48 (62f, managed profile operation). Registration, snapshots and successful prepare receipts are immutable. The candidate also journals command intent, draft creation and fetch recovery.
+V50 follows V47 (62b), V48 (62f, managed profile operation) and V49 (D-104, mandate registry). Registration, snapshots and successful prepare receipts are immutable. The candidate also journals command intent, draft creation and fetch recovery.
 
 - `ouf_onboarding.api_unit_snapshot`: one `SCHEMA_ONLY` profile per `source.api.prepare`, `READY` or `REJECTED`. It holds the whitelisted declarations and ordered schema fields, the unit profile (`collection:0`), the normalized extraction of `ouf.delta-position.v1` §11 and the readiness findings. `profile_version` grows per (`tenant_id`, `binding_ref`, `collection`).
 - `ouf_onboarding.api_unit_registration`: the pair (`binding_ref`, `collection`) bound to one `source_id` in the tenant. Only a `READY` prepare writes it, together with the `EXTERNAL_API`/`PULL` row in `ouf_onboarding.source`.

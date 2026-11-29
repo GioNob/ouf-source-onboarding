@@ -26,6 +26,8 @@ const LATEST = String(MIGRATIONS.at(-1).version);
 assert.deepEqual(MIGRATIONS.filter(item => item.version >= 44 && item.version <= 47).map(item => item.script),
   ['V44__managed_profile_distinct_values.sql', 'V45__managed_value_map_preparation.sql',
     'V46__managed_file_handoff.sql', 'V47__managed_file_unit_binding.sql']);
+assert.deepEqual(MIGRATIONS.filter(item => item.version === 50).map(item => item.script),
+  ['V50__api_unit_registration.sql']);
 function sql(query) {
   return docker('exec', db, 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1', '-U', user, '-d', user, '-c', query);
 }

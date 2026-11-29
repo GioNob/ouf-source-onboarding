@@ -73,7 +73,7 @@ The repository can verify module-local behavior and contracts. It cannot truthfu
 
 | PET area | Status | Implementation evidence | Verification |
 |---|---|---|---|
-| External API source registration by governed reference only (no URL, no credential in chat or bundle) | IMPLEMENTED | `SourceApiService`, `SourceApiMcpApi`, V49, `ONB_API_PLAINTEXT_FORBIDDEN` | `SourceApiRuntimeTest`, `SourceApiMcpApiTest` |
+| External API source registration by governed reference only (no URL, no credential in chat or bundle) | IMPLEMENTED | `SourceApiService`, `SourceApiMcpApi`, V50, `ONB_API_PLAINTEXT_FORBIDDEN` | `SourceApiRuntimeTest`, `SourceApiMcpApiTest` |
 | Schema-only profile of an API collection with immutable snapshots and `unitProfileRef` checks | IMPLEMENTED | `SourceApiSchema`, `api_unit_snapshot`, `SourceApiService.verify` | `SourceApiRuntimeTest` (UNIT pages, owner checks), `SourceApiReadinessTest` (fieldsSha256 vector, field order) |
 | PULL readiness of the source guarantees (key, types, modes, lateness, bootstrap, deletions, reconciliation, retention) | IMPLEMENTED | `SourceApiReadiness` | `SourceApiReadinessTest`, one positive and one negative case per code |
 | One source per collection in the tenant, idempotent prepare and owner-proven visibility | IMPLEMENTED | `api_unit_registration`, `api_prepare_command`, advisory locks | `SourceApiRuntimeTest` |
