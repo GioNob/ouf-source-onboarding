@@ -114,6 +114,7 @@ public class IamSecurityConfiguration {
             "/api/trusted-human/v1/approval-challenges/**",
             "/api/onboarding/v1/sources/**",
             "/api/onboarding/v1/managed-files/**",
+            "/api/onboarding/v1/source-api/recovery/**",
             "/api/managed-sources/v1/files",
             "/api/internal/v1/onboarding/managed-files/content",
             "/api/internal/v1/onboarding/compatibility/ingestion-runtime",

@@ -83,52 +83,20 @@ public final class ManagedFileExecutionProposal {
     require(existing!=null && asset!=null && proposal!=null && tenant!=null && !tenant.isBlank());
     Map<String,Object> config=copy(existing),extraction=object(config,"extractionProfile"),runtime=object(extraction,"runtime");
     Map<String,Object> semantic=object(config,"semanticMapping"),source=object(semantic,"sourceType"),bundle=object(config,"bundle");
-    String sourceId=text(source,"sourceId"),assetId=text(runtime,"assetId"),profileId=text(runtime,"fileProfileId");
-    require("FILE".equals(source.get("typeCode")) && sourceId.equals(extraction.get("sourceId"))
-        && sourceId.equals(object(bundle,"source").get("sourceId"))
-        && "INTERNAL_MANAGED".equals(object(bundle,"source").get("sourceKind"))
-        && "MANAGED".equals(object(bundle,"source").get("acquisitionMode"))
-        && "MANAGED".equals(runtime.get("mode")));
+    String sourceId=text(source,"sourceId");
+    boolean collection="COLLECTION".equals(runtime.get("unitKind"));
     boolean layer="LAYER".equals(runtime.get("unitKind")),sheet="SHEET".equals(runtime.get("unitKind"));
-    boolean explicit=UNIT_CONTRACT.equals(proposal.contract());
-    require(explicit || proposal.contract()==null && !layer && !sheet);
-    require((layer?"ONE_FEATURE_ONE_SOURCE_OBJECT":"ONE_ROW_ONE_SOURCE_OBJECT").equals(runtime.get("recordModel")));
-    if(sheet || layer) {
-      require(!runtime.containsKey("csvDelimiter") && (sheet?"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":"application/geopackage+sqlite3").equals(asset.get("media_type")));
-      String ref=text(runtime,"unitRef");
-      require(ref.matches((sheet?"sheet":"layer")+":(0|[1-9][0-9]{0,3})")
-          && ref.equals(object(object(extraction,"selection"),"unitProfileRef").get("unitRef")));
-      var read=object(runtime,"readParameters");
-      keys(read,sheet?"xlsx":"geopackage");
-      if(sheet){
-        var xlsx=object(read,"xlsx");
-        if(xlsx.containsKey("timeZone")){
-          keys(xlsx,"sheet","sheetIndex","headerRow","dateSystem","timeZone","cellText");
-          try { java.time.ZoneId.of(text(xlsx,"timeZone")); } catch(java.time.DateTimeException invalidZone) { throw invalid(); }
-        }else keys(xlsx,"sheet","sheetIndex","headerRow","dateSystem","cellText");
-        text(xlsx,"sheet");integer(xlsx.get("sheetIndex"),0,Integer.MAX_VALUE);integer(xlsx.get("headerRow"),1,1048576);
-        require(!runtime.containsKey("sheet") && !runtime.containsKey("layer") && Set.of("1900","1904").contains(text(xlsx,"dateSystem"))
-            && "ouf.xlsx-cell-text.v1".equals(xlsx.get("cellText")));
-      }else{
-        var gpkg=object(read,"geopackage");keys(gpkg,"layer","sourceCrs","geometryColumn");
-        for(String key:gpkg.keySet())require(text(runtime,key).equals(gpkg.get(key)));
-      }
-    }else{
-      require(!asset.containsKey("media_type") || "text/csv".equals(asset.get("media_type")));
-      require(!runtime.containsKey("format") && !runtime.containsKey("unitRef") && !runtime.containsKey("unitKind")
-          && !runtime.containsKey("readParameters") && !runtime.containsKey("layer") && Set.of(",",";").contains(text(runtime,"csvDelimiter")));
-    }
-    require(assetId.equals(String.valueOf(asset.get("asset_id")))
-        && sourceId.equals(asset.get("source_id"))
-        && text(runtime,"stagingRef").equals(asset.get("staging_ref"))
-        && text(runtime,"contentHash").equals(asset.get("content_hash"))
-        && assetId.equals(object(extraction,"selection").get("assetId"))
-        && profileId.equals(object(extraction,"selection").get("fileProfileId")));
-    require(text(bundle,"schemaRef").equals("profile://managed-files/"+assetId+"/profiles/"+profileId));
-    long size=integer(asset.get("size_bytes"),1,10_485_760);
+    long size=0;
+    if(collection) {
+      require("COLLECTION".equals(source.get("typeCode")) && SourceApiSchema.UNIT_REF.equals(runtime.get("unitRef"))
+          && "ONE_ITEM_ONE_SOURCE_OBJECT".equals(runtime.get("recordModel"))
+          && (proposal.contract()==null || UNIT_CONTRACT.equals(proposal.contract()))
+          && sourceId.equals(extraction.get("sourceId")) && sourceId.equals(object(bundle,"source").get("sourceId"))
+          && "EXTERNAL_API".equals(object(bundle,"source").get("sourceKind")) && "PULL".equals(object(bundle,"source").get("acquisitionMode")));
+    } else size=verifyFile(extraction,runtime,source,bundle,asset,sourceId,proposal,layer,sheet);
     Limits limits=proposal.limits();require(limits!=null);
     integer(limits.maxRows(),1,1_000_000);integer(limits.maxColumns(),1,10_000);integer(limits.maxCellChars(),1,1_000_000);
-    List<?> fields=list(object(extraction,"projection").get("FILE"),1,ManagedFileLimits.MAX_COLUMNS);
+    List<?> fields=list(object(extraction,"projection").get(source.get("typeCode")),1,ManagedFileLimits.MAX_COLUMNS);
     require(fields.size()<=limits.maxColumns() && new HashSet<>(fields).size()==fields.size());
     Set<String> mapped=new LinkedHashSet<>(),mappedFields=new LinkedHashSet<>(),classes=new LinkedHashSet<>();
     Map<String,String> declaredDatatypes=new HashMap<>();
@@ -207,11 +175,64 @@ public final class ManagedFileExecutionProposal {
     execution.put("adapterRuntimeVersion","1.0.0");execution.put("sourceSchemaRef",text(bundle,"schemaRef"));
     execution.put("sourceSchemaId",sourceId);execution.put("sourceSchemaVersion",text(extraction,"version"));
     execution.put("semanticPublicationSetRef",publication);execution.put("adapterProfileRef",layer?"adapter://managed-geopackage/1":sheet?"adapter://managed-xlsx/1":"adapter://managed-tabular/1");
-    execution.put("observationPolicy","ACQUISITION_TIME");execution.put("expectedSize",size);
+    execution.put("observationPolicy","ACQUISITION_TIME");
+    if(collection) {
+      execution.put("acquisitionMode",SourceApiCompilation.ACQUISITION_MODE);
+      execution.put("adapterId",SourceApiCompilation.ADAPTER_ID);
+      execution.put("adapterProfileRef",SourceApiCompilation.ADAPTER_PROFILE_REF);
+      execution.put("sourceSchemaVersion",object(extraction,"sync").get("schemaVersion"));
+      execution.put("readParameters",runtime.get("readParameters"));
+    } else execution.put("expectedSize",size);
     execution.put("maxRows",limits.maxRows());execution.put("maxColumns",limits.maxColumns());execution.put("maxCellChars",limits.maxCellChars());
     execution.put("mappingRefs",List.of(text(semantic,"mappingId")));execution.put("authorityPolicyRef",text(materialization,"policyRef"));
     runtime.put("execution",execution);runtime.put("udp",udp);
     return config;
+  }
+
+  private static long verifyFile(Map<String,Object> extraction,Map<String,Object> runtime,Map<String,Object> source,
+      Map<String,Object> bundle,Map<String,Object> asset,String sourceId,Proposal proposal,boolean layer,boolean sheet) {
+    String assetId=text(runtime,"assetId"),profileId=text(runtime,"fileProfileId");
+    require("FILE".equals(source.get("typeCode")) && sourceId.equals(extraction.get("sourceId"))
+        && sourceId.equals(object(bundle,"source").get("sourceId"))
+        && "INTERNAL_MANAGED".equals(object(bundle,"source").get("sourceKind"))
+        && "MANAGED".equals(object(bundle,"source").get("acquisitionMode"))
+        && "MANAGED".equals(runtime.get("mode")));
+    boolean explicit=UNIT_CONTRACT.equals(proposal.contract());
+    require(explicit || proposal.contract()==null && !layer && !sheet);
+    require((layer?"ONE_FEATURE_ONE_SOURCE_OBJECT":"ONE_ROW_ONE_SOURCE_OBJECT").equals(runtime.get("recordModel")));
+    if(sheet || layer) {
+      require(!runtime.containsKey("csvDelimiter") && (sheet?"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":"application/geopackage+sqlite3").equals(asset.get("media_type")));
+      String ref=text(runtime,"unitRef");
+      require(ref.matches((sheet?"sheet":"layer")+":(0|[1-9][0-9]{0,3})")
+          && ref.equals(object(object(extraction,"selection"),"unitProfileRef").get("unitRef")));
+      var read=object(runtime,"readParameters");
+      keys(read,sheet?"xlsx":"geopackage");
+      if(sheet){
+        var xlsx=object(read,"xlsx");
+        if(xlsx.containsKey("timeZone")){
+          keys(xlsx,"sheet","sheetIndex","headerRow","dateSystem","timeZone","cellText");
+          try { java.time.ZoneId.of(text(xlsx,"timeZone")); } catch(java.time.DateTimeException invalidZone) { throw invalid(); }
+        }else keys(xlsx,"sheet","sheetIndex","headerRow","dateSystem","cellText");
+        text(xlsx,"sheet");integer(xlsx.get("sheetIndex"),0,Integer.MAX_VALUE);integer(xlsx.get("headerRow"),1,1048576);
+        require(!runtime.containsKey("sheet") && !runtime.containsKey("layer") && Set.of("1900","1904").contains(text(xlsx,"dateSystem"))
+            && "ouf.xlsx-cell-text.v1".equals(xlsx.get("cellText")));
+      }else{
+        var gpkg=object(read,"geopackage");keys(gpkg,"layer","sourceCrs","geometryColumn");
+        for(String key:gpkg.keySet())require(text(runtime,key).equals(gpkg.get(key)));
+      }
+    }else{
+      require(!asset.containsKey("media_type") || "text/csv".equals(asset.get("media_type")));
+      require(!runtime.containsKey("format") && !runtime.containsKey("unitRef") && !runtime.containsKey("unitKind")
+          && !runtime.containsKey("readParameters") && !runtime.containsKey("layer") && Set.of(",",";").contains(text(runtime,"csvDelimiter")));
+    }
+    require(assetId.equals(String.valueOf(asset.get("asset_id")))
+        && sourceId.equals(asset.get("source_id"))
+        && text(runtime,"stagingRef").equals(asset.get("staging_ref"))
+        && text(runtime,"contentHash").equals(asset.get("content_hash"))
+        && assetId.equals(object(extraction,"selection").get("assetId"))
+        && profileId.equals(object(extraction,"selection").get("fileProfileId")));
+    require(text(bundle,"schemaRef").equals("profile://managed-files/"+assetId+"/profiles/"+profileId));
+    return integer(asset.get("size_bytes"),1,10_485_760);
   }
   static void bind(Map<String,Object> config,Map<String,Object> semantic,List<SemanticBinding> supplied,String publication,
       Set<String> classes,Set<String> mapped,Set<String> typeRefs,Set<String> compositionTargets,Set<String> valueMapRefs){

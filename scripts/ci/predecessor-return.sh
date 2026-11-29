@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ref=${PREDECESSOR:-82aabaa46eb015e79441b249b4308787866f34c0}
+ref=${PREDECESSOR:-20e90de2d8e6aee541243de2abba5a235adb1def}
 [[ "$ref" =~ ^[0-9a-fA-F]{7,40}$ ]] || { echo 'Expected a predecessor commit SHA' >&2; exit 1; }
 previous=$(git rev-parse --verify "${ref}^{commit}")
 candidate=$(git rev-parse --verify 'HEAD^{commit}')
@@ -20,6 +20,12 @@ build_revision() {
   test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$sha"
   echo "Verified revision $sha, image $image"
 }
-build_revision "$previous"
+if [[ "$previous" == 20e90de2d8e6aee541243de2abba5a235adb1def ]]; then
+  previous_image=${PREDECESSOR_IMAGE_ID:?Missing governed image ID}
+  test "$(docker image inspect --format '{{.Id}}' "$previous_image")" = "$previous_image"
+else
+  build_revision "$previous"
+  previous_image=$(cat "$work/$previous.iid")
+fi
 build_revision "$candidate"
-node scripts/ci/predecessor-return.mjs "$(cat "$work/$previous.iid")" "$(cat "$work/$candidate.iid")"
+node scripts/ci/predecessor-return.mjs "$previous_image" "$(cat "$work/$candidate.iid")"

@@ -8,18 +8,27 @@ on:
       predecessor:
         description: Deployed predecessor commit (abbreviated or full SHA)
         type: string
-        default: '82aabaa'
+        default: '20e90de2d8e6aee541243de2abba5a235adb1def'
         required: true
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   predecessor-return:
     strategy:
       fail-fast: false
       matrix:
-        predecessor: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.predecessor) || '["a54de876","9eeff596","82aabaa"]') }}
+        predecessor: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.predecessor) || '["a54de876","9eeff596","82aabaa","20e90de2d8e6aee541243de2abba5a235adb1def"]') }}
+    # ONB-58P-01 / D-080: immagine governata di Onboarding #81 in esercizio (DN-L1-4).
+    env:
+      PREDECESSOR_MODULE: onboarding
+      PREDECESSOR_COMMIT: '20e90de2d8e6aee541243de2abba5a235adb1def'
+      PREDECESSOR_RUN: '45386515847'
+      PREDECESSOR_ARTIFACT: '14917601146'
+      PREDECESSOR_ZIP_SHA256: '79cf75390d5ba9d22549d2354fd0ba2d9a5ca967b2e82ff767377142f52ff56e'
+      PREDECESSOR_IMAGE_ID: 'sha256:cb536c8a105d1e7797a810ad447aed64da76fe9a9cf2a6c572407ae0851c9084'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     services:
@@ -41,7 +50,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Build both revisions and exercise the return on candidate data
+      - name: Acquire the deployed Onboarding image
+        if: startsWith(env.PREDECESSOR_COMMIT, matrix.predecessor)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/predecessor-image.py
+      - name: Exercise the return on candidate data
         env:
           PREDECESSOR: ${{ matrix.predecessor }}
           CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}

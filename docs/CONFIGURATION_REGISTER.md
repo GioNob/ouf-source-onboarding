@@ -67,3 +67,25 @@ Publication carries the approved pair at `semanticMapping.targetClasses[].catego
 V47 stores each unit’s source in `ouf_onboarding.managed_file_unit_binding`, keyed by `(asset_id, unit_ref)`. The DRAFT transaction also retains the first source in `managed_file_asset.source_id`. The `managed_file_effective_binding` view resolves predecessor writes from retained selections.
 
 `ouf.onboarding.units.multiple-sources-per-asset` (`OUF_ONB_UNITS_MULTIPLE_SOURCES_PER_ASSET`) defaults to `false`. Enable it through the approved installation profile only once the rollback predecessor reads unit bindings.
+
+## Source API registration (D-065, D-080, task-61j)
+
+V49 follows V47 (62b) and V48 (62f, managed profile operation). Registration, snapshots and successful prepare receipts are immutable. The candidate also journals command intent, draft creation and fetch recovery.
+
+- `ouf_onboarding.api_unit_snapshot`: one `SCHEMA_ONLY` profile per `source.api.prepare`, `READY` or `REJECTED`. It holds the whitelisted declarations and ordered schema fields, the unit profile (`collection:0`), the normalized extraction of `ouf.delta-position.v1` §11 and the readiness findings. `profile_version` grows per (`tenant_id`, `binding_ref`, `collection`).
+- `ouf_onboarding.api_unit_registration`: the pair (`binding_ref`, `collection`) bound to one `source_id` in the tenant. Only a `READY` prepare writes it, together with the `EXTERNAL_API`/`PULL` row in `ouf_onboarding.source`.
+- `ouf_onboarding.api_prepare_command`: idempotency of `commandKey` per tenant and subject, with the request hash.
+
+- `api_prepare_intent` binds the request hash before the first fetch and retains permanent no-profile failures. `api_draft_command` identifies the DRAFT created for an authorized create command.
+- `api_fetch_recovery` stores the attempt counter, deadline, next attempt, last safe code and fence per workload tenant, binding and resource. A poll consumes a new attempt only after the wait. The v3 default budget covers 128 attempts and 24 hours. Exhaustion persists across restarts.
+
+Installation parameters:
+
+- `ouf.onboarding.source-api.workload-tenant` identifies the tenant of the configured workload token. The caller must match this tenant before the remote fetch.
+- `ouf.onboarding.source-api.binding-titles.<binding-id>` is the public display title projected from the governed binding configuration. Review requires a title frozen at prepare. `ouf.onboarding.source-api.snapshot-guarantees.<binding-id>` retains the operator-verified declarations `RESUME` and, for explicit deletions, `EXPLICIT_DELETES` for sources offering snapshots. They represent the final snapshot page and retained delete semantics that the catalogue and schema endpoints cannot demonstrate. No source items are fetched during preparation.
+- `ouf.onboarding.source-api.time-zone` supplies the scheduled policy zone (default UTC). Profile v1 uses the scheduled validator's maximum of 100 execution retries and a 24-hour elapsed limit.
+- `ouf.onboarding.default-owner` (`OUF_ONB_DEFAULT_OWNER`): `owner` of the derived `prepareArguments`. Empty refuses `source.api.collections.read` with `ONB_API_DEFAULT_OWNER_REQUIRED`.
+- `ouf.onboarding.source-api.gateway-base-url`, `ouf.onboarding.source-api.token-file`, `ouf.onboarding.source-api.fetch-path` (default `/internal/sources/v1/fetch`), `ouf.onboarding.source-api.timeout` (default `PT25S`, at most `PT60S`) and `ouf.onboarding.source-api.max-response-bytes` (default 5000000). Without the base URL the routes answer `ONB_API_FETCH_UNCONFIGURED`. The token file holds the Onboarding workload token; the binding credential stays in the Gateway (`ouf.source-api.v1` §2.1).
+- The capabilities `ouf.source.api.collections.read`, `ouf.source.api.prepare` and `ouf.source.api.read` are registered at release from `catalogue/source-api-capabilities.json`. They become usable only after the THS confirmation of the grants (D-071).
+
+Recovery: the snapshots and registrations are part of the Onboarding database backup. They contain no credential and no origin, only the governed `bindingRef`.

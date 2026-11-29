@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   java21-postgresql17:
@@ -66,6 +67,40 @@ jobs:
           bash scripts/install-authorization-sdk.sh
           export OUF_GATEWAY_PAIRWISE_ROOT="$PWD/.pairwise/permission-gateway"
           timeout --signal=TERM --kill-after=30s 20m mvn -B -ntp clean verify
+      - uses: actions/checkout@v4
+        with:
+          repository: GioNob/ouf-ingestion-runtime
+          ref: c91d215202dcfb15ba6688bad912f1e37fb91d0a
+          path: .pairwise/ingestion-predecessor
+          persist-credentials: false
+      - name: Validate owner transitions against ouf.next-step.v1
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from jsonschema import Draft202012Validator, FormatChecker
+          schema = json.loads(Path('contracts/contract-next-step-v1.json').read_text())
+          validator = Draft202012Validator(schema, format_checker=FormatChecker())
+          for filename in ('source-api-next-steps.json', 'source-api-error-steps.json'):
+              for step in json.loads((Path('target') / filename).read_text()):
+                  validator.validate(step)
+          PY
+      - name: Acquire the governed Ingestion image of PR 56
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREDECESSOR_MODULE: ingestion
+          PREDECESSOR_CHECKOUT: .pairwise/ingestion-predecessor
+          PREDECESSOR_COMMIT: c91d215202dcfb15ba6688bad912f1e37fb91d0a
+          PREDECESSOR_RUN: '45081139778'
+          PREDECESSOR_ARTIFACT: '14778050143'
+          PREDECESSOR_ZIP_SHA256: 5a57d5c6c004bc0055e1beac2f486b4a7b08bb30317c24131f995a7687dad0d1
+          PREDECESSOR_IMAGE_ID: sha256:74b45fdaa20640436c8df144815826f7f2129f8d50d3277a9d161357f15e49e1
+        id: ingestion
+        run: python3 scripts/ci/predecessor-image.py >> "$GITHUB_OUTPUT"
+      - name: Reject the candidate COLLECTION with the deployed Ingestion mapper
+        env:
+          PREDECESSOR_IMAGE_ID: ${{ steps.ingestion.outputs.image }}
+        run: bash scripts/ci/collection-predecessor.sh
       - name: Verify shared SDK production packaging
         run: |
           jar tf target/source-onboarding-*.jar > target/sdk-packaging.txt

@@ -316,9 +316,16 @@
     element('h2', heading + ' «' + snap.sourceName + '» (' + card.source_id + ') del proprietario ' + snap.owner,article);
     const facts = element('dl','',article);
     const fact = (name,value) => { element('dt',name,facts); return element('dd',value,facts); };
-    fact('File',file.name || 'Nome originale non disponibile · ' + file.assetId);
-    fact('Dimensione',file.size + ' byte'); fact('Profilo del file',(file.rows ?? unavailable) + ' righe · ' + file.columns + ' colonne · ' + file.format);
-    if (file.unitDescription) fact('Unità di estrazione',file.unitDescription);
+    if (snap.api) {
+      for (const row of snap.api) {
+        const dd = fact(row.label, row.value);
+        element('p',row.explanation,dd);
+      }
+    } else {
+      fact('File',file.name || 'Nome originale non disponibile · ' + file.assetId);
+      fact('Dimensione',file.size + ' byte'); fact('Profilo del file',(file.rows ?? unavailable) + ' righe · ' + file.columns + ' colonne · ' + file.format);
+      if (file.unitDescription) fact('Unità di estrazione',file.unitDescription);
+    }
     for (const target of card.configuration.semanticMapping.targetClasses) {
       const dd = fact('Classe di destinazione',termLabel(card,target.classIri) + ' · ');
       sourceLink(dd,target.classIri,target.classIri);
@@ -347,12 +354,13 @@
           (note.comment || 'segnalato senza commento') + (changed ? ' (voce modificata)' : ' (voce invariata)'),diff);
       }
     }
-    element('h3','Campi del file',article);
+    const sourceLabel = snap.api ? 'della collezione' : 'del file';
+    element('h3','Campi ' + sourceLabel,article);
     const wrap = element('div','',article); wrap.className = 'field-scroll'; wrap.tabIndex = 0;
-    wrap.setAttribute('role','region'); wrap.setAttribute('aria-label','Campi del file, tabella scorrevole');
-    const table = element('table','',wrap); element('caption','Decisione di acquisizione per ogni colonna del file',table);
+    wrap.setAttribute('role','region'); wrap.setAttribute('aria-label','Campi ' + sourceLabel + ', tabella scorrevole');
+    const table = element('table','',wrap); element('caption','Decisione di acquisizione per ogni colonna ' + sourceLabel,table);
     const head = element('tr','',element('thead','',table));
-    for (const text of ['Colonna del file','Decisione','Proprietà semantica','Tipo di dato','Accesso','Ruolo',...(editable?['Riscontro']:[])]) element('th',text,head).scope = 'col';
+    for (const text of ['Colonna ' + sourceLabel,'Decisione','Proprietà semantica','Tipo di dato','Accesso','Ruolo',...(editable?['Riscontro']:[])]) element('th',text,head).scope = 'col';
     const rows = element('tbody','',table);
     for (const name of snap.columnOrder) {
       const row = snap.FIELD[name], tr = element('tr','',rows);

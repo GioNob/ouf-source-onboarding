@@ -119,6 +119,8 @@ public class ManagedFileService {
   private final ManagedPreviewPaging previewPaging;
   private final ManagedOnboardingReviewService reviews;
   private final ManagedValueMapPreparation valueMaps;
+  @org.springframework.beans.factory.annotation.Autowired private SourceApiService apiSources;
+  @org.springframework.beans.factory.annotation.Autowired private it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry apiPolicy;
   public ManagedFileService(JdbcClient db,ObjectMapper json,CanonicalHash hashes,ManagedFileProfiler profiler,TransactionTemplate tx,OnboardingService onboarding,ManagedProfileJobs profileJobs,ManagedPreviewPaging previewPaging,@Lazy ManagedOnboardingReviewService reviews,ManagedValueMapPreparation valueMaps){this.reviews=reviews;this.valueMaps=valueMaps;this.db=db;this.json=json;this.hashes=hashes;this.profiler=profiler;this.tx=tx;this.onboarding=onboarding;this.profileJobs=profileJobs;this.previewPaging=previewPaging;}
   public Map<String,Object> register(String sourceId,String stagingRef,String contentHash,String mediaType,long size,String uploadedBy,String retentionRef){
     return registerBound(sourceId,stagingRef,contentHash,mediaType,size,uploadedBy,retentionRef,null,null);
@@ -494,9 +496,63 @@ public class ManagedFileService {
     return onboardIdempotent(assetId,profileId,sourceId,name,owner,targetClassIri,semanticRefs,sourceObjectKeyFields,decisions,layer,actor,correlation,key,tenant,category,compositions,bindings,principal,null);
   }
   public Map<String,Object> onboardIdempotent(UUID assetId,UUID profileId,String sourceId,String name,String owner,String targetClassIri,List<String> semanticRefs,List<String> sourceObjectKeyFields,List<FieldDecision> decisions,String layer,OnboardingService.Actor actor,String correlation,String key,String tenant,Map<String,Object> category,List<Map<String,Object>> compositions,List<SemanticBinding> bindings,PrincipalContext principal,SourceUnitProfiles.Reference pin){
+    if (pin != null && SourceApiSchema.UNIT_REF.equals(pin.unitRef())) {
+      if (assetId != null || profileId != null || layer != null || !List.of("id").equals(sourceObjectKeyFields)
+          || decisions == null || decisions.isEmpty() || key == null || key.isBlank() || key.length()>128)
+        throw invalid("ONB_API_DRAFT_INVALID","Expected an exact collection reference and approved field decisions");
+      var input = new DraftInput(null,pin.profileId(),sourceId,targetClassIri,semanticRefs,sourceObjectKeyFields,decisions,null,
+          category,compositions,bindings,pin);
+      return createApiDraft(input,name,owner,actor,tenant,correlation,key,principal);
+    }
     var selected=resolve(assetId,profileId,layer,pin,tenant,actor.subject());
     return createIdempotent(selected.assetId(),selected.profileId(),sourceId,name,owner,targetClassIri,semanticRefs,sourceObjectKeyFields,decisions,selected.layer(),actor,correlation,key,tenant,category,compositions,bindings,principal,selected.pin());
   }
+  private Map<String,Object> createApiDraft(DraftInput input,String name,String owner,OnboardingService.Actor actor,
+      String tenant,String correlation,String key,PrincipalContext principal) {
+    String sourceId=input.sourceId();
+    return tx.execute(status -> {
+      if(principal==null || !principal.subjectId().equals(actor.subject()) || !principal.tenantId().equals(tenant)
+          || !SourceRevisionService.permitted(apiPolicy,principal,sourceId,input.pin().profileId(),"ouf.managed-source.onboarding.create","COMMAND"))
+        throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_API_AUTHORIZATION_DENIED","Accesso negato");
+      var row=apiSources.verify(input.pin(),tenant,actor.subject());
+      var source=onboarding.source(sourceId);
+      if(!sourceId.equals(row.get("source_id")) || !name.equals(source.get("name")) || !owner.equals(source.get("owner_ref")))
+        throw conflict("ONB_UNIT_SELECTION_CHANGED","Selection does not match the registered source");
+      String fingerprint=hashes.of(List.of(input,name,owner));
+      db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:k,0))) l")
+          .param("k",hashes.of(List.of("api-create",tenant,actor.subject(),key))).query(Integer.class).single();
+      var prior=db.sql("select request_hash,version_id from ouf_onboarding.api_draft_command where tenant_id=:t and subject_id=:u and command_key=:k")
+          .param("t",tenant).param("u",actor.subject()).param("k",key).query().listOfRows();
+      UUID version;
+      if(prior.isEmpty()) {
+        onboarding.lockPublication(sourceId);
+        if (SourceRevisionService.revisionOpen(db,sourceId))
+          throw conflict("ONB_REVISION_OPEN_VERSION_EXISTS","A candidate already exists for this source");
+        UUID published=onboarding.apiPublicationParent(sourceId);
+        UUID parent=db.sql("""
+            select onboarding_version_id from
+              (select onboarding_version_id,state from ouf_onboarding.onboarding_version
+               where source_id=:s order by version desc limit 1) latest where state='REJECTED'
+            """).param("s",sourceId).query(UUID.class).optional().orElse(published);
+        var compiled=input.compile(Map.of(),SourceApiService.mappingProfile(row));
+        var config=apiSources.compile(compiled.configuration(),row);
+        var draft=onboarding.createVersion(sourceId,config,parent,actor,correlation);
+        version=(UUID)draft.get("onboarding_version_id");
+        db.sql("insert into ouf_onboarding.api_draft_command(tenant_id,subject_id,command_key,request_hash,version_id,expected_publication_version) values(:t,:u,:k,:h,:v,:published)")
+            .param("published",published,java.sql.Types.OTHER)
+            .param("t",tenant).param("u",actor.subject()).param("k",key).param("h",fingerprint).param("v",version).update();
+      } else {
+        if(!fingerprint.equals(prior.getFirst().get("request_hash"))) throw conflict("ONB_COMMAND_KEY_CONFLICT","Command content changed");
+        version=(UUID)prior.getFirst().get("version_id");
+      }
+      var current=onboarding.version(sourceId,version);
+      var result=new LinkedHashMap<String,Object>(Map.of("sourceId",sourceId,"onboardingVersionId",version,
+          "unitProfileRef",input.pin().asMap(),"state",current.get("state"),"lockVersion",current.get("lock_version")));
+      if(ManagedMcpObservation.draftState(current)) ManagedMcpObservation.describeDraft(result,current);
+      return result;
+    });
+  }
+
   private Map<String,Object> createIdempotent(UUID assetId,UUID profileId,String sourceId,String name,String owner,String targetClassIri,List<String> semanticRefs,List<String> sourceObjectKeyFields,List<FieldDecision> decisions,String layer,OnboardingService.Actor actor,String correlation,String key,String tenant,Map<String,Object> category,List<Map<String,Object>> compositions,List<SemanticBinding> bindings,PrincipalContext principal,SourceUnitProfiles.Reference pin){
     if(key==null||!key.matches("[A-Za-z0-9_.:-]{1,128}"))throw invalid("ONB_IDEMPOTENCY_KEY_INVALID","Invalid onboarding idempotency key");
     List<Object> intent=new ArrayList<>(Arrays.asList(assetId,profileId,sourceId,name,owner,targetClassIri,semanticRefs,sourceObjectKeyFields,decisions,layer));
@@ -601,13 +657,22 @@ public class ManagedFileService {
   private record DraftInput(UUID assetId,UUID profileId,String sourceId,String targetClassIri,List<String> semanticRefs,List<String> sourceObjectKeyFields,List<FieldDecision> fieldDecisions,String selectedLayer,Map<String,Object> category,List<Map<String,Object>> compositions,List<SemanticBinding> bindings,SourceUnitProfiles.Reference pin){
     CompiledDraft compile(Map<String,Object> asset,Map<String,Object> profile){
       var semanticTarget=new LinkedHashMap<String,Object>(semanticTarget(targetClassIri,semanticRefs));
-      @SuppressWarnings("unchecked") List<Map<String,Object>> columns=(List<Map<String,Object>>)profile.get("inferred_schema");List<String> allNames=columns.stream().map(c->String.valueOf(c.get("name"))).toList();Map<String,FieldDecision> decisions=new LinkedHashMap<>();if(fieldDecisions!=null)for(FieldDecision d:fieldDecisions){if(!allNames.contains(d.fieldName())||decisions.put(d.fieldName(),d)!=null||!Set.of("INCLUDE","EXCLUDE").contains(d.extractionDecision())||!Set.of("OPEN","ANONYMOUS","PERSONAL","SENSITIVE","RESTRICTED").contains(d.dataAccessLabel()))throw invalid("ONB_FILE_FIELD_DECISION_INVALID","Field decisions must be unique, complete and use supported extraction/access values");}if(!decisions.isEmpty()&&!decisions.keySet().containsAll(allNames))throw invalid("ONB_FILE_FIELD_DECISION_INCOMPLETE","Every discovered field must be classified");List<String> names=decisions.isEmpty()?allNames:allNames.stream().filter(n->"INCLUDE".equals(decisions.get(n).extractionDecision())).toList();if(names.isEmpty())throw invalid("ONB_FILE_PROJECTION_EMPTY","At least one file field must be included");List<String> keys=sourceObjectKeyFields==null?List.of():List.copyOf(sourceObjectKeyFields);if(!names.containsAll(keys))throw invalid("ONB_FILE_IDENTITY_FIELD_INVALID","Every source-object key field must be included in the selected file profile");if(Set.of("GEOPACKAGE","ACCESS","SHAPEFILE").contains(profile.get("format"))&&(keys.isEmpty()||(profile.get("geometryColumn")!=null&&keys.contains(profile.get("geometryColumn")))||decisions.isEmpty()))throw invalid("ONB_GPKG_APPROVAL_REQUIRED","GeoPackage requires approved stable keys and field classifications");List<String> identityFields=keys.isEmpty()?List.of("$managedRowOrdinal"):keys;String identityStrategy=keys.isEmpty()?"MANAGED_DETERMINISTIC":keys.size()==1?"NATIVE_KEY":"COMPOSITE_NATIVE_KEY";Map<String,Object> identity=new LinkedHashMap<>();identity.put("strategy",identityStrategy);identity.put("sourceFields",identityFields);identity.put("normalizationRuleRef",keys.isEmpty()?"normalization://managed-file/asset-row-ordinal-v1":"normalization://managed-file/native-key-v1");identity.put("stabilityLimit",keys.isEmpty()?"Identity is unique per row inside the immutable asset and changes if rows are reordered":"Identity remains stable while the approved key fields remain stable");Map<String,Object> sync=Map.of("bootstrap","FULL_SNAPSHOT","incremental","NONE","pageSize",500);Map<String,Object> runtime=new LinkedHashMap<>();runtime.put("mode","MANAGED");runtime.put("recordModel","ONE_ROW_ONE_SOURCE_OBJECT");runtime.put("rowIdentityBasis",keys.isEmpty()?"ASSET_AND_ROW_ORDINAL":"APPROVED_SOURCE_FIELDS");runtime.put("stagingRef",asset.get("staging_ref"));runtime.put("contentHash",asset.get("content_hash"));runtime.put("assetId",assetId.toString());runtime.put("fileProfileId",profileId.toString());addCsvDialect(runtime,profile);if(Set.of("GEOPACKAGE","SHAPEFILE").contains(profile.get("format"))){runtime.put("recordModel","ONE_FEATURE_ONE_SOURCE_OBJECT");runtime.put("identityNormalization","GPKG_LENGTH_PREFIXED_V1");identity.put("normalizationRuleRef","normalization://managed-file/source-layer-key-v1");for(String key:List.of("layer","geometryColumn","sourceCrs","srsId"))runtime.put(key,profile.get(key));}if("ACCESS".equals(profile.get("format"))){runtime.put("layer",profile.get("layer"));runtime.put("format","ACCESS");runtime.put("identityNormalization","ACCESS_LENGTH_PREFIXED_V1");identity.put("normalizationRuleRef","normalization://managed-file/source-table-key-v1");}if("SHAPEFILE".equals(profile.get("format"))){runtime.put("format","SHAPEFILE");runtime.put("encoding",profile.get("encoding"));runtime.put("identityNormalization","SHP_LENGTH_PREFIXED_V1");}
+      @SuppressWarnings("unchecked") List<Map<String,Object>> columns=(List<Map<String,Object>>)profile.get("inferred_schema");List<String> allNames=columns.stream().map(c->String.valueOf(c.get("name"))).toList();Map<String,FieldDecision> decisions=new LinkedHashMap<>();if(fieldDecisions!=null)for(FieldDecision d:fieldDecisions){if(!allNames.contains(d.fieldName())||decisions.put(d.fieldName(),d)!=null||!Set.of("INCLUDE","EXCLUDE").contains(d.extractionDecision())||!Set.of("OPEN","ANONYMOUS","PERSONAL","SENSITIVE","RESTRICTED").contains(d.dataAccessLabel()))throw invalid("ONB_FILE_FIELD_DECISION_INVALID","Field decisions must be unique, complete and use supported extraction/access values");}if(!decisions.isEmpty()&&!decisions.keySet().containsAll(allNames))throw invalid("ONB_FILE_FIELD_DECISION_INCOMPLETE","Every discovered field must be classified");List<String> names=decisions.isEmpty()?allNames:allNames.stream().filter(n->"INCLUDE".equals(decisions.get(n).extractionDecision())).toList();if(names.isEmpty())throw invalid("ONB_FILE_PROJECTION_EMPTY","At least one file field must be included");List<String> keys=sourceObjectKeyFields==null?List.of():List.copyOf(sourceObjectKeyFields);if(!names.containsAll(keys))throw invalid("ONB_FILE_IDENTITY_FIELD_INVALID","Every source-object key field must be included in the selected file profile");if(Set.of("GEOPACKAGE","ACCESS","SHAPEFILE").contains(profile.get("format"))&&(keys.isEmpty()||(profile.get("geometryColumn")!=null&&keys.contains(profile.get("geometryColumn")))||decisions.isEmpty()))throw invalid("ONB_GPKG_APPROVAL_REQUIRED","GeoPackage requires approved stable keys and field classifications");List<String> identityFields=keys.isEmpty()?List.of("$managedRowOrdinal"):keys;String identityStrategy=keys.isEmpty()?"MANAGED_DETERMINISTIC":keys.size()==1?"NATIVE_KEY":"COMPOSITE_NATIVE_KEY";Map<String,Object> identity=new LinkedHashMap<>();identity.put("strategy",identityStrategy);identity.put("sourceFields",identityFields);identity.put("normalizationRuleRef",keys.isEmpty()?"normalization://managed-file/asset-row-ordinal-v1":"normalization://managed-file/native-key-v1");identity.put("stabilityLimit",keys.isEmpty()?"Identity is unique per row inside the immutable asset and changes if rows are reordered":"Identity remains stable while the approved key fields remain stable");Map<String,Object> sync=Map.of("bootstrap","FULL_SNAPSHOT","incremental","NONE","pageSize",500);Map<String,Object> runtime=new LinkedHashMap<>();
+      boolean collection = "COLLECTION".equals(profile.get("format"));
       var selection=new LinkedHashMap<String,Object>();
+      if (collection) {
+        identity.put("normalizationRuleRef","normalization://vertical-source/id-v1");
+        runtime.put("recordModel","ONE_ITEM_ONE_SOURCE_OBJECT");
+        runtime.put("mode","PULL");
+      } else {
+        runtime.put("mode","MANAGED");runtime.put("recordModel","ONE_ROW_ONE_SOURCE_OBJECT");runtime.put("rowIdentityBasis",keys.isEmpty()?"ASSET_AND_ROW_ORDINAL":"APPROVED_SOURCE_FIELDS");runtime.put("stagingRef",asset.get("staging_ref"));runtime.put("contentHash",asset.get("content_hash"));runtime.put("assetId",assetId.toString());runtime.put("fileProfileId",profileId.toString());addCsvDialect(runtime,profile);if(Set.of("GEOPACKAGE","SHAPEFILE").contains(profile.get("format"))){runtime.put("recordModel","ONE_FEATURE_ONE_SOURCE_OBJECT");runtime.put("identityNormalization","GPKG_LENGTH_PREFIXED_V1");identity.put("normalizationRuleRef","normalization://managed-file/source-layer-key-v1");for(String key:List.of("layer","geometryColumn","sourceCrs","srsId"))runtime.put(key,profile.get(key));}if("ACCESS".equals(profile.get("format"))){runtime.put("layer",profile.get("layer"));runtime.put("format","ACCESS");runtime.put("identityNormalization","ACCESS_LENGTH_PREFIXED_V1");identity.put("normalizationRuleRef","normalization://managed-file/source-table-key-v1");}if("SHAPEFILE".equals(profile.get("format"))){runtime.put("format","SHAPEFILE");runtime.put("encoding",profile.get("encoding"));runtime.put("identityNormalization","SHP_LENGTH_PREFIXED_V1");}
+
       selection.put("assetId",assetId.toString());
       selection.put("fileProfileId",profileId.toString());
       if(profile.containsKey("unitProfileRef")){
         selection.put("unitProfileRef",profile.get("unitProfileRef"));
         for(String k:List.of("unitKind","unitRef","readParameters"))runtime.put(k,profile.get(k));
+      }
       }
       if(category!=null)semanticTarget.put("category",MappingCategory.declared(Map.of("category",category)));
       Map<String,String> profiles=new LinkedHashMap<>();
@@ -663,10 +728,10 @@ public class ManagedFileService {
         allNames.forEach(n->access.add(Map.of("target",n,"label","OPEN","scope","PROPERTY")));
       }
       combined.labels.forEach((iri,label)->access.add(Map.of("target",iri,"label",label,"scope","PROPERTY")));
-      Map<String,Object> semantic=new LinkedHashMap<>();semantic.put("mappingId","sm-"+sourceId);semantic.put("sourceType",Map.of("sourceId",sourceId,"typeCode","FILE"));
+      Map<String,Object> semantic=new LinkedHashMap<>();semantic.put("mappingId","sm-"+sourceId);String typeCode=collection?"COLLECTION":"FILE";semantic.put("sourceType",Map.of("sourceId",sourceId,"typeCode",typeCode));
       semantic.put("targetClasses",List.of(semanticTarget));semantic.put("propertyMappings",propertyMappings);semantic.put("vocabularyMappings",vocabularies);semantic.put("semanticRefs",semanticRefs);
       if(!combined.labels.isEmpty())semantic.put("compositions",compositions);
-      Map<String,Object> config=new LinkedHashMap<>();if(!inputLabels.isEmpty())config.put("compositionInputLabels",inputLabels);config.put("syncProfile",sync);config.put("sourceObjectIdentityPolicy",identity);config.put("changeRepresentationProfile",Map.of("mode","FULL_SNAPSHOT"));config.put("extractionProfile",Map.of("profileId","file-"+profileId,"version",String.valueOf(profile.get("version")),"sourceId",sourceId,"selection",selection,"projection",Map.of("FILE",names),"sync",sync,"runtime",runtime));config.put("semanticMapping",semantic);if("ACCESS".equals(profile.get("format")))config.put("sourceSchemaEvidence",Map.of("fileProfileRef","profile://managed-files/"+assetId+"/profiles/"+profileId,"contentHash",asset.get("content_hash"),"selectedTable",profile.get("layer"),"metadata",profile.get("metadata"),"status","EVIDENCE_ONLY"));config.put("dataAccessPolicies",access);config.put("bundle",Map.of("bundleId","bundle-"+sourceId,"bundleVersion","1.0.0","environment","managed","source",Map.of("sourceId",sourceId,"sourceKind","INTERNAL_MANAGED","acquisitionMode","MANAGED"),"schemaRef","profile://managed-files/"+assetId+"/profiles/"+profileId,"createdFromOnboardingVersion","pending","effectiveFrom","1970-01-01T00:00:00Z","checksum","sha256:pending","status","APPROVED","changeRepresentationProfile",Map.of("mode","FULL_SNAPSHOT")));
+      Map<String,Object> config=new LinkedHashMap<>();if(!inputLabels.isEmpty())config.put("compositionInputLabels",inputLabels);config.put("syncProfile",sync);config.put("sourceObjectIdentityPolicy",identity);config.put("changeRepresentationProfile",Map.of("mode","FULL_SNAPSHOT"));config.put("extractionProfile",Map.of("profileId",(collection?"api-":"file-")+profileId,"version",String.valueOf(profile.get("version")),"sourceId",sourceId,"selection",selection,"projection",Map.of(typeCode,names),"sync",sync,"runtime",runtime));config.put("semanticMapping",semantic);if("ACCESS".equals(profile.get("format")))config.put("sourceSchemaEvidence",Map.of("fileProfileRef","profile://managed-files/"+assetId+"/profiles/"+profileId,"contentHash",asset.get("content_hash"),"selectedTable",profile.get("layer"),"metadata",profile.get("metadata"),"status","EVIDENCE_ONLY"));config.put("dataAccessPolicies",access);config.put("bundle",Map.of("bundleId","bundle-"+sourceId,"bundleVersion","1.0.0","environment","managed","source",Map.of("sourceId",sourceId,"sourceKind","INTERNAL_MANAGED","acquisitionMode","MANAGED"),"schemaRef",collection?"profile://source-api/"+profileId:"profile://managed-files/"+assetId+"/profiles/"+profileId,"createdFromOnboardingVersion","pending","effectiveFrom","1970-01-01T00:00:00Z","checksum","sha256:pending","status","APPROVED","changeRepresentationProfile",Map.of("mode","FULL_SNAPSHOT")));
       var excluded=new LinkedHashMap<String,String>();
       for(var field:decisions.values())if("EXCLUDE".equals(field.extractionDecision()))excluded.put(field.fieldName(),field.dataAccessLabel());
       if(!excluded.isEmpty())config.put("excludedFieldReview",Map.of("profileId",profileId.toString(),"labels",excluded));
@@ -848,6 +913,18 @@ public class ManagedFileService {
   Map<String,String> projectedTypes(String sourceId,Map<?,?> extraction){
     var selection=ValueCompositions.map(extraction.get("selection"));
     var runtime=ValueCompositions.map(extraction.get("runtime"));
+    if (selection.containsKey("apiProfileId")) {
+      var row=apiSources.retained(sourceId,retainedPin(selection));
+      var wanted=new HashSet<>(ManagedReviewSnapshot.list(ManagedReviewSnapshot.child(extraction,"projection").get("COLLECTION")));
+      var types=new HashMap<String,String>();
+      for(var column:ManagedReviewSnapshot.list(SourceApiService.mappingProfile(row).get("inferred_schema"))) {
+        var field=ManagedReviewSnapshot.object(column);
+        String name=(String)field.get("name");
+        if(wanted.contains(name)) types.put(name,readerInputType((String)field.get("dataType")));
+      }
+      ValueCompositions.require(wanted.equals(types.keySet()));
+      return types;
+    }
     UUID assetId=retainedFileId(selection.get("assetId"));
     var asset=asset(assetId);
     var profile=selectedProfile(fileProfile(assetId,retainedFileId(selection.get("fileProfileId"))),(String)runtime.get("layer"),retainedPin(selection));

@@ -17,6 +17,9 @@ ouf:
   onboarding:
     units:
       multiple-sources-per-asset: ${OUF_ONB_UNITS_MULTIPLE_SOURCES_PER_ASSET:false}
+    # Owner of the sources prepared from a governed API binding (ouf.source-api.v1 §3). Empty: catalogue read refused.
+    # The Gateway fetch transport (ouf.onboarding.source-api.*) is an installation property, deliberately absent here.
+    default-owner: ${OUF_ONB_DEFAULT_OWNER:}
     wait-max-seconds: ${OUF_ONB_WAIT_MAX_SECONDS:3600}
     handoff-retention-seconds: ${OUF_ONB_HANDOFF_RETENTION_SECONDS:86400}
     approval-challenge-ttl: PT10M

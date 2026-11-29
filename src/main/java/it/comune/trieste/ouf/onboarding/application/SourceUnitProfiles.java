@@ -86,17 +86,22 @@ public final class SourceUnitProfiles {
     }
 
     Map<String,Object> structure() {
-      var schema = new LinkedHashMap<String,Object>();
       if ("TABLE".equals(kind) && !List.of(",",";").contains(Objects.toString(evidence.get("delimiter"),"")))
         throw error(HttpStatus.UNPROCESSABLE_ENTITY,"ONB_FILE_CSV_DIALECT_INVALID");
-      schema.put("unitKind",kind);
-      schema.put("recordModel",recordModel());
-      schema.put("columns",structuralColumns());
-      schema.put("keysDeclared",declared());
-      schema.put("geometry",geometry(false));
-      schema.put("readParameters",readParameters);
-      return schema;
+      return structureOf(kind,recordModel(),structuralColumns(),declared(),geometry(false),readParameters);
     }
+  }
+
+  static Map<String,Object> structureOf(String kind,String recordModel,List<Map<String,Object>> columns,
+      List<?> declared,Map<String,Object> geometry,Map<String,Object> readParameters) {
+    var schema=new LinkedHashMap<String,Object>();
+    schema.put("unitKind",kind);
+    schema.put("recordModel",recordModel);
+    schema.put("columns",columns);
+    schema.put("keysDeclared",declared);
+    schema.put("geometry",geometry);
+    schema.put("readParameters",readParameters);
+    return schema;
   }
 
   private final Map<String,Object> file;

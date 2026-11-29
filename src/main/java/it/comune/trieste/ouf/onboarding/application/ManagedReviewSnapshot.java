@@ -18,7 +18,8 @@ final class ManagedReviewSnapshot {
     var resolution=child(child(runtime,"udp"),"resolution");
     var policy=child(resolution,"governedIdentity");
     var keys=list(child(config,"sourceObjectIdentityPolicy").get("sourceFields"));
-    var projected=new HashSet<>(list(child(extraction,"projection").get("FILE")));
+    String projectionKind = "COLLECTION".equals(child(mapping,"sourceType").get("typeCode")) ? "COLLECTION" : "FILE";
+    var projected=new HashSet<>(list(child(extraction,"projection").get(projectionKind)));
     var excluded=child(config,"excludedFieldReview");
     var labels=new HashMap<Object,Object>();
     for(var raw:list(config.get("dataAccessPolicies"))){

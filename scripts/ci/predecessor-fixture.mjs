@@ -7,6 +7,8 @@ export const app = 'http://127.0.0.1:8080';
 export const tenant = 'ci-tenant', subject = 'ci-reviewer';
 export const csv = Buffer.from('name,unused\nKiosk,1\n');
 export const caps = {
+  apiCollections: 'ouf.source.api.collections.read', onboardingRead: 'ouf.managed-source.onboarding.read',
+  apiPrepare: 'ouf.source.api.prepare', apiRead: 'ouf.source.api.read',
   upload: 'ouf.managed-source.file.upload', profile: 'ouf.managed-source.file.profile',
   preview: 'ouf.managed-source.preview', create: 'ouf.managed-source.onboarding.create',
   prepare: 'ouf.managed-source.onboarding.review.prepare', write: 'ouf.onboarding.configuration.write',
@@ -22,7 +24,7 @@ export function policy() {
   return {
     bundleId: 'ci-return', version: 1, publishedAt: new Date(now).toISOString(),
     capabilities: Object.values(caps).map(capabilityId => ({
-      capabilityId, operation: capabilityId === caps.preview ? 'READ' : 'COMMAND',
+      capabilityId, operation: [caps.preview, caps.apiRead, caps.apiCollections, caps.onboardingRead].includes(capabilityId) ? 'READ' : 'COMMAND',
       requiredScope: capabilityId, allowedActors: ['HUMAN'],
     })),
     grants: Object.values(caps).map(capabilityId => ({
@@ -51,11 +53,12 @@ export async function startFixture() {
       scope: Object.values(caps).join(' ')});
   }
   function receipt(path, capability, body, idempotencyKey) {
+    const purpose = path.includes('/source-api/') ? 'source-api-owner' : 'managed-file-owner';
     const now = Math.floor(Date.now() / 1000);
-    const payload = encode({v: 1, purpose: 'managed-file-owner', method: 'POST', path,
+    const payload = encode({v: 1, purpose, method: 'POST', path,
       bodyHash: sha256(body), capability, iat: now, exp: now + 30, issuer, audience,
-      workload: 'ouf-mcp-server', subject, tenant, acr: 'ci-human', roles: '', scope: capability, idempotencyKey});
-    return payload + '.' + createHmac('sha256', key).update('ouf-managed-file-owner-v1.' + payload).digest('base64url');
+      workload: 'ouf-mcp-server', subject, tenant, acr: 'ci-human', roles: '', scope: capability === caps.apiCollections ? [capability, caps.apiRead, caps.onboardingRead].join(' ') : capability, idempotencyKey});
+    return payload + '.' + createHmac('sha256', key).update('ouf-' + purpose + '-v1.' + payload).digest('base64url');
   }
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, issuer);
@@ -103,6 +106,21 @@ export async function startFixture() {
             'object://ci/return-profile.csv'].includes(url.searchParams.get('ref')));
           res.writeHead(200, {'Content-Type': 'text/csv', 'Content-Length': csv.length});
           return res.end(csv);
+        case '/internal/sources/v1/fetch': {
+          assert.equal(req.headers.authorization, 'Bearer ' + objectToken);
+          let body = '';
+          for await (const chunk of req) body += chunk;
+          const {bindingRef, parameters} = JSON.parse(body);
+          assert.equal(bindingRef, 'gateway://sources/ci');
+          const fields = [{description: 'Identificativo', name: 'id', nullable: false, type: 'string'}];
+          const schema = {collection: 'edicole', schemaVersion: 'v1', fieldsSha256: sha256(JSON.stringify(fields)), epoch: 'e1'};
+          if (parameters.resource === 'COLLECTIONS') return send({collections: [{...schema, title: 'Edicole',
+            defaultMode: 'CURSOR', deltaModes: ['CURSOR'], maxLateness: 'PT1M', retention: 'P7D',
+            deletions: 'EXPLICIT', retainedFrom: null}]});
+          assert.equal(parameters.resource, 'SCHEMA');
+          assert.equal(parameters.collection, schema.collection);
+          return send({...schema, fields, key: ['id']});
+        }
         case '/api/trusted-human/v1/ingestion/onboarding-readiness':
           assert.equal(req.method, 'POST');
           assert.ok(req.headers.authorization?.startsWith('Bearer '));

@@ -68,3 +68,16 @@ Task 52d targets predecessor `7db13b25c6668e4755ad67d622e812fe3e74b497` (V46). O
 
 The repository can verify module-local behavior and contracts. It cannot truthfully mark environment-bound integrations complete without Authorization, Gateway, Semantic Registry, Ingestion Runtime, shared log/object storage and a deployed browser client. Those items are not silently omitted: they are explicit release gates owned by the named systems.
 
+
+## Source API owner (task-61j, `ouf.source-api.v1`)
+
+| PET area | Status | Implementation evidence | Verification |
+|---|---|---|---|
+| External API source registration by governed reference only (no URL, no credential in chat or bundle) | IMPLEMENTED | `SourceApiService`, `SourceApiMcpApi`, V49, `ONB_API_PLAINTEXT_FORBIDDEN` | `SourceApiRuntimeTest`, `SourceApiMcpApiTest` |
+| Schema-only profile of an API collection with immutable snapshots and `unitProfileRef` checks | IMPLEMENTED | `SourceApiSchema`, `api_unit_snapshot`, `SourceApiService.verify` | `SourceApiRuntimeTest` (UNIT pages, owner checks), `SourceApiReadinessTest` (fieldsSha256 vector, field order) |
+| PULL readiness of the source guarantees (key, types, modes, lateness, bootstrap, deletions, reconciliation, retention) | IMPLEMENTED | `SourceApiReadiness` | `SourceApiReadinessTest`, one positive and one negative case per code |
+| One source per collection in the tenant, idempotent prepare and owner-proven visibility | IMPLEMENTED | `api_unit_registration`, `api_prepare_command`, advisory locks | `SourceApiRuntimeTest` |
+| `COLLECTION` compilation to `VERTICAL_SOURCE_V1` with frozen extraction and the THS card | CANDIDATE — container qualification pending | `SourceApiCompilation`, `ConfigurationValidator.validateVerticalSource` | `SourceApiCompilationTest`, `SourceApiRuntimeTest.reviewUsesTheSelectedSnapshotAfterReprepare`, `onboarding-card.test.cjs`, CI `collection-predecessor.sh` against Ingestion c91d215 |
+| Gateway fetch transport (one attempt, no redirect, bounded bytes, typed errors) | ENVIRONMENT BINDING | `GatewaySourceApiClient`, `SourceApiTransport` | `GatewaySourceApiClientTest` against a local fixture; the Gateway route is task-61f |
+
+Module CI runs `SourceApiRuntimeTest.ownerTransitionsAndArgumentsMatchTheRail` and validates the emitted transitions against `contracts/contract-next-step-v1.json`. PostgreSQL, the exact predecessor returns, and the Java suite await container qualification. The runtime tests cover concurrent prepare, replay after a lost result, finite dependency budgets, and revocation before commit. The Gateway owns the binding list. The MCP owns recovery after a lost response and the replay of original arguments. Their pairwise qualification requires 61f-b and 61k. The owner fetch budget persists by tenant, binding and resource. An operator-visible incident integration and governed budget renewal after exhaustion remain deployment gaps.

@@ -23,6 +23,7 @@ public class ManagedOnboardingReviewService {
   private final JdbcClient db;
   private final OnboardingService onboarding;
   private final ManagedFileService files;
+  @org.springframework.beans.factory.annotation.Autowired private SourceApiService apiSources;
   private final CanonicalHash hashes;
   private final AuthorizationPolicyRegistry policy;
   private final String publicOrigin;
@@ -69,6 +70,10 @@ public class ManagedOnboardingReviewService {
   }
   @SuppressWarnings("unchecked") private void requireManagedOwner(PrincipalContext p,String source){
     var metadata=(Map<String,Object>)onboarding.source(source).get("metadata");
+    if(metadata.containsKey("apiTenantId")) {
+      apiSources.requireSourceOwner(p.tenantId(),p.subjectId(),source);
+      return;
+    }
     if(metadata.containsKey("managedTenantId")&&!Objects.equals(metadata.get("managedTenantId"),p.tenantId()))
       throw fail(HttpStatus.FORBIDDEN,"ONB_REVIEW_AUTHORIZATION_DENIED");
     Object raw=metadata.get("managedFileAssetId");
@@ -90,7 +95,14 @@ public class ManagedOnboardingReviewService {
         ||request.expectedVersion()<0||request.expectedVersion()>9007199254740991L)
       throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_REQUEST_INVALID");
     url(request.onboardingVersionId()); // Validate delivery configuration before any mutation.
-    if(request.unitProfileRef()!=null){
+    if(request.unitProfileRef()!=null && SourceApiSchema.UNIT_REF.equals(request.unitProfileRef().unitRef())) {
+      var selected=apiSources.verify(request.unitProfileRef(),p.tenantId(),p.subjectId());
+      var version=ownedVersion(p,request.sourceId(),request.onboardingVersionId());
+      var extraction=ManagedReviewSnapshot.child(ManagedReviewSnapshot.object(version.get("configuration")),"extractionProfile");
+      if(!request.sourceId().equals(selected.get("source_id")) || !request.unitProfileRef().asMap().equals(
+          ManagedReviewSnapshot.child(extraction,"selection").get("unitProfileRef")))
+        throw fail(HttpStatus.CONFLICT,"ONB_UNIT_SELECTION_CHANGED");
+    } else if(request.unitProfileRef()!=null){
       var pin=request.unitProfileRef();
       var selected=files.resolve(null,null,null,pin,p.tenantId(),p.subjectId());
       var version=ownedVersion(p,request.sourceId(),request.onboardingVersionId());
@@ -209,6 +221,13 @@ public class ManagedOnboardingReviewService {
       return Preparation.done(recoverCandidate(p,request,fingerprint,retained.isEmpty()?null:retained.getFirst(),correlation));
     requireCurrentDraft(current,request);
     @SuppressWarnings("unchecked") var configuration=(Map<String,Object>)current.get("configuration");
+    if(onboarding.source(request.sourceId()).get("metadata") instanceof Map<?,?> metadata && metadata.containsKey("apiTenantId")) {
+      var selected=ManagedReviewSnapshot.child(ManagedReviewSnapshot.child(configuration,"extractionProfile"),"selection");
+      var row=apiSources.retained(request.sourceId(),files.retainedPin(selected));
+      if (!apiSources.compile(configuration,row).equals(configuration)) throw fail(HttpStatus.CONFLICT,"ONB_REVIEW_CONFIGURATION_DRIFT");
+      if (Objects.toString(ManagedReviewSnapshot.child(row,"source_schema").get("bindingTitle"),"").isBlank())
+        throw fail(HttpStatus.CONFLICT,"ONB_API_BINDING_TITLE_REQUIRED");
+    }
     if(request.executionProposal()==null){
       var missing=ManagedFileExecutionProposal.missingSections(configuration);
       if(!missing.isEmpty())throw new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,"ONB_EXECUTION_PROPOSAL_REQUIRED",
@@ -231,6 +250,13 @@ public class ManagedOnboardingReviewService {
       Map<String,Object> configuration){
       @SuppressWarnings("unchecked") var metadata=(Map<String,Object>)onboarding.source(request.sourceId()).get("metadata");
       var selection=ManagedReviewSnapshot.child(ManagedReviewSnapshot.child(configuration,"extractionProfile"),"selection");
+      if (selection.containsKey("apiProfileId")) {
+        var pin=files.retainedPin(selection);
+        var snapshot=apiSources.retained(request.sourceId(),pin);
+        apiSources.verify(pin,p.tenantId(),p.subjectId());
+        var draft=apiSources.compile(configuration,snapshot);
+        return ManagedFileExecutionProposal.compile(draft,Map.of(),p.tenantId(),request.executionProposal());
+      }
       UUID selected=ManagedFileService.retainedFileId(selection.get("assetId"));
       if(!selected.toString().equals(metadata.get("managedFileAssetId"))){
         files.requireTenantOwner(selected,p.tenantId(),p.subjectId());
@@ -307,6 +333,7 @@ public class ManagedOnboardingReviewService {
           left join ouf_onboarding.source_property_revision base on base.onboarding_version_id=r.onboarding_version_id and base.source_id=r.source_id
           where r.onboarding_version_id=:parent and r.source_id=:source and parent.state='REJECTED'
             and r.tenant_id=:tenant and r.subject_id=:subject
+            and not exists(select 1 from ouf_onboarding.api_draft_command api where api.version_id=:v)
             and not exists(select 1 from ouf_onboarding.managed_candidate_recovery w where w.result_id=:v and w.operation='RESTART_DRAFT')
           """).param("key","redraft:"+request.onboardingVersionId()).param("hash",fingerprint)
           .param("v",request.onboardingVersionId()).param("parent",parent).param("source",request.sourceId())
@@ -318,6 +345,10 @@ public class ManagedOnboardingReviewService {
 
   private void requireCandidateOwner(PrincipalContext p,String source,UUID version){
     var metadata=(Map<?,?>)onboarding.source(source).get("metadata");
+    if(metadata.containsKey("apiTenantId")) {
+      apiSources.requireSourceOwner(p.tenantId(),p.subjectId(),source);
+      return;
+    }
     if(!(metadata.get("managedFileAssetId") instanceof String asset)
         ||(metadata.containsKey("managedTenantId")&&!p.tenantId().equals(metadata.get("managedTenantId"))))
       throw fail(HttpStatus.FORBIDDEN,"ONB_REVIEW_AUTHORIZATION_DENIED");
@@ -438,6 +469,15 @@ public class ManagedOnboardingReviewService {
     var extraction=ManagedReviewSnapshot.child(config,"extractionProfile");
     var selection=ManagedReviewSnapshot.child(extraction,"selection");
     var runtime=ManagedReviewSnapshot.child(extraction,"runtime");
+    if(selection.containsKey("apiProfileId")) {
+      String sourceId=(String)version.get("source_id");
+      var row=apiSources.retained(sourceId,files.retainedPin(selection));
+      var source=onboarding.source(sourceId);
+      var snapshot=ManagedReviewSnapshot.build(config,Map.of(),SourceApiService.mappingProfile(row),source.get("owner_ref"),source.get("name"));
+      snapshot.remove("file");
+      snapshot.put("api",SourceApiCompilation.reviewCard(row));
+      return snapshot;
+    }
     if(!selection.containsKey("assetId")&&!selection.containsKey("fileProfileId"))return Map.of(); // Non-file revision.
     UUID assetId=ManagedFileService.retainedFileId(selection.get("assetId")),profileId=ManagedFileService.retainedFileId(selection.get("fileProfileId"));
     var profile=files.evidenceFor(extraction);
@@ -470,18 +510,47 @@ public class ManagedOnboardingReviewService {
 
   @Transactional(isolation=Isolation.REPEATABLE_READ) @SuppressWarnings("unchecked")
   public Map<String,Object> readLatest(PrincipalContext p,String source,String ifObservationVersion){
-    UUID version=latestReadableVersion(p,source);
+    UUID version=latestVersionId(source);
+    if (version==null) {
+      if (!permittedLatest(p,source,null) || !apiSources.ownsSource(p.tenantId(),p.subjectId(),source))
+        throw fail(HttpStatus.FORBIDDEN,"ONB_REVIEW_AUTHORIZATION_DENIED");
+      return SourceApiNext.registration(apiSources.readSource(p.tenantId(),p.subjectId(),source));
+    }
+    requireLatestOwner(p,source,version);
     return readAuthorized(p,source,version,ifObservationVersion);
   }
 
-  private UUID latestReadableVersion(PrincipalContext p,String source){
+  public boolean mayReadApiLatest(PrincipalContext p,String source) {
+    try { return permittedLatest(p,source,latestVersionId(source)); }
+    catch (IllegalStateException unavailable) { return false; }
+  }
+
+  private boolean permittedLatest(PrincipalContext p,String source,UUID version) {
+    var attributes=version==null ? Map.<String,String>of() : Map.of("onboardingVersionId",version.toString());
+    return p!=null && p.actorType()==PrincipalContext.ActorType.HUMAN && p.scopes().contains(READ)
+        && policy.authorizeActive(p,new ResourceContext("source",source,p.tenantId(),null,attributes),
+            READ,"READ",Instant.now()).allowed();
+  }
+
+  private UUID latestVersionId(String source) {
     if(source==null||!source.matches("[A-Za-z0-9_.:-]{1,160}"))throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_IDENTITY_INVALID");
-    var rows=db.sql("select onboarding_version_id from ouf_onboarding.onboarding_version where source_id=:s order by version desc limit 1")
-      .param("s",source).query(UUID.class).list();
-    // No distinct not-found response before owner authorization.
-    if(rows.isEmpty())throw fail(HttpStatus.FORBIDDEN,"ONB_REVIEW_AUTHORIZATION_DENIED");
-    UUID version=rows.getFirst();authorize(p,READ,"READ",source,version);
+    return db.sql("select onboarding_version_id from ouf_onboarding.onboarding_version where source_id=:s order by version desc limit 1")
+        .param("s",source).query(UUID.class).optional().orElse(null);
+  }
+
+  private UUID latestReadableVersion(PrincipalContext p,String source){
+    UUID version=latestVersionId(source);
+    if(version==null) throw fail(HttpStatus.FORBIDDEN,"ONB_REVIEW_AUTHORIZATION_DENIED");
+    return requireLatestOwner(p,source,version);
+  }
+
+  private UUID requireLatestOwner(PrincipalContext p,String source,UUID version){
+    authorize(p,READ,"READ",source,version);
     var metadata=(Map<String,Object>)onboarding.source(source).get("metadata");
+    if(metadata.containsKey("apiTenantId")) {
+      apiSources.requireSourceOwner(p.tenantId(),p.subjectId(),source);
+      return version;
+    }
     boolean proven=metadata.containsKey("managedTenantId")
       ?Objects.equals(metadata.get("managedTenantId"),p.tenantId())
       :db.sql("select 1 from ouf_onboarding.managed_onboarding_review where source_id=:source and tenant_id=:tenant and subject_id=:subject limit 1")
