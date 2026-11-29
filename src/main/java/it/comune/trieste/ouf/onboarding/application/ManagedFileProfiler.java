@@ -22,7 +22,7 @@ public class ManagedFileProfiler {
 
   private final ManagedFileFormatAdapter csv = new CsvFormatAdapter();
   private final ManagedFileFormatAdapter xlsx;
-  private final ManagedFileFormatAdapter geopackage = new GeoPackageFormatAdapter();
+  private final GeoPackageFormatAdapter geopackage = new GeoPackageFormatAdapter();
 
   /** Development and test default: no declared zone, protocol default archive limits. */
   public ManagedFileProfiler() { this(null, it.comune.trieste.ouf.onboarding.application.xlsx.XlsxArchive.Limits.defaults()); }
@@ -37,7 +37,10 @@ public class ManagedFileProfiler {
   public java.time.ZoneId sourceTimeZone() { return zone; }
 
   public Profile profile(byte[] bytes,String mediaType){return profile(bytes,mediaType,null);}
-  public Profile profile(byte[] bytes,String mediaType,ReadOptions options){if(options!=null&&options.declared()&&!"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".equals(mediaType))throw new IllegalArgumentException("read options unsupported");if(bytes.length==0||bytes.length>MAX_BYTES)throw new IllegalArgumentException("file size outside profiling limits");return switch(mediaType){case "application/zip"->shapefile(bytes);case "application/x-msaccess","application/vnd.ms-access"->access(bytes);case "application/geopackage+sqlite3"->geopackage.profile(bytes);case "text/csv"->csv.profile(bytes);case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"->options==null?xlsx.profile(bytes):xlsx.profile(bytes,options);default->throw new IllegalArgumentException("unsupported media type");};}
+  <T> T geoPackageProfile(byte[] bytes,java.util.function.BiFunction<Profile,java.util.function.LongConsumer,T> finish){
+    return geopackage.profile(bytes,finish);
+  }
+  public Profile profile(byte[] bytes,String mediaType,ReadOptions options){if(options!=null&&options.declared()&&!"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".equals(mediaType))throw new IllegalArgumentException("read options unsupported");if(ManagedFileContentInspector.GPKG.equals(mediaType))return geopackage.profile(bytes);if(bytes.length==0||bytes.length>MAX_BYTES)throw new IllegalArgumentException("file size outside profiling limits");return switch(mediaType){case "application/zip"->shapefile(bytes);case "application/x-msaccess","application/vnd.ms-access"->access(bytes);case "text/csv"->csv.profile(bytes);case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"->options==null?xlsx.profile(bytes):xlsx.profile(bytes,options);default->throw new IllegalArgumentException("unsupported media type");};}
   private Profile shapefile(byte[] bytes){
     try(var reader=new it.comune.trieste.ouf.managed.ShapefileReader(bytes)){
       var layers=new ArrayList<Map<String,Object>>();
@@ -72,14 +75,20 @@ public class ManagedFileProfiler {
     }
   }
   static Profile build(String kind,Map<String,Object> metadata,List<String> headers,List<List<String>> rows){
+    return build(kind,metadata,headers,rows,()->{});
+  }
+  static Profile build(String kind,Map<String,Object> metadata,List<String> headers,List<List<String>> rows,Runnable checkBudget){
     List<ColumnProfile> profiles=new ArrayList<>();
     List<String> keys=new ArrayList<>();
     Map<String,List<String>> values=new LinkedHashMap<>();
     for(int c=0;c<headers.size();c++){
+      checkBudget.run();
       Set<String> distinct=new HashSet<>();
       boolean nullable=false;
       String type=null;
+      int ordinal=0;
       for(List<String> row:rows){
+        if((ordinal++&255)==0) checkBudget.run();
         String value=c<row.size()?CellWhitespace.trim(row.get(c)):"";
         if(value.isEmpty()){nullable=true;continue;}
         distinct.add(value);

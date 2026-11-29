@@ -43,19 +43,18 @@ public final class SourceUnitProfiles {
 
     String recordModel() { return layer() ? "ONE_FEATURE_ONE_SOURCE_OBJECT" : "ONE_ROW_ONE_SOURCE_OBJECT"; }
 
-    Map<String,Object> geometry(boolean withExtent) {
-      if (!layer()) return null;
+    Map<String,Object> geometry() {
+      if (!layer() || !ready()) return null;
       var geometry = new LinkedHashMap<String,Object>();
       geometry.put("column", evidence.get("geometryColumn"));
       geometry.put("geometryType", evidence.get("geometryType"));
       geometry.put("dimensions", 2);
       geometry.put("srsId", evidence.get("srsId"));
       geometry.put("sourceCrs", evidence.get("sourceCrs"));
-      if (withExtent && evidence.containsKey("extent")) geometry.put("extent", evidence.get("extent"));
       return geometry;
     }
 
-    List<?> declared() { return layer() ? List.of(List.of(evidence.get("primaryKey"))) : List.of(); }
+    List<?> declared() { return layer() && ready() ? List.of(List.of(evidence.get("primaryKey"))) : List.of(); }
 
     Map<String,Object> summary() {
       var out = new LinkedHashMap<String,Object>();
@@ -93,7 +92,7 @@ public final class SourceUnitProfiles {
       schema.put("recordModel",recordModel());
       schema.put("columns",structuralColumns());
       schema.put("keysDeclared",declared());
-      schema.put("geometry",geometry(false));
+      schema.put("geometry",geometry());
       schema.put("readParameters",readParameters);
       return schema;
     }
@@ -132,9 +131,19 @@ public final class SourceUnitProfiles {
         }
       }
       case "GEOPACKAGE" -> {
-        for (var layer : objects(meta.get("layers"))) units.add(new Unit("layer:"+units.size(),"LAYER",(String)layer.get("layer"),layer,
-            objects(layer.get("columns")),strings(layer.get("candidateKeys")),Map.of("geopackage",Map.of(
-                "layer",layer.get("layer"),"geometryColumn",layer.get("geometryColumn"),"sourceCrs",layer.get("sourceCrs")))));
+        boolean f3=GeoPackageFormatAdapter.READER.equals(reader);
+        for (var layer : objects(meta.get("layers"))) {
+          String ref=f3?(String)layer.get("unitRef"):"layer:"+units.size();
+          units.add(new Unit(ref,"LAYER",(String)layer.get("layer"),layer,objects(layer.get("columns")),
+              strings(layer.get("candidateKeys")),Map.of("geopackage",Map.of("layer",layer.get("layer"),
+                  "geometryColumn",layer.get("geometryColumn"),"sourceCrs",layer.get("sourceCrs")))));
+        }
+        if(f3) {
+          for(var layer:objects(meta.get("rejectedLayers")))
+            units.add(new Unit((String)layer.get("unitRef"),"LAYER",(String)layer.get("layer"),layer,
+                List.of(),List.of(),Map.of()));
+          units.sort(Comparator.comparingInt(unit -> Integer.parseInt(unit.ref().substring("layer:".length()))));
+        }
       }
       default -> { }
     }
@@ -218,8 +227,14 @@ public final class SourceUnitProfiles {
     out.put("schemaHash",hashes.of(unit.structure()));
     out.put("columnsHash",hashes.of(unit.columns()));
     out.put("keys",Map.of("declared",unit.declared(),"candidates",unit.candidates().stream().map(List::of).toList()));
-    out.put("geometry",unit.geometry(true));
+    out.put("geometry",unit.geometry());
     out.put("readParameters",unit.readParameters());
     return out;
+  }
+
+  Map<String,Object> geometryView(Unit unit,List<Map<String,Object>> samples) {
+    return Map.of("schema","ouf.source-unit-geometry.v1","view","GEOMETRY","profileId",file.get("profile_id"),
+        "profileVersion",file.get("version"),"unitRef",unit.ref(),"schemaHash",hashes.of(unit.structure()),
+        "sourceCrs",unit.evidence().get("sourceCrs"),"samples",samples);
   }
 }
