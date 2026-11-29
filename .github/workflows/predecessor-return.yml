@@ -19,6 +19,8 @@ jobs:
   predecessor-return:
     strategy:
       fail-fast: false
+      # Each job builds from a cold Maven cache. Limit simultaneous downloads from Central.
+      max-parallel: 2
       matrix:
         predecessor: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.predecessor) || '["a54de876","9eeff596","82aabaa","20e90de2d8e6aee541243de2abba5a235adb1def"]') }}
     # ONB-58P-01 / D-080: immagine governata di Onboarding #81 in esercizio (DN-L1-4).

@@ -8,12 +8,13 @@ candidate=$(git rev-parse --verify 'HEAD^{commit}')
 test "$previous" != "$candidate"
 test "$candidate" = "${GITHUB_SHA:-$candidate}"
 
-# Predecessor build v1: Central throttling can outlast Resolver's default 30s of backoff.
-# Space three retries at 15/30/45s with up to 20% jitter across matrix jobs.
-# Maven Resolver honors Retry-After or stops if it exceeds 5m. The build timeouts still bound the steps.
-central_retry_interval=$((15000 + RANDOM % 3001))
+# Predecessor build v2: a cold SDK download hit Central's 429 after the v1 retry budget.
+# Five retries at 25/50/75/100/125s, with up to 20% jitter, spend at most 450s
+# in fallback waits for one request. Resolver honors Retry-After up to 5m per wait.
+# The existing 10m SDK and 15m package timeouts bound all requests in each step.
+central_retry_interval=$((25000 + RANDOM % 5001))
 central_retry_opts=(
-  -Daether.connector.http.retryHandler.count.central=3
+  -Daether.connector.http.retryHandler.count.central=5
   "-Daether.connector.http.retryHandler.interval.central=$central_retry_interval"
   -Daether.connector.http.retryHandler.intervalMax.central=300000
 )
