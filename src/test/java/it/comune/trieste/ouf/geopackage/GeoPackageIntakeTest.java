@@ -69,7 +69,8 @@ class GeoPackageIntakeTest {
     }
     var profile=new ManagedFileProfiler().profile(bytes,ManagedFileContentInspector.GPKG);
     assertThat((List<?>)profile.metadata().get("rejectedLayers")).hasSize(6);
-    assertThat(profile.metadata().toString()).doesNotContain("extent", ""coordinates"");
+    assertThat(new ObjectMapper().writeValueAsString(profile.metadata()))
+        .doesNotContain("extent", "\"coordinates\"");
     assertThat(profile.distinctCellValues().get("")).containsOnlyKeys("layer:2");
   }
 
