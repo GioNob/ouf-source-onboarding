@@ -39,6 +39,7 @@ public class SourceApiMcpApi {
   private final AuthorizationPolicyRegistry policy;
   @org.springframework.beans.factory.annotation.Autowired private SourceApiConversation conversation;
   @org.springframework.beans.factory.annotation.Autowired private SourceApiCadence cadence;
+  @org.springframework.beans.factory.annotation.Autowired private it.comune.trieste.ouf.onboarding.application.SourceApiSchemaNotices notices;
 
   public SourceApiMcpApi(PermissionDelegationVerifier receipts, SourceApiService service, ObjectMapper json,
       AuthorizationPolicyRegistry policy, ManagedOnboardingReviewService reviews) {
@@ -113,6 +114,13 @@ public class SourceApiMcpApi {
     if (!value.isIntegralNumber() || !value.canConvertToLong() || value.longValue() < 0
         || value.longValue() > 9007199254740991L) throw new IllegalArgumentException("Invalid expectedVersion");
     return value.longValue();
+  }
+
+  @PostMapping("/notices/read")
+  public Map<String,Object> notices(@RequestBody byte[] raw,HttpServletRequest request) {
+    var call=verify(raw,request,it.comune.trieste.ouf.onboarding.application.SourceApiSchemaNotices.NOTICE_READ);
+    only(call.arguments(),Set.of("state","limit","after"));
+    return notices.page(call.principal(),text(call.arguments(),"state"),integer(call.arguments(),"limit",20),uuid(call.arguments(),"after"));
   }
 
   @PostMapping("/registration/prepare")

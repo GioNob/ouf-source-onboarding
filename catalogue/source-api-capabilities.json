@@ -71,6 +71,15 @@
   {
     "ownerRef": "onboarding",
     "descriptor": {
+      "capabilityId": "ouf.onboarding.schema-notices.read",
+      "operation": "READ",
+      "requiredScope": "ouf.onboarding.revision.prepare",
+      "allowedActors": ["HUMAN"]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
       "capabilityId": "ouf.source.api.schema-notice.report",
       "operation": "COMMAND",
       "requiredScope": "ouf.source.api.schema-notice.report",

@@ -41,6 +41,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
 @Configuration(proxyBeanMethods=false)
 @ConditionalOnProperty(name="ouf.authorization.ths.enabled",havingValue="true")
 public class PermissionThsSecurity {
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.source-api.conversation-enabled:false}")
+  private boolean sourceApiNotices;
   static final String CLIENT = "ouf-ths";
   static final String LOGIN = "/oauth2/authorization/" + CLIENT;
   private static final String RETURN_PAGE = PermissionThsSecurity.class.getName() + ".returnPage";
@@ -175,7 +177,8 @@ public class PermissionThsSecurity {
       var session = r.getSession();
       var page = (String) session.getAttribute(RETURN_PAGE);
       session.removeAttribute(RETURN_PAGE);
-      s.sendRedirect(page != null ? page : r.getContextPath() + "/trusted-human/onboarding/");
+      String landing=sourceApiNotices?"/trusted-human/onboarding/source-api/notices":"/trusted-human/onboarding/";
+      s.sendRedirect(page != null ? page : r.getContextPath() + landing);
     };
   }
 

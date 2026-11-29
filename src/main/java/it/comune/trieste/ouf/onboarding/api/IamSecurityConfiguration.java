@@ -113,6 +113,7 @@ public class IamSecurityConfiguration {
             "/api/trusted-human/v1/installations/**",
             "/api/trusted-human/v1/approval-challenges/**",
             "/api/onboarding/v1/sources/**",
+            "/api/onboarding/v1/schema-notices",
             "/api/onboarding/v1/managed-files/**",
             "/api/onboarding/v1/source-api/recovery/**",
             "/api/internal/v1/onboarding/source-api/run-receipts/**",

@@ -12,3 +12,5 @@
 .value-map-scroll th:first-child{width:30%}
 .value-map-scroll th,.value-map-scroll td{white-space:pre-wrap;vertical-align:top}
 .value-map-scroll small{display:block;margin-top:.2rem}
+.schema-comparison { width: 100%; table-layout: fixed; }
+.schema-comparison th, .schema-comparison td { overflow-wrap: anywhere; vertical-align: top; }

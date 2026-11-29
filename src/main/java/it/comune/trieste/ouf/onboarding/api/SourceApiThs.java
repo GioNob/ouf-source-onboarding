@@ -53,7 +53,8 @@ public class SourceApiThs {
     var body = new StringBuilder("<ul>");
     for (var row : rows.subList(0, Math.min(20, rows.size()))) {
       body.append("<li><strong>").append(esc(row.get("collection"))).append("</strong> ")
-          .append(esc(row.get("sourceId"))).append("<p>Posizione congelata ").append(esc(row.get("previousCheckpointRef"))).append("</p>");
+          .append(esc(row.get("sourceName"))).append("<p>Bloccata dal ").append(esc(row.get("since")))
+          .append("</p><p>Posizione congelata ").append(esc(row.get("previousCheckpointRef"))).append("</p>");
       if (row.get("positionExpiresAt") != null)
         body.append("<p>Scadenza della posizione ").append(esc(row.get("positionExpiresAt"))).append("</p>");
       if (row.get("schemaDifference") instanceof Map<?,?> diff) {
@@ -61,11 +62,36 @@ public class SourceApiThs {
             .append(esc(diff.get("addedFields"))).append("</p><p>Campi modificati ").append(esc(diff.get("changedFields")))
             .append("</p><p>Campi rimossi ").append(esc(diff.get("removedFields"))).append("</p>");
       }
-      body.append("<p>Apri la conversazione OUF per preparare la revisione della collezione.</p></li>");
+      if ("REVISE_ONBOARDING".equals(row.get("nextAction"))) {
+        var csrf=csrf(request);
+        body.append("<form method=\"post\" action=\"").append(ROOT).append("/notices/").append(row.get("noticeId"))
+            .append("/review\">").append(hidden(csrf.getParameterName(),csrf.getToken()));
+        if (notices.provenancePublicationEnabled()) body.append("""
+            <fieldset><legend>Colonne di provenienza della riga (facoltative)</legend>
+            <label>Nome colonna URL <input name="sourceUrlField" maxlength="256"></label>
+            <label>Nome colonna data di consultazione <input name="consultedOnField" maxlength="256"></label>
+            </fieldset>
+            """);
+        body.append("<button>Rivedi onboarding</button></form>");
+      } else body.append("<p>Posizione persa. Apri il recupero governato.</p>");
+      body.append("</li>");
     }
     body.append("</ul>");
     if (rows.size() > 20) body.append("<p>Sono mostrati i primi 20 avvisi.</p>");
     return page("Avvisi sulle fonti API", body.toString());
+  }
+
+  @PostMapping("/notices/{id}/review")
+  ResponseEntity<Void> prepareNoticeReview(@PathVariable UUID id,
+      @RequestParam(defaultValue="") String sourceUrlField,@RequestParam(defaultValue="") String consultedOnField,
+      HttpServletRequest request) {
+    var rules=new java.util.ArrayList<it.comune.trieste.ouf.onboarding.application.SourceApiSchemaComparison.Provenance>();
+    if (!sourceUrlField.isBlank()) rules.add(new it.comune.trieste.ouf.onboarding.application.SourceApiSchemaComparison.Provenance(
+        sourceUrlField,"SOURCE_URL","ROW"));
+    if (!consultedOnField.isBlank()) rules.add(new it.comune.trieste.ouf.onboarding.application.SourceApiSchemaComparison.Provenance(
+        consultedOnField,"CONSULTED_ON","ROW"));
+    var review=notices.prepareVisible(principal(request),id,CorrelationFilter.get(request),rules);
+    return redirect(ROOT+"/review/"+review);
   }
 
   @GetMapping("/credential/{id}")

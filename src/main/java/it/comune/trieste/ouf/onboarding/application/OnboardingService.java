@@ -169,9 +169,21 @@ public class OnboardingService {
   static final String OPEN_REVIEW_CHALLENGE = "onboarding_version_id=:v and source_id=:s and status='CREATED' and expires_at>%s and configuration_hash=:h";
 
   @Transactional public Map<String,Object> confirm(String sourceId,UUID versionId,UUID challengeId,Actor actor,String correlation,String authenticationContextRef){
+    return confirmCompared(sourceId,versionId,challengeId,actor,correlation,authenticationContextRef,null);
+  }
+
+  @Transactional Map<String,Object> confirmCompared(String sourceId,UUID versionId,UUID challengeId,Actor actor,
+      String correlation,String authenticationContextRef,String fingerprint){
     if(!"HUMAN_USER".equals(actor.type()))throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_HUMAN_APPROVAL_REQUIRED","Approval requires a HUMAN_USER identity");
     Map<String,Object> v=lockChallengeVersion(sourceId,versionId);
     requireCurrentApiRevision(versionId);
+    if (hasSchemaComparison(versionId)) {
+      if (fingerprint==null || db.sql("""
+          update ouf_onboarding.api_schema_review_comparison set approved_challenge_id=:c
+          where version_id=:v and fingerprint=:f and approved_challenge_id is null
+          """).param("c",challengeId).param("v",versionId).param("f",fingerprint).update()!=1)
+        throw SourceApiConversation.conflict("ONB_API_SCHEMA_COMPARISON_STALE");
+    }
     int challenge=db.sql("update ouf_onboarding.approval_challenge set status='CONFIRMED',confirmed_at=clock_timestamp() where challenge_id=:c and "+OPEN_REVIEW_CHALLENGE.formatted("clock_timestamp()"))
       .param("c",challengeId).param("v",versionId).param("s",sourceId).param("h",v.get("configuration_hash")).update();
     if(challenge!=1)throw new DomainFailure(HttpStatus.CONFLICT,"ONB_APPROVAL_CHALLENGE_STALE","Challenge expired, stale, or already consumed");
@@ -180,7 +192,10 @@ public class OnboardingService {
       .param("v",versionId).param("s",sourceId).update();if(changed!=1)throw invalid("Version must be IN_REVIEW");
     db.sql("insert into ouf_onboarding.approval_decision(decision_id,challenge_id,onboarding_version_id,actor_subject,decision,target_hash,authentication_context_ref) values(:d,:c,:v,:a,'APPROVE',:h,:x)")
       .param("d",UUID.randomUUID()).param("c",challengeId).param("v",versionId).param("a",actor.subject()).param("h",v.get("configuration_hash")).param("x",authenticationContextRef).update();
-    audit(sourceId,versionId,correlation,actor,"VERSION_APPROVED",Map.of("challengeId",challengeId.toString()));return version(sourceId,versionId);
+    var approval= new LinkedHashMap<String,Object>();
+    approval.put("challengeId",challengeId.toString());
+    if (fingerprint!=null) approval.put("comparisonFingerprint",fingerprint);
+    audit(sourceId,versionId,correlation,actor,"VERSION_APPROVED",approval);return version(sourceId,versionId);
   }
 
   void lockPublication(String sourceId) {
@@ -205,6 +220,13 @@ public class OnboardingService {
     if(!"HUMAN_USER".equals(actor.type()))throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_HUMAN_ACTIVATION_REQUIRED","Activation requires a HUMAN_USER identity");
     lockPublication(sourceId);
     requireCurrentApiRevision(versionId);
+    if (hasSchemaComparison(versionId) && !db.sql("""
+        select exists(select 1 from ouf_onboarding.api_schema_review_comparison c
+          join ouf_onboarding.managed_onboarding_review r on r.challenge_id=c.approved_challenge_id
+          where c.version_id=:v and r.onboarding_version_id=:v and r.readiness_phase='ACTIVATING'
+            and r.readiness_lease_until>clock_timestamp())
+        """).param("v",versionId).query(Boolean.class).single())
+      throw SourceApiConversation.conflict("ONB_API_SCHEMA_READINESS_REQUIRED");
     var revision=db.sql("select r.parent_version_id,r.parent_configuration_hash,r.parent_state_at_prepare,r.replacement_profile_id,v.state,v.configuration_hash from ouf_onboarding.source_property_revision r join ouf_onboarding.onboarding_version v on v.onboarding_version_id=r.parent_version_id where r.onboarding_version_id=:v").param("v",versionId).query().listOfRows();
     if(!revision.isEmpty()){
       var base=revision.getFirst();
@@ -317,10 +339,19 @@ public class OnboardingService {
         version.get("version"), (String)version.get("configuration_hash"), configuration, publicationTime);
   }
 
+  private boolean hasSchemaComparison(UUID version) {
+    return db.sql("select exists(select 1 from ouf_onboarding.api_schema_review_comparison where version_id=:v)")
+        .param("v",version).query(Boolean.class).single();
+  }
+
   void requireCurrentApiRevision(UUID version) {
     var notices = db.sql("""
         select n.state,(n.observation_generation=r.observation_generation and n.observed_schema_ref=r.observed_schema_ref) observation_current,
-          coalesce(n.position_expires_at<=clock_timestamp(),false) as position_expired
+          coalesce(n.position_expires_at<=clock_timestamp(),false) as position_expired,
+          exists(select 1 from ouf_onboarding.published_configuration p
+            where p.source_id=n.source_id and p.active and p.onboarding_version_id=coalesce(n.review_parent_version_id,n.parent_version_id))
+            as parent_current,
+          exists(select 1 from ouf_onboarding.api_schema_review_comparison c where c.version_id=r.version_id) as compared
         from ouf_onboarding.api_conversation_schema_revision r
         join ouf_onboarding.api_conversation_schema_notice n using(tenant_id,source_id,incident_key)
         where r.version_id=:v for share of n
@@ -331,6 +362,8 @@ public class OnboardingService {
       throw SourceApiConversation.conflict("POSITION_LOST");
     if (!"OPEN".equals(current.get("state")) || !Boolean.TRUE.equals(current.get("observation_current")))
       throw SourceApiConversation.conflict("ONB_API_SCHEMA_OBSERVATION_CHANGED");
+    if (Boolean.TRUE.equals(current.get("compared")) && !Boolean.TRUE.equals(current.get("parent_current")))
+      throw SourceApiConversation.conflict("ONB_REVISION_PARENT_DRIFT");
   }
 
   private String storedPublication(Map<String,Object> bundle){

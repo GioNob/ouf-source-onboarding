@@ -96,8 +96,11 @@ public class WorkflowThsApi {
     if(proposed==null||!proposed.isObject())throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
     if("onboarding".equals(flow)){
       boolean budget="budget".equals(action);
-      if(!Set.of("confirm","reject","changes","activate","resume","budget").contains(action)||proposed.size()!=(budget?7:"resume".equals(action)?4:"changes".equals(action)?3:2)
+      boolean comparison="confirm".equals(action) && proposed.has("comparisonFingerprint");
+      if(!Set.of("confirm","reject","changes","activate","resume","budget").contains(action)||proposed.size()!=(budget?7:"resume".equals(action)?4:"changes".equals(action)||comparison?3:2)
           ||!proposed.hasNonNull("configurationHash")||!proposed.has("expectedVersion")
+          ||comparison&&(!proposed.path("comparisonFingerprint").isTextual()
+              ||!proposed.path("comparisonFingerprint").asText().matches("sha256:[a-f0-9]{64}"))
           ||!proposed.get("configurationHash").isTextual()||!proposed.get("configurationHash").asText().matches("sha256:[a-f0-9]{64}")
           ||!proposed.get("expectedVersion").isIntegralNumber()||!proposed.get("expectedVersion").canConvertToLong()||proposed.get("expectedVersion").asLong()<0)
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
@@ -129,6 +132,8 @@ public class WorkflowThsApi {
         var card=json.readTree(current.body());
         if(!(card instanceof ObjectNode ownerCard)||!id.toString().equals(card.path("challenge_id").textValue())
             ||!proposed.get("configurationHash").equals(card.path("configuration_hash"))
+            ||!(comparison ? proposed.path("comparisonFingerprint") : com.fasterxml.jackson.databind.node.MissingNode.getInstance())
+                .equals(card.path("comparisonFingerprint"))
             ||!card.path("lockVersion").isIntegralNumber()||!card.path("lockVersion").canConvertToLong()
             ||proposed.get("expectedVersion").longValue()!=card.path("lockVersion").longValue())
           throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_STALE_CARD");

@@ -455,6 +455,37 @@
     $('resume').disabled = !items.length || !items.every(canResume);
     $('budget').disabled = !items.length || !items.every(canBudget);
   }
+  function schemaComparison(comparison, article) {
+    element('h3', 'Confronto dello schema della collezione', article);
+    const table = element('table', '', article);
+    table.className = 'schema-comparison';
+    const head = element('tr', '', table);
+    for (const label of ['Elemento', 'Pubblicazione attiva', 'Schema osservato']) element('th', label, head);
+    const aspects = {schemaVersion:'Versione', fieldsSha256:'Impronta dei campi', key:'Chiave', geometry:'Geometria',
+      bootstrap:'Primo caricamento', deletions:'Cancellazioni', recoveryWindow:'Finestra di recupero'};
+    const value = item => item && typeof item === 'object' ? JSON.stringify(item) : item;
+    for (const [key,label] of Object.entries(aspects)) {
+      const row = element('tr', '', table);
+      const changed = key === 'key' && comparison.keyChanged || key === 'geometry' && comparison.geometryChanged;
+      element('th', changed ? label + ' modificata' : label, row);
+      element('td', value(comparison.active[key]), row);
+      element('td', value(comparison.observed[key]), row);
+    }
+    for (const field of comparison.differences) {
+      const row = element('tr', '', table);
+      const changes = {ADDED:'aggiunto',REMOVED:'rimosso',TYPE_CHANGED:'tipo modificato',
+        NULLABILITY_CHANGED:'nullabilità modificata',GEOMETRY_CHANGED:'ruolo geometrico modificato'};
+      element('th', field.field + ' · ' + field.changes.map(change => changes[change] || change).join(', '), row);
+      detail('Campo e mapping attivi', {schema:field.before, mapping:field.previousMapping}, element('td', '', row));
+      detail('Variazione, mapping proposto e provenienza',
+        {variazioni:field.changes, schema:field.after, mapping:field.proposedMapping, provenienza:field.provenance},
+        element('td', '', row));
+    }
+    element('p', 'Posizione congelata · ' + comparison.frozenCheckpointRef, article);
+    if (comparison.positionExpiresAt) element('p', 'Scadenza della posizione · ' + comparison.positionExpiresAt, article);
+    if (comparison.retiredProperties.length) detail('Proprietà da ritirare', comparison.retiredProperties, article);
+    if (comparison.provenanceMappings.mappings) detail('Colonne di provenienza', comparison.provenanceMappings.mappings, article);
+  }
   function render(id, response) {
     const card = response.card;
     let reason;
@@ -468,6 +499,7 @@
       element('p', `Fonte dati · ${card.source_id}`, article);
       if (missingFileSnapshot(card)) element('p','La tabella completa del proprietario non è disponibile. Aggiorna la scheda prima di approvare.',article).className = 'warnings';
     }
+    if (card.schemaComparison) schemaComparison(card.schemaComparison, article);
     const states = {IN_REVIEW:'in revisione', APPROVED:'approvata', ACTIVE:'attiva', REJECTED:'rifiutata', CHANGES_REQUESTED:'modifiche richieste', SUPERSEDED:'sostituita', REVOKED:'revocata'};
     const state = semantic ? card.lifecycleStatus || card.status : card.reviewSnapshot || envelopeBlock(card) ? states[card.onboardingState] || card.onboardingState : card.onboardingState;
     element('p','Stato: ' + state,article).className = 'state';
@@ -626,6 +658,7 @@
         const operation = semantic ? (action === 'complete' ? 'publish' : 'decision') : (action === 'resume' ? 'resume' : action === 'budget' ? 'budget' : action === 'complete' ? 'activate' : action === 'changes' ? 'changes' : action === 'approve' ? 'confirm' : 'reject');
         let body = semantic ? (operation === 'publish' ? { approvalDecisionId: card.approvalDecisionId, contentHash: card.target_content_hash } : { decision: action === 'approve' ? 'APPROVED' : 'REJECTED', expectedContentHash: card.target_content_hash }) : { configurationHash: card.configuration_hash, expectedVersion: card.lockVersion };
         if (action === 'changes') body.reviewFeedback = feedback;
+        if (operation === 'confirm' && card.comparisonFingerprint) body.comparisonFingerprint = card.comparisonFingerprint;
         if (action === 'budget') {
           const progress = card.progress.activationProgress;
           const slot = `ouf-readiness-budget:${id}:${card.configuration_hash}:${progress.readiness_generation}`;
@@ -642,6 +675,13 @@
         if (!response.ok) {
           const failure = await response.json().catch(() => null);
           const code = failure?.code || failure?.detail;
+          if (code === 'ONB_API_SCHEMA_COMPARISON_STALE' && uuid.test(failure?.replacementChallengeId || '')) {
+            const url = new URL(location.href);
+            url.searchParams.delete('challenges');
+            url.searchParams.set('challenge', failure.replacementChallengeId);
+            location.assign(url);
+            return;
+          }
           const reason = typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,159}$/.test(code) ? ' · ' + code : '';
           if (readinessAction || code === 'ONB_PUBLICATION_ENVELOPE_TOO_LARGE') await load(id).catch(() => {});
           throw new Error(`Operazione non completata (HTTP ${response.status}${reason}).`);

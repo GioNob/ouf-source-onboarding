@@ -8,13 +8,42 @@ servers:
 security:
   - bearerAuth: []
 paths:
+  /sources/{sourceId}/schema-surveillance:
+    post:
+      operationId: reportSourceSchemaChange
+      summary: Receive a durable Ingestion schema notice
+      parameters:
+        - {name: sourceId, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '../contracts/ouf.schema-notice.v1.json'}
+      responses:
+        '200':
+          description: Stable receipt after the notice transaction commits
+          content:
+            application/json:
+              schema: {$ref: '../contracts/ouf.schema-notice-receipt.v1.json'}
+        default: {$ref: '#/components/responses/Problem'}
+  /schema-notices:
+    get:
+      operationId: readSourceSchemaNotices
+      summary: Read notices under the current source revision grant
+      parameters:
+        - {name: state, in: query, schema: {enum: [OPEN, RESOLVED], default: OPEN}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+        - {name: after, in: query, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Visible notices and an opaque continuation}
+        default: {$ref: '#/components/responses/Problem'}
   /prepare:
     servers: [{url: /api/internal/v1/onboarding/source-revision-mcp}]
     post:
       operationId: prepareSourceRevision
       parameters:
         - {name: X-OUF-Source-Revision-Receipt, in: header, required: true, schema: {type: string}}
-        - {name: If-Match, in: header, description: Required for asset replacement, schema: {type: string}}
+        - {name: If-Match, in: header, description: Required for asset replacement and schema change, schema: {type: string}}
       requestBody:
         required: true
         content:
@@ -23,7 +52,10 @@ paths:
               type: object
               required: [Arguments]
               properties:
-                Arguments: {$ref: '#/components/schemas/RevisionArguments'}
+                Arguments:
+                  oneOf:
+                    - $ref: '#/components/schemas/RevisionArguments'
+                    - $ref: '#/components/schemas/CollectionSchemaRevisionArguments'
       responses:
         '200': {description: Prepared revision or reconciled command}
         default: {$ref: '#/components/responses/Problem'}
@@ -1260,6 +1292,40 @@ components:
           - $ref: '#/components/schemas/StructuredExpression'
             properties: {kind: {const: STRUCTURED}}
         unevaluatedProperties: false
+    CollectionSchemaRevisionArguments:
+      type: object
+      additionalProperties: false
+      required: [sourceId, parentVersionId, expectedVersion, configurationHash, publicationEffect, commandKey, incidentKey, observedSchemaRef, unitProfileRef]
+      properties:
+        sourceId: {type: string}
+        parentVersionId: {type: string, format: uuid}
+        expectedVersion: {type: integer, minimum: 0}
+        configurationHash: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+        commandKey: {type: string}
+        publicationEffect: {const: NEW_PUBLICATION_MAY_START_ACQUISITION}
+        incidentKey: {type: string, maxLength: 428}
+        observedSchemaRef: {type: string, maxLength: 512}
+        unitProfileRef:
+          type: object
+          additionalProperties: false
+          required: [profileId, profileVersion, unitRef, schemaHash]
+          properties:
+            profileId: {type: string, format: uuid}
+            profileVersion: {type: integer, minimum: 1}
+            unitRef: {const: 'collection:0'}
+            schemaHash: {type: string, pattern: '^(sha256:)?[a-f0-9]{64}$'}
+        changes: {$ref: '#/components/schemas/RevisionArguments/properties/changes'}
+        provenanceMappings:
+          type: array
+          maxItems: 2
+          items:
+            type: object
+            additionalProperties: false
+            required: [sourceField, type, target]
+            properties:
+              sourceField: {type: string, minLength: 1, maxLength: 256}
+              type: {enum: [SOURCE_URL, CONSULTED_ON]}
+              target: {const: ROW}
     RevisionArguments:
       type: object
       additionalProperties: false

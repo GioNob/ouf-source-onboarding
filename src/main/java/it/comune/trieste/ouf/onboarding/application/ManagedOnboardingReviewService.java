@@ -24,6 +24,7 @@ public class ManagedOnboardingReviewService {
   private final OnboardingService onboarding;
   private final ManagedFileService files;
   @org.springframework.beans.factory.annotation.Autowired private SourceApiService apiSources;
+  @org.springframework.beans.factory.annotation.Autowired private org.springframework.beans.factory.ObjectProvider<SourceApiSchemaNotices> schemaNotices;
   private final CanonicalHash hashes;
   private final AuthorizationPolicyRegistry policy;
   private final String publicOrigin;
@@ -804,6 +805,10 @@ public class ManagedOnboardingReviewService {
     }
     var snapshot=snapshot(version);
     if(!snapshot.isEmpty())card.put("reviewSnapshot",snapshot);
+    schemaNotices.getObject().comparison((UUID)version.get("onboarding_version_id")).ifPresent(comparison -> {
+      card.put("schemaComparison",comparison.details());
+      card.put("comparisonFingerprint",comparison.fingerprint());
+    });
     if(version.get("parent_version_id") instanceof UUID parentId){
       var parent=onboarding.version((String)version.get("source_id"),parentId);
       // Compare only reviews in the same delegated ownership scope.
@@ -1127,8 +1132,11 @@ public class ManagedOnboardingReviewService {
   public record Feedback(String section,String target,String comment){}
   public record Decision(String configurationHash,long expectedVersion,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-      List<Feedback> reviewFeedback){
-    public Decision(String hash,long version){this(hash,version,null);}
+      List<Feedback> reviewFeedback,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      String comparisonFingerprint){
+    public Decision(String hash,long version){this(hash,version,null,null);}
+    public Decision(String hash,long version,List<Feedback> feedback){this(hash,version,feedback,null);}
   }
   private String validateFeedback(Map<String,Object> version,List<Feedback> feedback){
     if(feedback==null||feedback.isEmpty()||feedback.size()>128)throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_FEEDBACK_INVALID");
@@ -1144,11 +1152,21 @@ public class ManagedOnboardingReviewService {
     if(value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>48*1024)throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_FEEDBACK_TOO_LARGE");
     return value;
   }
-  @Transactional public Map<String,Object> humanAction(PrincipalContext p,UUID challenge,String action,Decision decision,String authentication){
+  public Map<String,Object> humanAction(PrincipalContext p,UUID challenge,String action,Decision decision,String authentication){
     if(!Set.of("confirm","reject","changes","activate").contains(action)||decision==null
         ||(!"changes".equals(action)&&decision.reviewFeedback()!=null))
       throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_ACTION_INVALID");
+    if ("confirm".equals(action)) {
+      var review=humanReview(p,challenge);
+      schemaNotices.getObject().verifyComparison(p,(String)review.get("source_id"),
+          (UUID)review.get("onboarding_version_id"),decision.comparisonFingerprint());
+    }
+    return tx.execute(status -> applyHumanAction(p,challenge,action,decision,authentication));
+  }
+
+  private Map<String,Object> applyHumanAction(PrincipalContext p,UUID challenge,String action,Decision decision,String authentication) {
     var review=humanReview(p,challenge);String source=String.valueOf(review.get("source_id"));UUID id=(UUID)review.get("onboarding_version_id");
+    if ("confirm".equals(action) || "activate".equals(action) || "changes".equals(action)) onboarding.lockPublication(source);
     db.sql("select onboarding_version_id from ouf_onboarding.onboarding_version where onboarding_version_id=:v for update").param("v",id).query(UUID.class).single();
     var current=onboarding.version(source,id);
     if(!Objects.equals(decision.configurationHash(),current.get("configuration_hash"))
@@ -1157,15 +1175,23 @@ public class ManagedOnboardingReviewService {
       throw fail(HttpStatus.PRECONDITION_FAILED,"ONB_REVIEW_STALE_CARD");
     var actor=new OnboardingService.Actor(p.subjectId(),"HUMAN_USER",Set.of("ouf.onboarding.configuration.write"));
     String correlation=UUID.randomUUID().toString();
-    if("confirm".equals(action))onboarding.confirm(source,id,challenge,actor,correlation,authentication);
-    else if("changes".equals(action))onboarding.closeWithoutApproval(source,id,challenge,actor,correlation,authentication,validateFeedback(current,decision.reviewFeedback()));
+    UUID redraft=null;
+    if("confirm".equals(action)) {
+      schemaNotices.getObject().requireComparisonGrant(p,source,id);
+      onboarding.confirmCompared(source,id,challenge,actor,correlation,authentication,decision.comparisonFingerprint());
+    } else if("changes".equals(action)) {
+      onboarding.closeWithoutApproval(source,id,challenge,actor,correlation,authentication,validateFeedback(current,decision.reviewFeedback()));
+      redraft=schemaNotices.getObject().requestComparisonChanges(p,source,id,actor,correlation).orElse(null);
+    }
     else if("reject".equals(action))onboarding.reject(source,id,challenge,actor,correlation,authentication);
     else {
       if(!"CONFIRMED".equals(onboarding.approvalCard(challenge).get("status")))
         throw fail(HttpStatus.CONFLICT,"ONB_REVIEW_APPROVAL_REQUIRED");
       onboarding.activate(source,id,actor,correlation);
     }
-    return receipt(onboarding.version(source,id),review);
+    var result=receipt(onboarding.version(source,id),review);
+    if (redraft!=null) result.put("draftVersionId",redraft);
+    return result;
   }
 
 }

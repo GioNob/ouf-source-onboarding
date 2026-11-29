@@ -30,7 +30,10 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 /** source.api.collections.read, prepare and read on PostgreSQL, with a Gateway fetch fixture of ouf.source-api.v1 §2.2. */
 @SpringBootTest(properties = {"ouf.onboarding.default-owner=fixture-owner","ouf.onboarding.source-api.binding-titles.lab-mock=Verticale di prova","ouf.onboarding.source-api.snapshot-guarantees.lab-mock=RESUME,EXPLICIT_DELETES","ouf.authorization.ths.public-origin=https://review.example",
     "ouf.onboarding.source-api.conversation-enabled=true","ouf.onboarding.source-api.expected-pages-per-poll=1",
-    "ouf.onboarding.source-api.time-zero-publication-enabled=true","ouf.runtime-publications.tenant-id=tenant-a"})
+    "ouf.onboarding.source-api.time-zero-publication-enabled=true","ouf.runtime-publications.tenant-id=tenant-a",
+    "ouf.onboarding.source-api.ingestion-service-principal=fixture-ingestion",
+    "ouf.onboarding.source-api.schema-change-v4-enabled=true",
+    "ouf.onboarding.source-api.provenance-publication-enabled=true"})
 class SourceApiRuntimeTest {
   @DynamicPropertySource static void database(DynamicPropertyRegistry props) {
     props.add("spring.datasource.url", () -> System.getenv("OUF_ONB_DB_URL"));
@@ -336,6 +339,200 @@ class SourceApiRuntimeTest {
     notice.put("confirmedCheckpointRef","api-position:fixture/2");
     assertThat(notices.report(TENANT,source,observedRef,fields,notice)).containsEntry("state","RESOLVED");
     assertThat(notices.visible(p,20)).isEmpty();
+  }
+
+  @Test void v4OpenReplayAndOutOfOrderUpdatesKeepOneReceiptAndIndependentMaxima() throws Exception {
+    var parent=v4Parent();
+    var at=java.time.Instant.parse("2026-11-29T12:00:00Z");
+    var open=v4Signal("OPEN",0,at,null);
+    Map<String,Object> receipt;
+    try (var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var first=pool.submit(() -> notices.signal(TENANT,"s",open));
+      var replay=pool.submit(() -> notices.signal(TENANT,"s",open));
+      receipt=first.get();
+      assertThat(replay.get()).isEqualTo(receipt);
+    }
+    assertThat(receipt).containsOnlyKeys("noticeId");
+    assertThat(notices.signal(TENANT,"s",open)).isEqualTo(receipt);
+    assertThat(notices.signal(TENANT,"s",v4Signal("UPDATE",2,at.plusSeconds(5),null))).isEqualTo(receipt);
+    assertThat(notices.signal(TENANT,"s",v4Signal("UPDATE",4,at.plusSeconds(3),null))).isEqualTo(receipt);
+    var row=notices.visible(parent.principal(),20).getFirst();
+    assertThat(row).containsEntry("observationPolls",4L).containsEntry("lastObservedAt",at.plusSeconds(5).toString())
+        .containsEntry("since",at.toString()).containsEntry("previousCheckpointRef","api-position:frozen");
+  }
+
+  @Test void v4ScopeChecksAndRevocationHideNoticesWithoutConsumingThem() throws Exception {
+    var parent=v4Parent();
+    var signal=v4Signal("OPEN",0,java.time.Instant.now(),null);
+    expect(()->notices.signal("other-tenant","s",signal),"ONB_API_AUTHORIZATION_DENIED");
+    expect(()->notices.signal(TENANT,"other-source",signal),"ONB_API_AUTHORIZATION_DENIED");
+    notices.signal(TENANT,"s",signal);
+    assertThat(notices.visible(principal(ALICE,SourceApiConversation.READ),20)).isEmpty();
+    assertThat(notices.visible(parent.principal(),20)).hasSize(1);
+    setGrants(false);
+    assertThat(notices.visible(parent.principal(),20)).isEmpty();
+    assertThat(db.sql("select state from ouf_onboarding.api_conversation_schema_notice").query(String.class).single()).isEqualTo("OPEN");
+    setGrants(true);
+    assertThat(notices.visible(parent.principal(),20)).hasSize(1);
+  }
+
+  @Test void v4WorkloadIdentityIsIndependentOfServiceType() {
+    var service=it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.SERVICE;
+    var issuer="urn:fixture:issuer";
+    var ingestion=new it.comune.trieste.ouf.authorization.PrincipalContext("subject",TENANT,service,
+        "fixture-ingestion","fixture-auth",issuer,"fixture-audience",Set.of(SourceApiSchemaNotices.REPORT));
+    var another=new it.comune.trieste.ouf.authorization.PrincipalContext("subject",TENANT,service,
+        "other-workload","fixture-auth",issuer,"fixture-audience",Set.of(SourceApiSchemaNotices.REPORT));
+    notices.requireIngestion(ingestion);
+    expect(()->notices.requireIngestion(another),"ONB_API_AUTHORIZATION_DENIED");
+    expect(()->notices.requireIngestion(principal(ALICE,SourceApiSchemaNotices.REPORT)),"ONB_API_AUTHORIZATION_DENIED");
+  }
+
+  @Test void v4ResolutionIsIdempotentAndLateSignalsKeepItClosed() throws Exception {
+    var parent=v4Parent();
+    var at=java.time.Instant.now();
+    var receipt=notices.signal(TENANT,"s",v4Signal("OPEN",0,at,null));
+    expect(()->notices.signal(TENANT,"s",v4Signal("RESOLVED",1,at.plusSeconds(1),"REVISION_ACTIVATED")),
+        "ONB_API_SCHEMA_RESOLUTION_UNATTESTED");
+    var resolved=v4Signal("RESOLVED",4,at.plusSeconds(2),"SCHEMA_RETURNED");
+    assertThat(notices.signal(TENANT,"s",resolved)).isEqualTo(receipt);
+    assertThat(notices.signal(TENANT,"s",resolved)).isEqualTo(receipt);
+    assertThat(notices.signal(TENANT,"s",v4Signal("UPDATE",5,at.plusSeconds(3),null))).isEqualTo(receipt);
+    assertThat(notices.signal(TENANT,"s",v4Signal("OPEN",0,at,null))).isEqualTo(receipt);
+    assertThat(notices.visible(parent.principal(),20)).isEmpty();
+    assertThat(db.sql("select resolution_reason from ouf_onboarding.api_conversation_schema_notice").query(String.class).single())
+        .isEqualTo("SCHEMA_RETURNED");
+  }
+
+  @Test void v4PositionLostStaysVisibleAndPreventsCorrectiveResume() throws Exception {
+    var parent=v4Parent();
+    var at=java.time.Instant.now();
+    var receipt=notices.signal(TENANT,"s",v4Signal("OPEN",0,at,null));
+    assertThat(notices.signal(TENANT,"s",v4Signal("UPDATE",1,at.plusSeconds(1),"POSITION_LOST"))).isEqualTo(receipt);
+    assertThat(notices.visible(parent.principal(),20).getFirst()).containsEntry("noticeStatus","POSITION_LOST")
+        .containsEntry("nextAction","RECOVER_POSITION").doesNotContainKey("revision");
+    expect(()->notices.prepare(parent.principal(),v4Prepare(parent,UUID.randomUUID().toString()),"expired"),"POSITION_LOST");
+    assertThat(notices.signal(TENANT,"s",v4Signal("RESOLVED",1,at.plusSeconds(2),"SCHEMA_RETURNED"))).isEqualTo(receipt);
+    assertThat(notices.visible(parent.principal(),20)).isEmpty();
+  }
+
+  @Test void v4ReviewIsIdempotentAndApprovalRequiresTheShownComparison() throws Exception {
+    var parent=v4Parent();
+    notices.signal(TENANT,"s",v4Signal("OPEN",0,java.time.Instant.now(),null));
+    gateway.answer=source(List.of("edicole"),"v2","v2");
+    var request=v4Prepare(parent,UUID.randomUUID().toString());
+    var prepared=notices.prepare(parent.principal(),request,"prepare");
+    assertThat(notices.prepare(parent.principal(),request,"replay").get("onboardingVersionId"))
+        .isEqualTo(prepared.get("onboardingVersionId"));
+    var changed=new SourceApiSchemaNotices.Prepare("s",request.parentVersionId(),request.expectedVersion(),request.configurationHash(),
+        request.commandKey(),request.publicationEffect(),request.incidentKey(),"api-schema:other",request.unitProfileRef());
+    expect(()->notices.prepare(parent.principal(),changed,"conflict"),"ONB_REVISION_COMMAND_CONFLICT");
+    var challenge=(UUID)prepared.get("challengeId");
+    var card=reviews.humanCard(parent.principal(),challenge);
+    assertThat(map(card.get("schemaComparison"))).containsEntry("observedSchemaRef","api-schema:v2");
+    var decision=new ManagedOnboardingReviewService.Decision((String)card.get("configuration_hash"),((Number)card.get("lockVersion")).longValue());
+    expect(()->reviews.humanAction(parent.principal(),challenge,"confirm",decision,"auth"),"ONB_API_SCHEMA_COMPARISON_STALE");
+    var bound=new ManagedOnboardingReviewService.Decision(decision.configurationHash(),decision.expectedVersion(),null,
+        (String)card.get("comparisonFingerprint"));
+    reviews.humanAction(parent.principal(),challenge,"confirm",bound,"auth");
+    assertThat(onboarding.version("s",(UUID)prepared.get("onboardingVersionId"))).containsEntry("state","APPROVED");
+    assertThat(notices.visible(parent.principal(),20)).hasSize(1);
+  }
+
+  @Test void v4ChangedRemoteSchemaReplacesComparisonWithoutApprovingIt() throws Exception {
+    var parent=v4Parent();
+    notices.signal(TENANT,"s",v4Signal("OPEN",0,java.time.Instant.now(),null));
+    gateway.answer=source(List.of("edicole"),"v2","v2");
+    var prepared=notices.prepare(parent.principal(),v4Prepare(parent,UUID.randomUUID().toString()),"prepare");
+    var challenge=(UUID)prepared.get("challengeId");
+    var card=reviews.humanCard(parent.principal(),challenge);
+    var decision=new ManagedOnboardingReviewService.Decision((String)card.get("configuration_hash"),
+        ((Number)card.get("lockVersion")).longValue(),null,(String)card.get("comparisonFingerprint"));
+    gateway.answer=source(List.of("edicole"),"v3","v3");
+    assertThatThrownBy(()->reviews.humanAction(parent.principal(),challenge,"confirm",decision,"auth"))
+        .isInstanceOfSatisfying(DomainFailure.class,failure -> {
+          assertThat(failure.code()).isEqualTo("ONB_API_SCHEMA_COMPARISON_STALE");
+          var replacement=(UUID)failure.properties().get("replacementChallengeId");
+          assertThat(replacement).isNotNull().isNotEqualTo(challenge);
+          var fresh=reviews.humanCard(parent.principal(),replacement);
+          assertThat(fresh.get("comparisonFingerprint")).isNotEqualTo(card.get("comparisonFingerprint"));
+          assertThat(map(map(fresh.get("schemaComparison")).get("observed"))).containsEntry("schemaVersion","v3");
+        });
+    assertThat(onboarding.approvalCard(challenge)).containsEntry("status","CREATED");
+  }
+
+  @Test void v4ChangesRequestKeepsTheDecisionAndReopensADraftForTheSameIncident() throws Exception {
+    var parent=v4Parent();
+    notices.signal(TENANT,"s",v4Signal("OPEN",0,java.time.Instant.now(),null));
+    gateway.answer=source(List.of("edicole"),"v2","v2");
+    var prepared=notices.prepare(parent.principal(),v4Prepare(parent,UUID.randomUUID().toString()),"prepare");
+    var challenge=(UUID)prepared.get("challengeId");
+    var card=reviews.humanCard(parent.principal(),challenge);
+    var request=new ManagedOnboardingReviewService.Decision((String)card.get("configuration_hash"),
+        ((Number)card.get("lockVersion")).longValue(),List.of(new ManagedOnboardingReviewService.Feedback("FIELD","id","Verifica")));
+    var changed=reviews.humanAction(parent.principal(),challenge,"changes",request,"auth");
+    var draft=(UUID)changed.get("draftVersionId");
+    assertThat(onboarding.version("s",draft)).containsEntry("state","DRAFT").containsEntry("parent_version_id",parent.version());
+    var reprepared=notices.prepare(parent.principal(),v4Prepare(parent,UUID.randomUUID().toString()),"reprepare");
+    assertThat(reprepared.get("onboardingVersionId")).isEqualTo(draft);
+    assertThat(reprepared.get("challengeId")).isNotEqualTo(challenge);
+    assertThat(notices.visible(parent.principal(),20)).hasSize(1);
+  }
+
+  @Test void v4ProvenanceIsPartOfTheFrozenReviewAndCandidateBundle() throws Exception {
+    var parent=v4Parent();
+    notices.signal(TENANT,"s",v4Signal("OPEN",0,java.time.Instant.now(),null));
+    gateway.answer=source(List.of("edicole"),"v2","v2");
+    var request=v4Prepare(parent,UUID.randomUUID().toString());
+    var withProvenance=new SourceApiSchemaNotices.Prepare("s",request.parentVersionId(),request.expectedVersion(),
+        request.configurationHash(),request.commandKey(),request.publicationEffect(),request.incidentKey(),
+        request.observedSchemaRef(),request.unitProfileRef(),List.of(new SourceApiSchemaComparison.Provenance("cap","SOURCE_URL","ROW")),null);
+    var prepared=notices.prepare(parent.principal(),withProvenance,"prepare");
+    var card=reviews.humanCard(parent.principal(),(UUID)prepared.get("challengeId"));
+    var mappings=map(map(card.get("schemaComparison")).get("provenanceMappings"));
+    assertThat(mappings).containsEntry("version",1)
+        .containsEntry("mappings",List.of(Map.of("sourceField","cap","type","SOURCE_URL","target","ROW")));
+    var version=onboarding.version("s",(UUID)prepared.get("onboardingVersionId"));
+    var compiled=new PublishedBundleCompiler(new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(json)).compile("s",
+        (UUID)version.get("onboarding_version_id"),version.get("version"),(String)version.get("configuration_hash"),
+        map(version.get("configuration")));
+    assertThat(compiled).containsEntry("provenanceMappings",mappings);
+    assertThat(map(onboarding.version("s",parent.version()).get("configuration"))).doesNotContainKey("provenanceMappings");
+  }
+
+  private record V4Parent(it.comune.trieste.ouf.authorization.PrincipalContext principal,UUID version,
+      SourceUnitProfiles.Reference profile) {}
+
+  private V4Parent v4Parent() throws Exception {
+    setGrants(true);
+    var p=principal(ALICE,SourceApiConversation.READ,SourceRevisionService.PREPARE,ManagedOnboardingReviewService.READ,
+        ManagedOnboardingReviewService.PREPARE,"ouf.onboarding.configuration.write","ouf.managed-source.onboarding.create");
+    var arguments=args("edicole","s",null,UUID.randomUUID());
+    var prepared=service.prepare(TENANT,ALICE,arguments,"parent-profile");
+    var pin=SourceUnitProfiles.Reference.parse(json.valueToTree(prepared.get("unitProfileRef")));
+    var review=reviewConversationCollection(p,json.convertValue(arguments,new com.fasterxml.jackson.core.type.TypeReference<Map<String,Object>>(){}),pin,"edicole");
+    var version=(UUID)review.get("onboardingVersionId");
+    db.sql("update ouf_onboarding.onboarding_version set state='ACTIVE' where onboarding_version_id=:id").param("id",version).update();
+    db.sql("""
+        insert into ouf_onboarding.published_configuration
+          (publication_id,source_id,onboarding_version_id,bundle_version,bundle,checksum,active,effective_from)
+        values(gen_random_uuid(),'s',:v,1,'{"bundleId":"fixture","bundleVersion":"1"}','fixture-digest',true,clock_timestamp())
+        """).param("v",version).update();
+    return new V4Parent(p,version,pin);
+  }
+
+  private SourceApiSchemaNotices.Prepare v4Prepare(V4Parent parent,String key) {
+    var version=onboarding.version("s",parent.version());
+    return new SourceApiSchemaNotices.Prepare("s",parent.version(),((Number)version.get("lock_version")).longValue(),
+        (String)version.get("configuration_hash"),key,SourceRevisionService.EFFECT,"ingestion:tenant-a:s:fixture",
+        "api-schema:v2",parent.profile());
+  }
+
+  private SourceApiSchemaNotices.Signal v4Signal(String state,long polls,java.time.Instant at,String reason) {
+    return new SourceApiSchemaNotices.Signal("ingestion:tenant-a:s:fixture",state,"api-schema:v1","api-schema:v2",
+        Map.of("schemaVersion","v2","fieldsSha256",fields,"epoch","e1"),List.of(),"api-position:frozen",polls,at,null,
+        "POSITION_LOST".equals(reason)?null:reason,"edicole",null,null,null,null,null,null,null,
+        "POSITION_LOST".equals(reason)?reason:null);
   }
 
   private Map<String,Object> reviewConversationCollection(it.comune.trieste.ouf.authorization.PrincipalContext p,

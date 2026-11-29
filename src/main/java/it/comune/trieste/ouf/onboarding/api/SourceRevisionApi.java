@@ -58,7 +58,9 @@ public class SourceRevisionApi {
     try {
       var args=json.readTree(raw).required("Arguments");
       if(args.isObject() && args.has("incidentKey")) {
-        var command=json.treeToValue(args,SourceApiSchemaNotices.Prepare.class);
+        if (!args.path("expectedVersion").isIntegralNumber() || !args.path("expectedVersion").canConvertToLong())
+          throw new IllegalArgumentException("ONB_REVISION_ARGUMENTS_INVALID");
+        var command=json.treeToValue(SourceApiSchemaNotices.canonicalProfileHash(args),SourceApiSchemaNotices.Prepare.class);
         String match=request.getHeader("If-Match");
         if(match==null)throw new DomainFailure(HttpStatus.PRECONDITION_REQUIRED,"ONB_REVISION_ETAG_REQUIRED","Parent ETag required");
         if(!etag(command.expectedVersion()).equals(match))
