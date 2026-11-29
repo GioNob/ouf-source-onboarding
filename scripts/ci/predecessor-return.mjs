@@ -209,10 +209,32 @@ try {
       'command', (select to_jsonb(c) from ouf_onboarding.api_prepare_command c))::text`);
   }
   const apiEvidence = apiRows();
+  const d109Practice = randomUUID();
+  const d109Challenge = randomUUID();
+  const d109Prepare = randomUUID();
+  if (baselineVersion === 50) sql(`begin;
+    insert into ouf_onboarding.api_conversation
+      (practice_id,tenant_id,subject_id,binding_ref,custody_slot,credential_ref,credential_state,credential_challenge,credential_expires_at)
+    values ('${d109Practice}','${tenant}','ci-d109','gateway://sources/ci','secret://ci-slot','secret://ci-slot',
+      'BINDING_AVAILABLE','${d109Challenge}',clock_timestamp()+interval '1 hour');
+    insert into ouf_onboarding.api_conversation_selection
+      (practice_id,ordinal,collection,source_id,prepare_arguments,prepare_key,already_bound,profile_id)
+    values ('${d109Practice}',0,'edicole','api-ci-return','{}','${d109Prepare}',false,
+      '${registered.unitProfileRef.profileId}');
+    commit`);
   docker('stop', next);
   docker('start', old);
   assert.equal(docker('inspect', '-f', '{{.Image}}', old), previous);
   await ready(old, 'predecessor return on candidate data');
+  if (baselineVersion === 50) {
+    assert.throws(() => sql(`insert into ouf_onboarding.published_configuration
+      (publication_id,source_id,onboarding_version_id,bundle_version,bundle,checksum,active,effective_from)
+      values (gen_random_uuid(),'api-ci-return',gen_random_uuid(),1,'{}','ci-check',true,clock_timestamp())`),
+    error => String(error.stderr).includes('ONB_API_TIME_ZERO_CONFIRMATION_REQUIRED'));
+    assert.equal(sql("select count(*) from ouf_onboarding.published_configuration where source_id='api-ci-return'"), '0');
+    assert.equal(sql(`select count(*) from ouf_onboarding.api_conversation_selection
+      where practice_id='${d109Practice}' and completed_at is null`), '1');
+  }
   const oldObservation = await readPicker(fixture, issued.handoffId);
   assert.equal(oldObservation.status, 'PENDING');
   if (predecessorHasPicker) {

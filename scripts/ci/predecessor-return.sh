@@ -46,7 +46,8 @@ build_revision() {
     ' "$dir/Dockerfile" > "$work/Dockerfile"
     mv "$work/Dockerfile" "$dir/Dockerfile"
     # Require the complete historical APT block before patching this build context.
-    patch --batch --forward --fuzz=0 --no-backup-if-mismatch "$dir/Dockerfile" <<'PATCH'
+    if grep -Fxq 'RUN apt-get -o Acquire::Retries=0 update \' "$dir/Dockerfile"; then
+      patch --batch --forward --fuzz=0 --no-backup-if-mismatch "$dir/Dockerfile" <<'PATCH'
 @@ -13,3 +13,4 @@
 -RUN apt-get -o Acquire::Retries=0 update \
 +RUN sed -i -E 's#http://(archive|security)\.ubuntu\.com/#https://\1.ubuntu.com/#g' /etc/apt/sources.list.d/ubuntu.sources \
@@ -54,6 +55,7 @@ build_revision() {
   && apt-get -o Acquire::Retries=0 install -y --no-install-recommends --only-upgrade apt=3.2.1ubuntu0.1 libapt-pkg7.0=3.2.1ubuntu0.1 \
   && rm -rf /var/lib/apt/lists/*
 PATCH
+    fi
   fi
   docker build --build-arg "MAVEN_OPTS=${central_retry_opts[*]}" --iidfile "$dir.iid" \
     --label "org.opencontainers.image.revision=$sha" "$dir"

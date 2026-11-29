@@ -36,5 +36,9 @@ public interface SourceApiFetchPort {
 
   default void requireTenant(String tenant) {}
 
+  default Map<String,Object> control(String operation, Map<String,Object> arguments) {
+    throw new Failure("SOURCE_ADMISSION_DENIED", null);
+  }
+
   Response fetch(String bindingRef, Map<String,Object> parameters, String correlationId);
 }

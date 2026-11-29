@@ -50,18 +50,37 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
   }
 
   @Override public Response fetch(String bindingRef, Map<String,Object> parameters, String correlationId) {
-    long deadline = System.nanoTime() + timeout.toNanos();
     var body = new LinkedHashMap<String,Object>();
     body.put("bindingRef", bindingRef);
     body.put("parameters", parameters);
     body.put("correlationId", correlationId == null ? UUID.randomUUID().toString() : correlationId);
+    return post(endpoint, body);
+  }
+
+  @Override public Map<String,Object> control(String operation, Map<String,Object> arguments) {
+    var path = switch (operation) {
+      case "resolve" -> "/internal/sources/v1/registration/resolve";
+      case "confirm" -> "/internal/sources/v1/registration/confirm";
+      case "quota" -> "/internal/sources/v1/quota";
+      default -> throw new Failure("SOURCE_REQUEST_INVALID", null);
+    };
+    try {
+      var response = post(endpoint.resolve(path), arguments);
+      return json.readerForMapOf(Object.class).readValue(response.body());
+    } catch (IOException malformed) {
+      throw new Failure("SOURCE_RESPONSE_INVALID", null);
+    }
+  }
+
+  private Response post(URI destination, Map<String,Object> body) {
+    long deadline = System.nanoTime() + timeout.toNanos();
     String bearer = token();
     HttpResponse<InputStream> response;
     try {
       byte[] payload=json.writeValueAsBytes(body);
       long remaining=deadline-System.nanoTime();
       if (remaining<=0) throw new Failure("SOURCE_UNAVAILABLE",null);
-      var request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofNanos(remaining))
+      var request = HttpRequest.newBuilder(destination).timeout(Duration.ofNanos(remaining))
           .header("Content-Type", "application/json").header("Accept", "application/json")
           .header("Authorization", "Bearer " + bearer)
           .POST(HttpRequest.BodyPublishers.ofByteArray(payload)).build();

@@ -525,6 +525,25 @@ public class ManagedOnboardingReviewService {
     catch (IllegalStateException unavailable) { return false; }
   }
 
+  Optional<Map<String,Object>> readApiConversation(PrincipalContext p, String source, UUID profile) {
+    if (!permittedLatest(p, source, latestVersionId(source))) throw SourceApiConversation.denied();
+    apiSources.requireSourceOwner(p.tenantId(), p.subjectId(), source);
+    return db.sql("""
+        select v.onboarding_version_id from ouf_onboarding.onboarding_version v
+        where v.source_id=:source and v.configuration#>>'{extractionProfile,selection,apiProfileId}'=cast(:profile as text)
+        order by v.version desc limit 1
+        """).param("source", source).param("profile", profile).query(UUID.class).optional().map(version -> {
+          var current = onboarding.version(source, version);
+          var review = db.sql("""
+              select * from ouf_onboarding.managed_onboarding_review
+              where onboarding_version_id=:v and tenant_id=:t and subject_id=:u
+              """).param("v", version).param("t", p.tenantId()).param("u", p.subjectId()).query().listOfRows().stream().findFirst().orElse(null);
+          var result = new LinkedHashMap<>(receipt(current, review));
+          if (review != null) result.put("expiresAt", ((java.sql.Timestamp)onboarding.approvalCard((UUID)review.get("challenge_id")).get("expires_at")).toInstant().toString());
+          return result;
+        });
+  }
+
   private boolean permittedLatest(PrincipalContext p,String source,UUID version) {
     var attributes=version==null ? Map.<String,String>of() : Map.of("onboardingVersionId",version.toString());
     return p!=null && p.actorType()==PrincipalContext.ActorType.HUMAN && p.scopes().contains(READ)
@@ -778,6 +797,7 @@ public class ManagedOnboardingReviewService {
     card.put("onboardingState",version.get("state"));card.put("lockVersion",version.get("lock_version"));
     var progress=receipt(version,review);
     card.put("progress",progress);card.put("onboardingState",progress.get("state"));
+    if (apiTimeZeroPending((String)version.get("source_id"))) card.put("sourceApiConversation",true);
     if(progress.containsKey("publicationEnvelopeBlock")){
       card.remove("configuration");
       return card;
@@ -979,6 +999,11 @@ public class ManagedOnboardingReviewService {
     var current=onboarding.version(source,version);String hash=String.valueOf(current.get("configuration_hash"));
     if(decision==null||!Objects.equals(decision.configurationHash(),hash)||!Objects.equals(review.get("configuration_hash"),hash))throw fail(HttpStatus.PRECONDITION_FAILED,"ONB_REVIEW_STALE_CARD");
     if("ACTIVE".equals(current.get("state")))return new ActivationClaim(challenge,version,source,hash,((Number)current.get("lock_version")).longValue(),0,Map.of(),receipt(current,review),true,false);
+    if (apiTimeZeroPending(source) && !db.sql("""
+        select exists(select 1 from ouf_onboarding.api_conversation_cadence
+          where version_id=:v and decision='CONFIRMED' and receipt_id is not null)
+        """).param("v",version).query(Boolean.class).single())
+      throw fail(HttpStatus.CONFLICT,"SOURCE_API_TIME_ZERO_CONFIRMATION_REQUIRED");
     if(!approvedReview(current,onboarding.approvalCard(challenge).get("status")))throw fail(HttpStatus.CONFLICT,"ONB_REVIEW_APPROVAL_REQUIRED");
     if(((Number)current.get("lock_version")).longValue()!=decision.expectedVersion())throw fail(HttpStatus.PRECONDITION_FAILED,"ONB_REVIEW_STALE_CARD");
     onboarding.previewPublication(current).requireFits();
@@ -1144,6 +1169,13 @@ public class ManagedOnboardingReviewService {
       onboarding.activate(source,id,actor,correlation);
     }
     return receipt(onboarding.version(source,id),review);
+  }
+
+  private boolean apiTimeZeroPending(String source) {
+    return db.sql("""
+        select exists(select 1 from ouf_onboarding.api_conversation_selection where source_id=:s and not already_bound)
+          and not exists(select 1 from ouf_onboarding.published_configuration where source_id=:s)
+        """).param("s", source).query(Boolean.class).single();
   }
 }
 

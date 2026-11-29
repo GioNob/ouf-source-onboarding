@@ -31,6 +31,7 @@ public class ManagedOnboardingReviewApi {
   private final PermissionDelegationVerifier receipts;
   private final ManagedOnboardingReviewService reviews;
   private final ObjectMapper json;
+  @org.springframework.beans.factory.annotation.Autowired private it.comune.trieste.ouf.onboarding.application.SourceApiConversation conversation;
   public record Read(String sourceId,UUID onboardingVersionId,String ifObservationVersion){}
   public ManagedOnboardingReviewApi(PermissionDelegationVerifier receipts,ManagedOnboardingReviewService reviews,ObjectMapper json){
     this.receipts=receipts;
@@ -93,7 +94,9 @@ public class ManagedOnboardingReviewApi {
       requireText(args,"commandKey");
       if(!args.path("expectedVersion").isIntegralNumber() || !args.path("expectedVersion").canConvertToLong())
         throw new InvalidArguments("Arguments.expectedVersion");
-      return reviews.prepare(caller.principal(),decode(args,ManagedOnboardingReviewService.Prepare.class),correlation);
+      var command = decode(args,ManagedOnboardingReviewService.Prepare.class);
+      var result = reviews.prepare(caller.principal(),command,correlation);
+      return conversation == null ? result : conversation.projectReview(caller.principal(), command.sourceId(), result);
     });
   }
 
@@ -112,8 +115,10 @@ public class ManagedOnboardingReviewApi {
           if(!Set.of("sourceId","view","ifObservationVersion").contains(key))
             throw new InvalidArguments("Arguments."+(FIELDS.contains(key)?key:"*"));
         }
-        return validator.isMissingNode()?reviews.readLatest(caller.principal(),args.path("sourceId").textValue())
-            :reviews.readLatest(caller.principal(),args.path("sourceId").textValue(),validator.textValue());
+        String source = args.path("sourceId").textValue();
+        var result = validator.isMissingNode()?reviews.readLatest(caller.principal(),source)
+            :reviews.readLatest(caller.principal(),source,validator.textValue());
+        return conversation == null || !validator.isMissingNode() ? result : conversation.projectReview(caller.principal(), source, result);
       }
       requireText(args,"onboardingVersionId");
       var command=decode(args,Read.class);

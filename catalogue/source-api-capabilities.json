@@ -31,5 +31,50 @@
         "HUMAN"
       ]
     }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.source.api.registration.prepare",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.source.api.registration.prepare",
+      "allowedActors": ["HUMAN"]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.source.api.collections.select",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.source.api.collections.select",
+      "allowedActors": ["HUMAN"]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.source.api.cadence.set",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.source.api.cadence.set",
+      "allowedActors": ["HUMAN"]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.source.api.run-receipt.report",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.source.api.run-receipt.report",
+      "allowedActors": ["SERVICE"]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.source.api.schema-notice.report",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.source.api.schema-notice.report",
+      "allowedActors": ["SERVICE"]
+    }
   }
 ]

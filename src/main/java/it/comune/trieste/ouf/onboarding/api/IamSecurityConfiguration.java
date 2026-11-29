@@ -115,6 +115,7 @@ public class IamSecurityConfiguration {
             "/api/onboarding/v1/sources/**",
             "/api/onboarding/v1/managed-files/**",
             "/api/onboarding/v1/source-api/recovery/**",
+            "/api/internal/v1/onboarding/source-api/run-receipts/**",
             "/api/managed-sources/v1/files",
             "/api/internal/v1/onboarding/managed-files/content",
             "/api/internal/v1/onboarding/compatibility/ingestion-runtime",

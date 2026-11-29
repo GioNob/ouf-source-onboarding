@@ -76,7 +76,9 @@
             "RESUME_OR_ABORT",
             "GRANT_PERMISSION",
             "RECHECK",
-            "CHOOSE_FILE"
+            "CHOOSE_FILE",
+            "ENTER_SOURCE_CREDENTIAL",
+            "CONFIRM_SOURCE_TIME_ZERO"
           ]
         },
         "expiresAt": {

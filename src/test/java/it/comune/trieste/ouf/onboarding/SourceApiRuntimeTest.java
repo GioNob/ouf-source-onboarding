@@ -28,7 +28,8 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 /** source.api.collections.read, prepare and read on PostgreSQL, with a Gateway fetch fixture of ouf.source-api.v1 §2.2. */
-@SpringBootTest(properties = {"ouf.onboarding.default-owner=fixture-owner","ouf.onboarding.source-api.binding-titles.lab-mock=Verticale di prova","ouf.onboarding.source-api.snapshot-guarantees.lab-mock=RESUME,EXPLICIT_DELETES","ouf.authorization.ths.public-origin=https://review.example"})
+@SpringBootTest(properties = {"ouf.onboarding.default-owner=fixture-owner","ouf.onboarding.source-api.binding-titles.lab-mock=Verticale di prova","ouf.onboarding.source-api.snapshot-guarantees.lab-mock=RESUME,EXPLICIT_DELETES","ouf.authorization.ths.public-origin=https://review.example",
+    "ouf.onboarding.source-api.conversation-enabled=true","ouf.onboarding.source-api.expected-pages-per-poll=1","ouf.runtime-publications.tenant-id=tenant-a"})
 class SourceApiRuntimeTest {
   @DynamicPropertySource static void database(DynamicPropertyRegistry props) {
     props.add("spring.datasource.url", () -> System.getenv("OUF_ONB_DB_URL"));
@@ -40,6 +41,14 @@ class SourceApiRuntimeTest {
   static final class FakeGateway implements SourceApiFetchPort {
     final List<Map<String,Object>> calls = new CopyOnWriteArrayList<>();
     volatile Function<Map<String,Object>,Object> answer;
+    @Override public Map<String,Object> control(String operation, Map<String,Object> args) {
+      return switch (operation) {
+        case "resolve" -> Map.of("bindingRef", BINDING, "credentialRef", "secret://fixture-slot");
+        case "confirm" -> Map.of("bindingRef", BINDING, "status", "ACTIVE");
+        case "quota" -> Map.of("windows", List.of(Map.of("limitRef","shared-fixture","windowSeconds",3600,"maxRequests",3)));
+        default -> throw new IllegalStateException(operation);
+      };
+    }
     @Override public Response fetch(String bindingRef, Map<String,Object> parameters, String correlationId) {
       var call = new LinkedHashMap<String,Object>(parameters);
       call.put("bindingRef", bindingRef);
@@ -52,6 +61,17 @@ class SourceApiRuntimeTest {
 
   @TestConfiguration static class Fixture {
     @Bean @Primary FakeGateway fakeGateway() { return new FakeGateway(); }
+    @Bean SourceApiCustody custody() {
+      return new SourceApiCustody() {
+        final Map<UUID,String> receipts = new java.util.concurrent.ConcurrentHashMap<>();
+        @Override public String store(String tenant, String slot, UUID command, byte[] value) {
+          assertThat(value).isNotEmpty();
+          assertThat(receipts.putIfAbsent(command,slot)).isNull();
+          return slot;
+        }
+        @Override public String readReceipt(String tenant,String slot,UUID command) { return receipts.get(command); }
+      };
+    }
   }
 
   @Autowired ManagedFileService files;
@@ -61,6 +81,10 @@ class SourceApiRuntimeTest {
   @Autowired SourceRevisionService revisions;
   @Autowired SourceApiRecovery recovery;
   @Autowired SourceApiService service;
+  @Autowired SourceApiConversation conversation;
+  @Autowired SourceApiCadence cadence;
+  @Autowired SourceApiSchemaNotices notices;
+  @MockitoBean UdpIdentityActivationVerifier identityVerifier;
   @Autowired FakeGateway gateway;
   @Autowired JdbcClient db;
   final ObjectMapper json = new ObjectMapper();
@@ -74,6 +98,7 @@ class SourceApiRuntimeTest {
   @BeforeEach void reset() throws Exception {
     setGrants(false);
     db.sql("truncate ouf_onboarding.api_fetch_incident,ouf_onboarding.api_prepare_intent,ouf_onboarding.api_fetch_recovery,ouf_onboarding.api_prepare_command,ouf_onboarding.api_unit_registration,ouf_onboarding.api_unit_snapshot,ouf_onboarding.source cascade").update();
+    db.sql("truncate ouf_onboarding.api_conversation cascade").update();
     gateway.calls.clear();
     var hashes = new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(json);
     var parsed = new ArrayList<SourceApiSchema.Field>();
@@ -112,6 +137,161 @@ class SourceApiRuntimeTest {
   }
 
   @SuppressWarnings("unchecked") static Map<String,Object> map(Object value) { return (Map<String,Object>)value; }
+
+  @Test void d109OwnerRailKeepsBothCollectionsOrderedAndRequiresSeparateTimeZeroReceipts() throws Exception {
+    setGrants(true);
+    var p=principal(ALICE,SourceApiConversation.REGISTRATION,SourceApiConversation.READ,SourceApiConversation.SELECT,SourceApiConversation.CADENCE,
+        "ouf.source.api.collections.read","ouf.source.api.prepare","ouf.managed-source.onboarding.create",
+        ManagedOnboardingReviewService.PREPARE,ManagedOnboardingReviewService.READ,SourceRevisionService.PREPARE,"ouf.onboarding.configuration.write");
+    assertThat(conversation.open(p,null,null)).containsEntry("state","EMPTY");
+    var key=UUID.randomUUID();
+    var endpoint=java.net.URI.create("https://"+"vertical"+".example").toString();
+    var registration=conversation.register(p,endpoint,key);
+    var practice=UUID.fromString((String)registration.get("practiceRef"));
+    var credentialLink=java.net.URI.create((String)registration.get("reviewUrl")).getPath();
+    var credentialChallenge=UUID.fromString(credentialLink.substring(credentialLink.lastIndexOf('/')+1));
+    assertThat(registration).containsEntry("state","CREDENTIAL_REQUIRED").doesNotContainKeys("endpoint","credentialRef");
+    assertThat(conversation.register(p,endpoint,key)).isEqualTo(registration);
+    expect(()->conversation.register(p,"https://"+"other"+".example",key),"ONB_COMMAND_KEY_CONFLICT");
+    var synthetic=UUID.randomUUID().toString();
+    expect(()->SourceApiService.forbidPlaintextArguments(json.valueToTree(Map.of("nested",Map.of("api_key",synthetic)))),
+        "ONB_API_PLAINTEXT_FORBIDDEN");
+    expect(()->SourceApiService.forbidRegistrationPlaintext(json.valueToTree(Map.of("endpoint",endpoint+"?token="+synthetic))),
+        "ONB_API_PLAINTEXT_FORBIDDEN");
+    var saved=conversation.storeCredential(p,credentialChallenge,synthetic.getBytes(StandardCharsets.UTF_8));
+    assertThat(saved).containsEntry("state","BINDING_AVAILABLE");
+    assertThat(json.writeValueAsString(saved)).doesNotContain(synthetic,"credentialRef");
+    var workingSource=gateway.answer;
+    gateway.answer=ignored->new SourceApiFetchPort.Failure("SOURCE_CREDENTIAL_REJECTED",null);
+    var rejected=conversation.catalogue(p,practice,BINDING,1,null,"rejected");
+    assertThat(rejected).containsEntry("state","CREDENTIAL_REJECTED");
+    String newLink=(String)rejected.get("reviewUrl");
+    var replacement=UUID.fromString(newLink.substring(newLink.lastIndexOf('/')+1));
+    assertThat(replacement).isNotEqualTo(credentialChallenge);
+    gateway.answer=workingSource;
+    conversation.storeCredential(p,replacement,UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8));
+    var page=conversation.catalogue(p,practice,BINDING,1,null,"discover");
+    assertThat(page).containsEntry("state","COLLECTION_SELECTION_REQUIRED").containsEntry("hasMore",true);
+    var nextPage=conversation.catalogue(p,practice,BINDING,1,(String)page.get("nextCursor"),"next-page");
+    assertThat(nextPage).containsEntry("hasMore",false);
+    var selectKey=UUID.randomUUID();
+    var order=List.of("edicole","cantieri");
+    long expected=((Number)page.get("expectedVersion")).longValue();
+    var selected=conversation.select(p,practice,BINDING,order,expected,selectKey,"select");
+    assertThat(selected).containsEntry("currentCollection","edicole");
+    assertThat(conversation.select(p,practice,BINDING,order,expected,selectKey,"replay")).isEqualTo(selected);
+    expect(()->conversation.select(p,practice,BINDING,order.reversed(),expected,selectKey,"conflict"),"ONB_COMMAND_KEY_CONFLICT");
+    expect(()->conversation.open(principal(BOB,SourceApiConversation.READ),practice,null),"ONB_API_AUTHORIZATION_DENIED");
+
+    var publications=new LinkedHashMap<String,Map<String,Object>>();
+    for (var collection : order) {
+      var resume=conversation.open(p,null,null);
+      assertThat(resume).containsEntry("currentCollection",collection);
+      assertThat((List<Map<String,Object>>)resume.get("selection")).extracting(row->row.get("collection")).containsExactlyElementsOf(order);
+      var prepare=map(map(resume.get("next")).get("arguments"));
+      var ready=conversation.prepare(p,practice,json.valueToTree(prepare),"prepare",()->{});
+      assertThat(ready).containsEntry("state","UNIT_REQUIRED").containsKey("unitProfileRef");
+      var pin=SourceUnitProfiles.Reference.parse(json.valueToTree(ready.get("unitProfileRef")));
+      conversation.requirePracticeUnit(p,practice,pin.profileId());
+      assertThat(conversation.preparedCommand(p,UUID.fromString((String)prepare.get("commandKey"))).orElseThrow())
+          .containsEntry("unitProfileRef",ready.get("unitProfileRef"));
+      var source=(String)ready.get("sourceId");
+      var human=new OnboardingService.Actor(ALICE,"HUMAN_USER",p.scopes());
+      var review=reviewConversationCollection(p,prepare,pin,collection);
+      var version=(UUID)review.get("onboardingVersionId");
+      var challenge=(UUID)review.get("challengeId");
+      assertThat(conversation.open(p,practice,null)).containsEntry("state","REVIEW_PENDING");
+      reviews.humanAction(p,challenge,"confirm",new ManagedOnboardingReviewService.Decision((String)review.get("configurationHash"),
+          ((Number)review.get("lockVersion")).longValue()),"test-auth");
+      var approved=conversation.open(p,practice,null);
+      assertThat(approved).containsEntry("state","CADENCE_REQUIRED");
+      var activation=onboarding.version(source,version);
+      long lock=((Number)activation.get("lock_version")).longValue();
+      var quota=cadence.set(p,practice,collection,source,version,lock,collection.equals("edicole")?"PT1M":"PT20M",UUID.randomUUID(),"quota");
+      assertThat(quota).containsEntry("state","QUOTA_EXCEEDED");
+      var waiting=cadence.set(p,practice,collection,source,version,lock,"PT1H",UUID.randomUUID(),"cadence");
+      assertThat(waiting).containsEntry("state","TIME_ZERO_CONFIRMATION_REQUIRED");
+      var publication=UUID.fromString((String)waiting.get("publicationId"));
+      var ref=(String)waiting.get("publicationRef");
+      assertThat(conversation.open(p,null,null)).containsEntry("publicationRef",ref);
+      expect(()->onboarding.activate(source,version,human,"old-path"),"SOURCE_API_TIME_ZERO_CONFIRMATION_REQUIRED");
+      assertThatThrownBy(()->db.sql("""
+          insert into ouf_onboarding.published_configuration
+            (publication_id,source_id,onboarding_version_id,bundle_version,bundle,checksum,active,effective_from)
+          values(:id,:s,:v,1,'{}','legacy',true,clock_timestamp())
+          """).param("id",UUID.randomUUID()).param("s",source).param("v",version).update())
+          .hasMessageContaining("ONB_API_TIME_ZERO_CONFIRMATION_REQUIRED");
+      assertThat(cadence.decide(p,publication,ref,true)).isEqualTo(cadence.decide(p,publication,ref,true));
+      var publisher=new OnboardingService.Actor("ingestion-fixture","SERVICE",Set.of("ouf.ingestion.configuration.attest"));
+      onboarding.attestIngestionCompatibility(source,version,true,"fixture",publisher,"compatible");
+      onboarding.activate(source,version,human,"activate");
+      assertThat(cadence.decide(p,publication,ref,true).activate()).isFalse();
+      var receipt=db.sql("select receipt_id from ouf_onboarding.api_conversation_cadence where publication_id=:p")
+          .param("p",publication).query(UUID.class).single();
+      var run=UUID.randomUUID();
+      cadence.observeRun(TENANT,source,new SourceApiCadence.RunReceipt(publication,ref,receipt,run,null,false,false));
+      assertThat(conversation.open(p,practice,null)).containsEntry("state","TIME_ZERO_RUNNING").containsEntry("runId",run.toString());
+      var proof=new SourceApiCadence.RunReceipt(publication,ref,receipt,run,"api-position:fixture/1",true,true);
+      assertThat(cadence.observeRun(TENANT,source,proof)).isEqualTo(cadence.observeRun(TENANT,source,proof));
+      publications.put(collection,Map.of("source",source,"version",version,"ref",ref,"unit",pin.asMap()));
+    }
+    assertThat(conversation.open(p,practice,null)).containsEntry("state","SELECTION_COMPLETE");
+    assertThat(db.sql("select count(*) from ouf_onboarding.published_configuration").query(Long.class).single()).isEqualTo(2);
+
+    var edicole=publications.get("edicole");
+    String source=(String)edicole.get("source");
+    var observedAt=java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+    var notice=new LinkedHashMap<String,Object>(Map.of("incidentKey","ingestion:fixture:"+UUID.randomUUID(),"state","OPEN",
+        "collection","edicole","publicationRef",edicole.get("ref"),"parentVersionId",edicole.get("version").toString(),
+        "unitProfileRef",edicole.get("unit"),"frozenCheckpointRef","api-position:fixture/1",
+        "observedAt",observedAt.toString(),"observedSchema",Map.of("schemaVersion","v2","fieldsSha256",fields)));
+    String observedRef="api-schema:fixture/v2";
+    assertThat(notices.report(TENANT,source,observedRef,fields,notice)).isEqualTo(notices.report(TENANT,source,observedRef,fields,notice));
+    assertThat(notices.visible(p,20)).hasSize(1);
+    assertThat(conversation.open(p,null,null)).containsEntry("state","SCHEMA_NOTICE_AVAILABLE").containsEntry("collection","edicole");
+    gateway.answer=source(order,"v2","v2");
+    var parent=onboarding.version(source,(UUID)edicole.get("version"));
+    var revision=new SourceApiSchemaNotices.Prepare(source,(UUID)edicole.get("version"),((Number)parent.get("lock_version")).longValue(),
+        (String)parent.get("configuration_hash"),UUID.randomUUID().toString(),SourceRevisionService.EFFECT,
+        (String)notice.get("incidentKey"),observedRef,SourceUnitProfiles.Reference.parse(json.valueToTree(edicole.get("unit"))));
+    var request=notices.prepare(p,revision,"schema-review");
+    assertThat(map(request.get("sourceAPI"))).containsEntry("state","REVISION_PENDING");
+    var repeatedRevision=notices.prepare(p,revision,"schema-replay");
+    assertThat(repeatedRevision.get("onboardingVersionId")).isEqualTo(request.get("onboardingVersionId"));
+    notice.put("state","RESOLVED");
+    notice.put("observedAt",observedAt.plusSeconds(1).toString());
+    notice.put("confirmedCheckpointRef","api-position:fixture/1");
+    expect(()->notices.report(TENANT,source,observedRef,fields,notice),"ONB_API_SCHEMA_RESOLUTION_UNATTESTED");
+    notice.put("confirmedCheckpointRef","api-position:fixture/2");
+    assertThat(notices.report(TENANT,source,observedRef,fields,notice)).containsEntry("state","RESOLVED");
+    assertThat(notices.visible(p,20)).isEmpty();
+  }
+
+  private Map<String,Object> reviewConversationCollection(it.comune.trieste.ouf.authorization.PrincipalContext p,
+      Map<String,Object> args, SourceUnitProfiles.Reference pin, String collection) {
+    String source=(String)args.get("sourceId"), semanticId="urn:fixture:place", property="urn:fixture:name";
+    var human=new OnboardingService.Actor(ALICE,"HUMAN_USER",p.scopes());
+    var fields=List.of(new ManagedFileService.FieldDecision("id","INCLUDE","OPEN",property,"IDENTITY",null,null,null),
+        new ManagedFileService.FieldDecision("cap","EXCLUDE","OPEN",null,null,null,null,null),
+        new ManagedFileService.FieldDecision("geometria","EXCLUDE","OPEN",null,null,null,null,null));
+    var adopted=new ManagedFileExecutionProposal.SemanticBinding(semanticId,"1",UUID.randomUUID().toString(),UUID.randomUUID().toString());
+    var draft=files.onboardIdempotent(null,null,source,(String)args.get("name"),(String)args.get("owner"),semanticId,List.of(semanticId+"@1"),
+        List.of("id"),fields,null,human,"create",collection+":create",TENANT,null,null,null,p,pin);
+    var signal=Map.of("id",property,"semanticRef",property+"@"+adopted.publicationSetId(),"comparator","TEXT_V1",
+        "excludesOnDisagreement",false,"uniqueWithinScope",false,"assertionRef","urn:fixture:signal");
+    var rule=Map.of("id","name-rule","signalIds",List.of(property),"assertionRef","urn:fixture:rule");
+    var policy=Map.of("ref","urn:fixture:identity","version","1","tenantId",TENANT,"sourceId",source,
+        "canonicalClass",semanticId,"allowAutoNew",false,"maxCandidates",10,"signals",List.of(signal),"sufficientRules",List.of(rule));
+    var materialized=Map.of("sourceField",property,"propertyIri",property,"datatype","http://www.w3.org/2001/XMLSchema#string",
+        "accessLabel","OPEN","authorityOrder",List.of(source));
+    var udp=Map.<String,Object>of("resolution",Map.of("strategyId","GOVERNED_IDENTITY","strategyVersion","1",
+        "policyRef","urn:fixture:identity","governedIdentity",policy),"materialization",Map.of("policyRef","urn:fixture:authority",
+        "properties",List.of(materialized),"bitemporalProperties",List.of(),"checkpointInterval",1));
+    var proposal=new ManagedFileExecutionProposal.Proposal(List.of(adopted),adopted.publicationSetId(),udp,
+        new ManagedFileExecutionProposal.Limits(100,2,1000));
+    return reviews.prepare(p,new ManagedOnboardingReviewService.Prepare(source,(UUID)draft.get("onboardingVersionId"),0,
+        collection+":review",proposal,null,pin),"review");
+  }
 
   @Test void prepareReadyRegistersThePairAndTheSourceAtomically() throws Exception {
     var key = UUID.randomUUID();

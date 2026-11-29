@@ -169,6 +169,7 @@ public class OnboardingService {
   @Transactional public Map<String,Object> confirm(String sourceId,UUID versionId,UUID challengeId,Actor actor,String correlation,String authenticationContextRef){
     if(!"HUMAN_USER".equals(actor.type()))throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_HUMAN_APPROVAL_REQUIRED","Approval requires a HUMAN_USER identity");
     Map<String,Object> v=lockChallengeVersion(sourceId,versionId);
+    requireCurrentApiRevision(versionId);
     int challenge=db.sql("update ouf_onboarding.approval_challenge set status='CONFIRMED',confirmed_at=clock_timestamp() where challenge_id=:c and "+OPEN_REVIEW_CHALLENGE.formatted("clock_timestamp()"))
       .param("c",challengeId).param("v",versionId).param("s",sourceId).param("h",v.get("configuration_hash")).update();
     if(challenge!=1)throw new DomainFailure(HttpStatus.CONFLICT,"ONB_APPROVAL_CHALLENGE_STALE","Challenge expired, stale, or already consumed");
@@ -201,6 +202,7 @@ public class OnboardingService {
   @Transactional public Map<String,Object> activate(String sourceId,UUID versionId,Actor actor,String correlation){
     if(!"HUMAN_USER".equals(actor.type()))throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_HUMAN_ACTIVATION_REQUIRED","Activation requires a HUMAN_USER identity");
     lockPublication(sourceId);
+    requireCurrentApiRevision(versionId);
     var revision=db.sql("select r.parent_version_id,r.parent_configuration_hash,r.parent_state_at_prepare,r.replacement_profile_id,v.state,v.configuration_hash from ouf_onboarding.source_property_revision r join ouf_onboarding.onboarding_version v on v.onboarding_version_id=r.parent_version_id where r.onboarding_version_id=:v").param("v",versionId).query().listOfRows();
     if(!revision.isEmpty()){
       var base=revision.getFirst();
@@ -218,10 +220,35 @@ public class OnboardingService {
       throw new DomainFailure(HttpStatus.PRECONDITION_FAILED,"ONB_REVISION_PARENT_DRIFT","Publication changed after draft creation");
     surveillance.assertActivationAllowed(sourceId);
     Map<String,Object> v=version(sourceId,versionId);if(!"APPROVED".equals(v.get("state")))throw invalid("Version must be APPROVED");
-    var bundle=compilePublication(v);
-    UUID publicationId=UUID.randomUUID();String checksum=(String)bundle.get("checksum");
+    var cadence = db.sql("""
+        select c.publication_id,c.publication_ref,c.publication_time,c.receipt_id,c.collection,c.poll_seconds,c.configuration_hash,
+          c.lock_version,p.tenant_id
+        from ouf_onboarding.api_conversation_cadence c join ouf_onboarding.api_conversation p using(practice_id)
+        where c.version_id=:v and c.decision='CONFIRMED' and c.receipt_id is not null
+        """).param("v",versionId).query().listOfRows().stream().findFirst();
+    boolean timeZeroRequired = db.sql("""
+        select exists(select 1 from ouf_onboarding.api_conversation_selection s
+          where s.source_id=:s and not s.already_bound)
+        and not exists(select 1 from ouf_onboarding.published_configuration where source_id=:s)
+        """).param("s",sourceId).query(Boolean.class).single();
+    if (timeZeroRequired && cadence.isEmpty())
+      throw SourceApiConversation.conflict("SOURCE_API_TIME_ZERO_CONFIRMATION_REQUIRED");
+    var bundle = cadence.isEmpty() ? compilePublication(v) : cadencedPublication(v,
+        ((Number)cadence.get().get("poll_seconds")).longValue(), Instant.parse((String)cadence.get().get("publication_time")));
+    UUID publicationId = cadence.map(row -> (UUID)row.get("publication_id")).orElseGet(UUID::randomUUID);
+    if (cadence.isPresent()) {
+      var receipt = cadence.get();
+      if (!Objects.equals(receipt.get("tenant_id"), publicationEnvelopes.tenant())
+          || !Objects.equals(receipt.get("configuration_hash"), v.get("configuration_hash"))
+          || !Objects.equals(receipt.get("lock_version"), v.get("lock_version"))
+          || !Objects.equals(receipt.get("publication_ref"), SourceApiCadence.publicationRef(bundle)))
+        throw SourceApiConversation.conflict("ONB_REVIEW_STALE_CARD");
+    }
+    String checksum=(String)bundle.get("checksum");
     String storedBundle=storedPublication(bundle);
-    publicationEnvelopes.measure(publicationId,sourceId,versionId,v.get("version"),checksum,storedBundle).requireFits();
+    var proof = cadence.<Map<String,Object>>map(row -> Map.of("receiptId",row.get("receipt_id"),"tenantId",row.get("tenant_id"),
+        "collection",row.get("collection"),"publicationRef",row.get("publication_ref"))).orElse(Map.of());
+    publicationEnvelopes.measure(publicationId,sourceId,versionId,v.get("version"),checksum,storedBundle,proof).requireFits();
     boolean compatible=db.sql("select compatible from ouf_onboarding.consumer_compatibility_attestation where onboarding_version_id=:v and consumer='INGESTION_RUNTIME' and configuration_hash=:h order by created_at desc,attestation_id desc limit 1").param("v",versionId).param("h",v.get("configuration_hash")).query(Boolean.class).optional().orElse(false);if(!compatible)throw new DomainFailure(HttpStatus.CONFLICT,"ONB_INGESTION_COMPAT_REQUIRED","Ingestion Runtime must accept the frozen configuration before activation");
     @SuppressWarnings("unchecked") Map<String,Object> configuration=(Map<String,Object>)v.get("configuration");ResolutionActivationGate.requireExecutable(configuration,sourceId,String.valueOf(v.get("configuration_hash")),identityVerifier);
     if(!revision.isEmpty()&&revision.getFirst().get("replacement_profile_id")!=null){
@@ -261,6 +288,32 @@ public class OnboardingService {
   @SuppressWarnings("unchecked") private Map<String,Object> compilePublication(Map<String,Object> version){
     return bundles.compile((String)version.get("source_id"),(UUID)version.get("onboarding_version_id"),
         version.get("version"),(String)version.get("configuration_hash"),(Map<String,Object>)version.get("configuration"));
+  }
+
+  @SuppressWarnings("unchecked")
+  Map<String,Object> cadencedPublication(Map<String,Object> version, long seconds, Instant publicationTime) {
+    var configuration = new LinkedHashMap<>((Map<String,Object>)version.get("configuration"));
+    var sync = new LinkedHashMap<>((Map<String,Object>)configuration.get("syncProfile"));
+    sync.put("pollInterval", Duration.ofSeconds(seconds).toString());
+    configuration.put("syncProfile", sync);
+    return bundles.compile((String)version.get("source_id"), (UUID)version.get("onboarding_version_id"),
+        version.get("version"), (String)version.get("configuration_hash"), configuration, publicationTime);
+  }
+
+  private void requireCurrentApiRevision(UUID version) {
+    var notices = db.sql("""
+        select n.state,n.observed_schema_ref as current_ref,r.observed_schema_ref as reviewed_ref,
+          coalesce(n.position_expires_at<=clock_timestamp(),false) as position_expired
+        from ouf_onboarding.api_conversation_schema_revision r
+        join ouf_onboarding.api_conversation_schema_notice n using(tenant_id,source_id,incident_key)
+        where r.version_id=:v for share of n
+        """).param("v", version).query().listOfRows();
+    if (notices.isEmpty()) return;
+    var current = notices.getFirst();
+    if ("POSITION_LOST".equals(current.get("state")) || Boolean.TRUE.equals(current.get("position_expired")))
+      throw SourceApiConversation.conflict("POSITION_LOST");
+    if (!"OPEN".equals(current.get("state")) || !Objects.equals(current.get("current_ref"),current.get("reviewed_ref")))
+      throw SourceApiConversation.conflict("ONB_API_SCHEMA_OBSERVATION_CHANGED");
   }
 
   private String storedPublication(Map<String,Object> bundle){

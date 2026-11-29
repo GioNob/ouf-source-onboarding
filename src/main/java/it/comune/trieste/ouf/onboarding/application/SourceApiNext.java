@@ -97,4 +97,13 @@ public final class SourceApiNext {
     }
     return with(result,blocked("SOURCE_API_UNIT_REJECTED","OPERATOR",List.of(),"Lo schema della collezione richiede una verifica."));
   }
+
+  public static Map<String,Object> conversationUnit(Map<String,Object> result) {
+    if (!"READY".equals(result.get("status"))) return unit(result);
+    var ref = new LinkedHashMap<String,Object>();
+    for (var key : List.of("profileId","profileVersion","unitRef","schemaHash")) ref.put(key,result.get(key));
+    var next = new LinkedHashMap<>(plan(ref,(List<?>)result.get("columns")));
+    next.put("reasonCode", "PLAN_COLUMN_DISCOVERY");
+    return with(result, next);
+  }
 }

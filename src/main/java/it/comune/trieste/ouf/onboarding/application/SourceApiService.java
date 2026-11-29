@@ -28,7 +28,13 @@ public class SourceApiService {
       COLLECTION_SELECTION_REQUIRED = "SOURCE_API_COLLECTION_SELECTION_REQUIRED", ALL_BOUND = "SOURCE_API_ALL_BOUND",
       NO_COLLECTION = "SOURCE_API_NO_COLLECTION", PREPARED_READY = "SOURCE_API_PREPARED_READY",
       REJECTED_EXTRACTION = "SOURCE_API_REJECTED_EXTRACTION", REJECTED_SOURCE = "SOURCE_API_REJECTED_SOURCE";
-  static final Set<String> FORBIDDEN = Set.of("url","origin","endpoint","credential","token","password","headers");
+  static final Set<String> FORBIDDEN = Set.of("url","origin","endpoint","credential","credentials","credentialref",
+      "token","password","passwd","passphrase","headers","authorization","proxyauthorization","secret","secretref",
+      "clientsecret","apitoken","oauthtoken","bearertoken","accesstoken","refreshtoken","apikey","xapikey",
+      "privatekey","cookie","setcookie","username","userinfo");
+  private static final java.util.regex.Pattern SECRET_VALUE = java.util.regex.Pattern.compile(
+      "(?i)(?:^|[\\s;,])(?:bearer|basic)\\s+\\S|(?:api[_ -]?key|access[_ -]?token|password|secret|credential|authorization)\\s*[:=]\\s*\\S"
+      +"|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:^|\\W)eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+|secret://");
   private static final Set<String> PREPARE_KEYS = Set.of("bindingRef","collection","sourceId","name","owner","extraction","commandKey");
   private static final String SOURCE_ID = "^[a-z0-9][a-z0-9-]{0,159}$";
   private static final int SCHEMA_ATTEMPTS = 4; // the first read plus at most three retries (§3.2)
@@ -285,6 +291,13 @@ public class SourceApiService {
 
   public static void forbidPlaintextArguments(JsonNode node) { forbidPlaintext(node); }
 
+  public static void forbidRegistrationPlaintext(JsonNode node) {
+    var arguments = ((com.fasterxml.jackson.databind.node.ObjectNode)node).deepCopy();
+    var endpoint = arguments.remove("endpoint");
+    forbidPlaintext(arguments);
+    forbidPlaintext(endpoint);
+  }
+
   public static UUID commandKey(String key) { return canonicalUuid4(key); }
 
   /** ONB_API_PLAINTEXT_FORBIDDEN at any depth, before any other validation (§3.1). */
@@ -293,11 +306,22 @@ public class SourceApiService {
     if (node.isObject()) {
       for (var names = node.fieldNames(); names.hasNext();) {
         String name = names.next();
-        if (FORBIDDEN.contains(name.toLowerCase(Locale.ROOT)))
+        if (FORBIDDEN.contains(name.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "")))
           throw failure(HttpStatus.UNPROCESSABLE_ENTITY, "ONB_API_PLAINTEXT_FORBIDDEN", false);
       }
       node.elements().forEachRemaining(SourceApiService::forbidPlaintext);
     } else if (node.isArray()) node.elements().forEachRemaining(SourceApiService::forbidPlaintext);
+    else if (node.isTextual() && sensitiveValue(node.textValue()))
+      throw failure(HttpStatus.UNPROCESSABLE_ENTITY, "ONB_API_PLAINTEXT_FORBIDDEN", false);
+  }
+
+  private static boolean sensitiveValue(String value) {
+    if (SECRET_VALUE.matcher(value).find()) return true;
+    if (!value.regionMatches(true, 0, "http://", 0, 7) && !value.regionMatches(true, 0, "https://", 0, 8))
+      return false;
+    return value.indexOf('@') >= 0 || value.indexOf('?') >= 0 || value.indexOf('#') >= 0
+        || SECRET_VALUE.matcher(java.net.URLDecoder.decode(value.replace("+", "%2B").replaceAll("%(?![0-9a-fA-F]{2})", "%25"),
+            StandardCharsets.UTF_8)).find();
   }
 
   record SchemaRead(SourceApiSchema.Entry entry, SourceApiSchema.Schema schema) {}
@@ -321,7 +345,7 @@ public class SourceApiService {
     throw failure(HttpStatus.CONFLICT, "ONB_API_SCHEMA_UNSTABLE", false);
   }
 
-  private List<SourceApiSchema.Entry> readCatalogue(String tenant, String bindingRef, String correlation) {
+  List<SourceApiSchema.Entry> readCatalogue(String tenant, String bindingRef, String correlation) {
     return read(tenant, bindingRef, Map.of("resource","COLLECTIONS"), correlation, body -> SourceApiSchema.catalogue(body, json));
   }
 

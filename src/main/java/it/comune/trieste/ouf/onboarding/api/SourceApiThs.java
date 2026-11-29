@@ -1,0 +1,229 @@
+package it.comune.trieste.ouf.onboarding.api;
+
+import it.comune.trieste.ouf.authorization.PrincipalContext;
+import it.comune.trieste.ouf.authorization.ServletAuthorization;
+import it.comune.trieste.ouf.onboarding.application.ManagedActivationCoordinator;
+import it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService;
+import it.comune.trieste.ouf.onboarding.application.SourceApiCadence;
+import it.comune.trieste.ouf.onboarding.application.SourceApiConversation;
+import it.comune.trieste.ouf.onboarding.application.SourceApiSchemaNotices;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.http.*;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClientService;
+import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
+import org.springframework.security.web.csrf.CsrfToken;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.util.HtmlUtils;
+
+@RestController
+@RequestMapping("/trusted-human/onboarding/source-api")
+@ConditionalOnProperty(name = "ouf.authorization.ths.enabled", havingValue = "true")
+public class SourceApiThs {
+  private static final String ROOT = "/trusted-human/onboarding/source-api";
+  private final SourceApiConversation conversation;
+  private final SourceApiCadence cadence;
+  private final ManagedActivationCoordinator activation;
+  private final OAuth2AuthorizedClientService clients;
+  private final TrustedActorResolver actors;
+  private final SourceApiSchemaNotices notices;
+
+  SourceApiThs(SourceApiConversation conversation, SourceApiCadence cadence, ManagedActivationCoordinator activation,
+      OAuth2AuthorizedClientService clients, TrustedActorResolver actors, SourceApiSchemaNotices notices) {
+    this.conversation = conversation;
+    this.cadence = cadence;
+    this.activation = activation;
+    this.clients = clients;
+    this.actors = actors;
+    this.notices = notices;
+  }
+
+  @GetMapping("/notices")
+  ResponseEntity<String> notices(HttpServletRequest request) {
+    var rows = notices.visible(principal(request), 21);
+    if (rows.isEmpty()) return page("Avvisi sulle fonti API", "<p>Nessun avviso aperto per le fonti accessibili.</p>");
+    var body = new StringBuilder("<ul>");
+    for (var row : rows.subList(0, Math.min(20, rows.size()))) {
+      body.append("<li><strong>").append(esc(row.get("collection"))).append("</strong> ")
+          .append(esc(row.get("sourceId"))).append("<p>Posizione congelata ").append(esc(row.get("previousCheckpointRef"))).append("</p>");
+      if (row.get("positionExpiresAt") != null)
+        body.append("<p>Scadenza della posizione ").append(esc(row.get("positionExpiresAt"))).append("</p>");
+      if (row.get("schemaDifference") instanceof Map<?,?> diff) {
+        body.append("<p>Schema osservato ").append(esc(diff.get("observedSchemaVersion"))).append("</p><p>Campi aggiunti ")
+            .append(esc(diff.get("addedFields"))).append("</p><p>Campi modificati ").append(esc(diff.get("changedFields")))
+            .append("</p><p>Campi rimossi ").append(esc(diff.get("removedFields"))).append("</p>");
+      }
+      body.append("<p>Apri la conversazione OUF per preparare la revisione della collezione.</p></li>");
+    }
+    body.append("</ul>");
+    if (rows.size() > 20) body.append("<p>Sono mostrati i primi 20 avvisi.</p>");
+    return page("Avvisi sulle fonti API", body.toString());
+  }
+
+  @GetMapping("/credential/{id}")
+  ResponseEntity<String> credential(@PathVariable UUID id, HttpServletRequest request) {
+    var card = conversation.credentialCard(principal(request), id);
+    String prefix = ROOT + "/api/credential/" + id;
+    var csrf = csrf(request);
+    String body;
+    if ("BINDING_AVAILABLE".equals(card.get("state"))) body = "<p>Credenziale registrata. Puoi riprendere la pratica.</p>";
+    else if (!Instant.parse((String)card.get("expiresAt")).isAfter(Instant.now())) body = "<p>Il modulo è scaduto. Riapri la pratica.</p>";
+    else if ("CUSTODY_PENDING".equals(card.get("state"))) {
+      body = """
+          <p>Verifica l’esito del deposito prima di proseguire.</p>
+          <form action="%s/reconcile" method="post">%s<button>Verifica il deposito</button></form>
+          """.formatted(prefix, hidden(csrf.getParameterName(), csrf.getToken()));
+    } else {
+      body = """
+          <p>Inserisci la credenziale solo qui. Non incollarla in chat.</p>
+          <form action="%s" method="post" data-csrf-header="%s" data-csrf-token="%s" id="source-credential">
+            <label for="credential">Credenziale</label>
+            <input id="credential" type="password" autocomplete="off" required maxlength="8192">
+            <button type="submit">Salva credenziale</button>
+            <p id="source-credential-feedback" role="status"></p>
+          </form><script src="%s/form.js" defer></script>
+          """.formatted(prefix, esc(csrf.getHeaderName()), esc(csrf.getToken()), ROOT);
+    }
+    return page("Credenziale della fonte", body);
+  }
+
+  @GetMapping("/credential")
+  ResponseEntity<String> credentialEntry(HttpServletRequest request) {
+    var state = conversation.open(principal(request), null, null);
+    if (state.get("reviewUrl") instanceof String url) {
+      var path = java.net.URI.create(url).getPath();
+      if (path.startsWith(ROOT + "/credential/"))
+        return ResponseEntity.status(HttpStatus.SEE_OTHER).location(java.net.URI.create(path)).cacheControl(CacheControl.noStore()).build();
+    }
+    return page("Credenziale della fonte", "<p>Apri o seleziona la pratica dalla conversazione OUF, poi usa il modulo associato.</p>");
+  }
+
+  @GetMapping("/form.js")
+  ResponseEntity<byte[]> javascript(HttpServletRequest request) throws IOException {
+    principal(request);
+    try (var input = new ClassPathResource("ths/source-api-credential.js").getInputStream()) {
+      return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.valueOf("text/javascript"))
+          .header("X-Content-Type-Options", "nosniff").body(input.readAllBytes());
+    }
+  }
+
+  @PostMapping(value = "/api/credential/{id}", consumes = MediaType.APPLICATION_OCTET_STREAM_VALUE)
+  ResponseEntity<Void> store(@PathVariable UUID id, HttpServletRequest request) throws IOException {
+    var p = principal(request);
+    conversation.credentialCard(p, id);
+    byte[] value = request.getInputStream().readNBytes(8193);
+    try {
+      if (value.length == 0 || value.length > 8192) throw invalid();
+      for (byte b : value) if (b < 33 || b > 126) throw invalid();
+      conversation.storeCredential(p, id, value);
+      return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+    } finally {
+      Arrays.fill(value, (byte)0);
+    }
+  }
+
+  @PostMapping("/api/credential/{id}/reconcile")
+  ResponseEntity<Void> reconcile(@PathVariable UUID id, HttpServletRequest request) {
+    conversation.reconcileCredential(principal(request), id);
+    return redirect(ROOT + "/credential/" + id);
+  }
+
+  @GetMapping("/time-zero/{id}")
+  ResponseEntity<String> timeZero(@PathVariable UUID id, HttpServletRequest request) {
+    var card = cadence.card(principal(request), id);
+    var csrf = csrf(request);
+    var prefix = ROOT + "/api/time-zero/" + id;
+    String summary = "<p>Collezione <strong>" + esc(card.get("collection")) + "</strong></p><p>Cadenza "
+        + esc(card.get("pollInterval")) + "</p>";
+    if (Boolean.TRUE.equals(card.get("published"))) return page("Prima acquisizione confermata", summary);
+    if ("DEFERRED".equals(card.get("decision"))) return page("Prima acquisizione rinviata", summary);
+    if (!Instant.parse((String)card.get("expiresAt")).isAfter(Instant.now()))
+      return page("Conferma scaduta", summary + "<p>La prima acquisizione resta in attesa.</p>");
+    String fields = hidden(csrf.getParameterName(), csrf.getToken()) + hidden("publicationRef", card.get("publicationRef"));
+    String defer = card.containsKey("decision") ? "" : "<button name=\"decision\" value=\"defer\">Rinvia</button>";
+    return page("Avviare ora la prima acquisizione?", summary + """
+        <form action="%s" method="post">%s
+          <button name="decision" value="confirm">%s</button>%s
+        </form>
+        """.formatted(prefix, fields, card.containsKey("decision") ? "Riprendi l’avvio" : "Avvia", defer));
+  }
+
+  @GetMapping("/review/{id}")
+  ResponseEntity<Void> review(@PathVariable UUID id, HttpServletRequest request) {
+    principal(request);
+    return redirect("/trusted-human/onboarding/?challenge=" + id);
+  }
+
+  @PostMapping("/api/time-zero/{id}")
+  ResponseEntity<Void> decide(@PathVariable UUID id, @RequestParam String publicationRef, @RequestParam String decision,
+      HttpServletRequest request) {
+    var p = principal(request);
+    if (!"confirm".equals(decision) && !"defer".equals(decision)) throw invalid();
+    var context = actors.authenticationContextRef(request);
+    var login = (OAuth2AuthenticationToken)SecurityContextHolder.getContext().getAuthentication();
+    var session = clients.loadAuthorizedClient(login.getAuthorizedClientRegistrationId(), login.getName());
+    if (context == null || context.isBlank() || session == null) throw new SecurityException("THS_SESSION_EXPIRED");
+    var receipt = cadence.decide(p, id, publicationRef, "confirm".equals(decision));
+    if (receipt.activate()) activation.activate(p, receipt.challenge(),
+        new ManagedOnboardingReviewService.Decision(receipt.hash(), receipt.lockVersion()), context,
+        "Bearer " + session.getAccessToken().getTokenValue());
+    return redirect(ROOT + "/time-zero/" + id);
+  }
+
+  private static PrincipalContext principal(HttpServletRequest request) {
+    if (!Boolean.TRUE.equals(request.getAttribute("ouf.permissionThsSession"))
+        || !(SecurityContextHolder.getContext().getAuthentication() instanceof OAuth2AuthenticationToken))
+      throw new SecurityException("THS_SESSION_REQUIRED");
+    var p = ServletAuthorization.principal(request).context();
+    if (p.actorType() != PrincipalContext.ActorType.HUMAN) throw new SecurityException("THS_SESSION_REQUIRED");
+    return p;
+  }
+
+  private static CsrfToken csrf(HttpServletRequest request) {
+    if (request.getAttribute(CsrfToken.class.getName()) instanceof CsrfToken token) return token;
+    throw new SecurityException("THS_CSRF_REQUIRED");
+  }
+
+  private static String esc(Object value) { return HtmlUtils.htmlEscape(String.valueOf(value)); }
+  private static String hidden(String name, Object value) {
+    return "<input type=\"hidden\" name=\"" + esc(name) + "\" value=\"" + esc(value) + "\">";
+  }
+
+  private static ResponseEntity<String> page(String title, String body) {
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.parseMediaType("text/html;charset=UTF-8"))
+        .header("Referrer-Policy", "no-referrer").header("X-Content-Type-Options", "nosniff")
+        .header("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        .body("""
+            <!doctype html><html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+            <title>%s</title><main><h1>%s</h1>%s</main></html>
+            """.formatted(title, title, body));
+  }
+
+  private static ResponseEntity<Void> redirect(String path) {
+    return ResponseEntity.status(HttpStatus.SEE_OTHER).location(java.net.URI.create(path)).cacheControl(CacheControl.noStore()).build();
+  }
+
+  @ExceptionHandler(DomainFailure.class) ResponseEntity<?> domain(DomainFailure failure) {
+    return ResponseEntity.status(failure.status()).cacheControl(CacheControl.noStore()).body(Map.of("code", failure.code()));
+  }
+
+  @ExceptionHandler(SecurityException.class) ResponseEntity<?> denied() {
+    return ResponseEntity.status(403).cacheControl(CacheControl.noStore()).body(Map.of("code", "THS_ACCESS_DENIED"));
+  }
+
+  @ExceptionHandler(IllegalArgumentException.class) ResponseEntity<?> malformed() {
+    return domain(invalid());
+  }
+
+  private static DomainFailure invalid() {
+    return new DomainFailure(HttpStatus.BAD_REQUEST, "ONB_API_THS_INPUT_INVALID", "Input non valido");
+  }
+}
