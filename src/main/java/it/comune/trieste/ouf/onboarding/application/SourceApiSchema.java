@@ -18,7 +18,10 @@ public final class SourceApiSchema {
       "boolean","BOOLEAN","date","DATE","datetime","DATETIME","geometry","GEOMETRY");
 
   /** Thrown when the source answer cannot be interpreted at all: no profile is created. */
-  static final class Unreadable extends RuntimeException { Unreadable() { super("ONB_API_SCHEMA_UNREADABLE"); } }
+  static final class Unreadable extends RuntimeException {
+    static final String CODE = "ONB_API_SCHEMA_UNREADABLE";
+    Unreadable() { super(CODE); }
+  }
 
   /** The catalogue entry as declared; optional declarations stay absent, never defaulted. */
   public record Entry(String collection, String title, String schemaVersion, String fieldsSha256, List<String> deltaModes,
@@ -78,7 +81,8 @@ public final class SourceApiSchema {
     var names = new HashSet<String>();
     for (JsonNode field : body.get("fields")) {
       String name = text(field, "name"), type = text(field, "type"), description = text(field, "description");
-      if (field.size()!=4 || name == null || name.isBlank() || name.indexOf(0)>=0 || name.length() > 256 || !names.add(name) || type == null || description == null
+      if (field.size()!=4 || name == null || name.isBlank() || name.indexOf(0)>=0 || name.length() > 256 || !names.add(name)
+          || type == null || description == null || description.indexOf(0)>=0
           || !field.path("nullable").isBoolean())
         throw new Unreadable();
       fields.add(new Field(name, type, field.get("nullable").booleanValue(), description));

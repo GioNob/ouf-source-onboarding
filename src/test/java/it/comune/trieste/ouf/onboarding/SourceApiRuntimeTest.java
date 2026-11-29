@@ -264,6 +264,33 @@ class SourceApiRuntimeTest {
     assertThat(service.prepare(TENANT, ALICE, args("edicole", "api-lab-mock-edicole", null, key), "c7")).containsEntry("workflowState", "READY");
   }
 
+  @Test void prepareRejectsNulInFieldDescriptionAndRetainsTheError() throws Exception {
+    var field = new SourceApiSchema.Field("id", "string", false, "Identificativo" + (char) 0);
+    var hashes = new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(json);
+    fields = fieldsSha256(List.of(field), hashes);
+    var catalogue = source(List.of("edicole"), "v1", "v1");
+    var schema = """
+        {"collection":"edicole","schemaVersion":"v1","fieldsSha256":"%s","fields":%s,"key":["id"]}
+        """.formatted(fields, json.writeValueAsString(List.of(field)));
+    gateway.answer = call -> "SCHEMA".equals(call.get("resource")) ? schema : catalogue.apply(call);
+    var key = UUID.randomUUID();
+    var request = args("edicole", "source", null, key);
+
+    for (var call : List.<org.assertj.core.api.ThrowableAssert.ThrowingCallable>of(
+        () -> service.prepare(TENANT, ALICE, request, "prepare"),
+        () -> service.readCommand(TENANT, ALICE, key),
+        () -> service.prepare(TENANT, ALICE, request, "replay"))) {
+      assertThatThrownBy(call).isInstanceOfSatisfying(DomainFailure.class, failure -> {
+        assertThat(failure.code()).isEqualTo("ONB_API_SCHEMA_UNREADABLE");
+        assertThat(failure.status().value()).isEqualTo(422);
+        assertThat(failure.properties()).containsEntry("retryable", false);
+      });
+    }
+    assertThat(gateway.calls).hasSize(2);
+    assertThat(db.sql("select count(*) from ouf_onboarding.api_unit_snapshot").query(Integer.class).single()).isZero();
+    assertThat(db.sql("select count(*) from ouf_onboarding.source where source_id='source'").query(Integer.class).single()).isZero();
+  }
+
   @Test void gatewayProtocolRejectionsKeepTheirCodeAndHttpStatusAcrossReconciliation() throws Exception {
     for (var failure : Map.of("SOURCE_RESPONSE_INVALID",502,"SOURCE_REQUEST_REJECTED",422,
         "SOURCE_ADMISSION_DENIED",403,"SOURCE_REQUEST_INVALID",400).entrySet()) {
@@ -539,6 +566,29 @@ class SourceApiRuntimeTest {
         assertThat(db.sql("select count(*) from ouf_onboarding.api_fetch_incident where resolved_at is not null").query(Integer.class).single()).isOne();
       } finally { release.countDown(); }
     }
+  }
+
+  @Test void unreadableSuccessfulResponseAfterHumanRenewalLeavesTheIncidentOpen() {
+    setGrants(true);
+    gateway.answer = call -> new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE", Duration.ofSeconds(5));
+    expect(() -> service.collections(TENANT, ALICE, BINDING, 1, null, "down"), "ONB_API_SOURCE_UNAVAILABLE");
+    db.sql("update ouf_onboarding.api_fetch_recovery set deadline=clock_timestamp()-interval '1 second', retry_at=clock_timestamp()").update();
+    expect(() -> service.collections(TENANT, ALICE, BINDING, 1, null, "exhausted"), "ONB_API_FETCH_PAUSED");
+    UUID id = db.sql("select incident_id from ouf_onboarding.api_fetch_incident where resolved_at is null").query(UUID.class).single();
+    var decision = new SourceApiRecovery.Budget(1, UUID.randomUUID(), "Dependency check", 2, 300);
+    assertThat(recovery.renew(principal(ALICE, "ouf.onboarding.quarantine.release"), id, decision)).containsEntry("generation", 2L);
+
+    gateway.answer = call -> "{\"collections\":[";
+    expect(() -> service.collections(TENANT, ALICE, BINDING, 1, null, "unreadable"), "ONB_API_SCHEMA_UNREADABLE");
+    assertThat(db.sql("select resolved_at is null from ouf_onboarding.api_fetch_incident where incident_id=:id")
+        .param("id", id).query(Boolean.class).single()).isTrue();
+    assertThat(db.sql("select outcome from ouf_onboarding.api_fetch_session where incident_id=:id order by generation")
+        .param("id", id).query(String.class).list()).containsExactly("EXHAUSTED", "PERMANENT_FAILURE");
+    assertThat(db.sql("select attempts from ouf_onboarding.api_fetch_session where incident_id=:id order by generation")
+        .param("id", id).query(Integer.class).list()).containsExactly(1, 1);
+    gateway.answer = source(List.of("edicole"), "v1", "v1");
+    expect(() -> service.collections(TENANT, ALICE, BINDING, 1, null, "poll"), "ONB_API_SCHEMA_UNREADABLE");
+    assertThat(gateway.calls).hasSize(2);
   }
 
   @Test void lastSecondOfAnOtherwiseAdmissibleBudgetNeverDispatches() {

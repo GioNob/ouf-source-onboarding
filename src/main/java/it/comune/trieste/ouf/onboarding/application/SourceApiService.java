@@ -9,6 +9,7 @@ import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.function.Function;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -80,7 +81,7 @@ public class SourceApiService {
       throw new DomainFailure(HttpStatus.BAD_REQUEST, "ONB_API_PAGE_INVALID", "Invalid catalogue page");
     if (defaultOwner.isEmpty() || defaultOwner.length() > 256)
       throw failure(HttpStatus.SERVICE_UNAVAILABLE, "ONB_API_DEFAULT_OWNER_REQUIRED", false);
-    var entries = readable(() -> SourceApiSchema.catalogue(read(tenant, bindingRef, Map.of("resource","COLLECTIONS"), correlation), json));
+    var entries = readCatalogue(tenant, bindingRef, correlation);
     var bound = new HashMap<String,Map<String,Object>>();
     db.sql("select collection,source_id,registered_by from ouf_onboarding.api_unit_registration where tenant_id=:t and binding_ref=:b")
         .param("t", tenant).param("b", bindingRef).query().listOfRows().forEach(row -> bound.put((String)row.get("collection"), row));
@@ -304,12 +305,15 @@ public class SourceApiService {
   /** The catalogue entry and /schema must agree on schemaVersion and fieldsSha256; otherwise retry, then UNSTABLE. */
   SchemaRead readSchema(String tenant,String bindingRef, String collection, String correlation) {
     for (int attempt = 1; attempt <= SCHEMA_ATTEMPTS; attempt++) {
-      var entry = readable(() -> SourceApiSchema.catalogue(read(tenant, bindingRef, Map.of("resource","COLLECTIONS"), correlation), json)).stream()
+      var entry = readCatalogue(tenant, bindingRef, correlation).stream()
           .filter(e -> e.collection().equals(collection)).findFirst()
           .orElseThrow(() -> failure(HttpStatus.NOT_FOUND, "ONB_API_COLLECTION_NOT_FOUND", false));
-      var schema = readable(() -> SourceApiSchema.schema(read(tenant, bindingRef, Map.of("resource","SCHEMA","collection",collection), correlation), collection, json));
-      if (!SourceApiSchema.fieldsSha256(schema.fields(), hashes).equals(schema.fieldsSha256()))
-        throw failure(HttpStatus.UNPROCESSABLE_ENTITY, "ONB_API_SCHEMA_UNREADABLE", false);
+      var schema = read(tenant, bindingRef, Map.of("resource","SCHEMA","collection",collection), correlation, body -> {
+        var parsed = SourceApiSchema.schema(body, collection, json);
+        if (!SourceApiSchema.fieldsSha256(parsed.fields(), hashes).equals(parsed.fieldsSha256()))
+          throw new SourceApiSchema.Unreadable();
+        return parsed;
+      });
       if (schema.raw().get("epoch") != null && entry.epoch() != null && !entry.epoch().equals(schema.raw().get("epoch"))) continue;
       if (Objects.equals(entry.schemaVersion(), schema.schemaVersion()) && Objects.equals(entry.fieldsSha256(), schema.fieldsSha256()))
         return new SchemaRead(entry, schema);
@@ -317,31 +321,22 @@ public class SourceApiService {
     throw failure(HttpStatus.CONFLICT, "ONB_API_SCHEMA_UNSTABLE", false);
   }
 
-  private static <T> T readable(java.util.function.Supplier<T> parse) {
-    try { return parse.get(); }
-    catch (SourceApiSchema.Unreadable | IllegalArgumentException | ClassCastException unreadable) {
-      throw failure(HttpStatus.UNPROCESSABLE_ENTITY, "ONB_API_SCHEMA_UNREADABLE", false);
-    }
+  private List<SourceApiSchema.Entry> readCatalogue(String tenant, String bindingRef, String correlation) {
+    return read(tenant, bindingRef, Map.of("resource","COLLECTIONS"), correlation, body -> SourceApiSchema.catalogue(body, json));
   }
 
-  private JsonNode read(String tenant,String bindingRef, Map<String,Object> parameters, String correlation) {
+  private <T> T read(String tenant, String bindingRef, Map<String,Object> parameters, String correlation, Function<JsonNode,T> parse) {
     var port = fetch.getIfAvailable();
     if (port == null) throw failure(HttpStatus.SERVICE_UNAVAILABLE, "ONB_API_FETCH_UNCONFIGURED", false);
     try {
       port.requireTenant(tenant);
-      var response = recovery.fetch(tenant,bindingRef,parameters.get("resource")+"/"+parameters.getOrDefault("collection",""),
-          () -> port.fetch(bindingRef, parameters, correlation));
-      JsonNode body = json.reader().with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
-          .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(response.body());
-      if (!(body instanceof com.fasterxml.jackson.databind.node.ObjectNode object))
-        throw new SourceApiSchema.Unreadable();
-      if (response.schemaVersion() != null && !response.schemaVersion().equals(SourceApiSchema.text(body, "schemaVersion")))
-        throw new SourceApiSchema.Unreadable();
-      if (response.epoch() != null) {
-        if (body.has("epoch") && !response.epoch().equals(SourceApiSchema.text(body,"epoch"))) throw new SourceApiSchema.Unreadable();
-        object.put("epoch",response.epoch());
-      }
-      return object;
+      return recovery.fetch(tenant,bindingRef,parameters.get("resource")+"/"+parameters.getOrDefault("collection",""), () -> {
+        var response = port.fetch(bindingRef, parameters, correlation);
+        try { return parse.apply(decode(response)); }
+        catch (java.io.IOException | IllegalArgumentException | ClassCastException unreadable) {
+          throw new SourceApiSchema.Unreadable();
+        }
+      });
     } catch (SourceApiFetchPort.Failure failure) {
       throw switch (failure.code()) {
         case "SOURCE_RESPONSE_INVALID" -> failure(HttpStatus.BAD_GATEWAY, failure.code(), false);
@@ -350,13 +345,25 @@ public class SourceApiService {
         case "SOURCE_REQUEST_INVALID" -> failure(HttpStatus.BAD_REQUEST, failure.code(), false);
         case "SOURCE_BINDING_NOT_ALLOWED" -> failure(HttpStatus.NOT_FOUND, "ONB_API_BINDING_NOT_FOUND", false);
         case "SOURCE_CREDENTIAL_REJECTED" -> failure(HttpStatus.BAD_GATEWAY, "ONB_API_SOURCE_CREDENTIAL_REJECTED", false);
-        default -> failure(HttpStatus.UNPROCESSABLE_ENTITY, "ONB_API_SCHEMA_UNREADABLE", false);
+        default -> failure(HttpStatus.UNPROCESSABLE_ENTITY, SourceApiSchema.Unreadable.CODE, false);
       };
-    } catch (java.io.IOException unreadable) {
-      throw failure(HttpStatus.UNPROCESSABLE_ENTITY, "ONB_API_SCHEMA_UNREADABLE", false);
     } catch (SourceApiSchema.Unreadable unreadable) {
-      throw failure(HttpStatus.UNPROCESSABLE_ENTITY, "ONB_API_SCHEMA_UNREADABLE", false);
+      throw failure(HttpStatus.UNPROCESSABLE_ENTITY, SourceApiSchema.Unreadable.CODE, false);
     }
+  }
+
+  private JsonNode decode(SourceApiFetchPort.Response response) throws java.io.IOException {
+    JsonNode body = json.reader().with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+        .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(response.body());
+    if (!(body instanceof com.fasterxml.jackson.databind.node.ObjectNode object))
+      throw new SourceApiSchema.Unreadable();
+    if (response.schemaVersion() != null && !response.schemaVersion().equals(SourceApiSchema.text(body, "schemaVersion")))
+      throw new SourceApiSchema.Unreadable();
+    if (response.epoch() != null) {
+      if (body.has("epoch") && !response.epoch().equals(SourceApiSchema.text(body,"epoch"))) throw new SourceApiSchema.Unreadable();
+      object.put("epoch",response.epoch());
+    }
+    return object;
   }
 
   private Map<String,Object> unitProfile(UUID profileId, int version, PrepareRequest request, SchemaRead read,

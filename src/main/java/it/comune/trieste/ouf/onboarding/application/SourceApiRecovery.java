@@ -35,17 +35,22 @@ public class SourceApiRecovery {
     Lease lease=tx.execute(status -> admit(scope));
     if (lease.failure()!=null) throw lease.failure();
     if (System.nanoTime()-lease.dispatchUntil()>=0) {
-      DomainFailure expired=tx.execute(status -> finish(lease,null,true));
+      DomainFailure expired=tx.execute(status -> finish(lease,null,null,true));
       throw expired;
     }
     T result;
     try { result=call.get(); }
     catch (SourceApiFetchPort.Failure failure) {
-      var state=tx.execute(status -> finish(lease,failure,false));
+      Duration retryAfter = failure.transientFailure() ? Objects.requireNonNullElse(failure.retryAfter(), Duration.ZERO) : null;
+      var state=tx.execute(status -> finish(lease,failure.code(),retryAfter,false));
+      if (state!=null) throw state;
+      throw failure;
+    } catch (SourceApiSchema.Unreadable failure) {
+      var state=tx.execute(status -> finish(lease,SourceApiSchema.Unreadable.CODE,null,false));
       if (state!=null) throw state;
       throw failure;
     }
-    var state=tx.execute(status -> finish(lease,null,false));
+    var state=tx.execute(status -> finish(lease,null,null,false));
     if (state!=null) throw state;
     return result;
   }
@@ -65,6 +70,7 @@ public class SourceApiRecovery {
     DomainFailure error=null;
     if ((boolean)row.get("paused")) {
       if (row.get("last_code") instanceof String code) {
+        if (SourceApiSchema.Unreadable.CODE.equals(code)) throw new SourceApiSchema.Unreadable();
         var previous=new SourceApiFetchPort.Failure(code,null);
         if (!previous.transientFailure()) throw previous;
       }
@@ -81,20 +87,21 @@ public class SourceApiRecovery {
     return new Lease(id,generation,fence,dispatchUntil,error);
   }
 
-  private DomainFailure finish(Lease lease,SourceApiFetchPort.Failure failure,boolean missedDispatch) {
+  // A retry delay is present only for transient errors, including zero when Retry-After was omitted.
+  private DomainFailure finish(Lease lease,String failureCode,Duration retryAfter,boolean missedDispatch) {
     var rows=db.sql("select *,clock_timestamp() as now from "+TABLE+ID+" and fence=:f for update")
         .param("id",lease.id()).param("f",lease.fence()).query().listOfRows();
     if (rows.isEmpty()) return exhausted(lease.id(),lease.generation());
     var row=rows.getFirst();
     var now=time(row,"now");
     var deadline=time(row,"deadline");
-    if (missedDispatch || failure==null && !now.isBefore(deadline)) return pause(lease.id(),lease.generation());
-    if (failure==null || !failure.transientFailure()) {
+    if (missedDispatch || failureCode==null && !now.isBefore(deadline)) return pause(lease.id(),lease.generation());
+    if (retryAfter==null) {
       if (lease.generation()>1) {
-        archive(lease.id(),failure==null?"RECOVERED":"PERMANENT_FAILURE");
-        if (failure!=null) {
+        archive(lease.id(),failureCode==null?"RECOVERED":"PERMANENT_FAILURE");
+        if (failureCode!=null) {
           db.sql("update "+TABLE+" set paused=true,fence=null,last_code=:code"+ID)
-              .param("id",lease.id()).param("code",failure.code()).update();
+              .param("id",lease.id()).param("code",failureCode).update();
           return null;
         }
         db.sql("update ouf_onboarding.api_fetch_incident set resolved_at=clock_timestamp()"+ID).param("id",lease.id()).update();
@@ -105,12 +112,11 @@ public class SourceApiRecovery {
     int attempt=(int)row.get("attempts");
     long[] backoff={5,15,60,300,900};
     long base=backoff[Math.min(attempt,backoff.length)-1];
-    long delay=Math.max(base+ThreadLocalRandom.current().nextLong(base/5+1),
-        failure.retryAfter()==null?0:failure.retryAfter().toSeconds());
+    long delay=Math.max(base+ThreadLocalRandom.current().nextLong(base/5+1),retryAfter.toSeconds());
     // A delay beyond the representable scheduling horizon must never wrap to an earlier retry.
     db.sql("update "+TABLE+" set last_code=:code,fence=null,retry_at=case when :delay>31536000000 "+
         "then 'infinity'::timestamptz else clock_timestamp()+ :delay * interval '1 second' end"+ID)
-        .param("code",failure.code()).param("delay",delay).param("id",lease.id()).update();
+        .param("code",failureCode).param("delay",delay).param("id",lease.id()).update();
     if (attempt>=(int)row.get("maximum_attempts") || delay>=Duration.between(now,deadline).toSeconds()-MAX_CALL.toSeconds())
       return pause(lease.id(),lease.generation());
     return waiting(deadline,now,now.plusSeconds(delay));
