@@ -5,7 +5,8 @@ COPY src src
 COPY catalogue/*-capabilities.json catalogue/
 COPY authorization-sdk authorization-sdk
 RUN cd authorization-sdk && sha256sum -c SOURCE_SHA256SUMS && timeout --signal=TERM --kill-after=30s 10m mvn -B -ntp clean install
-RUN timeout --signal=TERM --kill-after=30s 15m mvn -B -ntp -DskipTests package
+COPY scripts/ci/package-container.sh scripts/ci/package-container.sh
+RUN timeout --signal=TERM --kill-after=30s 15m bash scripts/ci/package-container.sh
 
 FROM eclipse-temurin:21-jre@sha256:0b99b3376fbb50dbf9c0af8535fdd5b8eb0d3fdfc8b1e4967f383b6919f6901a
 # USN-8996-1: patch APT before using the runtime image; retries=0 mitigates

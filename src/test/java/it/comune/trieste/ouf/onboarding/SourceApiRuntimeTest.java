@@ -1,10 +1,15 @@
 package it.comune.trieste.ouf.onboarding;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import it.comune.trieste.ouf.authorization.AuthorizationPolicy.AuthorizationDecision;
 import it.comune.trieste.ouf.onboarding.application.*;
+import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -20,6 +25,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 /** source.api.collections.read, prepare and read on PostgreSQL, with a Gateway fetch fixture of ouf.source-api.v1 §2.2. */
 @SpringBootTest(properties = {"ouf.onboarding.default-owner=fixture-owner","ouf.onboarding.source-api.binding-titles.lab-mock=Verticale di prova","ouf.onboarding.source-api.snapshot-guarantees.lab-mock=RESUME,EXPLICIT_DELETES","ouf.authorization.ths.public-origin=https://review.example"})
@@ -51,8 +57,7 @@ class SourceApiRuntimeTest {
   @Autowired ManagedFileService files;
   @Autowired ManagedOnboardingReviewService reviews;
   @Autowired OnboardingService onboarding;
-  @org.springframework.test.context.bean.override.mockito.MockitoBean(answers=org.mockito.Answers.RETURNS_DEEP_STUBS)
-  it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry grants;
+  @MockitoBean AuthorizationPolicyRegistry grants;
   @Autowired SourceRevisionService revisions;
   @Autowired SourceApiRecovery recovery;
   @Autowired SourceApiService service;
@@ -67,6 +72,7 @@ class SourceApiRuntimeTest {
   String fields;
 
   @BeforeEach void reset() throws Exception {
+    setGrants(false);
     db.sql("truncate ouf_onboarding.api_fetch_incident,ouf_onboarding.api_prepare_intent,ouf_onboarding.api_fetch_recovery,ouf_onboarding.api_prepare_command,ouf_onboarding.api_unit_registration,ouf_onboarding.api_unit_snapshot,ouf_onboarding.source cascade").update();
     gateway.calls.clear();
     var hashes = new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(json);
@@ -412,7 +418,9 @@ class SourceApiRuntimeTest {
     var next=map(SourceApiNext.collections(page,source -> reviews.mayReadApiLatest(p,source)).get("next"));
     assertThat((List<?>)next.get("alternatives")).isEmpty();
     expect(()->reviews.readLatest(p,"s"),"ONB_REVIEW_AUTHORIZATION_DENIED");
-    allowGrants();
+    setGrants(true);
+    var allowedNext=map(SourceApiNext.collections(page,source -> reviews.mayReadApiLatest(p,source)).get("next"));
+    assertThat((List<?>)allowedNext.get("alternatives")).hasSize(1);
     assertThat(reviews.readLatest(p,"s")).containsEntry("workflowState","READY");
     expect(()->reviews.readLatest(principal(BOB,ManagedOnboardingReviewService.READ),"s"),"ONB_REVIEW_AUTHORIZATION_DENIED");
   }
@@ -484,13 +492,13 @@ class SourceApiRuntimeTest {
         it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.HUMAN,"test-mcp","test-acr","https://issuer.example","test-audience",
         Set.of(scopes),new it.comune.trieste.ouf.authorization.PrincipalContext.IdentityClaims(Set.of(),"test-acr",Set.of(),null));
   }
-  private void allowGrants() {
-    org.mockito.Mockito.when(grants.authorizeActive(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),
-        org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.any()).allowed()).thenReturn(true);
+  private void setGrants(boolean allowed) {
+    var decision = new AuthorizationDecision(allowed, allowed ? "ALLOW" : "DENY", "test-decision", "test-bundle", 1);
+    when(grants.authorizeActive(any(), any(), anyString(), anyString(), any())).thenReturn(decision);
   }
 
   @Test void exhaustedLeaseNeedsOneAuthorizedRenewalAndFencesTheLateWorker() throws Exception {
-    allowGrants();
+    setGrants(true);
     var entered=new java.util.concurrent.CountDownLatch(1);
     var release=new java.util.concurrent.CountDownLatch(1);
     var healthy=source(List.of("edicole"),"v1","v1");
@@ -544,7 +552,7 @@ class SourceApiRuntimeTest {
   }
 
   @Test void renewalHonoursOriginalRetryAfter() {
-    allowGrants();
+    setGrants(true);
     gateway.answer=req -> new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",Duration.ofHours(3));
     expect(()->service.collections(TENANT,ALICE,BINDING,1,null,"down"),"ONB_API_SOURCE_UNAVAILABLE");
     db.sql("update ouf_onboarding.api_fetch_recovery set deadline=clock_timestamp()+interval '1 second'").update();
@@ -557,7 +565,7 @@ class SourceApiRuntimeTest {
   }
 
   @Test void concurrentCreatesShareOneCandidateAndALateApprovalCannotRepublish() throws Exception {
-    allowGrants();
+    setGrants(true);
     var prepared=service.prepare(TENANT,ALICE,args("edicole","s",null,UUID.randomUUID()),"prepare");
     var pin=SourceUnitProfiles.Reference.parse(json.valueToTree(prepared.get("unitProfileRef")));
     var p=principal(ALICE,"ouf.managed-source.onboarding.create");
@@ -607,8 +615,7 @@ class SourceApiRuntimeTest {
   }
 
   @Test void reviewUsesTheSelectedSnapshotAfterReprepare() throws Exception {
-    org.mockito.Mockito.when(grants.authorizeActive(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),
-        org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.any()).allowed()).thenReturn(true);
+    setGrants(true);
     String source="s",tenant=TENANT,semanticId="https://example.org/onto/Place",property="urn:fixture:name";
     var result=service.prepare(tenant,ALICE,args("edicole",source,"{\"pageSize\":12}",UUID.randomUUID()),"prepare");
     var pin=SourceUnitProfiles.Reference.parse(json.valueToTree(result.get("unitProfileRef")));
