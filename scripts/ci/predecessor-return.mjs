@@ -244,14 +244,17 @@ try {
   else assert.equal(returnedValues, 'NULL');
   assert.equal(sql(`select parent_version_id from ouf_onboarding.onboarding_version where onboarding_version_id='${result.child.onboardingVersionId}'`),
     seed.parent.onboardingVersionId, 'child draft keeps its parent link after the return');
-  // The predecessor creates a new source after the return; it knows nothing of the V47 binding table.
+  // Exercise a new CSV binding with the predecessor after the return.
   const returnSource = await createReturnSource(fixture, returnedProfile);
   assert.match(returnSource.assetId, /^[0-9a-f-]{36}$/);
   assert.deepEqual(history(LATEST), candidateHistory);
   // V47 (task-62b): the binding table and view survive the return and read every predecessor CSV write as table:0.
   assert.equal(sql(`select to_regclass('ouf_onboarding.managed_file_unit_binding') is not null
     and to_regclass('ouf_onboarding.managed_file_effective_binding') is not null`), 't');
-  assert.equal(sql(`select count(*) from ouf_onboarding.managed_file_unit_binding where asset_id='${returnSource.assetId}'`), '0');
+  // Pre-V47 writers rely on the view's legacy fallback; V47 and later persist the binding.
+  assert.equal(sql(`select unit_ref || ' ' || source_id from ouf_onboarding.managed_file_unit_binding
+    where asset_id='${returnSource.assetId}'`), baselineVersion >= 47 ? 'table:0 return-profile' : '',
+    'the predecessor writes the binding according to its migration baseline');
   assert.equal(sql(`select unit_ref || ' ' || source_id from ouf_onboarding.managed_file_effective_binding
     where asset_id='${returnSource.assetId}'`), 'table:0 return-profile', 'the view reads the post-return predecessor source as table:0');
   assert.equal(sql(`select count(*) from ouf_onboarding.managed_file_asset a
