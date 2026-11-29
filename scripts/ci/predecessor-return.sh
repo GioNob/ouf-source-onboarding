@@ -1,13 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ref=${PREDECESSOR:-20e90de2d8e6aee541243de2abba5a235adb1def}
-[[ "$ref" =~ ^[0-9a-fA-F]{7,40}$ ]] || { echo 'Expected a predecessor commit SHA' >&2; exit 1; }
-previous=$(git rev-parse --verify "${ref}^{commit}")
-candidate=$(git rev-parse --verify 'HEAD^{commit}')
-test "$previous" != "$candidate"
-test "$candidate" = "${GITHUB_SHA:-$candidate}"
-
 # Predecessor build v2: a cold SDK download hit Central's 429 after the v1 retry budget.
 # Five retries at 25/50/75/100/125s, with up to 20% jitter, spend at most 450s
 # in fallback waits for one request. Resolver honors Retry-After up to 5m per wait.
@@ -19,32 +12,44 @@ central_retry_opts=(
   -Daether.connector.http.retryHandler.intervalMax.central=300000
 )
 
+if [[ "${1:-}" == --warm-sdk-maven ]]; then
+  sdk_maven=${2:?Missing SDK Maven repository path}
+  # Share external dependencies. Each image installs its SDK from its own verified sources.
+  MAVEN_OPTS="${MAVEN_OPTS:-} ${central_retry_opts[*]}" exec bash scripts/install-authorization-sdk.sh \
+    "-Dmaven.repo.local=$sdk_maven" -Dmaven.install.skip=true
+fi
+
+ref=${PREDECESSOR:-20e90de2d8e6aee541243de2abba5a235adb1def}
+[[ "$ref" =~ ^[0-9a-fA-F]{7,40}$ ]] || { echo 'Expected a predecessor commit SHA' >&2; exit 1; }
+previous=$(git rev-parse --verify "${ref}^{commit}")
+candidate=$(git rev-parse --verify 'HEAD^{commit}')
+test "$previous" != "$candidate"
+test "$candidate" = "${GITHUB_SHA:-$candidate}"
+
+sdk_maven=${OUF_PREDECESSOR_SDK_MAVEN:-}
+build_context=()
+if [[ -n "$sdk_maven" ]]; then
+  test -d "$sdk_maven"
+  build_context=(--build-context "sdk-maven=$sdk_maven")
+fi
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 build_revision() {
   local sha=$1 dir="$work/$1"
+  local sdk_step='RUN cd authorization-sdk && sha256sum -c SOURCE_SHA256SUMS && timeout --signal=TERM --kill-after=30s 10m mvn -B -ntp clean install'
+  local package_step='RUN timeout --signal=TERM --kill-after=30s 15m mvn -B -ntp -DskipTests package'
+  local helper=scripts/ci/package-container.sh legacy=0
   mkdir "$dir"
   git -c core.autocrlf=false archive "$sha" | tar -x -C "$dir"
   if [[ "$sha" == "$previous" ]]; then
-    local sdk_step='RUN cd authorization-sdk && sha256sum -c SOURCE_SHA256SUMS && timeout --signal=TERM --kill-after=30s 10m mvn -B -ntp clean install'
-    local package_step='RUN timeout --signal=TERM --kill-after=30s 15m mvn -B -ntp -DskipTests package'
-    local helper=scripts/ci/package-container.sh
+    legacy=1
     if grep -Fxq "$package_step" "$dir/Dockerfile"; then
       # Apply the candidate's download retry to the legacy build context only.
       test ! -e "$dir/$helper"
       mkdir -p "$dir/scripts/ci"
       git show "$candidate:$helper" > "$dir/$helper"
     fi
-    awk -v sdk="$sdk_step" -v package="$package_step" -v helper="$helper" '
-      $0 == "ARG MAVEN_OPTS" { has_maven_opts = 1 }
-      $0 == sdk && !has_maven_opts { print "ARG MAVEN_OPTS" }
-      $0 == package {
-        print "COPY " helper " " helper
-        sub(/mvn .*/, "bash " helper)
-      }
-      { print }
-    ' "$dir/Dockerfile" > "$work/Dockerfile"
-    mv "$work/Dockerfile" "$dir/Dockerfile"
     # Require the complete historical APT block before patching this build context.
     if grep -Fxq 'RUN apt-get -o Acquire::Retries=0 update \' "$dir/Dockerfile"; then
       patch --batch --forward --fuzz=0 --no-backup-if-mismatch "$dir/Dockerfile" <<'PATCH'
@@ -57,8 +62,22 @@ build_revision() {
 PATCH
     fi
   fi
+  awk -v sdk="$sdk_step" -v package="$package_step" -v helper="$helper" \
+    -v legacy="$legacy" -v seed="${sdk_maven:+1}" '
+    $0 == "ARG MAVEN_OPTS" { has_maven_opts = 1 }
+    $0 == sdk {
+      if (legacy && !has_maven_opts) print "ARG MAVEN_OPTS"
+      if (seed) print "COPY --from=sdk-maven / /root/.m2/repository/"
+    }
+    legacy && $0 == package {
+      print "COPY " helper " " helper
+      sub(/mvn .*/, "bash " helper)
+    }
+    { print }
+  ' "$dir/Dockerfile" > "$work/Dockerfile"
+  mv "$work/Dockerfile" "$dir/Dockerfile"
   docker build --build-arg "MAVEN_OPTS=${central_retry_opts[*]}" --iidfile "$dir.iid" \
-    --label "org.opencontainers.image.revision=$sha" "$dir"
+    --label "org.opencontainers.image.revision=$sha" "${build_context[@]}" "$dir"
   local image
   image=$(cat "$dir.iid")
   test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$sha"

@@ -16,10 +16,36 @@ permissions:
   actions: read
 
 jobs:
+  warm-sdk-maven:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '21'}
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/onboarding-sdk-maven
+          key: predecessor-sdk-maven-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('authorization-sdk/pom.xml') }}
+      - name: Prepare the shared SDK dependencies
+        run: |
+          repo="$RUNNER_TEMP/onboarding-sdk-maven"
+          bash scripts/ci/predecessor-return.sh --warm-sdk-maven "$repo"
+          tar -cf "$RUNNER_TEMP/onboarding-sdk-maven.tar" -C "$repo" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: predecessor-sdk-maven
+          path: ${{ runner.temp }}/onboarding-sdk-maven.tar
+          if-no-files-found: error
+          overwrite: true
+
   predecessor-return:
+    needs: warm-sdk-maven
     strategy:
       fail-fast: false
-      # Each job builds from a cold Maven cache. Limit simultaneous downloads from Central.
+      # The shared SDK repository covers the SDK. Limit concurrent application dependency downloads.
       max-parallel: 2
       matrix:
         predecessor: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.predecessor) || '["97b96e6571658da0b374021c2cd8cfd103c3efd3","a54de876","9eeff596","82aabaa","20e90de2d8e6aee541243de2abba5a235adb1def"]') }}
@@ -57,9 +83,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/predecessor-image.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: predecessor-sdk-maven
+          path: ${{ runner.temp }}
       - name: Exercise the return on candidate data
         env:
           PREDECESSOR: ${{ matrix.predecessor }}
           CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           OUF_ONB_DB_PASSWORD: local-ci-only
-        run: bash scripts/ci/predecessor-return.sh
+          OUF_PREDECESSOR_SDK_MAVEN: ${{ runner.temp }}/onboarding-sdk-maven
+        run: |
+          mkdir -p "$OUF_PREDECESSOR_SDK_MAVEN"
+          tar -xf "$RUNNER_TEMP/onboarding-sdk-maven.tar" -C "$OUF_PREDECESSOR_SDK_MAVEN"
+          bash scripts/ci/predecessor-return.sh
