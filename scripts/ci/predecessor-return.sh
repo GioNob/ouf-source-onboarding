@@ -13,7 +13,25 @@ trap 'rm -rf "$work"' EXIT
 build_revision() {
   local sha=$1 dir="$work/$1"
   mkdir "$dir"
-  git archive "$sha" | tar -x -C "$dir"
+  git -c core.autocrlf=false archive "$sha" | tar -x -C "$dir"
+  if [[ "$sha" == "$previous" ]]; then
+    local package_step='RUN timeout --signal=TERM --kill-after=30s 15m mvn -B -ntp -DskipTests package'
+    local helper=scripts/ci/package-container.sh
+    if grep -Fxq "$package_step" "$dir/Dockerfile"; then
+      # Apply the candidate's download retry to the legacy build context only.
+      test ! -e "$dir/$helper"
+      mkdir -p "$dir/scripts/ci"
+      git show "$candidate:$helper" > "$dir/$helper"
+      awk -v step="$package_step" -v helper="$helper" '
+        $0 == step {
+          print "COPY " helper " " helper
+          sub(/mvn .*/, "bash " helper)
+        }
+        {print}
+      ' "$dir/Dockerfile" > "$work/Dockerfile"
+      mv "$work/Dockerfile" "$dir/Dockerfile"
+    fi
+  fi
   docker build --iidfile "$dir.iid" --label "org.opencontainers.image.revision=$sha" "$dir"
   local image
   image=$(cat "$dir.iid")
