@@ -191,10 +191,11 @@ class SourceApiRuntimeTest {
       var prepare=map(map(resume.get("next")).get("arguments"));
       var ready=conversation.prepare(p,practice,json.valueToTree(prepare),"prepare",()->{});
       assertThat(ready).containsEntry("state","UNIT_REQUIRED").containsKey("unitProfileRef");
-      var pin=SourceUnitProfiles.Reference.parse(json.valueToTree(ready.get("unitProfileRef")));
+      var unitProfileRef=ready.get("unitProfileRef");
+      var pin=SourceUnitProfiles.Reference.parse(json.valueToTree(unitProfileRef));
       conversation.requirePracticeUnit(p,practice,pin.profileId());
       assertThat(conversation.preparedCommand(p,UUID.fromString((String)prepare.get("commandKey"))).orElseThrow())
-          .containsEntry("unitProfileRef",ready.get("unitProfileRef"));
+          .containsEntry("unitProfileRef",unitProfileRef);
       var source=(String)ready.get("sourceId");
       var human=new OnboardingService.Actor(ALICE,"HUMAN_USER",p.scopes());
       var review=reviewConversationCollection(p,prepare,pin,collection);
@@ -233,7 +234,7 @@ class SourceApiRuntimeTest {
       assertThat(conversation.open(p,practice,null)).containsEntry("state","TIME_ZERO_RUNNING").containsEntry("runId",run.toString());
       var proof=new SourceApiCadence.RunReceipt(publication,ref,receipt,run,"api-position:fixture/1",true,true);
       assertThat(cadence.observeRun(TENANT,source,proof)).isEqualTo(cadence.observeRun(TENANT,source,proof));
-      publications.put(collection,Map.of("source",source,"version",version,"ref",ref,"unit",pin.asMap()));
+      publications.put(collection,Map.of("source",source,"version",version,"ref",ref,"unit",unitProfileRef));
     }
     assertThat(conversation.open(p,practice,null)).containsEntry("state","SELECTION_COMPLETE");
     assertThat(db.sql("select count(*) from ouf_onboarding.published_configuration").query(Long.class).single()).isEqualTo(2);
