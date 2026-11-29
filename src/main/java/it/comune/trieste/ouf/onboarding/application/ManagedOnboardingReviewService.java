@@ -793,8 +793,12 @@ public class ManagedOnboardingReviewService {
     return review;
   }
   @Transactional public Map<String,Object> humanCard(PrincipalContext p,UUID challenge){
-    var review=humanReview(p,challenge);var card=new LinkedHashMap<>(onboarding.approvalCard(challenge));
-    var version=onboarding.version(String.valueOf(review.get("source_id")),(UUID)review.get("onboarding_version_id"));
+    var review=humanReview(p,challenge);
+    String source=String.valueOf(review.get("source_id"));
+    UUID versionId=(UUID)review.get("onboarding_version_id");
+    var comparison=schemaNotices.getObject().authorizedComparison(p,source,versionId);
+    var card=new LinkedHashMap<>(onboarding.approvalCard(challenge));
+    var version=onboarding.version(source,versionId);
     card.put("onboardingState",version.get("state"));card.put("lockVersion",version.get("lock_version"));
     var progress=receipt(version,review);
     card.put("progress",progress);card.put("onboardingState",progress.get("state"));
@@ -805,9 +809,9 @@ public class ManagedOnboardingReviewService {
     }
     var snapshot=snapshot(version);
     if(!snapshot.isEmpty())card.put("reviewSnapshot",snapshot);
-    schemaNotices.getObject().comparison((UUID)version.get("onboarding_version_id")).ifPresent(comparison -> {
-      card.put("schemaComparison",comparison.details());
-      card.put("comparisonFingerprint",comparison.fingerprint());
+    comparison.ifPresent(value -> {
+      card.put("schemaComparison",value.details());
+      card.put("comparisonFingerprint",value.fingerprint());
     });
     if(version.get("parent_version_id") instanceof UUID parentId){
       var parent=onboarding.version((String)version.get("source_id"),parentId);

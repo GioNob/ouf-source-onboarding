@@ -301,6 +301,8 @@ observed_schema_ref,observed_fingerprint,observed_schema_version,position_expire
     var prior = revisionCommand(p,command,hash);
     if (prior.isPresent()) return prior.get();
     var row = matchingNotice(p, command);
+    String observedFingerprint = (String)row.get("observed_fingerprint");
+    if ("unverified".equals(observedFingerprint)) throw conflict("ONB_API_SCHEMA_OBSERVATION_CHANGED");
     var generation = row.get("observation_generation");
     var current = onboarding.version(command.sourceId(), command.parentVersionId());
     verifyParent(command, current);
@@ -323,8 +325,7 @@ observed_schema_ref,observed_fingerprint,observed_schema_version,position_expire
     prepareArgs.put("commandKey", profileCommand(p, command, generation));
     var prepared = sources.prepare(p.tenantId(), p.subjectId(), json.valueToTree(prepareArgs), correlation, () -> authorize(p,command));
     if (!"READY".equals(prepared.get("workflowState")) || !row.get("observed_schema_version").equals(prepared.get("schemaVersion"))
-        || !"unverified".equals(row.get("observed_fingerprint"))
-            && !withoutAlgorithm((String)row.get("observed_fingerprint")).equals(prepared.get("fieldsSha256"))
+        || !withoutAlgorithm(observedFingerprint).equals(prepared.get("fieldsSha256"))
         || !Objects.equals(base.get("epoch"),prepared.get("epoch"))
         || row.get("observed_epoch")!=null && !Objects.equals(row.get("observed_epoch"),prepared.get("epoch")))
       throw conflict("ONB_API_SCHEMA_OBSERVATION_CHANGED");
@@ -488,6 +489,7 @@ observed_schema_ref,observed_fingerprint,observed_schema_version,position_expire
     if (active==null) throw conflict("ONB_REVISION_PARENT_DRIFT");
     if (parent.equals(active) && Objects.equals(pin.schemaHash(),currentHash)
         && Objects.equals(profile.get("epoch"),current.entry().epoch())
+        && !"unverified".equals(baseline.get("observed_fingerprint"))
         && details.get("observedSchemaRef").equals(baseline.get("observed_schema_ref"))
         && parent.equals(reviewParent(baseline))) return;
     String observedRef=hashes.of(current.schema().raw());
@@ -532,10 +534,16 @@ observed_schema_ref,observed_fingerprint,observed_schema_version,position_expire
   }
 
   void requireComparisonGrant(PrincipalContext p,String source,UUID version) {
-    comparison(version).ifPresent(value -> {
+    authorizedComparison(p,source,version);
+  }
+
+  Optional<Comparison> authorizedComparison(PrincipalContext p,String source,UUID version) {
+    var retained = comparison(version);
+    retained.ifPresent(value -> {
       var parent=UUID.fromString((String)value.details().get("parentVersionId"));
       if (!SourceRevisionService.permitted(policy,p,source,parent,SourceRevisionService.PREPARE,"COMMAND")) throw denied();
     });
+    return retained;
   }
 
   Optional<UUID> requestComparisonChanges(PrincipalContext p,String source,UUID version,

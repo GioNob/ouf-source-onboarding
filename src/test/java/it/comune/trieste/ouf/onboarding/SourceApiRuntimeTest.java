@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -439,6 +440,33 @@ class SourceApiRuntimeTest {
     assertThat(notices.visible(parent.principal(),20)).hasSize(1);
   }
 
+  @Test void v4ReviewRejectsAnObservationWithoutADigestEvenAtTheSameSchemaVersion() throws Exception {
+    var parent=v4Parent();
+    notices.signal(TENANT,"s",v4Signal("OPEN",0,java.time.Instant.now(),null,Map.of("schemaVersion","v2","epoch","e1")));
+    gateway.answer=source(List.of("edicole"),"v2","v2");
+    int calls=gateway.calls.size();
+
+    expect(()->notices.prepare(parent.principal(),v4Prepare(parent,UUID.randomUUID().toString()),"prepare"),
+        "ONB_API_SCHEMA_OBSERVATION_CHANGED");
+
+    assertThat(gateway.calls).hasSize(calls);
+    assertThat(db.sql("select count(*) from ouf_onboarding.api_schema_review_comparison").query(Long.class).single()).isZero();
+    assertThat(notices.visible(parent.principal(),20)).hasSize(1);
+  }
+
+  @Test void v4ReviewCardRequiresTheCurrentRevisionGrantEvenWithConfigurationWrite() throws Exception {
+    var parent=v4Parent();
+    notices.signal(TENANT,"s",v4Signal("OPEN",0,java.time.Instant.now(),null));
+    gateway.answer=source(List.of("edicole"),"v2","v2");
+    var prepared=notices.prepare(parent.principal(),v4Prepare(parent,UUID.randomUUID().toString()),"prepare");
+    var challenge=(UUID)prepared.get("challengeId");
+    assertThat(reviews.humanCard(parent.principal(),challenge)).containsKey("schemaComparison");
+
+    when(grants.authorizeActive(any(),any(),eq(SourceRevisionService.PREPARE),eq("COMMAND"),any()))
+        .thenReturn(new AuthorizationDecision(false,"DENY","test-decision","test-bundle",1));
+    expect(()->reviews.humanCard(parent.principal(),challenge),"ONB_API_AUTHORIZATION_DENIED");
+  }
+
   @Test void v4ChangedRemoteSchemaReplacesComparisonWithoutApprovingIt() throws Exception {
     var parent=v4Parent();
     notices.signal(TENANT,"s",v4Signal("OPEN",0,java.time.Instant.now(),null));
@@ -529,8 +557,13 @@ class SourceApiRuntimeTest {
   }
 
   private SourceApiSchemaNotices.Signal v4Signal(String state,long polls,java.time.Instant at,String reason) {
+    return v4Signal(state,polls,at,reason,Map.of("schemaVersion","v2","fieldsSha256",fields,"epoch","e1"));
+  }
+
+  private SourceApiSchemaNotices.Signal v4Signal(String state,long polls,java.time.Instant at,String reason,
+      Map<String,Object> observation) {
     return new SourceApiSchemaNotices.Signal("ingestion:tenant-a:s:fixture",state,"api-schema:v1","api-schema:v2",
-        Map.of("schemaVersion","v2","fieldsSha256",fields,"epoch","e1"),List.of(),"api-position:frozen",polls,at,null,
+        observation,List.of(),"api-position:frozen",polls,at,null,
         "POSITION_LOST".equals(reason)?null:reason,"edicole",null,null,null,null,null,null,null,
         "POSITION_LOST".equals(reason)?reason:null);
   }

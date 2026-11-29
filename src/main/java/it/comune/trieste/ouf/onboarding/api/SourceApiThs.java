@@ -49,7 +49,10 @@ public class SourceApiThs {
   @GetMapping("/notices")
   ResponseEntity<String> notices(HttpServletRequest request) {
     var rows = notices.visible(principal(request), 21);
-    if (rows.isEmpty()) return page("Avvisi sulle fonti API", "<p>Nessun avviso aperto per le fonti accessibili.</p>");
+    String returnPage = PermissionThsSecurity.takeReturnPage(request);
+    String resume = returnPage == null || returnPage.equals(request.getRequestURI()) ? ""
+        : "<p><a href=\"" + esc(returnPage) + "\">Continua alla pagina richiesta</a></p>";
+    if (rows.isEmpty()) return page("Avvisi sulle fonti API", "<p>Nessun avviso aperto per le fonti accessibili.</p>" + resume);
     var body = new StringBuilder("<ul>");
     for (var row : rows.subList(0, Math.min(20, rows.size()))) {
       body.append("<li><strong>").append(esc(row.get("collection"))).append("</strong> ")
@@ -78,7 +81,7 @@ public class SourceApiThs {
     }
     body.append("</ul>");
     if (rows.size() > 20) body.append("<p>Sono mostrati i primi 20 avvisi.</p>");
-    return page("Avvisi sulle fonti API", body.toString());
+    return page("Avvisi sulle fonti API", body.append(resume).toString());
   }
 
   @PostMapping("/notices/{id}/review")

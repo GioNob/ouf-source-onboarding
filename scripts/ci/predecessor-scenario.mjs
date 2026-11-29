@@ -220,9 +220,16 @@ async function openCard(fixture, review) {
     }
     assert.equal(page.status, 200, 'THS login failed at ' + url.pathname);
     assert.equal(url.origin, app);
-    assert.equal(url.pathname, ths);
     assert.match(page.headers.get('content-type'), /text\/html/);
-    assert.ok((await page.text()).includes('review.js'), 'THS review page missing');
+    const html = await page.text();
+    if (url.pathname === ths + 'source-api/notices') {
+      const resume = target.pathname + target.search;
+      assert.ok(html.includes(`href="${resume}"`), 'THS notices must link to the original challenge');
+      url = new URL(resume, app);
+      continue;
+    }
+    assert.equal(url.pathname, ths);
+    assert.ok(html.includes('review.js'), 'THS review page missing');
     assert.ok(cookie);
     const result = await json(ths + 'api/' + challenge, {headers: {Cookie: cookie}});
     assert.equal(result.card.challenge_id, challenge);

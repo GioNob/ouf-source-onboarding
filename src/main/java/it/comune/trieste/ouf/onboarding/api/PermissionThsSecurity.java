@@ -45,6 +45,7 @@ public class PermissionThsSecurity {
   private boolean sourceApiNotices;
   static final String CLIENT = "ouf-ths";
   static final String LOGIN = "/oauth2/authorization/" + CLIENT;
+  static final String NOTICES_PAGE = "/trusted-human/onboarding/source-api/notices";
   private static final String RETURN_PAGE = PermissionThsSecurity.class.getName() + ".returnPage";
 
   @Bean OAuth2AccessTokenResponseClient<OAuth2RefreshTokenGrantRequest> thsRefreshClient() {
@@ -174,12 +175,21 @@ public class PermissionThsSecurity {
 
   @Bean AuthenticationSuccessHandler thsLoginSuccess() {
     return (r, s, auth) -> {
-      var session = r.getSession();
-      var page = (String) session.getAttribute(RETURN_PAGE);
-      session.removeAttribute(RETURN_PAGE);
-      String landing=sourceApiNotices?"/trusted-human/onboarding/source-api/notices":"/trusted-human/onboarding/";
-      s.sendRedirect(page != null ? page : r.getContextPath() + landing);
+      if (sourceApiNotices) {
+        s.sendRedirect(r.getContextPath() + NOTICES_PAGE);
+        return;
+      }
+      var page = takeReturnPage(r);
+      s.sendRedirect(page != null ? page : r.getContextPath() + "/trusted-human/onboarding/");
     };
+  }
+
+  static String takeReturnPage(HttpServletRequest request) {
+    var session = request.getSession(false);
+    if (session == null) return null;
+    var page = (String) session.getAttribute(RETURN_PAGE);
+    session.removeAttribute(RETURN_PAGE);
+    return page;
   }
 
   private static String draftBinding(PrincipalContext principal) {
