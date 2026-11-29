@@ -41,10 +41,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: maven-cache
         with:
           path: ~/.m2/repository
-          key: ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-${{ hashFiles('**/pom.xml') }}-${{ matrix.predecessor }}
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-${{ hashFiles('**/pom.xml') }}-${{ matrix.predecessor }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-${{ hashFiles('**/pom.xml') }}-${{ matrix.predecessor }}-
+            ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-${{ hashFiles('**/pom.xml') }}-${{ matrix.predecessor }}
       - name: Build both revisions and exercise the return on candidate data
         env:
           PREDECESSOR: ${{ matrix.predecessor }}
@@ -56,3 +60,8 @@ jobs:
             -Daether.connector.http.retryHandler.intervalMax=1800000
             -Daether.connector.http.retryHandler.serviceUnavailable=429,503
         run: bash scripts/ci/predecessor-return.sh
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && steps.maven-cache.outcome == 'success' && steps.maven-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: ~/.m2/repository
+          key: ${{ steps.maven-cache.outputs.cache-primary-key }}

@@ -49,7 +49,7 @@ jobs:
         with: {python-version: '3.13'}
       - run: pip install -r .pairwise/permission-gateway/requirements-dev.txt
       - uses: actions/setup-java@v4
-        with: {distribution: temurin, java-version: '21', cache: maven}
+        with: {distribution: temurin, java-version: '21'}
       - name: Verify frozen rc3 contract pin
         run: sh scripts/verify-contract-freeze.sh
       - name: Verify R4a Authorization lifecycle planner
@@ -71,6 +71,13 @@ jobs:
         run: python -m unittest tests.test_r4a_admin_all_human_manifest tests.test_r4a_admin_human_scope_bindings tests.test_r4a_stage_deploy_snapshot tests.test_r4a_minio_staging_bootstrap
       - name: Verify Onboarding staged rollout failure recovery
         run: python -m unittest tests.test_r4a_onboarding_rollout tests.test_r4a_onboarding_failed_rollout_reconcile
+      - uses: actions/cache/restore@v4
+        id: maven-cache
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-${{ hashFiles('**/pom.xml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-${{ hashFiles('**/pom.xml') }}-
       - name: Compile, test and package
         run: |
           bash scripts/install-authorization-sdk.sh
@@ -81,13 +88,18 @@ jobs:
           jar tf target/source-onboarding-*.jar > target/sdk-packaging.txt
           grep -q 'BOOT-INF/lib/authorization-sdk-1.2.0.jar' target/sdk-packaging.txt
           if grep -q 'authorization-sdk-1.2.0-tests.jar' target/sdk-packaging.txt; then exit 1; fi
-      - name: Verify Docker Maven retry and cache recovery
-        run: bash tests/ci-maven-cache.sh
+      - name: Verify Docker Maven cache recovery
+        run: bash tests/ci-maven-workflow.sh --cache-only
       - name: Build non-root container
         run: |
           bash scripts/ci/docker-build-with-maven-cache.sh . --label org.opencontainers.image.revision=${{ github.sha }} --label org.opencontainers.image.source=https://github.com/GioNob/ouf-source-onboarding -t ouf-source-onboarding:${{ github.sha }}
           test "$(docker image inspect ouf-source-onboarding:${{ github.sha }} --format '{{.Config.User}}')" = "10003:10003"
           test "$(docker image inspect ouf-source-onboarding:${{ github.sha }} --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "${{ github.sha }}"
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && steps.maven-cache.outcome == 'success' && steps.maven-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: ~/.m2/repository
+          key: ${{ steps.maven-cache.outputs.cache-primary-key }}
       - name: Scan exact production image including unfixed HIGH CRITICAL UNKNOWN
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
@@ -160,6 +172,14 @@ jobs:
             target/sdk-packaging.txt
             target/trivy-image.json
           if-no-files-found: warn
+
+  maven-retry-after:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Maven honors HTTP Retry-After
+        run: bash tests/ci-maven-workflow.sh --retry-only
 
 
 
