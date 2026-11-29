@@ -277,8 +277,8 @@ public final class GeoPackageReader implements AutoCloseable {
           } catch(Failure failure) {
             if(failure.limit()!=null) throw failure;
             String code=failure.getMessage();
-            if(DIMENSIONS.equals(code)) return new Scan(count,code);
-            if(rejection==null || CRS.equals(code)) rejection=code;
+            if(DIMENSIONS.equals(code) || rejection==null || (CRS.equals(code) && !DIMENSIONS.equals(rejection)))
+              rejection=code;
           }
         }
       }

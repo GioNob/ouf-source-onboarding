@@ -7,9 +7,13 @@ import it.comune.trieste.ouf.onboarding.application.ManagedFileExecutionProposal
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import it.comune.trieste.ouf.onboarding.domain.*;
+import java.io.CharArrayWriter;
+import java.io.IOException;
 import java.sql.Types;
 import java.time.*;
 import java.util.*;
+import java.util.function.Function;
+import java.util.function.LongConsumer;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.SqlParameterValue;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -204,8 +208,8 @@ public class ManagedFileService {
       throw invalid("ONB_FILE_HASH_MISMATCH","Staged content hash does not match downloaded content");
     var media=String.valueOf(asset.get("media_type"));
     var result=ManagedFileContentInspector.GPKG.equals(media)
-        ?profiler.geoPackageProfile(bytes,this::encodeProfile)
-        :encodeProfile(profiler.profile(bytes,media,options),ignored->{});
+        ?profiler.geoPackageProfile(bytes,(profile,budget)->encodeProfile(profile,value->writeBounded(value,budget)))
+        :encodeProfile(profiler.profile(bytes,media,options),this::write);
     return tx.execute(status->{
       db.sql("select 1 as acquired from pg_advisory_xact_lock(hashtextextended(:i,0))")
           .param("i",assetId.toString()).query(Integer.class).single();
@@ -226,16 +230,47 @@ public class ManagedFileService {
   }
   private record EncodedProfile(String format,String metadata,String columns,String candidateKeys,String sample,String distinct) {}
 
-  private EncodedProfile encodeProfile(ManagedFileProfiler.Profile profile,java.util.function.LongConsumer budget){
-    return new EncodedProfile(profile.format(),writeBounded(profile.metadata(),budget),writeBounded(profile.columns(),budget),
-        writeBounded(profile.candidateKeys(),budget),writeBounded(profile.sample(),budget),writeBounded(profile.distinctCellValues(),budget));
+  private EncodedProfile encodeProfile(ManagedFileProfiler.Profile profile,Function<Object,String> encode){
+    return new EncodedProfile(profile.format(),encode.apply(profile.metadata()),encode.apply(profile.columns()),
+        encode.apply(profile.candidateKeys()),encode.apply(profile.sample()),encode.apply(profile.distinctCellValues()));
   }
 
-  private String writeBounded(Object value,java.util.function.LongConsumer budget){
-    budget.accept(0);
-    String result=write(value);
-    budget.accept(0);
-    return result;
+  String writeBounded(Object value,LongConsumer budget){
+    budget.accept(16L<<10); // Jackson's streaming buffers and the initial output buffer.
+    var output=new CharArrayWriter(){
+      private RuntimeException budgetFailure;
+
+      private void checkAppend(int length){
+        long required=(long)count+length;
+        try{
+          budget.accept(required>buf.length ? 2L*Math.max(required,2L*buf.length) : 0);
+        }catch(RuntimeException failure){
+          if(budgetFailure==null) budgetFailure=failure;
+          throw failure;
+        }
+      }
+      @Override public void write(int character){
+        checkAppend(1);
+        super.write(character);
+      }
+      @Override public void write(char[] chars,int offset,int length){
+        checkAppend(length);
+        super.write(chars,offset,length);
+      }
+      @Override public void write(String text,int offset,int length){
+        checkAppend(length);
+        super.write(text,offset,length);
+      }
+    };
+    try{
+      json.writeValue(output,value);
+    }catch(IOException e){
+      if(output.budgetFailure!=null) throw output.budgetFailure;
+      throw new IllegalArgumentException(e);
+    }
+    // Allow for both the attempted compact representation and the UTF-16 result.
+    budget.accept(3L*output.size());
+    return output.toString();
   }
   static final String XLSX_MEDIA_TYPE="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.files.xlsx.max-profile-operations:8}")

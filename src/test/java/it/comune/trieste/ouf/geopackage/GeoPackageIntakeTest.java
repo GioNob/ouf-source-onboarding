@@ -117,6 +117,17 @@ class GeoPackageIntakeTest {
             +"INSERT INTO t SELECT i,"+POINT+" FROM x"),ManagedFileContentInspector.GPKG),"gpkg.max-features");
   }
 
+  @Test void reportsFeatureLimitAfterFindingThreeDimensionalWkb() throws Exception {
+    byte[] bytes=database(
+        "CREATE TABLE t(fid INTEGER PRIMARY KEY, geom POINT)",
+        "INSERT INTO gpkg_contents(table_name,data_type,srs_id) VALUES('t','features',4326)",
+        "INSERT INTO gpkg_geometry_columns VALUES('t','geom','POINT',4326,0,0)",
+        "INSERT INTO t VALUES(1,X'47500001e610000001e90300000000000000002a400000000000804640000000000000f03f')",
+        "WITH RECURSIVE x(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM x WHERE i<10001) "
+            +"INSERT INTO t SELECT i,"+POINT+" FROM x");
+    assertLimit(()->new ManagedFileProfiler().profile(bytes,ManagedFileContentInspector.GPKG),"gpkg.max-features");
+  }
+
   private static void assertLimit(ThrowingCallable read,String expected) {
     assertThatThrownBy(read).isInstanceOfSatisfying(DomainFailure.class,error -> {
       assertThat(error.status().value()).isEqualTo(422);

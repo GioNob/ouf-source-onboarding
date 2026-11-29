@@ -35,11 +35,17 @@ final class GeoPackageFormatAdapter implements ManagedFileFormatAdapter {
       var extents=new LinkedHashMap<String,List<String>>();
       long retained=0;
       for(var profile:reader.inventory()){
-        int ordinal=layers.size()+rejected.size();
-        String ref="layer:"+ordinal;
+        String ref="layer:"+layers.size();
         if(profile.rejection()!=null){
-          rejected.add(Map.of("layer",profile.name(),"unitRef",ref,"status","REJECTED",
-              "rejection",Map.of("code",profile.rejection())));
+          var rejection=Map.<String,Object>of("layer",profile.name(),"unitRef",ref,"status","REJECTED",
+              "rejection",Map.of("code",profile.rejection()));
+          rejected.add(rejection);
+          // The predecessor derives refs from array positions and requires these fields even for rejected layers.
+          var placeholder=new LinkedHashMap<>(rejection);
+          placeholder.put("geometryColumn","");
+          placeholder.put("sourceCrs","");
+          placeholder.put("primaryKey","");
+          layers.add(placeholder);
           continue;
         }
         var layer=profile.layer();

@@ -133,6 +133,7 @@ public final class SourceUnitProfiles {
       case "GEOPACKAGE" -> {
         boolean f3=GeoPackageFormatAdapter.READER.equals(reader);
         for (var layer : objects(meta.get("layers"))) {
+          if(f3 && "REJECTED".equals(layer.get("status"))) continue;
           String ref=f3?(String)layer.get("unitRef"):"layer:"+units.size();
           units.add(new Unit(ref,"LAYER",(String)layer.get("layer"),layer,objects(layer.get("columns")),
               strings(layer.get("candidateKeys")),Map.of("geopackage",Map.of("layer",layer.get("layer"),

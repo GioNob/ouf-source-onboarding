@@ -4,9 +4,13 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.DriverManager;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class SourceUnitProfilesTest {
   private final ObjectMapper json=new ObjectMapper();
@@ -87,6 +91,26 @@ class SourceUnitProfilesTest {
       assertEquals("POINT",json.valueToTree(head).required("geometry").required("geometryType").asText());
       assertEquals("fid",json.valueToTree(head).required("keys").required("declared").get(0).get(0).asText());
     }
+  }
+
+  @Test void readyGeoPackageReferenceSurvivesPredecessorReadingByPosition(@TempDir Path temp) throws Exception {
+    Path gpkg=temp.resolve("mixed.gpkg");
+    try(var in=getClass().getResourceAsStream("/geopackage/cameras.gpkg")) { Files.copy(in,gpkg); }
+    try(var db=DriverManager.getConnection("jdbc:sqlite:"+gpkg);var sql=db.createStatement()) {
+      assertEquals(1,sql.executeUpdate("update gpkg_geometry_columns set z=1 where table_name='cabinets'"));
+    }
+    var raw=new ManagedFileProfiler().profile(Files.readAllBytes(gpkg),ManagedFileContentInspector.GPKG);
+    @SuppressWarnings("unchecked") Map<String,Object> metadata=json.convertValue(raw.metadata(),Map.class);
+    var current=new SourceUnitProfiles(file("GEOPACKAGE",metadata,List.of()),hashes);
+    var ready=current.find("layer:1");
+    var reference=new SourceUnitProfiles.Reference(id,2,ready.ref(),hashes.of(ready.structure()));
+    assertEquals(Map.of("unitCount",2,"readyUnits",1,"singleReadyUnitRef","layer:1"),current.summary());
+    assertFalse(current.find("layer:0").ready());
+
+    // The predecessor assigns refs by index and reads only the layers array.
+    var predecessor=new SourceUnitProfiles(file("GEOPACKAGE",Map.of("layers",metadata.get("layers")),List.of()),hashes);
+    assertFalse(predecessor.find("layer:0").ready());
+    assertEquals("cameras",predecessor.verify(reference).name());
   }
 
   @Test void f1_05_rejectionsAndReferencePrecedence() {
