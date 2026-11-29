@@ -53,5 +53,6 @@ jobs:
           MAVEN_OPTS: >-
             -Daether.connector.http.retryHandler.count=5
             -Daether.connector.http.retryHandler.interval=5000
+            -Daether.connector.http.retryHandler.intervalMax=1800000
             -Daether.connector.http.retryHandler.serviceUnavailable=429,503
         run: bash scripts/ci/predecessor-return.sh

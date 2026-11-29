@@ -36,6 +36,7 @@ jobs:
         -Daether.transport.http.retryHandler.serviceUnavailable=429,502,503,504
         -Daether.connector.http.retryHandler.count=5
         -Daether.connector.http.retryHandler.interval=5000
+        -Daether.connector.http.retryHandler.intervalMax=1800000
         -Daether.connector.http.retryHandler.serviceUnavailable=429,503
     steps:
       - uses: actions/checkout@v4
@@ -80,6 +81,8 @@ jobs:
           jar tf target/source-onboarding-*.jar > target/sdk-packaging.txt
           grep -q 'BOOT-INF/lib/authorization-sdk-1.2.0.jar' target/sdk-packaging.txt
           if grep -q 'authorization-sdk-1.2.0-tests.jar' target/sdk-packaging.txt; then exit 1; fi
+      - name: Verify Docker Maven retry and cache recovery
+        run: bash tests/ci-maven-cache.sh
       - name: Build non-root container
         run: |
           bash scripts/ci/docker-build-with-maven-cache.sh . --label org.opencontainers.image.revision=${{ github.sha }} --label org.opencontainers.image.source=https://github.com/GioNob/ouf-source-onboarding -t ouf-source-onboarding:${{ github.sha }}
