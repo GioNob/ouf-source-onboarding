@@ -13,7 +13,8 @@ osgeo_download_interrupted() {
       next
     }
     /^\[ERROR\][[:space:]]+Could not transfer artifact / {
-      if ($6 == artifact && / from\/to osgeo-release .*: Premature end of Content-Length delimited message body/) truncated = 1
+      if ($6 == artifact && / from\/to osgeo-release / &&
+          (/: Premature end of Content-Length delimited message body/ || /: Remote host terminated the handshake$/)) interrupted = 1
       else other = 1
       next
     }
@@ -21,11 +22,11 @@ osgeo_download_interrupted() {
     $1 == "[ERROR]" && $2 == artifact && / was not found in https:\/\/repo\.maven\.apache\.org\/maven2 during a previous attempt/ { next }
     /^\[ERROR\][[:space:]]*(-> \[Help 1\]|\[Help 1\] |To see the full stack trace|Re-run Maven|For more information|$)/ { next }
     /^\[ERROR\]/ { other = 1 }
-    END { exit !(resolution && truncated && !other) }
+    END { exit !(resolution && interrupted && !other) }
   ' "$log"
 }
 
-# CI package v1: a truncated OSGeo GET fails dependency resolution before packaging.
+# CI package v2: OSGeo can close the TLS handshake or truncate the dependency download.
 # Keep the local Maven repository across four attempts within the Dockerfile's 15-minute budget.
 for delay in 5 15 60 0; do
   if mvn -B -ntp -DskipTests package 2>&1 | tee "$log"; then
