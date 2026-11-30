@@ -518,7 +518,13 @@ class SourceApiRuntimeTest {
     var prepared=notices.prepare(parent.principal(),withProvenance,"prepare");
     var challenge=(UUID)prepared.get("challengeId");
     var card=reviews.humanCard(parent.principal(),challenge);
-    var mappings=map(map(card.get("schemaComparison")).get("provenanceMappings"));
+    var comparison=map(card.get("schemaComparison"));
+    var pin=SourceUnitProfiles.Reference.parse(json.valueToTree(comparison.get("unitProfileRef")));
+    var profile=service.readUnit(TENANT,ALICE,pin.profileId(),pin.unitRef(),0,3);
+    assertThat((List<Map<String,Object>>)profile.get("columns"))
+        .extracting(column -> column.get("name"),column -> column.get("accessLabel"))
+        .contains(tuple("cap","RESTRICTED"));
+    var mappings=map(comparison.get("provenanceMappings"));
     assertThat(mappings).containsEntry("version",1)
         .containsEntry("mappings",List.of(Map.of("sourceField","cap","type","SOURCE_URL","target","ROW","accessLabel","SENSITIVE")));
     var decision=new ManagedOnboardingReviewService.Decision((String)card.get("configuration_hash"),
@@ -548,6 +554,45 @@ class SourceApiRuntimeTest {
             failure -> assertThat(failure.code()).isEqualTo("ONB_API_PROVENANCE_ACCESS_LABEL_REQUIRED"));
     assertThat(db.sql("select state from ouf_onboarding.onboarding_version where source_id='s'")
         .query(String.class).list()).containsExactly("ACTIVE");
+  }
+
+  @Test void v4FrozenProvenanceWithoutAccessLabelBlocksApproval() throws Exception {
+    var parent=v4Parent();
+    notices.signal(TENANT,"s",v4Signal("OPEN",0,java.time.Instant.now(),null));
+    gateway.answer=source(List.of("edicole"),"v2","v2");
+    var prepared=notices.prepare(parent.principal(),v4Prepare(parent,UUID.randomUUID().toString()),"prepare");
+    var challenge=(UUID)prepared.get("challengeId");
+    var version=(UUID)prepared.get("onboardingVersionId");
+    var card=reviews.humanCard(parent.principal(),challenge);
+
+    // Recreate what the predecessor froze, including its matching configuration hash and comparison fingerprint.
+    var legacy=Map.of("version",1,"mappings",List.of(Map.of("sourceField","cap","type","SOURCE_URL","target","ROW")));
+    var configuration=new LinkedHashMap<>(map(onboarding.version("s",version).get("configuration")));
+    configuration.put("provenanceMappings",legacy);
+    var comparison=new LinkedHashMap<>(map(card.get("schemaComparison")));
+    comparison.put("provenanceMappings",legacy);
+    var pin=SourceUnitProfiles.Reference.parse(json.valueToTree(comparison.get("unitProfileRef")));
+    var extraction=db.sql("select extraction::text from ouf_onboarding.api_unit_snapshot where profile_id=:id")
+        .param("id",pin.profileId()).query(String.class).single();
+    var hashes=new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(json);
+    String hash=hashes.of(configuration);
+    String fingerprint=hashes.of(List.of(hash,comparison,json.readValue(extraction,Map.class)));
+    db.sql("update ouf_onboarding.onboarding_version set configuration=cast(:configuration as jsonb),configuration_hash=:hash where onboarding_version_id=:id")
+        .param("configuration",json.writeValueAsString(configuration)).param("hash",hash).param("id",version).update();
+    db.sql("update ouf_onboarding.approval_challenge set configuration_hash=:hash where challenge_id=:id")
+        .param("hash",hash).param("id",challenge).update();
+    db.sql("update ouf_onboarding.managed_onboarding_review set configuration_hash=:hash where challenge_id=:id")
+        .param("hash",hash).param("id",challenge).update();
+    db.sql("update ouf_onboarding.api_schema_review_comparison set fingerprint=:hash,comparison=cast(:comparison as jsonb) where version_id=:id")
+        .param("hash",fingerprint).param("comparison",json.writeValueAsString(comparison)).param("id",version).update();
+
+    var decision=new ManagedOnboardingReviewService.Decision(hash,((Number)card.get("lockVersion")).longValue(),null,fingerprint);
+    expect(()->reviews.humanAction(parent.principal(),challenge,"confirm",decision,"auth"),
+        "ONB_API_PROVENANCE_ACCESS_LABEL_REQUIRED");
+    assertThat(onboarding.version("s",version)).containsEntry("state","IN_REVIEW");
+    assertThat(onboarding.approvalCard(challenge)).containsEntry("status","CREATED");
+    assertThat(db.sql("select approved_challenge_id is null from ouf_onboarding.api_schema_review_comparison where version_id=:id")
+        .param("id",version).query(Boolean.class).single()).isTrue();
   }
 
   private record V4Parent(it.comune.trieste.ouf.authorization.PrincipalContext principal,UUID version,

@@ -6,14 +6,17 @@ import it.comune.trieste.ouf.onboarding.application.ManagedActivationCoordinator
 import it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService;
 import it.comune.trieste.ouf.onboarding.application.SourceApiCadence;
 import it.comune.trieste.ouf.onboarding.application.SourceApiConversation;
+import it.comune.trieste.ouf.onboarding.application.SourceApiSchema;
 import it.comune.trieste.ouf.onboarding.application.SourceApiSchemaNotices;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.*;
@@ -29,10 +32,9 @@ import org.springframework.web.util.HtmlUtils;
 @ConditionalOnProperty(name = "ouf.authorization.ths.enabled", havingValue = "true")
 public class SourceApiThs {
   private static final String ROOT = "/trusted-human/onboarding/source-api";
-  private static final String ACCESS_LABEL_OPTIONS = """
-      <option value="">Seleziona</option><option>OPEN</option><option>ANONYMOUS</option>
-      <option>PERSONAL</option><option>SENSITIVE</option><option>RESTRICTED</option>
-      """;
+  private static final String ACCESS_LABEL_OPTIONS = List.of("OPEN","ANONYMOUS","PERSONAL","SENSITIVE","RESTRICTED")
+      .stream().map(label -> "<option" + (label.equals(SourceApiSchema.PROPOSED_ACCESS_LABEL) ? " selected" : "")
+          + ">" + label + "</option>").collect(Collectors.joining());
   private final SourceApiConversation conversation;
   private final SourceApiCadence cadence;
   private final ManagedActivationCoordinator activation;
@@ -76,9 +78,9 @@ public class SourceApiThs {
         if (notices.provenancePublicationEnabled()) body.append("""
             <fieldset><legend>Colonne di provenienza della riga (facoltative)</legend>
             <label>Nome colonna URL <input name="sourceUrlField" maxlength="256"></label>
-            <label>Accesso alla colonna URL <select name="sourceUrlAccessLabel">%s</select></label>
+            <label>Accesso proposto per la colonna URL <select name="sourceUrlAccessLabel">%s</select></label>
             <label>Nome colonna data di consultazione <input name="consultedOnField" maxlength="256"></label>
-            <label>Accesso alla colonna data di consultazione <select name="consultedOnAccessLabel">%s</select></label>
+            <label>Accesso proposto per la colonna data di consultazione <select name="consultedOnAccessLabel">%s</select></label>
             </fieldset>
             """.formatted(ACCESS_LABEL_OPTIONS,ACCESS_LABEL_OPTIONS));
         body.append("<button>Rivedi onboarding</button></form>");

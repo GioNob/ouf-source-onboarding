@@ -115,6 +115,12 @@ public final class SourceApiSchemaComparison {
       throw conflict("ONB_API_PROVENANCE_ACCESS_LABEL_REQUIRED");
   }
 
+  static void requireProvenanceAccessLabels(Map<String,Object> configuration) {
+    var provenance=ManagedReviewSnapshot.child(configuration,"provenanceMappings");
+    for (var raw : ManagedReviewSnapshot.list(provenance.get("mappings")))
+      requireAccessLabel(ManagedReviewSnapshot.object(raw).get("accessLabel"));
+  }
+
   private static void requireProvenanceColumn(Map<Object,Map<String,Object>> columns,Object field,Object type) {
     Object nativeType=columns.getOrDefault(field,Map.of()).get("type");
     if (!("SOURCE_URL".equals(type) && "string".equals(nativeType)

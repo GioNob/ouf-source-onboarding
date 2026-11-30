@@ -12,6 +12,7 @@ public final class SourceApiSchema {
   public static final String COLLECTION_PATTERN = "^[a-z][a-z0-9_-]{0,62}$";
   public static final String BINDING_PATTERN = "^gateway://sources/[a-z0-9][a-z0-9-]{0,62}$";
   public static final String UNIT_REF = "collection:0";
+  public static final String PROPOSED_ACCESS_LABEL = "RESTRICTED";
   static final Set<String> NATIVE_TYPES = Set.of("string","integer","decimal","boolean","date","datetime","geometry");
   static final int MAX_FIELDS = 1024;
   private static final Map<String,String> DATA_TYPES = Map.of("string","STRING","integer","LONG","decimal","DECIMAL",
@@ -138,6 +139,7 @@ public final class SourceApiSchema {
       column.put("nullable", field.nullable());
       column.put("distinctCount", null);
       column.put("role", geometry ? "GEOMETRY" : "ATTRIBUTE");
+      column.put("accessLabel", PROPOSED_ACCESS_LABEL);
       out.add(column);
     }
     return out;
