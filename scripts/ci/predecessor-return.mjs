@@ -23,9 +23,10 @@ const MIGRATIONS = readdirSync(new URL('../../src/main/resources/db/migration/',
   .sort((a, b) => a.version - b.version);
 const LATEST = String(MIGRATIONS.at(-1).version);
 // The known ordered history after V43 stays pinned; later scripts extend it.
-assert.deepEqual(MIGRATIONS.filter(item => item.version >= 44 && item.version <= 47).map(item => item.script),
+assert.deepEqual(MIGRATIONS.filter(item => item.version >= 44 && item.version <= 49).map(item => item.script),
   ['V44__managed_profile_distinct_values.sql', 'V45__managed_value_map_preparation.sql',
-    'V46__managed_file_handoff.sql', 'V47__managed_file_unit_binding.sql']);
+    'V46__managed_file_handoff.sql', 'V47__managed_file_unit_binding.sql',
+    'V48__managed_profile_operation.sql', 'V49__analysis_mandate_registry.sql']);
 function sql(query) {
   return docker('exec', db, 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1', '-U', user, '-d', user, '-c', query);
 }

@@ -117,6 +117,48 @@ class WorkflowThsApiTest {
     }finally{SecurityContextHolder.clearContext();server.stop(0);}
   }
 
+  @Test void legacySemanticPublishUsesOnlyThePublicationPermission() throws Exception {
+    var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    var challenge = UUID.randomUUID();
+    var requests = Collections.synchronizedList(new ArrayList<String>());
+    var bearer = new AtomicReference<String>();
+    var key = new AtomicReference<String>();
+    var body = new AtomicReference<byte[]>();
+    String path = "/api/trusted-human/v1/semantic-approval-challenges/" + challenge;
+    server.createContext(path, exchange -> {
+      requests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI().getPath());
+      if ("GET".equals(exchange.getRequestMethod())) {
+        exchange.sendResponseHeaders(403, -1);
+        exchange.close();
+        return;
+      }
+      bearer.set(exchange.getRequestHeaders().getFirst("Authorization"));
+      key.set(exchange.getRequestHeaders().getFirst("Idempotency-Key"));
+      body.set(exchange.getRequestBody().readAllBytes());
+      byte[] reply = "{}".getBytes(StandardCharsets.UTF_8);
+      exchange.sendResponseHeaders(200, reply.length);
+      try (var stream = exchange.getResponseBody()) { stream.write(reply); }
+    });
+    server.start();
+    try {
+      var clients = mock(OAuth2AuthorizedClientService.class);
+      var request = session(clients);
+      var json = new ObjectMapper();
+      var api = new WorkflowThsApi(clients, json, "http://127.0.0.1:" + server.getAddress().getPort());
+      byte[] command = json.writeValueAsBytes(Map.of("approvalDecisionId", UUID.randomUUID(), "contentHash", "a".repeat(64)));
+
+      assertThat(api.card("semantic", challenge, request).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+      assertThat(api.action("semantic", challenge, "publish", command, request).getStatusCode()).isEqualTo(HttpStatus.OK);
+      assertThat(requests).containsExactly("GET " + path, "POST " + path + "/publish");
+      assertThat(bearer.get()).isEqualTo("Bearer private-human-token");
+      assertThat(key.get()).isEqualTo("ths-semantic-publish:" + challenge);
+      assertThat(body.get()).isEqualTo(command);
+    } finally {
+      SecurityContextHolder.clearContext();
+      server.stop(0);
+    }
+  }
+
   @Test void semanticCardPropagatesOwnerDenialForAnotherTenant() throws Exception {
     var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     var challenge = UUID.randomUUID();
@@ -291,12 +333,19 @@ class WorkflowThsApiTest {
     var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
     server.createContext("/api/trusted-human/v1/semantic-approval-challenges/"+id,exchange->{
       byte[] reply=payload.get();
+      int status=200;
       if("POST".equals(exchange.getRequestMethod())){
-        posts.incrementAndGet();
-        published.set(exchange.getRequestBody().readAllBytes());
-        reply="{}".getBytes(StandardCharsets.UTF_8);
+        byte[] submitted=exchange.getRequestBody().readAllBytes();
+        if(exchange.getRequestURI().getPath().endsWith("/publish")){
+          status=409;
+          reply="{\"code\":\"SEM_REVIEW_BATCH_DECISION_REQUIRED\"}".getBytes(StandardCharsets.UTF_8);
+        }else{
+          posts.incrementAndGet();
+          published.set(submitted);
+          reply="{}".getBytes(StandardCharsets.UTF_8);
+        }
       }
-      exchange.sendResponseHeaders(200,reply.length);
+      exchange.sendResponseHeaders(status,reply.length);
       try(var stream=exchange.getResponseBody()){stream.write(reply);}
     });
     server.start();
@@ -320,11 +369,9 @@ class WorkflowThsApiTest {
             });
       }
       byte[] publish=json.writeValueAsBytes(Map.of("approvalDecisionId",id,"contentHash",hash));
-      assertThatThrownBy(()->api.action("semantic",id,"publish",publish,request))
-          .isInstanceOfSatisfying(ResponseStatusException.class,error->{
-            assertThat(error.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-            assertThat(error.getReason()).isEqualTo("THS_REVIEW_INVALID");
-          });
+      var denied=api.action("semantic",id,"publish",publish,request);
+      assertThat(denied.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+      assertThat(denied.getBody()).contains("SEM_REVIEW_BATCH_DECISION_REQUIRED");
       payload.set(json.writeValueAsBytes(card.put("target_content_hash","b".repeat(64))));
       assertThatThrownBy(()->api.action("semantic",id,"decision",exact,request))
           .isInstanceOfSatisfying(ResponseStatusException.class,error->{
