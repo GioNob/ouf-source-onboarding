@@ -54,6 +54,7 @@ class ManagedOnboardingReviewRuntimeTest {
   }
   private Governed governed(ManagedFileExecutionProposal.SemanticBinding adopted,boolean withProvenance){
     String semanticId="https://example.org/onto/Place", property="urn:fixture:name";
+    String codeProperty="urn:fixture:code";
     String tenant="test-tenant", source="review-test";
     // The proposed policy and mapping pin the same publication.
     String content=withProvenance?
@@ -74,7 +75,7 @@ class ManagedOnboardingReviewRuntimeTest {
       when(registryReader.resolve(semanticId,adopted.revisionId(),adopted.publicationSetId())).thenReturn(
           Map.of("semantic_id",semanticId,"semantic_version",adopted.semanticVersion(),"revision_id",adopted.revisionId(),
               "publication_set_id",adopted.publicationSetId(),"artifact_type","CLASS"));
-      fields.add(new ManagedFileService.FieldDecision("code","INCLUDE","OPEN","urn:fixture:code","TEXT_NFC_TRIM_V1",null,null,null));
+      fields.add(new ManagedFileService.FieldDecision("code","INCLUDE","OPEN",codeProperty,"TEXT_NFC_TRIM_V1",null,null,null));
       fields.add(editorial("fonte_struttura","PROVENANCE","SOURCE_URL","ROW"));
       fields.add(editorial("data_consultazione","PROVENANCE","CONSULTED_ON","ROW"));
       fields.add(editorial("fonte_codice","EXCLUDE","SOURCE_URL","code"));
@@ -85,13 +86,16 @@ class ManagedOnboardingReviewRuntimeTest {
     UUID version=(UUID)draft.get("onboardingVersionId");
     var signal=Map.of("id",property,"semanticRef",property+"@"+adopted.publicationSetId(),"comparator","TEXT_V1",
         "excludesOnDisagreement",false,"uniqueWithinScope",false,"assertionRef","urn:fixture:signal");
+    var signals=new ArrayList<>(List.of(signal));
+    if(withProvenance)signals.add(Map.of("id",codeProperty,"semanticRef",codeProperty+"@"+adopted.publicationSetId(),
+        "comparator","TEXT_V1","excludesOnDisagreement",false,"uniqueWithinScope",false,"assertionRef","urn:fixture:code-signal"));
     var rule=Map.of("id","name-rule","signalIds",List.of(property),"assertionRef","urn:fixture:rule");
     var policy=Map.of("ref","urn:fixture:identity","version","1","tenantId",tenant,"sourceId",source,
-        "canonicalClass",semanticId,"allowAutoNew",false,"maxCandidates",10,"signals",List.of(signal),"sufficientRules",List.of(rule));
+        "canonicalClass",semanticId,"allowAutoNew",false,"maxCandidates",10,"signals",signals,"sufficientRules",List.of(rule));
     var materialized=Map.of("sourceField",property,"propertyIri",property,"datatype","http://www.w3.org/2001/XMLSchema#string",
         "accessLabel","OPEN","authorityOrder",List.of(source));
     var properties=new ArrayList<>(List.of(materialized));
-    if(withProvenance)properties.add(Map.of("sourceField","urn:fixture:code","propertyIri","urn:fixture:code",
+    if(withProvenance)properties.add(Map.of("sourceField",codeProperty,"propertyIri",codeProperty,
         "datatype","http://www.w3.org/2001/XMLSchema#string","accessLabel","OPEN","authorityOrder",List.of(source)));
     var udp=Map.<String,Object>of("resolution",Map.of("strategyId","GOVERNED_IDENTITY","strategyVersion","1",
         "policyRef","urn:fixture:identity","governedIdentity",policy),"materialization",Map.of("policyRef","urn:fixture:authority",
