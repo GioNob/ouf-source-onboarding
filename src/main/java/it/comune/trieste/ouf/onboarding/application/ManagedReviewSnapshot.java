@@ -20,6 +20,12 @@ final class ManagedReviewSnapshot {
     var keys=list(child(config,"sourceObjectIdentityPolicy").get("sourceFields"));
     var projected=new HashSet<>(list(child(extraction,"projection").get("FILE")));
     var excluded=child(config,"excludedFieldReview");
+    boolean sameProfile=Objects.equals(excluded.get("profileId"),String.valueOf(profile.get("profile_id")));
+    var provenance=new HashMap<Object,Map<?,?>>();
+    for(var raw:list(config.get(ProvenanceMappings.KEY))){
+      var rule=object(raw);
+      provenance.put(rule.get("sourceField"),rule);
+    }
     var labels=new HashMap<Object,Object>();
     for(var raw:list(config.get("dataAccessPolicies"))){
       var access=object(raw);
@@ -98,8 +104,17 @@ final class ManagedReviewSnapshot {
       row.put("signal",signals.contains(iri));
       Object label=included?labels.get(iri==null?field:iri):null;
       if(included&&iri==null&&child(config,"compositionInputLabels").containsKey(field))label=child(config,"compositionInputLabels").get(field);
-      if(!included&&Objects.equals(excluded.get("profileId"),String.valueOf(profile.get("profile_id"))))
+      var rule=provenance.get(field);
+      if(rule!=null){
+        row.put("provenance",Map.of("type",rule.get("type"),"target",rule.get("target")));
+        label=rule.get("dataAccessLabel");
+      }
+      if(!included&&sameProfile){
         label=child(excluded,"labels").get(field);
+        var editorial=child(child(excluded,"provenance"),field);
+        if(editorial.get("type") instanceof String type && editorial.get("target") instanceof String target)
+          row.put("provenance",Map.of("type",type,"target",target,"reason",ProvenanceMappings.EDITORIAL_REASON));
+      }
       row.put("access",label);
       var output=materialized.getOrDefault(iri,Map.of());
       for(String key:List.of("reconciliation","authorityOrder"))if(output.get(key)!=null)row.put(key,output.get(key));

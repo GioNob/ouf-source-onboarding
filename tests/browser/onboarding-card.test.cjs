@@ -67,6 +67,10 @@ test('la THS rende ogni colonna, raccoglie modifiche e distingue la nuova revisi
     const snapshot = {sourceName:'Luoghi civici',owner:'Comune',file:{name:'Luoghi.csv',size:4217,rows:27,columns:21,format:'CSV'},
       columnOrder:names,FIELD:field,SEMANTIC:Object.fromEntries(Object.keys(semantic).map(iri=>[iri,agent])),LIMITS:{maxRows:1500,maxColumns:25,maxCellChars:800},
       IDENTITY:{sourceKey:['codice'],...signals,'sufficientRules:codice':{id:'codice',signalIds:[field.codice.property]},allowAutoNew:false,maxCandidates:5}};
+    field.sito = {...field.sito,included:true,provenance:{type:'SOURCE_URL',target:'ROW'}};
+    field.anno = {...field.anno,included:true,provenance:{type:'CONSULTED_ON',target:'ROW'}};
+    const editorialTarget = '<em>nome</em>';
+    field.note.provenance = {type:'SOURCE_URL',target:editorialTarget,reason:'provenienza editoriale della fonte'};
     const mapRef='urn:test:map@'+id, vocabulary='urn:test:vocabulary@'+id;
     field.nome = {...field.nome,transform:'VALUE_MAP_V1',transformParams:{valueMapRef:mapRef},
       valueMap:{valueMapRef:mapRef,name:'Stati di apertura',targetVocabulary:vocabulary,entryCount:2}};
@@ -112,7 +116,15 @@ test('la THS rende ogni colonna, raccoglie modifiche e distingue la nuova revisi
     await table.waitFor();
     assert.equal(await table.getByRole('rowheader').count(),21);
     assert.equal(await table.getByText('Inclusa',{exact:true}).count(),5);
-    assert.equal(await table.getByText('Esclusa · non verrà acquisita',{exact:true}).count(),16);
+    assert.equal(await table.getByText('Esclusa · non verrà acquisita',{exact:true}).count(),14);
+    const urlRow = table.getByRole('row').filter({has:page.getByRole('rowheader',{name:'sito',exact:true})});
+    assert.match(await urlRow.innerText(),/Provenienza editoriale.*URL della fonte · Ambito riga \(ROW\)/s);
+    assert.equal(await urlRow.getByRole('link').count(),0);
+    const dateRow = table.getByRole('row').filter({has:page.getByRole('rowheader',{name:'anno',exact:true})});
+    assert.match(await dateRow.innerText(),/Data di consultazione · Ambito riga \(ROW\)/);
+    const excludedRow = table.getByRole('row').filter({has:page.getByRole('rowheader',{name:'note',exact:true})});
+    assert.ok((await excludedRow.innerText()).includes(editorialTarget+' · provenienza editoriale della fonte'));
+    assert.equal(await excludedRow.locator('em').count(),0);
     assert.equal(await table.getByRole('link',{name:field.codice.property,exact:true}).getAttribute('href'),field.codice.property);
     assert.match(await table.innerText(),/dato personale/);
     // d084_25 — the column shows the governed summary, with no source-code table.

@@ -20,6 +20,7 @@ public class PublishedBundleCompiler {
     require(sourceId.equals(source.get("sourceId")),"bundle sourceId does not match the aggregate");
     Map<String,Object> extraction=object(configuration,"extractionProfile");Map<String,Object> semantic=object(configuration,"semanticMapping");
     MappingCategory.validateConfiguration(configuration);
+    ProvenanceMappings.validate(configuration,source);
     Map<String,Object> out=new LinkedHashMap<>();
     out.put("bundleId",text(template,"bundleId"));out.put("bundleVersion",String.valueOf(template.getOrDefault("bundleVersion",versionNumber)));
     out.put("environment",text(template,"environment"));out.put("source",Map.copyOf(source));
@@ -27,6 +28,9 @@ public class PublishedBundleCompiler {
     out.put("extractionProfileRef",Objects.toString(template.get("extractionProfileRef"),"onboarding://extraction-profiles/"+text(extraction,"profileId")+"/versions/"+extraction.get("version")));
     out.put("extractionProfile",extraction);out.put("syncProfile",object(configuration,"syncProfile"));
     copy(configuration,out,"sourceObjectIdentityPolicy","temporalMapping","changeRepresentationProfile","deltaPatchContract","relationshipMappings","authorityPolicies","dataAccessPolicies","semanticReferenceBindings");
+    if(configuration.containsKey(ProvenanceMappings.KEY))out.put(ProvenanceMappings.KEY,
+        ManagedReviewSnapshot.list(configuration.get(ProvenanceMappings.KEY)).stream()
+            .map(ManagedReviewSnapshot::object).map(Map::copyOf).toList());
     List<String> semanticRefs=listOfStrings(semantic.get("semanticRefs"));out.put("semanticRefs",semanticRefs);out.put("semanticMapping",semantic);
     Map<String,Object> sourceType=object(semantic,"sourceType");String typeCode=text(sourceType,"typeCode");
     String schemaRef=Objects.toString(template.get("schemaRef"),"onboarding://sources/"+sourceId+"/schemas/"+typeCode);

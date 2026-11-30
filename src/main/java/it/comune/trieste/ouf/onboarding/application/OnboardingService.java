@@ -18,6 +18,8 @@ public class OnboardingService {
   private final DatatypeResolver datatypeResolver;
   private final ObjectProvider<ManagedFileService> managedFiles;
   private final RuntimePublicationEnvelope publicationEnvelopes;
+  @Value("${ouf.onboarding.provenance-row-enabled:false}")
+  private boolean provenanceRowEnabled;
   public OnboardingService(JdbcClient db,ObjectMapper json,CanonicalHash hashes,ConfigurationValidator validator,PublishedBundleCompiler bundles,RuntimeProjectionService projections,SchemaSurveillanceService surveillance,UdpIdentityActivationVerifier identityVerifier,@Value("${ouf.onboarding.approval-challenge-ttl:PT10M}") Duration challengeTtl,
       DatatypeResolver datatypeResolver,ObjectProvider<ManagedFileService> managedFiles,RuntimePublicationEnvelope publicationEnvelopes){
     this.datatypeResolver=datatypeResolver;this.managedFiles=managedFiles;this.db=db;this.json=json;this.hashes=hashes;
@@ -198,6 +200,7 @@ public class OnboardingService {
     }
     surveillance.assertActivationAllowed(sourceId);
     Map<String,Object> v=version(sourceId,versionId);if(!"APPROVED".equals(v.get("state")))throw invalid("Version must be APPROVED");
+    requireProvenancePublicationEnabled(v);
     var bundle=compilePublication(v);
     UUID publicationId=UUID.randomUUID();String checksum=(String)bundle.get("checksum");
     String storedBundle=storedPublication(bundle);
@@ -226,6 +229,16 @@ public class OnboardingService {
     db.sql("update ouf_onboarding.onboarding_version set state='ACTIVE',lock_version=lock_version+1,updated_at=transaction_timestamp() where onboarding_version_id=:v and state='APPROVED'").param("v",versionId).update();
     audit(sourceId,versionId,correlation,actor,"VERSION_ACTIVATED",Map.of("checksum",checksum));return activeBundle(sourceId);
   }
+  boolean provenancePublicationBlocked(Map<String,Object> version){
+    return !provenanceRowEnabled && ManagedReviewSnapshot.child(version,"configuration").containsKey(ProvenanceMappings.KEY);
+  }
+
+  void requireProvenancePublicationEnabled(Map<String,Object> version){
+    if(provenancePublicationBlocked(version))
+      throw new DomainFailure(HttpStatus.CONFLICT,"ONB_PROVENANCE_PUBLICATION_DISABLED",
+          "La pubblicazione della provenienza ROW richiede l’abilitazione dei moduli di acquisizione e risoluzione.");
+  }
+
   RuntimePublicationEnvelope.Size previewPublication(Map<String,Object> version){
     var bundle=compilePublication(version);
     // UUIDs and the bundle checksum have fixed-width JSON representations.

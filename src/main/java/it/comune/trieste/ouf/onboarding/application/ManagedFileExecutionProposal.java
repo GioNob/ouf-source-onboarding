@@ -141,8 +141,10 @@ public final class ManagedFileExecutionProposal {
     Set<String> mapped=new LinkedHashSet<>(),mappedFields=new LinkedHashSet<>(),classes=new LinkedHashSet<>();
     Map<String,String> declaredDatatypes=new HashMap<>();
     for(Object raw:list(semantic.get("targetClasses"),1,32))classes.add(iri(text(map(raw),"classIri")));
+    var provenanceFields=ProvenanceMappings.validate(config,object(bundle,"source"));
     var inputs=new HashMap<String,String>();
-    fields.forEach(field->inputs.put(string(field),null));
+    fields.stream().map(ManagedFileExecutionProposal::string).filter(field->!provenanceFields.contains(field))
+        .forEach(field->inputs.put(field,null));
     var combined=new ValueCompositions(semantic.getOrDefault("compositions",List.of()),inputs,null);
     var valueMapRefs=new HashSet<>(combined.valueMapRefs);
     mapped.addAll(combined.datatypes.keySet());declaredDatatypes.putAll(combined.datatypes);
@@ -156,6 +158,7 @@ public final class ManagedFileExecutionProposal {
       declaredDatatypes.put(text(mapping,"targetPropertyIri"),datatype(text(mapping,"transform")));
     }
     mappedFields.addAll(combined.used);
+    mappedFields.addAll(provenanceFields);
     require(mappedFields.equals(new HashSet<>(fields)));
     require(!semantic.containsKey("vocabularyMappings") || list(semantic.get("vocabularyMappings"),0,0).isEmpty());
     require(!config.containsKey("relationshipMappings") || list(config.get("relationshipMappings"),0,0).isEmpty());
