@@ -6,6 +6,7 @@ import {createServer} from 'node:http';
 export const app = 'http://127.0.0.1:8080';
 export const tenant = 'ci-tenant', subject = 'ci-reviewer';
 export const csv = Buffer.from('name,unused\nKiosk,1\n');
+export const rowCsv = Buffer.from('name,origin\nKiosk,https://example.invalid/catalogue\n');
 export const caps = {
   upload: 'ouf.managed-source.file.upload', profile: 'ouf.managed-source.file.profile',
   preview: 'ouf.managed-source.preview', create: 'ouf.managed-source.onboarding.create',
@@ -99,6 +100,10 @@ export async function startFixture() {
         }
         case '/internal/object-storage/v1/content':
           assert.ok(req.headers.authorization === 'Bearer ' + objectToken);
+          if (url.searchParams.get('ref') === 'object://ci/row-provenance.csv') {
+            res.writeHead(200, {'Content-Type': 'text/csv', 'Content-Length': rowCsv.length});
+            return res.end(rowCsv);
+          }
           assert.ok(['object://ci/legacy.csv', 'object://ci/review.csv', 'object://ci/value-types.csv',
             'object://ci/return-profile.csv'].includes(url.searchParams.get('ref')));
           res.writeHead(200, {'Content-Type': 'text/csv', 'Content-Length': csv.length});
@@ -108,6 +113,14 @@ export async function startFixture() {
           assert.ok(req.headers.authorization?.startsWith('Bearer '));
           res.writeHead(422);
           return res.end();
+        case '/api/udp/v1/governance/internal/identity/preflight':
+          assert.equal(req.method, 'GET');
+          assert.equal(req.headers.authorization, 'Bearer ' + objectToken);
+          assert.equal(url.searchParams.get('sourceId'), 'row-provenance');
+          assert.match(url.searchParams.get('configurationHash'), /^sha256:[0-9a-f]{64}$/);
+          return send({valid: true, sourceId: 'row-provenance', configurationHash: url.searchParams.get('configurationHash'),
+            tenantId: tenant, canonicalClass: 'https://example.org/onto/Place', policyRef: 'urn:fixture:identity',
+            policyVersion: '1', coverageRef: 'coverage://ci/row-provenance'});
         default:
           res.writeHead(404);
           res.end();

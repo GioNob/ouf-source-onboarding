@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {appendFileSync, chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {app, policy, sha256, startFixture} from './predecessor-fixture.mjs';
-import {createReturnSource, issuePicker, readPicker, verifyReturn, writePredecessor, writeCandidate} from './predecessor-scenario.mjs';
+import {approveRowProvenance, attemptRowActivation, createReturnSource, issuePicker, readPicker,
+  verifyApprovedRowProvenance, verifyReturn, writePredecessor, writeCandidate} from './predecessor-scenario.mjs';
 
 const [previous, candidate] = process.argv.slice(2);
 for (const id of [previous, candidate]) assert.match(id, /^sha256:[0-9a-f]{64}$/);
@@ -84,6 +85,7 @@ try {
     'ouf.authorization.ths.enabled': true, 'ouf.authorization.ths.public-origin': 'https://ths.example.invalid',
     'ouf.workflow.ths.gateway-base-url': app, 'ouf.authorization.delegation.key-file': '/ci/delegation',
     'ouf.onboarding.udp-identity.gateway-url': fixture.issuer,
+    'ouf.onboarding.udp-identity.token-file': '/ci/object-token',
     'ouf.onboarding.object-store.gateway-base-url': fixture.issuer, 'ouf.onboarding.object-store.token-file': '/ci/object-token',
     'spring.security.oauth2.client.registration.ouf-ths.provider': 'ci',
     'spring.security.oauth2.client.registration.ouf-ths.client-id': fixture.client,
@@ -151,6 +153,15 @@ try {
   const pickerEvidence = pickerRow();
   assert.equal(JSON.parse(pickerEvidence).handoff_id, issued.handoffId);
   const result = await writeCandidate(fixture, seed);
+  const rowProvenance = await approveRowProvenance(fixture);
+  const rowVersion = rowProvenance.draft.onboardingVersionId;
+  assert.match(rowVersion, /^[0-9a-f-]{36}$/);
+  // Supply the independent Ingestion proof so the predecessor reaches its real publication write.
+  assert.equal(sql(`insert into ouf_onboarding.consumer_compatibility_attestation
+      (attestation_id,onboarding_version_id,consumer,configuration_hash,compatible,detail,actor_subject)
+    select gen_random_uuid(),onboarding_version_id,'INGESTION_RUNTIME',configuration_hash,true,'CI proof','ci-fixture'
+    from ouf_onboarding.onboarding_version where onboarding_version_id='${rowVersion}' and state='APPROVED'
+    returning onboarding_version_id`), rowVersion);
   function distinctProfile(profileId) {
     assert.match(profileId, /^[0-9a-f-]{36}$/);
     return sql(`select coalesce(distinct_cell_values, 'NULL') from ouf_onboarding.file_profile where profile_id='${profileId}'`);
@@ -176,6 +187,15 @@ try {
   docker('start', old);
   assert.equal(docker('inspect', '-f', '{{.Image}}', old), previous);
   await ready(old, 'predecessor return on candidate data');
+  await verifyApprovedRowProvenance(fixture, rowProvenance);
+  await attemptRowActivation(fixture, rowProvenance);
+  const databaseLog = spawnSync('docker', ['logs', '--tail', '100', db], {encoding: 'utf8', timeout: 45_000});
+  assert.equal(databaseLog.status, 0);
+  assert.ok([databaseLog.stdout, databaseLog.stderr].some(output =>
+    output.includes('Published bundle must retain the approved ROW provenance mappings')),
+  'the predecessor must reach the ROW provenance constraint');
+  await verifyApprovedRowProvenance(fixture, rowProvenance);
+  assert.equal(sql(`select count(*) from ouf_onboarding.published_configuration where onboarding_version_id='${rowVersion}'`), '0');
   const oldObservation = await readPicker(fixture, issued.handoffId);
   assert.equal(oldObservation.status, 'PENDING');
   if (predecessorHasPicker) {
