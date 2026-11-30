@@ -29,6 +29,10 @@ import org.springframework.web.util.HtmlUtils;
 @ConditionalOnProperty(name = "ouf.authorization.ths.enabled", havingValue = "true")
 public class SourceApiThs {
   private static final String ROOT = "/trusted-human/onboarding/source-api";
+  private static final String ACCESS_LABEL_OPTIONS = """
+      <option value="">Seleziona</option><option>OPEN</option><option>ANONYMOUS</option>
+      <option>PERSONAL</option><option>SENSITIVE</option><option>RESTRICTED</option>
+      """;
   private final SourceApiConversation conversation;
   private final SourceApiCadence cadence;
   private final ManagedActivationCoordinator activation;
@@ -72,9 +76,11 @@ public class SourceApiThs {
         if (notices.provenancePublicationEnabled()) body.append("""
             <fieldset><legend>Colonne di provenienza della riga (facoltative)</legend>
             <label>Nome colonna URL <input name="sourceUrlField" maxlength="256"></label>
+            <label>Accesso alla colonna URL <select name="sourceUrlAccessLabel">%s</select></label>
             <label>Nome colonna data di consultazione <input name="consultedOnField" maxlength="256"></label>
+            <label>Accesso alla colonna data di consultazione <select name="consultedOnAccessLabel">%s</select></label>
             </fieldset>
-            """);
+            """.formatted(ACCESS_LABEL_OPTIONS,ACCESS_LABEL_OPTIONS));
         body.append("<button>Rivedi onboarding</button></form>");
       } else body.append("<p>Posizione persa. Apri il recupero governato.</p>");
       body.append("</li>");
@@ -87,12 +93,13 @@ public class SourceApiThs {
   @PostMapping("/notices/{id}/review")
   ResponseEntity<Void> prepareNoticeReview(@PathVariable UUID id,
       @RequestParam(defaultValue="") String sourceUrlField,@RequestParam(defaultValue="") String consultedOnField,
+      @RequestParam(defaultValue="") String sourceUrlAccessLabel,@RequestParam(defaultValue="") String consultedOnAccessLabel,
       HttpServletRequest request) {
     var rules=new java.util.ArrayList<it.comune.trieste.ouf.onboarding.application.SourceApiSchemaComparison.Provenance>();
     if (!sourceUrlField.isBlank()) rules.add(new it.comune.trieste.ouf.onboarding.application.SourceApiSchemaComparison.Provenance(
-        sourceUrlField,"SOURCE_URL","ROW"));
+        sourceUrlField,"SOURCE_URL","ROW",sourceUrlAccessLabel));
     if (!consultedOnField.isBlank()) rules.add(new it.comune.trieste.ouf.onboarding.application.SourceApiSchemaComparison.Provenance(
-        consultedOnField,"CONSULTED_ON","ROW"));
+        consultedOnField,"CONSULTED_ON","ROW",consultedOnAccessLabel));
     var review=notices.prepareVisible(principal(request),id,CorrelationFilter.get(request),rules);
     return redirect(ROOT+"/review/"+review);
   }

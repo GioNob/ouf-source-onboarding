@@ -507,25 +507,47 @@ class SourceApiRuntimeTest {
     assertThat(notices.visible(parent.principal(),20)).hasSize(1);
   }
 
-  @Test void v4ProvenanceIsPartOfTheFrozenReviewAndCandidateBundle() throws Exception {
+  @Test void v4ProvenanceAccessLabelIsPartOfTheApprovedBundle() throws Exception {
     var parent=v4Parent();
     notices.signal(TENANT,"s",v4Signal("OPEN",0,java.time.Instant.now(),null));
     gateway.answer=source(List.of("edicole"),"v2","v2");
     var request=v4Prepare(parent,UUID.randomUUID().toString());
     var withProvenance=new SourceApiSchemaNotices.Prepare("s",request.parentVersionId(),request.expectedVersion(),
         request.configurationHash(),request.commandKey(),request.publicationEffect(),request.incidentKey(),
-        request.observedSchemaRef(),request.unitProfileRef(),List.of(new SourceApiSchemaComparison.Provenance("cap","SOURCE_URL","ROW")),null);
+        request.observedSchemaRef(),request.unitProfileRef(),List.of(new SourceApiSchemaComparison.Provenance("cap","SOURCE_URL","ROW","SENSITIVE")),null);
     var prepared=notices.prepare(parent.principal(),withProvenance,"prepare");
-    var card=reviews.humanCard(parent.principal(),(UUID)prepared.get("challengeId"));
+    var challenge=(UUID)prepared.get("challengeId");
+    var card=reviews.humanCard(parent.principal(),challenge);
     var mappings=map(map(card.get("schemaComparison")).get("provenanceMappings"));
     assertThat(mappings).containsEntry("version",1)
-        .containsEntry("mappings",List.of(Map.of("sourceField","cap","type","SOURCE_URL","target","ROW")));
+        .containsEntry("mappings",List.of(Map.of("sourceField","cap","type","SOURCE_URL","target","ROW","accessLabel","SENSITIVE")));
+    var decision=new ManagedOnboardingReviewService.Decision((String)card.get("configuration_hash"),
+        ((Number)card.get("lockVersion")).longValue(),null,(String)card.get("comparisonFingerprint"));
+    reviews.humanAction(parent.principal(),challenge,"confirm",decision,"auth");
     var version=onboarding.version("s",(UUID)prepared.get("onboardingVersionId"));
+    assertThat(version).containsEntry("state","APPROVED");
     var compiled=new PublishedBundleCompiler(new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(json)).compile("s",
         (UUID)version.get("onboarding_version_id"),version.get("version"),(String)version.get("configuration_hash"),
         map(version.get("configuration")));
     assertThat(compiled).containsEntry("provenanceMappings",mappings);
     assertThat(map(onboarding.version("s",parent.version()).get("configuration"))).doesNotContainKey("provenanceMappings");
+  }
+
+  @Test void v4ProvenanceWithoutAccessLabelBlocksFreezing() throws Exception {
+    var parent=v4Parent();
+    notices.signal(TENANT,"s",v4Signal("OPEN",0,java.time.Instant.now(),null));
+    gateway.answer=source(List.of("edicole"),"v2","v2");
+    var request=v4Prepare(parent,UUID.randomUUID().toString());
+    var withoutLabel=new SourceApiSchemaNotices.Prepare("s",request.parentVersionId(),request.expectedVersion(),
+        request.configurationHash(),request.commandKey(),request.publicationEffect(),request.incidentKey(),
+        request.observedSchemaRef(),request.unitProfileRef(),
+        List.of(new SourceApiSchemaComparison.Provenance("cap","SOURCE_URL","ROW",null)),null);
+
+    assertThatThrownBy(() -> notices.prepare(parent.principal(),withoutLabel,"prepare"))
+        .isInstanceOfSatisfying(DomainFailure.class,
+            failure -> assertThat(failure.code()).isEqualTo("ONB_API_PROVENANCE_ACCESS_LABEL_REQUIRED"));
+    assertThat(db.sql("select state from ouf_onboarding.onboarding_version where source_id='s'")
+        .query(String.class).list()).containsExactly("ACTIVE");
   }
 
   private record V4Parent(it.comune.trieste.ouf.authorization.PrincipalContext principal,UUID version,

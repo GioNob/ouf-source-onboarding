@@ -11,27 +11,27 @@ class SourceApiSchemaComparisonTest {
     var config=configuration();
     var profile=profile(field("source","string",false),field("date","date",true));
     SourceApiSchemaComparison.amend(config,profile,profile,List.of(
-        new SourceApiSchemaComparison.Provenance("source","SOURCE_URL","ROW"),
-        new SourceApiSchemaComparison.Provenance("date","CONSULTED_ON","ROW")),null);
+        new SourceApiSchemaComparison.Provenance("source","SOURCE_URL","ROW","SENSITIVE"),
+        new SourceApiSchemaComparison.Provenance("date","CONSULTED_ON","ROW","OPEN")),null);
     assertThat(ManagedReviewSnapshot.child(config,"provenanceMappings"))
         .isEqualTo(Map.of("version",1,"mappings",List.of(
-            Map.of("sourceField","source","type","SOURCE_URL","target","ROW"),
-            Map.of("sourceField","date","type","CONSULTED_ON","target","ROW"))));
+            Map.of("sourceField","source","type","SOURCE_URL","target","ROW","accessLabel","SENSITIVE"),
+            Map.of("sourceField","date","type","CONSULTED_ON","target","ROW","accessLabel","OPEN"))));
     assertThat(ManagedReviewSnapshot.child(config,"semanticMapping").get("propertyMappings")).isEqualTo(List.of());
   }
 
   @Test void rowProvenanceRejectsDuplicateEvidenceTypes() {
     var profile=profile(field("first","string",false),field("second","string",false));
     assertThatThrownBy(() -> SourceApiSchemaComparison.amend(configuration(),profile,profile,List.of(
-        new SourceApiSchemaComparison.Provenance("first","SOURCE_URL","ROW"),
-        new SourceApiSchemaComparison.Provenance("second","SOURCE_URL","ROW")),null))
+        new SourceApiSchemaComparison.Provenance("first","SOURCE_URL","ROW","OPEN"),
+        new SourceApiSchemaComparison.Provenance("second","SOURCE_URL","ROW","OPEN")),null))
         .isInstanceOfSatisfying(DomainFailure.class, e -> assertThat(e.code()).isEqualTo("ONB_API_PROVENANCE_MAPPING_INVALID"));
   }
 
   @Test void rowProvenanceRejectsAnAbsentColumn() {
     var profile=profile(field("source","string",false));
     assertThatThrownBy(() -> SourceApiSchemaComparison.amend(configuration(),profile,profile,List.of(
-        new SourceApiSchemaComparison.Provenance("absent","SOURCE_URL","ROW")),null))
+        new SourceApiSchemaComparison.Provenance("absent","SOURCE_URL","ROW","OPEN")),null))
         .isInstanceOfSatisfying(DomainFailure.class, e -> assertThat(e.code()).isEqualTo("ONB_API_PROVENANCE_MAPPING_INVALID"));
   }
 

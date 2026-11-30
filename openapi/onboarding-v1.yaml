@@ -1321,11 +1321,12 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [sourceField, type, target]
+            required: [sourceField, type, target, accessLabel]
             properties:
               sourceField: {type: string, minLength: 1, maxLength: 256}
               type: {enum: [SOURCE_URL, CONSULTED_ON]}
               target: {const: ROW}
+              accessLabel: {enum: [OPEN, ANONYMOUS, PERSONAL, SENSITIVE, RESTRICTED]}
     RevisionArguments:
       type: object
       additionalProperties: false

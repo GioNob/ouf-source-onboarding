@@ -6,7 +6,9 @@ import static it.comune.trieste.ouf.onboarding.application.SourceApiConversation
 
 /** Builds the retained comparison from immutable profiles and the configuration that will be published. */
 public final class SourceApiSchemaComparison {
-  public record Provenance(String sourceField, String type, String target) {}
+  public record Provenance(String sourceField, String type, String target,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      String accessLabel) {}
 
   private SourceApiSchemaComparison() {}
 
@@ -88,6 +90,7 @@ public final class SourceApiSchemaComparison {
       for (var raw : ManagedReviewSnapshot.list(inherited.get("mappings"))) {
         var row=ManagedReviewSnapshot.object(raw);
         requireProvenanceColumn(newColumns,row.get("sourceField"),row.get("type"));
+        requireAccessLabel(row.get("accessLabel"));
       }
     }
     return configuration;
@@ -100,9 +103,16 @@ public final class SourceApiSchemaComparison {
       if (rule==null || !"ROW".equals(rule.target()) || !seen.add(rule.type()))
         throw conflict("ONB_API_PROVENANCE_MAPPING_INVALID");
       requireProvenanceColumn(columns,rule.sourceField(),rule.type());
-      result.add(Map.of("sourceField",rule.sourceField(),"type",rule.type(),"target",rule.target()));
+      requireAccessLabel(rule.accessLabel());
+      result.add(Map.of("sourceField",rule.sourceField(),"type",rule.type(),"target",rule.target(),
+          "accessLabel",rule.accessLabel()));
     }
     return List.copyOf(result);
+  }
+
+  private static void requireAccessLabel(Object label) {
+    if (!(label instanceof String value) || !ValueCompositions.LABELS.contains(value))
+      throw conflict("ONB_API_PROVENANCE_ACCESS_LABEL_REQUIRED");
   }
 
   private static void requireProvenanceColumn(Map<Object,Map<String,Object>> columns,Object field,Object type) {
@@ -171,7 +181,7 @@ public final class SourceApiSchemaComparison {
       var rule=ManagedReviewSnapshot.object(raw);
       if (!field.equals(rule.get("sourceField"))) continue;
       var safe=new LinkedHashMap<>();
-      for (String key : List.of("sourceField","targetPropertyIri","type","target","transform"))
+      for (String key : List.of("sourceField","targetPropertyIri","type","target","transform","accessLabel"))
         if (rule.get(key) instanceof String value) safe.put(key,value);
       result.add(safe);
     }
