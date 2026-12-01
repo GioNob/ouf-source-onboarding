@@ -72,7 +72,7 @@ test_retry_after_360_seconds() {
 if [[ ${1:-} != --retry-only ]]; then
   test_cache_saved_after_failed_build_step .github/workflows/module-ci.yml 'Build non-root container'
   test_cache_saved_after_failed_build_step .github/workflows/predecessor-return.yml \
-    'Build both revisions and exercise the return on candidate data' 'Check for reusable Maven artifacts'
+    'Resolve both images and exercise the return on candidate data' 'Check for reusable Maven artifacts'
   test_predecessor_uses_module_cache
   if [[ ${1:-} != --workflow-only ]]; then
     bash tests/ci-maven-cache.sh
