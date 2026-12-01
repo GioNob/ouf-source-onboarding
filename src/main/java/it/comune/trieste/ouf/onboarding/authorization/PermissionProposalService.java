@@ -138,6 +138,7 @@ public class PermissionProposalService {
  private Receipt receipt(Proposal q){return new Receipt(q.id(),q.revision(),state(q),q.expires(),approvalPath(q.id()),q.finalRef(),assessment(q).warnings());}
  @Transactional public Receipt propose(PrincipalContext p,Change change,String idempotency){
   var active=delegated(p,PROPOSE,"COMMAND");validate(change,p);
+  change.capabilityRevisions().values().forEach(CapabilityRevision::requirePublishable);
   if(idempotency==null||!idempotency.matches("[A-Za-z0-9_.:-]{1,128}"))throw new IllegalArgumentException("AUTH_IDEMPOTENCY_REQUIRED");
   var existing=db.sql("select proposal_id from ouf_authorization.permission_proposal where tenant_id=:tenant and proposed_by=:subject and idempotency_key=:key").param("tenant",p.tenantId()).param("subject",p.subjectId()).param("key",idempotency).query(UUID.class).optional();
   if(existing.isPresent()){
@@ -163,6 +164,7 @@ public class PermissionProposalService {
    grants.removeIf(g->g.tenantId().equals(p.tenantId())&&g.grantId().startsWith(OufRoleCatalogue.PREFIX));grants.addAll(compiled);
   }else{grants.removeIf(g->g.grantId().equals(grantId));if(change.grant()!=null)grants.add(change.grant());}
   var time=now();var proposed=new PolicyBundle(active.bundleId(),Math.addExact(active.version(),1),time,capabilities,grants);
+  CapabilityRevision.requirePublishable(proposed);
   constraints.assess(p.tenantId(),beforeRoles,change,proposed.grants()).requireApplicable();
   if(previous.isPresent()&&previous.get().equals(change.grant())&&active.capabilities().equals(capabilities))throw fail(HttpStatus.CONFLICT,"AUTH_PROPOSAL_NO_CHANGE");
   var id=UUID.randomUUID();db.sql("insert into ouf_authorization.permission_proposal(proposal_id,tenant_id,proposed_by,idempotency_key,request_hash,base_active_ref,base_hash,proposed_hash,proposed_policy,change_payload,before_role_catalogue,expires_at) values(:id,:tenant,:subject,:key,:request,:base,:basehash,:hash,cast(:policy as jsonb),cast(:change as jsonb),cast(:before as jsonb),:expires)")
@@ -198,6 +200,7 @@ public class PermissionProposalService {
   String finalRef=null;
   if(accept){
    if(!q.baseRef().equals(ref(active))||!q.baseHash().equals(hash.of(active)))throw fail(HttpStatus.CONFLICT,"AUTH_ACTIVE_CHANGED_NEW_PROPOSAL_REQUIRED");
+   CapabilityRevision.requirePublishable(q.policy());
    assessment(q).requireApplicable(); // Pending proposals may predate the release catalogue.
    var actor=new AuthorizationAdminService.Actor(p.subjectId(),p.tenantId(),"HUMAN",ref(active),UUID.randomUUID().toString(),p);
    if(roleChange(q.change()))roles.stage(q.change().roleCatalogue(),p,ref(q.policy()),q.policy().capabilities());

@@ -496,59 +496,90 @@ class PermissionProposalRuntimeTest {
   assertThat(registry.load("permissions",1).capabilities()).contains(v1).doesNotContain(v2,v3);
  }
 
- @Test void explicitRoleSelectionPublishesV2AndAnUpsertKeepsItPinned()throws Exception{
-  var id="fixture.descriptor.revision";
-  var v1=new CapabilityDescriptor(id,"READ",id,Set.of(PrincipalContext.ActorType.SERVICE,PrincipalContext.ActorType.AI_AGENT));
-  var v2=new CapabilityDescriptor(id,"READ",id,Set.of(PrincipalContext.ActorType.SERVICE,PrincipalContext.ActorType.AI_AGENT,PrincipalContext.ActorType.HUMAN),2L);
-  admin.register("fixture",v1,actor(root));
-  admin.register("fixture",v2,actor(root));
+ @Test void bridgeBlocksV2PublicationAndStillReadsAnImportedActiveV2()throws Exception{
+  var v1=descriptors.getLast();
+  var id=v1.capabilityId();
+  var v2=new CapabilityDescriptor(id,v1.operation(),"fixture.v2.scope",v1.allowedActors(),2L);
+  admin.register("authorization",v2,actor(root));
   var base=registry.load("permissions",1);
-  var caps=new ArrayList<>(base.capabilities());caps.add(v1);
-  var grants=new ArrayList<>(base.grants());
-  grants.add(new Grant("fixture-service",id,"tenant-a",null,"fixture-service",null,now.minusSeconds(5),now.plusSeconds(3600)));
-  grants.add(new Grant("fixture-agent",id,"tenant-a",null,"fixture-agent",null,now.minusSeconds(5),now.plusSeconds(3600)));
-  var draft=admin.create(new PolicyBundle(base.bundleId(),2,now,caps,grants),actor(root));
-  admin.publish(draft.id(),draft.revision(),actor(root));
+  var revised=base.capabilities().stream().map(c->c.equals(v1)?v2:c).toList();
+  var change=change();
+  var upsert=new PermissionProposalService.Change(change.operation(),change.grantId(),change.grant(),change.reason(),null,Map.of(id,2L));
+  var role=adminRole(List.of(id));
+  var replaceRoles=new PermissionProposalService.Change(role.operation(),null,null,role.reason(),role.roleCatalogue(),Map.of(id,2L));
+  var code="AUTH_CAPABILITY_REVISION_BRIDGE_BLOCKED";
+  for(var selected:List.of(upsert,replaceRoles)){
+   delegatedPost("propose",PermissionProposalService.PROPOSE,selected)
+       .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(code));
+  }
+  assertThat(db.sql("select count(*) from ouf_authorization.permission_proposal").query(Long.class).single()).isZero();
 
-  var legacy=adminRole(List.of(id));
-  assertThatThrownBy(()->proposals.propose(proposer,legacy,"fixture-legacy")).hasMessage("AUTH_ROLE_CAPABILITY_INVALID");
-  var selected=new PermissionProposalService.Change(legacy.operation(),null,null,legacy.reason(),legacy.roleCatalogue(),Map.of(id,2L));
-  var role=proposals.propose(proposer,selected,"fixture-role");
-  var card=proposals.card(root,role.proposalId());
-  assertThat(card.addedCapabilities()).containsExactly(v2);
-  assertThat(proposals.humanCapabilities(proposer)).doesNotContain(v1,v2);
-  assertThat(revisionDecision(person(proposer.subjectId(),"tenant-a",Set.of(),Set.of(id)),id)).isEqualTo("ACTOR_NOT_ALLOWED");
-  assertThat(proposals.decide(root,role.proposalId(),role.revision(),new PermissionProposalService.Confirmation(card.proposedHash()),true).state()).isEqualTo("PUBLISHED");
+  var grants=new ArrayList<>(base.grants());
+  grants.add(change.grant());
+  var candidate=new PolicyBundle(base.bundleId(),2,now,revised,grants);
+  var draft=admin.create(candidate,actor(root));
+  assertThatThrownBy(()->admin.publish(draft.id(),draft.revision(),actor(root))).hasMessage(code);
+  assertThat(admin.get(draft.id()).state()).isEqualTo("DRAFT");
+  assertThatThrownBy(()->registry.publishAndActivate(candidate,"fixture")).hasMessage(code);
+
+  // A proposal can already be pending when the bridge starts.
+  var hash=new CanonicalHash(json);
+  var pending=UUID.randomUUID();
+  var proposedHash=hash.of(candidate);
+  db.sql("""
+      insert into ouf_authorization.permission_proposal(proposal_id,tenant_id,proposed_by,idempotency_key,
+        request_hash,base_active_ref,base_hash,proposed_hash,proposed_policy,change_payload,expires_at)
+      values(:id,:tenant,:subject,'fixture-pending',:request,'permissions:1',:base,:hash,
+        cast(:policy as jsonb),cast(:change as jsonb),clock_timestamp()+interval '15 minutes')
+      """).param("id",pending).param("tenant",proposer.tenantId()).param("subject",proposer.subjectId())
+      .param("request",hash.of(upsert)).param("base",hash.of(base)).param("hash",proposedHash)
+      .param("policy",json.writeValueAsString(candidate)).param("change",json.writeValueAsString(upsert)).update();
+  http.perform(post(THS+pending+"/confirm").with(oauth2Login().clientRegistration(registration)).with(csrf())
+      .header("If-Match","\"0\"").contentType(MediaType.APPLICATION_JSON)
+      .content(json.writeValueAsBytes(new PermissionProposalService.Confirmation(proposedHash))))
+      .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(code));
+  assertThat(proposals.status(proposer,pending).state()).isEqualTo("PENDING");
+  assertThat(registry.active().orElseThrow().version()).isEqualTo(1);
+  assertThat(db.sql("select count(*) from ouf_authorization.policy_bundle").query(Long.class).single()).isEqualTo(1);
+
+  var explicitV1=new PermissionProposalService.Change(change.operation(),change.grantId(),change.grant(),change.reason(),null,Map.of(id,1L));
+  var receipt=proposals.propose(proposer,explicitV1,"fixture-v1");
+  var card=proposals.card(root,receipt.proposalId());
+  assertThat(proposals.decide(root,receipt.proposalId(),receipt.revision(),
+      new PermissionProposalService.Confirmation(card.proposedHash()),true).state()).isEqualTo("PUBLISHED");
+  var payload=db.sql("select bundle_payload::text from ouf_authorization.policy_bundle where version=2").query(String.class).single();
+  assertThat(payload).doesNotContain("\"revision\"");
+  assertThat(registry.load(base.bundleId(),2).capabilities()).contains(v1).doesNotContain(v2);
+
+  // Import the bundle of a release that already supports v2 publication.
+  var imported=new PolicyBundle(base.bundleId(),3,now,revised,grants);
+  db.sql("""
+      insert into ouf_authorization.policy_bundle(bundle_id,version,published_at,published_by,content_hash,bundle_payload)
+      values('permissions',3,clock_timestamp(),'fixture',:hash,cast(:policy as jsonb))
+      """).param("hash",hash.of(imported)).param("policy",json.writeValueAsString(imported)).update();
+  assertThatThrownBy(()->registry.activate(base.bundleId(),3)).hasMessage(code);
+  assertThat(registry.active().orElseThrow().version()).isEqualTo(2);
+  db.sql("update ouf_authorization.active_policy_bundle set version=3 where singleton_key=true").update();
   delegatedPost("read",PermissionProposalService.READ,Map.of("view","CAPABILITIES")).andExpect(status().isOk())
       .andExpect(jsonPath("$[?(@.capabilityId == '"+id+"')].revision").value(List.of(2)));
-  assertThat(revisionDecision(person(proposer.subjectId(),"tenant-a",Set.of(),Set.of(id)),id)).isEqualTo("ALLOW");
-  var recipient=person("recipient","tenant-a",Set.of(),Set.of(id));
-  assertThat(revisionDecision(recipient,id)).isEqualTo("NO_APPLICABLE_GRANT");
-  for(var actorType:List.of(PrincipalContext.ActorType.SERVICE,PrincipalContext.ActorType.AI_AGENT)){
-   var service=actorType==PrincipalContext.ActorType.SERVICE?"fixture-service":"fixture-agent";
-   var principal=new PrincipalContext(service,"tenant-a",actorType,service,"1",ISSUER,"gateway",Set.of(id));
-   assertThat(revisionDecision(principal,id)).isEqualTo("ALLOW");
-  }
-
-  var grant=new Grant("fixture-recipient",id,"tenant-a",recipient.subjectId(),null,null,now.minusSeconds(5),now.plusSeconds(3600));
-  var missing=new PermissionProposalService.Change("UPSERT",grant.grantId(),grant,"Fixture direct grant",null,Map.of(id,3L));
-  assertThatThrownBy(()->proposals.propose(proposer,missing,"fixture-upsert")).hasMessage("AUTH_CAPABILITY_UNREGISTERED");
-  var upsert=new PermissionProposalService.Change("UPSERT",grant.grantId(),grant,"Fixture direct grant",null,Map.of(id,2L));
-  var direct=proposals.propose(proposer,upsert,"fixture-upsert");
-  var directCard=proposals.card(root,direct.proposalId());
-  assertThat(directCard.afterCapabilityRevision()).isEqualTo(2L);
-  proposals.decide(root,direct.proposalId(),direct.revision(),new PermissionProposalService.Confirmation(directCard.proposedHash()),true);
-  assertThat(revisionDecision(recipient,id)).isEqualTo("ALLOW");
-  var unrelated=proposals.propose(proposer,change(),"fixture-unrelated");
-  var unrelatedCard=proposals.card(root,unrelated.proposalId());
-  proposals.decide(root,unrelated.proposalId(),unrelated.revision(),new PermissionProposalService.Confirmation(unrelatedCard.proposedHash()),true);
-  assertThat(registry.load("permissions",5).capabilities()).contains(v2).doesNotContain(v1);
-  assertThat(registry.load("permissions",2).capabilities()).contains(v1).doesNotContain(v2);
+  var principal=person(proposer.subjectId(),proposer.tenantId(),Set.of(),Set.of(v2.requiredScope()));
+  var resource=new ResourceContext("capability",null,principal.tenantId(),null,Map.of());
+  assertThat(registry.authorizeActive(principal,resource,id,"READ",Instant.now()).allowed()).isTrue();
+  assertThatThrownBy(()->proposals.propose(proposer,change,"fixture-inherits-v2")).hasMessage(code);
  }
 
- private String revisionDecision(PrincipalContext principal,String id){
-  var resource=new ResourceContext("capability",null,principal.tenantId(),null,Map.of());
-  return registry.authorizeActive(principal,resource,id,"READ",Instant.now()).decisionCode();
+ @Test void proposalRejectsNonIntegerCapabilityRevisionsBeforeCoercion()throws Exception{
+  var change=change();
+  var arguments=(com.fasterxml.jackson.databind.node.ObjectNode)json.valueToTree(change);
+  var selections=arguments.putObject("capabilityRevisions");
+  for(var raw:List.of("2.9","1.0","\"1\"","true","null","0","-1","9223372036854775808")){
+   selections.set(change.grant().capabilityId(),json.readTree(raw));
+   delegatedPost("propose",PermissionProposalService.PROPOSE,arguments)
+       .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AUTH_CAPABILITY_REVISION_INVALID"));
+  }
+  selections.put(change.grant().capabilityId(),1);
+  delegatedPost("propose",PermissionProposalService.PROPOSE,arguments).andExpect(status().isOk());
+  assertThat(db.sql("select count(*) from ouf_authorization.permission_proposal").query(Long.class).single()).isEqualTo(1);
  }
 
  @Test void descriptorUpgradeStopsBeforeChangingAnotherTenantsGrantSemantics(){
@@ -560,14 +591,9 @@ class PermissionProposalRuntimeTest {
   grants.add(new Grant("other-status",v1.capabilityId(),"other-tenant","reader",null,null,now.minusSeconds(5),now.plusSeconds(3600)));
   var base=new PolicyBundle(current.bundleId(),2,now,current.capabilities(),grants);
   registry.publishAndActivate(base,"fixture");
-  var legacy=adminRole(List.of(v1.capabilityId()));
-  var selected=new PermissionProposalService.Change(legacy.operation(),null,null,legacy.reason(),legacy.roleCatalogue(),Map.of(v1.capabilityId(),2L));
-  var receipt=proposals.propose(proposer,selected,"fixture-other-tenant");
-  var card=proposals.card(root,receipt.proposalId());
-  assertThatThrownBy(()->proposals.decide(root,receipt.proposalId(),receipt.revision(),new PermissionProposalService.Confirmation(card.proposedHash()),true))
+  var revised=base.capabilities().stream().map(c->c.equals(v1)?v2:c).toList();
+  assertThatThrownBy(()->admin.create(new PolicyBundle(base.bundleId(),3,now,revised,grants),actor(root)))
       .hasMessage("AUTH_OTHER_TENANT_DESCRIPTORS_PROTECTED");
-  assertThat(proposals.status(proposer,receipt.proposalId()).state()).isEqualTo("PENDING");
-  assertThat(proposals.roleCatalogue(proposer).roles()).isEmpty();
   assertThat(registry.active().orElseThrow().version()).isEqualTo(base.version());
   assertThat(registry.load(base.bundleId(),base.version()).capabilities()).contains(v1).doesNotContain(v2);
  }

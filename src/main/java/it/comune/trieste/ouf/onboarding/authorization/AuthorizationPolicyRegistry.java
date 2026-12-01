@@ -29,6 +29,7 @@ public class AuthorizationPolicyRegistry {
   @Transactional
   public PublishedBundle publish(PolicyBundle bundle, String publishedBy) {
     require(publishedBy, "publishedBy");
+    CapabilityRevision.requirePublishable(bundle);
     try {
       String payload = json.writeValueAsString(bundle);
       String hash = canonicalHash.of(bundle);
@@ -63,8 +64,7 @@ public class AuthorizationPolicyRegistry {
   public ActiveBundle activate(String bundleId, long version) {
     db.sql("select pg_advisory_xact_lock(741093)").query(Object.class).single();
     require(bundleId, "bundleId");
-    db.sql("select 1 from ouf_authorization.policy_bundle where bundle_id=:id and version=:version")
-        .param("id", bundleId).param("version", version).query(Integer.class).single();
+    CapabilityRevision.requirePublishable(load(bundleId, version));
     db.sql("""
         insert into ouf_authorization.active_policy_bundle(singleton_key,bundle_id,version,activated_at)
         values(true,:id,:version,transaction_timestamp())

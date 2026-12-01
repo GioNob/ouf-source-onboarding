@@ -8,6 +8,7 @@ import it.comune.trieste.ouf.authorization.AuthorizationPolicy.*;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationRuntimeSynchronizer;
 import com.fasterxml.jackson.databind.*;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.time.Instant;
 import java.util.*;
 import org.junit.jupiter.api.*;
@@ -87,6 +88,31 @@ class AuthorizationAdminRuntimeTest {
  @Test void unknownPolicyConditionFailsClosed()throws Exception{
   register();var raw=(com.fasterxml.jackson.databind.node.ObjectNode)json.valueToTree(policy(1));raw.put("unknownMandatoryCondition",true);
   http.perform(post(root+"/policies").with(actor("HUMAN",true)).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(raw))).andExpect(status().isBadRequest());
+ }
+ @Test void adminRejectsNonIntegerCapabilityRevisionsBeforeCoercion()throws Exception{
+  register();
+  var descriptor=(ObjectNode)json.valueToTree(cap());
+  var registration=Map.of("ownerRef","udp","descriptor",descriptor);
+  var draft=(ObjectNode)json.valueToTree(policy(1));
+  var draftDescriptor=(ObjectNode)draft.path("capabilities").path(0);
+  for(var raw:List.of("2.9","1.0","\"2\"","true","null","0","-1","9223372036854775808")){
+   var revision=json.readTree(raw);
+   descriptor.set("revision",revision);
+   draftDescriptor.set("revision",revision);
+   http.perform(post(root+"/capabilities").with(actor("HUMAN",true)).contentType(MediaType.APPLICATION_JSON)
+       .content(json.writeValueAsBytes(registration)))
+       .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AUTH_CAPABILITY_REVISION_INVALID"));
+   http.perform(post(root+"/policies").with(actor("HUMAN",true)).contentType(MediaType.APPLICATION_JSON)
+       .content(json.writeValueAsBytes(draft)))
+       .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AUTH_CAPABILITY_REVISION_INVALID"));
+  }
+  assertThat(db.sql("select count(*) from ouf_authorization.capability_revision").query(Long.class).single()).isZero();
+  descriptor.put("revision",2);
+  http.perform(post(root+"/capabilities").with(actor("HUMAN",true)).contentType(MediaType.APPLICATION_JSON)
+      .content(json.writeValueAsBytes(registration))).andExpect(status().isCreated());
+  draftDescriptor.put("revision",1);
+  http.perform(post(root+"/policies").with(actor("HUMAN",true)).contentType(MediaType.APPLICATION_JSON)
+      .content(json.writeValueAsBytes(draft))).andExpect(status().isOk());
  }
  @Test void concurrentPublishHasExactlyOneWinner()throws Exception{
   register();var a=new it.comune.trieste.ouf.onboarding.authorization.AuthorizationAdminService.Actor("admin","tenant-a","HUMAN","fixture:1","concurrency",SuperadminFixtures.principal("admin","HUMAN",Set.of("authorization.bootstrap")).context());
