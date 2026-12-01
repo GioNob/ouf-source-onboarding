@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {app, caps, csv, sha256, tenant} from './predecessor-fixture.mjs';
+import {app, caps, csv, rowCsv, sha256, tenant} from './predecessor-fixture.mjs';
 
 const files = '/api/onboarding/v1/managed-files';
 const ths = '/trusted-human/onboarding/';
@@ -55,11 +55,11 @@ export function readPicker(fixture, handoffId) {
   return command(fixture, 'handoff', caps.upload, {handoffId}, randomUUID());
 }
 
-async function profile(fixture, sourceId) {
+async function profile(fixture, sourceId, content = csv) {
   const headers = {Authorization: 'Bearer ' + fixture.bearer()};
   const {asset_id: assetId} = await json(files, {method: 'POST', headers, status: 201, body: JSON.stringify({
-    stagingRef: 'object://ci/' + sourceId + '.csv', contentHash: 'sha256:' + sha256(csv),
-    mediaType: 'text/csv', sizeBytes: csv.length, retentionRef: 'retention://ci',
+    stagingRef: 'object://ci/' + sourceId + '.csv', contentHash: 'sha256:' + sha256(content),
+    mediaType: 'text/csv', sizeBytes: content.length, retentionRef: 'retention://ci',
   })});
   const request = () => json(`${files}/${assetId}/profile`, {method: 'POST', status: 202,
     headers: {...headers, 'Idempotency-Key': 'profile-' + sourceId}});
@@ -217,6 +217,40 @@ export async function writeCandidate(fixture, {legacyReview, parent, file}) {
   const mapping = (await version(fixture, typed)).configuration.semanticMapping;
   assert.equal(mapping.compositions[0].inputs[0].reader,'TEXT_NFC_TRIM_V1');
   return {review, child, readiness, typed, mapping};
+}
+
+export async function approveRowProvenance(fixture) {
+  const file = await profile(fixture, 'row-provenance', rowCsv);
+  const draft = await command(fixture, 'create', caps.create, {...file, name: 'CI ROW provenance', owner: 'CI',
+    targetClassIri: type, semanticRefs: [type + '@1'], sourceObjectKeyFields: ['name'],
+    fields: [{fieldName: 'name', extractionDecision: 'INCLUDE', dataAccessLabel: 'OPEN',
+      targetPropertyIri: property, transform: 'IDENTITY'},
+    {fieldName: 'origin', extractionDecision: 'PROVENANCE', dataAccessLabel: 'RESTRICTED',
+      provenance: {type: 'SOURCE_URL', target: 'ROW'}}],
+  }, 'create-row-provenance');
+  const review = await prepare(fixture, draft, 'prepare-row-provenance');
+  const approved = await json(`/api/trusted-human/v1/approval-challenges/${review.challengeId}/review/confirm`, {
+    method: 'POST', headers: {Authorization: 'Bearer ' + fixture.bearer()},
+    body: JSON.stringify({configurationHash: review.configurationHash, expectedVersion: review.lockVersion}),
+  });
+  assert.equal(approved.state, 'APPROVED');
+  return {draft, review};
+}
+
+export async function verifyApprovedRowProvenance(fixture, {draft, review}) {
+  const row = await version(fixture, draft);
+  assert.equal(row.state, 'APPROVED');
+  assert.equal(row.configuration_hash, review.configurationHash);
+  assert.deepEqual(row.configuration.provenanceMappings,
+    [{sourceField: 'origin', type: 'SOURCE_URL', target: 'ROW', dataAccessLabel: 'RESTRICTED'}]);
+}
+
+export async function attemptRowActivation(fixture, {draft}) {
+  const path = `/api/onboarding/v1/sources/${draft.sourceId}/onboarding-versions/${draft.onboardingVersionId}/activate`;
+  const response = await fetch(app + path, {method: 'POST', headers: {Authorization: 'Bearer ' + fixture.bearer()},
+    redirect: 'manual', signal: AbortSignal.timeout(15000)});
+  const outcome = await response.json();
+  assert.equal(outcome.code, 'ONB_PERSISTENCE_FAILURE');
 }
 
 export async function verifyReturn(fixture, {legacy, legacyReview, parent, file}, {review, child, readiness, typed, mapping}, predecessorHasDistinctValues) {

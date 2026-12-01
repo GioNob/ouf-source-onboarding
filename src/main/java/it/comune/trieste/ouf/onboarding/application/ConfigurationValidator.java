@@ -55,6 +55,11 @@ public class ConfigurationValidator {
     }
     validateWeightedIdentity(configuration,out);
     validateLinkedProperties(configuration,out);
+    try {
+      ProvenanceMappings.validate(configuration,ManagedReviewSnapshot.child(ManagedReviewSnapshot.child(configuration,"bundle"),"source"));
+    } catch (DomainFailure failure) {
+      error(out,failure.code(),"/provenanceMappings",failure.getMessage());
+    }
     validateManagedPublication(configuration,out);
     validateGovernedIdentity(configuration,sourceId,out);
     validateGeoPackageAndRelationships(configuration,out);

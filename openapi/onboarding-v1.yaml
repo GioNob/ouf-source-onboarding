@@ -1465,7 +1465,7 @@ components:
       required: [fieldName, extractionDecision, dataAccessLabel]
       properties:
         fieldName: {type: string, minLength: 1}
-        extractionDecision: {type: string, enum: [INCLUDE, EXCLUDE]}
+        extractionDecision: {type: string, enum: [INCLUDE, EXCLUDE, PROVENANCE]}
         dataAccessLabel: {type: string, enum: [OPEN, ANONYMOUS, PERSONAL, SENSITIVE, RESTRICTED]}
         targetPropertyIri: {type: [string, 'null']}
         transform:
@@ -1474,7 +1474,37 @@ components:
         vocabularyId: {type: [string, 'null']}
         vocabularyVersion: {type: [string, 'null']}
         valueMapRef: {type: [string, 'null']}
+        provenance:
+          type: object
+          additionalProperties: false
+          required: [type, target]
+          description: Con EXCLUDE conserva l’intento editoriale nella scheda THS. Con PROVENANCE la colonna entra nella proiezione di lettura e la regola approvata confluisce in provenanceMappings.
+          properties:
+            type: {type: string, enum: [SOURCE_URL, CONSULTED_ON]}
+            target: {type: string, minLength: 1, maxLength: 256}
       additionalProperties: false
+      allOf:
+        - if:
+            properties:
+              extractionDecision: {const: PROVENANCE}
+          then:
+            required: [provenance]
+            properties:
+              fieldName: {maxLength: 256}
+              provenance:
+                properties:
+                  target: {const: ROW}
+        - if:
+            required: [provenance]
+          then:
+            properties:
+              extractionDecision: {enum: [PROVENANCE, EXCLUDE]}
+              targetPropertyIri: {type: 'null'}
+              transform: {type: 'null'}
+              transformParams: false
+              vocabularyId: {type: 'null'}
+              vocabularyVersion: {type: 'null'}
+              valueMapRef: {type: 'null'}
     FieldMappingDecision:
       type: object
       required: [extractionDecision, dataAccessLabel]

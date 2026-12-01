@@ -60,8 +60,7 @@ final class ManagedUnitRevision {
     ManagedCsvRevision.checkColumns(types(before),types(after),Map.of(),(String)proven,unique,decisions);
     var additions=decisions.stream().filter(d->"MAP".equals(d.decision())).toList();
     if(!additions.isEmpty())ManagedCsvRevision.extendMappings(config,additions);
-    if(config.get("excludedFieldReview") instanceof Map<?,?> excluded && oldId.equals(excluded.get("profileId")))
-      config.put("excludedFieldReview",Map.of("profileId",pin.profileId().toString(),"labels",excluded.get("labels")));
+    rebindExcludedFieldReview(config,oldId,pin.profileId().toString());
     selection.put("unitProfileRef",pin.asMap());
     runtime.put("unitRef",to.ref());
     execution.put("unitRef",to.ref());
@@ -83,6 +82,14 @@ final class ManagedUnitRevision {
     var result=new LinkedHashMap<String,String>();
     columns.forEach((k,v)->result.put(k,ManagedFileService.readerInputType((String)v.get("dataType"))));
     return result;
+  }
+
+  static void rebindExcludedFieldReview(Map<String,Object> config,String oldProfileId,String profileId) {
+    if(config.get("excludedFieldReview") instanceof Map<?,?> excluded && oldProfileId.equals(excluded.get("profileId"))) {
+      var review=new LinkedHashMap<>(object(config,"excludedFieldReview"));
+      review.put("profileId",profileId);
+      config.put("excludedFieldReview",review);
+    }
   }
 
   static void bindAsset(Map<String,Object> selection,Map<String,Object> runtime,Map<String,Object> execution,

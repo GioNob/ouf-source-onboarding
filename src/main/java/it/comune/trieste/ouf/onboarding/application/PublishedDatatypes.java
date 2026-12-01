@@ -123,6 +123,12 @@ final class PublishedDatatypes {
 
   private static void verifyBindings(Map<String,Object> config,Map<String,String> profiles,DatatypeResolver registry,
       CanonicalHash hashes,BiConsumer<String,String> verifiedValueMap){
+    var source=ManagedReviewSnapshot.child(ManagedReviewSnapshot.child(config,"bundle"),"source");
+    var evidenceFields=ProvenanceMappings.validate(config,source);
+    if(!evidenceFields.isEmpty()){
+      profiles=new HashMap<>(profiles);
+      for(var field:evidenceFields)profiles.remove(field);
+    }
     var mapping=map(config.get("semanticMapping"));
     var refs=list(mapping.get("semanticRefs"),1,Integer.MAX_VALUE);
     Map<String,Map<String,Object>> pins=new LinkedHashMap<>();

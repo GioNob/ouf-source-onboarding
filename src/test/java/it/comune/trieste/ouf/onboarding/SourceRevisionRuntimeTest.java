@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import it.comune.trieste.ouf.authorization.*;
 import it.comune.trieste.ouf.onboarding.application.*;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
@@ -248,6 +249,41 @@ private PrincipalContext principal(String tenant,String subject){return new Prin
     assertThat(db.sql("select count(*) from ouf_onboarding.published_configuration").query(Long.class).single()).isOne();
   }
 
+  @Test void csvReplacementKeepsRowProvenanceOutsideDomainMappings(){
+    var p=principal("test-tenant",human.subject());
+    var parent=activeCsv(draftCsv(p,"id,amount,origin\nr1,10,https://example.org/first\n",
+        List.of(editorial("origin","PROVENANCE","ROW"))));
+    var ref=csv("id,amount,origin\nr2,20,https://example.org/second\n",p.tenantId(),null,true);
+    var receipt=revisions.prepare(p,replace(parent,ref),"replace-provenance");
+    var original=configuration(parent);
+    var revised=configuration((UUID)receipt.get("onboardingVersionId"));
+    assertThat(revised.get("provenanceMappings")).isEqualTo(original.get("provenanceMappings"));
+    assertThat(section(revised,"semanticMapping").get("propertyMappings"))
+        .isEqualTo(section(original,"semanticMapping").get("propertyMappings"));
+    assertThat(section(section(revised,"extractionProfile"),"projection"))
+        .containsEntry("FILE",List.of("id","amount","origin"));
+  }
+
+  @Test void replacementReviewRetainsExcludedColumnEditorialEvidence(){
+    var p=principal("test-tenant",human.subject());
+    var parent=activeCsv(draftCsv(p,"id,amount,origin\nr1,10,https://example.org/first\n",
+        List.of(editorial("origin","EXCLUDE","amount"))));
+    var ref=csv("id,amount,origin\nr2,20,https://example.org/second\n",p.tenantId(),null,true);
+    var receipt=revisions.prepare(p,replace(parent,ref),"replace-editorial");
+    var version=(UUID)receipt.get("onboardingVersionId");
+    assertThat(section(configuration(version),"excludedFieldReview")).containsEntry("profileId",ref.profileId().toString());
+    var card=reviews.humanCard(p,(UUID)receipt.get("challengeId"));
+    var field=section(section(section(card,"reviewSnapshot"),"FIELD"),"origin");
+    assertThat(field).containsEntry("included",false).containsEntry("access","RESTRICTED")
+        .containsEntry("provenance",Map.of("type","SOURCE_URL","target","amount",
+            "reason","provenienza editoriale della fonte"));
+  }
+
+  private static ManagedFileService.FieldDecision editorial(String field,String decision,String target){
+    var provenance=JsonNodeFactory.instance.objectNode().put("type","SOURCE_URL").put("target",target);
+    return new ManagedFileService.FieldDecision(field,decision,"RESTRICTED",null,null,null,null,null,null,provenance);
+  }
+
   @Test void unprovenCustodyStaleParentAndIncompatibleProfileRollBackTheWholeCommand(){
     var p=principal(UUID.randomUUID().toString(),human.subject());
     var parent=activeCsv(p);
@@ -351,14 +387,21 @@ private PrincipalContext principal(String tenant,String subject){return new Prin
     return (Map<String,Object>)map.get(key);
   }
   private UUID activeCsv(PrincipalContext p){
-    UUID version=draftCsv(p);
+    return activeCsv(draftCsv(p));
+  }
+  private UUID activeCsv(UUID version){
     db.sql("update ouf_onboarding.onboarding_version set state='ACTIVE',configuration_hash=:h,frozen_at=transaction_timestamp() where onboarding_version_id=:v")
         .param("h",hashes.of(configuration(version))).param("v",version).update();
     return version;
   }
   private UUID draftCsv(PrincipalContext p){
-    var ref=csv("id,amount\nr1,10\n",p.tenantId(),null,true);
-    var fields=List.of("id","amount").stream().map(n->new ManagedFileService.FieldDecision(n,"INCLUDE","RESTRICTED","urn:"+n,"IDENTITY",null,null,null)).toList();
+    return draftCsv(p,"id,amount\nr1,10\n",List.of());
+  }
+  private UUID draftCsv(PrincipalContext p,String content,List<ManagedFileService.FieldDecision> extraFields){
+    var ref=csv(content,p.tenantId(),null,true);
+    var domainFields=List.of("id","amount").stream().map(n->new ManagedFileService.FieldDecision(n,"INCLUDE","RESTRICTED","urn:"+n,"IDENTITY",null,null,null)).toList();
+    var fields=new ArrayList<>(domainFields);
+    fields.addAll(extraFields);
     var draft=files.onboard(ref.assetId(),ref.profileId(),"s","Fixture","owner","urn:Object",List.of("core@1"),
         List.of("id"),fields,null,human,"create",p.tenantId());
     UUID version=(UUID)draft.get("onboarding_version_id");
@@ -371,7 +414,7 @@ private PrincipalContext principal(String tenant,String subject){return new Prin
     runtime.put("execution",execution);
     runtime.put("udp",Map.of("resolution",Map.of("strategyId","EXACT_SOURCE_KEY","strategyVersion","1",
         "policyRef","fixture","canonicalType","urn:Object","canonicalKeyProperty","urn:id","matchProperty","urn:id"),
-        "materialization",Map.of("policyRef","fixture","properties",fields.stream().map(f->Map.of("propertyIri",f.targetPropertyIri(),
+        "materialization",Map.of("policyRef","fixture","properties",domainFields.stream().map(f->Map.of("propertyIri",f.targetPropertyIri(),
             "sourceField",f.targetPropertyIri(),"datatype","http://www.w3.org/2001/XMLSchema#string",
             "accessLabel",f.dataAccessLabel(),"authorityOrder",List.of("s"))).toList())));
     config.put("semanticReferenceBindings",List.of(Map.of("semanticId","core","semanticVersion","1","revisionId","fixture","publicationSetId","fixture-set")));

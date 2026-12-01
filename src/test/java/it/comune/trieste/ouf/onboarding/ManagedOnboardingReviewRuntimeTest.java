@@ -50,36 +50,133 @@ class ManagedOnboardingReviewRuntimeTest {
   @MockitoBean UdpIdentityActivationVerifier finalUdp;
   private record Governed(PrincipalContext mapper,ManagedOnboardingReviewService.Prepare command,Map<String,Object> review){}
   private Governed governed(ManagedFileExecutionProposal.SemanticBinding adopted){
+    return governed(adopted,false);
+  }
+  private Governed governed(ManagedFileExecutionProposal.SemanticBinding adopted,boolean withProvenance){
     String semanticId="https://example.org/onto/Place", property="urn:fixture:name";
+    String codeProperty="urn:fixture:code";
     String tenant="test-tenant", source="review-test";
     // The proposed policy and mapping pin the same publication.
-    byte[] csv="name,unused\nEdicola,1\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    String content=withProvenance?
+        "name,code,fonte_struttura,data_consultazione,fonte_codice\nEdicola,C1,https://example.org/catalogo,2026-11-26,citazione\n":
+        "name,unused\nEdicola,1\n";
+    byte[] csv=content.getBytes(java.nio.charset.StandardCharsets.UTF_8);
     UUID asset=(UUID)files.registerOwned(null,"object://fixture/edicole.csv",hashes.ofBytes(csv),"text/csv",
         csv.length,human.subject(),"retention://test",tenant).get("asset_id");
     UUID profile=(UUID)files.profile(asset,csv,"object://fixture/edicole-sample.json").get("profile_id");
     var retained=files.fileProfile(asset,profile);
     var preview=files.previewProfile(asset,profile,tenant,human.subject());
-    for(var result:List.of(retained,preview))assertThat(((Map<?,?>)result.get("metadata")).get("maxCellChars")).isEqualTo(7);
-    var fields=List.of(new ManagedFileService.FieldDecision("name","INCLUDE","OPEN",property,"IDENTITY",null,null,null),
-        new ManagedFileService.FieldDecision("unused","EXCLUDE","OPEN",null,null,null,null,null));
+    for(var result:List.of(retained,preview))
+      assertThat(((Map<?,?>)result.get("metadata")).get("maxCellChars"))
+          .isEqualTo(withProvenance?"https://example.org/catalogo".length():7);
+    var fields=new ArrayList<ManagedFileService.FieldDecision>();
+    fields.add(new ManagedFileService.FieldDecision("name","INCLUDE","OPEN",property,"IDENTITY",null,null,null));
+    if(withProvenance){
+      when(registryReader.resolve(semanticId,adopted.revisionId(),adopted.publicationSetId())).thenReturn(
+          Map.of("semantic_id",semanticId,"semantic_version",adopted.semanticVersion(),"revision_id",adopted.revisionId(),
+              "publication_set_id",adopted.publicationSetId(),"artifact_type","CLASS"));
+      fields.add(new ManagedFileService.FieldDecision("code","INCLUDE","OPEN",codeProperty,"TEXT_NFC_TRIM_V1",null,null,null));
+      fields.add(editorial("fonte_struttura","PROVENANCE","SOURCE_URL","ROW"));
+      fields.add(editorial("data_consultazione","PROVENANCE","CONSULTED_ON","ROW"));
+      fields.add(editorial("fonte_codice","EXCLUDE","SOURCE_URL","code"));
+    }else fields.add(new ManagedFileService.FieldDecision("unused","EXCLUDE","OPEN",null,null,null,null,null));
     var refs=List.of(semanticId+"@"+adopted.semanticVersion());
     var draft=files.onboardIdempotent(asset,profile,source,"Edicole","Mapper",semanticId,refs,List.of("name"),
         fields,null,human,"create","create:edicole",tenant);
     UUID version=(UUID)draft.get("onboardingVersionId");
     var signal=Map.of("id",property,"semanticRef",property+"@"+adopted.publicationSetId(),"comparator","TEXT_V1",
         "excludesOnDisagreement",false,"uniqueWithinScope",false,"assertionRef","urn:fixture:signal");
+    var signals=new ArrayList<>(List.of(signal));
+    if(withProvenance)signals.add(Map.of("id",codeProperty,"semanticRef",codeProperty+"@"+adopted.publicationSetId(),
+        "comparator","TEXT_V1","excludesOnDisagreement",false,"uniqueWithinScope",false,"assertionRef","urn:fixture:code-signal"));
     var rule=Map.of("id","name-rule","signalIds",List.of(property),"assertionRef","urn:fixture:rule");
     var policy=Map.of("ref","urn:fixture:identity","version","1","tenantId",tenant,"sourceId",source,
-        "canonicalClass",semanticId,"allowAutoNew",false,"maxCandidates",10,"signals",List.of(signal),"sufficientRules",List.of(rule));
+        "canonicalClass",semanticId,"allowAutoNew",false,"maxCandidates",10,"signals",signals,"sufficientRules",List.of(rule));
     var materialized=Map.of("sourceField",property,"propertyIri",property,"datatype","http://www.w3.org/2001/XMLSchema#string",
         "accessLabel","OPEN","authorityOrder",List.of(source));
+    var properties=new ArrayList<>(List.of(materialized));
+    if(withProvenance)properties.add(Map.of("sourceField",codeProperty,"propertyIri",codeProperty,
+        "datatype","http://www.w3.org/2001/XMLSchema#string","accessLabel","OPEN","authorityOrder",List.of(source)));
     var udp=Map.<String,Object>of("resolution",Map.of("strategyId","GOVERNED_IDENTITY","strategyVersion","1",
         "policyRef","urn:fixture:identity","governedIdentity",policy),"materialization",Map.of("policyRef","urn:fixture:authority",
-        "properties",List.of(materialized),"bitemporalProperties",List.of(),"checkpointInterval",1));
+        "properties",properties,"bitemporalProperties",List.of(),"checkpointInterval",1));
     var proposal=new ManagedFileExecutionProposal.Proposal(List.of(adopted),adopted.publicationSetId(),udp,null);
     var mapper=principal(tenant,human.subject());
     var command=new ManagedOnboardingReviewService.Prepare(source,version,0,"review:edicole",proposal);
     return new Governed(mapper,command,reviews.prepare(mapper,command,"prepare"));
+  }
+  private ManagedFileService.FieldDecision editorial(String field,String decision,String type,String target){
+    return new ManagedFileService.FieldDecision(field,decision,"RESTRICTED",null,null,null,null,null,null,
+        runtimeJson.valueToTree(Map.of("type",type,"target",target)));
+  }
+
+  @Test void f4RowReviewPublishesFrozenRulesWithoutCreatingCanonicalProperties() {
+    var fixture=governed(new PublishedSnapshots().publish("https://example.org/onto/Place","1.0.0","Luogo"),true);
+    var p=fixture.mapper();
+    var command=fixture.command();
+    String source=command.sourceId();
+    UUID version=command.onboardingVersionId(), challenge=(UUID)fixture.review().get("challengeId");
+    String hash=(String)fixture.review().get("configurationHash");
+    assertThat(reviews.prepare(p,command,"replay")).isEqualTo(fixture.review());
+    var card=runtimeJson.valueToTree(reviews.humanCard(p,challenge));
+    var fields=card.at("/reviewSnapshot/FIELD");
+    assertThat(fields.at("/fonte_struttura/provenance/type").asText()).isEqualTo("SOURCE_URL");
+    assertThat(fields.at("/fonte_struttura/provenance/target").asText()).isEqualTo("ROW");
+    assertThat(fields.at("/data_consultazione/provenance/type").asText()).isEqualTo("CONSULTED_ON");
+    assertThat(fields.at("/fonte_struttura/access").asText()).isEqualTo("RESTRICTED");
+    assertThat(fields.at("/fonte_struttura/included").asBoolean()).isTrue();
+    assertThat(fields.at("/fonte_struttura/property").isNull()).isTrue();
+    assertThat(fields.at("/fonte_codice/included").asBoolean()).isFalse();
+    assertThat(fields.at("/fonte_codice/provenance/target").asText()).isEqualTo("code");
+    assertThat(fields.at("/fonte_codice/provenance/reason").asText()).isEqualTo("provenienza editoriale della fonte");
+    assertThat(card.toString()).doesNotContain("https://example.org/catalogo","2026-11-26","citazione");
+    assertThat(onboarding.bundleHistory(source)).isEmpty();
+    var approved=reviews.humanAction(p,challenge,"confirm",new ManagedOnboardingReviewService.Decision(hash,
+        ((Number)fixture.review().get("lockVersion")).longValue()),"test-auth");
+    var activate=new ManagedOnboardingReviewService.Decision(hash,((Number)approved.get("lockVersion")).longValue());
+    assertThatThrownBy(()->reviews.claimActivation(p,challenge,activate)).isInstanceOfSatisfying(DomainFailure.class,
+        failure->assertThat(failure.code()).isEqualTo("ONB_PROVENANCE_PUBLICATION_DISABLED"));
+    assertThat(onboarding.bundleHistory(source)).isEmpty();
+    onboarding.attestIngestionCompatibilityBound(source,version,hash,true,"Fixture compatibile",
+        new OnboardingService.Actor("test-ingestion","SERVICE",Set.of("ouf.ingestion.configuration.attest")),"test");
+    var target=org.springframework.test.util.AopTestUtils.getUltimateTargetObject(onboarding);
+    org.springframework.test.util.ReflectionTestUtils.setField(target,"provenanceRowEnabled",true);
+    try{
+      var claim=reviews.claimActivation(p,challenge,activate);
+      var active=reviews.finishActivation(p,claim,"test-auth");
+      var publication=onboarding.activeBundle(source);
+      var bundle=runtimeJson.valueToTree(publication.get("bundle"));
+      assertThat(publication.get("onboarding_version_id")).isEqualTo(version);
+      assertThat(bundle.path("configurationHash").asText()).isEqualTo(hash);
+      assertThat(bundle.path("provenanceMappings")).isEqualTo(runtimeJson.valueToTree(List.of(
+          Map.of("sourceField","fonte_struttura","type","SOURCE_URL","target","ROW","dataAccessLabel","RESTRICTED"),
+          Map.of("sourceField","data_consultazione","type","CONSULTED_ON","target","ROW","dataAccessLabel","RESTRICTED"))));
+      assertThat(bundle.at("/extractionProfile/projection/FILE")).isEqualTo(
+          runtimeJson.valueToTree(List.of("name","code","fonte_struttura","data_consultazione")));
+      assertThat(bundle.at("/extractionProfile/runtime/rowIdentityBasis").asText()).isEqualTo("APPROVED_SOURCE_FIELDS");
+      assertThat(bundle.at("/semanticMapping/propertyMappings").size()).isEqualTo(2);
+      assertThat(bundle.at("/extractionProfile/runtime/udp/materialization/properties").size()).isEqualTo(2);
+      assertThat(bundle.toString()).doesNotContain("https://example.org/catalogo","2026-11-26","byProperty","fonte_codice");
+      assertThat(reviews.claimActivation(p,challenge,activate).progress().get("publication")).isEqualTo(active.get("publication"));
+      assertThat(onboarding.bundleHistory(source)).hasSize(1);
+    }finally{
+      org.springframework.test.util.ReflectionTestUtils.setField(target,"provenanceRowEnabled",false);
+    }
+  }
+
+  @Test @SuppressWarnings("unchecked") void f4RowDuplicateTypeBlocksPreparationBeforeCreatingAChallenge() {
+    UUID version=draft();
+    var config=(Map<String,Object>)onboarding.version("review-test",version).get("configuration");
+    config.put("provenanceMappings",List.of(
+        Map.of("sourceField","id","type","SOURCE_URL","target","ROW","dataAccessLabel","OPEN"),
+        Map.of("sourceField","name","type","SOURCE_URL","target","ROW","dataAccessLabel","OPEN")));
+    onboarding.patchVersion("review-test",version,1,config,human,"test");
+    var p=principal("test-tenant",human.subject());
+    var command=new ManagedOnboardingReviewService.Prepare("review-test",version,2,"review:duplicate",null);
+    assertThatThrownBy(()->reviews.prepare(p,command,"test")).isInstanceOfSatisfying(DomainFailure.class,
+        failure->assertThat(failure.code()).isEqualTo("ONB_PROVENANCE_DUPLICATE_TYPE"));
+    assertThat(onboarding.version("review-test",version)).containsEntry("state","DRAFT").containsEntry("lock_version",2L);
+    assertThat(db.sql("select count(*) from ouf_onboarding.approval_challenge").query(Long.class).single()).isZero();
   }
   @Test void f1_13_tableReferenceReplaysFrozenReviewWithoutAPatch(){
     var fixture=governed(new PublishedSnapshots().publish("https://example.org/onto/Place","1.0.0","Prima"));

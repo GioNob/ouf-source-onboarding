@@ -227,6 +227,7 @@ public class ManagedOnboardingReviewService {
       }
     }
     var draft=request.executionProposal()==null?configuration:compileProposal(p,request,current,configuration);
+    ProvenanceMappings.validate(draft,ManagedReviewSnapshot.child(ManagedReviewSnapshot.child(draft,"bundle"),"source"));
     var selection=PublishedDatatypes.valueMapSelection(draft);
     if(selection.isEmpty())return Preparation.done(finishPreparation(p,request,fingerprint,correlation,current,draft,null));
     String selectionHash=hashes.of(List.of(request.expectedVersion(),selection));
@@ -625,7 +626,9 @@ public class ManagedOnboardingReviewService {
     }
     boolean envelopeBlocked=false;
     if(review!=null&&Set.of("IN_REVIEW","APPROVED").contains(current.get("state"))){
-      var size=onboarding.previewPublication(loadVersion.get());
+      var frozenVersion=loadVersion.get();
+      if(onboarding.provenancePublicationBlocked(frozenVersion))result.put("provenancePublicationBlocked",true);
+      var size=onboarding.previewPublication(frozenVersion);
       envelopeBlocked=size.exceedsLimit();
       if(envelopeBlocked)result.put("publicationEnvelopeBlock",size);
     }
@@ -664,7 +667,8 @@ public class ManagedOnboardingReviewService {
       value.put("budgetExpiresAt",budget.get("budget_deadline"));
       value.put("budgetExhausted",Boolean.TRUE.equals(budget.get("budget_exhausted")));
       value.put("counterLineageVerified",Boolean.TRUE.equals(budget.get("budget_lineage_valid")));
-      boolean approved=!envelopeBlocked&&approvedReview(current,result.get("challengeStatus"));
+      boolean approved=!envelopeBlocked&&!result.containsKey("provenancePublicationBlocked")
+          &&approvedReview(current,result.get("challengeStatus"));
       value.put("humanRecheckAllowed",approved&&recheckDenial(budget)==null);
       value.put("humanActivationAllowed",approved&&activationDenial(budget)==null);
       value.put("leased",Boolean.TRUE.equals(budget.get("leased")));
@@ -924,6 +928,7 @@ public class ManagedOnboardingReviewService {
     if("ACTIVE".equals(current.get("state")))return new ActivationClaim(challenge,version,source,hash,((Number)current.get("lock_version")).longValue(),0,Map.of(),receipt(current,review),true,false);
     if(!approvedReview(current,onboarding.approvalCard(challenge).get("status")))throw fail(HttpStatus.CONFLICT,"ONB_REVIEW_APPROVAL_REQUIRED");
     if(((Number)current.get("lock_version")).longValue()!=decision.expectedVersion())throw fail(HttpStatus.PRECONDITION_FAILED,"ONB_REVIEW_STALE_CARD");
+    onboarding.requireProvenancePublicationEnabled(current);
     onboarding.previewPublication(current).requireFits();
     var state=budgetState(challenge);
     var denial=activationDenial(state);
