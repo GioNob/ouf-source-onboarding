@@ -78,7 +78,7 @@ export async function startFixture() {
   function receipt(path, capability, body, idempotencyKey, {caller = subject, authorization = false} = {}) {
     const now = Math.floor(Date.now() / 1000);
     const purpose = authorization ? 'authorization-proposal-owner' : path.includes('/source-api/') ? 'source-api-owner' : 'managed-file-owner';
-    const domain = 'ouf-' + purpose + '-v1.';
+    const domain = authorization ? 'ouf-authorization-owner-v1.' : 'ouf-' + purpose + '-v1.';
     const payload = encode({v: 1, purpose, method: 'POST', path,
       bodyHash: sha256(body), capability, iat: now, exp: now + 30, issuer, audience,
       workload: 'ouf-mcp-server', subject: caller, tenant, acr: 'ci-human', roles: '', scope: authorization ? capability : Object.values(caps).join(' '), idempotencyKey});
