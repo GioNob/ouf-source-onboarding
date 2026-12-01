@@ -8,7 +8,7 @@
     "/api/internal/v1/authorization/permissions/read": {
       "post": {
         "operationId": "delegatedPermissionRead",
-        "description": "Verified Gateway envelope. ROLES reads the tenant role catalogue; CAPABILITIES reads all active HUMAN-compatible descriptors except protected bootstrap/superadmin authority; GRANTS filters configured grants. Catalogue views forbid grant filters. Tenant and issuer come from verified identity.",
+        "description": "Verified Gateway envelope. ROLES reads the tenant role catalogue. CAPABILITIES reads active HUMAN-compatible descriptors with their revision (omitted for v1), except protected bootstrap/superadmin authority. GRANTS filters configured grants. Catalogue views forbid grant filters. Tenant and issuer come from verified identity.",
         "security": [
           {
             "ownerReceipt": []
@@ -59,7 +59,7 @@
             "description": "Receipt or dedicated capability denied"
           },
           "409": {
-            "description": "Idempotency conflict or no change"
+            "description": "Idempotency conflict, unregistered descriptor revision, or no change"
           }
         },
         "requestBody": {
@@ -386,6 +386,15 @@
           "reason"
         ],
         "properties": {
+          "capabilityRevisions": {
+            "type": "object",
+            "description": "Pins registered revisions by capability ID. REPLACE_ROLES accepts IDs present in its permissions. UPSERT accepts the grant's capability ID. REVOKE accepts an empty selection. Omitted selections use ACTIVE, or v1 for a new role capability.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          },
           "operation": {
             "enum": [
               "UPSERT",

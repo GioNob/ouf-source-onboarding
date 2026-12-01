@@ -419,7 +419,9 @@ class PermissionProposalRuntimeTest {
   // Roll back the release independently of the pre-existing registration in this test transaction.
   var attempt=new TransactionTemplate(transactions);
   attempt.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
-  assertThatThrownBy(()->attempt.executeWithoutResult(tx->release.run(null))).hasMessage("AUTH_RELEASE_CAPABILITY_COLLISION "+DISCOVERY);
+  assertThatThrownBy(()->attempt.executeWithoutResult(tx->release.run(null)))
+      .hasMessage("AUTH_RELEASE_CAPABILITY_COLLISION "+DISCOVERY+" revision 1")
+      .hasCauseInstanceOf(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class);
   assertThat(db.sql("select descriptor->>'operation' from ouf_authorization.capability_registration where capability_id=:id")
       .param("id",DISCOVERY).query(String.class).single()).isEqualTo("READ");
   assertThat(db.sql("select count(*) from ouf_authorization.capability_registration where registered_by like 'release:%'")
@@ -453,10 +455,121 @@ class PermissionProposalRuntimeTest {
   release.run(null);
 
   assertThat(historical.listOfRows()).isEqualTo(before);
+  assertThat(db.sql("select revision from ouf_authorization.capability_descriptor_registry where capability_id=:id")
+      .param("id",id).query(Long.class).list()).containsExactly(1L);
   assertThat(db.sql("""
       select capability_id from ouf_authorization.capability_registration
       where capability_id='operations.incident.explain' and registered_by like 'release:%'
       """).query(String.class).optional()).contains("operations.incident.explain");
+ }
+
+ @Test void registrationIsContiguousImmutableAndIdempotentByRevision(){
+  var v1=descriptors.getLast();
+  var v2=new CapabilityDescriptor(v1.capabilityId(),v1.operation(),v1.requiredScope(),
+      Set.of(PrincipalContext.ActorType.HUMAN,PrincipalContext.ActorType.SERVICE),2L);
+  var v3=new CapabilityDescriptor(v2.capabilityId(),v2.operation(),v2.requiredScope(),v2.allowedActors(),3L);
+  assertThatThrownBy(()->admin.register("authorization",v3,actor(root))).hasMessage("AUTH_CAPABILITY_REVISION_OUT_OF_SEQUENCE");
+  assertThatThrownBy(()->admin.register("other-owner",v2,actor(root))).hasMessage("AUTH_CAPABILITY_OWNER_MISMATCH");
+  admin.register("authorization",v2,actor(root));
+  String registryRows="""
+      select revision, owner_ref, descriptor::text, registered_by, registered_at
+      from ouf_authorization.capability_descriptor_registry where capability_id=:id order by revision
+      """;
+  var before=db.sql(registryRows).param("id",v1.capabilityId()).query().listOfRows();
+  admin.register("authorization",v1,actor(root));
+  admin.register("authorization",v2,actor(root));
+  var conflicting=new CapabilityDescriptor(v2.capabilityId(),v2.operation(),"other.scope",v2.allowedActors(),2L);
+  assertThatThrownBy(()->admin.register("authorization",conflicting,actor(root))).hasMessage("AUTH_CAPABILITY_REVISION_COLLISION");
+  assertThat(db.sql(registryRows).param("id",v1.capabilityId()).query().listOfRows()).isEqualTo(before);
+  assertThat(before).extracting(row->row.get("revision")).containsExactly(1L,2L);
+  assertThat(before).extracting(row->row.get("registered_by")).containsOnly(root.subjectId());
+  assertThat(db.sql("select count(*) from ouf_authorization.admin_audit where action='REGISTER_CAPABILITY' and target_ref=:target")
+      .param("target",v2.capabilityId()+":2").query(Long.class).single()).isEqualTo(1);
+  assertThatThrownBy(()->db.sql("""
+      insert into ouf_authorization.capability_revision(capability_id,revision,descriptor,registered_by)
+      values (:id,4,jsonb_build_object('capabilityId',cast(:id as text),'revision',4),'fixture')
+      """).param("id",v1.capabilityId()).update()).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+  assertThatThrownBy(()->db.sql("delete from ouf_authorization.capability_revision where capability_id=:id")
+      .param("id",v1.capabilityId()).update()).hasRootCauseInstanceOf(java.sql.SQLException.class)
+      .hasMessageContaining("authorization history is append-only");
+  admin.register("authorization",v3,actor(root));
+  assertThat(registry.load("permissions",1).capabilities()).contains(v1).doesNotContain(v2,v3);
+ }
+
+ @Test void explicitRoleSelectionPublishesV2AndAnUpsertKeepsItPinned()throws Exception{
+  var id="fixture.descriptor.revision";
+  var v1=new CapabilityDescriptor(id,"READ",id,Set.of(PrincipalContext.ActorType.SERVICE,PrincipalContext.ActorType.AI_AGENT));
+  var v2=new CapabilityDescriptor(id,"READ",id,Set.of(PrincipalContext.ActorType.SERVICE,PrincipalContext.ActorType.AI_AGENT,PrincipalContext.ActorType.HUMAN),2L);
+  admin.register("fixture",v1,actor(root));
+  admin.register("fixture",v2,actor(root));
+  var base=registry.load("permissions",1);
+  var caps=new ArrayList<>(base.capabilities());caps.add(v1);
+  var grants=new ArrayList<>(base.grants());
+  grants.add(new Grant("fixture-service",id,"tenant-a",null,"fixture-service",null,now.minusSeconds(5),now.plusSeconds(3600)));
+  grants.add(new Grant("fixture-agent",id,"tenant-a",null,"fixture-agent",null,now.minusSeconds(5),now.plusSeconds(3600)));
+  var draft=admin.create(new PolicyBundle(base.bundleId(),2,now,caps,grants),actor(root));
+  admin.publish(draft.id(),draft.revision(),actor(root));
+
+  var legacy=adminRole(List.of(id));
+  assertThatThrownBy(()->proposals.propose(proposer,legacy,"fixture-legacy")).hasMessage("AUTH_ROLE_CAPABILITY_INVALID");
+  var selected=new PermissionProposalService.Change(legacy.operation(),null,null,legacy.reason(),legacy.roleCatalogue(),Map.of(id,2L));
+  var role=proposals.propose(proposer,selected,"fixture-role");
+  var card=proposals.card(root,role.proposalId());
+  assertThat(card.addedCapabilities()).containsExactly(v2);
+  assertThat(proposals.humanCapabilities(proposer)).doesNotContain(v1,v2);
+  assertThat(revisionDecision(person(proposer.subjectId(),"tenant-a",Set.of(),Set.of(id)),id)).isEqualTo("ACTOR_NOT_ALLOWED");
+  assertThat(proposals.decide(root,role.proposalId(),role.revision(),new PermissionProposalService.Confirmation(card.proposedHash()),true).state()).isEqualTo("PUBLISHED");
+  delegatedPost("read",PermissionProposalService.READ,Map.of("view","CAPABILITIES")).andExpect(status().isOk())
+      .andExpect(jsonPath("$[?(@.capabilityId == '"+id+"')].revision").value(List.of(2)));
+  assertThat(revisionDecision(person(proposer.subjectId(),"tenant-a",Set.of(),Set.of(id)),id)).isEqualTo("ALLOW");
+  var recipient=person("recipient","tenant-a",Set.of(),Set.of(id));
+  assertThat(revisionDecision(recipient,id)).isEqualTo("NO_APPLICABLE_GRANT");
+  for(var actorType:List.of(PrincipalContext.ActorType.SERVICE,PrincipalContext.ActorType.AI_AGENT)){
+   var service=actorType==PrincipalContext.ActorType.SERVICE?"fixture-service":"fixture-agent";
+   var principal=new PrincipalContext(service,"tenant-a",actorType,service,"1",ISSUER,"gateway",Set.of(id));
+   assertThat(revisionDecision(principal,id)).isEqualTo("ALLOW");
+  }
+
+  var grant=new Grant("fixture-recipient",id,"tenant-a",recipient.subjectId(),null,null,now.minusSeconds(5),now.plusSeconds(3600));
+  var missing=new PermissionProposalService.Change("UPSERT",grant.grantId(),grant,"Fixture direct grant",null,Map.of(id,3L));
+  assertThatThrownBy(()->proposals.propose(proposer,missing,"fixture-upsert")).hasMessage("AUTH_CAPABILITY_UNREGISTERED");
+  var upsert=new PermissionProposalService.Change("UPSERT",grant.grantId(),grant,"Fixture direct grant",null,Map.of(id,2L));
+  var direct=proposals.propose(proposer,upsert,"fixture-upsert");
+  var directCard=proposals.card(root,direct.proposalId());
+  assertThat(directCard.afterCapabilityRevision()).isEqualTo(2L);
+  proposals.decide(root,direct.proposalId(),direct.revision(),new PermissionProposalService.Confirmation(directCard.proposedHash()),true);
+  assertThat(revisionDecision(recipient,id)).isEqualTo("ALLOW");
+  var unrelated=proposals.propose(proposer,change(),"fixture-unrelated");
+  var unrelatedCard=proposals.card(root,unrelated.proposalId());
+  proposals.decide(root,unrelated.proposalId(),unrelated.revision(),new PermissionProposalService.Confirmation(unrelatedCard.proposedHash()),true);
+  assertThat(registry.load("permissions",5).capabilities()).contains(v2).doesNotContain(v1);
+  assertThat(registry.load("permissions",2).capabilities()).contains(v1).doesNotContain(v2);
+ }
+
+ private String revisionDecision(PrincipalContext principal,String id){
+  var resource=new ResourceContext("capability",null,principal.tenantId(),null,Map.of());
+  return registry.authorizeActive(principal,resource,id,"READ",Instant.now()).decisionCode();
+ }
+
+ @Test void descriptorUpgradeStopsBeforeChangingAnotherTenantsGrantSemantics(){
+  var v1=descriptors.getLast();
+  var v2=new CapabilityDescriptor(v1.capabilityId(),v1.operation(),"new.scope",v1.allowedActors(),2L);
+  admin.register("authorization",v2,actor(root));
+  var current=registry.load("permissions",1);
+  var grants=new ArrayList<>(current.grants());
+  grants.add(new Grant("other-status",v1.capabilityId(),"other-tenant","reader",null,null,now.minusSeconds(5),now.plusSeconds(3600)));
+  var base=new PolicyBundle(current.bundleId(),2,now,current.capabilities(),grants);
+  registry.publishAndActivate(base,"fixture");
+  var legacy=adminRole(List.of(v1.capabilityId()));
+  var selected=new PermissionProposalService.Change(legacy.operation(),null,null,legacy.reason(),legacy.roleCatalogue(),Map.of(v1.capabilityId(),2L));
+  var receipt=proposals.propose(proposer,selected,"fixture-other-tenant");
+  var card=proposals.card(root,receipt.proposalId());
+  assertThatThrownBy(()->proposals.decide(root,receipt.proposalId(),receipt.revision(),new PermissionProposalService.Confirmation(card.proposedHash()),true))
+      .hasMessage("AUTH_OTHER_TENANT_DESCRIPTORS_PROTECTED");
+  assertThat(proposals.status(proposer,receipt.proposalId()).state()).isEqualTo("PENDING");
+  assertThat(proposals.roleCatalogue(proposer).roles()).isEmpty();
+  assertThat(registry.active().orElseThrow().version()).isEqualTo(base.version());
+  assertThat(registry.load(base.bundleId(),base.version()).capabilities()).contains(v1).doesNotContain(v2);
  }
 
  @Test void releaseDescriptorsAndCompiledGrantsEnterActiveInOneThsPublication()throws Exception{

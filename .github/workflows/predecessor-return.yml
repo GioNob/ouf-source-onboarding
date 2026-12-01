@@ -8,8 +8,11 @@ on:
       predecessor:
         description: Deployed predecessor commit (abbreviated or full SHA)
         type: string
-        default: '82aabaa'
+        default: 'f0120913b826632cab075d11b34406e66aeb5b7d'
         required: true
+      predecessor_image:
+        description: Deployed predecessor OCI reference pinned by sha256 digest (optional)
+        type: string
 
 permissions:
   contents: read
@@ -19,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        predecessor: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.predecessor) || '["a54de876","9eeff596","82aabaa","20e90de","5c35acc"]') }}
+        predecessor: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.predecessor) || '["a54de876","9eeff596","82aabaa","20e90de","5c35acc","f0120913b826632cab075d11b34406e66aeb5b7d"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     services:
@@ -51,9 +54,10 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-v2-${{ hashFiles('**/pom.xml') }}-${{ matrix.predecessor }}-
             ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-${{ hashFiles('**/pom.xml') }}-
             ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-v2-${{ hashFiles('**/pom.xml') }}-
-      - name: Build both revisions and exercise the return on candidate data
+      - name: Resolve both images and exercise the return on candidate data
         env:
           PREDECESSOR: ${{ matrix.predecessor }}
+          PREDECESSOR_IMAGE: ${{ inputs.predecessor_image }}
           CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           OUF_ONB_DB_PASSWORD: local-ci-only
           MAVEN_OPTS: >-

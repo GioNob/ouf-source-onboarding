@@ -15,8 +15,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 @Service
 public class AuthorizationAdminService {
- private final JdbcClient db;private final ObjectMapper json;private final AuthorizationPolicyRegistry registry;private final AuthorizationRuntimeSynchronizer runtime;private final BootstrapAdministrator bootstrapAdmin;private final SuperadminAuthority authority;private final OufRoleCatalogueStore roles;
- public AuthorizationAdminService(JdbcClient db,ObjectMapper json,AuthorizationPolicyRegistry registry,AuthorizationRuntimeSynchronizer runtime,BootstrapAdministrator bootstrapAdmin,SuperadminAuthority authority,OufRoleCatalogueStore roles){this.db=db;this.json=json.copy().enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);this.registry=registry;this.runtime=runtime;this.bootstrapAdmin=bootstrapAdmin;this.authority=authority;this.roles=roles;}
+ private final JdbcClient db;private final ObjectMapper json;private final AuthorizationPolicyRegistry registry;private final AuthorizationRuntimeSynchronizer runtime;private final BootstrapAdministrator bootstrapAdmin;private final SuperadminAuthority authority;private final OufRoleCatalogueStore roles;private final CapabilityRevisionRegistry capabilities;
+ public AuthorizationAdminService(JdbcClient db,ObjectMapper json,AuthorizationPolicyRegistry registry,AuthorizationRuntimeSynchronizer runtime,BootstrapAdministrator bootstrapAdmin,SuperadminAuthority authority,OufRoleCatalogueStore roles,CapabilityRevisionRegistry capabilities){this.db=db;this.json=json.copy().enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);this.registry=registry;this.runtime=runtime;this.bootstrapAdmin=bootstrapAdmin;this.authority=authority;this.roles=roles;this.capabilities=capabilities;}
  public record Draft(UUID id,long revision,String state,String baseActiveRef,PolicyBundle policy){}
  public record ActivePolicy(String policyRef,Instant activatedAt,PolicyBundle policy,String contentHash){}
  public record Actor(String subject,String tenant,String type,String policyRef,String correlation,PrincipalContext principal) {public Actor(String subject,String tenant,String type,String policyRef,String correlation){this(subject,tenant,type,policyRef,correlation,null);}public Actor {if(!"HUMAN".equals(type)||subject==null||subject.isBlank()||policyRef==null||policyRef.isBlank())throw new SecurityException("AUTH_ADMIN_HUMAN_REQUIRED");if(principal!=null&&(!subject.equals(principal.subjectId())||!Objects.equals(tenant,principal.tenantId())||!type.equals(principal.actorType().name())))throw new SecurityException("AUTH_ADMIN_PRINCIPAL_MISMATCH");}}
@@ -46,6 +46,12 @@ public class AuthorizationAdminService {
   var before=previous.map(p->p.grants().stream().filter(g->!actor.tenant().equals(g.tenantId())).collect(java.util.stream.Collectors.toSet())).orElse(Set.of());
   var after=policy.grants().stream().filter(g->!actor.tenant().equals(g.tenantId())).collect(java.util.stream.Collectors.toSet());
   if(!before.equals(after))throw failure(HttpStatus.FORBIDDEN,"AUTH_OTHER_TENANT_GRANTS_PROTECTED");
+  if(!before.isEmpty()){
+   var ids=new HashSet<String>();for(var g:before)ids.add(g.capabilityId());
+   var oldDescriptors=previous.orElseThrow().capabilities().stream().filter(c->ids.contains(c.capabilityId())).collect(java.util.stream.Collectors.toSet());
+   var newDescriptors=policy.capabilities().stream().filter(c->ids.contains(c.capabilityId())).collect(java.util.stream.Collectors.toSet());
+   if(!oldDescriptors.equals(newDescriptors))throw failure(HttpStatus.FORBIDDEN,"AUTH_OTHER_TENANT_DESCRIPTORS_PROTECTED");
+  }
  }
  public void requireBootstrapPrincipal(PrincipalContext principal){bootstrapAdmin.requirePrincipal(principal);}
  private void completeBootstrap(Actor actor){db.sql("update ouf_authorization.bootstrap_latch set completed=true,completed_at=transaction_timestamp(),completed_by=:subject where singleton_key=true and completed=false").param("subject",actor.subject()).update();}
@@ -56,13 +62,12 @@ public class AuthorizationAdminService {
  private void audit(String action,String target,Actor actor){db.sql("insert into ouf_authorization.admin_audit values(:id,:a,:t,:s,:tenant,'HUMAN',:p,:c,transaction_timestamp())").param("id",UUID.randomUUID()).param("a",action).param("t",target).param("s",actor.subject()).param("tenant",actor.tenant()).param("p",actor.policyRef()).param("c",actor.correlation()).update();}
  @Transactional public void register(String owner,CapabilityDescriptor descriptor,Actor actor){
   requireWriteAuthority(actor);
-  if(owner==null||owner.isBlank())throw new IllegalArgumentException("ownerRef required");
-  if(descriptor==null||descriptor.allowedActors().isEmpty())throw new IllegalArgumentException("allowedActors required");
-  String raw=encode(descriptor);
-  int n=db.sql("insert into ouf_authorization.capability_registration(capability_id,owner_ref,descriptor,registered_by) values(:id,:owner,cast(:raw as jsonb),:subject) on conflict do nothing").param("id",descriptor.capabilityId()).param("owner",owner).param("raw",raw).param("subject",actor.subject()).update();
-  if(n==0)throw failure(HttpStatus.CONFLICT,"AUTH_CAPABILITY_ALREADY_REGISTERED");audit("REGISTER_CAPABILITY",descriptor.capabilityId(),actor);
+  if(capabilities.register(owner,descriptor,actor.subject())){
+   var target=descriptor.descriptorRevision()==1?descriptor.capabilityId():descriptor.capabilityId()+":"+descriptor.descriptorRevision();
+   audit("REGISTER_CAPABILITY",target,actor);
+  }
  }
- public List<Map<String,Object>> capabilities(int limit,int offset){if(limit<1||limit>200||offset<0||offset>100000)throw new IllegalArgumentException("limit 1..200; offset 0..100000");return db.sql("select capability_id,owner_ref,descriptor from ouf_authorization.capability_registration order by capability_id limit :n offset :offset").param("n",limit).param("offset",offset).query().listOfRows();}
+ public List<Map<String,Object>> capabilities(int limit,int offset){if(limit<1||limit>200||offset<0||offset>100000)throw new IllegalArgumentException("limit 1..200; offset 0..100000");return capabilities.list(limit,offset);}
  public ActivePolicy activePolicy(Actor actor){
   Objects.requireNonNull(actor,"actor");
   var active=registry.active().orElseThrow(()->failure(HttpStatus.CONFLICT,"AUTH_ACTIVE_REQUIRED"));
@@ -98,8 +103,7 @@ public class AuthorizationAdminService {
   roles.verifyManagedGrants(policy);
   if(encode(policy).getBytes(java.nio.charset.StandardCharsets.UTF_8).length>5*1024*1024)throw new IllegalArgumentException("AUTH_POLICY_TOO_LARGE");
   for(var c:policy.capabilities()){
-   String raw=db.sql("select descriptor::text from ouf_authorization.capability_registration where capability_id=:id").param("id",c.capabilityId()).query(String.class).optional().orElseThrow(()->failure(HttpStatus.CONFLICT,"AUTH_CAPABILITY_UNREGISTERED"));
-   try{if(!json.readValue(raw,CapabilityDescriptor.class).equals(c))throw failure(HttpStatus.CONFLICT,"AUTH_CAPABILITY_SEMANTICS_CHANGED");}catch(com.fasterxml.jackson.core.JsonProcessingException e){throw new IllegalStateException(e);}
+   if(!capabilities.require(c.capabilityId(),c.descriptorRevision()).equals(c))throw failure(HttpStatus.CONFLICT,"AUTH_CAPABILITY_SEMANTICS_CHANGED");
   }
  }
 }
