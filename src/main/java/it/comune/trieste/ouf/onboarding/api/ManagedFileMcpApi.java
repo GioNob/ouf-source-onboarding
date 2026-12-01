@@ -96,9 +96,12 @@ public class ManagedFileMcpApi {
     try{
       JsonNode selection=json.readTree(raw).required("Arguments");
       String view=selection.path("view").textValue();
-      if ("UNITS".equals(view) || "UNIT".equals(view)) {
-        var allowed="UNITS".equals(view)?Set.of("view","assetId","profileId","offset","limit")
-            :Set.of("view","assetId","profileId","unitRef","offset","limit","distinctValuesCursor");
+      if ("UNITS".equals(view) || "UNIT".equals(view) || "GEOMETRY".equals(view)) {
+        var allowed=switch(view) {
+          case "UNITS" -> Set.of("view","assetId","profileId","offset","limit");
+          case "GEOMETRY" -> Set.of("view","assetId","profileId","unitRef","limit");
+          default -> Set.of("view","assetId","profileId","unitRef","offset","limit","distinctValuesCursor");
+        };
         for(var names=selection.fieldNames();names.hasNext();)if(!allowed.contains(names.next()))throw new IllegalArgumentException("Invalid unit argument");
         UUID profile=canonicalId(selection.required("profileId"));
         UUID asset=selection.has("assetId")?canonicalId(selection.get("assetId")):null;
@@ -106,8 +109,9 @@ public class ManagedFileMcpApi {
         if ("UNIT".equals(view) && (ref==null || !ref.matches("(table|sheet|layer|collection):(0|[1-9][0-9]{0,3})"))
             || selection.has("distinctValuesCursor") && (continuation==null || continuation.isEmpty()))
           throw new IllegalArgumentException("Invalid unit selection");
-        var page=files.unitView(asset,profile,tenant,owner,view,ref,selection.has("offset")?pageInteger(selection,"offset",0):null,
+        var page=files.unitView(asset,profile,caller.principal(),view,ref,selection.has("offset")?pageInteger(selection,"offset",0):null,
             selection.has("limit")?pageInteger(selection,"limit",0):null,continuation);
+        if("GEOMETRY".equals(view)) return page;
         return ManagedMcpObservation.preview(page,State.PROFILE_COLUMNS,Reason.COLUMN_PAGE);
       }
       boolean columnsView="COLUMNS".equals(selection.path("view").textValue());
@@ -151,7 +155,13 @@ public class ManagedFileMcpApi {
       var job=files.profileJob(asset,UUID.fromString(args.get("jobId").asText()));
       Map<String,Object> safe=new LinkedHashMap<>();
       for(String key:new String[]{"jobId","status","resultRef","errorCode"})safe.put(key,job.get(key));
-      if(job.get("errorCode")!=null)safe.put("diagnosticCategory",profileFailureCategory(job.get("last_error")));
+      if(job.get("errorCode")!=null) {
+        String detail=String.valueOf(job.get("last_error"));
+        if("ONB_FILE_LIMIT_EXCEEDED".equals(job.get("errorCode")) && detail.matches("ONB_FILE_LIMIT_EXCEEDED:gpkg\\.[a-z-]+")) {
+          safe.put("diagnosticCategory","PROFILE_LIMIT_EXCEEDED");
+          safe.put("limit",detail.substring("ONB_FILE_LIMIT_EXCEEDED:".length()));
+        } else safe.put("diagnosticCategory",profileFailureCategory(detail));
+      }
       if("SUCCEEDED".equals(job.get("status")) && job.get("resultRef") instanceof UUID profileId)
         return ManagedMcpObservation.profile(files.previewProfile(asset,profileId,tenant,owner,safe));
       return ManagedMcpObservation.profile(safe);
@@ -203,6 +213,7 @@ public class ManagedFileMcpApi {
       case "CSV must be valid UTF-8 text","CSV must be UTF-8 text" -> "CSV_ENCODING_INVALID";
       case "headers must be non-empty and unique" -> "CSV_HEADERS_INVALID";
       case "invalid CSV","CSV row exceeds declared headers" -> "CSV_SYNTAX_INVALID";
+      case "GPKG_INVALID_OR_UNSUPPORTED" -> "GEOPACKAGE_INVALID";
       case "row limit exceeded","column limit exceeded","file size outside profiling limits" -> "PROFILE_LIMIT_EXCEEDED";
       case "unsupported media type" -> "MEDIA_TYPE_UNSUPPORTED";
       case "Staged size does not match downloaded content","Gateway object exceeds the registered size","expected object size is outside intake limits" -> "FILE_SIZE_MISMATCH";

@@ -42,9 +42,9 @@ public class ManagedFileApi {
   public Map<String,Object> unitView(@PathVariable UUID assetId,@RequestParam UUID profileId,@RequestParam String view,
       @RequestParam(required=false) String unitRef,@RequestParam(required=false) Integer offset,
       @RequestParam(required=false) Integer limit,@RequestParam(required=false) String distinctValuesCursor,HttpServletRequest request) {
-    var actor=actors.requireHuman(request,"ouf.managed-source.preview");
-    var tenant=ServletAuthorization.principal(request).context().tenantId();
-    return service.unitView(assetId,profileId,tenant,actor.subject(),view,unitRef,offset,limit,distinctValuesCursor);
+    actors.requireHuman(request,"ouf.managed-source.preview");
+    var principal=ServletAuthorization.principal(request).context();
+    return service.unitView(assetId,profileId,principal,view,unitRef,offset,limit,distinctValuesCursor);
   }
 
   @PostMapping("/{assetId}/create-onboarding") ResponseEntity<Map<String,Object>> onboard(@PathVariable UUID assetId,@RequestParam(required=false) UUID profileId,@Valid @RequestBody OnboardRequest request,@RequestHeader HttpHeaders headers,HttpServletRequest servletRequest){var actor=actors.requireHuman(servletRequest,"ouf.managed-source.onboarding.create");if(request.unitProfileRef()==null)service.requireOwner(assetId,actor.subject());List<ManagedFileService.FieldDecision> fields=request.fields()==null?List.of():request.fields().stream().map(f->new ManagedFileService.FieldDecision(f.fieldName(),f.extractionDecision(),f.dataAccessLabel(),f.targetPropertyIri(),f.transform(),f.vocabularyId(),f.vocabularyVersion(),f.valueMapRef(),f.transformParams(),f.provenance())).toList();var out=service.onboard(assetId,profileId,request.sourceId(),request.name(),request.owner(),request.targetClassIri(),request.semanticRefs(),request.sourceObjectKeyFields(),fields,request.layer(),actor,Optional.ofNullable(headers.getFirst("X-Correlation-ID")).orElseGet(()->UUID.randomUUID().toString()),ServletAuthorization.principal(servletRequest).context().tenantId(),MappingCategory.fromRequest(request.category()),request.compositions(),request.semanticBindings(),ServletAuthorization.principal(servletRequest).context(),request.unitProfileRef());return ResponseEntity.status(HttpStatus.CREATED).body(out);}

@@ -8,9 +8,13 @@ import it.comune.trieste.ouf.onboarding.application.ManagedFileExecutionProposal
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import it.comune.trieste.ouf.onboarding.domain.*;
+import java.io.CharArrayWriter;
+import java.io.IOException;
 import java.sql.Types;
 import java.time.*;
 import java.util.*;
+import java.util.function.Function;
+import java.util.function.LongConsumer;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.SqlParameterValue;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -125,7 +129,8 @@ public class ManagedFileService {
   private final ManagedPreviewPaging previewPaging;
   private final ManagedOnboardingReviewService reviews;
   private final ManagedValueMapPreparation valueMaps;
-  public ManagedFileService(JdbcClient db,ObjectMapper json,CanonicalHash hashes,ManagedFileProfiler profiler,TransactionTemplate tx,OnboardingService onboarding,ManagedProfileJobs profileJobs,ManagedPreviewPaging previewPaging,@Lazy ManagedOnboardingReviewService reviews,ManagedValueMapPreparation valueMaps){this.reviews=reviews;this.valueMaps=valueMaps;this.db=db;this.json=json;this.hashes=hashes;this.profiler=profiler;this.tx=tx;this.onboarding=onboarding;this.profileJobs=profileJobs;this.previewPaging=previewPaging;}
+  private final ManagedGeometryPreview geometryPreview;
+  public ManagedFileService(JdbcClient db,ObjectMapper json,CanonicalHash hashes,ManagedFileProfiler profiler,TransactionTemplate tx,OnboardingService onboarding,ManagedProfileJobs profileJobs,ManagedPreviewPaging previewPaging,@Lazy ManagedOnboardingReviewService reviews,ManagedValueMapPreparation valueMaps,ManagedGeometryPreview geometryPreview){this.reviews=reviews;this.valueMaps=valueMaps;this.db=db;this.json=json;this.hashes=hashes;this.profiler=profiler;this.tx=tx;this.onboarding=onboarding;this.profileJobs=profileJobs;this.previewPaging=previewPaging;this.geometryPreview=geometryPreview;}
   public Map<String,Object> register(String sourceId,String stagingRef,String contentHash,String mediaType,long size,String uploadedBy,String retentionRef){
     return registerBound(sourceId,stagingRef,contentHash,mediaType,size,uploadedBy,retentionRef,null,null);
   }
@@ -208,8 +213,9 @@ public class ManagedFileService {
     if(!hashes.ofBytes(bytes).equals(asset.get("content_hash")))
       throw invalid("ONB_FILE_HASH_MISMATCH","Staged content hash does not match downloaded content");
     var media=String.valueOf(asset.get("media_type"));
-    var result=options==null?profiler.profile(bytes,media):profiler.profile(bytes,media,options);
-    String distinct=write(result.distinctCellValues());
+    var result=ManagedFileContentInspector.GPKG.equals(media)
+        ?profiler.geoPackageProfile(bytes,(profile,budget)->encodeProfile(profile,value->writeBounded(value,budget)))
+        :encodeProfile(profiler.profile(bytes,media,options),this::write);
     return tx.execute(status->{
       db.sql("select 1 as acquired from pg_advisory_xact_lock(hashtextextended(:i,0))")
           .param("i",assetId.toString()).query(Integer.class).single();
@@ -221,12 +227,56 @@ public class ManagedFileService {
             (profile_id,asset_id,version,format,metadata,inferred_schema,candidate_keys,sample_ref,redacted_sample,distinct_cell_values)
           values(:i,:a,:v,:f,cast(:m as jsonb),cast(:s as jsonb),cast(:k as jsonb),:r,cast(:q as jsonb),:d)
           """).param("i",profileId).param("a",assetId).param("v",version).param("f",result.format())
-          .param("m",write(result.metadata())).param("s",write(result.columns())).param("k",write(result.candidateKeys()))
-          .param("r",sampleRef).param("q",write(result.sample())).param("d",distinct).update();
+          .param("m",result.metadata()).param("s",result.columns()).param("k",result.candidateKeys())
+          .param("r",sampleRef).param("q",result.sample()).param("d",result.distinct()).update();
       db.sql("update ouf_onboarding.managed_file_asset set status='PROFILED' where asset_id=:a and status in ('STAGED','PROFILED')")
           .param("a",assetId).update();
       return fileProfile(assetId,profileId);
     });
+  }
+  private record EncodedProfile(String format,String metadata,String columns,String candidateKeys,String sample,String distinct) {}
+
+  private EncodedProfile encodeProfile(ManagedFileProfiler.Profile profile,Function<Object,String> encode){
+    return new EncodedProfile(profile.format(),encode.apply(profile.metadata()),encode.apply(profile.columns()),
+        encode.apply(profile.candidateKeys()),encode.apply(profile.sample()),encode.apply(profile.distinctCellValues()));
+  }
+
+  String writeBounded(Object value,LongConsumer budget){
+    budget.accept(16L<<10); // Jackson's streaming buffers and the initial output buffer.
+    var output=new CharArrayWriter(){
+      private RuntimeException budgetFailure;
+
+      private void checkAppend(int length){
+        long required=(long)count+length;
+        try{
+          budget.accept(required>buf.length ? 2L*Math.max(required,2L*buf.length) : 0);
+        }catch(RuntimeException failure){
+          if(budgetFailure==null) budgetFailure=failure;
+          throw failure;
+        }
+      }
+      @Override public void write(int character){
+        checkAppend(1);
+        super.write(character);
+      }
+      @Override public void write(char[] chars,int offset,int length){
+        checkAppend(length);
+        super.write(chars,offset,length);
+      }
+      @Override public void write(String text,int offset,int length){
+        checkAppend(length);
+        super.write(text,offset,length);
+      }
+    };
+    try{
+      json.writeValue(output,value);
+    }catch(IOException e){
+      if(output.budgetFailure!=null) throw output.budgetFailure;
+      throw new IllegalArgumentException(e);
+    }
+    // Allow for both the attempted compact representation and the UTF-16 result.
+    budget.accept(3L*output.size());
+    return output.toString();
   }
   static final String XLSX_MEDIA_TYPE="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.files.xlsx.max-profile-operations:8}")
@@ -421,17 +471,43 @@ public class ManagedFileService {
 
   public Map<String,Object> unitView(UUID asset,UUID profile,String tenant,String subject,String view,String ref,
       Integer offset,Integer limit,String cursor) {
+    return unitView(asset,profile,tenant,subject,null,view,ref,offset,limit,cursor);
+  }
+
+  public Map<String,Object> unitView(UUID asset,UUID profile,PrincipalContext principal,String view,String ref,
+      Integer offset,Integer limit,String cursor) {
+    return unitView(asset,profile,principal.tenantId(),principal.subjectId(),principal,view,ref,offset,limit,cursor);
+  }
+
+  private Map<String,Object> unitView(UUID asset,UUID profile,String tenant,String subject,PrincipalContext principal,
+      String view,String ref,Integer offset,Integer limit,String cursor) {
     UUID actual=visibleProfile(profile,tenant,subject);
     if (asset!=null && !asset.equals(actual)) throw conflict("ONB_UNIT_SELECTION_CHANGED","Asset differs from profile");
     var file=fileProfile(actual,profile);
     var units=new SourceUnitProfiles(file,hashes);
-    String media=(String)asset(actual).get("media_type");
+    var origin=asset(actual);
+    String media=(String)origin.get("media_type");
     if ("UNITS".equals(view) && ref==null && cursor==null)
       return previewPaging.inventory(units.inventory(media,offset==null?0:offset,limit==null?64:limit),offset==null?0:offset);
+    if("GEOMETRY".equals(view)) {
+      if(ref==null || !ref.matches("layer:(0|[1-9]|[1-5][0-9]|6[0-3])") || offset!=null || cursor!=null
+          || limit!=null && (limit<1 || limit>3) || !ManagedFileContentInspector.GPKG.equals(media))
+        throw SourceUnitProfiles.error(HttpStatus.BAD_REQUEST,"ONB_PROFILE_PAGE_INVALID");
+      var unit=units.find(ref);
+      if(!unit.ready()) throw new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,"ONB_UNIT_REJECTED",
+          "Unit was rejected",Map.of("rejection",unit.rejection()));
+      var samples=geometryPreview.samples(origin,unit,limit==null?1:limit,
+          () -> tenantOwnerProven(actual,tenant,subject) && geometryPreview.allowed(principal,actual,profile,unit));
+      return units.geometryView(unit,samples);
+    }
     if (!"UNIT".equals(view) || ref==null || !ref.matches("(table|sheet|layer|collection):(0|[1-9][0-9]{0,3})") || cursor!=null && (offset!=null || limit!=null))
       throw invalid("ONB_PROFILE_PAGE_INVALID","Invalid unit query");
     var unit=units.find(ref);
-    return previewPaging.unit(units.header(unit,media),unit,distinctCellValues(actual,profile),tenant,subject,
+    var values=distinctCellValues(actual,profile);
+    var header=units.header(unit,media);
+    if(unit.layer()) header.put("geometry",geometryPreview.unitGeometry(principal,actual,profile,unit,
+        values.getOrDefault(GeoPackageFormatAdapter.EXTENTS,Map.of()).get(unit.ref())));
+    return previewPaging.unit(header,unit,values,tenant,subject,
         offset==null?0:offset,limit==null?ManagedFileLimits.COLUMN_PAGE_SIZE:limit,cursor);
   }
 

@@ -12,7 +12,7 @@ final class ManagedUnitRevision {
       SourceUnitProfiles.Unit from,Map<String,Object> asset,SourceUnitProfiles.Unit to,SourceUnitProfiles.Reference pin,
       int version,List<ManagedCsvRevision.NewColumn> newColumns,AcquisitionLimits acquisitionLimits) {
     if (!from.ready() || !to.ready() || !from.kind().equals(to.kind()) || !from.readParameters().equals(to.readParameters())
-        || !Objects.equals(from.geometry(false),to.geometry(false)) || !from.declared().equals(to.declared()))
+        || !Objects.equals(from.geometry(),to.geometry()) || !from.declared().equals(to.declared()))
       throw fail(HttpStatus.CONFLICT,"ONB_UNIT_SCHEMA_CHANGED");
     var extraction=object(config,"extractionProfile");
     var runtime=object(extraction,"runtime");
