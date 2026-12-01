@@ -425,6 +425,40 @@ class PermissionProposalRuntimeTest {
   assertThat(db.sql("select count(*) from ouf_authorization.capability_registration where registered_by like 'release:%'")
       .query(Long.class).single()).isZero();
  }
+
+ @Test void releaseRegistersHumanIncidentExplain()throws Exception{
+  String id="operations.incident.explain";
+  release.run(null);
+
+  String descriptor=db.sql("""
+      select descriptor::text from ouf_authorization.capability_registration
+      where capability_id=:id and owner_ref='ingestion'
+        and registered_by='release:catalogue/chatbot-source-review-capabilities.json'
+      """).param("id",id).query(String.class).single();
+  assertThat(json.readValue(descriptor,CapabilityDescriptor.class))
+      .isEqualTo(new CapabilityDescriptor(id,"READ",id,Set.of(PrincipalContext.ActorType.HUMAN)));
+ }
+
+ @Test void releaseStartsWithTheHistoricalRelatedSearchRegistration(){
+  String id="urban.object.related_search";
+  admin.register("udp",new CapabilityDescriptor(id,"SEARCH",id,
+      Set.of(PrincipalContext.ActorType.SERVICE,PrincipalContext.ActorType.AI_AGENT)),actor(root));
+  var historical=db.sql("""
+      select owner_ref,descriptor::text as descriptor,registered_by,registered_at
+      from ouf_authorization.capability_registration where capability_id=:id
+      """).param("id",id).query();
+  var before=historical.listOfRows();
+  assertThat(before).hasSize(1);
+
+  release.run(null);
+
+  assertThat(historical.listOfRows()).isEqualTo(before);
+  assertThat(db.sql("""
+      select capability_id from ouf_authorization.capability_registration
+      where capability_id='operations.incident.explain' and registered_by like 'release:%'
+      """).query(String.class).optional()).contains("operations.incident.explain");
+ }
+
  @Test void releaseDescriptorsAndCompiledGrantsEnterActiveInOneThsPublication()throws Exception{
   verifyReleaseProposal(List.of("ouf.system.status"),DISCOVERY_DESCRIPTORS);
  }
