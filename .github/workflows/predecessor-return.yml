@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        predecessor: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.predecessor) || '["a54de876","9eeff596","82aabaa"]') }}
+        predecessor: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.predecessor) || '["a54de876","9eeff596","82aabaa","20e90de","5c35acc"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     services:
@@ -45,10 +45,12 @@ jobs:
         id: maven-cache
         with:
           path: ~/.m2/repository
-          key: ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-${{ hashFiles('**/pom.xml') }}-${{ matrix.predecessor }}-${{ github.run_id }}-${{ github.run_attempt }}
+          # v2 excludes empty archives saved by failed builds. Module CI can seed a cold matrix entry.
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-v2-${{ hashFiles('**/pom.xml') }}-${{ matrix.predecessor }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-${{ hashFiles('**/pom.xml') }}-${{ matrix.predecessor }}-
-            ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-${{ hashFiles('**/pom.xml') }}-${{ matrix.predecessor }}
+            ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-v2-${{ hashFiles('**/pom.xml') }}-${{ matrix.predecessor }}-
+            ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-${{ hashFiles('**/pom.xml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-v2-${{ hashFiles('**/pom.xml') }}-
       - name: Build both revisions and exercise the return on candidate data
         env:
           PREDECESSOR: ${{ matrix.predecessor }}
@@ -60,8 +62,19 @@ jobs:
             -Daether.connector.http.retryHandler.intervalMax=1800000
             -Daether.connector.http.retryHandler.serviceUnavailable=429,503
         run: bash scripts/ci/predecessor-return.sh
-      - uses: actions/cache/save@v4
+      - name: Check for reusable Maven artifacts
+        id: maven-cache-contents
         if: ${{ !cancelled() && steps.maven-cache.outcome == 'success' && steps.maven-cache.outputs.cache-hit != 'true' }}
+        run: |
+          repository="${CI_MAVEN_REPOSITORY:-$HOME/.m2/repository}"
+          if [[ -d "$repository" ]]; then
+            artifact=$(find "$repository" -type f \( -name '*.pom' -o -name '*.jar' \) -print -quit)
+            if [[ -n "$artifact" ]]; then
+              echo 'has-artifacts=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && steps.maven-cache-contents.outputs.has-artifacts == 'true' }}
         with:
           path: ~/.m2/repository
           key: ${{ steps.maven-cache.outputs.cache-primary-key }}
