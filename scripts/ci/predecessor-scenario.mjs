@@ -28,7 +28,7 @@ function proposal(sourceId) {
   };
 }
 
-async function json(path, {method = 'GET', headers = {}, body, status = 200} = {}) {
+export async function json(path, {method = 'GET', headers = {}, body, status = 200} = {}) {
   const response = await fetch(app + path, {method, headers: {'Content-Type': 'application/json', ...headers},
     body, redirect: 'manual', signal: AbortSignal.timeout(20000)});
   if (response.status !== status) {
@@ -36,7 +36,7 @@ async function json(path, {method = 'GET', headers = {}, body, status = 200} = {
     const code = /^[A-Z][A-Z0-9_]{1,80}$/.test(error.code) ? error.code : 'NO_CODE';
     throw new Error(`${method} ${path} returned ${response.status}, expected ${status} (${code})`);
   }
-  return response.json();
+  return status === 201 && !response.headers.get('content-type') ? undefined : response.json();
 }
 
 function command(fixture, route, capability, args, key) {
@@ -113,6 +113,16 @@ async function openCard(fixture, review) {
   assert.equal(target.origin, 'https://ths.example.invalid');
   assert.equal(target.pathname, ths);
   assert.equal(target.searchParams.get('challenge'), challenge);
+  const cookie = await browserSession(fixture, target, 'review.js');
+  const result = await json(ths + 'api/' + challenge, {headers: {Cookie: cookie}});
+  assert.equal(result.card.challenge_id, challenge);
+  assert.equal(result.card.onboarding_version_id, review.onboardingVersionId);
+  assert.equal(result.card.configuration_hash, review.configurationHash);
+  assert.ok(result.csrfHeader && result.csrfToken, 'Missing THS write proof');
+  return {card: result.card, headers: {Cookie: cookie, [result.csrfHeader]: result.csrfToken}};
+}
+
+export async function browserSession(fixture, target, script) {
   let url = new URL(target.pathname + target.search, app), cookie;
   for (let n = 0; n < 12; n++) {
     assert.ok([app, fixture.issuer].includes(url.origin), 'Unexpected login redirect origin');
@@ -130,16 +140,11 @@ async function openCard(fixture, review) {
     }
     assert.equal(page.status, 200, 'THS login failed at ' + url.pathname);
     assert.equal(url.origin, app);
-    assert.equal(url.pathname, ths);
+    assert.equal(url.pathname, target.pathname);
     assert.match(page.headers.get('content-type'), /text\/html/);
-    assert.ok((await page.text()).includes('review.js'), 'THS review page missing');
+    assert.ok((await page.text()).includes(script), 'THS review page missing');
     assert.ok(cookie);
-    const result = await json(ths + 'api/' + challenge, {headers: {Cookie: cookie}});
-    assert.equal(result.card.challenge_id, challenge);
-    assert.equal(result.card.onboarding_version_id, review.onboardingVersionId);
-    assert.equal(result.card.configuration_hash, review.configurationHash);
-    assert.ok(result.csrfHeader && result.csrfToken, 'Missing THS write proof');
-    return {card: result.card, headers: {Cookie: cookie, [result.csrfHeader]: result.csrfToken}};
+    return cookie;
   }
   throw new Error('THS login redirect limit exceeded');
 }
@@ -214,7 +219,7 @@ export async function writeCandidate(fixture, {legacyReview, parent, file}) {
   return {review, child, readiness, typed, mapping};
 }
 
-export async function verifyReturn(fixture, {legacy, legacyReview, parent, file}, {review, child, readiness, typed, mapping}, predecessorHasDistinctValues, predecessorIsDeployedLine = false) {
+export async function verifyReturn(fixture, {legacy, legacyReview, parent, file}, {review, child, readiness, typed, mapping}, predecessorHasDistinctValues) {
   assert.deepEqual((await version(fixture, typed)).configuration.semanticMapping, mapping);
   const original = await version(fixture, legacy);
   assert.equal(original.configuration_hash, legacyReview.configurationHash);
@@ -238,12 +243,13 @@ export async function verifyReturn(fixture, {legacy, legacyReview, parent, file}
   // The older V43 predecessor replays the command without the additive D-085 observation fields.
   const additive = new Set(['workflowState', 'reasonCode', 'allowedActions', 'lockVersion']);
   // task-52c derives the proposal requirement from the retained configuration (nothing is stored), so a
-  // predecessor replays the same draft as DRAFT_READY without the derived fields.
+  // predecessor without it replays the same draft as DRAFT_READY without the derived fields. A predecessor
+  // with task-52c (the exact deployed 20e90de) already declared them on its own draft: its replay is unchanged.
   const derived = new Set(['executionProposalRequired', 'missingSections']);
-  // D-080 (sprint-03 task-58a): the deployed line (#81, with 52c and 52d) replays the identical draft.
-  const replayed = predecessorIsDeployedLine ? child : Object.fromEntries(Object.entries(child)
-    .filter(([key]) => !derived.has(key) && (predecessorHasDistinctValues || !additive.has(key))));
-  if (!predecessorIsDeployedLine && replayed.reasonCode === 'EXECUTION_PROPOSAL_REQUIRED') replayed.reasonCode = 'DRAFT_READY';
+  const predecessorDerivesProposal = 'executionProposalRequired' in parent;
+  const replayed = Object.fromEntries(Object.entries(child)
+    .filter(([key]) => (predecessorDerivesProposal || !derived.has(key)) && (predecessorHasDistinctValues || !additive.has(key))));
+  if (!predecessorDerivesProposal && replayed.reasonCode === 'EXECUTION_PROPOSAL_REQUIRED') replayed.reasonCode = 'DRAFT_READY';
   assert.deepEqual(await createDraft(fixture, file, 'PERSONAL', 'create-child'), replayed);
   const prepared = await prepare(fixture, child, 'return-review');
   assert.equal(prepared.state, 'IN_REVIEW');
@@ -256,4 +262,12 @@ export async function verifyReturn(fixture, {legacy, legacyReview, parent, file}
   assert.deepEqual(retained.inferred_schema.map(c => c.distinctValues), [1, 1]);
   assert.equal(retained.distinct_cell_values, undefined);
   return profile(fixture, 'return-profile');
+}
+
+// A new source written by the predecessor after the return, on the file it profiled after the return (task-62h).
+export async function createReturnSource(fixture, file) {
+  const draft = await createDraft(fixture, file, 'OPEN', 'create-return');
+  assert.equal(draft.sourceId, file.sourceId);
+  assert.equal((await version(fixture, draft)).state, 'DRAFT');
+  return draft;
 }

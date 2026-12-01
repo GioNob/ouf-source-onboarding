@@ -74,7 +74,16 @@ class PermissionProposalRuntimeTest {
  }
  PermissionProposalService.Change change(){return new PermissionProposalService.Change("UPSERT","status-grant",new Grant("status-grant","ouf.system.status","tenant-a","giovanni",null,null,now.minusSeconds(5),now.plusSeconds(3600)),"Concedere lettura stato");}
  @Test void capabilityViewEnumeratesTheActiveHumanDescriptorSet()throws Exception{
-  byte[] body=json.writeValueAsBytes(Map.of("Arguments",Map.of("view","CAPABILITIES")));
+  var envelope=json.createObjectNode();
+  envelope.put("GatewayBindingRef","capability://"+PermissionProposalService.READ);
+  envelope.put("CapabilityID",PermissionProposalService.READ).put("Owner","authorization").put("OperationClass","READ");
+  envelope.putObject("Arguments").put("view","CAPABILITIES");
+  envelope.putObject("Identity").put("PrincipalID",proposer.subjectId()).put("TenantID",proposer.tenantId())
+      .put("ActorType","HUMAN").put("AuthenticationContextRef","1").put("ServicePrincipalID","fixture-client");
+  envelope.put("AuthorizationDecisionRef","decision-read").put("CorrelationID","read-catalogue")
+      .put("IdempotencyKey","tool-attempt").put("AttemptID",UUID.randomUUID().toString())
+      .put("RequestHash","a".repeat(64)).put("MaxResultBytes",1048576);
+  byte[] body=json.writeValueAsBytes(envelope);
   http.perform(post(API+"read").header("X-OUF-Authorization-Receipt",receipt("read",PermissionProposalService.READ,body,now.plusSeconds(30).getEpochSecond()))
       .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isOk())
       .andExpect(jsonPath("$.length()").value(descriptors.size()))
@@ -269,6 +278,130 @@ class PermissionProposalRuntimeTest {
  PermissionProposalService.Change discoveryRole(){
   return adminRole(DISCOVERY_DESCRIPTORS.stream().map(CapabilityDescriptor::capabilityId).toList());
  }
+ private static final GrantConstraints LABELS_AND_LEVELS=new GrantConstraints("ALLOW",null,null,null,Map.of(),
+     Set.of("ANONYMOUS","OPEN","PERSONAL","RESTRICTED","SENSITIVE"),
+     Set.of("PUBLIC_OPERATIONAL","RESTRICTED_OPERATIONAL","SECURITY_SENSITIVE","TENANT_OPERATIONAL"),null,Set.of(),null);
+
+ private PermissionProposalService.Change semanticRole(List<OufRoleCatalogue.Permission> permissions){
+  var role=new OufRoleCatalogue.Role("admin","Amministratore",permissions);
+  var assignment=new OufRoleCatalogue.Assignment("reader","admin",proposer.subjectId(),null,
+      now.minusSeconds(5),now.plusSeconds(3600));
+  return new PermissionProposalService.Change("REPLACE_ROLES",null,null,"Aggiornare i permessi di ricerca",
+      new OufRoleCatalogue.Snapshot(ISSUER,List.of(role),List.of(assignment)));
+ }
+
+ private org.springframework.test.web.servlet.ResultActions delegatedPost(String path,String capability,Object arguments)throws Exception{
+  byte[] body=json.writeValueAsBytes(Map.of("Arguments",arguments));
+  return http.perform(post(API+path).contentType(MediaType.APPLICATION_JSON).content(body)
+      .header("X-OUF-Authorization-Receipt",receipt(path,capability,body,now.plusSeconds(30).getEpochSecond())));
+ }
+
+ @Test void batchConstraintsRejectBothFieldsBeforeWritingAndTheSameKeyCanBeCorrected()throws Exception{
+  release.run(null);
+  var invalid=semanticRole(List.of(new OufRoleCatalogue.Permission(BATCH_SEARCH.capabilityId(),LABELS_AND_LEVELS)));
+  for(int i=0;i<2;i++){
+   var result=delegatedPost("propose",PermissionProposalService.PROPOSE,invalid)
+       .andExpect(status().isUnprocessableEntity()).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+       .andExpect(jsonPath("$.code").value("AUTH_GRANT_CONSTRAINTS_INAPPLICABLE"))
+       .andExpect(jsonPath("$.title").isNotEmpty()).andExpect(jsonPath("$.truncated").value(false)).andReturn();
+   var violations=json.readTree(result.getResponse().getContentAsByteArray()).required("violations");
+   assertThat(violations.size()).isEqualTo(2);
+   for(var violation:violations){
+    assertThat(violation.required("role").asText()).isEqualTo("admin");
+    assertThat(violation.required("grantId").isNull()).isTrue();
+    assertThat(violation.required("capabilityId").asText()).isEqualTo(BATCH_SEARCH.capabilityId());
+    assertThat(violation.has("kind")).isFalse();
+   }
+   assertThat(violations.get(0).required("field").asText()).isEqualTo("allowedDataLabels");
+   assertThat(violations.get(0).required("missingResourceAttribute").asText()).isEqualTo("dataAccessLabel");
+   assertThat(violations.get(1).required("field").asText()).isEqualTo("allowedDetailLevels");
+   assertThat(violations.get(1).required("missingResourceAttribute").asText()).isEqualTo("detailLevel");
+  }
+  assertThat(db.sql("select count(*) from ouf_authorization.permission_proposal").query(Long.class).single()).isZero();
+  var corrected=semanticRole(List.of(new OufRoleCatalogue.Permission(BATCH_SEARCH.capabilityId(),null)));
+  delegatedPost("propose",PermissionProposalService.PROPOSE,corrected).andExpect(status().isOk())
+      .andExpect(jsonPath("$.constraintWarnings.length()").value(0));
+  assertThat(registry.active().orElseThrow().version()).isEqualTo(1);
+ }
+
+ @Test void unchangedRoleConstraintIsVisibleOnReceiptReplayStatusAndThsCard()throws Exception{
+  release.run(null);
+  var legacy=new OufRoleCatalogue.Permission(SEARCH,LABELS_AND_LEVELS);
+  var base=semanticRole(List.of(legacy)).roleCatalogue();
+  // Import a role catalogue and its compiled grants as published by an earlier release.
+  var caps=new ArrayList<>(descriptors);
+  caps.add(new CapabilityDescriptor(SEARCH,"READ",SEARCH,Set.of(PrincipalContext.ActorType.HUMAN)));
+  db.sql("insert into ouf_authorization.role_catalogue(tenant_id,payload,policy_ref,changed_by) values(:t,cast(:p as jsonb),'permissions:2','fixture')")
+      .param("t",proposer.tenantId()).param("p",json.writeValueAsString(base)).update();
+  var grants=new ArrayList<>(registry.load("permissions",1).grants());
+  grants.addAll(OufRoleCatalogue.compile(base,proposer.tenantId(),ISSUER,caps));
+  var draft=admin.create(new PolicyBundle("permissions",2,now,caps,grants),actor(root));
+  admin.publish(draft.id(),draft.revision(),actor(root));
+  var invalid=semanticRole(List.of(legacy,new OufRoleCatalogue.Permission(BATCH_SEARCH.capabilityId(),LABELS_AND_LEVELS)));
+  delegatedPost("propose",PermissionProposalService.PROPOSE,invalid).andExpect(status().isUnprocessableEntity())
+      .andExpect(jsonPath("$.violations.length()").value(2))
+      .andExpect(jsonPath("$.violations[0].capabilityId").value(BATCH_SEARCH.capabilityId()))
+      .andExpect(jsonPath("$.violations[1].capabilityId").value(BATCH_SEARCH.capabilityId()));
+  var proposed=semanticRole(List.of(legacy,new OufRoleCatalogue.Permission(BATCH_SEARCH.capabilityId(),null)));
+  var response=delegatedPost("propose",PermissionProposalService.PROPOSE,proposed).andExpect(status().isOk()).andReturn();
+  var receipt=json.readTree(response.getResponse().getContentAsByteArray());
+  var warnings=receipt.required("constraintWarnings");
+  assertThat(warnings.size()).isEqualTo(2);
+  for(var warning:warnings){
+   assertThat(warning.required("kind").asText()).isEqualTo("INERT_UNCHANGED");
+   assertThat(warning.required("capabilityId").asText()).isEqualTo(SEARCH);
+   assertThat(warning.required("role").asText()).isEqualTo("admin");
+  }
+  String id=receipt.required("proposalId").asText();
+  var replay=delegatedPost("propose",PermissionProposalService.PROPOSE,proposed).andExpect(status().isOk()).andReturn();
+  assertThat(json.readTree(replay.getResponse().getContentAsByteArray())).isEqualTo(receipt);
+  var status=delegatedPost("status",PermissionProposalService.STATUS,Map.of("proposalId",id)).andExpect(status().isOk()).andReturn();
+  assertThat(json.readTree(status.getResponse().getContentAsByteArray()).required("constraintWarnings")).isEqualTo(warnings);
+  var card=http.perform(get(THS+id).with(oauth2Login().clientRegistration(registration))).andExpect(status().isOk()).andReturn();
+  assertThat(json.readTree(card.getResponse().getContentAsByteArray()).required("card").required("constraintWarnings")).isEqualTo(warnings);
+  assertThat(registry.active().orElseThrow().version()).isEqualTo(2);
+ }
+
+ private PermissionProposalService.Change constrainedGrant(String capability){
+  var grant=new Grant("direct",capability,proposer.tenantId(),proposer.subjectId(),null,null,
+      now.minusSeconds(1),now.plusSeconds(3600),LABELS_AND_LEVELS);
+  return new PermissionProposalService.Change("UPSERT",grant.grantId(),grant,"Aggiornare i vincoli");
+ }
+
+ @Test void pendingGrantFromEarlierReleaseCanBeRejectedButCannotPublishAnInertConstraint()throws Exception{
+  var change=constrainedGrant(PermissionProposalService.READ);
+  var active=registry.load("permissions",1);
+  var grants=new ArrayList<>(active.grants());
+  grants.add(change.grant());
+  var candidate=new PolicyBundle("permissions",2,now,active.capabilities(),grants);
+  var hash=new CanonicalHash(json);
+  var id=UUID.randomUUID();
+  db.sql("""
+      insert into ouf_authorization.permission_proposal(proposal_id,tenant_id,proposed_by,idempotency_key,
+        request_hash,base_active_ref,base_hash,proposed_hash,proposed_policy,change_payload,expires_at)
+      values(:id,:tenant,:subject,'legacy',:request,'permissions:1',:base,:hash,
+        cast(:policy as jsonb),cast(:change as jsonb),clock_timestamp()+interval '15 minutes')
+      """).param("id",id).param("tenant",proposer.tenantId()).param("subject",proposer.subjectId())
+      .param("request",hash.of(change)).param("base",hash.of(active)).param("hash",hash.of(candidate))
+      .param("policy",json.writeValueAsString(candidate)).param("change",json.writeValueAsString(change)).update();
+  var card=proposals.card(root,id);
+  assertThat(card.constraintViolations()).hasSize(2);
+  var confirmation=new PermissionProposalService.Confirmation(card.proposedHash());
+  assertThatThrownBy(()->proposals.decide(root,id,0,confirmation,true)).hasMessageContaining("Correggere i vincoli");
+  assertThat(proposals.decide(root,id,0,confirmation,false).state()).isEqualTo("REJECTED");
+  assertThat(registry.active().orElseThrow().version()).isEqualTo(1);
+ }
+
+ @Test void directGrantRejectsKnownMissingAttributesAndWarnsForUndeclaredCapability()throws Exception{
+  delegatedPost("propose",PermissionProposalService.PROPOSE,constrainedGrant(PermissionProposalService.READ))
+      .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("AUTH_GRANT_CONSTRAINTS_INAPPLICABLE"))
+      .andExpect(jsonPath("$.violations[0].grantId").value("direct")).andExpect(jsonPath("$.violations[0].role").isEmpty());
+  delegatedPost("propose",PermissionProposalService.PROPOSE,constrainedGrant("ouf.system.status")).andExpect(status().isOk())
+      .andExpect(jsonPath("$.constraintWarnings.length()").value(2))
+      .andExpect(jsonPath("$.constraintWarnings[0].grantId").value("direct"))
+      .andExpect(jsonPath("$.constraintWarnings[0].kind").value("UNVERIFIABLE"));
+ }
+
  @Test void releaseRegistersOnlyNewDescriptorsAndSecondStartupIsReadOnly()throws Exception{
   for(String manifest:List.of("chatbot-source-review-capabilities.json","r4a-semantic-human-capabilities.json")){
    try(var input=new org.springframework.core.io.ClassPathResource("catalogue/"+manifest).getInputStream()){
@@ -298,12 +431,199 @@ class PermissionProposalRuntimeTest {
   // Roll back the release independently of the pre-existing registration in this test transaction.
   var attempt=new TransactionTemplate(transactions);
   attempt.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
-  assertThatThrownBy(()->attempt.executeWithoutResult(tx->release.run(null))).hasMessage("AUTH_RELEASE_CAPABILITY_COLLISION "+DISCOVERY);
+  assertThatThrownBy(()->attempt.executeWithoutResult(tx->release.run(null)))
+      .hasMessage("AUTH_RELEASE_CAPABILITY_COLLISION "+DISCOVERY+" revision 1")
+      .hasCauseInstanceOf(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class);
   assertThat(db.sql("select descriptor->>'operation' from ouf_authorization.capability_registration where capability_id=:id")
       .param("id",DISCOVERY).query(String.class).single()).isEqualTo("READ");
   assertThat(db.sql("select count(*) from ouf_authorization.capability_registration where registered_by like 'release:%'")
       .query(Long.class).single()).isZero();
  }
+
+ @Test void releaseRegistersHumanIncidentExplain()throws Exception{
+  String id="operations.incident.explain";
+  release.run(null);
+
+  String descriptor=db.sql("""
+      select descriptor::text from ouf_authorization.capability_registration
+      where capability_id=:id and owner_ref='ingestion'
+        and registered_by='release:catalogue/chatbot-source-review-capabilities.json'
+      """).param("id",id).query(String.class).single();
+  assertThat(json.readValue(descriptor,CapabilityDescriptor.class))
+      .isEqualTo(new CapabilityDescriptor(id,"READ",id,Set.of(PrincipalContext.ActorType.HUMAN)));
+ }
+
+ @Test void releaseStartsWithTheHistoricalRelatedSearchRegistration(){
+  String id="urban.object.related_search";
+  admin.register("udp",new CapabilityDescriptor(id,"SEARCH",id,
+      Set.of(PrincipalContext.ActorType.SERVICE,PrincipalContext.ActorType.AI_AGENT)),actor(root));
+  var historical=db.sql("""
+      select owner_ref,descriptor::text as descriptor,registered_by,registered_at
+      from ouf_authorization.capability_registration where capability_id=:id
+      """).param("id",id).query();
+  var before=historical.listOfRows();
+  assertThat(before).hasSize(1);
+
+  release.run(null);
+
+  assertThat(historical.listOfRows()).isEqualTo(before);
+  assertThat(db.sql("select revision from ouf_authorization.capability_descriptor_registry where capability_id=:id")
+      .param("id",id).query(Long.class).list()).containsExactly(1L);
+  assertThat(db.sql("""
+      select capability_id from ouf_authorization.capability_registration
+      where capability_id='operations.incident.explain' and registered_by like 'release:%'
+      """).query(String.class).optional()).contains("operations.incident.explain");
+ }
+
+ @Test void registrationIsContiguousImmutableAndIdempotentByRevision(){
+  var v1=descriptors.getLast();
+  var v2=new CapabilityDescriptor(v1.capabilityId(),v1.operation(),v1.requiredScope(),
+      Set.of(PrincipalContext.ActorType.HUMAN,PrincipalContext.ActorType.SERVICE),2L);
+  var v3=new CapabilityDescriptor(v2.capabilityId(),v2.operation(),v2.requiredScope(),v2.allowedActors(),3L);
+  assertThatThrownBy(()->admin.register("authorization",v3,actor(root))).hasMessage("AUTH_CAPABILITY_REVISION_OUT_OF_SEQUENCE");
+  assertThatThrownBy(()->admin.register("other-owner",v2,actor(root))).hasMessage("AUTH_CAPABILITY_OWNER_MISMATCH");
+  admin.register("authorization",v2,actor(root));
+  String registryRows="""
+      select revision, owner_ref, descriptor::text, registered_by, registered_at
+      from ouf_authorization.capability_descriptor_registry where capability_id=:id order by revision
+      """;
+  var before=db.sql(registryRows).param("id",v1.capabilityId()).query().listOfRows();
+  admin.register("authorization",v1,actor(root));
+  admin.register("authorization",v2,actor(root));
+  var conflicting=new CapabilityDescriptor(v2.capabilityId(),v2.operation(),"other.scope",v2.allowedActors(),2L);
+  assertThatThrownBy(()->admin.register("authorization",conflicting,actor(root))).hasMessage("AUTH_CAPABILITY_REVISION_COLLISION");
+  assertThat(db.sql(registryRows).param("id",v1.capabilityId()).query().listOfRows()).isEqualTo(before);
+  assertThat(before).extracting(row->row.get("revision")).containsExactly(1L,2L);
+  assertThat(before).extracting(row->row.get("registered_by")).containsOnly(root.subjectId());
+  assertThat(db.sql("select count(*) from ouf_authorization.admin_audit where action='REGISTER_CAPABILITY' and target_ref=:target")
+      .param("target",v2.capabilityId()+":2").query(Long.class).single()).isEqualTo(1);
+  assertThatThrownBy(()->db.sql("""
+      insert into ouf_authorization.capability_revision(capability_id,revision,descriptor,registered_by)
+      values (:id,4,jsonb_build_object('capabilityId',cast(:id as text),'revision',4),'fixture')
+      """).param("id",v1.capabilityId()).update()).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+  assertThatThrownBy(()->db.sql("delete from ouf_authorization.capability_revision where capability_id=:id")
+      .param("id",v1.capabilityId()).update()).hasRootCauseInstanceOf(java.sql.SQLException.class)
+      .hasMessageContaining("authorization history is append-only");
+  admin.register("authorization",v3,actor(root));
+  assertThat(registry.load("permissions",1).capabilities()).contains(v1).doesNotContain(v2,v3);
+ }
+
+ @Test void bridgeBlocksV2PublicationAndStillReadsAnImportedActiveV2()throws Exception{
+  var v1=descriptors.getLast();
+  var id=v1.capabilityId();
+  var v2=new CapabilityDescriptor(id,v1.operation(),"fixture.v2.scope",v1.allowedActors(),2L);
+  admin.register("authorization",v2,actor(root));
+  var base=registry.load("permissions",1);
+  var revised=base.capabilities().stream().map(c->c.equals(v1)?v2:c).toList();
+  var change=change();
+  var upsert=new PermissionProposalService.Change(change.operation(),change.grantId(),change.grant(),change.reason(),null,Map.of(id,2L));
+  var role=adminRole(List.of(id));
+  var replaceRoles=new PermissionProposalService.Change(role.operation(),null,null,role.reason(),role.roleCatalogue(),Map.of(id,2L));
+  var code="AUTH_CAPABILITY_REVISION_BRIDGE_BLOCKED";
+  for(var selected:List.of(upsert,replaceRoles)){
+   delegatedPost("propose",PermissionProposalService.PROPOSE,selected)
+       .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(code));
+  }
+  assertThat(db.sql("select count(*) from ouf_authorization.permission_proposal").query(Long.class).single()).isZero();
+
+  var grants=new ArrayList<>(base.grants());
+  grants.add(change.grant());
+  var candidate=new PolicyBundle(base.bundleId(),2,now,revised,grants);
+  var draft=admin.create(candidate,actor(root));
+  assertThatThrownBy(()->admin.publish(draft.id(),draft.revision(),actor(root))).hasMessage(code);
+  assertThat(admin.get(draft.id()).state()).isEqualTo("DRAFT");
+  assertThatThrownBy(()->registry.publishAndActivate(candidate,"fixture")).hasMessage(code);
+
+  // A proposal can already be pending when the bridge starts.
+  var hash=new CanonicalHash(json);
+  var pending=UUID.randomUUID();
+  var proposedHash=hash.of(candidate);
+  db.sql("""
+      insert into ouf_authorization.permission_proposal(proposal_id,tenant_id,proposed_by,idempotency_key,
+        request_hash,base_active_ref,base_hash,proposed_hash,proposed_policy,change_payload,expires_at)
+      values(:id,:tenant,:subject,'fixture-pending',:request,'permissions:1',:base,:hash,
+        cast(:policy as jsonb),cast(:change as jsonb),clock_timestamp()+interval '15 minutes')
+      """).param("id",pending).param("tenant",proposer.tenantId()).param("subject",proposer.subjectId())
+      .param("request",hash.of(upsert)).param("base",hash.of(base)).param("hash",proposedHash)
+      .param("policy",json.writeValueAsString(candidate)).param("change",json.writeValueAsString(upsert)).update();
+  http.perform(post(THS+pending+"/confirm").with(oauth2Login().clientRegistration(registration)).with(csrf())
+      .header("If-Match","\"0\"").contentType(MediaType.APPLICATION_JSON)
+      .content(json.writeValueAsBytes(new PermissionProposalService.Confirmation(proposedHash))))
+      .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(code));
+  assertThat(proposals.status(proposer,pending).state()).isEqualTo("PENDING");
+  assertThat(registry.active().orElseThrow().version()).isEqualTo(1);
+  assertThat(db.sql("select count(*) from ouf_authorization.policy_bundle").query(Long.class).single()).isEqualTo(1);
+
+  var explicitV1=new PermissionProposalService.Change(change.operation(),change.grantId(),change.grant(),change.reason(),null,Map.of(id,1L));
+  var receipt=proposals.propose(proposer,explicitV1,"fixture-v1");
+  var card=proposals.card(root,receipt.proposalId());
+  assertThat(proposals.decide(root,receipt.proposalId(),receipt.revision(),
+      new PermissionProposalService.Confirmation(card.proposedHash()),true).state()).isEqualTo("PUBLISHED");
+  var payload=db.sql("select bundle_payload::text from ouf_authorization.policy_bundle where version=2").query(String.class).single();
+  assertThat(payload).doesNotContain("\"revision\"");
+  assertThat(registry.load(base.bundleId(),2).capabilities()).contains(v1).doesNotContain(v2);
+
+  // Import the bundle of a release that already supports v2 publication.
+  var imported=new PolicyBundle(base.bundleId(),3,now,revised,grants);
+  db.sql("""
+      insert into ouf_authorization.policy_bundle(bundle_id,version,published_at,published_by,content_hash,bundle_payload)
+      values('permissions',3,clock_timestamp(),'fixture',:hash,cast(:policy as jsonb))
+      """).param("hash",hash.of(imported)).param("policy",json.writeValueAsString(imported)).update();
+  assertThatThrownBy(()->registry.activate(base.bundleId(),3)).hasMessage(code);
+  assertThat(registry.active().orElseThrow().version()).isEqualTo(2);
+  db.sql("update ouf_authorization.active_policy_bundle set version=3 where singleton_key=true").update();
+  delegatedPost("read",PermissionProposalService.READ,Map.of("view","CAPABILITIES")).andExpect(status().isOk())
+      .andExpect(jsonPath("$[?(@.capabilityId == '"+id+"')].revision",org.hamcrest.Matchers.contains(2)));
+  var principal=person(proposer.subjectId(),proposer.tenantId(),Set.of(),Set.of(v2.requiredScope()));
+  var resource=new ResourceContext("capability",null,principal.tenantId(),null,Map.of());
+  assertThat(registry.authorizeActive(principal,resource,id,"READ",Instant.now()).allowed()).isTrue();
+  assertThatThrownBy(()->proposals.propose(proposer,change,"fixture-inherits-v2")).hasMessage(code);
+ }
+
+ @Test void proposalRejectsNonIntegerCapabilityRevisionsBeforeCoercion()throws Exception{
+  var change=change();
+  var arguments=(com.fasterxml.jackson.databind.node.ObjectNode)json.valueToTree(change);
+  var selections=arguments.putObject("capabilityRevisions");
+  for(var raw:List.of("2.9","1.0","\"1\"","true","null","0","-1","9223372036854775808")){
+   selections.set(change.grant().capabilityId(),json.readTree(raw));
+   delegatedPost("propose",PermissionProposalService.PROPOSE,arguments)
+       .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AUTH_CAPABILITY_REVISION_INVALID"));
+  }
+  selections.put(change.grant().capabilityId(),1);
+  delegatedPost("propose",PermissionProposalService.PROPOSE,arguments).andExpect(status().isOk());
+  assertThat(db.sql("select count(*) from ouf_authorization.permission_proposal").query(Long.class).single()).isEqualTo(1);
+ }
+
+ @Test void proposalRejectsDuplicateCapabilityRevisionKeys()throws Exception{
+  var change=change();
+  var arguments=(com.fasterxml.jackson.databind.node.ObjectNode)json.valueToTree(change);
+  var id=change.grant().capabilityId();
+  arguments.putObject("capabilityRevisions").put(id,1);
+  var revision="\""+id+"\":1";
+  byte[] body=json.writeValueAsString(Map.of("Arguments",arguments))
+      .replace(revision,revision+".9,"+revision).getBytes(StandardCharsets.UTF_8);
+  http.perform(post(API+"propose").contentType(MediaType.APPLICATION_JSON).content(body)
+      .header("X-OUF-Authorization-Receipt",receipt("propose",PermissionProposalService.PROPOSE,body,now.plusSeconds(30).getEpochSecond())))
+      .andExpect(status().isBadRequest());
+  assertThat(db.sql("select count(*) from ouf_authorization.permission_proposal").query(Long.class).single()).isZero();
+ }
+
+ @Test void descriptorUpgradeStopsBeforeChangingAnotherTenantsGrantSemantics(){
+  var v1=descriptors.getLast();
+  var v2=new CapabilityDescriptor(v1.capabilityId(),v1.operation(),"new.scope",v1.allowedActors(),2L);
+  admin.register("authorization",v2,actor(root));
+  var current=registry.load("permissions",1);
+  var grants=new ArrayList<>(current.grants());
+  grants.add(new Grant("other-status",v1.capabilityId(),"other-tenant","reader",null,null,now.minusSeconds(5),now.plusSeconds(3600)));
+  var base=new PolicyBundle(current.bundleId(),2,now,current.capabilities(),grants);
+  registry.publishAndActivate(base,"fixture");
+  var revised=base.capabilities().stream().map(c->c.equals(v1)?v2:c).toList();
+  assertThatThrownBy(()->admin.create(new PolicyBundle(base.bundleId(),3,now,revised,grants),actor(root)))
+      .hasMessage("AUTH_OTHER_TENANT_DESCRIPTORS_PROTECTED");
+  assertThat(registry.active().orElseThrow().version()).isEqualTo(base.version());
+  assertThat(registry.load(base.bundleId(),base.version()).capabilities()).contains(v1).doesNotContain(v2);
+ }
+
  @Test void releaseDescriptorsAndCompiledGrantsEnterActiveInOneThsPublication()throws Exception{
   verifyReleaseProposal(List.of("ouf.system.status"),DISCOVERY_DESCRIPTORS);
  }

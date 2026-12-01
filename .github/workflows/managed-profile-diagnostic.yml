@@ -5,6 +5,15 @@ jobs:
   diagnostic-contract:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    env:
+      MAVEN_OPTS: >-
+        -Daether.transport.http.retryHandler.count=5
+        -Daether.transport.http.retryHandler.interval=5000
+        -Daether.transport.http.retryHandler.intervalMax=1800000
+        -Daether.transport.http.retryHandler.serviceUnavailable=429,502,503,504
+        -Daether.connector.http.retryHandler.count=5
+        -Daether.connector.http.retryHandler.interval=5000
+        -Daether.connector.http.retryHandler.serviceUnavailable=429,503
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false}

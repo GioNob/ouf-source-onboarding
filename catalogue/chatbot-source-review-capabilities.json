@@ -75,5 +75,16 @@
         "HUMAN"
       ]
     }
+  },
+  {
+    "ownerRef": "ingestion",
+    "descriptor": {
+      "capabilityId": "operations.incident.explain",
+      "operation": "READ",
+      "requiredScope": "operations.incident.explain",
+      "allowedActors": [
+        "HUMAN"
+      ]
+    }
   }
 ]

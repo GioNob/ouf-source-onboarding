@@ -11,21 +11,27 @@ export const caps = {
   preview: 'ouf.managed-source.preview', create: 'ouf.managed-source.onboarding.create',
   prepare: 'ouf.managed-source.onboarding.review.prepare', write: 'ouf.onboarding.configuration.write',
 };
+export const authorizationCaps = {
+  admin: 'authorization.policy.admin', read: 'authorization.permissions.read',
+  propose: 'authorization.permissions.propose', status: 'authorization.proposal.read',
+};
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const encode = object => Buffer.from(JSON.stringify(object)).toString('base64url');
 const audience = 'ci-onboarding';
 const client = 'ouf-ths';
 const callback = app + '/login/oauth2/code/' + client;
 
-export function policy() {
+export function policy(withAuthorization = false) {
   const now = Date.now();
+  const capabilities = withAuthorization ? {...caps, ...authorizationCaps} : caps;
   return {
     bundleId: 'ci-return', version: 1, publishedAt: new Date(now).toISOString(),
-    capabilities: Object.values(caps).map(capabilityId => ({
-      capabilityId, operation: capabilityId === caps.preview ? 'READ' : 'COMMAND',
+    capabilities: Object.values(capabilities).map(capabilityId => ({
+      capabilityId, operation: capabilityId === authorizationCaps.admin ? 'EXECUTE'
+        : [caps.preview, authorizationCaps.read, authorizationCaps.status].includes(capabilityId) ? 'READ' : 'COMMAND',
       requiredScope: capabilityId, allowedActors: ['HUMAN'],
     })),
-    grants: Object.values(caps).map(capabilityId => ({
+    grants: Object.values(capabilities).map(capabilityId => ({
       grantId: 'ci-' + capabilityId, capabilityId, tenantId: tenant, subjectId: subject,
       validFrom: new Date(now - 60_000).toISOString(), validUntil: new Date(now + 3600_000).toISOString(),
     })),
@@ -48,14 +54,16 @@ export async function startFixture() {
   }
   function bearer() {
     return jwt({aud: audience, tenant_id: tenant, acr: 'ci-human', ouf_actor_type: 'HUMAN',
-      scope: Object.values(caps).join(' ')});
+      scope: [...Object.values(caps), ...Object.values(authorizationCaps)].join(' ')});
   }
-  function receipt(path, capability, body, idempotencyKey) {
+  function receipt(path, capability, body, idempotencyKey, {caller = subject, authorization = false} = {}) {
     const now = Math.floor(Date.now() / 1000);
-    const payload = encode({v: 1, purpose: 'managed-file-owner', method: 'POST', path,
+    const purpose = authorization ? 'authorization-proposal-owner' : 'managed-file-owner';
+    const domain = authorization ? 'ouf-authorization-owner-v1.' : 'ouf-managed-file-owner-v1.';
+    const payload = encode({v: 1, purpose, method: 'POST', path,
       bodyHash: sha256(body), capability, iat: now, exp: now + 30, issuer, audience,
-      workload: 'ouf-mcp-server', subject, tenant, acr: 'ci-human', roles: '', scope: capability, idempotencyKey});
-    return payload + '.' + createHmac('sha256', key).update('ouf-managed-file-owner-v1.' + payload).digest('base64url');
+      workload: 'ouf-mcp-server', subject: caller, tenant, acr: 'ci-human', roles: '', scope: capability, idempotencyKey});
+    return payload + '.' + createHmac('sha256', key).update(domain + payload).digest('base64url');
   }
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, issuer);

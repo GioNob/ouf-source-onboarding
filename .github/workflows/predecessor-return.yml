@@ -6,10 +6,13 @@ on:
   workflow_dispatch:
     inputs:
       predecessor:
-        description: 'Sorgente, non governato. Seleziona matrix per tutti i predecessori storici oppure indica un singolo SHA.'
+        description: 'Indica uno SHA, matrix per la matrice da sorgente o governed per l’artefatto storico di Onboarding #81.'
         type: string
-        default: matrix
+        default: 'f0120913b826632cab075d11b34406e66aeb5b7d'
         required: true
+      predecessor_image:
+        description: Deployed predecessor OCI reference pinned by sha256 digest (optional, with a single commit SHA)
+        type: string
 
 permissions:
   contents: read
@@ -23,10 +26,10 @@ jobs:
       fail-fast: false
       matrix:
         predecessor: >-
-          ${{ fromJSON(github.event_name != 'workflow_dispatch' && '["governed"]' ||
-                      inputs.predecessor == 'matrix' && '["20e90de2","a54de876","9eeff596","82aabaa"]' ||
+          ${{ fromJSON((github.event_name != 'workflow_dispatch' || inputs.predecessor == 'matrix') &&
+                      '["a54de876","9eeff596","82aabaa","20e90de","5c35acc","f0120913b826632cab075d11b34406e66aeb5b7d"]' ||
                       format('[{0}]', toJSON(inputs.predecessor))) }}
-    # ONB-58P-01 / D-080: immagine governata di Onboarding #81 in esercizio (DN-L1-4).
+    # ONB-58P-01 / D-080: artefatto governato storico di Onboarding #81 (DN-L1-4).
     env:
       PREDECESSOR_COMMIT: '20e90de2d8e6aee541243de2abba5a235adb1def'
       PREDECESSOR_RUN: '45386515847'
@@ -54,17 +57,55 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Validate the predecessor image selection
+        if: github.event_name == 'workflow_dispatch' && inputs.predecessor_image != '' && (inputs.predecessor == 'matrix' || inputs.predecessor == 'governed')
+        run: |
+          echo 'predecessor_image requires a single predecessor commit SHA' >&2
+          exit 1
       - name: 'Verify and load the governed image of Onboarding #81'
-        if: github.event_name != 'workflow_dispatch'
+        if: matrix.predecessor == 'governed'
         id: governed
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/predecessor-image.py >> "$GITHUB_OUTPUT"
-      - name: Build the candidate and exercise the return on candidate data
+      - uses: actions/cache/restore@v4
+        id: maven-cache
+        with:
+          path: ~/.m2/repository
+          # v2 excludes empty archives saved by failed builds. Module CI can seed a cold matrix entry.
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-v2-${{ hashFiles('**/pom.xml') }}-${{ matrix.predecessor }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-v2-${{ hashFiles('**/pom.xml') }}-${{ matrix.predecessor }}-
+            ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-${{ hashFiles('**/pom.xml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-v2-${{ hashFiles('**/pom.xml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-
+      - name: Resolve both images and exercise the return on candidate data
         env:
-          PREDECESSOR_MODE: ${{ github.event_name == 'workflow_dispatch' && 'source' || 'governed' }}
-          PREDECESSOR: ${{ github.event_name == 'workflow_dispatch' && matrix.predecessor || env.PREDECESSOR_COMMIT }}
+          PREDECESSOR_MODE: ${{ matrix.predecessor == 'governed' && 'governed' || 'source' }}
+          PREDECESSOR: ${{ matrix.predecessor == 'governed' && env.PREDECESSOR_COMMIT || matrix.predecessor }}
+          PREDECESSOR_IMAGE: ${{ inputs.predecessor_image }}
           LOADED_PREDECESSOR_IMAGE: ${{ steps.governed.outputs.image }}
           CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           OUF_ONB_DB_PASSWORD: local-ci-only
+          MAVEN_OPTS: >-
+            -Daether.connector.http.retryHandler.count=5
+            -Daether.connector.http.retryHandler.interval=5000
+            -Daether.connector.http.retryHandler.intervalMax=1800000
+            -Daether.connector.http.retryHandler.serviceUnavailable=429,503
         run: bash scripts/ci/predecessor-return.sh
+      - name: Check for reusable Maven artifacts
+        id: maven-cache-contents
+        if: ${{ !cancelled() && steps.maven-cache.outcome == 'success' && steps.maven-cache.outputs.cache-hit != 'true' }}
+        run: |
+          repository="${CI_MAVEN_REPOSITORY:-$HOME/.m2/repository}"
+          if [[ -d "$repository" ]]; then
+            artifact=$(find "$repository" -type f \( -name '*.pom' -o -name '*.jar' \) -print -quit)
+            if [[ -n "$artifact" ]]; then
+              echo 'has-artifacts=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && steps.maven-cache-contents.outputs.has-artifacts == 'true' }}
+        with:
+          path: ~/.m2/repository
+          key: ${{ steps.maven-cache.outputs.cache-primary-key }}

@@ -158,6 +158,32 @@ class ManagedPreviewPagingTest {
     assertThat(layerPage.path("columns").get(0).path("distinctValuesCursor").asText()).isNotEmpty();
   }
 
+  @Test void d080_rejectedGeoPackageLayerKeepsPreviewAndValidLayerPagingAvailable() throws Exception {
+    var preview = preview(List.of());
+    preview.put("format", "GEOPACKAGE");
+    var rejected = Map.of("layer", "invalid", "unitRef", "layer:0", "status", "REJECTED",
+        "rejection", Map.of("code", "GPKG_GEOMETRY_3D"));
+    var roads = Map.of("layer", "roads", "unitRef", "layer:1", "columns", preview(List.of("code")).get("columns"));
+    preview.put("metadata", Map.of("layers", List.of(rejected, roads), "rejectedLayers", List.of(rejected)));
+    var values = Map.of("roads", Map.of("code", List.of("r1")));
+    var paging = paging(DEFAULT_BUDGET, NOW);
+
+    var profile = body(paging.profile(preview, null, values, TENANT, SUBJECT), DEFAULT_BUDGET);
+    var layers = profile.path("metadata").path("layers");
+    assertThat(layers.size()).isEqualTo(2);
+    assertThat(layers.get(0).path("unitRef").asText()).isEqualTo("layer:0");
+    assertThat(layers.get(0).path("status").asText()).isEqualTo("REJECTED");
+    assertThat(layers.get(0).path("rejection").path("code").asText()).isEqualTo("GPKG_GEOMETRY_3D");
+    assertThat(layers.get(0).path("columns")).isEqualTo(json.createArrayNode());
+    assertThat(layers.get(1).path("unitRef").asText()).isEqualTo("layer:1");
+
+    var page = body(paging.columns(preview, values, TENANT, SUBJECT, "roads", 0, 1, null), DEFAULT_BUDGET);
+    assertThat(page.path("schemaHash").asText()).startsWith("sha256:");
+    assertThat(page.path("schemaHash")).isEqualTo(profile.path("schemaHash"));
+    assertThat(page.path("columns").get(0).path("name").asText()).isEqualTo("code");
+    assertThat(page.path("columns").get(0).path("distinctValues").get(0).asText()).isEqualTo("r1");
+  }
+
   @Test void d084_40f_05_retainedMetadataFallbackKeepsWholeColumnsAndCounts() throws Exception {
     int budget = 8192;
     var paging = paging(budget, NOW);
@@ -180,6 +206,22 @@ class ManagedPreviewPagingTest {
     }
     var next = body(paging.columns(preview, Map.of(), TENANT, SUBJECT, null, offset, 128, null), budget);
     assertThat(next.path("columns").get(0).path("name").asText()).isEqualTo(names.get(offset));
+  }
+
+  @Test void f1_01_csvProfileAndColumnsFingerprints() {
+    var raw = new ManagedFileProfiler().profile("id;email\n1;a@example.test\n2;\n".getBytes(java.nio.charset.StandardCharsets.UTF_8), "text/csv");
+    var hashes = new CanonicalHash(json);
+    assertThat(hashes.of(json.convertValue(raw, Map.class))).isEqualTo("sha256:6794ebaf11a479b52fc0607d280f6329788d34bb693ce96790a2e1fb5c1ed30c");
+    var preview = new LinkedHashMap<String,Object>();
+    preview.put("assetId", UUID.fromString("00000000-0000-4000-8000-000000000001"));
+    preview.put("profileId", UUID.fromString("00000000-0000-4000-8000-000000000002"));
+    preview.put("profileVersion", 1);
+    preview.put("format", raw.format());
+    preview.put("columns", json.convertValue(raw.columns(), List.class));
+    preview.put("metadata", raw.metadata());
+    var page = paging(DEFAULT_BUDGET, NOW).columns(preview, raw.distinctCellValues(), TENANT, SUBJECT, null, 0, 128, null);
+    assertThat(page.get("schemaHash")).isEqualTo("sha256:da3d063f0d8675dce286960c91f2bddbab14f680be997337ea6c512fd4e17729");
+    assertThat(hashes.of(page)).isEqualTo("sha256:2379500294d3712e9f9d49006efc30c78053c00a731a1c34269758ccb1f81593");
   }
 
   private static Map<String,Object> preview(List<String> names) {
