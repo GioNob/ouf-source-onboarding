@@ -25,7 +25,7 @@ test('permission review binds explicit human confirmation to hash, revision and 
  code=200;await page.goto(url);await page.locator('#reject:not([disabled])').waitFor();await page.locator('#reject').click();await page.locator('#status').filter({hasText:'Proposta rifiutata'}).waitFor();assert.equal(sent.url.endsWith('/reject'),true);
  assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0]);fs.mkdirSync('target/browser-evidence',{recursive:true});await page.screenshot({path:'target/browser-evidence/permission-review.png',fullPage:true});
  card.afterRoles={issuer:'https://iam.example',roles:[{roleId:'operator',displayName:'<img src=x onerror=alert(1)>',permissions:[{capabilityId:'ouf.system.status',constraints:{allowedDetailLevels:['PUBLIC_OPERATIONAL']}}]}],assignments:[{roleId:'operator',subjectId:'nominal-person',validFrom:'2026-09-20',validUntil:'2027-09-20'},{roleId:'operator',externalRoleRef:'ente:it',validFrom:'2026-09-20',validUntil:'2027-09-20'}]};
- card.addedCapabilities=[{capabilityId:'ouf.semantic.discovery.status',operation:'READ',requiredScope:'ouf.semantic.discovery',allowedActors:['HUMAN','SERVICE']}];
+ card.addedCapabilities=[{capabilityId:'ouf.semantic.discovery.status',operation:'READ',requiredScope:'ouf.semantic.discovery',allowedActors:['HUMAN','SERVICE'],revision:2}];
  card.afterRoles.roles[0].permissions.push({capabilityId:'ouf.semantic.discovery.status',constraints:null});
  card.constraintWarnings=[
   {role:'operator',grantId:null,capabilityId:'ouf.semantic.search',field:'allowedDataLabels',missingResourceAttribute:'dataAccessLabel',kind:'INERT_UNCHANGED'},
@@ -37,10 +37,10 @@ test('permission review binds explicit human confirmation to hash, revision and 
  const rows=warnings.locator('tbody tr');
  assert.deepEqual(await rows.first().locator('td').allTextContents(),['operator','—','ouf.semantic.search','allowedDataLabels','dataAccessLabel','L’owner non fornisce questo attributo: il permesso con questo vincolo non concederà mai accesso.']);
  assert.match(await rows.nth(1).textContent(),/direct.*detailLevel.*Non verificabile/);
- const additions=page.getByRole('region',{name:'Capability aggiunte al catalogo attivo'});
+ const additions=page.getByRole('region',{name:'Descrittori aggiunti o aggiornati nel catalogo attivo'});
  assert.equal(await additions.isVisible(),true);
  assert.deepEqual(await additions.locator('h3').allTextContents(),['ouf.semantic.discovery.status']);
- assert.deepEqual(await additions.locator('dd').allTextContents(),['READ','ouf.semantic.discovery','HUMAN, SERVICE']);
+ assert.deepEqual(await additions.locator('dd').allTextContents(),['2','READ','ouf.semantic.discovery','HUMAN, SERVICE']);
  await page.locator('#checked').check();await page.locator('#confirm').click();await page.locator('#status').filter({hasText:'Modifica pubblicata'}).waitFor();assert.deepEqual(sent.body,{expectedHash:'exact-hash'});await page.screenshot({path:'target/browser-evidence/role-review.png',fullPage:true});
  broken=true;await page.goto(url);await page.locator('#review:not([hidden])').waitFor();await page.locator('#checked').check();const beforePosts=posts;await page.locator('#confirm').click();await page.locator('#decision-status').filter({hasText:'esito non verificato'}).waitFor();assert.equal(posts,beforePosts+1);assert.equal(await page.locator('#confirm').isDisabled(),true);assert.doesNotMatch(await page.locator('#decision-status').textContent(),/non registrata/);
  broken=false;card.state='PUBLISHED';card.finalPolicyRef='policy:2';await page.goto(url);await page.locator('#decision-status').filter({hasText:'Modifica pubblicata'}).waitFor();assert.equal(await page.locator('#confirm').isDisabled(),true);

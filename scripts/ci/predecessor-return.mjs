@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {app, policy, sha256, startFixture} from './predecessor-fixture.mjs';
 import {createReturnSource, issuePicker, readPicker, verifyReturn, writePredecessor, writeCandidate} from './predecessor-scenario.mjs';
+import {verifyAuthorizationReturn, writeAuthorizationCandidate} from './predecessor-authorization.mjs';
 
 const [previous, candidate] = process.argv.slice(2);
 for (const id of [previous, candidate]) assert.match(id, /^sha256:[0-9a-f]{64}$/);
@@ -116,10 +117,15 @@ try {
   const predecessorHasDistinctValues = baselineVersion >= 45;
   const predecessorHasPicker = baselineVersion >= 46;
   const predecessorHasUnitBindings = baselineVersion >= 47;
+  const authorizationReturn = baselineVersion >= 49;
+  if (process.env.PREDECESSOR_IMAGE) assert.ok(authorizationReturn, 'deployed descriptor predecessor must support V49');
   // Seed only the isolated IAM policy; the runtime writes every onboarding row through HTTP.
-  const bundle = policy(), payload = JSON.stringify(bundle);
+  const bundle = policy(authorizationReturn), payload = JSON.stringify(bundle);
   assert.ok(!payload.includes("'"));
   sql(`begin;
+    ${authorizationReturn ? `insert into ouf_authorization.capability_registration(capability_id,owner_ref,descriptor,registered_by)
+      select c->>'capabilityId','ci-fixture',c,'ci-fixture' from jsonb_array_elements('${payload}'::jsonb->'capabilities') c
+      on conflict (capability_id) do nothing;` : ''}
     insert into ouf_authorization.policy_bundle(bundle_id,version,published_at,published_by,content_hash,bundle_payload)
       values ('ci-return',1,'${bundle.publishedAt}','ci-fixture','sha256:${sha256(payload)}','${payload}'::jsonb);
     insert into ouf_authorization.active_policy_bundle(singleton_key,bundle_id,version) values(true,'ci-return',1);
@@ -151,6 +157,10 @@ try {
   const pickerEvidence = pickerRow();
   assert.equal(JSON.parse(pickerEvidence).handoff_id, issued.handoffId);
   const result = await writeCandidate(fixture, seed);
+  const authorizationProof = authorizationReturn ? await writeAuthorizationCandidate(fixture) : null;
+  const authorizationEvidence = () => sql("select to_jsonb(r)::text from ouf_authorization.capability_revision r where r.capability_id='authorization.permissions.read'");
+  const revisionEvidence = authorizationReturn ? authorizationEvidence() : null;
+  if (authorizationReturn) assert.equal(JSON.parse(revisionEvidence).revision, 2);
   function distinctProfile(profileId) {
     assert.match(profileId, /^[0-9a-f-]{36}$/);
     return sql(`select coalesce(distinct_cell_values, 'NULL') from ouf_onboarding.file_profile where profile_id='${profileId}'`);
@@ -176,6 +186,13 @@ try {
   docker('start', old);
   assert.equal(docker('inspect', '-f', '{{.Image}}', old), previous);
   await ready(old, 'predecessor return on candidate data');
+  if (authorizationProof) {
+    await verifyAuthorizationReturn(fixture, authorizationProof);
+    assert.equal(authorizationEvidence(), revisionEvidence);
+    assert.equal(sql(`select count(*) from ouf_authorization.policy_bundle p,
+      jsonb_array_elements(p.bundle_payload->'capabilities') c where c ? 'revision'`), '0', 'every published bundle remains v1-compatible');
+    console.log('D-080 PASS: predecessor read, replayed and published authorization proposals with v1 and preserved the inactive revision');
+  }
   const oldObservation = await readPicker(fixture, issued.handoffId);
   assert.equal(oldObservation.status, 'PENDING');
   if (predecessorHasPicker) {

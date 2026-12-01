@@ -13,13 +13,26 @@ public final class AuthorizationPolicy {
             String capabilityId,
             String operation,
             String requiredScope,
-            Set<PrincipalContext.ActorType> allowedActors) {
+            Set<PrincipalContext.ActorType> allowedActors,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            Long revision) {
+        public CapabilityDescriptor(String capabilityId, String operation, String requiredScope,
+                                    Set<PrincipalContext.ActorType> allowedActors) {
+            this(capabilityId, operation, requiredScope, allowedActors, null);
+        }
+
         public CapabilityDescriptor {
             capabilityId = require(capabilityId, "capabilityId");
             operation = require(operation, "operation");
             requiredScope = require(requiredScope, "requiredScope");
             allowedActors = allowedActors == null ? Set.of() : java.util.Collections.unmodifiableSet(new java.util.TreeSet<>(allowedActors));
+            if (revision != null) {
+                if (revision < 1) throw new IllegalArgumentException("capability revision must be positive");
+                if (revision == 1) revision = null; // Preserve v1 wire bytes and hashes.
+            }
         }
+
+        public long descriptorRevision() { return revision == null ? 1 : revision; }
     }
 
     public record Grant(
