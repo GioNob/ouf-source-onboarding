@@ -79,6 +79,8 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-${{ hashFiles('**/pom.xml') }}-
             ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-v2-${{ hashFiles('**/pom.xml') }}-
             ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-
+      - name: Drop cached Maven resolution failures
+        run: find ~/.m2/repository \( -name '*.lastUpdated' -o -name 'resolver-status.properties' \) -delete 2>/dev/null || true
       - name: Resolve both images and exercise the return on candidate data
         env:
           PREDECESSOR_MODE: ${{ matrix.predecessor == 'governed' && 'governed' || 'source' }}
