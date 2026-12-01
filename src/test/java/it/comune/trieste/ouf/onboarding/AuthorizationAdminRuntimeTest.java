@@ -114,6 +114,23 @@ class AuthorizationAdminRuntimeTest {
   http.perform(post(root+"/policies").with(actor("HUMAN",true)).contentType(MediaType.APPLICATION_JSON)
       .content(json.writeValueAsBytes(draft))).andExpect(status().isOk());
  }
+ @Test void adminRejectsDuplicateCapabilityRevisionKeys()throws Exception{
+  register();
+  var descriptor=(ObjectNode)json.valueToTree(cap());
+  descriptor.put("revision",2);
+  var registration=json.writeValueAsString(Map.of("ownerRef","udp","descriptor",descriptor))
+      .replace("\"revision\":2","\"revision\":2.9,\"revision\":2");
+  var draft=(ObjectNode)json.valueToTree(policy(1));
+  ((ObjectNode)draft.path("capabilities").path(0)).put("revision",1);
+  var policy=json.writeValueAsString(draft).replace("\"revision\":1","\"revision\":1.9,\"revision\":1");
+  http.perform(post(root+"/capabilities").with(actor("HUMAN",true)).contentType(MediaType.APPLICATION_JSON)
+      .content(registration)).andExpect(status().isBadRequest());
+  http.perform(post(root+"/policies").with(actor("HUMAN",true)).contentType(MediaType.APPLICATION_JSON)
+      .content(policy)).andExpect(status().isBadRequest());
+  var id=create(1).path("id").asText();
+  http.perform(put(root+"/policies/"+id).with(actor("HUMAN",true)).header("If-Match","\"0\"")
+      .contentType(MediaType.APPLICATION_JSON).content(policy)).andExpect(status().isBadRequest());
+ }
  @Test void concurrentPublishHasExactlyOneWinner()throws Exception{
   register();var a=new it.comune.trieste.ouf.onboarding.authorization.AuthorizationAdminService.Actor("admin","tenant-a","HUMAN","fixture:1","concurrency",SuperadminFixtures.principal("admin","HUMAN",Set.of("authorization.bootstrap")).context());
   var first=admin.create(policy(1),a);var second=admin.create(policy(2),a);

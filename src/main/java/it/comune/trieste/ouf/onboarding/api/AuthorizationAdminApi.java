@@ -1,11 +1,15 @@
 package it.comune.trieste.ouf.onboarding.api;
 
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import it.comune.trieste.ouf.authorization.*;
 import it.comune.trieste.ouf.authorization.AuthorizationPolicy.*;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationAdminService;
 import it.comune.trieste.ouf.onboarding.authorization.CapabilityRevision;
 import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import java.util.*;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
@@ -14,7 +18,16 @@ import org.springframework.web.server.ResponseStatusException;
 @RestController
 @RequestMapping("/api/trusted-human/v1/authorization")
 public class AuthorizationAdminApi {
- private final AuthorizationAdminService service;public AuthorizationAdminApi(AuthorizationAdminService service){this.service=service;}
+ private final AuthorizationAdminService service;
+ private final ObjectReader requestJson;
+ public AuthorizationAdminApi(AuthorizationAdminService service,ObjectMapper json){
+  this.service=service;
+  this.requestJson=json.reader().with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+ }
+ private JsonNode body(byte[] raw){
+  try{return requestJson.readTree(raw);}
+  catch(IOException e){throw new IllegalArgumentException("invalid body",e);}
+ }
  private AuthorizationAdminService.Actor actor(HttpServletRequest r,boolean write){
   try{
    if(service.bootstrapOpen()){
@@ -38,7 +51,9 @@ public class AuthorizationAdminApi {
  private long revision(String etag){if(etag==null||!etag.matches("\"[0-9]+\""))throw new ResponseStatusException(HttpStatus.PRECONDITION_REQUIRED,"AUTH_ETAG_REQUIRED");try{return Long.parseLong(etag.substring(1,etag.length()-1));}catch(NumberFormatException e){throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"AUTH_ETAG_INVALID");}}
  private ResponseEntity<AuthorizationAdminService.Draft> response(AuthorizationAdminService.Draft d){return ResponseEntity.ok().eTag(Long.toString(d.revision())).body(d);}
  public record Registration(String ownerRef,CapabilityDescriptor descriptor){}
- @PostMapping("/capabilities") @ResponseStatus(HttpStatus.CREATED) void register(@RequestBody JsonNode input,HttpServletRequest r){
+ @PostMapping(value="/capabilities",consumes={MediaType.APPLICATION_JSON_VALUE,"application/*+json"})
+ @ResponseStatus(HttpStatus.CREATED) void register(@RequestBody byte[] raw,HttpServletRequest r){
+  var input=body(raw);
   var a=actor(r,true);
   CapabilityRevision.requireJsonInteger(input.path("descriptor").path("revision"));
   var body=service.parse(input,Registration.class);
@@ -49,12 +64,27 @@ public class AuthorizationAdminApi {
   return service.parse(input,PolicyBundle.class);
  }
  @GetMapping("/capabilities") Object capabilities(@RequestParam(defaultValue="100") int limit,@RequestParam(defaultValue="0") int offset,HttpServletRequest r){actor(r,false);return service.capabilities(limit,offset);}
- @PostMapping("/policies") ResponseEntity<?> create(@RequestBody JsonNode p,HttpServletRequest r){var a=actor(r,true);return response(service.create(policy(p),a));}
+ @PostMapping(value="/policies",consumes={MediaType.APPLICATION_JSON_VALUE,"application/*+json"})
+ ResponseEntity<?> create(@RequestBody byte[] raw,HttpServletRequest r){
+  var input=body(raw);
+  var a=actor(r,true);
+  return response(service.create(policy(input),a));
+ }
  @GetMapping("/policies/active") ResponseEntity<?> active(HttpServletRequest r){var a=actor(r,false);return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.activePolicy(a));}
  @GetMapping("/policies/{id}") ResponseEntity<?> get(@PathVariable UUID id,HttpServletRequest r){var a=actor(r,false);return response(service.get(id,a));}
- @PutMapping("/policies/{id}") ResponseEntity<?> replace(@PathVariable UUID id,@RequestHeader(value="If-Match",required=false) String etag,@RequestBody JsonNode p,HttpServletRequest r){var a=actor(r,true);return response(service.replace(id,revision(etag),policy(p),a));}
+ @PutMapping(value="/policies/{id}",consumes={MediaType.APPLICATION_JSON_VALUE,"application/*+json"})
+ ResponseEntity<?> replace(@PathVariable UUID id,@RequestHeader(value="If-Match",required=false) String etag,@RequestBody byte[] raw,HttpServletRequest r){
+  var input=body(raw);
+  var a=actor(r,true);
+  return response(service.replace(id,revision(etag),policy(input),a));
+ }
  @DeleteMapping("/policies/{id}") ResponseEntity<?> abandon(@PathVariable UUID id,@RequestHeader(value="If-Match",required=false) String etag,HttpServletRequest r){var a=actor(r,true);return response(service.abandon(id,revision(etag),a));}
- @PutMapping("/policies/{id}/grants/{grantId}") ResponseEntity<?> grant(@PathVariable UUID id,@PathVariable String grantId,@RequestHeader(value="If-Match",required=false) String etag,@RequestBody com.fasterxml.jackson.databind.JsonNode grant,HttpServletRequest r){var a=actor(r,true);return response(service.grant(id,revision(etag),grantId,service.parse(grant,Grant.class),a));}
+ @PutMapping(value="/policies/{id}/grants/{grantId}",consumes={MediaType.APPLICATION_JSON_VALUE,"application/*+json"})
+ ResponseEntity<?> grant(@PathVariable UUID id,@PathVariable String grantId,@RequestHeader(value="If-Match",required=false) String etag,@RequestBody byte[] raw,HttpServletRequest r){
+  var input=body(raw);
+  var a=actor(r,true);
+  return response(service.grant(id,revision(etag),grantId,service.parse(input,Grant.class),a));
+ }
  @DeleteMapping("/policies/{id}/grants/{grantId}") ResponseEntity<?> revoke(@PathVariable UUID id,@PathVariable String grantId,@RequestHeader(value="If-Match",required=false) String etag,HttpServletRequest r){var a=actor(r,true);return response(service.grant(id,revision(etag),grantId,null,a));}
  @PostMapping("/policies/{id}:publish") ResponseEntity<?> publish(@PathVariable UUID id,@RequestHeader(value="If-Match",required=false) String etag,HttpServletRequest r){var a=actor(r,true);return response(service.publish(id,revision(etag),a));}
 }

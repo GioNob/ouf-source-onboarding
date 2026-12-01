@@ -1,6 +1,8 @@
 package it.comune.trieste.ouf.onboarding.api;
 
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import it.comune.trieste.ouf.onboarding.authorization.*;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.UUID;
@@ -10,13 +12,16 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/internal/v1/authorization/permissions")
 public class PermissionProposalApi {
- private final PermissionDelegationVerifier verifier;private final PermissionProposalService service;private final AuthorizationAdminService admin;private final ObjectMapper json;
- public PermissionProposalApi(PermissionDelegationVerifier verifier,PermissionProposalService service,AuthorizationAdminService admin,ObjectMapper json){this.verifier=verifier;this.service=service;this.admin=admin;this.json=json;}
+ private final PermissionDelegationVerifier verifier;private final PermissionProposalService service;private final AuthorizationAdminService admin;private final ObjectReader requestJson;
+ public PermissionProposalApi(PermissionDelegationVerifier verifier,PermissionProposalService service,AuthorizationAdminService admin,ObjectMapper json){
+  this.verifier=verifier;this.service=service;this.admin=admin;
+  this.requestJson=json.reader().with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+ }
  public record Query(String subjectId,String externalRoleRef,Integer limit,String after,String policyRef,String view){}
  public record Status(UUID proposalId){}
  private <T>T body(byte[] raw,Class<T> type){
   try{
-   var arguments=json.readTree(raw).required("Arguments");
+   var arguments=requestJson.readTree(raw).required("Arguments");
    if(type==PermissionProposalService.Change.class)
     for(var revision:arguments.path("capabilityRevisions"))CapabilityRevision.requireJsonInteger(revision);
    return admin.parse(arguments,type);

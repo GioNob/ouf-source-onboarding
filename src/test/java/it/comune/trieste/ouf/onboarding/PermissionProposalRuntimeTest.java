@@ -582,6 +582,20 @@ class PermissionProposalRuntimeTest {
   assertThat(db.sql("select count(*) from ouf_authorization.permission_proposal").query(Long.class).single()).isEqualTo(1);
  }
 
+ @Test void proposalRejectsDuplicateCapabilityRevisionKeys()throws Exception{
+  var change=change();
+  var arguments=(com.fasterxml.jackson.databind.node.ObjectNode)json.valueToTree(change);
+  var id=change.grant().capabilityId();
+  arguments.putObject("capabilityRevisions").put(id,1);
+  var revision="\""+id+"\":1";
+  byte[] body=json.writeValueAsString(Map.of("Arguments",arguments))
+      .replace(revision,revision+".9,"+revision).getBytes(StandardCharsets.UTF_8);
+  http.perform(post(API+"propose").contentType(MediaType.APPLICATION_JSON).content(body)
+      .header("X-OUF-Authorization-Receipt",receipt("propose",PermissionProposalService.PROPOSE,body,now.plusSeconds(30).getEpochSecond())))
+      .andExpect(status().isBadRequest());
+  assertThat(db.sql("select count(*) from ouf_authorization.permission_proposal").query(Long.class).single()).isZero();
+ }
+
  @Test void descriptorUpgradeStopsBeforeChangingAnotherTenantsGrantSemantics(){
   var v1=descriptors.getLast();
   var v2=new CapabilityDescriptor(v1.capabilityId(),v1.operation(),"new.scope",v1.allowedActors(),2L);
