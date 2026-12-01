@@ -119,7 +119,12 @@ public class ManagedProfileJobs {
   public void fail(UUID job,String worker,long generation,String detail,Duration retryAfter,boolean transientFailure,Quarantine quarantine){tx.executeWithoutResult(status->{
     require(retryAfter!=null&&!retryAfter.isNegative()&&retryAfter.compareTo(Duration.ofHours(24))<=0,"ONB_RETRY_DELAY_INVALID");
     var j=ownedClaim(job,worker,generation);var s=session(j);Instant n=now();long used=number(j,"attempts")-base(s);
-    if(!transientFailure){terminal(j,"ONB_FILE_PROFILE_FAILED",detail,"Profile failure requires owner reconciliation".equals(detail)?"UNKNOWN":"PERMANENT",quarantine);return;}
+    if(!transientFailure){
+      String code=detail!=null && detail.matches("ONB_FILE_LIMIT_EXCEEDED:gpkg\\.[a-z-]+")
+          ?"ONB_FILE_LIMIT_EXCEEDED":"ONB_FILE_PROFILE_FAILED";
+      terminal(j,code,detail,"Profile failure requires owner reconciliation".equals(detail)?"UNKNOWN":"PERMANENT",quarantine);
+      return;
+    }
     int base=switch((int)used){case 1->5;case 2->15;case 3->60;case 4->300;default->900;};
     long delay=Math.max(retryAfter.toSeconds(),ThreadLocalRandom.current().nextInt(base*4/5,base*6/5+1));
     if(used>=maximum(s)||!n.plusSeconds(delay).isBefore(deadline(j,s))){terminal(j,"ONB_PROFILE_BUDGET_EXHAUSTED",detail,"EXHAUSTED",quarantine);return;}

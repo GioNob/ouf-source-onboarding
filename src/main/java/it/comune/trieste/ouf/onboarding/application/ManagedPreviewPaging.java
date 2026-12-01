@@ -319,7 +319,8 @@ public final class ManagedPreviewPaging {
     var columns = items(preview.get("columns"));
     var layers = items(object(preview.get("metadata")).get("layers"));
     String hash = layers.isEmpty() ? hashes.of(columns) : hashes.of(List.of(columns, layers.stream()
-        .map(ManagedPreviewPaging::object).map(layer -> List.of(layer.get("layer"), layer.get("columns"))).toList()));
+        .map(ManagedPreviewPaging::object)
+        .map(layer -> List.of(layer.get("layer"), items(layer.get("columns")))).toList()));
     return new Schema(columns, layers, hash);
   }
 

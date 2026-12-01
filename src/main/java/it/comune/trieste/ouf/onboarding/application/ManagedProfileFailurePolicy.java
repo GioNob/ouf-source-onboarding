@@ -19,6 +19,14 @@ public final class ManagedProfileFailurePolicy {
     if(failure instanceof ManagedFileObjectReadFailure read){
       return new Decision(read.retryable(),read.getMessage(),read.retryable()&&read.retryAfter().compareTo(legacyDelay)>0?read.retryAfter():legacyDelay);
     }
+    if(failure instanceof it.comune.trieste.ouf.onboarding.domain.DomainFailure domain) {
+      if("ONB_GPKG_READ_BUSY".equals(domain.code())) return new Decision(true,"GeoPackage readers are busy",legacyDelay);
+      if("GPKG_INVALID_OR_UNSUPPORTED".equals(domain.code()))
+        return new Decision(false,"GPKG_INVALID_OR_UNSUPPORTED",Duration.ZERO);
+      if("ONB_FILE_LIMIT_EXCEEDED".equals(domain.code()) && domain.properties().get("limit") instanceof String limit
+          && limit.matches("gpkg\\.[a-z-]+"))
+        return new Decision(false,"ONB_FILE_LIMIT_EXCEEDED:"+limit,Duration.ZERO);
+    }
     // A parser/hash/credential failure is not transient. Neither is an ambiguous persistence result.
     String detail=SAFE_INPUT_DETAILS.contains(String.valueOf(failure.getMessage()))?failure.getMessage():"Profile failure requires owner reconciliation";
     return new Decision(false,detail,Duration.ZERO);

@@ -1,11 +1,14 @@
 package it.comune.trieste.ouf.onboarding;
 
 import static org.assertj.core.api.Assertions.*;
-import static org.mockito.Mockito.doReturn;
 import it.comune.trieste.ouf.onboarding.application.*;
 import it.comune.trieste.ouf.onboarding.domain.*;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.time.*;
 import java.util.*;
+import org.apache.poi.ss.util.CellRangeAddress;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -13,7 +16,6 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.ReflectionTestUtils;
 
 @SpringBootTest
@@ -28,7 +30,6 @@ class ManagedUnitBindingRuntimeTest {
   @Autowired CanonicalHash hashes;
   @Autowired JdbcClient db;
   @Autowired ApplicationContext context;
-  @MockitoSpyBean ManagedFileProfiler profiler;
   static final String TENANT="fixture-tenant", SUBJECT="human:test", XLSX="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   final OnboardingService.Actor actor=new OnboardingService.Actor(SUBJECT,"HUMAN_USER");
 
@@ -99,22 +100,21 @@ class ManagedUnitBindingRuntimeTest {
     assertCode(()->files.resolve(later,null,null,pin,TENANT,SUBJECT),"ONB_UNIT_SELECTION_CHANGED");
   }
 
-  private ManagedFileProfiler.Profile workbook(boolean rejected) {
-    var sheets=new ArrayList<Map<String,Object>>();
-    for(int index=0;index<2;index++){
-      if(rejected)sheets.add(Map.of("sheet","Notes"+index,"sheetIndex",index,"status","REJECTED",
-          "rejection",Map.of("code","XLSX_MERGED_CELLS","at","A1:F1")));
-      else sheets.add(Map.of("sheet","Data"+index,"sheetIndex",index,"status","READY","headerRow",1,"rows",1,
-          "columns",List.of(new ManagedFileProfiler.ColumnProfile("id","STRING",false,1)),
-          "nativeTypes",Map.of("id","STRING"),"candidateKeys",List.of("id")));
+  private byte[] workbook(boolean merged,String... names) throws IOException {
+    try(var book=new XSSFWorkbook();var output=new ByteArrayOutputStream()){
+      for(String name:names){
+        var sheet=book.createSheet(name);
+        sheet.createRow(0).createCell(0).setCellValue("id");
+        sheet.createRow(1).createCell(0).setCellValue("example");
+        if(merged) sheet.addMergedRegion(CellRangeAddress.valueOf("A1:F1"));
+      }
+      book.write(output);
+      return output.toByteArray();
     }
-    return new ManagedFileProfiler.Profile("XLSX",Map.of("reader","ouf.xlsx-cell-text.v1","dateSystem","1900",
-        "workbookSheets",2,"sheets",sheets),List.of(),List.of(),List.of(),Map.of());
   }
-  @Test void f1_08_twoUnitsHaveDistinctCustodyOnlyWhenEnabled() {
-    byte[] bytes={1,2,3};
+  @Test void f1_08_twoUnitsHaveDistinctCustodyOnlyWhenEnabled() throws IOException {
+    byte[] bytes=workbook(false,"Data0","Data1");
     UUID asset=register(bytes,XLSX);
-    doReturn(workbook(false)).when(profiler).profile(bytes,XLSX);
     UUID profile=(UUID)files.profile(asset,bytes,"object://samples/fixture").get("profile_id");
     var first=pin(profile,"sheet:0");var second=pin(profile,"sheet:1");
     var created=create(files,null,null,first,"fixture-one","first");
@@ -130,10 +130,9 @@ class ManagedUnitBindingRuntimeTest {
         .param("a",asset).query(String.class).list()).containsExactly("fixture-one","fixture-two");
   }
 
-  @Test void f1_09_completedJobRetainsAllRejectedSheets() {
-    byte[] bytes={4,5,6};
+  @Test void f1_09_completedJobRetainsAllRejectedSheets() throws IOException {
+    byte[] bytes=workbook(true,"Notes0","Notes1");
     UUID asset=register(bytes,XLSX);
-    doReturn(workbook(true)).when(profiler).profile(bytes,XLSX);
     var job=files.requestProfile(asset,"fixture");
     var lease=files.claimProfile("test",Duration.ofMinutes(2),Instant.now()).orElseThrow();
     var done=files.completeProfile((UUID)job.get("jobId"),"test",((Number)lease.get("generation")).longValue(),bytes,"object://samples/fixture");
@@ -144,13 +143,15 @@ class ManagedUnitBindingRuntimeTest {
     assertThat(files.profileWithUnitSummary(asset,id)).containsEntry("unitSummary",summary);
   }
 
-  @Test void f1_10_legacySheetRequiresReprofiling() {
-    byte[] bytes={7,8,9};
-    UUID asset=register(bytes,XLSX);
-    var old=new ManagedFileProfiler.Profile("XLSX",Map.of("sheet","Data","workbookSheets",1,"headerRow",1,"rows",1),
-        List.of(new ManagedFileProfiler.ColumnProfile("id","STRING",false,1)),List.of("id"),List.of(),Map.of());
-    doReturn(old).when(profiler).profile(bytes,XLSX);
-    UUID profile=(UUID)files.profile(asset,bytes,"object://samples/legacy").get("profile_id");
+  @Test void f1_10_legacySheetRequiresReprofiling() throws IOException {
+    UUID asset=register(workbook(false,"Data"),XLSX);
+    UUID profile=UUID.randomUUID();
+    db.sql("""
+        insert into ouf_onboarding.file_profile(profile_id,asset_id,version,format,metadata,inferred_schema,candidate_keys,sample_ref,redacted_sample)
+        values(:p,:a,1,'XLSX','{"sheet":"Data","workbookSheets":1,"headerRow":1,"rows":1}',
+        '[{"name":"id","dataType":"STRING","nullable":false,"distinctValues":1}]','["id"]','object://samples/legacy','[]')
+        """).param("a",asset).param("p",profile).update();
+    db.sql("update ouf_onboarding.managed_file_asset set status='PROFILED' where asset_id=:a").param("a",asset).update();
     var reference=pin(profile,"sheet:0");
     assertCode(()->files.resolve(null,null,null,reference,TENANT,SUBJECT),"ONB_UNIT_PROFILE_OUTDATED");
     assertCode(()->files.resolve(UUID.randomUUID(),null,null,reference,TENANT,SUBJECT),"ONB_UNIT_SELECTION_CHANGED");

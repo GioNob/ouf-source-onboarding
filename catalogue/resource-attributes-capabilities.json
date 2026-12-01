@@ -17,7 +17,7 @@
     "ouf.managed-source.onboarding.create": [],
     "ouf.managed-source.onboarding.read": ["onboardingVersionId"],
     "ouf.managed-source.onboarding.review.prepare": ["onboardingVersionId"],
-    "ouf.managed-source.preview": [],
+    "ouf.managed-source.preview": ["dataAccessLabel"],
     "ouf.object-storage.content.read": [],
     "ouf.onboarding.configuration.read": ["module", "onboardingVersionId", "sourceRef"],
     "ouf.onboarding.configuration.write": ["onboardingVersionId"],
