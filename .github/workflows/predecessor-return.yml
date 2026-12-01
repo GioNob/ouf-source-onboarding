@@ -99,6 +99,8 @@ jobs:
         with:
           name: predecessor-sdk-maven
           path: ${{ runner.temp }}
+      - name: Drop cached Maven resolution failures
+        run: find ~/.m2/repository \( -name '*.lastUpdated' -o -name 'resolver-status.properties' \) -delete 2>/dev/null || true
       - name: Resolve both images and exercise the return on candidate data
         env:
           PREDECESSOR: ${{ matrix.predecessor }}
