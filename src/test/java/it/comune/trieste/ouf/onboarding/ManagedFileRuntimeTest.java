@@ -112,7 +112,8 @@ class ManagedFileRuntimeTest {
   @Test @SuppressWarnings("unchecked") void geoPackageRegistrationRequiresLayerAndStableKeys()throws Exception{
     byte[] bytes=getClass().getResourceAsStream("/geopackage/cameras.gpkg").readAllBytes();
     var baseline=profiler.profile(bytes,"application/geopackage+sqlite3");
-    assertThat(hashes.of(new com.fasterxml.jackson.databind.ObjectMapper().convertValue(baseline,Map.class))).isEqualTo("sha256:172e27358d92542a95ea545e7e19a470b1315db533eefabe63aae6fd23da6e28");
+    // Pin the complete ouf.geopackage.v1 profile, including stable unit refs and declared column metadata.
+    assertThat(hashes.of(new com.fasterxml.jackson.databind.ObjectMapper().convertValue(baseline,Map.class))).isEqualTo("sha256:e323cb5b0abbb10c67fa5a12a674091758750fc9e11fbff08041682c1bd9a45a");
     var layers=(List<Map<String,Object>>)baseline.metadata().get("layers");
     assertThat(layers).extracting(layer->layer.get("layer")).containsExactly("cabinets","cameras");
     assertThat(layers).allSatisfy(layer->assertThat(layer).containsEntry("sourceCrs","EPSG:4326").containsEntry("primaryKey","fid"));

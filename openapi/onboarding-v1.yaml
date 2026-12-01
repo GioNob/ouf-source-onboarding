@@ -352,6 +352,15 @@ paths:
                     - {"type":"object","additionalProperties":false,"required":["view","profileId","unitRef"],"properties":{"view":{"const":"UNIT"},"profileId":{"$ref":"#/components/schemas/UnitUuid"},"unitRef":{"$ref":"#/components/schemas/UnitRef"},"assetId":{"$ref":"#/components/schemas/UnitUuid"},"offset":{"type":"integer","minimum":0,"maximum":1023},"limit":{"type":"integer","minimum":1,"maximum":128}}}
                     - {"type":"object","additionalProperties":false,"required":["view","profileId","unitRef","distinctValuesCursor"],"properties":{"view":{"const":"UNIT"},"profileId":{"$ref":"#/components/schemas/UnitUuid"},"unitRef":{"$ref":"#/components/schemas/UnitRef"},"assetId":{"$ref":"#/components/schemas/UnitUuid"},"distinctValuesCursor":{"type":"string","minLength":1}}}
                     - type: object
+                      additionalProperties: false
+                      required: [view, profileId, unitRef]
+                      properties:
+                        view: {const: GEOMETRY}
+                        profileId: {$ref: '#/components/schemas/UnitUuid'}
+                        assetId: {$ref: '#/components/schemas/UnitUuid'}
+                        unitRef: {$ref: '#/components/schemas/GeoPackageLayerRef'}
+                        limit: {type: integer, minimum: 1, maximum: 3, default: 1}
+                    - type: object
                       required: [view]
                       additionalProperties: false
                       properties:
@@ -370,7 +379,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ManagedMcpPreviewResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/ManagedMcpPreviewResponse'
+                  - $ref: '#/components/schemas/SourceUnitGeometry'
         '400':
           description: Invalid request. An invalid, expired, altered or mismatched cursor returns ONB_DISTINCT_VALUES_CURSOR_INVALID.
           content:
@@ -499,18 +510,24 @@ paths:
       parameters:
         - {name: assetId, in: path, required: true, schema: {type: string, format: uuid}}
         - {name: profileId, in: query, required: true, schema: {type: string, format: uuid}}
-        - {name: view, in: query, required: true, schema: {enum: [UNITS, UNIT]}}
+        - {name: view, in: query, required: true, schema: {enum: [UNITS, UNIT, GEOMETRY]}}
         - {name: unitRef, in: query, schema: {$ref: '#/components/schemas/UnitRef'}}
         - {name: offset, in: query, schema: {type: integer, minimum: 0, maximum: 1023}}
-        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 128}}
+        - name: limit
+          in: query
+          description: The GEOMETRY view accepts 1 to 3 samples and defaults to 1.
+          schema: {type: integer, minimum: 1, maximum: 128}
         - {name: distinctValuesCursor, in: query, schema: {$ref: '#/components/schemas/DistinctValuesCursor'}}
       responses:
         '200':
-          description: Immutable inventory or selected unit.
+          description: Immutable inventory, selected unit, or explicitly requested GeoPackage geometry samples.
           content:
             application/json:
               schema:
-                oneOf: [{$ref: '#/components/schemas/SourceUnitInventory'}, {$ref: '#/components/schemas/SourceUnitProfile'}]
+                oneOf:
+                  - $ref: '#/components/schemas/SourceUnitInventory'
+                  - $ref: '#/components/schemas/SourceUnitProfile'
+                  - $ref: '#/components/schemas/SourceUnitGeometry'
         '404': {description: ONB_FILE_PROFILE_NOT_FOUND or ONB_PROFILE_UNIT_NOT_FOUND}
         '409': {description: ONB_UNIT_SELECTION_CHANGED or ONB_UNIT_PROFILE_CHANGED or ONB_UNIT_SCHEMA_CHANGED or ONB_UNIT_ASSET_ALREADY_BOUND or ONB_UNIT_ALREADY_BOUND}
         '422': {description: ONB_UNIT_REJECTED or ONB_UNIT_FORMAT_UNSUPPORTED or ONB_UNIT_PROFILE_OUTDATED}
@@ -800,6 +817,32 @@ components:
   schemas:
     UnitUuid: {"type":"string","format":"uuid","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
     UnitRef: {"type":"string","maxLength":16,"pattern":"^(table|sheet|layer|collection):(0|[1-9][0-9]{0,3})$"}
+    GeoPackageLayerRef:
+      type: string
+      pattern: '^layer:(0|[1-9]|[1-5][0-9]|6[0-3])$'
+    SourceUnitGeometry:
+      type: object
+      additionalProperties: false
+      required: [schema, view, profileId, profileVersion, unitRef, schemaHash, sourceCrs, samples]
+      properties:
+        schema: {const: ouf.source-unit-geometry.v1}
+        view: {const: GEOMETRY}
+        profileId: {$ref: '#/components/schemas/UnitUuid'}
+        profileVersion: {type: integer, minimum: 1}
+        unitRef: {$ref: '#/components/schemas/GeoPackageLayerRef'}
+        schemaHash: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+        sourceCrs: {type: string, pattern: '^EPSG:[1-9][0-9]{0,5}$'}
+        samples:
+          type: array
+          maxItems: 3
+          description: Empty without an applicable geometry grant. Each sample is limited to 128 vertices and 8 KiB of UTF-8 JSON.
+          items:
+            type: object
+            additionalProperties: false
+            required: [geoJson, simplified]
+            properties:
+              geoJson: {type: object}
+              simplified: {type: boolean}
     XlsxReadOptions:
       type: object
       additionalProperties: false
@@ -916,10 +959,11 @@ components:
             extent:
               type: object
               required: [minX, minY, maxX, maxY]
-              additionalProperties: {type: number}
+              additionalProperties: false
+              properties: {minX: {type: number}, minY: {type: number}, maxX: {type: number}, maxY: {type: number}}
+              description: Present for a complete finite declared bbox when the caller has the geometry grant.
         readParameters:
           type: object
-          minProperties: 1
           maxProperties: 1
           additionalProperties: false
           properties:
@@ -1084,6 +1128,7 @@ components:
             resultRef: {type: [string, 'null'], format: uuid}
             errorCode: {type: [string, 'null']}
             diagnosticCategory: {type: string}
+            limit: {type: string, pattern: '^gpkg\.[a-z-]+$', description: Limit reached by a GeoPackage profile job.}
             schemaHash: {type: string}
             columns:
               type: array

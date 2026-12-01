@@ -137,7 +137,8 @@ public final class AuthorizationPolicy {
         if (!descriptor.allowedActors().contains(principal.actorType())) return deny("ACTOR_NOT_ALLOWED", ref, bundle);
         if (!principal.scopes().contains(descriptor.requiredScope())) return deny("SCOPE_MISSING", ref, bundle);
         String label=resource.attributes().get("dataAccessLabel"),detail=resource.attributes().get("detailLevel");
-        if("true".equals(resource.attributes().get("requiresDataAccessLabel"))&&(label==null||label.isBlank()))return deny("DATA_LABEL_REQUIRED",ref,bundle);
+        boolean explicitLabel="true".equals(resource.attributes().get("requiresExplicitDataAccessLabelGrant"));
+        if((explicitLabel||"true".equals(resource.attributes().get("requiresDataAccessLabel")))&&(label==null||label.isBlank()))return deny("DATA_LABEL_REQUIRED",ref,bundle);
         if("SECURITY_SENSITIVE".equals(detail)&&principal.actorType()!=PrincipalContext.ActorType.HUMAN)return deny("HUMAN_REQUIRED",ref,bundle);
         boolean allow=false;
         for(var grant:bundle.grants()){
@@ -145,7 +146,7 @@ public final class AuthorizationPolicy {
             var constraints=grant.constraints();
             if(constraints!=null&&!constraints.matches(principal,resource,now))continue;
             if(constraints!=null&&"DENY".equals(constraints.effect()))return deny("EXPLICIT_DENY",ref,bundle);
-            if(label!=null&&!Set.of("OPEN","ANONYMOUS").contains(label)&&(constraints==null||!constraints.allowedDataLabels().contains(label)))continue;
+            if(label!=null&&(explicitLabel||!Set.of("OPEN","ANONYMOUS").contains(label))&&(constraints==null||!constraints.allowedDataLabels().contains(label)))continue;
             if(detail!=null&&!"PUBLIC_OPERATIONAL".equals(detail)&&(constraints==null||!constraints.allowedDetailLevels().contains(detail)))continue;
             allow=true;
         }

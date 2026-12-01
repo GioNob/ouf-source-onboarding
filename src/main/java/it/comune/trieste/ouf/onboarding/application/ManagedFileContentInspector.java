@@ -2,7 +2,7 @@ package it.comune.trieste.ouf.onboarding.application;
 
 import it.comune.trieste.ouf.onboarding.application.xlsx.XlsxArchive;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
-import java.nio.ByteBuffer;
+import it.comune.trieste.ouf.geopackage.GeoPackageReader;
 import java.nio.charset.StandardCharsets;
 import java.time.ZoneId;
 import java.util.*;
@@ -95,8 +95,7 @@ public final class ManagedFileContentInspector {
       }
       case XLSX -> XlsxArchive.verify(bytes, xlsx);
       case GPKG -> {
-        if (!startsWith(bytes, SQLITE) || bytes.length < 72 || ByteBuffer.wrap(bytes).getInt(68) != 0x47504b47)
-          throw XlsxArchive.mismatch();
+        if (!GeoPackageReader.hasHeader(bytes)) throw XlsxArchive.mismatch();
       }
       default -> throw new IllegalArgumentException("Unknown file format");
     }

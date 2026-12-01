@@ -158,6 +158,32 @@ class ManagedPreviewPagingTest {
     assertThat(layerPage.path("columns").get(0).path("distinctValuesCursor").asText()).isNotEmpty();
   }
 
+  @Test void d080_rejectedGeoPackageLayerKeepsPreviewAndValidLayerPagingAvailable() throws Exception {
+    var preview = preview(List.of());
+    preview.put("format", "GEOPACKAGE");
+    var rejected = Map.of("layer", "invalid", "unitRef", "layer:0", "status", "REJECTED",
+        "rejection", Map.of("code", "GPKG_GEOMETRY_3D"));
+    var roads = Map.of("layer", "roads", "unitRef", "layer:1", "columns", preview(List.of("code")).get("columns"));
+    preview.put("metadata", Map.of("layers", List.of(rejected, roads), "rejectedLayers", List.of(rejected)));
+    var values = Map.of("roads", Map.of("code", List.of("r1")));
+    var paging = paging(DEFAULT_BUDGET, NOW);
+
+    var profile = body(paging.profile(preview, null, values, TENANT, SUBJECT), DEFAULT_BUDGET);
+    var layers = profile.path("metadata").path("layers");
+    assertThat(layers.size()).isEqualTo(2);
+    assertThat(layers.get(0).path("unitRef").asText()).isEqualTo("layer:0");
+    assertThat(layers.get(0).path("status").asText()).isEqualTo("REJECTED");
+    assertThat(layers.get(0).path("rejection").path("code").asText()).isEqualTo("GPKG_GEOMETRY_3D");
+    assertThat(layers.get(0).path("columns")).isEqualTo(json.createArrayNode());
+    assertThat(layers.get(1).path("unitRef").asText()).isEqualTo("layer:1");
+
+    var page = body(paging.columns(preview, values, TENANT, SUBJECT, "roads", 0, 1, null), DEFAULT_BUDGET);
+    assertThat(page.path("schemaHash").asText()).startsWith("sha256:");
+    assertThat(page.path("schemaHash")).isEqualTo(profile.path("schemaHash"));
+    assertThat(page.path("columns").get(0).path("name").asText()).isEqualTo("code");
+    assertThat(page.path("columns").get(0).path("distinctValues").get(0).asText()).isEqualTo("r1");
+  }
+
   @Test void d084_40f_05_retainedMetadataFallbackKeepsWholeColumnsAndCounts() throws Exception {
     int budget = 8192;
     var paging = paging(budget, NOW);
