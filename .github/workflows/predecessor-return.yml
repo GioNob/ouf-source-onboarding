@@ -54,6 +54,7 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-v2-${{ hashFiles('**/pom.xml') }}-${{ matrix.predecessor }}-
             ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-${{ hashFiles('**/pom.xml') }}-
             ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-v2-${{ hashFiles('**/pom.xml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-
       - name: Resolve both images and exercise the return on candidate data
         env:
           PREDECESSOR: ${{ matrix.predecessor }}

@@ -80,6 +80,7 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-${{ hashFiles('**/pom.xml') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-${{ hashFiles('**/pom.xml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-
       - name: Compile, test and package
         run: |
           bash scripts/install-authorization-sdk.sh

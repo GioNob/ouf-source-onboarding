@@ -45,12 +45,18 @@ test_cache_saved_after_failed_build_step() {
 }
 
 test_predecessor_uses_module_cache() {
-  local module_restore predecessor_restore module_prefix
+  local module_restore predecessor_restore module_prefix module_fallback
   module_restore=$(workflow_step .github/workflows/module-ci.yml '      - uses: actions/cache/restore@v4')
   predecessor_restore=$(workflow_step .github/workflows/predecessor-return.yml '      - uses: actions/cache/restore@v4')
   module_prefix=$(sed -n '/^          restore-keys: |$/{n;p;}' <<< "$module_restore")
   if [[ -z $module_prefix ]] || ! grep -Fxq "$module_prefix" <<< "$predecessor_restore"; then
     printf 'A cold predecessor matrix entry cannot restore the Maven cache from module CI\n' >&2
+    return 1
+  fi
+  module_fallback='            ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-'
+  if ! grep -Fxq "$module_fallback" <<< "$module_restore" \
+      || ! grep -Fxq "$module_fallback" <<< "$predecessor_restore"; then
+    printf 'A POM change prevents reuse of earlier module CI Maven dependencies\n' >&2
     return 1
   fi
 }
