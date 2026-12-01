@@ -9,7 +9,7 @@ const type = 'https://example.org/onto/Place', property = 'urn:fixture:name';
 const publication = randomUUID(), revision = randomUUID();
 const feedback = [{section: 'FIELD', target: 'unused', comment: 'Classificare come personale.'}];
 
-function proposal(sourceId, sourceField = property) {
+function proposal(sourceId) {
   const policyRef = 'urn:fixture:identity';
   return {
     semanticBindings: [{semanticId: type, semanticVersion: '1', revisionId: revision, publicationSetId: publication}],
@@ -22,7 +22,7 @@ function proposal(sourceId, sourceField = property) {
         sufficientRules: [{id: 'name-rule', signalIds: [property], assertionRef: 'urn:fixture:rule'}],
       }},
       materialization: {policyRef: 'urn:fixture:authority', checkpointInterval: 1, bitemporalProperties: [],
-        properties: [{sourceField, propertyIri: property, datatype: 'http://www.w3.org/2001/XMLSchema#string',
+        properties: [{sourceField: property, propertyIri: property, datatype: 'http://www.w3.org/2001/XMLSchema#string',
           accessLabel: 'OPEN', authorityOrder: [sourceId]}]},
     },
   };
@@ -83,7 +83,7 @@ export async function prepareTimeZero(fixture, sourceApi, legacyReview) {
   }, randomUUID());
   const review = await command(fixture, 'review-prepare', caps.prepare, {
     sourceId: draft.sourceId, onboardingVersionId: draft.onboardingVersionId, expectedVersion: 0,
-    commandKey: randomUUID(), executionProposal: proposal(draft.sourceId, 'id'), unitProfileRef: prepared.unitProfileRef,
+    commandKey: randomUUID(), executionProposal: proposal(draft.sourceId), unitProfileRef: prepared.unitProfileRef,
   }, randomUUID());
   const approved = await json(`/api/trusted-human/v1/approval-challenges/${review.challengeId}/review/confirm`, {
     method: 'POST', headers: {Authorization: 'Bearer ' + fixture.bearer()},
