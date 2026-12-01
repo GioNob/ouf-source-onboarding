@@ -561,7 +561,7 @@ class PermissionProposalRuntimeTest {
   assertThat(registry.active().orElseThrow().version()).isEqualTo(2);
   db.sql("update ouf_authorization.active_policy_bundle set version=3 where singleton_key=true").update();
   delegatedPost("read",PermissionProposalService.READ,Map.of("view","CAPABILITIES")).andExpect(status().isOk())
-      .andExpect(jsonPath("$[?(@.capabilityId == '"+id+"')].revision").value(List.of(2)));
+      .andExpect(jsonPath("$[?(@.capabilityId == '"+id+"')].revision",org.hamcrest.Matchers.contains(2)));
   var principal=person(proposer.subjectId(),proposer.tenantId(),Set.of(),Set.of(v2.requiredScope()));
   var resource=new ResourceContext("capability",null,principal.tenantId(),null,Map.of());
   assertThat(registry.authorizeActive(principal,resource,id,"READ",Instant.now()).allowed()).isTrue();
