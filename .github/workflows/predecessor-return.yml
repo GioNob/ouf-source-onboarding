@@ -49,7 +49,7 @@ jobs:
       # The shared SDK repository covers the SDK. Limit concurrent application dependency downloads.
       max-parallel: 2
       matrix:
-        predecessor: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.predecessor) || '["1ecfa0a01bb9309dbc5ea75f45662c94b5c69398"]') }}
+        predecessor: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.predecessor) || '["a54de876","9eeff596","82aabaa","20e90de","5c35acc","f0120913b826632cab075d11b34406e66aeb5b7d","1ecfa0a01bb9309dbc5ea75f45662c94b5c69398"]') }}
     # D-080: governed image pinned by the installation profile for Onboarding PR 104.
     env:
       PREDECESSOR_MODULE: onboarding
