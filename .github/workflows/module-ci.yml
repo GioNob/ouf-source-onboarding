@@ -82,7 +82,7 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-${{ hashFiles('**/pom.xml') }}-
             ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-
       - name: Drop cached Maven resolution failures
-        run: find ~/.m2/repository \( -name '*.lastUpdated' -o -name 'resolver-status.properties' \) -delete 2>/dev/null || true
+        run: find ~/.m2/repository -name '*.lastUpdated' -delete 2>/dev/null || true
       - name: Compile, test and package
         run: |
           bash scripts/install-authorization-sdk.sh
