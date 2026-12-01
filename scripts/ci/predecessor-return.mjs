@@ -23,9 +23,10 @@ const MIGRATIONS = readdirSync(new URL('../../src/main/resources/db/migration/',
   .sort((a, b) => a.version - b.version);
 const LATEST = String(MIGRATIONS.at(-1).version);
 // The known ordered history after V43 stays pinned; later scripts extend it.
-assert.deepEqual(MIGRATIONS.filter(item => item.version >= 44 && item.version <= 47).map(item => item.script),
+assert.deepEqual(MIGRATIONS.filter(item => item.version >= 44 && item.version <= 49).map(item => item.script),
   ['V44__managed_profile_distinct_values.sql', 'V45__managed_value_map_preparation.sql',
-    'V46__managed_file_handoff.sql', 'V47__managed_file_unit_binding.sql']);
+    'V46__managed_file_handoff.sql', 'V47__managed_file_unit_binding.sql',
+    'V48__managed_profile_operation.sql', 'V49__analysis_mandate_registry.sql']);
 function sql(query) {
   return docker('exec', db, 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1', '-U', user, '-d', user, '-c', query);
 }
@@ -114,6 +115,7 @@ try {
   assert.ok([43, 45].includes(baselineVersion) || baselineVersion >= 46, 'unsupported predecessor migration ' + baselineVersion);
   const predecessorHasDistinctValues = baselineVersion >= 45;
   const predecessorHasPicker = baselineVersion >= 46;
+  const predecessorHasUnitBindings = baselineVersion >= 47;
   // Seed only the isolated IAM policy; the runtime writes every onboarding row through HTTP.
   const bundle = policy(), payload = JSON.stringify(bundle);
   assert.ok(!payload.includes("'"));
@@ -194,14 +196,16 @@ try {
   else assert.equal(returnedValues, 'NULL');
   assert.equal(sql(`select parent_version_id from ouf_onboarding.onboarding_version where onboarding_version_id='${result.child.onboardingVersionId}'`),
     seed.parent.onboardingVersionId, 'child draft keeps its parent link after the return');
-  // The predecessor creates a new source after the return; it knows nothing of the V47 binding table.
+  // The predecessor creates a new CSV source after the return.
   const returnSource = await createReturnSource(fixture, returnedProfile);
   assert.match(returnSource.assetId, /^[0-9a-f-]{36}$/);
   assert.deepEqual(history(LATEST), candidateHistory);
-  // V47 (task-62b): the binding table and view survive the return and read every predecessor CSV write as table:0.
+  // V47 and later write an explicit binding. For earlier predecessors the view resolves the legacy write.
   assert.equal(sql(`select to_regclass('ouf_onboarding.managed_file_unit_binding') is not null
     and to_regclass('ouf_onboarding.managed_file_effective_binding') is not null`), 't');
-  assert.equal(sql(`select count(*) from ouf_onboarding.managed_file_unit_binding where asset_id='${returnSource.assetId}'`), '0');
+  assert.equal(sql(`select unit_ref || ' ' || source_id from ouf_onboarding.managed_file_unit_binding
+    where asset_id='${returnSource.assetId}'`), predecessorHasUnitBindings ? 'table:0 return-profile' : '',
+    'the post-return source has exactly the explicit binding expected for the predecessor schema');
   assert.equal(sql(`select unit_ref || ' ' || source_id from ouf_onboarding.managed_file_effective_binding
     where asset_id='${returnSource.assetId}'`), 'table:0 return-profile', 'the view reads the post-return predecessor source as table:0');
   assert.equal(sql(`select count(*) from ouf_onboarding.managed_file_asset a

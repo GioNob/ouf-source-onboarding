@@ -10,6 +10,7 @@ test "$candidate" = "${GITHUB_SHA:-$candidate}"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+cache_build="$(dirname "${BASH_SOURCE[0]}")/docker-build-with-maven-cache.sh"
 
 central_parent_pom() {
   # Limit recovery to Maven Central parent POM resolution.
@@ -52,8 +53,13 @@ wait_for_central() {
 build_revision() {
   local sha=$1 dir="$work/$1"
   local pom image deadline remaining
-  local -a status
-  local -a build=(docker build --progress=plain --iidfile "$dir.iid" --label "org.opencontainers.image.revision=$sha" "$dir")
+  local -a status build
+  local -a build_args=(--progress=plain --iidfile "$dir.iid" --label "org.opencontainers.image.revision=$sha")
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    build=(bash "$cache_build" "$dir" "${build_args[@]}")
+  else
+    build=(docker build "${build_args[@]}" "$dir")
+  fi
   mkdir "$dir"
   git archive "$sha" | tar -x -C "$dir"
   # predecessor-central-parent.v1 allows one rebuild in a 30-minute per-revision
