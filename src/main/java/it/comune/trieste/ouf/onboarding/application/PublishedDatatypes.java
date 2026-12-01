@@ -17,7 +17,8 @@ final class PublishedDatatypes {
   private static final Set<String> LOCAL_READERS=Set.of("IDENTITY","DECIMAL_DOT_V1","DECIMAL_COMMA_V1","DATE_ISO_V1","DATE_DMY_V1");
   static boolean requiresPreparation(Map<?,?> mapping,Map<?,?> extraction,Object bindings){
     if(mapping.containsKey("compositions"))return true;
-    if(!ManagedReviewSnapshot.child(extraction,"selection").containsKey("fileProfileId"))return false;
+    var selection=ManagedReviewSnapshot.child(extraction,"selection");
+    if(!selection.containsKey("fileProfileId") && !selection.containsKey("apiProfileId"))return false;
     if(ManagedReviewSnapshot.list(bindings).stream().map(ManagedReviewSnapshot::object)
         .anyMatch(PublishedDatatypes::hasPinnedEvidence))return true;
     return ManagedReviewSnapshot.list(mapping.get("propertyMappings")).stream().map(ManagedReviewSnapshot::object)
@@ -39,7 +40,7 @@ final class PublishedDatatypes {
     var bindings=ManagedReviewSnapshot.list(config.get("semanticReferenceBindings"));
     if(bindings.isEmpty() || !requiresPreparation(mapping,extraction,bindings))return List.of();
     Map<String,String> fields=new HashMap<>();
-    ManagedReviewSnapshot.list(ManagedReviewSnapshot.child(extraction,"projection").get("FILE"))
+    ManagedReviewSnapshot.list(ManagedReviewSnapshot.child(extraction,"projection").get(ManagedReviewSnapshot.child(extraction,"selection").containsKey("apiProfileId")?"COLLECTION":"FILE"))
         .forEach(field->fields.put((String)field,null));
     var expressions=mapping.containsKey("compositions")?mapping.get("compositions"):List.of();
     var combined=new ValueCompositions(expressions,fields,null);

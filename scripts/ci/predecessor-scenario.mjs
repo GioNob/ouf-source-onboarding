@@ -9,7 +9,7 @@ const type = 'https://example.org/onto/Place', property = 'urn:fixture:name';
 const publication = randomUUID(), revision = randomUUID();
 const feedback = [{section: 'FIELD', target: 'unused', comment: 'Classificare come personale.'}];
 
-function proposal(sourceId) {
+function proposal(sourceId, sourceField = property) {
   const policyRef = 'urn:fixture:identity';
   return {
     semanticBindings: [{semanticId: type, semanticVersion: '1', revisionId: revision, publicationSetId: publication}],
@@ -22,7 +22,7 @@ function proposal(sourceId) {
         sufficientRules: [{id: 'name-rule', signalIds: [property], assertionRef: 'urn:fixture:rule'}],
       }},
       materialization: {policyRef: 'urn:fixture:authority', checkpointInterval: 1, bitemporalProperties: [],
-        properties: [{sourceField: property, propertyIri: property, datatype: 'http://www.w3.org/2001/XMLSchema#string',
+        properties: [{sourceField, propertyIri: property, datatype: 'http://www.w3.org/2001/XMLSchema#string',
           accessLabel: 'OPEN', authorityOrder: [sourceId]}]},
     },
   };
@@ -53,6 +53,98 @@ export function issuePicker(fixture, key) {
 
 export function readPicker(fixture, handoffId) {
   return command(fixture, 'handoff', caps.upload, {handoffId}, randomUUID());
+}
+
+export async function prepareTimeZero(fixture, sourceApi, legacyReview) {
+  const commandKey = randomUUID();
+  const practice = await sourceApi('registration/prepare', caps.apiRegister, {
+    endpoint: 'https://source.example.invalid', commandKey,
+  });
+  const {headers} = await openCard(fixture, legacyReview);
+  const credentialPath = new URL(practice.reviewUrl).pathname.replace('/source-api/credential/', '/source-api/api/credential/');
+  const stored = await fetch(app + credentialPath, {method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(20000),
+    headers: {...headers, 'Content-Type': 'application/octet-stream'}, body: randomUUID()});
+  assert.equal(stored.status, 204, 'THS fixture credential deposit');
+  const open = {view: 'OPEN', practiceRef: practice.practiceRef};
+  const binding = await sourceApi('read', caps.apiRead, open);
+  const collection = 'edicole';
+  const selected = await sourceApi('collections/select', caps.apiSelect, {
+    practiceRef: practice.practiceRef, bindingRef: binding.bindingRef, collections: [collection],
+    expectedVersion: binding.expectedVersion, commandKey: randomUUID(),
+  });
+  assert.equal(selected.next.tool, 'source.api.prepare');
+  const registration = selected.next.arguments;
+  const prepared = await sourceApi('prepare', caps.apiPrepare, registration);
+  assert.match(prepared.unitProfileRef.schemaHash, /^sha256:[0-9a-f]{64}$/);
+  const draft = await command(fixture, 'create', caps.create, {
+    sourceId: registration.sourceId, name: registration.name, owner: registration.owner, unitProfileRef: prepared.unitProfileRef,
+    targetClassIri: type, semanticRefs: [type + '@1'], sourceObjectKeyFields: ['id'],
+    fields: [{fieldName: 'id', extractionDecision: 'INCLUDE', dataAccessLabel: 'OPEN', targetPropertyIri: property, transform: 'IDENTITY'}],
+  }, randomUUID());
+  const review = await command(fixture, 'review-prepare', caps.prepare, {
+    sourceId: draft.sourceId, onboardingVersionId: draft.onboardingVersionId, expectedVersion: 0,
+    commandKey: randomUUID(), executionProposal: proposal(draft.sourceId, 'id'), unitProfileRef: prepared.unitProfileRef,
+  }, randomUUID());
+  const approved = await json(`/api/trusted-human/v1/approval-challenges/${review.challengeId}/review/confirm`, {
+    method: 'POST', headers: {Authorization: 'Bearer ' + fixture.bearer()},
+    body: JSON.stringify({configurationHash: review.configurationHash, expectedVersion: review.lockVersion}),
+  });
+  assert.equal(approved.state, 'APPROVED');
+  const cadenceArgs = {
+    practiceRef: practice.practiceRef, collection, sourceId: registration.sourceId,
+    onboardingVersionId: draft.onboardingVersionId, expectedVersion: approved.lockVersion, pollInterval: 'PT1H', commandKey: randomUUID(),
+  };
+  const blocked = await sourceApi('cadence/set', caps.apiCadence, cadenceArgs, 409);
+  assert.equal(blocked.code, 'ONB_API_TIME_ZERO_PREDECESSOR_REQUIRED');
+  return {review, cadenceArgs};
+}
+
+async function decideTimeZero(headers, cadence) {
+  const response = await fetch(app + ths + 'source-api/api/time-zero/' + cadence.publicationId, {
+    method: 'POST', headers, redirect: 'manual', signal: AbortSignal.timeout(30000),
+    body: new URLSearchParams({publicationRef: cadence.publicationRef, decision: 'confirm'}),
+  });
+  assert.equal(response.status, 303, 'THS time zero confirmation');
+}
+
+const feed = '/api/onboarding/v1/runtime/publications';
+
+export async function verifyTimeZeroBlocked(fixture, {review}) {
+  const root = `/api/onboarding/v1/sources/${review.sourceId}/onboarding-versions/${review.onboardingVersionId}`;
+  const headers = {Authorization: 'Bearer ' + fixture.bearer()};
+  const workload = {Authorization: 'Bearer ' + fixture.workload()};
+  await json(root + '/compatibility/ingestion-runtime', {method: 'POST', headers: workload, status: 201,
+    body: JSON.stringify({compatible: true, detail: 'CI predecessor return'})});
+  const blocked = await json(root + '/activate', {method: 'POST', headers, status: 503});
+  assert.equal(blocked.code, 'ONB_PERSISTENCE_FAILURE');
+  assert.equal((await json(root, {headers})).state, 'APPROVED');
+  const page = await json(feed, {headers: workload});
+  assert.ok(!page.items.some(item => item.sourceId === review.sourceId));
+  const active = await fetch(app + feed + '/' + review.sourceId + '/active', {headers: workload, signal: AbortSignal.timeout(10000)});
+  assert.equal(active.status, 404);
+}
+
+export async function verifyTimeZeroFeed(fixture, sourceApi, {review, cadenceArgs}) {
+  const cadence = await sourceApi('cadence/set', caps.apiCadence, cadenceArgs);
+  assert.equal(cadence.state, 'TIME_ZERO_CONFIRMATION_REQUIRED');
+  const {headers} = await openCard(fixture, review);
+  await decideTimeZero(headers, cadence);
+  const workload = {Authorization: 'Bearer ' + fixture.workload()};
+  const item = await json(`${feed}/${review.sourceId}/active`, {headers: workload});
+  assert.equal(item.publicationId, cadence.publicationId);
+  assert.deepEqual(item.timeZeroConfirmation, {receiptId: item.timeZeroConfirmation?.receiptId, tenantId: tenant,
+    collection: cadence.collection, publicationRef: cadence.publicationRef});
+  assert.match(item.timeZeroConfirmation.receiptId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(await json(feed + '/resolve?bundleRef=' + encodeURIComponent(cadence.publicationRef), {headers: workload}), item);
+  assert.deepEqual((await json(feed, {headers: workload})).items.find(row => row.publicationId === item.publicationId), item);
+  const run = {publicationId: item.publicationId, publicationRef: item.timeZeroConfirmation.publicationRef,
+    receiptId: item.timeZeroConfirmation.receiptId, runId: randomUUID(), confirmedCheckpointRef: 'api-position:ci/1',
+    positionConfirmed: true, udpHandoffConfirmed: true};
+  const attest = () => json('/api/internal/v1/onboarding/source-api/run-receipts/' + review.sourceId,
+    {method: 'POST', headers: workload, body: JSON.stringify(run)});
+  const confirmed = await attest();
+  assert.deepEqual(confirmed, {publicationId: run.publicationId, runId: run.runId, positionConfirmed: true});
+  assert.deepEqual(await attest(), confirmed);
 }
 
 async function profile(fixture, sourceId, content = csv) {
@@ -140,9 +232,16 @@ export async function browserSession(fixture, target, script) {
     }
     assert.equal(page.status, 200, 'THS login failed at ' + url.pathname);
     assert.equal(url.origin, app);
-    assert.equal(url.pathname, target.pathname);
     assert.match(page.headers.get('content-type'), /text\/html/);
-    assert.ok((await page.text()).includes(script), 'THS review page missing');
+    const html = await page.text();
+    if (url.pathname === ths + 'source-api/notices' && url.pathname !== target.pathname) {
+      const resume = target.pathname + target.search;
+      assert.ok(html.includes(`href="${resume}"`), 'THS notices must link to the original challenge');
+      url = new URL(resume, app);
+      continue;
+    }
+    assert.equal(url.pathname, target.pathname);
+    assert.ok(html.includes(script), 'THS review page missing');
     assert.ok(cookie);
     return cookie;
   }

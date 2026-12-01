@@ -37,6 +37,12 @@ final class ProvenanceMappings {
 
   static Set<String> validate(Map<?, ?> configuration, Map<?, ?> source) {
     if (!configuration.containsKey(KEY)) return Set.of();
+    if ("EXTERNAL_API".equals(source.get("sourceKind")) && "PULL".equals(source.get("acquisitionMode"))
+        && "COLLECTION".equals(child(child(configuration, "semanticMapping"), "sourceType").get("typeCode"))
+        && configuration.get(KEY) instanceof Map<?, ?>) {
+      SourceApiSchemaComparison.requireProvenanceAccessLabels(configuration);
+      return Set.of();
+    }
     if (!(configuration.get(KEY) instanceof List<?> rules) || rules.isEmpty()) {
       throw invalid("Specificare almeno una regola di provenienza.");
     }

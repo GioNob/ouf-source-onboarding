@@ -30,10 +30,17 @@ public class RuntimePublicationEnvelope {
 
   public Map<String,Object> body(Object id, String source, Object version, Object sequence, Object checksum,
       Object status, String storedBundle) {
+    return body(id,source,version,sequence,checksum,status,storedBundle,Map.of());
+  }
+
+  public Map<String,Object> body(Object id, String source, Object version, Object sequence, Object checksum,
+      Object status, String storedBundle, Map<String,Object> proof) {
     try {
-      return Map.of("publicationId", id, "sourceId", source, "onboardingVersionId", version,
+      var out = new java.util.LinkedHashMap<String,Object>(Map.of("publicationId", id, "sourceId", source, "onboardingVersionId", version,
           "publicationSequence", sequence, "checksum", checksum, "sourceStatus", status,
-          "tenantId", tenant, "bundle", json.readValue(storedBundle, Map.class));
+          "tenantId", tenant, "bundle", json.readValue(storedBundle, Map.class)));
+      if (!proof.isEmpty()) out.put("timeZeroConfirmation", proof);
+      return out;
     } catch (JsonProcessingException e) {
       throw new IllegalStateException("ONB_PUBLICATION_ENCODING_FAILED", e);
     }
@@ -52,8 +59,12 @@ public class RuntimePublicationEnvelope {
   }
 
   public Size measure(UUID id, String source, UUID version, Object sequence, Object checksum, String storedBundle) {
+    return measure(id,source,version,sequence,checksum,storedBundle,Map.of());
+  }
+
+  public Size measure(UUID id, String source, UUID version, Object sequence, Object checksum, String storedBundle, Map<String,Object> proof) {
     // Source status can change after publication. REGISTERED is the longest value allowed by the source constraint.
-    var envelope = body(id, source, version, sequence, checksum, "REGISTERED", storedBundle);
+    var envelope = body(id, source, version, sequence, checksum, "REGISTERED", storedBundle, proof);
     // Ingestion can reduce its discovery page to one item. Include the framing and cursor of that response.
     return new Size(encodePage(List.of(envelope), source).length, maxBytes);
   }

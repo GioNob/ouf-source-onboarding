@@ -63,6 +63,7 @@ public class ConfigurationValidator {
     validateManagedPublication(configuration,out);
     validateGovernedIdentity(configuration,sourceId,out);
     validateGeoPackageAndRelationships(configuration,out);
+    validateVerticalSource(configuration,out);
     spatial(configuration).ifPresent(profile->validateSpatial(profile,out));
     if(out.isEmpty()) out.add(new Finding("INFO","ONB_CONFIGURATION_VALID","/","Configuration satisfies the executable onboarding validation profile"));
     return new Result(List.copyOf(out));
@@ -201,6 +202,41 @@ public class ConfigurationValidator {
         if(!label)error(out,"ONB_RELATION_LABEL_REQUIRED",path,"Relationship label must be approved explicitly");
       }
     }
+  }
+
+  /** ouf.source-api.v1 §5: a COLLECTION bundle is accepted only as a whole, with no credential and a frozen extraction. */
+  private static void validateVerticalSource(Map<String,Object> configuration,List<Finding> out){
+    var runtime=object(configuration,"extractionProfile").flatMap(ex->object(ex,"runtime")).orElse(Map.of());
+    var execution=object(runtime,"execution").orElse(Map.of());
+    boolean vertical=SourceApiCompilation.ACQUISITION_MODE.equals(execution.get("acquisitionMode"));
+    if(!vertical && !"COLLECTION".equals(runtime.get("unitKind"))
+        && !object(configuration,"extractionProfile").flatMap(ex->object(ex,"selection")).orElse(Map.of()).containsKey("apiProfileId"))return;
+    if(!vertical)error(out,"ONB_API_BUNDLE_INVALID","/extractionProfile/runtime/execution/acquisitionMode","COLLECTION requires VERTICAL_SOURCE_V1");
+    String path="/extractionProfile/runtime/execution";
+    var bundle=object(configuration,"bundle").orElse(Map.of());var source=object(bundle,"source").orElse(Map.of());
+    if(!"EXTERNAL_API".equals(source.get("sourceKind"))||!"PULL".equals(source.get("acquisitionMode")))
+      error(out,"ONB_API_BUNDLE_INVALID","/bundle/source","A COLLECTION unit compiles to EXTERNAL_API and PULL");
+    if(!(bundle.get("bindingRef") instanceof String ref)||!ref.matches(SourceApiSchema.BINDING_PATTERN))
+      error(out,"ONB_API_BUNDLE_INVALID","/bundle/bindingRef","A governed gateway://sources/ binding is required");
+    if(runtime.containsKey("credentialRef"))error(out,"ONB_API_BUNDLE_INVALID","/extractionProfile/runtime/credentialRef","The credential stays in the Gateway binding, never in the bundle");
+    if(!SourceApiCompilation.ADAPTER_ID.equals(execution.get("adapterId"))||!SourceApiCompilation.ADAPTER_PROFILE_REF.equals(execution.get("adapterProfileRef")))
+      error(out,"ONB_API_BUNDLE_INVALID",path,"vertical-source-v1 and adapter://vertical-source/1 are required together");
+    var api=object(execution,"readParameters").flatMap(r->object(r,"api")).orElse(Map.of());
+    if(!Objects.equals(runtime.get("readParameters"),execution.get("readParameters"))||!"COLLECTION".equals(runtime.get("unitKind"))
+        ||!SourceApiSchema.UNIT_REF.equals(runtime.get("unitRef")))
+      error(out,"ONB_API_BUNDLE_INVALID",path+"/readParameters","The unit and its read parameters must be retained identically");
+    var sync=object(configuration,"extractionProfile").flatMap(ex->object(ex,"sync")).orElse(Map.of());
+    var published=object(configuration,"syncProfile").orElse(Map.of());
+    for(String key:SourceApiReadiness.EXTRACTION_KEYS)if(!sync.containsKey(key))error(out,"ONB_API_BUNDLE_INVALID","/extractionProfile/sync/"+key,"Every extraction parameter is frozen by the review");
+    for(String key:List.of("bootstrap","deletions","deltaModes","retention","retainedFrom","epoch","schemaVersion","fieldsSha256"))
+      if(!sync.containsKey(key))error(out,"ONB_API_BUNDLE_INVALID","/extractionProfile/sync/"+key,"Source declarations are frozen by the review");
+    if(!Set.of("SNAPSHOT","CURSOR_FROM_START").contains(Objects.toString(sync.get("bootstrap"),"")))
+      error(out,"ONB_API_BUNDLE_INVALID","/extractionProfile/sync/bootstrap","Bootstrap is SNAPSHOT or CURSOR_FROM_START");
+    String mode=Objects.toString(sync.get("mode"),"");
+    if(!mode.equals(api.get("deltaMode"))||!Objects.equals(sync.get("pageSize"),api.get("pageSize"))||!Objects.equals(sync.get("pageSize"),published.get("pageSize"))
+        ||!Objects.equals(SourceApiCompilation.INCREMENTAL.get(mode),published.get("incremental"))||!Objects.equals(sync.get("pollInterval"),published.get("pollInterval"))
+        ||!Objects.equals(sync.get("schemaVersion"),api.get("schemaVersion"))||!Objects.equals(sync.get("fieldsSha256"),api.get("fieldsSha256")))
+      error(out,"ONB_API_BUNDLE_INVALID","/extractionProfile/sync","Mode, page size, poll interval and schema must agree across sync, syncProfile and readParameters");
   }
 
   public static Optional<Map<String,Object>> spatial(Map<String,Object> configuration){

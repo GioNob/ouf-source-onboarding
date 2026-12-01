@@ -1,0 +1,89 @@
+[
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.source.api.collections.read",
+      "operation": "READ",
+      "requiredScope": "ouf.source.api.collections.read",
+      "allowedActors": [
+        "HUMAN"
+      ]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.source.api.prepare",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.source.api.prepare",
+      "allowedActors": [
+        "HUMAN"
+      ]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.source.api.read",
+      "operation": "READ",
+      "requiredScope": "ouf.source.api.read",
+      "allowedActors": [
+        "HUMAN"
+      ]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.source.api.registration.prepare",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.source.api.registration.prepare",
+      "allowedActors": ["HUMAN"]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.source.api.collections.select",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.source.api.collections.select",
+      "allowedActors": ["HUMAN"]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.source.api.cadence.set",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.source.api.cadence.set",
+      "allowedActors": ["HUMAN"]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.source.api.run-receipt.report",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.source.api.run-receipt.report",
+      "allowedActors": ["SERVICE"]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.onboarding.schema-notices.read",
+      "operation": "READ",
+      "requiredScope": "ouf.onboarding.revision.prepare",
+      "allowedActors": ["HUMAN"]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.source.api.schema-notice.report",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.source.api.schema-notice.report",
+      "allowedActors": ["SERVICE"]
+    }
+  }
+]

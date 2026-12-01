@@ -209,3 +209,30 @@ test('la THS rende ogni colonna, raccoglie modifiche e distingue la nuova revisi
     assert.deepEqual(errors,[]);
   } finally { await browser.close(); }
 });
+
+test('la THS mostra estrazione e recupero per la collezione e consente di chiedere modifiche', async () => {
+  const browser = await chromium.launch({headless:true});
+  try {
+    const page = await browser.newPage();
+    const id='00000000-0000-4000-8000-000000000001';
+    const card={challenge_id:id,source_id:'api-test',status:'CREATED',onboardingState:'IN_REVIEW',version:1,lockVersion:1,
+      expires_at:new Date(Date.now()+60000).toISOString(),termVerification:'COMPLETE',configuration_hash:'sha256:'+'a'.repeat(64),
+      configuration:{semanticMapping:{targetClasses:[]}},reviewSnapshot:{sourceName:'Edicole',owner:'Ufficio',api:[
+        {label:'Collegamento',value:'Verticale di prova',explanation:'Collegamento approvato.'},
+        {label:'Finestra di recupero',value:'P7D',explanation:'Tempo massimo per riprendere il consumo.'}],
+        FIELD:{id:{included:true,access:'OPEN',sourceKey:true}},columnOrder:['id'],IDENTITY:{},SEMANTIC:{},LIMITS:{}}};
+    await page.route('**/*',route=>{
+      const url = new URL(route.request().url());
+      assert.equal(url.hostname,'ths.test');
+      if(url.pathname.includes('/api/'))return route.fulfill({json:{card,csrfHeader:'X-CSRF-TOKEN',csrfToken:'fixture'}});
+      const asset=url.pathname.endsWith('.js')?'workflow-review.js':url.pathname.endsWith('.css')?'workflow-review.css':'workflow-review.html';
+      return route.fulfill({body:require('./ths-asset.cjs')(asset),contentType:asset.endsWith('.js')?'text/javascript':asset.endsWith('.css')?'text/css':'text/html'});
+    });
+    await page.goto('https://ths.test/trusted-human/onboarding/?challenge='+id);
+    await page.getByRole('heading',{name:'Campi della collezione'}).waitFor();
+    assert.match(await page.locator('article').innerText(),/Verticale di prova/);
+    assert.match(await page.locator('article').innerText(),/P7D/);
+    await page.getByRole('checkbox',{name:'Da modificare · Campo id'}).check();
+    assert.ok(await page.getByRole('button',{name:/Chiedi modifiche/}).isEnabled());
+  } finally { await browser.close(); }
+});

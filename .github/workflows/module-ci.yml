@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   java21-postgresql17:
@@ -85,7 +86,48 @@ jobs:
         run: |
           bash scripts/install-authorization-sdk.sh
           export OUF_GATEWAY_PAIRWISE_ROOT="$PWD/.pairwise/permission-gateway"
-          timeout --signal=TERM --kill-after=30s 20m mvn -B -ntp clean verify
+          # Central v2 (predecessor builds): the default 30s of retry waits exhausted on HTTP 429.
+          # Five retries with a 25s base and up to 20% jitter, within the existing build deadline.
+          central_retry_interval=$((25000 + RANDOM % 5001))
+          timeout --signal=TERM --kill-after=30s 20m bash scripts/ci/package-container.sh \
+            -Daether.connector.http.retryHandler.count.central=5 \
+            "-Daether.connector.http.retryHandler.interval.central=$central_retry_interval" \
+            -Daether.connector.http.retryHandler.intervalMax.central=300000 \
+            clean verify
+      - uses: actions/checkout@v4
+        with:
+          repository: GioNob/ouf-ingestion-runtime
+          ref: c91d215202dcfb15ba6688bad912f1e37fb91d0a
+          path: .pairwise/ingestion-predecessor
+          persist-credentials: false
+      - name: Validate owner transitions against ouf.next-step.v1
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from jsonschema import Draft202012Validator, FormatChecker
+          schema = json.loads(Path('contracts/contract-next-step-v1.json').read_text())
+          validator = Draft202012Validator(schema, format_checker=FormatChecker())
+          for filename in ('source-api-next-steps.json', 'source-api-error-steps.json'):
+              for step in json.loads((Path('target') / filename).read_text()):
+                  validator.validate(step)
+          PY
+      - name: Acquire the governed Ingestion image of PR 56
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREDECESSOR_MODULE: ingestion
+          PREDECESSOR_CHECKOUT: .pairwise/ingestion-predecessor
+          PREDECESSOR_COMMIT: c91d215202dcfb15ba6688bad912f1e37fb91d0a
+          PREDECESSOR_RUN: '45081139778'
+          PREDECESSOR_ARTIFACT: '14778050143'
+          PREDECESSOR_ZIP_SHA256: 5a57d5c6c004bc0055e1beac2f486b4a7b08bb30317c24131f995a7687dad0d1
+          PREDECESSOR_IMAGE_ID: sha256:74b45fdaa20640436c8df144815826f7f2129f8d50d3277a9d161357f15e49e1
+        id: ingestion
+        run: python3 scripts/ci/predecessor-image.py >> "$GITHUB_OUTPUT"
+      - name: Reject the candidate COLLECTION with the deployed Ingestion mapper
+        env:
+          PREDECESSOR_IMAGE_ID: ${{ steps.ingestion.outputs.image }}
+        run: bash scripts/ci/collection-predecessor.sh
       - name: Verify shared SDK production packaging
         run: |
           jar tf target/source-onboarding-*.jar > target/sdk-packaging.txt
@@ -95,7 +137,16 @@ jobs:
         run: bash tests/ci-maven-workflow.sh --cache-only
       - name: Build non-root container
         run: |
-          bash scripts/ci/docker-build-with-maven-cache.sh . --label org.opencontainers.image.revision=${{ github.sha }} --label org.opencontainers.image.source=https://github.com/GioNob/ouf-source-onboarding -t ouf-source-onboarding:${{ github.sha }}
+          set -- target/source-onboarding-*.jar
+          test "$#" -eq 1
+          test -f "$1"
+          jar_context=$(mktemp -d)
+          trap 'rm -rf "$jar_context"' EXIT
+          cp "$1" "$jar_context/application.jar"
+          docker build --build-context "onboarding-jar=$jar_context" \
+            --label org.opencontainers.image.revision=${{ github.sha }} \
+            --label org.opencontainers.image.source=https://github.com/GioNob/ouf-source-onboarding \
+            -t ouf-source-onboarding:${{ github.sha }} .
           test "$(docker image inspect ouf-source-onboarding:${{ github.sha }} --format '{{.Config.User}}')" = "10003:10003"
           test "$(docker image inspect ouf-source-onboarding:${{ github.sha }} --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "${{ github.sha }}"
       - uses: actions/cache/save@v4

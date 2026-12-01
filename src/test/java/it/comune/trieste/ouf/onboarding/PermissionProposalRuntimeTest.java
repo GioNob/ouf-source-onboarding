@@ -39,6 +39,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @SpringBootTest(properties={"ouf.authorization.ths.public-origin=https://ouf.test","ouf.authorization.bootstrap.admin-issuer=https://fixture/realms/ouf","ouf.authorization.bootstrap.superadmin-role=ente:bootstrap","ouf.authorization.bootstrap.admin-tenant=tenant-a","ouf.iam.enabled=true","ouf.iam.issuer=https://fixture/realms/ouf","ouf.iam.audience=gateway","ouf.authorization.ths.enabled=true","spring.security.oauth2.client.registration.ouf-ths.provider=fixture","spring.security.oauth2.client.registration.ouf-ths.client-id=ouf-ths","spring.security.oauth2.client.registration.ouf-ths.client-secret=test-only","spring.security.oauth2.client.registration.ouf-ths.authorization-grant-type=authorization_code","spring.security.oauth2.client.registration.ouf-ths.redirect-uri={baseUrl}/login/oauth2/code/{registrationId}","spring.security.oauth2.client.registration.ouf-ths.scope=openid,authorization.policy.admin","spring.security.oauth2.client.provider.fixture.authorization-uri=https://fixture/authorize","spring.security.oauth2.client.provider.fixture.token-uri=https://fixture/token","spring.security.oauth2.client.provider.fixture.jwk-set-uri=https://fixture/jwks","spring.security.oauth2.client.provider.fixture.user-info-uri=https://fixture/userinfo","spring.security.oauth2.client.provider.fixture.user-name-attribute=sub"})
 @AutoConfigureMockMvc
+@TestPropertySource(properties="ouf.onboarding.source-api.conversation-enabled=true")
 class PermissionProposalRuntimeTest {
  static final String KEY="ab".repeat(32), ISSUER="https://fixture/realms/ouf", API="/api/internal/v1/authorization/permissions/", THS="/trusted-human/authorization/api/proposals/";
  static final Path KEYFILE;
@@ -111,21 +112,25 @@ class PermissionProposalRuntimeTest {
   verify(clients).saveAuthorizedClient(argThat(c->c.getAccessToken().getTokenValue().equals("human-session-only")
       && c.getRefreshToken().getTokenValue().equals("fixture-rotated")),any());
  }
- @Test void failedRefreshSavesOnlyThePageIncludingItsChallengeForLogin()throws Exception{
+ @Test void failedRefreshShowsNoticesBeforeReturningToTheRequestedChallenge()throws Exception{
+  OAuth2AuthorizedClient active=clients.loadAuthorizedClient("ouf-ths","admin");
   expiredClient();
   when(refreshClient.getTokenResponse(any())).thenThrow(new OAuth2AuthorizationException(new OAuth2Error("invalid_grant")));
   String page="/trusted-human/semantic/?challenge="+UUID.randomUUID();
   var request=http.perform(get(page).with(oauth2Login().clientRegistration(registration)).accept(MediaType.TEXT_HTML))
       .andExpect(redirectedUrl("/oauth2/authorization/ouf-ths")).andReturn().getRequest();
-  var session=request.getSession(false);
-  http.perform(get("/trusted-human/semantic/review.js").session((org.springframework.mock.web.MockHttpSession)session))
+  var session=(org.springframework.mock.web.MockHttpSession)request.getSession(false);
+  http.perform(get("/trusted-human/semantic/review.js").session(session))
       .andExpect(status().isUnauthorized());
   var afterLogin=new org.springframework.mock.web.MockHttpServletResponse();
   thsLoginSuccess.onAuthenticationSuccess(request,afterLogin,null);
-  assertThat(afterLogin.getRedirectedUrl()).isEqualTo(page);
-  var nextLogin=new org.springframework.mock.web.MockHttpServletResponse();
-  thsLoginSuccess.onAuthenticationSuccess(request,nextLogin,null);
-  assertThat(nextLogin.getRedirectedUrl()).isEqualTo("/trusted-human/onboarding/");
+  String noticesPage="/trusted-human/onboarding/source-api/notices";
+  assertThat(afterLogin.getRedirectedUrl()).isEqualTo(noticesPage);
+  when(clients.loadAuthorizedClient(eq("ouf-ths"),anyString())).thenReturn(active);
+  http.perform(get(noticesPage).session(session).with(oauth2Login().clientRegistration(registration)))
+      .andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.containsString("href=\""+page+"\"")));
+  http.perform(get(noticesPage).session(session).with(oauth2Login().clientRegistration(registration)))
+      .andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString(page))));
   verify(decoder,never()).decode("fixture-expired");
  }
  @Test void expiredSessionOnApiReadOrWriteIsJsonEvenWithStaleCsrf()throws Exception{

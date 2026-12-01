@@ -133,6 +133,18 @@ public final class ManagedPreviewPaging {
     return page(out, schema, values, scope, layer, offset, limit, cursors.deadline());
   }
 
+  Map<String,Object> schemaOnly(Map<String,Object> out,List<?> columns,int offset,int limit) {
+    int end=Math.min(columns.size(),offset+limit);
+    do {
+      out.put("columns",columns.subList(offset,end));
+      out.put("hasMore",end<columns.size());
+      out.put("nextOffset",end<columns.size()?end:null);
+      var response = SourceApiNext.unit(out);
+      if (bytes(response) <= budget) return response;
+    } while (--end > offset);
+    throw tooLarge();
+  }
+
   Map<String,Object> inventory(Map<String,Object> out,int offset) {
     var units=items(out.get("units"));
     if(bytes(out)<=budget)return out;

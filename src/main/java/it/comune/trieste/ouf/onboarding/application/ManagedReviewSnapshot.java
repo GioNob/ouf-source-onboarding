@@ -18,7 +18,8 @@ final class ManagedReviewSnapshot {
     var resolution=child(child(runtime,"udp"),"resolution");
     var policy=child(resolution,"governedIdentity");
     var keys=list(child(config,"sourceObjectIdentityPolicy").get("sourceFields"));
-    var projected=new HashSet<>(list(child(extraction,"projection").get("FILE")));
+    String projectionKind = "COLLECTION".equals(child(mapping,"sourceType").get("typeCode")) ? "COLLECTION" : "FILE";
+    var projected=new HashSet<>(list(child(extraction,"projection").get(projectionKind)));
     var excluded=child(config,"excludedFieldReview");
     boolean sameProfile=Objects.equals(excluded.get("profileId"),String.valueOf(profile.get("profile_id")));
     var provenance=new HashMap<Object,Map<?,?>>();
@@ -126,23 +127,32 @@ final class ManagedReviewSnapshot {
           "ONB_REVIEW_CONFIGURATION_DRIFT","Projection and file profile disagree");
     var limits=new LinkedHashMap<String,Object>();
     for(String key:List.of("maxRows","maxColumns","maxCellChars"))limits.put(key,child(runtime,"execution").get(key));
-    var file=new LinkedHashMap<String,Object>();
-    file.put("name",asset.get("display_name"));file.put("assetId",asset.get("asset_id"));
-    file.put("size",asset.get("size_bytes"));file.put("format",profile.get("format"));
-    var measures=acquisitionLimits.measures(profile);
-    file.put("rows",measures.rows().observed());
-    file.put("columns",fields.size());
-    if("SHEET".equals(runtime.get("unitKind"))){
-      var parameters=child(child(runtime,"readParameters"),"xlsx");
-      var zone=parameters.get("timeZone");
-      file.put("unitDescription","Foglio «"+parameters.get("sheet")+"». L’intestazione è alla riga "+parameters.get("headerRow")
-          +". Le date usano il sistema "+parameters.get("dateSystem")+" e il fuso "+(zone==null?"non dichiarato":zone)
-          +". La regola "+parameters.get("cellText")+" legge il valore salvato delle formule.");
-    }else if("LAYER".equals(runtime.get("unitKind"))){
-      file.put("unitDescription","Layer «"+runtime.get("layer")+"». Ogni elemento geometrico diventa un oggetto sorgente. Il sistema di riferimento è "+runtime.get("sourceCrs")+".");
-    }
     var snapshot=new LinkedHashMap<String,Object>();
-    snapshot.put("sourceName",name);snapshot.put("owner",owner);snapshot.put("file",file);
+    snapshot.put("sourceName",name);snapshot.put("owner",owner);
+    if("FILE".equals(projectionKind)){
+      var file=new LinkedHashMap<String,Object>();
+      file.put("name",asset.get("display_name"));file.put("assetId",asset.get("asset_id"));
+      file.put("size",asset.get("size_bytes"));file.put("format",profile.get("format"));
+      var measures=acquisitionLimits.measures(profile);
+      file.put("rows",measures.rows().observed());
+      file.put("columns",fields.size());
+      if("SHEET".equals(runtime.get("unitKind"))){
+        var parameters=child(child(runtime,"readParameters"),"xlsx");
+        var zone=parameters.get("timeZone");
+        file.put("unitDescription","Foglio «"+parameters.get("sheet")+"». L’intestazione è alla riga "+parameters.get("headerRow")
+            +". Le date usano il sistema "+parameters.get("dateSystem")+" e il fuso "+(zone==null?"non dichiarato":zone)
+            +". La regola "+parameters.get("cellText")+" legge il valore salvato delle formule.");
+      }else if("LAYER".equals(runtime.get("unitKind"))){
+        file.put("unitDescription","Layer «"+runtime.get("layer")+"». Ogni elemento geometrico diventa un oggetto sorgente. Il sistema di riferimento è "+runtime.get("sourceCrs")+".");
+      }
+      snapshot.put("file",file);
+      var basis=new LinkedHashMap<String,Object>();
+      for(var measure:measures.ordered()){
+        if(limits.get(measure.limit()) instanceof Number effective)
+          basis.put(measure.limit(),measure.basis(effective.intValue()));
+      }
+      snapshot.put("LIMITS_BASIS",basis);
+    }
     // JSONB objects have no insertion order. Keep the original header order separately.
     snapshot.put("bindings",reviewBindings(bindings));
     snapshot.put("columnOrder",List.copyOf(fields.keySet()));
@@ -159,12 +169,6 @@ final class ManagedReviewSnapshot {
     }
     if(!definitions.isEmpty())snapshot.put("DATATYPE",definitions);
     snapshot.put("FIELD",fields);snapshot.put("IDENTITY",identity);snapshot.put("SEMANTIC",semantics);snapshot.put("LIMITS",limits);
-    var basis=new LinkedHashMap<String,Object>();
-    for(var measure:measures.ordered()){
-      if(limits.get(measure.limit()) instanceof Number effective)
-        basis.put(measure.limit(),measure.basis(effective.intValue()));
-    }
-    snapshot.put("LIMITS_BASIS",basis);
     return snapshot;
   }
   static List<?> reviewBindings(List<?> bindings){

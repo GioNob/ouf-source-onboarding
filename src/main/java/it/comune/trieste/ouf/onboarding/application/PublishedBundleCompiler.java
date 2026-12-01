@@ -16,6 +16,11 @@ public class PublishedBundleCompiler {
 
   @SuppressWarnings("unchecked")
   public Map<String,Object> compile(String sourceId,UUID versionId,Object versionNumber,String configurationHash,Map<String,Object> configuration){
+    return compile(sourceId,versionId,versionNumber,configurationHash,configuration,Instant.now());
+  }
+
+  Map<String,Object> compile(String sourceId,UUID versionId,Object versionNumber,String configurationHash,
+      Map<String,Object> configuration,Instant publicationTime){
     Map<String,Object> template=object(configuration,"bundle");Map<String,Object> source=object(template,"source");
     require(sourceId.equals(source.get("sourceId")),"bundle sourceId does not match the aggregate");
     Map<String,Object> extraction=object(configuration,"extractionProfile");Map<String,Object> semantic=object(configuration,"semanticMapping");
@@ -28,15 +33,17 @@ public class PublishedBundleCompiler {
     out.put("extractionProfileRef",Objects.toString(template.get("extractionProfileRef"),"onboarding://extraction-profiles/"+text(extraction,"profileId")+"/versions/"+extraction.get("version")));
     out.put("extractionProfile",extraction);out.put("syncProfile",object(configuration,"syncProfile"));
     copy(configuration,out,"sourceObjectIdentityPolicy","temporalMapping","changeRepresentationProfile","deltaPatchContract","relationshipMappings","authorityPolicies","dataAccessPolicies","semanticReferenceBindings");
-    if(configuration.containsKey(ProvenanceMappings.KEY))out.put(ProvenanceMappings.KEY,
+    if(configuration.get(ProvenanceMappings.KEY) instanceof List<?>)out.put(ProvenanceMappings.KEY,
         ManagedReviewSnapshot.list(configuration.get(ProvenanceMappings.KEY)).stream()
             .map(ManagedReviewSnapshot::object).map(Map::copyOf).toList());
+    else copy(configuration,out,"provenanceMappings");
+    copy(configuration,out,"retiredPropertyMappings");
     List<String> semanticRefs=listOfStrings(semantic.get("semanticRefs"));out.put("semanticRefs",semanticRefs);out.put("semanticMapping",semantic);
     Map<String,Object> sourceType=object(semantic,"sourceType");String typeCode=text(sourceType,"typeCode");
     String schemaRef=Objects.toString(template.get("schemaRef"),"onboarding://sources/"+sourceId+"/schemas/"+typeCode);
     Map<String,Object> objectType=new LinkedHashMap<>();objectType.put("typeCode",typeCode);objectType.put("schemaRef",schemaRef);objectType.put("semanticMappingRef","onboarding://semantic-mappings/"+text(semantic,"mappingId"));if(configuration.get("relationshipMappings") instanceof List<?> relationships)objectType.put("relationshipMappingRefs",relationships.stream().filter(Map.class::isInstance).map(Map.class::cast).map(m->String.valueOf(m.get("mappingId"))).toList());out.put("objectTypes",List.of(objectType));
     // Preview and publication use the same timestamp width when measuring the runtime body.
-    String now=PUBLICATION_TIME.format(Instant.now());
+    String now=PUBLICATION_TIME.format(publicationTime);
     out.put("createdFromOnboardingVersion",versionId.toString());out.put("effectiveFrom",now);out.put("activatedAt",now);
     out.put("configurationHash",configurationHash);out.put("status","ACTIVE");
     out.put("checksum",hashes.of(out));validate(out);return Collections.unmodifiableMap(out);

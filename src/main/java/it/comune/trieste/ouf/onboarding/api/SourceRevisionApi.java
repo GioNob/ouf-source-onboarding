@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.cfg.CoercionAction;
 import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
 import com.fasterxml.jackson.databind.type.LogicalType;
 import it.comune.trieste.ouf.onboarding.application.SourceRevisionService;
+import it.comune.trieste.ouf.onboarding.application.SourceApiSchemaNotices;
 import it.comune.trieste.ouf.onboarding.application.ManagedCsvRevision;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import jakarta.servlet.http.HttpServletRequest;
@@ -17,6 +18,7 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/internal/v1/onboarding/source-revision-mcp")
 public class SourceRevisionApi {
   private final PermissionDelegationVerifier receipts;private final SourceRevisionService revisions;private final ObjectMapper json;
+  @org.springframework.beans.factory.annotation.Autowired private SourceApiSchemaNotices schemaNotices;
   public record Read(String sourceId,UUID onboardingVersionId,UUID parentVersionId,String commandKey){}
   public SourceRevisionApi(PermissionDelegationVerifier receipts,SourceRevisionService revisions,ObjectMapper json){
     this.receipts=receipts;this.revisions=revisions;
@@ -53,6 +55,21 @@ public class SourceRevisionApi {
   @PostMapping("/prepare") public ResponseEntity<?> prepare(@RequestBody byte[] raw,HttpServletRequest request){
     if(raw.length>it.comune.trieste.ouf.onboarding.application.ManagedFileLimits.MAX_MAPPING_ENVELOPE_BYTES)throw new IllegalArgumentException("ONB_REVISION_ARGUMENTS_INVALID");
     var caller=receipts.verifySourceRevision(request.getHeader("X-OUF-Source-Revision-Receipt"),request.getRequestURI(),SourceRevisionService.PREPARE,raw);
+    try {
+      var args=json.readTree(raw).required("Arguments");
+      if(args.isObject() && args.has("incidentKey")) {
+        if (!args.path("expectedVersion").isIntegralNumber() || !args.path("expectedVersion").canConvertToLong())
+          throw new IllegalArgumentException("ONB_REVISION_ARGUMENTS_INVALID");
+        var command=json.treeToValue(SourceApiSchemaNotices.canonicalProfileHash(args),SourceApiSchemaNotices.Prepare.class);
+        String match=request.getHeader("If-Match");
+        if(match==null)throw new DomainFailure(HttpStatus.PRECONDITION_REQUIRED,"ONB_REVISION_ETAG_REQUIRED","Parent ETag required");
+        if(!etag(command.expectedVersion()).equals(match))
+          throw new DomainFailure(HttpStatus.PRECONDITION_FAILED,"ONB_REVISION_PARENT_DRIFT","ETag differs from the signed parent version");
+        return response(schemaNotices.prepare(caller.principal(),command,UUID.randomUUID().toString()));
+      }
+    } catch(java.io.IOException malformed) {
+      throw new IllegalArgumentException("ONB_REVISION_ARGUMENTS_INVALID");
+    }
     var command=arguments(raw,SourceRevisionService.Prepare.class);
     if(command.assetRef()!=null || command.unitProfileRef()!=null){
       String match=request.getHeader("If-Match");

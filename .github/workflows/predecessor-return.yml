@@ -8,7 +8,7 @@ on:
       predecessor:
         description: Deployed predecessor commit (abbreviated or full SHA)
         type: string
-        default: 'f0120913b826632cab075d11b34406e66aeb5b7d'
+        default: '1ecfa0a01bb9309dbc5ea75f45662c94b5c69398'
         required: true
       predecessor_image:
         description: Deployed predecessor OCI reference pinned by sha256 digest (optional)
@@ -16,13 +16,48 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
+  warm-sdk-maven:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/onboarding-sdk-maven
+          key: predecessor-sdk-maven-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dockerfile', 'authorization-sdk/pom.xml') }}
+      - name: Prepare the shared SDK dependencies
+        run: |
+          repo="$RUNNER_TEMP/onboarding-sdk-maven"
+          bash scripts/ci/predecessor-return.sh --warm-sdk-maven "$repo"
+          tar -cf "$RUNNER_TEMP/onboarding-sdk-maven.tar" -C "$repo" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: predecessor-sdk-maven
+          path: ${{ runner.temp }}/onboarding-sdk-maven.tar
+          if-no-files-found: error
+          overwrite: true
+
   predecessor-return:
+    needs: warm-sdk-maven
     strategy:
       fail-fast: false
+      # The shared SDK repository covers the SDK. Limit concurrent application dependency downloads.
+      max-parallel: 2
       matrix:
-        predecessor: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.predecessor) || '["a54de876","9eeff596","82aabaa","20e90de","5c35acc","b3ebe710","f0120913b826632cab075d11b34406e66aeb5b7d"]') }}
+        predecessor: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.predecessor) || '["1ecfa0a01bb9309dbc5ea75f45662c94b5c69398"]') }}
+    # D-080: governed image pinned by the installation profile for Onboarding PR 104.
+    env:
+      PREDECESSOR_MODULE: onboarding
+      PREDECESSOR_COMMIT: '1ecfa0a01bb9309dbc5ea75f45662c94b5c69398'
+      PREDECESSOR_RUN: '46608643307'
+      PREDECESSOR_ARTIFACT: '15467033352'
+      PREDECESSOR_ZIP_SHA256: 'c08520389ff304886d4ddfacb2df2f407baa78544dea2fcd33b4837a98d01a67'
+      PREDECESSOR_IMAGE_ID: 'sha256:b9bd1685c72ba22368f6ba901a6d0641d6e0ea594e3655659d48b769f3af94ca'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     services:
@@ -55,6 +90,15 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-${{ hashFiles('**/pom.xml') }}-
             ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-v2-${{ hashFiles('**/pom.xml') }}-
             ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-
+      - name: Acquire the deployed Onboarding image
+        if: startsWith(env.PREDECESSOR_COMMIT, matrix.predecessor) && !inputs.predecessor_image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/predecessor-image.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: predecessor-sdk-maven
+          path: ${{ runner.temp }}
       - name: Resolve both images and exercise the return on candidate data
         env:
           PREDECESSOR: ${{ matrix.predecessor }}
@@ -66,7 +110,12 @@ jobs:
             -Daether.connector.http.retryHandler.interval=5000
             -Daether.connector.http.retryHandler.intervalMax=1800000
             -Daether.connector.http.retryHandler.serviceUnavailable=429,503
-        run: bash scripts/ci/predecessor-return.sh
+          OUF_PREDECESSOR_SDK_MAVEN: ${{ runner.temp }}/onboarding-sdk-maven
+        run: |
+          mkdir -p "$OUF_PREDECESSOR_SDK_MAVEN" "$HOME/.m2/repository"
+          tar -xf "$RUNNER_TEMP/onboarding-sdk-maven.tar" -C "$OUF_PREDECESSOR_SDK_MAVEN"
+          cp -an "$OUF_PREDECESSOR_SDK_MAVEN/." "$HOME/.m2/repository/"
+          bash scripts/ci/predecessor-return.sh
       - name: Check for reusable Maven artifacts
         id: maven-cache-contents
         if: ${{ !cancelled() && steps.maven-cache.outcome == 'success' && steps.maven-cache.outputs.cache-hit != 'true' }}
