@@ -81,6 +81,7 @@ public final class ManagedCsvRevision {
     for(String field:projected)inputs.put(field,previousColumns.get(field));
     var combined=new ValueCompositions(semantic.getOrDefault("compositions",List.of()),inputs,null);
     combined.used.forEach(field->mapped.putIfAbsent(field,"IDENTITY"));
+    ProvenanceMappings.validate(config,source).forEach(field->mapped.put(field,"IDENTITY"));
     require(!mapped.isEmpty()&&mapped.size()==projected.size()&&mapped.keySet().equals(new HashSet<>(projected)));
     var nextColumns=columns(profile);
     var decisions=newColumns==null?List.<NewColumn>of():newColumns;
@@ -98,8 +99,7 @@ public final class ManagedCsvRevision {
     if(!additions.isEmpty())extendMappings(config,additions);
 
     String profileId=profile.get("profile_id").toString();
-    if(config.get("excludedFieldReview") instanceof Map<?,?> excluded && oldProfileId.equals(excluded.get("profileId")))
-      config.put("excludedFieldReview",Map.of("profileId",profileId,"labels",excluded.get("labels")));
+    ManagedUnitRevision.rebindExcludedFieldReview(config,oldProfileId,profileId);
     ManagedUnitRevision.bindAsset(selection,runtime,execution,bundle,asset,profileId,version);
     runtime.put("csvDelimiter",delimiter);
     execution.putAll(replacement);

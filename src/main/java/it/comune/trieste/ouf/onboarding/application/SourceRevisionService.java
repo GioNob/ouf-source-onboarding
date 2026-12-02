@@ -67,6 +67,13 @@ public class SourceRevisionService {
     if(!permitted(policy,p,source,version,cap,operation))
       throw fail(HttpStatus.FORBIDDEN,"ONB_REVISION_AUTHORIZATION_DENIED");
     var metadata=(Map<?,?>)onboarding.source(source).get("metadata");
+    var registration=db.sql("select tenant_id,registered_by from ouf_onboarding.api_unit_registration where source_id=:s")
+        .param("s",source).query().listOfRows();
+    if (metadata.containsKey("apiTenantId") || !registration.isEmpty()) {
+      if (registration.isEmpty() || !p.tenantId().equals(registration.getFirst().get("tenant_id"))
+          || !p.subjectId().equals(registration.getFirst().get("registered_by")))
+        throw fail(HttpStatus.FORBIDDEN,"ONB_REVISION_AUTHORIZATION_DENIED");
+    }
     if(metadata.get("managedFileAssetId") instanceof String asset)files.requireOwner(UUID.fromString(asset),p.subjectId());
     var owners=db.sql("select tenant_id from ouf_onboarding.managed_onboarding_review where onboarding_version_id=:v")
         .param("v",version).query(String.class).list();
@@ -225,8 +232,16 @@ public class SourceRevisionService {
         """).param("s",parent.get("source_id")).param("n",parent.get("version")).query(Boolean.class).single();
   }
 
-  private static boolean revisionOpen(JdbcClient db,Object source) {
-    return db.sql("select exists(select 1 from ouf_onboarding.onboarding_version where source_id=:s and state in ('DRAFT','IN_REVIEW','APPROVED'))")
+  static boolean revisionOpen(JdbcClient db,Object source) {
+    return db.sql("""
+        select exists(select 1 from ouf_onboarding.onboarding_version v
+          where v.source_id=:s and v.state in ('DRAFT','IN_REVIEW','APPROVED')
+            and not exists (select 1 from ouf_onboarding.api_conversation_schema_revision r
+              join ouf_onboarding.api_conversation_schema_notice n using(tenant_id,source_id,incident_key)
+              where r.version_id=v.onboarding_version_id and (n.state<>'OPEN'
+                or n.observation_generation<>r.observation_generation or n.observed_schema_ref<>r.observed_schema_ref
+                or n.position_expires_at<=clock_timestamp())))
+        """)
         .param("s",source).query(Boolean.class).single();
   }
 

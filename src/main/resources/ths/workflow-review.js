@@ -271,8 +271,13 @@
     if (target === 'strategy') return 'Strategia di confronto · ' + ({GOVERNED_IDENTITY:'regole di identità governate',EXACT_SOURCE_KEY:'uguaglianza della chiave della fonte'}[value] || value);
     return 'Criteri di confronto · ' + JSON.stringify(value);
   }
+  function provenanceDescription(rule) {
+    const kind = {SOURCE_URL:'URL della fonte',CONSULTED_ON:'Data di consultazione'}[rule.type] || rule.type;
+    const target = rule.target === 'ROW' ? 'riga (ROW)' : rule.target;
+    return [kind,'Ambito ' + target,rule.reason].filter(Boolean).join(' · ');
+  }
   function fieldDescription(row) {
-    return [row.included ? 'inclusa' : 'esclusa', row.property, row.transform && readerText(row.transform,row.transformParams,row.valueMap), row.access, row.sourceKey && 'chiave della fonte', row.signal && 'segnale d’identità',row.authorityOrder?.length && 'ordine delle autorità ' + row.authorityOrder.join(', '), row.reconciliation && 'regole ' + JSON.stringify(row.reconciliation)].filter(Boolean).join(' · ');
+    return [row.included ? 'inclusa' : 'esclusa', row.provenance && provenanceDescription(row.provenance), row.property, row.transform && readerText(row.transform,row.transformParams,row.valueMap), row.access, row.sourceKey && 'chiave della fonte', row.signal && 'segnale d’identità',row.authorityOrder?.length && 'ordine delle autorità ' + row.authorityOrder.join(', '), row.reconciliation && 'regole ' + JSON.stringify(row.reconciliation)].filter(Boolean).join(' · ');
   }
   function semanticReference(card, iri, parent, warnings) {
     sourceLink(parent,iri,iri);
@@ -331,9 +336,16 @@
     element('h2', heading + ' «' + snap.sourceName + '» (' + card.source_id + ') del proprietario ' + snap.owner,article);
     const facts = element('dl','',article);
     const fact = (name,value) => { element('dt',name,facts); return element('dd',value,facts); };
-    fact('File',file.name || 'Nome originale non disponibile · ' + file.assetId);
-    fact('Dimensione',file.size + ' byte'); fact('Profilo del file',(file.rows ?? unavailable) + ' righe · ' + file.columns + ' colonne · ' + file.format);
-    if (file.unitDescription) fact('Unità di estrazione',file.unitDescription);
+    if (snap.api) {
+      for (const row of snap.api) {
+        const dd = fact(row.label, row.value);
+        element('p',row.explanation,dd);
+      }
+    } else {
+      fact('File',file.name || 'Nome originale non disponibile · ' + file.assetId);
+      fact('Dimensione',file.size + ' byte'); fact('Profilo del file',(file.rows ?? unavailable) + ' righe · ' + file.columns + ' colonne · ' + file.format);
+      if (file.unitDescription) fact('Unità di estrazione',file.unitDescription);
+    }
     for (const target of card.configuration.semanticMapping.targetClasses) {
       const dd = fact('Classe di destinazione',termLabel(card,target.classIri) + ' · ');
       sourceLink(dd,target.classIri,target.classIri);
@@ -362,25 +374,26 @@
           (note.comment || 'segnalato senza commento') + (changed ? ' (voce modificata)' : ' (voce invariata)'),diff);
       }
     }
-    element('h3','Campi del file',article);
+    const sourceLabel = snap.api ? 'della collezione' : 'del file';
+    element('h3','Campi ' + sourceLabel,article);
     const wrap = element('div','',article); wrap.className = 'field-scroll'; wrap.tabIndex = 0;
-    wrap.setAttribute('role','region'); wrap.setAttribute('aria-label','Campi del file, tabella scorrevole');
-    const table = element('table','',wrap); element('caption','Decisione di acquisizione per ogni colonna del file',table);
+    wrap.setAttribute('role','region'); wrap.setAttribute('aria-label','Campi ' + sourceLabel + ', tabella scorrevole');
+    const table = element('table','',wrap); element('caption','Decisione di acquisizione per ogni colonna ' + sourceLabel,table);
     const head = element('tr','',element('thead','',table));
-    for (const text of ['Colonna del file','Decisione','Proprietà semantica','Tipo di dato','Accesso','Ruolo',...(editable?['Riscontro']:[])]) element('th',text,head).scope = 'col';
+    for (const text of ['Colonna ' + sourceLabel,'Decisione','Proprietà semantica','Tipo di dato','Accesso','Ruolo',...(editable?['Riscontro']:[])]) element('th',text,head).scope = 'col';
     const rows = element('tbody','',table);
     for (const name of snap.columnOrder) {
       const row = snap.FIELD[name], tr = element('tr','',rows);
       if (!row.included) tr.className = 'excluded';
       element('th',name,tr).scope = 'row';
-      element('td',row.included ? 'Inclusa' : 'Esclusa · non verrà acquisita',tr);
+      element('td',row.included ? (row.provenance ? 'Provenienza editoriale' : 'Inclusa') : 'Esclusa · non verrà acquisita',tr);
       const property = element('td',row.property ? termLabel(card,row.property) + ' · ' : '—',tr);
       if (row.property) sourceLink(property,row.property,row.property);
       if (row.reconciliation) detail('Regole di riconciliazione della proprietà',row.reconciliation,property);
       if (row.authorityOrder?.length) element('p','Ordine delle autorità · ' + row.authorityOrder.join(', '),property);
       element('td',readerText(row.transform,row.transformParams,row.valueMap),tr);
       element('td',row.access ? row.access + ' · ' + accessNames[row.access] : 'Non indicato',tr);
-      element('td',[row.sourceKey && 'chiave della fonte',row.signal && 'segnale d’identità'].filter(Boolean).join(' · ') || '—',tr);
+      element('td',[row.provenance && provenanceDescription(row.provenance),row.sourceKey && 'chiave della fonte',row.signal && 'segnale d’identità'].filter(Boolean).join(' · ') || '—',tr);
       if (editable) flag('FIELD',name,element('td','',tr));
       if (!row.access) warnings.push(name + ' · classificazione di accesso non disponibile nello snapshot.');
       if (['PERSONAL','SENSITIVE','RESTRICTED'].includes(row.access)) warnings.push(name + ' · ' + accessNames[row.access] + (row.included ? ' · inclusa' : ' · esclusa'));
@@ -420,7 +433,7 @@
   const envelopeBlock = card => card.progress?.publicationEnvelopeBlock;
   const approvalBlocked = card => semantic ? card.artifact_type === 'VALUE_MAP' && !hasValueMapReview(card)
     : !!envelopeBlock(card) || missingFileSnapshot(card) || card.termVerification !== 'COMPLETE';
-  const canComplete = item => semantic ? item.card.status === 'APPROVED' && item.card.lifecycleStatus !== 'ACTIVE' && !!item.card.approvalDecisionId : !item.needsRefresh && !envelopeBlock(item.card) && item.card.status === 'CONFIRMED' && item.card.onboardingState === 'APPROVED' && !item.card.progress?.activationProgress?.budgetExhausted && item.card.progress?.activationProgress?.counterLineageVerified !== false && !['BLOCKED','EXHAUSTED'].includes(item.card.progress?.activationProgress?.readiness_phase) && !(Date.parse(item.card.progress?.activationProgress?.readiness_lease_until) > Date.now()) && !(Date.parse(item.card.progress?.activationProgress?.readiness_next_at) > Date.now());
+  const canComplete = item => semantic ? item.card.status === 'APPROVED' && item.card.lifecycleStatus !== 'ACTIVE' && !!item.card.approvalDecisionId : !item.needsRefresh && !item.card.sourceApiConversation && !item.card.progress?.provenancePublicationBlocked && !envelopeBlock(item.card) && item.card.status === 'CONFIRMED' && item.card.onboardingState === 'APPROVED' && !item.card.progress?.activationProgress?.budgetExhausted && item.card.progress?.activationProgress?.counterLineageVerified !== false && !['BLOCKED','EXHAUSTED'].includes(item.card.progress?.activationProgress?.readiness_phase) && !(Date.parse(item.card.progress?.activationProgress?.readiness_lease_until) > Date.now()) && !(Date.parse(item.card.progress?.activationProgress?.readiness_next_at) > Date.now());
   const canBudget = item => !semantic && !item.needsRefresh && item.card.onboardingState === 'APPROVED' && item.card.status === 'CONFIRMED' && item.card.progress?.activationProgress?.humanBudgetGrantAvailable === true && (item.reason?.value.trim().length || 0) >= 10;
   const canResume = item => !semantic && !item.needsRefresh && item.card.progress?.activationProgress?.humanRecheckAllowed === true;
   function blockedPublication(card) {
@@ -632,6 +645,7 @@
     const reason = typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,159}$/.test(code) ? ' · ' + code : '';
     const error = new Error(`${message} (HTTP ${response.status}${reason}).`);
     error.code = code;
+    error.replacementChallengeId = failure?.replacementChallengeId;
     return error;
   }
   function controls() {
@@ -650,6 +664,37 @@
     $('complete').disabled = !items.length || !items.every(canComplete);
     $('resume').disabled = !items.length || !items.every(canResume);
     $('budget').disabled = !items.length || !items.every(canBudget);
+  }
+  function schemaComparison(comparison, article) {
+    element('h3', 'Confronto dello schema della collezione', article);
+    const table = element('table', '', article);
+    table.className = 'schema-comparison';
+    const head = element('tr', '', table);
+    for (const label of ['Elemento', 'Pubblicazione attiva', 'Schema osservato']) element('th', label, head);
+    const aspects = {schemaVersion:'Versione', fieldsSha256:'Impronta dei campi', key:'Chiave', geometry:'Geometria',
+      bootstrap:'Primo caricamento', deletions:'Cancellazioni', recoveryWindow:'Finestra di recupero'};
+    const value = item => item && typeof item === 'object' ? JSON.stringify(item) : item;
+    for (const [key,label] of Object.entries(aspects)) {
+      const row = element('tr', '', table);
+      const changed = key === 'key' && comparison.keyChanged || key === 'geometry' && comparison.geometryChanged;
+      element('th', changed ? label + ' modificata' : label, row);
+      element('td', value(comparison.active[key]), row);
+      element('td', value(comparison.observed[key]), row);
+    }
+    for (const field of comparison.differences) {
+      const row = element('tr', '', table);
+      const changes = {ADDED:'aggiunto',REMOVED:'rimosso',TYPE_CHANGED:'tipo modificato',
+        NULLABILITY_CHANGED:'nullabilità modificata',GEOMETRY_CHANGED:'ruolo geometrico modificato'};
+      element('th', field.field + ' · ' + field.changes.map(change => changes[change] || change).join(', '), row);
+      detail('Campo e mapping attivi', {schema:field.before, mapping:field.previousMapping}, element('td', '', row));
+      detail('Variazione, mapping proposto e provenienza',
+        {variazioni:field.changes, schema:field.after, mapping:field.proposedMapping, provenienza:field.provenance},
+        element('td', '', row));
+    }
+    element('p', 'Posizione congelata · ' + comparison.frozenCheckpointRef, article);
+    if (comparison.positionExpiresAt) element('p', 'Scadenza della posizione · ' + comparison.positionExpiresAt, article);
+    if (comparison.retiredProperties.length) detail('Proprietà da ritirare', comparison.retiredProperties, article);
+    if (comparison.provenanceMappings.mappings) detail('Colonne di provenienza', comparison.provenanceMappings.mappings, article);
   }
   function render(id, response) {
     const card = response.card;
@@ -678,6 +723,7 @@
       element('p', `Fonte dati · ${card.source_id}`, article);
       if (missingFileSnapshot(card)) element('p','La tabella completa del proprietario non è disponibile. Aggiorna la scheda prima di approvare.',article).className = 'warnings';
     }
+    if (card.schemaComparison) schemaComparison(card.schemaComparison, article);
     const states = {IN_REVIEW:'in revisione', APPROVED:'approvata', ACTIVE:'attiva', REJECTED:'rifiutata', CHANGES_REQUESTED:'modifiche richieste', SUPERSEDED:'sostituita', REVOKED:'revocata'};
     const state = semantic ? card.lifecycleStatus || card.status : card.reviewSnapshot || envelopeBlock(card) ? states[card.onboardingState] || card.onboardingState : card.onboardingState;
     element('p','Stato: ' + state,article).className = 'state';
@@ -789,6 +835,7 @@
           reason.oninput = controls; label.append(reason); article.append(label);
         } else if (activation.readiness_phase !== 'BLOCKED') element('p', 'Occorre riconciliare lo stato prima di concedere altri tentativi.', article);
       }
+      if (card.progress?.provenancePublicationBlocked) element('p', 'La pubblicazione con provenienza di riga richiede l’abilitazione in Ingestion e UDP.', article);
       if (canComplete({card}) && !card.progress?.ingestionCompatibilityObserved) element('p', 'Approvazione registrata. “Verifica e attiva” controlla la configurazione con Ingestion e confronta l’identità con gli oggetti esistenti prima di attivare.', article);
     }
     detail('Riferimenti della revisione', { challenge: id, version: card.onboarding_version_id || card.revision_id, hash: card.configuration_hash || card.target_content_hash, expiresAt: card.expires_at }, article);
@@ -845,6 +892,7 @@
         const operation = semantic ? (action === 'complete' ? 'publish' : 'decision') : (action === 'resume' ? 'resume' : action === 'budget' ? 'budget' : action === 'complete' ? 'activate' : action === 'changes' ? 'changes' : action === 'approve' ? 'confirm' : 'reject');
         let body = semantic ? (operation === 'publish' ? { approvalDecisionId: card.approvalDecisionId, contentHash: card.target_content_hash } : { decision: action === 'approve' ? 'APPROVED' : 'REJECTED', expectedContentHash: card.target_content_hash }) : { configurationHash: card.configuration_hash, expectedVersion: card.lockVersion };
         if (action === 'changes') body.reviewFeedback = feedback;
+        if (operation === 'confirm' && card.comparisonFingerprint) body.comparisonFingerprint = card.comparisonFingerprint;
         if (action === 'budget') {
           const progress = card.progress.activationProgress;
           const slot = `ouf-readiness-budget:${id}:${card.configuration_hash}:${progress.readiness_generation}`;
@@ -860,6 +908,13 @@
         const response = await ThsSession.fetch(`api/${encodeURIComponent(id)}/${operation}`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', [item.csrfHeader]: item.csrfToken }, body: JSON.stringify(body) });
         if (!response.ok) {
           const error = await ownerError(response);
+          if (error.code === 'ONB_API_SCHEMA_COMPARISON_STALE' && uuid.test(error.replacementChallengeId || '')) {
+            const url = new URL(location.href);
+            url.searchParams.delete('challenges');
+            url.searchParams.set('challenge', error.replacementChallengeId);
+            location.assign(url);
+            return;
+          }
           if (readinessAction || error.code === 'ONB_PUBLICATION_ENVELOPE_TOO_LARGE') await load(id).catch(() => {});
           throw error;
         }

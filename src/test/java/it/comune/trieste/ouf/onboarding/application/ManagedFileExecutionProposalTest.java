@@ -446,7 +446,14 @@ class ManagedFileExecutionProposalTest {
       }
       object(object(p.udp(),"resolution"),"governedIdentity").put("signals",signals);
       var wide=new ManagedFileExecutionProposal.Proposal(p.semanticBindings(),PUBLICATION,p.udp(),new ManagedFileExecutionProposal.Limits(100,count,1000));
-      if(count>1024){assertThatThrownBy(()->compile(c,wide)).hasMessage("ONB_MANAGED_EXECUTION_PROPOSAL_INVALID");continue;}
+      if(count>1024){
+        assertThatThrownBy(()->compile(c,wide)).hasMessage("ONB_ACQUISITION_LIMIT_INSTALLATION_EXCEEDED");
+        // Allow this profile through the installation check to exercise the proposal's own cap.
+        var widerInstallation=new AcquisitionLimits(1_000_000,count,1_000_000,25,100,8,1024);
+        assertThatThrownBy(()->ManagedFileExecutionProposal.compile(c,asset(),profile(count),"fixture-tenant",wide,widerInstallation))
+            .hasMessage("ONB_MANAGED_EXECUTION_PROPOSAL_INVALID");
+        continue;
+      }
       var compiled=compile(c,wide);var runtime=object(object(compiled,"extractionProfile"),"runtime");
       assertThat((List<?>)object(object(runtime,"udp"),"materialization").get("properties")).hasSize(count);
       assertThat(object(runtime,"execution")).containsEntry("maxColumns",count);
