@@ -51,6 +51,14 @@ ouf:
     # Owner of the sources prepared from a governed API binding (ouf.source-api.v1 §3). Empty: catalogue read refused.
     # The Gateway fetch transport (ouf.onboarding.source-api.*) is an installation property, deliberately absent here.
     default-owner: ${OUF_ONB_DEFAULT_OWNER:}
+    source-api:
+      active-publications:
+        enabled: ${OUF_ONB_SOURCE_API_ACTIVE_PUBLICATIONS_ENABLED:false}
+        output-file: "${OUF_ONB_SOURCE_API_ACTIVE_PUBLICATIONS_OUTPUT_FILE:}"
+        registry-file: "${OUF_ONB_SOURCE_API_ACTIVE_PUBLICATIONS_REGISTRY_FILE:}"
+        installation: "${OUF_ONB_SOURCE_API_ACTIVE_PUBLICATIONS_INSTALLATION:}"
+        refresh-seconds: ${OUF_ONB_SOURCE_API_ACTIVE_PUBLICATIONS_REFRESH_SECONDS:10}
+        lease-seconds: ${OUF_ONB_SOURCE_API_ACTIVE_PUBLICATIONS_LEASE_SECONDS:30}
     wait-max-seconds: ${OUF_ONB_WAIT_MAX_SECONDS:3600}
     handoff-retention-seconds: ${OUF_ONB_HANDOFF_RETENTION_SECONDS:86400}
     approval-challenge-ttl: PT10M
