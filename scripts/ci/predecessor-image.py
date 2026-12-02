@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
@@ -35,11 +36,14 @@ def load_predecessor(work):
     run = os.environ["PREDECESSOR_RUN"]
     artifact = os.environ["PREDECESSOR_ARTIFACT"]
     image = os.environ["PREDECESSOR_IMAGE_ID"]
+    deployed_image = os.environ.get("PREDECESSOR_DEPLOYED_IMAGE_ID")
     zip_sha256 = os.environ["PREDECESSOR_ZIP_SHA256"]
     require(re.fullmatch(r"[0-9a-f]{40}", commit) and
             re.fullmatch(r"[1-9][0-9]*", run) and re.fullmatch(r"[1-9][0-9]*", artifact) and
             re.fullmatch(r"[0-9a-f]{64}", zip_sha256) and re.fullmatch(r"sha256:[0-9a-f]{64}", image),
             "Invalid governed predecessor pins")
+    if deployed_image is not None:
+        require(re.fullmatch(r"sha256:[0-9a-f]{64}", deployed_image), "Invalid deployed OCI manifest digest pin")
     tree = output("git", "-C", os.environ.get("PREDECESSOR_CHECKOUT", "."), "rev-parse", "--verify", commit + "^{tree}")
 
     endpoint = f"repos/{repository}/actions/artifacts/{artifact}"
@@ -73,6 +77,16 @@ def load_predecessor(work):
         with files.open(archive.name) as source, archive.open("wb") as dest:
             shutil.copyfileobj(source, dest)
     require(sha256(archive) == manifest["archiveSha256"], "Image archive checksum mismatch")
+    if deployed_image is not None:
+        try:
+            with tarfile.open(archive, "r:gz") as image_archive:
+                member = image_archive.getmember("index.json")
+                require(member.isfile(), "OCI image archive index is not a regular file")
+                with image_archive.extractfile(member) as index:
+                    digest = json.load(index)["manifests"][0]["digest"]
+        except (tarfile.TarError, OSError, EOFError, ValueError, KeyError, IndexError, TypeError):
+            raise SystemExit("Missing or invalid OCI image archive index") from None
+        require(digest == deployed_image, "OCI manifest digest differs from the deployed image pin")
 
     subprocess.run(["docker", "load", "-i", archive], check=True, stdout=sys.stderr)
     require(output("docker", "image", "inspect", tag, "--format", "{{.Id}}") == image,

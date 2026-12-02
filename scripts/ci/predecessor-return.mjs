@@ -140,7 +140,8 @@ try {
   assert.ok([43, 45].includes(baselineVersion) || baselineVersion >= 46, 'unsupported predecessor migration ' + baselineVersion);
   const governedPredecessor = process.env.PREDECESSOR_MODE === 'governed';
   if (governedPredecessor) assert.equal(baselineVersion, 46, 'the governed Onboarding #81 predecessor must run V46');
-  if (process.env.OUF_ONB_RETURN_BASELINE) assert.equal(baseline.at(-1).version, process.env.OUF_ONB_RETURN_BASELINE);
+  const pinnedBaseline = process.env.OUF_ONB_RETURN_BASELINE;
+  if (pinnedBaseline) assert.equal(baseline.at(-1).version, pinnedBaseline);
   const predecessorHasDistinctValues = baselineVersion >= 45;
   const predecessorHasPicker = baselineVersion >= 46;
   const predecessorHasUnitBindings = baselineVersion >= 47;
@@ -309,10 +310,11 @@ try {
   assert.equal(sql(`select count(*) from ouf_onboarding.published_configuration where onboarding_version_id='${rowVersion}'`), '0');
   const oldObservation = await readPicker(fixture, issued.handoffId);
   assert.equal(oldObservation.status, 'PENDING');
-  if (governedPredecessor) {
+  // predecessor-return.sh pins V56 for deployed Onboarding #108.
+  if (governedPredecessor || pinnedBaseline === '56') {
     assert.deepEqual(oldObservation, pending, 'deployed predecessor reads the candidate picker unchanged');
   } else if (predecessorHasPicker) {
-    // The exact deployed predecessor already reads the durable picker: the observation is unchanged.
+    // Historical durable pickers must preserve these fields.
     for (const field of ['state', 'issuedAt', 'waitUntil', 'observationVersion']) {
       assert.ok(typeof pending[field] === 'string' && pending[field] !== '', 'candidate exposes the durable picker field ' + field);
       assert.equal(oldObservation[field], pending[field], 'predecessor keeps the durable picker field ' + field);

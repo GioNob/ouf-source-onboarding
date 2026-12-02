@@ -87,10 +87,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SELECTED_PREDECESSOR: ${{ matrix.predecessor }}
-          ONBOARDING_108_RUN: ${{ vars.ONBOARDING_108_RUN }}
-          ONBOARDING_108_ARTIFACT: ${{ vars.ONBOARDING_108_ARTIFACT }}
-          ONBOARDING_108_ZIP_SHA256: ${{ vars.ONBOARDING_108_ZIP_SHA256 }}
-          ONBOARDING_108_IMAGE_ID: ${{ vars.ONBOARDING_108_IMAGE_ID }}
         run: |
           if [[ "$SELECTED_PREDECESSOR" == governed ]]; then
             # ONB-58P-01, historical governed image of Onboarding #81 (DN-L1-4).
@@ -105,10 +101,10 @@ jobs:
             case "$PREDECESSOR_COMMIT" in
               e3a215a3b11884c84c785062be054b508528bdd7)
                 # D-080, deployed Onboarding #108 including train V.
-                export PREDECESSOR_RUN=${ONBOARDING_108_RUN:?Missing approved Onboarding #108 run ID}
-                export PREDECESSOR_ARTIFACT=${ONBOARDING_108_ARTIFACT:?Missing approved Onboarding #108 artifact ID}
-                export PREDECESSOR_ZIP_SHA256=${ONBOARDING_108_ZIP_SHA256:?Missing approved Onboarding #108 ZIP SHA-256}
-                export PREDECESSOR_IMAGE_ID=${ONBOARDING_108_IMAGE_ID:?Missing approved Onboarding #108 image ID}
+                export PREDECESSOR_RUN=46794785132 PREDECESSOR_ARTIFACT=15563147983
+                export PREDECESSOR_ZIP_SHA256=b819217968f6c4e0037cda201d029b93b2fd69bb2d3f656d349f3f3045f9c6de
+                export PREDECESSOR_IMAGE_ID=sha256:bca2eae2cd85471c9655a1146feefc769f3b083faa67da733e36e673762b9005
+                export PREDECESSOR_DEPLOYED_IMAGE_ID=sha256:ae97feceac1083c7b0a5fefc1ede4e345de4ee44b810c0e95e5986c4dc760392
                 ;;
               1ecfa0a01bb9309dbc5ea75f45662c94b5c69398)
                 # Historical V49 return proof for the train V migrations.

@@ -177,19 +177,26 @@ public class PermissionThsSecurity {
 
   @Bean AuthenticationSuccessHandler thsLoginSuccess() {
     return (r, s, auth) -> {
-      if (sourceApiNotices) {
-        s.sendRedirect(r.getContextPath() + NOTICES_PAGE);
+      String context = r.getContextPath();
+      // When notices are enabled, leave other saved destinations for the notices page.
+      var page = takeReturnPage(r, sourceApiNotices ? context + AnalysisRenewalThs.PATH + "/" : null);
+      if (page != null) {
+        s.sendRedirect(page);
         return;
       }
-      var page = takeReturnPage(r);
-      s.sendRedirect(page != null ? page : r.getContextPath() + "/trusted-human/onboarding/");
+      s.sendRedirect(context + (sourceApiNotices ? NOTICES_PAGE : "/trusted-human/onboarding/"));
     };
   }
 
   static String takeReturnPage(HttpServletRequest request) {
+    return takeReturnPage(request, null);
+  }
+
+  private static String takeReturnPage(HttpServletRequest request, String requiredPrefix) {
     var session = request.getSession(false);
     if (session == null) return null;
     var page = (String) session.getAttribute(RETURN_PAGE);
+    if (page == null || (requiredPrefix != null && !page.startsWith(requiredPrefix))) return null;
     session.removeAttribute(RETURN_PAGE);
     return page;
   }
