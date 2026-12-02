@@ -406,6 +406,22 @@ public class OnboardingService {
   private static void requireCompatibilityActor(Actor actor,String capability){if(!"SERVICE".equals(actor.type())||!actor.capabilities().contains(capability))throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_INGESTION_ATTESTATION_AUTHORITY_REQUIRED","Compatibility evidence requires its SERVICE capability");}
   private static void requireCompatibilityHash(Map<String,Object> current,String hash){if(hash==null||!hash.matches("sha256:[a-f0-9]{64}")||!Objects.equals(hash,current.get("configuration_hash"))||!Set.of("IN_REVIEW","APPROVED","ACTIVE","SUPERSEDED").contains(current.get("state")))throw new DomainFailure(HttpStatus.PRECONDITION_FAILED,"ONB_COMPATIBILITY_CONFIGURATION_DRIFT","Frozen configuration identity changed");}
 
+  record ActiveApiPublication(String tenant, String bindingRef, String collection, String sourceId, String publicationId) {}
+
+  @Transactional(readOnly = true, timeout = 5)
+  public List<ActiveApiPublication> activeApiPublications() {
+    return db.sql("""
+        select r.tenant_id, r.binding_ref, r.collection, p.source_id, p.publication_id
+        from ouf_onboarding.published_configuration p
+        join ouf_onboarding.api_unit_registration r using (source_id)
+        join ouf_onboarding.source s using (source_id)
+        where p.active and s.source_kind = 'EXTERNAL_API' and s.status <> 'DISABLED'
+        limit :limit
+        """).param("limit", SourceApiActivePublications.MAX_ROWS + 1)
+        .query((row, index) -> new ActiveApiPublication(row.getString("tenant_id"), row.getString("binding_ref"),
+            row.getString("collection"), row.getString("source_id"), row.getString("publication_id"))).list();
+  }
+
   public Map<String,Object> activeBundle(String sourceId){return jsonRow(db.sql("select publication_id,source_id,onboarding_version_id,bundle_version,bundle::text bundle,checksum,effective_from from ouf_onboarding.published_configuration where source_id=:s and active=true").param("s",sourceId).query().listOfRows().stream().findFirst().orElseThrow(()->missing("active bundle")),"bundle");}
   public Map<String,Object> historicalBundle(String sourceId,UUID versionId){return jsonRow(db.sql("select publication_id,source_id,onboarding_version_id,bundle_version,bundle::text bundle,checksum,effective_from,active,created_at from ouf_onboarding.published_configuration where source_id=:s and onboarding_version_id=:v").param("s",sourceId).param("v",versionId).query().listOfRows().stream().findFirst().orElseThrow(()->missing("historical bundle")),"bundle");}
   public List<Map<String,Object>> bundleHistory(String sourceId){return db.sql("select publication_id,source_id,onboarding_version_id,bundle_version,checksum,effective_from,active,created_at from ouf_onboarding.published_configuration where source_id=:s order by bundle_version desc").param("s",sourceId).query().listOfRows();}

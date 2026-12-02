@@ -174,6 +174,31 @@ Installation parameters:
 
 Recovery: the snapshots and registrations are part of the Onboarding database backup. They contain no credential and no origin, only the governed `bindingRef`.
 
+### Proiezione delle pubblicazioni API attive (D-065, D-115)
+
+Le proprietà sotto `ouf.onboarding.source-api.active-publications.` sono configurazione d'installazione priva di segreti.
+
+| Suffisso | Variabile d'ambiente | Default | Valori ammessi |
+|---|---|---|---|
+| `enabled` | `OUF_ONB_SOURCE_API_ACTIVE_PUBLICATIONS_ENABLED` | `false` | Booleano |
+| `output-file` | `OUF_ONB_SOURCE_API_ACTIVE_PUBLICATIONS_OUTPUT_FILE` | vuoto | Percorso assoluto del file proiettato |
+| `registry-file` | `OUF_ONB_SOURCE_API_ACTIVE_PUBLICATIONS_REGISTRY_FILE` | vuoto | Percorso assoluto del registro dei binding in sola lettura, distinto da `output-file` |
+| `installation` | `OUF_ONB_SOURCE_API_ACTIVE_PUBLICATIONS_INSTALLATION` | vuoto | Valore di `admission.installation` dell'adattatore, da 1 a 512 caratteri ASCII stampabili senza spazi |
+| `refresh-seconds` | `OUF_ONB_SOURCE_API_ACTIVE_PUBLICATIONS_REFRESH_SECONDS` | `10` | Intero da 1 a 20 secondi |
+| `lease-seconds` | `OUF_ONB_SOURCE_API_ACTIVE_PUBLICATIONS_LEASE_SECONDS` | `30` | Intero maggiore di `refresh-seconds` e al massimo 30 secondi |
+
+| Voce | Registrazione |
+|---|---|
+| Owner e formato | Source Onboarding, documento `ouf.source-api-active-publications.v1` scritto in `output-file`. |
+| Dati e lettore | Installazione, revisione del registro, emissione e scadenza UTC in secondi, e pubblicazioni attive delle sorgenti API non disabilitate con associazione governata. L'adattatore southbound del Gateway legge il file tramite `activePublicationsFile` prima di ammettere `ITEMS` per Ingestion. |
+| Classe | Evidenza runtime privata, priva di segreti. Limiti di 4096 righe e 1 MiB, condivisi con l'adattatore. |
+| Cattura e ripristino | Conservare i sei valori effettivi con la configurazione dell'installazione, le associazioni e le pubblicazioni nel backup PostgreSQL coerente e il registro secondo la procedura del suo owner. Dopo il ripristino rigenerare il file con Onboarding dai dati correnti. |
+| Verifica | Confrontare revisione e installazione con l'adattatore e verificare una riga attiva, la scadenza e i permessi del file. |
+
+Montare la directory di output in lettura e scrittura per Onboarding e in sola lettura per l'adattatore. Predisporre una directory controllata, con percorsi senza link simbolici e un filesystem POSIX che supporta la sostituzione atomica e la sincronizzazione della directory. Usare lo stesso UID numerico per Onboarding e l'adattatore, secondo il requisito già applicato al volume di custodia delle credenziali (`ouf.onboarding.source-api.custody-directory`). Montare il registro dei binding in sola lettura anche per Onboarding.
+
+Il file ha permessi `0600` e le righe sono ordinate per tenant, binding e collezione. Ogni replica può scriverlo. La sostituzione è atomica e non serve un leader. Ogni ciclo legge una nuova revisione e un nuovo snapshot PostgreSQL. La durata parte prima della lettura dello snapshot, così un ciclo lento non prolunga la validità dei dati letti. Un errore di lettura o validazione lascia scadere il documento precedente e produce un log con una categoria di errore senza identificativi privati.
+
 ## Mandati di analisi per unità API (D-065, D-080, D-104)
 
 V56 introduce `ouf_authorization.analysis_mandate_api`. La tabella conserva il riferimento `unitProfileRef` con `profile_id`, `profile_version`, `unit_ref` e `schema_hash`. `profile_id` riferisce lo snapshot immutabile V52, che identifica sorgente, collezione, tenant e proprietario. Ogni mandato FILE in `analysis_mandate` richiede un UUID di asset. L’audit V49 continua a registrare gli esiti di entrambi i tipi di mandato.
