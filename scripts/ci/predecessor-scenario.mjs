@@ -315,7 +315,7 @@ export async function writeCandidate(fixture, {legacyReview, parent, file}) {
       params:{separator:' / '}}]}, 'create-typed');
   const mapping = (await version(fixture, typed)).configuration.semanticMapping;
   assert.equal(mapping.compositions[0].inputs[0].reader,'TEXT_NFC_TRIM_V1');
-  return {review, child, readiness, typed, mapping};
+  return {review, child, readiness, typed, typedFile, mapping};
 }
 
 export async function approveRowProvenance(fixture) {

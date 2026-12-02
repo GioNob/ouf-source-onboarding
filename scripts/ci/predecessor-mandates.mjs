@@ -121,20 +121,26 @@ export async function startMandateFixture(work, fixture, sql, apiPin) {
         authenticatedAtMs: now - 1000, observedAtMs: now, validUntilMs: now + 30_000}};
   }
 
+  function fileIssueBody({assetId, profileId}) {
+    return issueBody({assetId, profileId, schemaHash: 'c'.repeat(64)});
+  }
+
   function target({mandateRef, generation}) { return {mandateRef, generation}; }
   function admit(view, status) {
     return call('admit', {...target(view), analysisId: view.analysisId, expectedVersion: view.version, workload,
       policyEpoch, operation: 'semantic.search.batch', argumentsHash: 'b'.repeat(64), attemptId: randomUUID(),
       correlationId: randomUUID()}, status);
   }
-  async function admitApi(view) {
+  async function assertAdmissionReceipt(view) {
     const now = Date.now();
     const {receiptContext, ...issued} = await admit(view);
     assert.deepEqual(issued, view);
+    assert.ok(receiptContext, 'candidate admission must return receiptContext');
     assert.deepEqual(receiptContext, {issuer: fixture.issuer, tenant, subject, client: fixture.client, workload,
       actorType: 'HUMAN', decisionRef: 'ci-mandate-rights', acr: 'mfa', scope, roles: ['human'],
       validUntilMs: receiptContext.validUntilMs});
-    assert.ok(receiptContext.validUntilMs > now && receiptContext.validUntilMs <= Date.now() + 30_000);
+    assert.ok(Number.isSafeInteger(receiptContext.validUntilMs) && receiptContext.validUntilMs > now
+      && receiptContext.validUntilMs <= Math.min(view.expiresAtMs, Date.now() + 30_000));
   }
   function row(table, view) {
     assert.match(view.mandateRef, /^[0-9a-f-]{36}$/);
@@ -142,17 +148,18 @@ export async function startMandateFixture(work, fixture, sql, apiPin) {
   }
 
   const fileTable = 'analysis_mandate', apiTable = 'analysis_mandate_api';
-  let file, fileBody, api, apiBody, retainedApi;
+  let file, fileBody, api, apiBody, retainedApi, returnedFile;
   return {
     properties, mounts, ready: () => https('/actuator/health/readiness', 'GET', undefined, {}, 2000),
     close: () => server.close(),
     async writeCandidate(profile) {
-      fileBody = issueBody({assetId: profile.assetId, profileId: profile.profileId, schemaHash: 'c'.repeat(64)});
+      fileBody = fileIssueBody(profile);
       file = await call('issue', fileBody);
       assert.equal(JSON.parse(row(fileTable, file)).asset_id, profile.assetId);
+      await assertAdmissionReceipt(file);
       apiBody = issueBody({assetId: '', profileId: apiPin.profileId, schemaHash: apiPin.schemaHash.slice(7), unitProfileRef: apiPin});
       api = await call('issue', apiBody);
-      await admitApi(api);
+      await assertAdmissionReceipt(api);
       retainedApi = row(apiTable, api);
       assert.equal(JSON.parse(retainedApi).unit_ref, apiPin.unitRef);
       assert.equal(JSON.parse(retainedApi).profile_version, apiPin.profileVersion);
@@ -160,19 +167,31 @@ export async function startMandateFixture(work, fixture, sql, apiPin) {
       delete fileBody.proof;
       delete apiBody.proof;
     },
-    async verifyReturn() {
+    async verifyReturn(candidateProfile) {
       assert.deepEqual(await call('read', target(file)), file);
       assert.deepEqual(await call('issue', fileBody), file);
       assert.deepEqual(await admit(file), file);
       assert.equal((await call('read', target(api), 404)).code, 'MANDATE_NOT_FOUND');
       assert.equal((await admit(api, 404)).code, 'MANDATE_NOT_FOUND');
+
+      // This fresh issue goes through the V56 insert trigger with the predecessor's binary.
+      const newIssue = fileIssueBody(candidateProfile);
+      returnedFile = await call('issue', newIssue);
+      assert.equal(returnedFile.analysisId, newIssue.analysisId);
+      const stored = JSON.parse(row(fileTable, returnedFile));
+      assert.equal(stored.issue_key, newIssue.issueKey);
+      assert.equal(stored.asset_id, candidateProfile.assetId);
+      assert.equal(stored.profile_id, candidateProfile.profileId);
+      assert.equal(sql(`select count(*) from ouf_authorization.analysis_mandate_audit
+        where mandate_ref='${stored.mandate_ref}' and outcome='ISSUED'`), '1');
       assert.equal(row(fileTable, api), '');
       assert.equal(row(apiTable, api), retainedApi);
     },
     async verifyRecovery() {
+      assert.deepEqual(await call('read', target(returnedFile)), returnedFile);
       assert.deepEqual(await call('read', target(api)), api);
       assert.deepEqual(await call('issue', apiBody), api);
-      await admitApi(api);
+      await assertAdmissionReceipt(api);
       const revoked = await call('revoke', {...target(api), expectedVersion: api.version, correlationId: randomUUID()});
       assert.equal(revoked.state, 'REVOKED');
       assert.equal(revoked.version, api.version + 1);

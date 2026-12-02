@@ -266,14 +266,14 @@ try {
 
       const predecessorTls = run(previous, false, mandates);
       await ready(predecessorTls, 'predecessor return on candidate data', mandates.ready);
-      await mandates.verifyReturn();
+      await mandates.verifyReturn(result.typedFile);
       docker('stop', predecessorTls);
 
       docker('start', candidateTls);
       await ready(candidateTls, 'candidate mandate recovery', mandates.ready);
       await mandates.verifyRecovery();
       docker('stop', candidateTls);
-      console.log('D-080 PASS: V49 admitted the candidate FILE mandate and preserved the isolated API mandate');
+      console.log(`D-080 PASS: V${baselineVersion} admitted and issued FILE mandates, preserving the isolated API mandate`);
     } finally {
       mandates.close();
     }

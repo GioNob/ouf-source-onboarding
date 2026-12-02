@@ -139,14 +139,11 @@ public class AnalysisMandateRegistry {
       long verifiedNow = evidence.check(dbNow, settings.clockSkewMs());
       denyIfTerminal(expireForDispatch(event, row, verifiedNow));
       var binding = row.binding();
-      ReceiptContext receipt = null;
-      if (binding.unitProfileRef() != null) {
-        require(verifiedNow < evidence.validUntilMs(), RIGHTS_EVIDENCE_INVALID);
-        long deadline = Math.min(row.view().expiresAtMs(), dbNow + (evidence.validUntilMs() - verifiedNow));
-        receipt = new ReceiptContext(binding.issuer(), binding.tenant(), binding.subject(), binding.client(),
-            binding.workload(), "HUMAN", snapshot.decisionRef(), snapshot.acr(), snapshot.scope(), snapshot.roles(),
-            deadline);
-      }
+      require(verifiedNow < evidence.validUntilMs(), RIGHTS_EVIDENCE_INVALID);
+      long deadline = Math.min(row.view().expiresAtMs(), dbNow + (evidence.validUntilMs() - verifiedNow));
+      var receipt = new ReceiptContext(binding.issuer(), binding.tenant(), binding.subject(), binding.client(),
+          binding.workload(), "HUMAN", snapshot.decisionRef(), snapshot.acr(), snapshot.scope(), snapshot.roles(),
+          deadline);
       audit(event, "ADMITTED", "CURRENT_RIGHTS_VERIFIED");
       return new Admission(row.view(), receipt);
     });

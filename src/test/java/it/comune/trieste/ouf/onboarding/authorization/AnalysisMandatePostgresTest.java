@@ -88,15 +88,16 @@ class AnalysisMandatePostgresTest {
   }
 
   @Test
+  void fileAdmissionReturnsTheVerifiedReceiptContext() throws Exception {
+    assertAdmissionReceipt(issue());
+    assertThat(audit("ADMITTED")).isEqualTo(1);
+  }
+
+  @Test
   void apiMandateUsesRetainedProfileThroughoutIssueReplayAdmissionAndRevocation() throws Exception {
     var command = apiCommand();
     var mandate = view(call("issue", command, gateway, null));
-    var admitted = call("admit", admit(mandate), gateway, null);
-    var receipt = json.treeToValue(((ObjectNode) admitted.value()).remove("receiptContext"), ReceiptContext.class);
-    assertThat(view(admitted)).isEqualTo(mandate);
-    assertThat(receipt.subject()).isEqualTo("owner-test");
-    assertThat(receipt.scope()).isEqualTo(SCOPE);
-    assertThat(receipt.validUntilMs()).isPositive().isLessThan(mandate.expiresAtMs());
+    assertAdmissionReceipt(mandate);
     assertThat(db.sql("select count(*) from " + TABLE).query(Long.class).single()).isZero();
     assertThat(db.sql("select unit_ref from " + API_TABLE).query(String.class).single()).isEqualTo("collection:0");
     var binding = ArgumentCaptor.forClass(Binding.class);
@@ -515,6 +516,23 @@ class AnalysisMandatePostgresTest {
   }
 
   private View issue() throws Exception { return view(call("issue", command(proof()), gateway, null)); }
+
+  private void assertAdmissionReceipt(View mandate) throws Exception {
+    long before = System.currentTimeMillis();
+    var admitted = call("admit", admit(mandate), gateway, null);
+    var receipt = ((ObjectNode) admitted.value()).remove("receiptContext");
+    assertThat(view(admitted)).isEqualTo(mandate);
+    assertThat(receipt).isNotNull();
+    assertThat(receipt.path("validUntilMs").isIntegralNumber()).isTrue();
+    long deadline = receipt.path("validUntilMs").longValue();
+    assertThat(deadline).isGreaterThan(before).isLessThanOrEqualTo(System.currentTimeMillis() + 30_000)
+        .isLessThanOrEqualTo(mandate.expiresAtMs());
+    assertThat(receipt).isEqualTo(json.readTree("""
+        {"issuer":"issuer:test","tenant":"tenant-test","subject":"owner-test","client":"plan-client",
+         "workload":"mcp-test","actorType":"HUMAN","decisionRef":"decision-test","acr":"mfa",
+         "scope":["ouf.semantic.discovery","ouf.semantic.search"],"roles":["human"],"validUntilMs":%d}
+        """.formatted(deadline)));
+  }
 
   private static Proof proof() {
     long now = System.currentTimeMillis();

@@ -81,8 +81,7 @@ public final class AnalysisMandate {
   public record View(String mandateRef, long generation, long version, String state, String analysisId,
                      long expiresAtMs) {}
 
-  public record Admission(@JsonUnwrapped View view,
-                          @JsonInclude(JsonInclude.Include.NON_NULL) ReceiptContext receiptContext) {}
+  public record Admission(@JsonUnwrapped View view, ReceiptContext receiptContext) {}
 
   public record ReceiptContext(String issuer, String tenant, String subject, String client, String workload,
                                String actorType, String decisionRef, String acr, List<String> scope,
