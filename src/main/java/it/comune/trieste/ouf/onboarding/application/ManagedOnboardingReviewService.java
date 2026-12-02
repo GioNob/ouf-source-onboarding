@@ -25,6 +25,8 @@ public class ManagedOnboardingReviewService {
   private final JdbcClient db;
   private final OnboardingService onboarding;
   private final ManagedFileService files;
+  @org.springframework.beans.factory.annotation.Autowired private SourceApiService apiSources;
+  @org.springframework.beans.factory.annotation.Autowired private org.springframework.beans.factory.ObjectProvider<SourceApiSchemaNotices> schemaNotices;
   private final CanonicalHash hashes;
   private final AuthorizationPolicyRegistry policy;
   private final String publicOrigin;
@@ -73,6 +75,10 @@ public class ManagedOnboardingReviewService {
   }
   @SuppressWarnings("unchecked") private void requireManagedOwner(PrincipalContext p,String source){
     var metadata=(Map<String,Object>)onboarding.source(source).get("metadata");
+    if(metadata.containsKey("apiTenantId")) {
+      apiSources.requireSourceOwner(p.tenantId(),p.subjectId(),source);
+      return;
+    }
     if(metadata.containsKey("managedTenantId")&&!Objects.equals(metadata.get("managedTenantId"),p.tenantId()))
       throw fail(HttpStatus.FORBIDDEN,"ONB_REVIEW_AUTHORIZATION_DENIED");
     Object raw=metadata.get("managedFileAssetId");
@@ -94,7 +100,14 @@ public class ManagedOnboardingReviewService {
         ||request.expectedVersion()<0||request.expectedVersion()>9007199254740991L)
       throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_REQUEST_INVALID");
     url(request.onboardingVersionId()); // Validate delivery configuration before any mutation.
-    if(request.unitProfileRef()!=null){
+    if(request.unitProfileRef()!=null && SourceApiSchema.UNIT_REF.equals(request.unitProfileRef().unitRef())) {
+      var selected=apiSources.verify(request.unitProfileRef(),p.tenantId(),p.subjectId());
+      var version=ownedVersion(p,request.sourceId(),request.onboardingVersionId());
+      var extraction=ManagedReviewSnapshot.child(ManagedReviewSnapshot.object(version.get("configuration")),"extractionProfile");
+      if(!request.sourceId().equals(selected.get("source_id")) || !request.unitProfileRef().asMap().equals(
+          ManagedReviewSnapshot.child(extraction,"selection").get("unitProfileRef")))
+        throw fail(HttpStatus.CONFLICT,"ONB_UNIT_SELECTION_CHANGED");
+    } else if(request.unitProfileRef()!=null){
       var pin=request.unitProfileRef();
       var selected=files.resolve(null,null,null,pin,p.tenantId(),p.subjectId());
       var version=ownedVersion(p,request.sourceId(),request.onboardingVersionId());
@@ -213,6 +226,13 @@ public class ManagedOnboardingReviewService {
       return Preparation.done(recoverCandidate(p,request,fingerprint,retained.isEmpty()?null:retained.getFirst(),correlation));
     requireCurrentDraft(current,request);
     @SuppressWarnings("unchecked") var configuration=(Map<String,Object>)current.get("configuration");
+    if(onboarding.source(request.sourceId()).get("metadata") instanceof Map<?,?> metadata && metadata.containsKey("apiTenantId")) {
+      var selected=ManagedReviewSnapshot.child(ManagedReviewSnapshot.child(configuration,"extractionProfile"),"selection");
+      var row=apiSources.retained(request.sourceId(),files.retainedPin(selected));
+      if (!apiSources.compile(configuration,row).equals(configuration)) throw fail(HttpStatus.CONFLICT,"ONB_REVIEW_CONFIGURATION_DRIFT");
+      if (Objects.toString(ManagedReviewSnapshot.child(row,"source_schema").get("bindingTitle"),"").isBlank())
+        throw fail(HttpStatus.CONFLICT,"ONB_API_BINDING_TITLE_REQUIRED");
+    }
     if(request.executionProposal()==null){
       var missing=ManagedFileExecutionProposal.missingSections(configuration);
       if(!missing.isEmpty())throw new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,"ONB_EXECUTION_PROPOSAL_REQUIRED",
@@ -227,6 +247,7 @@ public class ManagedOnboardingReviewService {
       }
     }
     var draft=request.executionProposal()==null?configuration:compileProposal(p,request,current,configuration);
+    ProvenanceMappings.validate(draft,ManagedReviewSnapshot.child(ManagedReviewSnapshot.child(draft,"bundle"),"source"));
     var selection=PublishedDatatypes.valueMapSelection(draft);
     if(selection.isEmpty())return Preparation.done(finishPreparation(p,request,fingerprint,correlation,current,draft,null));
     String selectionHash=hashes.of(List.of(request.expectedVersion(),selection));
@@ -243,6 +264,13 @@ public class ManagedOnboardingReviewService {
       Map<String,Object> configuration){
       @SuppressWarnings("unchecked") var metadata=(Map<String,Object>)onboarding.source(request.sourceId()).get("metadata");
       var selection=ManagedReviewSnapshot.child(ManagedReviewSnapshot.child(configuration,"extractionProfile"),"selection");
+      if (selection.containsKey("apiProfileId")) {
+        var pin=files.retainedPin(selection);
+        var snapshot=apiSources.retained(request.sourceId(),pin);
+        apiSources.verify(pin,p.tenantId(),p.subjectId());
+        var draft=apiSources.compile(configuration,snapshot);
+        return ManagedFileExecutionProposal.compile(draft,Map.of(),Map.of(),p.tenantId(),request.executionProposal(),acquisitionLimits);
+      }
       UUID selected=ManagedFileService.retainedFileId(selection.get("assetId"));
       if(!selected.toString().equals(metadata.get("managedFileAssetId"))){
         files.requireTenantOwner(selected,p.tenantId(),p.subjectId());
@@ -319,6 +347,7 @@ public class ManagedOnboardingReviewService {
           left join ouf_onboarding.source_property_revision base on base.onboarding_version_id=r.onboarding_version_id and base.source_id=r.source_id
           where r.onboarding_version_id=:parent and r.source_id=:source and parent.state='REJECTED'
             and r.tenant_id=:tenant and r.subject_id=:subject
+            and not exists(select 1 from ouf_onboarding.api_draft_command api where api.version_id=:v)
             and not exists(select 1 from ouf_onboarding.managed_candidate_recovery w where w.result_id=:v and w.operation='RESTART_DRAFT')
           """).param("key","redraft:"+request.onboardingVersionId()).param("hash",fingerprint)
           .param("v",request.onboardingVersionId()).param("parent",parent).param("source",request.sourceId())
@@ -330,6 +359,10 @@ public class ManagedOnboardingReviewService {
 
   private void requireCandidateOwner(PrincipalContext p,String source,UUID version){
     var metadata=(Map<?,?>)onboarding.source(source).get("metadata");
+    if(metadata.containsKey("apiTenantId")) {
+      apiSources.requireSourceOwner(p.tenantId(),p.subjectId(),source);
+      return;
+    }
     if(!(metadata.get("managedFileAssetId") instanceof String asset)
         ||(metadata.containsKey("managedTenantId")&&!p.tenantId().equals(metadata.get("managedTenantId"))))
       throw fail(HttpStatus.FORBIDDEN,"ONB_REVIEW_AUTHORIZATION_DENIED");
@@ -450,6 +483,14 @@ public class ManagedOnboardingReviewService {
     var extraction=ManagedReviewSnapshot.child(config,"extractionProfile");
     var selection=ManagedReviewSnapshot.child(extraction,"selection");
     var runtime=ManagedReviewSnapshot.child(extraction,"runtime");
+    if(selection.containsKey("apiProfileId")) {
+      String sourceId=(String)version.get("source_id");
+      var row=apiSources.retained(sourceId,files.retainedPin(selection));
+      var source=onboarding.source(sourceId);
+      var snapshot=ManagedReviewSnapshot.build(config,Map.of(),SourceApiService.mappingProfile(row),source.get("owner_ref"),source.get("name"),acquisitionLimits);
+      snapshot.put("api",SourceApiCompilation.reviewCard(row));
+      return snapshot;
+    }
     if(!selection.containsKey("assetId")&&!selection.containsKey("fileProfileId"))return Map.of(); // Non-file revision.
     UUID assetId=ManagedFileService.retainedFileId(selection.get("assetId")),profileId=ManagedFileService.retainedFileId(selection.get("fileProfileId"));
     var profile=files.evidenceFor(extraction);
@@ -482,18 +523,66 @@ public class ManagedOnboardingReviewService {
 
   @Transactional(isolation=Isolation.REPEATABLE_READ) @SuppressWarnings("unchecked")
   public Map<String,Object> readLatest(PrincipalContext p,String source,String ifObservationVersion){
-    UUID version=latestReadableVersion(p,source);
+    UUID version=latestVersionId(source);
+    if (version==null) {
+      if (!permittedLatest(p,source,null) || !apiSources.ownsSource(p.tenantId(),p.subjectId(),source))
+        throw fail(HttpStatus.FORBIDDEN,"ONB_REVIEW_AUTHORIZATION_DENIED");
+      return SourceApiNext.registration(apiSources.readSource(p.tenantId(),p.subjectId(),source));
+    }
+    requireLatestOwner(p,source,version);
     return readAuthorized(p,source,version,ifObservationVersion);
   }
 
-  private UUID latestReadableVersion(PrincipalContext p,String source){
+  public boolean mayReadApiLatest(PrincipalContext p,String source) {
+    try { return permittedLatest(p,source,latestVersionId(source)); }
+    catch (IllegalStateException unavailable) { return false; }
+  }
+
+  Optional<Map<String,Object>> readApiConversation(PrincipalContext p, String source, UUID profile) {
+    if (!permittedLatest(p, source, latestVersionId(source))) throw SourceApiConversation.denied();
+    apiSources.requireSourceOwner(p.tenantId(), p.subjectId(), source);
+    return db.sql("""
+        select v.onboarding_version_id from ouf_onboarding.onboarding_version v
+        where v.source_id=:source and v.configuration#>>'{extractionProfile,selection,apiProfileId}'=cast(:profile as text)
+        order by v.version desc limit 1
+        """).param("source", source).param("profile", profile).query(UUID.class).optional().map(version -> {
+          var current = onboarding.version(source, version);
+          var review = db.sql("""
+              select * from ouf_onboarding.managed_onboarding_review
+              where onboarding_version_id=:v and tenant_id=:t and subject_id=:u
+              """).param("v", version).param("t", p.tenantId()).param("u", p.subjectId()).query().listOfRows().stream().findFirst().orElse(null);
+          var result = new LinkedHashMap<>(receipt(current, review));
+          if (review != null) result.put("expiresAt", ((java.sql.Timestamp)onboarding.approvalCard((UUID)review.get("challenge_id")).get("expires_at")).toInstant().toString());
+          return result;
+        });
+  }
+
+  private boolean permittedLatest(PrincipalContext p,String source,UUID version) {
+    var attributes=version==null ? Map.<String,String>of() : Map.of("onboardingVersionId",version.toString());
+    return p!=null && p.actorType()==PrincipalContext.ActorType.HUMAN && p.scopes().contains(READ)
+        && policy.authorizeActive(p,new ResourceContext("source",source,p.tenantId(),null,attributes),
+            READ,"READ",Instant.now()).allowed();
+  }
+
+  private UUID latestVersionId(String source) {
     if(source==null||!source.matches("[A-Za-z0-9_.:-]{1,160}"))throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_IDENTITY_INVALID");
-    var rows=db.sql("select onboarding_version_id from ouf_onboarding.onboarding_version where source_id=:s order by version desc limit 1")
-      .param("s",source).query(UUID.class).list();
-    // No distinct not-found response before owner authorization.
-    if(rows.isEmpty())throw fail(HttpStatus.FORBIDDEN,"ONB_REVIEW_AUTHORIZATION_DENIED");
-    UUID version=rows.getFirst();authorize(p,READ,"READ",source,version);
+    return db.sql("select onboarding_version_id from ouf_onboarding.onboarding_version where source_id=:s order by version desc limit 1")
+        .param("s",source).query(UUID.class).optional().orElse(null);
+  }
+
+  private UUID latestReadableVersion(PrincipalContext p,String source){
+    UUID version=latestVersionId(source);
+    if(version==null) throw fail(HttpStatus.FORBIDDEN,"ONB_REVIEW_AUTHORIZATION_DENIED");
+    return requireLatestOwner(p,source,version);
+  }
+
+  private UUID requireLatestOwner(PrincipalContext p,String source,UUID version){
+    authorize(p,READ,"READ",source,version);
     var metadata=(Map<String,Object>)onboarding.source(source).get("metadata");
+    if(metadata.containsKey("apiTenantId")) {
+      apiSources.requireSourceOwner(p.tenantId(),p.subjectId(),source);
+      return version;
+    }
     boolean proven=metadata.containsKey("managedTenantId")
       ?Objects.equals(metadata.get("managedTenantId"),p.tenantId())
       :db.sql("select 1 from ouf_onboarding.managed_onboarding_review where source_id=:source and tenant_id=:tenant and subject_id=:subject limit 1")
@@ -625,7 +714,9 @@ public class ManagedOnboardingReviewService {
     }
     boolean envelopeBlocked=false;
     if(review!=null&&Set.of("IN_REVIEW","APPROVED").contains(current.get("state"))){
-      var size=onboarding.previewPublication(loadVersion.get());
+      var frozenVersion=loadVersion.get();
+      if(onboarding.provenancePublicationBlocked(frozenVersion))result.put("provenancePublicationBlocked",true);
+      var size=onboarding.previewPublication(frozenVersion);
       envelopeBlocked=size.exceedsLimit();
       if(envelopeBlocked)result.put("publicationEnvelopeBlock",size);
     }
@@ -664,7 +755,8 @@ public class ManagedOnboardingReviewService {
       value.put("budgetExpiresAt",budget.get("budget_deadline"));
       value.put("budgetExhausted",Boolean.TRUE.equals(budget.get("budget_exhausted")));
       value.put("counterLineageVerified",Boolean.TRUE.equals(budget.get("budget_lineage_valid")));
-      boolean approved=!envelopeBlocked&&approvedReview(current,result.get("challengeStatus"));
+      boolean approved=!envelopeBlocked&&!result.containsKey("provenancePublicationBlocked")
+          &&approvedReview(current,result.get("challengeStatus"));
       value.put("humanRecheckAllowed",approved&&recheckDenial(budget)==null);
       value.put("humanActivationAllowed",approved&&activationDenial(budget)==null);
       value.put("leased",Boolean.TRUE.equals(budget.get("leased")));
@@ -716,17 +808,26 @@ public class ManagedOnboardingReviewService {
     return review;
   }
   @Transactional public Map<String,Object> humanCard(PrincipalContext p,UUID challenge){
-    var review=humanReview(p,challenge);var card=new LinkedHashMap<>(onboarding.approvalCard(challenge));
-    var version=onboarding.version(String.valueOf(review.get("source_id")),(UUID)review.get("onboarding_version_id"));
+    var review=humanReview(p,challenge);
+    String source=String.valueOf(review.get("source_id"));
+    UUID versionId=(UUID)review.get("onboarding_version_id");
+    var comparison=schemaNotices.getObject().authorizedComparison(p,source,versionId);
+    var card=new LinkedHashMap<>(onboarding.approvalCard(challenge));
+    var version=onboarding.version(source,versionId);
     card.put("onboardingState",version.get("state"));card.put("lockVersion",version.get("lock_version"));
     var progress=receipt(version,review);
     card.put("progress",progress);card.put("onboardingState",progress.get("state"));
+    if (onboarding.apiTimeZeroPending((String)version.get("source_id"))) card.put("sourceApiConversation",true);
     if(progress.containsKey("publicationEnvelopeBlock")){
       card.remove("configuration");
       return card;
     }
     var snapshot=snapshot(version);
     if(!snapshot.isEmpty())card.put("reviewSnapshot",snapshot);
+    comparison.ifPresent(value -> {
+      card.put("schemaComparison",value.details());
+      card.put("comparisonFingerprint",value.fingerprint());
+    });
     if(version.get("parent_version_id") instanceof UUID parentId){
       var parent=onboarding.version((String)version.get("source_id"),parentId);
       // Compare only reviews in the same delegated ownership scope.
@@ -922,8 +1023,11 @@ public class ManagedOnboardingReviewService {
     var current=onboarding.version(source,version);String hash=String.valueOf(current.get("configuration_hash"));
     if(decision==null||!Objects.equals(decision.configurationHash(),hash)||!Objects.equals(review.get("configuration_hash"),hash))throw fail(HttpStatus.PRECONDITION_FAILED,"ONB_REVIEW_STALE_CARD");
     if("ACTIVE".equals(current.get("state")))return new ActivationClaim(challenge,version,source,hash,((Number)current.get("lock_version")).longValue(),0,Map.of(),receipt(current,review),true,false);
+    onboarding.requireCurrentApiRevision(version);
+    onboarding.admittedApiCadence(source,version);
     if(!approvedReview(current,onboarding.approvalCard(challenge).get("status")))throw fail(HttpStatus.CONFLICT,"ONB_REVIEW_APPROVAL_REQUIRED");
     if(((Number)current.get("lock_version")).longValue()!=decision.expectedVersion())throw fail(HttpStatus.PRECONDITION_FAILED,"ONB_REVIEW_STALE_CARD");
+    onboarding.requireProvenancePublicationEnabled(current);
     onboarding.previewPublication(current).requireFits();
     var state=budgetState(challenge);
     var denial=activationDenial(state);
@@ -1048,8 +1152,11 @@ public class ManagedOnboardingReviewService {
   public record Feedback(String section,String target,String comment){}
   public record Decision(String configurationHash,long expectedVersion,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-      List<Feedback> reviewFeedback){
-    public Decision(String hash,long version){this(hash,version,null);}
+      List<Feedback> reviewFeedback,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      String comparisonFingerprint){
+    public Decision(String hash,long version){this(hash,version,null,null);}
+    public Decision(String hash,long version,List<Feedback> feedback){this(hash,version,feedback,null);}
   }
   private String validateFeedback(Map<String,Object> version,List<Feedback> feedback){
     if(feedback==null||feedback.isEmpty()||feedback.size()>128)throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_FEEDBACK_INVALID");
@@ -1065,11 +1172,21 @@ public class ManagedOnboardingReviewService {
     if(value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>48*1024)throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_FEEDBACK_TOO_LARGE");
     return value;
   }
-  @Transactional public Map<String,Object> humanAction(PrincipalContext p,UUID challenge,String action,Decision decision,String authentication){
+  public Map<String,Object> humanAction(PrincipalContext p,UUID challenge,String action,Decision decision,String authentication){
     if(!Set.of("confirm","reject","changes","activate").contains(action)||decision==null
         ||(!"changes".equals(action)&&decision.reviewFeedback()!=null))
       throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_ACTION_INVALID");
+    if ("confirm".equals(action)) {
+      var review=humanReview(p,challenge);
+      schemaNotices.getObject().verifyComparison(p,(String)review.get("source_id"),
+          (UUID)review.get("onboarding_version_id"),decision.comparisonFingerprint());
+    }
+    return tx.execute(status -> applyHumanAction(p,challenge,action,decision,authentication));
+  }
+
+  private Map<String,Object> applyHumanAction(PrincipalContext p,UUID challenge,String action,Decision decision,String authentication) {
     var review=humanReview(p,challenge);String source=String.valueOf(review.get("source_id"));UUID id=(UUID)review.get("onboarding_version_id");
+    if ("confirm".equals(action) || "activate".equals(action) || "changes".equals(action)) onboarding.lockPublication(source);
     db.sql("select onboarding_version_id from ouf_onboarding.onboarding_version where onboarding_version_id=:v for update").param("v",id).query(UUID.class).single();
     var current=onboarding.version(source,id);
     if(!Objects.equals(decision.configurationHash(),current.get("configuration_hash"))
@@ -1078,15 +1195,24 @@ public class ManagedOnboardingReviewService {
       throw fail(HttpStatus.PRECONDITION_FAILED,"ONB_REVIEW_STALE_CARD");
     var actor=new OnboardingService.Actor(p.subjectId(),"HUMAN_USER",Set.of("ouf.onboarding.configuration.write"));
     String correlation=UUID.randomUUID().toString();
-    if("confirm".equals(action))onboarding.confirm(source,id,challenge,actor,correlation,authentication);
-    else if("changes".equals(action))onboarding.closeWithoutApproval(source,id,challenge,actor,correlation,authentication,validateFeedback(current,decision.reviewFeedback()));
+    UUID redraft=null;
+    if("confirm".equals(action)) {
+      schemaNotices.getObject().requireComparisonGrant(p,source,id);
+      onboarding.confirmCompared(source,id,challenge,actor,correlation,authentication,decision.comparisonFingerprint());
+    } else if("changes".equals(action)) {
+      onboarding.closeWithoutApproval(source,id,challenge,actor,correlation,authentication,validateFeedback(current,decision.reviewFeedback()));
+      redraft=schemaNotices.getObject().requestComparisonChanges(p,source,id,actor,correlation).orElse(null);
+    }
     else if("reject".equals(action))onboarding.reject(source,id,challenge,actor,correlation,authentication);
     else {
       if(!"CONFIRMED".equals(onboarding.approvalCard(challenge).get("status")))
         throw fail(HttpStatus.CONFLICT,"ONB_REVIEW_APPROVAL_REQUIRED");
       onboarding.activate(source,id,actor,correlation);
     }
-    return receipt(onboarding.version(source,id),review);
+    var result=receipt(onboarding.version(source,id),review);
+    if (redraft!=null) result.put("draftVersionId",redraft);
+    return result;
   }
+
 }
 

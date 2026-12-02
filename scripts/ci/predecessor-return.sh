@@ -1,12 +1,42 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ref=${PREDECESSOR:-82aabaa46eb015e79441b249b4308787866f34c0}
+# Predecessor build v2: a cold SDK download hit Central's 429 after the v1 retry budget.
+# Five retries at 25/50/75/100/125s, with up to 20% jitter, spend at most 450s
+# in fallback waits for one request. Resolver honors Retry-After up to 5m per wait.
+# The existing 10m SDK and 15m package timeouts bound all requests in each step.
+central_retry_interval=$((25000 + RANDOM % 5001))
+central_retry_opts=(
+  -Daether.connector.http.retryHandler.count.central=5
+  "-Daether.connector.http.retryHandler.interval.central=$central_retry_interval"
+  -Daether.connector.http.retryHandler.intervalMax.central=300000
+)
+
+if [[ "${1:-}" == --warm-sdk-maven ]]; then
+  sdk_maven=${2:?Missing SDK Maven repository path}
+  maven_image=$(awk '$1 == "FROM" && $3 == "AS" && $4 == "build" { print $2; exit }' Dockerfile)
+  test -n "$maven_image"
+  mkdir -p "$sdk_maven"
+  # Write repository provenance with the same Maven Resolver as the image builds.
+  # Share external dependencies. Each image installs its SDK from its own verified sources.
+  exec docker run --rm --user "$(id -u):$(id -g)" \
+    --env HOME=/tmp --env "MAVEN_OPTS=-Duser.home=/tmp ${central_retry_opts[*]}" \
+    --mount "type=bind,source=$PWD,target=/build" \
+    --mount "type=bind,source=$(realpath "$sdk_maven"),target=/maven-repository" \
+    --workdir /build --entrypoint bash "$maven_image" scripts/install-authorization-sdk.sh \
+    -Dmaven.repo.local=/maven-repository -Dmaven.install.skip=true
+fi
+
+deployed_ref=e3a215a3b11884c84c785062be054b508528bdd7
+historical_deployed_ref=1ecfa0a01bb9309dbc5ea75f45662c94b5c69398
+ref=${PREDECESSOR:-$deployed_ref}
 [[ "$ref" =~ ^[0-9a-fA-F]{7,40}$ ]] || { echo 'Expected a predecessor commit SHA' >&2; exit 1; }
 previous=$(git rev-parse --verify "${ref}^{commit}")
 candidate=$(git rev-parse --verify 'HEAD^{commit}')
 test "$previous" != "$candidate"
 test "$candidate" = "${GITHUB_SHA:-$candidate}"
+
+export MAVEN_OPTS="${MAVEN_OPTS:-} ${central_retry_opts[*]}"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -58,10 +88,32 @@ build_revision() {
   if [[ ${GITHUB_ACTIONS:-} == true ]]; then
     build=(bash "$cache_build" "$dir" "${build_args[@]}")
   else
-    build=(docker build "${build_args[@]}" "$dir")
+    build=(docker build --build-arg MAVEN_OPTS "${build_args[@]}" "$dir")
   fi
+  local package_step='RUN timeout --signal=TERM --kill-after=30s 15m mvn -B -ntp -DskipTests package'
+  local helper=scripts/ci/package-container.sh
   mkdir "$dir"
-  git archive "$sha" | tar -x -C "$dir"
+  git -c core.autocrlf=false archive "$sha" | tar -x -C "$dir"
+  if [[ "$sha" == "$previous" ]]; then
+    if grep -Fxq "$package_step" "$dir/Dockerfile"; then
+      # Apply the candidate's download retry to the legacy build context only.
+      test ! -e "$dir/$helper"
+      mkdir -p "$dir/scripts/ci"
+      git show "$candidate:$helper" > "$dir/$helper"
+      sed -i '/^RUN timeout --signal=TERM --kill-after=30s 15m mvn -B -ntp -DskipTests package$/c\COPY scripts/ci/package-container.sh scripts/ci/package-container.sh\nRUN timeout --signal=TERM --kill-after=30s 15m bash scripts/ci/package-container.sh' "$dir/Dockerfile"
+    fi
+    # Require the complete historical APT block before patching this build context.
+    if grep -Fxq 'RUN apt-get -o Acquire::Retries=0 update \' "$dir/Dockerfile"; then
+      patch --batch --forward --fuzz=0 --no-backup-if-mismatch "$dir/Dockerfile" <<'PATCH'
+@@ -13,3 +13,4 @@
+-RUN apt-get -o Acquire::Retries=0 update \
++RUN sed -i -E 's#http://(archive|security)\.ubuntu\.com/#https://\1.ubuntu.com/#g' /etc/apt/sources.list.d/ubuntu.sources \
++ && apt-get -o Acquire::Retries=0 update --error-on=any \
+  && apt-get -o Acquire::Retries=0 install -y --no-install-recommends --only-upgrade apt=3.2.1ubuntu0.1 libapt-pkg7.0=3.2.1ubuntu0.1 \
+  && rm -rf /var/lib/apt/lists/*
+PATCH
+    fi
+  fi
   # predecessor-central-parent.v1 allows one rebuild in a 30-minute per-revision
   # budget. This keeps recovery bounded inside the existing 60-minute CI job.
   remaining=$((30 * 60 - 5))
@@ -86,12 +138,14 @@ build_revision() {
   test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$sha"
   echo "Verified revision $sha, image $image"
 }
-case "${PREDECESSOR_MODE:-source}" in
+mode=${PREDECESSOR_MODE:-source}
+case "$mode" in
   governed)
     test -z "${PREDECESSOR_IMAGE:-}"
     test "$previous" = "${PREDECESSOR_COMMIT:?}"
     previous_image=${LOADED_PREDECESSOR_IMAGE:?}
     test "$previous_image" = "${PREDECESSOR_IMAGE_ID:?}"
+    test "$(docker image inspect --format '{{.Id}}' "$previous_image")" = "$previous_image"
     provenance="ONB-58P-01, immagine governata di Onboarding #81, run ${PREDECESSOR_RUN:?}, artefatto ${PREDECESSOR_ARTIFACT:?}"
     ;;
   source)
@@ -102,6 +156,15 @@ case "${PREDECESSOR_MODE:-source}" in
       test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$previous_image")" = "$previous"
       echo "Verified deployed revision $previous, reference $PREDECESSOR_IMAGE, image $previous_image"
       provenance="riferimento OCI $PREDECESSOR_IMAGE"
+    elif [[ "$previous" == "$deployed_ref" || "$previous" == "$historical_deployed_ref" ]]; then
+      test "$previous" = "${PREDECESSOR_COMMIT:-$previous}"
+      previous_image=${PREDECESSOR_IMAGE_ID:?Missing governed Onboarding image ID}
+      test "$previous_image" = "${LOADED_PREDECESSOR_IMAGE:-$previous_image}"
+      test "$(docker image inspect --format '{{.Id}}' "$previous_image")" = "$previous_image"
+      provenance='immagine governata di Onboarding'
+      if [[ -n ${PREDECESSOR_RUN:-} && -n ${PREDECESSOR_ARTIFACT:-} ]]; then
+        provenance+=", run $PREDECESSOR_RUN, artefatto $PREDECESSOR_ARTIFACT"
+      fi
     else
       build_revision "$previous"
       previous_image=$(cat "$work/$previous.iid")
@@ -110,6 +173,11 @@ case "${PREDECESSOR_MODE:-source}" in
     ;;
   *) echo 'Unknown predecessor mode' >&2; exit 1 ;;
 esac
+if [[ "$previous" == "$deployed_ref" ]]; then
+  export OUF_ONB_RETURN_BASELINE=56
+elif [[ "$previous" == "$historical_deployed_ref" ]]; then
+  export OUF_ONB_RETURN_BASELINE=49
+fi
 build_revision "$candidate"
 candidate_image=$(cat "$work/$candidate.iid")
 summary="D-080 — predecessore \`$previous\` ($provenance), immagine \`$previous_image\`. Candidato \`$candidate\`, immagine \`$candidate_image\`."

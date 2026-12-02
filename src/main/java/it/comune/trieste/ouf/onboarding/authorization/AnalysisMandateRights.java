@@ -78,6 +78,7 @@ class AnalysisMandateRights {
     query.put("assetId", binding.assetId());
     query.put("profileId", binding.profileId());
     query.put("schemaHash", binding.schemaHash());
+    if (binding.unitProfileRef() != null) query.put("unitProfileRef", binding.unitProfileRef());
     query.put("commandKey", binding.commandKey());
     query.put("scope", binding.scope());
     if (dispatch != null) {
@@ -183,6 +184,7 @@ class AnalysisMandateRights {
     String epoch = text(value, "policyEpoch");
     String bundleHash = text(value, "policyBundleHash");
     String acr = text(value, "acr");
+    String decisionRef = text(value, "decisionRef");
     String scopeText = text(value, "scope");
     var roles = new ArrayList<String>();
     var roleNodes = value.path("roles");
@@ -198,14 +200,15 @@ class AnalysisMandateRights {
       require(hash(grant), RIGHTS_EVIDENCE_INVALID);
       grants.put(operation, grant);
     }
-    require(hash(epoch) && hash(bundleHash) && identity(acr) && reference(text(value, "decisionRef"))
+    require(hash(epoch) && hash(bundleHash) && identity(acr) && reference(decisionRef)
         && validScopes(scopes) && validTokens(roles), RIGHTS_EVIDENCE_INVALID);
     String rightsHash = hashes.of(Map.of("acr", acr, "grants", grants, "scope", sorted(scopes),
         "roles", sorted(roles))).substring(7);
-    return new Snapshot(epoch, bundleHash, rightsHash, sorted(scopes));
+    return new Snapshot(epoch, bundleHash, rightsHash, sorted(scopes), decisionRef, acr, sorted(roles));
   }
 
-  record Snapshot(String policyEpoch, String policyBundleHash, String rightsHash, List<String> scope) {}
+  record Snapshot(String policyEpoch, String policyBundleHash, String rightsHash, List<String> scope,
+                  String decisionRef, String acr, List<String> roles) {}
 
   record Evidence(JsonNode value, long observedAtMs, long validUntilMs, long started, long received) {
     long check(Long dbNow, long skewMs) {

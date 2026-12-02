@@ -44,6 +44,10 @@ public class PermissionDelegationVerifier {
  public Delegated verifySourceRevision(String proof,String path,String capability,byte[] body){
   return verifyBound(proof,path,capability,body,"source-revision-owner","ouf-source-revision-owner-v1.",DEFAULT_MAX_BODY_BYTES);
  }
+ /** Source API owner routes (ouf.source-api.v1 §7): their own purpose and MAC domain, bound to path, capability and body. */
+ public Delegated verifySourceApi(String proof,String path,String capability,byte[] body){
+  return verifyBound(proof,path,capability,body,"source-api-owner","ouf-source-api-owner-v1.",DEFAULT_MAX_BODY_BYTES);
+ }
  /** A distinct MAC domain prevents JSON-command receipts from authorizing a CSV stream. */
  public DelegatedUpload verifyManagedUpload(String proof,String path,String contentType){
   try{

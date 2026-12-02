@@ -35,7 +35,14 @@ public class RuntimePublicationApi {
   private OwnerAuthorization authorize(HttpServletRequest request,String source){try{var owner=OwnerAuthorization.bind(request);if(tenant.isBlank()||owner.principal().actorType()!=PrincipalContext.ActorType.SERVICE)throw new SecurityException("ONB_RUNTIME_SERVICE_REQUIRED");require(owner,source);return owner;}catch(SecurityException e){throw new ResponseStatusException(HttpStatus.FORBIDDEN,"ONB_RUNTIME_PUBLICATION_DENIED");}}
   private void require(OwnerAuthorization owner,String source){try{owner.require("ouf.onboarding.configuration.read",new ResourceContext("published-configuration",source,tenant,null,source==null?Map.of("module","ONBOARDING"):Map.of("module","ONBOARDING","sourceRef",source)));}catch(SecurityException e){throw new ResponseStatusException(HttpStatus.FORBIDDEN,"ONB_RUNTIME_PUBLICATION_DENIED");}}
   private Map<String,Object> envelope(Map<String,Object> row){
+    var receipt = db.sql("""
+        select c.receipt_id,c.collection,c.publication_ref,p.tenant_id
+        from ouf_onboarding.api_conversation_cadence c join ouf_onboarding.api_conversation p using(practice_id)
+        where c.publication_id=:id and c.decision='CONFIRMED' and p.tenant_id=:tenant
+        """).param("id",row.get("publication_id")).param("tenant",tenant).query().listOfRows().stream().findFirst();
+    var proof = receipt.<Map<String,Object>>map(r -> Map.of("receiptId",r.get("receipt_id"),"collection",r.get("collection"),
+        "publicationRef",r.get("publication_ref"),"tenantId",r.get("tenant_id"))).orElse(Map.of());
     return envelopes.body(row.get("publication_id"),(String)row.get("source_id"),row.get("onboarding_version_id"),
-        row.get("bundle_version"),row.get("checksum"),row.get("source_status"),(String)row.get("bundle"));
+        row.get("bundle_version"),row.get("checksum"),row.get("source_status"),(String)row.get("bundle"),proof);
   }
 }

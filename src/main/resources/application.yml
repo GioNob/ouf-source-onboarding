@@ -47,6 +47,10 @@ ouf:
       min-headroom-rows: ${OUF_ONB_ACQUISITION_LIMITS_MIN_HEADROOM_ROWS:100}
       min-headroom-columns: ${OUF_ONB_ACQUISITION_LIMITS_MIN_HEADROOM_COLUMNS:8}
       min-headroom-cell-chars: ${OUF_ONB_ACQUISITION_LIMITS_MIN_HEADROOM_CELL_CHARS:1024}
+
+    # Owner of the sources prepared from a governed API binding (ouf.source-api.v1 §3). Empty: catalogue read refused.
+    # The Gateway fetch transport (ouf.onboarding.source-api.*) is an installation property, deliberately absent here.
+    default-owner: ${OUF_ONB_DEFAULT_OWNER:}
     wait-max-seconds: ${OUF_ONB_WAIT_MAX_SECONDS:3600}
     handoff-retention-seconds: ${OUF_ONB_HANDOFF_RETENTION_SECONDS:86400}
     approval-challenge-ttl: PT10M

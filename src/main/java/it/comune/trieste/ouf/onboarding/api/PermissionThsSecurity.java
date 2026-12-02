@@ -41,8 +41,11 @@ import org.springframework.web.filter.OncePerRequestFilter;
 @Configuration(proxyBeanMethods=false)
 @ConditionalOnProperty(name="ouf.authorization.ths.enabled",havingValue="true")
 public class PermissionThsSecurity {
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.source-api.conversation-enabled:false}")
+  private boolean sourceApiNotices;
   static final String CLIENT = "ouf-ths";
   static final String LOGIN = "/oauth2/authorization/" + CLIENT;
+  static final String NOTICES_PAGE = "/trusted-human/onboarding/source-api/notices";
   private static final String RETURN_PAGE = PermissionThsSecurity.class.getName() + ".returnPage";
 
   @Bean OAuth2AccessTokenResponseClient<OAuth2RefreshTokenGrantRequest> thsRefreshClient() {
@@ -174,11 +177,21 @@ public class PermissionThsSecurity {
 
   @Bean AuthenticationSuccessHandler thsLoginSuccess() {
     return (r, s, auth) -> {
-      var session = r.getSession();
-      var page = (String) session.getAttribute(RETURN_PAGE);
-      session.removeAttribute(RETURN_PAGE);
+      if (sourceApiNotices) {
+        s.sendRedirect(r.getContextPath() + NOTICES_PAGE);
+        return;
+      }
+      var page = takeReturnPage(r);
       s.sendRedirect(page != null ? page : r.getContextPath() + "/trusted-human/onboarding/");
     };
+  }
+
+  static String takeReturnPage(HttpServletRequest request) {
+    var session = request.getSession(false);
+    if (session == null) return null;
+    var page = (String) session.getAttribute(RETURN_PAGE);
+    session.removeAttribute(RETURN_PAGE);
+    return page;
   }
 
   private static String draftBinding(PrincipalContext principal) {
