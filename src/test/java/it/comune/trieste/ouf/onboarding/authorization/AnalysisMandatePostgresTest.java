@@ -558,14 +558,15 @@ class AnalysisMandatePostgresTest {
 
   private ObjectNode apiCommand() {
     var file = command(proof());
+    String sourceId = "mandate-" + file.profileId();
     db.sql("""
         insert into ouf_onboarding.api_unit_snapshot (
           profile_id, tenant_id, binding_ref, collection, source_id, profile_version, prepared_by,
           schema_version, fields_sha256, source_schema, unit_profile, schema_hash, extraction, readiness, status)
-        values (:id, :tenant, 'gateway://sources/mandate-test', 'collection', :source, 1, :subject,
+        values (:id, :tenant, :binding, 'collection', :source, 1, :subject,
           'v1', :hash, '{}', '{}', :digest, '{}', '{}', 'READY')
         """).param("id", id(file.profileId())).param("tenant", file.tenant()).param("subject", file.subject())
-        .param("source", "mandate-" + file.profileId()).param("hash", file.schemaHash())
+        .param("binding", "gateway://sources/" + sourceId).param("source", sourceId).param("hash", file.schemaHash())
         .param("digest", "sha256:" + file.schemaHash())
         .update();
     ObjectNode command = json.valueToTree(file);
