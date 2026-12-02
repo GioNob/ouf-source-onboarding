@@ -197,7 +197,11 @@ Le proprietà sotto `ouf.onboarding.source-api.active-publications.` sono config
 
 Montare la directory di output in lettura e scrittura per Onboarding e in sola lettura per l'adattatore. Predisporre una directory controllata, con percorsi senza link simbolici e un filesystem POSIX che supporta la sostituzione atomica e la sincronizzazione della directory. Usare lo stesso UID numerico per Onboarding e l'adattatore, secondo il requisito già applicato al volume di custodia delle credenziali (`ouf.onboarding.source-api.custody-directory`). Montare il registro dei binding in sola lettura anche per Onboarding.
 
-Il file ha permessi `0600` e le righe sono ordinate per tenant, binding e collezione. Ogni replica può scriverlo. La sostituzione è atomica e non serve un leader. Ogni ciclo legge una nuova revisione e un nuovo snapshot PostgreSQL. La durata parte prima della lettura dello snapshot, così un ciclo lento non prolunga la validità dei dati letti. Un errore di lettura o validazione lascia scadere il documento precedente e produce un log con una categoria di errore senza identificativi privati.
+Il file ha permessi `0600` e le righe sono ordinate per tenant, binding e collezione. Le repliche che condividono il file usano lo stesso database PostgreSQL. Ogni ciclo prova ad acquisire il lock transazionale `pg_try_advisory_xact_lock(hashtextextended('source-api-active-publications', 0))`, riservato a questa proiezione nel database. Se il lock è occupato, la replica salta il ciclo. Altrimenti legge la revisione del registro e le pubblicazioni e completa la sostituzione atomica prima di chiudere la stessa transazione in sola lettura. Prima della rinomina conserva un documento valido della stessa installazione se ha un `issuedAt` maggiore.
+
+La durata del lease parte prima della lettura dello snapshot. Un errore di lettura o validazione lascia scadere il documento precedente. Ogni ciclo può emettere un nuovo lease da evidenze correnti e riparte a intervallo fisso. I log riportano solo i cambi di stato, con categorie prive di identificativi privati.
+
+Se la sincronizzazione della directory fallisce dopo la rinomina, il documento già visibile è uno snapshot completo. Dopo un crash, il documento che resta sul disco conserva la scadenza originale e diventa inutilizzabile entro il suo lease, al massimo 30 secondi dall'emissione.
 
 ## Mandati di analisi per unità API (D-065, D-080, D-104)
 

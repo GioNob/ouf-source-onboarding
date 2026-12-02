@@ -408,7 +408,13 @@ public class OnboardingService {
 
   record ActiveApiPublication(String tenant, String bindingRef, String collection, String sourceId, String publicationId) {}
 
-  @Transactional(readOnly = true, timeout = 5)
+  // Database-wide lock key reserved for the Source API active publications projection.
+  // The caller holds the transaction open until the projection file has been replaced.
+  boolean tryLockActiveApiPublications() {
+    return db.sql("select pg_try_advisory_xact_lock(hashtextextended('source-api-active-publications', 0))")
+        .query(Boolean.class).single();
+  }
+
   public List<ActiveApiPublication> activeApiPublications() {
     return db.sql("""
         select r.tenant_id, r.binding_ref, r.collection, p.source_id, p.publication_id

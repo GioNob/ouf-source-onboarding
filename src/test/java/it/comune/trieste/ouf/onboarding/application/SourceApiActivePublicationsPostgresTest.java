@@ -2,6 +2,8 @@ package it.comune.trieste.ouf.onboarding.application;
 
 import static it.comune.trieste.ouf.onboarding.application.SourceApiActivePublications.PREFIX;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
@@ -10,6 +12,8 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -20,7 +24,10 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @SpringBootTest
 @EnabledOnOs(OS.LINUX)
@@ -28,6 +35,7 @@ import org.springframework.transaction.annotation.Transactional;
 class SourceApiActivePublicationsPostgresTest {
   private static final String TENANT = "projection-test";
   private static final String BINDING = "gateway://sources/projection-test";
+  private static final Instant NOW = Instant.ofEpochSecond(1_800_000_000L);
 
   @DynamicPropertySource
   static void database(DynamicPropertyRegistry props) {
@@ -39,6 +47,7 @@ class SourceApiActivePublicationsPostgresTest {
   @Autowired JdbcClient db;
   @Autowired OnboardingService onboarding;
   @Autowired ObjectMapper json;
+  @Autowired PlatformTransactionManager transactions;
 
   @Test
   void projectsOnlyTheActivePublicationForTheRegisteredApiCollection(@TempDir Path directory) throws Exception {
@@ -55,6 +64,7 @@ class SourceApiActivePublicationsPostgresTest {
 
     String file = "projection-file-" + UUID.randomUUID();
     insertSource(file, "EXTERNAL_FILE");
+    registerCollection(file, "file_points");
     publish(file, 1, true);
 
     String disabled = "projection-disabled-" + UUID.randomUUID();
@@ -64,16 +74,8 @@ class SourceApiActivePublicationsPostgresTest {
     db.sql("update ouf_onboarding.source set status = 'DISABLED' where source_id = :disabled")
         .param("disabled", disabled).update();
 
-    Path registry = directory.resolve("registry.json");
     Path output = directory.resolve("active.json");
-    Files.writeString(registry, """
-        {"schema":"ouf.source-api-binding-registry.v1","revision":2}
-        """);
-    var config = new MockEnvironment().withProperty(PREFIX + ".output-file", output.toString())
-        .withProperty(PREFIX + ".registry-file", registry.toString())
-        .withProperty(PREFIX + ".installation", "fixture-installation");
-    var projection = new SourceApiActivePublications(config, onboarding, json,
-        Clock.fixed(Instant.ofEpochSecond(1_800_000_000L), ZoneOffset.UTC));
+    var projection = projection(output, Clock.fixed(NOW, ZoneOffset.UTC));
 
     projection.refresh();
 
@@ -90,6 +92,43 @@ class SourceApiActivePublicationsPostgresTest {
     projection.refresh();
     assertThat(json.readTree(output.toFile()).path("publications"))
         .noneMatch(row -> row.path("sourceId").asText().equals(source));
+  }
+
+  @Test
+  @Transactional(propagation = Propagation.NOT_SUPPORTED)
+  void concurrentConnectionCannotAcquireProjectionLockBeforeRename(@TempDir Path directory) throws Exception {
+    Path output = directory.resolve("active.json");
+    var clock = mock(Clock.class);
+    var contender = new TransactionTemplate(transactions);
+    contender.setReadOnly(true);
+    contender.setTimeout(5);
+
+    try (var pool = Executors.newSingleThreadExecutor()) {
+      when(clock.instant()).thenReturn(NOW).thenAnswer(call -> {
+        assertThat(output).doesNotExist();
+        assertThat(db.sql("show transaction_read_only").query(String.class).single()).isEqualTo("on");
+        assertThat(pool.submit(() -> contender.execute(status -> onboarding.tryLockActiveApiPublications()))
+            .get(5, TimeUnit.SECONDS)).isFalse();
+        return NOW;
+      }).thenReturn(NOW);
+
+      projection(output, clock).refresh();
+
+      assertThat(output).isRegularFile();
+      Boolean acquired = contender.execute(status -> onboarding.tryLockActiveApiPublications());
+      assertThat(acquired).isTrue();
+    }
+  }
+
+  private SourceApiActivePublications projection(Path output, Clock clock) throws Exception {
+    Path registry = output.resolveSibling("registry.json");
+    Files.writeString(registry, """
+        {"schema":"ouf.source-api-binding-registry.v1","revision":2}
+        """);
+    var config = new MockEnvironment().withProperty(PREFIX + ".output-file", output.toString())
+        .withProperty(PREFIX + ".registry-file", registry.toString())
+        .withProperty(PREFIX + ".installation", "fixture-installation");
+    return new SourceApiActivePublications(config, onboarding, json, transactions, clock);
   }
 
   private void insertSource(String source, String kind) {

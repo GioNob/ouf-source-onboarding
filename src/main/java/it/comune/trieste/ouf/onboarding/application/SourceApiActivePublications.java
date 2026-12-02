@@ -1,6 +1,7 @@
 package it.comune.trieste.ouf.onboarding.application;
 
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -10,6 +11,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -40,6 +42,10 @@ import org.springframework.core.env.Environment;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** Publishes a short-lived, private allowlist for the Gateway southbound adapter. */
 @Component
@@ -51,6 +57,7 @@ class SourceApiActivePublications {
   private static final String REGISTRY_SCHEMA = "ouf.source-api-binding-registry.v1";
   static final int MAX_ROWS = 4096;
   private static final int MAX_FILE_BYTES = 1_048_576;
+  private static final int MAX_LEASE_SECONDS = 30;
   private static final LinkOption NO_LINK = LinkOption.NOFOLLOW_LINKS;
   private static final Set<PosixFilePermission> PRIVATE_PERMISSIONS = Set.copyOf(PosixFilePermissions.fromString("rw-------"));
   private static final Logger LOG = LoggerFactory.getLogger(SourceApiActivePublications.class);
@@ -66,7 +73,8 @@ class SourceApiActivePublications {
 
   private final OnboardingService onboarding;
   private final ObjectMapper json;
-  private final ObjectReader registryReader;
+  private final ObjectReader documentReader;
+  private final TransactionTemplate transaction;
   private final Clock clock;
   private final Path output;
   private final Path registry;
@@ -75,11 +83,13 @@ class SourceApiActivePublications {
   private Failure lastFailure;
 
   @Autowired
-  SourceApiActivePublications(Environment env, OnboardingService onboarding, ObjectMapper json) {
-    this(env, onboarding, json, Clock.systemUTC());
+  SourceApiActivePublications(Environment env, OnboardingService onboarding, ObjectMapper json,
+      PlatformTransactionManager transactions) {
+    this(env, onboarding, json, transactions, Clock.systemUTC());
   }
 
-  SourceApiActivePublications(Environment env, OnboardingService onboarding, ObjectMapper json, Clock clock) {
+  SourceApiActivePublications(Environment env, OnboardingService onboarding, ObjectMapper json,
+      PlatformTransactionManager transactions, Clock clock) {
     output = absolutePath(env, "output-file");
     registry = absolutePath(env, "registry-file");
     if (output.equals(registry)) throw invalidSetting("output-file", "must differ from registry-file");
@@ -89,12 +99,16 @@ class SourceApiActivePublications {
     int refresh = seconds(env, "refresh-seconds", 10);
     if (refresh < 1 || refresh > 20) throw invalidSetting("refresh-seconds", "must be between 1 and 20");
     leaseSeconds = seconds(env, "lease-seconds", 30);
-    if (leaseSeconds <= refresh || leaseSeconds > 30)
+    if (leaseSeconds <= refresh || leaseSeconds > MAX_LEASE_SECONDS)
       throw invalidSetting("lease-seconds", "must exceed refresh-seconds and be at most 30");
     this.onboarding = onboarding;
     this.json = json;
     this.clock = clock;
-    registryReader = json.readerFor(JsonNode.class)
+    transaction = new TransactionTemplate(transactions);
+    transaction.setReadOnly(true);
+    transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+    transaction.setTimeout(5);
+    documentReader = json.readerFor(JsonNode.class)
         .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
         .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
   }
@@ -106,9 +120,23 @@ class SourceApiActivePublications {
     return scheduler;
   }
 
+  // Each fixed-delay cycle can issue a fresh lease from current evidence. Log only state changes.
   @Scheduled(fixedDelayString = "${" + PREFIX + ".refresh-seconds:10}", timeUnit = TimeUnit.SECONDS,
       scheduler = SCHEDULER)
   void refresh() {
+    try {
+      if (Boolean.TRUE.equals(transaction.execute(this::refreshLocked))) {
+        if (lastFailure != null) LOG.info("Source API active publications projection recovered");
+        lastFailure = null;
+      }
+    } catch (RuntimeException failed) {
+      recordFailure(Failure.DATABASE_UNAVAILABLE);
+    }
+  }
+
+  private boolean refreshLocked(TransactionStatus status) {
+    if (!onboarding.tryLockActiveApiPublications()) return false;
+
     Failure stage = Failure.REGISTRY_UNAVAILABLE;
     try {
       long revision = registryRevision();
@@ -126,12 +154,17 @@ class SourceApiActivePublications {
         replace(directory, target, bytes, issuedAt, expiresAt);
         return null;
       });
-      if (lastFailure != null) LOG.info("Source API active publications projection recovered");
-      lastFailure = null;
+      return true;
     } catch (IOException | RuntimeException failed) {
-      if (lastFailure != stage) LOG.warn("Source API active publications projection failed ({})", stage);
-      lastFailure = stage;
+      status.setRollbackOnly();
+      recordFailure(stage);
+      return false;
     }
+  }
+
+  private void recordFailure(Failure stage) {
+    if (lastFailure != stage) LOG.warn("Source API active publications projection failed ({})", stage);
+    lastFailure = stage;
   }
 
   private long registryRevision() throws IOException {
@@ -141,7 +174,7 @@ class SourceApiActivePublications {
         byte[] bytes = input.readNBytes(MAX_FILE_BYTES + 1);
         if (bytes.length > MAX_FILE_BYTES) throw new IOException("Binding registry exceeds adapter limit");
         String utf8 = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
-        JsonNode document = registryReader.readValue(utf8);
+        JsonNode document = documentReader.readValue(utf8);
         JsonNode revision = document.path("revision");
         if (!REGISTRY_SCHEMA.equals(document.path("schema").textValue()) || !revision.isIntegralNumber()
             || !revision.canConvertToLong() || revision.longValue() < 1)
@@ -187,13 +220,58 @@ class SourceApiActivePublications {
         while (buffer.hasRemaining()) file.write(buffer);
         file.force(true);
       }
-      long now = clock.instant().getEpochSecond();
-      if (now < issuedAt || now >= expiresAt) throw new IOException("Projection lease no longer valid");
+      if (hasNewerProjection(directory, target, issuedAt, clock.instant().getEpochSecond())) return;
+      long renameTime = clock.instant().getEpochSecond();
+      if (renameTime < issuedAt || renameTime >= expiresAt) throw new IOException("Projection lease no longer valid");
       directory.move(temporary, directory, target);
       staged = false;
+      // If this sync fails, the visible snapshot is already complete. After a crash, any surviving
+      // snapshot expires on its own within its original lease of at most 30 seconds.
       parent.force(true);
     } finally {
       if (staged) directory.deleteFile(temporary);
+    }
+  }
+
+  private boolean hasNewerProjection(SecureDirectoryStream<Path> directory, Path target, long issuedAt, long now)
+      throws IOException {
+    JsonNode existing;
+    try (var input = Channels.newInputStream(directory.newByteChannel(target, Set.of(StandardOpenOption.READ, NO_LINK)))) {
+      byte[] bytes = input.readNBytes(MAX_FILE_BYTES + 1);
+      if (bytes.length > MAX_FILE_BYTES) return false;
+      String utf8 = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+      existing = documentReader.readValue(utf8);
+    } catch (NoSuchFileException | JsonProcessingException | CharacterCodingException invalid) {
+      return false;
+    }
+
+    if (existing == null || !existing.isObject() || existing.size() != 6
+        || !SCHEMA.equals(existing.path("schema").textValue())
+        || !installation.equals(existing.path("installation").textValue())) return false;
+    JsonNode revision = existing.path("registryRevision");
+    JsonNode issued = existing.path("issuedAt");
+    JsonNode expires = existing.path("expiresAt");
+    if (!revision.isIntegralNumber() || !revision.canConvertToLong() || revision.longValue() < 1
+        || !issued.isIntegralNumber() || !issued.canConvertToLong()
+        || !expires.isIntegralNumber() || !expires.canConvertToLong()) return false;
+    long existingIssuedAt = issued.longValue();
+    long duration = expires.longValue() - existingIssuedAt;
+    if (existingIssuedAt <= issuedAt || existingIssuedAt > now || expires.longValue() <= now
+        || duration < 1 || duration > MAX_LEASE_SECONDS) return false;
+
+    JsonNode publications = existing.path("publications");
+    if (!publications.isArray() || publications.size() > MAX_ROWS) return false;
+    var rows = new ArrayList<ActiveApiPublication>(publications.size());
+    for (JsonNode row : publications) {
+      if (!row.isObject() || row.size() != 5) return false;
+      rows.add(new ActiveApiPublication(row.path("tenant").textValue(), row.path("bindingRef").textValue(),
+          row.path("collection").textValue(), row.path("sourceId").textValue(), row.path("publicationId").textValue()));
+    }
+    try {
+      validateAndSort(rows);
+      return true;
+    } catch (IOException invalid) {
+      return false;
     }
   }
 

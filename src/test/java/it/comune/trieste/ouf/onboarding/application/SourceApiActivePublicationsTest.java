@@ -2,7 +2,11 @@ package it.comune.trieste.ouf.onboarding.application;
 
 import static it.comune.trieste.ouf.onboarding.application.SourceApiActivePublications.PREFIX;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -15,10 +19,9 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
-import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -36,6 +39,8 @@ import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 class SourceApiActivePublicationsTest {
   // Gateway source_api_adapter.py, e27c9cb. Keep the contract vectors independent of the projector.
@@ -53,7 +58,13 @@ class SourceApiActivePublicationsTest {
   @TempDir Path root;
   private final ObjectMapper json = new ObjectMapper();
   private final OnboardingService onboarding = mock(OnboardingService.class);
+  private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
   private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+
+  SourceApiActivePublicationsTest() {
+    when(transactions.getTransaction(any())).thenAnswer(call -> new SimpleTransactionStatus());
+    when(onboarding.tryLockActiveApiPublications()).thenReturn(true);
+  }
 
   @Test
   void disabledByDefaultAndExplicitlyDoesNotAccessDatabaseOrFiles() {
@@ -154,7 +165,7 @@ class SourceApiActivePublicationsTest {
     Files.writeString(registry(), invalid);
     Files.writeString(output(), "previous");
     projection(clock).refresh();
-    verifyNoInteractions(onboarding);
+    verify(onboarding, never()).activeApiPublications();
     assertPrevious();
   }
 
@@ -235,8 +246,8 @@ class SourceApiActivePublicationsTest {
     projection(clock).refresh();
     Files.delete(registry());
     var linkedRegistry = settings().withProperty(PREFIX + ".registry-file", link.resolve("registry.json").toString());
-    new SourceApiActivePublications(linkedRegistry, onboarding, json, clock).refresh();
-    verifyNoInteractions(onboarding);
+    new SourceApiActivePublications(linkedRegistry, onboarding, json, transactions, clock).refresh();
+    verify(onboarding, never()).activeApiPublications();
 
     Files.writeString(registry(), REGISTRY);
     when(onboarding.activeApiPublications()).thenReturn(List.of(VALID));
@@ -244,29 +255,85 @@ class SourceApiActivePublicationsTest {
     projection(clock).refresh();
     assertThat(Files.isSymbolicLink(output())).isTrue();
     var linkedOutput = settings().withProperty(PREFIX + ".output-file", link.resolve("active.json").toString());
-    new SourceApiActivePublications(linkedOutput, onboarding, json, clock).refresh();
+    new SourceApiActivePublications(linkedOutput, onboarding, json, transactions, clock).refresh();
     assertThat(elsewhere.resolve("active.json")).hasContent("previous");
     assertNoStagingFile();
   }
 
   @Test
   @EnabledOnOs(OS.LINUX)
-  void twoReplicasCanReplaceTheSameFile() throws Exception {
+  void skipsAContendedCycleAndRenamesBeforeCommittingTheNextCycle() throws Exception {
     Files.writeString(registry(), REGISTRY);
+    when(onboarding.tryLockActiveApiPublications()).thenReturn(false, true);
     when(onboarding.activeApiPublications()).thenReturn(List.of(VALID));
-    var first = projection(clock);
-    var second = projection(clock);
-    try (var pool = Executors.newFixedThreadPool(2)) {
-      List<Callable<Void>> cycles = List.of(Executors.callable(first::refresh, null), Executors.callable(second::refresh, null));
-      for (var result : pool.invokeAll(cycles)) result.get();
-    }
-    assertThat(json.readTree(output().toFile()).path("publications").path(0).path("sourceId").asText()).isEqualTo("source-1");
+    var projection = projection(clock);
+
+    projection.refresh();
+    verify(onboarding, never()).activeApiPublications();
+    assertThat(output()).doesNotExist();
+
+    doAnswer(call -> {
+      assertThat(json.readTree(output().toFile()).path("publications").path(0).path("publicationId").asText())
+          .isEqualTo("pub-1");
+      return null;
+    }).when(transactions).commit(any());
+    projection.refresh();
+    verify(onboarding).activeApiPublications();
+    assertThat(output()).isRegularFile();
+    assertNoStagingFile();
+  }
+
+  @Test
+  @EnabledOnOs(OS.LINUX)
+  void lateReplicaCannotRestoreAnOlderPublicationAfterLosingItsLock() throws Exception {
+    Files.writeString(registry(), REGISTRY);
+    var newer = new ActiveApiPublication("tenant", BINDING, "points", "source-1", "pub-2");
+    var lockAvailable = new AtomicBoolean(true);
+    when(onboarding.tryLockActiveApiPublications()).thenAnswer(call -> lockAvailable.getAndSet(false));
+    when(onboarding.activeApiPublications()).thenReturn(List.of(VALID)).thenReturn(List.of(newer));
+    var second = projection(Clock.fixed(NOW.plusSeconds(1), ZoneOffset.UTC));
+    var firstClock = mock(Clock.class);
+    when(firstClock.instant()).thenReturn(NOW).thenAnswer(call -> {
+      // Simulate A's lock being lost after reading P1, allowing B to acquire it and publish P2.
+      assertThat(lockAvailable.getAndSet(true)).isFalse();
+      second.refresh();
+      assertThat(json.readTree(output().toFile()).path("publications").path(0).path("publicationId").asText())
+          .isEqualTo("pub-2");
+      return NOW.plusSeconds(2);
+    }).thenReturn(NOW.plusSeconds(2));
+
+    projection(firstClock).refresh();
+
+    var visible = json.readTree(output().toFile());
+    assertThat(visible.path("issuedAt").longValue()).isEqualTo(NOW.plusSeconds(1).getEpochSecond());
+    assertThat(visible.path("publications").path(0).path("publicationId").asText()).isEqualTo("pub-2");
+    assertNoStagingFile();
+  }
+
+  @Test
+  @EnabledOnOs(OS.LINUX)
+  void replacesNewerProjectionWithInvalidPublications() throws Exception {
+    Files.writeString(registry(), REGISTRY);
+    Files.writeString(output(), """
+        {"schema":"ouf.source-api-active-publications.v1","installation":"fixture-installation",
+         "registryRevision":42,"issuedAt":1800000001,"expiresAt":1800000031,"publications":[{}]}
+        """);
+    when(onboarding.activeApiPublications()).thenReturn(List.of(VALID));
+    var firstClock = mock(Clock.class);
+    when(firstClock.instant()).thenReturn(NOW, NOW.plusSeconds(2));
+
+    projection(firstClock).refresh();
+
+    var visible = json.readTree(output().toFile());
+    assertThat(visible.path("issuedAt").longValue()).isEqualTo(NOW.getEpochSecond());
+    assertThat(visible.path("publications").path(0).path("publicationId").asText()).isEqualTo("pub-1");
     assertNoStagingFile();
   }
 
   private ApplicationContextRunner context() {
     return new ApplicationContextRunner().withUserConfiguration(SourceApiActivePublications.class)
-        .withBean(OnboardingService.class, () -> onboarding).withBean(ObjectMapper.class, () -> json);
+        .withBean(OnboardingService.class, () -> onboarding).withBean(ObjectMapper.class, () -> json)
+        .withBean(PlatformTransactionManager.class, () -> transactions);
   }
 
   private ApplicationContextRunner enabledContext() {
@@ -284,7 +351,7 @@ class SourceApiActivePublicationsTest {
   }
 
   private SourceApiActivePublications projection(Clock time) {
-    return new SourceApiActivePublications(settings(), onboarding, json, time);
+    return new SourceApiActivePublications(settings(), onboarding, json, transactions, time);
   }
 
   private Path registry() { return root.resolve("registry.json"); }
