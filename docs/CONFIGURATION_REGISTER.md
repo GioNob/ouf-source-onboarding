@@ -164,3 +164,9 @@ Installation parameters:
 - The capabilities `ouf.source.api.collections.read`, `ouf.source.api.prepare` and `ouf.source.api.read` are registered at release from `catalogue/source-api-capabilities.json`. They become usable only after the THS confirmation of the grants (D-071).
 
 Recovery: the snapshots and registrations are part of the Onboarding database backup. They contain no credential and no origin, only the governed `bindingRef`.
+
+## Mandati di analisi per unità API (D-065, D-080, D-104)
+
+V56 introduce `ouf_authorization.analysis_mandate_api`. La tabella conserva il riferimento `unitProfileRef` con `profile_id`, `profile_version`, `unit_ref` e `schema_hash`. `profile_id` riferisce lo snapshot immutabile V52, che identifica sorgente, collezione, tenant e proprietario. Ogni mandato FILE in `analysis_mandate` richiede un UUID di asset. L’audit V49 continua a registrare gli esiti di entrambi i tipi di mandato.
+
+Il candidato serializza l’emissione per analisi e chiave di emissione. Un trigger di inserimento sul registro FILE impedisce al predecessore V49 di riutilizzare un’analisi o una chiave già assegnata a un mandato API. I backup devono conservare il registro API, il riferimento V52 e l’audit. Il contratto D-104 documenta il payload API richiesto al servizio configurato in `ouf.authorization.analysis-mandate.rights-uri`.

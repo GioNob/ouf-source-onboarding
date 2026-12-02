@@ -3,9 +3,12 @@ package it.comune.trieste.ouf.onboarding.authorization;
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.*;
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.Error.*;
 
+import it.comune.trieste.ouf.onboarding.application.SourceApiService;
+import it.comune.trieste.ouf.onboarding.application.SourceUnitProfiles.Reference;
 import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateRights.Evidence;
 import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateRights.Snapshot;
 import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Arrays;
@@ -14,6 +17,7 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -23,17 +27,20 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 @ConditionalOnProperty(name = "ouf.authorization.analysis-mandate.enabled", havingValue = "true")
 public class AnalysisMandateRegistry {
-  private static final String TABLE = "ouf_authorization.analysis_mandate";
+  private static final String FILE_TABLE = "ouf_authorization.analysis_mandate";
+  private static final String API_TABLE = "ouf_authorization.analysis_mandate_api";
   private static final String ABSOLUTE_DEADLINE = "ABSOLUTE_DEADLINE";
   private final JdbcClient db;
   private final TransactionTemplate transaction;
   private final AnalysisMandateSettings settings;
   private final AnalysisMandateRights rights;
+  private final SourceApiService apiSources;
   private final CanonicalHash hashes;
   private final Actor gateway;
 
   AnalysisMandateRegistry(JdbcClient db, PlatformTransactionManager transactions,
-                          AnalysisMandateSettings settings, AnalysisMandateRights rights, CanonicalHash hashes) {
+                          AnalysisMandateSettings settings, AnalysisMandateRights rights, CanonicalHash hashes,
+                          SourceApiService apiSources) {
     this.db = db;
     this.transaction = new TransactionTemplate(transactions);
     transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -41,6 +48,7 @@ public class AnalysisMandateRegistry {
     transaction.setTimeout(5);
     this.settings = settings;
     this.rights = rights;
+    this.apiSources = apiSources;
     this.hashes = hashes;
     this.gateway = new Actor("SERVICE", null, null, "gateway");
   }
@@ -63,6 +71,8 @@ public class AnalysisMandateRegistry {
       require(installed, MANDATE_BINDING_MISMATCH);
       // The analysis may not have a row yet. Serialize issuance before consulting the latest generation.
       lockAnalysis(binding.analysisId());
+      // The issuance key also spans analyses and both target types.
+      lockIssueKey(request);
       var replay = byKey(request, true);
       if (replay != null) return replay(event, replay, issueHash, replayCheck);
 
@@ -77,6 +87,7 @@ public class AnalysisMandateRegistry {
             REAUTHENTICATION_REQUIRED);
       }
       require(issueCheck != null, CURRENT_RIGHTS_UNAVAILABLE);
+      verifyApiProfile(binding);
       var currentEvidence = issueCheck.get();
       currentEvidence.check(now(), settings.clockSkewMs());
       var snapshot = AnalysisMandateRights.snapshot(currentEvidence, hashes);
@@ -97,7 +108,7 @@ public class AnalysisMandateRegistry {
     });
   }
 
-  public View admit(Admit request) {
+  public Admission admit(Admit request) {
     request.validate();
     var event = new Event(request.mandateRef(), request.generation(), request.analysisId(), request.policyEpoch(),
         operation(request.operation()), request.correlationId());
@@ -116,14 +127,25 @@ public class AnalysisMandateRegistry {
       require(row.view().version() == request.expectedVersion(), MANDATE_VERSION_CHANGED);
       require(row.operations().contains(request.operation()), OPERATION_DENIED);
       require(row.binding().policyEpoch().equals(request.policyEpoch()), POLICY_EPOCH_CHANGED);
-      denyIfTerminal(expireWithDispatchClock(event, row, check));
-      var snapshot = AnalysisMandateRights.snapshot(check.get(), hashes);
+      require(check != null, CURRENT_RIGHTS_UNAVAILABLE);
+      var evidence = check.get();
+      denyIfTerminal(expireForDispatch(event, row, evidence.check(now(), settings.clockSkewMs())));
+      verifyApiProfile(row.binding());
+      var snapshot = AnalysisMandateRights.snapshot(evidence, hashes);
       requirePolicy(row.binding(), snapshot);
       require(row.policyBundleHash().equals(snapshot.policyBundleHash()), POLICY_CHANGED);
       require(row.rightsHash().equals(snapshot.rightsHash()), RIGHTS_CHANGED);
-      denyIfTerminal(expireWithDispatchClock(event, row, check));
+      long dbNow = now();
+      long verifiedNow = evidence.check(dbNow, settings.clockSkewMs());
+      denyIfTerminal(expireForDispatch(event, row, verifiedNow));
+      var binding = row.binding();
+      require(verifiedNow < evidence.validUntilMs(), RIGHTS_EVIDENCE_INVALID);
+      long deadline = Math.min(row.view().expiresAtMs(), dbNow + (evidence.validUntilMs() - verifiedNow));
+      var receipt = new ReceiptContext(binding.issuer(), binding.tenant(), binding.subject(), binding.client(),
+          binding.workload(), "HUMAN", snapshot.decisionRef(), snapshot.acr(), snapshot.scope(), snapshot.roles(),
+          deadline);
       audit(event, "ADMITTED", "CURRENT_RIGHTS_VERIFIED");
-      return row.view();
+      return new Admission(row.view(), receipt);
     });
   }
 
@@ -189,8 +211,8 @@ public class AnalysisMandateRegistry {
     }
   }
 
-  private View audited(Event event, Supplier<View> work) {
-    View result = transaction.execute(status -> {
+  private <T> T audited(Event event, Supplier<T> work) {
+    T result = transaction.execute(status -> {
       db.sql("set local lock_timeout = '2s'").update();
       require(db.sql("select not pg_is_in_recovery() and current_setting('transaction_read_only') = 'off'")
           .query(Boolean.class).single(), REGISTRY_UNAVAILABLE);
@@ -216,7 +238,7 @@ public class AnalysisMandateRegistry {
     require(previous.binding().samePlan(binding) && previous.view().mandateRef().equals(request.previousMandateRef()),
         MANDATE_BINDING_MISMATCH);
     require(previous.view().version() == request.expectedVersion(), MANDATE_VERSION_CHANGED);
-    require(!active(previous) && !analysisClosed(binding.analysisId()), MANDATE_NOT_RENEWABLE);
+    require(!active(previous) && !analysisClosed(binding), MANDATE_NOT_RENEWABLE);
   }
 
   private void validateProof(Proof proof, long now) {
@@ -236,13 +258,33 @@ public class AnalysisMandateRegistry {
         .param("key", settings.installation() + ":" + analysisId).query((rs, n) -> true).single();
   }
 
-  private boolean analysisClosed(String analysisId) {
+  private void lockIssueKey(Issue request) {
+    // Keep this lock identical to the V56 guard used by the V49 writer.
+    db.sql("""
+        select pg_advisory_xact_lock(hashtextextended(jsonb_build_array(
+          cast(:installation as text), cast(:issuer as text), cast(:tenant as text), cast(:subject as text),
+          cast(:issueKey as text))::text, 105))
+        """).param("installation", settings.installation()).param("issuer", request.issuer())
+        .param("tenant", request.tenant()).param("subject", request.subject()).param("issueKey", request.issueKey())
+        .query((rs, n) -> true).single();
+  }
+
+  private boolean analysisClosed(Binding binding) {
     return db.sql("""
-        select exists (select 1 from ouf_authorization.analysis_mandate
+        select exists (select 1 from %s
           where installation=:installation and analysis_id=:analysis
             and terminal_reason in ('FIRST_ROUND_COMPLETE', 'CLOSED', 'CANCELLED'))
-        """).param("installation", settings.installation()).param("analysis", analysisId)
+        """.formatted(table(binding))).param("installation", settings.installation()).param("analysis", binding.analysisId())
         .query(Boolean.class).single();
+  }
+
+  private void verifyApiProfile(Binding binding) {
+    if (binding.unitProfileRef() == null) return;
+    try {
+      apiSources.verify(binding.unitProfileRef(), binding.tenant(), binding.subject());
+    } catch (DomainFailure failure) {
+      throw new Failure(CURRENT_RIGHTS_DENIED);
+    }
   }
 
   private void requirePolicy(Binding binding, Snapshot snapshot) {
@@ -307,20 +349,19 @@ public class AnalysisMandateRegistry {
     return terminate(event, row, "EXPIRED", ABSOLUTE_DEADLINE);
   }
 
-  private Row expireWithDispatchClock(Event event, Row row, RightsCheck check) {
-    require(check != null, CURRENT_RIGHTS_UNAVAILABLE);
-    long verifiedNow = check.get().check(now(), settings.clockSkewMs());
+  private Row expireForDispatch(Event event, Row row, long verifiedNow) {
     return verifiedNow >= row.view().expiresAtMs()
         ? terminate(event, row, "EXPIRED", ABSOLUTE_DEADLINE) : row;
   }
 
   private Row terminate(Event event, Row row, String state, String reason) {
+    String table = table(row.binding());
     var changed = db.sql("""
-        update ouf_authorization.analysis_mandate set state=:state, version=version+1, terminal_reason=:reason
+        update %s set state=:state, version=version+1, terminal_reason=:reason
         where mandate_ref=:ref and version=:version and state='ACTIVE' returning *
-        """).param("state", state).param("reason", reason)
+        """.formatted(table)).param("state", state).param("reason", reason)
         .param("ref", id(row.view().mandateRef())).param("version", row.view().version())
-        .query(AnalysisMandateRegistry::map).single();
+        .query(mapper(table)).single();
     event.row = changed;
     audit(event, state, reason);
     return changed;
@@ -328,9 +369,8 @@ public class AnalysisMandateRegistry {
 
   private void recordRevokedClosure(Event event, Row row, String reason) {
     // The row is locked. Keep the revocation state and version while recording permanent closure.
-    db.sql("""
-        update ouf_authorization.analysis_mandate set terminal_reason=:reason where mandate_ref=:ref
-        """).param("reason", reason).param("ref", id(row.view().mandateRef())).update();
+    db.sql("update " + table(row.binding()) + " set terminal_reason=:reason where mandate_ref=:ref")
+        .param("reason", reason).param("ref", id(row.view().mandateRef())).update();
     audit(event, "EXPIRED", reason);
   }
 
@@ -339,42 +379,47 @@ public class AnalysisMandateRegistry {
   }
 
   private Row find(String ref, boolean lock) {
-    return db.sql("select * from " + TABLE + " where installation=:installation and mandate_ref=:ref"
+    return acrossTables(table -> db.sql("select * from " + table + " where installation=:installation and mandate_ref=:ref"
             + (lock ? " for update" : ""))
         .param("installation", settings.installation()).param("ref", id(ref))
-        .query(AnalysisMandateRegistry::map).optional().orElse(null);
+        .query(mapper(table)).optional().orElse(null));
   }
 
   private Row latest(String analysisId) {
-    return db.sql("select * from " + TABLE
+    return acrossTables(table -> db.sql("select * from " + table
             + " where installation=:installation and analysis_id=:analysis order by generation desc limit 1 for update")
         .param("installation", settings.installation()).param("analysis", analysisId)
-        .query(AnalysisMandateRegistry::map).optional().orElse(null);
+        .query(mapper(table)).optional().orElse(null));
   }
 
   private Row byKey(Issue request, boolean lock) {
-    return db.sql("select * from " + TABLE + """
+    return acrossTables(table -> db.sql("select * from " + table + """
          where installation=:installation and issuer=:issuer and tenant=:tenant and subject_id=:subject
            and issue_key=:issueKey
         """ + (lock ? " for update" : ""))
         .param("installation", settings.installation()).param("issuer", request.issuer())
         .param("tenant", request.tenant()).param("subject", request.subject()).param("issueKey", id(request.issueKey()))
-        .query(AnalysisMandateRegistry::map).optional().orElse(null);
+        .query(mapper(table)).optional().orElse(null));
   }
 
   private Row insert(Issue request, Binding binding, Snapshot snapshot, String issueHash, long now) {
-    return db.sql("""
-        insert into ouf_authorization.analysis_mandate (
-          mandate_ref, installation, analysis_id, asset_id, profile_id, schema_hash, issuer, tenant, subject_id,
+    var pin = binding.unitProfileRef();
+    String table = table(binding);
+    String targetColumns = pin == null ? "asset_id" : "unit_ref, profile_version";
+    String targetValues = pin == null ? ":asset" : ":unitRef, :profileVersion";
+    var insert = db.sql("""
+        insert into %s (
+          mandate_ref, installation, analysis_id, %s, profile_id, schema_hash, issuer, tenant, subject_id,
           client_id, mcp_workload, operations, policy_epoch, policy_bundle_hash, rights_hash, scopes, start_ref,
           command_key, issue_key, issue_hash, generation, state, version, authenticated_at_ms, issued_at_ms, expires_at_ms)
-        values (:ref, :installation, :analysis, :asset, :profile, :schemaHash, :issuer, :tenant, :subject,
+        values (:ref, :installation, :analysis, %s, :profile, :schemaHash, :issuer, :tenant, :subject,
           :client, :workload, string_to_array(:operations, ' '), :epoch, :bundleHash, :rightsHash,
           string_to_array(:scopes, ' '), :startRef, :commandKey, :issueKey, :issueHash, :generation, 'ACTIVE', 1,
           :authenticatedAt, :issuedAt, :expiresAt)
         on conflict (installation, issuer, tenant, subject_id, issue_key) do nothing returning *
-        """).param("ref", UUID.randomUUID()).param("installation", settings.installation())
-        .param("analysis", binding.analysisId()).param("asset", id(binding.assetId()))
+        """.formatted(table, targetColumns, targetValues))
+        .param("ref", UUID.randomUUID()).param("installation", settings.installation())
+        .param("analysis", binding.analysisId())
         .param("profile", id(binding.profileId())).param("schemaHash", binding.schemaHash())
         .param("issuer", binding.issuer()).param("tenant", binding.tenant()).param("subject", binding.subject())
         .param("client", binding.client()).param("workload", binding.workload())
@@ -384,16 +429,36 @@ public class AnalysisMandateRegistry {
         .param("commandKey", id(binding.commandKey())).param("issueKey", id(request.issueKey()))
         .param("issueHash", issueHash).param("generation", request.generation())
         .param("authenticatedAt", request.proof().authenticatedAtMs()).param("issuedAt", now)
-        .param("expiresAt", now + TTL_MS).query(AnalysisMandateRegistry::map).optional().orElse(null);
+        .param("expiresAt", now + TTL_MS);
+    if (pin == null) insert.param("asset", id(binding.assetId()));
+    else insert.param("unitRef", pin.unitRef()).param("profileVersion", pin.profileVersion());
+    return insert.query(mapper(table)).optional().orElse(null);
   }
 
-  private static Row map(ResultSet rs, int n) throws SQLException {
+  private static String table(Binding binding) {
+    return binding.unitProfileRef() == null ? FILE_TABLE : API_TABLE;
+  }
+
+  private static Row acrossTables(Function<String, Row> query) {
+    Row file = query.apply(FILE_TABLE);
+    return file == null ? query.apply(API_TABLE) : file;
+  }
+
+  private static RowMapper<Row> mapper(String table) {
+    return (rs, n) -> map(rs, API_TABLE.equals(table));
+  }
+
+  private static Row map(ResultSet rs, boolean api) throws SQLException {
     var view = new View(rs.getString("mandate_ref"), rs.getLong("generation"), rs.getLong("version"),
         rs.getString("state"), rs.getString("analysis_id"), rs.getLong("expires_at_ms"));
-    var binding = new Binding(view.analysisId(), rs.getString("asset_id"), rs.getString("profile_id"),
-        rs.getString("schema_hash"), rs.getString("issuer"), rs.getString("tenant"), rs.getString("subject_id"),
+    String profile = rs.getString("profile_id");
+    String schemaHash = rs.getString("schema_hash");
+    var pin = api ? new Reference(id(profile), rs.getInt("profile_version"), rs.getString("unit_ref"),
+        "sha256:" + schemaHash) : null;
+    var binding = new Binding(view.analysisId(), api ? "" : rs.getString("asset_id"), profile, schemaHash,
+        rs.getString("issuer"), rs.getString("tenant"), rs.getString("subject_id"),
         rs.getString("client_id"), rs.getString("mcp_workload"), rs.getString("start_ref"), rs.getString("command_key"),
-        rs.getString("policy_epoch"), strings(rs, "scopes"));
+        rs.getString("policy_epoch"), strings(rs, "scopes"), pin);
     return new Row(view, binding, rs.getString("issue_hash"), rs.getString("rights_hash"),
         rs.getString("policy_bundle_hash"), strings(rs, "operations"), rs.getLong("authenticated_at_ms"),
         rs.getLong("issued_at_ms"), rs.getString("terminal_reason"));

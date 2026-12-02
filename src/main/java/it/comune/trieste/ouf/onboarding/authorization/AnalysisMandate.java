@@ -1,7 +1,11 @@
 package it.comune.trieste.ouf.onboarding.authorization;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
+import it.comune.trieste.ouf.onboarding.application.SourceUnitProfiles.Reference;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -77,12 +81,19 @@ public final class AnalysisMandate {
   public record View(String mandateRef, long generation, long version, String state, String analysisId,
                      long expiresAtMs) {}
 
+  public record Admission(@JsonUnwrapped View view, ReceiptContext receiptContext) {}
+
+  public record ReceiptContext(String issuer, String tenant, String subject, String client, String workload,
+                               String actorType, String decisionRef, String acr, List<String> scope,
+                               List<String> roles, long validUntilMs) {}
+
   public record Issue(String analysisId, String assetId, String profileId, String schemaHash, String issuer,
                       String tenant, String subject, String client, String workload, String startRef,
                       String commandKey, String issueKey, String policyEpoch, List<String> scope,
-                      long generation, Long expectedVersion, String previousMandateRef, Proof proof) {
+                      long generation, Long expectedVersion, String previousMandateRef, Proof proof,
+                      Reference unitProfileRef) {
     void validate() {
-      require(hash(analysisId) && uuid(assetId) && uuid(profileId) && hash(schemaHash)
+      require(hash(analysisId) && validTarget() && uuid(profileId) && hash(schemaHash)
           && identity(issuer) && identity(tenant) && identity(subject) && identity(client) && identity(workload)
           && uuid4(startRef) && uuid4(commandKey) && uuid4(issueKey) && hash(policyEpoch) && validScopes(scope)
           && generation > 0 && expectedVersion != null, Error.INVALID_REQUEST);
@@ -95,9 +106,16 @@ public final class AnalysisMandate {
       }
     }
 
+    private boolean validTarget() {
+      if (unitProfileRef == null) return uuid(assetId);
+      return (assetId == null || assetId.isEmpty()) && unitProfileRef.unitRef().startsWith("collection:")
+          && unitProfileRef.profileId().toString().equals(profileId)
+          && unitProfileRef.schemaHash().equals("sha256:" + schemaHash);
+    }
+
     Binding binding() {
-      return new Binding(analysisId, assetId, profileId, schemaHash, issuer, tenant, subject, client,
-          workload, startRef, commandKey, policyEpoch, sorted(scope));
+      return new Binding(analysisId, unitProfileRef == null ? assetId : "", profileId, schemaHash, issuer,
+          tenant, subject, client, workload, startRef, commandKey, policyEpoch, sorted(scope), unitProfileRef);
     }
   }
 
@@ -142,12 +160,15 @@ public final class AnalysisMandate {
     }
   }
 
+  // Keep the V49 serialized FILE binding byte-for-byte for replay across a return.
   record Binding(String analysisId, String assetId, String profileId, String schemaHash, String issuer,
                  String tenant, String subject, String client, String workload, String startRef,
-                 String commandKey, String policyEpoch, List<String> scope) {
+                 String commandKey, String policyEpoch, List<String> scope,
+                 @JsonInclude(JsonInclude.Include.NON_NULL) Reference unitProfileRef) {
     boolean samePlan(Binding other) {
       return analysisId.equals(other.analysisId) && assetId.equals(other.assetId) && profileId.equals(other.profileId)
-          && schemaHash.equals(other.schemaHash) && issuer.equals(other.issuer) && tenant.equals(other.tenant)
+          && schemaHash.equals(other.schemaHash) && Objects.equals(unitProfileRef, other.unitProfileRef)
+          && issuer.equals(other.issuer) && tenant.equals(other.tenant)
           && subject.equals(other.subject) && client.equals(other.client) && workload.equals(other.workload)
           && startRef.equals(other.startRef) && commandKey.equals(other.commandKey);
     }

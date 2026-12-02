@@ -2,7 +2,7 @@
 
 Il treno V prova il ritorno alla release Onboarding #104 in esercizio, su schema V49. Il profilo di installazione fissa il commit sorgente `1ecfa0a01bb9309dbc5ea75f45662c94b5c69398` e l’immagine governata del run 46608643307, artefatto 15467033352. Il caricamento verifica SHA-256 dello ZIP, manifest, albero sorgente, archivio e ID immagine.
 
-Il workflow gira su push e pull request. Il candidato è il commit estratto come HEAD dal runner, incluso il merge di prova nelle pull request. La prova applica V50–V55 sul database V49 e confronta l’intera cronologia Flyway prima e dopo il ritorno. D-080 richiede un esito verde per la coppia di immagini prima di qualificare il rilascio `rollbackCompatible`.
+Il workflow gira su push e pull request. Il candidato è il commit estratto come HEAD dal runner, incluso il merge di prova nelle pull request. La prova applica V50–V56 sul database V49 e confronta l’intera cronologia Flyway prima e dopo il ritorno. D-080 richiede un esito verde per la coppia di immagini prima di qualificare il rilascio `rollbackCompatible`.
 
 ## Dati e verifiche
 
@@ -33,3 +33,7 @@ Il candidato approva una versione con `provenanceMappings` ROW. Dopo il ritorno,
 ## Sorgenti API (V52–V55)
 
 Il candidato registra una sorgente API e il ritorno conserva le righe della registrazione e la ricevuta. Al riavvio del candidato, la lettura per sorgente, la lettura per chiave di comando e il replay di `prepare` restituiscono lo stesso risultato. Una seconda sorgente, selezionata da una pratica su un binding libero, verifica che il vincolo V53 impedisca al binario #104 di pubblicare senza ricevuta di tempo zero. La configurazione di prova abilita il tempo zero dopo il ritorno e verifica pubblicazione e ricevuta nel feed. Il test Java di upgrade applica V55 su dati V54 e verifica l’identità delle notizie di schema, la cronologia e le scritture con la forma precedente.
+
+## Mandati di analisi D-104 (V56)
+
+Sul medesimo database, lo scenario avvia le immagini in sequenza con mTLS e un’autorità dei diritti locale al runner. Il candidato emette un mandato FILE e un mandato API per il profilo `collection:0` preparato via HTTP e verifica il `receiptContext` delle due ammissioni. Il predecessore rilegge, riconcilia la chiave di emissione e ammette il mandato FILE. Emette inoltre un nuovo mandato FILE per un profilo creato dal candidato, esercitando il trigger V56. La prova verifica la riga e il relativo audit `ISSUED`. Lettura e ammissione del riferimento API restituiscono `MANDATE_NOT_FOUND` su V49. La prova confronta la riga API integrale e verifica che il registro V49 non contenga quel riferimento. Al riavvio, il candidato legge il nuovo mandato FILE, riconcilia e ammette lo stesso mandato API, lo revoca e verifica il rifiuto delle ammissioni successive.
