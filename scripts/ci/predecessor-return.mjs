@@ -9,6 +9,7 @@ import {app, caps, policy, sha256, startFixture, tenant} from './predecessor-fix
 import {approveRowProvenance, attemptRowActivation, createReturnSource, issuePicker, prepareTimeZero, readPicker,
   verifyApprovedRowProvenance, verifyReturn, verifyTimeZeroBlocked, verifyTimeZeroFeed, writePredecessor, writeCandidate} from './predecessor-scenario.mjs';
 import {verifyAuthorizationReturn, writeAuthorizationCandidate} from './predecessor-authorization.mjs';
+import {startMandateFixture} from './predecessor-mandates.mjs';
 
 const [previous, candidate] = process.argv.slice(2);
 for (const id of [previous, candidate]) assert.match(id, /^sha256:[0-9a-f]{64}$/);
@@ -25,13 +26,13 @@ const MIGRATIONS = readdirSync(new URL('../../src/main/resources/db/migration/',
   .sort((a, b) => a.version - b.version);
 const LATEST = String(MIGRATIONS.at(-1).version);
 // The known ordered history after V43 stays pinned; later scripts extend it.
-assert.deepEqual(MIGRATIONS.filter(item => item.version >= 44 && item.version <= 55).map(item => item.script),
+assert.deepEqual(MIGRATIONS.filter(item => item.version >= 44 && item.version <= 56).map(item => item.script),
   ['V44__managed_profile_distinct_values.sql', 'V45__managed_value_map_preparation.sql',
     'V46__managed_file_handoff.sql', 'V47__managed_file_unit_binding.sql',
     'V48__managed_profile_operation.sql', 'V49__analysis_mandate_registry.sql',
     'V50__authorization_capability_revisions.sql', 'V51__published_row_provenance.sql',
     'V52__api_unit_registration.sql', 'V53__source_api_conversation.sql',
-    'V54__source_api_recovery.sql', 'V55__schema_change_v4.sql']);
+    'V54__source_api_recovery.sql', 'V55__schema_change_v4.sql', 'V56__analysis_mandate_api_unit.sql']);
 function sql(query) {
   return docker('exec', db, 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1', '-U', user, '-d', user, '-c', query);
 }
@@ -43,17 +44,20 @@ function history(last) {
   return rows;
 }
 
-async function ready(container, phase) {
+async function ready(container, phase, probe = () => fetch(app + '/actuator/health/readiness', {
+  redirect: 'manual', signal: AbortSignal.timeout(2000),
+})) {
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline && docker('inspect', '-f', '{{.State.Running}}', container) === 'true') {
     let response;
     try {
-      response = await fetch(app + '/actuator/health/readiness', {redirect: 'manual', signal: AbortSignal.timeout(2000)});
+      response = await probe();
     } catch (error) {
       // While the container starts, the socket may refuse, reset or close early (UND_ERR_SOCKET).
       // Keep polling until the deadline; a stopped container ends the loop and fails below.
       const transient = ['ECONNREFUSED', 'ECONNRESET', 'UND_ERR_SOCKET', 'UND_ERR_CLOSED'];
-      if (error.name !== 'TimeoutError' && !transient.includes(error.cause?.code) && error.message !== 'fetch failed') throw error;
+      if (error.name !== 'TimeoutError' && !transient.includes(error.cause?.code ?? error.code)
+          && error.message !== 'fetch failed') throw error;
     }
     if (response?.status === 200) {
       assert.equal((await response.json()).status, 'UP');
@@ -109,16 +113,19 @@ try {
     'spring.security.oauth2.client.registration.ouf-ths.scope': 'openid',
     'spring.security.oauth2.client.provider.ci.issuer-uri': fixture.issuer,
   };
-  function run(image, publicationEnabled = false) {
+  function run(image, publicationEnabled = false, mandates) {
     // Pass generated values by environment name so CLI diagnostics cannot print them.
-    process.env.SPRING_APPLICATION_JSON = JSON.stringify(publicationEnabled
-      ? {...properties, 'ouf.onboarding.source-api.time-zero-publication-enabled': true} : properties);
+    process.env.SPRING_APPLICATION_JSON = JSON.stringify({...properties,
+      ...(publicationEnabled ? {'ouf.onboarding.source-api.time-zero-publication-enabled': true} : {}),
+      ...mandates?.properties});
     const container = docker('run', '-d', '--network', 'host',
       '-e', 'OUF_ONB_DB_URL=jdbc:postgresql://127.0.0.1:5432/ouf_onboarding', '-e', 'OUF_ONB_DB_USER=' + user,
       '-e', 'OUF_ONB_DB_PASSWORD', '-e', 'SPRING_APPLICATION_JSON',
       '--tmpfs', '/ci-custody:rw,uid=10003,gid=10003,mode=0700',
       '--mount', 'type=bind,src=' + join(work, 'delegation') + ',dst=/ci/delegation,readonly',
-      '--mount', 'type=bind,src=' + join(work, 'object-token') + ',dst=/ci/object-token,readonly', image);
+      '--mount', 'type=bind,src=' + join(work, 'object-token') + ',dst=/ci/object-token,readonly',
+      ...(mandates?.mounts ?? []).flatMap(name => ['--mount', `type=bind,src=${join(work, name)},dst=/ci/${name},readonly`]),
+      image);
     containers.push(container);
     assert.equal(docker('inspect', '-f', '{{.Image}}', container), image);
     return container;
@@ -249,6 +256,28 @@ try {
   const apiEvidence = apiRows();
   const timeZero = baselineVersion >= 49 ? await prepareTimeZero(fixture, sourceApi, seed.legacyReview) : null;
   docker('stop', next);
+  if (authorizationReturn && baselineVersion < 56) {
+    const mandates = await startMandateFixture(work, fixture, sql, registered.unitProfileRef);
+    try {
+      const candidateTls = run(candidate, false, mandates);
+      await ready(candidateTls, 'candidate mandate API', mandates.ready);
+      await mandates.writeCandidate(seed.file);
+      docker('stop', candidateTls);
+
+      const predecessorTls = run(previous, false, mandates);
+      await ready(predecessorTls, 'predecessor return on candidate data', mandates.ready);
+      await mandates.verifyReturn();
+      docker('stop', predecessorTls);
+
+      docker('start', candidateTls);
+      await ready(candidateTls, 'candidate mandate recovery', mandates.ready);
+      await mandates.verifyRecovery();
+      docker('stop', candidateTls);
+      console.log('D-080 PASS: V49 admitted the candidate FILE mandate and preserved the isolated API mandate');
+    } finally {
+      mandates.close();
+    }
+  }
   docker('start', old);
   assert.equal(docker('inspect', '-f', '{{.Image}}', old), previous);
   await ready(old, 'predecessor return on candidate data');

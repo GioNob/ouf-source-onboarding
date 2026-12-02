@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -46,6 +47,7 @@ import org.springframework.test.web.servlet.MockMvc;
 class AnalysisMandatePostgresTest {
   private static final String PREFIX = "/api/internal/v1/authorization/analysis-mandates/";
   private static final String TABLE = "ouf_authorization.analysis_mandate";
+  private static final String API_TABLE = "ouf_authorization.analysis_mandate_api";
   private static final String CERTIFICATE = "jakarta.servlet.request.X509Certificate";
   private static final byte[] GATEWAY_CERT = {1, 2, 3};
   private static final String EPOCH = "a".repeat(64);
@@ -73,7 +75,7 @@ class AnalysisMandatePostgresTest {
   @BeforeEach
   void setup() throws Exception {
     gateway = certificate(GATEWAY_CERT);
-    db.sql("truncate " + TABLE + ", ouf_authorization.analysis_mandate_audit").update();
+    db.sql("truncate " + TABLE + ", " + API_TABLE + ", ouf_authorization.analysis_mandate_audit").update();
     bundleId = "analysis-mandate-test-" + random();
     bundleHash = publish(1);
     when(rights.fetch(any(), anyLong(), anyLong(), eq("issue"), isNull(), isNull()))
@@ -83,6 +85,114 @@ class AnalysisMandatePostgresTest {
     when(rights.fetch(any(), anyLong(), anyLong(), eq("revoke"), isNull(), anyString()))
         .thenAnswer(call -> revoker("owner-test", "plan-client", false));
     when(rights.fetchClock()).thenAnswer(call -> evidence(json.createObjectNode()));
+  }
+
+  @Test
+  void apiMandateUsesRetainedProfileThroughoutIssueReplayAdmissionAndRevocation() throws Exception {
+    var command = apiCommand();
+    var mandate = view(call("issue", command, gateway, null));
+    var admitted = call("admit", admit(mandate), gateway, null);
+    var receipt = json.treeToValue(((ObjectNode) admitted.value()).remove("receiptContext"), ReceiptContext.class);
+    assertThat(view(admitted)).isEqualTo(mandate);
+    assertThat(receipt.subject()).isEqualTo("owner-test");
+    assertThat(receipt.scope()).isEqualTo(SCOPE);
+    assertThat(receipt.validUntilMs()).isPositive().isLessThan(mandate.expiresAtMs());
+    assertThat(db.sql("select count(*) from " + TABLE).query(Long.class).single()).isZero();
+    assertThat(db.sql("select unit_ref from " + API_TABLE).query(String.class).single()).isEqualTo("collection:0");
+    var binding = ArgumentCaptor.forClass(Binding.class);
+    verify(rights).fetch(binding.capture(), eq(1L), eq(1L), eq("dispatch"), any(), isNull());
+    assertThat(json.<JsonNode>valueToTree(binding.getValue().unitProfileRef())).isEqualTo(command.get("unitProfileRef"));
+
+    assertThat(revoke(mandate).status()).isEqualTo(200);
+    assertThat(call("admit", admit(mandate), gateway, null).code()).isEqualTo("MANDATE_REVOKED");
+    command.remove("proof");
+    command.remove("assetId");
+    assertThat(view(call("issue", command, gateway, null))).isEqualTo(read(mandate));
+    ((ObjectNode) command.get("unitProfileRef")).put("profileVersion", 2);
+    assertThat(call("issue", command, gateway, null).code()).isEqualTo("ISSUE_KEY_CONFLICT");
+    assertThat(audit("ISSUED")).isEqualTo(1);
+    assertThat(audit("REVOKED")).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"tenant", "subject", "digest", "version", "unretainedProfile"})
+  void apiMandateRejectsWrongOwnerOrPinDespitePositiveRemoteDecision(String mismatch) throws Exception {
+    var command = apiCommand();
+    var ref = (ObjectNode) command.get("unitProfileRef");
+    switch (mismatch) {
+      case "tenant", "subject" -> command.put(mismatch, "other-identity");
+      case "digest" -> {
+        command.put("schemaHash", "e".repeat(64));
+        ref.put("schemaHash", "sha256:" + "e".repeat(64));
+      }
+      case "version" -> ref.put("profileVersion", 2);
+      case "unretainedProfile" -> {
+        String other = random();
+        command.put("profileId", other);
+        ref.put("profileId", other);
+      }
+      default -> throw new AssertionError(mismatch);
+    }
+    assertThat(call("issue", command, gateway, null).code()).isEqualTo("CURRENT_RIGHTS_DENIED");
+    assertThat(db.sql("select count(*) from " + API_TABLE).query(Long.class).single()).isZero();
+  }
+
+  @Test
+  void apiMandateRequiresACompleteExclusivePin() throws Exception {
+    var command = apiCommand();
+    var mixed = command.deepCopy().put("assetId", random());
+    assertThat(call("issue", mixed, gateway, null).code()).isEqualTo("INVALID_REQUEST");
+    var unpinned = command.deepCopy();
+    unpinned.remove("unitProfileRef");
+    assertThat(call("issue", unpinned, gateway, null).code()).isEqualTo("INVALID_REQUEST");
+    var incomplete = command.deepCopy();
+    ((ObjectNode) incomplete.get("unitProfileRef")).remove("profileVersion");
+    assertThat(call("issue", incomplete, gateway, null).code()).isEqualTo("INVALID_REQUEST");
+    var mutable = command.deepCopy();
+    ((ObjectNode) mutable.get("unitProfileRef")).put("immutable", false);
+    assertThat(call("issue", mutable, gateway, null).code()).isEqualTo("INVALID_REQUEST");
+    assertThat(call("issue", command.put("schemaHash", "e".repeat(64)), gateway, null).code())
+        .isEqualTo("INVALID_REQUEST");
+    verifyNoInteractions(rights);
+  }
+
+  @Test
+  void apiMandateExpiresAndFileIssueCannotReuseItsIdentity() throws Exception {
+    var command = apiCommand();
+    var mandate = view(call("issue", command, gateway, null));
+    var file = command.deepCopy().put("assetId", random()).put("analysisId", "e".repeat(64));
+    file.remove("unitProfileRef");
+    assertThat(call("issue", file, gateway, null).code()).isEqualTo("ISSUE_KEY_CONFLICT");
+    String otherKey = random();
+    file.put("analysisId", ANALYSIS).put("issueKey", otherKey).put("commandKey", otherKey);
+    assertThat(call("issue", file, gateway, null).code()).isEqualTo("MANDATE_GENERATION_CHANGED");
+
+    db.sql("update " + API_TABLE + " set issued_at_ms=0, expires_at_ms=86400000").update();
+    assertThat(call("admit", admit(mandate), gateway, null).code()).isEqualTo("MANDATE_EXPIRED");
+    assertThat(read(mandate).state()).isEqualTo("EXPIRED");
+    assertThat(audit("EXPIRED")).isEqualTo(1);
+  }
+
+  @Test
+  void concurrentFileAndApiOutcomesShareTheIssueKey() throws Exception {
+    var api = apiCommand();
+    var file = api.deepCopy().put("assetId", random()).put("analysisId", "e".repeat(64));
+    file.remove("unitProfileRef");
+    var ready = new CountDownLatch(2);
+    when(rights.fetch(any(), anyLong(), anyLong(), eq("issue"), isNull(), isNull())).thenAnswer(call -> {
+      ready.countDown();
+      await(ready);
+      return current(true, EPOCH, bundleHash, "f");
+    });
+    try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+      var first = workers.submit(() -> call("issue", api, gateway, null));
+      var second = workers.submit(() -> call("issue", file, gateway, null));
+      var responses = List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
+      assertThat(responses.stream().map(Reply::status)).containsExactlyInAnyOrder(200, 409);
+      assertThat(responses.stream().filter(reply -> reply.status() == 409).map(Reply::code))
+          .containsExactly("ISSUE_KEY_CONFLICT");
+    }
+    assertThat(audit("ISSUED")).isEqualTo(1);
   }
 
   @Test
@@ -191,9 +301,10 @@ class AnalysisMandatePostgresTest {
     assertThat(audit("ADMITTED")).isZero();
   }
 
-  @Test
-  void rightsOutageFailsClosedAndRevocationSurvivesRecovery() throws Exception {
-    var mandate = issue();
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void rightsOutageFailsClosedAndRevocationSurvivesRecovery(boolean api) throws Exception {
+    var mandate = api ? view(call("issue", apiCommand(), gateway, null)) : issue();
     var dispatch = admit(mandate);
     when(rights.fetch(any(), anyLong(), anyLong(), eq("dispatch"), any(), isNull()))
         .thenThrow(new Failure(CURRENT_RIGHTS_UNAVAILABLE, "15"))
@@ -424,7 +535,25 @@ class AnalysisMandatePostgresTest {
   private static Issue command(Proof proof) {
     String key = random();
     return new Issue(ANALYSIS, random(), random(), "c".repeat(64), "issuer:test", "tenant-test", "owner-test",
-        "plan-client", "mcp-test", random(), key, key, EPOCH, SCOPE, 1, 0L, null, proof);
+        "plan-client", "mcp-test", random(), key, key, EPOCH, SCOPE, 1, 0L, null, proof, null);
+  }
+
+  private ObjectNode apiCommand() {
+    var file = command(proof());
+    db.sql("""
+        insert into ouf_onboarding.api_unit_snapshot (
+          profile_id, tenant_id, binding_ref, collection, source_id, profile_version, prepared_by,
+          schema_version, fields_sha256, source_schema, unit_profile, schema_hash, extraction, readiness, status)
+        values (:id, :tenant, 'gateway://sources/mandate-test', 'collection', :source, 1, :subject,
+          'v1', :hash, '{}', '{}', :digest, '{}', '{}', 'READY')
+        """).param("id", id(file.profileId())).param("tenant", file.tenant()).param("subject", file.subject())
+        .param("source", "mandate-" + file.profileId()).param("hash", file.schemaHash())
+        .param("digest", "sha256:" + file.schemaHash())
+        .update();
+    ObjectNode command = json.valueToTree(file);
+    command.put("assetId", "").putObject("unitProfileRef").put("profileId", file.profileId())
+        .put("profileVersion", 1).put("unitRef", "collection:0").put("schemaHash", "sha256:" + file.schemaHash());
+    return command;
   }
 
   private static Admit admit(View mandate) {
