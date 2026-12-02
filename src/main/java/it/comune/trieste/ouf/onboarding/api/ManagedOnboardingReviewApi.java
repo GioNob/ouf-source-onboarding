@@ -31,6 +31,7 @@ public class ManagedOnboardingReviewApi {
   private final PermissionDelegationVerifier receipts;
   private final ManagedOnboardingReviewService reviews;
   private final ObjectMapper json;
+  @org.springframework.beans.factory.annotation.Autowired private it.comune.trieste.ouf.onboarding.application.SourceApiConversation conversation;
   public record Read(String sourceId,UUID onboardingVersionId,String ifObservationVersion){}
   public ManagedOnboardingReviewApi(PermissionDelegationVerifier receipts,ManagedOnboardingReviewService reviews,ObjectMapper json){
     this.receipts=receipts;
@@ -73,6 +74,11 @@ public class ManagedOnboardingReviewApi {
   private static <T>T invoke(String phase,String correlation,Supplier<T> operation){
     try{return operation.get();}
     catch(InvalidArguments invalid){
+      if(invalid.path.equals("Arguments.executionProposal.limits") || invalid.path.startsWith("Arguments.executionProposal.limits.")){
+        String code="ONB_MANAGED_EXECUTION_PROPOSAL_INVALID";
+        LOG.warn("code={} phase=decode correlationId={} path={}",code,correlation,invalid.path);
+        throw new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,code,code);
+      }
       LOG.warn("code={} phase=decode correlationId={} path={}",INVALID,correlation,invalid.path);
       throw invalid;
     }catch(DomainFailure | SecurityException | DataAccessException | RestClientException expected){
@@ -93,7 +99,17 @@ public class ManagedOnboardingReviewApi {
       requireText(args,"commandKey");
       if(!args.path("expectedVersion").isIntegralNumber() || !args.path("expectedVersion").canConvertToLong())
         throw new InvalidArguments("Arguments.expectedVersion");
-      return reviews.prepare(caller.principal(),decode(args,ManagedOnboardingReviewService.Prepare.class),correlation);
+      var limits=args.path("executionProposal").path("limits");
+      if(!limits.isMissingNode()){
+        if(!limits.isObject())throw new InvalidArguments("Arguments.executionProposal.limits");
+        for(String key:List.of("maxRows","maxColumns","maxCellChars")){
+          if(limits.has(key) && (!limits.get(key).isIntegralNumber() || !limits.get(key).canConvertToInt()))
+            throw new InvalidArguments("Arguments.executionProposal.limits."+key);
+        }
+      }
+      var command = decode(args,ManagedOnboardingReviewService.Prepare.class);
+      var result = reviews.prepare(caller.principal(),command,correlation);
+      return conversation == null ? result : conversation.projectReview(caller.principal(), command.sourceId(), result);
     });
   }
 
@@ -112,8 +128,10 @@ public class ManagedOnboardingReviewApi {
           if(!Set.of("sourceId","view","ifObservationVersion").contains(key))
             throw new InvalidArguments("Arguments."+(FIELDS.contains(key)?key:"*"));
         }
-        return validator.isMissingNode()?reviews.readLatest(caller.principal(),args.path("sourceId").textValue())
-            :reviews.readLatest(caller.principal(),args.path("sourceId").textValue(),validator.textValue());
+        String source = args.path("sourceId").textValue();
+        var result = validator.isMissingNode()?reviews.readLatest(caller.principal(),source)
+            :reviews.readLatest(caller.principal(),source,validator.textValue());
+        return conversation == null || !validator.isMissingNode() ? result : conversation.projectLatest(caller.principal(), source, result);
       }
       requireText(args,"onboardingVersionId");
       var command=decode(args,Read.class);

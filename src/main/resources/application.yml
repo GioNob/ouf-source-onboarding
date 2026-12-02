@@ -14,7 +14,43 @@ management:
   endpoints.web.exposure.include: health,info,metrics,prometheus
   endpoint.health.probes.enabled: true
 ouf:
+  workflow:
+    ths:
+      analysis-renewal:
+        # Limiti per un singolo scambio THS, validati dal client (massimi 25 s e 131072 byte).
+        timeout-seconds: ${OUF_THS_ANALYSIS_RENEWAL_TIMEOUT_SECONDS:15}
+        message-bytes: ${OUF_THS_ANALYSIS_RENEWAL_MESSAGE_BYTES:131072}
   onboarding:
+    units:
+      multiple-sources-per-asset: ${OUF_ONB_UNITS_MULTIPLE_SOURCES_PER_ASSET:false}
+    source-time-zone: "${OUF_ONBOARDING_SOURCE_TIME_ZONE:}"
+    files:
+      media-types: ${OUF_ONBOARDING_FILES_MEDIA_TYPES:text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/geopackage+sqlite3}
+      gpkg:
+        geometry-access-label: ${OUF_ONBOARDING_FILES_GPKG_GEOMETRY_ACCESS_LABEL:}
+      csv.max-bytes: ${OUF_ONBOARDING_FILES_CSV_MAX_BYTES:10485760}
+      xlsx.max-bytes: ${OUF_ONBOARDING_FILES_XLSX_MAX_BYTES:10485760}
+      gpkg.max-bytes: ${OUF_ONBOARDING_FILES_GPKG_MAX_BYTES:10485760}
+      xlsx.max-uncompressed-bytes: ${OUF_ONBOARDING_FILES_XLSX_MAX_UNCOMPRESSED_BYTES:104857600}
+      xlsx.max-entry-bytes: ${OUF_ONBOARDING_FILES_XLSX_MAX_ENTRY_BYTES:67108864}
+      xlsx.min-inflate-ratio: ${OUF_ONBOARDING_FILES_XLSX_MIN_INFLATE_RATIO:0.01}
+      xlsx.max-entries: ${OUF_ONBOARDING_FILES_XLSX_MAX_ENTRIES:10000}
+      xlsx.max-sheets: ${OUF_ONBOARDING_FILES_XLSX_MAX_SHEETS:64}
+      xlsx.max-rows: ${OUF_ONBOARDING_FILES_XLSX_MAX_ROWS:10000}
+      xlsx.max-columns: ${OUF_ONBOARDING_FILES_XLSX_MAX_COLUMNS:1024}
+      xlsx.max-profile-operations: ${OUF_ONBOARDING_FILES_XLSX_MAX_PROFILE_OPERATIONS:8}
+    acquisition-limits:
+      max-rows: ${OUF_ONB_ACQUISITION_LIMITS_MAX_ROWS:1000000}
+      max-columns: ${OUF_ONB_ACQUISITION_LIMITS_MAX_COLUMNS:1024}
+      max-cell-chars: ${OUF_ONB_ACQUISITION_LIMITS_MAX_CELL_CHARS:1000000}
+      margin-percent: ${OUF_ONB_ACQUISITION_LIMITS_MARGIN_PERCENT:25}
+      min-headroom-rows: ${OUF_ONB_ACQUISITION_LIMITS_MIN_HEADROOM_ROWS:100}
+      min-headroom-columns: ${OUF_ONB_ACQUISITION_LIMITS_MIN_HEADROOM_COLUMNS:8}
+      min-headroom-cell-chars: ${OUF_ONB_ACQUISITION_LIMITS_MIN_HEADROOM_CELL_CHARS:1024}
+
+    # Owner of the sources prepared from a governed API binding (ouf.source-api.v1 §3). Empty: catalogue read refused.
+    # The Gateway fetch transport (ouf.onboarding.source-api.*) is an installation property, deliberately absent here.
+    default-owner: ${OUF_ONB_DEFAULT_OWNER:}
     wait-max-seconds: ${OUF_ONB_WAIT_MAX_SECONDS:3600}
     handoff-retention-seconds: ${OUF_ONB_HANDOFF_RETENTION_SECONDS:86400}
     approval-challenge-ttl: PT10M

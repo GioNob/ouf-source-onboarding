@@ -14,6 +14,7 @@
     "/api/trusted-human/v1/authorization/capabilities": {
       "get": {
         "operationId": "get_capabilities",
+        "description": "Lists the immutable registry ordered by capability_id and revision. Each row includes owner_ref, descriptor, registered_by and registered_at.",
         "x-ouf-required-capability": "authorization.policy.admin",
         "x-ouf-human-only": true,
         "x-ouf-mcp-exposed": false,
@@ -40,12 +41,13 @@
       },
       "post": {
         "operationId": "post_capabilities",
+        "description": "Registers the requested contiguous descriptor revision. An identical request for the same owner and revision succeeds idempotently.",
         "x-ouf-required-capability": "authorization.policy.admin",
         "x-ouf-human-only": true,
         "x-ouf-mcp-exposed": false,
         "responses": {
           "201": {
-            "description": "Success. Draft responses include the current quoted revision in ETag."
+            "description": "The revision is registered."
           },
           "400": {
             "description": "Malformed or unsupported policy condition"
@@ -54,7 +56,7 @@
             "description": "Missing trusted HUMAN principal, capability or validated CSRF context"
           },
           "409": {
-            "description": "Immutable capability, active bundle conflict or non-editable draft"
+            "description": "AUTH_CAPABILITY_REVISION_COLLISION, AUTH_CAPABILITY_REVISION_OUT_OF_SEQUENCE, or AUTH_CAPABILITY_OWNER_MISMATCH."
           },
           "412": {
             "description": "Stale ETag"
@@ -1082,6 +1084,13 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "default": 1,
+            "description": "Immutable owner descriptor revision. Omitted in v1 policy bundles for compatibility."
+          },
           "capabilityId": {
             "type": "string",
             "minLength": 1

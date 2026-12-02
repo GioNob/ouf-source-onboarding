@@ -41,8 +41,11 @@ import org.springframework.web.filter.OncePerRequestFilter;
 @Configuration(proxyBeanMethods=false)
 @ConditionalOnProperty(name="ouf.authorization.ths.enabled",havingValue="true")
 public class PermissionThsSecurity {
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.source-api.conversation-enabled:false}")
+  private boolean sourceApiNotices;
   static final String CLIENT = "ouf-ths";
   static final String LOGIN = "/oauth2/authorization/" + CLIENT;
+  static final String NOTICES_PAGE = "/trusted-human/onboarding/source-api/notices";
   private static final String RETURN_PAGE = PermissionThsSecurity.class.getName() + ".returnPage";
 
   @Bean OAuth2AccessTokenResponseClient<OAuth2RefreshTokenGrantRequest> thsRefreshClient() {
@@ -72,7 +75,7 @@ public class PermissionThsSecurity {
       ClientRegistrationRepository registrations, AuthenticationSuccessHandler thsLoginSuccess) throws Exception {
     http.securityMatcher("/trusted-human/authorization/**","/trusted-human/managed-files/**","/trusted-human/resolution/**",
         "/trusted-human/onboarding/**","/trusted-human/semantic/**","/trusted-human/ingestion-run-recovery/**",
-        "/oauth2/**","/login/oauth2/**");
+        AnalysisRenewalThs.PATH + "/**", "/oauth2/**","/login/oauth2/**");
     http.authorizeHttpRequests(a -> a.requestMatchers("/oauth2/**","/login/oauth2/**").permitAll().anyRequest().authenticated());
     var resolver = new DefaultOAuth2AuthorizationRequestResolver(registrations,"/oauth2/authorization");
     resolver.setAuthorizationRequestCustomizer(OAuth2AuthorizationRequestCustomizers.withPkce());
@@ -155,7 +158,9 @@ public class PermissionThsSecurity {
           }
           r.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL, principal);
           r.setAttribute("ouf.permissionThsSession", Boolean.TRUE);
-          if ("GET".equals(r.getMethod()) && r.getRequestURI().contains("/api/"))
+          if ("GET".equals(r.getMethod()) && (r.getRequestURI().contains("/api/") ||
+              r.getRequestURI().startsWith(r.getContextPath() + AnalysisRenewalThs.PATH + "/")
+                  && "application/json".equals(r.getHeader("Accept"))))
             s.setHeader("X-OUF-Review-Actor", draftBinding(principal.context()));
         } catch (BadJwtException | IllegalArgumentException | OAuth2AuthenticationException invalidIdentity) {
           ThsErrors.respond(r, s, 403);
@@ -172,11 +177,28 @@ public class PermissionThsSecurity {
 
   @Bean AuthenticationSuccessHandler thsLoginSuccess() {
     return (r, s, auth) -> {
-      var session = r.getSession();
-      var page = (String) session.getAttribute(RETURN_PAGE);
-      session.removeAttribute(RETURN_PAGE);
-      s.sendRedirect(page != null ? page : r.getContextPath() + "/trusted-human/onboarding/");
+      String context = r.getContextPath();
+      // When notices are enabled, leave other saved destinations for the notices page.
+      var page = takeReturnPage(r, sourceApiNotices ? context + AnalysisRenewalThs.PATH + "/" : null);
+      if (page != null) {
+        s.sendRedirect(page);
+        return;
+      }
+      s.sendRedirect(context + (sourceApiNotices ? NOTICES_PAGE : "/trusted-human/onboarding/"));
     };
+  }
+
+  static String takeReturnPage(HttpServletRequest request) {
+    return takeReturnPage(request, null);
+  }
+
+  private static String takeReturnPage(HttpServletRequest request, String requiredPrefix) {
+    var session = request.getSession(false);
+    if (session == null) return null;
+    var page = (String) session.getAttribute(RETURN_PAGE);
+    if (page == null || (requiredPrefix != null && !page.startsWith(requiredPrefix))) return null;
+    session.removeAttribute(RETURN_PAGE);
+    return page;
   }
 
   private static String draftBinding(PrincipalContext principal) {

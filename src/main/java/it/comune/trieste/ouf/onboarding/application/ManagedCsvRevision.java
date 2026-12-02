@@ -30,7 +30,7 @@ public final class ManagedCsvRevision {
   }
 
   static void replace(Map<String,Object> config,Map<String,Object> previous,Map<String,Object> oldProfile,
-      Map<String,Object> asset,Map<String,Object> profile,int version,List<NewColumn> newColumns){
+      Map<String,Object> asset,Map<String,Object> profile,int version,List<NewColumn> newColumns,AcquisitionLimits acquisitionLimits){
     var extraction=object(config,"extractionProfile");
     var runtime=object(extraction,"runtime");
     var selection=object(extraction,"selection");
@@ -81,33 +81,28 @@ public final class ManagedCsvRevision {
     for(String field:projected)inputs.put(field,previousColumns.get(field));
     var combined=new ValueCompositions(semantic.getOrDefault("compositions",List.of()),inputs,null);
     combined.used.forEach(field->mapped.putIfAbsent(field,"IDENTITY"));
+    ProvenanceMappings.validate(config,source).forEach(field->mapped.put(field,"IDENTITY"));
     require(!mapped.isEmpty()&&mapped.size()==projected.size()&&mapped.keySet().equals(new HashSet<>(projected)));
     var nextColumns=columns(profile);
     var decisions=newColumns==null?List.<NewColumn>of():newColumns;
-    checkColumns(columns(oldProfile),nextColumns,mapped,keys.getFirst(),strings(profile.get("candidate_keys")),decisions);
     var metadata=object(profile,"metadata");
     String delimiter=text(metadata,"delimiter");
     require(Set.of(",",";").contains(delimiter));
-    if(number(metadata,"rows")>number(execution,"maxRows")||nextColumns.size()>number(execution,"maxColumns"))
+    require(metadata.get("rows") instanceof Number);
+    var measures=acquisitionLimits.measures(profile);
+    if (!measures.withinInstallation())
       throw new Incompatible(List.of(new Finding("EXECUTION_LIMIT_EXCEEDED",null,null,null)));
+    var replacement=measures.replacement(execution,
+        () -> new Incompatible(List.of(new Finding("UNSUPPORTED_CSV_CONTRACT",null,null,null))));
+    checkColumns(previousColumns,nextColumns,mapped,keys.getFirst(),strings(profile.get("candidate_keys")),decisions);
     var additions=decisions.stream().filter(d->"MAP".equals(d.decision())).toList();
     if(!additions.isEmpty())extendMappings(config,additions);
 
-    String id=asset.get("asset_id").toString(),profileId=profile.get("profile_id").toString();
-    String ref=schemaRef(id,profileId);
-    if(config.get("excludedFieldReview") instanceof Map<?,?> excluded && oldProfileId.equals(excluded.get("profileId")))
-      config.put("excludedFieldReview",Map.of("profileId",profileId,"labels",excluded.get("labels")));
-    selection.put("assetId",id);
-    selection.put("fileProfileId",profileId);
-    runtime.put("assetId",id);
-    runtime.put("fileProfileId",profileId);
-    runtime.put("stagingRef",asset.get("staging_ref"));
-    runtime.put("contentHash",asset.get("content_hash"));
+    String profileId=profile.get("profile_id").toString();
+    ManagedUnitRevision.rebindExcludedFieldReview(config,oldProfileId,profileId);
+    ManagedUnitRevision.bindAsset(selection,runtime,execution,bundle,asset,profileId,version);
     runtime.put("csvDelimiter",delimiter);
-    execution.put("expectedSize",asset.get("size_bytes"));
-    execution.put("sourceSchemaRef",ref);
-    execution.put("sourceSchemaVersion",String.valueOf(version));
-    bundle.put("schemaRef",ref);
+    execution.putAll(replacement);
   }
 
   static void checkColumns(Map<String,String> before,Map<String,String> after,Map<String,String> mapped,
@@ -155,7 +150,7 @@ public final class ManagedCsvRevision {
         &&order.stream().allMatch(s->s!=null&&!s.isBlank()&&s.length()<=2048));
   }
 
-  private static void extendMappings(Map<String,Object> config,List<NewColumn> additions){
+  static void extendMappings(Map<String,Object> config,List<NewColumn> additions){
     var extraction=object(config,"extractionProfile");
     var projection=object(extraction,"projection");
     var fields=new ArrayList<>(strings(projection.get("FILE")));

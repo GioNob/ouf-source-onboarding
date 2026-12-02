@@ -98,6 +98,8 @@ Una proposta dura **15 minuti**, è immutabile, cambia un grant e fissa hash e r
 
 La THS mostra soggetto/ruolo, tenant, capability, validità, prima/dopo e tutti i vincoli. Checkbox e pulsante inviano hash esatto, revision in `If-Match` e CSRF della sessione. La conferma rivaluta i permessi dell'admin, scadenza e ACTIVE, poi crea/pubblica il draft e finalizza la proposta nella stessa transazione. Conferme concorrenti hanno un solo vincitore. Il rifiuto non pubblica nulla. Se ACTIVE cambia, creare una nuova proposta: non applicare automaticamente una modifica a una policy diversa.
 
+L'owner API accetta in `UPSERT` e `REPLACE_ROLES` la mappa opzionale `capabilityRevisions`, per esempio `{"authorization.permissions.read": 1}`. Le chiavi devono appartenere al grant o al catalogo ruoli proposto. Una capability già in ACTIVE conserva la sua revisione in assenza di una scelta esplicita. Una capability nuova in un ruolo usa v1 come default. La proposta congela i descrittori nel bundle e la pubblicazione li verifica contro le revisioni registrate. La scheda THS mostra la revisione dei grant diretti e dei descrittori nuovi o modificati. La vista `CAPABILITIES` e i bundle rappresentano v1 con il formato storico e riportano `revision` per v2 e successive. L'uso del campo di selezione attraverso MCP richiede il corrispondente aggiornamento dei contratti MCP e Gateway.
+
 Proponente e approvatore possono essere la stessa persona se possiede entrambe le autorizzazioni. Non viene introdotto un vincolo generalizzato di doppio operatore. Lo stato è leggibile dal proponente con la capability dedicata; un admin del tenant vede la scheda THS. Audit conserva identità e riferimenti; i token non fanno parte della proposta.
 
 ## Rilascio e collaudo

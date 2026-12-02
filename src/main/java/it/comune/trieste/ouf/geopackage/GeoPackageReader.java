@@ -1,128 +1,440 @@
 package it.comune.trieste.ouf.geopackage;
 
+import java.io.IOException;
 import java.nio.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.sql.*;
 import java.util.*;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.sqlite.ProgressHandler;
+import org.sqlite.SQLiteConfig;
+import org.sqlite.SQLiteOpenMode;
+import static it.comune.trieste.ouf.geopackage.GeoPackageGeometry.parse;
 
-/** Bounded, read-only GeoPackage simple-feature reader. No reprojection or semantic inference. */
+/** Read-only simple-feature reader shared by the legacy and extraction-unit profiles. */
 public final class GeoPackageReader implements AutoCloseable {
+  private static final int MAX_FILE = 10 << 20, MAX_BLOB = 1 << 20;
+  private static final int MAX_LAYERS = 64, MAX_COLUMNS = 256, MAX_ROWS = 10_000;
+  private static final Set<String> TYPES = Set.of("GEOMETRY","POINT","LINESTRING","POLYGON","MULTIPOINT",
+      "MULTILINESTRING","MULTIPOLYGON","GEOMETRYCOLLECTION");
+  private static final String METADATA = "GPKG_METADATA_MISSING";
+  private static final String DIMENSIONS = "GPKG_GEOMETRY_3D";
+  private static final String CRS = "GPKG_CRS_UNDECLARED";
+  private static final String INVALID_GEOMETRY = "GPKG_GEOMETRY_INVALID";
+  private static final byte[] MAGIC = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
   public record Column(String name,String type,boolean nullable,boolean primaryKey) {}
   public record Layer(String name,String geometryColumn,String geometryType,int srsId,String crs,List<Column> columns,String primaryKey) {}
-  private final Path file;
+  public record LayerProfile(String name, Layer layer, String rejection, int featureCount, List<Double> extent) {}
+  private record Content(String name, Integer srs, List<Double> extent) {}
+  private record Declaration(String column, String type, Integer srs, Integer z, Integer m) {}
+
+  public static final class Failure extends IllegalArgumentException {
+    private final String limit;
+    Failure(String code) { this(code,null); }
+    private Failure(String code,String limit) { super(code); this.limit=limit; }
+    static Failure limit(String name) { return new Failure("ONB_FILE_LIMIT_EXCEEDED",name); }
+    public String limit() { return limit; }
+  }
+
+  private final GeoPackageBudget budget;
+  private final int fileBytes;
+  private Path file;
   private Connection db;
-  private long deadline=System.nanoTime()+java.time.Duration.ofSeconds(5).toNanos();
+  private List<LayerProfile> inventory;
+  private boolean closed;
+
+  public static boolean hasHeader(byte[] bytes) {
+    return bytes.length>=100 && Arrays.equals(bytes,0,MAGIC.length,MAGIC,0,MAGIC.length)
+        && ByteBuffer.wrap(bytes).getInt(68)==0x47504b47;
+  }
+
   public GeoPackageReader(byte[] bytes) {
-    if(bytes.length<100||bytes.length>10*1024*1024||!Arrays.equals(Arrays.copyOf(bytes,16),"SQLite format 3\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII)))throw invalid();
+    this(() -> bytes);
+  }
+
+  public static GeoPackageReader open(Supplier<byte[]> source) {
+    return new GeoPackageReader(source);
+  }
+
+  private GeoPackageReader(Supplier<byte[]> source) {
+    budget=new GeoPackageBudget();
+    byte[] bytes;
     try {
-      file=Files.createTempFile("ouf-gpkg-",".gpkg");
-    }catch(java.io.IOException e){throw invalid();}
+      budget.check(MAX_FILE);
+      bytes=source.get();
+      if(bytes.length>MAX_FILE) throw Failure.limit("gpkg.max-bytes");
+      if(!hasHeader(bytes)) throw invalid();
+    } catch(RuntimeException | Error e) {
+      budget.close();
+      throw e;
+    }
+    fileBytes=bytes.length;
     try {
-      Files.write(file,bytes);
-      var properties=new Properties();properties.setProperty("enable_load_extension","false");
-      db=DriverManager.getConnection("jdbc:sqlite:"+file.toUri()+"?mode=ro&immutable=1",properties);
-      org.sqlite.ProgressHandler.setHandler(db,1000,new org.sqlite.ProgressHandler(){protected int progress(){return System.nanoTime()>deadline?1:0;}});
-      try(var s=db.createStatement()){
-        s.execute("PRAGMA trusted_schema=OFF");s.execute("PRAGMA query_only=ON");
-        try(var r=s.executeQuery("PRAGMA application_id")){if(!r.next()||r.getInt(1)!=0x47504b47)throw invalid();}
+      budget.check(bytes.length);
+      file=PrivateGeoPackageFile.create();
+      Files.write(file,bytes,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS);
+      var config=new SQLiteConfig();
+      config.setReadOnly(true);
+      config.setOpenMode(SQLiteOpenMode.OPEN_URI);
+      config.enableLoadExtension(false);
+      config.setBusyTimeout(0);
+      db=DriverManager.getConnection("jdbc:sqlite:"+file.toUri().toASCIIString()+"?mode=ro&immutable=1",config.toProperties());
+      ProgressHandler.setHandler(db,1000,new ProgressHandler() {
+        @Override protected int progress() { return budget.progress(); }
+      });
+      try(var statement=db.createStatement()) {
+        budget.execute(() -> statement.execute("PRAGMA trusted_schema=OFF"));
+        budget.execute(() -> statement.execute("PRAGMA query_only=ON"));
+        budget.execute(() -> statement.execute("PRAGMA cache_size=-2048"));
+        if(!db.isReadOnly() || pragma(statement,"PRAGMA query_only")!=1 || pragma(statement,"PRAGMA trusted_schema")!=0)
+          throw invalid();
       }
-      table("gpkg_contents");table("gpkg_geometry_columns");table("gpkg_spatial_ref_sys");
-    }catch(Exception e){close();throw invalid();}
-  }
-  public List<Layer> layers(){
-    deadline=System.nanoTime()+java.time.Duration.ofSeconds(5).toNanos();
-    var out=new ArrayList<Layer>();
-    try(var s=db.createStatement()){
-      s.setQueryTimeout(5);
-      try(var r=s.executeQuery("select c.table_name,g.column_name,g.geometry_type_name,g.srs_id,s.organization,s.organization_coordsys_id,g.z,g.m from gpkg_contents c join gpkg_geometry_columns g on g.table_name=c.table_name and g.srs_id=c.srs_id join gpkg_spatial_ref_sys s on s.srs_id=g.srs_id where c.data_type='features' order by c.table_name limit 65")){
-        while(r.next()){
-          if(out.size()==64)throw invalid();
-          String name=r.getString(1),geometry=r.getString(2),type=r.getString(3);int srid=r.getInt(4),epsg=r.getInt(6);
-          if(!"EPSG".equalsIgnoreCase(r.getString(5))||epsg<1||epsg>999999||r.getInt(7)!=0||r.getInt(8)!=0||!Set.of("GEOMETRY","POINT","LINESTRING","POLYGON","MULTIPOINT","MULTILINESTRING","MULTIPOLYGON","GEOMETRYCOLLECTION").contains(type))throw invalid();
-          table(name);var columns=columns(name);var keys=columns.stream().filter(Column::primaryKey).toList();
-          if(keys.size()!=1||!"INTEGER".equalsIgnoreCase(keys.get(0).type())||columns.stream().noneMatch(c->c.name().equals(geometry)))throw invalid();
-          if(out.stream().anyMatch(l->l.name().equals(name)))throw invalid();
-          out.add(new Layer(name,geometry,type,srid,"EPSG:"+epsg,columns,keys.get(0).name()));
-        }
-      }
-      if(out.isEmpty())throw invalid();return List.copyOf(out);
-    }catch(SQLException e){throw invalid();}
-  }
-  public List<Map<String,Object>> features(Layer layer,int maxRows,int maxCellChars){
-    if(maxRows<1||maxRows>10000||maxCellChars<1||maxCellChars>1048576||!layers().contains(layer))throw invalid();
-    var rows=new ArrayList<Map<String,Object>>();
-    try(var s=db.createStatement()){
-      s.setQueryTimeout(5);
-      String projection=String.join(",",layer.columns().stream().map(c->quote(c.name())).toList());
-      try(var r=s.executeQuery("select "+projection+" from "+quote(layer.name())+" order by "+quote(layer.primaryKey())+" limit "+(maxRows+1))){
-        while(r.next()){
-          if(rows.size()==maxRows||System.nanoTime()>deadline)throw invalid();var row=new LinkedHashMap<String,Object>();
-          for(var c:layer.columns()){
-            Object value=r.getObject(c.name());
-            if(c.name().equals(layer.geometryColumn())){
-              if(!(value instanceof byte[] b))throw invalid();
-              var geo=geometry(b,layer.srsId());
-              if(!"GEOMETRY".equals(layer.geometryType())&&!layer.geometryType().equals(String.valueOf(geo.get("type")).toUpperCase(Locale.ROOT)))throw invalid();
-              value=Map.of("crs",layer.crs(),"geoJson",geo);
-            }else if(value instanceof byte[]||value instanceof String str&&str.length()>maxCellChars||value instanceof Double d&&!Double.isFinite(d))throw invalid();
-            row.put(c.name(),value);
-          }
-          rows.add(Collections.unmodifiableMap(row));
-        }
-      }
-      return List.copyOf(rows);
-    }catch(SQLException e){throw invalid();}
-  }
-  private List<Column> columns(String name)throws SQLException{
-    var out=new ArrayList<Column>();
-    try(var s=db.prepareStatement("select name,type,\"notnull\",pk,hidden from pragma_table_xinfo(?) limit 257")){
-      s.setString(1,name);s.setQueryTimeout(5);
-      try(var r=s.executeQuery()){while(r.next()){
-        if(out.size()==256||r.getInt(5)!=0)throw invalid();
-        out.add(new Column(r.getString(1),r.getString(2),r.getInt(3)==0&&r.getInt(4)==0,r.getInt(4)>0));
-      }}
-    }return List.copyOf(out);
-  }
-  private void table(String name)throws SQLException{
-    quote(name);
-    try(var s=db.prepareStatement("select type,sql from sqlite_schema where name=?")){
-      s.setString(1,name);s.setQueryTimeout(5);
-      try(var r=s.executeQuery()){if(!r.next()||!"table".equals(r.getString(1))||r.getString(2)==null||r.getString(2).toUpperCase(Locale.ROOT).contains("VIRTUAL")||r.next())throw invalid();}
+    } catch(IOException | SQLException | RuntimeException | Error e) {
+      try { close(); } catch(RuntimeException cleanup) { e.addSuppressed(cleanup); }
+      if(e instanceof Failure failure) throw failure;
+      if(e instanceof Error error) throw error;
+      throw invalid();
     }
   }
-  private static String quote(String name){if(name==null||name.isBlank()||name.length()>256||name.indexOf('\0')>=0)throw invalid();return "\""+name.replace("\"","\"\"")+"\"";}
-  public static Map<String,Object> geometry(byte[] bytes,int srsId){
-    if(bytes.length<13||bytes.length>1048576)throw invalid();
-    try{
-      var b=ByteBuffer.wrap(bytes);
-      if(b.get()!='G'||b.get()!='P'||b.get()!=0)throw invalid();
-      int flags=Byte.toUnsignedInt(b.get()),envelope=(flags>>1)&7;
-      if((flags&0xf0)!=0||envelope>1)throw invalid();
-      b.order((flags&1)==1?ByteOrder.LITTLE_ENDIAN:ByteOrder.BIG_ENDIAN);
-      if(b.getInt()!=srsId)throw invalid();
-      if(envelope==1)for(int i=0;i<4;i++)if(!Double.isFinite(b.getDouble()))throw invalid();
-      var result=wkb(b,0,new int[]{100000});if(b.hasRemaining())throw invalid();return result;
-    }catch(BufferUnderflowException|IndexOutOfBoundsException e){throw invalid();}
+
+  public void checkBudget(long bytes) { budget.check(bytes); }
+
+  private PreparedStatement prepare(String sql) throws SQLException {
+    return budget.execute(() -> db.prepareStatement(sql));
   }
-  private static Map<String,Object> wkb(ByteBuffer b,int depth,int[] budget){
-    if(depth>16||--budget[0]<0)throw invalid();int order=Byte.toUnsignedInt(b.get());if(order>1)throw invalid();
-    b.order(order==1?ByteOrder.LITTLE_ENDIAN:ByteOrder.BIG_ENDIAN);int type=b.getInt();
-    if(type<1||type>7)throw invalid();
-    if(type==1)return Map.of("type","Point","coordinates",point(b,budget));
-    if(type==2)return Map.of("type","LineString","coordinates",points(b,budget));
-    if(type==3){int n=count(b,budget);var rings=new ArrayList<Object>();for(int i=0;i<n;i++)rings.add(points(b,budget));return Map.of("type","Polygon","coordinates",rings);}
-    int n=count(b,budget);var items=new ArrayList<Object>();
-    for(int i=0;i<n;i++){var child=wkb(b,depth+1,budget);String expected=switch(type){case 4->"Point";case 5->"LineString";case 6->"Polygon";default->null;};if(expected!=null&&!expected.equals(child.get("type")))throw invalid();items.add(type==7?child:child.get("coordinates"));}
-    return Map.of("type",switch(type){case 4->"MultiPoint";case 5->"MultiLineString";case 6->"MultiPolygon";default->"GeometryCollection";},type==7?"geometries":"coordinates",items);
+
+  private ResultSet query(Statement statement,String sql) throws SQLException {
+    return budget.execute(() -> statement.executeQuery(sql));
   }
-  private static List<GeometryCoordinate> point(ByteBuffer b,int[] budget){
-    if(--budget[0]<0)throw invalid();
-    double x=b.getDouble(),y=b.getDouble();
-    if(!Double.isFinite(x)||!Double.isFinite(y))throw invalid();
-    return List.of(new GeometryCoordinate(x),new GeometryCoordinate(y));
+
+  private boolean next(ResultSet rows) throws SQLException {
+    return budget.execute(rows::next);
   }
-  private static List<Object> points(ByteBuffer b,int[] budget){int n=count(b,budget);var points=new ArrayList<Object>();for(int i=0;i<n;i++)points.add(point(b,budget));return points;}
-  private static int count(ByteBuffer b,int[] budget){int n=b.getInt();if(n<1||n>budget[0]||n>b.remaining())throw invalid();return n;}
-  public void close(){try{if(db!=null)db.close();}catch(SQLException ignored){}finally{try{Files.deleteIfExists(file);}catch(java.io.IOException e){throw new IllegalStateException("GPKG_TEMP_CLEANUP_FAILED");}}}
-  private static IllegalArgumentException invalid(){return new IllegalArgumentException("GPKG_INVALID_OR_UNSUPPORTED");}
+
+  private int pragma(Statement statement,String sql) throws SQLException {
+    try(var rows=query(statement,sql)) {
+      if(!next(rows)) throw invalid();
+      return rows.getInt(1);
+    }
+  }
+
+  public static Map<String,Object> geometry(byte[] bytes,int srsId) {
+    return parse(bytes,srsId,null,true).json();
+  }
+
+  public List<Map<String,Object>> samples(String layer,String geometry,String primaryKey,int srid,int limit,
+      ObjectMapper json,BooleanSupplier allowed) {
+    if(limit<1 || limit>3) throw invalid();
+    var samples=new ArrayList<Map<String,Object>>(limit);
+    try {
+      requireOrdinary(layer);
+      if(!hasColumns(columns(layer),geometry,primaryKey)) throw invalid();
+      try(var statement=db.createStatement()) {
+        try(var rows=query(statement,"select "+blobProjection(quote(geometry))+" from main."+quote(layer)
+            +" order by "+quote(primaryKey)+" limit "+limit)) {
+          while(next(rows)) {
+            if(!allowed.getAsBoolean()) return List.of();
+            budget.check(2L*MAX_BLOB);
+            var sample=GeoPackageSamples.sample(blob(rows),srid,budget,json);
+            if(sample!=null) samples.add(sample);
+          }
+        }
+      }
+      return List.copyOf(samples);
+    } catch(SQLException e) {
+      budget.check(0);
+      throw invalid();
+    }
+  }
+
+  public List<LayerProfile> inventory() {
+    if(inventory!=null) return inventory;
+    try {
+      requireOrdinary("gpkg_contents");
+      var contentFields=columns("gpkg_contents");
+      if(!hasColumns(contentFields,"table_name","data_type")) throw invalid();
+      String srs=hasColumns(contentFields,"srs_id") ? numeric("srs_id","'integer'") : "NULL";
+      String bounds=hasColumns(contentFields,"min_x","min_y","max_x","max_y")
+          ? String.join(",",List.of("min_x","min_y","max_x","max_y").stream()
+              .map(name -> numeric(name,"'integer','real'")).toList()) : "NULL,NULL,NULL,NULL";
+      var contents=new ArrayList<Content>();
+      try(var statement=db.createStatement()) {
+        try(var rows=query(statement,"select "+text("table_name",256)+","+srs+","+bounds+" from main.gpkg_contents "
+            +"where data_type collate binary='features' order by table_name collate binary limit "+(MAX_LAYERS+1))) {
+          while(next(rows)) {
+            budget.check(2048);
+            if(contents.size()==MAX_LAYERS) throw Failure.limit("gpkg.max-layers");
+            String name=rows.getString(1);
+            if(!identifier(name) || !contents.isEmpty() && contents.getLast().name().equals(name)) throw invalid();
+            contents.add(new Content(name,integer(rows.getObject(2)),extent(rows)));
+          }
+        }
+      }
+      var declarationFields=ordinary("gpkg_geometry_columns")?columns("gpkg_geometry_columns"):List.<Column>of();
+      boolean declarations=hasColumns(declarationFields,"table_name","column_name","geometry_type_name","z","m");
+      boolean declaredSrs=hasColumns(declarationFields,"srs_id");
+      boolean spatialRefs=ordinary("gpkg_spatial_ref_sys")
+          && hasColumns(columns("gpkg_spatial_ref_sys"),"srs_id","organization","organization_coordsys_id");
+      var result=new ArrayList<LayerProfile>();
+      for(var content:contents) {
+        budget.check(1 << 16);
+        result.add(classify(content,declarations,declaredSrs,spatialRefs));
+      }
+      return inventory=List.copyOf(result);
+    } catch(SQLException e) {
+      budget.check(0);
+      throw invalid();
+    }
+  }
+
+  private LayerProfile classify(Content content,boolean hasDeclarations,boolean declaredSrs,boolean hasSpatialRefs) throws SQLException {
+    String name=content.name();
+    if(!hasDeclarations || !ordinary(name)) return rejected(name,METADATA);
+    var fields=columns(name);
+    var declared=declarations(name,fields,declaredSrs);
+    if(declared.isEmpty()) return rejected(name,METADATA);
+    if(declared.size()>1) return rejected(name,"GPKG_MULTIPLE_GEOMETRY_COLUMNS");
+    var geometry=declared.getFirst();
+    if(geometry.z()!=0 || geometry.m()!=0) return rejected(name,DIMENSIONS);
+    var scan=scan(name,geometry);
+    if(DIMENSIONS.equals(scan.rejection())) return rejected(name,DIMENSIONS);
+    var keys=fields.stream().filter(Column::primaryKey).toList();
+    if(keys.size()!=1 || !"INTEGER".equalsIgnoreCase(keys.getFirst().type()))
+      return rejected(name,"GPKG_PRIMARY_KEY_INVALID");
+    if(!hasSpatialRefs || content.srs()==null || !content.srs().equals(geometry.srs())) return rejected(name,CRS);
+    String crs=epsg(content.srs());
+    if(crs==null || CRS.equals(scan.rejection())) return rejected(name,CRS);
+    if(scan.rejection()!=null) return rejected(name,scan.rejection());
+    if(!TYPES.contains(geometry.type())) return rejected(name,INVALID_GEOMETRY);
+    return new LayerProfile(name,new Layer(name,geometry.column(),geometry.type(),geometry.srs(),crs,fields,
+        keys.getFirst().name()),null,scan.count(),content.extent());
+  }
+
+  private static LayerProfile rejected(String name,String reason) {
+    return new LayerProfile(name,null,reason,0,null);
+  }
+
+  private List<Declaration> declarations(String name,List<Column> fields,boolean declaredSrs) throws SQLException {
+    var result=new ArrayList<Declaration>(2);
+    String srid=declaredSrs?numeric("srs_id","'integer'"):"NULL";
+    try(var statement=prepare("select "+text("column_name",256)+","+text("geometry_type_name",64)+","
+        +srid+","+numeric("z","'integer'")+","+numeric("m","'integer'")+" "
+        +"from main.gpkg_geometry_columns where table_name=? collate binary")) {
+      statement.setString(1,name);
+      try(var rows=budget.execute(statement::executeQuery)) {
+        while(next(rows)) {
+          budget.check(2048);
+          var declaration=new Declaration(rows.getString(1),rows.getString(2),integer(rows.getObject(3)),
+              integer(rows.getObject(4)),integer(rows.getObject(5)));
+          if(!identifier(declaration.column()) || declaration.type()==null || declaration.type().isBlank()
+              || declaration.z()==null || declaration.m()==null || !hasColumns(fields,declaration.column())) return List.of();
+          if(result.size()<2) result.add(declaration);
+        }
+      }
+    }
+    return result;
+  }
+
+  private String epsg(int srs) throws SQLException {
+    try(var statement=prepare("select "+text("organization",16)+","+numeric("organization_coordsys_id","'integer'")
+        +" from main.gpkg_spatial_ref_sys where srs_id=? limit 2")) {
+      statement.setInt(1,srs);
+      try(var rows=budget.execute(statement::executeQuery)) {
+        if(!next(rows) || !"EPSG".equalsIgnoreCase(rows.getString(1))) return null;
+        Integer epsg=integer(rows.getObject(2));
+        return epsg==null || epsg<1 || epsg>999999 || next(rows) ? null : "EPSG:"+epsg;
+      }
+    }
+  }
+
+  private static String text(String column,int length) {
+    return "case when typeof("+column+")='text' and length("+column+")<="+length+" then "+column+" end";
+  }
+
+  private static String numeric(String column,String types) {
+    return "case when typeof("+column+") in ("+types+") then "+column+" end";
+  }
+
+  private record Scan(int count,String rejection) {}
+
+  private Scan scan(String name,Declaration geometry) throws SQLException {
+    int count=0;
+    String rejection=null;
+    try(var statement=db.createStatement()) {
+      String column=quote(geometry.column());
+      try(var rows=query(statement,"select "+blobProjection(column)+" from main."+quote(name)+" limit "+(MAX_ROWS+1))) {
+        while(next(rows)) {
+          budget.check((long)MAX_BLOB*2);
+          if(++count>MAX_ROWS) throw Failure.limit("gpkg.max-features");
+          try {
+            byte[] blob=blob(rows);
+            var result=parse(blob,geometry.srs(),budget,false);
+            if(!"GEOMETRY".equals(geometry.type()) && !geometry.type().equals(result.type().toUpperCase(Locale.ROOT)))
+              throw new Failure(INVALID_GEOMETRY);
+          } catch(Failure failure) {
+            if(failure.limit()!=null) throw failure;
+            String code=failure.getMessage();
+            if(DIMENSIONS.equals(code) || rejection==null || (CRS.equals(code) && !DIMENSIONS.equals(rejection)))
+              rejection=code;
+          }
+        }
+      }
+    }
+    return new Scan(count,rejection);
+  }
+
+  private static String blobProjection(String column) {
+    return "case when typeof("+column+")='blob' and length("+column+")>"+MAX_BLOB+" then 1 else 0 end,"
+        +"case when typeof("+column+")='blob' and length("+column+")<="+MAX_BLOB+" then "+column+" end";
+  }
+
+  private static byte[] blob(ResultSet rows) throws SQLException {
+    if(rows.getInt(1)==1) throw Failure.limit("gpkg.max-geometry-bytes");
+    byte[] bytes=rows.getBytes(2);
+    if(bytes==null) throw new Failure(INVALID_GEOMETRY);
+    return bytes;
+  }
+
+  /** Legacy callers still receive the ordinary layer structure. */
+  public List<Layer> layers() {
+    return inventory().stream().filter(profile -> profile.layer()!=null).map(LayerProfile::layer).toList();
+  }
+
+  public List<Map<String,Object>> features(Layer layer,int maxRows,int maxCellChars) {
+    if(maxRows<1 || maxRows>MAX_ROWS || maxCellChars<1 || maxCellChars>MAX_BLOB || !layers().contains(layer)) throw invalid();
+    return readRows(layer,maxRows,maxCellChars,true).stream().map(values -> {
+      var row=new LinkedHashMap<String,Object>();
+      for(int i=0;i<layer.columns().size();i++) row.put(layer.columns().get(i).name(),values.get(i));
+      return Collections.unmodifiableMap(row);
+    }).toList();
+  }
+
+  public List<List<String>> attributeRows(Layer layer) {
+    return readRows(layer,MAX_ROWS,MAX_BLOB,false).stream()
+        .map(row -> row.stream().map(value -> Objects.toString(value,"")).toList()).toList();
+  }
+
+  private List<List<Object>> readRows(Layer layer,int maxRows,int maxCellChars,boolean includeGeometry) {
+    var result=new ArrayList<List<Object>>();
+    long retained=0;
+    try(var statement=db.createStatement()) {
+      String projection=String.join(",",layer.columns().stream().map(column ->
+          column.name().equals(layer.geometryColumn()) && !includeGeometry ? "'[GEOMETRY]'" : quote(column.name())).toList());
+      try(var rows=query(statement,"select "+projection+" from main."+quote(layer.name())
+          +" order by "+quote(layer.primaryKey())+" limit "+(maxRows+1))) {
+        while(next(rows)) {
+          if(result.size()==maxRows) {
+            if(includeGeometry) throw invalid();
+            throw Failure.limit("gpkg.max-features");
+          }
+          budget.check((long)fileBytes*4);
+          var row=new ArrayList<Object>(layer.columns().size());
+          retained+=64L+layer.columns().size()*24L;
+          for(int i=0;i<layer.columns().size();i++) {
+            Object value=rows.getObject(i+1);
+            if(layer.columns().get(i).name().equals(layer.geometryColumn()) && includeGeometry) {
+              if(!(value instanceof byte[] bytes)) throw invalid();
+              retained+=bytes.length*12L;
+              value=Map.of("crs",layer.crs(),"geoJson",parse(bytes,layer.srsId(),budget,true).json());
+            } else if(value instanceof String str) {
+              if(str.length()>maxCellChars) throw Failure.limit("gpkg.max-cell-chars");
+              retained+=str.length()*2L;
+            } else if(value instanceof byte[] || value instanceof Double d && !Double.isFinite(d)) {
+              if(includeGeometry) throw invalid();
+              value=null;
+            }
+            if(retained>32L<<20) throw Failure.limit("gpkg.read-memory");
+            row.add(value);
+          }
+          result.add(row);
+        }
+      }
+      return result;
+    } catch(SQLException e) {
+      budget.check(0);
+      throw invalid();
+    }
+  }
+
+  private List<Column> columns(String name) throws SQLException {
+    var result=new ArrayList<Column>();
+    try(var statement=prepare("select name,type,\"notnull\",pk from pragma_table_xinfo(?, 'main') limit "+(MAX_COLUMNS+1))) {
+      statement.setString(1,name);
+      try(var rows=budget.execute(statement::executeQuery)) {
+        int count=0;
+        while(next(rows)) {
+          budget.check(2048);
+          if(++count>MAX_COLUMNS) throw Failure.limit("gpkg.max-columns");
+          String field=rows.getString(1);
+          if(!identifier(field)) throw invalid();
+          boolean pk=rows.getInt(4)>0;
+          result.add(new Column(field,rows.getString(2),rows.getInt(3)==0&&!pk,pk));
+        }
+      }
+    }
+    return List.copyOf(result);
+  }
+
+  private static boolean hasColumns(List<Column> columns,String... names) {
+    return Arrays.stream(names).allMatch(name -> columns.stream().anyMatch(column -> column.name().equals(name)));
+  }
+
+  private void requireOrdinary(String name) throws SQLException {
+    if(!ordinary(name)) throw invalid();
+  }
+
+  private boolean ordinary(String name) throws SQLException {
+    try(var statement=prepare("select type from pragma_table_list(?) where schema='main' and name=? collate binary")) {
+      statement.setString(1,name);
+      statement.setString(2,name);
+      try(var rows=budget.execute(statement::executeQuery)) {
+        return next(rows) && "table".equals(rows.getString(1));
+      }
+    }
+  }
+
+  private static List<Double> extent(ResultSet rows) throws SQLException {
+    var bounds=new ArrayList<Double>(4);
+    for(int i=3;i<=6;i++) {
+      if(!(rows.getObject(i) instanceof Number n) || !Double.isFinite(n.doubleValue())) return null;
+      bounds.add(n.doubleValue());
+    }
+    return List.copyOf(bounds);
+  }
+
+  private static Integer integer(Object value) {
+    return value instanceof Integer i ? i : value instanceof Long l && l>=Integer.MIN_VALUE && l<=Integer.MAX_VALUE ? l.intValue() : null;
+  }
+
+  private static boolean identifier(String name) {
+    return name!=null && !name.isBlank() && name.length()<=256 && name.indexOf('\0')<0;
+  }
+
+  private static String quote(String name) {
+    if(!identifier(name)) throw invalid();
+    return "\""+name.replace("\"","\"\"")+"\"";
+  }
+
+  @Override public void close() {
+    if(closed) return;
+    closed=true;
+    try {
+      if(db!=null) db.close();
+    } catch(SQLException e) {
+      throw new IllegalStateException("GPKG_SQLITE_CLOSE_FAILED",e);
+    } finally {
+      try {
+        if(file!=null) Files.deleteIfExists(file);
+      } catch(IOException e) {
+        throw new IllegalStateException("GPKG_TEMP_CLEANUP_FAILED",e);
+      } finally {
+        budget.close();
+      }
+    }
+  }
+
+  private static Failure invalid() { return new Failure("GPKG_INVALID_OR_UNSUPPORTED"); }
 }

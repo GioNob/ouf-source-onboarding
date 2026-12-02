@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {app, caps, csv, sha256, tenant} from './predecessor-fixture.mjs';
+import {app, caps, csv, rowCsv, sha256, tenant} from './predecessor-fixture.mjs';
 
 const files = '/api/onboarding/v1/managed-files';
 const ths = '/trusted-human/onboarding/';
@@ -28,7 +28,7 @@ function proposal(sourceId) {
   };
 }
 
-async function json(path, {method = 'GET', headers = {}, body, status = 200} = {}) {
+export async function json(path, {method = 'GET', headers = {}, body, status = 200} = {}) {
   const response = await fetch(app + path, {method, headers: {'Content-Type': 'application/json', ...headers},
     body, redirect: 'manual', signal: AbortSignal.timeout(20000)});
   if (response.status !== status) {
@@ -36,7 +36,7 @@ async function json(path, {method = 'GET', headers = {}, body, status = 200} = {
     const code = /^[A-Z][A-Z0-9_]{1,80}$/.test(error.code) ? error.code : 'NO_CODE';
     throw new Error(`${method} ${path} returned ${response.status}, expected ${status} (${code})`);
   }
-  return response.json();
+  return status === 201 && !response.headers.get('content-type') ? undefined : response.json();
 }
 
 function command(fixture, route, capability, args, key) {
@@ -55,11 +55,103 @@ export function readPicker(fixture, handoffId) {
   return command(fixture, 'handoff', caps.upload, {handoffId}, randomUUID());
 }
 
-async function profile(fixture, sourceId) {
+export async function prepareTimeZero(fixture, sourceApi, legacyReview) {
+  const commandKey = randomUUID();
+  const practice = await sourceApi('registration/prepare', caps.apiRegister, {
+    endpoint: 'https://source.example.invalid', commandKey,
+  });
+  const {headers} = await openCard(fixture, legacyReview);
+  const credentialPath = new URL(practice.reviewUrl).pathname.replace('/source-api/credential/', '/source-api/api/credential/');
+  const stored = await fetch(app + credentialPath, {method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(20000),
+    headers: {...headers, 'Content-Type': 'application/octet-stream'}, body: randomUUID()});
+  assert.equal(stored.status, 204, 'THS fixture credential deposit');
+  const open = {view: 'OPEN', practiceRef: practice.practiceRef};
+  const binding = await sourceApi('read', caps.apiRead, open);
+  const collection = 'edicole';
+  const selected = await sourceApi('collections/select', caps.apiSelect, {
+    practiceRef: practice.practiceRef, bindingRef: binding.bindingRef, collections: [collection],
+    expectedVersion: binding.expectedVersion, commandKey: randomUUID(),
+  });
+  assert.equal(selected.next.tool, 'source.api.prepare');
+  const registration = selected.next.arguments;
+  const prepared = await sourceApi('prepare', caps.apiPrepare, registration);
+  assert.match(prepared.unitProfileRef.schemaHash, /^sha256:[0-9a-f]{64}$/);
+  const draft = await command(fixture, 'create', caps.create, {
+    sourceId: registration.sourceId, name: registration.name, owner: registration.owner, unitProfileRef: prepared.unitProfileRef,
+    targetClassIri: type, semanticRefs: [type + '@1'], sourceObjectKeyFields: ['id'],
+    fields: [{fieldName: 'id', extractionDecision: 'INCLUDE', dataAccessLabel: 'OPEN', targetPropertyIri: property, transform: 'IDENTITY'}],
+  }, randomUUID());
+  const review = await command(fixture, 'review-prepare', caps.prepare, {
+    sourceId: draft.sourceId, onboardingVersionId: draft.onboardingVersionId, expectedVersion: 0,
+    commandKey: randomUUID(), executionProposal: proposal(draft.sourceId), unitProfileRef: prepared.unitProfileRef,
+  }, randomUUID());
+  const approved = await json(`/api/trusted-human/v1/approval-challenges/${review.challengeId}/review/confirm`, {
+    method: 'POST', headers: {Authorization: 'Bearer ' + fixture.bearer()},
+    body: JSON.stringify({configurationHash: review.configurationHash, expectedVersion: review.lockVersion}),
+  });
+  assert.equal(approved.state, 'APPROVED');
+  const cadenceArgs = {
+    practiceRef: practice.practiceRef, collection, sourceId: registration.sourceId,
+    onboardingVersionId: draft.onboardingVersionId, expectedVersion: approved.lockVersion, pollInterval: 'PT1H', commandKey: randomUUID(),
+  };
+  const blocked = await sourceApi('cadence/set', caps.apiCadence, cadenceArgs, 409);
+  assert.equal(blocked.code, 'ONB_API_TIME_ZERO_PREDECESSOR_REQUIRED');
+  return {review, cadenceArgs};
+}
+
+async function decideTimeZero(headers, cadence) {
+  const response = await fetch(app + ths + 'source-api/api/time-zero/' + cadence.publicationId, {
+    method: 'POST', headers, redirect: 'manual', signal: AbortSignal.timeout(30000),
+    body: new URLSearchParams({publicationRef: cadence.publicationRef, decision: 'confirm'}),
+  });
+  assert.equal(response.status, 303, 'THS time zero confirmation');
+}
+
+const feed = '/api/onboarding/v1/runtime/publications';
+
+export async function verifyTimeZeroBlocked(fixture, {review}, predecessorHasTimeZero) {
+  const root = `/api/onboarding/v1/sources/${review.sourceId}/onboarding-versions/${review.onboardingVersionId}`;
+  const headers = {Authorization: 'Bearer ' + fixture.bearer()};
+  const workload = {Authorization: 'Bearer ' + fixture.workload()};
+  await json(root + '/compatibility/ingestion-runtime', {method: 'POST', headers: workload, status: 201,
+    body: JSON.stringify({compatible: true, detail: 'CI predecessor return'})});
+  const blocked = await json(root + '/activate', {method: 'POST', headers, status: predecessorHasTimeZero ? 409 : 503});
+  assert.equal(blocked.code, predecessorHasTimeZero ? 'SOURCE_API_TIME_ZERO_CONFIRMATION_REQUIRED' : 'ONB_PERSISTENCE_FAILURE');
+  assert.equal((await json(root, {headers})).state, 'APPROVED');
+  const page = await json(feed, {headers: workload});
+  assert.ok(!page.items.some(item => item.sourceId === review.sourceId));
+  const active = await fetch(app + feed + '/' + review.sourceId + '/active', {headers: workload, signal: AbortSignal.timeout(10000)});
+  assert.equal(active.status, 404);
+}
+
+export async function verifyTimeZeroFeed(fixture, sourceApi, {review, cadenceArgs}) {
+  const cadence = await sourceApi('cadence/set', caps.apiCadence, cadenceArgs);
+  assert.equal(cadence.state, 'TIME_ZERO_CONFIRMATION_REQUIRED');
+  const {headers} = await openCard(fixture, review);
+  await decideTimeZero(headers, cadence);
+  const workload = {Authorization: 'Bearer ' + fixture.workload()};
+  const item = await json(`${feed}/${review.sourceId}/active`, {headers: workload});
+  assert.equal(item.publicationId, cadence.publicationId);
+  assert.deepEqual(item.timeZeroConfirmation, {receiptId: item.timeZeroConfirmation?.receiptId, tenantId: tenant,
+    collection: cadence.collection, publicationRef: cadence.publicationRef});
+  assert.match(item.timeZeroConfirmation.receiptId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(await json(feed + '/resolve?bundleRef=' + encodeURIComponent(cadence.publicationRef), {headers: workload}), item);
+  assert.deepEqual((await json(feed, {headers: workload})).items.find(row => row.publicationId === item.publicationId), item);
+  const run = {publicationId: item.publicationId, publicationRef: item.timeZeroConfirmation.publicationRef,
+    receiptId: item.timeZeroConfirmation.receiptId, runId: randomUUID(), confirmedCheckpointRef: 'api-position:ci/1',
+    positionConfirmed: true, udpHandoffConfirmed: true};
+  const attest = () => json('/api/internal/v1/onboarding/source-api/run-receipts/' + review.sourceId,
+    {method: 'POST', headers: workload, body: JSON.stringify(run)});
+  const confirmed = await attest();
+  assert.deepEqual(confirmed, {publicationId: run.publicationId, runId: run.runId, positionConfirmed: true});
+  assert.deepEqual(await attest(), confirmed);
+}
+
+async function profile(fixture, sourceId, content = csv) {
   const headers = {Authorization: 'Bearer ' + fixture.bearer()};
   const {asset_id: assetId} = await json(files, {method: 'POST', headers, status: 201, body: JSON.stringify({
-    stagingRef: 'object://ci/' + sourceId + '.csv', contentHash: 'sha256:' + sha256(csv),
-    mediaType: 'text/csv', sizeBytes: csv.length, retentionRef: 'retention://ci',
+    stagingRef: 'object://ci/' + sourceId + '.csv', contentHash: 'sha256:' + sha256(content),
+    mediaType: 'text/csv', sizeBytes: content.length, retentionRef: 'retention://ci',
   })});
   const request = () => json(`${files}/${assetId}/profile`, {method: 'POST', status: 202,
     headers: {...headers, 'Idempotency-Key': 'profile-' + sourceId}});
@@ -113,6 +205,16 @@ async function openCard(fixture, review) {
   assert.equal(target.origin, 'https://ths.example.invalid');
   assert.equal(target.pathname, ths);
   assert.equal(target.searchParams.get('challenge'), challenge);
+  const cookie = await browserSession(fixture, target, 'review.js');
+  const result = await json(ths + 'api/' + challenge, {headers: {Cookie: cookie}});
+  assert.equal(result.card.challenge_id, challenge);
+  assert.equal(result.card.onboarding_version_id, review.onboardingVersionId);
+  assert.equal(result.card.configuration_hash, review.configurationHash);
+  assert.ok(result.csrfHeader && result.csrfToken, 'Missing THS write proof');
+  return {card: result.card, headers: {Cookie: cookie, [result.csrfHeader]: result.csrfToken}};
+}
+
+export async function browserSession(fixture, target, script) {
   let url = new URL(target.pathname + target.search, app), cookie;
   for (let n = 0; n < 12; n++) {
     assert.ok([app, fixture.issuer].includes(url.origin), 'Unexpected login redirect origin');
@@ -130,16 +232,18 @@ async function openCard(fixture, review) {
     }
     assert.equal(page.status, 200, 'THS login failed at ' + url.pathname);
     assert.equal(url.origin, app);
-    assert.equal(url.pathname, ths);
     assert.match(page.headers.get('content-type'), /text\/html/);
-    assert.ok((await page.text()).includes('review.js'), 'THS review page missing');
+    const html = await page.text();
+    if (url.pathname === ths + 'source-api/notices' && url.pathname !== target.pathname) {
+      const resume = target.pathname + target.search;
+      assert.ok(html.includes(`href="${resume}"`), 'THS notices must link to the original challenge');
+      url = new URL(resume, app);
+      continue;
+    }
+    assert.equal(url.pathname, target.pathname);
+    assert.ok(html.includes(script), 'THS review page missing');
     assert.ok(cookie);
-    const result = await json(ths + 'api/' + challenge, {headers: {Cookie: cookie}});
-    assert.equal(result.card.challenge_id, challenge);
-    assert.equal(result.card.onboarding_version_id, review.onboardingVersionId);
-    assert.equal(result.card.configuration_hash, review.configurationHash);
-    assert.ok(result.csrfHeader && result.csrfToken, 'Missing THS write proof');
-    return {card: result.card, headers: {Cookie: cookie, [result.csrfHeader]: result.csrfToken}};
+    return cookie;
   }
   throw new Error('THS login redirect limit exceeded');
 }
@@ -211,7 +315,41 @@ export async function writeCandidate(fixture, {legacyReview, parent, file}) {
       params:{separator:' / '}}]}, 'create-typed');
   const mapping = (await version(fixture, typed)).configuration.semanticMapping;
   assert.equal(mapping.compositions[0].inputs[0].reader,'TEXT_NFC_TRIM_V1');
-  return {review, child, readiness, typed, mapping};
+  return {review, child, readiness, typed, typedFile, mapping};
+}
+
+export async function approveRowProvenance(fixture) {
+  const file = await profile(fixture, 'row-provenance', rowCsv);
+  const draft = await command(fixture, 'create', caps.create, {...file, name: 'CI ROW provenance', owner: 'CI',
+    targetClassIri: type, semanticRefs: [type + '@1'], sourceObjectKeyFields: ['name'],
+    fields: [{fieldName: 'name', extractionDecision: 'INCLUDE', dataAccessLabel: 'OPEN',
+      targetPropertyIri: property, transform: 'IDENTITY'},
+    {fieldName: 'origin', extractionDecision: 'PROVENANCE', dataAccessLabel: 'RESTRICTED',
+      provenance: {type: 'SOURCE_URL', target: 'ROW'}}],
+  }, 'create-row-provenance');
+  const review = await prepare(fixture, draft, 'prepare-row-provenance');
+  const approved = await json(`/api/trusted-human/v1/approval-challenges/${review.challengeId}/review/confirm`, {
+    method: 'POST', headers: {Authorization: 'Bearer ' + fixture.bearer()},
+    body: JSON.stringify({configurationHash: review.configurationHash, expectedVersion: review.lockVersion}),
+  });
+  assert.equal(approved.state, 'APPROVED');
+  return {draft, review};
+}
+
+export async function verifyApprovedRowProvenance(fixture, {draft, review}) {
+  const row = await version(fixture, draft);
+  assert.equal(row.state, 'APPROVED');
+  assert.equal(row.configuration_hash, review.configurationHash);
+  assert.deepEqual(row.configuration.provenanceMappings,
+    [{sourceField: 'origin', type: 'SOURCE_URL', target: 'ROW', dataAccessLabel: 'RESTRICTED'}]);
+}
+
+export async function attemptRowActivation(fixture, {draft}, predecessorHasRowProvenance) {
+  const path = `/api/onboarding/v1/sources/${draft.sourceId}/onboarding-versions/${draft.onboardingVersionId}/activate`;
+  const response = await fetch(app + path, {method: 'POST', headers: {Authorization: 'Bearer ' + fixture.bearer()},
+    redirect: 'manual', signal: AbortSignal.timeout(15000)});
+  const outcome = await response.json();
+  assert.equal(outcome.code, predecessorHasRowProvenance ? 'ONB_PROVENANCE_PUBLICATION_DISABLED' : 'ONB_PERSISTENCE_FAILURE');
 }
 
 export async function verifyReturn(fixture, {legacy, legacyReview, parent, file}, {review, child, readiness, typed, mapping}, predecessorHasDistinctValues) {
@@ -238,11 +376,13 @@ export async function verifyReturn(fixture, {legacy, legacyReview, parent, file}
   // The older V43 predecessor replays the command without the additive D-085 observation fields.
   const additive = new Set(['workflowState', 'reasonCode', 'allowedActions', 'lockVersion']);
   // task-52c derives the proposal requirement from the retained configuration (nothing is stored), so a
-  // predecessor replays the same draft as DRAFT_READY without the derived fields.
+  // predecessor without it replays the same draft as DRAFT_READY without the derived fields. A predecessor
+  // with task-52c (the exact deployed 20e90de) already declared them on its own draft: its replay is unchanged.
   const derived = new Set(['executionProposalRequired', 'missingSections']);
+  const predecessorDerivesProposal = 'executionProposalRequired' in parent;
   const replayed = Object.fromEntries(Object.entries(child)
-    .filter(([key]) => !derived.has(key) && (predecessorHasDistinctValues || !additive.has(key))));
-  if (replayed.reasonCode === 'EXECUTION_PROPOSAL_REQUIRED') replayed.reasonCode = 'DRAFT_READY';
+    .filter(([key]) => (predecessorDerivesProposal || !derived.has(key)) && (predecessorHasDistinctValues || !additive.has(key))));
+  if (!predecessorDerivesProposal && replayed.reasonCode === 'EXECUTION_PROPOSAL_REQUIRED') replayed.reasonCode = 'DRAFT_READY';
   assert.deepEqual(await createDraft(fixture, file, 'PERSONAL', 'create-child'), replayed);
   const prepared = await prepare(fixture, child, 'return-review');
   assert.equal(prepared.state, 'IN_REVIEW');
@@ -255,4 +395,12 @@ export async function verifyReturn(fixture, {legacy, legacyReview, parent, file}
   assert.deepEqual(retained.inferred_schema.map(c => c.distinctValues), [1, 1]);
   assert.equal(retained.distinct_cell_values, undefined);
   return profile(fixture, 'return-profile');
+}
+
+// A new source written by the predecessor after the return, on the file it profiled after the return (task-62h).
+export async function createReturnSource(fixture, file) {
+  const draft = await createDraft(fixture, file, 'OPEN', 'create-return');
+  assert.equal(draft.sourceId, file.sourceId);
+  assert.equal((await version(fixture, draft)).state, 'DRAFT');
+  return draft;
 }

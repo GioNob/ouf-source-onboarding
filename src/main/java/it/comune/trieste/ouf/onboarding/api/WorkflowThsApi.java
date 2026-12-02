@@ -31,6 +31,7 @@ import org.springframework.web.server.ResponseStatusException;
 public class WorkflowThsApi {
   private static final int OWNER_RESPONSE_CHARS=1_048_576;
   private static final int EXPANDED_CARD_BYTES=8*1_048_576;
+  private static final int BATCH_DECISION_BYTES=60*1024;
   private static final Duration OWNER_TIMEOUT=Duration.ofSeconds(15);
   private static final String SEMANTIC_CHALLENGES="/api/trusted-human/v1/semantic-approval-challenges/";
   private record OwnerResponse(int statusCode,String body) {}
@@ -42,11 +43,15 @@ public class WorkflowThsApi {
   public WorkflowThsApi(OAuth2AuthorizedClientService clients,ObjectMapper json,
       @Value("${ouf.workflow.ths.gateway-base-url}") String baseUrl){
     this.clients=clients;this.json=json;
-    gateway=URI.create(baseUrl);
+    gateway=gatewayOrigin(baseUrl);
+  }
+  static URI gatewayOrigin(String baseUrl){
+    URI gateway=URI.create(baseUrl);
     if(gateway.getHost()==null||gateway.getRawUserInfo()!=null||gateway.getRawQuery()!=null||gateway.getRawFragment()!=null
         ||!(gateway.getPath().isEmpty()||"/".equals(gateway.getPath()))
         ||!("https".equals(gateway.getScheme())||"http".equals(gateway.getScheme())&&Set.of("localhost","127.0.0.1").contains(gateway.getHost())))
       throw new IllegalArgumentException("THS_WORKFLOW_GATEWAY_INVALID");
+    return gateway;
   }
   private URI owner(String flow,UUID id,String suffix){
     String path=switch(flow){case "onboarding"->"/api/trusted-human/v1/approval-challenges/"+id+"/review";
@@ -91,13 +96,17 @@ public class WorkflowThsApi {
   }
   @PostMapping("/api/{id}/{action}") public ResponseEntity<String> action(@PathVariable String flow,@PathVariable UUID id,
       @PathVariable String action,@RequestBody byte[] body,HttpServletRequest request)throws Exception{
-    String access=token(request);if(body.length>("onboarding".equals(flow)&&"changes".equals(action)?52*1024:4096))throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
-    JsonNode proposed=json.readTree(body);
-    if(proposed==null||!proposed.isObject())throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
+    String access=token(request);
     if("onboarding".equals(flow)){
+      if(body.length>("changes".equals(action)?52*1024:4096))throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
+      JsonNode proposed=json.readTree(body);
+      if(proposed==null||!proposed.isObject())throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
       boolean budget="budget".equals(action);
-      if(!Set.of("confirm","reject","changes","activate","resume","budget").contains(action)||proposed.size()!=(budget?7:"resume".equals(action)?4:"changes".equals(action)?3:2)
+      boolean comparison="confirm".equals(action) && proposed.has("comparisonFingerprint");
+      if(!Set.of("confirm","reject","changes","activate","resume","budget").contains(action)||proposed.size()!=(budget?7:"resume".equals(action)?4:"changes".equals(action)||comparison?3:2)
           ||!proposed.hasNonNull("configurationHash")||!proposed.has("expectedVersion")
+          ||comparison&&(!proposed.path("comparisonFingerprint").isTextual()
+              ||!proposed.path("comparisonFingerprint").asText().matches("sha256:[a-f0-9]{64}"))
           ||!proposed.get("configurationHash").isTextual()||!proposed.get("configurationHash").asText().matches("sha256:[a-f0-9]{64}")
           ||!proposed.get("expectedVersion").isIntegralNumber()||!proposed.get("expectedVersion").canConvertToLong()||proposed.get("expectedVersion").asLong()<0)
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
@@ -129,6 +138,8 @@ public class WorkflowThsApi {
         var card=json.readTree(current.body());
         if(!(card instanceof ObjectNode ownerCard)||!id.toString().equals(card.path("challenge_id").textValue())
             ||!proposed.get("configurationHash").equals(card.path("configuration_hash"))
+            ||!(comparison ? proposed.path("comparisonFingerprint") : com.fasterxml.jackson.databind.node.MissingNode.getInstance())
+                .equals(card.path("comparisonFingerprint"))
             ||!card.path("lockVersion").isIntegralNumber()||!card.path("lockVersion").canConvertToLong()
             ||proposed.get("expectedVersion").longValue()!=card.path("lockVersion").longValue())
           throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_STALE_CARD");
@@ -138,20 +149,37 @@ public class WorkflowThsApi {
         if(!verifyTerms(ownerCard,access))
           throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_TERMS_UNVERIFIED");
       }
+    }else if("semantic".equals(flow)&&"decision".equals(action)){
+      var current=send(HttpRequest.newBuilder(owner(flow,id,"")).GET(),access);
+      if(current.statusCode()!=200)return upstream(current);
+      var card=json.readTree(current.body());
+      boolean batch=isReviewBatch(card);
+      if(batch&&body.length>BATCH_DECISION_BYTES)throw invalidReview();
+      if(!batch&&body.length>4096)throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
+      JsonNode proposed;
+      if(batch){
+        try{proposed=json.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(body);}
+        catch(com.fasterxml.jackson.core.JsonProcessingException malformed){throw invalidReview();}
+      }else proposed=json.readTree(body);
+      if(proposed==null||!proposed.isObject())throw invalidReview();
+      if(!proposed.path("expectedContentHash").isTextual()||!proposed.get("expectedContentHash").asText().matches("[a-f0-9]{64}"))throw invalidReview();
+      if(batch){
+        var items=proposed.path("items");
+        var count=card.path("itemCount");
+        if(!count.isIntegralNumber()||!count.canConvertToInt()||!items.isArray()||items.size()!=count.intValue())throw invalidReview();
+      }else if(proposed.size()!=2||!Set.of("APPROVED","REJECTED").contains(proposed.path("decision").asText("")))throw invalidReview();
+      if(!proposed.get("expectedContentHash").equals(card.path("target_content_hash")))
+        throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_STALE_CARD");
+      if(!batch)body=json.writeValueAsBytes(Map.of("decision",proposed.get("decision").asText()));
+    }else if("semantic".equals(flow)&&"publish".equals(action)){
+      // Semantic authorizes publication and rejects batch challenges on the publish route.
+      if(body.length>4096)throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
+      JsonNode proposed=json.readTree(body);
+      if(proposed==null||!proposed.isObject()||proposed.size()!=2
+          ||!proposed.path("approvalDecisionId").isTextual()||!proposed.get("approvalDecisionId").asText().matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+          ||!proposed.path("contentHash").isTextual()||!proposed.get("contentHash").asText().matches("[a-f0-9]{64}"))throw invalidReview();
     }else{
-      if(!"semantic".equals(flow)||!Set.of("decision","publish").contains(action))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
-      if("decision".equals(action)){
-        if(proposed.size()!=2||!proposed.hasNonNull("expectedContentHash")||!proposed.hasNonNull("decision")
-            ||!proposed.get("expectedContentHash").isTextual()||!proposed.get("expectedContentHash").asText().matches("[a-f0-9]{64}")
-            ||!proposed.get("decision").isTextual()||!Set.of("APPROVED","REJECTED").contains(proposed.get("decision").asText()))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
-        var current=send(HttpRequest.newBuilder(owner(flow,id,"")).GET(),access);
-        if(current.statusCode()!=200)return upstream(current);
-        if(!Objects.equals(proposed.get("expectedContentHash").asText(),json.readTree(current.body()).path("target_content_hash").asText()))
-          throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_STALE_CARD");
-        body=json.writeValueAsBytes(Map.of("decision",proposed.get("decision").asText()));
-      }else if(proposed.size()!=2||!proposed.hasNonNull("approvalDecisionId")||!proposed.hasNonNull("contentHash")
-          ||!proposed.get("approvalDecisionId").isTextual()||!proposed.get("approvalDecisionId").asText().matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
-          ||!proposed.get("contentHash").isTextual()||!proposed.get("contentHash").asText().matches("[a-f0-9]{64}"))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
+      throw invalidReview();
     }
     var builder=HttpRequest.newBuilder(owner(flow,id,"/"+action)).header("Content-Type","application/json")
         .POST(HttpRequest.BodyPublishers.ofByteArray(body));
@@ -182,12 +210,21 @@ public class WorkflowThsApi {
       throw failure;
     }
     String body=received.toString(StandardCharsets.UTF_8);
-    if(body.length()>OWNER_RESPONSE_CHARS && !(response.statusCode()==200 && (onboardingCard||semanticCard&&isValueMapCard(body))))
+    if(body.length()>OWNER_RESPONSE_CHARS && !(response.statusCode()==200 && (onboardingCard||semanticCard&&isExpandedSemanticCard(body))))
       throw responseTooLarge();
     return new OwnerResponse(response.statusCode(),body);
   }
-  private boolean isValueMapCard(String body){
-    try{return "VALUE_MAP".equals(json.readTree(body).path("artifact_type").textValue());}
+  private static ResponseStatusException invalidReview(){
+    return new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
+  }
+  private static boolean isReviewBatch(JsonNode card){
+    return "REVIEW_BATCH".equals(card.path("kind").textValue());
+  }
+  private boolean isExpandedSemanticCard(String body){
+    try{
+      var card=json.readTree(body);
+      return isReviewBatch(card)||"VALUE_MAP".equals(card.path("artifact_type").textValue());
+    }
     catch(com.fasterxml.jackson.core.JsonProcessingException failure){return false;}
   }
   private static ResponseStatusException responseTooLarge(){
