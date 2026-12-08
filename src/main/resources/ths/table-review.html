@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>OUF · Revisione della tabella</title>
+  <link rel="stylesheet" href="review.css">
+  <script src="review.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>Rivedi la mappatura della tabella</h1>
+  <p>Controlla che cosa rappresenta ogni riga e come verrà usata ciascuna colonna della fonte.
+    Sottometti la mappatura per fissare le scelte. Dopo le eventuali decisioni sui termini Semantic,
+    conferma la mappatura e torna nella conversazione OUF per proseguire con la fonte.</p>
+  <p id="status" role="status">Caricamento della scheda…</p>
+  <button id="refresh" type="button">Aggiorna la scheda</button>
+  <fieldset id="view" disabled hidden>
+    <legend>Mappatura proposta</legend>
+    <section id="row-class" aria-labelledby="class-title">
+      <h2 id="class-title">Che cosa rappresenta una riga</h2>
+      <div id="class-content"></div>
+    </section>
+    <section aria-labelledby="columns-title">
+      <h2 id="columns-title">Colonne della fonte</h2>
+      <p>Una voce da verificare segnala prove mancanti, una domanda aperta o una scelta ancora da verificare.</p>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Mappatura per colonna">
+        <table>
+          <caption id="page-label"></caption>
+          <thead><tr><th scope="col">Colonna ed esempi</th><th scope="col">Uso proposto</th>
+            <th scope="col">Prove e lacune</th><th scope="col">Modifiche</th></tr></thead>
+          <tbody id="columns"></tbody>
+        </table>
+      </div>
+      <nav aria-label="Pagine delle colonne">
+        <button id="previous" type="button">Pagina precedente</button>
+        <button id="next" type="button">Pagina successiva</button>
+      </nav>
+    </section>
+    <section id="semantic" aria-labelledby="semantic-title" hidden>
+      <h2 id="semantic-title">Revisioni Semantic</h2>
+      <div id="semantic-content"></div>
+    </section>
+    <section id="receipt" aria-label="Ricevute delle decisioni Semantic" hidden></section>
+    <section aria-labelledby="mapping-title">
+      <h2 id="mapping-title">Decisione sulla mappatura</h2>
+      <p id="mapping-state"></p>
+      <button id="submit" type="button" hidden>Sottometti la mappatura</button>
+      <button id="confirm" type="button" hidden>Conferma la mappatura</button>
+    </section>
+  </fieldset>
+</main>
+</body>
+</html>

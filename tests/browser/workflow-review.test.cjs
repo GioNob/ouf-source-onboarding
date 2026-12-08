@@ -5,6 +5,139 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {chromium}=require('playwright');
 
+test('table review keeps 32 columns and per-item Semantic receipts in one visit', async () => {
+  const assets = require('./ths-asset.cjs');
+  const server = http.createServer((req, res) => {
+    const name = req.url.split('?')[0].endsWith('/review.js') ? 'table-review.js'
+      : req.url.endsWith('/review.css') ? 'table-review.css' : 'table-review.html';
+    const type = name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html';
+    res.setHeader('Content-Type', type + ';charset=UTF-8');
+    res.end(assets(name));
+  });
+  let browser;
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    browser = await chromium.launch({headless: true});
+    const page = await browser.newPage();
+    const errors = [], posts = [], reads = [];
+    const hash = 'a'.repeat(64), mappingHash = 'sha256:mapping', challenge = 'batch-1';
+    const terms = [1, 2].map(position => ({
+      position, revision_id: 'revision-' + position, semantic_id: 'urn:ex:term-' + position,
+      label_json: {it: 'Termine ' + position}
+    }));
+    let revision = 1, phase = 'DRAFT', disabled = false, semanticRequired = false, receipt;
+    page.on('pageerror', error => errors.push(error.message));
+    await page.route('**/table-review/api/**', async route => {
+      const request = route.request(), url = new URL(request.url()), action = url.pathname.split('/').pop();
+      if (request.method() === 'POST') {
+        const body = request.postDataJSON();
+        posts.push({action, body, csrf: request.headers()['x-csrf-token']});
+        revision++;
+        if (action === 'patch' && posts.length === 1)
+          return route.fulfill({status: 409, json: {code: 'TABLE_REVIEW_REVISION_CONFLICT'}});
+        if (action === 'submit') {
+          phase = 'SUBMITTED';
+          semanticRequired = disabled = true;
+        }
+        if (action === 'decision') {
+          receipt = {items: body.items.map(item => ({...item,
+            ...(item.decision === 'APPROVED' ? {publication: {publicationSetId: 'pub-1'}} : {})}))};
+          return route.fulfill({json: receipt});
+        }
+        if (action === 'confirm') phase = 'CONFIRMED';
+        return route.fulfill({json: {revision}});
+      }
+      if (action === 'semantic') {
+        if (disabled) return route.fulfill({status: 409, json: {code: 'SEM_REVIEW_BATCH_DISABLED'}});
+        const items = receipt ? terms.map((term, i) => ({...term, ...receipt.items[i]})) : terms;
+        const card = {challenge_id: challenge, status: receipt ? 'DECIDED' : 'OPEN',
+          target_content_hash: hash, expires_at: '2999-01-01T00:00:00Z', items};
+        return route.fulfill({json: {tableRevision: revision, decisionBytes: 61440,
+          semantic: {allowedActions: ['DECIDE'], card}}});
+      }
+      const cursor = url.searchParams.get('cursor');
+      reads.push(cursor);
+      const offset = cursor ? Number(cursor.slice(1)) : 0;
+      const items = Array.from({length: 8}, (_, i) => {
+        const ordinal = offset + i;
+        const kind = ['CANDIDATE', 'PUBLISHED', 'GROUP', 'NATIVE_KEY', 'CODELIST', 'PROPOSE', 'EXCLUDE', 'OPEN'][i];
+        return {ordinal, name: 'colonna_' + ordinal, dataType: 'testo', examples: ['<img src=x>'],
+          evidence: ['Tipo verificato'], gaps: i === 0 ? ['Dominio assente'] : [],
+          disposition: {kind, ...(i === 0 ? {preferred: {termRef: 'urn:preferred'},
+            alternatives: [{termRef: 'urn:alternative', assessRef: 'fit-1', verdict: 'FIT'}]} : {})}};
+      });
+      return route.fulfill({headers: {'X-OUF-Review-Actor': 'b'.repeat(64)}, json: {
+        csrfHeader: 'X-CSRF-TOKEN', csrfToken: 'table-csrf',
+        card: {tableReviewId: 'table-32', revision, phase, counts: {total: 32}, items,
+          semanticReviewRequired: semanticRequired, nextCursor: offset < 24 ? '@' + (offset + 8) : undefined,
+          rowClass: {preferred: {classRef: 'urn:site', label: 'Sede'}, alternatives: [{classRef: 'urn:org', label: 'Istituto'}]},
+          mappingHash, allowedActions: phase === 'DRAFT' ? ['patch', 'submit'] : phase === 'SUBMITTED' ? ['confirm'] : []}
+      }});
+    });
+    await page.goto(`http://127.0.0.1:${server.address().port}/trusted-human/table-review/?tableReviewId=table-32`);
+    for (let index = 0; index < 4; index++) {
+      await page.getByText(`Pagina ${index + 1} · 8 colonne · 32 colonne nella tabella`, {exact: true}).waitFor();
+      assert.equal(await page.locator('#columns tr').count(), 8);
+      assert.deepEqual(await page.locator('#columns th').evaluateAll(nodes =>
+        nodes.map(node => node.firstChild.textContent)), Array.from({length: 8}, (_, i) => 'colonna_' + (index * 8 + i)));
+      if (index < 3) await page.getByRole('button', {name: 'Pagina successiva'}).click();
+    }
+    assert.deepEqual(reads, [null, '@8', '@16', '@24']);
+    assert.equal(posts.length, 0);
+    assert.equal(await page.locator('#columns img').count(), 0);
+    await page.locator('#columns').getByText('Dominio assente').waitFor();
+    await page.getByLabel('Classe alternativa').selectOption('urn:org');
+    await page.getByRole('button', {name: 'Cambia classe'}).click();
+    await page.getByRole('status').filter({hasText: 'Scheda riletta'}).waitFor();
+    assert.deepEqual(posts[0].body.changes, [{action: 'SELECT_ROW_CLASS', classRef: 'urn:org'}]);
+    assert.equal(posts[0].body.expectedRevision, 1);
+    const first = page.locator('#columns tr').first();
+    await first.getByLabel('Termine alternativo').selectOption('fit-1');
+    await first.getByRole('button', {name: 'Applica l’alternativa'}).click();
+    await page.getByRole('status').filter({hasText: 'Mappatura aggiornata'}).waitFor();
+    assert.deepEqual(posts[1].body.changes, [{ordinal: 0, action: 'SELECT_ALTERNATIVE', assessRef: 'fit-1'}]);
+    await first.getByLabel('Motivo o modifica da chiedere').fill('Solo provenienza');
+    await first.getByRole('button', {name: 'Escludi la colonna'}).click();
+    await page.getByRole('status').filter({hasText: 'Mappatura aggiornata'}).waitFor();
+    assert.deepEqual(posts[2].body.changes, [{ordinal: 0, action: 'EXCLUDE', reason: 'Solo provenienza'}]);
+    await page.getByRole('button', {name: 'Sottometti la mappatura'}).click();
+    await page.locator('#semantic-content').getByText(/Il lotto Semantic è disattivato/).waitFor();
+    assert.equal(await page.getByRole('button', {name: 'Conferma la mappatura'}).isDisabled(), true);
+    assert.deepEqual(posts.map(post => post.action), ['patch', 'patch', 'patch', 'submit']);
+
+    disabled = false;
+    await page.getByRole('button', {name: 'Aggiorna la scheda'}).click();
+    await page.getByLabel('Decisione per la voce 1').selectOption('APPROVED');
+    await page.getByLabel('Decisione per la voce 2').selectOption('CHANGES_REQUESTED');
+    const decide = page.getByRole('button', {name: 'Invia le decisioni Semantic'});
+    assert.equal(await decide.isDisabled(), true);
+    await page.getByLabel('Commento per la voce 2').fill('Precisa il dominio');
+    await decide.click();
+    await page.getByRole('status').filter({hasText: 'Decisioni Semantic registrate'}).waitFor();
+    assert.deepEqual(posts[4].body, {expectedContentHash: hash, items: [
+      {position: 1, revisionId: 'revision-1', decision: 'APPROVED'},
+      {position: 2, revisionId: 'revision-2', decision: 'CHANGES_REQUESTED', comment: 'Precisa il dominio'}
+    ]});
+    await page.locator('#semantic-content').getByText('Ricevuta · revisione revision-1').waitFor();
+    await page.locator('#semantic-content').getByText('Ricevuta · revisione revision-2').waitFor();
+    assert.equal(await page.getByRole('button', {name: 'Conferma la mappatura'}).isDisabled(), true);
+
+    // The owner supplies a new frozen mapping that needs only published terms.
+    semanticRequired = false;
+    revision++;
+    await page.getByRole('button', {name: 'Aggiorna la scheda'}).click();
+    await page.getByRole('button', {name: 'Conferma la mappatura'}).click();
+    await page.getByText('Mappatura confermata. Torna nella conversazione OUF per proseguire.').waitFor();
+    assert.deepEqual(posts[5].body, {expectedRevision: revision - 1, commandKey: posts[5].body.commandKey, mappingHash});
+    assert.ok(posts.every(post => post.csrf === 'table-csrf'));
+    assert.equal(new Set(posts.filter(post => post.body.commandKey).map(post => post.body.commandKey)).size, 5);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser?.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
 test('workflow HUMAN UI makes no automatic decisions and resumes exact approval before publication',async t=>{
   const root=path.resolve('src/main/resources/ths');
   let sessionExpired=false,returnPage;
