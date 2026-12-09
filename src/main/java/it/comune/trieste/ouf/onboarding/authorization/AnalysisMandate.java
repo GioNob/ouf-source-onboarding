@@ -108,13 +108,16 @@ public final class AnalysisMandate {
 
     private boolean validTarget() {
       if (unitProfileRef == null) return uuid(assetId);
-      return (assetId == null || assetId.isEmpty()) && unitProfileRef.unitRef().startsWith("collection:")
-          && unitProfileRef.profileId().toString().equals(profileId)
+      String unit = unitProfileRef.unitRef();
+      // Reference already validates the canonical ordinal for sheets and collections.
+      boolean validAsset = unit.startsWith("collection:") ? assetId == null || assetId.isEmpty()
+          : uuid(assetId) && (unit.equals("table:0") || unit.startsWith("sheet:"));
+      return validAsset && unitProfileRef.profileId().toString().equals(profileId)
           && unitProfileRef.schemaHash().equals("sha256:" + schemaHash);
     }
 
     Binding binding() {
-      return new Binding(analysisId, unitProfileRef == null ? assetId : "", profileId, schemaHash, issuer,
+      return new Binding(analysisId, assetId == null ? "" : assetId, profileId, schemaHash, issuer,
           tenant, subject, client, workload, startRef, commandKey, policyEpoch, sorted(scope), unitProfileRef);
     }
   }
@@ -165,6 +168,8 @@ public final class AnalysisMandate {
                  String tenant, String subject, String client, String workload, String startRef,
                  String commandKey, String policyEpoch, List<String> scope,
                  @JsonInclude(JsonInclude.Include.NON_NULL) Reference unitProfileRef) {
+    boolean api() { return assetId.isEmpty(); }
+
     boolean samePlan(Binding other) {
       return analysisId.equals(other.analysisId) && assetId.equals(other.assetId) && profileId.equals(other.profileId)
           && schemaHash.equals(other.schemaHash) && Objects.equals(unitProfileRef, other.unitProfileRef)

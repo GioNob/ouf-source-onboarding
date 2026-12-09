@@ -14,7 +14,10 @@ const policyEpoch = 'a'.repeat(64);
 const workload = 'ci-mcp';
 const port = 8443;
 
-export async function startMandateFixture(work, fixture, sql, apiPin) {
+export async function startMandateFixture(work, fixture, sql, apiPin, fileUnit) {
+  const {profileId, profileVersion, unitRef, schemaHash} = fileUnit;
+  const filePin = {profileId, profileVersion, unitRef, schemaHash};
+  const fileAsset = fileUnit.origin.assetId;
   const openssl = (...args) => execFileSync('openssl', args, {cwd: work, stdio: 'pipe', timeout: 10_000});
   openssl('req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
     '-subj', '/CN=OUF CI CA', '-keyout', 'mandate-ca.key', '-out', 'mandate-ca.crt');
@@ -54,9 +57,13 @@ export async function startMandateFixture(work, fixture, sql, apiPin) {
         assert.deepEqual(unitProfileRef, apiPin);
         assert.equal(profileId, apiPin.profileId);
         assert.equal(schemaHash, apiPin.schemaHash.slice(7));
+      } else if (unitProfileRef !== undefined) {
+        assert.deepEqual(unitProfileRef, filePin);
+        assert.equal(assetId, fileAsset);
+        assert.equal(profileId, filePin.profileId);
+        assert.equal(schemaHash, filePin.schemaHash.slice(7));
       } else {
         assert.match(assetId, /^[0-9a-f-]{36}$/);
-        assert.equal(unitProfileRef, undefined);
       }
       Object.assign(evidence, {active: true, allowed: true});
       if (query.action === 'revoke') {
@@ -147,8 +154,9 @@ export async function startMandateFixture(work, fixture, sql, apiPin) {
     return sql(`select to_jsonb(m)::text from ouf_authorization.${table} m where mandate_ref='${view.mandateRef}'`);
   }
 
-  const fileTable = 'analysis_mandate', apiTable = 'analysis_mandate_api';
+  const fileTable = 'analysis_mandate', apiTable = 'analysis_mandate_api', fileUnitTable = 'analysis_mandate_file_unit';
   let file, fileBody, api, apiBody, retainedApi, returnedFile;
+  let pinnedFile, pinnedFileBody, retainedPinnedFile;
   return {
     properties, mounts, ready: () => https('/actuator/health/readiness', 'GET', undefined, {}, 2000),
     close: () => server.close(),
@@ -164,8 +172,14 @@ export async function startMandateFixture(work, fixture, sql, apiPin) {
       assert.equal(JSON.parse(retainedApi).unit_ref, apiPin.unitRef);
       assert.equal(JSON.parse(retainedApi).profile_version, apiPin.profileVersion);
       assert.equal(row(fileTable, api), '');
+      pinnedFileBody = issueBody({assetId: fileAsset, profileId, schemaHash: schemaHash.slice(7), unitProfileRef: filePin});
+      pinnedFile = await call('issue', pinnedFileBody);
+      await assertAdmissionReceipt(pinnedFile);
+      retainedPinnedFile = row(fileUnitTable, pinnedFile);
+      assert.equal(JSON.parse(retainedPinnedFile).unit_ref, unitRef);
       delete fileBody.proof;
       delete apiBody.proof;
+      delete pinnedFileBody.proof;
     },
     async verifyReturn(candidateProfile) {
       assert.deepEqual(await call('read', target(file)), file);
@@ -173,6 +187,14 @@ export async function startMandateFixture(work, fixture, sql, apiPin) {
       assert.deepEqual(await admit(file), file);
       assert.equal((await call('read', target(api), 404)).code, 'MANDATE_NOT_FOUND');
       assert.equal((await admit(api, 404)).code, 'MANDATE_NOT_FOUND');
+      assert.equal((await call('read', target(pinnedFile), 404)).code, 'MANDATE_NOT_FOUND');
+      assert.equal((await admit(pinnedFile, 404)).code, 'MANDATE_NOT_FOUND');
+      const competingAnalysis = {...fileIssueBody(candidateProfile), analysisId: pinnedFile.analysisId};
+      assert.equal((await call('issue', competingAnalysis, 500)).code, 'REGISTRY_FAILURE');
+      const competingKey = {...fileIssueBody(candidateProfile), commandKey: pinnedFileBody.commandKey,
+        issueKey: pinnedFileBody.issueKey};
+      assert.equal((await call('issue', competingKey, 500)).code, 'REGISTRY_FAILURE');
+      assert.equal(row(fileUnitTable, pinnedFile), retainedPinnedFile);
 
       // This fresh issue goes through the V56 insert trigger with the predecessor's binary.
       const newIssue = fileIssueBody(candidateProfile);
@@ -196,6 +218,8 @@ export async function startMandateFixture(work, fixture, sql, apiPin) {
       assert.equal(revoked.state, 'REVOKED');
       assert.equal(revoked.version, api.version + 1);
       assert.equal((await admit(api, 403)).code, 'MANDATE_REVOKED');
+      assert.deepEqual(await call('issue', pinnedFileBody), pinnedFile);
+      await assertAdmissionReceipt(pinnedFile);
     },
   };
 }
