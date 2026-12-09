@@ -17,14 +17,18 @@ if [[ "${1:-}" == --warm-sdk-maven ]]; then
   maven_image=$(awk '$1 == "FROM" && $3 == "AS" && $4 == "build" { print $2; exit }' Dockerfile)
   test -n "$maven_image"
   mkdir -p "$sdk_maven"
+  find "$sdk_maven" -type f \( -name '*.lastUpdated' -o -name '*.part' -o -name '*.part.lock' \) -delete
   # Write repository provenance with the same Maven Resolver as the image builds.
   # Share external dependencies. Each image installs its SDK from its own verified sources.
   exec docker run --rm --user "$(id -u):$(id -g)" \
     --env HOME=/tmp --env "MAVEN_OPTS=-Duser.home=/tmp ${central_retry_opts[*]}" \
     --mount "type=bind,source=$PWD,target=/build" \
     --mount "type=bind,source=$(realpath "$sdk_maven"),target=/maven-repository" \
-    --workdir /build --entrypoint bash "$maven_image" scripts/install-authorization-sdk.sh \
-    -Dmaven.repo.local=/maven-repository -Dmaven.install.skip=true
+    --workdir /build --entrypoint bash "$maven_image" -ec '
+      bash scripts/install-authorization-sdk.sh -Dmaven.repo.local=/maven-repository -Dmaven.install.skip=true
+      timeout --signal=TERM --kill-after=5s 30s mvn -B -ntp -o -f authorization-sdk/pom.xml \
+        -Dmaven.repo.local=/maven-repository validate
+    '
 fi
 
 deployed_ref=1ecfa0a01bb9309dbc5ea75f45662c94b5c69398
