@@ -16,9 +16,12 @@ COPY --from=build /build/target/source-onboarding-*.jar /application.jar
 FROM eclipse-temurin:21-jre@sha256:0b99b3376fbb50dbf9c0af8535fdd5b8eb0d3fdfc8b1e4967f383b6919f6901a
 # USN-8996-1: patch APT before using the runtime image; retries=0 mitigates
 # CVE-2026-109518 during the update itself. No live host packages are changed.
+# CVE-2026-136270: patch glibc in the runtime image.
 RUN sed -i -E 's#http://(archive|security)\.ubuntu\.com/#https://\1.ubuntu.com/#g' /etc/apt/sources.list.d/ubuntu.sources \
  && apt-get -o Acquire::Retries=0 update --error-on=any \
  && apt-get -o Acquire::Retries=0 install -y --no-install-recommends --only-upgrade apt=3.2.1ubuntu0.1 libapt-pkg7.0=3.2.1ubuntu0.1 \
+      libc6=2.43-2ubuntu2.8 libc-bin=2.43-2ubuntu2.8 \
+      libc-gconv-modules-extra=2.43-2ubuntu2.8 locales=2.43-2ubuntu2.8 \
  && rm -rf /var/lib/apt/lists/*
 # Java is the sole entrypoint; the base-image Pebble Go supervisor is unused.
 RUN rm -f /usr/bin/pebble
