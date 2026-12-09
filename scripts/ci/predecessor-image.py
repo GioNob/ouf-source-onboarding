@@ -1,4 +1,4 @@
-"""Verify the pinned module CI artifact and return its loaded Docker image ID."""
+"""Verify the pinned Onboarding release asset and return its loaded Docker image ID."""
 import hashlib
 import json
 import os
@@ -26,38 +26,26 @@ def sha256(path):
 
 
 def load_predecessor(work):
-    module = os.environ["PREDECESSOR_MODULE"]
-    repository, prefix, image_name = {
-        "onboarding": ("GioNob/ouf-source-onboarding", "source-onboarding", "ouf-source-onboarding"),
-        "ingestion": ("GioNob/ouf-ingestion-runtime", "ingestion", "ouf-ingestion")
-    }[module]
+    repository = "GioNob/ouf-source-onboarding"
     commit = os.environ["PREDECESSOR_COMMIT"]
     run = os.environ["PREDECESSOR_RUN"]
-    artifact = os.environ["PREDECESSOR_ARTIFACT"]
+    release = os.environ["PREDECESSOR_RELEASE"]
     image = os.environ["PREDECESSOR_IMAGE_ID"]
-    tree = output("git", "-C", os.environ.get("PREDECESSOR_CHECKOUT", "."), "rev-parse", "--verify", commit + "^{tree}")
+    tree = output("git", "rev-parse", "--verify", commit + "^{tree}")
 
-    endpoint = f"repos/{repository}/actions/artifacts/{artifact}"
-    metadata = json.loads(output("gh", "api", endpoint))
-    require(metadata["id"] == int(artifact) and
-            metadata["name"] == f"{prefix}-governed-image-{run}" and
-            metadata["expired"] is False, "Wrong or expired predecessor artifact")
-    producer = metadata["workflow_run"]
-    require(producer["id"] == int(run) and producer["head_sha"] == commit,
-            "Artifact producer run or PR head mismatch")
-
-    bundle = work / "artifact.zip"
-    with bundle.open("wb") as stream:
-        subprocess.run(["gh", "api", endpoint + "/zip"], stdout=stream, check=True)
+    asset = f"source-onboarding-governed-image-{run}.zip"
+    bundle = work / asset
+    subprocess.run(["gh", "release", "download", release, "--repo", repository,
+                    "--pattern", asset, "--dir", work], check=True, stdout=sys.stderr)
     require(sha256(bundle) == os.environ["PREDECESSOR_ZIP_SHA256"],
-            "Governed artifact ZIP checksum mismatch")
+            "Governed release ZIP checksum mismatch")
 
     archive = work / "image.tar.gz"
     with ZipFile(bundle) as files:
         manifest = json.loads(files.read("manifest.json"))
         revision = manifest["testedCommit"]  # PR test merge, distinct from the reviewed head.
-        tag = f"{image_name}:{revision}"
-        require(manifest["schema"] == f"ouf.{module}-tested-image.v1" and
+        tag = f"ouf-source-onboarding:{revision}"
+        require(manifest["schema"] == "ouf.onboarding-tested-image.v1" and
                 manifest["repository"] == repository, "Unexpected image producer")
         require(manifest["reviewedSourceCommit"] == commit and manifest["testedTree"] == tree and
                 manifest["workflowRunId"] == run, "Predecessor commit, tree or run mismatch")

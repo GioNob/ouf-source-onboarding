@@ -7,12 +7,12 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
   java21-postgresql17:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # The pinned Ingestion rebuild has its own 15-minute budget.
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:17-alpine
@@ -28,6 +28,7 @@ jobs:
       OUF_ONB_DB_URL: jdbc:postgresql://127.0.0.1:5432/ouf_onboarding
       OUF_ONB_DB_USER: ouf_onboarding
       OUF_ONB_DB_PASSWORD: ci-only-password
+      INGESTION_PREDECESSOR_COMMIT: c91d215202dcfb15ba6688bad912f1e37fb91d0a
       # The job deadline stops long Retry-After waits before Resolver 2 can retry early.
       MAVEN_OPTS: >-
         -Dmaven.wagon.http.connectionTimeout=10000 -Dmaven.wagon.http.readTimeout=30000 -Djava.net.preferIPv4Stack=true
@@ -99,7 +100,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: GioNob/ouf-ingestion-runtime
-          ref: c91d215202dcfb15ba6688bad912f1e37fb91d0a
+          ref: ${{ env.INGESTION_PREDECESSOR_COMMIT }}
           path: .pairwise/ingestion-predecessor
           persist-credentials: false
       - name: Validate owner transitions against ouf.next-step.v1
@@ -114,19 +115,10 @@ jobs:
               for step in json.loads((Path('target') / filename).read_text()):
                   validator.validate(step)
           PY
-      - name: Acquire the governed Ingestion image of PR 56
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PREDECESSOR_MODULE: ingestion
-          PREDECESSOR_CHECKOUT: .pairwise/ingestion-predecessor
-          PREDECESSOR_COMMIT: c91d215202dcfb15ba6688bad912f1e37fb91d0a
-          PREDECESSOR_RUN: '45081139778'
-          PREDECESSOR_ARTIFACT: '14778050143'
-          PREDECESSOR_ZIP_SHA256: 5a57d5c6c004bc0055e1beac2f486b4a7b08bb30317c24131f995a7687dad0d1
-          PREDECESSOR_IMAGE_ID: sha256:74b45fdaa20640436c8df144815826f7f2129f8d50d3277a9d161357f15e49e1
+      - name: Rebuild the Ingestion predecessor from pinned sources
         id: ingestion
-        run: python3 scripts/ci/predecessor-image.py >> "$GITHUB_OUTPUT"
-      - name: Reject the candidate COLLECTION with the deployed Ingestion mapper
+        run: timeout --signal=TERM --kill-after=10s 15m bash scripts/ci/ingestion-predecessor.sh >> "$GITHUB_OUTPUT"
+      - name: Reject the candidate COLLECTION with the pinned Ingestion mapper
         env:
           PREDECESSOR_IMAGE_ID: ${{ steps.ingestion.outputs.image }}
         run: bash scripts/ci/collection-predecessor.sh
