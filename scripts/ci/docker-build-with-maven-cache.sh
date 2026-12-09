@@ -9,7 +9,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # Inject CI settings into the Maven stage, including when building an archived revision.
-awk '
+awk -v offline="${CI_MAVEN_OFFLINE:-false}" '
   BEGIN {
     cache_mount = "--mount=type=cache,id=${CI_MAVEN_CACHE_ID},target=/root/.m2/repository"
   }
@@ -19,6 +19,7 @@ awk '
     print "ARG MAVEN_OPTS"
     print "ARG CI_MAVEN_CACHE_ID"
     print "ENV MAVEN_OPTS=\"${MAVEN_OPTS} -Dmaven.repo.local=/root/.m2/repository\""
+    if (offline == "true") print "ENV MAVEN_ARGS=--offline"
     print "RUN " cache_mount " --mount=type=bind,from=maven-repository,target=/ci-maven-seed cp -a /ci-maven-seed/. /root/.m2/repository/"
     maven_stage = 1
     next
@@ -35,7 +36,7 @@ awk '
   }
   toupper($1) == "RUN" && maven_stage {
     sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+/, "")
-    print "RUN " cache_mount " " $0
+    print "RUN " (offline == "true" ? "--network=none " : "") cache_mount " " $0
     next
   }
   { print }
