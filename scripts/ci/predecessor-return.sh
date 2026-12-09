@@ -12,21 +12,6 @@ central_retry_opts=(
   -Daether.connector.http.retryHandler.intervalMax.central=300000
 )
 
-if [[ "${1:-}" == --warm-sdk-maven ]]; then
-  sdk_maven=${2:?Missing SDK Maven repository path}
-  maven_image=$(awk '$1 == "FROM" && $3 == "AS" && $4 == "build" { print $2; exit }' Dockerfile)
-  test -n "$maven_image"
-  mkdir -p "$sdk_maven"
-  # Write repository provenance with the same Maven Resolver as the image builds.
-  # Share external dependencies. Each image installs its SDK from its own verified sources.
-  exec docker run --rm --user "$(id -u):$(id -g)" \
-    --env HOME=/tmp --env "MAVEN_OPTS=-Duser.home=/tmp ${central_retry_opts[*]}" \
-    --mount "type=bind,source=$PWD,target=/build" \
-    --mount "type=bind,source=$(realpath "$sdk_maven"),target=/maven-repository" \
-    --workdir /build --entrypoint bash "$maven_image" scripts/install-authorization-sdk.sh \
-    -Dmaven.repo.local=/maven-repository -Dmaven.install.skip=true
-fi
-
 deployed_ref=1ecfa0a01bb9309dbc5ea75f45662c94b5c69398
 ref=${PREDECESSOR:-$deployed_ref}
 [[ "$ref" =~ ^[0-9a-fA-F]{7,40}$ ]] || { echo 'Expected a predecessor commit SHA' >&2; exit 1; }
@@ -41,10 +26,10 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cache_build="$(dirname "${BASH_SOURCE[0]}")/docker-build-with-maven-cache.sh"
 
-central_parent_pom() {
-  # Limit recovery to Maven Central parent POM resolution.
+central_model_pom() {
+  # Limit recovery to rate-limited parent and import POMs from Maven Central.
   local coordinates group artifact version
-  coordinates=$(sed -nE 's/^.*\[FATAL\] Non-resolvable parent POM .*Could not transfer artifact ([[:alnum:]_.-]+:[[:alnum:]_.-]+:pom:[[:alnum:]_.-]+) from\/to central \(https:\/\/repo\.maven\.apache\.org\/maven2\): status code: 429,.*$/\1/p' "$1" | sort -u)
+  coordinates=$(sed -nE 's/^.*\[(ERROR|FATAL)\][[:space:]]+Non-resolvable (parent|import) POM[ :].*Could not transfer artifact ([[:alnum:]_.-]+:[[:alnum:]_.-]+:pom:[[:alnum:]_.-]+) from\/to central \(https:\/\/repo\.maven\.apache\.org\/maven2\): status code: 429,.*$/\3/p' "$1" | sort -u)
   [[ "$coordinates" =~ ^([[:alnum:]_-]+\.)*[[:alnum:]_-]+:[[:alnum:]_][[:alnum:]_.-]*:pom:[[:alnum:]_][[:alnum:]_.-]*$ ]] || return 1
   IFS=: read -r group artifact _ version <<< "$coordinates"
   printf 'https://repo.maven.apache.org/maven2/%s/%s/%s/%s-%s.pom\n' "${group//./\/}" "$artifact" "$version" "$artifact" "$version"
@@ -82,13 +67,8 @@ wait_for_central() {
 build_revision() {
   local sha=$1 dir="$work/$1"
   local pom image deadline remaining
-  local -a status build
-  local -a build_args=(--progress=plain --iidfile "$dir.iid" --label "org.opencontainers.image.revision=$sha")
-  if [[ ${GITHUB_ACTIONS:-} == true ]]; then
-    build=(bash "$cache_build" "$dir" "${build_args[@]}")
-  else
-    build=(docker build --build-arg MAVEN_OPTS "${build_args[@]}" "$dir")
-  fi
+  local -a status
+  local -a prepare=(bash "$cache_build" "$dir" --progress=plain --target build)
   local package_step='RUN timeout --signal=TERM --kill-after=30s 15m mvn -B -ntp -DskipTests package'
   local helper=scripts/ci/package-container.sh
   mkdir "$dir"
@@ -113,26 +93,33 @@ build_revision() {
 PATCH
     fi
   fi
-  # predecessor-central-parent.v1 allows one rebuild in a 30-minute per-revision
-  # budget. This keeps recovery bounded inside the existing 60-minute CI job.
+  # Resolve both POMs by executing the exact Maven stage, including dependencies
+  # discovered only at runtime by plugins. The offline stage uses the same image,
+  # POMs and repository IDs, with Resolver provenance preserved in the exported cache.
+  # predecessor-central-pom.v2 shares the existing 30-minute per-revision budget
+  # between preparation, at most one recovery, and the offline image build.
   remaining=$((30 * 60 - 5))
   deadline=$((SECONDS + remaining + 5))
-  if timeout --kill-after=5s "${remaining}s" "${build[@]}" 2>&1 | tee "$dir.build.log"; then
+  if timeout --kill-after=5s "${remaining}s" "${prepare[@]}" 2>&1 | tee "$dir.prepare.log"; then
     :
   else
     status=("${PIPESTATUS[@]}")
     [[ ${status[*]} == '1 0' ]] || return 1
-    pom=$(central_parent_pom "$dir.build.log") || return 1
+    pom=$(central_model_pom "$dir.prepare.log") || return 1
     if ! wait_for_central "$pom" "$deadline"; then
       echo "Maven Central POM recovery blocked or exhausted for $sha" >&2
       return 1
     fi
-    rm -f "$dir.iid"
     remaining=$((deadline - SECONDS - 5))
     ((remaining > 0)) || return 1
-    echo "Maven Central POM available. Rebuilding $sha (attempt 2/2)."
-    timeout --kill-after=5s "${remaining}s" "${build[@]}"
+    echo "Maven Central POM available. Preparing $sha again (attempt 2/2)."
+    timeout --kill-after=5s "${remaining}s" "${prepare[@]}"
   fi
+  remaining=$((deadline - SECONDS - 5))
+  ((remaining > 0)) || return 1
+  CI_MAVEN_OFFLINE=true timeout --kill-after=5s "${remaining}s" \
+    bash "$cache_build" "$dir" --progress=plain --iidfile "$dir.iid" \
+    --label "org.opencontainers.image.revision=$sha"
   image=$(cat "$dir.iid")
   test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$sha"
   echo "Verified revision $sha, image $image"

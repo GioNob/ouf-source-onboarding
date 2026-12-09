@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo=.pairwise/ingestion-predecessor
-revision=c91d215202dcfb15ba6688bad912f1e37fb91d0a
+revision=${INGESTION_PREDECESSOR_COMMIT:?Missing Ingestion source commit}
 test "$(git -C "$repo" rev-parse HEAD)" = "$revision"
-work=$(mktemp -d)
-image=${PREDECESSOR_IMAGE_ID:?Missing governed image ID}
+image=${PREDECESSOR_IMAGE_ID:?Missing rebuilt Ingestion image ID}
 test "$(docker image inspect --format '{{.Id}}' "$image")" = "$image"
+test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$revision"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 container=$(docker create "$image")
 trap 'docker rm "$container" >/dev/null; rm -rf "$work"' EXIT
 docker cp "$container:/app/app.jar" "$work/app.jar"
