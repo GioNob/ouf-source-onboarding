@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {chromium}=require('playwright');
 
-test('table review keeps 32 columns and per-item Semantic receipts in one visit', async () => {
+test('table review reconciles MCP edits and records per-item Semantic decisions in one visit', async () => {
   const assets = require('./ths-asset.cjs');
   const server = http.createServer((req, res) => {
     const name = req.url.split('?')[0].endsWith('/review.js') ? 'table-review.js'
@@ -18,34 +18,65 @@ test('table review keeps 32 columns and per-item Semantic receipts in one visit'
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
     browser = await chromium.launch({headless: true});
-    const page = await browser.newPage();
+    const context = await browser.newContext();
+    const page = await context.newPage(), other = await context.newPage();
     const errors = [], posts = [], reads = [];
+    const tableId = '045a780d-420b-4e16-a3d0-77d4e5e07d01';
     const hash = 'a'.repeat(64), mappingHash = 'sha256:mapping', challenge = 'batch-1';
     const terms = [1, 2].map(position => ({
       position, revision_id: 'revision-' + position, semantic_id: 'urn:ex:term-' + position,
       label_json: {it: 'Termine ' + position}
     }));
+    const group = {groupRef: 'urn:point', kind: 'GEOMETRY',
+      members: [{ordinal: 1, role: 'lat'}, {ordinal: 2, role: 'lon'}],
+      subjectRef: 'urn:org', path: ['urn:point'], transform: {id: 'POINT_FROM_LAT_LON_V1', version: 1},
+      evidence: ['Coordinate compatibili']};
+    const classCandidates = [{classRef: 'urn:site'}, {classRef: 'urn:org'}];
+    let rowClass = {status: 'ABSTAIN', preferred: classCandidates[0], recommendedRef: 'urn:site',
+      alternatives: classCandidates};
     let revision = 1, phase = 'DRAFT', disabled = false, semanticRequired = false, receipt;
-    page.on('pageerror', error => errors.push(error.message));
-    await page.route('**/table-review/api/**', async route => {
+    let grouped = false, reopened = false, selected;
+    const exclusions = new Map();
+    for (const tab of [page, other]) tab.on('pageerror', error => errors.push(error.message));
+    await context.route('**/table-review/api/**', async route => {
       const request = route.request(), url = new URL(request.url()), action = url.pathname.split('/').pop();
       if (request.method() === 'POST') {
         const body = request.postDataJSON();
         posts.push({action, body, csrf: request.headers()['x-csrf-token']});
-        revision++;
-        if (action === 'patch' && posts.length === 1)
-          return route.fulfill({status: 409, json: {code: 'TABLE_REVIEW_REVISION_CONFLICT'}});
-        if (action === 'submit') {
-          phase = 'SUBMITTED';
-          semanticRequired = disabled = true;
-        }
         if (action === 'decision') {
           receipt = {items: body.items.map(item => ({...item,
             ...(item.decision === 'APPROVED' ? {publication: {publicationSetId: 'pub-1'}} : {})}))};
           return route.fulfill({json: receipt});
         }
+        if (body.expectedRevision !== revision)
+          return route.fulfill({status: 409, json: {code: 'ANALYSIS_REVISION_CONFLICT', retryable: false}});
+        revision++;
+        const result = {tableReviewId: tableId, revision, phase};
+        if (action === 'patch') {
+          const [change] = body.changes;
+          if (change.action === 'SELECT_ROW_CLASS') {
+            rowClass = {status: 'SELECT', classRef: change.classRef,
+              preferred: classCandidates.find(candidate => candidate.classRef === change.classRef),
+              alternatives: classCandidates.filter(candidate => candidate.classRef !== change.classRef)};
+          } else if (change.assessRef === 'expired') {
+            result.outcomes = [{ordinal: 0, status: 'REJECTED', reasonCode: 'TABLE_ASSESSMENT_REQUIRED'}];
+          } else if (change.assessRef === 'group-fit') {
+            grouped = true;
+          } else if (change.action === 'SELECT_ALTERNATIVE') {
+            selected = change.assessRef;
+          } else if (change.action === 'REOPEN') {
+            grouped = false;
+            reopened = true;
+          } else if (change.action === 'EXCLUDE') {
+            exclusions.set(change.ordinal, change.reason);
+          }
+        }
+        if (action === 'submit') {
+          phase = 'SUBMITTED';
+          semanticRequired = disabled = true;
+        }
         if (action === 'confirm') phase = 'CONFIRMED';
-        return route.fulfill({json: {revision}});
+        return route.fulfill({json: {...result, phase}});
       }
       if (action === 'semantic') {
         if (disabled) return route.fulfill({status: 409, json: {code: 'SEM_REVIEW_BATCH_DISABLED'}});
@@ -60,24 +91,44 @@ test('table review keeps 32 columns and per-item Semantic receipts in one visit'
       const offset = cursor ? Number(cursor.slice(1)) : 0;
       const items = Array.from({length: 8}, (_, i) => {
         const ordinal = offset + i;
-        const kind = ['CANDIDATE', 'PUBLISHED', 'GROUP', 'NATIVE_KEY', 'CODELIST', 'PROPOSE', 'EXCLUDE', 'OPEN'][i];
-        return {ordinal, name: 'colonna_' + ordinal, dataType: 'testo', examples: ['<img src=x>'],
-          evidence: ['Tipo verificato'], gaps: i === 0 ? ['Dominio assente'] : [],
-          disposition: {kind, ...(i === 0 ? {preferred: {termRef: 'urn:preferred'},
-            alternatives: [{termRef: 'urn:alternative', assessRef: 'fit-1', verdict: 'FIT'}]} : {})}};
+        let disposition = {kind: ['CANDIDATE', 'PUBLISHED', 'PUBLISHED', 'NATIVE_KEY', 'CODELIST', 'PROPOSE', 'EXCLUDE', 'PUBLISHED'][i]};
+        if (i === 0) disposition = {kind: 'CANDIDATE', preferred: {termRef: selected || 'urn:preferred'},
+          alternatives: [
+            {termRef: 'urn:alternative', assessRef: 'fit-1', verdict: 'FIT'},
+            {termRef: 'urn:expired', assessRef: 'expired', verdict: 'FIT'},
+            {termRef: 'urn:gap', assessRef: 'gap-1', verdict: 'GAP', gaps: ['Dominio assente']}
+          ]};
+        const member = group.members.find(entry => entry.ordinal === ordinal);
+        if (member && grouped) disposition = {kind: 'GROUP', groupRef: group.groupRef, role: member.role, group};
+        else if (member && reopened) disposition = {kind: 'OPEN'};
+        else if (ordinal === 1) disposition = {kind: 'CANDIDATE',
+          preferred: {termRef: 'urn:coordinates', assessRef: 'group-fit', verdict: 'FIT', group}};
+        if (exclusions.has(ordinal)) disposition = {kind: 'EXCLUDE', reason: exclusions.get(ordinal)};
+        return {ordinal, name: 'colonna_' + ordinal, dataType: 'testo', examples: ordinal === 7 ? [] : ['<img src=x>'],
+          ...(ordinal === 7 ? {truncated: true} : {}), disposition};
       });
+      const next = disabled ? {action: 'BLOCKED', actor: 'OPERATOR', reasonCode: 'SEM_REVIEW_BATCH_DISABLED'}
+        : {action: 'WAIT_FOR_HUMAN', reasonCode: 'TABLE_REVIEW_REQUIRED'};
       return route.fulfill({headers: {'X-OUF-Review-Actor': 'b'.repeat(64)}, json: {
         csrfHeader: 'X-CSRF-TOKEN', csrfToken: 'table-csrf',
-        card: {tableReviewId: 'table-32', revision, phase, counts: {total: 32}, items,
+        card: {tableReviewId: tableId, revision, phase, counts: {total: 32}, items, next, rowClass,
+          truncated: true, ...(disabled ? {code: 'SEM_REVIEW_BATCH_DISABLED', retryable: false} : {}),
           semanticReviewRequired: semanticRequired, nextCursor: offset < 24 ? '@' + (offset + 8) : undefined,
-          rowClass: {preferred: {classRef: 'urn:site', label: 'Sede'}, alternatives: [{classRef: 'urn:org', label: 'Istituto'}]},
-          mappingHash, allowedActions: phase === 'DRAFT' ? ['patch', 'submit'] : phase === 'SUBMITTED' ? ['confirm'] : []}
+          mappingHash, allowedActions: phase === 'DRAFT' ? ['patch', 'submit'] : phase === 'SUBMITTED'
+            ? disabled ? ['submit'] : ['confirm'] : []}
       }});
     });
-    await page.goto(`http://127.0.0.1:${server.address().port}/trusted-human/table-review/?tableReviewId=table-32`);
+    const url = `http://127.0.0.1:${server.address().port}/trusted-human/table-review/?tableReviewId=${tableId}`;
+    const status = (tab, message) => tab.getByRole('status').filter({hasText: message}).waitFor();
+    const changeClass = async (tab, ref) => {
+      await tab.getByLabel('Classe alternativa').selectOption(ref);
+      await tab.getByRole('button', {name: 'Cambia classe'}).click();
+    };
+    await page.goto(url);
     for (let index = 0; index < 4; index++) {
       await page.getByText(`Pagina ${index + 1} · 8 colonne · 32 colonne nella tabella`, {exact: true}).waitFor();
       assert.equal(await page.locator('#columns tr').count(), 8);
+      if (index === 0) await page.getByText('Dettagli abbreviati dal servizio.', {exact: true}).waitFor();
       assert.deepEqual(await page.locator('#columns th').evaluateAll(nodes =>
         nodes.map(node => node.firstChild.textContent)), Array.from({length: 8}, (_, i) => 'colonna_' + (index * 8 + i)));
       if (index < 3) await page.getByRole('button', {name: 'Pagina successiva'}).click();
@@ -85,25 +136,71 @@ test('table review keeps 32 columns and per-item Semantic receipts in one visit'
     assert.deepEqual(reads, [null, '@8', '@16', '@24']);
     assert.equal(posts.length, 0);
     assert.equal(await page.locator('#columns img').count(), 0);
-    await page.locator('#columns').getByText('Dominio assente').waitFor();
-    await page.getByLabel('Classe alternativa').selectOption('urn:org');
-    await page.getByRole('button', {name: 'Cambia classe'}).click();
-    await page.getByRole('status').filter({hasText: 'Scheda riletta'}).waitFor();
-    assert.deepEqual(posts[0].body.changes, [{action: 'SELECT_ROW_CLASS', classRef: 'urn:org'}]);
+    await page.getByText('Dettagli della classe abbreviati dal servizio.').waitFor();
+    await page.getByText('Classe raccomandata · urn:site').waitFor();
+    assert.equal(await page.getByLabel('Classe alternativa').locator('option[value="urn:site"]').count(), 1);
+    await other.goto(url);
+    await status(other, 'Revisione della mappatura · 1.');
+    await changeClass(page, 'urn:site');
+    await status(page, 'Mappatura aggiornata');
+    assert.deepEqual(posts[0].body.changes, [{action: 'SELECT_ROW_CLASS', classRef: 'urn:site'}]);
     assert.equal(posts[0].body.expectedRevision, 1);
-    const first = page.locator('#columns tr').first();
-    await first.getByLabel('Termine alternativo').selectOption('fit-1');
-    await first.getByRole('button', {name: 'Applica l’alternativa'}).click();
-    await page.getByRole('status').filter({hasText: 'Mappatura aggiornata'}).waitFor();
-    assert.deepEqual(posts[1].body.changes, [{ordinal: 0, action: 'SELECT_ALTERNATIVE', assessRef: 'fit-1'}]);
-    await first.getByLabel('Motivo o modifica da chiedere').fill('Solo provenienza');
-    await first.getByRole('button', {name: 'Escludi la colonna'}).click();
-    await page.getByRole('status').filter({hasText: 'Mappatura aggiornata'}).waitFor();
-    assert.deepEqual(posts[2].body.changes, [{ordinal: 0, action: 'EXCLUDE', reason: 'Solo provenienza'}]);
+    await changeClass(other, 'urn:org');
+    await status(other, 'Scheda riletta');
+    assert.equal(reads.at(-1), null);
+    assert.equal(posts.length, 2);
+    assert.equal(posts[1].body.expectedRevision, 1);
+    await other.getByText('Classe preferita · urn:site').waitFor();
+    await changeClass(other, 'urn:org');
+    await status(other, 'Mappatura aggiornata');
+    assert.equal(posts[2].body.expectedRevision, 2);
+    await other.getByText('Classe preferita · urn:org').waitFor();
+    await other.close();
+    await page.getByRole('button', {name: 'Aggiorna la scheda'}).click();
+    await status(page, 'Revisione della mappatura · 3.');
+
+    const rows = page.locator('#columns tr');
+    const first = rows.first(), latitude = rows.nth(1), longitude = rows.nth(2);
+    const selectAlternative = async value => {
+      await first.getByLabel('Termine alternativo').selectOption(value);
+      await first.getByRole('button', {name: 'Applica l’alternativa'}).click();
+    };
+    assert.equal(await first.getByLabel('Termine alternativo').locator('option[value="gap-1"]').count(), 0);
+    await selectAlternative('expired');
+    await status(page, 'TABLE_ASSESSMENT_REQUIRED');
+    await selectAlternative('fit-1');
+    await status(page, 'Mappatura aggiornata');
+    await first.getByText('fit-1', {exact: true}).waitFor();
+    assert.deepEqual(posts[4].body.changes, [{ordinal: 0, action: 'SELECT_ALTERNATIVE', assessRef: 'fit-1'}]);
+    await latitude.getByText('Colonna 3 · lon', {exact: true}).waitFor();
+    await latitude.getByRole('button', {name: 'Applica il gruppo proposto'}).click();
+    await status(page, 'Mappatura aggiornata');
+    assert.deepEqual(posts[5].body.changes, [{ordinal: 1, action: 'SELECT_ALTERNATIVE', assessRef: 'group-fit'}]);
+    await latitude.getByText('Ruolo nel gruppo · lat', {exact: true}).waitFor();
+    await longitude.getByText('Ruolo nel gruppo · lon', {exact: true}).waitFor();
+    await latitude.getByText('Trasformazione · POINT_FROM_LAT_LON_V1 · versione 1', {exact: true}).waitFor();
+    assert.equal(await latitude.getByRole('button', {name: 'Escludi la colonna'}).count(), 0);
+    await longitude.getByRole('button', {name: 'Riapri il gruppo'}).click();
+    await status(page, 'Mappatura aggiornata');
+    assert.deepEqual(posts[6].body.changes, [{ordinal: 2, action: 'REOPEN'}]);
+    await latitude.getByText('Scelta aperta').waitFor();
+    await longitude.getByText('Scelta aperta').waitFor();
+    for (const [ordinal, row] of [first, latitude, longitude].entries()) {
+      const exclude = row.getByRole('button', {name: 'Escludi la colonna'});
+      assert.equal(await exclude.isDisabled(), true);
+      await row.getByLabel('Motivo o modifica da chiedere').fill('Solo provenienza');
+      await exclude.click();
+      await status(page, 'Mappatura aggiornata');
+      assert.deepEqual(posts.at(-1).body.changes, [{ordinal, action: 'EXCLUDE', reason: 'Solo provenienza'}]);
+      await row.getByText('Solo provenienza', {exact: true}).waitFor();
+    }
+
     await page.getByRole('button', {name: 'Sottometti la mappatura'}).click();
+    await page.locator('#mapping-state').getByText(/Chiedi all’operatore/).waitFor();
     await page.locator('#semantic-content').getByText(/Il lotto Semantic è disattivato/).waitFor();
-    assert.equal(await page.getByRole('button', {name: 'Conferma la mappatura'}).isDisabled(), true);
-    assert.deepEqual(posts.map(post => post.action), ['patch', 'patch', 'patch', 'submit']);
+    assert.equal(await page.getByRole('button', {name: 'Invia le decisioni Semantic'}).count(), 0);
+    assert.deepEqual(Object.keys(posts.at(-1).body).sort(), ['commandKey', 'expectedRevision']);
+    assert.equal(posts.at(-1).action, 'submit');
 
     disabled = false;
     await page.getByRole('button', {name: 'Aggiorna la scheda'}).click();
@@ -113,24 +210,27 @@ test('table review keeps 32 columns and per-item Semantic receipts in one visit'
     assert.equal(await decide.isDisabled(), true);
     await page.getByLabel('Commento per la voce 2').fill('Precisa il dominio');
     await decide.click();
-    await page.getByRole('status').filter({hasText: 'Decisioni Semantic registrate'}).waitFor();
-    assert.deepEqual(posts[4].body, {expectedContentHash: hash, items: [
+    await status(page, 'Decisioni Semantic registrate');
+    assert.deepEqual(posts.at(-1).body, {expectedContentHash: hash, items: [
       {position: 1, revisionId: 'revision-1', decision: 'APPROVED'},
       {position: 2, revisionId: 'revision-2', decision: 'CHANGES_REQUESTED', comment: 'Precisa il dominio'}
     ]});
     await page.locator('#semantic-content').getByText('Ricevuta · revisione revision-1').waitFor();
     await page.locator('#semantic-content').getByText('Ricevuta · revisione revision-2').waitFor();
-    assert.equal(await page.getByRole('button', {name: 'Conferma la mappatura'}).isDisabled(), true);
+    const confirm = page.getByRole('button', {name: 'Conferma la mappatura'});
+    assert.equal(await confirm.isDisabled(), true);
 
     // The owner supplies a new frozen mapping that needs only published terms.
     semanticRequired = false;
     revision++;
     await page.getByRole('button', {name: 'Aggiorna la scheda'}).click();
-    await page.getByRole('button', {name: 'Conferma la mappatura'}).click();
+    await confirm.click();
     await page.getByText('Mappatura confermata. Torna nella conversazione OUF per proseguire.').waitFor();
-    assert.deepEqual(posts[5].body, {expectedRevision: revision - 1, commandKey: posts[5].body.commandKey, mappingHash});
+    assert.deepEqual(posts.at(-1).body, {expectedRevision: revision - 1, commandKey: posts.at(-1).body.commandKey, mappingHash});
     assert.ok(posts.every(post => post.csrf === 'table-csrf'));
-    assert.equal(new Set(posts.filter(post => post.body.commandKey).map(post => post.body.commandKey)).size, 5);
+    const commands = posts.filter(post => post.action !== 'decision');
+    assert.ok(commands.every(post => /^[a-f0-9-]{36}$/.test(post.body.commandKey)));
+    assert.equal(new Set(commands.map(post => post.body.commandKey)).size, commands.length);
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();

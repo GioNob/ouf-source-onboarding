@@ -4,7 +4,7 @@
   const id = new URLSearchParams(location.search).get('tableReviewId');
   const api = 'api/' + encodeURIComponent(id);
   const disabledCode = 'SEM_REVIEW_BATCH_DISABLED';
-  const disabledMessage = 'Il lotto Semantic è disattivato. La mappatura è conservata. Nessun termine è stato pubblicato da questa operazione.';
+  const disabledMessage = 'Il lotto Semantic è disattivato. La mappatura è conservata. Chiedi all’operatore di verificare la disponibilità del servizio.';
   const dispositions = {
     PUBLISHED: 'Termine già pubblicato', CANDIDATE: 'Termine candidato', GROUP: 'Parte di un gruppo',
     NATIVE_KEY: 'Identificativo della riga', CODELIST: 'Valori da un vocabolario',
@@ -83,9 +83,18 @@
     root.replaceChildren();
     const rowClass = card.rowClass || {};
     const preferred = rowClass.preferred;
-    add(root, 'p', preferred ? 'Classe preferita · ' + summary(preferred) : 'Classe da definire.');
+    if (rowClass.status === 'ABSTAIN') {
+      add(root, 'p', 'Classe da scegliere').className = 'warning';
+      if (preferred || rowClass.recommendedRef)
+        add(root, 'p', 'Classe raccomandata · ' + summary(preferred || rowClass.recommendedRef));
+    } else {
+      const selected = preferred || rowClass.classRef;
+      add(root, 'p', selected ? 'Classe preferita · ' + summary(selected) : 'Classe da definire.');
+    }
     if (rowClass.status === 'TENTATIVE' || preferred?.status === 'TENTATIVE')
       add(root, 'p', 'Classe da verificare').className = 'warning';
+    if (rowClass.reason) add(root, 'p', rowClass.reason);
+    if (card.truncated) add(root, 'p', 'Dettagli della classe abbreviati dal servizio.');
     facts(root, 'Prove', [...(rowClass.evidence || []), ...(preferred?.evidence || [])]);
     facts(root, 'Lacune', [...(rowClass.gaps || []), ...(preferred?.gaps || [])]);
     const alternatives = rowClass.alternatives || [];
@@ -96,14 +105,28 @@
       facts(entry, 'Prove', alternative.evidence);
       facts(entry, 'Lacune', alternative.gaps);
     }
-    if (!allows('patch') || !alternatives.some(candidate => candidate.classRef)) return;
+    const choices = new Map(alternatives.filter(candidate => candidate.classRef)
+      .map(candidate => [candidate.classRef, summary(candidate)]));
+    if (rowClass.status === 'ABSTAIN' && rowClass.recommendedRef) {
+      const ref = rowClass.recommendedRef;
+      const label = preferred?.classRef === ref ? summary(preferred) : choices.get(ref) || ref;
+      choices.set(ref, label + ' (raccomandata)');
+    }
+    if (!allows('patch') || !choices.size) return;
     const select = control(root, 'select', 'Classe alternativa');
     option(select, '', 'Scegli una classe');
-    for (const candidate of alternatives) if (candidate.classRef) option(select, candidate.classRef, summary(candidate));
+    for (const [ref, label] of choices) option(select, ref, label);
     const save = button(root, 'Cambia classe', () => apply('patch', [{action: 'SELECT_ROW_CLASS', classRef: select.value}]));
     select.onchange = () => { save.disabled = !select.value; };
     select.onchange();
     ThsSession.bind(id + ':' + card.revision + ':class', [select]);
+  }
+
+  function renderGroup(parent, group) {
+    add(parent, 'p', 'Gruppo · ' + group.groupRef + ' (' + group.kind + ')');
+    facts(parent, 'Colonne e ruoli del gruppo', group.members.map(member =>
+      `Colonna ${member.ordinal + 1} · ${member.role}` + (member.reader ? ' · ' + member.reader : '')));
+    facts(parent, 'Prove del gruppo', group.evidence);
   }
 
   function renderColumn(item) {
@@ -117,11 +140,15 @@
     const selected = proposed.preferred || proposed.publicationRef || proposed.proposalRef ||
       proposed.groupRef || proposed.keyRef || proposed.codelistRef;
     if (selected) add(use, 'p', summary(selected));
-    if (proposed.kind === 'GROUP' && proposed.role) add(use, 'p', 'Ruolo nel gruppo · ' + proposed.role);
-    const target = proposed.preferred || proposed.group || proposed;
+    const grouped = proposed.kind === 'GROUP';
+    const group = proposed.group || proposed.preferred?.group;
+    if (grouped && proposed.role) add(use, 'p', 'Ruolo nel gruppo · ' + proposed.role);
+    if (group) renderGroup(use, group);
+    const target = group || proposed.preferred || proposed;
     if (target.subjectRef) add(use, 'p', 'Oggetto descritto · ' + summary(target.subjectRef));
     if (Array.isArray(target.path) && target.path.length) add(use, 'p', 'Percorso · ' + target.path.map(summary).join(' → '));
-    if (target.transform?.id) add(use, 'p', 'Trasformazione · ' + target.transform.id);
+    if (target.transform?.id) add(use, 'p', 'Trasformazione · ' + target.transform.id +
+      (target.transform.version ? ' · versione ' + target.transform.version : ''));
     if (proposed.kind === 'CODELIST' && proposed.unmatched != null)
       add(use, 'p', `Valori associati ${proposed.matched ?? '—'}, scoperti ${proposed.unmatched}, ambigui ${proposed.ambiguous ?? '—'}.`);
     const reason = proposed.reason || item.reason || proposed.question || proposed.reasonCode || item.reasonCode;
@@ -147,16 +174,22 @@
       facts(entry, 'Prove', alternative.evidence);
       facts(entry, 'Lacune', alternative.gaps);
       if (alternative.verdict) add(entry, 'p', alternative.verdict);
+      if (alternative.group) renderGroup(entry, alternative.group);
     }
     const edit = add(row, 'td');
     if (!allows('patch')) return;
     const patch = (action, other = {}) => apply('patch', [{ordinal: item.ordinal, action, ...other}]);
     const fields = [];
-    const alternativesFit = alternatives.filter(candidate => candidate.assessRef && (!candidate.verdict || candidate.verdict === 'FIT'));
+    const fits = candidate => candidate?.assessRef && candidate.verdict === 'FIT';
+    const preferred = proposed.preferred;
+    if (!grouped && preferred?.group && fits(preferred))
+      button(edit, 'Applica il gruppo proposto', () => patch('SELECT_ALTERNATIVE', {assessRef: preferred.assessRef}));
+    const alternativesFit = grouped ? [] : alternatives.filter(fits);
     if (alternativesFit.length) {
       const select = control(edit, 'select', 'Termine alternativo');
       option(select, '', 'Scegli un termine');
-      for (const candidate of alternativesFit) option(select, candidate.assessRef, summary(candidate));
+      for (const candidate of alternativesFit) option(select, candidate.assessRef,
+        summary(candidate) + (candidate.group ? ' · gruppo ' + candidate.group.groupRef : ''));
       const save = button(edit, 'Applica l’alternativa', () => patch('SELECT_ALTERNATIVE', {assessRef: select.value}));
       select.onchange = () => { save.disabled = !select.value; };
       select.onchange();
@@ -164,10 +197,15 @@
     }
     const reasonField = control(edit, 'input', 'Motivo o modifica da chiedere');
     reasonField.maxLength = 500;
-    if (proposed.kind !== 'OPEN') button(edit, 'Riapri la voce', () => patch('REOPEN'));
-    const exclude = button(edit, 'Escludi la colonna', () => patch('EXCLUDE', {reason: reasonField.value.trim()}));
-    const changes = button(edit, 'Chiedi modifiche all’agente', () => patch('REOPEN', {reason: reasonField.value.trim()}));
-    reasonField.oninput = () => { exclude.disabled = changes.disabled = !reasonField.value.trim(); };
+    if (proposed.kind !== 'OPEN') button(edit, grouped ? 'Riapri il gruppo' : 'Riapri la voce', () => patch('REOPEN'));
+    const exclude = grouped ? null : button(edit, 'Escludi la colonna',
+      () => patch('EXCLUDE', {reason: reasonField.value.trim()}));
+    const changes = button(edit, grouped ? 'Chiedi modifiche al gruppo' : 'Chiedi modifiche all’agente',
+      () => patch('REOPEN', {reason: reasonField.value.trim()}));
+    reasonField.oninput = () => {
+      changes.disabled = !reasonField.value.trim();
+      if (exclude) exclude.disabled = changes.disabled;
+    };
     reasonField.oninput();
     ThsSession.bind(id + ':' + card.revision + ':column:' + item.ordinal, [...fields, reasonField]);
   }
@@ -286,7 +324,8 @@
       CONFIRMED: 'Mappatura confermata. Torna nella conversazione OUF per proseguire.'
     };
     let message = phase[card.phase] || 'Stato della mappatura · ' + card.phase;
-    if (card.next?.reasonCode === disabledCode && card.semanticReviewRequired === true) message = disabledMessage;
+    if (card.semanticReviewRequired === true && (card.code === disabledCode || card.next?.reasonCode === disabledCode))
+      message = disabledMessage;
     else if (batch?.status === 'DECIDED' && !published)
       message = 'Il lotto contiene modifiche richieste o rifiuti. Controlla gli esiti e torna dall’agente per una nuova proposta.';
     else if (card.next?.action === 'POLL')
@@ -409,7 +448,13 @@
       }
       try { await load(0); }
       catch { throw new Error('Il servizio ha ricevuto la decisione. Aggiorna la scheda per verificarne lo stato.'); }
-      status(action === 'semantic/decision' ? 'Decisioni Semantic registrate.' : 'Mappatura aggiornata.');
+      const rejected = result.outcomes?.filter(item => item.status === 'REJECTED') || [];
+      if (action === 'patch' && rejected.length) {
+        const details = rejected.map(item => `Colonna ${item.ordinal + 1} · ${item.reasonCode}`).join(', ');
+        status('Modifiche respinte dal servizio. ' + details + '. Scheda riletta.', true);
+      } else {
+        status(action === 'semantic/decision' ? 'Decisioni Semantic registrate.' : 'Mappatura aggiornata.');
+      }
     });
   }
 
@@ -418,7 +463,7 @@
   $('next').onclick = () => read(page + 1);
   $('submit').onclick = () => apply('submit');
   $('confirm').onclick = () => apply('confirm');
-  if (id && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id)) read(0);
+  if (id && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) read(0);
   else {
     $('refresh').disabled = true;
     status('Riapri il collegamento alla revisione dalla conversazione OUF.', true);

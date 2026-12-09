@@ -33,7 +33,7 @@ import org.springframework.web.bind.annotation.RestController;
 @ConditionalOnProperty(name = "ouf.workflow.table-review.mcp-url")
 @EnableConfigurationProperties(TableReviewOwner.Settings.class)
 public class TableReviewThsApi {
-  private static final Pattern REFERENCE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
+  private static final Pattern COMMAND_KEY = Pattern.compile("[A-Za-z0-9][A-Za-z0-9:._~\\-]{0,127}");
   private static final Set<String> DECISIONS = Set.of("APPROVED", "REJECTED", "CHANGES_REQUESTED");
   private static final String BATCH_DISABLED = "SEM_REVIEW_BATCH_DISABLED";
   private final OAuth2AuthorizedClientService clients;
@@ -82,7 +82,7 @@ public class TableReviewThsApi {
     var revision = command.path("expectedRevision");
     int fields = "submit".equals(action) ? 2 : 3;
     if (command.size() != fields || !revision.isIntegralNumber() || !revision.canConvertToLong()
-        || revision.longValue() < 0 || !REFERENCE.matcher(command.path("commandKey").asText("")).matches()
+        || revision.longValue() < 1 || !COMMAND_KEY.matcher(command.path("commandKey").asText("")).matches()
         || !command.path("commandKey").isTextual())
       throw invalidRequest();
     if ("patch".equals(action)) {
@@ -134,11 +134,12 @@ public class TableReviewThsApi {
     requireId(id);
     if (cursor != null && (cursor.isEmpty() || cursor.getBytes(StandardCharsets.UTF_8).length > settings.pageBytes()))
       throw invalidRequest();
+    // The owner HTTP route serves the draft directly, including next. The MCP tool wraps it in tableDraft.
     JsonNode card = owner.page(id, cursor, bearer);
     var revision = card.path("revision");
     var items = card.path("items");
     if (!id.equals(card.path("tableReviewId").textValue()) || !text(card.path("analysisId"))
-        || !revision.isIntegralNumber() || !revision.canConvertToLong() || revision.longValue() < 0
+        || !revision.isIntegralNumber() || !revision.canConvertToLong() || revision.longValue() < 1
         || !text(card.path("phase")) || !card.path("allowedActions").isArray()
         || !card.path("semanticReviewRequired").isBoolean()
         || !items.isArray() || items.size() > settings.pageColumns()
@@ -160,7 +161,8 @@ public class TableReviewThsApi {
 
   private JsonNode context(JsonNode table, String bearer) {
     if (!table.path("semanticReviewRequired").asBoolean(false)) return json.createObjectNode().put("status", "EMPTY");
-    if (BATCH_DISABLED.equals(table.path("next").path("reasonCode").textValue()))
+    if (BATCH_DISABLED.equals(table.path("code").textValue())
+        || BATCH_DISABLED.equals(table.path("next").path("reasonCode").textValue()))
       throw new Failure(409, BATCH_DISABLED);
     String analysisId = table.path("analysisId").textValue();
     JsonNode context = owner.semanticContext(analysisId, bearer);
@@ -210,9 +212,12 @@ public class TableReviewThsApi {
   }
 
   private static boolean uuid(JsonNode node) {
-    if (!text(node)) return false;
+    return node.isTextual() && uuid(node.textValue());
+  }
+
+  private static boolean uuid(String value) {
     try {
-      return UUID.fromString(node.textValue()).toString().equals(node.textValue());
+      return UUID.fromString(value).toString().equals(value);
     } catch (IllegalArgumentException invalid) {
       return false;
     }
@@ -229,7 +234,7 @@ public class TableReviewThsApi {
   }
 
   private static void requireId(String id) {
-    if (!REFERENCE.matcher(id).matches()) throw invalidRequest();
+    if (!uuid(id)) throw invalidRequest();
   }
 
   private static CsrfToken csrf(HttpServletRequest request) {

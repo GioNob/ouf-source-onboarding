@@ -24,6 +24,8 @@ import org.springframework.web.util.UriComponentsBuilder;
 
 /** Transport for the table review. Owner routes and resource budgets are installation settings. */
 final class TableReviewOwner {
+  static final String MCP_PATH = "/api/internal/v1/mcp/table-review";
+
   @ConfigurationProperties("ouf.workflow.table-review")
   public record Settings(URI mcpUrl, URI semanticContextUrl, URI semanticChallengeUrl,
       @DefaultValue("PT3S") Duration connectTimeout, @DefaultValue("PT15S") Duration requestTimeout,
@@ -38,6 +40,8 @@ final class TableReviewOwner {
                 && Set.of("localhost", "127.0.0.1").contains(uri.getHost())))
           throw new IllegalArgumentException("THS_TABLE_REVIEW_OWNER_URL_INVALID");
       }
+      if (!Set.of(MCP_PATH, MCP_PATH + "/").contains(mcpUrl.getRawPath()))
+        throw new IllegalArgumentException("THS_TABLE_REVIEW_OWNER_URL_INVALID");
       if (connectTimeout.isNegative() || connectTimeout.isZero()
           || requestTimeout.compareTo(connectTimeout) < 0 || requestTimeout.compareTo(Duration.ofMinutes(1)) > 0
           || !bounded(pageColumns, 8) || !bounded(pageBytes, 8192) || !bounded(commandBytes, 8192)
