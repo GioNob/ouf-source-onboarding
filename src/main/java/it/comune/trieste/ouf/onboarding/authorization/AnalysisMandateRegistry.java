@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.authorization;
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.*;
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.Error.*;
 
+import it.comune.trieste.ouf.onboarding.application.ManagedFileService;
 import it.comune.trieste.ouf.onboarding.application.SourceApiService;
 import it.comune.trieste.ouf.onboarding.application.SourceUnitProfiles.Reference;
 import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateRights.Evidence;
@@ -29,18 +30,20 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class AnalysisMandateRegistry {
   private static final String FILE_TABLE = "ouf_authorization.analysis_mandate";
   private static final String API_TABLE = "ouf_authorization.analysis_mandate_api";
+  private static final String FILE_UNIT_TABLE = "ouf_authorization.analysis_mandate_file_unit";
   private static final String ABSOLUTE_DEADLINE = "ABSOLUTE_DEADLINE";
   private final JdbcClient db;
   private final TransactionTemplate transaction;
   private final AnalysisMandateSettings settings;
   private final AnalysisMandateRights rights;
   private final SourceApiService apiSources;
+  private final ManagedFileService files;
   private final CanonicalHash hashes;
   private final Actor gateway;
 
   AnalysisMandateRegistry(JdbcClient db, PlatformTransactionManager transactions,
                           AnalysisMandateSettings settings, AnalysisMandateRights rights, CanonicalHash hashes,
-                          SourceApiService apiSources) {
+                          SourceApiService apiSources, ManagedFileService files) {
     this.db = db;
     this.transaction = new TransactionTemplate(transactions);
     transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -49,6 +52,7 @@ public class AnalysisMandateRegistry {
     this.settings = settings;
     this.rights = rights;
     this.apiSources = apiSources;
+    this.files = files;
     this.hashes = hashes;
     this.gateway = new Actor("SERVICE", null, null, "gateway");
   }
@@ -87,7 +91,7 @@ public class AnalysisMandateRegistry {
             REAUTHENTICATION_REQUIRED);
       }
       require(issueCheck != null, CURRENT_RIGHTS_UNAVAILABLE);
-      verifyApiProfile(binding);
+      verifyUnitProfile(binding);
       var currentEvidence = issueCheck.get();
       currentEvidence.check(now(), settings.clockSkewMs());
       var snapshot = AnalysisMandateRights.snapshot(currentEvidence, hashes);
@@ -130,7 +134,7 @@ public class AnalysisMandateRegistry {
       require(check != null, CURRENT_RIGHTS_UNAVAILABLE);
       var evidence = check.get();
       denyIfTerminal(expireForDispatch(event, row, evidence.check(now(), settings.clockSkewMs())));
-      verifyApiProfile(row.binding());
+      verifyUnitProfile(row.binding());
       var snapshot = AnalysisMandateRights.snapshot(evidence, hashes);
       requirePolicy(row.binding(), snapshot);
       require(row.policyBundleHash().equals(snapshot.policyBundleHash()), POLICY_CHANGED);
@@ -278,10 +282,15 @@ public class AnalysisMandateRegistry {
         .query(Boolean.class).single();
   }
 
-  private void verifyApiProfile(Binding binding) {
+  private void verifyUnitProfile(Binding binding) {
     if (binding.unitProfileRef() == null) return;
     try {
-      apiSources.verify(binding.unitProfileRef(), binding.tenant(), binding.subject());
+      if (binding.api()) {
+        apiSources.verify(binding.unitProfileRef(), binding.tenant(), binding.subject());
+      } else {
+        files.resolve(id(binding.assetId()), id(binding.profileId()), null, binding.unitProfileRef(),
+            binding.tenant(), binding.subject());
+      }
     } catch (DomainFailure failure) {
       throw new Failure(CURRENT_RIGHTS_DENIED);
     }
@@ -405,8 +414,10 @@ public class AnalysisMandateRegistry {
   private Row insert(Issue request, Binding binding, Snapshot snapshot, String issueHash, long now) {
     var pin = binding.unitProfileRef();
     String table = table(binding);
-    String targetColumns = pin == null ? "asset_id" : "unit_ref, profile_version";
-    String targetValues = pin == null ? ":asset" : ":unitRef, :profileVersion";
+    String targetColumns = binding.api() ? "unit_ref, profile_version"
+        : pin == null ? "asset_id" : "asset_id, unit_ref, profile_version";
+    String targetValues = binding.api() ? ":unitRef, :profileVersion"
+        : pin == null ? ":asset" : ":asset, :unitRef, :profileVersion";
     var insert = db.sql("""
         insert into %s (
           mandate_ref, installation, analysis_id, %s, profile_id, schema_hash, issuer, tenant, subject_id,
@@ -430,32 +441,35 @@ public class AnalysisMandateRegistry {
         .param("issueHash", issueHash).param("generation", request.generation())
         .param("authenticatedAt", request.proof().authenticatedAtMs()).param("issuedAt", now)
         .param("expiresAt", now + TTL_MS);
-    if (pin == null) insert.param("asset", id(binding.assetId()));
-    else insert.param("unitRef", pin.unitRef()).param("profileVersion", pin.profileVersion());
+    if (!binding.api()) insert.param("asset", id(binding.assetId()));
+    if (pin != null) insert.param("unitRef", pin.unitRef()).param("profileVersion", pin.profileVersion());
     return insert.query(mapper(table)).optional().orElse(null);
   }
 
   private static String table(Binding binding) {
-    return binding.unitProfileRef() == null ? FILE_TABLE : API_TABLE;
+    if (binding.unitProfileRef() == null) return FILE_TABLE;
+    return binding.api() ? API_TABLE : FILE_UNIT_TABLE;
   }
 
   private static Row acrossTables(Function<String, Row> query) {
     Row file = query.apply(FILE_TABLE);
-    return file == null ? query.apply(API_TABLE) : file;
+    if (file != null) return file;
+    Row api = query.apply(API_TABLE);
+    return api == null ? query.apply(FILE_UNIT_TABLE) : api;
   }
 
   private static RowMapper<Row> mapper(String table) {
-    return (rs, n) -> map(rs, API_TABLE.equals(table));
+    return (rs, n) -> map(rs, table);
   }
 
-  private static Row map(ResultSet rs, boolean api) throws SQLException {
+  private static Row map(ResultSet rs, String table) throws SQLException {
     var view = new View(rs.getString("mandate_ref"), rs.getLong("generation"), rs.getLong("version"),
         rs.getString("state"), rs.getString("analysis_id"), rs.getLong("expires_at_ms"));
     String profile = rs.getString("profile_id");
     String schemaHash = rs.getString("schema_hash");
-    var pin = api ? new Reference(id(profile), rs.getInt("profile_version"), rs.getString("unit_ref"),
-        "sha256:" + schemaHash) : null;
-    var binding = new Binding(view.analysisId(), api ? "" : rs.getString("asset_id"), profile, schemaHash,
+    var pin = FILE_TABLE.equals(table) ? null : new Reference(id(profile), rs.getInt("profile_version"),
+        rs.getString("unit_ref"), "sha256:" + schemaHash);
+    var binding = new Binding(view.analysisId(), API_TABLE.equals(table) ? "" : rs.getString("asset_id"), profile, schemaHash,
         rs.getString("issuer"), rs.getString("tenant"), rs.getString("subject_id"),
         rs.getString("client_id"), rs.getString("mcp_workload"), rs.getString("start_ref"), rs.getString("command_key"),
         rs.getString("policy_epoch"), strings(rs, "scopes"), pin);

@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.authorization.AuthorizationPolicy.PolicyBundle;
+import it.comune.trieste.ouf.onboarding.application.ManagedFileService;
 import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateRights.Evidence;
 import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
 import java.security.cert.X509Certificate;
@@ -48,6 +49,7 @@ class AnalysisMandatePostgresTest {
   private static final String PREFIX = "/api/internal/v1/authorization/analysis-mandates/";
   private static final String TABLE = "ouf_authorization.analysis_mandate";
   private static final String API_TABLE = "ouf_authorization.analysis_mandate_api";
+  private static final String FILE_UNIT_TABLE = "ouf_authorization.analysis_mandate_file_unit";
   private static final String CERTIFICATE = "jakarta.servlet.request.X509Certificate";
   private static final byte[] GATEWAY_CERT = {1, 2, 3};
   private static final String EPOCH = "a".repeat(64);
@@ -67,6 +69,7 @@ class AnalysisMandatePostgresTest {
   @Autowired ObjectMapper json;
   @Autowired JdbcClient db;
   @Autowired AuthorizationPolicyRegistry policies;
+  @Autowired ManagedFileService files;
   @MockitoBean AnalysisMandateRights rights;
   private X509Certificate gateway;
   private String bundleId;
@@ -75,7 +78,8 @@ class AnalysisMandatePostgresTest {
   @BeforeEach
   void setup() throws Exception {
     gateway = certificate(GATEWAY_CERT);
-    db.sql("truncate " + TABLE + ", " + API_TABLE + ", ouf_authorization.analysis_mandate_audit").update();
+    db.sql("truncate " + TABLE + ", " + API_TABLE + ", " + FILE_UNIT_TABLE
+        + ", ouf_authorization.analysis_mandate_audit").update();
     bundleId = "analysis-mandate-test-" + random();
     bundleHash = publish(1);
     when(rights.fetch(any(), anyLong(), anyLong(), eq("issue"), isNull(), isNull()))
@@ -91,6 +95,42 @@ class AnalysisMandatePostgresTest {
   void fileAdmissionReturnsTheVerifiedReceiptContext() throws Exception {
     assertAdmissionReceipt(issue());
     assertThat(audit("ADMITTED")).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"CSV, table:0", "XLSX, sheet:1"})
+  void fileUnitSurvivesPersistenceReplayAndAdmission(String format, String unit) throws Exception {
+    var command = fileUnitCommand(format, unit);
+    var mandate = view(call("issue", command, gateway, null));
+    assertThat(db.sql("select unit_ref from " + FILE_UNIT_TABLE).query(String.class).single()).isEqualTo(unit);
+    assertThat(db.sql("select count(*) from " + TABLE).query(Long.class).single()).isZero();
+    assertThat(read(mandate)).isEqualTo(mandate);
+    command.remove("proof");
+    assertThat(view(call("issue", command, gateway, null))).isEqualTo(mandate);
+    assertAdmissionReceipt(mandate);
+    var binding = ArgumentCaptor.forClass(Binding.class);
+    verify(rights).fetch(binding.capture(), eq(1L), eq(1L), eq("dispatch"), any(), isNull());
+    assertThat(binding.getValue().assetId()).isEqualTo(command.path("assetId").textValue());
+    assertThat(json.<JsonNode>valueToTree(binding.getValue().unitProfileRef())).isEqualTo(command.get("unitProfileRef"));
+
+    ((ObjectNode) command.get("unitProfileRef")).put("profileVersion", 2);
+    assertThat(call("issue", command, gateway, null).code()).isEqualTo("ISSUE_KEY_CONFLICT");
+    assertThat(revoke(mandate).status()).isEqualTo(200);
+    assertThat(call("admit", admit(mandate), gateway, null).code()).isEqualTo("MANDATE_REVOKED");
+    assertThat(audit("ISSUED")).isEqualTo(1);
+  }
+
+  @Test
+  void fileUnitRequiresOwnerAssetAndRetainedSchemaDespitePositiveRemoteDecision() throws Exception {
+    var command = fileUnitCommand("CSV", "table:0");
+    assertThat(call("issue", command.deepCopy().put("subject", "other-identity"), gateway, null).code())
+        .isEqualTo("CURRENT_RIGHTS_DENIED");
+    assertThat(call("issue", command.deepCopy().put("assetId", random()), gateway, null).code())
+        .isEqualTo("CURRENT_RIGHTS_DENIED");
+    command.put("schemaHash", "e".repeat(64));
+    ((ObjectNode) command.get("unitProfileRef")).put("schemaHash", "sha256:" + "e".repeat(64));
+    assertThat(call("issue", command, gateway, null).code()).isEqualTo("CURRENT_RIGHTS_DENIED");
+    assertThat(db.sql("select count(*) from " + FILE_UNIT_TABLE).query(Long.class).single()).isZero();
   }
 
   @Test
@@ -554,6 +594,39 @@ class AnalysisMandatePostgresTest {
     String key = random();
     return new Issue(ANALYSIS, random(), random(), "c".repeat(64), "issuer:test", "tenant-test", "owner-test",
         "plan-client", "mcp-test", random(), key, key, EPOCH, SCOPE, 1, 0L, null, proof, null);
+  }
+
+  private ObjectNode fileUnitCommand(String format, String unit) {
+    var file = command(proof());
+    boolean csv = "CSV".equals(format);
+    String media = csv ? "text/csv" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    String columns = "[{\"name\":\"id\",\"dataType\":\"LONG\",\"nullable\":false,\"distinctValues\":1}]";
+    String metadata = csv ? "{\"delimiter\":\",\",\"rows\":1}" : """
+        {"reader":"ouf.xlsx-cell-text.v1","sheets":[
+          {"sheet":"First","sheetIndex":0,"headerRow":1,"rows":1,"columns":%s},
+          {"sheet":"Second","sheetIndex":1,"headerRow":1,"rows":1,"columns":%s}]}
+        """.formatted(columns, columns);
+    db.sql("""
+        insert into ouf_onboarding.managed_file_asset
+          (asset_id, staging_ref, content_hash, media_type, size_bytes, uploaded_by, retention_ref, tenant_id, status)
+        values (:asset, :staging, :hash, :media, 1, :subject, 'retention://fixture', :tenant, 'PROFILED')
+        """).param("asset", id(file.assetId())).param("staging", "object://staging/" + file.assetId())
+        .param("hash", "sha256:" + file.schemaHash()).param("media", media).param("subject", file.subject())
+        .param("tenant", file.tenant()).update();
+    db.sql("""
+        insert into ouf_onboarding.file_profile
+          (profile_id, asset_id, version, format, metadata, inferred_schema, candidate_keys, sample_ref, redacted_sample)
+        values (:profile, :asset, 1, :format, cast(:metadata as jsonb), cast(:columns as jsonb),
+          '[]', 'object://sample/fixture', '[]')
+        """).param("profile", id(file.profileId())).param("asset", id(file.assetId())).param("format", format)
+        .param("metadata", metadata).param("columns", columns).update();
+    var profile = files.unitView(id(file.assetId()), id(file.profileId()), file.tenant(), file.subject(),
+        "UNIT", unit, null, null, null);
+    String digest = (String) profile.get("schemaHash");
+    ObjectNode command = json.valueToTree(file);
+    command.put("schemaHash", digest.substring(7)).putObject("unitProfileRef").put("profileId", file.profileId())
+        .put("profileVersion", 1).put("unitRef", unit).put("schemaHash", digest);
+    return command;
   }
 
   private ObjectNode apiCommand() {
