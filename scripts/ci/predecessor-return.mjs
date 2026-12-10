@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {app, caps, policy, sha256, startFixture, tenant} from './predecessor-fixture.mjs';
-import {approveRowProvenance, attemptRowActivation, createReturnSource, issuePicker, prepareTimeZero, readPicker,
+import {approveRowProvenance, attemptRowActivation, createReturnSource, issuePicker, json, prepareTimeZero, readPicker,
   verifyApprovedRowProvenance, verifyReturn, verifyTimeZeroBlocked, verifyTimeZeroFeed, writePredecessor, writeCandidate} from './predecessor-scenario.mjs';
 import {verifyAuthorizationReturn, writeAuthorizationCandidate} from './predecessor-authorization.mjs';
 import {startMandateFixture} from './predecessor-mandates.mjs';
@@ -255,9 +255,17 @@ try {
   }
   const apiEvidence = apiRows();
   const timeZero = baselineVersion >= 49 ? await prepareTimeZero(fixture, sourceApi, seed.legacyReview) : null;
+  const mandateReturn = authorizationReturn && baselineVersion < 56;
+  let fileUnit;
+  if (mandateReturn) {
+    const {assetId, profileId} = result.typedFile;
+    const params = new URLSearchParams({profileId, view: 'UNIT', unitRef: 'table:0'});
+    fileUnit = await json(`/api/onboarding/v1/managed-files/${assetId}/preview?${params}`,
+      {headers: {Authorization: 'Bearer ' + fixture.bearer()}});
+  }
   docker('stop', next);
-  if (authorizationReturn && baselineVersion < 56) {
-    const mandates = await startMandateFixture(work, fixture, sql, registered.unitProfileRef);
+  if (mandateReturn) {
+    const mandates = await startMandateFixture(work, fixture, sql, registered.unitProfileRef, fileUnit);
     try {
       const candidateTls = run(candidate, false, mandates);
       await ready(candidateTls, 'candidate mandate API', mandates.ready);
@@ -273,7 +281,7 @@ try {
       await ready(candidateTls, 'candidate mandate recovery', mandates.ready);
       await mandates.verifyRecovery();
       docker('stop', candidateTls);
-      console.log(`D-080 PASS: V${baselineVersion} admitted and issued FILE mandates, preserving the isolated API mandate`);
+      console.log(`D-080 PASS: V${baselineVersion} admitted and issued legacy FILE mandates, preserving pinned mandates`);
     } finally {
       mandates.close();
     }
