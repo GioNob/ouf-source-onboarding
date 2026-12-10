@@ -75,6 +75,7 @@ public class PermissionThsSecurity {
       ClientRegistrationRepository registrations, AuthenticationSuccessHandler thsLoginSuccess) throws Exception {
     http.securityMatcher("/trusted-human/authorization/**","/trusted-human/managed-files/**","/trusted-human/resolution/**",
         "/trusted-human/onboarding/**","/trusted-human/semantic/**","/trusted-human/ingestion-run-recovery/**",
+        "/trusted-human/table-review/**",
         "/oauth2/**","/login/oauth2/**");
     http.authorizeHttpRequests(a -> a.requestMatchers("/oauth2/**","/login/oauth2/**").permitAll().anyRequest().authenticated());
     var resolver = new DefaultOAuth2AuthorizationRequestResolver(registrations,"/oauth2/authorization");

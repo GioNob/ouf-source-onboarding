@@ -170,3 +170,23 @@ Recovery: the snapshots and registrations are part of the Onboarding database ba
 V56 introduce `ouf_authorization.analysis_mandate_api`. La tabella conserva il riferimento `unitProfileRef` con `profile_id`, `profile_version`, `unit_ref` e `schema_hash`. `profile_id` riferisce lo snapshot immutabile V52, che identifica sorgente, collezione, tenant e proprietario. Ogni mandato FILE in `analysis_mandate` richiede un UUID di asset. L’audit V49 continua a registrare gli esiti di entrambi i tipi di mandato.
 
 Il candidato serializza l’emissione per analisi e chiave di emissione. Un trigger di inserimento sul registro FILE impedisce al predecessore V49 di riutilizzare un’analisi o una chiave già assegnata a un mandato API. I backup devono conservare il registro API, il riferimento V52 e l’audit. Il contratto D-104 documenta il payload API richiesto al servizio configurato in `ouf.authorization.analysis-mandate.rights-uri`.
+
+## Revisione THS della mappatura per tabella (D-065, D-129)
+
+La presenza di `ouf.workflow.table-review.mcp-url` registra le nuove route. L’installazione richiede la sessione OIDC THS già configurata e le route Gateway verso la pagina e verso gli owner. Gli URL seguenti sono assoluti HTTPS, privi di credenziali, query e frammento. HTTP è ammesso su loopback per le fixture locali.
+
+| Proprietà sotto `ouf.workflow.table-review` | Valore predefinito e utilizzo |
+|---|---|
+| `mcp-url` | Obbligatorio per abilitare la scheda. URL della collezione owner. La lettura aggiunge `/{tableReviewId}` e i parametri `limit`, `maxBytes` e, quando presente, `cursor`. I comandi aggiungono `/{tableReviewId}/patch`, `/submit` o `/confirm`. |
+| `semantic-context-url` | Obbligatorio. URL owner di lettura del lotto per `?reviewContextRef={analysisId}`. |
+| `semantic-challenge-url` | Obbligatorio. URL Gateway della collezione owner già usata dalla THS Semantic, con percorso `/api/trusted-human/v1/semantic-approval-challenges`. La decisione del lotto aggiunge `/{challengeId}/decision`. |
+| `connect-timeout`, `request-timeout` | `PT3S` e `PT15S`. Il secondo limite vale per ogni chiamata owner, include il corpo della risposta e può arrivare a `PT60S`. |
+| `page-columns`, `page-bytes` | 8 colonne e 8192 byte UTF-8 per pagina MCP. Valgono anche come massimi configurabili. Il limite in byte si applica al corpo owner prima dell’incapsulamento THS. |
+| `command-bytes` | 8192 byte massimi per un comando MCP dal browser. |
+| `semantic-read-bytes`, `semantic-decision-bytes` | 8388608 byte per la risposta Semantic e 61440 byte per l’invio delle decisioni. Questi valori sono anche i massimi configurabili. |
+
+Il link THS usa `/trusted-human/table-review/?tableReviewId=…`. Il JSON MCP aggiunge alla proiezione della bozza `tableReviewId`, `phase` (`DRAFT`, `SUBMITTED`, `CONFIRMED`), `allowedActions` (`patch`, `submit`, `confirm` offerte dallo stato corrente), `semanticReviewRequired` e, per la conferma, `mappingHash`. Il flag Semantic indica che la mappatura sottomessa ha revisioni Semantic proprie e permette di mostrarne le ricevute anche dopo la decisione. La lettura per contesto restituisce `reviewContextRef`, `allowedActions` (incluso `DECIDE` quando autorizzato), eventuali `limits` e `card` nel formato esistente `REVIEW_BATCH`.
+
+Le modifiche puntuali usano `{action:"SELECT_ROW_CLASS",classRef}`, `{action:"SELECT_ALTERNATIVE",ordinal,assessRef}`, `{action:"EXCLUDE",ordinal,reason}` o `{action:"REOPEN",ordinal,reason?}`. Le richieste di modifica alla mappatura riaprono la voce con il motivo per l’agente. Semantic riceve una richiesta di modifiche mediante la decisione per voce `CHANGES_REQUESTED`.
+
+La superficie riusa l’identità HUMAN della sessione e il filtro CSRF esistente. Onboarding limita e inoltra ogni richiesta più l’eventuale rilettura di riconciliazione nella pagina. MCP e Semantic conservano le bozze, le ricevute, il lavoro durevole e le decisioni di ripresa.
