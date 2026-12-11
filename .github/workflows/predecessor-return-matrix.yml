@@ -1,0 +1,101 @@
+name: Onboarding predecessor return
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      predecessor:
+        description: Deployed predecessor commit (abbreviated or full SHA)
+        type: string
+        default: '1ecfa0a01bb9309dbc5ea75f45662c94b5c69398'
+        required: true
+      predecessor_image:
+        description: Deployed predecessor OCI reference pinned by sha256 digest (optional)
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  predecessor-return:
+    strategy:
+      fail-fast: false
+      # Limit concurrent Maven repository preparation across the matrix.
+      max-parallel: 2
+      matrix:
+        predecessor: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.predecessor) || '["a54de876","9eeff596","82aabaa","20e90de","5c35acc","f0120913b826632cab075d11b34406e66aeb5b7d","1ecfa0a01bb9309dbc5ea75f45662c94b5c69398"]') }}
+    # D-080 pins the PR 104 image. D-130 preserves its original ZIP as a release asset.
+    env:
+      PREDECESSOR_COMMIT: '1ecfa0a01bb9309dbc5ea75f45662c94b5c69398'
+      PREDECESSOR_RUN: '46608643307'
+      PREDECESSOR_RELEASE: 'predecessor/onboarding-1ecfa0a'
+      PREDECESSOR_ZIP_SHA256: 'c08520389ff304886d4ddfacb2df2f407baa78544dea2fcd33b4837a98d01a67'
+      PREDECESSOR_IMAGE_ID: 'sha256:6eafa6710bae4c9ba39994484c9f299605922f80fbe1f47a7c87dc730b796712'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: ouf_onboarding
+          POSTGRES_USER: ouf_onboarding
+          POSTGRES_PASSWORD: local-ci-only
+        ports: ['127.0.0.1:5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ouf_onboarding -d ouf_onboarding"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/cache/restore@v4
+        id: maven-cache
+        with:
+          path: ~/.m2/repository
+          # v2 excludes empty archives saved by failed builds. Module CI can seed a cold matrix entry.
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-v2-${{ hashFiles('**/pom.xml') }}-${{ matrix.predecessor }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-v2-${{ hashFiles('**/pom.xml') }}-${{ matrix.predecessor }}-
+            ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-${{ hashFiles('**/pom.xml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-maven-predecessor-v2-${{ hashFiles('**/pom.xml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-
+      - name: Acquire the deployed Onboarding image
+        if: startsWith(env.PREDECESSOR_COMMIT, matrix.predecessor) && !inputs.predecessor_image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/predecessor-image.py
+      - name: Drop cached Maven resolution failures
+        run: find ~/.m2/repository -name '*.lastUpdated' -delete 2>/dev/null || true
+      - name: Resolve both images and exercise the return on candidate data
+        env:
+          PREDECESSOR: ${{ matrix.predecessor }}
+          PREDECESSOR_IMAGE: ${{ inputs.predecessor_image }}
+          CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          OUF_ONB_DB_PASSWORD: local-ci-only
+          MAVEN_OPTS: >-
+            -Daether.connector.http.retryHandler.count=5
+            -Daether.connector.http.retryHandler.interval=5000
+            -Daether.connector.http.retryHandler.intervalMax=1800000
+            -Daether.connector.http.retryHandler.serviceUnavailable=429,503
+        run: bash scripts/ci/predecessor-return.sh
+      - name: Check for reusable Maven artifacts
+        id: maven-cache-contents
+        if: ${{ !cancelled() && steps.maven-cache.outcome == 'success' && steps.maven-cache.outputs.cache-hit != 'true' }}
+        run: |
+          repository="${CI_MAVEN_REPOSITORY:-$HOME/.m2/repository}"
+          if [[ -d "$repository" ]]; then
+            artifact=$(find "$repository" -type f \( -name '*.pom' -o -name '*.jar' \) -print -quit)
+            if [[ -n "$artifact" ]]; then
+              echo 'has-artifacts=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && steps.maven-cache-contents.outputs.has-artifacts == 'true' }}
+        with:
+          path: ~/.m2/repository
+          key: ${{ steps.maven-cache.outputs.cache-primary-key }}

@@ -47,7 +47,7 @@ test_cache_saved_after_failed_build_step() {
 test_predecessor_uses_module_cache() {
   local module_restore predecessor_restore module_prefix module_fallback
   module_restore=$(workflow_step .github/workflows/module-ci.yml '      - uses: actions/cache/restore@v4')
-  predecessor_restore=$(workflow_step .github/workflows/predecessor-return.yml '      - uses: actions/cache/restore@v4')
+  predecessor_restore=$(workflow_step .github/workflows/predecessor-return-matrix.yml '      - uses: actions/cache/restore@v4')
   module_prefix=$(sed -n '/^          restore-keys: |$/{n;p;}' <<< "$module_restore")
   if [[ -z $module_prefix ]] || ! grep -Fxq "$module_prefix" <<< "$predecessor_restore"; then
     printf 'A cold predecessor matrix entry cannot restore the Maven cache from module CI\n' >&2
@@ -77,7 +77,7 @@ test_retry_after_360_seconds() {
 
 if [[ ${1:-} != --retry-only ]]; then
   test_cache_saved_after_failed_build_step .github/workflows/module-ci.yml 'Build non-root container'
-  test_cache_saved_after_failed_build_step .github/workflows/predecessor-return.yml \
+  test_cache_saved_after_failed_build_step .github/workflows/predecessor-return-matrix.yml \
     'Resolve both images and exercise the return on candidate data' 'Check for reusable Maven artifacts'
   test_predecessor_uses_module_cache
   if [[ ${1:-} != --workflow-only ]]; then
@@ -87,7 +87,7 @@ fi
 if [[ ${1:-} != --cache-only && ${1:-} != --workflow-only ]]; then
   test_retry_after_360_seconds .github/workflows/module-ci.yml 429 &
   rate_limit_test=$!
-  test_retry_after_360_seconds .github/workflows/predecessor-return.yml 503 &
+  test_retry_after_360_seconds .github/workflows/predecessor-return-matrix.yml 503 &
   unavailable_test=$!
   retry_status=0
   wait "$rate_limit_test" || retry_status=1
