@@ -14,6 +14,7 @@ import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistr
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -58,6 +59,59 @@ class RowV2PersistenceTest {
     });
   }
 
+  private JdbcClient.StatementSpec prepareHistoricalApiPublication(JsonNode b,UUID publication) {
+    var practice=UUID.randomUUID();
+    var tenant=b.at("/scope/tenant").asText();
+    var source=b.at("/scope/sourceId").asText();
+    var ref=b.at("/scope/bundleRef").asText();
+    var version=UUID.fromString(b.get("onboardingVersionId").asText());
+    var hash=b.path("configurationHash").asText();
+    var nativeDoc=JSON.createObjectNode().put("bundleId",ref.substring(0,ref.indexOf(':')))
+        .put("bundleVersion",b.at("/scope/bundleVersion").asText()).put("configurationHash",hash);
+    db.sql("""
+        insert into ouf_onboarding.source(source_id,name,source_kind,acquisition_mode,owner_ref)
+        values(:s,'Fixture','EXTERNAL_API','PULL','fixture')
+        """).param("s",source).update();
+    db.sql("""
+        insert into ouf_onboarding.onboarding_version(onboarding_version_id,source_id,version,state,configuration_hash,frozen_at)
+        values(:id,:s,1,'SUPERSEDED',:h,clock_timestamp())
+        """).param("id",version).param("s",source).param("h",hash).update();
+    // Own the selection and pending cadence even when no other test has selected this source.
+    db.sql("""
+        insert into ouf_onboarding.api_conversation(practice_id,tenant_id,subject_id,binding_ref,custody_slot,
+          credential_state,credential_challenge,credential_expires_at)
+        values(:p,:t,'author',:binding,:slot,'BINDING_AVAILABLE',gen_random_uuid(),clock_timestamp())
+        """).param("p",practice).param("t",tenant).param("binding","gateway://sources/"+practice)
+        .param("slot",practice.toString()).update();
+    db.sql("""
+        insert into ouf_onboarding.api_conversation_selection(practice_id,ordinal,collection,source_id,prepare_arguments,
+          prepare_key,already_bound) values(:p,0,'unit',:s,'{}',gen_random_uuid(),false)
+        """).param("p",practice).param("s",source).update();
+    db.sql("""
+        insert into ouf_onboarding.api_conversation_cadence(practice_id,collection,source_id,version_id,publication_id,
+          publication_ref,publication_time,canonical_type,configuration_hash,lock_version,poll_seconds,pages_per_poll,expires_at)
+        values(:p,'unit',:s,:v,:pub,:ref,:time,:type,:h,0,1200,1,clock_timestamp()+interval '1 hour')
+        """).param("p",practice).param("s",source).param("v",version).param("pub",publication)
+        .param("ref",ref).param("time",java.time.Instant.now().toString()).param("type",b.at("/scope/typeCode").asText())
+        .param("h",hash).update();
+    return db.sql("""
+        insert into ouf_onboarding.published_configuration(publication_id,source_id,onboarding_version_id,bundle_version,
+          bundle,checksum,active,effective_from) values(:p,:s,:v,1,cast(:b as jsonb),:h,false,clock_timestamp())
+        """).param("p",publication).param("s",source).param("v",version).param("b",canonical(nativeDoc))
+        .param("h",ref.substring(ref.lastIndexOf("sha256:")));
+  }
+
+  @Test void apiPublicationWithoutTimeZeroConfirmationIsRejected() throws Exception {
+    verifyInventory();
+    var b=fixture("esempi/bundle-attesa");
+    tx.executeWithoutResult(status -> {
+      status.setRollbackOnly();
+      var insert=prepareHistoricalApiPublication(b,UUID.randomUUID());
+      assertThatThrownBy(insert::update).isInstanceOf(DataIntegrityViolationException.class)
+          .hasMessageContaining("ONB_API_TIME_ZERO_CONFIRMATION_REQUIRED");
+    });
+  }
+
   @Test void exactHistoricalPairCommitReplayAndDivergentPins() throws Exception {
     verifyInventory();
     var b=fixture("esempi/bundle-attesa");
@@ -67,9 +121,6 @@ class RowV2PersistenceTest {
     var source=b.at("/scope/sourceId").asText();
     var ref=b.at("/scope/bundleRef").asText();
     var publication=UUID.randomUUID();
-    var version=UUID.fromString(b.get("onboardingVersionId").asText());
-    var nativeDoc=JSON.createObjectNode().put("bundleId",ref.substring(0,ref.indexOf(':')))
-        .put("bundleVersion",b.at("/scope/bundleVersion").asText()).put("configurationHash",b.path("configurationHash").asText());
     var access=mock(AuthorizationPolicyRegistry.class);
     when(access.authorizeActive(any(),any(),anyString(),anyString(),any()))
         .thenReturn(new AuthorizationDecision(true,"ALLOW","test","test",1));
@@ -79,19 +130,14 @@ class RowV2PersistenceTest {
     var udp=worker(tenant,"u",RowExchange.READ);
     var catalog=fixture("catalogo");
     tx.executeWithoutResult(status -> {
-      db.sql("""
-          insert into ouf_onboarding.source(source_id,name,source_kind,acquisition_mode,owner_ref)
-          values(:s,'Fixture','EXTERNAL_API','PULL','fixture')
-          """).param("s",source).update();
-      db.sql("""
-          insert into ouf_onboarding.onboarding_version(onboarding_version_id,source_id,version,state,configuration_hash,frozen_at)
-          values(:id,:s,1,'SUPERSEDED',:h,clock_timestamp())
-          """).param("id",version).param("s",source).param("h",b.path("configurationHash").asText()).update();
-      db.sql("""
-          insert into ouf_onboarding.published_configuration(publication_id,source_id,onboarding_version_id,bundle_version,
-            bundle,checksum,active,effective_from) values(:p,:s,:v,1,cast(:b as jsonb),:h,false,clock_timestamp())
-          """).param("p",publication).param("s",source).param("v",version).param("b",canonical(nativeDoc))
-          .param("h",ref.substring(ref.lastIndexOf("sha256:"))).update();
+      var insert=prepareHistoricalApiPublication(b,publication);
+      assertThat(db.sql("""
+          update ouf_onboarding.api_conversation_cadence
+          set decision='CONFIRMED',receipt_id=gen_random_uuid(),decided_at=clock_timestamp(),decided_by='author',
+              quota_expires_at=clock_timestamp()+interval '2 minutes'
+          where publication_id=:p and decision is null and expires_at>clock_timestamp()
+          """).param("p",publication).update()).isOne();
+      insert.update();
       db.sql("""
           insert into ouf_onboarding.row_mapping_bundle(bundle_ref,publication_id,tenant_id,source_id,analysis_id,
             bundle_hash,receipt_ref,artifact,approved_model,manifest) values(:ref,:id,:t,:s,:a,:h,:r,:b,:m,:manifest)
