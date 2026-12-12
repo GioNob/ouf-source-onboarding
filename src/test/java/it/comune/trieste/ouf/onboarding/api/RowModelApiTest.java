@@ -33,6 +33,15 @@ class RowModelApiTest {
     byte[] output=(byte[])api.read(req).getBody();
     assertThat(json.readTree(output).path("analysisId").asText()).isEqualTo(batch);
     verify(service).row(actor,scope,args);
+    String exact="x".repeat(1024*1024-8); // {"x":""}
+    when(service.row(actor,scope,args)).thenReturn(java.util.Map.of("x",exact));
+    req.setContent(raw);
+    assertThat((byte[])api.read(req).getBody()).hasSize(1048576);
+    when(service.row(actor,scope,args)).thenReturn(java.util.Map.of("x",exact+"x"));
+    req.setContent(raw);
+    assertThatThrownBy(()->api.read(req))
+        .isInstanceOfSatisfying(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,
+            failure->assertThat(failure.status().value()).isEqualTo(413));
     assertThatThrownBy(() -> RowModelService.bounded(java.util.Map.of("oversize","x".repeat(1024*1024))))
         .isInstanceOf(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class);
   }
@@ -55,7 +64,11 @@ class RowModelApiTest {
     assertThatThrownBy(() -> api.attest(request)).isInstanceOf(SecurityException.class);
     assertThatThrownBy(() -> api.changed(request)).isInstanceOf(SecurityException.class);
     assertThatThrownBy(() -> ths.decide(request,UUID.randomUUID(),UUID.randomUUID(),1,"hash","confirm",""))
-        .isInstanceOf(SecurityException.class);
+        .isInstanceOf(SecurityException.class).hasMessage("THS_CSRF_REQUIRED");
+    request.setAttribute(org.springframework.security.web.csrf.CsrfToken.class.getName(),
+        new org.springframework.security.web.csrf.DefaultCsrfToken("header","parameter","synthetic"));
+    assertThatThrownBy(() -> ths.decide(request,UUID.randomUUID(),UUID.randomUUID(),1,"hash","confirm",""))
+        .isInstanceOf(SecurityException.class).hasMessage("THS_SESSION_REQUIRED");
     verifyNoInteractions(service);
   }
 

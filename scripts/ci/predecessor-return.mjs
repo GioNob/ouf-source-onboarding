@@ -268,11 +268,15 @@ try {
   if (mandateReturn) {
     const mandates = await startMandateFixture(work, fixture, sql, registered.unitProfileRef, fileUnit);
     try {
-      const candidateTls = run(candidate, false, mandates);
+      const candidateTls = run(candidate, false, {...mandates, properties: {...mandates.properties,
+        'ouf.onboarding.row-model.enabled': true, 'ouf.onboarding.row-model.v2-enabled': true}});
       await ready(candidateTls, 'candidate mandate API', mandates.ready);
       await mandates.writeCandidate(seed.file);
       docker('stop', candidateTls);
 
+      assert.equal(sql(`select count(*) from ouf_authorization.analysis_mandate_api
+        where discovery_kind='API_SCHEMA' and state='ACTIVE'`), '0');
+      assert.equal(sql('select count(*) from ouf_onboarding.row_control_status where not complete'), '0');
       const predecessorTls = run(previous, false, mandates);
       await ready(predecessorTls, 'predecessor return on candidate data', mandates.ready);
       await mandates.verifyReturn(result.typedFile);
@@ -294,7 +298,9 @@ try {
     'the disabled candidate and predecessor must leave V58 empty');
   for (const table of ['row_model_batch', 'row_model_command', 'row_model_catalog_event'])
     assert.equal(sql(`select count(*) from ouf_onboarding.${table}`), '0');
-  assert.equal(sql('select count(*) from ouf_authorization.analysis_mandate_api where discovery_kind is not null or discovery_version is not null'), '0');
+  assert.equal(sql("select count(*) from ouf_authorization.analysis_mandate_api where discovery_kind='API_SCHEMA' and state='EXPIRED'"),
+    mandateReturn ? '1' : '0');
+  assert.equal(sql("select count(*) from ouf_authorization.analysis_mandate_api where discovery_kind is not null and state='ACTIVE'"), '0');
   if (authorizationProof) {
     await verifyAuthorizationReturn(fixture, authorizationProof);
     assert.equal(authorizationEvidence(), revisionEvidence);

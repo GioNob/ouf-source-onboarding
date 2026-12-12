@@ -20,9 +20,13 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 @SpringBootTest(properties={"ouf.onboarding.row-model.enabled=true","ouf.onboarding.row-model.semantic-client=verifier",
+    "ouf.authorization.analysis-mandate.installation=row-test",
+    "ouf.authorization.analysis-mandate.issuer=issuer","ouf.authorization.analysis-mandate.mcp-workload=mcp",
     "ouf.onboarding.source-api.conversation-enabled=true"})
 class RowModelPostgresTest {
   @Autowired JdbcClient db;
+  @Autowired com.fasterxml.jackson.databind.ObjectMapper mapper;
+  @Autowired it.comune.trieste.ouf.onboarding.domain.CanonicalHash canonicalHash;
   @Autowired SourceApiConversation conversation;
   @org.springframework.test.context.DynamicPropertySource
   static void publicOrigin(org.springframework.test.context.DynamicPropertyRegistry properties) {
@@ -31,6 +35,7 @@ class RowModelPostgresTest {
   }
   @Autowired RowModelArchive archive;
   @MockitoBean AuthorizationPolicyRegistry grants;
+  @MockitoBean it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateRegistry mandates;
   @MockitoBean SourceApiService sources;
   @MockitoBean RowSemantic semantic;
   @MockitoBean RowDraft drafts;
@@ -46,7 +51,7 @@ class RowModelPostgresTest {
     var model = v2?RowV2ContractTest.model("prima"):example("prima");
     var scope = new RowModelArchive.Scope(UUID.randomUUID(),UUID.randomUUID());
     String tenant = model.get("tenant").asText();
-    var user = new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
+    var user = new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",
         Set.of(RowModelService.PREPARE,RowModelService.READ,RowModelService.REVIEW));
     var worker = new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"verifier","acr","issuer","audience",
         Set.of(RowModelService.ATTEST,RowModelService.INVALIDATE));
@@ -123,7 +128,30 @@ class RowModelPostgresTest {
     args.set("unitProfileRef",model.at("/source/unitProfileRef"));
     var query=args.deepCopy().put("practiceRef",scope.practiceRef().toString()).put("contract",model.path("contract").asText()).put("view","ROW_MODEL");
     query.remove("expectedVersion");
+    assertThatThrownBy(()->service.project(()->user,scope,0,args)).isInstanceOf(SecurityException.class);
+    verifyNoInteractions(sources,semantic);
+    var policies=new AuthorizationPolicyRegistry(db,mapper,canonicalHash);
+    var bundle=policies.publish(new it.comune.trieste.ouf.authorization.AuthorizationPolicy.PolicyBundle(
+        "test-"+scope.analysisId(),1,java.time.Instant.now(),List.of(),List.of()),"test");
+    policies.activate(bundle.bundleId(),bundle.version());
+    db.sql("""
+        insert into ouf_authorization.analysis_mandate_api(mandate_ref,installation,analysis_id,unit_ref,
+          profile_version,profile_id,schema_hash,issuer,tenant,subject_id,client_id,mcp_workload,operations,
+          policy_epoch,policy_bundle_hash,rights_hash,scopes,start_ref,command_key,issue_key,issue_hash,generation,
+          state,version,authenticated_at_ms,issued_at_ms,expires_at_ms,discovery_kind,discovery_version)
+        select gen_random_uuid(),'row-test',:batch,'collection:0',:v,:profile,:hash,:issuer,:tenant,:subject,
+          'client','mcp',array['semantic.search.batch','semantic.discovery.request','semantic.discovery.status',
+          'semantic.discovery.candidates'],repeat('a',64),:policy,repeat('b',64),array['ouf.semantic.search',
+          'ouf.semantic.discovery'],gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),repeat('c',64),1,
+          'ACTIVE',1,ms,ms,ms+86400000,'API_SCHEMA',1
+        from (select floor(extract(epoch from clock_timestamp())*1000)::bigint ms) stamp
+        """).param("batch",batch).param("profile",pin.profileId()).param("v",pin.profileVersion())
+        .param("hash",pin.schemaHash().substring(7)).param("policy",bundle.contentHash().substring(7))
+        .param("tenant",tenant).param("issuer",user.issuer()).param("subject",user.subjectId()).update();
     assertThat(service.resolve(user,scope.analysisId(),args)).isEqualTo(scope);
+    var wrongMediator=new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,"other","acr","issuer",
+        "audience",user.scopes());
+    assertThatThrownBy(()->service.resolve(wrongMediator,scope.analysisId(),args)).isInstanceOf(SecurityException.class);
     var manifest=v2?RowV2ContractTest.fixture("catalogo"):fixture("catalogo");
     var bad=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"other","acr","issuer","audience",
         Set.of(RowModelService.ATTEST,RowModelService.INVALIDATE));
@@ -233,6 +261,7 @@ class RowModelPostgresTest {
           .contains("ATTESA_LOTTO").allMatch(value -> Set.of("ATTESA_LOTTO","ROW_STALE_VERSION").contains(value));
     }
     var approved=archive.read(tenant,scope,null);
+    assertThat(archive.read(tenant,scope,4).state()).isEqualTo("CHANGES_REQUESTED");
     assertThat(approved.version()).isEqualTo(8);
     var response=service.row(user,scope,query);
     assertThat(response).containsEntry("state","ATTESA_LOTTO").doesNotContainKeys("reviewUrl","reviewExpiresAt");
@@ -252,6 +281,17 @@ class RowModelPostgresTest {
     assertThat(service.row(user,scope,query)).containsEntry("state","INVALIDATED").containsEntry("version",9)
         .doesNotContainKeys("verifiedReceiptRef","model","reviewUrl");
     assertThat(attempts.get()).isEqualTo(3);
+    db.sql("""
+        update ouf_authorization.analysis_mandate_api set state='REVOKED',version=2,terminal_reason='CLOSED'
+        where installation='row-test' and analysis_id=:batch
+        """).param("batch",batch).update();
+    assertThatThrownBy(()->service.row(user,scope,query)).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->service.card(user,scope)).isInstanceOf(SecurityException.class);
+    var late=JSON.createObjectNode();
+    late.putObject("model").put("tenant",tenant).put("analysisId",scope.analysisId().toString());
+    assertThatThrownBy(()->service.attest(worker,scope,9,late)).isInstanceOf(SecurityException.class);
+    assertThat(archive.read(tenant,scope,null).version()).isEqualTo(9);
+    assertThatThrownBy(()->service.project(()->user,scope,0,args)).isInstanceOf(SecurityException.class);
     verify(sources).verify(pin,tenant,user.subjectId());
     verify(sources).schemaMetadata(eq(tenant),eq(binding),eq("unit"),anyString());
     verifyNoMoreInteractions(sources);

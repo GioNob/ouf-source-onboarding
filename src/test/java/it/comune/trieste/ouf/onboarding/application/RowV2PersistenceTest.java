@@ -22,6 +22,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 class RowV2PersistenceTest {
   @Autowired JdbcClient db;
   @Autowired TransactionTemplate tx;
+  @Autowired com.fasterxml.jackson.databind.ObjectMapper mapper;
+  @Autowired it.comune.trieste.ouf.onboarding.domain.CanonicalHash canonicalHash;
 
   private static PrincipalContext worker(String tenant,String id,String scope) {
     return new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,id,"acr","issuer","audience",Set.of(scope));
@@ -122,6 +124,7 @@ class RowV2PersistenceTest {
     var ref=b.at("/scope/bundleRef").asText();
     var publication=UUID.randomUUID();
     var access=mock(AuthorizationPolicyRegistry.class);
+    when(access.authorizeMappingRead(any(),any(),anyString())).thenReturn(new AuthorizationDecision(true,"ALLOW","test","test",1));
     when(access.authorizeActive(any(),any(),anyString(),anyString(),any()))
         .thenReturn(new AuthorizationDecision(true,"ALLOW","test","test",1));
     var codec=new RuntimePublicationEnvelope(JSON,tenant,MAX_BYTES);
@@ -146,6 +149,18 @@ class RowV2PersistenceTest {
           .param("r",m.at("/result/approval/receiptRef").asText()).param("b",canonical(b))
           .param("m",canonical(m)).param("manifest",canonical(catalog)).update();
       assertThat(exchange.resolve(udp,ref)).isEqualTo(b);
+      // Exercise the real evaluation/audit and SQL producer on this uncommitted fixture.
+      var registry=new AuthorizationPolicyRegistry(db,mapper,canonicalHash);
+      var policy=registry.publish(new it.comune.trieste.ouf.authorization.AuthorizationPolicy.PolicyBundle(
+          "deny-"+publication,1,java.time.Instant.now(),List.of(),List.of()),"test");
+      registry.activate(policy.bundleId(),policy.version());
+      var denied=new RowExchange(db,registry,codec,"i","u");
+      for(int attempt=0;attempt<2;attempt++)
+        assertThatThrownBy(()->denied.resolve(udp,ref)).isInstanceOf(SecurityException.class);
+      assertThat(db.sql("""
+          select count(*) from ouf_onboarding.row_control_event where bundle_ref=:r and not allowed
+            and producer='AUTHORIZATION' and operation='MAPPING_READ' and sequence=1 and authority_version=1
+          """).param("r",ref).query(Integer.class).single()).isOne();
       assertThatThrownBy(() -> exchange.resolve(ingest,ref)).isInstanceOf(SecurityException.class);
       assertThatThrownBy(() -> exchange.receive(worker(tenant,"u",RowExchange.WRITE),event)).isInstanceOf(SecurityException.class);
       assertThatThrownBy(() -> exchange.resolve(worker("other","u",RowExchange.READ),ref)).isInstanceOf(SecurityException.class);
@@ -182,6 +197,7 @@ class RowV2PersistenceTest {
           .param("k",LotOutcome.key(event.get("lot"))).query(Integer.class).single()).isOne();
       doReturn(new AuthorizationDecision(false,"DENY","test","test",1)).when(access)
           .authorizeActive(any(),any(),anyString(),anyString(),any());
+      when(access.authorizeMappingRead(any(),any(),anyString())).thenReturn(new AuthorizationDecision(false,"DENY","test","test",1));
       assertThatThrownBy(() -> exchange.resolve(udp,ref)).isInstanceOf(SecurityException.class);
       when(access.authorizeActive(any(),any(),anyString(),anyString(),any()))
           .thenReturn(new AuthorizationDecision(true,"ALLOW","test","test",1));
@@ -190,6 +206,12 @@ class RowV2PersistenceTest {
       assertThatThrownBy(()->exchange.receive(ingest,event)).isInstanceOf(SecurityException.class);
       assertThat(db.sql("select count(*) from ouf_onboarding.row_mapping_withdrawal_outbox where scope=:ref")
           .param("ref",ref).query(Integer.class).single()).isOne();
+      assertThat(db.sql("""
+          select d.recipient from ouf_onboarding.row_mapping_withdrawal_outbox w
+          join ouf_onboarding.row_control_delivery d using(event_id)
+          join ouf_onboarding.row_control_status s using(event_id)
+          where w.scope=:ref and not s.complete and d.state='READY'
+          """).param("ref",ref).query(String.class).list()).containsExactlyInAnyOrder("INGESTION_RUNTIME","UDP");
       status.setRollbackOnly();
     });
   }

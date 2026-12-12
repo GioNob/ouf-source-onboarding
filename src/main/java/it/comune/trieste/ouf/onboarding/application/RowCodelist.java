@@ -63,7 +63,8 @@ final class RowCodelist {
     require(proof.path("authorized").isBoolean() && proof.path("authorized").booleanValue()
         && evidence!=null && "ATTESTED".equals(evidence.path("kind").asText())
         && RowModel.strings(leaf.required("evidenceRefs")).contains(id)
-        && evidence.required("ref").equals(proof.get("ref")) && proof.path("values").isArray()
+        && evidence.required("ref").equals(proof.get("ref")) && !id.equals(proof.path("ref").asText())
+        && proof.path("values").isArray()
         && hash(proof.get("values")).equals(proof.path("pairsHash").asText())
         && hash(source).equals(proof.path("profileHash").asText())
         && generation.equals(proof.get("generation")) && basis.required("catalog").equals(proof.get("catalog"))
@@ -74,6 +75,21 @@ final class RowCodelist {
     for (var k:List.of("descriptionField","evidenceRef","propertyIri","period","rangeIri","branch","level","edition","sentinels"))
       require(c.required(k).equals(proof.get(k)),"PAIR_EVIDENCE");
     return (ArrayNode)proof.get("values");
+  }
+
+  static ObjectNode pairEvidence(JsonNode basis,JsonNode profile,JsonNode leaf,JsonNode generation) {
+    var values=relation(basis,profile,leaf,generation);
+    var field=leaf.required("field").asText();
+    ObjectNode out=profile.required("pairRelations").required(field).deepCopy();
+    var layout=SourceApiSchemaV2.layout(basis.at("/source/projection"),true);
+    var desc=out.required("descriptionField").asText();
+    require(layout.contexts.containsKey(field) && layout.contexts.get(field).equals(layout.contexts.get(desc)),
+        "PAIR_FIELD");
+    out.set("enum",layout.columns.get(field).required("enum"));
+    out.set("descriptionEnum",layout.columns.get(desc).required("enum"));
+    out.set("context",JSON.valueToTree(new TreeSet<>(layout.contexts.get(field))));
+    require(population(values,true,false).size()==values.size(),"PAIR_EVIDENCE");
+    return out;
   }
 
   private static ArrayNode fileValues(JsonNode columns,String field,String description) {

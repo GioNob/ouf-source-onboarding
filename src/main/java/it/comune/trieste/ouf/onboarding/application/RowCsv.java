@@ -13,6 +13,12 @@ import org.apache.commons.csv.CSVFormat;
 /** Parse only a content-addressed, authorized managed unit. Never use an API source as evidence. */
 final class RowCsv {
   static ObjectNode snapshot(JsonNode basis,byte[] bytes) {
+    return freeze(basis,bytes).columns();
+  }
+
+  record Frozen(ObjectNode columns,ObjectNode asset) {}
+
+  static Frozen freeze(JsonNode basis,byte[] bytes) {
     var src=basis.required("source");
     require(RowV2.is(basis) && "CSV".equals(src.path("mode").asText())
         && "table:0".equals(src.at("/unitProfileRef/unitRef").asText()),"VALUE_EVIDENCE_MISSING");
@@ -22,10 +28,14 @@ final class RowCsv {
     require("UTF-8".equals(projection.path("encoding").asText()) && bytes.length<=10485760,"CSV_DIALECT");
     var counts=new LinkedHashMap<String,ObjectNode>();
     var columns=JSON.createObjectNode();
+    var asset=JSON.createObjectNode();
+    asset.set("unitProfileRef",src.required("unitProfileRef"));
+    asset.set("fileHash",observed.required("fileHash"));
+    var hashes=asset.putArray("rowHashes");
     for (var leaf:basis.at("/plan/leaves")) {
       RowV2.access(leaf);
       var field=leaf.required("field").asText();
-      counts.put(field,JSON.createObjectNode());
+      require(counts.put(field,JSON.createObjectNode())==null,"CSV_HEADER");
       if ("INCLUDE".equals(leaf.path("action").asText())) columns.putArray(field);
     }
     try {
@@ -35,20 +45,26 @@ final class RowCsv {
       var format=CSVFormat.DEFAULT.builder().setHeader().setSkipHeaderRecord(true).setIgnoreEmptyLines(false)
           .setDelimiter(projection.required("delimiter").asText()).setQuote(projection.required("quote").asText().charAt(0)).get();
       try (var parser=format.parse(new StringReader(text))) {
-        require(JSON.valueToTree(parser.getHeaderNames()).equals(projection.required("header"))
+        require(!columns.isEmpty() && parser.getHeaderNames().size()==counts.size()
+            && JSON.valueToTree(parser.getHeaderNames()).equals(projection.required("header"))
             && counts.keySet().equals(new HashSet<>(parser.getHeaderNames())),"CSV_HEADER");
         int rows=0;
         for (var row:parser) {
-          require(row.isConsistent() && ++rows<=observed.required("rowCount").asLong()
+          require(row.isConsistent() && ++rows<=10000 && rows<=observed.required("rowCount").asLong()
               && (long)rows*counts.size()<=2_000_000,"CSV_COUNTS");
+          var included=JSON.createObjectNode();
           for (var field:counts.keySet()) {
             var value=row.get(field);
             if (!value.isEmpty()) {
               var freq=counts.get(field);
               freq.put(value,freq.path(value).asInt()+1);
             }
-            if (columns.has(field)) ((ArrayNode)columns.get(field)).add(value.isEmpty()?null:value);
+            if (columns.has(field)) {
+              included.put(field,value.isEmpty()?null:value);
+              ((ArrayNode)columns.get(field)).add(included.get(field));
+            }
           }
+          hashes.add(hash(included));
         }
         require(rows==observed.required("rowCount").asLong(),"CSV_COUNTS");
         for (var field:counts.keySet()) {
@@ -60,7 +76,7 @@ final class RowCsv {
               && hash(freq).equals(expected.required("frequenciesHash").asText()),"CSV_FREQUENCIES");
         }
       }
-      return columns;
+      return new Frozen(columns,asset);
     } catch (IOException|UncheckedIOException|java.security.NoSuchAlgorithmException e) {
       throw new IllegalArgumentException("VALUE_EVIDENCE_MISSING");
     }

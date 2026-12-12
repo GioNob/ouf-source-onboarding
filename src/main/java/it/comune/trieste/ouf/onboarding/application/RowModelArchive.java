@@ -34,6 +34,72 @@ public class RowModelArchive {
 
   private final JdbcClient db;
   private final SourceApiConversation conversation;
+  @org.springframework.beans.factory.annotation.Value("${ouf.authorization.analysis-mandate.installation:}")
+  private String installation;
+  @org.springframework.beans.factory.annotation.Value("${ouf.authorization.analysis-mandate.mcp-workload:}")
+  private String workload;
+  @org.springframework.beans.factory.annotation.Value("${ouf.authorization.analysis-mandate.issuer:}")
+  private String issuer;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private org.springframework.beans.factory.ObjectProvider<it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateRegistry> mandates;
+
+  // The signed batch is M8's analysis_id, not the UUID of the model. In append
+  // the share lock serializes the final check with revoke/expire. No network here.
+  void mandate(PrincipalContext actor, String batch, SourceUnitProfiles.Reference pin) {
+    if (!pin.equals(mandate(actor,batch))) throw new SecurityException();
+  }
+
+  SourceUnitProfiles.Reference mandate(PrincipalContext actor,String batch) {
+    if (actor.actorType()!=PrincipalContext.ActorType.HUMAN || !workload.equals(actor.servicePrincipalId())
+        || !actor.issuer().equals(issuer)) throw new SecurityException();
+    return mandate(actor.tenantId(),actor.subjectId(),batch);
+  }
+
+  // Semantic and THS have their own identities. Check the original delegation
+  // independently of the caller's authority, including on a late callback.
+  void requireDelegation(String tenant,Scope scope) {
+    record Owner(String subject,String batch) {}
+    var owner=db.sql("""
+        select c.subject_id,b.batch_id from ouf_onboarding.row_model_batch b
+        join ouf_onboarding.api_conversation c using(tenant_id,practice_id)
+        where b.tenant_id=:t and b.analysis_id=:a and b.practice_id=:p
+        """).param("t",tenant).param("p",scope.practiceRef()).param("a",scope.analysisId())
+        .query((r,i)->new Owner(r.getString(1),r.getString(2))).optional().orElseThrow(SecurityException::new);
+    var pin=mandate(tenant,owner.subject(),owner.batch());
+    if (!scope.practiceRef().equals(resolve(tenant,owner.subject(),pin.profileId()))) throw stale();
+  }
+
+  private SourceUnitProfiles.Reference mandate(String tenant,String subject,String batch) {
+    if (mandates==null || mandates.getIfAvailable()==null || installation.isBlank() || workload.isBlank() || issuer.isBlank()
+        || !batch.matches("[a-f0-9]{64}")) throw new SecurityException();
+    return db.sql("""
+        select m.profile_id,m.profile_version,m.unit_ref,u.schema_hash from ouf_authorization.analysis_mandate_api m
+        join ouf_onboarding.api_unit_snapshot u on u.profile_id=m.profile_id and u.profile_version=m.profile_version
+          and u.tenant_id=m.tenant and u.prepared_by=m.subject_id and u.schema_hash='sha256:'||m.schema_hash
+          and u.status='READY'
+        join ouf_authorization.active_policy_bundle a on a.singleton_key
+        join ouf_authorization.policy_bundle b on (a.bundle_id,a.version)=(b.bundle_id,b.version)
+          and b.content_hash='sha256:'||m.policy_bundle_hash
+        where m.installation=:i and m.analysis_id=:batch and m.tenant=:t and m.subject_id=:u and m.issuer=:issuer
+          and m.discovery_kind='API_SCHEMA' and m.discovery_version=1 and m.unit_ref='collection:0'
+          and m.mcp_workload=:workload
+          and m.state='ACTIVE' and m.version=1
+          and extract(epoch from clock_timestamp())*1000 >= m.issued_at_ms
+          and extract(epoch from clock_timestamp())*1000 < m.expires_at_ms
+        for share of m,a
+        """).param("i",installation).param("batch",batch).param("t",tenant).param("u",subject)
+        .param("issuer",issuer).param("workload",workload)
+        .query((r,i)->new SourceUnitProfiles.Reference(r.getObject(1,UUID.class),r.getInt(2),r.getString(3),r.getString(4)))
+        .optional().orElseThrow(SecurityException::new);
+  }
+
+  void beforeRead(PrincipalContext actor,Scope scope) {
+    String batch=db.sql("""
+        select batch_id from ouf_onboarding.row_model_batch where tenant_id=:tenant and analysis_id=:id and practice_id=:p
+        """).param("tenant",actor.tenantId()).param("id",scope.analysisId()).param("p",scope.practiceRef())
+        .query(String.class).optional().orElseThrow(SecurityException::new);
+    mandate(actor,batch);
+  }
 
   RowModelArchive(JdbcClient db, SourceApiConversation conversation) {
     this.db = db;
@@ -41,15 +107,22 @@ public class RowModelArchive {
   }
 
   public UUID resolve(PrincipalContext actor, UUID profile) {
+    return resolve(actor.tenantId(),actor.subjectId(),profile);
+  }
+
+  private UUID resolve(String tenant,String subject,UUID profile) {
     var matches = db.sql("""
         select p.practice_id from ouf_onboarding.api_conversation p
         join ouf_onboarding.api_conversation_selection s using (practice_id)
+        join ouf_onboarding.api_unit_snapshot u on u.profile_id=s.profile_id and u.source_id=s.source_id
+          and u.tenant_id=p.tenant_id and u.prepared_by=p.subject_id and u.binding_ref=p.binding_ref
+          and u.collection=s.collection and u.status='READY'
         where p.tenant_id=:t and p.subject_id=:u and s.profile_id=:id and s.completed_at is null
           and p.credential_state='BINDING_AVAILABLE'
           and not exists (select 1 from ouf_onboarding.api_conversation_selection earlier
             where earlier.practice_id=p.practice_id and earlier.completed_at is null and earlier.ordinal<s.ordinal)
         limit 2
-        """).param("t",actor.tenantId()).param("u",actor.subjectId()).param("id",profile).query(UUID.class).list();
+        """).param("t",tenant).param("u",subject).param("id",profile).query(UUID.class).list();
     if (matches.size()!=1) throw stale();
     return matches.getFirst();
   }
@@ -63,10 +136,11 @@ public class RowModelArchive {
           where c.practice_id=:p and c.credential_state='BINDING_AVAILABLE'
           and s.completed_at is null and c.tenant_id=u.tenant_id and c.subject_id=u.prepared_by
           and c.binding_ref=u.binding_ref and s.collection=u.collection and s.source_id=u.source_id
-          and u.status='READY' and u.profile_id=:id and u.profile_version=:v and u.schema_hash=:hash
+          and u.status='READY' and u.profile_id=:id and u.profile_version=:v and u.schema_hash=:hash and u.source_id=:source
           and u.extraction=cast(:extraction as jsonb))
         """).param("p",scope.practiceRef()).param("id",event.profileId()).param("v",ref.path("profileVersion").intValue())
-        .param("hash",ref.path("schemaHash").asText()).param("extraction",canonical(event.material().required("extraction")))
+        .param("hash",ref.path("schemaHash").asText()).param("source",event.sourceId())
+        .param("extraction",canonical(event.material().required("extraction")))
         .query(Boolean.class).single();
     if (!match) throw stale();
   }

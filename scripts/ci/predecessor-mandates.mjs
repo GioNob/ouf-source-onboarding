@@ -33,6 +33,7 @@ export async function startMandateFixture(work, fixture, sql, apiPin, fileUnit) 
   const gateway = leaf('mandate-gateway');
   const rights = leaf('mandate-rights');
   const ca = readFileSync(join(work, 'mandate-ca.crt'));
+  let schemaBody, schema, expired, close, frozen;
   const mounts = ['mandate-ca.crt', 'mandate-onboarding.crt', 'mandate-onboarding.key'];
   for (const name of mounts) chmodSync(join(work, name), 0o444);
   const bundleHash = sql(`select b.content_hash from ouf_authorization.active_policy_bundle a
@@ -54,6 +55,11 @@ export async function startMandateFixture(work, fixture, sql, apiPin, fileUnit) 
       assert.equal(query.subject, subject);
       const {unitProfileRef, assetId, profileId, schemaHash} = query;
       if (assetId === '') {
+        if (query.analysisId === schemaBody?.analysisId && schemaBody) {
+          assert.equal(query.discoveryKind, 'API_SCHEMA');
+          assert.equal(query.discoveryVersion, 1);
+          assert.equal(query.tableDiscoveryVersion, undefined);
+        }
         assert.deepEqual(unitProfileRef, apiPin);
         assert.equal(profileId, apiPin.profileId);
         assert.equal(schemaHash, apiPin.schemaHash.slice(7));
@@ -161,6 +167,26 @@ export async function startMandateFixture(work, fixture, sql, apiPin, fileUnit) 
     properties, mounts, ready: () => https('/actuator/health/readiness', 'GET', undefined, {}, 2000),
     close: () => server.close(),
     async writeCandidate(profile) {
+      const pair = {discoveryKind: 'API_SCHEMA', discoveryVersion: 1};
+      schemaBody = issueBody({assetId: '', profileId: apiPin.profileId, schemaHash: apiPin.schemaHash.slice(7),
+        unitProfileRef: apiPin, ...pair});
+      schema = await call('issue', schemaBody);
+      assert.equal(schema.state, 'ACTIVE');
+      assert.equal(JSON.parse(row(apiTable, schema)).discovery_kind, pair.discoveryKind);
+      assert.equal(JSON.parse(row(apiTable, schema)).discovery_version, pair.discoveryVersion);
+      delete schemaBody.proof;
+      assert.deepEqual(await call('issue', schemaBody), schema);
+      assert.deepEqual(await call('read', target(schema)), schema);
+      assert.equal((await admit(schema, 403)).code, 'OPERATION_DENIED');
+      close = {...target(schema), expectedVersion: schema.version, analysisId: schema.analysisId,
+        reason: 'CLOSED', correlationId: randomUUID(), ...pair};
+      const guard = () => sql(`select count(*) from ouf_authorization.analysis_mandate_api
+          where discovery_kind='API_SCHEMA' and state='ACTIVE'`);
+      assert.equal(guard(), '1', 'V49 return must be blocked before drain');
+      expired = await call('expire', close);
+      assert.equal(expired.state, 'EXPIRED');
+      assert.equal(guard(), '0', 'stop before launching the old binary');
+      frozen = row(apiTable, schema);
       fileBody = fileIssueBody(profile);
       file = await call('issue', fileBody);
       assert.equal(JSON.parse(row(fileTable, file)).asset_id, profile.assetId);
@@ -182,6 +208,11 @@ export async function startMandateFixture(work, fixture, sql, apiPin, fileUnit) 
       delete pinnedFileBody.proof;
     },
     async verifyReturn(candidateProfile) {
+      assert.equal((await call('read', target(schema), 404)).code, 'MANDATE_NOT_FOUND');
+      assert.equal((await admit(schema, 404)).code, 'MANDATE_NOT_FOUND');
+      assert.equal((await call('issue', {...fileIssueBody(candidateProfile),
+        analysisId: schema.analysisId}, 500)).code, 'REGISTRY_FAILURE');
+      assert.equal(row(apiTable, schema), frozen);
       assert.deepEqual(await call('read', target(file)), file);
       assert.deepEqual(await call('issue', fileBody), file);
       assert.deepEqual(await admit(file), file);
@@ -210,6 +241,11 @@ export async function startMandateFixture(work, fixture, sql, apiPin, fileUnit) 
       assert.equal(row(apiTable, api), retainedApi);
     },
     async verifyRecovery() {
+      assert.equal(row(apiTable, schema), frozen);
+      assert.deepEqual(await call('issue', schemaBody), expired);
+      assert.deepEqual(await call('read', target(schema)), expired);
+      assert.deepEqual(await call('expire', close), expired);
+      assert.equal(row(apiTable, schema), frozen);
       assert.deepEqual(await call('read', target(returnedFile)), returnedFile);
       assert.deepEqual(await call('read', target(api)), api);
       assert.deepEqual(await call('issue', apiBody), api);

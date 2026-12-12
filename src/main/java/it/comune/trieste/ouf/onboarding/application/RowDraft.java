@@ -15,13 +15,60 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name="ouf.onboarding.row-model.enabled", havingValue="true")
 class RowDraft {
   private final String file;
+  @Value("${ouf.onboarding.row-model.v2-enabled:false}") private boolean v2;
+  @Value("${ouf.onboarding.row-model.units-hash:}") private String unitsHash;
 
   RowDraft(@Value("${ouf.onboarding.row-model.profiles-file:}") String file) { this.file=file; }
+
+  // Preserve the approved array order. Do not copy source identifiers or decisions into the MCP map.
+  static ObjectNode units(JsonNode profiles) {
+    require(profiles.isArray(),"ROW_PROFILE_REQUIRED");
+    var selection=JSON.createObjectNode();
+    var units=selection.putArray("units");
+    var keys=new HashSet<List<String>>();
+    for (var profile:profiles) {
+      if (!profile.has("contract") || "ouf.row-model.v1".equals(profile.path("contract").textValue())) {
+        require(!profile.has("contracts") && !profile.has("readers"),"ROW_CONTRACT");
+        continue;
+      }
+      RowV2.negotiated(profile);
+      var tenant=profile.path("tenant").textValue();
+      var pin=SourceUnitProfiles.Reference.parse(profile.required("unitProfileRef"));
+      require(tenant!=null && !tenant.isBlank() && profile.path("sourceId").isTextual()
+          && !profile.path("sourceId").asText().isBlank() && profile.path("schemaVersion").isTextual()
+          && !profile.path("schemaVersion").asText().isBlank()
+          && profile.path("schemaHash").asText().matches("sha256:[0-9a-f]{64}")
+          && profile.path("catalogHash").asText().matches("sha256:[0-9a-f]{64}")
+          && Set.of("collection:0","table:0").contains(pin.unitRef())
+          && pin.unitRef().equals(profile.has("source") && "CSV".equals(profile.at("/source/mode").asText())
+              ?"table:0":"collection:0")
+          && keys.add(List.of(tenant,pin.profileId().toString()))
+          && profile.get("contracts").equals(profile.at("/readers/INGESTION"))
+          && profile.get("contracts").equals(profile.at("/readers/UDP")),"ROW_PROFILE_DRIFT");
+      try { java.time.Instant.parse(profile.path("eligibleFrom").asText()); }
+      catch (java.time.DateTimeException invalid) { throw new IllegalArgumentException("ROW_PROFILE_DRIFT"); }
+      var entry=units.addObject().put("tenant",tenant);
+      entry.set("unitProfileRef",profile.get("unitProfileRef"));
+      entry.putObject("contracts").put("model",RowV2.CONTRACT).put("bundle",RowV2.BUNDLE).put("outcome",RowV2.LOT);
+    }
+    return selection;
+  }
+
+  private JsonNode profiles(java.io.InputStream in) throws IOException {
+    var config=parse(in.readNBytes(MAX_BYTES+1));
+    var profiles=config.required("profiles");
+    if (v2) {
+      var selected=units(profiles);
+      if (!unitsHash.isBlank() || !selected.get("units").isEmpty())
+        require(config.size()==1 && hash(selected).equals(unitsHash),"ROW_UNITS_HASH");
+    }
+    return profiles;
+  }
 
   ObjectNode profile(String tenant, JsonNode source, JsonNode catalog) {
     require(!file.isBlank(),"ROW_PROFILE_REQUIRED");
     try (var in=Files.newInputStream(Path.of(file))) {
-      var profiles = parse(in.readNBytes(MAX_BYTES+1)).required("profiles");
+      var profiles = profiles(in);
       ObjectNode selected = null;
       for (var profile : profiles) {
         if (tenant.equals(profile.path("tenant").textValue())
@@ -42,7 +89,7 @@ class RowDraft {
   boolean fileUnit(String tenant,String id,JsonNode profileId) {
     if (file.isBlank()) return false;
     try (var in=Files.newInputStream(Path.of(file))) {
-      for (var profile:parse(in.readNBytes(MAX_BYTES+1)).required("profiles"))
+      for (var profile:profiles(in))
         if (RowV2.is(profile) && tenant.equals(profile.path("tenant").asText())
             && id.equals(profile.path("sourceId").asText()) && profileId.equals(profile.at("/unitProfileRef/profileId"))) return true;
       return false;
@@ -53,12 +100,11 @@ class RowDraft {
     if (file.isBlank() || pin.isMissingNode()) return Optional.empty();
     try (var in=Files.newInputStream(Path.of(file))) {
       ObjectNode chosen=null;
-      for (var profile:parse(in.readNBytes(MAX_BYTES+1)).required("profiles")) {
+      for (var profile:profiles(in)) {
         if (RowV2.is(profile) && tenant.equals(profile.path("tenant").asText())
-            && pin.path("profileId").equals(profile.at("/unitProfileRef/profileId"))
-            && pin.path("unitRef").equals(profile.at("/unitProfileRef/unitRef"))
-            && id.equals(profile.path("sourceId").asText())) {
-          require(pin.equals(profile.get("unitProfileRef")),"ROW_PROFILE_DRIFT");
+            && pin.path("profileId").equals(profile.at("/unitProfileRef/profileId"))) {
+          require(id.equals(profile.path("sourceId").textValue())
+              && pin.equals(profile.get("unitProfileRef")),"ROW_PROFILE_DRIFT");
           require(chosen==null,"ROW_AMBIGUOUS_PROFILE");
           RowV2.negotiated(profile);
           chosen=(ObjectNode)profile;

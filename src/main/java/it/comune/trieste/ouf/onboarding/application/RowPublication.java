@@ -23,6 +23,8 @@ class RowPublication {
   private final RowSemantic semantic;
   private final RowFileReview csv;
   private final RowGateway gateway;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private RowControlGateway control;
 
   RowPublication(JdbcClient db,RowDraft drafts,RowModelArchive archive,RowModelService rows,RowSemantic semantic,RowFileReview csv,RowGateway gateway) {
     this.gateway=gateway;
@@ -70,6 +72,7 @@ class RowPublication {
     link.set("contracts",rule.required("contracts"));
     link.set("policy",rule.required("policy"));
     link.set("projections",rule.required("projections"));
+    if (rule.has("relationshipPolicies")) link.set("relationshipPolicies",rule.required("relationshipPolicies"));
     link.set("nativeProjection",JSON.<JsonNode>valueToTree(version.get("configuration")).at("/extractionProfile/projection"));
     if ("table:0".equals(reference.unitRef())) {
       var analysis=binding.analysisId();
@@ -78,6 +81,7 @@ class RowPublication {
       require("PASS".equals(snap.state()) && snap.id()!=null,"VALUE_EVIDENCE_MISSING");
       link.put("practiceRef",id.toString()).put("expectedVersion",lock+1);
       link.set("model",snap.model());
+      link.set("asset",snap.material().required("asset"));
       link.set("generation",snap.material().required("generation"));
     } else {
       var practice=archive.resolve(actor,reference.profileId());
@@ -127,10 +131,30 @@ class RowPublication {
     require(projection.isObject() && projection.size()==1 && projection.has(type)
         && projection.equals(marker.required("nativeProjection")),"MODEL_PROJECTION");
     ((ObjectNode)projection).set(type,projection(marker.required("model"),projection.get(type)));
+    attachRelationships(marker,nativeConfig);
     validateExtraction(marker,nativeConfig);
     Map<String,Object> copy=JSON.convertValue(nativeConfig,Map.class);
     copy.put("rowModel",JSON.convertValue(marker,Map.class));
     return copy;
+  }
+
+  // Managed execution validates PROPERTY rules first. Only the pinned profile can supply
+  // additional graph labels, and only before the native configuration is hashed for THS.
+  static void attachRelationships(JsonNode marker,ObjectNode config) {
+    if (!marker.has("relationshipPolicies")) return;
+    var labels=marker.required("relationshipPolicies");
+    require(labels.isArray() && config.path("dataAccessPolicies").isArray(),"ACCESS_POLICY_REQUIRED");
+    var policies=(ArrayNode)config.get("dataAccessPolicies");
+    var targets=new HashSet<String>();
+    for (var existing:policies) if ("RELATIONSHIP".equals(existing.path("scope").asText()))
+      targets.add(existing.required("target").asText());
+    for (var policy:labels) {
+      require(policy.isObject() && "RELATIONSHIP".equals(policy.path("scope").textValue())
+          && policy.path("target").isTextual() && !policy.path("target").asText().isBlank()
+          && targets.add(policy.path("target").asText())
+          && Set.of("OPEN","ANONYMOUS").contains(policy.path("label").asText()),"ACCESS_POLICY_REQUIRED");
+      policies.add(policy.deepCopy());
+    }
   }
 
   static Map<?,?> nativeProjection(Map<?,?> config,Map<?,?> extraction) {
@@ -168,7 +192,7 @@ class RowPublication {
     return fields;
   }
 
-  private static void validateExtraction(JsonNode link,JsonNode config) {
+  static void validateExtraction(JsonNode link,JsonNode config) {
     var model=link.required("model");
     var pin=model.at("/source/unitProfileRef");
     var selection=config.at("/extractionProfile/selection");
@@ -190,7 +214,7 @@ class RowPublication {
       require(mapped.add(field) && included.contains(field)
           && leaves.get(field).at("/target/propertyIri").equals(entry.get("targetPropertyIri")),"MODEL_PROJECTION");
     }
-    require(extraction.size()==1 && fields.equals(extraction.get(type))
+    require(mapped.equals(included) && extraction.size()==1 && fields.equals(extraction.get(type))
         && fields.equals(projection(model,link.required("nativeProjection").required(type))),"MODEL_PROJECTION");
     require(config.path("dataAccessPolicies").isArray() && !config.path("dataAccessPolicies").isEmpty(),"ACCESS_POLICY_REQUIRED");
     for (var policy:config.path("dataAccessPolicies"))
@@ -220,7 +244,8 @@ class RowPublication {
     RowV2.negotiated(link);
     var rule=drafts.profile(tenant,link.at("/model/source"),link.at("/model/catalog"));
     require(hash(rule).equals(link.path("ruleHash").asText()) && hash(link.at("/model/source")).equals(link.path("profileHash").asText()) && rule.required("policy").equals(link.get("policy"))
-        && rule.required("projections").equals(link.get("projections")),"ROW_PROFILE_REQUIRED");
+        && rule.required("projections").equals(link.get("projections"))
+        && rule.path("relationshipPolicies").equals(link.path("relationshipPolicies")),"ROW_PROFILE_REQUIRED");
     return rule;
   }
 
@@ -243,6 +268,8 @@ class RowPublication {
   }
 
   private ObjectNode candidate(String tenant,Map<String,Object> version,Map<String,Object> nativeBundle,boolean activating) {
+    require(control!=null,"ROW_CONTROL_REQUIRED");
+    control.requireRoutes(tenant,(String)version.get("source_id"));
     var config=JSON.<JsonNode>valueToTree(version.get("configuration"));
     var link=config.required("rowModel");
     var rule=profile(tenant,link);
@@ -278,7 +305,7 @@ class RowPublication {
     if ("CSV".equals(model.at("/source/mode").asText())) {
       var snap=csv.load(tenant,scope,expected);
       require(id.equals(scope.practiceRef()) && snap.model().equals(model) && snap.material().get("generation").equals(link.get("generation"))
-          && "PASS".equals(snap.state()),"NOT_APPROVED");
+          && snap.material().required("asset").equals(link.get("asset")) && "PASS".equals(snap.state()),"NOT_APPROVED");
       manifest=snap.manifest();
       ths.put("decisionId",decisionId).put("configurationHash",version.get("configuration_hash").toString());
       ((ObjectNode)model.required("result")).putObject("approval").put("channel","THS").put("receiptRef","ths:row-model:"+decisionId)
@@ -316,23 +343,76 @@ class RowPublication {
         revision,link.required("generation").textValue(),
         nativeDoc.at("/objectTypes/0/schemaRef").asText(),rule.at("/policy/authority").textValue(),mode,link.get("projections"));
     var artifact=MappingBundleCompiler.compile(model,manifest,pins);
+    executionPins(nativeDoc,artifact,manifest);
+    return envelope(nativeDoc,artifact,model,manifest,ths,decisionId,decision.get("challenge_id").toString());
+  }
+
+  static void executionPins(JsonNode publication,JsonNode mapping,JsonNode manifest) {
+    var runtime=publication.at("/extractionProfile/runtime");
+    var execution=runtime.path("execution");
+    var adapter=execution.path("adapterProfileRef").asText();
+    require(manifest.required("publicationSetId").equals(execution.get("semanticPublicationSetRef"))
+        && mapping.at("/source/sourceSchemaRef").equals(execution.get("sourceSchemaRef"))
+        && mapping.required("authorityPolicyRef").equals(execution.get("authorityPolicyRef"))
+        && mapping.required("authorityPolicyRef").equals(runtime.at("/udp/materialization/policyRef")),"ROW_EXECUTION_PINS");
+    if ("collection:0".equals(mapping.at("/source/unitProfileRef/unitRef").asText())) {
+      require(SourceApiCompilation.ADAPTER_PROFILE_REF.equals(adapter)
+          && SourceApiCompilation.ADAPTER_ID.equals(execution.path("adapterId").asText())
+          && SourceApiCompilation.ACQUISITION_MODE.equals(execution.path("acquisitionMode").asText())
+          && "COLLECTION".equals(runtime.path("unitKind").asText())
+          && "collection:0".equals(runtime.path("unitRef").asText())
+          && "ONE_ITEM_ONE_SOURCE_OBJECT".equals(runtime.path("recordModel").asText())
+          && mapping.at("/scope/sourceId").equals(execution.get("sourceSchemaId"))
+          && mapping.at("/source/schemaVersion").equals(execution.get("sourceSchemaVersion"))
+          && runtime.at("/readParameters/api/schemaVersion").equals(execution.get("sourceSchemaVersion"))
+          && runtime.at("/readParameters/api/fieldsSha256").asText().matches("[a-f0-9]{64}")
+          && runtime.at("/readParameters/api/collection").equals(publication.at("/extractionProfile/selection/collection"))
+          && runtime.at("/readParameters/api").isObject()
+          && runtime.required("readParameters").equals(execution.get("readParameters")),"ROW_EXECUTION_PINS");
+    } else require("adapter://managed-tabular/1".equals(adapter)
+        && "INTERNAL_MANAGED_CSV".equals(execution.path("acquisitionMode").asText())
+        && "managed-tabular-v1".equals(execution.path("adapterId").asText()),"ROW_EXECUTION_PINS");
+    var properties=RowModel.index(runtime.at("/udp/materialization/properties"),"propertyIri");
+    var expected=new HashSet<String>();
+    for (var leaf:mapping.required("include")) {
+      String iri=leaf.at("/target/propertyIri").asText();
+      var rule=properties.get(iri);
+      expected.add(iri);
+      require(rule!=null && iri.equals(rule.path("sourceField").asText())
+          && !rule.path("datatype").asText().isBlank() && leaf.required("dataAccessLabel").equals(rule.get("accessLabel"))
+          && RowModel.strings(rule.required("authorityOrder")).contains(mapping.at("/scope/sourceId").asText()),
+          "ROW_EXECUTION_PINS");
+    }
+    require(properties.keySet().equals(expected),"ROW_EXECUTION_PINS");
+    for (var node:mapping.required("nodes")) for (var edge:node.required("path")) {
+      int count=0;
+      for (var policy:publication.required("dataAccessPolicies"))
+        if ("RELATIONSHIP".equals(policy.path("scope").asText()) && edge.required("propertyIri").equals(policy.get("target"))
+            && Set.of("OPEN","ANONYMOUS").contains(policy.path("label").asText())) count++;
+      require(count==1,"ROW_EXECUTION_PINS");
+    }
+  }
+
+  static ObjectNode envelope(JsonNode nativeDoc,JsonNode artifact,JsonNode model,JsonNode manifest,
+                             ObjectNode ths,String decisionId,String challengeId) {
     var candidate=JSON.createObjectNode();
     candidate.set("publication",nativeDoc);
     candidate.set("mapping",artifact);
     var proof=candidate.putObject("evidence");
-    proof.set("contracts",link.required("contracts"));
+    proof.set("contracts",JSON.valueToTree(RowV2.CONTRACTS));
     for (String key:List.of("scope","bundleHash","onboardingVersionId","configRevision","configurationHash",
         "generation","authorityPolicyRef","changeRepresentationProfile")) proof.set(key,artifact.required(key));
-    proof.set("sourceSchemaRef",schema);
+    proof.set("sourceSchemaRef",artifact.at("/source/sourceSchemaRef"));
     proof.set("model",model);
     proof.set("manifest",manifest);
     var receipt=model.at("/result/approval/receiptRef").asText();
     require(receipt.equals("ths:row-model:"+ths.path("decisionId").asText()),"NOT_APPROVED");
     proof.put("receiptRef",receipt);
     proof.set("thsApproval",ths.put("receiptRef",receipt));
-    proof.putObject("nativeDecision").put("decisionId",decisionId).put("decision","APPROVE")
-        .put("challengeId",decision.get("challenge_id").toString()).put("onboardingVersionId",id.toString())
-        .put("configRevision",revision).put("configurationHash",version.get("configuration_hash").toString());
+    var decision=proof.putObject("nativeDecision").put("decisionId",decisionId).put("decision","APPROVE")
+        .put("challengeId",challengeId);
+    for (String key:List.of("onboardingVersionId","configRevision","configurationHash"))
+      decision.set(key,artifact.required(key));
     return candidate;
   }
 
@@ -369,7 +449,8 @@ class RowPublication {
         .query(String.class).optional().orElseThrow(RowModelArchive::stale);
     var checked=parse(stored.getBytes(StandardCharsets.UTF_8));
     var artifact=candidate.required("mapping");
-    RowGateway.verify(checked.remove("attestations"),artifact);
+    var proofs=checked.remove("attestations");
+    RowGateway.verify(proofs,artifact);
     require(canonical(checked).equals(canonical(evidence)),"ROW_COMPATIBILITY");
     var model=evidence.required("model");
     var manifest=evidence.required("manifest");
@@ -388,5 +469,18 @@ class RowPublication {
         insert into ouf_onboarding.row_mapping_outbox(publication_id,bundle_ref,bundle_hash)
         values(:id,:ref,:h)
         """).param("id",publication).param("ref",ref).param("h",artifact.required("bundleHash").asText()).update();
+    db.sql("""
+        insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,
+          stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until)
+        values(:id,:tenant,:source,:ref,'ONBOARDING','PUBLISH',:stream,1,:version,:revision,:decision,true,
+          clock_timestamp(),clock_timestamp()+interval '24 hours')
+        """).param("id",publication).param("tenant",tenant).param("source",source).param("ref",ref)
+        .param("stream","PUBLISH:"+ref).param("version",UUID.fromString(artifact.required("onboardingVersionId").asText()))
+        .param("revision",artifact.required("configRevision").longValue())
+        .param("decision",evidence.at("/nativeDecision/decisionId").asText()).update();
+    ((ObjectNode)evidence).set("attestations",proofs);
+    var config=JSON.<JsonNode>valueToTree(version.get("configuration"));
+    var install=RowLotCommands.install(UUID.randomUUID(),candidate,config.at("/rowModel/asset"));
+    RowLotCommands.enqueue(db,install,"INSTALL",ref,Instant.parse(proofs.at("/1/expiresAt").asText()));
   }
 }

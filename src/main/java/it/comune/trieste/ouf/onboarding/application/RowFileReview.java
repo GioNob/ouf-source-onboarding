@@ -80,7 +80,9 @@ class RowFileReview {
     material.set("generation",release.generation());
     material.set("source",src);
     material.set("pending",RowDraft.first(analysis,material,rule));
-    var columns=RowCsv.snapshot(material.get("pending"),storage.getObject().get((String)asset.get("staging_ref")));
+    var frozen=RowCsv.freeze(material.get("pending"),storage.getObject().get((String)asset.get("staging_ref")));
+    var columns=frozen.columns();
+    material.set("asset",frozen.asset());
     require(SourceApiSchemaV2.fingerprint(src.get("schemaVersion").asText(),src.get("projection")).equals(src.get("schemaHash").asText()),
         "SCHEMA_HASH");
     RowCodelist.verifyDraft(material.get("pending"),rule,release,columns,semantic);
