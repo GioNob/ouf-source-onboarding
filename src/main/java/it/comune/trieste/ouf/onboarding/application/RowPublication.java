@@ -23,6 +23,8 @@ class RowPublication {
   private final RowSemantic semantic;
   private final RowFileReview csv;
   private final RowGateway gateway;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private RowControlGateway control;
 
   RowPublication(JdbcClient db,RowDraft drafts,RowModelArchive archive,RowModelService rows,RowSemantic semantic,RowFileReview csv,RowGateway gateway) {
     this.gateway=gateway;
@@ -168,7 +170,7 @@ class RowPublication {
     return fields;
   }
 
-  private static void validateExtraction(JsonNode link,JsonNode config) {
+  static void validateExtraction(JsonNode link,JsonNode config) {
     var model=link.required("model");
     var pin=model.at("/source/unitProfileRef");
     var selection=config.at("/extractionProfile/selection");
@@ -190,7 +192,7 @@ class RowPublication {
       require(mapped.add(field) && included.contains(field)
           && leaves.get(field).at("/target/propertyIri").equals(entry.get("targetPropertyIri")),"MODEL_PROJECTION");
     }
-    require(extraction.size()==1 && fields.equals(extraction.get(type))
+    require(mapped.equals(included) && extraction.size()==1 && fields.equals(extraction.get(type))
         && fields.equals(projection(model,link.required("nativeProjection").required(type))),"MODEL_PROJECTION");
     require(config.path("dataAccessPolicies").isArray() && !config.path("dataAccessPolicies").isEmpty(),"ACCESS_POLICY_REQUIRED");
     for (var policy:config.path("dataAccessPolicies"))
@@ -243,6 +245,8 @@ class RowPublication {
   }
 
   private ObjectNode candidate(String tenant,Map<String,Object> version,Map<String,Object> nativeBundle,boolean activating) {
+    require(control!=null,"ROW_CONTROL_REQUIRED");
+    control.requireRoutes(tenant,(String)version.get("source_id"));
     var config=JSON.<JsonNode>valueToTree(version.get("configuration"));
     var link=config.required("rowModel");
     var rule=profile(tenant,link);
@@ -316,23 +320,29 @@ class RowPublication {
         revision,link.required("generation").textValue(),
         nativeDoc.at("/objectTypes/0/schemaRef").asText(),rule.at("/policy/authority").textValue(),mode,link.get("projections"));
     var artifact=MappingBundleCompiler.compile(model,manifest,pins);
+    return envelope(nativeDoc,artifact,model,manifest,ths,decisionId,decision.get("challenge_id").toString());
+  }
+
+  static ObjectNode envelope(JsonNode nativeDoc,JsonNode artifact,JsonNode model,JsonNode manifest,
+                             ObjectNode ths,String decisionId,String challengeId) {
     var candidate=JSON.createObjectNode();
     candidate.set("publication",nativeDoc);
     candidate.set("mapping",artifact);
     var proof=candidate.putObject("evidence");
-    proof.set("contracts",link.required("contracts"));
+    proof.set("contracts",JSON.valueToTree(RowV2.CONTRACTS));
     for (String key:List.of("scope","bundleHash","onboardingVersionId","configRevision","configurationHash",
         "generation","authorityPolicyRef","changeRepresentationProfile")) proof.set(key,artifact.required(key));
-    proof.set("sourceSchemaRef",schema);
+    proof.set("sourceSchemaRef",artifact.at("/source/sourceSchemaRef"));
     proof.set("model",model);
     proof.set("manifest",manifest);
     var receipt=model.at("/result/approval/receiptRef").asText();
     require(receipt.equals("ths:row-model:"+ths.path("decisionId").asText()),"NOT_APPROVED");
     proof.put("receiptRef",receipt);
     proof.set("thsApproval",ths.put("receiptRef",receipt));
-    proof.putObject("nativeDecision").put("decisionId",decisionId).put("decision","APPROVE")
-        .put("challengeId",decision.get("challenge_id").toString()).put("onboardingVersionId",id.toString())
-        .put("configRevision",revision).put("configurationHash",version.get("configuration_hash").toString());
+    var decision=proof.putObject("nativeDecision").put("decisionId",decisionId).put("decision","APPROVE")
+        .put("challengeId",challengeId);
+    for (String key:List.of("onboardingVersionId","configRevision","configurationHash"))
+      decision.set(key,artifact.required(key));
     return candidate;
   }
 
@@ -388,5 +398,13 @@ class RowPublication {
         insert into ouf_onboarding.row_mapping_outbox(publication_id,bundle_ref,bundle_hash)
         values(:id,:ref,:h)
         """).param("id",publication).param("ref",ref).param("h",artifact.required("bundleHash").asText()).update();
+    db.sql("""
+        insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,
+          stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at)
+        values(:id,:tenant,:source,:ref,'ONBOARDING','PUBLISH',:stream,1,:version,:revision,:decision,true,clock_timestamp())
+        """).param("id",publication).param("tenant",tenant).param("source",source).param("ref",ref)
+        .param("stream","PUBLISH:"+ref).param("version",UUID.fromString(artifact.required("onboardingVersionId").asText()))
+        .param("revision",artifact.required("configRevision").longValue())
+        .param("decision",evidence.at("/nativeDecision/decisionId").asText()).update();
   }
 }

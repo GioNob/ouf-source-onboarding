@@ -25,6 +25,8 @@ public class RowModelService {
   boolean v2Enabled;
   @org.springframework.beans.factory.annotation.Autowired(required=false)
   private RowFileReview files;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private io.micrometer.core.instrument.MeterRegistry metrics;
 
   public ObjectNode evidence(PrincipalContext p,Scope scope,int version,String digest,int offset,int limit) {
     if (!v2Enabled || files==null) throw new SecurityException();
@@ -75,7 +77,13 @@ public class RowModelService {
 
   public Scope resolve(PrincipalContext actor, UUID analysis, JsonNode args) {
     var ref=SourceUnitProfiles.Reference.parse(args.path("unitProfileRef"));
+    archive.mandate(actor,args.path("batchId").asText(),ref);
     return new Scope(archive.resolve(actor,ref.profileId()),analysis);
+  }
+
+  private void mandate(PrincipalContext actor, Event event) {
+    archive.mandate(actor,event.material().path("batchId").asText(),
+        SourceUnitProfiles.Reference.parse(event.material().at("/source/unitProfileRef")));
   }
 
   private void enabled(Event e) {
@@ -89,11 +97,13 @@ public class RowModelService {
     if (!v2Enabled || p.actorType()!=PrincipalContext.ActorType.HUMAN
         || !p.scopes().containsAll(Set.of(READ,PREPARE))) throw new SecurityException();
     var intent=RowIntent.query(args);
+    var pin=archive.mandate(p,intent.batch());
     var out=JSON.createObjectNode().put("requestHash",intent.digest());
     var stored=archive.intent(p,intent,UUID.fromString(args.required("analysisId").asText())).orElse(null);
     if (stored==null) return out.put("status","UNKNOWN");
     var scope=stored.scope();
     var current=conversation.current(scope.practiceRef()).orElseThrow(RowModelArchive::stale);
+    if (!pin.profileId().equals(current.get("profile_id"))) throw stale();
     String source=(String)current.get("source_id");
     authorize(p,scope,source,(UUID)current.get("profile_id"),READ);
     conversation.require(p,PREPARE,"source",source,"COMMAND");
@@ -118,6 +128,7 @@ public class RowModelService {
   public Event project(Supplier<PrincipalContext> receipt, Scope scope, int version, JsonNode args) {
     var p=receipt.get();
     var ref=SourceUnitProfiles.Reference.parse(args.path("unitProfileRef"));
+    archive.mandate(p,args.path("batchId").asText(),ref);
     var row=sources.verify(ref,p.tenantId(),p.subjectId());
     String id=(String)row.get("source_id");
     authorize(p,scope,id,ref.profileId(),PREPARE);
@@ -134,8 +145,12 @@ public class RowModelService {
     } else if (version!=0) throw stale();
     var installed=v2Enabled?drafts.unit(p.tenantId(),id,args.get("unitProfileRef")):Optional.<ObjectNode>empty();
     if (previous!=null && installed.isPresent()!=RowV2.is(previous.material())) throw stale();
+    if (previous==null && installed.isPresent())
+      archive.eligible(p,scope,Instant.parse(installed.get().required("eligibleFrom").asText()));
     String collection=(String)row.get("collection");
+    archive.mandate(p,batch,ref);
     var raw=sources.schemaMetadata(p.tenantId(),(String)row.get("binding_ref"),collection,scope.analysisId().toString());
+    archive.mandate(receipt.get(),batch,ref);
     SourceApiSchemaV2.Projection projection;
     try {
       require(collection.equals(raw.path("collection").textValue())
@@ -164,7 +179,7 @@ public class RowModelService {
       if ("INVALIDATED".equals(checked.state())) return checked;
       if (checked.material().has("expiresAt") && !expires(checked).isAfter(Instant.now()))
         return invalidate(receipt.get(),scope,checked);
-      return assess(receipt.get(),scope,checked);
+      return delegatedAssessment(receipt.get(),scope,checked);
     }
     if (previous!=null && previous.version()!=version) throw stale();
     var profile=drafts.profile(p.tenantId(),source,release.catalog());
@@ -205,6 +220,7 @@ public class RowModelService {
     prepared.set("pending",basis);
     var event=appendIntent(p,scope,version,key(p,"project",args),prior -> {
       var actor=receipt.get();
+      archive.mandate(actor,batch,ref);
       authorize(actor,scope,id,ref.profileId(),PREPARE);
       conversation.require(actor,READ,"source",id,"READ");
       if (!scope.practiceRef().equals(archive.resolve(actor,ref.profileId()))) throw stale();
@@ -212,7 +228,7 @@ public class RowModelService {
       if (v2 && !profile.equals(drafts.unit(p.tenantId(),id,args.get("unitProfileRef")).orElseThrow(RowModelArchive::stale))) throw stale();
       return prepared;
     },intent);
-    return assess(receipt.get(),scope,event);
+    return delegatedAssessment(receipt.get(),scope,event);
   }
 
   private Event appendIntent(PrincipalContext actor,Scope scope,int version,String digest,
@@ -246,6 +262,13 @@ public class RowModelService {
     if (!RowDraft.current(e.material(),profile)) return invalidate(p,scope,e);
     if (!archive.read(p.tenantId(),scope,null).id().equals(e.id())) throw stale();
     return e;
+  }
+
+  private Event delegatedAssessment(PrincipalContext actor,Scope scope,Event event) {
+    mandate(actor,event);
+    var checked=assess(actor,scope,event);
+    mandate(actor,checked);
+    return checked;
   }
 
   private Event assess(PrincipalContext p,Scope scope,Event e) {
@@ -291,11 +314,14 @@ public class RowModelService {
   }
 
   public Event read(PrincipalContext p, Scope scope, Integer version) {
+    archive.beforeRead(p,scope);
     var e=archive.read(p.tenantId(),scope,version);
+    mandate(p,e);
     enabled(e);
     if (version!=null) {
       conversation.owned(p,scope.practiceRef(),READ,"READ");
       conversation.require(p,READ,"source",e.sourceId(),"READ");
+      mandate(p,e);
       return e;
     }
     authorize(p,scope,e.sourceId(),e.profileId(),READ);
@@ -303,6 +329,7 @@ public class RowModelService {
     var checked=live(p,scope,e,semantic.catalog(p.tenantId()));
     authorize(p,scope,checked.sourceId(),checked.profileId(),READ);
     if ("ATTESA_LOTTO".equals(checked.state())) verifyApproval(p.tenantId(),scope,checked);
+    mandate(p,checked);
     return checked;
   }
 
@@ -328,6 +355,7 @@ public class RowModelService {
     require(p.tenantId().equals(model.path("tenant").textValue())
         && scope.analysisId().toString().equals(model.path("analysisId").textValue())
         && model.isObject() && !model.path("result").has("approval"),"ROW_SCOPE");
+    archive.requireDelegation(p.tenantId(),scope);
     var e=archive.read(p.tenantId(),scope,null);
     active(scope,e);
     policy(p,scope,e,ATTEST);
@@ -343,6 +371,7 @@ public class RowModelService {
       return recorded;
     }
     return archive.append(p,scope,version,UUID.randomUUID(),requestHash,prior -> {
+      archive.requireDelegation(p.tenantId(),scope);
       active(scope,prior);
       policy(p,scope,prior,ATTEST);
       require(RowDraft.basis(model).equals(prior.material().get("pending")),"ROW_PENDING_BASIS");
@@ -400,10 +429,10 @@ public class RowModelService {
     SourceApiService.forbidPlaintextArguments(args);
     if (shared!=null) archive.reserve(p,scope,shared);
     if (shared!=null && archive.intent(p,shared,scope.analysisId()).orElseThrow().event()!=null)
-      return archive.read(p.tenantId(),scope,null);
+      return read(receipt.get(),scope,null);
     String intent=key(p,"propose",args);
     if (shared==null && archive.replay(p.tenantId(),command,intent)) {
-      if (command.toString().equals(e.material().at("/proposal/commandKey").textValue())) return assess(p,scope,e);
+      if (command.toString().equals(e.material().at("/proposal/commandKey").textValue())) return delegatedAssessment(p,scope,e);
       return e;
     }
     var reason=args.path("reason");
@@ -416,6 +445,7 @@ public class RowModelService {
       throw stale();
     }
     var proposed=appendIntent(p,scope,version,intent,prior -> {
+      mandate(p,prior);
       authorize(receipt.get(),scope,prior.sourceId(),prior.profileId(),PREPARE);
       var model=prior.material().path("model");
       if (!"VERIFICATO_SU_SCHEMA".equals(prior.state()) || !expires(prior).isAfter(Instant.now())
@@ -434,7 +464,7 @@ public class RowModelService {
       }
       return next;
     },shared);
-    return assess(receipt.get(),scope,proposed);
+    return delegatedAssessment(receipt.get(),scope,proposed);
   }
 
   private void active(Scope scope,Event prior) {
@@ -447,13 +477,15 @@ public class RowModelService {
   }
 
   public Event card(PrincipalContext p,Scope scope) {
-    if (!ths) throw new SecurityException();
+    if (!ths || p.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
+    archive.requireDelegation(p.tenantId(),scope);
     var e=archive.read(p.tenantId(),scope,null);
     conversation.require(p,REVIEW,"source",e.sourceId(),"COMMAND");
     active(scope,e);
     var checked=live(p,scope,e,semantic.catalog(p.tenantId()));
     conversation.require(p,REVIEW,"source",e.sourceId(),"COMMAND");
     if ("ATTESA_LOTTO".equals(checked.state())) verifyApproval(p.tenantId(),scope,checked);
+    archive.requireDelegation(p.tenantId(),scope);
     return checked;
   }
 
@@ -466,6 +498,7 @@ public class RowModelService {
   }
 
   public Event decide(PrincipalContext p,Scope scope,int version,String configurationHash,String action,String feedback,Map<String,Object> input) {
+    long started=System.nanoTime();
     if (!ths || p.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
     var current=card(p,scope);
     if (current.version()!=version || !current.configurationHash().equals(configurationHash)) throw stale();
@@ -485,8 +518,11 @@ public class RowModelService {
     }
     var correction=checked;
     var decided=archive.append(p,scope,version,receipt,key(p,action,decision),prior -> {
+      archive.requireDelegation(p.tenantId(),scope);
       active(scope,prior);
       conversation.require(p,REVIEW,"source",prior.sourceId(),"COMMAND");
+      var currentRule=drafts.profile(p.tenantId(),prior.material().required("source"),prior.material().required("catalog"));
+      if (!RowDraft.current(prior.material(),currentRule)) throw stale();
       if (!prior.configurationHash().equals(configurationHash)
           || !"ATTESA_LOTTO".equals(prior.state()) && (!"VERIFICATO_SU_SCHEMA".equals(prior.state())
           || !expires(prior).isAfter(Instant.now()))) throw stale();
@@ -495,6 +531,9 @@ public class RowModelService {
       next.set("decision",decision);
       return next;
     });
+    if (metrics!=null) metrics.timer("ouf.onboarding.row.ths.decision","contract",
+        RowV2.is(decided.material())?"v2":"v1").record(System.nanoTime()-started,java.util.concurrent.TimeUnit.NANOSECONDS);
+    if (decided.material().has("pending")) archive.requireDelegation(p.tenantId(),scope);
     return assess(p,scope,decided);
   }
 

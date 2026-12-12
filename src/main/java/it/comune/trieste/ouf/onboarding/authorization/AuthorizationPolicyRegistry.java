@@ -103,9 +103,25 @@ public class AuthorizationPolicyRegistry {
       String capabilityId,
       String operation,
       Instant now) {
+    return evaluate(principal, resource, capabilityId, operation, now, null);
+  }
+
+  // The caller applies the denial after this independent audit transaction commits.
+  @Transactional(propagation=org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+  public AuthorizationDecision authorizeMappingRead(PrincipalContext principal, ResourceContext resource, String ref) {
+    if (principal.actorType()!=PrincipalContext.ActorType.SERVICE || ref==null || ref.isBlank())
+      throw new SecurityException();
+    db.sql("select bundle_id from ouf_authorization.active_policy_bundle where singleton_key for share")
+        .query(String.class).single();
+    return evaluate(principal,resource,"ouf.onboarding.configuration.read","READ",Instant.now(),ref);
+  }
+
+  private AuthorizationDecision evaluate(PrincipalContext principal, ResourceContext resource,
+      String capabilityId, String operation, Instant now, String ref) {
     ActiveBundle pointer = active().orElseThrow(() -> new IllegalStateException("no active policy bundle"));
     PolicyBundle bundle = load(pointer.bundleId(), pointer.version());
     AuthorizationDecision decision = AuthorizationPolicy.evaluate(bundle, principal, resource, capabilityId, operation, now);
+    UUID auditId = UUID.randomUUID();
     db.sql("""
         insert into ouf_authorization.authorization_decision_audit(
           decision_id,decision_ref,bundle_id,bundle_version,tenant_id,subject_id,service_principal_id,
@@ -113,7 +129,7 @@ public class AuthorizationPolicyRegistry {
         values(:decisionId,:decisionRef,:bundleId,:bundleVersion,:tenantId,:subjectId,:servicePrincipalId,
           :capabilityId,:operation,:allowed,:decisionCode,:authenticationContextRef,:decidedAt)
         """)
-        .param("decisionId", UUID.randomUUID())
+        .param("decisionId", auditId)
         .param("decisionRef", decision.decisionRef())
         .param("bundleId", decision.bundleId())
         .param("bundleVersion", decision.bundleVersion())
@@ -127,6 +143,11 @@ public class AuthorizationPolicyRegistry {
         .param("authenticationContextRef", principal.authenticationContextRef())
         .param("decidedAt", Timestamp.from(now))
         .update();
+    if (ref!=null) {
+      db.sql("select ouf_onboarding.row_read_decision(:id,:ref,:reader,:source)")
+          .param("id",auditId).param("reader",principal.servicePrincipalId()).param("ref",ref)
+          .param("source",resource.attributes().get("sourceRef")).query().singleRow();
+    }
     return decision;
   }
 

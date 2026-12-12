@@ -1,5 +1,23 @@
 # Registro della configurazione di Source Onboarding
 
+## Consegne e selezione delle unità (D-065, V62)
+
+| Proprietà o archivio | Tipo, contenuto, default | Segreti | Cattura e ripristino |
+|---|---|---|---|
+| `ouf.onboarding.row-model.units-hash` · `OUF_ONB_ROW_MODEL_V2_UNITS_HASH` | Stringa H, vuota. Necessaria con profili v2 abilitati. Ordine dell'array approvato. | No | Conservare nel profilo di release con il file delle regole. Ricalcolare e confrontare con MCP prima della riapertura. |
+| `ouf.onboarding.row-control.enabled` · `OUF_ONB_ROW_CONTROL_ENABLED` | Booleano, false. Uscita privata distinta dall'ammissione v2 per poter drenare. | No | Catturare col profilo. Ripristinare spento, riconciliare pendenti e identità, poi riabilitare solo con autorità valida. |
+| `ouf.onboarding.row-control.poll-ms` · `OUF_ONB_ROW_CONTROL_POLL_MS` | Intero positivo in ms, 1000. Frequenza di controllo, indipendente dal backoff. | No | Versionare e ripristinare insieme ai limiti del profilo. |
+| `ouf.onboarding.row-control.routes-file` · `OUF_ONB_ROW_CONTROL_ROUTES_FILE` | Percorso, vuoto. JSON privato fino a 2 MiB. Array `routes`, ogni record contiene dieci stringhe obbligatorie. | No, riferimenti riservati | Catturare percorso, file e H in archivio protetto. Verificare su ogni replica prima del drenaggio. |
+| `tenant,sourceId,producer,recipient,operation,scope` | Stringhe del profilo di rotta, senza default. Identità e concessione attesa. | No | Conservare nel profilo privato, verificare grant su Gateway/IAM esterno per ogni fonte e consumatore. |
+| `url,lookupUrl` | URL HTTPS assoluti del Gateway, anche su host distinti, senza credenziali, query, frammenti o redirect. | No | Catturare nel file, ripristinare la medesima generazione e verificare certificato e destinazione. |
+| `sslBundle,tokenFile` | Nome del bundle TLS Spring e percorso del bearer SERVICE, senza default. | I riferimenti no. Chiavi e token sì. | Salvare solo i riferimenti. Custodire separatamente chiavi e trust, riemettere token tramite IAM, verificare identità, scope e rotazione. Nessuna copia in DB, fixture o log. |
+| `ouf_onboarding.row_control_event` | PostgreSQL, fatti immutabili O/A e riferimenti V61, sequenze, versioni, fonte, esito e tempi. | No, dati riservati | Snapshot coerente dei due schemi con Flyway, audit, policy, challenge e V58–61. Ripristinare insieme alle consegne e controllare la continuità. |
+| `ouf_onboarding.row_control_delivery` | PostgreSQL, stato per destinatario, H, tentativi, lease, prima data, prossima data, motivo e ricevuta. | No, riferimenti riservati | Stesso snapshot. Conservare ACK, blocchi, budget e scadenze. Isolare i vecchi worker, riconciliare le operazioni incerte con chiave e H originali. |
+| `ouf_onboarding.row_control_status` | Vista derivata, completamento e millisecondi per evento. | No, riservata | Ricostruita da V62. Ricontare le due righe per evento e confrontare con le ricevute dei consumatori. |
+| `row.load` | Proprietà JVM di solo test, assente. `true` abilita la prova su DB sintetici isolati. | No | Archiviare comando, revisione, campioni CSV e TSV sintetici in CI. Rigenerabili, nessun restore operativo. |
+
+Il controllo del mandato riusa installation, issuer e mcp-workload di Authorization. La delega deve presentare lo stesso mediatore e issuer. Per il ritorno e i limiti vedere [qualifica 32](ROW_QUALIFICATION.md).
+
 ## Proiezione e piani su schema (D-065, D-135)
 
 | Proprietà Spring | Variabile d'installazione | Default | Uso |

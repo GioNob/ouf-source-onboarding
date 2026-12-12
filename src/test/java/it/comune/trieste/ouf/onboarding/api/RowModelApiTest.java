@@ -55,7 +55,11 @@ class RowModelApiTest {
     assertThatThrownBy(() -> api.attest(request)).isInstanceOf(SecurityException.class);
     assertThatThrownBy(() -> api.changed(request)).isInstanceOf(SecurityException.class);
     assertThatThrownBy(() -> ths.decide(request,UUID.randomUUID(),UUID.randomUUID(),1,"hash","confirm",""))
-        .isInstanceOf(SecurityException.class);
+        .isInstanceOf(SecurityException.class).hasMessage("THS_CSRF_REQUIRED");
+    request.setAttribute(org.springframework.security.web.csrf.CsrfToken.class.getName(),
+        new org.springframework.security.web.csrf.DefaultCsrfToken("header","parameter","synthetic"));
+    assertThatThrownBy(() -> ths.decide(request,UUID.randomUUID(),UUID.randomUUID(),1,"hash","confirm",""))
+        .isInstanceOf(SecurityException.class).hasMessage("THS_SESSION_REQUIRED");
     verifyNoInteractions(service);
   }
 

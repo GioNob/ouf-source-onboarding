@@ -175,6 +175,28 @@ class AnalysisMandatePostgresTest {
   }
 
   @Test
+  void schemaRevokeAndClosureRaceNeverReopensOnHistoricalRetry() throws Exception {
+    var body=apiCommand().put("discoveryKind","API_SCHEMA").put("discoveryVersion",1);
+    var issued=view(call("issue",body,gateway,null));
+    var close=new Expire(issued.mandateRef(),1,1,ANALYSIS,"CLOSED",random(),"API_SCHEMA",1);
+    try (var pool=Executors.newFixedThreadPool(2)) {
+      var gate=new CountDownLatch(1);
+      var revoke=pool.submit(()->{await(gate);return revoke(issued);});
+      var expire=pool.submit(()->{await(gate);return call("expire",close,gateway,null);});
+      gate.countDown();
+      assertThat(expire.get(10,TimeUnit.SECONDS).status()).isEqualTo(200);
+      assertThat(revoke.get(10,TimeUnit.SECONDS).status()).isIn(200,403,409);
+    }
+    var terminal=read(issued);
+    assertThat(terminal.state()).isIn("EXPIRED","REVOKED");
+    assertThat(terminal.version()).isEqualTo(2);
+    body.remove("proof");
+    assertThat(view(call("issue",body,gateway,null))).isEqualTo(terminal);
+    assertThat(view(call("expire",close,gateway,null))).isEqualTo(terminal);
+    assertThat(read(issued)).isEqualTo(terminal);
+  }
+
+  @Test
   void apiMandateUsesRetainedProfileThroughoutIssueReplayAdmissionAndRevocation() throws Exception {
     var command = apiCommand();
     var mandate = view(call("issue", command, gateway, null));

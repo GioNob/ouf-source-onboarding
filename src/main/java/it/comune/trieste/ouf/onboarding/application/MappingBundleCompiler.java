@@ -82,6 +82,9 @@ final class MappingBundleCompiler {
 
   static void verify(JsonNode bundle,JsonNode model,JsonNode manifest,Publication p) {
     RowSchema.BUNDLE.verify(bundle);
+    ObjectNode unsigned=bundle.deepCopy();
+    var digest=unsigned.remove("bundleHash");
+    require(hash(unsigned).equals(digest.textValue()),"BUNDLE_HASH");
     require(compile(model,manifest,p).equals(bundle),"MODEL_PROJECTION");
   }
 }

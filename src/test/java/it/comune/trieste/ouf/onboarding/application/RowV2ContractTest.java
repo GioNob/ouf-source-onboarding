@@ -23,6 +23,7 @@ class RowV2ContractTest {
 
   @BeforeAll static void verifyInventory() throws Exception {
     var inventory=fixture("impronte");
+    assertThat(inventory.size()).isEqualTo(51);
     try (var files=Files.walk(ROOT)) {
       var paths=files.filter(f -> f.toString().endsWith(".json") && !f.endsWith("impronte.json")).toList();
       assertThat(paths).hasSize(inventory.size());
@@ -33,7 +34,7 @@ class RowV2ContractTest {
     }
   }
 
-  private static MappingBundleCompiler.Publication pins(JsonNode b) {
+  static MappingBundleCompiler.Publication pins(JsonNode b) {
     return new MappingBundleCompiler.Publication(b.get("scope"),b.path("onboardingVersionId").asText(),
         b.get("configurationHash").asText(),b.get("configRevision").longValue(),b.get("generation").asText(),
         b.at("/source/sourceSchemaRef").asText(),b.get("authorityPolicyRef").asText(),
@@ -113,6 +114,34 @@ class RowV2ContractTest {
     var semantic=mock(RowSemantic.class);
     assertThatThrownBy(()->RowCodelist.verifyDraft(m,JSON.createObjectNode(),release,null,semantic)).hasMessage("PAIR_EVIDENCE");
     verifyNoInteractions(semantic);
+    var rule=JSON.createObjectNode();
+    var proof=rule.putObject("pairRelations").putObject("/tono").put("authorized",true)
+        .put("ref","synthetic:pairs").put("profileHash",hash(m.get("source"))).put("field","/tono");
+    ((ObjectNode)m.at("/evidence/0")).put("kind","ATTESTED").put("ref","synthetic:pairs");
+    proof.set("generation",release.generation());
+    proof.set("catalog",m.get("catalog"));
+    proof.set("valueMapRef",leaf.get("valueMapRef"));
+    for (String key:List.of("sourceId","unitProfileRef")) proof.set(key,m.get("source").get(key));
+    var c=leaf.get("codelist");
+    for (String key:List.of("descriptionField","evidenceRef","propertyIri","period","rangeIri","branch","level","edition","sentinels"))
+      proof.set(key,c.required(key));
+    var pairs=proof.putArray("values");
+    pairs.addObject().put("code","B").put("description","Blu");
+    pairs.addObject().put("code","R").put("description","Rosso");
+    proof.put("pairsHash",hash(pairs));
+    var accepted=JSON.createObjectNode();
+    for (String key:List.of("matched","unmatched","ambiguous","rejected","assessmentRef")) accepted.set(key,c.required(key));
+    var candidate=accepted.putObject("candidate");
+    candidate.set("codelist",c);
+    candidate.set("valueMap",m.at("/plan/valueMaps/0"));
+    when(semantic.codelist(eq(m.get("tenant").asText()),any())).thenReturn(accepted);
+    RowCodelist.verifyDraft(m,rule,release,null,semantic);
+    for (String key:List.of("sourceId","pairsHash","generation","profileHash","ref","valueMapRef")) {
+      var changed=rule.deepCopy();
+      ((ObjectNode)changed.at("/pairRelations/~1tono")).put(key,"changed");
+      assertThatThrownBy(()->RowCodelist.verifyDraft(m,changed,release,null,semantic)).hasMessage("PAIR_EVIDENCE");
+    }
+    verify(semantic,times(1)).codelist(anyString(),any());
     var values=JSON.createArrayNode();
     values.addObject().put("code","Z").put("description","Blu").put("count",1);
     values.addObject().put("code","Z").put("description","Verde").put("count",2);

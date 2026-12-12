@@ -39,6 +39,10 @@ public class RowExchange {
   }
 
   private void authorize(PrincipalContext actor,String capability,String source,boolean human) {
+    authorize(actor,capability,source,human,null);
+  }
+
+  private void authorize(PrincipalContext actor,String capability,String source,boolean human,String ref) {
     if (tenant.isBlank() || !tenant.equals(actor.tenantId()) || !actor.scopes().contains(capability)) throw new SecurityException();
     if (human) {
       if (actor.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
@@ -47,8 +51,10 @@ public class RowExchange {
         || !(ingestion.equals(actor.servicePrincipalId()) || READ.equals(capability) && udp.equals(actor.servicePrincipalId())))
       throw new SecurityException();
     var resource=new ResourceContext("published-configuration",source,tenant,null,Map.of("module","ONBOARDING","sourceRef",source));
-    if (!grants.authorizeActive(actor,resource,capability,WRITE.equals(capability)?"COMMAND":"READ",Instant.now()).allowed())
-      throw new SecurityException();
+    var verdict=ref!=null && !human && READ.equals(capability)
+        ? grants.authorizeMappingRead(actor,resource,ref)
+        : grants.authorizeActive(actor,resource,capability,WRITE.equals(capability)?"COMMAND":"READ",Instant.now());
+    if (!verdict.allowed()) throw new SecurityException();
   }
 
   private static ObjectNode document(Map<String,Object> row,String key) {
@@ -71,7 +77,7 @@ public class RowExchange {
     if (rows.size()!=1) throw new SecurityException();
     var row=rows.getFirst();
     String source=(String)row.get("source_id");
-    authorize(p,cap,source,human);
+    authorize(p,cap,source,human,ref);
     var b=document(row,"artifact");
     var m=document(row,"approved_model");
     require(ref.equals(b.at("/scope/bundleRef").asText()) && source.equals(b.at("/scope/sourceId").asText())
@@ -84,6 +90,10 @@ public class RowExchange {
         b.at("/source/sourceSchemaRef").asText(),b.required("authorityPolicyRef").asText(),
         b.required("changeRepresentationProfile").asText(),b.required("projections"));
     MappingBundleCompiler.verify(b,m,document(row,"manifest"),pins);
+    // The audit transaction may have overlapped the withdrawal commit.
+    if (db.sql("""
+        select exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=:ref)
+        """).param("ref",ref).query(Boolean.class).single()) throw new SecurityException();
     return b;
   }
 
@@ -115,19 +125,29 @@ public class RowExchange {
         && document(row,"manifest").equals(evidence.get("manifest"))
         && mapping.at("/model/approval/receiptRef").equals(evidence.get("receiptRef"))
         && evidence.get("receiptRef").equals(evidence.at("/thsApproval/receiptRef")),"ROW_INTEGRITY");
-    var candidate=JSON.createObjectNode();
-    candidate.set("publication",document(row,"publication"));
-    candidate.set("mapping",mapping);
-    var original=evidence.deepCopy();
-    var proofs=original.remove("attestations");
-    candidate.set("evidence",original);
-    require(hash(candidate).equals(row.get("candidate_hash")),"ROW_INTEGRITY");
-    RowGateway.verify(proofs,mapping);
+    var candidate=checkedCandidate(document(row,"publication"),mapping,evidence,(String)row.get("candidate_hash"));
+    var proofs=evidence.required("attestations");
     // Reconcile exactly the same idempotent checks. A replacement authority cannot amend the archive.
     require(proofs.equals(gateway.attest(tenant,candidate)),"ROW_COMPATIBILITY");
     resolve(actor,ref,EVIDENCE,false);
     RowGateway.verify(proofs,mapping);
     return evidence;
+  }
+
+  static ObjectNode checkedCandidate(JsonNode publication,JsonNode mapping,ObjectNode evidence,String digest) {
+    var original=evidence.deepCopy();
+    var proofs=original.remove("attestations");
+    var ths=original.path("thsApproval");
+    var decision=original.path("nativeDecision");
+    require(ths.isObject() && "THS".equals(ths.path("channel").textValue())
+        && ths.hasNonNull("decisionId") && ths.hasNonNull("configurationHash")
+        && ths.size()==(ths.has("version")?5:4) && ths.hasNonNull("receiptRef")
+        && decision.hasNonNull("decisionId") && decision.hasNonNull("challengeId"),"ROW_INTEGRITY");
+    var candidate=RowPublication.envelope(publication,mapping,original.required("model"),original.required("manifest"),
+        (ObjectNode)ths.deepCopy(),decision.get("decisionId").asText(),decision.get("challengeId").asText());
+    require(original.equals(candidate.get("evidence")) && digest.equals(hash(candidate)),"ROW_INTEGRITY");
+    RowGateway.verify(proofs,mapping);
+    return candidate;
   }
 
   public record Receipt(UUID receiptRef,String outcomeHash,boolean duplicate) {}

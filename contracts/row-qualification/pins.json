@@ -1,0 +1,17 @@
+{
+  "candidateHash": "sha256:7cd717aca936de7a3a444cbf9bad0e27c6c436e049aac600f361d304a20f7379",
+  "unitsHash": "sha256:72582ed8c8e44c943dfe689e9de75963e08672b21061c1e9df1e673226139a89",
+  "profileHash": "sha256:3d305709be3d898662e0d482dc548ac30e898a8713574ac82c06d473bce1b641",
+  "file": {
+    "unitProfileRef": {
+      "profileId": "78076059-951e-5e0b-b731-c8dbc3e4cab1",
+      "profileVersion": 1,
+      "unitRef": "table:0",
+      "schemaHash": "sha256:5e2bf065e5dd83fa0935aa8110e2415bc4156b92decf8b3638f1536565e0918b"
+    },
+    "fileHash": "sha256:4e3492285a8a9e3f2ec89236966315c83d9c6d07cd06a2eac0ee5b4d48ff6b9a",
+    "rowCount": 2,
+    "firstOrdinal": 0,
+    "lastOrdinal": 1
+  }
+}

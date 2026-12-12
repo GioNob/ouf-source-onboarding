@@ -39,6 +39,8 @@ Evidenze locali e limiti sono nella [matrice PET](PET_TRACEABILITY.md). La prova
 
 Distribuire la stessa selezione a MCP e Onboarding. La regola di installazione identifica tenant, sourceId, unitProfileRef completo, schemaVersion, schemaHash, catalogHash ed eligibleFrom. Il deposito locale compilato da O separa `ruleHash=H(regola)` e `profileHash=H(source)`. La terna ordinata in contracts e nei due lettori readers.INGESTION e readers.UDP è `["ouf.row-model.v2","ouf.mapping-bundle.v1","ouf.lot-outcome.v1"]`. Mantenere historyAccessible a true solo dopo aver verificato lo storico.
 
+V62 richiede anche H della mappa delle unità, M8 per la lettura delegata API e il profilo dei canali privati prima di pubblicare v2. La [qualifica 32](ROW_QUALIFICATION.md) aggiorna le istruzioni su ritiro, ACK e ritorno. Il profilo resta chiuso.
+
 Per collection:0 PROJECT conserva i quattro Arguments originari. Le ricevute v2 di project e propose hanno solo practiceRef, version, state e next, fino a 65.536 byte. Rileggere ROW_MODEL anche dopo SUCCEEDED. DA_RIVEDERE sospende la pratica con ROW_VERIFICATION_REQUIRED senza link e senza modello. La riconciliazione richiede read e l’autorità prepare originaria. UNKNOWN e PENDING non consentono il reinvio.
 
 Per table:0 MCP aggiunge solo nella preparazione gestita privata `Arguments.rowModelBinding` con contract, batchId hex64 e analysisId UUID. Gateway firma percorso, capability e byte con X-OUF-Managed-File-Receipt. O verifica proprietà, fonte e selezione, poi conserva la corrispondenza con tenant, issuer, soggetto, versione nativa, lock e unità prima della verifica CSV. La pratica è onboardingVersionId. Un UUID sostituito dà 409. Nessun campo nuovo in chat.

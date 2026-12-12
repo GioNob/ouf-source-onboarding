@@ -1,0 +1,84 @@
+{
+  "bundle": {
+    "bundleId": "c6599295-18f9-5351-89b1-af222e421242",
+    "bundleVersion": "1",
+    "environment": "synthetic",
+    "source": {
+      "sourceId": "prisma-gestione",
+      "sourceKind": "EXTERNAL_API",
+      "acquisitionMode": "PULL"
+    },
+    "bindingRef": "synthetic:binding",
+    "schemaRef": "synthetic:schema:attesa"
+  },
+  "extractionProfile": {
+    "profileId": "synthetic-profile",
+    "version": "1",
+    "sourceId": "prisma-gestione",
+    "selection": {
+      "unitProfileRef": {
+        "profileId": "a1f0ebe3-d01f-5132-9bbc-379e87f73c1c",
+        "profileVersion": 1,
+        "unitRef": "collection:0",
+        "schemaHash": "sha256:c4b727d89182c79f0f658dd94bbb9c72733c7af8c09eb25839de83548ef1e962"
+      }
+    },
+    "projection": {
+      "MOD": [
+        "/sigla",
+        "/tono",
+        "/codice",
+        "/nome"
+      ]
+    },
+    "runtime": {
+      "execution": {
+        "sourceSchemaRef": "synthetic:schema:attesa",
+        "authorityPolicyRef": "synthetic:policy"
+      },
+      "udp": {
+        "materialization": {
+          "policyRef": "synthetic:policy"
+        }
+      }
+    }
+  },
+  "semanticMapping": {
+    "mappingId": "synthetic",
+    "sourceType": {
+      "typeCode": "MOD"
+    },
+    "semanticRefs": [
+      "synthetic:semantic"
+    ],
+    "propertyMappings": [
+      {
+        "sourceField": "/sigla",
+        "targetPropertyIri": "urn:fixture:prisma:sigla"
+      },
+      {
+        "sourceField": "/tono",
+        "targetPropertyIri": "urn:fixture:prisma:tono"
+      },
+      {
+        "sourceField": "/codice",
+        "targetPropertyIri": "urn:fixture:prisma:codiceEnte"
+      },
+      {
+        "sourceField": "/nome",
+        "targetPropertyIri": "urn:fixture:prisma:nomeEnte"
+      }
+    ]
+  },
+  "syncProfile": {
+    "mode": "FULL_SNAPSHOT"
+  },
+  "changeRepresentationProfile": {
+    "mode": "FULL_SNAPSHOT"
+  },
+  "dataAccessPolicies": [
+    {
+      "label": "OPEN"
+    }
+  ]
+}
