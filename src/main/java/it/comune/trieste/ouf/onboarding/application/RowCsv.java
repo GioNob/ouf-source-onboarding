@@ -71,7 +71,7 @@ final class RowCsv {
         && offset>=0 && limit>0 && !columns.isEmpty(),"VALUE_EVIDENCE_MISSING");
     long count=basis.at("/source/observed/rowCount").asLong();
     require(offset<count || count==0 && offset==0,"ROW_PAGE");
-    int end=(int)Math.min(count,offset+(long)limit);
+    int end=(int)Math.min(count,offset+(long)Math.min(limit,512));
     var page=JSON.createObjectNode().put("profileHash",digest).put("offset",offset);
     var slice=page.putObject("columns");
     for (var leaf:basis.at("/plan/leaves")) if ("INCLUDE".equals(leaf.path("action").asText())) {
@@ -83,7 +83,10 @@ final class RowCsv {
       for (int i=offset;i<end;i++) array.add(cells.get(i));
     }
     if (end==count) page.putNull("nextOffset"); else page.put("nextOffset",end);
-    require(canonical(page).getBytes(StandardCharsets.UTF_8).length<=MAX_BYTES,"ROW_SIZE");
+    if (canonical(page).getBytes(StandardCharsets.UTF_8).length>MAX_BYTES) {
+      require(end-offset>1,"ROW_SIZE");
+      return page(basis,columns,digest,offset,(end-offset)/2);
+    }
     return page;
   }
 }

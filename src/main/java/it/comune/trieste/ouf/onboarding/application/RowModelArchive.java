@@ -25,7 +25,7 @@ public class RowModelArchive {
     public String configurationHash() {
       // APPROVAL-01..04. Version/expiry are independent concurrency guards.
       var card = JSON.createObjectNode();
-      for (String field : List.of("batchId","source","extraction","policy","profileHash","catalog","generation","contract","contracts",
+      for (String field : List.of("batchId","source","extraction","policy","profileHash","ruleHash","catalog","generation","contract","contracts",
           "model","candidate","proposal","state","revision"))
         if (material.has(field)) card.set(field,material.get(field));
       return hash(card);
@@ -74,6 +74,14 @@ public class RowModelArchive {
   public Optional<Event> current(String tenant, Scope scope) { return find(tenant,scope,null); }
 
   // Called inside append, under the same practice fence as the event.
+  void eligible(PrincipalContext actor,Scope scope,Instant since) {
+    if (!db.sql("""
+        select exists(select 1 from ouf_onboarding.api_conversation
+          where practice_id=:p and tenant_id=:t and subject_id=:u and created_at>=:since)
+        """).param("p",scope.practiceRef()).param("t",actor.tenantId()).param("u",actor.subjectId())
+        .param("since",java.sql.Timestamp.from(since)).query(Boolean.class).single()) throw stale();
+  }
+
   void bind(String tenant, Scope scope, String batch, Instant eligibleFrom) {
     if (db.sql("""
         insert into ouf_onboarding.row_model_batch(tenant_id,batch_id,analysis_id,practice_id)

@@ -5,6 +5,13 @@
 | Proprietà Spring | Variabile d'installazione | Default | Uso |
 |---|---|---|---|
 | `ouf.onboarding.row-model.enabled` | `OUF_ONB_ROW_MODEL_ENABLED` | `false` | Booleano. Abilita API v2, archivio, emissione mandati API_SCHEMA, descrittori e scheda THS quando THS è attiva. |
+| `ouf.onboarding.row-model.v2-enabled` | `OUF_ONB_ROW_MODEL_V2_ENABLED` | `false` | Abilita il profilo v2 solo insieme al flag principale. |
+| `ouf.onboarding.row-model.ingestion-client` | `OUF_ONB_ROW_MODEL_INGESTION_CLIENT` | vuoto | Client IAM Ingestion. |
+| `ouf.onboarding.row-model.udp-client` | `OUF_ONB_ROW_MODEL_UDP_CLIENT` | vuoto | Client IAM UDP distinto da Ingestion e Semantic. |
+| `ouf.onboarding.row-model.codelist-url` | `OUF_ONB_ROW_MODEL_CODELIST_URL` | vuoto | URL HTTPS privato di Semantic per le prove CODELIST. |
+| `ouf.onboarding.row-model.ingestion-check-url` | `OUF_ONB_ROW_MODEL_INGESTION_CHECK_URL` | vuoto | URL HTTPS privato per la compatibilità Ingestion. |
+| `ouf.onboarding.row-model.udp-check-url` | `OUF_ONB_ROW_MODEL_UDP_CHECK_URL` | vuoto | URL HTTPS privato per la compatibilità UDP. |
+| `ouf.onboarding.row-model.distinct-url` | `OUF_ONB_ROW_MODEL_DISTINCT_URL` | vuoto | URL HTTPS privato per i distinti custoditi da Ingestion. |
 | `ouf.onboarding.row-model.semantic-client` | `OUF_ONB_ROW_MODEL_SEMANTIC_CLIENT` | vuoto | Identificatore IAM del servizio Semantic. Se assente, attestazioni e notifiche negate. |
 | `ouf.onboarding.row-model.workload-tenant` | `OUF_ONB_ROW_MODEL_WORKLOAD_TENANT` | vuoto | Tenant del workload locale. Blocca invii fuori ambito. |
 | `ouf.onboarding.row-model.catalog-url` | `OUF_ONB_ROW_MODEL_CATALOG_URL` | vuoto | URL HTTPS completo della lettura catalogo via Gateway. |
@@ -12,7 +19,7 @@
 | `ouf.onboarding.row-model.token-file` | `OUF_ONB_ROW_MODEL_TOKEN_FILE` | vuoto | Percorso protetto del token SERVICE Client Credentials di Onboarding, distinto da Semantic. Rotazione esterna. |
 | `ouf.onboarding.row-model.profiles-file` | `OUF_ONB_ROW_MODEL_PROFILES_FILE` | vuoto | File JSON amministrato, massimo 2 MiB. Selettori, apertura, regole e policy descritti in ROW_MODEL_V2.md. Una variazione invalida la scheda. |
 
-Occorrono conversazione API, fetch Gateway, delega HUMAN, IAM, THS con origine pubblica configurata e grant attivi. I descrittori SERVICE `ouf.onboarding.row-model.attest` e `ouf.onboarding.row-model.invalidate` richiedono pubblicazione governata. La registrazione non concede privilegi. La scadenza riusa `ouf.onboarding.approval-challenge-ttl`. Il ripristino deve preservare insieme alla pratica e al profilo le tabelle V58 e V59, le ricevute, i parametri e la cronologia Flyway. Spegnere l'interruttore disabilita l'accesso e conserva i dati. [Flusso e limiti](ROW_MODEL_V2.md).
+Occorrono conversazione API, fetch Gateway, delega HUMAN, IAM, THS con origine pubblica configurata e grant attivi. I descrittori SERVICE `ouf.onboarding.row-model.attest` e `ouf.onboarding.row-model.invalidate` richiedono pubblicazione governata. La registrazione non concede privilegi. La scadenza riusa `ouf.onboarding.approval-challenge-ttl`. Il ripristino deve preservare insieme alla pratica e al profilo le tabelle da V58 a V61, le ricevute, i parametri e la cronologia Flyway. Spegnere l'interruttore disabilita l'accesso e conserva i dati. [Flusso e limiti](ROW_MODEL_V2.md).
 
 ## Attesa umana del selettore dei file (D-065, D-089)
 

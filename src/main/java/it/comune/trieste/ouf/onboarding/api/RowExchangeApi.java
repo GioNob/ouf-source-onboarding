@@ -23,6 +23,12 @@ class RowExchangeApi {
         .body(exchange.resolve(ServletAuthorization.principal(request).context(),bundleRef));
   }
 
+  @GetMapping(value="/api/internal/v1/onboarding/mapping-evidence/resolve",produces=MediaType.APPLICATION_JSON_VALUE)
+  ResponseEntity<?> evidence(HttpServletRequest request,@RequestParam String bundleRef) {
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+        .body(exchange.evidence(ServletAuthorization.principal(request).context(),bundleRef));
+  }
+
   @PostMapping(value="/api/internal/v1/onboarding/lot-outcomes",consumes=MediaType.APPLICATION_JSON_VALUE,
       produces=MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<?> receive(HttpServletRequest request) throws IOException {
@@ -39,7 +45,7 @@ class RowExchangeApi {
     return page("Rapporto del lotto","<h2>Esito di Ingestion · "+esc(report.path("status").asText())+"</h2>"
         +(report.path("conflict").asBoolean()?"<p>Consegne discordanti. È necessario un riesame.</p>":"")
         +"<p>La visibilità è decisa da UDP e non è attestata da questo rapporto.</p>"
-        +(report.path("reviews").size()>report.path("proposals").size()?"<p>Valutazione dei distinti incompleta. Occorre la prova autorizzata.</p>":"")
+        +(report.path("assessmentUnavailable").asBoolean() || report.path("reviews").size()>report.path("proposals").size()?"<p>Valutazione dei distinti incompleta. Occorre la prova autorizzata.</p>":"")
         +"<p>Le misure si riferiscono alla revisione indicata. I codici irrisolti richiedono un riesame umano. "
         +"Nessuna mappa è stata aggiornata automaticamente.</p><pre>"+esc(report.toPrettyString())+"</pre>");
   }

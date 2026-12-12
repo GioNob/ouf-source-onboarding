@@ -31,7 +31,7 @@ final class RowReview {
   static ObjectNode invalidate(ObjectNode prior) {
     var next = prior.deepCopy();
     next.remove(List.of("model","manifest","feedback","expiresAt","candidate","pending","proposal",
-        "decision","catalog","generation","policy","profileHash"));
+        "decision","catalog","generation","policy","profileHash","ruleHash"));
     return next.put("state","INVALIDATED");
   }
 

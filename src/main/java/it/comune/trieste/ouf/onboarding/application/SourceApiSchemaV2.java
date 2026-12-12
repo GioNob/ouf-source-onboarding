@@ -177,6 +177,7 @@ public final class SourceApiSchemaV2 {
     switch (kind) {
       case "object" -> {
         var props = node.get("properties");
+        if (exact) require(!props.has("*"),"ARRAY_POINTER");
         Set<String> keys = new HashSet<>();
         for (var k : node.get("required")) {
           require(props.has(k.asText()), "UNKNOWN_REQUIRED");

@@ -10,7 +10,7 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class RowV2MigrationUpgradeTest {
-  @Test void v60KeepsPopulatedV59HistoryAndAcceptsPredecessorWrites() throws Exception {
+  @Test void v61KeepsPopulatedV59AndV60HistoryAndAcceptsPredecessorWrites() throws Exception {
     String url=required("OUF_ONB_DB_URL"),user=required("OUF_ONB_DB_USER"),password=required("OUF_ONB_DB_PASSWORD");
     String database="ouf_row_v60_"+UUID.randomUUID().toString().replace("-","");
     URI base=URI.create(url.substring("jdbc:".length()));
@@ -25,9 +25,13 @@ class RowV2MigrationUpgradeTest {
         flyway(isolated,user,password,"60").migrate();
         try (var data=DriverManager.getConnection(isolated,user,password); var sql=data.createStatement()) {
           sql.execute("insert into ouf_onboarding.row_model_intent values('fixture','issuer','subject',repeat('b',64),'PROJECT',gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),'sha256:'||repeat('c',64))");
+        }
+        flyway(isolated,user,password,"61").migrate();
+        try (var data=DriverManager.getConnection(isolated,user,password); var sql=data.createStatement()) {
+          sql.execute("insert into ouf_onboarding.row_model_intent values('fixture','issuer','subject',repeat('e',64),'PROJECT',gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),'sha256:'||repeat('c',64))");
           sql.execute("insert into ouf_onboarding.row_model_catalog_event values('fixture','predecessor','sha256:'||repeat('d',64),false)");
           assertThat(one(sql,"select count(*) from ouf_onboarding.row_model_catalog_event")).isEqualTo("2");
-          assertThat(one(sql,"select count(*) from ouf_onboarding.row_model_intent where event_id is null")).isEqualTo("1");
+          assertThat(one(sql,"select count(*) from ouf_onboarding.row_model_intent where event_id is null")).isEqualTo("2");
           assertThat(one(sql,"select count(*) from ouf_onboarding.published_configuration where active")).isEqualTo("0");
         }
       } finally { admin.execute("DROP DATABASE "+database+" WITH (FORCE)"); }

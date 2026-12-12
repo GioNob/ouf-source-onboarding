@@ -21,11 +21,7 @@ Con planHash corrente si costruisce la candidata successiva. Il suo risultato de
 
 Il [registro D-065](CONFIGURATION_REGISTER.md) elenca le proprietà. Il profilo di installazione è un oggetto JSON con array `profiles`. Un solo elemento deve corrispondere a tenant, sourceId, schemaVersion, schemaHash v2 e catalogHash. eligibleFrom è un istante UTC di apertura per nuove pratiche. Il compilatore iniziale supporta un gruppo residuo per record, grain, recordReason, roots e nodes, regole fields ordinate come le foglie e maps per valueMapRef. Ricava la chiave dalla proiezione, il verdetto dall'azione e le prove dallo schema. Ogni foglia deve avere OPEN o ANONYMOUS motivato, anche se esclusa. Le politiche identity, temporal, changeRepresentation, authority e sync vanno dichiarate in policy. I riferimenti ai termini e le alternative sono configurati per la release e richiedono verifica di Semantic. Non si carica un risultato verificato da file.
 
-Da confermare con le controparti prima dell'uso reale
-
-- Metodo e corpo di catalog. L'adattatore usa GET con risposta contenente catalog e generation, POST per assess, token Client Credentials dedicato a un solo tenant e URL HTTPS configurati sul Gateway. I grant `ouf.semantic.row-model.read` e `ouf.semantic.row-model.assess` competono a Semantic. La generazione è confrontata senza conversioni.
-- Origine delle regole della prima bozza e delle politiche native. Il profilo locale richiede approvazione operativa e non implementa un ranking generale. Il controllo semantico dei termini pubblicati rimane a Semantic.
-- Numerazione delle alternative. La prova usa indice zero per la prima alternativa e omette le foglie prive di quella scelta. Le prove sintetiche usano riferimenti diversi dai riscontri nativi.
+Il catalogo si legge con POST a corpo vuoto. La prima alternativa ha indice zero. La regola iniziale è amministrata localmente e Semantic verifica i termini pubblicati.
 
 ## Recupero e limiti
 
@@ -35,45 +31,53 @@ SCHEMA, catalog e assess usano SourceApiRecovery con budget finito persistente. 
 
 Evidenze locali e limiti sono nella [matrice PET](PET_TRACEABILITY.md). La prova sul predecessore esatto è descritta in [D-080](PREDECESSOR_RETURN.md).
 
-## Onboarding · profilo v2 dell’ondata 2
+## Profilo v2 dell’ondata 2
 
-Il profilo resta spento. Servono entrambi gli interruttori `ouf.onboarding.row-model.enabled` e `ouf.onboarding.row-model.v2-enabled`. La configurazione THS, la delega e il mandato mantengono i controlli esistenti. Nessuna modifica all’avvio firmato, alla discovery di D-129 o alle autorizzazioni attive. Il profilo di installazione deve impedire l’accesso dei lettori precedenti a pubblicazioni v2.
+**Tenere spento fino alla qualifica.** Occorrono entrambi gli interruttori `ouf.onboarding.row-model.enabled` e `ouf.onboarding.row-model.v2-enabled`. La discovery D-129 e gli avvii firmati restano separati. La conferma THS non avvia acquisizioni. Le prove locali impiegano esclusivamente i JSON sintetici in `contracts/ouf.row-model.v2`.
 
-### Regola locale
+### Selezione e pratica
 
-Il file esterno configurato da `ouf.onboarding.row-model.profiles-file` contiene `profiles`. Le regole v1 mantengono la forma precedente. Una regola v2 viene selezionata per `tenant,sourceId,schemaVersion,schemaHash,unitProfileRef,catalogHash` con `eligibleFrom` in formato Instant. Un conflitto fra regole blocca il passaggio. I nomi seguenti descrivono il file locale, senza aggiungere campi al protocollo.
+Distribuire la stessa selezione a MCP e Onboarding. La regola di installazione identifica tenant, sourceId, unitProfileRef completo, schemaVersion, schemaHash, catalogHash ed eligibleFrom. Il deposito locale compilato da O separa `ruleHash=H(regola)` e `profileHash=H(source)`. La terna ordinata in contracts e nei due lettori readers.INGESTION e readers.UDP è `["ouf.row-model.v2","ouf.mapping-bundle.v1","ouf.lot-outcome.v1"]`. Mantenere historyAccessible a true solo dopo aver verificato lo storico.
 
-* `contract` vale `ouf.row-model.v2`. `contracts`, `readers.INGESTION` e `readers.UDP` sono ciascuno la sequenza ordinata `["ouf.row-model.v2","ouf.mapping-bundle.v1","ouf.lot-outcome.v1"]`. L’attivazione richiede inoltre `historyAccessible=true`, la compatibilità nativa di Ingestion e il preflight UDP sullo stesso hash nella procedura gestita.
-* `plan` ed `evidence` sono la regola di mapping e le prove iniziali secondo lo schema v2. La prima regola non contiene una rettifica. Il profilo fissa `projections` nel formato del bundle. La compilazione ricalcola nodi attivi, classi, passi, strategia e vincoli e controlla i codici di tipo configurati. Un cambiamento delle regole o della generazione richiede nuova verifica.
-* `policy` contiene `identity,temporal,authority,changeRepresentation,sync`. Il riferimento di autorità e la modalità di cambio alimentano il bundle insieme ai pin nativi. Sono ammesse soltanto le classificazioni motivate OPEN e ANONYMOUS. L’installazione deve qualificare le politiche di ogni derivato prima di abilitare la fonte.
-* Il verticale usa solo i metadati SCHEMA. Il percorso CSV usa il pin nativo della tabella, una `source` CSV congelata nella regola e il file gestito con hash e intestazione corrispondenti. Il limite locale di verifica è di 10 MiB e due milioni di celle. Si controllano anche le frequenze delle colonne escluse, che restano fuori dalle pagine e dal bundle. La lettura riparte dai byte verificati a ogni pagina. L’archivio della verifica conserva le impronte delle prove, senza una seconda copia dei valori.
-* La bozza CSV deve già contenere l’UUID di M in `rowModel.analysisId`. Il codice usa la versione nativa come riferimento della pratica file e fissa il pin della verifica prima di creare la challenge tabellare. Non esiste un campo concordato per trasmettere questo UUID dalla discovery file alla bozza. In assenza del collegamento la preparazione si arresta.
-* La configurazione nativa congelata include la scheda sotto `rowModel`, comprese le proiezioni e la generazione. La proiezione di estrazione deve già coincidere con la sequenza INCLUDE. La compilazione non traduce implicitamente i nomi piatti in JSON Pointer. `configRevision` usa il numero di versione nativo. Il campo `generation` del bundle è una stringa, quindi il percorso v2 richiede una generazione testuale.
+Per collection:0 PROJECT conserva i quattro Arguments originari. Le ricevute v2 di project e propose hanno solo practiceRef, version, state e next, fino a 65.536 byte. Rileggere ROW_MODEL anche dopo SUCCEEDED. DA_RIVEDERE sospende la pratica con ROW_VERIFICATION_REQUIRED senza link e senza modello. La riconciliazione richiede read e l’autorità prepare originaria. UNKNOWN e PENDING non consentono il reinvio.
 
-### Confini privati
+Per table:0 MCP aggiunge solo nella preparazione gestita privata `Arguments.rowModelBinding` con contract, batchId hex64 e analysisId UUID. Gateway firma percorso, capability e byte con X-OUF-Managed-File-Receipt. O verifica proprietà, fonte e selezione, poi conserva la corrispondenza con tenant, issuer, soggetto, versione nativa, lock e unità prima della verifica CSV. La pratica è onboardingVersionId. Un UUID sostituito dà 409. Nessun campo nuovo in chat.
 
-Le proprietà client e le destinazioni di Semantic provengono dall’installazione. La registrazione delle capability non assegna grant. La ricevuta Gateway di MCP resta legata alla rotta e ai byte ricevuti. Per SERVICE occorrono client ammesso, scope e policy correnti. Per THS occorre una sessione HUMAN e per le decisioni anche CSRF.
+O rilegge lo snapshot protetto sulla singola pagina. Verifica hash dei byte, intestazioni, righe e frequenze anche per gli esclusi. Restituisce solo INCLUDE, al massimo 512 righe e 2 MiB. Seguire nextOffset fino a null. Una riga troppo grande blocca la prova. Limiti locali di 10 MiB e due milioni di celle. La persistenza delle pagine e del cursore è di Semantic. Non ampliare i limiti prima della qualifica dei budget cumulativi e delle scadenze.
 
-| Rotta | Controllo |
+### Prova CODELIST
+
+Il profilo contiene plan ed evidence senza result. Prima di conservare la base O invia a Semantic i dieci membri previsti da /codelist. Verifica versione, pubblicazione, generazione testuale, valori, copertura e digest della mappa. La candidata deve coincidere con la decisione configurata. Una proposta differente o incompleta blocca la compilazione. Per ENUM si inviano codici senza count. Per CSV si sommano le frequenze allineate delle coppie.
+
+Per PAIR su SCHEMA il file amministrato condiviso deve contenere `pairRelations[campo]`. La voce ha authorized booleano, values ordinati per codice e descrizione, pairsHash pari a H(values), ref corrispondente alla prova ATTESTED identificata da evidenceRef, sourceId, unitProfileRef, profileHash, catalog, generation, field, valueMapRef, descriptionField, propertyIri, period, rangeIri, branch, level, edition e sentinels. La descrizione è una dipendenza testuale INCLUDE nella medesima occorrenza. Due enum indipendenti non bastano. La custodia e l’autorizzazione della relazione nel profilo richiedono convalida dell’installazione.
+
+### Decisione, compatibilità e archivio
+
+Conservare nel profilo sourceSchemaRef, projections e policy con identity, temporal, changeRepresentation, authority e sync. Si accetta FULL_SNAPSHOT. Lo schema deve coincidere fra regola, tipo ed execution. L’autorità deve coincidere fra regola, materializzazione UDP ed execution. Conservare OPEN o ANONYMOUS motivati. Il materiale congelato comprende la proiezione nativa e quella compilata ordinata INCLUDE. Sui nomi piatti API applicare gli escape JSON Pointer per segmento. Le intestazioni CSV restano letterali. Una collisione o una dipendenza esclusa ferma la preparazione.
+
+La challenge registra il lock_version ottenuto in IN_REVIEW. La decisione congela la stessa configRevision e la stessa configurationHash ricalcolata. Gli incrementi tecnici per APPROVED e ACTIVE non cambiano la revisione del bundle. La conferma della scheda e la decisione nativa possono avere ricevute diverse.
+
+Dopo il preflight nativo I e quello di identità UDP, O verifica lo stesso candidato presso I e U via Gateway, senza transazione aperta. Per la cadenza si usano i riferimenti già prenotati. Negli altri casi V61 conserva UUID e istante definitivi. La busta locale proposta contiene publication, mapping ed evidence. Le risposte hanno solo consumer, attestationRef, configurationHash, configRevision, bundleHash, compatible ed expiresAt. Servono INGESTION_RUNTIME e UDP. L’attivazione ricompila, confronta H del candidato e verifica entrambe le prove nella generazione di readiness con lease valido. Pubblicazione, associazione del mapping e outbox sono atomiche.
+
+| Confine privato | Vincolo |
 |---|---|
-| POST `/api/internal/v2/onboarding/row-model/reconcile` | `ouf.source.api.read` e autorità originale su pratica e fonte. UNKNOWN e PENDING sospendono il comando. |
-| POST `/api/internal/v2/onboarding/row-model/csv-evidence` | Semantic, `ouf.onboarding.row-model.evidence.read`. Solo verifica CSV pendente e colonne INCLUDE. |
-| GET `/api/onboarding/v1/runtime/publications/resolve` e `/api/internal/v1/onboarding/mapping-bundles/resolve` | Ingestion o UDP, `ouf.onboarding.configuration.read`. Stesso `bundleRef`, storico esatto. |
-| POST `/api/internal/v1/onboarding/lot-outcomes` | Ingestion, `ouf.onboarding.lot-outcome.write`. Replay identico con ricevuta originaria, divergenza registrata con 409. |
-| GET `/trusted-human/onboarding/row-model/{analysisId}/lots/{lotId}` | HUMAN, `ouf.onboarding.configuration.read`. Nessun giudizio sulla visibilità UDP. |
+| POST /api/internal/v1/ingestion/mapping-compatibility | O con ouf.ingestion.mapping.check |
+| POST /api/internal/v1/udp/mapping-compatibility | O con ouf.udp.mapping.check |
+| GET /api/onboarding/v1/runtime/publications/{sourceId}/active | I e U con ouf.onboarding.configuration.read |
+| GET /api/onboarding/v1/runtime/publications/resolve e /api/internal/v1/onboarding/mapping-bundles/resolve | I e U con ouf.onboarding.configuration.read e bundleRef esatto |
+| GET /api/internal/v1/onboarding/mapping-evidence/resolve | Solo I con ouf.onboarding.mapping-evidence.read e bundleRef esatto |
+| POST /api/internal/v1/onboarding/lot-outcomes | Solo I con ouf.onboarding.lot-outcome.write |
+| GET /trusted-human/onboarding/row-model/{analysisId}/lots/{lotId} | HUMAN con ouf.onboarding.configuration.read e controllo per campo |
+| POST /api/internal/v1/ingestion/lot-distinct/resolve | O con ouf.ingestion.lot-distinct.read dopo verifica HUMAN |
 
-Il rapporto risolve gli eventuali distinti solo con il componente di custodia `RowDistinctEvidence`. Il componente deve applicare i diritti correnti per campo e periodo e fornire valori ordinati e frequenze complete. La proposta di Semantic viene mostrata in THS senza modificare il piano. Mancano un protocollo per risolvere `distinctRef` e un adattatore di produzione. Non si può ricostruire il codice da un hash di distribuzione.
+L’archivio aggiunge a scope e pin i campi model, manifest, receiptRef, thsApproval, nativeDecision e attestations. La lettura ricostruisce il candidato e chiede conferma delle medesime attestazioni con la stessa chiave di idempotenza. Qualificare con i titolari il comportamento in caso di revoca o scadenza. Nessun ripiego sulla versione più recente. Il controllo del certificato locale della sessione TLS richiede un contesto JVM abilitato a mTLS. Gateway deve richiedere il certificato nel handshake. Provisionare Client Credentials tramite file a rotazione esterna. Non esportare queste rotte nel manifest pubblico.
 
-### Ripresa e ritorno D-080
+Il rapporto THS seleziona misure, anomalie e riesami ammessi e omette gli aggregati se la copertura dei permessi è parziale. O risolve i soli residui autorizzati con lot, outcomeHash, field, distinctRef, distinctHash, criterion e period. H copre i codici distinti ordinati UTF-16. Si confrontano frequenze per coppia, bucket e totali. Le liste native senza repertorio restano locali. La mancanza di prova lascia il riesame incompleto. Nessun aggiornamento automatico della mappa.
 
-V60 aggiunge tabelle separate. L’associazione fra intento e evento avviene nella stessa transazione dell’evento. Una chiave prenotata senza prova di completamento rimane pendente. Il callback Semantic ha una ricevuta propria. Il servizio usa il recupero esistente di Source API per le letture remote. Non vengono avviati timer aggiuntivi o run alla conferma.
+### Recupero e ritorno D-080
 
-La transazione di attivazione salva la pubblicazione, l’artefatto con modello e manifest, la ricevuta e l’avviso locale in `row_mapping_outbox`. I consumatori leggono tramite le due risoluzioni. Non è stato definito un canale push per l’avviso.
+V61 è additiva. La disabilitazione della fonte e la revoca della versione alimentano row_mapping_withdrawal_outbox con sequenza per tenant e fonte. I riferimenti ritirati restano negati anche dopo la riabilitazione. Il trasporto al di fuori dell’outbox richiede un contratto di consegna con I e U. I dinieghi IAM restano di Authorization.
 
-Prima del ritorno fermare nuovi avvii, drenare o isolare le pratiche e le pubblicazioni v2, escluderle dal traffico dei predecessori e mantenere dati, budget e ricevute. Non cancellare V60. Il test di migrazione verifica la forma delle scritture V59 su DB popolato. Il ritorno dell’immagine precedente e il ripristino successivo richiedono la prova di Deploy.
+Prima del ritorno fermare nuovi avvii, drenare o isolare pratiche, candidati, pubblicazioni e code v2, escludere l’accesso dei predecessori e conservare insieme V59–V61, storico, ricevute, budget e checkpoint. Verificare su copia popolata la lettura e scrittura del predecessore, poi il ritorno alla versione aggiornata e la riconciliazione. Evitare rollback distruttivi. RowV2MigrationUpgradeTest esercita scritture compatibili dopo la migrazione. Occorre anche la prova con l’immagine reale.
 
-### Evidenze e limiti
-
-`node --test tests/row-model*.test.mjs` controlla l’inventario e le 51 impronte, il profilo v1, i JSON condivisi e le proiezioni. Il p99 stampato è il costo locale della verifica del vettore in Node. Restano da misurare le rotte Java e la persistenza sotto carico.
-
-I test Java riguardano il compilatore, i dinieghi, la sequenza MCP e Semantic simulata, l’archivio PostgreSQL e la migrazione. Occorre eseguirli con JDK 21 e PostgreSQL. Restano da qualificare il collegamento file, i lettori reali, il controllo dei grant sui derivati, la compatibilità UDP del mapping oltre al preflight di identità, la risoluzione protetta dei distinti, gli arresti durante gli effetti, le indisponibilità prolungate, la revoca, i limiti di capacità e il ritorno operativo. Nessuna prova sintetica concede autorità di esecuzione.
+Le verifiche Node controllano impronte e simulazioni. Restano da qualificare Java 21, PostgreSQL, rete privata, parità delle regole MCP, IAM, THS, revoche durante le attese, deduplica remota, isolamento sotto carico, ripresa dopo interruzioni prolungate, installazione del profilo U e riserva I prima del run, p99 integrato e D-080 operativo. Rispettare D-129 e il solo perimetro D-131 prima di V.

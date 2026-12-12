@@ -76,7 +76,7 @@ public class RowModelApi {
       scope=scope(args,"batchId","unitProfileRef","expectedVersion");
     }
     var event=service.project(() -> verify(request,raw,RowModelService.PREPARE),scope,version,args);
-    return ok(service.page(scope,event,0,50,"FIELDS",false));
+    return command(scope,event,50);
   }
 
   @PostMapping(value="/read", consumes=MediaType.APPLICATION_JSON_VALUE)
@@ -110,7 +110,15 @@ public class RowModelApi {
     if (key.version()!=4 || key.variant()!=2) throw new IllegalArgumentException("ROW_COMMAND");
     var event=service.propose(() -> verify(request,raw,RowModelService.PREPARE),scope,integer(args,"expectedVersion",-1),
         integer(args,"expectedRevision",-1),key,(com.fasterxml.jackson.databind.node.ObjectNode)args);
-    return ok(service.page(scope,event,0,1,"FIELDS",false));
+    return command(scope,event,1);
+  }
+
+  private ResponseEntity<?> command(Scope scope,RowModelArchive.Event event,int limit) {
+    if (!"ouf.row-model.v2".equals(event.material().path("contract").asText()))
+      return ok(service.page(scope,event,0,limit,"FIELDS",false));
+    byte[] body=RowModelService.bounded(service.commandReceipt(scope,event));
+    if (body.length>65536) throw new DomainFailure(HttpStatus.PAYLOAD_TOO_LARGE,"ROW_SIZE","ROW_SIZE");
+    return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore()).body(body);
   }
 
   @PostMapping(value="/csv-evidence", consumes=MediaType.APPLICATION_JSON_VALUE)
@@ -119,8 +127,10 @@ public class RowModelApi {
     var args=RowModelService.request(read(request,65536));
     fields(args,"practiceRef","analysisId","expectedVersion","profileHash","offset","limit");
     var scope=scope(args,"expectedVersion","profileHash","offset","limit");
-    return ok(service.evidence(p,scope,integer(args,"expectedVersion",-1),args.get("profileHash").asText(),
-        integer(args,"offset",-1),integer(args,"limit",-1)));
+    var page=service.evidence(p,scope,integer(args,"expectedVersion",-1),args.get("profileHash").asText(),
+        integer(args,"offset",-1),integer(args,"limit",-1));
+    return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore())
+        .body(RowModelService.evidenceBytes(page));
   }
 
   @PostMapping(value="/reconcile", consumes=MediaType.APPLICATION_JSON_VALUE)

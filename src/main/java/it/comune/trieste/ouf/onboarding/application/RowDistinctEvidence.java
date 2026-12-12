@@ -9,5 +9,5 @@ import it.comune.trieste.ouf.authorization.PrincipalContext;
 
 /** Installed by the evidence custodian. Check the original grant, field, purpose and period on each read. */
 public interface RowDistinctEvidence {
-  Optional<ArrayNode> authorized(PrincipalContext actor,JsonNode lot,JsonNode review,JsonNode codelist);
+  Optional<ArrayNode> authorized(PrincipalContext actor,JsonNode event,JsonNode review,JsonNode codelist);
 }

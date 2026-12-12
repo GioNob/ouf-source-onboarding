@@ -119,6 +119,8 @@ public class IamSecurityConfiguration {
             "/api/internal/v1/onboarding/source-api/run-receipts/**",
             "/api/internal/v2/onboarding/row-model/csv-evidence",
             "/api/internal/v1/onboarding/mapping-bundles/resolve",
+            "/api/internal/v1/onboarding/mapping-evidence/resolve",
+            "/api/onboarding/v1/runtime/publications/**",
             "/api/internal/v1/onboarding/lot-outcomes",
             "/api/internal/v2/onboarding/row-model/attest",
             "/api/internal/v2/onboarding/row-model/catalog-changed",

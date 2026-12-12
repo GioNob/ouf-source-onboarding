@@ -37,13 +37,32 @@ class RowFileReview {
     this.client=client;
   }
 
+  void bind(PrincipalContext actor,UUID practice,String source,JsonNode pin,
+            ManagedOnboardingReviewService.RowModelBinding binding,long lock,JsonNode rule) {
+    require("table:0".equals(pin.path("unitRef").asText()) && actor.actorType()==PrincipalContext.ActorType.HUMAN
+        && actor.scopes().contains(ManagedOnboardingReviewService.PREPARE),"ROW_BINDING");
+    var analysis=UUID.fromString(binding.analysisId());
+    var digest=hash(JSON.createArrayNode().add(actor.tenantId()).add(actor.issuer()).add(actor.subjectId())
+        .add(binding.batchId()).add(practice.toString()).add(lock).add(pin).add(binding.analysisId()).add(source).add(hash(rule)));
+    db.sql("""
+        insert into ouf_onboarding.row_csv_binding(practice_id,tenant_id,issuer,subject_id,batch_id,analysis_id,
+            unit_pin,draft_version,binding_hash)
+        select :p,:t,:i,:u,:b,:a,:pin,:l,:h from ouf_onboarding.onboarding_version
+        where onboarding_version_id=:p and source_id=:s and state='DRAFT' and lock_version=:l and created_at>=:since
+        on conflict do nothing
+        """).param("p",practice).param("t",actor.tenantId()).param("i",actor.issuer()).param("u",actor.subjectId())
+        .param("b",binding.batchId()).param("a",analysis).param("pin",canonical(pin)).param("l",lock)
+        .param("h",digest).param("s",source).param("since",java.sql.Timestamp.from(Instant.parse(rule.required("eligibleFrom").asText()))).update();
+    if (!db.sql("select exists(select 1 from ouf_onboarding.row_csv_binding where practice_id=:p and binding_hash=:h)")
+        .param("p",practice).param("h",digest).query(Boolean.class).single())
+      throw SourceApiConversation.conflict("IDEMPOTENCY_KEY_REUSE");
+  }
+
   // The managed review version is the practice fence. Reuse the model ID assigned upstream.
-  void prepare(PrincipalContext actor,Map<String,Object> version,ManagedFileService files,ObjectNode rule,JsonNode pin) {
+  void prepare(PrincipalContext actor,Map<String,Object> version,ManagedFileService files,ObjectNode rule,JsonNode pin,UUID analysis) {
     String tenant=actor.tenantId(), source=(String)version.get("source_id");
     UUID practice=(UUID)version.get("onboarding_version_id");
     var config=JSON.<JsonNode>valueToTree(version.get("configuration"));
-    require(config.at("/rowModel/analysisId").isTextual(),"ROW_ANALYSIS_ID_REQUIRED");
-    UUID analysis=UUID.fromString(config.at("/rowModel/analysisId").asText());
     var scope=new Scope(practice,analysis);
     require("table:0".equals(pin.path("unitRef").asText()),"VALUE_EVIDENCE_MISSING");
     var file=files.resolve(null,null,null,SourceUnitProfiles.Reference.parse(pin),tenant,actor.subjectId());
@@ -64,6 +83,8 @@ class RowFileReview {
     var columns=RowCsv.snapshot(material.get("pending"),storage.getObject().get((String)asset.get("staging_ref")));
     require(SourceApiSchemaV2.fingerprint(src.get("schemaVersion").asText(),src.get("projection")).equals(src.get("schemaHash").asText()),
         "SCHEMA_HASH");
+    RowCodelist.verifyDraft(material.get("pending"),rule,release,columns,semantic);
+    if (!semantic.catalog(tenant).matches(material)) throw stale();
     int expected=Math.addExact(Math.toIntExact(((Number)version.get("lock_version")).longValue()),1);
     db.sql("""
         insert into ouf_onboarding.row_csv_review(tenant_id,practice_id,analysis_id,source_id,asset_id,
@@ -101,6 +122,8 @@ class RowFileReview {
   Snapshot load(String tenant,Scope scope,int version) {
     return db.sql("""
         select r.*,a.staging_ref,a.content_hash from ouf_onboarding.row_csv_review r
+          join ouf_onboarding.row_csv_binding b on b.practice_id=r.practice_id and b.tenant_id=r.tenant_id
+            and b.analysis_id=r.analysis_id and b.draft_version+1=r.expected_version
           join ouf_onboarding.managed_file_asset a on a.asset_id=r.asset_id and a.tenant_id=r.tenant_id
           join ouf_onboarding.onboarding_version v on v.onboarding_version_id=r.practice_id and v.source_id=r.source_id
         where r.tenant_id=:t and r.practice_id=:p and r.analysis_id=:a and r.expected_version=:v
@@ -120,11 +143,11 @@ class RowFileReview {
         || !p.scopes().contains(capability)) throw new SecurityException();
     var snapshot=load(p.tenantId(),scope,version);
     var m=snapshot.material();
-    var resource=new ResourceContext("source",m.at("/source/sourceId").asText(),p.tenantId(),null,Map.of("analysisId",scope.analysisId().toString()));
+    var resource=new ResourceContext("source",m.at("/source/sourceId").asText(),p.tenantId(),null,Map.of("analysisId",scope.analysisId().toString(),"sourceRef",m.at("/source/sourceId").asText()));
     if (!grants.authorizeActive(p,resource,capability,EVIDENCE.equals(capability)?"READ":"COMMAND",Instant.now()).allowed())
       throw new SecurityException();
     if (!semantic.catalog(p.tenantId()).matches(m)
-        || !hash(drafts.profile(p.tenantId(),m.get("source"),m.get("catalog"))).equals(m.path("profileHash").asText())) throw stale();
+        || !RowDraft.current(m,drafts.profile(p.tenantId(),m.get("source"),m.get("catalog")))) throw stale();
     return snapshot;
   }
 

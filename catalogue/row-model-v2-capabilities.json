@@ -20,5 +20,16 @@
         "SERVICE"
       ]
     }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.onboarding.mapping-evidence.read",
+      "operation": "READ",
+      "requiredScope": "ouf.onboarding.mapping-evidence.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
   }
 ]

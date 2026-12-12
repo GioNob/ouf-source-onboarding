@@ -102,6 +102,20 @@ class RowModelPostgresTest {
       profile.set("plan",model.get("plan"));
       profile.set("evidence",model.get("evidence"));
       profile.set("unitProfileRef",model.at("/source/unitProfileRef"));
+      when(drafts.unit(tenant,id,model.at("/source/unitProfileRef"))).thenReturn(Optional.of(profile));
+      when(semantic.codelist(eq(tenant),any())).thenAnswer(call -> {
+        ObjectNode request=call.getArgument(1);
+        assertThat(request.size()).isEqualTo(10);
+        assertThat(request.path("profileHash").asText()).isEqualTo(hash(model.required("source")));
+        assertThat(canonical(request.get("values"))).isEqualTo("[{\"code\":\"B\"},{\"code\":\"R\"}]");
+        var c=model.at("/plan/leaves/1/codelist");
+        var response=JSON.createObjectNode();
+        for(String k:List.of("matched","unmatched","ambiguous","rejected","assessmentRef")) response.set(k,c.required(k));
+        var candidate=response.putObject("candidate");
+        candidate.set("codelist",c);
+        candidate.set("valueMap",model.at("/plan/valueMaps/0"));
+        return response;
+      });
     }
     when(drafts.profile(eq(tenant),any(),eq(release.catalog()))).thenReturn(profile);
     String batch=hash(JSON.valueToTree(scope.analysisId())).substring(7);
@@ -162,6 +176,14 @@ class RowModelPostgresTest {
     }).when(semantic).assess(eq(tenant),any());
     var first=service.project(() -> user,scope,0,args);
     assertThat(first.version()).isEqualTo(2);
+    if (v2) {
+      var receipt=service.commandReceipt(scope,first);
+      assertThat(receipt).containsOnlyKeys("practiceRef","version","state","next");
+      assertThat(RowModelService.bounded(receipt).length).isLessThanOrEqualTo(65536);
+      var order=inOrder(semantic);
+      order.verify(semantic).codelist(eq(tenant),any());
+      order.verify(semantic).assess(eq(tenant),any());
+    }
     var page=service.page(scope,first,0,1,"FIELDS",false);
     JsonNode column=JSON.valueToTree(page.get("columns"));
     assertThat(column.at("/0/description").asText()).isNotBlank();

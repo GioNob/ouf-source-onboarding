@@ -39,13 +39,26 @@ class RowDraft {
     } catch (IOException e) { throw new IllegalArgumentException("ROW_PROFILE_REQUIRED"); }
   }
 
+  boolean fileUnit(String tenant,String id,JsonNode profileId) {
+    if (file.isBlank()) return false;
+    try (var in=Files.newInputStream(Path.of(file))) {
+      for (var profile:parse(in.readNBytes(MAX_BYTES+1)).required("profiles"))
+        if (RowV2.is(profile) && tenant.equals(profile.path("tenant").asText())
+            && id.equals(profile.path("sourceId").asText()) && profileId.equals(profile.at("/unitProfileRef/profileId"))) return true;
+      return false;
+    } catch (IOException e) { throw new IllegalArgumentException("ROW_PROFILE_REQUIRED"); }
+  }
+
   Optional<ObjectNode> unit(String tenant,String id,JsonNode pin) {
     if (file.isBlank() || pin.isMissingNode()) return Optional.empty();
     try (var in=Files.newInputStream(Path.of(file))) {
       ObjectNode chosen=null;
       for (var profile:parse(in.readNBytes(MAX_BYTES+1)).required("profiles")) {
         if (RowV2.is(profile) && tenant.equals(profile.path("tenant").asText())
-            && id.equals(profile.path("sourceId").asText()) && pin.equals(profile.get("unitProfileRef"))) {
+            && pin.path("profileId").equals(profile.at("/unitProfileRef/profileId"))
+            && pin.path("unitRef").equals(profile.at("/unitProfileRef/unitRef"))
+            && id.equals(profile.path("sourceId").asText())) {
+          require(pin.equals(profile.get("unitProfileRef")),"ROW_PROFILE_DRIFT");
           require(chosen==null,"ROW_AMBIGUOUS_PROFILE");
           RowV2.negotiated(profile);
           chosen=(ObjectNode)profile;
@@ -53,6 +66,12 @@ class RowDraft {
       }
       return Optional.ofNullable(chosen);
     } catch (IOException e) { throw new IllegalArgumentException("ROW_PROFILE_REQUIRED"); }
+  }
+
+  static boolean current(JsonNode material,JsonNode rule) {
+    if (!RowV2.is(material)) return !RowV2.is(rule) && hash(rule).equals(material.path("profileHash").textValue());
+    return RowV2.is(rule) && hash(rule).equals(material.path("ruleHash").textValue())
+        && hash(material.required("source")).equals(material.path("profileHash").textValue());
   }
 
   static ObjectNode first(UUID analysis, ObjectNode material, ObjectNode profile) {
@@ -72,7 +91,7 @@ class RowDraft {
       require(profile.get("contracts").equals(profile.at("/readers/INGESTION"))
           && profile.get("contracts").equals(profile.at("/readers/UDP")),"ROW_COMPATIBILITY");
       basis.put("contract",RowV2.CONTRACT);
-      material.put("contract",RowV2.CONTRACT);
+      material.put("contract",RowV2.CONTRACT).put("ruleHash",hash(profile)).put("profileHash",hash(source));
       material.set("contracts",profile.required("contracts"));
       basis.set("evidence",profile.required("evidence").deepCopy());
       for (var proof:basis.get("evidence")) RowSchema.V2.part("evidence",proof);
@@ -85,7 +104,7 @@ class RowDraft {
         require(fields.add(leaf.get("field").asText()),"LEAF_COVERAGE");
       }
       require(fields.equals("CSV".equals(source.path("mode").asText())
-          ? RowModel.strings(source.at("/projection/header")) : SourceApiSchemaV2.layout(source.get("projection")).columns.keySet()),
+          ? RowModel.strings(source.at("/projection/header")) : SourceApiSchemaV2.layout(source.get("projection"),true).columns.keySet()),
           "LEAF_COVERAGE");
       basis.set("plan",configured.deepCopy());
       return basis;

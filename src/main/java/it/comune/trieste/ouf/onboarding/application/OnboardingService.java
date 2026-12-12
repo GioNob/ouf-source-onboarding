@@ -107,7 +107,7 @@ public class OnboardingService {
     Object prior=draft.get("semanticReferenceBindings");
     if(PublishedDatatypes.requiresPreparation(semantic,extraction,prior)){
       if(!"DRAFT".equals(current.get("state"))||((Number)current.get("lock_version")).longValue()!=expected)throw precondition();
-      var profiles=managedFiles.getObject().projectedTypes(sourceId,extraction);
+      var profiles=managedFiles.getObject().projectedTypes(sourceId,RowPublication.nativeProjection(draft,extraction));
       PublishedDatatypes.prepare(draft,profiles,datatypeResolver,hashes);
       if(!Objects.equals(prior,draft.get("semanticReferenceBindings"))){
         current=patchVersion(sourceId,id,expected,draft,actor,correlation);
@@ -160,10 +160,18 @@ public class OnboardingService {
         .param("s",source).param("v",version).query(UUID.class).optional().orElseThrow(()->missing("version"));
     return version(source,version);
   }
+  private Long reviewRevision(Map<String,Object> version) {
+    if (!ManagedReviewSnapshot.object(version.get("configuration")).containsKey("rowModel")) return null;
+    if (rowPublication()==null || !"IN_REVIEW".equals(version.get("state"))
+        || !hashes.of(version.get("configuration")).equals(version.get("configuration_hash"))) throw precondition();
+    return ((Number)version.get("lock_version")).longValue();
+  }
+
   @Transactional public Map<String,Object> createChallenge(String sourceId,UUID versionId,Actor actor,String correlation){
     Map<String,Object> v=lockChallengeVersion(sourceId,versionId);if(!"IN_REVIEW".equals(v.get("state")))throw invalid("Version must be IN_REVIEW");
     UUID id=UUID.randomUUID();Instant expires=Instant.now().plus(challengeTtl);
-    db.sql("insert into ouf_onboarding.approval_challenge(challenge_id,onboarding_version_id,source_id,configuration_hash,status,expires_at) values(:c,:v,:s,:h,'CREATED',:e)")
+    db.sql("insert into ouf_onboarding.approval_challenge(challenge_id,onboarding_version_id,source_id,configuration_hash,status,expires_at,config_revision) values(:c,:v,:s,:h,'CREATED',:e,:rev)")
+      .param("rev",reviewRevision(v),java.sql.Types.BIGINT)
       .param("c",id).param("v",versionId).param("s",sourceId).param("h",v.get("configuration_hash")).param("e",OffsetDateTime.ofInstant(expires,ZoneOffset.UTC)).update();
     audit(sourceId,versionId,correlation,actor,"APPROVAL_CHALLENGE_CREATED",Map.of("challengeId",id.toString()));
     Map<String,Object> response=new LinkedHashMap<>(db.sql("select challenge_id,onboarding_version_id,source_id,configuration_hash,status,expires_at,created_at from ouf_onboarding.approval_challenge where challenge_id=:i").param("i",id).query().singleRow());response.put("trustedApprovalRef","ths://approval-challenges/"+id);
@@ -189,13 +197,15 @@ public class OnboardingService {
           """).param("c",challengeId).param("v",versionId).param("f",fingerprint).update()!=1)
         throw SourceApiConversation.conflict("ONB_API_SCHEMA_COMPARISON_STALE");
     }
-    int challenge=db.sql("update ouf_onboarding.approval_challenge set status='CONFIRMED',confirmed_at=clock_timestamp() where challenge_id=:c and "+OPEN_REVIEW_CHALLENGE.formatted("clock_timestamp()"))
+    int challenge=db.sql("update ouf_onboarding.approval_challenge set status='CONFIRMED',confirmed_at=clock_timestamp() where challenge_id=:c and config_revision is not distinct from cast(:rev as bigint) and "+OPEN_REVIEW_CHALLENGE.formatted("clock_timestamp()"))
+      .param("rev",reviewRevision(v),java.sql.Types.BIGINT)
       .param("c",challengeId).param("v",versionId).param("s",sourceId).param("h",v.get("configuration_hash")).update();
     if(challenge!=1)throw new DomainFailure(HttpStatus.CONFLICT,"ONB_APPROVAL_CHALLENGE_STALE","Challenge expired, stale, or already consumed");
     previewPublication(v).requireFits();
     int changed=db.sql("update ouf_onboarding.onboarding_version set state='APPROVED',lock_version=lock_version+1,updated_at=transaction_timestamp() where onboarding_version_id=:v and source_id=:s and state='IN_REVIEW'")
       .param("v",versionId).param("s",sourceId).update();if(changed!=1)throw invalid("Version must be IN_REVIEW");
-    db.sql("insert into ouf_onboarding.approval_decision(decision_id,challenge_id,onboarding_version_id,actor_subject,decision,target_hash,authentication_context_ref) values(:d,:c,:v,:a,'APPROVE',:h,:x)")
+    db.sql("insert into ouf_onboarding.approval_decision(decision_id,challenge_id,onboarding_version_id,actor_subject,decision,target_hash,authentication_context_ref,config_revision) values(:d,:c,:v,:a,'APPROVE',:h,:x,:rev)")
+      .param("rev",reviewRevision(v),java.sql.Types.BIGINT)
       .param("d",UUID.randomUUID()).param("c",challengeId).param("v",versionId).param("a",actor.subject()).param("h",v.get("configuration_hash")).param("x",authenticationContextRef).update();
     var approval= new LinkedHashMap<String,Object>();
     approval.put("challengeId",challengeId.toString());
@@ -251,9 +261,12 @@ public class OnboardingService {
     Map<String,Object> v=version(sourceId,versionId);if(!"APPROVED".equals(v.get("state")))throw invalid("Version must be APPROVED");
     requireProvenancePublicationEnabled(v);
     var cadence = admittedApiCadence(sourceId, versionId);
-    var bundle = cadence.isEmpty() ? compilePublication(v) : cadencedPublication(v,
+    boolean mapping=ManagedReviewSnapshot.object(v.get("configuration")).containsKey("rowModel");
+    if (mapping && rowPublication()==null) throw invalid("ROW_CONTRACT");
+    var seed=mapping ? rowPublication().seed(v,cadence,false) : null;
+    var bundle = mapping ? rowBundle(v,cadence,seed) : cadence.isEmpty() ? compilePublication(v) : cadencedPublication(v,
         ((Number)cadence.get().get("poll_seconds")).longValue(), Instant.parse((String)cadence.get().get("publication_time")));
-    UUID publicationId = cadence.map(row -> (UUID)row.get("publication_id")).orElseGet(UUID::randomUUID);
+    UUID publicationId = mapping ? seed.id() : cadence.map(entry -> (UUID)entry.get("publication_id")).orElseGet(UUID::randomUUID);
     if (cadence.isPresent()) {
       var receipt = cadence.get();
       if (!Objects.equals(receipt.get("tenant_id"), publicationEnvelopes.tenant())
@@ -295,6 +308,25 @@ public class OnboardingService {
     db.sql("update ouf_onboarding.onboarding_version set state='ACTIVE',lock_version=lock_version+1,updated_at=transaction_timestamp() where onboarding_version_id=:v and state='APPROVED'").param("v",versionId).update();
     audit(sourceId,versionId,correlation,actor,"VERSION_ACTIVATED",Map.of("checksum",checksum));return activeBundle(sourceId);
   }
+  void checkMapping(ManagedOnboardingReviewService.ActivationClaim claim) {
+    if (!claim.configuration().containsKey("rowModel")) return;
+    var version=version(claim.source(),claim.version());
+    if (rowPublication()==null || !"APPROVED".equals(version.get("state"))
+        || !claim.hash().equals(version.get("configuration_hash"))
+        || !claim.hash().equals(hashes.of(version.get("configuration")))
+        || claim.lockVersion()!=((Number)version.get("lock_version")).longValue()) throw precondition();
+    var cadence=admittedApiCadence(claim.source(),claim.version());
+    var seed=rowPublication().seed(version,cadence,true);
+    rowPublication().check(publicationEnvelopes.tenant(),claim,seed.id(),version,rowBundle(version,cadence,seed));
+  }
+
+  @SuppressWarnings("unchecked")
+  private Map<String,Object> rowBundle(Map<String,Object> v,Optional<Map<String,Object>> cadence,RowPublication.Seed seed) {
+    if (cadence.isPresent()) return cadencedPublication(v,((Number)cadence.get().get("poll_seconds")).longValue(),seed.time());
+    return bundles.compile((String)v.get("source_id"),(UUID)v.get("onboarding_version_id"),v.get("version"),
+        (String)v.get("configuration_hash"),(Map<String,Object>)v.get("configuration"),seed.time());
+  }
+
   boolean provenancePublicationBlocked(Map<String,Object> version){
     return !provenanceRowEnabled && ManagedReviewSnapshot.child(version,"configuration").get(ProvenanceMappings.KEY) instanceof List<?>;
   }

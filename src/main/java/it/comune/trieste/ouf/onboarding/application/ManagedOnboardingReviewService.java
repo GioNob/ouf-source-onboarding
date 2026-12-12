@@ -36,12 +36,24 @@ public class ManagedOnboardingReviewService {
   private final TransactionTemplate tx;
   private final ManagedValueMapPreparation valueMaps;
   private final AcquisitionLimits acquisitionLimits;
+  public record RowModelBinding(String contract,String batchId,String analysisId) {
+    public RowModelBinding {
+      RowJson.require(RowV2.CONTRACT.equals(contract) && batchId!=null && batchId.matches("[a-f0-9]{64}")
+          && analysisId!=null && UUID.fromString(analysisId).toString().equals(analysisId),"ROW_BINDING");
+    }
+  }
   public record Prepare(String sourceId,UUID onboardingVersionId,long expectedVersion,
       String commandKey,ManagedFileExecutionProposal.Proposal executionProposal,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
       String candidateAction,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-      SourceUnitProfiles.Reference unitProfileRef) {
+      SourceUnitProfiles.Reference unitProfileRef,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      RowModelBinding rowModelBinding) {
+    public Prepare(String sourceId,UUID version,long expectedVersion,String key,ManagedFileExecutionProposal.Proposal proposal,
+        String action,SourceUnitProfiles.Reference pin){
+      this(sourceId,version,expectedVersion,key,proposal,action,pin,null);
+    }
     public Prepare(String sourceId,UUID version,long expectedVersion,String key,ManagedFileExecutionProposal.Proposal proposal,String action){
       this(sourceId,version,expectedVersion,key,proposal,action,null);
     }
@@ -104,6 +116,9 @@ public class ManagedOnboardingReviewService {
       throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_REQUEST_INVALID");
     url(request.onboardingVersionId()); // Validate delivery configuration before any mutation.
     var originalPin=request.unitProfileRef();
+    var binding=request.rowModelBinding();
+    if(binding!=null && (rowPublication()==null || request.candidateAction()!=null || originalPin==null
+        || !"table:0".equals(originalPin.unitRef())))throw fail(HttpStatus.CONFLICT,"ROW_BINDING");
     if(request.unitProfileRef()!=null && SourceApiSchema.UNIT_REF.equals(request.unitProfileRef().unitRef())) {
       var selected=apiSources.verify(request.unitProfileRef(),p.tenantId(),p.subjectId());
       var version=ownedVersion(p,request.sourceId(),request.onboardingVersionId());
@@ -120,11 +135,11 @@ public class ManagedOnboardingReviewService {
       var evidence=files.evidenceFor(extraction);
       if(!selected.assetId().toString().equals(selection.get("assetId")) || !selected.profileId().toString().equals(selection.get("fileProfileId"))
           || !pin.unitRef().equals(ManagedFileService.unitRef(evidence)))throw fail(HttpStatus.CONFLICT,"ONB_UNIT_SELECTION_CHANGED");
-      if(selected.pin()==null)request=new Prepare(request.sourceId(),request.onboardingVersionId(),request.expectedVersion(),request.commandKey(),
+      if(selected.pin()==null && binding==null)request=new Prepare(request.sourceId(),request.onboardingVersionId(),request.expectedVersion(),request.commandKey(),
           request.executionProposal(),request.candidateAction());
     }
     if(rowPublication()!=null && request.candidateAction()==null)
-      rowPublication().prepare(p,ownedVersion(p,request.sourceId(),request.onboardingVersionId()),files,originalPin);
+      rowPublication().prepare(p,ownedVersion(p,request.sourceId(),request.onboardingVersionId()),files,originalPin,binding,request.expectedVersion());
     String fingerprint=hashes.of(request);
     if(request.candidateAction()!=null && (!Set.of("WITHDRAW","RESTART_DRAFT").contains(request.candidateAction())
         ||request.executionProposal()!=null))throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_REQUEST_INVALID");
@@ -1205,6 +1220,10 @@ public class ManagedOnboardingReviewService {
           (UUID)review.get("onboarding_version_id"),decision.comparisonFingerprint());
     }
     return tx.execute(status -> applyHumanAction(p,challenge,action,decision,authentication));
+  }
+
+  void checkMapping(ActivationClaim claim) {
+    if (claim.configuration().containsKey("rowModel")) onboarding.checkMapping(claim);
   }
 
   void verifyRowRelease(PrincipalContext p,Map<?,?> config) {

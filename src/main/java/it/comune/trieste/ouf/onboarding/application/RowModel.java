@@ -165,7 +165,7 @@ final class RowModel {
     }
   }
 
-  private static SourceApiSchemaV2.Layout csv(JsonNode src) {
+  static SourceApiSchemaV2.Layout csv(JsonNode src) {
     var p = src.get("projection");
     var obs = src.get("observed");
     var layout = new SourceApiSchemaV2.Layout();

@@ -26,6 +26,38 @@ class RowV2PersistenceTest {
     return new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,id,"acr","issuer","audience",Set.of(scope));
   }
 
+  @Test void bindingPrecedesFileReviewAndCannotBeReassigned() throws Exception {
+    verifyInventory();
+    var csv=model("esclusione");
+    var pin=csv.at("/source/unitProfileRef");
+    var tenant=csv.path("tenant").asText();
+    var source=csv.at("/source/sourceId").asText();
+    var subject=new PrincipalContext("subject",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
+        Set.of(ManagedOnboardingReviewService.PREPARE));
+    var practice=UUID.randomUUID();
+    var binding=new ManagedOnboardingReviewService.RowModelBinding(RowV2.CONTRACT,"a".repeat(64),
+        "40cc7fc7-786a-4c7a-89ac-43651d3cc7bf");
+    var changed=new ManagedOnboardingReviewService.RowModelBinding(RowV2.CONTRACT,binding.batchId(),UUID.randomUUID().toString());
+    var rule=JSON.createObjectNode().put("eligibleFrom",java.time.Instant.EPOCH.toString());
+    var files=new RowFileReview(db,null,null,null,null,"");
+    tx.executeWithoutResult(status->{
+      db.sql("""
+          insert into ouf_onboarding.source(source_id,name,source_kind,acquisition_mode,owner_ref)
+          values(:s,'Fixture','INTERNAL_MANAGED','MANAGED','fixture')
+          """).param("s",source).update();
+      db.sql("""
+          insert into ouf_onboarding.onboarding_version(onboarding_version_id,source_id,version,state,lock_version)
+          values(:p,:s,1,'DRAFT',6)
+          """).param("p",practice).param("s",source).update();
+      files.bind(subject,practice,source,pin,binding,6,rule);
+      files.bind(subject,practice,source,pin,binding,6,rule);
+      assertThatThrownBy(()->files.bind(subject,practice,source,pin,changed,6,rule)).hasMessage("IDEMPOTENCY_KEY_REUSE");
+      assertThat(db.sql("select analysis_id from ouf_onboarding.row_csv_binding where practice_id=:p")
+          .param("p",practice).query(UUID.class).single().toString()).isEqualTo(binding.analysisId());
+      status.setRollbackOnly();
+    });
+  }
+
   @Test void exactHistoricalPairCommitReplayAndDivergentPins() throws Exception {
     verifyInventory();
     var b=fixture("esempi/bundle-attesa");
@@ -71,11 +103,30 @@ class RowV2PersistenceTest {
       assertThatThrownBy(() -> exchange.resolve(ingest,ref)).isInstanceOf(SecurityException.class);
       assertThatThrownBy(() -> exchange.receive(worker(tenant,"u",RowExchange.WRITE),event)).isInstanceOf(SecurityException.class);
       assertThatThrownBy(() -> exchange.resolve(worker("other","u",RowExchange.READ),ref)).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->exchange.evidence(worker(tenant,"u",RowExchange.EVIDENCE),ref)).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->exchange.evidence(worker(tenant,"i",RowExchange.READ),ref)).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->exchange.resolve(worker(tenant,"other",RowExchange.READ),ref)).isInstanceOf(SecurityException.class);
+      var wrong=event.deepCopy();
+      ((ObjectNode)wrong.at("/lot/scope")).put("sourceId","other");
+      wrong.remove("outcomeHash");
+      wrong.put("outcomeHash",hash(wrong));
+      assertThatThrownBy(()->exchange.receive(ingest,wrong)).isInstanceOf(SecurityException.class);
       var first=exchange.receive(ingest,event);
       var replay=new RowExchange(db,access,codec,"i","u").receive(ingest,event);
       assertThat(first.duplicate()).isFalse();
       assertThat(replay.duplicate()).isTrue();
       assertThat(first.receiptRef()).isEqualTo(replay.receiptRef());
+      var reader=new PrincipalContext("reader",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
+          Set.of(RowExchange.READ));
+      when(access.authorizeActive(any(),any(),anyString(),anyString(),any())).thenAnswer(call->{
+        it.comune.trieste.ouf.authorization.ResourceContext target=call.getArgument(1);
+        boolean allowed=!"/tono".equals(target.attributes().get("field"));
+        return new AuthorizationDecision(allowed,allowed?"ALLOW":"DENY","test","test",1);
+      });
+      var report=exchange.report(reader,UUID.fromString(m.get("analysisId").asText()),UUID.fromString(event.at("/lot/lotId").asText()));
+      assertThat(report.path("assessmentUnavailable").asBoolean()).isTrue();
+      assertThat(canonical(report)).doesNotContain("/tono","synthetic:distinct","synthetic:raw","468bcc9e8c2c33fb07e7a3b88170dd5e81a8a0ba85d03d58c82a3fa161477c3b");
+      assertThat(report.get("measures").size()).isEqualTo(3);
       var changed=event.deepCopy();
       ((ObjectNode)changed.get("lot")).put("sequenceNo",11);
       changed.remove("outcomeHash");
@@ -83,9 +134,16 @@ class RowV2PersistenceTest {
       assertThat(exchange.receive(ingest,changed)).isNull();
       assertThat(db.sql("select count(*) from ouf_onboarding.row_lot_conflict where lot_key=:k")
           .param("k",LotOutcome.key(event.get("lot"))).query(Integer.class).single()).isOne();
-      when(access.authorizeActive(any(),any(),anyString(),anyString(),any()))
-          .thenReturn(new AuthorizationDecision(false,"DENY","test","test",1));
+      doReturn(new AuthorizationDecision(false,"DENY","test","test",1)).when(access)
+          .authorizeActive(any(),any(),anyString(),anyString(),any());
       assertThatThrownBy(() -> exchange.resolve(udp,ref)).isInstanceOf(SecurityException.class);
+      when(access.authorizeActive(any(),any(),anyString(),anyString(),any()))
+          .thenReturn(new AuthorizationDecision(true,"ALLOW","test","test",1));
+      db.sql("update ouf_onboarding.source set status='DISABLED' where source_id=:s").param("s",source).update();
+      db.sql("update ouf_onboarding.source set status='ENABLED' where source_id=:s").param("s",source).update();
+      assertThatThrownBy(()->exchange.receive(ingest,event)).isInstanceOf(SecurityException.class);
+      assertThat(db.sql("select count(*) from ouf_onboarding.row_mapping_withdrawal_outbox where scope=:ref")
+          .param("ref",ref).query(Integer.class).single()).isOne();
       status.setRollbackOnly();
     });
   }

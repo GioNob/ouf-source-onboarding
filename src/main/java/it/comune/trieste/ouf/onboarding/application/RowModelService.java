@@ -132,6 +132,8 @@ public class RowModelService {
         archive.reserve(p,scope,RowIntent.original("PROJECT",args));
       if (version!=0 && previous.version()!=version) throw stale();
     } else if (version!=0) throw stale();
+    var installed=v2Enabled?drafts.unit(p.tenantId(),id,args.get("unitProfileRef")):Optional.<ObjectNode>empty();
+    if (previous!=null && installed.isPresent()!=RowV2.is(previous.material())) throw stale();
     String collection=(String)row.get("collection");
     var raw=sources.schemaMetadata(p.tenantId(),(String)row.get("binding_ref"),collection,scope.analysisId().toString());
     SourceApiSchemaV2.Projection projection;
@@ -142,7 +144,7 @@ public class RowModelService {
           && (!raw.hasNonNull("epoch") || raw.get("epoch").isTextual())
           && Objects.equals(row.get("epoch"),raw.path("epoch").textValue()),"API_NATIVE_DRIFT");
       require(raw.at("/projection/key").isArray(),"API_KEY");
-      projection=SourceApiSchemaV2.project((String)row.get("schema_version"),raw.path("projection"),v2Enabled && (previous==null || RowV2.is(previous.material())));
+      projection=SourceApiSchemaV2.project((String)row.get("schema_version"),raw.path("projection"),installed.isPresent());
     } catch (IllegalArgumentException invalid) {
       if (previous!=null) invalidate(receipt.get(),scope,previous);
       throw invalid;
@@ -168,7 +170,9 @@ public class RowModelService {
     var profile=drafts.profile(p.tenantId(),source,release.catalog());
     boolean v2=RowV2.is(profile);
     if (previous!=null && v2!=RowV2.is(previous.material())) throw stale();
-    if (v2 && !source.required("unitProfileRef").equals(profile.get("unitProfileRef"))) throw stale();
+    if (v2Enabled && (installed.isPresent()!=v2 || v2 && !profile.equals(installed.get()))) throw stale();
+    if (v2 && (!source.required("unitProfileRef").equals(profile.get("unitProfileRef"))
+        || !"collection:0".equals(ref.unitRef()) || scope.analysisId().equals(scope.practiceRef()))) throw stale();
     if (v2) {
       if (!v2Enabled) throw new SecurityException();
       RowV2.negotiated(profile);
@@ -177,19 +181,36 @@ public class RowModelService {
       require(projection.schemaHash().equals(SourceApiSchemaV2.project((String)row.get("schema_version"),raw.path("projection")).schemaHash()),"ROW_CONTRACT");
     }
     var intent=v2 && version==0?RowIntent.original("PROJECT",args):null;
-    if (intent!=null) archive.reserve(p,scope,intent);
+    // Do not call Semantic while append holds the practice lock.
+    var prepared=RowReview.project(previous==null?null:previous.material(),source,extraction,v2);
+    prepared.put("batchId",batch);
+    prepared.set("catalog",release.catalog());
+    prepared.set("generation",release.generation());
+    var basis=RowDraft.first(scope.analysisId(),prepared,profile);
+    if (v2) {
+      archive.eligible(p,scope,Instant.parse(profile.required("eligibleFrom").asText()));
+      if (intent!=null) archive.reserve(p,scope,intent);
+      try {
+        RowCodelist.verifyDraft(basis,profile,release,null,semantic);
+        if (!semantic.catalog(p.tenantId()).matches(prepared)) throw stale();
+      } catch (IllegalArgumentException invalid) {
+        archive.reject(p,intent,"ROW_INVALID");
+        throw invalid;
+      } catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure failure) {
+        if (failure.status().is4xxClientError() && !Boolean.TRUE.equals(failure.properties().get("retryable")))
+          archive.reject(p,intent,failure.code());
+        throw failure;
+      }
+    }
+    prepared.set("pending",basis);
     var event=appendIntent(p,scope,version,key(p,"project",args),prior -> {
       var actor=receipt.get();
       authorize(actor,scope,id,ref.profileId(),PREPARE);
       conversation.require(actor,READ,"source",id,"READ");
       if (!scope.practiceRef().equals(archive.resolve(actor,ref.profileId()))) throw stale();
       if (prior==null) archive.bind(p.tenantId(),scope,batch,Instant.parse(profile.required("eligibleFrom").asText()));
-      var next=RowReview.project(prior==null?null:prior.material(),source,extraction,v2);
-      next.put("batchId",batch);
-      next.set("catalog",release.catalog());
-      next.set("generation",release.generation());
-      next.set("pending",RowDraft.first(scope.analysisId(),next,profile));
-      return next;
+      if (v2 && !profile.equals(drafts.unit(p.tenantId(),id,args.get("unitProfileRef")).orElseThrow(RowModelArchive::stale))) throw stale();
+      return prepared;
     },intent);
     return assess(receipt.get(),scope,event);
   }
@@ -222,7 +243,7 @@ public class RowModelService {
     } catch (IllegalArgumentException drift) {
       return invalidate(p,scope,e);
     }
-    if (!hash(profile).equals(e.material().path("profileHash").textValue())) return invalidate(p,scope,e);
+    if (!RowDraft.current(e.material(),profile)) return invalidate(p,scope,e);
     if (!archive.read(p.tenantId(),scope,null).id().equals(e.id())) throw stale();
     return e;
   }
@@ -291,7 +312,9 @@ public class RowModelService {
   }
 
   private void policy(PrincipalContext p,Scope scope,Event e,String capability) {
-    var resource=new ResourceContext("source",e.sourceId(),p.tenantId(),null,Map.of("analysisId",scope.analysisId().toString()));
+    var attributes=RowV2.is(e.material())?Map.of("analysisId",scope.analysisId().toString(),"sourceRef",e.sourceId())
+        :Map.of("analysisId",scope.analysisId().toString());
+    var resource=new ResourceContext("source",e.sourceId(),p.tenantId(),null,attributes);
     if (!policy.authorizeActive(p,resource,capability,"COMMAND",Instant.now()).allowed()) throw new SecurityException();
   }
 
@@ -451,13 +474,23 @@ public class RowModelService {
         .put("version",version).put("action",action);
     if (RowV2.is(current.material()) && "changes".equals(action)) decision.set("change",JSON.valueToTree(input));
     SourceApiService.forbidPlaintextArguments(decision);
+    ObjectNode checked=null;
+    if (RowV2.is(current.material()) && "changes".equals(action)) {
+      var m=current.material();
+      checked=RowReview.decide(m,action,feedback,receipt,decision.get("change"));
+      var rule=drafts.profile(p.tenantId(),m.required("source"),m.required("catalog"));
+      var release=semantic.catalog(p.tenantId());
+      if (!RowDraft.current(m,rule) || !release.matches(m)) throw stale();
+      RowCodelist.verifyDraft(checked.required("pending"),rule,release,null,semantic);
+    }
+    var correction=checked;
     var decided=archive.append(p,scope,version,receipt,key(p,action,decision),prior -> {
       active(scope,prior);
       conversation.require(p,REVIEW,"source",prior.sourceId(),"COMMAND");
       if (!prior.configurationHash().equals(configurationHash)
           || !"ATTESA_LOTTO".equals(prior.state()) && (!"VERIFICATO_SU_SCHEMA".equals(prior.state())
           || !expires(prior).isAfter(Instant.now()))) throw stale();
-      var next=RowReview.decide(prior.material(),action,feedback,receipt,decision.get("change"));
+      var next=correction!=null?correction:RowReview.decide(prior.material(),action,feedback,receipt,decision.get("change"));
       decision.put("actor",p.subjectId()).put("authContext",p.authenticationContextRef()).put("channel","THS");
       next.set("decision",decision);
       return next;
@@ -477,6 +510,13 @@ public class RowModelService {
     var expected=RowReview.decide(prior.material(),"confirm","",approved.id());
     expected.set("decision",decision);
     if (!expected.equals(approved.material())) throw stale();
+  }
+
+  public Map<String,Object> commandReceipt(Scope scope,Event event) {
+    enabled(event);
+    var next="DA_RIVEDERE".equals(event.state())?page(scope,event,0,1,"SOURCE",false).get("next")
+        :SourceApiConversation.done("ROW_MODEL_RECORDED","Rileggi lo stato della pratica.","SUCCEEDED");
+    return Map.of("practiceRef",scope.practiceRef(),"version",event.version(),"state",event.state(),"next",next);
   }
 
   public Map<String,Object> row(PrincipalContext p, Scope scope, JsonNode args) {
@@ -513,6 +553,12 @@ public class RowModelService {
     return out;
   }
 
+  public static byte[] evidenceBytes(ObjectNode page) {
+    byte[] bytes=canonical(page).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    require(bytes.length<=MAX_BYTES,"ROW_SIZE");
+    return bytes;
+  }
+
   public static byte[] bounded(Map<String,Object> response) {
     var bytes=canonical(JSON.valueToTree(response)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
     if (bytes.length>1024*1024) throw SourceApiService.failure(org.springframework.http.HttpStatus.PAYLOAD_TOO_LARGE,"ROW_SIZE",false);
@@ -545,6 +591,11 @@ public class RowModelService {
       }
     }
     if (e.material().has("feedback")) out.put("feedback",e.material().get("feedback"));
+    if (RowV2.is(e.material()) && "DA_RIVEDERE".equals(e.state())) {
+      out.put("next",SourceApiNext.blocked("ROW_VERIFICATION_REQUIRED","OPERATOR",List.of(),
+          "Rivedi la proposta e richiedi una nuova verifica."));
+      return out;
+    }
     if ("INVALIDATED".equals(e.state())) {
       out.put("next",SourceApiNext.blocked("API_SCHEMA_CHANGED","OPERATOR",List.of(),"Verifica il nuovo schema della fonte."));
       return out;

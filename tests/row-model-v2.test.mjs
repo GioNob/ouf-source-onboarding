@@ -126,3 +126,111 @@ test('profilo spento e codice isolato dal percorso di avvio', () => {
   }
   assert.match(read(base+'api/RowExchangeApi.java'),/ouf.onboarding.row-model.v2-enabled/);
 });
+
+test('S ↔ O · una sola ricevuta per base, scheda precedente superata', () => {
+  const events=new Map();
+  const attest=(model,expectedVersion)=>{
+    const {result,...basis}=model;
+    assert.equal(result.binding.basisHash,H(basis));
+    const key=H([model.analysisId,expectedVersion]);
+    const digest=H({model,manifest:load('catalogo'),generation:example('bundle-attesa').generation});
+    if (events.has(key)) {
+      assert.equal(events.get(key).digest,digest);
+      return events.get(key).receipt;
+    }
+    const receipt={version:expectedVersion+1,state:result.status,receiptRef:key,
+      next:{contract:'ouf.next-step.v1',action:'DONE',reasonCode:'ROW_MODEL_RECORDED',
+        userMessage:'Verifica registrata.',outcome:'SUCCEEDED'}};
+    events.set(key,{receipt,digest});
+    return receipt;
+  };
+  const first=model('prima'), revised=model('rettifica'), waiting=model('attesa');
+  const ack=attest(first,1);
+  assert.deepEqual(attest(structuredClone(first),1),ack);
+  assert.equal(events.size,1);
+  assert.throws(()=>attest(revised,1));
+  assert.equal(revised.plan.change.previousBasisHash,first.result.binding.basisHash);
+  const card=attest(revised,4);
+  const confirm=(version,basisHash)=>{
+    assert.equal(version,card.version);
+    assert.equal(basisHash,revised.result.binding.basisHash);
+    assert.deepEqual(waiting.plan,revised.plan);
+    assert.deepEqual(waiting.result.rules,revised.result.rules);
+    return waiting.result.status;
+  };
+  assert.throws(()=>confirm(ack.version,first.result.binding.basisHash));
+  assert.throws(()=>confirm(card.version,first.result.binding.basisHash));
+  assert.equal(confirm(card.version,revised.result.binding.basisHash),'ATTESA_LOTTO');
+});
+
+test('O ↔ I/U · stessa configurazione e due attestazioni distinte', () => {
+  const b=example('bundle-attesa');
+  const proof=consumer=>({consumer,attestationRef:'synthetic:'+consumer,configurationHash:b.configurationHash,
+    configRevision:b.configRevision,bundleHash:b.bundleHash,compatible:true,expiresAt:'2030-01-01T00:00:00Z'});
+  const consumers=['INGESTION_RUNTIME','UDP'];
+  const verify=proofs=>{
+    assert.deepEqual(proofs.map(p=>p.consumer).sort(),consumers);
+    assert.equal(new Set(proofs.map(p=>p.attestationRef)).size,2);
+    for(const p of proofs) {
+      assert.equal(p.compatible,true);
+      assert(Date.parse(p.expiresAt)>Date.parse('2026-01-01T00:00:00Z'));
+      for(const k of ['configurationHash','configRevision','bundleHash']) assert.equal(p[k],b[k]);
+    }
+  };
+  const [i,u]=consumers.map(proof);
+  verify([i,u]);
+  for(const other of [i,{...u,compatible:false},{...u,configRevision:1},{...u,bundleHash:example('bundle-esclusione').bundleHash},
+    {...u,configurationHash:H({})},{...u,expiresAt:'2025-01-01T00:00:00Z'}]) assert.throws(()=>verify([i,other]));
+  const source=read('src/main/java/it/comune/trieste/ouf/onboarding/application/RowGateway.java');
+  for(const cap of ['ouf.ingestion.mapping.check','ouf.udp.mapping.check','ouf.ingestion.lot-distinct.read'])
+    assert(source.includes('"'+cap+'"'));
+});
+
+test('I → O · archivio con scope dedicato e fonte autorizzata', () => {
+  const caps=JSON.parse(read('catalogue/row-model-v2-capabilities.json'));
+  const scope='ouf.onboarding.mapping-evidence.read';
+  const descriptor=caps.find(c=>c.descriptor.capabilityId===scope).descriptor;
+  assert.deepEqual(descriptor,{capabilityId:scope,operation:'READ',requiredScope:scope,allowedActors:['SERVICE']});
+  const base='src/main/java/it/comune/trieste/ouf/onboarding/';
+  const path='/api/internal/v1/onboarding/mapping-evidence/resolve';
+  for(const file of ['RowExchangeApi','IamSecurityConfiguration']) assert(read(base+'api/'+file+'.java').includes(path));
+  const b=example('bundle-attesa'), m=model('attesa');
+  const resolve=({client,scope,source})=>{
+    assert.equal(client,'I');
+    assert.equal(scope,descriptor.requiredScope);
+    assert.equal(source,b.scope.sourceId);
+    assert.equal(H(m.source),b.model.binding.profileHash);
+    assert.equal(H(load('catalogo')),b.model.catalog.hash);
+    assert.equal(m.result.approval.receiptRef,b.model.approval.receiptRef);
+    return m;
+  };
+  const grant={client:'I',scope,source:b.scope.sourceId};
+  assert.equal(resolve(grant).analysisId,b.model.analysisId);
+  for(const bad of [{client:'U'},{scope:'ouf.onboarding.configuration.read'},{source:'other'}])
+    assert.throws(()=>resolve({...grant,...bad}));
+});
+
+test('I → O → S · H sui codici, conteggi per coppia e richiesta chiusa', () => {
+  const b=example('bundle-attesa'), e=example('esito'), review=e.reviews[0];
+  const leaf=b.include.find(l=>l.field===review.field);
+  const {field,distinctRef,distinctHash}=review;
+  const response={field,distinctRef,distinctHash,values:[{code:'Z',count:1}]};
+  const {criterion,period,propertyIri}=leaf.codelist;
+  const {lot,outcomeHash}=e;
+  const lookup={lot,outcomeHash,field,distinctRef,distinctHash,criterion,period};
+  assert.equal(lookup.lot.bundleHash,b.bundleHash);
+  const counts=values=>{
+    const codes=[...new Set(values.map(v=>v.code))].sort();
+    assert.equal(H(codes),lookup.distinctHash);
+    return [codes.length,values.reduce((n,v)=>n+v.count,0)];
+  };
+  const measure=e.measures.find(m=>m.field===field);
+  assert.deepEqual(counts(response.values),[measure.coverage.unmatched,measure.coverage.unmatchedRows]);
+  assert.deepEqual(counts([{code:'Z',description:'Blu',count:1},{code:'Z',description:'Verde',count:2}]),[1,3]);
+  assert.throws(()=>counts([{code:'X',count:1}]));
+  const command={analysisId:b.model.analysisId,sourceId:b.scope.sourceId,profileHash:H(model('attesa').source),
+    catalog:b.model.catalog,generation:b.generation,field,propertyIri,criterion,values:response.values,period};
+  assert.equal(Object.keys(command).length,10);
+  assert.equal(command.profileHash,b.model.binding.profileHash);
+  assert.doesNotMatch(encode(command),/originalRef|lineageId|distinctRef|ingestionRunId/);
+});
