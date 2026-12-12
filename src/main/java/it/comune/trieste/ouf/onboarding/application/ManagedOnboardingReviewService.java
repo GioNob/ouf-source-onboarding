@@ -22,6 +22,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class ManagedOnboardingReviewService {
   public static final String PREPARE="ouf.managed-source.onboarding.review.prepare";
   public static final String READ="ouf.managed-source.onboarding.read";
+  @org.springframework.beans.factory.annotation.Autowired
+  private org.springframework.beans.factory.ObjectProvider<RowPublication> publications;
+  private RowPublication rowPublication(){return publications==null?null:publications.getIfAvailable();}
   private final JdbcClient db;
   private final OnboardingService onboarding;
   private final ManagedFileService files;
@@ -33,12 +36,24 @@ public class ManagedOnboardingReviewService {
   private final TransactionTemplate tx;
   private final ManagedValueMapPreparation valueMaps;
   private final AcquisitionLimits acquisitionLimits;
+  public record RowModelBinding(String contract,String batchId,String analysisId) {
+    public RowModelBinding {
+      RowJson.require(RowV2.CONTRACT.equals(contract) && batchId!=null && batchId.matches("[a-f0-9]{64}")
+          && analysisId!=null && UUID.fromString(analysisId).toString().equals(analysisId),"ROW_BINDING");
+    }
+  }
   public record Prepare(String sourceId,UUID onboardingVersionId,long expectedVersion,
       String commandKey,ManagedFileExecutionProposal.Proposal executionProposal,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
       String candidateAction,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-      SourceUnitProfiles.Reference unitProfileRef) {
+      SourceUnitProfiles.Reference unitProfileRef,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      RowModelBinding rowModelBinding) {
+    public Prepare(String sourceId,UUID version,long expectedVersion,String key,ManagedFileExecutionProposal.Proposal proposal,
+        String action,SourceUnitProfiles.Reference pin){
+      this(sourceId,version,expectedVersion,key,proposal,action,pin,null);
+    }
     public Prepare(String sourceId,UUID version,long expectedVersion,String key,ManagedFileExecutionProposal.Proposal proposal,String action){
       this(sourceId,version,expectedVersion,key,proposal,action,null);
     }
@@ -100,6 +115,10 @@ public class ManagedOnboardingReviewService {
         ||request.expectedVersion()<0||request.expectedVersion()>9007199254740991L)
       throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_REQUEST_INVALID");
     url(request.onboardingVersionId()); // Validate delivery configuration before any mutation.
+    var originalPin=request.unitProfileRef();
+    var binding=request.rowModelBinding();
+    if(binding!=null && (rowPublication()==null || request.candidateAction()!=null || originalPin==null
+        || !"table:0".equals(originalPin.unitRef())))throw fail(HttpStatus.CONFLICT,"ROW_BINDING");
     if(request.unitProfileRef()!=null && SourceApiSchema.UNIT_REF.equals(request.unitProfileRef().unitRef())) {
       var selected=apiSources.verify(request.unitProfileRef(),p.tenantId(),p.subjectId());
       var version=ownedVersion(p,request.sourceId(),request.onboardingVersionId());
@@ -116,9 +135,11 @@ public class ManagedOnboardingReviewService {
       var evidence=files.evidenceFor(extraction);
       if(!selected.assetId().toString().equals(selection.get("assetId")) || !selected.profileId().toString().equals(selection.get("fileProfileId"))
           || !pin.unitRef().equals(ManagedFileService.unitRef(evidence)))throw fail(HttpStatus.CONFLICT,"ONB_UNIT_SELECTION_CHANGED");
-      if(selected.pin()==null)request=new Prepare(request.sourceId(),request.onboardingVersionId(),request.expectedVersion(),request.commandKey(),
+      if(selected.pin()==null && binding==null)request=new Prepare(request.sourceId(),request.onboardingVersionId(),request.expectedVersion(),request.commandKey(),
           request.executionProposal(),request.candidateAction());
     }
+    if(rowPublication()!=null && request.candidateAction()==null)
+      rowPublication().prepare(p,ownedVersion(p,request.sourceId(),request.onboardingVersionId()),files,originalPin,binding,request.expectedVersion());
     String fingerprint=hashes.of(request);
     if(request.candidateAction()!=null && (!Set.of("WITHDRAW","RESTART_DRAFT").contains(request.candidateAction())
         ||request.executionProposal()!=null))throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_REQUEST_INVALID");
@@ -314,7 +335,11 @@ public class ManagedOnboardingReviewService {
       Map<String,Object> current,Map<String,Object> draft,Map<String,Object> verified){
     var actor=new OnboardingService.Actor(p.subjectId(),"HUMAN_USER",Set.of(PREPARE));
     long version=request.expectedVersion();
-    if(request.executionProposal()!=null){
+    if(rowPublication()!=null){
+      draft=rowPublication().attach(p,request.onboardingVersionId(),version,draft);
+      if(verified!=null)verified=rowPublication().attach(p,request.onboardingVersionId(),version,verified);
+    }
+    if(request.executionProposal()!=null || draft.containsKey("rowModel")){
       current=onboarding.patchVersion(request.sourceId(),request.onboardingVersionId(),version,draft,actor,correlation);
       version=((Number)current.get("lock_version")).longValue();
     }
@@ -807,14 +832,25 @@ public class ManagedOnboardingReviewService {
     authorize(p,"ouf.onboarding.configuration.write","COMMAND",String.valueOf(review.get("source_id")),(UUID)review.get("onboarding_version_id"));
     return review;
   }
-  @Transactional public Map<String,Object> humanCard(PrincipalContext p,UUID challenge){
+  public Map<String,Object> humanCard(PrincipalContext p,UUID challenge){
+    var checked=humanReview(p,challenge);
+    var prior=onboarding.version((String)checked.get("source_id"),(UUID)checked.get("onboarding_version_id"));
+    if(Set.of("IN_REVIEW","APPROVED").contains(prior.get("state")))
+      verifyRowRelease(p,ManagedReviewSnapshot.object(prior.get("configuration")));
+    return tx.execute(status -> humanCardLocked(p,challenge,prior));
+  }
+
+  private Map<String,Object> humanCardLocked(PrincipalContext p,UUID challenge,Map<String,Object> prior){
     var review=humanReview(p,challenge);
     String source=String.valueOf(review.get("source_id"));
     UUID versionId=(UUID)review.get("onboarding_version_id");
     var comparison=schemaNotices.getObject().authorizedComparison(p,source,versionId);
     var card=new LinkedHashMap<>(onboarding.approvalCard(challenge));
     var version=onboarding.version(source,versionId);
+    if(!Objects.equals(prior.get("configuration_hash"),version.get("configuration_hash")))throw fail(HttpStatus.CONFLICT,"ROW_STALE_VERSION");
     card.put("onboardingState",version.get("state"));card.put("lockVersion",version.get("lock_version"));
+    var rowLink=ManagedReviewSnapshot.child(ManagedReviewSnapshot.object(version.get("configuration")),"rowModel");
+    if(!rowLink.isEmpty())card.put("rowModel",rowLink.get("model"));
     var progress=receipt(version,review);
     card.put("progress",progress);card.put("onboardingState",progress.get("state"));
     if (onboarding.apiTimeZeroPending((String)version.get("source_id"))) card.put("sourceApiConversation",true);
@@ -1178,10 +1214,22 @@ public class ManagedOnboardingReviewService {
       throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_ACTION_INVALID");
     if ("confirm".equals(action)) {
       var review=humanReview(p,challenge);
+      verifyRowRelease(p,ManagedReviewSnapshot.object(onboarding.version((String)review.get("source_id"),
+          (UUID)review.get("onboarding_version_id")).get("configuration")));
       schemaNotices.getObject().verifyComparison(p,(String)review.get("source_id"),
           (UUID)review.get("onboarding_version_id"),decision.comparisonFingerprint());
     }
     return tx.execute(status -> applyHumanAction(p,challenge,action,decision,authentication));
+  }
+
+  void checkMapping(ActivationClaim claim) {
+    if (claim.configuration().containsKey("rowModel")) onboarding.checkMapping(claim);
+  }
+
+  void verifyRowRelease(PrincipalContext p,Map<?,?> config) {
+    if(!config.containsKey("rowModel"))return;
+    if(rowPublication()==null)throw fail(HttpStatus.CONFLICT,"ROW_CONTRACT");
+    rowPublication().live(config,p.tenantId());
   }
 
   private Map<String,Object> applyHumanAction(PrincipalContext p,UUID challenge,String action,Decision decision,String authentication) {

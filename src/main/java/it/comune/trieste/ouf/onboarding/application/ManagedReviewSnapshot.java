@@ -19,7 +19,8 @@ final class ManagedReviewSnapshot {
     var policy=child(resolution,"governedIdentity");
     var keys=list(child(config,"sourceObjectIdentityPolicy").get("sourceFields"));
     String projectionKind = "COLLECTION".equals(child(mapping,"sourceType").get("typeCode")) ? "COLLECTION" : "FILE";
-    var projected=new HashSet<>(list(child(extraction,"projection").get(projectionKind)));
+    var nativeExtraction=RowPublication.nativeProjection(config,extraction);
+    var projected=new HashSet<>(list(child(nativeExtraction,"projection").get(projectionKind)));
     var excluded=child(config,"excludedFieldReview");
     boolean sameProfile=Objects.equals(excluded.get("profileId"),String.valueOf(profile.get("profile_id")));
     var provenance=new HashMap<Object,Map<?,?>>();

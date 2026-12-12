@@ -16,6 +16,13 @@ management:
 ouf:
   onboarding:
     row-model:
+      v2-enabled: ${OUF_ONB_ROW_MODEL_V2_ENABLED:false}
+      ingestion-client: ${OUF_ONB_ROW_MODEL_INGESTION_CLIENT:}
+      udp-client: ${OUF_ONB_ROW_MODEL_UDP_CLIENT:}
+      ingestion-check-url: ${OUF_ONB_ROW_MODEL_INGESTION_CHECK_URL:}
+      udp-check-url: ${OUF_ONB_ROW_MODEL_UDP_CHECK_URL:}
+      distinct-url: ${OUF_ONB_ROW_MODEL_DISTINCT_URL:}
+      codelist-url: ${OUF_ONB_ROW_MODEL_CODELIST_URL:}
       enabled: ${OUF_ONB_ROW_MODEL_ENABLED:false}
       semantic-client: ${OUF_ONB_ROW_MODEL_SEMANTIC_CLIENT:}
       workload-tenant: ${OUF_ONB_ROW_MODEL_WORKLOAD_TENANT:}

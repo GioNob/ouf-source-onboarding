@@ -8,14 +8,17 @@ import java.util.regex.Pattern;
 
 /** Only the vocabulary of the bundled 2020-12 contract. Never resolve a supplied schema or URI. */
 final class RowSchema {
-  private static final JsonNode ROOT = load();
+  private static final RowSchema V1 = new RowSchema("ouf.row-model.v1");
+  static final RowSchema V2 = new RowSchema("ouf.row-model.v2");
+  static final RowSchema BUNDLE = new RowSchema("ouf.mapping-bundle.v1");
+  static final RowSchema OUTCOME = new RowSchema("ouf.lot-outcome.v1");
+  private final JsonNode root;
   private static final Map<String,Pattern> PATTERNS = new java.util.concurrent.ConcurrentHashMap<>();
 
-  private static JsonNode load() {
-    try (var in = RowSchema.class.getResourceAsStream("/contracts/ouf.row-model.v1.schema.json")) {
-      var root = RowJson.JSON.readTree(Objects.requireNonNull(in));
+  private RowSchema(String contract) {
+    try (var in = RowSchema.class.getResourceAsStream("/contracts/"+contract+".schema.json")) {
+      root = RowJson.JSON.readTree(Objects.requireNonNull(in));
       checkVocabulary(root);
-      return root;
     } catch (IOException failure) {
       throw new IllegalStateException("ROW_SCHEMA_UNAVAILABLE", failure);
     }
@@ -36,10 +39,12 @@ final class RowSchema {
     });
   }
 
-  static void validate(JsonNode model) { check(ROOT, model, "$"); }
-  static void definition(String name, JsonNode value) { check(ROOT.required("$defs").required(name), value, "$"); }
+  static void validate(JsonNode model) { (RowV2.is(model) ? V2 : V1).verify(model); }
+  static void definition(String name, JsonNode value) { V1.part(name,value); }
+  void verify(JsonNode value) { check(root,value,"$"); }
+  void part(String name, JsonNode value) { check(root.required("$defs").required(name),value,"$"); }
 
-  private static boolean matches(JsonNode s, JsonNode v) {
+  private boolean matches(JsonNode s, JsonNode v) {
     try { check(s, v, "$"); return true; }
     catch (Violation failure) { return false; }
   }
@@ -69,9 +74,9 @@ final class RowSchema {
     return false;
   }
 
-  private static void check(JsonNode s, JsonNode v, String path) {
+  private void check(JsonNode s, JsonNode v, String path) {
     if (s.isBoolean() && !s.booleanValue()) throw new Violation(path, "additionalProperties");
-    if (s.has("$ref")) check(ROOT.requiredAt(s.get("$ref").asText().substring(1)), v, path);
+    if (s.has("$ref")) check(root.requiredAt(s.get("$ref").asText().substring(1)), v, path);
     if (s.has("type") && !type(s.get("type"), v)) throw new Violation(path, "type");
     if (s.has("const") && !s.get("const").equals(v)) throw new Violation(path, "const");
     if (s.has("enum") && !contains(s.get("enum"), v)) throw new Violation(path, "enum");

@@ -36,13 +36,20 @@ public class ManagedActivationCoordinator {
       reviews.activationPhase(claim,"CHECKING_IDENTITY");
       var identity=post("/api/udp/v1/governance/identity/preflight",Map.of("sourceId",claim.source(),"configurationHash",claim.hash(),"configuration",claim.configuration()),bearer,8);
       if(!Boolean.TRUE.equals(identity.get("valid"))||!claim.source().equals(identity.get("sourceId"))||!claim.hash().equals(identity.get("configurationHash")))throw new Failure("ONB_READINESS_IDENTITY_UNPROVEN",false);
+      reviews.verifyRowRelease(principal,claim.configuration());
+      if(claim.configuration().containsKey("rowModel"))reviews.checkMapping(claim);
       reviews.activationPhase(claim,"ACTIVATING");
       return reviews.finishActivation(principal,claim,authentication);
     }catch(Failure error){reviews.activationFailure(claim,error.getMessage(),error.transientFailure,error.retryAfterSeconds);throw new DomainFailure(error.transientFailure?HttpStatus.SERVICE_UNAVAILABLE:HttpStatus.CONFLICT,error.getMessage(),"Activation is paused or blocked; reload the same review to reconcile retained progress");}
     catch(UdpIdentityActivationVerifier.TransientFailure error){
       reviews.activationFailure(claim,error.code(),true,error.retryAfterSeconds);throw error;
     }
-    catch(DomainFailure error){reviews.activationFailure(claim,error.code(),false);throw error;}
+    catch(DomainFailure error){
+      if(claim.configuration().containsKey("rowModel") && Boolean.TRUE.equals(error.properties().get("retryable")))
+        reviews.activationFailure(claim,error.code(),true,error.properties().get("retryAfter") instanceof Number n?n.intValue():0);
+      else reviews.activationFailure(claim,error.code(),false);
+      throw error;
+    }
     catch(RuntimeException error){reviews.activationFailure(claim,"ONB_READINESS_OUTCOME_UNCONFIRMED",false);throw error;}
     finally{if(admitted)admission.release();}
   }

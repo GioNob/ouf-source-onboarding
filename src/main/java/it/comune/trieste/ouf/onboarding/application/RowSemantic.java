@@ -14,12 +14,15 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
-/** Only the two configured Gateway routes. No endpoint or credential from a model or a caller. */
+/** Only configured Gateway routes. No endpoint or credential from a model or a caller. */
 @Component
 @ConditionalOnProperty(name="ouf.onboarding.row-model.enabled", havingValue="true")
 class RowSemantic {
   static final String READ = "ouf.semantic.row-model.read";
   static final String ASSESS = "ouf.semantic.row-model.assess";
+  @Value("${ouf.onboarding.row-model.codelist-url:}")
+  private String codelistUrl;
+  @Value("${ouf.onboarding.row-model.v2-enabled:false}") private boolean v2;
   private final SourceApiRecovery recovery;
   private final String catalogUrl, assessUrl, tokenFile, workloadTenant;
   private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
@@ -59,14 +62,24 @@ class RowSemantic {
     return exchange(tenant,ASSESS,assessUrl,request);
   }
 
+  ObjectNode codelist(String tenant,ObjectNode request) {
+    if (codelistUrl.isBlank() || codelistUrl.equals(assessUrl) || codelistUrl.equals(catalogUrl)) throw unavailable();
+    return exchange(tenant,ASSESS,codelistUrl,request);
+  }
+
   private ObjectNode exchange(String tenant,String capability,String url,ObjectNode body) {
+    return post(tenant,capability,url,body,tokenFile,"semantic",v2);
+  }
+
+  ObjectNode post(String tenant,String capability,String url,ObjectNode body,String credential,String owner,boolean mtls) {
+    if (body!=null) require(canonical(body).getBytes(java.nio.charset.StandardCharsets.UTF_8).length<=MAX_BYTES,"ROW_SIZE");
     if (workloadTenant.isBlank() || !workloadTenant.equals(tenant)) throw new SecurityException();
     var destination = URI.create(url);
     if (!"https".equals(destination.getScheme()) || destination.getHost()==null || destination.getUserInfo()!=null
-        || destination.getRawQuery()!=null || destination.getFragment()!=null || tokenFile.isBlank()
-        || catalogUrl.equals(assessUrl)) throw unavailable();
+        || destination.getRawQuery()!=null || destination.getFragment()!=null || credential.isBlank()
+        || "semantic".equals(owner) && catalogUrl.equals(assessUrl)) throw unavailable();
     String token;
-    try (var stream = Files.newInputStream(Path.of(tokenFile))) {
+    try (var stream = Files.newInputStream(Path.of(credential))) {
       byte[] bytes = stream.readNBytes(16385);
       if (bytes.length>16384) throw unavailable();
       token = new String(bytes,java.nio.charset.StandardCharsets.US_ASCII).strip();
@@ -80,14 +93,26 @@ class RowSemantic {
         .POST(HttpRequest.BodyPublishers.ofString(canonical(body)));
     var request = builder.build();
     try {
-      return recovery.fetch(tenant,"row-model:semantic",capability,() -> send(request));
+      String resource=url.equals(codelistUrl)?capability+"/codelist":capability;
+      if (body!=null && mtls) {
+        // Keep the incident on the dependency and source across job IDs and retries.
+        var source=body.path("sourceId");
+        if (source.isMissingNode()) source=body.at("/basis/source/sourceId");
+        if (source.isMissingNode()) source=body.at("/mapping/scope/sourceId");
+        if (source.isMissingNode()) source=body.at("/lot/scope/sourceId");
+        require(source.isTextual(),"ROW_SCOPE");
+        resource+=":"+hash(source);
+      }
+      return recovery.fetch(tenant,"row-model:"+owner,resource,() -> send(request,mtls));
     } catch (SourceApiFetchPort.Failure invalid) { throw unavailable(); }
   }
 
-  private ObjectNode send(HttpRequest request) {
+  private ObjectNode send(HttpRequest request,boolean mtls) {
     try {
       var response = http.send(request,HttpResponse.BodyHandlers.ofInputStream());
       try (var in = response.body()) {
+        if (mtls && response.sslSession().map(session->session.getLocalCertificates())
+            .filter(chain->chain.length>0).isEmpty()) throw invalid();
         int status = response.statusCode();
         if (Set.of(408,429,502,503,504).contains(status)) {
           int after;
@@ -95,7 +120,7 @@ class RowSemantic {
           catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure malformed) { throw invalid(); }
           throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(Math.max(0,after)));
         }
-        if (status<200 || status>=300) throw invalid();
+        if (mtls && status!=200 || status<200 || status>=300) throw invalid();
         // Closing the stream also bounds a stalled body, beyond the JDK header timeout.
         var timer = java.util.concurrent.CompletableFuture.runAsync(() -> {
           try { in.close(); } catch (IOException ignored) {}

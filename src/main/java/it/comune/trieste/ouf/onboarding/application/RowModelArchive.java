@@ -25,7 +25,7 @@ public class RowModelArchive {
     public String configurationHash() {
       // APPROVAL-01..04. Version/expiry are independent concurrency guards.
       var card = JSON.createObjectNode();
-      for (String field : List.of("batchId","source","extraction","policy","profileHash","catalog","generation",
+      for (String field : List.of("batchId","source","extraction","policy","profileHash","ruleHash","catalog","generation","contract","contracts",
           "model","candidate","proposal","state","revision"))
         if (material.has(field)) card.set(field,material.get(field));
       return hash(card);
@@ -74,6 +74,14 @@ public class RowModelArchive {
   public Optional<Event> current(String tenant, Scope scope) { return find(tenant,scope,null); }
 
   // Called inside append, under the same practice fence as the event.
+  void eligible(PrincipalContext actor,Scope scope,Instant since) {
+    if (!db.sql("""
+        select exists(select 1 from ouf_onboarding.api_conversation
+          where practice_id=:p and tenant_id=:t and subject_id=:u and created_at>=:since)
+        """).param("p",scope.practiceRef()).param("t",actor.tenantId()).param("u",actor.subjectId())
+        .param("since",java.sql.Timestamp.from(since)).query(Boolean.class).single()) throw stale();
+  }
+
   void bind(String tenant, Scope scope, String batch, Instant eligibleFrom) {
     if (db.sql("""
         insert into ouf_onboarding.row_model_batch(tenant_id,batch_id,analysis_id,practice_id)
@@ -145,9 +153,25 @@ public class RowModelArchive {
         }).optional();
   }
 
+  void reject(PrincipalContext actor,RowIntent intent,String code) {
+    if (intent!=null) intent.reject(db,actor,code);
+  }
+
+  void reserve(PrincipalContext actor,Scope scope,RowIntent intent) { intent.reserve(db,actor,scope); }
+
+  Optional<RowIntent.Stored> intent(PrincipalContext actor,RowIntent intent,UUID analysis) {
+    return intent.lookup(db,actor,analysis);
+  }
+
   @Transactional
   public Event append(PrincipalContext actor, Scope scope, int expected, UUID id, String requestHash,
                       Function<Event,ObjectNode> transition) {
+    return append(actor,scope,expected,id,requestHash,transition,null);
+  }
+
+  @Transactional
+  public Event append(PrincipalContext actor, Scope scope, int expected, UUID id, String requestHash,
+                      Function<Event,ObjectNode> transition,RowIntent intent) {
     // All external reads happen before this transaction. Share the selection fence with v1.
     conversation.lock("practice:" + scope.practiceRef());
     String tenant = actor.tenantId();
@@ -171,6 +195,7 @@ public class RowModelArchive {
         .param("v",expected+1).param("actor",actor.subjectId()).param("context",actor.authenticationContextRef())
         .param("id",id).param("request",requestHash).param("data",material).param("hash",hash(next)).update();
     if (count != 1) throw stale();
+    if (intent!=null) intent.committed(db,actor,id);
     return read(tenant,scope,expected+1);
   }
 

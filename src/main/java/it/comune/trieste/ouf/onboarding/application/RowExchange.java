@@ -1,0 +1,236 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.*;
+import java.util.*;
+
+import it.comune.trieste.ouf.authorization.*;
+import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+@ConditionalOnProperty(name={"ouf.onboarding.row-model.enabled","ouf.onboarding.row-model.v2-enabled"},havingValue="true")
+public class RowExchange {
+  static final String READ="ouf.onboarding.configuration.read";
+  static final String EVIDENCE="ouf.onboarding.mapping-evidence.read";
+  @org.springframework.beans.factory.annotation.Autowired private RowGateway gateway;
+  static final String WRITE="ouf.onboarding.lot-outcome.write";
+  @org.springframework.beans.factory.annotation.Autowired private RowSemantic semantic;
+  private final JdbcClient db;
+  private final AuthorizationPolicyRegistry grants;
+  private final String ingestion,udp,tenant;
+  @Value("${ouf.onboarding.row-model.semantic-client:}") private String verifier="";
+
+  RowExchange(JdbcClient db,AuthorizationPolicyRegistry grants,RuntimePublicationEnvelope envelopes,
+      @Value("${ouf.onboarding.row-model.ingestion-client:}") String ingestion,
+      @Value("${ouf.onboarding.row-model.udp-client:}") String udp) {
+    this.db=db;
+    this.grants=grants;
+    this.ingestion=ingestion;
+    this.udp=udp;
+    tenant=envelopes.tenant();
+  }
+
+  private void authorize(PrincipalContext actor,String capability,String source,boolean human) {
+    if (tenant.isBlank() || !tenant.equals(actor.tenantId()) || !actor.scopes().contains(capability)) throw new SecurityException();
+    if (human) {
+      if (actor.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
+    } else if (actor.actorType()!=PrincipalContext.ActorType.SERVICE || ingestion.isBlank() || udp.isBlank() || ingestion.equals(udp)
+        || ingestion.equals(verifier) || udp.equals(verifier)
+        || !(ingestion.equals(actor.servicePrincipalId()) || READ.equals(capability) && udp.equals(actor.servicePrincipalId())))
+      throw new SecurityException();
+    var resource=new ResourceContext("published-configuration",source,tenant,null,Map.of("module","ONBOARDING","sourceRef",source));
+    if (!grants.authorizeActive(actor,resource,capability,WRITE.equals(capability)?"COMMAND":"READ",Instant.now()).allowed())
+      throw new SecurityException();
+  }
+
+  private static ObjectNode document(Map<String,Object> row,String key) {
+    return parse(((String)row.get(key)).getBytes(StandardCharsets.UTF_8));
+  }
+
+  public ObjectNode resolve(PrincipalContext p,String ref) { return resolve(p,ref,READ,false); }
+
+  private ObjectNode resolve(PrincipalContext p,String ref,String cap,boolean human) {
+    require(!ref.isBlank() && ref.length()<=2048,"ROW_REF");
+    var rows=db.sql("""
+        select b.*,p.checksum,p.bundle->>'configurationHash' config_hash,p.onboarding_version_id
+        from ouf_onboarding.row_mapping_bundle b join ouf_onboarding.published_configuration p using(publication_id,source_id)
+        join ouf_onboarding.source s on s.source_id=b.source_id and s.status<>'DISABLED'
+        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.onboarding_version_id
+          and v.source_id=p.source_id and v.state in ('ACTIVE','SUPERSEDED') and v.configuration_hash=p.bundle->>'configurationHash'
+        where not exists(select 1 from ouf_onboarding.row_mapping_withdrawal_outbox w where w.scope=b.bundle_ref)
+          and b.bundle_ref=:ref and b.tenant_id=:t and (p.bundle->>'bundleId')||':'||(p.bundle->>'bundleVersion')||':'||p.checksum=:ref
+        """).param("ref",ref).param("t",p.tenantId()).query().listOfRows();
+    if (rows.size()!=1) throw new SecurityException();
+    var row=rows.getFirst();
+    String source=(String)row.get("source_id");
+    authorize(p,cap,source,human);
+    var b=document(row,"artifact");
+    var m=document(row,"approved_model");
+    require(ref.equals(b.at("/scope/bundleRef").asText()) && source.equals(b.at("/scope/sourceId").asText())
+        && tenant.equals(b.at("/scope/tenant").asText()) && row.get("bundle_hash").equals(b.path("bundleHash").asText())
+        && row.get("receipt_ref").equals(m.at("/result/approval/receiptRef").asText())
+        && row.get("onboarding_version_id").toString().equals(b.path("onboardingVersionId").asText())
+        && row.get("config_hash").equals(b.path("configurationHash").asText()),"ROW_INTEGRITY");
+    var pins=new MappingBundleCompiler.Publication(b.required("scope"),b.required("onboardingVersionId").asText(),
+        b.required("configurationHash").asText(),b.required("configRevision").longValue(),b.required("generation").asText(),
+        b.at("/source/sourceSchemaRef").asText(),b.required("authorityPolicyRef").asText(),
+        b.required("changeRepresentationProfile").asText(),b.required("projections"));
+    MappingBundleCompiler.verify(b,m,document(row,"manifest"),pins);
+    return b;
+  }
+
+  public ObjectNode evidence(PrincipalContext actor,String ref) {
+    var mapping=resolve(actor,ref,EVIDENCE,false);
+    var rows=db.sql("""
+        select a.archive,a.candidate_hash,b.manifest,b.approved_model,p.bundle::text publication,
+               d.decision_id,d.config_revision,d.challenge_id
+        from ouf_onboarding.row_mapping_bundle b
+        join ouf_onboarding.published_configuration p using(publication_id,source_id)
+        join ouf_onboarding.managed_onboarding_review r on r.onboarding_version_id=p.onboarding_version_id
+              and r.tenant_id=b.tenant_id and r.source_id=b.source_id and r.readiness_phase='ACTIVE'
+        join ouf_onboarding.row_mapping_check a on a.challenge_id=r.challenge_id
+              and a.generation=r.readiness_generation and a.publication_id=p.publication_id
+        join ouf_onboarding.approval_decision d on d.challenge_id=a.challenge_id and d.decision='APPROVE'
+              and d.onboarding_version_id=p.onboarding_version_id and d.target_hash=r.configuration_hash
+        join ouf_onboarding.approval_challenge c on c.challenge_id=d.challenge_id and c.status='CONFIRMED'
+              and c.config_revision=d.config_revision and c.configuration_hash=d.target_hash
+        where b.bundle_ref=:ref and b.tenant_id=:t and d.target_hash=:h
+        """).param("ref",ref).param("t",tenant).param("h",mapping.get("configurationHash").asText()).query().listOfRows();
+    if (rows.size()!=1) throw new SecurityException();
+    var row=rows.getFirst();
+    var evidence=document(row,"archive");
+    var approval=evidence.required("nativeDecision");
+    require(row.get("decision_id").toString().equals(approval.path("decisionId").asText())
+        && row.get("challenge_id").toString().equals(approval.path("challengeId").asText())
+        && ((Number)row.get("config_revision")).longValue()==mapping.get("configRevision").asLong()
+        && document(row,"approved_model").equals(evidence.get("model"))
+        && document(row,"manifest").equals(evidence.get("manifest"))
+        && mapping.at("/model/approval/receiptRef").equals(evidence.get("receiptRef"))
+        && evidence.get("receiptRef").equals(evidence.at("/thsApproval/receiptRef")),"ROW_INTEGRITY");
+    var candidate=JSON.createObjectNode();
+    candidate.set("publication",document(row,"publication"));
+    candidate.set("mapping",mapping);
+    var original=evidence.deepCopy();
+    var proofs=original.remove("attestations");
+    candidate.set("evidence",original);
+    require(hash(candidate).equals(row.get("candidate_hash")),"ROW_INTEGRITY");
+    RowGateway.verify(proofs,mapping);
+    // Reconcile exactly the same idempotent checks. A replacement authority cannot amend the archive.
+    require(proofs.equals(gateway.attest(tenant,candidate)),"ROW_COMPATIBILITY");
+    resolve(actor,ref,EVIDENCE,false);
+    RowGateway.verify(proofs,mapping);
+    return evidence;
+  }
+
+  public record Receipt(UUID receiptRef,String outcomeHash,boolean duplicate) {}
+
+  @Transactional
+  public Receipt receive(PrincipalContext p,ObjectNode event) {
+    RowSchema.OUTCOME.verify(event);
+    var lot=event.required("lot");
+    String ref=lot.at("/scope/bundleRef").asText();
+    authorize(p,WRITE,lot.at("/scope/sourceId").asText(),false);
+    if (!p.tenantId().equals(lot.at("/scope/tenant").asText())) throw new SecurityException();
+    // Fence durable withdrawal against a late receipt or a duplicate delivery.
+    db.sql("select source_id from ouf_onboarding.source where source_id=:s for share")
+        .param("s",lot.at("/scope/sourceId").asText()).query(String.class).optional().orElseThrow(SecurityException::new);
+    var mapping=resolve(p,ref,WRITE,false);
+    if (!mapping.required("scope").equals(lot.get("scope"))) throw new SecurityException();
+    var key=LotOutcome.key(lot);
+    String digest=event.required("outcomeHash").asText();
+    var unsigned=event.deepCopy();
+    unsigned.remove("outcomeHash");
+    require(hash(unsigned).equals(digest),"OUTCOME_HASH");
+    db.sql("select pg_advisory_xact_lock(hashtextextended(:k,0))").param("k","row-lot:"+key).query().singleRow();
+    var prior=db.sql("select receipt_id,outcome_hash,artifact from ouf_onboarding.row_lot_outcome where lot_key=:k")
+        .param("k",key).query().listOfRows();
+    if (!prior.isEmpty() && (!digest.equals(prior.getFirst().get("outcome_hash"))
+        || !canonical(event).equals(prior.getFirst().get("artifact")))) {
+      db.sql("insert into ouf_onboarding.row_lot_conflict(lot_key,conflicting_hash) values(:k,:h) on conflict do nothing")
+          .param("k",key).param("h",digest).update();
+      return null; // Return the conflict after the durable incident commits.
+    }
+    SourceApiService.checkRowMetadata(event);
+    LotOutcome.validate(event,mapping);
+    if (!prior.isEmpty()) return new Receipt((UUID)prior.getFirst().get("receipt_id"),digest,true);
+    UUID receipt=UUID.randomUUID();
+    db.sql("""
+        insert into ouf_onboarding.row_lot_outcome(lot_key,bundle_ref,lot_id,outcome_hash,receipt_id,artifact)
+        values(:k,:r,:lot,:h,:id,:body)
+        """).param("k",key).param("r",ref).param("lot",UUID.fromString(lot.required("lotId").asText()))
+        .param("h",digest).param("id",receipt).param("body",canonical(event)).update();
+    return new Receipt(receipt,digest,false);
+  }
+
+  private Set<String> permitted(PrincipalContext actor,JsonNode bundle,JsonNode event) {
+    var allowed=new HashSet<String>();
+    String source=bundle.at("/scope/sourceId").asText();
+    for (var leaf:bundle.get("include")) {
+      RowV2.access(leaf);
+      var field=leaf.path("field").asText();
+      var resource=new ResourceContext("published-configuration",source,tenant,null,Map.of(
+          "module","ONBOARDING","sourceRef",source,"field",field,"purpose","THS_REVIEW",
+          "period",leaf.at("/codelist/period").asText(),"dataAccessLabel",leaf.required("dataAccessLabel").asText(),
+          "analysisId",bundle.at("/model/analysisId").asText(),"lotId",event.at("/lot/lotId").asText(),
+          "ingestionRunId",event.at("/lot/ingestionRunId").asText()));
+      if (grants.authorizeActive(actor,resource,READ,"READ",Instant.now()).allowed()) allowed.add(field);
+    }
+    boolean changed;
+    do {
+      changed=false;
+      for (var leaf:bundle.get("include"))
+        if (!allowed.containsAll(RowModel.strings(leaf.required("dependsOn")))) changed|=allowed.remove(leaf.get("field").asText());
+    } while (changed);
+    return allowed;
+  }
+
+  public ObjectNode report(PrincipalContext p,UUID analysis,UUID lot) {
+    var rows=db.sql("""
+        select o.artifact,b.bundle_ref,b.source_id,c.lot_key is not null as conflict
+        from ouf_onboarding.row_lot_outcome o join ouf_onboarding.row_mapping_bundle b using(bundle_ref)
+        left join ouf_onboarding.row_lot_conflict c using(lot_key)
+        where b.tenant_id=:t and b.analysis_id=:a and o.lot_id=:l limit 2
+        """).param("t",p.tenantId()).param("a",analysis).param("l",lot).query().listOfRows();
+    if (rows.size()!=1) throw new SecurityException();
+    var row=rows.getFirst();
+    var bundle=resolve(p,(String)row.get("bundle_ref"),READ,true);
+    var event=document(row,"artifact");
+    LotOutcome.validate(event,bundle);
+    var report=JSON.createObjectNode().put("status",event.path("status").asText())
+        .put("conflict",Boolean.TRUE.equals(row.get("conflict")));
+    var allowed=permitted(p,bundle,event);
+    boolean full=allowed.size()==bundle.get("include").size();
+    if (full) {
+      for (String k:List.of("rows","represented","duplicateRows","excluded","blocks","results")) report.set(k,event.get(k));
+    } else report.put("assessmentUnavailable",true);
+    for (String key:List.of("anomalies","measures","reviews")) {
+      var array=report.putArray(key);
+      for (var item:event.get(key)) if (allowed.contains(item.path("field").asText())) array.add(item);
+    }
+    report.set("revision",bundle.at("/model/revision"));
+    report.set("configRevision",bundle.get("configRevision"));
+    report.set("verification",bundle.get("verification"));
+    if (!report.get("conflict").asBoolean()) {
+      try {
+        var authorized=event.deepCopy();
+        authorized.set("reviews",report.get("reviews"));
+        var proposals=RowCodelist.proposals(p,authorized,bundle,gateway,semantic);
+        report.set("proposals",proposals);
+        if (proposals.size()<authorized.path("reviews").size()) report.put("assessmentUnavailable",true);
+      } catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure | IllegalArgumentException unavailable) {
+        report.put("assessmentUnavailable",true);
+      }
+    }
+    resolve(p,(String)row.get("bundle_ref"),READ,true);
+    if (!permitted(p,bundle,event).containsAll(allowed)) throw new SecurityException();
+    return report;
+  }
+}

@@ -318,6 +318,15 @@
   }
   function reviewCard(card, article, flags) {
     const snap = card.reviewSnapshot, file = snap.file, warnings = [];
+    if (card.rowModel) {
+      element('h3','1. Che cosa rappresenta la riga?',article);
+      element('p',card.rowModel.plan.grain,article);
+      element('h3','2. Quali campi vengono acquisiti?',article);
+      for (const leaf of card.rowModel.plan.leaves)
+        element('p',[leaf.field,leaf.action,leaf.target?.propertyIri,leaf.reason,leaf.dataAccessLabel,leaf.accessReason].filter(Boolean).join(' · '),article);
+      element('h3','3. Quali verifiche e impegni confermi?',article);
+      element('pre',JSON.stringify(card.rowModel,null,2),article);
+    }
     const editable = canApprove({card});
     const label = iri => termFor(card,iri)?.labelIt || iri;
     function flag(section, target, parent) {

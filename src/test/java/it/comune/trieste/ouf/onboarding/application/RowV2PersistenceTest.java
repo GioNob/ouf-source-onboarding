@@ -1,0 +1,196 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.*;
+import java.util.*;
+
+import static it.comune.trieste.ouf.onboarding.application.RowV2ContractTest.*;
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import it.comune.trieste.ouf.authorization.AuthorizationPolicy.AuthorizationDecision;
+import it.comune.trieste.ouf.authorization.PrincipalContext;
+import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@SpringBootTest
+class RowV2PersistenceTest {
+  @Autowired JdbcClient db;
+  @Autowired TransactionTemplate tx;
+
+  private static PrincipalContext worker(String tenant,String id,String scope) {
+    return new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,id,"acr","issuer","audience",Set.of(scope));
+  }
+
+  @Test void bindingPrecedesFileReviewAndCannotBeReassigned() throws Exception {
+    verifyInventory();
+    var csv=model("esclusione");
+    var pin=csv.at("/source/unitProfileRef");
+    var tenant=csv.path("tenant").asText();
+    var source=csv.at("/source/sourceId").asText();
+    var subject=new PrincipalContext("subject",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
+        Set.of(ManagedOnboardingReviewService.PREPARE));
+    var practice=UUID.randomUUID();
+    var binding=new ManagedOnboardingReviewService.RowModelBinding(RowV2.CONTRACT,"a".repeat(64),
+        "40cc7fc7-786a-4c7a-89ac-43651d3cc7bf");
+    var changed=new ManagedOnboardingReviewService.RowModelBinding(RowV2.CONTRACT,binding.batchId(),UUID.randomUUID().toString());
+    var rule=JSON.createObjectNode().put("eligibleFrom",java.time.Instant.EPOCH.toString());
+    var files=new RowFileReview(db,null,null,null,null,"");
+    tx.executeWithoutResult(status->{
+      db.sql("""
+          insert into ouf_onboarding.source(source_id,name,source_kind,acquisition_mode,owner_ref)
+          values(:s,'Fixture','INTERNAL_MANAGED','MANAGED','fixture')
+          """).param("s",source).update();
+      db.sql("""
+          insert into ouf_onboarding.onboarding_version(onboarding_version_id,source_id,version,state,lock_version)
+          values(:p,:s,1,'DRAFT',6)
+          """).param("p",practice).param("s",source).update();
+      files.bind(subject,practice,source,pin,binding,6,rule);
+      files.bind(subject,practice,source,pin,binding,6,rule);
+      assertThatThrownBy(()->files.bind(subject,practice,source,pin,changed,6,rule)).hasMessage("IDEMPOTENCY_KEY_REUSE");
+      assertThat(db.sql("select analysis_id from ouf_onboarding.row_csv_binding where practice_id=:p")
+          .param("p",practice).query(UUID.class).single().toString()).isEqualTo(binding.analysisId());
+      status.setRollbackOnly();
+    });
+  }
+
+  private JdbcClient.StatementSpec prepareHistoricalApiPublication(JsonNode b,UUID publication) {
+    var practice=UUID.randomUUID();
+    var tenant=b.at("/scope/tenant").asText();
+    var source=b.at("/scope/sourceId").asText();
+    var ref=b.at("/scope/bundleRef").asText();
+    var version=UUID.fromString(b.get("onboardingVersionId").asText());
+    var hash=b.path("configurationHash").asText();
+    var nativeDoc=JSON.createObjectNode().put("bundleId",ref.substring(0,ref.indexOf(':')))
+        .put("bundleVersion",b.at("/scope/bundleVersion").asText()).put("configurationHash",hash);
+    db.sql("""
+        insert into ouf_onboarding.source(source_id,name,source_kind,acquisition_mode,owner_ref)
+        values(:s,'Fixture','EXTERNAL_API','PULL','fixture')
+        """).param("s",source).update();
+    db.sql("""
+        insert into ouf_onboarding.onboarding_version(onboarding_version_id,source_id,version,state,configuration_hash,frozen_at)
+        values(:id,:s,1,'SUPERSEDED',:h,clock_timestamp())
+        """).param("id",version).param("s",source).param("h",hash).update();
+    // Own the selection and pending cadence even when no other test has selected this source.
+    db.sql("""
+        insert into ouf_onboarding.api_conversation(practice_id,tenant_id,subject_id,binding_ref,custody_slot,
+          credential_state,credential_challenge,credential_expires_at)
+        values(:p,:t,'author',:binding,:slot,'BINDING_AVAILABLE',gen_random_uuid(),clock_timestamp())
+        """).param("p",practice).param("t",tenant).param("binding","gateway://sources/"+practice)
+        .param("slot",practice.toString()).update();
+    db.sql("""
+        insert into ouf_onboarding.api_conversation_selection(practice_id,ordinal,collection,source_id,prepare_arguments,
+          prepare_key,already_bound) values(:p,0,'unit',:s,'{}',gen_random_uuid(),false)
+        """).param("p",practice).param("s",source).update();
+    db.sql("""
+        insert into ouf_onboarding.api_conversation_cadence(practice_id,collection,source_id,version_id,publication_id,
+          publication_ref,publication_time,canonical_type,configuration_hash,lock_version,poll_seconds,pages_per_poll,expires_at)
+        values(:p,'unit',:s,:v,:pub,:ref,:time,:type,:h,0,1200,1,clock_timestamp()+interval '1 hour')
+        """).param("p",practice).param("s",source).param("v",version).param("pub",publication)
+        .param("ref",ref).param("time",java.time.Instant.now().toString()).param("type",b.at("/scope/typeCode").asText())
+        .param("h",hash).update();
+    return db.sql("""
+        insert into ouf_onboarding.published_configuration(publication_id,source_id,onboarding_version_id,bundle_version,
+          bundle,checksum,active,effective_from) values(:p,:s,:v,1,cast(:b as jsonb),:h,false,clock_timestamp())
+        """).param("p",publication).param("s",source).param("v",version).param("b",canonical(nativeDoc))
+        .param("h",ref.substring(ref.lastIndexOf("sha256:")));
+  }
+
+  @Test void apiPublicationWithoutTimeZeroConfirmationIsRejected() throws Exception {
+    verifyInventory();
+    var b=fixture("esempi/bundle-attesa");
+    tx.executeWithoutResult(status -> {
+      status.setRollbackOnly();
+      var insert=prepareHistoricalApiPublication(b,UUID.randomUUID());
+      assertThatThrownBy(insert::update).isInstanceOf(DataIntegrityViolationException.class)
+          .hasMessageContaining("ONB_API_TIME_ZERO_CONFIRMATION_REQUIRED");
+    });
+  }
+
+  @Test void exactHistoricalPairCommitReplayAndDivergentPins() throws Exception {
+    verifyInventory();
+    var b=fixture("esempi/bundle-attesa");
+    var event=fixture("esempi/esito");
+    var m=model("attesa");
+    var tenant=b.at("/scope/tenant").asText();
+    var source=b.at("/scope/sourceId").asText();
+    var ref=b.at("/scope/bundleRef").asText();
+    var publication=UUID.randomUUID();
+    var access=mock(AuthorizationPolicyRegistry.class);
+    when(access.authorizeActive(any(),any(),anyString(),anyString(),any()))
+        .thenReturn(new AuthorizationDecision(true,"ALLOW","test","test",1));
+    var codec=new RuntimePublicationEnvelope(JSON,tenant,MAX_BYTES);
+    var exchange=new RowExchange(db,access,codec,"i","u");
+    var ingest=worker(tenant,"i",RowExchange.WRITE);
+    var udp=worker(tenant,"u",RowExchange.READ);
+    var catalog=fixture("catalogo");
+    tx.executeWithoutResult(status -> {
+      var insert=prepareHistoricalApiPublication(b,publication);
+      assertThat(db.sql("""
+          update ouf_onboarding.api_conversation_cadence
+          set decision='CONFIRMED',receipt_id=gen_random_uuid(),decided_at=clock_timestamp(),decided_by='author',
+              quota_expires_at=clock_timestamp()+interval '2 minutes'
+          where publication_id=:p and decision is null and expires_at>clock_timestamp()
+          """).param("p",publication).update()).isOne();
+      insert.update();
+      db.sql("""
+          insert into ouf_onboarding.row_mapping_bundle(bundle_ref,publication_id,tenant_id,source_id,analysis_id,
+            bundle_hash,receipt_ref,artifact,approved_model,manifest) values(:ref,:id,:t,:s,:a,:h,:r,:b,:m,:manifest)
+          """).param("ref",ref).param("id",publication).param("t",tenant).param("s",source)
+          .param("a",UUID.fromString(m.path("analysisId").asText())).param("h",b.path("bundleHash").asText())
+          .param("r",m.at("/result/approval/receiptRef").asText()).param("b",canonical(b))
+          .param("m",canonical(m)).param("manifest",canonical(catalog)).update();
+      assertThat(exchange.resolve(udp,ref)).isEqualTo(b);
+      assertThatThrownBy(() -> exchange.resolve(ingest,ref)).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(() -> exchange.receive(worker(tenant,"u",RowExchange.WRITE),event)).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(() -> exchange.resolve(worker("other","u",RowExchange.READ),ref)).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->exchange.evidence(worker(tenant,"u",RowExchange.EVIDENCE),ref)).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->exchange.evidence(worker(tenant,"i",RowExchange.READ),ref)).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->exchange.resolve(worker(tenant,"other",RowExchange.READ),ref)).isInstanceOf(SecurityException.class);
+      var wrong=event.deepCopy();
+      ((ObjectNode)wrong.at("/lot/scope")).put("sourceId","other");
+      wrong.remove("outcomeHash");
+      wrong.put("outcomeHash",hash(wrong));
+      assertThatThrownBy(()->exchange.receive(ingest,wrong)).isInstanceOf(SecurityException.class);
+      var first=exchange.receive(ingest,event);
+      var replay=new RowExchange(db,access,codec,"i","u").receive(ingest,event);
+      assertThat(first.duplicate()).isFalse();
+      assertThat(replay.duplicate()).isTrue();
+      assertThat(first.receiptRef()).isEqualTo(replay.receiptRef());
+      var reader=new PrincipalContext("reader",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
+          Set.of(RowExchange.READ));
+      when(access.authorizeActive(any(),any(),anyString(),anyString(),any())).thenAnswer(call->{
+        it.comune.trieste.ouf.authorization.ResourceContext target=call.getArgument(1);
+        boolean allowed=!"/tono".equals(target.attributes().get("field"));
+        return new AuthorizationDecision(allowed,allowed?"ALLOW":"DENY","test","test",1);
+      });
+      var report=exchange.report(reader,UUID.fromString(m.get("analysisId").asText()),UUID.fromString(event.at("/lot/lotId").asText()));
+      assertThat(report.path("assessmentUnavailable").asBoolean()).isTrue();
+      assertThat(canonical(report)).doesNotContain("/tono","synthetic:distinct","synthetic:raw","468bcc9e8c2c33fb07e7a3b88170dd5e81a8a0ba85d03d58c82a3fa161477c3b");
+      assertThat(report.get("measures").size()).isEqualTo(3);
+      var changed=event.deepCopy();
+      ((ObjectNode)changed.get("lot")).put("sequenceNo",11);
+      changed.remove("outcomeHash");
+      changed.put("outcomeHash",hash(changed));
+      assertThat(exchange.receive(ingest,changed)).isNull();
+      assertThat(db.sql("select count(*) from ouf_onboarding.row_lot_conflict where lot_key=:k")
+          .param("k",LotOutcome.key(event.get("lot"))).query(Integer.class).single()).isOne();
+      doReturn(new AuthorizationDecision(false,"DENY","test","test",1)).when(access)
+          .authorizeActive(any(),any(),anyString(),anyString(),any());
+      assertThatThrownBy(() -> exchange.resolve(udp,ref)).isInstanceOf(SecurityException.class);
+      when(access.authorizeActive(any(),any(),anyString(),anyString(),any()))
+          .thenReturn(new AuthorizationDecision(true,"ALLOW","test","test",1));
+      db.sql("update ouf_onboarding.source set status='DISABLED' where source_id=:s").param("s",source).update();
+      db.sql("update ouf_onboarding.source set status='ENABLED' where source_id=:s").param("s",source).update();
+      assertThatThrownBy(()->exchange.receive(ingest,event)).isInstanceOf(SecurityException.class);
+      assertThat(db.sql("select count(*) from ouf_onboarding.row_mapping_withdrawal_outbox where scope=:ref")
+          .param("ref",ref).query(Integer.class).single()).isOne();
+      status.setRollbackOnly();
+    });
+  }
+}

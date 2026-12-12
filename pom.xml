@@ -54,6 +54,10 @@
     <resources>
       <resource><directory>src/main/resources</directory></resource>
       <resource>
+        <directory>contracts/ouf.row-model.v2</directory><targetPath>contracts</targetPath>
+        <includes><include>*.schema.json</include></includes>
+      </resource>
+      <resource>
         <directory>contracts/ouf.row-model.v1</directory><targetPath>contracts</targetPath>
         <includes><include>ouf.row-model.v1.schema.json</include></includes>
       </resource>
