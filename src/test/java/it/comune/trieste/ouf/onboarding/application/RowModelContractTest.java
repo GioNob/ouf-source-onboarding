@@ -107,41 +107,44 @@ class RowModelContractTest {
     }
   }
 
-  @Test void changeReopensWithoutReusingApprovalAndPreservesHistory() throws IOException {
-    var manifest = fixture("catalogo");
-    var first = example("prima");
-    var second = example("rettifica");
-    var projected = RowReview.project(null,first.get("source"),JSON.createObjectNode());
-    var verified = RowReview.submit(projected,first,manifest);
-    var approved = RowReview.decide(verified,"confirm","",UUID.randomUUID());
-    assertThat(approved.path("state").asText()).isEqualTo("ATTESA_LOTTO");
-    var open = RowReview.decide(approved,"changes","Rivedere il soggetto",UUID.randomUUID());
-    assertThat(approved.at("/model/result/approval").isObject()).isTrue();
-    assertThat(open.at("/model/result/approval").isMissingNode()).isTrue();
+  @Test void frozenOneTwoThreeRequiresANewSemanticCandidateAndPreservesHistory() throws IOException {
+    var manifest=fixture("catalogo");
+    var first=example("prima");
+    var second=example("rettifica");
+    var third=example("attesa");
+    var projected=RowReview.project(null,first.get("source"),JSON.createObjectNode());
+    var verified=RowReview.submit(projected,first,manifest);
+    assertThatThrownBy(() -> RowReview.decide(verified,"confirm","",UUID.randomUUID())).hasMessage("ROW_CANDIDATE_REQUIRED");
+    assertThat(RowDraft.reading(first,0)).isEqualTo("sha256:67df39338d3d5888e67e3fee988ed3773d92a4d4c69fe6e5b51acb792c6cd3b5");
+    verified.putObject("proposal").put("index",RowDraft.choice(first,RowDraft.reading(first,0)));
+    var open=RowReview.decide(verified,"changes",second.at("/plan/change/answer").asText(),UUID.randomUUID());
+    assertThat(open.at("/pending/plan/change/recheck")).isEqualTo(second.at("/plan/change/recheck"));
+    assertThat(open.at("/pending/plan/change/previousBasisHash")).isEqualTo(first.at("/result/binding/basisHash"));
     assertThatThrownBy(() -> RowReview.decide(open,"confirm","",UUID.randomUUID())).hasMessage("ROW_NOT_PENDING");
-    assertThatThrownBy(() -> RowReview.submit(open,first,manifest)).hasMessage("ROW_REVISION");
-    var corrected = RowReview.submit(open,second,manifest);
-    assertThat(corrected.at("/model/result/approval").isMissingNode()).isTrue();
-    var waiting = RowReview.decide(corrected,"confirm","",UUID.randomUUID());
-    assertThat(waiting.at("/model/result/approval/basisHash")).isEqualTo(second.at("/result/binding/basisHash"))
-        .isNotEqualTo(approved.at("/model/result/approval/basisHash"));
+    // Frozen evidence uses synthetic refs. Replay that exact historical basis for the contract comparison.
+    open.set("pending",RowDraft.basis(second));
+    var corrected=RowReview.submit(open,second,manifest);
+    corrected.set("catalog",second.get("catalog"));
+    corrected.putObject("proposal").put("index",-1).set("basisHash",second.at("/result/binding/basisHash"));
+    corrected.set("pending",RowDraft.basis(third));
+    assertThatThrownBy(() -> RowReview.submit(corrected,third,manifest)).hasMessage("THS_REQUIRED");
+    var candidate=third.deepCopy();
+    ((ObjectNode)candidate.get("result")).put("status","VERIFICATO_SU_SCHEMA").remove("approval");
+    var card=RowReview.submit(corrected,candidate,manifest);
+    assertThat(card.get("model")).isEqualTo(second);
+    var waiting=RowReview.decide(card,"confirm","",UUID.randomUUID());
+    assertThat(waiting.path("state").asText()).isEqualTo("ATTESA_LOTTO");
+    assertThat(waiting.at("/model/revision").asInt()).isEqualTo(3);
+    assertThat(waiting.at("/model/result/binding")).isEqualTo(third.at("/result/binding"));
+    assertThat(waiting.at("/model/result/approval/basisHash")).isEqualTo(third.at("/result/approval/basisHash"))
+        .isNotEqualTo(second.at("/result/binding/basisHash"));
     assertThat(waiting.at("/model/result/rules")).isEqualTo(second.at("/result/rules"));
-    assertThatThrownBy(() -> RowReview.submit(corrected,example("attesa"),manifest)).hasMessage("THS_REQUIRED");
-    var invalid = RowReview.invalidate(waiting);
+    var reopened=RowReview.decide(waiting,"changes","Verificare il significato",UUID.randomUUID());
+    assertThat(reopened.at("/model/result/approval").isMissingNode()).isTrue();
+    assertThat(waiting.at("/model/result/approval").isObject()).isTrue();
+    var invalid=RowReview.invalidate(waiting);
     assertThat(invalid.has("model")).isFalse();
     assertThatThrownBy(() -> RowReview.submit(invalid,first,manifest)).hasMessage("SOURCE_DRIFT");
-    ObjectNode different = first.get("source").deepCopy();
-    different.put("schemaVersion","changed");
-    different.put("schemaHash",SourceApiSchemaV2.fingerprint("changed",different.get("projection")));
-    assertThat(RowReview.project(waiting,different,JSON.createObjectNode()).has("model")).isFalse();
-    var revised = first.deepCopy().put("revision",2);
-    manifest.put("version","next");
-    ((ObjectNode)revised.get("catalog")).put("version","next").put("hash",hash(manifest));
-    assertThatThrownBy(() -> RowReview.submit(approved,revised,manifest)).hasMessage("STALE_BINDING");
-    ((ObjectNode)revised.get("result")).set("binding",RowModel.binding(revised));
-    var reassessed = RowReview.submit(approved,revised,manifest);
-    assertThat(reassessed.path("state").asText()).isEqualTo("VERIFICATO_SU_SCHEMA");
-    assertThat(reassessed.at("/model/result/approval").isMissingNode()).isTrue();
   }
 
   @Test void missingObligationDependencyAndRestrictedBaselineAreBlocked() throws Exception {

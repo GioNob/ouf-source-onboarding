@@ -38,7 +38,7 @@ public final class SourceApiSchemaV2 {
     projection.set("document", parser.expand(root, 0, true));
     var key = api.path("key");
     require(!api.has("key") || key.isArray(), "API_KEY");
-    if (key.isEmpty()) key = parser.nativeKey;
+    if (!api.has("key")) key = parser.nativeKey;
     require(parser.nativeKey.isEmpty() || parser.nativeKey.equals(key), "API_KEY");
     projection.set("key", key);
     RowSchema.definition("api", projection);

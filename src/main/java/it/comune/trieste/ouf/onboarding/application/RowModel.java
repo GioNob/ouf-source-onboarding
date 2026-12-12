@@ -222,9 +222,18 @@ final class RowModel {
         && change.path("previousBasisHash").equals(binding(prior).get("basisHash")),"PREVIOUS_BASIS");
     for (String key : List.of("tenant","analysisId","source","catalog"))
       require(current.get(key).equals(prior.get(key)),"PREVIOUS_BASIS");
+    require(strings(change.get("recheck")).containsAll(dependencies(current,prior)),"RECHECK_DEPENDENCIES");
+    require(change.get("newCollisions").equals(collisions(current,prior)),"RECHECK_COLLISIONS");
+    if ("UNKNOWN".equals(change.get("kind").asText()))
+      require(current.at("/plan/leaves").equals(prior.at("/plan/leaves"))
+          && current.at("/plan/nodes").equals(prior.at("/plan/nodes")),"UNKNOWN_CHANGE");
+  }
+
+  static Set<String> dependencies(JsonNode current, JsonNode prior) {
+    var change = current.at("/plan/change");
     var before = index(prior.at("/plan/leaves"),"field");
     var after = index(current.at("/plan/leaves"),"field");
-    var affected = strings(change.get("fields"));
+    var affected = new TreeSet<>(strings(change.get("fields")));
     for (String field : before.keySet()) if (!before.get(field).equals(after.get(field))) affected.add(field);
     Map<String,Set<String>> adjacency = new HashMap<>();
     for (var fields : List.of(before,after)) fields.forEach((f,l) -> {
@@ -238,8 +247,26 @@ final class RowModel {
       for (var neighbor : adjacency.getOrDefault(pending.removeFirst(),Set.of()))
         if (affected.add(neighbor)) pending.addLast(neighbor);
     }
-    require(strings(change.get("recheck")).containsAll(affected),"RECHECK_DEPENDENCIES");
-    if ("UNKNOWN".equals(change.get("kind").asText()))
-      require(before.equals(after) && current.at("/plan/nodes").equals(prior.at("/plan/nodes")),"UNKNOWN_CHANGE");
+    return affected;
+  }
+
+  static JsonNode collisions(JsonNode current, JsonNode prior) {
+    var before=index(prior.at("/plan/leaves"),"field");
+    var after=index(current.at("/plan/leaves"),"field");
+    var added=JSON.createArrayNode();
+    var seen=new HashMap<JsonNode,List<String>>();
+    for (String field : after.keySet()) {
+      var target=after.get(field).get("target");
+      if (target==null) continue;
+      var peers=seen.computeIfAbsent(target,k -> new ArrayList<>());
+      for (String peer : peers) {
+        if (!before.get(peer).has("target") || !before.get(peer).get("target").equals(before.get(field).get("target"))) {
+          require(added.size()<4096,"ROW_SIZE");
+          added.addArray().add(peer).add(field);
+        }
+      }
+      peers.add(field);
+    }
+    return added;
   }
 }

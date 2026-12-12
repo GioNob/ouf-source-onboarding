@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Onboarding · schema e piano per analisi",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "description": "Estensione opzionale di onboarding-v1. JSON rigoroso UTF-8. Limiti di 65536 byte per le deleghe e 2 MiB per le attestazioni. Dopo esito incerto rileggere la versione corrente."
   },
   "paths": {
@@ -48,7 +48,7 @@
       "post": {
         "operationId": "readRowModelV2",
         "summary": "Leggi campi, fonte o modello congelato",
-        "description": "Delega HUMAN ouf.source.api.read. FIELDS pagina le foglie ordinate per JSON Pointer UTF-16. Con version esplicita la lettura è storica e non autorizza decisioni.",
+        "description": "Delega HUMAN ouf.source.api.read. FIELDS pagina le foglie ordinate per JSON Pointer UTF-16. Con version esplicita la lettura è storica e non autorizza decisioni. ROW_MODEL usa analysisId esterno del batch, UUID nel modello e al massimo 1 MiB senza troncamento.",
         "security": [
           {
             "Gateway": []
@@ -67,7 +67,12 @@
             "description": "Risultato senza acquisizione di istanze",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/Page" }
+                "schema": {
+                  "oneOf": [
+                    { "$ref": "#/components/schemas/Page" },
+                    { "$ref": "#/components/schemas/RowModel" }
+                  ]
+                }
               }
             }
           },
@@ -119,6 +124,77 @@
           }
         }
       }
+    },
+    "/api/internal/v2/onboarding/row-model/propose": {
+      "post": {
+        "operationId": "proposeRowModelV2",
+        "summary": "Proponi una lettura",
+        "description": "Delega HUMAN ouf.source.api.prepare. Solo THS può applicare la rettifica o confermare la candidata verificata.",
+        "security": [
+          {
+            "Gateway": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/Propose" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Risultato senza acquisizione di istanze",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Page" }
+              }
+            }
+          },
+          "default": {
+            "description": "Diniego, versione obsoleta, contratto non valido o dipendenza sospesa",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/v2/onboarding/row-model/catalog-changed": {
+      "post": {
+        "operationId": "invalidateRowModelV2",
+        "summary": "Invalida le prove superate",
+        "description": "Solo Semantic con ouf.onboarding.row-model.invalidate. Deduplica per tenant ed evento.",
+        "security": [
+          {
+            "Semantic": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CatalogChanged" }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Notifica registrata"
+          },
+          "default": {
+            "description": "Diniego, versione obsoleta, contratto non valido o dipendenza sospesa",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -142,30 +218,63 @@
         ],
         "properties": {
           "Arguments": {
-            "type": "object",
-            "required": [
-              "practiceRef",
-              "analysisId",
-              "expectedVersion",
-              "unitProfileRef"
-            ],
-            "properties": {
-              "practiceRef": {
-                "type": "string",
-                "format": "uuid"
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "batchId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "analysisId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "unitProfileRef": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/unitProfileRef" },
+                  "expectedVersion": {
+                    "const": 0
+                  }
+                },
+                "required": [
+                  "batchId",
+                  "analysisId",
+                  "unitProfileRef",
+                  "expectedVersion"
+                ],
+                "additionalProperties": false
               },
-              "analysisId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "expectedVersion": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 2147483647
-              },
-              "unitProfileRef": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/unitProfileRef" }
-            },
-            "additionalProperties": false
+              {
+                "type": "object",
+                "properties": {
+                  "practiceRef": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "analysisId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "batchId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "unitProfileRef": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/unitProfileRef" },
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  }
+                },
+                "required": [
+                  "practiceRef",
+                  "analysisId",
+                  "batchId",
+                  "unitProfileRef",
+                  "expectedVersion"
+                ],
+                "additionalProperties": false
+              }
+            ]
           },
           "CorrelationID": { "type": "string" }
         },
@@ -178,46 +287,79 @@
         ],
         "properties": {
           "Arguments": {
-            "type": "object",
-            "required": [
-              "practiceRef",
-              "analysisId"
-            ],
-            "properties": {
-              "practiceRef": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "analysisId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "version": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 2147483647
-              },
-              "offset": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 2147483647
-              },
-              "limit": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 50,
-                "default": 50
-              },
-              "view": {
-                "enum": [
-                  "FIELDS",
-                  "SOURCE",
-                  "MODEL"
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "practiceRef",
+                  "analysisId"
                 ],
-                "default": "FIELDS"
+                "properties": {
+                  "practiceRef": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "analysisId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "version": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 50,
+                    "default": 50
+                  },
+                  "view": {
+                    "enum": [
+                      "FIELDS",
+                      "SOURCE",
+                      "MODEL"
+                    ],
+                    "default": "FIELDS"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "practiceRef": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "analysisId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "batchId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "unitProfileRef": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/unitProfileRef" },
+                  "contract": { "const": "ouf.row-model.v1" },
+                  "view": { "const": "ROW_MODEL" }
+                },
+                "required": [
+                  "practiceRef",
+                  "analysisId",
+                  "batchId",
+                  "unitProfileRef",
+                  "contract",
+                  "view"
+                ],
+                "additionalProperties": false
               }
-            },
-            "additionalProperties": false
+            ]
           },
           "CorrelationID": { "type": "string" }
         },
@@ -230,7 +372,8 @@
           "analysisId",
           "expectedVersion",
           "model",
-          "manifest"
+          "manifest",
+          "generation"
         ],
         "properties": {
           "practiceRef": {
@@ -249,8 +392,18 @@
           "model": {
             "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json",
             "properties": {
-              "source": { "properties": { "mode": { "const": "SCHEMA" } } },
-              "result": { "not": { "required": ["approval"] } }
+              "source": {
+                "properties": {
+                  "mode": { "const": "SCHEMA" }
+                }
+              },
+              "result": {
+                "not": {
+                  "required": [
+                    "approval"
+                  ]
+                }
+              }
             }
           },
           "manifest": {
@@ -271,6 +424,21 @@
               }
             },
             "additionalProperties": true
+          },
+          "generation": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "\\S"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -351,8 +519,16 @@
         "additionalProperties": false
       },
       "Page": {
-        "if": { "properties": { "state": { "const": "ATTESA_LOTTO" } } },
-        "then": { "required": ["obligations"] },
+        "if": {
+          "properties": {
+            "state": { "const": "ATTESA_LOTTO" }
+          }
+        },
+        "then": {
+          "required": [
+            "obligations"
+          ]
+        },
         "type": "object",
         "required": [
           "practiceRef",
@@ -399,7 +575,9 @@
           },
           "historical": { "type": "boolean" },
           "discoveryKind": { "const": "API_SCHEMA" },
-          "discoveryVersion": { "const": 1 },
+          "discoveryVersion": {
+            "const": 1
+          },
           "unitProfileRef": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/unitProfileRef" },
           "schemaHash": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/hash" },
           "source": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/source" },
@@ -446,6 +624,215 @@
           "next": { "$ref": "../contracts/contract-next-step-v1.json" }
         },
         "additionalProperties": true
+      },
+      "Propose": {
+        "type": "object",
+        "required": [
+          "Arguments"
+        ],
+        "properties": {
+          "Arguments": {
+            "type": "object",
+            "properties": {
+              "practiceRef": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "analysisId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "batchId": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "expectedVersion": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              "expectedRevision": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              "basisHash": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/hash" },
+              "commandKey": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "readingHash": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/hash" },
+              "reason": {
+                "type": "string",
+                "pattern": "\\S",
+                "maxLength": 1024
+              }
+            },
+            "required": [
+              "practiceRef",
+              "analysisId",
+              "batchId",
+              "expectedVersion",
+              "expectedRevision",
+              "basisHash",
+              "commandKey",
+              "readingHash",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "CorrelationID": { "type": "string" }
+        },
+        "additionalProperties": true
+      },
+      "CatalogChanged": {
+        "type": "object",
+        "properties": {
+          "eventId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9._:-]{1,256}$"
+          },
+          "catalog": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/catalog" },
+          "generation": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "\\S"
+              }
+            ]
+          }
+        },
+        "required": [
+          "eventId",
+          "catalog",
+          "generation"
+        ],
+        "additionalProperties": false
+      },
+      "RowModel": {
+        "type": "object",
+        "properties": {
+          "analysisId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "state": {
+            "enum": [
+              "PROJECTED",
+              "VERIFICATO_SU_SCHEMA",
+              "DA_RIVEDERE",
+              "BLOCKED",
+              "ATTESA_LOTTO",
+              "CHANGES_REQUESTED",
+              "INVALIDATED"
+            ]
+          },
+          "next": { "$ref": "../contracts/contract-next-step-v1.json" },
+          "model": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json" },
+          "verifiedCatalog": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/catalog" },
+          "evidenceVerified": {
+            "const": true
+          },
+          "verifiedReceiptRef": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reviewUrl": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https://"
+          },
+          "reviewExpiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "analysisId",
+          "version",
+          "state",
+          "next"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "enum": [
+                    "VERIFICATO_SU_SCHEMA",
+                    "ATTESA_LOTTO"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "model",
+                "verifiedCatalog",
+                "evidenceVerified"
+              ]
+            },
+            "else": {
+              "properties": {
+                "model": false,
+                "verifiedCatalog": false,
+                "evidenceVerified": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "state": { "const": "ATTESA_LOTTO" }
+              }
+            },
+            "then": {
+              "required": [
+                "verifiedReceiptRef"
+              ]
+            },
+            "else": {
+              "properties": {
+                "verifiedReceiptRef": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "state": { "const": "VERIFICATO_SU_SCHEMA" }
+              }
+            },
+            "else": {
+              "properties": {
+                "reviewUrl": false,
+                "reviewExpiresAt": false
+              }
+            }
+          }
+        ],
+        "dependentRequired": {
+          "reviewExpiresAt": [
+            "reviewUrl"
+          ],
+          "reviewUrl": [
+            "reviewExpiresAt"
+          ]
+        }
       }
     }
   }

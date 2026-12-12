@@ -34,6 +34,11 @@ public class RowModelApi {
     return receipts.verifySourceApi(request.getHeader(SourceApiMcpApi.HEADER), request.getRequestURI(), capability, raw).principal();
   }
 
+  private static void fields(JsonNode args,String... names) {
+    if (!args.isObject() || args.size()!=names.length || !Arrays.stream(names).allMatch(args::hasNonNull))
+      throw new IllegalArgumentException("ROW_ARGUMENTS");
+  }
+
   private static Scope scope(JsonNode args, String... names) {
     Set<String> allowed = new HashSet<>(List.of(names));
     allowed.addAll(List.of("practiceRef","analysisId"));
@@ -59,10 +64,18 @@ public class RowModelApi {
   @PostMapping(value="/project", consumes=MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<?> project(HttpServletRequest request) throws IOException {
     var raw = read(request,65536);
-    verify(request,raw,RowModelService.PREPARE);
-    var args = RowModelService.request(raw).required("Arguments");
-    var scope = scope(args,"unitProfileRef","expectedVersion");
-    var event = service.project(() -> verify(request,raw,RowModelService.PREPARE),scope,integer(args,"expectedVersion",-1),args);
+    var actor=verify(request,raw,RowModelService.PREPARE);
+    var args=RowModelService.request(raw).required("Arguments");
+    int version=integer(args,"expectedVersion",-1);
+    Scope scope;
+    if (version==0) {
+      fields(args,"batchId","analysisId","unitProfileRef","expectedVersion");
+      scope=service.resolve(actor,id(args.path("analysisId")),args);
+    } else {
+      fields(args,"batchId","analysisId","practiceRef","unitProfileRef","expectedVersion");
+      scope=scope(args,"batchId","unitProfileRef","expectedVersion");
+    }
+    var event=service.project(() -> verify(request,raw,RowModelService.PREPARE),scope,version,args);
     return ok(service.page(scope,event,0,50,"FIELDS",false));
   }
 
@@ -71,6 +84,13 @@ public class RowModelApi {
     var raw = read(request,65536);
     var p = verify(request,raw,RowModelService.READ);
     var args = RowModelService.request(raw).required("Arguments");
+    if ("ROW_MODEL".equals(args.path("view").textValue())) {
+      fields(args,"analysisId","practiceRef","batchId","unitProfileRef","contract","view");
+      var scope=scope(args,"batchId","unitProfileRef","contract","view");
+      byte[] bytes=RowModelService.bounded(service.row(p,scope,args));
+      verify(request,raw,RowModelService.READ);
+      return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore()).body(bytes);
+    }
     var scope = scope(args,"view","version","offset","limit");
     Integer version = args.has("version") ? integer(args,"version",-1) : null;
     var event = service.read(p,scope,version);
@@ -78,12 +98,37 @@ public class RowModelApi {
         args.path("view").asText("FIELDS"),version != null));
   }
 
+  @PostMapping(value="/propose", consumes=MediaType.APPLICATION_JSON_VALUE)
+  ResponseEntity<?> propose(HttpServletRequest request) throws IOException {
+    var raw=read(request,65536);
+    verify(request,raw,RowModelService.PREPARE);
+    var args=RowModelService.request(raw).required("Arguments");
+    fields(args,"analysisId","practiceRef","batchId","expectedVersion","expectedRevision","basisHash","commandKey","readingHash","reason");
+    var scope=scope(args,"batchId","expectedVersion","expectedRevision","basisHash","commandKey","readingHash","reason");
+    var key=id(args.get("commandKey"));
+    if (key.version()!=4 || key.variant()!=2) throw new IllegalArgumentException("ROW_COMMAND");
+    var event=service.propose(() -> verify(request,raw,RowModelService.PREPARE),scope,integer(args,"expectedVersion",-1),
+        integer(args,"expectedRevision",-1),key,(com.fasterxml.jackson.databind.node.ObjectNode)args);
+    return ok(service.page(scope,event,0,1,"FIELDS",false));
+  }
+
+  @PostMapping(value="/catalog-changed", consumes=MediaType.APPLICATION_JSON_VALUE)
+  ResponseEntity<?> changed(HttpServletRequest request) throws IOException {
+    var principal=ServletAuthorization.principal(request).context();
+    if (principal.actorType()!=PrincipalContext.ActorType.SERVICE) throw new SecurityException();
+    var body=RowModelService.request(read(request,65536));
+    fields(body,"eventId","catalog","generation");
+    service.catalogChanged(principal,body);
+    return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+  }
+
   @PostMapping(value="/attest", consumes=MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<?> attest(HttpServletRequest request) throws IOException {
     var p = ServletAuthorization.principal(request).context();
     if (p.actorType() != PrincipalContext.ActorType.SERVICE) throw new SecurityException();
     var args = RowModelService.request(read(request,2*1024*1024));
-    var scope = scope(args,"model","manifest","expectedVersion");
+    fields(args,"practiceRef","analysisId","model","manifest","expectedVersion","generation");
+    var scope = scope(args,"model","manifest","expectedVersion","generation");
     var e = service.attest(p,scope,integer(args,"expectedVersion",-1),args);
     var next = SourceApiNext.step("DONE","ROW_MODEL_RECORDED","Verifica registrata.");
     next.put("outcome","SUCCEEDED");

@@ -39,8 +39,9 @@ class RowModelApiTest(unittest.TestCase):
         for route, operations in self.spec["paths"].items():
             op = operations["post"]
             ids.add(op["operationId"])
-            self.assertEqual(op["security"], [{"Semantic" if route.endswith("/attest") else "Gateway": []}])
-        self.assertEqual(ids, {"readRowModelV2", "attestRowModelV2", "projectRowModelV2"})
+            self.assertEqual(op["security"], [{"Semantic" if route.endswith(("/attest", "/catalog-changed")) else "Gateway": []}])
+        self.assertEqual(ids, {"readRowModelV2", "attestRowModelV2", "projectRowModelV2",
+                               "proposeRowModelV2", "invalidateRowModelV2"})
         for schema in self.spec["components"]["schemas"].values():
             Draft202012Validator.check_schema(schema)
 
@@ -49,7 +50,7 @@ class RowModelApiTest(unittest.TestCase):
         for path in sorted((CONTRACT / "casi-riferimento").glob("*.json")):
             model = read(path)["model"]
             payload = dict(self.scope, analysisId=model["analysisId"], model=model,
-                           expectedVersion=1, manifest=read(CONTRACT / "catalogo.json"))
+                           expectedVersion=1, generation=1, manifest=read(CONTRACT / "catalogo.json"))
             if model["source"]["mode"] == "SCHEMA" and "approval" not in model["result"]:
                 validator.validate(payload)
             else:
@@ -59,9 +60,21 @@ class RowModelApiTest(unittest.TestCase):
         model = read(CONTRACT / "esempi/attesa.json")
         source = model["source"]
         scope = dict(self.scope, analysisId=model["analysisId"])
-        self.validator("Project").validate({"Arguments": dict(scope, expectedVersion=0, unitProfileRef=source["unitProfileRef"])})
+        batch = "a" * 64
+        project = dict(analysisId=model["analysisId"], batchId=batch, expectedVersion=0, unitProfileRef=source["unitProfileRef"])
+        self.validator("Project").validate({"Arguments": project})
+        self.assertFalse(self.validator("Project").is_valid({"Arguments": dict(project, **scope)}))
         reader = self.validator("Read")
         reader.validate({"Arguments": dict(scope, view="FIELDS", limit=1, offset=0)})
+        private = dict(scope, batchId=batch, view="ROW_MODEL", contract=model["contract"], unitProfileRef=source["unitProfileRef"])
+        reader.validate({"Arguments": private})
+        for bad in (dict(batchId="short"), dict(contract="ouf.row-model.v2"), dict(version=1)):
+            self.assertFalse(reader.is_valid({"Arguments": dict(private, **bad)}))
+        proposal = dict(scope, batchId=batch, commandKey=str(uuid4()), reason="Confrontare", expectedVersion=4,
+                        expectedRevision=2, basisHash=model["result"]["binding"]["basisHash"],
+                        readingHash=model["result"]["binding"]["planHash"])
+        self.validator("Propose").validate({"Arguments": proposal})
+        self.validator("CatalogChanged").validate(dict(catalog=model["catalog"], generation=2, eventId=str(uuid4())))
         for bad in (dict(approval={}), dict(view="ITEMS"), dict(limit=51), dict(tenant=model["tenant"])):
             self.assertFalse(reader.is_valid({"Arguments": dict(scope, **bad)}))
         obligations = [r for r in model["result"]["rules"] if r["status"] == "DEFERRED"]
@@ -70,6 +83,12 @@ class RowModelApiTest(unittest.TestCase):
                     schemaHash=source["schemaHash"], model=model, obligations=obligations,
                     next=dict(contract="ouf.next-step.v1", action="BLOCKED", reasonCode="ATTESA_LOTTO",
                               userMessage="In attesa del lotto autorizzato.", actor="OPERATOR", alternatives=[]))
+        view = dict(state=page["state"], version=page["version"], next=page["next"], model=model,
+                    verifiedCatalog=model["catalog"], evidenceVerified=True, verifiedReceiptRef=model["result"]["approval"]["receiptRef"])
+        view["analysisId"] = batch
+        self.validator("RowModel").validate(view)
+        for bad in (dict(reviewUrl="invalid"), dict(evidenceVerified=False), dict(state="INVALIDATED")):
+            self.assertFalse(self.validator("RowModel").is_valid(dict(view, **bad)))
         validator = self.validator("Page")
         validator.validate(page)
         self.assertFalse(validator.is_valid(dict(page, observations=[])))

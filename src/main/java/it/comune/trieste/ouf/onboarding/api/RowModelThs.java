@@ -24,7 +24,27 @@ public class RowModelThs {
     var body = new StringBuilder("<p>Fonte ").append(esc(e.sourceId())).append(" · Revisione ")
         .append(card.get("revision").intValue()).append(" · ").append(esc(e.state())).append("</p>");
     if (card.has("feedback")) body.append("<p>").append(esc(card.get("feedback").asText())).append("</p>");
-    if (!card.has("model")) return page("Schema in attesa di verifica",body.toString());
+    if (card.has("proposal")) body.append("<h2>Proposta</h2><p>")
+        .append(esc(card.at("/proposal/reason").asText())).append("</p><pre>")
+        .append(esc(card.get("proposal").toPrettyString())).append("</pre>");
+    int choice=card.at("/proposal/index").asInt(-1);
+    if (choice>=0) {
+      body.append("<h3>Rettifica da decidere</h3><ul>");
+      for (var leaf : card.at("/model/plan/leaves")) {
+        var alternative=leaf.path("alternatives").path(choice);
+        if (alternative.isMissingNode()) continue;
+        body.append("<li>").append(esc(leaf.get("field").asText())).append(" · ")
+            .append(esc(leaf.at("/target/propertyIri").asText())).append(" → ")
+            .append(esc(alternative.at("/target/propertyIri").asText())).append("</li>");
+      }
+      body.append("</ul><p>Chiedi modifiche applicherà questa lettura e richiederà una nuova verifica.</p>");
+    }
+    if (card.has("candidate")) body.append("<h2>Revisione candidata alla conferma</h2><pre>")
+        .append(esc(card.get("candidate").toPrettyString())).append("</pre>");
+    if (card.has("policy")) body.append("<h2>Politiche della fonte e catalogo</h2><pre>")
+        .append(esc(card.get("policy").toPrettyString())).append(" · ")
+        .append(esc(card.path("generation").asText())).append("</pre>");
+    if (!card.has("model") || "PROJECTED".equals(e.state()) || "CHANGES_REQUESTED".equals(e.state())) return page("Schema in attesa di verifica",body.toString());
     body.append("<p>La conferma lascia il piano in attesa del lotto. Nessuna acquisizione verrà avviata.</p>")
         .append("<h2>Campi e accesso</h2><ul>");
     for (var l : card.at("/model/plan/leaves")) {
@@ -47,7 +67,7 @@ public class RowModelThs {
           .append(hidden("expectedVersion",e.version())).append(hidden("configurationHash",e.configurationHash()))
           .append("<label>Motivo delle modifiche <textarea name=\"feedback\" maxlength=\"1024\"></textarea></label>")
           .append("<button name=\"action\" value=\"changes\">Chiedi modifiche</button>");
-      if (pending) body.append("<p>Scadenza ").append(service.expires(e))
+      if (pending && card.has("candidate")) body.append("<p>Scadenza ").append(service.expires(e))
           .append("</p><button name=\"action\" value=\"confirm\">Conferma schema</button>");
       body.append("</form>");
     }
@@ -58,6 +78,7 @@ public class RowModelThs {
   ResponseEntity<Void> decide(HttpServletRequest request, @PathVariable UUID practice, @PathVariable UUID analysis,
       @RequestParam int expectedVersion, @RequestParam String configurationHash, @RequestParam String action,
       @RequestParam(defaultValue="") String feedback) {
+    csrf(request);
     service.decide(principal(request),new Scope(practice,analysis),expectedVersion,configurationHash,action,feedback);
     return ResponseEntity.status(HttpStatus.SEE_OTHER).cacheControl(CacheControl.noStore())
         .location(java.net.URI.create(RowModelService.THS+practice+"/"+analysis)).build();

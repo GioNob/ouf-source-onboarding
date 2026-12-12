@@ -1,5 +1,11 @@
 # Prova CI del ritorno al predecessore
 
+## Sprint 05 · V59
+
+Base sorgente 037bbe0 su V58. Il riferimento installato per la prova rimane #104 su V49. La tabella FILE V49 e le tabelle unità e pratiche mantengono le dipendenze precedenti. V59 aggiunge due colonne facoltative al solo registro API V56. Le scritture storiche omettono entrambe. Il vincolo richiede la coppia completa solo se valorizzata. Le tre nuove tabelle di Onboarding separano batch, comandi e notifiche dalla cronologia V58. Nessuna riscrittura dello storico.
+
+I nuovi dati richiedono l'abilitazione esplicita del profilo. La prova in predecessor-return.mjs estende la sequenza a V59 e controlla al ritorno che con il profilo spento non esistano batch, proposte, notifiche o mandati con discriminatori. Resta da eseguire sul predecessore esatto. Non dichiarare compatibilità del ritorno a profilo attivo. Un binario V56–V58 ignora la coppia. Prima dell'apertura va qualificato il trattamento dei mandati attivi e delle analisi pendenti al ritorno.
+
 ## Sprint 05 · V58
 
 Predecessore sorgente del task `80c3756aabc38107b7715a6b35b7f2409569d830` su V57. La prova CI conserva come riferimento installato #104 su V49 descritto sotto. V58 aggiunge una tabella separata con indice e trigger di immutabilità. Nessun campo delle tabelle precedenti cambia. Lo scenario `scripts/ci/predecessor-return.mjs` controlla la sequenza fino a V58, riavvia l'immagine originale sullo stesso database e controlla che il candidato spento e il predecessore lascino vuota la nuova tabella. La prova su immagini resta da eseguire. Nessuna dichiarazione di compatibilità al rollback prima dell'esito CI sulla coppia richiesta.

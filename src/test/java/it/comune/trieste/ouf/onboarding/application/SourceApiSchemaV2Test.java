@@ -59,6 +59,24 @@ class SourceApiSchemaV2Test {
     assertThatThrownBy(() -> SourceApiSchemaV2.project("v",api(doc))).isInstanceOf(IllegalArgumentException.class).hasMessage(code);
   }
 
+  @Test void projectionDescriptionOnlyChangesTheV2Digest() throws Exception {
+    var vector=RowModelContractTest.fixture("casi-riferimento/prima");
+    var source=vector.at("/model/source");
+    ObjectNode projection=source.get("projection").deepCopy();
+    projection.set("document",vector.at("/input/api/documento"));
+    var body=parse("""
+        {"collection":"source","schemaVersion":"v1","fieldsSha256":"native","key":["sigla"],
+         "fields":[{"name":"sigla","type":"string","nullable":false,"description":"native"}]}
+        """.getBytes(StandardCharsets.UTF_8));
+    body.set("projection",projection);
+    var before=SourceApiSchema.schema(body,"source",JSON);
+    String digest=SourceApiSchemaV2.project("v1",projection).schemaHash();
+    var description=projection.findParent("description");
+    ((ObjectNode)description).put("description","revised");
+    assertThat(SourceApiSchema.schema(body,"source",JSON)).isEqualTo(before);
+    assertThat(SourceApiSchemaV2.project("v1",projection).schemaHash()).isNotEqualTo(digest);
+  }
+
   @Test void v1HasItsOriginalFourAttributeWireAndColumnMaterial() {
     var body = parse("""
         {"collection":"source","schemaVersion":"v1","fieldsSha256":"ignored","key":[],

@@ -4,10 +4,15 @@
 
 | Proprietà Spring | Variabile d'installazione | Default | Uso |
 |---|---|---|---|
-| `ouf.onboarding.row-model.enabled` | `OUF_ONB_ROW_MODEL_ENABLED` | `false` | Booleano. Abilita API v2, archivio, registrazione del descrittore e scheda THS quando THS è attiva. |
-| `ouf.onboarding.row-model.semantic-client` | `OUF_ONB_ROW_MODEL_SEMANTIC_CLIENT` | vuoto | Identificatore IAM del servizio Semantic. Se assente, attestazioni negate. |
+| `ouf.onboarding.row-model.enabled` | `OUF_ONB_ROW_MODEL_ENABLED` | `false` | Booleano. Abilita API v2, archivio, emissione mandati API_SCHEMA, descrittori e scheda THS quando THS è attiva. |
+| `ouf.onboarding.row-model.semantic-client` | `OUF_ONB_ROW_MODEL_SEMANTIC_CLIENT` | vuoto | Identificatore IAM del servizio Semantic. Se assente, attestazioni e notifiche negate. |
+| `ouf.onboarding.row-model.workload-tenant` | `OUF_ONB_ROW_MODEL_WORKLOAD_TENANT` | vuoto | Tenant del workload locale. Blocca invii fuori ambito. |
+| `ouf.onboarding.row-model.catalog-url` | `OUF_ONB_ROW_MODEL_CATALOG_URL` | vuoto | URL HTTPS completo della lettura catalogo via Gateway. |
+| `ouf.onboarding.row-model.assess-url` | `OUF_ONB_ROW_MODEL_ASSESS_URL` | vuoto | URL HTTPS completo della valutazione via Gateway. Nessun redirect. |
+| `ouf.onboarding.row-model.token-file` | `OUF_ONB_ROW_MODEL_TOKEN_FILE` | vuoto | Percorso protetto del token SERVICE Client Credentials di Onboarding, distinto da Semantic. Rotazione esterna. |
+| `ouf.onboarding.row-model.profiles-file` | `OUF_ONB_ROW_MODEL_PROFILES_FILE` | vuoto | File JSON amministrato, massimo 2 MiB. Selettori, apertura, regole e policy descritti in ROW_MODEL_V2.md. Una variazione invalida la scheda. |
 
-Occorrono conversazione API, fetch Gateway, delega HUMAN, IAM, THS con origine pubblica configurata e grant attivi. Il descrittore SERVICE `ouf.onboarding.row-model.attest` richiede pubblicazione governata. La registrazione non concede privilegi. La scadenza riusa `ouf.onboarding.approval-challenge-ttl`. Il ripristino deve preservare insieme alla pratica e al profilo la tabella V58, le ricevute, i parametri e la cronologia Flyway. Spegnere l'interruttore disabilita l'accesso e conserva i dati. [Flusso e limiti](ROW_MODEL_V2.md).
+Occorrono conversazione API, fetch Gateway, delega HUMAN, IAM, THS con origine pubblica configurata e grant attivi. I descrittori SERVICE `ouf.onboarding.row-model.attest` e `ouf.onboarding.row-model.invalidate` richiedono pubblicazione governata. La registrazione non concede privilegi. La scadenza riusa `ouf.onboarding.approval-challenge-ttl`. Il ripristino deve preservare insieme alla pratica e al profilo le tabelle V58 e V59, le ricevute, i parametri e la cronologia Flyway. Spegnere l'interruttore disabilita l'accesso e conserva i dati. [Flusso e limiti](ROW_MODEL_V2.md).
 
 ## Attesa umana del selettore dei file (D-065, D-089)
 

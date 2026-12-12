@@ -26,7 +26,8 @@ final class RowReview {
 
   static ObjectNode invalidate(ObjectNode prior) {
     var next = prior.deepCopy();
-    next.remove(List.of("model","manifest","feedback","expiresAt"));
+    next.remove(List.of("model","manifest","feedback","expiresAt","candidate","pending","proposal",
+        "decision","catalog","generation","policy","profileHash"));
     return next.put("state","INVALIDATED");
   }
 
@@ -37,13 +38,24 @@ final class RowReview {
     require(model.get("revision").intValue() == prior.get("revision").intValue()+1, "ROW_REVISION");
     require(!model.get("result").has("approval"), "THS_REQUIRED");
     for (var leaf : model.at("/plan/leaves"))
-      require(Set.of("OPEN","ANONYMOUS").contains(leaf.get("dataAccessLabel").asText()), "ACCESS_POLICY_REQUIRED");
+      require(!leaf.path("accessReason").asText().isBlank()
+          && Set.of("OPEN","ANONYMOUS").contains(leaf.get("dataAccessLabel").asText()), "ACCESS_POLICY_REQUIRED");
     var state = model.at("/result/status").asText();
     if (state.equals("VERIFICATO_SU_SCHEMA")) {
       boolean verified = false;
       for (var rule : model.at("/result/rules"))
         if ("SEMANTIC".equals(rule.get("owner").asText()) && "PASS".equals(rule.get("status").asText())) verified = true;
       require(verified,"SEMANTIC_REQUIRED");
+    }
+    if (prior.has("pending")) require(RowDraft.basis(model).equals(prior.get("pending")),"ROW_PENDING_BASIS");
+    if (prior.has("proposal") && prior.at("/proposal/index").asInt()==-1) {
+      require("VERIFICATO_SU_SCHEMA".equals(state) && model.get("plan").equals(prior.at("/model/plan"))
+          && model.at("/result/rules").equals(prior.at("/model/result/rules"))
+          && model.get("catalog").equals(prior.get("catalog")), "ROW_CANDIDATE_CHANGED");
+      var candidate=prior.deepCopy();
+      candidate.set("candidate",model);
+      candidate.remove("pending");
+      return candidate.put("state",state);
     }
     boolean changes = "CHANGES_REQUESTED".equals(prior.get("state").asText());
     boolean sameCatalog = model.get("catalog").equals(prior.at("/model/catalog"));
@@ -53,7 +65,7 @@ final class RowReview {
       RowModel.checkChange(model,prior.get("model"));
     }
     var next = prior.deepCopy();
-    next.remove(List.of("feedback","expiresAt"));
+    next.remove(List.of("feedback","expiresAt","pending","proposal","candidate","decision"));
     next.put("state",state).put("revision",model.get("revision").intValue());
     next.set("manifest",manifest);
     next.set("model",model);
@@ -67,11 +79,28 @@ final class RowReview {
     require("VERIFICATO_SU_SCHEMA".equals(state) || changes && "ATTESA_LOTTO".equals(state), "ROW_NOT_PENDING");
     var next = prior.deepCopy();
     var model = (ObjectNode)next.get("model");
+    if (!changes) {
+      require(prior.has("candidate") && prior.at("/proposal/index").asInt()==-1,"ROW_CANDIDATE_REQUIRED");
+      var candidate=(ObjectNode)next.required("candidate");
+      RowModel.validate(model,next.get("manifest"));
+      require(model.get("revision").intValue()+1==candidate.path("revision").intValue()
+          && model.at("/result/binding/basisHash").equals(prior.at("/proposal/basisHash"))
+          && model.get("plan").equals(candidate.get("plan"))
+          && model.at("/result/rules").equals(candidate.at("/result/rules"))
+          && model.get("source").equals(candidate.get("source")) && model.get("catalog").equals(candidate.get("catalog"))
+          && model.get("tenant").equals(candidate.get("tenant")) && model.get("analysisId").equals(candidate.get("analysisId"))
+          && "VERIFICATO_SU_SCHEMA".equals(candidate.at("/result/status").asText()),"ROW_CANDIDATE_CHANGED");
+      model=candidate;
+      next.set("model",model);
+      next.set("revision",model.get("revision"));
+    }
+    next.remove(List.of("candidate","expiresAt","decision"));
     var result = (ObjectNode)model.get("result");
     RowModel.validate(model,next.get("manifest"));
     if (changes) {
       require(feedback != null && !feedback.isBlank() && feedback.length() <= 1024, "ROW_FEEDBACK");
       next.put("state","CHANGES_REQUESTED").put("feedback",feedback);
+      next.set("pending",RowDraft.correct(model,prior.at("/proposal/index").asInt(-1),feedback,receipt));
       // The former receipt exists only on its immutable historical event.
       result.remove("approval");
       result.put("status","VERIFICATO_SU_SCHEMA");
@@ -83,6 +112,7 @@ final class RowReview {
           .put("basisHash",RowModel.binding(model).get("basisHash").asText()).put("rulesHash",hash(result.get("rules")));
       RowModel.validate(model,next.get("manifest"));
     }
+    next.remove("proposal");
     return next;
   }
 }

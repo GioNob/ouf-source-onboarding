@@ -20,6 +20,9 @@ public class RowModelService {
   public static final String PREPARE = "ouf.source.api.prepare";
   public static final String READ = "ouf.source.api.read";
   public static final String REVIEW = "ouf.onboarding.configuration.write";
+  public static final String INVALIDATE = "ouf.onboarding.row-model.invalidate";
+  private final RowSemantic semantic;
+  private final RowDraft drafts;
   public static final String ATTEST = "ouf.onboarding.row-model.attest";
   public static final String THS = "/trusted-human/onboarding/source-api/row-model/";
   private final SourceApiConversation conversation;
@@ -31,7 +34,7 @@ public class RowModelService {
   private final String semanticClient;
 
   RowModelService(SourceApiConversation conversation, SourceApiService sources, RowModelArchive archive,
-      AuthorizationPolicyRegistry policy,
+      AuthorizationPolicyRegistry policy, RowSemantic semantic, RowDraft drafts,
       @Value("${ouf.authorization.ths.enabled:false}") boolean ths,
       @Value("${ouf.onboarding.approval-challenge-ttl:PT10M}") Duration ttl,
       @Value("${ouf.onboarding.row-model.semantic-client:}") String semanticClient) {
@@ -39,6 +42,8 @@ public class RowModelService {
     this.sources = sources;
     this.archive = archive;
     this.policy = policy;
+    this.semantic = semantic;
+    this.drafts = drafts;
     this.ttl = ttl;
     this.ths = ths;
     this.semanticClient = semanticClient;
@@ -58,105 +63,358 @@ public class RowModelService {
     conversation.require(p,capability,"source",source,READ.equals(capability) ? "READ" : "COMMAND");
   }
 
+  public Scope resolve(PrincipalContext actor, UUID analysis, JsonNode args) {
+    var ref=SourceUnitProfiles.Reference.parse(args.path("unitProfileRef"));
+    return new Scope(archive.resolve(actor,ref.profileId()),analysis);
+  }
+
+  private static void batch(Event e, JsonNode args) {
+    if (!args.path("batchId").asText().matches("[a-f0-9]{64}")
+        || !args.path("batchId").equals(e.material().get("batchId"))
+        || args.has("unitProfileRef") && !args.get("unitProfileRef").equals(e.material().at("/source/unitProfileRef")))
+      throw stale();
+  }
+
   public Event project(Supplier<PrincipalContext> receipt, Scope scope, int version, JsonNode args) {
-    var p = receipt.get();
-    var ref = SourceUnitProfiles.Reference.parse(args.path("unitProfileRef"));
-    var row = sources.verify(ref,p.tenantId(),p.subjectId());
-    String id = (String)row.get("source_id");
+    var p=receipt.get();
+    var ref=SourceUnitProfiles.Reference.parse(args.path("unitProfileRef"));
+    var row=sources.verify(ref,p.tenantId(),p.subjectId());
+    String id=(String)row.get("source_id");
     authorize(p,scope,id,ref.profileId(),PREPARE);
     conversation.require(p,READ,"source",id,"READ");
-    String collection = (String)row.get("collection");
-    var raw = sources.schemaMetadata(p.tenantId(),(String)row.get("binding_ref"),collection,scope.analysisId().toString());
-    boolean matches = collection.equals(raw.path("collection").textValue())
-        && row.get("schema_version").equals(raw.path("schemaVersion").textValue())
-        && row.get("fields_sha256").equals(raw.path("fieldsSha256").textValue())
-        && Objects.equals(row.get("epoch"),raw.path("epoch").textValue());
+    String batch=args.path("batchId").asText();
+    require(args.path("batchId").isTextual() && batch.matches("[a-f0-9]{64}"),"ROW_BATCH");
+    var previous=archive.current(p.tenantId(),scope).orElse(null);
+    if (previous!=null) {
+      batch(previous,args);
+      if (version!=0 && previous.version()!=version) throw stale();
+    } else if (version!=0) throw stale();
+    String collection=(String)row.get("collection");
+    var raw=sources.schemaMetadata(p.tenantId(),(String)row.get("binding_ref"),collection,scope.analysisId().toString());
     SourceApiSchemaV2.Projection projection;
     try {
-      require(matches, "API_NATIVE_DRIFT");
-      projection = SourceApiSchemaV2.project((String)row.get("schema_version"),raw.path("projection"));
+      require(collection.equals(raw.path("collection").textValue())
+          && row.get("schema_version").equals(raw.path("schemaVersion").textValue())
+          && row.get("fields_sha256").equals(raw.path("fieldsSha256").textValue())
+          && (!raw.hasNonNull("epoch") || raw.get("epoch").isTextual())
+          && Objects.equals(row.get("epoch"),raw.path("epoch").textValue()),"API_NATIVE_DRIFT");
+      require(raw.at("/projection/key").isArray(),"API_KEY");
+      projection=SourceApiSchemaV2.project((String)row.get("schema_version"),raw.path("projection"));
     } catch (IllegalArgumentException invalid) {
-      // Invalidate the card even if the new declaration cannot be represented.
-      if (version > 0) archive.append(p,scope,version,UUID.randomUUID(),key(p,"invalidate",args),prior -> {
-        authorize(receipt.get(),scope,id,ref.profileId(),PREPARE);
-        if (!id.equals(prior.sourceId())) throw stale();
-        return RowReview.invalidate(prior.material());
-      });
+      if (previous!=null) invalidate(receipt.get(),scope,previous);
       throw invalid;
     }
-    var source = JSON.createObjectNode().put("mode","SCHEMA").put("sourceId",id)
+    var source=JSON.createObjectNode().put("mode","SCHEMA").put("sourceId",id)
         .put("schemaVersion",(String)row.get("schema_version")).put("schemaHash",projection.schemaHash());
     source.set("unitProfileRef",args.get("unitProfileRef"));
     source.set("projection",projection.projection());
-    ObjectNode intent = args.deepCopy();
-    intent.put("observedHash",projection.schemaHash());
-    return archive.append(p,scope,version,UUID.randomUUID(),key(p,"project",intent),prior -> {
-      authorize(receipt.get(),scope,id,ref.profileId(),PREPARE);
-      return RowReview.project(prior == null ? null : prior.material(),source,JSON.valueToTree(row.get("extraction")));
+    var extraction=JSON.<JsonNode>valueToTree(row.get("extraction"));
+    if (previous!=null && !"INVALIDATED".equals(previous.state()) && (!source.equals(previous.material().get("source"))
+        || !extraction.equals(previous.material().get("extraction"))))
+      return invalidate(receipt.get(),scope,previous);
+    var release=semantic.catalog(p.tenantId());
+    if (previous!=null && !"INVALIDATED".equals(previous.state())) {
+      active(scope,previous);
+      var checked=live(p,scope,previous,release);
+      if ("INVALIDATED".equals(checked.state())) return checked;
+      if (checked.material().has("expiresAt") && !expires(checked).isAfter(Instant.now()))
+        return invalidate(receipt.get(),scope,checked);
+      return assess(receipt.get(),scope,checked);
+    }
+    if (previous!=null && previous.version()!=version) throw stale();
+    var profile=drafts.profile(p.tenantId(),source,release.catalog());
+    var event=archive.append(p,scope,version,UUID.randomUUID(),key(p,"project",args),prior -> {
+      var actor=receipt.get();
+      authorize(actor,scope,id,ref.profileId(),PREPARE);
+      conversation.require(actor,READ,"source",id,"READ");
+      if (!scope.practiceRef().equals(archive.resolve(actor,ref.profileId()))) throw stale();
+      if (prior==null) archive.bind(p.tenantId(),scope,batch,Instant.parse(profile.required("eligibleFrom").asText()));
+      var next=RowReview.project(prior==null?null:prior.material(),source,extraction);
+      next.put("batchId",batch);
+      next.set("catalog",release.catalog());
+      next.set("generation",release.generation());
+      next.set("pending",RowDraft.first(scope.analysisId(),next,profile));
+      return next;
     });
+    return assess(receipt.get(),scope,event);
   }
 
-  public Event read(PrincipalContext p, Scope scope, Integer version) {
-    var e = archive.read(p.tenantId(),scope,version);
-    if (version == null) authorize(p,scope,e.sourceId(),e.profileId(),READ);
-    else {
-      conversation.owned(p,scope.practiceRef(),READ,"READ");
-      conversation.require(p,READ,"source",e.sourceId(),"READ");
+  private Event invalidate(PrincipalContext p,Scope scope,Event e) {
+    return archive.append(p,scope,e.version(),UUID.randomUUID(),key(p,"invalidate",e.material()),
+        prior -> RowReview.invalidate(prior.material()));
+  }
+
+  private Event live(PrincipalContext p,Scope scope,Event e,RowSemantic.Release release) {
+    if ("INVALIDATED".equals(e.state())) return e;
+    if (!release.matches(e.material())) return invalidate(p,scope,e);
+    ObjectNode profile;
+    try {
+      profile=drafts.profile(p.tenantId(),e.material().get("source"),release.catalog());
+    } catch (IllegalArgumentException drift) {
+      return invalidate(p,scope,e);
     }
+    if (!hash(profile).equals(e.material().path("profileHash").textValue())) return invalidate(p,scope,e);
+    if (!archive.read(p.tenantId(),scope,null).id().equals(e.id())) throw stale();
     return e;
   }
 
-  // Only the pinned IAM workload may carry the release manifest and verification result.
-  public Event attest(PrincipalContext p, Scope scope, int version, JsonNode body) {
-    if (p.actorType() != PrincipalContext.ActorType.SERVICE || semanticClient.isBlank()
-        || !semanticClient.equals(p.servicePrincipalId()) || !p.scopes().contains(ATTEST)) throw new SecurityException();
-    var model = body.path("model");
+  private Event assess(PrincipalContext p,Scope scope,Event e) {
+    if (!e.material().has("pending")) return e;
+    var request=JSON.createObjectNode().put("practiceRef",scope.practiceRef().toString())
+        .put("analysisId",scope.analysisId().toString()).put("expectedVersion",e.version());
+    request.set("basis",e.material().get("pending"));
+    ObjectNode response;
+    try {
+      response=semantic.assess(p.tenantId(),request);
+    } catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure uncertain) {
+      if (!Boolean.TRUE.equals(uncertain.properties().get("retryable"))) throw uncertain;
+      // A callback may have committed even if the response was lost.
+      var head=archive.read(p.tenantId(),scope,null);
+      var recorded=head.material().has("candidate")?head.material().get("candidate"):head.material().path("model");
+      if (head.version()!=e.version()+1 || !recorded.isObject()
+          || !RowDraft.basis(recorded).equals(request.get("basis"))) throw uncertain;
+      return head;
+    }
+    var head=archive.read(p.tenantId(),scope,null);
+    // When S returns its native Receipt as well, it must agree with the authenticated callback.
+    if (response!=null && (response.has("catalogHash") || response.has("result"))) {
+      if (head.version()!=e.version()+1) throw stale();
+      var model=head.material().has("candidate")?head.material().get("candidate"):head.material().path("model");
+      if (!e.material().at("/catalog/hash").equals(response.get("catalogHash"))
+          || !e.material().get("generation").equals(response.get("generation"))
+          || !model.path("result").equals(response.get("result"))) {
+        invalidate(p,scope,head);
+        throw stale();
+      }
+    }
+    return head;
+  }
+
+  public Event read(PrincipalContext p, Scope scope, Integer version) {
+    var e=archive.read(p.tenantId(),scope,version);
+    if (version!=null) {
+      conversation.owned(p,scope.practiceRef(),READ,"READ");
+      conversation.require(p,READ,"source",e.sourceId(),"READ");
+      return e;
+    }
+    authorize(p,scope,e.sourceId(),e.profileId(),READ);
+    active(scope,e);
+    var checked=live(p,scope,e,semantic.catalog(p.tenantId()));
+    authorize(p,scope,checked.sourceId(),checked.profileId(),READ);
+    if ("ATTESA_LOTTO".equals(checked.state())) verifyApproval(p.tenantId(),scope,checked);
+    return checked;
+  }
+
+  private void service(PrincipalContext p,String capability) {
+    if (p.actorType()!=PrincipalContext.ActorType.SERVICE || semanticClient.isBlank()
+        || !semanticClient.equals(p.servicePrincipalId()) || !p.scopes().contains(capability)) throw new SecurityException();
+  }
+
+  private void policy(PrincipalContext p,Scope scope,Event e,String capability) {
+    var resource=new ResourceContext("source",e.sourceId(),p.tenantId(),null,Map.of("analysisId",scope.analysisId().toString()));
+    if (!policy.authorizeActive(p,resource,capability,"COMMAND",Instant.now()).allowed()) throw new SecurityException();
+  }
+
+  public Event attest(PrincipalContext p,Scope scope,int version,JsonNode body) {
+    service(p,ATTEST);
+    var model=body.path("model");
     require(p.tenantId().equals(model.path("tenant").textValue())
-        && scope.analysisId().toString().equals(model.path("analysisId").textValue()),"ROW_SCOPE");
-    var current = archive.read(p.tenantId(),scope,null);
-    var resource = new ResourceContext("source",current.sourceId(),p.tenantId(),null,Map.of("analysisId",scope.analysisId().toString()));
-    if (!policy.authorizeActive(p,resource,ATTEST,"COMMAND",Instant.now()).allowed()) throw new SecurityException();
-    return archive.append(p,scope,version,UUID.randomUUID(),key(p,"attest",body),prior -> {
+        && scope.analysisId().toString().equals(model.path("analysisId").textValue())
+        && model.isObject() && !model.path("result").has("approval"),"ROW_SCOPE");
+    var e=archive.read(p.tenantId(),scope,null);
+    active(scope,e);
+    policy(p,scope,e,ATTEST);
+    var release=semantic.catalog(p.tenantId());
+    if ("INVALIDATED".equals(live(p,scope,e,release).state())) throw stale();
+    require(release.generation().equals(body.get("generation")) && release.catalog().equals(model.get("catalog"))
+        && hash(body.required("manifest")).equals(release.catalog().get("hash").asText()),"ROW_RELEASE");
+    var requestHash=key(p,"attest",body);
+    require(version>0,"ROW_VERSION");
+    if (version<e.version()) {
+      var recorded=archive.read(p.tenantId(),scope,version+1);
+      if (!requestHash.equals(recorded.requestHash())) throw stale();
+      return recorded;
+    }
+    return archive.append(p,scope,version,UUID.randomUUID(),requestHash,prior -> {
       active(scope,prior);
-      var next = RowReview.submit(prior.material(),model,body.path("manifest"));
-      if ("VERIFICATO_SU_SCHEMA".equals(next.get("state").asText()))
-        next.put("expiresAt",Instant.now().plus(ttl).toString());
+      policy(p,scope,prior,ATTEST);
+      require(RowDraft.basis(model).equals(prior.material().get("pending")),"ROW_PENDING_BASIS");
+      var next=RowReview.submit(prior.material(),model,body.path("manifest"));
+      if ("VERIFICATO_SU_SCHEMA".equals(next.path("state").asText())) {
+        if (next.has("candidate")) {
+          if (!expires(prior).isAfter(Instant.now())) throw stale();
+        } else next.put("expiresAt",Instant.now().plus(ttl).toString());
+      }
       return next;
     });
   }
 
-  private void active(Scope scope, Event prior) {
-    conversation.requireEnabled();
-    if (prior == null || conversation.current(scope.practiceRef())
-        .filter(row -> prior.profileId().equals(row.get("profile_id")) && prior.sourceId().equals(row.get("source_id")))
-        .isEmpty()) throw stale();
+  public void catalogChanged(PrincipalContext p,ObjectNode body) {
+    service(p,INVALIDATE);
+    var event=body.path("eventId");
+    require(event.isTextual() && event.asText().matches("[a-zA-Z0-9._:-]{1,256}"),"ROW_EVENT");
+    var notified=new RowSemantic.Release(body.path("catalog"),body.path("generation"));
+    String tenant=p.tenantId(), digest=hash(body);
+    var release=semantic.catalog(tenant);
+    if (!release.equals(notified)) throw stale();
+    Boolean replay=null;
+    UUID cursor=null;
+    do {
+      var page=archive.batches(tenant,cursor);
+      // Keep only version fences in memory. One release read per affected page.
+      var staleHeads=new LinkedHashMap<Scope,Integer>();
+      for (var scope : page) {
+        var e=archive.read(tenant,scope,null);
+        policy(p,scope,e,INVALIDATE);
+        if (!"INVALIDATED".equals(e.state()) && !release.matches(e.material()))
+          staleHeads.put(scope,e.version());
+        cursor=scope.analysisId();
+      }
+      if (replay==null) replay=archive.notified(tenant,event.asText(),digest);
+      if (replay) staleHeads.clear();
+      if (!staleHeads.isEmpty() && !release.equals(semantic.catalog(tenant))) throw stale();
+      staleHeads.forEach((scope,version) -> {
+        var e=archive.read(tenant,scope,null);
+        if (e.version()!=version) throw stale();
+        policy(p,scope,e,INVALIDATE);
+        invalidate(p,scope,e);
+      });
+      if (page.size()<100) break;
+    } while (true);
+    if (!replay) archive.notifiedSuccessfully(tenant,event.asText(),digest);
   }
 
-  public Event card(PrincipalContext p, Scope scope) {
-    var e = archive.read(p.tenantId(),scope,null);
+  public Event propose(Supplier<PrincipalContext> receipt,Scope scope,int version,int revision,UUID command,ObjectNode args) {
+    var p=receipt.get();
+    var e=read(p,scope,null);
+    batch(e,args);
+    authorize(p,scope,e.sourceId(),e.profileId(),PREPARE);
+    String intent=key(p,"propose",args);
+    if (archive.replay(p.tenantId(),command,intent)) {
+      if (command.toString().equals(e.material().at("/proposal/commandKey").textValue())) return assess(p,scope,e);
+      return e;
+    }
+    SourceApiService.forbidPlaintextArguments(args);
+    var reason=args.path("reason");
+    require(reason.isTextual() && !reason.asText().isBlank() && reason.asText().length()<=1024,"ROW_REASON");
+    if (version!=e.version() || revision<1) throw stale();
+    var proposed=archive.append(p,scope,version,UUID.randomUUID(),intent,prior -> {
+      authorize(receipt.get(),scope,prior.sourceId(),prior.profileId(),PREPARE);
+      var model=prior.material().path("model");
+      if (!"VERIFICATO_SU_SCHEMA".equals(prior.state()) || !expires(prior).isAfter(Instant.now())
+          || revision!=model.path("revision").asInt() || !model.at("/result/binding/basisHash").equals(args.get("basisHash")))
+        throw stale();
+      int index=RowDraft.choice(model,args.path("readingHash").asText());
+      archive.command(p.tenantId(),scope,command,intent);
+      var next=prior.material().deepCopy();
+      next.remove(List.of("candidate","pending"));
+      next.putObject("proposal").put("index",index).put("commandKey",command.toString())
+          .put("basisHash",args.get("basisHash").asText()).put("readingHash",args.get("readingHash").asText())
+          .put("reason",reason.asText());
+      if (index<0) {
+        next.set("pending",RowDraft.successor(model));
+        next.put("state","PROJECTED");
+      }
+      return next;
+    });
+    return assess(receipt.get(),scope,proposed);
+  }
+
+  private void active(Scope scope,Event prior) {
+    conversation.requireEnabled();
+    if (prior==null || conversation.current(scope.practiceRef())
+        .filter(row -> prior.profileId().equals(row.get("profile_id")) && prior.sourceId().equals(row.get("source_id")))
+        .isEmpty()) throw stale();
+    archive.requireCurrent(scope,prior);
+  }
+
+  public Event card(PrincipalContext p,Scope scope) {
+    if (!ths) throw new SecurityException();
+    var e=archive.read(p.tenantId(),scope,null);
     conversation.require(p,REVIEW,"source",e.sourceId(),"COMMAND");
     active(scope,e);
-    return e;
+    var checked=live(p,scope,e,semantic.catalog(p.tenantId()));
+    conversation.require(p,REVIEW,"source",e.sourceId(),"COMMAND");
+    if ("ATTESA_LOTTO".equals(checked.state())) verifyApproval(p.tenantId(),scope,checked);
+    return checked;
   }
 
   public Instant expires(Event event) {
-    // Never extend a pending challenge on restart or after a TTL configuration change.
     return Instant.parse(event.material().required("expiresAt").asText());
   }
 
   public Event decide(PrincipalContext p, Scope scope, int version, String configurationHash, String action, String feedback) {
-    var current = card(p,scope);
-    if (current.version() != version || !current.configurationHash().equals(configurationHash)) throw stale();
-    UUID receipt = UUID.randomUUID();
-    var decision = JSON.createObjectNode().put("configurationHash",configurationHash).put("feedback",feedback);
+    if (!ths || p.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
+    var current=card(p,scope);
+    if (current.version()!=version || !current.configurationHash().equals(configurationHash)) throw stale();
+    UUID receipt=UUID.randomUUID();
+    var decision=JSON.createObjectNode().put("configurationHash",configurationHash).put("feedback",feedback)
+        .put("version",version).put("action",action);
     SourceApiService.forbidPlaintextArguments(decision);
-    return archive.append(p,scope,version,receipt,key(p,action,decision),prior -> {
+    var decided=archive.append(p,scope,version,receipt,key(p,action,decision),prior -> {
       active(scope,prior);
       conversation.require(p,REVIEW,"source",prior.sourceId(),"COMMAND");
       if (!prior.configurationHash().equals(configurationHash)
-          || !"ATTESA_LOTTO".equals(prior.state()) && !expires(prior).isAfter(Instant.now())) throw stale();
-      return RowReview.decide(prior.material(),action,feedback,receipt);
+          || !"ATTESA_LOTTO".equals(prior.state()) && (!"VERIFICATO_SU_SCHEMA".equals(prior.state())
+          || !expires(prior).isAfter(Instant.now()))) throw stale();
+      var next=RowReview.decide(prior.material(),action,feedback,receipt);
+      decision.put("actor",p.subjectId()).put("authContext",p.authenticationContextRef()).put("channel","THS");
+      next.set("decision",decision);
+      return next;
     });
+    return assess(p,scope,decided);
+  }
+
+  private void verifyApproval(String tenant,Scope scope,Event approved) {
+    var prior=archive.read(tenant,scope,approved.version()-1);
+    var decision=approved.material().required("decision");
+    if (!approved.actor().equals(decision.path("actor").asText()) || approved.actor().isBlank()
+        || !approved.authContext().equals(decision.path("authContext").asText()) || approved.authContext().isBlank()
+        || !"THS".equals(decision.path("channel").asText())
+        || !"confirm".equals(decision.path("action").asText()) || prior.version()!=decision.path("version").asInt()
+        || !prior.configurationHash().equals(decision.path("configurationHash").asText())
+        || !expires(prior).isAfter(approved.recordedAt())) throw stale();
+    var expected=RowReview.decide(prior.material(),"confirm","",approved.id());
+    expected.set("decision",decision);
+    if (!expected.equals(approved.material())) throw stale();
+  }
+
+  public Map<String,Object> row(PrincipalContext p, Scope scope, JsonNode args) {
+    require("ouf.row-model.v1".equals(args.path("contract").textValue()) && args.has("unitProfileRef"),"ROW_CONTRACT");
+    var event=read(p,scope,null);
+    batch(event,args);
+    var out=new LinkedHashMap<String,Object>();
+    out.put("analysisId",event.material().get("batchId").asText());
+    out.put("version",event.version());
+    out.put("state",event.state());
+    var model=event.material().path("model");
+    boolean waiting="ATTESA_LOTTO".equals(event.state());
+    boolean verified="VERIFICATO_SU_SCHEMA".equals(event.state());
+    if (verified || waiting) {
+      RowModel.validate(model,event.material().required("manifest"));
+      require(p.tenantId().equals(model.path("tenant").asText()) && scope.analysisId().toString().equals(model.path("analysisId").asText())
+          && event.material().get("catalog").equals(model.get("catalog"))
+          && event.state().equals(model.at("/result/status").textValue()),"ROW_SCOPE");
+      out.put("model",model);
+      out.put("verifiedCatalog",model.get("catalog"));
+      out.put("evidenceVerified",true);
+      if (waiting) {
+        out.put("verifiedReceiptRef",model.at("/result/approval/receiptRef"));
+      }
+    }
+    var page=page(scope,event,0,1,"SOURCE",false);
+    out.put("next",page.get("next"));
+    if (page.containsKey("reviewUrl")) {
+      out.put("reviewUrl",page.get("reviewUrl"));
+      out.put("reviewExpiresAt",page.get("expiresAt"));
+    }
+    return out;
+  }
+
+  public static byte[] bounded(Map<String,Object> response) {
+    var bytes=canonical(JSON.valueToTree(response)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    if (bytes.length>1024*1024) throw SourceApiService.failure(org.springframework.http.HttpStatus.PAYLOAD_TOO_LARGE,"ROW_SIZE",false);
+    return bytes;
   }
 
   public Map<String,Object> page(Scope scope, Event e, int offset, int limit, String view, boolean historical) {
@@ -174,6 +432,7 @@ public class RowModelService {
     out.put("schemaHash",source.get("schemaHash"));
     out.put("unitProfileRef",source.get("unitProfileRef"));
     var model = e.material().path("model");
+    if (!List.of("VERIFICATO_SU_SCHEMA","ATTESA_LOTTO").contains(e.state())) model=com.fasterxml.jackson.databind.node.NullNode.instance;
     if (model.isObject()) {
       out.put("basisHash",model.at("/result/binding/basisHash"));
       out.put("catalog",model.get("catalog"));
@@ -219,7 +478,6 @@ public class RowModelService {
     } else if (historical) {
       out.put("next",SourceApiConversation.done("ROW_HISTORY","Consultazione storica completata.","SUCCEEDED"));
     } else if ("ATTESA_LOTTO".equals(e.state())) {
-      if (ths) out.put("reviewUrl",conversation.publicUrl(THS+scope.practiceRef()+"/"+scope.analysisId()));
       out.put("next",SourceApiNext.blocked("ATTESA_LOTTO","OPERATOR",List.of(),"Piano confermato. Le verifiche differite richiedono il primo lotto autorizzato."));
     } else if (!ths && "VERIFICATO_SU_SCHEMA".equals(e.state())) {
       out.put("next",SourceApiNext.blocked("ROW_THS_REQUIRED","OPERATOR",List.of(),"La revisione richiede la THS attiva."));

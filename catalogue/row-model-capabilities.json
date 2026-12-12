@@ -5,7 +5,20 @@
       "capabilityId": "ouf.onboarding.row-model.attest",
       "operation": "COMMAND",
       "requiredScope": "ouf.onboarding.row-model.attest",
-      "allowedActors": ["SERVICE"]
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.onboarding.row-model.invalidate",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.onboarding.row-model.invalidate",
+      "allowedActors": [
+        "SERVICE"
+      ]
     }
   }
 ]

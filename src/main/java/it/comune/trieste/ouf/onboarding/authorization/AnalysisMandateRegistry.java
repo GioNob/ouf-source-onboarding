@@ -40,10 +40,13 @@ public class AnalysisMandateRegistry {
   private final ManagedFileService files;
   private final CanonicalHash hashes;
   private final Actor gateway;
+  private final boolean rowModel;
 
   AnalysisMandateRegistry(JdbcClient db, PlatformTransactionManager transactions,
                           AnalysisMandateSettings settings, AnalysisMandateRights rights, CanonicalHash hashes,
-                          SourceApiService apiSources, ManagedFileService files) {
+                          SourceApiService apiSources, ManagedFileService files,
+                          @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.enabled:false}") boolean rowModel) {
+    this.rowModel = rowModel;
     this.db = db;
     this.transaction = new TransactionTemplate(transactions);
     transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -60,6 +63,7 @@ public class AnalysisMandateRegistry {
   public View issue(Issue request) {
     request.validate();
     var binding = request.binding();
+    require(binding.discoveryKind() == null || rowModel, OPERATION_DENIED);
     var event = new Event(null, request.generation(), binding.analysisId(), binding.policyEpoch(),
         null, request.issueKey());
     String issueHash = hashes.of(List.of(binding, request.generation(), request.expectedVersion(),
@@ -120,7 +124,7 @@ public class AnalysisMandateRegistry {
     RightsCheck check = preview != null && installed(preview.binding()) && matchesAdmit(request, preview)
         && preview.view().version() == request.expectedVersion() && active(preview)
         && preview.binding().policyEpoch().equals(request.policyEpoch())
-        && preview.operations().contains(request.operation())
+        && preview.binding().discoveryKind() == null && preview.operations().contains(request.operation())
         ? acquire(() -> rights.fetch(preview.binding(), request.expectedVersion(), request.generation(),
             "dispatch", request, null)) : null;
     return audited(event, () -> {
@@ -129,7 +133,7 @@ public class AnalysisMandateRegistry {
       event.actor = row.binding().holder();
       denyIfTerminal(row);
       require(row.view().version() == request.expectedVersion(), MANDATE_VERSION_CHANGED);
-      require(row.operations().contains(request.operation()), OPERATION_DENIED);
+      require(row.binding().discoveryKind() == null && row.operations().contains(request.operation()), OPERATION_DENIED);
       require(row.binding().policyEpoch().equals(request.policyEpoch()), POLICY_EPOCH_CHANGED);
       require(check != null, CURRENT_RIGHTS_UNAVAILABLE);
       var evidence = check.get();
@@ -182,7 +186,9 @@ public class AnalysisMandateRegistry {
       // Serialize closure with issuance even when the request targets an older generation.
       if (closesAnalysis) lockAnalysis(request.analysisId());
       var row = locked(request, event);
-      require(row.binding().analysisId().equals(request.analysisId()), MANDATE_BINDING_MISMATCH);
+      require(row.binding().analysisId().equals(request.analysisId())
+          && java.util.Objects.equals(row.binding().discoveryKind(), request.discoveryKind())
+          && java.util.Objects.equals(row.binding().discoveryVersion(), request.discoveryVersion()), MANDATE_BINDING_MISMATCH);
       if (!active(row)) {
         if (closesAnalysis && "REVOKED".equals(row.view().state()) && !closed(row.terminalReason())) {
           recordRevokedClosure(event, row, request.reason());
@@ -414,9 +420,9 @@ public class AnalysisMandateRegistry {
   private Row insert(Issue request, Binding binding, Snapshot snapshot, String issueHash, long now) {
     var pin = binding.unitProfileRef();
     String table = table(binding);
-    String targetColumns = binding.api() ? "unit_ref, profile_version"
+    String targetColumns = binding.api() ? "unit_ref, profile_version, discovery_kind, discovery_version"
         : pin == null ? "asset_id" : "asset_id, unit_ref, profile_version";
-    String targetValues = binding.api() ? ":unitRef, :profileVersion"
+    String targetValues = binding.api() ? ":unitRef, :profileVersion, :kind, :discovery"
         : pin == null ? ":asset" : ":asset, :unitRef, :profileVersion";
     var insert = db.sql("""
         insert into %s (
@@ -441,7 +447,9 @@ public class AnalysisMandateRegistry {
         .param("issueHash", issueHash).param("generation", request.generation())
         .param("authenticatedAt", request.proof().authenticatedAtMs()).param("issuedAt", now)
         .param("expiresAt", now + TTL_MS);
-    if (!binding.api()) insert.param("asset", id(binding.assetId()));
+    if (binding.api()) insert.param("kind", binding.discoveryKind(), java.sql.Types.VARCHAR)
+        .param("discovery", binding.discoveryVersion(), java.sql.Types.INTEGER);
+    else insert.param("asset", id(binding.assetId()));
     if (pin != null) insert.param("unitRef", pin.unitRef()).param("profileVersion", pin.profileVersion());
     return insert.query(mapper(table)).optional().orElse(null);
   }
@@ -472,7 +480,9 @@ public class AnalysisMandateRegistry {
     var binding = new Binding(view.analysisId(), API_TABLE.equals(table) ? "" : rs.getString("asset_id"), profile, schemaHash,
         rs.getString("issuer"), rs.getString("tenant"), rs.getString("subject_id"),
         rs.getString("client_id"), rs.getString("mcp_workload"), rs.getString("start_ref"), rs.getString("command_key"),
-        rs.getString("policy_epoch"), strings(rs, "scopes"), pin);
+        rs.getString("policy_epoch"), strings(rs, "scopes"), pin,
+        API_TABLE.equals(table) ? rs.getString("discovery_kind") : null,
+        API_TABLE.equals(table) ? rs.getObject("discovery_version", Integer.class) : null);
     return new Row(view, binding, rs.getString("issue_hash"), rs.getString("rights_hash"),
         rs.getString("policy_bundle_hash"), strings(rs, "operations"), rs.getLong("authenticated_at_ms"),
         rs.getLong("issued_at_ms"), rs.getString("terminal_reason"));

@@ -8,6 +8,35 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 class RowModelApiTest {
+  @Test void gatewayReadCarriesBatchAndClosedReferenceWithABoundedBody() throws Exception {
+    var service=mock(RowModelService.class);
+    var receipts=mock(PermissionDelegationVerifier.class);
+    var api=new RowModelApi(receipts,service);
+    var scope=new it.comune.trieste.ouf.onboarding.application.RowModelArchive.Scope(UUID.randomUUID(),UUID.randomUUID());
+    var json=new com.fasterxml.jackson.databind.ObjectMapper();
+    var body=json.createObjectNode();
+    String batch="f".repeat(64);
+    var args=body.putObject("Arguments").put("analysisId",scope.analysisId().toString()).put("batchId",batch)
+        .put("practiceRef",scope.practiceRef().toString()).put("view","ROW_MODEL").put("contract","ouf.row-model.v1");
+    args.putObject("unitProfileRef").put("unitRef","collection:0").put("profileVersion",1)
+        .put("profileId",UUID.randomUUID().toString()).put("schemaHash","sha256:"+"a".repeat(64));
+    var req=new MockHttpServletRequest("POST","/api/internal/v2/onboarding/row-model/read");
+    req.addHeader(SourceApiMcpApi.HEADER,"delegation");
+    byte[] raw=json.writeValueAsBytes(body);
+    req.setContent(raw);
+    var actor=new it.comune.trieste.ouf.authorization.PrincipalContext("reader","synthetic",
+        it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
+        java.util.Set.of(RowModelService.READ));
+    when(receipts.verifySourceApi("delegation",req.getRequestURI(),RowModelService.READ,raw))
+        .thenReturn(new PermissionDelegationVerifier.Delegated(actor,"key"));
+    when(service.row(actor,scope,args)).thenReturn(java.util.Map.of("analysisId",batch,"state","PROJECTED"));
+    byte[] output=(byte[])api.read(req).getBody();
+    assertThat(json.readTree(output).path("analysisId").asText()).isEqualTo(batch);
+    verify(service).row(actor,scope,args);
+    assertThatThrownBy(() -> RowModelService.bounded(java.util.Map.of("oversize","x".repeat(1024*1024))))
+        .isInstanceOf(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class);
+  }
+
   @Test void headersAloneCannotAttestOrDecide() {
     var service = mock(RowModelService.class);
     var api = new RowModelApi(mock(PermissionDelegationVerifier.class),service);
@@ -15,6 +44,7 @@ class RowModelApiTest {
     var request = new MockHttpServletRequest();
     request.addHeader("X-OUF-Actor","HUMAN");
     assertThatThrownBy(() -> api.attest(request)).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(() -> api.changed(request)).isInstanceOf(SecurityException.class);
     assertThatThrownBy(() -> ths.decide(request,UUID.randomUUID(),UUID.randomUUID(),1,"hash","confirm",""))
         .isInstanceOf(SecurityException.class);
     verifyNoInteractions(service);

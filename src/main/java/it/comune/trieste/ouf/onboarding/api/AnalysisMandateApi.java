@@ -120,7 +120,12 @@ public class AnalysisMandateApi {
     if (bytes.length > MAX_REQUEST) throw new IOException("Mandate request too large");
     try (var parser = json.getFactory().createParser(bytes)) {
       parser.enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
-      T value = json.readerFor(type).readValue(parser);
+      com.fasterxml.jackson.databind.JsonNode tree = json.readTree(parser);
+      if (tree == null || !tree.isObject()
+          || tree.has("discoveryKind") && !tree.path("discoveryKind").isTextual()
+          || tree.has("discoveryVersion") && !tree.path("discoveryVersion").isInt())
+        throw new IOException("Invalid mandate fields");
+      T value = json.treeToValue(tree, type);
       if (value == null) throw new IOException("Missing mandate request");
       return value;
     }
