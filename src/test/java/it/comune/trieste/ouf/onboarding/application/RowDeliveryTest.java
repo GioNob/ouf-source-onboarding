@@ -242,7 +242,9 @@ class RowDeliveryTest {
 
   private static void revocation(JdbcClient db) {
     var owner=mock(RowAuthority.class);
-    var registry=new AuthorizationPolicyRegistry(db,JSON,new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(JSON));
+    // As in production (Spring's mapper), policy bundles carry java.time values.
+    var policyJson=new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules();
+    var registry=new AuthorizationPolicyRegistry(db,policyJson,new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(policyJson));
     org.springframework.test.util.ReflectionTestUtils.setField(registry,"rowOwner",owner);
     registry.publishAndActivate(new it.comune.trieste.ouf.authorization.AuthorizationPolicy.PolicyBundle(
         "test",1,Instant.now(),List.of(),List.of()),"test");
