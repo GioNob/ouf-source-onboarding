@@ -52,12 +52,13 @@ class RowV2ContractTest {
           .put("compatible",true).put("expiresAt",java.time.Instant.now().plusSeconds(120).toString());
       for (String k:List.of("configurationHash","configRevision","bundleHash")) proof.set(k,b.required(k));
     }
-    var transport=mock(RowSemantic.class);
-    when(transport.post(tenant,"ouf.ingestion.mapping.check","i",candidate,"credential","ingestion",true))
+    var transport=mock(RowControlGateway.class);
+    var source=b.at("/scope/sourceId").asText();
+    when(transport.check(tenant,source,"INGESTION_RUNTIME","CHECK",candidate))
         .thenReturn((ObjectNode)proofs.get(0));
-    when(transport.post(tenant,"ouf.udp.mapping.check","u",candidate,"credential","udp",true))
+    when(transport.check(tenant,source,"UDP","CHECK",candidate))
         .thenReturn((ObjectNode)proofs.get(1));
-    var gateway=new RowGateway(transport,"i","u","distinct","credential");
+    var gateway=new RowGateway(Optional.of(transport));
     assertThat(gateway.attest(tenant,candidate)).isEqualTo(proofs);
     for (String k:List.of("consumer","bundleHash","configurationHash","configRevision","compatible","attestationRef","expiresAt")) {
       var changed=proofs.deepCopy();
@@ -136,6 +137,14 @@ class RowV2ContractTest {
     candidate.set("valueMap",m.at("/plan/valueMaps/0"));
     when(semantic.codelist(eq(m.get("tenant").asText()),any())).thenReturn(accepted);
     RowCodelist.verifyDraft(m,rule,release,null,semantic);
+    var export=RowCodelist.pairEvidence(m,rule,leaf,release.generation());
+    assertThat(export.get("ref").asText()).isEqualTo("synthetic:pairs");
+    assertThat(export.get("evidenceRef")).isEqualTo(c.get("evidenceRef"));
+    assertThat(export.get("values")).isEqualTo(pairs);
+    assertThat(export.get("generation")).isEqualTo(release.generation());
+    Files.writeString(Path.of("target","row-pair.json"),canonical(export),StandardCharsets.UTF_8);
+    assertThatThrownBy(()->RowCodelist.pairEvidence(m,JSON.createObjectNode(),leaf,release.generation()))
+        .hasMessage("PAIR_EVIDENCE");
     for (String key:List.of("sourceId","pairsHash","generation","profileHash","ref","valueMapRef")) {
       var changed=rule.deepCopy();
       ((ObjectNode)changed.at("/pairRelations/~1tono")).put(key,"changed");
@@ -165,14 +174,15 @@ class RowV2ContractTest {
     var actor=new it.comune.trieste.ouf.authorization.PrincipalContext("reader",tenant,
         it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",Set.of(RowExchange.READ));
     var transport=mock(RowSemantic.class);
-    var gateway=new RowGateway(transport,"i","u","distinct","credential");
+    var routes=mock(RowControlGateway.class);
+    var gateway=new RowGateway(Optional.of(routes));
     when(transport.catalog(tenant)).thenReturn(new RowSemantic.Release(b.at("/model/catalog"),b.required("generation")));
     var reply=JSON.createObjectNode();
     for (String key:List.of("field","distinctRef","distinctHash")) reply.set(key,event.at("/reviews/0").required(key));
     reply.putArray("values").addObject().put("code","Z").put("count",1);
-    when(transport.post(eq(tenant),eq("ouf.ingestion.lot-distinct.read"),eq("distinct"),any(),eq("credential"),
-        eq("ingestion"),eq(true))).thenAnswer(call->{
-          ObjectNode request=call.getArgument(3);
+    when(routes.check(eq(tenant),eq(event.at("/lot/scope/sourceId").asText()),eq("INGESTION_RUNTIME"),
+        eq("DISTINCT"),any())).thenAnswer(call->{
+          ObjectNode request=call.getArgument(4);
           assertThat(request.size()).isEqualTo(7);
           assertThat(request.get("lot")).isEqualTo(event.get("lot"));
           assertThat(request.get("outcomeHash")).isEqualTo(event.get("outcomeHash"));

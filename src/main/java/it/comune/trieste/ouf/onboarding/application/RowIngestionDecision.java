@@ -1,0 +1,155 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import it.comune.trieste.ouf.authorization.PrincipalContext;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.*;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.*;
+
+@Service
+@ConditionalOnProperty(name="ouf.onboarding.row-control.enabled",havingValue="true")
+public class RowIngestionDecision {
+  private final JdbcClient db;
+  private final String reader;
+  private final Optional<PublicationOwner> publication;
+  private final Optional<AuthorizationOwner> authorization;
+
+  // Local snapshots only. Each owner must verify the entire proposed grant, generation,
+  // source-bound caller and the native U job. No network calls in this transaction.
+  public interface PublicationOwner {
+    Evidence evidence(PrincipalContext actor,String scopeHash);
+    boolean confirms(PrincipalContext actor,String grantHash,Installed job);
+  }
+  public interface AuthorizationOwner {
+    boolean confirms(PrincipalContext actor,String grantHash,Installed job);
+  }
+  public record Installed(String tenant,String sourceId,String bundleRef,String candidateHash,
+                          String attestationRef,String state,JsonNode projection) {}
+  public record Evidence(ObjectNode grant,Installed job) {}
+
+  RowIngestionDecision(JdbcClient db,@Value("${ouf.onboarding.row-model.ingestion-client:}") String reader,
+      Optional<PublicationOwner> publication,Optional<AuthorizationOwner> authorization) {
+    this.db=db;
+    this.reader=reader;
+    this.publication=publication;
+    this.authorization=authorization;
+  }
+
+  @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+  public ObjectNode answer(PrincipalContext actor,String producer,String scopeHash,String boundSource) {
+    var snapshot=project(actor,producer,scopeHash,boundSource);
+    return response(snapshot.grant(),producer,snapshot.allowed());
+  }
+
+  // The trusted ingestion grant adapter obtains the complete grant, including fileProof for CSV.
+  @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+  public ObjectNode grant(PrincipalContext actor,String scopeHash,String boundSource) {
+    var snapshot=project(actor,"ONBOARDING",scopeHash,boundSource);
+    if (!snapshot.allowed()) throw new SecurityException();
+    return snapshot.grant();
+  }
+
+  private record Snapshot(ObjectNode grant,boolean allowed) {}
+
+  private Snapshot project(PrincipalContext actor,String producer,String scopeHash,String boundSource) {
+    if (!Set.of("ONBOARDING","AUTHORIZATION").contains(producer) || reader.isBlank()
+        || actor.actorType()!=PrincipalContext.ActorType.SERVICE || !reader.equals(actor.servicePrincipalId())
+        || !actor.scopes().contains("ouf."+producer.toLowerCase(Locale.ROOT)+".ingestion-decision.read")
+        || !scopeHash.matches("[a-f0-9]{64}")) throw new SecurityException();
+    var owner=publication.orElseThrow(SecurityException::new);
+    var evidence=owner.evidence(actor,scopeHash);
+    var grant=evidence.grant().deepCopy();
+    var job=evidence.job();
+    var scope=grant.required("scope");
+    String ref=scope.required("bundleRef").asText();
+    String tenant=actor.tenantId(),source=scope.required("sourceId").asText();
+    if (!source.equals(boundSource) || !tenant.equals(scope.path("tenant").textValue()) || !hash(scope).equals("sha256:"+scopeHash))
+      throw new SecurityException();
+    var command=db.sql("""
+        select j.payload from ouf_onboarding.row_lot_command j join ouf_onboarding.row_lot_delivery d using(event_id)
+        where j.operation='INSTALL' and j.tenant_id=:t and j.source_id=:s and j.scope_hash=:h and j.bundle_ref=:ref
+          and d.state='ACK' and d.recipient='UDP'
+        """).param("t",tenant).param("s",source).param("h",scopeHash).param("ref",ref)
+        .query(String.class).optional().orElseThrow(SecurityException::new);
+    var install=parse(command.getBytes(StandardCharsets.UTF_8));
+    var candidate=(ObjectNode)install.required("candidate").deepCopy();
+    var archive=(ObjectNode)candidate.required("evidence");
+    var proofs=archive.remove("attestations");
+    RowGateway.verify(proofs,candidate.required("mapping"));
+    String digest=hash(candidate);
+    if (!scope.equals(archive.get("scope")) || !digest.equals(grant.path("candidateHash").textValue())
+        || !hash(archive).equals(grant.path("evidenceHash").textValue())
+        || !archive.required("bundleHash").equals(grant.get("bundleHash"))
+        || !archive.required("generation").equals(grant.get("generation"))
+        || !tenant.equals(job.tenant()) || !source.equals(job.sourceId()) || !ref.equals(job.bundleRef())
+        || !digest.equals(job.candidateHash()) || !"INSTALLED".equals(job.state())
+        || !proofs.at("/1/attestationRef").asText().equals(job.attestationRef())
+        || job.projection()==null || job.projection().isNull()) throw new SecurityException();
+    for (String flag:List.of("reserved","historyVerified","policyVerified","newPractice"))
+      if (!grant.path(flag).booleanValue()) throw new SecurityException();
+    if (grant.size()!=14 || grant.has("udpInstalled") || grant.has("fileProof") || grant.has("events")
+        || !grant.path("gatewayCertificateSha256").asText().matches("sha256:[a-f0-9]{64}")
+        || grant.path("onboardingClient").asText().isBlank()) throw new SecurityException();
+    grant.set("udpInstalled",job.projection().deepCopy());
+    if (install.has("asset")) grant.set("fileProof",install.get("asset"));
+    var history=db.sql("""
+        select c.producer,c.event_id,c.sequence,c.authority_version,c.allowed,c.effective_at,c.fresh_until,
+          c.withdrawal_head,live.event_id is not null as current_decision
+        from ouf_onboarding.row_control_event c
+        left join ouf_onboarding.row_live_decision live on live.event_id=c.event_id
+        where c.bundle_ref=:ref and c.tenant_id=:t and c.source_id=:s
+          and (c.stream='PUBLISH:'||c.bundle_ref or
+               c.stream=jsonb_build_array('MAPPING_READ',c.bundle_ref,cast(:reader as text))::text)
+        order by c.producer,c.sequence
+        """).param("t",tenant).param("s",source).param("ref",ref).param("reader",reader)
+        .query().listOfRows();
+    var events=grant.putObject("events");
+    var expiry=Instant.parse(grant.required("expiresAt").asText());
+    var attest=Instant.parse(grant.required("attestationExpiresAt").asText());
+    if (expiry.isAfter(attest) || !expiry.isAfter(Instant.now())) throw new SecurityException();
+    for (var proof:proofs) if (attest.isAfter(Instant.parse(proof.get("expiresAt").asText()))) throw new SecurityException();
+    var last=new HashMap<String,Boolean>();
+    var versions=new HashMap<String,Long>();
+    for (var row:history) {
+      String name=(String)row.get("producer");
+      var stream=events.withArray(name);
+      long version=((Number)row.get("authority_version")).longValue();
+      long sequence=((Number)row.get("sequence")).longValue();
+      boolean allowed=(boolean)row.get("allowed");
+      if (sequence!=stream.size()+1 || version<=versions.getOrDefault(name,0L)
+          || row.get("fresh_until")==null || row.get("withdrawal_head")==null) throw new SecurityException();
+      versions.put(name,version);
+      var entry=stream.addObject().put("eventId",row.get("event_id").toString()).put("tenant",tenant)
+          .put("sourceId",source).put("sequence",sequence).put("version",version).put("revoked",!allowed)
+          .put("effectiveAt",((java.sql.Timestamp)row.get("effective_at")).toInstant().toString());
+      entry.set("scope",scope);
+      last.put(name,(boolean)row.get("current_decision")
+          && !expiry.isAfter(((java.sql.Timestamp)row.get("fresh_until")).toInstant())
+          && grant.path("withdrawalSequence").isIntegralNumber()
+          && grant.path("withdrawalSequence").longValue()==((Number)row.get("withdrawal_head")).longValue());
+    }
+    if (!last.keySet().equals(Set.of("ONBOARDING","AUTHORIZATION"))) throw new SecurityException();
+    var digestGrant=hash(grant);
+    boolean allowed=!last.containsValue(false) && owner.confirms(actor,digestGrant,job)
+        && authorization.orElseThrow(SecurityException::new).confirms(actor,digestGrant,job);
+    if (!expiry.isAfter(Instant.now())) throw new SecurityException();
+    return new Snapshot(grant,allowed);
+  }
+
+  static ObjectNode response(ObjectNode grant,String producer,boolean allowed) {
+    var stream=grant.required("events").required(producer);
+    var head=stream.required(stream.size()-1);
+    var answer=JSON.createObjectNode().put("producer",producer).put("recipient","INGESTION_RUNTIME")
+        .put("grantHash",hash(grant)).put("allowed",allowed && !head.required("revoked").asBoolean(true));
+    for (String k:List.of("sequence","version","scope","effectiveAt")) answer.set(k,head.required(k));
+    answer.set("expiresAt",grant.required("expiresAt"));
+    return answer;
+  }
+}

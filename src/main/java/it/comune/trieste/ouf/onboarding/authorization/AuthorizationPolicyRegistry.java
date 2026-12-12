@@ -19,6 +19,8 @@ public class AuthorizationPolicyRegistry {
   private final JdbcClient db;
   private final ObjectMapper json;
   private final CanonicalHash canonicalHash;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private RowAuthority rowOwner;
 
   public AuthorizationPolicyRegistry(JdbcClient db, ObjectMapper json, CanonicalHash canonicalHash) {
     this.db = db;
@@ -111,9 +113,64 @@ public class AuthorizationPolicyRegistry {
   public AuthorizationDecision authorizeMappingRead(PrincipalContext principal, ResourceContext resource, String ref) {
     if (principal.actorType()!=PrincipalContext.ActorType.SERVICE || ref==null || ref.isBlank())
       throw new SecurityException();
+    lockReader(resource.attributes().get("sourceRef"));
+    return evaluate(principal,resource,"ouf.onboarding.configuration.read","READ",Instant.now(),ref);
+  }
+
+  private void lockReader(String source) {
     db.sql("select bundle_id from ouf_authorization.active_policy_bundle where singleton_key for share")
         .query(String.class).single();
-    return evaluate(principal,resource,"ouf.onboarding.configuration.read","READ",Instant.now(),ref);
+    db.sql("select source_id from ouf_onboarding.source where source_id=:s for update")
+        .param("s",source).query(String.class).single();
+  }
+
+  @Transactional
+  public void revokeMapping(PrincipalContext sender,RowAuthority.Revocation e) {
+    if (rowOwner==null || sender.actorType()!=PrincipalContext.ActorType.SERVICE
+        || !sender.tenantId().equals(e.tenant()) || e.eventId()==null || e.grant().isBlank()
+        || e.sourceId().isBlank() || e.principal().isBlank() || e.revision()<1
+        || e.effectiveAt().isAfter(Instant.now()) || !rowOwner.revoked(sender,e)) throw new SecurityException();
+    lockReader(e.sourceId());
+    int added=db.sql("""
+        insert into ouf_authorization.row_iam_revocation
+          (event_id,grant_ref,tenant_id,source_id,principal,revision,effective_at,owner_id)
+        values(:id,:g,:t,:s,:p,:v,:at,:owner) on conflict(event_id) do nothing
+        """).param("id",e.eventId()).param("g",e.grant()).param("t",e.tenant()).param("s",e.sourceId())
+        .param("p",e.principal()).param("v",e.revision()).param("at",Timestamp.from(e.effectiveAt()))
+        .param("owner",sender.servicePrincipalId()).update();
+    if (added==0) {
+      if (!db.sql("""
+          select exists(select from ouf_authorization.row_iam_revocation where event_id=:id and grant_ref=:g
+            and tenant_id=:t and source_id=:s and principal=:p and revision=:v and effective_at=:at and owner_id=:owner)
+          """).param("id",e.eventId()).param("g",e.grant()).param("t",e.tenant()).param("s",e.sourceId())
+          .param("p",e.principal()).param("v",e.revision()).param("at",Timestamp.from(e.effectiveAt()))
+          .param("owner",sender.servicePrincipalId()).query(Boolean.class).single()) throw new SecurityException();
+      return;
+    }
+    // Work from the recorded service identity, never from a recipient alias or a cached request.
+    var streams=db.sql("""
+        select distinct c.bundle_ref from ouf_onboarding.row_control_event c
+        join ouf_authorization.authorization_decision_audit a on a.decision_id=c.event_id
+        where c.operation='MAPPING_READ' and c.tenant_id=:t and c.source_id=:s and a.service_principal_id=:p
+        order by c.bundle_ref
+        """).param("t",e.tenant()).param("s",e.sourceId()).param("p",e.principal()).query(String.class).list();
+    for (String ref:streams) {
+      UUID id=UUID.randomUUID();
+      db.sql("""
+          insert into ouf_authorization.authorization_decision_audit(decision_id,decision_ref,bundle_id,
+            bundle_version,tenant_id,subject_id,service_principal_id,capability_id,operation,allowed,
+            decision_code,authentication_context_ref,decided_at)
+          select :id,:ref,bundle_id,version,:t,:p,:p,'ouf.onboarding.configuration.read','READ',false,
+            'IAM_REVOKED',:auth,:at from ouf_authorization.active_policy_bundle where singleton_key
+          """).param("id",id).param("ref","iam:"+e.eventId()).param("t",e.tenant()).param("p",e.principal())
+          .param("auth",sender.authenticationContextRef()).param("at",Timestamp.from(e.effectiveAt())).update();
+      deny(id,ref,e.principal(),e.sourceId());
+    }
+  }
+
+  private void deny(UUID audit,String ref,String reader,String source) {
+    db.sql("select ouf_onboarding.row_read_decision(:id,:ref,:reader,:source)")
+        .param("id",audit).param("reader",reader).param("ref",ref).param("source",source).query().singleRow();
   }
 
   private AuthorizationDecision evaluate(PrincipalContext principal, ResourceContext resource,
@@ -121,6 +178,23 @@ public class AuthorizationPolicyRegistry {
     ActiveBundle pointer = active().orElseThrow(() -> new IllegalStateException("no active policy bundle"));
     PolicyBundle bundle = load(pointer.bundleId(), pointer.version());
     AuthorizationDecision decision = AuthorizationPolicy.evaluate(bundle, principal, resource, capabilityId, operation, now);
+    String source=resource.attributes().get("sourceRef");
+    RowAuthority.ReadProof proof=null;
+    if (ref!=null) {
+      var revoked=db.sql("""
+          select event_id from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s
+            and principal=:p order by revision desc,event_id limit 1
+          """).param("t",principal.tenantId()).param("s",source).param("p",principal.servicePrincipalId())
+          .query(UUID.class).optional();
+      if (revoked.isPresent()) decision=new AuthorizationDecision(false,"IAM_REVOKED","iam:"+revoked.get(),
+          pointer.bundleId(),pointer.version());
+      else if (decision.allowed()) {
+        proof=rowOwner==null?null:rowOwner.read(principal,source,ref);
+        if (proof==null || proof.grant().isBlank() || proof.revision()<1 || !proof.expiresAt().isAfter(now)
+            || !proves(bundle,proof,principal,resource,capabilityId,operation,now))
+          decision=new AuthorizationDecision(false,"UNPROVEN_GRANT",decision.decisionRef(),pointer.bundleId(),pointer.version());
+      }
+    }
     UUID auditId = UUID.randomUUID();
     db.sql("""
         insert into ouf_authorization.authorization_decision_audit(
@@ -144,11 +218,49 @@ public class AuthorizationPolicyRegistry {
         .param("decidedAt", Timestamp.from(now))
         .update();
     if (ref!=null) {
-      db.sql("select ouf_onboarding.row_read_decision(:id,:ref,:reader,:source)")
-          .param("id",auditId).param("reader",principal.servicePrincipalId()).param("ref",ref)
-          .param("source",resource.attributes().get("sourceRef")).query().singleRow();
+      if (!decision.allowed()) deny(auditId,ref,principal.servicePrincipalId(),source);
+      else {
+        db.sql("""
+            insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,
+              operation,stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at,
+              fresh_until,grant_ref,grant_revision)
+            select :id,b.tenant_id,b.source_id,b.bundle_ref,'AUTHORIZATION','MAPPING_READ',
+              jsonb_build_array('MAPPING_READ',b.bundle_ref,cast(:reader as text))::text,
+              coalesce(prev.sequence,0)+1,p.onboarding_version_id,coalesce(prev.authority_version,0)+1,
+              :decision,true,:at,:expiry,:grant,:revision
+            from ouf_onboarding.row_mapping_bundle b join ouf_onboarding.published_configuration p using(publication_id)
+            left join lateral (select * from ouf_onboarding.row_control_event c where c.bundle_ref=b.bundle_ref
+                and c.stream=jsonb_build_array('MAPPING_READ',b.bundle_ref,cast(:reader as text))::text
+                order by c.sequence desc limit 1) prev on true
+            where b.bundle_ref=:ref and b.source_id=:s and b.tenant_id=:t
+              and (prev.event_id is null or prev.allowed and prev.grant_ref=:grant and prev.grant_revision<:revision)
+            """).param("id",auditId).param("reader",principal.servicePrincipalId()).param("decision",decision.decisionRef())
+            .param("at",Timestamp.from(now)).param("expiry",Timestamp.from(proof.expiresAt()))
+            .param("grant",proof.grant()).param("revision",proof.revision()).param("ref",ref).param("s",source)
+            .param("t",principal.tenantId()).update();
+        if (!db.sql("""
+            select exists(select from ouf_onboarding.row_live_decision where bundle_ref=:ref and tenant_id=:t
+              and source_id=:s and stream=jsonb_build_array('MAPPING_READ',cast(:ref as text),cast(:r as text))::text
+              and grant_ref=:g and grant_revision=:v and fresh_until<=:expiry)
+            """).param("ref",ref).param("t",principal.tenantId()).param("s",source).param("r",principal.servicePrincipalId())
+            .param("g",proof.grant()).param("v",proof.revision()).param("expiry",Timestamp.from(proof.expiresAt()))
+            .query(Boolean.class).single()) throw new SecurityException();
+      }
     }
     return decision;
+  }
+
+  private static boolean proves(PolicyBundle bundle,RowAuthority.ReadProof proof,PrincipalContext actor,
+      ResourceContext resource,String capability,String operation,Instant now) {
+    var matches=bundle.grants().stream().filter(g->g.grantId().equals(proof.grant())).toList();
+    if (matches.size()!=1 || proof.expiresAt().isAfter(matches.getFirst().validUntil())) return false;
+    var grant=matches.getFirst();
+    var constraints=grant.constraints();
+    if (constraints!=null && constraints.maxAuthenticationAgeSeconds()!=null
+        && (actor.claims()==null || actor.claims().authenticatedAt()==null || proof.expiresAt().isAfter(
+            actor.claims().authenticatedAt().plusSeconds(constraints.maxAuthenticationAgeSeconds())))) return false;
+    return AuthorizationPolicy.evaluate(new PolicyBundle(bundle.bundleId(),bundle.version(),bundle.publishedAt(),
+        bundle.capabilities(),matches),actor,resource,capability,operation,now).allowed();
   }
 
   public long decisionAuditCount(String tenantId) {

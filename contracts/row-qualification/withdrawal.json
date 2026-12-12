@@ -3,7 +3,7 @@
     "eventId": "00000000-0000-4000-8000-000000000035",
     "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
     "sourceId": "prisma-gestione",
-    "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:626f4a4048193e7b8cbda2a9462fd0621eb6ffdf3849e7213f44d07cb14a9f8a",
+    "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:403454725f85eeeeb14e7f421d1110457021428c06e5e716690a8e93b45cfa32",
     "sequence": 1,
     "version": "71b53d4d-5072-5a7c-afc7-65281131f9c5",
     "effectiveAt": "2026-01-02T00:00:00Z"
@@ -11,13 +11,13 @@
   "acks": {
     "INGESTION_RUNTIME": {
       "eventId": "00000000-0000-4000-8000-000000000035",
-      "bodyHash": "sha256:d44683fc293b614340c605efb1e13ea2d5e823acff8d2f02c4912d389dbbd428",
+      "bodyHash": "sha256:486d602c3d9b6516c3b8f4245d18c363c182958a29228c6478faf2d6caa7a6af",
       "receiptRef": "synthetic:ack:INGESTION_RUNTIME",
       "duplicate": false
     },
     "UDP": {
       "eventId": "00000000-0000-4000-8000-000000000035",
-      "bodyHash": "sha256:d44683fc293b614340c605efb1e13ea2d5e823acff8d2f02c4912d389dbbd428",
+      "bodyHash": "sha256:486d602c3d9b6516c3b8f4245d18c363c182958a29228c6478faf2d6caa7a6af",
       "receiptRef": "synthetic:ack:UDP",
       "duplicate": false
     }

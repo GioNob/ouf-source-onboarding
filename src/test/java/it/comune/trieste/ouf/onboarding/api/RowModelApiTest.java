@@ -33,6 +33,15 @@ class RowModelApiTest {
     byte[] output=(byte[])api.read(req).getBody();
     assertThat(json.readTree(output).path("analysisId").asText()).isEqualTo(batch);
     verify(service).row(actor,scope,args);
+    String exact="x".repeat(1024*1024-8); // {"x":""}
+    when(service.row(actor,scope,args)).thenReturn(java.util.Map.of("x",exact));
+    req.setContent(raw);
+    assertThat((byte[])api.read(req).getBody()).hasSize(1048576);
+    when(service.row(actor,scope,args)).thenReturn(java.util.Map.of("x",exact+"x"));
+    req.setContent(raw);
+    assertThatThrownBy(()->api.read(req))
+        .isInstanceOfSatisfying(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,
+            failure->assertThat(failure.status().value()).isEqualTo(413));
     assertThatThrownBy(() -> RowModelService.bounded(java.util.Map.of("oversize","x".repeat(1024*1024))))
         .isInstanceOf(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class);
   }

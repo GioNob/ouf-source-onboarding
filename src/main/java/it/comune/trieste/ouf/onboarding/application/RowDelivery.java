@@ -14,10 +14,22 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 final class RowDelivery {
   private final JdbcClient db;
 
-  RowDelivery(JdbcClient db) { this.db=db; }
+  private final boolean lot;
+  private final String reader;
+  RowDelivery(JdbcClient db) { this(db,null); }
+  RowDelivery(JdbcClient db,String reader) { this.db=db; this.reader=reader; this.lot=reader!=null; }
+
+  private JdbcClient.StatementSpec sql(String text) {
+    return db.sql(text.replace("{queue}",lot?"ouf_onboarding.row_lot_delivery":"ouf_onboarding.row_control_delivery"));
+  }
 
   interface Channel {
     String fingerprint(ObjectNode event,String recipient);
+    default boolean authorized(ObjectNode body) { return true; }
+    default ObjectNode dispatch(ObjectNode body,String recipient,java.util.function.BooleanSupplier valid) {
+      if (!valid.getAsBoolean()) throw new SecurityException();
+      return exchange(body,recipient,false);
+    }
     ObjectNode exchange(ObjectNode event,String recipient,boolean reconcile);
   }
 
@@ -26,56 +38,82 @@ final class RowDelivery {
     Transient(int seconds) { retryAfter=seconds; }
   }
 
-  record Claim(UUID event,String recipient,UUID fence,int attempt,ObjectNode body,String digest,String route) {}
+  record Claim(UUID event,String recipient,UUID fence,int attempt,boolean replay,ObjectNode body,String digest,String route) {}
 
   private static Claim claim(ResultSet r,int index) throws SQLException {
     var id=r.getObject("event_id",UUID.class);
-    var body=JSON.createObjectNode().put("eventId",id.toString()).put("tenant",r.getString("tenant_id"))
-        .put("sourceId",r.getString("source_id")).put("bundleRef",r.getString("bundle_ref"))
-        .put("sequence",r.getLong("sequence")).put("version",r.getString("version_id"))
-        .put("effectiveAt",r.getTimestamp("effective_at").toInstant().toString());
-    if (!"WITHDRAW".equals(r.getString("operation"))) {
-      body.put("producer",r.getString("producer")).put("operation",r.getString("operation"))
-          .put("scope",r.getString("stream")).put("authorityVersion",r.getLong("authority_version"))
-          .put("decisionRef",r.getString("decision_ref")).put("allowed",r.getBoolean("allowed"));
+    ObjectNode body;
+    if (r.getString("payload")!=null) {
+      body=parse(r.getString("payload").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      require(id.toString().equals(body.path("eventId").textValue())
+          && r.getString("tenant_id").equals(body.path("tenant").textValue())
+          && r.getString("source_id").equals(body.path("sourceId").textValue())
+          && r.getString("bundle_ref").equals(body.path("bundleRef").textValue()),"ROW_DRIFT");
+    } else {
+      body=JSON.createObjectNode().put("eventId",id.toString()).put("tenant",r.getString("tenant_id"))
+          .put("sourceId",r.getString("source_id")).put("bundleRef",r.getString("bundle_ref"))
+          .put("sequence",r.getLong("sequence")).put("version",r.getString("version_id"))
+          .put("effectiveAt",r.getTimestamp("effective_at").toInstant().toString());
+      if (!"WITHDRAW".equals(r.getString("operation"))) {
+        body.put("producer",r.getString("producer")).put("operation",r.getString("operation"))
+            .put("scope",r.getString("stream")).put("authorityVersion",r.getLong("authority_version"))
+            .put("decisionRef",r.getString("decision_ref")).put("allowed",r.getBoolean("allowed"))
+            .put("configRevision",r.getLong("config_revision")).put("withdrawalHead",r.getLong("withdrawal_head"))
+            .put("freshUntil",r.getTimestamp("fresh_until").toInstant().toString());
+      }
     }
     return new Claim(id,r.getString("recipient"),r.getObject("fence",UUID.class),
-        r.getInt("attempts"),body,r.getString("body_hash"),r.getString("route_hash"));
+        r.getInt("attempts"),r.getInt("attempts")>1 || r.getLong("session_no")>0,body,r.getString("body_hash"),r.getString("route_hash"));
   }
 
   private Optional<Claim> acquire(String recipient) {
-    // An expired lease is an ambiguous attempt. A later source sequence cannot
-    // pass a missing predecessor, even if another replica is already sending it.
-    return db.sql("""
+    String filter=lot?"""
+            and (d.attempts>0 or e.fresh_until<=clock_timestamp()
+              or exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=e.bundle_ref)
+              or exists(select from ouf_onboarding.row_control_event n where n.bundle_ref=e.bundle_ref and not n.allowed
+                and n.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:reader as text))::text)
+              or ouf_onboarding.row_lot_ready(e.bundle_ref,:reader))
+          order by
+        """:"""
+            and (e.operation='WITHDRAW' or (e.config_revision is not null and e.withdrawal_head is not null
+                 and e.fresh_until is not null))
+            and (e.sequence=1 or (not e.allowed and e.operation<>'WITHDRAW')
+              or e.allowed and not exists(select from ouf_onboarding.row_live_decision where event_id=e.event_id)
+              or exists (
+                select from ouf_onboarding.row_control_event p
+                join ouf_onboarding.row_control_delivery a using(event_id)
+                where (p.tenant_id,p.source_id,p.producer,p.stream,p.sequence)=
+                      (e.tenant_id,e.source_id,e.producer,e.stream,e.sequence-1)
+                  and a.recipient=d.recipient and a.state='ACK'))
+          order by (e.operation='WITHDRAW') desc,e.allowed,
+        """;
+    String source=lot?"ouf_onboarding.row_lot_command":"ouf_onboarding.row_control_event";
+    var statement=sql("""
         with head as (
-          select d.event_id,d.recipient from ouf_onboarding.row_control_delivery d
-          join ouf_onboarding.row_control_event e using(event_id)
+          select d.event_id,d.recipient from {queue} d
+          join %s e using(event_id)
           where d.recipient=:recipient and d.state in ('READY','PAUSED','SENDING')
             and d.due_at<=clock_timestamp()
-            and (e.sequence=1 or exists (
-              select from ouf_onboarding.row_control_event p
-              join ouf_onboarding.row_control_delivery a using(event_id)
-              where (p.tenant_id,p.source_id,p.producer,p.stream,p.sequence)=
-                    (e.tenant_id,e.source_id,e.producer,e.stream,e.sequence-1)
-                and a.recipient=d.recipient and a.state='ACK'))
-          order by (e.operation='WITHDRAW') desc,d.due_at,e.event_id
+          %s d.due_at,e.event_id
           limit 1 for update of d skip locked
         ), sending as (
-          update ouf_onboarding.row_control_delivery d set state='SENDING',fence=gen_random_uuid(),
+          update {queue} d set state='SENDING',fence=gen_random_uuid(),
             attempts=attempts+1,first_at=coalesce(first_at,clock_timestamp()),
             due_at=clock_timestamp()+interval '60 seconds'
           from head h where (d.event_id,d.recipient)=(h.event_id,h.recipient)
             and attempts<128 and (first_at is null or first_at+interval '24 hours'>clock_timestamp()+interval '60 seconds')
           returning d.*
         )
-        select s.*,e.* from sending s join ouf_onboarding.row_control_event e using(event_id)
-        """).param("recipient",recipient).query(RowDelivery::claim).optional();
+        select s.*,e.* %s from sending s join %s e using(event_id)
+        """.formatted(source,filter,lot?"":", null::text payload",source)).param("recipient",recipient);
+    if (lot) statement.param("reader",reader);
+    return statement.query(RowDelivery::claim).optional();
   }
 
   boolean step(String recipient,Channel channel) {
     if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("ROW_DELIVERY_TX");
-    db.sql("""
-        update ouf_onboarding.row_control_delivery set state='EXHAUSTED',reason='BUDGET',fence=null
+    sql("""
+        update {queue} set state='EXHAUSTED',reason='BUDGET',fence=null
         where recipient=:recipient and state in ('READY','SENDING','PAUSED')
           and (state<>'SENDING' or due_at<=clock_timestamp())
           and (attempts>=128 or first_at+interval '24 hours'<=greatest(due_at,clock_timestamp())+interval '60 seconds')
@@ -90,13 +128,29 @@ final class RowDelivery {
       var route=channel.fingerprint(c.body,recipient);
       require(route!=null && route.matches("sha256:[0-9a-f]{64}")
           && (c.digest==null || digest.equals(c.digest) && route.equals(c.route)),"ROW_DRIFT");
-      if (!current(c,digest,route)) throw new SecurityException();
-      // Even on crash after a successful commit, look up the original key first.
-      ack=channel.exchange(c.body.deepCopy(),recipient,c.attempt>1);
-      if (c.attempt>1 && missing(ack,c.event,digest)) {
-        if (!current(c,digest,route)) throw new SecurityException();
-        ack=channel.exchange(c.body.deepCopy(),recipient,false);
+      if (fenced(c,"update {queue} set body_hash=:digest,route_hash=:route")
+          .param("digest",digest).param("route",route).update()!=1) return true;
+      // A lookup is read-only even when the original authority is no longer live.
+      boolean lookup=c.replay || !current(c);
+      if (lookup) {
+        ack=channel.exchange(c.body.deepCopy(),recipient,true);
+        if (missing(ack,c.event,digest)) {
+          if (!current(c)) {
+            fenced(c,"""
+                update {queue} set state='BLOCKED',reason='SUPERSEDED_ABSENT',
+                  absent_at=clock_timestamp(),fence=null
+                """).update();
+            return true;
+          }
+        } else {
+          verifyAck(ack,c.event,digest);
+          require(ack.get("duplicate").booleanValue(),"ROW_ACK");
+          acknowledge(c,ack,true);
+          return true;
+        }
       }
+      if (!channel.authorized(c.body.deepCopy())) throw new SecurityException();
+      ack=channel.dispatch(c.body.deepCopy(),recipient,()->current(c));
       verifyAck(ack,c.event,digest);
     } catch (Transient outage) {
       pause(c,outage.retryAfter);
@@ -105,11 +159,15 @@ final class RowDelivery {
       pause(c,-1);
       return true;
     }
-    fenced(c,"""
-        update ouf_onboarding.row_control_delivery set state='ACK',fence=null,reason=null,
-          ack_at=clock_timestamp(),duplicate=:dup,receipt_ref=:ref
-        """).param("dup",ack.get("duplicate").booleanValue()).param("ref",ack.get("receiptRef").asText()).update();
+    acknowledge(c,ack,false);
     return true;
+  }
+
+  private void acknowledge(Claim c,ObjectNode ack,boolean recovered) {
+    fenced(c,"""
+        update {queue} set state='ACK',recovered=:recovered,fence=null,reason=null,
+          ack_at=clock_timestamp(),duplicate=:dup,receipt_ref=:ref
+        """).param("recovered",recovered).param("dup",ack.get("duplicate").booleanValue()).param("ref",ack.get("receiptRef").asText()).update();
   }
 
   private static boolean missing(ObjectNode reply,UUID id,String digest) {
@@ -124,32 +182,24 @@ final class RowDelivery {
         "ROW_ACK");
   }
 
-  private boolean current(Claim c,String digest,String route) {
-    return fenced(c,"update ouf_onboarding.row_control_delivery set body_hash=:digest,route_hash=:route", """
-        and exists (
-          select from ouf_onboarding.row_control_event e where e.event_id=:id and (not e.allowed or (
-            not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=e.bundle_ref)
-            and exists(select from ouf_onboarding.row_mapping_bundle b
-                join ouf_onboarding.published_configuration p using(publication_id,source_id)
-                join ouf_onboarding.source s on s.source_id=b.source_id
-                join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.onboarding_version_id
-                where b.bundle_ref=e.bundle_ref and b.tenant_id=e.tenant_id and b.source_id=e.source_id
-                  and v.onboarding_version_id=e.version_id and v.state='ACTIVE' and p.active and s.status<>'DISABLED')
-            and not exists(select from ouf_onboarding.row_control_event newer
-                where newer.stream=e.stream and newer.tenant_id=e.tenant_id and newer.source_id=e.source_id
-                  and newer.producer=e.producer and newer.sequence>e.sequence)
-            and (e.producer='ONBOARDING' or exists(
-                select from ouf_authorization.authorization_decision_audit a
-                join ouf_authorization.active_policy_bundle p on (p.bundle_id,p.version)=(a.bundle_id,a.bundle_version)
-                where a.decision_id=e.event_id and a.allowed and a.decision_ref=e.decision_ref and p.singleton_key))
-          )))
-        """).param("digest",digest).param("route",route).update()==1;
+  private boolean current(Claim c) {
+    String condition=lot?"""
+        and exists (select from ouf_onboarding.row_lot_command j
+          where j.event_id=:id and j.fresh_until>clock_timestamp()
+            and ouf_onboarding.row_lot_ready(j.bundle_ref,:reader))
+        """:"""
+        and exists (select from ouf_onboarding.row_control_event e where e.event_id=:id and
+          (not e.allowed or exists(select from ouf_onboarding.row_live_decision where event_id=:id)))
+        """;
+    var check=fenced(c,"select count(*) from {queue}",condition);
+    if (lot) check.param("reader",reader);
+    return check.query(Integer.class).single()==1;
   }
 
   private JdbcClient.StatementSpec fenced(Claim c,String sql) { return fenced(c,sql,""); }
 
   private JdbcClient.StatementSpec fenced(Claim c,String sql,String extra) {
-    return db.sql(sql+" "+"""
+    return sql(sql+" "+"""
          where event_id=:id and recipient=:r and state='SENDING' and fence=:f and due_at>clock_timestamp()
         """+extra).param("id",c.event).param("r",c.recipient).param("f",c.fence);
   }
@@ -158,7 +208,7 @@ final class RowDelivery {
     int base=switch (c.attempt) { case 1->5; case 2->15; case 3->60; case 4->300; default->900; };
     int seconds=Math.max(retryAfter,base+ThreadLocalRandom.current().nextInt(base/5+1));
     fenced(c,"""
-        update ouf_onboarding.row_control_delivery set fence=null,
+        update {queue} set fence=null,
           state=case when :blocked then 'BLOCKED' when attempts>=128 or
             first_at+interval '24 hours'<=clock_timestamp()+make_interval(secs=>:delay)+interval '60 seconds'
             then 'EXHAUSTED' else 'PAUSED' end,

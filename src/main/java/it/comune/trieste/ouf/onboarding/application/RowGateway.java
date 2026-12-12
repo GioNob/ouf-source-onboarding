@@ -5,42 +5,37 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.*;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
 import java.util.*;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 @Component
 @ConditionalOnProperty(name={"ouf.onboarding.row-model.enabled","ouf.onboarding.row-model.v2-enabled"},havingValue="true")
 class RowGateway implements RowDistinctEvidence {
-  private final RowSemantic transport;
-  private final String ingestion,udp,distinct,token;
+  static final String CHECK_I="ouf.ingestion.mapping.check";
+  static final String CHECK_U="ouf.udp.mapping.check";
+  static final String DISTINCT="ouf.ingestion.lot-distinct.read";
+  private final RowControlGateway transport;
 
-  RowGateway(RowSemantic transport,
-      @Value("${ouf.onboarding.row-model.ingestion-check-url:}") String ingestion,
-      @Value("${ouf.onboarding.row-model.udp-check-url:}") String udp,
-      @Value("${ouf.onboarding.row-model.distinct-url:}") String distinct,
-      @Value("${ouf.onboarding.row-model.token-file:}") String token) {
-    this.transport=transport;
-    this.ingestion=ingestion;
-    this.udp=udp;
-    this.distinct=distinct;
-    this.token=token;
-  }
+  RowGateway(Optional<RowControlGateway> transport) { this.transport=transport.orElse(null); }
 
   ArrayNode attest(String tenant,ObjectNode candidate) {
-    require(!ingestion.isBlank() && !udp.isBlank() && !ingestion.equals(udp),"ROW_COMPATIBILITY");
+    var source=candidate.at("/mapping/scope/sourceId").asText();
+    require(transport!=null && !source.isBlank() && tenant.equals(candidate.at("/mapping/scope/tenant").asText())
+        && !candidate.path("evidence").has("attestations"),"ROW_COMPATIBILITY");
     var proofs=JSON.createArrayNode();
-    proofs.add(transport.post(tenant,"ouf.ingestion.mapping.check",ingestion,candidate,token,"ingestion",true));
+    proofs.add(transport.check(tenant,source,"INGESTION_RUNTIME","CHECK",candidate));
     require("INGESTION_RUNTIME".equals(proofs.at("/0/consumer").asText())
         && proofs.at("/0/compatible").isBoolean() && proofs.at("/0/compatible").booleanValue(),"ROW_COMPATIBILITY");
-    proofs.add(transport.post(tenant,"ouf.udp.mapping.check",udp,candidate,token,"udp",true));
+    proofs.add(transport.check(tenant,source,"UDP","CHECK",candidate));
     require("UDP".equals(proofs.at("/1/consumer").asText()),"ROW_COMPATIBILITY");
     verify(proofs,candidate.required("mapping"));
     return proofs;
   }
 
   static void verify(JsonNode proofs,JsonNode mapping) {
-    require(proofs!=null && proofs.isArray() && proofs.size()==2,"ROW_COMPATIBILITY");
+    require(proofs!=null && proofs.isArray() && proofs.size()==2
+        && "INGESTION_RUNTIME".equals(proofs.at("/0/consumer").textValue())
+        && "UDP".equals(proofs.at("/1/consumer").textValue()),"ROW_COMPATIBILITY");
     var consumers=new HashSet<>(List.of("INGESTION_RUNTIME","UDP"));
     var refs=new HashSet<String>();
     for (var proof:proofs) {
@@ -59,12 +54,12 @@ class RowGateway implements RowDistinctEvidence {
   @Override public Optional<ArrayNode> authorized(PrincipalContext actor,JsonNode event,JsonNode review,JsonNode codelist) {
     if (actor.actorType()!=PrincipalContext.ActorType.HUMAN || !actor.scopes().contains(RowExchange.READ)
         || !actor.tenantId().equals(event.at("/lot/scope/tenant").asText())) throw new SecurityException();
-    require(!distinct.isBlank() && !distinct.equals(ingestion) && !distinct.equals(udp),"VALUE_EVIDENCE_MISSING");
+    require(transport!=null,"VALUE_EVIDENCE_MISSING");
     var request=JSON.createObjectNode();
     for (String k:List.of("lot","outcomeHash")) request.set(k,event.required(k));
     for (String k:List.of("field","distinctRef","distinctHash")) request.set(k,review.required(k));
     for (String k:List.of("criterion","period")) request.set(k,codelist.required(k));
-    var reply=transport.post(actor.tenantId(),"ouf.ingestion.lot-distinct.read",distinct,request,token,"ingestion",true);
+    var reply=transport.check(actor.tenantId(),event.at("/lot/scope/sourceId").asText(),"INGESTION_RUNTIME","DISTINCT",request);
     require(reply.size()==4 && reply.path("values").isArray(),"VALUE_EVIDENCE_MISSING");
     for (String k:List.of("field","distinctRef","distinctHash"))
       require(review.get(k).equals(reply.get(k)),"VALUE_EVIDENCE_MISSING");

@@ -8,7 +8,7 @@
       "sourceKind": "EXTERNAL_API",
       "acquisitionMode": "PULL"
     },
-    "bindingRef": "synthetic:binding",
+    "bindingRef": "gateway://sources/synthetic",
     "extractionProfileRef": "onboarding://extraction-profiles/synthetic-profile/versions/1",
     "extractionProfile": {
       "profileId": "synthetic-profile",
@@ -20,7 +20,31 @@
           "profileVersion": 1,
           "unitRef": "collection:0",
           "schemaHash": "sha256:c4b727d89182c79f0f658dd94bbb9c72733c7af8c09eb25839de83548ef1e962"
-        }
+        },
+        "apiProfileId": "a1f0ebe3-d01f-5132-9bbc-379e87f73c1c",
+        "bindingRef": "gateway://sources/synthetic",
+        "collection": "moduli"
+      },
+      "sync": {
+        "mode": "SNAPSHOT",
+        "pageSize": 1,
+        "pollInterval": "PT1H",
+        "lookback": null,
+        "clockMargin": "PT0S",
+        "revisionFrom": "REVISION",
+        "maxInFlightPages": 1,
+        "massDeletionGuard": 10,
+        "reconcileEvery": null,
+        "bootstrap": "SNAPSHOT",
+        "deletions": "SNAPSHOT",
+        "deltaModes": [
+          "SNAPSHOT"
+        ],
+        "retention": "P1D",
+        "retainedFrom": null,
+        "epoch": "synthetic",
+        "schemaVersion": "prisma-projection-1",
+        "fieldsSha256": "12257b12d49b6229ca337f46915541c1891ede10fb98d67f1ee9332221b10319"
       },
       "projection": {
         "MOD": [
@@ -31,25 +55,142 @@
         ]
       },
       "runtime": {
+        "unitKind": "COLLECTION",
+        "unitRef": "collection:0",
+        "recordModel": "ONE_ITEM_ONE_SOURCE_OBJECT",
+        "readParameters": {
+          "api": {
+            "collection": "moduli",
+            "deltaMode": "SNAPSHOT",
+            "pageSize": 1,
+            "schemaVersion": "prisma-projection-1",
+            "fieldsSha256": "12257b12d49b6229ca337f46915541c1891ede10fb98d67f1ee9332221b10319"
+          }
+        },
         "execution": {
           "sourceSchemaRef": "synthetic:schema:attesa",
-          "authorityPolicyRef": "synthetic:policy"
+          "authorityPolicyRef": "synthetic:policy",
+          "adapterProfileRef": "adapter://vertical-source/1",
+          "acquisitionMode": "VERTICAL_SOURCE_V1",
+          "adapterId": "vertical-source-v1",
+          "adapterRuntimeVersion": "1.0.0",
+          "sourceSchemaId": "prisma-gestione",
+          "sourceSchemaVersion": "prisma-projection-1",
+          "observationPolicy": "ACQUISITION_TIME",
+          "maxRows": 10000,
+          "maxColumns": 1024,
+          "maxCellChars": 65536,
+          "mappingRefs": [
+            "synthetic"
+          ],
+          "semanticPublicationSetRef": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "readParameters": {
+            "api": {
+              "collection": "moduli",
+              "deltaMode": "SNAPSHOT",
+              "pageSize": 1,
+              "schemaVersion": "prisma-projection-1",
+              "fieldsSha256": "12257b12d49b6229ca337f46915541c1891ede10fb98d67f1ee9332221b10319"
+            }
+          }
         },
         "udp": {
           "materialization": {
-            "policyRef": "synthetic:policy"
+            "policyRef": "synthetic:policy",
+            "properties": [
+              {
+                "propertyIri": "urn:fixture:prisma:sigla",
+                "sourceField": "urn:fixture:prisma:sigla",
+                "datatype": "http://www.w3.org/2001/XMLSchema#string",
+                "accessLabel": "OPEN",
+                "authorityOrder": [
+                  "prisma-gestione"
+                ]
+              },
+              {
+                "propertyIri": "urn:fixture:prisma:tono",
+                "sourceField": "urn:fixture:prisma:tono",
+                "datatype": "http://www.w3.org/2001/XMLSchema#string",
+                "accessLabel": "OPEN",
+                "authorityOrder": [
+                  "prisma-gestione"
+                ]
+              },
+              {
+                "propertyIri": "urn:fixture:prisma:codiceEnte",
+                "sourceField": "urn:fixture:prisma:codiceEnte",
+                "datatype": "http://www.w3.org/2001/XMLSchema#string",
+                "accessLabel": "OPEN",
+                "authorityOrder": [
+                  "prisma-gestione"
+                ]
+              },
+              {
+                "propertyIri": "urn:fixture:prisma:nomeEnte",
+                "sourceField": "urn:fixture:prisma:nomeEnte",
+                "datatype": "http://www.w3.org/2001/XMLSchema#string",
+                "accessLabel": "OPEN",
+                "authorityOrder": [
+                  "prisma-gestione"
+                ]
+              }
+            ],
+            "checkpointInterval": 1,
+            "bitemporalProperties": []
           }
         }
       }
     },
     "syncProfile": {
-      "mode": "FULL_SNAPSHOT"
+      "bootstrap": "FULL_SNAPSHOT",
+      "incremental": "SNAPSHOT_DIFF",
+      "pageSize": 1,
+      "pollInterval": "PT1H",
+      "retryBackoffSeconds": [
+        5,
+        15,
+        60,
+        300,
+        900
+      ],
+      "operationalPolicy": {
+        "timeZone": "UTC",
+        "misfireToleranceSeconds": 60,
+        "sourceTimeoutSeconds": 30,
+        "maxRetryAttempts": 128,
+        "maxRetryElapsedSeconds": 86400,
+        "incidentDedupWindowSeconds": 900,
+        "operationalRetentionDays": 30,
+        "operationalVisibilityClass": "INTERNAL"
+      }
     },
     "changeRepresentationProfile": {
       "mode": "FULL_SNAPSHOT"
     },
     "dataAccessPolicies": [
       {
+        "scope": "PROPERTY",
+        "target": "urn:fixture:prisma:sigla",
+        "label": "OPEN"
+      },
+      {
+        "scope": "PROPERTY",
+        "target": "urn:fixture:prisma:tono",
+        "label": "OPEN"
+      },
+      {
+        "scope": "PROPERTY",
+        "target": "urn:fixture:prisma:codiceEnte",
+        "label": "OPEN"
+      },
+      {
+        "scope": "PROPERTY",
+        "target": "urn:fixture:prisma:nomeEnte",
+        "label": "OPEN"
+      },
+      {
+        "scope": "RELATIONSHIP",
+        "target": "urn:fixture:prisma:gestitoDa",
         "label": "OPEN"
       }
     ],
@@ -59,6 +200,7 @@
     "semanticMapping": {
       "mappingId": "synthetic",
       "sourceType": {
+        "sourceId": "prisma-gestione",
         "typeCode": "MOD"
       },
       "semanticRefs": [
@@ -93,9 +235,9 @@
     "createdFromOnboardingVersion": "71b53d4d-5072-5a7c-afc7-65281131f9c5",
     "effectiveFrom": "2026-01-01T00:00:00.000000000Z",
     "activatedAt": "2026-01-01T00:00:00.000000000Z",
-    "configurationHash": "sha256:a84327907208c6a873dea6a71f4b58e1567d57b2bd0ba57b9c4874acb42566df",
+    "configurationHash": "sha256:71e7d0e0061010c3dcccde804236a5c33d5f9af84af4df7ece4704187a560d2f",
     "status": "ACTIVE",
-    "checksum": "sha256:626f4a4048193e7b8cbda2a9462fd0621eb6ffdf3849e7213f44d07cb14a9f8a"
+    "checksum": "sha256:403454725f85eeeeb14e7f421d1110457021428c06e5e716690a8e93b45cfa32"
   },
   "mapping": {
     "contract": "ouf.mapping-bundle.v1",
@@ -352,11 +494,11 @@
       "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
       "sourceId": "prisma-gestione",
       "typeCode": "MOD",
-      "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:626f4a4048193e7b8cbda2a9462fd0621eb6ffdf3849e7213f44d07cb14a9f8a",
+      "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:403454725f85eeeeb14e7f421d1110457021428c06e5e716690a8e93b45cfa32",
       "bundleVersion": "1"
     },
     "onboardingVersionId": "71b53d4d-5072-5a7c-afc7-65281131f9c5",
-    "configurationHash": "sha256:a84327907208c6a873dea6a71f4b58e1567d57b2bd0ba57b9c4874acb42566df",
+    "configurationHash": "sha256:71e7d0e0061010c3dcccde804236a5c33d5f9af84af4df7ece4704187a560d2f",
     "configRevision": 3,
     "generation": "synthetic:release",
     "authorityPolicyRef": "synthetic:policy",
@@ -393,7 +535,7 @@
         "UNUSABLE_IDENTITY"
       ]
     },
-    "bundleHash": "sha256:4352b5c8c226945d09c921f1a04b9ea52106c4e88837152af292ce303f3bc5c1"
+    "bundleHash": "sha256:d5133badd1b31468be8833ff727d49e45709419b20f467570bb8a5bea89370d1"
   },
   "evidence": {
     "contracts": [
@@ -847,38 +989,38 @@
       "challengeId": "00000000-0000-4000-8000-000000000034",
       "onboardingVersionId": "71b53d4d-5072-5a7c-afc7-65281131f9c5",
       "configRevision": 3,
-      "configurationHash": "sha256:a84327907208c6a873dea6a71f4b58e1567d57b2bd0ba57b9c4874acb42566df"
+      "configurationHash": "sha256:71e7d0e0061010c3dcccde804236a5c33d5f9af84af4df7ece4704187a560d2f"
     },
     "scope": {
       "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
       "sourceId": "prisma-gestione",
       "typeCode": "MOD",
-      "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:626f4a4048193e7b8cbda2a9462fd0621eb6ffdf3849e7213f44d07cb14a9f8a",
+      "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:403454725f85eeeeb14e7f421d1110457021428c06e5e716690a8e93b45cfa32",
       "bundleVersion": "1"
     },
-    "bundleHash": "sha256:4352b5c8c226945d09c921f1a04b9ea52106c4e88837152af292ce303f3bc5c1",
+    "bundleHash": "sha256:d5133badd1b31468be8833ff727d49e45709419b20f467570bb8a5bea89370d1",
     "onboardingVersionId": "71b53d4d-5072-5a7c-afc7-65281131f9c5",
     "configRevision": 3,
-    "configurationHash": "sha256:a84327907208c6a873dea6a71f4b58e1567d57b2bd0ba57b9c4874acb42566df",
+    "configurationHash": "sha256:71e7d0e0061010c3dcccde804236a5c33d5f9af84af4df7ece4704187a560d2f",
     "generation": "synthetic:release",
     "authorityPolicyRef": "synthetic:policy",
     "changeRepresentationProfile": "FULL_SNAPSHOT",
     "attestations": [
       {
         "consumer": "INGESTION_RUNTIME",
-        "attestationRef": "synthetic:INGESTION_RUNTIME",
-        "configurationHash": "sha256:a84327907208c6a873dea6a71f4b58e1567d57b2bd0ba57b9c4874acb42566df",
+        "attestationRef": "synthetic:INGESTION_RUNTIME:sha256:abd8362070869b5e887372f90697a5bed5ccf4dbc781a427fc567e988f988e9b",
+        "configurationHash": "sha256:71e7d0e0061010c3dcccde804236a5c33d5f9af84af4df7ece4704187a560d2f",
         "configRevision": 3,
-        "bundleHash": "sha256:4352b5c8c226945d09c921f1a04b9ea52106c4e88837152af292ce303f3bc5c1",
+        "bundleHash": "sha256:d5133badd1b31468be8833ff727d49e45709419b20f467570bb8a5bea89370d1",
         "compatible": true,
         "expiresAt": "2099-01-01T00:00:00Z"
       },
       {
         "consumer": "UDP",
-        "attestationRef": "synthetic:UDP",
-        "configurationHash": "sha256:a84327907208c6a873dea6a71f4b58e1567d57b2bd0ba57b9c4874acb42566df",
+        "attestationRef": "synthetic:UDP:sha256:abd8362070869b5e887372f90697a5bed5ccf4dbc781a427fc567e988f988e9b",
+        "configurationHash": "sha256:71e7d0e0061010c3dcccde804236a5c33d5f9af84af4df7ece4704187a560d2f",
         "configRevision": 3,
-        "bundleHash": "sha256:4352b5c8c226945d09c921f1a04b9ea52106c4e88837152af292ce303f3bc5c1",
+        "bundleHash": "sha256:d5133badd1b31468be8833ff727d49e45709419b20f467570bb8a5bea89370d1",
         "compatible": true,
         "expiresAt": "2099-01-01T00:00:00Z"
       }

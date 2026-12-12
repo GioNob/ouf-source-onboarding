@@ -17,44 +17,65 @@ import org.springframework.boot.ssl.SslBundles;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.security.oauth2.jwt.*;
 
 /** Private outbound only. May drain withdrawals even after admission has closed. */
 @Component
 @ConditionalOnProperty(name="ouf.onboarding.row-control.enabled",havingValue="true")
 final class RowControlGateway implements RowDelivery.Channel {
   record Key(String tenant,String source,String producer,String recipient,String operation) {}
-  record Route(URI post,URI lookup,Path credential,String fingerprint,HttpClient http) {}
+  record Route(URI post,URI lookup,Path credential,String fingerprint,HttpClient http,Key key,String client,String scope) {}
+  private final JwtDecoder decoder;
+  private final String issuer,audience;
   private final Map<Key,Route> routes=new HashMap<>();
-  private final RowDelivery delivery;
+  private final RowDelivery delivery,lots;
+  @org.springframework.beans.factory.annotation.Autowired(required=false) private RowLotCommands.Owner owner;
+  @org.springframework.beans.factory.annotation.Autowired private SourceApiRecovery recovery;
   private final Set<String> busy=ConcurrentHashMap.newKeySet();
   private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowControlGateway.class);
 
   RowControlGateway(JdbcClient db,SslBundles ssl,
+      @Value("${ouf.onboarding.row-control.issuer}") String issuer,
+      @Value("${ouf.onboarding.row-control.audience}") String audience,
+      @Value("${ouf.onboarding.row-control.issuer-public-key}") String publicKeyFile,
+      @Value("${ouf.onboarding.row-model.udp-client:}") String udpReader,
       @Value("${ouf.onboarding.row-control.routes-file}") String file) throws IOException {
+    this.issuer=issuer;
+    this.audience=audience;
+    require(!issuer.isBlank() && !audience.isBlank(),"ROW_IDENTITY");
+    try {
+      var pem=Files.readString(Path.of(publicKeyFile),StandardCharsets.US_ASCII)
+          .replace("-----BEGIN PUBLIC KEY-----","").replace("-----END PUBLIC KEY-----","").replaceAll("\\s","");
+      var spec=new java.security.spec.X509EncodedKeySpec(Base64.getDecoder().decode(pem));
+      var rsa=(java.security.interfaces.RSAPublicKey)java.security.KeyFactory.getInstance("RSA").generatePublic(spec);
+      decoder=NimbusJwtDecoder.withPublicKey(rsa).build();
+    } catch (java.security.GeneralSecurityException invalid) { throw new IllegalStateException("ROW_IDENTITY"); }
     delivery=new RowDelivery(db);
+    lots=new RowDelivery(db,udpReader);
     ObjectNode profile;
     try (var in=Files.newInputStream(Path.of(file))) { profile=parse(in.readNBytes(MAX_BYTES+1)); }
     require(profile.size()==1 && profile.path("routes").isArray() && !profile.path("routes").isEmpty(),"ROW_ROUTE");
     var owners=new HashMap<String,String>();
     var clients=new HashMap<String,HttpClient>();
-    var grants=new HashMap<String,String>();
+    var keysSeen=new HashSet<String>();
     for (var item:profile.get("routes")) {
-      require(item.isObject() && item.size()==10,"ROW_ROUTE");
-      for (String field:List.of("tenant","sourceId","producer","recipient","operation","url","lookupUrl",
+      require(item.isObject() && (item.size()==10 || item.size()==11),"ROW_ROUTE");
+      for (String field:List.of("tenant","sourceId","producer","recipient","operation","url","clientId",
           "sslBundle","tokenFile","scope"))
         require(item.path(field).isTextual() && !item.path(field).asText().isBlank(),"ROW_ROUTE");
       String producer=item.get("producer").asText(),recipient=item.get("recipient").asText();
       String operation=item.get("operation").asText(),bundle=item.get("sslBundle").asText();
-      require(Set.of("INGESTION_RUNTIME","UDP").contains(recipient)
-          && ("AUTHORIZATION".equals(producer) && "MAPPING_READ".equals(operation)
-          || "ONBOARDING".equals(producer) && Set.of("WITHDRAW","PUBLISH").contains(operation)),"ROW_ROUTE");
       Key key=new Key(item.get("tenant").asText(),item.get("sourceId").asText(),producer,recipient,operation);
-      var token=Path.of(item.get("tokenFile").asText()).toAbsolutePath().normalize();
-      var grant=canonical(JSON.createArrayNode().add(key.tenant).add(key.source).add(producer).add(recipient)
-          .add(item.get("scope").asText()));
-      require(grant.equals(grants.computeIfAbsent(token.toString(),unused->grant)),"ROW_SCOPE");
-      for (var identity:List.of("tls:"+bundle,"token:"+token))
-        require(producer.equals(owners.computeIfAbsent(identity,k->producer)),"ROW_IDENTITY");
+      var token=Path.of(item.get("tokenFile").asText()).toRealPath();
+      var post=endpoint(item.get("url").asText());
+      boolean read=Set.of("CHECK","DISTINCT").contains(operation);
+      var lookup=read?null:endpoint(item.required("lookupUrl").asText());
+      require(item.size()==(read?10:11) && (!read || !item.has("lookupUrl")),"ROW_ROUTE");
+      validate(key,post,lookup,item.get("scope").asText());
+      for (var identity:List.of("tls:"+bundle,"token:"+token,"client:"+item.get("clientId").asText()))
+        require(owners.putIfAbsent(identity,operation)==null,"ROW_IDENTITY");
+      var fingerprint=item.deepCopy();
+      ((ObjectNode)fingerprint).put("issuer",issuer).put("audience",audience);
       var http=clients.computeIfAbsent(bundle,name->{
         var tls=ssl.getBundle(name);
         require(tls.getStores().getKeyStore()!=null && tls.getStores().getTrustStore()!=null,"ROW_TLS");
@@ -65,7 +86,8 @@ final class RowControlGateway implements RowDelivery.Channel {
             var certificate=(java.security.cert.X509Certificate)store.getCertificate(alias);
             certificate.checkValidity();
             String publicKey=Base64.getEncoder().encodeToString(certificate.getPublicKey().getEncoded());
-            require(producer.equals(owners.computeIfAbsent("key:"+publicKey,k->producer)),"ROW_IDENTITY");
+            require(keysSeen.add(publicKey),"ROW_IDENTITY");
+            ((ObjectNode)fingerprint).put("publicKey",publicKey);
             keys++;
           }
           require(keys==1,"ROW_TLS");
@@ -73,20 +95,48 @@ final class RowControlGateway implements RowDelivery.Channel {
         return HttpClient.newBuilder().sslContext(tls.createSslContext()).followRedirects(HttpClient.Redirect.NEVER)
             .connectTimeout(Duration.ofSeconds(4)).build();
       });
-      var post=endpoint(item.get("url").asText());
-      var lookup=endpoint(item.get("lookupUrl").asText());
-      require(!post.equals(lookup) && routes.putIfAbsent(key,new Route(post,lookup,token,hash(item),http))==null,"ROW_ROUTE");
-    }
-    for (var key:routes.keySet()) {
-      var other="UDP".equals(key.recipient)?"INGESTION_RUNTIME":"UDP";
-      var route=routes.get(new Key(key.tenant,key.source,key.producer,other,key.operation));
-      require(route!=null && !route.post.equals(routes.get(key).post) && !route.lookup.equals(routes.get(key).lookup),"ROW_ROUTE");
+      require(routes.putIfAbsent(key,new Route(post,lookup,token,hash(fingerprint),http,key,
+          item.get("clientId").asText(),item.get("scope").asText()))==null,"ROW_ROUTE");
     }
   }
 
+  static void validate(Key key,URI post,URI lookup,String scope) {
+    require(Set.of("INGESTION_RUNTIME","UDP").contains(key.recipient),"ROW_ROUTE");
+    String to="UDP".equals(key.recipient)?"udp":"ingestion";
+    String from=Set.of("MAPPING_READ","DECISION").contains(key.operation)?"AUTHORIZATION":"ONBOARDING";
+    require(from.equals(key.producer),"ROW_ROUTE");
+    String base="/api/internal/v1/"+to+"/";
+    String actor=from.toLowerCase(Locale.ROOT);
+    String expected;
+    switch (key.operation) {
+      case "CHECK","DISTINCT" -> {
+        boolean check="CHECK".equals(key.operation);
+        require(lookup==null && (check || to.equals("ingestion")),"ROW_ROUTE");
+        base+=check?"mapping-compatibility":"lot-distinct/resolve";
+        expected=check?(to.equals("udp")?RowGateway.CHECK_U:RowGateway.CHECK_I):RowGateway.DISTINCT;
+      }
+      case "INSTALL","DECISION" -> {
+        require(to.equals("udp") && lookup!=null,"ROW_ROUTE");
+        String kind=key.operation.toLowerCase(Locale.ROOT);
+        base+="lot-control/"+from+"/"+kind;
+        expected="ouf.udp.lot."+actor+"."+kind;
+      }
+      case "PUBLISH","MAPPING_READ","WITHDRAW" -> {
+        require(lookup!=null,"ROW_ROUTE");
+        String kind="WITHDRAW".equals(key.operation)?"withdrawals":"decisions";
+        base+="row-model/"+actor+"/"+kind;
+        expected="ouf."+to+"."+actor+"."+kind+".write";
+      }
+      default -> throw new IllegalArgumentException("ROW_ROUTE");
+    }
+    require(expected.equals(scope) && base.equals(post.getRawPath())
+        && (lookup==null || lookup.equals(URI.create(post+"/lookup"))),"ROW_ROUTE");
+  }
+
   void requireRoutes(String tenant,String source) {
+    require(routes.containsKey(new Key(tenant,source,"ONBOARDING","UDP","INSTALL")),"ROW_ROUTE");
     for (String recipient:List.of("INGESTION_RUNTIME","UDP")) {
-      for (String operation:List.of("WITHDRAW","PUBLISH","MAPPING_READ")) {
+      for (String operation:List.of("WITHDRAW","PUBLISH","MAPPING_READ","CHECK")) {
         String owner="MAPPING_READ".equals(operation)?"AUTHORIZATION":"ONBOARDING";
         require(routes.containsKey(new Key(tenant,source,owner,recipient,operation)),"ROW_ROUTE");
       }
@@ -104,7 +154,7 @@ final class RowControlGateway implements RowDelivery.Channel {
   void poll() {
     for (String recipient:List.of("INGESTION_RUNTIME","UDP")) {
       if (busy.add(recipient)) Thread.startVirtualThread(()->{
-        try { delivery.step(recipient,this); }
+        try { if (!delivery.step(recipient,this) && "UDP".equals(recipient)) lots.step(recipient,this); }
         catch (RuntimeException unavailable) { LOG.warn("ROW_DELIVERY_UNAVAILABLE recipient={}",recipient); }
         finally { busy.remove(recipient); }
       });
@@ -113,17 +163,53 @@ final class RowControlGateway implements RowDelivery.Channel {
 
   private Route route(ObjectNode body,String recipient) {
     var key=new Key(body.required("tenant").asText(),body.required("sourceId").asText(),
-        body.path("producer").asText("ONBOARDING"),recipient,body.path("operation").asText("WITHDRAW"));
+        body.has("disposition")?"AUTHORIZATION":body.path("producer").asText("ONBOARDING"),recipient,
+        body.has("candidate")?"INSTALL":body.has("disposition")?"DECISION":body.path("operation").asText("WITHDRAW"));
     return Objects.requireNonNull(routes.get(key));
+  }
+
+  @Override public boolean authorized(ObjectNode body) {
+    if (body.has("disposition")) return owner!=null && RowLotCommands.approved(owner,body).isAfter(java.time.Instant.now());
+    if (body.has("candidate")) {
+      var candidate=body.required("candidate");
+      RowGateway.verify(candidate.at("/evidence/attestations"),candidate.required("mapping"));
+      return owner!=null && owner.current(body.deepCopy());
+    }
+    return true;
+  }
+
+  ObjectNode check(String tenant,String source,String recipient,String operation,ObjectNode body) {
+    require(Set.of("CHECK","DISTINCT").contains(operation),"ROW_ROUTE");
+    var key=new Key(tenant,source,"ONBOARDING",recipient,operation);
+    var route=Objects.requireNonNull(routes.get(key));
+    return recovery.fetch(tenant,"row-model:"+recipient,operation+":"+hash(JSON.valueToTree(source)),()->{
+      try { return send(route,route.post,hash(body),body,MAX_BYTES,MAX_BYTES,()->true); }
+      catch (RowDelivery.Transient e) {
+        throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
+      } catch (RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
+    });
   }
 
   @Override public String fingerprint(ObjectNode body,String recipient) { return route(body,recipient).fingerprint; }
 
   @Override public ObjectNode exchange(ObjectNode body,String recipient,boolean reconcile) {
+    require(reconcile,"ROW_FENCE");
     var route=route(body,recipient);
     String id=body.required("eventId").asText();
-    var payload=reconcile ? JSON.createObjectNode().put("eventId",id).put("bodyHash",hash(body))
-        .put("tenant",body.required("tenant").asText()).put("sourceId",body.required("sourceId").asText()) : body;
+    var payload=JSON.createObjectNode().put("eventId",id).put("bodyHash",hash(body))
+        .put("tenant",body.required("tenant").asText()).put("sourceId",body.required("sourceId").asText());
+    return send(route,route.lookup,id,payload,4096,4096,()->true);
+  }
+
+  @Override public ObjectNode dispatch(ObjectNode body,String recipient,java.util.function.BooleanSupplier valid) {
+    var route=route(body,recipient);
+    return send(route,route.post,body.required("eventId").asText(),body,body.has("candidate")?MAX_BYTES:65536,4096,valid);
+  }
+
+  private ObjectNode send(Route route,URI url,String id,ObjectNode payload,int requestLimit,int responseLimit,
+                          java.util.function.BooleanSupplier valid) {
+    var bytesOut=canonical(payload).getBytes(StandardCharsets.UTF_8);
+    require(bytesOut.length<=requestLimit,"ROW_SIZE");
     try {
       String token;
       try (var stream=Files.newInputStream(route.credential)) {
@@ -131,10 +217,12 @@ final class RowControlGateway implements RowDelivery.Channel {
         token=new String(raw,StandardCharsets.US_ASCII).strip();
         require(raw.length<=16384 && token.matches("[A-Za-z0-9._~+/-]+=*"),"ROW_CREDENTIAL");
       }
-      var request=HttpRequest.newBuilder(reconcile?route.lookup:route.post).timeout(Duration.ofSeconds(12))
+      verifyToken(decoder.decode(token),route,issuer,audience);
+      var request=HttpRequest.newBuilder(url).timeout(Duration.ofSeconds(12))
           .header("Accept","application/json").header("Content-Type","application/json")
           .header("Authorization","Bearer "+token).header("Idempotency-Key",id)
-          .POST(HttpRequest.BodyPublishers.ofString(canonical(payload))).build();
+          .POST(HttpRequest.BodyPublishers.ofByteArray(bytesOut)).build();
+      if (!valid.getAsBoolean()) throw new SecurityException();
       var response=route.http.send(request,HttpResponse.BodyHandlers.ofInputStream());
       try (var in=response.body()) {
         require(response.sslSession().map(s->s.getLocalCertificates()).filter(c->c.length>0).isPresent(),"ROW_TLS");
@@ -146,10 +234,10 @@ final class RowControlGateway implements RowDelivery.Channel {
         }
         require(status==200,"ROW_RESPONSE");
         var read=CompletableFuture.supplyAsync(()->{
-          try { return in.readNBytes(4097); } catch (IOException e) { throw new UncheckedIOException(e); }
+          try { return in.readNBytes(responseLimit+1); } catch (IOException e) { throw new UncheckedIOException(e); }
         });
         var bytes=read.get(8,TimeUnit.SECONDS);
-        require(bytes.length<=4096,"ROW_RESPONSE");
+        require(bytes.length<=responseLimit,"ROW_RESPONSE");
         return parse(bytes);
       }
     } catch (ConnectException | HttpTimeoutException | TimeoutException timeout) {
@@ -158,7 +246,24 @@ final class RowControlGateway implements RowDelivery.Channel {
       Thread.currentThread().interrupt();
       throw new IllegalStateException("ROW_CANCELLED");
     } catch (IOException | ExecutionException invalid) {
+      // The peer may have committed before a disconnect. Only a lookup can settle that attempt.
+      for (Throwable cause=invalid;cause!=null;cause=cause.getCause()) {
+        if (cause instanceof javax.net.ssl.SSLException) break;
+        if (cause instanceof EOFException || cause instanceof SocketException)
+          throw new RowDelivery.Transient(0);
+      }
       throw new IllegalStateException("ROW_UNVERIFIED");
     }
+  }
+
+  static void verifyToken(Jwt jwt,Route route,String issuer,String audience) {
+    var claims=jwt.getClaims();
+    require(issuer.equals(jwt.getClaimAsString("iss")) && jwt.getAudience().contains(audience)
+        && jwt.getExpiresAt()!=null && jwt.getExpiresAt().isAfter(java.time.Instant.now())
+        && (jwt.getNotBefore()==null || !jwt.getNotBefore().isAfter(java.time.Instant.now()))
+        && "SERVICE".equals(claims.get("ouf_actor_type")) && route.key.tenant.equals(claims.get("tenant_id"))
+        && route.key.source.equals(claims.get("source_id")) && route.scope.equals(claims.get("scope"))
+        && route.client.equals(claims.getOrDefault("azp",claims.get("client_id")))
+        && route.client.equals(claims.getOrDefault("client_id",claims.get("azp"))),"ROW_IDENTITY");
   }
 }

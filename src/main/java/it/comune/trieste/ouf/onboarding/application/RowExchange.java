@@ -93,7 +93,10 @@ public class RowExchange {
     // The audit transaction may have overlapped the withdrawal commit.
     if (db.sql("""
         select exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=:ref)
-        """).param("ref",ref).query(Boolean.class).single()) throw new SecurityException();
+          or exists(select from ouf_authorization.row_iam_revocation
+            where tenant_id=:tenant and source_id=:source and principal=:reader)
+        """).param("ref",ref).param("tenant",tenant).param("source",source).param("reader",p.servicePrincipalId())
+        .query(Boolean.class).single()) throw new SecurityException();
     return b;
   }
 
@@ -139,9 +142,15 @@ public class RowExchange {
     var proofs=original.remove("attestations");
     var ths=original.path("thsApproval");
     var decision=original.path("nativeDecision");
+    var mode=original.at("/model/source/mode").asText();
     require(ths.isObject() && "THS".equals(ths.path("channel").textValue())
-        && ths.hasNonNull("decisionId") && ths.hasNonNull("configurationHash")
-        && ths.size()==(ths.has("version")?5:4) && ths.hasNonNull("receiptRef")
+        && ths.path("decisionId").isTextual() && ths.path("configurationHash").isTextual()
+        && ths.path("configurationHash").asText().matches("sha256:[0-9a-f]{64}")
+        && ("SCHEMA".equals(mode) && ths.size()==5 && ths.path("version").isIntegralNumber()
+            && ths.path("version").longValue()>0
+          || "CSV".equals(mode) && ths.size()==4 && decision.path("decisionId").equals(ths.get("decisionId"))
+            && mapping.required("configurationHash").equals(ths.get("configurationHash")))
+        && ths.hasNonNull("receiptRef")
         && decision.hasNonNull("decisionId") && decision.hasNonNull("challengeId"),"ROW_INTEGRITY");
     var candidate=RowPublication.envelope(publication,mapping,original.required("model"),original.required("manifest"),
         (ObjectNode)ths.deepCopy(),decision.get("decisionId").asText(),decision.get("challengeId").asText());

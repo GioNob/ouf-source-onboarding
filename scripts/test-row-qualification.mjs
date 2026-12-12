@@ -4,13 +4,29 @@ import {readFileSync, writeFileSync, mkdirSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
 
-const read = file => JSON.parse(readFileSync(file, 'utf8'));
+// JSON.parse alone collapses duplicate names. Walk the validated token stream too.
+function read(file) {
+  const raw=new TextDecoder('utf-8',{fatal:true}).decode(readFileSync(file));
+  const value=JSON.parse(raw);
+  const stack=[];
+  for (const [token] of raw.matchAll(/"(?:[^"\\]|\\.)*"\s*:?|[{}]/g)) {
+    if (token==='{') stack.push(new Set());
+    else if (token==='}') stack.pop();
+    else if (token.endsWith(':')) {
+      const key=JSON.parse(token.slice(0,-1));
+      assert(!stack.at(-1).has(key),'duplicate key');
+      stack.at(-1).add(key);
+    }
+  }
+  return value;
+}
 const root = 'contracts/ouf.row-model.v2';
 const fixture = name => read(join(root, name+'.json'));
 function canonical(x) {
   if (Array.isArray(x)) return '['+x.map(canonical).join(',')+']';
   if (x && typeof x==='object') return '{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+canonical(x[k])).join(',')+'}';
   if (typeof x==='number') assert(Number.isSafeInteger(x));
+  if (typeof x==='string') assert(x.isWellFormed());
   return JSON.stringify(x);
 }
 const sha = data => 'sha256:'+createHash('sha256').update(data).digest('hex');
@@ -47,18 +63,44 @@ const bundleId=mapping.scope.bundleRef.split(':')[0];
 const {sourceSchemaRef:schemaRef,unitProfileRef}=mapping.source;
 const {authorityPolicyRef,onboardingVersionId,configRevision}=mapping;
 const source={sourceId,sourceKind:'EXTERNAL_API',acquisitionMode:'PULL'};
-const bindingRef='synthetic:binding';
+const bindingRef='gateway://sources/synthetic';
 const semanticRefs=['synthetic:semantic'];
+const fields=model.source.projection.document.properties;
+const fieldsSha256=H(Object.keys(fields).sort().map(name=>{
+  const {description,nullable,type}=fields[name];
+  return {description,name,nullable,type};
+})).slice(7);
+const collection='moduli';
+const readParameters={api:{collection,deltaMode:'SNAPSHOT',pageSize:1,schemaVersion:model.source.schemaVersion,fieldsSha256}};
+const sync={mode:'SNAPSHOT',pageSize:1,pollInterval:'PT1H',lookback:null,clockMargin:'PT0S',
+  revisionFrom:'REVISION',maxInFlightPages:1,massDeletionGuard:10,reconcileEvery:null,bootstrap:'SNAPSHOT',
+  deletions:'SNAPSHOT',deltaModes:['SNAPSHOT'],retention:'P1D',retainedFrom:null,epoch:'synthetic',
+  schemaVersion:model.source.schemaVersion,fieldsSha256};
+const properties=mapping.include.map(({target:{propertyIri},dataAccessLabel})=>({
+  propertyIri,sourceField:propertyIri,datatype:'http://www.w3.org/2001/XMLSchema#string',
+  accessLabel:dataAccessLabel,authorityOrder:[sourceId]}));
 const configuration={
   bundle:{bundleId,bundleVersion,environment:'synthetic',source,bindingRef,schemaRef},
-  extractionProfile:{profileId:'synthetic-profile',version:'1',sourceId,selection:{unitProfileRef},
+  extractionProfile:{profileId:'synthetic-profile',version:'1',sourceId,
+    selection:{unitProfileRef,apiProfileId:unitProfileRef.profileId,bindingRef,collection},sync,
     projection:{[typeCode]:mapping.include.map(x=>x.field)},runtime:{
-      execution:{sourceSchemaRef:schemaRef,authorityPolicyRef},
-      udp:{materialization:{policyRef:authorityPolicyRef}}}},
-  semanticMapping:{mappingId:'synthetic',sourceType:{typeCode},semanticRefs,
+      unitKind:'COLLECTION',unitRef:unitProfileRef.unitRef,recordModel:'ONE_ITEM_ONE_SOURCE_OBJECT',readParameters,
+      execution:{sourceSchemaRef:schemaRef,authorityPolicyRef,adapterProfileRef:'adapter://vertical-source/1',
+        acquisitionMode:'VERTICAL_SOURCE_V1',adapterId:'vertical-source-v1',adapterRuntimeVersion:'1.0.0',
+        sourceSchemaId:sourceId,sourceSchemaVersion:model.source.schemaVersion,observationPolicy:'ACQUISITION_TIME',
+        maxRows:10000,maxColumns:1024,maxCellChars:65536,mappingRefs:['synthetic'],
+        semanticPublicationSetRef:manifest.publicationSetId,readParameters},
+      udp:{materialization:{policyRef:authorityPolicyRef,properties,checkpointInterval:1,bitemporalProperties:[]}}}},
+  semanticMapping:{mappingId:'synthetic',sourceType:{sourceId,typeCode},semanticRefs,
     propertyMappings:mapping.include.map(x=>({sourceField:x.field,targetPropertyIri:x.target.propertyIri}))},
-  syncProfile:{mode:'FULL_SNAPSHOT'},changeRepresentationProfile:{mode:'FULL_SNAPSHOT'},
-  dataAccessPolicies:[{label:'OPEN'}]
+  syncProfile:{bootstrap:'FULL_SNAPSHOT',incremental:'SNAPSHOT_DIFF',pageSize:1,pollInterval:sync.pollInterval,
+    retryBackoffSeconds:[5,15,60,300,900],operationalPolicy:{timeZone:'UTC',misfireToleranceSeconds:60,
+      sourceTimeoutSeconds:30,maxRetryAttempts:128,maxRetryElapsedSeconds:86400,incidentDedupWindowSeconds:900,
+      operationalRetentionDays:30,operationalVisibilityClass:'INTERNAL'}},
+  changeRepresentationProfile:{mode:'FULL_SNAPSHOT'},
+  dataAccessPolicies:[...properties.map(p=>({scope:'PROPERTY',target:p.propertyIri,label:p.accessLabel})),
+    ...mapping.nodes.flatMap(n=>n.path.map(edge=>({
+    scope:'RELATIONSHIP',target:edge.propertyIri,label:'OPEN'})))]
 };
 check('configuration',configuration);
 const configurationHash=H(configuration);
@@ -86,7 +128,7 @@ for (const k of ['scope','bundleHash','onboardingVersionId','configRevision','co
                  'authorityPolicyRef','changeRepresentationProfile']) evidence[k]=mapping[k];
 const candidate={publication,mapping,evidence};
 const candidateHash=H(candidate);
-evidence.attestations=['INGESTION_RUNTIME','UDP'].map(consumer=>({consumer,attestationRef:'synthetic:'+consumer,
+evidence.attestations=['INGESTION_RUNTIME','UDP'].map(consumer=>({consumer,attestationRef:'synthetic:'+consumer+':'+candidateHash,
   configurationHash,configRevision,bundleHash:mapping.bundleHash,compatible:true,expiresAt:'2099-01-01T00:00:00Z'}));
 check('envelope',candidate);
 const csv=fixture('casi-riferimento/esclusione');
@@ -95,9 +137,72 @@ const selection={units:[model,csv.model].map(m=>({tenant:m.tenant,unitProfileRef
 check('units',selection);
 assert.equal(sha(csv.input.csv),csv.model.source.observed.fileHash);
 const {unitProfileRef:unit,observed}=csv.model.source;
-check('pins',{candidateHash,unitsHash:H(selection),profileHash:H(model.source),file:{unitProfileRef:unit,fileHash:observed.fileHash,
+check('pins',{candidateHash,archiveHash:H(candidate),unitsHash:H(selection),profileHash:H(model.source),file:{unitProfileRef:unit,fileHash:observed.fileHash,
   rowCount:observed.rowCount,firstOrdinal:0,lastOrdinal:observed.rowCount-1}});
 const withdrawal={eventId:'00000000-0000-4000-8000-000000000035',tenant,sourceId,bundleRef:mapping.scope.bundleRef,
   sequence:1,version:onboardingVersionId,effectiveAt:'2026-01-02T00:00:00Z'};
 check('withdrawal',{withdrawal,acks:Object.fromEntries(['INGESTION_RUNTIME','UDP'].map(r=>[r,{
   eventId:withdrawal.eventId,bodyHash:H(withdrawal),receiptRef:'synthetic:ack:'+r,duplicate:false}]))});
+
+const pins={
+  withdrawals:'1763b960c939ae2fc01bcea5a45b1cde2422a2d0e189a84b3f1e053ab3a12aa6',
+  'lot-control':'edae37df0bc824bedebcb1478cc7983f3d3c16e5093015903e6abeee8178e9e1',
+  'row-model-exchange':'f440f6ce332e1e01ef1e725a4210518ddba0c3c17d5b1df54456fe500666267d',
+  'ths-api':'7fd05c34cdbbe375b432066819929259581ceee7ad6c3368e6691ddde58acbe6'
+};
+const inputs=process.env.ROW_VECTOR_DIR || out;
+const [W,L,G,T]=Object.entries(pins).map(([name,pin])=>{
+  const doc=read(join(inputs,name+'.json'));
+  assert.equal(H(doc),'sha256:'+pin,name);
+  assert.notEqual(H({...doc,unexpected:true}),'sha256:'+pin);
+  check(name,doc);
+  return doc;
+});
+const preflight=structuredClone(T);
+delete preflight.evidence.attestations;
+assert.equal(H(preflight),G.preflight.candidateHash);
+assert.equal(H(preflight.evidence),G.preflight.evidenceHash);
+assert.equal(H(T.publication),G.preflight.publicationHash);
+assert.equal(H(selection),G.selection.unitsHash);
+assert.deepEqual(selection,G.selection.unitsDocument);
+assert.notEqual(H({...selection,units:[...selection.units].reverse()}),G.selection.unitsHash);
+const install=structuredClone(preflight);
+install.evidence.attestations=G.installation.attestations;
+assert.equal(H({...G.installation.fields,candidate:install}),G.installation.bodyHash);
+for(const {body,bodyHash,acks,lookup,absent,replay} of [...W.withdrawals,...W.decisions]) {
+  assert.equal(H(body),bodyHash);
+  assert.equal(Object.keys(body).length,body.operation?16:7);
+  assert.deepEqual(lookup,{eventId:body.eventId,bodyHash,tenant:body.tenant,sourceId:body.sourceId});
+  assert.deepEqual(absent,{eventId:body.eventId,bodyHash,status:'ABSENT'});
+  for(const recipient of ['INGESTION_RUNTIME','UDP']) {
+    assert.equal(acks[recipient].bodyHash,bodyHash);
+    assert.deepEqual(replay[recipient],{...acks[recipient],duplicate:true});
+  }
+  if(body.operation==='MAPPING_READ') {
+    const [,ref,reader]=JSON.parse(body.scope);
+    assert.equal(ref,body.bundleRef);
+    assert(Object.values(W.readerByRecipient).includes(reader));
+    assert.notEqual(H({...body,scope:canonical(JSON.parse(body.scope))}),bodyHash);
+  }
+}
+const {grant,scopeHash,answers,denial}=W.ingestionCheck;
+assert.equal(H(grant.scope).slice(7),scopeHash);
+for(const answer of answers) assert.equal(answer.grantHash,H(grant));
+assert.equal(denial.answer.grantHash,H(denial.grant));
+assert.notEqual(denial.answer.grantHash,H(grant));
+for(const {body,audit,ack} of L.resolution.decisions) {
+  const {eventId,...intent}=body;
+  assert.equal(H(intent),audit.evidence_hash);
+  assert.equal(H(body),ack.bodyHash);
+  assert.notEqual(H({...intent,ingestionRunId:'other'}),audit.evidence_hash);
+}
+const lists=fixture('casi-riferimento/liste');
+assert.equal(lists.input.csv,L.csvUtf8);
+assert.equal(sha(L.csvUtf8),L.asset.fileHash);
+assert.deepEqual(lists.model.source.unitProfileRef,L.asset.unitProfileRef);
+assert.deepEqual(L.csvInclude.map(H),L.asset.rowHashes);
+assert.notEqual(sha(L.csvUtf8+'\n'),L.asset.fileHash);
+const [a,b]=G.mockSchema.examples;
+for(const k of ['fieldsSha256','nativeHash']) assert.equal(a[k],b[k]);
+for(const k of ['bodyHash','projectionHash']) assert.notEqual(a[k],b[k]);
+console.log('decision 40: 4/4, candidate',H(preflight),'integrated synthetic candidate',candidateHash);

@@ -158,8 +158,7 @@ public class RowModelService {
           && row.get("fields_sha256").equals(raw.path("fieldsSha256").textValue())
           && (!raw.hasNonNull("epoch") || raw.get("epoch").isTextual())
           && Objects.equals(row.get("epoch"),raw.path("epoch").textValue()),"API_NATIVE_DRIFT");
-      require(raw.at("/projection/key").isArray(),"API_KEY");
-      projection=SourceApiSchemaV2.project((String)row.get("schema_version"),raw.path("projection"),installed.isPresent());
+      projection=projectMetadata(raw,installed.isPresent());
     } catch (IllegalArgumentException invalid) {
       if (previous!=null) invalidate(receipt.get(),scope,previous);
       throw invalid;
@@ -596,6 +595,19 @@ public class RowModelService {
     byte[] bytes=canonical(page).getBytes(java.nio.charset.StandardCharsets.UTF_8);
     require(bytes.length<=MAX_BYTES,"ROW_SIZE");
     return bytes;
+  }
+
+  static SourceApiSchemaV2.Projection projectMetadata(JsonNode raw,boolean exact) {
+    require(raw.at("/projection/key").isArray(),"API_KEY");
+    if (exact && raw.has("fields")) {
+      try {
+        var nativeSchema=SourceApiSchema.schema(raw,raw.required("collection").asText(),JSON);
+        require(SourceApiSchema.fieldsSha256(nativeSchema.fields(),
+            new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(JSON)).equals(nativeSchema.fieldsSha256()),
+            "API_NATIVE_DRIFT");
+      } catch (SourceApiSchema.Unreadable invalid) { throw new IllegalArgumentException("API_NATIVE_DRIFT"); }
+    }
+    return SourceApiSchemaV2.project(raw.required("schemaVersion").asText(),raw.path("projection"),exact);
   }
 
   public static byte[] bounded(Map<String,Object> response) {

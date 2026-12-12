@@ -18,7 +18,103 @@ class RowVectorTest {
   @BeforeAll static void inventory() throws Exception { verifyInventory(); }
 
   private static ObjectNode vector(String name) throws Exception {
-    return parse(Files.readAllBytes(Path.of("contracts","row-qualification",name+".json")));
+    var pins=Map.of("withdrawals","1763b960c939ae2fc01bcea5a45b1cde2422a2d0e189a84b3f1e053ab3a12aa6",
+        "lot-control","edae37df0bc824bedebcb1478cc7983f3d3c16e5093015903e6abeee8178e9e1",
+        "row-model-exchange","f440f6ce332e1e01ef1e725a4210518ddba0c3c17d5b1df54456fe500666267d",
+        "ths-api","7fd05c34cdbbe375b432066819929259581ceee7ad6c3368e6691ddde58acbe6");
+    Path root=Path.of("contracts","row-qualification");
+    if (pins.containsKey(name) && System.getenv("ROW_VECTOR_DIR")!=null) root=Path.of(System.getenv("ROW_VECTOR_DIR"));
+    var doc=parse(Files.readAllBytes(root.resolve(name+".json")));
+    if (pins.containsKey(name)) assertThat(hash(doc)).isEqualTo("sha256:"+pins.get(name));
+    return doc;
+  }
+
+  @Test void adoptedVectorsAndMutations() throws Exception {
+    var g=vector("row-model-exchange");
+    var w=vector("withdrawals");
+    var l=vector("lot-control");
+    var t=vector("ths-api");
+    assertThat(g.at("/selection/unitsDocument")).isEqualTo(vector("units"));
+    var grant=(ObjectNode)w.at("/ingestionCheck/grant");
+    assertThat(hash(grant.get("scope"))).isEqualTo("sha256:"+w.at("/ingestionCheck/scopeHash").asText());
+    for (var answer:w.at("/ingestionCheck/answers"))
+      assertThat(RowIngestionDecision.response(grant,answer.get("producer").asText(),true)).isEqualTo(answer);
+    var denial=w.at("/ingestionCheck/denial");
+    assertThat(RowIngestionDecision.response((ObjectNode)denial.get("grant"),"AUTHORIZATION",false))
+        .isEqualTo(denial.get("answer"));
+    for (String kind:List.of("withdrawals","decisions")) for (var event:w.get(kind)) {
+      var body=event.required("body");
+      assertThat(body.size()).isEqualTo(kind.equals("decisions")?16:7);
+      assertThat(hash(body)).isEqualTo(event.required("bodyHash").asText());
+      for (var ack:event.required("acks"))
+        RowDelivery.verifyAck((ObjectNode)ack,UUID.fromString(body.get("eventId").asText()),hash(body));
+    }
+    var lists=fixture("casi-riferimento/liste");
+    var bytes=l.required("csvUtf8").asText().getBytes(StandardCharsets.UTF_8);
+    assertThat(RowCsv.freeze(lists.get("model"),bytes).asset()).isEqualTo(l.get("asset"));
+    bytes[bytes.length-2]++;
+    assertThatThrownBy(()->RowCsv.freeze(lists.get("model"),bytes)).hasMessage("CSV_HASH");
+    var proof=(ObjectNode)t.get("evidence");
+    proof.remove("attestations");
+    assertThat(hash(t)).isEqualTo(g.at("/preflight/candidateHash").asText());
+    assertThat(hash(proof)).isEqualTo(g.at("/preflight/evidenceHash").asText());
+    proof.set("attestations",g.at("/installation/attestations"));
+    var eventId=UUID.fromString(g.at("/installation/fields/eventId").asText());
+    assertThat(hash(RowLotCommands.install(eventId,t,t.path("asset")))).isEqualTo(g.at("/installation/bodyHash").asText());
+    assertThatThrownBy(()->RowPublication.executionPins(t.get("publication"),t.get("mapping"),proof.get("manifest")))
+        .hasMessage("ROW_EXECUTION_PINS");
+    for (var entry:l.at("/resolution/decisions")) {
+      var command=(ObjectNode)entry.required("body");
+      var owner=new RowLotCommands.Owner() {
+        public boolean current(ObjectNode c) { return true; }
+        public RowLotCommands.Audit approvedDecision(String tenant,String id) {
+          return new RowLotCommands.Audit(entry.required("audit"),Instant.now().plusSeconds(120));
+        }
+      };
+      RowLotCommands.approved(owner,command);
+      assertThatThrownBy(()->RowLotCommands.approved(owner,command.deepCopy().put("ingestionRunId",UUID.randomUUID().toString())))
+          .hasMessage("ROW_DECISION");
+    }
+  }
+
+  @Test void mockSchemaPinnedInputs() throws Exception {
+    var mock=vector("row-model-exchange").required("mockSchema");
+    var files=System.getenv("ROW_MOCK_DIR");
+    org.junit.jupiter.api.Assumptions.assumeTrue(files!=null,"missing pinned mock examples");
+    var hashes=new CanonicalHash(JSON);
+    for (var example:mock.required("examples")) {
+      var raw=parse(Files.readAllBytes(Path.of(files).resolve(example.get("file").asText())));
+      assertThat(hash(raw)).isEqualTo(example.get("bodyHash").asText());
+      var schema=SourceApiSchema.schema(raw,raw.required("collection").asText(),JSON);
+      assertThat(SourceApiSchema.fieldsSha256(schema.fields(),hashes)).isEqualTo(example.get("fieldsSha256").asText());
+      var params=SourceApiSchema.readParameters(schema,Map.of("mode",mock.get("mode").asText(),"pageSize",mock.get("pageSize").asInt()));
+      assertThat(hashes.of(SourceApiSchema.structure(SourceApiSchema.columns(schema),schema.key(),
+          SourceApiSchema.geometryOf(schema),params))).isEqualTo(example.get("nativeHash").asText());
+      assertThat(RowModelService.projectMetadata(raw,true).schemaHash()).isEqualTo(example.get("projectionHash").asText());
+    }
+  }
+
+  @Test void csvLimitAndEmptyCellsBeforeExclusions() throws Exception {
+    for (int rows:List.of(10000,10001)) {
+      var basis=model("liste");
+      var bytes=("sigla;lista;voce\n"+"M01;;X\n".repeat(rows)).getBytes(StandardCharsets.UTF_8);
+      var observed=(ObjectNode)basis.at("/source/observed");
+      observed.put("fileHash",new CanonicalHash(JSON).ofBytes(bytes)).put("rowCount",rows);
+      for (String field:List.of("sigla","lista","voce")) {
+        var stats=(ObjectNode)observed.required("columns").required(field);
+        var counts=JSON.createObjectNode();
+        if (!field.equals("lista")) counts.put(field.equals("sigla")?"M01":"X",rows);
+        stats.put("nullCount",counts.isEmpty()?rows:0).put("distinctCount",counts.size()).put("frequenciesHash",hash(counts));
+      }
+      if (rows>10000) assertThatThrownBy(()->RowCsv.freeze(basis,bytes)).hasMessage("CSV_COUNTS");
+      else {
+        var frozen=RowCsv.freeze(basis,bytes);
+        var digest=hash(JSON.createObjectNode().put("sigla","M01").putNull("lista").put("voce","X"));
+        assertThat(frozen.asset().path("rowHashes").size()).isEqualTo(rows);
+        assertThat(frozen.asset().at("/rowHashes/9999").asText()).isEqualTo(digest);
+        assertThat(frozen.columns().at("/lista/0").isNull()).isTrue();
+      }
+    }
   }
 
   @Test void nativePublicationToFrozenArchive() throws Exception {
@@ -46,6 +142,16 @@ class RowVectorTest {
     assertThatThrownBy(()->RowPublication.validateExtraction(link,missingField)).hasMessage("MODEL_PROJECTION");
     var catalog=fixture("catalogo");
     var actual=MappingBundleCompiler.compile(model,catalog,pins(mapping));
+    RowPublication.executionPins(expected.get("publication"),actual,catalog);
+    var invalid=expected.deepCopy();
+    var labels=(com.fasterxml.jackson.databind.node.ArrayNode)invalid.at("/publication/dataAccessPolicies");
+    var edge=labels.remove(labels.size()-1);
+    assertThatThrownBy(()->RowPublication.executionPins(invalid.get("publication"),actual,catalog)).hasMessage("ROW_EXECUTION_PINS");
+    link.putArray("relationshipPolicies").add(edge);
+    RowPublication.attachRelationships(link,(ObjectNode)invalid.get("publication"));
+    assertThat(invalid).isEqualTo(expected);
+    assertThatThrownBy(()->RowPublication.attachRelationships(link,(ObjectNode)invalid.get("publication")))
+        .hasMessage("ACCESS_POLICY_REQUIRED");
     var ths=(ObjectNode)proof.required("thsApproval").deepCopy();
     ths.remove("receiptRef");
     var candidate=RowPublication.envelope(JSON.valueToTree(nativeDoc),actual,model,catalog,ths,
@@ -55,6 +161,13 @@ class RowVectorTest {
     var archived=candidate.deepCopy();
     ((ObjectNode)archived.required("evidence")).set("attestations",proof.required("attestations"));
     assertThat(archived).isEqualTo(expected);
+    assertThat(hash(archived)).isEqualTo(vector("pins").get("archiveHash").asText());
+    var swapped=JSON.createArrayNode().add(proof.at("/attestations/1")).add(proof.at("/attestations/0"));
+    assertThatThrownBy(()->RowGateway.verify(swapped,actual)).hasMessage("ROW_COMPATIBILITY");
+    ObjectNode incomplete=proof.deepCopy();
+    ((ObjectNode)incomplete.get("thsApproval")).remove("version");
+    assertThatThrownBy(()->RowExchange.checkedCandidate(candidate.get("publication"),actual,incomplete,digest))
+        .hasMessage("ROW_INTEGRITY");
     assertThat(RowExchange.checkedCandidate(candidate.required("publication"),actual,(ObjectNode)proof,digest))
         .isEqualTo(candidate);
     ObjectNode forged=proof.deepCopy();
@@ -90,6 +203,7 @@ class RowVectorTest {
     }
     assertThat(RowDraft.units(rules)).isEqualTo(vector("units"));
     assertThat(hash(RowDraft.units(rules))).isEqualTo(vector("pins").get("unitsHash").asText());
+    Files.writeString(Path.of("target","row-selection.json"),canonical(RowDraft.units(rules)),StandardCharsets.UTF_8);
     var inherited=rules.deepCopy();
     inherited.add(((ObjectNode)rules.get(0)).deepCopy().put("sourceId","other"));
     assertThatThrownBy(()->RowDraft.units(inherited)).hasMessage("ROW_PROFILE_DRIFT");
