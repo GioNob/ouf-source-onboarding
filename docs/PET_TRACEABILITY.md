@@ -4,6 +4,10 @@ Status is evidence-based: **IMPLEMENTED** requires executable code plus tests or
 
 | PET area | Status | Implementation evidence | Verification |
 |---|---|---|---|
+| PET 1.6 §7.7, ONB-A08, D-135 schema projection and access labels | ENVIRONMENT BINDING | SourceApiSchemaV2, RowModel, RowReview and onboarding-v2.json | SourceApiSchemaV2Test, RowModelContractTest, SourceApiRuntimeTest |
+| PET 1.6 APPROVAL-01…04, D-081 schema review only | ENVIRONMENT BINDING | V58/V59, RowModelArchive, RowModelThs, RowReview. Current and candidate bases, approval replay and [scope limits](ROW_MODEL_V2.md). | RowModelContractTest, RowModelPostgresTest and predecessor-return.mjs. Java, PostgreSQL and image qualification pending |
+| PET 1.6 D-135 schema-only handoff | ENVIRONMENT BINDING | RowDraft, RowSemantic, RowModelService and RowModelApi. Service scopes, catalog drift, proposal and successor. | row-model-alignment.test.mjs passed offline on frozen vectors. Runtime tests RowModelApiTest and RowModelPostgresTest pending, including callback replay. External adapter, outage and saturation qualification pending |
+| Authorization PET 1.5 §5.2 API_SCHEMA | ENVIRONMENT BINDING | AnalysisMandate, AnalysisMandateRegistry, AnalysisMandateRights and V59. mTLS, discovery pair and expiry guard. | AnalysisMandatePostgresTest fresh registry with simulated Gateway. Execution pending. D-129 regressions SourceApiRuntimeTest and TableReviewThsApiTest pending |
 | Source registry, list/get/update and optimistic locking | IMPLEMENTED | `OnboardingService`, `OnboardingApi` | `OnboardingWorkflowRuntimeTest` |
 | Immutable version lifecycle, clone, diff, validation and activation | IMPLEMENTED | `OnboardingService`, V1/V2 | workflow/runtime tests |
 | Human challenge bound to frozen hash | IMPLEMENTED | `TrustedHumanApi`, approval tables | workflow and THS contract tests |

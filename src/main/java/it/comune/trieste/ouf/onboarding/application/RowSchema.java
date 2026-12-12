@@ -1,0 +1,123 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.TextNode;
+import java.io.IOException;
+import java.util.*;
+import java.util.regex.Pattern;
+
+/** Only the vocabulary of the bundled 2020-12 contract. Never resolve a supplied schema or URI. */
+final class RowSchema {
+  private static final JsonNode ROOT = load();
+  private static final Map<String,Pattern> PATTERNS = new java.util.concurrent.ConcurrentHashMap<>();
+
+  private static JsonNode load() {
+    try (var in = RowSchema.class.getResourceAsStream("/contracts/ouf.row-model.v1.schema.json")) {
+      var root = RowJson.JSON.readTree(Objects.requireNonNull(in));
+      checkVocabulary(root);
+      return root;
+    } catch (IOException failure) {
+      throw new IllegalStateException("ROW_SCHEMA_UNAVAILABLE", failure);
+    }
+  }
+
+  private static void checkVocabulary(JsonNode schema) {
+    schema.fields().forEachRemaining(e -> {
+      var v = e.getValue();
+      switch (e.getKey()) {
+        case "$defs", "properties", "allOf", "anyOf", "oneOf" -> v.forEach(RowSchema::checkVocabulary);
+        case "items", "propertyNames", "if", "then", "not", "contains", "additionalProperties" -> checkVocabulary(v);
+        case "$ref" -> RowJson.require(v.asText().startsWith("#"), "ROW_SCHEMA_EXTERNAL");
+        case "$schema", "$id", "title", "description", "type", "required", "const", "minimum", "maximum",
+             "minItems", "maxItems", "uniqueItems", "enum", "pattern", "minProperties", "minLength",
+             "maxLength", "dependentRequired" -> {}
+        default -> throw new IllegalStateException("ROW_SCHEMA_KEYWORD");
+      }
+    });
+  }
+
+  static void validate(JsonNode model) { check(ROOT, model, "$"); }
+  static void definition(String name, JsonNode value) { check(ROOT.required("$defs").required(name), value, "$"); }
+
+  private static boolean matches(JsonNode s, JsonNode v) {
+    try { check(s, v, "$"); return true; }
+    catch (Violation failure) { return false; }
+  }
+
+  private static final class Violation extends IllegalArgumentException {
+    Violation(String path, String keyword) { super(path + " " + keyword); }
+  }
+
+  private static boolean type(JsonNode t, JsonNode v) {
+    if (t.isArray()) {
+      for (JsonNode option : t) if (type(option, v)) return true;
+      return false;
+    }
+    return switch (t.asText()) {
+      case "object" -> v.isObject();
+      case "array" -> v.isArray();
+      case "string" -> v.isTextual();
+      case "boolean" -> v.isBoolean();
+      case "integer" -> v.isIntegralNumber();
+      case "null" -> v.isNull();
+      default -> throw new IllegalStateException("ROW_SCHEMA_TYPE");
+    };
+  }
+
+  private static boolean contains(JsonNode values, JsonNode v) {
+    for (var item : values) if (item.equals(v)) return true;
+    return false;
+  }
+
+  private static void check(JsonNode s, JsonNode v, String path) {
+    if (s.isBoolean() && !s.booleanValue()) throw new Violation(path, "additionalProperties");
+    if (s.has("$ref")) check(ROOT.requiredAt(s.get("$ref").asText().substring(1)), v, path);
+    if (s.has("type") && !type(s.get("type"), v)) throw new Violation(path, "type");
+    if (s.has("const") && !s.get("const").equals(v)) throw new Violation(path, "const");
+    if (s.has("enum") && !contains(s.get("enum"), v)) throw new Violation(path, "enum");
+    if (v.isObject()) {
+      if (v.size() < s.path("minProperties").asInt()) throw new Violation(path, "minProperties");
+      for (var key : s.path("required")) if (!v.has(key.asText())) throw new Violation(path, "required");
+      s.path("dependentRequired").fields().forEachRemaining(e -> {
+        if (v.has(e.getKey())) for (var k : e.getValue())
+          if (!v.has(k.asText())) throw new Violation(path, "dependentRequired");
+      });
+      v.fields().forEachRemaining(e -> {
+        String key = e.getKey();
+        if (s.has("propertyNames")) check(s.get("propertyNames"), TextNode.valueOf(key), path);
+        var child = s.path("properties").get(key);
+        if (child != null) check(child, e.getValue(), path + "." + key);
+        else if (s.has("additionalProperties")) check(s.get("additionalProperties"), e.getValue(), path);
+      });
+    } else if (v.isArray()) {
+      if (v.size() < s.path("minItems").asInt()) throw new Violation(path, "minItems");
+      if (v.size() > s.path("maxItems").asInt(Integer.MAX_VALUE)) throw new Violation(path, "maxItems");
+      var unique = new HashSet<JsonNode>();
+      boolean found = !s.has("contains");
+      for (int i = 0; i < v.size(); i++) {
+        if (s.path("uniqueItems").asBoolean() && !unique.add(v.get(i))) throw new Violation(path, "uniqueItems");
+        if (s.has("items")) check(s.get("items"), v.get(i), path+"["+i+"]");
+        if (!found) found = matches(s.get("contains"), v.get(i));
+      }
+      if (!found) throw new Violation(path, "contains");
+    } else if (v.isTextual()) {
+      String text = v.textValue();
+      int length = text.codePointCount(0, text.length());
+      if (length < s.path("minLength").asInt()) throw new Violation(path, "minLength");
+      if (length > s.path("maxLength").asInt(Integer.MAX_VALUE)) throw new Violation(path, "maxLength");
+      if (s.has("pattern") && !PATTERNS.computeIfAbsent(s.get("pattern").asText(),
+          p -> Pattern.compile(p, Pattern.UNICODE_CHARACTER_CLASS)).matcher(text).find()) throw new Violation(path, "pattern");
+    } else if (v.isIntegralNumber()) {
+      if (v.longValue() < s.path("minimum").asLong(Long.MIN_VALUE)) throw new Violation(path, "minimum");
+      if (v.longValue() > s.path("maximum").asLong(Long.MAX_VALUE)) throw new Violation(path, "maximum");
+    }
+    for (var sub : s.path("allOf")) check(sub, v, path);
+    for (String op : List.of("oneOf", "anyOf")) if (s.has(op)) {
+      int n = 0;
+      for (var sub : s.get(op)) if (matches(sub, v)) n++;
+      if (n == 0 || op.equals("oneOf") && n != 1) throw new Violation(path, op);
+    }
+    if (s.has("if") && matches(s.get("if"), v)) check(s.required("then"), v, path);
+    if (s.has("not") && matches(s.get("not"), v)) throw new Violation(path, "not");
+  }
+}

@@ -87,11 +87,24 @@ public final class AnalysisMandate {
                                String actorType, String decisionRef, String acr, List<String> scope,
                                List<String> roles, long validUntilMs) {}
 
+  private static boolean discovery(String kind, Integer version) {
+    return kind == null && version == null || "API_SCHEMA".equals(kind) && Integer.valueOf(1).equals(version);
+  }
+
   public record Issue(String analysisId, String assetId, String profileId, String schemaHash, String issuer,
                       String tenant, String subject, String client, String workload, String startRef,
                       String commandKey, String issueKey, String policyEpoch, List<String> scope,
                       long generation, Long expectedVersion, String previousMandateRef, Proof proof,
-                      Reference unitProfileRef) {
+                      Reference unitProfileRef, @JsonInclude(JsonInclude.Include.NON_NULL) String discoveryKind,
+                      @JsonInclude(JsonInclude.Include.NON_NULL) Integer discoveryVersion) {
+    public Issue(String analysisId, String assetId, String profileId, String schemaHash, String issuer,
+                 String tenant, String subject, String client, String workload, String startRef,
+                 String commandKey, String issueKey, String policyEpoch, List<String> scope,
+                 long generation, Long expectedVersion, String previousMandateRef, Proof proof, Reference unitProfileRef) {
+      this(analysisId,assetId,profileId,schemaHash,issuer,tenant,subject,client,workload,startRef,commandKey,
+          issueKey,policyEpoch,scope,generation,expectedVersion,previousMandateRef,proof,unitProfileRef,null,null);
+    }
+
     void validate() {
       require(hash(analysisId) && validTarget() && uuid(profileId) && hash(schemaHash)
           && identity(issuer) && identity(tenant) && identity(subject) && identity(client) && identity(workload)
@@ -107,6 +120,9 @@ public final class AnalysisMandate {
     }
 
     private boolean validTarget() {
+      if (!discovery(discoveryKind, discoveryVersion)) return false;
+      if (discoveryKind != null && (!"".equals(assetId) || unitProfileRef == null
+          || !"collection:0".equals(unitProfileRef.unitRef()))) return false;
       if (unitProfileRef == null) return uuid(assetId);
       String unit = unitProfileRef.unitRef();
       // Reference already validates the canonical ordinal for sheets and collections.
@@ -118,7 +134,7 @@ public final class AnalysisMandate {
 
     Binding binding() {
       return new Binding(analysisId, assetId == null ? "" : assetId, profileId, schemaHash, issuer,
-          tenant, subject, client, workload, startRef, commandKey, policyEpoch, sorted(scope), unitProfileRef);
+          tenant, subject, client, workload, startRef, commandKey, policyEpoch, sorted(scope), unitProfileRef, discoveryKind, discoveryVersion);
     }
   }
 
@@ -155,11 +171,15 @@ public final class AnalysisMandate {
   }
 
   public record Expire(String mandateRef, long generation, long expectedVersion, String analysisId,
-                       String reason, String correlationId) implements Target {
+                       String reason, String correlationId, @JsonInclude(JsonInclude.Include.NON_NULL) String discoveryKind,
+                      @JsonInclude(JsonInclude.Include.NON_NULL) Integer discoveryVersion) implements Target {
+    public Expire(String mandateRef, long generation, long expectedVersion, String analysisId, String reason, String correlationId) {
+      this(mandateRef,generation,expectedVersion,analysisId,reason,correlationId,null,null);
+    }
     @Override public void validate() {
       Target.super.validate();
       require(expectedVersion > 0 && hash(analysisId) && uuid4(correlationId)
-          && (closed(reason) || "ABSOLUTE_DEADLINE".equals(reason)), Error.INVALID_REQUEST);
+          && discovery(discoveryKind, discoveryVersion) && (closed(reason) || "ABSOLUTE_DEADLINE".equals(reason)), Error.INVALID_REQUEST);
     }
   }
 
@@ -167,12 +187,15 @@ public final class AnalysisMandate {
   record Binding(String analysisId, String assetId, String profileId, String schemaHash, String issuer,
                  String tenant, String subject, String client, String workload, String startRef,
                  String commandKey, String policyEpoch, List<String> scope,
-                 @JsonInclude(JsonInclude.Include.NON_NULL) Reference unitProfileRef) {
+                 @JsonInclude(JsonInclude.Include.NON_NULL) Reference unitProfileRef,
+                 @JsonInclude(JsonInclude.Include.NON_NULL) String discoveryKind,
+                      @JsonInclude(JsonInclude.Include.NON_NULL) Integer discoveryVersion) {
     boolean api() { return assetId.isEmpty(); }
 
     boolean samePlan(Binding other) {
       return analysisId.equals(other.analysisId) && assetId.equals(other.assetId) && profileId.equals(other.profileId)
           && schemaHash.equals(other.schemaHash) && Objects.equals(unitProfileRef, other.unitProfileRef)
+          && Objects.equals(discoveryKind, other.discoveryKind) && Objects.equals(discoveryVersion, other.discoveryVersion)
           && issuer.equals(other.issuer) && tenant.equals(other.tenant)
           && subject.equals(other.subject) && client.equals(other.client) && workload.equals(other.workload)
           && startRef.equals(other.startRef) && commandKey.equals(other.commandKey);

@@ -15,6 +15,14 @@ management:
   endpoint.health.probes.enabled: true
 ouf:
   onboarding:
+    row-model:
+      enabled: ${OUF_ONB_ROW_MODEL_ENABLED:false}
+      semantic-client: ${OUF_ONB_ROW_MODEL_SEMANTIC_CLIENT:}
+      workload-tenant: ${OUF_ONB_ROW_MODEL_WORKLOAD_TENANT:}
+      catalog-url: ${OUF_ONB_ROW_MODEL_CATALOG_URL:}
+      assess-url: ${OUF_ONB_ROW_MODEL_ASSESS_URL:}
+      token-file: ${OUF_ONB_ROW_MODEL_TOKEN_FILE:}
+      profiles-file: ${OUF_ONB_ROW_MODEL_PROFILES_FILE:}
     units:
       multiple-sources-per-asset: ${OUF_ONB_UNITS_MULTIPLE_SOURCES_PER_ASSET:false}
     source-time-zone: "${OUF_ONBOARDING_SOURCE_TIME_ZONE:}"

@@ -332,6 +332,14 @@ public class SourceApiService {
             StandardCharsets.UTF_8)).find();
   }
 
+  // Row-model IRIs can contain fragments and @UUID pins. Inspect credential material
+  // without confusing these references with user-provided endpoint URLs.
+  static void checkRowMetadata(JsonNode node) {
+    if (node.isTextual() && SECRET_VALUE.matcher(node.textValue()).find())
+      throw new IllegalArgumentException("ONB_API_PLAINTEXT_FORBIDDEN");
+    if (node.isContainerNode()) node.forEach(SourceApiService::checkRowMetadata);
+  }
+
   private static boolean opaqueCredential(String value) {
     return value != null && SourceApiFileCustody.validSecret(value.strip().getBytes(StandardCharsets.UTF_8));
   }
@@ -359,6 +367,11 @@ public class SourceApiService {
 
   List<SourceApiSchema.Entry> readCatalogue(String tenant, String bindingRef, String correlation) {
     return read(tenant, bindingRef, Map.of("resource","COLLECTIONS"), correlation, body -> SourceApiSchema.catalogue(body, json));
+  }
+
+  // Use the same fenced metadata read and incident budget as v1. No instance route.
+  JsonNode schemaMetadata(String tenant, String binding, String collection, String correlation) {
+    return read(tenant, binding, Map.of("resource","SCHEMA","collection",collection), correlation, Function.identity());
   }
 
   private <T> T read(String tenant, String bindingRef, Map<String,Object> parameters, String correlation, Function<JsonNode,T> parse) {
