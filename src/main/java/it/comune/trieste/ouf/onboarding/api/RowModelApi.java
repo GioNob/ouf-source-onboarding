@@ -94,6 +94,7 @@ public class RowModelApi {
     var scope = scope(args,"view","version","offset","limit");
     Integer version = args.has("version") ? integer(args,"version",-1) : null;
     var event = service.read(p,scope,version);
+    if ("ouf.row-model.v2".equals(event.material().path("contract").asText())) throw new SecurityException();
     return ok(service.page(scope,event,integer(args,"offset",0),integer(args,"limit",50),
         args.path("view").asText("FIELDS"),version != null));
   }
@@ -110,6 +111,29 @@ public class RowModelApi {
     var event=service.propose(() -> verify(request,raw,RowModelService.PREPARE),scope,integer(args,"expectedVersion",-1),
         integer(args,"expectedRevision",-1),key,(com.fasterxml.jackson.databind.node.ObjectNode)args);
     return ok(service.page(scope,event,0,1,"FIELDS",false));
+  }
+
+  @PostMapping(value="/csv-evidence", consumes=MediaType.APPLICATION_JSON_VALUE)
+  ResponseEntity<?> evidence(HttpServletRequest request) throws IOException {
+    var p=ServletAuthorization.principal(request).context();
+    var args=RowModelService.request(read(request,65536));
+    fields(args,"practiceRef","analysisId","expectedVersion","profileHash","offset","limit");
+    var scope=scope(args,"expectedVersion","profileHash","offset","limit");
+    return ok(service.evidence(p,scope,integer(args,"expectedVersion",-1),args.get("profileHash").asText(),
+        integer(args,"offset",-1),integer(args,"limit",-1)));
+  }
+
+  @PostMapping(value="/reconcile", consumes=MediaType.APPLICATION_JSON_VALUE)
+  ResponseEntity<?> reconcile(HttpServletRequest request) throws IOException {
+    var raw=read(request,65536);
+    var p=verify(request,raw,RowModelService.READ);
+    var args=RowModelService.request(raw).required("Arguments");
+    fields(args,"batchId","analysisId","operation","commandKey","requestHash");
+    id(args.get("analysisId"));
+    id(args.get("commandKey"));
+    var response=service.reconcile(p,(com.fasterxml.jackson.databind.node.ObjectNode)args);
+    verify(request,raw,RowModelService.READ);
+    return ok(response);
   }
 
   @PostMapping(value="/catalog-changed", consumes=MediaType.APPLICATION_JSON_VALUE)
@@ -130,9 +154,13 @@ public class RowModelApi {
     fields(args,"practiceRef","analysisId","model","manifest","expectedVersion","generation");
     var scope = scope(args,"model","manifest","expectedVersion","generation");
     var e = service.attest(p,scope,integer(args,"expectedVersion",-1),args);
+    return ok(receipt(e));
+  }
+
+  static Map<String,Object> receipt(RowModelArchive.Event e) {
     var next = SourceApiNext.step("DONE","ROW_MODEL_RECORDED","Verifica registrata.");
     next.put("outcome","SUCCEEDED");
-    return ok(Map.of("version",e.version(),"state",e.state(),"receiptRef",e.id(),"next",next));
+    return Map.of("version",e.version(),"state",e.state(),"receiptRef",e.id(),"next",next);
   }
 
   private static ResponseEntity<?> ok(Object body) {

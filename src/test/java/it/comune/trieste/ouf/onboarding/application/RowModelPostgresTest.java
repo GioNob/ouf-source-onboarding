@@ -35,11 +35,15 @@ class RowModelPostgresTest {
   @MockitoBean RowSemantic semantic;
   @MockitoBean RowDraft drafts;
 
-  @Test void ownerReadsOnlyMetadataAndFencesConcurrentThsAgainstFrozenHistory() throws Exception {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void ownerReadsOnlyMetadataAndFencesConcurrentThsAgainstFrozenHistory(boolean v2) throws Exception {
+    RowV2ContractTest.verifyInventory();
     // Exercise the same owner with the THS gate on without opening an OAuth listener.
     var service=new RowModelService(conversation,sources,archive,grants,semantic,drafts,true,
         java.time.Duration.ofMinutes(10),"verifier");
-    var model = example("prima");
+    service.v2Enabled=v2;
+    var model = v2?RowV2ContractTest.model("prima"):example("prima");
     var scope = new RowModelArchive.Scope(UUID.randomUUID(),UUID.randomUUID());
     String tenant = model.get("tenant").asText();
     var user = new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
@@ -79,7 +83,7 @@ class RowModelPostgresTest {
     projection.set("document",fixture("casi-riferimento/prima").at("/input/api/documento"));
     raw.set("projection",projection);
     when(sources.schemaMetadata(eq(tenant),eq(binding),eq("unit"),anyString())).thenReturn(raw);
-    var release=new RowSemantic.Release(model.get("catalog"),JSON.valueToTree(1));
+    var release=new RowSemantic.Release(model.get("catalog"),v2?JSON.valueToTree("synthetic:release"):JSON.valueToTree(1));
     when(semantic.catalog(tenant)).thenReturn(release);
     var profile=JSON.createObjectNode().put("tenant",tenant).put("eligibleFrom",java.time.Instant.EPOCH.toString())
         .put("grain",model.at("/plan/grain").asText()).put("recordReason",model.at("/plan/groups/0/reason").asText());
@@ -89,14 +93,24 @@ class RowModelPostgresTest {
     profile.set("roots",model.at("/plan/roots"));
     profile.set("nodes",model.at("/plan/nodes"));
     profile.putObject("maps").set(model.at("/plan/valueMaps/0/valueMapRef").asText(),model.at("/plan/valueMaps/0"));
+    if(v2) {
+      profile.put("contract",RowV2.CONTRACT);
+      profile.set("contracts",JSON.valueToTree(RowV2.CONTRACTS));
+      var readers=profile.putObject("readers");
+      readers.set("INGESTION",profile.get("contracts"));
+      readers.set("UDP",profile.get("contracts"));
+      profile.set("plan",model.get("plan"));
+      profile.set("evidence",model.get("evidence"));
+      profile.set("unitProfileRef",model.at("/source/unitProfileRef"));
+    }
     when(drafts.profile(eq(tenant),any(),eq(release.catalog()))).thenReturn(profile);
     String batch=hash(JSON.valueToTree(scope.analysisId())).substring(7);
     var args=JSON.createObjectNode().put("batchId",batch).put("analysisId",scope.analysisId().toString()).put("expectedVersion",0);
     args.set("unitProfileRef",model.at("/source/unitProfileRef"));
-    var query=args.deepCopy().put("practiceRef",scope.practiceRef().toString()).put("contract","ouf.row-model.v1").put("view","ROW_MODEL");
+    var query=args.deepCopy().put("practiceRef",scope.practiceRef().toString()).put("contract",model.path("contract").asText()).put("view","ROW_MODEL");
     query.remove("expectedVersion");
     assertThat(service.resolve(user,scope.analysisId(),args)).isEqualTo(scope);
-    var manifest=fixture("catalogo");
+    var manifest=v2?RowV2ContractTest.fixture("catalogo"):fixture("catalogo");
     var bad=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"other","acr","issuer","audience",
         Set.of(RowModelService.ATTEST,RowModelService.INVALIDATE));
     // Semantic verifies basis, then calls the owner twice. Capture the version actually sent.
@@ -108,7 +122,8 @@ class RowModelPostgresTest {
       var basis=request.required("basis");
       assertThat(basis.has("result")).isFalse();
       assertThat(basis.path("revision").asInt()).isEqualTo(revision);
-      var vector=example(List.of("prima","rettifica","attesa").get(revision-1));
+      String name=List.of("prima","rettifica","attesa").get(revision-1);
+      var vector=v2?RowV2ContractTest.model(name):example(name);
       assertThat(basis.get("source")).isEqualTo(model.get("source"));
       assertThat(basis.get("catalog")).isEqualTo(vector.get("catalog"));
       for (int i=0;i<4;i++) assertThat(basis.at("/plan/leaves/"+i+"/target"))
@@ -119,7 +134,8 @@ class RowModelPostgresTest {
       var result=verified.putObject("result").put("status","VERIFICATO_SU_SCHEMA");
       result.set("rules",vector.at("/result/rules"));
       result.set("binding",RowModel.binding(verified));
-      var body=request.deepCopy().put("generation",1);
+      var body=request.deepCopy();
+      body.set("generation",release.generation());
       body.remove("basis");
       body.set("model",verified);
       body.set("manifest",manifest);
@@ -138,6 +154,8 @@ class RowModelPostgresTest {
       var recorded=service.attest(worker,scope,version,body);
       assertThat(service.attest(worker,scope,version,body).id()).isEqualTo(recorded.id());
       assertThat(archive.read(tenant,scope,null).version()).isEqualTo(version+1);
+      if(v2)return JSON.createObjectNode().put("version",recorded.version()).put("state",recorded.state())
+          .put("receiptRef",recorded.id().toString());
       var assessment=JSON.createObjectNode().put("generation",1).put("catalogHash",hash(manifest));
       assessment.set("result",result);
       return assessment;
@@ -164,7 +182,17 @@ class RowModelPostgresTest {
         .isInstanceOf(DomainFailure.class);
     assertThatThrownBy(() -> service.decide(user,scope,3,proposed.configurationHash(),"confirm",""))
         .hasMessage("ROW_CANDIDATE_REQUIRED");
-    var corrected=service.decide(user,scope,3,proposed.configurationHash(),"changes",example("rettifica").at("/plan/change/answer").asText());
+    if(v2) {
+      var request=JSON.createObjectNode().put("operation","PROPOSE").put("batchId",batch).put("analysisId",scope.analysisId().toString())
+          .put("commandKey",key.toString()).put("requestHash",RowIntent.original("PROPOSE",alternative).digest());
+      assertThat(service.reconcile(user,request).path("status").asText()).isEqualTo("SUCCEEDED");
+      assertThatThrownBy(() -> service.reconcile(user,request.deepCopy().put("requestHash",hash(args))))
+          .hasMessage("IDEMPOTENCY_KEY_REUSE");
+      request.put("commandKey",UUID.randomUUID().toString());
+      assertThat(service.reconcile(user,request).path("status").asText()).isEqualTo("UNKNOWN");
+    }
+    var corrected=service.decide(user,scope,3,proposed.configurationHash(),"changes",example("rettifica").at("/plan/change/answer").asText(),
+        v2?Map.of("kind","ATTESTED","source","Verbale sintetico THS","fields",List.of("/codice"),"question","Sede o gestore?"):null);
     assertThat(corrected.version()).isEqualTo(5);
     var currentKey=UUID.randomUUID();
     var card=service.propose(() -> user,scope,5,2,currentKey,proposal(scope,batch,corrected,currentKey,-1));
@@ -187,7 +215,7 @@ class RowModelPostgresTest {
     var response=service.row(user,scope,query);
     assertThat(response).containsEntry("state","ATTESA_LOTTO").doesNotContainKeys("reviewUrl","reviewExpiresAt");
     assertThat(response.get("verifiedReceiptRef")).isEqualTo(approved.material().at("/model/result/approval/receiptRef"));
-    assertThat(approved.material().at("/model/result/rules")).isEqualTo(example("attesa").at("/result/rules"));
+    assertThat(approved.material().at("/model/result/rules")).isEqualTo((v2?RowV2ContractTest.model("attesa"):example("attesa")).at("/result/rules"));
     assertThat(service.read(user,scope,2).state()).isEqualTo("VERIFICATO_SU_SCHEMA");
     assertThatThrownBy(() -> archive.read("another",scope,null)).isInstanceOf(DomainFailure.class);
     assertThatThrownBy(() -> db.sql("update ouf_onboarding.row_model_history set actor='other' where analysis_id=:a")

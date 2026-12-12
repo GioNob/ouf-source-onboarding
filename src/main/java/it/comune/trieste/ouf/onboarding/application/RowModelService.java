@@ -21,6 +21,16 @@ public class RowModelService {
   public static final String READ = "ouf.source.api.read";
   public static final String REVIEW = "ouf.onboarding.configuration.write";
   public static final String INVALIDATE = "ouf.onboarding.row-model.invalidate";
+  @Value("${ouf.onboarding.row-model.v2-enabled:false}")
+  boolean v2Enabled;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private RowFileReview files;
+
+  public ObjectNode evidence(PrincipalContext p,Scope scope,int version,String digest,int offset,int limit) {
+    if (!v2Enabled || files==null) throw new SecurityException();
+    return files.evidence(p,scope,version,digest,offset,limit);
+  }
+
   private final RowSemantic semantic;
   private final RowDraft drafts;
   public static final String ATTEST = "ouf.onboarding.row-model.attest";
@@ -68,6 +78,36 @@ public class RowModelService {
     return new Scope(archive.resolve(actor,ref.profileId()),analysis);
   }
 
+  private void enabled(Event e) {
+    if (RowV2.is(e.material())) {
+      if (!v2Enabled) throw new SecurityException();
+      RowV2.negotiated(e.material());
+    }
+  }
+
+  public ObjectNode reconcile(PrincipalContext p,ObjectNode args) {
+    if (!v2Enabled || p.actorType()!=PrincipalContext.ActorType.HUMAN
+        || !p.scopes().containsAll(Set.of(READ,PREPARE))) throw new SecurityException();
+    var intent=RowIntent.query(args);
+    var out=JSON.createObjectNode().put("requestHash",intent.digest());
+    var stored=archive.intent(p,intent,UUID.fromString(args.required("analysisId").asText())).orElse(null);
+    if (stored==null) return out.put("status","UNKNOWN");
+    var scope=stored.scope();
+    var current=conversation.current(scope.practiceRef()).orElseThrow(RowModelArchive::stale);
+    String source=(String)current.get("source_id");
+    authorize(p,scope,source,(UUID)current.get("profile_id"),READ);
+    conversation.require(p,PREPARE,"source",source,"COMMAND");
+    if (stored.rejection()!=null) return out.put("status","REJECTED").put("code",stored.rejection());
+    if (stored.event()==null) return out.put("status","PENDING");
+    var e=archive.read(p.tenantId(),scope,null);
+    active(scope,e);
+    batch(e,args);
+    require(RowV2.is(e.material()),"ROW_CONTRACT");
+    if (e.material().has("pending")) return out.put("status","PENDING");
+    return out.put("status","SUCCEEDED").put("practiceRef",scope.practiceRef().toString())
+        .put("version",e.version()).put("state",e.state());
+  }
+
   private static void batch(Event e, JsonNode args) {
     if (!args.path("batchId").asText().matches("[a-f0-9]{64}")
         || !args.path("batchId").equals(e.material().get("batchId"))
@@ -86,7 +126,10 @@ public class RowModelService {
     require(args.path("batchId").isTextual() && batch.matches("[a-f0-9]{64}"),"ROW_BATCH");
     var previous=archive.current(p.tenantId(),scope).orElse(null);
     if (previous!=null) {
+      enabled(previous);
       batch(previous,args);
+      if (RowV2.is(previous.material()) && version==0)
+        archive.reserve(p,scope,RowIntent.original("PROJECT",args));
       if (version!=0 && previous.version()!=version) throw stale();
     } else if (version!=0) throw stale();
     String collection=(String)row.get("collection");
@@ -99,7 +142,7 @@ public class RowModelService {
           && (!raw.hasNonNull("epoch") || raw.get("epoch").isTextual())
           && Objects.equals(row.get("epoch"),raw.path("epoch").textValue()),"API_NATIVE_DRIFT");
       require(raw.at("/projection/key").isArray(),"API_KEY");
-      projection=SourceApiSchemaV2.project((String)row.get("schema_version"),raw.path("projection"));
+      projection=SourceApiSchemaV2.project((String)row.get("schema_version"),raw.path("projection"),v2Enabled && (previous==null || RowV2.is(previous.material())));
     } catch (IllegalArgumentException invalid) {
       if (previous!=null) invalidate(receipt.get(),scope,previous);
       throw invalid;
@@ -123,20 +166,46 @@ public class RowModelService {
     }
     if (previous!=null && previous.version()!=version) throw stale();
     var profile=drafts.profile(p.tenantId(),source,release.catalog());
-    var event=archive.append(p,scope,version,UUID.randomUUID(),key(p,"project",args),prior -> {
+    boolean v2=RowV2.is(profile);
+    if (previous!=null && v2!=RowV2.is(previous.material())) throw stale();
+    if (v2 && !source.required("unitProfileRef").equals(profile.get("unitProfileRef"))) throw stale();
+    if (v2) {
+      if (!v2Enabled) throw new SecurityException();
+      RowV2.negotiated(profile);
+      require(release.generation().isTextual(),"ROW_GENERATION");
+    } else if (v2Enabled) {
+      require(projection.schemaHash().equals(SourceApiSchemaV2.project((String)row.get("schema_version"),raw.path("projection")).schemaHash()),"ROW_CONTRACT");
+    }
+    var intent=v2 && version==0?RowIntent.original("PROJECT",args):null;
+    if (intent!=null) archive.reserve(p,scope,intent);
+    var event=appendIntent(p,scope,version,key(p,"project",args),prior -> {
       var actor=receipt.get();
       authorize(actor,scope,id,ref.profileId(),PREPARE);
       conversation.require(actor,READ,"source",id,"READ");
       if (!scope.practiceRef().equals(archive.resolve(actor,ref.profileId()))) throw stale();
       if (prior==null) archive.bind(p.tenantId(),scope,batch,Instant.parse(profile.required("eligibleFrom").asText()));
-      var next=RowReview.project(prior==null?null:prior.material(),source,extraction);
+      var next=RowReview.project(prior==null?null:prior.material(),source,extraction,v2);
       next.put("batchId",batch);
       next.set("catalog",release.catalog());
       next.set("generation",release.generation());
       next.set("pending",RowDraft.first(scope.analysisId(),next,profile));
       return next;
-    });
+    },intent);
     return assess(receipt.get(),scope,event);
+  }
+
+  private Event appendIntent(PrincipalContext actor,Scope scope,int version,String digest,
+                       java.util.function.Function<Event,ObjectNode> transition,RowIntent shared) {
+    try {
+      return archive.append(actor,scope,version,UUID.randomUUID(),digest,transition,shared);
+    } catch (IllegalArgumentException invalid) {
+      archive.reject(actor,shared,"ROW_INVALID");
+      throw invalid;
+    } catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure failure) {
+      if (failure.status().is4xxClientError() && !Boolean.TRUE.equals(failure.properties().get("retryable")))
+        archive.reject(actor,shared,failure.code());
+      throw failure;
+    }
   }
 
   private Event invalidate(PrincipalContext p,Scope scope,Event e) {
@@ -176,6 +245,16 @@ public class RowModelService {
       return head;
     }
     var head=archive.read(p.tenantId(),scope,null);
+    if (RowV2.is(e.material())) {
+      if (response==null || response.size()!=3 || head.version()!=e.version()+1
+          || !response.path("version").isIntegralNumber() || response.path("version").asLong()!=head.version()
+          || !head.state().equals(response.path("state").textValue())
+          || !head.id().toString().equals(response.path("receiptRef").textValue())) {
+        if (head.version()==e.version()+1 && !"INVALIDATED".equals(head.state())) invalidate(p,scope,head);
+        throw stale();
+      }
+      return head;
+    }
     // When S returns its native Receipt as well, it must agree with the authenticated callback.
     if (response!=null && (response.has("catalogHash") || response.has("result"))) {
       if (head.version()!=e.version()+1) throw stale();
@@ -192,6 +271,7 @@ public class RowModelService {
 
   public Event read(PrincipalContext p, Scope scope, Integer version) {
     var e=archive.read(p.tenantId(),scope,version);
+    enabled(e);
     if (version!=null) {
       conversation.owned(p,scope.practiceRef(),READ,"READ");
       conversation.require(p,READ,"source",e.sourceId(),"READ");
@@ -218,6 +298,10 @@ public class RowModelService {
   public Event attest(PrincipalContext p,Scope scope,int version,JsonNode body) {
     service(p,ATTEST);
     var model=body.path("model");
+    if (RowV2.is(model) && "CSV".equals(model.at("/source/mode").asText())) {
+      if (!v2Enabled || files==null) throw new SecurityException();
+      return files.attest(p,scope,version,body);
+    }
     require(p.tenantId().equals(model.path("tenant").textValue())
         && scope.analysisId().toString().equals(model.path("analysisId").textValue())
         && model.isObject() && !model.path("result").has("approval"),"ROW_SCOPE");
@@ -289,23 +373,33 @@ public class RowModelService {
     var e=read(p,scope,null);
     batch(e,args);
     authorize(p,scope,e.sourceId(),e.profileId(),PREPARE);
+    var shared=RowV2.is(e.material())?RowIntent.original("PROPOSE",args):null;
+    SourceApiService.forbidPlaintextArguments(args);
+    if (shared!=null) archive.reserve(p,scope,shared);
+    if (shared!=null && archive.intent(p,shared,scope.analysisId()).orElseThrow().event()!=null)
+      return archive.read(p.tenantId(),scope,null);
     String intent=key(p,"propose",args);
-    if (archive.replay(p.tenantId(),command,intent)) {
+    if (shared==null && archive.replay(p.tenantId(),command,intent)) {
       if (command.toString().equals(e.material().at("/proposal/commandKey").textValue())) return assess(p,scope,e);
       return e;
     }
-    SourceApiService.forbidPlaintextArguments(args);
     var reason=args.path("reason");
-    require(reason.isTextual() && !reason.asText().isBlank() && reason.asText().length()<=1024,"ROW_REASON");
-    if (version!=e.version() || revision<1) throw stale();
-    var proposed=archive.append(p,scope,version,UUID.randomUUID(),intent,prior -> {
+    if (!reason.isTextual() || reason.asText().isBlank() || reason.asText().length()>1024) {
+      archive.reject(p,shared,"ROW_REASON");
+      throw new IllegalArgumentException("ROW_REASON");
+    }
+    if (version!=e.version() || revision<1) {
+      archive.reject(p,shared,"ROW_STALE_VERSION");
+      throw stale();
+    }
+    var proposed=appendIntent(p,scope,version,intent,prior -> {
       authorize(receipt.get(),scope,prior.sourceId(),prior.profileId(),PREPARE);
       var model=prior.material().path("model");
       if (!"VERIFICATO_SU_SCHEMA".equals(prior.state()) || !expires(prior).isAfter(Instant.now())
           || revision!=model.path("revision").asInt() || !model.at("/result/binding/basisHash").equals(args.get("basisHash")))
         throw stale();
       int index=RowDraft.choice(model,args.path("readingHash").asText());
-      archive.command(p.tenantId(),scope,command,intent);
+      if (shared==null) archive.command(p.tenantId(),scope,command,intent);
       var next=prior.material().deepCopy();
       next.remove(List.of("candidate","pending"));
       next.putObject("proposal").put("index",index).put("commandKey",command.toString())
@@ -316,11 +410,12 @@ public class RowModelService {
         next.put("state","PROJECTED");
       }
       return next;
-    });
+    },shared);
     return assess(receipt.get(),scope,proposed);
   }
 
   private void active(Scope scope,Event prior) {
+    if (prior!=null) enabled(prior);
     conversation.requireEnabled();
     if (prior==null || conversation.current(scope.practiceRef())
         .filter(row -> prior.profileId().equals(row.get("profile_id")) && prior.sourceId().equals(row.get("source_id")))
@@ -344,12 +439,17 @@ public class RowModelService {
   }
 
   public Event decide(PrincipalContext p, Scope scope, int version, String configurationHash, String action, String feedback) {
+    return decide(p,scope,version,configurationHash,action,feedback,null);
+  }
+
+  public Event decide(PrincipalContext p,Scope scope,int version,String configurationHash,String action,String feedback,Map<String,Object> input) {
     if (!ths || p.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
     var current=card(p,scope);
     if (current.version()!=version || !current.configurationHash().equals(configurationHash)) throw stale();
     UUID receipt=UUID.randomUUID();
     var decision=JSON.createObjectNode().put("configurationHash",configurationHash).put("feedback",feedback)
         .put("version",version).put("action",action);
+    if (RowV2.is(current.material()) && "changes".equals(action)) decision.set("change",JSON.valueToTree(input));
     SourceApiService.forbidPlaintextArguments(decision);
     var decided=archive.append(p,scope,version,receipt,key(p,action,decision),prior -> {
       active(scope,prior);
@@ -357,7 +457,7 @@ public class RowModelService {
       if (!prior.configurationHash().equals(configurationHash)
           || !"ATTESA_LOTTO".equals(prior.state()) && (!"VERIFICATO_SU_SCHEMA".equals(prior.state())
           || !expires(prior).isAfter(Instant.now()))) throw stale();
-      var next=RowReview.decide(prior.material(),action,feedback,receipt);
+      var next=RowReview.decide(prior.material(),action,feedback,receipt,decision.get("change"));
       decision.put("actor",p.subjectId()).put("authContext",p.authenticationContextRef()).put("channel","THS");
       next.set("decision",decision);
       return next;
@@ -365,7 +465,7 @@ public class RowModelService {
     return assess(p,scope,decided);
   }
 
-  private void verifyApproval(String tenant,Scope scope,Event approved) {
+  void verifyApproval(String tenant,Scope scope,Event approved) {
     var prior=archive.read(tenant,scope,approved.version()-1);
     var decision=approved.material().required("decision");
     if (!approved.actor().equals(decision.path("actor").asText()) || approved.actor().isBlank()
@@ -380,8 +480,10 @@ public class RowModelService {
   }
 
   public Map<String,Object> row(PrincipalContext p, Scope scope, JsonNode args) {
-    require("ouf.row-model.v1".equals(args.path("contract").textValue()) && args.has("unitProfileRef"),"ROW_CONTRACT");
+    if (!v2Enabled && RowV2.CONTRACT.equals(args.path("contract").asText())) throw new SecurityException();
     var event=read(p,scope,null);
+    require(event.material().path("contract").asText("ouf.row-model.v1").equals(args.path("contract").textValue())
+        && args.has("unitProfileRef"),"ROW_CONTRACT");
     batch(event,args);
     var out=new LinkedHashMap<String,Object>();
     out.put("analysisId",event.material().get("batchId").asText());

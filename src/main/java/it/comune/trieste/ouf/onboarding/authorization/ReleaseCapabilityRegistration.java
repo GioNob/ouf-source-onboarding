@@ -28,6 +28,8 @@ public class ReleaseCapabilityRegistration implements ApplicationRunner {
     private final ObjectMapper json;
     @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.enabled:false}")
     private boolean rowModel;
+    @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.v2-enabled:false}")
+    private boolean v2;
 
     public ReleaseCapabilityRegistration(CapabilityRevisionRegistry registry, ObjectMapper json) {
         this.registry = registry;
@@ -40,6 +42,7 @@ public class ReleaseCapabilityRegistration implements ApplicationRunner {
         Set<RevisionKey> seen = new HashSet<>();
         var catalogues = new java.util.ArrayList<>(CATALOGUES);
         if (rowModel) catalogues.add("catalogue/row-model-capabilities.json");
+        if (rowModel && v2) catalogues.add("catalogue/row-model-v2-capabilities.json");
         for (String catalogue : catalogues) {
             try (var input = new ClassPathResource(catalogue).getInputStream()) {
                 JsonNode entries = json.reader().withFeatures(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,

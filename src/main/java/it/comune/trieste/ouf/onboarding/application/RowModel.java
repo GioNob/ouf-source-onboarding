@@ -19,13 +19,13 @@ final class RowModel {
         .put("profileHash",hash(model.get("source")));
   }
 
-  private static Map<String,JsonNode> index(JsonNode items, String key) {
+  static Map<String,JsonNode> index(JsonNode items, String key) {
     Map<String,JsonNode> out = new LinkedHashMap<>();
     for (var item : items) require(out.put(item.get(key).asText(),item) == null, "DUPLICATE_"+key);
     return out;
   }
 
-  private static Set<String> strings(JsonNode list) {
+  static Set<String> strings(JsonNode list) {
     Set<String> result = new HashSet<>();
     list.forEach(k -> result.add(k.asText()));
     return result;
@@ -50,7 +50,7 @@ final class RowModel {
       require(approval.get("rulesHash").asText().equals(hash(result.get("rules"))), "STALE_RULES");
     }
     boolean schema = src.get("mode").asText().equals("SCHEMA");
-    var layout = schema ? SourceApiSchemaV2.layout(projection) : csv(src);
+    var layout = schema ? SourceApiSchemaV2.layout(projection,RowV2.is(model)) : csv(src);
     var leaves = index(plan.get("leaves"),"field");
     var fields = layout.columns.keySet();
     require(fields.equals(leaves.keySet()),"LEAF_COVERAGE");
@@ -112,6 +112,7 @@ final class RowModel {
           require(x.isNull() || x.isTextual() && codes.contains(x.asText()),"ENUM_COVERAGE");
       }
     }
+    if (RowV2.is(model)) RowV2.validate(model,layout,leaves,included,evidence,maps);
     if (plan.has("change")) {
       var change = plan.get("change");
       var recheck = strings(change.get("recheck"));

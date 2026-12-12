@@ -36,6 +36,7 @@ public class ManagedActivationCoordinator {
       reviews.activationPhase(claim,"CHECKING_IDENTITY");
       var identity=post("/api/udp/v1/governance/identity/preflight",Map.of("sourceId",claim.source(),"configurationHash",claim.hash(),"configuration",claim.configuration()),bearer,8);
       if(!Boolean.TRUE.equals(identity.get("valid"))||!claim.source().equals(identity.get("sourceId"))||!claim.hash().equals(identity.get("configurationHash")))throw new Failure("ONB_READINESS_IDENTITY_UNPROVEN",false);
+      reviews.verifyRowRelease(principal,claim.configuration());
       reviews.activationPhase(claim,"ACTIVATING");
       return reviews.finishActivation(principal,claim,authentication);
     }catch(Failure error){reviews.activationFailure(claim,error.getMessage(),error.transientFailure,error.retryAfterSeconds);throw new DomainFailure(error.transientFailure?HttpStatus.SERVICE_UNAVAILABLE:HttpStatus.CONFLICT,error.getMessage(),"Activation is paused or blocked; reload the same review to reconcile retained progress");}

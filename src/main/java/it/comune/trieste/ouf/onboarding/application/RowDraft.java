@@ -25,6 +25,7 @@ class RowDraft {
       ObjectNode selected = null;
       for (var profile : profiles) {
         if (tenant.equals(profile.path("tenant").textValue())
+            && (!RowV2.is(profile) || source.required("unitProfileRef").equals(profile.get("unitProfileRef")))
             && source.get("sourceId").equals(profile.get("sourceId"))
             && source.get("schemaVersion").equals(profile.get("schemaVersion"))
             && source.get("schemaHash").equals(profile.get("schemaHash"))
@@ -35,6 +36,22 @@ class RowDraft {
       }
       require(selected!=null,"ROW_PROFILE_REQUIRED");
       return selected;
+    } catch (IOException e) { throw new IllegalArgumentException("ROW_PROFILE_REQUIRED"); }
+  }
+
+  Optional<ObjectNode> unit(String tenant,String id,JsonNode pin) {
+    if (file.isBlank() || pin.isMissingNode()) return Optional.empty();
+    try (var in=Files.newInputStream(Path.of(file))) {
+      ObjectNode chosen=null;
+      for (var profile:parse(in.readNBytes(MAX_BYTES+1)).required("profiles")) {
+        if (RowV2.is(profile) && tenant.equals(profile.path("tenant").asText())
+            && id.equals(profile.path("sourceId").asText()) && pin.equals(profile.get("unitProfileRef"))) {
+          require(chosen==null,"ROW_AMBIGUOUS_PROFILE");
+          RowV2.negotiated(profile);
+          chosen=(ObjectNode)profile;
+        }
+      }
+      return Optional.ofNullable(chosen);
     } catch (IOException e) { throw new IllegalArgumentException("ROW_PROFILE_REQUIRED"); }
   }
 
@@ -50,6 +67,29 @@ class RowDraft {
         .put("analysisId",analysis.toString()).put("revision",material.required("revision").intValue()+1);
     basis.set("source",source);
     basis.set("catalog",material.required("catalog"));
+    if (profile.has("contract") && !"ouf.row-model.v1".equals(profile.path("contract").asText())) {
+      RowV2.negotiated(profile);
+      require(profile.get("contracts").equals(profile.at("/readers/INGESTION"))
+          && profile.get("contracts").equals(profile.at("/readers/UDP")),"ROW_COMPATIBILITY");
+      basis.put("contract",RowV2.CONTRACT);
+      material.put("contract",RowV2.CONTRACT);
+      material.set("contracts",profile.required("contracts"));
+      basis.set("evidence",profile.required("evidence").deepCopy());
+      for (var proof:basis.get("evidence")) RowSchema.V2.part("evidence",proof);
+      var configured=profile.required("plan");
+      RowSchema.V2.part("plan",configured);
+      require(!configured.has("change"),"CHANGE_NOT_REQUESTED");
+      var fields=new HashSet<String>();
+      for (var leaf:configured.get("leaves")) {
+        RowV2.access(leaf);
+        require(fields.add(leaf.get("field").asText()),"LEAF_COVERAGE");
+      }
+      require(fields.equals("CSV".equals(source.path("mode").asText())
+          ? RowModel.strings(source.at("/projection/header")) : SourceApiSchemaV2.layout(source.get("projection")).columns.keySet()),
+          "LEAF_COVERAGE");
+      basis.set("plan",configured.deepCopy());
+      return basis;
+    }
     var evidence = basis.putArray("evidence");
     evidence.addObject().put("id","schema").put("kind","DECLARED").put("ref",source.at("/unitProfileRef/unitRef").asText())
         .put("detail","Tipo dichiarato e descrizioni.");
@@ -121,6 +161,19 @@ class RowDraft {
 
   // A proposal cannot change an attribution. Only the THS action applies a published alternative.
   static ObjectNode correct(JsonNode model,int index,String answer,UUID receipt) {
+    return correct(model,index,answer,receipt,null);
+  }
+
+  static ObjectNode correct(JsonNode model,int index,String answer,UUID receipt,JsonNode input) {
+    boolean v2=RowV2.is(model);
+    if (v2) {
+      require(input!=null && !input.path("question").asText().isBlank() && !input.path("source").asText().isBlank()
+          && !input.path("fields").isEmpty() && Set.of("ATTESTED","ERROR","UNKNOWN").contains(input.path("kind").asText()),
+          "ROW_CHANGE");
+      var fields=RowModel.index(model.at("/plan/leaves"),"field");
+      for (var field:input.path("fields")) require(field.isTextual() && fields.containsKey(field.textValue()),"ROW_CHANGE");
+      if ("UNKNOWN".equals(input.path("kind").asText())) index=-1;
+    }
     var next=successor(model);
     var plan=(ObjectNode)next.get("plan");
     var change=plan.putObject("change").put("event","CHANGES_REQUESTED").put("channel","THS")
@@ -128,12 +181,19 @@ class RowDraft {
         .put("question","Confermare la lettura proposta?").put("previousRevision",model.get("revision").intValue())
         .put("previousBasisHash",model.at("/result/binding/basisHash").asText());
     var affected=change.putArray("fields");
+    if (v2) {
+      for (String k:List.of("kind","source","question")) change.set(k,input.required(k));
+      input.required("fields").forEach(affected::add);
+    }
+    Set<String> selected=v2?RowModel.dependencies(next,model):Set.of();
+    boolean applied=false;
     String proof="ths"+next.get("revision").intValue();
-    if (index>=0) ((ArrayNode)next.get("evidence")).addObject().put("kind","ATTESTED").put("id",proof)
+    if (index>=0 && (!v2 || "ATTESTED".equals(change.path("kind").asText()))) ((ArrayNode)next.get("evidence")).addObject().put("kind","ATTESTED").put("id",proof)
         .put("ref",change.get("source").asText()).put("detail",answer);
     for (var item : plan.get("leaves")) {
       var leaf=(ObjectNode)item;
-      if (index<0) { affected.add(leaf.get("field")); continue; }
+      if (index<0) { if (!v2) affected.add(leaf.get("field")); continue; }
+      if (v2 && !selected.contains(leaf.get("field").asText())) continue;
       var alternative=leaf.path("alternatives").get(index);
       if (alternative==null) continue;
       require(leaf.has("target") && alternative.has("target"),"ROW_ALTERNATIVE");
@@ -141,16 +201,17 @@ class RowDraft {
       ((ObjectNode)reverse).set("target",leaf.get("target"));
       ((ObjectNode)reverse).put("fact",leaf.get("reason").asText());
       ((ArrayNode)leaf.get("alternatives")).set(index,reverse);
+      applied=true;
       leaf.set("target",alternative.get("target"));
       leaf.put("reason",answer);
-      ((ArrayNode)leaf.get("evidenceRefs")).add(proof);
-      affected.add(leaf.get("field"));
+      if (!v2 || "ATTESTED".equals(change.path("kind").asText())) ((ArrayNode)leaf.get("evidenceRefs")).add(proof);
+      if (!v2) affected.add(leaf.get("field"));
     }
-    require(!affected.isEmpty(),"ROW_ALTERNATIVE");
+    require(!affected.isEmpty() && (index<0 || applied),"ROW_ALTERNATIVE");
     change.set("recheck",JSON.valueToTree(RowModel.dependencies(next,model)));
     change.set("newCollisions",RowModel.collisions(next,model));
     RowModel.checkChange(next,model);
-    RowSchema.definition("plan",plan);
+    if (v2) RowSchema.V2.part("plan",plan); else RowSchema.definition("plan",plan);
     return next;
   }
 }

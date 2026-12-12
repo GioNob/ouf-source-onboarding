@@ -16,6 +16,9 @@ import org.springframework.transaction.annotation.Transactional;
 public class OnboardingService {
   @Value("${ouf.onboarding.source-api.time-zero-publication-enabled:false}")
   private boolean apiTimeZeroPublicationEnabled;
+  @org.springframework.beans.factory.annotation.Autowired
+  private org.springframework.beans.factory.ObjectProvider<RowPublication> publications;
+  private RowPublication rowPublication(){return publications==null?null:publications.getIfAvailable();}
   private final JdbcClient db; private final ObjectMapper json; private final CanonicalHash hashes; private final ConfigurationValidator validator; private final PublishedBundleCompiler bundles;private final RuntimeProjectionService projections;private final SchemaSurveillanceService surveillance;private final UdpIdentityActivationVerifier identityVerifier; private final Duration challengeTtl;
   private final DatatypeResolver datatypeResolver;
   private final ObjectProvider<ManagedFileService> managedFiles;
@@ -285,6 +288,10 @@ public class OnboardingService {
     db.sql("update ouf_onboarding.onboarding_version set state='SUPERSEDED',lock_version=lock_version+1,updated_at=transaction_timestamp() where source_id=:s and state='ACTIVE'").param("s",sourceId).update();
     db.sql("insert into ouf_onboarding.published_configuration(publication_id,source_id,onboarding_version_id,bundle_version,bundle,checksum,active,effective_from) values(:p,:s,:v,:n,cast(:b as jsonb),:h,true,transaction_timestamp())")
       .param("p",publicationId).param("s",sourceId).param("v",versionId).param("n",v.get("version")).param("b",storedBundle).param("h",checksum).update();projections.publish(publicationId,bundle);
+    if(configuration.containsKey("rowModel")){
+      if(rowPublication()==null || !hashes.of(configuration).equals(v.get("configuration_hash")))throw invalid("ROW_CONTRACT");
+      rowPublication().publish(publicationEnvelopes.tenant(),publicationId,v,bundle);
+    }
     db.sql("update ouf_onboarding.onboarding_version set state='ACTIVE',lock_version=lock_version+1,updated_at=transaction_timestamp() where onboarding_version_id=:v and state='APPROVED'").param("v",versionId).update();
     audit(sourceId,versionId,correlation,actor,"VERSION_ACTIVATED",Map.of("checksum",checksum));return activeBundle(sourceId);
   }

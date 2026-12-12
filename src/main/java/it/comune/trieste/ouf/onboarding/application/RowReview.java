@@ -10,7 +10,11 @@ final class RowReview {
   private RowReview() {}
 
   static ObjectNode project(JsonNode prior, JsonNode source, JsonNode extraction) {
-    RowSchema.definition("source",source);
+    return project(prior,source,extraction,false);
+  }
+
+  static ObjectNode project(JsonNode prior,JsonNode source,JsonNode extraction,boolean v2) {
+    if (v2) RowSchema.V2.part("source",source); else RowSchema.definition("source",source);
     require(source.path("mode").asText().equals("SCHEMA"), "API_MODE");
     if (prior != null) {
       require(prior.at("/source/sourceId").equals(source.get("sourceId")), "SOURCE_DRIFT");
@@ -73,6 +77,10 @@ final class RowReview {
   }
 
   static ObjectNode decide(ObjectNode prior, String action, String feedback, UUID receipt) {
+    return decide(prior,action,feedback,receipt,null);
+  }
+
+  static ObjectNode decide(ObjectNode prior,String action,String feedback,UUID receipt,JsonNode input) {
     String state = prior.path("state").asText();
     boolean changes = "changes".equals(action);
     require(changes || "confirm".equals(action), "ROW_ACTION");
@@ -100,7 +108,7 @@ final class RowReview {
     if (changes) {
       require(feedback != null && !feedback.isBlank() && feedback.length() <= 1024, "ROW_FEEDBACK");
       next.put("state","CHANGES_REQUESTED").put("feedback",feedback);
-      next.set("pending",RowDraft.correct(model,prior.at("/proposal/index").asInt(-1),feedback,receipt));
+      next.set("pending",RowDraft.correct(model,prior.at("/proposal/index").asInt(-1),feedback,receipt,input));
       // The former receipt exists only on its immutable historical event.
       result.remove("approval");
       result.put("status","VERIFICATO_SU_SCHEMA");

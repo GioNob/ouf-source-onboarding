@@ -1,0 +1,24 @@
+[
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.onboarding.row-model.evidence.read",
+      "operation": "READ",
+      "requiredScope": "ouf.onboarding.row-model.evidence.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.onboarding.lot-outcome.write",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.onboarding.lot-outcome.write",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  }
+]

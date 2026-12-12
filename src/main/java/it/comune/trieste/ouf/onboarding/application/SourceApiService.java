@@ -371,17 +371,22 @@ public class SourceApiService {
 
   // Use the same fenced metadata read and incident budget as v1. No instance route.
   JsonNode schemaMetadata(String tenant, String binding, String collection, String correlation) {
-    return read(tenant, binding, Map.of("resource","SCHEMA","collection",collection), correlation, Function.identity());
+    return read(tenant, binding, Map.of("resource","SCHEMA","collection",collection), correlation, Function.identity(),true);
   }
 
   private <T> T read(String tenant, String bindingRef, Map<String,Object> parameters, String correlation, Function<JsonNode,T> parse) {
+    return read(tenant,bindingRef,parameters,correlation,parse,false);
+  }
+
+  private <T> T read(String tenant,String bindingRef,Map<String,Object> parameters,String correlation,
+                     Function<JsonNode,T> parse,boolean exact) {
     var port = fetch.getIfAvailable();
     if (port == null) throw failure(HttpStatus.SERVICE_UNAVAILABLE, "ONB_API_FETCH_UNCONFIGURED", false);
     try {
       port.requireTenant(tenant);
       return recovery.fetch(tenant,bindingRef,parameters.get("resource")+"/"+parameters.getOrDefault("collection",""), () -> {
         var response = port.fetch(bindingRef, parameters, correlation);
-        try { return parse.apply(decode(response)); }
+        try { return parse.apply(decode(response,exact)); }
         catch (java.io.IOException | IllegalArgumentException | ClassCastException unreadable) {
           throw new SourceApiSchema.Unreadable();
         }
@@ -401,8 +406,11 @@ public class SourceApiService {
     }
   }
 
-  private JsonNode decode(SourceApiFetchPort.Response response) throws java.io.IOException {
-    JsonNode body = json.reader().with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+  private JsonNode decode(SourceApiFetchPort.Response response,boolean exact) throws java.io.IOException {
+    var reader=json.reader();
+    if (exact) reader=reader.with(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    JsonNode body = reader
+        .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
         .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(response.body());
     if (!(body instanceof com.fasterxml.jackson.databind.node.ObjectNode object))
       throw new SourceApiSchema.Unreadable();

@@ -23,10 +23,14 @@ public final class SourceApiSchemaV2 {
   public record Projection(ObjectNode projection, String schemaHash, List<ObjectNode> columns) {}
 
   public static Projection project(String schemaVersion, JsonNode api) {
+    return project(schemaVersion,api,false);
+  }
+
+  static Projection project(String schemaVersion, JsonNode api,boolean exact) {
     require(schemaVersion != null && !schemaVersion.isBlank() && api.isObject(), "API_METADATA");
     api.fieldNames().forEachRemaining(k -> require(Set.of("document","operation","typeName","version","key").contains(k),
         "API_METADATA"));
-    canonical(api);
+    if (!exact) canonical(api);
     var doc = api.path("document");
     var parser = new SourceApiSchemaV2(doc);
     var root = doc.has("openapi") ? doc.path("components").path("schemas").path(api.path("typeName").asText()) : doc;
@@ -41,9 +45,9 @@ public final class SourceApiSchemaV2 {
     if (!api.has("key")) key = parser.nativeKey;
     require(parser.nativeKey.isEmpty() || parser.nativeKey.equals(key), "API_KEY");
     projection.set("key", key);
-    RowSchema.definition("api", projection);
+    if (exact) RowSchema.V2.part("api",projection); else RowSchema.definition("api", projection);
     require(canonical(projection).getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= MAX_BYTES, "API_SIZE");
-    var layout = layout(projection);
+    var layout = layout(projection,exact);
     return new Projection(projection, fingerprint(schemaVersion, projection), List.copyOf(layout.columns.values()));
   }
 
@@ -119,13 +123,13 @@ public final class SourceApiSchemaV2 {
           allowed.addAll(List.of("enum","format","x-code-list"));
           allowed.addAll(CONSTRAINTS);
           if (raw.has("format")) node.set("format", bounded(raw.get("format")));
-          if (raw.has("enum")) node.set("enum", bounded(raw.get("enum")));
+          if (raw.has("enum")) node.set("enum", enumeration(kind,raw.get("enum")));
           if (raw.has("x-code-list")) {
-            require(!node.has("enum") || node.get("enum").equals(raw.get("x-code-list")), "API_ENUM_CONFLICT");
-            node.set("enum", bounded(raw.get("x-code-list")));
+            require(!node.has("enum") || node.get("enum").equals(enumeration(kind,raw.get("x-code-list"))), "API_ENUM_CONFLICT");
+            node.set("enum", enumeration(kind,raw.get("x-code-list")));
           }
           var constraints = JSON.createObjectNode();
-          for (String k : CONSTRAINTS) if (raw.has(k)) constraints.set(k, bounded(raw.get(k)));
+          for (String k : CONSTRAINTS) if (raw.has(k)) constraints.set(k, bounded(kind.equals("number") ? RowDecimal.exact(raw.get(k)) : raw.get(k)));
           if (!constraints.isEmpty()) node.set("constraints",constraints);
         }
         default -> throw new IllegalArgumentException("API_TYPE_UNSUPPORTED");
@@ -133,6 +137,13 @@ public final class SourceApiSchemaV2 {
       raw.fieldNames().forEachRemaining(k -> require(allowed.contains(k), "API_CONSTRAINT_UNSUPPORTED"));
       return node;
     } finally { active.remove(raw); }
+  }
+
+  private JsonNode enumeration(String kind,JsonNode values) {
+    if (!kind.equals("number") || !values.isArray()) return bounded(values);
+    var out=JSON.createArrayNode();
+    values.forEach(x -> out.add(RowDecimal.exact(x)));
+    return bounded(out);
   }
 
   private JsonNode bounded(JsonNode node) {
@@ -148,13 +159,17 @@ public final class SourceApiSchemaV2 {
   }
 
   static Layout layout(JsonNode projection) {
+    return layout(projection,false);
+  }
+
+  static Layout layout(JsonNode projection,boolean exact) {
     Layout out = new Layout();
-    walk(out, projection.get("document"), "", true, Set.of());
+    walk(out, projection.get("document"), "", true, Set.of(),exact);
     for (var k : projection.path("key")) require(out.mandatory.contains(k.asText()), "API_KEY");
     return out;
   }
 
-  private static void walk(Layout out, JsonNode node, String path, boolean required, Set<String> arrays) {
+  private static void walk(Layout out, JsonNode node, String path, boolean required, Set<String> arrays,boolean exact) {
     require(out.contexts.size() < 4096 && path.length() < 4096, "API_SIZE");
     out.contexts.put(path,arrays);
     boolean present = required && !node.get("nullable").asBoolean();
@@ -168,17 +183,18 @@ public final class SourceApiSchemaV2 {
           keys.add(k.asText());
         }
         props.fields().forEachRemaining(e -> walk(out,e.getValue(),path+"/"+token(e.getKey()),
-            present && keys.contains(e.getKey()),arrays));
+            present && keys.contains(e.getKey()),arrays,exact));
       }
       case "array" -> {
         long min = node.get("minItems").longValue();
         require(node.path("maxItems").asLong(Long.MAX_VALUE) >= min, "ARRAY_BOUNDS");
         var nested = new HashSet<>(arrays);
         nested.add(path);
-        walk(out,node.get("items"),path+"/*",present && min > 0,nested);
+        walk(out,node.get("items"),path+"/*",present && min > 0,nested,exact);
       }
       default -> {
         require(out.columns.size() < SourceApiSchema.MAX_FIELDS, "API_FIELDS");
+        if (exact && kind.equals("number")) RowDecimal.validate(node);
         for (var x : node.path("enum")) require(scalar(kind,x) || x.isNull() && node.get("nullable").asBoolean(), "ENUM_TYPE");
         var constraints = node.path("constraints");
         constraints.fields().forEachRemaining(e -> {
@@ -186,9 +202,9 @@ public final class SourceApiSchemaV2 {
           require(switch (e.getKey()) {
             case "pattern" -> kind.equals("string") && x.isTextual();
             case "minLength","maxLength" -> kind.equals("string") && x.isIntegralNumber() && x.longValue() >= 0;
-            case "const" -> scalar(kind,x);
+            case "const" -> !x.isObject() && scalar(kind,x);
             case "minimum","maximum","exclusiveMinimum","exclusiveMaximum","multipleOf" ->
-                (kind.equals("integer") || kind.equals("number")) && x.isIntegralNumber()
+                exact && kind.equals("number") || (kind.equals("number") || kind.equals("integer")) && x.isIntegralNumber()
                 && (!e.getKey().equals("multipleOf") || x.longValue() > 0);
             default -> false;
           }, "API_CONSTRAINT_UNSUPPORTED");
@@ -206,7 +222,8 @@ public final class SourceApiSchemaV2 {
 
   private static boolean scalar(String type, JsonNode x) {
     return switch(type) {
-      case "integer","number" -> x.isIntegralNumber();
+      case "integer" -> x.isIntegralNumber();
+      case "number" -> x.isIntegralNumber() || x.has("decimal");
       case "boolean" -> x.isBoolean();
       case "string" -> x.isTextual();
       default -> false;

@@ -14,12 +14,14 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
-/** Only the two configured Gateway routes. No endpoint or credential from a model or a caller. */
+/** Only configured Gateway routes. No endpoint or credential from a model or a caller. */
 @Component
 @ConditionalOnProperty(name="ouf.onboarding.row-model.enabled", havingValue="true")
 class RowSemantic {
   static final String READ = "ouf.semantic.row-model.read";
   static final String ASSESS = "ouf.semantic.row-model.assess";
+  @Value("${ouf.onboarding.row-model.codelist-url:}")
+  private String codelistUrl;
   private final SourceApiRecovery recovery;
   private final String catalogUrl, assessUrl, tokenFile, workloadTenant;
   private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
@@ -59,6 +61,11 @@ class RowSemantic {
     return exchange(tenant,ASSESS,assessUrl,request);
   }
 
+  ObjectNode codelist(String tenant,ObjectNode request) {
+    if (codelistUrl.isBlank() || codelistUrl.equals(assessUrl) || codelistUrl.equals(catalogUrl)) throw unavailable();
+    return exchange(tenant,ASSESS,codelistUrl,request);
+  }
+
   private ObjectNode exchange(String tenant,String capability,String url,ObjectNode body) {
     if (workloadTenant.isBlank() || !workloadTenant.equals(tenant)) throw new SecurityException();
     var destination = URI.create(url);
@@ -80,7 +87,7 @@ class RowSemantic {
         .POST(HttpRequest.BodyPublishers.ofString(canonical(body)));
     var request = builder.build();
     try {
-      return recovery.fetch(tenant,"row-model:semantic",capability,() -> send(request));
+      return recovery.fetch(tenant,"row-model:semantic",url.equals(codelistUrl)?capability+"/codelist":capability,() -> send(request));
     } catch (SourceApiFetchPort.Failure invalid) { throw unavailable(); }
   }
 

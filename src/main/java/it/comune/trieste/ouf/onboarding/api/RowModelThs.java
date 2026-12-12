@@ -27,6 +27,20 @@ public class RowModelThs {
     if (card.has("proposal")) body.append("<h2>Proposta</h2><p>")
         .append(esc(card.at("/proposal/reason").asText())).append("</p><pre>")
         .append(esc(card.get("proposal").toPrettyString())).append("</pre>");
+    boolean v2="ouf.row-model.v2".equals(card.path("contract").asText());
+    if (v2 && card.has("model")) {
+      body.append("<h2>1. Che cosa rappresenta ogni riga?</h2><p>").append(esc(card.at("/model/plan/grain").asText()))
+          .append("</p><h2>2. Quali campi e relazioni saranno pubblicati?</h2><ol>");
+      for (var leaf:card.at("/model/plan/leaves")) {
+        body.append("<li>").append(esc(leaf.path("field").asText())).append(" → ")
+            .append(esc(leaf.at("/target/node").asText("escluso"))).append(" · ")
+            .append(esc(leaf.at("/target/propertyIri").asText())).append(" — ").append(esc(leaf.path("reason").asText()));
+        for (var alt:leaf.path("alternatives")) body.append("<p>Alternativa · ").append(esc(alt.path("fact").asText()))
+            .append(" · Da chiarire · ").append(esc(alt.path("unknown").asText())).append("</p>");
+        body.append("</li>");
+      }
+      body.append("</ol><h2>3. Confermi gli accessi e gli impegni sul lotto?</h2>");
+    }
     int choice=card.at("/proposal/index").asInt(-1);
     if (choice>=0) {
       body.append("<h3>Rettifica da decidere</h3><ul>");
@@ -64,8 +78,18 @@ public class RowModelThs {
     if (pending || "ATTESA_LOTTO".equals(e.state())) {
       var token = csrf(request);
       body.append("<form method=\"post\">").append(hidden(token.getParameterName(),token.getToken()))
-          .append(hidden("expectedVersion",e.version())).append(hidden("configurationHash",e.configurationHash()))
-          .append("<label>Motivo delle modifiche <textarea name=\"feedback\" maxlength=\"1024\"></textarea></label>")
+          .append(hidden("expectedVersion",e.version())).append(hidden("configurationHash",e.configurationHash()));
+      if (v2) {
+        body.append("<fieldset><legend>Rettifica e nuova verifica</legend><label>Esito <select name=\"kind\">")
+            .append("<option value=\"\">Scegli un esito</option><option>ATTESTED</option><option>ERROR</option><option>UNKNOWN</option>")
+            .append("</select></label><label>Domanda <input name=\"question\"></label><label>Fonte <input name=\"source\"></label>");
+        for (var leaf:card.at("/model/plan/leaves")) {
+          var field=esc(leaf.get("field").asText());
+          body.append("<label><input type=\"checkbox\" name=\"fields\" value=\"").append(field).append("\">").append(field).append("</label>");
+        }
+        body.append("</fieldset>");
+      }
+      body.append("<label>Motivo delle modifiche <textarea name=\"feedback\" maxlength=\"1024\"></textarea></label>")
           .append("<button name=\"action\" value=\"changes\">Chiedi modifiche</button>");
       if (pending && card.has("candidate")) body.append("<p>Scadenza ").append(service.expires(e))
           .append("</p><button name=\"action\" value=\"confirm\">Conferma schema</button>");
@@ -79,7 +103,10 @@ public class RowModelThs {
       @RequestParam int expectedVersion, @RequestParam String configurationHash, @RequestParam String action,
       @RequestParam(defaultValue="") String feedback) {
     csrf(request);
-    service.decide(principal(request),new Scope(practice,analysis),expectedVersion,configurationHash,action,feedback);
+    var input=new LinkedHashMap<String,Object>();
+    for (String key:List.of("kind","source","question")) input.put(key,request.getParameter(key));
+    input.put("fields",request.getParameterValues("fields"));
+    service.decide(principal(request),new Scope(practice,analysis),expectedVersion,configurationHash,action,feedback,input);
     return ResponseEntity.status(HttpStatus.SEE_OTHER).cacheControl(CacheControl.noStore())
         .location(java.net.URI.create(RowModelService.THS+practice+"/"+analysis)).build();
   }

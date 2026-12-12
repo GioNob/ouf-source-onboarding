@@ -37,6 +37,15 @@ class RowModelApiTest {
         .isInstanceOf(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class);
   }
 
+  @Test void semanticReceiptHasExactlyTheFourSharedFields() {
+    var material=new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("state","VERIFICATO_SU_SCHEMA");
+    var event=new it.comune.trieste.ouf.onboarding.application.RowModelArchive.Event(2,UUID.randomUUID(),
+        java.time.Instant.now(),"digest",material,"service","context");
+    var receipt=RowModelApi.receipt(event);
+    assertThat(receipt).containsOnlyKeys("version","state","receiptRef","next")
+        .containsEntry("version",2).containsEntry("state",event.state()).containsEntry("receiptRef",event.id());
+  }
+
   @Test void headersAloneCannotAttestOrDecide() {
     var service = mock(RowModelService.class);
     var api = new RowModelApi(mock(PermissionDelegationVerifier.class),service);
