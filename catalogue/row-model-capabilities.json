@@ -1,0 +1,11 @@
+[
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.onboarding.row-model.attest",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.onboarding.row-model.attest",
+      "allowedActors": ["SERVICE"]
+    }
+  }
+]

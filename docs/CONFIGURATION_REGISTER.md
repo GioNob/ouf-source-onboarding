@@ -1,5 +1,14 @@
 # Registro della configurazione di Source Onboarding
 
+## Proiezione e piani su schema (D-065, D-135)
+
+| Proprietà Spring | Variabile d'installazione | Default | Uso |
+|---|---|---|---|
+| `ouf.onboarding.row-model.enabled` | `OUF_ONB_ROW_MODEL_ENABLED` | `false` | Booleano. Abilita API v2, archivio, registrazione del descrittore e scheda THS quando THS è attiva. |
+| `ouf.onboarding.row-model.semantic-client` | `OUF_ONB_ROW_MODEL_SEMANTIC_CLIENT` | vuoto | Identificatore IAM del servizio Semantic. Se assente, attestazioni negate. |
+
+Occorrono conversazione API, fetch Gateway, delega HUMAN, IAM, THS con origine pubblica configurata e grant attivi. Il descrittore SERVICE `ouf.onboarding.row-model.attest` richiede pubblicazione governata. La registrazione non concede privilegi. La scadenza riusa `ouf.onboarding.approval-challenge-ttl`. Il ripristino deve preservare insieme alla pratica e al profilo la tabella V58, le ricevute, i parametri e la cronologia Flyway. Spegnere l'interruttore disabilita l'accesso e conserva i dati. [Flusso e limiti](ROW_MODEL_V2.md).
+
 ## Attesa umana del selettore dei file (D-065, D-089)
 
 | Parametro | Proprietà Spring | Variabile d'installazione | Default | Valori ammessi |

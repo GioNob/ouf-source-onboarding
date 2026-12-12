@@ -4,6 +4,8 @@ Status is evidence-based: **IMPLEMENTED** requires executable code plus tests or
 
 | PET area | Status | Implementation evidence | Verification |
 |---|---|---|---|
+| PET 1.6 §7.7, ONB-A08, D-135 schema projection and access labels | ENVIRONMENT BINDING | SourceApiSchemaV2, RowModel, RowReview and onboarding-v2.json | SourceApiSchemaV2Test, RowModelContractTest, SourceApiRuntimeTest |
+| PET 1.6 APPROVAL-01…04, D-081 schema review only | ENVIRONMENT BINDING | V58, RowModelArchive, RowModelThs and [scope limits](ROW_MODEL_V2.md). Native activation remains separate. | RowModelPostgresTest, predecessor-return.mjs. Image and cross-module qualification pending |
 | Source registry, list/get/update and optimistic locking | IMPLEMENTED | `OnboardingService`, `OnboardingApi` | `OnboardingWorkflowRuntimeTest` |
 | Immutable version lifecycle, clone, diff, validation and activation | IMPLEMENTED | `OnboardingService`, V1/V2 | workflow/runtime tests |
 | Human challenge bound to frozen hash | IMPLEMENTED | `TrustedHumanApi`, approval tables | workflow and THS contract tests |

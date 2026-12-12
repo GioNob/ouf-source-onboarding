@@ -1,5 +1,9 @@
 # Prova CI del ritorno al predecessore
 
+## Sprint 05 · V58
+
+Predecessore sorgente del task `80c3756aabc38107b7715a6b35b7f2409569d830` su V57. La prova CI conserva come riferimento installato #104 su V49 descritto sotto. V58 aggiunge una tabella separata con indice e trigger di immutabilità. Nessun campo delle tabelle precedenti cambia. Lo scenario `scripts/ci/predecessor-return.mjs` controlla la sequenza fino a V58, riavvia l'immagine originale sullo stesso database e controlla che il candidato spento e il predecessore lascino vuota la nuova tabella. La prova su immagini resta da eseguire. Nessuna dichiarazione di compatibilità al rollback prima dell'esito CI sulla coppia richiesta.
+
 Il treno V prova il ritorno alla release Onboarding #104 in esercizio, su schema V49. Il profilo di installazione fissa il commit sorgente `1ecfa0a01bb9309dbc5ea75f45662c94b5c69398` e l’immagine governata del run 46608643307, artefatto 15467033352. Il caricamento verifica SHA-256 dello ZIP, manifest, albero sorgente, archivio e ID immagine.
 
 Il workflow gira su push e pull request. Il candidato è il commit estratto come HEAD dal runner, incluso il merge di prova nelle pull request. La prova applica V50–V56 sul database V49 e confronta l’intera cronologia Flyway prima e dopo il ritorno. D-080 richiede un esito verde per la coppia di immagini prima di qualificare il rilascio `rollbackCompatible`.

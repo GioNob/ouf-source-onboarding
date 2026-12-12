@@ -1,0 +1,452 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Onboarding · schema e piano per analisi",
+    "version": "2.0.0",
+    "description": "Estensione opzionale di onboarding-v1. JSON rigoroso UTF-8. Limiti di 65536 byte per le deleghe e 2 MiB per le attestazioni. Dopo esito incerto rileggere la versione corrente."
+  },
+  "paths": {
+    "/api/internal/v2/onboarding/row-model/project": {
+      "post": {
+        "operationId": "projectRowModelV2",
+        "summary": "Acquisisci lo schema della collezione corrente",
+        "description": "Delega HUMAN ouf.source.api.prepare e diritti di lettura. Versione attesa 0 al primo inserimento. Rilegge solo SCHEMA dal Gateway. Una variazione invalida la scheda precedente.",
+        "security": [
+          {
+            "Gateway": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/Project" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Risultato senza acquisizione di istanze",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Page" }
+              }
+            }
+          },
+          "default": {
+            "description": "Diniego, versione obsoleta, contratto non valido o dipendenza sospesa",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/v2/onboarding/row-model/read": {
+      "post": {
+        "operationId": "readRowModelV2",
+        "summary": "Leggi campi, fonte o modello congelato",
+        "description": "Delega HUMAN ouf.source.api.read. FIELDS pagina le foglie ordinate per JSON Pointer UTF-16. Con version esplicita la lettura è storica e non autorizza decisioni.",
+        "security": [
+          {
+            "Gateway": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/Read" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Risultato senza acquisizione di istanze",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Page" }
+              }
+            }
+          },
+          "default": {
+            "description": "Diniego, versione obsoleta, contratto non valido o dipendenza sospesa",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/v2/onboarding/row-model/attest": {
+      "post": {
+        "operationId": "attestRowModelV2",
+        "summary": "Registra la verifica di Semantic",
+        "description": "Solo workload Semantic con policy ouf.onboarding.row-model.attest. Modello SCHEMA senza approval e manifest completo. La revisione deve essere la successiva. Conferma e richiesta di modifiche sono riservate alla THS.",
+        "security": [
+          {
+            "Semantic": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/Attestation" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Risultato senza acquisizione di istanze",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Attested" }
+              }
+            }
+          },
+          "default": {
+            "description": "Diniego, versione obsoleta, contratto non valido o dipendenza sospesa",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "Gateway": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-OUF-Source-Api-Receipt"
+      },
+      "Semantic": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {
+      "Project": {
+        "type": "object",
+        "required": [
+          "Arguments"
+        ],
+        "properties": {
+          "Arguments": {
+            "type": "object",
+            "required": [
+              "practiceRef",
+              "analysisId",
+              "expectedVersion",
+              "unitProfileRef"
+            ],
+            "properties": {
+              "practiceRef": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "analysisId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "expectedVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647
+              },
+              "unitProfileRef": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/unitProfileRef" }
+            },
+            "additionalProperties": false
+          },
+          "CorrelationID": { "type": "string" }
+        },
+        "additionalProperties": true
+      },
+      "Read": {
+        "type": "object",
+        "required": [
+          "Arguments"
+        ],
+        "properties": {
+          "Arguments": {
+            "type": "object",
+            "required": [
+              "practiceRef",
+              "analysisId"
+            ],
+            "properties": {
+              "practiceRef": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "analysisId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "default": 50
+              },
+              "view": {
+                "enum": [
+                  "FIELDS",
+                  "SOURCE",
+                  "MODEL"
+                ],
+                "default": "FIELDS"
+              }
+            },
+            "additionalProperties": false
+          },
+          "CorrelationID": { "type": "string" }
+        },
+        "additionalProperties": true
+      },
+      "Attestation": {
+        "type": "object",
+        "required": [
+          "practiceRef",
+          "analysisId",
+          "expectedVersion",
+          "model",
+          "manifest"
+        ],
+        "properties": {
+          "practiceRef": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "analysisId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "model": {
+            "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json",
+            "properties": {
+              "source": { "properties": { "mode": { "const": "SCHEMA" } } },
+              "result": { "not": { "required": ["approval"] } }
+            }
+          },
+          "manifest": {
+            "type": "object",
+            "required": [
+              "version",
+              "publicationSetId"
+            ],
+            "properties": {
+              "version": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/text" },
+              "publicationSetId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "valueMaps": {
+                "type": "array",
+                "items": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/valueMap" }
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "Attested": {
+        "type": "object",
+        "required": [
+          "version",
+          "state",
+          "receiptRef",
+          "next"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "state": {
+            "enum": [
+              "PROJECTED",
+              "VERIFICATO_SU_SCHEMA",
+              "DA_RIVEDERE",
+              "BLOCKED",
+              "ATTESA_LOTTO",
+              "CHANGES_REQUESTED",
+              "INVALIDATED"
+            ]
+          },
+          "receiptRef": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "next": { "$ref": "../contracts/contract-next-step-v1.json" }
+        },
+        "additionalProperties": false
+      },
+      "Column": {
+        "type": "object",
+        "required": [
+          "field",
+          "type",
+          "description",
+          "required",
+          "nullable",
+          "repeated",
+          "dataAccessLabel",
+          "accessReason"
+        ],
+        "properties": {
+          "field": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/text" },
+          "type": {
+            "enum": [
+              "string",
+              "integer",
+              "number",
+              "boolean"
+            ]
+          },
+          "format": { "type": "string" },
+          "description": { "type": "string" },
+          "required": { "type": "boolean" },
+          "nullable": { "type": "boolean" },
+          "repeated": { "type": "boolean" },
+          "enum": { "type": "array" },
+          "constraints": { "type": "object" },
+          "dataAccessLabel": {
+            "enum": [
+              "OPEN",
+              "ANONYMOUS",
+              "PERSONAL",
+              "SENSITIVE",
+              "RESTRICTED"
+            ]
+          },
+          "accessReason": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/text" }
+        },
+        "additionalProperties": false
+      },
+      "Page": {
+        "if": { "properties": { "state": { "const": "ATTESA_LOTTO" } } },
+        "then": { "required": ["obligations"] },
+        "type": "object",
+        "required": [
+          "practiceRef",
+          "analysisId",
+          "version",
+          "revision",
+          "state",
+          "historical",
+          "unitProfileRef",
+          "schemaHash",
+          "discoveryKind",
+          "discoveryVersion",
+          "next"
+        ],
+        "properties": {
+          "practiceRef": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "analysisId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "state": {
+            "enum": [
+              "PROJECTED",
+              "VERIFICATO_SU_SCHEMA",
+              "DA_RIVEDERE",
+              "BLOCKED",
+              "ATTESA_LOTTO",
+              "CHANGES_REQUESTED",
+              "INVALIDATED"
+            ]
+          },
+          "historical": { "type": "boolean" },
+          "discoveryKind": { "const": "API_SCHEMA" },
+          "discoveryVersion": { "const": 1 },
+          "unitProfileRef": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/unitProfileRef" },
+          "schemaHash": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/hash" },
+          "source": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/source" },
+          "model": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json" },
+          "columns": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Column" },
+            "maxItems": 50
+          },
+          "hasMore": { "type": "boolean" },
+          "nextOffset": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "basisHash": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/hash" },
+          "catalog": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/catalog" },
+          "feedback": { "type": "string" },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reviewUrl": {
+            "type": "string",
+            "format": "uri"
+          },
+          "obligations": {
+            "type": "array",
+            "minItems": 4,
+            "items": { "$ref": "../contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json#/$defs/check" }
+          },
+          "next": { "$ref": "../contracts/contract-next-step-v1.json" }
+        },
+        "additionalProperties": false
+      },
+      "Error": {
+        "type": "object",
+        "required": [
+          "code",
+          "next"
+        ],
+        "properties": {
+          "code": { "type": "string" },
+          "next": { "$ref": "../contracts/contract-next-step-v1.json" }
+        },
+        "additionalProperties": true
+      }
+    }
+  }
+}
