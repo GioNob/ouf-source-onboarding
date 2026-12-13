@@ -47,6 +47,7 @@ import org.springframework.boot.context.properties.source.ConfigurationPropertyN
 import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
 import org.springframework.boot.convert.ApplicationConversionService;
 import org.springframework.boot.env.PropertiesPropertySourceLoader;
+import org.springframework.boot.origin.OriginLookup;
 import org.springframework.boot.origin.TextResourceOrigin;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -120,9 +121,15 @@ class OnboardingEmptyStartTest {
 
   private static ConfigurableEnvironment environment(Map<String,Object> variables) {
     var env = new StandardServletEnvironment();
-    env.getPropertySources().replace("systemEnvironment", new SystemEnvironmentPropertySource("systemEnvironment", variables));
+    applyBindings(env, variables);
     ConfigurationPropertySources.attach(env);
     return env;
+  }
+
+  private static void applyBindings(ConfigurableEnvironment env, Map<String,Object> variables) {
+    // Boot may cache the property names of a system environment source.
+    env.getPropertySources().replace("systemEnvironment",
+        new SystemEnvironmentPropertySource("systemEnvironment", Map.copyOf(variables)));
   }
 
   private static ConfigurableEnvironment load(Map<String,Object> bindings) {
@@ -141,28 +148,59 @@ class OnboardingEmptyStartTest {
     assertThat(env.containsProperty("OUF_ONB_DB_PASSWORD")).isFalse();
     assertThat(values.getProperty(PASSWORD).equals(env.getProperty(PASSWORD)))
         .as("ConfigData loaded the private password before preflight").isTrue();
-    var name = ConfigurationPropertyName.of(PASSWORD);
-    var property = StreamSupport.stream(ConfigurationPropertySources.get(env).spliterator(), false)
-        .map(source -> source.getConfigurationProperty(name)).filter(Objects::nonNull).findFirst().orElseThrow();
-    assertThat(values.getProperty(PASSWORD).equals(property.getValue())).as("raw password binding").isTrue();
-    var origin = property.getOrigin();
-    assertThat(origin instanceof TextResourceOrigin)
-        .as("password origin type: %s", origin == null ? "absent" : origin.getClass().getName()).isTrue();
-    var resource = ((TextResourceOrigin) origin).getResource();
     Path declared = Path.of(URI.create((String) variables.get("SPRING_CONFIG_ADDITIONAL_LOCATION")));
-    try {
-      assertThat(Files.isSameFile(declared, Path.of(resource.getURI()))).isTrue();
-    } catch (IOException | RuntimeException invalid) {
-      throw new AssertionError("Cannot identify private file from " + resource.getClass().getName());
+    for (String key : List.of(PASSWORD, STORE + "token-file")) {
+      var name = ConfigurationPropertyName.of(key);
+      var winner = StreamSupport.stream(ConfigurationPropertySources.get(env).spliterator(), false)
+          .filter(source -> source.getConfigurationProperty(name) != null).findFirst().orElseThrow();
+      assertThat(values.getProperty(key).equals(winner.getConfigurationProperty(name).getValue()))
+          .as("raw binding for %s", key).isTrue();
+      var origin = OriginLookup.getOrigin(winner.getUnderlyingSource(), key);
+      assertThat(origin instanceof TextResourceOrigin).as("literal origin for %s", key).isTrue();
+      var resource = ((TextResourceOrigin) origin).getResource();
+      try {
+        assertThat(Files.isSameFile(declared, Path.of(resource.getURI()))).isTrue();
+      } catch (IOException | RuntimeException invalid) {
+        throw new AssertionError("Cannot identify private file from " + resource.getClass().getName());
+      }
     }
     OnboardingInstallConfiguration.validate(env);
 
     // Change the declared mount after ConfigData has read the original.
-    var other = bindings(values);
-    env.getPropertySources().addFirst(new MapPropertySource("changedMount", Map.of(
-        "spring.config.additional-location", other.get("SPRING_CONFIG_ADDITIONAL_LOCATION"))));
+    applyBindings(env, bindings(values));
     assertThatThrownBy(() -> OnboardingInstallConfiguration.validate(env))
         .hasMessage("ONB_INSTALL_INVALID field=" + PASSWORD).hasNoCause();
+  }
+
+  @Test void identicalOverridesCannotBorrowThePrivateFileOrigin(CapturedOutput output) throws Exception {
+    var values = projection("https://first.invalid", "https://second.invalid", "private-canary");
+    var env = load(bindings(values));
+    for (String key : List.of(PASSWORD, STORE + "token-file")) {
+      env.getPropertySources().addAfter("systemEnvironment",
+          new MapPropertySource("shadow", Map.of(key, values.getProperty(key))));
+      assertThatThrownBy(() -> OnboardingInstallConfiguration.validate(env))
+          .hasMessage("ONB_INSTALL_INVALID field=" + key).hasNoCause();
+      env.getPropertySources().remove("shadow");
+      OnboardingInstallConfiguration.validate(env);
+    }
+    assertThat(output.getAll().contains(values.getProperty(PASSWORD))).isFalse();
+  }
+
+  @Test void privateLocationIsMandatoryBeforeAndAfterConfigData() throws Exception {
+    var variables = bindings(projection("https://first.invalid", "https://second.invalid", "private-canary"));
+    var env = load(variables);
+    variables.remove("SPRING_CONFIG_ADDITIONAL_LOCATION");
+    applyBindings(env, variables);
+    String message = "ONB_INSTALL_INVALID field=spring.config.additional-location";
+    assertThatThrownBy(() -> OnboardingInstallConfiguration.validate(env))
+        .isInstanceOf(IllegalStateException.class).hasMessage(message).hasNoCause();
+
+    // At bootstrap the mandatory import can stop ConfigData before preflight runs.
+    assertThatThrownBy(() -> load(variables)).isInstanceOf(RuntimeException.class)
+        .hasMessageNotContaining("private-").hasMessageNotContaining(KEY)
+        .satisfiesAnyOf(
+            error -> assertThat(error).hasStackTraceContaining("SPRING_CONFIG_ADDITIONAL_LOCATION"),
+            error -> assertThat(error).isInstanceOf(IllegalStateException.class).hasMessage(message).hasNoCause());
   }
 
   @Test void privateConfigResourceWithFileUriDoesNotNeedJavaFileAccess() throws Exception {
@@ -190,7 +228,11 @@ class OnboardingEmptyStartTest {
     var sameValue = new HashMap<>(variables);
     sameValue.put("SPRING_DATASOURCE_PASSWORD", values.getProperty(PASSWORD));
     assertThatThrownBy(() -> load(sameValue)).hasMessage("ONB_INSTALL_INVALID field=" + PASSWORD).hasNoCause();
-    for (String name : List.of("OUF_ONB_DB_URL", "OUF_ONB_DB_USER", "SPRING_CONFIG_ADDITIONAL_LOCATION")) {
+    var placeholder = (Properties) values.clone();
+    placeholder.setProperty(PASSWORD, "${OUF_ONB_DB_USER}");
+    var indirect = bindings(placeholder);
+    assertThatThrownBy(() -> load(indirect)).hasMessage("ONB_INSTALL_INVALID field=" + PASSWORD).hasNoCause();
+    for (String name : List.of("OUF_ONB_DB_URL", "OUF_ONB_DB_USER")) {
       var missing = new HashMap<>(variables);
       missing.remove(name);
       rejected(missing);

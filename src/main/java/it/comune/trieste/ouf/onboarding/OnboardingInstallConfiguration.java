@@ -175,8 +175,9 @@ final class InstallProjection {
     for (var source : ConfigurationPropertySources.get(env)) {
       var property = source.getConfigurationProperty(name);
       if (property == null) continue;
-      require(value.equals(property.getValue()));
-      verifyFileOrigin(file, property.getOrigin());
+      // Relaxed binding decides precedence. Only the literal key on that source can prove custody.
+      require(value.equals(property.getValue()) && !value.contains("${"));
+      verifyFileOrigin(file, OriginLookup.getOrigin(source.getUnderlyingSource(), key));
       return;
     }
     throw new IllegalArgumentException();

@@ -1,5 +1,7 @@
 # The protected migration step precedes the application role.
 spring:
+  # Import the exact C3 binding independently of relaxed mapping of additional-location.
+  config.import: "${SPRING_CONFIG_ADDITIONAL_LOCATION}"
   flyway.enabled: false
 management.endpoint.health.group.readiness.include: readinessState,db
 ouf:
