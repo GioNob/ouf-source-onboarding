@@ -3,8 +3,21 @@ package it.comune.trieste.ouf.onboarding;
 import static it.comune.trieste.ouf.onboarding.InstallerGatewayFixture.*;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import it.comune.trieste.ouf.authorization.ServletAuthorization;
+import it.comune.trieste.ouf.authorization.TestAuthorization;
+import it.comune.trieste.ouf.onboarding.api.ManagedFileApi;
+import it.comune.trieste.ouf.onboarding.api.ProblemHandler;
+import it.comune.trieste.ouf.onboarding.api.TrustedActorResolver;
+import it.comune.trieste.ouf.onboarding.api.SourceApiMcpApi;
+import it.comune.trieste.ouf.onboarding.api.SourceApiRecoveryApi;
+import it.comune.trieste.ouf.onboarding.api.SourceApiRunApi;
+import it.comune.trieste.ouf.onboarding.api.SourceApiThs;
 import it.comune.trieste.ouf.onboarding.application.*;
 import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
@@ -30,10 +43,14 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.annotation.AnnotatedBeanDefinitionReader;
 import org.springframework.core.env.*;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.context.support.GenericWebApplicationContext;
 import org.springframework.web.context.support.StandardServletEnvironment;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 @ExtendWith(OutputCaptureExtension.class)
 class OnboardingEmptyStartTest {
@@ -54,7 +71,7 @@ class OnboardingEmptyStartTest {
     values.setProperty("OUF_ONB_UDP_IDENTITY_TOKEN_FILE", mounted("udp", "fixture-udp"));
     values.setProperty("OUF_ONB_PREVIEW_CURSOR_KEY_FILE", mounted("cursor", KEY));
     values.setProperty("OUF_ONB_SEMANTIC_GATEWAY_URL", semantic);
-    values.setProperty("OUF_ONB_UDP_IDENTITY_GATEWAY_URL", staging);
+    values.setProperty("OUF_ONB_UDP_IDENTITY_GATEWAY_URL", semantic);
     values.setProperty("OUF_ONBOARDING_FILES_CSV_MAX_BYTES", Integer.toString(CSV.length));
     values.setProperty("OUF_ONB_PREVIEW_MAX_RESPONSE_BYTES", "8192");
     values.setProperty("OUF_ONBOARDING_SOURCE_TIME_ZONE", "UTC");
@@ -108,6 +125,9 @@ class OnboardingEmptyStartTest {
     var env = load(variables);
     assertThat(env.matchesProfiles("install")).isTrue();
     assertThat("private-canary".equals(env.getProperty(PASSWORD))).isTrue();
+    var sameValue = new HashMap<>(variables);
+    sameValue.put("SPRING_DATASOURCE_PASSWORD", values.getProperty(PASSWORD));
+    assertThatThrownBy(() -> load(sameValue)).hasMessage("ONB_INSTALL_INVALID field=" + PASSWORD).hasNoCause();
     for (String name : List.of("OUF_ONB_DB_URL", "OUF_ONB_DB_USER", "SPRING_CONFIG_ADDITIONAL_LOCATION")) {
       var missing = new HashMap<>(variables);
       missing.remove(name);
@@ -134,6 +154,20 @@ class OnboardingEmptyStartTest {
     rejected(bindings(values));
     assertThat(output.getAll().contains("private-canary")).isFalse();
     assertThat(output.getAll().contains("private-override")).isFalse();
+  }
+
+  @Test void tokenReferencesMustComeFromThePrivateProjection() throws Exception {
+    var values = projection("https://first.invalid", "https://second.invalid", "private-canary");
+    for (String name : List.of("OUF_ONB_SEMANTIC_TOKEN_FILE", "OUF_ONB_UDP_IDENTITY_TOKEN_FILE", STORE + "token-file")) {
+      var missing = (Properties) values.clone();
+      var path = missing.remove(name);
+      var variables = bindings(missing);
+      variables.put(name, path);
+      rejected(variables);
+    }
+    var variables = bindings(values);
+    variables.put("OUF_ONBOARDING_SEMANTIC_TOKENFILE", mounted("override", "fixture-other"));
+    rejected(variables);
   }
 
   private static void rejected(Map<String,Object> variables) {
@@ -175,20 +209,97 @@ class OnboardingEmptyStartTest {
   @Test void configuredTransportEnforcesExactLimitAndStopsOnDenial() throws Exception {
     try (var first = new InstallerGatewayFixture(); var second = new InstallerGatewayFixture()) {
       for (var gateway : List.of(first, second)) {
-        var env = load(bindings(projection(gateway.origin, "https://semantic.invalid", "private-canary")));
-        new ApplicationContextRunner().withInitializer(context -> {
-          context.setEnvironment(env);
-          context.getBeanFactory().setConversionService(new ApplicationConversionService());
-          context.getBeanFactory().registerSingleton("managedFileService", mock(ManagedFileService.class));
-        }).withUserConfiguration(ManagedFileReadTransport.class, ManagedFileContentInspector.class)
-            .withBean(RestClient.Builder.class, RestClient::builder)
+        var udp = gateway == first ? second : first;
+        var values = projection(gateway.origin, gateway.origin, "private-canary");
+        values.setProperty("OUF_ONB_UDP_IDENTITY_GATEWAY_URL", udp.origin);
+        var env = load(bindings(values));
+        transport(env).withUserConfiguration(UdpIdentityActivationVerifier.class)
+            .withBean(ObjectMapper.class, ObjectMapper::new)
             .run(context -> {
               assertThat(context).hasNotFailed().hasSingleBean(ManagedFileProfileWorker.class);
               assertRead(context.getBean(GatewayManagedFileObjectStore.class),
                   context.getBean(ManagedFileContentInspector.class), gateway);
+              verifyUdp(context, gateway, udp);
             });
       }
     }
+  }
+
+  private static ApplicationContextRunner transport(ConfigurableEnvironment env) {
+    return new ApplicationContextRunner().withInitializer(context -> {
+      context.setEnvironment(env);
+      context.getBeanFactory().setConversionService(new ApplicationConversionService());
+      context.getBeanFactory().registerSingleton("managedFileService", mock(ManagedFileService.class));
+    }).withUserConfiguration(ManagedFileReadTransport.class, ManagedFileContentInspector.class)
+        .withBean(RestClient.Builder.class, RestClient::builder);
+  }
+
+  @Test void transportAcceptsDistinctFormatLimitsWithoutInferringTypeFromTheReference() throws Exception {
+    byte[] csv = "id\n1\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    byte[] xlsx = ManagedIntakeFixtures.workbook();
+    Path file = temp.resolve("fixture.gpkg");
+    try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite:" + file); var sql = db.createStatement()) {
+      sql.execute("PRAGMA application_id=1196444487");
+      sql.execute("CREATE TABLE gpkg_contents (table_name TEXT PRIMARY KEY)");
+    }
+    byte[] gpkg = Files.readAllBytes(file);
+    assertThat(xlsx.length).isGreaterThan(csv.length);
+    assertThat(gpkg.length).isGreaterThan(xlsx.length);
+    try (var gateway = new InstallerGatewayFixture()) {
+      var values = projection(gateway.origin, "https://semantic.invalid", "private-canary");
+      values.setProperty("OUF_ONBOARDING_FILES_CSV_MAX_BYTES", Integer.toString(csv.length));
+      values.setProperty("OUF_ONBOARDING_FILES_XLSX_MAX_BYTES", Integer.toString(xlsx.length));
+      values.setProperty("OUF_ONBOARDING_FILES_GPKG_MAX_BYTES", Integer.toString(gpkg.length));
+      transport(load(bindings(values))).run(context -> {
+        var store = context.getBean(GatewayManagedFileObjectStore.class);
+        var inspector = context.getBean(ManagedFileContentInspector.class);
+        var samples = Map.of(ManagedFileContentInspector.CSV, csv,
+            ManagedFileContentInspector.XLSX, xlsx, ManagedFileContentInspector.GPKG, gpkg);
+        samples.forEach((type, bytes) -> {
+          var format = inspector.requireFormat(type);
+          assertThat(format.maxBytes()).isEqualTo(bytes.length);
+          inspector.checkSize(format, bytes.length);
+          gateway.content = bytes;
+          var read = store.read(REF, bytes.length);
+          assertThat(read).isEqualTo(bytes);
+          inspector.verify(format, read);
+          assertThatThrownBy(() -> inspector.checkSize(format, bytes.length + 1))
+              .isInstanceOfSatisfying(DomainFailure.class, e -> assertThat(e.code()).isEqualTo("ONB_FILE_LIMIT_EXCEEDED"));
+        });
+        assertThat(gateway.staging).hasValue(3);
+      });
+      values.setProperty(STORE + "max-bytes", Integer.toString(xlsx.length));
+      rejected(bindings(values));
+    }
+  }
+
+  @Test void nativeRegistrationChecksSizeAgainstDeclaredMediaBeforePersisting() throws Exception {
+    var values = projection("https://first.invalid", "https://second.invalid", "private-canary");
+    values.setProperty("OUF_ONBOARDING_FILES_CSV_MAX_BYTES", "10");
+    values.setProperty("OUF_ONBOARDING_FILES_XLSX_MAX_BYTES", "20");
+    values.setProperty("OUF_ONBOARDING_FILES_GPKG_MAX_BYTES", "30");
+    var inspector = new ManagedFileContentInspector(load(bindings(values)));
+    var files = mock(ManagedFileService.class);
+    var actors = mock(TrustedActorResolver.class);
+    String capability = "ouf.managed-source.file.upload";
+    when(actors.requireHuman(any(), eq(capability))).thenReturn(new OnboardingService.Actor("alice", "HUMAN_USER"));
+    when(files.registerOwned(isNull(), anyString(), anyString(), anyString(), anyLong(), eq("alice"),
+        anyString(), eq("tenant-a"))).thenReturn(Map.of("asset_id", UUID.randomUUID()));
+    var mvc = MockMvcBuilders.standaloneSetup(new ManagedFileApi(files, actors))
+        .setControllerAdvice(new ProblemHandler(), new OnboardingInstallConfiguration.RegistrationLimits(inspector)).build();
+    for (var format : inspector.formats().values()) {
+      for (int extra : List.of(0, 1)) {
+        var input = new ManagedFileApi.RegisterRequest(null, REF, "sha256:" + "a".repeat(64),
+            format.mediaType(), format.maxBytes() + extra, "retention://fixture");
+        var result = mvc.perform(post("/api/onboarding/v1/managed-files").contentType("application/json")
+            .requestAttr(ServletAuthorization.TRUSTED_PRINCIPAL, TestAuthorization.principal("alice", "HUMAN", Set.of(capability)))
+            .content(new ObjectMapper().writeValueAsBytes(input)));
+        if (extra == 0) result.andExpect(status().isCreated());
+        else result.andExpect(status().is(422)).andExpect(jsonPath("$.title").value("ONB_FILE_LIMIT_EXCEEDED"));
+      }
+    }
+    org.mockito.Mockito.verify(files, org.mockito.Mockito.times(3))
+        .registerOwned(isNull(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString(), anyString());
   }
 
   private static void assertRead(GatewayManagedFileObjectStore store, ManagedFileContentInspector inspector,
@@ -199,7 +310,8 @@ class OnboardingEmptyStartTest {
     assertThat(read).isEqualTo(CSV);
     inspector.verify(format, read);
     assertThatThrownBy(() -> inspector.checkSize(format, CSV.length + 1)).isInstanceOf(DomainFailure.class);
-    assertThatThrownBy(() -> store.read(REF, CSV.length + 1)).hasMessageContaining("outside intake limits");
+    assertThatThrownBy(() -> store.read(REF, ManagedFileContentInspector.MAX_BYTES + 1L))
+        .hasMessageContaining("outside intake limits");
     assertThat(gateway.staging).hasValue(1);
     assertThatThrownBy(() -> store.read(REF, CSV.length - 1)).hasMessageContaining("registered size");
     gateway.deny = true;
@@ -211,6 +323,43 @@ class OnboardingEmptyStartTest {
     gateway.deny = false;
     assertThat(gateway.staging).hasValue(3);
     assertThat(gateway.unexpected).hasValue(0);
+  }
+
+  @Test void onlyInstallExcludesVerticalMappingsEvenWithThsEnabled() throws Exception {
+    var values = projection("https://first.invalid", "https://second.invalid", "private-canary");
+    values.setProperty("ouf.authorization.ths.enabled", "true");
+    for (String profile : List.of("install", "development")) {
+      var variables = bindings(values);
+      variables.put("SPRING_PROFILES_ACTIVE", profile);
+      var env = environment(variables);
+      ConfigDataEnvironmentPostProcessor.applyTo(env);
+      try (var context = new GenericWebApplicationContext(new org.springframework.mock.web.MockServletContext())) {
+        context.setEnvironment(env);
+        new AnnotatedBeanDefinitionReader(context).register(OnboardingInstallConfiguration.class,
+            ManagedFileApi.class, SourceApiMcpApi.class, SourceApiRecoveryApi.class, SourceApiRunApi.class, SourceApiThs.class);
+        // Inspect real handler metadata without constructing services or connecting to a DB.
+        context.addBeanFactoryPostProcessor(factory -> {
+          for (String name : factory.getBeanDefinitionNames()) factory.getBeanDefinition(name).setLazyInit(true);
+        });
+        context.registerBean("requestMappingHandlerMapping", RequestMappingHandlerMapping.class);
+        context.refresh();
+        var paths = mappings(context);
+        if ("install".equals(profile)) assertFileOnly(paths);
+        else assertThat(paths).contains("/source.api/read", "/api/internal/v1/onboarding/source-api/read",
+            "/api/onboarding/v1/source-api/recovery/{incidentId}/budget",
+            "/api/internal/v1/onboarding/source-api/run-receipts/{sourceId}", "/trusted-human/onboarding/source-api/notices");
+      }
+    }
+  }
+
+  private static List<String> mappings(ConfigurableApplicationContext context) {
+    return context.getBean("requestMappingHandlerMapping", RequestMappingHandlerMapping.class)
+        .getHandlerMethods().keySet().stream().flatMap(info -> info.getPatternValues().stream()).toList();
+  }
+
+  private static void assertFileOnly(List<String> paths) {
+    assertThat(paths).contains("/api/onboarding/v1/managed-files/{assetId}/preview")
+        .noneMatch(path -> path.contains("/source-api") || path.startsWith("/source.api"));
   }
 
   @Test
@@ -275,6 +424,7 @@ class OnboardingEmptyStartTest {
       assertThat(context.getBeansOfType(SourceApiFetchPort.class)).isEmpty();
       assertThat(context.getBeansOfType(SourceApiCustody.class)).isEmpty();
       assertThat(context.getBeansOfType(ManagedFileStagingStore.class)).isEmpty();
+      assertFileOnly(mappings(context));
       return context;
     } catch (Exception | AssertionError failure) {
       context.close();
@@ -286,13 +436,23 @@ class OnboardingEmptyStartTest {
       InstallerGatewayFixture staging, InstallerGatewayFixture semantic) {
     assertRead(context.getBean(GatewayManagedFileObjectStore.class),
         context.getBean(ManagedFileContentInspector.class), staging);
+    int other = staging.semantic.get();
     assertThat(context.getBean(DatatypeResolver.class).resolve("fixture", UUID.randomUUID().toString(),
         UUID.randomUUID().toString())).containsEntry("resolved", true);
+    assertThat(semantic.semantic).hasValue(1);
+    assertThat(staging.semantic).hasValue(other);
+    verifyUdp(context, staging, semantic);
+  }
+
+  private static void verifyUdp(ConfigurableApplicationContext context,
+      InstallerGatewayFixture staging, InstallerGatewayFixture udp) {
+    int before = udp.udp.get();
+    int other = staging.udp.get();
     context.getBean(UdpIdentityActivationVerifier.class).requireCurrent("fixture", "hash",
         Map.of("tenantId", TENANT, "canonicalClass", "class", "ref", "policy", "version", "1"));
-    assertThat(staging.udp).hasValue(1);
-    assertThat(semantic.semantic).hasValue(1);
+    assertThat(udp.udp).hasValue(before + 1);
+    assertThat(staging.udp).hasValue(other);
     assertThat(staging.unexpected).hasValue(0);
-    assertThat(semantic.unexpected).hasValue(0);
+    assertThat(udp.unexpected).hasValue(0);
   }
 }

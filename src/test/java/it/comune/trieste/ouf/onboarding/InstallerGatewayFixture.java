@@ -25,6 +25,7 @@ final class InstallerGatewayFixture implements AutoCloseable {
   final AtomicInteger udp = new AtomicInteger();
   final AtomicInteger unexpected = new AtomicInteger();
   volatile boolean deny;
+  volatile byte[] content = CSV;
   final String origin;
   private final HttpServer server;
   private final String jwks;
@@ -53,7 +54,7 @@ final class InstallerGatewayFixture implements AutoCloseable {
           exchange.getResponseHeaders().set("Location", origin + "/owner");
           send(exchange, 403, "private-denial".getBytes(StandardCharsets.UTF_8));
         } else {
-          send(exchange, 200, CSV);
+          send(exchange, 200, content);
         }
       } else if (path.equals("/api/semantic/v1/references:resolve") && "Bearer fixture-semantic".equals(auth)) {
         semantic.incrementAndGet();

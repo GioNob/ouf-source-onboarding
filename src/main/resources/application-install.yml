@@ -6,6 +6,6 @@ ouf:
   onboarding:
     files.csv.max-bytes: ${OUF_ONBOARDING_FILES_CSV_MAX_BYTES}
     preview.max-response-bytes: ${OUF_ONB_PREVIEW_MAX_RESPONSE_BYTES}
-    # The transport sees a reference and length, not a trusted media type.
-    object-store.max-bytes: ${ouf.onboarding.files.csv.max-bytes}
+    # Absolute read ceiling. The intake inspector applies the separate format limits.
+    object-store.max-bytes: 10485760
     # gateway-base-url, read-path and token-file come from the private projection.

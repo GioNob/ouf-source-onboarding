@@ -1,7 +1,13 @@
 package it.comune.trieste.ouf.onboarding;
 
+import it.comune.trieste.ouf.onboarding.api.ManagedFileApi;
+import it.comune.trieste.ouf.onboarding.api.SourceApiMcpApi;
+import it.comune.trieste.ouf.onboarding.api.SourceApiRecoveryApi;
+import it.comune.trieste.ouf.onboarding.api.SourceApiRunApi;
+import it.comune.trieste.ouf.onboarding.api.SourceApiThs;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileContentInspector;
 import java.io.IOException;
+import java.lang.reflect.Type;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -13,22 +19,62 @@ import java.util.Set;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.springframework.beans.factory.SmartInitializingSingleton;
-import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
+import org.springframework.beans.factory.support.BeanDefinitionRegistryPostProcessor;
 import org.springframework.boot.context.properties.source.ConfigurationPropertyName;
 import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
+import org.springframework.boot.origin.OriginLookup;
 import org.springframework.boot.origin.TextResourceOrigin;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.MethodParameter;
 import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.http.HttpInputMessage;
+import org.springframework.http.converter.HttpMessageConverter;
+import org.springframework.web.bind.annotation.ControllerAdvice;
+import org.springframework.web.servlet.mvc.method.annotation.RequestBodyAdviceAdapter;
 
 @Configuration(proxyBeanMethods = false)
 @Profile("install")
 class OnboardingInstallConfiguration {
+  // Native registration has the media type. A subsequent object read only has a reference and length.
+  @Profile("install")
+  @ControllerAdvice(assignableTypes = ManagedFileApi.class)
+  static class RegistrationLimits extends RequestBodyAdviceAdapter {
+    private final ManagedFileContentInspector inspector;
+
+    RegistrationLimits(ManagedFileContentInspector inspector) { this.inspector = inspector; }
+
+    @Override public boolean supports(MethodParameter parameter, Type type,
+        Class<? extends HttpMessageConverter<?>> converter) {
+      return type == ManagedFileApi.RegisterRequest.class;
+    }
+
+    @Override public Object afterBodyRead(Object body, HttpInputMessage input, MethodParameter parameter,
+        Type type, Class<? extends HttpMessageConverter<?>> converter) {
+      var request = (ManagedFileApi.RegisterRequest) body;
+      // Other native formats (e.g. Shapefile) retain their existing profiling contract.
+      if (request.mediaType() != null && Set.of(ManagedFileContentInspector.CSV, ManagedFileContentInspector.XLSX,
+          ManagedFileContentInspector.GPKG).contains(request.mediaType())) {
+        inspector.checkSize(inspector.requireFormat(request.mediaType()), request.sizeBytes());
+      }
+      return body;
+    }
+  }
+
   // Validate before the pool, IAM discovery or any scheduled consumer can start.
   @Bean
-  static BeanFactoryPostProcessor installPreflight(ConfigurableEnvironment env) {
-    return factory -> validate(env);
+  static BeanDefinitionRegistryPostProcessor installPreflight(ConfigurableEnvironment env) {
+    return registry -> {
+      validate(env);
+      // Remove only the dedicated controllers before MVC discovers request mappings.
+      var vertical = Set.of(SourceApiMcpApi.class.getName(), SourceApiRecoveryApi.class.getName(),
+          SourceApiRunApi.class.getName(), SourceApiThs.class.getName());
+      for (String name : registry.getBeanDefinitionNames()) {
+        String type = registry.getBeanDefinition(name).getBeanClassName();
+        if (type != null && vertical.contains(type)) registry.removeBeanDefinition(name);
+      }
+    };
   }
 
   @Bean
@@ -66,7 +112,8 @@ final class InstallProjection {
       require(!env.containsProperty(forbidden));
     }
     require("false".equals(required(env, "spring.flyway.enabled")));
-    verifyPasswordSource(env);
+    Path projection = privateProjection(env);
+    verifyPrivateProperty(env, projection, "spring.datasource.password");
     String jdbc = required(env, "OUF_ONB_DB_URL");
     require(jdbc.startsWith("jdbc:postgresql://"));
     URI database = URI.create(jdbc.substring(5));
@@ -85,8 +132,10 @@ final class InstallProjection {
     endpoint(required(env, "ouf.iam.issuer"), true);
     required(env, "ouf.iam.audience");
     require(ZoneId.getAvailableZoneIds().contains(required(env, PREFIX + "source-time-zone")));
-    int limit = number(env, PREFIX + "files.csv.max-bytes", 1, ManagedFileContentInspector.MAX_BYTES);
-    require(number(env, PREFIX + "object-store.max-bytes", 1, ManagedFileContentInspector.MAX_BYTES) == limit);
+    int ceiling = number(env, PREFIX + "object-store.max-bytes", 1, ManagedFileContentInspector.MAX_BYTES);
+    for (String format : List.of("csv", "xlsx", "gpkg")) {
+      number(env, PREFIX + "files." + format + ".max-bytes", 1, ceiling);
+    }
     number(env, PREFIX + "preview.max-response-bytes", 8192, 786432);
     endpoint(required(env, PREFIX + "object-store.gateway-base-url"), false);
     String route = required(env, PREFIX + "object-store.read-path");
@@ -95,6 +144,9 @@ final class InstallProjection {
     endpoint(required(env, PREFIX + "semantic.gateway-url"), false);
     endpoint(required(env, PREFIX + "udp-identity.gateway-url"), false);
 
+    verifyPrivateProperty(env, projection, PREFIX + "object-store.token-file");
+    verifyTokenReference(env, projection, "OUF_ONB_SEMANTIC_TOKEN_FILE", "semantic");
+    verifyTokenReference(env, projection, "OUF_ONB_UDP_IDENTITY_TOKEN_FILE", "udp-identity");
     var credentials = new HashSet<String>();
     for (String role : List.of("object-store", "semantic", "udp-identity")) {
       String token = readPrivateFile(env, PREFIX + role + ".token-file");
@@ -105,19 +157,38 @@ final class InstallProjection {
     require(key.matches("[a-fA-F0-9]{64}") && !credentials.contains(key));
   }
 
-  private void verifyPasswordSource(ConfigurableEnvironment env) throws IOException {
+  private Path privateProjection(ConfigurableEnvironment env) throws IOException {
     String location = required(env, "spring.config.additional-location");
     require(location.startsWith("file:") && !location.contains(",") && !location.contains(";"));
     Path file = Path.of(URI.create(location));
     checkPrivateFile(file);
-    String password = required(env, "spring.datasource.password");
-    var name = ConfigurationPropertyName.of("spring.datasource.password");
+    return file;
+  }
+
+  private void verifyPrivateProperty(ConfigurableEnvironment env, Path file, String key) throws IOException {
+    String value = required(env, key);
+    var name = ConfigurationPropertyName.of(key);
     for (var source : ConfigurationPropertySources.get(env)) {
       var property = source.getConfigurationProperty(name);
       if (property == null) continue;
       require(property.getOrigin() instanceof TextResourceOrigin origin
           && Files.isSameFile(file, origin.getResource().getFile().toPath())
-          && password.equals(property.getValue()));
+          && value.equals(property.getValue()));
+      return;
+    }
+    throw new IllegalArgumentException();
+  }
+
+  // The uppercase C3 aliases are literal keys in the private file, resolved by application.yml.
+  private void verifyTokenReference(ConfigurableEnvironment env, Path file, String alias, String role) throws IOException {
+    String path = required(env, PREFIX + role + ".token-file");
+    field = alias;
+    for (var source : env.getPropertySources()) {
+      if (ConfigurationPropertySources.isAttachedConfigurationPropertySource(source)) continue;
+      Object raw = source.getProperty(alias);
+      if (raw == null) continue;
+      require(OriginLookup.getOrigin(source, alias) instanceof TextResourceOrigin origin
+          && Files.isSameFile(file, origin.getResource().getFile().toPath()) && path.equals(raw));
       return;
     }
     throw new IllegalArgumentException();

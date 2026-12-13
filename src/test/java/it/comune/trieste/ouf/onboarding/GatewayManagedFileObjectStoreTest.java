@@ -5,6 +5,11 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import it.comune.trieste.ouf.onboarding.application.GatewayManagedFileObjectStore;
+import it.comune.trieste.ouf.onboarding.application.InstallerGeometryPreviewFixture;
+import it.comune.trieste.ouf.onboarding.api.ProblemHandler;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
@@ -19,6 +24,27 @@ import java.time.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 class GatewayManagedFileObjectStoreTest {
+  @Test void shortGeoPackageRequiresPreviewReconciliation(@TempDir Path tmp) throws Exception {
+    Path token = Files.writeString(tmp.resolve("token"), "fixture");
+    var builder = RestClient.builder();
+    var server = MockRestServiceServer.bindTo(builder).build();
+    var store = new GatewayManagedFileObjectStore(builder, "https://gateway.test", "/read", token);
+    for (boolean declared : new boolean[]{true, false}) {
+      server.expect(requestTo("https://gateway.test/read?ref=object://staging/a.gpkg")).andRespond(request -> {
+        var response = new MockClientHttpResponse(new java.io.ByteArrayInputStream(new byte[2]), HttpStatus.OK);
+        if (declared) response.getHeaders().setContentLength(2);
+        return response;
+      });
+    }
+    var mvc = MockMvcBuilders.standaloneSetup(InstallerGeometryPreviewFixture.controller(store))
+        .setControllerAdvice(new ProblemHandler()).build();
+    for (int i = 0; i < 2; i++) {
+      mvc.perform(get("/fixture/preview")).andExpect(status().isConflict())
+          .andExpect(jsonPath("$.title").value("ONB_PROFILE_INPUT_RECONCILIATION_REQUIRED"));
+    }
+    server.verify();
+  }
+
   @Test void rejectsShortDeclaredOrStreamedContentAndChunkedOverflow(@TempDir Path tmp) throws Exception {
     Path token = Files.writeString(tmp.resolve("token"), "fixture");
     var builder = RestClient.builder();

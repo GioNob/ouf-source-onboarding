@@ -1,9 +1,11 @@
 package it.comune.trieste.ouf.onboarding.application;
 
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.client.RestClient;
 
 public class GatewayManagedFileObjectStore implements ManagedFileObjectStore {
@@ -37,14 +39,19 @@ public class GatewayManagedFileObjectStore implements ManagedFileObjectStore {
 
   private static byte[] readBounded(long contentLength,java.io.InputStream body,long expectedSize,long deadline) throws IOException {
     if(contentLength>expectedSize)throw new IllegalArgumentException("Gateway object exceeds the registered size");
-    if(contentLength>=0 && contentLength!=expectedSize)throw new IllegalArgumentException("Staged size does not match downloaded content");
+    if(contentLength>=0 && contentLength!=expectedSize)throw shortRead();
     var bytes=new java.io.ByteArrayOutputStream();byte[] buffer=new byte[32768];
     for(;;){if(System.nanoTime()-deadline>=0)throw new java.net.SocketTimeoutException("Bounded managed read deadline");
       int count=body.read(buffer,0,(int)Math.min(buffer.length,expectedSize+1-bytes.size()));
       if(System.nanoTime()-deadline>=0)throw new java.net.SocketTimeoutException("Bounded managed read deadline");
       if(count<0)break;if(count==0)continue;bytes.write(buffer,0,count);
       if(bytes.size()>expectedSize)throw new IllegalArgumentException("Gateway object exceeds the registered size");}
-    if(bytes.size()!=expectedSize)throw new IllegalArgumentException("Staged size does not match downloaded content");
+    if(bytes.size()!=expectedSize)throw shortRead();
     return bytes.toByteArray();
+  }
+
+  private static DomainFailure shortRead() {
+    return new DomainFailure(HttpStatus.CONFLICT, "ONB_PROFILE_INPUT_RECONCILIATION_REQUIRED",
+        "Staged size does not match downloaded content");
   }
 }
