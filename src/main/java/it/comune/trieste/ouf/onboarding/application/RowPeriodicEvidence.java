@@ -1,0 +1,201 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import static it.comune.trieste.ouf.onboarding.application.RowPeriodicGrant.*;
+import static it.comune.trieste.ouf.onboarding.application.RowPeriodicOwners.*;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.*;
+import org.springframework.jdbc.core.simple.JdbcClient;
+
+/** Local authority records only. Use the same policy/source lock order as revokeMapping. */
+final class RowPeriodicEvidence {
+  private final JdbcClient db;
+  private final AuthorizationPolicyRegistry registry;
+  private final String reader,udp;
+
+  RowPeriodicEvidence(JdbcClient db,AuthorizationPolicyRegistry registry,String reader,String udp) {
+    this.db=db;
+    this.registry=registry;
+    this.reader=reader;
+    this.udp=udp;
+  }
+
+  void lock(Key key) {
+    db.sql("""
+        select pg_advisory_xact_lock(hashtextextended('api-conversation:practice:'||k.practice_id::text,0))
+        from ouf_onboarding.row_lot_command j
+        join ouf_onboarding.api_conversation_cadence k on k.publication_ref=j.bundle_ref and k.source_id=j.source_id
+        where j.operation='INSTALL' and j.scope_hash=:h and j.tenant_id=:t and j.source_id=:s
+        """).param("h",key.scopeHash()).param("t",key.tenant()).param("s",key.source()).query().singleRow();
+    db.sql("select bundle_id from ouf_authorization.active_policy_bundle where singleton_key for share")
+        .query(String.class).optional().orElseThrow(SecurityException::new);
+    db.sql("select source_id from ouf_onboarding.source where source_id=:s for update")
+        .param("s",key.source()).query(String.class).optional().orElseThrow(SecurityException::new);
+  }
+
+  private static ObjectNode document(Map<String,Object> row,String name) {
+    return parse(((String)row.get(name)).getBytes(StandardCharsets.UTF_8));
+  }
+
+  record Local(ObjectNode archive,RowPeriodicControl.History history,UUID ingestionAudit,UUID udpAudit,
+               AuthorizationPolicyRegistry.ActiveBundle policy) {}
+
+  Local load(Key key,Basis basis) {
+    var facts=basis.facts();
+    String ref=text(facts.get("scope"),"bundleRef");
+    var rows=db.sql("""
+        select j.payload,j.event_id,jd.body_hash,p.bundle::text publication,b.artifact,b.manifest,b.approved_model,
+               c.archive,c.candidate_hash,d.decision_id,d.challenge_id,d.config_revision,m.material,m.material_hash,
+               ouf_onboarding.row_withdrawal_head(b.tenant_id,b.source_id) withdrawal
+        from ouf_onboarding.row_lot_command j
+        join ouf_onboarding.row_lot_delivery jd on jd.event_id=j.event_id and jd.state='ACK' and jd.recipient='UDP'
+        join ouf_onboarding.row_mapping_bundle b on (b.bundle_ref,b.tenant_id,b.source_id)=(j.bundle_ref,j.tenant_id,j.source_id)
+        join ouf_onboarding.published_configuration p on p.publication_id=b.publication_id and p.source_id=b.source_id
+        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.onboarding_version_id and v.source_id=p.source_id
+        join ouf_onboarding.api_conversation_cadence k on k.publication_id=p.publication_id and k.version_id=v.onboarding_version_id
+          and k.source_id=b.source_id and k.publication_ref=b.bundle_ref and k.configuration_hash=v.configuration_hash
+          and k.decision='CONFIRMED' and k.receipt_id=:receipt and k.canonical_type=:type
+          and k.collection=p.bundle#>>'{extractionProfile,selection,collection}'
+        join ouf_onboarding.api_conversation o on o.practice_id=k.practice_id and o.tenant_id=b.tenant_id
+          and o.credential_state='BINDING_AVAILABLE'
+        join ouf_onboarding.managed_onboarding_review r on r.onboarding_version_id=v.onboarding_version_id
+          and r.tenant_id=b.tenant_id and r.source_id=b.source_id and r.readiness_phase='ACTIVE'
+        join ouf_onboarding.row_mapping_check c on c.challenge_id=r.challenge_id and c.generation=r.readiness_generation
+          and c.publication_id=p.publication_id
+        join ouf_onboarding.row_model_history m on m.tenant_id=b.tenant_id and m.analysis_id=b.analysis_id
+          and m.practice_id=k.practice_id and m.event_id::text=c.archive::jsonb#>>'{thsApproval,decisionId}'
+          and m.version::text=c.archive::jsonb#>>'{thsApproval,version}'
+          and not exists(select from ouf_onboarding.row_model_history newer where newer.tenant_id=m.tenant_id
+            and newer.analysis_id=m.analysis_id and newer.version>m.version)
+        join ouf_onboarding.approval_decision d on d.challenge_id=c.challenge_id and d.decision='APPROVE'
+          and d.onboarding_version_id=v.onboarding_version_id and d.target_hash=v.configuration_hash
+        join ouf_onboarding.approval_challenge a on a.challenge_id=d.challenge_id and a.status='CONFIRMED'
+          and a.config_revision=d.config_revision and a.configuration_hash=d.target_hash
+        where j.operation='INSTALL' and j.scope_hash=:h and j.tenant_id=:t and j.source_id=:s and j.bundle_ref=:ref
+          and j.fresh_until>clock_timestamp() and p.publication_id=:pub and p.active and v.state='ACTIVE'
+          and p.effective_from<=clock_timestamp()
+          and exists(select from ouf_onboarding.source s where s.source_id=p.source_id and s.status<>'DISABLED'
+            and s.source_kind='EXTERNAL_API' and s.acquisition_mode='PULL')
+          and p.checksum=p.bundle->>'checksum' and v.configuration_hash=p.bundle->>'configurationHash'
+          and b.bundle_hash=b.artifact::jsonb->>'bundleHash' and b.receipt_ref=c.archive::jsonb->>'receiptRef'
+          and not exists(select from ouf_onboarding.published_configuration other
+            where other.source_id=p.source_id and other.active and other.publication_id<>p.publication_id)
+          and not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=b.bundle_ref)
+        for share of p,v,k,r,a,o
+        """).param("t",key.tenant()).param("s",key.source()).param("h",key.scopeHash()).param("ref",ref)
+        .param("pub",basis.slot().publicationId()).param("receipt",basis.slot().receiptId())
+        .param("type",text(facts.get("scope"),"typeCode")).query().listOfRows();
+    if (rows.size()!=1) throw new SecurityException();
+    var row=rows.getFirst();
+    var mapping=document(row,"artifact");
+    var evidence=document(row,"archive");
+    var material=document(row,"material");
+    check(hash(material).equals(row.get("material_hash")) && material.required("model").equals(evidence.get("model"))
+        && material.required("manifest").equals(evidence.get("manifest"))
+        && material.required("generation").equals(mapping.get("generation"))
+        && material.at("/decision/configurationHash").equals(evidence.at("/thsApproval/configurationHash"))
+        && "confirm".equals(material.at("/decision/action").textValue())
+        && "THS".equals(material.at("/decision/channel").textValue()));
+    var publication=document(row,"publication");
+    var install=document(row,"payload");
+    var archive=RowExchange.checkedCandidate(publication,mapping,evidence,(String)row.get("candidate_hash"));
+    RowPublication.executionPins(publication,mapping,document(row,"manifest"));
+    archive.set("evidence",evidence);
+    check(install.size()==5 && row.get("event_id").toString().equals(text(install,"eventId"))
+        && key.tenant().equals(text(install,"tenant")) && key.source().equals(text(install,"sourceId"))
+        && ref.equals(text(install,"bundleRef")) && hash(install).equals(row.get("body_hash"))
+        && archive.equals(install.get("candidate")) && evidence.get("model").equals(document(row,"approved_model"))
+        && evidence.get("manifest").equals(document(row,"manifest"))
+        && row.get("decision_id").toString().equals(evidence.at("/nativeDecision/decisionId").textValue())
+        && row.get("challenge_id").toString().equals(evidence.at("/nativeDecision/challengeId").textValue())
+        && ((Number)row.get("config_revision")).longValue()==counter(mapping,"configRevision",1));
+
+    var until=instant(facts,"expiresAt");
+    UUID i=registry.periodicReader(key.tenant(),key.source(),ref,reader,until);
+    UUID u=registry.periodicReader(key.tenant(),key.source(),ref,udp,until);
+    var events=db.sql("""
+        select e.*,l.event_id is not null and
+          (select count(*)=2 from ouf_onboarding.row_control_delivery x where x.event_id=e.event_id and x.state='ACK') live
+        from ouf_onboarding.row_control_event e left join ouf_onboarding.row_live_decision l using(event_id)
+        where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref
+          and (e.stream='PUBLISH:'||e.bundle_ref or
+               e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:reader as text))::text)
+        order by e.producer,e.sequence
+        """).param("t",key.tenant()).param("s",key.source()).param("ref",ref).param("reader",reader)
+        .query((r,n)->new RowPeriodicControl.Event(RowDelivery.control(r),r.getBoolean("live"))).list();
+    var oEvents=new ArrayList<RowPeriodicControl.Event>();
+    var aEvents=new ArrayList<RowPeriodicControl.Event>();
+    for (var event:events) {
+      if (!event.wire().path("allowed").booleanValue()) throw new SecurityException();
+      if ("ONBOARDING".equals(text(event.wire(),"producer"))) oEvents.add(event);
+      else aEvents.add(event);
+    }
+    check(!oEvents.isEmpty() && !aEvents.isEmpty() && !i.equals(u)
+        && i.toString().equals(text(aEvents.getLast().wire(),"eventId"))
+        && row.get("decision_id").toString().equals(text(oEvents.getLast().wire(),"decisionRef")));
+    var history=new RowPeriodicControl.History((Long)row.get("withdrawal"),false,oEvents,aEvents);
+    RowPeriodicControl.events(facts,mapping,reader,history,Instant.now());
+    return new Local(archive,history,i,u,registry.active().orElseThrow(SecurityException::new));
+  }
+
+  // Read a verified veto even when an earlier V62 event is absent or the live view is empty.
+  Optional<ObjectNode> denial(Key key,ObjectNode grant,RowPeriodicControl.Producer producer) {
+    if (producer!=RowPeriodicControl.Producer.AUTHORIZATION) return Optional.empty();
+    var veto=db.sql("""
+        select e.*,p.onboarding_version_id from ouf_onboarding.row_control_event e
+        join ouf_authorization.authorization_decision_audit a on a.decision_id=e.event_id and not a.allowed
+          and a.decision_ref=e.decision_ref and a.tenant_id=e.tenant_id and a.service_principal_id=:reader
+          and a.operation='READ' and a.capability_id='ouf.onboarding.configuration.read'
+        join ouf_onboarding.published_configuration p on p.publication_id=:pub and p.onboarding_version_id=e.version_id
+          and p.source_id=e.source_id
+        where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref and e.operation='MAPPING_READ' and not e.allowed
+          and e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:reader as text))::text
+        order by e.sequence desc limit 1
+        """).param("reader",reader).param("t",key.tenant()).param("s",key.source())
+        .param("ref",text(grant.get("scope"),"bundleRef")).param("pub",uuid(text(grant,"publicationId")))
+        .query((r,n)->RowPeriodicControl.denial(grant,producer,RowDelivery.control(r),reader,
+            r.getString("onboarding_version_id"),Instant.now())).optional();
+    return veto;
+  }
+
+  Optional<String> outcome(JsonNode lot) {
+    var key=LotOutcome.key(lot);
+    var rows=db.sql("""
+        select o.artifact,o.outcome_hash,exists(select from ouf_onboarding.row_lot_conflict c where c.lot_key=o.lot_key) conflict
+        from ouf_onboarding.row_lot_outcome o where o.lot_key=:key
+        """).param("key",key).query().listOfRows();
+    if (rows.isEmpty()) return Optional.empty();
+    var row=rows.getFirst();
+    var event=document(row,"artifact");
+    var digest=digest(event,"outcomeHash");
+    event.remove("outcomeHash");
+    check(Boolean.FALSE.equals(row.get("conflict")) && "COMPLETE".equals(text(event,"status"))
+        && canonical(lot).equals(canonical(event.required("lot"))) && digest.equals(row.get("outcome_hash"))
+        && hash(event).equals(digest));
+    return Optional.of(digest);
+  }
+
+  void retain(Approval approval,boolean issue) {
+    var grant=approval.draft().grant();
+    var events=grant.path("events").path(approval.producer().name());
+    var head=events.get(events.size()-1);
+    var params=Map.of("h",approval.draft().grantHash(),"p",approval.producer().name(),"r",approval.requestHash(),
+        "b",approval.binding(),"id",uuid(text(head,"eventId")),"v",counter(head,"version",1),
+        "proof",canonical(approval.proof()),"digest",hash(approval.proof()),"base",canonical(grant.get("base")));
+    if (issue) db.sql("""
+        insert into ouf_onboarding.row_periodic_owner_proof(grant_hash,producer,request_hash,binding_hash,
+          control_id,control_version,proof,proof_hash,base_proof)
+        values(:h,:p,:r,:b,:id,:v,:proof,:digest,:base) on conflict do nothing
+        """).params(params).update();
+    check(db.sql("""
+        select exists(select from ouf_onboarding.row_periodic_owner_proof
+          where grant_hash=:h and producer=:p and request_hash=:r and binding_hash=:b and control_id=:id
+          and control_version=:v and proof=:proof and proof_hash=:digest and base_proof=:base)
+        """).params(params).query(Boolean.class).single());
+  }
+}

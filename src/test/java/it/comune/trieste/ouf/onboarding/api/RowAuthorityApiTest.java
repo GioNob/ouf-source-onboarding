@@ -7,6 +7,25 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 class RowAuthorityApiTest {
+  @Test void revocationRequiresDedicatedClientScopeAndAuthenticatedPeerEvenWithoutPeriodicAdmission() throws Exception {
+    var request=new MockHttpServletRequest();
+    var actor=new it.comune.trieste.ouf.authorization.PrincipalContext("service","tenant",
+        it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.SERVICE,"iam","test","issuer","audience",
+        java.util.Set.of("test.revoke"));
+    var certificate=org.mockito.Mockito.mock(java.security.cert.X509Certificate.class);
+    byte[] der={1,2,3};
+    org.mockito.Mockito.when(certificate.getEncoded()).thenReturn(der);
+    var pin="sha256:"+java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(der));
+    assertThrows(SecurityException.class,()->RowAuthorityApi.verifyRevoker(request,actor,"iam","test.revoke",pin));
+    request.setAttribute("jakarta.servlet.request.X509Certificate",new java.security.cert.X509Certificate[]{certificate});
+    RowAuthorityApi.verifyRevoker(request,actor,"iam","test.revoke",pin);
+    assertThrows(SecurityException.class,()->RowAuthorityApi.verifyRevoker(request,actor,"reader","test.revoke",pin));
+    assertThrows(SecurityException.class,()->RowAuthorityApi.verifyRevoker(request,actor,"iam","test.read",pin));
+    assertThrows(SecurityException.class,()->RowAuthorityApi.verifyRevoker(request,actor,"iam","test.revoke",""));
+    request.setQueryString("sourceId=other");
+    assertThrows(SecurityException.class,()->RowAuthorityApi.verifyRevoker(request,actor,"iam","test.revoke",pin));
+  }
+
   @Test void scopeHashIsOneLiteralUnprefixedDigestAndGetHasNoBody() {
     String hash="6d04320db58955562fc67217dd3f68342354b2d89444e31d4bf34a59bcf2a89a";
     var request=new MockHttpServletRequest();

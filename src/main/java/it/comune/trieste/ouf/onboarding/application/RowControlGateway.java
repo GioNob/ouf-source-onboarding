@@ -28,6 +28,7 @@ final class RowControlGateway implements RowDelivery.Channel {
   private final JwtDecoder decoder;
   private final String issuer,audience;
   private final Map<Key,Route> routes=new HashMap<>();
+  private final Map<Key,java.security.cert.X509Certificate> periodicCertificates=new HashMap<>();
   private final RowDelivery delivery,lots;
   @org.springframework.beans.factory.annotation.Autowired(required=false) private RowLotCommands.Owner owner;
   @org.springframework.beans.factory.annotation.Autowired private SourceApiRecovery recovery;
@@ -68,7 +69,7 @@ final class RowControlGateway implements RowDelivery.Channel {
       Key key=new Key(item.get("tenant").asText(),item.get("sourceId").asText(),producer,recipient,operation);
       var token=Path.of(item.get("tokenFile").asText()).toRealPath();
       var post=endpoint(item.get("url").asText());
-      boolean read=Set.of("CHECK","DISTINCT").contains(operation);
+      boolean read=Set.of("CHECK","DISTINCT","INSTALLED","HEAD").contains(operation);
       var lookup=read?null:endpoint(item.required("lookupUrl").asText());
       require(item.size()==(read?10:11) && (!read || !item.has("lookupUrl")),"ROW_ROUTE");
       validate(key,post,lookup,item.get("scope").asText());
@@ -88,6 +89,11 @@ final class RowControlGateway implements RowDelivery.Channel {
             String publicKey=Base64.getEncoder().encodeToString(certificate.getPublicKey().getEncoded());
             require(keysSeen.add(publicKey),"ROW_IDENTITY");
             ((ObjectNode)fingerprint).put("publicKey",publicKey);
+            if (Set.of("INSTALLED","HEAD").contains(operation)) {
+              periodicCertificates.put(key,certificate);
+              ((ObjectNode)fingerprint).put("certificateSha256",HexFormat.of().formatHex(
+                  java.security.MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded())));
+            }
             keys++;
           }
           require(keys==1,"ROW_TLS");
@@ -104,11 +110,18 @@ final class RowControlGateway implements RowDelivery.Channel {
     require(Set.of("INGESTION_RUNTIME","UDP").contains(key.recipient),"ROW_ROUTE");
     String to="UDP".equals(key.recipient)?"udp":"ingestion";
     String from=Set.of("MAPPING_READ","DECISION").contains(key.operation)?"AUTHORIZATION":"ONBOARDING";
-    require(from.equals(key.producer),"ROW_ROUTE");
+    if (Set.of("INSTALLED","HEAD").contains(key.operation)) {
+      require(to.equals("udp") && lookup==null && Set.of("ONBOARDING","AUTHORIZATION").contains(key.producer),"ROW_ROUTE");
+      from=key.producer;
+    } else require(from.equals(key.producer),"ROW_ROUTE");
     String base="/api/internal/v1/"+to+"/";
     String actor=from.toLowerCase(Locale.ROOT);
     String expected;
     switch (key.operation) {
+      case "INSTALLED","HEAD" -> {
+        base+=("HEAD".equals(key.operation)?"lot-head/":"mapping-compatibility/installed/")+from;
+        expected="ouf.udp.lot."+actor+"."+key.operation.toLowerCase(Locale.ROOT)+".read";
+      }
       case "CHECK","DISTINCT" -> {
         boolean check="CHECK".equals(key.operation);
         require(lookup==null && (check || to.equals("ingestion")),"ROW_ROUTE");
@@ -129,7 +142,8 @@ final class RowControlGateway implements RowDelivery.Channel {
       }
       default -> throw new IllegalArgumentException("ROW_ROUTE");
     }
-    require(expected.equals(scope) && base.equals(post.getRawPath())
+    require(expected.equals(scope) && base.equals(post.getRawPath()) && post.getRawQuery()==null
+        && post.getRawFragment()==null && post.getRawUserInfo()==null
         && (lookup==null || lookup.equals(URI.create(post+"/lookup"))),"ROW_ROUTE");
   }
 
@@ -141,6 +155,34 @@ final class RowControlGateway implements RowDelivery.Channel {
         require(routes.containsKey(new Key(tenant,source,owner,recipient,operation)),"ROW_ROUTE");
       }
     }
+  }
+
+  String periodicBinding(String tenant,String source,String producer) {
+    requireRoutes(tenant,source);
+    var pins=JSON.createArrayNode();
+    for (String op:List.of("INSTALLED","HEAD")) {
+      var route=routes.get(new Key(tenant,source,producer,"UDP",op));
+      require(route!=null,"ROW_ROUTE");
+      pins.add(route.fingerprint);
+    }
+    return hash(pins);
+  }
+
+  ObjectNode periodicRead(String tenant,String source,String producer,String operation,ObjectNode query) {
+    if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+      throw new IllegalStateException("ROW_PROOF_TX");
+    require(Set.of("INSTALLED","HEAD").contains(operation),"ROW_ROUTE");
+    var scope="HEAD".equals(operation)?query.path("scope"):query;
+    require(tenant.equals(scope.path("tenant").textValue()) && source.equals(scope.path("sourceId").textValue()),"ROW_ROUTE");
+    var route=Objects.requireNonNull(routes.get(new Key(tenant,source,producer,"UDP",operation)));
+    return recovery.fetch(tenant,"row-periodic:"+producer,operation+":"+hash(JSON.valueToTree(source)),()->{
+      try { return send(route,route.post,null,query,4096,4096,()->true); }
+      catch (RowDelivery.Transient e) {
+        throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
+      } catch (SecurityException denied) {
+        throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
+      } catch (RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
+    });
   }
 
   private static URI endpoint(String url) {
@@ -218,21 +260,28 @@ final class RowControlGateway implements RowDelivery.Channel {
         require(raw.length<=16384 && token.matches("[A-Za-z0-9._~+/-]+=*"),"ROW_CREDENTIAL");
       }
       verifyToken(decoder.decode(token),route,issuer,audience);
-      var request=HttpRequest.newBuilder(url).timeout(Duration.ofSeconds(12))
+      var builder=HttpRequest.newBuilder(url).timeout(Duration.ofSeconds(12))
           .header("Accept","application/json").header("Content-Type","application/json")
-          .header("Authorization","Bearer "+token).header("Idempotency-Key",id)
-          .POST(HttpRequest.BodyPublishers.ofByteArray(bytesOut)).build();
+          .header("Authorization","Bearer "+token);
+      if (id!=null) builder.header("Idempotency-Key",id);
+      else builder.header("Cache-Control","no-store");
+      var request=builder.POST(HttpRequest.BodyPublishers.ofByteArray(bytesOut)).build();
       if (!valid.getAsBoolean()) throw new SecurityException();
       var response=route.http.send(request,HttpResponse.BodyHandlers.ofInputStream());
       try (var in=response.body()) {
         require(response.sslSession().map(s->s.getLocalCertificates()).filter(c->c.length>0).isPresent(),"ROW_TLS");
+        if (id==null) require(response.sslSession().orElseThrow().getLocalCertificates()[0]
+            .equals(periodicCertificates.get(route.key)),"ROW_TLS");
         int status=response.statusCode();
         if (Set.of(408,429,502,503,504).contains(status)) {
           var retry=response.headers().allValues("Retry-After");
           require(retry.size()<=1,"ROW_RETRY");
           throw new RowDelivery.Transient(ManagedActivationCoordinator.retryAfter(retry.isEmpty()?"":retry.getFirst()));
         }
+        if (status==403) throw new SecurityException();
         require(status==200,"ROW_RESPONSE");
+        if (id==null) require(response.headers().allValues("Cache-Control").stream()
+            .flatMap(v->Arrays.stream(v.split(","))).anyMatch(v->"no-store".equalsIgnoreCase(v.strip())),"ROW_RESPONSE");
         var read=CompletableFuture.supplyAsync(()->{
           try { return in.readNBytes(responseLimit+1); } catch (IOException e) { throw new UncheckedIOException(e); }
         });

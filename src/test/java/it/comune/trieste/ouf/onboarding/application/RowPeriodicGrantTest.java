@@ -218,7 +218,7 @@ class RowPeriodicGrantTest {
     assertEquals(RowPeriodicGrant.prepare(input,READER,NOW).grantHash(),service.periodicDraft(actor,source,input,NOW).grantHash());
   }
 
-  private RowPeriodicGrant.Input input() {
+  RowPeriodicGrant.Input input() {
     var p=obj(c8,"P").deepCopy();
     var scope=obj(p,"scope");
     var first=obj(c8,"first");

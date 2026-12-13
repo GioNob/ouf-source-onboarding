@@ -84,6 +84,12 @@ final class RowPeriodicGrant {
   }
 
   static Draft prepare(Input input,String reader,Instant now) {
+    var draft=prepareOwner(input,reader,now,RowPeriodicControl.Producer.ONBOARDING);
+    verifyJob(input.authorizationJob(),input.facts(),draft.grant.at("/attestationRefs/UDP"));
+    return draft;
+  }
+
+  static Draft prepareOwner(Input input,String reader,Instant now,RowPeriodicControl.Producer producer) {
     check(input.facts()!=null && input.archive()!=null && input.request()!=null && input.slot()!=null
         && input.history()!=null && input.profile()!=null && input.listChanges()!=null);
     var facts=input.facts().deepCopy();
@@ -92,8 +98,8 @@ final class RowPeriodicGrant {
     var candidate=candidate(archive);
     verifyFacts(facts,candidate,input.profile(),now);
     var refs=attestations(attestations,candidate,facts);
-    verifyJob(input.onboardingJob(),facts,refs.get("UDP"));
-    verifyJob(input.authorizationJob(),facts,refs.get("UDP"));
+    verifyJob(producer==RowPeriodicControl.Producer.ONBOARDING?input.onboardingJob():input.authorizationJob(),
+        facts,refs.get("UDP"));
 
     var request=input.request().deepCopy();
     validateRequest(request,now);
