@@ -128,8 +128,9 @@ class RowPeriodicGrantTest {
 
   @Test void rejectsMissingOrInconsistentJobsCandidateEvidenceAndCheckReferences() {
     var input=input();
-    for (var bad:List.<JsonNode>of(input.authorizationJob().deepCopy().set("state",JSON.getNodeFactory().textNode("ACK")),
-        input.authorizationJob().deepCopy().set("attestationRef",JSON.getNodeFactory().textNode(VERSION)),
+    var authorizationJob=(ObjectNode)input.authorizationJob();
+    for (var bad:List.<JsonNode>of(authorizationJob.deepCopy().put("state","ACK"),
+        authorizationJob.deepCopy().put("attestationRef",VERSION),
         obj(input.archive(),"evidence").at("/attestations/1"))) {
       assertThrows(IllegalArgumentException.class,() -> prepareWithJobs(input,input.onboardingJob(),bad));
     }
