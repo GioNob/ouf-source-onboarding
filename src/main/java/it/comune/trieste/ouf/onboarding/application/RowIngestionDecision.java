@@ -20,6 +20,8 @@ public class RowIngestionDecision {
   private final String reader;
   private final Optional<PublicationOwner> publication;
   private final Optional<AuthorizationOwner> authorization;
+  private final boolean periodicOnboarding;
+  private final boolean periodicAuthorization;
 
   // Local snapshots only. Each owner must verify the entire proposed grant, generation,
   // source-bound caller and the native U job. No network calls in this transaction.
@@ -35,11 +37,26 @@ public class RowIngestionDecision {
   public record Evidence(ObjectNode grant,Installed job) {}
 
   RowIngestionDecision(JdbcClient db,@Value("${ouf.onboarding.row-model.ingestion-client:}") String reader,
-      Optional<PublicationOwner> publication,Optional<AuthorizationOwner> authorization) {
+      Optional<PublicationOwner> publication,Optional<AuthorizationOwner> authorization,
+      @Value("${ouf.onboarding.row-control.periodic-enabled:false}") boolean periodicOnboarding,
+      @Value("${ouf.authorization.row-control.periodic-enabled:false}") boolean periodicAuthorization) {
     this.db=db;
     this.reader=reader;
     this.publication=publication;
     this.authorization=authorization;
+    this.periodicOnboarding=periodicOnboarding;
+    this.periodicAuthorization=periodicAuthorization;
+  }
+
+  // Internal until both owners and the durable slot adapter are wired. Inputs are local snapshots.
+  RowPeriodicGrant.Draft periodicDraft(PrincipalContext actor,String boundSource,RowPeriodicGrant.Input input,Instant now) {
+    if (!periodicOnboarding || !periodicAuthorization || reader.isBlank() || input==null || input.facts()==null
+        || actor.actorType()!=PrincipalContext.ActorType.SERVICE || !reader.equals(actor.servicePrincipalId())
+        || !actor.scopes().equals(Set.of("ouf.onboarding.lot-grant.request"))) throw new SecurityException();
+    var scope=input.facts().path("scope");
+    if (!actor.tenantId().equals(scope.path("tenant").textValue())
+        || boundSource==null || !boundSource.equals(scope.path("sourceId").textValue())) throw new SecurityException();
+    return RowPeriodicGrant.prepare(input,reader,now);
   }
 
   @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
@@ -94,8 +111,8 @@ public class RowIngestionDecision {
         || job.projection()==null || job.projection().isNull()) throw new SecurityException();
     for (String flag:List.of("reserved","historyVerified","policyVerified","newPractice"))
       if (!grant.path(flag).booleanValue()) throw new SecurityException();
-    if (grant.size()!=14 || grant.has("udpInstalled") || grant.has("fileProof") || grant.has("events")
-        || !grant.path("gatewayCertificateSha256").asText().matches("sha256:[a-f0-9]{64}")
+    RowPeriodicGrant.fields(grant,RowPeriodicGrant.P_FIELDS);
+    if (!grant.path("gatewayCertificateSha256").asText().matches("sha256:[a-f0-9]{64}")
         || grant.path("onboardingClient").asText().isBlank()) throw new SecurityException();
     grant.set("udpInstalled",job.projection().deepCopy());
     if (install.has("asset")) grant.set("fileProof",install.get("asset"));

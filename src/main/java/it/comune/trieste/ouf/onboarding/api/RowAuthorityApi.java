@@ -30,11 +30,24 @@ class RowAuthorityApi {
   ResponseEntity<?> authorization(HttpServletRequest request) { return answer(request,"AUTHORIZATION"); }
 
   private ResponseEntity<?> answer(HttpServletRequest request,String producer) {
-    var values=request.getParameterValues("scopeHash");
-    if (request.getParameterMap().size()!=1 || values==null || values.length!=1
-        || request.getContentLengthLong()>0 || request.getHeader("Transfer-Encoding")!=null) throw new SecurityException();
+    var scopeHash=scopeHash(request);
     return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-        .body(decisions.answer(principal(request).context(),producer,values[0],source()));
+        .body(decisions.answer(principal(request).context(),producer,scopeHash,source()));
+  }
+
+  static String scopeHash(HttpServletRequest request) {
+    var query=request.getQueryString();
+    long length=request.getContentLengthLong();
+    if (query==null || !query.matches("scopeHash=[a-f0-9]{64}") || length>0
+        || request.getHeader("Transfer-Encoding")!=null) throw new SecurityException();
+    if (length<0) {
+      try {
+        if (request.getInputStream().read()!=-1) throw new SecurityException();
+      } catch (IOException failure) {
+        throw new SecurityException(failure);
+      }
+    }
+    return query.substring("scopeHash=".length());
   }
 
   private static String source() {
