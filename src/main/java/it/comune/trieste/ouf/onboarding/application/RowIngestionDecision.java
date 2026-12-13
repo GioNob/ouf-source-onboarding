@@ -52,7 +52,7 @@ public class RowIngestionDecision {
   RowPeriodicGrant.Draft periodicDraft(PrincipalContext actor,String boundSource,RowPeriodicGrant.Input input,Instant now) {
     if (!periodicOnboarding || !periodicAuthorization || reader.isBlank() || input==null || input.facts()==null
         || actor.actorType()!=PrincipalContext.ActorType.SERVICE || !reader.equals(actor.servicePrincipalId())
-        || !actor.scopes().contains("ouf.onboarding.lot-grant.request")) throw new SecurityException();
+        || !actor.scopes().equals(Set.of("ouf.onboarding.lot-grant.request"))) throw new SecurityException();
     var scope=input.facts().path("scope");
     if (!actor.tenantId().equals(scope.path("tenant").textValue())
         || boundSource==null || !boundSource.equals(scope.path("sourceId").textValue())) throw new SecurityException();

@@ -7,6 +7,15 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 class RowAuthorityApiTest {
+  @Test void rejectsGetPayloadWhenContentLengthIsUnknown() {
+    var request=new MockHttpServletRequest() {
+      @Override public long getContentLengthLong() { return -1; }
+    };
+    request.setQueryString("scopeHash="+"a".repeat(64));
+    request.setContent(new byte[]{1});
+    assertThrows(SecurityException.class,() -> RowAuthorityApi.scopeHash(request));
+  }
+
   @Test void scopeHashIsOneLiteralUnprefixedDigestAndGetHasNoBody() {
     String hash="6d04320db58955562fc67217dd3f68342354b2d89444e31d4bf34a59bcf2a89a";
     var request=new MockHttpServletRequest();

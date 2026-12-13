@@ -8,8 +8,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.*;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -18,8 +21,10 @@ class RowPeriodicGrantTest {
   private static final String VERSION="10000000-0000-4000-8000-000000000033";
   private static final String READER="client-test-i";
   private ObjectNode c8;
+  private ObjectNode envelope;
 
   @BeforeEach void fixture() throws IOException {
+    envelope=parse(Files.readAllBytes(Path.of("contracts","row-qualification","envelope.json")));
     try (var stream=getClass().getResourceAsStream("/row-periodic-c8.json")) {
       c8=parse(Objects.requireNonNull(stream).readAllBytes());
     }
@@ -48,8 +53,8 @@ class RowPeriodicGrantTest {
       assertEquals(canonical(vector.get("command")),canonical(RowPeriodicGrant.command(built.get("lot"))));
 
       var expected=obj(vector,"grant");
-      var history=history(expected);
-      var events=RowPeriodicControl.events(p,mappingPins(),READER,history,NOW);
+      var mapping=mappingPins(p.get("scope"));
+      var events=RowPeriodicControl.events(p,mapping,READER,history(expected,mapping),NOW);
       var grant=RowPeriodicGrant.body(p,built,obj(expected,"attestationRefs"),events,expected.get("sourceCapability").textValue(),
           obj(expected,"listChanges"));
       assertEquals(29,grant.size());
@@ -65,7 +70,7 @@ class RowPeriodicGrantTest {
   @Test void negativeHeadKeepsOriginalGrantHashEvenWithMissingPredecessor() {
     var grant=obj(obj(c8,"third"),"grant");
     var deny=obj(c8,"deny");
-    var veto=wire(deny,AUTHORIZATION).put("eventId","10000000-0000-4000-8000-000000000009")
+    var veto=wire(deny,AUTHORIZATION,mappingPins(deny.get("scope"))).put("eventId","10000000-0000-4000-8000-000000000009")
         .put("allowed",false).put("freshUntil",deny.get("effectiveAt").textValue());
     assertEquals(canonical(deny),canonical(RowPeriodicControl.denial(grant,AUTHORIZATION,veto,READER,VERSION,NOW)));
     var skipped=veto.deepCopy().put("sequence",3);
@@ -173,6 +178,49 @@ class RowPeriodicGrantTest {
         List.of(new RowPeriodicControl.Event(a,false)))));
   }
 
+  @Test void rejectsIncompleteOrInconsistentMappingEvenWithRecomputedHashes() {
+    for (String field:List.of("binding","status","approval"))
+      rejectsCandidate(archive -> obj(archive.get("mapping"),"model").remove(field),field);
+    rejectsCandidate(archive -> obj(archive.get("evidence"),"model").remove("plan"),"plan");
+    rejectsCandidate(archive -> {
+      for (String part:List.of("mapping","evidence"))
+        obj(archive.get(part),"model").put("analysisId","invalid");
+    },"analysisId");
+    rejectsCandidate(archive -> obj(archive.at("/mapping/model"),"approval").put("receiptRef","other"),"approval");
+  }
+
+  @Test void rejectsIncompleteOrInconsistentEvidenceEvenWithRecomputedHashes() {
+    for (String field:List.of("manifest","thsApproval","nativeDecision","receiptRef","sourceSchemaRef"))
+      rejectsCandidate(archive -> obj(archive,"evidence").remove(field),field);
+    rejectsCandidate(archive -> obj(archive,"evidence").put("extra",true),"extra");
+    rejectsCandidate(archive -> obj(archive.get("evidence"),"manifest").put("version","other"),"catalog");
+    rejectsCandidate(archive -> obj(archive.get("evidence"),"thsApproval").put("version",0),"THS version");
+    rejectsCandidate(archive -> obj(archive.get("evidence"),"thsApproval").put("configurationHash","invalid"),"THS hash");
+    rejectsCandidate(archive -> obj(archive.get("evidence"),"thsApproval").put("receiptRef","other"),"THS receipt");
+    rejectsCandidate(archive -> obj(archive.get("evidence"),"nativeDecision").put("decision","DENY"),"decision");
+    rejectsCandidate(archive -> obj(archive.get("evidence"),"nativeDecision").put("configRevision",9),"revision");
+  }
+
+  private void rejectsCandidate(Consumer<ObjectNode> change,String field) {
+    var input=input(change);
+    var bare=input.archive().deepCopy();
+    obj(bare,"evidence").remove("attestations");
+    assertAll(field,
+        () -> assertThrows(IllegalArgumentException.class,() -> RowPeriodicGrant.preflight(input.facts(),bare,input.profile(),NOW)),
+        () -> assertThrows(IllegalArgumentException.class,() -> RowPeriodicGrant.prepare(input,READER,NOW)));
+  }
+
+  @Test void rejectsMidnightWrittenAsHour24EvenOnTheReservedSlot() {
+    var request=obj(obj(c8,"first"),"request").deepCopy().put("dueAt","2026-01-14T24:00:00Z");
+    var lot=request.get("lot");
+    var slot=reservation(request);
+    assertThrows(IllegalArgumentException.class,() ->
+        RowPeriodicGrant.request(slot,lot.get("scope"),lot.get("bundleHash"),lot.get("revision")));
+    request.put("dueAt","2026-01-14T23:59:59.999999Z");
+    var valid=RowPeriodicGrant.request(reservation(request),lot.get("scope"),lot.get("bundleHash"),lot.get("revision"));
+    assertEquals(request.get("dueAt"),valid.get("dueAt"));
+  }
+
   @Test void deniesChangedRequestAgainstReservedSlot() {
     for (String key:List.of("snapshotGeneration","dueAt","commandHash","lotId","extra")) {
       var input=input();
@@ -209,6 +257,9 @@ class RowPeriodicGrantTest {
       assertThrows(SecurityException.class,() -> service.periodicDraft(actor,source,input,NOW));
     }
     var service=new RowIngestionDecision(null,READER,Optional.empty(),Optional.empty(),true,true);
+    var extraScope=new PrincipalContext("service",actor.tenantId(),PrincipalContext.ActorType.SERVICE,READER,
+        "fixture","issuer","audience",Set.of("ouf.onboarding.lot-grant.request",RowExchange.READ));
+    assertThrows(SecurityException.class,() -> service.periodicDraft(extraScope,source,input,NOW));
     assertThrows(SecurityException.class,() -> service.periodicDraft(actor,"another-source",input,NOW));
     var profile=new RowPeriodicGrant.Profile("",input.profile().gatewayCertificateSha256(),input.profile().fetchScope(),
         input.profile().policyUntil());
@@ -218,47 +269,25 @@ class RowPeriodicGrantTest {
     assertEquals(RowPeriodicGrant.prepare(input,READER,NOW).grantHash(),service.periodicDraft(actor,source,input,NOW).grantHash());
   }
 
-  private RowPeriodicGrant.Input input() {
+  private RowPeriodicGrant.Input input() { return input(archive -> {}); }
+
+  private RowPeriodicGrant.Input input(Consumer<ObjectNode> change) {
     var p=obj(c8,"P").deepCopy();
-    var scope=obj(p,"scope");
     var first=obj(c8,"first");
     var request=obj(first,"request").deepCopy();
-    var mapping=mappingPins().put("contract",RowV2.BUNDLE).put("generation",p.get("generation").textValue())
-        .put("configurationHash",hash(JSON.getNodeFactory().textNode("fixture-config")))
-        .put("authorityPolicyRef","fixture-policy").put("changeRepresentationProfile","FULL_SNAPSHOT");
-    mapping.set("scope",scope);
-    var mappingModel=mapping.putObject("model").put("contract",RowV2.CONTRACT).put("revision",2)
-        .put("analysisId","fixture-analysis");
-    mappingModel.putObject("catalog").put("version","fixture-catalog");
-    var source=mapping.putObject("source").put("mode","SCHEMA").put("schemaVersion","fixture-schema")
-        .put("schemaHash",hash(JSON.getNodeFactory().textNode("fixture-schema")));
-    source.putObject("unitProfileRef").put("unitRef","collection:0");
+    var archive=envelope.deepCopy();
+    var mapping=obj(archive,"mapping");
+    var evidence=obj(archive,"evidence");
+    evidence.remove("attestations");
+    change.accept(archive);
+    mapping.remove("bundleHash");
     mapping.put("bundleHash",hash(mapping));
-
-    var publication=JSON.createObjectNode().put("bundleId","bundle-a").put("bundleVersion","1")
-        .put("createdFromOnboardingVersion",VERSION).put("configurationHash",mapping.get("configurationHash").textValue())
-        .put("checksum",hash(JSON.getNodeFactory().textNode("native")));
-    publication.putObject("source").put("sourceId",scope.get("sourceId").textValue()).put("acquisitionMode","PULL")
-        .put("sourceKind","EXTERNAL_API");
-    publication.putArray("objectTypes").addObject().set("typeCode",scope.get("typeCode"));
-    publication.putObject("changeRepresentationProfile").put("mode","FULL_SNAPSHOT");
-
-    var evidence=JSON.createObjectNode();
-    evidence.set("contracts",JSON.valueToTree(RowV2.CONTRACTS));
-    for (String key:List.of("scope","bundleHash","onboardingVersionId","configRevision","configurationHash","generation",
-        "authorityPolicyRef","changeRepresentationProfile")) evidence.set(key,mapping.get(key));
-    var model=mappingModel.deepCopy();
-    model.set("tenant",scope.get("tenant"));
-    model.set("source",source.deepCopy().put("sourceId",scope.get("sourceId").textValue()));
-    model.putObject("result").put("status","ATTESA_LOTTO");
-    evidence.set("model",model);
-
-    var archive=JSON.createObjectNode();
-    archive.set("publication",publication);
-    archive.set("mapping",mapping);
-    archive.set("evidence",evidence);
-    p.put("candidateHash",hash(archive)).put("evidenceHash",hash(evidence)).set("bundleHash",mapping.get("bundleHash"));
+    evidence.set("bundleHash",mapping.get("bundleHash"));
+    var scope=mapping.get("scope");
+    for (String key:List.of("scope","generation","bundleHash")) p.set(key,mapping.get(key));
+    p.put("candidateHash",hash(archive)).put("evidenceHash",hash(evidence));
     var job=obj(c8,"proof").deepCopy().put("candidateHash",p.get("candidateHash").textValue());
+    for (String key:List.of("tenant","sourceId","bundleRef")) job.set(key,scope.get(key));
     var attestations=evidence.putArray("attestations");
     for (String consumer:List.of("INGESTION_RUNTIME","UDP")) {
       var proof=attestations.addObject().put("consumer",consumer).put("compatible",true)
@@ -266,11 +295,15 @@ class RowPeriodicGrantTest {
       for (String key:List.of("configurationHash","configRevision","bundleHash")) proof.set(key,mapping.get(key));
       proof.set("expiresAt",p.get("attestationExpiresAt"));
     }
-    obj(request,"lot").set("bundleHash",p.get("bundleHash"));
+    obj(request,"base").set("scope",scope);
+    var lot=obj(request,"lot");
+    lot.set("scope",scope);
+    lot.set("revision",mapping.at("/model/revision"));
+    lot.set("bundleHash",p.get("bundleHash"));
     request.put("commandHash",hash(RowPeriodicGrant.command(request.get("lot"))));
     var profile=new RowPeriodicGrant.Profile(p.get("onboardingClient").textValue(),p.get("gatewayCertificateSha256").textValue(),
         "test.fetch",Instant.parse("2026-01-15T10:00:00Z"));
-    return new RowPeriodicGrant.Input(p,archive,request,reservation(request),job.deepCopy(),job,history(first.get("grant")),
+    return new RowPeriodicGrant.Input(p,archive,request,reservation(request),job.deepCopy(),job,history(first.get("grant"),mapping),
         profile,JSON.createObjectNode());
   }
 
@@ -280,17 +313,19 @@ class RowPeriodicGrantTest {
         id(request,"scopeId"),request.get("snapshotGeneration").longValue(),id(lot,"lotId"),id(lot,"ingestionRunId"),request.get("base").deepCopy());
   }
 
-  private static RowPeriodicControl.History history(JsonNode grant) {
+  private static RowPeriodicControl.History history(JsonNode grant,JsonNode mapping) {
     return new RowPeriodicControl.History(0L,false,
-        List.of(new RowPeriodicControl.Event(wire(grant.at("/events/ONBOARDING/0"),ONBOARDING),true)),
-        List.of(new RowPeriodicControl.Event(wire(grant.at("/events/AUTHORIZATION/0"),AUTHORIZATION),true)));
+        List.of(new RowPeriodicControl.Event(wire(grant.at("/events/ONBOARDING/0"),ONBOARDING,mapping),true)),
+        List.of(new RowPeriodicControl.Event(wire(grant.at("/events/AUTHORIZATION/0"),AUTHORIZATION,mapping),true)));
   }
 
-  private static ObjectNode wire(JsonNode entry,RowPeriodicControl.Producer producer) {
-    var scope=entry.get("scope");
+  private static ObjectNode wire(JsonNode entry,RowPeriodicControl.Producer producer,JsonNode mapping) {
+    var scope=mapping.get("scope");
     String ref=scope.get("bundleRef").textValue();
-    var wire=JSON.createObjectNode().put("producer",producer.name()).put("version",VERSION).put("decisionRef","fixture-decision")
-        .put("configRevision",4).put("withdrawalHead",0).put("freshUntil","2026-01-15T10:00:00Z").put("allowed",true);
+    var wire=JSON.createObjectNode().put("producer",producer.name()).put("decisionRef","fixture-decision")
+        .put("withdrawalHead",0).put("freshUntil","2026-01-15T10:00:00Z").put("allowed",true);
+    wire.set("version",mapping.get("onboardingVersionId"));
+    wire.set("configRevision",mapping.get("configRevision"));
     wire.set("authorityVersion",entry.get("version"));
     for (String key:List.of("sequence","effectiveAt","eventId")) if (entry.has(key)) wire.set(key,entry.get(key));
     for (String key:List.of("tenant","sourceId","bundleRef")) wire.set(key,scope.get(key));
@@ -298,8 +333,8 @@ class RowPeriodicGrantTest {
     return wire.put("operation","MAPPING_READ").put("scope",canonical(JSON.createArrayNode().add("MAPPING_READ").add(ref).add(READER)));
   }
 
-  private static ObjectNode mappingPins() {
-    return JSON.createObjectNode().put("configRevision",4).put("onboardingVersionId",VERSION);
+  private static ObjectNode mappingPins(JsonNode scope) {
+    return JSON.createObjectNode().put("configRevision",4).put("onboardingVersionId",VERSION).set("scope",scope);
   }
 
   private static void prepareWithJobs(RowPeriodicGrant.Input input,JsonNode onb,JsonNode auth) {
