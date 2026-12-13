@@ -199,34 +199,62 @@ public class SourceApiCadence {
         .param("excluded", excludedPublication, java.sql.Types.OTHER).query(BigDecimal.class).single();
   }
 
+  // Count candidates before testing the pins. An ambiguous history must never auto-complete a selection.
+  private static final String BOUND = """
+      with candidates as (
+        select c.*,s.practice_id as resumed,s.profile_id,true as published,
+          count(*) over (partition by s.practice_id,s.collection) as matches,
+          (origin.profile_id=s.profile_id and not origin.already_bound and pub.active and v.state='ACTIVE'
+           and c.version_id=pub.onboarding_version_id and c.configuration_hash=v.configuration_hash
+           and pub.bundle->>'createdFromOnboardingVersion'=c.version_id::text
+           and pub.bundle->>'configurationHash'=c.configuration_hash and pub.bundle->>'bindingRef'=owner.binding_ref
+           and pub.bundle#>>'{extractionProfile,selection,collection}'=c.collection
+           and pub.bundle#>>'{extractionProfile,selection,apiProfileId}'=s.profile_id::text
+           and pub.bundle#>>'{extractionProfile,selection,unitProfileRef,profileId}'=s.profile_id::text
+           and pub.bundle#>>'{extractionProfile,selection,unitProfileRef,unitRef}'='collection:0'
+           and pub.bundle#>>'{extractionProfile,selection,unitProfileRef,profileVersion}'=u.profile_version::text
+           and pub.bundle#>>'{extractionProfile,selection,unitProfileRef,schemaHash}'=u.schema_hash
+           and pub.bundle->>'checksum'=pub.checksum
+           and c.publication_ref=(pub.bundle->>'bundleId')||':'||(pub.bundle->>'bundleVersion')||':'||pub.checksum) as matched
+        from ouf_onboarding.api_conversation_selection s
+        join ouf_onboarding.api_conversation current_owner on current_owner.practice_id=s.practice_id
+        join ouf_onboarding.api_conversation owner on owner.binding_ref=current_owner.binding_ref
+          and owner.tenant_id=current_owner.tenant_id and owner.subject_id=current_owner.subject_id
+        join ouf_onboarding.api_conversation_cadence c on c.practice_id=owner.practice_id
+          and c.source_id=s.source_id and c.collection=s.collection
+        join ouf_onboarding.api_conversation_selection origin on origin.practice_id=c.practice_id
+          and origin.collection=c.collection and origin.source_id=c.source_id
+        left join ouf_onboarding.api_unit_snapshot u on u.profile_id=s.profile_id and u.status='READY'
+          and u.tenant_id=owner.tenant_id and u.binding_ref=owner.binding_ref and u.source_id=s.source_id
+          and u.collection=s.collection
+        join ouf_onboarding.published_configuration pub on pub.publication_id=c.publication_id and pub.source_id=c.source_id
+        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=c.version_id and v.source_id=c.source_id
+        where s.practice_id=:id and s.already_bound and s.profile_id is not null and s.completed_at is null
+          and owner.tenant_id=:t and owner.subject_id=:u and c.decision='CONFIRMED' and c.receipt_id is not null
+      )
+      """;
+
   Optional<Map<String,Object>> observe(PrincipalContext p, Map<String,Object> practice, Map<String,Object> entry, Map<String,Object> fields) {
     var own = find(id(practice), (String)entry.get("collection"));
     if (own.isPresent() || !Boolean.TRUE.equals(entry.get("already_bound")) || entry.get("profile_id") == null)
       return own.map(row -> waiting(fields, row));
-    var matches = conversation.db.sql("""
-        select c.*,true as published from ouf_onboarding.api_conversation_cadence c
-        join ouf_onboarding.api_conversation owner using(practice_id)
-        join ouf_onboarding.published_configuration pub using(publication_id)
-        where owner.tenant_id=:t and owner.subject_id=:u and c.source_id=:s and c.collection=:c
-          and owner.binding_ref=:binding and c.decision='CONFIRMED' and c.receipt_id is not null
-        limit 2
-        """).param("t",p.tenantId()).param("u",p.subjectId()).param("s",entry.get("source_id")).param("c",entry.get("collection"))
-        .param("binding",practice.get("binding_ref")).query().listOfRows();
-    if (matches.size()>1) throw conflict("SOURCE_API_SELECTION_CHANGED");
+    var matches = conversation.db.sql(BOUND + """
+        select * from candidates where source_id=:s and collection=:c and profile_id=:profile limit 2
+        """).param("id",id(practice)).param("t",p.tenantId()).param("u",p.subjectId())
+        .param("s",entry.get("source_id")).param("c",entry.get("collection")).param("profile",entry.get("profile_id"))
+        .query().listOfRows();
+    if (matches.size()>1 || !matches.isEmpty() && !Boolean.TRUE.equals(matches.getFirst().get("matched")))
+      throw conflict("SOURCE_API_SELECTION_CHANGED");
     return matches.stream().findFirst().map(row -> waiting(fields, row));
   }
 
   boolean completeBoundSelections(PrincipalContext p, UUID practice) {
-    return conversation.db.sql("""
+    return conversation.db.sql(BOUND + """
         update ouf_onboarding.api_conversation_selection s set completed_at=clock_timestamp()
-        where s.practice_id=:id and s.already_bound and s.profile_id is not null and s.completed_at is null
-          and exists (
-            select 1 from ouf_onboarding.api_conversation_cadence c
-            join ouf_onboarding.api_conversation owner using(practice_id)
-            join ouf_onboarding.published_configuration pub using(publication_id)
-            where owner.tenant_id=:t and owner.subject_id=:u and c.source_id=s.source_id and c.collection=s.collection
-              and owner.binding_ref=(select binding_ref from ouf_onboarding.api_conversation where practice_id=:id)
-              and c.decision='CONFIRMED' and c.receipt_id is not null and c.run_id is not null and c.confirmed_position_ref is not null)
+        where s.practice_id=:id and s.already_bound and s.completed_at is null and exists (
+          select 1 from candidates c where c.resumed=s.practice_id and c.source_id=s.source_id
+            and c.collection=s.collection and c.profile_id=s.profile_id and c.matches=1 and c.matched
+            and c.run_id is not null and c.confirmed_position_ref is not null)
         """).param("id",practice).param("t",p.tenantId()).param("u",p.subjectId()).update() > 0;
   }
 

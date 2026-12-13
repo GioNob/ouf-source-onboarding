@@ -32,6 +32,8 @@ final class RowControlGateway implements RowDelivery.Channel {
   private final Map<Key,java.security.cert.X509Certificate> periodicCertificates=new HashMap<>();
   private final RowDelivery delivery,lots;
   @org.springframework.beans.factory.annotation.Autowired(required=false) private RowLotCommands.Owner owner;
+  @org.springframework.beans.factory.annotation.Autowired
+  private org.springframework.beans.factory.ObjectProvider<RowPeriodicPreflight> periodic;
   @org.springframework.beans.factory.annotation.Autowired private SourceApiRecovery recovery;
   private final Set<String> busy=ConcurrentHashMap.newKeySet();
   private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowControlGateway.class);
@@ -173,7 +175,6 @@ final class RowControlGateway implements RowDelivery.Channel {
   record PreflightRoute(RowPeriodicGrant.Profile profile,String binding) {}
 
   PreflightRoute preflightRoute(String tenant,String source) {
-    if (owner==null) throw new SecurityException();
     var key=new Key(tenant,source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT");
     var profile=profiles.get(key);
     if (profile==null || !profile.policyUntil().isAfter(java.time.Instant.now())) throw new SecurityException();
@@ -224,6 +225,8 @@ final class RowControlGateway implements RowDelivery.Channel {
       try { return send(route,route.post,null,query,4096,4096,()->true); }
       catch (RowDelivery.Transient e) {
         throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
+      } catch (SourceApiFetchPort.Failure rejected) {
+        throw rejected;
       } catch (SecurityException denied) {
         throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
       } catch (RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
@@ -260,17 +263,25 @@ final class RowControlGateway implements RowDelivery.Channel {
     if (body.has("candidate")) {
       var candidate=body.required("candidate");
       RowGateway.verify(candidate.at("/evidence/attestations"),candidate.required("mapping"));
+      if ("SCHEMA".equals(candidate.at("/mapping/source/mode").textValue())) {
+        return periodic.getObject().currentInstall(body) && (owner==null || owner.current(body.deepCopy()));
+      }
       return owner!=null && owner.current(body.deepCopy());
     }
     return true;
   }
 
   ObjectNode check(String tenant,String source,String recipient,String operation,ObjectNode body) {
+    return check(tenant,source,recipient,operation,body,()->true);
+  }
+
+  ObjectNode check(String tenant,String source,String recipient,String operation,ObjectNode body,
+                   java.util.function.BooleanSupplier valid) {
     require(Set.of("CHECK","DISTINCT").contains(operation),"ROW_ROUTE");
     var key=new Key(tenant,source,"ONBOARDING",recipient,operation);
     var route=Objects.requireNonNull(routes.get(key));
     return recovery.fetch(tenant,"row-model:"+recipient,operation+":"+hash(JSON.valueToTree(source)),()->{
-      try { return send(route,route.post,hash(body),body,MAX_BYTES,MAX_BYTES,()->true); }
+      try { return send(route,route.post,hash(body),body,MAX_BYTES,MAX_BYTES,valid); }
       catch (RowDelivery.Transient e) {
         throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
       } catch (RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
@@ -324,10 +335,13 @@ final class RowControlGateway implements RowDelivery.Channel {
           require(retry.size()<=1,"ROW_RETRY");
           throw new RowDelivery.Transient(ManagedActivationCoordinator.retryAfter(retry.isEmpty()?"":retry.getFirst()));
         }
-        if (status==403) throw new SecurityException();
-        require(status==200,"ROW_RESPONSE");
         if (periodic) require(response.headers().allValues("Cache-Control").stream()
             .flatMap(v->Arrays.stream(v.split(","))).anyMatch(v->"no-store".equalsIgnoreCase(v.strip())),"ROW_RESPONSE");
+        if ("HEAD".equals(route.key.operation) && (status==403 || status==409))
+          throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null,
+              status==403?"HEAD_DENIED":"HEAD_CONFLICT",null,null);
+        if (status==403) throw new SecurityException();
+        require(status==200,"ROW_RESPONSE");
         var read=CompletableFuture.supplyAsync(()->{
           try { return in.readNBytes(responseLimit+1); } catch (IOException e) { throw new UncheckedIOException(e); }
         });

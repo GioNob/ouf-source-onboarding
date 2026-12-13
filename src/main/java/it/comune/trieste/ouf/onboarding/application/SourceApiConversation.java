@@ -575,7 +575,7 @@ public class SourceApiConversation {
       fields.put("unitProfileRef", pin);
       var review = reviews.readApiConversation(p, source, profile);
       if (review.isPresent() && !(Boolean.TRUE.equals(entry.get("already_bound")) && "ACTIVE".equals(review.get().get("state"))))
-        return reviewView(fields, review.get());
+        return reviewView(p,fields, review.get());
       return unitRequired(row, entry, Map.of("unitProfileRef", pin, "selection", fields.get("selection"), "selectionCount", visible.size()));
     }
     var state = ((int)entry.get("ordinal")) == 0 ? "COLLECTION_SELECTED" : "NEXT_COLLECTION";
@@ -594,7 +594,7 @@ public class SourceApiConversation {
     return answer(state, reason, fields, call(SourceApiNext.PREPARE, complete, reason, "Prepara la collezione corrente."));
   }
 
-  private Map<String,Object> reviewView(Map<String,Object> fields, Map<String,Object> review) {
+  private Map<String,Object> reviewView(PrincipalContext p,Map<String,Object> fields, Map<String,Object> review) {
     for (var name : List.of("onboardingVersionId", "configurationHash", "analysisId", "reviewUrl", "expiresAt")) {
       if (review.get(name) != null) fields.put(name, review.get(name).toString());
     }
@@ -603,7 +603,28 @@ public class SourceApiConversation {
     return switch ((String)review.get("state")) {
       case "APPROVED" -> {
         var intent="cadence:"+fields.get("practiceRef")+":"+fields.get("onboardingVersionId")+":"+fields.get("expectedVersion");
-        fields.put("commandKey",UUID.nameUUIDFromBytes(intent.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString());
+        var initial=UUID.nameUUIDFromBytes(intent.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        // Follow only the retained quota replies for this exact review. UNION also fences a cyclic chain.
+        var key=db.sql("""
+            with recursive keys(next_key) as (
+              select :key::uuid
+              union
+              select (c.receipt->>'commandKey')::uuid from keys k
+              join ouf_onboarding.api_conversation_command c on c.command_key=k.next_key
+              where c.tenant_id=:t and c.subject_id=:u and c.practice_id=:id
+                and c.receipt->>'state'='QUOTA_EXCEEDED' and c.receipt->>'sourceId'=:s
+                and c.receipt->>'collection'=:c and c.receipt->>'onboardingVersionId'=:v
+                and c.receipt->>'expectedVersion'=:expected
+            )
+            select next_key from keys k where not exists (
+              select 1 from ouf_onboarding.api_conversation_command used
+              where used.tenant_id=:t and used.subject_id=:u and used.command_key=k.next_key)
+            """).param("key",initial).param("id",UUID.fromString((String)fields.get("practiceRef")))
+            .param("t",p.tenantId()).param("u",p.subjectId()).param("s",fields.get("sourceId"))
+            .param("c",fields.get("collection")).param("v",fields.get("onboardingVersionId"))
+            .param("expected",fields.get("expectedVersion").toString()).query(UUID.class).optional()
+            .orElseThrow(()->conflict("ONB_COMMAND_KEY_CONFLICT"));
+        fields.put("commandKey",key.toString());
         yield answer("CADENCE_REQUIRED", "SOURCE_API_CADENCE_REQUIRED", fields,
             input("SOURCE_API_CADENCE_REQUIRED", "source.api.cadence.set", "Ogni quanto vuoi acquisire questa collezione?"));
       }

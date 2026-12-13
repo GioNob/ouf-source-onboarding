@@ -39,6 +39,32 @@ final class RowPeriodicPreflight {
 
   record Frozen(ObjectNode candidate,ObjectNode facts,Profile profile,boolean acknowledged) {}
 
+  // INSTALL is checked against the locally published, verified archive. P precedes that archive.
+  boolean currentInstall(ObjectNode command) {
+    var tenant=text(command,"tenant");
+    var source=text(command,"sourceId");
+    var publication=db.sql("""
+        select b.publication_id from ouf_onboarding.row_lot_command j
+        join ouf_onboarding.row_mapping_bundle b using(tenant_id,source_id,bundle_ref)
+        join ouf_onboarding.published_configuration p using(publication_id,source_id)
+        join ouf_onboarding.row_mapping_check c using(publication_id)
+        join ouf_onboarding.managed_onboarding_review r on r.challenge_id=c.challenge_id
+          and r.readiness_generation=c.generation and r.onboarding_version_id=p.onboarding_version_id
+        where j.event_id=:id and j.tenant_id=:t and j.source_id=:s and j.operation='INSTALL'
+          and j.payload=:payload and j.fresh_until>clock_timestamp() and p.active and r.readiness_phase='ACTIVE'
+          and c.archive=:archive and b.bundle_ref=:ref and ouf_onboarding.row_lot_ready(b.bundle_ref,:udp)
+        """).param("id",uuid(text(command,"eventId"))).param("t",tenant).param("s",source)
+        .param("payload",canonical(command)).param("archive",canonical(command.at("/candidate/evidence")))
+        .param("ref",text(command,"bundleRef")).param("udp",udp).query(UUID.class).optional();
+    if (publication.isEmpty()) return false;
+    var frozen=read(tenant,source,publication.get());
+    var bare=(ObjectNode)command.required("candidate").deepCopy();
+    var proofs=((ObjectNode)bare.required("evidence")).remove("attestations");
+    verifyAttestations(proofs,bare,frozen.facts());
+    return frozen.acknowledged() && frozen.candidate().equals(bare)
+        && text(frozen.facts().get("scope"),"bundleRef").equals(text(command,"bundleRef"));
+  }
+
   private RowControlGateway.PreflightRoute route(String tenant,String source) {
     if (!enabled || reader.isBlank() || udp.isBlank() || reader.equals(udp)
         || !peer.matches("sha256:[a-f0-9]{64}")) throw new SecurityException();

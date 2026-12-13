@@ -138,17 +138,24 @@ final class RowPeriodicGrant {
     var lot=request.get("lot");
     check(hash(command(lot)).equals(digest(request,"commandHash")));
     var base=request.get("base");
-    fields(base,BASE_FIELDS);
-    var seq=counter(base,"sequenceNo",0);
+    var seq=validateBase(base);
     check(lot.get("scope").equals(base.get("scope")) && lot.get("partitionKey").equals(base.get("partitionKey"))
         && counter(lot,"sequenceNo",1)==seq+1 && lot.get("baseVisibleHash").equals(base.get("visibleHash")));
+    if (seq>0) check(!lot.get("lotId").equals(base.get("lotId")) && !lot.get("ingestionRunId").equals(base.get("ingestionRunId")));
+  }
+
+  static long validateBase(JsonNode base) {
+    fields(base,BASE_FIELDS);
+    scope(base.get("scope"));
+    text(base,"partitionKey");
+    var seq=counter(base,"sequenceNo",0);
     if (seq==0) {
       for (String key:List.of("lotId","ingestionRunId","outcomeHash","visibleHash")) check(base.get(key).isNull());
     } else {
       distinctIds(base);
-      check(!lot.get("lotId").equals(base.get("lotId")) && !lot.get("ingestionRunId").equals(base.get("ingestionRunId"))
-          && hash(JSON.createArrayNode().add("visible").add(digest(base,"outcomeHash"))).equals(digest(base,"visibleHash")));
+      check(hash(JSON.createArrayNode().add("visible").add(digest(base,"outcomeHash"))).equals(digest(base,"visibleHash")));
     }
+    return seq;
   }
 
   static ObjectNode command(JsonNode lot) {

@@ -142,7 +142,7 @@ final class RowPeriodicProjection implements Slots {
   private void reserve(Key key,ObjectNode request,Reservation slot,long skipped) {
     var lot=request.get("lot");
     int inserted=db.sql("""
-        insert into ouf_onboarding.row_periodic_slot(publication_id,tenant_id,source_id,due_at,scope_hash,
+        insert into ouf_onboarding.row_periodic_attempt(publication_id,tenant_id,source_id,due_at,scope_hash,
           partition_hash,generation,sequence_no,lot_id,run_id,request_hash,request_body,skipped)
         values(:p,:t,:s,:due,:h,:k,:g,:seq,:lot,:run,:hash,:body,:skip) on conflict do nothing
         """).param("p",slot.publicationId()).param("t",key.tenant()).param("s",key.source())
@@ -151,10 +151,21 @@ final class RowPeriodicProjection implements Slots {
         .param("run",slot.ingestionRunId()).param("hash",hash(request)).param("body",canonical(request))
         .param("skip",skipped).update();
     if (inserted==0) compatible(db.sql("""
-        select exists(select from ouf_onboarding.row_periodic_slot
-          where scope_hash=:h and generation=:g and request_hash=:hash and request_body=:body)
+        select exists(select from ouf_onboarding.row_periodic_attempt
+          where scope_hash=:h and generation=:g and request_hash=:hash and request_body=:body
+            and state in ('PENDING','VALIDATED'))
         """).param("h",key.scopeHash()).param("g",slot.snapshotGeneration()).param("hash",hash(request))
         .param("body",canonical(request)).query(Boolean.class).single());
+  }
+
+  @Override public void reject(Key key,Basis basis,String reason) {
+    if (!TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("ROW_SLOT_TX");
+    check(Set.of("HEAD_CONFLICT","HEAD_DENIED").contains(reason));
+    db.sql("""
+        update ouf_onboarding.row_periodic_attempt set state=:reason
+        where scope_hash=:h and generation=:g and request_hash=:hash and request_body=:body and state='PENDING'
+        """).param("reason",reason).param("h",key.scopeHash()).param("g",basis.version())
+        .param("hash",hash(basis.request())).param("body",canonical(basis.request())).update();
   }
 
   @Override public boolean publish(Key key,long expectedVersion,ObjectNode pair) {
@@ -163,6 +174,19 @@ final class RowPeriodicProjection implements Slots {
     String digest=completeHash(grant);
     var request=requestOf(grant);
     compatible(counter(grant,"snapshotGeneration",1)==expectedVersion && command(grant.get("lot")).equals(pair.get("command")));
+    // Compete with a late rejection by CAS on the same request. Roll back with either missing proof.
+    db.sql("""
+        with accepted as (
+          update ouf_onboarding.row_periodic_attempt set state='VALIDATED'
+          where scope_hash=:h and generation=:g and request_hash=:hash and request_body=:body and state='PENDING'
+          returning *
+        )
+        insert into ouf_onboarding.row_periodic_slot(publication_id,tenant_id,source_id,due_at,scope_hash,
+          partition_hash,generation,sequence_no,lot_id,run_id,request_hash,request_body,skipped,reserved_at)
+        select publication_id,tenant_id,source_id,due_at,scope_hash,partition_hash,generation,sequence_no,
+          lot_id,run_id,request_hash,request_body,skipped,reserved_at from accepted
+        """).param("h",key.scopeHash()).param("g",expectedVersion).param("hash",hash(request))
+        .param("body",canonical(request)).update();
     int added=db.sql("""
         insert into ouf_onboarding.row_periodic_projection(request_hash,grant_hash,pair)
         select s.request_hash,:digest,:pair from ouf_onboarding.row_periodic_slot s

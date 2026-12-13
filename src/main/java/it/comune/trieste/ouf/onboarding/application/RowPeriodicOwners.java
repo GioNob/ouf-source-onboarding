@@ -37,6 +37,7 @@ final class RowPeriodicOwners {
   interface Slots {
     Optional<ObjectNode> current(Key key);
     Basis reserved(Key key,ObjectNode request);
+    void reject(Key key,Basis basis,String reason);
     boolean publish(Key key,long expectedVersion,ObjectNode pair);
   }
 
@@ -225,9 +226,31 @@ final class RowPeriodicOwners {
     var q=JSON.createObjectNode();
     q.set("scope",facts.get("scope"));
     q.set("partitionKey",basis.request().at("/lot/partitionKey"));
-    var head=gateway.periodicRead(key.tenant(),key.source(),producer.name(),"HEAD",q);
-    if (get==null) verifyHead(basis.request(),head,false,Optional.empty());
+    ObjectNode head;
+    try {
+      head=gateway.periodicRead(key.tenant(),key.source(),producer.name(),"HEAD",q);
+    } catch (SourceApiFetchPort.Failure denied) {
+      if ("SOURCE_ADMISSION_DENIED".equals(denied.code())) {
+        if ("HEAD_CONFLICT".equals(denied.reason())) {
+          if (get==null) reject(key,basis,denied.reason());
+          throw SourceApiConversation.conflict("ROW_HEAD_CONFLICT");
+        }
+        if (get==null && "HEAD_DENIED".equals(denied.reason())) reject(key,basis,denied.reason());
+      }
+      throw denied;
+    }
+    if (get==null && !canonical(basis.request().get("base")).equals(canonical(head))) {
+      // Unknown/malformed responses and identity drift are not evidence of a definitive rejection.
+      validateBase(head);
+      bound(key,head.required("scope"));
+      reject(key,basis,"HEAD_CONFLICT");
+      throw SourceApiConversation.conflict("ROW_HEAD_CONFLICT");
+    }
     return new Approval(producer,hash(basis.request()),snapshot.binding(),proof.deepCopy(),head.deepCopy(),draft);
+  }
+
+  private void reject(Key key,Basis basis,String reason) {
+    tx.executeWithoutResult(status->slots.orElseThrow().reject(key,basis,reason));
   }
 
   // Only an existing GET can follow the same promotion. U and the immutable local COMPLETE must agree.

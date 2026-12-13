@@ -35,7 +35,8 @@ class RowGateway implements RowDistinctEvidence {
     require(transport!=null && !source.isBlank() && tenant.equals(candidate.at("/mapping/scope/tenant").asText())
         && !candidate.path("evidence").has("attestations"),"ROW_COMPATIBILITY");
     var proofs=JSON.createArrayNode();
-    proofs.add(transport.check(tenant,source,"INGESTION_RUNTIME","CHECK",candidate));
+    proofs.add(facts==null?transport.check(tenant,source,"INGESTION_RUNTIME","CHECK",candidate)
+        :transport.check(tenant,source,"INGESTION_RUNTIME","CHECK",candidate,valid));
     require("INGESTION_RUNTIME".equals(proofs.at("/0/consumer").asText())
         && proofs.at("/0/compatible").isBoolean() && proofs.at("/0/compatible").booleanValue(),"ROW_COMPATIBILITY");
     if (facts!=null) {
@@ -47,7 +48,8 @@ class RowGateway implements RowDistinctEvidence {
         require(candidate.required("mapping").required(field).equals(ingestion.get(field)),"ROW_COMPATIBILITY");
     }
     require(valid.getAsBoolean(),"ROW_PREFLIGHT_REQUIRED");
-    proofs.add(transport.check(tenant,source,"UDP","CHECK",candidate));
+    proofs.add(facts==null?transport.check(tenant,source,"UDP","CHECK",candidate)
+        :transport.check(tenant,source,"UDP","CHECK",candidate,valid));
     require("UDP".equals(proofs.at("/1/consumer").asText()),"ROW_COMPATIBILITY");
     verify(proofs,candidate.required("mapping"));
     return proofs;
