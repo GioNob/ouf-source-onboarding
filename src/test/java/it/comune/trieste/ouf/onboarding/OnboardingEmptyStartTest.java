@@ -1,7 +1,9 @@
 package it.comune.trieste.ouf.onboarding;
 
-import static it.comune.trieste.ouf.onboarding.InstallerGatewayFixture.*;
-import static org.assertj.core.api.Assertions.*;
+import static it.comune.trieste.ouf.onboarding.InstallerGatewayFixture.CSV;
+import static it.comune.trieste.ouf.onboarding.InstallerGatewayFixture.REF;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.mockito.ArgumentMatchers.*;
@@ -69,7 +71,7 @@ class OnboardingEmptyStartTest {
     var values = new Properties();
     values.setProperty(PASSWORD, password);
     values.setProperty(STORE + "gateway-base-url", staging);
-    values.setProperty(STORE + "read-path", PATH);
+    values.setProperty(STORE + "read-path", InstallerGatewayFixture.PATH);
     values.setProperty(STORE + "token-file", mounted("staging", "fixture-staging"));
     values.setProperty("OUF_ONB_SEMANTIC_TOKEN_FILE", mounted("semantic", "fixture-semantic"));
     values.setProperty("OUF_ONB_UDP_IDENTITY_TOKEN_FILE", mounted("udp", "fixture-udp"));
