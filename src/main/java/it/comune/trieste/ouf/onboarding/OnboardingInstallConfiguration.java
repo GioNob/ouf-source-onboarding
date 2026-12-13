@@ -23,6 +23,7 @@ import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.support.BeanDefinitionRegistryPostProcessor;
 import org.springframework.boot.context.properties.source.ConfigurationPropertyName;
 import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
+import org.springframework.boot.origin.Origin;
 import org.springframework.boot.origin.OriginLookup;
 import org.springframework.boot.origin.TextResourceOrigin;
 import org.springframework.context.annotation.Bean;
@@ -174,9 +175,8 @@ final class InstallProjection {
     for (var source : ConfigurationPropertySources.get(env)) {
       var property = source.getConfigurationProperty(name);
       if (property == null) continue;
-      require(property.getOrigin() instanceof TextResourceOrigin origin
-          && Files.isSameFile(file, origin.getResource().getFile().toPath())
-          && value.equals(property.getValue()));
+      require(value.equals(property.getValue()));
+      verifyFileOrigin(file, property.getOrigin());
       return;
     }
     throw new IllegalArgumentException();
@@ -190,11 +190,19 @@ final class InstallProjection {
       if (ConfigurationPropertySources.isAttachedConfigurationPropertySource(source)) continue;
       Object raw = source.getProperty(alias);
       if (raw == null) continue;
-      require(OriginLookup.getOrigin(source, alias) instanceof TextResourceOrigin origin
-          && Files.isSameFile(file, origin.getResource().getFile().toPath()) && path.equals(raw));
+      require(path.equals(raw));
+      verifyFileOrigin(file, OriginLookup.getOrigin(source, alias));
       return;
     }
     throw new IllegalArgumentException();
+  }
+
+  private static void verifyFileOrigin(Path file, Origin origin) throws IOException {
+    // A Spring Resource can expose a local URI without implementing Resource.getFile().
+    if (!(origin instanceof TextResourceOrigin text)) throw new IllegalArgumentException();
+    URI uri = text.getResource().getURI();
+    require("file".equals(uri.getScheme()) && uri.getRawAuthority() == null
+        && Files.isSameFile(file, Path.of(uri)));
   }
 
   private String readPrivateFile(ConfigurableEnvironment env, String name) throws IOException {

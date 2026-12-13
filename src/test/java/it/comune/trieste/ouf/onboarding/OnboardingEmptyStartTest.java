@@ -24,6 +24,8 @@ import it.comune.trieste.ouf.onboarding.api.TrustedActorResolver;
 import it.comune.trieste.ouf.onboarding.application.*;
 import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.URI;
@@ -34,20 +36,25 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
+import java.util.stream.StreamSupport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.context.config.ConfigDataEnvironmentPostProcessor;
+import org.springframework.boot.context.properties.source.ConfigurationPropertyName;
 import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
 import org.springframework.boot.convert.ApplicationConversionService;
+import org.springframework.boot.env.PropertiesPropertySourceLoader;
+import org.springframework.boot.origin.TextResourceOrigin;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.AnnotatedBeanDefinitionReader;
 import org.springframework.core.env.*;
+import org.springframework.core.io.AbstractResource;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
@@ -123,6 +130,55 @@ class OnboardingEmptyStartTest {
     ConfigDataEnvironmentPostProcessor.applyTo(env);
     OnboardingInstallConfiguration.validate(env);
     return env;
+  }
+
+  @Test void configDataMustUseTheDeclaredFileEvenWhenAnotherFileHasIdenticalValues() throws Exception {
+    var values = projection("https://first.invalid", "https://second.invalid", "private-canary");
+    var variables = bindings(values);
+    var env = environment(variables);
+    ConfigDataEnvironmentPostProcessor.applyTo(env);
+    assertThat(env.matchesProfiles("install")).isTrue();
+    assertThat(env.containsProperty("OUF_ONB_DB_PASSWORD")).isFalse();
+    assertThat(values.getProperty(PASSWORD).equals(env.getProperty(PASSWORD)))
+        .as("ConfigData loaded the private password before preflight").isTrue();
+    var name = ConfigurationPropertyName.of(PASSWORD);
+    var property = StreamSupport.stream(ConfigurationPropertySources.get(env).spliterator(), false)
+        .map(source -> source.getConfigurationProperty(name)).filter(Objects::nonNull).findFirst().orElseThrow();
+    assertThat(values.getProperty(PASSWORD).equals(property.getValue())).as("raw password binding").isTrue();
+    var origin = property.getOrigin();
+    assertThat(origin instanceof TextResourceOrigin)
+        .as("password origin type: %s", origin == null ? "absent" : origin.getClass().getName()).isTrue();
+    var resource = ((TextResourceOrigin) origin).getResource();
+    Path declared = Path.of(URI.create((String) variables.get("SPRING_CONFIG_ADDITIONAL_LOCATION")));
+    try {
+      assertThat(Files.isSameFile(declared, Path.of(resource.getURI()))).isTrue();
+    } catch (IOException | RuntimeException invalid) {
+      throw new AssertionError("Cannot identify private file from " + resource.getClass().getName());
+    }
+    OnboardingInstallConfiguration.validate(env);
+
+    // Change the declared mount after ConfigData has read the original.
+    var other = bindings(values);
+    env.getPropertySources().addFirst(new MapPropertySource("changedMount", Map.of(
+        "spring.config.additional-location", other.get("SPRING_CONFIG_ADDITIONAL_LOCATION"))));
+    assertThatThrownBy(() -> OnboardingInstallConfiguration.validate(env))
+        .hasMessage("ONB_INSTALL_INVALID field=" + PASSWORD).hasNoCause();
+  }
+
+  @Test void privateConfigResourceWithFileUriDoesNotNeedJavaFileAccess() throws Exception {
+    var variables = bindings(projection("https://first.invalid", "https://second.invalid", "private-canary"));
+    var env = environment(variables);
+    ConfigDataEnvironmentPostProcessor.applyTo(env);
+    URI location = URI.create((String) variables.get("SPRING_CONFIG_ADDITIONAL_LOCATION"));
+    var resource = new AbstractResource() {
+      @Override public String getDescription() { return "private projection"; }
+      @Override public String getFilename() { return "install.properties"; }
+      @Override public URI getURI() { return location; }
+      @Override public InputStream getInputStream() throws IOException { return Files.newInputStream(Path.of(location)); }
+    };
+    var source = new PropertiesPropertySourceLoader().load("privateProjection", resource).getFirst();
+    env.getPropertySources().addAfter("systemEnvironment", source);
+    OnboardingInstallConfiguration.validate(env);
   }
 
   @Test void requiresPrivateFileAndRejectsCredentialOverrides(CapturedOutput output) throws Exception {
