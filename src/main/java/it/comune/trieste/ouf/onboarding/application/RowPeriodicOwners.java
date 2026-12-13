@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
 import it.comune.trieste.ouf.onboarding.application.RowPeriodicControl.Producer;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
+import it.comune.trieste.ouf.onboarding.authorization.RowAuthority;
 import java.time.Instant;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
@@ -41,7 +42,7 @@ final class RowPeriodicOwners {
   }
 
   record Approval(Producer producer,String requestHash,String binding,ObjectNode proof,ObjectNode head,Draft draft) {}
-  record Snapshot(Basis basis,RowPeriodicEvidence.Local local,String binding) {}
+  record Snapshot(Basis basis,RowPeriodicEvidence.Local local,String binding,ObjectNode installed,ObjectNode head) {}
   private final TransactionTemplate tx;
   private final RowPeriodicEvidence evidence;
   private final RowControlGateway gateway;
@@ -60,20 +61,25 @@ final class RowPeriodicOwners {
       @Value("${ouf.authorization.row-control.periodic-enabled:false}") boolean authorization,
       @Value("${ouf.onboarding.source-api.time-zero-publication-enabled:false}") boolean timeZero,
       @Value("${ouf.onboarding.row-model.enabled:false}") boolean model,
-      @Value("${ouf.onboarding.row-model.v2-enabled:false}") boolean v2) {
+      @Value("${ouf.onboarding.row-model.v2-enabled:false}") boolean v2,
+      @Value("${ouf.authorization.row-control.revocation-client:}") String revoker,
+      @Value("${ouf.authorization.row-control.revocation-scope:}") String revokeScope,
+      @Value("${ouf.authorization.row-control.revocation-gateway-sha256:}") String revokeGateway) {
     this(new RowPeriodicEvidence(db,registry,reader,udp),gateway,tx,slots,reader,udp,semantic,
-        onboarding && authorization && timeZero && model && v2,java.time.Clock.systemUTC());
+        onboarding && authorization && timeZero && model && v2,java.time.Clock.systemUTC(),revoker,revokeScope,revokeGateway);
   }
 
   RowPeriodicOwners(RowPeriodicEvidence evidence,RowControlGateway gateway,TransactionTemplate tx,
-      Optional<Slots> slots,String reader,String udp,String semantic,boolean enabled,java.time.Clock clock) {
+      Optional<Slots> slots,String reader,String udp,String semantic,boolean enabled,java.time.Clock clock,
+      String revoker,String revokeScope,String revokeGateway) {
     this.tx=tx;
     this.gateway=gateway;
     this.slots=slots;
     this.reader=reader;
     this.udp=udp;
     this.semantic=semantic;
-    this.enabled=enabled;
+    this.enabled=enabled && RowAuthority.validRevoker(revoker,revokeScope,revokeGateway)
+        && !revoker.equals(reader) && !revoker.equals(udp) && !revoker.equals(semantic);
     this.evidence=evidence;
     this.clock=clock;
   }
@@ -123,7 +129,15 @@ final class RowPeriodicOwners {
         && digest(basis.facts(),"gatewayCertificateSha256").equals(basis.profile().gatewayCertificateSha256())
         && basis.profile().policyUntil()!=null && basis.profile().fetchScope()!=null && !basis.profile().fetchScope().isBlank());
     var local=evidence.load(key,basis);
-    return new Snapshot(basis,local,gateway.periodicBinding(key.tenant(),key.source(),owner.name()));
+    var installed=JSON.createObjectNode();
+    for (String k:List.of("tenant","sourceId","bundleRef")) installed.set(k,basis.facts().path("scope").required(k));
+    installed.set("candidateHash",basis.facts().required("candidateHash"));
+    installed.set("attestationRef",local.archive().at("/evidence/attestations/1/attestationRef"));
+    var head=JSON.createObjectNode();
+    head.set("scope",basis.facts().get("scope"));
+    head.set("partitionKey",basis.request().at("/lot/partitionKey"));
+    if (evidence.generation(key,owner.name(),installed,head)!=0) throw new SecurityException();
+    return new Snapshot(basis,local,gateway.periodicBinding(key.tenant(),key.source(),owner.name()),installed,head);
   }
 
   private ObjectNode verify(PrincipalContext actor,Key key,ObjectNode request,Producer get,String currentHash) {
@@ -134,10 +148,18 @@ final class RowPeriodicOwners {
     var a=new AuthorizationOwner();
     var beforeO=o.snapshotBeforeRead(key,request);
     var beforeA=a.snapshotBeforeRead(key,request);
-    check(beforeO.basis().equals(beforeA.basis()) && !beforeO.binding().equals(beforeA.binding()));
+    check(beforeO.basis().equals(beforeA.basis()) && beforeO.local().equals(beforeA.local())
+        && !beforeO.binding().equals(beforeA.binding()));
+    var initial=evidence.current(key,beforeO.basis());
+    boolean refused=tx.execute(status->{
+      evidence.lock(key);
+      return evidence.refused(key,beforeO.basis(),beforeO.local(),initial);
+    });
+    if (refused) throw new SecurityException();
     var first=o.attest(actor,key,beforeO,get);
     var second=a.attest(actor,key,beforeA,get);
-    return tx.execute(status->{
+    var readers=evidence.current(key,beforeO.basis());
+    ObjectNode result=tx.execute(status->{
       evidence.lock(key);
       o.recheck(key,request,beforeO,first);
       a.recheck(key,request,beforeA,second);
@@ -150,12 +172,15 @@ final class RowPeriodicOwners {
       verifyHead(request,first.head(),get!=null,outcome);
       verifyHead(request,second.head(),get!=null,outcome);
       var pair=confirm(first,second,clock.instant());
+      if (evidence.refused(key,beforeO.basis(),beforeO.local(),readers)) return null;
       evidence.retain(first,get==null);
       evidence.retain(second,get==null);
       if (get==null && !store.publish(key,beforeO.basis().version(),pair.deepCopy())) throw new SecurityException();
       check(instant(pair.get("grant"),"expiresAt").isAfter(clock.instant()));
       return get==null?pair:RowPeriodicControl.yes(pair.get("grant"),get);
     });
+    if (result==null) throw new SecurityException();
+    return result;
   }
 
   static ObjectNode confirm(Approval first,Approval second,Instant now) {
@@ -197,8 +222,8 @@ final class RowPeriodicOwners {
   private final class AuthorizationOwner extends Owner {
     AuthorizationOwner() { super(AUTHORIZATION); }
     @Override UUID control(Snapshot own) {
-      check(!own.local().ingestionAudit().equals(own.local().udpAudit()));
-      return own.local().ingestionAudit();
+      check(!own.local().ingestionAudit().id().equals(own.local().udpAudit().id()));
+      return own.local().ingestionAudit().id();
     }
   }
 
@@ -208,22 +233,24 @@ final class RowPeriodicOwners {
     var basis=snapshot.basis();
     var facts=basis.facts();
     var local=snapshot.local();
-    var ref=local.archive().at("/evidence/attestations/1/attestationRef");
-    var query=JSON.createObjectNode();
-    for (String k:List.of("tenant","sourceId","bundleRef")) query.set(k,facts.path("scope").required(k));
-    query.set("candidateHash",facts.required("candidateHash"));
-    query.set("attestationRef",ref);
-    var proof=gateway.periodicRead(key.tenant(),key.source(),producer.name(),"INSTALLED",query);
-    verifyJob(proof,facts,ref);
+    var proof=probe(key,producer,"INSTALLED",snapshot.installed());
+    verifyJob(proof,facts,snapshot.installed().get("attestationRef"));
     var input=new Input(facts,local.archive(),basis.request(),basis.slot(),producer==ONBOARDING?proof:null,
         producer==AUTHORIZATION?proof:null,local.history(),basis.profile(),basis.listChanges());
     var draft=prepareOwner(input,reader,clock.instant(),producer);
-    var q=JSON.createObjectNode();
-    q.set("scope",facts.get("scope"));
-    q.set("partitionKey",basis.request().at("/lot/partitionKey"));
-    var head=gateway.periodicRead(key.tenant(),key.source(),producer.name(),"HEAD",q);
+    var head=probe(key,producer,"HEAD",snapshot.head());
     if (get==null) verifyHead(basis.request(),head,false,Optional.empty());
     return new Approval(producer,hash(basis.request()),snapshot.binding(),proof.deepCopy(),head.deepCopy(),draft);
+  }
+
+  private ObjectNode probe(Key key,Producer producer,String operation,ObjectNode query) {
+    try {
+      return gateway.periodicRead(key.tenant(),key.source(),producer.name(),operation,query.deepCopy());
+    } catch (SourceApiFetchPort.Failure failure) {
+      if ("SOURCE_ADMISSION_DENIED".equals(failure.code()))
+        tx.executeWithoutResult(status->evidence.invalidate(key,producer.name(),operation,hash(query)));
+      throw failure;
+    }
   }
 
   // Only an existing GET can follow the same promotion. U and the immutable local COMPLETE must agree.

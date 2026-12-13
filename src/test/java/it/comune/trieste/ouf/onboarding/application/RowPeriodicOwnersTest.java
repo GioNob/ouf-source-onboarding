@@ -7,7 +7,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import it.comune.trieste.ouf.authorization.AuthorizationPolicy.PolicyBundle;
+import it.comune.trieste.ouf.authorization.AuthorizationPolicy.*;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
 import it.comune.trieste.ouf.onboarding.authorization.*;
 import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
@@ -46,7 +46,7 @@ class RowPeriodicOwnersTest {
     key=new Key(scope.get("tenant").asText(),scope.get("sourceId").asText(),hash(scope).substring(7));
     basis=new Basis(1,input.facts(),input.profile(),input.slot(),input.request(),input.listChanges());
     var audit=UUID.fromString(input.history().authorization().getLast().wire().get("eventId").textValue());
-    local=new RowPeriodicEvidence.Local(input.archive(),input.history(),audit,UUID.randomUUID(),
+    local=new RowPeriodicEvidence.Local(input.archive(),input.history(),readerAudit(audit,I),readerAudit(UUID.randomUUID(),U),
         new AuthorizationPolicyRegistry.ActiveBundle("test",1,CLOCK.instant()));
     job=(ObjectNode)input.onboardingJob();
     doAnswer(call->call.<TransactionCallback<?>>getArgument(0).doInTransaction(null)).when(tx).execute(any());
@@ -61,35 +61,74 @@ class RowPeriodicOwnersTest {
     }
   }
 
+  private static AuthorizationPolicyRegistry.ReaderAudit readerAudit(UUID id,String reader) {
+    return new AuthorizationPolicyRegistry.ReaderAudit(id,"service",reader,"grant-"+reader,1);
+  }
+
   private PrincipalContext actor(String client,String... scopes) {
     return new PrincipalContext("service",key.tenant(),PrincipalContext.ActorType.SERVICE,client,
         "test","issuer","audience",Set.of(scopes));
   }
 
   private RowPeriodicOwners replica(boolean enabled) {
-    return new RowPeriodicOwners(evidence,gateway,tx,Optional.of(slots),I,U,"test-semantic",enabled,CLOCK);
+    return new RowPeriodicOwners(evidence,gateway,tx,Optional.of(slots),I,U,"test-semantic",enabled,CLOCK,
+        "iam","test.revoke",hash(job));
   }
 
   private ObjectNode issue() { return replica(true).issue(actor(I,POST),key.source(),basis.request()); }
 
-  @Test void bothReplicasRereadFourIndependentProofsForOneHash() {
+  @Test void replayRereadsFourIndependentProofsForOneHash() {
     var pair=issue();
     assertEquals(pair,issue());
     assertTrue(pair.at("/grant/udpInstalled").booleanValue());
     var query=job.deepCopy();
     query.remove("state");
     var head=JSON.createObjectNode();
-    head.set("scope",c8.at("/P/scope"));
+    head.set("scope",basis.facts().get("scope"));
     head.set("partitionKey",c8.at("/first/request/lot/partitionKey"));
-    assertEquals("sha256:d4c5d2a08b0e5adfa41e69ebee934eadf9790114fb4a05ec3da8c73fe419e978",hash(head));
+    assertEquals(basis.request().at("/base/scope"),head.get("scope"));
     for (String owner:List.of("ONBOARDING","AUTHORIZATION")) {
       verify(gateway,times(2)).periodicRead(key.tenant(),key.source(),owner,"INSTALLED",query);
       verify(gateway,times(2)).periodicRead(key.tenant(),key.source(),owner,"HEAD",head);
     }
     verify(evidence,times(4)).retain(any(),eq(true));
-    verify(evidence,times(2)).lock(key);
+    verify(evidence,times(4)).lock(key);
     when(slots.publish(eq(key),eq(1L),any())).thenReturn(false);
     assertThrows(SecurityException.class,this::issue);
+  }
+
+  @Test void incompleteRevocationChannelClosesBothPositivePaths() {
+    var pin=hash(job);
+    for (var profile:List.of(List.of("","test.revoke",pin),List.of("iam","",pin),List.of("iam","test.revoke",""),
+        List.of("bad client","test.revoke",pin),List.of("iam","two scopes",pin),List.of("iam","test.revoke","sha256:1"))) {
+      var service=new RowPeriodicOwners(evidence,gateway,tx,Optional.of(slots),I,U,"test-semantic",true,CLOCK,
+          profile.get(0),profile.get(1),profile.get(2));
+      assertThrows(SecurityException.class,()->service.issue(actor(I,POST),key.source(),basis.request()));
+      var grant=(ObjectNode)c8.at("/first/grant").deepCopy();
+      grant.set("scope",basis.facts().get("scope"));
+      grant.setAll(basis.request());
+      when(slots.current(key)).thenReturn(Optional.of(grant));
+      assertThrows(SecurityException.class,()->service.answer(actor(I,"ouf.authorization.ingestion-decision.read"),
+          key.source(),key.scopeHash(),AUTHORIZATION));
+    }
+    verifyNoInteractions(gateway);
+  }
+
+  @Test void periodicErrorsPreserveC1Classification() {
+    for (int status:List.of(400,409,413)) {
+      var failure=assertThrows(SourceApiFetchPort.Failure.class,()->RowControlGateway.periodicError(status,List.of()));
+      assertFalse(failure.transientFailure());
+      assertEquals(status,RowControlGateway.periodicFailure(failure).status().value());
+    }
+    assertEquals("SOURCE_ADMISSION_DENIED",assertThrows(SourceApiFetchPort.Failure.class,
+        ()->RowControlGateway.periodicError(403,List.of())).code());
+    for (int status:List.of(408,429,503,504)) {
+      var failure=assertThrows(SourceApiFetchPort.Failure.class,()->RowControlGateway.periodicError(status,List.of("120")));
+      assertTrue(failure.transientFailure());
+      assertEquals(Duration.ofSeconds(120),failure.retryAfter());
+    }
+    assertFalse(assertThrows(SourceApiFetchPort.Failure.class,
+        ()->RowControlGateway.periodicError(202,List.of())).transientFailure());
   }
 
   @Test void disabledIncompleteOrWrongCallerNeverProbes() {
@@ -97,7 +136,8 @@ class RowPeriodicOwnersTest {
     assertThrows(SecurityException.class,()->replica(true).issue(actor(U,POST),key.source(),basis.request()));
     assertThrows(SecurityException.class,()->replica(true).issue(actor(I,POST,"other"),key.source(),basis.request()));
     assertThrows(SecurityException.class,()->replica(true).issue(actor(I,POST),"other",basis.request()));
-    var missing=new RowPeriodicOwners(evidence,gateway,tx,Optional.empty(),I,U,"semantic",true,CLOCK);
+    var missing=new RowPeriodicOwners(evidence,gateway,tx,Optional.empty(),I,U,"semantic",true,CLOCK,
+        "iam","test.revoke",hash(job));
     assertThrows(SecurityException.class,()->missing.issue(actor(I,POST),key.source(),basis.request()));
     verifyNoInteractions(gateway);
   }
@@ -118,7 +158,8 @@ class RowPeriodicOwnersTest {
   }
 
   @Test void changedVersionOrWithdrawalAfterReadFencesLateReplies() {
-    var changed=new RowPeriodicEvidence.Local(local.archive(),local.history(),UUID.randomUUID(),local.udpAudit(),local.policy());
+    var changed=new RowPeriodicEvidence.Local(local.archive(),local.history(),readerAudit(UUID.randomUUID(),I),
+        local.udpAudit(),local.policy());
     when(evidence.load(key,basis)).thenReturn(local,local,changed,local,local).thenThrow(new SecurityException());
     assertThrows(IllegalArgumentException.class,this::issue);
     assertThrows(SecurityException.class,this::issue);
@@ -182,7 +223,11 @@ class RowPeriodicOwnersTest {
     }
   }
 
-  @Test void concurrentRevocationCommitsBothVetoesBeforeGetAndLookupSurvivesCrash() throws Exception {
+  private interface DatabaseTest {
+    void run(JdbcClient db,TransactionTemplate transactions,AuthorizationPolicyRegistry registry,RowAuthority owner) throws Exception;
+  }
+
+  private void database(DatabaseTest test) throws Exception {
     var url=System.getenv("OUF_ONB_DB_URL");
     var user=System.getenv("OUF_ONB_DB_USER");
     var password=System.getenv("OUF_ONB_DB_PASSWORD");
@@ -202,6 +247,16 @@ class RowPeriodicOwnersTest {
         var registry=new AuthorizationPolicyRegistry(db,json,new CanonicalHash(json));
         var owner=mock(RowAuthority.class);
         org.springframework.test.util.ReflectionTestUtils.setField(registry,"rowOwner",owner);
+        test.run(db,transactions,registry,owner);
+      } finally { sql.execute("drop database "+name+" with (force)"); }
+    }
+  }
+
+  @Test void concurrentRevocationCommitsBothVetoesBeforeGetAndLookupSurvivesCrash() throws Exception {
+    database((db,transactions,registry,owner)->{
+        // This negative vector uses the original C8 scope, independent of the compiled archive.
+        var scope=c8.at("/P/scope");
+        key=new Key(scope.get("tenant").asText(),scope.get("sourceId").asText(),hash(scope).substring(7));
         transactions.executeWithoutResult(status->registry.publishAndActivate(
             new PolicyBundle("test",1,CLOCK.instant(),List.of(),List.of()),"test"));
         seed(db);
@@ -265,14 +320,271 @@ class RowPeriodicOwnersTest {
         var grant=(ObjectNode)c8.at("/third/grant");
         when(slots.current(key)).thenReturn(Optional.of(grant));
         var disabled=new RowPeriodicOwners(new RowPeriodicEvidence(db,registry,I,U),gateway,transactions,
-            Optional.of(slots),I,U,"test-semantic",false,CLOCK);
+            Optional.of(slots),I,U,"test-semantic",false,CLOCK,"","","");
         var answer=disabled.answer(actor(I,"ouf.authorization.ingestion-decision.read"),key.source(),key.scopeHash(),
             AUTHORIZATION).orElseThrow();
         assertEquals(canonical(c8.get("deny")),canonical(answer));
         assertEquals(c8.at("/pins/deny").textValue(),hash(answer));
         verifyNoInteractions(gateway);
-      } finally { sql.execute("drop database "+name+" with (force)"); }
+    });
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"success","deny","revision","403","withdraw","revocation"})
+  void realOwnersFenceLatePublication(String scenario) throws Exception {
+    database((db,transactions,registry,owner)->{
+      var expiry=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).plusSeconds(3600);
+      var facts=basis.facts().deepCopy().put("expiresAt",expiry.toString()).put("attestationExpiresAt",expiry.toString());
+      var archive=local.archive().deepCopy();
+      archive.at("/evidence/attestations").forEach(proof->((ObjectNode)proof).put("expiresAt",expiry.toString()));
+      var profile=new RowPeriodicGrant.Profile(basis.profile().onboardingClient(),basis.profile().gatewayCertificateSha256(),
+          basis.profile().fetchScope(),expiry);
+      var request=basis.request().deepCopy().put("dueAt",expiry.minusSeconds(3660).toString());
+      var previous=basis.slot();
+      var slot=new RowPeriodicGrant.Reservation(previous.publicationId(),previous.receiptId(),request.get("dueAt").asText(),
+          previous.scopeId(),previous.snapshotGeneration(),previous.lotId(),previous.ingestionRunId(),previous.base());
+      basis=new Basis(1,facts,profile,slot,request,basis.listChanges());
+      when(slots.reserved(key,request)).thenReturn(basis);
+      var capability=RowExchange.READ;
+      var from=expiry.minusSeconds(7200);
+      var grants=new ArrayList<Grant>();
+      var revision=new java.util.concurrent.atomic.AtomicLong(1);
+      for (String id:List.of(I,U)) {
+        grants.add(new Grant("grant-"+id,capability,key.tenant(),null,id,null,from,expiry,null));
+        var principal=actor(id,capability);
+        when(owner.periodicPrincipal(key.tenant(),key.source(),facts.at("/scope/bundleRef").asText(),id))
+            .thenReturn(principal);
+        when(owner.read(eq(principal),eq(key.source()),anyString())).thenAnswer(call->{
+          assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+          return new RowAuthority.ReadProof("grant-"+id,id.equals(U)?revision.get():1,expiry);
+        });
+      }
+      if ("deny".equals(scenario)) {
+        var constraints=new GrantConstraints("DENY",null,"published-configuration",key.source(),
+            Map.of("sourceRef",key.source()),null,null,null,null,null);
+        grants.add(new Grant("deny",capability,key.tenant(),null,I,null,from.plusSeconds(1800),expiry,constraints));
+      }
+      var descriptor=new CapabilityDescriptor(capability,"READ",capability,Set.of(PrincipalContext.ActorType.SERVICE));
+      var policy=new PolicyBundle("test",1,from,List.of(descriptor),grants);
+      if ("deny".equals(scenario)) {
+        var resource=new it.comune.trieste.ouf.authorization.ResourceContext("published-configuration",key.source(),
+            key.tenant(),null,Map.of("sourceRef",key.source(),"module","ONBOARDING"));
+        assertTrue(it.comune.trieste.ouf.authorization.AuthorizationPolicy.evaluate(policy,actor(I,capability),
+            resource,capability,"READ",from.plusSeconds(60)).allowed());
+        assertEquals("EXPLICIT_DENY",it.comune.trieste.ouf.authorization.AuthorizationPolicy.evaluate(policy,
+            actor(I,capability),resource,capability,"READ",Instant.now()).decisionCode());
+      }
+      transactions.executeWithoutResult(status->{
+        registry.publishAndActivate(policy,"test");
+        publication(db,archive,from,expiry);
+      });
+      var peer=new RowDeliveryTest.Peer();
+      for (String recipient:List.of("INGESTION_RUNTIME","UDP"))
+        for (int n=0;n<3;n++) assertTrue(new RowDelivery(db).step(recipient,peer));
+      var first=replica(db,registry,transactions);
+      var second=replica(db,registry,transactions);
+      var caller=actor(I,POST);
+      assertEquals(503,assertThrows(DomainFailure.class,()->first.issue(caller,key.source(),request)).status().value());
+      verify(gateway,never()).periodicRead(anyString(),anyString(),anyString(),anyString(),any());
+      assertTrue(new RowDelivery(db,U).step("UDP",peer));
+      assertEquals("ACK",db.sql("select state from ouf_onboarding.row_lot_delivery").query(String.class).single());
+      if ("success".equals(scenario)) {
+        var pair=first.issue(caller,key.source(),request);
+        assertEquals(pair,second.issue(caller,key.source(),request));
+        assertEquals(2,proofCount(db));
+        when(slots.current(key)).thenReturn(Optional.of((ObjectNode)pair.get("grant")));
+        var answer=second.answer(actor(I,"ouf.authorization.ingestion-decision.read"),key.source(),key.scopeHash(),
+            AUTHORIZATION).orElseThrow();
+        assertEquals(hash(pair.get("grant")),answer.get("grantHash").asText());
+        return;
+      }
+      if ("deny".equals(scenario)) {
+        assertThrows(SecurityException.class,()->first.issue(caller,key.source(),request));
+        assertEquals(2,db.sql("""
+            select count(*) from ouf_onboarding.row_control_event e
+            join ouf_authorization.authorization_decision_audit a on a.decision_id=e.event_id
+            join ouf_onboarding.row_control_delivery d on d.event_id=e.event_id
+            where not e.allowed and not a.allowed and a.decision_code='EXPLICIT_DENY' and d.state='READY'
+            """).query(Integer.class).single());
+      } else {
+        var read=new CountDownLatch(1);
+        var resume=new CountDownLatch(1);
+        var afterFourthRead=new java.util.concurrent.atomic.AtomicBoolean();
+        var denied=new java.util.concurrent.atomic.AtomicBoolean();
+        doAnswer(call->{
+          assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+          if (denied.get()) RowControlGateway.periodicError(403,List.of());
+          return job.deepCopy();
+        }).when(gateway).periodicRead(anyString(),anyString(),eq("ONBOARDING"),eq("INSTALLED"),any());
+        doAnswer(call->{
+          assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+          afterFourthRead.set(true);
+          return request.get("base").deepCopy();
+        }).when(gateway).periodicRead(anyString(),anyString(),eq("AUTHORIZATION"),eq("HEAD"),any());
+        doAnswer(call->{
+          assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+          if (afterFourthRead.compareAndSet(true,false)) {
+            read.countDown();
+            assertTrue(resume.await(20,TimeUnit.SECONDS));
+          }
+          return new RowAuthority.ReadProof("grant-"+I,1,expiry);
+        }).when(owner).read(eq(actor(I,capability)),eq(key.source()),anyString());
+        try (var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+          var late=pool.submit(()->first.issue(caller,key.source(),request));
+          try {
+            assertTrue(read.await(20,TimeUnit.SECONDS));
+            switch (scenario) {
+              case "403" -> {
+                denied.set(true);
+                assertThrows(SourceApiFetchPort.Failure.class,()->second.issue(caller,key.source(),request));
+                denied.set(false);
+                assertEquals(1,db.sql("select count(*) from ouf_onboarding.row_periodic_veto").query(Integer.class).single());
+                assertEquals(0,db.sql("select count(*) from ouf_onboarding.row_control_event where not allowed")
+                    .query(Integer.class).single());
+              }
+              case "withdraw" -> {
+                assertEquals(1,db.sql("update ouf_onboarding.source set status='DISABLED' where source_id=:s")
+                    .param("s",key.source()).update());
+                assertEquals(1,db.sql("select count(*) from ouf_onboarding.row_mapping_withdrawal_outbox")
+                    .query(Integer.class).single());
+              }
+              case "revision" -> revision.incrementAndGet();
+              case "revocation" -> {
+                var sender=actor("iam","test.revoke");
+                var revoke=new RowAuthority.Revocation(UUID.randomUUID(),"grant-"+I,key.tenant(),key.source(),I,2,Instant.now());
+                when(owner.revoked(sender,revoke)).thenReturn(true);
+                transactions.executeWithoutResult(status->registry.revokeMapping(sender,revoke));
+              }
+              default -> fail(scenario);
+            }
+          } finally { resume.countDown(); }
+          var error=assertThrows(ExecutionException.class,()->late.get(20,TimeUnit.SECONDS));
+          assertInstanceOf(SecurityException.class,error.getCause());
+        }
+      }
+      var restarted=replica(db,registry,transactions);
+      assertThrows(SecurityException.class,()->restarted.issue(caller,key.source(),request));
+      verify(slots,never()).publish(any(),anyLong(),any());
+      assertEquals(0,proofCount(db));
+    });
+  }
+
+  private static int proofCount(JdbcClient db) {
+    return db.sql("select count(*) from ouf_onboarding.row_periodic_owner_proof").query(Integer.class).single();
+  }
+
+  private RowPeriodicOwners replica(JdbcClient db,AuthorizationPolicyRegistry registry,TransactionTemplate transactions) {
+    return new RowPeriodicOwners(new RowPeriodicEvidence(db,registry,I,U),gateway,transactions,Optional.of(slots),
+        I,U,"test-semantic",true,Clock.systemUTC(),"iam","test.revoke",hash(job));
+  }
+
+  private void publication(JdbcClient db,ObjectNode archive,Instant from,Instant expiry) {
+    var p=archive.get("publication");
+    var m=archive.get("mapping");
+    var e=archive.get("evidence");
+    var material=JSON.createObjectNode();
+    for (String field:List.of("model","manifest","generation")) material.set(field,e.get(field));
+    material.putObject("decision").put("action","confirm").put("channel","THS")
+        .set("configurationHash",e.at("/thsApproval/configurationHash"));
+    var params=new HashMap<String,Object>();
+    params.put("s",key.source());
+    params.put("t",key.tenant());
+    params.put("practice",UUID.randomUUID());
+    params.put("pub",basis.slot().publicationId());
+    params.put("receipt",basis.slot().receiptId());
+    params.put("v",UUID.fromString(m.get("onboardingVersionId").asText()));
+    params.put("challenge",UUID.fromString(e.at("/nativeDecision/challengeId").asText()));
+    params.put("decision",UUID.fromString(e.at("/nativeDecision/decisionId").asText()));
+    params.put("analysis",UUID.fromString(m.at("/model/analysisId").asText()));
+    params.put("ths",UUID.fromString(e.at("/thsApproval/decisionId").asText()));
+    params.put("version",e.at("/thsApproval/version").intValue());
+    params.put("cfg",m.get("configurationHash").asText());
+    params.put("revision",m.get("configRevision").longValue());
+    params.put("ref",m.at("/scope/bundleRef").asText());
+    params.put("type",m.at("/scope/typeCode").asText());
+    params.put("collection",p.at("/extractionProfile/selection/collection").asText());
+    params.put("until",java.sql.Timestamp.from(expiry));
+    params.put("at",java.sql.Timestamp.from(from.plusSeconds(60)));
+    db.sql("""
+        insert into ouf_onboarding.source(source_id,name,source_kind,acquisition_mode,owner_ref)
+        values(:s,'test','EXTERNAL_API','PULL','test')
+        """).params(params).update();
+    db.sql("insert into ouf_onboarding.row_control_limits values(:t,:s,40,4,48)").params(params).update();
+    db.sql("""
+        insert into ouf_onboarding.onboarding_version(onboarding_version_id,source_id,version,state,configuration_hash,frozen_at)
+        values(:v,:s,1,'ACTIVE',:cfg,:at)
+        """).params(params).update();
+    db.sql("""
+        insert into ouf_onboarding.api_conversation(practice_id,tenant_id,subject_id,binding_ref,custody_slot,
+          credential_state,credential_challenge,credential_expires_at)
+        values(:practice,:t,'operator',:binding,'slot','BINDING_AVAILABLE',gen_random_uuid(),:until)
+        """).params(params).param("binding",p.get("bindingRef").asText()).update();
+    db.sql("""
+        insert into ouf_onboarding.api_conversation_selection(practice_id,ordinal,collection,source_id,
+          prepare_arguments,prepare_key,already_bound) values(:practice,0,:collection,:s,'{}',gen_random_uuid(),false)
+        """).params(params).update();
+    db.sql("""
+        insert into ouf_onboarding.api_conversation_cadence(practice_id,collection,source_id,version_id,publication_id,
+          publication_ref,publication_time,canonical_type,configuration_hash,lock_version,poll_seconds,pages_per_poll,
+          expires_at,decision,receipt_id,decided_at,decided_by)
+        values(:practice,:collection,:s,:v,:pub,:ref,:time,:type,:cfg,0,3600,1,:until,'CONFIRMED',:receipt,:at,'operator')
+        """).params(params).param("time",from.toString()).update();
+    db.sql("""
+        insert into ouf_onboarding.approval_challenge(challenge_id,onboarding_version_id,source_id,configuration_hash,
+          status,expires_at,confirmed_at,config_revision) values(:challenge,:v,:s,:cfg,'CONFIRMED',:until,:at,:revision)
+        """).params(params).update();
+    db.sql("""
+        insert into ouf_onboarding.approval_decision(decision_id,challenge_id,onboarding_version_id,actor_subject,
+          decision,target_hash,authentication_context_ref,config_revision)
+        values(:decision,:challenge,:v,'operator','APPROVE',:cfg,'test',:revision)
+        """).params(params).update();
+    db.sql("""
+        insert into ouf_onboarding.managed_onboarding_review(tenant_id,subject_id,command_key,request_hash,source_id,
+          onboarding_version_id,challenge_id,configuration_hash,readiness_phase)
+        values(:t,'operator','test',:cfg,:s,:v,:challenge,:cfg,'ACTIVE')
+        """).params(params).update();
+    db.sql("""
+        insert into ouf_onboarding.row_model_history(tenant_id,analysis_id,practice_id,version,actor,auth_context,
+          event_id,request_hash,material,material_hash)
+        values(:t,:analysis,:practice,:version,'operator','test',:ths,:cfg,:material,:digest)
+        """).params(params).param("material",canonical(material)).param("digest",hash(material)).update();
+    db.sql("""
+        insert into ouf_onboarding.row_mapping_check values(:challenge,0,:digest,:archive,:pub)
+        """).params(params).param("digest",basis.facts().get("candidateHash").asText()).param("archive",canonical(e)).update();
+    db.sql("""
+        insert into ouf_onboarding.published_configuration(publication_id,source_id,onboarding_version_id,
+          bundle_version,bundle,checksum,active,effective_from)
+        values(:pub,:s,:v,1,cast(:body as jsonb),:checksum,true,:at)
+        """).params(params).param("body",canonical(p)).param("checksum",p.get("checksum").asText()).update();
+    db.sql("""
+        insert into ouf_onboarding.row_mapping_bundle(bundle_ref,publication_id,tenant_id,source_id,analysis_id,
+          bundle_hash,receipt_ref,artifact,approved_model,manifest)
+        values(:ref,:pub,:t,:s,:analysis,:digest,:receiptRef,:mapping,:model,:manifest)
+        """).params(params).param("digest",m.get("bundleHash").asText()).param("receiptRef",e.get("receiptRef").asText())
+        .param("mapping",canonical(m)).param("model",canonical(e.get("model"))).param("manifest",canonical(e.get("manifest"))).update();
+    db.sql("""
+        insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,
+          stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until)
+        values(:pub,:t,:s,:ref,'ONBOARDING','PUBLISH','PUBLISH:'||:ref,1,:v,:revision,cast(:decision as text),true,:at,:until)
+        """).params(params).update();
+    for (String id:List.of(I,U)) {
+      params.put("audit",UUID.randomUUID());
+      params.put("reader",id);
+      params.put("verdict","test:1:"+RowExchange.READ);
+      db.sql("""
+          insert into ouf_authorization.authorization_decision_audit values(:audit,:verdict,'test',1,:t,'service',:reader,
+            'ouf.onboarding.configuration.read','READ',true,'ALLOW','test',:at)
+          """).params(params).update();
+      db.sql("""
+          insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,
+            stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until,grant_ref,grant_revision)
+          values(:audit,:t,:s,:ref,'AUTHORIZATION','MAPPING_READ',
+            jsonb_build_array('MAPPING_READ',cast(:ref as text),cast(:reader as text))::text,
+            1,:v,1,:verdict,true,:at,:until,:grant,1)
+          """).params(params).param("grant","grant-"+id).update();
     }
+    var install=RowLotCommands.install(UUID.randomUUID(),archive,archive.path("asset"));
+    RowLotCommands.enqueue(db,install,"INSTALL",params.get("ref").toString(),expiry);
   }
 
   private void seed(JdbcClient db) {

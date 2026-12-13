@@ -7,6 +7,19 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 class RowAuthorityApiTest {
+  @Test void preservesConflictLimitAndTemporaryStatusWithoutExposingDetails() {
+    var api=new RowAuthorityApi(null,null);
+    for (int status:List.of(409,413,503)) {
+      var response=api.paused(new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+          org.springframework.http.HttpStatus.valueOf(status),"test","internal",
+          status==503?java.util.Map.of("retryAfter",120):java.util.Map.of()));
+      assertEquals(status,response.getStatusCode().value());
+      assertEquals("no-store",response.getHeaders().getCacheControl());
+      assertEquals(status==503?"120":null,response.getHeaders().getFirst("Retry-After"));
+      assertNull(response.getBody());
+    }
+  }
+
   @Test void revocationRequiresDedicatedClientScopeAndAuthenticatedPeerEvenWithoutPeriodicAdmission() throws Exception {
     var request=new MockHttpServletRequest();
     var actor=new it.comune.trieste.ouf.authorization.PrincipalContext("service","tenant",
@@ -24,6 +37,15 @@ class RowAuthorityApiTest {
     assertThrows(SecurityException.class,()->RowAuthorityApi.verifyRevoker(request,actor,"iam","test.revoke",""));
     request.setQueryString("sourceId=other");
     assertThrows(SecurityException.class,()->RowAuthorityApi.verifyRevoker(request,actor,"iam","test.revoke",pin));
+  }
+
+  @Test void rejectsGetPayloadWhenContentLengthIsUnknown() {
+    var request=new MockHttpServletRequest() {
+      @Override public long getContentLengthLong() { return -1; }
+    };
+    request.setQueryString("scopeHash="+"a".repeat(64));
+    request.setContent(new byte[]{1});
+    assertThrows(SecurityException.class,() -> RowAuthorityApi.scopeHash(request));
   }
 
   @Test void scopeHashIsOneLiteralUnprefixedDigestAndGetHasNoBody() {

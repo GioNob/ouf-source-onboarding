@@ -43,8 +43,16 @@ class RowAuthorityApi {
 
   static String scopeHash(HttpServletRequest request) {
     var query=request.getQueryString();
-    if (query==null || !query.matches("scopeHash=[a-f0-9]{64}") || request.getContentLengthLong()>0
+    long length=request.getContentLengthLong();
+    if (query==null || !query.matches("scopeHash=[a-f0-9]{64}") || length>0
         || request.getHeader("Transfer-Encoding")!=null) throw new SecurityException();
+    if (length<0) {
+      try {
+        if (request.getInputStream().read()!=-1) throw new SecurityException();
+      } catch (IOException failure) {
+        throw new SecurityException(failure);
+      }
+    }
     return query.substring("scopeHash=".length());
   }
 
@@ -61,7 +69,7 @@ class RowAuthorityApi {
 
   static void verifyRevoker(HttpServletRequest request,it.comune.trieste.ouf.authorization.PrincipalContext actor,
                             String client,String scope,String fingerprint) {
-    if (request.getQueryString()!=null || client.isBlank() || scope.isBlank() || scope.matches(".*\\s.*")
+    if (request.getQueryString()!=null || !RowAuthority.validRevoker(client,scope,fingerprint)
         || actor.actorType()!=it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.SERVICE
         || !client.equals(actor.servicePrincipalId()) || !actor.scopes().equals(java.util.Set.of(scope))
         || !(request.getAttribute("jakarta.servlet.request.X509Certificate") instanceof java.security.cert.X509Certificate[] chain)

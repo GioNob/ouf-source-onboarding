@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.application;
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.io.*;
 import java.net.*;
 import java.net.http.*;
@@ -14,6 +15,7 @@ import java.util.concurrent.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.ssl.SslBundles;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -175,14 +177,43 @@ final class RowControlGateway implements RowDelivery.Channel {
     var scope="HEAD".equals(operation)?query.path("scope"):query;
     require(tenant.equals(scope.path("tenant").textValue()) && source.equals(scope.path("sourceId").textValue()),"ROW_ROUTE");
     var route=Objects.requireNonNull(routes.get(new Key(tenant,source,producer,"UDP",operation)));
-    return recovery.fetch(tenant,"row-periodic:"+producer,operation+":"+hash(JSON.valueToTree(source)),()->{
-      try { return send(route,route.post,null,query,4096,4096,()->true); }
-      catch (RowDelivery.Transient e) {
-        throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
-      } catch (SecurityException denied) {
-        throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
-      } catch (RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
-    });
+    try {
+      return recovery.fetch(tenant,"row-periodic:"+producer,operation+":"+hash(JSON.valueToTree(source)),()->{
+        try { return send(route,route.post,null,query,4096,4096,()->true); }
+        catch (RowDelivery.Transient e) {
+          throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
+        } catch (SourceApiFetchPort.Failure classified) {
+          throw classified;
+        } catch (RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
+      });
+    } catch (SourceApiFetchPort.Failure failure) {
+      throw periodicFailure(failure);
+    }
+  }
+
+  // Settle the recovery lease as permanent before returning the corresponding C1 status.
+  static void periodicError(int status,List<String> retryAfter) {
+    switch (status) {
+      case 400 -> throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
+      case 403 -> throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
+      case 409 -> throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
+      case 413 -> throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_TOO_LARGE",null);
+      case 408,429,503,504 -> {
+        require(retryAfter.size()<=1,"ROW_RETRY");
+        int seconds=ManagedActivationCoordinator.retryAfter(retryAfter.isEmpty()?"":retryAfter.getFirst());
+        throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",Duration.ofSeconds(seconds));
+      }
+      default -> throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null);
+    }
+  }
+
+  static DomainFailure periodicFailure(SourceApiFetchPort.Failure failure) {
+    return switch (failure.code()) {
+      case "SOURCE_REQUEST_INVALID" -> new DomainFailure(HttpStatus.BAD_REQUEST,"ROW_REQUEST_INVALID","Richiesta non valida");
+      case "SOURCE_REQUEST_REJECTED" -> new DomainFailure(HttpStatus.CONFLICT,"ROW_HEAD_CONFLICT","Prova in conflitto");
+      case "SOURCE_RESPONSE_TOO_LARGE" -> new DomainFailure(HttpStatus.valueOf(413),"ROW_SIZE","Limite superato");
+      default -> throw failure;
+    };
   }
 
   private static URI endpoint(String url) {
@@ -251,6 +282,7 @@ final class RowControlGateway implements RowDelivery.Channel {
   private ObjectNode send(Route route,URI url,String id,ObjectNode payload,int requestLimit,int responseLimit,
                           java.util.function.BooleanSupplier valid) {
     var bytesOut=canonical(payload).getBytes(StandardCharsets.UTF_8);
+    if (id==null && bytesOut.length>requestLimit) periodicError(413,List.of());
     require(bytesOut.length<=requestLimit,"ROW_SIZE");
     try {
       String token;
@@ -273,6 +305,7 @@ final class RowControlGateway implements RowDelivery.Channel {
         if (id==null) require(response.sslSession().orElseThrow().getLocalCertificates()[0]
             .equals(periodicCertificates.get(route.key)),"ROW_TLS");
         int status=response.statusCode();
+        if (id==null && status!=200) periodicError(status,response.headers().allValues("Retry-After"));
         if (Set.of(408,429,502,503,504).contains(status)) {
           var retry=response.headers().allValues("Retry-After");
           require(retry.size()<=1,"ROW_RETRY");
@@ -286,6 +319,7 @@ final class RowControlGateway implements RowDelivery.Channel {
           try { return in.readNBytes(responseLimit+1); } catch (IOException e) { throw new UncheckedIOException(e); }
         });
         var bytes=read.get(8,TimeUnit.SECONDS);
+        if (id==null && bytes.length>responseLimit) periodicError(413,List.of());
         require(bytes.length<=responseLimit,"ROW_RESPONSE");
         return parse(bytes);
       }

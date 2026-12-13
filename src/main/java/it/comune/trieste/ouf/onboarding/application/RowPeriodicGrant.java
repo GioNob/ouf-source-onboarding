@@ -193,34 +193,42 @@ final class RowPeriodicGrant {
     var evidence=object(bare.get("evidence"));
     var scope=mapping.path("scope");
     scope(scope);
-    for (String key:List.of("scope","bundleHash","onboardingVersionId","configRevision","configurationHash","generation",
-        "authorityPolicyRef","changeRepresentationProfile")) check(mapping.required(key).equals(evidence.get(key)));
     var model=object(evidence.get("model"));
+    var manifest=object(evidence.get("manifest"));
     var ref=text(publication,"bundleId")+":"+text(publication,"bundleVersion")+":"+digest(publication,"checksum");
-    var unsigned=mapping.deepCopy();
-    unsigned.remove("bundleHash");
-    uuid(text(mapping,"onboardingVersionId"));
-    counter(mapping,"configRevision",1);
-    check(!evidence.has("attestations") && hash(unsigned).equals(digest(mapping,"bundleHash"))
-        && RowV2.BUNDLE.equals(text(mapping,"contract")) && RowV2.is(model)
-        && JSON.valueToTree(RowV2.CONTRACTS).equals(evidence.get("contracts"))
-        && scope.get("tenant").equals(model.get("tenant")) && scope.get("sourceId").equals(model.at("/source/sourceId"))
+    var version=text(publication,"createdFromOnboardingVersion");
+    uuid(version);
+    check(!evidence.has("attestations")
         && scope.get("sourceId").equals(publication.at("/source/sourceId"))
         && scope.get("typeCode").equals(publication.at("/objectTypes/0/typeCode")) && publication.path("objectTypes").size()==1
         && scope.get("bundleVersion").equals(publication.get("bundleVersion")) && ref.equals(text(scope,"bundleRef"))
-        && mapping.get("onboardingVersionId").equals(publication.get("createdFromOnboardingVersion"))
-        && digest(mapping,"configurationHash").equals(text(publication,"configurationHash"))
         && "PULL".equals(publication.at("/source/acquisitionMode").textValue())
         && "EXTERNAL_API".equals(publication.at("/source/sourceKind").textValue())
         && "FULL_SNAPSHOT".equals(publication.at("/changeRepresentationProfile/mode").textValue())
-        && "FULL_SNAPSHOT".equals(text(mapping,"changeRepresentationProfile"))
         && "SCHEMA".equals(model.at("/source/mode").textValue())
-        && "collection:0".equals(model.at("/source/unitProfileRef/unitRef").textValue())
-        && "ATTESA_LOTTO".equals(model.at("/result/status").textValue()));
-    for (String key:List.of("contract","analysisId","revision","catalog"))
-      check(model.required(key).equals(mapping.path("model").get(key)));
-    for (String key:List.of("mode","unitProfileRef","schemaHash","schemaVersion"))
-      check(model.path("source").required(key).equals(mapping.path("source").get(key)));
+        && "collection:0".equals(model.at("/source/unitProfileRef/unitRef").textValue()));
+
+    // Recompile the V2 model against its manifest and the native publication pins.
+    var pins=new MappingBundleCompiler.Publication(scope,version,digest(publication,"configurationHash"),
+        counter(mapping,"configRevision",1),text(mapping,"generation"),text(publication.at("/objectTypes/0"),"schemaRef"),
+        text(mapping,"authorityPolicyRef"),"FULL_SNAPSHOT",mapping.required("projections"));
+    MappingBundleCompiler.verify(mapping,model,manifest,pins);
+    RowPublication.executionPins(publication,mapping,manifest);
+
+    // RowExchange.checkedCandidate also requires post-CHECK attestations. Verify those only in prepare().
+    var ths=object(evidence.get("thsApproval"));
+    fields(ths,Set.of("channel","decisionId","version","configurationHash","receiptRef"));
+    check("THS".equals(text(ths,"channel")));
+    uuid(text(ths,"decisionId"));
+    counter(ths,"version",1);
+    digest(ths,"configurationHash");
+    var decision=object(evidence.get("nativeDecision"));
+    var decisionId=text(decision,"decisionId");
+    var challengeId=text(decision,"challengeId");
+    uuid(decisionId);
+    uuid(challengeId);
+    var expected=RowPublication.envelope(publication,mapping,model,manifest,ths.deepCopy(),decisionId,challengeId);
+    check(evidence.equals(expected.get("evidence")));
     return new Candidate(bare,mapping,evidence);
   }
 
@@ -310,7 +318,7 @@ final class RowPeriodicGrant {
 
   static Instant instant(JsonNode node,String key) {
     String text=text(node,key);
-    check(text.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-5][0-9](\\.[0-9]{1,6})?Z"));
+    check(text.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,6})?Z"));
     return Instant.parse(text);
   }
 
