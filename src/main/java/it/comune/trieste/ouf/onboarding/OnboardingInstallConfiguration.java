@@ -1,6 +1,7 @@
 package it.comune.trieste.ouf.onboarding;
 
 import it.comune.trieste.ouf.onboarding.api.ManagedFileApi;
+import it.comune.trieste.ouf.onboarding.api.SchemaNoticesApi;
 import it.comune.trieste.ouf.onboarding.api.SourceApiMcpApi;
 import it.comune.trieste.ouf.onboarding.api.SourceApiRecoveryApi;
 import it.comune.trieste.ouf.onboarding.api.SourceApiRunApi;
@@ -68,8 +69,8 @@ class OnboardingInstallConfiguration {
     return registry -> {
       validate(env);
       // Remove only the dedicated controllers before MVC discovers request mappings.
-      var vertical = Set.of(SourceApiMcpApi.class.getName(), SourceApiRecoveryApi.class.getName(),
-          SourceApiRunApi.class.getName(), SourceApiThs.class.getName());
+      var vertical = Set.of(SchemaNoticesApi.class.getName(), SourceApiMcpApi.class.getName(),
+          SourceApiRecoveryApi.class.getName(), SourceApiRunApi.class.getName(), SourceApiThs.class.getName());
       for (String name : registry.getBeanDefinitionNames()) {
         String type = registry.getBeanDefinition(name).getBeanClassName();
         if (type != null && vertical.contains(type)) registry.removeBeanDefinition(name);
@@ -132,7 +133,9 @@ final class InstallProjection {
     endpoint(required(env, "ouf.iam.issuer"), true);
     required(env, "ouf.iam.audience");
     require(ZoneId.getAvailableZoneIds().contains(required(env, PREFIX + "source-time-zone")));
-    int ceiling = number(env, PREFIX + "object-store.max-bytes", 1, ManagedFileContentInspector.MAX_BYTES);
+    // Native Access and Shapefile registrations can use the full profiling limit.
+    int ceiling = number(env, PREFIX + "object-store.max-bytes",
+        ManagedFileContentInspector.MAX_BYTES, ManagedFileContentInspector.MAX_BYTES);
     for (String format : List.of("csv", "xlsx", "gpkg")) {
       number(env, PREFIX + "files." + format + ".max-bytes", 1, ceiling);
     }

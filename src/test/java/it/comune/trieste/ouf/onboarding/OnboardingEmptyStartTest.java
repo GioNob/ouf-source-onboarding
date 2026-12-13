@@ -13,11 +13,12 @@ import it.comune.trieste.ouf.authorization.ServletAuthorization;
 import it.comune.trieste.ouf.authorization.TestAuthorization;
 import it.comune.trieste.ouf.onboarding.api.ManagedFileApi;
 import it.comune.trieste.ouf.onboarding.api.ProblemHandler;
-import it.comune.trieste.ouf.onboarding.api.TrustedActorResolver;
+import it.comune.trieste.ouf.onboarding.api.SchemaNoticesApi;
 import it.comune.trieste.ouf.onboarding.api.SourceApiMcpApi;
 import it.comune.trieste.ouf.onboarding.api.SourceApiRecoveryApi;
 import it.comune.trieste.ouf.onboarding.api.SourceApiRunApi;
 import it.comune.trieste.ouf.onboarding.api.SourceApiThs;
+import it.comune.trieste.ouf.onboarding.api.TrustedActorResolver;
 import it.comune.trieste.ouf.onboarding.application.*;
 import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
@@ -46,6 +47,8 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.AnnotatedBeanDefinitionReader;
 import org.springframework.core.env.*;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.context.support.GenericWebApplicationContext;
@@ -59,6 +62,7 @@ class OnboardingEmptyStartTest {
   private static final String KEY = "ab".repeat(32);
   private static final String TENANT = "tenant";
   private static final String SUBJECT = "human:fixture";
+  private static final String UPLOAD = "ouf.managed-source.file.upload";
   @TempDir Path temp;
 
   private Properties projection(String staging, String semantic, String password) throws Exception {
@@ -273,6 +277,52 @@ class OnboardingEmptyStartTest {
     }
   }
 
+  private static MockMvc registration(ManagedFileContentInspector inspector, ManagedFileService files) {
+    var actors = mock(TrustedActorResolver.class);
+    when(actors.requireHuman(any(), eq(UPLOAD))).thenReturn(new OnboardingService.Actor("alice", "HUMAN_USER"));
+    when(files.registerOwned(isNull(), anyString(), anyString(), anyString(), anyLong(), eq("alice"),
+        anyString(), eq("tenant-a"))).thenReturn(Map.of("asset_id", UUID.randomUUID()));
+    return MockMvcBuilders.standaloneSetup(new ManagedFileApi(files, actors))
+        .setControllerAdvice(new ProblemHandler(), new OnboardingInstallConfiguration.RegistrationLimits(inspector)).build();
+  }
+
+  private static ResultActions register(MockMvc mvc, String mediaType, long size) throws Exception {
+    var input = new ManagedFileApi.RegisterRequest(null, REF, "sha256:" + "a".repeat(64),
+        mediaType, size, "retention://fixture");
+    return mvc.perform(post("/api/onboarding/v1/managed-files").contentType("application/json")
+        .requestAttr(ServletAuthorization.TRUSTED_PRINCIPAL, TestAuthorization.principal("alice", "HUMAN", Set.of(UPLOAD)))
+        .content(new ObjectMapper().writeValueAsBytes(input)));
+  }
+
+  @Test void transportCoversNativeAccessAndShapefileWithSmallIntakeLimits() throws Exception {
+    try (var gateway = new InstallerGatewayFixture()) {
+      var values = projection(gateway.origin, "https://semantic.invalid", "private-canary");
+      for (String format : List.of("CSV", "XLSX", "GPKG")) {
+        values.setProperty("OUF_ONBOARDING_FILES_" + format + "_MAX_BYTES", Integer.toString(1 << 20));
+      }
+      for (int limit : List.of(1 << 20, (10 << 20) - 1, (10 << 20) + 1)) {
+        values.setProperty(STORE + "max-bytes", Integer.toString(limit));
+        var invalid = bindings(values);
+        assertThatThrownBy(() -> load(invalid)).hasMessage("ONB_INSTALL_INVALID field=" + STORE + "max-bytes");
+      }
+      values.remove(STORE + "max-bytes");
+      var env = load(bindings(values));
+      gateway.content = new byte[2 << 20]; // Opaque to the transport. Profiling is a separate step.
+      transport(env).run(context -> {
+        var inspector = context.getBean(ManagedFileContentInspector.class);
+        assertThat(inspector.formats().values()).hasSize(3).allMatch(format -> format.maxBytes() == 1 << 20);
+        var mvc = registration(inspector, context.getBean(ManagedFileService.class));
+        var store = context.getBean(GatewayManagedFileObjectStore.class);
+        for (String type : List.of("application/x-msaccess", "application/vnd.ms-access", "application/zip")) {
+          register(mvc, type, gateway.content.length).andExpect(status().isCreated());
+          assertThat(store.read(REF, gateway.content.length)).isEqualTo(gateway.content);
+        }
+        assertThat(gateway.staging).hasValue(3);
+        assertThat(gateway.unexpected).hasValue(0);
+      });
+    }
+  }
+
   @Test void nativeRegistrationChecksSizeAgainstDeclaredMediaBeforePersisting() throws Exception {
     var values = projection("https://first.invalid", "https://second.invalid", "private-canary");
     values.setProperty("OUF_ONBOARDING_FILES_CSV_MAX_BYTES", "10");
@@ -280,20 +330,10 @@ class OnboardingEmptyStartTest {
     values.setProperty("OUF_ONBOARDING_FILES_GPKG_MAX_BYTES", "30");
     var inspector = new ManagedFileContentInspector(load(bindings(values)));
     var files = mock(ManagedFileService.class);
-    var actors = mock(TrustedActorResolver.class);
-    String capability = "ouf.managed-source.file.upload";
-    when(actors.requireHuman(any(), eq(capability))).thenReturn(new OnboardingService.Actor("alice", "HUMAN_USER"));
-    when(files.registerOwned(isNull(), anyString(), anyString(), anyString(), anyLong(), eq("alice"),
-        anyString(), eq("tenant-a"))).thenReturn(Map.of("asset_id", UUID.randomUUID()));
-    var mvc = MockMvcBuilders.standaloneSetup(new ManagedFileApi(files, actors))
-        .setControllerAdvice(new ProblemHandler(), new OnboardingInstallConfiguration.RegistrationLimits(inspector)).build();
+    var mvc = registration(inspector, files);
     for (var format : inspector.formats().values()) {
       for (int extra : List.of(0, 1)) {
-        var input = new ManagedFileApi.RegisterRequest(null, REF, "sha256:" + "a".repeat(64),
-            format.mediaType(), format.maxBytes() + extra, "retention://fixture");
-        var result = mvc.perform(post("/api/onboarding/v1/managed-files").contentType("application/json")
-            .requestAttr(ServletAuthorization.TRUSTED_PRINCIPAL, TestAuthorization.principal("alice", "HUMAN", Set.of(capability)))
-            .content(new ObjectMapper().writeValueAsBytes(input)));
+        var result = register(mvc, format.mediaType(), format.maxBytes() + extra);
         if (extra == 0) result.andExpect(status().isCreated());
         else result.andExpect(status().is(422)).andExpect(jsonPath("$.title").value("ONB_FILE_LIMIT_EXCEEDED"));
       }
@@ -336,7 +376,8 @@ class OnboardingEmptyStartTest {
       try (var context = new GenericWebApplicationContext(new org.springframework.mock.web.MockServletContext())) {
         context.setEnvironment(env);
         new AnnotatedBeanDefinitionReader(context).register(OnboardingInstallConfiguration.class,
-            ManagedFileApi.class, SourceApiMcpApi.class, SourceApiRecoveryApi.class, SourceApiRunApi.class, SourceApiThs.class);
+            ManagedFileApi.class, SchemaNoticesApi.class, SourceApiMcpApi.class, SourceApiRecoveryApi.class,
+            SourceApiRunApi.class, SourceApiThs.class);
         // Inspect real handler metadata without constructing services or connecting to a DB.
         context.addBeanFactoryPostProcessor(factory -> {
           for (String name : factory.getBeanDefinitionNames()) factory.getBeanDefinition(name).setLazyInit(true);
@@ -345,7 +386,8 @@ class OnboardingEmptyStartTest {
         context.refresh();
         var paths = mappings(context);
         if ("install".equals(profile)) assertFileOnly(paths);
-        else assertThat(paths).contains("/source.api/read", "/api/internal/v1/onboarding/source-api/read",
+        else assertThat(paths).contains("/api/onboarding/v1/schema-notices",
+            "/source.api/read", "/api/internal/v1/onboarding/source-api/read",
             "/api/onboarding/v1/source-api/recovery/{incidentId}/budget",
             "/api/internal/v1/onboarding/source-api/run-receipts/{sourceId}", "/trusted-human/onboarding/source-api/notices");
       }
@@ -359,6 +401,7 @@ class OnboardingEmptyStartTest {
 
   private static void assertFileOnly(List<String> paths) {
     assertThat(paths).contains("/api/onboarding/v1/managed-files/{assetId}/preview")
+        .doesNotContain("/api/onboarding/v1/schema-notices")
         .noneMatch(path -> path.contains("/source-api") || path.startsWith("/source.api"));
   }
 
