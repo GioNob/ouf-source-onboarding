@@ -1,0 +1,11 @@
+# The protected migration step precedes the application role.
+spring:
+  flyway.enabled: false
+management.endpoint.health.group.readiness.include: readinessState,db
+ouf:
+  onboarding:
+    files.csv.max-bytes: ${OUF_ONBOARDING_FILES_CSV_MAX_BYTES}
+    preview.max-response-bytes: ${OUF_ONB_PREVIEW_MAX_RESPONSE_BYTES}
+    # The transport sees a reference and length, not a trusted media type.
+    object-store.max-bytes: ${ouf.onboarding.files.csv.max-bytes}
+    # gateway-base-url, read-path and token-file come from the private projection.

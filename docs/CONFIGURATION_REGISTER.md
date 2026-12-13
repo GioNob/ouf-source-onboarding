@@ -1,5 +1,38 @@
 # Registro della configurazione di Source Onboarding
 
+## Avvio file con profilo Spring `install` (D-058, D-065, D-082)
+
+Proiettare `SPRING_PROFILES_ACTIVE` con `install`, `OUF_ONB_DB_URL` (JDBC PostgreSQL con host, porta e database, senza credenziali), `OUF_ONB_DB_USER` e `server.port` (1–65535). Non esiste un URL DB di ripiego. Il profilo richiede `ouf.iam.enabled=true`, `ouf.iam.issuer` e `ouf.iam.audience` dal provider selezionato. La scelta tra IAM gestito ed esistente e la verifica di realm, client, tenant e claim spettano all'installazione. Onboarding non configura l'IdP e non richiede coabitazione con MCP.
+
+Il custode proietta un solo file di proprietà Spring tramite `SPRING_CONFIG_ADDITIONAL_LOCATION=file:<percorso-assoluto>`, senza `optional:`. Solo qui compare `spring.datasource.password`. Il controllo verifica l'origine effettiva della proprietà e rifiuta la password legacy nel profilo. Il percorso precedente rimane per le installazioni fuori da `install`. I nomi con `TOKEN` si proiettano **nel file privato** come percorsi assoluti. Il generatore deve associare ciascun percorso al proprio bind. Verificare con 03/22/24 la proiezione completa prima di ammetterla nel frame, senza deroghe ai filtri.
+
+Ogni file privato richiede un bind `ro`. Il processo verifica percorso, leggibilità e accesso in scrittura o bit di modo POSIX. A2 deve provare sorgente, destinazione, UID/GID, radici e mount effettivamente `ro`. La verifica locale dei permessi da sola non prova il mount.
+
+| Ruolo `endpointIds` | Origine Gateway | Rotta | File di identità |
+|---|---|---|---|
+| `staging` | `ouf.onboarding.object-store.gateway-base-url` | `ouf.onboarding.object-store.read-path` assoluto, senza autorità o query | `ouf.onboarding.object-store.token-file` |
+| `semantic` | `OUF_ONB_SEMANTIC_GATEWAY_URL` | `/api/semantic/v1/references:resolve` | `OUF_ONB_SEMANTIC_TOKEN_FILE` |
+| `udpIdentity` | `OUF_ONB_UDP_IDENTITY_GATEWAY_URL` | `/api/udp/v1/governance/internal/identity/preflight` | `OUF_ONB_UDP_IDENTITY_TOKEN_FILE` |
+
+Con due Gateway assegnare i tre ruoli indipendentemente. Il piano verifica che le origini siano dei Gateway autorizzati, con DNS, HTTPS, SAN e CA verificati fra host. I due percorsi API sono contratti dei client esistenti. Nessuna destinazione S3, nessun accesso all'owner in caso di diniego. Il profilo esclude il bucket di staging diretto e i binding verticali di trasporto e custodia.
+
+Proiettare `OUF_ONBOARDING_SOURCE_TIME_ZONE` come identificatore di zona disponibile alla JVM, `OUF_ONBOARDING_FILES_CSV_MAX_BYTES` da 1 a 10485760 e `OUF_ONB_PREVIEW_MAX_RESPONSE_BYTES` da 8192 a 786432. La lettura mediata riceve solo riferimento e dimensione. In questo profilo il limite CSV vincola anche il trasporto (`ouf.onboarding.object-store.max-bytes`) per tutti gli oggetti. Verificare la dimensione esatta e il successivo controllo dell'hash. La readiness include il DB, la liveness rimane separata.
+
+| Tipo e responsabile | Contenuto e segreti | Cattura e ripristino | Prova di ripristino richiesta |
+|---|---|---|---|
+| Proiezione di installazione, installatore e custode | Binding, ruoli, endpoint, fuso, limiti, profilo, porta e riferimenti privati. Il file Spring materializzato contiene la password DB. | Conservare revisione e riferimenti nel profilo privato. Custodire separatamente la credenziale, rigenerare il file sul destinatario, ripristinare i bind `ro`. Escludere segreti da Git, ambiente, argomenti, log e ricevute. | Confrontare gli endpoint risolti e il ruolo DB, provare readiness e rifiuto di file mancante o precedenza errata. |
+| Tre file di token distinti, custode IAM | Segreti di workload per i tre ruoli della tabella. | Conservare i riferimenti e i grant. Riottenere credenziali valide in custodia e rimontarle separatamente, senza riattivare token revocati. | Verificare le tre identità sui Gateway anche dopo spostamento e un diniego senza inoltro. |
+| File `OUF_ONB_PREVIEW_CURSOR_KEY_FILE`, custode di Onboarding | Chiave HMAC stabile, 32 byte in 64 cifre esadecimali, segreta. | Conservare la versione cifrata in custodia privata con chiave esterna. Ripristinare gli stessi byte prima dell'avvio, senza rigenerazione. | Entro il TTL continuare con lo stesso cursore, soggetto, tenant, asset e profilo dopo riavvio. |
+| PostgreSQL esistente, DBA e Onboarding | Dati privati, profili, Authorization, configurazione e cronologia Flyway. Credenziali DB esterne al dump. | Backup coerente dell'intero DB, ruoli e grant separati. Ripristinare a servizio fermo. Su DB nuovo il passo protetto 23 applica le migrazioni esistenti con identità distinta. L'applicazione esegue soltanto la validazione Flyway. | Confrontare versioni, checksum ed esito, rileggere il dato e controllare il ruolo al secondo avvio. Il riavvio sullo stesso DB non qualifica il ripristino da dump. |
+
+Per 27, con verticale spento omettere `ouf.onboarding.source-api.gateway-base-url` e `ouf.onboarding.source-api.custody-directory`. Per abilitarlo in una proiezione dedicata, applicare prima la quota `source-api-quota.yml`, collocare sullo stesso host produttore e lettori di ciascuna directory condivisa e verificare percorsi canonici, proprietari e modi dei bind. Per la directory credenziali Onboarding scrive e l'adattatore del Gateway legge. Servono permessi POSIX senza scrittura al gruppo o ad altri, attributi utente per la ricevuta, spostamento atomico e sincronizzazione della directory. Verificare il tenant del workload e l'inventario dei volumi dell'adattatore prima di abilitarlo.
+
+### Prova isolata
+
+`OnboardingEmptyStartTest` usa file temporanei sintetici e listener di loopback. Per la prova DB, `OUF_ONB_TEST_DB_PROPERTIES` indica esclusivamente il percorso del file privato di test con `url` (JDBC di controllo su loopback numerico con porta), `migrationUser`, `migrationPassword`, `appUser` e `appPassword`. Usare un cluster di prova isolato, un ruolo con facoltà di creare il database temporaneo e un ruolo applicativo distinto già predisposto senza DDL. Solo il database con nome casuale creato dalla fixture viene eliminato alla fine. In assenza del riferimento JUnit salta la prova DB. Non dedurre il primo avvio dalle sole prove di configurazione.
+
+Eseguire `mvn -o -B -ntp "-Dtest=OnboardingEmptyStartTest" test` con Java 21. Per PET-onboarding-016 conservare il risultato di integrazione su custodia, diniego e riavvio. Per PET-authorization-033 servono le evidenze operative sui riferimenti e sui bind effettivi. Le fixture non attestano un banco reale.
+
 ## Attesa umana del selettore dei file (D-065, D-089)
 
 | Parametro | Proprietà Spring | Variabile d'installazione | Default | Valori ammessi |

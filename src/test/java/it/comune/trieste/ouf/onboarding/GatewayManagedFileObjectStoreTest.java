@@ -19,6 +19,43 @@ import java.time.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 class GatewayManagedFileObjectStoreTest {
+  @Test void rejectsShortDeclaredOrStreamedContentAndChunkedOverflow(@TempDir Path tmp) throws Exception {
+    Path token = Files.writeString(tmp.resolve("token"), "fixture");
+    var builder = RestClient.builder();
+    var server = MockRestServiceServer.bindTo(builder).build();
+    var store = new GatewayManagedFileObjectStore(builder, "https://gateway.test", "/read", token);
+    String url = "https://gateway.test/read?ref=object://staging/a.csv";
+    record Sample(int declared, int actual, int expected, String message) {}
+    var samples = java.util.List.of(new Sample(2, 3, 3, "does not match"),
+        new Sample(3, 2, 3, "does not match"), new Sample(-1, 2, 3, "does not match"),
+        new Sample(-1, 2, 1, "exceeds"));
+    for (var sample : samples) {
+      server.expect(requestTo(url)).andRespond(request -> {
+        var response = new MockClientHttpResponse(new java.io.ByteArrayInputStream(new byte[sample.actual()]), HttpStatus.OK);
+        if (sample.declared() >= 0) response.getHeaders().setContentLength(sample.declared());
+        return response;
+      });
+    }
+    for (var sample : samples) {
+      assertThatThrownBy(() -> store.read("object://staging/a.csv", sample.expected()))
+          .hasMessageContaining(sample.message());
+    }
+    server.verify();
+  }
+
+  @Test void rejectsUnavailableOrInvalidRotatedTokenWithoutPrivateDetails(@TempDir Path tmp) throws Exception {
+    Path token = tmp.resolve("private-canary");
+    var builder = RestClient.builder();
+    var server = MockRestServiceServer.bindTo(builder).build();
+    var store = new GatewayManagedFileObjectStore(builder, "https://gateway.test", "/read", token);
+    assertThatThrownBy(() -> store.read("object://staging/a.csv", 1))
+        .hasMessage("Onboarding workload token is unavailable").hasNoCause();
+    Files.writeString(token, "private-canary\rsecond");
+    assertThatThrownBy(() -> store.read("object://staging/a.csv", 1))
+        .hasMessage("Onboarding workload token is invalid").hasNoCause();
+    server.verify();
+  }
+
   @Test void forbiddenStopsBeforeReadingBodyAndReturnsTypedPermanentEvidence(@TempDir Path tmp)throws Exception{
     Path token=tmp.resolve("token");Files.writeString(token,"synthetic");var builder=RestClient.builder();var server=MockRestServiceServer.bindTo(builder).build();
     var reads=new AtomicInteger();var body=new java.io.InputStream(){public int read(){reads.incrementAndGet();throw new AssertionError("forbidden body must not be read");}};
