@@ -32,7 +32,7 @@ final class RowPeriodicOwners {
     }
   }
 
-  // Task 59 owns P and the current slot. Local reads and compare-and-publish participate in our transaction.
+  // Local reads and compare-and-publish participate in the owner's transaction.
   // current must remain readable for denials even when new admissions are disabled.
   interface Slots {
     Optional<ObjectNode> current(Key key);
@@ -96,6 +96,8 @@ final class RowPeriodicOwners {
     var key=new Key(actor.tenantId(),source,hash(scope).substring(7));
     caller(actor,key,reader,"ouf.onboarding.lot-grant.request");
     bound(key,scope);
+    validateRequest(frozen,Instant.MAX);
+    if (instant(frozen,"dueAt").isAfter(clock.instant())) throw SourceApiConversation.conflict("ROW_SLOT_FUTURE");
     return verify(actor,key,frozen,null,null);
   }
 
@@ -132,6 +134,7 @@ final class RowPeriodicOwners {
       throw new SecurityException();
     var o=new PublicationOwner();
     var a=new AuthorizationOwner();
+    if (get==null) evidence.authorizeRequest(actor,key);
     var beforeO=o.snapshotBeforeRead(key,request);
     var beforeA=a.snapshotBeforeRead(key,request);
     check(beforeO.basis().equals(beforeA.basis()) && !beforeO.binding().equals(beforeA.binding()));
@@ -139,6 +142,7 @@ final class RowPeriodicOwners {
     var second=a.attest(actor,key,beforeA,get);
     return tx.execute(status->{
       evidence.lock(key);
+      if (get==null) evidence.authorizeRequest(actor,key);
       o.recheck(key,request,beforeO,first);
       a.recheck(key,request,beforeA,second);
       var store=slots.orElseThrow(SecurityException::new);

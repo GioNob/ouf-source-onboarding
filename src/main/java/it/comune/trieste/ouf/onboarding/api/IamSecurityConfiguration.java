@@ -121,6 +121,7 @@ public class IamSecurityConfiguration {
             "/api/internal/v1/onboarding/mapping-bundles/resolve",
             "/api/internal/v1/onboarding/mapping-evidence/resolve",
             "/api/internal/v1/onboarding/ingestion-decision",
+            "/api/internal/v1/onboarding/lot-grants",
             "/api/internal/v1/authorization/ingestion-decision",
             "/api/internal/v1/authorization/row-revocations",
             "/api/onboarding/v1/runtime/publications/**",

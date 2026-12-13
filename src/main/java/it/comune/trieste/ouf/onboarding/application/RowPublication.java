@@ -25,6 +25,8 @@ class RowPublication {
   private final RowGateway gateway;
   @org.springframework.beans.factory.annotation.Autowired(required=false)
   private RowControlGateway control;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private RowPeriodicPreflight preflight;
 
   RowPublication(JdbcClient db,RowDraft drafts,RowModelArchive archive,RowModelService rows,RowSemantic semantic,RowFileReview csv,RowGateway gateway) {
     this.gateway=gateway;
@@ -421,7 +423,12 @@ class RowPublication {
              Map<String,Object> version,Map<String,Object> nativeBundle) {
     var candidate=candidate(tenant,version,nativeBundle,false);
     var digest=hash(candidate);
-    var proofs=gateway.attest(tenant,candidate);
+    ArrayNode proofs;
+    if ("SCHEMA".equals(candidate.at("/mapping/source/mode").textValue())) {
+      require(preflight!=null,"ROW_PREFLIGHT_REQUIRED");
+      var frozen=preflight.deliver(tenant,publication,candidate,claim);
+      proofs=gateway.attestPeriodic(tenant,frozen,()->preflight.valid(tenant,publication,frozen,claim));
+    } else proofs=gateway.attest(tenant,candidate);
     live(claim.configuration(),tenant);
     var evidence=(ObjectNode)candidate.required("evidence");
     evidence.set("attestations",proofs);
@@ -451,6 +458,15 @@ class RowPublication {
     var artifact=candidate.required("mapping");
     var proofs=checked.remove("attestations");
     RowGateway.verify(proofs,artifact);
+    Instant installUntil=Instant.parse(proofs.at("/1/expiresAt").asText());
+    if ("SCHEMA".equals(artifact.at("/source/mode").textValue())) {
+      require(preflight!=null,"ROW_PREFLIGHT_REQUIRED");
+      var frozen=preflight.read(tenant,artifact.at("/scope/sourceId").textValue(),publication);
+      require(frozen.acknowledged() && canonical(candidate).equals(canonical(frozen.candidate())),"ROW_PREFLIGHT_REQUIRED");
+      RowPeriodicGrant.verifyAttestations(proofs,frozen.candidate(),frozen.facts());
+      installUntil=Collections.min(List.of(installUntil,RowPeriodicGrant.instant(proofs.get(0),"expiresAt"),
+          RowPeriodicGrant.instant(frozen.facts(),"expiresAt")));
+    }
     require(canonical(checked).equals(canonical(evidence)),"ROW_COMPATIBILITY");
     var model=evidence.required("model");
     var manifest=evidence.required("manifest");
@@ -473,14 +489,15 @@ class RowPublication {
         insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,
           stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until)
         values(:id,:tenant,:source,:ref,'ONBOARDING','PUBLISH',:stream,1,:version,:revision,:decision,true,
-          clock_timestamp(),clock_timestamp()+interval '24 hours')
+          clock_timestamp(),least(clock_timestamp()+interval '24 hours',:until))
         """).param("id",publication).param("tenant",tenant).param("source",source).param("ref",ref)
+        .param("until",java.sql.Timestamp.from(installUntil))
         .param("stream","PUBLISH:"+ref).param("version",UUID.fromString(artifact.required("onboardingVersionId").asText()))
         .param("revision",artifact.required("configRevision").longValue())
         .param("decision",evidence.at("/nativeDecision/decisionId").asText()).update();
     ((ObjectNode)evidence).set("attestations",proofs);
     var config=JSON.<JsonNode>valueToTree(version.get("configuration"));
     var install=RowLotCommands.install(UUID.randomUUID(),candidate,config.at("/rowModel/asset"));
-    RowLotCommands.enqueue(db,install,"INSTALL",ref,Instant.parse(proofs.at("/1/expiresAt").asText()));
+    RowLotCommands.enqueue(db,install,"INSTALL",ref,installUntil);
   }
 }

@@ -1,0 +1,150 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import static it.comune.trieste.ouf.onboarding.application.RowPeriodicGrant.*;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+@Component
+@ConditionalOnProperty(name="ouf.onboarding.row-control.enabled",havingValue="true")
+final class RowPeriodicPreflight {
+  private final JdbcClient db;
+  private final RowControlGateway control;
+  private final boolean enabled;
+  private final String reader,udp,peer;
+
+  RowPeriodicPreflight(JdbcClient db,RowControlGateway control,
+      @Value("${ouf.onboarding.row-control.periodic-enabled:false}") boolean onboarding,
+      @Value("${ouf.authorization.row-control.periodic-enabled:false}") boolean authorization,
+      @Value("${ouf.onboarding.source-api.time-zero-publication-enabled:false}") boolean timeZero,
+      @Value("${ouf.onboarding.row-model.ingestion-client:}") String reader,
+      @Value("${ouf.onboarding.row-model.udp-client:}") String udp,
+      @Value("${ouf.onboarding.row-control.periodic-gateway-sha256:}") String peer) {
+    this.db=db;
+    this.control=control;
+    this.reader=reader;
+    this.udp=udp;
+    this.peer=peer;
+    enabled=onboarding && authorization && timeZero;
+  }
+
+  record Frozen(ObjectNode candidate,ObjectNode facts,Profile profile,boolean acknowledged) {}
+
+  private RowControlGateway.PreflightRoute route(String tenant,String source) {
+    if (!enabled || reader.isBlank() || udp.isBlank() || reader.equals(udp)
+        || !peer.matches("sha256:[a-f0-9]{64}")) throw new SecurityException();
+    return control.preflightRoute(tenant,source);
+  }
+
+  static ObjectNode facts(ObjectNode bare,Profile profile,long head,Instant now) {
+    var limit=now.plus(1,ChronoUnit.DAYS);
+    var expiry=(profile.policyUntil().isBefore(limit)?profile.policyUntil():limit).truncatedTo(ChronoUnit.MICROS);
+    var p=JSON.createObjectNode().put("withdrawalSequence",head)
+        .put("expiresAt",expiry.toString()).put("attestationExpiresAt",expiry.toString())
+        .put("reserved",true).put("policyVerified",true).put("historyVerified",true).put("newPractice",true)
+        .put("candidateHash",hash(bare)).put("evidenceHash",hash(bare.required("evidence")))
+        .put("onboardingClient",profile.onboardingClient()).put("gatewayCertificateSha256",profile.gatewayCertificateSha256());
+    for (String field:java.util.List.of("scope","bundleHash","generation"))
+      p.set(field,bare.required("mapping").required(field).deepCopy());
+    return preflight(p,bare,profile,now);
+  }
+
+  // This journal precedes CHECK. A new readiness lease must reuse the original bytes and deadline.
+  Frozen deliver(String tenant,UUID publication,ObjectNode bare,ManagedOnboardingReviewService.ActivationClaim claim) {
+    if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("ROW_PREFLIGHT_TX");
+    String source=claim.source();
+    var route=route(tenant,source);
+    var p=facts(bare,route.profile(),active(tenant,publication,bare,claim),Instant.now());
+    db.sql("""
+        insert into ouf_onboarding.row_periodic_preflight
+          (publication_id,tenant_id,source_id,scope_hash,binding_hash,candidate,facts,preflight_hash)
+        values(:id,:t,:s,:scope,:binding,:candidate,:facts,:digest) on conflict do nothing
+        """).param("id",publication).param("t",tenant).param("s",source).param("scope",hash(p.get("scope")).substring(7))
+        .param("binding",binding(route)).param("candidate",canonical(bare)).param("facts",canonical(p))
+        .param("digest",hash(p)).update();
+    var frozen=read(tenant,source,publication);
+    check(canonical(bare).equals(canonical(frozen.candidate())));
+    if (!frozen.acknowledged()) {
+      control.deliverPreflight(tenant,source,frozen.facts().deepCopy(),()->valid(tenant,publication,frozen,claim));
+      check(valid(tenant,publication,frozen,claim));
+      db.sql("insert into ouf_onboarding.row_periodic_ack(preflight_hash) values(:h) on conflict do nothing")
+          .param("h",hash(frozen.facts())).update();
+    }
+    check(valid(tenant,publication,frozen,claim));
+    return read(tenant,source,publication);
+  }
+
+  boolean valid(String tenant,UUID publication,Frozen frozen,ManagedOnboardingReviewService.ActivationClaim claim) {
+    return instant(frozen.facts(),"expiresAt").isAfter(Instant.now())
+        && frozen.facts().equals(read(tenant,claim.source(),publication).facts())
+        && active(tenant,publication,frozen.candidate(),claim)==counter(frozen.facts(),"withdrawalSequence",0);
+  }
+
+  long active(String tenant,UUID publication,ObjectNode bare,ManagedOnboardingReviewService.ActivationClaim claim) {
+    return db.sql("""
+        select ouf_onboarding.row_withdrawal_head(c.tenant_id,k.source_id)
+        from ouf_onboarding.api_conversation_cadence k
+        join ouf_onboarding.api_conversation c using(practice_id)
+        join ouf_onboarding.api_conversation_selection s using(practice_id,collection,source_id)
+        join ouf_onboarding.managed_onboarding_review r on r.onboarding_version_id=k.version_id
+          and r.source_id=k.source_id and r.tenant_id=c.tenant_id and r.configuration_hash=k.configuration_hash
+        join ouf_onboarding.source src on src.source_id=k.source_id and src.status<>'DISABLED'
+        where k.publication_id=:p and k.publication_ref=:ref and k.decision='CONFIRMED' and k.receipt_id is not null
+          and k.configuration_hash=:cfg and k.version_id=:v and k.source_id=:s and c.tenant_id=:t
+          and k.decided_by=c.subject_id and k.decided_at<=clock_timestamp()
+          and coalesce(k.quota_expires_at,k.expires_at)>clock_timestamp()
+          and c.binding_ref=:binding and k.collection=:collection
+          and c.credential_state='BINDING_AVAILABLE' and not s.already_bound and s.completed_at is null
+          and s.profile_id=:profile and r.challenge_id=:challenge and r.readiness_generation=:g
+          and r.readiness_phase='CHECKING_IDENTITY' and r.readiness_lease_until>clock_timestamp()
+          and exists(select from ouf_authorization.active_policy_bundle where singleton_key)
+          and not exists(select from ouf_authorization.row_iam_revocation
+              where tenant_id=:t and source_id=:s and principal in (:i,:u))
+          and not exists(select from ouf_onboarding.published_configuration where source_id=:s)
+          and not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=:ref)
+        """).param("p",publication).param("t",tenant).param("s",claim.source()).param("v",claim.version())
+        .param("cfg",claim.hash()).param("challenge",claim.challenge()).param("g",claim.generation())
+        .param("ref",text(bare.at("/mapping/scope"),"bundleRef")).param("i",reader).param("u",udp)
+        .param("binding",text(bare.get("publication"),"bindingRef"))
+        .param("collection",text(bare.at("/publication/extractionProfile/selection"),"collection"))
+        .param("profile",uuid(text(bare.at("/mapping/source/unitProfileRef"),"profileId")))
+        .query(Long.class).optional().orElseThrow(SecurityException::new);
+  }
+
+  private String binding(RowControlGateway.PreflightRoute route) {
+    var policy=db.sql("""
+        select bundle_id,version,activated_at from ouf_authorization.active_policy_bundle where singleton_key
+        """).query((r,n)->JSON.createArrayNode().add(r.getString(1)).add(r.getLong(2))
+            .add(r.getTimestamp(3).toInstant().toString())).optional().orElseThrow(SecurityException::new);
+    return hash(policy.add(route.binding()).add(reader).add(udp).add(peer));
+  }
+
+  Frozen read(String tenant,String source,UUID publication) {
+    var route=route(tenant,source);
+    return db.sql("""
+        select f.*,a.preflight_hash is not null acknowledged,
+          ouf_onboarding.row_withdrawal_head(f.tenant_id,f.source_id) withdrawal
+        from ouf_onboarding.row_periodic_preflight f left join ouf_onboarding.row_periodic_ack a using(preflight_hash)
+        where f.publication_id=:p and f.tenant_id=:t and f.source_id=:s and f.binding_hash=:binding
+          and not exists(select from ouf_authorization.row_iam_revocation
+              where tenant_id=:t and source_id=:s and principal in (:i,:u))
+        """).param("p",publication).param("t",tenant).param("s",source).param("binding",binding(route))
+        .param("i",reader).param("u",udp).query((r,n)->{
+          var candidate=parse(r.getString("candidate").getBytes(StandardCharsets.UTF_8));
+          var p=parse(r.getString("facts").getBytes(StandardCharsets.UTF_8));
+          check(hash(p).equals(r.getString("preflight_hash")) && hash(p.get("scope")).substring(7).equals(r.getString("scope_hash"))
+              && Long.valueOf(counter(p,"withdrawalSequence",0)).equals(r.getObject("withdrawal"))
+              && tenant.equals(text(p.get("scope"),"tenant")) && source.equals(text(p.get("scope"),"sourceId")));
+          return new Frozen(candidate,preflight(p,candidate,route.profile(),Instant.now()),route.profile(),r.getBoolean("acknowledged"));
+        }).optional().orElseThrow(SecurityException::new);
+  }
+}

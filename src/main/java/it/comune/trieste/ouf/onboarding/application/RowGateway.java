@@ -19,6 +19,18 @@ class RowGateway implements RowDistinctEvidence {
   RowGateway(Optional<RowControlGateway> transport) { this.transport=transport.orElse(null); }
 
   ArrayNode attest(String tenant,ObjectNode candidate) {
+    return attest(tenant,candidate,()->true,null);
+  }
+
+  ArrayNode attestPeriodic(String tenant,RowPeriodicPreflight.Frozen frozen,java.util.function.BooleanSupplier valid) {
+    require(frozen.acknowledged() && valid.getAsBoolean(),"ROW_PREFLIGHT_REQUIRED");
+    var proofs=attest(tenant,frozen.candidate().deepCopy(),valid,frozen.facts());
+    require(valid.getAsBoolean(),"ROW_PREFLIGHT_REQUIRED");
+    RowPeriodicGrant.verifyAttestations(proofs,frozen.candidate(),frozen.facts());
+    return proofs;
+  }
+
+  private ArrayNode attest(String tenant,ObjectNode candidate,java.util.function.BooleanSupplier valid,JsonNode facts) {
     var source=candidate.at("/mapping/scope/sourceId").asText();
     require(transport!=null && !source.isBlank() && tenant.equals(candidate.at("/mapping/scope/tenant").asText())
         && !candidate.path("evidence").has("attestations"),"ROW_COMPATIBILITY");
@@ -26,6 +38,15 @@ class RowGateway implements RowDistinctEvidence {
     proofs.add(transport.check(tenant,source,"INGESTION_RUNTIME","CHECK",candidate));
     require("INGESTION_RUNTIME".equals(proofs.at("/0/consumer").asText())
         && proofs.at("/0/compatible").isBoolean() && proofs.at("/0/compatible").booleanValue(),"ROW_COMPATIBILITY");
+    if (facts!=null) {
+      var ingestion=proofs.get(0);
+      require(ingestion.size()==7 && ("ingestion:"+hash(candidate).substring(7)).equals(ingestion.path("attestationRef").textValue())
+          && hash(candidate).equals(facts.path("candidateHash").textValue())
+          && RowPeriodicGrant.instant(ingestion,"expiresAt").isAfter(java.time.Instant.now()),"ROW_COMPATIBILITY");
+      for (String field:List.of("configurationHash","configRevision","bundleHash"))
+        require(candidate.required("mapping").required(field).equals(ingestion.get(field)),"ROW_COMPATIBILITY");
+    }
+    require(valid.getAsBoolean(),"ROW_PREFLIGHT_REQUIRED");
     proofs.add(transport.check(tenant,source,"UDP","CHECK",candidate));
     require("UDP".equals(proofs.at("/1/consumer").asText()),"ROW_COMPATIBILITY");
     verify(proofs,candidate.required("mapping"));

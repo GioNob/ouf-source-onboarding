@@ -38,6 +38,13 @@ final class RowPeriodicEvidence {
         .param("s",key.source()).query(String.class).optional().orElseThrow(SecurityException::new);
   }
 
+  void authorizeRequest(it.comune.trieste.ouf.authorization.PrincipalContext actor,Key key) {
+    var resource=new it.comune.trieste.ouf.authorization.ResourceContext(
+        "source",key.source(),key.tenant(),null,Map.of());
+    if (!registry.authorizeActive(actor,resource,"ouf.onboarding.lot-grant.request","COMMAND",Instant.now()).allowed())
+      throw new SecurityException();
+  }
+
   private static ObjectNode document(Map<String,Object> row,String name) {
     return parse(((String)row.get(name)).getBytes(StandardCharsets.UTF_8));
   }
@@ -48,6 +55,17 @@ final class RowPeriodicEvidence {
   Local load(Key key,Basis basis) {
     var facts=basis.facts();
     String ref=text(facts.get("scope"),"bundleRef");
+    if (db.sql("""
+        select exists(select from ouf_onboarding.row_lot_command j
+          join ouf_onboarding.row_lot_delivery d using(event_id)
+          where j.operation='INSTALL' and j.scope_hash=:h and d.state in ('READY','PAUSED','SENDING'))
+          or exists(select from ouf_onboarding.row_live_decision e
+            join ouf_onboarding.row_control_delivery d using(event_id)
+            where e.bundle_ref=:ref and d.state in ('READY','PAUSED','SENDING')
+              and (e.operation='PUBLISH' or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:i as text))::text
+                or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:u as text))::text))
+        """).param("h",key.scopeHash()).param("ref",ref).param("i",reader).param("u",udp)
+        .query(Boolean.class).single()) throw SourceApiConversation.unavailable("ROW_CONTROLS_PENDING");
     var rows=db.sql("""
         select j.payload,j.event_id,jd.body_hash,p.bundle::text publication,b.artifact,b.manifest,b.approved_model,
                c.archive,c.candidate_hash,d.decision_id,d.challenge_id,d.config_revision,m.material,m.material_hash,
@@ -115,6 +133,23 @@ final class RowPeriodicEvidence {
         && row.get("challenge_id").toString().equals(evidence.at("/nativeDecision/challengeId").textValue())
         && ((Number)row.get("config_revision")).longValue()==counter(mapping,"configRevision",1));
 
+    // P remains immutable. Shorter actual CHECK or live stream deadlines only shorten the grant.
+    for (var proof:evidence.required("attestations")) {
+      if (instant(proof,"expiresAt").isBefore(instant(facts,"attestationExpiresAt"))) {
+        facts.set("attestationExpiresAt",proof.get("expiresAt"));
+        facts.set("expiresAt",proof.get("expiresAt"));
+      }
+    }
+    var deadlines=db.sql("""
+        select fresh_until from ouf_onboarding.row_live_decision e
+        where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref and
+          (e.operation='PUBLISH' or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:i as text))::text
+            or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:u as text))::text)
+        """).param("t",key.tenant()).param("s",key.source()).param("ref",ref).param("i",reader).param("u",udp)
+        .query((r,n)->r.getTimestamp(1).toInstant()).list();
+    check(deadlines.size()==3);
+    for (var deadline:deadlines) if (deadline.isBefore(instant(facts,"expiresAt")))
+      facts.put("expiresAt",deadline.toString());
     var until=instant(facts,"expiresAt");
     UUID i=registry.periodicReader(key.tenant(),key.source(),ref,reader,until);
     UUID u=registry.periodicReader(key.tenant(),key.source(),ref,udp,until);
@@ -164,6 +199,10 @@ final class RowPeriodicEvidence {
   }
 
   Optional<String> outcome(JsonNode lot) {
+    return outcome(db,lot);
+  }
+
+  static Optional<String> outcome(JdbcClient db,JsonNode lot) {
     var key=LotOutcome.key(lot);
     var rows=db.sql("""
         select o.artifact,o.outcome_hash,exists(select from ouf_onboarding.row_lot_conflict c where c.lot_key=o.lot_key) conflict

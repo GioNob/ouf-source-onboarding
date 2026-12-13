@@ -2,6 +2,15 @@
   {
     "ownerRef": "onboarding",
     "descriptor": {
+      "capabilityId": "ouf.onboarding.lot-grant.request",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.onboarding.lot-grant.request",
+      "allowedActors": ["SERVICE"]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
       "capabilityId": "ouf.onboarding.row-model.evidence.read",
       "operation": "READ",
       "requiredScope": "ouf.onboarding.row-model.evidence.read",

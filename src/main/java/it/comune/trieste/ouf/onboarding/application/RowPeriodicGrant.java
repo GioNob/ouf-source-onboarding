@@ -53,7 +53,7 @@ final class RowPeriodicGrant {
     String grantHash() { return grantHash; }
 
     // Both replies must come from the corresponding authenticated owner. The caller must fence
-    // the snapshots against local changes at final commit, after any external I/O (tasks 58–59).
+    // the snapshots against local changes at final commit, after any external I/O.
     ObjectNode confirmed(JsonNode onboarding,JsonNode authorization,Instant now) {
       check(instant(grant,"expiresAt").isAfter(now) && !instant(grant,"dueAt").isAfter(now));
       RowPeriodicControl.verifyYes(grant,RowPeriodicControl.Producer.ONBOARDING,onboarding,now);
@@ -61,7 +61,9 @@ final class RowPeriodicGrant {
       var pair=JSON.createObjectNode();
       pair.set("grant",grant());
       pair.set("command",command(grant.get("lot")));
-      check(canonical(pair).getBytes(StandardCharsets.UTF_8).length<=1048576);
+      if (canonical(pair).getBytes(StandardCharsets.UTF_8).length>1048576)
+        throw new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+            org.springframework.http.HttpStatus.PAYLOAD_TOO_LARGE,"ROW_SIZE","Limite della risposta superato");
       return pair;
     }
   }
@@ -128,7 +130,7 @@ final class RowPeriodicGrant {
     return request;
   }
 
-  private static void validateRequest(JsonNode request,Instant now) {
+  static void validateRequest(JsonNode request,Instant now) {
     fields(request,REQUEST_FIELDS);
     for (String key:List.of("publicationId","receiptId","scopeId")) uuid(text(request,key));
     check(!instant(request,"dueAt").isAfter(now));
@@ -248,6 +250,15 @@ final class RowPeriodicGrant {
     for (String key:List.of("bundleHash","candidateHash","evidenceHash","gatewayCertificateSha256")) digest(facts,key);
     for (String key:List.of("reserved","policyVerified","historyVerified","newPractice"))
       check(facts.get(key).isBoolean() && facts.get(key).booleanValue());
+  }
+
+  static void verifyAttestations(JsonNode proofs,ObjectNode bare,ObjectNode facts) {
+    check(proofs!=null && proofs.isArray() && proofs.size()==2);
+    var bounded=facts.deepCopy();
+    for (var proof:proofs)
+      if (instant(proof,"expiresAt").isBefore(instant(bounded,"attestationExpiresAt")))
+        bounded.set("attestationExpiresAt",proof.get("expiresAt"));
+    attestations(proofs,candidate(bare),bounded);
   }
 
   private static ObjectNode attestations(JsonNode proofs,Candidate candidate,ObjectNode facts) {

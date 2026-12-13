@@ -21,6 +21,7 @@
     "ouf.object-storage.content.read": [],
     "ouf.onboarding.configuration.read": ["module", "onboardingVersionId", "sourceRef"],
     "ouf.onboarding.configuration.write": ["onboardingVersionId"],
+    "ouf.onboarding.lot-grant.request": [],
     "ouf.onboarding.quarantine.read": [],
     "ouf.onboarding.quarantine.reject": [],
     "ouf.onboarding.quarantine.release": ["assetRef", "detailLevel", "jobRef", "module"],

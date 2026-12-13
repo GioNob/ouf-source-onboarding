@@ -113,6 +113,7 @@ public class SourceApiCadence {
         if (feasible && minimum <= 2678400 && retention.compareTo(Duration.ofSeconds(minimum * 3)) >= 0)
           quota.put("minimumPollInterval", Duration.ofSeconds(minimum).toString());
         fields.put("quota", quota);
+        fields.put("commandKey", UUID.randomUUID().toString());
         var reason = "SOURCE_API_QUOTA_EXCEEDED";
         return conversation.record(p, key, hash, practice, answer("QUOTA_EXCEEDED", reason, fields,
             input(reason, CADENCE_TOOL, "La cadenza supera la quota condivisa. Scegli un intervallo sostenibile.")));
@@ -202,15 +203,17 @@ public class SourceApiCadence {
     var own = find(id(practice), (String)entry.get("collection"));
     if (own.isPresent() || !Boolean.TRUE.equals(entry.get("already_bound")) || entry.get("profile_id") == null)
       return own.map(row -> waiting(fields, row));
-    return conversation.db.sql("""
+    var matches = conversation.db.sql("""
         select c.*,true as published from ouf_onboarding.api_conversation_cadence c
         join ouf_onboarding.api_conversation owner using(practice_id)
         join ouf_onboarding.published_configuration pub using(publication_id)
         where owner.tenant_id=:t and owner.subject_id=:u and c.source_id=:s and c.collection=:c
-          and c.decision='CONFIRMED' and c.receipt_id is not null
-        order by c.decided_at,c.publication_id limit 1
+          and owner.binding_ref=:binding and c.decision='CONFIRMED' and c.receipt_id is not null
+        limit 2
         """).param("t",p.tenantId()).param("u",p.subjectId()).param("s",entry.get("source_id")).param("c",entry.get("collection"))
-        .query().listOfRows().stream().findFirst().map(row -> waiting(fields, row));
+        .param("binding",practice.get("binding_ref")).query().listOfRows();
+    if (matches.size()>1) throw conflict("SOURCE_API_SELECTION_CHANGED");
+    return matches.stream().findFirst().map(row -> waiting(fields, row));
   }
 
   boolean completeBoundSelections(PrincipalContext p, UUID practice) {
@@ -222,6 +225,7 @@ public class SourceApiCadence {
             join ouf_onboarding.api_conversation owner using(practice_id)
             join ouf_onboarding.published_configuration pub using(publication_id)
             where owner.tenant_id=:t and owner.subject_id=:u and c.source_id=s.source_id and c.collection=s.collection
+              and owner.binding_ref=(select binding_ref from ouf_onboarding.api_conversation where practice_id=:id)
               and c.decision='CONFIRMED' and c.receipt_id is not null and c.run_id is not null and c.confirmed_position_ref is not null)
         """).param("id",practice).param("t",p.tenantId()).param("u",p.subjectId()).update() > 0;
   }
@@ -350,6 +354,23 @@ public class SourceApiCadence {
       String confirmedCheckpointRef, boolean positionConfirmed, boolean udpHandoffConfirmed) {}
 
   public Map<String,Object> observeRun(String tenant, String source, RunReceipt proof) {
+    return observeRun(tenant,source,proof,()->{ throw denied(); });
+  }
+
+  static void firstRun(RunReceipt proof,com.fasterxml.jackson.databind.JsonNode request) {
+    String prefix="api-position:"+request.required("scopeId").textValue()+"/";
+    if (!proof.positionConfirmed() || !proof.udpHandoffConfirmed() || proof.confirmedCheckpointRef()==null
+        || !proof.confirmedCheckpointRef().startsWith(prefix)
+        || !proof.confirmedCheckpointRef().substring(prefix.length()).matches("[1-9][0-9]*")
+        || !proof.publicationId().toString().equals(request.path("publicationId").textValue())
+        || !proof.publicationRef().equals(request.at("/lot/scope/bundleRef").textValue())
+        || !proof.receiptId().toString().equals(request.path("receiptId").textValue())
+        || request.path("snapshotGeneration").longValue()!=1
+        || !proof.runId().toString().equals(request.at("/lot/ingestionRunId").textValue()))
+      throw conflict("SOURCE_API_TIME_ZERO_RECEIPT_CONFLICT");
+  }
+
+  public Map<String,Object> observeRun(String tenant,String source,RunReceipt proof,Runnable verifyPeriodic) {
     conversation.requireEnabled();
     if (proof == null || proof.publicationId() == null || proof.runId() == null || proof.receiptId() == null
         || proof.positionConfirmed() != proof.udpHandoffConfirmed()
@@ -363,10 +384,30 @@ public class SourceApiCadence {
           || !Boolean.TRUE.equals(current.get("published")) || !"CONFIRMED".equals(current.get("decision"))
           || !Objects.equals(proof.publicationRef(), current.get("publication_ref"))
           || !proof.receiptId().equals(current.get("receipt_id"))) throw denied();
+      boolean periodic=conversation.db.sql("select exists(select from ouf_onboarding.row_periodic_preflight where publication_id=:p)")
+          .param("p",proof.publicationId()).query(Boolean.class).single();
+      if (periodic) verifyPeriodic.run();
       if (current.get("run_id") != null && !proof.runId().equals(current.get("run_id"))
           || proof.positionConfirmed() && current.get("confirmed_position_ref") != null
           && !proof.confirmedCheckpointRef().equals(current.get("confirmed_position_ref")))
         throw conflict("SOURCE_API_TIME_ZERO_RECEIPT_CONFLICT");
+      if (periodic) {
+        var first=conversation.db.sql("""
+            select s.request_body from ouf_onboarding.row_periodic_slot s
+            join ouf_onboarding.row_periodic_projection p using(request_hash)
+            where s.publication_id=:p and s.generation=1 and s.run_id=:run and s.tenant_id=:t and s.source_id=:s
+            """).param("p",proof.publicationId()).param("run",proof.runId()).param("t",tenant).param("s",source)
+            .query(String.class).optional().orElseThrow(()->conflict("SOURCE_API_TIME_ZERO_RECEIPT_CONFLICT"));
+        var request=RowJson.parse(first.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        firstRun(proof,request);
+        if (!proof.runId().equals(current.get("run_id"))) throw conflict("SOURCE_API_TIME_ZERO_RECEIPT_CONFLICT");
+        if (current.get("confirmed_position_ref")!=null)
+          return Map.of("runId",proof.runId().toString(),"publicationId",proof.publicationId().toString(),"positionConfirmed",true);
+        conversation.db.sql("select source_id from ouf_onboarding.source where source_id=:s for update")
+            .param("s",source).query(String.class).single();
+        if (RowPeriodicEvidence.outcome(conversation.db,request.required("lot")).isEmpty())
+          throw unavailable("ROW_OUTCOME_PENDING");
+      }
       conversation.db.sql("update " + TABLE + " set run_id=:run,confirmed_position_ref=coalesce(confirmed_position_ref,:position) where publication_id=:pub")
           .param("run", proof.runId()).param("position", proof.positionConfirmed() ? proof.confirmedCheckpointRef() : null)
           .param("pub", proof.publicationId()).update();

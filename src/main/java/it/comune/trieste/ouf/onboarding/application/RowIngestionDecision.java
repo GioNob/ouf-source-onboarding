@@ -67,16 +67,33 @@ public class RowIngestionDecision {
     return RowPeriodicGrant.prepare(input,reader,now);
   }
 
-  ObjectNode periodicGrant(PrincipalContext actor,String boundSource,ObjectNode request) {
+  @Transactional(propagation=Propagation.NEVER)
+  public ObjectNode periodicGrant(PrincipalContext actor,String boundSource,ObjectNode request) {
     if (!periodicOnboarding || !periodicAuthorization || periodic==null) throw new SecurityException();
     return periodic.issue(actor,boundSource,request);
   }
 
+  public static ObjectNode writeRequest(byte[] raw,String key) {
+    var body=parse(raw);
+    require(hash(body).equals(key),"ROW_IDEMPOTENCY");
+    return body;
+  }
+
+  public static byte[] wire(ObjectNode pair) {
+    return canonical(pair).getBytes(StandardCharsets.UTF_8);
+  }
+
+  public static void validateGrantRequest(ObjectNode request) {
+    RowPeriodicGrant.validateRequest(request,Instant.MAX);
+  }
+
   @Transactional(propagation=Propagation.NEVER)
-  public ObjectNode answer(PrincipalContext actor,String producer,String scopeHash,String boundSource) {
+  public ObjectNode answer(PrincipalContext actor,String producer,String scopeHash,String boundSource,boolean trustedPeer) {
     if (periodic==null || !Set.of("ONBOARDING","AUTHORIZATION").contains(producer)) throw new SecurityException();
-    var answer=periodic.answer(actor,boundSource,scopeHash,RowPeriodicControl.Producer.valueOf(producer));
-    if (answer.isPresent()) return answer.get();
+    if (trustedPeer) {
+      var answer=periodic.answer(actor,boundSource,scopeHash,RowPeriodicControl.Producer.valueOf(producer));
+      if (answer.isPresent()) return answer.get();
+    }
     if (publication.isEmpty() || authorization.isEmpty()) throw new SecurityException();
     return legacyRead.execute(status->{
       var snapshot=project(actor,producer,scopeHash,boundSource);

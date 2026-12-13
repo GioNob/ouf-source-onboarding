@@ -47,6 +47,7 @@ public class SourceApiConversation {
   private final ObjectProvider<SourceApiCadence> cadence;
   @org.springframework.beans.factory.annotation.Autowired private ObjectProvider<SourceApiSchemaNotices> schemaNotices;
   private final boolean enabled;
+  @Value("${ouf.onboarding.row-control.periodic-enabled:false}") private boolean periodic;
   private final String publicOrigin;
 
   SourceApiConversation(JdbcClient db, TransactionTemplate tx, ObjectMapper json, CanonicalHash hashes,
@@ -121,7 +122,18 @@ public class SourceApiConversation {
     boolean scanContinues = candidates.size() == 65;
     if (visible.isEmpty() && !scanContinues) return answer("EMPTY", "SOURCE_API_ENDPOINT_REQUIRED", Map.of(),
         input("SOURCE_API_ENDPOINT_REQUIRED", REGISTER_TOOL, "Qual è l’endpoint pubblico? Non incollare credenziali in chat."));
-    if (visible.size() == 1 && after == null && !scanContinues) return observe(p, visible.getFirst());
+    if (visible.size() == 1 && after == null && !scanContinues) {
+      var only=visible.getFirst();
+      boolean needsChoice=periodic && db.sql("""
+          select exists(select from ouf_onboarding.row_model_history h
+            join ouf_onboarding.api_conversation_selection s on s.practice_id=h.practice_id
+              and s.profile_id::text=h.material::jsonb#>>'{model,source,unitProfileRef,profileId}'
+            where h.practice_id=:p and h.tenant_id=:t and s.completed_at is null
+              and h.material::jsonb#>>'{model,contract}'=:contract
+              and h.material::jsonb#>>'{model,source,mode}'='SCHEMA')
+          """).param("p",id(only)).param("t",p.tenantId()).param("contract",RowV2.CONTRACT).query(Boolean.class).single();
+      if (!needsChoice) return observe(p, only);
+    }
     boolean more = visible.size() == 4 || scanContinues;
     var rows = visible.subList(0, Math.min(visible.size(),3)).stream()
         .map(r -> Map.of("practiceRef", id(r).toString(), "state", r.get("credential_state"))).toList();
@@ -589,8 +601,12 @@ public class SourceApiConversation {
     fields.put("expectedVersion", review.get("lockVersion"));
     if (review.get("challengeId") != null) fields.put("reviewUrl", publicUrl(ROOT + "/review/" + review.get("challengeId")));
     return switch ((String)review.get("state")) {
-      case "APPROVED" -> answer("CADENCE_REQUIRED", "SOURCE_API_CADENCE_REQUIRED", fields,
-          input("SOURCE_API_CADENCE_REQUIRED", "source.api.cadence.set", "Ogni quanto vuoi acquisire questa collezione?"));
+      case "APPROVED" -> {
+        var intent="cadence:"+fields.get("practiceRef")+":"+fields.get("onboardingVersionId")+":"+fields.get("expectedVersion");
+        fields.put("commandKey",UUID.nameUUIDFromBytes(intent.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString());
+        yield answer("CADENCE_REQUIRED", "SOURCE_API_CADENCE_REQUIRED", fields,
+            input("SOURCE_API_CADENCE_REQUIRED", "source.api.cadence.set", "Ogni quanto vuoi acquisire questa collezione?"));
+      }
       case "IN_REVIEW" -> Boolean.TRUE.equals(review.get("humanReviewPending"))
           ? answer("REVIEW_PENDING", "SOURCE_REVIEW", fields,
               waitStep(fields, "APPROVE_OR_REJECT", "SOURCE_REVIEW", "Esamina la proposta di attribuzione nella THS."))
