@@ -243,6 +243,7 @@ final class RowPeriodicOwners {
       // Unknown/malformed responses and identity drift are not evidence of a definitive rejection.
       validateBase(head);
       bound(key,head.required("scope"));
+      if (!q.required("partitionKey").equals(head.required("partitionKey"))) throw new SecurityException();
       reject(key,basis,"HEAD_CONFLICT");
       throw SourceApiConversation.conflict("ROW_HEAD_CONFLICT");
     }

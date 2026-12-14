@@ -12,6 +12,7 @@ import it.comune.trieste.ouf.authorization.PrincipalContext;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
 import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.sql.DriverManager;
 import java.time.*;
@@ -259,33 +260,95 @@ class RowPeriodicProjectionTest {
     return fixture.input();
   }
 
-  @Test void vetoDuringSecondReadLeavesNoCommand() throws Exception {
-    var fixture=material();
-    var basis=new Basis(1,fixture.facts(),fixture.profile(),fixture.slot(),fixture.request(),fixture.listChanges());
-    var gateway=mock(RowControlGateway.class);
-    var slots=mock(Slots.class);
-    var local=mock(RowPeriodicEvidence.class);
+  private Basis basis(Input fixture) {
+    return new Basis(1,fixture.facts(),fixture.profile(),fixture.slot(),fixture.request(),fixture.listChanges());
+  }
+
+  private RowPeriodicOwners owners(Input fixture,RowControlGateway gateway,Slots slots,RowPeriodicEvidence local) {
     var tx=mock(TransactionTemplate.class);
     doAnswer(call->call.<TransactionCallback<?>>getArgument(0).doInTransaction(null)).when(tx).execute(any());
-    when(slots.reserved(eq(key),any())).thenReturn(basis);
-    var audit=uuid(text(fixture.history().authorization().getLast().wire(),"eventId"));
-    var snapshot=new RowPeriodicEvidence.Local(fixture.archive(),fixture.history(),audit,UUID.randomUUID(),null);
-    when(local.load(key,basis)).thenReturn(snapshot,snapshot).thenThrow(new SecurityException());
+    doCallRealMethod().when(tx).executeWithoutResult(any());
+    when(slots.reserved(eq(key),any())).thenReturn(basis(fixture));
     when(gateway.periodicBinding(anyString(),anyString(),anyString())).thenAnswer(c->c.getArgument(2));
     when(gateway.periodicRead(anyString(),anyString(),anyString(),eq("INSTALLED"),any()))
         .thenReturn((ObjectNode)fixture.onboardingJob());
+    return new RowPeriodicOwners(local,gateway,tx,Optional.of(slots),I,U,"test-semantic",true,Clock.fixed(NOW,ZoneOffset.UTC));
+  }
+
+  private RowPeriodicEvidence.Local snapshot(Input fixture) {
+    var audit=uuid(text(fixture.history().authorization().getLast().wire(),"eventId"));
+    return new RowPeriodicEvidence.Local(fixture.archive(),fixture.history(),audit,UUID.randomUUID(),null);
+  }
+
+  @Test void vetoDuringSecondReadLeavesNoCommand() throws Exception {
+    var fixture=material();
+    var gateway=mock(RowControlGateway.class);
+    var slots=mock(Slots.class);
+    var local=mock(RowPeriodicEvidence.class);
+    var owners=owners(fixture,gateway,slots,local);
+    var snapshot=snapshot(fixture);
+    when(local.load(key,basis(fixture))).thenReturn(snapshot,snapshot).thenThrow(new SecurityException());
     when(gateway.periodicRead(anyString(),anyString(),anyString(),eq("HEAD"),any()))
         .thenReturn((ObjectNode)fixture.request().get("base"));
-    var owners=new RowPeriodicOwners(local,gateway,tx,Optional.of(slots),I,U,"test-semantic",true,Clock.fixed(NOW,ZoneOffset.UTC));
-    var actor=new PrincipalContext("service",key.tenant(),PrincipalContext.ActorType.SERVICE,I,"test","issuer","audience",
-        Set.of("ouf.onboarding.lot-grant.request"));
+    var actor=serviceActor("ouf.onboarding.lot-grant.request");
     assertThrows(SecurityException.class,()->owners.issue(actor,key.source(),fixture.request()));
     verify(gateway,times(4)).periodicRead(anyString(),anyString(),anyString(),anyString(),any());
     verify(slots,never()).publish(any(),anyLong(),any());
     verify(local,never()).retain(any(),anyBoolean());
   }
 
-  @Test void databaseRestartRaceLostRepliesAndSuccessor() throws Exception {
+  @Test void unrelatedHeadCannotReleaseReservation() throws Exception {
+    var fixture=material();
+    var gateway=mock(RowControlGateway.class);
+    var slots=mock(Slots.class);
+    var local=mock(RowPeriodicEvidence.class);
+    var owners=owners(fixture,gateway,slots,local);
+    when(local.load(key,basis(fixture))).thenReturn(snapshot(fixture));
+    var base=(ObjectNode)fixture.request().get("base");
+    var unrelated=base.deepCopy().put("partitionKey",text(base,"partitionKey")+"-other");
+    var query=JSON.createObjectNode().put("partitionKey",text(base,"partitionKey"));
+    query.set("scope",base.get("scope"));
+    var actor=serviceActor("ouf.onboarding.lot-grant.request");
+    when(gateway.periodicRead(key.tenant(),key.source(),"ONBOARDING","HEAD",query)).thenReturn(unrelated,base);
+    when(gateway.periodicRead(key.tenant(),key.source(),"AUTHORIZATION","HEAD",query)).thenReturn(unrelated);
+    assertThrows(SecurityException.class,()->owners.issue(actor,key.source(),fixture.request()));
+    verify(gateway,never()).periodicRead(key.tenant(),key.source(),"AUTHORIZATION","HEAD",query);
+    assertThrows(SecurityException.class,()->owners.issue(actor,key.source(),fixture.request()));
+    verify(gateway,times(2)).periodicRead(key.tenant(),key.source(),"ONBOARDING","HEAD",query);
+    verify(gateway).periodicRead(key.tenant(),key.source(),"AUTHORIZATION","HEAD",query);
+    verify(slots,never()).reject(any(),any(),anyString());
+    verify(slots,never()).publish(any(),anyLong(),any());
+    verify(local,never()).retain(any(),anyBoolean());
+  }
+
+  @Test void quotaReplayComparesLoadByValueAndPreservesOtherFields() {
+    var original=Map.<String,Object>of("quota",Map.of("estimatedLoad",1E+1,"limit",1),"commandKey","key");
+    var replay=Map.<String,Object>of("quota",Map.of("estimatedLoad",10,"limit",1),"commandKey","key");
+    assertEquals(normalizedQuota(original),normalizedQuota(replay));
+    assertNotEquals(normalizedQuota(original),normalizedQuota(
+        Map.of("quota",Map.of("estimatedLoad",11,"limit",1),"commandKey","key")));
+    assertNotEquals(normalizedQuota(original),normalizedQuota(
+        Map.of("quota",Map.of("estimatedLoad",10,"limit",1.0),"commandKey","key")));
+    assertNotEquals(normalizedQuota(original),normalizedQuota(
+        Map.of("quota",replay.get("quota"),"commandKey","changed")));
+  }
+
+  private static Map<String,Object> normalizedQuota(Map<String,Object> receipt) {
+    // jsonb may render an exponent as an integer. Preserve every other field and type.
+    var copy=new HashMap<>(receipt);
+    var quota=new HashMap<Object,Object>((Map<?,?>)receipt.get("quota"));
+    var load=(Number)quota.get("estimatedLoad");
+    quota.put("estimatedLoad",new BigDecimal(load.toString()).stripTrailingZeros());
+    copy.put("quota",quota);
+    return copy;
+  }
+
+  @FunctionalInterface
+  private interface DatabaseScenario {
+    void run(DriverManagerDataSource ds,JdbcClient db,TransactionTemplate tx,Map<String,Object> params) throws Exception;
+  }
+
+  private void withDatabase(DatabaseScenario scenario) throws Exception {
     var url=System.getenv("OUF_ONB_DB_URL");
     var user=System.getenv("OUF_ONB_DB_USER");
     var password=System.getenv("OUF_ONB_DB_PASSWORD");
@@ -301,14 +364,21 @@ class RowPeriodicProjectionTest {
         var ds=new DriverManagerDataSource(isolated,user,password);
         var db=JdbcClient.create(ds);
         var tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
-        var profile=UUID.randomUUID();
-        var params=tx.execute(status->seed(db,profile));
-        tx.executeWithoutResult(status->{
-          quotaReopen(db,tx,params);
-          status.setRollbackOnly();
-        });
+        var params=tx.execute(status->seed(db,UUID.randomUUID()));
+        scenario.run(ds,db,tx,params);
+      } finally { sql.execute("drop database "+name+" with (force)"); }
+    }
+  }
+
+  @Test void databaseQuotaReopenAndReplay() throws Exception {
+    withDatabase((ds,db,tx,params)->quotaReopen(db,tx,params));
+  }
+
+  @Test void databaseRestartRaceLostRepliesAndSuccessor() throws Exception {
+    withDatabase((ds,db,tx,params)->{
+        var profile=(UUID)params.get("profile");
         confirmCadence(db,params);
-        Flyway.configure().dataSource(isolated,user,password).schemas("ouf_onboarding")
+        Flyway.configure().dataSource(ds).schemas("ouf_onboarding")
             .defaultSchema("ouf_onboarding").load().migrate();
         var journal=lostPreflight(db,profile,params);
         var pub=uuid(text(first,"publicationId"));
@@ -357,7 +427,10 @@ class RowPeriodicProjectionTest {
               return discordant;
             }
             case 3 -> throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null,"HEAD_DENIED",null,null);
-            case 5 -> {
+            case 4 -> {
+              return head.get().deepCopy().put("partitionKey","other");
+            }
+            case 6 -> {
               reading.countDown();
               assertTrue(release.await(20,TimeUnit.SECONDS));
             }
@@ -371,6 +444,11 @@ class RowPeriodicProjectionTest {
         ((ObjectNode)denied.get("lot")).put("lotId",UUID.randomUUID().toString()).put("ingestionRunId",UUID.randomUUID().toString());
         denied.put("commandHash",hash(command(denied.get("lot"))));
         assertThrows(SourceApiFetchPort.Failure.class,()->post.periodicGrant(actor,key.source(),denied));
+        assertThrows(SecurityException.class,()->post.periodicGrant(actor,key.source(),request));
+        assertEquals("PENDING",db.sql("select state from ouf_onboarding.row_periodic_attempt where request_hash=:hash")
+            .param("hash",hash(request)).query(String.class).single());
+        assertEquals("ROW_SLOT_CONFLICT",assertThrows(DomainFailure.class,
+            ()->post.periodicGrant(actor,key.source(),replacement)).code());
         assertTrue(store.current(key).isEmpty());
         try (var pool=Executors.newVirtualThreadPerTaskExecutor()) {
           var lost=pool.submit(()->{
@@ -441,8 +519,7 @@ class RowPeriodicProjectionTest {
         var other=new SourceApiCadence.RunReceipt(pub,receipt.publicationRef(),cadence.receipt(),
             uuid(text(next.get("lot"),"ingestionRunId")),cadence.position(),true,true);
         assertThrows(DomainFailure.class,()->api.observeRun(key.tenant(),key.source(),other,()->{}));
-      } finally { sql.execute("drop database "+name+" with (force)"); }
-    }
+    });
   }
 
   private RowPeriodicPreflight lostPreflight(JdbcClient db,UUID profileId,Map<String,Object> params) throws Exception {
@@ -580,7 +657,8 @@ class RowPeriodicProjectionTest {
     var accepted=api.set(human,practice,"unit",key.source(),version,1,"PT10M",next,"corrected");
     assertEquals("TIME_ZERO_CONFIRMATION_REQUIRED",accepted.get("state"));
     assertEquals(accepted,api.set(human,practice,"unit",key.source(),version,1,"PT10M",next,"replay"));
-    assertEquals(refused,api.set(human,practice,"unit",key.source(),version,1,"PT1M",initial,"replay"));
+    var replay=api.set(human,practice,"unit",key.source(),version,1,"PT1M",initial,"replay");
+    assertEquals(normalizedQuota(refused),normalizedQuota(replay));
   }
 
   private void enrich(ObjectNode bare,Map<String,Object> params) {
