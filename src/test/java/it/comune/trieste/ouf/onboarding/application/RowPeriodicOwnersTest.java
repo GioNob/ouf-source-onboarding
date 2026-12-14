@@ -150,16 +150,39 @@ class RowPeriodicOwnersTest {
     var head=JSON.createObjectNode();
     head.set("scope",basis.facts().get("scope"));
     head.set("partitionKey",basis.request().at("/lot/partitionKey"));
-    doThrow(new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null))
-        .when(gateway).periodicExchange(key.tenant(),key.source(),"AUTHORIZATION","HEAD",head);
+    var denied=assertThrows(SourceApiFetchPort.Failure.class,()->RowControlGateway.periodicError(403,List.of(),true));
+    doThrow(denied).when(gateway).periodicExchange(key.tenant(),key.source(),"AUTHORIZATION","HEAD",head);
     doAnswer(call->{
       try { return call.<Supplier<?>>getArgument(3).get(); }
       catch (SourceApiFetchPort.Failure failure) {
         verify(evidence).invalidate(key,"AUTHORIZATION","HEAD",hash(head));
+        verify(slots).reject(key,basis,"HEAD_DENIED");
         throw new StoppedAfterVeto();
       }
     }).when(recovery).fetch(anyString(),anyString(),anyString(),any());
     assertThrows(StoppedAfterVeto.class,this::issue);
+    verify(slots,never()).publish(any(),anyLong(),any());
+  }
+
+  @Test void headConflictReleasesOnlyTheAttemptWithoutVetoingTheQuery() {
+    var conflict=assertThrows(SourceApiFetchPort.Failure.class,()->RowControlGateway.periodicError(409,List.of(),true));
+    doThrow(conflict)
+        .when(gateway).periodicExchange(anyString(),anyString(),eq("AUTHORIZATION"),eq("HEAD"),any());
+    assertEquals(409,assertThrows(DomainFailure.class,this::issue).status().value());
+    verify(slots).reject(key,basis,"HEAD_CONFLICT");
+    verify(evidence,never()).invalidate(any(),anyString(),anyString(),anyString());
+    verify(slots,never()).publish(any(),anyLong(),any());
+  }
+
+  @Test void replayedDenialCannotRejectAnotherReservation() {
+    var recovery=mock(SourceApiRecovery.class);
+    useRecovery(recovery);
+    doAnswer(call->call.<Supplier<?>>getArgument(3).get()).when(recovery).fetch(anyString(),anyString(),anyString(),any());
+    doThrow(new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null))
+        .when(recovery).fetch(anyString(),anyString(),eq(RowControlGateway.recoveryResource("HEAD",key.source())),any());
+    assertThrows(SourceApiFetchPort.Failure.class,this::issue);
+    verify(slots,never()).reject(any(),any(),anyString());
+    verify(evidence,never()).invalidate(any(),anyString(),anyString(),anyString());
     verify(slots,never()).publish(any(),anyLong(),any());
   }
 
@@ -383,7 +406,7 @@ class RowPeriodicOwnersTest {
       for (int n=0;n<2;n++) {
         useRecovery(new SourceApiRecovery(db,transactions,registry));
         var paused=assertThrows(DomainFailure.class,()->gateway.periodicRead(key.tenant(),key.source(),
-            "ONBOARDING","INSTALLED",query,()->1L,()->fail("502 must not veto")));
+            "ONBOARDING","INSTALLED",query,()->1L,failure->fail("502 must not veto")));
         assertEquals(503,paused.status().value());
         assertEquals(true,paused.properties().get("retryable"));
         if (n==0) assertEquals(120L,paused.properties().get("retryAfter"));
@@ -456,7 +479,9 @@ class RowPeriodicOwnersTest {
         grants.add(new Grant("deny",capability,key.tenant(),null,I,null,from.plusSeconds(1800),expiry,constraints));
       }
       var descriptor=new CapabilityDescriptor(capability,"READ",capability,Set.of(PrincipalContext.ActorType.SERVICE));
-      var policy=new PolicyBundle("test",1,from,List.of(descriptor),grants);
+      var post=new CapabilityDescriptor(POST,"COMMAND",POST,Set.of(PrincipalContext.ActorType.SERVICE));
+      grants.add(new Grant("request",POST,key.tenant(),null,I,null,from,expiry,null));
+      var policy=new PolicyBundle("test",1,from,List.of(descriptor,post),grants);
       if (deny) {
         var resource=new it.comune.trieste.ouf.authorization.ResourceContext("published-configuration",key.source(),
             key.tenant(),null,Map.of("sourceRef",key.source(),"module","ONBOARDING"));
@@ -649,7 +674,7 @@ class RowPeriodicOwnersTest {
       var archive=new RowPeriodicEvidence(db,registry,I,U);
       var recovered=gateway.periodicRead(key.tenant(),key.source(),"ONBOARDING","INSTALLED",query,
           ()->transactions.execute(status->archive.beginProbe(key,"ONBOARDING","INSTALLED")),
-          ()->fail("unexpected veto"));
+          failure->fail("unexpected veto"));
       assertEquals(job,recovered.response());
       assertEquals(4L,recovered.generation());
       assertEquals(0,db.sql("select count(*) from ouf_onboarding.api_fetch_recovery").query(Integer.class).single());

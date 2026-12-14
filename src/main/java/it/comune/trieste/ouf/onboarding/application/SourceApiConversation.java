@@ -47,6 +47,7 @@ public class SourceApiConversation {
   private final ObjectProvider<SourceApiCadence> cadence;
   @org.springframework.beans.factory.annotation.Autowired private ObjectProvider<SourceApiSchemaNotices> schemaNotices;
   private final boolean enabled;
+  @Value("${ouf.onboarding.row-control.periodic-enabled:false}") private boolean periodic;
   private final String publicOrigin;
 
   SourceApiConversation(JdbcClient db, TransactionTemplate tx, ObjectMapper json, CanonicalHash hashes,
@@ -121,7 +122,18 @@ public class SourceApiConversation {
     boolean scanContinues = candidates.size() == 65;
     if (visible.isEmpty() && !scanContinues) return answer("EMPTY", "SOURCE_API_ENDPOINT_REQUIRED", Map.of(),
         input("SOURCE_API_ENDPOINT_REQUIRED", REGISTER_TOOL, "Qual è l’endpoint pubblico? Non incollare credenziali in chat."));
-    if (visible.size() == 1 && after == null && !scanContinues) return observe(p, visible.getFirst());
+    if (visible.size() == 1 && after == null && !scanContinues) {
+      var only=visible.getFirst();
+      boolean needsChoice=periodic && db.sql("""
+          select exists(select from ouf_onboarding.row_model_history h
+            join ouf_onboarding.api_conversation_selection s on s.practice_id=h.practice_id
+              and s.profile_id::text=h.material::jsonb#>>'{model,source,unitProfileRef,profileId}'
+            where h.practice_id=:p and h.tenant_id=:t and s.completed_at is null
+              and h.material::jsonb#>>'{model,contract}'=:contract
+              and h.material::jsonb#>>'{model,source,mode}'='SCHEMA')
+          """).param("p",id(only)).param("t",p.tenantId()).param("contract",RowV2.CONTRACT).query(Boolean.class).single();
+      if (!needsChoice) return observe(p, only);
+    }
     boolean more = visible.size() == 4 || scanContinues;
     var rows = visible.subList(0, Math.min(visible.size(),3)).stream()
         .map(r -> Map.of("practiceRef", id(r).toString(), "state", r.get("credential_state"))).toList();
@@ -563,7 +575,7 @@ public class SourceApiConversation {
       fields.put("unitProfileRef", pin);
       var review = reviews.readApiConversation(p, source, profile);
       if (review.isPresent() && !(Boolean.TRUE.equals(entry.get("already_bound")) && "ACTIVE".equals(review.get().get("state"))))
-        return reviewView(fields, review.get());
+        return reviewView(p,fields, review.get());
       return unitRequired(row, entry, Map.of("unitProfileRef", pin, "selection", fields.get("selection"), "selectionCount", visible.size()));
     }
     var state = ((int)entry.get("ordinal")) == 0 ? "COLLECTION_SELECTED" : "NEXT_COLLECTION";
@@ -582,15 +594,40 @@ public class SourceApiConversation {
     return answer(state, reason, fields, call(SourceApiNext.PREPARE, complete, reason, "Prepara la collezione corrente."));
   }
 
-  private Map<String,Object> reviewView(Map<String,Object> fields, Map<String,Object> review) {
+  private Map<String,Object> reviewView(PrincipalContext p,Map<String,Object> fields, Map<String,Object> review) {
     for (var name : List.of("onboardingVersionId", "configurationHash", "analysisId", "reviewUrl", "expiresAt")) {
       if (review.get(name) != null) fields.put(name, review.get(name).toString());
     }
     fields.put("expectedVersion", review.get("lockVersion"));
     if (review.get("challengeId") != null) fields.put("reviewUrl", publicUrl(ROOT + "/review/" + review.get("challengeId")));
     return switch ((String)review.get("state")) {
-      case "APPROVED" -> answer("CADENCE_REQUIRED", "SOURCE_API_CADENCE_REQUIRED", fields,
-          input("SOURCE_API_CADENCE_REQUIRED", "source.api.cadence.set", "Ogni quanto vuoi acquisire questa collezione?"));
+      case "APPROVED" -> {
+        var intent="cadence:"+fields.get("practiceRef")+":"+fields.get("onboardingVersionId")+":"+fields.get("expectedVersion");
+        var initial=UUID.nameUUIDFromBytes(intent.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        // Follow only the retained quota replies for this exact review. UNION also fences a cyclic chain.
+        var key=db.sql("""
+            with recursive keys(next_key) as (
+              select :key::uuid
+              union
+              select (c.receipt->>'commandKey')::uuid from keys k
+              join ouf_onboarding.api_conversation_command c on c.command_key=k.next_key
+              where c.tenant_id=:t and c.subject_id=:u and c.practice_id=:id
+                and c.receipt->>'state'='QUOTA_EXCEEDED' and c.receipt->>'sourceId'=:s
+                and c.receipt->>'collection'=:c and c.receipt->>'onboardingVersionId'=:v
+                and c.receipt->>'expectedVersion'=:expected
+            )
+            select next_key from keys k where not exists (
+              select 1 from ouf_onboarding.api_conversation_command used
+              where used.tenant_id=:t and used.subject_id=:u and used.command_key=k.next_key)
+            """).param("key",initial).param("id",UUID.fromString((String)fields.get("practiceRef")))
+            .param("t",p.tenantId()).param("u",p.subjectId()).param("s",fields.get("sourceId"))
+            .param("c",fields.get("collection")).param("v",fields.get("onboardingVersionId"))
+            .param("expected",fields.get("expectedVersion").toString()).query(UUID.class).optional()
+            .orElseThrow(()->conflict("ONB_COMMAND_KEY_CONFLICT"));
+        fields.put("commandKey",key.toString());
+        yield answer("CADENCE_REQUIRED", "SOURCE_API_CADENCE_REQUIRED", fields,
+            input("SOURCE_API_CADENCE_REQUIRED", "source.api.cadence.set", "Ogni quanto vuoi acquisire questa collezione?"));
+      }
       case "IN_REVIEW" -> Boolean.TRUE.equals(review.get("humanReviewPending"))
           ? answer("REVIEW_PENDING", "SOURCE_REVIEW", fields,
               waitStep(fields, "APPROVE_OR_REJECT", "SOURCE_REVIEW", "Esamina la proposta di attribuzione nella THS."))

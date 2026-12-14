@@ -33,11 +33,12 @@ final class RowPeriodicOwners {
     }
   }
 
-  // Task 59 owns P and the current slot. Local reads and compare-and-publish participate in our transaction.
+  // Local reads and compare-and-publish participate in the owner's transaction.
   // current must remain readable for denials even when new admissions are disabled.
   interface Slots {
     Optional<ObjectNode> current(Key key);
     Basis reserved(Key key,ObjectNode request);
+    void reject(Key key,Basis basis,String reason);
     boolean publish(Key key,long expectedVersion,ObjectNode pair);
   }
 
@@ -103,6 +104,8 @@ final class RowPeriodicOwners {
     var key=new Key(actor.tenantId(),source,hash(scope).substring(7));
     caller(actor,key,reader,"ouf.onboarding.lot-grant.request");
     bound(key,scope);
+    validateRequest(frozen,Instant.MAX);
+    if (instant(frozen,"dueAt").isAfter(clock.instant())) throw SourceApiConversation.conflict("ROW_SLOT_FUTURE");
     return verify(actor,key,frozen,null,null);
   }
 
@@ -147,6 +150,7 @@ final class RowPeriodicOwners {
       throw new SecurityException();
     var o=new PublicationOwner();
     var a=new AuthorizationOwner();
+    if (get==null) evidence.authorizeRequest(actor,key);
     var beforeO=o.snapshotBeforeRead(key,request);
     var beforeA=a.snapshotBeforeRead(key,request);
     check(beforeO.basis().equals(beforeA.basis()) && beforeO.local().equals(beforeA.local())
@@ -162,6 +166,7 @@ final class RowPeriodicOwners {
     var readers=evidence.current(key,beforeO.basis());
     ObjectNode result=tx.execute(status->{
       evidence.lock(key);
+      if (get==null) evidence.authorizeRequest(actor,key);
       o.recheck(key,request,beforeO,first);
       a.recheck(key,request,beforeA,second);
       var store=slots.orElseThrow(SecurityException::new);
@@ -237,22 +242,35 @@ final class RowPeriodicOwners {
     var basis=snapshot.basis();
     var facts=basis.facts();
     var local=snapshot.local();
-    var installed=probe(key,producer,"INSTALLED",snapshot.installed());
+    var installed=probe(key,producer,"INSTALLED",snapshot.installed(),null);
     var proof=installed.response();
     verifyJob(proof,facts,snapshot.installed().get("attestationRef"));
     var input=new Input(facts,local.archive(),basis.request(),basis.slot(),producer==ONBOARDING?proof:null,
         producer==AUTHORIZATION?proof:null,local.history(),basis.profile(),basis.listChanges());
     var draft=prepareOwner(input,reader,clock.instant(),producer);
-    var head=probe(key,producer,"HEAD",snapshot.head());
-    if (get==null) verifyHead(basis.request(),head.response(),false,Optional.empty());
-    return new Approval(producer,hash(basis.request()),snapshot.binding(),proof.deepCopy(),head.response().deepCopy(),draft,
-        installed.generation(),head.generation());
+    var headProbe=probe(key,producer,"HEAD",snapshot.head(),get==null?basis:null);
+    var head=headProbe.response();
+    if (get==null && !canonical(basis.request().get("base")).equals(canonical(head))) {
+      // Unknown/malformed responses and identity drift are not evidence of a definitive rejection.
+      validateBase(head);
+      bound(key,head.required("scope"));
+      if (!snapshot.head().required("partitionKey").equals(head.required("partitionKey"))) throw new SecurityException();
+      tx.executeWithoutResult(status->slots.orElseThrow().reject(key,basis,"HEAD_CONFLICT"));
+      throw SourceApiConversation.conflict("ROW_HEAD_CONFLICT");
+    }
+    return new Approval(producer,hash(basis.request()),snapshot.binding(),proof.deepCopy(),head.deepCopy(),draft,
+        installed.generation(),headProbe.generation());
   }
 
-  private RowControlGateway.Probe probe(Key key,Producer producer,String operation,ObjectNode query) {
+  private RowControlGateway.Probe probe(Key key,Producer producer,String operation,ObjectNode query,Basis pending) {
     return gateway.periodicRead(key.tenant(),key.source(),producer.name(),operation,query.deepCopy(),
         ()->tx.execute(status->evidence.beginProbe(key,producer.name(),operation)),
-        ()->tx.executeWithoutResult(status->evidence.invalidate(key,producer.name(),operation,hash(query))));
+        failure->tx.executeWithoutResult(status->{
+          if ("SOURCE_ADMISSION_DENIED".equals(failure.code()))
+            evidence.invalidate(key,producer.name(),operation,hash(query));
+          if (pending!=null && failure.reason()!=null)
+            slots.orElseThrow().reject(key,pending,failure.reason());
+        }));
   }
 
   // Only an existing GET can follow the same promotion. U and the immutable local COMPLETE must agree.

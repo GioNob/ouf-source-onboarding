@@ -12,6 +12,7 @@ import java.nio.file.*;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -31,9 +32,12 @@ final class RowControlGateway implements RowDelivery.Channel {
   private final JwtDecoder decoder;
   private final String issuer,audience;
   private final Map<Key,Route> routes=new HashMap<>();
+  private final Map<Key,RowPeriodicGrant.Profile> profiles=new HashMap<>();
   private final Map<Key,java.security.cert.X509Certificate> periodicCertificates=new HashMap<>();
   private final RowDelivery delivery,lots;
   @org.springframework.beans.factory.annotation.Autowired(required=false) private RowLotCommands.Owner owner;
+  @org.springframework.beans.factory.annotation.Autowired
+  private org.springframework.beans.factory.ObjectProvider<RowPeriodicPreflight> periodic;
   @org.springframework.beans.factory.annotation.Autowired private SourceApiRecovery recovery;
   private final Set<String> busy=ConcurrentHashMap.newKeySet();
   private static final Set<Integer> TRANSIENT_STATUSES=Set.of(408,429,502,503,504);
@@ -64,7 +68,7 @@ final class RowControlGateway implements RowDelivery.Channel {
     var clients=new HashMap<String,HttpClient>();
     var keysSeen=new HashSet<String>();
     for (var item:profile.get("routes")) {
-      require(item.isObject() && (item.size()==10 || item.size()==11),"ROW_ROUTE");
+      require(item.isObject(),"ROW_ROUTE");
       for (String field:List.of("tenant","sourceId","producer","recipient","operation","url","clientId",
           "sslBundle","tokenFile","scope"))
         require(item.path(field).isTextual() && !item.path(field).asText().isBlank(),"ROW_ROUTE");
@@ -73,9 +77,16 @@ final class RowControlGateway implements RowDelivery.Channel {
       Key key=new Key(item.get("tenant").asText(),item.get("sourceId").asText(),producer,recipient,operation);
       var token=Path.of(item.get("tokenFile").asText()).toRealPath();
       var post=endpoint(item.get("url").asText());
-      boolean read=Set.of("CHECK","DISTINCT","INSTALLED","HEAD").contains(operation);
-      var lookup=read?null:endpoint(item.required("lookupUrl").asText());
-      require(item.size()==(read?10:11) && (!read || !item.has("lookupUrl")),"ROW_ROUTE");
+      boolean preflight="PREFLIGHT".equals(operation);
+      boolean direct=preflight || Set.of("CHECK","DISTINCT","INSTALLED","HEAD").contains(operation);
+      var lookup=direct?null:endpoint(item.required("lookupUrl").asText());
+      require(item.size()==(preflight?13:direct?10:11) && (!direct || !item.has("lookupUrl")),"ROW_ROUTE");
+      if (preflight) {
+        String fetch=RowPeriodicGrant.text(item,"fetchScope");
+        require(fetch.matches("\\S+"),"ROW_ROUTE");
+        profiles.put(key,new RowPeriodicGrant.Profile(item.get("clientId").textValue(),
+            RowPeriodicGrant.digest(item,"gatewayCertificateSha256"),fetch,RowPeriodicGrant.instant(item,"policyUntil")));
+      }
       validate(key,post,lookup,item.get("scope").asText());
       for (var identity:List.of("tls:"+bundle,"token:"+token,"client:"+item.get("clientId").asText()))
         require(owners.putIfAbsent(identity,operation)==null,"ROW_IDENTITY");
@@ -93,7 +104,7 @@ final class RowControlGateway implements RowDelivery.Channel {
             String publicKey=Base64.getEncoder().encodeToString(certificate.getPublicKey().getEncoded());
             require(keysSeen.add(publicKey),"ROW_IDENTITY");
             ((ObjectNode)fingerprint).put("publicKey",publicKey);
-            if (Set.of("INSTALLED","HEAD").contains(operation)) {
+            if (Set.of("PREFLIGHT","INSTALLED","HEAD").contains(operation)) {
               periodicCertificates.put(key,certificate);
               ((ObjectNode)fingerprint).put("certificateSha256",HexFormat.of().formatHex(
                   java.security.MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded())));
@@ -122,6 +133,11 @@ final class RowControlGateway implements RowDelivery.Channel {
     String actor=from.toLowerCase(Locale.ROOT);
     String expected;
     switch (key.operation) {
+      case "PREFLIGHT" -> {
+        require(to.equals("ingestion") && lookup==null,"ROW_ROUTE");
+        base+="lot-preflights";
+        expected="ouf.ingestion.lot-preflight.write";
+      }
       case "INSTALLED","HEAD" -> {
         base+=("HEAD".equals(key.operation)?"lot-head/":"mapping-compatibility/installed/")+from;
         expected="ouf.udp.lot."+actor+"."+key.operation.toLowerCase(Locale.ROOT)+".read";
@@ -161,6 +177,37 @@ final class RowControlGateway implements RowDelivery.Channel {
     }
   }
 
+  record PreflightRoute(RowPeriodicGrant.Profile profile,String binding) {}
+
+  PreflightRoute preflightRoute(String tenant,String source) {
+    var key=new Key(tenant,source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT");
+    var profile=profiles.get(key);
+    if (profile==null || !profile.policyUntil().isAfter(java.time.Instant.now())) throw new SecurityException();
+    var pins=JSON.createArrayNode();
+    for (String producer:List.of("ONBOARDING","AUTHORIZATION")) pins.add(periodicBinding(tenant,source,producer));
+    routes.values().stream().filter(r->tenant.equals(r.key.tenant) && source.equals(r.key.source))
+        .map(Route::fingerprint).sorted().forEach(pins::add);
+    return new PreflightRoute(profile,hash(pins));
+  }
+
+  void deliverPreflight(String tenant,String source,ObjectNode facts,java.util.function.BooleanSupplier valid) {
+    if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+      throw new IllegalStateException("ROW_PREFLIGHT_TX");
+    var route=Objects.requireNonNull(routes.get(new Key(tenant,source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT")));
+    var digest=hash(facts);
+    recovery.fetch(tenant,"row-periodic:ONBOARDING","PREFLIGHT:"+digest,()->{
+      try {
+        var ack=send(route,route.post,digest,facts,65536,4096,valid);
+        require(ack.size()==1 && digest.equals(ack.path("preflightHash").textValue()),"ROW_PREFLIGHT_ACK");
+        return digest;
+      } catch (RowDelivery.Transient e) {
+        throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
+      } catch (SecurityException denied) {
+        throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
+      } catch (RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
+    });
+  }
+
   String periodicBinding(String tenant,String source,String producer) {
     requireRoutes(tenant,source);
     var pins=JSON.createArrayNode();
@@ -178,7 +225,7 @@ final class RowControlGateway implements RowDelivery.Channel {
   record Probe(ObjectNode response,long generation) {}
 
   Probe periodicRead(String tenant,String source,String producer,String operation,ObjectNode query,
-      LongSupplier beginProbe,Runnable onDenied) {
+      LongSupplier beginProbe,Consumer<SourceApiFetchPort.Failure> onRejected) {
     if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
       throw new IllegalStateException("ROW_PROOF_TX");
     require(Set.of("INSTALLED","HEAD").contains(operation),"ROW_ROUTE");
@@ -193,11 +240,13 @@ final class RowControlGateway implements RowDelivery.Channel {
         } catch (SourceApiFetchPort.Failure classified) {
           // Commit the immutable veto before finish can remove the lease. A failure to persist
           // must escape without settling it. A replayed recovery error is not a new U response.
-          if ("SOURCE_ADMISSION_DENIED".equals(classified.code())) onDenied.run();
+          if ("SOURCE_ADMISSION_DENIED".equals(classified.code())) onRejected.accept(classified);
           throw classified;
         } catch (RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
       });
     } catch (SourceApiFetchPort.Failure failure) {
+      // Only a fresh HEAD conflict that survived recovery settlement can release the attempt.
+      if ("HEAD_CONFLICT".equals(failure.reason())) onRejected.accept(failure);
       throw periodicFailure(failure);
     }
   }
@@ -214,13 +263,19 @@ final class RowControlGateway implements RowDelivery.Channel {
 
   // Classify before settlement so transient statuses keep the existing finite budget.
   static void periodicError(int status,List<String> retryAfter) {
+    periodicError(status,retryAfter,false);
+  }
+
+  static void periodicError(int status,List<String> retryAfter,boolean confirmedHead) {
     if (TRANSIENT_STATUSES.contains(status))
       throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",
           Duration.ofSeconds(retrySeconds(retryAfter)));
     switch (status) {
       case 400 -> throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
-      case 403 -> throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
-      case 409 -> throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
+      case 403 -> throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null,
+          confirmedHead?"HEAD_DENIED":null,null,null);
+      case 409 -> throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null,
+          confirmedHead?"HEAD_CONFLICT":null,null,null);
       case 413 -> throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_TOO_LARGE",null);
       default -> throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null);
     }
@@ -265,17 +320,25 @@ final class RowControlGateway implements RowDelivery.Channel {
     if (body.has("candidate")) {
       var candidate=body.required("candidate");
       RowGateway.verify(candidate.at("/evidence/attestations"),candidate.required("mapping"));
+      if ("SCHEMA".equals(candidate.at("/mapping/source/mode").textValue())) {
+        return periodic.getObject().currentInstall(body) && (owner==null || owner.current(body.deepCopy()));
+      }
       return owner!=null && owner.current(body.deepCopy());
     }
     return true;
   }
 
   ObjectNode check(String tenant,String source,String recipient,String operation,ObjectNode body) {
+    return check(tenant,source,recipient,operation,body,()->true);
+  }
+
+  ObjectNode check(String tenant,String source,String recipient,String operation,ObjectNode body,
+                   java.util.function.BooleanSupplier valid) {
     require(Set.of("CHECK","DISTINCT").contains(operation),"ROW_ROUTE");
     var key=new Key(tenant,source,"ONBOARDING",recipient,operation);
     var route=Objects.requireNonNull(routes.get(key));
     return recovery.fetch(tenant,"row-model:"+recipient,operation+":"+hash(JSON.valueToTree(source)),()->{
-      try { return send(route,route.post,hash(body),body,MAX_BYTES,MAX_BYTES,()->true); }
+      try { return send(route,route.post,hash(body),body,MAX_BYTES,MAX_BYTES,valid); }
       catch (RowDelivery.Transient e) {
         throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
       } catch (RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
@@ -315,22 +378,25 @@ final class RowControlGateway implements RowDelivery.Channel {
           .header("Accept","application/json").header("Content-Type","application/json")
           .header("Authorization","Bearer "+token);
       if (id!=null) builder.header("Idempotency-Key",id);
-      else builder.header("Cache-Control","no-store");
+      boolean periodic=periodicCertificates.containsKey(route.key);
+      if (periodic) builder.header("Cache-Control","no-store");
       var request=builder.POST(HttpRequest.BodyPublishers.ofByteArray(bytesOut)).build();
       if (!valid.getAsBoolean()) throw new SecurityException();
       var response=route.http.send(request,HttpResponse.BodyHandlers.ofInputStream());
       try (var in=response.body()) {
         require(response.sslSession().map(s->s.getLocalCertificates()).filter(c->c.length>0).isPresent(),"ROW_TLS");
-        if (id==null) require(response.sslSession().orElseThrow().getLocalCertificates()[0]
+        if (periodic) require(response.sslSession().orElseThrow().getLocalCertificates()[0]
             .equals(periodicCertificates.get(route.key)),"ROW_TLS");
         int status=response.statusCode();
-        if (id==null && status!=200) periodicError(status,response.headers().allValues("Retry-After"));
-        if (TRANSIENT_STATUSES.contains(status))
-          throw new RowDelivery.Transient(retrySeconds(response.headers().allValues("Retry-After")));
+        var retry=response.headers().allValues("Retry-After");
+        boolean noStore=periodic && response.headers().allValues("Cache-Control").stream()
+            .flatMap(v->Arrays.stream(v.split(","))).anyMatch(v->"no-store".equalsIgnoreCase(v.strip()));
+        // A 403 always vetoes the proof. Only a compliant HEAD can release a reservation.
+        if (id==null && status!=200) periodicError(status,retry,noStore && "HEAD".equals(route.key.operation));
+        if (TRANSIENT_STATUSES.contains(status)) throw new RowDelivery.Transient(retrySeconds(retry));
+        if (periodic) require(noStore,"ROW_RESPONSE");
         if (status==403) throw new SecurityException();
         require(status==200,"ROW_RESPONSE");
-        if (id==null) require(response.headers().allValues("Cache-Control").stream()
-            .flatMap(v->Arrays.stream(v.split(","))).anyMatch(v->"no-store".equalsIgnoreCase(v.strip())),"ROW_RESPONSE");
         var read=CompletableFuture.supplyAsync(()->{
           try { return in.readNBytes(responseLimit+1); } catch (IOException e) { throw new UncheckedIOException(e); }
         });
