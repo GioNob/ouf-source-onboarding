@@ -85,18 +85,55 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-
       - name: Drop cached Maven resolution failures
         run: find ~/.m2/repository -name '*.lastUpdated' -delete 2>/dev/null || true
-      - name: Compile, test and package
+      - name: Test installer Surefire checks
+        run: python -m unittest tests.test_installer_surefire
+      - name: Qualify installer startup and restart, test and package
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
+          set -euo pipefail
           bash scripts/install-authorization-sdk.sh
           export OUF_GATEWAY_PAIRWISE_ROOT="$PWD/.pairwise/permission-gateway"
+
+          # Only the path reaches Maven. The job service owns the roles for its lifetime.
+          export OUF_ONB_TEST_DB_PROPERTIES
+          OUF_ONB_TEST_DB_PROPERTIES=$(mktemp "$RUNNER_TEMP/onboarding-db.XXXXXXXX")
+          trap 'rm -f -- "$OUF_ONB_TEST_DB_PROPERTIES"' EXIT
+          migration_password=$(openssl rand -hex 32)
+          app_password=$(openssl rand -hex 32)
+          echo "::add-mask::$migration_password"
+          echo "::add-mask::$app_password"
+          docker exec -i "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U ouf_onboarding -d postgres <<SQL
+          BEGIN;
+          CREATE ROLE onb_install_migrator LOGIN NOSUPERUSER NOCREATEROLE CREATEDB PASSWORD '$migration_password';
+          CREATE ROLE onb_install_app LOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB PASSWORD '$app_password';
+          COMMIT;
+          SQL
+          cat > "$OUF_ONB_TEST_DB_PROPERTIES" <<PROPERTIES
+          url=jdbc:postgresql://127.0.0.1:5432/postgres
+          migrationUser=onb_install_migrator
+          migrationPassword=$migration_password
+          appUser=onb_install_app
+          appPassword=$app_password
+          PROPERTIES
+          unset migration_password app_password
+
           # Central v2 (predecessor builds): the default 30s of retry waits exhausted on HTTP 429.
           # Five retries with a 25s base and up to 20% jitter, within the existing build deadline.
           central_retry_interval=$((25000 + RANDOM % 5001))
-          timeout --signal=TERM --kill-after=30s 20m bash scripts/ci/package-container.sh \
-            -Daether.connector.http.retryHandler.count.central=5 \
-            "-Daether.connector.http.retryHandler.interval.central=$central_retry_interval" \
-            -Daether.connector.http.retryHandler.intervalMax.central=300000 \
-            clean verify
+          verify_suite() {
+            timeout --signal=TERM --kill-after=30s 20m bash scripts/ci/package-container.sh \
+              -Daether.connector.http.retryHandler.count.central=5 \
+              "-Daether.connector.http.retryHandler.interval.central=$central_retry_interval" \
+              -Daether.connector.http.retryHandler.intervalMax.central=300000 \
+              clean "$@"
+            python scripts/ci/check_installer_surefire.py
+          }
+          # Each run gets a new template0 database and must produce its own passing XML.
+          verify_suite -Dtest=OnboardingEmptyStartTest test
+          mkdir -p evidence/runtime
+          mv target/surefire-reports evidence/runtime/installer-surefire-reports
+          verify_suite verify
       - uses: actions/checkout@v4
         with:
           repository: GioNob/ouf-ingestion-runtime
@@ -214,6 +251,7 @@ jobs:
         with:
           name: source-onboarding-evidence-${{ github.run_id }}
           path: |
+            evidence/runtime/installer-surefire-reports/
             target/surefire-reports/
             authorization-sdk/target/surefire-reports/
             authorization-sdk/SOURCE_SHA256SUMS

@@ -38,7 +38,6 @@ import java.time.Duration;
 import java.util.*;
 import java.util.stream.StreamSupport;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.SpringApplication;
@@ -506,7 +505,6 @@ class OnboardingEmptyStartTest {
   }
 
   @Test
-  @EnabledIfEnvironmentVariable(named = "OUF_ONB_TEST_DB_PROPERTIES", matches = ".+")
   void emptySchemaThenRestartWithApplicationRoleAndMovedGateways(CapturedOutput output) throws Exception {
     try (var database = new InstallerDatabaseFixture();
          var first = new InstallerGatewayFixture(); var second = new InstallerGatewayFixture()) {

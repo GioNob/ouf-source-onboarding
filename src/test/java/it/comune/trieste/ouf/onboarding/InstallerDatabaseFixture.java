@@ -11,6 +11,7 @@ import java.sql.Statement;
 import java.util.Properties;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Assumptions;
 
 /** Dedicated local test cluster. Only the freshly created database receives migrations and grants. */
 final class InstallerDatabaseFixture implements AutoCloseable {
@@ -20,7 +21,16 @@ final class InstallerDatabaseFixture implements AutoCloseable {
   final String appUser;
 
   InstallerDatabaseFixture() throws Exception {
-    try (var stream = Files.newInputStream(Path.of(System.getenv("OUF_ONB_TEST_DB_PROPERTIES")))) {
+    String path = System.getenv("OUF_ONB_TEST_DB_PROPERTIES");
+    if (path == null || path.isBlank()) {
+      String ci = System.getenv("CI");
+      if ("true".equalsIgnoreCase(System.getenv("GITHUB_ACTIONS"))
+          || "true".equalsIgnoreCase(ci) || "1".equals(ci)) {
+        throw new IllegalStateException("OUF_ONB_TEST_DB_PROPERTIES is required in CI");
+      }
+      Assumptions.abort("Local PostgreSQL fixture not configured (OUF_ONB_TEST_DB_PROPERTIES)");
+    }
+    try (var stream = Files.newInputStream(Path.of(path))) {
       config.load(stream);
     }
     String control = config.getProperty("url");
