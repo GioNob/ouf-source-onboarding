@@ -269,7 +269,7 @@ class RowPeriodicGrantTest {
     assertEquals(RowPeriodicGrant.prepare(input,READER,NOW).grantHash(),service.periodicDraft(actor,source,input,NOW).grantHash());
   }
 
-  private RowPeriodicGrant.Input input() { return input(archive -> {}); }
+  RowPeriodicGrant.Input input() { return input(archive -> {}); }
 
   private RowPeriodicGrant.Input input(Consumer<ObjectNode> change) {
     var p=obj(c8,"P").deepCopy();
