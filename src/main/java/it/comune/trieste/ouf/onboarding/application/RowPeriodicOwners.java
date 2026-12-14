@@ -41,7 +41,8 @@ final class RowPeriodicOwners {
     boolean publish(Key key,long expectedVersion,ObjectNode pair);
   }
 
-  record Approval(Producer producer,String requestHash,String binding,ObjectNode proof,ObjectNode head,Draft draft) {}
+  record Approval(Producer producer,String requestHash,String binding,ObjectNode proof,ObjectNode head,Draft draft,
+                  long installedGeneration,long headGeneration) {}
   record Snapshot(Basis basis,RowPeriodicEvidence.Local local,String binding,ObjectNode installed,ObjectNode head) {}
   private final TransactionTemplate tx;
   private final RowPeriodicEvidence evidence;
@@ -174,6 +175,8 @@ final class RowPeriodicOwners {
       var pair=confirm(first,second,clock.instant());
       if (evidence.refused(key,beforeO.basis(),beforeO.local(),readers)) return null;
       evidence.requireSettled(key);
+      evidence.requireCurrent(key,first);
+      evidence.requireCurrent(key,second);
       evidence.retain(first,get==null);
       evidence.retain(second,get==null);
       if (get==null && !store.publish(key,beforeO.basis().version(),pair.deepCopy())) throw new SecurityException();
@@ -234,18 +237,21 @@ final class RowPeriodicOwners {
     var basis=snapshot.basis();
     var facts=basis.facts();
     var local=snapshot.local();
-    var proof=probe(key,producer,"INSTALLED",snapshot.installed());
+    var installed=probe(key,producer,"INSTALLED",snapshot.installed());
+    var proof=installed.response();
     verifyJob(proof,facts,snapshot.installed().get("attestationRef"));
     var input=new Input(facts,local.archive(),basis.request(),basis.slot(),producer==ONBOARDING?proof:null,
         producer==AUTHORIZATION?proof:null,local.history(),basis.profile(),basis.listChanges());
     var draft=prepareOwner(input,reader,clock.instant(),producer);
     var head=probe(key,producer,"HEAD",snapshot.head());
-    if (get==null) verifyHead(basis.request(),head,false,Optional.empty());
-    return new Approval(producer,hash(basis.request()),snapshot.binding(),proof.deepCopy(),head.deepCopy(),draft);
+    if (get==null) verifyHead(basis.request(),head.response(),false,Optional.empty());
+    return new Approval(producer,hash(basis.request()),snapshot.binding(),proof.deepCopy(),head.response().deepCopy(),draft,
+        installed.generation(),head.generation());
   }
 
-  private ObjectNode probe(Key key,Producer producer,String operation,ObjectNode query) {
+  private RowControlGateway.Probe probe(Key key,Producer producer,String operation,ObjectNode query) {
     return gateway.periodicRead(key.tenant(),key.source(),producer.name(),operation,query.deepCopy(),
+        ()->tx.execute(status->evidence.beginProbe(key,producer.name(),operation)),
         ()->tx.executeWithoutResult(status->evidence.invalidate(key,producer.name(),operation,hash(query))));
   }
 

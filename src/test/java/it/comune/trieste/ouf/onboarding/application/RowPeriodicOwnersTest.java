@@ -298,11 +298,11 @@ class RowPeriodicOwnersTest {
             job,job.deepCopy(),local.history(),basis.profile(),basis.listChanges());
         var draft=RowPeriodicGrant.prepare(input,I,CLOCK.instant());
         var approval=new Approval(AUTHORIZATION,hash(basis.request()),hash(job),job,
-            (ObjectNode)basis.request().get("base"),draft);
+            (ObjectNode)basis.request().get("base"),draft,1,1);
         archive.retain(approval,true);
         archive.retain(approval,true);
         archive.retain(approval,false);
-        var drift=new Approval(AUTHORIZATION,approval.requestHash(),hash(c8.get("P")),job,approval.head(),draft);
+        var drift=new Approval(AUTHORIZATION,approval.requestHash(),hash(c8.get("P")),job,approval.head(),draft,1,1);
         assertThrows(IllegalArgumentException.class,()->archive.retain(drift,true));
         assertEquals(1,db.sql("select count(*) from ouf_onboarding.row_periodic_owner_proof").query(Integer.class).single());
         var sender=actor("iam","test.revoke");
@@ -368,7 +368,7 @@ class RowPeriodicOwnersTest {
   // Exercise the gateway's actual recovery boundary, replacing just the HTTP exchange.
   private void useRecovery(SourceApiRecovery recovery) {
     org.springframework.test.util.ReflectionTestUtils.setField(gateway,"recovery",recovery);
-    doCallRealMethod().when(gateway).periodicRead(anyString(),anyString(),anyString(),anyString(),any(),any());
+    doCallRealMethod().when(gateway).periodicRead(anyString(),anyString(),anyString(),anyString(),any(),any(),any());
   }
 
   @Test void badGatewayPausesTheSameReadAcrossRestart() throws Exception {
@@ -383,7 +383,7 @@ class RowPeriodicOwnersTest {
       for (int n=0;n<2;n++) {
         useRecovery(new SourceApiRecovery(db,transactions,registry));
         var paused=assertThrows(DomainFailure.class,()->gateway.periodicRead(key.tenant(),key.source(),
-            "ONBOARDING","INSTALLED",query,()->fail("502 must not veto")));
+            "ONBOARDING","INSTALLED",query,()->1L,()->fail("502 must not veto")));
         assertEquals(503,paused.status().value());
         assertEquals(true,paused.properties().get("retryable"));
         if (n==0) assertEquals(120L,paused.properties().get("retryAfter"));
@@ -400,7 +400,7 @@ class RowPeriodicOwnersTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings={"success","deny","denyWithUdpDrift","revision","403",
-      "crashBeforeVeto","crashAfterVeto","crashAfter403","withdraw","revocation"})
+      "crashBeforeVeto","takeoverBackoff","takeoverSettled","crashAfterVeto","crashAfter403","withdraw","revocation"})
   void realOwnersFenceLatePublication(String scenario) throws Exception {
     database((db,transactions,registry,owner)->{
       useRecovery(new SourceApiRecovery(db,transactions,registry) {
@@ -508,12 +508,16 @@ class RowPeriodicOwnersTest {
         var resume=new CountDownLatch(1);
         var afterFourthRead=new java.util.concurrent.atomic.AtomicBoolean();
         var denied=new java.util.concurrent.atomic.AtomicBoolean();
+        boolean takeover=scenario.startsWith("takeover");
+        boolean interrupted=takeover || "crashBeforeVeto".equals(scenario);
+        var unavailable=new java.util.concurrent.atomic.AtomicBoolean();
         doAnswer(call->{
           assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+          if (unavailable.getAndSet(false)) RowControlGateway.periodicError(502,List.of("120"));
           if (denied.get()) {
             try { RowControlGateway.periodicError(403,List.of()); }
             catch (SourceApiFetchPort.Failure failure) {
-              if ("crashBeforeVeto".equals(scenario)) throw new StoppedBeforeVeto();
+              if (interrupted) throw new StoppedBeforeVeto();
               throw failure;
             }
           }
@@ -537,13 +541,17 @@ class RowPeriodicOwnersTest {
           try {
             assertTrue(read.await(20,TimeUnit.SECONDS));
             switch (scenario) {
-              case "crashBeforeVeto" -> {
+              case "crashBeforeVeto","takeoverBackoff","takeoverSettled" -> {
                 denied.set(true);
                 assertThrows(StoppedBeforeVeto.class,()->second.issue(caller,key.source(),request));
                 denied.set(false);
                 assertEquals(1,db.sql("select count(*) from ouf_onboarding.api_fetch_recovery where fence is not null")
                     .query(Integer.class).single());
                 assertEquals(0,db.sql("select count(*) from ouf_onboarding.row_periodic_veto").query(Integer.class).single());
+                if (takeover) {
+                  unavailable.set(true);
+                  takeOver(db,transactions,registry,request,"takeoverSettled".equals(scenario));
+                }
               }
               case "403","crashAfterVeto","crashAfter403" -> {
                 denied.set(true);
@@ -582,21 +590,71 @@ class RowPeriodicOwnersTest {
             }
           } finally { resume.countDown(); }
           var error=assertThrows(ExecutionException.class,()->late.get(20,TimeUnit.SECONDS));
-          if ("crashBeforeVeto".equals(scenario))
-            assertEquals(503,assertInstanceOf(DomainFailure.class,error.getCause()).status().value());
-          else assertInstanceOf(SecurityException.class,error.getCause());
+          if (interrupted) {
+            var failure=assertInstanceOf(DomainFailure.class,error.getCause());
+            assertEquals(503,failure.status().value());
+            assertEquals("takeoverSettled".equals(scenario)?"ROW_PROBE_SUPERSEDED":"ROW_PROBE_PENDING",failure.code());
+          } else assertInstanceOf(SecurityException.class,error.getCause());
         }
       }
       useRecovery(new SourceApiRecovery(db,transactions,registry));
       var restarted=replica(db,registry,transactions);
-      if ("crashBeforeVeto".equals(scenario)) {
+      if ("takeoverSettled".equals(scenario)) {
+        verify(slots,never()).publish(any(),anyLong(),any());
+        assertEquals(0,proofCount(db));
+        assertTrue(restarted.issue(caller,key.source(),request).at("/grant/udpInstalled").booleanValue());
+        verify(slots).publish(any(),anyLong(),any());
+        assertEquals(2,proofCount(db));
+        return;
+      }
+      if ("crashBeforeVeto".equals(scenario) || "takeoverBackoff".equals(scenario)) {
         var waiting=assertThrows(DomainFailure.class,()->restarted.issue(caller,key.source(),request));
         assertEquals(503,waiting.status().value());
-        assertEquals(1,db.sql("select attempts from ouf_onboarding.api_fetch_recovery").query(Integer.class).single());
+        int attempts="takeoverBackoff".equals(scenario)?2:1;
+        assertEquals(attempts,db.sql("select attempts from ouf_onboarding.api_fetch_recovery").query(Integer.class).single());
+        assertEquals(attempts+1L,db.sql("""
+            select generation from ouf_onboarding.row_periodic_probe
+            where producer='ONBOARDING' and operation='INSTALLED'
+            """).query(Long.class).single());
       } else assertThrows(SecurityException.class,()->restarted.issue(caller,key.source(),request));
       verify(slots,never()).publish(any(),anyLong(),any());
       assertEquals(0,proofCount(db));
     });
+  }
+
+  private void takeOver(JdbcClient db,TransactionTemplate transactions,AuthorizationPolicyRegistry registry,
+      ObjectNode request,boolean settle) {
+    // Expire only the abandoned attempt. Keep the incident, deadline and consumed attempt.
+    var incident=db.sql("""
+        update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp()-interval '1 second'
+        where attempts=1 and fence is not null returning incident_id
+        """).query(UUID.class).single();
+    useRecovery(new SourceApiRecovery(db,transactions,registry));
+    var successor=replica(db,registry,transactions);
+    var retry=assertThrows(DomainFailure.class,()->successor.issue(actor(I,POST),key.source(),request));
+    assertEquals(503,retry.status().value());
+    assertEquals(120L,retry.properties().get("retryAfter"));
+    assertEquals(incident,db.sql("""
+        select incident_id from ouf_onboarding.api_fetch_recovery where attempts=2
+          and last_code='SOURCE_UNAVAILABLE' and fence is null and not paused and retry_at>clock_timestamp()
+        """).query(UUID.class).single());
+    if (settle) {
+      // Settle just this V52 read. No new grant or veto can mask a stale publication.
+      assertEquals(1,db.sql("""
+          update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp()-interval '1 second'
+          where incident_id=:id
+          """).param("id",incident).update());
+      var query=job.deepCopy();
+      query.remove("state");
+      var archive=new RowPeriodicEvidence(db,registry,I,U);
+      var recovered=gateway.periodicRead(key.tenant(),key.source(),"ONBOARDING","INSTALLED",query,
+          ()->transactions.execute(status->archive.beginProbe(key,"ONBOARDING","INSTALLED")),
+          ()->fail("unexpected veto"));
+      assertEquals(job,recovered.response());
+      assertEquals(4L,recovered.generation());
+      assertEquals(0,db.sql("select count(*) from ouf_onboarding.api_fetch_recovery").query(Integer.class).single());
+    }
+    assertEquals(0,db.sql("select count(*) from ouf_onboarding.row_periodic_veto").query(Integer.class).single());
   }
 
   private static int proofCount(JdbcClient db) {

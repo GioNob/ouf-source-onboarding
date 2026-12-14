@@ -12,6 +12,7 @@ import java.nio.file.*;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.LongSupplier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.ssl.SslBundles;
@@ -174,7 +175,10 @@ final class RowControlGateway implements RowDelivery.Channel {
   static String recoveryBinding(String producer) { return "row-periodic:"+producer; }
   static String recoveryResource(String operation,String source) { return operation+":"+hash(JSON.valueToTree(source)); }
 
-  ObjectNode periodicRead(String tenant,String source,String producer,String operation,ObjectNode query,Runnable onDenied) {
+  record Probe(ObjectNode response,long generation) {}
+
+  Probe periodicRead(String tenant,String source,String producer,String operation,ObjectNode query,
+      LongSupplier beginProbe,Runnable onDenied) {
     if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
       throw new IllegalStateException("ROW_PROOF_TX");
     require(Set.of("INSTALLED","HEAD").contains(operation),"ROW_ROUTE");
@@ -182,7 +186,8 @@ final class RowControlGateway implements RowDelivery.Channel {
     require(tenant.equals(scope.path("tenant").textValue()) && source.equals(scope.path("sourceId").textValue()),"ROW_ROUTE");
     try {
       return recovery.fetch(tenant,recoveryBinding(producer),recoveryResource(operation,source),()->{
-        try { return periodicExchange(tenant,source,producer,operation,query); }
+        long generation=beginProbe.getAsLong();
+        try { return new Probe(periodicExchange(tenant,source,producer,operation,query),generation); }
         catch (RowDelivery.Transient e) {
           throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
         } catch (SourceApiFetchPort.Failure classified) {

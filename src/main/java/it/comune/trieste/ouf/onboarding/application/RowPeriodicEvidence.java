@@ -9,9 +9,11 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry.CurrentRead;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry.ReaderAudit;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 /** Keep authenticated reader acquisition outside transactions. Lock policy then source as in revokeMapping. */
@@ -53,19 +55,40 @@ final class RowPeriodicEvidence {
         .param("p",producer).param("op",operation).param("q",queryHash).update();
   }
 
-  // Under the source lock, a concurrent 403 has either committed its veto or still owns
-  // a V52 attempt. Only check at publication: fresh probes must be able to resume recovery.
+  // Only an admitted V52 attempt advances the fence. Commit before contacting U.
+  long beginProbe(Key key,String producer,String operation) {
+    lockSource(key);
+    return db.sql("""
+        insert into ouf_onboarding.row_periodic_probe as probe(tenant_id,source_id,producer,operation,generation)
+        values(:t,:s,:p,:op,1)
+        on conflict(tenant_id,source_id,producer,operation) do update set generation=probe.generation+1
+        returning generation
+        """).param("t",key.tenant()).param("s",key.source()).param("p",producer).param("op",operation)
+        .query(Long.class).single();
+  }
+
+  // Under the source lock at publication, even a completed takeover must fence earlier proofs.
+  void requireCurrent(Key key,Approval approval) {
+    boolean current=db.sql("""
+        select count(*)=2 from ouf_onboarding.row_periodic_probe
+        where tenant_id=:t and source_id=:s and producer=:p
+          and ((operation='INSTALLED' and generation=:i) or (operation='HEAD' and generation=:h))
+        """).param("t",key.tenant()).param("s",key.source()).param("p",approval.producer().name())
+        .param("i",approval.installedGeneration()).param("h",approval.headGeneration()).query(Boolean.class).single();
+    if (!current) throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_PROBE_SUPERSEDED","Verifica superata");
+  }
+
+  // Every remaining V52 row blocks publication, including backoff without a fence.
+  // Fresh probes must still be able to resume recovery.
   void requireSettled(Key key) {
     boolean pending=db.sql("""
         select exists(select from ouf_onboarding.api_fetch_recovery
-          where tenant_id=:t and binding_ref in (:o,:a) and resource_key in (:i,:h)
-            and (fence is not null or paused))
+          where tenant_id=:t and binding_ref in (:o,:a) and resource_key in (:i,:h))
         """).param("t",key.tenant()).param("o",RowControlGateway.recoveryBinding("ONBOARDING"))
         .param("a",RowControlGateway.recoveryBinding("AUTHORIZATION"))
         .param("i",RowControlGateway.recoveryResource("INSTALLED",key.source()))
         .param("h",RowControlGateway.recoveryResource("HEAD",key.source())).query(Boolean.class).single();
-    if (pending) throw new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
-        org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"ROW_PROBE_PENDING","Verifica in corso di riconciliazione");
+    if (pending) throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_PROBE_PENDING","Verifica in corso di riconciliazione");
   }
 
   // Zero is the only admissible generation. An identical query cannot clear a recorded veto.
@@ -152,8 +175,7 @@ final class RowPeriodicEvidence {
     if (rows.size()!=1) throw new SecurityException();
     var row=rows.getFirst();
     if (Set.of("READY","SENDING","PAUSED").contains(row.get("state")))
-      throw new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
-          org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"ROW_INSTALL_PENDING","INSTALL in corso");
+      throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_INSTALL_PENDING","INSTALL in corso");
     if (!"ACK".equals(row.get("state"))) throw new SecurityException();
     var mapping=document(row,"artifact");
     var evidence=document(row,"archive");
