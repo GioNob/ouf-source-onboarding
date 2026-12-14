@@ -173,6 +173,7 @@ final class RowPeriodicOwners {
       verifyHead(request,second.head(),get!=null,outcome);
       var pair=confirm(first,second,clock.instant());
       if (evidence.refused(key,beforeO.basis(),beforeO.local(),readers)) return null;
+      evidence.requireSettled(key);
       evidence.retain(first,get==null);
       evidence.retain(second,get==null);
       if (get==null && !store.publish(key,beforeO.basis().version(),pair.deepCopy())) throw new SecurityException();
@@ -244,13 +245,8 @@ final class RowPeriodicOwners {
   }
 
   private ObjectNode probe(Key key,Producer producer,String operation,ObjectNode query) {
-    try {
-      return gateway.periodicRead(key.tenant(),key.source(),producer.name(),operation,query.deepCopy());
-    } catch (SourceApiFetchPort.Failure failure) {
-      if ("SOURCE_ADMISSION_DENIED".equals(failure.code()))
-        tx.executeWithoutResult(status->evidence.invalidate(key,producer.name(),operation,hash(query)));
-      throw failure;
-    }
+    return gateway.periodicRead(key.tenant(),key.source(),producer.name(),operation,query.deepCopy(),
+        ()->tx.executeWithoutResult(status->evidence.invalidate(key,producer.name(),operation,hash(query))));
   }
 
   // Only an existing GET can follow the same promotion. U and the immutable local COMPLETE must agree.

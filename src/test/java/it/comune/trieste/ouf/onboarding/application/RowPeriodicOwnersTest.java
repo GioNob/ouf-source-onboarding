@@ -17,6 +17,7 @@ import java.sql.DriverManager;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Supplier;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.*;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -50,13 +51,17 @@ class RowPeriodicOwnersTest {
         new AuthorizationPolicyRegistry.ActiveBundle("test",1,CLOCK.instant()));
     job=(ObjectNode)input.onboardingJob();
     doAnswer(call->call.<TransactionCallback<?>>getArgument(0).doInTransaction(null)).when(tx).execute(any());
+    doCallRealMethod().when(tx).executeWithoutResult(any());
+    var recovery=mock(SourceApiRecovery.class);
+    doAnswer(call->call.<Supplier<?>>getArgument(3).get()).when(recovery).fetch(anyString(),anyString(),anyString(),any());
+    useRecovery(recovery);
     when(slots.reserved(key,input.request())).thenReturn(basis);
     when(slots.publish(eq(key),eq(1L),any())).thenReturn(true);
     when(evidence.load(key,basis)).thenReturn(local);
     for (String p:List.of("ONBOARDING","AUTHORIZATION")) {
       when(gateway.periodicBinding(key.tenant(),key.source(),p)).thenReturn(hash(JSON.valueToTree(p)));
-      when(gateway.periodicRead(eq(key.tenant()),eq(key.source()),eq(p),eq("INSTALLED"),any())).thenReturn(job.deepCopy());
-      when(gateway.periodicRead(eq(key.tenant()),eq(key.source()),eq(p),eq("HEAD"),any()))
+      when(gateway.periodicExchange(eq(key.tenant()),eq(key.source()),eq(p),eq("INSTALLED"),any())).thenReturn(job.deepCopy());
+      when(gateway.periodicExchange(eq(key.tenant()),eq(key.source()),eq(p),eq("HEAD"),any()))
           .thenReturn((ObjectNode)input.request().get("base"));
     }
   }
@@ -88,8 +93,8 @@ class RowPeriodicOwnersTest {
     head.set("partitionKey",c8.at("/first/request/lot/partitionKey"));
     assertEquals(basis.request().at("/base/scope"),head.get("scope"));
     for (String owner:List.of("ONBOARDING","AUTHORIZATION")) {
-      verify(gateway,times(2)).periodicRead(key.tenant(),key.source(),owner,"INSTALLED",query);
-      verify(gateway,times(2)).periodicRead(key.tenant(),key.source(),owner,"HEAD",head);
+      verify(gateway,times(2)).periodicExchange(key.tenant(),key.source(),owner,"INSTALLED",query);
+      verify(gateway,times(2)).periodicExchange(key.tenant(),key.source(),owner,"HEAD",head);
     }
     verify(evidence,times(4)).retain(any(),eq(true));
     verify(evidence,times(4)).lock(key);
@@ -122,13 +127,40 @@ class RowPeriodicOwnersTest {
     }
     assertEquals("SOURCE_ADMISSION_DENIED",assertThrows(SourceApiFetchPort.Failure.class,
         ()->RowControlGateway.periodicError(403,List.of())).code());
-    for (int status:List.of(408,429,503,504)) {
+    for (int status:List.of(408,429,502,503,504)) {
       var failure=assertThrows(SourceApiFetchPort.Failure.class,()->RowControlGateway.periodicError(status,List.of("120")));
-      assertTrue(failure.transientFailure());
+      assertTrue(failure.transientFailure(),"HTTP "+status);
+      assertEquals(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",failure.code());
       assertEquals(Duration.ofSeconds(120),failure.retryAfter());
     }
     assertFalse(assertThrows(SourceApiFetchPort.Failure.class,
         ()->RowControlGateway.periodicError(202,List.of())).transientFailure());
+  }
+
+  @Test void identityDriftRefusesWithoutRollingBackOrCreatingADenial() {
+    var registry=new AuthorizationPolicyRegistry(null,null,null);
+    var drift=new AuthorizationPolicyRegistry.CurrentRead(actor(U,RowExchange.READ),null);
+    var audit=new AuthorizationPolicyRegistry.ReaderAudit(UUID.randomUUID(),"prior-subject",U,"grant-"+U,1);
+    assertTrue(registry.refused(drift,audit,key.tenant(),key.source(),"ref",CLOCK.instant(),null));
+  }
+
+  @Test void headVetoPrecedesRecoverySettlement() {
+    var recovery=mock(SourceApiRecovery.class);
+    useRecovery(recovery);
+    var head=JSON.createObjectNode();
+    head.set("scope",basis.facts().get("scope"));
+    head.set("partitionKey",basis.request().at("/lot/partitionKey"));
+    doThrow(new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null))
+        .when(gateway).periodicExchange(key.tenant(),key.source(),"AUTHORIZATION","HEAD",head);
+    doAnswer(call->{
+      try { return call.<Supplier<?>>getArgument(3).get(); }
+      catch (SourceApiFetchPort.Failure failure) {
+        verify(evidence).invalidate(key,"AUTHORIZATION","HEAD",hash(head));
+        throw new StoppedAfterVeto();
+      }
+    }).when(recovery).fetch(anyString(),anyString(),anyString(),any());
+    assertThrows(StoppedAfterVeto.class,this::issue);
+    verify(slots,never()).publish(any(),anyLong(),any());
   }
 
   @Test void disabledIncompleteOrWrongCallerNeverProbes() {
@@ -146,7 +178,7 @@ class RowPeriodicOwnersTest {
     doReturn(job.deepCopy().put("state","PENDING"),job.deepCopy().put("attestationRef",
         local.archive().at("/evidence/attestations/0/attestationRef").asText()))
         .doThrow(new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null))
-        .when(gateway).periodicRead(anyString(),anyString(),eq("AUTHORIZATION"),eq("INSTALLED"),any());
+        .when(gateway).periodicExchange(anyString(),anyString(),eq("AUTHORIZATION"),eq("INSTALLED"),any());
     assertThrows(IllegalArgumentException.class,this::issue);
     assertThrows(IllegalArgumentException.class,this::issue);
     assertThrows(SourceApiFetchPort.Failure.class,this::issue);
@@ -329,10 +361,65 @@ class RowPeriodicOwnersTest {
     });
   }
 
+  private static final class StoppedBeforeVeto extends Error {}
+  private static final class StoppedAfterVeto extends Error {}
+  private static final class StoppedAfterSettlement extends Error {}
+
+  // Exercise the gateway's actual recovery boundary, replacing just the HTTP exchange.
+  private void useRecovery(SourceApiRecovery recovery) {
+    org.springframework.test.util.ReflectionTestUtils.setField(gateway,"recovery",recovery);
+    doCallRealMethod().when(gateway).periodicRead(anyString(),anyString(),anyString(),anyString(),any(),any());
+  }
+
+  @Test void badGatewayPausesTheSameReadAcrossRestart() throws Exception {
+    database((db,transactions,registry,owner)->{
+      var query=job.deepCopy();
+      query.remove("state");
+      doAnswer(call->{
+        assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+        RowControlGateway.periodicError(502,List.of("120"));
+        return null;
+      }).when(gateway).periodicExchange(eq(key.tenant()),eq(key.source()),eq("ONBOARDING"),eq("INSTALLED"),eq(query));
+      for (int n=0;n<2;n++) {
+        useRecovery(new SourceApiRecovery(db,transactions,registry));
+        var paused=assertThrows(DomainFailure.class,()->gateway.periodicRead(key.tenant(),key.source(),
+            "ONBOARDING","INSTALLED",query,()->fail("502 must not veto")));
+        assertEquals(503,paused.status().value());
+        assertEquals(true,paused.properties().get("retryable"));
+        if (n==0) assertEquals(120L,paused.properties().get("retryAfter"));
+      }
+      assertEquals(1,db.sql("""
+          select attempts from ouf_onboarding.api_fetch_recovery
+          where last_code='SOURCE_UNAVAILABLE' and not paused and fence is null
+            and maximum_attempts=128 and maximum_seconds=86400
+            and retry_at>=started_at+interval '120 seconds'
+          """).query(Integer.class).single());
+      verify(gateway).periodicExchange(key.tenant(),key.source(),"ONBOARDING","INSTALLED",query);
+    });
+  }
+
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"success","deny","revision","403","withdraw","revocation"})
+  @org.junit.jupiter.params.provider.ValueSource(strings={"success","deny","denyWithUdpDrift","revision","403",
+      "crashBeforeVeto","crashAfterVeto","crashAfter403","withdraw","revocation"})
   void realOwnersFenceLatePublication(String scenario) throws Exception {
     database((db,transactions,registry,owner)->{
+      useRecovery(new SourceApiRecovery(db,transactions,registry) {
+        @Override <T> T fetch(String tenant,String binding,String resource,Supplier<T> call) {
+          if ("crashAfterVeto".equals(scenario)) return super.fetch(tenant,binding,resource,()->{
+            try { return call.get(); }
+            catch (SourceApiFetchPort.Failure failure) {
+              assertEquals("SOURCE_ADMISSION_DENIED",failure.code());
+              throw new StoppedAfterVeto();
+            }
+          });
+          try { return super.fetch(tenant,binding,resource,call); }
+          catch (SourceApiFetchPort.Failure failure) {
+            if ("crashAfter403".equals(scenario) && "SOURCE_ADMISSION_DENIED".equals(failure.code()))
+              throw new StoppedAfterSettlement();
+            throw failure;
+          }
+        }
+      });
       var expiry=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).plusSeconds(3600);
       var facts=basis.facts().deepCopy().put("expiresAt",expiry.toString()).put("attestationExpiresAt",expiry.toString());
       var archive=local.archive().deepCopy();
@@ -349,9 +436,13 @@ class RowPeriodicOwnersTest {
       var from=expiry.minusSeconds(7200);
       var grants=new ArrayList<Grant>();
       var revision=new java.util.concurrent.atomic.AtomicLong(1);
+      boolean deny=Set.of("deny","denyWithUdpDrift").contains(scenario);
       for (String id:List.of(I,U)) {
         grants.add(new Grant("grant-"+id,capability,key.tenant(),null,id,null,from,expiry,null));
-        var principal=actor(id,capability);
+        var principal=id.equals(U) && "denyWithUdpDrift".equals(scenario)
+            ?new PrincipalContext("changed-subject",key.tenant(),PrincipalContext.ActorType.SERVICE,U,
+                "test","issuer","audience",Set.of(capability))
+            :actor(id,capability);
         when(owner.periodicPrincipal(key.tenant(),key.source(),facts.at("/scope/bundleRef").asText(),id))
             .thenReturn(principal);
         when(owner.read(eq(principal),eq(key.source()),anyString())).thenAnswer(call->{
@@ -359,14 +450,14 @@ class RowPeriodicOwnersTest {
           return new RowAuthority.ReadProof("grant-"+id,id.equals(U)?revision.get():1,expiry);
         });
       }
-      if ("deny".equals(scenario)) {
+      if (deny) {
         var constraints=new GrantConstraints("DENY",null,"published-configuration",key.source(),
             Map.of("sourceRef",key.source()),null,null,null,null,null);
         grants.add(new Grant("deny",capability,key.tenant(),null,I,null,from.plusSeconds(1800),expiry,constraints));
       }
       var descriptor=new CapabilityDescriptor(capability,"READ",capability,Set.of(PrincipalContext.ActorType.SERVICE));
       var policy=new PolicyBundle("test",1,from,List.of(descriptor),grants);
-      if ("deny".equals(scenario)) {
+      if (deny) {
         var resource=new it.comune.trieste.ouf.authorization.ResourceContext("published-configuration",key.source(),
             key.tenant(),null,Map.of("sourceRef",key.source(),"module","ONBOARDING"));
         assertTrue(it.comune.trieste.ouf.authorization.AuthorizationPolicy.evaluate(policy,actor(I,capability),
@@ -385,7 +476,7 @@ class RowPeriodicOwnersTest {
       var second=replica(db,registry,transactions);
       var caller=actor(I,POST);
       assertEquals(503,assertThrows(DomainFailure.class,()->first.issue(caller,key.source(),request)).status().value());
-      verify(gateway,never()).periodicRead(anyString(),anyString(),anyString(),anyString(),any());
+      verify(gateway,never()).periodicExchange(anyString(),anyString(),anyString(),anyString(),any());
       assertTrue(new RowDelivery(db,U).step("UDP",peer));
       assertEquals("ACK",db.sql("select state from ouf_onboarding.row_lot_delivery").query(String.class).single());
       if ("success".equals(scenario)) {
@@ -398,14 +489,20 @@ class RowPeriodicOwnersTest {
         assertEquals(hash(pair.get("grant")),answer.get("grantHash").asText());
         return;
       }
-      if ("deny".equals(scenario)) {
+      if (deny) {
         assertThrows(SecurityException.class,()->first.issue(caller,key.source(),request));
-        assertEquals(2,db.sql("""
-            select count(*) from ouf_onboarding.row_control_event e
+        assertEquals(List.of(I),db.sql("""
+            select service_principal_id from ouf_authorization.authorization_decision_audit where not allowed
+            """).query(String.class).list());
+        assertEquals(List.of("INGESTION_RUNTIME","UDP"),db.sql("""
+            select d.recipient from ouf_onboarding.row_control_event e
             join ouf_authorization.authorization_decision_audit a on a.decision_id=e.event_id
             join ouf_onboarding.row_control_delivery d on d.event_id=e.event_id
             where not e.allowed and not a.allowed and a.decision_code='EXPLICIT_DENY' and d.state='READY'
-            """).query(Integer.class).single());
+              and a.service_principal_id=:reader and e.operation='MAPPING_READ' and e.sequence=2
+            order by d.recipient
+            """).param("reader",I).query(String.class).list());
+        verify(gateway,never()).periodicExchange(anyString(),anyString(),anyString(),anyString(),any());
       } else {
         var read=new CountDownLatch(1);
         var resume=new CountDownLatch(1);
@@ -413,14 +510,20 @@ class RowPeriodicOwnersTest {
         var denied=new java.util.concurrent.atomic.AtomicBoolean();
         doAnswer(call->{
           assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
-          if (denied.get()) RowControlGateway.periodicError(403,List.of());
+          if (denied.get()) {
+            try { RowControlGateway.periodicError(403,List.of()); }
+            catch (SourceApiFetchPort.Failure failure) {
+              if ("crashBeforeVeto".equals(scenario)) throw new StoppedBeforeVeto();
+              throw failure;
+            }
+          }
           return job.deepCopy();
-        }).when(gateway).periodicRead(anyString(),anyString(),eq("ONBOARDING"),eq("INSTALLED"),any());
+        }).when(gateway).periodicExchange(anyString(),anyString(),eq("ONBOARDING"),eq("INSTALLED"),any());
         doAnswer(call->{
           assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
           afterFourthRead.set(true);
           return request.get("base").deepCopy();
-        }).when(gateway).periodicRead(anyString(),anyString(),eq("AUTHORIZATION"),eq("HEAD"),any());
+        }).when(gateway).periodicExchange(anyString(),anyString(),eq("AUTHORIZATION"),eq("HEAD"),any());
         doAnswer(call->{
           assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
           if (afterFourthRead.compareAndSet(true,false)) {
@@ -434,11 +537,31 @@ class RowPeriodicOwnersTest {
           try {
             assertTrue(read.await(20,TimeUnit.SECONDS));
             switch (scenario) {
-              case "403" -> {
+              case "crashBeforeVeto" -> {
                 denied.set(true);
-                assertThrows(SourceApiFetchPort.Failure.class,()->second.issue(caller,key.source(),request));
+                assertThrows(StoppedBeforeVeto.class,()->second.issue(caller,key.source(),request));
                 denied.set(false);
-                assertEquals(1,db.sql("select count(*) from ouf_onboarding.row_periodic_veto").query(Integer.class).single());
+                assertEquals(1,db.sql("select count(*) from ouf_onboarding.api_fetch_recovery where fence is not null")
+                    .query(Integer.class).single());
+                assertEquals(0,db.sql("select count(*) from ouf_onboarding.row_periodic_veto").query(Integer.class).single());
+              }
+              case "403","crashAfterVeto","crashAfter403" -> {
+                denied.set(true);
+                if ("crashAfterVeto".equals(scenario))
+                  assertThrows(StoppedAfterVeto.class,()->second.issue(caller,key.source(),request));
+                else if ("crashAfter403".equals(scenario))
+                  assertThrows(StoppedAfterSettlement.class,()->second.issue(caller,key.source(),request));
+                else assertThrows(SourceApiFetchPort.Failure.class,()->second.issue(caller,key.source(),request));
+                denied.set(false);
+                assertEquals("crashAfterVeto".equals(scenario)?1:0,
+                    db.sql("select count(*) from ouf_onboarding.api_fetch_recovery").query(Integer.class).single());
+                var query=job.deepCopy();
+                query.remove("state");
+                assertEquals(1,db.sql("""
+                    select count(*) from ouf_onboarding.row_periodic_veto where tenant_id=:t and source_id=:s
+                      and scope_hash=:h and producer='ONBOARDING' and operation='INSTALLED' and query_hash=:q
+                    """).param("t",key.tenant()).param("s",key.source()).param("h",key.scopeHash())
+                    .param("q",hash(query)).query(Integer.class).single());
                 assertEquals(0,db.sql("select count(*) from ouf_onboarding.row_control_event where not allowed")
                     .query(Integer.class).single());
               }
@@ -459,11 +582,18 @@ class RowPeriodicOwnersTest {
             }
           } finally { resume.countDown(); }
           var error=assertThrows(ExecutionException.class,()->late.get(20,TimeUnit.SECONDS));
-          assertInstanceOf(SecurityException.class,error.getCause());
+          if ("crashBeforeVeto".equals(scenario))
+            assertEquals(503,assertInstanceOf(DomainFailure.class,error.getCause()).status().value());
+          else assertInstanceOf(SecurityException.class,error.getCause());
         }
       }
+      useRecovery(new SourceApiRecovery(db,transactions,registry));
       var restarted=replica(db,registry,transactions);
-      assertThrows(SecurityException.class,()->restarted.issue(caller,key.source(),request));
+      if ("crashBeforeVeto".equals(scenario)) {
+        var waiting=assertThrows(DomainFailure.class,()->restarted.issue(caller,key.source(),request));
+        assertEquals(503,waiting.status().value());
+        assertEquals(1,db.sql("select attempts from ouf_onboarding.api_fetch_recovery").query(Integer.class).single());
+      } else assertThrows(SecurityException.class,()->restarted.issue(caller,key.source(),request));
       verify(slots,never()).publish(any(),anyLong(),any());
       assertEquals(0,proofCount(db));
     });

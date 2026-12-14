@@ -35,6 +35,7 @@ final class RowControlGateway implements RowDelivery.Channel {
   @org.springframework.beans.factory.annotation.Autowired(required=false) private RowLotCommands.Owner owner;
   @org.springframework.beans.factory.annotation.Autowired private SourceApiRecovery recovery;
   private final Set<String> busy=ConcurrentHashMap.newKeySet();
+  private static final Set<Integer> TRANSIENT_STATUSES=Set.of(408,429,502,503,504);
   private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowControlGateway.class);
 
   RowControlGateway(JdbcClient db,SslBundles ssl,
@@ -170,19 +171,24 @@ final class RowControlGateway implements RowDelivery.Channel {
     return hash(pins);
   }
 
-  ObjectNode periodicRead(String tenant,String source,String producer,String operation,ObjectNode query) {
+  static String recoveryBinding(String producer) { return "row-periodic:"+producer; }
+  static String recoveryResource(String operation,String source) { return operation+":"+hash(JSON.valueToTree(source)); }
+
+  ObjectNode periodicRead(String tenant,String source,String producer,String operation,ObjectNode query,Runnable onDenied) {
     if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
       throw new IllegalStateException("ROW_PROOF_TX");
     require(Set.of("INSTALLED","HEAD").contains(operation),"ROW_ROUTE");
     var scope="HEAD".equals(operation)?query.path("scope"):query;
     require(tenant.equals(scope.path("tenant").textValue()) && source.equals(scope.path("sourceId").textValue()),"ROW_ROUTE");
-    var route=Objects.requireNonNull(routes.get(new Key(tenant,source,producer,"UDP",operation)));
     try {
-      return recovery.fetch(tenant,"row-periodic:"+producer,operation+":"+hash(JSON.valueToTree(source)),()->{
-        try { return send(route,route.post,null,query,4096,4096,()->true); }
+      return recovery.fetch(tenant,recoveryBinding(producer),recoveryResource(operation,source),()->{
+        try { return periodicExchange(tenant,source,producer,operation,query); }
         catch (RowDelivery.Transient e) {
           throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
         } catch (SourceApiFetchPort.Failure classified) {
+          // Commit the immutable veto before finish can remove the lease. A failure to persist
+          // must escape without settling it. A replayed recovery error is not a new U response.
+          if ("SOURCE_ADMISSION_DENIED".equals(classified.code())) onDenied.run();
           throw classified;
         } catch (RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
       });
@@ -191,18 +197,26 @@ final class RowControlGateway implements RowDelivery.Channel {
     }
   }
 
-  // Settle the recovery lease as permanent before returning the corresponding C1 status.
+  ObjectNode periodicExchange(String tenant,String source,String producer,String operation,ObjectNode query) {
+    var route=Objects.requireNonNull(routes.get(new Key(tenant,source,producer,"UDP",operation)));
+    return send(route,route.post,null,query,4096,4096,()->true);
+  }
+
+  private static int retrySeconds(List<String> retryAfter) {
+    require(retryAfter.size()<=1,"ROW_RETRY");
+    return ManagedActivationCoordinator.retryAfter(retryAfter.isEmpty()?"":retryAfter.getFirst());
+  }
+
+  // Classify before settlement so transient statuses keep the existing finite budget.
   static void periodicError(int status,List<String> retryAfter) {
+    if (TRANSIENT_STATUSES.contains(status))
+      throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",
+          Duration.ofSeconds(retrySeconds(retryAfter)));
     switch (status) {
       case 400 -> throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
       case 403 -> throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
       case 409 -> throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
       case 413 -> throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_TOO_LARGE",null);
-      case 408,429,503,504 -> {
-        require(retryAfter.size()<=1,"ROW_RETRY");
-        int seconds=ManagedActivationCoordinator.retryAfter(retryAfter.isEmpty()?"":retryAfter.getFirst());
-        throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",Duration.ofSeconds(seconds));
-      }
       default -> throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null);
     }
   }
@@ -306,11 +320,8 @@ final class RowControlGateway implements RowDelivery.Channel {
             .equals(periodicCertificates.get(route.key)),"ROW_TLS");
         int status=response.statusCode();
         if (id==null && status!=200) periodicError(status,response.headers().allValues("Retry-After"));
-        if (Set.of(408,429,502,503,504).contains(status)) {
-          var retry=response.headers().allValues("Retry-After");
-          require(retry.size()<=1,"ROW_RETRY");
-          throw new RowDelivery.Transient(ManagedActivationCoordinator.retryAfter(retry.isEmpty()?"":retry.getFirst()));
-        }
+        if (TRANSIENT_STATUSES.contains(status))
+          throw new RowDelivery.Transient(retrySeconds(response.headers().allValues("Retry-After")));
         if (status==403) throw new SecurityException();
         require(status==200,"ROW_RESPONSE");
         if (id==null) require(response.headers().allValues("Cache-Control").stream()

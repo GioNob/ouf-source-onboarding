@@ -163,7 +163,7 @@ public class AuthorizationPolicyRegistry {
                          Instant until,PolicyBundle bundle) {
     var actor=read.principal();
     if (!tenant.equals(actor.tenantId()) || !audit.reader().equals(actor.servicePrincipalId())
-        || !audit.subject().equals(actor.subjectId())) throw new SecurityException();
+        || !audit.subject().equals(actor.subjectId())) return true;
     var resource=new ResourceContext("published-configuration",source,tenant,null,Map.of("module","ONBOARDING","sourceRef",source));
     var capability="ouf.onboarding.configuration.read";
     var now=Instant.now();

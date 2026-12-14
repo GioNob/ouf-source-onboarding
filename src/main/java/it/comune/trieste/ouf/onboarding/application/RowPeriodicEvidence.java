@@ -53,6 +53,21 @@ final class RowPeriodicEvidence {
         .param("p",producer).param("op",operation).param("q",queryHash).update();
   }
 
+  // Under the source lock, a concurrent 403 has either committed its veto or still owns
+  // a V52 attempt. Only check at publication: fresh probes must be able to resume recovery.
+  void requireSettled(Key key) {
+    boolean pending=db.sql("""
+        select exists(select from ouf_onboarding.api_fetch_recovery
+          where tenant_id=:t and binding_ref in (:o,:a) and resource_key in (:i,:h)
+            and (fence is not null or paused))
+        """).param("t",key.tenant()).param("o",RowControlGateway.recoveryBinding("ONBOARDING"))
+        .param("a",RowControlGateway.recoveryBinding("AUTHORIZATION"))
+        .param("i",RowControlGateway.recoveryResource("INSTALLED",key.source()))
+        .param("h",RowControlGateway.recoveryResource("HEAD",key.source())).query(Boolean.class).single();
+    if (pending) throw new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+        org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"ROW_PROBE_PENDING","Verifica in corso di riconciliazione");
+  }
+
   // Zero is the only admissible generation. An identical query cannot clear a recorded veto.
   long generation(Key key,String producer,ObjectNode installed,ObjectNode head) {
     return db.sql("""
