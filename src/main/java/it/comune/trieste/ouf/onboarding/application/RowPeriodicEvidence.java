@@ -7,12 +7,16 @@ import static it.comune.trieste.ouf.onboarding.application.RowPeriodicOwners.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
+import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry.CurrentRead;
+import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry.ReaderAudit;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
-/** Local authority records only. Use the same policy/source lock order as revokeMapping. */
+/** Keep authenticated reader acquisition outside transactions. Lock policy then source as in revokeMapping. */
 final class RowPeriodicEvidence {
   private final JdbcClient db;
   private final AuthorizationPolicyRegistry registry;
@@ -34,6 +38,10 @@ final class RowPeriodicEvidence {
         """).param("h",key.scopeHash()).param("t",key.tenant()).param("s",key.source()).query().singleRow();
     db.sql("select bundle_id from ouf_authorization.active_policy_bundle where singleton_key for share")
         .query(String.class).optional().orElseThrow(SecurityException::new);
+    lockSource(key);
+  }
+
+  private void lockSource(Key key) {
     db.sql("select source_id from ouf_onboarding.source where source_id=:s for update")
         .param("s",key.source()).query(String.class).optional().orElseThrow(SecurityException::new);
   }
@@ -45,12 +53,86 @@ final class RowPeriodicEvidence {
       throw new SecurityException();
   }
 
+  void invalidate(Key key,String producer,String operation,String queryHash) {
+    lockSource(key);
+    db.sql("""
+        insert into ouf_onboarding.row_periodic_veto(tenant_id,source_id,scope_hash,producer,operation,query_hash)
+        values(:t,:s,:h,:p,:op,:q) on conflict do nothing
+        """).param("t",key.tenant()).param("s",key.source()).param("h",key.scopeHash())
+        .param("p",producer).param("op",operation).param("q",queryHash).update();
+  }
+
+  // Only an admitted V52 attempt advances the fence. Commit before contacting U.
+  long beginProbe(Key key,String producer,String operation) {
+    lockSource(key);
+    return db.sql("""
+        insert into ouf_onboarding.row_periodic_probe as probe(tenant_id,source_id,producer,operation,generation)
+        values(:t,:s,:p,:op,1)
+        on conflict(tenant_id,source_id,producer,operation) do update set generation=probe.generation+1
+        returning generation
+        """).param("t",key.tenant()).param("s",key.source()).param("p",producer).param("op",operation)
+        .query(Long.class).single();
+  }
+
+  // Under the source lock at publication, even a completed takeover must fence earlier proofs.
+  void requireCurrent(Key key,Approval approval) {
+    boolean current=db.sql("""
+        select count(*)=2 from ouf_onboarding.row_periodic_probe
+        where tenant_id=:t and source_id=:s and producer=:p
+          and ((operation='INSTALLED' and generation=:i) or (operation='HEAD' and generation=:h))
+        """).param("t",key.tenant()).param("s",key.source()).param("p",approval.producer().name())
+        .param("i",approval.installedGeneration()).param("h",approval.headGeneration()).query(Boolean.class).single();
+    if (!current) throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_PROBE_SUPERSEDED","Verifica superata");
+  }
+
+  // Every remaining V52 row blocks publication, including backoff without a fence.
+  // Fresh probes must still be able to resume recovery.
+  void requireSettled(Key key) {
+    boolean pending=db.sql("""
+        select exists(select from ouf_onboarding.api_fetch_recovery
+          where tenant_id=:t and binding_ref in (:o,:a) and resource_key in (:i,:h))
+        """).param("t",key.tenant()).param("o",RowControlGateway.recoveryBinding("ONBOARDING"))
+        .param("a",RowControlGateway.recoveryBinding("AUTHORIZATION"))
+        .param("i",RowControlGateway.recoveryResource("INSTALLED",key.source()))
+        .param("h",RowControlGateway.recoveryResource("HEAD",key.source())).query(Boolean.class).single();
+    if (pending) throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_PROBE_PENDING","Verifica in corso di riconciliazione");
+  }
+
+  // Zero is the only admissible generation. An identical query cannot clear a recorded veto.
+  long generation(Key key,String producer,ObjectNode installed,ObjectNode head) {
+    return db.sql("""
+        select coalesce(max(generation),0) from ouf_onboarding.row_periodic_veto
+        where tenant_id=:t and source_id=:s and scope_hash=:h and producer=:p
+          and ((operation='INSTALLED' and query_hash=:i) or (operation='HEAD' and query_hash=:q))
+        """).param("t",key.tenant()).param("s",key.source()).param("h",key.scopeHash())
+        .param("p",producer).param("i",hash(installed)).param("q",hash(head)).query(Long.class).single();
+  }
+
   private static ObjectNode document(Map<String,Object> row,String name) {
     return parse(((String)row.get(name)).getBytes(StandardCharsets.UTF_8));
   }
 
-  record Local(ObjectNode archive,RowPeriodicControl.History history,UUID ingestionAudit,UUID udpAudit,
+  record Local(ObjectNode archive,RowPeriodicControl.History history,ReaderAudit ingestionAudit,ReaderAudit udpAudit,
                AuthorizationPolicyRegistry.ActiveBundle policy) {}
+
+  record Readers(CurrentRead ingestion,CurrentRead udp) {}
+
+  Readers current(Key key,Basis basis) {
+    String ref=text(basis.facts().get("scope"),"bundleRef");
+    return new Readers(registry.currentRead(key.tenant(),key.source(),ref,reader),
+        registry.currentRead(key.tenant(),key.source(),ref,udp));
+  }
+
+  boolean refused(Key key,Basis basis,Local local,Readers readers) {
+    if (!registry.active().orElseThrow(SecurityException::new).equals(local.policy())) throw new SecurityException();
+    var bundle=registry.load(local.policy().bundleId(),local.policy().version());
+    String ref=text(basis.facts().get("scope"),"bundleRef");
+    var until=instant(basis.facts(),"expiresAt");
+    // Both workload streams need their own authenticated negative, even if the first already blocks admission.
+    boolean i=registry.refused(readers.ingestion(),local.ingestionAudit(),key.tenant(),key.source(),ref,until,bundle);
+    boolean u=registry.refused(readers.udp(),local.udpAudit(),key.tenant(),key.source(),ref,until,bundle);
+    return i || u;
+  }
 
   Local load(Key key,Basis basis) {
     var facts=basis.facts();
@@ -67,11 +149,11 @@ final class RowPeriodicEvidence {
         """).param("h",key.scopeHash()).param("ref",ref).param("i",reader).param("u",udp)
         .query(Boolean.class).single()) throw SourceApiConversation.unavailable("ROW_CONTROLS_PENDING");
     var rows=db.sql("""
-        select j.payload,j.event_id,jd.body_hash,p.bundle::text publication,b.artifact,b.manifest,b.approved_model,
+        select j.payload,j.event_id,jd.state,jd.body_hash,p.bundle::text publication,b.artifact,b.manifest,b.approved_model,
                c.archive,c.candidate_hash,d.decision_id,d.challenge_id,d.config_revision,m.material,m.material_hash,
                ouf_onboarding.row_withdrawal_head(b.tenant_id,b.source_id) withdrawal
         from ouf_onboarding.row_lot_command j
-        join ouf_onboarding.row_lot_delivery jd on jd.event_id=j.event_id and jd.state='ACK' and jd.recipient='UDP'
+        join ouf_onboarding.row_lot_delivery jd on jd.event_id=j.event_id and jd.recipient='UDP'
         join ouf_onboarding.row_mapping_bundle b on (b.bundle_ref,b.tenant_id,b.source_id)=(j.bundle_ref,j.tenant_id,j.source_id)
         join ouf_onboarding.published_configuration p on p.publication_id=b.publication_id and p.source_id=b.source_id
         join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.onboarding_version_id and v.source_id=p.source_id
@@ -110,6 +192,9 @@ final class RowPeriodicEvidence {
         .param("type",text(facts.get("scope"),"typeCode")).query().listOfRows();
     if (rows.size()!=1) throw new SecurityException();
     var row=rows.getFirst();
+    if (Set.of("READY","SENDING","PAUSED").contains(row.get("state")))
+      throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_INSTALL_PENDING","INSTALL in corso");
+    if (!"ACK".equals(row.get("state"))) throw new SecurityException();
     var mapping=document(row,"artifact");
     var evidence=document(row,"archive");
     var material=document(row,"material");
@@ -147,12 +232,12 @@ final class RowPeriodicEvidence {
             or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:u as text))::text)
         """).param("t",key.tenant()).param("s",key.source()).param("ref",ref).param("i",reader).param("u",udp)
         .query((r,n)->r.getTimestamp(1).toInstant()).list();
-    check(deadlines.size()==3);
+    if (deadlines.size()!=3) throw new SecurityException();
     for (var deadline:deadlines) if (deadline.isBefore(instant(facts,"expiresAt")))
       facts.put("expiresAt",deadline.toString());
     var until=instant(facts,"expiresAt");
-    UUID i=registry.periodicReader(key.tenant(),key.source(),ref,reader,until);
-    UUID u=registry.periodicReader(key.tenant(),key.source(),ref,udp,until);
+    var i=registry.periodicReader(key.tenant(),key.source(),ref,reader,until);
+    var u=registry.periodicReader(key.tenant(),key.source(),ref,udp,until);
     var events=db.sql("""
         select e.*,l.event_id is not null and
           (select count(*)=2 from ouf_onboarding.row_control_delivery x where x.event_id=e.event_id and x.state='ACK') live
@@ -170,8 +255,8 @@ final class RowPeriodicEvidence {
       if ("ONBOARDING".equals(text(event.wire(),"producer"))) oEvents.add(event);
       else aEvents.add(event);
     }
-    check(!oEvents.isEmpty() && !aEvents.isEmpty() && !i.equals(u)
-        && i.toString().equals(text(aEvents.getLast().wire(),"eventId"))
+    check(!oEvents.isEmpty() && !aEvents.isEmpty() && !i.id().equals(u.id())
+        && i.id().toString().equals(text(aEvents.getLast().wire(),"eventId"))
         && row.get("decision_id").toString().equals(text(oEvents.getLast().wire(),"decisionRef")));
     var history=new RowPeriodicControl.History((Long)row.get("withdrawal"),false,oEvents,aEvents);
     RowPeriodicControl.events(facts,mapping,reader,history,Instant.now());

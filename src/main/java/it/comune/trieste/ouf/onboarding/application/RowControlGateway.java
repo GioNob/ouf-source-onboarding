@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.application;
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.io.*;
 import java.net.*;
 import java.net.http.*;
@@ -11,9 +12,12 @@ import java.nio.file.*;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.ssl.SslBundles;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -36,6 +40,7 @@ final class RowControlGateway implements RowDelivery.Channel {
   private org.springframework.beans.factory.ObjectProvider<RowPeriodicPreflight> periodic;
   @org.springframework.beans.factory.annotation.Autowired private SourceApiRecovery recovery;
   private final Set<String> busy=ConcurrentHashMap.newKeySet();
+  private static final Set<Integer> TRANSIENT_STATUSES=Set.of(408,429,502,503,504);
   private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowControlGateway.class);
 
   RowControlGateway(JdbcClient db,SslBundles ssl,
@@ -214,23 +219,75 @@ final class RowControlGateway implements RowDelivery.Channel {
     return hash(pins);
   }
 
-  ObjectNode periodicRead(String tenant,String source,String producer,String operation,ObjectNode query) {
+  static String recoveryBinding(String producer) { return "row-periodic:"+producer; }
+  static String recoveryResource(String operation,String source) { return operation+":"+hash(JSON.valueToTree(source)); }
+
+  record Probe(ObjectNode response,long generation) {}
+
+  Probe periodicRead(String tenant,String source,String producer,String operation,ObjectNode query,
+      LongSupplier beginProbe,Consumer<SourceApiFetchPort.Failure> onRejected) {
     if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
       throw new IllegalStateException("ROW_PROOF_TX");
     require(Set.of("INSTALLED","HEAD").contains(operation),"ROW_ROUTE");
     var scope="HEAD".equals(operation)?query.path("scope"):query;
     require(tenant.equals(scope.path("tenant").textValue()) && source.equals(scope.path("sourceId").textValue()),"ROW_ROUTE");
+    try {
+      return recovery.fetch(tenant,recoveryBinding(producer),recoveryResource(operation,source),()->{
+        long generation=beginProbe.getAsLong();
+        try { return new Probe(periodicExchange(tenant,source,producer,operation,query),generation); }
+        catch (RowDelivery.Transient e) {
+          throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
+        } catch (SourceApiFetchPort.Failure classified) {
+          // Commit the immutable veto before finish can remove the lease. A failure to persist
+          // must escape without settling it. A replayed recovery error is not a new U response.
+          if ("SOURCE_ADMISSION_DENIED".equals(classified.code())) onRejected.accept(classified);
+          throw classified;
+        } catch (RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
+      });
+    } catch (SourceApiFetchPort.Failure failure) {
+      // Only a fresh HEAD conflict that survived recovery settlement can release the attempt.
+      if ("HEAD_CONFLICT".equals(failure.reason())) onRejected.accept(failure);
+      throw periodicFailure(failure);
+    }
+  }
+
+  ObjectNode periodicExchange(String tenant,String source,String producer,String operation,ObjectNode query) {
     var route=Objects.requireNonNull(routes.get(new Key(tenant,source,producer,"UDP",operation)));
-    return recovery.fetch(tenant,"row-periodic:"+producer,operation+":"+hash(JSON.valueToTree(source)),()->{
-      try { return send(route,route.post,null,query,4096,4096,()->true); }
-      catch (RowDelivery.Transient e) {
-        throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
-      } catch (SourceApiFetchPort.Failure rejected) {
-        throw rejected;
-      } catch (SecurityException denied) {
-        throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
-      } catch (RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
-    });
+    return send(route,route.post,null,query,4096,4096,()->true);
+  }
+
+  private static int retrySeconds(List<String> retryAfter) {
+    require(retryAfter.size()<=1,"ROW_RETRY");
+    return ManagedActivationCoordinator.retryAfter(retryAfter.isEmpty()?"":retryAfter.getFirst());
+  }
+
+  // Classify before settlement so transient statuses keep the existing finite budget.
+  static void periodicError(int status,List<String> retryAfter) {
+    periodicError(status,retryAfter,false);
+  }
+
+  static void periodicError(int status,List<String> retryAfter,boolean confirmedHead) {
+    if (TRANSIENT_STATUSES.contains(status))
+      throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",
+          Duration.ofSeconds(retrySeconds(retryAfter)));
+    switch (status) {
+      case 400 -> throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
+      case 403 -> throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null,
+          confirmedHead?"HEAD_DENIED":null,null,null);
+      case 409 -> throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null,
+          confirmedHead?"HEAD_CONFLICT":null,null,null);
+      case 413 -> throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_TOO_LARGE",null);
+      default -> throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null);
+    }
+  }
+
+  static DomainFailure periodicFailure(SourceApiFetchPort.Failure failure) {
+    return switch (failure.code()) {
+      case "SOURCE_REQUEST_INVALID" -> new DomainFailure(HttpStatus.BAD_REQUEST,"ROW_REQUEST_INVALID","Richiesta non valida");
+      case "SOURCE_REQUEST_REJECTED" -> new DomainFailure(HttpStatus.CONFLICT,"ROW_HEAD_CONFLICT","Prova in conflitto");
+      case "SOURCE_RESPONSE_TOO_LARGE" -> new DomainFailure(HttpStatus.valueOf(413),"ROW_SIZE","Limite superato");
+      default -> throw failure;
+    };
   }
 
   private static URI endpoint(String url) {
@@ -307,6 +364,7 @@ final class RowControlGateway implements RowDelivery.Channel {
   private ObjectNode send(Route route,URI url,String id,ObjectNode payload,int requestLimit,int responseLimit,
                           java.util.function.BooleanSupplier valid) {
     var bytesOut=canonical(payload).getBytes(StandardCharsets.UTF_8);
+    if (id==null && bytesOut.length>requestLimit) periodicError(413,List.of());
     require(bytesOut.length<=requestLimit,"ROW_SIZE");
     try {
       String token;
@@ -330,22 +388,20 @@ final class RowControlGateway implements RowDelivery.Channel {
         if (periodic) require(response.sslSession().orElseThrow().getLocalCertificates()[0]
             .equals(periodicCertificates.get(route.key)),"ROW_TLS");
         int status=response.statusCode();
-        if (Set.of(408,429,502,503,504).contains(status)) {
-          var retry=response.headers().allValues("Retry-After");
-          require(retry.size()<=1,"ROW_RETRY");
-          throw new RowDelivery.Transient(ManagedActivationCoordinator.retryAfter(retry.isEmpty()?"":retry.getFirst()));
-        }
-        if (periodic) require(response.headers().allValues("Cache-Control").stream()
-            .flatMap(v->Arrays.stream(v.split(","))).anyMatch(v->"no-store".equalsIgnoreCase(v.strip())),"ROW_RESPONSE");
-        if ("HEAD".equals(route.key.operation) && (status==403 || status==409))
-          throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null,
-              status==403?"HEAD_DENIED":"HEAD_CONFLICT",null,null);
+        var retry=response.headers().allValues("Retry-After");
+        boolean noStore=periodic && response.headers().allValues("Cache-Control").stream()
+            .flatMap(v->Arrays.stream(v.split(","))).anyMatch(v->"no-store".equalsIgnoreCase(v.strip()));
+        // A 403 always vetoes the proof. Only a compliant HEAD can release a reservation.
+        if (id==null && status!=200) periodicError(status,retry,noStore && "HEAD".equals(route.key.operation));
+        if (TRANSIENT_STATUSES.contains(status)) throw new RowDelivery.Transient(retrySeconds(retry));
+        if (periodic) require(noStore,"ROW_RESPONSE");
         if (status==403) throw new SecurityException();
         require(status==200,"ROW_RESPONSE");
         var read=CompletableFuture.supplyAsync(()->{
           try { return in.readNBytes(responseLimit+1); } catch (IOException e) { throw new UncheckedIOException(e); }
         });
         var bytes=read.get(8,TimeUnit.SECONDS);
+        if (id==null && bytes.length>responseLimit) periodicError(413,List.of());
         require(bytes.length<=responseLimit,"ROW_RESPONSE");
         return parse(bytes);
       }
