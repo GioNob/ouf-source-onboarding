@@ -70,7 +70,7 @@ final class RowCsvCompiler {
       String iri=leaf.at("/target/propertyIri").asText(), label=leaf.required("dataAccessLabel").asText();
       String reader=leaf.required("reader").asText(),field=leaf.required("field").asText();
       require(!iri.isBlank() && used.add(iri),"CSV_NATIVE_PROPERTY");
-      String datatype=datatype(reader);
+      String datatype=leafDatatype(leaf);
       if(leaf.has("transformations")) require("PROPERTY".equals(leaf.at("/target/role").asText()),"CSV_TRANSFORM");
       if(leaf.has("nativeList") && !"LIST".equals(leaf.at("/nativeList/kind").asText())) datatype=ValueReader.DATATYPES.get("concept");
       if(leaf.has("constructor")) {
@@ -168,12 +168,16 @@ final class RowCsvCompiler {
         .put("resolutionStrategy",strategy).put("onNoMatch","CANONICAL_KEY".equals(strategy)?"QUARANTINE_RELATION":"NONE");
   }
 
+  static String leafDatatype(JsonNode leaf) {
+    for(var input:leaf.at("/constructor/inputs")) datatype(input.path("reader").asText());
+    return datatype(leaf.path("reader").asText());
+  }
+
   static String datatype(String reader) {
-    return switch(reader) {
-      case "IDENTITY","TEXT_NFC_TRIM_V1","DECIMAL_COMMA_V1","DECIMAL_DOT_V1","INTEGER_V1",
-          "DATE_ISO_V1","DATETIME_ISO_OFFSET_V1","VALUE_MAP_V1" -> ValueReader.DATATYPES.get(ValueReader.named(reader).output);
-      case "VALUE_MAP_V2" -> ValueReader.DATATYPES.get("concept");
-      default -> throw new IllegalArgumentException("CSV_NATIVE_READER");
-    };
+    if("VALUE_MAP_V2".equals(reader)) return ValueReader.DATATYPES.get("concept");
+    // CSV v2 leaves cannot negotiate a WKT CRS or a GeoJSON encoding with the lot consumers.
+    String iri=ValueReader.READER_DATATYPES.get(reader);
+    require(iri!=null && !"WKT_V1".equals(reader) && !"GEOJSON_V1".equals(reader),"CSV_NATIVE_READER");
+    return iri;
   }
 }

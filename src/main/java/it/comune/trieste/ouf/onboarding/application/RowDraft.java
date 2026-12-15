@@ -136,6 +136,12 @@ class RowDraft {
     basis.set("plan",proposal.required("plan").deepCopy());
     basis.set("evidence",proposal.required("evidence").deepCopy());
     require(basis.equals(proposal),"ROW_PENDING_BASIS");
+    // Report unavailable readers before schema enum/oneOf errors obscure the cause.
+    for(var leaf:basis.at("/plan/leaves")) if("INCLUDE".equals(leaf.path("action").asText())) {
+      RowCsvCompiler.leafDatatype(leaf);
+      if("LIST".equals(leaf.at("/nativeList/kind").asText()))
+        require(RowV2.LIST_IDENTIFIER.equals(leaf.at("/target/propertyIri").asText()),"LIST_TARGET");
+    }
     RowSchema.V2.part("plan",basis.get("plan"));
     boolean observed=false;
     for (var proof:basis.get("evidence")) {

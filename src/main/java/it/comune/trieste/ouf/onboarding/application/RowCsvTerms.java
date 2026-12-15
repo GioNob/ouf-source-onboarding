@@ -21,8 +21,12 @@ public final class RowCsvTerms {
       add(step.required("propertyIri"),"LINK");
       add(step.required("classIri"),"CLASS");
     }
-    for (var leaf:plan.required("leaves")) if ("INCLUDE".equals(leaf.path("action").asText()))
+    for (var leaf:plan.required("leaves")) if ("INCLUDE".equals(leaf.path("action").asText())) {
+      if (RowV2.is(model) && "CSV".equals(model.at("/source/mode").asText())
+          && "LIST".equals(leaf.at("/nativeList/kind").asText())
+          && RowV2.LIST_IDENTIFIER.equals(leaf.at("/target/propertyIri").asText())) continue;
       add(leaf.at("/target/propertyIri"),"PROPERTY");
+    }
     for (var map:plan.path("valueMaps")) {
       add(JSON.getNodeFactory().textNode(mapId(model,map)),"VALUE_MAP");
       for (var item:map.at("/definition/entries")) add(item.required("concept"),"CONCEPT");

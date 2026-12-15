@@ -52,8 +52,11 @@ enum ValueReader {
     if(!params.isEmpty())throw invalid();
     return Map.of();
   }
-  static final Map<String,String> DATATYPES=datatypes();
-  private static Map<String,String> datatypes(){
+  private record Types(Map<String,String> base,Map<String,String> readers) {}
+  private static final Types TYPES=datatypes();
+  static final Map<String,String> DATATYPES=TYPES.base();
+  static final Map<String,String> READER_DATATYPES=TYPES.readers();
+  private static Types datatypes(){
     try(var in=ValueReader.class.getResourceAsStream("/contracts/ouf-value-types-v1.json")){
       var contract=RowJson.JSON.readTree(Objects.requireNonNull(in));
       var types=new HashMap<String,String>();
@@ -63,7 +66,13 @@ enum ValueReader {
           throw new IllegalStateException("ONB_VALUE_TYPE_CONTRACT_INVALID");
       }
       for(var reader:values())Objects.requireNonNull(types.get(reader.output));
-      return Map.copyOf(types);
+      var readers=new HashMap<String,String>();
+      for(var entry:contract.required("readers")){
+        String iri=types.get(entry.required("output").textValue());
+        if(iri==null || readers.put(entry.required("id").textValue(),iri)!=null)
+          throw new IllegalStateException("ONB_VALUE_TYPE_CONTRACT_INVALID");
+      }
+      return new Types(Map.copyOf(types),Map.copyOf(readers));
     }catch(java.io.IOException failure){
       throw new IllegalStateException("ONB_VALUE_TYPE_CONTRACT_UNAVAILABLE",failure);
     }

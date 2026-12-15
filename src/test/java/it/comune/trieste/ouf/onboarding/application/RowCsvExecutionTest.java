@@ -126,13 +126,19 @@ class RowCsvExecutionTest {
   @org.junit.jupiter.params.provider.CsvSource({
       "IDENTITY,string,test", "TEXT_NFC_TRIM_V1,string,test", "INTEGER_V1,integer,007",
       "DECIMAL_DOT_V1,decimal,12.5", "DECIMAL_COMMA_V1,decimal,'12,5'", "DATE_ISO_V1,date,2024-02-29",
-      "DATETIME_ISO_OFFSET_V1,datetime,2026-03-01T10:15:00+01:00"
+      "DATETIME_ISO_OFFSET_V1,datetime,2026-03-01T10:15:00+01:00",
+      "DATE_DMY_V1,date,15/01/2026", "DATE_DMY_DASH_V1,date,15-01-2026",
+      "DATETIME_LOCAL_ROME_V1,datetime,2026-01-15 10:15:00", "BOOLEAN_IT_V1,boolean,SI",
+      "INTEGER_GROUP_DOT_V1,integer,1.234", "DECIMAL_GROUP_DOT_COMMA_V1,decimal,'1.234,50'",
+      "DECIMAL_GROUP_COMMA_DOT_V1,decimal,'1,234.50'"
   })
   void publishedReader(String reader,String type,String value) throws Exception {
     var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
     var model=(ObjectNode)v.at("/rounds/1/callback/model");
     var leaf=(ObjectNode)model.at("/plan/leaves/1");
     leaf.put("reader",reader);
+    proposal(v).put("reader",reader);
+    verifyProposal(v);
     var check=compilePlan(v,"sigla;titolo\nM01;"+value+"\n");
     var rule=check.at("/publication/extractionProfile/runtime/udp/materialization/properties/1");
     assertThat(rule.get("sourceField")).isEqualTo(leaf.at("/target/propertyIri"));
@@ -140,7 +146,29 @@ class RowCsvExecutionTest {
     assertThat(rule.get("accessLabel")).isEqualTo(leaf.get("dataAccessLabel"));
     assertThat(rule.at("/authorityOrder/0")).isEqualTo(check.at("/mapping/scope/sourceId"));
     assertThat(check.at("/publication/semanticMapping/propertyMappings/1/transform")).isEqualTo(leaf.get("reader"));
+    assertThat(check.at("/mapping/include/1/reader").textValue()).isEqualTo(reader);
+    var contract=parse(Files.readAllBytes(Path.of("contracts/ouf-value-types-v1.json")));
+    assertThat(RowModel.index(contract.get("readers"),"id").get(reader).get("output").textValue()).isEqualTo(type);
     assertThat(rule.get("datatype").textValue()).isEqualTo(datatype(type));
+  }
+
+  private static ObjectNode proposal(ObjectNode v) {
+    return (ObjectNode)v.at("/rounds/0/proposal/basis/plan/leaves/1");
+  }
+
+  private static void verifyProposal(ObjectNode v) {
+    var basis=v.at("/rounds/0/proposal/basis");
+    RowDraft.first(UUID.fromString(basis.get("analysisId").asText()),v.get("pin"),basis.get("source"),basis,null);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"WKT_V1","GEOJSON_V1","UNKNOWN_V1"})
+  void unavailableReaderRejectedAtProposal(String reader) throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    proposal(v).put("reader",reader);
+    assertThatThrownBy(()->verifyProposal(v)).hasMessage("CSV_NATIVE_READER");
+    ((ObjectNode)v.at("/rounds/1/callback/model/plan/leaves/1")).put("reader",reader);
+    assertThatThrownBy(()->compilePlan(v,v.get("csv").asText())).hasMessage("CSV_NATIVE_READER");
   }
 
   private static ObjectNode compilePlan(ObjectNode v,String csv) {
@@ -209,6 +237,8 @@ class RowCsvExecutionTest {
     String csv="sigla;titolo\nM01;B\nM02;R\n";
     var check=compilePlan(v,csv);
     var pub=check.get("publication");
+    assertThat(check.at("/mapping/include/1/reader").textValue()).isEqualTo(reader);
+    assertThat(pub.at("/semanticMapping/propertyMappings/1/transform").textValue()).isEqualTo(reader);
     assertThat(pub.at("/semanticMapping/propertyMappings/1/valueMapRef")).isEqualTo(map.get("valueMapRef"));
     var bindings=RowModel.index(pub.get("semanticReferenceBindings"),"semanticId");
     assertThat(bindings).containsKeys("urn:fixture:toni:blu","urn:fixture:toni:rosso","urn:fixture:toni:mappa");
@@ -225,11 +255,13 @@ class RowCsvExecutionTest {
     }
   }
 
+  private static final String IDENTIFIER="http://purl.org/dc/terms/identifier";
+
   @Test void nativeListUsesScalarTypes() throws Exception {
     var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
     var plan=(ObjectNode)v.at("/rounds/1/callback/model/plan");
     var list=(ObjectNode)plan.at("/leaves/1");
-    ((ObjectNode)list.get("target")).put("role","CONCEPT").put("propertyIri","urn:ns:dcterms:identifier");
+    ((ObjectNode)list.get("target")).put("role","CONCEPT").put("propertyIri",IDENTIFIER);
     list.putObject("nativeList").put("kind","LIST");
     var concept=list.deepCopy().put("field","voce");
     ((ObjectNode)concept.get("target")).put("propertyIri","urn:fixture:prisma:voce");
@@ -237,9 +269,47 @@ class RowCsvExecutionTest {
     concept.putArray("dependsOn").add("titolo");
     plan.withArray("leaves").add(concept);
     var check=compilePlan(v,"sigla;titolo;voce\nM01;colori;blu\nM02;colori;rosso\n");
+    assertThat(check.at("/mapping/include/1/target/propertyIri").asText()).isEqualTo(IDENTIFIER);
+    assertThat(check.at("/mapping/include/1/reader").asText()).isEqualTo("IDENTITY");
+    assertThat(check.at("/mapping/include/2/reader").asText()).isEqualTo("IDENTITY");
+    assertThat(check.at("/publication/semanticReferenceBindings").findValuesAsText("semanticId"))
+        .contains("urn:fixture:prisma:voce").doesNotContain(IDENTIFIER);
     var rules=check.at("/publication/extractionProfile/runtime/udp/materialization/properties");
+    assertThat(rules.at("/1/propertyIri").asText()).isEqualTo(IDENTIFIER);
     assertThat(rules.at("/1/datatype").textValue()).isEqualTo(datatype("string"));
     assertThat(rules.at("/2/datatype").textValue()).isEqualTo(datatype("concept"));
+  }
+
+  @Test void onlyTheLocalListIdentifierIsBuiltIn() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var basis=v.at("/rounds/0/proposal/basis");
+    var leaf=proposal(v);
+    var target=(ObjectNode)leaf.get("target");
+    target.put("propertyIri",IDENTIFIER);
+    assertThat(RowModel.strings(new RowCsvTerms(basis,v.get("pin")).request().get("terms"))).contains(IDENTIFIER);
+    target.put("role","CONCEPT");
+    leaf.putObject("nativeList").put("kind","LIST");
+    verifyProposal(v);
+    assertThat(RowModel.strings(new RowCsvTerms(basis,v.get("pin")).request().get("terms"))).doesNotContain(IDENTIFIER);
+    leaf.put("reader","WKT_V1");
+    assertThatThrownBy(()->verifyProposal(v)).hasMessage("CSV_NATIVE_READER");
+    leaf.put("reader","IDENTITY");
+    for(String invalid:List.of("urn:ns:dcterms:identifier",IDENTIFIER+"/")) {
+      target.put("propertyIri",invalid);
+      assertThatThrownBy(()->verifyProposal(v)).hasMessage("LIST_TARGET");
+    }
+  }
+
+  @Test void historicalListAliasIsBoundToFrozenExample() throws Exception {
+    var dir=Path.of("contracts/ouf.row-model.v2");
+    var model=parse(Files.readAllBytes(dir.resolve("esempi/liste.json")));
+    var catalog=parse(Files.readAllBytes(dir.resolve("catalogo.json")));
+    RowModel.validate(model,catalog);
+    ((ObjectNode)model.at("/plan/leaves/1")).put("reason","Altra lista");
+    var result=(ObjectNode)model.get("result");
+    result.set("binding",RowModel.binding(model));
+    ((ObjectNode)result.get("approval")).set("basisHash",result.at("/binding/basisHash"));
+    assertThatThrownBy(()->RowModel.validate(model,catalog)).hasMessage("LIST_TARGET");
   }
 
   @Test void datasetRootHasItsOwnProjectionWhenUsed() throws Exception {
@@ -307,6 +377,11 @@ class RowCsvExecutionTest {
     var inputs=spec.putArray("inputs");
     inputs.addObject().put("role",point?"lat":"part").put("fieldName","titolo").put("reader",point?"DECIMAL_COMMA_V1":"TEXT_NFC_TRIM_V1");
     inputs.addObject().put("role",point?"lon":"part").put("fieldName","sigla").put("reader",point?"DECIMAL_DOT_V1":"IDENTITY");
+    proposal(v).putArray("dependsOn").add("sigla");
+    proposal(v).set("constructor",spec.deepCopy());
+    verifyProposal(v);
+    ((ObjectNode)proposal(v).at("/constructor/inputs/1")).put("reader","GEOJSON_V1");
+    assertThatThrownBy(()->verifyProposal(v)).hasMessage("CSV_NATIVE_READER");
     var check=compilePlan(v,point?"sigla;titolo\n13.8;45,6\n":v.get("csv").asText());
     assertThat(check.at("/mapping/include/1/constructor")).isEqualTo(spec);
     var udp=check.at("/publication/extractionProfile/runtime/udp");
