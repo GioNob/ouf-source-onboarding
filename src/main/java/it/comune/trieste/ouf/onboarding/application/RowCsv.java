@@ -127,7 +127,8 @@ final class RowCsv {
       require(!key.isEmpty() && key.size()<=3 && RowModel.strings(key).size()==key.size(),"RECORD_KEY");
       for (var field:key) {
         var leaf=leaves.get(field.asText());
-        require(leaf!=null && columns.has(field.asText()) && "IDENTITY".equals(leaf.at("/target/role").asText())
+        require(leaf!=null && columns.has(field.asText()) && "record".equals(leaf.at("/target/node").asText())
+            && "IDENTITY".equals(leaf.at("/target/role").asText())
             && !leaf.at("/target/propertyIri").asText().isBlank(),"RECORD_KEY");
       }
       var rows=assigned.getOrDefault(group,List.of());

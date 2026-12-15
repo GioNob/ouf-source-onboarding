@@ -103,6 +103,157 @@ class RowCsvExecutionTest {
         approval,raw);
   }
 
+  private static String datatype(String id) throws Exception {
+    var contract=parse(Files.readAllBytes(Path.of("contracts/ouf-value-types-v1.json")));
+    return RowModel.index(contract.required("baseTypes"),"id").get(id).required("datatype").textValue();
+  }
+
+  @Test void csvPublicationPins() throws Exception {
+    var check=produce().get("check");
+    var runtime=check.at("/publication/extractionProfile/runtime");
+    var profile=runtime.at("/udp/materialization");
+    assertThat(profile.path("bitemporalProperties")).isEqualTo(JSON.createArrayNode());
+    assertThat(profile.get("policyRef")).isEqualTo(check.at("/mapping/authorityPolicyRef"));
+    assertThat(profile.get("checkpointInterval").intValue()).isPositive();
+    assertThat(check.at("/publication/extractionProfile/selection/unitProfileRef")).isEqualTo(check.at("/mapping/source/unitProfileRef"));
+    assertThat(runtime.get("contentHash")).isEqualTo(check.at("/asset/fileHash"));
+    assertThat(runtime.at("/execution/sourceSchemaRef")).isEqualTo(check.at("/mapping/source/sourceSchemaRef"));
+    assertThat(runtime.at("/execution/semanticPublicationSetRef")).isEqualTo(check.at("/mapping/model/catalog/publicationSetId"));
+    assertThat(runtime.at("/udp/resolution/canonicalKeyProperty")).isEqualTo(check.at("/mapping/include/0/target/propertyIri"));
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+      "IDENTITY,string,test", "TEXT_NFC_TRIM_V1,string,test", "INTEGER_V1,integer,007",
+      "DECIMAL_DOT_V1,decimal,12.5", "DECIMAL_COMMA_V1,decimal,'12,5'", "DATE_ISO_V1,date,2024-02-29",
+      "DATETIME_ISO_OFFSET_V1,datetime,2026-03-01T10:15:00+01:00"
+  })
+  void publishedReader(String reader,String type,String value) throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var model=(ObjectNode)v.at("/rounds/1/callback/model");
+    var leaf=(ObjectNode)model.at("/plan/leaves/1");
+    leaf.put("reader",reader);
+    var check=compilePlan(v,"sigla;titolo\nM01;"+value+"\n");
+    var rule=check.at("/publication/extractionProfile/runtime/udp/materialization/properties/1");
+    assertThat(rule.get("sourceField")).isEqualTo(leaf.at("/target/propertyIri"));
+    assertThat(rule.get("propertyIri")).isEqualTo(rule.get("sourceField"));
+    assertThat(rule.get("accessLabel")).isEqualTo(leaf.get("dataAccessLabel"));
+    assertThat(rule.at("/authorityOrder/0")).isEqualTo(check.at("/mapping/scope/sourceId"));
+    assertThat(check.at("/publication/semanticMapping/propertyMappings/1/transform")).isEqualTo(leaf.get("reader"));
+    assertThat(rule.get("datatype").textValue()).isEqualTo(datatype(type));
+  }
+
+  private static ObjectNode compilePlan(ObjectNode v,String csv) {
+    var raw=csv.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    var model=(ObjectNode)v.at("/rounds/1/callback/model");
+    var source=model.get("source");
+    model.set("source",RowCsv.source(source.get("sourceId").asText(),source.get("unitProfileRef"),
+        source.get("schemaVersion").asText(),";",raw));
+    ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
+    var reply=new RowCsvTerms(model,v.get("pin")).request();
+    var iris=reply.get("terms");
+    var terms=reply.putArray("terms");
+    for(var iri:iris) {
+      String kind=switch(iri.asText()) {
+        case "urn:fixture:prisma:Modulo","urn:ns:dcat:Dataset" -> "CLASS";
+        case "urn:fixture:toni:mappa" -> "VALUE_MAP";
+        case "urn:fixture:toni:blu","urn:fixture:toni:rosso" -> "CONCEPT";
+        default -> "PROPERTY";
+      };
+      String revision=kind.equals("VALUE_MAP")?model.at("/plan/valueMaps/0/revisionId").textValue():id(200+terms.size());
+      terms.addObject().put("semanticId",iri.asText()).put("semanticVersion","1.0.0").put("artifactType",kind)
+          .put("revisionId",revision).set("publicationSetId",model.at("/catalog/publicationSetId"));
+    }
+    v.set("terms",reply);
+    return compile(v,raw);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"VALUE_MAP_V1","VALUE_MAP_V2"})
+  void publishedMap(String reader) throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var plan=(ObjectNode)v.at("/rounds/1/callback/model/plan");
+    var map=v.at("/rounds/1/callback/manifest/valueMaps/0");
+    plan.withArray("valueMaps").add(map);
+    var leaf=(ObjectNode)plan.at("/leaves/1");
+    leaf.put("reader",reader).set("valueMapRef",map.get("valueMapRef"));
+    ((ObjectNode)leaf.get("target")).put("role","CONCEPT").put("propertyIri","urn:fixture:prisma:tono");
+    if(reader.equals("VALUE_MAP_V2")) leaf.set("codelist",JSON.readTree("""
+        {"station":"CODELIST","propertyIri":"urn:fixture:prisma:tono","rangeIri":"urn:fixture:prisma:Tono",
+         "codelistRef":"urn:fixture:toni:toni","branch":"urn:fixture:toni:toni","level":"1","edition":"1",
+         "period":"2026","criterion":"NOTATION","evidenceRef":"file","assessmentRef":"fixture","basis":"DISTINCT",
+         "matched":2,"unmatched":0,"ambiguous":0,"unmatchedPolicy":"KEEP_RAW","sentinels":[],"rejected":[],
+         "rows":{"matched":2,"unmatched":0,"ambiguous":0}}
+        """));
+    String csv="sigla;titolo\nM01;B\nM02;R\n";
+    var check=compilePlan(v,csv);
+    var pub=check.get("publication");
+    assertThat(pub.at("/semanticMapping/propertyMappings/1/valueMapRef")).isEqualTo(map.get("valueMapRef"));
+    var bindings=RowModel.index(pub.get("semanticReferenceBindings"),"semanticId");
+    assertThat(bindings).containsKeys("urn:fixture:toni:blu","urn:fixture:toni:rosso","urn:fixture:toni:mappa");
+    map.properties().forEach(e->assertThat(bindings.get("urn:fixture:toni:mappa").get(e.getKey())).isEqualTo(e.getValue()));
+    assertThat(pub.at("/extractionProfile/runtime/udp/materialization/properties/1/datatype").asText()).isEqualTo(datatype("concept"));
+    var term=RowModel.index(v.at("/terms/terms"),"semanticId").get("urn:fixture:toni:mappa");
+    ((ObjectNode)term).put("revisionId",id(999));
+    assertThatThrownBy(()->compile(v,csv.getBytes(java.nio.charset.StandardCharsets.UTF_8))).hasMessage("MAP_PIN");
+    if(reader.equals("VALUE_MAP_V2")) {
+      ((ObjectNode)leaf.get("codelist")).put("criterion","PAIR").put("descriptionField","sigla");
+      leaf.withArray("dependsOn").add("sigla");
+      ((ObjectNode)plan.at("/leaves/0")).put("reader","TEXT_NFC_TRIM_V1");
+      assertThatThrownBy(()->compilePlan(v,csv)).hasMessage("PAIR_FIELD");
+    }
+  }
+
+  @Test void nativeListUsesScalarTypes() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var plan=(ObjectNode)v.at("/rounds/1/callback/model/plan");
+    var list=(ObjectNode)plan.at("/leaves/1");
+    ((ObjectNode)list.get("target")).put("role","CONCEPT").put("propertyIri","urn:ns:dcterms:identifier");
+    list.putObject("nativeList").put("kind","LIST");
+    var concept=list.deepCopy().put("field","voce");
+    ((ObjectNode)concept.get("target")).put("propertyIri","urn:fixture:prisma:voce");
+    concept.putObject("nativeList").put("kind","CONCEPT").put("listField","titolo");
+    concept.putArray("dependsOn").add("titolo");
+    plan.withArray("leaves").add(concept);
+    var check=compilePlan(v,"sigla;titolo;voce\nM01;colori;blu\nM02;colori;rosso\n");
+    var rules=check.at("/publication/extractionProfile/runtime/udp/materialization/properties");
+    assertThat(rules.at("/1/datatype").textValue()).isEqualTo(datatype("string"));
+    assertThat(rules.at("/2/datatype").textValue()).isEqualTo(datatype("concept"));
+  }
+
+  @Test void datasetRootHasItsOwnProjectionWhenUsed() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    ((ObjectNode)v.at("/rounds/1/callback/model/plan/leaves/1/target")).put("node","dataset");
+    var check=compilePlan(v,"sigla;titolo\nM01;Serie\nM02;Serie\n");
+    assertThat(check.at("/mapping/projections/1/node").textValue()).isEqualTo("dataset");
+    assertThat(check.at("/mapping/projections/1/classIri")).isEqualTo(check.at("/mapping/roots/dataset"));
+  }
+
+  @Test void groupKeyMustBelongToRecord() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    ((ObjectNode)v.at("/rounds/1/callback/model/plan/leaves/0/target")).put("node","dataset");
+    assertThatThrownBy(()->compilePlan(v,"sigla;titolo\nM01;Serie\n")).hasMessage("RECORD_KEY");
+  }
+
+  @Test void recordGroupLinkRequiresItsKey() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var plan=(ObjectNode)v.at("/rounds/1/callback/model/plan");
+    ((ObjectNode)plan.at("/leaves/1/target")).put("node","related");
+    var node=plan.withArray("nodes").addObject().put("id","related").put("parent","record").put("portion","")
+        .put("reason","Modulo correlato");
+    node.putArray("evidenceRefs").add("file");
+    var edge=node.putArray("path").addObject().put("direction","FORWARD").put("propertyIri","urn:fixture:prisma:correlato")
+        .put("identityScope","LOT").put("recordGroup","all").put("optionalKey",false);
+    edge.set("classIri",plan.at("/roots/record"));
+    edge.putArray("key").add("sigla");
+    String csv="sigla;titolo\nM01;Serie\n";
+    var check=compilePlan(v,csv);
+    assertThat(check.at("/mapping/projections/1/resolutionStrategy").textValue()).isEqualTo("CANONICAL_KEY");
+    assertThat(check.at("/publication/dataAccessPolicies/2/target")).isEqualTo(edge.get("propertyIri"));
+    edge.put("optionalKey",true);
+    assertThatThrownBy(()->compilePlan(v,csv)).hasMessage("RECORD_GROUP_REF");
+  }
+
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings={"TEXT_JOIN_V1","POINT_FROM_LAT_LON_V1"})
   void constructorInputsAndNativeTypes(String kind) throws Exception {
@@ -117,11 +268,10 @@ class RowCsvExecutionTest {
     var inputs=spec.putArray("inputs");
     inputs.addObject().put("role",point?"lat":"part").put("fieldName","titolo").put("reader",point?"DECIMAL_COMMA_V1":"TEXT_NFC_TRIM_V1");
     inputs.addObject().put("role",point?"lon":"part").put("fieldName","sigla").put("reader",point?"DECIMAL_DOT_V1":"IDENTITY");
-    ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
-    var check=compile(v,v.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    var check=compilePlan(v,point?"sigla;titolo\n13.8;45,6\n":v.get("csv").asText());
     assertThat(check.at("/mapping/include/1/constructor")).isEqualTo(spec);
     var udp=check.at("/publication/extractionProfile/runtime/udp");
-    assertThat(udp.at("/materialization/properties/1/datatype").asText()).isEqualTo(point?"geometry":"string");
+    assertThat(udp.at("/materialization/properties/1/datatype").asText()).isEqualTo(datatype(point?"geometry":"string"));
     if(point) {
       assertThat(udp.at("/spatial/geometry/sourceField")).isEqualTo(leaf.at("/target/propertyIri"));
       assertThat(udp.at("/spatial/geometry/canonicalSrid").intValue()).isEqualTo(4326);

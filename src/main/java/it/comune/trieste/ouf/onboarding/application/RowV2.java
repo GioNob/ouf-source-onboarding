@@ -31,6 +31,7 @@ final class RowV2 {
     for (var node:plan.get("nodes")) for (var step:node.get("path")) if (step.has("recordGroup")) {
       var group=groups.get(step.get("recordGroup").asText());
       require(group!=null && step.get("classIri").equals(group.get("classIri"))
+          && (!"CSV".equals(model.at("/source/mode").asText()) || !step.path("optionalKey").asBoolean())
           && group.path("scope").equals(step.path("identityScope")),"RECORD_GROUP_REF");
       for (int i=0;i<step.get("key").size();i++) {
         String local=step.get("key").get(i).asText(), remote=group.get("key").get(i).asText();
@@ -93,7 +94,8 @@ final class RowV2 {
       for (String code:allowed) require(!code.matches("(?Us)^\\s.*|.*\\s$"),"CODELIST_CODES");
       if ("PAIR".equals(c.path("criterion").asText())) {
         String k=c.path("descriptionField").asText();
-        require(deps.contains(k) && context.equals(layout.contexts.get(k)) && string(layout.columns.get(k)),"PAIR_FIELD");
+        require(deps.contains(k) && context.equals(layout.contexts.get(k)) && string(layout.columns.get(k))
+            && (!"CSV".equals(model.at("/source/mode").asText()) || "IDENTITY".equals(leaves.get(k).path("reader").asText())),"PAIR_FIELD");
       }
       long matched=c.get("matched").longValue();
       if ("SCHEMA".equals(model.at("/source/mode").asText())) {

@@ -52,11 +52,22 @@ enum ValueReader {
     if(!params.isEmpty())throw invalid();
     return Map.of();
   }
-  static final Map<String,String> DATATYPES=Map.of(
-      "string","http://www.w3.org/2001/XMLSchema#string","integer","http://www.w3.org/2001/XMLSchema#integer",
-      "decimal","http://www.w3.org/2001/XMLSchema#decimal","boolean","http://www.w3.org/2001/XMLSchema#boolean",
-      "date","http://www.w3.org/2001/XMLSchema#date","datetime","http://www.w3.org/2001/XMLSchema#dateTime",
-      "geometry","http://www.opengis.net/ont/geosparql#geoJSONLiteral","concept","http://www.w3.org/2001/XMLSchema#anyURI");
+  static final Map<String,String> DATATYPES=datatypes();
+  private static Map<String,String> datatypes(){
+    try(var in=ValueReader.class.getResourceAsStream("/contracts/ouf-value-types-v1.json")){
+      var contract=RowJson.JSON.readTree(Objects.requireNonNull(in));
+      var types=new HashMap<String,String>();
+      for(var entry:contract.required("baseTypes")){
+        String iri=entry.required("datatype").textValue();
+        if(!java.net.URI.create(iri).isAbsolute() || types.put(entry.required("id").textValue(),iri)!=null)
+          throw new IllegalStateException("ONB_VALUE_TYPE_CONTRACT_INVALID");
+      }
+      for(var reader:values())Objects.requireNonNull(types.get(reader.output));
+      return Map.copyOf(types);
+    }catch(java.io.IOException failure){
+      throw new IllegalStateException("ONB_VALUE_TYPE_CONTRACT_UNAVAILABLE",failure);
+    }
+  }
   static String comparator(String datatype){
     if(datatype.equals(DATATYPES.get("decimal"))||datatype.equals(DATATYPES.get("integer")))return "DECIMAL_V1";
     if(datatype.equals(DATATYPES.get("concept")))return "CONCEPT";

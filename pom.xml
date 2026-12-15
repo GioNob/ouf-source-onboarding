@@ -55,7 +55,7 @@
       <resource><directory>src/main/resources</directory></resource>
       <resource>
         <directory>contracts</directory><targetPath>contracts</targetPath>
-        <includes><include>contract-next-step-v1.json</include></includes>
+        <includes><include>contract-next-step-v1.json</include><include>ouf-value-types-v1.json</include></includes>
       </resource>
       <resource>
         <directory>contracts/ouf.row-model.v2</directory><targetPath>contracts</targetPath>
