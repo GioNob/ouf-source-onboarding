@@ -153,7 +153,12 @@ class AnalysisMandatePostgresTest {
 
   @Test
   void approvedCsvExecutionNeedsSeparateHumanConfirmation(@Autowired PermissionProposalService proposals,
-      @Autowired CapabilityRevisionRegistry descriptors,@Autowired ReleaseCapabilityRegistration release) {
+      @Autowired CapabilityRevisionRegistry descriptors,@Autowired ReleaseCapabilityRegistration release,
+      @Autowired AuthorizationRuntimeSynchronizer synchronizer,
+      @Autowired it.comune.trieste.ouf.authorization.LocalAuthorization runtime) {
+    synchronizer.scheduledRefresh();
+    var installed=runtime.health();
+    bundleId=installed.bundleId();
     when(routes.client("tenant-test","ONBOARDING")).thenReturn("onboarding-test");
     when(routes.client("tenant-test","AUTHORIZATION")).thenReturn("authorization-test");
     var now=Instant.now();
@@ -171,7 +176,7 @@ class AnalysisMandatePostgresTest {
     descriptors.register("authorization",prepare,"test");
     var deny=new Grant("deny",cap,tenant,null,"ingestion-test",null,now.minusSeconds(1),now.plusSeconds(600),
         new GrantConstraints("DENY",null,"published-configuration",second,null,null,null,null,null,null));
-    policies.publishAndActivate(new PolicyBundle(bundleId,2,now,List.of(admin,prepare,descriptors.require(cap,1)),
+    policies.publishAndActivate(new PolicyBundle(bundleId,installed.version()+1,now,List.of(admin,prepare,descriptors.require(cap,1)),
         List.of(deny,new Grant("propose",prepare.capabilityId(),tenant,human.subjectId(),null,null,now.minusSeconds(1),now.plusSeconds(600)),
             new Grant("admin",admin.capabilityId(),tenant,human.subjectId(),null,null,now.minusSeconds(1),now.plusSeconds(600)))),"test");
     var seed=new Grant(CsvExecutionRule.ID,"ouf.ingestion.lot-preflight.write",tenant,null,"onboarding-test",null,

@@ -112,9 +112,15 @@ class RowAuthorityApi {
       var actor=principal(request).context();
       return ResponseEntity.ok().cacheControl(CacheControl.noStore())
           .body(candidate?access.candidate(actor,body):access.run(actor,body));
-    } catch(org.springframework.dao.TransientDataAccessException unavailable) {
-      return ResponseEntity.status(503).cacheControl(CacheControl.noStore()).header("Retry-After","5").build();
-    } catch(RuntimeException denied) { return denied(); }
+    } catch(RuntimeException failure) { return CsvBinding.unavailableOrDenied(failure); }
+  }
+
+  // Spring can select this local handler by a nested cause before consulting ProblemHandler.
+  @ExceptionHandler({SourceApiFetchPort.Failure.class,SecurityException.class,IllegalArgumentException.class,
+      java.time.DateTimeException.class})
+  ResponseEntity<Void> dependency(RuntimeException failure,HttpServletRequest request) {
+    if(CsvBinding.verified(request)) return CsvBinding.unavailableOrDenied(failure);
+    return ResponseEntity.status(403).cacheControl(CacheControl.noStore()).build();
   }
 
   static String scopeHash(HttpServletRequest request) {
@@ -200,8 +206,4 @@ class RowAuthorityApi {
       reply.header(HttpHeaders.RETRY_AFTER,Long.toString(seconds.longValue()));
     return reply.build();
   }
-
-  @ExceptionHandler({SecurityException.class,IllegalArgumentException.class,java.time.DateTimeException.class,
-      SourceApiFetchPort.Failure.class})
-  ResponseEntity<Void> denied() { return ResponseEntity.status(403).cacheControl(CacheControl.noStore()).build(); }
 }

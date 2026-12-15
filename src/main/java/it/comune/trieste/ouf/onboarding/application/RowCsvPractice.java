@@ -235,7 +235,7 @@ public class RowCsvPractice {
 
   private static Map<String,Object> opened(Head h) {
     return Map.of("sourceId",h.sourceId(),"onboardingVersionId",h.id(),"version",1,"state","DRAFT",
-        "profileHash",hash(h.source()),"next",SourceApiConversation.done("ROW_DRAFT_OPEN","Pratica aperta. Avvia la verifica della tabella.","SUCCEEDED"));
+        "profileHash",hash(h.source()),"next",RowSchema.next(SourceApiConversation.done("ROW_DRAFT_OPEN","Pratica aperta. Avvia la verifica della tabella.","SUCCEEDED")));
   }
 
   private Head replay(PrincipalContext p,UUID key,String digest) {
@@ -458,7 +458,7 @@ public class RowCsvPractice {
       if (current.phase()==Phase.STALE || current.phase()==Phase.REJECTED) throw stale();
       var out=JSON.createObjectNode().put("analysisId",current.batch()).put("practiceRef",current.id().toString())
           .put("version",current.version());
-      out.set("next",JSON.valueToTree(SourceApiConversation.done("ROW_MODEL_RECORDED","Verifica della tabella.","SUCCEEDED")));
+      out.set("next",RowSchema.next(JSON.valueToTree(SourceApiConversation.done("ROW_MODEL_RECORDED","Verifica della tabella.","SUCCEEDED"))));
       if (current.phase()==Phase.VERIFYING) return out.put("state","VERIFYING");
       if (current.receipt()==null || !current.pin().get("catalog").equals(current.model().get("catalog"))
           || !current.source().equals(current.model().get("source")) || !RowDraft.basis(current.model()).equals(current.basis()))
@@ -582,7 +582,23 @@ public class RowCsvPractice {
     }
   }
 
-  static Duration retryDelay(RuntimeException failure) {
+  public static Duration retryDelay(RuntimeException failure) {
+    return classify(failure).retryDelay();
+  }
+
+  /** Null stops retry, zero uses the existing reservation's backoff. */
+  public record CsvFailure(Duration retryDelay, boolean database) {}
+
+  public static CsvFailure classify(RuntimeException failure) {
+    return switch (DatabaseFailure.classify(failure)) {
+      case TEMPORARY -> new CsvFailure(Duration.ZERO,true);
+      case PERMANENT -> new CsvFailure(null,true);
+      case NONE -> new CsvFailure(dependencyDelay(failure),false);
+    };
+  }
+
+  private static Duration dependencyDelay(RuntimeException failure) {
+    if (failure instanceof RowDelivery.Transient pending) return Duration.ofSeconds(pending.retryAfter);
     if (failure instanceof SourceApiFetchPort.Failure f && f.transientFailure())
       return Objects.requireNonNullElse(f.retryAfter(),Duration.ZERO);
     if (failure instanceof DomainFailure f && f.status().value()==503 && Boolean.TRUE.equals(f.properties().get("retryable"))) {
@@ -644,7 +660,7 @@ public class RowCsvPractice {
 
   private Map<String,Object> result(Head h) {
     return Map.of("practiceRef",h.id(),"version",h.version(),"state",h.receipt()==null?h.phase().name():h.model().at("/result/status").asText(),
-        "next",SourceApiConversation.done("ROW_MODEL_RECORDED","Rileggi lo stato della pratica.","SUCCEEDED"));
+        "next",RowSchema.next(SourceApiConversation.done("ROW_MODEL_RECORDED","Rileggi lo stato della pratica.","SUCCEEDED")));
   }
 
   private void checkService(Head h,PrincipalContext actor,Scope scope,String capability) {
@@ -838,9 +854,11 @@ public class RowCsvPractice {
         out.put("next",SourceApiConversation.waitStep(Map.of("reviewUrl",out.get("reviewUrl"),"expiresAt",out.get("expiresAt"),
             "practiceRef",h.id().toString()),"APPROVE_OR_REJECT","SOURCE_REVIEW","Esamina la tabella nella THS."));
       }
+      RowSchema.next(out.get("next"));
       return ManagedMcpObservation.version(out,false);
     }
     if(h.phase()==Phase.APPROVED) execution.progress(h.id(),out);
+    RowSchema.next(out.get("next"));
     return out;
   }
 
@@ -925,7 +943,7 @@ public class RowCsvPractice {
       };
     }
     return new Preview(terms,rehearse(h,terms,challenge,UUID.randomUUID(),h.version()+1,
-        execution.route(h.tenant(),h.sourceId())));
+        execution.rehearsalRoute(h.tenant(),h.sourceId())));
   }
 
   Map<String,Object> prepare(PrincipalContext actor,Prepare request,String fingerprint) {
@@ -1041,7 +1059,7 @@ public class RowCsvPractice {
     String notes=changes?notes(h,decision.reviewFeedback()):null;
     if (confirm && !publishedTerms(h).equals(h.terms())) throw stale();
     var decisionId=UUID.randomUUID();
-    var route=confirm?execution.route(h.tenant(),h.sourceId()):null;
+    var route=confirm?execution.rehearsalRoute(h.tenant(),h.sourceId()):null;
     var problem=confirm?rehearse(h,h.terms(),challenge,decisionId,h.version(),route):null;
     if (changes || confirm) live(h);
     return tx.execute(status->{

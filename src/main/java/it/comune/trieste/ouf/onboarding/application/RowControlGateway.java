@@ -82,12 +82,17 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   }
 
   PreflightRoute csvProfile(String tenant,String source) {
-    var key=new Key(tenant,source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT");
-    require(csv(key) && profiles.containsKey(csvKey(key)),"ROW_ROUTE");
     var practice=practices.getIfAvailable();
     if(practice==null) throw new SecurityException();
     try { practice.requireApproved(tenant,source); }
     catch(DomainFailure stale) { throw new SecurityException(); }
+    return rehearsalProfile(tenant,source);
+  }
+
+  // Local sizing and configuration binding only. Dispatch always rechecks approval in begin().
+  PreflightRoute rehearsalProfile(String tenant,String source) {
+    var key=new Key(tenant,source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT");
+    require(csv(key) && profiles.containsKey(csvKey(key)),"ROW_ROUTE");
     for(String to:List.of("INGESTION_RUNTIME","UDP")) {
       for(String op:List.of("CHECK","PUBLISH","WITHDRAW","MAPPING_READ"))
         require(routes.containsKey(csvKey(new Key(tenant,source,"MAPPING_READ".equals(op)?"AUTHORIZATION":"ONBOARDING",to,op))),"ROW_ROUTE");
@@ -134,36 +139,40 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
           "MAPPING_READ".equals(route.key.operation) && payload.path("allowed").isBoolean() && !payload.path("allowed").booleanValue();
       if(!removal && !request.uri().equals(route.lookup)) {
         var binding=csvProfile(route.key.tenant,route.key.source).binding();
-        // Same order as receipt registration: the practice version before its execution.
-        var practice=database.sql("""
-            select practice_id from ouf_onboarding.csv_practice where tenant_id=:t and source_id=:s
-            """).param("t",route.key.tenant).param("s",route.key.source)
-            .query(UUID.class).optional().orElseThrow(SecurityException::new);
-        practices.getObject().approved(route.key.tenant,practice,route.key.source,true);
-        String frozen=database.sql("""
-            select x.facts from ouf_onboarding.csv_execution x
-            join ouf_onboarding.csv_practice p using(practice_id)
-            join ouf_onboarding.source s on s.source_id=p.source_id and s.status<>'DISABLED'
-            join ouf_onboarding.onboarding_version v on v.onboarding_version_id=x.practice_id
-            where p.tenant_id=:t and p.source_id=:s and x.incident is null and x.binding=:b
-              and v.state in ('DRAFT','ACTIVE')
-              and (x.phase<>'BLOCKED' or (x.receipt_id is not null and :closing))
-              and (x.pair is null or (x.pair::jsonb->'grant'->>'expiresAt')::timestamptz>clock_timestamp())
-              and (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp()
-              and ouf_onboarding.row_withdrawal_head(:t,:s)=0
-              and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s)
-              and not exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=:s and not allowed)
-            for share of x
-            """).param("t",route.key.tenant).param("s",route.key.source).param("b",binding)
-            .param("closing",Set.of("INSTALLED","HEAD").contains(route.key.operation))
-            .query(String.class).optional().orElseThrow(SecurityException::new);
-        checkPayload(route.key,payload,parse(frozen.getBytes(StandardCharsets.UTF_8)));
+        lockDispatch(database,practices.getObject(),route.key,binding,payload);
       }
       verifyToken(jwt,route,issuer,audience);
       verifyCertificate(jwt,periodicCertificates.get(csvKey(route.key)));
       if(!valid.getAsBoolean()) throw new SecurityException();
       return route.http.sendAsync(request,HttpResponse.BodyHandlers.ofInputStream());
     });
+  }
+
+  static void lockDispatch(JdbcClient database,RowCsvPractice csv,Key key,String binding,ObjectNode payload) {
+    // Same order as receipt registration: the practice version before its execution.
+    var practice=database.sql("""
+        select practice_id from ouf_onboarding.csv_practice where tenant_id=:t and source_id=:s
+        """).param("t",key.tenant).param("s",key.source)
+        .query(UUID.class).optional().orElseThrow(SecurityException::new);
+    csv.approved(key.tenant,practice,key.source,true);
+    String frozen=database.sql("""
+        select x.facts from ouf_onboarding.csv_execution x
+        join ouf_onboarding.csv_practice p using(practice_id)
+        join ouf_onboarding.source s on s.source_id=p.source_id and s.status<>'DISABLED'
+        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=x.practice_id
+        where p.tenant_id=:t and p.source_id=:s and x.incident is null and x.binding=:b
+          and v.state in ('DRAFT','ACTIVE')
+          and (x.phase<>'BLOCKED' or (x.receipt_id is not null and :closing))
+          and (x.pair is null or (x.pair::jsonb->'grant'->>'expiresAt')::timestamptz>clock_timestamp())
+          and (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp()
+          and ouf_onboarding.row_withdrawal_head(:t,:s)=0
+          and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s)
+          and not exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=:s and not allowed)
+        for share of x
+        """).param("t",key.tenant).param("s",key.source).param("b",binding)
+        .param("closing",Set.of("INSTALLED","HEAD").contains(key.operation))
+        .query(String.class).optional().orElseThrow(SecurityException::new);
+    checkPayload(key,payload,parse(frozen.getBytes(StandardCharsets.UTF_8)));
   }
 
   static void checkPayload(Key key,ObjectNode payload,ObjectNode facts) {

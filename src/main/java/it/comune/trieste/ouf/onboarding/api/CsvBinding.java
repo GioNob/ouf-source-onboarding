@@ -1,6 +1,7 @@
 package it.comune.trieste.ouf.onboarding.api;
 
 import it.comune.trieste.ouf.authorization.*;
+import it.comune.trieste.ouf.onboarding.application.RowCsvPractice;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Instant;
 import java.util.*;
@@ -10,6 +11,22 @@ import org.springframework.stereotype.Component;
 
 @Component
 class CsvBinding {
+  private static final String VERIFIED=CsvBinding.class.getName()+".verified";
+
+  static boolean verified(HttpServletRequest request) {
+    return Boolean.TRUE.equals(request.getAttribute(VERIFIED));
+  }
+
+  static org.springframework.http.ResponseEntity<Void> unavailableOrDenied(RuntimeException failure) {
+    var decision=RowCsvPractice.classify(failure);
+    var delay=decision.retryDelay();
+    int status=delay!=null?503:decision.database()?500:403;
+    var response=org.springframework.http.ResponseEntity.status(status)
+        .cacheControl(org.springframework.http.CacheControl.noStore());
+    if(delay!=null) response.header("Retry-After",Long.toString(Math.max(5,delay.toSeconds())));
+    return response.build();
+  }
+
   static final String HEADER="X-OUF-Source-Binding";
   @Value("${ouf.onboarding.row-control.periodic-gateway-sha256:}") private String peer="";
   @Value("${ouf.authorization.analysis-mandate.gateway-cert-sha256:}") private String authorizationPeer="";
@@ -43,6 +60,7 @@ class CsvBinding {
         || !client.equals(claims.getOrDefault("azp",claims.get("client_id")))
         || jwt.getExpiresAt()==null || !now.isBefore(jwt.getExpiresAt())
         || jwt.getNotBefore()!=null && now.isBefore(jwt.getNotBefore())) throw new SecurityException();
+    request.setAttribute(VERIFIED,Boolean.TRUE);
     return null;
   }
 

@@ -76,3 +76,24 @@ test('CSV explains the ordered operations, inputs and differences without claimi
   assert.match(render(),/Adesso.*unisc.*punto.*latitudine.*nord.*virgola.*longitudine.*est.*punto/i);
   assert.doesNotMatch(render(),/originale/i);
 });
+
+test('CSV confirmation after successful rehearsal reports correction, never a false approval',async()=>{
+  const script=view('workflow-review');
+  const source=script.slice(script.indexOf('async function decide('),script.indexOf("$('title').textContent = semantic"));
+  for (const state of ['STALE','APPROVED','UNKNOWN']) {
+    const seen=[], loaded=[], item={card:{csvPractice:true,challenge_id:'review',status:'CREATED'},flags:[],intent:{}};
+    const context={semantic:false,busy:false,selected:()=>[item],canApprove:()=>true,approvalBlocked:()=>false,
+      controls:()=>{}, $:()=>({}),status:(message,error)=>seen.push({message,error}),
+      ThsSession:{fetch:async()=>({ok:true,json:async()=>({state,message:'Dimensione oltre il limite.'})})},
+      load:async id=>{loaded.push(id);}};
+    await require('node:vm').runInNewContext(source+";decide('approve')",context);
+    assert.deepEqual(loaded,['review']);
+    assert.equal(seen.length,1);
+    if(state==='APPROVED') assert.match(seen[0].message,/Configurazione approvata/);
+    else {
+      assert.doesNotMatch(seen[0].message,/approvata/);
+      assert.equal(seen[0].error,true);
+      if(state==='STALE') assert.match(seen[0].message,/Dimensione oltre il limite.*rettific/i);
+    }
+  }
+});

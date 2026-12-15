@@ -38,7 +38,7 @@
     <dependency><groupId>io.micrometer</groupId><artifactId>micrometer-registry-prometheus</artifactId></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-flyway</artifactId></dependency>
     <dependency><groupId>org.flywaydb</groupId><artifactId>flyway-database-postgresql</artifactId></dependency>
-    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><scope>runtime</scope></dependency>
+    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>
     <dependency><groupId>org.apache.commons</groupId><artifactId>commons-csv</artifactId><version>1.14.1</version></dependency>
     <dependency><groupId>io.minio</groupId><artifactId>minio</artifactId><version>8.6.0</version></dependency>
     <!-- MinIO 8.6.0 depends on OkHttp 5's metadata-only Maven artifact; include the JVM implementation. -->
@@ -53,6 +53,10 @@
   <build>
     <resources>
       <resource><directory>src/main/resources</directory></resource>
+      <resource>
+        <directory>contracts</directory><targetPath>contracts</targetPath>
+        <includes><include>contract-next-step-v1.json</include></includes>
+      </resource>
       <resource>
         <directory>contracts/ouf.row-model.v2</directory><targetPath>contracts</targetPath>
         <includes><include>*.schema.json</include></includes>

@@ -104,8 +104,13 @@ class RowCsvPersistenceTest {
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","PINNED").containsEntry("version",1);
     pin=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1);
     var channel=mock(RowControlGateway.class);
-    when(channel.csvProfile(tenant,id)).thenReturn(new RowControlGateway.PreflightRoute(
-        new RowPeriodicGrant.Profile("test-onboarding",hash(pin),RowCsvGrant.CONTENT,java.time.Instant.now().plusSeconds(3600)),hash(pin)));
+    var route=new RowControlGateway.PreflightRoute(
+        new RowPeriodicGrant.Profile("test-onboarding",hash(pin),RowCsvGrant.CONTENT,java.time.Instant.now().plusSeconds(3600)),hash(pin));
+    when(channel.rehearsalProfile(tenant,id)).thenReturn(route);
+    when(channel.csvProfile(tenant,id)).thenAnswer(call->{
+      csv.requireApproved(tenant,id);
+      return route;
+    });
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"execution",execution(channel));
     source=RowCsv.source(id,pin.get("unitProfileRef"),"projection-1",meta.get("delimiter").asText(),bytes);
     assertThat(pin.path("profileHash").textValue()).isEqualTo(hash(source));
@@ -279,6 +284,7 @@ class RowCsvPersistenceTest {
       worker.resume();
       verifyNoInteractions(store);
       if(drift.equals("route")) {
+        verify(channel).requirePreparation(tenant,id);
         verify(channel).csvProfile(tenant,id);
         verifyNoMoreInteractions(channel);
       } else verifyNoInteractions(channel);
@@ -295,7 +301,19 @@ class RowCsvPersistenceTest {
     return worker;
   }
 
-  @Test void confirmedCsvRestartsAtPreflightAndPublishesOnce() {
+  private void advanceRetry(String expected) {
+    phase(expected);
+    var waiting=csv.read(user,id,scope.practiceRef());
+    Map<?,?> poll=(Map<?,?>)RowSchema.next(waiting.get("next"));
+    assertThat(poll.get("action")).isEqualTo("POLL");
+    assertThat(poll.get("userMessage")).isEqualTo(waiting.get("message"));
+    assertThat(db.sql("""
+        update ouf_onboarding.csv_execution set next_at=clock_timestamp()
+        where practice_id=:p and next_at>clock_timestamp() and fence is null and attempts>0
+        """).param("p",scope.practiceRef()).update()).isOne();
+  }
+
+  private void publishCsv() {
     duplicateTimeoutTwoRevisionsAndLateCallback();
     db.sql("""
         insert into ouf_authorization.policy_bundle(bundle_id,version,published_at,published_by,content_hash,bundle_payload)
@@ -329,6 +347,7 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->owner.candidate(ingestion,query.deepCopy().put("extra",1)))
         .isInstanceOf(IllegalArgumentException.class);
     var calls=new ArrayList<String>();
+    var checkFailures=new HashSet<String>();
     when(channel.csvCall(eq(tenant),eq(id),eq("ONBOARDING"),anyString(),anyString(),any(),any()))
         .thenAnswer(call->{
           var op=call.getArgument(4,String.class);
@@ -341,6 +360,11 @@ class RowCsvPersistenceTest {
             return JSON.createObjectNode().put("preflightHash",hash(body));
           }
           assertThat(body.has("asset")).isTrue();
+          if(checkFailures.add(recipient)) {
+            if("UDP".equals(recipient)) throw new org.springframework.transaction.CannotCreateTransactionException(
+                "test",new java.sql.SQLTransientConnectionException());
+            throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(60));
+          }
           var reply=JSON.createObjectNode().put("consumer",recipient).put("compatible",true)
               .put("attestationRef",recipient.equals("UDP")?UUID.randomUUID().toString():"ingestion:"+hash(body).substring(7))
               .put("expiresAt",routes.profile().policyUntil().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString());
@@ -353,11 +377,16 @@ class RowCsvPersistenceTest {
     var waiting=csv.read(user,id,scope.practiceRef());
     assertThat(waiting).containsEntry("state","CANDIDATE_FROZEN");
     assertThat(((Map<?,?>)waiting.get("next")).get("action")).isEqualTo("POLL");
-    db.sql("update ouf_onboarding.csv_execution set next_at=clock_timestamp() where practice_id=:p").param("p",scope.practiceRef()).update();
+    advanceRetry("PREFLIGHT");
     worker.resume();
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","RESERVED");
     worker.resume();
-    assertThat(calls).containsExactly("PREFLIGHT-INGESTION_RUNTIME","PREFLIGHT-INGESTION_RUNTIME","CHECK-INGESTION_RUNTIME","CHECK-UDP");
+    advanceRetry("CHECKING");
+    execution(channel).resume();
+    advanceRetry("CHECKING");
+    execution(channel).resume();
+    assertThat(calls).containsExactly("PREFLIGHT-INGESTION_RUNTIME","PREFLIGHT-INGESTION_RUNTIME",
+        "CHECK-INGESTION_RUNTIME","CHECK-INGESTION_RUNTIME","CHECK-UDP","CHECK-INGESTION_RUNTIME","CHECK-UDP");
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","PUBLISHED")
         .containsKeys("publicationRef","canonicalType").doesNotContainKey("represented");
     assertThat(db.sql("""
@@ -368,6 +397,14 @@ class RowCsvPersistenceTest {
         """).param("p",scope.practiceRef()).query(Integer.class).single()).isOne();
     assertThat(owner.candidate(ingestion,query).path("state").asText()).isEqualTo("APPROVED");
     assertThatThrownBy(()->owner.file(ingestion,"object://staging/"+asset)).isInstanceOf(SecurityException.class);
+  }
+
+  @Test void confirmedCsvRestartsAtPreflightAndPublishesOnce() {
+    publishCsv();
+    var owner=new CsvExecutionAccess(db,grants,Optional.of(channel),"worker-i","worker-u");
+    var ingestion=ingestion(CsvExecutionAccess.CANDIDATE);
+    var query=executionDocument("facts").retain("scope","candidateHash","evidenceHash");
+    assertThat(owner.candidate(ingestion,query).path("state").asText()).isEqualTo("APPROVED");
     db.sql("""
         insert into ouf_authorization.row_iam_revocation
           (event_id,grant_ref,tenant_id,source_id,principal,revision,effective_at,owner_id)
@@ -379,30 +416,98 @@ class RowCsvPersistenceTest {
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","BLOCKED");
   }
 
-  @Test void onlyIngestionPublishWaitsForDurableInstallReceipt() {
-    confirmedCsvRestartsAtPreflightAndPublishesOnce();
-    var publication=db.sql("select publication_id from ouf_onboarding.csv_execution where practice_id=:p")
-        .param("p",scope.practiceRef()).query(UUID.class).single();
-    var waiting=db.sql("select exists(select from ouf_onboarding.csv_publish_wait where publication_id=:p)")
-        .param("p",publication);
-    assertThat(waiting.query(Boolean.class).single()).isTrue();
-    var job=db.sql("""
-        select j.* from ouf_onboarding.row_mapping_bundle b join ouf_onboarding.row_lot_command j using(bundle_ref)
-        where b.publication_id=:p and j.operation='INSTALL'
-        """).param("p",publication).query().singleRow();
-    var install=parse(job.get("payload").toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-    db.sql("""
-        update ouf_onboarding.row_lot_delivery set state='ACK',ack_at=now(),receipt_ref='udp',duplicate=false,body_hash=:hash
-        where event_id=:id and recipient='UDP'
-        """).param("id",job.get("event_id")).param("hash",hash(install)).update();
-    assertThat(waiting.query(Boolean.class).single()).isFalse();
+  private ObjectNode executionDocument(String column) {
+    var row=db.sql("select * from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query().singleRow();
+    return parse(row.get(column).toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+  }
+
+  private void phase(String expected) {
+    var row=db.sql("select phase,incident from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query().singleRow();
+    assertThat(row).containsEntry("incident",null).containsEntry("phase",expected);
   }
 
   private PrincipalContext ingestion(String scope) {
     return new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"worker-i","acr","issuer","audience",Set.of(scope));
   }
 
-  private void readerAcks(String ref) {
+  @Test void onlyIngestionPublishWaitsForDurableInstallReceipt() { deliverInstall(false); }
+
+  @Test void withdrawalDuringDispatchPreservesTheReceiptWithoutRestoringAuthority() { deliverInstall(true); }
+
+  private void deliverInstall(boolean withdraw) {
+    publishCsv();
+    String ref=executionDocument("facts").at("/scope/bundleRef").asText();
+    readerDecisions(ref);
+    when(grants.csvMapping(any(),eq(id),eq(ref))).thenReturn(new AuthorizationDecision(true,"ALLOW","test","test",1));
+    var sent=new ArrayList<String>();
+    var accepted=new HashSet<String>();
+    var peer=new RowDelivery.Channel() {
+      public String fingerprint(ObjectNode event,String recipient) { return hash(pin); }
+      public ObjectNode exchange(ObjectNode event,String recipient,boolean lookup) {
+        assertThat(event.get("sourceId").asText()).isEqualTo(id);
+        String operation=event.path("operation").asText("INSTALL");
+        String eventId=event.get("eventId").asText();
+        if(lookup) assertThat(accepted).contains(eventId);
+        else sent.add(operation+"-"+recipient);
+        if(operation.equals("INSTALL") && !lookup) {
+          assertThat(accepted.add(eventId)).isTrue();
+          throw new RowDelivery.Transient(60); // UDP committed, but the reply was lost.
+        }
+        if(withdraw && "PUBLISH-INGESTION_RUNTIME".equals(sent.getLast()))
+          db.sql("update ouf_onboarding.source set status='DISABLED' where source_id=:id").param("id",id).update();
+        return JSON.createObjectNode().put("eventId",eventId).put("duplicate",lookup)
+            .put("bodyHash",hash(event)).put("receiptRef","receipt-"+recipient);
+      }
+    };
+    var control=new RowDelivery(db);
+    var jobs=new RowDelivery(db,"worker-u");
+    // Make older fixtures invisible to SKIP LOCKED without consuming their deliveries.
+    transactions.executeWithoutResult(status->{
+      for(String queue:List.of("control","lot")) {
+        String events=queue.equals("control")?"row_control_event":"row_lot_command";
+        db.sql("select d.event_id from ouf_onboarding.row_"+queue+"_delivery d join ouf_onboarding."+events+
+            " e using(event_id) where e.source_id<>:id and d.state in ('READY','PAUSED','SENDING') for update of d")
+            .param("id",id).query(UUID.class).list();
+      }
+      CompletableFuture.runAsync(()->{
+        for(int i=0;i<2;i++) assertThat(control.step("INGESTION_RUNTIME",peer)).isTrue();
+        assertThat(control.step("INGESTION_RUNTIME",peer)).isFalse();
+        assertThat(sent).containsExactly("MAPPING_READ-INGESTION_RUNTIME","MAPPING_READ-INGESTION_RUNTIME");
+        for(int i=0;i<3;i++) assertThat(control.step("UDP",peer)).isTrue();
+        assertThat(sent).contains("PUBLISH-UDP","MAPPING_READ-UDP");
+        assertThat(control.step("INGESTION_RUNTIME",peer)).isFalse();
+        assertThat(jobs.step("UDP",peer)).isTrue();
+        assertThat(control.step("INGESTION_RUNTIME",peer)).isFalse();
+        assertThat(db.sql("""
+            update ouf_onboarding.row_lot_delivery set due_at=clock_timestamp()
+            where event_id=:e and state='PAUSED' and attempts=1 and due_at>clock_timestamp()
+            """).param("e",UUID.fromString(accepted.iterator().next())).update()).isOne();
+        assertThat(new RowDelivery(db,"worker-u").step("UDP",peer)).isTrue();
+        assertThat(control.step("INGESTION_RUNTIME",peer)).isTrue();
+        assertThat(sent.subList(5,7)).containsExactly("INSTALL-UDP","PUBLISH-INGESTION_RUNTIME");
+      }).orTimeout(15,TimeUnit.SECONDS).join();
+    });
+    var delivery=db.sql("""
+        select d.* from ouf_onboarding.row_control_delivery d join ouf_onboarding.csv_execution x
+          on x.publication_id=d.event_id where x.practice_id=:p and d.recipient='INGESTION_RUNTIME'
+        """).param("p",scope.practiceRef()).query().singleRow();
+    assertThat(delivery).containsEntry("state",withdraw?"PAUSED":"ACK").containsEntry("fence",null);
+    if(withdraw) {
+      assertThat(delivery.get("receipt_ref")).isNull();
+      assertThatThrownBy(()->csv.read(user,id,scope.practiceRef())).isInstanceOf(DomainFailure.class);
+      assertThat(db.sql("select count(*) from ouf_onboarding.row_live_decision where bundle_ref=:r")
+          .param("r",ref).query(Integer.class).single()).isZero();
+    }
+    assertThat(db.sql("""
+        select receipt_ref from ouf_onboarding.csv_delivery_receipt
+        where event_id=:e and recipient='INGESTION_RUNTIME' and body_hash=:h
+        """).param("e",delivery.get("event_id")).param("h",delivery.get("body_hash")).query(String.class).single())
+        .isEqualTo("receipt-INGESTION_RUNTIME");
+  }
+
+  private void readerDecisions(String ref) {
     for(String reader:List.of("worker-i","worker-u")) {
       var event=UUID.randomUUID();
       db.sql("""
@@ -420,22 +525,15 @@ class RowCsvPersistenceTest {
           from ouf_authorization.authorization_decision_audit where decision_id=:e
           """).param("t",tenant).param("s",id).param("ref",ref).param("v",scope.practiceRef()).param("e",event).update();
     }
-    db.sql("""
-        update ouf_onboarding.row_control_delivery d set state='ACK',ack_at=now(),receipt_ref='test',duplicate=false,body_hash='test'
-        from ouf_onboarding.row_control_event e where d.event_id=e.event_id and e.bundle_ref=:ref
-        """).param("ref",ref).update();
   }
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings={"COMPLETE","BLOCKED","EARLY"})
-  void grantReceiptAndPromotionSurviveRestart(String order) {
-    onlyIngestionPublishWaitsForDurableInstallReceipt();
+  void grantReceiptAndPromotionSurviveRestart(String order) throws Exception {
+    deliverInstall(false);
     var x=db.sql("select * from ouf_onboarding.csv_execution where practice_id=:p").param("p",scope.practiceRef()).query().singleRow();
     var facts=parse(x.get("facts").toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-    var ref=facts.at("/scope/bundleRef").asText();
-    readerAcks(ref);
     when(grants.active()).thenReturn(Optional.of(new AuthorizationPolicyRegistry.ActiveBundle("csv-test",1,java.time.Instant.now())));
-    when(grants.authorizeMappingRead(any(),any(),eq(ref))).thenReturn(new AuthorizationDecision(true,"ALLOW","test","test",1));
     var channel=mock(RowControlGateway.class);
     when(channel.csvProfile(tenant,id)).thenReturn(new RowControlGateway.PreflightRoute(
         new RowPeriodicGrant.Profile("test-onboarding",hash(pin),RowCsvGrant.CONTENT,java.time.Instant.now().plusSeconds(3600)),hash(pin)));
@@ -448,26 +546,67 @@ class RowCsvPersistenceTest {
     var head=RowCsvGrant.headQuery(lot).put("sequenceNo",0);
     for(String k:List.of("lotId","ingestionRunId","outcomeHash","visibleHash")) head.putNull(k);
     request.set("base",head.deepCopy());
-    var unavailable=new java.util.concurrent.atomic.AtomicBoolean();
+    var unavailable=new java.util.concurrent.atomic.AtomicBoolean(true);
+    var racing=new java.util.concurrent.atomic.AtomicBoolean();
+    var barrier=new CyclicBarrier(2);
     when(channel.csvCall(eq(tenant),eq(id),anyString(),eq("UDP"),anyString(),any(),any())).thenAnswer(call->{
-      if("INSTALLED".equals(call.getArgument(4))) return call.getArgument(5,ObjectNode.class).deepCopy().put("state","INSTALLED");
       if(unavailable.get()) throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(60));
+      if("INSTALLED".equals(call.getArgument(4))) return call.getArgument(5,ObjectNode.class).deepCopy().put("state","INSTALLED");
+      if(racing.get() && "AUTHORIZATION".equals(call.getArgument(2))) barrier.await(10,TimeUnit.SECONDS);
       return head.deepCopy();
     });
     var worker=execution(channel);
     worker.resume();
+    phase("INSTALLING");
     worker.resume();
+    advanceRetry("INSTALLING");
+    unavailable.set(false);
+    execution(channel).resume();
+    phase("INSTALLED");
     var client=ingestion("ouf.onboarding.lot-grant.request");
-    var pair=worker.issue(client,id,request);
+    // A16-A18: both workers have read the unissued grant. Lose the response after commit.
+    racing.set(true);
+    try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+      var lost=pool.submit(()->{
+        worker.issue(client,id,request.deepCopy());
+        throw new java.io.EOFException("response lost");
+      });
+      var concurrent=pool.submit(()->execution(channel).issue(client,id,request.deepCopy()));
+      assertThatThrownBy(()->lost.get(15,TimeUnit.SECONDS)).hasCauseInstanceOf(java.io.EOFException.class);
+      var committed=executionDocument("pair");
+      assertThat(RowIngestionDecision.wire(concurrent.get(15,TimeUnit.SECONDS))).isEqualTo(RowIngestionDecision.wire(committed));
+    } finally { racing.set(false); }
+    var pair=execution(channel).issue(client,id,request);
+    assertThat(RowIngestionDecision.wire(pair)).isEqualTo(RowIngestionDecision.wire(executionDocument("pair")));
+    assertThat(db.sql("select count(*) from ouf_onboarding.csv_assent where practice_id=:p")
+        .param("p",scope.practiceRef()).query(Integer.class).single()).isEqualTo(2);
+    var owner=new CsvExecutionAccess(db,grants,Optional.of(channel),"worker-i","worker-u");
+    var udp=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"worker-u","acr","issuer","audience",
+        Set.of(CsvExecutionAccess.RUN));
+    java.util.function.Function<String,ObjectNode> resolve=op->transactions.execute(status->
+        owner.run(udp,JSON.createObjectNode().put("sourceId",id).put("ingestionRunId",lot.get("ingestionRunId").asText())
+            .put("operation",op)));
+    assertThat(resolve.apply("RAW").get("grantHash").asText()).isEqualTo(hash(pair.get("grant")));
+    assertThat(owner.file(ingestion(RowCsvGrant.CONTENT),"object://staging/"+asset)).isEqualTo(pin.get("fileHash").asText());
     var digest=hash(lot.get("scope")).substring(7);
     var decision=ingestion("ouf.onboarding.ingestion-decision.read");
+    // A21: unavailable UDP cannot become a negative vote, or force another grant.
     unavailable.set(true);
     assertThatThrownBy(()->worker.answer(decision,id,digest,"ONBOARDING")).isInstanceOfSatisfying(DomainFailure.class,
         e->assertThat(e.status().value()).isEqualTo(503));
     unavailable.set(false);
+    assertThat(execution(channel).answer(decision,id,digest,"ONBOARDING").orElseThrow().get("allowed").booleanValue()).isTrue();
     var blocked="BLOCKED".equals(order);
+    var prepared=JSON.createArrayNode();
+    for(int i=0;i<(blocked?1:2);i++) {
+      var item=prepared.addObject().put("handoffId","handoff-"+i).put("lineageId",UUID.randomUUID().toString())
+          .put("payloadHash",hash(JSON.createArrayNode().add(lot).add(i))).put("sourceObjectId","row-"+i)
+          .put("typeCode",lot.at("/scope/typeCode").asText());
+      RowSchema.OUTCOME.part("manifestItem",item);
+    }
     var outcome=JSON.createObjectNode().put("contract",RowV2.LOT).put("status",blocked?"BLOCKED":"COMPLETE")
-        .put("rows",2).put("represented",2).put("duplicateRows",0).put("handoffCount",2).put("handoffsHash",hash(lot));
+        .put("rows",2).put("represented",2).put("duplicateRows",0)
+        .put("handoffCount",prepared.size()).put("handoffsHash",hash(prepared));
     outcome.set("lot",lot);
     for(String k:List.of("excluded","blocks","anomalies","reviews","results","measures")) outcome.putArray(k);
     if(blocked) outcome.withArray("blocks").addObject().put("code","QUALITY_FAILED").put("evidenceRef","fixture");
@@ -479,6 +618,19 @@ class RowCsvPersistenceTest {
           .put("unmatched",0).put("unmatchedRows",0).put("ambiguousRows",0);
     }
     outcome.put("outcomeHash",hash(outcome));
+    var receivedByUdp=new LinkedHashMap<String,JsonNode>();
+    Runnable deliverPrefix=()->{
+      for(var item:prepared) {
+        var proof=resolve.apply("HANDOFF");
+        assertThat(proof.get("lotId")).isEqualTo(lot.get("lotId"));
+        assertThat(proof.get("ingestionRunId")).isEqualTo(lot.get("ingestionRunId"));
+        receivedByUdp.putIfAbsent(item.get("handoffId").asText(),item.deepCopy());
+      }
+      assertThat(receivedByUdp).hasSize(outcome.get("handoffCount").asInt());
+      assertThat(hash(JSON.valueToTree(receivedByUdp.values()))).isEqualTo(outcome.get("handoffsHash").asText());
+    };
+    assertThat(resolve.apply("OUTCOME").get("lotId")).isEqualTo(lot.get("lotId"));
+    if(!blocked) deliverPrefix.run();
     Runnable promote=()->{
       for(String k:List.of("sequenceNo","lotId","ingestionRunId")) head.set(k,lot.get(k));
       head.set("outcomeHash",outcome.get("outcomeHash"));
@@ -490,8 +642,34 @@ class RowCsvPersistenceTest {
     }
     var exchange=new RowExchange(db,grants,new RuntimePublicationEnvelope(JSON,tenant,2097152),"worker-i","worker-u");
     org.springframework.test.util.ReflectionTestUtils.setField(exchange,"csv",worker);
-    var receipt=transactions.execute(status->exchange.receive(ingestion(RowExchange.WRITE),outcome));
+    org.springframework.test.util.ReflectionTestUtils.setField(exchange,"access",owner);
+    // COMPLETE reached UDP with its handoffs. For BLOCKED the valid prefix is still in transit.
+    transactions.executeWithoutResult(status->{
+      assertThat(exchange.receive(ingestion(RowExchange.WRITE),outcome).duplicate()).isFalse();
+      status.setRollbackOnly();
+    });
+    phase("EXECUTING");
+    for(String op:List.of("HANDOFF","OUTCOME"))
+      assertThat(resolve.apply(op).get("grantHash").asText()).isEqualTo(hash(pair.get("grant")));
+    assertThatThrownBy(()->resolve.apply("PROMOTE")).isInstanceOfSatisfying(DomainFailure.class,e->{
+      assertThat(e.status().value()).isEqualTo(503);
+      assertThat(e.properties()).containsKey("retryAfter");
+    });
+    assertThat(execution(channel).answer(decision,id,digest,"ONBOARDING").orElseThrow().get("allowed").booleanValue()).isTrue();
+    var receipt=receiveWhileResolving(exchange,outcome,()->{
+      if(blocked) resolve.apply("OUTCOME");
+      else RowControlGateway.lockDispatch(db,csv,new RowControlGateway.Key(tenant,id,"ONBOARDING","UDP","HEAD"),
+          hash(pin),RowCsvGrant.headQuery(lot));
+    });
     assertThat(receipt.duplicate()).isFalse();
+    deliverPrefix.run();
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state",blocked?"BLOCKED":"OUTCOME_READY");
+    assertThatThrownBy(()->owner.file(ingestion(RowCsvGrant.CONTENT),"object://staging/"+asset)).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->resolve.apply("RAW")).isInstanceOf(SecurityException.class);
+    for(String op:List.of("HANDOFF","OUTCOME"))
+      assertThat(resolve.apply(op).get("grantHash").asText()).isEqualTo(hash(pair.get("grant")));
+    if(blocked) assertThatThrownBy(()->resolve.apply("PROMOTE")).isInstanceOf(SecurityException.class);
+    else assertThat(resolve.apply("PROMOTE").get("lotId")).isEqualTo(lot.get("lotId"));
     assertThat(RowIngestionDecision.wire(execution(channel).issue(client,id,request)))
         .isEqualTo(RowIngestionDecision.wire(pair));
     var other=request.deepCopy();
@@ -503,6 +681,10 @@ class RowCsvPersistenceTest {
     assertThat(replay.duplicate()).isTrue();
     assertThat(replay.receiptRef()).isEqualTo(receipt.receiptRef());
     if(!blocked) {
+      unavailable.set(true);
+      execution(channel).resume();
+      advanceRetry("PROMOTING");
+      unavailable.set(false);
       promote.run();
       execution(channel).resume();
     }
@@ -518,6 +700,38 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->worker.issue(client,id,request)).isInstanceOf(SecurityException.class);
     assertThat(worker.answer(decision,id,digest,"ONBOARDING").orElseThrow().get("allowed").booleanValue()).isFalse();
     verify(channel,never()).csvCall(anyString(),anyString(),anyString(),anyString(),anyString(),any(),any());
+  }
+
+  // T1 owns v. Wait for actual PostgreSQL contention from T2, then require x NOWAIT.
+  // An x-before-v inversion fails immediately even if the server picks a deadlock victim later.
+  private RowExchange.Receipt receiveWhileResolving(RowExchange exchange,ObjectNode outcome,Runnable read) throws Exception {
+    var started=new CompletableFuture<Integer>();
+    var done=new CompletableFuture<Void>();
+    var receipt=transactions.execute(status->{
+      db.sql("select bundle_id from ouf_authorization.active_policy_bundle where singleton_key for share")
+          .query(String.class).single();
+      db.sql("select source_id from ouf_onboarding.source where source_id=:id for share")
+          .param("id",id).query(String.class).single();
+      csv.approved(tenant,scope.practiceRef(),id,true);
+      CompletableFuture.runAsync(()->transactions.executeWithoutResult(other->{
+        started.complete(db.sql("select pg_backend_pid()").query(Integer.class).single());
+        read.run();
+      })).whenComplete((unused,error)->{
+        if(error==null) done.complete(null); else done.completeExceptionally(error);
+      });
+      int pid=started.orTimeout(10,TimeUnit.SECONDS).join();
+      long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+      while(!db.sql("select pg_backend_pid()=any(pg_blocking_pids(:pid))").param("pid",pid).query(Boolean.class).single()) {
+        assertThat(done.isDone()).as("reader must wait for the practice").isFalse();
+        assertThat(System.nanoTime()).isLessThan(until);
+        java.util.concurrent.locks.LockSupport.parkNanos(10_000_000);
+      }
+      db.sql("select practice_id from ouf_onboarding.csv_execution where practice_id=:p for update nowait")
+          .param("p",scope.practiceRef()).query(UUID.class).single();
+      return exchange.receive(ingestion(RowExchange.WRITE),outcome);
+    });
+    done.get(10,TimeUnit.SECONDS);
+    return receipt;
   }
 
   @Tag("beforePin")
@@ -593,7 +807,9 @@ class RowCsvPersistenceTest {
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","VERIFYING");
   }
 
-  @Test void unexecutableReviewNeverGetsAChallenge() {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void limitReducedBeforePreparationOrConfirmation(boolean afterPreparation) {
     var proposal=proposal(0);
     when(semantic.assess(eq(tenant),any())).thenAnswer(call->{
       csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),0,2);
@@ -604,10 +820,23 @@ class RowCsvPersistenceTest {
     var binding=new RowModelBinding(RowV2.CONTRACT,proposal.get("batchId").asText(),scope.analysisId().toString());
     var command=new Prepare(id,scope.practiceRef(),3,UUID.randomUUID().toString(),null,null,
         SourceUnitProfiles.Reference.parse(pin.get("unitProfileRef")),binding);
+    var prepared=afterPreparation?csv.prepare(user,command,hash(JSON.valueToTree(command))):null;
     var rehearsal=org.springframework.test.util.ReflectionTestUtils.getField(csv,"execution");
     var original=org.springframework.test.util.ReflectionTestUtils.getField(rehearsal,"envelopes");
     try {
       org.springframework.test.util.ReflectionTestUtils.setField(rehearsal,"envelopes",new RuntimePublicationEnvelope(JSON,tenant,1));
+      if(afterPreparation) {
+        UUID challenge=(UUID)prepared.get("challengeId");
+        var card=csv.card(user,challenge,scope.practiceRef());
+        var decision=new Decision((String)card.get("configuration_hash"),4,null);
+        var rejected=csv.decide(user,challenge,scope.practiceRef(),"confirm",decision,"test");
+        assertThat(rejected).containsEntry("state","STALE").containsKey("message");
+        assertThat(csv.card(user,challenge,scope.practiceRef())).containsEntry("status","INVALIDATED")
+            .containsEntry("onboardingState","STALE");
+        assertThat(db.sql("select count(*) from ouf_onboarding.csv_execution where practice_id=:p")
+            .param("p",scope.practiceRef()).query(Integer.class).single()).isZero();
+        return;
+      }
       var result=csv.prepare(user,command,hash(JSON.valueToTree(command)));
       assertThat(result).containsEntry("state","STALE").containsKey("message").doesNotContainKey("challengeId");
       assertThat(csv.read(user,id,scope.practiceRef())).isEqualTo(result);

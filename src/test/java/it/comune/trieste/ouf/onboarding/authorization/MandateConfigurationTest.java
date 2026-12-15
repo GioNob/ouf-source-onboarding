@@ -21,7 +21,7 @@ import org.springframework.context.annotation.Import;
 class MandateConfigurationTest {
   @Configuration(proxyBeanMethods=false)
   @EnableConfigurationProperties(AnalysisMandateSettings.class)
-  @Import({CsvDraftRule.class, AnalysisMandateRights.class, LocalMandateConfiguration.class})
+  @Import({CsvDraftRule.class, CsvExecutionRule.class, AnalysisMandateRights.class, LocalMandateConfiguration.class})
   static class Config {}
 
   @Test void onlyOneCompletePathCanStart(@TempDir Path temp) throws Exception {
@@ -34,6 +34,7 @@ class MandateConfigurationTest {
     var base = new ApplicationContextRunner().withUserConfiguration(Config.class)
         .withBean(SslBundles.class,()->ssl).withBean(ObjectMapper.class, ObjectMapper::new)
         .withBean(CanonicalHash.class,()->new CanonicalHash(new ObjectMapper()))
+        .withBean(CsvRowAuthority.class,()->mock(CsvRowAuthority.class))
         .withBean(AuthorizationPolicyRegistry.class,()->mock(AuthorizationPolicyRegistry.class))
         .withPropertyValues(prefix+"enabled=true",prefix+"installation=site",prefix+"issuer=https://iam/realms/realm",
             prefix+"mcp-workload=mcp",prefix+"ths-client=ths",prefix+"gateway-cert-sha256="+"a".repeat(64));

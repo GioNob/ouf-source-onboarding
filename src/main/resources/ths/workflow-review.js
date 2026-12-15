@@ -1042,7 +1042,17 @@
           if (readinessAction || error.code === 'ONB_PUBLICATION_ENVELOPE_TOO_LARGE') await load(id).catch(() => {});
           throw error;
         }
-        await load(id); completed++;
+        const csvConfirmation = card.csvPractice && operation === 'confirm' ? await response.json() : null;
+        await load(id);
+        if (card.csvPractice && operation === 'confirm' && csvConfirmation?.state !== 'APPROVED') {
+          if (csvConfirmation?.state === 'STALE') {
+            status((csvConfirmation.message || 'La configurazione richiede modifiche.') +
+              ' Torna alla chat per rettificare la proposta e preparare una nuova scheda.', true);
+            return;
+          }
+          throw new Error('Esito della conferma non verificato');
+        }
+        completed++;
       }
       status(items.every(item=>item.card.csvPractice) ? ({
         approve:'Configurazione approvata. Torna alla chat per seguire il caricamento.',

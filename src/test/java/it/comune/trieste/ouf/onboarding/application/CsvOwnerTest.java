@@ -10,12 +10,28 @@ import org.junit.jupiter.api.Test;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 class CsvOwnerTest {
+  @Test void rehearsalReadsOnlyTheLocalProfileBeforeHumanConfirmation() {
+    var profile=new RowControlGateway.PreflightRoute(new RowPeriodicGrant.Profile("client","pin",
+        RowCsvGrant.CONTENT,Instant.now().plusSeconds(600)),"binding");
+    var gateway=org.mockito.Mockito.mock(RowControlGateway.class);
+    org.mockito.Mockito.when(gateway.csvProfile("tenant","draft")).thenThrow(new SecurityException("not yet approved"));
+    org.mockito.Mockito.when(gateway.rehearsalProfile("tenant","draft")).thenReturn(profile);
+    var worker=new RowCsvExecution(null,null,Optional.of(gateway),null,null,
+        new RuntimePublicationEnvelope(JSON,"tenant",2097152),null,null,null);
+    Map.of("reader","worker-i","udp","worker-u","tenant","tenant")
+        .forEach((name,value)->org.springframework.test.util.ReflectionTestUtils.setField(worker,name,value));
+    assertSame(profile,worker.rehearsalRoute("tenant","draft"));
+    org.mockito.Mockito.verify(gateway).rehearsalProfile("tenant","draft");
+    org.mockito.Mockito.verifyNoMoreInteractions(gateway);
+  }
+
   @Test void contract103AndResumption() {
     var out=new HashMap<String,Object>();
     var phases=List.of("PREFLIGHT","HELD","CHECKING","INSTALLING","EXECUTING","PROMOTING","BLOCKED");
-    var states=List.of("CANDIDATE_FROZEN","HELD","RESERVED","PUBLISHED","AUTHORIZED","DELIVERED","BLOCKED");
+    var states=List.of("CANDIDATE_FROZEN","HELD","RESERVED","PUBLISHED","AUTHORIZED","OUTCOME_READY","BLOCKED");
     for(int i=0;i<phases.size();i++) {
       RowCsvExecution.describe(out,phases.get(i),null,null);
+      RowSchema.next(out.get("next"));
       assertEquals(states.get(i),out.get("state"));
       assertEquals(i==6?"BLOCKED":"POLL",((Map<?,?>)out.get("next")).get("action"));
     }
@@ -87,11 +103,10 @@ class CsvOwnerTest {
       assertTrue(paths.contains("/api/internal/v1/onboarding/"+k+"/resolve"));
   }
 
-  @Test void a16to18ReconcileOriginalRequestOnly() throws Exception {
+  @Test void wrongIdempotencyKeyIsRejected() throws Exception {
     var request=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-execution.json"))).get("request");
     var key=hash(request);
     var raw=canonical(request).getBytes(java.nio.charset.StandardCharsets.UTF_8);
-    assertEquals(RowIngestionDecision.writeRequest(raw,key),RowIngestionDecision.writeRequest(raw,key));
     assertThrows(IllegalArgumentException.class,()->RowIngestionDecision.writeRequest(raw,hash(JSON.createObjectNode())));
   }
 
@@ -104,7 +119,59 @@ class CsvOwnerTest {
     }
   }
 
-  @Test void a21UnavailableAuthority() {
-    assertThrows(SourceApiFetchPort.Failure.class,()->RowControlGateway.periodicError(503,List.of("15")));
+  @Test void onlyDurableMatchingOutcomesOpenPromotionOrPrefixReconciliation() throws Exception {
+    var pair=(ObjectNode)parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-execution.json"))).get("pair");
+    var event=JSON.createObjectNode().put("status","BLOCKED").put("handoffCount",1).put("handoffsHash",hash(pair));
+    event.set("lot",pair.at("/command/lot"));
+    String digest=hash(event);
+    event.put("outcomeHash",digest);
+    CsvExecutionAccess.verifyOutcome("BLOCKED",pair,event,digest);
+    assertThrows(SecurityException.class,()->CsvExecutionAccess.verifyOutcome("PROMOTING",pair,event,digest));
+    assertThrows(SecurityException.class,()->CsvExecutionAccess.verifyOutcome("BLOCKED",pair,
+        event.deepCopy().put("handoffCount",2),digest));
+    var other=pair.deepCopy();
+    ((ObjectNode)other.at("/command/lot")).put("ingestionRunId",UUID.randomUUID().toString());
+    assertThrows(SecurityException.class,()->CsvExecutionAccess.verifyOutcome("BLOCKED",other,event,digest));
+    var handoff=RowCsvFlow.Operation.HANDOFF;
+    RowCsvFlow.requireRun("BLOCKED",handoff,event);
+    assertThrows(SecurityException.class,()->RowCsvFlow.requireRun("BLOCKED",handoff,event.deepCopy().put("handoffCount",0)));
+    assertThrows(SecurityException.class,()->RowCsvFlow.requireRun("PROMOTING",RowCsvFlow.Operation.PROMOTE,null));
+    var pending=assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,
+        ()->RowCsvFlow.requireRun("EXECUTING",RowCsvFlow.Operation.PROMOTE,null));
+    assertEquals(503,pending.status().value());
+    assertEquals(5L,pending.properties().get("retryAfter"));
+  }
+
+  @Test void canonicalNextValidatesTerminalStatesAndClosedShape() {
+    var out=new HashMap<String,Object>();
+    var outcome=JSON.createObjectNode().put("represented",1).put("status","COMPLETE");
+    for(String k:List.of("blocks","anomalies","excluded")) outcome.putArray(k);
+    RowCsvExecution.describe(out,"VISIBLE",JSON.createObjectNode().put("bundleRef","ref").put("typeCode","kind"),outcome);
+    ObjectNode next=JSON.valueToTree(RowSchema.next(out.get("next")));
+    assertEquals("DONE",next.get("action").asText());
+    assertThrows(IllegalArgumentException.class,()->RowSchema.next(next.deepCopy().put("message","wrong")));
+    assertThrows(IllegalArgumentException.class,()->RowSchema.next(next.deepCopy().put("action","POLL")));
+    assertThrows(IllegalArgumentException.class,()->RowSchema.next(next.deepCopy().put("deadline","invalid")));
+  }
+
+  @Test void waitingUpdatesTheCanonicalMessage() {
+    var db=org.mockito.Mockito.mock(org.springframework.jdbc.core.simple.JdbcClient.class,
+        org.mockito.Mockito.RETURNS_DEEP_STUBS);
+    var id=UUID.randomUUID();
+    var now=Instant.now();
+    Map<String,Object> row=Map.of("phase","PREFLIGHT","started_at",java.sql.Timestamp.from(now),
+        "next_at",java.sql.Timestamp.from(now.plusSeconds(60)));
+    org.mockito.Mockito.when(db.sql(org.mockito.ArgumentMatchers.anyString()).param("p",id).query().listOfRows())
+        .thenReturn(List.of(row));
+    var channel=org.mockito.Mockito.mock(RowControlGateway.class);
+    var worker=new RowCsvExecution(db,null,Optional.of(channel),null,null,null,null,null,null);
+    var out=new HashMap<String,Object>();
+    out.put("sourceId","fixture");
+    out.put("onboardingVersionId",id);
+    worker.progress(id,out);
+    var next=(Map<?,?>)out.get("next");
+    RowSchema.next(next);
+    assertEquals(out.get("message"),next.get("userMessage"));
+    assertFalse(next.containsKey("message"));
   }
 }

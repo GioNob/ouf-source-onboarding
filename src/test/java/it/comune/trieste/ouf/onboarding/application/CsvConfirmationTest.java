@@ -72,6 +72,8 @@ class CsvConfirmationTest {
     when(db.sql(contains("select p.source_id from")).param("t",tenant).param(eq("key"),any(Object.class))
         .query(String.class).list()).thenReturn(List.of(source));
     when(db.sql(contains("for share")).param("s",source).query(String.class).optional()).thenReturn(Optional.of(source));
+    when(db.sql(contains("select v.onboarding_version_id from")).param("t",tenant).param("s",source)
+        .query(UUID.class).optional()).thenReturn(Optional.of((UUID)row.get("practice_id")));
     when(db.sql(contains("select x.*")).param("s",source).param("t",tenant).param("b",binding)
         .param(eq("published"),anyBoolean()).param(eq("key"),any(Object.class)).query().listOfRows()).thenReturn(List.of(row));
     when(db.sql(contains("row_live_decision")).param("ref",facts.at("/scope/bundleRef").asText())
@@ -128,11 +130,50 @@ class CsvConfirmationTest {
     var writer=actor("i",RowExchange.WRITE);
     assertThrows(SecurityException.class,()->owner.outcome(writer,lot.deepCopy().put("lotId",UUID.randomUUID().toString())));
     String ref=grant.at("/scope/bundleRef").asText();
-    row.put("phase","BLOCKED");
+    outcome("BLOCKED",1);
     owner.outcome(writer,lot);
     owner.publication(writer,source,ref,RowExchange.WRITE);
     assertThrows(SecurityException.class,()->owner.publication(actor("u",RowExchange.READ),source,ref,RowExchange.READ));
     assertThrows(SecurityException.class,()->owner.file(actor("i","ouf.internal.object-storage.read"),"staging://fixture/approved"));
+  }
+
+  private void outcome(String phase,int count) {
+    var event=JSON.createObjectNode().put("status","BLOCKED".equals(phase)?"BLOCKED":"COMPLETE")
+        .put("handoffCount",count).put("handoffsHash",hash(run));
+    event.set("lot",grant.get("lot"));
+    var digest=hash(event);
+    row.put("receipt_id",UUID.randomUUID());
+    row.put("outcome_hash",digest);
+    row.put("artifact",canonical(event.put("outcomeHash",digest)));
+    row.put("phase",phase);
+  }
+
+  @Test void a21UdpHandoffsMayPrecedeLocalOutcomeButPromotionMustWait() {
+    var udp=actor("u",CsvExecutionAccess.RUN);
+    for(String op:List.of("HANDOFF","OUTCOME"))
+      assertEquals(hash(grant),restart().run(udp,run.deepCopy().put("operation",op)).get("grantHash").asText());
+    var promote=run.deepCopy().put("operation","PROMOTE");
+    var wait=assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,()->restart().run(udp,promote));
+    assertEquals(503,wait.status().value());
+    assertEquals(5L,wait.properties().get("retryAfter"));
+    outcome("PROMOTING",2);
+    assertEquals(hash(grant),restart().run(udp,promote).get("grantHash").asText());
+    row.put("outcome_hash",hash(run));
+    assertThrows(SecurityException.class,()->restart().run(udp,promote));
+  }
+
+  @Test void blockedOutcomeAllowsOnlyOriginalNonemptyPrefixAndReceipt() {
+    var udp=actor("u",CsvExecutionAccess.RUN);
+    outcome("BLOCKED",1);
+    var handoff=run.deepCopy().put("operation","HANDOFF");
+    assertEquals(hash(grant),restart().run(udp,handoff).get("grantHash").asText());
+    for(String op:List.of("RAW","PROMOTE"))
+      assertThrows(SecurityException.class,()->restart().run(udp,run.deepCopy().put("operation",op)));
+    outcome("BLOCKED",0);
+    assertThrows(SecurityException.class,()->restart().run(udp,handoff));
+    assertEquals(hash(grant),restart().run(udp,run.deepCopy().put("operation","OUTCOME")).get("grantHash").asText());
+    live.clear();
+    assertThrows(SecurityException.class,()->restart().run(udp,run.deepCopy().put("operation","OUTCOME")));
   }
 
   @Test void a14OnlyBoundFileAndNoNewAcquisitionDuringReconciliation() {
@@ -140,7 +181,7 @@ class CsvConfirmationTest {
     var actor=actor("i","ouf.internal.object-storage.read");
     assertEquals(row.get("content_hash"),owner.file(actor,"staging://fixture/approved"));
     assertThrows(SecurityException.class,()->owner.file(actor,"staging://fixture/elsewhere"));
-    row.put("phase","PROMOTING");
+    outcome("PROMOTING",2);
     assertThrows(SecurityException.class,()->owner.file(actor,"staging://fixture/approved"));
     assertThrows(SecurityException.class,()->owner.run(actor("u",CsvExecutionAccess.RUN),run));
     for(String op:List.of("HANDOFF","OUTCOME","PROMOTE"))

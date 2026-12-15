@@ -3,6 +3,8 @@ WORKDIR /build
 COPY pom.xml .
 COPY src src
 COPY contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json contracts/ouf.row-model.v1/
+COPY contracts/ouf.row-model.v2/*.schema.json contracts/ouf.row-model.v2/
+COPY contracts/contract-next-step-v1.json contracts/
 COPY catalogue/*-capabilities.json catalogue/
 COPY authorization-sdk authorization-sdk
 ARG MAVEN_OPTS

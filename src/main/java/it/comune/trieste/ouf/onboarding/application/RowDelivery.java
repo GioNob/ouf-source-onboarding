@@ -82,10 +82,6 @@ final class RowDelivery {
               select from ouf_onboarding.csv_publish_wait where publication_id=e.event_id))
             and (e.operation='WITHDRAW' or (e.config_revision is not null and e.withdrawal_head is not null
                  and e.fresh_until is not null))
-            and (d.recipient<>'INGESTION_RUNTIME' or e.operation<>'PUBLISH' or d.attempts>0
-              or not exists(select from ouf_onboarding.csv_execution x where x.publication_id=e.event_id)
-              or exists(select from ouf_onboarding.row_lot_command j join ouf_onboarding.row_lot_delivery u using(event_id)
-                   where j.bundle_ref=e.bundle_ref and j.operation='INSTALL' and u.recipient='UDP' and u.state='ACK'))
             and (e.sequence=1 or (not e.allowed and e.operation<>'WITHDRAW')
               or e.allowed and not exists(select from ouf_onboarding.row_live_decision where event_id=e.event_id)
               or exists (
@@ -141,6 +137,14 @@ final class RowDelivery {
           && (c.digest==null || digest.equals(c.digest) && route.equals(c.route)),"ROW_DRIFT");
       if (fenced(c,"update {queue} set body_hash=:digest,route_hash=:route")
           .param("digest",digest).param("route",route).update()!=1) return true;
+      // A crash between recording the fact and settling the lease needs no remote replay.
+      if(c.csv && c.replay) {
+        var saved=receipt(c,digest);
+        if(saved.isPresent()) {
+          settle(c,saved.get(),true);
+          return true;
+        }
+      }
       // A lookup is read-only even when the original authority is no longer live.
       boolean lookup=c.replay || !current(c);
       if (lookup) {
@@ -154,34 +158,49 @@ final class RowDelivery {
             return true;
           }
         } else {
-          verifyAck(ack,c.event,digest);
-          require(ack.get("duplicate").booleanValue(),"ROW_ACK");
-          acknowledge(c,ack,true);
+          acknowledge(c,ack,digest,true);
           return true;
         }
       }
       if (!channel.authorized(c.body.deepCopy())) throw new SecurityException();
       ack=channel.dispatch(c.body.deepCopy(),recipient,()->current(c));
-      verifyAck(ack,c.event,digest);
-      // A verified CSV receipt is a fact. The fence still excludes expired or
-      // superseded claims. Only the next effect depends on fresh authority.
-      if (!c.csv && !current(c)) {
-        fenced(c,"update {queue} set state='PAUSED',reason='LOOKUP_REQUIRED',fence=null").update();
-        return true;
-      }
-    } catch (Transient outage) {
-      pause(c,outage.retryAfter);
-      return true;
+      acknowledge(c,ack,digest,false);
     } catch (RuntimeException invalid) {
-      pause(c,-1);
+      var delay=RowCsvPractice.retryDelay(invalid);
+      pause(c,delay==null?-1:(int)Math.min(86400,delay.toSeconds()));
       return true;
     }
-    acknowledge(c,ack,false);
     return true;
   }
 
-  // A verified ACK settles only this fenced attempt. Never infer continued authority from it.
-  private void acknowledge(Claim c,ObjectNode ack,boolean recovered) {
+  private Optional<ObjectNode> receipt(Claim c,String digest) {
+    return db.sql("""
+        select receipt_ref,duplicate from ouf_onboarding.csv_delivery_receipt
+        where event_id=:e and recipient=:r and body_hash=:h
+        """).param("e",c.event).param("r",c.recipient).param("h",digest)
+        .query((r,i)->JSON.createObjectNode().put("receiptRef",r.getString(1)).put("duplicate",r.getBoolean(2))).optional();
+  }
+
+  private void acknowledge(Claim c,ObjectNode ack,String digest,boolean recovered) {
+    verifyAck(ack,c.event,digest);
+    require(!recovered || ack.get("duplicate").booleanValue(),"ROW_ACK");
+    if(c.csv) {
+      // Autocommit before any fence check. The first verified receipt survives withdrawal,
+      // expiry and a late worker. A later duplicate cannot replace its reference.
+      int inserted=db.sql("""
+          insert into ouf_onboarding.csv_delivery_receipt(event_id,recipient,body_hash,receipt_ref,duplicate)
+          values(:e,:r,:h,:ref,:dup) on conflict do nothing
+          """).param("e",c.event).param("r",c.recipient).param("h",digest)
+          .param("ref",ack.get("receiptRef").asText()).param("dup",ack.get("duplicate").booleanValue()).update();
+      if(inserted==0) require(receipt(c,digest).orElseThrow().get("receiptRef").equals(ack.get("receiptRef")),"ROW_ACK");
+    } else if(!recovered && !current(c)) {
+      fenced(c,"update {queue} set state='PAUSED',reason='LOOKUP_REQUIRED',fence=null").update();
+      return;
+    }
+    settle(c,ack,recovered);
+  }
+
+  private void settle(Claim c,ObjectNode ack,boolean recovered) {
     fenced(c,"""
         update {queue} set state='ACK',recovered=:recovered,fence=null,reason=null,
           ack_at=clock_timestamp(),duplicate=:dup,receipt_ref=:ref

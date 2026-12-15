@@ -25,7 +25,9 @@ class AcquisitionLimitsTest {
   @Test void csvMeasuresRawUtf16LikeIngestion() {
     // ManagedTabularAdapter.csvRecord passes the RFC 4180 decoded value to checked(String, Limits).
     // Spaces, embedded CRLF, the decoded quote and both UTF-16 units of the non-BMP character count.
-    var profile=csv("\uFEFFlong_header_excluded;id\r\n\"  😀\"\";\r\nx \";1\r\n\r\n");
+    var profile=csv("\uFEFFlong_header_excluded;id\r\n\"  😀\"\";\r\nx \";1\r\n;\r\n");
+    assertThatThrownBy(()->csv("a;b\r\n1;2\r\n\r\n")).isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("CSV row shorter than declared headers");
     assertThat(profile.get("metadata")).isEqualTo(Map.of("delimiter",";","encoding","UTF-8","headerRow",1,
         "rows",2,"columns",2,"maxCellChars","  😀\";\r\nx ".length()));
   }

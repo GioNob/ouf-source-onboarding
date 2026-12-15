@@ -28,7 +28,7 @@ final class RowCsvExecution {
       case "CHECKING" -> "RESERVED";
       case "INSTALLING" -> "PUBLISHED";
       case "EXECUTING" -> "AUTHORIZED";
-      case "PROMOTING" -> "DELIVERED";
+      case "PROMOTING" -> "OUTCOME_READY";
       default -> phase;
     };
   }
@@ -161,7 +161,7 @@ final class RowCsvExecution {
       if(waiting) {
         String message="Un servizio è temporaneamente indisponibile. Il controllo riprenderà automaticamente.";
         out.put("message",message);
-        poll.put("message",message);
+        poll.put("userMessage",message);
         long seconds=Duration.between(Instant.now(),((java.sql.Timestamp)row.get("next_at")).toInstant()).toSeconds();
         poll.put("pollAfterSeconds",Math.max(5,Math.min(seconds,900)));
       }
@@ -203,7 +203,7 @@ final class RowCsvExecution {
     try {
       process(w);
     } catch(RuntimeException failure) {
-      var delay=failure instanceof org.springframework.dao.TransientDataAccessException ? Duration.ZERO : RowCsvPractice.retryDelay(failure);
+      var delay=RowCsvPractice.retryDelay(failure);
       int base=new int[]{5,15,60,300,900}[Math.min(4,w.attempt-1)];
       long wait=delay==null?0:Math.max(delay.toSeconds(),base+java.util.concurrent.ThreadLocalRandom.current().nextInt(base/5+1));
       db.sql("""
@@ -216,11 +216,15 @@ final class RowCsvExecution {
     }
   }
 
-  RowControlGateway.PreflightRoute route(String ownerTenant,String source) {
+  RowControlGateway.PreflightRoute rehearsalRoute(String ownerTenant,String source) {
+    return route(ownerTenant,source,true);
+  }
+
+  private RowControlGateway.PreflightRoute route(String ownerTenant,String source,boolean rehearsal) {
     if(transport==null || tenant.isBlank() || !tenant.equals(ownerTenant) || !tenant.equals(envelopes.tenant())
         || reader.isBlank() || udp.isBlank() || reader.equals(udp))
       throw SourceApiService.failure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_COMPATIBILITY",false);
-    var route=transport.csvProfile(tenant,source);
+    var route=rehearsal?transport.rehearsalProfile(tenant,source):transport.csvProfile(tenant,source);
     if(route.profile()==null || !RowCsvGrant.CONTENT.equals(route.profile().fetchScope())
         || !route.profile().policyUntil().isAfter(Instant.now()))
       throw SourceApiService.failure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_COMPATIBILITY",false);
@@ -235,7 +239,9 @@ final class RowCsvExecution {
   }
 
   private boolean current(Work w) {
-    practice.approved(tenant,w.id,w.source,false);
+    // During dispatch, publication and promotion the version is locked before checking x.
+    practice.approved(tenant,w.id,w.source,
+        org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());
     return db.sql("""
         select exists(select from ouf_onboarding.csv_execution x
           join ouf_onboarding.onboarding_version v on v.onboarding_version_id=x.practice_id
@@ -260,7 +266,7 @@ final class RowCsvExecution {
         .param("id",w.id).param("f",w.fence).param("phase",w.phase).param("next",event.to).params(params).update()==1,"CSV_FENCE");
   }
 
-  private static DomainFailure pending() { return pending(5); }
+  static DomainFailure pending() { return pending(5); }
 
   private static DomainFailure pending(long seconds) {
     return new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"CSV_PENDING","Controllo in corso",
@@ -270,7 +276,7 @@ final class RowCsvExecution {
   private void process(Work w) {
     require(current(w),"CSV_AUTHORITY");
     transport.requirePreparation(tenant,w.source);
-    var route=route(tenant,w.source);
+    var route=route(tenant,w.source,false);
     require(route.binding().equals(w.row.get("binding")),"CSV_DRIFT");
     if("APPROVED".equals(w.phase)) {
       var row=db.sql("""
@@ -370,9 +376,9 @@ final class RowCsvExecution {
         require(RowCsvGrant.promoted(outcome,head) && current(w),"CSV_PROMOTION");
         tx.executeWithoutResult(status->{
           lock(w.source);
-          practice.approved(tenant,w.id,w.source,true);
+          require(current(w),"CSV_PROMOTION");
           authorizeCurrent(w.source,w.row);
-          require(current(w) && transport.csvProfile(tenant,w.source).binding().equals(w.row.get("binding"))
+          require(transport.csvProfile(tenant,w.source).binding().equals(w.row.get("binding"))
               && instant(doc(w.row,"pair").required("grant"),"expiresAt").isAfter(Instant.now()),"CSV_PROMOTION");
           transition(w,RowCsvFlow.PROMOTION,",visible_head=:h",Map.of("h",canonical(head)));
         });
@@ -383,7 +389,6 @@ final class RowCsvExecution {
 
   private void publish(Work w,ObjectNode candidate,ObjectNode facts,JsonNode proofs) {
     lock(w.source);
-    practice.approved(tenant,w.id,w.source,true);
     require(current(w) && transport.csvProfile(tenant,w.source).binding().equals(w.row.get("binding")),"CSV_FENCE");
     var evidence=(ObjectNode)candidate.get("evidence").deepCopy();
     evidence.set("attestations",proofs);
@@ -471,7 +476,7 @@ final class RowCsvExecution {
     if(stored==null) {
       requireActive(source);
       if(row.get("incident")==null && instant(doc(row,"facts"),"expiresAt").isAfter(Instant.now())
-          && Set.of("PUBLISHED","INSTALLING","INSTALLED").contains(row.get("phase")))
+          && RowCsvFlow.permission((String)row.get("phase"),RowCsvFlow.Operation.RECONCILE)==RowCsvFlow.Gate.WAIT)
         throw pending();
       throw new SecurityException();
     }
@@ -536,7 +541,8 @@ final class RowCsvExecution {
     if(row.get("request_body")!=null && !canonical(request).equals(row.get("request_body")))
       throw new DomainFailure(HttpStatus.CONFLICT,"CSV_CONFLICT","È già stato richiesto un altro caricamento.");
     requireActive(source);
-    if(List.of("PUBLISHED","INSTALLING").contains(row.get("phase"))) throw pending();
+    if(!"INSTALLED".equals(row.get("phase")))
+      RowCsvFlow.requirePermission((String)row.get("phase"),RowCsvFlow.Operation.RECONCILE);
     admission(row);
     var practiceId=(UUID)row.get("practice_id");
     practice.approved(tenant,practiceId,source,false);
@@ -547,7 +553,8 @@ final class RowCsvExecution {
     try {
       for(String role:roles) observations.add(observe(role,source,p,proofs,request));
     } catch(SourceApiFetchPort.Failure failure) {
-      if(failure.transientFailure()) throw pending(RowCsvPractice.retryDelay(failure).toSeconds());
+      var delay=RowCsvPractice.retryDelay(failure);
+      if(delay!=null) throw pending(delay.toSeconds());
       veto(row);
       throw new SecurityException();
     } catch(SecurityException | IllegalArgumentException invalid) {

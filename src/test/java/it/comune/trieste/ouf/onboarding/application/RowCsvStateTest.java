@@ -56,6 +56,31 @@ class RowCsvStateTest {
     }
   }
 
+  @Test void everyRunOperationInEveryPhase() {
+    var phases=new java.util.HashSet<String>();
+    for(var edge:RowCsvFlow.values()) { phases.add(edge.from); phases.add(edge.to); }
+    int cells=0;
+    for(String phase:phases) for(var operation:RowCsvFlow.Operation.values()) {
+      boolean running=phase.equals("EXECUTING");
+      boolean complete=phase.equals("PROMOTING") || phase.equals("VISIBLE");
+      boolean blocked=phase.equals("BLOCKED");
+      boolean waiting=switch(operation) {
+        case RECONCILE -> java.util.Set.of("PUBLISHED","INSTALLING","INSTALLED").contains(phase);
+        case PROMOTE -> running;
+        default -> false;
+      };
+      boolean allowed=switch(operation) {
+        case RAW -> running;
+        case HANDOFF,OUTCOME,RECONCILE -> running || complete || blocked;
+        case PROMOTE -> complete;
+      };
+      assertThat(RowCsvFlow.permission(phase,operation)).as("%s %s",phase,operation)
+          .isEqualTo(waiting?RowCsvFlow.Gate.WAIT:allowed?RowCsvFlow.Gate.ALLOW:RowCsvFlow.Gate.DENY);
+      cells++;
+    }
+    assertThat(cells).isEqualTo(50);
+  }
+
   @Test void correctionMustPassThroughAnotherCallback() {
     DRAFT.check(VERIFYING);
     VERIFYING.check(PASS);

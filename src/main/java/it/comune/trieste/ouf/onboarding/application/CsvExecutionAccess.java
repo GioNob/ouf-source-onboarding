@@ -55,7 +55,7 @@ public class CsvExecutionAccess {
   }
 
   private record Evidence(String source,UUID publication,String phase,ObjectNode facts,ObjectNode candidate,
-                          ObjectNode pair,String staging) {}
+                          ObjectNode pair,String staging,ObjectNode outcome) {}
 
   private static ObjectNode document(Map<String,Object> row,String column) {
     return parse(((String)row.get(column)).getBytes(StandardCharsets.UTF_8));
@@ -78,8 +78,16 @@ public class CsvExecutionAccess {
     db.sql("select source_id from ouf_onboarding.source where source_id=:s for share")
         .param("s",source).query(String.class).optional().orElseThrow(SecurityException::new);
     String binding=route.csvProfile(tenant,source).binding();
+    // Do not rely on the query planner to order row locks or upgrade a shared version lock after x.
+    boolean writing=RowExchange.WRITE.equals(capability);
+    db.sql("""
+        select v.onboarding_version_id from ouf_onboarding.csv_practice p
+        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id
+        where p.tenant_id=:t and p.source_id=:s
+        """+(writing?"for update of v":"for share of v"))
+        .param("t",tenant).param("s",source).query(UUID.class).optional().orElseThrow(SecurityException::new);
     var rows=db.sql("""
-        select x.*,p.staging_ref,p.profile_id,a.content_hash,c.configuration_hash,d.decision_id,
+        select x.*,o.artifact,o.outcome_hash,p.staging_ref,p.profile_id,a.content_hash,c.configuration_hash,d.decision_id,
                pub.bundle::text live_bundle
         from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
         join ouf_onboarding.source s on s.source_id=p.source_id and s.status<>'DISABLED'
@@ -94,6 +102,7 @@ public class CsvExecutionAccess {
         join ouf_onboarding.approval_challenge c on c.challenge_id=r.challenge_id and c.status='CONFIRMED'
         join ouf_onboarding.approval_decision d on d.challenge_id=c.challenge_id and d.decision='APPROVE'
           and d.onboarding_version_id=x.practice_id and d.target_hash=c.configuration_hash and d.config_revision=r.review_version
+        left join ouf_onboarding.row_lot_outcome o on o.receipt_id=x.receipt_id
         left join ouf_onboarding.published_configuration pub on pub.publication_id=x.publication_id
           and pub.source_id=p.source_id and pub.onboarding_version_id=x.practice_id and pub.active
         where p.source_id=:s and p.tenant_id=:t and x.binding=:b and x.incident is null
@@ -112,8 +121,8 @@ public class CsvExecutionAccess {
           and not exists(select from ouf_onboarding.row_lot_conflict k join ouf_onboarding.row_lot_outcome o using(lot_key)
                          where o.receipt_id=x.receipt_id)
           and
-        """+selector.column+"=:key "+(RowExchange.WRITE.equals(capability)
-             ? "for update of x for share of v,c,a" : "for share of x,v,c,a"))
+        """+selector.column+"=:key "+(writing
+             ? "for update of x for share of c,a" : "for share of x,c,a"))
         .param("s",source).param("t",tenant).param("b",binding)
         .param("published",published).param("key",key).query().listOfRows();
     allow(rows.size()==1);
@@ -135,7 +144,25 @@ public class CsvExecutionAccess {
       pair=document(row,"pair");
       verifyPair(row,check,facts,pair);
     }
-    return new Evidence(source,(UUID)row.get("publication_id"),(String)row.get("phase"),facts,check,pair,staging);
+    String phase=(String)row.get("phase");
+    ObjectNode outcome=null;
+    if(pair!=null) {
+      allow(RowCsvFlow.admits(phase,true,row.get("receipt_id")!=null));
+      if(row.get("receipt_id")!=null) {
+        outcome=document(row,"artifact");
+        verifyOutcome(phase,pair,outcome,(String)row.get("outcome_hash"));
+      }
+    }
+    return new Evidence(source,(UUID)row.get("publication_id"),phase,facts,check,pair,staging,outcome);
+  }
+
+  static void verifyOutcome(String phase,ObjectNode pair,ObjectNode outcome,String digest) {
+    var unsigned=outcome.deepCopy();
+    allow(pair.at("/command/lot").equals(outcome.get("lot"))
+        && ("BLOCKED".equals(phase)?"BLOCKED":"COMPLETE").equals(text(outcome,"status"))
+        && digest.equals(text(outcome,"outcomeHash")));
+    unsigned.remove("outcomeHash");
+    allow(digest.equals(hash(unsigned)));
   }
 
   static void verifyCandidate(ObjectNode check,ObjectNode facts,String ref) {
@@ -196,9 +223,8 @@ public class CsvExecutionAccess {
     String op=text(body,"operation");
     allow(Set.of("RAW","HANDOFF","OUTCOME","PROMOTE").contains(op));
     var e=resolve(actor,RUN,Selector.RUN,uuid(text(body,"ingestionRunId")),true);
-    allow(e.source.equals(text(body,"sourceId")) && e.pair!=null &&
-        ("EXECUTING".equals(e.phase) || Set.of("PROMOTING","VISIBLE").contains(e.phase) && Set.of("HANDOFF","PROMOTE","OUTCOME").contains(op)
-            || "BLOCKED".equals(e.phase) && "OUTCOME".equals(op)));
+    allow(e.source.equals(text(body,"sourceId")) && e.pair!=null);
+    RowCsvFlow.requireRun(e.phase,RowCsvFlow.Operation.valueOf(op),e.outcome);
     var grant=e.pair.get("grant");
     return body.deepCopy().put("contract","ouf.lot-run.v1").put("mode","CSV").put("state","ACTIVE")
         .put("grantHash",hash(grant)).put("publicationId",e.publication.toString())
@@ -208,7 +234,8 @@ public class CsvExecutionAccess {
 
   @Transactional public String file(PrincipalContext actor,String ref) {
     var e=resolve(actor,RowCsvGrant.CONTENT,Selector.FILE,ref,true);
-    allow(e.pair!=null && "EXECUTING".equals(e.phase) && e.staging.equals(ref));
+    allow(e.pair!=null && e.staging.equals(ref));
+    RowCsvFlow.requireRun(e.phase,RowCsvFlow.Operation.RAW,e.outcome);
     deadline(e);
     return text(e.candidate.get("asset"),"fileHash");
   }
@@ -221,6 +248,7 @@ public class CsvExecutionAccess {
 
   @Transactional public String decision(PrincipalContext actor,String role,String digest) {
     var e=resolve(actor,"ouf."+role.toLowerCase(Locale.ROOT)+".ingestion-decision.read",Selector.SCOPE,digest,true);
+    RowCsvFlow.requirePermission(e.phase,RowCsvFlow.Operation.RECONCILE);
     allow(e.pair!=null);
     return e.source;
   }
@@ -234,5 +262,6 @@ public class CsvExecutionAccess {
   @Transactional public void outcome(PrincipalContext actor,JsonNode lot) {
     var e=resolve(actor,RowExchange.WRITE,Selector.RUN,uuid(text(lot,"ingestionRunId")),true);
     allow(e.pair!=null && lot.equals(e.pair.at("/command/lot")));
+    RowCsvFlow.requireRun(e.phase,RowCsvFlow.Operation.OUTCOME,e.outcome);
   }
 }
