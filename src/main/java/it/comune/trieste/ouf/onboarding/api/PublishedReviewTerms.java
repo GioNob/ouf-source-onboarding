@@ -20,6 +20,13 @@ final class PublishedReviewTerms {
     var mapping=config.path("semanticMapping");
     requireMapping(mapping.path("targetClasses"),"classIri","CLASS");
     requireMapping(mapping.path("propertyMappings"),"targetPropertyIri","PROPERTY");
+    if (card.path("csvPractice").asBoolean()) {
+      for (var row:mapping.path("propertyMappings")) if (row.has("intermediateType")) {
+        var type=text(row,"intermediateType");
+        if (!Set.of("PROPERTY","RELATIONSHIP").contains(type)) valid=false;
+        required.put(text(row,"targetPropertyIri"),type);
+      }
+    }
     if(mapping.has("compositions"))requireMapping(mapping.path("compositions"),"targetPropertyIri","PROPERTY");
     var bindings=config.path("semanticReferenceBindings");
     if(!bindings.isArray()){valid=false;return;}
@@ -67,6 +74,7 @@ final class PublishedReviewTerms {
       // unchanged revision into a newer set, so the pinned set is not compared with the current one.
       if(!requested.contains(revision)||pin==null||missing.contains(revision)||ambiguous.contains(iri)||!iri.equals(text(pin,"semanticId"))
           ||!text(pin,"semanticVersion").equals(text(term,"semanticVersion"))
+          ||pin.has("artifactType")&&!text(pin,"artifactType").equals(text(term,"artifactType"))
           ||!"ACTIVE".equals(text(term,"status"))||!text(term,"artifactType").equals(required.get(iri)))continue;
       // Even for a unique binding, the response must identify just one term.
       if(!seen.add(iri)){verified.remove(iri);continue;}

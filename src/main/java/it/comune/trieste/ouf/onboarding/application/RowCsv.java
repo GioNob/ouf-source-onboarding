@@ -6,12 +6,151 @@ import com.fasterxml.jackson.databind.node.*;
 import java.util.*;
 
 import java.io.*;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import org.apache.commons.csv.CSVFormat;
 
 /** Parse only a content-addressed, authorized managed unit. Never use an API source as evidence. */
 final class RowCsv {
+  /** CSV cells are text. Derive statistics from the complete immutable file,
+   * never from a preview or the caller's claimed profile. */
+  static ObjectNode source(String id,JsonNode pin,String schemaVersion,String delimiter,byte[] bytes) {
+    require(bytes.length<=10485760 && Set.of(",",";").contains(delimiter),"CSV_DIALECT");
+    var source=JSON.createObjectNode().put("sourceId",id).put("mode","CSV").put("schemaVersion",schemaVersion);
+    source.set("unitProfileRef",pin);
+    var projection=source.putObject("projection").put("encoding","UTF-8").put("delimiter",delimiter).put("quote","\"");
+    var columns=projection.putObject("columns");
+    var observed=source.putObject("observed");
+    var counts=new LinkedHashMap<String,ObjectNode>();
+    try {
+      observed.put("fileHash","sha256:"+HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));
+      var text=CsvFormatAdapter.decode(bytes);
+      try (var parser=format(projection).parse(new StringReader(text))) {
+        var header=parser.getHeaderNames();
+        require(!header.isEmpty() && header.size()<=ManagedFileLimits.MAX_COLUMNS,"CSV_HEADER");
+        projection.set("header",JSON.valueToTree(header));
+        for (var field:header) {
+          require(!field.isBlank() && field.length()<=ManagedFileLimits.MAX_COLUMN_NAME_CHARS &&
+              counts.put(field,JSON.createObjectNode())==null,"CSV_HEADER");
+        }
+        int rows=0;
+        for (var row:parser) {
+          if (empty(row,header.size(),text)) continue;
+          require(++rows<=10000 && (long)rows*header.size()<=2_000_000,"CSV_COUNTS");
+          for (var field:header) {
+            var value=row.get(field);
+            if (!value.isEmpty()) {
+              var freq=counts.get(field);
+              freq.put(value,freq.path(value).asInt()+1);
+            }
+          }
+        }
+        require(rows>0,"CSV_COUNTS");
+        var stats=observed.put("rowCount",rows).putObject("columns");
+        for (var field:header) {
+          var freq=counts.get(field);
+          int missing=rows;
+          for (var count:freq) missing-=count.intValue();
+          columns.putObject(field).put("type","string").put("description",field).put("nullable",missing>0);
+          stats.putObject(field).put("nullCount",missing).put("distinctCount",freq.size()).put("frequenciesHash",hash(freq));
+        }
+      }
+    } catch (IOException|UncheckedIOException|java.security.NoSuchAlgorithmException invalid) {
+      throw new IllegalArgumentException("CSV_DIALECT");
+    }
+    source.put("schemaHash",SourceApiSchemaV2.fingerprint(schemaVersion,projection));
+    RowSchema.V2.part("source",source);
+    return source;
+  }
+
+  private static CSVFormat format(JsonNode projection) {
+    return CsvFormatAdapter.format(projection.required("delimiter").asText(),projection.required("quote").asText().charAt(0));
+  }
+
+  static boolean empty(org.apache.commons.csv.CSVRecord row,int width,String text) {
+    int pos=Math.toIntExact(row.getCharacterPosition());
+    if(width==1) {
+      if(pos<text.length() && (text.charAt(pos)=='\r' || text.charAt(pos)=='\n')) return true;
+    } else if(row.stream().allMatch(cell->CellWhitespace.trim(cell).isEmpty())) return true;
+    if(row.size()<width || CsvFormatAdapter.overflow(row,width)) {
+      int line=1;
+      for(int i=0;i<pos;i++) {
+        char c=text.charAt(i);
+        if(c=='\r' || c=='\n' && (i==0 || text.charAt(i-1)!='\r')) line++;
+      }
+      throw new IllegalArgumentException((row.size()<width?"CSV incompleto alla riga ":"CSV con dati oltre le colonne alla riga ")+line);
+    }
+    return false;
+  }
+
+  static void keys(JsonNode basis,JsonNode columns) {
+    classify(basis,columns,true);
+  }
+
+  private static ArrayNode classify(JsonNode basis,JsonNode columns,boolean verifyKeys) {
+    var ordered=JSON.createArrayNode();
+    var leaves=RowModel.index(basis.at("/plan/leaves"),"field");
+    var groups=RowModel.index(basis.at("/plan/groups"),"id");
+    int count=basis.at("/source/observed/rowCount").intValue();
+    var assigned=new HashMap<JsonNode,List<Integer>>();
+    JsonNode fallback=null;
+    for (var group:groups.values()) {
+      require(!group.path("reason").asText().isBlank(),"GROUP_REASON");
+      if (group.path("when").isEmpty()) {
+        require(fallback==null,"DUPLICATE_DEFAULT");
+        fallback=group;
+      }
+    }
+    for (int i=0;i<count;i++) {
+      JsonNode match=null;
+      for (var group:groups.values()) {
+        if (group==fallback) continue;
+        boolean matches=true;
+        for (var condition:group.get("when")) {
+          var value=columns.required(condition.get("field").asText()).required(i);
+          if (!value.isTextual() || !RowModel.strings(condition.get("in")).contains(value.textValue())) matches=false;
+        }
+        if (matches) {
+          require(match==null,"GROUP_OVERLAP");
+          match=group;
+        }
+      }
+      if (match==null) match=fallback;
+      require(match!=null,"GROUP_MISSING");
+      ordered.add(match.required("id"));
+      if ("INCLUDE".equals(match.path("action").asText()))
+        assigned.computeIfAbsent(match,k->new ArrayList<>()).add(i);
+    }
+    require(!assigned.isEmpty(),"NO_RECORD_GROUP");
+    if (!verifyKeys) return ordered;
+    for (var group:groups.values()) if (group.has("key")) {
+      var key=group.get("key");
+      require(!key.isEmpty() && key.size()<=3 && RowModel.strings(key).size()==key.size(),"RECORD_KEY");
+      for (var field:key) {
+        var leaf=leaves.get(field.asText());
+        require(leaf!=null && columns.has(field.asText()) && "record".equals(leaf.at("/target/node").asText())
+            && "IDENTITY".equals(leaf.at("/target/role").asText())
+            && !leaf.at("/target/propertyIri").asText().isBlank(),"RECORD_KEY");
+      }
+      var rows=assigned.getOrDefault(group,List.of());
+      // Test the full ordered tuple and every maximal proper non-empty subset.
+      for (int skip=-1;skip<(key.size()==1?0:key.size());skip++) {
+        var tuples=new HashSet<List<String>>();
+        for (int i:rows) {
+          var tuple=new ArrayList<String>();
+          for (int j=0;j<key.size();j++) if (j!=skip) {
+            var cell=columns.required(key.get(j).asText()).required(i);
+            String value=cell.isTextual()?CellWhitespace.trim(cell.textValue()):"";
+            require(!value.isEmpty(),"KEY_INCOMPLETE");
+            tuple.add(value);
+          }
+          tuples.add(tuple);
+        }
+        require(skip<0 ? tuples.size()==rows.size() : tuples.size()<rows.size(),"KEY_UNIQUENESS_OR_MINIMALITY");
+      }
+    }
+    return ordered;
+  }
+
   static ObjectNode snapshot(JsonNode basis,byte[] bytes) {
     return freeze(basis,bytes).columns();
   }
@@ -41,16 +180,16 @@ final class RowCsv {
     try {
       var sha=java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
       require(("sha256:"+HexFormat.of().formatHex(sha)).equals(observed.required("fileHash").asText()),"CSV_HASH");
-      var text=StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
-      var format=CSVFormat.DEFAULT.builder().setHeader().setSkipHeaderRecord(true).setIgnoreEmptyLines(false)
-          .setDelimiter(projection.required("delimiter").asText()).setQuote(projection.required("quote").asText().charAt(0)).get();
+      var text=CsvFormatAdapter.decode(bytes);
+      var format=format(projection);
       try (var parser=format.parse(new StringReader(text))) {
         require(!columns.isEmpty() && parser.getHeaderNames().size()==counts.size()
             && JSON.valueToTree(parser.getHeaderNames()).equals(projection.required("header"))
             && counts.keySet().equals(new HashSet<>(parser.getHeaderNames())),"CSV_HEADER");
         int rows=0;
         for (var row:parser) {
-          require(row.isConsistent() && ++rows<=10000 && rows<=observed.required("rowCount").asLong()
+          if (empty(row,counts.size(),text)) continue;
+          require(++rows<=10000 && rows<=observed.required("rowCount").asLong()
               && (long)rows*counts.size()<=2_000_000,"CSV_COUNTS");
           var included=JSON.createObjectNode();
           for (var field:counts.keySet()) {
@@ -76,6 +215,7 @@ final class RowCsv {
               && hash(freq).equals(expected.required("frequenciesHash").asText()),"CSV_FREQUENCIES");
         }
       }
+      asset.set("rowGroups",classify(basis,columns,false));
       return new Frozen(columns,asset);
     } catch (IOException|UncheckedIOException|java.security.NoSuchAlgorithmException e) {
       throw new IllegalArgumentException("VALUE_EVIDENCE_MISSING");
@@ -83,6 +223,10 @@ final class RowCsv {
   }
 
   static ObjectNode page(JsonNode basis,JsonNode columns,String digest,int offset,int limit) {
+    return page(basis,columns,digest,offset,limit,MAX_BYTES);
+  }
+
+  static ObjectNode page(JsonNode basis,JsonNode columns,String digest,int offset,int limit,int pageBytes) {
     require("CSV".equals(basis.at("/source/mode").asText()) && hash(basis.required("source")).equals(digest)
         && offset>=0 && limit>0 && !columns.isEmpty(),"VALUE_EVIDENCE_MISSING");
     long count=basis.at("/source/observed/rowCount").asLong();
@@ -99,9 +243,9 @@ final class RowCsv {
       for (int i=offset;i<end;i++) array.add(cells.get(i));
     }
     if (end==count) page.putNull("nextOffset"); else page.put("nextOffset",end);
-    if (canonical(page).getBytes(StandardCharsets.UTF_8).length>MAX_BYTES) {
+    if (canonical(page).getBytes(StandardCharsets.UTF_8).length>Math.min(pageBytes,MAX_BYTES)) {
       require(end-offset>1,"ROW_SIZE");
-      return page(basis,columns,digest,offset,(end-offset)/2);
+      return page(basis,columns,digest,offset,(end-offset)/2,pageBytes);
     }
     return page;
   }

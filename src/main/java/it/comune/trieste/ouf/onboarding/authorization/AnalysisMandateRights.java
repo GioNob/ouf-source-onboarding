@@ -31,7 +31,8 @@ import org.springframework.stereotype.Component;
 
 @Component
 @ConditionalOnProperty(name = "ouf.authorization.analysis-mandate.enabled", havingValue = "true")
-class AnalysisMandateRights {
+@ConditionalOnProperty(name = "ouf.authorization.analysis-mandate.mode", havingValue = "EXTERNAL", matchIfMissing = true)
+class AnalysisMandateRights implements MandateAuthority {
   private final AnalysisMandateSettings settings;
   private final ObjectMapper json;
   private final CanonicalHash hashes;
@@ -59,7 +60,7 @@ class AnalysisMandateRights {
         .connectTimeout(Duration.ofMillis(settings.clockSkewMs())).build();
   }
 
-  Evidence fetch(Binding binding, long version, long generation, String action, Admit dispatch, String bearer) {
+  public Evidence fetch(Binding binding, long version, long generation, String action, Admit dispatch, String bearer) {
     var query = new LinkedHashMap<String, Object>();
     query.put("contract", "ouf.analysis.batch.mandate.v1");
     query.put("action", action);
@@ -79,6 +80,7 @@ class AnalysisMandateRights {
     query.put("profileId", binding.profileId());
     query.put("schemaHash", binding.schemaHash());
     if (binding.unitProfileRef() != null) query.put("unitProfileRef", binding.unitProfileRef());
+    if (binding.tableDiscoveryVersion()!=null) query.put("tableDiscoveryVersion",binding.tableDiscoveryVersion());
     if (binding.discoveryKind() != null) {
       query.put("discoveryKind", binding.discoveryKind());
       query.put("discoveryVersion", binding.discoveryVersion());
@@ -97,7 +99,7 @@ class AnalysisMandateRights {
     return evidence;
   }
 
-  Evidence fetchClock() {
+  public Evidence fetchClock() {
     var query = new LinkedHashMap<String, Object>();
     query.put("action", "clock");
     query.put("installation", settings.installation());
@@ -162,7 +164,7 @@ class AnalysisMandateRights {
     return new Evidence(value, observed, until, started, received);
   }
 
-  private static boolean validRetryAfter(String value) {
+  static boolean validRetryAfter(String value) {
     if (value.matches("[0-9]{1,10}")) return true;
     if (value.length() > 40) return false;
     try {
@@ -181,7 +183,7 @@ class AnalysisMandateRights {
 
   static String text(JsonNode value, String field) { return value.path(field).textValue(); }
 
-  static Snapshot snapshot(Evidence proof, CanonicalHash hashes) {
+  static Snapshot snapshot(Evidence proof, CanonicalHash hashes, List<String> operations) {
     var value = proof.value();
     require(value.path("active").booleanValue(), PRINCIPAL_INACTIVE);
     require(value.path("allowed").booleanValue(), CURRENT_RIGHTS_DENIED);
@@ -198,8 +200,8 @@ class AnalysisMandateRights {
     var scopes = scopeText.isBlank() ? List.<String>of() : List.of(scopeText.trim().split(" +"));
     var grantNodes = value.path("grants");
     var grants = new LinkedHashMap<String, String>();
-    require(grantNodes.isObject() && grantNodes.size() == OPERATIONS.size(), RIGHTS_EVIDENCE_INVALID);
-    for (String operation : OPERATIONS) {
+    require(grantNodes.isObject() && grantNodes.size() == operations.size(), RIGHTS_EVIDENCE_INVALID);
+    for (String operation : operations) {
       String grant = text(grantNodes, operation);
       require(hash(grant), RIGHTS_EVIDENCE_INVALID);
       grants.put(operation, grant);
@@ -208,14 +210,14 @@ class AnalysisMandateRights {
         && validScopes(scopes) && validTokens(roles), RIGHTS_EVIDENCE_INVALID);
     String rightsHash = hashes.of(Map.of("acr", acr, "grants", grants, "scope", sorted(scopes),
         "roles", sorted(roles))).substring(7);
-    return new Snapshot(epoch, bundleHash, rightsHash, sorted(scopes), decisionRef, acr, sorted(roles));
+    return new Snapshot(epoch, bundleHash, rightsHash, sorted(scopes), decisionRef, acr, sorted(roles), proof.validUntilMs());
   }
 
   record Snapshot(String policyEpoch, String policyBundleHash, String rightsHash, List<String> scope,
-                  String decisionRef, String acr, List<String> roles) {}
+                  String decisionRef, String acr, List<String> roles, long validUntilMs) {}
 
-  record Evidence(JsonNode value, long observedAtMs, long validUntilMs, long started, long received) {
-    long check(Long dbNow, long skewMs) {
+  record Evidence(JsonNode value, long observedAtMs, long validUntilMs, long started, long received) implements TimedEvidence {
+    public long check(Long dbNow, long skewMs) {
       long tick = System.nanoTime();
       long elapsed = TimeUnit.NANOSECONDS.toMillis(tick - started);
       require(tick - received >= 0 && received - started >= 0

@@ -16,6 +16,7 @@ import org.springframework.transaction.annotation.*;
 @Service
 @ConditionalOnProperty(name="ouf.onboarding.row-control.enabled",havingValue="true")
 public class RowIngestionDecision {
+  @org.springframework.beans.factory.annotation.Autowired(required=false) private RowCsvExecution csv;
   private final JdbcClient db;
   private final String reader;
   private final Optional<PublicationOwner> publication;
@@ -69,8 +70,21 @@ public class RowIngestionDecision {
 
   @Transactional(propagation=Propagation.NEVER)
   public ObjectNode periodicGrant(PrincipalContext actor,String boundSource,ObjectNode request) {
+    if(request.size()==4) throw new SecurityException();
     if (!periodicOnboarding || !periodicAuthorization || periodic==null) throw new SecurityException();
     return periodic.issue(actor,boundSource,request);
+  }
+
+  @Transactional(propagation=Propagation.NEVER)
+  public ObjectNode csvGrant(PrincipalContext actor,String source,ObjectNode request) {
+    if(csv==null || request.size()!=4) throw new SecurityException();
+    return csv.issue(actor,source,request);
+  }
+
+  @Transactional(propagation=Propagation.NEVER)
+  public ObjectNode csvAnswer(PrincipalContext actor,String role,String digest,String source) {
+    if(csv==null || !Set.of("ONBOARDING","AUTHORIZATION").contains(role)) throw new SecurityException();
+    return csv.answer(actor,source,digest,role).orElseThrow(SecurityException::new);
   }
 
   public static ObjectNode writeRequest(byte[] raw,String key) {
@@ -80,16 +94,29 @@ public class RowIngestionDecision {
   }
 
   public static byte[] wire(ObjectNode pair) {
+    // The periodic API also serializes its closed eight-field request here.
+    if(pair.has("receiptId")) {
+      RowPeriodicGrant.validateRequest(pair,Instant.MAX);
+      return canonical(pair).getBytes(StandardCharsets.UTF_8);
+    }
+    RowPeriodicGrant.fields(pair,Set.of("grant","command"));
+    var grant=pair.required("grant");
+    if (grant.has("receiptId")) RowPeriodicGrant.completeHash(grant);
+    else RowCsvGrant.validatePair(pair);
+    require(RowPeriodicGrant.command(grant.required("lot")).equals(pair.get("command")),"CSV_COMMAND");
     return canonical(pair).getBytes(StandardCharsets.UTF_8);
   }
 
   public static void validateGrantRequest(ObjectNode request) {
-    RowPeriodicGrant.validateRequest(request,Instant.MAX);
+    if(request.size()==4) RowCsvGrant.validate(request);
+    else RowPeriodicGrant.validateRequest(request,Instant.MAX);
   }
 
   @Transactional(propagation=Propagation.NEVER)
   public ObjectNode answer(PrincipalContext actor,String producer,String scopeHash,String boundSource,boolean trustedPeer) {
-    if (periodic==null || !Set.of("ONBOARDING","AUTHORIZATION").contains(producer)) throw new SecurityException();
+    if (!Set.of("ONBOARDING","AUTHORIZATION").contains(producer)) throw new SecurityException();
+    if(csv!=null && csv.owns(boundSource,scopeHash)) throw new SecurityException();
+    if(periodic==null) throw new SecurityException();
     if (trustedPeer) {
       var answer=periodic.answer(actor,boundSource,scopeHash,RowPeriodicControl.Producer.valueOf(producer));
       if (answer.isPresent()) return answer.get();

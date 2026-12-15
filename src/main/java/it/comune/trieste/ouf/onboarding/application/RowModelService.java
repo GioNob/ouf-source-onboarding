@@ -26,6 +26,8 @@ public class RowModelService {
   @org.springframework.beans.factory.annotation.Autowired(required=false)
   private RowFileReview files;
   @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private RowCsvPractice csv;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
   private io.micrometer.core.instrument.MeterRegistry metrics;
 
   public ObjectNode evidence(PrincipalContext p,Scope scope,int version,String digest,int offset,int limit) {
@@ -386,6 +388,7 @@ public class RowModelService {
 
   public void catalogChanged(PrincipalContext p,ObjectNode body) {
     service(p,INVALIDATE);
+    if (csv!=null && !p.scopes().equals(Set.of(INVALIDATE))) throw new SecurityException();
     var event=body.path("eventId");
     require(event.isTextual() && event.asText().matches("[a-zA-Z0-9._:-]{1,256}"),"ROW_EVENT");
     var notified=new RowSemantic.Release(body.path("catalog"),body.path("generation"));
@@ -416,7 +419,10 @@ public class RowModelService {
       });
       if (page.size()<100) break;
     } while (true);
-    if (!replay) archive.notifiedSuccessfully(tenant,event.asText(),digest);
+    if (!replay) {
+      if (csv!=null) csv.invalidate(p,release);
+      archive.notifiedSuccessfully(tenant,event.asText(),digest);
+    }
   }
 
   public Event propose(Supplier<PrincipalContext> receipt,Scope scope,int version,int revision,UUID command,ObjectNode args) {
@@ -589,6 +595,12 @@ public class RowModelService {
       out.put("reviewExpiresAt",page.get("expiresAt"));
     }
     return out;
+  }
+
+  public static byte[] csvBytes(ObjectNode body) {
+    var bytes=canonical(body).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    if (bytes.length>MAX_BYTES) throw SourceApiService.failure(org.springframework.http.HttpStatus.PAYLOAD_TOO_LARGE,"ROW_SIZE",false);
+    return bytes;
   }
 
   public static byte[] evidenceBytes(ObjectNode page) {

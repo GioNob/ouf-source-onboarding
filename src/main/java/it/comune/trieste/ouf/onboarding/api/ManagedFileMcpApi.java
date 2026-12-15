@@ -31,6 +31,8 @@ public class ManagedFileMcpApi {
   public record CreateDraft(UUID assetId,UUID profileId,String sourceId,String name,String owner,String targetClassIri,
       List<String> semanticRefs,List<String> sourceObjectKeyFields,List<ManagedFileApi.FieldDecision> fields,String layer,JsonNode category,List<Map<String,Object>> compositions,
       List<SemanticBinding> semanticBindings,SourceUnitProfiles.Reference unitProfileRef){}
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private it.comune.trieste.ouf.onboarding.application.RowCsvPractice csv;
   private final PermissionDelegationVerifier receipts;
   private final ManagedFileService files;
   private final ManagedFileChatHandoff handoffs;
@@ -86,7 +88,7 @@ public class ManagedFileMcpApi {
         ||args.size()!=(args.has("readOptions")?2:1))throw new IllegalArgumentException("invalid managed-file arguments");
     UUID asset=UUID.fromString(args.get("assetId").asText());
     files.requireOwner(asset,delegated.principal().subjectId());
-    var job=files.requestProfile(asset,delegated.idempotencyKey(),headerRows(args.get("readOptions")));
+    var job=files.requestMcpProfile(asset,delegated.idempotencyKey(),headerRows(args.get("readOptions")));
     return ResponseEntity.accepted().body(ManagedMcpObservation.profile(Map.of("jobId",job.get("jobId"),"status",job.get("status"))));
   }
   @PostMapping("/preview") public Map<String,Object> preview(@RequestBody byte[] raw,HttpServletRequest request){
@@ -157,6 +159,8 @@ public class ManagedFileMcpApi {
       for(String key:new String[]{"jobId","status","resultRef","errorCode"})safe.put(key,job.get(key));
       if(job.get("errorCode")!=null) {
         String detail=String.valueOf(job.get("last_error"));
+        if(it.comune.trieste.ouf.onboarding.application.ManagedProfileFailurePolicy.csvDiagnostic(detail))
+          safe.put("message",detail);
         if("ONB_FILE_LIMIT_EXCEEDED".equals(job.get("errorCode")) && detail.matches("ONB_FILE_LIMIT_EXCEEDED:gpkg\\.[a-z-]+")) {
           safe.put("diagnosticCategory","PROFILE_LIMIT_EXCEEDED");
           safe.put("limit",detail.substring("ONB_FILE_LIMIT_EXCEEDED:".length()));
@@ -187,6 +191,10 @@ public class ManagedFileMcpApi {
     var delegated=receipts.verifyManagedFile(request.getHeader("X-OUF-Managed-File-Receipt"),request.getRequestURI(),cap,raw);
     try {
       JsonNode envelope=json.readTree(raw),args=envelope.required("Arguments");
+      if (csv!=null && args.has("contract")) {
+        var strict=it.comune.trieste.ouf.onboarding.application.RowModelService.request(raw);
+        return csv.open(delegated.principal(),strict.required("Arguments"),strict.required("CorrelationID").asText());
+      }
       Set<String> allowed=Set.of("assetId","profileId","sourceId","name","owner","targetClassIri","semanticRefs","sourceObjectKeyFields","fields","layer","category","compositions","semanticBindings","unitProfileRef");
       if(!args.isObject()||args.size()>allowed.size())throw new IllegalArgumentException("invalid draft arguments");
       for(var names=args.fieldNames();names.hasNext();)if(!allowed.contains(names.next()))throw new IllegalArgumentException("invalid draft arguments");

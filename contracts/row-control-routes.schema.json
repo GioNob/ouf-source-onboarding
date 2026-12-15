@@ -1,0 +1,444 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OUF_ONB_ROW_CONTROL_ROUTES_FILE",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "routes"
+  ],
+  "properties": {
+    "routes": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "tenant": {
+            "type": "string",
+            "pattern": "^\\S+$"
+          },
+          "sourceId": {
+            "oneOf": [
+              {
+                "const": "$CSV"
+              },
+              {
+                "type": "string",
+                "pattern": "^[^$\\s]\\S*$"
+              }
+            ]
+          },
+          "producer": {
+            "enum": [
+              "ONBOARDING",
+              "AUTHORIZATION"
+            ]
+          },
+          "recipient": {
+            "enum": [
+              "INGESTION_RUNTIME",
+              "UDP"
+            ]
+          },
+          "operation": {
+            "enum": [
+              "PREFLIGHT",
+              "CHECK",
+              "PUBLISH",
+              "WITHDRAW",
+              "INSTALL",
+              "INSTALLED",
+              "HEAD",
+              "MAPPING_READ",
+              "DISTINCT",
+              "DECISION"
+            ]
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https://[^?#@]+$"
+          },
+          "clientId": {
+            "type": "string",
+            "pattern": "^\\S+$"
+          },
+          "sslBundle": {
+            "type": "string",
+            "pattern": "^\\S+$"
+          },
+          "tokenFile": {
+            "type": "string",
+            "minLength": 1
+          },
+          "scope": {
+            "type": "string",
+            "pattern": "^\\S+$"
+          },
+          "lookupUrl": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https://[^?#@]+$"
+          },
+          "gatewayCertificateSha256": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "fetchScope": {
+            "type": "string",
+            "pattern": "^\\S+$"
+          },
+          "policyUntil": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          }
+        },
+        "required": [
+          "tenant",
+          "sourceId",
+          "producer",
+          "recipient",
+          "operation",
+          "url",
+          "clientId",
+          "sslBundle",
+          "tokenFile",
+          "scope"
+        ],
+        "oneOf": [
+          {
+            "properties": {
+              "operation": {
+                "const": "PREFLIGHT"
+              }
+            },
+            "required": [
+              "gatewayCertificateSha256",
+              "fetchScope",
+              "policyUntil"
+            ],
+            "maxProperties": 13
+          },
+          {
+            "properties": {
+              "operation": {
+                "enum": [
+                  "PUBLISH",
+                  "MAPPING_READ",
+                  "WITHDRAW",
+                  "INSTALL",
+                  "DECISION"
+                ]
+              }
+            },
+            "required": [
+              "lookupUrl"
+            ],
+            "maxProperties": 11
+          },
+          {
+            "properties": {
+              "operation": {
+                "enum": [
+                  "CHECK",
+                  "INSTALLED",
+                  "HEAD",
+                  "DISTINCT"
+                ]
+              }
+            },
+            "maxProperties": 10
+          }
+        ],
+        "if": {
+          "properties": {
+            "sourceId": {
+              "const": "$CSV"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "fetchScope": {
+              "const": "ouf.object-storage.content.read"
+            },
+            "tokenFile": {
+              "pattern": "^(?:/|[A-Za-z]:[\\\\/])"
+            }
+          },
+          "oneOf": [
+            {
+              "properties": {
+                "operation": {
+                  "const": "PREFLIGHT"
+                },
+                "recipient": {
+                  "const": "INGESTION_RUNTIME"
+                },
+                "producer": {
+                  "const": "ONBOARDING"
+                },
+                "scope": {
+                  "const": "ouf.ingestion.lot-preflight.write"
+                },
+                "url": {
+                  "pattern": "/api/internal/v1/ingestion/lot-preflights$"
+                }
+              }
+            },
+            {
+              "properties": {
+                "operation": {
+                  "const": "CHECK"
+                },
+                "recipient": {
+                  "const": "INGESTION_RUNTIME"
+                },
+                "producer": {
+                  "const": "ONBOARDING"
+                },
+                "scope": {
+                  "const": "ouf.ingestion.mapping.check"
+                },
+                "url": {
+                  "pattern": "/api/internal/v1/ingestion/mapping-compatibility$"
+                }
+              }
+            },
+            {
+              "properties": {
+                "operation": {
+                  "const": "PUBLISH"
+                },
+                "recipient": {
+                  "const": "INGESTION_RUNTIME"
+                },
+                "producer": {
+                  "const": "ONBOARDING"
+                },
+                "scope": {
+                  "const": "ouf.ingestion.onboarding.decisions.write"
+                },
+                "url": {
+                  "pattern": "/api/internal/v1/ingestion/row-model/onboarding/decisions$"
+                }
+              }
+            },
+            {
+              "properties": {
+                "operation": {
+                  "const": "WITHDRAW"
+                },
+                "recipient": {
+                  "const": "INGESTION_RUNTIME"
+                },
+                "producer": {
+                  "const": "ONBOARDING"
+                },
+                "scope": {
+                  "const": "ouf.ingestion.onboarding.withdrawals.write"
+                },
+                "url": {
+                  "pattern": "/api/internal/v1/ingestion/row-model/onboarding/withdrawals$"
+                }
+              }
+            },
+            {
+              "properties": {
+                "operation": {
+                  "const": "CHECK"
+                },
+                "recipient": {
+                  "const": "UDP"
+                },
+                "producer": {
+                  "const": "ONBOARDING"
+                },
+                "scope": {
+                  "const": "ouf.udp.mapping.check"
+                },
+                "url": {
+                  "pattern": "/api/internal/v1/udp/mapping-compatibility$"
+                }
+              }
+            },
+            {
+              "properties": {
+                "operation": {
+                  "const": "PUBLISH"
+                },
+                "recipient": {
+                  "const": "UDP"
+                },
+                "producer": {
+                  "const": "ONBOARDING"
+                },
+                "scope": {
+                  "const": "ouf.udp.onboarding.decisions.write"
+                },
+                "url": {
+                  "pattern": "/api/internal/v1/udp/row-model/onboarding/decisions$"
+                }
+              }
+            },
+            {
+              "properties": {
+                "operation": {
+                  "const": "WITHDRAW"
+                },
+                "recipient": {
+                  "const": "UDP"
+                },
+                "producer": {
+                  "const": "ONBOARDING"
+                },
+                "scope": {
+                  "const": "ouf.udp.onboarding.withdrawals.write"
+                },
+                "url": {
+                  "pattern": "/api/internal/v1/udp/row-model/onboarding/withdrawals$"
+                }
+              }
+            },
+            {
+              "properties": {
+                "operation": {
+                  "const": "INSTALL"
+                },
+                "recipient": {
+                  "const": "UDP"
+                },
+                "producer": {
+                  "const": "ONBOARDING"
+                },
+                "scope": {
+                  "const": "ouf.udp.lot.onboarding.install"
+                },
+                "url": {
+                  "pattern": "/api/internal/v1/udp/lot-control/ONBOARDING/install$"
+                }
+              }
+            },
+            {
+              "properties": {
+                "operation": {
+                  "const": "INSTALLED"
+                },
+                "recipient": {
+                  "const": "UDP"
+                },
+                "producer": {
+                  "const": "ONBOARDING"
+                },
+                "scope": {
+                  "const": "ouf.udp.lot.onboarding.installed.read"
+                },
+                "url": {
+                  "pattern": "/api/internal/v1/udp/mapping-compatibility/installed/ONBOARDING$"
+                }
+              }
+            },
+            {
+              "properties": {
+                "operation": {
+                  "const": "HEAD"
+                },
+                "recipient": {
+                  "const": "UDP"
+                },
+                "producer": {
+                  "const": "ONBOARDING"
+                },
+                "scope": {
+                  "const": "ouf.udp.lot.onboarding.head.read"
+                },
+                "url": {
+                  "pattern": "/api/internal/v1/udp/lot-head/ONBOARDING$"
+                }
+              }
+            },
+            {
+              "properties": {
+                "operation": {
+                  "const": "MAPPING_READ"
+                },
+                "recipient": {
+                  "const": "INGESTION_RUNTIME"
+                },
+                "producer": {
+                  "const": "AUTHORIZATION"
+                },
+                "scope": {
+                  "const": "ouf.ingestion.authorization.decisions.write"
+                },
+                "url": {
+                  "pattern": "/api/internal/v1/ingestion/row-model/authorization/decisions$"
+                }
+              }
+            },
+            {
+              "properties": {
+                "operation": {
+                  "const": "MAPPING_READ"
+                },
+                "recipient": {
+                  "const": "UDP"
+                },
+                "producer": {
+                  "const": "AUTHORIZATION"
+                },
+                "scope": {
+                  "const": "ouf.udp.authorization.decisions.write"
+                },
+                "url": {
+                  "pattern": "/api/internal/v1/udp/row-model/authorization/decisions$"
+                }
+              }
+            },
+            {
+              "properties": {
+                "operation": {
+                  "const": "INSTALLED"
+                },
+                "recipient": {
+                  "const": "UDP"
+                },
+                "producer": {
+                  "const": "AUTHORIZATION"
+                },
+                "scope": {
+                  "const": "ouf.udp.lot.authorization.installed.read"
+                },
+                "url": {
+                  "pattern": "/api/internal/v1/udp/mapping-compatibility/installed/AUTHORIZATION$"
+                }
+              }
+            },
+            {
+              "properties": {
+                "operation": {
+                  "const": "HEAD"
+                },
+                "recipient": {
+                  "const": "UDP"
+                },
+                "producer": {
+                  "const": "AUTHORIZATION"
+                },
+                "scope": {
+                  "const": "ouf.udp.lot.authorization.head.read"
+                },
+                "url": {
+                  "pattern": "/api/internal/v1/udp/lot-head/AUTHORIZATION$"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

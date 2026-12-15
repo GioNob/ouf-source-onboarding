@@ -23,6 +23,8 @@ public class RowExchange {
   @org.springframework.beans.factory.annotation.Autowired private RowGateway gateway;
   static final String WRITE="ouf.onboarding.lot-outcome.write";
   @org.springframework.beans.factory.annotation.Autowired private RowSemantic semantic;
+  @org.springframework.beans.factory.annotation.Autowired(required=false) private RowCsvExecution csv;
+  @org.springframework.beans.factory.annotation.Autowired private CsvExecutionAccess access;
   private final JdbcClient db;
   private final AuthorizationPolicyRegistry grants;
   private final String ingestion,udp,tenant;
@@ -50,6 +52,12 @@ public class RowExchange {
         || ingestion.equals(verifier) || udp.equals(verifier)
         || !(ingestion.equals(actor.servicePrincipalId()) || READ.equals(capability) && udp.equals(actor.servicePrincipalId())))
       throw new SecurityException();
+    if(!human && access!=null && access.practice(source)) {
+      if(ref==null) throw new SecurityException();
+      access.publication(actor,source,ref,capability);
+      if(READ.equals(capability) && !grants.csvMapping(actor,source,ref).allowed()) throw new SecurityException();
+      return;
+    }
     var resource=new ResourceContext("published-configuration",source,tenant,null,Map.of("module","ONBOARDING","sourceRef",source));
     var verdict=ref!=null && !human && READ.equals(capability)
         ? grants.authorizeMappingRead(actor,resource,ref)
@@ -59,6 +67,22 @@ public class RowExchange {
 
   private static ObjectNode document(Map<String,Object> row,String key) {
     return parse(((String)row.get(key)).getBytes(StandardCharsets.UTF_8));
+  }
+
+  public boolean csvExecution(String tenant,String source) {
+    return csv!=null && db.sql("""
+        select exists(select from ouf_onboarding.csv_practice p join ouf_onboarding.csv_execution x using(practice_id)
+                      where p.tenant_id=:t and p.source_id=:s)
+        """).param("t",tenant).param("s",source).query(Boolean.class).single();
+  }
+
+  public void bind(PrincipalContext actor,String ref,String claim,String capability) {
+    var sources=db.sql("select source_id from ouf_onboarding.row_mapping_bundle where tenant_id=:t and bundle_ref=:r")
+        .param("t",actor.tenantId()).param("r",ref).query(String.class).list();
+    if(sources.size()!=1) throw new SecurityException();
+    var source=sources.getFirst();
+    if(claim==null) access.publication(actor,source,ref,capability);
+    else if(!claim.equals(source) || access.practice(source)) throw new SecurityException();
   }
 
   public ObjectNode resolve(PrincipalContext p,String ref) { return resolve(p,ref,READ,false); }
@@ -97,6 +121,7 @@ public class RowExchange {
             where tenant_id=:tenant and source_id=:source and principal=:reader)
         """).param("ref",ref).param("tenant",tenant).param("source",source).param("reader",p.servicePrincipalId())
         .query(Boolean.class).single()) throw new SecurityException();
+    if(!human && access!=null && access.practice(source)) access.publication(p,source,ref,cap);
     return b;
   }
 
@@ -128,7 +153,10 @@ public class RowExchange {
         && document(row,"manifest").equals(evidence.get("manifest"))
         && mapping.at("/model/approval/receiptRef").equals(evidence.get("receiptRef"))
         && evidence.get("receiptRef").equals(evidence.at("/thsApproval/receiptRef")),"ROW_INTEGRITY");
-    var candidate=checkedCandidate(document(row,"publication"),mapping,evidence,(String)row.get("candidate_hash"));
+    var asset=db.sql("""
+        select payload::jsonb->'asset' from ouf_onboarding.row_lot_command where operation='INSTALL' and scope_hash=:h and payload::jsonb->'candidate'->'asset' is not null
+        """).param("h",hash(mapping.get("scope")).substring(7)).query((r,i)->parse(r.getString(1).getBytes(StandardCharsets.UTF_8))).optional();
+    var candidate=checkedCandidate(document(row,"publication"),mapping,evidence,(String)row.get("candidate_hash"),asset.orElse(null));
     var proofs=evidence.required("attestations");
     // Reconcile exactly the same idempotent checks. A replacement authority cannot amend the archive.
     require(proofs.equals(gateway.attest(tenant,candidate)),"ROW_COMPATIBILITY");
@@ -138,6 +166,10 @@ public class RowExchange {
   }
 
   static ObjectNode checkedCandidate(JsonNode publication,JsonNode mapping,ObjectNode evidence,String digest) {
+    return checkedCandidate(publication,mapping,evidence,digest,null);
+  }
+
+  static ObjectNode checkedCandidate(JsonNode publication,JsonNode mapping,ObjectNode evidence,String digest,JsonNode asset) {
     var original=evidence.deepCopy();
     var proofs=original.remove("attestations");
     var ths=original.path("thsApproval");
@@ -154,6 +186,7 @@ public class RowExchange {
         && decision.hasNonNull("decisionId") && decision.hasNonNull("challengeId"),"ROW_INTEGRITY");
     var candidate=RowPublication.envelope(publication,mapping,original.required("model"),original.required("manifest"),
         (ObjectNode)ths.deepCopy(),decision.get("decisionId").asText(),decision.get("challengeId").asText());
+    if (asset!=null) candidate.set("asset",asset);
     require(original.equals(candidate.get("evidence")) && digest.equals(hash(candidate)),"ROW_INTEGRITY");
     RowGateway.verify(proofs,mapping);
     return candidate;
@@ -166,7 +199,8 @@ public class RowExchange {
     RowSchema.OUTCOME.verify(event);
     var lot=event.required("lot");
     String ref=lot.at("/scope/bundleRef").asText();
-    authorize(p,WRITE,lot.at("/scope/sourceId").asText(),false);
+    if(access!=null && access.practice(lot.at("/scope/sourceId").asText())) access.outcome(p,lot);
+    else authorize(p,WRITE,lot.at("/scope/sourceId").asText(),false);
     if (!p.tenantId().equals(lot.at("/scope/tenant").asText())) throw new SecurityException();
     // Fence durable withdrawal against a late receipt or a duplicate delivery.
     db.sql("select source_id from ouf_onboarding.source where source_id=:s for share")
@@ -196,6 +230,7 @@ public class RowExchange {
         values(:k,:r,:lot,:h,:id,:body)
         """).param("k",key).param("r",ref).param("lot",UUID.fromString(lot.required("lotId").asText()))
         .param("h",digest).param("id",receipt).param("body",canonical(event)).update();
+    if(csv!=null && "CSV".equals(mapping.at("/source/mode").asText())) csv.outcome(event,receipt);
     return new Receipt(receipt,digest,false);
   }
 
@@ -251,6 +286,9 @@ public class RowExchange {
       try {
         var authorized=event.deepCopy();
         authorized.set("reviews",report.get("reviews"));
+        // Grant26 carries no reviewLots/reviewFields. The execution rule cannot release distinct values.
+        if(access!=null && access.practice((String)row.get("source_id")) && !authorized.path("reviews").isEmpty())
+          throw new IllegalArgumentException("VALUE_EVIDENCE_MISSING");
         var proposals=RowCodelist.proposals(p,authorized,bundle,gateway,semantic);
         report.set("proposals",proposals);
         if (proposals.size()<authorized.path("reviews").size()) report.put("assessmentUnavailable",true);

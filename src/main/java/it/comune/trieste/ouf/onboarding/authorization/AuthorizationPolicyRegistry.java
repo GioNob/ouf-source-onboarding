@@ -21,6 +21,37 @@ public class AuthorizationPolicyRegistry {
   private final CanonicalHash canonicalHash;
   @org.springframework.beans.factory.annotation.Autowired(required=false)
   private RowAuthority rowOwner;
+  @org.springframework.beans.factory.annotation.Autowired
+  private CsvDraftRule csvRule;
+  @org.springframework.beans.factory.annotation.Autowired
+  private CsvExecutionRule executionRule;
+  @org.springframework.beans.factory.annotation.Autowired
+  private CsvRowAuthority csvOwner;
+
+  @Transactional(noRollbackFor=SecurityException.class)
+  public void requireExecution(PrincipalContext actor,String source,String capability) {
+    if(actor.actorType()!=PrincipalContext.ActorType.SERVICE ||
+        !actor.scopes().equals(java.util.Set.of(CsvExecutionRule.scope(capability)))) throw new SecurityException();
+    db.sql("select version from ouf_authorization.active_policy_bundle where singleton_key for share")
+        .query(Long.class).optional().orElseThrow(SecurityException::new);
+    var resource=CsvExecutionRule.resource(actor.tenantId(),source,capability);
+    if(!evaluate(actor,resource,capability,capability.endsWith(".read")?"READ":"COMMAND",Instant.now(),null,false,true).allowed())
+      throw new SecurityException();
+  }
+
+  public CurrentRead csvRead(String tenant,String source,String ref,String reader) {
+    var actor=csvOwner.periodicPrincipal(tenant,source,ref,reader);
+    return new CurrentRead(actor,csvOwner.read(actor,source,ref));
+  }
+
+  @Transactional(propagation=org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+  public AuthorizationDecision csvMapping(PrincipalContext actor,String source,String ref) {
+    if(actor.actorType()!=PrincipalContext.ActorType.SERVICE ||
+        !actor.scopes().equals(java.util.Set.of(CsvExecutionRule.READ))) throw new SecurityException();
+    lockReader(source);
+    var resource=CsvExecutionRule.resource(actor.tenantId(),source,CsvExecutionRule.READ);
+    return evaluate(actor,resource,CsvExecutionRule.READ,"READ",Instant.now(),ref,false,true);
+  }
 
   public AuthorizationPolicyRegistry(JdbcClient db, ObjectMapper json, CanonicalHash canonicalHash) {
     this.db = db;
@@ -88,6 +119,21 @@ public class AuthorizationPolicyRegistry {
         .optional();
   }
 
+  @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY,
+      noRollbackFor = AnalysisMandate.Failure.class)
+  public PolicyBundle lockMandatePolicy() {
+    // Read the pointer first: an activation may have committed while FOR SHARE waited.
+    var active = db.sql("select bundle_id, version from ouf_authorization.active_policy_bundle where singleton_key for share")
+        .query((rs, n) -> new ActiveBundle(rs.getString(1), rs.getLong(2), null))
+        .optional().orElseThrow(() -> new AnalysisMandate.Failure(AnalysisMandate.Error.CURRENT_RIGHTS_UNAVAILABLE));
+    var bundle = load(active.bundleId(), active.version());
+    String hash = db.sql("select content_hash from ouf_authorization.policy_bundle where bundle_id=? and version=?")
+        .param(active.bundleId()).param(active.version()).query(String.class).single();
+    AnalysisMandate.require(active.bundleId().equals(bundle.bundleId()) && active.version() == bundle.version()
+        && hash.equals(canonicalHash.of(bundle)), AnalysisMandate.Error.POLICY_CHANGED);
+    return bundle;
+  }
+
   public PolicyBundle load(String bundleId, long version) {
     String payload = db.sql("select bundle_payload::text from ouf_authorization.policy_bundle where bundle_id=:id and version=:version")
         .param("id", bundleId).param("version", version).query(String.class).single();
@@ -106,6 +152,18 @@ public class AuthorizationPolicyRegistry {
       String operation,
       Instant now) {
     return evaluate(principal, resource, capabilityId, operation, now, null);
+  }
+
+  @Transactional
+  public void requireCsv(PrincipalContext actor,String source,String capability) {
+    if (actor.actorType()!=PrincipalContext.ActorType.SERVICE || !actor.scopes().equals(java.util.Set.of(capability)))
+      throw new SecurityException();
+    // Serialize the final decision with activation, including revocation, until the caller commits.
+    db.sql("select version from ouf_authorization.active_policy_bundle where singleton_key for share")
+        .query(Long.class).optional().orElseThrow(SecurityException::new);
+    var resource=CsvDraftRule.resource(actor.tenantId(),source,capability);
+    var decision=evaluate(actor,resource,capability,capability.endsWith(".read")?"READ":"COMMAND",Instant.now(),null,true,false);
+    if (!decision.allowed()) throw new SecurityException();
   }
 
   // The caller applies the denial after this independent audit transaction commits.
@@ -164,7 +222,10 @@ public class AuthorizationPolicyRegistry {
     var actor=read.principal();
     if (!tenant.equals(actor.tenantId()) || !audit.reader().equals(actor.servicePrincipalId())
         || !audit.subject().equals(actor.subjectId())) return true;
-    var resource=new ResourceContext("published-configuration",source,tenant,null,Map.of("module","ONBOARDING","sourceRef",source));
+    boolean csv=audit.grant().startsWith(CsvExecutionRule.ID+":");
+    if(csv) bundle=executionRule.scoped(bundle,tenant);
+    var resource=csv?CsvExecutionRule.resource(tenant,source,CsvExecutionRule.READ):
+        new ResourceContext("published-configuration",source,tenant,null,Map.of("module","ONBOARDING","sourceRef",source));
     var capability="ouf.onboarding.configuration.read";
     var now=Instant.now();
     var decision=AuthorizationPolicy.evaluate(bundle,actor,resource,capability,"READ",now);
@@ -183,11 +244,18 @@ public class AuthorizationPolicyRegistry {
 
   @Transactional
   public void revokeMapping(PrincipalContext sender,RowAuthority.Revocation e) {
-    if (rowOwner==null || sender.actorType()!=PrincipalContext.ActorType.SERVICE
+    revokeMapping(sender,e,false);
+  }
+
+  @Transactional
+  public void revokeMapping(PrincipalContext sender,RowAuthority.Revocation e,boolean csv) {
+    RowAuthority authority=csv?csvOwner:rowOwner;
+    if (authority==null || !csv && authority instanceof CsvRowAuthority || sender.actorType()!=PrincipalContext.ActorType.SERVICE
         || !sender.tenantId().equals(e.tenant()) || e.eventId()==null || e.grant().isBlank()
         || e.sourceId().isBlank() || e.principal().isBlank() || e.revision()<1
-        || e.effectiveAt().isAfter(Instant.now()) || !rowOwner.revoked(sender,e)) throw new SecurityException();
+        || e.effectiveAt().isAfter(Instant.now())) throw new SecurityException();
     lockReader(e.sourceId());
+    if(!authority.revoked(sender,e)) throw new SecurityException();
     int added=db.sql("""
         insert into ouf_authorization.row_iam_revocation
           (event_id,grant_ref,tenant_id,source_id,principal,revision,effective_at,owner_id)
@@ -232,8 +300,15 @@ public class AuthorizationPolicyRegistry {
 
   private AuthorizationDecision evaluate(PrincipalContext principal, ResourceContext resource,
       String capabilityId, String operation, Instant now, String ref) {
+    return evaluate(principal,resource,capabilityId,operation,now,ref,false,false);
+  }
+
+  private AuthorizationDecision evaluate(PrincipalContext principal, ResourceContext resource,
+      String capabilityId, String operation, Instant now, String ref,boolean csv,boolean execution) {
     ActiveBundle pointer = active().orElseThrow(() -> new IllegalStateException("no active policy bundle"));
     PolicyBundle bundle = load(pointer.bundleId(), pointer.version());
+    if(execution) bundle=executionRule.scoped(bundle,principal.tenantId());
+    if (csv) bundle=csvRule.scoped(bundle,principal.tenantId());
     AuthorizationDecision decision = AuthorizationPolicy.evaluate(bundle, principal, resource, capabilityId, operation, now);
     String source=resource.attributes().get("sourceRef");
     RowAuthority.ReadProof proof=null;
@@ -246,7 +321,7 @@ public class AuthorizationPolicyRegistry {
       if (revoked.isPresent()) decision=new AuthorizationDecision(false,"IAM_REVOKED","iam:"+revoked.get(),
           pointer.bundleId(),pointer.version());
       else if (decision.allowed()) {
-        proof=rowOwner==null?null:rowOwner.read(principal,source,ref);
+        proof=execution?csvOwner.read(principal,source,ref):rowOwner==null?null:rowOwner.read(principal,source,ref);
         if (proof==null || proof.grant().isBlank() || proof.revision()<1 || !proof.expiresAt().isAfter(now)
             || !proves(bundle,proof,principal,resource,capabilityId,operation,now))
           decision=new AuthorizationDecision(false,"UNPROVEN_GRANT",decision.decisionRef(),pointer.bundleId(),pointer.version());

@@ -33,7 +33,6 @@ public class RowModelArchive {
   }
 
   private final JdbcClient db;
-  private final SourceApiConversation conversation;
   @org.springframework.beans.factory.annotation.Value("${ouf.authorization.analysis-mandate.installation:}")
   private String installation;
   @org.springframework.beans.factory.annotation.Value("${ouf.authorization.analysis-mandate.mcp-workload:}")
@@ -69,6 +68,28 @@ public class RowModelArchive {
     if (!scope.practiceRef().equals(resolve(tenant,owner.subject(),pin.profileId()))) throw stale();
   }
 
+  // Resolve the signed table plan on each transition, including SERVICE
+  // callbacks. A revoked, expired or superseded delegation cannot commit.
+  void tableMandate(String tenant,String subject,String ownerIssuer,String batch,UUID asset,SourceUnitProfiles.Reference pin) {
+    if (mandates==null || mandates.getIfAvailable()==null || installation.isBlank() || workload.isBlank()
+        || issuer.isBlank() || !issuer.equals(ownerIssuer) || !batch.matches("[a-f0-9]{64}")) throw new SecurityException();
+    db.sql("""
+        select m.mandate_ref from ouf_authorization.analysis_mandate_file_unit m
+        join ouf_authorization.active_policy_bundle a on a.singleton_key
+        join ouf_authorization.policy_bundle b on (a.bundle_id,a.version)=(b.bundle_id,b.version)
+          and b.content_hash='sha256:'||m.policy_bundle_hash
+        where m.installation=:i and m.analysis_id=:batch and m.tenant=:t and m.subject_id=:u and m.issuer=:issuer
+          and m.table_discovery_version=1 and m.unit_ref='table:0' and m.asset_id=:asset and m.profile_id=:profile
+          and m.profile_version=:pv and m.schema_hash=:h and m.mcp_workload=:w and m.state='ACTIVE' and m.version=1
+          and extract(epoch from clock_timestamp())*1000 >= m.issued_at_ms
+          and extract(epoch from clock_timestamp())*1000 < m.expires_at_ms
+        for share of m,a
+        """).param("i",installation).param("batch",batch).param("t",tenant).param("u",subject)
+        .param("issuer",issuer).param("w",workload).param("asset",asset).param("profile",pin.profileId())
+        .param("pv",pin.profileVersion()).param("h",pin.schemaHash().substring(7))
+        .query(UUID.class).optional().orElseThrow(SecurityException::new);
+  }
+
   private SourceUnitProfiles.Reference mandate(String tenant,String subject,String batch) {
     if (mandates==null || mandates.getIfAvailable()==null || installation.isBlank() || workload.isBlank() || issuer.isBlank()
         || !batch.matches("[a-f0-9]{64}")) throw new SecurityException();
@@ -101,9 +122,8 @@ public class RowModelArchive {
     mandate(actor,batch);
   }
 
-  RowModelArchive(JdbcClient db, SourceApiConversation conversation) {
+  RowModelArchive(JdbcClient db) {
     this.db = db;
-    this.conversation = conversation;
   }
 
   public UUID resolve(PrincipalContext actor, UUID profile) {
@@ -247,7 +267,7 @@ public class RowModelArchive {
   public Event append(PrincipalContext actor, Scope scope, int expected, UUID id, String requestHash,
                       Function<Event,ObjectNode> transition,RowIntent intent) {
     // All external reads happen before this transaction. Share the selection fence with v1.
-    conversation.lock("practice:" + scope.practiceRef());
+    ConversationLock.acquire(db,"practice:" + scope.practiceRef());
     String tenant = actor.tenantId();
     var prior = find(tenant,scope,null).orElse(null);
     int current = prior == null ? 0 : prior.version();

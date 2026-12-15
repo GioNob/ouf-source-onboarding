@@ -1,0 +1,280 @@
+package it.comune.trieste.ouf.onboarding.api;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import it.comune.trieste.ouf.authorization.*;
+import it.comune.trieste.ouf.onboarding.application.*;
+import java.nio.file.*;
+import java.security.*;
+import java.security.cert.X509Certificate;
+import java.time.Instant;
+import java.util.*;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import org.junit.jupiter.api.*;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.test.util.ReflectionTestUtils;
+
+class RowCsvBoundaryTest {
+  final ObjectMapper json=new ObjectMapper();
+  final RowCsvPractice csv=mock(RowCsvPractice.class);
+  final RowModelService service=mock(RowModelService.class);
+  final UUID profile=UUID.randomUUID();
+  final String path="/api/internal/v2/onboarding/row-model/";
+  final String query="profileId="+profile+"&profileVersion=1";
+  final String issuer="https://issuer.invalid", pin=RowCsvPractice.PIN;
+  final String preview="ouf.managed-source.preview";
+  PermissionDelegationVerifier verifier;
+  final byte[] peer={1,2,3};
+  final String key="ab".repeat(32);
+  RowModelApi api;
+
+  @BeforeEach void setup() throws Exception {
+    Path fixture=Files.createTempFile(Path.of("target"),"receipt-",".fixture");
+    try {
+      Files.writeString(fixture,key);
+      verifier=new PermissionDelegationVerifier(json,fixture.toString(),issuer,"gateway","mcp");
+      api=new RowModelApi(verifier,service);
+    } finally { Files.deleteIfExists(fixture); }
+    ReflectionTestUtils.setField(api,"csv",csv);
+    ReflectionTestUtils.setField(api,"gatewayCert",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(peer)));
+    ReflectionTestUtils.setField(api,"mcp","mcp");
+    when(csv.pin(any(),any(),eq(profile),eq(1))).thenReturn(json.createObjectNode());
+    when(csv.source(any(),any(),eq(profile),eq(1))).thenReturn(json.createObjectNode());
+  }
+  @AfterEach void clear() { SecurityContextHolder.clearContext(); }
+
+  MockHttpServletRequest request(String route,String client,String scope,String claim,byte[] certificate) throws Exception {
+    var jwt=Jwt.withTokenValue("fixture").header("alg","RS256").issuer(issuer).audience(List.of("gateway"))
+        .subject("worker").expiresAt(Instant.now().plusSeconds(120)).claim("acr","1").claim("tenant_id","tenant")
+        .claim("ouf_actor_type","SERVICE").claim("scope",scope).claim("client_id",client);
+    if (claim!=null) jwt.claim("source_id",claim);
+    var auth=new IamSecurityConfiguration().trustedJwtAuthenticationConverter("gateway","ouf_actor_type").convert(jwt.build());
+    SecurityContextHolder.getContext().setAuthentication(auth);
+    var r=new MockHttpServletRequest(route.equals("attest")?"POST":"GET",path+route);
+    r.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL,auth.getPrincipal());
+    var cert=mock(X509Certificate.class);
+    when(cert.getEncoded()).thenReturn(certificate);
+    r.setSecure(true);
+    r.setAttribute("jakarta.servlet.request.X509Certificate",new X509Certificate[]{cert});
+    if (route.equals("attest")) {
+      var body=json.createObjectNode().put("analysisId",UUID.randomUUID().toString()).put("practiceRef",UUID.randomUUID().toString())
+          .put("generation","g").put("expectedVersion",1);
+      body.putObject("manifest");
+      body.putObject("model").put("contract","ouf.row-model.v2").putObject("source").put("mode","SCHEMA").put("sourceId","a");
+      r.setContent(json.writeValueAsBytes(body));
+    } else {
+      r.setQueryString(query);
+      r.addParameter("profileId",profile.toString());
+      r.addParameter("profileVersion","1");
+    }
+    return r;
+  }
+
+  String proof(String target) throws Exception {
+    return proof(target,"GET",pin,preview);
+  }
+
+  String proof(String target,String method,String capability,String scope) throws Exception {
+    return proof(target,method,capability,scope,"source-api-owner","ouf-source-api-owner-v1.");
+  }
+
+  String proof(String target,String method,String capability,String scope,String purpose,String domain) throws Exception {
+    var now=Instant.now().getEpochSecond();
+    var receipt=new PermissionDelegationVerifier.Receipt(1,purpose,method,target,
+        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest()),capability,now,now+30,
+        issuer,"gateway","mcp","owner","tenant","1","",scope,null);
+    var encoder=Base64.getUrlEncoder().withoutPadding();
+    var body=encoder.encodeToString(json.writeValueAsBytes(receipt));
+    var mac=Mac.getInstance("HmacSHA256");
+    mac.init(new SecretKeySpec(key.getBytes(),"HmacSHA256"));
+    return body+"."+encoder.encodeToString(mac.doFinal((domain+body).getBytes()));
+  }
+
+  @Test void noClaimOnlyForCsv() throws Exception {
+    assertThat(api.pin(request("pin","semantic",pin,null,peer)).getStatusCode().value()).isEqualTo(200);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"pin","source"})
+  void previewIsForTheHumanOnly(String route) throws Exception {
+    String target=path+route+"?"+query;
+    for (var invalid:List.of(proof(target,"GET",pin,pin),proof(target,"GET",preview,preview),
+        proof(target,"POST",pin,preview),proof(target,"GET",pin,preview+".other"))) {
+      assertThatThrownBy(()->verifier.verifyCsvGet(invalid,target)).isInstanceOf(SecurityException.class);
+    }
+    var wrongService=request(route,"mcp",preview,null,peer);
+    wrongService.addHeader(SourceApiMcpApi.HEADER,proof(target));
+    assertThatThrownBy(()->{if(route.equals("pin")) api.pin(wrongService); else api.source(wrongService);})
+        .isInstanceOf(SecurityException.class);
+    verifyNoInteractions(csv);
+    assertThat(verifier.verifyCsvGet(proof(target),target).scopes()).containsExactly(preview);
+  }
+
+  @Test void otherGetStillRequiresPinScope() throws Exception {
+    String other=path+"pin-history?"+query;
+    assertThatThrownBy(()->verifier.verifyCsvGet(proof(other),other)).isInstanceOf(SecurityException.class);
+    assertThat(verifier.verifyCsvGet(proof(other,"GET",pin,pin),other).scopes()).containsExactly(pin);
+  }
+
+  @Test void alternativeSpellingCannotChangeTheScopeOfTheSelectedOperation() throws Exception {
+    for (String route:List.of("pin","source")) {
+      var r=request(route,"mcp",pin,null,peer);
+      r.setRequestURI(path+(route.equals("pin")?"%70in":"%73ource"));
+      r.addHeader(SourceApiMcpApi.HEADER,proof(r.getRequestURI()+"?"+query,"GET",pin,pin));
+      assertThatThrownBy(()->{if(route.equals("pin")) api.pin(r); else api.source(r);})
+          .isInstanceOf(SecurityException.class);
+    }
+    verifyNoInteractions(csv);
+  }
+
+  @FunctionalInterface interface ReadReceipt {
+    PermissionDelegationVerifier.Delegated verify(String proof,String path,String capability,byte[] body);
+  }
+
+  @Test void otherReadsStillRequireTheirOwnScope() throws Exception {
+    String base="/api/internal/v1/onboarding/";
+    for(String route:List.of("read","reconcile"))
+      for(String capability:List.of(RowModelService.READ,ManagedOnboardingReviewService.READ))
+        checkRead(verifier::verifySourceApi,"source-api",path+route,capability);
+    for(String api:List.of(base+"source-api/","/source.api/")) {
+      checkRead(verifier::verifySourceApi,"source-api",api+"read",SourceApiMcpApi.READ);
+      checkRead(verifier::verifySourceApi,"source-api",api+"collections",SourceApiMcpApi.COLLECTIONS);
+      checkRead(verifier::verifySourceApi,"source-api",api+"notices/read",SourceApiSchemaNotices.NOTICE_READ);
+    }
+    checkRead(verifier::verifySourceRevision,"source-revision",base+"source-revision-mcp/read",SourceRevisionService.READ);
+    String files=base+"managed-file-mcp/";
+    checkRead(verifier::verifyManagedFile,"managed-file",files+"review-read",ManagedOnboardingReviewService.READ);
+    checkRead(verifier::verifyManagedFile,"managed-file",files+"handoff","ouf.managed-source.file.upload");
+    checkRead(verifier::verifyManagedFile,"managed-file",files+"preview",preview);
+    String permissions="/api/internal/v1/authorization/permissions/";
+    checkRead(verifier::verify,"authorization",permissions+"read","authorization.permissions.read");
+    checkRead(verifier::verify,"authorization",permissions+"status","authorization.proposal.read");
+  }
+
+  void checkRead(ReadReceipt read,String family,String target,String capability) throws Exception {
+    String purpose=family.equals("authorization")?"authorization-proposal-owner":family+"-owner";
+    String domain="ouf-"+family+"-owner-v1.";
+    String valid=proof(target,"POST",capability,capability,purpose,domain);
+    assertThat(read.verify(valid,target,capability,new byte[0]).principal().scopes()).containsExactly(capability);
+    String wrong=proof(target,"POST",capability,capability.equals(preview)?pin:preview,purpose,domain);
+    assertThatThrownBy(()->read.verify(wrong,target,capability,new byte[0])).as(target).isInstanceOf(SecurityException.class);
+  }
+
+  @Test void apiStillRequiresClaimBeforeDispatch() {
+    for (String claim:new String[]{null,"b"})
+      assertThatThrownBy(()->api.attest(request("attest","semantic",RowModelService.ATTEST,claim,peer)))
+          .isInstanceOf(SecurityException.class);
+    verifyNoInteractions(service);
+  }
+
+  @Test void rejectsWrongPeerExtraScopeAndSourceClaim() {
+    assertThatThrownBy(()->api.pin(request("pin","semantic",pin,null,new byte[]{9}))).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->api.pin(request("pin","semantic",pin+" extra",null,peer))).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->api.pin(request("pin","semantic",pin,"a",peer))).isInstanceOf(SecurityException.class);
+    verifyNoInteractions(csv);
+  }
+
+  @Test void foreignOrDuplicateOutcomeKeyCannotReachStorage() throws Exception {
+    var exchange=mock(RowExchange.class);
+    var endpoint=new RowExchangeApi(exchange);
+    var binding=new CsvBinding();
+    ReflectionTestUtils.setField(binding,"tenant","tenant");
+    ReflectionTestUtils.setField(binding,"peer","sha256:"+HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(peer)));
+    ReflectionTestUtils.setField(endpoint,"binding",binding);
+    when(exchange.csvExecution("tenant","fixture")).thenReturn(true);
+    String hash="sha256:"+"a".repeat(64);
+    var event=json.createObjectNode().put("outcomeHash",hash);
+    event.putObject("lot").putObject("scope").put("tenant","tenant").put("sourceId","fixture");
+    for(String key:List.of("","sha256:"+"b".repeat(64),hash)) {
+      var req=request("attest","reader","ouf.onboarding.lot-outcome.write",null,peer);
+      req.addHeader(CsvBinding.HEADER,"OWNER");
+      req.setQueryString(null);
+      req.setContent(json.writeValueAsBytes(event));
+      if(!key.isEmpty()) req.addHeader("Idempotency-Key",key);
+      if(key.equals(hash)) req.addHeader("Idempotency-Key",key);
+      assertThatThrownBy(()->endpoint.receive(req)).isInstanceOf(IllegalArgumentException.class);
+    }
+    verify(exchange,never()).receive(any(),any());
+    var valid=request("attest","reader","ouf.onboarding.lot-outcome.write",null,peer);
+    valid.addHeader(CsvBinding.HEADER,"OWNER");
+    valid.setContent(json.writeValueAsBytes(event));
+    valid.addHeader("Idempotency-Key",hash);
+    endpoint.receive(valid);
+    verify(exchange).receive(any(),eq(event));
+  }
+
+  @Test void rejectedVocabularyIsExplainedToTheHuman() {
+    var body=api.invalid(new IllegalArgumentException("Il vocabolario non è ancora verificato. Mantieni il valore originale della colonna.")).getBody();
+    org.assertj.core.api.Assertions.assertThat(String.valueOf(body)).contains("vocabolario");
+  }
+
+  @Test void ownerReceiptBindsMethodPathAndBothSelectors() throws Exception {
+    for (String route:List.of("pin","source")) {
+      var r=request(route,"mcp",pin,null,peer);
+      r.addHeader(SourceApiMcpApi.HEADER,proof(path+route+"?"+query));
+      assertThat((route.equals("pin")?api.pin(r):api.source(r)).getStatusCode().value()).isEqualTo(200);
+    }
+    for (String target:List.of("pin?"+query,"source?"+query+"0","source?"+query.replace(profile.toString(),UUID.randomUUID().toString()))) {
+      var r=request("source","mcp",pin,null,peer);
+      r.addHeader(SourceApiMcpApi.HEADER,proof(path+target));
+      assertThatThrownBy(()->api.source(r)).isInstanceOf(SecurityException.class);
+    }
+    assertThatThrownBy(()->api.source(request("source","mcp",pin,null,peer))).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->api.source(request("source","semantic",pin,null,peer))).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->api.pin(request("pin","mcp",pin,null,peer))).isInstanceOf(SecurityException.class);
+  }
+
+  CsvBinding gateway() throws Exception {
+    var binding=new CsvBinding();
+    ReflectionTestUtils.setField(binding,"tenant","tenant");
+    ReflectionTestUtils.setField(binding,"peer","sha256:"+HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(peer)));
+    return binding;
+  }
+
+  @Test void ownerRequiresSingleHeaderAndCannotChangeTheBranch() throws Exception {
+    var binding=gateway();
+    var scope=CsvExecutionAccess.RUN;
+    for(String claim:new String[]{null,"","  ","source"}) {
+      var req=request("run","udp",scope,claim,peer);
+      if("source".equals(claim)) assertThat(binding.source(req,scope)).isEqualTo(claim);
+      else assertThatThrownBy(()->binding.source(req,scope)).isInstanceOf(SecurityException.class);
+      req.addHeader(CsvBinding.HEADER,"OWNER");
+      if(claim==null) assertThat(binding.source(req,scope)).isNull();
+      else assertThatThrownBy(()->binding.source(req,scope)).isInstanceOf(SecurityException.class);
+      req.addHeader("x-ouf-source-binding","OWNER");
+      assertThatThrownBy(()->binding.source(req,scope)).isInstanceOf(SecurityException.class);
+    }
+    var wrong=request("run","udp",scope,null,new byte[]{9});
+    wrong.addHeader(CsvBinding.HEADER,"OWNER");
+    assertThatThrownBy(()->binding.source(wrong,scope)).isInstanceOf(SecurityException.class);
+  }
+
+  @Test void fileRejectsForeignProofBeforeStorageAndChecksAgainBeforeReturningBytes() throws Exception {
+    var store=mock(ManagedFileStagingStore.class);
+    var access=mock(CsvExecutionAccess.class);
+    var endpoint=new ManagedFileStagingApi(store,null,null,null);
+    ReflectionTestUtils.setField(endpoint,"access",access);
+    ReflectionTestUtils.setField(endpoint,"binding",gateway());
+    var req=request("content","ingestion","ouf.internal.object-storage.read",null,peer);
+    req.addHeader(CsvBinding.HEADER,"OWNER");
+    req.removeAllParameters();
+    req.addParameter("ref","B");
+    req.setQueryString("ref=B");
+    when(access.file(any(),eq("B"))).thenThrow(new SecurityException());
+    assertThat(endpoint.read("B",req).getStatusCode().value()).isEqualTo(403);
+    verifyNoInteractions(store);
+    req.setParameter("ref","A");
+    req.setQueryString("ref=A");
+    byte[] bytes={1,2};
+    when(store.get("A")).thenReturn(bytes);
+    var digest="sha256:"+HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+    when(access.file(any(),eq("A"))).thenReturn(digest,digest,digest).thenThrow(new SecurityException());
+    assertThat(endpoint.read("A",req).getBody()).isEqualTo(bytes);
+    assertThat(endpoint.read("A",req).getStatusCode().value()).isEqualTo(403);
+    verify(store,times(2)).get("A");
+  }
+}

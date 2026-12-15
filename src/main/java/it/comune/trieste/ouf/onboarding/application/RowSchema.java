@@ -12,11 +12,12 @@ final class RowSchema {
   static final RowSchema V2 = new RowSchema("ouf.row-model.v2");
   static final RowSchema BUNDLE = new RowSchema("ouf.mapping-bundle.v1");
   static final RowSchema OUTCOME = new RowSchema("ouf.lot-outcome.v1");
+  private static final RowSchema NEXT = new RowSchema("contract-next-step-v1.json");
   private final JsonNode root;
   private static final Map<String,Pattern> PATTERNS = new java.util.concurrent.ConcurrentHashMap<>();
 
   private RowSchema(String contract) {
-    try (var in = RowSchema.class.getResourceAsStream("/contracts/"+contract+".schema.json")) {
+    try (var in = RowSchema.class.getResourceAsStream("/contracts/"+(contract.endsWith(".json")?contract:contract+".schema.json"))) {
       root = RowJson.JSON.readTree(Objects.requireNonNull(in));
       checkVocabulary(root);
     } catch (IOException failure) {
@@ -31,12 +32,18 @@ final class RowSchema {
         case "$defs", "properties", "allOf", "anyOf", "oneOf" -> v.forEach(RowSchema::checkVocabulary);
         case "items", "propertyNames", "if", "then", "not", "contains", "additionalProperties" -> checkVocabulary(v);
         case "$ref" -> RowJson.require(v.asText().startsWith("#"), "ROW_SCHEMA_EXTERNAL");
-        case "$schema", "$id", "title", "description", "type", "required", "const", "minimum", "maximum",
+        case "format" -> { if (!Set.of("date-time","uri").contains(v.asText())) throw new IllegalStateException("ROW_SCHEMA_FORMAT"); }
+        case "x-ouf-wait-tool", "$schema", "$id", "title", "description", "type", "required", "const", "minimum", "maximum",
              "minItems", "maxItems", "uniqueItems", "enum", "pattern", "minProperties", "minLength",
              "maxLength", "dependentRequired" -> {}
         default -> throw new IllegalStateException("ROW_SCHEMA_KEYWORD");
       }
     });
+  }
+
+  static <T> T next(T value) {
+    NEXT.verify(RowJson.JSON.valueToTree(value));
+    return value;
   }
 
   static void validate(JsonNode model) { (RowV2.is(model) ? V2 : V1).verify(model); }
@@ -107,6 +114,14 @@ final class RowSchema {
       if (!found) throw new Violation(path, "contains");
     } else if (v.isTextual()) {
       String text = v.textValue();
+      if (s.has("format")) {
+        try {
+          if ("date-time".equals(s.get("format").asText())) java.time.OffsetDateTime.parse(text);
+          else if (!java.net.URI.create(text).isAbsolute()) throw new Violation(path,"uri");
+        } catch (IllegalArgumentException | java.time.DateTimeException invalid) {
+          throw new Violation(path,"format");
+        }
+      }
       int length = text.codePointCount(0, text.length());
       if (length < s.path("minLength").asInt()) throw new Violation(path, "minLength");
       if (length > s.path("maxLength").asInt(Integer.MAX_VALUE)) throw new Violation(path, "maxLength");

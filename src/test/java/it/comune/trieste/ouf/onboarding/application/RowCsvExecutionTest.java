@@ -1,0 +1,699 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import static org.assertj.core.api.Assertions.*;
+import org.junit.jupiter.api.Test;
+import java.nio.file.*;
+import java.util.*;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
+class RowCsvExecutionTest {
+  private static String id(int n) { return "10000000-0000-4000-8000-"+String.format(java.util.Locale.ROOT,"%012d",n); }
+  private static ObjectNode produce() throws Exception { return produce(null); }
+
+  private static ObjectNode produce(String label) throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var pin=v.get("pin");
+    var now=java.time.Instant.parse("2026-01-15T09:00:00Z");
+    ObjectNode model=v.at("/rounds/1/callback/model").deepCopy();
+    if(label!=null) {
+      String source="csv-"+UUID.randomUUID();
+      String raw="sigla;titolo\nM01;"+label+"\nM02;Ombra\n";
+      v.put("csv",raw);
+      ((ObjectNode)pin).put("practiceRef",UUID.randomUUID().toString()).put("sourceId",source);
+      ((ObjectNode)pin.get("unitProfileRef")).put("profileId",UUID.randomUUID().toString());
+      var projected=RowCsv.source(source,pin.get("unitProfileRef"),"prisma-projection-1",";",
+          raw.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      model.set("source",projected);
+      ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
+      ((ObjectNode)pin).put("profileHash",hash(projected)).set("fileHash",projected.at("/observed/fileHash"));
+    }
+    var terms=new RowCsvTerms(model,pin).configuration((ObjectNode)v.get("terms"));
+    var cfg=JSON.createObjectNode();
+    cfg.set("batchId",v.at("/rounds/1/proposal/batchId"));
+    cfg.set("receiptRef",v.at("/rounds/1/receipt/receiptRef"));
+    cfg.set("model",model);
+    cfg.set("pin",pin);
+    cfg.set("configuration",terms);
+    java.util.function.IntFunction<String> identifier=n->id(label==null?n:n+("Luna".equals(label)?200:400));
+    var approved=new RowCsvCompiler.Approval(UUID.fromString(pin.get("practiceRef").asText()),UUID.fromString(identifier.apply(120)),
+        UUID.fromString(identifier.apply(121)),hash(cfg),8,model,(ObjectNode)v.at("/rounds/1/callback/manifest"),terms,
+        pin.get("generation").asText(),"staging://fixture/"+(label==null?"approved":label),now,"test","policy:fixture");
+    var check=RowCsvCompiler.compile(new PublishedBundleCompiler(new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(JSON)),
+        approved,v.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    var p=RowCsvGrant.preflight(check,new RowPeriodicGrant.Profile("client-o",hash(JSON.valueToTree("gateway")),
+        RowCsvGrant.CONTENT,now.plusSeconds(3600)),now);
+    var archive=check.deepCopy();
+    var proofs=((ObjectNode)archive.get("evidence")).putArray("attestations");
+    for(String name:List.of("INGESTION_RUNTIME","UDP")) {
+      var proof=proofs.addObject().put("consumer",name).put("compatible",true)
+          .put("attestationRef",name.equals("UDP")?identifier.apply(122):"ingestion:"+hash(check).substring(7))
+          .put("expiresAt",now.plusSeconds(3600).toString());
+      for(String k:List.of("configurationHash","configRevision","bundleHash")) proof.set(k,check.get("mapping").get(k));
+    }
+    var out=JSON.createObjectNode();
+    out.set("check",check);
+    out.set("preflight",p);
+    out.set("install",RowLotCommands.install(UUID.fromString(identifier.apply(123)),archive,check.get("asset")));
+    var request=out.putObject("request").put("publicationId",identifier.apply(124));
+    var lot=request.putObject("lot").put("revision",model.get("revision").asInt()).put("partitionKey","part-0")
+        .put("lotId",identifier.apply(125)).put("ingestionRunId",identifier.apply(126)).put("sequenceNo",1).putNull("baseVisibleHash");
+    for(String k:List.of("scope","bundleHash")) lot.set(k,p.get(k));
+    request.put("commandHash",hash(RowPeriodicGrant.command(lot)));
+    var base=RowCsvGrant.headQuery(lot).put("sequenceNo",0);
+    for(String k:List.of("lotId","ingestionRunId","visibleHash","outcomeHash")) base.putNull(k);
+    request.set("base",base);
+    var history=new ArrayList<RowPeriodicControl.Event>();
+    var ref=p.at("/scope/bundleRef").asText();
+    for(String owner:List.of("ONBOARDING","AUTHORIZATION")) {
+      boolean o=owner.equals("ONBOARDING");
+      var wire=JSON.createObjectNode().put("eventId",identifier.apply(o?124:127)).put("producer",owner)
+          .put("version",approved.practice().toString()).put("operation",o?"PUBLISH":"MAPPING_READ")
+          .put("scope",o?"PUBLISH:"+ref:canonical(JSON.createArrayNode().add("MAPPING_READ").add(ref).add("client-i")))
+          .put("sequence",1).put("authorityVersion",8).put("decisionRef",identifier.apply(o?121:128)).put("allowed",true)
+          .put("configRevision",8).put("withdrawalHead",0).put("effectiveAt",now.toString()).put("freshUntil",now.plusSeconds(3600).toString());
+      for(String k:List.of("tenant","sourceId","bundleRef")) wire.set(k,p.get("scope").get(k));
+      history.add(new RowPeriodicControl.Event(wire,true));
+      out.putObject(owner).set("event",wire);
+    }
+    var events=RowPeriodicControl.events(p,check.get("mapping"),"client-i",
+        new RowPeriodicControl.History(0L,false,List.of(history.getFirst()),List.of(history.getLast())),now);
+    var pair=RowCsvGrant.pair(p,request,check,proofs,events,now.plusSeconds(3600),now);
+    out.set("pair",pair);
+    for(String owner:List.of("ONBOARDING","AUTHORIZATION")) {
+      var proof=(ObjectNode)out.get(owner);
+      var query=RowCsvGrant.installedQuery(p,proofs);
+      proof.set("installedQuery",query);
+      proof.set("installed",query.deepCopy().put("state","INSTALLED"));
+      proof.set("headQuery",RowCsvGrant.headQuery(lot));
+      proof.set("head",base);
+      proof.set("answer",RowIngestionDecision.response((ObjectNode)pair.get("grant"),owner,true));
+    }
+    return out;
+  }
+
+  private static ObjectNode compile(ObjectNode v,byte[] raw) {
+    var pin=v.get("pin");
+    ObjectNode model=(ObjectNode)v.at("/rounds/1/callback/model");
+    var terms=new RowCsvTerms(model,pin).configuration((ObjectNode)v.get("terms"));
+    var approval=new RowCsvCompiler.Approval(UUID.fromString(pin.get("practiceRef").asText()),UUID.fromString(id(120)),
+        UUID.fromString(id(121)),hash(model),8,model,(ObjectNode)v.at("/rounds/1/callback/manifest"),terms,
+        pin.get("generation").asText(),"staging://fixture/approved",java.time.Instant.now(),"test","policy:fixture");
+    return RowCsvCompiler.compile(new PublishedBundleCompiler(new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(JSON)),
+        approval,raw);
+  }
+
+  private static String datatype(String id) throws Exception {
+    var contract=parse(Files.readAllBytes(Path.of("contracts/ouf-value-types-v1.json")));
+    return RowModel.index(contract.required("baseTypes"),"id").get(id).required("datatype").textValue();
+  }
+
+  @Test void csvPublicationPins() throws Exception {
+    var check=produce().get("check");
+    var runtime=check.at("/publication/extractionProfile/runtime");
+    var profile=runtime.at("/udp/materialization");
+    assertThat(profile.path("bitemporalProperties")).isEqualTo(JSON.createArrayNode());
+    assertThat(profile.get("policyRef")).isEqualTo(check.at("/mapping/authorityPolicyRef"));
+    assertThat(profile.get("checkpointInterval").intValue()).isPositive();
+    assertThat(check.at("/publication/extractionProfile/selection/unitProfileRef")).isEqualTo(check.at("/mapping/source/unitProfileRef"));
+    assertThat(runtime.get("contentHash")).isEqualTo(check.at("/asset/fileHash"));
+    assertThat(runtime.at("/execution/sourceSchemaRef")).isEqualTo(check.at("/mapping/source/sourceSchemaRef"));
+    assertThat(runtime.at("/execution/semanticPublicationSetRef")).isEqualTo(check.at("/mapping/model/catalog/publicationSetId"));
+    assertThat(runtime.at("/udp/resolution/canonicalKeyProperty")).isEqualTo(check.at("/mapping/include/0/target/propertyIri"));
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+      "IDENTITY,string,test", "TEXT_NFC_TRIM_V1,string,test", "INTEGER_V1,integer,007",
+      "DECIMAL_DOT_V1,decimal,12.5", "DECIMAL_COMMA_V1,decimal,'12,5'", "DATE_ISO_V1,date,2024-02-29",
+      "DATETIME_ISO_OFFSET_V1,datetime,2026-03-01T10:15:00+01:00",
+      "DATE_DMY_V1,date,15/01/2026", "DATE_DMY_DASH_V1,date,15-01-2026",
+      "DATETIME_LOCAL_ROME_V1,datetime,2026-01-15 10:15:00", "BOOLEAN_IT_V1,boolean,SI",
+      "INTEGER_GROUP_DOT_V1,integer,1.234", "DECIMAL_GROUP_DOT_COMMA_V1,decimal,'1.234,50'",
+      "DECIMAL_GROUP_COMMA_DOT_V1,decimal,'1,234.50'"
+  })
+  void publishedReader(String reader,String type,String value) throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var model=(ObjectNode)v.at("/rounds/1/callback/model");
+    var leaf=(ObjectNode)model.at("/plan/leaves/1");
+    leaf.put("reader",reader);
+    proposal(v).put("reader",reader);
+    verifyProposal(v);
+    var check=compilePlan(v,"sigla;titolo\nM01;"+value+"\n");
+    var rule=check.at("/publication/extractionProfile/runtime/udp/materialization/properties/1");
+    assertThat(rule.get("sourceField")).isEqualTo(leaf.at("/target/propertyIri"));
+    assertThat(rule.get("propertyIri")).isEqualTo(rule.get("sourceField"));
+    assertThat(rule.get("accessLabel")).isEqualTo(leaf.get("dataAccessLabel"));
+    assertThat(rule.at("/authorityOrder/0")).isEqualTo(check.at("/mapping/scope/sourceId"));
+    assertThat(check.at("/publication/semanticMapping/propertyMappings/1/transform")).isEqualTo(leaf.get("reader"));
+    assertThat(check.at("/mapping/include/1/reader").textValue()).isEqualTo(reader);
+    var contract=parse(Files.readAllBytes(Path.of("contracts/ouf-value-types-v1.json")));
+    assertThat(RowModel.index(contract.get("readers"),"id").get(reader).get("output").textValue()).isEqualTo(type);
+    assertThat(rule.get("datatype").textValue()).isEqualTo(datatype(type));
+  }
+
+  private static ObjectNode proposal(ObjectNode v) {
+    return (ObjectNode)v.at("/rounds/0/proposal/basis/plan/leaves/1");
+  }
+
+  private static void verifyProposal(ObjectNode v) {
+    var basis=v.at("/rounds/0/proposal/basis");
+    RowDraft.first(UUID.fromString(basis.get("analysisId").asText()),v.get("pin"),basis.get("source"),basis,null);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(mode=org.junit.jupiter.params.provider.EnumSource.Mode.EXCLUDE,
+      names={"WKT_V1","GEOJSON_V1","VALUE_MAP_V1"})
+  void conceptNeedsMapOrListAtProposalAndCompilation(ValueReader reader) throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var leaf=proposal(v).put("reader",reader.name());
+    ((ObjectNode)leaf.get("target")).put("role","CONCEPT");
+    RowSchema.V2.part("leaf",leaf);
+    assertThatThrownBy(()->verifyProposal(v)).hasMessage("CSV_CONCEPT_REQUIRES_MAP_OR_LIST");
+    ((ObjectNode)v.at("/rounds/1/callback/model/plan/leaves/1")).setAll(leaf);
+    assertThatThrownBy(()->compilePlan(v,"sigla;titolo\nM01;SI\n")).hasMessage("CSV_CONCEPT_REQUIRES_MAP_OR_LIST");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"WKT_V1","GEOJSON_V1","UNKNOWN_V1"})
+  void unavailableReaderRejectedAtProposal(String reader) throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    proposal(v).put("reader",reader);
+    assertThatThrownBy(()->verifyProposal(v)).hasMessage("CSV_NATIVE_READER");
+    ((ObjectNode)v.at("/rounds/1/callback/model/plan/leaves/1")).put("reader",reader);
+    assertThatThrownBy(()->compilePlan(v,v.get("csv").asText())).hasMessage("CSV_NATIVE_READER");
+  }
+
+  private static ObjectNode compilePlan(ObjectNode v,String csv) {
+    var raw=csv.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    var model=(ObjectNode)v.at("/rounds/1/callback/model");
+    var source=model.get("source");
+    model.set("source",RowCsv.source(source.get("sourceId").asText(),source.get("unitProfileRef"),
+        source.get("schemaVersion").asText(),";",raw));
+    ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
+    var reply=new RowCsvTerms(model,v.get("pin")).request();
+    var iris=reply.get("terms");
+    var terms=reply.putArray("terms");
+    for(var iri:iris) {
+      String kind=switch(iri.asText()) {
+        case "urn:fixture:prisma:Modulo","urn:ns:dcat:Dataset" -> "CLASS";
+        case "urn:fixture:toni:mappa" -> "VALUE_MAP";
+        case "urn:fixture:toni:blu","urn:fixture:toni:rosso" -> "CONCEPT";
+        default -> "PROPERTY";
+      };
+      String revision=kind.equals("VALUE_MAP")?model.at("/plan/valueMaps/0/revisionId").textValue():id(200+terms.size());
+      terms.addObject().put("semanticId",iri.asText()).put("semanticVersion","1.0.0").put("artifactType",kind)
+          .put("revisionId",revision).set("publicationSetId",model.at("/catalog/publicationSetId"));
+    }
+    v.set("terms",reply);
+    return compile(v,raw);
+  }
+
+  private static ObjectNode mapFixture(String reader) throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var plan=(ObjectNode)v.at("/rounds/1/callback/model/plan");
+    var map=v.at("/rounds/1/callback/manifest/valueMaps/0");
+    plan.withArray("valueMaps").add(map);
+    var leaf=(ObjectNode)plan.at("/leaves/1");
+    leaf.put("reader",reader).set("valueMapRef",map.get("valueMapRef"));
+    ((ObjectNode)leaf.get("target")).put("role","CONCEPT").put("propertyIri","urn:fixture:prisma:tono");
+    if(reader.equals("VALUE_MAP_V2")) leaf.set("codelist",JSON.readTree("""
+        {"station":"CODELIST","propertyIri":"urn:fixture:prisma:tono","rangeIri":"urn:fixture:prisma:Tono",
+         "codelistRef":"urn:fixture:toni:toni","branch":"urn:fixture:toni:toni","level":"1","edition":"1",
+         "period":"2026","criterion":"NOTATION","evidenceRef":"file","assessmentRef":"fixture","basis":"DISTINCT",
+         "matched":2,"unmatched":0,"ambiguous":0,"unmatchedPolicy":"KEEP_RAW","sentinels":[],"rejected":[],
+         "rows":{"matched":2,"unmatched":0,"ambiguous":0}}
+        """));
+    return v;
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"R\u00a0","\u202fR"})
+  void rejectsOuterUnicodeWhitespaceInCsvMapV1(String code) throws Exception {
+    var v=mapFixture("VALUE_MAP_V1");
+    var callback=v.at("/rounds/1/callback");
+    var map=(ObjectNode)callback.at("/manifest/valueMaps/0");
+    ((ObjectNode)map.at("/definition/entries/1")).put("code",code);
+    map.put("definitionSha256",hash(map.get("definition")).substring(7));
+    ((ObjectNode)callback.at("/model/catalog")).put("hash",hash(callback.get("manifest")));
+    ((ObjectNode)v.get("pin")).set("catalog",callback.at("/model/catalog"));
+    assertThatThrownBy(()->compilePlan(v,"sigla;titolo\nM01;B\nM02;R\n")).hasMessage("MAP_CODES");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"VALUE_MAP_V1","VALUE_MAP_V2"})
+  void publishedMap(String reader) throws Exception {
+    var v=mapFixture(reader);
+    var plan=(ObjectNode)v.at("/rounds/1/callback/model/plan");
+    ((ObjectNode)v.at("/rounds/0/proposal/basis/plan")).set("valueMaps",plan.get("valueMaps").deepCopy());
+    proposal(v).setAll((ObjectNode)plan.at("/leaves/1"));
+    verifyProposal(v);
+    var map=plan.at("/valueMaps/0");
+    var leaf=(ObjectNode)plan.at("/leaves/1");
+    String csv="sigla;titolo\nM01;B\nM02;R\n";
+    var check=compilePlan(v,csv);
+    var pub=check.get("publication");
+    assertThat(check.at("/mapping/include/1/reader").textValue()).isEqualTo(reader);
+    assertThat(pub.at("/semanticMapping/propertyMappings/1/transform").textValue()).isEqualTo(reader);
+    assertThat(pub.at("/semanticMapping/propertyMappings/1/valueMapRef")).isEqualTo(map.get("valueMapRef"));
+    var bindings=RowModel.index(pub.get("semanticReferenceBindings"),"semanticId");
+    assertThat(bindings).containsKeys("urn:fixture:toni:blu","urn:fixture:toni:rosso","urn:fixture:toni:mappa");
+    map.properties().forEach(e->assertThat(bindings.get("urn:fixture:toni:mappa").get(e.getKey())).isEqualTo(e.getValue()));
+    assertThat(pub.at("/extractionProfile/runtime/udp/materialization/properties/1/datatype").asText()).isEqualTo(datatype("concept"));
+    var term=RowModel.index(v.at("/terms/terms"),"semanticId").get("urn:fixture:toni:mappa");
+    ((ObjectNode)term).put("revisionId",id(999));
+    assertThatThrownBy(()->compile(v,csv.getBytes(java.nio.charset.StandardCharsets.UTF_8))).hasMessage("MAP_PIN");
+    if(reader.equals("VALUE_MAP_V2")) {
+      ((ObjectNode)leaf.get("codelist")).put("criterion","PAIR").put("descriptionField","sigla");
+      leaf.withArray("dependsOn").add("sigla");
+      ((ObjectNode)plan.at("/leaves/0")).put("reader","TEXT_NFC_TRIM_V1");
+      assertThatThrownBy(()->compilePlan(v,csv)).hasMessage("PAIR_FIELD");
+    }
+  }
+
+  private static final String IDENTIFIER="http://purl.org/dc/terms/identifier";
+
+  @Test void nativeListUsesScalarTypes() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var plan=(ObjectNode)v.at("/rounds/1/callback/model/plan");
+    var list=(ObjectNode)plan.at("/leaves/1");
+    ((ObjectNode)list.get("target")).put("role","CONCEPT").put("propertyIri",IDENTIFIER);
+    list.putObject("nativeList").put("kind","LIST");
+    var concept=list.deepCopy().put("field","voce");
+    ((ObjectNode)concept.get("target")).put("propertyIri","urn:fixture:prisma:voce");
+    concept.putObject("nativeList").put("kind","CONCEPT").put("listField","titolo");
+    concept.putArray("dependsOn").add("titolo");
+    plan.withArray("leaves").add(concept);
+    var check=compilePlan(v,"sigla;titolo;voce\nM01;colori;blu\nM02;colori;rosso\n");
+    assertThat(check.at("/mapping/include/1/target/propertyIri").asText()).isEqualTo(IDENTIFIER);
+    assertThat(check.at("/mapping/include/1/reader").asText()).isEqualTo("IDENTITY");
+    assertThat(check.at("/mapping/include/2/reader").asText()).isEqualTo("IDENTITY");
+    assertThat(check.at("/publication/semanticReferenceBindings").findValuesAsText("semanticId"))
+        .contains("urn:fixture:prisma:voce").doesNotContain(IDENTIFIER);
+    var rules=check.at("/publication/extractionProfile/runtime/udp/materialization/properties");
+    assertThat(rules.at("/1/propertyIri").asText()).isEqualTo(IDENTIFIER);
+    assertThat(rules.at("/1/datatype").textValue()).isEqualTo(datatype("string"));
+    assertThat(rules.at("/2/datatype").textValue()).isEqualTo(datatype("concept"));
+  }
+
+  @Test void onlyTheLocalListIdentifierIsBuiltIn() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var basis=v.at("/rounds/0/proposal/basis");
+    var leaf=proposal(v);
+    var target=(ObjectNode)leaf.get("target");
+    target.put("propertyIri",IDENTIFIER);
+    assertThat(RowModel.strings(new RowCsvTerms(basis,v.get("pin")).request().get("terms"))).contains(IDENTIFIER);
+    target.put("role","CONCEPT");
+    leaf.putObject("nativeList").put("kind","LIST");
+    verifyProposal(v);
+    assertThat(RowModel.strings(new RowCsvTerms(basis,v.get("pin")).request().get("terms"))).doesNotContain(IDENTIFIER);
+    leaf.put("reader","WKT_V1");
+    assertThatThrownBy(()->verifyProposal(v)).hasMessage("CSV_NATIVE_READER");
+    leaf.put("reader","IDENTITY");
+    for(String invalid:List.of("urn:ns:dcterms:identifier",IDENTIFIER+"/")) {
+      target.put("propertyIri",invalid);
+      assertThatThrownBy(()->verifyProposal(v)).hasMessage("LIST_TARGET");
+    }
+  }
+
+  @Test void historicalListAliasIsBoundToFrozenExample() throws Exception {
+    var dir=Path.of("contracts/ouf.row-model.v2");
+    var model=parse(Files.readAllBytes(dir.resolve("esempi/liste.json")));
+    var catalog=parse(Files.readAllBytes(dir.resolve("catalogo.json")));
+    RowModel.validate(model,catalog);
+    ((ObjectNode)model.at("/plan/leaves/1")).put("reason","Altra lista");
+    var result=(ObjectNode)model.get("result");
+    result.set("binding",RowModel.binding(model));
+    ((ObjectNode)result.get("approval")).set("basisHash",result.at("/binding/basisHash"));
+    assertThatThrownBy(()->RowModel.validate(model,catalog)).hasMessage("LIST_TARGET");
+  }
+
+  @Test void datasetRootHasItsOwnProjectionWhenUsed() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    ((ObjectNode)v.at("/rounds/1/callback/model/plan/leaves/1/target")).put("node","dataset");
+    var check=compilePlan(v,"sigla;titolo\nM01;Serie\nM02;Serie\n");
+    assertThat(check.at("/mapping/projections/1/node").textValue()).isEqualTo("dataset");
+    assertThat(check.at("/mapping/projections/1/classIri")).isEqualTo(check.at("/mapping/roots/dataset"));
+  }
+
+  @Test void groupKeyMustBelongToRecord() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    ((ObjectNode)v.at("/rounds/1/callback/model/plan/leaves/0/target")).put("node","dataset");
+    assertThatThrownBy(()->compilePlan(v,"sigla;titolo\nM01;Serie\n")).hasMessage("RECORD_KEY");
+  }
+
+  private static ObjectNode recordGroupLinkFixture() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var plan=(ObjectNode)v.at("/rounds/1/callback/model/plan");
+    ((ObjectNode)plan.at("/leaves/1/target")).put("node","related");
+    var node=plan.withArray("nodes").addObject().put("id","related").put("parent","record").put("portion","")
+        .put("reason","Modulo correlato");
+    node.putArray("evidenceRefs").add("file");
+    var edge=node.putArray("path").addObject().put("direction","FORWARD").put("propertyIri","urn:fixture:prisma:correlato")
+        .put("identityScope","LOT").put("recordGroup","all").put("optionalKey",false);
+    edge.set("classIri",plan.at("/roots/record"));
+    edge.putArray("key").add("sigla");
+    return v;
+  }
+
+  @Test void csvNodePortionMustBeEmptyEvenWhenItMatchesAHeader() throws Exception {
+    var v=recordGroupLinkFixture();
+    var plan=v.at("/rounds/1/callback/model/plan");
+    ((ObjectNode)plan.at("/leaves/1")).put("field","/titolo");
+    ((ObjectNode)plan.get("change")).putArray("recheck").add("sigla").add("/titolo");
+    ((ObjectNode)v.at("/rounds/1/callback/model/result/rules/0")).putArray("fields").add("sigla").add("/titolo");
+    String csv="sigla;/titolo\nM01;Serie\n";
+    compilePlan(v,csv);
+    ((ObjectNode)plan.at("/nodes/0")).put("portion","/titolo");
+    assertThatThrownBy(()->compilePlan(v,csv)).hasMessage("NODE_PORTION");
+  }
+
+  @Test void recordGroupLinkRequiresItsKey() throws Exception {
+    var v=recordGroupLinkFixture();
+    var edge=(ObjectNode)v.at("/rounds/1/callback/model/plan/nodes/0/path/0");
+    String csv="sigla;titolo\nM01;Serie\n";
+    var check=compilePlan(v,csv);
+    assertThat(check.at("/mapping/projections/1/resolutionStrategy").textValue()).isEqualTo("CANONICAL_KEY");
+    assertThat(check.at("/publication/dataAccessPolicies/2/target")).isEqualTo(edge.get("propertyIri"));
+    edge.put("optionalKey",true);
+    assertThatThrownBy(()->compilePlan(v,csv)).hasMessage("RECORD_GROUP_REF");
+  }
+
+  private static ObjectNode constructor(ObjectNode leaf,String kind) {
+    leaf.putArray("dependsOn").add("sigla");
+    boolean point=kind.startsWith("POINT");
+    var spec=leaf.putObject("constructor").put("constructorId",kind);
+    var params=spec.putObject("params");
+    if(!point) params.put("separator"," / ");
+    var inputs=spec.putArray("inputs");
+    inputs.addObject().put("role",point?"lat":"part").put("fieldName","titolo").put("reader",point?"DECIMAL_COMMA_V1":"TEXT_NFC_TRIM_V1");
+    inputs.addObject().put("role",point?"lon":"part").put("fieldName","sigla").put("reader",point?"DECIMAL_DOT_V1":"IDENTITY");
+    return spec;
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"lat","lon"})
+  void pointNeedsBothRolesAtProposal(String role) throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var spec=constructor(proposal(v),"POINT_FROM_LAT_LON_V1");
+    for(var input:spec.get("inputs")) ((ObjectNode)input).put("role",role);
+    RowSchema.V2.part("leaf",proposal(v));
+    assertThatThrownBy(()->verifyProposal(v)).hasMessage("CSV_POINT_REQUIRES_LAT_LON");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"TEXT_JOIN_V1,true","TEXT_JOIN_V1,false",
+      "POINT_FROM_LAT_LON_V1,true","POINT_FROM_LAT_LON_V1,false"})
+  void constructorNeedsDistinctDeclaredInputsAtProposal(String kind,boolean duplicate) throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var leaf=proposal(v);
+    var spec=constructor(leaf,kind);
+    if(duplicate) ((ObjectNode)spec.at("/inputs/1")).put("fieldName","titolo");
+    else leaf.putArray("dependsOn");
+    RowSchema.V2.part("leaf",leaf);
+    assertThatThrownBy(()->verifyProposal(v)).hasMessage("CSV_CONSTRUCTOR_INPUTS");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"TEXT_JOIN_V1","POINT_FROM_LAT_LON_V1"})
+  void constructorInputsAndNativeTypes(String kind) throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var leaf=(ObjectNode)v.at("/rounds/1/callback/model/plan/leaves/1");
+    boolean point=kind.startsWith("POINT");
+    var spec=constructor(leaf,kind);
+    proposal(v).putArray("dependsOn").add("sigla");
+    proposal(v).set("constructor",spec.deepCopy());
+    verifyProposal(v);
+    ((ObjectNode)proposal(v).at("/constructor/inputs/1")).put("reader","GEOJSON_V1");
+    assertThatThrownBy(()->verifyProposal(v)).hasMessage("CSV_NATIVE_READER");
+    var check=compilePlan(v,point?"sigla;titolo\n13.8;45,6\n":v.get("csv").asText());
+    assertThat(check.at("/mapping/include/1/constructor")).isEqualTo(spec);
+    var udp=check.at("/publication/extractionProfile/runtime/udp");
+    assertThat(udp.at("/materialization/properties/1/datatype").asText()).isEqualTo(datatype(point?"geometry":"string"));
+    if(point) {
+      assertThat(udp.at("/spatial/geometry/sourceField")).isEqualTo(leaf.at("/target/propertyIri"));
+      assertThat(udp.at("/spatial/geometry/canonicalSrid").intValue()).isEqualTo(4326);
+      assertThat(udp.at("/spatial/geometry/crsPolicy/sourceAxisOrder").asText()).isEqualTo("XY");
+    }
+  }
+
+  @Test void installTooLargeEvenWhenCheckFits() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var model=(ObjectNode)v.at("/rounds/1/callback/model");
+    var source=model.get("source");
+    String sep=source.at("/projection/delimiter").asText();
+    var csv=new StringBuilder("sigla"+sep+"titolo\n");
+    for(int i=0;i<10000;i++) csv.append(i).append(sep).append("ok\n");
+    var raw=csv.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    model.set("source",RowCsv.source(source.get("sourceId").asText(),source.get("unitProfileRef"),
+        source.get("schemaVersion").asText(),sep,raw));
+    ((ObjectNode)model.at("/plan/groups/0")).put("id","g".repeat(34));
+    ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
+    assertThatThrownBy(()->compile(v,raw)).hasMessage("CSV_INSTALL_SIZE");
+  }
+
+  @Test void attestationBytesCountAtTheBoundaryAndCheckRemainsBare() throws Exception {
+    var v=produce();
+    var check=(ObjectNode)v.get("check");
+    var install=(ObjectNode)v.get("install");
+    var proofs=install.at("/candidate/evidence/attestations");
+    ((ObjectNode)proofs.get(1)).put("expiresAt","2030-01-01T12:00:00.123456Z");
+    ((ObjectNode)install.at("/candidate/publication")).put("padding","");
+    int remaining=MAX_BYTES-canonical(install).getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+    var padding="è".repeat(remaining/2)+"x".repeat(remaining%2);
+    var pub=(ObjectNode)check.get("publication");
+    pub.put("padding",padding);
+    RowCsvCompiler.measure(check);
+    assertThat(check.get("evidence").has("attestations")).isFalse();
+    pub.put("padding",padding+"x");
+    assertThatThrownBy(()->RowCsvCompiler.measure(check)).hasMessage("CSV_INSTALL_SIZE");
+    pub.put("padding","è".repeat(MAX_BYTES/2));
+    assertThatThrownBy(()->RowCsvCompiler.measure(check)).hasMessage("CSV_CHECK_SIZE");
+  }
+
+  @Test void preflightAlsoHasToFitBeforeReview() throws Exception {
+    var check=(ObjectNode)produce().get("check");
+    var now=java.time.Instant.parse("2026-01-15T09:00:00Z");
+    var tooLarge=new RowPeriodicGrant.Profile("c".repeat(65536),hash(check),RowCsvGrant.CONTENT,now.plusSeconds(60));
+    assertThatThrownBy(()->RowCsvGrant.preflight(check,tooLarge,now)).hasMessage("CSV_PREFLIGHT_SIZE");
+  }
+
+  @Test void foreignOrPartialCommandsFail() throws Exception {
+    ObjectNode request=produce().get("request").deepCopy();
+    for(String k:List.of("base","lot","commandHash","publicationId")) {
+      var broken=request.deepCopy();
+      broken.remove(k);
+      assertThatThrownBy(()->RowCsvGrant.validate(broken)).isInstanceOf(IllegalArgumentException.class);
+    }
+    assertThatThrownBy(()->RowCsvGrant.validate(request.deepCopy().put("other",1))).isInstanceOf(IllegalArgumentException.class);
+    ((ObjectNode)request.get("base")).put("visibleHash",hash(request));
+    assertThatThrownBy(()->RowCsvGrant.validate(request)).isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test void actualPublicationAndBothOwners() throws Exception {
+    var path=Path.of("contracts/row-qualification/csv-execution.json");
+    var actual=canonical(produce());
+    if(Boolean.getBoolean("writeCsvVector")) Files.writeString(path,actual+"\n");
+    var v=parse(Files.readAllBytes(path));
+    assertThat(canonical(v)).isEqualTo(actual);
+    assertThat(v.at("/preflight").size()).isEqualTo(14);
+    assertThat(hash(v.get("check"))).isEqualTo(v.at("/preflight/candidateHash").asText());
+    assertThat(v.at("/check/asset").size()).isEqualTo(4);
+    assertThat(v.at("/install/candidate/asset")).isEqualTo(v.at("/install/asset"));
+    assertThat(v.at("/pair/grant").size()).isEqualTo(26);
+    for(String owner:java.util.List.of("ONBOARDING","AUTHORIZATION")) {
+      assertThat(v.at("/"+owner+"/answer/grantHash").asText()).isEqualTo(hash(v.at("/pair/grant")));
+      assertThat(v.at("/"+owner+"/installed/state").asText()).isEqualTo("INSTALLED");
+    }
+  }
+
+  @Test void noClaimsWithoutReceiptOrMatchingHead() {
+    var out=new java.util.HashMap<String,Object>();
+    RowCsvExecution.describe(out,"APPROVED",null,null);
+    assertThat(out).containsKeys("message","next").doesNotContainKeys("represented","publicationRef","canonicalType");
+    assertThatThrownBy(()->RowCsvExecution.describe(out,"VISIBLE",null,null)).isInstanceOf(RuntimeException.class);
+  }
+
+  @Test void routesUseRoleAndOperationForNewCsvOnly() {
+    var k=new RowControlGateway.Key("t","new","AUTHORIZATION","UDP","HEAD");
+    assertThat(RowControlGateway.csvKey(k).source()).isEqualTo("$CSV");
+    assertThat(RowControlGateway.csvKey(k).producer()).isEqualTo("AUTHORIZATION");
+  }
+
+  @Test void visibleRequiresExactPromotionAndReportedCounts() throws Exception {
+    var v=produce();
+    var lot=v.at("/request/lot");
+    var outcome=JSON.createObjectNode().put("status","COMPLETE").put("represented",1).put("rows",2);
+    outcome.set("lot",lot);
+    outcome.putArray("excluded").addObject().put("reason","test").put("count",1);
+    outcome.putArray("blocks");
+    outcome.putArray("anomalies").addObject().put("count",2);
+    outcome.put("outcomeHash",hash(outcome));
+    var head=RowCsvGrant.headQuery(lot);
+    for(String k:List.of("sequenceNo","lotId","ingestionRunId")) head.set(k,lot.get(k));
+    head.set("outcomeHash",outcome.get("outcomeHash"));
+    head.put("visibleHash",hash(JSON.createArrayNode().add("visible").add(head.get("outcomeHash"))));
+    assertThat(RowCsvGrant.promoted(outcome,head)).isTrue();
+    var request=(ObjectNode)v.get("request");
+    var base=(ObjectNode)request.get("base");
+    assertThat(RowCsvExecution.reconcileHead(request,true,null,null,List.of(base,head))).isEqualTo(head);
+    assertThat(RowCsvExecution.reconcileHead(request,true,head,outcome,List.of(head))).isEqualTo(head);
+    assertThatThrownBy(()->RowCsvExecution.reconcileHead(request,false,null,null,List.of(head)))
+        .isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->RowCsvExecution.reconcileHead(request,true,head,outcome,List.of(base)))
+        .isInstanceOfSatisfying(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,e->assertThat(e.status().value()).isEqualTo(503));
+    var other=head.deepCopy().put("outcomeHash",hash(head));
+    other.put("visibleHash",hash(JSON.createArrayNode().add("visible").add(other.get("outcomeHash"))));
+    assertThatThrownBy(()->RowCsvExecution.reconcileHead(request,true,null,outcome,List.of(other)))
+        .isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->RowCsvExecution.reconcileHead(request,true,head,null,List.of(other)))
+        .isInstanceOf(SecurityException.class);
+    assertThat(RowCsvGrant.promoted(outcome,head.deepCopy().put("lotId",id(133)))).isFalse();
+    assertThatThrownBy(()->RowCsvGrant.promoted(outcome,head.deepCopy().put("visibleHash",hash(head))))
+        .isInstanceOf(IllegalArgumentException.class);
+    var out=new HashMap<String,Object>();
+    RowCsvExecution.describe(out,"VISIBLE",lot.get("scope"),outcome);
+    assertThat(out).containsEntry("represented",1L).containsEntry("excluded",1L).containsEntry("anomalies",2L)
+        .containsEntry("blocks",0).containsEntry("publicationRef",lot.at("/scope/bundleRef").asText())
+        .containsEntry("canonicalType",lot.at("/scope/typeCode").asText());
+    assertThat(((Map<?,?>)out.get("next")).get("action")).isEqualTo("DONE");
+  }
+
+  @Test void mismatchedAssetsUninstalledJobsAndExpiredGrantsAreRejected() throws Exception {
+    var v=produce();
+    var archive=v.at("/install/candidate");
+    ObjectNode swapped=archive.get("asset").deepCopy();
+    swapped.putArray("rowGroups").add("missing");
+    assertThatThrownBy(()->RowLotCommands.install(UUID.randomUUID(),(ObjectNode)archive,swapped))
+        .hasMessage("CSV_HASH");
+    var p=(ObjectNode)v.get("preflight");
+    var proofs=archive.at("/evidence/attestations");
+    var job=(ObjectNode)v.at("/ONBOARDING/installed");
+    RowPeriodicGrant.verifyJob(job,p,proofs.at("/1/attestationRef"));
+    assertThatThrownBy(()->RowPeriodicGrant.verifyJob(job.put("state","READY"),p,proofs.at("/1/attestationRef")))
+        .isInstanceOf(IllegalArgumentException.class);
+    var now=java.time.Instant.parse("2026-01-15T10:00:00Z");
+    assertThatThrownBy(()->RowCsvGrant.pair(p,(ObjectNode)v.get("request"),(ObjectNode)v.get("check"),proofs,
+        (ObjectNode)v.at("/pair/grant/events"),now,now)).hasMessage("CSV_GRANT_BINDING");
+    var grant=(ObjectNode)v.at("/pair/grant");
+    assertThat(RowIngestionDecision.response(grant,"AUTHORIZATION",false).path("allowed").booleanValue()).isFalse();
+  }
+
+  @Test void bothReadCapabilitiesAreRegisteredForTheCurrentPolicy() throws Exception {
+    var catalogue=JSON.readTree(Files.readAllBytes(Path.of("catalogue/row-model-v2-capabilities.json")));
+    for(String owner:List.of("onboarding","authorization")) {
+      var scope="ouf."+owner+".ingestion-decision.read";
+      assertThat(catalogue.findValuesAsText("capabilityId")).containsOnlyOnce(scope);
+    }
+  }
+
+  @Test void partialAndOpenPairsNeverGoOnTheWire() throws Exception {
+    ObjectNode pair=produce().get("pair").deepCopy();
+    assertThat(RowIngestionDecision.wire(pair)).isNotEmpty();
+    for(String key:List.of("grant","command")) {
+      var bad=pair.deepCopy();
+      bad.remove(key);
+      assertThatThrownBy(()->RowIngestionDecision.wire(bad)).isInstanceOf(IllegalArgumentException.class);
+    }
+    for(String pointer:List.of("","/grant","/command","/grant/fileProof","/grant/lot")) {
+      var bad=pair.deepCopy();
+      ((ObjectNode)bad.at(pointer)).put("extra",true);
+      assertThatThrownBy(()->RowIngestionDecision.wire(bad)).isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @Test void ownReadOfBothUdpDocumentsAndNoConsentOnHeadDrift() throws Exception {
+    var vector=produce();
+    var channel=org.mockito.Mockito.mock(RowControlGateway.class);
+    var worker=new RowCsvExecution(null,null,Optional.of(channel),null,null,null,null,null,null);
+    var p=vector.get("preflight");
+    String tenant=p.at("/scope/tenant").asText(),source=p.at("/scope/sourceId").asText();
+    org.springframework.test.util.ReflectionTestUtils.setField(worker,"tenant",tenant);
+    var calls=new ArrayList<String>();
+    org.mockito.Mockito.when(channel.csvCall(org.mockito.Mockito.eq(tenant),org.mockito.Mockito.eq(source),
+        org.mockito.Mockito.anyString(),org.mockito.Mockito.eq("UDP"),org.mockito.Mockito.anyString(),
+        org.mockito.Mockito.any(),org.mockito.Mockito.any())).thenAnswer(call->{
+      var role=call.getArgument(2,String.class);
+      var op=call.getArgument(4,String.class);
+      calls.add(role+"/"+op);
+      String key=op.toLowerCase(Locale.ROOT);
+      assertThat(call.getArgument(5,ObjectNode.class)).isEqualTo(vector.path(role).path(key+"Query"));
+      return vector.path(role).get(key);
+    });
+    java.util.function.Consumer<String> observe=role->org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+        worker,"observe",role,source,p,vector.at("/install/candidate/evidence/attestations"),vector.get("request"));
+    observe.accept("ONBOARDING");
+    ((ObjectNode)vector.get("AUTHORIZATION")).set("head",((ObjectNode)vector.at("/request/base")).deepCopy().put("partitionKey","foreign"));
+    assertThatThrownBy(()->observe.accept("AUTHORIZATION")).hasMessage("CSV_HEAD");
+    assertThat(calls).containsExactly("ONBOARDING/INSTALLED","ONBOARDING/HEAD","AUTHORIZATION/INSTALLED","AUTHORIZATION/HEAD");
+  }
+
+  @Test void ownPromotionBeforeLocalReceiptCanBeReconciled() throws Exception {
+    var v=produce();
+    var channel=org.mockito.Mockito.mock(RowControlGateway.class);
+    var worker=new RowCsvExecution(null,null,Optional.of(channel),null,null,null,null,null,null);
+    var p=v.get("preflight");
+    String tenant=p.at("/scope/tenant").asText(),source=p.at("/scope/sourceId").asText();
+    org.springframework.test.util.ReflectionTestUtils.setField(worker,"tenant",tenant);
+    var lot=v.at("/request/lot");
+    var head=RowCsvGrant.headQuery(lot);
+    for(String k:List.of("sequenceNo","lotId","ingestionRunId")) head.set(k,lot.get(k));
+    head.put("outcomeHash",hash(lot));
+    head.put("visibleHash",hash(JSON.createArrayNode().add("visible").add(head.get("outcomeHash"))));
+    org.mockito.Mockito.when(channel.csvCall(org.mockito.Mockito.eq(tenant),org.mockito.Mockito.eq(source),
+        org.mockito.Mockito.anyString(),org.mockito.Mockito.eq("UDP"),org.mockito.Mockito.anyString(),
+        org.mockito.Mockito.any(),org.mockito.Mockito.any())).thenAnswer(call->
+          "HEAD".equals(call.getArgument(4))?head:v.at("/ONBOARDING/installed"));
+    Runnable observe=()->org.springframework.test.util.ReflectionTestUtils.invokeMethod(worker,"observe","ONBOARDING",
+        source,p,v.at("/install/candidate/evidence/attestations"),v.get("request"));
+    observe.run();
+    head.put("ingestionRunId",id(999));
+    assertThatThrownBy(observe::run).hasMessage("CSV_HEAD");
+  }
+
+  @Test void grantEndpointAndDurablePublicationWorker() throws Exception {
+    assertThat(Class.forName("it.comune.trieste.ouf.onboarding.application.RowCsvExecution")).isNotNull();
+    assertThat(Files.readString(Path.of("src/main/java/it/comune/trieste/ouf/onboarding/api/RowAuthorityApi.java")))
+        .contains("onboarding/lot-grants");
+  }
+
+  @Test void twoUnregisteredCsvShareTheSamePreparationButNotTheirGrants() throws Exception {
+    var first=produce("Luna");
+    var second=produce("Sole");
+    var keys=new HashSet<RowControlGateway.Key>();
+    var files=new HashSet<String>();
+    for(var v:List.of(first,second)) {
+      var facts=(ObjectNode)v.get("preflight");
+      var candidate=(ObjectNode)v.get("check");
+      String source=facts.at("/scope/sourceId").asText();
+      keys.add(RowControlGateway.csvKey(new RowControlGateway.Key(facts.at("/scope/tenant").asText(),
+          source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT")));
+      var ref=candidate.at("/publication/extractionProfile/runtime/stagingRef").asText();
+      CsvExecutionAccess.verifyCandidate(candidate,facts,ref);
+      assertThatThrownBy(()->CsvExecutionAccess.verifyCandidate(candidate,facts,ref+"other")).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->CsvExecutionAccess.verifyCandidate(candidate,facts.deepCopy().put("candidateHash",hash(facts)),ref))
+          .isInstanceOf(SecurityException.class);
+      files.add(v.at("/pair/grant/fileProof/fileHash").asText());
+      var pair=(ObjectNode)v.get("pair");
+      RowCsvGrant.validatePair(pair);
+      assertThat(v.at("/ONBOARDING/answer/grantHash")).isEqualTo(v.at("/AUTHORIZATION/answer/grantHash"));
+      var lot=pair.at("/command/lot");
+      var outcome=JSON.createObjectNode().put("status","COMPLETE").put("represented",2).put("rows",2);
+      outcome.set("lot",lot);
+      for(String k:List.of("blocks","anomalies","excluded")) outcome.putArray(k);
+      outcome.put("outcomeHash",hash(outcome));
+      var head=RowCsvGrant.headQuery(lot);
+      for(String k:List.of("sequenceNo","lotId","ingestionRunId")) head.set(k,lot.get(k));
+      head.set("outcomeHash",outcome.get("outcomeHash"));
+      head.put("visibleHash",hash(JSON.createArrayNode().add("visible").add(head.get("outcomeHash"))));
+      assertThat(RowCsvGrant.promoted(outcome,head)).isTrue();
+      var out=new HashMap<String,Object>();
+      RowCsvExecution.describe(out,"VISIBLE",lot.get("scope"),outcome);
+      assertThat(out).containsEntry("state","VISIBLE").containsEntry("represented",2L);
+    }
+    assertThat(keys).hasSize(1);
+    assertThat(files).hasSize(2);
+    assertThatThrownBy(()->CsvExecutionAccess.verifyCandidate((ObjectNode)first.get("check"),
+        (ObjectNode)second.get("preflight"),"staging://fixture/Luna")).isInstanceOf(SecurityException.class);
+  }
+}

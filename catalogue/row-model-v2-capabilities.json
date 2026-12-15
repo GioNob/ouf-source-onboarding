@@ -1,11 +1,35 @@
 [
   {
+    "ownerRef": "semantic",
+    "descriptor": {
+      "capabilityId": "ouf.semantic.row-model.assess",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.semantic.row-model.assess",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.onboarding.row-model.pin.read",
+      "operation": "READ",
+      "requiredScope": "ouf.onboarding.row-model.pin.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
     "ownerRef": "onboarding",
     "descriptor": {
       "capabilityId": "ouf.onboarding.lot-grant.request",
       "operation": "COMMAND",
       "requiredScope": "ouf.onboarding.lot-grant.request",
-      "allowedActors": ["SERVICE"]
+      "allowedActors": [
+        "SERVICE"
+      ]
     }
   },
   {
@@ -36,6 +60,226 @@
       "capabilityId": "ouf.onboarding.mapping-evidence.read",
       "operation": "READ",
       "requiredScope": "ouf.onboarding.mapping-evidence.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.onboarding.ingestion-decision.read",
+      "operation": "READ",
+      "requiredScope": "ouf.onboarding.ingestion-decision.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "authorization",
+    "descriptor": {
+      "capabilityId": "ouf.authorization.ingestion-decision.read",
+      "operation": "READ",
+      "requiredScope": "ouf.authorization.ingestion-decision.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "ingestion",
+    "descriptor": {
+      "capabilityId": "ouf.ingestion.lot-preflight.write",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.ingestion.lot-preflight.write",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "ingestion",
+    "descriptor": {
+      "capabilityId": "ouf.ingestion.mapping.check",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.ingestion.mapping.check",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "ingestion",
+    "descriptor": {
+      "capabilityId": "ouf.ingestion.onboarding.decisions.write",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.ingestion.onboarding.decisions.write",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "ingestion",
+    "descriptor": {
+      "capabilityId": "ouf.ingestion.onboarding.withdrawals.write",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.ingestion.onboarding.withdrawals.write",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "ouf.udp.mapping.check",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.udp.mapping.check",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "ouf.udp.onboarding.decisions.write",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.udp.onboarding.decisions.write",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "ouf.udp.onboarding.withdrawals.write",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.udp.onboarding.withdrawals.write",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "ouf.udp.lot.onboarding.install",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.udp.lot.onboarding.install",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "ouf.udp.lot.onboarding.installed.read",
+      "operation": "READ",
+      "requiredScope": "ouf.udp.lot.onboarding.installed.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "ouf.udp.lot.onboarding.head.read",
+      "operation": "READ",
+      "requiredScope": "ouf.udp.lot.onboarding.head.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "ingestion",
+    "descriptor": {
+      "capabilityId": "ouf.ingestion.authorization.decisions.write",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.ingestion.authorization.decisions.write",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "ouf.udp.authorization.decisions.write",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.udp.authorization.decisions.write",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "ouf.udp.lot.authorization.installed.read",
+      "operation": "READ",
+      "requiredScope": "ouf.udp.lot.authorization.installed.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "ouf.udp.lot.authorization.head.read",
+      "operation": "READ",
+      "requiredScope": "ouf.udp.lot.authorization.head.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.onboarding.configuration.read",
+      "operation": "READ",
+      "requiredScope": "ouf.onboarding.configuration.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.object-storage.content.read",
+      "operation": "READ",
+      "requiredScope": "ouf.internal.object-storage.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.onboarding.lot-candidate.read",
+      "operation": "READ",
+      "requiredScope": "ouf.onboarding.lot-candidate.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.onboarding.lot-run.read",
+      "operation": "READ",
+      "requiredScope": "ouf.onboarding.lot-run.read",
       "allowedActors": [
         "SERVICE"
       ]

@@ -346,7 +346,9 @@ class RowPublication {
         nativeDoc.at("/objectTypes/0/schemaRef").asText(),rule.at("/policy/authority").textValue(),mode,link.get("projections"));
     var artifact=MappingBundleCompiler.compile(model,manifest,pins);
     executionPins(nativeDoc,artifact,manifest);
-    return envelope(nativeDoc,artifact,model,manifest,ths,decisionId,decision.get("challenge_id").toString());
+    var candidate=envelope(nativeDoc,artifact,model,manifest,ths,decisionId,decision.get("challenge_id").toString());
+    if(link.has("asset")) candidate.set("asset",link.get("asset"));
+    return candidate;
   }
 
   static void executionPins(JsonNode publication,JsonNode mapping,JsonNode manifest) {
@@ -468,6 +470,12 @@ class RowPublication {
           RowPeriodicGrant.instant(frozen.facts(),"expiresAt")));
     }
     require(canonical(checked).equals(canonical(evidence)),"ROW_COMPATIBILITY");
+    archivePublication(tenant,publication,candidate,proofs,installUntil,JSON.<JsonNode>valueToTree(version.get("configuration")).at("/rowModel/asset"));
+  }
+
+  void archivePublication(String tenant,UUID publication,ObjectNode candidate,JsonNode proofs,Instant installUntil,JsonNode asset) {
+    var evidence=candidate.required("evidence");
+    var artifact=candidate.required("mapping");
     var model=evidence.required("model");
     var manifest=evidence.required("manifest");
     var source=artifact.at("/scope/sourceId").asText();
@@ -496,8 +504,7 @@ class RowPublication {
         .param("revision",artifact.required("configRevision").longValue())
         .param("decision",evidence.at("/nativeDecision/decisionId").asText()).update();
     ((ObjectNode)evidence).set("attestations",proofs);
-    var config=JSON.<JsonNode>valueToTree(version.get("configuration"));
-    var install=RowLotCommands.install(UUID.randomUUID(),candidate,config.at("/rowModel/asset"));
+    var install=RowLotCommands.install(UUID.randomUUID(),candidate,asset);
     RowLotCommands.enqueue(db,install,"INSTALL",ref,installUntil);
   }
 }

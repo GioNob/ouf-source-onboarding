@@ -51,7 +51,11 @@ class RowVectorTest {
     }
     var lists=fixture("casi-riferimento/liste");
     var bytes=l.required("csvUtf8").asText().getBytes(StandardCharsets.UTF_8);
-    assertThat(RowCsv.freeze(lists.get("model"),bytes).asset()).isEqualTo(l.get("asset"));
+    var qualified=RowCsv.freeze(lists.get("model"),bytes).asset();
+    var groups=qualified.remove("rowGroups");
+    assertThat(groups.size()).isEqualTo(qualified.get("rowHashes").size());
+    for (var group:groups) assertThat(group).isEqualTo(lists.at("/model/plan/groups/0/id"));
+    assertThat(qualified).isEqualTo(l.get("asset"));
     bytes[bytes.length-2]++;
     assertThatThrownBy(()->RowCsv.freeze(lists.get("model"),bytes)).hasMessage("CSV_HASH");
     var proof=(ObjectNode)t.get("evidence");

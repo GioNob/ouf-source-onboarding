@@ -1,0 +1,197 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.*;
+import java.util.*;
+import java.time.Instant;
+import java.nio.charset.StandardCharsets;
+
+/** Deterministic native projection. Never infer a property or a business key from a header. */
+final class RowCsvCompiler {
+  record Approval(UUID practice,UUID challenge,UUID decision,String configurationHash,int revision,
+                  ObjectNode model,ObjectNode manifest,ObjectNode terms,String generation,
+                  String staging,Instant time,String environment,String policy) {}
+
+  static ObjectNode compile(PublishedBundleCompiler compiler,Approval a,byte[] raw) {
+    var model=a.model.deepCopy();
+    var src=model.required("source");
+    var id=src.required("sourceId").asText();
+    var plan=model.required("plan");
+    var frozen=RowCsv.freeze(model,raw);
+    RowCsv.keys(model,frozen.columns());
+    var asset=frozen.asset();
+    String receipt="ths:row-model:"+a.decision;
+    ((ObjectNode)model.required("result")).putObject("approval").put("channel","THS").put("receiptRef",receipt)
+        .put("basisHash",RowModel.binding(model).path("basisHash").asText()).put("rulesHash",hash(model.at("/result/rules")));
+    var ths=JSON.createObjectNode().put("channel","THS").put("decisionId",a.decision.toString())
+        .put("configurationHash",a.configurationHash);
+    var root=plan.at("/roots/record").asText();
+    var type="CSV_"+hash(plan.at("/roots/record")).substring(7,23).toUpperCase(Locale.ROOT);
+    String schema="onboarding://sources/"+id+"/schemas/"+type;
+    var c=a.terms.deepCopy();
+    var semantic=(ObjectNode)c.required("semanticMapping");
+    var mappingId=a.practice.toString();
+    var refs=semantic.putArray("semanticRefs");
+    RowCsvTerms.bindValueMaps(model,c.required("semanticReferenceBindings"));
+    for(var binding:c.required("semanticReferenceBindings")) {
+      refs.add(binding.required("semanticId").asText()+"@"+binding.required("semanticVersion").asText());
+      ((ObjectNode)binding).remove("artifactType");
+    }
+    semantic.put("mappingId",mappingId).putObject("sourceType").put("sourceId",id).put("typeCode",type);
+    var properties=semantic.putArray("propertyMappings");
+    c.putObject("bundle").put("bundleId",mappingId).put("environment",a.environment).put("schemaRef",schema)
+        .putObject("source").put("sourceId",id).put("sourceKind","INTERNAL_MANAGED").put("acquisitionMode","MANAGED");
+    c.putObject("syncProfile");
+    c.putObject("changeRepresentationProfile").put("mode","FULL_SNAPSHOT");
+    // Technical acquisition identity. The approved group keys apply in the lot interpreter.
+    c.putObject("sourceObjectIdentityPolicy").putArray("sourceFields").add("$managedRowOrdinal");
+    var labels=c.putArray("dataAccessPolicies");
+    var extraction=c.putObject("extractionProfile").put("profileId",mappingId).put("version","1");
+    extraction.putObject("selection").set("unitProfileRef",src.required("unitProfileRef"));
+    var runtime=extraction.putObject("runtime").put("stagingRef",a.staging)
+        .put("contentHash",asset.get("fileHash").asText()).put("csvDelimiter",src.at("/projection/delimiter").asText());
+    runtime.putObject("execution").put("adapterProfileRef","adapter://managed-tabular/1")
+        .put("acquisitionMode","INTERNAL_MANAGED_CSV").put("adapterId","managed-tabular-v1")
+        .put("adapterRuntimeVersion","1.0.0").put("sourceSchemaRef",schema).put("sourceSchemaId",id)
+        .put("sourceSchemaVersion",src.required("schemaVersion").asText())
+        .put("semanticPublicationSetRef",a.manifest.required("publicationSetId").asText())
+        .put("observationPolicy","ACQUISITION_TIME").put("authorityPolicyRef",a.policy)
+        .put("expectedSize",raw.length).put("maxRows",10000).put("maxColumns",ManagedFileLimits.MAX_COLUMNS)
+        .put("maxCellChars",1000000).putArray("mappingRefs").add(mappingId);
+    var udp=runtime.putObject("udp");
+    var materialization=udp.putObject("materialization").put("policyRef",a.policy).put("checkpointInterval",100);
+    materialization.putArray("bitemporalProperties");
+    var rules=materialization.putArray("properties");
+    var names=extraction.putObject("projection").putArray(type);
+    var used=new HashSet<String>();
+    String key=null;
+    for(var leaf:plan.required("leaves")) if("INCLUDE".equals(leaf.path("action").asText())) {
+      String iri=leaf.at("/target/propertyIri").asText(), label=leaf.required("dataAccessLabel").asText();
+      String reader=leaf.required("reader").asText(),field=leaf.required("field").asText();
+      require(!iri.isBlank() && used.add(iri),"CSV_NATIVE_PROPERTY");
+      String datatype=leafDatatype(leaf);
+      if(leaf.has("transformations")) require("PROPERTY".equals(leaf.at("/target/role").asText()),"CSV_TRANSFORM");
+      if(leaf.has("nativeList") && !"LIST".equals(leaf.at("/nativeList/kind").asText())) datatype=ValueReader.DATATYPES.get("concept");
+      if(leaf.has("constructor")) {
+        var spec=leaf.required("constructor");
+        switch(spec.required("constructorId").asText()) {
+          case "TEXT_JOIN_V1" -> datatype=ValueReader.DATATYPES.get("string");
+          case "POINT_FROM_LAT_LON_V1" -> {
+            // UDP binds exactly one geometry to its property and access label.
+            require(!udp.has("spatial"),"CSV_MULTIPLE_POINTS");
+            datatype=ValueReader.DATATYPES.get("geometry");
+            var spatial=udp.putObject("spatial").put("policyRef",a.policy);
+            spatial.putArray("relationships");
+            spatial.putObject("geometry").put("sourceField",iri).put("accessLabel",label)
+                .put("expectedSourceCrs","EPSG:4326").put("canonicalSrid",4326)
+                .put("normalizationVersion","POINT_FROM_LAT_LON_V1")
+                .putObject("crsPolicy").put("sourceAxisOrder","XY").put("mismatchAction","REJECT");
+          }
+          default -> throw new IllegalArgumentException("CSV_CONSTRUCTOR");
+        }
+      }
+      if(key==null && "IDENTITY".equals(leaf.at("/target/role").asText()) && "record".equals(leaf.at("/target/node").asText())) key=iri;
+      names.add(field);
+      var property=properties.addObject().put("sourceField",field).put("targetPropertyIri",iri).put("transform",reader);
+      if(leaf.has("valueMapRef")) property.set("valueMapRef",leaf.get("valueMapRef"));
+      labels.addObject().put("scope","PROPERTY").put("target",iri).put("label",label);
+      rules.addObject().put("sourceField",iri).put("propertyIri",iri).put("accessLabel",label)
+          .put("datatype",datatype).putArray("authorityOrder").add(id);
+    }
+    require(key!=null && !a.environment.isBlank() && !a.policy.isBlank(),"CSV_NATIVE_POLICY");
+    udp.putObject("resolution").put("strategyId","SOURCE").put("strategyVersion","1").put("policyRef",a.policy)
+        .put("canonicalType",root).put("canonicalKeyProperty",key).put("matchProperty",key);
+    RowPublication.projection(model,names);
+    var projections=JSON.createArrayNode();
+    var links=new HashSet<String>();
+    var nodes=RowModel.index(plan.required("nodes"),"id");
+    var live=new HashSet<>(Set.of("record"));
+    for(var leaf:plan.get("leaves")) if("INCLUDE".equals(leaf.path("action").asText())) {
+      String n=leaf.at("/target/node").asText();
+      while(live.add(n) && nodes.containsKey(n)) n=nodes.get(n).required("parent").asText();
+    }
+    plan.required("roots").fields().forEachRemaining(e->{
+      if(live.contains(e.getKey())) project(projections,e.getKey(),0,
+          "record".equals(e.getKey())?type:type+"_"+projections.size(),e.getValue().asText(),"SOURCE");
+    });
+    for(var n:nodes.values()) if(live.contains(n.path("id").asText())) {
+      int step=0;
+      for(var edge:n.required("path")) {
+        String iri=edge.required("propertyIri").asText();
+        if(links.add(iri)) labels.addObject().put("scope","RELATIONSHIP").put("target",iri).put("label","OPEN");
+        project(projections,n.get("id").asText(),++step,type+"_"+projections.size(),edge.required("classIri").asText(),
+            edge.required("key").isEmpty()?"OCCURRENCE":"CANONICAL_KEY");
+      }
+    }
+    Map<String,Object> config=JSON.convertValue(c,new com.fasterxml.jackson.core.type.TypeReference<>(){});
+    var nativeBundle=compiler.compile(id,a.practice,1,a.configurationHash,config,a.time);
+    var publication=JSON.<ObjectNode>valueToTree(nativeBundle);
+    var scope=JSON.createObjectNode().put("tenant",model.required("tenant").asText()).put("sourceId",id)
+        .put("typeCode",type).put("bundleRef",SourceApiCadence.publicationRef(nativeBundle)).put("bundleVersion","1");
+    var pins=new MappingBundleCompiler.Publication(scope,mappingId,a.configurationHash,a.revision,a.generation,
+        schema,a.policy,"FULL_SNAPSHOT",projections);
+    var mapping=MappingBundleCompiler.compile(model,a.manifest,pins);
+    RowPublication.executionPins(publication,mapping,a.manifest);
+    var check=RowPublication.envelope(publication,mapping,model,a.manifest,ths,a.decision.toString(),a.challenge.toString());
+    check.set("asset",asset);
+    measure(check);
+    return check;
+  }
+
+  // Publication times and UUIDs have fixed width. Ingestion echoes P14 (whole
+  // seconds), UDP may use the full six fractional digits allowed on the wire.
+  static void measure(ObjectNode check) {
+    require(canonical(check).getBytes(StandardCharsets.UTF_8).length<=MAX_BYTES,"CSV_CHECK_SIZE");
+    var archive=check.deepCopy();
+    var proofs=((ObjectNode)archive.required("evidence")).putArray("attestations");
+    var id=new UUID(0,0);
+    for(String name:List.of("INGESTION_RUNTIME","UDP")) {
+      boolean udp="UDP".equals(name);
+      var proof=proofs.addObject().put("consumer",name).put("compatible",true)
+          .put("attestationRef",udp?id.toString():"ingestion:"+hash(check).substring(7))
+          .put("expiresAt",udp?"9999-12-31T23:59:59.999999Z":"9999-12-31T23:59:59Z");
+      for(String k:List.of("configurationHash","configRevision","bundleHash"))
+        proof.set(k,check.required("mapping").required(k));
+    }
+    var install=RowLotCommands.install(id,archive,check.required("asset"));
+    require(canonical(install).getBytes(StandardCharsets.UTF_8).length<=MAX_BYTES,"CSV_INSTALL_SIZE");
+  }
+
+  private static void project(ArrayNode out,String node,int step,String type,String iri,String strategy) {
+    out.addObject().put("node",node).put("step",step).put("typeCode",type).put("classIri",iri)
+        .put("resolutionStrategy",strategy).put("onNoMatch","CANONICAL_KEY".equals(strategy)?"QUARANTINE_RELATION":"NONE");
+  }
+
+  static String leafDatatype(JsonNode leaf) {
+    String reader=leaf.path("reader").asText(),role=leaf.at("/target/role").asText();
+    String type=datatype(reader);
+    if("CONCEPT".equals(role))
+      require(leaf.has("nativeList") || "VALUE_MAP_V1".equals(reader) || "VALUE_MAP_V2".equals(reader),
+          "CSV_CONCEPT_REQUIRES_MAP_OR_LIST");
+    if(leaf.has("constructor")) {
+      require("IDENTITY".equals(reader) && "PROPERTY".equals(role)
+          && !leaf.has("transformations") && !leaf.has("nativeList"),"CSV_CONSTRUCTOR");
+      var expected=RowModel.strings(leaf.path("dependsOn"));
+      expected.add(leaf.path("field").asText());
+      var roles=new HashSet<String>();
+      for(var input:leaf.at("/constructor/inputs")) {
+        datatype(input.path("reader").asText());
+        require(expected.remove(input.path("fieldName").asText()),"CSV_CONSTRUCTOR_INPUTS");
+        roles.add(input.path("role").asText());
+      }
+      require(expected.isEmpty(),"CSV_CONSTRUCTOR_INPUTS");
+      if("POINT_FROM_LAT_LON_V1".equals(leaf.at("/constructor/constructorId").asText()))
+        require(roles.equals(Set.of("lat","lon")),"CSV_POINT_REQUIRES_LAT_LON");
+    }
+    return type;
+  }
+
+  static String datatype(String reader) {
+    if("VALUE_MAP_V2".equals(reader)) return ValueReader.DATATYPES.get("concept");
+    // CSV v2 leaves cannot negotiate a WKT CRS or a GeoJSON encoding with the lot consumers.
+    String iri=ValueReader.READER_DATATYPES.get(reader);
+    require(iri!=null && !"WKT_V1".equals(reader) && !"GEOJSON_V1".equals(reader),"CSV_NATIVE_READER");
+    return iri;
+  }
+}

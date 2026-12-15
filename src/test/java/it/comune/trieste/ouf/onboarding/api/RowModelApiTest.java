@@ -8,6 +8,79 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 class RowModelApiTest {
+  @Test void sourceSharesThePrivatePinBoundary() throws Exception {
+    var api=new RowModelApi(mock(PermissionDelegationVerifier.class),mock(RowModelService.class));
+    var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(api).build();
+    var get=org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+        .get("/api/internal/v2/onboarding/row-model/source")
+        .param("profileId",UUID.randomUUID().toString()).param("profileVersion","1");
+    mvc.perform(get).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isForbidden());
+    org.springframework.test.util.ReflectionTestUtils.setField(api,"csv",
+        mock(it.comune.trieste.ouf.onboarding.application.RowCsvPractice.class));
+    mvc.perform(get.param("profileVersion","2"))
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isForbidden());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"read","reconcile"})
+  void csvDelegationIsCheckedBeforeLookingUpPractice(String route) throws Exception {
+    var receipts=mock(PermissionDelegationVerifier.class);
+    var service=mock(RowModelService.class);
+    var csv=mock(it.comune.trieste.ouf.onboarding.application.RowCsvPractice.class);
+    var api=new RowModelApi(receipts,service);
+    org.springframework.test.util.ReflectionTestUtils.setField(api,"csv",csv);
+    var json=new com.fasterxml.jackson.databind.ObjectMapper();
+    var read=it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService.READ;
+    var body=json.createObjectNode().put("CapabilityID",read).put("GatewayBindingRef","capability://"+read);
+    var args=body.putObject("Arguments").put("analysisId",UUID.randomUUID().toString()).put("batchId","b".repeat(64));
+    if ("read".equals(route)) {
+      args.put("practiceRef",UUID.randomUUID().toString()).put("view","ROW_MODEL").put("contract","ouf.row-model.v2");
+      args.putObject("unitProfileRef").put("profileId",UUID.randomUUID().toString()).put("profileVersion",1)
+          .put("unitRef","table:0").put("schemaHash","sha256:"+"c".repeat(64));
+    } else args.put("operation","PROPOSE").put("commandKey",UUID.randomUUID().toString()).put("requestHash","sha256:"+"c".repeat(64));
+    var request=new MockHttpServletRequest("POST","/api/internal/v2/onboarding/row-model/"+route);
+    var raw=json.writeValueAsBytes(body);
+    request.setContent(raw);
+    request.addHeader(SourceApiMcpApi.HEADER,"delegation");
+    when(receipts.verifySourceApi(eq("delegation"),eq(request.getRequestURI()),anyString(),eq(raw)))
+        .thenThrow(new SecurityException());
+    assertThatThrownBy(()->{if ("read".equals(route)) api.read(request); else api.reconcile(request);})
+        .isInstanceOf(SecurityException.class);
+    verify(receipts).verifySourceApi("delegation",request.getRequestURI(),read,raw);
+    verifyNoInteractions(service,csv);
+
+    var actor=new it.comune.trieste.ouf.authorization.PrincipalContext("reader","synthetic",
+        it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",
+        java.util.Set.of(read));
+    doReturn(new PermissionDelegationVerifier.Delegated(actor,"key")).when(receipts)
+        .verifySourceApi("delegation",request.getRequestURI(),read,raw);
+    request.setContent(raw);
+    var reply=json.createObjectNode();
+    if ("read".equals(route)) {
+      var scope=new it.comune.trieste.ouf.onboarding.application.RowModelArchive.Scope(
+          UUID.fromString(args.path("practiceRef").asText()),UUID.fromString(args.path("analysisId").asText()));
+      reply.put("analysisId",args.get("batchId").asText()).put("state","VERIFYING")
+          .put("practiceRef",scope.practiceRef().toString()).put("version",2);
+      reply.putObject("next").put("contract","ouf.next-step.v1").put("action","DONE")
+          .put("reasonCode","ROW_MODEL_RECORDED").put("userMessage","Verifica della tabella.").put("outcome","SUCCEEDED");
+      when(csv.row(actor,scope,args)).thenReturn(reply);
+    } else {
+      reply.put("status","UNKNOWN").set("requestHash",args.get("requestHash"));
+      when(csv.reconcile(actor,args)).thenReturn(reply);
+    }
+    var result="read".equals(route)?api.read(request):api.reconcile(request);
+    assertThat(json.readTree((byte[])result.getBody())).isEqualTo(reply);
+    verify(receipts,times(3)).verifySourceApi("delegation",request.getRequestURI(),read,raw);
+    verifyNoInteractions(service);
+    args.put("unknown",true);
+    var forged=json.writeValueAsBytes(body);
+    doReturn(new PermissionDelegationVerifier.Delegated(actor,"key")).when(receipts)
+        .verifySourceApi("delegation",request.getRequestURI(),read,forged);
+    request.setContent(forged);
+    assertThatThrownBy(()->{if ("read".equals(route)) api.read(request); else api.reconcile(request);})
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
   @Test void gatewayReadCarriesBatchAndClosedReferenceWithABoundedBody() throws Exception {
     var service=mock(RowModelService.class);
     var receipts=mock(PermissionDelegationVerifier.class);
@@ -69,6 +142,28 @@ class RowModelApiTest {
         new org.springframework.security.web.csrf.DefaultCsrfToken("header","parameter","synthetic"));
     assertThatThrownBy(() -> ths.decide(request,UUID.randomUUID(),UUID.randomUUID(),1,"hash","confirm",""))
         .isInstanceOf(SecurityException.class).hasMessage("THS_SESSION_REQUIRED");
+    verifyNoInteractions(service);
+  }
+
+  @Test void pinRejectsInjectedKeysDelegationsAndDuplicateHeaders() {
+    for (String name:java.util.List.of("Idempotency-Key","X-OUF-Managed-File-Receipt","Authorization","Content-Type")) {
+      var req=new MockHttpServletRequest("GET","/api/internal/v2/onboarding/row-model/pin");
+      req.addHeader(name,"fixture");
+      if ("Authorization".equals(name)) req.addHeader(name,"another");
+      assertThatThrownBy(()->RowModelApi.privateHeaders(req)).hasMessage("ROW_HEADERS");
+    }
+  }
+
+  @Test void disabledCsvCannotReachTheApiProposal() throws Exception {
+    var service=mock(RowModelService.class);
+    var receipts=mock(PermissionDelegationVerifier.class);
+    var api=new RowModelApi(receipts,service);
+    var req=new MockHttpServletRequest("POST","/api/internal/v2/onboarding/row-model/propose");
+    when(receipts.verifySourceApi(isNull(),eq(req.getRequestURI()),eq(RowModelService.PREPARE),any()))
+        .thenThrow(new SecurityException());
+    req.setContent("{\"Arguments\":{\"basis\":{}}}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    assertThatThrownBy(()->api.propose(req)).isInstanceOf(SecurityException.class);
+    verify(receipts).verifySourceApi(isNull(),eq(req.getRequestURI()),eq(RowModelService.PREPARE),any());
     verifyNoInteractions(service);
   }
 

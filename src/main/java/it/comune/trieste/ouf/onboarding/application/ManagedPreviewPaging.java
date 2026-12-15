@@ -327,6 +327,12 @@ public final class ManagedPreviewPaging {
     return new Column(metadata, retained.get(metadata.get("name")), layer, index);
   }
 
+  boolean matchesSchema(Map<String,Object> preview, String expected) {
+    var retained = schema(preview);
+    return !retained.columns().isEmpty() && retained.columns().size() <= ManagedFileLimits.MAX_COLUMNS
+        && retained.hash().equals(expected);
+  }
+
   private Schema schema(Map<String,Object> preview) {
     var columns = items(preview.get("columns"));
     var layers = items(object(preview.get("metadata")).get("layers"));

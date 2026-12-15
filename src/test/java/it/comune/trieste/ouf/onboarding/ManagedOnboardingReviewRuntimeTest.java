@@ -194,6 +194,7 @@ class ManagedOnboardingReviewRuntimeTest {
   }
   @MockitoBean DatatypeResolver registryReader;
   @Autowired ObjectMapper runtimeJson;
+  @Autowired it.comune.trieste.ouf.onboarding.application.CsvExecutionAccess csvAccess;
 
   @Test @SuppressWarnings("unchecked") void task52cRetainedInvalidCompositionReturnsItsDomainCode()throws Exception{
     var version=draft();
@@ -544,6 +545,7 @@ class ManagedOnboardingReviewRuntimeTest {
           ((Number)approved.get("lockVersion")).longValue()));
       assertThat(reviews.finishActivation(mapper,claim,"test-auth")).containsEntry("state","ACTIVE");
       var api=new it.comune.trieste.ouf.onboarding.api.RuntimePublicationApi(db,new RuntimePublicationEnvelope(runtimeJson,"tenant-a",2097152));
+      org.springframework.test.util.ReflectionTestUtils.setField(api,"access",csvAccess);
       var request=new org.springframework.mock.web.MockHttpServletRequest();
       TestAuthorization.bind(request,"test-runtime","SERVICE",Set.of("ouf.onboarding.configuration.read"));
       byte[] bytes=api.active(source,request);
@@ -553,6 +555,7 @@ class ManagedOnboardingReviewRuntimeTest {
       assertThat(bundle.path("semanticMapping").path("propertyMappings").size()).isEqualTo(1024);
       assertThat(bundle.path("semanticReferenceBindings").size()).isEqualTo(1025);
       String bundleRef=bundle.path("bundleId").asText()+":"+bundle.path("bundleVersion").asText()+":"+envelope.path("checksum").asText();
+      request.setParameter("bundleRef",bundleRef);
       assertThat(runtimeJson.readTree(api.resolve(bundleRef,request))).isEqualTo(envelope);
     }
   }

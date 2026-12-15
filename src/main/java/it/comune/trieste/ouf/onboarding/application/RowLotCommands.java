@@ -63,7 +63,8 @@ public class RowLotCommands {
     for (String k:List.of("tenant","sourceId","bundleRef")) command.set(k,scope.required(k));
     command.set("candidate",archive.deepCopy());
     if ("CSV".equals(archive.at("/evidence/model/source/mode").asText())) {
-      require(asset.size()==3 && asset.path("rowHashes").isArray() && asset.path("rowHashes").size()<=10000
+      require(asset.size()==4 && asset.equals(archive.get("asset")) && asset.path("rowGroups").isArray()
+          && asset.get("rowGroups").size()==asset.path("rowHashes").size() && asset.path("rowHashes").isArray() && asset.path("rowHashes").size()<=10000
           && archive.at("/evidence/model/source/observed/rowCount").asInt(-1)==asset.path("rowHashes").size()
           && archive.at("/evidence/model/source/observed/fileHash").equals(asset.get("fileHash"))
           && archive.at("/mapping/source/unitProfileRef").equals(asset.get("unitProfileRef")),"CSV_HASH");

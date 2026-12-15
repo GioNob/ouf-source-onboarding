@@ -8,6 +8,8 @@ import it.comune.trieste.ouf.onboarding.application.SourceApiService;
 import it.comune.trieste.ouf.onboarding.application.SourceUnitProfiles.Reference;
 import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateRights.Evidence;
 import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateRights.Snapshot;
+import it.comune.trieste.ouf.onboarding.authorization.MandateAuthority.TimedEvidence;
+import it.comune.trieste.ouf.onboarding.authorization.LocalMandateRights.LocalEvidence;
 import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.sql.ResultSet;
@@ -35,15 +37,21 @@ public class AnalysisMandateRegistry {
   private final JdbcClient db;
   private final TransactionTemplate transaction;
   private final AnalysisMandateSettings settings;
-  private final AnalysisMandateRights rights;
+  private final MandateAuthority rights;
   private final SourceApiService apiSources;
   private final ManagedFileService files;
   private final CanonicalHash hashes;
   private final Actor gateway;
   private final boolean rowModel;
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.v2-enabled:false}")
+  private boolean v2;
+
+  private boolean supported(Binding binding) {
+    return binding.tableDiscoveryVersion()==null || rowModel && v2;
+  }
 
   AnalysisMandateRegistry(JdbcClient db, PlatformTransactionManager transactions,
-                          AnalysisMandateSettings settings, AnalysisMandateRights rights, CanonicalHash hashes,
+                          AnalysisMandateSettings settings, MandateAuthority rights, CanonicalHash hashes,
                           SourceApiService apiSources, ManagedFileService files,
                           @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.enabled:false}") boolean rowModel) {
     this.rowModel = rowModel;
@@ -61,9 +69,10 @@ public class AnalysisMandateRegistry {
   }
 
   public View issue(Issue request) {
+    long started = System.nanoTime();
     request.validate();
     var binding = request.binding();
-    require(binding.discoveryKind() == null || rowModel, OPERATION_DENIED);
+    require(supported(binding) && (binding.discoveryKind() == null || rowModel), OPERATION_DENIED);
     var event = new Event(null, request.generation(), binding.analysisId(), binding.policyEpoch(),
         null, request.issueKey());
     String issueHash = hashes.of(List.of(binding, request.generation(), request.expectedVersion(),
@@ -88,22 +97,26 @@ public class AnalysisMandateRegistry {
       validateGeneration(request, binding, previous);
       var proof = request.proof();
       require(proof != null, HUMAN_PROOF_REQUIRED);
-      validateProof(proof, now());
+      if (settings.isLocal()) proof.consent().validate();
+      else require(proof.acr() == null && proof.amr() == null, INVALID_REQUEST);
+      if (!settings.isLocal()) validateProof(proof, now(), started);
       event.actor = binding.holder();
       if (previous != null) {
-        require(proof.authenticatedAtMs() > Math.max(previous.authenticatedAtMs(), previous.issuedAtMs()),
+        require(proof.authenticatedAtMs() > Math.max(previous.consent().authenticatedAtMs(), previous.issuedAtMs()),
             REAUTHENTICATION_REQUIRED);
       }
       require(issueCheck != null, CURRENT_RIGHTS_UNAVAILABLE);
       verifyUnitProfile(binding);
       var currentEvidence = issueCheck.get();
-      currentEvidence.check(now(), settings.clockSkewMs());
-      var snapshot = AnalysisMandateRights.snapshot(currentEvidence, hashes);
-      requirePolicy(binding, snapshot);
+      long initialTime = currentEvidence.check(now(), settings.clockSkewMs());
+      if (settings.isLocal()) validateProof(proof, initialTime, started);
+      var snapshot = snapshot(currentEvidence, binding, proof.consent(), proof);
       long issueTime = now();
-      currentEvidence.check(issueTime, settings.clockSkewMs());
-      validateProof(proof, issueTime);
-      var created = insert(request, binding, snapshot, issueHash, issueTime);
+      var created = insert(request, binding, snapshot, issueHash, issueTime, () -> {
+        long verified = currentEvidence.check(issueTime, settings.clockSkewMs());
+        validateProof(proof, settings.isLocal() ? verified : issueTime, started);
+        if (settings.isLocal()) require(verified < snapshot.validUntilMs(), RIGHTS_EVIDENCE_INVALID);
+      });
       if (created == null) {
         // A concurrent request on a different analysis can commit the same issuance key.
         var winner = byKey(request, true);
@@ -122,9 +135,9 @@ public class AnalysisMandateRegistry {
         operation(request.operation()), request.correlationId());
     Row preview = find(request.mandateRef(), false);
     RightsCheck check = preview != null && installed(preview.binding()) && matchesAdmit(request, preview)
-        && preview.view().version() == request.expectedVersion() && active(preview)
+        && preview.view().version() == request.expectedVersion() && active(preview) && hasConsent(preview)
         && preview.binding().policyEpoch().equals(request.policyEpoch())
-        && preview.binding().discoveryKind() == null && preview.operations().contains(request.operation())
+        && supported(preview.binding()) && preview.binding().discoveryKind() == null && preview.operations().contains(request.operation())
         ? acquire(() -> rights.fetch(preview.binding(), request.expectedVersion(), request.generation(),
             "dispatch", request, null)) : null;
     return audited(event, () -> {
@@ -133,22 +146,24 @@ public class AnalysisMandateRegistry {
       event.actor = row.binding().holder();
       denyIfTerminal(row);
       require(row.view().version() == request.expectedVersion(), MANDATE_VERSION_CHANGED);
-      require(row.binding().discoveryKind() == null && row.operations().contains(request.operation()), OPERATION_DENIED);
+      require(supported(row.binding()) && row.binding().discoveryKind() == null && row.operations().contains(request.operation()), OPERATION_DENIED);
       require(row.binding().policyEpoch().equals(request.policyEpoch()), POLICY_EPOCH_CHANGED);
+      require(hasConsent(row), REAUTHENTICATION_REQUIRED);
       require(check != null, CURRENT_RIGHTS_UNAVAILABLE);
+      if (settings.isLocal()) require(row.binding().equals(preview.binding()), MANDATE_BINDING_MISMATCH);
       var evidence = check.get();
-      denyIfTerminal(expireForDispatch(event, row, evidence.check(now(), settings.clockSkewMs())));
+      denyIfTerminal(expireForDispatch(event, row, checkDeadline(row, evidence, now())));
       verifyUnitProfile(row.binding());
-      var snapshot = AnalysisMandateRights.snapshot(evidence, hashes);
-      requirePolicy(row.binding(), snapshot);
+      var snapshot = snapshot(evidence, row.binding(), row.consent(), null);
       require(row.policyBundleHash().equals(snapshot.policyBundleHash()), POLICY_CHANGED);
       require(row.rightsHash().equals(snapshot.rightsHash()), RIGHTS_CHANGED);
       long dbNow = now();
-      long verifiedNow = evidence.check(dbNow, settings.clockSkewMs());
+      long verifiedNow = checkDeadline(row, evidence, dbNow);
       denyIfTerminal(expireForDispatch(event, row, verifiedNow));
       var binding = row.binding();
-      require(verifiedNow < evidence.validUntilMs(), RIGHTS_EVIDENCE_INVALID);
-      long deadline = Math.min(row.view().expiresAtMs(), dbNow + (evidence.validUntilMs() - verifiedNow));
+      long until = Math.min(snapshot.validUntilMs(), evidence.validUntilMs());
+      require(verifiedNow < until, RIGHTS_EVIDENCE_INVALID);
+      long deadline = Math.min(row.view().expiresAtMs(), dbNow + (until - verifiedNow));
       var receipt = new ReceiptContext(binding.issuer(), binding.tenant(), binding.subject(), binding.client(),
           binding.workload(), "HUMAN", snapshot.decisionRef(), snapshot.acr(), snapshot.scope(), snapshot.roles(),
           deadline);
@@ -168,10 +183,13 @@ public class AnalysisMandateRegistry {
       require(bearer != null, HUMAN_AUTHENTICATION_REQUIRED);
       var row = locked(request, event);
       require(check != null, CURRENT_RIGHTS_UNAVAILABLE);
+      if (settings.isLocal()) require(row.binding().equals(preview.binding()), MANDATE_BINDING_MISMATCH);
       var proof = check.get();
-      proof.check(null, settings.clockSkewMs());
-      event.actor = revoker(row.binding(), proof);
+      // The external authority's answer identifies nobody once it has gone stale.
+      if (!settings.isLocal()) proof.check(null, settings.clockSkewMs());
+      event.actor = proof instanceof LocalEvidence local ? local.revoker() : revoker(row.binding(), (Evidence) proof);
       require(row.view().version() == request.expectedVersion() && active(row), MANDATE_VERSION_CHANGED);
+      proof.check(settings.isLocal() ? now() : null, settings.clockSkewMs());
       return terminate(event, row, "REVOKED", "HUMAN_REVOCATION").view();
     });
   }
@@ -181,16 +199,19 @@ public class AnalysisMandateRegistry {
     var event = new Event(request.mandateRef(), request.generation(), request.analysisId(), null,
         null, request.correlationId());
     boolean absoluteDeadline = ABSOLUTE_DEADLINE.equals(request.reason());
-    return auditedWithDeadline(event, null, check -> {
+    var time = settings.isLocal() ? acquire(rights::fetchClock) : null;
+    return auditedWithDeadline(event, time, check -> {
       boolean closesAnalysis = closed(request.reason());
       // Serialize closure with issuance even when the request targets an older generation.
       if (closesAnalysis) lockAnalysis(request.analysisId());
       var row = locked(request, event);
       require(row.binding().analysisId().equals(request.analysisId())
+          && java.util.Objects.equals(row.binding().tableDiscoveryVersion(), request.tableDiscoveryVersion())
           && java.util.Objects.equals(row.binding().discoveryKind(), request.discoveryKind())
           && java.util.Objects.equals(row.binding().discoveryVersion(), request.discoveryVersion()), MANDATE_BINDING_MISMATCH);
       if (!active(row)) {
         if (closesAnalysis && "REVOKED".equals(row.view().state()) && !closed(row.terminalReason())) {
+          if (time != null) time.get().check(now(), settings.clockSkewMs());
           recordRevokedClosure(event, row, request.reason());
         }
         return row.view();
@@ -201,6 +222,7 @@ public class AnalysisMandateRegistry {
         require(!active(expired), DEADLINE_NOT_REACHED);
         return expired.view();
       }
+      if (time != null) time.get().check(now(), settings.clockSkewMs());
       return terminate(event, row, "EXPIRED", request.reason()).view();
     });
   }
@@ -251,12 +273,18 @@ public class AnalysisMandateRegistry {
     require(!active(previous) && !analysisClosed(binding), MANDATE_NOT_RENEWABLE);
   }
 
-  private void validateProof(Proof proof, long now) {
+  private void validateProof(Proof proof, long now, long started) {
     require("HUMAN".equals(proof.actorType()) && "BATCH_V1".equals(proof.mode())
         && "FIRST_ROUND".equals(proof.phase()) && proof.authenticatedAtMs() > 0
         && proof.authenticatedAtMs() <= proof.observedAtMs() && proof.observedAtMs() > 0
         && proof.validUntilMs() > proof.observedAtMs() && proof.validUntilMs() - proof.observedAtMs() <= EVIDENCE_MS
-        && proof.observedAtMs() <= now + settings.clockSkewMs() && now < proof.validUntilMs(), HUMAN_PROOF_INVALID);
+        && proof.observedAtMs() <= now + settings.clockSkewMs() && now < proof.validUntilMs()
+        && MandateClock.project(proof.observedAtMs(), System.nanoTime() - started) < proof.validUntilMs(),
+        HUMAN_PROOF_INVALID);
+  }
+
+  private boolean hasConsent(Row row) {
+    return !settings.isLocal() || row.consent().acr() != null && row.consent().amr() != null;
   }
 
   private boolean installed(Binding binding) {
@@ -289,9 +317,11 @@ public class AnalysisMandateRegistry {
   }
 
   private void verifyUnitProfile(Binding binding) {
-    if (binding.unitProfileRef() == null) return;
     try {
-      if (binding.api()) {
+      if (binding.unitProfileRef() == null) {
+        if (settings.isLocal()) files.verifyMandateProfile(id(binding.assetId()), id(binding.profileId()),
+            "sha256:" + binding.schemaHash(), binding.tenant(), binding.subject());
+      } else if (binding.api()) {
         apiSources.verify(binding.unitProfileRef(), binding.tenant(), binding.subject());
       } else {
         files.resolve(id(binding.assetId()), id(binding.profileId()), null, binding.unitProfileRef(),
@@ -302,16 +332,23 @@ public class AnalysisMandateRegistry {
     }
   }
 
-  private void requirePolicy(Binding binding, Snapshot snapshot) {
+  private Snapshot snapshot(TimedEvidence evidence, Binding binding, Consent consent, Proof proof) {
+    boolean local = evidence instanceof LocalEvidence;
+    require(local == settings.isLocal(), RIGHTS_EVIDENCE_INVALID);
+    var snapshot = evidence instanceof LocalEvidence current
+        ? current.snapshot(binding, consent, proof, this::now)
+        : AnalysisMandateRights.snapshot((Evidence) evidence, hashes, binding.operations());
     require(binding.policyEpoch().equals(snapshot.policyEpoch()), POLICY_EPOCH_CHANGED);
     require(binding.scope().equals(snapshot.scope()) && snapshot.scope().contains("ouf.semantic.search")
         && snapshot.scope().contains("ouf.semantic.discovery"), RIGHTS_CHANGED);
+    if (local) return snapshot; // The local evaluator already locked and checked the bundle.
     String activeHash = db.sql("""
         select b.content_hash from ouf_authorization.active_policy_bundle a
         join ouf_authorization.policy_bundle b on (a.bundle_id, a.version) = (b.bundle_id, b.version)
         where a.singleton_key for share of a
         """).query(String.class).optional().orElseThrow(() -> new Failure(CURRENT_RIGHTS_UNAVAILABLE));
     require(activeHash.equals("sha256:" + snapshot.policyBundleHash()), POLICY_CHANGED);
+    return snapshot;
   }
 
   private Actor revoker(Binding binding, Evidence proof) {
@@ -360,8 +397,14 @@ public class AnalysisMandateRegistry {
     long dbNow = now();
     if (dbNow < row.view().expiresAtMs()) return row;
     if (check == null) throw new DeadlineClockRequired();
-    check.get().check(dbNow, settings.clockSkewMs());
+    checkDeadline(row, check.get(), dbNow);
     return terminate(event, row, "EXPIRED", ABSOLUTE_DEADLINE);
+  }
+
+  private long checkDeadline(Row row, TimedEvidence evidence, long writer) {
+    long verified = evidence.check(writer, settings.clockSkewMs());
+    if (evidence instanceof LocalEvidence local) local.requireCertainDeadline(row.view().expiresAtMs());
+    return verified;
   }
 
   private Row expireForDispatch(Event event, Row row, long verifiedNow) {
@@ -417,22 +460,23 @@ public class AnalysisMandateRegistry {
         .query(mapper(table)).optional().orElse(null));
   }
 
-  private Row insert(Issue request, Binding binding, Snapshot snapshot, String issueHash, long now) {
+  private Row insert(Issue request, Binding binding, Snapshot snapshot, String issueHash, long now, Runnable verify) {
     var pin = binding.unitProfileRef();
     String table = table(binding);
     String targetColumns = binding.api() ? "unit_ref, profile_version, discovery_kind, discovery_version"
-        : pin == null ? "asset_id" : "asset_id, unit_ref, profile_version";
+        : pin == null ? "asset_id" : "asset_id, unit_ref, profile_version, table_discovery_version";
     String targetValues = binding.api() ? ":unitRef, :profileVersion, :kind, :discovery"
-        : pin == null ? ":asset" : ":asset, :unitRef, :profileVersion";
+        : pin == null ? ":asset" : ":asset, :unitRef, :profileVersion, :tableVersion";
     var insert = db.sql("""
         insert into %s (
           mandate_ref, installation, analysis_id, %s, profile_id, schema_hash, issuer, tenant, subject_id,
           client_id, mcp_workload, operations, policy_epoch, policy_bundle_hash, rights_hash, scopes, start_ref,
-          command_key, issue_key, issue_hash, generation, state, version, authenticated_at_ms, issued_at_ms, expires_at_ms)
+          command_key, issue_key, issue_hash, generation, state, version, authenticated_at_ms, issued_at_ms, expires_at_ms,
+          acr, amr)
         values (:ref, :installation, :analysis, %s, :profile, :schemaHash, :issuer, :tenant, :subject,
           :client, :workload, string_to_array(:operations, ' '), :epoch, :bundleHash, :rightsHash,
           string_to_array(:scopes, ' '), :startRef, :commandKey, :issueKey, :issueHash, :generation, 'ACTIVE', 1,
-          :authenticatedAt, :issuedAt, :expiresAt)
+          :authenticatedAt, :issuedAt, :expiresAt, :acr, string_to_array(:amr, ' '))
         on conflict (installation, issuer, tenant, subject_id, issue_key) do nothing returning *
         """.formatted(table, targetColumns, targetValues))
         .param("ref", UUID.randomUUID()).param("installation", settings.installation())
@@ -440,17 +484,21 @@ public class AnalysisMandateRegistry {
         .param("profile", id(binding.profileId())).param("schemaHash", binding.schemaHash())
         .param("issuer", binding.issuer()).param("tenant", binding.tenant()).param("subject", binding.subject())
         .param("client", binding.client()).param("workload", binding.workload())
-        .param("operations", String.join(" ", OPERATIONS)).param("epoch", binding.policyEpoch())
+        .param("operations", String.join(" ", binding.operations())).param("epoch", binding.policyEpoch())
         .param("bundleHash", snapshot.policyBundleHash()).param("rightsHash", snapshot.rightsHash())
         .param("scopes", String.join(" ", binding.scope())).param("startRef", id(binding.startRef()))
         .param("commandKey", id(binding.commandKey())).param("issueKey", id(request.issueKey()))
         .param("issueHash", issueHash).param("generation", request.generation())
+        .param("acr", request.proof().acr(), java.sql.Types.VARCHAR)
+        .param("amr", settings.isLocal() ? String.join(" ", request.proof().consent().amr()) : null, java.sql.Types.VARCHAR)
         .param("authenticatedAt", request.proof().authenticatedAtMs()).param("issuedAt", now)
         .param("expiresAt", now + TTL_MS);
     if (binding.api()) insert.param("kind", binding.discoveryKind(), java.sql.Types.VARCHAR)
         .param("discovery", binding.discoveryVersion(), java.sql.Types.INTEGER);
     else insert.param("asset", id(binding.assetId()));
+    if (!binding.api() && pin != null) insert.param("tableVersion",binding.tableDiscoveryVersion(),java.sql.Types.INTEGER);
     if (pin != null) insert.param("unitRef", pin.unitRef()).param("profileVersion", pin.profileVersion());
+    verify.run();
     return insert.query(mapper(table)).optional().orElse(null);
   }
 
@@ -472,7 +520,8 @@ public class AnalysisMandateRegistry {
 
   private static Row map(ResultSet rs, String table) throws SQLException {
     var view = new View(rs.getString("mandate_ref"), rs.getLong("generation"), rs.getLong("version"),
-        rs.getString("state"), rs.getString("analysis_id"), rs.getLong("expires_at_ms"));
+        rs.getString("state"), rs.getString("analysis_id"), rs.getLong("expires_at_ms"),
+        FILE_UNIT_TABLE.equals(table) ? rs.getObject("table_discovery_version", Integer.class) : null);
     String profile = rs.getString("profile_id");
     String schemaHash = rs.getString("schema_hash");
     var pin = FILE_TABLE.equals(table) ? null : new Reference(id(profile), rs.getInt("profile_version"),
@@ -482,14 +531,17 @@ public class AnalysisMandateRegistry {
         rs.getString("client_id"), rs.getString("mcp_workload"), rs.getString("start_ref"), rs.getString("command_key"),
         rs.getString("policy_epoch"), strings(rs, "scopes"), pin,
         API_TABLE.equals(table) ? rs.getString("discovery_kind") : null,
-        API_TABLE.equals(table) ? rs.getObject("discovery_version", Integer.class) : null);
+        API_TABLE.equals(table) ? rs.getObject("discovery_version", Integer.class) : null,
+        view.tableDiscoveryVersion());
+    var consent = new Consent(rs.getString("acr"), strings(rs, "amr"), rs.getLong("authenticated_at_ms"));
     return new Row(view, binding, rs.getString("issue_hash"), rs.getString("rights_hash"),
-        rs.getString("policy_bundle_hash"), strings(rs, "operations"), rs.getLong("authenticated_at_ms"),
+        rs.getString("policy_bundle_hash"), strings(rs, "operations"), consent,
         rs.getLong("issued_at_ms"), rs.getString("terminal_reason"));
   }
 
   private static List<String> strings(ResultSet rs, String column) throws SQLException {
     var array = rs.getArray(column);
+    if (array == null) return null;
     try {
       return List.copyOf(Arrays.asList((String[]) array.getArray()));
     } finally {
@@ -515,7 +567,7 @@ public class AnalysisMandateRegistry {
         .param("outcome", outcome).param("reason", reason).update();
   }
 
-  private static RightsCheck acquire(Supplier<Evidence> request) {
+  private static RightsCheck acquire(Supplier<TimedEvidence> request) {
     try {
       return new RightsCheck(request.get(), null);
     } catch (Failure failure) {
@@ -523,8 +575,8 @@ public class AnalysisMandateRegistry {
     }
   }
 
-  private record RightsCheck(Evidence value, Failure failure) {
-    Evidence get() {
+  private record RightsCheck(TimedEvidence value, Failure failure) {
+    TimedEvidence get() {
       if (failure != null) throw failure;
       return value;
     }

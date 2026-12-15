@@ -11,7 +11,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import it.comune.trieste.ouf.authorization.AuthorizationPolicy.PolicyBundle;
+import it.comune.trieste.ouf.authorization.AuthorizationPolicy.*;
+import it.comune.trieste.ouf.authorization.PrincipalContext;
+import java.util.Set;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileService;
 import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateRights.Evidence;
 import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
@@ -39,7 +42,16 @@ import org.springframework.test.web.servlet.MockMvc;
 
 @SpringBootTest(properties = {
     "ouf.authorization.analysis-mandate.enabled=true",
+    "ouf.authorization.ths.public-origin=https://ths.invalid",
     "ouf.onboarding.row-model.enabled=true",
+    "ouf.onboarding.row-model.v2-enabled=true",
+    "ouf.onboarding.row-control.csv-gateway-cert-sha256=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "ouf.onboarding.row-model.workload-tenant=tenant-test",
+    "ouf.onboarding.row-model.ingestion-client=ingestion-test",
+    "ouf.onboarding.row-model.udp-client=udp-test",
+    "ouf.onboarding.row-model.workload-client=onboarding-test",
+    "ouf.onboarding.row-model.semantic-client=semantic-test",
+    "ouf.onboarding.row-model.csv-resume-initial-ms=3600000",
     "ouf.authorization.analysis-mandate.installation=installation-test",
     "ouf.authorization.analysis-mandate.issuer=issuer:test",
     "ouf.authorization.analysis-mandate.mcp-workload=mcp-test",
@@ -72,6 +84,7 @@ class AnalysisMandatePostgresTest {
   @Autowired AuthorizationPolicyRegistry policies;
   @Autowired ManagedFileService files;
   @MockitoBean AnalysisMandateRights rights;
+  @MockitoBean CsvExecutionRule.Clients routes;
   private X509Certificate gateway;
   private String bundleId;
   private String bundleHash;
@@ -90,6 +103,149 @@ class AnalysisMandatePostgresTest {
     when(rights.fetch(any(), anyLong(), anyLong(), eq("revoke"), isNull(), anyString()))
         .thenAnswer(call -> revoker("owner-test", "plan-client", false));
     when(rights.fetchClock()).thenAnswer(call -> evidence(json.createObjectNode()));
+  }
+
+  @Test
+  void activeCsvRuleIsRequiredAndRevocationIsImmediate(@Autowired PermissionProposalService proposals,
+      @Autowired CapabilityRevisionRegistry descriptors,@Autowired ReleaseCapabilityRegistration release,
+      @Autowired AuthorizationRuntimeSynchronizer synchronizer,
+      @Autowired it.comune.trieste.ouf.authorization.LocalAuthorization runtime) {
+    // The periodic refresh may already have pinned the runtime to another test's lineage: continue that one.
+    synchronizer.scheduledRefresh();
+    var installed=runtime.health();
+    bundleId=installed.bundleId();
+    var now=Instant.now();
+    String tenant="tenant-test",cap=it.comune.trieste.ouf.onboarding.application.RowCsvPractice.EVIDENCE;
+    var actor=new PrincipalContext("worker",tenant,PrincipalContext.ActorType.SERVICE,
+        "semantic-test","1","issuer","gateway",Set.of(cap));
+    var admin=AuthorizationCapabilities.POLICY_ADMIN;
+    var prepare=new CapabilityDescriptor(PermissionProposalService.PROPOSE,"COMMAND",
+        PermissionProposalService.PROPOSE,Set.of(PrincipalContext.ActorType.HUMAN));
+    var human=new PrincipalContext("operator",tenant,PrincipalContext.ActorType.HUMAN,null,
+        "1","issuer","gateway",Set.of(admin.requiredScope(),prepare.requiredScope()));
+    String first=random(),second=random();
+    release.run(null);
+    descriptors.register("authorization",admin,"test");
+    descriptors.register("authorization",prepare,"test");
+    var deny=new Grant("deny",cap,tenant,null,"semantic-test",null,now.minusSeconds(1),now.plusSeconds(600),
+        new GrantConstraints("DENY",null,"source",second,null,null,null,null,null,null));
+    policies.publishAndActivate(new PolicyBundle(bundleId,installed.version()+1,now,List.of(admin,prepare,descriptors.require(cap,1)),
+        List.of(deny,new Grant("propose",prepare.capabilityId(),tenant,human.subjectId(),null,null,now.minusSeconds(1),now.plusSeconds(600)),
+            new Grant("admin",admin.capabilityId(),tenant,human.subjectId(),null,null,now.minusSeconds(1),now.plusSeconds(600)))),"test");
+    var seed=new Grant(CsvDraftRule.ID,CsvDraftRule.ASSESS,tenant,null,"onboarding-test",null,
+        now.minusSeconds(1),now.plusSeconds(600),new GrantConstraints("ALLOW",null,"semantic.row-model",null,
+        java.util.Map.of("sourceMode","CSV","sourceState","DRAFT"),null,null,null,null,null));
+    for (boolean revoke:List.of(false,true)) {
+      var change=new PermissionProposalService.Change(revoke?"REVOKE":"UPSERT",CsvDraftRule.ID,
+          revoke?null:seed,"Verifica delle pratiche CSV in bozza");
+      var proposal=proposals.propose(human,change,random());
+      var card=proposals.card(human,proposal.proposalId());
+      assertThat(card.csvDraft().before()).hasSize(revoke?5:0);
+      assertThat(card.csvDraft().after()).hasSize(revoke?0:5);
+      if (revoke) policies.requireCsv(actor,first,cap);
+      else assertThatThrownBy(()->policies.requireCsv(actor,first,cap)).isInstanceOf(SecurityException.class);
+      var confirmation=new PermissionProposalService.Confirmation(card.proposedHash());
+      assertThat(proposals.decide(human,proposal.proposalId(),proposal.revision(),confirmation,true).state()).isEqualTo("PUBLISHED");
+      if (revoke) assertThatThrownBy(()->policies.requireCsv(actor,first,cap)).isInstanceOf(SecurityException.class);
+      else policies.requireCsv(actor,first,cap);
+      assertThatThrownBy(()->policies.requireCsv(actor,second,cap)).isInstanceOf(SecurityException.class);
+    }
+  }
+
+  @Test
+  void approvedCsvExecutionNeedsSeparateHumanConfirmation(@Autowired PermissionProposalService proposals,
+      @Autowired CapabilityRevisionRegistry descriptors,@Autowired ReleaseCapabilityRegistration release,
+      @Autowired AuthorizationRuntimeSynchronizer synchronizer,
+      @Autowired it.comune.trieste.ouf.authorization.LocalAuthorization runtime) {
+    synchronizer.scheduledRefresh();
+    var installed=runtime.health();
+    bundleId=installed.bundleId();
+    when(routes.client("tenant-test","ONBOARDING")).thenReturn("onboarding-test");
+    when(routes.client("tenant-test","AUTHORIZATION")).thenReturn("authorization-test");
+    var now=Instant.now();
+    String tenant="tenant-test",cap=CsvExecutionRule.READ;
+    var actor=new PrincipalContext("worker",tenant,PrincipalContext.ActorType.SERVICE,
+        "ingestion-test","1","issuer","gateway",Set.of(cap));
+    var admin=AuthorizationCapabilities.POLICY_ADMIN;
+    var prepare=new CapabilityDescriptor(PermissionProposalService.PROPOSE,"COMMAND",
+        PermissionProposalService.PROPOSE,Set.of(PrincipalContext.ActorType.HUMAN));
+    var human=new PrincipalContext("operator",tenant,PrincipalContext.ActorType.HUMAN,null,
+        "1","issuer","gateway",Set.of(admin.requiredScope(),prepare.requiredScope()));
+    String first=random(),second=random();
+    release.run(null);
+    descriptors.register("authorization",admin,"test");
+    descriptors.register("authorization",prepare,"test");
+    var deny=new Grant("deny",cap,tenant,null,"ingestion-test",null,now.minusSeconds(1),now.plusSeconds(600),
+        new GrantConstraints("DENY",null,"published-configuration",second,null,null,null,null,null,null));
+    policies.publishAndActivate(new PolicyBundle(bundleId,installed.version()+1,now,List.of(admin,prepare,descriptors.require(cap,1)),
+        List.of(deny,new Grant("propose",prepare.capabilityId(),tenant,human.subjectId(),null,null,now.minusSeconds(1),now.plusSeconds(600)),
+            new Grant("admin",admin.capabilityId(),tenant,human.subjectId(),null,null,now.minusSeconds(1),now.plusSeconds(600)))),"test");
+    var seed=new Grant(CsvExecutionRule.ID,"ouf.ingestion.lot-preflight.write",tenant,null,"onboarding-test",null,
+        now.minusSeconds(1),now.plusSeconds(600),new GrantConstraints("ALLOW",null,"source",null,
+        java.util.Map.of("sourceMode","CSV","sourceState","APPROVED"),null,null,null,null,null));
+    for (boolean revoke:List.of(false,true)) {
+      var change=new PermissionProposalService.Change(revoke?"REVOKE":"UPSERT",CsvExecutionRule.ID,
+          revoke?null:seed,"Elaborazione dei CSV approvati");
+      var proposal=proposals.propose(human,change,random());
+      var card=proposals.card(human,proposal.proposalId());
+      assertThat(card.csvExecution().before()).hasSize(revoke?25:0);
+      assertThat(card.csvExecution().after()).hasSize(revoke?0:25);
+      if (revoke) policies.requireExecution(actor,first,cap);
+      else assertThatThrownBy(()->policies.requireExecution(actor,first,cap)).isInstanceOf(SecurityException.class);
+      var confirmation=new PermissionProposalService.Confirmation(card.proposedHash());
+      assertThat(proposals.decide(human,proposal.proposalId(),proposal.revision(),confirmation,true).state()).isEqualTo("PUBLISHED");
+      if (revoke) assertThatThrownBy(()->policies.requireExecution(actor,first,cap)).isInstanceOf(SecurityException.class);
+      else policies.requireExecution(actor,first,cap);
+      assertThatThrownBy(()->policies.requireExecution(actor,second,cap)).isInstanceOf(SecurityException.class);
+    }
+  }
+
+  @Test void tableMandateRoundTripAndLegacyIsolation() throws Exception {
+    var command=fileUnitCommand("CSV","table:0").put("tableDiscoveryVersion",1);
+    var operations=List.of("semantic.discovery.row-classes","semantic.discovery.assess");
+    when(rights.fetch(any(),anyLong(),anyLong(),anyString(),any(),isNull())).thenAnswer(call -> {
+      Binding b=call.getArgument(0);
+      assertThat(b.tableDiscoveryVersion()).isEqualTo(1);
+      var proof=current(true,EPOCH,bundleHash,"f");
+      operations.forEach(op -> ((ObjectNode)proof.value().get("grants")).put(op,"f".repeat(64)));
+      return proof;
+    });
+    var mandate=view(call("issue",command,gateway,null));
+    assertThat(json.valueToTree(mandate).path("tableDiscoveryVersion").asInt()).isOne();
+    assertThat(read(mandate)).isEqualTo(mandate);
+    var restart=new AnalysisMandateRegistry(db,transactions,settings,rights,hashes,apiSources,files,true);
+    org.springframework.test.util.ReflectionTestUtils.setField(restart,"v2",true);
+    assertThat(restart.read(new Read(mandate.mandateRef(),1))).isEqualTo(mandate);
+    var disabled=new AnalysisMandateRegistry(db,transactions,settings,rights,hashes,apiSources,files,true);
+    org.assertj.core.api.Assertions.assertThatThrownBy(()->disabled.admit(admit(mandate)))
+        .isInstanceOf(Failure.class).hasMessage("OPERATION_DENIED");
+    assertThat(db.sql("select cardinality(operations) from "+FILE_UNIT_TABLE+
+        " where table_discovery_version=1").query(Integer.class).single()).isEqualTo(6);
+    for (String op:operations) {
+      var request=json.<ObjectNode>valueToTree(admit(mandate)).put("operation",op);
+      var admitted=call("admit",request,gateway,null);
+      assertThat(admitted.status()).isEqualTo(200);
+      assertThat(admitted.value().path("tableDiscoveryVersion").asInt()).isOne();
+      request.put("requestId",random());
+      assertThat(call("admit",request,gateway,null).status()).isEqualTo(400);
+    }
+    command.remove("tableDiscoveryVersion");
+    assertThat(call("issue",command,gateway,null).code()).isEqualTo("ISSUE_KEY_CONFLICT");
+    var close=json.<ObjectNode>valueToTree(new Expire(mandate.mandateRef(),1,1,ANALYSIS,"CLOSED",random()));
+    assertThat(call("expire",close,gateway,null).code()).isEqualTo("MANDATE_BINDING_MISMATCH");
+    var expired=view(call("expire",close.put("tableDiscoveryVersion",1),gateway,null));
+    assertThat(expired.state()).isEqualTo("EXPIRED");
+    assertThat(json.valueToTree(expired).path("tableDiscoveryVersion").asInt()).isOne();
+  }
+
+  @Test void oldFilePinDoesNotAcquireTableRights() throws Exception {
+    var mandate=view(call("issue",fileUnitCommand("CSV","table:0"),gateway,null));
+    assertThat(json.valueToTree(mandate).has("tableDiscoveryVersion")).isFalse();
+    var close=json.<ObjectNode>valueToTree(new Expire(mandate.mandateRef(),1,1,ANALYSIS,"CLOSED",random()));
+    assertThat(call("expire",close.put("tableDiscoveryVersion",1),gateway,null).code()).isEqualTo("MANDATE_BINDING_MISMATCH");
+    var request=json.<ObjectNode>valueToTree(admit(mandate));
+    for (String op:List.of("semantic.discovery.row-classes","semantic.discovery.assess","semantic.discovery.adopt"))
+      assertThat(call("admit",request.put("operation",op),gateway,null).code()).isEqualTo("OPERATION_DENIED");
   }
 
   @Test
@@ -587,6 +743,28 @@ class AnalysisMandatePostgresTest {
     assertThat(revoke(mandate).status()).isEqualTo(200);
     assertThat(db.sql("select actor_id from ouf_authorization.analysis_mandate_audit where outcome='REVOKED'")
         .query(String.class).single()).isEqualTo("authorized-operator");
+  }
+
+  @Test
+  void staleExternalProofNeverIdentifiesTheRevoker() throws Exception {
+    var mandate = issue();
+    when(rights.fetch(any(), anyLong(), anyLong(), eq("revoke"), isNull(), anyString()))
+        .thenAnswer(call -> stale(revoker("other-human", "ths-test", false)))
+        .thenAnswer(call -> stale(revoker("owner-test", "plan-client", false)));
+    for (int attempt = 0; attempt < 2; attempt++) {
+      var reply = revoke(mandate);
+      assertThat(reply.status()).isEqualTo(503);
+      assertThat(reply.code()).isEqualTo("RIGHTS_EVIDENCE_INVALID");
+    }
+    assertThat(db.sql("""
+        select count(*) from ouf_authorization.analysis_mandate_audit where actor_id in ('other-human','owner-test')
+          and outcome not in ('ISSUED','ADMITTED')
+        """).query(Long.class).single()).isZero();
+  }
+
+  private static Evidence stale(Evidence fresh) {
+    long past = System.nanoTime() - 1_000_000_000L;
+    return new Evidence(fresh.value(), fresh.observedAtMs(), fresh.observedAtMs() + 500, past, past);
   }
 
   private String publish(long version) {

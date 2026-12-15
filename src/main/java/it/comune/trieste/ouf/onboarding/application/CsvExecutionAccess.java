@@ -1,0 +1,267 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import static it.comune.trieste.ouf.onboarding.application.RowPeriodicGrant.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import it.comune.trieste.ouf.authorization.PrincipalContext;
+import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.*;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/** Resolve only metadata first. Every decision is made again under the policy and source fences. */
+@Service
+public class CsvExecutionAccess {
+  public static final String CANDIDATE="ouf.onboarding.lot-candidate.read", RUN="ouf.onboarding.lot-run.read";
+  private final JdbcClient db;
+  private final AuthorizationPolicyRegistry policies;
+  private final Optional<RowControlGateway> channel;
+  private final String reader,udp;
+
+  CsvExecutionAccess(JdbcClient db,AuthorizationPolicyRegistry policies,Optional<RowControlGateway> channel,
+      @Value("${ouf.onboarding.row-model.ingestion-client:}") String reader,
+      @Value("${ouf.onboarding.row-model.udp-client:}") String udp) {
+    this.db=db;
+    this.policies=policies;
+    this.channel=channel;
+    this.reader=reader;
+    this.udp=udp;
+  }
+
+  public boolean practice(String source) {
+    return db.sql("select exists(select from ouf_onboarding.csv_practice where source_id=:s)")
+        .param("s",source).query(Boolean.class).single();
+  }
+
+  public boolean protectedFile(String ref) {
+    return db.sql("select exists(select from ouf_onboarding.csv_practice where staging_ref=:r)")
+        .param("r",ref).query(Boolean.class).single();
+  }
+
+  private static void allow(boolean ok) {
+    if(!ok) throw new SecurityException();
+  }
+
+  private enum Selector {
+    SCOPE("x.scope_hash"), RUN("x.ingestion_run_id"), FILE("p.staging_ref"),
+    BUNDLE("x.facts::jsonb#>>'{scope,bundleRef}'"), PUBLICATION("x.publication_id");
+    final String column;
+    Selector(String column) { this.column=column; }
+  }
+
+  private record Evidence(String source,UUID publication,String phase,ObjectNode facts,ObjectNode candidate,
+                          ObjectNode pair,String staging,ObjectNode outcome) {}
+
+  private static ObjectNode document(Map<String,Object> row,String column) {
+    return parse(((String)row.get(column)).getBytes(StandardCharsets.UTF_8));
+  }
+
+  private Evidence resolve(PrincipalContext actor,String capability,Selector selector,Object key,boolean published) {
+    String tenant=actor.tenantId();
+    String client=actor.servicePrincipalId();
+    allow(!reader.isBlank() && !udp.isBlank() && !reader.equals(udp)
+        && (reader.equals(client) && !RUN.equals(capability)
+           || udp.equals(client) && Set.of(CANDIDATE,RUN,RowExchange.READ).contains(capability)));
+    var route=channel.orElseThrow(SecurityException::new);
+    var sources=db.sql("""
+        select p.source_id from ouf_onboarding.csv_practice p join ouf_onboarding.csv_execution x using(practice_id)
+        where p.tenant_id=:t and
+        """+selector.column+"=:key").param("t",tenant).param("key",key).query(String.class).list();
+    allow(sources.size()==1);
+    String source=sources.getFirst();
+    policies.requireExecution(actor,source,capability);
+    db.sql("select source_id from ouf_onboarding.source where source_id=:s for share")
+        .param("s",source).query(String.class).optional().orElseThrow(SecurityException::new);
+    String binding=route.csvProfile(tenant,source).binding();
+    // Do not rely on the query planner to order row locks or upgrade a shared version lock after x.
+    boolean writing=RowExchange.WRITE.equals(capability);
+    db.sql("""
+        select v.onboarding_version_id from ouf_onboarding.csv_practice p
+        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id
+        where p.tenant_id=:t and p.source_id=:s
+        """+(writing?"for update of v":"for share of v"))
+        .param("t",tenant).param("s",source).query(UUID.class).optional().orElseThrow(SecurityException::new);
+    var rows=db.sql("""
+        select x.*,o.artifact,o.outcome_hash,p.staging_ref,p.profile_id,a.content_hash,c.configuration_hash,d.decision_id,
+               pub.bundle::text live_bundle
+        from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
+        join ouf_onboarding.source s on s.source_id=p.source_id and s.status<>'DISABLED'
+          and s.owner_ref=p.subject_id and s.metadata->>'managedTenantId'=p.tenant_id
+          and s.metadata->>'managedFileAssetId'=p.asset_id::text and s.metadata->>'fileProfileId'=p.profile_id::text
+        join ouf_onboarding.managed_file_asset a on a.asset_id=p.asset_id and a.status='PROFILED'
+          and a.staging_ref=p.staging_ref and a.tenant_id=p.tenant_id and a.uploaded_by=p.subject_id
+          and a.content_hash=p.source_document::jsonb#>>'{observed,fileHash}' and a.content_hash=s.metadata->>'contentHash'
+        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id and v.source_id=p.source_id
+        join ouf_onboarding.csv_transition t on t.practice_id=p.practice_id and t.version=v.lock_version and t.phase='APPROVED'
+        join ouf_onboarding.csv_review r on r.practice_id=p.practice_id and r.challenge_id=x.challenge_id and r.revision=t.revision
+        join ouf_onboarding.approval_challenge c on c.challenge_id=r.challenge_id and c.status='CONFIRMED'
+        join ouf_onboarding.approval_decision d on d.challenge_id=c.challenge_id and d.decision='APPROVE'
+          and d.onboarding_version_id=x.practice_id and d.target_hash=c.configuration_hash and d.config_revision=r.review_version
+        left join ouf_onboarding.row_lot_outcome o on o.receipt_id=x.receipt_id
+        left join ouf_onboarding.published_configuration pub on pub.publication_id=x.publication_id
+          and pub.source_id=p.source_id and pub.onboarding_version_id=x.practice_id and pub.active
+        where p.source_id=:s and p.tenant_id=:t and x.binding=:b and x.incident is null
+          and x.started_at+interval '24 hours'>clock_timestamp()
+          and (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp()
+          and (x.pair is null or (x.pair::jsonb#>>'{grant,expiresAt}')::timestamptz>clock_timestamp())
+          and ((not :published and v.state='DRAFT' and x.phase in ('PREFLIGHT','CHECKING'))
+            or (v.state='ACTIVE' and v.configuration_hash=d.target_hash and pub.active and exists(
+              select from ouf_onboarding.row_mapping_bundle b where b.publication_id=x.publication_id
+              and b.tenant_id=:t and b.source_id=:s and b.bundle_ref=x.facts::jsonb#>>'{scope,bundleRef}'
+              and b.bundle_hash=x.facts::jsonb->>'bundleHash')))
+          and ouf_onboarding.row_withdrawal_head(:t,:s)=0
+          and not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=x.facts::jsonb#>>'{scope,bundleRef}')
+          and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s)
+          and not exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=:s and not allowed)
+          and not exists(select from ouf_onboarding.row_lot_conflict k join ouf_onboarding.row_lot_outcome o using(lot_key)
+                         where o.receipt_id=x.receipt_id)
+          and
+        """+selector.column+"=:key "+(writing
+             ? "for update of x for share of c,a" : "for share of x,c,a"))
+        .param("s",source).param("t",tenant).param("b",binding)
+        .param("published",published).param("key",key).query().listOfRows();
+    allow(rows.size()==1);
+    var row=rows.getFirst();
+    var check=document(row,"candidate");
+    var facts=document(row,"facts");
+    var staging=(String)row.get("staging_ref");
+    allow(source.equals(facts.at("/scope/sourceId").textValue()) && tenant.equals(facts.at("/scope/tenant").textValue())
+        && hash(facts.get("scope")).equals("sha256:"+row.get("scope_hash"))
+        && row.get("practice_id").toString().equals(check.at("/mapping/onboardingVersionId").textValue())
+        && row.get("decision_id").toString().equals(check.at("/evidence/nativeDecision/decisionId").textValue())
+        && row.get("configuration_hash").equals(check.at("/mapping/configurationHash").textValue())
+        && row.get("content_hash").equals(check.at("/asset/fileHash").textValue())
+        && row.get("profile_id").toString().equals(check.at("/asset/unitProfileRef/profileId").textValue())
+        && (row.get("live_bundle")==null || document(row,"live_bundle").equals(check.get("publication"))));
+    verifyCandidate(check,facts,staging);
+    ObjectNode pair=null;
+    if(row.get("pair")!=null) {
+      pair=document(row,"pair");
+      verifyPair(row,check,facts,pair);
+    }
+    String phase=(String)row.get("phase");
+    ObjectNode outcome=null;
+    if(pair!=null) {
+      allow(RowCsvFlow.admits(phase,true,row.get("receipt_id")!=null));
+      if(row.get("receipt_id")!=null) {
+        outcome=document(row,"artifact");
+        verifyOutcome(phase,pair,outcome,(String)row.get("outcome_hash"));
+      }
+    }
+    return new Evidence(source,(UUID)row.get("publication_id"),phase,facts,check,pair,staging,outcome);
+  }
+
+  static void verifyOutcome(String phase,ObjectNode pair,ObjectNode outcome,String digest) {
+    var unsigned=outcome.deepCopy();
+    allow(pair.at("/command/lot").equals(outcome.get("lot"))
+        && ("BLOCKED".equals(phase)?"BLOCKED":"COMPLETE").equals(text(outcome,"status"))
+        && digest.equals(text(outcome,"outcomeHash")));
+    unsigned.remove("outcomeHash");
+    allow(digest.equals(hash(unsigned)));
+  }
+
+  static void verifyCandidate(ObjectNode check,ObjectNode facts,String ref) {
+    allow("CSV".equals(check.at("/mapping/source/mode").textValue())
+        && hash(check).equals(text(facts,"candidateHash")) && hash(check.required("evidence")).equals(text(facts,"evidenceHash"))
+        && facts.required("scope").equals(check.at("/mapping/scope"))
+        && facts.required("bundleHash").equals(check.at("/mapping/bundleHash"))
+        && ref.equals(check.at("/publication/extractionProfile/runtime/stagingRef").textValue())
+        && check.at("/asset/fileHash").equals(check.at("/publication/extractionProfile/runtime/contentHash")));
+  }
+
+  private void verifyPair(Map<String,Object> row,ObjectNode check,ObjectNode facts,ObjectNode pair) {
+    var grant=(ObjectNode)pair.required("grant");
+    var until=instant(grant,"expiresAt");
+    var proofs=document(row,"proofs").required("items");
+    allow(row.get("publication_id").toString().equals(text(grant,"publicationId"))
+        && row.get("ingestion_run_id").toString().equals(grant.at("/lot/ingestionRunId").textValue())
+        && pair.equals(RowCsvGrant.pair(facts,document(row,"request_body"),check,proofs,
+            (ObjectNode)grant.required("events"),until,Instant.now())));
+    String ref=text(facts.get("scope"),"bundleRef");
+    var live=db.sql("""
+        select event_id from ouf_onboarding.row_live_decision e where e.bundle_ref=:ref and e.fresh_until>=:until
+          and (e.operation='PUBLISH' or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:i as text))::text
+              or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:u as text))::text)
+          and exists(select from ouf_onboarding.row_control_delivery d where d.event_id=e.event_id and recipient='UDP' and state='ACK')
+        """).param("ref",ref).param("until",java.sql.Timestamp.from(until)).param("i",reader).param("u",udp)
+        .query(UUID.class).list();
+    allow(live.size()==3);
+    var votes=db.sql("select producer,decision from ouf_onboarding.csv_assent where practice_id=:p")
+        .param("p",row.get("practice_id")).query().listOfRows();
+    allow(votes.size()==2);
+    for(var vote:votes) {
+      String role=(String)vote.get("producer");
+      var events=grant.get("events").required(role);
+      allow(live.contains(uuid(text(events.required(events.size()-1),"eventId"))) &&
+          document(vote,"decision").equals(RowIngestionDecision.response(grant,role,true)));
+    }
+  }
+
+  private static long deadline(Evidence e) {
+    var now=Instant.now();
+    var until=instant(e.pair==null?e.facts:e.pair.required("grant"),"expiresAt");
+    allow(until.isAfter(now));
+    return Math.min(until.toEpochMilli(),now.toEpochMilli()+30000);
+  }
+
+  @Transactional public ObjectNode candidate(PrincipalContext actor,ObjectNode body) {
+    fields(body,Set.of("scope","candidateHash","evidenceHash"));
+    var e=resolve(actor,CANDIDATE,Selector.SCOPE,hash(body.required("scope")).substring(7),false);
+    allow(!"BLOCKED".equals(e.phase));
+    for(String k:List.of("scope","candidateHash","evidenceHash")) allow(e.facts.required(k).equals(body.get(k)));
+    return body.deepCopy().put("contract","ouf.lot-candidate.v1").put("mode","CSV").put("state","APPROVED")
+        .put("validUntil",deadline(e));
+  }
+
+  @Transactional public ObjectNode run(PrincipalContext actor,ObjectNode body) {
+    fields(body,Set.of("ingestionRunId","sourceId","operation"));
+    String op=text(body,"operation");
+    allow(Set.of("RAW","HANDOFF","OUTCOME","PROMOTE").contains(op));
+    var e=resolve(actor,RUN,Selector.RUN,uuid(text(body,"ingestionRunId")),true);
+    allow(e.source.equals(text(body,"sourceId")) && e.pair!=null);
+    RowCsvFlow.requireRun(e.phase,RowCsvFlow.Operation.valueOf(op),e.outcome);
+    var grant=e.pair.get("grant");
+    return body.deepCopy().put("contract","ouf.lot-run.v1").put("mode","CSV").put("state","ACTIVE")
+        .put("grantHash",hash(grant)).put("publicationId",e.publication.toString())
+        .put("lotId",text(grant.get("lot"),"lotId")).put("bundleRef",text(grant.get("scope"),"bundleRef"))
+        .put("validUntil",deadline(e));
+  }
+
+  @Transactional public String file(PrincipalContext actor,String ref) {
+    var e=resolve(actor,RowCsvGrant.CONTENT,Selector.FILE,ref,true);
+    allow(e.pair!=null && e.staging.equals(ref));
+    RowCsvFlow.requireRun(e.phase,RowCsvFlow.Operation.RAW,e.outcome);
+    deadline(e);
+    return text(e.candidate.get("asset"),"fileHash");
+  }
+
+  @Transactional public String grant(PrincipalContext actor,ObjectNode request) {
+    var e=resolve(actor,"ouf.onboarding.lot-grant.request",Selector.PUBLICATION,uuid(text(request,"publicationId")),true);
+    allow(e.facts.get("scope").equals(request.at("/lot/scope")));
+    return e.source;
+  }
+
+  @Transactional public String decision(PrincipalContext actor,String role,String digest) {
+    var e=resolve(actor,"ouf."+role.toLowerCase(Locale.ROOT)+".ingestion-decision.read",Selector.SCOPE,digest,true);
+    RowCsvFlow.requirePermission(e.phase,RowCsvFlow.Operation.RECONCILE);
+    allow(e.pair!=null);
+    return e.source;
+  }
+
+  @Transactional public void publication(PrincipalContext actor,String source,String ref,String cap) {
+    var e=resolve(actor,cap,Selector.BUNDLE,ref,true);
+    // A blocking outcome may still need the receipt for an identical delivery.
+    allow(e.source.equals(source) && (!"BLOCKED".equals(e.phase) || RowExchange.WRITE.equals(cap) && e.pair!=null));
+  }
+
+  @Transactional public void outcome(PrincipalContext actor,JsonNode lot) {
+    var e=resolve(actor,RowExchange.WRITE,Selector.RUN,uuid(text(lot,"ingestionRunId")),true);
+    allow(e.pair!=null && lot.equals(e.pair.at("/command/lot")));
+    RowCsvFlow.requireRun(e.phase,RowCsvFlow.Operation.OUTCOME,e.outcome);
+  }
+}

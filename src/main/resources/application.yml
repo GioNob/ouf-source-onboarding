@@ -16,11 +16,29 @@ management:
 ouf:
   onboarding:
     row-control:
+      csv-gateway-cert-sha256: ${OUF_ONB_ROW_CONTROL_CSV_GATEWAY_CERT_SHA256:}
       enabled: ${OUF_ONB_ROW_CONTROL_ENABLED:false}
       routes-file: ${OUF_ONB_ROW_CONTROL_ROUTES_FILE:}
       poll-ms: ${OUF_ONB_ROW_CONTROL_POLL_MS:1000}
     row-model:
       v2-enabled: ${OUF_ONB_ROW_MODEL_V2_ENABLED:false}
+      csv-max-bytes: ${OUF_ONB_ROW_MODEL_CSV_MAX_BYTES:10485760}
+      csv-max-rows: ${OUF_ONB_ROW_MODEL_CSV_MAX_ROWS:10000}
+      csv-max-cells: ${OUF_ONB_ROW_MODEL_CSV_MAX_CELLS:2000000}
+      csv-page-rows: ${OUF_ONB_ROW_MODEL_CSV_PAGE_ROWS:512}
+      csv-page-bytes: ${OUF_ONB_ROW_MODEL_CSV_PAGE_BYTES:2097152}
+      csv-schema-version: ${OUF_ONB_ROW_MODEL_CSV_SCHEMA_VERSION:}
+      csv-policy-version: ${OUF_ONB_ROW_MODEL_CSV_POLICY_VERSION:}
+      csv-eligible-from: ${OUF_ONB_ROW_MODEL_CSV_ELIGIBLE_FROM:}
+      ingestion-readers: ${OUF_ONB_ROW_MODEL_INGESTION_READERS:}
+      udp-readers: ${OUF_ONB_ROW_MODEL_UDP_READERS:}
+      catalog-token-file: ${OUF_ONB_ROW_MODEL_CATALOG_TOKEN_FILE:}
+      assess-token-file: ${OUF_ONB_ROW_MODEL_ASSESS_TOKEN_FILE:}
+      assess-token-directory: ${OUF_ONB_ROW_MODEL_ASSESS_TOKEN_DIRECTORY:}
+      workload-client: ${OUF_ONB_ROW_MODEL_WORKLOAD_CLIENT:}
+      gateway-audience: ${OUF_ONB_ROW_MODEL_GATEWAY_AUDIENCE:}
+      gateway-issuer: ${OUF_ONB_ROW_MODEL_GATEWAY_ISSUER:}
+      issuer-public-key: ${OUF_ONB_ROW_MODEL_ISSUER_PUBLIC_KEY:}
       ingestion-client: ${OUF_ONB_ROW_MODEL_INGESTION_CLIENT:}
       udp-client: ${OUF_ONB_ROW_MODEL_UDP_CLIENT:}
       ingestion-check-url: ${OUF_ONB_ROW_MODEL_INGESTION_CHECK_URL:}
@@ -31,6 +49,7 @@ ouf:
       semantic-client: ${OUF_ONB_ROW_MODEL_SEMANTIC_CLIENT:}
       workload-tenant: ${OUF_ONB_ROW_MODEL_WORKLOAD_TENANT:}
       catalog-url: ${OUF_ONB_ROW_MODEL_CATALOG_URL:}
+      terms-url: ${OUF_ONB_ROW_MODEL_TERMS_URL:}
       assess-url: ${OUF_ONB_ROW_MODEL_ASSESS_URL:}
       token-file: ${OUF_ONB_ROW_MODEL_TOKEN_FILE:}
       profiles-file: ${OUF_ONB_ROW_MODEL_PROFILES_FILE:}

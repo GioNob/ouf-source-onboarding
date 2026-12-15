@@ -1,0 +1,20 @@
+[
+  {
+    "ownerRef": "semantic",
+    "descriptor": {
+      "capabilityId": "ouf.semantic.discovery.row-classes",
+      "operation": "READ",
+      "requiredScope": "ouf.semantic.discovery",
+      "allowedActors": ["HUMAN"]
+    }
+  },
+  {
+    "ownerRef": "semantic",
+    "descriptor": {
+      "capabilityId": "ouf.semantic.discovery.assess",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.semantic.discovery",
+      "allowedActors": ["HUMAN"]
+    }
+  }
+]

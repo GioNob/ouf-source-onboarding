@@ -14,19 +14,29 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @ConditionalOnProperty(name={"ouf.onboarding.row-model.enabled","ouf.onboarding.row-model.v2-enabled"},havingValue="true")
 class RowExchangeApi {
+  @org.springframework.beans.factory.annotation.Autowired private CsvBinding binding;
   private final RowExchange exchange;
   RowExchangeApi(RowExchange exchange) { this.exchange=exchange; }
 
   @GetMapping(value="/api/internal/v1/onboarding/mapping-bundles/resolve",produces=MediaType.APPLICATION_JSON_VALUE)
-  ResponseEntity<?> resolve(HttpServletRequest request,@RequestParam String bundleRef) {
+  ResponseEntity<?> resolve(HttpServletRequest request,@RequestParam(required=false) String bundleRef) {
+    bind(request,bundleRef,"ouf.onboarding.configuration.read");
     return ResponseEntity.ok().cacheControl(CacheControl.noStore())
         .body(exchange.resolve(ServletAuthorization.principal(request).context(),bundleRef));
   }
 
   @GetMapping(value="/api/internal/v1/onboarding/mapping-evidence/resolve",produces=MediaType.APPLICATION_JSON_VALUE)
-  ResponseEntity<?> evidence(HttpServletRequest request,@RequestParam String bundleRef) {
+  ResponseEntity<?> evidence(HttpServletRequest request,@RequestParam(required=false) String bundleRef) {
+    bind(request,bundleRef,"ouf.onboarding.mapping-evidence.read");
     return ResponseEntity.ok().cacheControl(CacheControl.noStore())
         .body(exchange.evidence(ServletAuthorization.principal(request).context(),bundleRef));
+  }
+
+  private void bind(HttpServletRequest request,String ref,String cap) {
+    String claim=binding.source(request,cap);
+    if(!CsvBinding.singleParameter(request,"bundleRef",ref)
+        || claim==null && request.getHeader("Idempotency-Key")!=null) throw new SecurityException();
+    exchange.bind(ServletAuthorization.principal(request).context(),ref,claim,cap);
   }
 
   @PostMapping(value="/api/internal/v1/onboarding/lot-outcomes",consumes=MediaType.APPLICATION_JSON_VALUE,
@@ -34,6 +44,17 @@ class RowExchangeApi {
   ResponseEntity<?> receive(HttpServletRequest request) throws IOException {
     var actor=ServletAuthorization.principal(request).context();
     var event=RowModelService.request(request.getInputStream().readNBytes(2*1024*1024+1));
+    var keys=java.util.Collections.list(request.getHeaders("Idempotency-Key"));
+    var source=event.at("/lot/scope/sourceId").asText();
+    var claim=binding.source(request,"ouf.onboarding.lot-outcome.write");
+    if((claim==null)!=exchange.csvExecution(actor.tenantId(),source) || claim!=null && !claim.equals(source))
+      throw new SecurityException();
+    if(claim==null) {
+      if(keys.size()!=1 || !keys.getFirst().equals(event.path("outcomeHash").textValue()) || request.getQueryString()!=null)
+        throw new IllegalArgumentException("ROW_IDEMPOTENCY");
+      if(!actor.tenantId().equals(event.at("/lot/scope/tenant").textValue()) || !actor.scopes().equals(java.util.Set.of("ouf.onboarding.lot-outcome.write")))
+        throw new SecurityException();
+    }
     var receipt=exchange.receive(actor,event);
     if (receipt==null) return ResponseEntity.status(HttpStatus.CONFLICT).cacheControl(CacheControl.noStore()).build();
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(receipt);

@@ -46,7 +46,9 @@ public class PermissionDelegationVerifier {
  }
  /** Source API owner routes (ouf.source-api.v1 §7): their own purpose and MAC domain, bound to path, capability and body. */
  public Delegated verifySourceApi(String proof,String path,String capability,byte[] body){
-  return verifyBound(proof,path,capability,body,"source-api-owner","ouf-source-api-owner-v1.",DEFAULT_MAX_BODY_BYTES);
+  int limit="/api/internal/v2/onboarding/row-model/propose".equals(path)
+      && "ouf.managed-source.onboarding.review.prepare".equals(capability)?2*1024*1024:DEFAULT_MAX_BODY_BYTES;
+  return verifyBound(proof,path,capability,body,"source-api-owner","ouf-source-api-owner-v1.",limit);
  }
  /** A distinct MAC domain prevents JSON-command receipts from authorizing a CSV stream. */
  public DelegatedUpload verifyManagedUpload(String proof,String path,String contentType){
@@ -93,15 +95,31 @@ public class PermissionDelegationVerifier {
   }catch(Exception e){throw denied();}
  }
  private Delegated verifyBound(String proof,String path,String capability,byte[] body,String purpose,String macDomain,int maxBodyBytes){
+  return verifyBound(proof,path,capability,body,purpose,macDomain,maxBodyBytes,"POST",capability);
+ }
+ public PrincipalContext verifyCsvGet(String proof,String target){
+  if(target==null)throw denied();
+  String pin=it.comune.trieste.ouf.onboarding.application.RowCsvPractice.PIN;
+  int query=target.indexOf('?');
+  // The receipt binds the service operation. Only these two reads use a different HUMAN scope.
+  String humanScope=switch(query<0?target:target.substring(0,query)){
+   case RowModelApi.PIN_PATH,RowModelApi.SOURCE_PATH -> "ouf.managed-source.preview";
+   default -> pin;
+  };
+  var delegated=verifyBound(proof,target,pin,new byte[0],"source-api-owner","ouf-source-api-owner-v1.",0,"GET",humanScope);
+  if(delegated.idempotencyKey()!=null)throw denied();
+  return delegated.principal();
+ }
+ private Delegated verifyBound(String proof,String path,String capability,byte[] body,String purpose,String macDomain,int maxBodyBytes,String method,String humanScope){
   try{
    if(key.length!=64||issuer.isBlank()||audience.isBlank()||proof==null||proof.length()>16384||body.length>maxBodyBytes)throw denied();
    var parts=proof.split("\\.",-1);if(parts.length!=2||!parts[0].matches("[A-Za-z0-9_-]+")||!parts[1].matches("[A-Za-z0-9_-]+"))throw denied();
    var mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(key,"HmacSHA256"));
    if(!MessageDigest.isEqual(mac.doFinal((macDomain+parts[0]).getBytes(StandardCharsets.US_ASCII)),Base64.getUrlDecoder().decode(parts[1])))throw denied();
    var r=json.readValue(Base64.getUrlDecoder().decode(parts[0]),Receipt.class);var now=Instant.now().getEpochSecond();
-   if(r.v()!=1||!purpose.equals(r.purpose())||!"POST".equals(r.method())||!path.equals(r.path())||!capability.equals(r.capability())||r.iat()>now||r.exp()<=now||r.exp()<=r.iat()||r.exp()-r.iat()>30||!issuer.equals(r.issuer())||!audience.equals(r.audience())||!workload.equals(r.workload())||!HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(body)).equals(r.bodyHash()))throw denied();
+   if(r.v()!=1||!purpose.equals(r.purpose())||!method.equals(r.method())||!path.equals(r.path())||!capability.equals(r.capability())||r.iat()>now||r.exp()<=now||r.exp()<=r.iat()||r.exp()-r.iat()>30||!issuer.equals(r.issuer())||!audience.equals(r.audience())||!workload.equals(r.workload())||!HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(body)).equals(r.bodyHash()))throw denied();
    var roles=new TreeSet<String>();if(r.roles()!=null&&!r.roles().isEmpty())for(String role:r.roles().split(" ",-1)){if(!BootstrapAdministrator.validRole(role)||!roles.add(role)||roles.size()>32)throw denied();}
-   if(r.scope()==null||r.scope().length()>8192)throw denied();var scopes=new HashSet<>(Arrays.asList(r.scope().split(" +")));if(!scopes.contains(capability))throw denied();
+   if(r.scope()==null||r.scope().length()>8192)throw denied();var scopes=new HashSet<>(Arrays.asList(r.scope().split(" +")));if(!scopes.contains(humanScope))throw denied();
    return new Delegated(new PrincipalContext(r.subject(),r.tenant(),PrincipalContext.ActorType.HUMAN,r.workload(),r.acr(),r.issuer(),r.audience(),scopes,new PrincipalContext.IdentityClaims(roles,r.acr(),Set.of(),null)),r.idempotencyKey());
   }catch(Exception e){throw denied();}
  }

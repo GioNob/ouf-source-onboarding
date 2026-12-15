@@ -38,7 +38,7 @@ final class RowDelivery {
     Transient(int seconds) { retryAfter=seconds; }
   }
 
-  record Claim(UUID event,String recipient,UUID fence,int attempt,boolean replay,ObjectNode body,String digest,String route) {}
+  record Claim(UUID event,String recipient,UUID fence,int attempt,boolean replay,boolean csv,ObjectNode body,String digest,String route) {}
 
   private static Claim claim(ResultSet r,int index) throws SQLException {
     var id=r.getObject("event_id",UUID.class);
@@ -51,7 +51,7 @@ final class RowDelivery {
           && r.getString("bundle_ref").equals(body.path("bundleRef").textValue()),"ROW_DRIFT");
     } else body=control(r);
     return new Claim(id,r.getString("recipient"),r.getObject("fence",UUID.class),
-        r.getInt("attempts"),r.getInt("attempts")>1 || r.getLong("session_no")>0,body,r.getString("body_hash"),r.getString("route_hash"));
+        r.getInt("attempts"),r.getInt("attempts")>1 || r.getLong("session_no")>0,r.getBoolean("csv"),body,r.getString("body_hash"),r.getString("route_hash"));
   }
 
   static ObjectNode control(ResultSet r) throws SQLException {
@@ -78,6 +78,8 @@ final class RowDelivery {
               or ouf_onboarding.row_lot_ready(e.bundle_ref,:reader))
           order by
         """:"""
+            and (d.recipient<>'INGESTION_RUNTIME' or e.operation<>'PUBLISH' or not exists(
+              select from ouf_onboarding.csv_publish_wait where publication_id=e.event_id))
             and (e.operation='WITHDRAW' or (e.config_revision is not null and e.withdrawal_head is not null
                  and e.fresh_until is not null))
             and (e.sequence=1 or (not e.allowed and e.operation<>'WITHDRAW')
@@ -107,7 +109,9 @@ final class RowDelivery {
             and attempts<128 and (first_at is null or first_at+interval '24 hours'>clock_timestamp()+interval '60 seconds')
           returning d.*
         )
-        select s.*,e.* %s from sending s join %s e using(event_id)
+        select s.*,e.* %s, exists(select from ouf_onboarding.csv_practice p
+          where p.source_id=e.source_id and p.tenant_id=e.tenant_id) csv
+        from sending s join %s e using(event_id)
         """.formatted(source,filter,lot?"":", null::text payload",source)).param("recipient",recipient);
     if (lot) statement.param("reader",reader);
     return statement.query(RowDelivery::claim).optional();
@@ -133,6 +137,14 @@ final class RowDelivery {
           && (c.digest==null || digest.equals(c.digest) && route.equals(c.route)),"ROW_DRIFT");
       if (fenced(c,"update {queue} set body_hash=:digest,route_hash=:route")
           .param("digest",digest).param("route",route).update()!=1) return true;
+      // A crash between recording the fact and settling the lease needs no remote replay.
+      if(c.csv && c.replay) {
+        var saved=receipt(c,digest);
+        if(saved.isPresent()) {
+          settle(c,saved.get(),true);
+          return true;
+        }
+      }
       // A lookup is read-only even when the original authority is no longer live.
       boolean lookup=c.replay || !current(c);
       if (lookup) {
@@ -146,32 +158,49 @@ final class RowDelivery {
             return true;
           }
         } else {
-          verifyAck(ack,c.event,digest);
-          require(ack.get("duplicate").booleanValue(),"ROW_ACK");
-          acknowledge(c,ack,true);
+          acknowledge(c,ack,digest,true);
           return true;
         }
       }
       if (!channel.authorized(c.body.deepCopy())) throw new SecurityException();
       ack=channel.dispatch(c.body.deepCopy(),recipient,()->current(c));
-      verifyAck(ack,c.event,digest);
-      // A late positive can only settle through lookup, never restore its authority.
-      if (!current(c)) {
-        fenced(c,"update {queue} set state='PAUSED',reason='LOOKUP_REQUIRED',fence=null").update();
-        return true;
-      }
-    } catch (Transient outage) {
-      pause(c,outage.retryAfter);
-      return true;
+      acknowledge(c,ack,digest,false);
     } catch (RuntimeException invalid) {
-      pause(c,-1);
+      var delay=RowCsvPractice.retryDelay(invalid);
+      pause(c,delay==null?-1:(int)Math.min(86400,delay.toSeconds()));
       return true;
     }
-    acknowledge(c,ack,false);
     return true;
   }
 
-  private void acknowledge(Claim c,ObjectNode ack,boolean recovered) {
+  private Optional<ObjectNode> receipt(Claim c,String digest) {
+    return db.sql("""
+        select receipt_ref,duplicate from ouf_onboarding.csv_delivery_receipt
+        where event_id=:e and recipient=:r and body_hash=:h
+        """).param("e",c.event).param("r",c.recipient).param("h",digest)
+        .query((r,i)->JSON.createObjectNode().put("receiptRef",r.getString(1)).put("duplicate",r.getBoolean(2))).optional();
+  }
+
+  private void acknowledge(Claim c,ObjectNode ack,String digest,boolean recovered) {
+    verifyAck(ack,c.event,digest);
+    require(!recovered || ack.get("duplicate").booleanValue(),"ROW_ACK");
+    if(c.csv) {
+      // Autocommit before any fence check. The first verified receipt survives withdrawal,
+      // expiry and a late worker. A later duplicate cannot replace its reference.
+      int inserted=db.sql("""
+          insert into ouf_onboarding.csv_delivery_receipt(event_id,recipient,body_hash,receipt_ref,duplicate)
+          values(:e,:r,:h,:ref,:dup) on conflict do nothing
+          """).param("e",c.event).param("r",c.recipient).param("h",digest)
+          .param("ref",ack.get("receiptRef").asText()).param("dup",ack.get("duplicate").booleanValue()).update();
+      if(inserted==0) require(receipt(c,digest).orElseThrow().get("receiptRef").equals(ack.get("receiptRef")),"ROW_ACK");
+    } else if(!recovered && !current(c)) {
+      fenced(c,"update {queue} set state='PAUSED',reason='LOOKUP_REQUIRED',fence=null").update();
+      return;
+    }
+    settle(c,ack,recovered);
+  }
+
+  private void settle(Claim c,ObjectNode ack,boolean recovered) {
     fenced(c,"""
         update {queue} set state='ACK',recovered=:recovered,fence=null,reason=null,
           ack_at=clock_timestamp(),duplicate=:dup,receipt_ref=:ref

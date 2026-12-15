@@ -16,31 +16,77 @@ import org.springframework.web.server.ResponseStatusException;
 public class RuntimePublicationApi {
   @org.springframework.beans.factory.annotation.Autowired(required=false)
   private it.comune.trieste.ouf.onboarding.application.RowExchange rowExchange;
+  @org.springframework.beans.factory.annotation.Autowired private CsvBinding binding;
+  @org.springframework.beans.factory.annotation.Autowired private it.comune.trieste.ouf.onboarding.application.CsvExecutionAccess access;
+  private static final String READ="ouf.onboarding.configuration.read";
   private final JdbcClient db;private final RuntimePublicationEnvelope envelopes;private final String tenant;
   public RuntimePublicationApi(JdbcClient db,RuntimePublicationEnvelope envelopes){this.db=db;this.envelopes=envelopes;this.tenant=envelopes.tenant();}
   @GetMapping(produces=MediaType.APPLICATION_JSON_VALUE) public byte[] page(@RequestParam(defaultValue="") String after,@RequestParam(defaultValue="20") int limit,HttpServletRequest request){
+    if(request.getHeader(CsvBinding.HEADER)!=null) throw denied();
     OwnerAuthorization owner=authorize(request,null);if(limit<1||limit>20||after.length()>160)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"ONB_PUBLICATION_PAGE_INVALID");
-    var rows=db.sql("select p.publication_id,p.source_id,p.onboarding_version_id,p.bundle_version,p.checksum,p.bundle::text bundle,s.status source_status,(select b.bundle_ref from ouf_onboarding.row_mapping_bundle b where b.publication_id=p.publication_id) mapping_ref from ouf_onboarding.published_configuration p join ouf_onboarding.source s using(source_id) where p.active=true and p.source_id>:after order by p.source_id limit :limit").param("after",after).param("limit",limit).query().listOfRows();
+    var rows=db.sql("select p.publication_id,p.source_id,p.onboarding_version_id,p.bundle_version,p.checksum,p.bundle::text bundle,s.status source_status,(select b.bundle_ref from ouf_onboarding.row_mapping_bundle b where b.publication_id=p.publication_id) mapping_ref from ouf_onboarding.published_configuration p join ouf_onboarding.source s using(source_id) where p.active=true and not exists(select from ouf_onboarding.csv_practice c where c.source_id=p.source_id) and p.source_id>:after order by p.source_id limit :limit").param("after",after).param("limit",limit).query().listOfRows();
     var items=new ArrayList<Map<String,Object>>();for(var row:rows){require(owner,String.valueOf(row.get("source_id")));items.add(envelope(row,owner));}
     return envelopes.encodePage(items,rows.size()==limit?String.valueOf(rows.getLast().get("source_id")):"");
   }
   @GetMapping(value="/{sourceId}/active",produces=MediaType.APPLICATION_JSON_VALUE) public byte[] active(@PathVariable String sourceId,HttpServletRequest request){
-    var owner=authorize(request,sourceId);var row=db.sql("select p.publication_id,p.source_id,p.onboarding_version_id,p.bundle_version,p.checksum,p.bundle::text bundle,s.status source_status,(select b.bundle_ref from ouf_onboarding.row_mapping_bundle b where b.publication_id=p.publication_id) mapping_ref from ouf_onboarding.published_configuration p join ouf_onboarding.source s using(source_id) where p.active=true and p.source_id=:source").param("source",sourceId).query().listOfRows().stream().findFirst().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND,"ONB_ACTIVE_PUBLICATION_NOT_FOUND"));return envelopes.encode(envelope(row,owner));
+    var owner=bound(request,sourceId,null);
+    var row=db.sql("select p.publication_id,p.source_id,p.onboarding_version_id,p.bundle_version,p.checksum,p.bundle::text bundle,s.status source_status,(select b.bundle_ref from ouf_onboarding.row_mapping_bundle b where b.publication_id=p.publication_id) mapping_ref from ouf_onboarding.published_configuration p join ouf_onboarding.source s using(source_id) where p.active=true and p.source_id=:source").param("source",sourceId).query().listOfRows().stream().findFirst().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND,"ONB_ACTIVE_PUBLICATION_NOT_FOUND"));return envelopes.encode(envelope(row,owner));
   }
-  @GetMapping(value="/resolve",produces=MediaType.APPLICATION_JSON_VALUE) public byte[] resolve(@RequestParam String bundleRef,HttpServletRequest request){
-    var owner=authorize(request,null);
-    if(bundleRef.isBlank()||bundleRef.length()>2048)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"ONB_PUBLICATION_REF_INVALID");
+  @GetMapping(value="/resolve",produces=MediaType.APPLICATION_JSON_VALUE) public byte[] resolve(@RequestParam(required=false) String bundleRef,HttpServletRequest request){
+    if(!CsvBinding.singleParameter(request,"bundleRef",bundleRef)) throw denied();
+    if(bundleRef.length()>2048)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"ONB_PUBLICATION_REF_INVALID");
+    var owner=bound(request,null,bundleRef);
     var rows=db.sql("select p.publication_id,p.source_id,p.onboarding_version_id,p.bundle_version,p.checksum,p.bundle::text bundle,s.status source_status,(select b.bundle_ref from ouf_onboarding.row_mapping_bundle b where b.publication_id=p.publication_id) mapping_ref from ouf_onboarding.published_configuration p join ouf_onboarding.source s using(source_id) where (p.bundle->>'bundleId')||':'||(p.bundle->>'bundleVersion')||':'||p.checksum=:ref limit 2").param("ref",bundleRef).query().listOfRows();
     if(rows.size()!=1)throw new ResponseStatusException(HttpStatus.NOT_FOUND,"ONB_EXACT_PUBLICATION_NOT_FOUND");
-    require(owner,String.valueOf(rows.getFirst().get("source_id")));return envelopes.encode(envelope(rows.getFirst(),owner));
+    if(!access.practice((String)rows.getFirst().get("source_id"))) require(owner,String.valueOf(rows.getFirst().get("source_id")));
+    return envelopes.encode(envelope(rows.getFirst(),owner));
   }
+  private static ResponseStatusException denied() {
+    return new ResponseStatusException(HttpStatus.FORBIDDEN,"ONB_RUNTIME_PUBLICATION_DENIED");
+  }
+
+  private OwnerAuthorization bound(HttpServletRequest request,String source,String ref) {
+    try {
+      boolean csv=request.getHeader(CsvBinding.HEADER)!=null;
+      if(csv) {
+        binding.csv(request,READ);
+        if(request.getHeader("Idempotency-Key")!=null || ref==null &&
+            (request.getQueryString()!=null || !request.getParameterMap().isEmpty())) throw denied();
+      }
+      var rows=db.sql("""
+          select p.source_id,b.bundle_ref from ouf_onboarding.published_configuration p
+          left join ouf_onboarding.row_mapping_bundle b on b.publication_id=p.publication_id
+          where
+          """+(source!=null?"p.active and p.source_id=:value":
+          "(p.bundle->>'bundleId')||':'||(p.bundle->>'bundleVersion')||':'||p.checksum=:value")+" limit 2")
+          .param("value",source!=null?source:ref).query().listOfRows();
+      if(rows.size()>1) throw denied();
+      if(rows.isEmpty() || rows.getFirst().get("bundle_ref")==null) {
+        if(csv || !rows.isEmpty() && access.practice((String)rows.getFirst().get("source_id")))
+          throw denied();
+        return authorize(request,source);
+      }
+      String resolved=(String)rows.getFirst().get("source_id");
+      String mapped=(String)rows.getFirst().get("bundle_ref");
+      String claim=csv?null:binding.source(request,READ);
+      if(ref!=null && !ref.equals(mapped)) throw denied();
+      if(claim!=null) {
+        if(!claim.equals(resolved) || access.practice(resolved)) throw denied();
+        return authorize(request,source);
+      }
+      var owner=OwnerAuthorization.bind(request);
+      access.publication(owner.principal(),resolved,mapped,READ);
+      return owner;
+    } catch(SecurityException denied) { throw new CsvDatabaseResolver.Denied("ONB_RUNTIME_PUBLICATION_DENIED",denied); }
+  }
+
   private OwnerAuthorization authorize(HttpServletRequest request,String source){try{var owner=OwnerAuthorization.bind(request);if(tenant.isBlank()||owner.principal().actorType()!=PrincipalContext.ActorType.SERVICE)throw new SecurityException("ONB_RUNTIME_SERVICE_REQUIRED");require(owner,source);return owner;}catch(SecurityException e){throw new ResponseStatusException(HttpStatus.FORBIDDEN,"ONB_RUNTIME_PUBLICATION_DENIED");}}
   private void require(OwnerAuthorization owner,String source){try{owner.require("ouf.onboarding.configuration.read",new ResourceContext("published-configuration",source,tenant,null,source==null?Map.of("module","ONBOARDING"):Map.of("module","ONBOARDING","sourceRef",source)));}catch(SecurityException e){throw new ResponseStatusException(HttpStatus.FORBIDDEN,"ONB_RUNTIME_PUBLICATION_DENIED");}}
   private Map<String,Object> envelope(Map<String,Object> row,OwnerAuthorization owner){
     if(row.get("mapping_ref") instanceof String ref){
       if(rowExchange==null)throw new ResponseStatusException(HttpStatus.FORBIDDEN,"ROW_CONTRACT");
       try { rowExchange.resolve(owner.principal(),ref); }
-      catch(SecurityException denied){throw new ResponseStatusException(HttpStatus.FORBIDDEN,"ROW_DENIED");}
+      catch(SecurityException denied){throw new CsvDatabaseResolver.Denied("ROW_DENIED",denied);}
     }
     var receipt = db.sql("""
         select c.receipt_id,c.collection,c.publication_ref,p.tenant_id

@@ -84,7 +84,7 @@ class RowLoadTest {
     var service=new RowModelService(null,null,null,null,null,null,false,Duration.ofMinutes(1),"");
     service.v2Enabled=enabled;
     for (int half=0;half<2;half++) {
-      var archive=new RowModelArchive(db,null);
+      var archive=new RowModelArchive(db);
       try(var pool=Executors.newFixedThreadPool(CLIENTS)) {
         var tasks=new ArrayList<Callable<Void>>();
         for(int i=half*SIZE/2;i<(half+1)*SIZE/2;i++) {

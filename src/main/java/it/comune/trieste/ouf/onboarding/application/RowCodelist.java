@@ -110,9 +110,22 @@ final class RowCodelist {
   }
 
   // The installed decision is a constraint, never permission to adopt a different candidate.
+  static void requireClassification(JsonNode basis,JsonNode pin) {
+    if (pin.path("classifications").isArray() && !pin.get("classifications").isEmpty()) return;
+    for (var leaf:basis.at("/plan/leaves"))
+      require(!leaf.has("codelist") && !leaf.has("valueMapRef") && !"VALUE_MAP_V2".equals(leaf.path("reader").asText()),
+          "Il vocabolario non è ancora verificato. Mantieni il valore originale della colonna.");
+  }
+
   static void verifyDraft(JsonNode basis,JsonNode profile,RowSemantic.Release release,JsonNode columns,RowSemantic semantic) {
+    verifyDraft(basis,profile,release,columns,semantic,null);
+  }
+
+  static void verifyDraft(JsonNode basis,JsonNode profile,RowSemantic.Release release,JsonNode columns,
+                          RowSemantic semantic,Runnable csvAuthority) {
     var source=basis.required("source");
     var schema="SCHEMA".equals(source.path("mode").asText());
+    if (!schema) requireClassification(basis,profile);
     var layout=schema?SourceApiSchemaV2.layout(source.required("projection"),true):RowModel.csv(source);
     var leaves=RowModel.index(basis.at("/plan/leaves"),"field");
     var maps=RowModel.index(basis.at("/plan/valueMaps"),"valueMapRef");
@@ -148,7 +161,8 @@ final class RowCodelist {
       for (String k:List.of("propertyIri","criterion","period")) req.set(k,c.required(k));
       req.set("values",values);
       var codes=population(values,pair,!schema);
-      var result=semantic.codelist(basis.required("tenant").asText(),req);
+      String tenant=basis.required("tenant").asText();
+      var result=csvAuthority==null?semantic.codelist(tenant,req):semantic.codelistCsv(tenant,req,csvAuthority);
       validate(result,req,codes);
       require(c.equals(result.at("/candidate/codelist"))
           && result.at("/candidate/valueMap").equals(maps.get(leaf.required("valueMapRef").asText())),"CODELIST_DECISION_REQUIRED");
