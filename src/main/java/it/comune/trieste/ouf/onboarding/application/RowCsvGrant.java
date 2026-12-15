@@ -26,6 +26,7 @@ final class RowCsvGrant {
     fields(p,P_FIELDS);
     digest(p,"gatewayCertificateSha256");
     text(p,"onboardingClient");
+    require(canonical(p).getBytes(java.nio.charset.StandardCharsets.UTF_8).length<=65536,"CSV_PREFLIGHT_SIZE");
     return p;
   }
 
@@ -133,12 +134,16 @@ final class RowCsvGrant {
         && grant.get("bundleHash").equals(grant.at("/lot/bundleHash")),"CSV_COMMAND");
   }
 
+  static boolean sameLot(JsonNode lot,JsonNode head) {
+    for(String k:List.of("scope","partitionKey","sequenceNo","lotId","ingestionRunId"))
+      if(!lot.required(k).equals(head.get(k))) return false;
+    return true;
+  }
+
   static boolean promoted(JsonNode outcome,JsonNode head) {
     validateBase(head);
     if (!"COMPLETE".equals(outcome.path("status").asText()) || !outcome.required("blocks").isEmpty()
         || !outcome.required("outcomeHash").equals(head.get("outcomeHash"))) return false;
-    for(String k:List.of("scope","partitionKey","sequenceNo","lotId","ingestionRunId"))
-      if(!outcome.required("lot").required(k).equals(head.get(k))) return false;
-    return true;
+    return sameLot(outcome.required("lot"),head);
   }
 }

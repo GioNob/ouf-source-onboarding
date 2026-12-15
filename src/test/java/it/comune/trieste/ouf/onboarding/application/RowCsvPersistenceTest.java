@@ -21,7 +21,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 @SpringBootTest(properties={
-    "ouf.onboarding.row-model.csv-resume-initial-ms=3600000",
+    "ouf.onboarding.row-model.csv-resume-initial-ms=3600000","ouf.onboarding.row-model.csv-environment=test",
     "ouf.onboarding.row-model.enabled=true","ouf.onboarding.row-model.v2-enabled=true",
     "ouf.onboarding.row-model.csv-schema-version=projection-1","ouf.onboarding.row-model.csv-policy-version=1",
     "ouf.onboarding.row-model.csv-eligible-from=2020-01-01T00:00:00Z",
@@ -33,6 +33,11 @@ class RowCsvPersistenceTest {
   @Autowired JdbcClient db;
   @Autowired ManagedFileService files;
   @Autowired RowCsvPractice csv;
+  @Autowired RowCsvExecution configured;
+
+  @AfterEach void restoreExecution() {
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"execution",configured);
+  }
   @Autowired SourceApiRecovery recovery;
   @MockitoBean ManagedFileStagingStore store;
   @MockitoBean RowControlGateway channel;
@@ -98,6 +103,10 @@ class RowCsvPersistenceTest {
     verify(semantic,times(1)).catalog(tenant);
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","PINNED").containsEntry("version",1);
     pin=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1);
+    var channel=mock(RowControlGateway.class);
+    when(channel.csvProfile(tenant,id)).thenReturn(new RowControlGateway.PreflightRoute(
+        new RowPeriodicGrant.Profile("test-onboarding",hash(pin),RowCsvGrant.CONTENT,java.time.Instant.now().plusSeconds(3600)),hash(pin)));
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"execution",execution(channel));
     source=RowCsv.source(id,pin.get("unitProfileRef"),"projection-1",meta.get("delimiter").asText(),bytes);
     assertThat(pin.path("profileHash").textValue()).isEqualTo(hash(source));
     assertThat(source.path("schemaHash")).isNotEqualTo(pin.at("/unitProfileRef/schemaHash"));
@@ -252,6 +261,40 @@ class RowCsvPersistenceTest {
   @Autowired org.springframework.transaction.support.TransactionTemplate transactions;
   @Autowired org.springframework.beans.factory.ObjectProvider<ManagedFileStagingStore> storage;
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"owner","asset","policy","route"})
+  void driftAfterApprovalStopsBeforeFirstEffect(String drift) {
+    duplicateTimeoutTwoRevisionsAndLateCallback();
+    var channel=mock(RowControlGateway.class);
+    var worker=execution(channel);
+    if(drift.equals("route")) when(channel.csvProfile(tenant,id)).thenReturn(new RowControlGateway.PreflightRoute(
+        new RowPeriodicGrant.Profile("test-onboarding",hash(pin),RowCsvGrant.CONTENT,java.time.Instant.now().plusSeconds(3600)),hash(source)));
+    if(drift.equals("owner"))
+      db.sql("update ouf_onboarding.source set owner_ref='different' where source_id=:id").param("id",id).update();
+    if(drift.equals("asset"))
+      db.sql("update ouf_onboarding.source set metadata=metadata-'managedFileAssetId' where source_id=:id").param("id",id).update();
+    if(drift.equals("policy")) org.springframework.test.util.ReflectionTestUtils.setField(csv,"policy","2");
+    try {
+      clearInvocations(store);
+      worker.resume();
+      verifyNoInteractions(store);
+      if(drift.equals("route")) {
+        verify(channel).csvProfile(tenant,id);
+        verifyNoMoreInteractions(channel);
+      } else verifyNoInteractions(channel);
+      assertThat(db.sql("select incident from ouf_onboarding.csv_execution where practice_id=:p and candidate is null")
+          .param("p",scope.practiceRef()).query(String.class).single()).isEqualTo("INTERVENTION");
+    } finally { org.springframework.test.util.ReflectionTestUtils.setField(csv,"policy","1"); }
+  }
+
+  private RowCsvExecution execution(RowControlGateway channel) {
+    var worker=new RowCsvExecution(db,transactions,Optional.of(channel),publications,compiler,
+        new RuntimePublicationEnvelope(JSON,tenant,2097152),grants,semantic,storage);
+    Map.of("reader","worker-i","udp","worker-u","tenant",tenant,"practice",csv)
+        .forEach((name,value)->org.springframework.test.util.ReflectionTestUtils.setField(worker,name,value));
+    return worker;
+  }
+
   @Test void confirmedCsvRestartsAtPreflightAndPublishesOnce() {
     duplicateTimeoutTwoRevisionsAndLateCallback();
     db.sql("""
@@ -269,10 +312,7 @@ class RowCsvPersistenceTest {
     var routes=new RowControlGateway.PreflightRoute(new RowPeriodicGrant.Profile("test-onboarding",hash(source),
         RowCsvGrant.CONTENT,java.time.Instant.now().plusSeconds(3600)),hash(pin));
     when(channel.csvProfile(anyString(),eq(id))).thenReturn(routes);
-    var worker=new RowCsvExecution(db,transactions,Optional.of(channel),publications,compiler,
-        new RuntimePublicationEnvelope(JSON,tenant,2097152),grants,semantic,storage);
-    Map.of("reader","worker-i","udp","worker-u","tenant",tenant,"policy","1","environment","test")
-        .forEach((name,value)->org.springframework.test.util.ReflectionTestUtils.setField(worker,name,value));
+    var worker=execution(channel);
     worker.resume();
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","CANDIDATE_FROZEN").doesNotContainKey("publicationRef");
     var owner=new CsvExecutionAccess(db,grants,Optional.of(channel),"worker-i","worker-u");
@@ -339,6 +379,158 @@ class RowCsvPersistenceTest {
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","BLOCKED");
   }
 
+  @Test void onlyIngestionPublishWaitsForDurableInstallReceipt() {
+    confirmedCsvRestartsAtPreflightAndPublishesOnce();
+    var publication=db.sql("select publication_id from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query(UUID.class).single();
+    var waiting=db.sql("select exists(select from ouf_onboarding.csv_publish_wait where publication_id=:p)")
+        .param("p",publication);
+    assertThat(waiting.query(Boolean.class).single()).isTrue();
+    var job=db.sql("""
+        select j.* from ouf_onboarding.row_mapping_bundle b join ouf_onboarding.row_lot_command j using(bundle_ref)
+        where b.publication_id=:p and j.operation='INSTALL'
+        """).param("p",publication).query().singleRow();
+    var install=parse(job.get("payload").toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    db.sql("""
+        update ouf_onboarding.row_lot_delivery set state='ACK',ack_at=now(),receipt_ref='udp',duplicate=false,body_hash=:hash
+        where event_id=:id and recipient='UDP'
+        """).param("id",job.get("event_id")).param("hash",hash(install)).update();
+    assertThat(waiting.query(Boolean.class).single()).isFalse();
+  }
+
+  private PrincipalContext ingestion(String scope) {
+    return new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"worker-i","acr","issuer","audience",Set.of(scope));
+  }
+
+  private void readerAcks(String ref) {
+    for(String reader:List.of("worker-i","worker-u")) {
+      var event=UUID.randomUUID();
+      db.sql("""
+          insert into ouf_authorization.authorization_decision_audit(decision_id,decision_ref,bundle_id,bundle_version,
+              tenant_id,subject_id,service_principal_id,capability_id,operation,allowed,decision_code,authentication_context_ref)
+          select :e,'read',bundle_id,version,:t,'service',:reader,'ouf.onboarding.configuration.read','READ',true,'ALLOW','test'
+          from ouf_authorization.active_policy_bundle where singleton_key
+          """).param("e",event).param("t",tenant).param("reader",reader).update();
+      db.sql("""
+          insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,
+            stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until,grant_ref,grant_revision)
+          select decision_id,:t,:s,:ref,'AUTHORIZATION','MAPPING_READ',
+            jsonb_build_array('MAPPING_READ',cast(:ref as text),service_principal_id)::text,1,:v,11,'read',true,
+            decided_at,decided_at+interval '2 hours','fixture',1
+          from ouf_authorization.authorization_decision_audit where decision_id=:e
+          """).param("t",tenant).param("s",id).param("ref",ref).param("v",scope.practiceRef()).param("e",event).update();
+    }
+    db.sql("""
+        update ouf_onboarding.row_control_delivery d set state='ACK',ack_at=now(),receipt_ref='test',duplicate=false,body_hash='test'
+        from ouf_onboarding.row_control_event e where d.event_id=e.event_id and e.bundle_ref=:ref
+        """).param("ref",ref).update();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"COMPLETE","BLOCKED","EARLY"})
+  void grantReceiptAndPromotionSurviveRestart(String order) {
+    onlyIngestionPublishWaitsForDurableInstallReceipt();
+    var x=db.sql("select * from ouf_onboarding.csv_execution where practice_id=:p").param("p",scope.practiceRef()).query().singleRow();
+    var facts=parse(x.get("facts").toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    var ref=facts.at("/scope/bundleRef").asText();
+    readerAcks(ref);
+    when(grants.active()).thenReturn(Optional.of(new AuthorizationPolicyRegistry.ActiveBundle("csv-test",1,java.time.Instant.now())));
+    when(grants.authorizeMappingRead(any(),any(),eq(ref))).thenReturn(new AuthorizationDecision(true,"ALLOW","test","test",1));
+    var channel=mock(RowControlGateway.class);
+    when(channel.csvProfile(tenant,id)).thenReturn(new RowControlGateway.PreflightRoute(
+        new RowPeriodicGrant.Profile("test-onboarding",hash(pin),RowCsvGrant.CONTENT,java.time.Instant.now().plusSeconds(3600)),hash(pin)));
+    var lot=JSON.createObjectNode().put("revision",2).put("partitionKey","part-0").put("lotId",UUID.randomUUID().toString())
+        .put("ingestionRunId",UUID.randomUUID().toString()).put("sequenceNo",1).putNull("baseVisibleHash");
+    for(String k:List.of("scope","bundleHash")) lot.set(k,facts.get(k));
+    var request=JSON.createObjectNode().put("publicationId",x.get("publication_id").toString())
+        .put("commandHash",hash(RowPeriodicGrant.command(lot)));
+    request.set("lot",lot);
+    var head=RowCsvGrant.headQuery(lot).put("sequenceNo",0);
+    for(String k:List.of("lotId","ingestionRunId","outcomeHash","visibleHash")) head.putNull(k);
+    request.set("base",head.deepCopy());
+    var unavailable=new java.util.concurrent.atomic.AtomicBoolean();
+    when(channel.csvCall(eq(tenant),eq(id),anyString(),eq("UDP"),anyString(),any(),any())).thenAnswer(call->{
+      if("INSTALLED".equals(call.getArgument(4))) return call.getArgument(5,ObjectNode.class).deepCopy().put("state","INSTALLED");
+      if(unavailable.get()) throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(60));
+      return head.deepCopy();
+    });
+    var worker=execution(channel);
+    worker.resume();
+    worker.resume();
+    var client=ingestion("ouf.onboarding.lot-grant.request");
+    var pair=worker.issue(client,id,request);
+    var digest=hash(lot.get("scope")).substring(7);
+    var decision=ingestion("ouf.onboarding.ingestion-decision.read");
+    unavailable.set(true);
+    assertThatThrownBy(()->worker.answer(decision,id,digest,"ONBOARDING")).isInstanceOfSatisfying(DomainFailure.class,
+        e->assertThat(e.status().value()).isEqualTo(503));
+    unavailable.set(false);
+    var blocked="BLOCKED".equals(order);
+    var outcome=JSON.createObjectNode().put("contract",RowV2.LOT).put("status",blocked?"BLOCKED":"COMPLETE")
+        .put("rows",2).put("represented",2).put("duplicateRows",0).put("handoffCount",2).put("handoffsHash",hash(lot));
+    outcome.set("lot",lot);
+    for(String k:List.of("excluded","blocks","anomalies","reviews","results","measures")) outcome.putArray(k);
+    if(blocked) outcome.withArray("blocks").addObject().put("code","QUALITY_FAILED").put("evidenceRef","fixture");
+    else for(var field:source.at("/projection/header")) {
+      var measure=outcome.withArray("measures").addObject().put("field",field.asText())
+          .put("observations",2).put("missing",0).put("distinct",1);
+      measure.putArray("distribution").addObject().put("bucketHash",hash(field)).put("count",2);
+      measure.putObject("coverage").put("matched",1).put("matchedRows",2).put("ambiguous",0)
+          .put("unmatched",0).put("unmatchedRows",0).put("ambiguousRows",0);
+    }
+    outcome.put("outcomeHash",hash(outcome));
+    Runnable promote=()->{
+      for(String k:List.of("sequenceNo","lotId","ingestionRunId")) head.set(k,lot.get(k));
+      head.set("outcomeHash",outcome.get("outcomeHash"));
+      head.put("visibleHash",hash(JSON.createArrayNode().add("visible").add(head.get("outcomeHash"))));
+    };
+    if("EARLY".equals(order)) {
+      promote.run();
+      assertThat(worker.answer(decision,id,digest,"ONBOARDING").orElseThrow().get("allowed").booleanValue()).isTrue();
+    }
+    var exchange=new RowExchange(db,grants,new RuntimePublicationEnvelope(JSON,tenant,2097152),"worker-i","worker-u");
+    org.springframework.test.util.ReflectionTestUtils.setField(exchange,"csv",worker);
+    var receipt=transactions.execute(status->exchange.receive(ingestion(RowExchange.WRITE),outcome));
+    assertThat(receipt.duplicate()).isFalse();
+    assertThat(RowIngestionDecision.wire(execution(channel).issue(client,id,request)))
+        .isEqualTo(RowIngestionDecision.wire(pair));
+    var other=request.deepCopy();
+    ((ObjectNode)other.get("lot")).put("lotId",UUID.randomUUID().toString());
+    other.put("commandHash",hash(RowPeriodicGrant.command(other.get("lot"))));
+    assertThatThrownBy(()->worker.issue(client,id,other)).isInstanceOfSatisfying(DomainFailure.class,
+        e->assertThat(e.status().value()).isEqualTo(409));
+    var replay=transactions.execute(status->exchange.receive(ingestion(RowExchange.WRITE),outcome));
+    assertThat(replay.duplicate()).isTrue();
+    assertThat(replay.receiptRef()).isEqualTo(receipt.receiptRef());
+    if(!blocked) {
+      promote.run();
+      execution(channel).resume();
+    }
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state",blocked?"BLOCKED":"VISIBLE");
+    for(String role:List.of("ONBOARDING","AUTHORIZATION")) {
+      var actor=ingestion("ouf."+role.toLowerCase(Locale.ROOT)+".ingestion-decision.read");
+      var answer=execution(channel).answer(actor,id,digest,role).orElseThrow();
+      assertThat(answer.get("allowed").booleanValue()).isTrue();
+      assertThat(answer.get("grantHash").asText()).isEqualTo(hash(pair.get("grant")));
+    }
+    db.sql("update ouf_onboarding.source set status='DISABLED' where source_id=:id").param("id",id).update();
+    clearInvocations(channel);
+    assertThatThrownBy(()->worker.issue(client,id,request)).isInstanceOf(SecurityException.class);
+    assertThat(worker.answer(decision,id,digest,"ONBOARDING").orElseThrow().get("allowed").booleanValue()).isFalse();
+    verify(channel,never()).csvCall(anyString(),anyString(),anyString(),anyString(),anyString(),any(),any());
+  }
+
+  @Tag("beforePin")
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void profileModeSurvivesReplay(boolean v2) {
+    var first=v2?files.requestMcpProfile(asset,"first",null):files.requestProfile(asset,"first");
+    var replay=v2?files.requestProfile(asset,"again"):files.requestMcpProfile(asset,"again",null);
+    assertThat(replay).containsEntry("jobId",first.get("jobId")).doesNotContainKey("csv_v2");
+    assertThat(db.sql("select csv_v2 from ouf_onboarding.file_profile_job where asset_id=:id")
+        .param("id",asset).query(Boolean.class).single()).isEqualTo(v2);
+  }
+
   @Test @Tag("beforePin") void notificationDuringFirstPin() throws Exception {
     var read=new CountDownLatch(1);
     var proceed=new CountDownLatch(1);
@@ -399,6 +591,33 @@ class RowCsvPersistenceTest {
       assertThatThrownBy(()->csv.propose(()->user,scope,1,proposal)).isInstanceOf(DomainFailure.class);
     verify(semantic,times(1)).assess(eq(tenant),any());
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","VERIFYING");
+  }
+
+  @Test void unexecutableReviewNeverGetsAChallenge() {
+    var proposal=proposal(0);
+    when(semantic.assess(eq(tenant),any())).thenAnswer(call->{
+      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),0,2);
+      var e=csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0));
+      return JSON.createObjectNode().put("state",e.state()).put("version",e.version()).put("receiptRef",e.id().toString());
+    });
+    csv.propose(()->user,scope,1,proposal);
+    var binding=new RowModelBinding(RowV2.CONTRACT,proposal.get("batchId").asText(),scope.analysisId().toString());
+    var command=new Prepare(id,scope.practiceRef(),3,UUID.randomUUID().toString(),null,null,
+        SourceUnitProfiles.Reference.parse(pin.get("unitProfileRef")),binding);
+    var rehearsal=org.springframework.test.util.ReflectionTestUtils.getField(csv,"execution");
+    var original=org.springframework.test.util.ReflectionTestUtils.getField(rehearsal,"envelopes");
+    try {
+      org.springframework.test.util.ReflectionTestUtils.setField(rehearsal,"envelopes",new RuntimePublicationEnvelope(JSON,tenant,1));
+      var result=csv.prepare(user,command,hash(JSON.valueToTree(command)));
+      assertThat(result).containsEntry("state","STALE").containsKey("message").doesNotContainKey("challengeId");
+      assertThat(csv.read(user,id,scope.practiceRef())).isEqualTo(result);
+      assertThat(db.sql("select count(*) from ouf_onboarding.approval_challenge where onboarding_version_id=:p")
+          .param("p",scope.practiceRef()).query(Integer.class).single()).isZero();
+      var next=proposal(1).put("expectedVersion",4);
+      ((ObjectNode)next.at("/basis/plan")).remove("change");
+      doThrow(new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(60))).when(semantic).assess(eq(tenant),any());
+      assertThat(csv.propose(()->user,scope,4,next)).containsEntry("state","VERIFYING");
+    } finally { org.springframework.test.util.ReflectionTestUtils.setField(rehearsal,"envelopes",original); }
   }
 
   @Test void expiredChallengeIsReplacedOnceAndCannotDecide() {

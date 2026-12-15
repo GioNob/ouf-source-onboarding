@@ -20,7 +20,7 @@ public class ManagedFileProfiler {
     boolean declared() { return !headerRows.isEmpty(); }
   }
 
-  private final ManagedFileFormatAdapter csv = new CsvFormatAdapter();
+  private final CsvFormatAdapter csv = new CsvFormatAdapter();
   private final ManagedFileFormatAdapter xlsx;
   private final GeoPackageFormatAdapter geopackage = new GeoPackageFormatAdapter();
 
@@ -35,6 +35,11 @@ public class ManagedFileProfiler {
   }
   /** Installation zone used when an operation is requested; null when the installation declares none. */
   public java.time.ZoneId sourceTimeZone() { return zone; }
+
+  Profile csvV2(byte[] bytes) {
+    if(bytes.length==0 || bytes.length>MAX_BYTES)throw new IllegalArgumentException("file size outside profiling limits");
+    return csv.profile(bytes,true);
+  }
 
   public Profile profile(byte[] bytes,String mediaType){return profile(bytes,mediaType,null);}
   <T> T geoPackageProfile(byte[] bytes,java.util.function.BiFunction<Profile,java.util.function.LongConsumer,T> finish){

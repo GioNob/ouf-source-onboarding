@@ -90,8 +90,8 @@ final class RowCsvExecution {
   private final org.springframework.beans.factory.ObjectProvider<ManagedFileStagingStore> storage;
   @Value("${ouf.onboarding.row-model.ingestion-client:}") private String reader;
   @Value("${ouf.onboarding.row-model.udp-client:}") private String udp;
-  @Value("${ouf.onboarding.row-model.csv-policy-version:}") private String policy;
-  @Value("${ouf.onboarding.row-model.csv-environment:}") private String environment;
+  @org.springframework.beans.factory.annotation.Autowired @org.springframework.context.annotation.Lazy
+  private RowCsvPractice practice;
   @Value("${ouf.onboarding.row-model.workload-tenant:}") private String tenant;
 
   RowCsvExecution(JdbcClient db,TransactionTemplate tx,Optional<RowControlGateway> channel,
@@ -186,7 +186,7 @@ final class RowCsvExecution {
     var rows=db.sql("""
         with pending as (
           select x.practice_id from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
-          where p.tenant_id=:t and incident is null and phase not in ('VISIBLE','BLOCKED','EXECUTING','INSTALLED')
+          where p.tenant_id=:t and incident is null and phase in (:workers)
             and next_at<=clock_timestamp() and (lease_until is null or lease_until<=clock_timestamp())
             and attempts<128 and started_at+interval '24 hours'>clock_timestamp()
           order by next_at,x.practice_id limit 1 for update of x skip locked
@@ -195,7 +195,7 @@ final class RowCsvExecution {
           lease_until=least(clock_timestamp()+interval '90 seconds',started_at+interval '24 hours')
         from pending k,ouf_onboarding.csv_practice p where k.practice_id=x.practice_id and p.practice_id=k.practice_id
         returning x.*,p.source_id,p.staging_ref,p.tenant_id
-        """).param("t",tenant).query().listOfRows();
+        """).param("t",tenant).param("workers",RowCsvFlow.workers()).query().listOfRows();
     if(rows.isEmpty()) return;
     var r=rows.getFirst();
     var w=new Work((UUID)r.get("practice_id"),(UUID)r.get("publication_id"),(UUID)r.get("fence"),
@@ -216,7 +216,26 @@ final class RowCsvExecution {
     }
   }
 
+  RowControlGateway.PreflightRoute route(String ownerTenant,String source) {
+    if(transport==null || tenant.isBlank() || !tenant.equals(ownerTenant) || !tenant.equals(envelopes.tenant())
+        || reader.isBlank() || udp.isBlank() || reader.equals(udp))
+      throw SourceApiService.failure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_COMPATIBILITY",false);
+    var route=transport.csvProfile(tenant,source);
+    if(route.profile()==null || !RowCsvGrant.CONTENT.equals(route.profile().fetchScope())
+        || !route.profile().policyUntil().isAfter(Instant.now()))
+      throw SourceApiService.failure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_COMPATIBILITY",false);
+    return route;
+  }
+
+  ObjectNode compile(RowCsvCompiler.Approval approval,byte[] raw) {
+    var candidate=RowCsvCompiler.compile(compiler,approval,raw);
+    envelopes.measure(approval.practice(),approval.model().at("/source/sourceId").asText(),approval.practice(),1,
+        candidate.at("/publication/checksum").asText(),canonical(candidate.get("publication"))).requireFits();
+    return candidate;
+  }
+
   private boolean current(Work w) {
+    practice.approved(tenant,w.id,w.source,false);
     return db.sql("""
         select exists(select from ouf_onboarding.csv_execution x
           join ouf_onboarding.onboarding_version v on v.onboarding_version_id=x.practice_id
@@ -225,16 +244,20 @@ final class RowCsvExecution {
           where x.practice_id=:p and x.fence=:f and x.lease_until>clock_timestamp() and incident is null
             and x.phase=:phase and c.status='CONFIRMED' and s.status<>'DISABLED' and v.state in ('DRAFT','ACTIVE')
             and (x.facts is null or (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp())
+            and (x.pair is null or (x.pair::jsonb->'grant'->>'expiresAt')::timestamptz>clock_timestamp())
+            and not exists(select from ouf_onboarding.row_lot_outcome o join ouf_onboarding.row_lot_conflict k using(lot_key)
+              where o.receipt_id=x.receipt_id)
             and ouf_onboarding.row_withdrawal_head(:t,s.source_id)=0
             and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=s.source_id)
             and not exists(select from ouf_onboarding.row_control_event where source_id=s.source_id and not allowed))
         """).param("t",tenant).param("p",w.id).param("f",w.fence).param("phase",w.phase).query(Boolean.class).single();
   }
 
-  private void transition(Work w,String next,String extra,Map<String,Object> params) {
+  private void transition(Work w,RowCsvFlow event,String extra,Map<String,Object> params) {
+    require(event.from.equals(w.phase),"CSV_PHASE");
     require(db.sql("update ouf_onboarding.csv_execution set phase=:next,lease_until=null,fence=null,next_at=clock_timestamp()"+extra+
         " where practice_id=:id and fence=:f and phase=:phase and lease_until>clock_timestamp() and incident is null")
-        .param("id",w.id).param("f",w.fence).param("phase",w.phase).param("next",next).params(params).update()==1,"CSV_FENCE");
+        .param("id",w.id).param("f",w.fence).param("phase",w.phase).param("next",event.to).params(params).update()==1,"CSV_FENCE");
   }
 
   private static DomainFailure pending() { return pending(5); }
@@ -245,9 +268,10 @@ final class RowCsvExecution {
   }
 
   private void process(Work w) {
-    require(current(w) && tenant.equals(envelopes.tenant()) && !reader.isBlank() && !udp.isBlank() && !reader.equals(udp),"CSV_AUTHORITY");
+    require(current(w),"CSV_AUTHORITY");
     transport.requirePreparation(tenant,w.source);
-    var route=transport.csvProfile(tenant,w.source);
+    var route=route(tenant,w.source);
+    require(route.binding().equals(w.row.get("binding")),"CSV_DRIFT");
     if("APPROVED".equals(w.phase)) {
       var row=db.sql("""
           select d.decision_id,d.config_revision,d.target_hash,r.term_configuration,c.model,c.manifest,c.receipt_id,
@@ -275,16 +299,15 @@ final class RowCsvExecution {
       var approved=new RowCsvCompiler.Approval(w.id,(UUID)w.row.get("challenge_id"),(UUID)row.get("decision_id"),
           hash(cfg),((Number)row.get("config_revision")).intValue(),model,doc(row,"manifest"),terms,
           text(pin,"generation"),(String)w.row.get("staging_ref"),((java.sql.Timestamp)row.get("started_at")).toInstant(),
-          environment,policy);
+          practice.environment(),practice.policy());
       require(current(w) && route.binding().equals(transport.csvProfile(tenant,w.source).binding()),"CSV_FENCE");
       transport.requirePreparation(tenant,w.source);
-      var candidate=RowCsvCompiler.compile(compiler,approved,storage.getObject().get(approved.staging()));
-      envelopes.measure(w.publication,w.source,w.id,1,candidate.at("/publication/checksum").asText(),
-          canonical(candidate.get("publication"))).requireFits();
+      var candidate=compile(approved,storage.getObject().get(approved.staging()));
       var profile=route.profile();
       var until=profile.policyUntil();
       String ref=candidate.at("/mapping/scope/bundleRef").asText();
       for(String client:List.of(reader,udp)) {
+        require(current(w),"CSV_FENCE");
         var current=registry.csvRead(tenant,w.source,ref,client);
         var proof=current.proof();
         if(proof==null || proof.grant().isBlank() || proof.revision()<1 || !proof.expiresAt().isAfter(Instant.now()))
@@ -294,17 +317,17 @@ final class RowCsvExecution {
       var p=RowCsvGrant.preflight(candidate,new Profile(profile.onboardingClient(),profile.gatewayCertificateSha256(),
           profile.fetchScope(),until),approved.time());
       require(current(w) && instant(p,"expiresAt").isAfter(Instant.now()),"CSV_AUTHORITY");
-      transition(w,"PREFLIGHT",",candidate=:c,facts=:p,binding=:b,scope_hash=:h",
-          Map.of("c",canonical(candidate),"p",canonical(p),"b",route.binding(),"h",hash(p.get("scope")).substring(7)));
+      transition(w,RowCsvFlow.COMPILE,",candidate=:c,facts=:p,scope_hash=:h",
+          Map.of("c",canonical(candidate),"p",canonical(p),"h",hash(p.get("scope")).substring(7)));
       return;
     }
     ObjectNode candidate=doc(w.row,"candidate");
     var p=doc(w.row,"facts");
-    require(route.binding().equals(w.row.get("binding")) && hash(candidate).equals(text(p,"candidateHash")),"CSV_DRIFT");
+    require(hash(candidate).equals(text(p,"candidateHash")),"CSV_DRIFT");
     switch(w.phase) {
       case "PREFLIGHT" -> {
         transport.csvCall(tenant,w.source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT",p,()->current(w));
-        transition(w,"CHECKING","",Map.of());
+        transition(w,RowCsvFlow.PREFLIGHT_ACK,"",Map.of());
       }
       case "CHECKING" -> {
         var proofs=JSON.createArrayNode();
@@ -322,10 +345,12 @@ final class RowCsvExecution {
       case "PUBLISHED" -> {
         for(String client:List.of(reader,udp)) {
           var ref=p.at("/scope/bundleRef").asText();
+          require(current(w),"CSV_FENCE");
           var current=registry.csvRead(tenant,w.source,ref,client);
+          require(current(w),"CSV_FENCE");
           if(!registry.csvMapping(current.principal(),w.source,ref).allowed()) throw new SecurityException();
         }
-        transition(w,"INSTALLING","",Map.of());
+        transition(w,RowCsvFlow.READERS,"",Map.of());
       }
       case "INSTALLING" -> {
         acknowledged(p);
@@ -333,7 +358,7 @@ final class RowCsvExecution {
         var installed=transport.csvCall(tenant,w.source,"ONBOARDING","UDP","INSTALLED",
             RowCsvGrant.installedQuery(p,proofs),()->current(w));
         verifyJob(installed,p,proofs.at("/1/attestationRef"));
-        transition(w,"INSTALLED","",Map.of());
+        transition(w,RowCsvFlow.INSTALL_ACK,"",Map.of());
       }
       case "PROMOTING" -> {
         var event=db.sql("select artifact from ouf_onboarding.row_lot_outcome where receipt_id=:r")
@@ -345,10 +370,11 @@ final class RowCsvExecution {
         require(RowCsvGrant.promoted(outcome,head) && current(w),"CSV_PROMOTION");
         tx.executeWithoutResult(status->{
           lock(w.source);
+          practice.approved(tenant,w.id,w.source,true);
           authorizeCurrent(w.source,w.row);
           require(current(w) && transport.csvProfile(tenant,w.source).binding().equals(w.row.get("binding"))
               && instant(doc(w.row,"pair").required("grant"),"expiresAt").isAfter(Instant.now()),"CSV_PROMOTION");
-          transition(w,"VISIBLE",",visible_head=:h",Map.of("h",canonical(head)));
+          transition(w,RowCsvFlow.PROMOTION,",visible_head=:h",Map.of("h",canonical(head)));
         });
       }
       default -> throw new IllegalStateException("CSV_STATE");
@@ -357,6 +383,7 @@ final class RowCsvExecution {
 
   private void publish(Work w,ObjectNode candidate,ObjectNode facts,JsonNode proofs) {
     lock(w.source);
+    practice.approved(tenant,w.id,w.source,true);
     require(current(w) && transport.csvProfile(tenant,w.source).binding().equals(w.row.get("binding")),"CSV_FENCE");
     var evidence=(ObjectNode)candidate.get("evidence").deepCopy();
     evidence.set("attestations",proofs);
@@ -387,7 +414,7 @@ final class RowCsvExecution {
     db.sql("insert into ouf_onboarding.row_control_limits values(:tenant,:s,40,4,48) on conflict do nothing").params(args).update();
     publication.getObject().archivePublication(tenant,w.publication,candidate,proofs,Collections.min(List.of(instant(facts,"expiresAt"),
         instant(proofs.get(0),"expiresAt"),instant(proofs.get(1),"expiresAt"))),candidate.get("asset"));
-    transition(w,"PUBLISHED","",Map.of());
+    transition(w,RowCsvFlow.PUBLISH,"",Map.of());
   }
 
   private void lock(String source) {
@@ -414,18 +441,7 @@ final class RowCsvExecution {
     verifyJob(installed,p,proofs.at("/1/attestationRef"));
     var head=transport.csvCall(tenant,source,role,"UDP","HEAD",RowCsvGrant.headQuery(request.get("lot")),()->true);
     validateBase(head);
-    if(!request.get("base").equals(head)) {
-      var lot=request.required("lot");
-      for(String k:List.of("scope","partitionKey","sequenceNo","lotId","ingestionRunId"))
-        if(!lot.required(k).equals(head.get(k))) throw new DomainFailure(HttpStatus.CONFLICT,"CSV_HEAD","CSV_HEAD");
-      var outcomes=db.sql("""
-          select o.artifact from ouf_onboarding.csv_execution x join ouf_onboarding.row_lot_outcome o using(receipt_id)
-          where x.ingestion_run_id=:run and x.publication_id=:pub and x.request_body=:body
-          """).param("run",uuid(text(lot,"ingestionRunId"))).param("pub",uuid(text(request,"publicationId")))
-          .param("body",canonical(request)).query(String.class).list();
-      if(outcomes.isEmpty()) throw pending();
-      require(RowCsvGrant.promoted(parse(outcomes.getFirst().getBytes(StandardCharsets.UTF_8)),head),"CSV_HEAD");
-    }
+    require(request.get("base").equals(head) || RowCsvGrant.sameLot(request.required("lot"),head),"CSV_HEAD");
     return new Observation(role,installed,head);
   }
 
@@ -452,7 +468,13 @@ final class RowCsvExecution {
     var row=found.get();
     authorize(actor,source,"ouf."+role.toLowerCase(Locale.ROOT)+".ingestion-decision.read");
     var stored=doc(row,"pair");
-    if(stored==null) throw new SecurityException();
+    if(stored==null) {
+      requireActive(source);
+      if(row.get("incident")==null && instant(doc(row,"facts"),"expiresAt").isAfter(Instant.now())
+          && Set.of("PUBLISHED","INSTALLING","INSTALLED").contains(row.get("phase")))
+        throw pending();
+      throw new SecurityException();
+    }
     ObjectNode grant=stored.required("grant").deepCopy();
     try {
       verify(source,row,doc(row,"request_body"),List.of(role));
@@ -470,6 +492,38 @@ final class RowCsvExecution {
     return verify(source,row,request,List.of("ONBOARDING","AUTHORIZATION"));
   }
 
+  private void requireActive(String source) {
+    if(db.sql("""
+        select not exists(select from ouf_onboarding.source where source_id=:s and status<>'DISABLED')
+          or exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s)
+          or exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=:s and not allowed)
+          or ouf_onboarding.row_withdrawal_head(:t,:s) is distinct from 0
+        """).param("s",source).param("t",tenant).query(Boolean.class).single()) throw new SecurityException();
+  }
+
+  private static void admission(Map<String,Object> row) {
+    if(!RowCsvFlow.admits((String)row.get("phase"),row.get("pair")!=null,row.get("receipt_id")!=null))
+      throw new SecurityException();
+  }
+
+  // Check again under the execution lock. An earlier HEAD read can overlap the
+  // receipt or another observer. Never recreate a grant from an advanced head.
+  static ObjectNode reconcileHead(ObjectNode request,boolean issued,ObjectNode pinned,ObjectNode outcome,
+                                  List<ObjectNode> heads) {
+    for(var head:heads) {
+      validateBase(head);
+      if(request.required("base").equals(head)) {
+        if(pinned!=null) throw pending(); // A newer observation committed while this read was in flight.
+        continue;
+      }
+      if(!issued || !RowCsvGrant.sameLot(request.required("lot"),head)
+          || pinned!=null && !pinned.equals(head)
+          || outcome!=null && !RowCsvGrant.promoted(outcome,head)) throw new SecurityException();
+      pinned=head;
+    }
+    return pinned;
+  }
+
   private ObjectNode verify(String source,Map<String,Object> row,ObjectNode request,List<String> roles) {
     ObjectNode p=doc(row,"facts"),check=doc(row,"candidate");
     String ref=text(p.get("scope"),"bundleRef");
@@ -481,8 +535,11 @@ final class RowCsvExecution {
       throw new SecurityException();
     if(row.get("request_body")!=null && !canonical(request).equals(row.get("request_body")))
       throw new DomainFailure(HttpStatus.CONFLICT,"CSV_CONFLICT","È già stato richiesto un altro caricamento.");
+    requireActive(source);
     if(List.of("PUBLISHED","INSTALLING").contains(row.get("phase"))) throw pending();
-    if(!Set.of("INSTALLED","EXECUTING","PROMOTING","VISIBLE","BLOCKED").contains(row.get("phase"))) throw new SecurityException();
+    admission(row);
+    var practiceId=(UUID)row.get("practice_id");
+    practice.approved(tenant,practiceId,source,false);
     acknowledged(p);
     var proofs=doc(row,"proofs").required("items");
     RowGateway.verify(proofs,check.required("mapping"));
@@ -501,34 +558,46 @@ final class RowCsvExecution {
     var resolver=registry.csvRead(tenant,source,ref,udp);
     var pair=tx.execute(status->{
       lock(source);
+      practice.approved(tenant,practiceId,source,true);
       authorizeCurrent(source,row);
       if(!instant(p,"expiresAt").isAfter(Instant.now())) throw new SecurityException();
       if(!transport.csvProfile(tenant,source).binding().equals(row.get("binding"))) throw new SecurityException();
       var stored=db.sql("""
-          select * from ouf_onboarding.csv_execution where practice_id=:p and incident is null
-            and phase in ('INSTALLED','EXECUTING','PROMOTING','VISIBLE','BLOCKED') for update
+          select x.*,o.artifact from ouf_onboarding.csv_execution x
+          left join ouf_onboarding.row_lot_outcome o on o.receipt_id=x.receipt_id
+          where x.practice_id=:p and x.incident is null
+            and not exists(select from ouf_onboarding.row_lot_conflict where lot_key=o.lot_key)
+          for update of x
           """).param("p",row.get("practice_id")).query().listOfRows();
       if(stored.size()!=1) throw new SecurityException();
       var current=stored.getFirst();
-      if(db.sql("""
-          select exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s)
-            or exists(select from ouf_onboarding.row_control_event where source_id=:s and not allowed)
-            or ouf_onboarding.row_withdrawal_head(:t,:s) is distinct from 0
-          """).param("s",source).param("t",tenant).query(Boolean.class).single()) throw new SecurityException();
+      admission(current);
+      if(!Objects.equals(current.get("binding"),row.get("binding"))
+          || !Objects.equals(current.get("facts"),row.get("facts"))
+          || !Objects.equals(current.get("proofs"),row.get("proofs"))
+          || !Objects.equals(current.get("candidate"),row.get("candidate"))) throw new SecurityException();
+      if(current.get("pair")!=null && !canonical(request).equals(current.get("request_body")))
+        throw new DomainFailure(HttpStatus.CONFLICT,"CSV_CONFLICT","È già stato richiesto un altro caricamento.");
+      requireActive(source);
       var active=registry.active().orElseThrow(SecurityException::new);
       var policyBundle=registry.load(active.bundleId(),active.version());
-      var deadlines=db.sql("""
+      record Decision(Instant until,boolean acknowledged) {}
+      var decisions=db.sql("""
           select fresh_until,exists(select from ouf_onboarding.row_control_delivery d
-              where d.event_id=e.event_id and d.recipient='UDP' and d.state in ('READY','SENDING','PAUSED'))
+              where d.event_id=e.event_id and d.recipient='UDP' and d.state='ACK')
           from ouf_onboarding.row_live_decision e where e.bundle_ref=:r and
             (operation='PUBLISH' or stream=jsonb_build_array('MAPPING_READ',bundle_ref,cast(:i as text))::text
               or stream=jsonb_build_array('MAPPING_READ',bundle_ref,cast(:u as text))::text)
-          """).param("r",ref).param("i",reader).param("u",udp).query((r,i)->{
-            if(r.getBoolean(2)) throw pending();
-            return r.getTimestamp(1).toInstant();
-          }).list();
-      if(deadlines.size()!=3) throw new SecurityException();
-      var until=Collections.min(List.of(Collections.min(deadlines),instant(p,"expiresAt")));
+          """).param("r",ref).param("i",reader).param("u",udp).query((r,i)->
+              new Decision(r.getTimestamp(1).toInstant(),r.getBoolean(2))).list();
+      if(decisions.size()!=3) throw new SecurityException();
+      if(!decisions.stream().allMatch(Decision::acknowledged)) throw pending();
+      var until=Collections.min(List.of(Collections.min(decisions.stream().map(Decision::until).toList()),instant(p,"expiresAt")));
+      if(current.get("pair")!=null) {
+        var frozen=instant(doc(current,"pair").required("grant"),"expiresAt");
+        if(frozen.isAfter(until) || !frozen.isAfter(Instant.now())) throw new SecurityException();
+        until=frozen;
+      }
       if(registry.refused(ingestion,registry.periodicReader(tenant,source,ref,reader,until),tenant,source,ref,until,policyBundle)
           || registry.refused(resolver,registry.periodicReader(tenant,source,ref,udp,until),tenant,source,ref,until,policyBundle))
         return null;
@@ -554,11 +623,17 @@ final class RowCsvExecution {
       var result=RowCsvGrant.pair(p,request,check,proofs,events,until,Instant.now());
       if(canonical(result).getBytes(StandardCharsets.UTF_8).length>1048576)
         throw new DomainFailure(HttpStatus.PAYLOAD_TOO_LARGE,"ROW_SIZE","Limite della risposta superato");
+      ObjectNode pinned;
+      try {
+        pinned=reconcileHead(request,current.get("pair")!=null,
+            doc(current,current.get("visible_head")==null?"observed_head":"visible_head"),
+            doc(current,"artifact"),observations.stream().map(Observation::head).toList());
+      } catch(SecurityException conflict) { return null; }
       if(current.get("pair")!=null) {
-        if(!canonical(request).equals(current.get("request_body")))
-          throw new DomainFailure(HttpStatus.CONFLICT,"CSV_CONFLICT","È già stato richiesto un altro caricamento.");
-        if(!canonical(result).equals(current.get("pair")))
-          throw new SecurityException();
+        if(!canonical(result).equals(current.get("pair"))) throw new SecurityException();
+        if(pinned!=null && current.get("observed_head")==null)
+          db.sql("update ouf_onboarding.csv_execution set observed_head=:h where practice_id=:p")
+              .param("p",practiceId).param("h",canonical(pinned)).update();
         return doc(current,"pair");
       }
       require("INSTALLED".equals(current.get("phase")) && observations.size()==2,"CSV_ASSENT");
@@ -576,9 +651,10 @@ final class RowCsvExecution {
             .param("head",canonical(proof.head)).param("answer",canonical(answer)).update();
       }
       require(db.sql("""
-          update ouf_onboarding.csv_execution set pair=:pair,request_body=:body,phase='EXECUTING'
-          where practice_id=:p and phase='INSTALLED' and pair is null and clock_timestamp()<:until
-          """).param("p",row.get("practice_id")).param("pair",canonical(result)).param("body",canonical(request))
+          update ouf_onboarding.csv_execution set pair=:pair,request_body=:body,phase=:next
+          where practice_id=:p and phase=:expected and pair is null and clock_timestamp()<:until
+          """).param("expected",RowCsvFlow.GRANT.from).param("next",RowCsvFlow.GRANT.to)
+          .param("p",row.get("practice_id")).param("pair",canonical(result)).param("body",canonical(request))
           .param("until",java.sql.Timestamp.from(until)).update()==1,"CSV_GRANT");
       return result;
     });
@@ -613,16 +689,24 @@ final class RowCsvExecution {
     if(row.isEmpty()) return;
     var state=row.get();
     var pair=doc(state,"pair");
+    practice.approved(tenant,(UUID)state.get("practice_id"),lot.at("/scope/sourceId").asText(),true);
     require(pair!=null && lot.equals(pair.at("/command/lot")) && instant(pair.get("grant"),"expiresAt").isAfter(Instant.now()),
         "CSV_OUTCOME");
     var asset=doc(state,"candidate").required("asset");
     boolean complete="COMPLETE".equals(text(event,"status"));
     long count=counter(event,"rows",0);
     require(count<=asset.get("rowGroups").size() && (!complete || count==asset.get("rowGroups").size()),"CSV_ROWS");
+    var edge=complete?RowCsvFlow.COMPLETE:RowCsvFlow.BLOCK;
+    // Serialize receipt vs early promotion, retaining both facts on disagreement.
+    var observed=db.sql("select observed_head from ouf_onboarding.csv_execution where practice_id=:p for update")
+        .param("p",state.get("practice_id")).query().singleRow();
+    var early=doc(observed,"observed_head");
+    boolean conflict=early!=null && !RowCsvGrant.promoted(event,early);
     require(db.sql("""
-        update ouf_onboarding.csv_execution set phase=:phase,receipt_id=:r,next_at=clock_timestamp()
-        where practice_id=:p and phase='EXECUTING' and incident is null and receipt_id is null
-        """).param("r",receipt).param("phase",complete?"PROMOTING":"BLOCKED")
+        update ouf_onboarding.csv_execution set phase=:phase,receipt_id=:r,next_at=clock_timestamp(),
+            incident=case when :conflict then 'CSV_HEAD' else incident end
+        where practice_id=:p and phase=:expected and incident is null and receipt_id is null
+        """).param("conflict",conflict).param("r",receipt).param("phase",edge.to).param("expected",edge.from)
         .param("p",state.get("practice_id")).update()==1,"CSV_OUTCOME");
   }
 }

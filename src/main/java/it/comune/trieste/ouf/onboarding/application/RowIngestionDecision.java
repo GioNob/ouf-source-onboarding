@@ -94,6 +94,11 @@ public class RowIngestionDecision {
   }
 
   public static byte[] wire(ObjectNode pair) {
+    // The periodic API also serializes its closed eight-field request here.
+    if(pair.has("receiptId")) {
+      RowPeriodicGrant.validateRequest(pair,Instant.MAX);
+      return canonical(pair).getBytes(StandardCharsets.UTF_8);
+    }
     RowPeriodicGrant.fields(pair,Set.of("grant","command"));
     var grant=pair.required("grant");
     if (grant.has("receiptId")) RowPeriodicGrant.completeHash(grant);

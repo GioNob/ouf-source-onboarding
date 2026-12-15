@@ -324,10 +324,33 @@
       'Due righe si distinguono in base a ' + group.key.join(' e ') +
       (group.scope === 'LOT' ? ' nel file corrente.' : ' anche tra caricamenti.');
     const conditions = group => group.when.map(c => c.field + ' tra ' + c.in.join(', ')).join(' e ') || 'Righe senza altre condizioni';
-    const reader = leaf => ({IDENTITY:'testo originale',TEXT_NFC_TRIM_V1:'testo normalizzato senza spazi esterni',
+    const reading = id => ({IDENTITY:'testo',TEXT_NFC_TRIM_V1:'testo normalizzato senza spazi esterni',
       DECIMAL_COMMA_V1:'numero con virgola',DECIMAL_DOT_V1:'numero con punto',INTEGER_V1:'numero intero',
       DATE_ISO_V1:'data',DATETIME_ISO_OFFSET_V1:'data e ora con fuso',VALUE_MAP_V1:'valore da tabella',
-      VALUE_MAP_V2:'voce del vocabolario verificato'})[leaf.reader] || 'Lettura da verificare';
+      VALUE_MAP_V2:'voce del vocabolario verificato'})[id] || 'Lettura da verificare';
+    function reader(leaf) {
+      if (leaf.action==='EXCLUDE') return 'Non verrà acquisita';
+      // Plain objects inherit Object.prototype.constructor.
+      if (Object.hasOwn(leaf,'constructor')) {
+        const {constructorId,inputs,params}=leaf.constructor;
+        const input = i => '«'+i.fieldName+'» ('+reading(i.reader)+')';
+        if (constructorId==='TEXT_JOIN_V1')
+          return 'Unisci le parti non vuote in questo ordine, '+inputs.map(input).join(', ')+
+            '. Separatore '+JSON.stringify(params.separator).replace(/^" +"$/,s=>s.length===3?'uno spazio':(s.length-2)+' spazi')+'.';
+        const axis = {lat:'latitudine',lon:'longitudine'};
+        return 'Crea un punto geografico da '+inputs.map(i=>axis[i.role]+' '+input(i)).join(' e ')+
+          '. Salva prima la longitudine e poi la latitudine (WGS 84).';
+      }
+      const steps=(leaf.transformations || []).map(step=>({
+        SPACES_V1:'elimina gli spazi esterni e riduci quelli interni a uno',
+        UPPER_ASCII_V1:'converti in maiuscolo le lettere a–z',
+        LOWER_ASCII_V1:'converti in minuscolo le lettere A–Z'
+      })[step]);
+      if (leaf.nativeList) return leaf.nativeList.kind==='LIST' ? 'Identificativo della lista' :
+        'Voce della lista indicata da «'+leaf.nativeList.listField+'»';
+      if (!steps.length && leaf.reader==='IDENTITY') return 'Valore originale';
+      return [...steps,'leggi come '+reading(leaf.reader)].join(' → ');
+    }
     const use = leaf => leaf.action === 'EXCLUDE' ? 'Esclusa' : leaf.target?.role === 'IDENTITY' ? 'Identità' : 'Proprietà';
     const access = leaf => ({OPEN:'Tutti',ANONYMOUS:'Anche chi non ha effettuato l’accesso',
       RESTRICTED:'Solo persone autorizzate',PERSONAL:'Persone autorizzate ai dati personali',
@@ -358,9 +381,9 @@
       const description=termFor(card,leaf.target?.propertyIri)?.descriptionIt;
       if (description) element('p',description,meaning);
       if (leaf.verdict !== 'FIT') element('p','Corrispondenza da verificare.',meaning);
-      const how=element('td',excluded ? 'Non verrà acquisita' : reader(leaf),tr);
+      const how=element('td',reader(leaf),tr);
       if (card.vocabularyUnverified && !excluded && leaf.reader==='IDENTITY')
-        element('p','Valore originale · vocabolario non ancora verificato.',how);
+        element('p','Attenzione, vocabolario non ancora verificato.',how);
       element('td',use(leaf),tr);
       element('td',excluded ? 'Nessuno' : access(leaf)+' · '+leaf.accessReason,tr);
       const choices = element('td',leaf.reason,tr);

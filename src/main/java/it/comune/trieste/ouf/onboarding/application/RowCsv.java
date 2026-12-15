@@ -66,7 +66,7 @@ final class RowCsv {
     return CsvFormatAdapter.format(projection.required("delimiter").asText(),projection.required("quote").asText().charAt(0));
   }
 
-  private static boolean empty(org.apache.commons.csv.CSVRecord row,int width,String text) {
+  static boolean empty(org.apache.commons.csv.CSVRecord row,int width,String text) {
     int pos=Math.toIntExact(row.getCharacterPosition());
     if(width==1) {
       if(pos<text.length() && (text.charAt(pos)=='\r' || text.charAt(pos)=='\n')) return true;

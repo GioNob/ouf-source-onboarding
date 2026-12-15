@@ -14,6 +14,9 @@ public final class ManagedProfileFailurePolicy {
       "Onboarding workload token is unavailable","CSV must be valid UTF-8 text","CSV must be UTF-8 text",
       "headers must be non-empty and unique","invalid CSV","CSV row exceeds declared headers","row limit exceeded","column limit exceeded",
       "file size outside profiling limits","unsupported media type");
+  public static boolean csvDiagnostic(String detail) {
+    return detail!=null && detail.matches("CSV (incompleto|con dati oltre le colonne) alla riga [1-9][0-9]{0,7}");
+  }
   public static Decision classify(Exception failure,Duration legacyDelay){
     if(legacyDelay==null||legacyDelay.isNegative())throw new IllegalArgumentException("ONB_RETRY_DELAY_INVALID");
     if(failure instanceof ManagedFileObjectReadFailure read){
@@ -28,6 +31,8 @@ public final class ManagedProfileFailurePolicy {
         return new Decision(false,"ONB_FILE_LIMIT_EXCEEDED:"+limit,Duration.ZERO);
     }
     // A parser/hash/credential failure is not transient. Neither is an ambiguous persistence result.
+    if(failure instanceof IllegalArgumentException && csvDiagnostic(failure.getMessage()))
+      return new Decision(false,failure.getMessage(),Duration.ZERO);
     String detail=SAFE_INPUT_DETAILS.contains(String.valueOf(failure.getMessage()))?failure.getMessage():"Profile failure requires owner reconciliation";
     return new Decision(false,detail,Duration.ZERO);
   }

@@ -1,3 +1,7 @@
+-- Freeze the parser choice when the profiling job is admitted, including across restart.
+alter table ouf_onboarding.file_profile_job add column csv_v2 boolean not null default false;
+alter table ouf_onboarding.csv_transition add column correction text;
+
 -- V68 owns the selection and THS history. One continuation per confirmed selection.
 create table ouf_onboarding.csv_execution (
   practice_id uuid primary key references ouf_onboarding.csv_practice,
@@ -9,14 +13,26 @@ create table ouf_onboarding.csv_execution (
   next_at timestamptz not null default clock_timestamp(),
   attempts int not null default 0 check(attempts between 0 and 128),
   fence uuid, lease_until timestamptz, incident text,
-  candidate text, facts text, binding char(71), proofs text,
+  candidate text, facts text, binding char(71) not null, proofs text,
   scope_hash char(64) unique, request_body text, pair text, receipt_id uuid references ouf_onboarding.row_lot_outcome(receipt_id),
-  visible_head text, check ((pair is null)=(request_body is null)),
+  observed_head text, visible_head text, check ((pair is null)=(request_body is null)),
   check ((fence is null)=(lease_until is null)),
   check (phase<>'VISIBLE' or (visible_head is not null and receipt_id is not null))
 );
 create index csv_execution_pending on ouf_onboarding.csv_execution(next_at,practice_id)
   where phase not in ('VISIBLE','BLOCKED','EXECUTING','INSTALLED') and incident is null;
+
+-- Only the Ingestion PUBLISH waits. The two streams consumed by UDP to
+-- authorize INSTALL are never gated by this view.
+create view ouf_onboarding.csv_publish_wait as
+  select x.publication_id from ouf_onboarding.csv_execution x
+  where not exists (
+    select from ouf_onboarding.row_mapping_bundle b
+    join ouf_onboarding.row_lot_command j on j.bundle_ref=b.bundle_ref and j.operation='INSTALL'
+      and j.scope_hash=x.scope_hash and j.tenant_id=b.tenant_id and j.source_id=b.source_id
+    join ouf_onboarding.row_lot_delivery d on d.event_id=j.event_id and d.recipient='UDP'
+    where b.publication_id=x.publication_id and d.state='ACK' and d.ack_at is not null
+      and d.receipt_ref is not null and d.body_hash is not null);
 
 create table ouf_onboarding.csv_assent (
   practice_id uuid references ouf_onboarding.csv_execution,

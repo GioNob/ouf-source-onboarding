@@ -2,26 +2,49 @@
 
 La chiave è `onboardingVersionId`, lo stesso UUID di `practiceRef`. La lettura del titolare e la scheda THS usano entrambe `RowCsvPractice.progress`. La risposta contiene un solo `next`. Il chiamante rilegge la pratica con la stessa coppia fonte e versione durante l'attesa.
 
+## Profilazione e prova generale
+
+Il job conserva in `file_profile_job.csv_v2` la scelta fatta all’ingresso. La profilazione MCP con entrambi gli interruttori del modello attivi usa la convenzione 45 anche per scegliere il delimitatore. Profilazione storica e job preesistenti conservano la verifica della larghezza originale. Nel percorso v2 la stessa funzione classifica i record del profilo e della proiezione. Scarta i record interamente vuoti nelle tabelle a più colonne e solo le righe fisicamente vuote nelle tabelle a una colonna. Ammette celle in eccesso vuote. Per un record corto con contenuto o con dati eccedenti indica la prima riga fisica. L’impronta del file copre tutti i byte originali.
+
+Preparazione e conferma ricompilano dai byte vincolati alla pratica con lo stesso compilatore della ripresa. Il controllo include le chiavi, gli input ordinati dei costruttori di testo e punto, la pubblicazione nativa e il profilo locale di preflight. Misura il CHECK senza attestazioni e l’INSTALL con entrambe le attestazioni alla massima larghezza, inclusa la seconda copia dell’asset. CHECK e INSTALL ammettono ciascuno 2 MiB in UTF-8. Il preflight ammette 64 KiB. Gli identificativi di prova hanno larghezza fissa e le attestazioni sintetiche servono solo alla misura. Le verifiche remote e i grant IAM restano necessari.
+
 ## Transizioni
 
 | Stato | Prova e passaggio successivo |
 | --- | --- |
 | DRAFT | File e profilo del titolare. La prima proposta con pin verificato entra in VERIFYING. |
 | VERIFYING | La revisione e il bisogno di assessment sono persistiti. Il callback di Semantic porta a PASS o BLOCKED. |
-| PASS | La preparazione associa termini pubblicati, hash della configurazione e challenge THS alla revisione e apre IN_REVIEW. |
+| PASS | Solo dopo la prova generale la preparazione associa termini pubblicati, hash della configurazione e challenge THS alla revisione e apre IN_REVIEW. |
+| PASS o IN_REVIEW con piano ineseguibile | STALE con motivazione e richiesta di correzione. La pratica conserva pin e ricevuta. La challenge eventualmente aperta viene invalidata. |
 | IN_REVIEW | Una nuova challenge può sostituire quella scaduta. La persona può chiedere modifiche, rifiutare o approvare. |
 | CHANGES_REQUESTED, BLOCKED della revisione, STALE | Una proposta corretta può tornare in VERIFYING secondo le condizioni di RowCsvPractice. |
 | REJECTED | Fine della pratica. |
-| APPROVED | Nella stessa transazione della decisione confermata si riserva una pubblicazione in csv_execution. Il compilatore rilegge i byte e il pin, verifica hash, chiavi e gruppi. |
-| PREFLIGHT | Candidato, impronte, scadenze e identità delle rotte sono congelati. Ingestion deve restituire l'impronta di P14. |
-| CHECKING | Entrambi i CHECK ricevono lo stesso candidato. La transazione verifica la versione, rende attiva la pubblicazione nativa e salva prove, mapping, outbox, PUBLISH e comando INSTALL. |
-| PUBLISHED | Sono disponibili publicationRef e canonicalType. Authorization registra i diritti correnti dei lettori di Ingestion e UDP. |
-| INSTALLING | La coda consegna i controlli e INSTALL. Servono ACK e risposta INSTALLED di UDP. Un 503 mantiene il lavoro in attesa. |
-| INSTALLED | Ingestion propone un solo lotto. Ogni titolare interroga UDP con le proprie credenziali per installazione e testa. Le due osservazioni, la richiesta e la coppia grant e comando vengono salvate insieme. |
-| EXECUTING | A parità di richiesta e autorità ancora valide si riconcilia la coppia persistita. Ogni GET ripete le letture del rispettivo titolare. Si attende la ricevuta di Ingestion. |
-| BLOCKED dell'esecuzione | Esito bloccante o incidente. I totali compaiono solo se esiste una ricevuta. La pratica resta disponibile per verifica. |
-| PROMOTING | Esito COMPLETE ricevuto. Finché la testa è quella precedente si attende. Una testa estranea blocca. |
-| VISIBLE | La testa UDP coincide per scope, partizione, sequenza, lotto, esecuzione e impronta dell'esito. visibleHash deve essere H(["visible", outcomeHash]). L'accesso della persona resta soggetto alle autorizzazioni di Serving. |
+
+### Fase di esecuzione × evento
+
+| Fase persistita | Evento e prova necessaria | Effetto o fase successiva |
+| --- | --- | --- |
+| IN_REVIEW | Conferma THS valida e nuova prova generale riuscita | APPROVED con prenotazione univoca di pubblicazione e impronta delle rotte e della politica attiva nella transazione di conferma |
+| APPROVED | COMPILE con titolare, asset, politica, configurazione e identità correnti | PREFLIGHT con candidato e scadenze congelati |
+| PREFLIGHT | PREFLIGHT_ACK di Ingestion per P14 | CHECKING |
+| CHECKING | PUBLISH dopo entrambi i CHECK sullo stesso candidato | PUBLISHED con configurazione attiva, prove, mapping e code di PUBLISH e INSTALL nella stessa transazione |
+| PUBLISHED | READERS con entrambe le autorizzazioni di lettura | INSTALLING |
+| PUBLISHED o INSTALLING | PUBLISH o MAPPING_READ destinato a UDP | Consegna indipendente per consentire INSTALL |
+| Dalla pubblicazione | PUBLISH destinato a Ingestion | La coda attende l’ACK persistito di INSTALL da UDP per questa pubblicazione e questo scope. Gli altri destinatari proseguono |
+| INSTALLING | INSTALL_ACK con ricevuta persistita e risposta INSTALLED di UDP | INSTALLED |
+| INSTALLED | GRANT con controlli correnti, decisioni consegnate e due osservazioni della base | EXECUTING con una sola richiesta, coppia grant e comando e due assensi persistiti |
+| EXECUTING | COMPLETE con ricevuta del lotto | PROMOTING |
+| EXECUTING | BLOCK con ricevuta di esito bloccante | BLOCKED, chiusura senza promozione |
+| EXECUTING | Promozione propria osservata prima della ricevuta | Conserva la testa osservata fino al confronto con l’esito. Rimane EXECUTING |
+| PROMOTING | Testa ancora uguale alla base | Attesa con ripresa persistita |
+| PROMOTING | PROMOTION con testa corrispondente all’esito completo | VISIBLE, chiusura con testa persistita |
+| EXECUTING, PROMOTING, VISIBLE o BLOCKED con coppia esistente | GET di ciascun titolare o POST identico entro la scadenza, con autorità valida | Conferma lo stesso grant per completare consegne e riconciliazioni. Una richiesta diversa genera conflitto |
+| PROMOTING, VISIBLE o BLOCKED con ricevuta | Esito identico ritrasmesso | Restituisce la stessa ricevuta, senza nuova acquisizione |
+| Fase in attesa di installazione, ACK o servizio temporaneamente indisponibile | Richiesta prematura o errore transitorio esplicito | 503 con ritardo per il chiamante, oppure pausa del worker sulla stessa fase |
+| Ogni fase | Diniego, revoca, scadenza, deriva o testa estranea | Impedisce nuovi effetti. Solo un diniego effettivo consente una risposta negativa di assenso |
+| Fase del worker | Budget esaurito o errore sconosciuto | Incidente persistito e arresto della ripresa automatica |
+
+Dopo INSTALL la testa descrive l’ultima promozione. La base vergine ha sequenza zero e identificativi e impronte nulli anche con il primo candidato in attesa o pronto. Una testa avanzata è accettabile solo per la coppia già rilasciata, con stessi scope, partizione, sequenza, lotto ed esecuzione e con `visibleHash = H(["visible", outcomeHash])`. L’impronta deve coincidere con quella dell’esito appena disponibile. Se le prove divergono, il conflitto impedisce di dichiarare la visibilità. La ricevuta autentica di consegna CSV viene registrata sotto il vincolo del tentativo anche se nel frattempo cambia l’autorità. Ogni effetto successivo richiede una nuova verifica. In assenza di un segnale di fine riconciliazione vale la scadenza originale del grant.
 
 `csv_transition` registra le versioni di revisione. Nel caso con rettifica si hanno 1 DRAFT, 2 VERIFYING, 3 PASS, 4 IN_REVIEW, 5 CHANGES_REQUESTED, 6 VERIFYING, 7 PASS, 8 IN_REVIEW e 9 APPROVED. La conferma usa la revisione di configurazione 8 e porta il contatore a 9. Il callback identico restituisce la ricevuta già registrata. La continuazione univoca in `csv_execution` avanza con fase attesa e identificativo del tentativo, mantenendo il riferimento alla decisione umana.
 
@@ -85,4 +108,6 @@ Il selettore del file previsto dalla convenzione è il solo `ref`. Onboarding ve
 
 ## Qualificazione
 
-RowCsvExecutionTest produce e rilegge csv-execution.json con il compilatore nativo, P14, INSTALL, grant e risposte dei due titolari. Le risposte dei servizi remoti sono fixture. RowCsvPracticeTest produce righe.json da byte UTF-8 tramite la proiezione v2. La scrittura di entrambi i vettori richiede la proprietà di test writeCsvVector. RowCsvPersistenceTest richiede PostgreSQL e verifica anche la ripresa dopo indisponibilità e la cardinalità della pubblicazione.
+La prova strutturale `RowCsvStateTest.everyPersistedPhaseHasAPathToClosure` estrae le fasi dal vincolo di V70. Sulle transizioni di RowCsvFlow usate dal codice calcola la raggiungibilità da APPROVED e, a ritroso, da VISIBLE e BLOCKED. Entrambi gli insiemi devono coincidere con il vincolo. Verifica anche le fasi del worker e tutte le combinazioni di presenza della coppia e della ricevuta. La prova copre il grafo locale. La disponibilità degli eventi esterni richiede la verifica tra servizi.
+
+RowCsvExecutionTest produce e rilegge csv-execution.json con il compilatore nativo, P14, INSTALL, grant e risposte dei due titolari. Le risposte dei servizi remoti sono fixture. RowCsvPracticeTest produce righe.json da byte UTF-8 tramite la proiezione v2. La scrittura di entrambi i vettori richiede la proprietà di test writeCsvVector. RowCsvPersistenceTest richiede PostgreSQL e copre anche la rettifica prima della challenge, la deriva dopo conferma, la ripresa dopo indisponibilità, la pubblicazione univoca, la dipendenza da INSTALL e le riconciliazioni con promozione anticipata, ordinaria o esito bloccante. Le prove PostgreSQL spettano al coordinatore.
