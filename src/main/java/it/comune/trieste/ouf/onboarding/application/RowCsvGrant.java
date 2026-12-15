@@ -120,11 +120,15 @@ final class RowCsvGrant {
       for(var entry:stream) {
         fields(entry,Set.of("eventId","tenant","sourceId","sequence","version","revoked","effectiveAt","scope"));
         require(entry.required("scope").equals(grant.get("scope")) && entry.get("revoked").isBoolean()
-            && !entry.get("revoked").booleanValue(),"CSV_EVENTS");
+            && grant.at("/scope/tenant").equals(entry.get("tenant"))
+            && grant.at("/scope/sourceId").equals(entry.get("sourceId")) && !entry.get("revoked").booleanValue(),"CSV_EVENTS");
       }
     }
     for(String k:List.of("udpInstalled","reserved","policyVerified","historyVerified","newPractice"))
       require(grant.path(k).isBoolean() && grant.get(k).booleanValue(),"CSV_PROOF");
+    require(CONTENT.equals(text(grant,"sourceCapability")) && "datalake.write".equals(text(grant,"lakeCapability"))
+        && grant.path("capabilities").equals(JSON.valueToTree(List.of(RowExchange.READ,RowExchange.EVIDENCE,CONTENT,
+          "datalake.write","udp.candidate.write","ouf.udp.lot-outcome.write",RowExchange.WRITE))),"CSV_CAPABILITY");
     require(validate(request).equals(pair.get("command")) && grant.get("scope").equals(grant.at("/lot/scope"))
         && grant.get("bundleHash").equals(grant.at("/lot/bundleHash")),"CSV_COMMAND");
   }

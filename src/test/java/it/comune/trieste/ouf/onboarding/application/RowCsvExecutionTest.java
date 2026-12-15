@@ -9,11 +9,25 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 class RowCsvExecutionTest {
   private static String id(int n) { return "10000000-0000-4000-8000-"+String.format(java.util.Locale.ROOT,"%012d",n); }
-  private static ObjectNode produce() throws Exception {
+  private static ObjectNode produce() throws Exception { return produce(null); }
+
+  private static ObjectNode produce(String label) throws Exception {
     var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
     var pin=v.get("pin");
     var now=java.time.Instant.parse("2026-01-15T09:00:00Z");
     ObjectNode model=v.at("/rounds/1/callback/model").deepCopy();
+    if(label!=null) {
+      String source="csv-"+UUID.randomUUID();
+      String raw="sigla;titolo\nM01;"+label+"\nM02;Ombra\n";
+      v.put("csv",raw);
+      ((ObjectNode)pin).put("practiceRef",UUID.randomUUID().toString()).put("sourceId",source);
+      ((ObjectNode)pin.get("unitProfileRef")).put("profileId",UUID.randomUUID().toString());
+      var projected=RowCsv.source(source,pin.get("unitProfileRef"),"prisma-projection-1",";",
+          raw.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      model.set("source",projected);
+      ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
+      ((ObjectNode)pin).put("profileHash",hash(projected)).set("fileHash",projected.at("/observed/fileHash"));
+    }
     var terms=new RowCsvTerms(model,pin).configuration((ObjectNode)v.get("terms"));
     var cfg=JSON.createObjectNode();
     cfg.set("batchId",v.at("/rounds/1/proposal/batchId"));
@@ -21,9 +35,10 @@ class RowCsvExecutionTest {
     cfg.set("model",model);
     cfg.set("pin",pin);
     cfg.set("configuration",terms);
-    var approved=new RowCsvCompiler.Approval(UUID.fromString(pin.get("practiceRef").asText()),UUID.fromString(id(120)),
-        UUID.fromString(id(121)),hash(cfg),8,model,(ObjectNode)v.at("/rounds/1/callback/manifest"),terms,
-        pin.get("generation").asText(),"staging://fixture/approved",now,"test","policy:fixture");
+    java.util.function.IntFunction<String> identifier=n->id(label==null?n:n+("Luna".equals(label)?200:400));
+    var approved=new RowCsvCompiler.Approval(UUID.fromString(pin.get("practiceRef").asText()),UUID.fromString(identifier.apply(120)),
+        UUID.fromString(identifier.apply(121)),hash(cfg),8,model,(ObjectNode)v.at("/rounds/1/callback/manifest"),terms,
+        pin.get("generation").asText(),"staging://fixture/"+(label==null?"approved":label),now,"test","policy:fixture");
     var check=RowCsvCompiler.compile(new PublishedBundleCompiler(new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(JSON)),
         approved,v.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
     var p=RowCsvGrant.preflight(check,new RowPeriodicGrant.Profile("client-o",hash(JSON.valueToTree("gateway")),
@@ -32,17 +47,17 @@ class RowCsvExecutionTest {
     var proofs=((ObjectNode)archive.get("evidence")).putArray("attestations");
     for(String name:List.of("INGESTION_RUNTIME","UDP")) {
       var proof=proofs.addObject().put("consumer",name).put("compatible",true)
-          .put("attestationRef",name.equals("UDP")?id(122):"ingestion:"+hash(check).substring(7))
+          .put("attestationRef",name.equals("UDP")?identifier.apply(122):"ingestion:"+hash(check).substring(7))
           .put("expiresAt",now.plusSeconds(3600).toString());
       for(String k:List.of("configurationHash","configRevision","bundleHash")) proof.set(k,check.get("mapping").get(k));
     }
     var out=JSON.createObjectNode();
     out.set("check",check);
     out.set("preflight",p);
-    out.set("install",RowLotCommands.install(UUID.fromString(id(123)),archive,check.get("asset")));
-    var request=out.putObject("request").put("publicationId",id(124));
+    out.set("install",RowLotCommands.install(UUID.fromString(identifier.apply(123)),archive,check.get("asset")));
+    var request=out.putObject("request").put("publicationId",identifier.apply(124));
     var lot=request.putObject("lot").put("revision",model.get("revision").asInt()).put("partitionKey","part-0")
-        .put("lotId",id(125)).put("ingestionRunId",id(126)).put("sequenceNo",1).putNull("baseVisibleHash");
+        .put("lotId",identifier.apply(125)).put("ingestionRunId",identifier.apply(126)).put("sequenceNo",1).putNull("baseVisibleHash");
     for(String k:List.of("scope","bundleHash")) lot.set(k,p.get(k));
     request.put("commandHash",hash(RowPeriodicGrant.command(lot)));
     var base=RowCsvGrant.headQuery(lot).put("sequenceNo",0);
@@ -52,10 +67,10 @@ class RowCsvExecutionTest {
     var ref=p.at("/scope/bundleRef").asText();
     for(String owner:List.of("ONBOARDING","AUTHORIZATION")) {
       boolean o=owner.equals("ONBOARDING");
-      var wire=JSON.createObjectNode().put("eventId",id(o?124:127)).put("producer",owner)
+      var wire=JSON.createObjectNode().put("eventId",identifier.apply(o?124:127)).put("producer",owner)
           .put("version",approved.practice().toString()).put("operation",o?"PUBLISH":"MAPPING_READ")
           .put("scope",o?"PUBLISH:"+ref:canonical(JSON.createArrayNode().add("MAPPING_READ").add(ref).add("client-i")))
-          .put("sequence",1).put("authorityVersion",8).put("decisionRef",id(o?121:128)).put("allowed",true)
+          .put("sequence",1).put("authorityVersion",8).put("decisionRef",identifier.apply(o?121:128)).put("allowed",true)
           .put("configRevision",8).put("withdrawalHead",0).put("effectiveAt",now.toString()).put("freshUntil",now.plusSeconds(3600).toString());
       for(String k:List.of("tenant","sourceId","bundleRef")) wire.set(k,p.get("scope").get(k));
       history.add(new RowPeriodicControl.Event(wire,true));
@@ -217,5 +232,45 @@ class RowCsvExecutionTest {
     assertThat(Class.forName("it.comune.trieste.ouf.onboarding.application.RowCsvExecution")).isNotNull();
     assertThat(Files.readString(Path.of("src/main/java/it/comune/trieste/ouf/onboarding/api/RowAuthorityApi.java")))
         .contains("onboarding/lot-grants");
+  }
+
+  @Test void twoUnregisteredCsvShareTheSamePreparationButNotTheirGrants() throws Exception {
+    var first=produce("Luna");
+    var second=produce("Sole");
+    var keys=new HashSet<RowControlGateway.Key>();
+    var files=new HashSet<String>();
+    for(var v:List.of(first,second)) {
+      var facts=(ObjectNode)v.get("preflight");
+      var candidate=(ObjectNode)v.get("check");
+      String source=facts.at("/scope/sourceId").asText();
+      keys.add(RowControlGateway.csvKey(new RowControlGateway.Key(facts.at("/scope/tenant").asText(),
+          source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT")));
+      var ref=candidate.at("/publication/extractionProfile/runtime/stagingRef").asText();
+      CsvExecutionAccess.verifyCandidate(candidate,facts,ref);
+      assertThatThrownBy(()->CsvExecutionAccess.verifyCandidate(candidate,facts,ref+"other")).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->CsvExecutionAccess.verifyCandidate(candidate,facts.deepCopy().put("candidateHash",hash(facts)),ref))
+          .isInstanceOf(SecurityException.class);
+      files.add(v.at("/pair/grant/fileProof/fileHash").asText());
+      var pair=(ObjectNode)v.get("pair");
+      RowCsvGrant.validatePair(pair);
+      assertThat(v.at("/ONBOARDING/answer/grantHash")).isEqualTo(v.at("/AUTHORIZATION/answer/grantHash"));
+      var lot=pair.at("/command/lot");
+      var outcome=JSON.createObjectNode().put("status","COMPLETE").put("represented",2).put("rows",2);
+      outcome.set("lot",lot);
+      for(String k:List.of("blocks","anomalies","excluded")) outcome.putArray(k);
+      outcome.put("outcomeHash",hash(outcome));
+      var head=RowCsvGrant.headQuery(lot);
+      for(String k:List.of("sequenceNo","lotId","ingestionRunId")) head.set(k,lot.get(k));
+      head.set("outcomeHash",outcome.get("outcomeHash"));
+      head.put("visibleHash",hash(JSON.createArrayNode().add("visible").add(head.get("outcomeHash"))));
+      assertThat(RowCsvGrant.promoted(outcome,head)).isTrue();
+      var out=new HashMap<String,Object>();
+      RowCsvExecution.describe(out,"VISIBLE",lot.get("scope"),outcome);
+      assertThat(out).containsEntry("state","VISIBLE").containsEntry("represented",2L);
+    }
+    assertThat(keys).hasSize(1);
+    assertThat(files).hasSize(2);
+    assertThatThrownBy(()->CsvExecutionAccess.verifyCandidate((ObjectNode)first.get("check"),
+        (ObjectNode)second.get("preflight"),"staging://fixture/Luna")).isInstanceOf(SecurityException.class);
   }
 }

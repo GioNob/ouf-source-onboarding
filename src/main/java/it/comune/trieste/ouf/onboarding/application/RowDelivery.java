@@ -80,6 +80,10 @@ final class RowDelivery {
         """:"""
             and (e.operation='WITHDRAW' or (e.config_revision is not null and e.withdrawal_head is not null
                  and e.fresh_until is not null))
+            and (d.recipient<>'INGESTION_RUNTIME' or e.operation<>'PUBLISH' or d.attempts>0
+              or not exists(select from ouf_onboarding.csv_execution x where x.publication_id=e.event_id)
+              or exists(select from ouf_onboarding.row_lot_command j join ouf_onboarding.row_lot_delivery u using(event_id)
+                   where j.bundle_ref=e.bundle_ref and j.operation='INSTALL' and u.recipient='UDP' and u.state='ACK'))
             and (e.sequence=1 or (not e.allowed and e.operation<>'WITHDRAW')
               or e.allowed and not exists(select from ouf_onboarding.row_live_decision where event_id=e.event_id)
               or exists (
@@ -156,7 +160,7 @@ final class RowDelivery {
       ack=channel.dispatch(c.body.deepCopy(),recipient,()->current(c));
       verifyAck(ack,c.event,digest);
       // A late positive can only settle through lookup, never restore its authority.
-      if (!current(c)) {
+      if (!csvReceipt(c) && !current(c)) {
         fenced(c,"update {queue} set state='PAUSED',reason='LOOKUP_REQUIRED',fence=null").update();
         return true;
       }
@@ -169,6 +173,15 @@ final class RowDelivery {
     }
     acknowledge(c,ack,false);
     return true;
+  }
+
+  // A verified ACK settles only this fenced attempt. Never infer continued authority from it.
+  private boolean csvReceipt(Claim c) {
+    return db.sql("""
+        select exists(select from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
+          where p.source_id=:s and p.tenant_id=:t)
+        """).param("s",c.body.path("sourceId").asText()).param("t",c.body.path("tenant").asText())
+        .query(Boolean.class).single();
   }
 
   private void acknowledge(Claim c,ObjectNode ack,boolean recovered) {

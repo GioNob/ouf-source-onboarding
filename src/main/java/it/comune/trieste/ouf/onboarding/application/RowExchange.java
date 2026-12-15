@@ -24,6 +24,7 @@ public class RowExchange {
   static final String WRITE="ouf.onboarding.lot-outcome.write";
   @org.springframework.beans.factory.annotation.Autowired private RowSemantic semantic;
   @org.springframework.beans.factory.annotation.Autowired(required=false) private RowCsvExecution csv;
+  @org.springframework.beans.factory.annotation.Autowired private CsvExecutionAccess access;
   private final JdbcClient db;
   private final AuthorizationPolicyRegistry grants;
   private final String ingestion,udp,tenant;
@@ -51,6 +52,12 @@ public class RowExchange {
         || ingestion.equals(verifier) || udp.equals(verifier)
         || !(ingestion.equals(actor.servicePrincipalId()) || READ.equals(capability) && udp.equals(actor.servicePrincipalId())))
       throw new SecurityException();
+    if(!human && access!=null && access.practice(source)) {
+      if(ref==null) throw new SecurityException();
+      access.publication(actor,source,ref,capability);
+      if(READ.equals(capability) && !grants.csvMapping(actor,source,ref).allowed()) throw new SecurityException();
+      return;
+    }
     var resource=new ResourceContext("published-configuration",source,tenant,null,Map.of("module","ONBOARDING","sourceRef",source));
     var verdict=ref!=null && !human && READ.equals(capability)
         ? grants.authorizeMappingRead(actor,resource,ref)
@@ -67,6 +74,15 @@ public class RowExchange {
         select exists(select from ouf_onboarding.csv_practice p join ouf_onboarding.csv_execution x using(practice_id)
                       where p.tenant_id=:t and p.source_id=:s)
         """).param("t",tenant).param("s",source).query(Boolean.class).single();
+  }
+
+  public void bind(PrincipalContext actor,String ref,String claim,String capability) {
+    var sources=db.sql("select source_id from ouf_onboarding.row_mapping_bundle where tenant_id=:t and bundle_ref=:r")
+        .param("t",actor.tenantId()).param("r",ref).query(String.class).list();
+    if(sources.size()!=1) throw new SecurityException();
+    var source=sources.getFirst();
+    if(claim==null) access.publication(actor,source,ref,capability);
+    else if(!claim.equals(source) || access.practice(source)) throw new SecurityException();
   }
 
   public ObjectNode resolve(PrincipalContext p,String ref) { return resolve(p,ref,READ,false); }
@@ -105,6 +121,7 @@ public class RowExchange {
             where tenant_id=:tenant and source_id=:source and principal=:reader)
         """).param("ref",ref).param("tenant",tenant).param("source",source).param("reader",p.servicePrincipalId())
         .query(Boolean.class).single()) throw new SecurityException();
+    if(!human && access!=null && access.practice(source)) access.publication(p,source,ref,cap);
     return b;
   }
 
@@ -182,7 +199,8 @@ public class RowExchange {
     RowSchema.OUTCOME.verify(event);
     var lot=event.required("lot");
     String ref=lot.at("/scope/bundleRef").asText();
-    authorize(p,WRITE,lot.at("/scope/sourceId").asText(),false);
+    if(access!=null && access.practice(lot.at("/scope/sourceId").asText())) access.outcome(p,lot);
+    else authorize(p,WRITE,lot.at("/scope/sourceId").asText(),false);
     if (!p.tenantId().equals(lot.at("/scope/tenant").asText())) throw new SecurityException();
     // Fence durable withdrawal against a late receipt or a duplicate delivery.
     db.sql("select source_id from ouf_onboarding.source where source_id=:s for share")
@@ -268,6 +286,9 @@ public class RowExchange {
       try {
         var authorized=event.deepCopy();
         authorized.set("reviews",report.get("reviews"));
+        // Grant26 carries no reviewLots/reviewFields. The execution rule cannot release distinct values.
+        if(access!=null && access.practice((String)row.get("source_id")) && !authorized.path("reviews").isEmpty())
+          throw new IllegalArgumentException("VALUE_EVIDENCE_MISSING");
         var proposals=RowCodelist.proposals(p,authorized,bundle,gateway,semantic);
         report.set("proposals",proposals);
         if (proposals.size()<authorized.path("reviews").size()) report.put("assessmentUnavailable",true);

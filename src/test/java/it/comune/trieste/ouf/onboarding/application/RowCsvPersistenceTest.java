@@ -35,6 +35,7 @@ class RowCsvPersistenceTest {
   @Autowired RowCsvPractice csv;
   @Autowired SourceApiRecovery recovery;
   @MockitoBean ManagedFileStagingStore store;
+  @MockitoBean RowControlGateway channel;
   @MockitoBean RowSemantic semantic;
   @MockitoBean RowModelArchive archive;
   @MockitoBean AuthorizationPolicyRegistry grants;
@@ -95,7 +96,7 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->csv.open(user,open.deepCopy().put("assetId",UUID.randomUUID().toString()),"retry"))
         .isInstanceOf(DomainFailure.class);
     verify(semantic,times(1)).catalog(tenant);
-    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","DRAFT").containsEntry("version",1);
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","PINNED").containsEntry("version",1);
     pin=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1);
     source=RowCsv.source(id,pin.get("unitProfileRef"),"projection-1",meta.get("delimiter").asText(),bytes);
     assertThat(pin.path("profileHash").textValue()).isEqualTo(hash(source));
@@ -261,19 +262,32 @@ class RowCsvPersistenceTest {
         insert into ouf_authorization.active_policy_bundle(singleton_key,bundle_id,version)
         values(true,'csv-test',1) on conflict do nothing
         """).update();
-    when(grants.currentRead(eq(tenant),eq(id),anyString(),anyString())).thenAnswer(call->
+    when(grants.csvRead(eq(tenant),eq(id),anyString(),anyString())).thenAnswer(call->
         new AuthorizationPolicyRegistry.CurrentRead(worker("ouf.onboarding.configuration.read"),
           new it.comune.trieste.ouf.onboarding.authorization.RowAuthority.ReadProof("fixture",1,java.time.Instant.now().plusSeconds(7200))));
-    var channel=mock(RowControlGateway.class);
+
     var routes=new RowControlGateway.PreflightRoute(new RowPeriodicGrant.Profile("test-onboarding",hash(source),
         RowCsvGrant.CONTENT,java.time.Instant.now().plusSeconds(3600)),hash(pin));
-    when(channel.csvProfile(tenant,id)).thenReturn(routes);
+    when(channel.csvProfile(anyString(),eq(id))).thenReturn(routes);
     var worker=new RowCsvExecution(db,transactions,Optional.of(channel),publications,compiler,
         new RuntimePublicationEnvelope(JSON,tenant,2097152),grants,semantic,storage);
     Map.of("reader","worker-i","udp","worker-u","tenant",tenant,"policy","1","environment","test")
         .forEach((name,value)->org.springframework.test.util.ReflectionTestUtils.setField(worker,name,value));
     worker.resume();
-    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","PREFLIGHT").doesNotContainKey("publicationRef");
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","CANDIDATE_FROZEN").doesNotContainKey("publicationRef");
+    var owner=new CsvExecutionAccess(db,grants,Optional.of(channel),"worker-i","worker-u");
+    var ingestion=new PrincipalContext("i",tenant,PrincipalContext.ActorType.SERVICE,"worker-i","acr","issuer","audience",
+        Set.of(CsvExecutionAccess.CANDIDATE));
+    var facts=db.sql("select facts from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query(String.class).single();
+    var query=parse(facts.getBytes(java.nio.charset.StandardCharsets.UTF_8)).retain("scope","candidateHash","evidenceHash");
+    var confirmation=transactions.execute(status->owner.candidate(ingestion,query));
+    assertThat(confirmation.size()).isEqualTo(7);
+    assertThat(confirmation.path("validUntil").longValue()).isBetween(System.currentTimeMillis(),System.currentTimeMillis()+30000);
+    assertThatThrownBy(()->owner.candidate(ingestion,query.deepCopy().put("candidateHash",hash(query))))
+        .isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->owner.candidate(ingestion,query.deepCopy().put("extra",1)))
+        .isInstanceOf(IllegalArgumentException.class);
     var calls=new ArrayList<String>();
     when(channel.csvCall(eq(tenant),eq(id),eq("ONBOARDING"),anyString(),anyString(),any(),any()))
         .thenAnswer(call->{
@@ -296,10 +310,12 @@ class RowCsvPersistenceTest {
     worker.resume();
     worker.resume();
     assertThat(calls).hasSize(1);
-    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","HELD");
+    var waiting=csv.read(user,id,scope.practiceRef());
+    assertThat(waiting).containsEntry("state","CANDIDATE_FROZEN");
+    assertThat(((Map<?,?>)waiting.get("next")).get("action")).isEqualTo("POLL");
     db.sql("update ouf_onboarding.csv_execution set next_at=clock_timestamp() where practice_id=:p").param("p",scope.practiceRef()).update();
     worker.resume();
-    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","CHECKING");
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","RESERVED");
     worker.resume();
     assertThat(calls).containsExactly("PREFLIGHT-INGESTION_RUNTIME","PREFLIGHT-INGESTION_RUNTIME","CHECK-INGESTION_RUNTIME","CHECK-UDP");
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","PUBLISHED")
@@ -310,6 +326,17 @@ class RowCsvPersistenceTest {
         join ouf_onboarding.row_lot_command j on j.bundle_ref=b.bundle_ref and j.operation='INSTALL'
         where x.practice_id=:p
         """).param("p",scope.practiceRef()).query(Integer.class).single()).isOne();
+    assertThat(owner.candidate(ingestion,query).path("state").asText()).isEqualTo("APPROVED");
+    assertThatThrownBy(()->owner.file(ingestion,"object://staging/"+asset)).isInstanceOf(SecurityException.class);
+    db.sql("""
+        insert into ouf_authorization.row_iam_revocation
+          (event_id,grant_ref,tenant_id,source_id,principal,revision,effective_at,owner_id)
+        values(gen_random_uuid(),'fixture',:t,:s,'worker-i',1,clock_timestamp(),'revoker')
+        """).param("t",tenant).param("s",id).update();
+    assertThatThrownBy(()->owner.candidate(ingestion,query)).isInstanceOf(SecurityException.class);
+    var restarted=new CsvExecutionAccess(db,grants,Optional.of(channel),"worker-i","worker-u");
+    assertThatThrownBy(()->restarted.candidate(ingestion,query)).isInstanceOf(SecurityException.class);
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","BLOCKED");
   }
 
   @Test @Tag("beforePin") void notificationDuringFirstPin() throws Exception {
@@ -451,7 +478,7 @@ class RowCsvPersistenceTest {
     }
     csv.resumeOne(tenant);
     verify(semantic,times(1)).assess(eq(tenant),any());
-    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","PASS");
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","VERIFIED");
     assertThat(db.sql("select count(*)"+WORK).param("t",tenant).query(Integer.class).single()).isZero();
   }
 
@@ -526,7 +553,7 @@ class RowCsvPersistenceTest {
     }).when(semantic).assess(eq(tenant),any());
     due();
     csv.resumeOne(tenant);
-    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","PASS");
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","VERIFIED");
     assertThat(db.sql("select sum(attempts) from ouf_onboarding.api_fetch_session where incident_id=:i")
         .param("i",incident).query(Integer.class).single()).isEqualTo(129);
     assertThat(db.sql("select resolved_at is not null from ouf_onboarding.api_fetch_incident where incident_id=:i")

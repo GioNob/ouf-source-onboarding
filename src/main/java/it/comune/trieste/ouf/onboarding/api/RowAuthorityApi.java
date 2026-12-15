@@ -8,6 +8,8 @@ import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
 import it.comune.trieste.ouf.onboarding.authorization.RowAuthority;
 import jakarta.servlet.http.HttpServletRequest;
+import it.comune.trieste.ouf.onboarding.application.CsvExecutionAccess;
+import org.springframework.beans.factory.annotation.Autowired;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.UUID;
@@ -19,6 +21,8 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @ConditionalOnProperty(name="ouf.onboarding.row-control.enabled",havingValue="true")
 class RowAuthorityApi {
+  @Autowired private CsvBinding binding;
+  @Autowired private CsvExecutionAccess access;
   private final RowIngestionDecision decisions;
   private final AuthorizationPolicyRegistry registry;
   @Value("${ouf.onboarding.row-control.periodic-gateway-sha256:}") private String peer="";
@@ -44,7 +48,7 @@ class RowAuthorityApi {
     String capability="ouf.onboarding.lot-grant.request";
     if (request.getQueryString()!=null) return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).build();
     verifyWriter(request,actor,reader,capability,peer);
-    String source=source();
+    String source=binding.source(request,capability);
     var raw=request.getInputStream().readNBytes(65537);
     if (raw.length>65536) return ResponseEntity.status(413).cacheControl(CacheControl.noStore()).build();
     com.fasterxml.jackson.databind.node.ObjectNode body;
@@ -54,9 +58,13 @@ class RowAuthorityApi {
     } catch (IllegalArgumentException | java.time.DateTimeException invalid) {
       return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).build();
     }
+    boolean csv=source==null;
+    if(csv!=(body.size()==4)) throw new SecurityException();
+    if(csv) source=access.grant(actor,body);
+    else if(access.practice(source)) throw new SecurityException();
     if (!source.equals(body.at("/lot/scope/sourceId").textValue())
         || !actor.tenantId().equals(body.at("/lot/scope/tenant").textValue())) throw new SecurityException();
-    var pair=decisions.periodicGrant(actor,source,body);
+    var pair=csv?decisions.csvGrant(actor,source,body):decisions.periodicGrant(actor,source,body);
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON)
         .body(RowIngestionDecision.wire(pair));
   }
@@ -69,8 +77,44 @@ class RowAuthorityApi {
 
   private ResponseEntity<?> answer(HttpServletRequest request,String producer) {
     var scopeHash=scopeHash(request);
+    var actor=principal(request).context();
+    var source=binding.source(request,"ouf."+producer.toLowerCase(java.util.Locale.ROOT)+".ingestion-decision.read");
+    if(source==null) {
+      if(request.getHeader("Idempotency-Key")!=null) throw new SecurityException();
+      source=access.decision(actor,producer,scopeHash);
+      return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(decisions.csvAnswer(actor,producer,scopeHash,source));
+    }
+    if(access.practice(source)) throw new SecurityException();
     return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-        .body(decisions.answer(principal(request).context(),producer,scopeHash,source(),trustedPeer(request,peer)));
+        .body(decisions.answer(actor,producer,scopeHash,source,trustedPeer(request,peer)));
+  }
+
+  @PostMapping("/api/internal/v1/onboarding/lot-candidates/resolve")
+  ResponseEntity<?> candidate(HttpServletRequest request) throws IOException {
+    return confirm(request,true);
+  }
+
+  @PostMapping("/api/internal/v1/onboarding/lot-runs/resolve")
+  ResponseEntity<?> run(HttpServletRequest request) throws IOException {
+    return confirm(request,false);
+  }
+
+  private ResponseEntity<?> confirm(HttpServletRequest request,boolean candidate) throws IOException {
+    try {
+      binding.csv(request,candidate?CsvExecutionAccess.CANDIDATE:CsvExecutionAccess.RUN);
+      if(request.getQueryString()!=null || request.getHeader("Idempotency-Key")!=null
+          || request.getContentType()==null || !MediaType.APPLICATION_JSON.includes(MediaType.parseMediaType(request.getContentType())))
+        throw new SecurityException();
+      int limit=4096;
+      var raw=request.getInputStream().readNBytes(limit+1);
+      if(raw.length>limit) throw new SecurityException();
+      var body=RowModelService.request(raw);
+      var actor=principal(request).context();
+      return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+          .body(candidate?access.candidate(actor,body):access.run(actor,body));
+    } catch(org.springframework.dao.TransientDataAccessException unavailable) {
+      return ResponseEntity.status(503).cacheControl(CacheControl.noStore()).header("Retry-After","5").build();
+    } catch(RuntimeException denied) { return denied(); }
   }
 
   static String scopeHash(HttpServletRequest request) {
@@ -91,7 +135,8 @@ class RowAuthorityApi {
   static String source() {
     var auth=org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
     if (!(auth instanceof IamSecurityConfiguration.TrustedJwtAuthenticationToken token)
-        || !(token.jwt().getClaims().get("source_id") instanceof String value) || value.isBlank())
+        || !(token.jwt().getClaims().get("source_id") instanceof String value) || value.isBlank()
+        || !value.matches("(?U)[^\\s\\p{Cntrl}]+"))
       throw new SecurityException();
     var claims=token.jwt().getClaims();
     if (claims.containsKey("azp") && claims.containsKey("client_id")
@@ -132,7 +177,7 @@ class RowAuthorityApi {
     if (raw.length>65536) return ResponseEntity.status(413).cacheControl(CacheControl.noStore()).build();
     var body=RowModelService.request(raw);
     if (body.size()!=7 || !body.path("revision").isIntegralNumber() || body.path("revision").longValue()<1
-        || !source().equals(body.path("sourceId").textValue()) || !actor.tenantId().equals(body.path("tenant").textValue()))
+        || !body.path("revision").canConvertToLong() || !actor.tenantId().equals(body.path("tenant").textValue()))
       throw new SecurityException();
     for (String key:java.util.List.of("eventId","grant","tenant","sourceId","principal","effectiveAt"))
       if (!body.path(key).isTextual() || body.path(key).asText().isBlank()) throw new SecurityException();
@@ -140,9 +185,11 @@ class RowAuthorityApi {
     if (id.equals(new UUID(0,0)) || !id.toString().equals(body.get("eventId").textValue())
         || !body.get("effectiveAt").asText().matches("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-5][0-9](\\.[0-9]{1,6})?Z"))
       throw new SecurityException();
+    var source=binding.source(request,revokeScope,revokeGateway);
+    if(source!=null && !source.equals(body.get("sourceId").asText())) throw new SecurityException();
     registry.revokeMapping(actor,new RowAuthority.Revocation(id,
         body.required("grant").textValue(),body.required("tenant").textValue(),body.required("sourceId").textValue(),
-        body.required("principal").textValue(),body.get("revision").longValue(),Instant.parse(body.required("effectiveAt").asText())));
+        body.required("principal").textValue(),body.get("revision").longValue(),Instant.parse(body.required("effectiveAt").asText())),source==null);
     return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
   }
 

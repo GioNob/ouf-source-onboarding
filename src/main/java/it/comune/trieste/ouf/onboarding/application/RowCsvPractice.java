@@ -181,6 +181,14 @@ public class RowCsvPractice {
     return h;
   }
 
+  void requireApproved(String tenant,String source) {
+    var id=db.sql("select practice_id from ouf_onboarding.csv_practice where tenant_id=:t and source_id=:s")
+        .param("t",tenant).param("s",source).query(UUID.class).optional().orElseThrow(SecurityException::new);
+    var h=head(tenant,id,false);
+    if(h.phase()!=Phase.APPROVED || !"CONFIRMED".equals(h.challengeStatus()) || !source.equals(h.sourceId()))
+      throw new SecurityException();
+  }
+
   private Head lock(Head before) {
     var current=head(before.tenant(),before.id(),true);
     if (current.version()!=before.version()) throw stale();
@@ -791,7 +799,7 @@ public class RowCsvPractice {
     var out=new LinkedHashMap<String,Object>();
     out.put("onboardingVersionId",h.id());
     out.put("sourceId",h.sourceId());
-    out.put("state",h.pin()==null?"HELD":h.phase().name());
+    out.put("state",h.pin()==null?"HELD":RowCsvExecution.publicState(h.phase().name()));
     out.put("lockVersion",h.version());
     out.put("version",h.version());
     out.put("revision",h.revision());

@@ -70,12 +70,21 @@ public class RowIngestionDecision {
 
   @Transactional(propagation=Propagation.NEVER)
   public ObjectNode periodicGrant(PrincipalContext actor,String boundSource,ObjectNode request) {
-    if(request.size()==4) {
-      if(csv==null) throw new SecurityException();
-      return csv.issue(actor,boundSource,request);
-    }
+    if(request.size()==4) throw new SecurityException();
     if (!periodicOnboarding || !periodicAuthorization || periodic==null) throw new SecurityException();
     return periodic.issue(actor,boundSource,request);
+  }
+
+  @Transactional(propagation=Propagation.NEVER)
+  public ObjectNode csvGrant(PrincipalContext actor,String source,ObjectNode request) {
+    if(csv==null || request.size()!=4) throw new SecurityException();
+    return csv.issue(actor,source,request);
+  }
+
+  @Transactional(propagation=Propagation.NEVER)
+  public ObjectNode csvAnswer(PrincipalContext actor,String role,String digest,String source) {
+    if(csv==null || !Set.of("ONBOARDING","AUTHORIZATION").contains(role)) throw new SecurityException();
+    return csv.answer(actor,source,digest,role).orElseThrow(SecurityException::new);
   }
 
   public static ObjectNode writeRequest(byte[] raw,String key) {
@@ -101,11 +110,7 @@ public class RowIngestionDecision {
   @Transactional(propagation=Propagation.NEVER)
   public ObjectNode answer(PrincipalContext actor,String producer,String scopeHash,String boundSource,boolean trustedPeer) {
     if (!Set.of("ONBOARDING","AUTHORIZATION").contains(producer)) throw new SecurityException();
-    if (!trustedPeer && csv!=null && csv.owns(boundSource,scopeHash)) throw new SecurityException();
-    if (trustedPeer && csv!=null) {
-      var answer=csv.answer(actor,boundSource,scopeHash,producer);
-      if(answer.isPresent()) return answer.get();
-    }
+    if(csv!=null && csv.owns(boundSource,scopeHash)) throw new SecurityException();
     if(periodic==null) throw new SecurityException();
     if (trustedPeer) {
       var answer=periodic.answer(actor,boundSource,scopeHash,RowPeriodicControl.Producer.valueOf(producer));

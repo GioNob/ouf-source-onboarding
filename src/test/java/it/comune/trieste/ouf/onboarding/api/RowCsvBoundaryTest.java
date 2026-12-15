@@ -104,12 +104,17 @@ class RowCsvBoundaryTest {
   @Test void foreignOrDuplicateOutcomeKeyCannotReachStorage() throws Exception {
     var exchange=mock(RowExchange.class);
     var endpoint=new RowExchangeApi(exchange);
+    var binding=new CsvBinding();
+    ReflectionTestUtils.setField(binding,"tenant","tenant");
+    ReflectionTestUtils.setField(binding,"peer","sha256:"+HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(peer)));
+    ReflectionTestUtils.setField(endpoint,"binding",binding);
     when(exchange.csvExecution("tenant","fixture")).thenReturn(true);
     String hash="sha256:"+"a".repeat(64);
     var event=json.createObjectNode().put("outcomeHash",hash);
     event.putObject("lot").putObject("scope").put("tenant","tenant").put("sourceId","fixture");
     for(String key:List.of("","sha256:"+"b".repeat(64),hash)) {
-      var req=request("attest","reader","ouf.onboarding.lot-outcome.write","fixture",peer);
+      var req=request("attest","reader","ouf.onboarding.lot-outcome.write",null,peer);
+      req.addHeader(CsvBinding.HEADER,"OWNER");
       req.setQueryString(null);
       req.setContent(json.writeValueAsBytes(event));
       if(!key.isEmpty()) req.addHeader("Idempotency-Key",key);
@@ -117,7 +122,8 @@ class RowCsvBoundaryTest {
       assertThatThrownBy(()->endpoint.receive(req)).isInstanceOf(IllegalArgumentException.class);
     }
     verify(exchange,never()).receive(any(),any());
-    var valid=request("attest","reader","ouf.onboarding.lot-outcome.write","fixture",peer);
+    var valid=request("attest","reader","ouf.onboarding.lot-outcome.write",null,peer);
+    valid.addHeader(CsvBinding.HEADER,"OWNER");
     valid.setContent(json.writeValueAsBytes(event));
     valid.addHeader("Idempotency-Key",hash);
     endpoint.receive(valid);
@@ -143,5 +149,85 @@ class RowCsvBoundaryTest {
     assertThatThrownBy(()->api.source(request("source","mcp",pin,null,peer))).isInstanceOf(SecurityException.class);
     assertThatThrownBy(()->api.source(request("source","semantic",pin,null,peer))).isInstanceOf(SecurityException.class);
     assertThatThrownBy(()->api.pin(request("pin","mcp",pin,null,peer))).isInstanceOf(SecurityException.class);
+  }
+
+  CsvBinding gateway() throws Exception {
+    var binding=new CsvBinding();
+    ReflectionTestUtils.setField(binding,"tenant","tenant");
+    ReflectionTestUtils.setField(binding,"peer","sha256:"+HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(peer)));
+    return binding;
+  }
+
+  @Test void ownerRequiresSingleHeaderAndCannotChangeTheBranch() throws Exception {
+    var binding=gateway();
+    var scope=CsvExecutionAccess.RUN;
+    for(String claim:new String[]{null,"","  ","source"}) {
+      var req=request("run","udp",scope,claim,peer);
+      if("source".equals(claim)) assertThat(binding.source(req,scope)).isEqualTo(claim);
+      else assertThatThrownBy(()->binding.source(req,scope)).isInstanceOf(SecurityException.class);
+      req.addHeader(CsvBinding.HEADER,"OWNER");
+      if(claim==null) assertThat(binding.source(req,scope)).isNull();
+      else assertThatThrownBy(()->binding.source(req,scope)).isInstanceOf(SecurityException.class);
+      req.addHeader("x-ouf-source-binding","OWNER");
+      assertThatThrownBy(()->binding.source(req,scope)).isInstanceOf(SecurityException.class);
+    }
+    var wrong=request("run","udp",scope,null,new byte[]{9});
+    wrong.addHeader(CsvBinding.HEADER,"OWNER");
+    assertThatThrownBy(()->binding.source(wrong,scope)).isInstanceOf(SecurityException.class);
+  }
+
+  @Test void confirmationDoesNotDiscloseFailuresAndNeverTakesAKey() throws Exception {
+    var owner=mock(CsvExecutionAccess.class);
+    var endpoint=new RowAuthorityApi(null,null);
+    ReflectionTestUtils.setField(endpoint,"access",owner);
+    ReflectionTestUtils.setField(endpoint,"binding",gateway());
+    var req=request("run","udp",CsvExecutionAccess.RUN,null,peer);
+    req.setMethod("POST");
+    req.setQueryString(null);
+    req.removeAllParameters();
+    req.setContentType("application/json");
+    req.addHeader(CsvBinding.HEADER,"OWNER");
+    req.setContent(new byte[4097]);
+    assertThat(endpoint.run(req).getStatusCode().value()).isEqualTo(403);
+    req.addHeader("Idempotency-Key","invalid");
+    req.setContent(new byte[]{123,125});
+    assertThat(endpoint.run(req).getStatusCode().value()).isEqualTo(403);
+    verifyNoInteractions(owner);
+    req.removeHeader("Idempotency-Key");
+    when(owner.run(any(),any())).thenThrow(new SecurityException("private"))
+        .thenThrow(new org.springframework.dao.TransientDataAccessResourceException("private"));
+    for(int expected:List.of(403,503)) {
+      req.setContent(new byte[]{123,125});
+      var result=endpoint.run(req);
+      assertThat(result.getStatusCode().value()).isEqualTo(expected);
+      assertThat(result.getBody()).isNull();
+      assertThat(result.getHeaders().getCacheControl()).contains("no-store");
+      if(expected==503) assertThat(result.getHeaders().getFirst("Retry-After")).isEqualTo("5");
+    }
+  }
+
+  @Test void fileRejectsForeignProofBeforeStorageAndChecksAgainBeforeReturningBytes() throws Exception {
+    var store=mock(ManagedFileStagingStore.class);
+    var access=mock(CsvExecutionAccess.class);
+    var endpoint=new ManagedFileStagingApi(store,null,null,null);
+    ReflectionTestUtils.setField(endpoint,"access",access);
+    ReflectionTestUtils.setField(endpoint,"binding",gateway());
+    var req=request("content","ingestion","ouf.internal.object-storage.read",null,peer);
+    req.addHeader(CsvBinding.HEADER,"OWNER");
+    req.removeAllParameters();
+    req.addParameter("ref","B");
+    req.setQueryString("ref=B");
+    when(access.file(any(),eq("B"))).thenThrow(new SecurityException());
+    assertThat(endpoint.read("B",req).getStatusCode().value()).isEqualTo(403);
+    verifyNoInteractions(store);
+    req.setParameter("ref","A");
+    req.setQueryString("ref=A");
+    byte[] bytes={1,2};
+    when(store.get("A")).thenReturn(bytes);
+    var digest="sha256:"+HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+    when(access.file(any(),eq("A"))).thenReturn(digest,digest,digest).thenThrow(new SecurityException());
+    assertThat(endpoint.read("A",req).getBody()).isEqualTo(bytes);
+    assertThat(endpoint.read("A",req).getStatusCode().value()).isEqualTo(403);
+    verify(store,times(2)).get("A");
   }
 }

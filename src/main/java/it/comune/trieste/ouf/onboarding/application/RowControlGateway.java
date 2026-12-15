@@ -4,6 +4,9 @@ import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
+import it.comune.trieste.ouf.authorization.PrincipalContext;
+import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
+import it.comune.trieste.ouf.onboarding.authorization.CsvExecutionRule;
 import java.io.*;
 import java.net.*;
 import java.net.http.*;
@@ -26,32 +29,65 @@ import org.springframework.security.oauth2.jwt.*;
 /** Private outbound only. May drain withdrawals even after admission has closed. */
 @Component
 @ConditionalOnProperty(name="ouf.onboarding.row-control.enabled",havingValue="true")
-final class RowControlGateway implements RowDelivery.Channel {
+final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.Clients {
   record Key(String tenant,String source,String producer,String recipient,String operation) {}
   static Key csvKey(Key k) { return new Key(k.tenant,"$CSV",k.producer,k.recipient,k.operation); }
-  record Route(URI post,URI lookup,Path credential,String fingerprint,HttpClient http,Key key,String client,String scope) {}
+  record Route(URI post,URI lookup,Path credential,String fingerprint,HttpClient http,Key key,String client,String scope,boolean template) {
+    Route(URI post,URI lookup,Path credential,String fingerprint,HttpClient http,Key key,String client,String scope) {
+      this(post,lookup,credential,fingerprint,http,key,client,scope,"$CSV".equals(key.source));
+    }
+  }
+  @org.springframework.beans.factory.annotation.Autowired
+  private org.springframework.beans.factory.ObjectProvider<AuthorizationPolicyRegistry> policies;
+  @org.springframework.beans.factory.annotation.Autowired
+  private org.springframework.beans.factory.ObjectProvider<RowCsvPractice> practices;
+  private final Map<List<String>,String> csvClients=new HashMap<>();
+
+  @Override public String client(String tenant,String producer) {
+    String value=csvClients.get(List.of(tenant,producer));
+    if(value==null) throw new SecurityException();
+    return value;
+  }
+
+  private void authorize(Route route,Jwt jwt) {
+    var actor=jwt==null
+        ?new PrincipalContext(route.client,route.key.tenant,PrincipalContext.ActorType.SERVICE,
+            route.client,route.fingerprint,issuer,audience,Set.of(route.scope))
+        :it.comune.trieste.ouf.onboarding.api.IamSecurityConfiguration.verifiedPrincipal(jwt,audience,"ouf_actor_type");
+    policies.getObject().requireExecution(actor,route.key.source,route.scope);
+  }
+
+  void requirePreparation(String tenant,String source) {
+    var route=resolve(new Key(tenant,source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT"));
+    if(!route.template) throw new SecurityException();
+    authorize(route,null);
+  }
   private final JdbcClient database;
   @org.springframework.beans.factory.annotation.Autowired
   private org.springframework.transaction.support.TransactionTemplate transactions;
 
   private boolean csv(Key key) {
-    return routes.containsKey(csvKey(key)) && database.sql("""
+    return database.sql("""
         select exists(select from ouf_onboarding.csv_practice where tenant_id=:t and source_id=:s)
         """).param("t",key.tenant).param("s",key.source).query(Boolean.class).single();
   }
 
   private Route resolve(Key key) {
+    if("$CSV".equals(key.source)) throw new SecurityException();
     if (!csv(key)) return Objects.requireNonNull(routes.get(key));
     var route=routes.get(csvKey(key));
-    // The local issuer rotates one scoped token per resolved source. No source-specific route/certificate.
-    require(key.source.matches("csv-[a-f0-9-]{36}"),"ROW_ROUTE");
-    return new Route(route.post,route.lookup,route.credential.resolve(key.source),route.fingerprint,
-        route.http,key,route.client,route.scope);
+    if(route==null) throw new SecurityException();
+    return new Route(route.post,route.lookup,route.credential,route.fingerprint,
+        route.http,key,route.client,route.scope,true);
   }
 
   PreflightRoute csvProfile(String tenant,String source) {
     var key=new Key(tenant,source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT");
-    require(csv(key),"ROW_ROUTE");
+    require(csv(key) && profiles.containsKey(csvKey(key)),"ROW_ROUTE");
+    var practice=practices.getIfAvailable();
+    if(practice==null) throw new SecurityException();
+    try { practice.requireApproved(tenant,source); }
+    catch(DomainFailure stale) { throw new SecurityException(); }
     for(String to:List.of("INGESTION_RUNTIME","UDP")) {
       for(String op:List.of("CHECK","PUBLISH","WITHDRAW","MAPPING_READ"))
         require(routes.containsKey(csvKey(new Key(tenant,source,"MAPPING_READ".equals(op)?"AUTHORIZATION":"ONBOARDING",to,op))),"ROW_ROUTE");
@@ -93,29 +129,64 @@ final class RowControlGateway implements RowDelivery.Channel {
           .query(String.class).single();
       database.sql("select source_id from ouf_onboarding.source where source_id=:s for share")
           .param("s",route.key.source).query(String.class).single();
+      authorize(route,jwt);
       boolean removal="WITHDRAW".equals(route.key.operation) ||
-          "MAPPING_READ".equals(route.key.operation) && !payload.path("allowed").booleanValue();
-      if(!removal) {
+          "MAPPING_READ".equals(route.key.operation) && payload.path("allowed").isBoolean() && !payload.path("allowed").booleanValue();
+      if(!removal && !request.uri().equals(route.lookup)) {
         var binding=csvProfile(route.key.tenant,route.key.source).binding();
-        database.sql("""
-            select x.practice_id from ouf_onboarding.csv_execution x
+        String frozen=database.sql("""
+            select x.facts from ouf_onboarding.csv_execution x
             join ouf_onboarding.csv_practice p using(practice_id)
             join ouf_onboarding.source s on s.source_id=p.source_id and s.status<>'DISABLED'
             join ouf_onboarding.onboarding_version v on v.onboarding_version_id=x.practice_id
             where p.tenant_id=:t and p.source_id=:s and x.incident is null and x.binding=:b
-              and v.state in ('DRAFT','ACTIVE') and x.phase<>'BLOCKED'
+              and v.state in ('DRAFT','ACTIVE') and (x.phase<>'BLOCKED' or :probe) and (x.pair is null or (x.pair::jsonb#>>'{grant,expiresAt}')::timestamptz>clock_timestamp())
               and (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp()
               and ouf_onboarding.row_withdrawal_head(:t,:s)=0
               and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s)
               and not exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=:s and not allowed)
             for share of x
             """).param("t",route.key.tenant).param("s",route.key.source).param("b",binding)
-            .query(UUID.class).optional().orElseThrow(SecurityException::new);
+            .param("probe",Set.of("HEAD","INSTALLED").contains(route.key.operation))
+            .query(String.class).optional().orElseThrow(SecurityException::new);
+        checkPayload(route.key,payload,parse(frozen.getBytes(StandardCharsets.UTF_8)));
       }
       verifyToken(jwt,route,issuer,audience);
+      verifyCertificate(jwt,periodicCertificates.get(csvKey(route.key)));
       if(!valid.getAsBoolean()) throw new SecurityException();
       return route.http.sendAsync(request,HttpResponse.BodyHandlers.ofInputStream());
     });
+  }
+
+  static void checkPayload(Key key,ObjectNode payload,ObjectNode facts) {
+    var scope=facts.required("scope");
+    require(key.tenant.equals(scope.path("tenant").textValue()) && key.source.equals(scope.path("sourceId").textValue()),
+        "CSV_BINDING");
+    switch(key.operation) {
+      case "PREFLIGHT" -> require(facts.equals(payload),"CSV_PREFLIGHT");
+      case "CHECK" -> require(hash(payload).equals(facts.path("candidateHash").textValue()),"CSV_CHECK");
+      case "HEAD" -> require(scope.equals(payload.get("scope")),"CSV_HEAD");
+      case "INSTALL","INSTALLED","PUBLISH","MAPPING_READ" -> {
+        for(String name:List.of("tenant","sourceId","bundleRef")) require(scope.required(name).equals(payload.get(name)),"CSV_BINDING");
+        if("INSTALLED".equals(key.operation)) require(facts.required("candidateHash").equals(payload.get("candidateHash")),"CSV_BINDING");
+        if("INSTALL".equals(key.operation)) require(bareHash(payload.required("candidate")).equals(facts.get("candidateHash").textValue())
+            && payload.required("asset").equals(payload.at("/candidate/asset")),"CSV_BINDING");
+      }
+      default -> throw new SecurityException();
+    }
+  }
+
+  static void verifyCertificate(Jwt jwt,java.security.cert.X509Certificate certificate) {
+    try {
+      certificate.checkValidity();
+      // The gateway pins each workload leaf. Also enforce an OAuth certificate binding when issued.
+      if(jwt.getClaims().containsKey("cnf")) {
+        var digest=java.security.MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded());
+        var thumbprint=Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+        if(!(jwt.getClaims().get("cnf") instanceof Map<?,?> proof) || !thumbprint.equals(proof.get("x5t#S256")))
+          throw new SecurityException();
+      }
+    } catch(java.security.GeneralSecurityException invalid) { throw new SecurityException(); }
   }
 
   private final JwtDecoder decoder;
@@ -153,68 +224,91 @@ final class RowControlGateway implements RowDelivery.Channel {
     lots=new RowDelivery(db,udpReader);
     ObjectNode profile;
     try (var in=Files.newInputStream(Path.of(file))) { profile=parse(in.readNBytes(MAX_BYTES+1)); }
-    require(profile.size()==1 && profile.path("routes").isArray() && !profile.path("routes").isEmpty(),"ROW_ROUTE");
+    require(profile.size()==1 && profile.path("routes").isArray() && !profile.path("routes").isEmpty(),
+        "OUF_ONB_ROW_CONTROL_ROUTES_FILE richiede un oggetto con il solo elenco routes non vuoto");
     var owners=new HashMap<String,String>();
     var clients=new HashMap<String,HttpClient>();
     var keysSeen=new HashSet<String>();
+    var csvBundles=new HashMap<List<String>,String>();
+    int index=0;
     for (var item:profile.get("routes")) {
-      require(item.isObject(),"ROW_ROUTE");
-      for (String field:List.of("tenant","sourceId","producer","recipient","operation","url","clientId",
-          "sslBundle","tokenFile","scope"))
-        require(item.path(field).isTextual() && !item.path(field).asText().isBlank(),"ROW_ROUTE");
-      String producer=item.get("producer").asText(),recipient=item.get("recipient").asText();
-      String operation=item.get("operation").asText(),bundle=item.get("sslBundle").asText();
-      Key key=new Key(item.get("tenant").asText(),item.get("sourceId").asText(),producer,recipient,operation);
-      var token=Path.of(item.get("tokenFile").asText()).toRealPath();
-      var post=endpoint(item.get("url").asText());
-      boolean preflight="PREFLIGHT".equals(operation);
-      boolean direct=preflight || Set.of("CHECK","DISTINCT","INSTALLED","HEAD").contains(operation);
-      var lookup=direct?null:endpoint(item.required("lookupUrl").asText());
-      require(item.size()==(preflight?13:direct?10:11) && (!direct || !item.has("lookupUrl")),"ROW_ROUTE");
-      if (preflight) {
-        String fetch=RowPeriodicGrant.text(item,"fetchScope");
-        require(fetch.matches("\\S+"),"ROW_ROUTE");
-        profiles.put(key,new RowPeriodicGrant.Profile(item.get("clientId").textValue(),
-            RowPeriodicGrant.digest(item,"gatewayCertificateSha256"),fetch,RowPeriodicGrant.instant(item,"policyUntil")));
-      }
-      validate(key,post,lookup,item.get("scope").asText());
-      for (var identity:List.of("tls:"+bundle,"token:"+token,"client:"+item.get("clientId").asText()))
-        {
-          String binding="$CSV".equals(key.source) && !identity.startsWith("token:")?"csv:"+producer:operation;
-          String previous=owners.putIfAbsent(identity,binding);
-          require(previous==null || binding.startsWith("csv:") && binding.equals(previous),"ROW_IDENTITY");
+      index++;
+      try {
+        require(item.isObject(),"ROW_ROUTE");
+        for (String field:List.of("tenant","sourceId","producer","recipient","operation","url","clientId",
+            "sslBundle","tokenFile","scope"))
+          require(item.path(field).isTextual() && !item.path(field).asText().isBlank(),"ROW_ROUTE");
+        String producer=item.get("producer").asText(),recipient=item.get("recipient").asText();
+        String operation=item.get("operation").asText(),bundle=item.get("sslBundle").asText();
+        Key key=new Key(item.get("tenant").asText(),item.get("sourceId").asText(),producer,recipient,operation);
+        Path filePath=Path.of(item.get("tokenFile").asText());
+        var token=filePath.toRealPath();
+        if("$CSV".equals(key.source)) {
+          require(Files.isRegularFile(token) && filePath.isAbsolute(),"tokenFile deve indicare un file assoluto per scope");
+          require(!Set.of("DECISION","DISTINCT").contains(operation),"operazione non autorizzata per CSV");
+          var role=List.of(key.tenant,producer);
+          String workload=item.get("clientId").textValue();
+          require(workload.equals(csvClients.computeIfAbsent(role,k->workload))
+              && bundle.equals(csvBundles.computeIfAbsent(role,k->bundle)),"clientId e sslBundle devono essere unici per titolare");
+        } else require(!key.source.startsWith("$"),"sourceId deve essere $CSV o una fonte API");
+        var post=endpoint(item.get("url").asText());
+        boolean preflight="PREFLIGHT".equals(operation);
+        boolean direct=preflight || Set.of("CHECK","DISTINCT","INSTALLED","HEAD").contains(operation);
+        var lookup=direct?null:endpoint(item.required("lookupUrl").asText());
+        require(item.size()==(preflight?13:direct?10:11) && (!direct || !item.has("lookupUrl")),"ROW_ROUTE");
+        if (preflight) {
+          String fetch=RowPeriodicGrant.text(item,"fetchScope");
+          require(fetch.matches("\\S+"),"ROW_ROUTE");
+          if("$CSV".equals(key.source)) require(RowCsvGrant.CONTENT.equals(fetch),"fetchScope CSV non valido");
+          profiles.put(key,new RowPeriodicGrant.Profile(item.get("clientId").textValue(),
+              RowPeriodicGrant.digest(item,"gatewayCertificateSha256"),fetch,RowPeriodicGrant.instant(item,"policyUntil")));
         }
-      var fingerprint=item.deepCopy();
-      ((ObjectNode)fingerprint).put("issuer",issuer).put("audience",audience);
-      var tls=ssl.getBundle(bundle);
-      {
-        boolean template="$CSV".equals(key.source);
-        require(tls.getStores().getKeyStore()!=null && tls.getStores().getTrustStore()!=null,"ROW_TLS");
-        try {
-          var store=tls.getStores().getKeyStore();
-          int keys=0;
-          for (String alias:Collections.list(store.aliases())) if (store.isKeyEntry(alias)) {
-            var certificate=(java.security.cert.X509Certificate)store.getCertificate(alias);
-            certificate.checkValidity();
-            String publicKey=Base64.getEncoder().encodeToString(certificate.getPublicKey().getEncoded());
-            require(keysSeen.add(publicKey) || template && clients.containsKey(bundle),"ROW_IDENTITY");
-            ((ObjectNode)fingerprint).put("publicKey",publicKey);
-            if (template || Set.of("PREFLIGHT","INSTALLED","HEAD").contains(operation)) {
-              periodicCertificates.put(key,certificate);
-              ((ObjectNode)fingerprint).put("certificateSha256",HexFormat.of().formatHex(
-                  java.security.MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded())));
-            }
-            keys++;
+        validate(key,post,lookup,item.get("scope").asText());
+        for (var identity:List.of("tls:"+bundle,"token:"+token,"client:"+item.get("clientId").asText()))
+          {
+            String binding="$CSV".equals(key.source) && !identity.startsWith("token:")?"csv:"+producer:operation;
+            String previous=owners.putIfAbsent(identity,binding);
+            require(previous==null || binding.startsWith("csv:") && binding.equals(previous),"ROW_IDENTITY");
           }
-          require(keys==1,"ROW_TLS");
-        } catch (java.security.GeneralSecurityException invalid) { throw new IllegalStateException("ROW_TLS"); }
+        var fingerprint=item.deepCopy();
+        ((ObjectNode)fingerprint).put("issuer",issuer).put("audience",audience);
+        var tls=ssl.getBundle(bundle);
+        {
+          boolean template="$CSV".equals(key.source);
+          require(tls.getStores().getKeyStore()!=null && tls.getStores().getTrustStore()!=null,"ROW_TLS");
+          try {
+            var store=tls.getStores().getKeyStore();
+            int keys=0;
+            for (String alias:Collections.list(store.aliases())) if (store.isKeyEntry(alias)) {
+              var certificate=(java.security.cert.X509Certificate)store.getCertificate(alias);
+              certificate.checkValidity();
+              String publicKey=Base64.getEncoder().encodeToString(certificate.getPublicKey().getEncoded());
+              require(keysSeen.add(publicKey) || template && clients.containsKey(bundle),"ROW_IDENTITY");
+              ((ObjectNode)fingerprint).put("publicKey",publicKey);
+              if (template || Set.of("PREFLIGHT","INSTALLED","HEAD").contains(operation)) {
+                periodicCertificates.put(key,certificate);
+                ((ObjectNode)fingerprint).put("certificateSha256",HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded())));
+              }
+              keys++;
+            }
+            require(keys==1,"ROW_TLS");
+          } catch (java.security.GeneralSecurityException invalid) { throw new IllegalStateException("ROW_TLS"); }
+        }
+        var http=clients.computeIfAbsent(bundle,name->{
+          return HttpClient.newBuilder().sslContext(tls.createSslContext()).followRedirects(HttpClient.Redirect.NEVER)
+              .connectTimeout(Duration.ofSeconds(4)).build();
+        });
+        require(routes.putIfAbsent(key,new Route(post,lookup,"$CSV".equals(key.source)?filePath:token,hash(fingerprint),http,key,
+            item.get("clientId").asText(),item.get("scope").asText()))==null,"ROW_ROUTE");
+      } catch(IOException | RuntimeException bad) {
+        throw new IllegalArgumentException("OUF_ONB_ROW_CONTROL_ROUTES_FILE, voce "+index+
+            " non valida. Verificare campi, rotta, scope, file del token e identità TLS distinte.");
       }
-      var http=clients.computeIfAbsent(bundle,name->{
-        return HttpClient.newBuilder().sslContext(tls.createSslContext()).followRedirects(HttpClient.Redirect.NEVER)
-            .connectTimeout(Duration.ofSeconds(4)).build();
-      });
-      require(routes.putIfAbsent(key,new Route(post,lookup,token,hash(fingerprint),http,key,
-          item.get("clientId").asText(),item.get("scope").asText()))==null,"ROW_ROUTE");
+    }
+    for(var role:csvClients.keySet()) {
+      long count=routes.keySet().stream().filter(k->"$CSV".equals(k.source) && role.getFirst().equals(k.tenant)).count();
+      require(count==14,"OUF_ONB_ROW_CONTROL_ROUTES_FILE richiede 14 rotte $CSV per ente");
     }
   }
 
@@ -497,12 +591,12 @@ final class RowControlGateway implements RowDelivery.Channel {
       if (id!=null) builder.header("Idempotency-Key",id);
       var cert=periodicCertificates.get(route.key);
       boolean periodic=cert!=null;
-      boolean dynamic=!periodic && csv(route.key);
+      boolean dynamic=route.template;
       if(dynamic) cert=periodicCertificates.get(csvKey(route.key));
       if (periodic) builder.header("Cache-Control","no-store");
       var request=builder.POST(HttpRequest.BodyPublishers.ofByteArray(bytesOut)).build();
       if (!valid.getAsBoolean()) throw new SecurityException();
-      var response=dynamic && url.equals(route.post)
+      var response=dynamic
           ?begin(route,request,valid,jwt,payload).get(13,TimeUnit.SECONDS)
           :route.http.send(request,HttpResponse.BodyHandlers.ofInputStream());
       try (var in=response.body()) {
@@ -549,7 +643,7 @@ final class RowControlGateway implements RowDelivery.Channel {
         && jwt.getExpiresAt()!=null && jwt.getExpiresAt().isAfter(java.time.Instant.now())
         && (jwt.getNotBefore()==null || !jwt.getNotBefore().isAfter(java.time.Instant.now()))
         && "SERVICE".equals(claims.get("ouf_actor_type")) && route.key.tenant.equals(claims.get("tenant_id"))
-        && route.key.source.equals(claims.get("source_id")) && route.scope.equals(claims.get("scope"))
+        && (route.template?!claims.containsKey("source_id"):route.key.source.equals(claims.get("source_id"))) && route.scope.equals(claims.get("scope"))
         && route.client.equals(claims.getOrDefault("azp",claims.get("client_id")))
         && route.client.equals(claims.getOrDefault("client_id",claims.get("azp"))),"ROW_IDENTITY");
   }

@@ -8,6 +8,21 @@
  function text(tag,value,parent){const el=document.createElement(tag);el.textContent=String(value);parent.append(el);return el;}
  function pair(dl,label,value){text('dt',label,dl);text('dd',value,dl);}
  function grant(value,parent,revision){parent.replaceChildren();if(!value){text('p','Nessuna abilitazione con questo identificativo.',parent);return;}const dl=document.createElement('dl');parent.append(dl);pair(dl,'Capability',value.capabilityId);if(revision)pair(dl,'Revisione del descrittore',revision);pair(dl,'Soggetto',value.subjectId||'—');pair(dl,'Ruolo IAM',value.constraints?.externalRoleRef||'—');pair(dl,'Effetto',value.constraints?.effect||'ALLOW');pair(dl,'Valido da',value.validFrom);pair(dl,'Valido fino a',value.validUntil);if(value.servicePrincipalId)pair(dl,'Servizio',value.servicePrincipalId);}
+ function executionRule(grants,parent,title){
+  parent.replaceChildren();
+  text('h3',title+' · Elaborazione dei CSV approvati',parent);
+  if(!grants.length){text('p','Nessuna autorizzazione a elaborare automaticamente i CSV approvati.',parent);return;}
+  text('p','Per questo ente, dopo la conferma di ciascuna revisione, Onboarding pubblica la configurazione e Authorization verifica i permessi. Ingestion legge il file e invia le righe a UDP, che controlla il lotto e lo rende disponibile.',parent);
+  text('p','Vale anche per i prossimi CSV. I servizi usano credenziali per operazione condivise tra i file. Il sistema controlla la fonte e il lotto a ogni passaggio. I dinieghi prevalgono.',parent);
+  text('p','Non autorizza la consultazione dei dati, le bozze o le fonti API. La revoca ferma le nuove operazioni anche sui lotti in corso.',parent);
+  text('p','Validità dal '+grants[0].validFrom+' al '+grants[0].validUntil+'.',parent);
+  for(const client of new Set(grants.map(g=>g.servicePrincipalId))){
+   const details=document.createElement('details');
+   text('summary','Operazioni del servizio '+client,details);
+   for(const g of grants.filter(g=>g.servicePrincipalId===client))text('p',g.capabilityId,details);
+   parent.append(details);
+  }
+ }
  function csvRule(grants,parent,title){
   parent.replaceChildren();
   text('h3',title+' · Autorizzazione D-147',parent);
@@ -75,7 +90,10 @@
   ThsSession.bind(JSON.stringify([id, card.proposedHash, card.revision, card.state]), [$('checked')]); context();
   catalogueAdditions(card.addedCapabilities||[]);
   constraintWarnings();
-  $('reason').textContent=`Motivo: ${card.reason}`;if(card.csvDraft){
+  $('reason').textContent=`Motivo: ${card.reason}`;if(card.csvExecution){
+   executionRule(card.csvExecution.before,$('before'),'Regola attuale');
+   executionRule(card.csvExecution.after,$('after'),card.csvExecution.after.length?'Concessione':'Revoca');
+  }else if(card.csvDraft){
    csvRule(card.csvDraft.before,$('before'),'Regola attuale');
    csvRule(card.csvDraft.after,$('after'),card.csvDraft.after.length?'Concessione':'Revoca');
   }else if(card.afterRoles){catalogue(card.beforeRoles,$('before'));catalogue(card.afterRoles,$('after'));}else{grant(card.before,$('before'),card.beforeCapabilityRevision);grant(card.after,$('after'),card.afterCapabilityRevision);}$('details').textContent=JSON.stringify(card,null,2);$('review').hidden=false;

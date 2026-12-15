@@ -27,7 +27,10 @@ class RuntimePublicationBoundaryTest {
       "checksum",checksum,"source_status","REGISTERED","bundle",stored));
   when(db.sql(contains("p.source_id=:source")).param("source",source).query().listOfRows()).thenReturn(rows);
   when(db.sql(contains("p.source_id>:after")).param("after","").param("limit",1).query().listOfRows()).thenReturn(rows);
-  var http=MockMvcBuilders.standaloneSetup(new RuntimePublicationApi(db,codec)).build();
+  var api=new RuntimePublicationApi(db,codec);
+  org.springframework.test.util.ReflectionTestUtils.setField(api,"access",
+      mock(it.comune.trieste.ouf.onboarding.application.CsvExecutionAccess.class));
+  var http=MockMvcBuilders.standaloneSetup(api).build();
   var response=http.perform(get("/api/onboarding/v1/runtime/publications/"+source+"/active").accept("application/json")
       .with(r->{TestAuthorization.bind(r,"runtime","SERVICE",Set.of("ouf.onboarding.configuration.read"));return r;}))
       .andExpect(status().isOk()).andExpect(content().contentTypeCompatibleWith("application/json"))

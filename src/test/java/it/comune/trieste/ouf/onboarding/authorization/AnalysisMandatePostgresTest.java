@@ -46,6 +46,8 @@ import org.springframework.test.web.servlet.MockMvc;
     "ouf.onboarding.row-model.enabled=true",
     "ouf.onboarding.row-model.v2-enabled=true",
     "ouf.onboarding.row-model.workload-tenant=tenant-test",
+    "ouf.onboarding.row-model.ingestion-client=ingestion-test",
+    "ouf.onboarding.row-model.udp-client=udp-test",
     "ouf.onboarding.row-model.workload-client=onboarding-test",
     "ouf.onboarding.row-model.semantic-client=semantic-test",
     "ouf.onboarding.row-model.csv-resume-initial-ms=3600000",
@@ -81,6 +83,7 @@ class AnalysisMandatePostgresTest {
   @Autowired AuthorizationPolicyRegistry policies;
   @Autowired ManagedFileService files;
   @MockitoBean AnalysisMandateRights rights;
+  @MockitoBean CsvExecutionRule.Clients routes;
   private X509Certificate gateway;
   private String bundleId;
   private String bundleHash;
@@ -139,6 +142,49 @@ class AnalysisMandatePostgresTest {
       if (revoke) assertThatThrownBy(()->policies.requireCsv(actor,first,cap)).isInstanceOf(SecurityException.class);
       else policies.requireCsv(actor,first,cap);
       assertThatThrownBy(()->policies.requireCsv(actor,second,cap)).isInstanceOf(SecurityException.class);
+    }
+  }
+
+  @Test
+  void approvedCsvExecutionNeedsSeparateHumanConfirmation(@Autowired PermissionProposalService proposals,
+      @Autowired CapabilityRevisionRegistry descriptors,@Autowired ReleaseCapabilityRegistration release) {
+    when(routes.client("tenant-test","ONBOARDING")).thenReturn("onboarding-test");
+    when(routes.client("tenant-test","AUTHORIZATION")).thenReturn("authorization-test");
+    var now=Instant.now();
+    String tenant="tenant-test",cap=CsvExecutionRule.READ;
+    var actor=new PrincipalContext("worker",tenant,PrincipalContext.ActorType.SERVICE,
+        "ingestion-test","1","issuer","gateway",Set.of(cap));
+    var admin=AuthorizationCapabilities.POLICY_ADMIN;
+    var prepare=new CapabilityDescriptor(PermissionProposalService.PROPOSE,"COMMAND",
+        PermissionProposalService.PROPOSE,Set.of(PrincipalContext.ActorType.HUMAN));
+    var human=new PrincipalContext("operator",tenant,PrincipalContext.ActorType.HUMAN,null,
+        "1","issuer","gateway",Set.of(admin.requiredScope(),prepare.requiredScope()));
+    String first=random(),second=random();
+    release.run(null);
+    descriptors.register("authorization",admin,"test");
+    descriptors.register("authorization",prepare,"test");
+    var deny=new Grant("deny",cap,tenant,null,"ingestion-test",null,now.minusSeconds(1),now.plusSeconds(600),
+        new GrantConstraints("DENY",null,"published-configuration",second,null,null,null,null,null,null));
+    policies.publishAndActivate(new PolicyBundle(bundleId,2,now,List.of(admin,prepare,descriptors.require(cap,1)),
+        List.of(deny,new Grant("propose",prepare.capabilityId(),tenant,human.subjectId(),null,null,now.minusSeconds(1),now.plusSeconds(600)),
+            new Grant("admin",admin.capabilityId(),tenant,human.subjectId(),null,null,now.minusSeconds(1),now.plusSeconds(600)))),"test");
+    var seed=new Grant(CsvExecutionRule.ID,"ouf.ingestion.lot-preflight.write",tenant,null,"onboarding-test",null,
+        now.minusSeconds(1),now.plusSeconds(600),new GrantConstraints("ALLOW",null,"source",null,
+        java.util.Map.of("sourceMode","CSV","sourceState","APPROVED"),null,null,null,null,null));
+    for (boolean revoke:List.of(false,true)) {
+      var change=new PermissionProposalService.Change(revoke?"REVOKE":"UPSERT",CsvExecutionRule.ID,
+          revoke?null:seed,"Elaborazione dei CSV approvati");
+      var proposal=proposals.propose(human,change,random());
+      var card=proposals.card(human,proposal.proposalId());
+      assertThat(card.csvExecution().before()).hasSize(revoke?25:0);
+      assertThat(card.csvExecution().after()).hasSize(revoke?0:25);
+      if (revoke) policies.requireExecution(actor,first,cap);
+      else assertThatThrownBy(()->policies.requireExecution(actor,first,cap)).isInstanceOf(SecurityException.class);
+      var confirmation=new PermissionProposalService.Confirmation(card.proposedHash());
+      assertThat(proposals.decide(human,proposal.proposalId(),proposal.revision(),confirmation,true).state()).isEqualTo("PUBLISHED");
+      if (revoke) assertThatThrownBy(()->policies.requireExecution(actor,first,cap)).isInstanceOf(SecurityException.class);
+      else policies.requireExecution(actor,first,cap);
+      assertThatThrownBy(()->policies.requireExecution(actor,second,cap)).isInstanceOf(SecurityException.class);
     }
   }
 

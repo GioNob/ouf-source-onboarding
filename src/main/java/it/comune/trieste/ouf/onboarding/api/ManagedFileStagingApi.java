@@ -23,6 +23,8 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @ConditionalOnBean(ManagedFileStagingStore.class)
 public class ManagedFileStagingApi {
+  @org.springframework.beans.factory.annotation.Autowired private CsvBinding binding;
+  @org.springframework.beans.factory.annotation.Autowired private it.comune.trieste.ouf.onboarding.application.CsvExecutionAccess access;
   private final ManagedFileContentInspector inspector;
   private final ManagedFileStagingStore storage;
   private final ManagedFileService files;
@@ -69,8 +71,27 @@ public class ManagedFileStagingApi {
 
   @GetMapping(path="/api/internal/v1/onboarding/managed-files/content",produces="application/octet-stream")
   public ResponseEntity<byte[]> read(@RequestParam("ref") String ref,HttpServletRequest request){
+    byte[] content;
+    if(request.getHeader(CsvBinding.HEADER)!=null || access.protectedFile(ref)) {
+      try {
+        binding.csv(request,"ouf.internal.object-storage.read");
+        if(request.getHeader("Idempotency-Key")!=null || request.getParameterMap().size()!=1
+            || request.getParameterValues("ref")==null || request.getParameterValues("ref").length!=1
+            || !ref.equals(request.getParameter("ref"))) throw new SecurityException();
+        var actor=ServletAuthorization.principal(request).context();
+        var expected=access.file(actor,ref);
+        content=storage.get(ref);
+        var digest=MessageDigest.getInstance("SHA-256").digest(content);
+        if(!expected.equals("sha256:"+java.util.HexFormat.of().formatHex(digest))
+            || !expected.equals(access.file(actor,ref))) throw new SecurityException();
+        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+            .contentType(MediaType.APPLICATION_OCTET_STREAM).contentLength(content.length).body(content);
+      } catch(SecurityException | IllegalArgumentException | NoSuchAlgorithmException denied) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+      }
+    }
     actors.requireService(request,"ouf.object-storage.content.read");
-    byte[] content=storage.get(ref);
+    content=storage.get(ref);
     return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM).contentLength(content.length).body(content);
   }
 }

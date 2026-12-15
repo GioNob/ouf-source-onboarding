@@ -19,6 +19,7 @@ public class PermissionProposalService {
  public static final String READ="authorization.permissions.read", PROPOSE="authorization.permissions.propose", STATUS="authorization.proposal.read";
  @org.springframework.beans.factory.annotation.Value("${ouf.authorization.ths.public-origin:}") private String publicOrigin;
  @org.springframework.beans.factory.annotation.Autowired private CsvDraftRule csv;
+ @org.springframework.beans.factory.annotation.Autowired private CsvExecutionRule execution;
  private final PermissionConstraintCatalogue constraints;
  private final CapabilityRevisionRegistry descriptors;
  private final JdbcClient db;private final ObjectMapper json;private final CanonicalHash hash;
@@ -51,7 +52,8 @@ public class PermissionProposalService {
      List<PermissionConstraintCatalogue.Finding> constraintWarnings,List<PermissionConstraintCatalogue.Finding> constraintViolations,
      boolean truncated, @JsonInclude(JsonInclude.Include.NON_NULL) Long beforeCapabilityRevision,
      @JsonInclude(JsonInclude.Include.NON_NULL) Long afterCapabilityRevision,
-     @JsonInclude(JsonInclude.Include.NON_NULL) CsvChange csvDraft){}
+     @JsonInclude(JsonInclude.Include.NON_NULL) CsvChange csvDraft,
+     @JsonInclude(JsonInclude.Include.NON_NULL) CsvChange csvExecution){}
  public record CsvChange(List<Grant> before,List<Grant> after){}
  public record Confirmation(String expectedHash){}
  private record Proposal(UUID id,String tenant,String subject,String requestHash,String baseRef,String baseHash,String proposedHash,PolicyBundle policy,Change change,OufRoleCatalogue.Snapshot beforeRoles,String state,long revision,Instant expires,String finalRef){}
@@ -76,11 +78,12 @@ public class PermissionProposalService {
       .filter(c->!c.capabilityId().startsWith("authorization.superadmin")&&!c.capabilityId().equals("authorization.bootstrap"))
       .sorted(Comparator.comparing(CapabilityDescriptor::capabilityId)).toList();
  }
- private static boolean csvChange(Change c){return c!=null&&CsvDraftRule.ID.equals(c.grantId());}
+ private static boolean csvChange(Change c){return c!=null&&(CsvDraftRule.ID.equals(c.grantId()) || CsvExecutionRule.ID.equals(c.grantId()));}
+ private CsvRule template(Change c){return CsvExecutionRule.ID.equals(c.grantId())?execution:csv;}
  private boolean roleChange(Change c){return c!=null&&"REPLACE_ROLES".equals(c.operation());}
  private String proposalHash(PolicyBundle policy,Change c){return roleChange(c)?hash.of(Map.of("policy",policy,"roleCatalogue",c.roleCatalogue())):hash.of(policy);}
  private void validate(Change c,PrincipalContext p){
-  if(c!=null && c.grantId()!=null && c.grantId().startsWith(CsvDraftRule.ID+":"))
+  if(c!=null && c.grantId()!=null && (c.grantId().startsWith(CsvDraftRule.ID+":") || c.grantId().startsWith(CsvExecutionRule.ID+":")))
    throw new IllegalArgumentException("AUTH_CSV_MANAGED_GRANTS_PROTECTED");
   if(csvChange(c) && !c.capabilityRevisions().isEmpty())throw new IllegalArgumentException("AUTH_CSV_TEMPLATE_INVALID");
   if(roleChange(c)){
@@ -166,13 +169,13 @@ public class PermissionProposalService {
   var beforeRoles=roles.current(p.tenantId());
   if(csvChange(change)){
    if(previous.isPresent())throw new IllegalArgumentException("AUTH_CSV_ID_CONFLICT");
-   csv.replace(p.tenantId(),grants,change.grant());
+   template(change).replace(p.tenantId(),grants,change.grant());
    var selected=new LinkedHashMap<String,CapabilityDescriptor>();
    for(var descriptor:capabilities)selected.put(descriptor.capabilityId(),descriptor);
-   if(change.grant()!=null)for(var grant:csv.compile(p.tenantId(),change.grant().validFrom(),change.grant().validUntil())){
+   if(change.grant()!=null)for(var grant:template(change).compile(p.tenantId(),change.grant().validFrom(),change.grant().validUntil())){
     String cap=grant.capabilityId();
     var d=selected.computeIfAbsent(cap,key->descriptors.require(key,1));
-    if(!d.allowedActors().equals(Set.of(PrincipalContext.ActorType.SERVICE)) || !cap.equals(d.requiredScope())
+    if(!d.allowedActors().equals(Set.of(PrincipalContext.ActorType.SERVICE)) || !CsvExecutionRule.scope(cap).equals(d.requiredScope())
         || !(cap.endsWith(".read")?"READ":"COMMAND").equals(d.operation()))throw new SecurityException();
    }
    capabilities=List.copyOf(selected.values());
@@ -205,7 +208,8 @@ public class PermissionProposalService {
   return new Card(q.id(),q.revision(),state(q),q.tenant(),q.subject(),q.change().reason(),q.baseRef(),q.proposedHash(),
       q.expires(),before,q.change().grant(),q.finalRef(),beforeRoles,q.change().roleCatalogue(),added,checks.warnings(),checks.violations(),checks.truncated(),
       grantRevision(base,before),grantRevision(q.policy(),q.change().grant()),
-      csvChange(q.change())?new CsvChange(csv.view(q.tenant(),base),csv.view(q.tenant(),q.policy())):null);
+      CsvDraftRule.ID.equals(q.change().grantId())?new CsvChange(csv.view(q.tenant(),base),csv.view(q.tenant(),q.policy())):null,
+      CsvExecutionRule.ID.equals(q.change().grantId())?new CsvChange(execution.view(q.tenant(),base),execution.view(q.tenant(),q.policy())):null);
  }
  private Long grantRevision(PolicyBundle policy,Grant grant){
   if(grant==null)return null;
@@ -224,7 +228,7 @@ public class PermissionProposalService {
    CapabilityRevision.requirePublishable(q.policy());
    if(csvChange(q.change())){
     var expected=new ArrayList<>(active.grants());
-    csv.replace(q.tenant(),expected,q.change().grant());
+    template(q.change()).replace(q.tenant(),expected,q.change().grant());
     if(!expected.equals(q.policy().grants()))throw fail(HttpStatus.CONFLICT,"AUTH_CSV_WORKLOAD_CHANGED");
    }
    assessment(q).requireApplicable(); // Pending proposals may predate the release catalogue.
