@@ -318,70 +318,86 @@
   }
   function csvReview(card, article, flag) {
     const {plan,source,revision,result} = card.rowModel, previous = card.previousPlan;
-    const different = (x,y) => JSON.stringify(x) !== JSON.stringify(y);
-    const target = ref => ref ? [ref.propertyIri, ref.node].filter(Boolean).join(' · ') : 'Nessuna proprietà proposta';
+    const label = iri => termLabel(card,iri);
+    const target = ref => ref ? label(ref.propertyIri) : 'Nessuna proprietà verificata';
     const identity = group => group.action === 'EXCLUDE' ? 'Righe escluse' :
-      'Chiave ' + group.key.join(' + ') + (group.scope === 'LOT' ? ' nel lotto corrente' : ' · ' + group.scope);
+      'Due righe si distinguono in base a ' + group.key.join(' e ') +
+      (group.scope === 'LOT' ? ' nel file corrente.' : ' anche tra caricamenti.');
+    const conditions = group => group.when.map(c => c.field + ' tra ' + c.in.join(', ')).join(' e ') || 'Righe senza altre condizioni';
+    const reader = leaf => ({IDENTITY:'testo originale',TEXT_NFC_TRIM_V1:'testo normalizzato senza spazi esterni',
+      DECIMAL_COMMA_V1:'numero con virgola',DECIMAL_DOT_V1:'numero con punto',INTEGER_V1:'numero intero',
+      DATE_ISO_V1:'data',DATETIME_ISO_OFFSET_V1:'data e ora con fuso',VALUE_MAP_V1:'valore da tabella',
+      VALUE_MAP_V2:'voce del vocabolario verificato'})[leaf.reader] || 'Lettura da verificare';
+    const use = leaf => leaf.action === 'EXCLUDE' ? 'Esclusa' : leaf.target?.role === 'IDENTITY' ? 'Identità' : 'Proprietà';
+    const access = leaf => ({OPEN:'Tutti',ANONYMOUS:'Anche chi non ha effettuato l’accesso',
+      RESTRICTED:'Solo persone autorizzate',PERSONAL:'Persone autorizzate ai dati personali',
+      SENSITIVE:'Persone autorizzate ai dati sensibili'})[leaf.dataAccessLabel] || 'Da verificare';
     element('h2','Tabella CSV · revisione ' + revision,article);
-    element('p',source.sourceId + ' · ' + source.observed.rowCount + ' righe · ' +
-      plan.leaves.length + ' colonne · titolare ' + card.reviewSnapshot.owner,article);
+    element('p','Stai esaminando «' + (card.reviewSnapshot.file.fileName || 'File CSV') +
+      '», caricato da ' + card.reviewSnapshot.owner + '. Contiene ' + source.observed.rowCount +
+      ' righe di dati e ' + plan.leaves.length + ' colonne.',article);
     element('h3','Che cosa rappresenta una riga?',article);
     element('p',plan.grain,article);
-    element('p','Classe proposta · ' + plan.roots.record,article);
-    if (previous && (previous.grain !== plan.grain || previous.roots.record !== plan.roots.record))
-      element('p','Prima · ' + previous.grain + ' · ' + previous.roots.record,article);
+    element('p',label(plan.roots.record) + ' · ' + (termFor(card,plan.roots.record)?.descriptionIt || ''),article);
     flag('SEMANTIC','grain',article);
-    element('h3','Come si distinguono le righe?',article);
     for (const group of plan.groups) {
       const row = element('section','',article);
-      const conditions = group.when.map(c => c.field + ' tra ' + c.in.join(', ')).join(' e ');
-      element('h4',conditions || (plan.groups.length === 1 ? 'Tutte le righe' : 'Altre righe'),row);
-      element('p',identity(group) + ' · ' + group.reason,row);
-      if (group.classIri) element('p',group.classIri,row);
-      const old = previous?.groups.find(g => g.id === group.id);
-      if (old && different(old,group)) element('p','Prima · ' + identity(old) + ' · ' + old.reason,row);
+      element('h4',conditions(group),row);
+      element('p',identity(group) + ' ' + group.reason,row);
+      if (group.classIri) element('p',label(group.classIri),row);
       flag('IDENTITY',group.id,row);
     }
     element('h3','Colonne, alternative e lacune',article);
     const table = element('table','',article), head = element('tr','',table);
-    for (const title of ['Colonna','Proposta e motivo','Accesso','Altre letture e dipendenze','Riscontro'])
+    for (const title of ['Colonna del file','Che cosa significa','Come verrà letta','Utilizzo','Chi può leggerla','Motivo e alternative','Da modificare'])
       element('th',title,head);
-    const before = new Map((previous?.leaves || []).map(l => [l.field,l]));
     for (const leaf of plan.leaves) {
-      const tr = element('tr','',table), field = leaf.field, old = before.get(field);
-      element('th',field,tr);
-      const cell = element('td','',tr);
-      element('strong',leaf.action === 'EXCLUDE' ? 'Esclusa' : leaf.target?.role === 'IDENTITY' ? 'Identità' : 'Inclusa',cell);
-      element('p',leaf.reason,cell);
-      if (leaf.target) element('p',target(leaf.target),cell);
-      if (leaf.verdict !== 'FIT') element('p','Corrispondenza da verificare · ' + leaf.verdict,cell);
-      if (old && different(old,leaf)) {
-        element('p','Prima · ' + target(old.target) + ' · ' + old.reason,cell);
-        detail('Prima e dopo',{prima:old,dopo:leaf},cell);
-      }
-      element('td',leaf.dataAccessLabel + ' · ' + leaf.accessReason,tr);
-      const choices = element('td','',tr);
-      if (!leaf.alternatives.length) element('p','Nessuna alternativa',choices);
+      const tr = element('tr','',table), excluded=leaf.action==='EXCLUDE';
+      element('th',leaf.field,tr);
+      const meaning=element('td',target(leaf.target),tr);
+      const description=termFor(card,leaf.target?.propertyIri)?.descriptionIt;
+      if (description) element('p',description,meaning);
+      if (leaf.verdict !== 'FIT') element('p','Corrispondenza da verificare.',meaning);
+      const how=element('td',excluded ? 'Non verrà acquisita' : reader(leaf),tr);
+      if (card.vocabularyUnverified && !excluded && leaf.reader==='IDENTITY')
+        element('p','Valore originale · vocabolario non ancora verificato.',how);
+      element('td',use(leaf),tr);
+      element('td',excluded ? 'Nessuno' : access(leaf)+' · '+leaf.accessReason,tr);
+      const choices = element('td',leaf.reason,tr);
       for (const choice of leaf.alternatives) element('p',target(choice.target) + ' · ' + choice.fact,choices);
       if (leaf.dependsOn.length) element('p','Dipende da ' + leaf.dependsOn.join(', '),choices);
-      if (leaf.codelist) detail('Vocabolario controllato',leaf.codelist,choices);
-      flag('FIELD',field,element('td','',tr));
+      flag('FIELD',leaf.field,element('td','',tr));
     }
     if (previous) {
       element('h3','Cosa cambia rispetto alla revisione precedente?',article);
-      for (const note of card.previousFeedback || []) element('p',note.target + ' · ' + (note.comment || 'Da verificare'),article);
-      if (plan.change) {
-        element('p',plan.change.question + ' ' + plan.change.answer,article);
-        element('p','Campi ricontrollati · ' + plan.change.recheck.join(', '),article);
-        for (const pair of plan.change.newCollisions) element('p','Nuova sovrapposizione · ' + pair.join(' e '),article);
+      for (const note of card.previousFeedback || []) element('p',(note.section==='FIELD'?note.target:'Osservazione')+' · '+(note.comment || 'Da verificare'),article);
+      const changes=element('table','',article), titles=element('tr','',changes);
+      for (const t of ['Voce','Prima','Adesso','Perché è cambiata','Altre voci ricontrollate']) element('th',t,titles);
+      function compare(name,a,b,explain) {
+        const same=JSON.stringify(a)===JSON.stringify(b);
+        const row=element('tr','',changes);
+        for (const text of [name,a?explain(a):'Assente',b?explain(b):'Rimossa',
+          same?'Invariata':plan.change?.answer || b?.reason || 'Nuova verifica',
+          (plan.change?.recheck||[]).filter(f=>f!==name).join(', ') || '—']) element('td',text,row);
       }
-      for (const key of ['nodes','groups','valueMaps']) if (different(previous[key],plan[key]))
-        detail('Confronto di ' + ({nodes:'nodi',groups:'gruppi',valueMaps:'mappe di valori'})[key],
-          {prima:previous[key],dopo:plan[key]},article);
+      compare('Significato della riga',previous,plan,p=>p.grain+' · '+label(p.roots.record));
+      for(const [key,field,title,describe] of [
+        ['leaves','field','',l=>[target(l.target),use(l),reader(l),access(l),l.reason].join(' · ')],
+        ['groups','id','Gruppo ',g=>conditions(g)+' · '+identity(g)+' '+g.reason],
+        ['nodes','id','Collegamento ',n=>n.path.map(p=>label(p.propertyIri)+' verso '+label(p.classIri)).join(', ')],
+        ['valueMaps','valueMapRef','Tabella di valori ',m=>m.definition.entries.map(e=>e.code+' → '+label(e.conceptIri)).join(', ')]
+      ]) {
+        const old=new Map(previous[key].map(v=>[v[field],v])), current=new Map(plan[key].map(v=>[v[field],v]));
+        let index=0;
+        for(const id of new Set([...old.keys(),...current.keys()])) compare(title?title+(++index):id,old.get(id),current.get(id),describe);
+      }
     }
-    element('h3','Verifica semantica',article);
-    element('p',result.status + ' · catalogo ' + card.rowModel.catalog.version,article);
-    detail('Regole, prove e riferimenti',card.rowModel,article);
+    element('p',result.status==='PASS'?'La verifica della proposta è riuscita.':'La verifica richiede un intervento.',article);
+    if(card.onboardingState==='IN_REVIEW') {
+      element('p','Se approvi, OUF preparerà il caricamento con queste regole ed esclusioni. I dati saranno consultabili solo dopo i controlli e l’elaborazione.',article);
+      element('p','Per correggere una scelta seleziona «Da modificare» e premi «Chiedi modifiche all’agente». Potrai esaminare la nuova proposta.',article);
+    } else if(card.progress?.message) element('p',card.progress.message,article);
+    detail('Dettagli tecnici',{modello:card.rowModel,precedente:previous},article);
   }
 
   function reviewCard(card, article, flags) {
@@ -511,9 +527,9 @@
   const envelopeBlock = card => card.progress?.publicationEnvelopeBlock;
   const approvalBlocked = card => semantic ? card.artifact_type === 'VALUE_MAP' && !hasValueMapReview(card)
     : !!envelopeBlock(card) || missingFileSnapshot(card) || card.termVerification !== 'COMPLETE';
-  const canComplete = item => semantic ? item.card.status === 'APPROVED' && item.card.lifecycleStatus !== 'ACTIVE' && !!item.card.approvalDecisionId : !item.needsRefresh && !item.card.sourceApiConversation && !item.card.progress?.provenancePublicationBlocked && !envelopeBlock(item.card) && item.card.status === 'CONFIRMED' && item.card.onboardingState === 'APPROVED' && !item.card.progress?.activationProgress?.budgetExhausted && item.card.progress?.activationProgress?.counterLineageVerified !== false && !['BLOCKED','EXHAUSTED'].includes(item.card.progress?.activationProgress?.readiness_phase) && !(Date.parse(item.card.progress?.activationProgress?.readiness_lease_until) > Date.now()) && !(Date.parse(item.card.progress?.activationProgress?.readiness_next_at) > Date.now());
-  const canBudget = item => !semantic && !item.needsRefresh && item.card.onboardingState === 'APPROVED' && item.card.status === 'CONFIRMED' && item.card.progress?.activationProgress?.humanBudgetGrantAvailable === true && (item.reason?.value.trim().length || 0) >= 10;
-  const canResume = item => !semantic && !item.needsRefresh && item.card.progress?.activationProgress?.humanRecheckAllowed === true;
+  const canComplete = item => semantic ? item.card.status === 'APPROVED' && item.card.lifecycleStatus !== 'ACTIVE' && !!item.card.approvalDecisionId : !item.card.csvPractice && !item.needsRefresh && !item.card.sourceApiConversation && !item.card.progress?.provenancePublicationBlocked && !envelopeBlock(item.card) && item.card.status === 'CONFIRMED' && item.card.onboardingState === 'APPROVED' && !item.card.progress?.activationProgress?.budgetExhausted && item.card.progress?.activationProgress?.counterLineageVerified !== false && !['BLOCKED','EXHAUSTED'].includes(item.card.progress?.activationProgress?.readiness_phase) && !(Date.parse(item.card.progress?.activationProgress?.readiness_lease_until) > Date.now()) && !(Date.parse(item.card.progress?.activationProgress?.readiness_next_at) > Date.now());
+  const canBudget = item => !item.card.csvPractice && !semantic && !item.needsRefresh && item.card.onboardingState === 'APPROVED' && item.card.status === 'CONFIRMED' && item.card.progress?.activationProgress?.humanBudgetGrantAvailable === true && (item.reason?.value.trim().length || 0) >= 10;
+  const canResume = item => !item.card.csvPractice && !semantic && !item.needsRefresh && item.card.progress?.activationProgress?.humanRecheckAllowed === true;
   function blockedPublication(card) {
     const {bytes, limitBytes} = envelopeBlock(card);
     const guidance = document.createElement('section'); guidance.className = 'warnings';
@@ -739,6 +755,10 @@
     $('approve').disabled = flagged || !items.length || !items.every(canApprove) || items.some(item => approvalBlocked(item.card));
     $('changes').disabled = !flagged || !items.every(canApprove);
     $('reject').disabled = flagged || !items.length || !items.every(canApprove);
+    const csv=items.some(item=>item.card.csvPractice);
+    $('complete').hidden=csv;
+    $('resume').hidden=$('budget').hidden=semantic || csv;
+    if(csv) $('title').textContent='Esamina la proposta di caricamento';
     $('complete').disabled = !items.length || !items.every(canComplete);
     $('resume').disabled = !items.length || !items.every(canResume);
     $('budget').disabled = !items.length || !items.every(canBudget);
@@ -950,7 +970,7 @@
     try {
       for (const id of ids) await load(id);
       const hasBatch = semantic && [...cards.values()].some(item => !item.checkbox);
-      status(hasBatch ? 'Scheda di revisione aggiornata.' : 'Esamina le proposte. Approvazione e pubblicazione o attivazione sono decisioni distinte.');
+      status(selected().some(item=>item.card.csvPractice) ? 'Scheda della tabella aggiornata.' : hasBatch ? 'Scheda di revisione aggiornata.' : 'Esamina le proposte. Approvazione e pubblicazione o attivazione sono decisioni distinte.');
     }
     catch (error) { status(error.message, true); }
     finally { busy = false; controls(); }
@@ -1001,9 +1021,14 @@
         }
         await load(id); completed++;
       }
-      status(action === 'resume' ? 'Ripresa registrata. Per proseguire scegli “Verifica e attiva”.' : `${completed} decisioni registrate. Puoi tornare alla chat per proseguire.`);
+      status(items.every(item=>item.card.csvPractice) ? ({
+        approve:'Configurazione approvata. Torna alla chat per seguire il caricamento.',
+        changes:'Richiesta di modifica registrata. Torna alla chat per ricevere la nuova proposta.',
+        reject:'Proposta rifiutata. Questa revisione non verrà utilizzata.'
+      })[action] : action === 'resume' ? 'Ripresa registrata. Per proseguire scegli “Verifica e attiva”.' : `${completed} decisioni registrate. Puoi tornare alla chat per proseguire.`);
     } catch (error) {
-      status(`${error.message} Decisioni già confermate in questa operazione: ${completed}. Aggiorna lo stato; nessun invio viene ripetuto automaticamente.`, true);
+      if (items.some(item=>item.card.csvPractice)) status("Non è stato possibile verificare l’esito. Aggiorna lo stato prima di ripetere la decisione.",true);
+      else status(`${error.message} Decisioni già confermate in questa operazione: ${completed}. Aggiorna lo stato; nessun invio viene ripetuto automaticamente.`, true);
     } finally { busy = false; controls(); }
   }
   $('title').textContent = semantic ? 'Rivedi e pubblica la semantica' : 'Rivedi e attiva la fonte';

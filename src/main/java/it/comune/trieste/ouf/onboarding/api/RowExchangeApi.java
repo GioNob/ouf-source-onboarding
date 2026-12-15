@@ -34,6 +34,14 @@ class RowExchangeApi {
   ResponseEntity<?> receive(HttpServletRequest request) throws IOException {
     var actor=ServletAuthorization.principal(request).context();
     var event=RowModelService.request(request.getInputStream().readNBytes(2*1024*1024+1));
+    var keys=java.util.Collections.list(request.getHeaders("Idempotency-Key"));
+    var source=event.at("/lot/scope/sourceId").asText();
+    if(exchange.csvExecution(actor.tenantId(),source)) {
+      if(keys.size()!=1 || !keys.getFirst().equals(event.path("outcomeHash").textValue()) || request.getQueryString()!=null)
+        throw new IllegalArgumentException("ROW_IDEMPOTENCY");
+      if(!RowAuthorityApi.source().equals(source) || !actor.scopes().equals(java.util.Set.of("ouf.onboarding.lot-outcome.write")))
+        throw new SecurityException();
+    }
     var receipt=exchange.receive(actor,event);
     if (receipt==null) return ResponseEntity.status(HttpStatus.CONFLICT).cacheControl(CacheControl.noStore()).build();
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(receipt);

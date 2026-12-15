@@ -23,7 +23,8 @@ final class RowCsv {
     var counts=new LinkedHashMap<String,ObjectNode>();
     try {
       observed.put("fileHash","sha256:"+HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));
-      try (var parser=format(projection).parse(new StringReader(CsvFormatAdapter.decode(bytes)))) {
+      var text=CsvFormatAdapter.decode(bytes);
+      try (var parser=format(projection).parse(new StringReader(text))) {
         var header=parser.getHeaderNames();
         require(!header.isEmpty() && header.size()<=ManagedFileLimits.MAX_COLUMNS,"CSV_HEADER");
         projection.set("header",JSON.valueToTree(header));
@@ -33,7 +34,8 @@ final class RowCsv {
         }
         int rows=0;
         for (var row:parser) {
-          require(row.isConsistent() && ++rows<=10000 && (long)rows*header.size()<=2_000_000,"CSV_COUNTS");
+          if (empty(row,header.size(),text)) continue;
+          require(++rows<=10000 && (long)rows*header.size()<=2_000_000,"CSV_COUNTS");
           for (var field:header) {
             var value=row.get(field);
             if (!value.isEmpty()) {
@@ -64,7 +66,28 @@ final class RowCsv {
     return CsvFormatAdapter.format(projection.required("delimiter").asText(),projection.required("quote").asText().charAt(0));
   }
 
+  private static boolean empty(org.apache.commons.csv.CSVRecord row,int width,String text) {
+    int pos=Math.toIntExact(row.getCharacterPosition());
+    if(width==1) {
+      if(pos<text.length() && (text.charAt(pos)=='\r' || text.charAt(pos)=='\n')) return true;
+    } else if(row.stream().allMatch(cell->CellWhitespace.trim(cell).isEmpty())) return true;
+    if(row.size()<width || CsvFormatAdapter.overflow(row,width)) {
+      int line=1;
+      for(int i=0;i<pos;i++) {
+        char c=text.charAt(i);
+        if(c=='\r' || c=='\n' && (i==0 || text.charAt(i-1)!='\r')) line++;
+      }
+      throw new IllegalArgumentException((row.size()<width?"CSV incompleto alla riga ":"CSV con dati oltre le colonne alla riga ")+line);
+    }
+    return false;
+  }
+
   static void keys(JsonNode basis,JsonNode columns) {
+    classify(basis,columns,true);
+  }
+
+  private static ArrayNode classify(JsonNode basis,JsonNode columns,boolean verifyKeys) {
+    var ordered=JSON.createArrayNode();
     var leaves=RowModel.index(basis.at("/plan/leaves"),"field");
     var groups=RowModel.index(basis.at("/plan/groups"),"id");
     int count=basis.at("/source/observed/rowCount").intValue();
@@ -93,10 +116,12 @@ final class RowCsv {
       }
       if (match==null) match=fallback;
       require(match!=null,"GROUP_MISSING");
+      ordered.add(match.required("id"));
       if ("INCLUDE".equals(match.path("action").asText()))
         assigned.computeIfAbsent(match,k->new ArrayList<>()).add(i);
     }
     require(!assigned.isEmpty(),"NO_RECORD_GROUP");
+    if (!verifyKeys) return ordered;
     for (var group:groups.values()) if (group.has("key")) {
       var key=group.get("key");
       require(!key.isEmpty() && key.size()<=3 && RowModel.strings(key).size()==key.size(),"RECORD_KEY");
@@ -122,6 +147,7 @@ final class RowCsv {
         require(skip<0 ? tuples.size()==rows.size() : tuples.size()<rows.size(),"KEY_UNIQUENESS_OR_MINIMALITY");
       }
     }
+    return ordered;
   }
 
   static ObjectNode snapshot(JsonNode basis,byte[] bytes) {
@@ -161,7 +187,8 @@ final class RowCsv {
             && counts.keySet().equals(new HashSet<>(parser.getHeaderNames())),"CSV_HEADER");
         int rows=0;
         for (var row:parser) {
-          require(row.isConsistent() && ++rows<=10000 && rows<=observed.required("rowCount").asLong()
+          if (empty(row,counts.size(),text)) continue;
+          require(++rows<=10000 && rows<=observed.required("rowCount").asLong()
               && (long)rows*counts.size()<=2_000_000,"CSV_COUNTS");
           var included=JSON.createObjectNode();
           for (var field:counts.keySet()) {
@@ -187,6 +214,7 @@ final class RowCsv {
               && hash(freq).equals(expected.required("frequenciesHash").asText()),"CSV_FREQUENCIES");
         }
       }
+      asset.set("rowGroups",classify(basis,columns,false));
       return new Frozen(columns,asset);
     } catch (IOException|UncheckedIOException|java.security.NoSuchAlgorithmException e) {
       throw new IllegalArgumentException("VALUE_EVIDENCE_MISSING");

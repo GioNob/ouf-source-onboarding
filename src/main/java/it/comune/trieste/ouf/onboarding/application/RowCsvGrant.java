@@ -1,0 +1,140 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import static it.comune.trieste.ouf.onboarding.application.RowPeriodicGrant.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.time.*;
+import java.util.*;
+
+final class RowCsvGrant {
+  static final String CONTENT="ouf.object-storage.content.read";
+
+  static ObjectNode preflight(ObjectNode candidate,Profile identity,Instant now) {
+    fields(candidate,Set.of("publication","mapping","evidence","asset"));
+    var mapping=candidate.required("mapping");
+    require(CONTENT.equals(identity.fetchScope()) && "CSV".equals(mapping.at("/source/mode").textValue())
+        && !candidate.get("evidence").has("attestations"),"CSV_PREFLIGHT");
+    var until=Collections.min(List.of(now.plusSeconds(86400),identity.policyUntil())).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+    require(until.isAfter(now),"CSV_PREFLIGHT_EXPIRED");
+    var p=JSON.createObjectNode().put("withdrawalSequence",0).put("expiresAt",until.toString())
+        .put("attestationExpiresAt",until.toString()).put("reserved",true).put("policyVerified",true)
+        .put("historyVerified",true).put("newPractice",true).put("candidateHash",hash(candidate))
+        .put("evidenceHash",hash(candidate.get("evidence"))).put("onboardingClient",identity.onboardingClient())
+        .put("gatewayCertificateSha256",identity.gatewayCertificateSha256());
+    for(String k:List.of("scope","bundleHash","generation")) p.set(k,mapping.required(k));
+    fields(p,P_FIELDS);
+    digest(p,"gatewayCertificateSha256");
+    text(p,"onboardingClient");
+    return p;
+  }
+
+  static ObjectNode validate(ObjectNode request) {
+    fields(request,Set.of("publicationId","lot","base","commandHash"));
+    uuid(text(request,"publicationId"));
+    var lot=request.get("lot");
+    var base=request.get("base");
+    var command=command(lot);
+    long seq=validateBase(base);
+    require(lot.get("sequenceNo").asLong()==seq+1 && lot.get("scope").equals(base.get("scope"))
+        && lot.get("partitionKey").equals(base.get("partitionKey"))
+        && lot.get("baseVisibleHash").equals(base.get("visibleHash"))
+        && hash(command).equals(text(request,"commandHash")),"CSV_COMMAND");
+    for(String key:List.of("lotId","ingestionRunId"))
+      require(!lot.get(key).equals(base.get("lotId")) && !lot.get(key).equals(base.get("ingestionRunId")),"CSV_ID");
+    return command;
+  }
+
+  static ObjectNode installedQuery(JsonNode p,JsonNode proofs) {
+    var q=JSON.createObjectNode();
+    for(String k:List.of("tenant","sourceId","bundleRef")) q.set(k,p.required("scope").required(k));
+    q.set("candidateHash",p.required("candidateHash"));
+    q.set("attestationRef",proofs.required(1).required("attestationRef"));
+    return q;
+  }
+
+  static ObjectNode headQuery(JsonNode lot) {
+    var q=JSON.createObjectNode();
+    for(String k:List.of("scope","partitionKey")) q.set(k,lot.required(k));
+    return q;
+  }
+
+  static ObjectNode pair(ObjectNode p,ObjectNode request,ObjectNode check,JsonNode proofs,ObjectNode events,
+                         Instant until,Instant now) {
+    fields(p,P_FIELDS);
+    var command=validate(request);
+    var mapping=check.required("mapping");
+    var asset=check.required("asset");
+    require(hash(check).equals(text(p,"candidateHash")) && hash(check.required("evidence")).equals(text(p,"evidenceHash"))
+        && request.get("publicationId").equals(events.at("/ONBOARDING/0/eventId"))
+        && request.at("/lot/revision").equals(mapping.at("/model/revision"))
+        && p.get("scope").equals(request.at("/lot/scope")) && p.get("bundleHash").equals(request.at("/lot/bundleHash"))
+        && !until.isAfter(instant(p,"expiresAt")) && until.isAfter(now),"CSV_GRANT_BINDING");
+    var grant=p.deepCopy().put("expiresAt",until.toString()).put("udpInstalled",true);
+    grant.setAll(request.deepCopy());
+    grant.set("events",events.deepCopy());
+    var refs=grant.putObject("attestationRefs");
+    require(proofs.size()==2 && proofs.isArray(),"CSV_ATTESTATION");
+    for (var proof:proofs) {
+      require(proof.size()==7 && proof.path("compatible").booleanValue() && !instant(proof,"expiresAt").isBefore(until),"CSV_ATTESTATION");
+      for(String k:List.of("configurationHash","configRevision","bundleHash"))
+        require(mapping.required(k).equals(proof.get(k)),"CSV_ATTESTATION");
+      refs.put(text(proof,"consumer"),text(proof,"attestationRef"));
+    }
+    uuid(text(refs,"UDP"));
+    require(("ingestion:"+hash(check).substring(7)).equals(text(refs,"INGESTION_RUNTIME")),"CSV_ATTESTATION");
+    grant.putArray("capabilities").add(RowExchange.READ).add(RowExchange.EVIDENCE).add(CONTENT)
+        .add("datalake.write").add("udp.candidate.write").add("ouf.udp.lot-outcome.write").add(RowExchange.WRITE);
+    grant.put("sourceCapability",CONTENT).put("lakeCapability","datalake.write").putObject("listChanges");
+    var file=grant.putObject("fileProof");
+    for(String k:List.of("fileHash","unitProfileRef")) file.set(k,asset.required(k));
+    file.set("onboardingVersionId",mapping.required("onboardingVersionId"));
+    var pair=JSON.createObjectNode();
+    pair.set("grant",grant);
+    pair.set("command",command);
+    validatePair(pair);
+    return pair;
+  }
+
+  static void validatePair(ObjectNode pair) {
+    fields(pair,Set.of("grant","command"));
+    var grant=pair.get("grant");
+    var keys=new HashSet<>(P_FIELDS);
+    var request=JSON.createObjectNode();
+    for(String k:List.of("publicationId","lot","base","commandHash")) {
+      keys.add(k);
+      request.set(k,grant.required(k));
+    }
+    keys.addAll(Set.of("attestationRefs","udpInstalled","events","capabilities","sourceCapability",
+        "lakeCapability","listChanges","fileProof"));
+    fields(grant,keys);
+    fields(grant.get("fileProof"),Set.of("fileHash","unitProfileRef","onboardingVersionId"));
+    digest(grant.get("fileProof"),"fileHash");
+    uuid(text(grant.get("fileProof"),"onboardingVersionId"));
+    SourceUnitProfiles.Reference.parse(grant.at("/fileProof/unitProfileRef"));
+    fields(grant.get("attestationRefs"),Set.of("INGESTION_RUNTIME","UDP"));
+    fields(grant.get("events"),Set.of("ONBOARDING","AUTHORIZATION"));
+    for(String owner:List.of("ONBOARDING","AUTHORIZATION")) {
+      var stream=grant.get("events").get(owner);
+      require(stream.isArray() && !stream.isEmpty(),"CSV_EVENTS");
+      for(var entry:stream) {
+        fields(entry,Set.of("eventId","tenant","sourceId","sequence","version","revoked","effectiveAt","scope"));
+        require(entry.required("scope").equals(grant.get("scope")) && entry.get("revoked").isBoolean()
+            && !entry.get("revoked").booleanValue(),"CSV_EVENTS");
+      }
+    }
+    for(String k:List.of("udpInstalled","reserved","policyVerified","historyVerified","newPractice"))
+      require(grant.path(k).isBoolean() && grant.get(k).booleanValue(),"CSV_PROOF");
+    require(validate(request).equals(pair.get("command")) && grant.get("scope").equals(grant.at("/lot/scope"))
+        && grant.get("bundleHash").equals(grant.at("/lot/bundleHash")),"CSV_COMMAND");
+  }
+
+  static boolean promoted(JsonNode outcome,JsonNode head) {
+    validateBase(head);
+    if (!"COMPLETE".equals(outcome.path("status").asText()) || !outcome.required("blocks").isEmpty()
+        || !outcome.required("outcomeHash").equals(head.get("outcomeHash"))) return false;
+    for(String k:List.of("scope","partitionKey","sequenceNo","lotId","ingestionRunId"))
+      if(!outcome.required("lot").required(k).equals(head.get(k))) return false;
+    return true;
+  }
+}

@@ -101,6 +101,34 @@ class RowCsvBoundaryTest {
     verifyNoInteractions(csv);
   }
 
+  @Test void foreignOrDuplicateOutcomeKeyCannotReachStorage() throws Exception {
+    var exchange=mock(RowExchange.class);
+    var endpoint=new RowExchangeApi(exchange);
+    when(exchange.csvExecution("tenant","fixture")).thenReturn(true);
+    String hash="sha256:"+"a".repeat(64);
+    var event=json.createObjectNode().put("outcomeHash",hash);
+    event.putObject("lot").putObject("scope").put("tenant","tenant").put("sourceId","fixture");
+    for(String key:List.of("","sha256:"+"b".repeat(64),hash)) {
+      var req=request("attest","reader","ouf.onboarding.lot-outcome.write","fixture",peer);
+      req.setQueryString(null);
+      req.setContent(json.writeValueAsBytes(event));
+      if(!key.isEmpty()) req.addHeader("Idempotency-Key",key);
+      if(key.equals(hash)) req.addHeader("Idempotency-Key",key);
+      assertThatThrownBy(()->endpoint.receive(req)).isInstanceOf(IllegalArgumentException.class);
+    }
+    verify(exchange,never()).receive(any(),any());
+    var valid=request("attest","reader","ouf.onboarding.lot-outcome.write","fixture",peer);
+    valid.setContent(json.writeValueAsBytes(event));
+    valid.addHeader("Idempotency-Key",hash);
+    endpoint.receive(valid);
+    verify(exchange).receive(any(),eq(event));
+  }
+
+  @Test void rejectedVocabularyIsExplainedToTheHuman() {
+    var body=api.invalid(new IllegalArgumentException("Il vocabolario non è ancora verificato. Mantieni il valore originale della colonna.")).getBody();
+    org.assertj.core.api.Assertions.assertThat(String.valueOf(body)).contains("vocabolario");
+  }
+
   @Test void ownerReceiptBindsMethodPathAndBothSelectors() throws Exception {
     for (String route:List.of("pin","source")) {
       var r=request(route,"mcp",pin,null,peer);

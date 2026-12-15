@@ -23,6 +23,7 @@ public class RowExchange {
   @org.springframework.beans.factory.annotation.Autowired private RowGateway gateway;
   static final String WRITE="ouf.onboarding.lot-outcome.write";
   @org.springframework.beans.factory.annotation.Autowired private RowSemantic semantic;
+  @org.springframework.beans.factory.annotation.Autowired(required=false) private RowCsvExecution csv;
   private final JdbcClient db;
   private final AuthorizationPolicyRegistry grants;
   private final String ingestion,udp,tenant;
@@ -59,6 +60,13 @@ public class RowExchange {
 
   private static ObjectNode document(Map<String,Object> row,String key) {
     return parse(((String)row.get(key)).getBytes(StandardCharsets.UTF_8));
+  }
+
+  public boolean csvExecution(String tenant,String source) {
+    return csv!=null && db.sql("""
+        select exists(select from ouf_onboarding.csv_practice p join ouf_onboarding.csv_execution x using(practice_id)
+                      where p.tenant_id=:t and p.source_id=:s)
+        """).param("t",tenant).param("s",source).query(Boolean.class).single();
   }
 
   public ObjectNode resolve(PrincipalContext p,String ref) { return resolve(p,ref,READ,false); }
@@ -128,7 +136,10 @@ public class RowExchange {
         && document(row,"manifest").equals(evidence.get("manifest"))
         && mapping.at("/model/approval/receiptRef").equals(evidence.get("receiptRef"))
         && evidence.get("receiptRef").equals(evidence.at("/thsApproval/receiptRef")),"ROW_INTEGRITY");
-    var candidate=checkedCandidate(document(row,"publication"),mapping,evidence,(String)row.get("candidate_hash"));
+    var asset=db.sql("""
+        select payload::jsonb->'asset' from ouf_onboarding.row_lot_command where operation='INSTALL' and scope_hash=:h and payload::jsonb->'candidate'->'asset' is not null
+        """).param("h",hash(mapping.get("scope")).substring(7)).query((r,i)->parse(r.getString(1).getBytes(StandardCharsets.UTF_8))).optional();
+    var candidate=checkedCandidate(document(row,"publication"),mapping,evidence,(String)row.get("candidate_hash"),asset.orElse(null));
     var proofs=evidence.required("attestations");
     // Reconcile exactly the same idempotent checks. A replacement authority cannot amend the archive.
     require(proofs.equals(gateway.attest(tenant,candidate)),"ROW_COMPATIBILITY");
@@ -138,6 +149,10 @@ public class RowExchange {
   }
 
   static ObjectNode checkedCandidate(JsonNode publication,JsonNode mapping,ObjectNode evidence,String digest) {
+    return checkedCandidate(publication,mapping,evidence,digest,null);
+  }
+
+  static ObjectNode checkedCandidate(JsonNode publication,JsonNode mapping,ObjectNode evidence,String digest,JsonNode asset) {
     var original=evidence.deepCopy();
     var proofs=original.remove("attestations");
     var ths=original.path("thsApproval");
@@ -154,6 +169,7 @@ public class RowExchange {
         && decision.hasNonNull("decisionId") && decision.hasNonNull("challengeId"),"ROW_INTEGRITY");
     var candidate=RowPublication.envelope(publication,mapping,original.required("model"),original.required("manifest"),
         (ObjectNode)ths.deepCopy(),decision.get("decisionId").asText(),decision.get("challengeId").asText());
+    if (asset!=null) candidate.set("asset",asset);
     require(original.equals(candidate.get("evidence")) && digest.equals(hash(candidate)),"ROW_INTEGRITY");
     RowGateway.verify(proofs,mapping);
     return candidate;
@@ -196,6 +212,7 @@ public class RowExchange {
         values(:k,:r,:lot,:h,:id,:body)
         """).param("k",key).param("r",ref).param("lot",UUID.fromString(lot.required("lotId").asText()))
         .param("h",digest).param("id",receipt).param("body",canonical(event)).update();
+    if(csv!=null && "CSV".equals(mapping.at("/source/mode").asText())) csv.outcome(event,receipt);
     return new Receipt(receipt,digest,false);
   }
 

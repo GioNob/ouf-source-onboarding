@@ -22,7 +22,7 @@ class RowCsvContextTest {
     assertThat(context.getBean(org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor.class)
         .getScheduledTasks()).anyMatch(task->task.toString().contains("RowCsvPractice.resume"));
     for (var component : java.util.List.of(ManagedOnboardingReviewService.class, RowCsvPractice.class,
-        RowModelArchive.class, SourceApiConversation.class))
+        RowModelArchive.class, SourceApiConversation.class, RowCsvExecution.class))
       assertThat(context.getBean(component)).isNotNull();
   }
 }

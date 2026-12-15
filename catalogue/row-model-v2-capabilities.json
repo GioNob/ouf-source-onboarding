@@ -58,5 +58,27 @@
         "SERVICE"
       ]
     }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.onboarding.ingestion-decision.read",
+      "operation": "READ",
+      "requiredScope": "ouf.onboarding.ingestion-decision.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "authorization",
+    "descriptor": {
+      "capabilityId": "ouf.authorization.ingestion-decision.read",
+      "operation": "READ",
+      "requiredScope": "ouf.authorization.ingestion-decision.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
   }
 ]

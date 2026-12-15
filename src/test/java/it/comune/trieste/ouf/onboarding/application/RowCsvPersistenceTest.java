@@ -226,8 +226,12 @@ class RowCsvPersistenceTest {
     }
     verify(semantic,times(2)).assess(eq(tenant),any());
     for (int i=0;i<2;i++) {
+      var beforeReplay=csv.read(user,id,scope.practiceRef());
+      assertThat(beforeReplay).containsEntry("version",9).containsEntry("state","APPROVED")
+          .containsKey("next").doesNotContainKeys("represented","publicationRef");
       var repeated=csv.attest(()->worker(RowModelService.ATTEST),scope,2+i*4,callback(i));
       assertThat(repeated).isEqualTo(receipts.get(i));
+      assertThat(csv.read(user,id,scope.practiceRef())).isEqualTo(beforeReplay);
     }
     assertThatThrownBy(()->csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0).put("generation","different")))
         .isInstanceOf(DomainFailure.class);
@@ -239,7 +243,73 @@ class RowCsvPersistenceTest {
     ((ObjectNode)swapped.at("/model/source")).put("sourceId",UUID.randomUUID().toString());
     assertThatThrownBy(()->csv.attest(()->worker(RowModelService.ATTEST),scope,2,swapped))
         .isInstanceOf(SecurityException.class);
-    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","APPROVED").containsEntry("version",8);
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","APPROVED").containsEntry("version",9);
+  }
+
+  @Autowired org.springframework.beans.factory.ObjectProvider<RowPublication> publications;
+  @Autowired PublishedBundleCompiler compiler;
+  @Autowired org.springframework.transaction.support.TransactionTemplate transactions;
+  @Autowired org.springframework.beans.factory.ObjectProvider<ManagedFileStagingStore> storage;
+
+  @Test void confirmedCsvRestartsAtPreflightAndPublishesOnce() {
+    duplicateTimeoutTwoRevisionsAndLateCallback();
+    db.sql("""
+        insert into ouf_authorization.policy_bundle(bundle_id,version,published_at,published_by,content_hash,bundle_payload)
+        values('csv-test',1,clock_timestamp(),'fixture','csv-test','{}') on conflict do nothing
+        """).update();
+    db.sql("""
+        insert into ouf_authorization.active_policy_bundle(singleton_key,bundle_id,version)
+        values(true,'csv-test',1) on conflict do nothing
+        """).update();
+    when(grants.currentRead(eq(tenant),eq(id),anyString(),anyString())).thenAnswer(call->
+        new AuthorizationPolicyRegistry.CurrentRead(worker("ouf.onboarding.configuration.read"),
+          new it.comune.trieste.ouf.onboarding.authorization.RowAuthority.ReadProof("fixture",1,java.time.Instant.now().plusSeconds(7200))));
+    var channel=mock(RowControlGateway.class);
+    var routes=new RowControlGateway.PreflightRoute(new RowPeriodicGrant.Profile("test-onboarding",hash(source),
+        RowCsvGrant.CONTENT,java.time.Instant.now().plusSeconds(3600)),hash(pin));
+    when(channel.csvProfile(tenant,id)).thenReturn(routes);
+    var worker=new RowCsvExecution(db,transactions,Optional.of(channel),publications,compiler,
+        new RuntimePublicationEnvelope(JSON,tenant,2097152),grants,semantic,storage);
+    Map.of("reader","worker-i","udp","worker-u","tenant",tenant,"policy","1","environment","test")
+        .forEach((name,value)->org.springframework.test.util.ReflectionTestUtils.setField(worker,name,value));
+    worker.resume();
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","PREFLIGHT").doesNotContainKey("publicationRef");
+    var calls=new ArrayList<String>();
+    when(channel.csvCall(eq(tenant),eq(id),eq("ONBOARDING"),anyString(),anyString(),any(),any()))
+        .thenAnswer(call->{
+          var op=call.getArgument(4,String.class);
+          var recipient=call.getArgument(3,String.class);
+          var body=call.getArgument(5,ObjectNode.class);
+          calls.add(op+"-"+recipient);
+          if(op.equals("PREFLIGHT")) {
+            assertThat(body.size()).isEqualTo(14);
+            if(calls.size()==1) throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(60));
+            return JSON.createObjectNode().put("preflightHash",hash(body));
+          }
+          assertThat(body.has("asset")).isTrue();
+          var reply=JSON.createObjectNode().put("consumer",recipient).put("compatible",true)
+              .put("attestationRef",recipient.equals("UDP")?UUID.randomUUID().toString():"ingestion:"+hash(body).substring(7))
+              .put("expiresAt",routes.profile().policyUntil().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString());
+          for(String k:List.of("configurationHash","configRevision","bundleHash"))reply.set(k,body.get("mapping").get(k));
+          return reply;
+        });
+    worker.resume();
+    worker.resume();
+    assertThat(calls).hasSize(1);
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","HELD");
+    db.sql("update ouf_onboarding.csv_execution set next_at=clock_timestamp() where practice_id=:p").param("p",scope.practiceRef()).update();
+    worker.resume();
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","CHECKING");
+    worker.resume();
+    assertThat(calls).containsExactly("PREFLIGHT-INGESTION_RUNTIME","PREFLIGHT-INGESTION_RUNTIME","CHECK-INGESTION_RUNTIME","CHECK-UDP");
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","PUBLISHED")
+        .containsKeys("publicationRef","canonicalType").doesNotContainKey("represented");
+    assertThat(db.sql("""
+        select count(*) from ouf_onboarding.row_mapping_outbox b join ouf_onboarding.csv_execution x using(publication_id)
+        join ouf_onboarding.row_control_event e on e.event_id=b.publication_id and e.operation='PUBLISH'
+        join ouf_onboarding.row_lot_command j on j.bundle_ref=b.bundle_ref and j.operation='INSTALL'
+        where x.practice_id=:p
+        """).param("p",scope.practiceRef()).query(Integer.class).single()).isOne();
   }
 
   @Test @Tag("beforePin") void notificationDuringFirstPin() throws Exception {

@@ -27,6 +27,7 @@ public class RowCsvPractice {
   public static final String PIN="ouf.onboarding.row-model.pin.read";
   public static final String EVIDENCE=RowFileReview.EVIDENCE;
   private static final String CREATE="ouf.managed-source.onboarding.create";
+  @org.springframework.beans.factory.annotation.Autowired private RowCsvExecution execution;
   private final JdbcClient db;
   private final TransactionTemplate tx;
   private final ManagedFileService files;
@@ -161,7 +162,7 @@ public class RowCsvPractice {
             order by review_version desc limit 1
           ) w on true
           left join ouf_onboarding.approval_challenge q on q.challenge_id=w.challenge_id
-          where p.practice_id=:p and p.tenant_id=:t and v.state='DRAFT' and p.policy_hash=:policy
+          where p.practice_id=:p and p.tenant_id=:t and (v.state='DRAFT' or (v.state in ('ACTIVE','REVOKED') and t.phase='APPROVED')) and p.policy_hash=:policy
         """+(lock?" for update of v for share of s,a":""))
         .param("p",practice).param("t",tenant).param("policy",policyDigest()).query((r,i)->new Head(practice,tenant,
             r.getString("issuer"),r.getString("subject_id"),r.getObject("asset_id",UUID.class),r.getString("staging_ref"),
@@ -257,11 +258,11 @@ public class RowCsvPractice {
     var headers=JSON.createArrayNode();
     for (var field:ManagedReviewSnapshot.list(profile.get("inferred_schema")))
       headers.add((String)ManagedReviewSnapshot.object(field).get("name"));
-    require(bytes.length<=maxBytes && metadata.get("rows") instanceof Number count && count.longValue()>0
-        && count.longValue()<=maxRows && count.longValue()*headers.size()<=maxCells,"CSV_COUNTS");
+    require(bytes.length<=maxBytes,"CSV_COUNTS");
     var source=RowCsv.source(sourceId,args.get("unitProfileRef"),schema,Objects.toString(metadata.get("delimiter"),""),bytes);
-    require(headers.equals(source.at("/projection/header")) && source.at("/observed/rowCount").longValue()
-        ==((Number)metadata.get("rows")).longValue(),"ROW_PROFILE_DRIFT");
+    require(headers.equals(source.at("/projection/header")),"ROW_PROFILE_DRIFT");
+    long rows=source.at("/observed/rowCount").longValue();
+    require(rows>0 && rows<=maxRows && rows*headers.size()<=maxCells,"CSV_COUNTS");
     require(source.at("/observed/fileHash").asText().equals(file.get("content_hash")),"CSV_HASH");
     Head draft=tx.execute(status->{
       db.sql("select pg_advisory_xact_lock(hashtextextended(:k,107))").param("k",key.toString()).query((r,i)->true).single();
@@ -353,10 +354,10 @@ public class RowCsvPractice {
     var target=db.sql("""
         select p.practice_id,p.source_id,p.issuer,p.subject_id from ouf_onboarding.csv_practice p
         join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id
-          and v.source_id=p.source_id and v.state='DRAFT'
+          and v.source_id=p.source_id and (v.state='DRAFT' or (:receipt and v.state='ACTIVE'))
         where p.tenant_id=:t and
         """+(get?"p.profile_id=:id":"p.practice_id=:id"))
-        .param("id",selector).param("t",actor.tenantId()).query((r,i)->new Target(r.getObject(1,UUID.class),
+        .param("receipt",RowModelService.ATTEST.equals(capability)).param("id",selector).param("t",actor.tenantId()).query((r,i)->new Target(r.getObject(1,UUID.class),
             r.getString(2),r.getString(3),r.getString(4))).optional().orElseThrow(SecurityException::new);
     if (viaMcp && (!actor.tenantId().equals(human.tenantId()) || !target.issuer().equals(human.issuer())
         || !target.subject().equals(human.subjectId()))) throw new SecurityException();
@@ -514,6 +515,7 @@ public class RowCsvPractice {
     if (h.version()!=expected) throw stale();
     h.phase().check(Phase.VERIFYING);
     var prior=h.model()!=null?h.model():h.basis();
+    RowCodelist.requireClassification(args.path("basis"),h.pin());
     var basis=RowDraft.first(scope.analysisId(),h.pin(),h.source(),args.get("basis"),prior);
     var change=basis.at("/plan/change");
     require((h.phase()==Phase.CHANGES_REQUESTED)==!change.isMissingNode(),"CHANGE_NOT_REQUESTED");
@@ -820,6 +822,7 @@ public class RowCsvPractice {
       }
       return ManagedMcpObservation.version(out,false);
     }
+    if(h.phase()==Phase.APPROVED) execution.progress(h.id(),out);
     return out;
   }
 
@@ -910,10 +913,14 @@ public class RowCsvPractice {
       card.put("lockVersion",h.version());
       card.put("csvPractice",true);
       card.put("configuration",h.terms());
-      card.put("onboardingState",h.phase().name());
-      card.put("progress",progress(h));
+      var progress=progress(h);
+      card.put("onboardingState",progress.get("state"));
+      card.put("progress",progress);
       card.put("rowModel",h.model());
-      card.put("reviewSnapshot",Map.of("file",Map.of("assetId",h.asset()),"owner",h.subject(),"sourceName",h.sourceId()));
+      var fileName=Objects.toString(files.asset(h.asset()).get("display_name"),"File CSV");
+      ManagedFileService.validateFileName(fileName);
+      card.put("reviewSnapshot",Map.of("file",Map.of("fileName",fileName,"assetId",h.asset()),"owner",h.subject(),"sourceName",h.sourceId()));
+      card.put("vocabularyUnverified",h.pin().path("classifications").isEmpty());
       if (h.revision()>1) {
         var before=db.sql("""
             select r.basis,w.challenge_id from ouf_onboarding.csv_revision r
@@ -958,6 +965,8 @@ public class RowCsvPractice {
           .param("outcome",changes?"CHANGES_REQUESTED":null,java.sql.Types.VARCHAR)
           .param("notes",notes,java.sql.Types.VARCHAR).update();
       advance(h,confirm?Phase.APPROVED:changes?Phase.CHANGES_REQUESTED:Phase.REJECTED);
+      if(confirm) db.sql("insert into ouf_onboarding.csv_execution(practice_id,challenge_id) values(:p,:c)")
+          .param("p",h.id()).param("c",challenge).update();
       return progress(head(h.tenant(),id,false));
     });
   }

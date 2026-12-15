@@ -36,11 +36,10 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
       List<Map<String,String>> sample=new ArrayList<>(5);int rows=0,maxCellChars=0;
       for(CSVRecord record:parser) {
         if(rows>=MAX_ROWS)throw new IllegalArgumentException("row limit exceeded");
-        if(record.size()>headers.size())throw new IllegalArgumentException("CSV row exceeds declared headers");
-        if(!record.isConsistent())throw new IllegalArgumentException("CSV row shorter than declared headers");
+        if(overflow(record,headers.size()))throw new IllegalArgumentException("CSV row exceeds declared headers");
         Map<String,String> example=rows<5?new LinkedHashMap<>():null;
         for(int c=0;c<headers.size();c++) {
-          String raw=record.get(c);
+          String raw=c<record.size()?record.get(c):"";
           maxCellChars=Math.max(maxCellChars,raw.length());
           String value=CellWhitespace.trim(raw);
           if(value.isEmpty())nullable[c]=true;
@@ -66,6 +65,11 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
           Map.of(FLAT_PROFILE,values));
     } catch(IOException e) {throw new IllegalArgumentException("invalid CSV",e);}
   }
+  static boolean overflow(CSVRecord row,int width) {
+    for(int i=width;i<row.size();i++) if(!CellWhitespace.trim(row.get(i)).isEmpty()) return true;
+    return false;
+  }
+
   // Count only outside quoted fields of the first logical record. An escaped
   // quote toggles twice, so it leaves the quoted state unchanged.
   private static char delimiter(String text) {
@@ -91,7 +95,7 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
   private static boolean consistent(String text,char delimiter) {
     try(var parser=CSVParser.parse(text,format(String.valueOf(delimiter),'"'))) {
       int count=0;
-      for(var row:parser) if(++count>MAX_ROWS || !row.isConsistent())return false;
+      for(var row:parser) if(++count>MAX_ROWS || !row.isConsistent() && !(row.size()==1 && row.get(0).isEmpty()))return false;
       return true;
     } catch(IOException|UncheckedIOException|IllegalArgumentException malformed) {return false;}
   }

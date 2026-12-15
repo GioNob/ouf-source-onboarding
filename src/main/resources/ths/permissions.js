@@ -10,7 +10,7 @@
  function grant(value,parent,revision){parent.replaceChildren();if(!value){text('p','Nessuna abilitazione con questo identificativo.',parent);return;}const dl=document.createElement('dl');parent.append(dl);pair(dl,'Capability',value.capabilityId);if(revision)pair(dl,'Revisione del descrittore',revision);pair(dl,'Soggetto',value.subjectId||'—');pair(dl,'Ruolo IAM',value.constraints?.externalRoleRef||'—');pair(dl,'Effetto',value.constraints?.effect||'ALLOW');pair(dl,'Valido da',value.validFrom);pair(dl,'Valido fino a',value.validUntil);if(value.servicePrincipalId)pair(dl,'Servizio',value.servicePrincipalId);}
  function csvRule(grants,parent,title){
   parent.replaceChildren();
-  text('h3',title,parent);
+  text('h3',title+' · Autorizzazione D-147',parent);
   if(!grants.length){text('p','Nessuna autorizzazione per le pratiche CSV in bozza.',parent);return;}
   text('p','La regola vale per tutte le pratiche CSV in bozza di questo ente, anche future. Serve a verificare la proposta prima della revisione umana.',parent);
   for(const g of grants){

@@ -9,6 +9,46 @@ import java.util.*;
 import org.junit.jupiter.api.Test;
 
 class RowCsvPracticeTest {
+  @Test void rowsAcrossPhysicalLines() throws Exception {
+    var cases=JSON.createArrayNode();
+    for(var csv:List.of("id;val\r\n1;\"test\r\nok\"\r\n;;;;\r\n\"\"\r\n \t;\u00a0\r\n\r\n2;ok; ;\r\n",
+        "id\n\n\"\"\n \nA\n","id;val\n1;\"multi\nline\"\n\n2\n","id;val\r1;ok\r2;ok;lost\r")) {
+      var item=cases.addObject().put("csv",csv);
+      var bytes=csv.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      var sep=csv.contains(";")?";":",";
+
+      if(csv.endsWith("2\n") || csv.endsWith("lost\r")) {
+        int line=csv.endsWith("2\n")?5:3;
+        assertThatThrownBy(()->RowCsv.source("fixture",vector.at("/pin/unitProfileRef"),"projection-1",sep,bytes))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("riga "+line);
+        item.put("errorLine",line);
+        continue;
+      }
+      var legacy=new CsvFormatAdapter().profile(bytes);
+      item.put("legacyRows",(int)legacy.metadata().get("rows"));
+      var src=RowCsv.source("fixture",vector.at("/pin/unitProfileRef"),"projection-1",sep,bytes);
+      assertThat(src.at("/observed/rowCount").intValue()).isEqualTo(sep.equals(";")?2:3);
+      ObjectNode basis=vector.at("/rounds/0/proposal/basis").deepCopy();
+      basis.set("source",src);
+      var plan=(ObjectNode)basis.get("plan");
+      var leaves=plan.putArray("leaves");
+      for(var name:src.at("/projection/header")) {
+        ObjectNode leaf=vector.at("/rounds/0/proposal/basis/plan/leaves/0").deepCopy();
+        leaf.set("field",name);
+        leaves.add(leaf);
+      }
+      var frozen=RowCsv.freeze(basis,bytes);
+      item.set("observed",src.get("observed"));
+      item.set("columns",frozen.columns());
+      item.set("asset",frozen.asset());
+    }
+    var file=Path.of("contracts/row-qualification/righe.json");
+    var data=JSON.createObjectNode().set("cases",cases);
+    if(Boolean.getBoolean("writeCsvVector")) Files.writeString(file,canonical(data)+"\n");
+    assertThat(canonical(parse(Files.readAllBytes(file)))).isEqualTo(canonical(data));
+  }
+
+
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings={",",";"})
   void quotedHeaderAndOneDataRecord(String sep) {
@@ -25,7 +65,9 @@ class RowCsvPracticeTest {
       }
     }
     var shortRow=("id"+sep+"label\n1"+sep+"ok\n2").getBytes(java.nio.charset.StandardCharsets.UTF_8);
-    assertThatThrownBy(()->new CsvFormatAdapter().profile(shortRow)).isInstanceOf(IllegalArgumentException.class);
+    assertThat(new CsvFormatAdapter().profile(shortRow).metadata()).containsEntry("rows",2);
+    assertThatThrownBy(()->RowCsv.source("fixture",vector.at("/pin/unitProfileRef"),"projection-1",sep,shortRow))
+        .hasMessageContaining("riga 3");
   }
 
   @org.junit.jupiter.params.ParameterizedTest
@@ -37,6 +79,33 @@ class RowCsvPracticeTest {
     var profile=new CsvFormatAdapter().profile(bytes);
     assertThat(profile.metadata()).containsEntry("delimiter",separator);
     assertThat(profile.columns().getLast().name()).isEqualTo(field);
+  }
+
+  @Test void emptyRecordsAreSkippedOnlyInTheV2Projection() {
+    ObjectNode basis=vector.at("/rounds/1/proposal/basis").deepCopy();
+    var csv=vector.path("csv").asText().stripTrailing()+"\n\n";
+    var bytes=csv.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    assertThat(new CsvFormatAdapter().profile(bytes).metadata()).containsEntry("rows",3);
+    var src=basis.get("source");
+    basis.set("source",RowCsv.source(src.path("sourceId").asText(),src.path("unitProfileRef"),
+        src.path("schemaVersion").asText(),src.at("/projection/delimiter").asText(),bytes));
+    assertThat(basis.at("/source/observed/rowCount").asInt()).isEqualTo(2);
+    var asset=RowCsv.freeze(basis,bytes).asset();
+    assertThat(asset.size()).isEqualTo(4);
+    assertThat(asset.get("rowGroups")).isEqualTo(JSON.createArrayNode().add("all").add("all"));
+    assertThat(asset.path("rowHashes").size()).isEqualTo(2);
+  }
+
+  @Test void originalWithoutVocabularyProceedsButAnUnclassifiedMatchNeverLeavesTheOwner() {
+    ObjectNode basis=vector.at("/rounds/1/proposal/basis").deepCopy();
+    var columns=RowCsv.snapshot(basis,vector.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    var pin=vector.get("pin");
+    var semantic=org.mockito.Mockito.mock(RowSemantic.class);
+    RowCodelist.verifyDraft(basis,pin,null,columns,semantic);
+    ((ObjectNode)basis.at("/plan/leaves/1")).putObject("codelist");
+    assertThatThrownBy(()->RowCodelist.verifyDraft(basis,pin,null,columns,semantic))
+        .hasMessageContaining("vocabolario");
+    org.mockito.Mockito.verifyNoInteractions(semantic);
   }
 
   @Test void comparisonTrimsOnlyKeyComponents() {
@@ -302,7 +371,7 @@ class RowCsvPracticeTest {
     var request=RowSemantic.request(java.net.URI.create("https://example.invalid"),"synthetic",vector,"semantic",true);
     assertThat(request.headers().firstValue("Idempotency-Key")).isEmpty();
     assertThat(RowControlGateway.readKey("CHECK",vector)).isNull();
-    assertThat(RowControlGateway.readKey("DISTINCT",vector)).isEqualTo(hash(vector));
+    assertThat(RowControlGateway.readKey("DISTINCT",vector)).isNull();
     assertThat(RowSemantic.request(request.uri(),"synthetic",null,"semantic",true).bodyPublisher().orElseThrow().contentLength()).isZero();
     assertThat(RowSemantic.request(request.uri(),"synthetic",vector,"semantic",false).headers().firstValue("Idempotency-Key")).isPresent();
     ObjectNode pin=vector.get("pin").deepCopy();

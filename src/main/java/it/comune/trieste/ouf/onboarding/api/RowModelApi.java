@@ -332,6 +332,10 @@ public class RowModelApi {
   @ExceptionHandler(IllegalArgumentException.class)
   ResponseEntity<?> invalid(IllegalArgumentException e) {
     String code = e.getMessage();
+    if ("Il vocabolario non è ancora verificato. Mantieni il valore originale della colonna.".equals(code))
+      return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).cacheControl(CacheControl.noStore())
+          .body(Map.of("code","CSV_VOCABULARY_UNVERIFIED","next",
+              SourceApiNext.blocked("CSV_VOCABULARY_UNVERIFIED","AGENT",List.of(),code)));
     if (code == null || !code.matches("[A-Z][A-Z_0-9]{2,79}")) code = "ROW_INVALID";
     return failure(new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,code,code));
   }
