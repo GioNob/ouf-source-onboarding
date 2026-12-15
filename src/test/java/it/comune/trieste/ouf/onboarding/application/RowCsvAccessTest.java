@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.file.*;
 import java.util.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class RowCsvAccessTest {
   static final String POLICY="urn:ouf:csv:access:v1", DATASET="http://www.w3.org/ns/dcat#Dataset";
@@ -31,6 +33,47 @@ class RowCsvAccessTest {
     ((ObjectNode)basis.at("/plan/roots")).put("dataset","urn:wrong");
     assertThatThrownBy(this::propose).hasMessage("ROW_DATASET");
   }
+  @ParameterizedTest
+  @CsvSource({
+      "liste,Modulo sigla voce",
+      "decimali,Modulo peso sigla titolo",
+      "attesa,Ente Modulo Punto codiceEnte gestitoDa nomeEnte presso sigla tono",
+      "composizione,Ente Modulo Punto codicePunto gestitoDa nomePunto presso sigla tono",
+      "numero,Modulo correlato peso sigla"
+  })
+  void commonCsvTermsWithAndWithoutPolicy(String example,String names) throws Exception {
+    var model=parse(Files.readAllBytes(Path.of("contracts/ouf.row-model.v2/esempi",example+".json")));
+    ((ObjectNode)model.get("source")).put("mode","CSV");
+    ((ObjectNode)model.at("/plan/roots")).put("dataset",DATASET);
+    var groups=((ObjectNode)model.get("plan")).withArray("groups");
+    groups.addObject().put("action","INCLUDE").put("classIri","urn:example:Subgroup");
+    groups.addObject().put("action","EXCLUDE").put("classIri","urn:example:Excluded");
+    var expected=JSON.createArrayNode().add("urn:example:Subgroup");
+    for (String name:names.split(" ")) expected.add("urn:fixture:prisma:"+name);
+    if ("liste".equals(example)) expected.add("urn:ns:dcterms:identifier");
+    var controlled=model.deepCopy();
+    restrict(controlled);
+    for (var document:List.of(controlled,model)) {
+      var terms=new RowCsvTerms(document,vector.get("pin")).request().get("terms");
+      assertThat(terms).as("%s policy=%s",example,RowV2.columnPolicy(document)).isEqualTo(expected);
+    }
+  }
+
+  @Test void staticCsvSchemaAndV1StillRequestTheDataset() {
+    ObjectNode model=vector.at("/rounds/0/callback/model").deepCopy();
+    ((ObjectNode)model.at("/plan/roots")).put("dataset",DATASET);
+    var pin=vector.get("pin");
+    ObjectNode staticPin=pin.deepCopy();
+    staticPin.remove("practiceRef");
+    var dataset=model.at("/plan/roots/dataset");
+    assertThat(new RowCsvTerms(model,staticPin).request().get("terms")).contains(dataset);
+    model.put("contract","ouf.row-model.v1");
+    assertThat(new RowCsvTerms(model,pin).request().get("terms")).contains(dataset);
+    model.put("contract",RowV2.CONTRACT);
+    ((ObjectNode)model.get("source")).put("mode","SCHEMA");
+    assertThat(new RowCsvTerms(model,pin).request().get("terms")).contains(dataset);
+  }
+
   @Test void noOpenFromMcpEvenWithTheRightReason() {
     first.put("dataAccessLabel","OPEN").put("accessReason","Apertura esplicita in THS.");
     assertThatThrownBy(this::propose).isInstanceOf(SecurityException.class);

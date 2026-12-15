@@ -187,16 +187,19 @@ class RowCsvExecutionTest {
     }
   }
 
-  @Test void metadataUsesTheFixedDatasetAndAnOrdinaryProperty() throws Exception {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={true,false})
+  void metadataUsesTheFixedDatasetAndAnOrdinaryProperty(boolean controlled) throws Exception {
     var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
     var model=(ObjectNode)v.at("/rounds/1/callback/model");
-    RowCsvAccessTest.restrict(model);
+    if (controlled) RowCsvAccessTest.restrict(model);
+    else ((ObjectNode)model.at("/plan/roots")).put("dataset",RowV2.DATASET);
     ((ObjectNode)model.at("/plan/leaves/1/target")).put("node","dataset").put("role","METADATA");
     ((com.fasterxml.jackson.databind.node.ArrayNode)v.at("/terms/terms")).remove(3);
     ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
     var check=compile(v,v.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
     assertThat(check.at("/mapping/projections").size()).isEqualTo(2);
-    assertThat(check.at("/mapping/include/1/dataAccessLabel").asText()).isEqualTo("RESTRICTED");
+    assertThat(check.at("/mapping/include/1/dataAccessLabel").asText()).isEqualTo(controlled?"RESTRICTED":"OPEN");
   }
 
   @Test void installTooLargeEvenWhenCheckFits() throws Exception {

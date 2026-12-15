@@ -19,8 +19,10 @@ public final class RowCsvTerms {
     if (enabled && RowLocalKey.present(model)) RowLocalKey.plan(model);
     require(pin.required("catalog").equals(model.get("catalog")) && pin.path("generation").isTextual(),"ROW_RELEASE");
     var plan=model.required("plan");
-    if (RowV2.columnPolicy(model)) {
+    if (RowV2.columnPolicy(model))
       require(RowV2.DATASET.equals(plan.at("/roots/dataset").textValue()),"ROW_DATASET");
+    // Only the governed practice pin identifies a dynamic CSV.
+    if (RowV2.fixedCsvDataset(model) && !pin.path("practiceRef").asText("").isBlank()) {
       add(plan.at("/roots/record"),"CLASS");
     } else for (var root:plan.required("roots")) add(root,"CLASS");
     for (var group:plan.required("groups"))

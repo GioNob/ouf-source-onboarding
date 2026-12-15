@@ -29,6 +29,11 @@ final class RowV2 {
   static final String OPEN_REASON="Apertura esplicita in THS.";
   static final String INVALID_SELECTION="CSV_ACCESS_SELECTION_INVALID";
 
+  static boolean fixedCsvDataset(JsonNode model) {
+    return is(model) && "CSV".equals(model.at("/source/mode").textValue())
+        && DATASET.equals(model.at("/plan/roots/dataset").textValue());
+  }
+
   static boolean columnPolicy(JsonNode document) {
     if (!"CSV".equals(document.at("/source/mode").asText())) return false;
     var leaves=document.has("plan")?document.at("/plan/leaves"):document.path("include");

@@ -117,7 +117,7 @@ final class RowCsvCompiler {
     boolean dataset=false;
     for (var leaf:plan.get("leaves")) if ("INCLUDE".equals(leaf.path("action").asText())
         && "dataset".equals(leaf.at("/target/node").asText())) dataset=true;
-    if (controlled && dataset) {
+    if (dataset && RowV2.fixedCsvDataset(model)) {
       // The order must match MappingBundleCompiler even after canonical storage.
       for (var roots=plan.required("roots").fields();roots.hasNext();) {
         var entry=roots.next();
