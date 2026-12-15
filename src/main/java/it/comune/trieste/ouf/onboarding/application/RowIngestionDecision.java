@@ -20,9 +20,19 @@ public class RowIngestionDecision {
   private final String reader;
   private final Optional<PublicationOwner> publication;
   private final Optional<AuthorizationOwner> authorization;
+  private final boolean periodicOnboarding;
+  private final boolean periodicAuthorization;
+  @org.springframework.beans.factory.annotation.Autowired private RowPeriodicOwners periodic;
+  private org.springframework.transaction.support.TransactionTemplate legacyRead;
 
-  // Local snapshots only. Each owner must verify the entire proposed grant, generation,
-  // source-bound caller and the native U job. No network calls in this transaction.
+  @org.springframework.beans.factory.annotation.Autowired
+  void legacyTransactions(org.springframework.transaction.PlatformTransactionManager manager) {
+    legacyRead=new org.springframework.transaction.support.TransactionTemplate(manager);
+    legacyRead.setReadOnly(true);
+    legacyRead.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_REPEATABLE_READ);
+  }
+
+  // Legacy CSV adapters. Periodic SCHEMA uses separate authenticated reads in RowPeriodicOwners.
   public interface PublicationOwner {
     Evidence evidence(PrincipalContext actor,String scopeHash);
     boolean confirms(PrincipalContext actor,String grantHash,Installed job);
@@ -35,17 +45,60 @@ public class RowIngestionDecision {
   public record Evidence(ObjectNode grant,Installed job) {}
 
   RowIngestionDecision(JdbcClient db,@Value("${ouf.onboarding.row-model.ingestion-client:}") String reader,
-      Optional<PublicationOwner> publication,Optional<AuthorizationOwner> authorization) {
+      Optional<PublicationOwner> publication,Optional<AuthorizationOwner> authorization,
+      @Value("${ouf.onboarding.row-control.periodic-enabled:false}") boolean periodicOnboarding,
+      @Value("${ouf.authorization.row-control.periodic-enabled:false}") boolean periodicAuthorization) {
     this.db=db;
     this.reader=reader;
     this.publication=publication;
     this.authorization=authorization;
+    this.periodicOnboarding=periodicOnboarding;
+    this.periodicAuthorization=periodicAuthorization;
   }
 
-  @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
-  public ObjectNode answer(PrincipalContext actor,String producer,String scopeHash,String boundSource) {
-    var snapshot=project(actor,producer,scopeHash,boundSource);
-    return response(snapshot.grant(),producer,snapshot.allowed());
+  // Pure construction only. It never publishes or answers a GET.
+  RowPeriodicGrant.Draft periodicDraft(PrincipalContext actor,String boundSource,RowPeriodicGrant.Input input,Instant now) {
+    if (!periodicOnboarding || !periodicAuthorization || reader.isBlank() || input==null || input.facts()==null
+        || actor.actorType()!=PrincipalContext.ActorType.SERVICE || !reader.equals(actor.servicePrincipalId())
+        || !actor.scopes().equals(Set.of("ouf.onboarding.lot-grant.request"))) throw new SecurityException();
+    var scope=input.facts().path("scope");
+    if (!actor.tenantId().equals(scope.path("tenant").textValue())
+        || boundSource==null || !boundSource.equals(scope.path("sourceId").textValue())) throw new SecurityException();
+    return RowPeriodicGrant.prepare(input,reader,now);
+  }
+
+  @Transactional(propagation=Propagation.NEVER)
+  public ObjectNode periodicGrant(PrincipalContext actor,String boundSource,ObjectNode request) {
+    if (!periodicOnboarding || !periodicAuthorization || periodic==null) throw new SecurityException();
+    return periodic.issue(actor,boundSource,request);
+  }
+
+  public static ObjectNode writeRequest(byte[] raw,String key) {
+    var body=parse(raw);
+    require(hash(body).equals(key),"ROW_IDEMPOTENCY");
+    return body;
+  }
+
+  public static byte[] wire(ObjectNode pair) {
+    return canonical(pair).getBytes(StandardCharsets.UTF_8);
+  }
+
+  public static void validateGrantRequest(ObjectNode request) {
+    RowPeriodicGrant.validateRequest(request,Instant.MAX);
+  }
+
+  @Transactional(propagation=Propagation.NEVER)
+  public ObjectNode answer(PrincipalContext actor,String producer,String scopeHash,String boundSource,boolean trustedPeer) {
+    if (periodic==null || !Set.of("ONBOARDING","AUTHORIZATION").contains(producer)) throw new SecurityException();
+    if (trustedPeer) {
+      var answer=periodic.answer(actor,boundSource,scopeHash,RowPeriodicControl.Producer.valueOf(producer));
+      if (answer.isPresent()) return answer.get();
+    }
+    if (publication.isEmpty() || authorization.isEmpty()) throw new SecurityException();
+    return legacyRead.execute(status->{
+      var snapshot=project(actor,producer,scopeHash,boundSource);
+      return response(snapshot.grant(),producer,snapshot.allowed());
+    });
   }
 
   // The trusted ingestion grant adapter obtains the complete grant, including fileProof for CSV.
@@ -79,6 +132,7 @@ public class RowIngestionDecision {
         """).param("t",tenant).param("s",source).param("h",scopeHash).param("ref",ref)
         .query(String.class).optional().orElseThrow(SecurityException::new);
     var install=parse(command.getBytes(StandardCharsets.UTF_8));
+    if ("SCHEMA".equals(install.at("/candidate/evidence/model/source/mode").textValue())) throw new SecurityException();
     var candidate=(ObjectNode)install.required("candidate").deepCopy();
     var archive=(ObjectNode)candidate.required("evidence");
     var proofs=archive.remove("attestations");
@@ -94,8 +148,8 @@ public class RowIngestionDecision {
         || job.projection()==null || job.projection().isNull()) throw new SecurityException();
     for (String flag:List.of("reserved","historyVerified","policyVerified","newPractice"))
       if (!grant.path(flag).booleanValue()) throw new SecurityException();
-    if (grant.size()!=14 || grant.has("udpInstalled") || grant.has("fileProof") || grant.has("events")
-        || !grant.path("gatewayCertificateSha256").asText().matches("sha256:[a-f0-9]{64}")
+    RowPeriodicGrant.fields(grant,RowPeriodicGrant.P_FIELDS);
+    if (!grant.path("gatewayCertificateSha256").asText().matches("sha256:[a-f0-9]{64}")
         || grant.path("onboardingClient").asText().isBlank()) throw new SecurityException();
     grant.set("udpInstalled",job.projection().deepCopy());
     if (install.has("asset")) grant.set("fileProof",install.get("asset"));
@@ -130,7 +184,7 @@ public class RowIngestionDecision {
           .put("sourceId",source).put("sequence",sequence).put("version",version).put("revoked",!allowed)
           .put("effectiveAt",((java.sql.Timestamp)row.get("effective_at")).toInstant().toString());
       entry.set("scope",scope);
-      last.put(name,(boolean)row.get("current_decision")
+      last.put(name,allowed && (boolean)row.get("current_decision")
           && !expiry.isAfter(((java.sql.Timestamp)row.get("fresh_until")).toInstant())
           && grant.path("withdrawalSequence").isIntegralNumber()
           && grant.path("withdrawalSequence").longValue()==((Number)row.get("withdrawal_head")).longValue());

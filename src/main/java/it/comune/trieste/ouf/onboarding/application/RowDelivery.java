@@ -49,8 +49,13 @@ final class RowDelivery {
           && r.getString("tenant_id").equals(body.path("tenant").textValue())
           && r.getString("source_id").equals(body.path("sourceId").textValue())
           && r.getString("bundle_ref").equals(body.path("bundleRef").textValue()),"ROW_DRIFT");
-    } else {
-      body=JSON.createObjectNode().put("eventId",id.toString()).put("tenant",r.getString("tenant_id"))
+    } else body=control(r);
+    return new Claim(id,r.getString("recipient"),r.getObject("fence",UUID.class),
+        r.getInt("attempts"),r.getInt("attempts")>1 || r.getLong("session_no")>0,body,r.getString("body_hash"),r.getString("route_hash"));
+  }
+
+  static ObjectNode control(ResultSet r) throws SQLException {
+      var body=JSON.createObjectNode().put("eventId",r.getString("event_id")).put("tenant",r.getString("tenant_id"))
           .put("sourceId",r.getString("source_id")).put("bundleRef",r.getString("bundle_ref"))
           .put("sequence",r.getLong("sequence")).put("version",r.getString("version_id"))
           .put("effectiveAt",r.getTimestamp("effective_at").toInstant().toString());
@@ -61,9 +66,7 @@ final class RowDelivery {
             .put("configRevision",r.getLong("config_revision")).put("withdrawalHead",r.getLong("withdrawal_head"))
             .put("freshUntil",r.getTimestamp("fresh_until").toInstant().toString());
       }
-    }
-    return new Claim(id,r.getString("recipient"),r.getObject("fence",UUID.class),
-        r.getInt("attempts"),r.getInt("attempts")>1 || r.getLong("session_no")>0,body,r.getString("body_hash"),r.getString("route_hash"));
+      return body;
   }
 
   private Optional<Claim> acquire(String recipient) {
@@ -152,6 +155,11 @@ final class RowDelivery {
       if (!channel.authorized(c.body.deepCopy())) throw new SecurityException();
       ack=channel.dispatch(c.body.deepCopy(),recipient,()->current(c));
       verifyAck(ack,c.event,digest);
+      // A late positive can only settle through lookup, never restore its authority.
+      if (!current(c)) {
+        fenced(c,"update {queue} set state='PAUSED',reason='LOOKUP_REQUIRED',fence=null").update();
+        return true;
+      }
     } catch (Transient outage) {
       pause(c,outage.retryAfter);
       return true;

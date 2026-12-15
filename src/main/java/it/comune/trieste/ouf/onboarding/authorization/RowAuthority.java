@@ -10,6 +10,18 @@ public interface RowAuthority {
                     long revision,Instant effectiveAt) {}
   record ReadProof(String grant,long revision,Instant expiresAt) {}
 
+  static boolean validRevoker(String client,String scope,String fingerprint) {
+    return client!=null && client.matches("(?U)[^\\s\\p{Cntrl}]+")
+        && scope!=null && scope.matches("[\\x21\\x23-\\x5B\\x5D-\\x7E]+")
+        && fingerprint!=null && fingerprint.matches("sha256:[a-f0-9]{64}");
+  }
+
+  // Supply an authenticated current workload identity, including its actual scopes and claims.
+  // Legacy adapters cannot attest periodic reads with a historic audit or the caller's C1 token.
+  default PrincipalContext periodicPrincipal(String tenant,String sourceId,String bundleRef,String reader) {
+    throw new SecurityException();
+  }
+
   // Implementations verify issuer/realm, source, grant ownership and native revision against current evidence.
   boolean revoked(PrincipalContext sender,Revocation event);
   ReadProof read(PrincipalContext actor,String sourceId,String bundleRef);
