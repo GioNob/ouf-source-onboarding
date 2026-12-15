@@ -4,6 +4,7 @@ import it.comune.trieste.ouf.authorization.ServletAuthorization;
 import it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService;
 import it.comune.trieste.ouf.onboarding.application.ManagedActivationCoordinator;
 import it.comune.trieste.ouf.onboarding.application.RowCsvAccess;
+import it.comune.trieste.ouf.onboarding.application.RowCsvPractice;
 import org.springframework.http.ResponseEntity;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.*;
@@ -17,9 +18,13 @@ public class ManagedOnboardingHumanApi {
   private final TrustedActorResolver actors;
   private final ManagedActivationCoordinator activation;
   public ManagedOnboardingHumanApi(ManagedOnboardingReviewService service,TrustedActorResolver actors,ManagedActivationCoordinator activation){this.service=service;this.actors=actors;this.activation=activation;}
-  @GetMapping("/{id}/review") public Map<String,Object> card(@PathVariable UUID id,HttpServletRequest request){
+  @GetMapping("/{id}/review") public ResponseEntity<?> card(@PathVariable UUID id,HttpServletRequest request){
     actors.requireHuman(request,"ouf.onboarding.configuration.write");
-    return service.humanCard(ServletAuthorization.principal(request).context(),id);
+    try {
+      return ResponseEntity.ok(service.humanCard(ServletAuthorization.principal(request).context(),id));
+    } catch (RuntimeException failure) {
+      return reviewFailure(failure);
+    }
   }
   @PostMapping("/{id}/review/resume") public Map<String,Object> resume(@PathVariable UUID id,
       @RequestBody ManagedOnboardingReviewService.Resume body,HttpServletRequest request){
@@ -37,13 +42,17 @@ public class ManagedOnboardingHumanApi {
     } catch (RuntimeException failure) {
       if (failure instanceof SecurityException || failure instanceof it.comune.trieste.ouf.onboarding.domain.DomainFailure domain
           && domain.status().value()==403) return ResponseEntity.status(403).body(Map.of("code","ROW_DENIED"));
-      var classified=it.comune.trieste.ouf.onboarding.application.RowCsvPractice.classify(failure);
-      if (classified.retryDelay()!=null)
-        return ResponseEntity.status(503).header("Retry-After",Long.toString(Math.max(5,classified.retryDelay().toSeconds())))
-            .cacheControl(org.springframework.http.CacheControl.noStore()).build();
-      if (classified.database()) return ResponseEntity.internalServerError().build();
-      throw failure;
+      return reviewFailure(failure);
     }
+  }
+
+  private static ResponseEntity<?> reviewFailure(RuntimeException failure) {
+    var classified=RowCsvPractice.classify(failure);
+    if (classified.retryDelay()!=null)
+      return ResponseEntity.status(503).header("Retry-After",Long.toString(Math.max(5,classified.retryDelay().toSeconds())))
+          .cacheControl(org.springframework.http.CacheControl.noStore()).build();
+    if (classified.database()) return ResponseEntity.internalServerError().build();
+    throw failure;
   }
 
   @PostMapping("/{id}/review/{action:confirm|reject|changes|activate}") public Map<String,Object> action(

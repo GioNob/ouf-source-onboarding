@@ -17,9 +17,14 @@ const encode = value => {
 };
 const H = x => 'sha256:' + createHash('sha256').update(encode(x)).digest('hex');
 const inventory = load('impronte');
-const paths = readdirSync(root,{recursive:true}).map(f => f.replaceAll('\\','/'))
-    .filter(f => f.endsWith('.json') && f !== 'impronte.json');
-assert.deepEqual(paths.sort(), Object.keys(inventory).sort());
+const paths = Object.keys(inventory);
+const extension = Object.entries(load('csv-130/impronte')).map(([name,digest]) =>
+  [name.endsWith('.schema.json') ? name : 'csv-130/'+name, digest]);
+const files = readdirSync(root,{recursive:true}).map(f => f.replaceAll('\\','/')).filter(f => f.endsWith('.json'));
+assert.deepEqual(files.sort(), ['impronte.json','csv-130/impronte.json',...paths,...extension.map(([path])=>path)].sort());
+for (const [path,digest] of extension) {
+  assert.equal('sha256:'+createHash('sha256').update(readFileSync(root+path)).digest('hex'),digest,path);
+}
 for (const path of paths) assert.equal(H(JSON.parse(read(root+path))),inventory[path],path);
 
 test('S → O · manifest, profili, basi e regole congelate', () => {

@@ -5,7 +5,12 @@ import static org.mockito.Mockito.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
+import it.comune.trieste.ouf.authorization.ServletAuthorization;
+import it.comune.trieste.ouf.authorization.TrustedPrincipal;
+import it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.net.InetSocketAddress;
+import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
@@ -25,6 +30,60 @@ import org.springframework.security.web.csrf.*;
 import org.springframework.web.server.ResponseStatusException;
 
 class WorkflowThsApiTest {
+  @Test void csvCardRecovery() throws Exception {
+    var review=mock(ManagedOnboardingReviewService.class);
+    var owner=new ManagedOnboardingHumanApi(review,mock(TrustedActorResolver.class),null);
+    var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(owner)
+        .setControllerAdvice(new ProblemHandler()).build();
+    var id=UUID.randomUUID();
+    var clients=mock(OAuth2AuthorizedClientService.class);
+    var api=new WorkflowThsApi(clients,new ObjectMapper(),"https://gateway.invalid");
+    var http=mock(HttpClient.class);
+    org.springframework.test.util.ReflectionTestUtils.setField(api,"http",http);
+    // Pass the actual owner response through the adapter without a socket.
+    when(http.send(any(),any())).thenAnswer(call->{
+      var path=call.<HttpRequest>getArgument(0).uri().getPath();
+      var get=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path)
+          .requestAttr(ServletAuthorization.TRUSTED_PRINCIPAL,mock(TrustedPrincipal.class));
+      var result=mvc.perform(get).andReturn().getResponse();
+      var subscriber=call.<HttpResponse.BodyHandler<Void>>getArgument(1).apply(mock(HttpResponse.ResponseInfo.class));
+      subscriber.onSubscribe(mock(java.util.concurrent.Flow.Subscription.class));
+      subscriber.onNext(List.of(java.nio.ByteBuffer.wrap(result.getContentAsByteArray())));
+      subscriber.onComplete();
+      var headers=new HashMap<String,List<String>>();
+      result.getHeaderNames().forEach(name->headers.put(name,result.getHeaders(name)));
+      var reply=mock(HttpResponse.class);
+      when(reply.statusCode()).thenReturn(result.getStatus());
+      when(reply.headers()).thenReturn(HttpHeaders.of(headers,(name,value)->true));
+      return reply;
+    });
+    when(review.humanCard(any(),eq(id)))
+        .thenThrow(new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_SOURCE_UNAVAILABLE","waiting",
+            Map.of("retryable",true,"retryAfter",180L)))
+        .thenThrow(new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_SOURCE_UNAVAILABLE","waiting",
+            Map.of("retryable",true)))
+        .thenReturn(Map.of("challenge_id",id.toString(),"csvPractice",true))
+        .thenThrow(new DomainFailure(HttpStatus.FORBIDDEN,"ROW_DENIED","denied"))
+        .thenThrow(new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_FETCH_PAUSED","paused",
+            Map.of("retryable",false)));
+    try {
+      var request=session(clients);
+      for (String delay:List.of("180","5")) {
+        var waiting=api.card("onboarding",id,request);
+        assertThat(waiting.getStatusCode().value()).isEqualTo(503);
+        assertThat(waiting.getHeaders().getFirst("Retry-After")).isEqualTo(delay);
+      }
+      var restored=api.card("onboarding",id,request);
+      assertThat(restored.getStatusCode().value()).isEqualTo(200);
+      assertThat(new ObjectMapper().valueToTree(restored.getBody()).at("/card/challenge_id").asText()).isEqualTo(id.toString());
+      var denied=api.card("onboarding",id,request);
+      assertThat(denied.getStatusCode().value()).isEqualTo(403);
+      assertThat(denied.getHeaders().getFirst("Retry-After")).isNull();
+      assertThatThrownBy(()->api.card("onboarding",id,request)).isInstanceOfSatisfying(
+          ResponseStatusException.class,e->assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY));
+    } finally { SecurityContextHolder.clearContext(); }
+  }
+
   @Test void task51e06WideTermVerificationRequiresAllBatches(){
     var card=new ObjectMapper().createObjectNode();
     var configuration=card.putObject("configuration");

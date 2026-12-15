@@ -387,15 +387,17 @@ public class RowCsvPractice {
     return h;
   }
 
-  static ObjectNode technicalPin(ObjectNode stored) {
+  static ObjectNode technicalPin(ObjectNode stored,boolean eligible) {
     var pin=stored.deepCopy();
     // Classified pairs and sentinels are not public profile metadata.
     pin.putArray("classifications");
+    if (eligible) pin.put("accessPolicyRef",RowV2.CSV_POLICY);
     return pin;
   }
 
   public ObjectNode pin(PrincipalContext actor,Supplier<PrincipalContext> owner,UUID profile,int version) {
-    return technicalPin(frozen(actor,owner,profile,version).pin());
+    var h=frozen(actor,owner,profile,version);
+    return technicalPin(h.pin(),h.eligible());
   }
 
   public ObjectNode source(PrincipalContext actor,Supplier<PrincipalContext> owner,UUID profile,int version) {

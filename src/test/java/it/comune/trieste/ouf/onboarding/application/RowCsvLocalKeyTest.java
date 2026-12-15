@@ -21,6 +21,18 @@ class RowCsvLocalKeyTest {
     return parse(Files.readAllBytes(ROOT.resolve(FILES.get(name))));
   }
 
+  @Test void otherSemanticPassesCannotAttestTheRecordClass() throws Exception {
+    var revision=vector("V1").get("revision1");
+    var model=revision.at("/reviewInput/model");
+    var rules=(ArrayNode)model.at("/result/rules");
+    rules.removeIf(rule->"RECORD_CLASS".equals(rule.path("code").asText()));
+    assertThat(model.at("/result/status").asText()).isEqualTo("PASS");
+    assertThat(rules).anyMatch(rule->"SEMANTIC".equals(rule.path("owner").asText())
+        && "PASS".equals(rule.path("status").asText()));
+    assertThatThrownBy(()->RowModel.validate(model,revision.at("/evidence/manifest"),true))
+        .hasMessage("SEMANTIC_REQUIRED");
+  }
+
   @Test void exactCopies() throws Exception {
     var inventory=parse(Files.readAllBytes(ROOT.resolve("impronte.json")));
     assertThat(inventory.size()).isEqualTo(6);

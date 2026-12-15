@@ -3,12 +3,14 @@ package it.comune.trieste.ouf.onboarding.application;
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.authorization.*;
 import it.comune.trieste.ouf.authorization.AuthorizationPolicy.*;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
 import java.time.Instant;
 import java.util.*;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 class RowCsvReportTest {
 
@@ -41,15 +43,33 @@ class RowCsvReportTest {
       when(registry.authorizeActive(eq(actor),any(),eq(RowExchange.READ),eq("READ"),any()))
           .thenAnswer(call->AuthorizationPolicy.evaluate(policy,actor,call.getArgument(1),RowExchange.READ,"READ",call.getArgument(4)));
       var event=JSON.createObjectNode();
-      for(var key:List.of("measures","anomalies","reviews")) event.putArray(key).addObject().put("field","id_sede");
+      boolean distinct="DISTINCT".equals(context.path("operation").asText());
+      String field=distinct?"titolo":"id_sede";
+      if (distinct) {
+        var leaf=(ObjectNode)RowModel.index(mapping.get("include"),"field").get(field);
+        leaf.putObject("codelist").put("codelistRef","urn:fixture:titoli").put("period","2026");
+      }
+      for(var key:List.of("measures","anomalies","reviews")) event.putArray(key).addObject().put("field",field);
       var report=JSON.createObjectNode();
       exchange.filterReport(actor,mapping,event,report);
-      if ("DISTINCT".equals(context.path("operation").asText())) {
-        var gateway=mock(RowDistinctEvidence.class);
+      if (distinct) {
+        assertThat(report.at("/reviews/0/field").asText()).isEqualTo(field);
+        var gateway=mock(RowGateway.class);
         var semantic=mock(RowSemantic.class);
+        var access=mock(CsvExecutionAccess.class);
+        String source=mapping.at("/scope/sourceId").asText();
+        when(access.practice(source)).thenReturn(true,false);
         when(semantic.catalog(tenant)).thenReturn(new RowSemantic.Release(mapping.at("/model/catalog"),mapping.get("generation")));
-        assertThat(RowCodelist.proposals(actor,event,mapping,gateway,semantic)).isEmpty();
+        ReflectionTestUtils.setField(exchange,"access",access);
+        ReflectionTestUtils.setField(exchange,"gateway",gateway);
+        ReflectionTestUtils.setField(exchange,"semantic",semantic);
+        exchange.addProposals(actor,source,mapping,event,report);
+        assertThat(report.path("assessmentUnavailable").asBoolean()).isTrue();
+        assertThat(report.has("proposals")).isFalse();
         verifyNoInteractions(gateway);
+        // Same filtered review outside the CSV execution grant must reach the evidence check.
+        exchange.addProposals(actor,source,mapping,event,report);
+        verify(gateway).authorized(eq(actor),any(),eq(event.at("/reviews/0")),eq(mapping.at("/include/1/codelist")));
       } else {
         for(var key:List.of("measures","anomalies","reviews"))
           assertThat(report.path(key)).as(mutation.path("id").asText()).isEmpty();

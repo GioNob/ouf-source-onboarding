@@ -296,22 +296,24 @@ public class RowExchange {
     report.set("revision",bundle.at("/model/revision"));
     report.set("configRevision",bundle.get("configRevision"));
     report.set("verification",bundle.get("verification"));
-    if (!report.get("conflict").asBoolean()) {
-      try {
-        var authorized=event.deepCopy();
-        authorized.set("reviews",report.get("reviews"));
-        // Grant26 carries no reviewLots/reviewFields. The execution rule cannot release distinct values.
-        if(access!=null && access.practice((String)row.get("source_id")) && !authorized.path("reviews").isEmpty())
-          throw new IllegalArgumentException("VALUE_EVIDENCE_MISSING");
-        var proposals=RowCodelist.proposals(p,authorized,bundle,gateway,semantic);
-        report.set("proposals",proposals);
-        if (proposals.size()<authorized.path("reviews").size()) report.put("assessmentUnavailable",true);
-      } catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure | IllegalArgumentException unavailable) {
-        report.put("assessmentUnavailable",true);
-      }
-    }
+    if (!report.get("conflict").asBoolean()) addProposals(p,(String)row.get("source_id"),bundle,event,report);
     resolve(p,(String)row.get("bundle_ref"),READ,true);
     if (!permitted(p,bundle,event).containsAll(allowed)) throw new SecurityException();
     return report;
+  }
+
+  void addProposals(PrincipalContext p,String source,JsonNode bundle,ObjectNode event,ObjectNode report) {
+    try {
+      var authorized=event.deepCopy();
+      authorized.set("reviews",report.get("reviews"));
+      // Grant26 carries no reviewLots/reviewFields. The execution rule cannot release distinct values.
+      if (access!=null && access.practice(source) && !authorized.path("reviews").isEmpty())
+        throw new IllegalArgumentException("VALUE_EVIDENCE_MISSING");
+      var proposals=RowCodelist.proposals(p,authorized,bundle,gateway,semantic);
+      report.set("proposals",proposals);
+      if (proposals.size()<authorized.path("reviews").size()) report.put("assessmentUnavailable",true);
+    } catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure | IllegalArgumentException unavailable) {
+      report.put("assessmentUnavailable",true);
+    }
   }
 }

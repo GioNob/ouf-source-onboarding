@@ -180,6 +180,16 @@ class RowCsvPersistenceTest {
       model.set("result",result);
       body.set("model",model);
       csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,version,hash(source),0,2);
+      if (RowLocalKey.present(model)) {
+        var missing=body.deepCopy();
+        var rules=(com.fasterxml.jackson.databind.node.ArrayNode)missing.at("/model/result/rules");
+        rules.removeIf(rule->"RECORD_CLASS".equals(rule.path("code").asText()));
+        assertThatThrownBy(()->csv.attest(()->worker(RowModelService.ATTEST),scope,version,missing))
+            .hasMessage("SEMANTIC_REQUIRED");
+        assertThat(db.sql("select count(*) from ouf_onboarding.csv_receipt where practice_id=:p and revision=:r")
+            .param("p",scope.practiceRef()).param("r",model.required("revision").intValue())
+            .query(Integer.class).single()).isZero();
+      }
       var e=csv.attest(()->worker(RowModelService.ATTEST),scope,version,body);
       return JSON.createObjectNode().put("state",e.state()).put("version",e.version()).put("receiptRef",e.id().toString());
     });
@@ -198,6 +208,18 @@ class RowCsvPersistenceTest {
   private RowCsvAccess.Command selection(Map<String,Object> card,List<Integer> open) {
     return new RowCsvAccess.Command((String)card.get("configurationHash"),(int)card.get("version"),
         UUID.randomUUID(),open,List.of());
+  }
+
+  @Test @Tag("columnAccess") void pinKeepsCreationPolicyWhenDisabled() {
+    assertThat(pin.path("accessPolicyRef").textValue()).isEqualTo("urn:ouf:csv:access:v1");
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"columnAccess",false);
+    assertThat(csv.pin(mcp(),()->user,profile,1)).isEqualTo(pin);
+  }
+
+  @Test void historicalPinStaysUnchangedWhenEnabled() {
+    assertThat(pin.has("accessPolicyRef")).isFalse();
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"columnAccess",true);
+    assertThat(csv.pin(mcp(),()->user,profile,1)).isEqualTo(pin);
   }
 
   @Test @Tag("columnAccess") void firstProposalCannotOmitEveryPolicy() {

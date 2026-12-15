@@ -318,15 +318,88 @@ for (const name of ['128-01-local','128-02-composite','128-03-property']) {
   });
 }
 
-for(const interrupted of [false,true]) test('reload reconciles the original access POST, interrupted='+interrupted,async()=>{
-  const ui=await page(path=>path.endsWith('access')?
-    (interrupted?Promise.reject(new TypeError('Connessione interrotta')):new Promise(()=>{})):response(200,reviewData()));
+const reconciliation=['api/'+firstId,'api/'+firstId+'/access','api/'+nextId];
+const recovered=path=>path.endsWith(firstId)?response(200,reviewData()):
+  path.endsWith('access')?success():response(200,reviewData(nextId,true));
+const saved=ui=>JSON.parse(ui.storage.get('ouf-csv-access-v1:'+firstId));
+async function pendingAccess() {
+  const ui=await page(path=>path.endsWith('access')?new Promise(()=>{}):recovered(path));
   await ui.edit();
-  const resumed=await page(path=>path.endsWith(firstId)?response(200,reviewData()):
-      path.endsWith('access')?success():response(200,reviewData(nextId,true)),ui.storage,ui.time());
-  assert.deepEqual(resumed.calls.map(c=>c.path),['api/'+firstId,'api/'+firstId+'/access','api/'+nextId]);
+  return ui;
+}
+async function checkRecovery(ui) {
+  const resumed=await page(recovered,ui.storage,ui.time());
+  assert.deepEqual(resumed.calls.map(c=>c.path),reconciliation);
   assert.equal(resumed.calls[1].options.body,ui.calls[1].options.body);
   assert.equal(resumed.storage.size,0);
+  assert.ok(resumed.box().checked && !resumed.fields.approve.disabled);
+}
+test('reload reconciles an in-flight POST',async()=>checkRecovery(await pendingAccess()));
+for(const code of ['CSV_ACCESS_SELECTION_INVALID','CSV_PERSONAL_REVIEW_REQUIRED'])
+  test('a rejected selection can be corrected without replaying '+code,async()=>{
+    const ui=await page(path=>path.endsWith('access')?response(422,{code}):recovered(path));
+    await ui.edit();
+    assert.equal(ui.storage.size,0);
+    assert.equal(ui.timers.size,0);
+    assert.ok(!ui.nodes.find(n=>n.tag==='article').inert);
+    assert.ok(ui.fields.approve.disabled);
+  });
+for(const [index,path] of reconciliation.entries()) {
+  for(const moment of ['before headers','during body']) test(path+' interrupted '+moment,async()=>{
+    const ui=await pendingAccess(), before=saved(ui);
+    async function disconnect(){throw new TypeError('Connessione interrotta');}
+    const broken=await page(url=>url!==path?recovered(url):moment==='before headers'?disconnect():
+        {...recovered(url),json:disconnect},ui.storage,ui.time());
+    assert.deepEqual(broken.calls.map(c=>c.path),reconciliation.slice(0,index+1));
+    assert.equal(broken.timers.size,0);
+    assert.ok(!saved(broken).stopped);
+    assert.equal(saved(broken).attempts,before.attempts+1);
+    assert.equal(saved(broken).deadline,before.deadline);
+    assert.equal(saved(broken).body,before.body);
+    await checkRecovery(ui);
+  });
+  for(const retry of [undefined,'180']) test(path+' temporary, Retry-After '+retry,async()=>{
+    const ui=await pendingAccess(), before=saved(ui);
+    let unavailable=true;
+    const waiting=await page(url=>url===path && unavailable?response(503,{},retry):recovered(url),ui.storage,ui.time());
+    assert.deepEqual(waiting.calls.map(c=>c.path),reconciliation.slice(0,index+1));
+    const delay=saved(waiting).due-waiting.time();
+    assert.ok(retry?delay===180000:delay>=15000 && delay<=18000);
+    unavailable=false;
+    await waiting.tick();
+    assert.equal(waiting.storage.size,0);
+    assert.ok(waiting.box().checked && !waiting.fields.approve.disabled);
+    for (const call of waiting.calls.filter(c=>c.options.method==='POST'))
+      assert.equal(call.options.body,before.body);
+  });
+  for(const [cause,failure] of [
+    ['denied',response(403,{},'180')],
+    ['owner paused',response(502,{})],
+    ['invalid JSON',{...recovered(path),async json(){throw new SyntaxError();}}],
+    ['exhausted',response(503,{},'86400')]
+  ]) test(path+' stops on '+cause,async()=>{
+    const ui=await pendingAccess();
+    const blocked=await page(url=>url===path?failure:recovered(url),ui.storage,ui.time());
+    assert.deepEqual(blocked.calls.map(c=>c.path),reconciliation.slice(0,index+1));
+    assert.ok(saved(blocked).stopped);
+    assert.equal(blocked.timers.size,0);
+    const reload=await page(recovered,ui.storage,ui.time());
+    assert.equal(reload.calls.length,0);
+    assert.equal(reload.timers.size,0);
+    assert.ok(reload.fields.approve.disabled);
+  });
+}
+test('interruption on the last attempt cannot reopen the budget',async()=>{
+  const ui=await pendingAccess();
+  const pending=saved(ui);
+  pending.attempts=127;
+  ui.storage.set('ouf-csv-access-v1:'+firstId,JSON.stringify(pending));
+  const last=await page(()=>Promise.reject(new TypeError()),ui.storage,ui.time());
+  assert.equal(saved(last).attempts,128);
+  assert.ok(saved(last).stopped);
+  const reload=await page(recovered,ui.storage,ui.time());
+  assert.equal(reload.calls.length,0);
+  assert.equal(reload.timers.size,0);
 });
 test('a different session actor cannot resume a saved access command',async()=>{
   const ui=await page(path=>path.endsWith('access')?response(503,{},'7200'):response(200,reviewData()));

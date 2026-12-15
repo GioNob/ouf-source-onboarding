@@ -346,66 +346,95 @@
   // Only persist intent and retry limits. Authority, CSRF and attestation come from the server.
   async function reconcileAccess(id,pending,item) {
     const slot=accessSlot(id);
-    let interrupted=false;
-    async function request(path,options) {
-      try { return await ThsSession.fetch(path,options); }
-      catch (error) { interrupted=true; throw error; }
-    }
     const save=()=>sessionStorage.setItem(slot,JSON.stringify(pending));
-    const pause=response=>{
-      const retry=response.headers?.get('Retry-After');
-      const delay=[5,15,60,300,900][Math.min(4,pending.attempts-1)]*1000;
-      pending.due=Date.now()+Math.max(/^\d+$/.test(retry)?Number(retry)*1000:0,Math.ceil(delay*(1+Math.random()*.2)));
-      save();
-      schedule();
-    };
-    function schedule() {
-      if (pending.stopped || pending.attempts>=128 || Math.max(Date.now(),pending.due)>=pending.deadline) {
-        pending.stopped=true;
-        save();
-        status('Verifica sospesa. Richiedi assistenza prima di proseguire.',true);
+    const exhausted=()=>pending.attempts>=128 || Math.max(Date.now(),pending.due)>=pending.deadline;
+    function suspend(outcome,detail) {
+      if (outcome==='refused' && (detail==='CSV_ACCESS_SELECTION_INVALID' || detail==='CSV_PERSONAL_REVIEW_REQUIRED')) {
+        sessionStorage.removeItem(slot);
+        if (item?.article) item.article.inert=false;
+        busy=false; controls();
+        status(detail==='CSV_PERSONAL_REVIEW_REQUIRED'?'Verifica prima che la colonna non contenga dati personali.':
+          'Selezione non valida. Controlla che tutte le colonne usate nei calcoli siano pubbliche. Correggi la scelta o aggiorna lo stato.',true);
+        return;
+      }
+      if (outcome==='temporary') {
+        const retry=detail.headers?.get('Retry-After');
+        const delay=[5,15,60,300,900][Math.min(4,pending.attempts-1)]*1000;
+        pending.due=Date.now()+Math.max(/^\d+$/.test(retry)?Number(retry)*1000:0,Math.ceil(delay*(1+Math.random()*.2)));
+      }
+      if (exhausted()) outcome='exhausted';
+      pending.stopped=!['temporary','waiting','interrupted'].includes(outcome);
+      try { save(); } catch { status('Impossibile salvare la verifica. Richiedi assistenza.',true); return; }
+      if (pending.stopped) {
+        status(outcome==='exhausted'?'Verifica sospesa. Richiedi assistenza prima di proseguire.':
+          'Impossibile verificare la scelta. Torna alla pratica dalla chat e apri la scheda aggiornata.',true);
+        return;
+      }
+      if (outcome==='interrupted') {
+        // The effect is unknown. Only a reload may reconcile this same command.
+        status('Risposta interrotta. Ricarica la pagina per verificare la stessa scelta.',true);
         return;
       }
       status('Verifica delle proprietà in attesa. Il controllo riprenderà automaticamente.');
       accessTimer=setTimeout(()=>reconcileAccess(id,pending,item),Math.max(0,pending.due-Date.now()));
     }
+
+    // Both card reads and the command share the same transport and response rules.
+    async function request(kind,challenge,signal,headers) {
+      const post=kind==='access';
+      const path='api/'+encodeURIComponent(challenge)+(post?'/access':'');
+      const options=post?{method:'POST',headers,body:pending.body}:{cache:'no-store',headers:{Accept:'application/json'}};
+      let response,data;
+      try {
+        response=await ThsSession.fetch(path,{...options,signal,credentials:'same-origin'});
+        if (response.status===503) return suspend('temporary',response);
+        if (!post && actorOf(response)!==pending.actor) return suspend('refused');
+        const stale=kind==='resume' && response.status===412;
+        if (!response.ok && !stale) {
+          // A definitive HTTP refusal wins even when its optional detail is unreadable.
+          const error=post && [400,413,422].includes(response.status)?await ownerError(response):null;
+          return suspend('refused',error?.code);
+        }
+        data=await response.json();
+        if (stale && data?.code==='THS_REVIEW_STALE_CARD') return {data,stale};
+      } catch (error) {
+        const interrupted=['TypeError','AbortError','TimeoutError','NetworkError'].includes(error?.name);
+        return suspend(interrupted?'interrupted':'refused');
+      }
+      if (post && response.status===202 && data?.state==='VERIFYING') return suspend('temporary',response);
+      if (response.status!==200 || !data || Date.now()>=pending.deadline) return suspend('refused');
+      return {data};
+    }
     try {
       if (!/^[a-f0-9]{64}$/.test(pending.actor)) throw new Error();
-      if (pending.stopped || pending.attempts>=128 || Date.now()>=pending.deadline || pending.due>Date.now())
-        return schedule();
+      if (pending.stopped) return suspend('refused');
+      if (exhausted() || pending.due>Date.now()) return suspend('waiting');
       pending.attempts++;
       save();
       const command=JSON.parse(pending.body);
       const signal=AbortSignal.timeout(Math.max(1,pending.deadline-Date.now()));
-      const read=challenge=>request('api/'+encodeURIComponent(challenge),
-        {signal,credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
       if (!item) {
-        const response=await read(id);
-        if (response.status===503) return pause(response);
-        if (actorOf(response)!==pending.actor) throw new Error();
-        const data=await response.json();
-        if (response.ok) {
+        const original=await request('resume',id,signal);
+        if (!original) return;
+        const {data,stale}=original;
+        if (!stale) {
           if (data.card?.challenge_id!==id || data.card.configuration_hash!==command.configurationHash ||
               data.card.lockVersion!==command.expectedVersion || !data.card.columnAccess || !canApprove(data)) throw new Error();
-        } else if (response.status!==412 || data.code!=='THS_REVIEW_STALE_CARD') throw new Error();
+        }
         item={csrfHeader:data.csrfHeader,csrfToken:data.csrfToken,flags:[]};
       }
       if (!item.csrfHeader || !item.csrfToken || Date.now()>=pending.deadline) throw new Error();
       const headers={'Content-Type':'application/json',[item.csrfHeader]:item.csrfToken};
       if (pending.checked.length) headers['X-OUF-CSV-Personal-Checked']=pending.checked.join(',');
       status('Verifica delle proprietà in corso. Attendi prima di confermare.');
-      const response=await request('api/'+encodeURIComponent(id)+'/access',
-        {method:'POST',credentials:'same-origin',headers,body:pending.body,signal});
-      if (response.status===503) return pause(response);
-      if (!response.ok) throw await ownerError(response);
-      const result=await response.json();
-      if (response.status===202 && result.state==='VERIFYING') return pause(response);
-      if (Date.now()>=pending.deadline || response.status!==200 || result.state!=='IN_REVIEW' || !uuid.test(result.challengeId)) throw new Error();
+      const receipt=await request('access',id,signal,headers);
+      if (!receipt) return;
+      const result=receipt.data;
+      if (result.state!=='IN_REVIEW' || !uuid.test(result.challengeId)) throw new Error();
       const next=result.challengeId;
-      const received=await read(next);
-      if (received.status===503) return pause(received);
-      if (!received.ok || actorOf(received)!==pending.actor || Date.now()>=pending.deadline) throw new Error();
-      const review=await received.json(), fresh=review.card;
+      const received=await request('review',next,signal);
+      if (!received) return;
+      const review=received.data, fresh=review.card;
       if (Date.now()>=pending.deadline || fresh.challenge_id!==next || fresh.configuration_hash!==result.configurationHash || fresh.lockVersion!==result.version ||
           fresh.rowModel?.revision!==result.revision || fresh.rowModel?.result?.status!=='PASS' ||
           !fresh.columnAccess || !canApprove({card:fresh})) throw new Error();
@@ -430,22 +459,7 @@
       busy=false; controls();
       status('Verifica riuscita. Esamina le differenze e conferma quando sei pronto.');
       if (focus) $(focus)?.focus();
-    } catch (error) {
-      if (error.code==='CSV_ACCESS_SELECTION_INVALID' || error.code==='CSV_PERSONAL_REVIEW_REQUIRED') {
-        sessionStorage.removeItem(slot);
-        if (item?.article) item.article.inert=false;
-        busy=false; controls();
-        status(error.code==='CSV_PERSONAL_REVIEW_REQUIRED'?'Verifica prima che la colonna non contenga dati personali.':
-          'Selezione non valida. Controlla che tutte le colonne usate nei calcoli siano pubbliche. Correggi la scelta o aggiorna lo stato.',true);
-      } else {
-        // A transport interruption leaves the effect unknown. A manual reload
-        // reconciles the saved key. Never schedule an automatic retry here.
-        pending.stopped=!interrupted;
-        try { save(); } catch { /* No request is sent without durable intent. */ }
-        status(interrupted?'Risposta interrotta. Ricarica la pagina per verificare la stessa scelta.':
-          'Impossibile verificare la scelta. Torna alla pratica dalla chat e apri la scheda aggiornata.',true);
-      }
-    }
+    } catch { suspend('refused'); }
   }
 
   function csvReview(card, article, flag) {
