@@ -92,6 +92,36 @@ class RowCsvExecutionTest {
     return out;
   }
 
+  @Test void accessIsBoundToEachProperty() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var model=(ObjectNode)v.at("/rounds/1/callback/model");
+    RowCsvAccessTest.restrict(model);
+    ((ObjectNode)model.at("/plan/leaves/1")).put("dataAccessLabel","OPEN").put("accessReason","Apertura esplicita in THS.");
+    ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
+    ((com.fasterxml.jackson.databind.node.ArrayNode)v.at("/terms/terms")).remove(3);
+    var candidate=compile(v,v.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    var publication=candidate.get("publication");
+    var policies=publication.path("dataAccessPolicies");
+    assertThat(policies.size()).isEqualTo(2);
+    assertThat(policies.at("/0/label").asText()).isEqualTo("RESTRICTED");
+    assertThat(policies.at("/1/label").asText()).isEqualTo("OPEN");
+    var mapping=(ObjectNode)candidate.get("mapping");
+    var manifest=v.at("/rounds/1/callback/manifest");
+    var links=(com.fasterxml.jackson.databind.node.ArrayNode)policies;
+    links.add(((ObjectNode)policies.get(0)).deepCopy());
+    assertThatThrownBy(()->RowPublication.executionPins(publication,mapping,manifest)).hasMessage("ROW_EXECUTION_PINS");
+    links.remove(2);
+    mapping.withArray("nodes").addObject().putArray("path").addObject().put("propertyIri","urn:link");
+    var edge=links.addObject().put("scope","RELATIONSHIP").put("target","urn:link").put("label","OPEN");
+    assertThatThrownBy(()->RowPublication.executionPins(publication,mapping,manifest)).hasMessage("ROW_EXECUTION_PINS");
+    edge.put("label","RESTRICTED");
+    RowPublication.executionPins(publication,mapping,manifest);
+    ((ObjectNode)policies.get(0)).put("label","OPEN");
+    ((ObjectNode)policies.get(1)).put("label","RESTRICTED");
+    assertThatThrownBy(()->RowPublication.executionPins(publication,candidate.get("mapping"),v.at("/rounds/1/callback/manifest")))
+        .hasMessage("ROW_EXECUTION_PINS");
+  }
+
   private static ObjectNode compile(ObjectNode v,byte[] raw) {
     var pin=v.get("pin");
     ObjectNode model=(ObjectNode)v.at("/rounds/1/callback/model");
@@ -126,7 +156,28 @@ class RowCsvExecutionTest {
       assertThat(udp.at("/spatial/geometry/sourceField")).isEqualTo(leaf.at("/target/propertyIri"));
       assertThat(udp.at("/spatial/geometry/canonicalSrid").intValue()).isEqualTo(4326);
       assertThat(udp.at("/spatial/geometry/crsPolicy/sourceAxisOrder").asText()).isEqualTo("XY");
+      RowCsvAccessTest.restrict(model);
+      ((com.fasterxml.jackson.databind.node.ArrayNode)v.at("/terms/terms")).remove(3);
+      ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
+      var restricted=compile(v,v.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      var geometry=(ObjectNode)restricted.at("/publication/extractionProfile/runtime/udp/spatial/geometry");
+      assertThat(geometry.path("accessLabel").asText()).isEqualTo("RESTRICTED");
+      geometry.put("accessLabel","OPEN");
+      assertThatThrownBy(()->RowPublication.executionPins(restricted.get("publication"),restricted.get("mapping"),
+          v.at("/rounds/1/callback/manifest"))).hasMessage("ROW_EXECUTION_PINS");
     }
+  }
+
+  @Test void metadataUsesTheFixedDatasetAndAnOrdinaryProperty() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var model=(ObjectNode)v.at("/rounds/1/callback/model");
+    RowCsvAccessTest.restrict(model);
+    ((ObjectNode)model.at("/plan/leaves/1/target")).put("node","dataset").put("role","METADATA");
+    ((com.fasterxml.jackson.databind.node.ArrayNode)v.at("/terms/terms")).remove(3);
+    ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
+    var check=compile(v,v.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    assertThat(check.at("/mapping/projections").size()).isEqualTo(2);
+    assertThat(check.at("/mapping/include/1/dataAccessLabel").asText()).isEqualTo("RESTRICTED");
   }
 
   @Test void installTooLargeEvenWhenCheckFits() throws Exception {

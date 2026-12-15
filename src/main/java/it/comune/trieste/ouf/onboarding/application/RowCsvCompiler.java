@@ -106,7 +106,17 @@ final class RowCsvCompiler {
         .put("canonicalType",root).put("canonicalKeyProperty",key).put("matchProperty",key);
     RowPublication.projection(model,names);
     var projections=JSON.createArrayNode();
-    project(projections,"record",0,type,root,"SOURCE");
+    boolean controlled=RowV2.columnPolicy(model);
+    boolean dataset=false;
+    for (var leaf:plan.get("leaves")) if ("INCLUDE".equals(leaf.path("action").asText())
+        && "dataset".equals(leaf.at("/target/node").asText())) dataset=true;
+    if (controlled && dataset) {
+      // The order must match MappingBundleCompiler even after canonical storage.
+      for (var roots=plan.required("roots").fields();roots.hasNext();) {
+        var entry=roots.next();
+        project(projections,entry.getKey(),0,"record".equals(entry.getKey())?type:type+"_DATASET",entry.getValue().asText(),"SOURCE");
+      }
+    } else project(projections,"record",0,type,root,"SOURCE");
     var links=new HashSet<String>();
     var nodes=RowModel.index(plan.required("nodes"),"id");
     var live=new HashSet<String>();
@@ -118,7 +128,7 @@ final class RowCsvCompiler {
       int step=0;
       for(var edge:n.required("path")) {
         String iri=edge.required("propertyIri").asText();
-        if(links.add(iri)) labels.addObject().put("scope","RELATIONSHIP").put("target",iri).put("label","OPEN");
+        if(links.add(iri)) labels.addObject().put("scope","RELATIONSHIP").put("target",iri).put("label",controlled?"RESTRICTED":"OPEN");
         project(projections,n.get("id").asText(),++step,type+"_"+projections.size(),edge.required("classIri").asText(),
             edge.required("key").isEmpty()?"OCCURRENCE":"CANONICAL_KEY");
       }

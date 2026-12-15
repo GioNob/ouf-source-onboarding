@@ -14,7 +14,10 @@ public final class RowCsvTerms {
     this.pin=pin;
     require(pin.required("catalog").equals(model.get("catalog")) && pin.path("generation").isTextual(),"ROW_RELEASE");
     var plan=model.required("plan");
-    for (var root:plan.required("roots")) add(root,"CLASS");
+    if (RowV2.columnPolicy(model)) {
+      require(RowV2.DATASET.equals(plan.at("/roots/dataset").textValue()),"ROW_DATASET");
+      add(plan.at("/roots/record"),"CLASS");
+    } else for (var root:plan.required("roots")) add(root,"CLASS");
     for (var group:plan.required("groups"))
       if ("INCLUDE".equals(group.path("action").asText())) add(group.required("classIri"),"CLASS");
     for (var node:plan.required("nodes")) for (var step:node.required("path")) {

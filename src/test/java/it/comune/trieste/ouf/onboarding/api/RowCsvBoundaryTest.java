@@ -94,6 +94,42 @@ class RowCsvBoundaryTest {
     return body+"."+encoder.encodeToString(mac.doFinal((domain+body).getBytes()));
   }
 
+  @Test void accessIsPrivateAndReturnsOnlyTheCommandReceipt() throws Exception {
+    var review=mock(ManagedOnboardingReviewService.class);
+    var actors=mock(TrustedActorResolver.class);
+    var handler=new ManagedOnboardingHumanApi(review,actors,null);
+    var request=new MockHttpServletRequest();
+    var principal=mock(TrustedPrincipal.class);
+    var actor=new PrincipalContext("author","tenant",PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
+        Set.of(RowModelService.REVIEW));
+    when(principal.context()).thenReturn(actor);
+    request.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL,principal);
+    request.addHeader(RowCsvAccess.CHECKED,"1");
+    var body=json.writeValueAsBytes(Map.of("configurationHash","sha256:"+"a".repeat(64),"expectedVersion",4,
+        "commandKey",UUID.randomUUID(),"openOrdinals",List.of(1)));
+    var command=RowCsvAccess.parseCommand(body,"1");
+    var challenge=UUID.randomUUID();
+    var verifying=Map.<String,Object>of("state","VERIFYING","revision",2,"version",5);
+    var done=Map.<String,Object>of("state","IN_REVIEW","revision",2,"version",7,"challengeId",UUID.randomUUID(),
+        "configurationHash","sha256:"+"b".repeat(64));
+    when(review.humanAccess(actor,challenge,command)).thenReturn(verifying).thenReturn(done)
+        .thenThrow(new org.springframework.transaction.TransactionTimedOutException("timeout"))
+        .thenThrow(new org.springframework.dao.DataIntegrityViolationException("integrity"))
+        .thenThrow(new SecurityException());
+    var pending=handler.access(challenge,body,request);
+    assertThat(pending.getStatusCode().value()).isEqualTo(202);
+    assertThat(pending.getBody()).isEqualTo(verifying);
+    var accepted=handler.access(challenge,body,request);
+    assertThat(accepted.getStatusCode().value()).isEqualTo(200);
+    assertThat(accepted.getBody()).isEqualTo(done);
+    var wait=handler.access(challenge,body,request);
+    assertThat(wait.getStatusCode().value()).isEqualTo(503);
+    assertThat(wait.getHeaders().getFirst("Retry-After")).isEqualTo("5");
+    assertThat(handler.access(challenge,body,request).getStatusCode().value()).isEqualTo(500);
+    assertThat(handler.access(challenge,body,request).getBody()).isEqualTo(Map.of("code","ROW_DENIED"));
+    verify(actors,times(5)).requireHuman(request,RowModelService.REVIEW);
+  }
+
   @Test void noClaimOnlyForCsv() throws Exception {
     assertThat(api.pin(request("pin","semantic",pin,null,peer)).getStatusCode().value()).isEqualTo(200);
   }

@@ -849,6 +849,18 @@ public class ManagedOnboardingReviewService {
     }
     return id;
   }
+  public Map<String,Object> humanAccess(PrincipalContext p,UUID challenge,RowCsvAccess.Command command) {
+    UUID id=csvReview(p,challenge);
+    if (id==null) throw new SecurityException();
+    try { return csv.access(p,challenge,id,command); }
+    catch (IllegalArgumentException invalid) {
+      if (RowV2.INVALID_SELECTION.equals(invalid.getMessage()) || RowCsvAccess.PERSONAL.equals(invalid.getMessage()))
+        throw new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+            org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,invalid.getMessage(),invalid.getMessage());
+      throw invalid;
+    }
+  }
+
   public Map<String,Object> humanCard(PrincipalContext p,UUID challenge){
     UUID id=csvReview(p,challenge);
     if (id!=null) return csv.card(p,challenge,id);

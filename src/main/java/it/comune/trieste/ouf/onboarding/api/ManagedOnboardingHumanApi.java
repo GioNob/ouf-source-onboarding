@@ -3,6 +3,8 @@ package it.comune.trieste.ouf.onboarding.api;
 import it.comune.trieste.ouf.authorization.ServletAuthorization;
 import it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService;
 import it.comune.trieste.ouf.onboarding.application.ManagedActivationCoordinator;
+import it.comune.trieste.ouf.onboarding.application.RowCsvAccess;
+import org.springframework.http.ResponseEntity;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.*;
 import org.springframework.web.bind.annotation.*;
@@ -24,6 +26,26 @@ public class ManagedOnboardingHumanApi {
     actors.requireHuman(request,"ouf.onboarding.configuration.write");
     return service.resumeActivation(ServletAuthorization.principal(request).context(),id,body,actors.authenticationContextRef(request));
   }
+  @PostMapping(value="/{id}/review/access",consumes="application/json")
+  public ResponseEntity<?> access(@PathVariable UUID id,@RequestBody byte[] body,HttpServletRequest request) {
+    try {
+      actors.requireHuman(request,"ouf.onboarding.configuration.write");
+      var command=RowCsvAccess.parseCommand(body,request.getHeader(RowCsvAccess.CHECKED));
+      var result=service.humanAccess(ServletAuthorization.principal(request).context(),id,command);
+      return ResponseEntity.status("VERIFYING".equals(result.get("state"))?202:200)
+          .cacheControl(org.springframework.http.CacheControl.noStore()).body(result);
+    } catch (RuntimeException failure) {
+      if (failure instanceof SecurityException || failure instanceof it.comune.trieste.ouf.onboarding.domain.DomainFailure domain
+          && domain.status().value()==403) return ResponseEntity.status(403).body(Map.of("code","ROW_DENIED"));
+      var classified=it.comune.trieste.ouf.onboarding.application.RowCsvPractice.classify(failure);
+      if (classified.retryDelay()!=null)
+        return ResponseEntity.status(503).header("Retry-After",Long.toString(Math.max(5,classified.retryDelay().toSeconds())))
+            .cacheControl(org.springframework.http.CacheControl.noStore()).build();
+      if (classified.database()) return ResponseEntity.internalServerError().build();
+      throw failure;
+    }
+  }
+
   @PostMapping("/{id}/review/{action:confirm|reject|changes|activate}") public Map<String,Object> action(
       @PathVariable UUID id,@PathVariable String action,@RequestBody ManagedOnboardingReviewService.Decision body,HttpServletRequest request){
     actors.requireHuman(request,"ouf.onboarding.configuration.write");

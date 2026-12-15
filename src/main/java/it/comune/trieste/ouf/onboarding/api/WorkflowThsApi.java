@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.api;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.onboarding.application.RuntimePublicationEnvelope;
+import it.comune.trieste.ouf.onboarding.application.RowCsvAccess;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -34,7 +35,7 @@ public class WorkflowThsApi {
   private static final int BATCH_DECISION_BYTES=60*1024;
   private static final Duration OWNER_TIMEOUT=Duration.ofSeconds(15);
   private static final String SEMANTIC_CHALLENGES="/api/trusted-human/v1/semantic-approval-challenges/";
-  private record OwnerResponse(int statusCode,String body) {}
+  private record OwnerResponse(int statusCode,String body,String retryAfter) {}
   private final OAuth2AuthorizedClientService clients;
   private final ObjectMapper json;
   private final URI gateway;
@@ -94,6 +95,17 @@ public class WorkflowThsApi {
       @PathVariable String action,@RequestBody byte[] body,HttpServletRequest request)throws Exception{
     String access=token(request);
     if("onboarding".equals(flow)){
+      if ("access".equals(action)) {
+        String checked=request.getHeader(RowCsvAccess.CHECKED);
+        RowCsvAccess.parseCommand(body,checked);
+        var post=HttpRequest.newBuilder(owner(flow,id,"/access")).header("Content-Type","application/json")
+            .POST(HttpRequest.BodyPublishers.ofByteArray(body));
+        if (checked!=null) post.header(RowCsvAccess.CHECKED,checked);
+        var result=send(post,access);
+        if (result.statusCode()==503 && result.retryAfter().matches("[0-9]{1,10}"))
+          return ResponseEntity.status(503).header("Retry-After",result.retryAfter()).cacheControl(CacheControl.noStore()).build();
+        return upstream(result);
+      }
       if(body.length>("changes".equals(action)?52*1024:4096))throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
       JsonNode proposed=json.readTree(body);
       if(proposed==null||!proposed.isObject())throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
@@ -208,7 +220,7 @@ public class WorkflowThsApi {
     String body=received.toString(StandardCharsets.UTF_8);
     if(body.length()>OWNER_RESPONSE_CHARS && !(response.statusCode()==200 && (onboardingCard||semanticCard&&isExpandedSemanticCard(body))))
       throw responseTooLarge();
-    return new OwnerResponse(response.statusCode(),body);
+    return new OwnerResponse(response.statusCode(),body,response.headers().firstValue("Retry-After").orElse(""));
   }
   private static ResponseStatusException invalidReview(){
     return new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");

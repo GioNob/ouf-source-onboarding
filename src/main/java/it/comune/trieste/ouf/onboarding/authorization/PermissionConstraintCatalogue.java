@@ -112,8 +112,17 @@ public final class PermissionConstraintCatalogue {
     private void inspect(Assessment result, String role, String grantId, String capabilityId,
             GrantConstraints constraints, boolean unchanged) {
         if (constraints == null) return;
-        if (!constraints.allowedDataLabels().isEmpty())
-            check(result, role, grantId, capabilityId, "allowedDataLabels", "dataAccessLabel", unchanged);
+        // Admission is checked without a label. A constrained grant can only
+        // match a separate, labelled resource decision by the data owner.
+        if (!constraints.allowedDataLabels().isEmpty()) {
+            boolean admission = "capability".equals(constraints.resourceType())
+                    && (capabilityId.equals("ouf.onboarding.configuration.read")
+                        || capabilityId.startsWith("urban.") || capabilityId.startsWith("lineage."));
+            if (admission && attributes.containsKey(capabilityId))
+                result.add(new Finding(role, grantId, capabilityId, "allowedDataLabels", "dataAccessLabel",
+                        unchanged ? Kind.INERT_UNCHANGED : null));
+            else check(result, role, grantId, capabilityId, "allowedDataLabels", "dataAccessLabel", unchanged);
+        }
         if (!constraints.allowedDetailLevels().isEmpty())
             check(result, role, grantId, capabilityId, "allowedDetailLevels", "detailLevel", unchanged);
     }

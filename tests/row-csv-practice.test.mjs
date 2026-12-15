@@ -64,22 +64,25 @@ test('C01 C02 C12 C13 C14 – CSV to a second independent callback',()=>{
   assert.deepEqual(rounds[1].prepare.rowModelBinding,rounds[0].prepare.rowModelBinding);
 });
 
-test('D-081 – a single table exposes alternatives, gaps, change and feedback targets',()=>{
+test('D-081 – column choices and revision differences expose alternatives, gaps and feedback targets',()=>{
   const {rounds}=read('contracts/row-qualification/csv-practice.json');
   const code=readFileSync(new URL('../src/main/resources/ths/workflow-review.js',import.meta.url),'utf8');
-  const block=code.slice(code.indexOf('  function csvReview('),code.indexOf('  const selected ='));
+  const block=code.slice(code.indexOf('  const unverified'),code.indexOf('  function identityText'))+
+    code.slice(code.indexOf('  function csvReview('),code.indexOf('  const selected ='));
   const output=[], targets=[];
   const rowModel=rounds[1].callback.model;
   const leaf=rowModel.plan.leaves[1];
   leaf.alternatives.push({target:leaf.target,fact:'Alternativa da confrontare'});
   leaf.action='EXCLUDE';
   const node=()=>({append(){},setAttribute(){}});
-  const context={card:{csvPractice:true,rowModel,previousPlan:rounds[0].proposal.basis.plan,reviewSnapshot:{owner:'owner'}},
+  const context={card:{csvPractice:true,rowModel,previousPlan:rounds[0].proposal.basis.plan,reviewSnapshot:{owner:'owner',file:{fileName:'Test.csv'}}},
     flags:[],canApprove:()=>true,sectionNames:{},document:{createElement:node},
     element(tag,label){output.push([tag,label]);return node();},detail(){}};
   vm.runInNewContext(block+'\nreviewCard(card,{},flags);',context);
   for(const item of context.flags) targets.push([item.section,item.target]);
-  assert.equal(output.filter(([tag])=>tag==='table').length,1);
+  assert.equal(output.filter(([tag])=>tag==='table').length,2);
+  assert.ok(output.some(([tag,label])=>tag==='th' && label==='Prima'));
+  assert.ok(output.some(([tag,label])=>tag==='th' && label==='Adesso'));
   for(const item of rowModel.plan.leaves) assert(targets.some(([s,t])=>s==='FIELD'&&t===item.field));
   assert(targets.some(([s,t])=>s==='IDENTITY'&&t===rowModel.plan.groups[0].id));
   for (const value of [rowModel.plan.grain,leaf.alternatives[0].fact,'Esclusa',rounds[0].proposal.basis.plan.groups[0].reason])

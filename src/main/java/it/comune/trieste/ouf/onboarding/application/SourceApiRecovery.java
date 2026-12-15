@@ -34,10 +34,13 @@ public class SourceApiRecovery {
 
   // Called in the same transaction as the immutable revision. A replay must never create a new budget.
   Assessment enqueue(String tenant,UUID practice,int revision) {
-    var row=db.sql("insert into "+TABLE+"(tenant_id,binding_ref,resource_key,deadline,retry_at) "+
+    return new Assessment(tenant,practice,revision,reserve(queueAssessment(tenant,practice,revision)));
+  }
+
+  Map<String,Object> queueAssessment(String tenant,UUID practice,int revision) {
+    return db.sql("insert into "+TABLE+"(tenant_id,binding_ref,resource_key,deadline,retry_at) "+
         "values(:t,:b,:r,clock_timestamp()+interval '24 hours',clock_timestamp()) returning *")
         .param("t",tenant).param("b",CSV).param("r",practice+":"+revision).query().singleRow();
-    return new Assessment(tenant,practice,revision,reserve(row));
   }
 
   Assessment nextAssessment(String tenant) {

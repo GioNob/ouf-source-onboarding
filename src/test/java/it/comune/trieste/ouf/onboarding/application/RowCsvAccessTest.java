@@ -1,0 +1,103 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import static org.assertj.core.api.Assertions.*;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.nio.file.*;
+import java.util.*;
+import org.junit.jupiter.api.Test;
+
+class RowCsvAccessTest {
+  static final String POLICY="urn:ouf:csv:access:v1", DATASET="http://www.w3.org/ns/dcat#Dataset";
+  final ObjectNode vector=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+  final ObjectNode basis=vector.at("/rounds/0/proposal/basis").deepCopy();
+  final ObjectNode first=(ObjectNode)basis.at("/plan/leaves/0");
+  RowCsvAccessTest() throws Exception { restrict(basis); }
+
+  static void restrict(ObjectNode model) {
+    ((ObjectNode)model.at("/plan/roots")).put("dataset",DATASET);
+    for(var leaf:model.at("/plan/leaves")) ((ObjectNode)leaf).put("policyRef",POLICY)
+        .put("dataAccessLabel","RESTRICTED").put("accessReason","Riservata per difetto.");
+  }
+  ObjectNode propose() {
+    return RowDraft.first(UUID.fromString(basis.get("analysisId").asText()),vector.get("pin"),basis.get("source"),basis,null);
+  }
+  @Test void restrictedProposalAndEvidence() {
+    assertThat(propose()).isEqualTo(basis);
+    assertThat(RowCsv.snapshot(basis,vector.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8))).isNotEmpty();
+  }
+  @Test void datasetIsNotAPublishedTerm() {
+    assertThat(new RowCsvTerms(basis,vector.get("pin")).request().get("terms").toString()).doesNotContain(DATASET);
+    ((ObjectNode)basis.at("/plan/roots")).put("dataset","urn:wrong");
+    assertThatThrownBy(this::propose).hasMessage("ROW_DATASET");
+  }
+  @Test void noOpenFromMcpEvenWithTheRightReason() {
+    first.put("dataAccessLabel","OPEN").put("accessReason","Apertura esplicita in THS.");
+    assertThatThrownBy(this::propose).isInstanceOf(SecurityException.class);
+  }
+  @Test void unsupportedEvenIfExcludedAndNoPartialPolicy() {
+    var last=(ObjectNode)basis.at("/plan/leaves").get(basis.at("/plan/leaves").size()-1);
+    last.put("action","EXCLUDE");
+    for(String label:List.of("PERSONAL","SENSITIVE","ANONYMOUS")) {
+      last.put("dataAccessLabel",label);
+      assertThatThrownBy(this::propose).hasMessage("CSV_ACCESS_LABEL_UNSUPPORTED");
+    }
+    last.remove("policyRef");
+    assertThatThrownBy(this::propose).hasMessage("ACCESS_POLICY_REQUIRED");
+  }
+  RowCsvAccess.Command selection(List<Integer> open,List<Integer> checked) {
+    return new RowCsvAccess.Command(hash(basis),4,UUID.randomUUID(),open,checked);
+  }
+
+  @Test void contract129BeforeDatasetReplacement() throws Exception {
+    var model=(ObjectNode)parse(Files.readAllBytes(Path.of("contracts/ouf.row-model.v2/casi-riferimento/esclusione.json"))).get("model");
+    var original=RowDraft.basis(model).put("revision",1);
+    restrict(original);
+    var mixed=RowCsvAccess.revise(original,selection(List.of(1),List.of()),JSON.createObjectNode());
+    assertThat(mixed.at("/plan/leaves/1/dataAccessLabel").asText()).isEqualTo("OPEN");
+    assertThat(mixed.at("/plan/leaves/2/dataAccessLabel").asText()).isEqualTo("RESTRICTED");
+    assertThatThrownBy(()->RowCsvAccess.revise(original,selection(List.of(2),List.of()),JSON.createObjectNode()))
+        .hasMessage("CSV_ACCESS_SELECTION_INVALID");
+    var closed=RowCsvAccess.revise(mixed,selection(List.of(),List.of()),JSON.createObjectNode());
+    assertThat(closed.get("plan")).isEqualTo(original.get("plan"));
+    assertThat(closed.path("revision").asInt()).isEqualTo(3);
+    assertThat(hash(original.get("source"))).isEqualTo("sha256:b48a88b339fb9df8481c3bd35834ee7626735b8905dbcb8007e912656739bf30");
+    // Only the historical hash oracle uses the former root.
+    for (var b:List.of(original,mixed)) ((ObjectNode)b.at("/plan/roots")).put("dataset","urn:ns:dcat:Dataset");
+    assertThat(hash(original.get("plan"))).isEqualTo("sha256:ca45c0a0979b7d856453be22d7895828f3de47cdc99302aaf5d27e2a3571c7b9");
+    assertThat(hash(original)).isEqualTo("sha256:6bdfb36a9cea1e1747dc04a34393ad78c226865e46dbb57a4a976a6b47f83b29");
+    assertThat(hash(mixed.get("plan"))).isEqualTo("sha256:ddb294e47ee81a9a54a39cb4840a2b60480ff48ef7f772976965a2d524871441");
+    assertThat(hash(mixed)).isEqualTo("sha256:48107e16a2c5287532fd2135b563a9767726f0be789483ad1f5f13a704c12124");
+  }
+
+  @Test void closedCommandAndPersonalCheck() {
+    var body=JSON.createObjectNode().put("configurationHash",hash(basis)).put("expectedVersion",4)
+        .put("commandKey",UUID.randomUUID().toString());
+    var warning=JSON.createObjectNode().put("titolo","Recapito");
+    for (var list:List.of(List.of(1,1),List.of(1,0),List.of(-1),List.of("1"),List.of(1.0))) {
+      body.set("openOrdinals",JSON.valueToTree(list));
+      assertThatThrownBy(()->RowCsvAccess.parseCommand(JSON.writeValueAsBytes(body),null)).hasMessage(RowV2.INVALID_SELECTION);
+    }
+    body.putArray("openOrdinals").add(1);
+    var bytes=body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    assertThatThrownBy(()->RowCsvAccess.revise(basis,RowCsvAccess.parseCommand(bytes,null),warning)).hasMessage(RowCsvAccess.PERSONAL);
+    var valid=RowCsvAccess.parseCommand(bytes,"1");
+    assertThat(RowCsvAccess.revise(basis,valid,warning).at("/plan/leaves/1/dataAccessLabel").asText()).isEqualTo("OPEN");
+    ((ObjectNode)basis.at("/plan/leaves/1")).putArray("dependsOn").add("sigla");
+    assertThatThrownBy(()->RowCsvAccess.revise(basis,valid,warning)).hasMessage(RowV2.INVALID_SELECTION);
+    body.put("unexpected",true);
+    assertThatThrownBy(()->RowCsvAccess.parseCommand(JSON.writeValueAsBytes(body),null)).hasMessage(RowV2.INVALID_SELECTION);
+    assertThatThrownBy(()->RowCsvAccess.parseCommand(new byte[16385],null)).hasMessage(RowV2.INVALID_SELECTION);
+  }
+
+  @Test void signalsNeverReturnValues() {
+    for (String value:List.of("utente@example.invalid","RSSMRA80A01H501U","IT60X0542811101000000123456","Mario Rossi","+39 333 1234567"))
+      assertThat(RowCsvAccess.warning("campo",List.of(value).iterator())).isNotBlank().doesNotContain(value);
+    assertThat(RowCsvAccess.warning("codiceFiscale",Collections.emptyIterator())).isNotBlank();
+    assertThat(RowCsvAccess.warning("titolo",List.of("Luce","Ombra").iterator())).isNull();
+  }
+
+  @Test void accessTransition() {
+    RowCsvPractice.Phase.IN_REVIEW.check(RowCsvPractice.Phase.VERIFYING);
+  }
+}

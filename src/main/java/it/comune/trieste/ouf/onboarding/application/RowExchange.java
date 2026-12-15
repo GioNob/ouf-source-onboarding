@@ -237,14 +237,22 @@ public class RowExchange {
   private Set<String> permitted(PrincipalContext actor,JsonNode bundle,JsonNode event) {
     var allowed=new HashSet<String>();
     String source=bundle.at("/scope/sourceId").asText();
+    boolean controlled=RowV2.columnPolicy(bundle);
+    if (controlled) RowV2.csvAccess(bundle,false);
     for (var leaf:bundle.get("include")) {
-      RowV2.access(leaf);
+      if (!controlled) RowV2.access(leaf);
       var field=leaf.path("field").asText();
-      var resource=new ResourceContext("published-configuration",source,tenant,null,Map.of(
+      var attributes=new HashMap<>(Map.of(
           "module","ONBOARDING","sourceRef",source,"field",field,"purpose","THS_REVIEW",
           "period",leaf.at("/codelist/period").asText(),"dataAccessLabel",leaf.required("dataAccessLabel").asText(),
           "analysisId",bundle.at("/model/analysisId").asText(),"lotId",event.at("/lot/lotId").asText(),
           "ingestionRunId",event.at("/lot/ingestionRunId").asText()));
+      if (controlled) {
+        attributes.put("propertyIri",leaf.at("/target/propertyIri").asText());
+        attributes.put("revisionRef",bundle.at("/model/revision").asText());
+        attributes.put("jobRef",event.at("/lot/ingestionRunId").asText());
+      }
+      var resource=new ResourceContext("published-configuration",source,tenant,null,attributes);
       if (grants.authorizeActive(actor,resource,READ,"READ",Instant.now()).allowed()) allowed.add(field);
     }
     boolean changed;

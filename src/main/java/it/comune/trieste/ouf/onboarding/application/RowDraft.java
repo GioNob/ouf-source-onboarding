@@ -136,6 +136,8 @@ class RowDraft {
     basis.set("plan",proposal.required("plan").deepCopy());
     basis.set("evidence",proposal.required("evidence").deepCopy());
     require(basis.equals(proposal),"ROW_PENDING_BASIS");
+    boolean controlled=RowV2.columnPolicy(basis);
+    if (controlled) RowV2.csvAccess(basis,true);
     RowSchema.V2.part("plan",basis.get("plan"));
     boolean observed=false;
     for (var proof:basis.get("evidence")) {
@@ -148,7 +150,7 @@ class RowDraft {
     var fields=RowModel.index(basis.at("/plan/leaves"),"field");
     require(fields.keySet().equals(RowModel.strings(source.at("/projection/header"))),"LEAF_COVERAGE");
     for (var leaf:fields.values()) {
-      RowV2.access(leaf);
+      if (!controlled) RowV2.access(leaf);
       require(!leaf.path("reason").asText().isBlank() && proofs.keySet().containsAll(RowModel.strings(leaf.path("evidenceRefs")))
           && fields.keySet().containsAll(RowModel.strings(leaf.path("dependsOn"))),"ROW_LEAF");
     }
