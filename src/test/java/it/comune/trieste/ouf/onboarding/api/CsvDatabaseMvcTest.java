@@ -388,6 +388,8 @@ class CsvDatabaseMvcTest {
     cases.add(Arguments.of("generic wrapper",new RuntimeException("private",timeout),503));
     cases.add(Arguments.of("unproven resource failure",new TransientDataAccessResourceException("private"),500));
     cases.add(Arguments.of("transaction with SQL cause",new TransactionTimedOutException("private",new SQLException()),503));
+    cases.add(Arguments.of("08006 EOF",new DataAccessResourceFailureException("private",
+        new PSQLException("private",PSQLState.CONNECTION_FAILURE,new java.io.EOFException())),503));
     cases.add(Arguments.of("pool exhausted",new CannotCreateTransactionException("private",
         new SQLTransientConnectionException("private")),503));
     for(var state:List.of("57P01","57P02","57P03","40001","40P01","55P03","53000","53100","53200","53300","53400","HYT00","HYT01")) {
