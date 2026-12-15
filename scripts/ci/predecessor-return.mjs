@@ -156,7 +156,7 @@ try {
   assert.ok(!payload.includes("'"));
   sql(`begin;
     ${authorizationReturn ? `insert into ouf_authorization.capability_registration(capability_id,owner_ref,descriptor,registered_by)
-      select c->>'capabilityId',case when c->>'capabilityId' like 'ouf.source.api.%' then 'onboarding' else 'ci-fixture' end,c,'ci-fixture' from jsonb_array_elements('${payload}'::jsonb->'capabilities') c
+      select c->>'capabilityId',case when c->>'capabilityId' like 'ouf.source.api.%' or c->>'capabilityId' like 'ouf.onboarding.%' then 'onboarding' else 'ci-fixture' end,c,'ci-fixture' from jsonb_array_elements('${payload}'::jsonb->'capabilities') c
       on conflict (capability_id) do nothing;` : ''}
     insert into ouf_authorization.policy_bundle(bundle_id,version,published_at,published_by,content_hash,bundle_payload)
       values ('ci-return',1,'${bundle.publishedAt}','ci-fixture','sha256:${sha256(payload)}','${payload}'::jsonb);
