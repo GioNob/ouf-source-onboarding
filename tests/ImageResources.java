@@ -1,6 +1,8 @@
 import java.nio.file.*;
 import java.util.*;
 import java.util.zip.ZipFile;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.xpath.*;
 
 /** Run against /app/application.jar copied from the final image. */
 class ImageResources {
@@ -11,11 +13,25 @@ class ImageResources {
       files.filter(Files::isRegularFile).forEach(file ->
           inputs.put(file, resources.relativize(file).toString().replace('\\','/')));
     }
-    for (String schema : List.of("contract-next-step-v1.json", "ouf.row-model.v1/ouf.row-model.v1.schema.json",
-        "ouf.row-model.v2/ouf.row-model.v2.schema.json", "ouf.row-model.v2/ouf.mapping-bundle.v1.schema.json",
-        "ouf.row-model.v2/ouf.lot-outcome.v1.schema.json")) {
-      var file = Path.of("contracts",schema);
-      inputs.put(file,"contracts/"+file.getFileName());
+    // Use Maven's runtime resource declarations, independently of Docker COPY and JAR contents.
+    var factory = DocumentBuilderFactory.newDefaultInstance();
+    factory.setFeature(javax.xml.XMLConstants.FEATURE_SECURE_PROCESSING,true);
+    var pom = factory.newDocumentBuilder().parse(Path.of("pom.xml").toFile());
+    var xpath = XPathFactory.newInstance().newXPath();
+    var includes = xpath.evaluateExpression(
+        "/project/build/resources/resource[targetPath='contracts']/includes/include",pom,XPathNodes.class);
+    if (includes.size()==0) throw new AssertionError("Missing runtime contracts in pom.xml");
+    for (var include : includes) {
+      var directory = Path.of(xpath.evaluate("../../directory",include));
+      var pattern = include.getTextContent().strip();
+      try (var files = Files.newDirectoryStream(directory,pattern)) {
+        int count = 0;
+        for (var file : files) {
+          inputs.put(file,"contracts/"+file.getFileName());
+          count++;
+        }
+        if (count==0) throw new AssertionError("Missing runtime contract "+directory+"/"+pattern);
+      }
     }
     try (var files = Files.newDirectoryStream(Path.of("catalogue"),"*-capabilities.json")) {
       for (var file : files) inputs.put(file,"catalogue/"+file.getFileName());

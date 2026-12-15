@@ -168,9 +168,7 @@ class RowCsvExecutionTest {
     return compile(v,raw);
   }
 
-  @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"VALUE_MAP_V1","VALUE_MAP_V2"})
-  void publishedMap(String reader) throws Exception {
+  private static ObjectNode mapFixture(String reader) throws Exception {
     var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
     var plan=(ObjectNode)v.at("/rounds/1/callback/model/plan");
     var map=v.at("/rounds/1/callback/manifest/valueMaps/0");
@@ -185,6 +183,29 @@ class RowCsvExecutionTest {
          "matched":2,"unmatched":0,"ambiguous":0,"unmatchedPolicy":"KEEP_RAW","sentinels":[],"rejected":[],
          "rows":{"matched":2,"unmatched":0,"ambiguous":0}}
         """));
+    return v;
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"R\u00a0","\u202fR"})
+  void rejectsOuterUnicodeWhitespaceInCsvMapV1(String code) throws Exception {
+    var v=mapFixture("VALUE_MAP_V1");
+    var callback=v.at("/rounds/1/callback");
+    var map=(ObjectNode)callback.at("/manifest/valueMaps/0");
+    ((ObjectNode)map.at("/definition/entries/1")).put("code",code);
+    map.put("definitionSha256",hash(map.get("definition")).substring(7));
+    ((ObjectNode)callback.at("/model/catalog")).put("hash",hash(callback.get("manifest")));
+    ((ObjectNode)v.get("pin")).set("catalog",callback.at("/model/catalog"));
+    assertThatThrownBy(()->compilePlan(v,"sigla;titolo\nM01;B\nM02;R\n")).hasMessage("MAP_CODES");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"VALUE_MAP_V1","VALUE_MAP_V2"})
+  void publishedMap(String reader) throws Exception {
+    var v=mapFixture(reader);
+    var plan=(ObjectNode)v.at("/rounds/1/callback/model/plan");
+    var map=plan.at("/valueMaps/0");
+    var leaf=(ObjectNode)plan.at("/leaves/1");
     String csv="sigla;titolo\nM01;B\nM02;R\n";
     var check=compilePlan(v,csv);
     var pub=check.get("publication");
@@ -235,7 +256,7 @@ class RowCsvExecutionTest {
     assertThatThrownBy(()->compilePlan(v,"sigla;titolo\nM01;Serie\n")).hasMessage("RECORD_KEY");
   }
 
-  @Test void recordGroupLinkRequiresItsKey() throws Exception {
+  private static ObjectNode recordGroupLinkFixture() throws Exception {
     var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
     var plan=(ObjectNode)v.at("/rounds/1/callback/model/plan");
     ((ObjectNode)plan.at("/leaves/1/target")).put("node","related");
@@ -246,6 +267,24 @@ class RowCsvExecutionTest {
         .put("identityScope","LOT").put("recordGroup","all").put("optionalKey",false);
     edge.set("classIri",plan.at("/roots/record"));
     edge.putArray("key").add("sigla");
+    return v;
+  }
+
+  @Test void csvNodePortionMustBeEmptyEvenWhenItMatchesAHeader() throws Exception {
+    var v=recordGroupLinkFixture();
+    var plan=v.at("/rounds/1/callback/model/plan");
+    ((ObjectNode)plan.at("/leaves/1")).put("field","/titolo");
+    ((ObjectNode)plan.get("change")).putArray("recheck").add("sigla").add("/titolo");
+    ((ObjectNode)v.at("/rounds/1/callback/model/result/rules/0")).putArray("fields").add("sigla").add("/titolo");
+    String csv="sigla;/titolo\nM01;Serie\n";
+    compilePlan(v,csv);
+    ((ObjectNode)plan.at("/nodes/0")).put("portion","/titolo");
+    assertThatThrownBy(()->compilePlan(v,csv)).hasMessage("NODE_PORTION");
+  }
+
+  @Test void recordGroupLinkRequiresItsKey() throws Exception {
+    var v=recordGroupLinkFixture();
+    var edge=(ObjectNode)v.at("/rounds/1/callback/model/plan/nodes/0/path/0");
     String csv="sigla;titolo\nM01;Serie\n";
     var check=compilePlan(v,csv);
     assertThat(check.at("/mapping/projections/1/resolutionStrategy").textValue()).isEqualTo("CANONICAL_KEY");
