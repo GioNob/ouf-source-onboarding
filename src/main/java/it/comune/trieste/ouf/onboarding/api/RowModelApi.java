@@ -63,7 +63,7 @@ public class RowModelApi {
     return n.intValue();
   }
 
-  @org.springframework.beans.factory.annotation.Value("${ouf.authorization.analysis-mandate.gateway-cert-sha256:}")
+  @org.springframework.beans.factory.annotation.Value("${"+CsvBinding.CSV_PIN+":}")
   private String gatewayCert;
   @org.springframework.beans.factory.annotation.Value("${ouf.authorization.analysis-mandate.mcp-workload:}")
   private String mcp;

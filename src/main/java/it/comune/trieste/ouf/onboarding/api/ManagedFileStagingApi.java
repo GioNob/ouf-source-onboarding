@@ -87,6 +87,7 @@ public class ManagedFileStagingApi {
         return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
             .contentType(MediaType.APPLICATION_OCTET_STREAM).contentLength(content.length).body(content);
       } catch(SecurityException | IllegalArgumentException | NoSuchAlgorithmException denied) {
+        if(denied.getCause()!=null) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,null,denied);
         return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
       }
     }

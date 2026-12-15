@@ -16,6 +16,7 @@ management:
 ouf:
   onboarding:
     row-control:
+      csv-gateway-cert-sha256: ${OUF_ONB_ROW_CONTROL_CSV_GATEWAY_CERT_SHA256:}
       enabled: ${OUF_ONB_ROW_CONTROL_ENABLED:false}
       routes-file: ${OUF_ONB_ROW_CONTROL_ROUTES_FILE:}
       poll-ms: ${OUF_ONB_ROW_CONTROL_POLL_MS:1000}

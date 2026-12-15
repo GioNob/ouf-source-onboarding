@@ -100,26 +100,28 @@ class RowAuthorityApi {
   }
 
   private ResponseEntity<?> confirm(HttpServletRequest request,boolean candidate) throws IOException {
-    try {
-      binding.csv(request,candidate?CsvExecutionAccess.CANDIDATE:CsvExecutionAccess.RUN);
-      if(request.getQueryString()!=null || request.getHeader("Idempotency-Key")!=null
-          || request.getContentType()==null || !MediaType.APPLICATION_JSON.includes(MediaType.parseMediaType(request.getContentType())))
-        throw new SecurityException();
-      int limit=4096;
-      var raw=request.getInputStream().readNBytes(limit+1);
-      if(raw.length>limit) throw new SecurityException();
-      var body=RowModelService.request(raw);
-      var actor=principal(request).context();
-      return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-          .body(candidate?access.candidate(actor,body):access.run(actor,body));
-    } catch(RuntimeException failure) { return CsvBinding.unavailableOrDenied(failure); }
+    binding.csv(request,candidate?CsvExecutionAccess.CANDIDATE:CsvExecutionAccess.RUN);
+    if(request.getQueryString()!=null || request.getHeader("Idempotency-Key")!=null
+        || request.getContentType()==null || !MediaType.APPLICATION_JSON.includes(MediaType.parseMediaType(request.getContentType())))
+      throw new SecurityException();
+    int limit=4096;
+    var raw=request.getInputStream().readNBytes(limit+1);
+    if(raw.length>limit) throw new SecurityException();
+    var body=RowModelService.request(raw);
+    var actor=principal(request).context();
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+        .body(candidate?access.candidate(actor,body):access.run(actor,body));
   }
 
-  // Spring can select this local handler by a nested cause before consulting ProblemHandler.
   @ExceptionHandler({SourceApiFetchPort.Failure.class,SecurityException.class,IllegalArgumentException.class,
       java.time.DateTimeException.class})
   ResponseEntity<Void> dependency(RuntimeException failure,HttpServletRequest request) {
-    if(CsvBinding.verified(request)) return CsvBinding.unavailableOrDenied(failure);
+    if(CsvBinding.verified(request) && failure instanceof SourceApiFetchPort.Failure dependency
+        && dependency.transientFailure()) {
+      var delay=dependency.retryAfter();
+      return ResponseEntity.status(503).cacheControl(CacheControl.noStore())
+          .header(HttpHeaders.RETRY_AFTER,Long.toString(delay==null?5:Math.max(5,delay.toSeconds()))).build();
+    }
     return ResponseEntity.status(403).cacheControl(CacheControl.noStore()).build();
   }
 

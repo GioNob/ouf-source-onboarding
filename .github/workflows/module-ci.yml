@@ -143,6 +143,12 @@ jobs:
             -t ouf-source-onboarding:${{ github.sha }} .
           test "$(docker image inspect ouf-source-onboarding:${{ github.sha }} --format '{{.Config.User}}')" = "10003:10003"
           test "$(docker image inspect ouf-source-onboarding:${{ github.sha }} --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "${{ github.sha }}"
+      - name: Verify runtime resources in the final image
+        run: |
+          container=$(docker create --pull=never ouf-source-onboarding:${{ github.sha }})
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker cp "$container:/app/application.jar" target/image-application.jar
+          java tests/ImageResources.java target/image-application.jar
       - uses: actions/cache/save@v4
         if: ${{ !cancelled() && steps.maven-cache.outcome == 'success' && steps.maven-cache.outputs.cache-hit != 'true' }}
         with:

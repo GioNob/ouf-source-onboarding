@@ -46,6 +46,12 @@ public class RuntimePublicationApi {
 
   private OwnerAuthorization bound(HttpServletRequest request,String source,String ref) {
     try {
+      boolean csv=request.getHeader(CsvBinding.HEADER)!=null;
+      if(csv) {
+        binding.csv(request,READ);
+        if(request.getHeader("Idempotency-Key")!=null || (ref==null?request.getQueryString()!=null:
+            request.getParameterMap().size()!=1 || request.getParameterValues("bundleRef").length!=1)) throw denied();
+      }
       var rows=db.sql("""
           select p.source_id,b.bundle_ref from ouf_onboarding.published_configuration p
           left join ouf_onboarding.row_mapping_bundle b on b.publication_id=p.publication_id
@@ -55,24 +61,22 @@ public class RuntimePublicationApi {
           .param("value",source!=null?source:ref).query().listOfRows();
       if(rows.size()>1) throw denied();
       if(rows.isEmpty() || rows.getFirst().get("bundle_ref")==null) {
-        if(request.getHeader(CsvBinding.HEADER)!=null || !rows.isEmpty() && access.practice((String)rows.getFirst().get("source_id")))
+        if(csv || !rows.isEmpty() && access.practice((String)rows.getFirst().get("source_id")))
           throw denied();
         return authorize(request,source);
       }
       String resolved=(String)rows.getFirst().get("source_id");
       String mapped=(String)rows.getFirst().get("bundle_ref");
-      String claim=binding.source(request,READ);
+      String claim=csv?null:binding.source(request,READ);
       if(ref!=null && !ref.equals(mapped)) throw denied();
       if(claim!=null) {
         if(!claim.equals(resolved) || access.practice(resolved)) throw denied();
         return authorize(request,source);
       }
-      if(request.getHeader("Idempotency-Key")!=null || (ref==null?request.getQueryString()!=null:
-          request.getParameterMap().size()!=1 || request.getParameterValues("bundleRef").length!=1)) throw denied();
       var owner=OwnerAuthorization.bind(request);
       access.publication(owner.principal(),resolved,mapped,READ);
       return owner;
-    } catch(SecurityException denied) { throw denied(); }
+    } catch(SecurityException denied) { throw new ResponseStatusException(HttpStatus.FORBIDDEN,"ONB_RUNTIME_PUBLICATION_DENIED",denied); }
   }
 
   private OwnerAuthorization authorize(HttpServletRequest request,String source){try{var owner=OwnerAuthorization.bind(request);if(tenant.isBlank()||owner.principal().actorType()!=PrincipalContext.ActorType.SERVICE)throw new SecurityException("ONB_RUNTIME_SERVICE_REQUIRED");require(owner,source);return owner;}catch(SecurityException e){throw new ResponseStatusException(HttpStatus.FORBIDDEN,"ONB_RUNTIME_PUBLICATION_DENIED");}}
@@ -81,7 +85,7 @@ public class RuntimePublicationApi {
     if(row.get("mapping_ref") instanceof String ref){
       if(rowExchange==null)throw new ResponseStatusException(HttpStatus.FORBIDDEN,"ROW_CONTRACT");
       try { rowExchange.resolve(owner.principal(),ref); }
-      catch(SecurityException denied){throw new ResponseStatusException(HttpStatus.FORBIDDEN,"ROW_DENIED");}
+      catch(SecurityException denied){throw new ResponseStatusException(HttpStatus.FORBIDDEN,"ROW_DENIED",denied);}
     }
     var receipt = db.sql("""
         select c.receipt_id,c.collection,c.publication_ref,p.tenant_id

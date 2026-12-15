@@ -45,6 +45,7 @@ import org.springframework.test.web.servlet.MockMvc;
     "ouf.authorization.ths.public-origin=https://ths.invalid",
     "ouf.onboarding.row-model.enabled=true",
     "ouf.onboarding.row-model.v2-enabled=true",
+    "ouf.onboarding.row-control.csv-gateway-cert-sha256=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
     "ouf.onboarding.row-model.workload-tenant=tenant-test",
     "ouf.onboarding.row-model.ingestion-client=ingestion-test",
     "ouf.onboarding.row-model.udp-client=udp-test",

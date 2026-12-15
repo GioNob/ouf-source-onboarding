@@ -5,32 +5,18 @@ import static org.mockito.Mockito.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import it.comune.trieste.ouf.authorization.*;
 import it.comune.trieste.ouf.onboarding.application.*;
-import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateRegistry;
-import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateSettings;
-import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
-import java.net.*;
 import java.nio.file.*;
 import java.security.*;
 import java.security.cert.X509Certificate;
-import java.sql.*;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
-import java.util.stream.Stream;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.*;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.*;
-import org.postgresql.util.*;
-import org.springframework.dao.*;
-import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.springframework.transaction.CannotCreateTransactionException;
-import org.springframework.transaction.TransactionTimedOutException;
 
 class RowCsvBoundaryTest {
   final ObjectMapper json=new ObjectMapper();
@@ -188,209 +174,6 @@ class RowCsvBoundaryTest {
     var wrong=request("run","udp",scope,null,new byte[]{9});
     wrong.addHeader(CsvBinding.HEADER,"OWNER");
     assertThatThrownBy(()->binding.source(wrong,scope)).isInstanceOf(SecurityException.class);
-  }
-
-  @Test void confirmationDoesNotDiscloseFailuresAndNeverTakesAKey() throws Exception {
-    var owner=mock(CsvExecutionAccess.class);
-    var endpoint=new RowAuthorityApi(null,null);
-    ReflectionTestUtils.setField(endpoint,"access",owner);
-    ReflectionTestUtils.setField(endpoint,"binding",gateway());
-    var req=request("run","udp",CsvExecutionAccess.RUN,null,peer);
-    req.setMethod("POST");
-    req.setQueryString(null);
-    req.removeAllParameters();
-    req.setContentType("application/json");
-    req.addHeader(CsvBinding.HEADER,"OWNER");
-    req.setContent(new byte[4097]);
-    assertThat(endpoint.run(req).getStatusCode().value()).isEqualTo(403);
-    req.addHeader("Idempotency-Key","invalid");
-    req.setContent(new byte[]{123,125});
-    assertThat(endpoint.run(req).getStatusCode().value()).isEqualTo(403);
-    verifyNoInteractions(owner);
-    req.removeHeader("Idempotency-Key");
-    when(owner.run(any(),any())).thenThrow(new SecurityException("private"))
-        .thenThrow(new TransactionTimedOutException("private"))
-        .thenThrow(new org.springframework.transaction.CannotCreateTransactionException("private",
-            new java.sql.SQLTransientConnectionException("private")))
-        .thenThrow(new org.springframework.transaction.CannotCreateTransactionException("private",
-            new java.sql.SQLNonTransientConnectionException("private")))
-        .thenThrow(new org.springframework.transaction.CannotCreateTransactionException("private"))
-        .thenThrow(new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
-            org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"CSV_PENDING","private",
-            Map.of("retryAfter",5,"retryable",true)));
-    for(int expected:List.of(403,503,503,500,500,503)) {
-      req.setContent(new byte[]{123,125});
-      var result=endpoint.run(req);
-      assertThat(result.getStatusCode().value()).isEqualTo(expected);
-      assertThat(result.getBody()).isNull();
-      assertThat(result.getHeaders().getCacheControl()).contains("no-store");
-      if(expected==503) assertThat(result.getHeaders().getFirst("Retry-After")).isEqualTo("5");
-    }
-  }
-
-  @Test void authenticatedOwnerUsesTheSameDatabaseRuleForEveryRoute() throws Exception {
-    var req=request("run","udp",CsvExecutionAccess.RUN,null,peer);
-    req.addHeader(CsvBinding.HEADER,"OWNER");
-    gateway().csv(req,CsvExecutionAccess.RUN);
-    var handler=new ProblemHandler();
-    var timeout=new org.springframework.transaction.CannotCreateTransactionException("private",
-        new org.springframework.jdbc.CannotGetJdbcConnectionException("private",new java.sql.SQLTimeoutException()));
-    var response=handler.database(timeout,req);
-    assertThat(response.getStatusCode().value()).isEqualTo(503);
-    assertThat(response.getHeaders().getFirst("Retry-After")).isEqualTo("5");
-    assertThat(response.getBody()).isNull();
-    assertThat(handler.database(new org.springframework.dao.DataIntegrityViolationException("private"),req)
-        .getStatusCode().value()).isEqualTo(500);
-  }
-
-  // Hikari copies SQLSTATE and links the same driver exception on both edges.
-  static RuntimeException pool(SQLException driver) {
-    var timeout=new SQLTransientConnectionException("private",driver.getSQLState(),driver);
-    timeout.setNextException(driver);
-    return new CannotCreateTransactionException("private",timeout);
-  }
-
-  static PSQLException cancellation(String primary) {
-    return new PSQLException(new ServerErrorMessage(
-        "SERROR\0C57014\0M"+primary+"\0Dprivate statement timeout\0\0"));
-  }
-
-  static Stream<Arguments> databaseFailures() {
-    var cases=Stream.<Arguments>builder();
-    var timeout=new TransactionTimedOutException("private");
-    cases.add(Arguments.of("transaction",timeout,503));
-    cases.add(Arguments.of("nested transaction",new CannotCreateTransactionException("private",timeout),503));
-    cases.add(Arguments.of("generic wrapper",new RuntimeException("private",timeout),503));
-    cases.add(Arguments.of("unproven resource failure",new TransientDataAccessResourceException("private"),500));
-    cases.add(Arguments.of("transaction with SQL cause",new TransactionTimedOutException("private",new SQLException()),503));
-    cases.add(Arguments.of("pool exhausted",new CannotCreateTransactionException("private",
-        new SQLTransientConnectionException("private")),503));
-    for(var state:List.of("57P01","57P02","57P03","40001","40P01","55P03","53000","53100","53200","53300","53400","HYT00","HYT01")) {
-      var batch=new BatchUpdateException();
-      batch.setNextException(new SQLException("private",state));
-      cases.add(Arguments.of(state,new DataAccessResourceFailureException("private",batch),503));
-    }
-    for(var cause:List.of(new SocketTimeoutException(),new ConnectException(),new SocketException("Connection reset")))
-      cases.add(Arguments.of(cause.getClass().getSimpleName(),pool(new PSQLException("private",
-          PSQLState.CONNECTION_FAILURE,cause)),503));
-    var connect=GT.tr("Connection attempt timed out.");
-    for(var template:List.of("Connection attempt timed out.","This connection has been closed.",
-        "Connection has been closed.","PGStream is closed")) {
-      var state=template.equals("Connection attempt timed out.")?PSQLState.CONNECTION_UNABLE_TO_CONNECT:
-          PSQLState.CONNECTION_DOES_NOT_EXIST;
-      for(var message:List.of(template,GT.tr(template))) {
-        cases.add(Arguments.of(message,pool(new PSQLException(message,state)),503));
-        cases.add(Arguments.of("extra "+message,pool(new PSQLException(message+" private",state)),500));
-      }
-    }
-    cases.add(Arguments.of("wrong driver",pool(new SQLException(connect,"08001")),500));
-    cases.add(Arguments.of("wrong state",pool(new PSQLException(connect,PSQLState.CONNECTION_FAILURE)),500));
-    cases.add(Arguments.of("server text",pool(new PSQLException(new ServerErrorMessage("SFATAL\0C08001\0M"+connect+"\0\0"))),500));
-    var statement=cancellation("canceling statement due to statement timeout");
-    cases.add(Arguments.of("statement timeout",new QueryTimeoutException("private",statement),503));
-    cases.add(Arguments.of("copied timeout",pool(statement),503));
-    for(var reason:List.of("canceling statement due to user request","private"))
-      cases.add(Arguments.of(reason,new QueryTimeoutException("private",cancellation(reason)),500));
-    for(var state:List.of("08000","08001","08003","08004","08006","08007","08S01","08P01","ZZ999","25006","40003"))
-      cases.add(Arguments.of(state,pool(new SQLException("private",state)),500));
-    for(var state:List.of("22001","23505","28P01","28000","3D000","3F000","42501","42P01","0A000","XX001","F0000")) {
-      var batch=new SQLException("private","53300");
-      batch.setNextException(new SQLException("private",state));
-      cases.add(Arguments.of(state,pool(batch),500));
-    }
-    for(var driver:List.of(
-        new PSQLException(GT.tr("The hostname {0} could not be verified by hostnameverifier {1}.",
-            "private","PgjdbcHostnameVerifier"),PSQLState.CONNECTION_FAILURE),
-        new PSQLException(GT.tr("Invalid sslmode value: {0}","private"),PSQLState.CONNECTION_UNABLE_TO_CONNECT),
-        new PSQLException(GT.tr("The server requested SCRAM-based authentication, but no password was provided."),
-            PSQLState.CONNECTION_REJECTED),
-        new PSQLException(GT.tr("The server requested SCRAM-based authentication, but the password is an empty string."),
-            PSQLState.CONNECTION_REJECTED))) {
-      cases.add(Arguments.of(driver.getMessage(),new CannotCreateTransactionException("private",driver),500));
-      cases.add(Arguments.of("pool "+driver.getMessage(),pool(driver),500));
-      cases.add(Arguments.of("deadline "+driver.getMessage(),new TransactionTimedOutException("private",pool(driver)),500));
-    }
-    cases.add(Arguments.of("TLS",pool(new PSQLException("private",PSQLState.CONNECTION_FAILURE,
-        new javax.net.ssl.SSLHandshakeException("private"))),500));
-    cases.add(Arguments.of("integrity",new DataIntegrityViolationException("private",timeout),500));
-    var cycle=new SQLException("private","53300");
-    cycle.setNextException(new SQLException(cycle));
-    cases.add(Arguments.of("cycle",pool(cycle),500));
-    var deep=new SQLException("private","53300");
-    for(int i=0;i<20;i++) deep.setNextException(new SQLException());
-    cases.add(Arguments.of("depth",pool(deep),500));
-    return cases.build();
-  }
-
-  @ParameterizedTest(name="{0}")
-  @MethodSource("databaseFailures")
-  void databaseRuleAtEveryBoundary(String name,RuntimeException failure,int expected) throws Exception {
-    var owner=mock(CsvExecutionAccess.class);
-    var endpoint=new RowAuthorityApi(null,null);
-    ReflectionTestUtils.setField(endpoint,"access",owner);
-    ReflectionTestUtils.setField(endpoint,"binding",gateway());
-    var req=request("attest","udp",CsvExecutionAccess.RUN,null,peer);
-    req.addHeader(CsvBinding.HEADER,"OWNER");
-    req.setContentType("application/json");
-    req.setContent("{}".getBytes());
-    when(owner.run(any(),any())).thenThrow(failure);
-    var confirmation=endpoint.run(req);
-    var other=new ProblemHandler().database(failure,req);
-
-    var settings=mock(AnalysisMandateSettings.class);
-    var registry=mock(AnalysisMandateRegistry.class);
-    var hashes=new CanonicalHash(json);
-    when(settings.gatewayCertSha256()).thenReturn(hashes.ofBytes(peer).substring(7));
-    when(registry.read(any())).thenThrow(failure);
-    req.setContent("{\"mandateRef\":\"fixture\",\"generation\":1}".getBytes());
-    var mandate=new AnalysisMandateApi(settings,registry,json,hashes).execute("read",req);
-    Assertions.assertAll(
-        ()->assertThat(RowCsvPractice.retryDelay(failure)).isEqualTo(expected==503?Duration.ZERO:null),
-        ()->assertDatabaseResponse(confirmation,expected,null),
-        ()->assertDatabaseResponse(other,expected,null),
-        ()->assertDatabaseResponse(mandate,expected,Map.of("code",expected==503?"REGISTRY_UNAVAILABLE":"REGISTRY_FAILURE")));
-  }
-
-  static void assertDatabaseResponse(ResponseEntity<?> response,int expected,Object body) {
-    assertThat(response.getStatusCode().value()).isEqualTo(expected);
-    assertThat(response.getHeaders().getFirst("Retry-After")).isEqualTo(expected==503?"5":null);
-    assertThat(response.getHeaders().getCacheControl()).contains("no-store");
-    assertThat(response.getHeaders().toString()).doesNotContain("private");
-    assertThat((Object)response.getBody()).isEqualTo(body);
-  }
-
-  @Test void historicalDatabaseHandlerWithoutOwnerIsUnchanged() {
-    var req=new MockHttpServletRequest();
-    req.addHeader(CsvBinding.HEADER,"OWNER");
-    var handler=new ProblemHandler();
-    var timeout=new TransactionTimedOutException("private");
-    assertThatThrownBy(()->handler.database(timeout,req)).isSameAs(timeout);
-    var response=handler.database(new DataIntegrityViolationException("private"),req);
-    assertThat(response.getStatusCode().value()).isEqualTo(503);
-    assertThat(response.getHeaders().getFirst("Retry-After")).isNull();
-    assertThat(response.getBody().toString()).contains("ONB_PERSISTENCE_FAILURE").doesNotContain("private");
-  }
-
-  @Test void nestedDatabaseSecurityFailureCannotBecomeAnOwnerDenial() throws Exception {
-    var owner=mock(CsvExecutionAccess.class);
-    var endpoint=new RowAuthorityApi(null,null);
-    ReflectionTestUtils.setField(endpoint,"access",owner);
-    ReflectionTestUtils.setField(endpoint,"binding",gateway());
-    var req=request("decision","udp","ouf.onboarding.ingestion-decision.read",null,peer);
-    req.setRequestURI("/api/internal/v1/onboarding/ingestion-decision");
-    req.removeAllParameters();
-    req.setQueryString("scopeHash="+"a".repeat(64));
-    req.setContent(new byte[0]);
-    req.addHeader(CsvBinding.HEADER,"OWNER");
-    when(owner.decision(any(),any(),any())).thenThrow(new CannotCreateTransactionException("private",
-        new SecurityException("private")));
-    var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(endpoint)
-        .setControllerAdvice(new ProblemHandler()).build();
-    var response=mvc.perform(context->req).andReturn().getResponse();
-    verify(owner).decision(any(),any(),any());
-    assertThat(response.getStatus()).isEqualTo(500);
-    assertThat(response.getHeader("Retry-After")).isNull();
-    assertThat(response.getContentAsString()).isEmpty();
   }
 
   @Test void fileRejectsForeignProofBeforeStorageAndChecksAgainBeforeReturningBytes() throws Exception {

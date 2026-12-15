@@ -11,7 +11,8 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 @SpringBootTest(properties={"ouf.onboarding.row-model.csv-resume-initial-ms=3600000","spring.flyway.enabled=false","spring.sql.init.mode=never",
-    "ouf.onboarding.row-model.enabled=true","ouf.onboarding.row-model.v2-enabled=true"})
+    "ouf.onboarding.row-model.enabled=true","ouf.onboarding.row-model.v2-enabled=true",
+    "ouf.onboarding.row-control.csv-gateway-cert-sha256=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"})
 class RowCsvContextTest {
   @MockitoBean DataSource dataSource;
   @MockitoBean ProtectedLogExportWorker logExport;
