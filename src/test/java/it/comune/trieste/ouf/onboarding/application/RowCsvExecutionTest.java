@@ -162,6 +162,19 @@ class RowCsvExecutionTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(mode=org.junit.jupiter.params.provider.EnumSource.Mode.EXCLUDE,
+      names={"WKT_V1","GEOJSON_V1","VALUE_MAP_V1"})
+  void conceptNeedsMapOrListAtProposalAndCompilation(ValueReader reader) throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var leaf=proposal(v).put("reader",reader.name());
+    ((ObjectNode)leaf.get("target")).put("role","CONCEPT");
+    RowSchema.V2.part("leaf",leaf);
+    assertThatThrownBy(()->verifyProposal(v)).hasMessage("CSV_CONCEPT_REQUIRES_MAP_OR_LIST");
+    ((ObjectNode)v.at("/rounds/1/callback/model/plan/leaves/1")).setAll(leaf);
+    assertThatThrownBy(()->compilePlan(v,"sigla;titolo\nM01;SI\n")).hasMessage("CSV_CONCEPT_REQUIRES_MAP_OR_LIST");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings={"WKT_V1","GEOJSON_V1","UNKNOWN_V1"})
   void unavailableReaderRejectedAtProposal(String reader) throws Exception {
     var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
@@ -232,6 +245,9 @@ class RowCsvExecutionTest {
   void publishedMap(String reader) throws Exception {
     var v=mapFixture(reader);
     var plan=(ObjectNode)v.at("/rounds/1/callback/model/plan");
+    ((ObjectNode)v.at("/rounds/0/proposal/basis/plan")).set("valueMaps",plan.get("valueMaps").deepCopy());
+    proposal(v).setAll((ObjectNode)plan.at("/leaves/1"));
+    verifyProposal(v);
     var map=plan.at("/valueMaps/0");
     var leaf=(ObjectNode)plan.at("/leaves/1");
     String csv="sigla;titolo\nM01;B\nM02;R\n";
@@ -363,12 +379,7 @@ class RowCsvExecutionTest {
     assertThatThrownBy(()->compilePlan(v,csv)).hasMessage("RECORD_GROUP_REF");
   }
 
-  @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"TEXT_JOIN_V1","POINT_FROM_LAT_LON_V1"})
-  void constructorInputsAndNativeTypes(String kind) throws Exception {
-    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
-    var model=(ObjectNode)v.at("/rounds/1/callback/model");
-    var leaf=(ObjectNode)model.at("/plan/leaves/1");
+  private static ObjectNode constructor(ObjectNode leaf,String kind) {
     leaf.putArray("dependsOn").add("sigla");
     boolean point=kind.startsWith("POINT");
     var spec=leaf.putObject("constructor").put("constructorId",kind);
@@ -377,6 +388,39 @@ class RowCsvExecutionTest {
     var inputs=spec.putArray("inputs");
     inputs.addObject().put("role",point?"lat":"part").put("fieldName","titolo").put("reader",point?"DECIMAL_COMMA_V1":"TEXT_NFC_TRIM_V1");
     inputs.addObject().put("role",point?"lon":"part").put("fieldName","sigla").put("reader",point?"DECIMAL_DOT_V1":"IDENTITY");
+    return spec;
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"lat","lon"})
+  void pointNeedsBothRolesAtProposal(String role) throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var spec=constructor(proposal(v),"POINT_FROM_LAT_LON_V1");
+    for(var input:spec.get("inputs")) ((ObjectNode)input).put("role",role);
+    RowSchema.V2.part("leaf",proposal(v));
+    assertThatThrownBy(()->verifyProposal(v)).hasMessage("CSV_POINT_REQUIRES_LAT_LON");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"TEXT_JOIN_V1,true","TEXT_JOIN_V1,false",
+      "POINT_FROM_LAT_LON_V1,true","POINT_FROM_LAT_LON_V1,false"})
+  void constructorNeedsDistinctDeclaredInputsAtProposal(String kind,boolean duplicate) throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var leaf=proposal(v);
+    var spec=constructor(leaf,kind);
+    if(duplicate) ((ObjectNode)spec.at("/inputs/1")).put("fieldName","titolo");
+    else leaf.putArray("dependsOn");
+    RowSchema.V2.part("leaf",leaf);
+    assertThatThrownBy(()->verifyProposal(v)).hasMessage("CSV_CONSTRUCTOR_INPUTS");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"TEXT_JOIN_V1","POINT_FROM_LAT_LON_V1"})
+  void constructorInputsAndNativeTypes(String kind) throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var leaf=(ObjectNode)v.at("/rounds/1/callback/model/plan/leaves/1");
+    boolean point=kind.startsWith("POINT");
+    var spec=constructor(leaf,kind);
     proposal(v).putArray("dependsOn").add("sigla");
     proposal(v).set("constructor",spec.deepCopy());
     verifyProposal(v);

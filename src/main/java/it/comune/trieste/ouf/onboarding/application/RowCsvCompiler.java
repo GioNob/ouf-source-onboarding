@@ -75,11 +75,6 @@ final class RowCsvCompiler {
       if(leaf.has("nativeList") && !"LIST".equals(leaf.at("/nativeList/kind").asText())) datatype=ValueReader.DATATYPES.get("concept");
       if(leaf.has("constructor")) {
         var spec=leaf.required("constructor");
-        var expected=new HashSet<>(RowModel.strings(leaf.required("dependsOn")));
-        expected.add(field);
-        require("IDENTITY".equals(reader) && "PROPERTY".equals(leaf.at("/target/role").asText())
-            && !leaf.has("transformations") && !leaf.has("nativeList")
-            && RowModel.index(spec.required("inputs"),"fieldName").keySet().equals(expected),"CSV_CONSTRUCTOR");
         switch(spec.required("constructorId").asText()) {
           case "TEXT_JOIN_V1" -> datatype=ValueReader.DATATYPES.get("string");
           case "POINT_FROM_LAT_LON_V1" -> {
@@ -169,8 +164,27 @@ final class RowCsvCompiler {
   }
 
   static String leafDatatype(JsonNode leaf) {
-    for(var input:leaf.at("/constructor/inputs")) datatype(input.path("reader").asText());
-    return datatype(leaf.path("reader").asText());
+    String reader=leaf.path("reader").asText(),role=leaf.at("/target/role").asText();
+    String type=datatype(reader);
+    if("CONCEPT".equals(role))
+      require(leaf.has("nativeList") || "VALUE_MAP_V1".equals(reader) || "VALUE_MAP_V2".equals(reader),
+          "CSV_CONCEPT_REQUIRES_MAP_OR_LIST");
+    if(leaf.has("constructor")) {
+      require("IDENTITY".equals(reader) && "PROPERTY".equals(role)
+          && !leaf.has("transformations") && !leaf.has("nativeList"),"CSV_CONSTRUCTOR");
+      var expected=RowModel.strings(leaf.path("dependsOn"));
+      expected.add(leaf.path("field").asText());
+      var roles=new HashSet<String>();
+      for(var input:leaf.at("/constructor/inputs")) {
+        datatype(input.path("reader").asText());
+        require(expected.remove(input.path("fieldName").asText()),"CSV_CONSTRUCTOR_INPUTS");
+        roles.add(input.path("role").asText());
+      }
+      require(expected.isEmpty(),"CSV_CONSTRUCTOR_INPUTS");
+      if("POINT_FROM_LAT_LON_V1".equals(leaf.at("/constructor/constructorId").asText()))
+        require(roles.equals(Set.of("lat","lon")),"CSV_POINT_REQUIRES_LAT_LON");
+    }
+    return type;
   }
 
   static String datatype(String reader) {
