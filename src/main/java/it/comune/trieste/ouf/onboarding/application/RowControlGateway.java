@@ -178,12 +178,20 @@ final class RowControlGateway implements RowDelivery.Channel {
     return true;
   }
 
+  static String readKey(String operation,ObjectNode body) {
+    return switch (operation) {
+      case "CHECK" -> null;
+      case "DISTINCT" -> hash(body);
+      default -> throw new IllegalArgumentException("ROW_ROUTE");
+    };
+  }
+
   ObjectNode check(String tenant,String source,String recipient,String operation,ObjectNode body) {
     require(Set.of("CHECK","DISTINCT").contains(operation),"ROW_ROUTE");
     var key=new Key(tenant,source,"ONBOARDING",recipient,operation);
     var route=Objects.requireNonNull(routes.get(key));
     return recovery.fetch(tenant,"row-model:"+recipient,operation+":"+hash(JSON.valueToTree(source)),()->{
-      try { return send(route,route.post,hash(body),body,MAX_BYTES,MAX_BYTES,()->true); }
+      try { return send(route,route.post,readKey(operation,body),body,MAX_BYTES,MAX_BYTES,()->true); }
       catch (RowDelivery.Transient e) {
         throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
       } catch (RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
@@ -218,10 +226,11 @@ final class RowControlGateway implements RowDelivery.Channel {
         require(raw.length<=16384 && token.matches("[A-Za-z0-9._~+/-]+=*"),"ROW_CREDENTIAL");
       }
       verifyToken(decoder.decode(token),route,issuer,audience);
-      var request=HttpRequest.newBuilder(url).timeout(Duration.ofSeconds(12))
+      var builder=HttpRequest.newBuilder(url).timeout(Duration.ofSeconds(12))
           .header("Accept","application/json").header("Content-Type","application/json")
-          .header("Authorization","Bearer "+token).header("Idempotency-Key",id)
-          .POST(HttpRequest.BodyPublishers.ofByteArray(bytesOut)).build();
+          .header("Authorization","Bearer "+token);
+      if (id!=null) builder.header("Idempotency-Key",id);
+      var request=builder.POST(HttpRequest.BodyPublishers.ofByteArray(bytesOut)).build();
       if (!valid.getAsBoolean()) throw new SecurityException();
       var response=route.http.send(request,HttpResponse.BodyHandlers.ofInputStream());
       try (var in=response.body()) {

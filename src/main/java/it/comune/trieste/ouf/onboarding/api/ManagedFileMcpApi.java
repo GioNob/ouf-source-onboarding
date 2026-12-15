@@ -31,6 +31,8 @@ public class ManagedFileMcpApi {
   public record CreateDraft(UUID assetId,UUID profileId,String sourceId,String name,String owner,String targetClassIri,
       List<String> semanticRefs,List<String> sourceObjectKeyFields,List<ManagedFileApi.FieldDecision> fields,String layer,JsonNode category,List<Map<String,Object>> compositions,
       List<SemanticBinding> semanticBindings,SourceUnitProfiles.Reference unitProfileRef){}
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private it.comune.trieste.ouf.onboarding.application.RowCsvPractice csv;
   private final PermissionDelegationVerifier receipts;
   private final ManagedFileService files;
   private final ManagedFileChatHandoff handoffs;
@@ -187,6 +189,10 @@ public class ManagedFileMcpApi {
     var delegated=receipts.verifyManagedFile(request.getHeader("X-OUF-Managed-File-Receipt"),request.getRequestURI(),cap,raw);
     try {
       JsonNode envelope=json.readTree(raw),args=envelope.required("Arguments");
+      if (csv!=null && args.has("contract")) {
+        var strict=it.comune.trieste.ouf.onboarding.application.RowModelService.request(raw);
+        return csv.open(delegated.principal(),strict.required("Arguments"),strict.required("CorrelationID").asText());
+      }
       Set<String> allowed=Set.of("assetId","profileId","sourceId","name","owner","targetClassIri","semanticRefs","sourceObjectKeyFields","fields","layer","category","compositions","semanticBindings","unitProfileRef");
       if(!args.isObject()||args.size()>allowed.size())throw new IllegalArgumentException("invalid draft arguments");
       for(var names=args.fieldNames();names.hasNext();)if(!allowed.contains(names.next()))throw new IllegalArgumentException("invalid draft arguments");

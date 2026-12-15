@@ -1,5 +1,23 @@
 [
   {
+    "ownerRef": "semantic",
+    "descriptor": {
+      "capabilityId": "ouf.semantic.row-model.assess",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.semantic.row-model.assess",
+      "allowedActors": ["SERVICE"]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.onboarding.row-model.pin.read",
+      "operation": "READ",
+      "requiredScope": "ouf.onboarding.row-model.pin.read",
+      "allowedActors": ["SERVICE"]
+    }
+  },
+  {
     "ownerRef": "onboarding",
     "descriptor": {
       "capabilityId": "ouf.onboarding.row-model.evidence.read",

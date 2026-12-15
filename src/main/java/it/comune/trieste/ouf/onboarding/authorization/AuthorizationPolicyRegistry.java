@@ -21,6 +21,8 @@ public class AuthorizationPolicyRegistry {
   private final CanonicalHash canonicalHash;
   @org.springframework.beans.factory.annotation.Autowired(required=false)
   private RowAuthority rowOwner;
+  @org.springframework.beans.factory.annotation.Autowired
+  private CsvDraftRule csvRule;
 
   public AuthorizationPolicyRegistry(JdbcClient db, ObjectMapper json, CanonicalHash canonicalHash) {
     this.db = db;
@@ -108,6 +110,18 @@ public class AuthorizationPolicyRegistry {
     return evaluate(principal, resource, capabilityId, operation, now, null);
   }
 
+  @Transactional
+  public void requireCsv(PrincipalContext actor,String source,String capability) {
+    if (actor.actorType()!=PrincipalContext.ActorType.SERVICE || !actor.scopes().equals(java.util.Set.of(capability)))
+      throw new SecurityException();
+    // Serialize the final decision with activation, including revocation, until the caller commits.
+    db.sql("select version from ouf_authorization.active_policy_bundle where singleton_key for share")
+        .query(Long.class).optional().orElseThrow(SecurityException::new);
+    var resource=CsvDraftRule.resource(actor.tenantId(),source,capability);
+    var decision=evaluate(actor,resource,capability,capability.endsWith(".read")?"READ":"COMMAND",Instant.now(),null,true);
+    if (!decision.allowed()) throw new SecurityException();
+  }
+
   // The caller applies the denial after this independent audit transaction commits.
   @Transactional(propagation=org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
   public AuthorizationDecision authorizeMappingRead(PrincipalContext principal, ResourceContext resource, String ref) {
@@ -175,8 +189,14 @@ public class AuthorizationPolicyRegistry {
 
   private AuthorizationDecision evaluate(PrincipalContext principal, ResourceContext resource,
       String capabilityId, String operation, Instant now, String ref) {
+    return evaluate(principal,resource,capabilityId,operation,now,ref,false);
+  }
+
+  private AuthorizationDecision evaluate(PrincipalContext principal, ResourceContext resource,
+      String capabilityId, String operation, Instant now, String ref,boolean csv) {
     ActiveBundle pointer = active().orElseThrow(() -> new IllegalStateException("no active policy bundle"));
     PolicyBundle bundle = load(pointer.bundleId(), pointer.version());
+    if (csv) bundle=csvRule.scoped(bundle,principal.tenantId());
     AuthorizationDecision decision = AuthorizationPolicy.evaluate(bundle, principal, resource, capabilityId, operation, now);
     String source=resource.attributes().get("sourceRef");
     RowAuthority.ReadProof proof=null;

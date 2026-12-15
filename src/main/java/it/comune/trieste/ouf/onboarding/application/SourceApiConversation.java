@@ -672,7 +672,7 @@ public class SourceApiConversation {
   }
 
   void lock(String scope) {
-    db.sql("select pg_advisory_xact_lock(hashtextextended(:k,0))").param("k", "api-conversation:" + scope).query().singleRow();
+    ConversationLock.acquire(db,scope);
   }
 
   void lockCommand(PrincipalContext p, UUID key) { lock(p.tenantId() + ":" + p.subjectId() + ":" + key); }

@@ -26,6 +26,8 @@ public class ManagedOnboardingReviewService {
   private org.springframework.beans.factory.ObjectProvider<RowPublication> publications;
   private RowPublication rowPublication(){return publications==null?null:publications.getIfAvailable();}
   private final JdbcClient db;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private RowCsvPractice csv;
   private final OnboardingService onboarding;
   private final ManagedFileService files;
   @org.springframework.beans.factory.annotation.Autowired private SourceApiService apiSources;
@@ -115,6 +117,10 @@ public class ManagedOnboardingReviewService {
         ||request.expectedVersion()<0||request.expectedVersion()>9007199254740991L)
       throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_REQUEST_INVALID");
     url(request.onboardingVersionId()); // Validate delivery configuration before any mutation.
+    if (csv!=null && csv.contains(request.onboardingVersionId())) {
+      requireManagedOwner(p,request.sourceId());
+      return csv.prepare(p,request,hashes.of(request));
+    }
     var originalPin=request.unitProfileRef();
     var binding=request.rowModelBinding();
     if(binding!=null && (rowPublication()==null || request.candidateAction()!=null || originalPin==null
@@ -624,6 +630,7 @@ public class ManagedOnboardingReviewService {
   @Transactional(isolation=Isolation.REPEATABLE_READ)
   public Map<String,Object> read(PrincipalContext p,String source,UUID version,String ifObservationVersion){
     authorize(p,READ,"READ",source,version);
+    if (csv!=null && csv.contains(version)) return csv.read(p,source,version);
     return readAuthorized(p,source,version,ifObservationVersion);
   }
 
@@ -832,7 +839,19 @@ public class ManagedOnboardingReviewService {
     authorize(p,"ouf.onboarding.configuration.write","COMMAND",String.valueOf(review.get("source_id")),(UUID)review.get("onboarding_version_id"));
     return review;
   }
+  private UUID csvReview(PrincipalContext p,UUID challenge) {
+    if (csv==null) return null;
+    UUID id=csv.challenge(p.tenantId(),challenge).orElse(null);
+    if (id!=null) {
+      String source=db.sql("select source_id from ouf_onboarding.csv_practice where practice_id=:p").param("p",id)
+          .query(String.class).single();
+      authorize(p,"ouf.onboarding.configuration.write","COMMAND",source,id);
+    }
+    return id;
+  }
   public Map<String,Object> humanCard(PrincipalContext p,UUID challenge){
+    UUID id=csvReview(p,challenge);
+    if (id!=null) return csv.card(p,challenge,id);
     var checked=humanReview(p,challenge);
     var prior=onboarding.version((String)checked.get("source_id"),(UUID)checked.get("onboarding_version_id"));
     if(Set.of("IN_REVIEW","APPROVED").contains(prior.get("state")))
@@ -1212,6 +1231,8 @@ public class ManagedOnboardingReviewService {
     if(!Set.of("confirm","reject","changes","activate").contains(action)||decision==null
         ||(!"changes".equals(action)&&decision.reviewFeedback()!=null))
       throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_ACTION_INVALID");
+    UUID practice=csvReview(p,challenge);
+    if (practice!=null) return csv.decide(p,challenge,practice,action,decision,authentication);
     if ("confirm".equals(action)) {
       var review=humanReview(p,challenge);
       verifyRowRelease(p,ManagedReviewSnapshot.object(onboarding.version((String)review.get("source_id"),

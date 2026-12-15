@@ -1,0 +1,119 @@
+package it.comune.trieste.ouf.onboarding.api;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import it.comune.trieste.ouf.authorization.*;
+import it.comune.trieste.ouf.onboarding.application.*;
+import java.nio.file.*;
+import java.security.*;
+import java.security.cert.X509Certificate;
+import java.time.Instant;
+import java.util.*;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import org.junit.jupiter.api.*;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.test.util.ReflectionTestUtils;
+
+class RowCsvBoundaryTest {
+  final ObjectMapper json=new ObjectMapper();
+  final RowCsvPractice csv=mock(RowCsvPractice.class);
+  final RowModelService service=mock(RowModelService.class);
+  final UUID profile=UUID.randomUUID();
+  final String path="/api/internal/v2/onboarding/row-model/";
+  final String query="profileId="+profile+"&profileVersion=1";
+  final String issuer="https://issuer.invalid", pin=RowCsvPractice.PIN;
+  final byte[] peer={1,2,3};
+  final String key="ab".repeat(32);
+  RowModelApi api;
+
+  @BeforeEach void setup() throws Exception {
+    Path fixture=Files.createTempFile(Path.of("target"),"receipt-",".fixture");
+    try {
+      Files.writeString(fixture,key);
+      api=new RowModelApi(new PermissionDelegationVerifier(json,fixture.toString(),issuer,"gateway","mcp"),service);
+    } finally { Files.deleteIfExists(fixture); }
+    ReflectionTestUtils.setField(api,"csv",csv);
+    ReflectionTestUtils.setField(api,"gatewayCert",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(peer)));
+    ReflectionTestUtils.setField(api,"mcp","mcp");
+    when(csv.pin(any(),any(),eq(profile),eq(1))).thenReturn(json.createObjectNode());
+    when(csv.source(any(),any(),eq(profile),eq(1))).thenReturn(json.createObjectNode());
+  }
+  @AfterEach void clear() { SecurityContextHolder.clearContext(); }
+
+  MockHttpServletRequest request(String route,String client,String scope,String claim,byte[] certificate) throws Exception {
+    var jwt=Jwt.withTokenValue("fixture").header("alg","RS256").issuer(issuer).audience(List.of("gateway"))
+        .subject("worker").expiresAt(Instant.now().plusSeconds(120)).claim("acr","1").claim("tenant_id","tenant")
+        .claim("ouf_actor_type","SERVICE").claim("scope",scope).claim("client_id",client);
+    if (claim!=null) jwt.claim("source_id",claim);
+    var auth=new IamSecurityConfiguration().trustedJwtAuthenticationConverter("gateway","ouf_actor_type").convert(jwt.build());
+    SecurityContextHolder.getContext().setAuthentication(auth);
+    var r=new MockHttpServletRequest(route.equals("attest")?"POST":"GET",path+route);
+    r.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL,auth.getPrincipal());
+    var cert=mock(X509Certificate.class);
+    when(cert.getEncoded()).thenReturn(certificate);
+    r.setSecure(true);
+    r.setAttribute("jakarta.servlet.request.X509Certificate",new X509Certificate[]{cert});
+    if (route.equals("attest")) {
+      var body=json.createObjectNode().put("analysisId",UUID.randomUUID().toString()).put("practiceRef",UUID.randomUUID().toString())
+          .put("generation","g").put("expectedVersion",1);
+      body.putObject("manifest");
+      body.putObject("model").put("contract","ouf.row-model.v2").putObject("source").put("mode","SCHEMA").put("sourceId","a");
+      r.setContent(json.writeValueAsBytes(body));
+    } else {
+      r.setQueryString(query);
+      r.addParameter("profileId",profile.toString());
+      r.addParameter("profileVersion","1");
+    }
+    return r;
+  }
+
+  String proof(String target) throws Exception {
+    var now=Instant.now().getEpochSecond();
+    var receipt=new PermissionDelegationVerifier.Receipt(1,"source-api-owner","GET",target,
+        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest()),pin,now,now+30,
+        issuer,"gateway","mcp","owner","tenant","1","",pin,null);
+    var encoder=Base64.getUrlEncoder().withoutPadding();
+    var body=encoder.encodeToString(json.writeValueAsBytes(receipt));
+    var mac=Mac.getInstance("HmacSHA256");
+    mac.init(new SecretKeySpec(key.getBytes(),"HmacSHA256"));
+    return body+"."+encoder.encodeToString(mac.doFinal(("ouf-source-api-owner-v1."+body).getBytes()));
+  }
+
+  @Test void noClaimOnlyForCsv() throws Exception {
+    assertThat(api.pin(request("pin","semantic",pin,null,peer)).getStatusCode().value()).isEqualTo(200);
+  }
+
+  @Test void apiStillRequiresClaimBeforeDispatch() {
+    for (String claim:new String[]{null,"b"})
+      assertThatThrownBy(()->api.attest(request("attest","semantic",RowModelService.ATTEST,claim,peer)))
+          .isInstanceOf(SecurityException.class);
+    verifyNoInteractions(service);
+  }
+
+  @Test void rejectsWrongPeerExtraScopeAndSourceClaim() {
+    assertThatThrownBy(()->api.pin(request("pin","semantic",pin,null,new byte[]{9}))).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->api.pin(request("pin","semantic",pin+" extra",null,peer))).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->api.pin(request("pin","semantic",pin,"a",peer))).isInstanceOf(SecurityException.class);
+    verifyNoInteractions(csv);
+  }
+
+  @Test void ownerReceiptBindsMethodPathAndBothSelectors() throws Exception {
+    for (String route:List.of("pin","source")) {
+      var r=request(route,"mcp",pin,null,peer);
+      r.addHeader(SourceApiMcpApi.HEADER,proof(path+route+"?"+query));
+      assertThat((route.equals("pin")?api.pin(r):api.source(r)).getStatusCode().value()).isEqualTo(200);
+    }
+    for (String target:List.of("pin?"+query,"source?"+query+"0","source?"+query.replace(profile.toString(),UUID.randomUUID().toString()))) {
+      var r=request("source","mcp",pin,null,peer);
+      r.addHeader(SourceApiMcpApi.HEADER,proof(path+target));
+      assertThatThrownBy(()->api.source(r)).isInstanceOf(SecurityException.class);
+    }
+    assertThatThrownBy(()->api.source(request("source","mcp",pin,null,peer))).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->api.source(request("source","semantic",pin,null,peer))).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->api.pin(request("pin","mcp",pin,null,peer))).isInstanceOf(SecurityException.class);
+  }
+}

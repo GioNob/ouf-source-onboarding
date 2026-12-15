@@ -7,7 +7,7 @@ import java.nio.charset.*;
 import org.apache.commons.csv.*;
 
 final class CsvFormatAdapter implements ManagedFileFormatAdapter {
-  @Override public Profile profile(byte[] bytes) {
+  static String decode(byte[] bytes) {
     String text;
     try {
       text=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
@@ -15,9 +15,18 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
     } catch(CharacterCodingException e) {throw new IllegalArgumentException("CSV must be valid UTF-8 text",e);}
     if(text.startsWith("\uFEFF"))text=text.substring(1);
     if(text.indexOf('\u0000')>=0)throw new IllegalArgumentException("CSV must be UTF-8 text");
-    char separator=delimiter(text);
-    CSVFormat format=CSVFormat.RFC4180.builder().setDelimiter(separator).setHeader()
+    return text;
+  }
+
+  static CSVFormat format(String delimiter,char quote) {
+    return CSVFormat.RFC4180.builder().setDelimiter(delimiter).setQuote(quote).setHeader()
         .setSkipHeaderRecord(true).setDuplicateHeaderMode(DuplicateHeaderMode.ALLOW_ALL).get();
+  }
+
+  @Override public Profile profile(byte[] bytes) {
+    String text=decode(bytes);
+    char separator=delimiter(text);
+    CSVFormat format=format(String.valueOf(separator),'"');
     // validateHeaders rejects duplicates with the retained, data-free profiling diagnostic.
     try(CSVParser parser=CSVParser.parse(text,format)) {
       List<String> headers=parser.getHeaderNames();validateHeaders(headers);
@@ -28,9 +37,10 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
       for(CSVRecord record:parser) {
         if(rows>=MAX_ROWS)throw new IllegalArgumentException("row limit exceeded");
         if(record.size()>headers.size())throw new IllegalArgumentException("CSV row exceeds declared headers");
+        if(!record.isConsistent())throw new IllegalArgumentException("CSV row shorter than declared headers");
         Map<String,String> example=rows<5?new LinkedHashMap<>():null;
         for(int c=0;c<headers.size();c++) {
-          String raw=record.isSet(c)?record.get(c):"";
+          String raw=record.get(c);
           maxCellChars=Math.max(maxCellChars,raw.length());
           String value=CellWhitespace.trim(raw);
           if(value.isEmpty())nullable[c]=true;
@@ -56,5 +66,33 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
           Map.of(FLAT_PROFILE,values));
     } catch(IOException e) {throw new IllegalArgumentException("invalid CSV",e);}
   }
-  private static char delimiter(String text){String first=text.lines().findFirst().orElse("");long comma=first.chars().filter(c->c==',').count(),semicolon=first.chars().filter(c->c==';').count();return semicolon>comma?';':',';}
+  // Count only outside quoted fields of the first logical record. An escaped
+  // quote toggles twice, so it leaves the quoted state unchanged.
+  private static char delimiter(String text) {
+    int comma=0,semicolon=0;
+    boolean quoted=false;
+    for(int i=0;i<text.length();i++) {
+      char c=text.charAt(i);
+      if(c=='"') quoted=!quoted;
+      else if(!quoted) {
+        if(c=='\r'||c=='\n')break;
+        if(c==',')comma++;
+        if(c==';')semicolon++;
+      }
+    }
+    char preferred=semicolon>comma?';':',';
+    // Preserve the usual tie break. Only a second real candidate can replace
+    // an inconsistent one. The profile loop validates every selected record.
+    if(comma>0 && semicolon>0 && !consistent(text,preferred))
+      return preferred==','?';':',';
+    return preferred;
+  }
+
+  private static boolean consistent(String text,char delimiter) {
+    try(var parser=CSVParser.parse(text,format(String.valueOf(delimiter),'"'))) {
+      int count=0;
+      for(var row:parser) if(++count>MAX_ROWS || !row.isConsistent())return false;
+      return true;
+    } catch(IOException|UncheckedIOException|IllegalArgumentException malformed) {return false;}
+  }
 }

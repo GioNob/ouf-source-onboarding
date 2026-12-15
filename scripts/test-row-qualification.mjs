@@ -54,10 +54,77 @@ for (const v of [1,2]) {
   }
 }
 
-const mapping=fixture('esempi/bundle-attesa');
-const {model}=fixture('casi-riferimento/attesa');
 const manifest=fixture('catalogo');
 const contracts=['ouf.row-model.v2','ouf.mapping-bundle.v1','ouf.lot-outcome.v1'];
+// CSV steps 1–2. Semantic responses and UUIDs are synthetic. Java verifies
+// the source, both proposals, every evidence page and both callback models.
+{
+  const {input:{csv},model}=fixture('casi-riferimento/csv');
+  const {source,analysisId,contract,catalog,tenant}=model;
+  const {sourceId,unitProfileRef,observed:{fileHash}}=source;
+  assert.equal(sha(csv),fileHash);
+  const id=n=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
+  const practiceRef=id(1), assetId=id(2), batchId='a'.repeat(64), profileHash=H(source);
+  const create={commandKey:id(3),assetId,contract,unitProfileRef};
+  const done=(reasonCode,userMessage)=>({contract:'ouf.next-step.v1',action:'DONE',reasonCode,userMessage,outcome:'SUCCEEDED'});
+  const opened={sourceId,onboardingVersionId:practiceRef,version:1,state:'DRAFT',profileHash,
+    next:done('ROW_DRAFT_OPEN','Pratica aperta. Avvia la verifica della tabella.')};
+  const generation='synthetic:release';
+  const pin={tenant,sourceId,practiceRef,assetId,unitProfileRef,profileHash,fileHash,contracts,catalog,generation,
+    version:1,state:'ACTIVE',eligibleFrom:'2026-01-15T08:00:00Z',classifications:[],sharedLists:[],points:[]};
+  const start={mode:'BATCH_V1',commandKey:id(4),assetId,tableDiscoveryVersion:1,unitProfileRef};
+  const [header,...data]=csv.trimEnd().split('\n').map(line=>line.split(source.projection.delimiter));
+  const rounds=[];
+  const group=model.plan.groups[0], field=group.key[0];
+  const reviewFeedback=[{section:'IDENTITY',target:group.id,comment:'Precisare se la chiave è stabile tra lotti.'}];
+  for (const i of [0,1]) {
+    const plan=structuredClone(model.plan);
+    if(i){
+      plan.groups[0].reason='Univocità osservata nel solo lotto corrente.';
+      plan.change={event:'CHANGES_REQUESTED',channel:'THS',kind:'ERROR',fields:[field],
+        question:reviewFeedback[0].comment,answer:plan.groups[0].reason,source:'ths:review:'+id(8),
+        previousRevision:1,previousBasisHash:H(rounds[0].proposal.basis),recheck:[...header].sort(),newCollisions:[]};
+    }
+    const basis={contract,tenant,source,catalog,analysisId,revision:i+1,evidence:[model.evidence[0]],plan};
+    const proposal={practiceRef,analysisId,batchId,expectedVersion:1+4*i,commandKey:id(5+i),basis};
+    const expectedVersion=proposal.expectedVersion+1;
+    const assessment={practiceRef,analysisId,expectedVersion,basis};
+    const pages=data.map((row,offset)=>({
+      request:{practiceRef,analysisId,expectedVersion,profileHash,offset,limit:1},
+      response:{profileHash,offset,columns:Object.fromEntries(header.map((k,j)=>[k,[row[j]||null]])),
+        nextOffset:offset+1<data.length?offset+1:null}
+    }));
+    const result={status:'PASS',binding:{basisHash:H(basis),profileHash,planHash:H(plan)},
+      rules:model.result.rules.map(rule=>({...rule,proof:[model.evidence[0].id]}))};
+    const callback={practiceRef,analysisId,expectedVersion,model:{...basis,result},manifest,generation};
+    const receipt={version:expectedVersion+1,state:'PASS',receiptRef:id(10+i),
+      next:done('ROW_MODEL_RECORDED','Verifica registrata.')};
+    const prepare={sourceId,onboardingVersionId:practiceRef,expectedVersion:receipt.version,commandKey:id(12+i),
+      unitProfileRef,rowModelBinding:{contract,batchId,analysisId}};
+    rounds.push({proposal,assessment,pages,callback,receipt,prepare});
+  }
+  // Same name-based UUIDs as UUID.nameUUIDFromBytes(canonical(iri)) in the Java fixture.
+  function revision(iri) {
+    const bytes=createHash('md5').update(canonical(iri)).digest();
+    bytes[6]=(bytes[6]&15)|48;
+    bytes[8]=(bytes[8]&63)|128;
+    const hex=bytes.toString('hex');
+    return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
+  }
+  const classes=[...new Set(Object.values(model.plan.roots))].sort();
+  const properties=[...new Set(model.plan.leaves.filter(l=>l.action==='INCLUDE').map(l=>l.target.propertyIri))].sort();
+  const terms={catalog,generation,terms:[...classes,...properties].sort().map(semanticId=>({
+    semanticId,semanticVersion:'1.0.0',revisionId:revision(semanticId),publicationSetId:catalog.publicationSetId,
+    artifactType:classes.includes(semanticId)?'CLASS':'PROPERTY'
+  }))};
+  const configuration={semanticMapping:{targetClasses:classes.map(classIri=>({classIri})),
+    propertyMappings:properties.map(targetPropertyIri=>({targetPropertyIri}))},semanticReferenceBindings:terms.terms};
+  const changes={configurationHash:H({pin,configuration,model:rounds[0].callback.model,receiptRef:rounds[0].receipt.receiptRef,
+    batchId}),expectedVersion:4,reviewFeedback};
+  check('csv-practice',{csv,create,opened,pin,start,rounds,terms,changes});
+}
+const mapping=fixture('esempi/bundle-attesa');
+const {model}=fixture('casi-riferimento/attesa');
 const {sourceId,typeCode,bundleVersion,tenant}=mapping.scope;
 const bundleId=mapping.scope.bundleRef.split(':')[0];
 const {sourceSchemaRef:schemaRef,unitProfileRef}=mapping.source;

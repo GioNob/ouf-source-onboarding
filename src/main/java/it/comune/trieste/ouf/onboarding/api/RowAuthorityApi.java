@@ -37,7 +37,7 @@ class RowAuthorityApi {
         .body(decisions.answer(principal(request).context(),producer,values[0],source()));
   }
 
-  private static String source() {
+  static String source() {
     var auth=org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
     if (!(auth instanceof IamSecurityConfiguration.TrustedJwtAuthenticationToken token)
         || !(token.jwt().getClaims().get("source_id") instanceof String value) || value.isBlank())

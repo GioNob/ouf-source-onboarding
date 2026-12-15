@@ -122,6 +122,7 @@ public class AnalysisMandateApi {
       parser.enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
       com.fasterxml.jackson.databind.JsonNode tree = json.readTree(parser);
       if (tree == null || !tree.isObject()
+          || tree.has("tableDiscoveryVersion") && !tree.path("tableDiscoveryVersion").isInt()
           || tree.has("discoveryKind") && !tree.path("discoveryKind").isTextual()
           || tree.has("discoveryVersion") && !tree.path("discoveryVersion").isInt())
         throw new IOException("Invalid mandate fields");

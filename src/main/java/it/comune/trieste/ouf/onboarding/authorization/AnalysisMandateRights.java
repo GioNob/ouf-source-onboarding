@@ -79,6 +79,7 @@ class AnalysisMandateRights {
     query.put("profileId", binding.profileId());
     query.put("schemaHash", binding.schemaHash());
     if (binding.unitProfileRef() != null) query.put("unitProfileRef", binding.unitProfileRef());
+    if (binding.tableDiscoveryVersion()!=null) query.put("tableDiscoveryVersion",binding.tableDiscoveryVersion());
     if (binding.discoveryKind() != null) {
       query.put("discoveryKind", binding.discoveryKind());
       query.put("discoveryVersion", binding.discoveryVersion());
@@ -181,7 +182,7 @@ class AnalysisMandateRights {
 
   static String text(JsonNode value, String field) { return value.path(field).textValue(); }
 
-  static Snapshot snapshot(Evidence proof, CanonicalHash hashes) {
+  static Snapshot snapshot(Evidence proof, CanonicalHash hashes, List<String> operations) {
     var value = proof.value();
     require(value.path("active").booleanValue(), PRINCIPAL_INACTIVE);
     require(value.path("allowed").booleanValue(), CURRENT_RIGHTS_DENIED);
@@ -198,8 +199,8 @@ class AnalysisMandateRights {
     var scopes = scopeText.isBlank() ? List.<String>of() : List.of(scopeText.trim().split(" +"));
     var grantNodes = value.path("grants");
     var grants = new LinkedHashMap<String, String>();
-    require(grantNodes.isObject() && grantNodes.size() == OPERATIONS.size(), RIGHTS_EVIDENCE_INVALID);
-    for (String operation : OPERATIONS) {
+    require(grantNodes.isObject() && grantNodes.size() == operations.size(), RIGHTS_EVIDENCE_INVALID);
+    for (String operation : operations) {
       String grant = text(grantNodes, operation);
       require(hash(grant), RIGHTS_EVIDENCE_INVALID);
       grants.put(operation, grant);

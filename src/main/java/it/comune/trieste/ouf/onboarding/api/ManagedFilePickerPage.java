@@ -44,14 +44,18 @@ public class ManagedFilePickerPage {
   private final ManagedFileChatHandoff handoffs;
 
   public ManagedFilePickerPage(@Value("${ouf.managed-file-picker.gateway-upload-url}") String url,
+      @Value("${ouf.managed-file-picker.internal-network:false}") boolean internalNetwork,
       OAuth2AuthorizedClientService clients, TrustedActorResolver actors, ObjectMapper json,
       ManagedFileChatHandoff handoffs, ManagedFileContentInspector inspector) {
     this.inspector = inspector;
     this.uploadUrl = URI.create(url);
-    if (!"/api/managed-sources/v1/files".equals(uploadUrl.getPath()) || uploadUrl.getRawQuery() != null
-        || uploadUrl.getRawFragment() != null || uploadUrl.getUserInfo() != null
-        || !("http".equals(uploadUrl.getScheme()) && "ouf-apisix".equals(uploadUrl.getHost()) && uploadUrl.getPort() == 9080))
-      throw new IllegalArgumentException("picker must call the exact governed Gateway upload binding");
+    String host=uploadUrl.getHost();
+    boolean legacy=internalNetwork && "ouf-apisix".equals(host) && uploadUrl.getPort()==9080;
+    if (host==null || uploadUrl.getRawUserInfo()!=null || uploadUrl.getRawQuery()!=null || uploadUrl.getRawFragment()!=null
+        || !"/api/managed-sources/v1/files".equals(uploadUrl.getRawPath())
+        || !("https".equals(uploadUrl.getScheme()) || "http".equals(uploadUrl.getScheme())
+            && (legacy || java.util.Set.of("localhost","127.0.0.1").contains(host))))
+      throw new IllegalArgumentException("PICKER_GATEWAY_UPLOAD_INVALID");
     this.clients = clients;
     this.actors = actors;
     this.json = json;

@@ -83,3 +83,41 @@ V61 è additiva. La disabilitazione della fonte e la revoca della versione alime
 Prima del ritorno fermare nuovi avvii, drenare o isolare pratiche, candidati, pubblicazioni e code v2, escludere l’accesso dei predecessori e conservare insieme V59–V61, storico, ricevute, budget e checkpoint. Verificare su copia popolata la lettura e scrittura del predecessore, poi il ritorno alla versione aggiornata e la riconciliazione. Evitare rollback distruttivi. RowV2MigrationUpgradeTest esercita scritture compatibili dopo la migrazione. Occorre anche la prova con l’immagine reale.
 
 Le verifiche Node controllano impronte e simulazioni. Restano da qualificare Java 21, PostgreSQL, rete privata, parità delle regole MCP, IAM, THS, revoche durante le attese, deduplica remota, isolamento sotto carico, ripresa dopo interruzioni prolungate, installazione del profilo U e riserva I prima del run, p99 integrato e D-080 operativo. Rispettare D-129 e il solo perimetro D-131 prima di V.
+
+## Pratica CSV dinamica
+
+Con entrambi gli interruttori row-model attivi, la versione nativa resta DRAFT e non è eseguibile. La testa della pratica è la riga di `csv_transition` alla versione `lock_version`. In `RowCsvPractice`, `Phase.check` ammette gli archi e `advance` è il solo punto di scrittura. Ogni arco consuma una versione con confronto atomico. Il pin e la revisione hanno contatori distinti.
+
+| Da | A | Chi esegue e con quali condizioni |
+|---|---|---|
+| Apertura | DRAFT | Il titolare via MCP crea la pratica alla versione 1, revisione 0, e congela il documento source. |
+| DRAFT, BLOCKED, STALE, CHANGES_REQUESTED | VERIFYING | Il titolare via MCP propone la revisione successiva sul pin corrente. Solo da CHANGES_REQUESTED è obbligatorio e ammesso plan.change, con risposta e riesame delle dipendenze in entrambe le revisioni. |
+| VERIFYING | PASS o BLOCKED | Semantic attesta la stessa base e generazione. Onboarding verifica il risultato e registra la ricevuta. PASS richiede anche tutte le evidenze e chiavi valide. |
+| PASS | IN_REVIEW | Su richiesta del titolare via MCP, Onboarding prepara la challenge con i termini pubblicati della release. |
+| IN_REVIEW | IN_REVIEW | Il titolare via MCP rinnova una challenge scaduta. Sostituzione atomica con nuovi identificativo e versione, a parità di ricevuta e termini. |
+| IN_REVIEW | CHANGES_REQUESTED, REJECTED o APPROVED | Soltanto il titolare HUMAN nella THS con scheda corrente e permesso attivo può chiedere modifiche, rifiutare o confermare. Il commento alla segnalazione è facoltativo. |
+| Ogni fase con pin tranne REJECTED e APPROVED | STALE | Su notifica autenticata di cambio release, Onboarding aggiorna il pin, invalida l’eventuale challenge e conserva lo storico. Vale anche da STALE per una nuova generazione. |
+
+REJECTED è terminale. APPROVED conclude la revisione CSV. La revoca nativa impedisce di utilizzare la pratica. Una pratica DRAFT in attesa del primo pin espone HELD. Il comando di apertura si ripete con la stessa chiave. La lettura del catalogo avviene fuori transazione. Prima della scansione di invalidazione Onboarding incrementa il contatore persistente del tenant. Se cambia tra lettura e scrittura del primo pin, la scrittura si interrompe con 503 e la ripresa rilegge la release. Se la scrittura ottiene prima il lock condiviso, la scansione vedrà il pin.
+
+### Autorizzazione unica per le bozze CSV (D-147)
+
+Il registro di rilascio aggiunge solo descrittori. Per concedere la regola si usa la proposta permessi esistente con `operation=UPSERT`, `grantId=csv-draft-v2` e una motivazione. Il grant ha lo stesso identificativo, capability `ouf.semantic.row-model.assess`, tenant e client di Onboarding configurati, intervallo di validità finito e vincoli `ALLOW` su `semantic.row-model` con `sourceMode=CSV` e `sourceState=DRAFT`. Per revocare si presenta `REVOKE` con lo stesso identificativo e una motivazione, omettendo il grant.
+
+La THS mostra i servizi e le operazioni prima e dopo la modifica. La conferma HUMAN pubblica in una versione unica le cinque concessioni del tenant. Onboarding chiede a Semantic la verifica delle classificazioni e della proposta. Semantic legge pin ed evidenze e consegna l'attestazione. MCP legge pin e documento congelato su delega del titolare. I dinieghi applicabili alla fonte risolta prevalgono. La regola esclude le fonti API, le decisioni umane, la pubblicazione e l'esecuzione.
+
+Servono `workload-tenant`, `workload-client` e `semantic-client` sotto `ouf.onboarding.row-model`, più `mcp-workload` e `gateway-cert-sha256` sotto `ouf.authorization.analysis-mandate`. Gateway verifica il certificato del workload. Onboarding verifica il certificato del Gateway e il bearer IAM. Le GET MCP richiedono la ricevuta `source-api-owner` firmata per GET, percorso e query canonica `profileId=…&profileVersion=…` con corpo vuoto. Il pin tecnico omette i valori di classificazione. La discovery registra il selettore presso Semantic prima di `codelist`, che precede la transizione a VERIFYING.
+
+Il provider locale ruota atomicamente i file `catalog-token-file` (lettura) e `assess-token-file` (verifica CSV, variabile `OUF_ONB_ROW_MODEL_ASSESS_TOKEN_FILE`). Onboarding rilegge e verifica il token a ogni tentativo, con un solo scope e senza `source_id` per le bozze. Le credenziali API restano per fonte in `assess-token-directory`. La consegna tardiva richiede ancora servizio, politica e mandato validi ed è limitata alla ricevuta con versione e impronta integrale identiche.
+
+### Ripresa di VERIFYING
+
+Nella transazione della proposta Onboarding registra la base immutabile e prenota in `api_fetch_recovery` il primo tentativo per pratica e revisione (`csv-assessment-v1`). MCP riconcilia la proposta e legge. Un solo worker per istanza preleva con SKIP LOCKED un tentativo alla volta per il tenant configurato in `ouf.onboarding.row-model.workload-tenant`. Il token persistito rende esclusivo il tentativo tra istanze. Non si mantengono transazioni durante le chiamate. Prima di ogni invio si ricontrollano testa, ricevuta, mandato tabellare attivo, release e token. Il worker non ricrea una sessione HUMAN.
+
+Si ripete solo la stessa richiesta con pratica, analisi, versione e base identiche. Semantic la deduplica e riprende la verifica. Un callback già registrato prevale sul timeout. La sua ripetizione autenticata restituisce la ricevuta originale per versione e impronta integrale anche dopo altre revisioni. La consegna del callback resta a carico di Semantic.
+
+Solo i guasti esplicitamente transitori consentono la ripresa. Il budget persistente ammette al massimo 128 tentativi in 24 ore, con attese di 5, 15, 60, 300 e poi 900 secondi più jitter fino al 20%, rispettando Retry-After. Si riservano 120 secondi per catalogo e assessment, con 5 secondi di margine sul lock del tentativo. Alla scadenza del budget il registro conserva un incidente aperto per il rinnovo HUMAN governato. Un diniego, una deriva o un successo senza callback verificabile fermano gli invii automatici e lasciano traccia in `csv_reconcile`. Attesa e riconciliazione non fanno avanzare la fase. Una nuova revisione richiede uno degli archi espliciti in tabella.
+
+## Gateway del caricamento
+
+Impostare `ouf.managed-file-picker.gateway-upload-url` all’URL completo, per esempio `https://gateway.example.org/api/managed-sources/v1/files`. Il percorso è esatto, senza credenziali, query o frammenti. HTTP è ammesso su localhost e 127.0.0.1. Solo per l’installazione con rete interna dichiarata, `ouf.managed-file-picker.internal-network=true` abilita anche `http://ouf-apisix:9080/api/managed-sources/v1/files`. Il valore predefinito è false. Lo script di rollout del picker genera la dichiarazione per il collegamento interno esistente. Per un overlay già distribuito aggiungere la dichiarazione prima di aggiornare l’applicazione. Rimuoverla al passaggio a HTTPS.

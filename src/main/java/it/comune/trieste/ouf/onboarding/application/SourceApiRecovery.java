@@ -23,7 +23,72 @@ public class SourceApiRecovery {
   private static final String ID=" where incident_id=:id";
   // The transport permits at most a 60-second attempt, including the response body.
   private static final Duration MAX_CALL=Duration.ofSeconds(60);
-  private record Lease(UUID id,long generation,UUID fence,long dispatchUntil,DomainFailure failure) {}
+  record Lease(UUID id,long generation,UUID fence,long dispatchUntil,DomainFailure failure) {}
+  private static final String CSV="csv-assessment-v1";
+  // A queued attempt includes the catalog read and the assessment, each bounded by MAX_CALL.
+  private static Duration allowance(Map<String,Object> row) {
+    return CSV.equals(row.get("binding_ref"))?MAX_CALL.multipliedBy(2):MAX_CALL;
+  }
+
+  record Assessment(String tenant,UUID practice,int revision,Lease lease) {}
+
+  // Called in the same transaction as the immutable revision. A replay must never create a new budget.
+  Assessment enqueue(String tenant,UUID practice,int revision) {
+    var row=db.sql("insert into "+TABLE+"(tenant_id,binding_ref,resource_key,deadline,retry_at) "+
+        "values(:t,:b,:r,clock_timestamp()+interval '24 hours',clock_timestamp()) returning *")
+        .param("t",tenant).param("b",CSV).param("r",practice+":"+revision).query().singleRow();
+    return new Assessment(tenant,practice,revision,reserve(row));
+  }
+
+  Assessment nextAssessment(String tenant) {
+    return tx.execute(status->{
+      var rows=db.sql("select * from "+TABLE+" where binding_ref=:b and not paused "+
+          "and tenant_id=:t and retry_at<=clock_timestamp() "+
+          "order by retry_at,incident_id limit 1 for update skip locked")
+          .param("b",CSV).param("t",tenant).query().listOfRows();
+      if (rows.isEmpty()) return null;
+      var row=rows.getFirst();
+      var key=row.get("resource_key").toString().split(":");
+      var lease=reserve(row);
+      return lease.failure()==null ? new Assessment((String)row.get("tenant_id"),UUID.fromString(key[0]),Integer.parseInt(key[1]),lease):null;
+    });
+  }
+
+  void beforeDispatch(Lease lease) {
+    if (System.nanoTime()-lease.dispatchUntil()>=MAX_CALL.toNanos() ||
+        !db.sql("select exists(select from "+TABLE+ID+" and fence=:f and generation=:g and not paused "+
+            "and least(deadline,retry_at)>clock_timestamp()+interval '60 seconds')")
+            .param("id",lease.id()).param("g",lease.generation()).param("f",lease.fence()).query(Boolean.class).single())
+      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
+  }
+
+  // In the receipt transaction, retire even a sleeping or exhausted attempt.
+  // An old worker may still return, but its fence can no longer settle any work.
+  void received(String tenant,UUID practice,int revision) {
+    var rows=db.sql("select incident_id,generation,paused from "+TABLE+
+        " where tenant_id=:t and binding_ref=:b and resource_key=:r for update")
+        .param("t",tenant).param("b",CSV).param("r",practice+":"+revision).query().listOfRows();
+    if (rows.isEmpty()) return;
+    var row=rows.getFirst();
+    var id=(UUID)row.get("incident_id");
+    if ((long)row.get("generation")>1 || (boolean)row.get("paused")) {
+      archive(id,"RECOVERED");
+      db.sql("update ouf_onboarding.api_fetch_incident set resolved_at=clock_timestamp()"+ID).param("id",id).update();
+    }
+    db.sql("delete from "+TABLE+ID).param("id",id).update();
+  }
+
+  // Settle only this fence. A permanent or ambiguous result is parked for reconciliation, never resubmitted.
+  void settle(Assessment work,Duration retry,boolean reconcile) {
+    tx.executeWithoutResult(status->{
+      var lease=work.lease();
+      if (reconcile && db.sql("select incident_id from "+TABLE+ID+" and fence=:f for update")
+          .param("id",lease.id()).param("f",lease.fence()).query(UUID.class).optional().isPresent())
+        db.sql("insert into ouf_onboarding.csv_reconcile(practice_id,revision) values(:p,:r) on conflict do nothing")
+            .param("p",work.practice()).param("r",work.revision()).update();
+      finish(lease,retry!=null?"SOURCE_UNAVAILABLE":reconcile?"SOURCE_RESPONSE_INVALID":null,retry,false);
+    });
+  }
   public record Budget(long expectedGeneration,UUID decisionRef,String reason,int maximumAttempts,int maximumSeconds) {}
 
   SourceApiRecovery(JdbcClient db,TransactionTemplate tx,AuthorizationPolicyRegistry policy) {
@@ -61,6 +126,11 @@ public class SourceApiRecovery {
         "values(:t,:b,:r,clock_timestamp()+interval '24 hours',clock_timestamp()) "+
         "on conflict(tenant_id,binding_ref,resource_key) do update set resource_key=excluded.resource_key returning *")
         .params(scope).query().singleRow();
+    return reserve(row);
+  }
+
+  private Lease reserve(Map<String,Object> row) {
+    Duration allowed=allowance(row);
     UUID id=(UUID)row.get("incident_id");
     long generation=(long)row.get("generation");
     long measured=System.nanoTime();
@@ -78,12 +148,13 @@ public class SourceApiRecovery {
     }
     else if (now.isBefore(deadline) && now.isBefore(retry) && row.get("fence")!=null)
       error=waiting(deadline,now,retry.isBefore(deadline)?retry:deadline);
-    else if (!fits(now,deadline) || !fits(retry,deadline) || (int)row.get("attempts")>=(int)row.get("maximum_attempts"))
+    else if (!fits(now,deadline,allowed) || !fits(retry,deadline,allowed) || (int)row.get("attempts")>=(int)row.get("maximum_attempts"))
       error=pause(id,generation);
     else if (now.isBefore(retry)) error=waiting(deadline,now,retry);
-    else db.sql("update "+TABLE+" set attempts=attempts+1,fence=:f,retry_at=clock_timestamp()+interval '65 seconds'"+ID)
+    else db.sql("update "+TABLE+" set attempts=attempts+1,fence=:f,retry_at=clock_timestamp()+:lease * interval '1 second'"+ID)
+          .param("lease",allowed.toSeconds()+5)
           .param("id",id).param("f",fence).update();
-    long dispatchUntil=error==null ? measured+Duration.between(now,deadline).minus(MAX_CALL).toNanos() : measured;
+    long dispatchUntil=error==null ? measured+Duration.between(now,deadline).minus(allowed).toNanos() : measured;
     return new Lease(id,generation,fence,dispatchUntil,error);
   }
 
@@ -117,13 +188,13 @@ public class SourceApiRecovery {
     db.sql("update "+TABLE+" set last_code=:code,fence=null,retry_at=case when :delay>31536000000 "+
         "then 'infinity'::timestamptz else clock_timestamp()+ :delay * interval '1 second' end"+ID)
         .param("code",failureCode).param("delay",delay).param("id",lease.id()).update();
-    if (attempt>=(int)row.get("maximum_attempts") || delay>=Duration.between(now,deadline).toSeconds()-MAX_CALL.toSeconds())
+    if (attempt>=(int)row.get("maximum_attempts") || delay>=Duration.between(now,deadline).toSeconds()-allowance(row).toSeconds())
       return pause(lease.id(),lease.generation());
     return waiting(deadline,now,now.plusSeconds(delay));
   }
 
-  private static boolean fits(Instant start,Instant deadline) {
-    return Duration.between(start,deadline).compareTo(MAX_CALL)>0;
+  private static boolean fits(Instant start,Instant deadline,Duration allowed) {
+    return Duration.between(start,deadline).compareTo(allowed)>0;
   }
   private static Instant time(Map<String,Object> row,String key) {
     return ((java.sql.Timestamp)row.get(key)).toInstant();
@@ -159,7 +230,7 @@ public class SourceApiRecovery {
       } catch (IllegalStateException unavailable) { throw denied(); }
       if (decision==null || decision.decisionRef()==null || decision.reason()==null || decision.reason().isBlank()
           || decision.reason().length()>256 || decision.maximumAttempts()<1 || decision.maximumAttempts()>128
-          || decision.maximumSeconds()<=MAX_CALL.toSeconds() || decision.maximumSeconds()>86400)
+          || decision.maximumSeconds()<=allowance(row).toSeconds() || decision.maximumSeconds()>86400)
         throw SourceApiService.failure(HttpStatus.BAD_REQUEST,"ONB_API_BUDGET_INVALID",false);
       var prior=db.sql("""
           select generation,actor,reason,maximum_attempts,maximum_seconds from ouf_onboarding.api_fetch_session

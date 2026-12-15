@@ -120,6 +120,57 @@ class RowDraft {
         && hash(material.required("source")).equals(material.path("profileHash").textValue());
   }
 
+  // A dynamic CSV pin carries no semantic plan. Only the authenticated analysis
+  // supplies the plan and its observations. Rebuild all server-owned fields.
+  static ObjectNode first(UUID analysis,JsonNode pin,JsonNode source,JsonNode proposal,JsonNode prior) {
+    require(RowV2.is(proposal) && proposal.size()==8 && proposal.path("evidence").isArray()
+        && !proposal.path("evidence").isEmpty() && proposal.path("plan").isObject(),"ROW_ARGUMENTS");
+    require(pin.get("unitProfileRef").equals(source.get("unitProfileRef"))
+        && pin.get("sourceId").equals(source.get("sourceId")) && hash(source).equals(pin.path("profileHash").textValue())
+        && pin.get("fileHash").equals(source.at("/observed/fileHash")),"CSV_HASH");
+    var basis=JSON.createObjectNode().put("contract",RowV2.CONTRACT).put("analysisId",analysis.toString())
+        .put("revision",prior==null?1:Math.addExact(prior.required("revision").intValue(),1));
+    basis.set("source",source);
+    basis.set("tenant",pin.required("tenant"));
+    basis.set("catalog",pin.required("catalog"));
+    basis.set("plan",proposal.required("plan").deepCopy());
+    basis.set("evidence",proposal.required("evidence").deepCopy());
+    require(basis.equals(proposal),"ROW_PENDING_BASIS");
+    RowSchema.V2.part("plan",basis.get("plan"));
+    boolean observed=false;
+    for (var proof:basis.get("evidence")) {
+      RowSchema.V2.part("evidence",proof);
+      require(!"ATTESTED".equals(proof.path("kind").asText()),"ROW_AUTHORITY_REQUIRED");
+      observed|="OBSERVED".equals(proof.path("kind").asText()) && "table:0".equals(proof.path("ref").asText());
+    }
+    require(observed,"VALUE_EVIDENCE_MISSING");
+    var proofs=RowModel.index(basis.get("evidence"),"id");
+    var fields=RowModel.index(basis.at("/plan/leaves"),"field");
+    require(fields.keySet().equals(RowModel.strings(source.at("/projection/header"))),"LEAF_COVERAGE");
+    for (var leaf:fields.values()) {
+      RowV2.access(leaf);
+      require(!leaf.path("reason").asText().isBlank() && proofs.keySet().containsAll(RowModel.strings(leaf.path("evidenceRefs")))
+          && fields.keySet().containsAll(RowModel.strings(leaf.path("dependsOn"))),"ROW_LEAF");
+    }
+    if (prior==null) require(!basis.get("plan").has("change"),"CHANGE_NOT_REQUESTED");
+    else if (basis.get("plan").has("change")) {
+      RowModel.checkChange(basis,prior);
+      var affected=RowModel.dependencies(basis,prior);
+      boolean structural=false;
+      for (String part:List.of("grain","roots","groups","nodes","valueMaps"))
+        structural|=!basis.get("plan").path(part).equals(prior.get("plan").path(part));
+      // A change to a key can reassign every property on a descendant,
+      // including leaves with no explicit dependsOn edge.
+      for (var group:basis.at("/plan/groups"))
+        structural|=!Collections.disjoint(affected,RowModel.strings(group.path("key")));
+      for (var node:basis.at("/plan/nodes")) for (var step:node.path("path"))
+        structural|=!Collections.disjoint(affected,RowModel.strings(step.path("key")));
+      if (structural)
+        require(RowModel.strings(basis.at("/plan/change/recheck")).equals(fields.keySet()),"RECHECK_DEPENDENCIES");
+    }
+    return basis;
+  }
+
   static ObjectNode first(UUID analysis, ObjectNode material, ObjectNode profile) {
     var source = material.required("source");
     var policy = profile.required("policy");

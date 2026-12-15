@@ -58,6 +58,7 @@ class PickerRolloutTests(unittest.TestCase):
         self.assertEqual(overlay['spring']['security']['oauth2']['client']['registration']['ouf-ths']['scope'],
                          ['openid', 'authorization.policy.admin', picker.UPLOAD])
         self.assertEqual(overlay['ouf']['managed-file-picker']['gateway-upload-url'], picker.UPLOAD_URL)
+        self.assertIs(overlay['ouf']['managed-file-picker']['internal-network'], True)
 
     def test_rejects_unresolved_ths_scope(self):
         with self.assertRaises(picker.Blocked):

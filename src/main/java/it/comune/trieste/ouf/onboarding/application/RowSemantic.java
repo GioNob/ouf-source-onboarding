@@ -22,7 +22,17 @@ class RowSemantic {
   static final String ASSESS = "ouf.semantic.row-model.assess";
   @Value("${ouf.onboarding.row-model.codelist-url:}")
   private String codelistUrl;
+  @Value("${ouf.onboarding.row-model.terms-url:}") private String termsUrl;
   @Value("${ouf.onboarding.row-model.v2-enabled:false}") private boolean v2;
+  @Value("${ouf.onboarding.row-model.catalog-token-file:}") private String catalogCredential;
+  @Value("${ouf.onboarding.row-model.assess-token-file:}") private String assessmentCredential="";
+  @Value("${ouf.onboarding.row-model.assess-token-directory:}") private String assessmentDirectory;
+  @Value("${ouf.onboarding.row-model.workload-client:}") private String workloadClient;
+  @Value("${ouf.onboarding.row-model.gateway-audience:}") private String gatewayAudience;
+  @Value("${ouf.onboarding.row-model.gateway-issuer:}") private String gatewayIssuer;
+  @Value("${ouf.onboarding.row-model.issuer-public-key:}") private String publicKey;
+  @org.springframework.beans.factory.annotation.Autowired
+  private it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry grants;
   private final SourceApiRecovery recovery;
   private final String catalogUrl, assessUrl, tokenFile, workloadTenant;
   private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
@@ -54,6 +64,7 @@ class RowSemantic {
 
   Release catalog(String tenant) {
     var response = exchange(tenant,READ,catalogUrl,null);
+    if (v2) require(response.size()==2 && response.path("generation").isTextual(),"ROW_RELEASE");
     return new Release(response.path("catalog"),response.path("generation"));
   }
 
@@ -62,22 +73,104 @@ class RowSemantic {
     return exchange(tenant,ASSESS,assessUrl,request);
   }
 
+  ObjectNode assessCsv(String tenant,ObjectNode request,Runnable beforeDispatch) {
+    if (!v2) throw new SecurityException();
+    return exchange(tenant,ASSESS,assessUrl,request,Objects.requireNonNull(beforeDispatch));
+  }
+
+  ObjectNode terms(String tenant,ObjectNode request) {
+    if (!v2 || termsUrl.isBlank() || termsUrl.equals(catalogUrl) || termsUrl.equals(assessUrl)
+        || termsUrl.equals(codelistUrl)) throw unavailable();
+    return exchange(tenant,READ,termsUrl,request);
+  }
+
+  ObjectNode codelistCsv(String tenant,ObjectNode request,Runnable beforeDispatch) {
+    if (!v2 || codelistUrl.isBlank() || codelistUrl.equals(assessUrl) || codelistUrl.equals(catalogUrl))
+      throw unavailable();
+    return exchange(tenant,ASSESS,codelistUrl,request,Objects.requireNonNull(beforeDispatch));
+  }
+
   ObjectNode codelist(String tenant,ObjectNode request) {
     if (codelistUrl.isBlank() || codelistUrl.equals(assessUrl) || codelistUrl.equals(catalogUrl)) throw unavailable();
     return exchange(tenant,ASSESS,codelistUrl,request);
   }
 
   private ObjectNode exchange(String tenant,String capability,String url,ObjectNode body) {
-    return post(tenant,capability,url,body,tokenFile,"semantic",v2);
+    return exchange(tenant,capability,url,body,null);
+  }
+
+  private ObjectNode exchange(String tenant,String capability,String url,ObjectNode body,Runnable beforeDispatch) {
+    String credential=tokenFile;
+    if (v2) {
+      if (READ.equals(capability)) credential=catalogCredential;
+      else if (beforeDispatch!=null) {
+        if (assessmentCredential.isBlank() || assessmentCredential.equals(catalogCredential)) throw new SecurityException();
+        credential=assessmentCredential;
+      } else {
+        var source=source(body);
+        if (assessmentDirectory.isBlank() || !source.isTextual()) throw unavailable();
+        // Atomic rotation by the workload identity provider. No caller path components.
+        credential=Path.of(assessmentDirectory).resolve(hash(source).substring(7)).toString();
+      }
+    }
+    return post(tenant,capability,url,body,credential,"semantic",v2,beforeDispatch);
+  }
+
+  private static JsonNode source(ObjectNode body) {
+    return body.has("sourceId")?body.get("sourceId"):body.at("/basis/source/sourceId");
+  }
+
+  private org.springframework.security.oauth2.jwt.Jwt verify(String token,String tenant,String scope,String expectedSource) {
+    if (gatewayIssuer.isBlank() || gatewayAudience.isBlank() || publicKey.isBlank() || workloadClient.isBlank())
+      throw unavailable();
+    try {
+      var pem=Files.readString(Path.of(publicKey),java.nio.charset.StandardCharsets.US_ASCII)
+          .replace("-----BEGIN PUBLIC KEY-----","").replace("-----END PUBLIC KEY-----","").replaceAll("\\s","");
+      var key=java.security.KeyFactory.getInstance("RSA").generatePublic(
+          new java.security.spec.X509EncodedKeySpec(Base64.getDecoder().decode(pem)));
+      var jwt=org.springframework.security.oauth2.jwt.NimbusJwtDecoder.withPublicKey(
+          (java.security.interfaces.RSAPublicKey)key).build().decode(token);
+      if (!matches(jwt,gatewayIssuer,gatewayAudience,workloadClient,tenant,scope,expectedSource))
+        throw new SecurityException();
+      return jwt;
+    } catch (IOException|java.security.GeneralSecurityException|RuntimeException invalid) {
+      throw new SecurityException();
+    }
+  }
+
+  static boolean matches(org.springframework.security.oauth2.jwt.Jwt jwt,String issuer,String audience,String client,
+                         String tenant,String scope,String source) {
+    var claims=jwt.getClaims();
+    return issuer.equals(jwt.getClaimAsString("iss")) && jwt.getAudience().contains(audience)
+        && jwt.getExpiresAt()!=null && jwt.getExpiresAt().isAfter(Instant.now())
+        && (jwt.getNotBefore()==null || !jwt.getNotBefore().isAfter(Instant.now()))
+        && "SERVICE".equals(claims.get("ouf_actor_type")) && tenant.equals(claims.get("tenant_id"))
+        && scope.equals(claims.get("scope")) && (source==null?!claims.containsKey("source_id"):source.equals(claims.get("source_id")))
+        && client.equals(claims.getOrDefault("azp",claims.get("client_id")))
+        && client.equals(claims.getOrDefault("client_id",claims.get("azp")));
+  }
+
+  static HttpRequest request(URI destination,String token,ObjectNode body,String owner,boolean mtls) {
+    var builder=HttpRequest.newBuilder(destination).timeout(Duration.ofSeconds(25))
+        .header("Accept","application/json").header("Authorization","Bearer "+token);
+    if (body==null) return builder.POST(HttpRequest.BodyPublishers.noBody()).build();
+    if (!mtls || !"semantic".equals(owner)) builder.header("Idempotency-Key",hash(body));
+    return builder.header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(canonical(body))).build();
   }
 
   ObjectNode post(String tenant,String capability,String url,ObjectNode body,String credential,String owner,boolean mtls) {
+    return post(tenant,capability,url,body,credential,owner,mtls,null);
+  }
+
+  private ObjectNode post(String tenant,String capability,String url,ObjectNode body,String credential,String owner,
+                          boolean mtls,Runnable beforeDispatch) {
     if (body!=null) require(canonical(body).getBytes(java.nio.charset.StandardCharsets.UTF_8).length<=MAX_BYTES,"ROW_SIZE");
     if (workloadTenant.isBlank() || !workloadTenant.equals(tenant)) throw new SecurityException();
     var destination = URI.create(url);
     if (!"https".equals(destination.getScheme()) || destination.getHost()==null || destination.getUserInfo()!=null
         || destination.getRawQuery()!=null || destination.getFragment()!=null || credential.isBlank()
         || "semantic".equals(owner) && catalogUrl.equals(assessUrl)) throw unavailable();
+    // The local identity provider rotates one file per scope atomically. Read anew on every attempt.
     String token;
     try (var stream = Files.newInputStream(Path.of(credential))) {
       byte[] bytes = stream.readNBytes(16385);
@@ -85,16 +178,24 @@ class RowSemantic {
       token = new String(bytes,java.nio.charset.StandardCharsets.US_ASCII).strip();
       if (!token.matches("[A-Za-z0-9._~+/-]+=*")) throw unavailable();
     } catch (IOException e) { throw unavailable(); }
-    var builder = HttpRequest.newBuilder(destination).timeout(Duration.ofSeconds(25))
-        .header("Accept","application/json").header("Authorization","Bearer "+token);
-    // Semantic /catalog: POST privato a corpo vuoto (sprint-05 review-08).
-    if (body==null) builder.POST(HttpRequest.BodyPublishers.noBody());
-    else builder.header("Content-Type","application/json").header("Idempotency-Key",hash(body))
-        .POST(HttpRequest.BodyPublishers.ofString(canonical(body)));
-    var request = builder.build();
+    if (mtls && "semantic".equals(owner)) {
+      var jwt=verify(token,tenant,capability,beforeDispatch!=null || READ.equals(capability)?null:source(body).textValue());
+      if (beforeDispatch!=null) {
+        var actor=it.comune.trieste.ouf.onboarding.api.IamSecurityConfiguration.verifiedPrincipal(
+            jwt,gatewayAudience,"ouf_actor_type");
+        grants.requireCsv(actor,source(body).textValue(),capability);
+      }
+    }
+    var request=request(destination,token,body,owner,mtls);
+    if (beforeDispatch!=null && url.equals(assessUrl)) {
+      // The persisted CSV attempt already owns the budget and Retry-After.
+      beforeDispatch.run();
+      return send(request,mtls);
+    }
     try {
-      String resource=url.equals(codelistUrl)?capability+"/codelist":capability;
-      if (body!=null && mtls) {
+      boolean terms="semantic".equals(owner) && READ.equals(capability) && url.equals(termsUrl);
+      String resource=terms?capability+"/terms":url.equals(codelistUrl)?capability+"/codelist":capability;
+      if (body!=null && mtls && !terms) {
         // Keep the incident on the dependency and source across job IDs and retries.
         var source=body.path("sourceId");
         if (source.isMissingNode()) source=body.at("/basis/source/sourceId");
@@ -103,6 +204,7 @@ class RowSemantic {
         require(source.isTextual(),"ROW_SCOPE");
         resource+=":"+hash(source);
       }
+      if (beforeDispatch!=null) beforeDispatch.run();
       return recovery.fetch(tenant,"row-model:"+owner,resource,() -> send(request,mtls));
     } catch (SourceApiFetchPort.Failure invalid) { throw unavailable(); }
   }

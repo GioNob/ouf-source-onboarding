@@ -31,7 +31,7 @@ public class ManagedFileService {
     throw conflict("ONB_REVIEW_CONFIGURATION_DRIFT","Invalid retained managed file reference");
   }
 
-  private static Map<String,Object> managedMetadata(UUID asset,UUID profile,Object hash,String tenant){
+  static Map<String,Object> managedMetadata(UUID asset,UUID profile,Object hash,String tenant){
     var result=new LinkedHashMap<String,Object>();result.put("managedFileAssetId",asset.toString());
     result.put("fileProfileId",profile.toString());result.put("contentHash",hash);
     if(tenant!=null){if(tenant.isBlank()||tenant.length()>256)throw invalid("ONB_FILE_TENANT_INVALID","Explicit authenticated tenant required");result.put("managedTenantId",tenant);}

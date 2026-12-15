@@ -8,6 +8,25 @@
  function text(tag,value,parent){const el=document.createElement(tag);el.textContent=String(value);parent.append(el);return el;}
  function pair(dl,label,value){text('dt',label,dl);text('dd',value,dl);}
  function grant(value,parent,revision){parent.replaceChildren();if(!value){text('p','Nessuna abilitazione con questo identificativo.',parent);return;}const dl=document.createElement('dl');parent.append(dl);pair(dl,'Capability',value.capabilityId);if(revision)pair(dl,'Revisione del descrittore',revision);pair(dl,'Soggetto',value.subjectId||'—');pair(dl,'Ruolo IAM',value.constraints?.externalRoleRef||'—');pair(dl,'Effetto',value.constraints?.effect||'ALLOW');pair(dl,'Valido da',value.validFrom);pair(dl,'Valido fino a',value.validUntil);if(value.servicePrincipalId)pair(dl,'Servizio',value.servicePrincipalId);}
+ function csvRule(grants,parent,title){
+  parent.replaceChildren();
+  text('h3',title,parent);
+  if(!grants.length){text('p','Nessuna autorizzazione per le pratiche CSV in bozza.',parent);return;}
+  text('p','La regola vale per tutte le pratiche CSV in bozza di questo ente, anche future. Serve a verificare la proposta prima della revisione umana.',parent);
+  for(const g of grants){
+   const action={
+    'ouf.semantic.row-model.assess':'Onboarding chiede a Semantic di verificare le classificazioni e la proposta.',
+    'ouf.onboarding.row-model.evidence.read':'Semantic legge le pagine di evidenza durante la verifica aperta.',
+    'ouf.onboarding.row-model.attest':'Semantic registra l’esito della verifica. Dopo la chiusura può solo rileggere la stessa ricevuta.',
+    'ouf.onboarding.row-model.pin.read':g.grantId?.endsWith(':owner')
+      ?'MCP legge i metadati e il documento congelato su delega della persona titolare.'
+      :'Semantic legge i metadati tecnici senza valori riservati.'
+   }[g.capabilityId];
+   text('p',g.servicePrincipalId+' — '+(action||g.capabilityId),parent);
+  }
+  text('p','Validità dal '+grants[0].validFrom+' al '+grants[0].validUntil+'.',parent);
+  text('p','Restano escluse le fonti API, l’approvazione, la pubblicazione e l’esecuzione. I dinieghi per singola fonte prevalgono.',parent);
+ }
  function catalogue(value,parent){
   parent.replaceChildren();const dl=document.createElement('dl');parent.append(dl);pair(dl,'Issuer IAM',value.issuer);
   for(const role of value.roles){text('h3',role.displayName+' ('+role.roleId+')',parent);for(const permission of role.permissions){text('p',permission.capabilityId,parent);if(permission.constraints)text('pre',JSON.stringify(permission.constraints,null,2),parent);}}
@@ -56,7 +75,10 @@
   ThsSession.bind(JSON.stringify([id, card.proposedHash, card.revision, card.state]), [$('checked')]); context();
   catalogueAdditions(card.addedCapabilities||[]);
   constraintWarnings();
-  $('reason').textContent=`Motivo: ${card.reason}`;if(card.afterRoles){catalogue(card.beforeRoles,$('before'));catalogue(card.afterRoles,$('after'));}else{grant(card.before,$('before'),card.beforeCapabilityRevision);grant(card.after,$('after'),card.afterCapabilityRevision);}$('details').textContent=JSON.stringify(card,null,2);$('review').hidden=false;
+  $('reason').textContent=`Motivo: ${card.reason}`;if(card.csvDraft){
+   csvRule(card.csvDraft.before,$('before'),'Regola attuale');
+   csvRule(card.csvDraft.after,$('after'),card.csvDraft.after.length?'Concessione':'Revoca');
+  }else if(card.afterRoles){catalogue(card.beforeRoles,$('before'));catalogue(card.afterRoles,$('after'));}else{grant(card.before,$('before'),card.beforeCapabilityRevision);grant(card.after,$('after'),card.afterCapabilityRevision);}$('details').textContent=JSON.stringify(card,null,2);$('review').hidden=false;
   controls(card.state==='PENDING');message(card.state==='PENDING'?'Verifica la modifica. Nessun permesso è ancora stato cambiato.':outcome());
  }
  async function decide(action){

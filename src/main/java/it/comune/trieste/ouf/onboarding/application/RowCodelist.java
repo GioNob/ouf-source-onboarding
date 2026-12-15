@@ -111,6 +111,11 @@ final class RowCodelist {
 
   // The installed decision is a constraint, never permission to adopt a different candidate.
   static void verifyDraft(JsonNode basis,JsonNode profile,RowSemantic.Release release,JsonNode columns,RowSemantic semantic) {
+    verifyDraft(basis,profile,release,columns,semantic,null);
+  }
+
+  static void verifyDraft(JsonNode basis,JsonNode profile,RowSemantic.Release release,JsonNode columns,
+                          RowSemantic semantic,Runnable csvAuthority) {
     var source=basis.required("source");
     var schema="SCHEMA".equals(source.path("mode").asText());
     var layout=schema?SourceApiSchemaV2.layout(source.required("projection"),true):RowModel.csv(source);
@@ -148,7 +153,8 @@ final class RowCodelist {
       for (String k:List.of("propertyIri","criterion","period")) req.set(k,c.required(k));
       req.set("values",values);
       var codes=population(values,pair,!schema);
-      var result=semantic.codelist(basis.required("tenant").asText(),req);
+      String tenant=basis.required("tenant").asText();
+      var result=csvAuthority==null?semantic.codelist(tenant,req):semantic.codelistCsv(tenant,req,csvAuthority);
       validate(result,req,codes);
       require(c.equals(result.at("/candidate/codelist"))
           && result.at("/candidate/valueMap").equals(maps.get(leaf.required("valueMapRef").asText())),"CODELIST_DECISION_REQUIRED");
