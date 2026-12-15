@@ -273,7 +273,8 @@ try {
     const mandates = await startMandateFixture(work, fixture, sql, registered.unitProfileRef, fileUnit);
     try {
       const candidateTls = run(candidate, false, {...mandates, properties: {...mandates.properties,
-        'ouf.onboarding.row-model.enabled': true, 'ouf.onboarding.row-model.v2-enabled': true}});
+        'ouf.onboarding.row-model.enabled': true, 'ouf.onboarding.row-model.v2-enabled': true,
+        'ouf.onboarding.row-control.csv-gateway-cert-sha256': 'c'.repeat(64)}});
       await ready(candidateTls, 'candidate mandate API', mandates.ready);
       await mandates.writeCandidate(seed.file);
       docker('stop', candidateTls);
