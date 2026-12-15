@@ -22,8 +22,8 @@ public class ManagedOnboardingHumanApi {
     actors.requireHuman(request,"ouf.onboarding.configuration.write");
     try {
       return ResponseEntity.ok(service.humanCard(ServletAuthorization.principal(request).context(),id));
-    } catch (RuntimeException failure) {
-      return reviewFailure(failure);
+    } catch (ManagedOnboardingReviewService.CsvCardFailure failure) {
+      return reviewFailure(failure.getCause());
     }
   }
   @PostMapping("/{id}/review/resume") public Map<String,Object> resume(@PathVariable UUID id,

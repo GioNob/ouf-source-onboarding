@@ -861,9 +861,18 @@ public class ManagedOnboardingReviewService {
     }
   }
 
+  /** Only the card read after CSV resolution and authorization uses CSV error handling. */
+  public static final class CsvCardFailure extends RuntimeException {
+    private CsvCardFailure(RuntimeException cause) { super("CSV card read failed",cause); }
+    @Override public RuntimeException getCause() { return (RuntimeException)super.getCause(); }
+  }
+
   public Map<String,Object> humanCard(PrincipalContext p,UUID challenge){
     UUID id=csvReview(p,challenge);
-    if (id!=null) return csv.card(p,challenge,id);
+    if (id!=null) {
+      try { return csv.card(p,challenge,id); }
+      catch (RuntimeException failure) { throw new CsvCardFailure(failure); }
+    }
     var checked=humanReview(p,challenge);
     var prior=onboarding.version((String)checked.get("source_id"),(UUID)checked.get("onboarding_version_id"));
     if(Set.of("IN_REVIEW","APPROVED").contains(prior.get("state")))
