@@ -126,6 +126,13 @@ public class AnalysisMandateApi {
           || tree.has("discoveryKind") && !tree.path("discoveryKind").isTextual()
           || tree.has("discoveryVersion") && !tree.path("discoveryVersion").isInt())
         throw new IOException("Invalid mandate fields");
+      var proof = tree.path("proof");
+      if (proof.has("acr") || proof.has("amr")) {
+        if (!settings.isLocal() || !proof.path("acr").isTextual()
+            || proof.has("amr") && !proof.path("amr").isArray()) {
+          throw new IOException("Invalid mandate consent fields");
+        }
+      }
       T value = json.treeToValue(tree, type);
       if (value == null) throw new IOException("Missing mandate request");
       return value;

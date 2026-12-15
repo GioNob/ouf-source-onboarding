@@ -57,6 +57,19 @@ class PermissionConstraintCatalogueTest {
         }
     }
 
+    @Test void tableDiscoveryCannotPromiseDetailLevelsOrDataLabels() {
+        for (String id : List.of("ouf.semantic.discovery.row-classes","ouf.semantic.discovery.assess")) {
+            var constraints = new GrantConstraints("ALLOW",null,null,null,null,Set.of("OPEN"),
+                    Set.of("PUBLIC_OPERATIONAL"),null,null,null);
+            var permission = new OufRoleCatalogue.Permission(id,constraints);
+            var proposal = new OufRoleCatalogue.Role("reader","Reader",List.of(permission));
+            var result = assess(snapshot(List.of()),List.of(proposal));
+            assertThat(result.warnings()).isEmpty();
+            assertThat(result.violations()).extracting(PermissionConstraintCatalogue.Finding::missingResourceAttribute)
+                    .containsExactlyInAnyOrder("dataAccessLabel","detailLevel");
+        }
+    }
+
     @Test void comparisonUsesBothRoleAndCapabilityAndDetectsConstraintChanges() {
         var old = role("reader", "ouf.semantic.search", Set.of("PUBLIC_OPERATIONAL"));
         var changed = role("reader", "ouf.semantic.search", Set.of("TENANT_OPERATIONAL"));

@@ -9,6 +9,14 @@ import org.junit.jupiter.api.Test;
 class AnalysisMandateWireTest {
   private final ObjectMapper json=new ObjectMapper();
 
+  @Test void v3PreservesConsentWithoutChangingLegacyProofBytes() throws Exception {
+    String legacy = "{\"actorType\":\"HUMAN\",\"mode\":\"BATCH_V1\",\"phase\":\"FIRST_ROUND\","
+        + "\"authenticatedAtMs\":1,\"observedAtMs\":2,\"validUntilMs\":3}";
+    assertThat(json.writeValueAsString(json.readValue(legacy, Proof.class))).isEqualTo(legacy);
+    String current = legacy.substring(0, legacy.length()-1) + ",\"acr\":\"mfa\",\"amr\":[\"otp\",\"pwd\"]}";
+    assertThat(json.writeValueAsString(json.readValue(current, Proof.class))).isEqualTo(current);
+  }
+
   @Test void gatewayViewAndAdmissionDistinguishHistoricalMandates() throws Exception {
     var wire=json.createObjectNode().put("mandateRef",UUID.randomUUID().toString()).put("generation",1)
         .put("version",1).put("state","ACTIVE").put("analysisId","a".repeat(64)).put("expiresAtMs",1234);

@@ -450,6 +450,21 @@ public class ManagedFileService {
 
   public record Selection(UUID assetId, UUID profileId, String layer, SourceUnitProfiles.Reference pin) {}
 
+  /** Historical COLUMNS binding. Keep the asset ready and owned until the mandate transaction commits. */
+  public void verifyMandateProfile(UUID asset, UUID profile, String schemaHash, String tenant, String subject) {
+    boolean ready = db.sql("""
+        select 1 from ouf_onboarding.managed_file_asset a
+        where a.asset_id=:asset and a.status='PROFILED' and
+        """ + TENANT_OWNER_PREDICATE + " for share of a")
+        .param("asset",asset).param("tenant",tenant).param("subject",subject)
+        .query(Integer.class).optional().isPresent();
+    if (!ready) throw SourceUnitProfiles.error(HttpStatus.NOT_FOUND,"ONB_FILE_PROFILE_NOT_FOUND");
+    var file = fileProfile(asset,profile);
+    if (!Set.of("CSV","XLSX").contains(file.get("format"))
+        || !previewPaging.matchesSchema(preview(asset,profile,file),schemaHash))
+      throw conflict("ONB_FILE_SCHEMA_CHANGED","Retained file schema differs from the mandate");
+  }
+
   private UUID visibleProfile(UUID profile,String tenant,String subject) {
     return db.sql("select p.asset_id from ouf_onboarding.file_profile p join ouf_onboarding.managed_file_asset a using(asset_id) where p.profile_id=:profile and "+TENANT_OWNER_PREDICATE)
         .param("profile",profile).param("tenant",tenant).param("subject",subject).query(UUID.class).optional()

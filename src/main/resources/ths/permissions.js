@@ -7,7 +7,14 @@
  function outcome(){return card.state==='PUBLISHED'?`Modifica pubblicata. Policy: ${card.finalPolicyRef}`:card.state==='REJECTED'?'Proposta rifiutata. Nessun permesso modificato.':`Proposta ${card.state}.`;}
  function text(tag,value,parent){const el=document.createElement(tag);el.textContent=String(value);parent.append(el);return el;}
  function pair(dl,label,value){text('dt',label,dl);text('dd',value,dl);}
- function grant(value,parent,revision){parent.replaceChildren();if(!value){text('p','Nessuna abilitazione con questo identificativo.',parent);return;}const dl=document.createElement('dl');parent.append(dl);pair(dl,'Capability',value.capabilityId);if(revision)pair(dl,'Revisione del descrittore',revision);pair(dl,'Soggetto',value.subjectId||'—');pair(dl,'Ruolo IAM',value.constraints?.externalRoleRef||'—');pair(dl,'Effetto',value.constraints?.effect||'ALLOW');pair(dl,'Valido da',value.validFrom);pair(dl,'Valido fino a',value.validUntil);if(value.servicePrincipalId)pair(dl,'Servizio',value.servicePrincipalId);}
+ function capabilityName(id){
+  const meaning={
+   'ouf.semantic.discovery.row-classes':'Consultare i tipi di entità suggeriti per le righe della tabella',
+   'ouf.semantic.discovery.assess':'Chiedere una valutazione dei collegamenti proposti per la tabella'
+  }[id];
+  return meaning?meaning+' ('+id+')':id;
+ }
+ function grant(value,parent,revision){parent.replaceChildren();if(!value){text('p','Nessuna abilitazione con questo identificativo.',parent);return;}const dl=document.createElement('dl');parent.append(dl);pair(dl,'Capability',capabilityName(value.capabilityId));if(revision)pair(dl,'Revisione del descrittore',revision);pair(dl,'Soggetto',value.subjectId||'—');pair(dl,'Ruolo IAM',value.constraints?.externalRoleRef||'—');pair(dl,'Effetto',value.constraints?.effect||'ALLOW');pair(dl,'Valido da',value.validFrom);pair(dl,'Valido fino a',value.validUntil);if(value.servicePrincipalId)pair(dl,'Servizio',value.servicePrincipalId);}
  function executionRule(grants,parent,title){
   parent.replaceChildren();
   text('h3',title+' · Elaborazione dei CSV approvati',parent);
@@ -44,7 +51,7 @@
  }
  function catalogue(value,parent){
   parent.replaceChildren();const dl=document.createElement('dl');parent.append(dl);pair(dl,'Issuer IAM',value.issuer);
-  for(const role of value.roles){text('h3',role.displayName+' ('+role.roleId+')',parent);for(const permission of role.permissions){text('p',permission.capabilityId,parent);if(permission.constraints)text('pre',JSON.stringify(permission.constraints,null,2),parent);}}
+  for(const role of value.roles){text('h3',role.displayName+' ('+role.roleId+')',parent);for(const permission of role.permissions){text('p',capabilityName(permission.capabilityId),parent);if(permission.constraints)text('pre',JSON.stringify(permission.constraints,null,2),parent);}}
   text('h3','Assegnazioni',parent);for(const a of value.assignments){const item=document.createElement('dl');parent.append(item);pair(item,'Ruolo OUF',a.roleId);pair(item,a.subjectId?'Persona IAM (sub)':'Ruolo organizzativo IAM',a.subjectId||a.externalRoleRef);pair(item,'Valido da',a.validFrom);pair(item,'Valido fino a',a.validUntil);}
  }
  const endpoint=`/trusted-human/authorization/api/proposals/${encodeURIComponent(id||'')}`;
@@ -52,7 +59,7 @@
   const list=$('added-capabilities');
   list.replaceChildren();
   for(const descriptor of descriptors){
-   text('h3',descriptor.capabilityId,list);
+   text('h3',capabilityName(descriptor.capabilityId),list);
    const fields=document.createElement('dl');
    list.append(fields);
    pair(fields,'Revisione del descrittore',descriptor.revision??1);
@@ -70,7 +77,7 @@
   for(const finding of findings){
    const row=document.createElement('tr');
    rows.append(row);
-   for(const value of [finding.role||'—',finding.grantId||'—',finding.capabilityId,finding.field,finding.missingResourceAttribute])text('td',value,row);
+   for(const value of [finding.role||'—',finding.grantId||'—',capabilityName(finding.capabilityId),finding.field,finding.missingResourceAttribute])text('td',value,row);
    text('td',finding.kind==='UNVERIFIABLE'
     ? 'Non verificabile. Manca la dichiarazione degli attributi per questa capability.'
     : 'L’owner non fornisce questo attributo: il permesso con questo vincolo non concederà mai accesso.',row);
