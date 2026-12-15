@@ -144,7 +144,24 @@ public final class AnalysisMandate {
   }
 
   public record Proof(String actorType, String mode, String phase, long authenticatedAtMs,
-                      long observedAtMs, long validUntilMs) {}
+                      long observedAtMs, long validUntilMs,
+                      @JsonInclude(JsonInclude.Include.NON_NULL) String acr,
+                      @JsonInclude(JsonInclude.Include.NON_NULL) List<String> amr) {
+    public Proof(String actorType, String mode, String phase, long authenticatedAtMs,
+                 long observedAtMs, long validUntilMs) {
+      this(actorType, mode, phase, authenticatedAtMs, observedAtMs, validUntilMs, null, null);
+    }
+
+    Consent consent() { return new Consent(acr, amr == null ? List.of() : amr, authenticatedAtMs); }
+  }
+
+  record Consent(String acr, List<String> amr, long authenticatedAtMs) {
+    void validate() {
+      require(identity(acr) && authenticatedAtMs > 0 && amr != null && amr.size() <= 16
+          && amr.stream().allMatch(v -> identity(v) && v.length() <= 64)
+          && amr.equals(amr.stream().distinct().sorted().toList()), Error.HUMAN_PROOF_INVALID);
+    }
+  }
 
   public interface Target {
     String mandateRef();
@@ -221,5 +238,5 @@ public final class AnalysisMandate {
   record Actor(String type, String issuer, String tenant, String id) {}
 
   record Row(View view, Binding binding, String issueHash, String rightsHash, String policyBundleHash,
-             List<String> operations, long authenticatedAtMs, long issuedAtMs, String terminalReason) {}
+             List<String> operations, Consent consent, long issuedAtMs, String terminalReason) {}
 }

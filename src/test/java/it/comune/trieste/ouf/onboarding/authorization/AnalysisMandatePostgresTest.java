@@ -687,6 +687,28 @@ class AnalysisMandatePostgresTest {
         .query(String.class).single()).isEqualTo("authorized-operator");
   }
 
+  @Test
+  void staleExternalProofNeverIdentifiesTheRevoker() throws Exception {
+    var mandate = issue();
+    when(rights.fetch(any(), anyLong(), anyLong(), eq("revoke"), isNull(), anyString()))
+        .thenAnswer(call -> stale(revoker("other-human", "ths-test", false)))
+        .thenAnswer(call -> stale(revoker("owner-test", "plan-client", false)));
+    for (int attempt = 0; attempt < 2; attempt++) {
+      var reply = revoke(mandate);
+      assertThat(reply.status()).isEqualTo(503);
+      assertThat(reply.code()).isEqualTo("RIGHTS_EVIDENCE_INVALID");
+    }
+    assertThat(db.sql("""
+        select count(*) from ouf_authorization.analysis_mandate_audit where actor_id in ('other-human','owner-test')
+          and outcome not in ('ISSUED','ADMITTED')
+        """).query(Long.class).single()).isZero();
+  }
+
+  private static Evidence stale(Evidence fresh) {
+    long past = System.nanoTime() - 1_000_000_000L;
+    return new Evidence(fresh.value(), fresh.observedAtMs(), fresh.observedAtMs() + 500, past, past);
+  }
+
   private String publish(long version) {
     var bundle = new PolicyBundle(bundleId, version, Instant.now(), List.of(), List.of());
     var published = policies.publish(bundle, "policy-test");

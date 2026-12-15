@@ -29,6 +29,15 @@ class ManagedPreviewPagingTest {
   private final ObjectMapper json = new ObjectMapper();
   private final byte[] testKey = new byte[32];
 
+  @Test void historicalMandateChecksTheFullColumnsHashBeforePaging() {
+    var paging = paging(DEFAULT_BUDGET, NOW);
+    var preview = preview(List.of("first","second"));
+    var page = paging.columns(preview,Map.of(),TENANT,SUBJECT,null,0,1,null);
+    String hash = (String)page.get("schemaHash");
+    assertThat(paging.matchesSchema(preview,hash)).isTrue();
+    assertThat(paging.matchesSchema(preview(List.of("first","different")),hash)).isFalse();
+  }
+
   @Test void d084_40f_01_escapedUtf8ProfileAndSingleColumnPagesPreserveAllValues() throws Exception {
     assertThat(LARGE_VALUES).hasSize(2000).allSatisfy(value -> assertThat(value.codePointCount(0, value.length())).isEqualTo(128));
     assertThat(json.writeValueAsBytes(LARGE_VALUES).length).isGreaterThan(1_048_576);

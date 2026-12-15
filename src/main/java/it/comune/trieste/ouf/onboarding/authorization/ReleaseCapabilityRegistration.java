@@ -23,6 +23,7 @@ public class ReleaseCapabilityRegistration implements ApplicationRunner {
     static final List<String> CATALOGUES = List.of(
             "catalogue/chatbot-source-review-capabilities.json",
             "catalogue/r4a-semantic-human-capabilities.json",
+            "catalogue/semantic-table-discovery-capabilities.json",
             "catalogue/source-api-capabilities.json");
     private final CapabilityRevisionRegistry registry;
     private final ObjectMapper json;

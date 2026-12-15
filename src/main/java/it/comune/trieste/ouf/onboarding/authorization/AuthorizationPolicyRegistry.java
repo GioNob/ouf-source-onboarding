@@ -90,6 +90,21 @@ public class AuthorizationPolicyRegistry {
         .optional();
   }
 
+  @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY,
+      noRollbackFor = AnalysisMandate.Failure.class)
+  public PolicyBundle lockMandatePolicy() {
+    // Read the pointer first: an activation may have committed while FOR SHARE waited.
+    var active = db.sql("select bundle_id, version from ouf_authorization.active_policy_bundle where singleton_key for share")
+        .query((rs, n) -> new ActiveBundle(rs.getString(1), rs.getLong(2), null))
+        .optional().orElseThrow(() -> new AnalysisMandate.Failure(AnalysisMandate.Error.CURRENT_RIGHTS_UNAVAILABLE));
+    var bundle = load(active.bundleId(), active.version());
+    String hash = db.sql("select content_hash from ouf_authorization.policy_bundle where bundle_id=? and version=?")
+        .param(active.bundleId()).param(active.version()).query(String.class).single();
+    AnalysisMandate.require(active.bundleId().equals(bundle.bundleId()) && active.version() == bundle.version()
+        && hash.equals(canonicalHash.of(bundle)), AnalysisMandate.Error.POLICY_CHANGED);
+    return bundle;
+  }
+
   public PolicyBundle load(String bundleId, long version) {
     String payload = db.sql("select bundle_payload::text from ouf_authorization.policy_bundle where bundle_id=:id and version=:version")
         .param("id", bundleId).param("version", version).query(String.class).single();
