@@ -48,7 +48,8 @@ class RowCsvPersistenceTest {
   private final UUID asset=UUID.randomUUID(),profile=UUID.randomUUID();
   private final String tenant=UUID.randomUUID().toString();
   private final PrincipalContext user=new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,"mcp",
-      "acr","issuer","audience",Set.of(PREPARE,READ,RowModelService.REVIEW,"ouf.managed-source.onboarding.create"));
+      "acr","issuer","audience",Set.of(PREPARE,READ,RowModelService.REVIEW,"ouf.managed-source.onboarding.create",
+          "ouf.managed-source.preview"));
   private PrincipalContext mcp() {
     return new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"mcp","acr","issuer","audience",Set.of(RowCsvPractice.PIN));
   }
@@ -120,7 +121,8 @@ class RowCsvPersistenceTest {
     assertThat(csv.source(mcp(),()->user,profile,1)).isEqualTo(source);
     assertThatThrownBy(()->csv.source(worker(RowCsvPractice.PIN),()->user,profile,1)).isInstanceOf(SecurityException.class);
     assertThatThrownBy(()->csv.source(mcp(),()->user,profile,2)).isInstanceOf(DomainFailure.class);
-    var other=new PrincipalContext("different",tenant,PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",Set.of(RowCsvPractice.PIN));
+    assertThat(csv.pin(mcp(),()->user,profile,1)).isEqualTo(pin);
+    var other=new PrincipalContext("different",tenant,PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",user.scopes());
     assertThatThrownBy(()->csv.source(mcp(),()->other,profile,1)).isInstanceOf(SecurityException.class);
     assertThatThrownBy(()->csv.pin(mcp(),()->other,profile,1)).isInstanceOf(SecurityException.class);
     assertThatThrownBy(()->csv.source(mcp(),()->null,profile,1)).isInstanceOf(SecurityException.class);

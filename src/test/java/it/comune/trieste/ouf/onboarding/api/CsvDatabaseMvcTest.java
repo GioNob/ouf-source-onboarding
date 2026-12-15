@@ -235,6 +235,75 @@ class CsvDatabaseMvcTest {
     verifyNoInteractions(db);
   }
 
+  @ParameterizedTest
+  @CsvSource({PUBLICATIONS+"resolve,bundleRef,"+READ, ONB+"mapping-bundles/resolve,bundleRef,"+READ,
+      ONB+"mapping-evidence/resolve,bundleRef,ouf.onboarding.mapping-evidence.read",
+      ONB+"managed-files/content,ref,ouf.internal.object-storage.read"})
+  void exactSelectorBeforeAnyLookup(String path,String name,String scope) throws Exception {
+    Assertions.assertAll(Stream.of(get(path).param(name+"[]","ref"),get(path),get(path).param(name,""),
+        get(path).param(name,"ref","ref"),get(path).param(name,"ref").param(name+"[]","ref"))
+        .map(request->()->mvc.perform(owner(request,scope)).andExpect(status().isForbidden())));
+    verifyNoInteractions(db,access,exchange);
+  }
+
+  static Stream<RuntimeException> nestedCauses() {
+    return Stream.of(new IllegalArgumentException("private"),jdbc("57P03",null),
+        new IllegalStateException("private",jdbc("28P01",null)));
+  }
+
+  @ParameterizedTest @MethodSource("nestedCauses")
+  void genuineDenialsAlwaysWinOverTheirCauses(RuntimeException cause) throws Exception {
+    var denied=new SecurityException("private",cause);
+    when(access.file(any(),any())).thenThrow(denied);
+    when(access.protectedFile(any())).thenThrow(denied);
+    when(registry.read(any())).thenThrow(denied);
+    when(access.run(any(),any())).thenThrow(denied);
+    doThrow(denied).when(exchange).bind(any(),any(),isNull(),any());
+    when(db.sql(anyString())).thenThrow(denied);
+    ResultMatcher forbidden=result->{
+      status().isForbidden().match(result);
+      header().doesNotExist("Retry-After").match(result);
+      assertThat(result.getResponse().getContentAsString()).doesNotContain("private");
+    };
+    Assertions.assertAll(
+        ()->mvc.perform(owner(get(ONB+"managed-files/content?ref=file"),"ouf.internal.object-storage.read")).andExpect(forbidden),
+        ()->mvc.perform(get(ONB+"managed-files/content?ref=file")).andExpect(forbidden),
+        ()->mvc.perform(mandate(M8)).andExpect(forbidden),
+        ()->mvc.perform(get(PUBLICATIONS+"resolve?bundleRef=ref")).andExpect(forbidden),
+        ()->mvc.perform(owner(get(PUBLICATIONS+"source/active"),READ)).andExpect(forbidden),
+        ()->mvc.perform(bundle()).andExpect(forbidden),
+        ()->mvc.perform(run()).andExpect(forbidden));
+  }
+
+  @ParameterizedTest @ValueSource(strings={"pin","source"})
+  void bothProfileSelectorsAreRequiredExactlyOnce(String route) throws Exception {
+    String path="/api/internal/v2/onboarding/row-model/"+route;
+    String id=UUID.randomUUID().toString();
+    for (var request:List.of(get(path).param("profileId",id),get(path).param("profileVersion","1"),
+        get(path).param("profileId",id,id).param("profileVersion","1"),
+        get(path).param("profileId",id).param("profileVersion","1","1"))) {
+      mvc.perform(request.with(service(RowCsvPractice.PIN,CSV))).andExpect(status().isForbidden());
+    }
+    verifyNoInteractions(csv,verifier);
+  }
+
+  @ParameterizedTest @MethodSource("nestedCauses")
+  void historicalPageDeniesAtMappingWithoutExposingTheCause(RuntimeException cause) throws Exception {
+    var feed=mock(JdbcClient.class,RETURNS_DEEP_STUBS);
+    var api=new RuntimePublicationApi(feed,new RuntimePublicationEnvelope(JSON,"tenant-a",2097152));
+    org.springframework.test.util.ReflectionTestUtils.setField(api,"rowExchange",exchange);
+    var http=MockMvcBuilders.standaloneSetup(api).setControllerAdvice(new ProblemHandler()).build();
+    when(feed.sql(contains("p.source_id>:after")).param("after","").param("limit",20).query().listOfRows())
+        .thenReturn(List.of(Map.of("source_id","source","mapping_ref","ref")));
+    when(exchange.resolve(any(),eq("ref"))).thenThrow(new SecurityException("private",cause));
+    http.perform(get("/api/onboarding/v1/runtime/publications").with(request->{
+      it.comune.trieste.ouf.authorization.TestAuthorization.bind(request,"runtime","SERVICE",Set.of(READ));
+      return request;
+    })).andExpect(status().isForbidden()).andExpect(header().doesNotExist("Retry-After"))
+        .andExpect(result->assertThat(result.getResolvedException()).hasNoCause());
+    verify(exchange).resolve(any(),eq("ref"));
+  }
+
   @Test void exchangeHandlersCannotMaskJdbcOrChangeRealDenials() throws Exception {
     doThrow(jdbc("57P03",new SecurityException()),jdbc("57P03",new IllegalArgumentException()),
         new SecurityException(),new IllegalArgumentException()).when(exchange).bind(any(),any(),isNull(),any());

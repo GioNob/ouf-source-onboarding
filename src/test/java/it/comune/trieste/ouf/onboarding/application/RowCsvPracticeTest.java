@@ -2,13 +2,55 @@ package it.comune.trieste.ouf.onboarding.application;
 
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import it.comune.trieste.ouf.authorization.PrincipalContext;
+import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
 import java.nio.file.*;
 import java.util.*;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.util.ReflectionTestUtils;
 
 class RowCsvPracticeTest {
+  @Test void sameTenantAndPreviewDoNotMakeAnotherPersonTheOwner() throws Exception {
+    var db=mock(JdbcClient.class);
+    var grants=mock(AuthorizationPolicyRegistry.class);
+    var practice=new RowCsvPractice(db,null,null,null,null,null,grants,null,null);
+    ReflectionTestUtils.setField(practice,"mcp","mcp");
+    var profile=UUID.randomUUID();
+    var actor=new PrincipalContext("worker","tenant",PrincipalContext.ActorType.SERVICE,
+        "mcp","acr","issuer","audience",Set.of(RowCsvPractice.PIN));
+    var preview=Set.of("ouf.managed-source.preview");
+    var owner=new PrincipalContext("owner","tenant",PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",preview);
+    var other=new PrincipalContext("other","tenant",PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",preview);
+    var row=mock(java.sql.ResultSet.class);
+    when(row.getObject(1,UUID.class)).thenReturn(UUID.randomUUID());
+    when(row.getString(2)).thenReturn("source");
+    when(row.getString(3)).thenReturn(owner.issuer());
+    when(row.getString(4)).thenReturn(owner.subjectId());
+    var lookup=mock(JdbcClient.StatementSpec.class,RETURNS_SELF);
+    when(db.sql(contains("p.profile_id=:id"))).thenReturn(lookup);
+    when(lookup.query(org.mockito.ArgumentMatchers.<RowMapper<Object>>any())).thenAnswer(call->{
+      var result=mock(JdbcClient.MappedQuerySpec.class);
+      var target=call.<RowMapper<Object>>getArgument(0).mapRow(row,0);
+      when(result.optional()).thenReturn(Optional.of(target));
+      return result;
+    });
+    assertThatThrownBy(()->practice.pin(actor,()->other,profile,1)).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->practice.source(actor,()->other,profile,1)).isInstanceOf(SecurityException.class);
+    verifyNoInteractions(grants);
+    // Same profile, same grant. Only the owner reaches the service authorization check.
+    var reached=new IllegalStateException("service authorization");
+    doThrow(reached).when(grants).requireCsv(actor,"source",RowCsvPractice.PIN);
+    assertThatThrownBy(()->practice.pin(actor,()->owner,profile,1)).isSameAs(reached);
+    assertThatThrownBy(()->practice.source(actor,()->owner,profile,1)).isSameAs(reached);
+    verify(lookup,times(4)).param("id",profile);
+    verify(lookup,times(4)).param("t","tenant");
+  }
+
   @Test void historicalWidthAndV2DiagnosticsThroughProfiler() {
     var profiler=new ManagedFileProfiler();
     for(String csv:List.of("id;val\n1;ok;\n","id;val\n1\n","id;val\n\n"))

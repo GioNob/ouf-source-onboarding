@@ -32,8 +32,9 @@ public class RuntimePublicationApi {
     var owner=bound(request,sourceId,null);
     var row=db.sql("select p.publication_id,p.source_id,p.onboarding_version_id,p.bundle_version,p.checksum,p.bundle::text bundle,s.status source_status,(select b.bundle_ref from ouf_onboarding.row_mapping_bundle b where b.publication_id=p.publication_id) mapping_ref from ouf_onboarding.published_configuration p join ouf_onboarding.source s using(source_id) where p.active=true and p.source_id=:source").param("source",sourceId).query().listOfRows().stream().findFirst().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND,"ONB_ACTIVE_PUBLICATION_NOT_FOUND"));return envelopes.encode(envelope(row,owner));
   }
-  @GetMapping(value="/resolve",produces=MediaType.APPLICATION_JSON_VALUE) public byte[] resolve(@RequestParam String bundleRef,HttpServletRequest request){
-    if(bundleRef.isBlank()||bundleRef.length()>2048)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"ONB_PUBLICATION_REF_INVALID");
+  @GetMapping(value="/resolve",produces=MediaType.APPLICATION_JSON_VALUE) public byte[] resolve(@RequestParam(required=false) String bundleRef,HttpServletRequest request){
+    if(!CsvBinding.singleParameter(request,"bundleRef",bundleRef)) throw denied();
+    if(bundleRef.length()>2048)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"ONB_PUBLICATION_REF_INVALID");
     var owner=bound(request,null,bundleRef);
     var rows=db.sql("select p.publication_id,p.source_id,p.onboarding_version_id,p.bundle_version,p.checksum,p.bundle::text bundle,s.status source_status,(select b.bundle_ref from ouf_onboarding.row_mapping_bundle b where b.publication_id=p.publication_id) mapping_ref from ouf_onboarding.published_configuration p join ouf_onboarding.source s using(source_id) where (p.bundle->>'bundleId')||':'||(p.bundle->>'bundleVersion')||':'||p.checksum=:ref limit 2").param("ref",bundleRef).query().listOfRows();
     if(rows.size()!=1)throw new ResponseStatusException(HttpStatus.NOT_FOUND,"ONB_EXACT_PUBLICATION_NOT_FOUND");
@@ -49,8 +50,8 @@ public class RuntimePublicationApi {
       boolean csv=request.getHeader(CsvBinding.HEADER)!=null;
       if(csv) {
         binding.csv(request,READ);
-        if(request.getHeader("Idempotency-Key")!=null || (ref==null?request.getQueryString()!=null:
-            request.getParameterMap().size()!=1 || request.getParameterValues("bundleRef").length!=1)) throw denied();
+        if(request.getHeader("Idempotency-Key")!=null || ref==null &&
+            (request.getQueryString()!=null || !request.getParameterMap().isEmpty())) throw denied();
       }
       var rows=db.sql("""
           select p.source_id,b.bundle_ref from ouf_onboarding.published_configuration p
@@ -76,7 +77,7 @@ public class RuntimePublicationApi {
       var owner=OwnerAuthorization.bind(request);
       access.publication(owner.principal(),resolved,mapped,READ);
       return owner;
-    } catch(SecurityException denied) { throw new ResponseStatusException(HttpStatus.FORBIDDEN,"ONB_RUNTIME_PUBLICATION_DENIED",denied); }
+    } catch(SecurityException denied) { throw new CsvDatabaseResolver.Denied("ONB_RUNTIME_PUBLICATION_DENIED",denied); }
   }
 
   private OwnerAuthorization authorize(HttpServletRequest request,String source){try{var owner=OwnerAuthorization.bind(request);if(tenant.isBlank()||owner.principal().actorType()!=PrincipalContext.ActorType.SERVICE)throw new SecurityException("ONB_RUNTIME_SERVICE_REQUIRED");require(owner,source);return owner;}catch(SecurityException e){throw new ResponseStatusException(HttpStatus.FORBIDDEN,"ONB_RUNTIME_PUBLICATION_DENIED");}}
@@ -85,7 +86,7 @@ public class RuntimePublicationApi {
     if(row.get("mapping_ref") instanceof String ref){
       if(rowExchange==null)throw new ResponseStatusException(HttpStatus.FORBIDDEN,"ROW_CONTRACT");
       try { rowExchange.resolve(owner.principal(),ref); }
-      catch(SecurityException denied){throw new ResponseStatusException(HttpStatus.FORBIDDEN,"ROW_DENIED",denied);}
+      catch(SecurityException denied){throw new CsvDatabaseResolver.Denied("ROW_DENIED",denied);}
     }
     var receipt = db.sql("""
         select c.receipt_id,c.collection,c.publication_ref,p.tenant_id

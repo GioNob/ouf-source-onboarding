@@ -19,14 +19,14 @@ class RowExchangeApi {
   RowExchangeApi(RowExchange exchange) { this.exchange=exchange; }
 
   @GetMapping(value="/api/internal/v1/onboarding/mapping-bundles/resolve",produces=MediaType.APPLICATION_JSON_VALUE)
-  ResponseEntity<?> resolve(HttpServletRequest request,@RequestParam String bundleRef) {
+  ResponseEntity<?> resolve(HttpServletRequest request,@RequestParam(required=false) String bundleRef) {
     bind(request,bundleRef,"ouf.onboarding.configuration.read");
     return ResponseEntity.ok().cacheControl(CacheControl.noStore())
         .body(exchange.resolve(ServletAuthorization.principal(request).context(),bundleRef));
   }
 
   @GetMapping(value="/api/internal/v1/onboarding/mapping-evidence/resolve",produces=MediaType.APPLICATION_JSON_VALUE)
-  ResponseEntity<?> evidence(HttpServletRequest request,@RequestParam String bundleRef) {
+  ResponseEntity<?> evidence(HttpServletRequest request,@RequestParam(required=false) String bundleRef) {
     bind(request,bundleRef,"ouf.onboarding.mapping-evidence.read");
     return ResponseEntity.ok().cacheControl(CacheControl.noStore())
         .body(exchange.evidence(ServletAuthorization.principal(request).context(),bundleRef));
@@ -34,8 +34,8 @@ class RowExchangeApi {
 
   private void bind(HttpServletRequest request,String ref,String cap) {
     String claim=binding.source(request,cap);
-    if(claim==null && (request.getHeader("Idempotency-Key")!=null || request.getParameterMap().size()!=1
-        || request.getParameterValues("bundleRef").length!=1)) throw new SecurityException();
+    if(!CsvBinding.singleParameter(request,"bundleRef",ref)
+        || claim==null && request.getHeader("Idempotency-Key")!=null) throw new SecurityException();
     exchange.bind(ServletAuthorization.principal(request).context(),ref,claim,cap);
   }
 

@@ -13,9 +13,11 @@ import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
-@RequestMapping(value="/api/internal/v2/onboarding/row-model", produces=MediaType.APPLICATION_JSON_VALUE)
+@RequestMapping(value=RowModelApi.PATH, produces=MediaType.APPLICATION_JSON_VALUE)
 @ConditionalOnProperty(name="ouf.onboarding.row-model.enabled", havingValue="true")
 public class RowModelApi {
+  static final String PATH="/api/internal/v2/onboarding/row-model";
+  static final String PIN_PATH=PATH+"/pin", SOURCE_PATH=PATH+"/source";
   private final PermissionDelegationVerifier receipts;
   @org.springframework.beans.factory.annotation.Autowired(required=false)
   private RowCsvPractice csv;
@@ -123,8 +125,10 @@ public class RowModelApi {
       throw new SecurityException();
     privateHeaders(request,true);
     var query=request.getParameterMap();
-    if (!query.keySet().equals(Set.of("profileId","profileVersion")) || query.values().stream().anyMatch(a->a.length!=1)
-        || !query.get("profileVersion")[0].matches("[1-9][0-9]{0,9}")) throw new IllegalArgumentException("ROW_ARGUMENTS");
+    if (!query.keySet().equals(Set.of("profileId","profileVersion"))
+        || query.values().stream().anyMatch(a->a==null || a.length!=1 || a[0]==null || a[0].isBlank()))
+      throw new SecurityException();
+    if (!query.get("profileVersion")[0].matches("[1-9][0-9]{0,9}")) throw new IllegalArgumentException("ROW_ARGUMENTS");
     var id=UUID.fromString(query.get("profileId")[0]);
     if (!id.toString().equals(query.get("profileId")[0])) throw new IllegalArgumentException("ROW_ID");
     int version=Integer.parseInt(query.get("profileVersion")[0]);
@@ -134,6 +138,7 @@ public class RowModelApi {
     var proof=request.getHeader(SourceApiMcpApi.HEADER);
     boolean delegated=actor.servicePrincipalId().equals(mcp);
     if (source && !delegated || delegated!=(proof!=null)) throw new SecurityException();
+    if (delegated && !(source?SOURCE_PATH:PIN_PATH).equals(request.getRequestURI())) throw new SecurityException();
     String target=request.getRequestURI()+"?"+selectors;
     java.util.function.Supplier<PrincipalContext> owner=()->{
       csvActor(request,RowCsvPractice.PIN);

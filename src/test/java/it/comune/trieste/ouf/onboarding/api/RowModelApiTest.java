@@ -18,7 +18,7 @@ class RowModelApiTest {
     org.springframework.test.util.ReflectionTestUtils.setField(api,"csv",
         mock(it.comune.trieste.ouf.onboarding.application.RowCsvPractice.class));
     mvc.perform(get.param("profileVersion","2"))
-        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isUnprocessableEntity());
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isForbidden());
   }
 
   @org.junit.jupiter.params.ParameterizedTest

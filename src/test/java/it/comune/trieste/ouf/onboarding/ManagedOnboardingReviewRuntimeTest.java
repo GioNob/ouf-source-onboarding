@@ -555,6 +555,7 @@ class ManagedOnboardingReviewRuntimeTest {
       assertThat(bundle.path("semanticMapping").path("propertyMappings").size()).isEqualTo(1024);
       assertThat(bundle.path("semanticReferenceBindings").size()).isEqualTo(1025);
       String bundleRef=bundle.path("bundleId").asText()+":"+bundle.path("bundleVersion").asText()+":"+envelope.path("checksum").asText();
+      request.setParameter("bundleRef",bundleRef);
       assertThat(runtimeJson.readTree(api.resolve(bundleRef,request))).isEqualTo(envelope);
     }
   }

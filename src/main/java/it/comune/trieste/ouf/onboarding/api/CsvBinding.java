@@ -28,6 +28,14 @@ class CsvBinding {
   }
 
   static final String HEADER="X-OUF-Source-Binding";
+
+  // MVC also binds name[] and may join repeated parameters into a single String.
+  static boolean singleParameter(HttpServletRequest request,String name,String value) {
+    var values=request.getParameterValues(name);
+    return request.getParameterMap().size()==1 && values!=null && values.length==1
+        && value!=null && !value.isBlank() && value.equals(values[0]);
+  }
+
   @Value("${ouf.onboarding.row-control.periodic-gateway-sha256:}") private String peer="";
   private String authorizationPeer="";
   @Value("${ouf.onboarding.row-model.workload-tenant:}") private String tenant="";

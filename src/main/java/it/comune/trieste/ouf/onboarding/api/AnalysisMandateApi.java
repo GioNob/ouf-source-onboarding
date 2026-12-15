@@ -91,6 +91,8 @@ public class AnalysisMandateApi {
       return error(e.error.status, e.error.name(), e.retryAfter);
     } catch (IOException e) {
       return error(INVALID_REQUEST.status, INVALID_REQUEST.name(), null);
+    } catch (SecurityException deniedOperation) {
+      return error(OPERATION_DENIED.status, OPERATION_DENIED.name(), null);
     } catch (RuntimeException e) {
       var database = DatabaseFailure.classify(e);
       if (database == DatabaseFailure.NONE) throw e;

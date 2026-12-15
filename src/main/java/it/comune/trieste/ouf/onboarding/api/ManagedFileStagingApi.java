@@ -70,14 +70,21 @@ public class ManagedFileStagingApi {
   }
 
   @GetMapping(path="/api/internal/v1/onboarding/managed-files/content",produces="application/octet-stream")
-  public ResponseEntity<byte[]> read(@RequestParam("ref") String ref,HttpServletRequest request){
+  public ResponseEntity<byte[]> read(@RequestParam(value="ref",required=false) String ref,HttpServletRequest request){
+    if(!CsvBinding.singleParameter(request,"ref",ref)) return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+    try {
+      return content(ref,request);
+    } catch(SecurityException denied) {
+      return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+    }
+  }
+
+  private ResponseEntity<byte[]> content(String ref,HttpServletRequest request){
     byte[] content;
     if(request.getHeader(CsvBinding.HEADER)!=null || access.protectedFile(ref)) {
       try {
         binding.csv(request,"ouf.internal.object-storage.read");
-        if(request.getHeader("Idempotency-Key")!=null || request.getParameterMap().size()!=1
-            || request.getParameterValues("ref")==null || request.getParameterValues("ref").length!=1
-            || !ref.equals(request.getParameter("ref"))) throw new SecurityException();
+        if(request.getHeader("Idempotency-Key")!=null) throw new SecurityException();
         var actor=ServletAuthorization.principal(request).context();
         var expected=access.file(actor,ref);
         content=storage.get(ref);
@@ -86,8 +93,8 @@ public class ManagedFileStagingApi {
             || !expected.equals(access.file(actor,ref))) throw new SecurityException();
         return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
             .contentType(MediaType.APPLICATION_OCTET_STREAM).contentLength(content.length).body(content);
-      } catch(SecurityException | IllegalArgumentException | NoSuchAlgorithmException denied) {
-        if(denied.getCause()!=null) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,null,denied);
+      } catch(IllegalArgumentException | NoSuchAlgorithmException denied) {
+        if(denied.getCause()!=null) throw new CsvDatabaseResolver.Denied(null,denied);
         return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
       }
     }
