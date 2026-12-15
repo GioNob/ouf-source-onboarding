@@ -103,7 +103,13 @@ class AnalysisMandatePostgresTest {
 
   @Test
   void activeCsvRuleIsRequiredAndRevocationIsImmediate(@Autowired PermissionProposalService proposals,
-      @Autowired CapabilityRevisionRegistry descriptors,@Autowired ReleaseCapabilityRegistration release) {
+      @Autowired CapabilityRevisionRegistry descriptors,@Autowired ReleaseCapabilityRegistration release,
+      @Autowired AuthorizationRuntimeSynchronizer synchronizer,
+      @Autowired it.comune.trieste.ouf.authorization.LocalAuthorization runtime) {
+    // The periodic refresh may already have pinned the runtime to another test's lineage: continue that one.
+    synchronizer.scheduledRefresh();
+    var installed=runtime.health();
+    bundleId=installed.bundleId();
     var now=Instant.now();
     String tenant="tenant-test",cap=it.comune.trieste.ouf.onboarding.application.RowCsvPractice.EVIDENCE;
     var actor=new PrincipalContext("worker",tenant,PrincipalContext.ActorType.SERVICE,
@@ -119,7 +125,7 @@ class AnalysisMandatePostgresTest {
     descriptors.register("authorization",prepare,"test");
     var deny=new Grant("deny",cap,tenant,null,"semantic-test",null,now.minusSeconds(1),now.plusSeconds(600),
         new GrantConstraints("DENY",null,"source",second,null,null,null,null,null,null));
-    policies.publishAndActivate(new PolicyBundle(bundleId,2,now,List.of(admin,prepare,descriptors.require(cap,1)),
+    policies.publishAndActivate(new PolicyBundle(bundleId,installed.version()+1,now,List.of(admin,prepare,descriptors.require(cap,1)),
         List.of(deny,new Grant("propose",prepare.capabilityId(),tenant,human.subjectId(),null,null,now.minusSeconds(1),now.plusSeconds(600)),
             new Grant("admin",admin.capabilityId(),tenant,human.subjectId(),null,null,now.minusSeconds(1),now.plusSeconds(600)))),"test");
     var seed=new Grant(CsvDraftRule.ID,CsvDraftRule.ASSESS,tenant,null,"onboarding-test",null,
