@@ -123,6 +123,10 @@ class RowDraft {
   // A dynamic CSV pin carries no semantic plan. Only the authenticated analysis
   // supplies the plan and its observations. Rebuild all server-owned fields.
   static ObjectNode first(UUID analysis,JsonNode pin,JsonNode source,JsonNode proposal,JsonNode prior) {
+    return first(analysis,pin,source,proposal,prior,false);
+  }
+
+  static ObjectNode first(UUID analysis,JsonNode pin,JsonNode source,JsonNode proposal,JsonNode prior,boolean enabled) {
     require(RowV2.is(proposal) && proposal.size()==8 && proposal.path("evidence").isArray()
         && !proposal.path("evidence").isEmpty() && proposal.path("plan").isObject(),"ROW_ARGUMENTS");
     require(pin.get("unitProfileRef").equals(source.get("unitProfileRef"))
@@ -137,8 +141,12 @@ class RowDraft {
     basis.set("evidence",proposal.required("evidence").deepCopy());
     require(basis.equals(proposal),"ROW_PENDING_BASIS");
     boolean controlled=RowV2.columnPolicy(basis);
+    if (enabled && RowLocalKey.present(basis)) {
+      require(JSON.valueToTree(RowV2.CONTRACTS).equals(pin.path("contracts")),"ROW_COMPATIBILITY");
+      for (var leaf:basis.at("/plan/leaves")) if (RowLocalKey.technical(leaf)) RowSchema.localLeaf(leaf);
+    }
     if (controlled) RowV2.csvAccess(basis,true);
-    RowSchema.V2.part("plan",basis.get("plan"));
+    RowSchema.csvPlan(basis,enabled);
     boolean observed=false;
     for (var proof:basis.get("evidence")) {
       RowSchema.V2.part("evidence",proof);
@@ -167,8 +175,14 @@ class RowDraft {
         structural|=!Collections.disjoint(affected,RowModel.strings(group.path("key")));
       for (var node:basis.at("/plan/nodes")) for (var step:node.path("path"))
         structural|=!Collections.disjoint(affected,RowModel.strings(step.path("key")));
-      if (structural)
-        require(RowModel.strings(basis.at("/plan/change/recheck")).equals(fields.keySet()),"RECHECK_DEPENDENCIES");
+      boolean local=enabled && (RowLocalKey.present(prior) || RowLocalKey.present(basis));
+      if (local) for(var group:prior.at("/plan/groups"))
+        structural|=!Collections.disjoint(affected,RowModel.strings(group.path("key")));
+      if (structural) {
+        var recheck=basis.at("/plan/change/recheck");
+        require(local ? recheck.equals(source.at("/projection/header")) : RowModel.strings(recheck).equals(fields.keySet()),
+            "RECHECK_DEPENDENCIES");
+      }
     }
     return basis;
   }

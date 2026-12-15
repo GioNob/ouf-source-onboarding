@@ -61,6 +61,17 @@ public class WorkflowThsApi {
   @GetMapping("/review.css") public ResponseEntity<byte[]> css(HttpServletRequest request)throws IOException{token(request);return asset("workflow-review.css",MediaType.valueOf("text/css"));}
   @GetMapping("/api/{id}") public ResponseEntity<?> card(@PathVariable String flow,@PathVariable UUID id,HttpServletRequest request)throws Exception{
     String access=token(request);var response=send(HttpRequest.newBuilder(owner(flow,id,"")).GET(),access);
+    if (response.statusCode()==503 && response.retryAfter().matches("[0-9]{1,10}"))
+      return ResponseEntity.status(503).header("Retry-After",response.retryAfter()).cacheControl(CacheControl.noStore()).build();
+    // An accepted access command invalidates the old challenge. Supply a fresh
+    // session CSRF token for reconciliation without exposing the obsolete card.
+    if ("onboarding".equals(flow) && response.statusCode()==412) {
+      var failure=json.readTree(response.body());
+      var csrf=(CsrfToken)request.getAttribute(CsrfToken.class.getName());
+      if (csrf!=null && "THS_REVIEW_STALE_CARD".equals(failure.path("code").asText(failure.path("detail").asText())))
+        return ResponseEntity.status(412).cacheControl(CacheControl.noStore()).body(Map.of(
+            "code","THS_REVIEW_STALE_CARD","csrfHeader",csrf.getHeaderName(),"csrfToken",csrf.getToken()));
+    }
     if(response.statusCode()!=200)return upstream(response);
     CsrfToken csrf=(CsrfToken)request.getAttribute(CsrfToken.class.getName());
     if(csrf==null)throw new ResponseStatusException(HttpStatus.FORBIDDEN,"THS_CSRF_REQUIRED");

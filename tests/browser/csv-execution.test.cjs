@@ -153,16 +153,17 @@ test('CSV edits are grouped, replay the same key and load the attested card with
   next.rowModel.revision=2;
   next.rowModel.plan.leaves[0].dataAccessLabel='RESTRICTED';
   const reply={state:'IN_REVIEW',revision:2,version:7,configurationHash:'changed',challengeId:'next'};
-  let timer;
-  const context={cards,ids,document:{},uuid:/^next$/,busy:false,URL,location:{href:'https://example.invalid/?challenge=first'},
+  let timer,time=0;
+  item.actor='a'.repeat(64);
+  const context={AbortSignal,sessionStorage:{setItem(){},removeItem(){}},Date:{now:()=>time},cards,ids,document:{},uuid:/^next$/,busy:false,URL,location:{href:'https://example.invalid/?challenge=first'},
     history:{replaceState(){}},controls(){},canApprove:()=>true,status(){},crypto:{randomUUID:()=> 'key'},
-    setTimeout(fn,ms){if(ms===600)timer=fn;else fn();},clearTimeout(){timer=null;},
+    setTimeout(fn,ms){timer=()=>{time+=ms;return fn();};},clearTimeout(){timer=null;},
     render(id,data){cards.set(id,{...data,flags:[]});},
     ThsSession:{async fetch(path,options){
       requests.push({path,options});
       assert.ok(item.editing && item.article.inert);
-      if(requests.length===1)return {ok:true,status:202,json:async()=>({state:'VERIFYING'})};
-      return {ok:true,status:200,json:async()=>requests.length===2?reply:{card:next}};
+      if(requests.length===1)return response(202,{state:'VERIFYING'});
+      return response(200,requests.length===2?reply:{card:next});
     }}};
   require('node:vm').runInNewContext(source,context);
   const rows=[{ordinal:0,box:{checked:true}},{ordinal:1,box:{checked:true},verified:{checked:true}}];
@@ -170,7 +171,7 @@ test('CSV edits are grouped, replay the same key and load the attested card with
   rows[0].box.checked=false;
   context.queueAccess(old,rows);
   assert.ok(item.editing);
-  await timer();
+  await timer();await timer();
   assert.deepEqual(requests.map(r=>r.path),['api/first/access','api/first/access','api/next']);
   const first=requests[0].options;
   assert.equal(first.headers['X-CSRF'],'proof');
@@ -179,4 +180,177 @@ test('CSV edits are grouped, replay the same key and load the attested card with
   assert.deepEqual(JSON.parse(first.body),{commandKey:'key',configurationHash:'hash',expectedVersion:4,openOrdinals:[1]});
   assert.equal(cards.get('next').card,next);
   assert.deepEqual(ids,['next']);
+});
+
+const firstId='11111111-1111-4111-8111-111111111111', nextId='22222222-2222-4222-8222-222222222222';
+function reviewData(id=firstId,open=false) {
+  const model=structuredClone(require('../../contracts/row-qualification/csv-practice.json').rounds[0].callback.model);
+  model.revision=id===firstId?1:2;
+  for (const leaf of model.plan.leaves) leaf.dataAccessLabel=leaf.field==='titolo'&&open?'OPEN':'RESTRICTED';
+  return {csrfHeader:'X-CSRF',csrfToken:'fresh-token',card:{challenge_id:id,columnAccess:true,csvPractice:true,
+    configuration_hash:id,lockVersion:id===firstId?4:7,rowModel:model,termVerification:'COMPLETE',
+    status:'CREATED',onboardingState:'IN_REVIEW',reviewSnapshot:{file:{},owner:"Persona"},personalWarnings:{}}};
+}
+const response=(status,body,retry)=>({status,ok:status<300,json:async()=>body,
+  headers:{get:key=>({'Retry-After':retry,'X-OUF-Review-Actor':'a'.repeat(64)})[key]}});
+const success=()=>response(200,{state:'IN_REVIEW',revision:2,version:7,configurationHash:nextId,challengeId:nextId});
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+async function page(fetch,storage=new Map(),start=1000) {
+  const nodes=[], fields={}, calls=[], timers=new Map();
+  let time=start;
+  function createElement(tag) {
+    const n={tag,value:"",append(){},replaceWith(){},setAttribute(k,v){this[k]=v;},classList:{toggle(){}}};
+    nodes.push(n);return n;
+  }
+  const context={Blob,AbortSignal,document:{createElement,getElementById:id=>fields[id]??=createElement(id)},URL,URLSearchParams,
+    location:new URL('https://example.invalid/trusted-human/onboarding/?challenge='+firstId),history:{replaceState(){}},
+    Date:class extends Date {static now(){return time;}},crypto:{randomUUID:()=>require('node:crypto').randomUUID()},
+    sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
+    setTimeout(fn,ms){timers.set(fn,ms);return fn;},clearTimeout(fn){timers.delete(fn);},
+    ThsSession:{bind(){},async fetch(path,options){calls.push({path,options});return fetch(path,options);}}};
+  require('node:vm').runInNewContext(view('workflow-review'),context);
+  await flush();
+  return {fields,calls,nodes,storage,timers,time:()=>time,box:()=>nodes.findLast(n=>n.id==='csv-open-1'),
+    async tick(){assert.ok(timers.size,'attesa programmata');const [[fn,ms]]=timers;timers.delete(fn);time+=ms;fn();await flush();},
+    async edit(){const box=this.box();box.checked=!box.checked;box.onchange();await this.tick();}};
+}
+
+test('failed refresh freezes the card and cannot confirm a different visible selection',async()=>{
+  let count=0;
+  const ui=await page(()=>++count===1?response(200,reviewData(firstId,true)):response(503,{}));
+  const article=ui.nodes.find(n=>n.tag==='article');
+  const box=ui.box();
+  // Force a change even through inert, as a second line of defence.
+  const loading=ui.fields.refresh.onclick();
+  assert.ok(article.inert);
+  box.checked=false; box.onchange();
+  await loading;
+  assert.ok(!article.inert);
+});
+test('failed GET leaves confirmation disabled on a mismatching checkbox',async()=>{
+  let count=0;
+  const ui=await page(()=>++count===1?response(200,reviewData(firstId,true)):response(503,{}));
+  const loading=ui.fields.refresh.onclick();
+  ui.box().checked=false;ui.box().onchange();
+  await loading;
+  await ui.fields.approve.onclick();
+  assert.equal(ui.calls.length,2);
+  assert.ok(ui.fields.approve.disabled);
+});
+test('the personal-data button actually rejects and never sends an access change',async()=>{
+  const ui=await page(()=>response(200,reviewData()));
+  ui.box().checked=true;ui.box().onchange();
+  ui.nodes.find(n=>n.tag==='button'&&n.textContent.includes('Rifiuta la pratica')).onclick();
+  await flush();
+  assert.deepEqual(ui.calls.filter(c=>c.options.method==='POST').map(c=>c.path),['api/'+firstId+'/reject']);
+  assert.equal(ui.timers.size,0);
+});
+for (const fault of ['status','selection']) test('access refuses a fresh card with wrong '+fault,async()=>{
+  const next=reviewData(nextId,fault!=='selection');
+  if(fault==='status')next.card.rowModel.result.status='BLOCKED';
+  const ui=await page(path=>path.endsWith('access')?success():response(200,path.endsWith(nextId)?next:reviewData()));
+  await ui.edit();
+  assert.equal(ui.calls.length,3);
+  assert.ok(ui.fields.approve.disabled);
+  await ui.fields.approve.onclick();
+  assert.equal(ui.calls.length,3);
+});
+test('503 after acceptance, reload with stale challenge and fresh CSRF, same command, no confirmation',async()=>{
+  let accepted=false;
+  const ui=await page(path=>{
+    if(!path.endsWith('access'))return response(200,reviewData());
+    if(accepted)return response(503,{},'180');
+    accepted=true;return response(202,{state:'VERIFYING'});
+  });
+  await ui.edit();await ui.tick();
+  assert.ok([...ui.timers.values()][0]>=180000);
+  assert.doesNotMatch(JSON.stringify([...ui.storage]),/fresh-token|titolo/);
+  const resumed=await page(path=>path.endsWith(firstId)?response(412,{code:'THS_REVIEW_STALE_CARD',
+    csrfHeader:'X-CSRF',csrfToken:'renewed'}):path.endsWith('access')?success():response(200,reviewData(nextId,true)),ui.storage,ui.time());
+  assert.ok(!resumed.calls.some(c=>c.options.method==='POST'));
+  await resumed.tick();
+  const post=resumed.calls.find(c=>c.options.method==='POST');
+  assert.equal(post.options.body,ui.calls[1].options.body);
+  assert.equal(post.options.headers['X-CSRF'],'renewed');
+  assert.equal(resumed.calls.at(-1).path,'api/'+nextId);
+  assert.ok(resumed.box().checked && !resumed.fields.approve.disabled);
+  assert.equal(resumed.storage.size,0);
+});
+test('access exhaustion survives reload, refusal stops retries',async()=>{
+  for(const status of [503,403]){
+    const fetch=path=>path.endsWith('access')?response(status,{},'5'):response(200,reviewData());
+    const ui=await page(fetch);await ui.edit();
+    if(status===503){
+      while(ui.timers.size && ui.calls.length<=129)await ui.tick();
+      assert.ok(ui.calls.length>70 && ui.calls.length<=129);
+      assert.ok(ui.time()<=86401600);
+      const reload=await page(fetch,ui.storage,ui.time());
+      assert.equal(reload.timers.size,0);
+      assert.ok(reload.fields.approve.disabled);
+    }
+    assert.equal(ui.timers.size,0);
+  }
+});
+for (const name of ['128-01-local','128-02-composite','128-03-property']) {
+  for(const revision of [1,2]) test(name+' THS revision '+revision,async()=>{
+    const v=require('../../contracts/ouf.row-model.v2/csv-130/'+name+'.json');
+    const data=reviewData();
+    const card=data.card;
+    card.localKeyEnabled=true;
+    card.rowModel=v['revision'+revision].reviewInput.model;
+    if(revision===2)card.previousPlan=v.revision1.model.plan;
+    const ui=await page(()=>response(200,data));
+    const text=ui.nodes.map(n=>n.textContent).join(' ');
+    const key=card.rowModel.plan.groups[0].key;
+    assert.ok(text.includes(key.join(' e ')));
+    assert.match(text,/completezza.*unicità.*minimalità/i);
+    assert.doesNotMatch(text,/ 007 | 01 |undefined|Proprietà sconosciuta/);
+    if(name.includes('property')) {
+      assert.ok(ui.nodes.some(n=>n.id==='csv-open-0'));
+      assert.ok(!text.includes('nessuna proprietà pubblicata'));
+    } else {
+      assert.match(text,/Chiave locale · nessuna proprietà pubblicata/);
+      for(const field of key)assert.ok(!ui.nodes.some(n=>n['aria-label']==='Rendi pubblica questa proprietà · '+field));
+      assert.ok(!ui.nodes.some(n=>n.textContent==='Usa come chiave e pubblica il significato'&&!n.disabled));
+      assert.match(text,key.length===1?/Il codice non sarà pubblicato come proprietà/:/Queste colonne insieme distinguono/);
+    }
+    assert.ok(ui.nodes.some(n=>n.id==='csv-open-'+key.length));
+  });
+}
+
+for(const interrupted of [false,true]) test('reload reconciles the original access POST, interrupted='+interrupted,async()=>{
+  const ui=await page(path=>path.endsWith('access')?
+    (interrupted?Promise.reject(new TypeError('Connessione interrotta')):new Promise(()=>{})):response(200,reviewData()));
+  await ui.edit();
+  const resumed=await page(path=>path.endsWith(firstId)?response(200,reviewData()):
+      path.endsWith('access')?success():response(200,reviewData(nextId,true)),ui.storage,ui.time());
+  assert.deepEqual(resumed.calls.map(c=>c.path),['api/'+firstId,'api/'+firstId+'/access','api/'+nextId]);
+  assert.equal(resumed.calls[1].options.body,ui.calls[1].options.body);
+  assert.equal(resumed.storage.size,0);
+});
+test('a different session actor cannot resume a saved access command',async()=>{
+  const ui=await page(path=>path.endsWith('access')?response(503,{},'7200'):response(200,reviewData()));
+  await ui.edit();
+  const resumed=await page(()=>({...response(200,reviewData()),headers:{get:()=> 'b'.repeat(64)}}),ui.storage,ui.time());
+  assert.ok([...resumed.timers.values()][0]>=7200000);
+  await resumed.tick();
+  assert.deepEqual(resumed.calls.map(c=>c.path),['api/'+firstId]);
+  assert.equal(resumed.timers.size,0);
+  assert.ok(resumed.fields.approve.disabled);
+});
+test('changing a verified property into a local key only requests a revised plan',async()=>{
+  const data=reviewData();
+  const model=require('../../contracts/ouf.row-model.v2/csv-130/128-03-property.json').revision1.reviewInput.model;
+  Object.assign(data.card,{rowModel:model,localKeyEnabled:true,verifiedTerms:{'urn:fixture:prisma:sigla':{
+    labelIt:'Sigla',descriptionIt:'Codice della sede'}}});
+  const ui=await page(()=>response(200,data));
+  ui.nodes.find(n=>n.tag==='button' && n.textContent==='Usa solo come chiave locale').onclick();
+  assert.ok(ui.fields.approve.disabled);
+  await ui.fields.changes.onclick();
+  const requests=ui.calls.filter(c=>c.options.method==='POST');
+  assert.deepEqual(requests.map(c=>c.path),['api/'+firstId+'/changes']);
+  const feedback=JSON.parse(requests[0].options.body).reviewFeedback;
+  assert.equal(feedback[0].target,'id_sede');
+  assert.match(feedback[0].comment,/chiave locale/);
+  assert.equal(model.plan.leaves[0].target.role,'IDENTITY');
 });

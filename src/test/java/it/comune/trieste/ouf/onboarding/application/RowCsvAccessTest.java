@@ -97,6 +97,17 @@ class RowCsvAccessTest {
     assertThat(RowCsvAccess.warning("titolo",List.of("Luce","Ombra").iterator())).isNull();
   }
 
+  @Test void onlyAnActualAccessChangeDropsThePreviousCorrection() {
+    ObjectNode corrected=vector.at("/rounds/1/proposal/basis").deepCopy();
+    restrict(corrected);
+    var empty=JSON.createObjectNode();
+    assertThat(RowCsvAccess.revise(corrected,selection(List.of(),List.of()),empty)).isSameAs(corrected);
+    var third=RowCsvAccess.revise(corrected,selection(List.of(1),List.of()),empty);
+    assertThat(third.path("revision").asInt()).isEqualTo(3);
+    assertThat(third.path("plan").has("change")).isFalse();
+    assertThat(corrected.at("/plan/change/previousRevision").asInt()).isOne();
+  }
+
   @Test void accessTransition() {
     RowCsvPractice.Phase.IN_REVIEW.check(RowCsvPractice.Phase.VERIFYING);
   }

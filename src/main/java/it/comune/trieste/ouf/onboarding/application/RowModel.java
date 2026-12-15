@@ -32,8 +32,18 @@ final class RowModel {
   }
 
   static void validate(JsonNode model, JsonNode manifest) {
+    validate(model,manifest,false);
+  }
+
+  static void validate(JsonNode model,JsonNode manifest,boolean enabled) {
     canonical(model);
-    RowSchema.validate(model);
+    boolean local=enabled && RowLocalKey.present(model);
+    RowSchema.csvModel(model,local);
+    if(local) {
+      RowLocalKey.plan(model);
+      RowLocalKey.binding(model);
+      if ("PASS".equals(model.at("/result/status").textValue())) RowLocalKey.requireClass(model);
+    }
     var src = model.get("source");
     var projection = src.get("projection");
     var plan = model.get("plan");
@@ -258,7 +268,7 @@ final class RowModel {
     var seen=new HashMap<JsonNode,List<String>>();
     for (String field : after.keySet()) {
       var target=after.get(field).get("target");
-      if (target==null) continue;
+      if (target==null || RowLocalKey.technical(after.get(field))) continue;
       var peers=seen.computeIfAbsent(target,k -> new ArrayList<>());
       for (String peer : peers) {
         if (!before.get(peer).has("target") || !before.get(peer).get("target").equals(before.get(field).get("target"))) {

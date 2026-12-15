@@ -68,7 +68,32 @@ public final class RowCsvAccess {
     require(selected.isEmpty(),INVALID_SELECTION);
     csvAccess(next,false);
     if (basis.equals(next)) return basis;
+    ((ObjectNode)next.get("plan")).remove("change");
     return next.put("revision",Math.addExact(basis.required("revision").intValue(),1));
+  }
+
+  static void authority(boolean active,boolean human) {
+    if (!active || !human) throw new SecurityException();
+  }
+
+  static void sameIntent(String digest,String prior) {
+    if (!digest.equals(prior)) throw SourceApiConversation.conflict("IDEMPOTENCY_KEY_REUSE");
+  }
+
+  static void current(Command command,int version,String hash) {
+    if (version!=command.expectedVersion() || !hash.equals(command.configurationHash())) throw RowModelArchive.stale();
+  }
+
+  static void checkRevision(ObjectNode origin,JsonNode access,ObjectNode next) {
+    if (!hash(origin).equals(access.path("originBasisHash").asText())
+        || !origin.path("revision").equals(access.get("originRevision"))) throw RowModelArchive.stale();
+    var open=ordinals(access.path("openOrdinals"));
+    // Reconstruct from the MCP origin, also when a later edit closes every property.
+    var expected=revise(origin,new Command(hash(origin),0,null,open,List.of()),JSON.createObjectNode()).deepCopy();
+    expected.set("revision",next.get("revision"));
+    ((ObjectNode)expected.get("plan")).remove("change");
+    if (origin.path("revision").asInt()>=next.path("revision").asInt() || !expected.equals(next))
+      throw RowModelArchive.stale();
   }
 
   private static final Pattern HEADER=Pattern.compile(

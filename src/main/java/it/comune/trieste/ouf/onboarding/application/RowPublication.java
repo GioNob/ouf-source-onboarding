@@ -352,6 +352,10 @@ class RowPublication {
   }
 
   static void executionPins(JsonNode publication,JsonNode mapping,JsonNode manifest) {
+    executionPins(publication,mapping,manifest,false);
+  }
+
+  static void executionPins(JsonNode publication,JsonNode mapping,JsonNode manifest,boolean enabled) {
     var runtime=publication.at("/extractionProfile/runtime");
     var execution=runtime.path("execution");
     var adapter=execution.path("adapterProfileRef").asText();
@@ -377,7 +381,9 @@ class RowPublication {
         && "INTERNAL_MANAGED_CSV".equals(execution.path("acquisitionMode").asText())
         && "managed-tabular-v1".equals(execution.path("adapterId").asText()),"ROW_EXECUTION_PINS");
     if (RowV2.columnPolicy(mapping)) {
-      try { accessPins(publication,mapping,runtime.path("udp")); }
+      boolean local=enabled && RowLocalKey.present(mapping);
+      if(local) validateExtraction(publication,mapping,runtime.path("udp"));
+      try { accessPins(publication,mapping,runtime.path("udp"),local); }
       catch (IllegalArgumentException invalid) { throw new IllegalArgumentException("ROW_EXECUTION_PINS"); }
       return;
     }
@@ -402,7 +408,40 @@ class RowPublication {
     }
   }
 
-  private static void accessPins(JsonNode publication,JsonNode mapping,JsonNode udp) {
+  // CHECK from the managed CSV compiler. Generic publication keeps its own projection contract.
+  private static void validateExtraction(JsonNode publication,JsonNode mapping,JsonNode udp) {
+    final String error="ROW_EXECUTION_PINS";
+    var resolution=udp.path("resolution");
+    require(resolution.size()==4 && "SOURCE".equals(resolution.path("strategyId").textValue())
+        && "1".equals(resolution.path("strategyVersion").textValue())
+        && mapping.required("authorityPolicyRef").equals(resolution.get("policyRef"))
+        && mapping.at("/roots/record").equals(resolution.get("canonicalType")),RowLocalKey.RESOLUTION);
+    require("FULL_SNAPSHOT".equals(mapping.path("changeRepresentationProfile").textValue())
+        && "FULL_SNAPSHOT".equals(publication.at("/changeRepresentationProfile/mode").textValue())
+        && "CSV".equals(mapping.at("/source/mode").textValue())
+        && mapping.at("/source/unitProfileRef").equals(publication.at("/extractionProfile/selection/unitProfileRef"))
+        && JSON.createArrayNode().add("$managedRowOrdinal").equals(publication.at("/sourceObjectIdentityPolicy/sourceFields")),error);
+    var fields=JSON.createArrayNode();
+    var expected=JSON.createArrayNode();
+    var iris=new HashSet<String>();
+    for(var leaf:mapping.required("include")) {
+      fields.add(leaf.required("field"));
+      if(RowLocalKey.technical(leaf)) continue;
+      String iri=leaf.at("/target/propertyIri").asText();
+      require(!iri.isBlank() && iris.add(iri),error);
+      expected.addObject().put("sourceField",leaf.path("field").asText())
+          .put("targetPropertyIri",iri).put("transform",leaf.path("reader").asText());
+    }
+    var projection=publication.at("/extractionProfile/projection");
+    require(projection.size()==1 && fields.equals(projection.get(mapping.at("/scope/typeCode").asText())),error);
+    require(expected.equals(publication.at("/semanticMapping/propertyMappings")),RowLocalKey.MATERIALIZED);
+    for(var property:udp.at("/materialization/properties"))
+      require(iris.contains(property.path("propertyIri").textValue()),RowLocalKey.MATERIALIZED);
+    for(var policy:publication.path("dataAccessPolicies")) if("PROPERTY".equals(policy.path("scope").textValue()))
+      require(iris.contains(policy.path("target").textValue()),RowLocalKey.MATERIALIZED);
+  }
+
+  private static void accessPins(JsonNode publication,JsonNode mapping,JsonNode udp,boolean local) {
     final String error="ROW_EXECUTION_PINS";
     RowV2.csvAccess(mapping,false);
     var properties=RowModel.index(udp.at("/materialization/properties"),"propertyIri");
@@ -414,6 +453,7 @@ class RowPublication {
     var seen=new HashSet<String>();
     String geometry=null;
     for (var leaf:mapping.required("include")) {
+      if(local && RowLocalKey.technical(leaf)) continue;
       String iri=leaf.at("/target/propertyIri").asText(), label=leaf.required("dataAccessLabel").asText();
       var rule=properties.get(iri);
       require(seen.add(iri) && rule!=null && iri.equals(rule.path("sourceField").asText())

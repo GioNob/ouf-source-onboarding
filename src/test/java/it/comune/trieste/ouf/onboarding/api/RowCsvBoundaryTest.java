@@ -243,6 +243,15 @@ class RowCsvBoundaryTest {
     verify(exchange).receive(any(),eq(event));
   }
 
+  @Test void onlyDefinitiveKeyErrorsInviteCorrection() {
+    for(var code:java.util.List.of("CSV_LOCAL_KEY_INVALID","CSV_LOCAL_KEY_USAGE","CSV_RECORD_PROPERTY_REQUIRED")) {
+      var reply=api.invalid(new RowCsvPractice.InvalidPlan(code));
+      assertThat(reply.getStatusCode().value()).isEqualTo(422);
+      assertThat(String.valueOf(reply.getBody())).contains("code="+code,"next=","AGENT");
+      assertThat(String.valueOf(api.invalid(new IllegalArgumentException(code)).getBody())).doesNotContain("AGENT");
+    }
+  }
+
   @Test void rejectedVocabularyIsExplainedToTheHuman() {
     var body=api.invalid(new IllegalArgumentException("Il vocabolario non è ancora verificato. Mantieni il valore originale della colonna.")).getBody();
     org.assertj.core.api.Assertions.assertThat(String.valueOf(body)).contains("vocabolario");

@@ -92,6 +92,29 @@ class RowCsvExecutionTest {
     return out;
   }
 
+  @Test void compiledRelationIsRestrictedEvenForAnOpenProperty() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var model=(ObjectNode)v.at("/rounds/1/callback/model");
+    RowCsvAccessTest.restrict(model);
+    ((ObjectNode)model.at("/plan/leaves/1")).put("dataAccessLabel","OPEN").put("accessReason",RowV2.OPEN_REASON);
+    ((ObjectNode)model.at("/plan/leaves/1/target")).put("node","detail");
+    var node=((ObjectNode)model.get("plan")).withArray("nodes").addObject()
+        .put("id","detail").put("parent","record").put("portion","").put("reason","Dettaglio");
+    node.putArray("evidenceRefs").add("file");
+    node.putArray("path").addObject().put("propertyIri","urn:link").put("direction","FORWARD")
+        .put("classIri",model.at("/plan/roots/record").asText()).put("optionalKey",false).putArray("key");
+    ((ObjectNode)v.at("/terms/terms/3")).put("semanticId","urn:link").put("artifactType","RELATIONSHIP");
+    ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
+    var check=compile(v,v.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    var edge=(ObjectNode)check.at("/publication/dataAccessPolicies/2");
+    assertThat(edge.path("scope").asText()).isEqualTo("RELATIONSHIP");
+    assertThat(edge.path("target").asText()).isEqualTo("urn:link");
+    assertThat(edge.path("label").asText()).isEqualTo("RESTRICTED");
+    edge.put("label","OPEN");
+    assertThatThrownBy(()->RowPublication.executionPins(check.get("publication"),check.get("mapping"),
+        v.at("/rounds/1/callback/manifest"))).hasMessage("ROW_EXECUTION_PINS");
+  }
+
   @Test void accessIsBoundToEachProperty() throws Exception {
     var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
     var model=(ObjectNode)v.at("/rounds/1/callback/model");
@@ -111,10 +134,6 @@ class RowCsvExecutionTest {
     links.add(((ObjectNode)policies.get(0)).deepCopy());
     assertThatThrownBy(()->RowPublication.executionPins(publication,mapping,manifest)).hasMessage("ROW_EXECUTION_PINS");
     links.remove(2);
-    mapping.withArray("nodes").addObject().putArray("path").addObject().put("propertyIri","urn:link");
-    var edge=links.addObject().put("scope","RELATIONSHIP").put("target","urn:link").put("label","OPEN");
-    assertThatThrownBy(()->RowPublication.executionPins(publication,mapping,manifest)).hasMessage("ROW_EXECUTION_PINS");
-    edge.put("label","RESTRICTED");
     RowPublication.executionPins(publication,mapping,manifest);
     ((ObjectNode)policies.get(0)).put("label","OPEN");
     ((ObjectNode)policies.get(1)).put("label","RESTRICTED");

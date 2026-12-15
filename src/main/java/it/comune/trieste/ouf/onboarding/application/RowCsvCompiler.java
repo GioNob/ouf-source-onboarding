@@ -14,12 +14,17 @@ final class RowCsvCompiler {
                   String staging,Instant time,String environment,String policy) {}
 
   static ObjectNode compile(PublishedBundleCompiler compiler,Approval a,byte[] raw) {
+    return compile(compiler,a,raw,false);
+  }
+
+  static ObjectNode compile(PublishedBundleCompiler compiler,Approval a,byte[] raw,boolean enabled) {
     var model=a.model.deepCopy();
+    boolean local=enabled && RowLocalKey.present(model);
     var src=model.required("source");
     var id=src.required("sourceId").asText();
     var plan=model.required("plan");
     var frozen=RowCsv.freeze(model,raw);
-    RowCsv.keys(model,frozen.columns());
+    RowCsv.keys(model,frozen.columns(),local);
     var asset=frozen.asset();
     String receipt="ths:row-model:"+a.decision;
     ((ObjectNode)model.required("result")).putObject("approval").put("channel","THS").put("receiptRef",receipt)
@@ -65,6 +70,8 @@ final class RowCsvCompiler {
     var used=new HashSet<String>();
     String key=null;
     for(var leaf:plan.required("leaves")) if("INCLUDE".equals(leaf.path("action").asText())) {
+      names.add(leaf.required("field"));
+      if(local && RowLocalKey.technical(leaf)) continue;
       String iri=leaf.at("/target/propertyIri").asText(), label=leaf.required("dataAccessLabel").asText();
       String reader=leaf.required("reader").asText(),field=leaf.required("field").asText();
       require(!iri.isBlank() && used.add(iri),"CSV_NATIVE_PROPERTY");
@@ -95,15 +102,15 @@ final class RowCsvCompiler {
         }
       }
       if(key==null && "IDENTITY".equals(leaf.at("/target/role").asText())) key=iri;
-      names.add(field);
       properties.addObject().put("sourceField",field).put("targetPropertyIri",iri).put("transform",reader);
       labels.addObject().put("scope","PROPERTY").put("target",iri).put("label",label);
       rules.addObject().put("sourceField",iri).put("propertyIri",iri).put("accessLabel",label)
           .put("datatype",datatype).putArray("authorityOrder").add(id);
     }
-    require(key!=null && !a.environment.isBlank() && !a.policy.isBlank(),"CSV_NATIVE_POLICY");
-    udp.putObject("resolution").put("strategyId","SOURCE").put("strategyVersion","1").put("policyRef",a.policy)
-        .put("canonicalType",root).put("canonicalKeyProperty",key).put("matchProperty",key);
+    require((local || key!=null) && !a.environment.isBlank() && !a.policy.isBlank(),"CSV_NATIVE_POLICY");
+    var resolution=udp.putObject("resolution").put("strategyId","SOURCE").put("strategyVersion","1").put("policyRef",a.policy)
+        .put("canonicalType",root);
+    if(!local) resolution.put("canonicalKeyProperty",key).put("matchProperty",key);
     RowPublication.projection(model,names);
     var projections=JSON.createArrayNode();
     boolean controlled=RowV2.columnPolicy(model);
@@ -140,8 +147,8 @@ final class RowCsvCompiler {
         .put("typeCode",type).put("bundleRef",SourceApiCadence.publicationRef(nativeBundle)).put("bundleVersion","1");
     var pins=new MappingBundleCompiler.Publication(scope,mappingId,a.configurationHash,a.revision,a.generation,
         schema,a.policy,"FULL_SNAPSHOT",projections);
-    var mapping=MappingBundleCompiler.compile(model,a.manifest,pins);
-    RowPublication.executionPins(publication,mapping,a.manifest);
+    var mapping=MappingBundleCompiler.compile(model,a.manifest,pins,local);
+    RowPublication.executionPins(publication,mapping,a.manifest,local);
     var check=RowPublication.envelope(publication,mapping,model,a.manifest,ths,a.decision.toString(),a.challenge.toString());
     check.set("asset",asset);
     measure(check);

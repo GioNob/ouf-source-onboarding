@@ -47,6 +47,8 @@ public class RowCsvPractice {
   @Value("${ouf.onboarding.row-model.csv-max-cells:2000000}") private int maxCells;
   @Value("${ouf.onboarding.row-model.csv-page-rows:512}") private int pageRows;
   @Value("${ouf.onboarding.row-model.csv-page-bytes:2097152}") private int pageBytes;
+  @Value("${ouf.onboarding.row-model.csv-local-key-enabled:false}") private boolean localKey;
+  boolean localKeyEnabled() { return localKey && columnAccess; }
   @Value("${ouf.onboarding.row-model.csv-column-access-v1:false}") private boolean columnAccess;
   @Value("${ouf.onboarding.row-model.csv-schema-version:}") private String schema;
   @Value("${ouf.onboarding.row-model.csv-policy-version:}") private String policy;
@@ -176,6 +178,7 @@ public class RowCsvPractice {
             r.getString("challenge_status"),r.getObject("expires_at",OffsetDateTime.class)==null?null:r.getTimestamp("expires_at").toInstant(),
             r.getBoolean("expired"),r.getString("correction"),r.getBoolean("column_access_enabled"),
             document(r.getString("personal_warnings")))).optional().orElseThrow(RowModelArchive::stale);
+    if (RowLocalKey.present(h.basis()) && (!localKeyEnabled() || !h.eligible())) throw stale();
     files.resolve(h.asset(),null,null,h.unit(),tenant,h.subject());
     files.requireTenantOwner(h.asset(),tenant,h.subject());
     if (!"CSV".equals(h.source().path("mode").textValue()) || !"table:0".equals(h.unit().unitRef())
@@ -509,6 +512,11 @@ public class RowCsvPractice {
     });
   }
 
+  // Only failures before saveRevision can invite a corrected proposal.
+  public static final class InvalidPlan extends IllegalArgumentException {
+    public InvalidPlan(String code) { super(code); }
+  }
+
   public Map<String,Object> propose(Supplier<PrincipalContext> caller,Scope scope,int expected,JsonNode args) {
     var p=caller.get();
     String batch=args.get("batchId").textValue(),digest=RowIntent.original("PROPOSE",args).digest();
@@ -534,9 +542,20 @@ public class RowCsvPractice {
     if (h.version()!=expected || h.phase()==Phase.IN_REVIEW) throw stale();
     h.phase().check(Phase.VERIFYING);
     var prior=h.model()!=null?h.model():h.basis();
-    require(prior==null || controlled==RowV2.columnPolicy(prior),"ACCESS_POLICY_REQUIRED");
-    RowCodelist.requireClassification(args.path("basis"),h.pin());
-    var basis=RowDraft.first(scope.analysisId(),h.pin(),h.source(),args.get("basis"),prior);
+    require(prior==null ? !h.eligible() || controlled : controlled==RowV2.columnPolicy(prior),"ACCESS_POLICY_REQUIRED");
+    boolean enabled=localKeyEnabled() && h.eligible();
+    var proposed=args.path("basis");
+    boolean local=enabled && RowLocalKey.present(proposed);
+    if (!local) RowCodelist.requireClassification(proposed,h.pin());
+    ObjectNode basis;
+    try {
+      basis=RowDraft.first(scope.analysisId(),h.pin(),h.source(),args.get("basis"),prior,enabled);
+    } catch (IllegalArgumentException invalid) {
+      if (local && Set.of(RowLocalKey.INVALID,RowLocalKey.USAGE,"CSV_RECORD_PROPERTY_REQUIRED")
+          .contains(String.valueOf(invalid.getMessage()))) throw new InvalidPlan(invalid.getMessage());
+      throw invalid;
+    }
+    if (local) RowCodelist.requireClassification(basis,h.pin());
     var change=basis.at("/plan/change");
     require((h.phase()==Phase.CHANGES_REQUESTED)==!change.isMissingNode(),"CHANGE_NOT_REQUESTED");
     if (h.phase()==Phase.CHANGES_REQUESTED) {
@@ -723,7 +742,7 @@ public class RowCsvPractice {
     var model=body.required("model");
     require(model.isObject() && !model.path("result").has("approval") && RowDraft.basis(model).equals(h.basis())
         && h.pin().get("generation").equals(body.get("generation")),"ROW_PENDING_BASIS");
-    RowModel.validate(model,body.required("manifest"));
+    RowModel.validate(model,body.required("manifest"),localKeyEnabled());
     String outcome=model.at("/result/status").asText();
     require(Set.of("PASS","BLOCKED").contains(outcome),"ROW_STATUS");
     boolean pass="PASS".equals(outcome);
@@ -732,7 +751,9 @@ public class RowCsvPractice {
       for (var rule:model.at("/result/rules"))
         semanticPass|="SEMANTIC".equals(rule.path("owner").asText()) && "PASS".equals(rule.path("status").asText());
       require(semanticPass,"SEMANTIC_REQUIRED");
-      RowCsv.keys(model,RowCsv.snapshot(model,storage.getObject().get(h.staging())));
+      var columns=RowCsv.snapshot(model,storage.getObject().get(h.staging()));
+      if (RowLocalKey.present(model)) require(hash(columns).equals(h.digest()),"VALUE_EVIDENCE_MISSING");
+      RowCsv.keys(model,columns,localKeyEnabled());
     }
     live(h);
     return tx.execute(status->{
@@ -801,7 +822,7 @@ public class RowCsvPractice {
   }
 
   private ObjectNode publishedTerms(Head h) {
-    var terms=new RowCsvTerms(h.model(),h.pin());
+    var terms=new RowCsvTerms(h.model(),h.pin(),localKeyEnabled());
     return terms.configuration(semantic.terms(h.tenant(),terms.request()));
   }
 
@@ -1042,13 +1063,19 @@ public class RowCsvPractice {
     var entry=previous.getFirst();
     var passed=head(verifying.tenant(),verifying.id(),true);
     if (passed.phase()!=Phase.PASS || passed.version()!=verifying.version()+1) throw stale();
+    if(localKeyEnabled() && RowLocalKey.present(passed.basis())) {
+      var access=accessRevision(passed).orElseThrow(RowModelArchive::stale);
+      var origin=db.sql("select basis from ouf_onboarding.csv_revision where practice_id=:p and revision=:r")
+          .param("p",passed.id()).param("r",access.required("originRevision").intValue()).query(String.class).single();
+      RowCsvAccess.checkRevision(document(origin),access,passed.basis());
+    }
     saveReview(passed,UUID.randomUUID(),document((String)entry.get("term_configuration")),
         "access:"+entry.get("command_key"),(String)entry.get("request_hash"));
   }
 
   Map<String,Object> access(PrincipalContext actor,UUID challenge,UUID id,RowCsvAccess.Command cmd) {
-    if (!columnAccess || actor.actorType()!=PrincipalContext.ActorType.HUMAN
-        || mcp.equals(actor.servicePrincipalId())) throw new SecurityException();
+    RowCsvAccess.authority(columnAccess,actor.actorType()==PrincipalContext.ActorType.HUMAN
+        && !mcp.equals(actor.servicePrincipalId()));
     var before=head(actor.tenantId(),id,false);
     before.owner(actor);
     if (!before.eligible() || before.warnings()==null) throw new SecurityException();
@@ -1071,14 +1098,14 @@ public class RowCsvPractice {
           """).param("t",h.tenant()).param("i",h.issuer()).param("s",h.subject()).param("k",cmd.key()).query().listOfRows();
       if (!past.isEmpty()) {
         var row=past.getFirst();
-        if (!digest.equals(row.get("request_hash"))) throw SourceApiConversation.conflict("IDEMPOTENCY_KEY_REUSE");
+        RowCsvAccess.sameIntent(digest,(String)row.get("request_hash"));
         if (!Objects.equals(row.get("revision"),h.revision())) throw stale();
         return accessResponse(h);
       }
       if (before.version()!=h.version() || h.phase()!=Phase.IN_REVIEW || !challenge.equals(h.challenge())
-          || h.version()!=cmd.expectedVersion() || !configuration(h).equals(cmd.configurationHash())
           || h.expired() || !"CREATED".equals(h.challengeStatus())
           || !RowDraft.basis(h.model()).equals(h.basis())) throw stale();
+      RowCsvAccess.current(cmd,h.version(),configuration(h));
       if (!db.sql("""
           select exists(select from ouf_onboarding.approval_challenge where challenge_id=:c
             and onboarding_version_id=:p and config_revision=:v and configuration_hash=:h
@@ -1157,6 +1184,7 @@ public class RowCsvPractice {
       card.put("csvPractice",true);
       if (h.warnings()!=null) {
         card.put("columnAccess",columnAccess);
+        if (localKeyEnabled() && h.eligible()) card.put("localKeyEnabled",true);
         card.put("personalWarnings",h.warnings());
       }
       card.put("configuration",h.terms());
@@ -1181,6 +1209,10 @@ public class RowCsvPractice {
     });
   }
 
+  static void currentCard(int version,String hash,long expected,String requested) {
+    if (version!=expected || !hash.equals(requested)) throw staleCard();
+  }
+
   private static DomainFailure staleCard() {
     return new DomainFailure(org.springframework.http.HttpStatus.PRECONDITION_FAILED,
         "THS_REVIEW_STALE_CARD","THS_REVIEW_STALE_CARD");
@@ -1189,11 +1221,13 @@ public class RowCsvPractice {
   Map<String,Object> decide(PrincipalContext actor,UUID challenge,UUID id,String action,Decision decision,String auth) {
     var h=reviewing(actor,challenge,id);
     if (h.phase()!=Phase.IN_REVIEW || h.expired() || !"CREATED".equals(h.challengeStatus())
-        || !Set.of("changes","reject","confirm").contains(action) || decision.comparisonFingerprint()!=null
-        || h.version()!=decision.expectedVersion() || !configuration(h).equals(decision.configurationHash())) {
+        || !Set.of("changes","reject","confirm").contains(action) || decision.comparisonFingerprint()!=null) {
       if (h.warnings()!=null && "confirm".equals(action)) throw staleCard();
       throw stale();
     }
+    if (h.warnings()!=null && "confirm".equals(action))
+      currentCard(h.version(),configuration(h),decision.expectedVersion(),decision.configurationHash());
+    else if (h.version()!=decision.expectedVersion() || !configuration(h).equals(decision.configurationHash())) throw stale();
     boolean changes="changes".equals(action);
     boolean confirm="confirm".equals(action);
     String notes=changes?notes(h,decision.reviewFeedback()):null;

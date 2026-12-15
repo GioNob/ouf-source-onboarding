@@ -231,8 +231,10 @@ final class RowCsvExecution {
     return route;
   }
 
+  boolean localKeyEnabled() { return practice!=null && practice.localKeyEnabled(); }
+
   ObjectNode compile(RowCsvCompiler.Approval approval,byte[] raw) {
-    var candidate=RowCsvCompiler.compile(compiler,approval,raw);
+    var candidate=RowCsvCompiler.compile(compiler,approval,raw,localKeyEnabled());
     envelopes.measure(approval.practice(),approval.model().at("/source/sourceId").asText(),approval.practice(),1,
         candidate.at("/publication/checksum").asText(),canonical(candidate.get("publication"))).requireFits();
     return candidate;

@@ -11,7 +11,12 @@ public final class RowCsvTerms {
   private final JsonNode pin;
 
   public RowCsvTerms(JsonNode model,JsonNode pin) {
+    this(model,pin,false);
+  }
+
+  RowCsvTerms(JsonNode model,JsonNode pin,boolean enabled) {
     this.pin=pin;
+    if (enabled && RowLocalKey.present(model)) RowLocalKey.plan(model);
     require(pin.required("catalog").equals(model.get("catalog")) && pin.path("generation").isTextual(),"ROW_RELEASE");
     var plan=model.required("plan");
     if (RowV2.columnPolicy(model)) {
@@ -24,7 +29,8 @@ public final class RowCsvTerms {
       add(step.required("propertyIri"),"LINK");
       add(step.required("classIri"),"CLASS");
     }
-    for (var leaf:plan.required("leaves")) if ("INCLUDE".equals(leaf.path("action").asText()))
+    for (var leaf:plan.required("leaves")) if ("INCLUDE".equals(leaf.path("action").asText())
+        && !(enabled && RowLocalKey.technical(leaf)))
       add(leaf.at("/target/propertyIri"),"PROPERTY");
     require(!kinds.isEmpty() && kinds.size()<=512,"ROW_TERMS_LIMIT");
   }

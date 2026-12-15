@@ -113,7 +113,8 @@ public class RowExchange {
         b.required("configurationHash").asText(),b.required("configRevision").longValue(),b.required("generation").asText(),
         b.at("/source/sourceSchemaRef").asText(),b.required("authorityPolicyRef").asText(),
         b.required("changeRepresentationProfile").asText(),b.required("projections"));
-    MappingBundleCompiler.verify(b,m,document(row,"manifest"),pins);
+    boolean local=csv!=null && csv.localKeyEnabled() && RowLocalKey.present(m) && csvExecution(tenant,source);
+    MappingBundleCompiler.verify(b,m,document(row,"manifest"),pins,local);
     // The audit transaction may have overlapped the withdrawal commit.
     if (db.sql("""
         select exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=:ref)
@@ -248,7 +249,7 @@ public class RowExchange {
           "analysisId",bundle.at("/model/analysisId").asText(),"lotId",event.at("/lot/lotId").asText(),
           "ingestionRunId",event.at("/lot/ingestionRunId").asText()));
       if (controlled) {
-        attributes.put("propertyIri",leaf.at("/target/propertyIri").asText());
+        if (!RowLocalKey.technical(leaf)) attributes.put("propertyIri",leaf.at("/target/propertyIri").asText());
         attributes.put("revisionRef",bundle.at("/model/revision").asText());
         attributes.put("jobRef",event.at("/lot/ingestionRunId").asText());
       }
@@ -261,6 +262,19 @@ public class RowExchange {
       for (var leaf:bundle.get("include"))
         if (!allowed.containsAll(RowModel.strings(leaf.required("dependsOn")))) changed|=allowed.remove(leaf.get("field").asText());
     } while (changed);
+    return allowed;
+  }
+
+  Set<String> filterReport(PrincipalContext p,JsonNode bundle,JsonNode event,ObjectNode report) {
+    var allowed=permitted(p,bundle,event);
+    boolean full=allowed.size()==bundle.get("include").size();
+    if (full) {
+      for (String k:List.of("rows","represented","duplicateRows","excluded","blocks","results")) report.set(k,event.get(k));
+    } else report.put("assessmentUnavailable",true);
+    for (String key:List.of("anomalies","measures","reviews")) {
+      var array=report.putArray(key);
+      for (var item:event.get(key)) if (allowed.contains(item.path("field").asText())) array.add(item);
+    }
     return allowed;
   }
 
@@ -278,15 +292,7 @@ public class RowExchange {
     LotOutcome.validate(event,bundle);
     var report=JSON.createObjectNode().put("status",event.path("status").asText())
         .put("conflict",Boolean.TRUE.equals(row.get("conflict")));
-    var allowed=permitted(p,bundle,event);
-    boolean full=allowed.size()==bundle.get("include").size();
-    if (full) {
-      for (String k:List.of("rows","represented","duplicateRows","excluded","blocks","results")) report.set(k,event.get(k));
-    } else report.put("assessmentUnavailable",true);
-    for (String key:List.of("anomalies","measures","reviews")) {
-      var array=report.putArray(key);
-      for (var item:event.get(key)) if (allowed.contains(item.path("field").asText())) array.add(item);
-    }
+    var allowed=filterReport(p,bundle,event,report);
     report.set("revision",bundle.at("/model/revision"));
     report.set("configRevision",bundle.get("configRevision"));
     report.set("verification",bundle.get("verification"));

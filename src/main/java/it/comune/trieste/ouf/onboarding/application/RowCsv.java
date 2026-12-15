@@ -83,10 +83,16 @@ final class RowCsv {
   }
 
   static void keys(JsonNode basis,JsonNode columns) {
-    classify(basis,columns,true);
+    keys(basis,columns,false);
   }
 
-  private static ArrayNode classify(JsonNode basis,JsonNode columns,boolean verifyKeys) {
+  static void keys(JsonNode basis,JsonNode columns,boolean enabled) {
+    boolean local=enabled && RowLocalKey.present(basis);
+    if (local) RowLocalKey.plan(basis);
+    classify(basis,columns,true,local);
+  }
+
+  private static ArrayNode classify(JsonNode basis,JsonNode columns,boolean verifyKeys,boolean local) {
     var ordered=JSON.createArrayNode();
     var leaves=RowModel.index(basis.at("/plan/leaves"),"field");
     var groups=RowModel.index(basis.at("/plan/groups"),"id");
@@ -127,8 +133,8 @@ final class RowCsv {
       require(!key.isEmpty() && key.size()<=3 && RowModel.strings(key).size()==key.size(),"RECORD_KEY");
       for (var field:key) {
         var leaf=leaves.get(field.asText());
-        require(leaf!=null && columns.has(field.asText()) && "IDENTITY".equals(leaf.at("/target/role").asText())
-            && !leaf.at("/target/propertyIri").asText().isBlank(),"RECORD_KEY");
+        require(leaf!=null && columns.has(field.asText()) && (local && RowLocalKey.technical(leaf)
+            || "IDENTITY".equals(leaf.at("/target/role").asText()) && !leaf.at("/target/propertyIri").asText().isBlank()),"RECORD_KEY");
       }
       var rows=assigned.getOrDefault(group,List.of());
       // Test the full ordered tuple and every maximal proper non-empty subset.
@@ -224,7 +230,7 @@ final class RowCsv {
               && hash(freq).equals(expected.required("frequenciesHash").asText()),"CSV_FREQUENCIES");
         }
       }
-      asset.set("rowGroups",classify(basis,columns,false));
+      asset.set("rowGroups",classify(basis,columns,false,false));
       return new Frozen(columns,asset);
     } catch (IOException|UncheckedIOException|java.security.NoSuchAlgorithmException e) {
       throw new IllegalArgumentException("VALUE_EVIDENCE_MISSING");

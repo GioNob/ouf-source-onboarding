@@ -69,7 +69,8 @@ final class RowV2 {
   }
 
   static boolean openable(JsonNode leaf) {
-    return "INCLUDE".equals(leaf.path("action").asText()) && !leaf.at("/target/propertyIri").asText("").isBlank();
+    return "INCLUDE".equals(leaf.path("action").asText()) && !leaf.at("/target/propertyIri").asText("").isBlank()
+        && !Set.of("RELATIONSHIP","LOCAL_KEY").contains(leaf.at("/target/role").asText());
   }
 
   static void validate(JsonNode model,SourceApiSchemaV2.Layout layout,Map<String,JsonNode> leaves,

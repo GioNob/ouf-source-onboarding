@@ -328,70 +328,131 @@
     accessTimer=setTimeout(()=>sendAccess(item,rows),600);
   }
 
-  async function sendAccess(item,rows) {
+  const accessSlot=id=>'ouf-csv-access-v1:'+id;
+  const actorOf=response=>response.headers?.get('X-OUF-Review-Actor');
+  function sendAccess(item,rows) {
     const {card}=item, id=card.challenge_id;
     if (cards.get(id)!==item || busy) return;
     const selected=rows.filter(r=>r.box.checked);
-    const openOrdinals=selected.map(r=>r.ordinal);
-    const checked=selected.filter(r=>r.verified?.checked).map(r=>r.ordinal);
-    const focus=document.activeElement?.id;
-    const headers={'Content-Type':'application/json',[item.csrfHeader]:item.csrfToken};
-    if (checked.length) headers['X-OUF-CSV-Personal-Checked']=checked.join(',');
-    const body=JSON.stringify({configurationHash:card.configuration_hash,expectedVersion:card.lockVersion,
-      commandKey:crypto.randomUUID(),openOrdinals});
-    busy=true; controls();
+    const command={configurationHash:card.configuration_hash,expectedVersion:card.lockVersion,
+      commandKey:crypto.randomUUID(),openOrdinals:selected.map(r=>r.ordinal)};
+    const pending={body:JSON.stringify(command),checked:selected.filter(r=>r.verified?.checked).map(r=>r.ordinal),
+      actor:item.actor,attempts:0,deadline:Date.now()+86400000,due:0};
     item.article.inert=true;
-    status('Verifica delle proprietà in corso. Attendi prima di confermare.');
-    try {
-      for (let poll=0;poll<60;poll++) {
-        const response=await ThsSession.fetch('api/'+encodeURIComponent(id)+'/access',
-          {method:'POST',credentials:'same-origin',headers,body});
-        if (!response.ok) throw await ownerError(response);
-        const result=await response.json();
-        if (response.status===202 && result.state==='VERIFYING') {
-          await new Promise(resolve=>setTimeout(resolve,Math.min(15000,1500*(poll+1))));
-          continue;
-        }
-        if (response.status!==200 || result.state!=='IN_REVIEW' || !uuid.test(result.challengeId)) throw new Error();
-        const next=result.challengeId;
-        const received=await ThsSession.fetch('api/'+encodeURIComponent(next),
-          {credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
-        if (!received.ok) throw await ownerError(received);
-        const review=await received.json(), fresh=review.card;
-        if (fresh.configuration_hash!==result.configurationHash || fresh.lockVersion!==result.version ||
-            fresh.rowModel?.revision!==result.revision || fresh.rowModel?.result?.status!=='PASS' ||
-            !fresh.columnAccess || !canApprove({card:fresh})) throw new Error();
-        const fields=new Set(fresh.rowModel.plan.leaves.filter(l=>l.dataAccessLabel==='OPEN').map(l=>l.field));
-        if (fields.size!==openOrdinals.length || !openOrdinals.every(i=>fields.has(card.rowModel.source.projection.header[i]))) throw new Error();
-        const url=new URL(location.href);
-        url.searchParams.delete('challenges'); url.searchParams.set('challenge',next);
-        history.replaceState(null,'',url);
-        ids[0]=next;
-        cards.delete(id); cards.set(next,item);
-        render(next,review);
-        const current=cards.get(next);
-        for (const flag of current.flags) {
-          const old=item.flags.find(f=>f.section===flag.section && f.target===flag.target);
-          if (old) { flag.box.checked=old.box.checked; flag.comment.value=old.comment.value; flag.comment.hidden=!old.box.checked; }
-        }
-        status('Verifica riuscita. Esamina le differenze e conferma quando sei pronto.');
-        if (focus) $(focus)?.focus();
+    busy=true; controls();
+    return reconcileAccess(id,pending,item);
+  }
+
+  // Only persist intent and retry limits. Authority, CSRF and attestation come from the server.
+  async function reconcileAccess(id,pending,item) {
+    const slot=accessSlot(id);
+    let interrupted=false;
+    async function request(path,options) {
+      try { return await ThsSession.fetch(path,options); }
+      catch (error) { interrupted=true; throw error; }
+    }
+    const save=()=>sessionStorage.setItem(slot,JSON.stringify(pending));
+    const pause=response=>{
+      const retry=response.headers?.get('Retry-After');
+      const delay=[5,15,60,300,900][Math.min(4,pending.attempts-1)]*1000;
+      pending.due=Date.now()+Math.max(/^\d+$/.test(retry)?Number(retry)*1000:0,Math.ceil(delay*(1+Math.random()*.2)));
+      save();
+      schedule();
+    };
+    function schedule() {
+      if (pending.stopped || pending.attempts>=128 || Math.max(Date.now(),pending.due)>=pending.deadline) {
+        pending.stopped=true;
+        save();
+        status('Verifica sospesa. Richiedi assistenza prima di proseguire.',true);
         return;
       }
-      status('Verifica ancora in corso. Torna alla pratica dalla chat per controllare lo stato.',true);
+      status('Verifica delle proprietà in attesa. Il controllo riprenderà automaticamente.');
+      accessTimer=setTimeout(()=>reconcileAccess(id,pending,item),Math.max(0,pending.due-Date.now()));
+    }
+    try {
+      if (!/^[a-f0-9]{64}$/.test(pending.actor)) throw new Error();
+      if (pending.stopped || pending.attempts>=128 || Date.now()>=pending.deadline || pending.due>Date.now())
+        return schedule();
+      pending.attempts++;
+      save();
+      const command=JSON.parse(pending.body);
+      const signal=AbortSignal.timeout(Math.max(1,pending.deadline-Date.now()));
+      const read=challenge=>request('api/'+encodeURIComponent(challenge),
+        {signal,credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
+      if (!item) {
+        const response=await read(id);
+        if (response.status===503) return pause(response);
+        if (actorOf(response)!==pending.actor) throw new Error();
+        const data=await response.json();
+        if (response.ok) {
+          if (data.card?.challenge_id!==id || data.card.configuration_hash!==command.configurationHash ||
+              data.card.lockVersion!==command.expectedVersion || !data.card.columnAccess || !canApprove(data)) throw new Error();
+        } else if (response.status!==412 || data.code!=='THS_REVIEW_STALE_CARD') throw new Error();
+        item={csrfHeader:data.csrfHeader,csrfToken:data.csrfToken,flags:[]};
+      }
+      if (!item.csrfHeader || !item.csrfToken || Date.now()>=pending.deadline) throw new Error();
+      const headers={'Content-Type':'application/json',[item.csrfHeader]:item.csrfToken};
+      if (pending.checked.length) headers['X-OUF-CSV-Personal-Checked']=pending.checked.join(',');
+      status('Verifica delle proprietà in corso. Attendi prima di confermare.');
+      const response=await request('api/'+encodeURIComponent(id)+'/access',
+        {method:'POST',credentials:'same-origin',headers,body:pending.body,signal});
+      if (response.status===503) return pause(response);
+      if (!response.ok) throw await ownerError(response);
+      const result=await response.json();
+      if (response.status===202 && result.state==='VERIFYING') return pause(response);
+      if (Date.now()>=pending.deadline || response.status!==200 || result.state!=='IN_REVIEW' || !uuid.test(result.challengeId)) throw new Error();
+      const next=result.challengeId;
+      const received=await read(next);
+      if (received.status===503) return pause(received);
+      if (!received.ok || actorOf(received)!==pending.actor || Date.now()>=pending.deadline) throw new Error();
+      const review=await received.json(), fresh=review.card;
+      if (Date.now()>=pending.deadline || fresh.challenge_id!==next || fresh.configuration_hash!==result.configurationHash || fresh.lockVersion!==result.version ||
+          fresh.rowModel?.revision!==result.revision || fresh.rowModel?.result?.status!=='PASS' ||
+          !fresh.columnAccess || !canApprove({card:fresh})) throw new Error();
+      const fields=new Set(fresh.rowModel.plan.leaves.filter(l=>l.dataAccessLabel==='OPEN').map(l=>l.field));
+      const header=fresh.rowModel.source.projection.header;
+      if (fields.size!==command.openOrdinals.length || !command.openOrdinals.every(i=>fields.has(header[i])) ||
+          item.card && JSON.stringify(item.card.rowModel.source.projection.header)!==JSON.stringify(header)) throw new Error();
+      const focus=document.activeElement?.id;
+      if (item.article) { cards.delete(id); cards.set(next,item); }
+      render(next,review);
+      const current=cards.get(next);
+      current.actor=pending.actor;
+      for (const flag of current.flags) {
+        const old=item.flags.find(f=>f.section===flag.section && f.target===flag.target);
+        if (old) { flag.box.checked=old.box.checked; flag.comment.value=old.comment.value; flag.comment.hidden=!old.box.checked; }
+      }
+      const url=new URL(location.href);
+      url.searchParams.delete('challenges'); url.searchParams.set('challenge',next);
+      history.replaceState(null,'',url);
+      ids[0]=next;
+      sessionStorage.removeItem(slot);
+      busy=false; controls();
+      status('Verifica riuscita. Esamina le differenze e conferma quando sei pronto.');
+      if (focus) $(focus)?.focus();
     } catch (error) {
       if (error.code==='CSV_ACCESS_SELECTION_INVALID' || error.code==='CSV_PERSONAL_REVIEW_REQUIRED') {
-        item.article.inert=false;
+        sessionStorage.removeItem(slot);
+        if (item?.article) item.article.inert=false;
+        busy=false; controls();
         status(error.code==='CSV_PERSONAL_REVIEW_REQUIRED'?'Verifica prima che la colonna non contenga dati personali.':
           'Selezione non valida. Controlla che tutte le colonne usate nei calcoli siano pubbliche. Correggi la scelta o aggiorna lo stato.',true);
-      } else status('Impossibile verificare la scelta. Torna alla pratica dalla chat e apri la scheda aggiornata.',true);
-    } finally { busy=false; controls(); }
+      } else {
+        // A transport interruption leaves the effect unknown. A manual reload
+        // reconciles the saved key. Never schedule an automatic retry here.
+        pending.stopped=!interrupted;
+        try { save(); } catch { /* No request is sent without durable intent. */ }
+        status(interrupted?'Risposta interrotta. Ricarica la pagina per verificare la stessa scelta.':
+          'Impossibile verificare la scelta. Torna alla pratica dalla chat e apri la scheda aggiornata.',true);
+      }
+    }
   }
 
   function csvReview(card, article, flag) {
     const {plan,source,revision,result} = card.rowModel, previous = card.previousPlan;
     const label = iri => termLabel(card,iri);
-    const target = ref => ref ? label(ref.propertyIri) : 'Nessuna proprietà verificata';
+    const technical = ref => card.localKeyEnabled && ref?.role==='LOCAL_KEY';
+    const target = ref => technical(ref) ? 'Chiave locale · nessuna proprietà pubblicata' : ref ? label(ref.propertyIri) : 'Nessuna proprietà verificata';
     const identity = group => group.action === 'EXCLUDE' ? 'Righe escluse' :
       'Due righe si distinguono in base a ' + group.key.join(' e ') +
       (group.scope === 'LOT' ? ' nel file corrente.' : ' anche tra caricamenti.');
@@ -423,7 +484,7 @@
       if (!steps.length && leaf.reader==='IDENTITY') return 'Valore originale';
       return [...steps,'leggi come '+reading(leaf.reader)].join(' → ');
     }
-    const use = leaf => leaf.action === 'EXCLUDE' ? 'Esclusa' : leaf.target?.role === 'IDENTITY' ? 'Identità' : 'Proprietà';
+    const use = leaf => technical(leaf.target) ? 'Solo uso locale' : leaf.action === 'EXCLUDE' ? 'Esclusa' : leaf.target?.role === 'IDENTITY' ? 'Identità' : 'Proprietà';
     const access = leaf => ({OPEN:'Tutti',ANONYMOUS:'Anche chi non ha effettuato l’accesso',
       RESTRICTED:'Solo persone autorizzate',PERSONAL:'Persone autorizzate ai dati personali',
       SENSITIVE:'Persone autorizzate ai dati sensibili'})[leaf.dataAccessLabel] || 'Da verificare';
@@ -437,7 +498,23 @@
     flag('SEMANTIC','grain',article);
     for (const group of plan.groups) {
       const row = element('section','',article);
-      element('h4',conditions(group),row);
+      element('h4',(card.localKeyEnabled?'Gruppo '+group.id+' · ':'')+conditions(group),row);
+      if (card.localKeyEnabled && group.action==='INCLUDE') {
+        const components=group.key.map(k=>plan.leaves.find(l=>l.field===k));
+        const count=plan.groups.length===1 ? source.observed.rowCount : null;
+        if (count!=null) element('p',count+' righe interessate nel file corrente.',row);
+        if (result.status==='PASS') {
+          element('p','Verifica superata per completezza, unicità e minimalità della chiave nel gruppo.',row);
+          if (components.some(l=>technical(l.target))) {
+            if (components.length>1) element('p','Queste colonne insieme distinguono le righe, nell’ordine indicato. Saranno usate come chiave locale del file.',row);
+            else element('p',group.key[0]+' distingue tutte le righe'+(count==null?' del gruppo':'')+
+              '. Posso usarlo come codice locale senza attribuirgli un significato pubblico. Il codice non sarà pubblicato come proprietà.',row);
+          }
+        } else if (result.rules?.some(r=>r.status==='FAIL' && r.code.startsWith('KEY_')))
+          element('p','Non riesco a distinguere tutte le righe. Puoi indicare altre colonne, chiarire cosa rappresentano le righe o caricare un file corretto.',row);
+        else element('p','Verificherò se queste colonne distinguono tutte le righe.',row);
+        element('p','È un aggiornamento della stessa fonte? Il codice mantiene lo stesso significato nel tempo? Prima di riassociare gli oggetti occorre verificarlo.',row);
+      }
       element('p',identity(group) + ' ' + group.reason,row);
       if (group.classIri) element('p',label(group.classIri),row);
       flag('IDENTITY',group.id,row);
@@ -502,11 +579,14 @@
     const {plan,source}=card.rowModel, rows=[];
     const fields=new Map(plan.leaves.map(leaf=>[leaf.field,leaf]));
     const editable=card.columnAccess && canApprove({card});
-    const counts={open:0,restricted:0,excluded:0};
+    article.matchesAccess=()=>rows.every(r=>r.box.checked===r.opened && (!r.opened || !r.verified || r.verified.checked));
+    const local=leaf=>card.localKeyEnabled && leaf.target?.role==='LOCAL_KEY';
+    const counts={open:0,restricted:0,excluded:0,technical:0};
     for (const leaf of plan.leaves)
-      counts[leaf.action==='EXCLUDE'?'excluded':leaf.dataAccessLabel==='OPEN'?'open':'restricted']++;
+      counts[local(leaf)?'technical':leaf.action==='EXCLUDE'?'excluded':leaf.dataAccessLabel==='OPEN'?'open':'restricted']++;
     element('h3','Chi potrà leggere i dati',article);
-    element('p','Proprietà pubbliche '+counts.open+' · Riservate '+counts.restricted+' · Colonne escluse '+counts.excluded,article);
+    element('p','Proprietà pubbliche '+counts.open+' · Riservate '+counts.restricted+' · Colonne escluse '+counts.excluded+
+      (counts.technical?' · Colonne a solo uso locale '+counts.technical:''),article);
     element('p','Il file originale e i collegamenti restano riservati. Aprire una proprietà ne permette la lettura pubblica secondo le regole in vigore.',article);
     element('p','Classe del file nel catalogo dei dati (DCAT) · '+plan.roots.dataset,article);
     if (editable) {
@@ -539,8 +619,40 @@
       row.className='csv-column';
       element('h4',field,row);
       element('p',target(leaf.target),row);
-      const description=termFor(card,leaf.target?.propertyIri)?.descriptionIt;
+      if (local(leaf)) {
+        element('p','Solo per distinguere le righe nel file corrente. Il valore originale rimane nel file riservato. '+leaf.accessReason,row);
+        element('p',leaf.reason,row);
+        if (Object.hasOwn(card.personalWarnings,field)) element('p',card.personalWarnings[field],row).className='warnings';
+        flag('FIELD',field,row);
+        return;
+      }
+      const property=termFor(card,leaf.target?.propertyIri);
+      const description=property?.descriptionIt;
       if (description) element('p',description,row);
+      if (card.localKeyEnabled && leaf.target?.role==='IDENTITY') {
+        element('p','Chiave e proprietà · '+leaf.target.propertyIri,row);
+        if (editable && card.termVerification==='COMPLETE' && property && leaf.verdict==='FIT' && card.rowModel.result.status==='PASS') {
+          element('p','Questo codice identifica la riga? Puoi confermarne il significato e pubblicarlo come proprietà, oppure mantenerlo per il solo uso locale. La visibilità resta una scelta separata.',row);
+          const change=element('button','Usa solo come chiave locale',row);
+          change.type='button';
+          change.onclick=()=>{
+            const item=cards.get(card.challenge_id);
+            const note=item?.flags.find(f=>f.section==='FIELD' && f.target===field);
+            if (!note || busy || item.editing || item.card!==card) return;
+            if (note.box.checked && note.comment.value.startsWith('Usa solo come chiave locale.')) return;
+            if (note.comment.value.length>470) {
+              status('Abbrevia il commento prima di chiedere il solo uso locale.',true);
+              return;
+            }
+            note.box.checked=true;
+            note.comment.hidden=false;
+            note.comment.value='Usa solo come chiave locale. '+note.comment.value;
+            controls();
+            status('Premi «Chiedi modifiche all’agente» per richiedere un nuovo piano e una nuova verifica.');
+          };
+          element('p','Usa come chiave e pubblica il significato · scelta attuale, da confermare con il piano.',row);
+        }
+      }
       const use=({IDENTITY:'Distingue le righe del file',METADATA:'Descrive il file',PROPERTY:'Descrive la riga'})[leaf.target?.role];
       element('p',excluded?'Esclusa. Il valore non verrà acquisito né pubblicato.':(use || 'Proprietà')+' · '+reader(leaf),row);
       if (leaf.verdict!=='FIT' && !excluded) element('p','Corrispondenza da verificare.',row);
@@ -558,7 +670,7 @@
         const verified=reason?check(row,'Ho verificato: non contiene dati personali',field,opened):null;
         const box=check(row,'Rendi pubblica questa proprietà',field,opened);
         box.id='csv-open-'+ordinal;
-        rows.push({ordinal,box,verified});
+        rows.push({ordinal,box,verified,opened});
         if (verified) {
           box.disabled=!verified.checked;
           verified.onchange=()=>{
@@ -924,8 +1036,9 @@
     }
     const items = selected(); $('actions').disabled = busy || items.length === 0;
     if (items.some(item=>item.card.personalWarnings)) $('refresh').disabled=busy;
+    for (const item of items) if (item.card.personalWarnings) item.article.inert=busy || !!item.pendingDecision;
     const flagged = items.some(item => item.flags.some(flag => flag.box.checked));
-    $('approve').disabled = flagged || !items.length || !items.every(canApprove) || items.some(item => approvalBlocked(item.card));
+    $('approve').disabled = busy || flagged || !items.length || !items.every(canApprove) || items.some(item => approvalBlocked(item.card) || item.article?.matchesAccess?.()===false);
     $('changes').disabled = !flagged || !items.every(canApprove);
     $('reject').disabled = flagged || !items.length || !items.every(canApprove);
     const csv=items.some(item=>item.card.csvPractice);
@@ -1137,9 +1250,18 @@
     const response = await ThsSession.fetch(`api/${encodeURIComponent(id)}`, { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
     if (!response.ok) throw await ownerError(response, 'Revisione non disponibile');
     render(id, await response.json());
+    cards.get(id).actor=actorOf(response);
   }
   async function refresh() {
     if (busy) return; busy = true; controls();
+    if (!semantic) {
+      let saved;
+      try { saved=sessionStorage.getItem(accessSlot(ids[0])); } catch { /* Read-only review remains available. */ }
+      if (saved) {
+        try { return await reconcileAccess(ids[0],JSON.parse(saved)); }
+        catch { status('Verifica sospesa. Richiedi assistenza.',true); return; }
+      }
+    }
     try {
       for (const id of ids) await load(id);
       const hasBatch = semantic && [...cards.values()].some(item => !item.checkbox);
@@ -1154,13 +1276,14 @@
     const feedback = items.flatMap(item => item.flags.filter(flag => flag.box.checked)
       .map(flag => ({section:flag.section,target:flag.target,comment:flag.comment.value.trim()})));
     if (['approve','reject'].includes(action) && feedback.length && !personal) return;
-    if (action === 'approve' && items.some(item => approvalBlocked(item.card))) return;
+    if (action === 'approve' && items.some(item => approvalBlocked(item.card) || item.article?.matchesAccess?.()===false)) return;
     if (action === 'changes' && (!feedback.length || feedback.length > 128 || new Blob([JSON.stringify(feedback)]).size > 48*1024)) {
       status('Seleziona da 1 a 128 voci e mantieni il riscontro entro 48 KiB.',true); return;
     }
     busy = true; controls(); let completed = 0;
     if (personal) for (const item of items) {
       item.editing = true;
+      item.pendingDecision = true;
       item.article.inert = true;
     }
     for (const item of items) item.intent.value = `Scelta da verificare dopo il nuovo accesso: «${$(action).textContent}».`;
