@@ -50,6 +50,8 @@ class RowCsvAccessTest {
     groups.addObject().put("action","EXCLUDE").put("classIri","urn:example:Excluded");
     var expected=JSON.createArrayNode().add("urn:example:Subgroup");
     for (String name:names.split(" ")) expected.add("urn:fixture:prisma:"+name);
+    if ("attesa".equals(example) || "composizione".equals(example))
+      expected.add("urn:fixture:toni:blu").add("urn:fixture:toni:mappa").add("urn:fixture:toni:rosso");
     if ("liste".equals(example)) expected.add("urn:ns:dcterms:identifier");
     var controlled=model.deepCopy();
     restrict(controlled);

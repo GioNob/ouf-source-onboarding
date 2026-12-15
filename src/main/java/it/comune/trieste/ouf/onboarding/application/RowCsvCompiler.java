@@ -100,7 +100,9 @@ final class RowCsvCompiler {
       }
       if(key==null && "IDENTITY".equals(leaf.at("/target/role").asText()) && "record".equals(leaf.at("/target/node").asText())) key=iri;
       var property=properties.addObject().put("sourceField",field).put("targetPropertyIri",iri).put("transform",reader);
-      if(leaf.has("valueMapRef")) property.set("valueMapRef",leaf.get("valueMapRef"));
+      // Ingestion checks a closed three-field native mapping for local keys.
+      // The lot reader resolves valueMapRef from mapping.include and mapping.valueMaps.
+      if(!local && leaf.has("valueMapRef")) property.set("valueMapRef",leaf.get("valueMapRef"));
       labels.addObject().put("scope","PROPERTY").put("target",iri).put("label",label);
       rules.addObject().put("sourceField",iri).put("propertyIri",iri).put("accessLabel",label)
           .put("datatype",datatype).putArray("authorityOrder").add(id);
@@ -119,9 +121,12 @@ final class RowCsvCompiler {
       String n=leaf.at("/target/node").asText();
       while(live.add(n) && nodes.containsKey(n)) n=nodes.get(n).required("parent").asText();
     }
+    // Keep MappingBundleCompiler's root order, including after canonical storage.
     plan.required("roots").fields().forEachRemaining(e->{
-      if(live.contains(e.getKey())) project(projections,e.getKey(),0,
-          "record".equals(e.getKey())?type:type+"_"+projections.size(),e.getValue().asText(),"SOURCE");
+      if(!live.contains(e.getKey())) return;
+      String code="record".equals(e.getKey())?type:type+"_"+projections.size();
+      if(controlled && "dataset".equals(e.getKey())) code=type+"_DATASET";
+      project(projections,e.getKey(),0,code,e.getValue().asText(),"SOURCE");
     });
     for(var n:nodes.values()) if(live.contains(n.path("id").asText())) {
       int step=0;

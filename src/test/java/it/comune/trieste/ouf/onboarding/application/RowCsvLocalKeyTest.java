@@ -10,6 +10,7 @@ import java.nio.file.*;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.*;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -139,6 +140,8 @@ class RowCsvLocalKeyTest {
     differences("",actual,candidate(r),differences);
     assertThat(hash(actual)).as("Differenze %s",differences).isEqualTo(r.at("/hashes/candidateHash").asText());
     assertThat(actual).isEqualTo(candidate(r));
+    assertThat(canonical(actual).getBytes(StandardCharsets.UTF_8))
+        .isEqualTo(canonical(candidate(r)).getBytes(StandardCharsets.UTF_8));
   }
 
   static void differences(String path,JsonNode a,JsonNode b,List<String> out) {
@@ -153,6 +156,83 @@ class RowCsvLocalKeyTest {
     } else out.add(path);
   }
 
+
+  @ParameterizedTest @CsvSource({"DATE_DMY_V1,15/01/2026,16/01/2026,date","IDENTITY,Uno,Due,string","VALUE_MAP_V1,B,R,anyURI"})
+  void localKeyWithItalianDateListOrMap(String reader,String first,String second,String type) throws Exception {
+    var v=vector("V1").put("csv","id_sede;titolo\n 007 ;"+first+"\n7;"+second+"\n");
+    var r=v.get("revision1");
+    var review=(ObjectNode)r.get("reviewInput");
+    var model=(ObjectNode)review.get("model");
+    var pin=(ObjectNode)review.get("pin");
+    var source=RowCsv.source(pin.get("sourceId").asText(),pin.get("unitProfileRef"),
+        model.at("/source/schemaVersion").asText(),";",v.get("csv").asText().getBytes(StandardCharsets.UTF_8));
+    model.set("source",source);
+    pin.put("profileHash",hash(source)).set("fileHash",source.at("/observed/fileHash"));
+    ((ObjectNode)model.at("/evidence/0")).set("detail",pin.get("fileHash"));
+    var leaf=(ObjectNode)model.at("/plan/leaves/1");
+    leaf.put("reader",reader);
+    var target=(ObjectNode)leaf.get("target");
+    var bindings=(ArrayNode)review.at("/configuration/semanticReferenceBindings");
+    if("IDENTITY".equals(reader)) {
+      target.put("role","CONCEPT").put("propertyIri","http://purl.org/dc/terms/identifier");
+      leaf.putObject("nativeList").put("kind","LIST");
+      bindings.remove(1);
+    } else if("VALUE_MAP_V1".equals(reader)) {
+      var map=r.at("/evidence/manifest/valueMaps/0");
+      ((ArrayNode)model.at("/plan/valueMaps")).add(map);
+      leaf.set("valueMapRef",map.get("valueMapRef"));
+      target.put("role","CONCEPT").put("propertyIri","urn:fixture:prisma:tono");
+      var term=(ObjectNode)bindings.get(1);
+      term.set("semanticId",target.get("propertyIri"));
+      for(String id:List.of("blu","mappa","rosso")) {
+        boolean definition=id.equals("mappa");
+        bindings.add(term.deepCopy().put("semanticId","urn:fixture:toni:"+id)
+            .put("artifactType",definition?"VALUE_MAP":"CONCEPT")
+            .put("revisionId",definition?map.get("revisionId").asText():"10000000-0000-4000-8000-00000000001"+bindings.size()));
+      }
+    }
+    ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
+    var basis=RowDraft.basis(model);
+    assertThat(RowDraft.first(UUID.fromString(model.get("analysisId").asText()),pin,source,basis,null,true)).isEqualTo(basis);
+    var terms=new RowCsvTerms(model,pin,true);
+    var reply=terms.request();
+    assertThat(RowModel.strings(reply.get("terms"))).doesNotContain(RowV2.DATASET,RowV2.LIST_IDENTIFIER,"id_sede");
+    reply.set("terms",bindings);
+    review.set("configuration",terms.configuration(reply));
+    var check=compile(v,r);
+    var pub=check.get("publication");
+    var udp=pub.at("/extractionProfile/runtime/udp");
+    assertThat(check.at("/mapping/include/0")).isEqualTo(model.at("/plan/leaves/0"));
+    assertThat(udp.at("/materialization/properties").size()).isOne();
+    assertThat(udp.at("/materialization/properties/0/datatype").asText()).isEqualTo("http://www.w3.org/2001/XMLSchema#"+type);
+    assertThat(udp.at("/materialization/properties/0/accessLabel").asText()).isEqualTo("RESTRICTED");
+    assertThat(pub.at("/semanticMapping/propertyMappings").size()).isOne();
+    var property=pub.at("/semanticMapping/propertyMappings/0");
+    assertThat(property.size()).isEqualTo(3);
+    assertThat(property.get("targetPropertyIri")).isEqualTo(target.get("propertyIri"));
+    assertThat(property.get("transform").asText()).isEqualTo(reader);
+    if(leaf.has("valueMapRef")) {
+      assertThat(check.at("/mapping/include/1/valueMapRef")).isEqualTo(leaf.get("valueMapRef"));
+      assertThat(check.at("/mapping/valueMaps")).isEqualTo(model.at("/plan/valueMaps"));
+      assertThat(pub.at("/semanticReferenceBindings/3/definition")).isEqualTo(model.at("/plan/valueMaps/0/definition"));
+    }
+  }
+
+  @Test void proposalChecksLocalShapeThenAccessThenOrdinaryReaderBeforeSchema() throws Exception {
+    var r=vector("V1").get("revision1");
+    var basis=RowDraft.basis(r.get("model"));
+    var key=(ObjectNode)basis.at("/plan/leaves/0");
+    var field=(ObjectNode)basis.at("/plan/leaves/1");
+    var analysis=UUID.fromString(basis.get("analysisId").asText());
+    ThrowingCallable proposal=()->RowDraft.first(analysis,r.at("/reviewInput/pin"),basis.get("source"),basis,null,true);
+    key.put("reader","UNKNOWN_V1");
+    field.put("reader","UNKNOWN_V1").put("dataAccessLabel","OPEN");
+    assertThatThrownBy(proposal).hasMessage(RowLocalKey.INVALID);
+    key.put("reader","IDENTITY");
+    assertThatThrownBy(proposal).isInstanceOf(SecurityException.class);
+    field.put("dataAccessLabel","RESTRICTED");
+    assertThatThrownBy(proposal).hasMessage("CSV_NATIVE_READER");
+  }
 
   @Test void orderRoleAndOriginRequireACompleteOrderedRecheck() throws Exception {
     var v=vector("V2");

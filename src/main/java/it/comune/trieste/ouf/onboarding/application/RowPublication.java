@@ -461,7 +461,7 @@ class RowPublication {
           && label.equals(policies.remove(List.of("PROPERTY",iri)))
           && RowModel.strings(rule.required("authorityOrder")).contains(mapping.at("/scope/sourceId").asText()),error);
       boolean point="POINT_FROM_LAT_LON_V1".equals(leaf.at("/constructor/constructorId").asText());
-      require(point=="geometry".equals(rule.path("datatype").asText()),error);
+      require(point==ValueReader.DATATYPES.get("geometry").equals(rule.path("datatype").asText()),error);
       if (point) {
         require(geometry==null && iri.equals(udp.at("/spatial/geometry/sourceField").asText())
             && label.equals(udp.at("/spatial/geometry/accessLabel").asText()),error);
