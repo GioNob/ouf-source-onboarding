@@ -9,6 +9,22 @@ import java.util.*;
 import org.junit.jupiter.api.Test;
 
 class RowCsvPracticeTest {
+  @Test void historicalWidthAndV2DiagnosticsThroughProfiler() {
+    var profiler=new ManagedFileProfiler();
+    for(String csv:List.of("id;val\n1;ok;\n","id;val\n1\n","id;val\n\n"))
+      assertThatThrownBy(()->profiler.profile(csv.getBytes(java.nio.charset.StandardCharsets.UTF_8),"text/csv"))
+          .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test void v2UsesTheSameClassifierForBothSeparatorCandidates() {
+    var bytes="id;v;w,x\n1;ok;q; ;\n;;;;\n2;ok;q\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    assertThat(v2(bytes).metadata()).containsEntry("delimiter",";").containsEntry("rows",2);
+  }
+
+  private static ManagedFileProfiler.Profile v2(byte[] bytes) {
+    return new ManagedFileProfiler().csvV2(bytes);
+  }
+
   @Test void rowsAcrossPhysicalLines() throws Exception {
     var cases=JSON.createArrayNode();
     for(var csv:List.of("id;val\r\n1;\"test\r\nok\"\r\n;;;;\r\n\"\"\r\n \t;\u00a0\r\n\r\n2;ok; ;\r\n",
@@ -21,11 +37,18 @@ class RowCsvPracticeTest {
         int line=csv.endsWith("2\n")?5:3;
         assertThatThrownBy(()->RowCsv.source("fixture",vector.at("/pin/unitProfileRef"),"projection-1",sep,bytes))
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("riga "+line);
+        var failure=catchThrowableOfType(IllegalArgumentException.class,()->v2(bytes));
+        assertThat(failure).hasMessage((line==5?"CSV incompleto":"CSV con dati oltre le colonne")+" alla riga "+line);
+        assertThat(ManagedProfileFailurePolicy.classify(failure,java.time.Duration.ZERO).retainedDetail()).isEqualTo(failure.getMessage());
         item.put("errorLine",line);
         continue;
       }
-      var legacy=new CsvFormatAdapter().profile(bytes);
-      item.put("legacyRows",(int)legacy.metadata().get("rows"));
+      var profile=v2(bytes);
+      assertThat(profile.metadata()).containsEntry("delimiter",sep).containsEntry("rows",sep.equals(";")?2:3);
+      // The shared vector retains the unfiltered record count, even for an invalid legacy width.
+      try(var records=CsvFormatAdapter.format(sep,'"').parse(new java.io.StringReader(csv))) {
+        item.put("legacyRows",records.getRecords().size());
+      }
       var src=RowCsv.source("fixture",vector.at("/pin/unitProfileRef"),"projection-1",sep,bytes);
       assertThat(src.at("/observed/rowCount").intValue()).isEqualTo(sep.equals(";")?2:3);
       ObjectNode basis=vector.at("/rounds/0/proposal/basis").deepCopy();
@@ -65,7 +88,7 @@ class RowCsvPracticeTest {
       }
     }
     var shortRow=("id"+sep+"label\n1"+sep+"ok\n2").getBytes(java.nio.charset.StandardCharsets.UTF_8);
-    assertThat(new CsvFormatAdapter().profile(shortRow).metadata()).containsEntry("rows",2);
+    assertThatThrownBy(()->new CsvFormatAdapter().profile(shortRow)).hasMessage("CSV row shorter than declared headers");
     assertThatThrownBy(()->RowCsv.source("fixture",vector.at("/pin/unitProfileRef"),"projection-1",sep,shortRow))
         .hasMessageContaining("riga 3");
   }
@@ -85,7 +108,8 @@ class RowCsvPracticeTest {
     ObjectNode basis=vector.at("/rounds/1/proposal/basis").deepCopy();
     var csv=vector.path("csv").asText().stripTrailing()+"\n\n";
     var bytes=csv.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-    assertThat(new CsvFormatAdapter().profile(bytes).metadata()).containsEntry("rows",3);
+    assertThatThrownBy(()->new CsvFormatAdapter().profile(bytes)).hasMessage("CSV row shorter than declared headers");
+    assertThat(v2(bytes).metadata()).containsEntry("rows",2);
     var src=basis.get("source");
     basis.set("source",RowCsv.source(src.path("sourceId").asText(),src.path("unitProfileRef"),
         src.path("schemaVersion").asText(),src.at("/projection/delimiter").asText(),bytes));

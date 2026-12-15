@@ -27,3 +27,34 @@ test('approved card uses verified terms and offers no unsupported operations',()
   assert.equal(result,false);
   for(const word of ['Prova.csv','Classe verificata','vocabolario non ancora verificato','Adesso']) assert.ok(seen.join(' ').includes(word),word);
 });
+
+test('CSV explains the ordered operations, inputs and differences without claiming unchanged data',()=>{
+  const script=view('workflow-review');
+  const source=script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+
+    script.slice(script.indexOf('function csvReview'),script.indexOf('function reviewCard'));
+  const model=structuredClone(require('../../contracts/row-qualification/csv-practice.json').rounds[1].callback.model);
+  const leaf=model.plan.leaves[1];
+  model.plan.leaves=[leaf];
+  leaf.transformations=['SPACES_V1','UPPER_ASCII_V1'];
+  const card={rowModel:model,reviewSnapshot:{file:{}},verifiedTerms:{},vocabularyUnverified:true};
+  function render(){
+    const seen=[];
+    require('node:vm').runInNewContext(source+';csvReview(card,{},()=>{});',
+      {card,element:(tag,t)=>seen.push(t),detail:()=>{}});
+    return seen.join(' ');
+  }
+  assert.doesNotMatch(render(),/originale/i);
+  assert.match(render(),/spazi.*maiuscol/i);
+  card.previousPlan=structuredClone(model.plan);
+  leaf.transformations=['LOWER_ASCII_V1','SPACES_V1'];
+  assert.match(render(),/Adesso.*spazi.*maiuscol.*minuscol.*spazi/i);
+  delete leaf.transformations;
+  leaf.constructor={constructorId:'TEXT_JOIN_V1',params:{separator:' / '},inputs:[
+    {role:'part',fieldName:'prima',reader:'TEXT_NFC_TRIM_V1'},{role:'part',fieldName:'seconda',reader:'IDENTITY'}]};
+  assert.match(render(),/unisc.*prima.*spazi.*seconda.* \/ /i);
+  card.previousPlan=structuredClone(model.plan);
+  leaf.constructor={constructorId:'POINT_FROM_LAT_LON_V1',params:{},inputs:[
+    {role:'lat',fieldName:'nord',reader:'DECIMAL_COMMA_V1'},{role:'lon',fieldName:'est',reader:'DECIMAL_DOT_V1'}]};
+  assert.match(render(),/Adesso.*unisc.*punto.*latitudine.*nord.*virgola.*longitudine.*est.*punto/i);
+  assert.doesNotMatch(render(),/originale/i);
+});

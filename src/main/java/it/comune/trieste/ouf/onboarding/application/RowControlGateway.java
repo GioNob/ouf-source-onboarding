@@ -32,7 +32,9 @@ final class RowControlGateway implements RowDelivery.Channel {
   record Route(URI post,URI lookup,Path credential,String fingerprint,HttpClient http,Key key,String client,String scope) {}
   private final JdbcClient database;
   @org.springframework.beans.factory.annotation.Autowired
-  private org.springframework.transaction.support.TransactionTemplate transactions;
+  private org.springframework.beans.factory.ObjectProvider<org.springframework.transaction.support.TransactionTemplate> transactions;
+  @org.springframework.beans.factory.annotation.Autowired
+  private org.springframework.beans.factory.ObjectProvider<RowCsvPractice> practices;
 
   private boolean csv(Key key) {
     return routes.containsKey(csvKey(key)) && database.sql("""
@@ -88,7 +90,7 @@ final class RowControlGateway implements RowDelivery.Channel {
         java.util.function.BooleanSupplier valid,Jwt jwt,ObjectNode payload) {
     // Start the HTTP request while the same policy and source rows as revocation are fenced.
     // The response future is awaited only after transaction commit.
-    return transactions.execute(status->{
+    return transactions.getObject().execute(status->{
       database.sql("select bundle_id from ouf_authorization.active_policy_bundle where singleton_key for share")
           .query(String.class).single();
       database.sql("select source_id from ouf_onboarding.source where source_id=:s for share")
@@ -97,20 +99,24 @@ final class RowControlGateway implements RowDelivery.Channel {
           "MAPPING_READ".equals(route.key.operation) && !payload.path("allowed").booleanValue();
       if(!removal) {
         var binding=csvProfile(route.key.tenant,route.key.source).binding();
-        database.sql("""
+        var practice=database.sql("""
             select x.practice_id from ouf_onboarding.csv_execution x
             join ouf_onboarding.csv_practice p using(practice_id)
             join ouf_onboarding.source s on s.source_id=p.source_id and s.status<>'DISABLED'
             join ouf_onboarding.onboarding_version v on v.onboarding_version_id=x.practice_id
             where p.tenant_id=:t and p.source_id=:s and x.incident is null and x.binding=:b
-              and v.state in ('DRAFT','ACTIVE') and x.phase<>'BLOCKED'
+              and v.state in ('DRAFT','ACTIVE')
+              and (x.phase<>'BLOCKED' or (x.receipt_id is not null and :closing))
+              and (x.pair is null or (x.pair::jsonb->'grant'->>'expiresAt')::timestamptz>clock_timestamp())
               and (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp()
               and ouf_onboarding.row_withdrawal_head(:t,:s)=0
               and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s)
               and not exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=:s and not allowed)
             for share of x
             """).param("t",route.key.tenant).param("s",route.key.source).param("b",binding)
+            .param("closing",Set.of("INSTALLED","HEAD").contains(route.key.operation))
             .query(UUID.class).optional().orElseThrow(SecurityException::new);
+        practices.getObject().approved(route.key.tenant,practice,route.key.source,true);
       }
       verifyToken(jwt,route,issuer,audience);
       if(!valid.getAsBoolean()) throw new SecurityException();

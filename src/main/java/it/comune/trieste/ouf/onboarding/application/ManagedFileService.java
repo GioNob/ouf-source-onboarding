@@ -196,7 +196,7 @@ public class ManagedFileService {
     if(subject==null||subject.isBlank()||!subject.equals(asset(assetId).get("uploaded_by")))
       throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_FILE_OWNER_DENIED","Managed file is not owned by this subject");
   }
-  public Map<String,Object> profile(UUID assetId,byte[] bytes,String sampleRef){return profile(assetId,bytes,sampleRef,null);}
+  public Map<String,Object> profile(UUID assetId,byte[] bytes,String sampleRef){return profile(assetId,bytes,sampleRef,null,false);}
   /** Options frozen by the job (null for a historical operation, profiled with the installation defaults). */
   private ManagedFileProfiler.ReadOptions readOptions(Object stored){
     if(stored==null)return null;
@@ -208,16 +208,17 @@ public class ManagedFileService {
       return new ManagedFileProfiler.ReadOptions(zone,rows);
     }catch(com.fasterxml.jackson.core.JsonProcessingException e){throw new IllegalStateException("ONB_PROFILE_OPERATION_INVALID",e);}
   }
-  private Map<String,Object> profile(UUID assetId,byte[] bytes,String sampleRef,ManagedFileProfiler.ReadOptions options){
+  private Map<String,Object> profile(UUID assetId,byte[] bytes,String sampleRef,ManagedFileProfiler.ReadOptions options,boolean csvV2){
     var asset=asset(assetId);
     if(((Number)asset.get("size_bytes")).longValue()!=bytes.length)
       throw invalid("ONB_FILE_SIZE_MISMATCH","Staged size does not match downloaded content");
     if(!hashes.ofBytes(bytes).equals(asset.get("content_hash")))
       throw invalid("ONB_FILE_HASH_MISMATCH","Staged content hash does not match downloaded content");
     var media=String.valueOf(asset.get("media_type"));
+    if(csvV2 && !"text/csv".equals(media))throw invalid("ONB_PROFILE_OPERATION_INVALID","CSV profile expected");
     var result=ManagedFileContentInspector.GPKG.equals(media)
         ?profiler.geoPackageProfile(bytes,(profile,budget)->encodeProfile(profile,value->writeBounded(value,budget)))
-        :encodeProfile(profiler.profile(bytes,media,options),this::write);
+        :encodeProfile(csvV2 ? profiler.csvV2(bytes) : profiler.profile(bytes,media,options),this::write);
     return tx.execute(status->{
       db.sql("select 1 as acquired from pg_advisory_xact_lock(hashtextextended(:i,0))")
           .param("i",assetId.toString()).query(Integer.class).single();
@@ -335,7 +336,22 @@ public class ManagedFileService {
       return declared.equals(rows);
     }catch(com.fasterxml.jackson.core.JsonProcessingException e){return false;}
   }
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.enabled:false}")
+  private boolean rowModel;
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.v2-enabled:false}")
+  private boolean rowV2;
+
+  public Map<String,Object> requestMcpProfile(UUID assetId,String key,Map<String,Integer> headerRows) {
+    if(rowModel && rowV2 && headerRows==null && "text/csv".equals(asset(assetId).get("media_type")))
+      return requestFlatProfile(assetId,key,true);
+    return requestProfile(assetId,key,headerRows);
+  }
+
   public Map<String,Object> requestProfile(UUID assetId,String idempotencyKey){
+    return requestFlatProfile(assetId,idempotencyKey,false);
+  }
+
+  private Map<String,Object> requestFlatProfile(UUID assetId,String idempotencyKey,boolean csvV2){
     asset(assetId);if(idempotencyKey==null||idempotencyKey.isBlank())throw invalid("ONB_IDEMPOTENCY_KEY_REQUIRED","Idempotency-Key must not be blank");
     return tx.execute(status->{
       // The immutable asset is the logical profiling operation. A new chat/key is not a new budget.
@@ -346,7 +362,7 @@ public class ManagedFileService {
       if(retained.size()>1)throw conflict("ONB_PROFILE_HISTORY_RECONCILIATION_REQUIRED","Multiple retained profile jobs require explicit owner reconciliation");
       if(retained.size()==1)return jobView(retained.getFirst());
       UUID jobId=UUID.randomUUID();
-      db.sql("insert into ouf_onboarding.file_profile_job(job_id,asset_id,idempotency_key,budget_profile) values(:i,:a,:k,'managed-profile-initial.v1')").param("i",jobId).param("a",assetId).param("k",idempotencyKey).update();
+      db.sql("insert into ouf_onboarding.file_profile_job(job_id,asset_id,idempotency_key,budget_profile,csv_v2) values(:i,:a,:k,'managed-profile-initial.v1',:v2)").param("v2",csvV2).param("i",jobId).param("a",assetId).param("k",idempotencyKey).update();
       return profileJob(assetId,jobId);
     });
   }
@@ -357,9 +373,9 @@ public class ManagedFileService {
     return profileJobs.claim(worker,lease,this::profileQuarantine).map(row->{var out=new LinkedHashMap<>(row);out.putAll(asset((UUID)row.get("asset_id")));return out;});
   }
   public Map<String,Object> completeProfile(UUID jobId,String worker,long generation,byte[] bytes,String sampleRef){
-    var row=db.sql("select asset_id,read_options from ouf_onboarding.file_profile_job where job_id=:j").param("j",jobId).query().singleRow();UUID asset=(UUID)row.get("asset_id");
+    var row=db.sql("select asset_id,read_options,csv_v2 from ouf_onboarding.file_profile_job where job_id=:j").param("j",jobId).query().singleRow();UUID asset=(UUID)row.get("asset_id");
     var options=readOptions(row.get("read_options"));
-    profileJobs.complete(jobId,worker,generation,()->profile(asset,bytes,sampleRef,options));return profileJob(asset,jobId);
+    profileJobs.complete(jobId,worker,generation,()->profile(asset,bytes,sampleRef,options,Boolean.TRUE.equals(row.get("csv_v2"))));return profileJob(asset,jobId);
   }
   public Map<String,Object> failProfile(UUID jobId,String worker,long generation,String errorCode,String detail,Duration retryAfter,boolean retryable){
     // The only runtime caller supplies the typed failure policy; arbitrary raw exception text is not persisted.
@@ -1175,6 +1191,6 @@ public class ManagedFileService {
     return Map.of("ontologyId",first.substring(0,at),"ontologyVersion",first.substring(at+1),"classIri",classIri);
   }
   private static String required(String value,String code){if(value==null||value.isBlank())throw invalid(code,"Required field configuration is missing");return value;}
-  private Map<String,Object> jobView(Map<String,Object> row){Map<String,Object> out=new LinkedHashMap<>(row);out.remove("operation_key");out.remove("read_options");if("SUCCEEDED".equals(row.get("state")) && row.get("profile_id") instanceof UUID id)out.put("unitSummary",new SourceUnitProfiles(fileProfile((UUID)row.get("asset_id"),id),hashes).summary());out.put("jobId",row.get("job_id"));out.put("status","READY".equals(row.get("state"))?"QUEUED":row.get("state"));out.put("createdAt",row.get("created_at"));out.put("updatedAt",row.get("updated_at"));out.put("nextRetryAt",row.get("next_attempt_at"));out.put("resultRef",row.get("profile_id"));out.put("errorCode",row.get("error_code"));return out;}
+  private Map<String,Object> jobView(Map<String,Object> row){Map<String,Object> out=new LinkedHashMap<>(row);out.remove("csv_v2");out.remove("operation_key");out.remove("read_options");if("SUCCEEDED".equals(row.get("state")) && row.get("profile_id") instanceof UUID id)out.put("unitSummary",new SourceUnitProfiles(fileProfile((UUID)row.get("asset_id"),id),hashes).summary());out.put("jobId",row.get("job_id"));out.put("status","READY".equals(row.get("state"))?"QUEUED":row.get("state"));out.put("createdAt",row.get("created_at"));out.put("updatedAt",row.get("updated_at"));out.put("nextRetryAt",row.get("next_attempt_at"));out.put("resultRef",row.get("profile_id"));out.put("errorCode",row.get("error_code"));return out;}
 }
 

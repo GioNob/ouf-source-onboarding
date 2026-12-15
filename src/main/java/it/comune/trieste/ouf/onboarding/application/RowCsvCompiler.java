@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.*;
 import java.util.*;
 import java.time.Instant;
+import java.nio.charset.StandardCharsets;
 
 /** Deterministic native projection. Never infer a property or a business key from a header. */
 final class RowCsvCompiler {
@@ -66,13 +67,39 @@ final class RowCsvCompiler {
     for(var leaf:plan.required("leaves")) if("INCLUDE".equals(leaf.path("action").asText())) {
       String iri=leaf.at("/target/propertyIri").asText(), label=leaf.required("dataAccessLabel").asText();
       String reader=leaf.required("reader").asText(),field=leaf.required("field").asText();
-      require(!iri.isBlank() && used.add(iri) && !leaf.has("constructor"),"CSV_NATIVE_PROPERTY");
+      require(!iri.isBlank() && used.add(iri),"CSV_NATIVE_PROPERTY");
+      String datatype=datatype(reader);
+      if(leaf.has("transformations")) require("PROPERTY".equals(leaf.at("/target/role").asText()),"CSV_TRANSFORM");
+      if(leaf.has("nativeList") && !"LIST".equals(leaf.at("/nativeList/kind").asText())) datatype="concept";
+      if(leaf.has("constructor")) {
+        var spec=leaf.required("constructor");
+        var expected=new HashSet<>(RowModel.strings(leaf.required("dependsOn")));
+        expected.add(field);
+        require("IDENTITY".equals(reader) && "PROPERTY".equals(leaf.at("/target/role").asText())
+            && !leaf.has("transformations") && !leaf.has("nativeList")
+            && RowModel.index(spec.required("inputs"),"fieldName").keySet().equals(expected),"CSV_CONSTRUCTOR");
+        switch(spec.required("constructorId").asText()) {
+          case "TEXT_JOIN_V1" -> datatype="string";
+          case "POINT_FROM_LAT_LON_V1" -> {
+            // UDP binds exactly one geometry to its property and access label.
+            require(!udp.has("spatial"),"CSV_MULTIPLE_POINTS");
+            datatype="geometry";
+            var spatial=udp.putObject("spatial").put("policyRef",a.policy);
+            spatial.putArray("relationships");
+            spatial.putObject("geometry").put("sourceField",iri).put("accessLabel",label)
+                .put("expectedSourceCrs","EPSG:4326").put("canonicalSrid",4326)
+                .put("normalizationVersion","POINT_FROM_LAT_LON_V1")
+                .putObject("crsPolicy").put("sourceAxisOrder","XY").put("mismatchAction","REJECT");
+          }
+          default -> throw new IllegalArgumentException("CSV_CONSTRUCTOR");
+        }
+      }
       if(key==null && "IDENTITY".equals(leaf.at("/target/role").asText())) key=iri;
       names.add(field);
       properties.addObject().put("sourceField",field).put("targetPropertyIri",iri).put("transform",reader);
       labels.addObject().put("scope","PROPERTY").put("target",iri).put("label",label);
       rules.addObject().put("sourceField",iri).put("propertyIri",iri).put("accessLabel",label)
-          .put("datatype",datatype(reader)).putArray("authorityOrder").add(id);
+          .put("datatype",datatype).putArray("authorityOrder").add(id);
     }
     require(key!=null && !a.environment.isBlank() && !a.policy.isBlank(),"CSV_NATIVE_POLICY");
     udp.putObject("resolution").put("strategyId","SOURCE").put("strategyVersion","1").put("policyRef",a.policy)
@@ -107,7 +134,27 @@ final class RowCsvCompiler {
     RowPublication.executionPins(publication,mapping,a.manifest);
     var check=RowPublication.envelope(publication,mapping,model,a.manifest,ths,a.decision.toString(),a.challenge.toString());
     check.set("asset",asset);
+    measure(check);
     return check;
+  }
+
+  // Publication times and UUIDs have fixed width. Ingestion echoes P14 (whole
+  // seconds), UDP may use the full six fractional digits allowed on the wire.
+  static void measure(ObjectNode check) {
+    require(canonical(check).getBytes(StandardCharsets.UTF_8).length<=MAX_BYTES,"CSV_CHECK_SIZE");
+    var archive=check.deepCopy();
+    var proofs=((ObjectNode)archive.required("evidence")).putArray("attestations");
+    var id=new UUID(0,0);
+    for(String name:List.of("INGESTION_RUNTIME","UDP")) {
+      boolean udp="UDP".equals(name);
+      var proof=proofs.addObject().put("consumer",name).put("compatible",true)
+          .put("attestationRef",udp?id.toString():"ingestion:"+hash(check).substring(7))
+          .put("expiresAt",udp?"9999-12-31T23:59:59.999999Z":"9999-12-31T23:59:59Z");
+      for(String k:List.of("configurationHash","configRevision","bundleHash"))
+        proof.set(k,check.required("mapping").required(k));
+    }
+    var install=RowLotCommands.install(id,archive,check.required("asset"));
+    require(canonical(install).getBytes(StandardCharsets.UTF_8).length<=MAX_BYTES,"CSV_INSTALL_SIZE");
   }
 
   private static void project(ArrayNode out,String node,int step,String type,String iri,String strategy) {

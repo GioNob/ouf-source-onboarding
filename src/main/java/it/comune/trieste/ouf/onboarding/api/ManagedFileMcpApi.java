@@ -88,7 +88,7 @@ public class ManagedFileMcpApi {
         ||args.size()!=(args.has("readOptions")?2:1))throw new IllegalArgumentException("invalid managed-file arguments");
     UUID asset=UUID.fromString(args.get("assetId").asText());
     files.requireOwner(asset,delegated.principal().subjectId());
-    var job=files.requestProfile(asset,delegated.idempotencyKey(),headerRows(args.get("readOptions")));
+    var job=files.requestMcpProfile(asset,delegated.idempotencyKey(),headerRows(args.get("readOptions")));
     return ResponseEntity.accepted().body(ManagedMcpObservation.profile(Map.of("jobId",job.get("jobId"),"status",job.get("status"))));
   }
   @PostMapping("/preview") public Map<String,Object> preview(@RequestBody byte[] raw,HttpServletRequest request){
@@ -159,6 +159,8 @@ public class ManagedFileMcpApi {
       for(String key:new String[]{"jobId","status","resultRef","errorCode"})safe.put(key,job.get(key));
       if(job.get("errorCode")!=null) {
         String detail=String.valueOf(job.get("last_error"));
+        if(it.comune.trieste.ouf.onboarding.application.ManagedProfileFailurePolicy.csvDiagnostic(detail))
+          safe.put("message",detail);
         if("ONB_FILE_LIMIT_EXCEEDED".equals(job.get("errorCode")) && detail.matches("ONB_FILE_LIMIT_EXCEEDED:gpkg\\.[a-z-]+")) {
           safe.put("diagnosticCategory","PROFILE_LIMIT_EXCEEDED");
           safe.put("limit",detail.substring("ONB_FILE_LIMIT_EXCEEDED:".length()));

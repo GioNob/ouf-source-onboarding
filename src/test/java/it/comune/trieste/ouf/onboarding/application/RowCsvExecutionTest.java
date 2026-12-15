@@ -77,6 +77,84 @@ class RowCsvExecutionTest {
     return out;
   }
 
+  private static ObjectNode compile(ObjectNode v,byte[] raw) {
+    var pin=v.get("pin");
+    ObjectNode model=(ObjectNode)v.at("/rounds/1/callback/model");
+    var terms=new RowCsvTerms(model,pin).configuration((ObjectNode)v.get("terms"));
+    var approval=new RowCsvCompiler.Approval(UUID.fromString(pin.get("practiceRef").asText()),UUID.fromString(id(120)),
+        UUID.fromString(id(121)),hash(model),8,model,(ObjectNode)v.at("/rounds/1/callback/manifest"),terms,
+        pin.get("generation").asText(),"staging://fixture/approved",java.time.Instant.now(),"test","policy:fixture");
+    return RowCsvCompiler.compile(new PublishedBundleCompiler(new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(JSON)),
+        approval,raw);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"TEXT_JOIN_V1","POINT_FROM_LAT_LON_V1"})
+  void constructorInputsAndNativeTypes(String kind) throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var model=(ObjectNode)v.at("/rounds/1/callback/model");
+    var leaf=(ObjectNode)model.at("/plan/leaves/1");
+    leaf.putArray("dependsOn").add("sigla");
+    boolean point=kind.startsWith("POINT");
+    var spec=leaf.putObject("constructor").put("constructorId",kind);
+    var params=spec.putObject("params");
+    if(!point) params.put("separator"," / ");
+    var inputs=spec.putArray("inputs");
+    inputs.addObject().put("role",point?"lat":"part").put("fieldName","titolo").put("reader",point?"DECIMAL_COMMA_V1":"TEXT_NFC_TRIM_V1");
+    inputs.addObject().put("role",point?"lon":"part").put("fieldName","sigla").put("reader",point?"DECIMAL_DOT_V1":"IDENTITY");
+    ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
+    var check=compile(v,v.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    assertThat(check.at("/mapping/include/1/constructor")).isEqualTo(spec);
+    var udp=check.at("/publication/extractionProfile/runtime/udp");
+    assertThat(udp.at("/materialization/properties/1/datatype").asText()).isEqualTo(point?"geometry":"string");
+    if(point) {
+      assertThat(udp.at("/spatial/geometry/sourceField")).isEqualTo(leaf.at("/target/propertyIri"));
+      assertThat(udp.at("/spatial/geometry/canonicalSrid").intValue()).isEqualTo(4326);
+      assertThat(udp.at("/spatial/geometry/crsPolicy/sourceAxisOrder").asText()).isEqualTo("XY");
+    }
+  }
+
+  @Test void installTooLargeEvenWhenCheckFits() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var model=(ObjectNode)v.at("/rounds/1/callback/model");
+    var source=model.get("source");
+    String sep=source.at("/projection/delimiter").asText();
+    var csv=new StringBuilder("sigla"+sep+"titolo\n");
+    for(int i=0;i<10000;i++) csv.append(i).append(sep).append("ok\n");
+    var raw=csv.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    model.set("source",RowCsv.source(source.get("sourceId").asText(),source.get("unitProfileRef"),
+        source.get("schemaVersion").asText(),sep,raw));
+    ((ObjectNode)model.at("/plan/groups/0")).put("id","g".repeat(34));
+    ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
+    assertThatThrownBy(()->compile(v,raw)).hasMessage("CSV_INSTALL_SIZE");
+  }
+
+  @Test void attestationBytesCountAtTheBoundaryAndCheckRemainsBare() throws Exception {
+    var v=produce();
+    var check=(ObjectNode)v.get("check");
+    var install=(ObjectNode)v.get("install");
+    var proofs=install.at("/candidate/evidence/attestations");
+    ((ObjectNode)proofs.get(1)).put("expiresAt","2030-01-01T12:00:00.123456Z");
+    ((ObjectNode)install.at("/candidate/publication")).put("padding","");
+    int remaining=MAX_BYTES-canonical(install).getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+    var padding="è".repeat(remaining/2)+"x".repeat(remaining%2);
+    var pub=(ObjectNode)check.get("publication");
+    pub.put("padding",padding);
+    RowCsvCompiler.measure(check);
+    assertThat(check.get("evidence").has("attestations")).isFalse();
+    pub.put("padding",padding+"x");
+    assertThatThrownBy(()->RowCsvCompiler.measure(check)).hasMessage("CSV_INSTALL_SIZE");
+    pub.put("padding","è".repeat(MAX_BYTES/2));
+    assertThatThrownBy(()->RowCsvCompiler.measure(check)).hasMessage("CSV_CHECK_SIZE");
+  }
+
+  @Test void preflightAlsoHasToFitBeforeReview() throws Exception {
+    var check=(ObjectNode)produce().get("check");
+    var now=java.time.Instant.parse("2026-01-15T09:00:00Z");
+    var tooLarge=new RowPeriodicGrant.Profile("c".repeat(65536),hash(check),RowCsvGrant.CONTENT,now.plusSeconds(60));
+    assertThatThrownBy(()->RowCsvGrant.preflight(check,tooLarge,now)).hasMessage("CSV_PREFLIGHT_SIZE");
+  }
+
   @Test void foreignOrPartialCommandsFail() throws Exception {
     ObjectNode request=produce().get("request").deepCopy();
     for(String k:List.of("base","lot","commandHash","publicationId")) {
@@ -133,6 +211,20 @@ class RowCsvExecutionTest {
     head.set("outcomeHash",outcome.get("outcomeHash"));
     head.put("visibleHash",hash(JSON.createArrayNode().add("visible").add(head.get("outcomeHash"))));
     assertThat(RowCsvGrant.promoted(outcome,head)).isTrue();
+    var request=(ObjectNode)v.get("request");
+    var base=(ObjectNode)request.get("base");
+    assertThat(RowCsvExecution.reconcileHead(request,true,null,null,List.of(base,head))).isEqualTo(head);
+    assertThat(RowCsvExecution.reconcileHead(request,true,head,outcome,List.of(head))).isEqualTo(head);
+    assertThatThrownBy(()->RowCsvExecution.reconcileHead(request,false,null,null,List.of(head)))
+        .isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->RowCsvExecution.reconcileHead(request,true,head,outcome,List.of(base)))
+        .isInstanceOfSatisfying(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,e->assertThat(e.status().value()).isEqualTo(503));
+    var other=head.deepCopy().put("outcomeHash",hash(head));
+    other.put("visibleHash",hash(JSON.createArrayNode().add("visible").add(other.get("outcomeHash"))));
+    assertThatThrownBy(()->RowCsvExecution.reconcileHead(request,true,null,outcome,List.of(other)))
+        .isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->RowCsvExecution.reconcileHead(request,true,head,null,List.of(other)))
+        .isInstanceOf(SecurityException.class);
     assertThat(RowCsvGrant.promoted(outcome,head.deepCopy().put("lotId",id(133)))).isFalse();
     assertThatThrownBy(()->RowCsvGrant.promoted(outcome,head.deepCopy().put("visibleHash",hash(head))))
         .isInstanceOf(IllegalArgumentException.class);
@@ -211,6 +303,29 @@ class RowCsvExecutionTest {
     ((ObjectNode)vector.get("AUTHORIZATION")).set("head",((ObjectNode)vector.at("/request/base")).deepCopy().put("partitionKey","foreign"));
     assertThatThrownBy(()->observe.accept("AUTHORIZATION")).hasMessage("CSV_HEAD");
     assertThat(calls).containsExactly("ONBOARDING/INSTALLED","ONBOARDING/HEAD","AUTHORIZATION/INSTALLED","AUTHORIZATION/HEAD");
+  }
+
+  @Test void ownPromotionBeforeLocalReceiptCanBeReconciled() throws Exception {
+    var v=produce();
+    var channel=org.mockito.Mockito.mock(RowControlGateway.class);
+    var worker=new RowCsvExecution(null,null,Optional.of(channel),null,null,null,null,null,null);
+    var p=v.get("preflight");
+    String tenant=p.at("/scope/tenant").asText(),source=p.at("/scope/sourceId").asText();
+    org.springframework.test.util.ReflectionTestUtils.setField(worker,"tenant",tenant);
+    var lot=v.at("/request/lot");
+    var head=RowCsvGrant.headQuery(lot);
+    for(String k:List.of("sequenceNo","lotId","ingestionRunId")) head.set(k,lot.get(k));
+    head.put("outcomeHash",hash(lot));
+    head.put("visibleHash",hash(JSON.createArrayNode().add("visible").add(head.get("outcomeHash"))));
+    org.mockito.Mockito.when(channel.csvCall(org.mockito.Mockito.eq(tenant),org.mockito.Mockito.eq(source),
+        org.mockito.Mockito.anyString(),org.mockito.Mockito.eq("UDP"),org.mockito.Mockito.anyString(),
+        org.mockito.Mockito.any(),org.mockito.Mockito.any())).thenAnswer(call->
+          "HEAD".equals(call.getArgument(4))?head:v.at("/ONBOARDING/installed"));
+    Runnable observe=()->org.springframework.test.util.ReflectionTestUtils.invokeMethod(worker,"observe","ONBOARDING",
+        source,p,v.at("/install/candidate/evidence/attestations"),v.get("request"));
+    observe.run();
+    head.put("ingestionRunId",id(999));
+    assertThatThrownBy(observe::run).hasMessage("CSV_HEAD");
   }
 
   @Test void grantEndpointAndDurablePublicationWorker() throws Exception {

@@ -38,7 +38,7 @@ final class RowDelivery {
     Transient(int seconds) { retryAfter=seconds; }
   }
 
-  record Claim(UUID event,String recipient,UUID fence,int attempt,boolean replay,ObjectNode body,String digest,String route) {}
+  record Claim(UUID event,String recipient,UUID fence,int attempt,boolean replay,boolean csv,ObjectNode body,String digest,String route) {}
 
   private static Claim claim(ResultSet r,int index) throws SQLException {
     var id=r.getObject("event_id",UUID.class);
@@ -51,7 +51,7 @@ final class RowDelivery {
           && r.getString("bundle_ref").equals(body.path("bundleRef").textValue()),"ROW_DRIFT");
     } else body=control(r);
     return new Claim(id,r.getString("recipient"),r.getObject("fence",UUID.class),
-        r.getInt("attempts"),r.getInt("attempts")>1 || r.getLong("session_no")>0,body,r.getString("body_hash"),r.getString("route_hash"));
+        r.getInt("attempts"),r.getInt("attempts")>1 || r.getLong("session_no")>0,r.getBoolean("csv"),body,r.getString("body_hash"),r.getString("route_hash"));
   }
 
   static ObjectNode control(ResultSet r) throws SQLException {
@@ -78,6 +78,8 @@ final class RowDelivery {
               or ouf_onboarding.row_lot_ready(e.bundle_ref,:reader))
           order by
         """:"""
+            and (d.recipient<>'INGESTION_RUNTIME' or e.operation<>'PUBLISH' or not exists(
+              select from ouf_onboarding.csv_publish_wait where publication_id=e.event_id))
             and (e.operation='WITHDRAW' or (e.config_revision is not null and e.withdrawal_head is not null
                  and e.fresh_until is not null))
             and (e.sequence=1 or (not e.allowed and e.operation<>'WITHDRAW')
@@ -107,7 +109,9 @@ final class RowDelivery {
             and attempts<128 and (first_at is null or first_at+interval '24 hours'>clock_timestamp()+interval '60 seconds')
           returning d.*
         )
-        select s.*,e.* %s from sending s join %s e using(event_id)
+        select s.*,e.* %s, exists(select from ouf_onboarding.csv_practice p
+          where p.source_id=e.source_id and p.tenant_id=e.tenant_id) csv
+        from sending s join %s e using(event_id)
         """.formatted(source,filter,lot?"":", null::text payload",source)).param("recipient",recipient);
     if (lot) statement.param("reader",reader);
     return statement.query(RowDelivery::claim).optional();
@@ -155,8 +159,9 @@ final class RowDelivery {
       if (!channel.authorized(c.body.deepCopy())) throw new SecurityException();
       ack=channel.dispatch(c.body.deepCopy(),recipient,()->current(c));
       verifyAck(ack,c.event,digest);
-      // A late positive can only settle through lookup, never restore its authority.
-      if (!current(c)) {
+      // A verified CSV receipt is a fact. The fence still excludes expired or
+      // superseded claims. Only the next effect depends on fresh authority.
+      if (!c.csv && !current(c)) {
         fenced(c,"update {queue} set state='PAUSED',reason='LOOKUP_REQUIRED',fence=null").update();
         return true;
       }

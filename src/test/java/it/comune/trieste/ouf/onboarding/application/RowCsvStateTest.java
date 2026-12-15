@@ -24,6 +24,38 @@ class RowCsvStateTest {
         unavailable,"ONB_API_SOURCE_UNAVAILABLE","wait",java.util.Map.of("retryable",true,"retryAfter",500L)))).isEqualTo(wait);
   }
 
+  @Test void unexecutableReviewCanBeCorrected() {
+    PASS.check(STALE);
+    IN_REVIEW.check(STALE);
+    STALE.check(VERIFYING);
+    assertThatThrownBy(()->STALE.check(APPROVED)).isInstanceOf(RuntimeException.class);
+  }
+
+  @Test void everyPersistedPhaseHasAPathToClosure() throws Exception {
+    var sql=java.nio.file.Files.readString(java.nio.file.Path.of("src/main/resources/db/migration/V70__csv_execution.sql"));
+    var phases=new java.util.HashSet<String>();
+    var check=sql.substring(sql.indexOf("check (phase in"),sql.indexOf("started_at"));
+    var matcher=java.util.regex.Pattern.compile("'([A-Z]+)'").matcher(check);
+    while(matcher.find()) phases.add(matcher.group(1));
+    var closed=new java.util.HashSet<>(java.util.Set.of("VISIBLE","BLOCKED"));
+    var reachable=new java.util.HashSet<>(java.util.Set.of("APPROVED"));
+    for(int i=0;i<phases.size();i++) for(var edge:RowCsvFlow.values()) {
+      if(closed.contains(edge.to)) closed.add(edge.from);
+      if(reachable.contains(edge.from)) reachable.add(edge.to);
+    }
+    assertThat(closed).isEqualTo(phases);
+    assertThat(reachable).isEqualTo(phases);
+    assertThat(RowCsvFlow.workers()).containsExactlyInAnyOrder("APPROVED","PREFLIGHT","CHECKING","PUBLISHED","INSTALLING","PROMOTING");
+    for(String phase:phases) {
+      boolean grant=phase.equals("INSTALLED");
+      boolean receipt=java.util.Set.of("PROMOTING","VISIBLE","BLOCKED").contains(phase);
+      assertThat(RowCsvFlow.admits(phase,false,false)).isEqualTo(grant);
+      assertThat(RowCsvFlow.admits(phase,true,false)).isEqualTo(phase.equals("EXECUTING"));
+      assertThat(RowCsvFlow.admits(phase,true,true)).isEqualTo(receipt);
+      assertThat(RowCsvFlow.admits(phase,false,true)).isFalse();
+    }
+  }
+
   @Test void correctionMustPassThroughAnotherCallback() {
     DRAFT.check(VERIFYING);
     VERIFYING.check(PASS);
