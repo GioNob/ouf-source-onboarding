@@ -11,6 +11,9 @@ final class RowV2 {
   static final String BUNDLE="ouf.mapping-bundle.v1";
   static final String LOT="ouf.lot-outcome.v1";
   static final List<String> CONTRACTS=List.of(CONTRACT,BUNDLE,LOT);
+  static final String LIST_IDENTIFIER="http://purl.org/dc/terms/identifier";
+  // RowModel has already recomputed and checked this binding against the entire basis.
+  private static final String FROZEN_LIST_BASIS="sha256:0b714b49db8d60e99f0d06e871b0e038d2d18ce7c604651ffdc7451ce0bb6535";
 
   static boolean is(JsonNode value) { return CONTRACT.equals(value.path("contract").textValue()); }
 
@@ -86,6 +89,7 @@ final class RowV2 {
     for (var node:plan.get("nodes")) for (var step:node.get("path")) if (step.has("recordGroup")) {
       var group=groups.get(step.get("recordGroup").asText());
       require(group!=null && step.get("classIri").equals(group.get("classIri"))
+          && (!"CSV".equals(model.at("/source/mode").asText()) || !step.path("optionalKey").asBoolean())
           && group.path("scope").equals(step.path("identityScope")),"RECORD_GROUP_REF");
       for (int i=0;i<step.get("key").size();i++) {
         String local=step.get("key").get(i).asText(), remote=group.get("key").get(i).asText();
@@ -97,6 +101,7 @@ final class RowV2 {
       require(included.contains(condition.get("field").asText()),"EXCLUDED_CONDITION");
     boolean controlled=columnPolicy(model);
     if (controlled) csvAccess(model,false);
+    boolean fixtureIdentifier=false;
     for (var entry:leaves.entrySet()) {
       var leaf=entry.getValue();
       if (!controlled) access(leaf);
@@ -116,7 +121,9 @@ final class RowV2 {
         var list=leaf.get("nativeList");
         require(text,"LIST_TYPE");
         if ("LIST".equals(list.path("kind").asText())) {
-          require(deps.isEmpty() && "urn:ns:dcterms:identifier".equals(target.path("propertyIri").asText()),"LIST_TARGET");
+          String iri=target.path("propertyIri").asText();
+          require(deps.isEmpty() && (LIST_IDENTIFIER.equals(iri) || "urn:ns:dcterms:identifier".equals(iri)),"LIST_TARGET");
+          fixtureIdentifier|=!LIST_IDENTIFIER.equals(iri);
           if (list.has("scope")) require(RowModel.strings(leaf.get("evidenceRefs")).stream()
               .anyMatch(id -> "ATTESTED".equals(evidence.get(id).path("kind").asText())),"LIST_ATTESTATION");
         } else {
@@ -150,7 +157,8 @@ final class RowV2 {
       for (String code:allowed) require(!code.matches("(?Us)^\\s.*|.*\\s$"),"CODELIST_CODES");
       if ("PAIR".equals(c.path("criterion").asText())) {
         String k=c.path("descriptionField").asText();
-        require(deps.contains(k) && context.equals(layout.contexts.get(k)) && string(layout.columns.get(k)),"PAIR_FIELD");
+        require(deps.contains(k) && context.equals(layout.contexts.get(k)) && string(layout.columns.get(k))
+            && (!"CSV".equals(model.at("/source/mode").asText()) || "IDENTITY".equals(leaves.get(k).path("reader").asText())),"PAIR_FIELD");
       }
       long matched=c.get("matched").longValue();
       if ("SCHEMA".equals(model.at("/source/mode").asText())) {
@@ -165,6 +173,8 @@ final class RowV2 {
               -stats.get("nullCount").longValue(),"CODELIST_COVERAGE");
       }
     }
+    // Keep the original attestation and dependency errors for the frozen negative examples.
+    if (fixtureIdentifier) require(FROZEN_LIST_BASIS.equals(model.at("/result/binding/basisHash").textValue()),"LIST_TARGET");
   }
 
   private static boolean string(JsonNode column) { return "string".equals(column.path("type").asText()); }

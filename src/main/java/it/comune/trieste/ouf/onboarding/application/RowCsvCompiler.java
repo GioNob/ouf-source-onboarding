@@ -38,6 +38,7 @@ final class RowCsvCompiler {
     var semantic=(ObjectNode)c.required("semanticMapping");
     var mappingId=a.practice.toString();
     var refs=semantic.putArray("semanticRefs");
+    RowCsvTerms.bindValueMaps(model,c.required("semanticReferenceBindings"));
     for(var binding:c.required("semanticReferenceBindings")) {
       refs.add(binding.required("semanticId").asText()+"@"+binding.required("semanticVersion").asText());
       ((ObjectNode)binding).remove("artifactType");
@@ -64,8 +65,9 @@ final class RowCsvCompiler {
         .put("expectedSize",raw.length).put("maxRows",10000).put("maxColumns",ManagedFileLimits.MAX_COLUMNS)
         .put("maxCellChars",1000000).putArray("mappingRefs").add(mappingId);
     var udp=runtime.putObject("udp");
-    var rules=udp.putObject("materialization").put("policyRef",a.policy).put("checkpointInterval",100)
-        .putArray("properties");
+    var materialization=udp.putObject("materialization").put("policyRef",a.policy).put("checkpointInterval",100);
+    materialization.putArray("bitemporalProperties");
+    var rules=materialization.putArray("properties");
     var names=extraction.putObject("projection").putArray(type);
     var used=new HashSet<String>();
     String key=null;
@@ -75,22 +77,17 @@ final class RowCsvCompiler {
       String iri=leaf.at("/target/propertyIri").asText(), label=leaf.required("dataAccessLabel").asText();
       String reader=leaf.required("reader").asText(),field=leaf.required("field").asText();
       require(!iri.isBlank() && used.add(iri),"CSV_NATIVE_PROPERTY");
-      String datatype=datatype(reader);
+      String datatype=leafDatatype(leaf);
       if(leaf.has("transformations")) require("PROPERTY".equals(leaf.at("/target/role").asText()),"CSV_TRANSFORM");
-      if(leaf.has("nativeList") && !"LIST".equals(leaf.at("/nativeList/kind").asText())) datatype="concept";
+      if(leaf.has("nativeList") && !"LIST".equals(leaf.at("/nativeList/kind").asText())) datatype=ValueReader.DATATYPES.get("concept");
       if(leaf.has("constructor")) {
         var spec=leaf.required("constructor");
-        var expected=new HashSet<>(RowModel.strings(leaf.required("dependsOn")));
-        expected.add(field);
-        require("IDENTITY".equals(reader) && "PROPERTY".equals(leaf.at("/target/role").asText())
-            && !leaf.has("transformations") && !leaf.has("nativeList")
-            && RowModel.index(spec.required("inputs"),"fieldName").keySet().equals(expected),"CSV_CONSTRUCTOR");
         switch(spec.required("constructorId").asText()) {
-          case "TEXT_JOIN_V1" -> datatype="string";
+          case "TEXT_JOIN_V1" -> datatype=ValueReader.DATATYPES.get("string");
           case "POINT_FROM_LAT_LON_V1" -> {
             // UDP binds exactly one geometry to its property and access label.
             require(!udp.has("spatial"),"CSV_MULTIPLE_POINTS");
-            datatype="geometry";
+            datatype=ValueReader.DATATYPES.get("geometry");
             var spatial=udp.putObject("spatial").put("policyRef",a.policy);
             spatial.putArray("relationships");
             spatial.putObject("geometry").put("sourceField",iri).put("accessLabel",label)
@@ -101,8 +98,9 @@ final class RowCsvCompiler {
           default -> throw new IllegalArgumentException("CSV_CONSTRUCTOR");
         }
       }
-      if(key==null && "IDENTITY".equals(leaf.at("/target/role").asText())) key=iri;
-      properties.addObject().put("sourceField",field).put("targetPropertyIri",iri).put("transform",reader);
+      if(key==null && "IDENTITY".equals(leaf.at("/target/role").asText()) && "record".equals(leaf.at("/target/node").asText())) key=iri;
+      var property=properties.addObject().put("sourceField",field).put("targetPropertyIri",iri).put("transform",reader);
+      if(leaf.has("valueMapRef")) property.set("valueMapRef",leaf.get("valueMapRef"));
       labels.addObject().put("scope","PROPERTY").put("target",iri).put("label",label);
       rules.addObject().put("sourceField",iri).put("propertyIri",iri).put("accessLabel",label)
           .put("datatype",datatype).putArray("authorityOrder").add(id);
@@ -114,23 +112,17 @@ final class RowCsvCompiler {
     RowPublication.projection(model,names);
     var projections=JSON.createArrayNode();
     boolean controlled=RowV2.columnPolicy(model);
-    boolean dataset=false;
-    for (var leaf:plan.get("leaves")) if ("INCLUDE".equals(leaf.path("action").asText())
-        && "dataset".equals(leaf.at("/target/node").asText())) dataset=true;
-    if (dataset && RowV2.fixedCsvDataset(model)) {
-      // The order must match MappingBundleCompiler even after canonical storage.
-      for (var roots=plan.required("roots").fields();roots.hasNext();) {
-        var entry=roots.next();
-        project(projections,entry.getKey(),0,"record".equals(entry.getKey())?type:type+"_DATASET",entry.getValue().asText(),"SOURCE");
-      }
-    } else project(projections,"record",0,type,root,"SOURCE");
     var links=new HashSet<String>();
     var nodes=RowModel.index(plan.required("nodes"),"id");
-    var live=new HashSet<String>();
+    var live=new HashSet<>(Set.of("record"));
     for(var leaf:plan.get("leaves")) if("INCLUDE".equals(leaf.path("action").asText())) {
       String n=leaf.at("/target/node").asText();
-      while(nodes.containsKey(n) && live.add(n)) n=nodes.get(n).required("parent").asText();
+      while(live.add(n) && nodes.containsKey(n)) n=nodes.get(n).required("parent").asText();
     }
+    plan.required("roots").fields().forEachRemaining(e->{
+      if(live.contains(e.getKey())) project(projections,e.getKey(),0,
+          "record".equals(e.getKey())?type:type+"_"+projections.size(),e.getValue().asText(),"SOURCE");
+    });
     for(var n:nodes.values()) if(live.contains(n.path("id").asText())) {
       int step=0;
       for(var edge:n.required("path")) {
@@ -179,15 +171,35 @@ final class RowCsvCompiler {
         .put("resolutionStrategy",strategy).put("onNoMatch","CANONICAL_KEY".equals(strategy)?"QUARANTINE_RELATION":"NONE");
   }
 
+  static String leafDatatype(JsonNode leaf) {
+    String reader=leaf.path("reader").asText(),role=leaf.at("/target/role").asText();
+    String type=datatype(reader);
+    if("CONCEPT".equals(role))
+      require(leaf.has("nativeList") || "VALUE_MAP_V1".equals(reader) || "VALUE_MAP_V2".equals(reader),
+          "CSV_CONCEPT_REQUIRES_MAP_OR_LIST");
+    if(leaf.has("constructor")) {
+      require("IDENTITY".equals(reader) && "PROPERTY".equals(role)
+          && !leaf.has("transformations") && !leaf.has("nativeList"),"CSV_CONSTRUCTOR");
+      var expected=RowModel.strings(leaf.path("dependsOn"));
+      expected.add(leaf.path("field").asText());
+      var roles=new HashSet<String>();
+      for(var input:leaf.at("/constructor/inputs")) {
+        datatype(input.path("reader").asText());
+        require(expected.remove(input.path("fieldName").asText()),"CSV_CONSTRUCTOR_INPUTS");
+        roles.add(input.path("role").asText());
+      }
+      require(expected.isEmpty(),"CSV_CONSTRUCTOR_INPUTS");
+      if("POINT_FROM_LAT_LON_V1".equals(leaf.at("/constructor/constructorId").asText()))
+        require(roles.equals(Set.of("lat","lon")),"CSV_POINT_REQUIRES_LAT_LON");
+    }
+    return type;
+  }
+
   static String datatype(String reader) {
-    return switch(reader) {
-      case "IDENTITY","TEXT_NFC_TRIM_V1" -> "string";
-      case "DECIMAL_COMMA_V1","DECIMAL_DOT_V1" -> "decimal";
-      case "INTEGER_V1" -> "integer";
-      case "DATE_ISO_V1" -> "date";
-      case "DATETIME_ISO_OFFSET_V1" -> "datetime";
-      case "VALUE_MAP_V1","VALUE_MAP_V2" -> "concept";
-      default -> throw new IllegalArgumentException("CSV_NATIVE_READER");
-    };
+    if("VALUE_MAP_V2".equals(reader)) return ValueReader.DATATYPES.get("concept");
+    // CSV v2 leaves cannot negotiate a WKT CRS or a GeoJSON encoding with the lot consumers.
+    String iri=ValueReader.READER_DATATYPES.get(reader);
+    require(iri!=null && !"WKT_V1".equals(reader) && !"GEOJSON_V1".equals(reader),"CSV_NATIVE_READER");
+    return iri;
   }
 }

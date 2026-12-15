@@ -32,9 +32,42 @@ public final class RowCsvTerms {
       add(step.required("classIri"),"CLASS");
     }
     for (var leaf:plan.required("leaves")) if ("INCLUDE".equals(leaf.path("action").asText())
-        && !(enabled && RowLocalKey.technical(leaf)))
+        && !(enabled && RowLocalKey.technical(leaf))) {
+      if (RowV2.is(model) && "CSV".equals(model.at("/source/mode").asText())
+          && "LIST".equals(leaf.at("/nativeList/kind").asText())
+          && RowV2.LIST_IDENTIFIER.equals(leaf.at("/target/propertyIri").asText())) continue;
       add(leaf.at("/target/propertyIri"),"PROPERTY");
+    }
+    for (var map:plan.path("valueMaps")) {
+      add(JSON.getNodeFactory().textNode(mapId(model,map)),"VALUE_MAP");
+      for (var item:map.at("/definition/entries")) add(item.required("concept"),"CONCEPT");
+    }
     require(!kinds.isEmpty() && kinds.size()<=512,"ROW_TERMS_LIMIT");
+  }
+
+  private static String mapId(JsonNode model,JsonNode map) {
+    String ref=map.required("valueMapRef").asText(), suffix="@"+model.at("/catalog/publicationSetId").asText();
+    require(ref.endsWith(suffix) && ref.length()>suffix.length(),"MAP_PIN");
+    return ref.substring(0,ref.length()-suffix.length());
+  }
+
+  // Embed only the approved definition. UDP resolves every concept in the same publication set.
+  static void bindValueMaps(JsonNode model,JsonNode terms) {
+    var maps=model.at("/plan/valueMaps");
+    if(maps.isEmpty()) return;
+    var bindings=RowModel.index(terms,"semanticId");
+    var set=model.at("/catalog/publicationSetId");
+    for(var map:maps) {
+      var binding=(ObjectNode)bindings.get(mapId(model,map));
+      require(binding!=null && "VALUE_MAP".equals(binding.path("artifactType").asText())
+          && map.required("revisionId").equals(binding.get("revisionId")) && set.equals(binding.get("publicationSetId")),"MAP_PIN");
+      for(var entry:map.at("/definition/entries")) {
+        var concept=bindings.get(entry.required("concept").asText());
+        require(concept!=null && "CONCEPT".equals(concept.path("artifactType").asText())
+            && set.equals(concept.get("publicationSetId")),"MAP_PIN");
+      }
+      binding.setAll((ObjectNode)map);
+    }
   }
 
   private void add(JsonNode iri,String kind) {
@@ -75,7 +108,7 @@ public final class RowCsvTerms {
           && revision!=null && revision.matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
           && revisions.add(revision),"ROW_TERM");
       if ("CLASS".equals(entry.getValue())) classes.addObject().put("classIri",entry.getKey());
-      else {
+      else if (link || "PROPERTY".equals(type)) {
         var mappingEntry=properties.addObject().put("targetPropertyIri",entry.getKey());
         if (link) mappingEntry.put("intermediateType",type);
       }

@@ -69,7 +69,7 @@ final class RowModel {
     var roots = plan.get("roots");
     for (String id : nodes.keySet()) require(!roots.has(id),"ROOT_SHADOW");
     var evidence = index(model.get("evidence"),"id");
-    var maps = maps(plan,manifest);
+    var maps = maps(plan,manifest,schema);
     Set<String> included = new HashSet<>();
     leaves.forEach((f,l) -> { if ("INCLUDE".equals(l.get("action").asText())) included.add(f); });
     groups(groups.values(),projection,layout,included);
@@ -84,7 +84,7 @@ final class RowModel {
         id = nodes.get(id).get("parent").asText();
       }
       String portion = n.get("portion").asText();
-      require(layout.contexts.containsKey(portion),"NODE_PORTION");
+      require(schema ? layout.contexts.containsKey(portion) : portion.isEmpty(),"NODE_PORTION");
       var parent = nodes.get(n.get("parent").asText());
       if (parent != null) {
         String ancestor = parent.get("portion").asText();
@@ -196,7 +196,7 @@ final class RowModel {
     return layout;
   }
 
-  private static Map<String,Set<String>> maps(JsonNode plan, JsonNode manifest) {
+  private static Map<String,Set<String>> maps(JsonNode plan, JsonNode manifest, boolean schema) {
     var pinned = index(plan.get("valueMaps"),"valueMapRef");
     var used = new HashSet<String>();
     for (var l : plan.get("leaves")) if (l.has("valueMapRef")) used.add(l.get("valueMapRef").asText());
@@ -209,7 +209,8 @@ final class RowModel {
       var codes = new HashSet<String>();
       for (var e : def.get("entries")) {
         String code = e.get("code").asText();
-        require((previous == null || previous.compareTo(code) < 0) && code.equals(code.strip()),"MAP_CODES");
+        require((previous == null || previous.compareTo(code) < 0)
+            && code.equals(schema ? code.strip() : CellWhitespace.trim(code)),"MAP_CODES");
         codes.add(code);
         previous = code;
       }

@@ -146,6 +146,13 @@ class RowDraft {
       for (var leaf:basis.at("/plan/leaves")) if (RowLocalKey.technical(leaf)) RowSchema.localLeaf(leaf);
     }
     if (controlled) RowV2.csvAccess(basis,true);
+    // Report unavailable readers before schema enum/oneOf errors obscure the cause.
+    for(var leaf:basis.at("/plan/leaves")) if("INCLUDE".equals(leaf.path("action").asText())
+        && !(enabled && RowLocalKey.technical(leaf))) {
+      RowCsvCompiler.leafDatatype(leaf);
+      if("LIST".equals(leaf.at("/nativeList/kind").asText()))
+        require(RowV2.LIST_IDENTIFIER.equals(leaf.at("/target/propertyIri").asText()),"LIST_TARGET");
+    }
     RowSchema.csvPlan(basis,enabled);
     boolean observed=false;
     for (var proof:basis.get("evidence")) {
