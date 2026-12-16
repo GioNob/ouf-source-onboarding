@@ -3,18 +3,39 @@
  const $=id=>document.getElementById(id), id=new URLSearchParams(location.search).get('proposal');
  let card,csrfHeader,csrfToken,busy=false;
  const message=value=>{$('status').textContent=value;$('decision-status').textContent=value;};
- function context(){const dl=$('context');dl.replaceChildren();pair(dl,'Ente / tenant',card.tenant);pair(dl,'Proposto da',card.proposedBy);pair(dl,'Scade',card.expiresAt);pair(dl,'Stato',card.state);if(card.finalPolicyRef)pair(dl,'Policy pubblicata',card.finalPolicyRef);}
+ function context(){const dl=$('context');dl.replaceChildren();pair(dl,'Ente / tenant',card.tenant);pair(dl,'Proposto da',card.proposedBy);pair(dl,'Scade',when(card.expiresAt));pair(dl,'Stato',card.state);if(card.finalPolicyRef)pair(dl,'Policy pubblicata',card.finalPolicyRef);}
  function outcome(){return card.state==='PUBLISHED'?`Modifica pubblicata. Policy: ${card.finalPolicyRef}`:card.state==='REJECTED'?'Proposta rifiutata. Nessun permesso modificato.':`Proposta ${card.state}.`;}
  function text(tag,value,parent){const el=document.createElement(tag);el.textContent=String(value);parent.append(el);return el;}
  function pair(dl,label,value){text('dt',label,dl);text('dd',value,dl);}
  function capabilityName(id){
   const meaning={
    'ouf.semantic.discovery.row-classes':'Consultare i tipi di entità suggeriti per le righe della tabella',
-   'ouf.semantic.discovery.assess':'Chiedere una valutazione dei collegamenti proposti per la tabella'
+   'ouf.semantic.discovery.assess':'Chiedere una valutazione dei collegamenti proposti per la tabella',
+   'ouf.udp.lot.ingestion.head.read':'Leggere a che punto è un caricamento, per riprenderlo dal passo giusto',
+   'ouf.udp.lot-outcome.write':'Comunicare l’esito finale di un caricamento',
+   'ouf.semantic.row-model.read':'Leggere il catalogo dei significati mentre si prepara una bozza',
+   'ouf.onboarding.row-model.invalidate':'Avvisare che una bozza è superata perché il catalogo dei significati è cambiato'
   }[id];
   return meaning?meaning+' ('+id+')':id;
  }
- function grant(value,parent,revision){parent.replaceChildren();if(!value){text('p','Nessuna abilitazione con questo identificativo.',parent);return;}const dl=document.createElement('dl');parent.append(dl);pair(dl,'Capability',capabilityName(value.capabilityId));if(revision)pair(dl,'Revisione del descrittore',revision);pair(dl,'Soggetto',value.subjectId||'—');pair(dl,'Ruolo IAM',value.constraints?.externalRoleRef||'—');pair(dl,'Effetto',value.constraints?.effect||'ALLOW');pair(dl,'Valido da',value.validFrom);pair(dl,'Valido fino a',value.validUntil);if(value.servicePrincipalId)pair(dl,'Servizio',value.servicePrincipalId);}
+ function grant(value,parent,revision){parent.replaceChildren();if(!value){text('p','Nessuna abilitazione con questo identificativo.',parent);return;}const dl=document.createElement('dl');parent.append(dl);pair(dl,'Capability',capabilityName(value.capabilityId));if(revision)pair(dl,'Revisione del descrittore',revision);pair(dl,'Soggetto',person(value.subjectId)||'—');pair(dl,'Ruolo IAM',value.constraints?.externalRoleRef||'—');pair(dl,'Effetto',value.constraints?.effect||'ALLOW');pair(dl,'Valido da',when(value.validFrom));pair(dl,'Valido fino a',when(value.validUntil));if(value.servicePrincipalId)pair(dl,'Servizio',value.servicePrincipalId);limits(value.constraints,dl);}
+ function person(id){return id&&id===card.proposedBy?id+' (chi ha fatto la proposta)':id;}
+ // Every limit is shown, also one this page does not know: a hidden limit would make the approval misleading.
+ function limits(constraints,dl){
+  const {effect,externalRoleRef,resourceAttributes,...others}=constraints||{};
+  const names={resourceType:'Tipo di risorsa',resourceId:'Solo la risorsa',allowedDataLabels:'Etichette dei dati ammesse',
+   allowedDetailLevels:'Livelli di dettaglio ammessi',requiredAcr:'Livello di accesso richiesto',requiredAmr:'Metodi di accesso richiesti',
+   maxAuthenticationAgeSeconds:'Accesso effettuato da non più di (secondi)',module:'Modulo che custodisce la risorsa'};
+  const rows=[...Object.entries(others),...Object.entries(resourceAttributes||{})]
+   .filter(([,value])=>value!==null&&value!==undefined&&!(Array.isArray(value)&&!value.length));
+  if(!rows.length)pair(dl,'Limiti','Nessun limite: vale per tutte le risorse di questa abilitazione.');
+  for(const [name,value] of rows)pair(dl,'Limite · '+(Object.hasOwn(names,name)?names[name]:name),
+   Array.isArray(value)?value.join(', '):typeof value==='object'?JSON.stringify(value):value);
+ }
+ function when(value){
+  const date=/^\d{4}-\d\d-\d\dT/.test(value)?new Date(value):null;
+  return date&&Number.isFinite(date.valueOf())?date.toLocaleString('it-IT',{timeZoneName:'short'}):value;
+ }
  function executionRule(grants,parent,title){
   parent.replaceChildren();
   text('h3',title+' · Elaborazione dei CSV approvati',parent);
@@ -22,7 +43,7 @@
   text('p','Per questo ente, dopo la conferma di ciascuna revisione, Onboarding pubblica la configurazione e Authorization verifica i permessi. Ingestion legge il file e invia le righe a UDP, che controlla il lotto e lo rende disponibile.',parent);
   text('p','Vale anche per i prossimi CSV. I servizi usano credenziali per operazione condivise tra i file. Il sistema controlla la fonte e il lotto a ogni passaggio. I dinieghi prevalgono.',parent);
   text('p','Non autorizza la consultazione dei dati, le bozze o le fonti API. La revoca ferma le nuove operazioni anche sui lotti in corso.',parent);
-  text('p','Validità dal '+grants[0].validFrom+' al '+grants[0].validUntil+'.',parent);
+  text('p','Validità dal '+when(grants[0].validFrom)+' al '+when(grants[0].validUntil)+'.',parent);
   for(const client of new Set(grants.map(g=>g.servicePrincipalId))){
    const details=document.createElement('details');
    text('summary','Operazioni del servizio '+client,details);
@@ -32,7 +53,7 @@
  }
  function csvRule(grants,parent,title){
   parent.replaceChildren();
-  text('h3',title+' · Autorizzazione D-147',parent);
+  text('h3',title+' · Verifica dei CSV in bozza',parent);
   if(!grants.length){text('p','Nessuna autorizzazione per le pratiche CSV in bozza.',parent);return;}
   text('p','La regola vale per tutte le pratiche CSV in bozza di questo ente, anche future. Serve a verificare la proposta prima della revisione umana.',parent);
   for(const g of grants){
@@ -46,13 +67,13 @@
    }[g.capabilityId];
    text('p',g.servicePrincipalId+' — '+(action||g.capabilityId),parent);
   }
-  text('p','Validità dal '+grants[0].validFrom+' al '+grants[0].validUntil+'.',parent);
+  text('p','Validità dal '+when(grants[0].validFrom)+' al '+when(grants[0].validUntil)+'.',parent);
   text('p','Restano escluse le fonti API, l’approvazione, la pubblicazione e l’esecuzione. I dinieghi per singola fonte prevalgono.',parent);
  }
  function catalogue(value,parent){
   parent.replaceChildren();const dl=document.createElement('dl');parent.append(dl);pair(dl,'Issuer IAM',value.issuer);
   for(const role of value.roles){text('h3',role.displayName+' ('+role.roleId+')',parent);for(const permission of role.permissions){text('p',capabilityName(permission.capabilityId),parent);if(permission.constraints)text('pre',JSON.stringify(permission.constraints,null,2),parent);}}
-  text('h3','Assegnazioni',parent);for(const a of value.assignments){const item=document.createElement('dl');parent.append(item);pair(item,'Ruolo OUF',a.roleId);pair(item,a.subjectId?'Persona IAM (sub)':'Ruolo organizzativo IAM',a.subjectId||a.externalRoleRef);pair(item,'Valido da',a.validFrom);pair(item,'Valido fino a',a.validUntil);}
+  text('h3','Assegnazioni',parent);for(const a of value.assignments){const item=document.createElement('dl');parent.append(item);pair(item,'Ruolo OUF',a.roleId);pair(item,a.subjectId?'Persona IAM (sub)':'Ruolo organizzativo IAM',person(a.subjectId)||a.externalRoleRef);pair(item,'Valido da',when(a.validFrom));pair(item,'Valido fino a',when(a.validUntil));}
  }
  const endpoint=`/trusted-human/authorization/api/proposals/${encodeURIComponent(id||'')}`;
  function catalogueAdditions(descriptors){

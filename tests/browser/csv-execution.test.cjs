@@ -6,13 +6,14 @@ test('CSV approval has no manual activation and explains what follows',()=>{
   for(const word of ['vocabolario non ancora verificato','Se approvi','Prima','Adesso','Torna alla chat','fileName'])assert.ok(script.includes(word),word);
 });
 test('draft permission and picker explain their scope',()=>{
-  assert.match(view('permissions'),/D-147/);
+  assert.match(view('permissions'),/Verifica dei CSV in bozza/);
+  assert.doesNotMatch(view('permissions'),/D-\d+/);
   assert.match(view('managed-file-picker'),/File caricato. Torna alla chat/);
 });
 
 test('execution card distinguishes services, consultation and revocation',()=>{
   const script=view('permissions'), seen=[];
-  const source=script.slice(script.indexOf('function executionRule'),script.indexOf('function csvRule'));
+  const source=script.slice(script.indexOf('function when'),script.indexOf('function csvRule'));
   const context={document:{createElement:()=>({})},parent:{replaceChildren:()=>{seen.length=0;},append:()=>{}},
     text:(_,value)=>seen.push(value),
     grants:['onb','auth','ing','udp'].map(servicePrincipalId=>({

@@ -7,6 +7,7 @@ test('permission review binds explicit human confirmation to hash, revision and 
  let sent,code=200,release,posts=0,delay=true,broken=false;
  await page.route('**/api/proposals/**',async route=>{if(route.request().method()==='POST'){posts++;if(broken){await route.abort();return;}if(delay)await new Promise(r=>{release=r;});sent={body:route.request().postDataJSON(),headers:route.request().headers(),url:route.request().url()};await route.fulfill({status:code,json:{state:sent.url.endsWith('/reject')?'REJECTED':'PUBLISHED',finalPolicyRef:'policy:2'}});}else await route.fulfill({json:{card,csrfHeader:'X-CSRF-TOKEN',csrfToken:'session-csrf'}});});
  await page.goto(url);await page.locator('#review:not([hidden])').waitFor();assert.equal(await page.locator('#reason img').count(),0);assert.equal(await page.locator('#confirm').isDisabled(),true);
+ assert.match(await page.locator('#after').textContent(),/Nessun limite/);
  assert.equal(await page.locator('#catalogue-additions').isHidden(),true);
  assert.equal(await page.getByRole('region',{name:'Vincoli che non si applicheranno',includeHidden:true}).isHidden(),true);
  await page.clock.install();await page.locator('#checked').check();await page.locator('#confirm').click();
