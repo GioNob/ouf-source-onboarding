@@ -11,25 +11,27 @@
   const meaning={
    'ouf.semantic.discovery.row-classes':'Consultare i tipi di entità suggeriti per le righe della tabella',
    'ouf.semantic.discovery.assess':'Chiedere una valutazione dei collegamenti proposti per la tabella',
-   'ouf.udp.lot.ingestion.head.read':'Leggere a che punto è un caricamento, per riprenderlo dal passo giusto',
+   'ouf.udp.lot.ingestion.head.read':'Leggere lo stato dei caricamenti in UDP, prima di iniziarne uno e durante il lavoro',
    'ouf.udp.lot-outcome.write':'Comunicare l’esito finale di un caricamento',
-   'ouf.semantic.row-model.read':'Leggere il catalogo dei significati mentre si prepara una bozza',
-   'ouf.onboarding.row-model.invalidate':'Avvisare che una bozza è superata perché il catalogo dei significati è cambiato'
+   'ouf.semantic.row-model.read':'Leggere il catalogo dei significati, durante la bozza e anche dopo l’approvazione',
+   'ouf.onboarding.row-model.invalidate':'Dichiarare superata una bozza quando cambia il catalogo dei significati: annulla la richiesta di approvazione aperta'
   }[id];
   return meaning?meaning+' ('+id+')':id;
  }
- function grant(value,parent,revision){parent.replaceChildren();if(!value){text('p','Nessuna abilitazione con questo identificativo.',parent);return;}const dl=document.createElement('dl');parent.append(dl);pair(dl,'Capability',capabilityName(value.capabilityId));if(revision)pair(dl,'Revisione del descrittore',revision);pair(dl,'Soggetto',person(value.subjectId)||'—');pair(dl,'Ruolo IAM',value.constraints?.externalRoleRef||'—');pair(dl,'Effetto',value.constraints?.effect||'ALLOW');pair(dl,'Valido da',when(value.validFrom));pair(dl,'Valido fino a',when(value.validUntil));if(value.servicePrincipalId)pair(dl,'Servizio',value.servicePrincipalId);limits(value.constraints,dl);}
+ function grant(value,parent,revision){parent.replaceChildren();if(!value){text('p','Nessuna abilitazione con questo identificativo.',parent);return;}const dl=document.createElement('dl');parent.append(dl);pair(dl,'Capability',capabilityName(value.capabilityId));if(revision)pair(dl,'Revisione del descrittore',revision);pair(dl,'Soggetto',person(value.subjectId)||'—');pair(dl,'Ruolo IAM',value.constraints?.externalRoleRef||'—');pair(dl,'Effetto',effectName(value.constraints));pair(dl,'Valido da',when(value.validFrom));pair(dl,'Valido fino a',when(value.validUntil));if(value.servicePrincipalId)pair(dl,'Servizio',value.servicePrincipalId);limits(value.constraints,dl);}
+ function effectName(constraints){const effect=constraints?.effect||'ALLOW';return {ALLOW:'Consente (ALLOW)',DENY:'Vieta (DENY)'}[effect]||effect;}
  function person(id){return id&&id===card.proposedBy?id+' (chi ha fatto la proposta)':id;}
  // Every limit is shown, also one this page does not know: a hidden limit would make the approval misleading.
  function limits(constraints,dl){
   const {effect,externalRoleRef,resourceAttributes,...others}=constraints||{};
-  const names={resourceType:'Tipo di risorsa',resourceId:'Solo la risorsa',allowedDataLabels:'Etichette dei dati ammesse',
+  const names={resourceType:'Tipo di risorsa',resourceId:'Risorsa',allowedDataLabels:'Etichette dei dati ammesse',
    allowedDetailLevels:'Livelli di dettaglio ammessi',requiredAcr:'Livello di accesso richiesto',requiredAmr:'Metodi di accesso richiesti',
    maxAuthenticationAgeSeconds:'Accesso effettuato da non più di (secondi)',module:'Modulo che custodisce la risorsa'};
   const rows=[...Object.entries(others),...Object.entries(resourceAttributes||{})]
    .filter(([,value])=>value!==null&&value!==undefined&&!(Array.isArray(value)&&!value.length));
-  if(!rows.length)pair(dl,'Limiti','Nessun limite: vale per tutte le risorse di questa abilitazione.');
-  for(const [name,value] of rows)pair(dl,'Limite · '+(Object.hasOwn(names,name)?names[name]:name),
+  const denied=effect==='DENY';
+  if(!rows.length)pair(dl,denied?'Divieto':'Limiti',denied?'Il divieto vale per tutte le risorse di questa abilitazione.':'Nessun limite: vale per tutte le risorse di questa abilitazione.');
+  for(const [name,value] of rows)pair(dl,(denied?'Il divieto vale per · ':'Limite · ')+(Object.hasOwn(names,name)?names[name]:name),
    Array.isArray(value)?value.join(', '):typeof value==='object'?JSON.stringify(value):value);
  }
  function when(value){
@@ -72,7 +74,7 @@
  }
  function catalogue(value,parent){
   parent.replaceChildren();const dl=document.createElement('dl');parent.append(dl);pair(dl,'Issuer IAM',value.issuer);
-  for(const role of value.roles){text('h3',role.displayName+' ('+role.roleId+')',parent);for(const permission of role.permissions){text('p',capabilityName(permission.capabilityId),parent);if(permission.constraints)text('pre',JSON.stringify(permission.constraints,null,2),parent);}}
+  for(const role of value.roles){text('h3',role.displayName+' ('+role.roleId+')',parent);for(const permission of role.permissions){text('p',capabilityName(permission.capabilityId),parent);const fields=document.createElement('dl');parent.append(fields);pair(fields,'Effetto',effectName(permission.constraints));if(permission.constraints?.externalRoleRef)pair(fields,'Ruolo IAM',permission.constraints.externalRoleRef);limits(permission.constraints,fields);}}
   text('h3','Assegnazioni',parent);for(const a of value.assignments){const item=document.createElement('dl');parent.append(item);pair(item,'Ruolo OUF',a.roleId);pair(item,a.subjectId?'Persona IAM (sub)':'Ruolo organizzativo IAM',person(a.subjectId)||a.externalRoleRef);pair(item,'Valido da',when(a.validFrom));pair(item,'Valido fino a',when(a.validUntil));}
  }
  const endpoint=`/trusted-human/authorization/api/proposals/${encodeURIComponent(id||'')}`;
