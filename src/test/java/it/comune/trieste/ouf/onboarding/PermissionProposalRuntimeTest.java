@@ -599,7 +599,9 @@ class PermissionProposalRuntimeTest {
   admin.register("fixture",descriptor,actor(root));
   var base=registry.load("permissions",1);
   var receipt=proposals.propose(proposer,change,"new-capability");
-  assertThat(proposals.propose(proposer,change,"new-capability").proposalId()).isEqualTo(receipt.proposalId());
+  var explicit=new PermissionProposalService.Change("UPSERT",grant.grantId(),grant,change.reason(),null,Map.of(id,1L));
+  for(var replay:List.of(change,explicit))
+   assertThat(proposals.propose(proposer,replay,"new-capability").proposalId()).isEqualTo(receipt.proposalId());
   assertThat(registry.active().orElseThrow().version()).isEqualTo(1);
   var card=proposals.card(root,receipt.proposalId());
   assertThat(json.writeValueAsString(card)).contains(id);

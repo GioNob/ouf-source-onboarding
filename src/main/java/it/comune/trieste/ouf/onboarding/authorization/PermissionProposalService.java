@@ -114,7 +114,7 @@ public class PermissionProposalService {
   var active=new HashMap<String,Long>();
   for(var c:base.capabilities())active.put(c.capabilityId(),c.descriptorRevision());
   selected.entrySet().removeIf(entry->entry.getValue()==1
-      && active.getOrDefault(entry.getKey(),roleChange(change)?1L:0L)==1);
+      && active.getOrDefault(entry.getKey(),1L)==1);
   return new Change(change.operation(),change.grantId(),change.grant(),change.reason(),change.roleCatalogue(),selected);
  }
  private List<CapabilityDescriptor> selectDescriptors(Change change,List<CapabilityDescriptor> active){
