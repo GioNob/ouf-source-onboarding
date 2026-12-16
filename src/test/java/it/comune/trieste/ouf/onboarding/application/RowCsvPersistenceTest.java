@@ -717,6 +717,23 @@ class RowCsvPersistenceTest {
       worker.resume();
       assertThat(incident()).isEmpty();
 
+      // Asking for the reading meanwhile changes nothing: refused, and no refusal is sent to the consumers.
+      for(String client:List.of("worker-i","worker-u")) {
+        var actor=new PrincipalContext(client,tenant,PrincipalContext.ActorType.SERVICE,client,"acr","issuer","audience",
+            Set.of("ouf.onboarding.configuration.read"));
+        assertThat(registry.csvMapping(actor,id,ref).allowed()).isFalse();
+        boolean refused=transactions.execute(status->registry.refused(new AuthorizationPolicyRegistry.CurrentRead(actor,reader.proof()),
+            new AuthorizationPolicyRegistry.ReaderAudit(original.getFirst(),client,client,reader.proof().grant(),1),
+            tenant,id,ref,until,registry.load(bundle,3)));
+        assertThat(refused).isTrue();
+      }
+      assertThat(events.get()).isEqualTo(original);
+      assertThat(live.get()).isZero();
+      assertThat(csv.read(user,id,scope.practiceRef()).get("state")).isNotEqualTo("BLOCKED");
+      dueNow();
+      worker.resume();
+      assertThat(incident()).isEmpty();
+
       activate.accept(4,members);
       assertThat(live.get()).isEqualTo(2);
       assertThat(events.get()).isEqualTo(original);
@@ -748,6 +765,113 @@ class RowCsvPersistenceTest {
       db.sql("update ouf_authorization.active_policy_bundle set bundle_id=:b,version=:v where singleton_key")
           .param("b",previous.get("bundle_id")).param("v",previous.get("version")).update();
     }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"APPROVED","PREFLIGHT","CHECKING"})
+  void publicationStartsWithMostOfTheDayAhead(String phase) {
+    duplicateTimeoutTwoRevisionsAndLateCallback();
+    db.sql("""
+        insert into ouf_authorization.policy_bundle(bundle_id,version,published_at,published_by,content_hash,bundle_payload)
+        values('csv-test',1,clock_timestamp(),'fixture','csv-test','{}') on conflict do nothing
+        """).update();
+    db.sql("""
+        insert into ouf_authorization.active_policy_bundle(singleton_key,bundle_id,version)
+        values(true,'csv-test',1) on conflict do nothing
+        """).update();
+    var channel=mock(RowControlGateway.class);
+    healthy(channel);
+    when(channel.csvCall(eq(tenant),eq(id),anyString(),anyString(),anyString(),any(),any())).thenAnswer(call->{
+      if("PREFLIGHT".equals(call.getArgument(4))) return JSON.createObjectNode();
+      ObjectNode body=call.getArgument(5);
+      String to=call.getArgument(3);
+      var reply=JSON.createObjectNode().put("consumer",to).put("compatible",true)
+          .put("attestationRef",to.equals("UDP")?UUID.randomUUID().toString():"ingestion:"+hash(body).substring(7));
+      reply.set("expiresAt",executionDocument("facts").get("attestationExpiresAt"));
+      for(String k:List.of("configurationHash","configRevision","bundleHash")) reply.set(k,body.get("mapping").get(k));
+      return reply;
+    });
+    for(int i=0;i<List.of("APPROVED","PREFLIGHT","CHECKING").indexOf(phase);i++) execution(channel).resume();
+    phase(phase);
+    db.sql("""
+        update ouf_onboarding.csv_execution set started_at=clock_timestamp()-interval '23 hours 59 minutes 40 seconds' where practice_id=:p
+        """).param("p",scope.practiceRef()).update();
+    for(int i=0;i<3;i++) {
+      dueNow();
+      execution(channel).resume();
+    }
+    phase("PUBLISHED");
+    assertThat(db.sql("select started_at>clock_timestamp()-interval '1 minute' from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query(Boolean.class).single()).isTrue();
+  }
+
+  @Test void changedVocabularyIsToldToThePerson() {
+    duplicateTimeoutTwoRevisionsAndLateCallback();
+    var channel=mock(RowControlGateway.class);
+    healthy(channel);
+    execution(channel).resume();
+    phase("PREFLIGHT");
+    doReturn(new RowSemantic.Release(vector.at("/pin/catalog"),JSON.getNodeFactory().textNode("next"))).when(semantic).catalog(tenant);
+    db.sql("update ouf_onboarding.csv_execution set started_at=clock_timestamp()-interval '25 hours' where practice_id=:p")
+        .param("p",scope.practiceRef()).update();
+    execution(channel).resume();
+    assertThat(incident()).isEqualTo("VOCABULARY");
+    var read=csv.read(user,id,scope.practiceRef());
+    assertThat(read).containsEntry("state","BLOCKED");
+    assertThat((String)read.get("message")).contains("vocabolario","Ricarica il file").doesNotContain("contenuto non corrisponde");
+  }
+
+  private void copy(String table,String key,UUID from,Map<String,Object> changes) {
+    db.sql("insert into ouf_onboarding."+table+" select (jsonb_populate_record(t,cast(:c as jsonb))).* from ouf_onboarding."+table+
+        " t where "+key+"=:k").param("c",JSON.valueToTree(changes).toString()).param("k",from).update();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"BUDGET,SAME","INTERVENTION,SAME","VETO,SAME","BUDGET,OLDER","BUDGET,OWNER","BUDGET,CONTENT"})
+  void replacedPracticeIsNotReopened(String code,String other) {
+    duplicateTimeoutTwoRevisionsAndLateCallback();
+    var channel=mock(RowControlGateway.class);
+    healthy(channel);
+    var p=scope.practiceRef();
+    var challenge=db.sql("select challenge_id from ouf_onboarding.csv_execution where practice_id=:p").param("p",p).query(UUID.class).single();
+    var next=UUID.randomUUID();
+    var file=UUID.randomUUID();
+    var table=UUID.randomUUID();
+    var confirmed=UUID.randomUUID();
+    String again=UUID.randomUUID().toString();
+    copy("managed_file_asset","asset_id",asset,other.equals("CONTENT")
+        ?Map.of("asset_id",file,"staging_ref","object://staging/"+file,"content_hash",hash(JSON.valueToTree(again)))
+        :Map.of("asset_id",file,"staging_ref","object://staging/"+file));
+    copy("file_profile","profile_id",profile,Map.of("profile_id",table,"asset_id",file));
+    db.sql("""
+        insert into ouf_onboarding.source select (jsonb_populate_record(t,jsonb_build_object('source_id',cast(:n as text),'name',cast(:n as text)))).*
+        from ouf_onboarding.source t where source_id=:s
+        """).param("n",again).param("s",id).update();
+    copy("onboarding_version","onboarding_version_id",p,Map.of("onboarding_version_id",next,"source_id",again));
+    copy("csv_practice","practice_id",p,Map.of("practice_id",next,"source_id",again,"asset_id",file,"profile_id",table,
+        "command_key",UUID.randomUUID(),"subject_id",other.equals("OWNER")?"another":"author"));
+    copy("approval_challenge","challenge_id",challenge,Map.of("challenge_id",confirmed,"onboarding_version_id",next,"source_id",again,
+        "confirmed_at",java.time.Instant.now().plusSeconds(other.equals("OLDER")?-86400:5).toString()));
+    transactions.executeWithoutResult(status->{
+      // The analysis of the second practice is not needed here: skip its foreign keys.
+      db.sql("set local session_replication_role=replica").update();
+      db.sql("insert into ouf_onboarding.csv_execution(practice_id,challenge_id,binding,next_at) values(:p,:c,:b,clock_timestamp()+interval '1 day')")
+          .param("p",next).param("c",confirmed).param("b",hash(pin)).update();
+    });
+    db.sql("""
+        update ouf_onboarding.csv_execution set incident=:code,attempts=128,started_at=clock_timestamp()-interval '30 days' where practice_id=:p
+        """).param("code",code).param("p",p).update();
+    clearInvocations(store);
+    execution(channel).resume();
+    if(other.equals("SAME")) {
+      dueNow();
+      execution(channel).resume();
+      verifyNoInteractions(store);
+      assertThat(incident()).isEqualTo("SUPERSEDED");
+      var read=csv.read(user,id,scope.practiceRef());
+      assertThat(read).containsEntry("state","BLOCKED");
+      assertThat((String)read.get("message")).contains("sostituita","più recente").doesNotContain("Ricarica");
+    } else phase("PREFLIGHT");
   }
 
   private RowCsvExecution execution(RowControlGateway channel) {
@@ -1054,6 +1178,10 @@ class RowCsvPersistenceTest {
         owner.run(udp,JSON.createObjectNode().put("sourceId",id).put("ingestionRunId",lot.get("ingestionRunId").asText())
             .put("operation",op)));
     assertThat(resolve.apply("RAW").get("grantHash").asText()).isEqualTo(hash(pair.get("grant")));
+    // A reader without permission at this instant stops every step, although its decisions are still recorded.
+    doThrow(new SecurityException()).when(grants).csvRead(eq(tenant),eq(id),anyString(),eq("worker-u"));
+    assertThatThrownBy(()->resolve.apply("RAW")).isInstanceOf(SecurityException.class);
+    healthy(channel);
     assertThat(owner.file(ingestion(RowCsvGrant.CONTENT),"object://staging/"+asset)).isEqualTo(pin.get("fileHash").asText());
     var digest=hash(lot.get("scope")).substring(7);
     var decision=ingestion("ouf.onboarding.ingestion-decision.read");

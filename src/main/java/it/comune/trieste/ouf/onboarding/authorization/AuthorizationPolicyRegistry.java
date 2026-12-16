@@ -290,7 +290,7 @@ public class AuthorizationPolicyRegistry {
     var decision=AuthorizationPolicy.evaluate(bundle,actor,resource,capability,"READ",now);
     if (!decision.allowed()) {
       UUID id=audit(actor,capability,"READ",now,decision);
-      deny(id,ref,audit.reader(),source);
+      if (!csv) deny(id,ref,audit.reader(),source); // A CSV run waits for the permission.
       return true;
     }
     var proof=read.proof();
@@ -389,7 +389,12 @@ public class AuthorizationPolicyRegistry {
     }
     UUID auditId=audit(principal,capabilityId,operation,now,decision);
     if (ref!=null) {
-      if (!decision.allowed()) deny(auditId,ref,principal.servicePrincipalId(),source);
+      if (!decision.allowed()) {
+        // A permission missing from the policy may come back: the CSV reading is refused and audited, and the
+        // run waits. Only the revocation of the identity is recorded for the consumers and closes it.
+        if (!execution || "IAM_REVOKED".equals(decision.decisionCode()))
+          deny(auditId,ref,principal.servicePrincipalId(),source);
+      }
       else {
         // A new event would replace the decision already bound to the run.
         if(execution) confirmCsvReads();

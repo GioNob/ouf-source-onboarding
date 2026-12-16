@@ -85,6 +85,10 @@ final class RowCsvExecution {
           +"Per caricare questi dati serve una nuova approvazione.";
       case "EXPIRED" -> "Caricamento fermato: le 24 ore autorizzate sono terminate prima della fine. "
           +"Ricarica il file per aprire una nuova pratica.";
+      case "VOCABULARY" -> "Caricamento fermato: dopo la tua approvazione il vocabolario condiviso è cambiato. "
+          +"Il file e le tue scelte non sono stati modificati. Ricarica il file per approvare un piano con il vocabolario aggiornato.";
+      case "SUPERSEDED" -> "Questa pratica è stata sostituita: hai approvato di nuovo lo stesso file in una pratica più recente. "
+          +"Da qui non sarà pubblicato nulla. Segui la pratica più recente.";
       default -> "Caricamento fermato: il contenuto non corrisponde a quello approvato o è stato respinto. "
           +"Ricarica il file per aprire una nuova pratica.";
     };
@@ -268,7 +272,7 @@ final class RowCsvExecution {
       process(w);
     } catch(RuntimeException failure) {
       String closed=closure(w.id);
-      if(closed==null && RowRetry.definitive(failure)) closed="EXPIRED".equals(failure.getMessage())?"EXPIRED":"INVALID";
+      if(closed==null && RowRetry.definitive(failure)) closed=Set.of("EXPIRED","VOCABULARY").contains(failure.getMessage())?failure.getMessage():"INVALID";
       // Only failures of this phase: the total of past passes would turn a first wait into the longest one.
       long wait=RowRetry.seconds((int)w.row.get("failures"),failure);
       if(closed!=null) LOG.warn("CSV_RUN_CLOSED practice={} phase={} reason={} cause={}",w.id,w.phase,closed,failure.getMessage());
@@ -284,18 +288,27 @@ final class RowCsvExecution {
 
   // Time alone never closes a run that can still be completed.
   private void maintain() {
+    // Loading the file again was the only way out. If the owner did it, reopening would publish the same data twice.
     db.sql("""
-        update ouf_onboarding.csv_execution x set incident=null,next_at=clock_timestamp()
-        from ouf_onboarding.csv_practice p where p.practice_id=x.practice_id and p.tenant_id=:t and incident in (:passing)
+        update ouf_onboarding.csv_execution x set next_at=clock_timestamp(),incident=case when exists(
+            select from ouf_onboarding.csv_practice n join ouf_onboarding.csv_execution y using(practice_id)
+            join ouf_onboarding.approval_challenge d on d.challenge_id=y.challenge_id and d.status='CONFIRMED'
+            join ouf_onboarding.managed_file_asset b on b.asset_id=n.asset_id
+            where (n.tenant_id,n.issuer,n.subject_id,b.content_hash)=(p.tenant_id,p.issuer,p.subject_id,a.content_hash)
+              and n.practice_id<>p.practice_id and d.confirmed_at>c.confirmed_at) then 'SUPERSEDED' end
+        from ouf_onboarding.csv_practice p,ouf_onboarding.managed_file_asset a,ouf_onboarding.approval_challenge c
+        where p.practice_id=x.practice_id and a.asset_id=p.asset_id and c.challenge_id=x.challenge_id
+          and p.tenant_id=:t and incident in (:passing)
         """).param("t",tenant).param("passing",PASSING).update();
-    // Expired before any publication: compile and check again with a new day. Same approval, new references.
+    // Half of the day gone before any publication: compile and check again with a new day. Same approval,
+    // new references. The consumers always receive a publication with most of its validity ahead.
     db.sql("""
         update ouf_onboarding.csv_execution x set phase='APPROVED',started_at=clock_timestamp(),next_at=clock_timestamp(),
           candidate=null,facts=null,proofs=null,scope_hash=null,routes_binding=null,fence=null,lease_until=null
         from ouf_onboarding.csv_practice p where p.practice_id=x.practice_id and p.tenant_id=:t
           and incident is null and phase in (:renewable) and (lease_until is null or lease_until<=clock_timestamp())
-          and (started_at+interval '24 hours'<=clock_timestamp()
-            or (facts::jsonb->>'expiresAt')::timestamptz<=clock_timestamp())
+          and (started_at+interval '12 hours'<=clock_timestamp()
+            or started_at+((facts::jsonb->>'expiresAt')::timestamptz-started_at)/2<=clock_timestamp())
         """).param("t",tenant).param("renewable",RENEWABLE).update();
     // The receipts given to the consumers are valid for a day: after publication they cannot be renewed.
     db.sql("""
@@ -395,7 +408,8 @@ final class RowCsvExecution {
       var model=doc(row,"model");
       var pin=doc(row,"document");
       var terms=doc(row,"term_configuration");
-      RowRetry.same(semantic.catalog(tenant).matches(pin) && tenant.equals(text(model,"tenant"))
+      RowRetry.same(semantic.catalog(tenant).matches(pin),"VOCABULARY");
+      RowRetry.same(tenant.equals(text(model,"tenant"))
           && w.source.equals(model.at("/source/sourceId").asText()),"CSV_DRIFT");
       var cfg=JSON.createObjectNode().put("batchId",row.get("batch_id").toString()).put("receiptRef",row.get("receipt_id").toString());
       cfg.set("model",model);
@@ -791,7 +805,7 @@ final class RowCsvExecution {
           .param("until",java.sql.Timestamp.from(until)).update()==1,"CSV_GRANT");
       return result;
     });
-    // A refusal has been recorded and sent to the consumers. Otherwise the permission is missing only now.
+    // The permission is missing now. Only a revocation closes the run.
     if(pair==null) throw new SecurityException();
     return pair;
   }

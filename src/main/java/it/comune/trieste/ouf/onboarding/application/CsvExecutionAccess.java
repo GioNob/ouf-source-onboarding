@@ -191,6 +191,9 @@ public class CsvExecutionAccess {
         """).param("ref",ref).param("until",java.sql.Timestamp.from(until)).param("i",reader).param("u",udp)
         .query(UUID.class).list();
     allow(live.size()==3);
+    // Also without a new policy a grant may end, or a denial begin: both readers must be allowed at this instant.
+    String tenant=text(facts.get("scope"),"tenant"),source=text(facts.get("scope"),"sourceId");
+    for(String client:List.of(reader,udp)) policies.csvRead(tenant,source,ref,client);
     var votes=db.sql("select producer,decision from ouf_onboarding.csv_assent where practice_id=:p")
         .param("p",row.get("practice_id")).query().listOfRows();
     allow(votes.size()==2);
