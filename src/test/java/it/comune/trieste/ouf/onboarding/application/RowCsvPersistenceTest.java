@@ -831,7 +831,9 @@ class RowCsvPersistenceTest {
           var until=java.time.Instant.parse(event.get("freshUntil").asText());
           long sequence=event.get("sequence").asLong();
           if(!event.get("allowed").asBoolean()) revoked.add(stream);
-          else if(from.isAfter(now) || !until.isAfter(now) || until.isAfter(from.plusSeconds(86400)) || known.stream().anyMatch(e->
+          else if(from.isAfter(now) || !until.isAfter(now)) // Too early or too late: refused, with no lasting effect.
+            throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
+          else if(until.isAfter(from.plusSeconds(86400)) || known.stream().anyMatch(e->
               e.body.get("sequence").asLong()>=sequence || e.body.get("authorityVersion").asLong()>=event.get("authorityVersion").asLong())) {
             faults++;
             throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
@@ -1112,6 +1114,76 @@ class RowCsvPersistenceTest {
       pass();
       assertThat(udp.readable(ref)).isFalse();
     }
+  }
+
+  // UDP examines the request when its validity is over, for example after waiting for a connection.
+  @Test void closingDecisionExaminedTooLateHasNoLastingEffect() throws Exception {
+    promoted();
+    pass();
+    permissions.activate(2,List.of(permissions.unrelated));
+    var held=new ArrayList<ObjectNode>();
+    var slow=new RowDelivery.Channel() {
+      public String fingerprint(ObjectNode e,String to) { return udp.fingerprint(e,to); }
+      public ObjectNode exchange(ObjectNode e,String to,boolean lookup) {
+        if(lookup) return udp.exchange(e,to,true);
+        held.add(e.deepCopy());
+        throw new RowDelivery.Transient(0);
+      }
+    };
+    renewal().renew();
+    var control=new RowDelivery(db);
+    for(int n=0;n<5 && control.step("UDP",slow);n++);
+    assertThat(held).hasSize(1);
+    Thread.sleep(RowCsvRenewal.CLOSING.plusSeconds(1).toMillis());
+    assertThatThrownBy(()->udp.exchange(held.getFirst(),"UDP",false)).isInstanceOf(SourceApiFetchPort.Failure.class);
+    travel(java.time.Duration.ofMinutes(1));
+    pass();
+    travel(java.time.Duration.ofMinutes(1));
+    pass();
+    travel(RowCsvRenewal.CLOSING.plusSeconds(1));
+    assertThat(udp.readable(ref)).isFalse(); // Written again, and this time received.
+    permissions.activate(3,permissions.members);
+    for(int hours=0;hours<72;hours++) {
+      pass();
+      travel(java.time.Duration.ofHours(1));
+      assertThat(udp.readable(ref)).isTrue();
+    }
+    assertThat(udp.faults).isZero();
+  }
+
+  // After 24 hours without an answer the previous version stops a renewal for good. Back to this one, it is
+  // examined again although expired: until it is settled nothing else can be written.
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"EXHAUSTED,BUDGET,false","BLOCKED,INVALID,false","EXHAUSTED,BUDGET,true"})
+  void renewalStoppedByThePreviousVersionIsSettled(String state,String reason,boolean reused) throws Exception {
+    promoted();
+    travel(java.time.Duration.ofHours(13));
+    if(reused) { // The number of a decision that UDP never received. The previous version does not know it.
+      udp.down=true;
+      pass();
+      travel(java.time.Duration.ofHours(25));
+      udp.down=false;
+      pass();
+      renewal().renew();
+      assertThat(renewals()).isEqualTo(4);
+    } else renewal().renew();
+    assertThat(db.sql("""
+        update ouf_onboarding.row_control_delivery d set state=:state,reason=:reason,attempts=40,first_at=clock_timestamp(),
+          body_hash=case when :reused then :other end
+        from ouf_onboarding.row_control_event e where e.event_id=d.event_id and e.source_id=:s and e.renewal and d.absent_at is null
+        """).param("state",state).param("reason",reason).param("reused",reused).param("other",hash(pin)).param("s",id).update()).isEqualTo(2);
+    if(reused) {
+      assertThat(udp.readable(ref)).isFalse();
+      pass();
+      assertThat(udp.readable(ref)).isTrue();
+    }
+    travel(java.time.Duration.ofHours(25));
+    for(int n=0;n<3;n++) {
+      pass();
+      travel(java.time.Duration.ofMinutes(1));
+    }
+    assertThat(udp.readable(ref)).isTrue();
+    assertThat(udp.faults).isZero();
   }
 
   @Test void twoInstancesWriteOneRenewal() throws Exception {

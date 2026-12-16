@@ -111,6 +111,7 @@ final class RowDelivery {
       "exists(select from ouf_onboarding.row_control_event v where v.event_id=d.event_id and not v.allowed)";
 
   // Includes the rows stopped by the previous version. The next attempt asks the recipient before sending.
+  // A renewal is opened again also when it is no longer valid: until its outcome is known no other can follow.
   private void reopen() {
     var last=reopened.get();
     long now=System.nanoTime();
@@ -118,8 +119,8 @@ final class RowDelivery {
     var statement=sql("""
         update {queue} d set state='PAUSED',reason='LOOKUP_REQUIRED',first_at=clock_timestamp(),absent_at=null,
           due_at=greatest(due_at,clock_timestamp())
-        where state in ('BLOCKED','EXHAUSTED') and (reason is distinct from 'INVALID' or %s) and %s
-        """.formatted(REVOCATION,valid()));
+        where state in ('BLOCKED','EXHAUSTED') and (%s (reason is distinct from 'INVALID' or %s) and %s)
+        """.formatted(lot?"":"d.absent_at is null and "+RENEWAL+" or",REVOCATION,valid()));
     if (lot) statement.param("reader",reader);
     statement.update();
   }
@@ -194,9 +195,14 @@ final class RowDelivery {
       var route=channel.fingerprint(c.body,recipient);
       boolean revocation=c.body.path("allowed").isBoolean() && !c.body.get("allowed").booleanValue()
           || !lot && !c.body.has("operation");
-      boolean renewal=!lot && db.sql("select renewal from ouf_onboarding.row_control_event where event_id=:e")
-          .param("e",c.event).query(Boolean.class).single();
-      RowRetry.same(c.digest==null || digest.equals(c.digest),"ROW_DRIFT");
+      // "ANY", "RENUMBERED" or empty. The previous version does not know the number used again: it only looks
+      // such a decision up, because it never sends what follows a missing one, but it records another hash.
+      String kind=lot?null:db.sql("""
+          select case when renewal then case when wire_sequence is null then 'ANY' else 'RENUMBERED' end else '' end
+          from ouf_onboarding.row_control_event where event_id=:e
+          """).param("e",c.event).query(String.class).single();
+      boolean renewal=kind!=null && !kind.isEmpty();
+      RowRetry.same(c.digest==null || digest.equals(c.digest) || "RENUMBERED".equals(kind),"ROW_DRIFT");
       // A renewed route can always carry a revocation, and the decisions on data already promoted.
       // Anything else waits for the route it was bound to.
       require(route!=null && route.matches("sha256:[0-9a-f]{64}")
