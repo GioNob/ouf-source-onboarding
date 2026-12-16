@@ -676,6 +676,23 @@ class RowCsvExecutionTest {
     }
   }
 
+  // The owners authorize these against the active policy. The CSV rules do not grant
+  // them: each workload keeps its own grant, which needs a registered capability.
+  @Test void standingServiceCapabilitiesAreRegisteredForTheCurrentPolicy() throws Exception {
+    var catalogue=JSON.readTree(Files.readAllBytes(Path.of("catalogue/row-model-v2-capabilities.json")));
+    for(var expected:Map.of("ouf.udp.lot-outcome.write","COMMAND","ouf.udp.lot.ingestion.head.read","READ",
+        RowSemantic.READ,"READ").entrySet()) {
+      var found=new ArrayList<com.fasterxml.jackson.databind.JsonNode>();
+      for(var entry:catalogue) if(expected.getKey().equals(entry.at("/descriptor/capabilityId").asText())) found.add(entry);
+      assertThat(found).as(expected.getKey()).singleElement().satisfies(entry->{
+        assertThat(entry.path("ownerRef").asText()).isEqualTo(expected.getKey().split("\\.")[1]);
+        assertThat(entry.at("/descriptor/operation").asText()).isEqualTo(expected.getValue());
+        assertThat(entry.at("/descriptor/requiredScope").asText()).isEqualTo(expected.getKey());
+        assertThat(entry.at("/descriptor/allowedActors")).isEqualTo(JSON.createArrayNode().add("SERVICE"));
+      });
+    }
+  }
+
   @Test void partialAndOpenPairsNeverGoOnTheWire() throws Exception {
     ObjectNode pair=produce().get("pair").deepCopy();
     assertThat(RowIngestionDecision.wire(pair)).isNotEmpty();
