@@ -105,7 +105,7 @@ public class CsvExecutionAccess {
         left join ouf_onboarding.row_lot_outcome o on o.receipt_id=x.receipt_id
         left join ouf_onboarding.published_configuration pub on pub.publication_id=x.publication_id
           and pub.source_id=p.source_id and pub.onboarding_version_id=x.practice_id and pub.active
-        where p.source_id=:s and p.tenant_id=:t and x.binding=:b and x.incident is null
+        where p.source_id=:s and p.tenant_id=:t and coalesce(x.routes_binding,:b)=:b and x.incident is null
           and x.started_at+interval '24 hours'>clock_timestamp()
           and (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp()
           and (x.pair is null or (x.pair::jsonb#>>'{grant,expiresAt}')::timestamptz>clock_timestamp())

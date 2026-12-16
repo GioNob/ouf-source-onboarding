@@ -163,7 +163,13 @@ class CsvOwnerTest {
         "next_at",java.sql.Timestamp.from(now.plusSeconds(60)));
     org.mockito.Mockito.when(db.sql(org.mockito.ArgumentMatchers.anyString()).param("p",id).query().listOfRows())
         .thenReturn(List.of(row));
+    org.mockito.Mockito.when(db.sql(org.mockito.ArgumentMatchers.anyString()).param("p",id)
+        .param(org.mockito.ArgumentMatchers.eq("passing"),org.mockito.ArgumentMatchers.any())
+        .query(org.mockito.ArgumentMatchers.<org.springframework.jdbc.core.RowMapper<Optional<String>>>any()).optional())
+        .thenReturn(Optional.of(Optional.empty()));
     var channel=org.mockito.Mockito.mock(RowControlGateway.class);
+    org.mockito.Mockito.when(channel.csvProfile(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any()))
+        .thenReturn(new RowControlGateway.PreflightRoute(null,"routes"));
     var worker=new RowCsvExecution(db,null,Optional.of(channel),null,null,null,null,null,null);
     var out=new HashMap<String,Object>();
     out.put("sourceId","fixture");

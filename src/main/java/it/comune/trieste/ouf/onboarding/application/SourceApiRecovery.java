@@ -30,6 +30,28 @@ public class SourceApiRecovery {
     return CSV.equals(row.get("binding_ref"))?MAX_CALL.multipliedBy(2):MAX_CALL;
   }
 
+  // Repeatable calls between services, with no person waiting on the budget. When it ends a new one opens
+  // with a single probe. The ended budget stays recorded, with its incident, until a call succeeds.
+  private static boolean automatic(Map<String,Object> row) {
+    return ((String)row.get("binding_ref")).startsWith("row-model:");
+  }
+
+  private static boolean ended(Map<String,Object> row,Instant now,Duration allowed) {
+    boolean running=row.get("fence")!=null && now.isBefore(time(row,"retry_at"));
+    return !running && ((boolean)row.get("paused") || !fits(now,time(row,"deadline"),allowed)
+        || (int)row.get("attempts")>=(int)row.get("maximum_attempts"));
+  }
+
+  // Four attempts already counted: if the probe fails, the next one waits 15 minutes.
+  private Map<String,Object> reopen(Map<String,Object> row) {
+    var id=(UUID)row.get("incident_id");
+    pause(id,(long)row.get("generation"));
+    return db.sql("update "+TABLE+" set generation=generation+1,started_at=clock_timestamp(),"+
+        "deadline=clock_timestamp()+interval '24 hours',attempts=4,maximum_attempts=128,maximum_seconds=86400,"+
+        "actor=null,reason='AUTOMATIC',decision_ref=null,paused=false,fence=null,retry_at=:retry"+ID+" returning *")
+        .param("id",id).param("retry",row.get("retry_at")).query().singleRow();
+  }
+
   record Assessment(String tenant,UUID practice,int revision,Lease lease) {}
 
   // Called in the same transaction as the immutable revision. A replay must never create a new budget.
@@ -132,12 +154,15 @@ public class SourceApiRecovery {
     return reserve(row);
   }
 
-  private Lease reserve(Map<String,Object> row) {
+  private Lease reserve(Map<String,Object> current) {
+    var row=current;
     Duration allowed=allowance(row);
+    boolean automatic=automatic(row);
     UUID id=(UUID)row.get("incident_id");
-    long generation=(long)row.get("generation");
     long measured=System.nanoTime();
     Instant now=db.sql("select clock_timestamp()").query(java.sql.Timestamp.class).single().toInstant();
+    if (automatic && ended(row,now,allowed)) row=reopen(row);
+    long generation=(long)row.get("generation");
     Instant deadline=time(row,"deadline"), retry=time(row,"retry_at");
     var fence=UUID.randomUUID();
     DomainFailure error=null;
@@ -149,9 +174,9 @@ public class SourceApiRecovery {
       }
       error=exhausted(id,generation);
     }
-    else if (now.isBefore(deadline) && now.isBefore(retry) && row.get("fence")!=null)
+    else if ((automatic || now.isBefore(deadline)) && now.isBefore(retry) && row.get("fence")!=null)
       error=waiting(deadline,now,retry.isBefore(deadline)?retry:deadline);
-    else if (!fits(now,deadline,allowed) || !fits(retry,deadline,allowed) || (int)row.get("attempts")>=(int)row.get("maximum_attempts"))
+    else if (!automatic && (!fits(now,deadline,allowed) || !fits(retry,deadline,allowed)) || (int)row.get("attempts")>=(int)row.get("maximum_attempts"))
       error=pause(id,generation);
     else if (now.isBefore(retry)) error=waiting(deadline,now,retry);
     else db.sql("update "+TABLE+" set attempts=attempts+1,fence=:f,retry_at=clock_timestamp()+:lease * interval '1 second'"+ID)
@@ -169,11 +194,13 @@ public class SourceApiRecovery {
     var row=rows.getFirst();
     var now=time(row,"now");
     var deadline=time(row,"deadline");
-    if (missedDispatch || failureCode==null && !now.isBefore(deadline)) return pause(lease.id(),lease.generation());
+    boolean automatic=automatic(row);
+    if (missedDispatch || !automatic && failureCode==null && !now.isBefore(deadline)) return pause(lease.id(),lease.generation());
     if (retryAfter==null) {
       if (lease.generation()>1) {
         archive(lease.id(),failureCode==null?"RECOVERED":"PERMANENT_FAILURE");
-        if (failureCode!=null) {
+        // A repeatable read has had its answer. The caller decides what to do with it.
+        if (failureCode!=null && !automatic) {
           db.sql("update "+TABLE+" set paused=true,fence=null,last_code=:code"+ID)
               .param("id",lease.id()).param("code",failureCode).update();
           return null;
@@ -191,7 +218,7 @@ public class SourceApiRecovery {
     db.sql("update "+TABLE+" set last_code=:code,fence=null,retry_at=case when :delay>31536000000 "+
         "then 'infinity'::timestamptz else clock_timestamp()+ :delay * interval '1 second' end"+ID)
         .param("code",failureCode).param("delay",delay).param("id",lease.id()).update();
-    if (attempt>=(int)row.get("maximum_attempts") || delay>=Duration.between(now,deadline).toSeconds()-allowance(row).toSeconds())
+    if (!automatic && (attempt>=(int)row.get("maximum_attempts") || delay>=Duration.between(now,deadline).toSeconds()-allowance(row).toSeconds()))
       return pause(lease.id(),lease.generation());
     return waiting(deadline,now,now.plusSeconds(delay));
   }

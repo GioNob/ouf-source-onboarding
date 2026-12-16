@@ -79,6 +79,71 @@ final class RowCsvExecution {
     }
   }
 
+  private static String stopped(String reason) {
+    return switch(reason) {
+      case "REVOKED" -> "Caricamento fermato: l’autorizzazione è stata revocata o la fonte è stata disattivata. "
+          +"Per caricare questi dati serve una nuova approvazione.";
+      case "EXPIRED" -> "Caricamento fermato: le 24 ore autorizzate sono terminate prima della fine. "
+          +"Ricarica il file per aprire una nuova pratica.";
+      default -> "Caricamento fermato: il contenuto non corrisponde a quello approvato o è stato respinto. "
+          +"Ricarica il file per aprire una nuova pratica.";
+    };
+  }
+
+  private static final java.time.format.DateTimeFormatter CLOCK=java.time.format.DateTimeFormatter
+      .ofPattern("dd/MM 'alle' HH:mm").withZone(ZoneId.of("Europe/Rome"));
+
+  private static String waiting(Map<String,Object> row,boolean scheduled) {
+    String cause=scheduled && row.get("waiting_reason") instanceof String reason?reason:"ACCESS";
+    var text=new StringBuilder("Un servizio è temporaneamente indisponibile. Il controllo riprenderà automaticamente.");
+    text.append(switch(cause) {
+      case "DATABASE" -> " La base dati non risponde.";
+      case "ACCESS" -> " Il permesso per questo passaggio non è attivo.";
+      case "PENDING" -> " Manca ancora una conferma.";
+      case "CONFIGURATION" -> " Il collegamento tra i servizi è in verifica.";
+      default -> " Un servizio collegato non risponde.";
+    });
+    if(scheduled && row.get("waiting_since") instanceof java.sql.Timestamp since)
+      text.append(" In attesa dal ").append(CLOCK.format(since.toInstant())).append(", prossimo tentativo il ")
+          .append(CLOCK.format(((java.sql.Timestamp)row.get("next_at")).toInstant())).append('.');
+    return text.toString();
+  }
+
+  // Until publication a new day can be opened without any effect outside: nothing has been installed.
+  private static final Set<String> RENEWABLE=Set.of("APPROVED","PREFLIGHT","CHECKING");
+
+  /** The only reasons that close a run. They are recorded facts, never the outcome of a failed call. */
+  private String closure(UUID practice) {
+    return db.sql("""
+        select case
+          when v.state='REVOKED'
+            or x.phase<>'VISIBLE' and (s.status='DISABLED' or v.state not in ('DRAFT','ACTIVE') or c.status<>'CONFIRMED'
+              or ouf_onboarding.row_withdrawal_head(p.tenant_id,p.source_id)<>0)
+            or exists(select from ouf_onboarding.row_mapping_bundle b join ouf_onboarding.row_mapping_withdrawal_outbox w
+              on w.scope=b.bundle_ref where b.publication_id=x.publication_id)
+            or exists(select from ouf_authorization.row_iam_revocation where tenant_id=p.tenant_id and source_id=p.source_id)
+            or exists(select from ouf_onboarding.row_control_event where tenant_id=p.tenant_id and source_id=p.source_id and not allowed)
+            then 'REVOKED'
+          when exists(select from ouf_onboarding.row_lot_outcome o join ouf_onboarding.row_lot_conflict k using(lot_key)
+            where o.receipt_id=x.receipt_id) then 'CONFLICT'
+          when x.incident is not null and x.incident not in (:passing) then x.incident
+          when x.phase in ('PUBLISHED','INSTALLING','INSTALLED','EXECUTING')
+            and (x.started_at+interval '24 hours'<=clock_timestamp()
+              or (x.facts::jsonb->>'expiresAt')::timestamptz<=clock_timestamp()
+              or (x.pair::jsonb->'grant'->>'expiresAt')::timestamptz<=clock_timestamp()) then 'EXPIRED'
+          end
+        from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
+        join ouf_onboarding.source s on s.source_id=p.source_id
+        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=x.practice_id
+        join ouf_onboarding.approval_challenge c on c.challenge_id=x.challenge_id
+        where x.practice_id=:p
+        """).param("p",practice).param("passing",PASSING).query((r,i)->Optional.ofNullable(r.getString(1)))
+        .optional().orElseThrow(SecurityException::new).orElse(null);
+  }
+
+  // Written by the previous version for any failure. None of them proves a refusal.
+  private static final Set<String> PASSING=Set.of("BUDGET","INTERVENTION","VETO");
+
   private final JdbcClient db;
   private final TransactionTemplate tx;
   private final RowControlGateway transport;
@@ -87,6 +152,7 @@ final class RowCsvExecution {
   private final RuntimePublicationEnvelope envelopes;
   private final AuthorizationPolicyRegistry registry;
   private final RowSemantic semantic;
+  private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowCsvExecution.class);
   private final org.springframework.beans.factory.ObjectProvider<ManagedFileStagingStore> storage;
   @Value("${ouf.onboarding.row-model.ingestion-client:}") private String reader;
   @Value("${ouf.onboarding.row-model.udp-client:}") private String udp;
@@ -116,16 +182,8 @@ final class RowCsvExecution {
 
   void progress(UUID practice,Map<String,Object> out) {
     var rows=db.sql("""
-        select x.*,o.artifact,b.bundle_ref,v.state native_state,
-            exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=b.bundle_ref)
-            or exists(select from ouf_onboarding.row_control_event where bundle_ref=b.bundle_ref and not allowed)
-            or exists(select from ouf_authorization.row_iam_revocation where tenant_id=b.tenant_id and source_id=b.source_id)
-            or exists(select from ouf_onboarding.row_lot_conflict where lot_key=o.lot_key)
-            or (x.phase<>'VISIBLE' and (x.started_at+interval '24 hours'<=clock_timestamp()
-                or (x.facts::jsonb->>'expiresAt')::timestamptz<=clock_timestamp()
-                or (x.pair::jsonb->'grant'->>'expiresAt')::timestamptz<=clock_timestamp())) veto
+        select x.*,o.artifact,b.bundle_ref
         from ouf_onboarding.csv_execution x
-        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=x.practice_id
         left join ouf_onboarding.row_mapping_bundle b on b.publication_id=x.publication_id
         left join ouf_onboarding.row_lot_outcome o on o.receipt_id=x.receipt_id
         where x.practice_id=:p
@@ -133,15 +191,17 @@ final class RowCsvExecution {
     if(rows.isEmpty()) { describe(out,"BLOCKED",null,null); return; }
     var row=rows.getFirst();
     String state=(String)row.get("phase");
-    if(row.get("incident")!=null || Boolean.TRUE.equals(row.get("veto")) || "REVOKED".equals(row.get("native_state"))) state="BLOCKED";
-    boolean waiting=row.get("next_at") instanceof java.sql.Timestamp at && at.toInstant().isAfter(Instant.now());
-    if(transport==null && !"VISIBLE".equals(state)) state="BLOCKED";
-    else if(!"VISIBLE".equals(state) && !"BLOCKED".equals(state)) {
+    String closed=closure(practice);
+    if(closed!=null) state="BLOCKED";
+    boolean scheduled=row.get("next_at") instanceof java.sql.Timestamp at && at.toInstant().isAfter(Instant.now());
+    boolean suspended=false;
+    if(!"VISIBLE".equals(state) && !"BLOCKED".equals(state)) {
       try {
         String source=(String)out.get("sourceId");
+        if(transport==null) throw new SecurityException();
         transport.requirePreparation(tenant,source);
-        if(row.get("binding")!=null && !row.get("binding").equals(transport.csvProfile(tenant,source).binding())) state="BLOCKED";
-      } catch(SecurityException | IllegalArgumentException denied) { state="BLOCKED"; }
+        suspended=!transport.csvProfile(tenant,source).accepts(row.get("routes_binding"));
+      } catch(SecurityException | IllegalArgumentException denied) { suspended=true; }
     }
     var outcome=doc(row,"artifact");
     var facts=doc(row,"facts");
@@ -149,6 +209,11 @@ final class RowCsvExecution {
     if(scope!=null) require(row.get("bundle_ref").equals(text(scope,"bundleRef")),"CSV_REF");
     if("VISIBLE".equals(state)) require(RowCsvGrant.promoted(outcome,doc(row,"visible_head")),"CSV_VISIBLE");
     describe(out,state,scope,outcome);
+    if(closed!=null) {
+      String message=stopped(closed);
+      out.put("message",message);
+      out.put("next",SourceApiNext.blocked("CSV_BLOCKED","OPERATOR",List.of(),message));
+    }
     if(row.get("receipt_id")!=null) out.put("outcomeReceiptRef",row.get("receipt_id"));
     if(out.get("next") instanceof Map<?,?> next && "POLL".equals(next.get("action"))) {
       var poll=new LinkedHashMap<String,Object>();
@@ -158,14 +223,16 @@ final class RowCsvExecution {
       var pair=doc(row,"pair");
       if(pair!=null && instant(pair.get("grant"),"expiresAt").isBefore(deadline))
         deadline=instant(pair.get("grant"),"expiresAt");
-      if(waiting) {
-        // While rows are processed a long internal wait is normal, and UDP can end it early.
-        boolean processing="EXECUTING".equals(state) || "PROMOTING".equals(state);
-        if(!processing) {
-          String message="Un servizio è temporaneamente indisponibile. Il controllo riprenderà automaticamente.";
-          out.put("message",message);
-          poll.put("userMessage",message);
-        }
+      // The reading of the result, or the opening of a new day, is still ahead.
+      if(!deadline.isAfter(Instant.now())) deadline=Instant.now().plusSeconds(900);
+      // While rows are processed a long internal wait is normal, and UDP can end it early.
+      boolean processing="EXECUTING".equals(state) || "PROMOTING".equals(state);
+      if(suspended || scheduled && !processing) {
+        String message=waiting(row,scheduled);
+        out.put("message",message);
+        poll.put("userMessage",message);
+      }
+      if(scheduled) {
         long seconds=Duration.between(Instant.now(),((java.sql.Timestamp)row.get("next_at")).toInstant()).toSeconds();
         poll.put("pollAfterSeconds",Math.max(5,Math.min(seconds,processing?60:900)));
       }
@@ -180,23 +247,16 @@ final class RowCsvExecution {
       initialDelayString="${ouf.onboarding.row-model.csv-resume-initial-ms:5000}")
   void resume() {
     if(transport==null || tenant.isBlank()) return;
-    db.sql("""
-        update ouf_onboarding.csv_execution x set incident='BUDGET',fence=null,lease_until=null
-        from ouf_onboarding.csv_practice p where p.practice_id=x.practice_id and p.tenant_id=:t
-          and incident is null and phase not in ('VISIBLE','BLOCKED')
-          and (started_at+interval '24 hours'<=clock_timestamp()
-            or attempts>=128 and (lease_until is null or lease_until<=clock_timestamp()))
-        """).param("t",tenant).update();
+    maintain();
     var rows=db.sql("""
         with pending as (
           select x.practice_id from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
           where p.tenant_id=:t and incident is null and phase in (:workers)
             and next_at<=clock_timestamp() and (lease_until is null or lease_until<=clock_timestamp())
-            and attempts<128 and started_at+interval '24 hours'>clock_timestamp()
           order by next_at,x.practice_id limit 1 for update of x skip locked
         )
-        update ouf_onboarding.csv_execution x set fence=gen_random_uuid(),attempts=attempts+1,
-          lease_until=least(clock_timestamp()+interval '90 seconds',started_at+interval '24 hours')
+        update ouf_onboarding.csv_execution x set fence=gen_random_uuid(),attempts=least(128,attempts+1),
+          lease_until=clock_timestamp()+interval '90 seconds'
         from pending k,ouf_onboarding.csv_practice p where k.practice_id=x.practice_id and p.practice_id=k.practice_id
         returning x.*,p.source_id,p.staging_ref,p.tenant_id
         """).param("t",tenant).param("workers",RowCsvFlow.workers()).query().listOfRows();
@@ -207,18 +267,49 @@ final class RowCsvExecution {
     try {
       process(w);
     } catch(RuntimeException failure) {
-      var delay=RowCsvPractice.retryDelay(failure);
+      String closed=closure(w.id);
+      if(closed==null && RowRetry.definitive(failure)) closed="EXPIRED".equals(failure.getMessage())?"EXPIRED":"INVALID";
       // Only failures of this phase: the total of past passes would turn a first wait into the longest one.
-      int base=new int[]{5,15,60,300,900}[Math.min(4,(int)w.row.get("failures"))];
-      long wait=delay==null?0:Math.max(delay.toSeconds(),base+java.util.concurrent.ThreadLocalRandom.current().nextInt(base/5+1));
+      long wait=RowRetry.seconds((int)w.row.get("failures"),failure);
+      if(closed!=null) LOG.warn("CSV_RUN_CLOSED practice={} phase={} reason={} cause={}",w.id,w.phase,closed,failure.getMessage());
       db.sql("""
-          update ouf_onboarding.csv_execution set fence=null,lease_until=null,failures=failures+1,
-            incident=case when :stop then 'INTERVENTION' when attempts>=128 or
-              clock_timestamp()+make_interval(secs=>:wait)>=started_at+interval '24 hours' then 'BUDGET' end,
+          update ouf_onboarding.csv_execution set fence=null,lease_until=null,failures=failures+1,incident=:closed,
+            waiting_reason=:reason,waiting_since=coalesce(waiting_since,clock_timestamp()),
             next_at=clock_timestamp()+make_interval(secs=>:wait)
           where practice_id=:p and fence=:f and lease_until>clock_timestamp()
-          """).param("wait",Math.min(wait,86400)).param("stop",delay==null).param("p",w.id).param("f",w.fence).update();
+          """).param("wait",wait).param("closed",closed,java.sql.Types.VARCHAR).param("reason",RowRetry.reason(failure))
+          .param("p",w.id).param("f",w.fence).update();
     }
+  }
+
+  // Time alone never closes a run that can still be completed.
+  private void maintain() {
+    db.sql("""
+        update ouf_onboarding.csv_execution x set incident=null,next_at=clock_timestamp()
+        from ouf_onboarding.csv_practice p where p.practice_id=x.practice_id and p.tenant_id=:t and incident in (:passing)
+        """).param("t",tenant).param("passing",PASSING).update();
+    // Expired before any publication: compile and check again with a new day. Same approval, new references.
+    db.sql("""
+        update ouf_onboarding.csv_execution x set phase='APPROVED',started_at=clock_timestamp(),next_at=clock_timestamp(),
+          candidate=null,facts=null,proofs=null,scope_hash=null,routes_binding=null,fence=null,lease_until=null
+        from ouf_onboarding.csv_practice p where p.practice_id=x.practice_id and p.tenant_id=:t
+          and incident is null and phase in (:renewable) and (lease_until is null or lease_until<=clock_timestamp())
+          and (started_at+interval '24 hours'<=clock_timestamp()
+            or (facts::jsonb->>'expiresAt')::timestamptz<=clock_timestamp())
+        """).param("t",tenant).param("renewable",RENEWABLE).update();
+    // The receipts given to the consumers are valid for a day: after publication they cannot be renewed.
+    db.sql("""
+        update ouf_onboarding.csv_execution x set incident='EXPIRED',fence=null,lease_until=null
+        from ouf_onboarding.csv_practice p where p.practice_id=x.practice_id and p.tenant_id=:t
+          and incident is null and phase in ('PUBLISHED','INSTALLING','INSTALLED','EXECUTING')
+          and (lease_until is null or lease_until<=clock_timestamp())
+          and (started_at+interval '24 hours'<=clock_timestamp()
+            or (facts::jsonb->>'expiresAt')::timestamptz<=clock_timestamp()
+            or (pair::jsonb->'grant'->>'expiresAt')::timestamptz<=clock_timestamp())
+        """).param("t",tenant).update();
+    // Normally done by the activation itself. This covers a policy activated by the previous version.
+    try { registry.confirmCsvReads(); }
+    catch(RuntimeException later) { LOG.warn("CSV_CONFIRMATION_DELAYED cause={}",later.getClass().getSimpleName()); }
   }
 
   RowControlGateway.PreflightRoute rehearsalRoute(String ownerTenant,String source) {
@@ -256,8 +347,9 @@ final class RowCsvExecution {
           join ouf_onboarding.approval_challenge c on c.challenge_id=x.challenge_id
           where x.practice_id=:p and x.fence=:f and x.lease_until>clock_timestamp() and incident is null
             and x.phase=:phase and c.status='CONFIRMED' and s.status<>'DISABLED' and v.state in ('DRAFT','ACTIVE')
-            and (x.facts is null or (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp())
-            and (x.pair is null or (x.pair::jsonb->'grant'->>'expiresAt')::timestamptz>clock_timestamp())
+            and (x.phase='PROMOTING'
+              or (x.facts is null or (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp())
+                and (x.pair is null or (x.pair::jsonb->'grant'->>'expiresAt')::timestamptz>clock_timestamp()))
             and not exists(select from ouf_onboarding.row_lot_outcome o join ouf_onboarding.row_lot_conflict k using(lot_key)
               where o.receipt_id=x.receipt_id)
             and ouf_onboarding.row_withdrawal_head(:t,s.source_id)=0
@@ -268,7 +360,8 @@ final class RowCsvExecution {
 
   private void transition(Work w,RowCsvFlow event,String extra,Map<String,Object> params) {
     require(event.from.equals(w.phase),"CSV_PHASE");
-    require(db.sql("update ouf_onboarding.csv_execution set phase=:next,lease_until=null,fence=null,failures=0,next_at=clock_timestamp()"+extra+
+    require(db.sql("update ouf_onboarding.csv_execution set phase=:next,lease_until=null,fence=null,failures=0,waiting_reason=null,"+
+        "waiting_since=null,next_at=clock_timestamp()"+extra+
         " where practice_id=:id and fence=:f and phase=:phase and lease_until>clock_timestamp() and incident is null")
         .param("id",w.id).param("f",w.fence).param("phase",w.phase).param("next",event.to).params(params).update()==1,"CSV_FENCE");
   }
@@ -284,7 +377,7 @@ final class RowCsvExecution {
     require(current(w),"CSV_AUTHORITY");
     transport.requirePreparation(tenant,w.source);
     var route=route(tenant,w.source,false);
-    require(route.binding().equals(w.row.get("binding")),"CSV_DRIFT");
+    require(route.accepts(w.row.get("routes_binding")),"CSV_ROUTES");
     if("APPROVED".equals(w.phase)) {
       var row=db.sql("""
           select d.decision_id,d.config_revision,d.target_hash,r.term_configuration,c.model,c.manifest,c.receipt_id,
@@ -302,20 +395,27 @@ final class RowCsvExecution {
       var model=doc(row,"model");
       var pin=doc(row,"document");
       var terms=doc(row,"term_configuration");
-      require(semantic.catalog(tenant).matches(pin) && tenant.equals(text(model,"tenant"))
+      RowRetry.same(semantic.catalog(tenant).matches(pin) && tenant.equals(text(model,"tenant"))
           && w.source.equals(model.at("/source/sourceId").asText()),"CSV_DRIFT");
       var cfg=JSON.createObjectNode().put("batchId",row.get("batch_id").toString()).put("receiptRef",row.get("receipt_id").toString());
       cfg.set("model",model);
       cfg.set("pin",pin);
       cfg.set("configuration",terms);
-      require(hash(cfg).equals(row.get("target_hash")),"CSV_CONFIGURATION");
+      RowRetry.same(hash(cfg).equals(row.get("target_hash")),"CSV_CONFIGURATION");
       var approved=new RowCsvCompiler.Approval(w.id,(UUID)w.row.get("challenge_id"),(UUID)row.get("decision_id"),
           hash(cfg),((Number)row.get("config_revision")).intValue(),model,doc(row,"manifest"),terms,
           text(pin,"generation"),(String)w.row.get("staging_ref"),((java.sql.Timestamp)row.get("started_at")).toInstant(),
           practice.environment(),practice.policy());
       require(current(w) && route.binding().equals(transport.csvProfile(tenant,w.source).binding()),"CSV_FENCE");
       transport.requirePreparation(tenant,w.source);
-      var candidate=compile(approved,storage.getObject().get(approved.staging()));
+      var raw=storage.getObject().get(approved.staging());
+      ObjectNode candidate;
+      try { candidate=compile(approved,raw); }
+      catch(IllegalArgumentException invalid) { throw new RowRetry.Definitive(invalid.getMessage()); }
+      catch(DomainFailure invalid) {
+        if(!RuntimePublicationEnvelope.TOO_LARGE.equals(invalid.code())) throw invalid;
+        throw new RowRetry.Definitive(invalid.code());
+      }
       var profile=route.profile();
       var until=profile.policyUntil();
       String ref=candidate.at("/mapping/scope/bundleRef").asText();
@@ -330,13 +430,13 @@ final class RowCsvExecution {
       var p=RowCsvGrant.preflight(candidate,new Profile(profile.onboardingClient(),profile.gatewayCertificateSha256(),
           profile.fetchScope(),until),approved.time());
       require(current(w) && instant(p,"expiresAt").isAfter(Instant.now()),"CSV_AUTHORITY");
-      transition(w,RowCsvFlow.COMPILE,",candidate=:c,facts=:p,scope_hash=:h",
-          Map.of("c",canonical(candidate),"p",canonical(p),"h",hash(p.get("scope")).substring(7)));
+      transition(w,RowCsvFlow.COMPILE,",candidate=:c,facts=:p,scope_hash=:h,routes_binding=coalesce(routes_binding,:rb)",
+          Map.of("rb",route.binding(),"c",canonical(candidate),"p",canonical(p),"h",hash(p.get("scope")).substring(7)));
       return;
     }
     ObjectNode candidate=doc(w.row,"candidate");
     var p=doc(w.row,"facts");
-    require(hash(candidate).equals(text(p,"candidateHash")),"CSV_DRIFT");
+    RowRetry.same(hash(candidate).equals(text(p,"candidateHash")),"CSV_DRIFT");
     switch(w.phase) {
       case "PREFLIGHT" -> {
         transport.csvCall(tenant,w.source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT",p,()->current(w));
@@ -346,7 +446,8 @@ final class RowCsvExecution {
         var proofs=JSON.createArrayNode();
         for(String to:List.of("INGESTION_RUNTIME","UDP")) {
           var proof=transport.csvCall(tenant,w.source,"ONBOARDING",to,"CHECK",candidate,()->current(w));
-          require(to.equals(text(proof,"consumer")) && proof.path("compatible").booleanValue(),"CSV_CHECK");
+          require(to.equals(text(proof,"consumer")) && proof.path("compatible").isBoolean(),"CSV_CHECK");
+          RowRetry.same(proof.get("compatible").booleanValue(),"CSV_INCOMPATIBLE");
           if("INGESTION_RUNTIME".equals(to)) require(("ingestion:"+hash(candidate).substring(7)).equals(text(proof,"attestationRef"))
               && p.get("attestationExpiresAt").equals(proof.get("expiresAt")),"CSV_CHECK");
           else uuid(text(proof,"attestationRef"));
@@ -379,14 +480,18 @@ final class RowCsvExecution {
         var outcome=parse(event.getBytes(StandardCharsets.UTF_8));
         var head=transport.csvCall(tenant,w.source,"ONBOARDING","UDP","HEAD",
             RowCsvGrant.headQuery(outcome.get("lot")),()->current(w));
-        if(head.equals(doc(w.row,"request_body").get("base"))) throw pending();
-        require(RowCsvGrant.promoted(outcome,head) && current(w),"CSV_PROMOTION");
+        if(head.equals(doc(w.row,"request_body").get("base"))) {
+          // UDP needs a live run to promote. Past its validity this answer is final.
+          RowRetry.same(instant(doc(w.row,"pair").required("grant"),"expiresAt").isAfter(Instant.now()),"EXPIRED");
+          throw pending();
+        }
+        RowRetry.same(RowCsvGrant.promoted(outcome,head),"CSV_HEAD");
+        require(current(w),"CSV_PROMOTION");
         tx.executeWithoutResult(status->{
           lock(w.source);
           require(current(w),"CSV_PROMOTION");
           authorizeCurrent(w.source,w.row);
-          require(transport.csvProfile(tenant,w.source).binding().equals(w.row.get("binding"))
-              && instant(doc(w.row,"pair").required("grant"),"expiresAt").isAfter(Instant.now()),"CSV_PROMOTION");
+          require(transport.csvProfile(tenant,w.source).accepts(w.row.get("routes_binding")),"CSV_PROMOTION");
           transition(w,RowCsvFlow.PROMOTION,",visible_head=:h",Map.of("h",canonical(head)));
         });
       }
@@ -396,7 +501,7 @@ final class RowCsvExecution {
 
   private void publish(Work w,ObjectNode candidate,ObjectNode facts,JsonNode proofs) {
     lock(w.source);
-    require(current(w) && transport.csvProfile(tenant,w.source).binding().equals(w.row.get("binding")),"CSV_FENCE");
+    require(current(w) && transport.csvProfile(tenant,w.source).accepts(w.row.get("routes_binding")),"CSV_FENCE");
     var evidence=(ObjectNode)candidate.get("evidence").deepCopy();
     evidence.set("attestations",proofs);
     var ref=text(evidence,"configurationHash");
@@ -438,11 +543,13 @@ final class RowCsvExecution {
 
   private void acknowledged(ObjectNode p) {
     var state=db.sql("""
-        select state from ouf_onboarding.row_lot_command j join ouf_onboarding.row_lot_delivery d using(event_id)
+        select case when d.reason='INVALID' then 'INVALID' else state end
+        from ouf_onboarding.row_lot_command j join ouf_onboarding.row_lot_delivery d using(event_id)
         where j.operation='INSTALL' and j.bundle_ref=:ref and j.fresh_until>clock_timestamp() and d.recipient='UDP'
         """).param("ref",text(p.get("scope"),"bundleRef")).query(String.class).optional().orElseThrow(SecurityException::new);
-    if(Set.of("READY","SENDING","PAUSED").contains(state)) throw pending();
-    if(!"ACK".equals(state)) throw new SecurityException();
+    RowRetry.same(!"INVALID".equals(state),"CSV_INSTALL");
+    // A stopped delivery is looked up again as soon as it is valid.
+    if(!"ACK".equals(state)) throw pending();
   }
 
 
@@ -453,7 +560,7 @@ final class RowCsvExecution {
     verifyJob(installed,p,proofs.at("/1/attestationRef"));
     var head=transport.csvCall(tenant,source,role,"UDP","HEAD",RowCsvGrant.headQuery(request.get("lot")),()->true);
     validateBase(head);
-    require(request.get("base").equals(head) || RowCsvGrant.sameLot(request.required("lot"),head),"CSV_HEAD");
+    RowRetry.same(request.get("base").equals(head) || RowCsvGrant.sameLot(request.required("lot"),head),"CSV_HEAD");
     return new Observation(role,installed,head);
   }
 
@@ -536,12 +643,29 @@ final class RowCsvExecution {
     return pinned;
   }
 
+  // Only a recorded refusal is a negative vote. A permission or a service missing now is a wait,
+  // so the consumer neither proceeds nor gives up.
   private ObjectNode verify(String source,Map<String,Object> row,ObjectNode request,List<String> roles) {
+    var practice=(UUID)row.get("practice_id");
+    try { return observeAll(source,row,request,roles); }
+    catch(RowRetry.Definitive conflict) {
+      veto(practice);
+      throw new SecurityException();
+    } catch(SecurityException denied) {
+      var pair=doc(row,"pair");
+      var until=pair==null?instant(doc(row,"facts"),"expiresAt"):instant(pair.required("grant"),"expiresAt");
+      requireActive(source);
+      if(closure(practice)!=null || !until.isAfter(Instant.now())) throw denied;
+      throw pending(60);
+    }
+  }
+
+  private ObjectNode observeAll(String source,Map<String,Object> row,ObjectNode request,List<String> roles) {
     ObjectNode p=doc(row,"facts"),check=doc(row,"candidate");
     String ref=text(p.get("scope"),"bundleRef");
     require(tenant.equals(p.at("/scope/tenant").asText()) && source.equals(p.at("/scope/sourceId").asText())
-        && p.get("scope").equals(request.at("/lot/scope")) && hash(check).equals(text(p,"candidateHash"))
-        && transport.csvProfile(tenant,source).binding().equals(row.get("binding")),"CSV_BINDING");
+        && p.get("scope").equals(request.at("/lot/scope")) && hash(check).equals(text(p,"candidateHash")),"CSV_BINDING");
+    if(!transport.csvProfile(tenant,source).accepts(row.get("routes_binding"))) throw new SecurityException();
     if(row.get("incident")!=null || !instant(p,"expiresAt").isAfter(Instant.now())
         || row.get("pair")!=null && !instant(doc(row,"pair").required("grant"),"expiresAt").isAfter(Instant.now()))
       throw new SecurityException();
@@ -560,14 +684,9 @@ final class RowCsvExecution {
     try {
       for(String role:roles) observations.add(observe(role,source,p,proofs,request));
     } catch(SourceApiFetchPort.Failure failure) {
-      var delay=RowCsvPractice.retryDelay(failure);
-      if(delay!=null) throw pending(delay.toSeconds());
-      veto(row);
-      throw new SecurityException();
-    } catch(SecurityException | IllegalArgumentException invalid) {
-      veto(row);
-      throw new SecurityException();
-    }
+      if(RowRetry.definitive(failure)) throw new RowRetry.Definitive(failure.code());
+      throw pending(failure.retryAfter()==null?5:failure.retryAfter().toSeconds());
+    } catch(IllegalArgumentException unusable) { throw pending(60); }
     var ingestion=registry.csvRead(tenant,source,ref,reader);
     var resolver=registry.csvRead(tenant,source,ref,udp);
     var pair=tx.execute(status->{
@@ -575,7 +694,7 @@ final class RowCsvExecution {
       practice.approved(tenant,practiceId,source,true);
       authorizeCurrent(source,row);
       if(!instant(p,"expiresAt").isAfter(Instant.now())) throw new SecurityException();
-      if(!transport.csvProfile(tenant,source).binding().equals(row.get("binding"))) throw new SecurityException();
+      if(!transport.csvProfile(tenant,source).accepts(row.get("routes_binding"))) throw new SecurityException();
       var stored=db.sql("""
           select x.*,o.artifact from ouf_onboarding.csv_execution x
           left join ouf_onboarding.row_lot_outcome o on o.receipt_id=x.receipt_id
@@ -586,7 +705,7 @@ final class RowCsvExecution {
       if(stored.size()!=1) throw new SecurityException();
       var current=stored.getFirst();
       admission(current);
-      if(!Objects.equals(current.get("binding"),row.get("binding"))
+      if(!Objects.equals(current.get("routes_binding"),row.get("routes_binding"))
           || !Objects.equals(current.get("facts"),row.get("facts"))
           || !Objects.equals(current.get("proofs"),row.get("proofs"))
           || !Objects.equals(current.get("candidate"),row.get("candidate"))) throw new SecurityException();
@@ -642,7 +761,7 @@ final class RowCsvExecution {
         pinned=reconcileHead(request,current.get("pair")!=null,
             doc(current,current.get("visible_head")==null?"observed_head":"visible_head"),
             doc(current,"artifact"),observations.stream().map(Observation::head).toList());
-      } catch(SecurityException conflict) { return null; }
+      } catch(SecurityException conflict) { throw new RowRetry.Definitive("CSV_HEAD"); }
       if(current.get("pair")!=null) {
         if(!canonical(result).equals(current.get("pair"))) throw new SecurityException();
         if(pinned!=null && current.get("observed_head")==null)
@@ -672,10 +791,8 @@ final class RowCsvExecution {
           .param("until",java.sql.Timestamp.from(until)).update()==1,"CSV_GRANT");
       return result;
     });
-    if(pair==null) {
-      veto(row);
-      throw new SecurityException();
-    }
+    // A refusal has been recorded and sent to the consumers. Otherwise the permission is missing only now.
+    if(pair==null) throw new SecurityException();
     return pair;
   }
 
@@ -686,15 +803,15 @@ final class RowCsvExecution {
           join ouf_onboarding.approval_challenge c on c.challenge_id=x.challenge_id and c.status='CONFIRMED'
           join ouf_onboarding.onboarding_version v on v.onboarding_version_id=x.practice_id and v.state='ACTIVE'
           where x.practice_id=:p and p.source_id=:s and p.onboarding_version_id=x.practice_id
-            and c.configuration_hash=v.configuration_hash and x.binding=:b and x.incident is null
-            and x.started_at+interval '24 hours'>clock_timestamp())
-        """).param("p",row.get("practice_id")).param("s",source).param("b",row.get("binding"))
+            and c.configuration_hash=v.configuration_hash and x.incident is null
+            and (x.phase='PROMOTING' or x.started_at+interval '24 hours'>clock_timestamp()))
+        """).param("p",row.get("practice_id")).param("s",source)
         .query(Boolean.class).single()) throw new SecurityException();
   }
 
-  private void veto(Map<String,Object> row) {
-    db.sql("update ouf_onboarding.csv_execution set incident='VETO' where practice_id=:p and incident is null")
-        .param("p",row.get("practice_id")).update();
+  private void veto(UUID practice) {
+    db.sql("update ouf_onboarding.csv_execution set incident='INVALID' where practice_id=:p and incident is null")
+        .param("p",practice).update();
   }
 
   void outcome(ObjectNode event,UUID receipt) {

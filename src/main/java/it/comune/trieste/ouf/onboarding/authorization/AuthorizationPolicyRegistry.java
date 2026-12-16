@@ -104,6 +104,8 @@ public class AuthorizationPolicyRegistry {
         on conflict(singleton_key) do update set bundle_id=excluded.bundle_id,version=excluded.version,activated_at=excluded.activated_at
         """)
         .param("id", bundleId).param("version", version).update();
+    // In this transaction: between the two policies no reader can find a run without its permission.
+    confirmCsvReads();
     return active().orElseThrow();
   }
 
@@ -111,6 +113,63 @@ public class AuthorizationPolicyRegistry {
   public ActiveBundle publishAndActivate(PolicyBundle bundle, String publishedBy) {
     publish(bundle, publishedBy);
     return activate(bundle.bundleId(), bundle.version());
+  }
+
+  private record Read(UUID event,String source,String ref,String grant,Instant until,String reader) {}
+
+  /**
+   * Evaluates again, under the active policy, the latest reading decisions of the CSV runs. Where the same
+   * grant still allows the reading for the whole period, the original decision stays valid. Otherwise
+   * nothing is written: the run finds no valid decision and stops having effects.
+   */
+  @Transactional
+  public int confirmCsvReads() {
+    if (executionRule==null || csvOwner==null || !executionRule.enabled) return 0;
+    if (db.sql("select version from ouf_authorization.active_policy_bundle where singleton_key for share")
+        .query(Long.class).optional().isEmpty()) return 0;
+    String tenant=executionRule.tenant;
+    var pointer=active().orElseThrow();
+    var pending=db.sql("""
+        select e.event_id,e.source_id,e.bundle_ref,e.grant_ref,e.fresh_until,a.service_principal_id
+        from ouf_onboarding.row_control_event e
+        join ouf_authorization.authorization_decision_audit a on a.decision_id=e.event_id and a.allowed
+        where e.tenant_id=:t and e.operation='MAPPING_READ' and e.allowed and e.fresh_until>clock_timestamp()
+          and starts_with(e.grant_ref,:rule) and (a.bundle_id,a.bundle_version)<>(:b,:v)
+          and not exists(select from ouf_onboarding.csv_read_confirmation c
+            where c.event_id=e.event_id and c.bundle_id=:b and c.bundle_version=:v)
+          and not exists(select from ouf_onboarding.row_control_event n where n.stream=e.stream
+            and n.tenant_id=e.tenant_id and n.source_id=e.source_id and n.producer=e.producer and n.sequence>e.sequence)
+          and not exists(select from ouf_authorization.row_iam_revocation r where r.tenant_id=e.tenant_id
+            and r.source_id=e.source_id and r.principal=a.service_principal_id)
+        order by e.event_id
+        """).param("t",tenant).param("rule",executionRule.prefix(tenant)).param("b",pointer.bundleId()).param("v",pointer.version())
+        .query((r,i)->new Read(r.getObject(1,UUID.class),r.getString(2),r.getString(3),r.getString(4),
+            r.getTimestamp(5).toInstant(),r.getString(6))).list();
+    if (pending.isEmpty()) return 0;
+    PolicyBundle bundle;
+    try { bundle=executionRule.scoped(load(pointer.bundleId(),pointer.version()),tenant); }
+    catch (SecurityException unavailable) { return 0; } // Routes not configured here. No run can advance either.
+    int confirmed=0;
+    for (var read:pending) {
+      var now=Instant.now();
+      AuthorizationDecision decision;
+      PrincipalContext actor;
+      try {
+        actor=csvOwner.periodicPrincipal(tenant,read.source(),read.ref(),read.reader());
+        var proof=csvOwner.read(actor,read.source(),read.ref());
+        var resource=CsvExecutionRule.resource(tenant,read.source(),CsvExecutionRule.READ);
+        decision=AuthorizationPolicy.evaluate(bundle,actor,resource,CsvExecutionRule.READ,"READ",now);
+        if (!decision.allowed() || !proof.grant().equals(read.grant()) || proof.expiresAt().isBefore(read.until())
+            || !proves(bundle,proof,actor,resource,CsvExecutionRule.READ,"READ",now)) continue;
+      } catch (SecurityException | IllegalArgumentException | IllegalStateException denied) { continue; } // Others go on.
+      db.sql("""
+          insert into ouf_onboarding.csv_read_confirmation(event_id,bundle_id,bundle_version,decision_id)
+          values(:e,:b,:v,:d) on conflict(event_id,bundle_id,bundle_version) do nothing
+          """).param("e",read.event()).param("b",pointer.bundleId()).param("v",pointer.version())
+          .param("d",audit(actor,CsvExecutionRule.READ,"READ",now,decision)).update();
+      confirmed++;
+    }
+    return confirmed;
   }
 
   public Optional<ActiveBundle> active() {
@@ -235,7 +294,8 @@ public class AuthorizationPolicyRegistry {
       return true;
     }
     var proof=read.proof();
-    return proof==null || !audit.grant().equals(proof.grant()) || audit.revision()!=proof.revision()
+    // A CSV decision confirmed under a later policy keeps its original revision.
+    return proof==null || !audit.grant().equals(proof.grant()) || !csv && audit.revision()!=proof.revision()
         || proof.expiresAt()==null || proof.expiresAt().isBefore(until) || !until.isAfter(now)
         || bundle.grants().stream().noneMatch(g->proof.grant().equals(g.grantId())
             && audit.reader().equals(g.servicePrincipalId()))
@@ -331,6 +391,8 @@ public class AuthorizationPolicyRegistry {
     if (ref!=null) {
       if (!decision.allowed()) deny(auditId,ref,principal.servicePrincipalId(),source);
       else {
+        // A new event would replace the decision already bound to the run.
+        if(execution) confirmCsvReads();
         db.sql("""
             insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,
               operation,stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at,
@@ -344,17 +406,18 @@ public class AuthorizationPolicyRegistry {
                 and c.stream=jsonb_build_array('MAPPING_READ',b.bundle_ref,cast(:reader as text))::text
                 order by c.sequence desc limit 1) prev on true
             where b.bundle_ref=:ref and b.source_id=:s and b.tenant_id=:t
-              and (prev.event_id is null or prev.allowed and prev.grant_ref=:grant and prev.grant_revision<:revision)
+              and (prev.event_id is null or prev.allowed and prev.grant_ref=:grant and prev.grant_revision<:revision
+                and not (:csv and exists(select from ouf_onboarding.row_live_decision l where l.event_id=prev.event_id)))
             """).param("id",auditId).param("reader",principal.servicePrincipalId()).param("decision",decision.decisionRef())
             .param("at",Timestamp.from(now)).param("expiry",Timestamp.from(proof.expiresAt()))
             .param("grant",proof.grant()).param("revision",proof.revision()).param("ref",ref).param("s",source)
-            .param("t",principal.tenantId()).update();
+            .param("csv",execution).param("t",principal.tenantId()).update();
         if (!db.sql("""
             select exists(select from ouf_onboarding.row_live_decision where bundle_ref=:ref and tenant_id=:t
               and source_id=:s and stream=jsonb_build_array('MAPPING_READ',cast(:ref as text),cast(:r as text))::text
-              and grant_ref=:g and grant_revision=:v and fresh_until<=:expiry)
+              and grant_ref=:g and (:csv or grant_revision=:v) and fresh_until<=:expiry)
             """).param("ref",ref).param("t",principal.tenantId()).param("s",source).param("r",principal.servicePrincipalId())
-            .param("g",proof.grant()).param("v",proof.revision()).param("expiry",Timestamp.from(proof.expiresAt()))
+            .param("csv",execution).param("g",proof.grant()).param("v",proof.revision()).param("expiry",Timestamp.from(proof.expiresAt()))
             .query(Boolean.class).single()) throw new SecurityException();
       }
     }

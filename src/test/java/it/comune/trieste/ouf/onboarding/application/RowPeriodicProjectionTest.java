@@ -255,6 +255,15 @@ class RowPeriodicProjectionTest {
       assertEquals(pin,control.preflightRoute(key.tenant(),key.source()).profile().gatewayCertificateSha256());
       assertThrows(SecurityException.class,()->control.preflightRoute(key.tenant(),"unknown"));
       assertFalse(control.authorized(JSON.createObjectNode().put("disposition","APPLIED")));
+      // A rotated issuer key is used without a restart. An unreadable one never falls back to the old key.
+      java.util.function.Supplier<Object> decoder=()->org.springframework.test.util.ReflectionTestUtils.invokeMethod(control,"decoder");
+      var before=decoder.get();
+      assertSame(before,decoder.get());
+      var rotated=java.security.KeyPairGenerator.getInstance("RSA").generateKeyPair().getPublic();
+      java.nio.file.Files.write(pem,Base64.getEncoder().encode(rotated.getEncoded()));
+      assertNotSame(before,decoder.get());
+      java.nio.file.Files.writeString(pem,"incomplete");
+      assertThrows(IllegalStateException.class,decoder::get);
     }
   }
 

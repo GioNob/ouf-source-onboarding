@@ -1260,8 +1260,8 @@ public class RowCsvPractice {
           .param("outcome",changes?"CHANGES_REQUESTED":null,java.sql.Types.VARCHAR)
           .param("notes",notes,java.sql.Types.VARCHAR).update();
       advance(h,confirm?Phase.APPROVED:changes?Phase.CHANGES_REQUESTED:Phase.REJECTED);
-      if(confirm) db.sql("insert into ouf_onboarding.csv_execution(practice_id,challenge_id,binding) values(:p,:c,:b)")
-          .param("b",route.binding()).param("p",h.id()).param("c",challenge).update();
+      if(confirm) db.sql("insert into ouf_onboarding.csv_execution(practice_id,challenge_id,binding,routes_binding) values(:p,:c,:old,:b)")
+          .param("old",route.previous()).param("b",route.binding()).param("p",h.id()).param("c",challenge).update();
       return progress(head(h.tenant(),id,false));
     });
   }

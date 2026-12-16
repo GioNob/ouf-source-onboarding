@@ -10,9 +10,17 @@ import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-/** One durable claim per invocation. Neither a DB connection nor a lock survives the claim. */
+/**
+ * One durable claim per invocation. Neither a DB connection nor a lock survives the claim.
+ * READY or PAUSED, then SENDING, then ACK or PAUSED again: a pause grows up to 15 minutes and has no end
+ * while the event is valid. A revocation is always valid. BLOCKED: rejected content, or superseded and
+ * never received. EXHAUSTED: no longer valid, with an unknown outcome. Both are opened again if the event is valid.
+ */
 final class RowDelivery {
   private final JdbcClient db;
+
+  private static final long REOPEN_NANOS=java.util.concurrent.TimeUnit.MINUTES.toNanos(1);
+  private final java.util.concurrent.atomic.AtomicReference<Long> reopened=new java.util.concurrent.atomic.AtomicReference<>();
 
   private final boolean lot;
   private final String reader;
@@ -69,6 +77,35 @@ final class RowDelivery {
       return body;
   }
 
+  // An event of either queue that still has to reach its recipient.
+  private String valid() {
+    return lot?"""
+        exists(select from ouf_onboarding.row_lot_command e where e.event_id=d.event_id
+          and e.fresh_until>clock_timestamp() and ouf_onboarding.row_lot_ready(e.bundle_ref,:reader))
+        """:"""
+        exists(select from ouf_onboarding.row_control_event e where e.event_id=d.event_id
+          and (not e.allowed or e.fresh_until>clock_timestamp()
+            and exists(select from ouf_onboarding.row_live_decision l where l.event_id=e.event_id)))
+        """;
+  }
+
+  private static final String REVOCATION=
+      "exists(select from ouf_onboarding.row_control_event v where v.event_id=d.event_id and not v.allowed)";
+
+  // Includes the rows stopped by the previous version. The next attempt asks the recipient before sending.
+  private void reopen() {
+    var last=reopened.get();
+    long now=System.nanoTime();
+    if (last!=null && now-last<REOPEN_NANOS || !reopened.compareAndSet(last,now)) return;
+    var statement=sql("""
+        update {queue} d set state='PAUSED',reason='LOOKUP_REQUIRED',first_at=clock_timestamp(),absent_at=null,
+          due_at=greatest(due_at,clock_timestamp())
+        where state in ('BLOCKED','EXHAUSTED') and (reason is distinct from 'INVALID' or %s) and %s
+        """.formatted(REVOCATION,valid()));
+    if (lot) statement.param("reader",reader);
+    statement.update();
+  }
+
   private Optional<Claim> acquire(String recipient) {
     String filter=lot?"""
             and (d.attempts>0 or e.fresh_until<=clock_timestamp()
@@ -103,10 +140,9 @@ final class RowDelivery {
           limit 1 for update of d skip locked
         ), sending as (
           update {queue} d set state='SENDING',fence=gen_random_uuid(),
-            attempts=attempts+1,first_at=coalesce(first_at,clock_timestamp()),
+            attempts=least(128,attempts+1),first_at=coalesce(first_at,clock_timestamp()),
             due_at=clock_timestamp()+interval '60 seconds'
           from head h where (d.event_id,d.recipient)=(h.event_id,h.recipient)
-            and attempts<128 and (first_at is null or first_at+interval '24 hours'>clock_timestamp()+interval '60 seconds')
           returning d.*
         )
         select s.*,e.* %s, exists(select from ouf_onboarding.csv_practice p
@@ -119,12 +155,16 @@ final class RowDelivery {
 
   boolean step(String recipient,Channel channel) {
     if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("ROW_DELIVERY_TX");
-    sql("""
-        update {queue} set state='EXHAUSTED',reason='BUDGET',fence=null
+    reopen();
+    // Only what is no longer valid can run out of time.
+    var expired=sql("""
+        update {queue} d set state='EXHAUSTED',reason='BUDGET',fence=null
         where recipient=:recipient and state in ('READY','SENDING','PAUSED')
           and (state<>'SENDING' or due_at<=clock_timestamp())
-          and (attempts>=128 or first_at+interval '24 hours'<=greatest(due_at,clock_timestamp())+interval '60 seconds')
-        """).param("recipient",recipient).update();
+          and (attempts>=128 or first_at+interval '24 hours'<=clock_timestamp()) and not\s"""+valid())
+        .param("recipient",recipient);
+    if (lot) expired.param("reader",reader);
+    expired.update();
     var next=acquire(recipient);
     if (next.isEmpty()) return false;
     var c=next.get();
@@ -133,8 +173,12 @@ final class RowDelivery {
     try {
       digest=hash(c.body);
       var route=channel.fingerprint(c.body,recipient);
+      boolean revocation=c.body.path("allowed").isBoolean() && !c.body.get("allowed").booleanValue()
+          || !lot && !c.body.has("operation");
+      RowRetry.same(c.digest==null || digest.equals(c.digest),"ROW_DRIFT");
+      // A renewed route can always carry a revocation. Anything else waits for the route it was bound to.
       require(route!=null && route.matches("sha256:[0-9a-f]{64}")
-          && (c.digest==null || digest.equals(c.digest) && route.equals(c.route)),"ROW_DRIFT");
+          && (c.route==null || revocation || route.equals(c.route)),"ROW_ROUTE");
       if (fenced(c,"update {queue} set body_hash=:digest,route_hash=:route")
           .param("digest",digest).param("route",route).update()!=1) return true;
       // A crash between recording the fact and settling the lease needs no remote replay.
@@ -166,8 +210,7 @@ final class RowDelivery {
       ack=channel.dispatch(c.body.deepCopy(),recipient,()->current(c));
       acknowledge(c,ack,digest,false);
     } catch (RuntimeException invalid) {
-      var delay=RowCsvPractice.retryDelay(invalid);
-      pause(c,delay==null?-1:(int)Math.min(86400,delay.toSeconds()));
+      pause(c,invalid);
       return true;
     }
     return true;
@@ -241,18 +284,20 @@ final class RowDelivery {
         """+extra).param("id",c.event).param("r",c.recipient).param("f",c.fence);
   }
 
-  private void pause(Claim c,int retryAfter) {
-    int base=switch (c.attempt) { case 1->5; case 2->15; case 3->60; case 4->300; default->900; };
-    int seconds=Math.max(retryAfter,base+ThreadLocalRandom.current().nextInt(base/5+1));
+  private void pause(Claim c,RuntimeException failure) {
+    long seconds=RowRetry.seconds(c.attempt-1,failure);
+    boolean invalid=RowRetry.definitive(failure);
     fenced(c,"""
-        update {queue} set fence=null,
-          state=case when :blocked then 'BLOCKED' when attempts>=128 or
-            first_at+interval '24 hours'<=clock_timestamp()+make_interval(secs=>:delay)+interval '60 seconds'
-            then 'EXHAUSTED' else 'PAUSED' end,
-          reason=case when :blocked then 'RECONCILIATION_REQUIRED' when attempts>=128 or
-            first_at+interval '24 hours'<=clock_timestamp()+make_interval(secs=>:delay)+interval '60 seconds'
-            then 'BUDGET' else 'TRANSIENT' end,
+        update {queue} d set fence=null,state=case when :invalid and not (%1$s) then 'BLOCKED' else 'PAUSED' end,
+          reason=case when :invalid then 'INVALID' else :reason end,
           due_at=clock_timestamp()+make_interval(secs=>:delay)
-        """).param("blocked",retryAfter<0).param("delay",seconds).update();
+        """.formatted(REVOCATION)).param("invalid",invalid).param("reason",RowRetry.reason(failure))
+        .param("delay",seconds).update();
+    // The delivery goes on. The incident tells that it has been waiting for a day, and the ACK closes it.
+    sql("""
+        insert into ouf_onboarding.row_delivery_incident(event_id,recipient)
+        select event_id,recipient from {queue} where event_id=:id and recipient=:r and state='PAUSED'
+          and (attempts>=128 or first_at+interval '24 hours'<=clock_timestamp()) on conflict do nothing
+        """).param("id",c.event).param("r",c.recipient).update();
   }
 }
