@@ -97,19 +97,7 @@
       if (review.sourceColumn.sourceId) fact('Identificativo della fonte', review.sourceColumn.sourceId);
     }
 
-    const tableBody = (title, headings, parent) => {
-      const region = element('div', '', parent);
-      region.className = 'field-scroll value-map-scroll';
-      region.tabIndex = 0;
-      region.setAttribute('role', 'region');
-      region.setAttribute('aria-label', title);
-      const table = element('table', '', region);
-      element('caption', title, table);
-      const header = element('tr', '', element('thead', '', table));
-      for (const heading of headings) element('th', heading, header).scope = 'col';
-      return element('tbody', '', table);
-    };
-    const entries = tableBody('Codici e concetti associati', ['Codice', 'Concetto'], section);
+    const entries = scrollTable('Codici e concetti associati', ['Codice', 'Concetto'], section, 'value-map-scroll');
     for (const entry of review.entries) {
       const row = element('tr', '', entries);
       element('th', entry.code, row).scope = 'row';
@@ -121,7 +109,7 @@
     const {added = [], removed = [], changed = []} = review.changes;
     element('p', `${added.length} aggiunti · ${removed.length} rimossi · ${changed.length} modificati`, section);
     if (added.length + removed.length + changed.length === 0) return;
-    const changes = tableBody('Modifiche ai codici', ['Codice', 'Modifica'], section);
+    const changes = scrollTable('Modifiche ai codici', ['Codice', 'Modifica'], section, 'value-map-scroll');
     const changeRow = (code, change) => {
       const row = element('tr', '', changes);
       element('th', code, row).scope = 'row';
@@ -254,6 +242,32 @@
   }
   function termLabel(card, iri) {
     return termFor(card,iri)?.labelIt || unverified;
+  }
+  // The address is one click away from a verified label, and already open when there is none.
+  function termAddress(card, iri, parent) {
+    const address = element('details','',parent);
+    address.open = !termFor(card,iri);
+    element('summary','Indirizzo completo',address);
+    element('p',iri,address);
+  }
+  // Feedback targets are internal names: only a column name means something to the reader.
+  function targetName(card, section, target) {
+    if (!card.csvPractice || section === 'FIELD') return target;
+    if (section === 'SEMANTIC') return 'significato della riga';
+    const groups = card.rowModel.plan.groups, index = groups.findIndex(g => g.id === target);
+    return groups.length > 1 && index >= 0 ? 'gruppo ' + (index+1) : 'righe del file';
+  }
+  function scrollTable(title, headings, parent, kind) {
+    const region = element('div','',parent);
+    region.className = 'field-scroll ' + kind;
+    region.tabIndex = 0;
+    region.setAttribute('role','region');
+    region.setAttribute('aria-label',title);
+    const table = element('table','',region);
+    element('caption',title,table);
+    const header = element('tr','',element('thead','',table));
+    for (const heading of headings) element('th',heading,header).scope = 'col';
+    return element('tbody','',table);
   }
   function identityText(target, value, label) {
     if (target === 'sourceKey') return 'Chiave della fonte · ' + (value || []).map(field => field === '$managedRowOrdinal' ? 'posizione della riga nel file' : field).join(', ');
@@ -464,13 +478,28 @@
 
   function csvReview(card, article, flag) {
     const {plan,source,revision,result} = card.rowModel, previous = card.previousPlan;
-    const label = iri => termLabel(card,iri);
+    const joined = (...parts) => parts.filter(Boolean).join(' · ');
+    const label = iri => termFor(card,iri) ? termLabel(card,iri) : unverified + ' (' + iri + ')';
     const technical = ref => card.localKeyEnabled && ref?.role==='LOCAL_KEY';
     const target = ref => technical(ref) ? 'Chiave locale · nessuna proprietà pubblicata' : ref ? label(ref.propertyIri) : 'Nessuna proprietà verificata';
+    function classTerm(iri,parent) {
+      element('p',joined(termLabel(card,iri),termFor(card,iri)?.descriptionIt),parent);
+      termAddress(card,iri,parent);
+    }
+    function meaning(ref,parent) {
+      const iri=!technical(ref) && ref?.propertyIri;
+      element('p',iri ? termLabel(card,iri) : target(ref),parent);
+      if (iri) termAddress(card,iri,parent);
+    }
     const identity = group => group.action === 'EXCLUDE' ? 'Righe escluse' :
       'Due righe si distinguono in base a ' + group.key.join(' e ') +
       (group.scope === 'LOT' ? ' nel file corrente.' : ' anche tra caricamenti.');
-    const conditions = group => group.when.map(c => c.field + ' tra ' + c.in.join(', ')).join(' e ') || 'Righe senza altre condizioni';
+    function condition({field,in:values}) {
+      const filled=values.filter(Boolean).map(v=>'«'+v+'»').join(' o ');
+      return '«'+field+'» '+[filled && 'vale '+filled,values.includes('') && 'è vuota'].filter(Boolean).join(' oppure ');
+    }
+    const conditions = (group,groups) => group.when.length ? 'Righe in cui '+group.when.map(condition).join(', e inoltre ') :
+      groups.length>1 ? 'Tutte le altre righe del file' : 'Tutte le righe del file';
     const reading = id => ({IDENTITY:'testo',TEXT_NFC_TRIM_V1:'testo normalizzato senza spazi esterni',
       DECIMAL_COMMA_V1:'numero con virgola',DECIMAL_DOT_V1:'numero con punto',INTEGER_V1:'numero intero',
       DATE_ISO_V1:'data',DATETIME_ISO_OFFSET_V1:'data e ora con fuso',VALUE_MAP_V1:'valore da tabella',
@@ -503,16 +532,17 @@
       RESTRICTED:'Solo persone autorizzate',PERSONAL:'Persone autorizzate ai dati personali',
       SENSITIVE:'Persone autorizzate ai dati sensibili'})[leaf.dataAccessLabel] || 'Da verificare';
     element('h2','Tabella CSV · revisione ' + revision,article);
+    // The server serves this card only to the person who uploaded the file.
     element('p','Stai esaminando «' + (card.reviewSnapshot.file.fileName || 'File CSV') +
-      '», caricato da ' + card.reviewSnapshot.owner + '. Contiene ' + source.observed.rowCount +
+      '», caricato da te. Contiene ' + source.observed.rowCount +
       ' righe di dati e ' + plan.leaves.length + ' colonne.',article);
     element('h3','Che cosa rappresenta una riga?',article);
     element('p',plan.grain,article);
-    element('p',label(plan.roots.record) + ' · ' + (termFor(card,plan.roots.record)?.descriptionIt || ''),article);
+    classTerm(plan.roots.record,article);
     flag('SEMANTIC','grain',article);
-    for (const group of plan.groups) {
+    for (const [index,group] of plan.groups.entries()) {
       const row = element('section','',article);
-      element('h4',(card.localKeyEnabled?'Gruppo '+group.id+' · ':'')+conditions(group),row);
+      element('h4',(plan.groups.length>1?'Gruppo '+(index+1)+' di '+plan.groups.length+' · ':'')+conditions(group,plan.groups),row);
       if (card.localKeyEnabled && group.action==='INCLUDE') {
         const components=group.key.map(k=>plan.leaves.find(l=>l.field===k));
         const count=plan.groups.length===1 ? source.observed.rowCount : null;
@@ -530,29 +560,29 @@
         element('p','È un aggiornamento della stessa fonte? Il codice mantiene lo stesso significato nel tempo? Prima di riassociare gli oggetti occorre verificarlo.',row);
       }
       element('p',identity(group) + ' ' + group.reason,row);
-      if (group.classIri) element('p',label(group.classIri),row);
+      if (group.classIri) classTerm(group.classIri,row);
       flag('IDENTITY',group.id,row);
     }
-    if (card.personalWarnings) accessColumns(card,article,flag,reader,target);
+    if (card.personalWarnings) accessColumns(card,article,flag,reader,target,meaning);
     else {
       element('h3','Colonne, alternative e lacune',article);
-      const table = element('table','',article), head = element('tr','',table);
-      for (const title of ['Colonna del file','Che cosa significa','Come verrà letta','Utilizzo','Chi può leggerla','Motivo e alternative','Da modificare'])
-        element('th',title,head);
+      const table=scrollTable('Decisione per ogni colonna del file',['Colonna del file','Che cosa significa','Come verrà letta',
+        'Utilizzo','Chi può leggerla','Motivo e alternative','Da modificare'],article,'csv-columns');
       for (const leaf of plan.leaves) {
         const tr = element('tr','',table), excluded=leaf.action==='EXCLUDE';
-        element('th',leaf.field,tr);
-        const meaning=element('td',target(leaf.target),tr);
+        element('th',leaf.field,tr).scope='row';
+        const term=element('td','',tr);
+        meaning(leaf.target,term);
         const description=termFor(card,leaf.target?.propertyIri)?.descriptionIt;
-        if (description) element('p',description,meaning);
-        if (leaf.verdict !== 'FIT') element('p','Corrispondenza da verificare.',meaning);
+        if (description) element('p',description,term);
+        if (leaf.verdict !== 'FIT') element('p','Corrispondenza da verificare.',term);
         const how=element('td',reader(leaf),tr);
         if (card.vocabularyUnverified && !excluded && leaf.reader==='IDENTITY')
           element('p','Attenzione, vocabolario non ancora verificato.',how);
         element('td',use(leaf),tr);
-        element('td',excluded ? 'Nessuno' : access(leaf)+' · '+leaf.accessReason,tr);
+        element('td',excluded ? 'Nessuno' : joined(access(leaf),leaf.accessReason),tr);
         const choices = element('td',leaf.reason,tr);
-        for (const choice of leaf.alternatives) element('p',target(choice.target) + ' · ' + choice.fact,choices);
+        for (const choice of leaf.alternatives) element('p',joined(target(choice.target),choice.fact),choices);
         if (leaf.dependsOn.length) element('p','Dipende da ' + leaf.dependsOn.join(', '),choices);
         flag('FIELD',leaf.field,element('td','',tr));
       }
@@ -560,25 +590,28 @@
     if (previous) {
       element('h3','Cosa cambia rispetto alla revisione precedente?',article);
       for (const note of card.previousFeedback || []) element('p',(note.section==='FIELD'?note.target:'Osservazione')+' · '+(note.comment || 'Da verificare'),article);
-      const changes=element('table','',article), titles=element('tr','',changes);
-      for (const t of ['Voce','Prima','Adesso','Perché è cambiata','Altre voci ricontrollate']) element('th',t,titles);
+      const changes=scrollTable('Confronto con la revisione precedente',
+        ['Voce','Prima','Adesso','Perché è cambiata','Altre voci ricontrollate'],article,'csv-changes');
       function compare(name,a,b,explain) {
-        const same=JSON.stringify(a)===JSON.stringify(b);
+        const before=a?explain(a,previous):'Assente', after=b?explain(b,plan):'Rimossa';
+        const same=JSON.stringify(a)===JSON.stringify(b) && before===after;
         const row=element('tr','',changes);
-        for (const text of [name,a?explain(a):'Assente',b?explain(b):'Rimossa',
+        element('th',name,row).scope='row';
+        for (const text of [before,after,
           same?'Invariata':card.progress?.accessRevision?'Scelta di accesso nella scheda':plan.change?.answer || b?.reason || 'Nuova verifica',
           (plan.change?.recheck||[]).filter(f=>f!==name).join(', ') || '—']) element('td',text,row);
       }
-      compare('Significato della riga',previous,plan,p=>p.grain+' · '+label(p.roots.record));
+      compare('Significato della riga',previous,plan,p=>joined(p.grain,label(p.roots.record)));
       for(const [key,field,title,describe] of [
-        ['leaves','field','',l=>[target(l.target),use(l),reader(l),access(l),l.reason].join(' · ')],
-        ['groups','id','Gruppo ',g=>conditions(g)+' · '+identity(g)+' '+g.reason],
+        ['leaves','field','',l=>joined(target(l.target),use(l),reader(l),access(l),l.reason)],
+        ['groups','id','Gruppo ',(g,p)=>conditions(g,p.groups)+' · '+identity(g)+' '+g.reason],
         ['nodes','id','Collegamento ',n=>n.path.map(p=>label(p.propertyIri)+' verso '+label(p.classIri)).join(', ')],
-        ['valueMaps','valueMapRef','Tabella di valori ',m=>m.definition.entries.map(e=>e.code+' → '+label(e.conceptIri)).join(', ')]
+        ['valueMaps','valueMapRef','Tabella di valori ',m=>m.definition.entries.map(e=>e.code+' → '+label(e.concept)).join(', ')]
       ]) {
         const old=new Map(previous[key].map(v=>[v[field],v])), current=new Map(plan[key].map(v=>[v[field],v]));
         let index=0;
-        for(const id of new Set([...old.keys(),...current.keys()])) compare(title?title+(++index):id,old.get(id),current.get(id),describe);
+        for(const id of new Set([...current.keys(),...old.keys()])) compare(key==='groups' && old.size<2 && current.size<2 ? 'Righe del file' : title?title+(++index):id,
+          old.get(id),current.get(id),describe);
       }
     }
     element('p',result.status==='PASS'?'La verifica della proposta è riuscita.':'La verifica richiede un intervento.',article);
@@ -586,10 +619,10 @@
       element('p','Se approvi, OUF preparerà il caricamento con queste regole ed esclusioni. I dati saranno consultabili solo dopo i controlli e l’elaborazione.',article);
       element('p','Per correggere una scelta seleziona «Da modificare» e premi «Chiedi modifiche all’agente». Potrai esaminare la nuova proposta.',article);
     } else if(card.progress?.message) element('p',card.progress.message,article);
-    detail('Dettagli tecnici',{modello:card.rowModel,precedente:previous},article);
+    detail('Dettagli tecnici',{caricatoDa:card.reviewSnapshot.owner,modello:card.rowModel,precedente:previous},article);
   }
 
-  function accessColumns(card,article,flag,reader,target) {
+  function accessColumns(card,article,flag,reader,target,meaning) {
     const {plan,source}=card.rowModel, rows=[];
     const fields=new Map(plan.leaves.map(leaf=>[leaf.field,leaf]));
     const editable=card.columnAccess && canApprove({card});
@@ -602,7 +635,8 @@
     element('p','Proprietà pubbliche '+counts.open+' · Riservate '+counts.restricted+' · Colonne escluse '+counts.excluded+
       (counts.technical?' · Colonne a solo uso locale '+counts.technical:''),article);
     element('p','Il file originale e i collegamenti restano riservati. Aprire una proprietà ne permette la lettura pubblica secondo le regole in vigore.',article);
-    element('p','Classe del file nel catalogo dei dati (DCAT) · '+plan.roots.dataset,article);
+    element('p','Classe del file nel catalogo dei dati · '+termLabel(card,plan.roots.dataset),article);
+    termAddress(card,plan.roots.dataset,article);
     if (editable) {
       element('p','Le modifiche vengono verificate automaticamente. Solo la conferma finale autorizza il caricamento.',article);
       const warning=element('section','',article);
@@ -632,7 +666,7 @@
       const row=element('section','',article);
       row.className='csv-column';
       element('h4',field,row);
-      element('p',target(leaf.target),row);
+      meaning(leaf.target,row);
       if (local(leaf)) {
         element('p','Solo per distinguere le righe nel file corrente. Il valore originale rimane nel file riservato. '+leaf.accessReason,row);
         element('p',leaf.reason,row);
@@ -644,7 +678,7 @@
       const description=property?.descriptionIt;
       if (description) element('p',description,row);
       if (card.localKeyEnabled && leaf.target?.role==='IDENTITY') {
-        element('p','Chiave e proprietà · '+leaf.target.propertyIri,row);
+        element('p','È sia chiave sia proprietà.',row);
         if (editable && card.termVerification==='COMPLETE' && property && leaf.verdict==='FIT' && card.rowModel.result.status==='PASS') {
           element('p','Questo codice identifica la riga? Puoi confermarne il significato e pubblicarlo come proprietà, oppure mantenerlo per il solo uso locale. La visibilità resta una scelta separata.',row);
           const change=element('button','Usa solo come chiave locale',row);
@@ -673,7 +707,7 @@
       if (leaf.dependsOn.length) element('p','Dipende da '+leaf.dependsOn.join(', ')+'. Per renderla pubblica apri anche queste colonne.',row);
       if (!excluded && card.vocabularyUnverified && leaf.reader==='IDENTITY') element('p','Vocabolario non ancora verificato.',row);
       element('p',leaf.reason,row);
-      for (const choice of leaf.alternatives) element('p','Alternativa · '+target(choice.target)+' · '+choice.fact,row);
+      for (const choice of leaf.alternatives) element('p','Alternativa · '+[target(choice.target),choice.fact].filter(Boolean).join(' · '),row);
       element('p',excluded?'Nessun accesso. '+leaf.accessReason:
         (opened?'Pubblica. La proprietà sarà consultabile secondo le regole in vigore. ':
         'Riservata. Il valore verrà acquisito e sarà leggibile solo con un permesso esplicito. ')+leaf.accessReason,row);
@@ -714,12 +748,13 @@
     const label = iri => termFor(card,iri)?.labelIt || iri;
     function flag(section, target, parent) {
       if (!editable) return;
+      const name = sectionNames[section] + ' ' + targetName(card,section,target);
       const box = document.createElement('input'); box.type = 'checkbox';
       const choice = element('label','',parent); choice.append(box); element('span','Da modificare',choice);
-      box.setAttribute('aria-label','Da modificare · ' + sectionNames[section] + ' ' + target);
+      box.setAttribute('aria-label','Da modificare · ' + name);
       const comment = element('textarea','',parent); comment.maxLength = 500; comment.rows = 2;
       comment.placeholder = 'Commento facoltativo (500 caratteri)';
-      comment.setAttribute('aria-label','Commento per ' + sectionNames[section] + ' ' + target);
+      comment.setAttribute('aria-label','Commento per ' + name);
       comment.hidden = true;
       box.onchange = () => { comment.hidden = !box.checked; controls(); };
       flags.push({section,target,box,comment});
@@ -1127,7 +1162,7 @@
     element('p','Stato: ' + state,article).className = 'state';
     if (card.progress?.reviewFeedback?.length) {
       element('h3','Modifiche richieste all’agente',article);
-      for (const note of card.progress.reviewFeedback) element('p',sectionNames[note.section] + ' ' + note.target + ' · ' + (note.comment || 'segnalato senza commento'),article);
+      for (const note of card.progress.reviewFeedback) element('p',sectionNames[note.section] + ' ' + targetName(card,note.section,note.target) + ' · ' + (note.comment || 'segnalato senza commento'),article);
     }
     if (expired(card) && ["CREATED", "OPEN"].includes(card.status)) element('p', 'La richiesta è scaduta. Torna alla chat per la riconciliazione.', article);
     if (semantic) {

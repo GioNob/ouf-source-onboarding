@@ -32,7 +32,7 @@ test('execution card distinguishes services, consultation and revocation',()=>{
 test('approved card uses verified terms and offers no unsupported operations',()=>{
   const script=view('workflow-review');
   const vm=require('node:vm'), seen=[];
-  const context={semantic:false,element:(tag,t)=>seen.push(t),detail:()=>{}};
+  const context={semantic:false,element:(tag,t)=>{seen.push(t);return {setAttribute(){}};},detail:()=>{}};
   const source=script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+
     script.slice(script.indexOf('function csvReview'),script.indexOf('function reviewCard'))+
     script.slice(script.indexOf('const canComplete'),script.indexOf('const canResume'))+
@@ -59,7 +59,7 @@ test('CSV explains the ordered operations, inputs and differences without claimi
   function render(){
     const seen=[];
     require('node:vm').runInNewContext(source+';csvReview(card,{},()=>{});',
-      {card,element:(tag,t)=>seen.push(t),detail:()=>{}});
+      {card,element:(tag,t)=>{seen.push(t);return {setAttribute(){}};},detail:()=>{}});
     return seen.join(' ');
   }
   assert.doesNotMatch(render(),/originale/i);
@@ -427,4 +427,90 @@ test('changing a verified property into a local key only requests a revised plan
   assert.equal(feedback[0].target,'id_sede');
   assert.match(feedback[0].comment,/chiave locale/);
   assert.equal(model.plan.leaves[0].target.role,'IDENTITY');
+});
+
+// D-081: the card alone must be understandable to the person who approves.
+function plainCard(change=()=>{}) {
+  const script=view('workflow-review');
+  const source=script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+
+    script.slice(script.indexOf('function csvReview'),script.indexOf('const selected ='));
+  const {rounds}=structuredClone(require('../../contracts/row-qualification/csv-practice.json'));
+  const card={csvPractice:true,rowModel:rounds[1].callback.model,previousPlan:rounds[0].callback.model.plan,verifiedTerms:{},
+    reviewSnapshot:{file:{fileName:'Prova.csv'},owner:firstId},personalWarnings:{},onboardingState:'IN_REVIEW'};
+  change(card,card.rowModel.plan);
+  const nodes=[], technical=[];
+  const element=(tag,t,parent)=>{
+    const n={tag,textContent:String(t??'—'),parent,append(){},setAttribute(k,v){this[k]=v;}};
+    nodes.push(n);return n;
+  };
+  require('node:vm').runInNewContext(source+';reviewCard(card,{},[]);',{card,element,canApprove:()=>true,
+    document:{createElement:tag=>element(tag,'')},sectionNames:{FIELD:'Campo',IDENTITY:'Identità',SEMANTIC:'Riferimento semantico'},
+    detail:(_,value)=>technical.push(value)});
+  const details=n=>!!n && (n.tag==='details'?n:details(n.parent));
+  return {card,nodes,technical,details,text:nodes.filter(n=>!details(n)).map(n=>n.textContent).join(' | ')};
+}
+test('CSV card addresses its reader and keeps the account identifier in the technical details',()=>{
+  const {text,technical}=plainCard();
+  assert.match(text,/caricato da te/);
+  assert.ok(!text.includes(firstId));
+  assert.ok(JSON.stringify(technical).includes(firstId));
+});
+test('CSV card explains which rows each group covers, without internal names',()=>{
+  const one=plainCard();
+  assert.match(one.text,/Tutte le righe del file/);
+  assert.doesNotMatch(one.text,/Gruppo|senza altre condizioni/);
+  assert.ok(one.nodes.every(n=>!/ (all|grain)$/.test(n['aria-label'] ?? '')));
+  const two=plainCard((card,plan)=>{
+    card.localKeyEnabled=true;
+    plan.groups.push({...plan.groups[0],id:'codice-x',when:[{field:'titolo',in:['uno','due','']},{field:'anno',in:['2020']}]});
+  });
+  assert.match(two.text,/Gruppo 1 di 2 · Tutte le altre righe del file/);
+  assert.match(two.text,/Gruppo 2 di 2 · Righe in cui «titolo» vale «uno» o «due» oppure è vuota, e inoltre «anno» vale «2020»/);
+  assert.ok(!two.text.includes('codice-x'));
+});
+test('CSV card never leaves a separator without a value',()=>{
+  const {text}=plainCard((card,plan)=>{
+    card.verifiedTerms={[plan.roots.record]:{labelIt:'Classe verificata',descriptionIt:''}};
+    for(const leaf of plan.leaves) leaf.accessReason='';
+  });
+  assert.match(text,/Classe verificata/);
+  assert.doesNotMatch(text,/· *(\||$)|· *·/);
+});
+test('CSV card shows verified labels, with complete addresses in the details and never hidden when unverified',()=>{
+  const {card,nodes,details,text}=plainCard((card,plan)=>{
+    card.verifiedTerms={[plan.roots.record]:{labelIt:'Classe verificata'}};
+    card.previousPlan=undefined;
+  });
+  const {roots,leaves}=card.rowModel.plan;
+  const address=iri=>nodes.find(n=>n.textContent===iri && details(n));
+  assert.ok(address(roots.record) && !details(address(roots.record)).open);
+  for(const iri of [roots.dataset,leaves[0].target.propertyIri]) {
+    assert.ok(details(address(iri)).open,iri);
+    assert.ok(!text.includes(iri),iri);
+  }
+  assert.match(text,/etichetta non verificata dal registro/);
+});
+test('CSV differences tell unverified terms apart, also in value tables',()=>{
+  const {text}=plainCard((card,plan)=>{
+    plan.roots.record='urn:nuova';
+    plan.valueMaps=[{valueMapRef:'m',definition:{entries:[{code:'A',concept:'urn:concetto'}]}}];
+  });
+  for(const iri of ['urn:nuova','urn:concetto']) assert.ok(text.includes('etichetta non verificata dal registro ('+iri+')'),iri);
+});
+test('CSV tables scroll in a focusable named region with scoped headings',()=>{
+  for(const personalWarnings of [{},undefined]) {
+    const {nodes}=plainCard(card=>{card.personalWarnings=personalWarnings;});
+    const tables=nodes.filter(n=>n.tag==='table');
+    assert.equal(tables.length,personalWarnings?1:2);
+    for(const {parent:region} of tables) {
+      assert.match(region.className,/\bfield-scroll\b.*\bcsv-/);
+      assert.equal(region.tabIndex,0);
+      assert.equal(region.role,'region');
+      assert.ok(region['aria-label']);
+    }
+    assert.ok(nodes.filter(n=>n.tag==='th').every(n=>['col','row'].includes(n.scope)));
+    assert.equal(nodes.filter(n=>n.tag==='caption').length,tables.length);
+  }
+  const css=fs.readFileSync('src/main/resources/ths/workflow-review.css','utf8');
+  assert.match(css,/\.csv-changes table *{[^}]*min-width:[^}]*table-layout: *fixed/);
 });
