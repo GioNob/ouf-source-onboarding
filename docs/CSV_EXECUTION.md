@@ -89,13 +89,16 @@ Per MAPPING_READ l'adattatore locale identifica il lettore mediante il suo servi
 
 ### Permessi stabili dei servizi
 
-Le due regole CSV non comprendono questi permessi. Onboarding ne registra le capacità all'avvio con `row-model.enabled` e `row-model.v2-enabled`. La registrazione non concede nulla: ciascuno si propone e si conferma in THS **prima** dell'accensione. Senza, la pratica si ferma dopo la conferma della persona con un 403 del titolare.
+Le due regole CSV non comprendono questi permessi. Onboarding ne registra le capacità all'avvio con `row-model.enabled` e `row-model.v2-enabled`. La registrazione non concede nulla: dopo quell'avvio e **prima del primo caricamento** ciascuno si propone, anche dal chatbot, e si conferma in THS. Senza `ouf.semantic.row-model.read` si ferma già la bozza. Senza i due di Ingestion la pratica si ferma dopo la conferma della persona, con un 403 di UDP.
 
 | Servizio | Capacità | Tipo di risorsa | Attributi |
 |---|---|---|---|
 | Ingestion | `ouf.udp.lot.ingestion.head.read` | `ingestion-intake` | `module=UDP` |
 | Ingestion | `ouf.udp.lot-outcome.write` | `ingestion-intake` | `module=UDP` |
 | Onboarding | `ouf.semantic.row-model.read` | `semantic.row-model` | `module=SEMANTIC` |
+| Semantic | `ouf.onboarding.row-model.invalidate` | `source` | nessuno |
+
+L'ultimo non serve al primo caricamento. Serve al primo cambio di catalogo: senza, le bozze superate non vengono invalidate.
 
 Non aggiungere una fonte nei vincoli: i CSV nuovi resterebbero esclusi. Devono essere presenti anche `datalake.write` e `udp.candidate.write` per Ingestion e `ouf.semantic.read` per Ingestion e UDP. Ogni scope va assegnato al client del servizio nell'IAM.
 
