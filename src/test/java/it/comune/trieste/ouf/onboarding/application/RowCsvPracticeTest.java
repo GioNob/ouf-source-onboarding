@@ -448,7 +448,14 @@ class RowCsvPracticeTest {
     var swapped=pin.deepCopy().put("sourceId",UUID.randomUUID().toString());
     assertThat(RowCsvPractice.matchesPin(swapped,src,tenant,practice,asset)).isFalse();
     pin.withArray("classifications").addObject().putObject("relation").putArray("values").add("private");
-    assertThat(RowCsvPractice.technicalPin(pin).get("classifications").isEmpty()).isTrue();
+    var historical=RowCsvPractice.technicalPin(pin,false);
+    assertThat(historical.get("classifications").isEmpty()).isTrue();
+    assertThat(historical.has("accessPolicyRef")).isFalse();
+    var controlled=RowCsvPractice.technicalPin(pin,true);
+    assertThat(controlled.path("accessPolicyRef").textValue()).isEqualTo("urn:ouf:csv:access:v1");
+    controlled.remove("accessPolicyRef");
+    assertThat(controlled).isEqualTo(historical);
+    assertThat(pin.has("accessPolicyRef")).isFalse();
     assertThat(pin.get("classifications").isEmpty()).isFalse();
   }
 }

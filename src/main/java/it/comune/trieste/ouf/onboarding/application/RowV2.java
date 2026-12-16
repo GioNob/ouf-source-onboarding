@@ -26,6 +26,61 @@ final class RowV2 {
         && !leaf.path("accessReason").asText().isBlank(),"ACCESS_POLICY_REQUIRED");
   }
 
+  static final String CSV_POLICY="urn:ouf:csv:access:v1";
+  static final String DATASET="http://www.w3.org/ns/dcat#Dataset";
+  static final String RESTRICTED_REASON="Riservata per difetto.";
+  static final String OPEN_REASON="Apertura esplicita in THS.";
+  static final String INVALID_SELECTION="CSV_ACCESS_SELECTION_INVALID";
+
+  static boolean fixedCsvDataset(JsonNode model) {
+    return is(model) && "CSV".equals(model.at("/source/mode").textValue())
+        && DATASET.equals(model.at("/plan/roots/dataset").textValue());
+  }
+
+  static boolean columnPolicy(JsonNode document) {
+    if (!"CSV".equals(document.at("/source/mode").asText())) return false;
+    var leaves=document.has("plan")?document.at("/plan/leaves"):document.path("include");
+    for (var leaf:leaves) if (CSV_POLICY.equals(leaf.path("policyRef").textValue())) return true;
+    return false;
+  }
+
+  // Check all leaves, including exclusions. Only the owner's THS can originate OPEN.
+  static void csvAccess(JsonNode document,boolean proposal) {
+    var plan=document.has("plan")?document.path("plan"):document;
+    var leaves=document.has("plan")?plan.path("leaves"):plan.path("include");
+    require(columnPolicy(document),"ACCESS_POLICY_REQUIRED");
+    var opened=new HashSet<String>();
+    for (var leaf:leaves)
+      require(CSV_POLICY.equals(leaf.path("policyRef").textValue()),"ACCESS_POLICY_REQUIRED");
+    for (var leaf:leaves) {
+      String label=leaf.path("dataAccessLabel").asText("");
+      require(!Set.of("ANONYMOUS","PERSONAL","SENSITIVE").contains(label),"CSV_ACCESS_LABEL_UNSUPPORTED");
+      boolean open="OPEN".equals(label);
+      if (open && proposal) throw new SecurityException();
+      require((open || "RESTRICTED".equals(label))
+          && (open?OPEN_REASON:RESTRICTED_REASON).equals(leaf.path("accessReason").textValue()),"ACCESS_POLICY_REQUIRED");
+      if (open) {
+        require(openable(leaf),INVALID_SELECTION);
+        opened.add(leaf.path("field").asText());
+      }
+    }
+    require(DATASET.equals(plan.at("/roots/dataset").textValue()),"ROW_DATASET");
+    for (var leaf:leaves) {
+      if (leaf.has("target")) require("dataset".equals(leaf.at("/target/node").asText())
+          =="METADATA".equals(leaf.at("/target/role").asText()),"ROW_DATASET");
+      if (opened.contains(leaf.path("field").asText())) {
+        for (var dep:leaf.path("dependsOn")) require(opened.contains(dep.asText()),INVALID_SELECTION);
+        for (var input:leaf.at("/constructor/inputs"))
+          require(opened.contains(input.path("fieldName").asText()),INVALID_SELECTION);
+      }
+    }
+  }
+
+  static boolean openable(JsonNode leaf) {
+    return "INCLUDE".equals(leaf.path("action").asText()) && !leaf.at("/target/propertyIri").asText("").isBlank()
+        && !Set.of("RELATIONSHIP","LOCAL_KEY").contains(leaf.at("/target/role").asText());
+  }
+
   static void validate(JsonNode model,SourceApiSchemaV2.Layout layout,Map<String,JsonNode> leaves,
                        Set<String> included,Map<String,JsonNode> evidence,Map<String,Set<String>> codes) {
     var plan=model.get("plan");
@@ -44,10 +99,12 @@ final class RowV2 {
     }
     for (var group:plan.get("groups")) for (var condition:group.get("when"))
       require(included.contains(condition.get("field").asText()),"EXCLUDED_CONDITION");
+    boolean controlled=columnPolicy(model);
+    if (controlled) csvAccess(model,false);
     boolean fixtureIdentifier=false;
     for (var entry:leaves.entrySet()) {
       var leaf=entry.getValue();
-      access(leaf);
+      if (!controlled) access(leaf);
       String f=entry.getKey();
       var col=layout.columns.get(f);
       if ("number".equals(col.path("type").asText())) RowDecimal.validate(col);

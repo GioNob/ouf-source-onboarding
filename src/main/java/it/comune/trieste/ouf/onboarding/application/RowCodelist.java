@@ -126,6 +126,8 @@ final class RowCodelist {
     var source=basis.required("source");
     var schema="SCHEMA".equals(source.path("mode").asText());
     if (!schema) requireClassification(basis,profile);
+    boolean controlled=RowV2.columnPolicy(basis);
+    if (controlled) RowV2.csvAccess(basis,false);
     var layout=schema?SourceApiSchemaV2.layout(source.required("projection"),true):RowModel.csv(source);
     var leaves=RowModel.index(basis.at("/plan/leaves"),"field");
     var maps=RowModel.index(basis.at("/plan/valueMaps"),"valueMapRef");
@@ -142,7 +144,7 @@ final class RowCodelist {
             && RowModel.strings(leaf.required("dependsOn")).contains(desc)
             && layout.contexts.get(field).equals(layout.contexts.get(desc))
             && "string".equals(layout.columns.get(desc).path("type").asText()),"PAIR_FIELD");
-        RowV2.access(leaves.get(desc));
+        if (!controlled) RowV2.access(leaves.get(desc));
       }
       ArrayNode values;
       if (schema) {
@@ -210,12 +212,14 @@ final class RowCodelist {
     var out=JSON.createArrayNode();
     if (evidence==null || event.path("reviews").isEmpty()) return out;
     var fields=RowModel.index(bundle.get("include"),"field");
+    boolean controlled=RowV2.columnPolicy(bundle);
+    if (controlled) RowV2.csvAccess(bundle,false);
     var release=semantic.catalog(actor.tenantId());
     if (!release.catalog().equals(bundle.at("/model/catalog")) || !release.generation().equals(bundle.get("generation"))) return out;
     for (var review:event.get("reviews")) {
       var leaf=fields.get(review.get("field").asText());
       if (!leaf.has("codelist")) continue;
-      RowV2.access(leaf);
+      if (!controlled) RowV2.access(leaf);
       var values=evidence.authorized(actor,event,review,leaf.get("codelist"));
       require(values.isPresent(),"VALUE_EVIDENCE_MISSING");
       var req=request(bundle,leaf,review,values.get());

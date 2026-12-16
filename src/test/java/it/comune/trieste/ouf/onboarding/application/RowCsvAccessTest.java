@@ -1,0 +1,159 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import static org.assertj.core.api.Assertions.*;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.nio.file.*;
+import java.util.*;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+class RowCsvAccessTest {
+  static final String POLICY="urn:ouf:csv:access:v1", DATASET="http://www.w3.org/ns/dcat#Dataset";
+  final ObjectNode vector=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+  final ObjectNode basis=vector.at("/rounds/0/proposal/basis").deepCopy();
+  final ObjectNode first=(ObjectNode)basis.at("/plan/leaves/0");
+  RowCsvAccessTest() throws Exception { restrict(basis); }
+
+  static void restrict(ObjectNode model) {
+    ((ObjectNode)model.at("/plan/roots")).put("dataset",DATASET);
+    for(var leaf:model.at("/plan/leaves")) ((ObjectNode)leaf).put("policyRef",POLICY)
+        .put("dataAccessLabel","RESTRICTED").put("accessReason","Riservata per difetto.");
+  }
+  ObjectNode propose() {
+    return RowDraft.first(UUID.fromString(basis.get("analysisId").asText()),vector.get("pin"),basis.get("source"),basis,null);
+  }
+  @Test void restrictedProposalAndEvidence() {
+    assertThat(propose()).isEqualTo(basis);
+    assertThat(RowCsv.snapshot(basis,vector.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8))).isNotEmpty();
+  }
+  @Test void datasetIsNotAPublishedTerm() {
+    assertThat(new RowCsvTerms(basis,vector.get("pin")).request().get("terms").toString()).doesNotContain(DATASET);
+    ((ObjectNode)basis.at("/plan/roots")).put("dataset","urn:wrong");
+    assertThatThrownBy(this::propose).hasMessage("ROW_DATASET");
+  }
+  @ParameterizedTest
+  @CsvSource({
+      "liste,Modulo sigla voce",
+      "decimali,Modulo peso sigla titolo",
+      "attesa,Ente Modulo Punto codiceEnte gestitoDa nomeEnte presso sigla tono",
+      "composizione,Ente Modulo Punto codicePunto gestitoDa nomePunto presso sigla tono",
+      "numero,Modulo correlato peso sigla"
+  })
+  void commonCsvTermsWithAndWithoutPolicy(String example,String names) throws Exception {
+    var model=parse(Files.readAllBytes(Path.of("contracts/ouf.row-model.v2/esempi",example+".json")));
+    ((ObjectNode)model.get("source")).put("mode","CSV");
+    ((ObjectNode)model.at("/plan/roots")).put("dataset",DATASET);
+    var groups=((ObjectNode)model.get("plan")).withArray("groups");
+    groups.addObject().put("action","INCLUDE").put("classIri","urn:example:Subgroup");
+    groups.addObject().put("action","EXCLUDE").put("classIri","urn:example:Excluded");
+    var expected=JSON.createArrayNode().add("urn:example:Subgroup");
+    for (String name:names.split(" ")) expected.add("urn:fixture:prisma:"+name);
+    if ("attesa".equals(example) || "composizione".equals(example))
+      expected.add("urn:fixture:toni:blu").add("urn:fixture:toni:mappa").add("urn:fixture:toni:rosso");
+    if ("liste".equals(example)) expected.add("urn:ns:dcterms:identifier");
+    var controlled=model.deepCopy();
+    restrict(controlled);
+    for (var document:List.of(controlled,model)) {
+      var terms=new RowCsvTerms(document,vector.get("pin")).request().get("terms");
+      assertThat(terms).as("%s policy=%s",example,RowV2.columnPolicy(document)).isEqualTo(expected);
+    }
+  }
+
+  @Test void staticCsvSchemaAndV1StillRequestTheDataset() {
+    ObjectNode model=vector.at("/rounds/0/callback/model").deepCopy();
+    ((ObjectNode)model.at("/plan/roots")).put("dataset",DATASET);
+    var pin=vector.get("pin");
+    ObjectNode staticPin=pin.deepCopy();
+    staticPin.remove("practiceRef");
+    var dataset=model.at("/plan/roots/dataset");
+    assertThat(new RowCsvTerms(model,staticPin).request().get("terms")).contains(dataset);
+    model.put("contract","ouf.row-model.v1");
+    assertThat(new RowCsvTerms(model,pin).request().get("terms")).contains(dataset);
+    model.put("contract",RowV2.CONTRACT);
+    ((ObjectNode)model.get("source")).put("mode","SCHEMA");
+    assertThat(new RowCsvTerms(model,pin).request().get("terms")).contains(dataset);
+  }
+
+  @Test void noOpenFromMcpEvenWithTheRightReason() {
+    first.put("dataAccessLabel","OPEN").put("accessReason","Apertura esplicita in THS.");
+    assertThatThrownBy(this::propose).isInstanceOf(SecurityException.class);
+  }
+  @Test void unsupportedEvenIfExcludedAndNoPartialPolicy() {
+    var last=(ObjectNode)basis.at("/plan/leaves").get(basis.at("/plan/leaves").size()-1);
+    last.put("action","EXCLUDE");
+    for(String label:List.of("PERSONAL","SENSITIVE","ANONYMOUS")) {
+      last.put("dataAccessLabel",label);
+      assertThatThrownBy(this::propose).hasMessage("CSV_ACCESS_LABEL_UNSUPPORTED");
+    }
+    last.remove("policyRef");
+    assertThatThrownBy(this::propose).hasMessage("ACCESS_POLICY_REQUIRED");
+  }
+  RowCsvAccess.Command selection(List<Integer> open,List<Integer> checked) {
+    return new RowCsvAccess.Command(hash(basis),4,UUID.randomUUID(),open,checked);
+  }
+
+  @Test void contract129BeforeDatasetReplacement() throws Exception {
+    var model=(ObjectNode)parse(Files.readAllBytes(Path.of("contracts/ouf.row-model.v2/casi-riferimento/esclusione.json"))).get("model");
+    var original=RowDraft.basis(model).put("revision",1);
+    restrict(original);
+    var mixed=RowCsvAccess.revise(original,selection(List.of(1),List.of()),JSON.createObjectNode());
+    assertThat(mixed.at("/plan/leaves/1/dataAccessLabel").asText()).isEqualTo("OPEN");
+    assertThat(mixed.at("/plan/leaves/2/dataAccessLabel").asText()).isEqualTo("RESTRICTED");
+    assertThatThrownBy(()->RowCsvAccess.revise(original,selection(List.of(2),List.of()),JSON.createObjectNode()))
+        .hasMessage("CSV_ACCESS_SELECTION_INVALID");
+    var closed=RowCsvAccess.revise(mixed,selection(List.of(),List.of()),JSON.createObjectNode());
+    assertThat(closed.get("plan")).isEqualTo(original.get("plan"));
+    assertThat(closed.path("revision").asInt()).isEqualTo(3);
+    assertThat(hash(original.get("source"))).isEqualTo("sha256:b48a88b339fb9df8481c3bd35834ee7626735b8905dbcb8007e912656739bf30");
+    // Only the historical hash oracle uses the former root.
+    for (var b:List.of(original,mixed)) ((ObjectNode)b.at("/plan/roots")).put("dataset","urn:ns:dcat:Dataset");
+    assertThat(hash(original.get("plan"))).isEqualTo("sha256:ca45c0a0979b7d856453be22d7895828f3de47cdc99302aaf5d27e2a3571c7b9");
+    assertThat(hash(original)).isEqualTo("sha256:6bdfb36a9cea1e1747dc04a34393ad78c226865e46dbb57a4a976a6b47f83b29");
+    assertThat(hash(mixed.get("plan"))).isEqualTo("sha256:ddb294e47ee81a9a54a39cb4840a2b60480ff48ef7f772976965a2d524871441");
+    assertThat(hash(mixed)).isEqualTo("sha256:48107e16a2c5287532fd2135b563a9767726f0be789483ad1f5f13a704c12124");
+  }
+
+  @Test void closedCommandAndPersonalCheck() {
+    var body=JSON.createObjectNode().put("configurationHash",hash(basis)).put("expectedVersion",4)
+        .put("commandKey",UUID.randomUUID().toString());
+    var warning=JSON.createObjectNode().put("titolo","Recapito");
+    for (var list:List.of(List.of(1,1),List.of(1,0),List.of(-1),List.of("1"),List.of(1.0))) {
+      body.set("openOrdinals",JSON.valueToTree(list));
+      assertThatThrownBy(()->RowCsvAccess.parseCommand(JSON.writeValueAsBytes(body),null)).hasMessage(RowV2.INVALID_SELECTION);
+    }
+    body.putArray("openOrdinals").add(1);
+    var bytes=body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    assertThatThrownBy(()->RowCsvAccess.revise(basis,RowCsvAccess.parseCommand(bytes,null),warning)).hasMessage(RowCsvAccess.PERSONAL);
+    var valid=RowCsvAccess.parseCommand(bytes,"1");
+    assertThat(RowCsvAccess.revise(basis,valid,warning).at("/plan/leaves/1/dataAccessLabel").asText()).isEqualTo("OPEN");
+    ((ObjectNode)basis.at("/plan/leaves/1")).putArray("dependsOn").add("sigla");
+    assertThatThrownBy(()->RowCsvAccess.revise(basis,valid,warning)).hasMessage(RowV2.INVALID_SELECTION);
+    body.put("unexpected",true);
+    assertThatThrownBy(()->RowCsvAccess.parseCommand(JSON.writeValueAsBytes(body),null)).hasMessage(RowV2.INVALID_SELECTION);
+    assertThatThrownBy(()->RowCsvAccess.parseCommand(new byte[16385],null)).hasMessage(RowV2.INVALID_SELECTION);
+  }
+
+  @Test void signalsNeverReturnValues() {
+    for (String value:List.of("utente@example.invalid","RSSMRA80A01H501U","IT60X0542811101000000123456","Mario Rossi","+39 333 1234567"))
+      assertThat(RowCsvAccess.warning("campo",List.of(value).iterator())).isNotBlank().doesNotContain(value);
+    assertThat(RowCsvAccess.warning("codiceFiscale",Collections.emptyIterator())).isNotBlank();
+    assertThat(RowCsvAccess.warning("titolo",List.of("Luce","Ombra").iterator())).isNull();
+  }
+
+  @Test void onlyAnActualAccessChangeDropsThePreviousCorrection() {
+    ObjectNode corrected=vector.at("/rounds/1/proposal/basis").deepCopy();
+    restrict(corrected);
+    var empty=JSON.createObjectNode();
+    assertThat(RowCsvAccess.revise(corrected,selection(List.of(),List.of()),empty)).isSameAs(corrected);
+    var third=RowCsvAccess.revise(corrected,selection(List.of(1),List.of()),empty);
+    assertThat(third.path("revision").asInt()).isEqualTo(3);
+    assertThat(third.path("plan").has("change")).isFalse();
+    assertThat(corrected.at("/plan/change/previousRevision").asInt()).isOne();
+  }
+
+  @Test void accessTransition() {
+    RowCsvPractice.Phase.IN_REVIEW.check(RowCsvPractice.Phase.VERIFYING);
+  }
+}

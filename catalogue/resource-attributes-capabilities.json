@@ -19,7 +19,7 @@
     "ouf.managed-source.onboarding.review.prepare": ["onboardingVersionId"],
     "ouf.managed-source.preview": ["dataAccessLabel"],
     "ouf.object-storage.content.read": [],
-    "ouf.onboarding.configuration.read": ["module", "onboardingVersionId", "sourceRef"],
+    "ouf.onboarding.configuration.read": ["dataAccessLabel", "field", "jobRef", "module", "onboardingVersionId", "propertyIri", "revisionRef", "sourceRef"],
     "ouf.onboarding.configuration.write": ["onboardingVersionId"],
     "ouf.onboarding.lot-grant.request": [],
     "ouf.onboarding.quarantine.read": [],
@@ -86,6 +86,15 @@
     "source.field.mapping.configure": [],
     "source.mapping.initialize": [],
     "source.mapping.read": [],
-    "source.relationship.mapping.list": []
+    "source.relationship.mapping.list": [],
+    "urban.object.search": ["dataAccessLabel", "jobRef", "propertyIri", "revisionRef", "sourceRef"],
+    "urban.object.read": ["dataAccessLabel", "jobRef", "propertyIri", "revisionRef", "sourceRef"],
+    "urban.object.history.read": ["dataAccessLabel", "jobRef", "propertyIri", "revisionRef", "sourceRef"],
+    "urban.geometry.read": ["dataAccessLabel", "jobRef", "propertyIri", "revisionRef", "sourceRef"],
+    "urban.relationship.read": ["dataAccessLabel", "jobRef", "relationIri", "sourceRef"],
+    "lineage.object.read": ["dataAccessLabel", "jobRef", "propertyIri", "revisionRef", "sourceRef"],
+    "lineage.property.read": ["dataAccessLabel", "jobRef", "propertyIri", "revisionRef", "sourceRef"],
+    "lineage.source.read": ["dataAccessLabel", "propertyIri", "sourceRef"],
+    "lineage.raw.read": ["dataAccessLabel", "propertyIri", "sourceRef"]
   }
 }

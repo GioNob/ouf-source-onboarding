@@ -849,9 +849,30 @@ public class ManagedOnboardingReviewService {
     }
     return id;
   }
+  public Map<String,Object> humanAccess(PrincipalContext p,UUID challenge,RowCsvAccess.Command command) {
+    UUID id=csvReview(p,challenge);
+    if (id==null) throw new SecurityException();
+    try { return csv.access(p,challenge,id,command); }
+    catch (IllegalArgumentException invalid) {
+      if (RowV2.INVALID_SELECTION.equals(invalid.getMessage()) || RowCsvAccess.PERSONAL.equals(invalid.getMessage()))
+        throw new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+            org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,invalid.getMessage(),invalid.getMessage());
+      throw invalid;
+    }
+  }
+
+  /** Only the card read after CSV resolution and authorization uses CSV error handling. */
+  public static final class CsvCardFailure extends RuntimeException {
+    private CsvCardFailure(RuntimeException cause) { super("CSV card read failed",cause); }
+    @Override public RuntimeException getCause() { return (RuntimeException)super.getCause(); }
+  }
+
   public Map<String,Object> humanCard(PrincipalContext p,UUID challenge){
     UUID id=csvReview(p,challenge);
-    if (id!=null) return csv.card(p,challenge,id);
+    if (id!=null) {
+      try { return csv.card(p,challenge,id); }
+      catch (RuntimeException failure) { throw new CsvCardFailure(failure); }
+    }
     var checked=humanReview(p,challenge);
     var prior=onboarding.version((String)checked.get("source_id"),(UUID)checked.get("onboarding_version_id"));
     if(Set.of("IN_REVIEW","APPROVED").contains(prior.get("state")))

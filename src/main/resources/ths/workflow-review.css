@@ -22,3 +22,15 @@
 
 .schema-comparison { width: 100%; table-layout: fixed; }
 .schema-comparison th, .schema-comparison td { overflow-wrap: anywhere; vertical-align: top; }
+.csv-column { border-top: 1px solid #b6cbbd; padding: 1rem 0; }
+.csv-column h4 { margin: 0; font-size: 1.12rem; }
+.csv-column p, .csv-column label { margin: .55rem 0; }
+.csv-column label { width: fit-content; padding: .35rem; cursor: pointer; }
+.csv-column label:focus-within { outline: 3px solid #176b50; border-radius: .25rem; }
+.csv-column input { width: 1.15rem; height: 1.15rem; vertical-align: middle; }
+.csv-columns:focus-visible, .csv-changes:focus-visible { outline: 2px solid #176b50; }
+.csv-columns table { min-width: 64rem; table-layout: fixed; }
+.csv-changes table { min-width: 54rem; table-layout: fixed; }
+.csv-columns th, .csv-columns td, .csv-changes th, .csv-changes td { vertical-align: top; }
+.csv-changes th:first-child, .csv-changes th:last-child { width: 16%; }
+.csv-changes th:nth-child(4) { width: 18%; }

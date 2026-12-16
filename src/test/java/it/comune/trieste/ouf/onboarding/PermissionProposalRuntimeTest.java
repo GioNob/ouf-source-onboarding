@@ -587,6 +587,30 @@ class PermissionProposalRuntimeTest {
   assertThat(db.sql("select count(*) from ouf_authorization.permission_proposal").query(Long.class).single()).isEqualTo(1);
  }
 
+ // The chatbot cannot select a revision. A registered capability enters ACTIVE with its
+ // first one, as for roles, and only after the confirmation in THS.
+ @Test void directGrantOfANewRegisteredCapabilityUsesItsFirstRevision()throws Exception{
+  String id="fixture.service.lot.write";
+  var grant=new Grant("fixture-service-lot",id,proposer.tenantId(),null,"fixture-service",null,now.minusSeconds(5),now.plusSeconds(3600));
+  var change=new PermissionProposalService.Change("UPSERT",grant.grantId(),grant,"Permesso stabile di servizio",null,Map.of());
+  delegatedPost("propose",PermissionProposalService.PROPOSE,change).andExpect(status().isConflict())
+      .andExpect(jsonPath("$.code").value("AUTH_CAPABILITY_UNREGISTERED"));
+  var descriptor=new CapabilityDescriptor(id,"COMMAND",id,Set.of(PrincipalContext.ActorType.SERVICE));
+  admin.register("fixture",descriptor,actor(root));
+  var base=registry.load("permissions",1);
+  var receipt=proposals.propose(proposer,change,"new-capability");
+  var explicit=new PermissionProposalService.Change("UPSERT",grant.grantId(),grant,change.reason(),null,Map.of(id,1L));
+  for(var replay:List.of(change,explicit))
+   assertThat(proposals.propose(proposer,replay,"new-capability").proposalId()).isEqualTo(receipt.proposalId());
+  assertThat(registry.active().orElseThrow().version()).isEqualTo(1);
+  var card=proposals.card(root,receipt.proposalId());
+  assertThat(json.writeValueAsString(card)).contains(id);
+  proposals.decide(root,receipt.proposalId(),receipt.revision(),new PermissionProposalService.Confirmation(card.proposedHash()),true);
+  var active=registry.load("permissions",2);
+  assertThat(active.capabilities()).contains(descriptor).hasSize(base.capabilities().size()+1);
+  assertThat(active.grants()).contains(grant).hasSize(base.grants().size()+1);
+ }
+
  @Test void proposalRejectsDuplicateCapabilityRevisionKeys()throws Exception{
   var change=change();
   var arguments=(com.fasterxml.jackson.databind.node.ObjectNode)json.valueToTree(change);

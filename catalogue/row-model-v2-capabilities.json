@@ -284,5 +284,38 @@
         "SERVICE"
       ]
     }
+  },
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "ouf.udp.lot-outcome.write",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.udp.lot-outcome.write",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "ouf.udp.lot.ingestion.head.read",
+      "operation": "READ",
+      "requiredScope": "ouf.udp.lot.ingestion.head.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "semantic",
+    "descriptor": {
+      "capabilityId": "ouf.semantic.row-model.read",
+      "operation": "READ",
+      "requiredScope": "ouf.semantic.row-model.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
   }
 ]

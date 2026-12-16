@@ -92,6 +92,55 @@ class RowCsvExecutionTest {
     return out;
   }
 
+  @Test void compiledRelationIsRestrictedEvenForAnOpenProperty() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var model=(ObjectNode)v.at("/rounds/1/callback/model");
+    RowCsvAccessTest.restrict(model);
+    ((ObjectNode)model.at("/plan/leaves/1")).put("dataAccessLabel","OPEN").put("accessReason",RowV2.OPEN_REASON);
+    ((ObjectNode)model.at("/plan/leaves/1/target")).put("node","detail");
+    var node=((ObjectNode)model.get("plan")).withArray("nodes").addObject()
+        .put("id","detail").put("parent","record").put("portion","").put("reason","Dettaglio");
+    node.putArray("evidenceRefs").add("file");
+    node.putArray("path").addObject().put("propertyIri","urn:link").put("direction","FORWARD")
+        .put("classIri",model.at("/plan/roots/record").asText()).put("optionalKey",false).putArray("key");
+    ((ObjectNode)v.at("/terms/terms/3")).put("semanticId","urn:link").put("artifactType","RELATIONSHIP");
+    ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
+    var check=compile(v,v.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    var edge=(ObjectNode)check.at("/publication/dataAccessPolicies/2");
+    assertThat(edge.path("scope").asText()).isEqualTo("RELATIONSHIP");
+    assertThat(edge.path("target").asText()).isEqualTo("urn:link");
+    assertThat(edge.path("label").asText()).isEqualTo("RESTRICTED");
+    edge.put("label","OPEN");
+    assertThatThrownBy(()->RowPublication.executionPins(check.get("publication"),check.get("mapping"),
+        v.at("/rounds/1/callback/manifest"))).hasMessage("ROW_EXECUTION_PINS");
+  }
+
+  @Test void accessIsBoundToEachProperty() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var model=(ObjectNode)v.at("/rounds/1/callback/model");
+    RowCsvAccessTest.restrict(model);
+    ((ObjectNode)model.at("/plan/leaves/1")).put("dataAccessLabel","OPEN").put("accessReason","Apertura esplicita in THS.");
+    ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
+    ((com.fasterxml.jackson.databind.node.ArrayNode)v.at("/terms/terms")).remove(3);
+    var candidate=compile(v,v.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    var publication=candidate.get("publication");
+    var policies=publication.path("dataAccessPolicies");
+    assertThat(policies.size()).isEqualTo(2);
+    assertThat(policies.at("/0/label").asText()).isEqualTo("RESTRICTED");
+    assertThat(policies.at("/1/label").asText()).isEqualTo("OPEN");
+    var mapping=(ObjectNode)candidate.get("mapping");
+    var manifest=v.at("/rounds/1/callback/manifest");
+    var links=(com.fasterxml.jackson.databind.node.ArrayNode)policies;
+    links.add(((ObjectNode)policies.get(0)).deepCopy());
+    assertThatThrownBy(()->RowPublication.executionPins(publication,mapping,manifest)).hasMessage("ROW_EXECUTION_PINS");
+    links.remove(2);
+    RowPublication.executionPins(publication,mapping,manifest);
+    ((ObjectNode)policies.get(0)).put("label","OPEN");
+    ((ObjectNode)policies.get(1)).put("label","RESTRICTED");
+    assertThatThrownBy(()->RowPublication.executionPins(publication,candidate.get("mapping"),v.at("/rounds/1/callback/manifest")))
+        .hasMessage("ROW_EXECUTION_PINS");
+  }
+
   private static ObjectNode compile(ObjectNode v,byte[] raw) {
     var pin=v.get("pin");
     ObjectNode model=(ObjectNode)v.at("/rounds/1/callback/model");
@@ -241,9 +290,13 @@ class RowCsvExecutionTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"VALUE_MAP_V1","VALUE_MAP_V2"})
-  void publishedMap(String reader) throws Exception {
+  @org.junit.jupiter.params.provider.CsvSource({"VALUE_MAP_V1,false","VALUE_MAP_V2,false","VALUE_MAP_V1,true","VALUE_MAP_V2,true"})
+  void publishedMap(String reader,boolean controlled) throws Exception {
     var v=mapFixture(reader);
+    if(controlled) {
+      RowCsvAccessTest.restrict((ObjectNode)v.at("/rounds/0/proposal/basis"));
+      RowCsvAccessTest.restrict((ObjectNode)v.at("/rounds/1/callback/model"));
+    }
     var plan=(ObjectNode)v.at("/rounds/1/callback/model/plan");
     ((ObjectNode)v.at("/rounds/0/proposal/basis/plan")).set("valueMaps",plan.get("valueMaps").deepCopy());
     proposal(v).setAll((ObjectNode)plan.at("/leaves/1"));
@@ -256,6 +309,11 @@ class RowCsvExecutionTest {
     assertThat(check.at("/mapping/include/1/reader").textValue()).isEqualTo(reader);
     assertThat(pub.at("/semanticMapping/propertyMappings/1/transform").textValue()).isEqualTo(reader);
     assertThat(pub.at("/semanticMapping/propertyMappings/1/valueMapRef")).isEqualTo(map.get("valueMapRef"));
+    if(controlled) {
+      assertThat(check.at("/mapping/include/1/dataAccessLabel").asText()).isEqualTo("RESTRICTED");
+      assertThat(pub.at("/dataAccessPolicies/1/label").asText()).isEqualTo("RESTRICTED");
+      assertThat(pub.at("/extractionProfile/runtime/udp/materialization/properties/1/accessLabel").asText()).isEqualTo("RESTRICTED");
+    }
     var bindings=RowModel.index(pub.get("semanticReferenceBindings"),"semanticId");
     assertThat(bindings).containsKeys("urn:fixture:toni:blu","urn:fixture:toni:rosso","urn:fixture:toni:mappa");
     map.properties().forEach(e->assertThat(bindings.get("urn:fixture:toni:mappa").get(e.getKey())).isEqualTo(e.getValue()));
@@ -418,7 +476,8 @@ class RowCsvExecutionTest {
   @org.junit.jupiter.params.provider.ValueSource(strings={"TEXT_JOIN_V1","POINT_FROM_LAT_LON_V1"})
   void constructorInputsAndNativeTypes(String kind) throws Exception {
     var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
-    var leaf=(ObjectNode)v.at("/rounds/1/callback/model/plan/leaves/1");
+    var model=(ObjectNode)v.at("/rounds/1/callback/model");
+    var leaf=(ObjectNode)model.at("/plan/leaves/1");
     boolean point=kind.startsWith("POINT");
     var spec=constructor(leaf,kind);
     proposal(v).putArray("dependsOn").add("sigla");
@@ -426,7 +485,8 @@ class RowCsvExecutionTest {
     verifyProposal(v);
     ((ObjectNode)proposal(v).at("/constructor/inputs/1")).put("reader","GEOJSON_V1");
     assertThatThrownBy(()->verifyProposal(v)).hasMessage("CSV_NATIVE_READER");
-    var check=compilePlan(v,point?"sigla;titolo\n13.8;45,6\n":v.get("csv").asText());
+    String csv=point?"sigla;titolo\n13.8;45,6\n":v.get("csv").asText();
+    var check=compilePlan(v,csv);
     assertThat(check.at("/mapping/include/1/constructor")).isEqualTo(spec);
     var udp=check.at("/publication/extractionProfile/runtime/udp");
     assertThat(udp.at("/materialization/properties/1/datatype").asText()).isEqualTo(datatype(point?"geometry":"string"));
@@ -434,7 +494,35 @@ class RowCsvExecutionTest {
       assertThat(udp.at("/spatial/geometry/sourceField")).isEqualTo(leaf.at("/target/propertyIri"));
       assertThat(udp.at("/spatial/geometry/canonicalSrid").intValue()).isEqualTo(4326);
       assertThat(udp.at("/spatial/geometry/crsPolicy/sourceAxisOrder").asText()).isEqualTo("XY");
+      RowCsvAccessTest.restrict(model);
+      var restricted=compilePlan(v,csv);
+      var geometry=(ObjectNode)restricted.at("/publication/extractionProfile/runtime/udp/spatial/geometry");
+      assertThat(geometry.path("accessLabel").asText()).isEqualTo("RESTRICTED");
+      geometry.put("accessLabel","OPEN");
+      assertThatThrownBy(()->RowPublication.executionPins(restricted.get("publication"),restricted.get("mapping"),
+          v.at("/rounds/1/callback/manifest"))).hasMessage("ROW_EXECUTION_PINS");
     }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={true,false})
+  void metadataUsesTheFixedDatasetAndAnOrdinaryProperty(boolean controlled) throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var model=(ObjectNode)v.at("/rounds/1/callback/model");
+    if (controlled) RowCsvAccessTest.restrict(model);
+    else ((ObjectNode)model.at("/plan/roots")).put("dataset",RowV2.DATASET);
+    ((ObjectNode)model.at("/plan/leaves/1/target")).put("node","dataset").put("role","METADATA");
+    ((com.fasterxml.jackson.databind.node.ArrayNode)v.at("/terms/terms")).remove(3);
+    ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
+    var check=compile(v,v.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    assertThat(check.at("/mapping/projections").size()).isEqualTo(2);
+    var projections=RowModel.index(check.at("/mapping/projections"),"node");
+    var type=check.at("/mapping/scope/typeCode").asText();
+    assertThat(projections.get("record").path("typeCode").asText()).isEqualTo(type);
+    assertThat(projections.get("dataset").path("typeCode").asText()).isEqualTo(type+(controlled?"_DATASET":"_1"));
+    assertThat(projections.get("dataset").path("resolutionStrategy").asText()).isEqualTo("SOURCE");
+    assertThat(check.at("/publication/semanticReferenceBindings").findValuesAsText("semanticId")).doesNotContain(RowV2.DATASET);
+    assertThat(check.at("/mapping/include/1/dataAccessLabel").asText()).isEqualTo(controlled?"RESTRICTED":"OPEN");
   }
 
   @Test void installTooLargeEvenWhenCheckFits() throws Exception {
@@ -495,7 +583,8 @@ class RowCsvExecutionTest {
     var actual=canonical(produce());
     if(Boolean.getBoolean("writeCsvVector")) Files.writeString(path,actual+"\n");
     var v=parse(Files.readAllBytes(path));
-    assertThat(canonical(v)).isEqualTo(actual);
+    // The disabled options must preserve the complete historical wire document.
+    assertThat(Files.readString(path).stripTrailing()).isEqualTo(actual);
     assertThat(v.at("/preflight").size()).isEqualTo(14);
     assertThat(hash(v.get("check"))).isEqualTo(v.at("/preflight/candidateHash").asText());
     assertThat(v.at("/check/asset").size()).isEqualTo(4);
@@ -584,6 +673,23 @@ class RowCsvExecutionTest {
     for(String owner:List.of("onboarding","authorization")) {
       var scope="ouf."+owner+".ingestion-decision.read";
       assertThat(catalogue.findValuesAsText("capabilityId")).containsOnlyOnce(scope);
+    }
+  }
+
+  // The owners authorize these against the active policy. The CSV rules do not grant
+  // them: each workload keeps its own grant, which needs a registered capability.
+  @Test void standingServiceCapabilitiesAreRegisteredForTheCurrentPolicy() throws Exception {
+    var catalogue=JSON.readTree(Files.readAllBytes(Path.of("catalogue/row-model-v2-capabilities.json")));
+    for(var expected:Map.of("ouf.udp.lot-outcome.write","COMMAND","ouf.udp.lot.ingestion.head.read","READ",
+        RowSemantic.READ,"READ").entrySet()) {
+      var found=new ArrayList<com.fasterxml.jackson.databind.JsonNode>();
+      for(var entry:catalogue) if(expected.getKey().equals(entry.at("/descriptor/capabilityId").asText())) found.add(entry);
+      assertThat(found).as(expected.getKey()).singleElement().satisfies(entry->{
+        assertThat(entry.path("ownerRef").asText()).isEqualTo(expected.getKey().split("\\.")[1]);
+        assertThat(entry.at("/descriptor/operation").asText()).isEqualTo(expected.getValue());
+        assertThat(entry.at("/descriptor/requiredScope").asText()).isEqualTo(expected.getKey());
+        assertThat(entry.at("/descriptor/allowedActors")).isEqualTo(JSON.createArrayNode().add("SERVICE"));
+      });
     }
   }
 

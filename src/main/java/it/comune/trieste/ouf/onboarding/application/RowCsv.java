@@ -83,10 +83,16 @@ final class RowCsv {
   }
 
   static void keys(JsonNode basis,JsonNode columns) {
-    classify(basis,columns,true);
+    keys(basis,columns,false);
   }
 
-  private static ArrayNode classify(JsonNode basis,JsonNode columns,boolean verifyKeys) {
+  static void keys(JsonNode basis,JsonNode columns,boolean enabled) {
+    boolean local=enabled && RowLocalKey.present(basis);
+    if (local) RowLocalKey.plan(basis);
+    classify(basis,columns,true,local);
+  }
+
+  private static ArrayNode classify(JsonNode basis,JsonNode columns,boolean verifyKeys,boolean local) {
     var ordered=JSON.createArrayNode();
     var leaves=RowModel.index(basis.at("/plan/leaves"),"field");
     var groups=RowModel.index(basis.at("/plan/groups"),"id");
@@ -128,8 +134,8 @@ final class RowCsv {
       for (var field:key) {
         var leaf=leaves.get(field.asText());
         require(leaf!=null && columns.has(field.asText()) && "record".equals(leaf.at("/target/node").asText())
-            && "IDENTITY".equals(leaf.at("/target/role").asText())
-            && !leaf.at("/target/propertyIri").asText().isBlank(),"RECORD_KEY");
+            && (local && RowLocalKey.technical(leaf)
+                || "IDENTITY".equals(leaf.at("/target/role").asText()) && !leaf.at("/target/propertyIri").asText().isBlank()),"RECORD_KEY");
       }
       var rows=assigned.getOrDefault(group,List.of());
       // Test the full ordered tuple and every maximal proper non-empty subset.
@@ -158,6 +164,10 @@ final class RowCsv {
   record Frozen(ObjectNode columns,ObjectNode asset) {}
 
   static Frozen freeze(JsonNode basis,byte[] bytes) {
+    return freeze(basis,bytes,null);
+  }
+
+  static Frozen freeze(JsonNode basis,byte[] bytes,ObjectNode warnings) {
     var src=basis.required("source");
     require(RowV2.is(basis) && "CSV".equals(src.path("mode").asText())
         && "table:0".equals(src.at("/unitProfileRef/unitRef").asText()),"VALUE_EVIDENCE_MISSING");
@@ -171,8 +181,10 @@ final class RowCsv {
     asset.set("unitProfileRef",src.required("unitProfileRef"));
     asset.set("fileHash",observed.required("fileHash"));
     var hashes=asset.putArray("rowHashes");
+    boolean controlled=RowV2.columnPolicy(basis);
+    if (controlled) RowV2.csvAccess(basis,false);
     for (var leaf:basis.at("/plan/leaves")) {
-      RowV2.access(leaf);
+      if (!controlled) RowV2.access(leaf);
       var field=leaf.required("field").asText();
       require(counts.put(field,JSON.createObjectNode())==null,"CSV_HEADER");
       if ("INCLUDE".equals(leaf.path("action").asText())) columns.putArray(field);
@@ -208,6 +220,10 @@ final class RowCsv {
         require(rows==observed.required("rowCount").asLong(),"CSV_COUNTS");
         for (var field:counts.keySet()) {
           var freq=counts.get(field);
+          if (warnings!=null) {
+            var reason=RowCsvAccess.warning(field,freq.fieldNames());
+            if (reason!=null) warnings.put(field,reason);
+          }
           var expected=stats.required(field);
           long missing=rows;
           for (var n:freq) missing-=n.asLong();
@@ -215,7 +231,7 @@ final class RowCsv {
               && hash(freq).equals(expected.required("frequenciesHash").asText()),"CSV_FREQUENCIES");
         }
       }
-      asset.set("rowGroups",classify(basis,columns,false));
+      asset.set("rowGroups",classify(basis,columns,false,false));
       return new Frozen(columns,asset);
     } catch (IOException|UncheckedIOException|java.security.NoSuchAlgorithmException e) {
       throw new IllegalArgumentException("VALUE_EVIDENCE_MISSING");
@@ -234,8 +250,10 @@ final class RowCsv {
     int end=(int)Math.min(count,offset+(long)Math.min(limit,512));
     var page=JSON.createObjectNode().put("profileHash",digest).put("offset",offset);
     var slice=page.putObject("columns");
+    boolean controlled=RowV2.columnPolicy(basis);
+    if (controlled) RowV2.csvAccess(basis,false);
     for (var leaf:basis.at("/plan/leaves")) if ("INCLUDE".equals(leaf.path("action").asText())) {
-      RowV2.access(leaf);
+      if (!controlled) RowV2.access(leaf);
       var f=leaf.path("field").asText();
       var cells=columns.required(f);
       require(cells.isArray() && cells.size()==count,"VALUE_EVIDENCE_MISSING");

@@ -337,6 +337,15 @@ public class RowModelApi {
   @ExceptionHandler(IllegalArgumentException.class)
   ResponseEntity<?> invalid(IllegalArgumentException e) {
     String code = e.getMessage();
+    if (e instanceof RowCsvPractice.InvalidPlan) {
+      String message=switch(code) {
+        case "CSV_RECORD_PROPERTY_REQUIRED" -> "Occorre ancora verificare che cosa rappresentano le righe e quali informazioni possono essere pubblicate.";
+        case "CSV_LOCAL_KEY_USAGE" -> "Verifica quali colonne distinguono le righe. Non usare il codice locale per calcoli o collegamenti.";
+        default -> "Correggi la chiave locale e mantienila riservata, senza assegnarle una proprietà.";
+      };
+      return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())
+          .body(Map.of("code",code,"next",SourceApiNext.blocked(code,"AGENT",List.of(),message)));
+    }
     if ("Il vocabolario non è ancora verificato. Mantieni il valore originale della colonna.".equals(code))
       return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).cacheControl(CacheControl.noStore())
           .body(Map.of("code","CSV_VOCABULARY_UNVERIFIED","next",

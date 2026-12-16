@@ -159,11 +159,15 @@ final class RowCsvExecution {
       if(pair!=null && instant(pair.get("grant"),"expiresAt").isBefore(deadline))
         deadline=instant(pair.get("grant"),"expiresAt");
       if(waiting) {
-        String message="Un servizio è temporaneamente indisponibile. Il controllo riprenderà automaticamente.";
-        out.put("message",message);
-        poll.put("userMessage",message);
+        // While rows are processed a long internal wait is normal, and UDP can end it early.
+        boolean processing="EXECUTING".equals(state) || "PROMOTING".equals(state);
+        if(!processing) {
+          String message="Un servizio è temporaneamente indisponibile. Il controllo riprenderà automaticamente.";
+          out.put("message",message);
+          poll.put("userMessage",message);
+        }
         long seconds=Duration.between(Instant.now(),((java.sql.Timestamp)row.get("next_at")).toInstant()).toSeconds();
-        poll.put("pollAfterSeconds",Math.max(5,Math.min(seconds,900)));
+        poll.put("pollAfterSeconds",Math.max(5,Math.min(seconds,processing?60:900)));
       }
       poll.put("deadline",deadline.toString());
       out.put("next",poll);
@@ -204,10 +208,11 @@ final class RowCsvExecution {
       process(w);
     } catch(RuntimeException failure) {
       var delay=RowCsvPractice.retryDelay(failure);
-      int base=new int[]{5,15,60,300,900}[Math.min(4,w.attempt-1)];
+      // Only failures of this phase: the total of past passes would turn a first wait into the longest one.
+      int base=new int[]{5,15,60,300,900}[Math.min(4,(int)w.row.get("failures"))];
       long wait=delay==null?0:Math.max(delay.toSeconds(),base+java.util.concurrent.ThreadLocalRandom.current().nextInt(base/5+1));
       db.sql("""
-          update ouf_onboarding.csv_execution set fence=null,lease_until=null,
+          update ouf_onboarding.csv_execution set fence=null,lease_until=null,failures=failures+1,
             incident=case when :stop then 'INTERVENTION' when attempts>=128 or
               clock_timestamp()+make_interval(secs=>:wait)>=started_at+interval '24 hours' then 'BUDGET' end,
             next_at=clock_timestamp()+make_interval(secs=>:wait)
@@ -231,8 +236,10 @@ final class RowCsvExecution {
     return route;
   }
 
+  boolean localKeyEnabled() { return practice!=null && practice.localKeyEnabled(); }
+
   ObjectNode compile(RowCsvCompiler.Approval approval,byte[] raw) {
-    var candidate=RowCsvCompiler.compile(compiler,approval,raw);
+    var candidate=RowCsvCompiler.compile(compiler,approval,raw,localKeyEnabled());
     envelopes.measure(approval.practice(),approval.model().at("/source/sourceId").asText(),approval.practice(),1,
         candidate.at("/publication/checksum").asText(),canonical(candidate.get("publication"))).requireFits();
     return candidate;
@@ -261,7 +268,7 @@ final class RowCsvExecution {
 
   private void transition(Work w,RowCsvFlow event,String extra,Map<String,Object> params) {
     require(event.from.equals(w.phase),"CSV_PHASE");
-    require(db.sql("update ouf_onboarding.csv_execution set phase=:next,lease_until=null,fence=null,next_at=clock_timestamp()"+extra+
+    require(db.sql("update ouf_onboarding.csv_execution set phase=:next,lease_until=null,fence=null,failures=0,next_at=clock_timestamp()"+extra+
         " where practice_id=:id and fence=:f and phase=:phase and lease_until>clock_timestamp() and incident is null")
         .param("id",w.id).param("f",w.fence).param("phase",w.phase).param("next",event.to).params(params).update()==1,"CSV_FENCE");
   }

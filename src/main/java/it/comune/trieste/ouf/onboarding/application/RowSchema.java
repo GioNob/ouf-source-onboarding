@@ -13,6 +13,36 @@ final class RowSchema {
   static final RowSchema BUNDLE = new RowSchema("ouf.mapping-bundle.v1");
   static final RowSchema OUTCOME = new RowSchema("ouf.lot-outcome.v1");
   private static final RowSchema NEXT = new RowSchema("contract-next-step-v1.json");
+  // The two grammars share logical IDs. Load the extension only on the enabled path.
+  private static final class Local {
+    static final RowSchema MODEL=new RowSchema("ouf.row-model.v2.csv-key-128");
+    static final RowSchema BUNDLE=new RowSchema("ouf.mapping-bundle.v1.csv-key-128");
+  }
+
+  private static void local(Runnable check) {
+    try { check.run(); }
+    catch (Violation failure) { throw new IllegalArgumentException(RowLocalKey.INVALID); }
+  }
+
+  static void localLeaf(JsonNode leaf) { local(()->Local.MODEL.part("leaf",leaf)); }
+
+  static void csvPlan(JsonNode model,boolean enabled) {
+    if (enabled && RowLocalKey.present(model)) {
+      RowLocalKey.plan(model);
+      local(()->Local.MODEL.part("plan",model.get("plan")));
+    } else V2.part("plan",model.get("plan"));
+  }
+
+  static void csvModel(JsonNode model,boolean enabled) {
+    if (enabled && RowV2.is(model)) local(()->Local.MODEL.verify(model));
+    else validate(model);
+  }
+
+  static void csvBundle(JsonNode mapping,boolean enabled) {
+    if (enabled) local(()->Local.BUNDLE.verify(mapping));
+    else BUNDLE.verify(mapping);
+  }
+
   private final JsonNode root;
   private static final Map<String,Pattern> PATTERNS = new java.util.concurrent.ConcurrentHashMap<>();
 

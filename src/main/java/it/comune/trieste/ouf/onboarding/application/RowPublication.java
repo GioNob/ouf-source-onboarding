@@ -352,6 +352,10 @@ class RowPublication {
   }
 
   static void executionPins(JsonNode publication,JsonNode mapping,JsonNode manifest) {
+    executionPins(publication,mapping,manifest,false);
+  }
+
+  static void executionPins(JsonNode publication,JsonNode mapping,JsonNode manifest,boolean enabled) {
     var runtime=publication.at("/extractionProfile/runtime");
     var execution=runtime.path("execution");
     var adapter=execution.path("adapterProfileRef").asText();
@@ -376,6 +380,13 @@ class RowPublication {
     } else require("adapter://managed-tabular/1".equals(adapter)
         && "INTERNAL_MANAGED_CSV".equals(execution.path("acquisitionMode").asText())
         && "managed-tabular-v1".equals(execution.path("adapterId").asText()),"ROW_EXECUTION_PINS");
+    if (RowV2.columnPolicy(mapping)) {
+      boolean local=enabled && RowLocalKey.present(mapping);
+      if(local) validateExtraction(publication,mapping,runtime.path("udp"));
+      try { accessPins(publication,mapping,runtime.path("udp"),local); }
+      catch (IllegalArgumentException invalid) { throw new IllegalArgumentException("ROW_EXECUTION_PINS"); }
+      return;
+    }
     var properties=RowModel.index(runtime.at("/udp/materialization/properties"),"propertyIri");
     var expected=new HashSet<String>();
     for (var leaf:mapping.required("include")) {
@@ -395,6 +406,75 @@ class RowPublication {
             && Set.of("OPEN","ANONYMOUS").contains(policy.path("label").asText())) count++;
       require(count==1,"ROW_EXECUTION_PINS");
     }
+  }
+
+  // CHECK from the managed CSV compiler. Generic publication keeps its own projection contract.
+  private static void validateExtraction(JsonNode publication,JsonNode mapping,JsonNode udp) {
+    final String error="ROW_EXECUTION_PINS";
+    var resolution=udp.path("resolution");
+    require(resolution.size()==4 && "SOURCE".equals(resolution.path("strategyId").textValue())
+        && "1".equals(resolution.path("strategyVersion").textValue())
+        && mapping.required("authorityPolicyRef").equals(resolution.get("policyRef"))
+        && mapping.at("/roots/record").equals(resolution.get("canonicalType")),RowLocalKey.RESOLUTION);
+    require("FULL_SNAPSHOT".equals(mapping.path("changeRepresentationProfile").textValue())
+        && "FULL_SNAPSHOT".equals(publication.at("/changeRepresentationProfile/mode").textValue())
+        && "CSV".equals(mapping.at("/source/mode").textValue())
+        && mapping.at("/source/unitProfileRef").equals(publication.at("/extractionProfile/selection/unitProfileRef"))
+        && JSON.createArrayNode().add("$managedRowOrdinal").equals(publication.at("/sourceObjectIdentityPolicy/sourceFields")),error);
+    var fields=JSON.createArrayNode();
+    var expected=JSON.createArrayNode();
+    var iris=new HashSet<String>();
+    for(var leaf:mapping.required("include")) {
+      fields.add(leaf.required("field"));
+      if(RowLocalKey.technical(leaf)) continue;
+      String iri=leaf.at("/target/propertyIri").asText();
+      require(!iri.isBlank() && iris.add(iri),error);
+      expected.addObject().put("sourceField",leaf.path("field").asText())
+          .put("targetPropertyIri",iri).put("transform",leaf.path("reader").asText());
+    }
+    var projection=publication.at("/extractionProfile/projection");
+    require(projection.size()==1 && fields.equals(projection.get(mapping.at("/scope/typeCode").asText())),error);
+    require(expected.equals(publication.at("/semanticMapping/propertyMappings")),RowLocalKey.MATERIALIZED);
+    for(var property:udp.at("/materialization/properties"))
+      require(iris.contains(property.path("propertyIri").textValue()),RowLocalKey.MATERIALIZED);
+    for(var policy:publication.path("dataAccessPolicies")) if("PROPERTY".equals(policy.path("scope").textValue()))
+      require(iris.contains(policy.path("target").textValue()),RowLocalKey.MATERIALIZED);
+  }
+
+  private static void accessPins(JsonNode publication,JsonNode mapping,JsonNode udp,boolean local) {
+    final String error="ROW_EXECUTION_PINS";
+    RowV2.csvAccess(mapping,false);
+    var properties=RowModel.index(udp.at("/materialization/properties"),"propertyIri");
+    var policies=new HashMap<List<String>,String>();
+    for (var policy:publication.required("dataAccessPolicies")) {
+      var key=List.of(policy.path("scope").asText(),policy.path("target").asText());
+      require(policies.put(key,policy.path("label").asText())==null,error);
+    }
+    var seen=new HashSet<String>();
+    String geometry=null;
+    for (var leaf:mapping.required("include")) {
+      if(local && RowLocalKey.technical(leaf)) continue;
+      String iri=leaf.at("/target/propertyIri").asText(), label=leaf.required("dataAccessLabel").asText();
+      var rule=properties.get(iri);
+      require(seen.add(iri) && rule!=null && iri.equals(rule.path("sourceField").asText())
+          && !rule.path("datatype").asText().isBlank() && label.equals(rule.path("accessLabel").asText())
+          && label.equals(policies.remove(List.of("PROPERTY",iri)))
+          && RowModel.strings(rule.required("authorityOrder")).contains(mapping.at("/scope/sourceId").asText()),error);
+      boolean point="POINT_FROM_LAT_LON_V1".equals(leaf.at("/constructor/constructorId").asText());
+      require(point==ValueReader.DATATYPES.get("geometry").equals(rule.path("datatype").asText()),error);
+      if (point) {
+        require(geometry==null && iri.equals(udp.at("/spatial/geometry/sourceField").asText())
+            && label.equals(udp.at("/spatial/geometry/accessLabel").asText()),error);
+        geometry=iri;
+      }
+    }
+    require(properties.keySet().equals(seen) && (geometry==null)==udp.at("/spatial/geometry").isMissingNode(),error);
+    var links=new HashSet<String>();
+    for (var node:mapping.required("nodes")) for (var edge:node.required("path")) {
+      String iri=edge.required("propertyIri").asText();
+      if (links.add(iri)) require("RESTRICTED".equals(policies.remove(List.of("RELATIONSHIP",iri))),error);
+    }
+    require(policies.isEmpty(),error);
   }
 
   static ObjectNode envelope(JsonNode nativeDoc,JsonNode artifact,JsonNode model,JsonNode manifest,

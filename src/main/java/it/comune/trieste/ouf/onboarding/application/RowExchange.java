@@ -113,7 +113,8 @@ public class RowExchange {
         b.required("configurationHash").asText(),b.required("configRevision").longValue(),b.required("generation").asText(),
         b.at("/source/sourceSchemaRef").asText(),b.required("authorityPolicyRef").asText(),
         b.required("changeRepresentationProfile").asText(),b.required("projections"));
-    MappingBundleCompiler.verify(b,m,document(row,"manifest"),pins);
+    boolean local=csv!=null && csv.localKeyEnabled() && RowLocalKey.present(m) && csvExecution(tenant,source);
+    MappingBundleCompiler.verify(b,m,document(row,"manifest"),pins,local);
     // The audit transaction may have overlapped the withdrawal commit.
     if (db.sql("""
         select exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=:ref)
@@ -237,14 +238,22 @@ public class RowExchange {
   private Set<String> permitted(PrincipalContext actor,JsonNode bundle,JsonNode event) {
     var allowed=new HashSet<String>();
     String source=bundle.at("/scope/sourceId").asText();
+    boolean controlled=RowV2.columnPolicy(bundle);
+    if (controlled) RowV2.csvAccess(bundle,false);
     for (var leaf:bundle.get("include")) {
-      RowV2.access(leaf);
+      if (!controlled) RowV2.access(leaf);
       var field=leaf.path("field").asText();
-      var resource=new ResourceContext("published-configuration",source,tenant,null,Map.of(
+      var attributes=new HashMap<>(Map.of(
           "module","ONBOARDING","sourceRef",source,"field",field,"purpose","THS_REVIEW",
           "period",leaf.at("/codelist/period").asText(),"dataAccessLabel",leaf.required("dataAccessLabel").asText(),
           "analysisId",bundle.at("/model/analysisId").asText(),"lotId",event.at("/lot/lotId").asText(),
           "ingestionRunId",event.at("/lot/ingestionRunId").asText()));
+      if (controlled) {
+        if (!RowLocalKey.technical(leaf)) attributes.put("propertyIri",leaf.at("/target/propertyIri").asText());
+        attributes.put("revisionRef",bundle.at("/model/revision").asText());
+        attributes.put("jobRef",event.at("/lot/ingestionRunId").asText());
+      }
+      var resource=new ResourceContext("published-configuration",source,tenant,null,attributes);
       if (grants.authorizeActive(actor,resource,READ,"READ",Instant.now()).allowed()) allowed.add(field);
     }
     boolean changed;
@@ -253,6 +262,19 @@ public class RowExchange {
       for (var leaf:bundle.get("include"))
         if (!allowed.containsAll(RowModel.strings(leaf.required("dependsOn")))) changed|=allowed.remove(leaf.get("field").asText());
     } while (changed);
+    return allowed;
+  }
+
+  Set<String> filterReport(PrincipalContext p,JsonNode bundle,JsonNode event,ObjectNode report) {
+    var allowed=permitted(p,bundle,event);
+    boolean full=allowed.size()==bundle.get("include").size();
+    if (full) {
+      for (String k:List.of("rows","represented","duplicateRows","excluded","blocks","results")) report.set(k,event.get(k));
+    } else report.put("assessmentUnavailable",true);
+    for (String key:List.of("anomalies","measures","reviews")) {
+      var array=report.putArray(key);
+      for (var item:event.get(key)) if (allowed.contains(item.path("field").asText())) array.add(item);
+    }
     return allowed;
   }
 
@@ -270,34 +292,28 @@ public class RowExchange {
     LotOutcome.validate(event,bundle);
     var report=JSON.createObjectNode().put("status",event.path("status").asText())
         .put("conflict",Boolean.TRUE.equals(row.get("conflict")));
-    var allowed=permitted(p,bundle,event);
-    boolean full=allowed.size()==bundle.get("include").size();
-    if (full) {
-      for (String k:List.of("rows","represented","duplicateRows","excluded","blocks","results")) report.set(k,event.get(k));
-    } else report.put("assessmentUnavailable",true);
-    for (String key:List.of("anomalies","measures","reviews")) {
-      var array=report.putArray(key);
-      for (var item:event.get(key)) if (allowed.contains(item.path("field").asText())) array.add(item);
-    }
+    var allowed=filterReport(p,bundle,event,report);
     report.set("revision",bundle.at("/model/revision"));
     report.set("configRevision",bundle.get("configRevision"));
     report.set("verification",bundle.get("verification"));
-    if (!report.get("conflict").asBoolean()) {
-      try {
-        var authorized=event.deepCopy();
-        authorized.set("reviews",report.get("reviews"));
-        // Grant26 carries no reviewLots/reviewFields. The execution rule cannot release distinct values.
-        if(access!=null && access.practice((String)row.get("source_id")) && !authorized.path("reviews").isEmpty())
-          throw new IllegalArgumentException("VALUE_EVIDENCE_MISSING");
-        var proposals=RowCodelist.proposals(p,authorized,bundle,gateway,semantic);
-        report.set("proposals",proposals);
-        if (proposals.size()<authorized.path("reviews").size()) report.put("assessmentUnavailable",true);
-      } catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure | IllegalArgumentException unavailable) {
-        report.put("assessmentUnavailable",true);
-      }
-    }
+    if (!report.get("conflict").asBoolean()) addProposals(p,(String)row.get("source_id"),bundle,event,report);
     resolve(p,(String)row.get("bundle_ref"),READ,true);
     if (!permitted(p,bundle,event).containsAll(allowed)) throw new SecurityException();
     return report;
+  }
+
+  void addProposals(PrincipalContext p,String source,JsonNode bundle,ObjectNode event,ObjectNode report) {
+    try {
+      var authorized=event.deepCopy();
+      authorized.set("reviews",report.get("reviews"));
+      // Grant26 carries no reviewLots/reviewFields. The execution rule cannot release distinct values.
+      if (access!=null && access.practice(source) && !authorized.path("reviews").isEmpty())
+        throw new IllegalArgumentException("VALUE_EVIDENCE_MISSING");
+      var proposals=RowCodelist.proposals(p,authorized,bundle,gateway,semantic);
+      report.set("proposals",proposals);
+      if (proposals.size()<authorized.path("reviews").size()) report.put("assessmentUnavailable",true);
+    } catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure | IllegalArgumentException unavailable) {
+      report.put("assessmentUnavailable",true);
+    }
   }
 }

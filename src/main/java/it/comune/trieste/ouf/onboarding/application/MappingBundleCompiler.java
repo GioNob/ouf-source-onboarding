@@ -12,8 +12,14 @@ final class MappingBundleCompiler {
                      JsonNode projections) {}
 
   static ObjectNode compile(JsonNode model,JsonNode manifest,Publication p) {
+    return compile(model,manifest,p,false);
+  }
+
+  static ObjectNode compile(JsonNode model,JsonNode manifest,Publication p,boolean enabled) {
     require(RowV2.is(model),"ROW_CONTRACT");
-    RowModel.validate(model,manifest);
+    boolean local=enabled && RowLocalKey.present(model);
+    RowModel.validate(model,manifest,local);
+    if(local) require("FULL_SNAPSHOT".equals(p.changeRepresentationProfile),"ROW_EXECUTION_PINS");
     var result=model.required("result");
     var source=model.required("source");
     var plan=model.required("plan");
@@ -66,7 +72,7 @@ final class MappingBundleCompiler {
     checks.putArray("warn").add("REQUIRED").add("TYPE").add("FORMAT").add("ENUM").add("UNRESOLVED_CODE");
     checks.putArray("blockScope").add("INCOMPATIBLE_DRIFT").add("UNUSABLE_IDENTITY");
     b.put("bundleHash",hash(b));
-    RowSchema.BUNDLE.verify(b);
+    RowSchema.csvBundle(b,local);
     return b.deepCopy();
   }
 
@@ -81,10 +87,14 @@ final class MappingBundleCompiler {
   }
 
   static void verify(JsonNode bundle,JsonNode model,JsonNode manifest,Publication p) {
-    RowSchema.BUNDLE.verify(bundle);
+    verify(bundle,model,manifest,p,false);
+  }
+
+  static void verify(JsonNode bundle,JsonNode model,JsonNode manifest,Publication p,boolean enabled) {
+    RowSchema.csvBundle(bundle,enabled && RowLocalKey.present(model));
     ObjectNode unsigned=bundle.deepCopy();
     var digest=unsigned.remove("bundleHash");
     require(hash(unsigned).equals(digest.textValue()),"BUNDLE_HASH");
-    require(compile(model,manifest,p).equals(bundle),"MODEL_PROJECTION");
+    require(compile(model,manifest,p,enabled).equals(bundle),"MODEL_PROJECTION");
   }
 }

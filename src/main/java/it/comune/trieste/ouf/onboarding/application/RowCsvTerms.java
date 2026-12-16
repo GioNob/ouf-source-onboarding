@@ -11,17 +11,28 @@ public final class RowCsvTerms {
   private final JsonNode pin;
 
   public RowCsvTerms(JsonNode model,JsonNode pin) {
+    this(model,pin,false);
+  }
+
+  RowCsvTerms(JsonNode model,JsonNode pin,boolean enabled) {
     this.pin=pin;
+    if (enabled && RowLocalKey.present(model)) RowLocalKey.plan(model);
     require(pin.required("catalog").equals(model.get("catalog")) && pin.path("generation").isTextual(),"ROW_RELEASE");
     var plan=model.required("plan");
-    for (var root:plan.required("roots")) add(root,"CLASS");
+    if (RowV2.columnPolicy(model))
+      require(RowV2.DATASET.equals(plan.at("/roots/dataset").textValue()),"ROW_DATASET");
+    // Only the governed practice pin identifies a dynamic CSV.
+    if (RowV2.fixedCsvDataset(model) && !pin.path("practiceRef").asText("").isBlank()) {
+      add(plan.at("/roots/record"),"CLASS");
+    } else for (var root:plan.required("roots")) add(root,"CLASS");
     for (var group:plan.required("groups"))
       if ("INCLUDE".equals(group.path("action").asText())) add(group.required("classIri"),"CLASS");
     for (var node:plan.required("nodes")) for (var step:node.required("path")) {
       add(step.required("propertyIri"),"LINK");
       add(step.required("classIri"),"CLASS");
     }
-    for (var leaf:plan.required("leaves")) if ("INCLUDE".equals(leaf.path("action").asText())) {
+    for (var leaf:plan.required("leaves")) if ("INCLUDE".equals(leaf.path("action").asText())
+        && !(enabled && RowLocalKey.technical(leaf))) {
       if (RowV2.is(model) && "CSV".equals(model.at("/source/mode").asText())
           && "LIST".equals(leaf.at("/nativeList/kind").asText())
           && RowV2.LIST_IDENTIFIER.equals(leaf.at("/target/propertyIri").asText())) continue;

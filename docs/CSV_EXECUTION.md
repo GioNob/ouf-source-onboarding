@@ -50,7 +50,7 @@ Dopo INSTALL la testa descrive l’ultima promozione. La base vergine ha sequenz
 
 ## Ripresa e autorità
 
-Durante un’attesa transitoria la pratica conserva l’ultimo stato verificato e il passo POLL. Il worker prenota una pratica alla volta per tenant con lease di 90 secondi. Il limite complessivo è di 128 prenotazioni e 24 ore dalla conferma, comprese le fasi riuscite. Le attese usano 5, 15, 60, 300 e 900 secondi più fino al 20% e rispettano Retry-After. Le consegne degli eventi mantengono le code V62–V63, i loro identificativi, il lookup e le ricevute. Il trasporto avvia le richieste CSV sotto controllo della fonte e della politica e attende la risposta dopo il rilascio dei blocchi. Un veto, una deriva o un errore sconosciuto impedisce la ripresa automatica. Il riavvio conserva l'incidente e il budget. Il rinnovo HUMAN delle code esistenti non rinnova il budget di csv_execution.
+Durante un’attesa transitoria la pratica conserva l’ultimo stato verificato e il passo POLL. Il worker prenota una pratica alla volta per tenant con lease di 90 secondi. Il limite complessivo è di 128 prenotazioni e 24 ore dalla conferma, comprese le fasi riuscite. Le attese usano 5, 15, 60, 300 e 900 secondi più fino al 20% e rispettano Retry-After. In EXECUTING e PROMOTING la scheda indica `next.pollAfterSeconds` di al più 60 secondi, perché la persona veda l'avanzamento senza attendere il worker. In PROMOTING la conferma PROMOTE chiesta da UDP anticipa il controllo successivo a 5 secondi, anche durante un’attesa già prevista: prova che il servizio ha ripreso a rispondere. Le consegne degli eventi mantengono le code V62–V63, i loro identificativi, il lookup e le ricevute. Il trasporto avvia le richieste CSV sotto controllo della fonte e della politica e attende la risposta dopo il rilascio dei blocchi. Un veto, una deriva o un errore sconosciuto impedisce la ripresa automatica. Il riavvio conserva l'incidente e il budget. Il rinnovo HUMAN delle code esistenti non rinnova il budget di csv_execution.
 
 Servono gli interruttori row-model.enabled, row-model.v2-enabled e row-control.enabled di Onboarding, il tenant coerente con runtime-publications.tenant-id, i client ingestion-client e udp-client, il profilo CSV già richiesto dalla bozza e row-model.csv-environment. Le opzioni periodiche restano spente. La verifica mTLS in ingresso di RowAuthorityApi usa il pin configurato in row-control.periodic-gateway-sha256 anche con i due interruttori periodici spenti.
 
@@ -86,6 +86,21 @@ Esempio sintetico del campo `change` per il servizio di proposta permessi, senza
 La proposta seleziona un modello chiuso. Authorization ricompila i 25 grant alla conferma, verifica la versione di base e l'impronta e pubblica con la normale decisione HUMAN. Per revocare si propone `REVOKE` con lo stesso `grantId`, il motivo e senza `grant`. Le pubblicazioni ordinarie non possono aggiungere, cambiare o rimuovere i membri. La valutazione conserva tutti i DENY applicabili e accetta solo il gruppo completo. Una nuova versione della policy invalida il vincolo congelato e richiede riesame. La conferma della revisione non riapre una sessione esaurita.
 
 Per MAPPING_READ l'adattatore locale identifica il lettore mediante il suo service principal configurato e il grant della policy attiva, verifica la pratica approvata, le revoche e il ritiro. La revisione è quella della policy. Non importa ruoli HUMAN né attesta lo stato di un account in un IAM remoto. Le richieste HTTP devono anche superare le verifiche JWT e Gateway. Per revoche IAM occorrono il client dedicato, lo scope e il pin già previsti da `ouf.authorization.row-control.revocation-*` e un evento corrispondente al grant del lettore. Non è previsto un accesso ai distinti con CSV26.
+
+### Permessi stabili dei servizi
+
+Le due regole CSV non comprendono questi permessi. Onboarding ne registra le capacità all'avvio con `row-model.enabled` e `row-model.v2-enabled`. La registrazione non concede nulla: dopo quell'avvio e **prima del primo caricamento** ciascuno si propone, anche dal chatbot, e si conferma in THS. Senza `ouf.semantic.row-model.read` si ferma già la bozza. Senza i due di Ingestion la pratica si ferma dopo la conferma della persona, con un 403 di UDP.
+
+| Servizio | Capacità | Tipo di risorsa | Attributi |
+|---|---|---|---|
+| Ingestion | `ouf.udp.lot.ingestion.head.read` | `ingestion-intake` | `module=UDP` |
+| Ingestion | `ouf.udp.lot-outcome.write` | `ingestion-intake` | `module=UDP` |
+| Onboarding | `ouf.semantic.row-model.read` | `semantic.row-model` | `module=SEMANTIC` |
+| Semantic | `ouf.onboarding.row-model.invalidate` | `source` | nessuno |
+
+L'ultimo non serve al primo caricamento. Serve al primo cambio di catalogo: senza, le bozze superate non vengono invalidate.
+
+Non aggiungere una fonte nei vincoli: i CSV nuovi resterebbero esclusi. Devono essere presenti anche `datalake.write` e `udp.candidate.write` per Ingestion e `ouf.semantic.read` per Ingestion e UDP. Ogni scope va assegnato al client del servizio nell'IAM.
 
 ### Configurazione per Deploy
 

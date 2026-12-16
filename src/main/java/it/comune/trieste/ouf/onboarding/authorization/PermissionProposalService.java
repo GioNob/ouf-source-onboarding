@@ -114,13 +114,17 @@ public class PermissionProposalService {
   var active=new HashMap<String,Long>();
   for(var c:base.capabilities())active.put(c.capabilityId(),c.descriptorRevision());
   selected.entrySet().removeIf(entry->entry.getValue()==1
-      && active.getOrDefault(entry.getKey(),roleChange(change)?1L:0L)==1);
+      && active.getOrDefault(entry.getKey(),1L)==1);
   return new Change(change.operation(),change.grantId(),change.grant(),change.reason(),change.roleCatalogue(),selected);
  }
  private List<CapabilityDescriptor> selectDescriptors(Change change,List<CapabilityDescriptor> active){
-  if(change.capabilityRevisions().isEmpty())return active;
+  // A new capability defaults to v1, as for roles and the CSV rules, which add their own.
+  String fresh=csvChange(change)||change.grant()==null?null:change.grant().capabilityId();
+  boolean add=fresh!=null&&active.stream().noneMatch(c->c.capabilityId().equals(fresh));
+  if(change.capabilityRevisions().isEmpty()&&!add)return active;
   var selected=new LinkedHashMap<String,CapabilityDescriptor>();
   for(var descriptor:active)selected.put(descriptor.capabilityId(),descriptor);
+  if(add&&!change.capabilityRevisions().containsKey(fresh))selected.put(fresh,descriptors.require(fresh,1));
   new TreeMap<>(change.capabilityRevisions()).forEach((id,revision)->selected.put(id,descriptors.require(id,revision)));
   return List.copyOf(selected.values());
  }

@@ -17,10 +17,40 @@ const encode = value => {
 };
 const H = x => 'sha256:' + createHash('sha256').update(encode(x)).digest('hex');
 const inventory = load('impronte');
-const paths = readdirSync(root,{recursive:true}).map(f => f.replaceAll('\\','/'))
-    .filter(f => f.endsWith('.json') && f !== 'impronte.json');
-assert.deepEqual(paths.sort(), Object.keys(inventory).sort());
+const paths = Object.keys(inventory);
+const extension = Object.entries(load('csv-130/impronte')).map(([name,digest]) =>
+  [name.endsWith('.schema.json') ? name : 'csv-130/'+name, digest]);
+const files = readdirSync(root,{recursive:true}).map(f => f.replaceAll('\\','/')).filter(f => f.endsWith('.json'));
+assert.deepEqual(files.sort(), ['impronte.json','csv-130/impronte.json',...paths,...extension.map(([path])=>path)].sort());
+for (const [path,digest] of extension) {
+  assert.equal('sha256:'+createHash('sha256').update(readFileSync(root+path)).digest('hex'),digest,path);
+}
 for (const path of paths) assert.equal(H(JSON.parse(read(root+path))),inventory[path],path);
+
+test('CSV 128 · impronte degli esempi v2 e consegne di entrambe le revisioni', () => {
+  const examples = {
+    '128-01-local': '8aae90a47bc896e4b208cf6dc76a7c850aae7898197fa8e254fae291759e5992',
+    '128-02-composite': '00f6c3279391f0f5ef97563fefec84cdb144820611a3912d01275ab39548beee',
+    '128-03-property': '6c5f7f0bc67aa32a66eb083925bdd72269eae342df7e8a26c15cff988c612443'
+  };
+  const manifest = load('csv-130/impronte');
+  for (const [name,digest] of Object.entries(examples)) {
+    assert.equal(manifest[name+'.json'], 'sha256:'+digest, name);
+    const vector = load('csv-130/'+name);
+    for (const revision of [1,2]) {
+      const {handoffs,hashes,K} = vector['revision'+revision];
+      const items = handoffs.map(h=>h.item).sort((a,b)=>a.handoffId.localeCompare(b.handoffId));
+      assert.equal(H(items), hashes.handoffsHash);
+      assert.equal(handoffs[0].item.payloadHash, hashes.payloadHash);
+      assert.equal(handoffs[0].item.sourceObjectId, K);
+      for (const {lot,item,payload} of handoffs) {
+        assert.equal(lot.revision, revision);
+        assert.equal(H(payload), item.payloadHash);
+        assert.equal(payload.sourceIdentity.sourceObjectId, item.sourceObjectId);
+      }
+    }
+  }
+});
 
 test('S → O · manifest, profili, basi e regole congelate', () => {
   for (const path of paths.filter(f => f.startsWith('casi-riferimento/'))) {

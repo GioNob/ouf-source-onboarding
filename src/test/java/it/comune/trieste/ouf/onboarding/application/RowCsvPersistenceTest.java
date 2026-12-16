@@ -38,6 +38,8 @@ class RowCsvPersistenceTest {
 
   @AfterEach void restoreExecution() {
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"execution",configured);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"columnAccess",false);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"localKey",false);
   }
   @Autowired SourceApiRecovery recovery;
   @MockitoBean ManagedFileStagingStore store;
@@ -62,6 +64,7 @@ class RowCsvPersistenceTest {
   private RowSemantic.Release release;
 
   @BeforeEach void profileAndOpen(TestInfo info) throws Exception {
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"columnAccess",info.getTags().contains("columnAccess"));
     vector=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
     var bytes=vector.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8);
     var template=vector.at("/rounds/0/proposal/basis/source");
@@ -133,7 +136,7 @@ class RowCsvPersistenceTest {
     });
     when(semantic.terms(eq(tenant),any())).thenAnswer(call->{
       ObjectNode request=call.getArgument(1);
-      var selection=new RowCsvTerms(callback(0).get("model"),pin);
+      var selection=new RowCsvTerms(callback(0).get("model"),pin,csv.localKeyEnabled());
       assertThat(request).isEqualTo(selection.request());
       return vector.get("terms").deepCopy();
     });
@@ -157,6 +160,223 @@ class RowCsvPersistenceTest {
     model.set("result",result);
     body.set("model",model);
     return body;
+  }
+
+  private final PrincipalContext human=new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,
+      null,"acr","issuer","audience",user.scopes());
+
+  private Map<String,Object> controlledCard() {
+    RowCsvAccessTest.restrict((ObjectNode)vector.at("/rounds/0/proposal/basis"));
+    var terms=(com.fasterxml.jackson.databind.node.ArrayNode)vector.at("/terms/terms");
+    terms.remove(3);
+    if(csv.localKeyEnabled()) terms.remove(1);
+    when(semantic.assess(eq(tenant),any())).thenAnswer(call->{
+      ObjectNode request=call.getArgument(1);
+      int version=request.required("expectedVersion").intValue();
+      var body=callback(0).put("expectedVersion",version);
+      ObjectNode model=request.get("basis").deepCopy();
+      var result=(ObjectNode)body.at("/model/result");
+      result.set("binding",RowModel.binding(model));
+      model.set("result",result);
+      body.set("model",model);
+      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,version,hash(source),0,2);
+      if (RowLocalKey.present(model)) {
+        var missing=body.deepCopy();
+        var rules=(com.fasterxml.jackson.databind.node.ArrayNode)missing.at("/model/result/rules");
+        rules.removeIf(rule->"RECORD_CLASS".equals(rule.path("code").asText()));
+        assertThatThrownBy(()->csv.attest(()->worker(RowModelService.ATTEST),scope,version,missing))
+            .hasMessage("SEMANTIC_REQUIRED");
+        assertThat(db.sql("select count(*) from ouf_onboarding.csv_receipt where practice_id=:p and revision=:r")
+            .param("p",scope.practiceRef()).param("r",model.required("revision").intValue())
+            .query(Integer.class).single()).isZero();
+      }
+      var e=csv.attest(()->worker(RowModelService.ATTEST),scope,version,body);
+      return JSON.createObjectNode().put("state",e.state()).put("version",e.version()).put("receiptRef",e.id().toString());
+    });
+    var proposal=proposal(0);
+    csv.propose(()->user,scope,1,proposal);
+    var binding=new RowModelBinding(RowV2.CONTRACT,proposal.get("batchId").asText(),scope.analysisId().toString());
+    var command=new Prepare(id,scope.practiceRef(),3,UUID.randomUUID().toString(),null,null,
+        SourceUnitProfiles.Reference.parse(pin.get("unitProfileRef")),binding);
+    var review=csv.prepare(user,command,hash(JSON.valueToTree(command)));
+    assertThat(review).doesNotContainKey("accessRevision");
+    assertThat(csv.card(human,(UUID)review.get("challengeId"),scope.practiceRef()))
+        .containsEntry("columnAccess",true).containsKey("personalWarnings");
+    return review;
+  }
+
+  private RowCsvAccess.Command selection(Map<String,Object> card,List<Integer> open) {
+    return new RowCsvAccess.Command((String)card.get("configurationHash"),(int)card.get("version"),
+        UUID.randomUUID(),open,List.of());
+  }
+
+  @Test @Tag("columnAccess") void pinKeepsCreationPolicyWhenDisabled() {
+    assertThat(pin.path("accessPolicyRef").textValue()).isEqualTo("urn:ouf:csv:access:v1");
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"columnAccess",false);
+    assertThat(csv.pin(mcp(),()->user,profile,1)).isEqualTo(pin);
+  }
+
+  @Test void historicalPinStaysUnchangedWhenEnabled() {
+    assertThat(pin.has("accessPolicyRef")).isFalse();
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"columnAccess",true);
+    assertThat(csv.pin(mcp(),()->user,profile,1)).isEqualTo(pin);
+  }
+
+  @Test @Tag("columnAccess") void firstProposalCannotOmitEveryPolicy() {
+    var p=proposal(0);
+    for (var leaf:p.at("/basis/plan/leaves")) {
+      ((ObjectNode)leaf).put("dataAccessLabel","OPEN").put("accessReason",RowV2.OPEN_REASON).remove("policyRef");
+    }
+    assertThatThrownBy(()->csv.propose(()->user,scope,1,p)).hasMessage("ACCESS_POLICY_REQUIRED");
+    verify(semantic,never()).assess(eq(tenant),any());
+  }
+
+  @Test @Tag("columnAccess") void accessAfterMcpCorrectionHasANewPredecessor() {
+    var first=controlledCard();
+    var practice=scope.practiceRef();
+    var decision=JSON.convertValue(((ObjectNode)vector.get("changes")).deepCopy()
+        .put("configurationHash",(String)first.get("configurationHash")),Decision.class);
+    csv.decide(human,(UUID)first.get("challengeId"),practice,"changes",decision,"test");
+    RowCsvAccessTest.restrict((ObjectNode)vector.at("/rounds/1/proposal/basis"));
+    var corrected=proposal(1);
+    csv.propose(()->user,scope,5,corrected);
+    var binding=new RowModelBinding(RowV2.CONTRACT,corrected.get("batchId").asText(),scope.analysisId().toString());
+    var prepare=new Prepare(id,practice,7,UUID.randomUUID().toString(),null,null,
+        SourceUnitProfiles.Reference.parse(pin.get("unitProfileRef")),binding);
+    var second=csv.prepare(user,prepare,hash(JSON.valueToTree(prepare)));
+    var challenge=(UUID)second.get("challengeId");
+    var edit=selection(second,List.of(1));
+    csv.access(human,challenge,practice,edit);
+    csv.resumeOne(tenant);
+    var third=csv.access(human,challenge,practice,edit);
+    assertThat(third).containsEntry("revision",3);
+    var card=csv.card(human,(UUID)third.get("challengeId"),practice);
+    assertThat(((JsonNode)card.get("rowModel")).path("plan").has("change")).isFalse();
+    var origin=(JsonNode)csv.read(user,id,practice).get("accessRevision");
+    assertThat(origin.path("originRevision").asInt()).isEqualTo(2);
+    assertThat(origin.path("originBasisHash").asText()).isEqualTo(hash(corrected.get("basis")));
+  }
+
+  @Test @Tag("columnAccess") void localKeyDoesNotConsumeDraftAndRecoversOnTheSameCommand() {
+    var basis=(ObjectNode)vector.at("/rounds/0/proposal/basis");
+    RowCsvAccessTest.restrict(basis);
+    ((ObjectNode)basis.at("/evidence/0")).put("detail",pin.get("fileHash").asText());
+    var proof=((com.fasterxml.jackson.databind.node.ArrayNode)vector.at("/rounds/0/callback/model/result/rules"));
+    proof.addObject().put("code","RECORD_CLASS").put("owner","SEMANTIC").put("phase","ROW")
+        .put("status","PASS").put("severity","INFO").putArray("proof").add("file");
+    ((ObjectNode)proof.get(1)).putArray("fields");
+    var key=(ObjectNode)basis.at("/plan/leaves/0/target");
+    key.put("role","LOCAL_KEY").remove("propertyIri");
+    assertThatThrownBy(()->csv.propose(()->user,scope,1,proposal(0))).isInstanceOf(IllegalArgumentException.class);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"localKey",true);
+    key.putNull("propertyIri");
+    assertThatThrownBy(()->csv.propose(()->user,scope,1,proposal(0))).hasMessage("CSV_LOCAL_KEY_INVALID");
+    key.remove("propertyIri");
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("version",1);
+    verify(semantic,never()).assess(eq(tenant),any());
+    var review=controlledCard();
+    var old=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    var first=csv.card(human,old,practice);
+    assertThat(first).containsEntry("localKeyEnabled",true);
+    assertThat(first.get("configuration").toString()).doesNotContain("urn:fixture:prisma:sigla");
+    assertThatThrownBy(()->csv.access(human,old,practice,selection(review,List.of(0))))
+        .hasMessage(RowV2.INVALID_SELECTION);
+    var edit=selection(review,List.of(1));
+    csv.access(human,old,practice,edit);
+    doThrow(transientFailure()).when(semantic).catalog(tenant);
+    csv.resumeOne(tenant);
+    assertThat(csv.access(human,old,practice,edit)).containsEntry("state","VERIFYING");
+    doReturn(release).when(semantic).catalog(tenant);
+    due();
+    csv.resumeOne(tenant);
+    var current=csv.access(human,old,practice,edit);
+    assertThat(current).containsEntry("revision",2).containsEntry("version",7);
+    var next=(UUID)current.get("challengeId");
+    var model=(JsonNode)csv.card(human,next,practice).get("rowModel");
+    assertThat(model.at("/plan/leaves/0")).isEqualTo(basis.at("/plan/leaves/0"));
+    assertThat(model.at("/plan/leaves/1/dataAccessLabel").asText()).isEqualTo("OPEN");
+    assertThatThrownBy(()->csv.card(human,old,practice)).isInstanceOfSatisfying(DomainFailure.class,
+        e->assertThat(e.code()).isEqualTo("THS_REVIEW_STALE_CARD"));
+    csv.decide(human,next,practice,"confirm",new Decision((String)current.get("configurationHash"),7),"test");
+    verify(semantic,times(2)).assess(eq(tenant),any());
+  }
+
+  @Test void accessIsOffByDefault() {
+    var p=proposal(0);
+    RowCsvAccessTest.restrict((ObjectNode)p.get("basis"));
+    assertThatThrownBy(()->csv.propose(()->user,scope,1,p)).isInstanceOf(SecurityException.class);
+    verify(semantic,never()).assessCsv(anyString(),any(),any());
+  }
+
+  @Test @Tag("columnAccess") void concurrentSelectionRestartAndCloseWithOneDecision() throws Exception {
+    var review=controlledCard();
+    var old=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    var noop=selection(review,List.of());
+    assertThat(csv.access(human,old,practice,noop)).containsEntry("version",4).containsEntry("challengeId",old);
+    var edit=selection(review,List.of(1));
+    assertThatThrownBy(()->csv.access(user,old,practice,edit)).isInstanceOf(SecurityException.class);
+    try (var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+      var jobs=pool.invokeAll(Collections.nCopies(2,(Callable<Map<String,Object>>)()->csv.access(human,old,practice,edit)));
+      for (var job:jobs) assertThat(job.get()).containsExactlyInAnyOrderEntriesOf(Map.of("state","VERIFYING","revision",2,"version",5));
+    }
+    assertThatThrownBy(()->csv.access(human,old,practice,selection(review,List.of(0))))
+        .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.code()).isEqualTo("ROW_STALE_VERSION"));
+    assertThatThrownBy(()->csv.access(human,old,practice,new RowCsvAccess.Command(edit.configurationHash(),4,edit.key(),List.of(),List.of())))
+        .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.code()).isEqualTo("IDEMPOTENCY_KEY_REUSE"));
+    assertThatThrownBy(()->csv.decide(human,old,practice,"confirm",new Decision(edit.configurationHash(),4),"test"))
+        .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.status().value()).isEqualTo(412));
+    csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0));
+    assertThat(csv.read(user,id,practice)).containsEntry("state","VERIFYING").containsKey("accessRevision");
+    csv.resumeOne(tenant);
+    var second=csv.access(human,old,practice,edit);
+    assertThat(second).containsEntry("version",7).containsEntry("revision",2);
+    assertThat(second.get("configurationHash")).isNotEqualTo(edit.configurationHash());
+    var close=selection(second,List.of());
+    var next=(UUID)second.get("challengeId");
+    csv.access(human,next,practice,close);
+    csv.resumeOne(tenant);
+    var last=csv.access(human,next,practice,close);
+    assertThat(last).containsEntry("version",10).containsEntry("revision",3);
+    var origin=(JsonNode)csv.read(user,id,practice).get("accessRevision");
+    assertThat(origin.path("originRevision").intValue()).isOne();
+    assertThat(origin.path("originBasisHash").asText()).isEqualTo(hash(proposal(0).get("basis")));
+    assertThat(origin.path("openOrdinals").size()).isZero();
+    csv.decide(human,(UUID)last.get("challengeId"),practice,"confirm",new Decision((String)last.get("configurationHash"),10),"test");
+    assertThat(db.sql("select count(*) from ouf_onboarding.approval_decision where onboarding_version_id=:p")
+        .param("p",practice).query(Integer.class).single()).isOne();
+    verify(semantic,times(3)).assess(eq(tenant),any());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest @Tag("columnAccess")
+  @org.junit.jupiter.params.provider.ValueSource(strings={"revocation","exhaustion","recovery"})
+  void accessOutage(String end) {
+    var review=controlledCard();
+    var old=(UUID)review.get("challengeId");
+    var edit=selection(review,List.of(1));
+    var practice=scope.practiceRef();
+    csv.access(human,old,practice,edit);
+    var original=release;
+    doThrow(transientFailure()).when(semantic).catalog(tenant);
+    csv.resumeOne(tenant);
+    assertThat(csv.access(human,old,practice,edit)).containsEntry("version",5);
+    db.sql("update ouf_onboarding.api_fetch_recovery set started_at=started_at-interval '4 hours', deadline=deadline-interval '4 hours',"+
+        "attempts=127 where tenant_id=:t and binding_ref='csv-assessment-v1'").param("t",tenant).update();
+    if (!"exhaustion".equals(end)) doReturn(original).when(semantic).catalog(tenant);
+    if ("revocation".equals(end))
+      doThrow(new SecurityException()).when(archive).tableMandate(anyString(),anyString(),anyString(),anyString(),any(),any());
+    due();
+    csv.resumeOne(tenant);
+    csv.resumeOne(tenant);
+    if ("recovery".equals(end)) {
+      assertThat(csv.access(human,old,practice,edit)).containsEntry("version",7);
+      return;
+    }
+    verify(semantic,times(1)).assess(eq(tenant),any());
+    if ("exhaustion".equals(end)) assertThat(db.sql("select paused and attempts=128"+WORK)
+        .param("t",tenant).query(Boolean.class).single()).isTrue();
+    else assertThatThrownBy(()->csv.access(human,old,practice,edit)).isInstanceOf(SecurityException.class);
   }
 
   @Test void duplicateTimeoutTwoRevisionsAndLateCallback() {
@@ -384,10 +604,20 @@ class RowCsvPersistenceTest {
     worker.resume();
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","RESERVED");
     worker.resume();
+    // The phase has advanced: its first failure waits what the owner asked, not the total of past passes.
+    assertThat(db.sql("select next_at<=clock_timestamp()+interval '65 seconds' from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query(Boolean.class).single()).isTrue();
     advanceRetry("CHECKING");
     execution(channel).resume();
+    // Another instance continues the same count, so the second failure waits longer.
+    assertThat(db.sql("""
+        select failures=2 and next_at>clock_timestamp()+interval '10 seconds'
+        from ouf_onboarding.csv_execution where practice_id=:p
+        """).param("p",scope.practiceRef()).query(Boolean.class).single()).isTrue();
     advanceRetry("CHECKING");
     execution(channel).resume();
+    assertThat(db.sql("select failures from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query(Integer.class).single()).isZero();
     assertThat(calls).containsExactly("PREFLIGHT-INGESTION_RUNTIME","PREFLIGHT-INGESTION_RUNTIME",
         "CHECK-INGESTION_RUNTIME","CHECK-INGESTION_RUNTIME","CHECK-UDP","CHECK-INGESTION_RUNTIME","CHECK-UDP");
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","PUBLISHED")
@@ -686,6 +916,24 @@ class RowCsvPersistenceTest {
     if(!blocked) {
       unavailable.set(true);
       execution(channel).resume();
+      advanceRetry("PROMOTING");
+      // Only the owner's confirmation of the promotion brings the next check forward.
+      java.util.function.Supplier<Boolean> soon=()->db.sql("""
+          select failures=0 and next_at<=clock_timestamp()+interval '6 seconds'
+          from ouf_onboarding.csv_execution where practice_id=:p
+          """).param("p",scope.practiceRef()).query(Boolean.class).single();
+      db.sql("update ouf_onboarding.csv_execution set failures=4,next_at=clock_timestamp()+interval '900 seconds' where practice_id=:p")
+          .param("p",scope.practiceRef()).update();
+      resolve.apply("HANDOFF");
+      assertThat(soon.get()).isFalse();
+      // The person waits for rows, not for a broken service, and learns the result within a minute.
+      var waiting=csv.read(user,id,scope.practiceRef());
+      Map<?,?> poll=(Map<?,?>)RowSchema.next(waiting.get("next"));
+      assertThat((String)waiting.get("message")).startsWith("Elaborazione conclusa.");
+      assertThat(poll.get("userMessage")).isEqualTo(waiting.get("message"));
+      assertThat(((Number)poll.get("pollAfterSeconds")).longValue()).isEqualTo(60);
+      resolve.apply("PROMOTE");
+      assertThat(soon.get()).isTrue();
       advanceRetry("PROMOTING");
       unavailable.set(false);
       promote.run();

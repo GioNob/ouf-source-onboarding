@@ -26,9 +26,16 @@ class RowV2ContractTest {
     assertThat(inventory.size()).isEqualTo(51);
     try (var files=Files.walk(ROOT)) {
       var paths=files.filter(f -> f.toString().endsWith(".json") && !f.endsWith("impronte.json")).toList();
-      assertThat(paths).hasSize(inventory.size());
+      // Keep the historical inventory closed. Additional files must belong to csv-130.
+      var extension=fixture("csv-130/impronte");
+      var expected=new HashSet<String>();
+      inventory.fieldNames().forEachRemaining(expected::add);
+      extension.fieldNames().forEachRemaining(name->expected.add(name.endsWith(".schema.json")?name:"csv-130/"+name));
+      assertThat(paths.stream().map(f->ROOT.relativize(f).toString().replace('\\','/')).toList())
+          .containsExactlyInAnyOrderElementsOf(expected);
       for (var f:paths) {
         String key=ROOT.relativize(f).toString().replace('\\','/');
+        if (!inventory.has(key)) continue;
         assertThat(hash(parse(Files.readAllBytes(f)))).as(key).isEqualTo(inventory.required(key).asText());
       }
     }
