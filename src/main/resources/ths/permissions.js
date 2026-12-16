@@ -24,8 +24,8 @@
  // Every limit is shown, also one this page does not know: a hidden limit would make the approval misleading.
  function limits(constraints,dl){
   const {effect,externalRoleRef,resourceAttributes,...others}=constraints||{};
-  const names={resourceType:'Tipo di risorsa',resourceId:'Risorsa',allowedDataLabels:'Etichette dei dati ammesse',
-   allowedDetailLevels:'Livelli di dettaglio ammessi',requiredAcr:'Livello di accesso richiesto',requiredAmr:'Metodi di accesso richiesti',
+  const names={resourceType:'Tipo di risorsa',resourceId:'Risorsa',allowedDataLabels:'Etichette dei dati',
+   allowedDetailLevels:'Livelli di dettaglio',requiredAcr:'Livello di accesso richiesto',requiredAmr:'Metodi di accesso richiesti',
    maxAuthenticationAgeSeconds:'Accesso effettuato da non più di (secondi)',module:'Modulo che custodisce la risorsa'};
   const rows=[...Object.entries(others),...Object.entries(resourceAttributes||{})]
    .filter(([,value])=>value!==null&&value!==undefined&&!(Array.isArray(value)&&!value.length));
