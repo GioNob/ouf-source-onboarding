@@ -609,8 +609,15 @@ class RowCsvPersistenceTest {
         .param("p",scope.practiceRef()).query(Boolean.class).single()).isTrue();
     advanceRetry("CHECKING");
     execution(channel).resume();
+    // Another instance continues the same count, so the second failure waits longer.
+    assertThat(db.sql("""
+        select failures=2 and next_at>clock_timestamp()+interval '10 seconds'
+        from ouf_onboarding.csv_execution where practice_id=:p
+        """).param("p",scope.practiceRef()).query(Boolean.class).single()).isTrue();
     advanceRetry("CHECKING");
     execution(channel).resume();
+    assertThat(db.sql("select failures from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query(Integer.class).single()).isZero();
     assertThat(calls).containsExactly("PREFLIGHT-INGESTION_RUNTIME","PREFLIGHT-INGESTION_RUNTIME",
         "CHECK-INGESTION_RUNTIME","CHECK-INGESTION_RUNTIME","CHECK-UDP","CHECK-INGESTION_RUNTIME","CHECK-UDP");
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","PUBLISHED")

@@ -172,10 +172,6 @@ final class RowCsvExecution {
 
   private record Work(UUID id,UUID publication,UUID fence,String source,String phase,int attempt,Map<String,Object> row) {}
 
-  // Consecutive failures only: a completed pass starts over. The durable attempts remain the overall
-  // budget, so losing this count on restart only means retrying sooner within the same limits.
-  private final Map<UUID,Integer> failures=new java.util.concurrent.ConcurrentHashMap<>();
-
   @org.springframework.scheduling.annotation.Scheduled(fixedDelay=2000,
       initialDelayString="${ouf.onboarding.row-model.csv-resume-initial-ms:5000}")
   void resume() {
@@ -206,15 +202,13 @@ final class RowCsvExecution {
         (String)r.get("source_id"),(String)r.get("phase"),(int)r.get("attempts"),r);
     try {
       process(w);
-      failures.remove(w.id);
     } catch(RuntimeException failure) {
       var delay=RowCsvPractice.retryDelay(failure);
-      int consecutive=failures.merge(w.id,1,Integer::sum);
-      if(delay==null || w.attempt>=128) failures.remove(w.id);
-      int base=new int[]{5,15,60,300,900}[Math.min(4,consecutive-1)];
+      // Only failures of this phase: the total of past passes would turn a first wait into the longest one.
+      int base=new int[]{5,15,60,300,900}[Math.min(4,(int)w.row.get("failures"))];
       long wait=delay==null?0:Math.max(delay.toSeconds(),base+java.util.concurrent.ThreadLocalRandom.current().nextInt(base/5+1));
       db.sql("""
-          update ouf_onboarding.csv_execution set fence=null,lease_until=null,
+          update ouf_onboarding.csv_execution set fence=null,lease_until=null,failures=failures+1,
             incident=case when :stop then 'INTERVENTION' when attempts>=128 or
               clock_timestamp()+make_interval(secs=>:wait)>=started_at+interval '24 hours' then 'BUDGET' end,
             next_at=clock_timestamp()+make_interval(secs=>:wait)
@@ -270,7 +264,7 @@ final class RowCsvExecution {
 
   private void transition(Work w,RowCsvFlow event,String extra,Map<String,Object> params) {
     require(event.from.equals(w.phase),"CSV_PHASE");
-    require(db.sql("update ouf_onboarding.csv_execution set phase=:next,lease_until=null,fence=null,next_at=clock_timestamp()"+extra+
+    require(db.sql("update ouf_onboarding.csv_execution set phase=:next,lease_until=null,fence=null,failures=0,next_at=clock_timestamp()"+extra+
         " where practice_id=:id and fence=:f and phase=:phase and lease_until>clock_timestamp() and incident is null")
         .param("id",w.id).param("f",w.fence).param("phase",w.phase).param("next",event.to).params(params).update()==1,"CSV_FENCE");
   }
