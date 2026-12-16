@@ -604,6 +604,9 @@ class RowCsvPersistenceTest {
     worker.resume();
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","RESERVED");
     worker.resume();
+    // The phase has advanced: its first failure waits what the owner asked, not the total of past passes.
+    assertThat(db.sql("select next_at<=clock_timestamp()+interval '65 seconds' from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query(Boolean.class).single()).isTrue();
     advanceRetry("CHECKING");
     execution(channel).resume();
     advanceRetry("CHECKING");
