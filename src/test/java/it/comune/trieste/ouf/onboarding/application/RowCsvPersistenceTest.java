@@ -917,6 +917,18 @@ class RowCsvPersistenceTest {
       unavailable.set(true);
       execution(channel).resume();
       advanceRetry("PROMOTING");
+      // Only the owner's confirmation of the promotion brings the next check forward.
+      java.util.function.Supplier<Boolean> soon=()->db.sql("""
+          select failures=0 and next_at<=clock_timestamp()+interval '6 seconds'
+          from ouf_onboarding.csv_execution where practice_id=:p
+          """).param("p",scope.practiceRef()).query(Boolean.class).single();
+      db.sql("update ouf_onboarding.csv_execution set failures=4,next_at=clock_timestamp()+interval '900 seconds' where practice_id=:p")
+          .param("p",scope.practiceRef()).update();
+      resolve.apply("HANDOFF");
+      assertThat(soon.get()).isFalse();
+      resolve.apply("PROMOTE");
+      assertThat(soon.get()).isTrue();
+      advanceRetry("PROMOTING");
       unavailable.set(false);
       promote.run();
       execution(channel).resume();

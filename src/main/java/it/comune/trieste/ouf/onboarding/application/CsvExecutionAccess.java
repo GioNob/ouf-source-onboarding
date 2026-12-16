@@ -225,11 +225,22 @@ public class CsvExecutionAccess {
     var e=resolve(actor,RUN,Selector.RUN,uuid(text(body,"ingestionRunId")),true);
     allow(e.source.equals(text(body,"sourceId")) && e.pair!=null);
     RowCsvFlow.requireRun(e.phase,RowCsvFlow.Operation.valueOf(op),e.outcome);
+    if("PROMOTE".equals(op)) expectPromotion(uuid(text(body,"ingestionRunId")));
     var grant=e.pair.get("grant");
     return body.deepCopy().put("contract","ouf.lot-run.v1").put("mode","CSV").put("state","ACTIVE")
         .put("grantHash",hash(grant)).put("publicationId",e.publication.toString())
         .put("lotId",text(grant.get("lot"),"lotId")).put("bundleRef",text(grant.get("scope"),"bundleRef"))
         .put("validUntil",deadline(e));
+  }
+
+  // UDP confirms the run while promoting: check its head shortly after, not at the next step of a long wait.
+  // The caller already shares this row, so a concurrent confirmation is skipped instead of deadlocking.
+  private void expectPromotion(UUID run) {
+    db.sql("""
+        update ouf_onboarding.csv_execution set failures=0,next_at=least(next_at,clock_timestamp()+interval '5 seconds')
+        where practice_id in (select practice_id from ouf_onboarding.csv_execution
+          where ingestion_run_id=:run and phase='PROMOTING' and incident is null and fence is null for update skip locked)
+        """).param("run",run).update();
   }
 
   @Transactional public String file(PrincipalContext actor,String ref) {
