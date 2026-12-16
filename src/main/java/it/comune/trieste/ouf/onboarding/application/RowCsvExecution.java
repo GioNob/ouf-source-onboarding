@@ -159,11 +159,15 @@ final class RowCsvExecution {
       if(pair!=null && instant(pair.get("grant"),"expiresAt").isBefore(deadline))
         deadline=instant(pair.get("grant"),"expiresAt");
       if(waiting) {
-        String message="Un servizio è temporaneamente indisponibile. Il controllo riprenderà automaticamente.";
-        out.put("message",message);
-        poll.put("userMessage",message);
+        // While rows are processed a long internal wait is normal, and UDP can end it early.
+        boolean processing="EXECUTING".equals(state) || "PROMOTING".equals(state);
+        if(!processing) {
+          String message="Un servizio è temporaneamente indisponibile. Il controllo riprenderà automaticamente.";
+          out.put("message",message);
+          poll.put("userMessage",message);
+        }
         long seconds=Duration.between(Instant.now(),((java.sql.Timestamp)row.get("next_at")).toInstant()).toSeconds();
-        poll.put("pollAfterSeconds",Math.max(5,Math.min(seconds,900)));
+        poll.put("pollAfterSeconds",Math.max(5,Math.min(seconds,processing?60:900)));
       }
       poll.put("deadline",deadline.toString());
       out.put("next",poll);

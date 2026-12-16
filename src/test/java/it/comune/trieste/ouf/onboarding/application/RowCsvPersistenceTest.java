@@ -926,6 +926,12 @@ class RowCsvPersistenceTest {
           .param("p",scope.practiceRef()).update();
       resolve.apply("HANDOFF");
       assertThat(soon.get()).isFalse();
+      // The person waits for rows, not for a broken service, and learns the result within a minute.
+      var waiting=csv.read(user,id,scope.practiceRef());
+      Map<?,?> poll=(Map<?,?>)RowSchema.next(waiting.get("next"));
+      assertThat((String)waiting.get("message")).startsWith("Elaborazione conclusa.");
+      assertThat(poll.get("userMessage")).isEqualTo(waiting.get("message"));
+      assertThat(((Number)poll.get("pollAfterSeconds")).longValue()).isEqualTo(60);
       resolve.apply("PROMOTE");
       assertThat(soon.get()).isTrue();
       advanceRetry("PROMOTING");
