@@ -79,7 +79,7 @@ final class RowCsvExecution {
     }
   }
 
-  private static String stopped(String reason) {
+  private static String stopped(String reason,boolean published) {
     return switch(reason) {
       case "REVOKED" -> "Caricamento fermato: l’autorizzazione è stata revocata o la fonte è stata disattivata. "
           +"Per caricare questi dati serve una nuova approvazione.";
@@ -88,7 +88,7 @@ final class RowCsvExecution {
       case "VOCABULARY" -> "Caricamento fermato: dopo la tua approvazione il vocabolario condiviso è cambiato. "
           +"Il file e le tue scelte non sono stati modificati. Ricarica il file per approvare un piano con il vocabolario aggiornato.";
       case "SUPERSEDED" -> "Questa pratica è stata sostituita: hai approvato di nuovo lo stesso file in una pratica più recente. "
-          +"Da qui non sarà pubblicato nulla. Segui la pratica più recente.";
+          +(published?"":"Da qui non sarà pubblicato nulla. ")+"Segui la pratica più recente.";
       default -> "Caricamento fermato: il contenuto non corrisponde a quello approvato o è stato respinto. "
           +"Ricarica il file per aprire una nuova pratica.";
     };
@@ -214,10 +214,13 @@ final class RowCsvExecution {
     if("VISIBLE".equals(state)) require(RowCsvGrant.promoted(outcome,doc(row,"visible_head")),"CSV_VISIBLE");
     describe(out,state,scope,outcome);
     if(closed!=null) {
-      String message=stopped(closed);
+      String message=stopped(closed,!RENEWABLE.contains((String)row.get("phase")));
       out.put("message",message);
       out.put("next",SourceApiNext.blocked("CSV_BLOCKED","OPERATOR",List.of(),message));
     }
+    if("VISIBLE".equals(state) && !udp.isBlank() && hidden(scope,(String)out.get("sourceId")))
+      out.put("message",out.get("message")+" In questo momento i dati non sono leggibili: il permesso di lettura non è attivo "
+          +"oppure non è stato ancora ricontrollato. Torneranno leggibili da soli, senza un nuovo caricamento.");
     if(row.get("receipt_id")!=null) out.put("outcomeReceiptRef",row.get("receipt_id"));
     if(out.get("next") instanceof Map<?,?> next && "POLL".equals(next.get("action"))) {
       var poll=new LinkedHashMap<String,Object>();
@@ -243,6 +246,16 @@ final class RowCsvExecution {
       poll.put("deadline",deadline.toString());
       out.put("next",poll);
     }
+  }
+
+  // The last decision received by UDP is no longer valid.
+  private boolean hidden(JsonNode scope,String source) {
+    return db.sql("""
+        select not coalesce((select e.fresh_until>clock_timestamp() from ouf_onboarding.row_control_event e
+          join ouf_onboarding.row_control_delivery d on d.event_id=e.event_id and d.recipient='UDP' and d.state='ACK'
+          where e.tenant_id=:t and e.source_id=:s and e.stream=jsonb_build_array('MAPPING_READ',cast(:r as text),cast(:u as text))::text
+          order by e.sequence desc limit 1),false)
+        """).param("t",tenant).param("s",source).param("r",text(scope,"bundleRef")).param("u",udp).query(Boolean.class).single();
   }
 
   private record Work(UUID id,UUID publication,UUID fence,String source,String phase,int attempt,Map<String,Object> row) {}
@@ -272,7 +285,7 @@ final class RowCsvExecution {
       process(w);
     } catch(RuntimeException failure) {
       String closed=closure(w.id);
-      if(closed==null && RowRetry.definitive(failure)) closed=Set.of("EXPIRED","VOCABULARY").contains(failure.getMessage())?failure.getMessage():"INVALID";
+      if(closed==null && RowRetry.definitive(failure)) closed=Set.of("EXPIRED","VOCABULARY","SUPERSEDED").contains(failure.getMessage())?failure.getMessage():"INVALID";
       // Only failures of this phase: the total of past passes would turn a first wait into the longest one.
       long wait=RowRetry.seconds((int)w.row.get("failures"),failure);
       if(closed!=null) LOG.warn("CSV_RUN_CLOSED practice={} phase={} reason={} cause={}",w.id,w.phase,closed,failure.getMessage());
@@ -286,20 +299,24 @@ final class RowCsvExecution {
     }
   }
 
-  // Time alone never closes a run that can still be completed.
-  private void maintain() {
-    // Loading the file again was the only way out. If the owner did it, reopening would publish the same data twice.
-    db.sql("""
-        update ouf_onboarding.csv_execution x set next_at=clock_timestamp(),incident=case when exists(
+  private static final String SUPERSEDED="""
+      exists(
             select from ouf_onboarding.csv_practice n join ouf_onboarding.csv_execution y using(practice_id)
             join ouf_onboarding.approval_challenge d on d.challenge_id=y.challenge_id and d.status='CONFIRMED'
             join ouf_onboarding.managed_file_asset b on b.asset_id=n.asset_id
             where (n.tenant_id,n.issuer,n.subject_id,b.content_hash)=(p.tenant_id,p.issuer,p.subject_id,a.content_hash)
-              and n.practice_id<>p.practice_id and d.confirmed_at>c.confirmed_at) then 'SUPERSEDED' end
+              and n.practice_id<>p.practice_id and d.confirmed_at>c.confirmed_at)
+      """;
+
+  // Time alone never closes a run that can still be completed.
+  private void maintain() {
+    // Loading the file again was the only way out. If the owner did it, reopening would publish the same data twice.
+    db.sql("""
+        update ouf_onboarding.csv_execution x set next_at=clock_timestamp(),incident=case when %s then 'SUPERSEDED' end
         from ouf_onboarding.csv_practice p,ouf_onboarding.managed_file_asset a,ouf_onboarding.approval_challenge c
         where p.practice_id=x.practice_id and a.asset_id=p.asset_id and c.challenge_id=x.challenge_id
           and p.tenant_id=:t and incident in (:passing)
-        """).param("t",tenant).param("passing",PASSING).update();
+        """.formatted(SUPERSEDED)).param("t",tenant).param("passing",PASSING).update();
     // Half of the day gone before any publication: compile and check again with a new day. Same approval,
     // new references. The consumers always receive a publication with most of its validity ahead.
     db.sql("""
@@ -516,6 +533,12 @@ final class RowCsvExecution {
   private void publish(Work w,ObjectNode candidate,ObjectNode facts,JsonNode proofs) {
     lock(w.source);
     require(current(w) && transport.csvProfile(tenant,w.source).accepts(w.row.get("routes_binding")),"CSV_FENCE");
+    // Last moment without effects: the owner may have approved the same file again while this run was waiting.
+    RowRetry.same(!db.sql("""
+        select %s from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
+        join ouf_onboarding.managed_file_asset a using(asset_id)
+        join ouf_onboarding.approval_challenge c on c.challenge_id=x.challenge_id where x.practice_id=:p
+        """.formatted(SUPERSEDED)).param("p",w.id).query(Boolean.class).single(),"SUPERSEDED");
     var evidence=(ObjectNode)candidate.get("evidence").deepCopy();
     evidence.set("attestations",proofs);
     var ref=text(evidence,"configurationHash");
@@ -732,7 +755,7 @@ final class RowCsvExecution {
       var decisions=db.sql("""
           select fresh_until,exists(select from ouf_onboarding.row_control_delivery d
               where d.event_id=e.event_id and d.recipient='UDP' and d.state='ACK')
-          from ouf_onboarding.row_live_decision e where e.bundle_ref=:r and
+          from ouf_onboarding.row_live_decision e where e.bundle_ref=:r and not e.renewal and
             (operation='PUBLISH' or stream=jsonb_build_array('MAPPING_READ',bundle_ref,cast(:i as text))::text
               or stream=jsonb_build_array('MAPPING_READ',bundle_ref,cast(:u as text))::text)
           """).param("r",ref).param("i",reader).param("u",udp).query((r,i)->
@@ -752,7 +775,7 @@ final class RowCsvExecution {
           select e.*,l.event_id is not null and
             (select count(*)=2 from ouf_onboarding.row_control_delivery d where d.event_id=e.event_id and d.state='ACK') live
           from ouf_onboarding.row_control_event e left join ouf_onboarding.row_live_decision l using(event_id)
-          where e.bundle_ref=:ref and (e.operation='PUBLISH' or
+          where e.bundle_ref=:ref and not e.renewal and (e.operation='PUBLISH' or
             e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:reader as text))::text)
           order by e.sequence
           """).param("ref",ref).param("reader",reader)

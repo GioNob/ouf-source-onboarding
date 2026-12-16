@@ -184,7 +184,7 @@ public class CsvExecutionAccess {
             (ObjectNode)grant.required("events"),until,Instant.now())));
     String ref=text(facts.get("scope"),"bundleRef");
     var live=db.sql("""
-        select event_id from ouf_onboarding.row_live_decision e where e.bundle_ref=:ref and e.fresh_until>=:until
+        select event_id from ouf_onboarding.row_live_decision e where e.bundle_ref=:ref and not e.renewal and e.fresh_until>=:until
           and (e.operation='PUBLISH' or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:i as text))::text
               or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:u as text))::text)
           and exists(select from ouf_onboarding.row_control_delivery d where d.event_id=e.event_id and recipient='UDP' and state='ACK')

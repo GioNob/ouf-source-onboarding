@@ -15,12 +15,26 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * READY or PAUSED, then SENDING, then ACK or PAUSED again: a pause grows up to 15 minutes and has no end
  * while the event is valid. A revocation is always valid. BLOCKED: rejected content, or superseded and
  * never received. EXHAUSTED: no longer valid, with an unknown outcome. Both are opened again if the event is valid.
+ * A renewal is always settled: either ACK, or absent from UDP and then written again with a new validity.
  */
 final class RowDelivery {
   private final JdbcClient db;
 
   private static final long REOPEN_NANOS=java.util.concurrent.TimeUnit.MINUTES.toNanos(1);
   private final java.util.concurrent.atomic.AtomicReference<Long> reopened=new java.util.concurrent.atomic.AtomicReference<>();
+
+  // UDP refuses for good a decision that arrives expired: the rest of its validity must cover the call.
+  static final int MARGIN_SECONDS=20;
+  private static final String RENEWAL=
+      "exists(select from ouf_onboarding.row_control_event r where r.event_id=d.event_id and r.renewal)";
+  // Closing is sent although nothing is readable here: the data are still visible at UDP.
+  private static final String SENDABLE="""
+      (exists(select from ouf_onboarding.row_live_decision l where l.event_id=e.event_id)
+          or e.closing and not exists(select from ouf_onboarding.row_control_event n
+            where (n.tenant_id,n.source_id,n.producer,n.stream)=(e.tenant_id,e.source_id,e.producer,e.stream)
+              and n.sequence>e.sequence))
+        and e.fresh_until>clock_timestamp()+case when e.renewal then interval '%d seconds' else interval '0' end
+      """.formatted(MARGIN_SECONDS);
 
   private final boolean lot;
   private final String reader;
@@ -62,10 +76,15 @@ final class RowDelivery {
         r.getInt("attempts"),r.getInt("attempts")>1 || r.getLong("session_no")>0,r.getBoolean("csv"),body,r.getString("body_hash"),r.getString("route_hash"));
   }
 
+  private static long sequence(ResultSet r) throws SQLException {
+    long sent=r.getLong("wire_sequence");
+    return r.wasNull()?r.getLong("sequence"):sent;
+  }
+
   static ObjectNode control(ResultSet r) throws SQLException {
       var body=JSON.createObjectNode().put("eventId",r.getString("event_id")).put("tenant",r.getString("tenant_id"))
           .put("sourceId",r.getString("source_id")).put("bundleRef",r.getString("bundle_ref"))
-          .put("sequence",r.getLong("sequence")).put("version",r.getString("version_id"))
+          .put("sequence",sequence(r)).put("version",r.getString("version_id"))
           .put("effectiveAt",r.getTimestamp("effective_at").toInstant().toString());
       if (!"WITHDRAW".equals(r.getString("operation"))) {
         body.put("producer",r.getString("producer")).put("operation",r.getString("operation"))
@@ -84,9 +103,8 @@ final class RowDelivery {
           and e.fresh_until>clock_timestamp() and ouf_onboarding.row_lot_ready(e.bundle_ref,:reader))
         """:"""
         exists(select from ouf_onboarding.row_control_event e where e.event_id=d.event_id
-          and (not e.allowed or e.fresh_until>clock_timestamp()
-            and exists(select from ouf_onboarding.row_live_decision l where l.event_id=e.event_id)))
-        """;
+          and (not e.allowed or %s))
+        """.formatted(SENDABLE);
   }
 
   private static final String REVOCATION=
@@ -126,8 +144,8 @@ final class RowDelivery {
                 join ouf_onboarding.row_control_delivery a using(event_id)
                 where (p.tenant_id,p.source_id,p.producer,p.stream,p.sequence)=
                       (e.tenant_id,e.source_id,e.producer,e.stream,e.sequence-1)
-                  and a.recipient=d.recipient and a.state='ACK'))
-          order by (e.operation='WITHDRAW') desc,e.allowed,
+                  and a.recipient=d.recipient and (a.state='ACK' or p.renewal and a.absent_at is not null)))
+          order by (e.operation='WITHDRAW') desc,e.allowed,e.closing desc,
         """;
     String source=lot?"ouf_onboarding.row_lot_command":"ouf_onboarding.row_control_event";
     var statement=sql("""
@@ -161,7 +179,8 @@ final class RowDelivery {
         update {queue} d set state='EXHAUSTED',reason='BUDGET',fence=null
         where recipient=:recipient and state in ('READY','SENDING','PAUSED')
           and (state<>'SENDING' or due_at<=clock_timestamp())
-          and (attempts>=128 or first_at+interval '24 hours'<=clock_timestamp()) and not\s"""+valid())
+          and (attempts>=128 or first_at+interval '24 hours'<=clock_timestamp()) and not\s"""+valid()
+        +(lot?"":" and not "+RENEWAL))
         .param("recipient",recipient);
     if (lot) expired.param("reader",reader);
     expired.update();
@@ -175,10 +194,13 @@ final class RowDelivery {
       var route=channel.fingerprint(c.body,recipient);
       boolean revocation=c.body.path("allowed").isBoolean() && !c.body.get("allowed").booleanValue()
           || !lot && !c.body.has("operation");
+      boolean renewal=!lot && db.sql("select renewal from ouf_onboarding.row_control_event where event_id=:e")
+          .param("e",c.event).query(Boolean.class).single();
       RowRetry.same(c.digest==null || digest.equals(c.digest),"ROW_DRIFT");
-      // A renewed route can always carry a revocation. Anything else waits for the route it was bound to.
+      // A renewed route can always carry a revocation, and the decisions on data already promoted.
+      // Anything else waits for the route it was bound to.
       require(route!=null && route.matches("sha256:[0-9a-f]{64}")
-          && (c.route==null || revocation || route.equals(c.route)),"ROW_ROUTE");
+          && (c.route==null || revocation || renewal || route.equals(c.route)),"ROW_ROUTE");
       if (fenced(c,"update {queue} set body_hash=:digest,route_hash=:route")
           .param("digest",digest).param("route",route).update()!=1) return true;
       // A crash between recording the fact and settling the lease needs no remote replay.
@@ -199,6 +221,10 @@ final class RowDelivery {
                 update {queue} set state='BLOCKED',reason='SUPERSEDED_ABSENT',
                   absent_at=clock_timestamp(),fence=null
                 """).update();
+            if(renewal) db.sql("""
+                update ouf_onboarding.csv_execution set renew_at=clock_timestamp() where phase='VISIBLE' and publication_id=
+                  (select publication_id from ouf_onboarding.row_mapping_bundle where bundle_ref=:r)
+                """).param("r",c.body.required("bundleRef").asText()).update(); // Write a new one now.
             return true;
           }
         } else {
@@ -268,9 +294,8 @@ final class RowDelivery {
           where j.event_id=:id and j.fresh_until>clock_timestamp()
             and ouf_onboarding.row_lot_ready(j.bundle_ref,:reader))
         """:"""
-        and exists (select from ouf_onboarding.row_control_event e where e.event_id=:id and
-          (not e.allowed or exists(select from ouf_onboarding.row_live_decision where event_id=:id)))
-        """;
+        and exists (select from ouf_onboarding.row_control_event e where e.event_id=:id and (not e.allowed or %s))
+        """.formatted(SENDABLE);
     var check=fenced(c,"select count(*) from {queue}",condition);
     if (lot) check.param("reader",reader);
     return check.query(Integer.class).single()==1;
@@ -288,10 +313,10 @@ final class RowDelivery {
     long seconds=RowRetry.seconds(c.attempt-1,failure);
     boolean invalid=RowRetry.definitive(failure);
     fenced(c,"""
-        update {queue} d set fence=null,state=case when :invalid and not (%1$s) then 'BLOCKED' else 'PAUSED' end,
+        update {queue} d set fence=null,state=case when :invalid and not (%s) then 'BLOCKED' else 'PAUSED' end,
           reason=case when :invalid then 'INVALID' else :reason end,
           due_at=clock_timestamp()+make_interval(secs=>:delay)
-        """.formatted(REVOCATION)).param("invalid",invalid).param("reason",RowRetry.reason(failure))
+        """.formatted(lot?REVOCATION:REVOCATION+" or "+RENEWAL)).param("invalid",invalid).param("reason",RowRetry.reason(failure))
         .param("delay",seconds).update();
     // The delivery goes on. The incident tells that it has been waiting for a day, and the ACK closes it.
     sql("""

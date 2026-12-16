@@ -38,6 +38,12 @@ final class CsvRowAuthority implements RowAuthority {
     return rule.scoped(policies.load(pointer.bundleId(),pointer.version()),tenant);
   }
 
+  // Who reads, also when no permission names it.
+  PrincipalContext reader(String tenant,String reader) {
+    return new PrincipalContext(reader,tenant,PrincipalContext.ActorType.SERVICE,reader,CsvExecutionRule.ID,issuer,audience,
+        Set.of(CsvExecutionRule.READ));
+  }
+
   private Grant member(PolicyBundle policy,String reader) {
     return policy.grants().stream().filter(g->g.grantId().startsWith(CsvExecutionRule.ID+":")
         && CsvExecutionRule.READ.equals(g.capabilityId()) && reader.equals(g.servicePrincipalId()))

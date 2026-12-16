@@ -120,7 +120,8 @@ public class AuthorizationPolicyRegistry {
   /**
    * Evaluates again, under the active policy, the latest reading decisions of the CSV runs. Where the same
    * grant still allows the reading for the whole period, the original decision stays valid. Otherwise
-   * nothing is written: the run finds no valid decision and stops having effects.
+   * nothing is written: the run finds no valid decision and stops having effects. Renewals are not confirmed
+   * here: {@link #renewCsvRead} examines them one publication at a time.
    */
   @Transactional
   public int confirmCsvReads() {
@@ -133,12 +134,13 @@ public class AuthorizationPolicyRegistry {
         select e.event_id,e.source_id,e.bundle_ref,e.grant_ref,e.fresh_until,a.service_principal_id
         from ouf_onboarding.row_control_event e
         join ouf_authorization.authorization_decision_audit a on a.decision_id=e.event_id and a.allowed
-        where e.tenant_id=:t and e.operation='MAPPING_READ' and e.allowed and e.fresh_until>clock_timestamp()
+        where e.tenant_id=:t and e.operation='MAPPING_READ' and e.allowed and not e.renewal and e.fresh_until>clock_timestamp()
           and starts_with(e.grant_ref,:rule) and (a.bundle_id,a.bundle_version)<>(:b,:v)
           and not exists(select from ouf_onboarding.csv_read_confirmation c
             where c.event_id=e.event_id and c.bundle_id=:b and c.bundle_version=:v)
           and not exists(select from ouf_onboarding.row_control_event n where n.stream=e.stream
-            and n.tenant_id=e.tenant_id and n.source_id=e.source_id and n.producer=e.producer and n.sequence>e.sequence)
+            and n.tenant_id=e.tenant_id and n.source_id=e.source_id and n.producer=e.producer and n.sequence>e.sequence
+            and not n.renewal)
           and not exists(select from ouf_authorization.row_iam_revocation r where r.tenant_id=e.tenant_id
             and r.source_id=e.source_id and r.principal=a.service_principal_id)
         order by e.event_id
@@ -170,6 +172,63 @@ public class AuthorizationPolicyRegistry {
       confirmed++;
     }
     return confirmed;
+  }
+
+  // The caller writes the next decision of an installed mapping before anything else can change the permission.
+  @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+  public ActiveBundle lockCsvSource(String source) {
+    lockReader(source);
+    return active().orElseThrow();
+  }
+
+  /** Validity of the permission at this instant, or empty if it has been removed. Unverifiable is neither. */
+  public Optional<Instant> csvReadUntil(String source,String ref,String reader) {
+    return csvRead(source,ref,reader).proof().map(RowAuthority.ReadProof::expiresAt);
+  }
+
+  private record Examined(PrincipalContext actor,Instant at,AuthorizationDecision decision,Optional<RowAuthority.ReadProof> proof) {}
+
+  private Examined csvRead(String source,String ref,String reader) {
+    String tenant=executionRule.tenant;
+    var pointer=active().orElseThrow(SecurityException::new);
+    var bundle=load(pointer.bundleId(),pointer.version());
+    var actor=csvOwner.reader(tenant,reader);
+    var resource=CsvExecutionRule.resource(tenant,source,CsvExecutionRule.READ);
+    var now=Instant.now();
+    // Only what the policy says about this reading. A rule of another release, or routes not configured
+    // here, prevent the renewal but do not prove that somebody removed the permission.
+    var own=java.util.stream.Stream.concat(executionRule.view(tenant,bundle).stream(),bundle.grants().stream()
+        .filter(g->g.constraints()!=null && "DENY".equals(g.constraints().effect()))).distinct().toList();
+    var decision=AuthorizationPolicy.evaluate(new PolicyBundle(bundle.bundleId(),bundle.version(),bundle.publishedAt(),
+        bundle.capabilities(),own),actor,resource,CsvExecutionRule.READ,"READ",now);
+    if(!decision.allowed()) return new Examined(actor,now,decision,Optional.empty());
+    var scoped=executionRule.scoped(bundle,tenant);
+    var proof=csvOwner.read(actor,source,ref);
+    if(!proof.expiresAt().isAfter(now) || !proves(scoped,proof,actor,resource,CsvExecutionRule.READ,"READ",now))
+      throw new SecurityException();
+    return new Examined(actor,now,decision,Optional.of(proof));
+  }
+
+  /** Writes the decision that follows {@code prior}. False: the permission is missing and the data will be hidden. */
+  @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+  public boolean renewCsvRead(UUID prior,String source,String ref,String reader,java.time.Duration closing,
+                              java.time.Duration skew) {
+    var read=csvRead(source,ref,reader);
+    boolean allowed=read.proof().isPresent();
+    db.sql("""
+        insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,stream,
+          sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until,grant_ref,grant_revision,
+          renewal,closing)
+        select :id,tenant_id,source_id,bundle_ref,producer,operation,stream,sequence+1,version_id,authority_version+1,
+          :decision,true,:at,:until,:grant,:revision,true,:closing
+        from ouf_onboarding.row_control_event where event_id=:prior and source_id=:s and operation='MAPPING_READ'
+        """).param("id",audit(read.actor(),CsvExecutionRule.READ,"READ",read.at(),read.decision()))
+        .param("decision",read.decision().decisionRef()).param("at",Timestamp.from(read.at().minus(skew)))
+        .param("until",Timestamp.from(allowed?read.proof().get().expiresAt():read.at().plus(closing)))
+        .param("grant",read.proof().map(RowAuthority.ReadProof::grant).orElse(null),java.sql.Types.VARCHAR)
+        .param("revision",read.proof().map(RowAuthority.ReadProof::revision).orElse(null),java.sql.Types.BIGINT)
+        .param("closing",!allowed).param("prior",prior).param("s",source).update();
+    return allowed;
   }
 
   public Optional<ActiveBundle> active() {
@@ -261,7 +320,7 @@ public class AuthorizationPolicyRegistry {
         from ouf_onboarding.row_live_decision e
         join ouf_authorization.authorization_decision_audit a on a.decision_id=e.event_id
         where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref and e.operation='MAPPING_READ'
-          and a.service_principal_id=:reader and a.decided_at=e.effective_at and e.fresh_until>=:until
+          and not e.renewal and a.service_principal_id=:reader and a.decided_at=e.effective_at and e.fresh_until>=:until
           and not exists(select from ouf_onboarding.row_control_event v where v.tenant_id=e.tenant_id
             and v.source_id=e.source_id and v.stream=e.stream and not v.allowed)
           and exists(select from ouf_onboarding.row_control_delivery d where d.event_id=e.event_id
@@ -411,7 +470,7 @@ public class AuthorizationPolicyRegistry {
                 and c.stream=jsonb_build_array('MAPPING_READ',b.bundle_ref,cast(:reader as text))::text
                 order by c.sequence desc limit 1) prev on true
             where b.bundle_ref=:ref and b.source_id=:s and b.tenant_id=:t
-              and (prev.event_id is null or prev.allowed and prev.grant_ref=:grant and prev.grant_revision<:revision
+              and (prev.event_id is null or prev.allowed and not prev.renewal and prev.grant_ref=:grant and prev.grant_revision<:revision
                 and not (:csv and exists(select from ouf_onboarding.row_live_decision l where l.event_id=prev.event_id)))
             """).param("id",auditId).param("reader",principal.servicePrincipalId()).param("decision",decision.decisionRef())
             .param("at",Timestamp.from(now)).param("expiry",Timestamp.from(proof.expiresAt()))

@@ -27,9 +27,13 @@ final class RowRetry {
   }
 
   // From 5 seconds to 15 minutes, spread. A longer Retry-After always wins.
-  static long seconds(int failures,RuntimeException failure) {
+  static long seconds(int failures) {
     int base=new int[]{5,15,60,300,750}[Math.max(0,Math.min(4,failures))];
-    long wait=base+ThreadLocalRandom.current().nextInt(base/5+1);
+    return base+ThreadLocalRandom.current().nextInt(base/5+1);
+  }
+
+  static long seconds(int failures,RuntimeException failure) {
+    long wait=seconds(failures);
     var asked=RowCsvPractice.retryDelay(failure);
     return asked==null?wait:Math.min(86400,Math.max(wait,asked.toSeconds()));
   }

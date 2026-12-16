@@ -144,7 +144,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       authorize(route,jwt);
       boolean removal="WITHDRAW".equals(route.key.operation) ||
           "MAPPING_READ".equals(route.key.operation) && payload.path("allowed").isBoolean() && !payload.path("allowed").booleanValue();
-      if(!removal && !request.uri().equals(route.lookup)) {
+      if(!removal && !request.uri().equals(route.lookup) && !lockRenewal(database,route.key,payload)) {
         var binding=csvProfile(route.key.tenant,route.key.source).binding();
         lockDispatch(database,practices.getObject(),route.key,binding,payload);
       }
@@ -153,6 +153,31 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       if(!valid.getAsBoolean()) throw new SecurityException();
       return route.http.sendAsync(request,HttpResponse.BodyHandlers.ofInputStream());
     });
+  }
+
+  /**
+   * The next decision on data already promoted. The day authorized for the load and the routes it was bound to
+   * are over: what counts is the installed publication, still active, and the permission of this call.
+   */
+  static boolean lockRenewal(JdbcClient database,Key key,ObjectNode payload) {
+    if(!Set.of("PUBLISH","MAPPING_READ").contains(key.operation)) return false;
+    var event=UUID.fromString(payload.required("eventId").asText());
+    if(!database.sql("select renewal from ouf_onboarding.row_control_event where event_id=:e").param("e",event)
+        .query(Boolean.class).optional().orElse(false)) return false;
+    database.sql("""
+        select x.practice_id from ouf_onboarding.csv_execution x
+        join ouf_onboarding.published_configuration p on p.publication_id=x.publication_id and p.active
+        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=x.practice_id and v.state='ACTIVE'
+        join ouf_onboarding.row_mapping_bundle b on b.publication_id=x.publication_id
+        join ouf_onboarding.row_control_event e on e.bundle_ref=b.bundle_ref and e.event_id=:e and e.operation=:op
+        where x.phase='VISIBLE' and x.incident is null and b.tenant_id=:t and b.source_id=:s and b.bundle_ref=:ref
+          and not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where tenant_id=:t and source_id=:s)
+          and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s)
+          and not exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=:s and not allowed)
+        for share of x
+        """).param("e",event).param("op",key.operation).param("t",key.tenant).param("s",key.source)
+        .param("ref",payload.required("bundleRef").asText()).query(UUID.class).optional().orElseThrow(SecurityException::new);
+    return true;
   }
 
   static void lockDispatch(JdbcClient database,RowCsvPractice csv,Key key,String binding,ObjectNode payload) {
@@ -538,7 +563,11 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   void poll() {
     for (String recipient:List.of("INGESTION_RUNTIME","UDP")) {
       if (busy.add(recipient)) Thread.startVirtualThread(()->{
-        try { if (!delivery.step(recipient,this) && "UDP".equals(recipient)) lots.step(recipient,this); }
+        // One at a time, for at most 50: ten thousand renewals must not keep the installations waiting.
+        try {
+          for (int n=0;n<50 && delivery.step(recipient,this);n++);
+          if ("UDP".equals(recipient)) lots.step(recipient,this);
+        }
         catch (RuntimeException unavailable) { LOG.warn("ROW_DELIVERY_UNAVAILABLE recipient={}",recipient); }
         finally { busy.remove(recipient); }
       });
