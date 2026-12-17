@@ -85,10 +85,7 @@ export async function prepareTimeZero(fixture, sourceApi, legacyReview) {
     sourceId: draft.sourceId, onboardingVersionId: draft.onboardingVersionId, expectedVersion: 0,
     commandKey: randomUUID(), executionProposal: proposal(draft.sourceId), unitProfileRef: prepared.unitProfileRef,
   }, randomUUID());
-  const approved = await json(`/api/trusted-human/v1/approval-challenges/${review.challengeId}/review/confirm`, {
-    method: 'POST', headers: {Authorization: 'Bearer ' + fixture.bearer()},
-    body: JSON.stringify({configurationHash: review.configurationHash, expectedVersion: review.lockVersion}),
-  });
+  const approved = await confirmReview(fixture, review);
   assert.equal(approved.state, 'APPROVED');
   const cadenceArgs = {
     practiceRef: practice.practiceRef, collection, sourceId: registration.sourceId,
@@ -198,6 +195,15 @@ async function version(fixture, draft) {
   return row;
 }
 
+async function confirmReview(fixture, review) {
+  const {card} = await openCard(fixture, review);
+  const decision = {configurationHash: review.configurationHash, expectedVersion: review.lockVersion};
+  if (card.termReviewFingerprint) decision.termReviewFingerprint = card.termReviewFingerprint;
+  return json(`/api/trusted-human/v1/approval-challenges/${review.challengeId}/review/confirm`, {
+    method: 'POST', headers: {Authorization: 'Bearer ' + fixture.bearer()}, body: JSON.stringify(decision),
+  });
+}
+
 async function openCard(fixture, review) {
   // A fresh browser session must reach both the real HTML and its authenticated card endpoint.
   const challenge = review.challengeId;
@@ -255,9 +261,7 @@ export async function writePredecessor(fixture) {
   assert.equal(legacyReview.challengeStatus, 'CREATED');
   const decision = {configurationHash: legacyReview.configurationHash, expectedVersion: legacyReview.lockVersion};
   // Confirm directly at the HUMAN owner endpoint. The loopback fixture provides no semantic catalogue for THS term lookup.
-  const approved = await json(`/api/trusted-human/v1/approval-challenges/${legacyReview.challengeId}/review/confirm`, {
-    method: 'POST', headers: {Authorization: 'Bearer ' + fixture.bearer()}, body: JSON.stringify(decision),
-  });
+  const approved = await confirmReview(fixture, legacyReview);
   assert.equal(approved.state, 'APPROVED');
   const {headers} = await openCard(fixture, legacyReview);
   const refusal = await json(ths + 'api/' + legacyReview.challengeId + '/activate', {method: 'POST', headers,
@@ -328,10 +332,7 @@ export async function approveRowProvenance(fixture) {
       provenance: {type: 'SOURCE_URL', target: 'ROW'}}],
   }, 'create-row-provenance');
   const review = await prepare(fixture, draft, 'prepare-row-provenance');
-  const approved = await json(`/api/trusted-human/v1/approval-challenges/${review.challengeId}/review/confirm`, {
-    method: 'POST', headers: {Authorization: 'Bearer ' + fixture.bearer()},
-    body: JSON.stringify({configurationHash: review.configurationHash, expectedVersion: review.lockVersion}),
-  });
+  const approved = await confirmReview(fixture, review);
   assert.equal(approved.state, 'APPROVED');
   return {draft, review};
 }

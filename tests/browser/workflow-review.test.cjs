@@ -416,7 +416,7 @@ test('workflow HUMAN UI makes no automatic decisions and resumes exact approval 
         } else {
           assert.deepEqual(route.request().postDataJSON(),{configurationHash:'sha256:'+hash,expectedVersion:source.lockVersion});
           if (!route.request().url().endsWith('/activate')) {
-            await route.fulfill({status:412,json:{code:'ONB_REVIEW_STALE_CARD'}});
+            await route.abort('failed');
           } else if (!dependencyCorrected) {
             source.progress.activationProgress=blocked;
             await route.fulfill({status:409,json:{code:blocked.readiness_last_code,detail:'fixture value omitted from the card'}});
