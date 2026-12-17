@@ -289,8 +289,9 @@ test('workflow HUMAN UI makes no automatic decisions and resumes exact approval 
     await page.locator('article input[type=checkbox]').check();await page.locator('#approve').click();
     await page.getByRole('status').filter({hasText:'1 decisioni registrate'}).waitFor();
     assert.deepEqual(posts[0].body,{decision:'APPROVED',expectedContentHash:hash});assert.equal(posts[0].csrf,'test-csrf');
-    assert.equal(posts.length,1);assert.equal(await page.locator('#complete').isDisabled(),true);
-    await page.locator('article input[type=checkbox]').check();await page.locator('#complete').click();
+    assert.equal(posts.length,1);assert.equal(await page.locator('#complete').isEnabled(),true);
+    assert.equal(await page.locator('article input[type=checkbox]').isChecked(),true);
+    await page.locator('#complete').click();
     await page.getByText('Stato: ACTIVE',{exact:true}).waitFor();assert.equal(posts.length,2);
     assert.deepEqual(posts[1].body,{approvalDecisionId:id,contentHash:hash});
     await page.reload();await page.locator('article.card').waitFor();assert.equal(posts.length,2);

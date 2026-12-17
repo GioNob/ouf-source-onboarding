@@ -20,6 +20,7 @@ import org.springframework.stereotype.Component;
 class RowSemantic {
   static final String READ = "ouf.semantic.row-model.read";
   static final String ASSESS = "ouf.semantic.row-model.assess";
+  static final String TERM_NOT_IN_RELEASE = "SEM_TERM_NOT_IN_RELEASE";
   @Value("${ouf.onboarding.row-model.codelist-url:}")
   private String codelistUrl;
   @Value("${ouf.onboarding.row-model.terms-url:}") private String termsUrl;
@@ -190,7 +191,7 @@ class RowSemantic {
     if (beforeDispatch!=null && url.equals(assessUrl)) {
       // The persisted CSV attempt already owns the budget and Retry-After.
       beforeDispatch.run();
-      return send(request,mtls);
+      return send(request,mtls,false);
     }
     try {
       boolean terms="semantic".equals(owner) && READ.equals(capability) && url.equals(termsUrl);
@@ -205,11 +206,11 @@ class RowSemantic {
         resource+=":"+hash(source);
       }
       if (beforeDispatch!=null) beforeDispatch.run();
-      return recovery.fetch(tenant,"row-model:"+owner,resource,() -> send(request,mtls));
+      return recovery.fetch(tenant,"row-model:"+owner,resource,() -> send(request,mtls,terms));
     } catch (SourceApiFetchPort.Failure invalid) { throw unavailable(); }
   }
 
-  private ObjectNode send(HttpRequest request,boolean mtls) {
+  private ObjectNode send(HttpRequest request,boolean mtls,boolean terms) {
     try {
       var response = http.send(request,HttpResponse.BodyHandlers.ofInputStream());
       try (var in = response.body()) {
@@ -225,15 +226,24 @@ class RowSemantic {
         // Semantic names the next check when it knows it. None of these codes proves that a person has refused.
         if (status==401 || status==403) throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",asked(response));
         if (status==409) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
-        if (Set.of(400,413,422).contains(status)) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
-        if (mtls && status!=200 || status<200 || status>=300) throw invalid();
+        boolean missingTerm=terms && status==422;
+        if (!missingTerm) {
+          if (Set.of(400,413,422).contains(status)) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
+          if (mtls && status!=200 || status<200 || status>=300) throw invalid();
+        }
         // Closing the stream also bounds a stalled body, beyond the JDK header timeout.
         var timer = java.util.concurrent.CompletableFuture.runAsync(() -> {
           try { in.close(); } catch (IOException ignored) {}
         },java.util.concurrent.CompletableFuture.delayedExecutor(25,java.util.concurrent.TimeUnit.SECONDS));
         try {
           byte[] bytes = in.readNBytes(MAX_BYTES+1);
-          return bytes.length==0 && request.method().equals("POST") ? JSON.createObjectNode() : parse(bytes);
+          var reply=bytes.length==0 && request.method().equals("POST") ? JSON.createObjectNode() : parse(bytes);
+          if (missingTerm) {
+            if (!TERM_NOT_IN_RELEASE.equals(reply.path("code").textValue()))
+              throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
+            return JSON.createObjectNode().put("code",TERM_NOT_IN_RELEASE);
+          }
+          return reply;
         } finally { timer.cancel(false); }
       }
     } catch (ConnectException | HttpTimeoutException transientFailure) {

@@ -34,6 +34,7 @@ class RowModelPostgresTest {
     properties.add("ouf.authorization.ths.public-origin",() -> origin);
   }
   @Autowired RowModelArchive archive;
+  @Autowired RowModelService configuredService;
   @MockitoBean AuthorizationPolicyRegistry grants;
   @MockitoBean it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateRegistry mandates;
   @MockitoBean SourceApiService sources;
@@ -46,7 +47,7 @@ class RowModelPostgresTest {
     RowV2ContractTest.verifyInventory();
     // Exercise the same owner with the THS gate on without opening an OAuth listener.
     var service=new RowModelService(conversation,sources,archive,grants,semantic,drafts,true,
-        java.time.Duration.ofMinutes(10),"verifier");
+        (java.time.Duration)org.springframework.test.util.ReflectionTestUtils.getField(configuredService,"ttl"),"verifier");
     service.v2Enabled=v2;
     var model = v2?RowV2ContractTest.model("prima"):example("prima");
     var scope = new RowModelArchive.Scope(UUID.randomUUID(),UUID.randomUUID());
@@ -193,7 +194,10 @@ class RowModelPostgresTest {
         ((ObjectNode)changed.at("/model/plan")).put("grain","other");
         assertThatThrownBy(() -> service.attest(worker,scope,version,changed)).hasMessage("ROW_PENDING_BASIS");
       }
+      var earliest=java.time.Instant.now().plus(java.time.Duration.ofHours(8));
       var recorded=service.attest(worker,scope,version,body);
+      if (revision!=3)
+        assertThat(service.expires(recorded)).isBetween(earliest,java.time.Instant.now().plus(java.time.Duration.ofHours(8)));
       assertThat(service.attest(worker,scope,version,body).id()).isEqualTo(recorded.id());
       assertThat(archive.read(tenant,scope,null).version()).isEqualTo(version+1);
       if(v2)return JSON.createObjectNode().put("version",recorded.version()).put("state",recorded.state())

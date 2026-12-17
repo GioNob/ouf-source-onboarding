@@ -15,6 +15,30 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.util.ReflectionTestUtils;
 
 class RowCsvPracticeTest {
+  @Test void onlyThePublicationSetMayChangeForEachSelectedBinding() throws Exception {
+    var vector=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var pin=vector.get("pin");
+    var terms=new RowCsvTerms(vector.at("/rounds/0/callback/model"),pin);
+    var reply=vector.get("terms").<ObjectNode>deepCopy();
+    var frozen=terms.configuration(reply).deepCopy();
+    var newRelease=pin.get("catalog").<ObjectNode>deepCopy().put("publicationSetId",UUID.randomUUID().toString());
+    var generation=JSON.getNodeFactory().textNode("new-generation");
+    reply.set("catalog",newRelease);
+    reply.set("generation",generation);
+    reply.path("terms").forEach(term->((ObjectNode)term).put("publicationSetId",newRelease.path("publicationSetId").asText()));
+    assertThat(terms.sameBindings(frozen,reply,newRelease,generation)).isTrue();
+    assertThat(terms.sameBindings(frozen,JSON.createObjectNode().put("code",RowSemantic.TERM_NOT_IN_RELEASE),
+        newRelease,generation)).isFalse();
+    for (var change:Map.of("revisionId",UUID.randomUUID().toString(),"semanticVersion","different",
+        "artifactType","VALUE_MAP").entrySet()) {
+      var changed=reply.deepCopy();
+      ((ObjectNode)changed.at("/terms/0")).put(change.getKey(),change.getValue());
+      assertThat(terms.sameBindings(frozen,changed,newRelease,generation)).isFalse();
+    }
+    assertThatThrownBy(()->terms.sameBindings(frozen,reply,newRelease,pin.get("generation")))
+        .hasMessage("ROW_TERMS_RELEASE");
+  }
+
   @Test void sameTenantAndPreviewDoNotMakeAnotherPersonTheOwner() throws Exception {
     var db=mock(JdbcClient.class);
     var grants=mock(AuthorizationPolicyRegistry.class);
@@ -65,6 +89,23 @@ class RowCsvPracticeTest {
 
   private static ManagedFileProfiler.Profile v2(byte[] bytes) {
     return new ManagedFileProfiler().csvV2(bytes);
+  }
+
+  @Test void personalWarningsFollowHeaderNamesWhenPlanLeavesHaveADifferentOrder() {
+    var bytes = "field_a;field_b;field_c\nAster Beta;neutral;2026-01-01\n"
+        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    var source = RowCsv.source("fixture",vector.at("/pin/unitProfileRef"),"projection-1",";",bytes);
+    ObjectNode basis = vector.at("/rounds/0/proposal/basis").deepCopy();
+    basis.set("source",source);
+    var leaves = ((ObjectNode)basis.get("plan")).putArray("leaves");
+    for (var field : List.of("field_c","field_a","field_b")) {
+      ObjectNode leaf = vector.at("/rounds/0/proposal/basis/plan/leaves/0").deepCopy();
+      leaves.add(leaf.put("field",field));
+    }
+    var warnings = JSON.createObjectNode();
+    RowCsv.freeze(basis,bytes,warnings);
+    assertThat(warnings).isEqualTo(JSON.createObjectNode().put("field_a","Possibile nome e cognome.")
+        .put("field_c","Possibile numero di telefono."));
   }
 
   @Test void rowsAcrossPhysicalLines() throws Exception {

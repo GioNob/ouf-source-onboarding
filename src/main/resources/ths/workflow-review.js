@@ -243,12 +243,11 @@
   function termLabel(card, iri) {
     return termFor(card,iri)?.labelIt || unverified;
   }
-  // The address is one click away from a verified label, and already open when there is none.
-  function termAddress(card, iri, parent) {
-    const address = element('details','',parent);
-    address.open = !termFor(card,iri);
-    element('summary','Indirizzo completo',address);
-    element('p',iri,address);
+  function termIdentifier(card, iri, parent) {
+    const reference = element('details','',parent);
+    reference.open = !termFor(card,iri);
+    element('summary','Identificativo nel registro',reference);
+    element('p',iri,reference);
   }
   // Feedback targets are internal names: only a column name means something to the reader.
   function targetName(card, section, target) {
@@ -484,12 +483,12 @@
     const target = ref => technical(ref) ? 'Chiave locale · nessuna proprietà pubblicata' : ref ? label(ref.propertyIri) : 'Nessuna proprietà verificata';
     function classTerm(iri,parent) {
       element('p',joined(termLabel(card,iri),termFor(card,iri)?.descriptionIt),parent);
-      termAddress(card,iri,parent);
+      termIdentifier(card,iri,parent);
     }
     function meaning(ref,parent) {
       const iri=!technical(ref) && ref?.propertyIri;
       element('p',iri ? termLabel(card,iri) : target(ref),parent);
-      if (iri) termAddress(card,iri,parent);
+      if (iri) termIdentifier(card,iri,parent);
     }
     const identity = group => group.action === 'EXCLUDE' ? 'Righe escluse' :
       'Due righe si distinguono in base a ' + group.key.join(' e ') +
@@ -636,7 +635,7 @@
       (counts.technical?' · Colonne a solo uso locale '+counts.technical:''),article);
     element('p','Il file originale e i collegamenti restano riservati. Aprire una proprietà ne permette la lettura pubblica secondo le regole in vigore.',article);
     element('p','Classe del file nel catalogo dei dati · '+termLabel(card,plan.roots.dataset),article);
-    termAddress(card,plan.roots.dataset,article);
+    termIdentifier(card,plan.roots.dataset,article);
     if (editable) {
       element('p','Le modifiche vengono verificate automaticamente. Solo la conferma finale autorizza il caricamento.',article);
       const warning=element('section','',article);
@@ -855,14 +854,52 @@
   }
   const selected = () => [...cards.values()].filter(item => !semantic || item.checkbox?.checked);
   const expired = card => Date.parse(card.expires_at) <= Date.now();
-  const canApprove = item => semantic ? item.card.status === 'OPEN' && !expired(item.card) : !item.editing && item.card.status === 'CREATED' && item.card.onboardingState === 'IN_REVIEW' && !expired(item.card);
+  const canApprove = item => !item.stale && (semantic ? item.card.status === 'OPEN' && !expired(item.card) : !item.editing && item.card.status === 'CREATED' && item.card.onboardingState === 'IN_REVIEW' && !expired(item.card));
   const missingFileSnapshot = card => !card.reviewSnapshot && (card.configuration?.extractionProfile?.selection?.assetId || card.configuration?.semanticMapping?.sourceType?.typeCode === 'FILE');
   const envelopeBlock = card => card.progress?.publicationEnvelopeBlock;
   const approvalBlocked = card => semantic ? card.artifact_type === 'VALUE_MAP' && !hasValueMapReview(card)
     : !!envelopeBlock(card) || missingFileSnapshot(card) || card.termVerification !== 'COMPLETE';
-  const canComplete = item => semantic ? item.card.status === 'APPROVED' && item.card.lifecycleStatus !== 'ACTIVE' && !!item.card.approvalDecisionId : !item.card.csvPractice && !item.needsRefresh && !item.card.sourceApiConversation && !item.card.progress?.provenancePublicationBlocked && !envelopeBlock(item.card) && item.card.status === 'CONFIRMED' && item.card.onboardingState === 'APPROVED' && !item.card.progress?.activationProgress?.budgetExhausted && item.card.progress?.activationProgress?.counterLineageVerified !== false && !['BLOCKED','EXHAUSTED'].includes(item.card.progress?.activationProgress?.readiness_phase) && !(Date.parse(item.card.progress?.activationProgress?.readiness_lease_until) > Date.now()) && !(Date.parse(item.card.progress?.activationProgress?.readiness_next_at) > Date.now());
+  const canComplete = item => !item.stale && (semantic ? item.card.status === 'APPROVED' && item.card.lifecycleStatus !== 'ACTIVE' && !!item.card.approvalDecisionId : !item.card.csvPractice && !item.needsRefresh && !item.card.sourceApiConversation && !item.card.progress?.provenancePublicationBlocked && !envelopeBlock(item.card) && item.card.status === 'CONFIRMED' && item.card.onboardingState === 'APPROVED' && !item.card.progress?.activationProgress?.budgetExhausted && item.card.progress?.activationProgress?.counterLineageVerified !== false && !['BLOCKED','EXHAUSTED'].includes(item.card.progress?.activationProgress?.readiness_phase) && !(Date.parse(item.card.progress?.activationProgress?.readiness_lease_until) > Date.now()) && !(Date.parse(item.card.progress?.activationProgress?.readiness_next_at) > Date.now()));
   const canBudget = item => !item.card.csvPractice && !semantic && !item.needsRefresh && item.card.onboardingState === 'APPROVED' && item.card.status === 'CONFIRMED' && item.card.progress?.activationProgress?.humanBudgetGrantAvailable === true && (item.reason?.value.trim().length || 0) >= 10;
   const canResume = item => !item.card.csvPractice && !semantic && !item.needsRefresh && item.card.progress?.activationProgress?.humanRecheckAllowed === true;
+  const staleReview = 'Questa scheda è superata. Torna alla chat per aprire la revisione aggiornata.';
+  const expiredReview = 'La scheda è scaduta. Torna alla chat per ricevere una nuova scheda.';
+  const staleError = error => ['THS_REVIEW_STALE_CARD','ONB_REVIEW_STALE_CARD','ONB_REVIEW_STALE_VERSION','ROW_STALE_VERSION'].includes(error.code);
+  function termVerificationWaiting(card) {
+    const reasons = Object.values(card.termVerificationIssues || {});
+    return reasons.length
+      ? reasons.every(reason => ['REGISTRY_UNAVAILABLE','INCOMPLETE_RESPONSE'].includes(reason))
+      : card.termVerification === 'UNAVAILABLE';
+  }
+  function showTermIssues(card,article) {
+    const reasons = {
+      INVALID_BINDINGS:'riferimento non valido nella proposta',
+      MISSING_BINDING:'nessuna revisione indicata nella proposta',
+      AMBIGUOUS_BINDING:'più revisioni indicate per lo stesso termine',
+      REGISTRY_UNAVAILABLE:'verifica nel registro al momento non disponibile',
+      INCOMPLETE_RESPONSE:'risposta del registro incompleta o incoerente',
+      NOT_PUBLISHED:'revisione non pubblicata o non più attiva',
+      REVISION_MISMATCH:'revisione associata a un termine diverso',
+      VERSION_MISMATCH:'versione diversa da quella indicata nella proposta',
+      TYPE_MISMATCH:'tipo di termine diverso da quello richiesto',
+      ITALIAN_LABEL_MISSING:'etichetta italiana assente'
+    };
+    const section = element('section','',article);
+    section.className = 'warnings';
+    element('h3','Conferma sospesa · termini da verificare',section);
+    const issues = Object.entries(card.termVerificationIssues || {});
+    if (issues.length) {
+      const list = element('ul','',section);
+      for (const [iri, reason] of issues)
+        element('li',iri + ' · ' + (reasons[reason] || 'verifica incompleta'),list);
+    }
+    if (termVerificationWaiting(card))
+      element('p',card.termVerification === 'UNAVAILABLE'
+        ? 'Registro semantico non disponibile. Aggiorna la scheda quando il registro risponde.'
+        : 'Verifica dei termini incompleta. Aggiorna la scheda per riprendere la verifica.',section);
+    else
+      element('p','Torna alla chat. L’agente può correggere i riferimenti e preparare una scheda da esaminare.',section);
+  }
   function blockedPublication(card) {
     const {bytes, limitBytes} = envelopeBlock(card);
     const guidance = document.createElement('section'); guidance.className = 'warnings';
@@ -1072,6 +1109,7 @@
     const reason = typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,159}$/.test(code) ? ' · ' + code : '';
     const error = new Error(`${message} (HTTP ${response.status}${reason}).`);
     error.code = code;
+    if (code === 'THS_REVIEW_TERMS_UNVERIFIED') error.termVerification = failure;
     error.replacementChallengeId = failure?.replacementChallengeId;
     return error;
   }
@@ -1085,9 +1123,13 @@
     }
     const items = selected(); $('actions').disabled = busy || items.length === 0;
     if (items.some(item=>item.card.personalWarnings)) $('refresh').disabled=busy;
-    for (const item of items) if (item.card.personalWarnings) item.article.inert=busy || !!item.pendingDecision;
+    for (const item of items) if (item.card.personalWarnings) {
+      item.article.inert=busy || !!item.pendingDecision;
+      if (item.stale || item.card.status==='CREATED' && expired(item.card))
+        for (const field of item.article.querySelectorAll?.('input, button, textarea') || []) field.disabled = true;
+    }
     const flagged = items.some(item => item.flags.some(flag => flag.box.checked));
-    $('approve').disabled = busy || flagged || !items.length || !items.every(canApprove) || items.some(item => approvalBlocked(item.card) || item.article?.matchesAccess?.()===false);
+    $('approve').disabled = busy || flagged || !items.length || !items.every(canApprove) || items.some(item => item.termsNeedRefresh || approvalBlocked(item.card) || item.article?.matchesAccess?.()===false);
     $('changes').disabled = !flagged || !items.every(canApprove);
     $('reject').disabled = flagged || !items.length || !items.every(canApprove);
     const csv=items.some(item=>item.card.csvPractice);
@@ -1164,22 +1206,21 @@
       element('h3','Modifiche richieste all’agente',article);
       for (const note of card.progress.reviewFeedback) element('p',sectionNames[note.section] + ' ' + targetName(card,note.section,note.target) + ' · ' + (note.comment || 'segnalato senza commento'),article);
     }
-    if (expired(card) && ["CREATED", "OPEN"].includes(card.status)) element('p', 'La richiesta è scaduta. Torna alla chat per la riconciliazione.', article);
+    if (card.status === 'EXPIRED' || expired(card) && ["CREATED", "OPEN"].includes(card.status)) element('p',expiredReview,article);
+    if (!semantic && card.status === 'INVALIDATED') element('p',staleReview,article).className = 'warnings';
     if (semantic) {
+      if (canComplete({card})) element('p','Per pubblicare, seleziona la proposta approvata e premi «Pubblica le proposte approvate».',article);
       const definition = card.definition_json || {};
       detail('Definizione, ambito e vincoli', definition, article);
       if (card.interchangeSnapshot) detail('Contenuto semantico esatto', card.interchangeSnapshot, article);
     } else if (card.csvPractice) {
-      if (canApprove({card}) && card.termVerification !== 'COMPLETE')
-        element('p','Puoi chiedere modifiche o rifiutare. Per confermare servono i riferimenti verificati delle revisioni pubblicate.',article).className = 'warnings';
+      if ((canApprove({card}) || card.status === 'INVALIDATED') && card.termVerification !== 'COMPLETE') showTermIssues(card,article);
     } else if (envelopeBlock(card)) {
       article.querySelector('h2').after(blockedPublication(card));
     } else {
       const config = card.configuration || {}, mapping = config.semanticMapping || {};
       if (card.termVerification !== 'COMPLETE') {
-        const reason = card.termVerification === 'UNAVAILABLE' ? 'Registro semantico non disponibile.' : 'La verifica dei termini è incompleta.';
-        const guidance = canApprove({card}) ? ' Per approvare, aggiorna la scheda quando le etichette sono verificabili.' : '';
-        element('p',reason + guidance,article).className = 'warnings';
+        showTermIssues(card,article);
       }
       if (!card.reviewSnapshot) {
       element('h3', 'Classi di destinazione', article);
@@ -1287,17 +1328,37 @@
     if (semantic) fields.push(checkbox);
     if (reason) fields.push(reason);
     ThsSession.bind(JSON.stringify([id, card.target_content_hash || card.configuration_hash, card.status, card.lifecycleStatus,
-      card.lockVersion, card.progress?.activationProgress?.readiness_generation]), fields);
+      card.lockVersion, card.progress?.activationProgress?.readiness_generation, card.termReviewFingerprint]), fields);
   }
   function mountReview(id, review) {
     const previous = cards.get(id);
     if (previous) previous.article.replaceWith(review.article);
     else $('cards').append(review.article);
     cards.set(id, review);
+    watchExpiry();
+  }
+  let expiryTimer;
+  function watchExpiry() {
+    if (semantic) return;
+    clearTimeout(expiryTimer);
+    const item = cards.values().next().value;
+    if (!item || item.card.status !== 'CREATED' || item.stale) return;
+    const delay = Date.parse(item.card.expires_at) - Date.now();
+    if (delay > 0) expiryTimer = setTimeout(() => {
+      if (item.stale) return;
+      if (!expired(item.card)) return watchExpiry();
+      controls();
+      status(expiredReview,true);
+    }, Math.min(delay,2147483647));
   }
   async function load(id) {
     const response = await ThsSession.fetch(`api/${encodeURIComponent(id)}`, { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
-    if (!response.ok) throw await ownerError(response, 'Revisione non disponibile');
+    if (!response.ok) {
+      const error = await ownerError(response, 'Revisione non disponibile');
+      const item = cards.get(id);
+      if (item && staleError(error)) item.stale = true;
+      throw error;
+    }
     render(id, await response.json());
     cards.get(id).actor=actorOf(response);
   }
@@ -1316,7 +1377,7 @@
       const hasBatch = semantic && [...cards.values()].some(item => !item.checkbox);
       status(selected().some(item=>item.card.csvPractice) ? 'Scheda della tabella aggiornata.' : hasBatch ? 'Scheda di revisione aggiornata.' : 'Esamina le proposte. Approvazione e pubblicazione o attivazione sono decisioni distinte.');
     }
-    catch (error) { status(error.message, true); }
+    catch (error) { status(staleError(error) ? staleReview : error.message, true); }
     finally { busy = false; controls(); }
   }
   async function decide(action,personal=false) {
@@ -1325,7 +1386,7 @@
     const feedback = items.flatMap(item => item.flags.filter(flag => flag.box.checked)
       .map(flag => ({section:flag.section,target:flag.target,comment:flag.comment.value.trim()})));
     if (['approve','reject'].includes(action) && feedback.length && !personal) return;
-    if (action === 'approve' && items.some(item => approvalBlocked(item.card) || item.article?.matchesAccess?.()===false)) return;
+    if (action === 'approve' && items.some(item => item.termsNeedRefresh || approvalBlocked(item.card) || item.article?.matchesAccess?.()===false)) return;
     if (action === 'changes' && (!feedback.length || feedback.length > 128 || new Blob([JSON.stringify(feedback)]).size > 48*1024)) {
       status('Seleziona da 1 a 128 voci e mantieni il riscontro entro 48 KiB.',true); return;
     }
@@ -1341,6 +1402,8 @@
         const card = item.card, id = card.challenge_id;
         const operation = semantic ? (action === 'complete' ? 'publish' : 'decision') : (action === 'resume' ? 'resume' : action === 'budget' ? 'budget' : action === 'complete' ? 'activate' : action === 'changes' ? 'changes' : action === 'approve' ? 'confirm' : 'reject');
         let body = semantic ? (operation === 'publish' ? { approvalDecisionId: card.approvalDecisionId, contentHash: card.target_content_hash } : { decision: action === 'approve' ? 'APPROVED' : 'REJECTED', expectedContentHash: card.target_content_hash }) : { configurationHash: card.configuration_hash, expectedVersion: card.lockVersion };
+        if (!semantic && operation === 'confirm' && card.termReviewFingerprint)
+          body.termReviewFingerprint = card.termReviewFingerprint;
         if (action === 'changes') body.reviewFeedback = feedback;
         if (operation === 'confirm' && card.comparisonFingerprint) body.comparisonFingerprint = card.comparisonFingerprint;
         if (action === 'budget') {
@@ -1358,6 +1421,11 @@
         const response = await ThsSession.fetch(`api/${encodeURIComponent(id)}/${operation}`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', [item.csrfHeader]: item.csrfToken }, body: JSON.stringify(body) });
         if (!response.ok) {
           const error = await ownerError(response);
+          if (staleError(error)) item.stale = true;
+          if (error.code === 'THS_REVIEW_TERMS_UNVERIFIED') {
+            item.termsNeedRefresh = true;
+            showTermIssues(error.termVerification,item.article);
+          }
           if (error.code === 'ONB_API_SCHEMA_COMPARISON_STALE' && uuid.test(error.replacementChallengeId || '')) {
             const url = new URL(location.href);
             url.searchParams.delete('challenges');
@@ -1369,13 +1437,21 @@
           throw error;
         }
         const csvConfirmation = card.csvPractice && operation === 'confirm' ? await response.json() : null;
+        if (csvConfirmation?.state === 'STALE') {
+          item.stale = true;
+          status((csvConfirmation.message || 'La configurazione richiede modifiche.') +
+            ' Torna alla chat per rettificare la proposta e preparare una nuova scheda.', true);
+          await load(id).catch(() => {});
+          return;
+        }
         await load(id);
+        if (semantic && action === 'approve') {
+          const updated = cards.get(id);
+          if (canComplete(updated) && updated.card.target_content_hash === card.target_content_hash
+              && updated.actor === item.actor && updated.checkbox)
+            updated.checkbox.checked = true;
+        }
         if (card.csvPractice && operation === 'confirm' && csvConfirmation?.state !== 'APPROVED') {
-          if (csvConfirmation?.state === 'STALE') {
-            status((csvConfirmation.message || 'La configurazione richiede modifiche.') +
-              ' Torna alla chat per rettificare la proposta e preparare una nuova scheda.', true);
-            return;
-          }
           throw new Error('Esito della conferma non verificato');
         }
         completed++;
@@ -1385,9 +1461,16 @@
         changes:'Richiesta di modifica registrata. Torna alla chat per ricevere la nuova proposta.',
         reject:personal?'Pratica rifiutata. Usa un file senza dati personali o segui il percorso dedicato.':
           'Proposta rifiutata. Questa revisione non verrà utilizzata.'
-      })[action] : action === 'resume' ? 'Ripresa registrata. Per proseguire scegli “Verifica e attiva”.' : `${completed} decisioni registrate. Puoi tornare alla chat per proseguire.`);
+      })[action] : action === 'resume' ? 'Ripresa registrata. Per proseguire scegli “Verifica e attiva”.' :
+        semantic && action === 'approve' && selected().length && selected().every(canComplete)
+          ? `${completed} decisioni registrate. Ora puoi premere «Pubblica le proposte approvate».`
+          : `${completed} decisioni registrate. Puoi tornare alla chat per proseguire.`);
     } catch (error) {
-      if (error.code==='THS_REVIEW_STALE_CARD') status('Questa scheda è superata. Apri la nuova revisione dalla chat.',true);
+      if (staleError(error)) status(staleReview,true);
+      else if (error.code==='THS_REVIEW_TERMS_UNVERIFIED')
+        status(termVerificationWaiting(error.termVerification)
+          ? 'La verifica dei termini è in attesa. Aggiorna la scheda per proseguire.'
+          : 'La verifica dei termini è cambiata. Leggi i motivi nella scheda e torna alla chat per proseguire.',true);
       else if (items.some(item=>item.card.csvPractice)) status("Non è stato possibile verificare l’esito. Aggiorna lo stato prima di ripetere la decisione.",true);
       else status(`${error.message} Decisioni già confermate in questa operazione: ${completed}. Aggiorna lo stato; nessun invio viene ripetuto automaticamente.`, true);
     } finally { busy = false; controls(); }

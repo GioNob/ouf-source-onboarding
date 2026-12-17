@@ -1230,9 +1230,24 @@ public class ManagedOnboardingReviewService {
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
       List<Feedback> reviewFeedback,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-      String comparisonFingerprint){
-    public Decision(String hash,long version){this(hash,version,null,null);}
-    public Decision(String hash,long version,List<Feedback> feedback){this(hash,version,feedback,null);}
+      String comparisonFingerprint,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      String termReviewFingerprint){
+    public Decision(String hash,long version){this(hash,version,null,null,null);}
+    public Decision(String hash,long version,List<Feedback> feedback){this(hash,version,feedback,null,null);}
+    public Decision(String hash,long version,List<Feedback> feedback,String comparison){this(hash,version,feedback,comparison,null);}
+  }
+
+  public Map<String,Object> blockCsvReviewTerms(PrincipalContext person,UUID challenge,long version,Map<String,String> issues) {
+    UUID practice=csvReview(person,challenge);
+    if (practice==null) throw new SecurityException();
+    return csv.blockReviewTerms(person,challenge,practice,version,issues);
+  }
+
+  public Map<String,Object> setCsvReviewTermWait(PrincipalContext person,UUID challenge,long version,Map<String,String> issues) {
+    UUID practice=csvReview(person,challenge);
+    if (practice==null) throw new SecurityException();
+    return csv.setReviewTermWait(person,challenge,practice,version,issues);
   }
   private String validateFeedback(Map<String,Object> version,List<Feedback> feedback){
     if(feedback==null||feedback.isEmpty()||feedback.size()>128)throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_FEEDBACK_INVALID");

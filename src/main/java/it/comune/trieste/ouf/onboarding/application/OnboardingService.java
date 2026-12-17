@@ -25,11 +25,11 @@ public class OnboardingService {
   private final RuntimePublicationEnvelope publicationEnvelopes;
   @Value("${ouf.onboarding.provenance-row-enabled:false}")
   private boolean provenanceRowEnabled;
-  public OnboardingService(JdbcClient db,ObjectMapper json,CanonicalHash hashes,ConfigurationValidator validator,PublishedBundleCompiler bundles,RuntimeProjectionService projections,SchemaSurveillanceService surveillance,UdpIdentityActivationVerifier identityVerifier,@Value("${ouf.onboarding.approval-challenge-ttl:PT10M}") Duration challengeTtl,
+  public OnboardingService(JdbcClient db,ObjectMapper json,CanonicalHash hashes,ConfigurationValidator validator,PublishedBundleCompiler bundles,RuntimeProjectionService projections,SchemaSurveillanceService surveillance,UdpIdentityActivationVerifier identityVerifier,@Value(ReviewCardLifetime.PROPERTY) Duration challengeTtl,
       DatatypeResolver datatypeResolver,ObjectProvider<ManagedFileService> managedFiles,RuntimePublicationEnvelope publicationEnvelopes){
     this.datatypeResolver=datatypeResolver;this.managedFiles=managedFiles;this.db=db;this.json=json;this.hashes=hashes;
     this.validator=validator;this.bundles=bundles;this.projections=projections;this.surveillance=surveillance;
-    this.identityVerifier=identityVerifier;this.challengeTtl=challengeTtl;this.publicationEnvelopes=publicationEnvelopes;
+    this.identityVerifier=identityVerifier;this.challengeTtl=ReviewCardLifetime.checked(challengeTtl);this.publicationEnvelopes=publicationEnvelopes;
   }
 
   @Transactional public Map<String,Object> createSource(String id,String name,String kind,String mode,String owner,Map<String,Object> metadata,Actor actor,String correlation){
@@ -182,13 +182,23 @@ public class OnboardingService {
   static final String OPEN_REVIEW_CHALLENGE = "onboarding_version_id=:v and source_id=:s and status='CREATED' and expires_at>%s and configuration_hash=:h";
 
   @Transactional public Map<String,Object> confirm(String sourceId,UUID versionId,UUID challengeId,Actor actor,String correlation,String authenticationContextRef){
-    return confirmCompared(sourceId,versionId,challengeId,actor,correlation,authenticationContextRef,null);
+    return confirmReviewed(sourceId,versionId,challengeId,actor,correlation,authenticationContextRef,null,false);
   }
 
   @Transactional Map<String,Object> confirmCompared(String sourceId,UUID versionId,UUID challengeId,Actor actor,
       String correlation,String authenticationContextRef,String fingerprint){
+    return confirmReviewed(sourceId,versionId,challengeId,actor,correlation,authenticationContextRef,fingerprint,true);
+  }
+
+  private Map<String,Object> confirmReviewed(String sourceId,UUID versionId,UUID challengeId,Actor actor,
+      String correlation,String authenticationContextRef,String fingerprint,boolean managed){
     if(!"HUMAN_USER".equals(actor.type()))throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_HUMAN_APPROVAL_REQUIRED","Approval requires a HUMAN_USER identity");
     Map<String,Object> v=lockChallengeVersion(sourceId,versionId);
+    if (!managed && db.sql("""
+        select exists(select from ouf_onboarding.managed_onboarding_review where onboarding_version_id=:v
+          union all select from ouf_onboarding.csv_review where practice_id=:v)
+        """).param("v",versionId).query(Boolean.class).single())
+      throw new DomainFailure(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_STALE_CARD","THS_REVIEW_STALE_CARD");
     requireCurrentApiRevision(versionId);
     if (hasSchemaComparison(versionId)) {
       if (fingerprint==null || db.sql("""

@@ -2105,6 +2105,153 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1)).isInstanceOf(DomainFailure.class);
   }
 
+  @Test void unrelatedPublicationKeepsTheExactReviewAndAChangedTermMakesItStale() {
+    var review=openReviewForTermChecks();
+    var challenge=(UUID)review.get("challengeId");
+    var original=csv.card(user,challenge,scope.practiceRef());
+    var newer=release.catalog().<ObjectNode>deepCopy().put("publicationSetId",UUID.randomUUID().toString());
+    var published=new RowSemantic.Release(newer,JSON.getNodeFactory().textNode("new-generation"));
+    var changed=new java.util.concurrent.atomic.AtomicBoolean();
+    when(semantic.terms(eq(tenant),argThat(request->newer.equals(request.get("catalog"))))).thenAnswer(call->{
+      var config=(JsonNode)original.get("configuration");
+      var response=JSON.createObjectNode();
+      response.setAll(Map.of("catalog",newer,"generation",published.generation()));
+      var terms=response.putArray("terms");
+      for (var term:config.path("semanticReferenceBindings"))
+        terms.add(term.<ObjectNode>deepCopy().put("publicationSetId",newer.path("publicationSetId").asText()));
+      if (changed.get()) ((ObjectNode)terms.get(0)).put("revisionId",UUID.randomUUID().toString());
+      return response;
+    });
+    when(semantic.catalog(tenant)).thenReturn(published);
+    var notifier=worker(RowModelService.INVALIDATE);
+    csv.invalidate(notifier,published);
+    assertThat(csv.card(user,challenge,scope.practiceRef())).isEqualTo(original);
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("challengeId",challenge);
+    changed.set(true);
+    csv.invalidate(notifier,published);
+    assertThatThrownBy(()->csv.card(user,challenge,scope.practiceRef())).isInstanceOfSatisfying(DomainFailure.class,
+        failure->assertThat(failure.code()).isEqualTo("THS_REVIEW_STALE_CARD"));
+  }
+
+  @Test void aTermChangedDuringRehearsalPreventsConfirmationBeforeAnyNotification() {
+    var review=openReviewForTermChecks();
+    var challenge=(UUID)review.get("challengeId");
+    var rehearsal=spy((RowCsvExecution)org.springframework.test.util.ReflectionTestUtils.getField(csv,"execution"));
+    doAnswer(call->{
+      var result=call.callRealMethod();
+      var catalog=release.catalog().<ObjectNode>deepCopy().put("publicationSetId",UUID.randomUUID().toString());
+      var published=new RowSemantic.Release(catalog,JSON.getNodeFactory().textNode("new-generation"));
+      var changed=vector.get("terms").<ObjectNode>deepCopy();
+      changed.setAll(Map.of("catalog",catalog,"generation",published.generation()));
+      changed.path("terms").forEach(term->((ObjectNode)term).put("publicationSetId",catalog.path("publicationSetId").asText()));
+      ((ObjectNode)changed.at("/terms/0")).put("revisionId",UUID.randomUUID().toString());
+      doReturn(changed).when(semantic).terms(eq(tenant),any());
+      doReturn(published).when(semantic).catalog(tenant);
+      return result;
+    }).when(rehearsal).compile(any(),any());
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"execution",rehearsal);
+    var decision=new Decision((String)review.get("configurationHash"),(int)review.get("version"));
+    assertThatThrownBy(()->csv.decide(user,challenge,scope.practiceRef(),"confirm",decision,"test"))
+        .isInstanceOfSatisfying(DomainFailure.class,failure->assertThat(failure.code()).isEqualTo("THS_REVIEW_STALE_CARD"));
+    verify(rehearsal).compile(any(),any());
+    assertThat(db.sql("select count(*) from ouf_onboarding.approval_decision where challenge_id=:c")
+        .param("c",challenge).query(Integer.class).single()).isZero();
+  }
+
+  @Test @Tag("columnAccess") void accessChangesUseTheEquivalentCurrentCatalog() {
+    var review=controlledCard();
+    var challenge=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    var set=UUID.randomUUID().toString();
+    var manifest=((ObjectNode)vector.at("/rounds/0/callback/manifest")).put("publicationSetId",set);
+    var newer=release.catalog().<ObjectNode>deepCopy().put("publicationSetId",set).put("hash",hash(manifest));
+    var published=new RowSemantic.Release(newer,JSON.getNodeFactory().textNode("new-generation"));
+    ((ObjectNode)vector.at("/rounds/0/callback")).set("generation",published.generation());
+    var terms=vector.get("terms").<ObjectNode>deepCopy();
+    terms.setAll(Map.of("catalog",newer,"generation",published.generation()));
+    terms.path("terms").forEach(term->((ObjectNode)term).put("publicationSetId",newer.path("publicationSetId").asText()));
+    when(semantic.terms(eq(tenant),argThat(request->request!=null && newer.equals(request.get("catalog"))))).thenReturn(terms);
+    when(semantic.catalog(tenant)).thenReturn(published);
+    csv.invalidate(worker(RowModelService.INVALIDATE),published);
+    assertThat(csv.card(human,challenge,practice)).containsEntry("challenge_id",challenge);
+    var edit=selection(review,List.of(1));
+    assertThat(csv.access(human,challenge,practice,edit)).containsEntry("state","VERIFYING");
+    csv.resumeOne(tenant);
+    var replacement=csv.access(human,challenge,practice,edit);
+    assertThat(replacement).containsEntry("state","IN_REVIEW").containsEntry("revision",2);
+    var card=csv.card(human,(UUID)replacement.get("challengeId"),practice);
+    assertThat(((JsonNode)card.get("rowModel")).get("catalog")).isEqualTo(newer);
+    for (var term:((JsonNode)card.get("configuration")).path("semanticReferenceBindings"))
+      assertThat(term.get("publicationSetId")).isEqualTo(newer.get("publicationSetId"));
+  }
+
+  @Test void currentHumanTermBlockStopsTheChatFromReusingTheReview() {
+    var review=openReviewForTermChecks();
+    var challenge=(UUID)review.get("challengeId");
+    var issues=Map.of("urn:fixture:class","ITALIAN_LABEL_MISSING");
+    csv.blockReviewTerms(user,challenge,scope.practiceRef(),4L,issues);
+    var progress=csv.read(user,id,scope.practiceRef());
+    assertThat(progress).containsEntry("state","STALE")
+        .containsEntry("humanReviewPending",false)
+        .doesNotContainKey("reviewUrl");
+    assertThat(JSON.<JsonNode>valueToTree(progress.get("termVerificationIssues"))).isEqualTo(JSON.valueToTree(issues));
+    var nextStep=JSON.<JsonNode>valueToTree(progress.get("next"));
+    assertThat(nextStep.path("reasonCode").asText()).isEqualTo("CSV_REVIEW_TERMS_BLOCKED");
+    assertThat(nextStep.at("/alternatives/0/tool").asText()).isEqualTo("semantic.discovery.request");
+    assertThatThrownBy(()->csv.card(user,challenge,scope.practiceRef())).isInstanceOfSatisfying(DomainFailure.class,
+        failure->assertThat(failure.code()).isEqualTo("THS_REVIEW_STALE_CARD"));
+    var next=proposal(1).put("expectedVersion",5);
+    ((ObjectNode)next.at("/basis/plan")).remove("change");
+    doThrow(transientFailure()).when(semantic).assess(eq(tenant),any());
+    assertThat(csv.propose(()->user,scope,5,next)).containsEntry("state","VERIFYING");
+  }
+
+  @Test void registryOutageHoldsTheDecisionUntilTheSameCardIsRechecked() {
+    var review=openReviewForTermChecks();
+    var challenge=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    var issues=Map.of("urn:fixture:class","REGISTRY_UNAVAILABLE");
+    csv.setReviewTermWait(user,challenge,practice,4L,issues);
+    var waiting=csv.read(user,id,practice);
+    assertThat(waiting).containsEntry("state","IN_REVIEW").containsEntry("humanReviewPending",false)
+        .containsEntry("termVerificationWaiting",true).doesNotContainKey("reviewUrl");
+    assertThat(JSON.<JsonNode>valueToTree(waiting.get("next")).at("/human/decisionKind").asText()).isEqualTo("RECHECK");
+    assertThatThrownBy(()->csv.setReviewTermWait(user,challenge,practice,3L,null))
+        .isInstanceOf(DomainFailure.class);
+    assertThat(csv.read(user,id,practice)).isEqualTo(waiting);
+    csv.setReviewTermWait(user,challenge,practice,4L,null);
+    assertThat(csv.read(user,id,practice)).containsEntry("challengeId",challenge).containsEntry("humanReviewPending",true);
+  }
+
+  @Test void semanticCatalogOutageAlsoStopsTheChatFromOfferingConfirmation() {
+    var review=openReviewForTermChecks();
+    var challenge=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    doThrow(transientFailure()).when(semantic).catalog(tenant);
+    assertThatThrownBy(()->csv.card(user,challenge,practice)).isInstanceOfSatisfying(DomainFailure.class,failure->{
+      assertThat(failure.status()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+      assertThat(failure.code()).isEqualTo("ONB_API_SOURCE_UNAVAILABLE");
+      assertThat(failure.properties()).containsEntry("retryable",true).containsEntry("retryAfter",75);
+    });
+    var waiting=csv.read(user,id,practice);
+    assertThat(waiting).containsEntry("state","IN_REVIEW").containsEntry("termVerificationWaiting",true)
+        .containsEntry("humanReviewPending",false).doesNotContainKey("reviewUrl");
+  }
+
+  private Map<String,Object> openReviewForTermChecks() {
+    var proposal=proposal(0);
+    when(semantic.assess(eq(tenant),any())).thenAnswer(call->{
+      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),0,2);
+      var event=csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0));
+      return JSON.createObjectNode().put("state",event.state()).put("version",event.version()).put("receiptRef",event.id().toString());
+    });
+    csv.propose(()->user,scope,1,proposal);
+    var binding=new RowModelBinding(RowV2.CONTRACT,proposal.get("batchId").asText(),scope.analysisId().toString());
+    var command=new Prepare(id,scope.practiceRef(),3,UUID.randomUUID().toString(),null,null,
+        SourceUnitProfiles.Reference.parse(pin.get("unitProfileRef")),binding);
+    return csv.prepare(user,command,hash(JSON.valueToTree(command)));
+  }
+
   @Test void blockedReceiptKeepsTheReasonsAndCannotEnterReview() {
     var proposal=proposal(0);
     when(semantic.assess(eq(tenant),any())).thenAnswer(call->{
@@ -2159,8 +2306,8 @@ class RowCsvPersistenceTest {
         var decision=new Decision((String)card.get("configuration_hash"),4,null);
         var rejected=csv.decide(user,challenge,scope.practiceRef(),"confirm",decision,"test");
         assertThat(rejected).containsEntry("state","STALE").containsKey("message");
-        assertThat(csv.card(user,challenge,scope.practiceRef())).containsEntry("status","INVALIDATED")
-            .containsEntry("onboardingState","STALE");
+        assertThatThrownBy(()->csv.card(user,challenge,scope.practiceRef())).isInstanceOfSatisfying(DomainFailure.class,
+            failure->assertThat(failure.code()).isEqualTo("THS_REVIEW_STALE_CARD"));
         assertThat(db.sql("select count(*) from ouf_onboarding.csv_execution where practice_id=:p")
             .param("p",scope.practiceRef()).query(Integer.class).single()).isZero();
         return;
@@ -2525,7 +2672,7 @@ class RowCsvPersistenceTest {
           List.of("500","","SOURCE_RESPONSE_INVALID",""))) {
         status[0]=Integer.parseInt(c.get(0));
         retry[0]=c.get(1).isEmpty()?null:c.get(1);
-        assertThatThrownBy(()->org.springframework.test.util.ReflectionTestUtils.invokeMethod(real,"send",request,false))
+        assertThatThrownBy(()->org.springframework.test.util.ReflectionTestUtils.invokeMethod(real,"send",request,false,false))
             .isInstanceOfSatisfying(SourceApiFetchPort.Failure.class,f->{
               assertThat(f.code()).isEqualTo(c.get(2));
               assertThat(f.retryAfter()).isEqualTo(c.get(3).isEmpty()?null:java.time.Duration.ofSeconds(Long.parseLong(c.get(3))));

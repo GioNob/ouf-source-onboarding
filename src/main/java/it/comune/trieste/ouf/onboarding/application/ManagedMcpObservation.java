@@ -126,6 +126,8 @@ public final class ManagedMcpObservation {
   }
 
   private static Map<String,Object> review(Map<String,Object> body, State state) {
+    if (Boolean.TRUE.equals(body.get("termVerificationWaiting")))
+      return with(body, state, Reason.DEPENDENCY_RECHECK_REQUIRED, Action.HUMAN_RECHECK, Action.READ_AGAIN);
     if (Boolean.TRUE.equals(body.get("challengeRenewable")))
       return with(body, state, Reason.CHALLENGE_EXPIRED, Action.RENEW_REVIEW);
     if (Boolean.TRUE.equals(body.get("humanReviewPending")))

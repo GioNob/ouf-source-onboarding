@@ -1,10 +1,19 @@
 package it.comune.trieste.ouf.onboarding.api;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import it.comune.trieste.ouf.authorization.PrincipalContext;
 import it.comune.trieste.ouf.authorization.ServletAuthorization;
 import it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService;
 import it.comune.trieste.ouf.onboarding.application.ManagedActivationCoordinator;
 import it.comune.trieste.ouf.onboarding.application.RowCsvAccess;
 import it.comune.trieste.ouf.onboarding.application.RowCsvPractice;
+import it.comune.trieste.ouf.onboarding.application.RuntimePublicationEnvelope;
+import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.*;
@@ -14,14 +23,29 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/trusted-human/v1/approval-challenges")
 public class ManagedOnboardingHumanApi {
+  private static final TypeReference<Map<String,Object>> JSON_OBJECT=new TypeReference<>() {};
   private final ManagedOnboardingReviewService service;
   private final TrustedActorResolver actors;
   private final ManagedActivationCoordinator activation;
-  public ManagedOnboardingHumanApi(ManagedOnboardingReviewService service,TrustedActorResolver actors,ManagedActivationCoordinator activation){this.service=service;this.actors=actors;this.activation=activation;}
+  private final ReviewTermsReader terms;
+  private final ObjectMapper json;
+  private final CanonicalHash hashes;
+
+  ManagedOnboardingHumanApi(ManagedOnboardingReviewService service,TrustedActorResolver actors,
+      ManagedActivationCoordinator activation,ReviewTermsReader terms,ObjectMapper json) {
+    this.service=service;
+    this.actors=actors;
+    this.activation=activation;
+    this.terms=terms;
+    this.json=json;
+    this.hashes=new CanonicalHash(json);
+  }
   @GetMapping("/{id}/review") public ResponseEntity<?> card(@PathVariable UUID id,HttpServletRequest request){
     actors.requireHuman(request,"ouf.onboarding.configuration.write");
     try {
-      return ResponseEntity.ok(service.humanCard(ServletAuthorization.principal(request).context(),id));
+      var person=ServletAuthorization.principal(request).context();
+      var card=json.convertValue(review(person,id,request),JSON_OBJECT);
+      return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(card);
     } catch (ManagedOnboardingReviewService.CsvCardFailure failure) {
       return reviewFailure(failure.getCause());
     }
@@ -58,8 +82,71 @@ public class ManagedOnboardingHumanApi {
   @PostMapping("/{id}/review/{action:confirm|reject|changes|activate}") public Map<String,Object> action(
       @PathVariable UUID id,@PathVariable String action,@RequestBody ManagedOnboardingReviewService.Decision body,HttpServletRequest request){
     actors.requireHuman(request,"ouf.onboarding.configuration.write");
-    if("activate".equals(action))return activation.activate(ServletAuthorization.principal(request).context(),id,body,actors.authenticationContextRef(request),request.getHeader("Authorization"));
-    return service.humanAction(ServletAuthorization.principal(request).context(),id,action,body,actors.authenticationContextRef(request));
+    var person=ServletAuthorization.principal(request).context();
+    if("activate".equals(action))return activation.activate(person,id,body,actors.authenticationContextRef(request),request.getHeader("Authorization"));
+    if ("confirm".equals(action)) {
+      if (body.termReviewFingerprint()==null || !body.termReviewFingerprint().matches("sha256:[a-f0-9]{64}"))
+        throw stale();
+      ObjectNode card;
+      try { card=review(person,id,request); }
+      catch (ManagedOnboardingReviewService.CsvCardFailure failure) { throw failure.getCause(); }
+      if (!Objects.equals(body.configurationHash(),card.path("configuration_hash").textValue())
+          || !card.path("lockVersion").isIntegralNumber() || body.expectedVersion()!=card.path("lockVersion").longValue()
+          || !Objects.equals(body.comparisonFingerprint(),card.path("comparisonFingerprint").textValue()))
+        throw stale();
+      var envelope=card.path("progress").path("publicationEnvelopeBlock");
+      if (envelope.isObject())
+        new RuntimePublicationEnvelope.Size(envelope.path("bytes").asInt(),envelope.path("limitBytes").asInt()).requireFits();
+      if (!card.has("termVerification")) throw stale();
+      if (!"COMPLETE".equals(card.path("termVerification").asText()))
+        throw new DomainFailure(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_TERMS_UNVERIFIED","THS_REVIEW_TERMS_UNVERIFIED",
+            Map.of("termVerification",card.path("termVerification").asText(),
+                "termVerificationIssues",json.convertValue(card.path("termVerificationIssues"),JSON_OBJECT)));
+      if (!body.termReviewFingerprint().equals(card.path("termReviewFingerprint").textValue())) throw stale();
+    }
+    return service.humanAction(person,id,action,body,actors.authenticationContextRef(request));
+  }
+
+  private ObjectNode review(PrincipalContext person,UUID id,HttpServletRequest request) {
+    ObjectNode card=json.valueToTree(service.humanCard(person,id));
+    if (!card.path("configuration").isObject()) return card;
+    boolean complete=terms.verify(card,request.getHeader("Authorization"));
+    String status=card.path("status").asText();
+    if (!id.toString().equals(card.path("challenge_id").asText())) return card;
+    if (card.path("csvPractice").asBoolean() && Set.of("CREATED","EXPIRED").contains(status)) {
+      long version=card.path("lockVersion").longValue();
+      if (complete) {
+        if (card.at("/progress/termVerificationWaiting").asBoolean())
+          card.set("progress",json.valueToTree(service.setCsvReviewTermWait(person,id,version,null)));
+      } else {
+        var issues=new LinkedHashMap<String,String>();
+        var definitive=new LinkedHashMap<String,String>();
+        card.path("termVerificationIssues").properties().forEach(issue->{
+          var reason=issue.getValue().asText();
+          issues.put(issue.getKey(),reason);
+          if (PublishedReviewTerms.definitive(reason)) definitive.put(issue.getKey(),reason);
+        });
+        if (definitive.isEmpty()) {
+          card.set("progress",json.valueToTree(service.setCsvReviewTermWait(person,id,version,issues)));
+        } else {
+          card.set("progress",json.valueToTree(service.blockCsvReviewTerms(person,id,version,definitive)));
+          card.put("status","INVALIDATED");
+          card.put("onboardingState","STALE");
+        }
+      }
+    }
+    if (complete && "CREATED".equals(status)) {
+      var contents=json.createObjectNode().put("tenant",person.tenantId()).put("issuer",person.issuer())
+          .put("subject",person.subjectId()).put("challenge",id.toString());
+      for (String field:List.of("configuration_hash","lockVersion","configuration","rowModel","comparisonFingerprint","verifiedTerms"))
+        if (card.has(field)) contents.set(field,card.get(field));
+      card.put("termReviewFingerprint",hashes.of(json.convertValue(contents,JSON_OBJECT)));
+    }
+    return card;
+  }
+
+  private static DomainFailure stale() {
+    return new DomainFailure(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_STALE_CARD","THS_REVIEW_STALE_CARD");
   }
   @PostMapping("/{id}/review/budget") public Map<String,Object> budget(@PathVariable UUID id,
       @RequestBody ManagedOnboardingReviewService.BudgetDecision body,HttpServletRequest request){
