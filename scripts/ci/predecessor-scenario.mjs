@@ -196,7 +196,10 @@ async function version(fixture, draft) {
 }
 
 async function confirmReview(fixture, review) {
-  const {card} = await openCard(fixture, review);
+  // The fingerprint binds the confirming person: read the card with the same bearer that confirms.
+  const card = await json(`/api/trusted-human/v1/approval-challenges/${review.challengeId}/review`, {
+    headers: {Authorization: 'Bearer ' + fixture.bearer()},
+  });
   const decision = {configurationHash: review.configurationHash, expectedVersion: review.lockVersion};
   if (card.termReviewFingerprint) decision.termReviewFingerprint = card.termReviewFingerprint;
   return json(`/api/trusted-human/v1/approval-challenges/${review.challengeId}/review/confirm`, {
