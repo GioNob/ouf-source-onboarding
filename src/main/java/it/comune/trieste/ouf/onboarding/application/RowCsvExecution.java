@@ -89,6 +89,8 @@ final class RowCsvExecution {
           +"Il file e le tue scelte non sono stati modificati. Ricarica il file per approvare un piano con il vocabolario aggiornato.";
       case "SUPERSEDED" -> "Questa pratica è stata sostituita: hai approvato di nuovo lo stesso file in una pratica più recente. "
           +(published?"":"Da qui non sarà pubblicato nulla. ")+"Segui la pratica più recente.";
+      case "DUPLICATE" -> "I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida. "
+          +"Da qui non sarà pubblicato nulla. Segui la pratica precedente.";
       default -> "Caricamento fermato: il contenuto non corrisponde a quello approvato o è stato respinto. "
           +"Ricarica il file per aprire una nuova pratica.";
     };
@@ -99,6 +101,11 @@ final class RowCsvExecution {
 
   private static String waiting(Map<String,Object> row,boolean scheduled) {
     String cause=scheduled && row.get("waiting_reason") instanceof String reason?reason:"ACCESS";
+    return waiting(cause,scheduled && row.get("waiting_since") instanceof java.sql.Timestamp since?since.toInstant():null,
+        row.get("next_at") instanceof java.sql.Timestamp next?next.toInstant():null);
+  }
+
+  static String waiting(String cause,Instant since,Instant next) {
     var text=new StringBuilder("Un servizio è temporaneamente indisponibile. Il controllo riprenderà automaticamente.");
     text.append(switch(cause) {
       case "DATABASE" -> " La base dati non risponde.";
@@ -107,10 +114,40 @@ final class RowCsvExecution {
       case "CONFIGURATION" -> " Il collegamento tra i servizi è in verifica.";
       default -> " Un servizio collegato non risponde.";
     });
-    if(scheduled && row.get("waiting_since") instanceof java.sql.Timestamp since)
-      text.append(" In attesa dal ").append(CLOCK.format(since.toInstant())).append(", prossimo tentativo il ")
-          .append(CLOCK.format(((java.sql.Timestamp)row.get("next_at")).toInstant())).append('.');
+    if(since!=null && next!=null)
+      text.append(" In attesa dal ").append(CLOCK.format(since)).append(", prossimo tentativo il ")
+          .append(CLOCK.format(next)).append('.');
     return text.toString();
+  }
+
+  /** The optional header X-OUF-Lot-State. Anything unexpected is ignored. */
+  static ObjectNode notice(String header) {
+    if(header==null || header.length()>1024) return null;
+    try {
+      var told=parse(header.getBytes(StandardCharsets.UTF_8));
+      String state=text(told,"state");
+      var out=JSON.createObjectNode().put("state",state);
+      if("RUNNING".equals(state)) return out;
+      if(!Set.of("WAITING","CLOSED").contains(state)) return null;
+      out.put("reason",text(told,"reason")).put("since",instant(told,"since").toString());
+      if("WAITING".equals(state)) out.put("nextAttemptAt",instant(told,"nextAttemptAt").toString());
+      return out;
+    } catch(RuntimeException unusable) { return null; }
+  }
+
+  private static String lot(ObjectNode notice) {
+    if(notice==null || "RUNNING".equals(text(notice,"state"))) return null;
+    if("CLOSED".equals(text(notice,"state")))
+      return "INVALID".equals(text(notice,"reason"))
+          ?"Il caricamento delle righe si è fermato: il contenuto non è risultato valido. Ricarica il file per aprire una nuova pratica."
+          :"Il caricamento delle righe si è fermato. Attendo la conferma della chiusura.";
+    return waiting(switch(text(notice,"reason")) {
+      case "TOKEN","ACCESS" -> "ACCESS";
+      case "DATABASE" -> "DATABASE";
+      case "PENDING" -> "PENDING";
+      case "CONFIGURATION","TLS" -> "CONFIGURATION";
+      default -> "SERVICE";
+    },instant(notice,"since"),instant(notice,"nextAttemptAt"));
   }
 
   // Until publication a new day can be opened without any effect outside: nothing has been installed.
@@ -146,7 +183,7 @@ final class RowCsvExecution {
   }
 
   // Written by the previous version for any failure. None of them proves a refusal.
-  private static final Set<String> PASSING=Set.of("BUDGET","INTERVENTION","VETO");
+  static final Set<String> PASSING=Set.of("BUDGET","INTERVENTION","VETO");
 
   private final JdbcClient db;
   private final TransactionTemplate tx;
@@ -238,6 +275,9 @@ final class RowCsvExecution {
         String message=waiting(row,scheduled);
         out.put("message",message);
         poll.put("userMessage",message);
+      } else if("EXECUTING".equals(state) && lot(doc(row,"lot_notice")) instanceof String message) {
+        out.put("message",message);
+        poll.put("userMessage",message);
       }
       if(scheduled) {
         long seconds=Duration.between(Instant.now(),((java.sql.Timestamp)row.get("next_at")).toInstant()).toSeconds();
@@ -285,7 +325,7 @@ final class RowCsvExecution {
       process(w);
     } catch(RuntimeException failure) {
       String closed=closure(w.id);
-      if(closed==null && RowRetry.definitive(failure)) closed=Set.of("EXPIRED","VOCABULARY","SUPERSEDED").contains(failure.getMessage())?failure.getMessage():"INVALID";
+      if(closed==null && RowRetry.definitive(failure)) closed=Set.of("EXPIRED","VOCABULARY","SUPERSEDED","DUPLICATE").contains(failure.getMessage())?failure.getMessage():"INVALID";
       // Only failures of this phase: the total of past passes would turn a first wait into the longest one.
       long wait=RowRetry.seconds((int)w.row.get("failures"),failure);
       if(closed!=null) LOG.warn("CSV_RUN_CLOSED practice={} phase={} reason={} cause={}",w.id,w.phase,closed,failure.getMessage());
@@ -308,15 +348,57 @@ final class RowCsvExecution {
               and n.practice_id<>p.practice_id and d.confirmed_at>c.confirmed_at)
       """;
 
+  /**
+   * The same owner confirmed the same content again. The receipt of the lot decides which practice counts: UDP
+   * promotes only after Onboarding has recorded it. Without it nothing is visible and the later one wins.
+   * With it the earlier one wins, and the later one says so.
+   */
+  private static final String REPLACED=
+      "x.receipt_id is null and x.observed_head is null and x.phase not in ('PROMOTING','VISIBLE','BLOCKED') and "+SUPERSEDED;
+
+  private static final String SAME_FILE="""
+      from ouf_onboarding.csv_practice p,ouf_onboarding.managed_file_asset a,ouf_onboarding.approval_challenge c
+      where p.practice_id=x.practice_id and a.asset_id=p.asset_id and c.challenge_id=x.challenge_id and p.tenant_id=:t
+      """;
+
+  private void supersede(UUID practice) {
+    db.sql("update ouf_onboarding.csv_execution x set incident='SUPERSEDED',fence=null,lease_until=null "+SAME_FILE
+        +" and x.incident is null and "+REPLACED+" and (cast(:p as uuid) is null or x.practice_id=:p)")
+        .param("t",tenant).param("p",practice,java.sql.Types.OTHER).update();
+  }
+
+  // The earlier practices with the same content, as seen by a later one that has not published anything yet.
+  private void requireFirst(Work w) {
+    var earlier=db.sql("""
+        select o.practice_id from ouf_onboarding.csv_execution x
+        join ouf_onboarding.csv_practice p using(practice_id) join ouf_onboarding.managed_file_asset a using(asset_id)
+        join ouf_onboarding.approval_challenge c on c.challenge_id=x.challenge_id
+        join ouf_onboarding.csv_practice o on (o.tenant_id,o.issuer,o.subject_id)=(p.tenant_id,p.issuer,p.subject_id)
+          and o.practice_id<>p.practice_id
+        join ouf_onboarding.managed_file_asset f on f.asset_id=o.asset_id and f.content_hash=a.content_hash
+        join ouf_onboarding.csv_execution y on y.practice_id=o.practice_id
+        join ouf_onboarding.approval_challenge d on d.challenge_id=y.challenge_id and d.status='CONFIRMED'
+          and d.confirmed_at<=c.confirmed_at
+        where x.practice_id=:p order by d.confirmed_at,o.practice_id
+        """).param("p",w.id).query(UUID.class).list();
+    for(var other:earlier) supersede(other);
+    for(var other:earlier) {
+      String phase=db.sql("select phase from ouf_onboarding.csv_execution where practice_id=:p").param("p",other)
+          .query(String.class).single();
+      if(!Set.of("PROMOTING","VISIBLE").contains(phase) || closure(other)!=null) continue;
+      RowRetry.same(!"VISIBLE".equals(phase),"DUPLICATE");
+      throw pending(60); // Its result is about to be known.
+    }
+  }
+
   // Time alone never closes a run that can still be completed.
   private void maintain() {
     // Loading the file again was the only way out. If the owner did it, reopening would publish the same data twice.
     db.sql("""
         update ouf_onboarding.csv_execution x set next_at=clock_timestamp(),incident=case when %s then 'SUPERSEDED' end
-        from ouf_onboarding.csv_practice p,ouf_onboarding.managed_file_asset a,ouf_onboarding.approval_challenge c
-        where p.practice_id=x.practice_id and a.asset_id=p.asset_id and c.challenge_id=x.challenge_id
-          and p.tenant_id=:t and incident in (:passing)
-        """.formatted(SUPERSEDED)).param("t",tenant).param("passing",PASSING).update();
+        %s and incident in (:passing)
+        """.formatted(REPLACED,SAME_FILE)).param("t",tenant).param("passing",PASSING).update();
+    supersede(null);
     // Half of the day gone before any publication: compile and check again with a new day. Same approval,
     // new references. The consumers always receive a publication with most of its validity ahead.
     db.sql("""
@@ -405,6 +487,7 @@ final class RowCsvExecution {
 
   private void process(Work w) {
     require(current(w),"CSV_AUTHORITY");
+    if(RENEWABLE.contains(w.phase)) requireFirst(w);
     transport.requirePreparation(tenant,w.source);
     var route=route(tenant,w.source,false);
     require(route.accepts(w.row.get("routes_binding")),"CSV_ROUTES");
@@ -534,6 +617,7 @@ final class RowCsvExecution {
     lock(w.source);
     require(current(w) && transport.csvProfile(tenant,w.source).accepts(w.row.get("routes_binding")),"CSV_FENCE");
     // Last moment without effects: the owner may have approved the same file again while this run was waiting.
+    requireFirst(w);
     RowRetry.same(!db.sql("""
         select %s from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
         join ouf_onboarding.managed_file_asset a using(asset_id)
@@ -684,6 +768,8 @@ final class RowCsvExecution {
   // so the consumer neither proceeds nor gives up.
   private ObjectNode verify(String source,Map<String,Object> row,ObjectNode request,List<String> roles) {
     var practice=(UUID)row.get("practice_id");
+    supersede(practice);
+    if("SUPERSEDED".equals(closure(practice))) throw new SecurityException();
     try { return observeAll(source,row,request,roles); }
     catch(RowRetry.Definitive conflict) {
       veto(practice);

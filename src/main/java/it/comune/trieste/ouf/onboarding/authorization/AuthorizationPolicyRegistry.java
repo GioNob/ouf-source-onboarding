@@ -252,6 +252,19 @@ public class AuthorizationPolicyRegistry {
     return bundle;
   }
 
+  /** The active policy still grants what the person had when the mandate was recorded. The caller has locked it. */
+  public boolean keepsMandate(String policyHash, Instant issued, String tenant, String subject, java.util.List<String> operations) {
+    var active = active().orElseThrow(SecurityException::new);
+    record Version(String id, long number) {}
+    var recorded = db.sql("select bundle_id, version from ouf_authorization.policy_bundle where content_hash=:h limit 1")
+        .param("h", "sha256:" + policyHash).query((rs, n) -> new Version(rs.getString(1), rs.getLong(2))).optional();
+    if (recorded.isEmpty()) return false;
+    var then = recorded.get();
+    if (then.id().equals(active.bundleId()) && then.number() == active.version()) return true;
+    return LocalMandatePolicy.keeps(load(then.id(), then.number()), issued, load(active.bundleId(), active.version()),
+        Instant.now(), tenant, subject, operations);
+  }
+
   public PolicyBundle load(String bundleId, long version) {
     String payload = db.sql("select bundle_payload::text from ouf_authorization.policy_bundle where bundle_id=:id and version=:version")
         .param("id", bundleId).param("version", version).query(String.class).single();

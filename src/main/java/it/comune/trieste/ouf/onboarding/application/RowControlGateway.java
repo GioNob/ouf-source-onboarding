@@ -690,7 +690,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         if (TRANSIENT_STATUSES.contains(status)) throw new RowDelivery.Transient(retrySeconds(retry));
         if (periodic) require(noStore,"ROW_RESPONSE");
         if (status==403) throw new SecurityException();
-        if (status==400 || status==409) periodicError(status,List.of());
+        if (status==400 || status==409) refused(status,in);
         require(status==200,"ROW_RESPONSE");
         var read=CompletableFuture.supplyAsync(()->{
           try { return in.readNBytes(responseLimit+1); } catch (IOException e) { throw new UncheckedIOException(e); }
@@ -714,6 +714,18 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       }
       throw new IllegalStateException("ROW_UNVERIFIED");
     }
+  }
+
+  static void refused(int status,InputStream body) throws IOException {
+    var raw=status==409?body.readNBytes(4097):new byte[0];
+    boolean late=false;
+    if(raw.length>0 && raw.length<=4096) {
+      try { late="UDP_AUTHORITY_NOT_CURRENT".equals(parse(raw).path("code").textValue()); }
+      catch(RuntimeException other) { /* Not this answer. */ }
+    }
+    // UDP recorded nothing: the decision arrived too early or too late. The same one is sent again while valid.
+    if(late) throw new RowDelivery.Transient(0);
+    periodicError(status,List.of());
   }
 
   static void verifyToken(Jwt jwt,Route route,String issuer,String audience) {

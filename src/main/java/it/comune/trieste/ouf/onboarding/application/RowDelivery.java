@@ -27,6 +27,8 @@ final class RowDelivery {
   static final int MARGIN_SECONDS=20;
   private static final String RENEWAL=
       "exists(select from ouf_onboarding.row_control_event r where r.event_id=d.event_id and r.renewal)";
+  // After a revocation of the source nothing positive leaves, not even what was written before it: the decision of
+  // the other producer is still live here. It is only looked up.
   // Closing is sent although nothing is readable here: the data are still visible at UDP.
   private static final String SENDABLE="""
       (exists(select from ouf_onboarding.row_live_decision l where l.event_id=e.event_id)
@@ -34,6 +36,10 @@ final class RowDelivery {
             where (n.tenant_id,n.source_id,n.producer,n.stream)=(e.tenant_id,e.source_id,e.producer,e.stream)
               and n.sequence>e.sequence))
         and e.fresh_until>clock_timestamp()+case when e.renewal then interval '%d seconds' else interval '0' end
+        and not exists(select from ouf_onboarding.csv_practice p where (p.tenant_id,p.source_id)=(e.tenant_id,e.source_id) and (
+          exists(select from ouf_authorization.row_iam_revocation r where (r.tenant_id,r.source_id)=(e.tenant_id,e.source_id))
+          or exists(select from ouf_onboarding.row_control_event n
+            where (n.tenant_id,n.source_id)=(e.tenant_id,e.source_id) and not n.allowed)))
       """.formatted(MARGIN_SECONDS);
 
   private final boolean lot;

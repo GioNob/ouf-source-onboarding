@@ -32,6 +32,39 @@ final class LocalMandatePolicy {
       "semantic.discovery.row-classes", new Operation("ouf.semantic.discovery.row-classes", "READ", DISCOVERY),
       "semantic.discovery.assess", new Operation("ouf.semantic.discovery.assess", "COMMAND", DISCOVERY));
 
+  /**
+   * The rights of this person, for these operations, have not been reduced between the two policies. Dates and names
+   * of the grants do not count, nor do the grants of other people: a policy changes for many reasons.
+   */
+  static boolean keeps(PolicyBundle before, Instant then, PolicyBundle now, Instant at, String tenant, String subject,
+      List<String> operations) {
+    for (String name : operations) {
+      var op = OPERATIONS_BY_NAME.get(name);
+      if (op == null || now.capabilities().stream().noneMatch(c -> c.capabilityId().equals(op.capability())
+          && c.operation().equals(op.action()) && c.requiredScope().equals(op.scope())
+          && c.allowedActors().contains(PrincipalContext.ActorType.HUMAN))) return false;
+      var old = rights(before, then, tenant, subject, op.capability());
+      var current = rights(now, at, tenant, subject, op.capability());
+      if (old.stream().anyMatch(g -> !denies(g) && !current.contains(g))
+          || current.stream().anyMatch(g -> denies(g) && !old.contains(g))) return false;
+    }
+    return true;
+  }
+
+  private static boolean denies(Grant grant) {
+    return grant.constraints() != null && "DENY".equals(grant.constraints().effect());
+  }
+
+  private static Set<Grant> rights(PolicyBundle bundle, Instant at, String tenant, String subject, String capability) {
+    return bundle.grants().stream().filter(g -> g.capabilityId().equals(capability) && g.tenantId().equals(tenant)
+            && (blank(g.subjectId()) || g.subjectId().equals(subject)) && blank(g.servicePrincipalId())
+            && !at.isBefore(g.validFrom()) && at.isBefore(g.validUntil()))
+        .map(g -> new Grant("-", capability, tenant, g.subjectId(), null, g.organizationId(), Instant.EPOCH, Instant.MAX, g.constraints()))
+        .collect(java.util.stream.Collectors.toSet());
+  }
+
+  private static boolean blank(String value) { return value == null || value.isBlank(); }
+
   static AnalysisMandateRights.Snapshot evaluate(PolicyBundle bundle, Binding binding, Consent consent,
       List<String> roles, String audience, long nowMs, CanonicalHash hashes) {
     require(consent.acr() != null && consent.amr() != null, REAUTHENTICATION_REQUIRED);

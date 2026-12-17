@@ -30,10 +30,10 @@ public class SourceApiRecovery {
     return CSV.equals(row.get("binding_ref"))?MAX_CALL.multipliedBy(2):MAX_CALL;
   }
 
-  // Repeatable calls between services, with no person waiting on the budget. When it ends a new one opens
+  // Repeatable calls between services, and the verification of a committed proposal. When it ends a new one opens
   // with a single probe. The ended budget stays recorded, with its incident, until a call succeeds.
   private static boolean automatic(Map<String,Object> row) {
-    return ((String)row.get("binding_ref")).startsWith("row-model:");
+    return CSV.equals(row.get("binding_ref")) || ((String)row.get("binding_ref")).startsWith("row-model:");
   }
 
   private static boolean ended(Map<String,Object> row,Instant now,Duration allowed) {
@@ -65,9 +65,39 @@ public class SourceApiRecovery {
         .param("t",tenant).param("b",CSV).param("r",practice+":"+revision).query().singleRow();
   }
 
+  // A revision that still has to be verified: not answered, not replaced, its source still enabled.
+  private static final String OPEN="""
+      from ouf_onboarding.csv_practice p
+      join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id and v.state='DRAFT'
+      join ouf_onboarding.source s on s.source_id=p.source_id and s.status<>'DISABLED'
+      join ouf_onboarding.csv_transition t on t.practice_id=p.practice_id and t.version=v.lock_version and t.phase='VERIFYING'
+      where p.tenant_id=:t and not exists(select from ouf_onboarding.csv_receipt c
+        where (c.practice_id,c.revision)=(p.practice_id,t.revision))
+      """;
+
+  boolean open(Assessment work) {
+    return db.sql("select exists(select "+OPEN+" and p.practice_id=:p and t.revision=:r)").param("t",work.tenant())
+        .param("p",work.practice()).param("r",work.revision()).query(Boolean.class).single();
+  }
+
+  record Waiting(String code,Instant since,Instant next) {}
+
+  Optional<Waiting> waiting(String tenant,UUID practice,int revision) {
+    return db.sql("select r.last_code,least(r.started_at,(select min(s.started_at) from ouf_onboarding.api_fetch_session s "+
+        "where s.incident_id=r.incident_id)),greatest(r.retry_at,clock_timestamp()) from "+TABLE+" r "+
+        "where r.tenant_id=:t and r.binding_ref=:b and r.resource_key=:r and r.last_code is not null")
+        .param("t",tenant).param("b",CSV).param("r",practice+":"+revision).query((r,n)->new Waiting(r.getString(1),
+            r.getTimestamp(2).toInstant(),r.getTimestamp(3).toInstant())).optional();
+  }
+
   Assessment nextAssessment(String tenant) {
+    // The previous version forgot a verification at its first unexpected answer. Nothing else would resume it.
+    db.sql("insert into "+TABLE+"(tenant_id,binding_ref,resource_key,deadline,retry_at) "+
+        "select p.tenant_id,:b,p.practice_id||':'||t.revision,clock_timestamp()+interval '24 hours',clock_timestamp() "+OPEN+
+        " and not exists(select from "+TABLE+" r where (r.tenant_id,r.binding_ref,r.resource_key)="+
+        "(p.tenant_id,:b,p.practice_id||':'||t.revision)) on conflict do nothing").param("b",CSV).param("t",tenant).update();
     return tx.execute(status->{
-      var rows=db.sql("select * from "+TABLE+" where binding_ref=:b and not paused "+
+      var rows=db.sql("select * from "+TABLE+" where binding_ref=:b "+
           "and tenant_id=:t and retry_at<=clock_timestamp() "+
           "order by retry_at,incident_id limit 1 for update skip locked")
           .param("b",CSV).param("t",tenant).query().listOfRows();
@@ -103,15 +133,19 @@ public class SourceApiRecovery {
     db.sql("delete from "+TABLE+ID).param("id",id).update();
   }
 
-  // Settle only this fence. A permanent or ambiguous result is parked for reconciliation, never resubmitted.
   void settle(Assessment work,Duration retry,boolean reconcile) {
+    settle(work,retry,retry!=null?"SOURCE_UNAVAILABLE":reconcile?"SOURCE_RESPONSE_INVALID":null,reconcile);
+  }
+
+  // Settle only this fence. With a delay the verification goes on. Reconcile records one that ended without an answer.
+  void settle(Assessment work,Duration retry,String code,boolean reconcile) {
     tx.executeWithoutResult(status->{
       var lease=work.lease();
       if (reconcile && db.sql("select incident_id from "+TABLE+ID+" and fence=:f for update")
           .param("id",lease.id()).param("f",lease.fence()).query(UUID.class).optional().isPresent())
         db.sql("insert into ouf_onboarding.csv_reconcile(practice_id,revision) values(:p,:r) on conflict do nothing")
             .param("p",work.practice()).param("r",work.revision()).update();
-      finish(lease,retry!=null?"SOURCE_UNAVAILABLE":reconcile?"SOURCE_RESPONSE_INVALID":null,retry,false);
+      finish(lease,code,retry,false);
     });
   }
   public record Budget(long expectedGeneration,UUID decisionRef,String reason,int maximumAttempts,int maximumSeconds) {}
