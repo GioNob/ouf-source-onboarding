@@ -1320,6 +1320,21 @@ class RowCsvPersistenceTest {
         " t where "+key+"=:k").param("c",JSON.valueToTree(changes).toString()).param("k",from).update();
   }
 
+  private UUID other() {
+    return db.sql("""
+        select x.practice_id from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
+        where p.tenant_id=:t and x.practice_id<>:p
+        """).param("t",tenant).param("p",scope.practiceRef()).query(UUID.class).single();
+  }
+
+  private void withdraw(UUID practice) {
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      db.sql("update ouf_onboarding.onboarding_version set state='REVOKED',frozen_at=clock_timestamp(),configuration_hash=coalesce(configuration_hash,'sha256:'||repeat('a',64)) where onboarding_version_id=:p")
+          .param("p",practice).update();
+    });
+  }
+
   /** The same person confirms another practice. */
   private void approveAgain(String other) {
     var p=scope.practiceRef();
@@ -1352,7 +1367,7 @@ class RowCsvPersistenceTest {
 
   @Test void practiceReplacedDuringTheLastCheckIsNotPublished() {
     var again=new java.util.concurrent.atomic.AtomicBoolean();
-    publicationStartsWithMostOfTheDayAhead("CHECKING",()->{ if(again.compareAndSet(false,true)) approveAgain("SAME"); });
+    publicationStartsWithMostOfTheDayAhead("CHECKING",()->{ if(again.compareAndSet(false,true)) { approveAgain("SAME"); phaseOf(other(),"PUBLISHED"); } });
     assertThat(incident()).isEqualTo("SUPERSEDED");
     assertThat(db.sql("select count(*) from ouf_onboarding.published_configuration where source_id=:s").param("s",id)
         .query(Integer.class).single()).isZero();
@@ -1370,6 +1385,7 @@ class RowCsvPersistenceTest {
     healthy(channel);
     var p=scope.practiceRef();
     approveAgain(other);
+    phaseOf(other(),"PUBLISHED");
     db.sql("""
         update ouf_onboarding.csv_execution set incident=:code,attempts=128,started_at=clock_timestamp()-interval '30 days' where practice_id=:p
         """).param("code",code).param("p",p).update();
@@ -1410,19 +1426,13 @@ class RowCsvPersistenceTest {
     var channel=mock(RowControlGateway.class);
     healthy(channel);
     approveAgain("OLDER");
-    var other=db.sql("""
-        select x.practice_id from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
-        where p.tenant_id=:t and x.practice_id<>:p
-        """).param("t",tenant).param("p",scope.practiceRef()).query(UUID.class).single();
+    var other=other();
     phaseOf(other,earlier.equals("REVOKED")?"VISIBLE":earlier);
-    if(earlier.equals("REVOKED")) transactions.executeWithoutResult(status->{
-      db.sql("set local session_replication_role=replica").update();
-      db.sql("update ouf_onboarding.onboarding_version set state='REVOKED',frozen_at=clock_timestamp(),configuration_hash=coalesce(configuration_hash,'sha256:'||repeat('a',64)) where onboarding_version_id=:p").param("p",other).update();
-    });
+    if(earlier.equals("REVOKED")) withdraw(other);
     execution(channel).resume();
     if(Set.of("PUBLISHED","EXECUTING","REVOKED").contains(earlier)) {
       phase("PREFLIGHT");
-      assertThat(incident(other)).isEqualTo(earlier.equals("REVOKED")?"":"SUPERSEDED");
+      assertThat(incident(other)).isEmpty(); // Nothing is replaced before the checks are passed.
       return;
     }
     assertThat(incident(other)).isEmpty();
@@ -1436,7 +1446,42 @@ class RowCsvPersistenceTest {
     assertThat(incident(other)).isEmpty();
     var read=csv.read(user,id,scope.practiceRef());
     assertThat(read).containsEntry("state","BLOCKED");
-    assertThat((String)read.get("message")).contains("già pubblicati","precedente").doesNotContain("Ricarica");
+    assertThat((String)read.get("message")).contains("già pubblicati","precedente","correggere il modello","amministratore");
+    withdraw(other);
+    assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("è stata ritirata","ora puoi ricaricare il file")
+        .doesNotContain("amministratore");
+  }
+
+  // The earlier one is replaced together with the publication of the later one.
+  @Test void laterPracticeTakesThePlaceWhenItPublishes() {
+    var again=new java.util.concurrent.atomic.AtomicBoolean();
+    publicationStartsWithMostOfTheDayAhead("CHECKING",()->{ if(again.compareAndSet(false,true)) { approveAgain("OLDER"); phaseOf(other(),"EXECUTING"); } });
+    phase("PUBLISHED");
+    assertThat(incident(other())).isEqualTo("SUPERSEDED");
+  }
+
+  // A later one that is still being checked, or that has stopped, does not close an earlier one that is still good.
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"APPROVED,","CHECKING,","CHECKING,INVALID","PUBLISHED,INVALID","INSTALLING,EXPIRED","PUBLISHED,REVOKED"})
+  void practiceIsNotReplacedByOneThatDoesNotPublish(String phase,String closed) {
+    var again=new java.util.concurrent.atomic.AtomicBoolean();
+    publicationStartsWithMostOfTheDayAhead("CHECKING",()->{
+      if(!again.compareAndSet(false,true)) return;
+      approveAgain("SAME");
+      phaseOf(other(),phase);
+      if("REVOKED".equals(closed)) withdraw(other());
+      else db.sql("update ouf_onboarding.csv_execution set incident=:i where practice_id=:p").param("i",closed,java.sql.Types.VARCHAR)
+          .param("p",other()).update();
+    });
+    phase("PUBLISHED");
+    assertThat(incident()).isEmpty();
+  }
+
+  @Test void replacedPracticeSaysWhenTheLaterOneHasStopped() {
+    runningPracticeIsReplacedByTheLaterOne("INSTALLED","SAME");
+    assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("Segui la pratica più recente");
+    db.sql("update ouf_onboarding.csv_execution set incident='INVALID' where practice_id=:p").param("p",other()).update();
+    assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("si è fermata","Ricarica il file").doesNotContain("Segui");
   }
 
   // Told while nothing has failed yet, not only after a stop.
@@ -1446,6 +1491,7 @@ class RowCsvPersistenceTest {
     duplicateTimeoutTwoRevisionsAndLateCallback();
     phaseOf(scope.practiceRef(),phase);
     approveAgain(other);
+    phaseOf(other(),"PUBLISHED");
     db.sql("update ouf_onboarding.csv_execution set next_at=clock_timestamp()+interval '1 hour' where practice_id=:p")
         .param("p",scope.practiceRef()).update();
     execution(mock(RowControlGateway.class)).resume();
@@ -1811,6 +1857,7 @@ class RowCsvPersistenceTest {
     if("REPLACED".equals(order)) {
       assertThat(transactions.<String>execute(status->owner.decision(decision,"ONBOARDING",digest))).isEqualTo(id);
       approveAgain("SAME");
+      phaseOf(other(),"PUBLISHED");
       for(int n=0;n<2;n++) {
         for(String role:List.of("ONBOARDING","AUTHORIZATION")) {
           var asks=ingestion("ouf."+role.toLowerCase(Locale.ROOT)+".ingestion-decision.read");

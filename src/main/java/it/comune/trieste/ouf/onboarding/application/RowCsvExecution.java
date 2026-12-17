@@ -90,7 +90,8 @@ final class RowCsvExecution {
       case "SUPERSEDED" -> "Questa pratica è stata sostituita: hai approvato di nuovo lo stesso file in una pratica più recente. "
           +(published?"":"Da qui non sarà pubblicato nulla. ")+"Segui la pratica più recente.";
       case "DUPLICATE" -> "I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida. "
-          +"Da qui non sarà pubblicato nulla. Segui la pratica precedente.";
+          +"Da qui non sarà pubblicato nulla. Se i dati pubblicati vanno bene, segui la pratica precedente. Se volevi correggere "
+          +"il modello, la pubblicazione precedente va prima ritirata: chiedilo a un amministratore, poi ricarica il file.";
       default -> "Caricamento fermato: il contenuto non corrisponde a quello approvato o è stato respinto. "
           +"Ricarica il file per aprire una nuova pratica.";
     };
@@ -154,8 +155,7 @@ final class RowCsvExecution {
   private static final Set<String> RENEWABLE=Set.of("APPROVED","PREFLIGHT","CHECKING");
 
   /** The only reasons that close a run. They are recorded facts, never the outcome of a failed call. */
-  private String closure(UUID practice) {
-    return db.sql("""
+  private static final String CLOSURE="""
         select case
           when v.state='REVOKED'
             or x.phase<>'VISIBLE' and (s.status='DISABLED' or v.state not in ('DRAFT','ACTIVE') or c.status<>'CONFIRMED'
@@ -177,8 +177,11 @@ final class RowCsvExecution {
         join ouf_onboarding.source s on s.source_id=p.source_id
         join ouf_onboarding.onboarding_version v on v.onboarding_version_id=x.practice_id
         join ouf_onboarding.approval_challenge c on c.challenge_id=x.challenge_id
-        where x.practice_id=:p
-        """).param("p",practice).param("passing",PASSING).query((r,i)->Optional.ofNullable(r.getString(1)))
+        where x.practice_id=%s
+      """;
+
+  private String closure(UUID practice) {
+    return db.sql(CLOSURE.formatted(":p")).param("p",practice).param("passing",PASSING).query((r,i)->Optional.ofNullable(r.getString(1)))
         .optional().orElseThrow(SecurityException::new).orElse(null);
   }
 
@@ -251,7 +254,7 @@ final class RowCsvExecution {
     if("VISIBLE".equals(state)) require(RowCsvGrant.promoted(outcome,doc(row,"visible_head")),"CSV_VISIBLE");
     describe(out,state,scope,outcome);
     if(closed!=null) {
-      String message=stopped(closed,!RENEWABLE.contains((String)row.get("phase")));
+      String message=stopped(practice,closed,!RENEWABLE.contains((String)row.get("phase")));
       out.put("message",message);
       out.put("next",SourceApiNext.blocked("CSV_BLOCKED","OPERATOR",List.of(),message));
     }
@@ -339,14 +342,17 @@ final class RowCsvExecution {
     }
   }
 
+  // A later practice counts from its publication, the first effect outside, and only if it has not been closed before
+  // its receipt: one that fails its checks never stops an earlier one that is still good.
   private static final String SUPERSEDED="""
       exists(
             select from ouf_onboarding.csv_practice n join ouf_onboarding.csv_execution y using(practice_id)
             join ouf_onboarding.approval_challenge d on d.challenge_id=y.challenge_id and d.status='CONFIRMED'
             join ouf_onboarding.managed_file_asset b on b.asset_id=n.asset_id
             where (n.tenant_id,n.issuer,n.subject_id,b.content_hash)=(p.tenant_id,p.issuer,p.subject_id,a.content_hash)
-              and n.practice_id<>p.practice_id and d.confirmed_at>c.confirmed_at)
-      """;
+              and n.practice_id<>p.practice_id and d.confirmed_at>c.confirmed_at
+              and (y.receipt_id is not null or y.phase not in ('APPROVED','PREFLIGHT','CHECKING','BLOCKED') and (%s) is null))
+      """.formatted(CLOSURE.formatted("n.practice_id"));
 
   /**
    * The same owner confirmed the same content again. The receipt of the lot decides which practice counts: UDP
@@ -364,12 +370,12 @@ final class RowCsvExecution {
   private void supersede(UUID practice) {
     db.sql("update ouf_onboarding.csv_execution x set incident='SUPERSEDED',fence=null,lease_until=null "+SAME_FILE
         +" and x.incident is null and "+REPLACED+" and (cast(:p as uuid) is null or x.practice_id=:p)")
-        .param("t",tenant).param("p",practice,java.sql.Types.OTHER).update();
+        .param("t",tenant).param("p",practice,java.sql.Types.OTHER).param("passing",PASSING).update();
   }
 
-  // The earlier practices with the same content, as seen by a later one that has not published anything yet.
-  private void requireFirst(Work w) {
-    var earlier=db.sql("""
+  // The practices of the same owner with the same content, confirmed before this one.
+  private List<UUID> earlier(UUID practice) {
+    return db.sql("""
         select o.practice_id from ouf_onboarding.csv_execution x
         join ouf_onboarding.csv_practice p using(practice_id) join ouf_onboarding.managed_file_asset a using(asset_id)
         join ouf_onboarding.approval_challenge c on c.challenge_id=x.challenge_id
@@ -380,15 +386,39 @@ final class RowCsvExecution {
         join ouf_onboarding.approval_challenge d on d.challenge_id=y.challenge_id and d.status='CONFIRMED'
           and d.confirmed_at<=c.confirmed_at
         where x.practice_id=:p order by d.confirmed_at,o.practice_id
-        """).param("p",w.id).query(UUID.class).list();
-    for(var other:earlier) supersede(other);
-    for(var other:earlier) {
-      String phase=db.sql("select phase from ouf_onboarding.csv_execution where practice_id=:p").param("p",other)
-          .query(String.class).single();
-      if(!Set.of("PROMOTING","VISIBLE").contains(phase) || closure(other)!=null) continue;
-      RowRetry.same(!"VISIBLE".equals(phase),"DUPLICATE");
-      throw pending(60); // Its result is about to be known.
+        """).param("p",practice).query(UUID.class).list();
+  }
+
+  private boolean inPhase(UUID practice,String phase) {
+    return phase.equals(db.sql("select phase from ouf_onboarding.csv_execution where practice_id=:p").param("p",practice)
+        .query(String.class).single()) && closure(practice)==null;
+  }
+
+  // As seen by a later one that has not published anything yet.
+  private void requireFirst(Work w) {
+    for(var other:earlier(w.id)) {
+      RowRetry.same(!inPhase(other,"VISIBLE"),"DUPLICATE");
+      if(inPhase(other,"PROMOTING")) throw pending(60); // Its result is about to be known.
     }
+  }
+
+  private boolean superseded(UUID practice) {
+    return db.sql("""
+        select %s from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
+        join ouf_onboarding.managed_file_asset a using(asset_id)
+        join ouf_onboarding.approval_challenge c on c.challenge_id=x.challenge_id where x.practice_id=:p
+        """.formatted(SUPERSEDED)).param("p",practice).param("passing",PASSING).query(Boolean.class).single();
+  }
+
+  // What the person can do depends on what has happened to the other practice in the meantime.
+  private String stopped(UUID practice,String reason,boolean published) {
+    if("SUPERSEDED".equals(reason) && !superseded(practice))
+      return "Questa pratica è stata sostituita da una più recente con lo stesso file, che poi si è fermata prima di "
+          +"pubblicare i dati. Ricarica il file per aprire una nuova pratica.";
+    if("DUPLICATE".equals(reason) && earlier(practice).stream().noneMatch(other->inPhase(other,"VISIBLE")))
+      return "Da questa pratica non è stato pubblicato nulla, perché i dati erano già pubblicati da una tua pratica precedente. "
+          +"Quella pubblicazione è stata ritirata: ora puoi ricaricare il file per aprire una nuova pratica.";
+    return stopped(reason,published);
   }
 
   // Time alone never closes a run that can still be completed.
@@ -617,12 +647,15 @@ final class RowCsvExecution {
     lock(w.source);
     require(current(w) && transport.csvProfile(tenant,w.source).accepts(w.row.get("routes_binding")),"CSV_FENCE");
     // Last moment without effects: the owner may have approved the same file again while this run was waiting.
+    RowRetry.same(!superseded(w.id),"SUPERSEDED");
+    // This run has passed its checks: it takes the place of the earlier ones together with its publication, or not at
+    // all. One that gets its receipt at this moment is found by requireFirst.
+    for(var other:earlier(w.id)) db.sql("""
+        update ouf_onboarding.csv_execution set incident='SUPERSEDED',fence=null,lease_until=null
+        where practice_id=:p and (incident is null or incident in (:passing))
+          and receipt_id is null and observed_head is null and phase not in ('PROMOTING','VISIBLE','BLOCKED')
+        """).param("p",other).param("passing",PASSING).update();
     requireFirst(w);
-    RowRetry.same(!db.sql("""
-        select %s from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
-        join ouf_onboarding.managed_file_asset a using(asset_id)
-        join ouf_onboarding.approval_challenge c on c.challenge_id=x.challenge_id where x.practice_id=:p
-        """.formatted(SUPERSEDED)).param("p",w.id).query(Boolean.class).single(),"SUPERSEDED");
     var evidence=(ObjectNode)candidate.get("evidence").deepCopy();
     evidence.set("attestations",proofs);
     var ref=text(evidence,"configurationHash");
