@@ -96,9 +96,10 @@ export async function startFixture() {
       res.end(JSON.stringify(data));
     };
     try {
-      // Keep THS card reads and decisions on the real owner, including its bearer checks.
-      if (/^\/api\/trusted-human\/v1\/approval-challenges\/[a-f0-9-]{36}\/review(\/(activate|changes|confirm|reject))?$/.test(url.pathname)) {
-        const upstream = request(app + url.pathname, {method: req.method, headers: {...req.headers, host: new URL(app).host}},
+      // Forward both WorkflowThsApi owner trees, leaving action validation to the owner.
+      if (/^\/api\/trusted-human\/v1\/approval-challenges\/[^/]+\/review(?:\/|$)/.test(url.pathname)
+          || /^\/api\/trusted-human\/v1\/semantic-approval-challenges\/[^/]+/.test(url.pathname)) {
+        const upstream = request(app + url.pathname + url.search, {method: req.method, headers: {...req.headers, host: new URL(app).host}},
           response => {
             res.writeHead(response.statusCode, response.headers);
             response.pipe(res);
