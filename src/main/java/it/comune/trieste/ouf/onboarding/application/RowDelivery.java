@@ -10,9 +10,37 @@ import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-/** One durable claim per invocation. Neither a DB connection nor a lock survives the claim. */
+/**
+ * One durable claim per invocation. Neither a DB connection nor a lock survives the claim.
+ * READY or PAUSED, then SENDING, then ACK or PAUSED again: a pause grows up to 15 minutes and has no end
+ * while the event is valid. A revocation is always valid. BLOCKED: rejected content, or superseded and
+ * never received. EXHAUSTED: no longer valid, with an unknown outcome. Both are opened again if the event is valid.
+ * A renewal is always settled: either ACK, or absent from UDP and then written again with a new validity.
+ */
 final class RowDelivery {
   private final JdbcClient db;
+
+  private static final long REOPEN_NANOS=java.util.concurrent.TimeUnit.MINUTES.toNanos(1);
+  private final java.util.concurrent.atomic.AtomicReference<Long> reopened=new java.util.concurrent.atomic.AtomicReference<>();
+
+  // UDP refuses for good a decision that arrives expired: the rest of its validity must cover the call.
+  static final int MARGIN_SECONDS=20;
+  private static final String RENEWAL=
+      "exists(select from ouf_onboarding.row_control_event r where r.event_id=d.event_id and r.renewal)";
+  // After a revocation of the source nothing positive leaves, not even what was written before it: the decision of
+  // the other producer is still live here. It is only looked up.
+  // Closing is sent although nothing is readable here: the data are still visible at UDP.
+  private static final String SENDABLE="""
+      (exists(select from ouf_onboarding.row_live_decision l where l.event_id=e.event_id)
+          or e.closing and not exists(select from ouf_onboarding.row_control_event n
+            where (n.tenant_id,n.source_id,n.producer,n.stream)=(e.tenant_id,e.source_id,e.producer,e.stream)
+              and n.sequence>e.sequence))
+        and e.fresh_until>clock_timestamp()+case when e.renewal then interval '%d seconds' else interval '0' end
+        and not exists(select from ouf_onboarding.csv_practice p where (p.tenant_id,p.source_id)=(e.tenant_id,e.source_id) and (
+          exists(select from ouf_authorization.row_iam_revocation r where (r.tenant_id,r.source_id)=(e.tenant_id,e.source_id))
+          or exists(select from ouf_onboarding.row_control_event n
+            where (n.tenant_id,n.source_id)=(e.tenant_id,e.source_id) and not n.allowed)))
+      """.formatted(MARGIN_SECONDS);
 
   private final boolean lot;
   private final String reader;
@@ -54,10 +82,15 @@ final class RowDelivery {
         r.getInt("attempts"),r.getInt("attempts")>1 || r.getLong("session_no")>0,r.getBoolean("csv"),body,r.getString("body_hash"),r.getString("route_hash"));
   }
 
+  private static long sequence(ResultSet r) throws SQLException {
+    long sent=r.getLong("wire_sequence");
+    return r.wasNull()?r.getLong("sequence"):sent;
+  }
+
   static ObjectNode control(ResultSet r) throws SQLException {
       var body=JSON.createObjectNode().put("eventId",r.getString("event_id")).put("tenant",r.getString("tenant_id"))
           .put("sourceId",r.getString("source_id")).put("bundleRef",r.getString("bundle_ref"))
-          .put("sequence",r.getLong("sequence")).put("version",r.getString("version_id"))
+          .put("sequence",sequence(r)).put("version",r.getString("version_id"))
           .put("effectiveAt",r.getTimestamp("effective_at").toInstant().toString());
       if (!"WITHDRAW".equals(r.getString("operation"))) {
         body.put("producer",r.getString("producer")).put("operation",r.getString("operation"))
@@ -67,6 +100,35 @@ final class RowDelivery {
             .put("freshUntil",r.getTimestamp("fresh_until").toInstant().toString());
       }
       return body;
+  }
+
+  // An event of either queue that still has to reach its recipient.
+  private String valid() {
+    return lot?"""
+        exists(select from ouf_onboarding.row_lot_command e where e.event_id=d.event_id
+          and e.fresh_until>clock_timestamp() and ouf_onboarding.row_lot_ready(e.bundle_ref,:reader))
+        """:"""
+        exists(select from ouf_onboarding.row_control_event e where e.event_id=d.event_id
+          and (not e.allowed or %s))
+        """.formatted(SENDABLE);
+  }
+
+  private static final String REVOCATION=
+      "exists(select from ouf_onboarding.row_control_event v where v.event_id=d.event_id and not v.allowed)";
+
+  // Includes the rows stopped by the previous version. The next attempt asks the recipient before sending.
+  // A renewal is opened again also when it is no longer valid: until its outcome is known no other can follow.
+  private void reopen() {
+    var last=reopened.get();
+    long now=System.nanoTime();
+    if (last!=null && now-last<REOPEN_NANOS || !reopened.compareAndSet(last,now)) return;
+    var statement=sql("""
+        update {queue} d set state='PAUSED',reason='LOOKUP_REQUIRED',first_at=clock_timestamp(),absent_at=null,
+          due_at=greatest(due_at,clock_timestamp())
+        where state in ('BLOCKED','EXHAUSTED') and (%s (reason is distinct from 'INVALID' or %s) and %s)
+        """.formatted(lot?"":"d.absent_at is null and "+RENEWAL+" or",REVOCATION,valid()));
+    if (lot) statement.param("reader",reader);
+    statement.update();
   }
 
   private Optional<Claim> acquire(String recipient) {
@@ -89,8 +151,8 @@ final class RowDelivery {
                 join ouf_onboarding.row_control_delivery a using(event_id)
                 where (p.tenant_id,p.source_id,p.producer,p.stream,p.sequence)=
                       (e.tenant_id,e.source_id,e.producer,e.stream,e.sequence-1)
-                  and a.recipient=d.recipient and a.state='ACK'))
-          order by (e.operation='WITHDRAW') desc,e.allowed,
+                  and a.recipient=d.recipient and (a.state='ACK' or p.renewal and a.absent_at is not null)))
+          order by (e.operation='WITHDRAW') desc,e.allowed,e.closing desc,
         """;
     String source=lot?"ouf_onboarding.row_lot_command":"ouf_onboarding.row_control_event";
     var statement=sql("""
@@ -103,10 +165,9 @@ final class RowDelivery {
           limit 1 for update of d skip locked
         ), sending as (
           update {queue} d set state='SENDING',fence=gen_random_uuid(),
-            attempts=attempts+1,first_at=coalesce(first_at,clock_timestamp()),
+            attempts=least(128,attempts+1),first_at=coalesce(first_at,clock_timestamp()),
             due_at=clock_timestamp()+interval '60 seconds'
           from head h where (d.event_id,d.recipient)=(h.event_id,h.recipient)
-            and attempts<128 and (first_at is null or first_at+interval '24 hours'>clock_timestamp()+interval '60 seconds')
           returning d.*
         )
         select s.*,e.* %s, exists(select from ouf_onboarding.csv_practice p
@@ -119,12 +180,17 @@ final class RowDelivery {
 
   boolean step(String recipient,Channel channel) {
     if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("ROW_DELIVERY_TX");
-    sql("""
-        update {queue} set state='EXHAUSTED',reason='BUDGET',fence=null
+    reopen();
+    // Only what is no longer valid can run out of time.
+    var expired=sql("""
+        update {queue} d set state='EXHAUSTED',reason='BUDGET',fence=null
         where recipient=:recipient and state in ('READY','SENDING','PAUSED')
           and (state<>'SENDING' or due_at<=clock_timestamp())
-          and (attempts>=128 or first_at+interval '24 hours'<=greatest(due_at,clock_timestamp())+interval '60 seconds')
-        """).param("recipient",recipient).update();
+          and (attempts>=128 or first_at+interval '24 hours'<=clock_timestamp()) and not\s"""+valid()
+        +(lot?"":" and not "+RENEWAL))
+        .param("recipient",recipient);
+    if (lot) expired.param("reader",reader);
+    expired.update();
     var next=acquire(recipient);
     if (next.isEmpty()) return false;
     var c=next.get();
@@ -133,8 +199,20 @@ final class RowDelivery {
     try {
       digest=hash(c.body);
       var route=channel.fingerprint(c.body,recipient);
+      boolean revocation=c.body.path("allowed").isBoolean() && !c.body.get("allowed").booleanValue()
+          || !lot && !c.body.has("operation");
+      // "ANY", "RENUMBERED" or empty. The previous version does not know the number used again: it only looks
+      // such a decision up, because it never sends what follows a missing one, but it records another hash.
+      String kind=lot?null:db.sql("""
+          select case when renewal then case when wire_sequence is null then 'ANY' else 'RENUMBERED' end else '' end
+          from ouf_onboarding.row_control_event where event_id=:e
+          """).param("e",c.event).query(String.class).single();
+      boolean renewal=kind!=null && !kind.isEmpty();
+      RowRetry.same(c.digest==null || digest.equals(c.digest) || "RENUMBERED".equals(kind),"ROW_DRIFT");
+      // A renewed route can always carry a revocation, and the decisions on data already promoted.
+      // Anything else waits for the route it was bound to.
       require(route!=null && route.matches("sha256:[0-9a-f]{64}")
-          && (c.digest==null || digest.equals(c.digest) && route.equals(c.route)),"ROW_DRIFT");
+          && (c.route==null || revocation || renewal || route.equals(c.route)),"ROW_ROUTE");
       if (fenced(c,"update {queue} set body_hash=:digest,route_hash=:route")
           .param("digest",digest).param("route",route).update()!=1) return true;
       // A crash between recording the fact and settling the lease needs no remote replay.
@@ -155,6 +233,10 @@ final class RowDelivery {
                 update {queue} set state='BLOCKED',reason='SUPERSEDED_ABSENT',
                   absent_at=clock_timestamp(),fence=null
                 """).update();
+            if(renewal) db.sql("""
+                update ouf_onboarding.csv_execution set renew_at=clock_timestamp() where phase='VISIBLE' and publication_id=
+                  (select publication_id from ouf_onboarding.row_mapping_bundle where bundle_ref=:r)
+                """).param("r",c.body.required("bundleRef").asText()).update(); // Write a new one now.
             return true;
           }
         } else {
@@ -166,8 +248,7 @@ final class RowDelivery {
       ack=channel.dispatch(c.body.deepCopy(),recipient,()->current(c));
       acknowledge(c,ack,digest,false);
     } catch (RuntimeException invalid) {
-      var delay=RowCsvPractice.retryDelay(invalid);
-      pause(c,delay==null?-1:(int)Math.min(86400,delay.toSeconds()));
+      pause(c,invalid);
       return true;
     }
     return true;
@@ -225,9 +306,8 @@ final class RowDelivery {
           where j.event_id=:id and j.fresh_until>clock_timestamp()
             and ouf_onboarding.row_lot_ready(j.bundle_ref,:reader))
         """:"""
-        and exists (select from ouf_onboarding.row_control_event e where e.event_id=:id and
-          (not e.allowed or exists(select from ouf_onboarding.row_live_decision where event_id=:id)))
-        """;
+        and exists (select from ouf_onboarding.row_control_event e where e.event_id=:id and (not e.allowed or %s))
+        """.formatted(SENDABLE);
     var check=fenced(c,"select count(*) from {queue}",condition);
     if (lot) check.param("reader",reader);
     return check.query(Integer.class).single()==1;
@@ -241,18 +321,20 @@ final class RowDelivery {
         """+extra).param("id",c.event).param("r",c.recipient).param("f",c.fence);
   }
 
-  private void pause(Claim c,int retryAfter) {
-    int base=switch (c.attempt) { case 1->5; case 2->15; case 3->60; case 4->300; default->900; };
-    int seconds=Math.max(retryAfter,base+ThreadLocalRandom.current().nextInt(base/5+1));
+  private void pause(Claim c,RuntimeException failure) {
+    long seconds=RowRetry.seconds(c.attempt-1,failure);
+    boolean invalid=RowRetry.definitive(failure);
     fenced(c,"""
-        update {queue} set fence=null,
-          state=case when :blocked then 'BLOCKED' when attempts>=128 or
-            first_at+interval '24 hours'<=clock_timestamp()+make_interval(secs=>:delay)+interval '60 seconds'
-            then 'EXHAUSTED' else 'PAUSED' end,
-          reason=case when :blocked then 'RECONCILIATION_REQUIRED' when attempts>=128 or
-            first_at+interval '24 hours'<=clock_timestamp()+make_interval(secs=>:delay)+interval '60 seconds'
-            then 'BUDGET' else 'TRANSIENT' end,
+        update {queue} d set fence=null,state=case when :invalid and not (%s) then 'BLOCKED' else 'PAUSED' end,
+          reason=case when :invalid then 'INVALID' else :reason end,
           due_at=clock_timestamp()+make_interval(secs=>:delay)
-        """).param("blocked",retryAfter<0).param("delay",seconds).update();
+        """.formatted(lot?REVOCATION:REVOCATION+" or "+RENEWAL)).param("invalid",invalid).param("reason",RowRetry.reason(failure))
+        .param("delay",seconds).update();
+    // The delivery goes on. The incident tells that it has been waiting for a day, and the ACK closes it.
+    sql("""
+        insert into ouf_onboarding.row_delivery_incident(event_id,recipient)
+        select event_id,recipient from {queue} where event_id=:id and recipient=:r and state='PAUSED'
+          and (attempts>=128 or first_at+interval '24 hours'<=clock_timestamp()) on conflict do nothing
+        """).param("id",c.event).param("r",c.recipient).update();
   }
 }

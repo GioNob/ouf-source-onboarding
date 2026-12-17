@@ -105,7 +105,7 @@ public class CsvExecutionAccess {
         left join ouf_onboarding.row_lot_outcome o on o.receipt_id=x.receipt_id
         left join ouf_onboarding.published_configuration pub on pub.publication_id=x.publication_id
           and pub.source_id=p.source_id and pub.onboarding_version_id=x.practice_id and pub.active
-        where p.source_id=:s and p.tenant_id=:t and x.binding=:b and x.incident is null
+        where p.source_id=:s and p.tenant_id=:t and coalesce(x.routes_binding,:b)=:b and x.incident is null
           and x.started_at+interval '24 hours'>clock_timestamp()
           and (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp()
           and (x.pair is null or (x.pair::jsonb#>>'{grant,expiresAt}')::timestamptz>clock_timestamp())
@@ -184,13 +184,16 @@ public class CsvExecutionAccess {
             (ObjectNode)grant.required("events"),until,Instant.now())));
     String ref=text(facts.get("scope"),"bundleRef");
     var live=db.sql("""
-        select event_id from ouf_onboarding.row_live_decision e where e.bundle_ref=:ref and e.fresh_until>=:until
+        select event_id from ouf_onboarding.row_live_decision e where e.bundle_ref=:ref and not e.renewal and e.fresh_until>=:until
           and (e.operation='PUBLISH' or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:i as text))::text
               or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:u as text))::text)
           and exists(select from ouf_onboarding.row_control_delivery d where d.event_id=e.event_id and recipient='UDP' and state='ACK')
         """).param("ref",ref).param("until",java.sql.Timestamp.from(until)).param("i",reader).param("u",udp)
         .query(UUID.class).list();
     allow(live.size()==3);
+    // Also without a new policy a grant may end, or a denial begin: both readers must be allowed at this instant.
+    String tenant=text(facts.get("scope"),"tenant"),source=text(facts.get("scope"),"sourceId");
+    for(String client:List.of(reader,udp)) policies.csvRead(tenant,source,ref,client);
     var votes=db.sql("select producer,decision from ouf_onboarding.csv_assent where practice_id=:p")
         .param("p",row.get("practice_id")).query().listOfRows();
     allow(votes.size()==2);
@@ -258,10 +261,33 @@ public class CsvExecutionAccess {
   }
 
   @Transactional public String decision(PrincipalContext actor,String role,String digest) {
+    // A closed run answers "no": a missing answer would make Ingestion wait for something that will never come.
+    var closed=db.sql("""
+        select p.source_id from ouf_onboarding.csv_practice p join ouf_onboarding.csv_execution x using(practice_id)
+        where p.tenant_id=:t and x.scope_hash=:h and x.pair is not null and x.incident not in (:passing)
+        """).param("t",actor.tenantId()).param("h",digest).param("passing",RowCsvExecution.PASSING).query(String.class).optional();
+    if(closed.isPresent()) {
+      allow(!reader.isBlank() && reader.equals(actor.servicePrincipalId()));
+      policies.requireExecution(actor,closed.get(),"ouf."+role.toLowerCase(Locale.ROOT)+".ingestion-decision.read");
+      return closed.get();
+    }
     var e=resolve(actor,"ouf."+role.toLowerCase(Locale.ROOT)+".ingestion-decision.read",Selector.SCOPE,digest,true);
     RowCsvFlow.requirePermission(e.phase,RowCsvFlow.Operation.RECONCILE);
     allow(e.pair!=null);
     return e.source;
+  }
+
+  /** What Ingestion tells about its lot, after the same identity has been accepted for the decision. Never an error. */
+  public void notice(PrincipalContext actor,String digest,String header) {
+    var notice=RowCsvExecution.notice(header);
+    if(notice==null) return;
+    try {
+      db.sql("""
+          update ouf_onboarding.csv_execution set lot_notice=:n where practice_id in (
+            select x.practice_id from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
+            where p.tenant_id=:t and x.scope_hash=:h and x.lot_notice is distinct from :n for update of x skip locked)
+          """).param("n",canonical(notice)).param("t",actor.tenantId()).param("h",digest).update();
+    } catch(org.springframework.dao.DataAccessException later) { /* It comes again with the next request. */ }
   }
 
   @Transactional public void publication(PrincipalContext actor,String source,String ref,String cap) {

@@ -207,12 +207,16 @@ public class RowCsvPractice {
   }
 
   private void advance(UUID practice,Head before,Phase phase,String correction) {
+    advance(practice,before,phase,correction,phase==Phase.STALE && correction==null);
+  }
+
+  private void advance(UUID practice,Head before,Phase phase,String correction,boolean repinned) {
     if (before==null) {
       if (phase!=Phase.DRAFT) throw stale();
     } else before.phase().check(phase);
     int expected=before==null?0:before.version();
     int revision=before==null?0:before.revision()+(phase==Phase.VERIFYING?1:0);
-    int pin=before==null?0:before.pinVersion()+(phase==Phase.STALE && correction==null?1:0);
+    int pin=before==null?0:before.pinVersion()+(repinned?1:0);
     if (db.sql("""
         update ouf_onboarding.onboarding_version set lock_version=lock_version+1,updated_at=clock_timestamp()
         where onboarding_version_id=:p and lock_version=:v and state='DRAFT'
@@ -420,8 +424,11 @@ public class RowCsvPractice {
     });
   }
 
-  private void mandate(Head h,String batch) {
-    archive.tableMandate(h.tenant(),h.subject(),h.issuer(),batch,h.asset(),h.unit());
+  // What has already been commanded: the verification, and its review by the person.
+  private void mandate(Head h,String batch) { mandate(h,batch,true); }
+
+  private void mandate(Head h,String batch,boolean continuing) {
+    archive.tableMandate(h.tenant(),h.subject(),h.issuer(),batch,h.asset(),h.unit(),continuing);
   }
 
   private void bind(Head h,String batch,UUID analysis) {
@@ -438,11 +445,13 @@ public class RowCsvPractice {
         .param("v",h.version()).param("h",digest).update()!=1) throw stale();
   }
 
-  private void proposalAuthority(PrincipalContext actor,Head h,String batch) {
+  private void proposalAuthority(PrincipalContext actor,Head h,String batch) { proposalAuthority(actor,h,batch,false); }
+
+  private void proposalAuthority(PrincipalContext actor,Head h,String batch,boolean continuing) {
     delegated(actor);
     h.owner(actor);
     authorize(actor,PREPARE,h.sourceId(),"COMMAND");
-    mandate(h,batch);
+    mandate(h,batch,continuing);
   }
 
   private void readAuthority(PrincipalContext actor,Head h) {
@@ -537,8 +546,6 @@ public class RowCsvPractice {
       if (!existing.get().equals(digest)) throw SourceApiConversation.conflict("IDEMPOTENCY_KEY_REUSE");
       if (h.version()==expected+2 && h.receipt()!=null) return result(h);
       if (h.version()!=expected+1 || h.phase()!=Phase.VERIFYING) throw stale();
-      if (db.sql("select exists(select from ouf_onboarding.csv_reconcile where practice_id=:p and revision=:r)")
-          .param("p",h.id()).param("r",h.revision()).query(Boolean.class).single()) throw stale();
       return result(h);
     }
     if (h.version()!=expected || h.phase()==Phase.IN_REVIEW) throw stale();
@@ -621,13 +628,83 @@ public class RowCsvPractice {
 
   private static Duration dependencyDelay(RuntimeException failure) {
     if (failure instanceof RowDelivery.Transient pending) return Duration.ofSeconds(pending.retryAfter);
-    if (failure instanceof SourceApiFetchPort.Failure f && f.transientFailure())
+    if (failure instanceof SourceApiFetchPort.Failure f && (f.transientFailure() || f.retryAfter()!=null))
       return Objects.requireNonNullElse(f.retryAfter(),Duration.ZERO);
     if (failure instanceof DomainFailure f && f.status().value()==503 && Boolean.TRUE.equals(f.properties().get("retryable"))) {
       var delay=f.properties().getOrDefault("retryAfter",0);
       if (delay instanceof Number n && n.longValue()>=0) return Duration.ofSeconds(n.longValue());
     }
     return null;
+  }
+
+  private static final class CatalogChanged extends RuntimeException {
+    final RowSemantic.Release release;
+    final long epoch;
+    CatalogChanged(RowSemantic.Release release,long epoch) {
+      super("ROW_CATALOG_CHANGED");
+      this.release=release;
+      this.epoch=epoch;
+    }
+  }
+
+  private static final String CHANGED="Durante la verifica il vocabolario condiviso è cambiato. Il file e le tue scelte non "
+      +"sono stati modificati. L’agente deve rileggere il vocabolario e proporre una nuova revisione della stessa tabella.";
+  private static final String CONFLICT="Il servizio di verifica chiede una nuova revisione. Il file e le tue scelte non sono "
+      +"stati modificati. L’agente deve proporre di nuovo la stessa tabella.";
+  private static final String UNUSABLE="Il servizio di verifica non accetta questa proposta. Il file non è stato modificato. "
+      +"L’agente deve correggere la proposta e presentare una nuova revisione.";
+  private static final String WITHDRAWN="La verifica si è fermata: l’autorizzazione all’analisi è stata revocata o annullata. "
+      +"Ricarica il file per aprire una nuova pratica.";
+
+  /**
+   * A verification stays VERIFYING until its receipt, or becomes STALE with a message, from which a new revision starts:
+   * the catalog has changed, Semantic asks for another revision or rejects the content, a person withdrew the mandate.
+   * Anything else is a wait, however long. False: wait.
+   */
+  private boolean revise(SourceApiRecovery.Assessment work,RuntimeException error) {
+    var h=head(work.tenant(),work.practice(),false);
+    if (archive.withdrawn(h.tenant(),h.subject(),h.batch())) return revise(h,null,WITHDRAWN);
+    if (error instanceof CatalogChanged changed) return revise(h,changed,CHANGED);
+    if (error instanceof SourceApiFetchPort.Failure f && "SOURCE_REQUEST_REJECTED".equals(f.code())) {
+      long epoch=catalogEpoch(h.tenant(),false);
+      var release=semantic.catalog(h.tenant());
+      return release.matches(h.pin())?revise(h,null,CONFLICT):revise(h,new CatalogChanged(release,epoch),CHANGED);
+    }
+    return (RowRetry.definitive(error) || error instanceof IllegalArgumentException && "ROW_SIZE".equals(error.getMessage()))
+        && revise(h,null,UNUSABLE);
+  }
+
+  private boolean revise(Head h,CatalogChanged changed,String message) {
+    tx.executeWithoutResult(status->{
+      var current=lock(h);
+      if (changed!=null) {
+        if (catalogEpoch(current.tenant(),true)!=changed.epoch) throw stale();
+        savePin(current.id(),current.pin().deepCopy().put("version",current.pinVersion()+1),changed.release);
+      }
+      advance(current.id(),current,Phase.STALE,message,changed!=null);
+    });
+    return true;
+  }
+
+  private Map<String,Object> stopped(SourceApiRecovery.Assessment work,RuntimeException error) {
+    if (!recovery.open(work)) { // Answered, replaced or closed in the meantime.
+      recovery.settle(work,null,false);
+      var h=head(work.tenant(),work.practice(),false);
+      if (h.revision()==work.revision() && h.receipt()!=null) return result(h);
+      throw error;
+    }
+    boolean ended=false;
+    try { ended=revise(work,error); }
+    catch (RuntimeException later) { LOG.warn("CSV_REVISION_DELAYED practice={} cause={}",work.practice(),later.getClass().getSimpleName()); }
+    if (ended) {
+      LOG.warn("CSV_ASSESSMENT_ENDED practice={} cause={}",work.practice(),error.getMessage());
+      recovery.settle(work,null,true);
+      throw stale();
+    }
+    var asked=Objects.requireNonNullElse(retryDelay(error),Duration.ZERO);
+    if (asked.compareTo(Duration.ofDays(1))>0) asked=Duration.ofDays(1);
+    recovery.settle(work,asked,"ACCESS".equals(RowRetry.reason(error))?"SOURCE_ADMISSION_DENIED":"SOURCE_UNAVAILABLE",false);
+    return result(head(work.tenant(),work.practice(),false));
   }
 
   // The committed command already authorizes this exact assessment. On recovery use only
@@ -648,7 +725,9 @@ public class RowCsvPractice {
       if (System.nanoTime()-work.lease().dispatchUntil()>=0)
         throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
       mandate(h,h.batch());
-      live(h);
+      long epoch=catalogEpoch(h.tenant(),false);
+      var release=semantic.catalog(h.tenant());
+      if (!release.matches(h.pin())) throw new CatalogChanged(release,epoch);
       var request=JSON.createObjectNode().put("practiceRef",h.id().toString()).put("analysisId",h.analysis().toString())
           .put("expectedVersion",h.version());
       request.set("basis",h.basis());
@@ -667,14 +746,7 @@ public class RowCsvPractice {
         throw stale();
       }
     } catch (RuntimeException error) {
-      var delay=retryDelay(error);
-      recovery.settle(work,delay,delay==null);
-      if (delay==null) {
-        if (error instanceof SourceApiFetchPort.Failure)
-          throw SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"ROW_SEMANTIC_UNAVAILABLE",false);
-        throw error;
-      }
-      return result(head(work.tenant(),work.practice(),false));
+      return stopped(work,error);
     }
     if (reply!=null) require(reply.size()==3 && reply.path("version").isInt()
         && reply.get("version").intValue()==(recorded.warnings()==null?recorded.version():requestVersion+1)
@@ -863,6 +935,17 @@ public class RowCsvPractice {
     }
     if (h.phase()==Phase.CHANGES_REQUESTED) out.put("reviewFeedback",feedback(h.challenge()));
     out.put("next",SourceApiConversation.done("ROW_MODEL_RECORDED","Stato della pratica aggiornato.","SUCCEEDED"));
+    if (h.phase()==Phase.VERIFYING) recovery.waiting(h.tenant(),h.id(),h.revision()).ifPresent(wait->{
+      String message=RowCsvExecution.waiting("SOURCE_ADMISSION_DENIED".equals(wait.code())?"ACCESS":"SERVICE",wait.since(),wait.next());
+      var next=SourceApiNext.step("POLL","CSV_VERIFYING",message);
+      next.put("tool","source.onboarding.read");
+      next.put("arguments",Map.of("sourceId",h.sourceId(),"onboardingVersionId",h.id().toString()));
+      next.put("terminalStates",List.of("VERIFIED","BLOCKED","STALE"));
+      next.put("pollAfterSeconds",Math.max(5,Math.min(900,Duration.between(Instant.now(),wait.next()).toSeconds())));
+      next.put("deadline",wait.next().plusSeconds(900).toString());
+      out.put("message",message);
+      out.put("next",next);
+    });
     if(h.correction()!=null) {
       out.put("message",h.correction());
       out.put("next",SourceApiNext.blocked("CSV_REVISION_REQUIRED","AGENT",List.of(),h.correction()));
@@ -982,7 +1065,7 @@ public class RowCsvPractice {
     if (binding==null || !h.sourceId().equals(request.sourceId()) || !h.unit().equals(request.unitProfileRef())
         || !binding.batchId().equals(h.batch()) || !UUID.fromString(binding.analysisId()).equals(h.analysis())
         || request.executionProposal()!=null || request.candidateAction()!=null) throw stale();
-    proposalAuthority(actor,h,h.batch());
+    proposalAuthority(actor,h,h.batch(),true);
     h.phase().check(Phase.IN_REVIEW);
     if (h.receipt()==null) throw stale();
     var challenge=UUID.randomUUID();
@@ -990,7 +1073,7 @@ public class RowCsvPractice {
     live(h);
     return tx.execute(status->{
       var current=lock(h);
-      proposalAuthority(actor,current,current.batch());
+      proposalAuthority(actor,current,current.batch(),true);
       var past=db.sql("select request_hash from ouf_onboarding.csv_review where tenant_id=:t and subject_id=:s and command_key=:k")
           .param("t",h.tenant()).param("s",h.subject()).param("k",request.commandKey()).query(String.class).optional();
       if (past.isPresent()) {
@@ -1260,8 +1343,8 @@ public class RowCsvPractice {
           .param("outcome",changes?"CHANGES_REQUESTED":null,java.sql.Types.VARCHAR)
           .param("notes",notes,java.sql.Types.VARCHAR).update();
       advance(h,confirm?Phase.APPROVED:changes?Phase.CHANGES_REQUESTED:Phase.REJECTED);
-      if(confirm) db.sql("insert into ouf_onboarding.csv_execution(practice_id,challenge_id,binding) values(:p,:c,:b)")
-          .param("b",route.binding()).param("p",h.id()).param("c",challenge).update();
+      if(confirm) db.sql("insert into ouf_onboarding.csv_execution(practice_id,challenge_id,binding,routes_binding) values(:p,:c,:old,:b)")
+          .param("old",route.previous()).param("b",route.binding()).param("p",h.id()).param("c",challenge).update();
       return progress(head(h.tenant(),id,false));
     });
   }

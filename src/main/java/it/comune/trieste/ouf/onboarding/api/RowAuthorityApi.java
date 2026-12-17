@@ -82,6 +82,7 @@ class RowAuthorityApi {
     if(source==null) {
       if(request.getHeader("Idempotency-Key")!=null) throw new SecurityException();
       source=access.decision(actor,producer,scopeHash);
+      if("ONBOARDING".equals(producer)) access.notice(actor,scopeHash,request.getHeader("X-OUF-Lot-State"));
       return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(decisions.csvAnswer(actor,producer,scopeHash,source));
     }
     if(access.practice(source)) throw new SecurityException();

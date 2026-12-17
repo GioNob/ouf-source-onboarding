@@ -42,6 +42,9 @@ public class RowModelArchive {
   @org.springframework.beans.factory.annotation.Autowired(required=false)
   private org.springframework.beans.factory.ObjectProvider<it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateRegistry> mandates;
 
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry policies;
+
   // The signed batch is M8's analysis_id, not the UUID of the model. In append
   // the share lock serializes the final check with revoke/expire. No network here.
   void mandate(PrincipalContext actor, String batch, SourceUnitProfiles.Reference pin) {
@@ -68,26 +71,48 @@ public class RowModelArchive {
     if (!scope.practiceRef().equals(resolve(tenant,owner.subject(),pin.profileId()))) throw stale();
   }
 
-  // Resolve the signed table plan on each transition, including SERVICE
-  // callbacks. A revoked, expired or superseded delegation cannot commit.
-  void tableMandate(String tenant,String subject,String ownerIssuer,String batch,UUID asset,SourceUnitProfiles.Reference pin) {
-    if (mandates==null || mandates.getIfAvailable()==null || installation.isBlank() || workload.isBlank()
+  private static final String LATEST="""
+      from ouf_authorization.analysis_mandate_file_unit m
+      where m.installation=:i and m.analysis_id=:batch and m.tenant=:t and m.subject_id=:u
+        and not exists(select from ouf_authorization.analysis_mandate_file_unit n
+          where (n.installation,n.analysis_id)=(m.installation,m.analysis_id) and n.generation>m.generation)
+      """;
+
+  /**
+   * Resolve the signed table plan on each transition, including SERVICE callbacks. A revoked or cancelled delegation
+   * cannot commit. A new command needs it in force. What was commanded while it was in force continues after its
+   * natural end, so an outage of days does not waste it.
+   */
+  void tableMandate(String tenant,String subject,String ownerIssuer,String batch,UUID asset,SourceUnitProfiles.Reference pin,
+                    boolean continuing) {
+    if (mandates==null || mandates.getIfAvailable()==null || policies==null || installation.isBlank() || workload.isBlank()
         || issuer.isBlank() || !issuer.equals(ownerIssuer) || !batch.matches("[a-f0-9]{64}")) throw new SecurityException();
-    db.sql("""
-        select m.mandate_ref from ouf_authorization.analysis_mandate_file_unit m
-        join ouf_authorization.active_policy_bundle a on a.singleton_key
-        join ouf_authorization.policy_bundle b on (a.bundle_id,a.version)=(b.bundle_id,b.version)
-          and b.content_hash='sha256:'||m.policy_bundle_hash
-        where m.installation=:i and m.analysis_id=:batch and m.tenant=:t and m.subject_id=:u and m.issuer=:issuer
+    // Serialize with an activation. The mandate is locked after the policy, as everywhere else.
+    db.sql("select bundle_id from ouf_authorization.active_policy_bundle where singleton_key for share")
+        .query(String.class).optional().orElseThrow(SecurityException::new);
+    record Mandate(String policy,java.time.Instant issued,List<String> operations) {}
+    var mandate=db.sql("select m.policy_bundle_hash,m.issued_at_ms,array_to_string(m.operations,' ') "+LATEST+"""
+          and m.issuer=:issuer
           and m.table_discovery_version=1 and m.unit_ref='table:0' and m.asset_id=:asset and m.profile_id=:profile
-          and m.profile_version=:pv and m.schema_hash=:h and m.mcp_workload=:w and m.state='ACTIVE' and m.version=1
+          and m.profile_version=:pv and m.schema_hash=:h and m.mcp_workload=:w
           and extract(epoch from clock_timestamp())*1000 >= m.issued_at_ms
-          and extract(epoch from clock_timestamp())*1000 < m.expires_at_ms
-        for share of m,a
-        """).param("i",installation).param("batch",batch).param("t",tenant).param("u",subject)
+          and (m.state='ACTIVE' and m.version=1
+              and (:continuing or extract(epoch from clock_timestamp())*1000 < m.expires_at_ms)
+            or :continuing and m.state='EXPIRED' and m.terminal_reason in ('ABSOLUTE_DEADLINE','FIRST_ROUND_COMPLETE'))
+        for share of m
+        """).param("i",installation).param("batch",batch).param("t",tenant).param("u",subject).param("continuing",continuing)
         .param("issuer",issuer).param("w",workload).param("asset",asset).param("profile",pin.profileId())
         .param("pv",pin.profileVersion()).param("h",pin.schemaHash().substring(7))
-        .query(UUID.class).optional().orElseThrow(SecurityException::new);
+        .query((r,n)->new Mandate(r.getString(1),java.time.Instant.ofEpochMilli(r.getLong(2)),List.of(r.getString(3).split(" "))))
+        .optional().orElseThrow(SecurityException::new);
+    if (!policies.keepsMandate(mandate.policy(),mandate.issued(),tenant,subject,mandate.operations())) throw new SecurityException();
+  }
+
+  /** A recorded decision of a person. Anything else that stops a verification may pass. */
+  boolean withdrawn(String tenant,String subject,String batch) {
+    return db.sql("select m.state='REVOKED' or coalesce(m.terminal_reason in ('CLOSED','CANCELLED'),false) "+LATEST)
+        .param("i",installation).param("batch",batch).param("t",tenant).param("u",subject)
+        .query(Boolean.class).optional().orElse(false);
   }
 
   private SourceUnitProfiles.Reference mandate(String tenant,String subject,String batch) {

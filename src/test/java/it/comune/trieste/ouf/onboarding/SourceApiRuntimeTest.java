@@ -1179,6 +1179,39 @@ class SourceApiRuntimeTest {
     assertThat(db.sql("select attempts from ouf_onboarding.api_fetch_session").query(Integer.class).single()).isZero();
   }
 
+  @Test void catalogReadResumesByItselfAfterMoreThanADay() {
+    String binding="row-model:test-owner";
+    var calls=new java.util.concurrent.atomic.AtomicInteger();
+    var healthy=new java.util.concurrent.atomic.AtomicBoolean();
+    java.util.function.Supplier<String> call=()->{
+      calls.incrementAndGet();
+      if(healthy.get()) return "catalog";
+      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(5));
+    };
+    java.util.function.Supplier<String> read=()->org.springframework.test.util.ReflectionTestUtils
+        .invokeMethod(recovery,"fetch",TENANT,binding,"catalog",call);
+    expect(read::get,"ONB_API_SOURCE_UNAVAILABLE");
+    for(int day=1;day<=2;day++) {
+      db.sql("update ouf_onboarding.api_fetch_recovery set deadline=clock_timestamp()-interval '25 hours',retry_at=clock_timestamp()-interval '24 hours' where binding_ref=:b")
+          .param("b",binding).update();
+      expect(read::get,"ONB_API_SOURCE_UNAVAILABLE");
+      assertThat(calls).hasValue(day+1);
+      // One probe only, then a long wait.
+      expect(read::get,"ONB_API_SOURCE_UNAVAILABLE");
+      assertThat(calls).hasValue(day+1);
+      assertThat(db.sql("select retry_at>clock_timestamp()+interval '14 minutes' from ouf_onboarding.api_fetch_recovery where binding_ref=:b")
+          .param("b",binding).query(Boolean.class).single()).isTrue();
+    }
+    // Paused by the previous version, with the service healthy again.
+    healthy.set(true);
+    db.sql("update ouf_onboarding.api_fetch_recovery set paused=true,attempts=128,retry_at=clock_timestamp() where binding_ref=:b")
+        .param("b",binding).update();
+    assertThat(read.get()).isEqualTo("catalog");
+    assertThat(db.sql("select count(*) from ouf_onboarding.api_fetch_incident where binding_ref=:b and resolved_at is null")
+        .param("b",binding).query(Integer.class).single()).isZero();
+    assertThat(read.get()).isEqualTo("catalog");
+  }
+
   @Test void renewalHonoursOriginalRetryAfter() {
     setGrants(true);
     gateway.answer=req -> new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",Duration.ofHours(3));

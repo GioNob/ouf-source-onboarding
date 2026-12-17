@@ -222,6 +222,10 @@ class RowSemantic {
           catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure malformed) { throw invalid(); }
           throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(Math.max(0,after)));
         }
+        // Semantic names the next check when it knows it. None of these codes proves that a person has refused.
+        if (status==401 || status==403) throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",asked(response));
+        if (status==409) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
+        if (Set.of(400,413,422).contains(status)) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
         if (mtls && status!=200 || status<200 || status>=300) throw invalid();
         // Closing the stream also bounds a stalled body, beyond the JDK header timeout.
         var timer = java.util.concurrent.CompletableFuture.runAsync(() -> {
@@ -238,6 +242,13 @@ class RowSemantic {
       Thread.currentThread().interrupt();
       throw invalid();
     } catch (IOException | IllegalArgumentException malformed) { throw invalid(); }
+  }
+
+  static Duration asked(HttpResponse<?> response) {
+    var header=response.headers().firstValue("Retry-After");
+    if (header.isEmpty()) return null;
+    try { return Duration.ofSeconds(Math.max(0,ManagedActivationCoordinator.retryAfter(header.get()))); }
+    catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure malformed) { return null; }
   }
 
   private static SourceApiFetchPort.Failure invalid() {

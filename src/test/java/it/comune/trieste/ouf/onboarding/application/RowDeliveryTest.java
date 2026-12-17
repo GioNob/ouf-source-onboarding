@@ -173,13 +173,7 @@ class RowDeliveryTest {
               first_at=clock_timestamp()-interval '25 hours',due_at=clock_timestamp()-interval '1 second'
             where state='READY'
             """).update();
-        for (String r:List.of(I,U)) assertThat(new RowDelivery(db).step(r,peer)).isFalse();
-        assertThat(db.sql("select count(*) from ouf_onboarding.row_control_delivery where state='EXHAUSTED'")
-            .query(Integer.class).single()).isEqualTo(2);
-        insert(db,4);
-        assertThat(restart.step(I,peer)).isFalse();
-        assertThat(restart.step(U,peer)).isFalse();
-        assertThat(peer.sends).isEqualTo(4);
+        neverEndingRevocation(db);
         db.sql("""
             insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,
               operation,stream,sequence,version_id,allowed,effective_at)
@@ -198,7 +192,7 @@ class RowDeliveryTest {
           }
         };
         assertThat(restart.step(I,stale)).isTrue();
-        assertThat(db.sql(completed).query(Integer.class).single()).isEqualTo(2);
+        assertThat(db.sql(completed).query(Integer.class).single()).isEqualTo(3);
         assertThat(new RowDelivery(db).step(I,stale)).isTrue();
         assertThat(stale.sends).isOne();
         assertThat(stale.lookups).isOne();
@@ -232,12 +226,60 @@ class RowDeliveryTest {
             """).update()).isOne();
         assertThat(new RowDelivery(db).step(U,beforeCommit)).isTrue();
         assertThat(beforeCommit.effects).hasSize(1);
-        assertThat(db.sql(completed).query(Integer.class).single()).isEqualTo(3);
+        assertThat(db.sql(completed).query(Integer.class).single()).isEqualTo(4);
         assertThat(restart.step(U,beforeCommit)).isFalse();
         revocation(db);
+        // The state left by the previous version, for the human recovery tested below.
+        db.sql("""
+            update ouf_onboarding.row_control_delivery d set state='EXHAUSTED',reason='BUDGET',attempts=128,
+              ack_at=null,receipt_ref=null,duplicate=null
+            from ouf_onboarding.row_control_event e where e.event_id=d.event_id and e.sequence=3 and e.source_id='source'
+            """).update();
         renewal(db);
       } finally { sql.execute("drop database "+name+" with (force)"); }
     }
+  }
+
+  // Beyond 24 hours and 128 attempts, across restarts, with every kind of failure, next to a healthy recipient.
+  private static void neverEndingRevocation(JdbcClient db) {
+    var failures=new ArrayDeque<RuntimeException>(List.of(new SecurityException(),new IllegalArgumentException("ROW_RESPONSE"),
+        new IllegalStateException("ROW_UNVERIFIED"),new org.springframework.security.oauth2.jwt.JwtException("expired"),
+        new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null)));
+    var known=new HashSet<String>();
+    var sends=new ArrayList<String>();
+    var routes=new int[1];
+    var peer=new RowDelivery.Channel() {
+      public String fingerprint(ObjectNode body,String recipient) { return hash(JSON.valueToTree(recipient+routes[0]++)); }
+      public ObjectNode exchange(ObjectNode body,String recipient,boolean lookup) {
+        if(recipient.equals(U) && !failures.isEmpty()) throw failures.poll();
+        String id=body.get("eventId").asText();
+        var reply=JSON.createObjectNode().put("eventId",id).put("bodyHash",hash(body));
+        if(lookup && !known.contains(recipient+id)) return reply.put("status","ABSENT");
+        if(!lookup) { sends.add(recipient); known.add(recipient+id); }
+        return reply.put("receiptRef","receipt").put("duplicate",lookup);
+      }
+    };
+    assertThat(new RowDelivery(db).step(I,peer)).isTrue();
+    assertThat(sends).containsExactly(I);
+    while(!failures.isEmpty()) {
+      assertThat(new RowDelivery(db).step(U,peer)).isTrue();
+      var row=db.sql("""
+          select d.*,due_at between clock_timestamp()+interval '4 minutes' and clock_timestamp()+interval '15 minutes' later
+          from ouf_onboarding.row_control_delivery d where recipient='UDP' and state='PAUSED'
+          """).query().singleRow();
+      assertThat(row).containsEntry("attempts",128).containsEntry("later",true);
+      assertThat(row.get("reason")).isNotNull();
+      assertThat(new RowDelivery(db).step(U,peer)).isFalse();
+      db.sql("update ouf_onboarding.row_control_delivery set due_at=clock_timestamp() where state='PAUSED'").update();
+    }
+    String open="select count(*) from ouf_onboarding.row_delivery_incident where resolved_at is null";
+    assertThat(db.sql(open).query(Integer.class).single()).isOne();
+    // Stopped by the previous version: the first instance of this one takes it up again.
+    db.sql("update ouf_onboarding.row_control_delivery set state='BLOCKED',reason='RECONCILIATION_REQUIRED' where state='PAUSED'").update();
+    assertThat(new RowDelivery(db).step(U,peer)).isTrue();
+    assertThat(sends).containsExactly(I,U);
+    assertThat(db.sql(open).query(Integer.class).single()).isZero();
+    db.sql("delete from ouf_onboarding.row_delivery_incident").update();
   }
 
   private static void revocation(JdbcClient db) {
