@@ -89,7 +89,8 @@ class ManagedOnboardingHumanApiTest {
       var owner=request("owner");
       String hash=card.path("configuration_hash").textValue();
       var noProof=new ManagedOnboardingReviewService.Decision(hash,4);
-      assertThatThrownBy(()->api.action(id,"confirm",noProof,owner)).isInstanceOf(DomainFailure.class);
+      assertThatThrownBy(()->api.action(id,"confirm",noProof,owner)).isInstanceOfSatisfying(DomainFailure.class,
+          failure->assertThat(failure.code()).isEqualTo("THS_REVIEW_STALE_CARD"));
       var shown=mapper.<JsonNode>valueToTree(api.card(id,owner).getBody());
       var proof=shown.path("termReviewFingerprint").asText();
       assertThat(proof).matches("sha256:[a-f0-9]{64}");
@@ -109,8 +110,12 @@ class ManagedOnboardingHumanApiTest {
       ((ObjectNode)term.get("label")).put("it","Classe");
       api.action(id,"confirm",decision,owner);
       verify(review).humanAction(any(),eq(id),eq("confirm"),eq(decision),any());
-      card.put("csvPractice",true);
       ((ObjectNode)term.get("label")).remove("it");
+      assertThatThrownBy(()->api.action(id,"confirm",noProof,owner)).isInstanceOfSatisfying(DomainFailure.class,failure->{
+        assertThat(failure.code()).isEqualTo("THS_REVIEW_TERMS_UNVERIFIED");
+        assertThat(failure.properties()).containsEntry("termVerificationIssues",Map.of(iri,"ITALIAN_LABEL_MISSING"));
+      });
+      card.put("csvPractice",true);
       shown=mapper.valueToTree(api.card(id,owner).getBody());
       assertThat(shown.path("termVerificationIssues").path(iri).asText()).isEqualTo("ITALIAN_LABEL_MISSING");
       assertThat(shown.has("termReviewFingerprint")).isFalse();

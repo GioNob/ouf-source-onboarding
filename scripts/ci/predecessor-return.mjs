@@ -97,7 +97,7 @@ try {
     'server.address': '127.0.0.1',
     'ouf.iam.enabled': true, 'ouf.iam.issuer': fixture.issuer, 'ouf.iam.audience': fixture.audience,
     'ouf.authorization.ths.enabled': true, 'ouf.authorization.ths.public-origin': 'https://ths.example.invalid',
-    'ouf.workflow.ths.gateway-base-url': app, 'ouf.authorization.delegation.key-file': '/ci/delegation',
+    'ouf.workflow.ths.gateway-base-url': fixture.issuer, 'ouf.authorization.delegation.key-file': '/ci/delegation',
     'ouf.onboarding.udp-identity.gateway-url': fixture.issuer,
     'ouf.onboarding.udp-identity.token-file': '/ci/object-token',
     'ouf.onboarding.default-owner': 'ci-owner',

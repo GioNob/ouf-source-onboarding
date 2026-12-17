@@ -85,8 +85,6 @@ public class ManagedOnboardingHumanApi {
     var person=ServletAuthorization.principal(request).context();
     if("activate".equals(action))return activation.activate(person,id,body,actors.authenticationContextRef(request),request.getHeader("Authorization"));
     if ("confirm".equals(action)) {
-      if (body.termReviewFingerprint()==null || !body.termReviewFingerprint().matches("sha256:[a-f0-9]{64}"))
-        throw stale();
       ObjectNode card;
       try { card=review(person,id,request); }
       catch (ManagedOnboardingReviewService.CsvCardFailure failure) { throw failure.getCause(); }
@@ -102,7 +100,8 @@ public class ManagedOnboardingHumanApi {
         throw new DomainFailure(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_TERMS_UNVERIFIED","THS_REVIEW_TERMS_UNVERIFIED",
             Map.of("termVerification",card.path("termVerification").asText(),
                 "termVerificationIssues",json.convertValue(card.path("termVerificationIssues"),JSON_OBJECT)));
-      if (!body.termReviewFingerprint().equals(card.path("termReviewFingerprint").textValue())) throw stale();
+      if (body.termReviewFingerprint()==null || !body.termReviewFingerprint().matches("sha256:[a-f0-9]{64}")
+          || !body.termReviewFingerprint().equals(card.path("termReviewFingerprint").textValue())) throw stale();
     }
     return service.humanAction(person,id,action,body,actors.authenticationContextRef(request));
   }
