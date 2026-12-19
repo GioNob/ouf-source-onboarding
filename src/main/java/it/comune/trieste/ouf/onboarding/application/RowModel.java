@@ -116,7 +116,7 @@ final class RowModel {
         require(roots.has(owner) || nodes.containsKey(owner),"UNKNOWN_TARGET");
         if (nodes.containsKey(owner)) scope(layout,f,nodes.get(owner).get("portion").asText(),"TARGET_SCOPE");
       }
-      if (l.has("valueMapRef")) {
+      if (l.has("valueMapRef") && !CodelistPractice.verified(l)) {
         var codes = maps.get(l.get("valueMapRef").asText());
         for (var x : layout.columns.get(f).path("enum"))
           require(x.isNull() || x.isTextual() && codes.contains(x.asText()),"ENUM_COVERAGE");
@@ -207,7 +207,10 @@ final class RowModel {
       var def = pin.get("definition");
       String previous = null;
       var codes = new HashSet<String>();
-      for (var e : def.get("entries")) {
+      if ("INDEX_REF".equals(def.path("kind").asText()))
+        for (var leaf:plan.get("leaves")) if (pin.get("valueMapRef").equals(leaf.get("valueMapRef")))
+          require(CodelistPractice.verified(leaf),"CODELIST_PIN");
+      for (var e : def.path("entries")) {
         String code = e.get("code").asText();
         require((previous == null || previous.compareTo(code) < 0)
             && code.equals(schema ? code.strip() : CellWhitespace.trim(code)),"MAP_CODES");

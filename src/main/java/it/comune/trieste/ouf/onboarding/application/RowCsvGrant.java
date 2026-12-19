@@ -51,6 +51,7 @@ final class RowCsvGrant {
     for(String k:List.of("tenant","sourceId","bundleRef")) q.set(k,p.required("scope").required(k));
     q.set("candidateHash",p.required("candidateHash"));
     q.set("attestationRef",proofs.required(1).required("attestationRef"));
+    if (proofs.get(1).has("extensions")) CodelistPractice.negotiate(q);
     return q;
   }
 
@@ -76,8 +77,11 @@ final class RowCsvGrant {
     grant.set("events",events.deepCopy());
     var refs=grant.putObject("attestationRefs");
     require(proofs.size()==2 && proofs.isArray(),"CSV_ATTESTATION");
+    boolean codes=CodelistPractice.present(mapping);
+    if (codes) CodelistPractice.negotiate(grant);
     for (var proof:proofs) {
-      require(proof.size()==7 && proof.path("compatible").booleanValue() && !instant(proof,"expiresAt").isBefore(until),"CSV_ATTESTATION");
+      if (codes) CodelistPractice.requireProfile(proof);
+      require(proof.size()==(codes?8:7) && proof.path("compatible").booleanValue() && !instant(proof,"expiresAt").isBefore(until),"CSV_ATTESTATION");
       for(String k:List.of("configurationHash","configRevision","bundleHash"))
         require(mapping.required(k).equals(proof.get(k)),"CSV_ATTESTATION");
       refs.put(text(proof,"consumer"),text(proof,"attestationRef"));
@@ -108,6 +112,10 @@ final class RowCsvGrant {
     }
     keys.addAll(Set.of("attestationRefs","udpInstalled","events","capabilities","sourceCapability",
         "lakeCapability","listChanges","fileProof"));
+    if (grant.has("extensions")) {
+      CodelistPractice.requireProfile(grant);
+      keys.add("extensions");
+    }
     fields(grant,keys);
     fields(grant.get("fileProof"),Set.of("fileHash","unitProfileRef","onboardingVersionId"));
     digest(grant.get("fileProof"),"fileHash");

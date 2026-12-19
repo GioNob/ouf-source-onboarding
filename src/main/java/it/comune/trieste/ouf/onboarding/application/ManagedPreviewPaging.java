@@ -133,6 +133,10 @@ public final class ManagedPreviewPaging {
     return page(out, schema, values, scope, layer, offset, limit, cursors.deadline());
   }
 
+  static Map<String,Object> chat(Map<String,Object> retained) {
+    return CodelistChatProjection.preview(retained);
+  }
+
   Map<String,Object> schemaOnly(Map<String,Object> out,List<?> columns,int offset,int limit) {
     int end=Math.min(columns.size(),offset+limit);
     do {

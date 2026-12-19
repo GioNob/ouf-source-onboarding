@@ -38,6 +38,7 @@ public final class ManagedMcpObservation {
 
   public static Map<String,Object> profile(Map<String,Object> body) {
     State state = State.valueOf((String) body.get("status"));
+    body=ManagedPreviewPaging.chat(body);
     return switch (state) {
       case QUEUED, RUNNING, RETRY_WAIT -> with(body, state, Reason.PROFILE_PENDING, Action.READ_AGAIN);
       case SUCCEEDED -> preview(body, state, Reason.PROFILE_READY);
@@ -48,18 +49,7 @@ public final class ManagedMcpObservation {
   }
 
   public static Map<String,Object> preview(Map<String,Object> body, State state, Reason reason) {
-    boolean continuation = incompleteColumns(body.get("columns"));
-    if (!continuation && body.get("metadata") instanceof Map<?,?> metadata
-        && metadata.get("layers") instanceof List<?> layers) {
-      continuation = layers.stream().anyMatch(layer -> layer instanceof Map<?,?> map && incompleteColumns(map.get("columns")));
-    }
-    return continuation ? with(body, state, reason, Action.READ_AGAIN, Action.READ_DISTINCT_VALUES)
-        : with(body, state, reason, Action.READ_AGAIN);
-  }
-
-  private static boolean incompleteColumns(Object columns) {
-    return columns instanceof List<?> list && list.stream().anyMatch(column -> column instanceof Map<?,?> map
-        && Boolean.FALSE.equals(map.get("distinctValuesComplete")));
+    return with(ManagedPreviewPaging.chat(body),state,reason,Action.READ_AGAIN);
   }
 
   public static Map<String,Object> handoff(Map<String,Object> body) {

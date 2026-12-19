@@ -31,7 +31,7 @@ final class RowReview {
   static ObjectNode invalidate(ObjectNode prior) {
     var next = prior.deepCopy();
     next.remove(List.of("model","manifest","feedback","expiresAt","candidate","pending","proposal",
-        "decision","catalog","generation","policy","profileHash","ruleHash"));
+        "decision","catalog","generation","policy","profileHash","ruleHash","codelists","lotEpoch"));
     return next.put("state","INVALIDATED");
   }
 
@@ -91,7 +91,8 @@ final class RowReview {
       require(prior.has("candidate") && prior.at("/proposal/index").asInt()==-1,"ROW_CANDIDATE_REQUIRED");
       var candidate=(ObjectNode)next.required("candidate");
       RowModel.validate(model,next.get("manifest"));
-      require(model.get("revision").intValue()+1==candidate.path("revision").intValue()
+      require((CodelistPractice.present(model)?model.equals(candidate):
+          model.get("revision").intValue()+1==candidate.path("revision").intValue())
           && model.at("/result/binding/basisHash").equals(prior.at("/proposal/basisHash"))
           && model.get("plan").equals(candidate.get("plan"))
           && model.at("/result/rules").equals(candidate.at("/result/rules"))

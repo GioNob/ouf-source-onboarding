@@ -197,7 +197,7 @@ public class RowExchange {
 
   @Transactional
   public Receipt receive(PrincipalContext p,ObjectNode event) {
-    RowSchema.OUTCOME.verify(event);
+    RowSchema.outcome(event);
     var lot=event.required("lot");
     String ref=lot.at("/scope/bundleRef").asText();
     if(access!=null && access.practice(lot.at("/scope/sourceId").asText())) access.outcome(p,lot);
@@ -296,7 +296,9 @@ public class RowExchange {
     report.set("revision",bundle.at("/model/revision"));
     report.set("configRevision",bundle.get("configRevision"));
     report.set("verification",bundle.get("verification"));
-    if (!report.get("conflict").asBoolean()) addProposals(p,(String)row.get("source_id"),bundle,event,report);
+    report.remove(List.of("reviews","measures","blocks","results","verification","anomalies"));
+    if (event.has("pendingSummary") && allowed.size()==bundle.path("include").size())
+      report.set("pendingSummary",event.get("pendingSummary"));
     resolve(p,(String)row.get("bundle_ref"),READ,true);
     if (!permitted(p,bundle,event).containsAll(allowed)) throw new SecurityException();
     return report;

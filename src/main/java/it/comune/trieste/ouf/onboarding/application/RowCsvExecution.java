@@ -62,6 +62,11 @@ final class RowCsvExecution {
       out.put("represented",represented);
       out.put("excluded",excluded);
       out.put("anomalies",anomalies);
+      if (outcome.has("pendingSummary")) {
+        var pending=outcome.required("pendingSummary");
+        out.put("pendingSummary",Map.of("codes",counter(pending,"codes",0),
+            "occurrences",counter(pending,"occurrences",0)));
+      }
       out.put("blocks",blocks);
       msg+=" Righe rappresentate "+represented+", escluse "+excluded+", anomalie "+anomalies+", blocchi "+blocks+".";
     }
@@ -198,6 +203,7 @@ final class RowCsvExecution {
   private final RowSemantic semantic;
   private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowCsvExecution.class);
   private final org.springframework.beans.factory.ObjectProvider<ManagedFileStagingStore> storage;
+  @Value("${ouf.onboarding.row-model.codelist-v1-enabled:false}") private boolean codesEnabled;
   @Value("${ouf.onboarding.row-model.ingestion-client:}") private String reader;
   @Value("${ouf.onboarding.row-model.udp-client:}") private String udp;
   @org.springframework.beans.factory.annotation.Autowired @org.springframework.context.annotation.Lazy
@@ -472,6 +478,7 @@ final class RowCsvExecution {
   boolean localKeyEnabled() { return practice!=null && practice.localKeyEnabled(); }
 
   ObjectNode compile(RowCsvCompiler.Approval approval,byte[] raw) {
+    require(codesEnabled || !CodelistPractice.present(approval.model()),"ROW_COMPATIBILITY");
     var candidate=RowCsvCompiler.compile(compiler,approval,raw,localKeyEnabled());
     envelopes.measure(approval.practice(),approval.model().at("/source/sourceId").asText(),approval.practice(),1,
         candidate.at("/publication/checksum").asText(),canonical(candidate.get("publication"))).requireFits();
@@ -579,6 +586,8 @@ final class RowCsvExecution {
       return;
     }
     ObjectNode candidate=doc(w.row,"candidate");
+    if (Set.of("PREFLIGHT","CHECKING").contains(w.phase))
+      require(codesEnabled || !CodelistPractice.present(candidate.get("mapping")),"ROW_COMPATIBILITY");
     var p=doc(w.row,"facts");
     RowRetry.same(hash(candidate).equals(text(p,"candidateHash")),"CSV_DRIFT");
     switch(w.phase) {
@@ -615,7 +624,7 @@ final class RowCsvExecution {
         var proofs=doc(w.row,"proofs").required("items");
         var installed=transport.csvCall(tenant,w.source,"ONBOARDING","UDP","INSTALLED",
             RowCsvGrant.installedQuery(p,proofs),()->current(w));
-        verifyJob(installed,p,proofs.at("/1/attestationRef"));
+        verifyJob(installed,p,proofs.at("/1/attestationRef"),proofs.get(1).has("extensions"));
         transition(w,RowCsvFlow.INSTALL_ACK,"",Map.of());
       }
       case "PROMOTING" -> {
@@ -711,7 +720,7 @@ final class RowCsvExecution {
 
   private Observation observe(String role,String source,ObjectNode p,JsonNode proofs,JsonNode request) {
     var installed=transport.csvCall(tenant,source,role,"UDP","INSTALLED",RowCsvGrant.installedQuery(p,proofs),()->true);
-    verifyJob(installed,p,proofs.at("/1/attestationRef"));
+    verifyJob(installed,p,proofs.at("/1/attestationRef"),proofs.get(1).has("extensions"));
     var head=transport.csvCall(tenant,source,role,"UDP","HEAD",RowCsvGrant.headQuery(request.get("lot")),()->true);
     validateBase(head);
     RowRetry.same(request.get("base").equals(head) || RowCsvGrant.sameLot(request.required("lot"),head),"CSV_HEAD");

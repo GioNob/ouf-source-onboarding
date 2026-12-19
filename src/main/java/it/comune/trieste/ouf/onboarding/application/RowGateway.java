@@ -41,7 +41,7 @@ class RowGateway implements RowDistinctEvidence {
         && proofs.at("/0/compatible").isBoolean() && proofs.at("/0/compatible").booleanValue(),"ROW_COMPATIBILITY");
     if (facts!=null) {
       var ingestion=proofs.get(0);
-      require(ingestion.size()==7 && ("ingestion:"+hash(candidate).substring(7)).equals(ingestion.path("attestationRef").textValue())
+      require(ingestion.size()==(CodelistPractice.present(candidate.get("mapping"))?8:7) && ("ingestion:"+hash(candidate).substring(7)).equals(ingestion.path("attestationRef").textValue())
           && hash(candidate).equals(facts.path("candidateHash").textValue())
           && RowPeriodicGrant.instant(ingestion,"expiresAt").isAfter(java.time.Instant.now()),"ROW_COMPATIBILITY");
       for (String field:List.of("configurationHash","configRevision","bundleHash"))
@@ -62,7 +62,9 @@ class RowGateway implements RowDistinctEvidence {
     var consumers=new HashSet<>(List.of("INGESTION_RUNTIME","UDP"));
     var refs=new HashSet<String>();
     for (var proof:proofs) {
-      require(proof.isObject() && proof.size()==7 && consumers.remove(proof.path("consumer").asText())
+      boolean extended=CodelistPractice.present(mapping);
+      if (extended) CodelistPractice.requireProfile(proof);
+      require(proof.isObject() && proof.size()==(extended?8:7) && consumers.remove(proof.path("consumer").asText())
           && proof.path("compatible").isBoolean() && proof.path("compatible").booleanValue()
           && proof.path("attestationRef").isTextual() && !proof.path("attestationRef").asText().isBlank()
           && refs.add(proof.path("attestationRef").asText()),"ROW_COMPATIBILITY");

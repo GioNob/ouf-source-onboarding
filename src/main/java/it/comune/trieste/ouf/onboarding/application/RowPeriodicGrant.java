@@ -71,7 +71,7 @@ final class RowPeriodicGrant {
   private RowPeriodicGrant() {}
 
   static String completeHash(JsonNode grant) {
-    fields(grant,GRANT_FIELDS);
+    profileFields(grant,GRANT_FIELDS,grant.has("extensions"));
     check(grant.get("udpInstalled").isBoolean() && grant.get("udpInstalled").booleanValue());
     return hash(grant);
   }
@@ -87,7 +87,7 @@ final class RowPeriodicGrant {
 
   static Draft prepare(Input input,String reader,Instant now) {
     var draft=prepareOwner(input,reader,now,RowPeriodicControl.Producer.ONBOARDING);
-    verifyJob(input.authorizationJob(),input.facts(),draft.grant.at("/attestationRefs/UDP"));
+    verifyJob(input.authorizationJob(),input.facts(),draft.grant.at("/attestationRefs/UDP"),draft.grant.has("extensions"));
     return draft;
   }
 
@@ -101,7 +101,7 @@ final class RowPeriodicGrant {
     verifyFacts(facts,candidate,input.profile(),now);
     var refs=attestations(attestations,candidate,facts);
     verifyJob(producer==RowPeriodicControl.Producer.ONBOARDING?input.onboardingJob():input.authorizationJob(),
-        facts,refs.get("UDP"));
+        facts,refs.get("UDP"),CodelistPractice.present(candidate.mapping()));
 
     var request=input.request().deepCopy();
     validateRequest(request,now);
@@ -109,7 +109,9 @@ final class RowPeriodicGrant {
         candidate.mapping().at("/model/revision"));
     check(canonical(expected).equals(canonical(request)));
     var events=RowPeriodicControl.events(facts,candidate.mapping(),reader,input.history(),now);
-    return new Draft(body(facts,request,refs,events,input.profile().fetchScope(),input.listChanges()));
+    var grant=body(facts,request,refs,events,input.profile().fetchScope(),input.listChanges());
+    if (CodelistPractice.present(candidate.mapping())) CodelistPractice.negotiate(grant);
+    return new Draft(grant);
   }
 
   static ObjectNode request(Reservation slot,JsonNode scope,JsonNode bundleHash,JsonNode revision) {
@@ -282,7 +284,7 @@ final class RowPeriodicGrant {
     var consumers=List.of("INGESTION_RUNTIME","UDP");
     for (int i=0;i<consumers.size();i++) {
       var proof=proofs.get(i);
-      fields(proof,ATTESTATION_FIELDS);
+      profileFields(proof,ATTESTATION_FIELDS,CodelistPractice.present(candidate.mapping()));
       var consumer=consumers.get(i);
       check(consumer.equals(text(proof,"consumer")) && proof.get("compatible").isBoolean()
           && proof.get("compatible").booleanValue() && !instant(facts,"attestationExpiresAt").isAfter(instant(proof,"expiresAt")));
@@ -298,7 +300,20 @@ final class RowPeriodicGrant {
   private static String ingestionRef(JsonNode facts) { return "ingestion:"+digest(facts,"candidateHash").substring(7); }
 
   static void verifyJob(JsonNode proof,JsonNode facts,JsonNode udpRef) {
-    fields(proof,PROOF_FIELDS);
+    verifyJob(proof,facts,udpRef,false);
+  }
+
+  private static void profileFields(JsonNode node,Set<String> base,boolean codes) {
+    var keys=new java.util.HashSet<>(base);
+    if (codes) {
+      CodelistPractice.requireProfile(node);
+      keys.add("extensions");
+    }
+    fields(node,keys);
+  }
+
+  static void verifyJob(JsonNode proof,JsonNode facts,JsonNode udpRef,boolean codes) {
+    profileFields(proof,PROOF_FIELDS,codes);
     for (String key:List.of("tenant","sourceId","bundleRef")) check(proof.get(key).equals(facts.path("scope").get(key)));
     check(proof.get("candidateHash").equals(facts.get("candidateHash")) && proof.get("attestationRef").equals(udpRef)
         && "INSTALLED".equals(text(proof,"state")));

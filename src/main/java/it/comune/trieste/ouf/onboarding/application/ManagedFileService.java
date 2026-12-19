@@ -440,8 +440,8 @@ public class ManagedFileService {
   public Map<String,Object> previewProfile(UUID assetId,UUID profileId,String tenant,String subject,Map<String,Object> job){
     var file=fileProfile(assetId,profileId);
     Map<String,Object> retained=preview(assetId,profileId,file);
-    // Legacy subject-owned previews may have no tenant proof. Their counts and samples remain available.
-    Map<String,Map<String,List<String>>> distinct=tenantOwnerProven(assetId,tenant,subject)?distinctCellValues(assetId,profileId):Map.of();
+    // The MCP route never loads the protected value collection, even for an owner.
+    Map<String,Map<String,List<String>>> distinct=Map.of();
     var envelope=job==null?retained:new LinkedHashMap<>(job);
     envelope.put("unitSummary",new SourceUnitProfiles(file,hashes).summary());
     return previewPaging.profile(retained,job==null?null:envelope,distinct,tenant,subject);
@@ -459,7 +459,8 @@ public class ManagedFileService {
       if(cursor!=null&&"ONB_FILE_PROFILE_NOT_FOUND".equals(failure.code()))throw DistinctValuesCursors.invalid();
       throw failure;
     }
-    return previewPaging.columns(retained,distinctCellValues(assetId,profileId),tenant,subject,layer,offset,limit,cursor);
+    if (cursor!=null) throw DistinctValuesCursors.invalid();
+    return previewPaging.columns(retained,Map.of(),tenant,subject,layer,offset,limit,null);
   }
   @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.units.multiple-sources-per-asset:false}")
   private boolean multipleSourcesPerAsset;

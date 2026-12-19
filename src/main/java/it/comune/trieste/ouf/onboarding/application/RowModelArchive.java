@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.application;
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import static it.comune.trieste.ouf.onboarding.application.SourceApiService.failure;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.JsonNode;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
 import java.nio.charset.StandardCharsets;
 import java.time.*;
@@ -33,6 +34,15 @@ public class RowModelArchive {
   }
 
   private final JdbcClient db;
+
+  void saveCodes(JsonNode basis,JsonNode receipts,int version) {
+    CodelistReview.save(db,basis,receipts,version);
+  }
+
+  void approveCodes(UUID practice,JsonNode model,UUID decision,int version) {
+    CodelistReview.summaries(db,practice,model);
+    CodelistReview.approve(db,practice,model,decision,version);
+  }
   @org.springframework.beans.factory.annotation.Value("${ouf.authorization.analysis-mandate.installation:}")
   private String installation;
   @org.springframework.beans.factory.annotation.Value("${ouf.authorization.analysis-mandate.mcp-workload:}")
@@ -182,10 +192,16 @@ public class RowModelArchive {
           and s.completed_at is null and c.tenant_id=u.tenant_id and c.subject_id=u.prepared_by
           and c.binding_ref=u.binding_ref and s.collection=u.collection and s.source_id=u.source_id
           and u.status='READY' and u.profile_id=:id and u.profile_version=:v and u.schema_hash=:hash and u.source_id=:source
-          and u.extraction=cast(:extraction as jsonb))
+          and u.extraction=cast(:extraction as jsonb)
+            and (cast(:epoch as text) is null or (u.epoch=:epoch and not exists(
+              select 1 from ouf_onboarding.api_conversation_schema_notice n
+              where n.tenant_id=u.tenant_id and n.source_id=u.source_id and n.collection=u.collection
+                and n.state='OPEN' and (n.observed_schema_version<>u.schema_version
+                  or n.observed_fingerprint<>u.fields_sha256)))))
         """).param("p",scope.practiceRef()).param("id",event.profileId()).param("v",ref.path("profileVersion").intValue())
         .param("hash",ref.path("schemaHash").asText()).param("source",event.sourceId())
         .param("extraction",canonical(event.material().required("extraction")))
+        .param("epoch",event.material().path("lotEpoch").textValue(),java.sql.Types.VARCHAR)
         .query(Boolean.class).single();
     if (!match) throw stale();
   }

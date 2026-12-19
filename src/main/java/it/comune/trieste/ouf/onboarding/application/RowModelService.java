@@ -203,10 +203,28 @@ public class RowModelService {
     prepared.set("catalog",release.catalog());
     prepared.set("generation",release.generation());
     var basis=RowDraft.first(scope.analysisId(),prepared,profile);
+    var receipts=JSON.createArrayNode();
+    if (args.has("codelistProposals")) {
+      require(v2 && semantic.codesEnabled(),"ROW_COMPATIBILITY");
+      CodelistPractice.requireProfile(profile);
+      CodelistPractice.applyProposals(basis,args.required("codelistProposals"));
+    }
     if (v2) {
       archive.eligible(p,scope,Instant.parse(profile.required("eligibleFrom").asText()));
       if (intent!=null) archive.reserve(p,scope,intent);
       try {
+        if (CodelistPractice.proposed(basis)) {
+          String epoch=raw.path("epoch").textValue();
+          prepared.put("lotEpoch",epoch);
+          receipts.addAll(CodelistPractice.verify(basis,scope.practiceRef(),profile.required("pinVersion").asInt(),
+              release.generation(),null,epoch,semantic,()->{
+                archive.mandate(receipt.get(),batch,ref);
+                authorize(receipt.get(),scope,id,ref.profileId(),PREPARE);
+              }));
+          RowSchema.csvPlan(basis,false);
+          var summaries=prepared.putArray("codelists");
+          receipts.forEach(r->summaries.add(CodelistEvidence.summary(r)));
+        }
         RowCodelist.verifyDraft(basis,profile,release,null,semantic);
         if (!semantic.catalog(p.tenantId()).matches(prepared)) throw stale();
       } catch (IllegalArgumentException invalid) {
@@ -227,6 +245,7 @@ public class RowModelService {
       if (!scope.practiceRef().equals(archive.resolve(actor,ref.profileId()))) throw stale();
       if (prior==null) archive.bind(p.tenantId(),scope,batch,Instant.parse(profile.required("eligibleFrom").asText()));
       if (v2 && !profile.equals(drafts.unit(p.tenantId(),id,args.get("unitProfileRef")).orElseThrow(RowModelArchive::stale))) throw stale();
+      if (!receipts.isEmpty()) archive.saveCodes(basis,receipts,version+1);
       return prepared;
     },intent);
     return delegatedAssessment(receipt.get(),scope,event);
@@ -277,6 +296,7 @@ public class RowModelService {
     var request=JSON.createObjectNode().put("practiceRef",scope.practiceRef().toString())
         .put("analysisId",scope.analysisId().toString()).put("expectedVersion",e.version());
     request.set("basis",e.material().get("pending"));
+    if (CodelistPractice.present(request.get("basis"))) CodelistPractice.negotiate(request);
     ObjectNode response;
     try {
       response=semantic.assess(p.tenantId(),request);
@@ -464,8 +484,13 @@ public class RowModelService {
           .put("basisHash",args.get("basisHash").asText()).put("readingHash",args.get("readingHash").asText())
           .put("reason",reason.asText());
       if (index<0) {
-        next.set("pending",RowDraft.successor(model));
-        next.put("state","PROJECTED");
+        // A new revision would invalidate the first-lot receipt. The approved
+        // reading here is byte-identical to the already attested revision.
+        if (CodelistPractice.present(model)) next.set("candidate",model.deepCopy());
+        else {
+          next.set("pending",RowDraft.successor(model));
+          next.put("state","PROJECTED");
+        }
       }
       return next;
     },shared);
@@ -512,6 +537,9 @@ public class RowModelService {
         .put("version",version).put("action",action);
     if (RowV2.is(current.material()) && "changes".equals(action)) decision.set("change",JSON.valueToTree(input));
     SourceApiService.forbidPlaintextArguments(decision);
+    var revisions=JSON.createArrayNode();
+    if (CodelistPractice.present(current.material().path("model"))
+        && (!semantic.codesEnabled() || !semantic.catalog(p.tenantId()).matches(current.material()))) throw stale();
     ObjectNode checked=null;
     if (RowV2.is(current.material()) && "changes".equals(action)) {
       var m=current.material();
@@ -519,7 +547,16 @@ public class RowModelService {
       var rule=drafts.profile(p.tenantId(),m.required("source"),m.required("catalog"));
       var release=semantic.catalog(p.tenantId());
       if (!RowDraft.current(m,rule) || !release.matches(m)) throw stale();
-      RowCodelist.verifyDraft(checked.required("pending"),rule,release,null,semantic);
+      ObjectNode pending=(ObjectNode)checked.required("pending");
+      if (CodelistPractice.present(pending)) {
+        CodelistPractice.reset(pending);
+        revisions.addAll(CodelistPractice.verify(pending,scope.practiceRef(),rule.required("pinVersion").asInt(),
+            release.generation(),null,m.required("lotEpoch").asText(),semantic,()->mandate(p,current)));
+        RowSchema.csvPlan(pending,false);
+        var summaries=checked.putArray("codelists");
+        revisions.forEach(r->summaries.add(CodelistEvidence.summary(r)));
+      }
+      RowCodelist.verifyDraft(pending,rule,release,null,semantic);
     }
     var correction=checked;
     var decided=archive.append(p,scope,version,receipt,key(p,action,decision),prior -> {
@@ -534,6 +571,9 @@ public class RowModelService {
       var next=correction!=null?correction:RowReview.decide(prior.material(),action,feedback,receipt,decision.get("change"));
       decision.put("actor",p.subjectId()).put("authContext",p.authenticationContextRef()).put("channel","THS");
       next.set("decision",decision);
+      if (!revisions.isEmpty()) archive.saveCodes(next.get("pending"),revisions,version+1);
+      if ("confirm".equals(action) && CodelistPractice.present(next.path("model")))
+        archive.approveCodes(scope.practiceRef(),next.get("model"),receipt,version);
       return next;
     });
     if (metrics!=null) metrics.timer("ouf.onboarding.row.ths.decision","contract",
@@ -581,7 +621,8 @@ public class RowModelService {
       require(p.tenantId().equals(model.path("tenant").asText()) && scope.analysisId().toString().equals(model.path("analysisId").asText())
           && event.material().get("catalog").equals(model.get("catalog"))
           && event.state().equals(model.at("/result/status").textValue()),"ROW_SCOPE");
-      out.put("model",model);
+      out.put("model",CodelistChatProjection.model(model));
+      if (event.material().has("codelists")) out.put("codelists",event.material().get("codelists"));
       out.put("verifiedCatalog",model.get("catalog"));
       out.put("evidenceVerified",true);
       if (waiting) {
@@ -595,6 +636,10 @@ public class RowModelService {
       out.put("reviewExpiresAt",page.get("expiresAt"));
     }
     return out;
+  }
+
+  public static Optional<JsonNode> abstention(IllegalArgumentException failure) {
+    return failure instanceof CodelistPractice.Abstention a?Optional.of(a.summary):Optional.empty();
   }
 
   public static byte[] csvBytes(ObjectNode body) {
@@ -649,11 +694,12 @@ public class RowModelService {
       out.put("catalog",model.get("catalog"));
       if ("ATTESA_LOTTO".equals(e.state())) {
         var obligations = JSON.createArrayNode();
-        for (var rule : model.at("/result/rules")) if (rule.has("obligation")) obligations.add(rule);
+        for (var rule : model.at("/result/rules")) if (rule.has("obligation"))
+          obligations.addObject().set("owner",rule.get("owner"));
         out.put("obligations",obligations);
       }
     }
-    if (e.material().has("feedback")) out.put("feedback",e.material().get("feedback"));
+    if (model.isObject() && e.material().has("codelists")) out.put("codelists",e.material().get("codelists"));
     if (RowV2.is(e.material()) && "DA_RIVEDERE".equals(e.state())) {
       out.put("next",SourceApiNext.blocked("ROW_VERIFICATION_REQUIRED","OPERATOR",List.of(),
           "Rivedi la proposta e richiedi una nuova verifica."));
@@ -664,10 +710,10 @@ public class RowModelService {
       return out;
     }
     switch (view) {
-      case "SOURCE" -> out.put("source",source);
+      case "SOURCE" -> out.put("source",CodelistChatProjection.source(source));
       case "MODEL" -> {
         require(model.isObject() && !"CHANGES_REQUESTED".equals(e.state()), "ROW_NOT_VERIFIED");
-        out.put("model",model);
+        out.put("model",CodelistChatProjection.model(model));
       }
       case "FIELDS" -> {
         var cols = new ArrayList<>(SourceApiSchemaV2.layout(source.get("projection")).columns.values());
@@ -681,7 +727,7 @@ public class RowModelService {
           col.put("dataAccessLabel",leaf == null ? SourceApiSchema.PROPOSED_ACCESS_LABEL : leaf.get("dataAccessLabel").asText());
           col.put("accessReason",leaf == null ? "Classificazione in attesa di verifica." : leaf.get("accessReason").asText());
         }
-        out.put("columns",cols.subList(offset,end));
+        out.put("columns",CodelistChatProjection.source(JSON.valueToTree(cols.subList(offset,end))));
         out.put("hasMore",end < cols.size());
         if (end < cols.size()) out.put("nextOffset",end);
       }

@@ -40,6 +40,47 @@ class RowModelPostgresTest {
   @MockitoBean SourceApiService sources;
   @MockitoBean RowSemantic semantic;
   @MockitoBean RowDraft drafts;
+  @Autowired SourceApiRecovery recovery;
+
+  @Test void exhaustedPreliminaryReadWaitsForHealthyProbeAndRetainsHistory() {
+    String tenant=UUID.randomUUID().toString(), binding="codelist-v1:"+UUID.randomUUID();
+    var incident=UUID.randomUUID();
+    db.sql("""
+        insert into ouf_onboarding.api_fetch_recovery
+          (incident_id,tenant_id,binding_ref,resource_key,deadline,retry_at,attempts,last_code)
+        values(:i,:t,:b,'read',clock_timestamp()+interval '1 hour',clock_timestamp(),127,'SOURCE_UNAVAILABLE')
+        """).param("i",incident).param("t",tenant).param("b",binding).update();
+    assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->{
+      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(2));
+    })).isInstanceOf(DomainFailure.class);
+    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where incident_id=:i";
+    assertThat(db.sql("select paused and retry_at>clock_timestamp()+interval '119 minutes' from ouf_onboarding.api_fetch_recovery where incident_id=:i")
+        .param("i",incident).query(Boolean.class).single()).isTrue();
+    db.sql(due).param("i",incident).update();
+    recovery.probe(tenant,binding,()->false);
+    assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->"unexpected")).isInstanceOf(DomainFailure.class);
+    db.sql(due).param("i",incident).update();
+    recovery.probe(tenant,binding,()->true);
+    assertThat(recovery.fetch(tenant,binding,"read",()->"recovered")).isEqualTo("recovered");
+    assertThat(db.sql("select attempts from ouf_onboarding.api_fetch_session where incident_id=:i order by generation")
+        .param("i",incident).query(Integer.class).list()).containsExactly(128,1);
+    assertThat(db.sql("select resolved_at is not null from ouf_onboarding.api_fetch_incident where incident_id=:i")
+        .param("i",incident).query(Boolean.class).single()).isTrue();
+  }
+
+  @Test void preliminaryCheckpointFencesOldWorkersAndBindsEvidenceAfterRestart() throws Exception {
+    var v=CodelistPracticeTest.vector("11-api-first-lot");
+    ObjectNode evidence=v.get("evidence").deepCopy();
+    evidence.put("practiceRef",UUID.randomUUID().toString());
+    var proposal=v.get("proposal");
+    var first=new CodelistCheckpoint(db,evidence,proposal,true,"epoch");
+    first.advance(evidence,hash(evidence),1,"VERIFYING");
+    var resumed=new CodelistCheckpoint(db,evidence,proposal,true,"epoch");
+    assertThat(resumed.offset()).isEqualTo(1);
+    assertThatThrownBy(()->first.advance(evidence,hash(evidence),2,"VERIFIED")).isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(()->resumed.advance(evidence,hash(proposal),2,"VERIFIED")).isInstanceOf(IllegalArgumentException.class);
+    resumed.advance(evidence,hash(evidence),2,"VERIFIED");
+  }
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
@@ -218,7 +259,9 @@ class RowModelPostgresTest {
     }
     var page=service.page(scope,first,0,1,"FIELDS",false);
     JsonNode column=JSON.valueToTree(page.get("columns"));
-    assertThat(column.at("/0/description").asText()).isNotBlank();
+    assertThat(column.get(0).has("description")).isFalse();
+    assertThat(column.get(0).has("enum")).isFalse();
+    assertThat(column.at("/0/field").asText()).isNotBlank();
     assertThat(page).containsEntry("hasMore",true);
     assertThat(service.row(user,scope,query)).containsEntry("analysisId",batch).containsEntry("evidenceVerified",true)
         .containsEntry("verifiedCatalog",model.get("catalog")).containsKeys("reviewUrl","reviewExpiresAt");

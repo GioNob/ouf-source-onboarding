@@ -19,6 +19,21 @@ final class RowSchema {
     static final RowSchema BUNDLE=new RowSchema("ouf.mapping-bundle.v1.csv-key-128");
   }
 
+  static final class Codes {
+    static final RowSchema MODEL=new RowSchema("ouf.row-model.v2.codelist-v1");
+    static final RowSchema BUNDLE=new RowSchema("ouf.mapping-bundle.v1.codelist-v1");
+    static final RowSchema OUTCOME=new RowSchema("ouf.lot-outcome.v1.codelist-v1");
+    static final RowSchema PROPOSAL=new RowSchema("ouf.codelist.proposal.v1");
+    static final RowSchema EVIDENCE=new RowSchema("ouf.codelist.evidence.v1");
+    static final RowSchema RECEIPT=new RowSchema("ouf.codelist.receipt.v1");
+    static final RowSchema SUMMARY=new RowSchema("ouf.codelist.summary.v1");
+    static final RowSchema RULE=new RowSchema("ouf.codelist.rule.v1");
+  }
+
+  static void outcome(JsonNode event) {
+    (event.has("pendingSummary")?Codes.OUTCOME:OUTCOME).verify(event);
+  }
+
   private static void local(Runnable check) {
     try { check.run(); }
     catch (Violation failure) { throw new IllegalArgumentException(RowLocalKey.INVALID); }
@@ -27,19 +42,29 @@ final class RowSchema {
   static void localLeaf(JsonNode leaf) { local(()->Local.MODEL.part("leaf",leaf)); }
 
   static void csvPlan(JsonNode model,boolean enabled) {
-    if (enabled && RowLocalKey.present(model)) {
+    if (CodelistPractice.present(model)) {
+      if (RowLocalKey.present(model)) {
+        RowJson.require(enabled,RowLocalKey.INVALID);
+        RowLocalKey.plan(model);
+      }
+      Codes.MODEL.part("plan",model.get("plan"));
+    } else if (enabled && RowLocalKey.present(model)) {
       RowLocalKey.plan(model);
       local(()->Local.MODEL.part("plan",model.get("plan")));
     } else V2.part("plan",model.get("plan"));
   }
 
   static void csvModel(JsonNode model,boolean enabled) {
-    if (enabled && RowV2.is(model)) local(()->Local.MODEL.verify(model));
+    if (CodelistPractice.present(model)) {
+      RowJson.require(enabled || !RowLocalKey.present(model),RowLocalKey.INVALID);
+      Codes.MODEL.verify(model);
+    } else if (enabled && RowV2.is(model)) local(()->Local.MODEL.verify(model));
     else validate(model);
   }
 
   static void csvBundle(JsonNode mapping,boolean enabled) {
-    if (enabled) local(()->Local.BUNDLE.verify(mapping));
+    if (CodelistPractice.present(mapping)) Codes.BUNDLE.verify(mapping);
+    else if (enabled) local(()->Local.BUNDLE.verify(mapping));
     else BUNDLE.verify(mapping);
   }
 
@@ -59,7 +84,7 @@ final class RowSchema {
     schema.fields().forEachRemaining(e -> {
       var v = e.getValue();
       switch (e.getKey()) {
-        case "$defs", "properties", "allOf", "anyOf", "oneOf" -> v.forEach(RowSchema::checkVocabulary);
+        case "$defs", "properties", "patternProperties", "allOf", "anyOf", "oneOf" -> v.forEach(RowSchema::checkVocabulary);
         case "items", "propertyNames", "if", "then", "not", "contains", "additionalProperties" -> checkVocabulary(v);
         case "$ref" -> RowJson.require(v.asText().startsWith("#"), "ROW_SCHEMA_EXTERNAL");
         case "format" -> { if (!Set.of("date-time","uri").contains(v.asText())) throw new IllegalStateException("ROW_SCHEMA_FORMAT"); }
@@ -76,7 +101,7 @@ final class RowSchema {
     return value;
   }
 
-  static void validate(JsonNode model) { (RowV2.is(model) ? V2 : V1).verify(model); }
+  static void validate(JsonNode model) { (CodelistPractice.present(model)?Codes.MODEL:RowV2.is(model)?V2:V1).verify(model); }
   static void definition(String name, JsonNode value) { V1.part(name,value); }
   void verify(JsonNode value) { check(root,value,"$"); }
   void part(String name, JsonNode value) { check(root.required("$defs").required(name),value,"$"); }
@@ -129,7 +154,16 @@ final class RowSchema {
         if (s.has("propertyNames")) check(s.get("propertyNames"), TextNode.valueOf(key), path);
         var child = s.path("properties").get(key);
         if (child != null) check(child, e.getValue(), path + "." + key);
-        else if (s.has("additionalProperties")) check(s.get("additionalProperties"), e.getValue(), path);
+        boolean matched=child!=null;
+        var patterns=s.path("patternProperties").fields();
+        while (patterns.hasNext()) {
+          var pattern=patterns.next();
+          if (PATTERNS.computeIfAbsent(pattern.getKey(),Pattern::compile).matcher(key).find()) {
+            check(pattern.getValue(),e.getValue(),path+"."+key);
+            matched=true;
+          }
+        }
+        if (!matched && s.has("additionalProperties")) check(s.get("additionalProperties"), e.getValue(), path);
       });
     } else if (v.isArray()) {
       if (v.size() < s.path("minItems").asInt()) throw new Violation(path, "minItems");

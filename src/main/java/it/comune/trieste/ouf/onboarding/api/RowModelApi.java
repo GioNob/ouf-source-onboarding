@@ -168,7 +168,8 @@ public class RowModelApi {
     int version=integer(args,"expectedVersion",-1);
     Scope scope;
     if (version==0) {
-      fields(args,"batchId","analysisId","unitProfileRef","expectedVersion");
+      if (args.has("codelistProposals")) fields(args,"batchId","analysisId","unitProfileRef","expectedVersion","codelistProposals");
+      else fields(args,"batchId","analysisId","unitProfileRef","expectedVersion");
       scope=service.resolve(actor,id(args.path("analysisId")),args);
     } else {
       fields(args,"batchId","analysisId","practiceRef","unitProfileRef","expectedVersion");
@@ -346,6 +347,15 @@ public class RowModelApi {
       return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())
           .body(Map.of("code",code,"next",SourceApiNext.blocked(code,"AGENT",List.of(),message)));
     }
+    var abstention=RowModelService.abstention(e);
+    if (abstention.isPresent())
+      return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())
+          .body(Map.of("code","CODELIST_ABSTAIN","codelists",List.of(abstention.get()),"next",
+              SourceApiNext.blocked("CODELIST_ABSTAIN","AGENT",List.of(),"Rivedi la proposta e richiedi una nuova verifica.")));
+    if ("CODELIST_REVERIFY_REQUIRED".equals(code))
+      return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())
+          .body(Map.of("code",code,"next",SourceApiNext.blocked(code,"AGENT",List.of(),
+              "Rivedi la proposta e richiedi una nuova verifica sui dati disponibili.")));
     if ("Il vocabolario non è ancora verificato. Mantieni il valore originale della colonna.".equals(code))
       return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).cacheControl(CacheControl.noStore())
           .body(Map.of("code","CSV_VOCABULARY_UNVERIFIED","next",

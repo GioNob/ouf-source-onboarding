@@ -68,11 +68,10 @@ class ManagedFileMcpApiTest {
     });
     var result=new ManagedFileMcpApi(receipts,files,new ObjectMapper(),mock(ManagedFileChatHandoff.class)).preview(raw,request);
     verify(files).requireOwner(asset,"human:alice");
-    assertThat(result).containsEntry("jobId",job).containsEntry("status","SUCCEEDED").containsEntry("columns",columns)
-        .containsEntry("resultRef",profile).containsEntry("nextOffset",1).containsKey("errorCode");
+    assertThat(result).containsEntry("jobId",job).containsEntry("status","SUCCEEDED").containsEntry("columns",java.util.List.of(Map.of("name","code","distinctCount",2)))
+        .containsEntry("resultRef",profile).containsEntry("nextOffset",1).doesNotContainKey("errorCode");
     assertThat(result.get("allowedActions")).isEqualTo(java.util.List.of(
-        it.comune.trieste.ouf.onboarding.application.ManagedMcpObservation.Action.READ_AGAIN,
-        it.comune.trieste.ouf.onboarding.application.ManagedMcpObservation.Action.READ_DISTINCT_VALUES));
+        it.comune.trieste.ouf.onboarding.application.ManagedMcpObservation.Action.READ_AGAIN));
     assertThat(result).doesNotContainKeys("staging_ref","claimed_by","redactedSample");
   }
   @Test void createDraftUsesDelegatedHumanAndIdempotentOwnerService(){

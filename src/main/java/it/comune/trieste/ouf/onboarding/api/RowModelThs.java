@@ -25,8 +25,7 @@ public class RowModelThs {
         .append(card.get("revision").intValue()).append(" · ").append(esc(e.state())).append("</p>");
     if (card.has("feedback")) body.append("<p>").append(esc(card.get("feedback").asText())).append("</p>");
     if (card.has("proposal")) body.append("<h2>Proposta</h2><p>")
-        .append(esc(card.at("/proposal/reason").asText())).append("</p><pre>")
-        .append(esc(card.get("proposal").toPrettyString())).append("</pre>");
+        .append(esc(card.at("/proposal/reason").asText())).append("</p>");
     boolean v2="ouf.row-model.v2".equals(card.path("contract").asText());
     if (v2 && card.has("model")) {
       body.append("<h2>1. Che cosa rappresenta ogni riga?</h2><p>").append(esc(card.at("/model/plan/grain").asText()))
@@ -53,11 +52,28 @@ public class RowModelThs {
       }
       body.append("</ul><p>Chiedi modifiche applicherà questa lettura e richiederà una nuova verifica.</p>");
     }
-    if (card.has("candidate")) body.append("<h2>Revisione candidata alla conferma</h2><pre>")
-        .append(esc(card.get("candidate").toPrettyString())).append("</pre>");
-    if (card.has("policy")) body.append("<h2>Politiche della fonte e catalogo</h2><pre>")
-        .append(esc(card.get("policy").toPrettyString())).append(" · ")
-        .append(esc(card.path("generation").asText())).append("</pre>");
+    if (card.has("candidate")) body.append("<h2>Revisione candidata alla conferma</h2>");
+    for (var summary:card.path("codelists")) for (var leaf:card.at("/model/plan/leaves")) {
+      if (!leaf.path("field").equals(summary.path("field"))) continue;
+      var rule=leaf.at("/codelist/rule");
+      var rows=summary.path("rows");
+      var counts=summary.path("distinct");
+      body.append("<h3>Vocabolario controllato · ").append(esc(leaf.path("field").asText())).append("</h3><p>")
+          .append(esc(rule.at("/vocabulary/schemeIri").asText())).append(" · edizione ")
+          .append(esc(rule.at("/vocabulary/edition").asText())).append(". Confronto per ")
+          .append(esc(switch(rule.at("/match/criterion").asText()) {
+            case "PAIR" -> "codice e descrizione del campo "+rule.at("/match/descriptionField").asText();
+            case "NOTATION_LEVEL" -> "notazione al livello "+rule.at("/match/level").asText();
+            case "LOCAL_MAP" -> "mappa locale governata";
+            default -> "notazione";
+          })).append(". ").append(esc(normalization(rule))).append(". Codici distinti riconosciuti ").append(counts.path("matched").asLong()).append(" su ")
+          .append(counts.path("total").asLong()).append(". Righe valorizzate riconosciute ").append(rows.path("matched").asLong())
+          .append(" su ").append(rows.path("total").asLong()-rows.path("missing").asLong())
+          .append(" del primo lotto. Ambigui ").append(counts.path("ambiguous").asLong())
+          .append(". In sospeso ").append(counts.path("unmatched").asLong())
+          .append(". Gli originali restano riservati. Le altre informazioni saranno pubblicate. ")
+          .append("Dopo un aggiornamento approvato i sospesi saranno verificati automaticamente.</p>");
+    }
     if (!card.has("model") || "PROJECTED".equals(e.state()) || "CHANGES_REQUESTED".equals(e.state())) return page("Schema in attesa di verifica",body.toString());
     body.append("<p>La conferma lascia il piano in attesa del lotto. Nessuna acquisizione verrà avviata.</p>")
         .append("<h2>Campi e accesso</h2><ul>");
@@ -69,9 +85,7 @@ public class RowModelThs {
     body.append("</ul><h2>Verifiche rinviate al lotto</h2><ul>");
     for (var r : card.at("/model/result/rules")) if (r.has("obligation"))
       body.append("<li>").append(esc(r.get("owner").asText())).append(" · ").append(esc(r.get("obligation").asText())).append("</li>");
-    body.append("</ul><details><summary>Piano, prove e parametri di estrazione</summary><pre>")
-        .append(esc(card.get("model").toPrettyString())).append("\n").append(esc(card.get("extraction").toPrettyString()))
-        .append("</pre></details><p>Impronta ").append(e.configurationHash()).append("</p>");
+    body.append("</ul><p>Impronta ").append(e.configurationHash()).append("</p>");
     boolean pending = "VERIFICATO_SU_SCHEMA".equals(e.state());
     if (pending && !service.expires(e).isAfter(java.time.Instant.now()))
       return page("Scheda scaduta",body.append("<p>È necessaria una nuova verifica.</p>").toString());
@@ -96,6 +110,27 @@ public class RowModelThs {
       body.append("</form>");
     }
     return page("Revisione del piano su schema",body.toString());
+  }
+
+  private static String normalization(com.fasterxml.jackson.databind.JsonNode rule) {
+    var n=rule.path("normalization");
+    var steps=new java.util.ArrayList<String>();
+    switch (n.path("spaces").asText()) {
+      case "TRIM_ASCII" -> steps.add("elimina gli spazi esterni");
+      case "COLLAPSE_ASCII" -> steps.add("riduci gli spazi multipli");
+    }
+    switch (n.path("case").asText()) {
+      case "UPPER_ASCII" -> steps.add("converti in maiuscolo");
+      case "LOWER_ASCII" -> steps.add("converti in minuscolo");
+    }
+    steps.add(switch (n.path("leadingZeros").asText()) {
+      case "PAD_LEFT" -> "completa con zeri fino a "+n.path("width").asText()+" cifre";
+      case "STRIP" -> "elimina gli zeri iniziali";
+      default -> "conserva gli zeri iniziali";
+    });
+    var validity=rule.path("validity");
+    return "Prima del confronto "+String.join(", ",steps)+". Data di riferimento "+
+        validity.path("field").asText(validity.path("date").asText("giorno di osservazione"));
   }
 
   @PostMapping(consumes=MediaType.APPLICATION_FORM_URLENCODED_VALUE)

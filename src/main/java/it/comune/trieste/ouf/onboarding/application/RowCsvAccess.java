@@ -93,6 +93,7 @@ public final class RowCsvAccess {
     expected.set("revision",next.get("revision"));
     ((ObjectNode)expected.get("plan")).remove("change");
     useCatalog(expected,next.required("catalog"));
+    if (CodelistPractice.present(expected)) CodelistPractice.copyVerification(expected,next);
     if (origin.path("revision").asInt()>=next.path("revision").asInt() || !expected.equals(next))
       throw RowModelArchive.stale();
   }

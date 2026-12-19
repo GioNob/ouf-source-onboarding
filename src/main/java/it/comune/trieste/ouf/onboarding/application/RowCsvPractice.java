@@ -246,6 +246,7 @@ public class RowCsvPractice {
   }
 
   private boolean reviewBindingsMatch(Head h,RowSemantic.Release release) {
+    if (CodelistPractice.present(h.model()) && (!semantic.codesEnabled() || !release.matches(h.pin()))) return false;
     var selection=new RowCsvTerms(h.model(),h.pin(),localKeyEnabled());
     var reply=semantic.terms(h.tenant(),selection.request(release.catalog(),release.generation()));
     return selection.sameBindings(h.terms(),reply,release.catalog(),release.generation());
@@ -354,6 +355,10 @@ public class RowCsvPractice {
           .put("version",1).put("state","ACTIVE").put("eligibleFrom",since);
       pin.set("unitProfileRef",source.get("unitProfileRef"));
       pin.set("contracts",JSON.valueToTree(RowV2.CONTRACTS));
+      if (semantic.codesEnabled()) {
+        CodelistPractice.negotiate(pin);
+        pin.put("observedDate",LocalDate.now(ZoneOffset.UTC).toString());
+      }
       for (String field:List.of("classifications","sharedLists","points")) pin.putArray(field);
       savePin(practice,pin,release);
       return opened(current);
@@ -409,12 +414,14 @@ public class RowCsvPractice {
 
   public ObjectNode pin(PrincipalContext actor,Supplier<PrincipalContext> owner,UUID profile,int version) {
     var h=frozen(actor,owner,profile,version);
-    return technicalPin(h.pin(),h.eligible());
+    var pin=technicalPin(h.pin(),h.eligible());
+    if (Objects.equals(mcp,actor.servicePrincipalId())) pin.remove(List.of("fileHash","observedDate","sharedLists","points"));
+    return pin;
   }
 
   public ObjectNode source(PrincipalContext actor,Supplier<PrincipalContext> owner,UUID profile,int version) {
     if (mcp.isBlank() || !mcp.equals(actor.servicePrincipalId())) throw new SecurityException();
-    return frozen(actor,owner,profile,version).source();
+    return (ObjectNode)CodelistChatProjection.source(frozen(actor,owner,profile,version).source());
   }
 
   private Head frozen(PrincipalContext actor,Supplier<PrincipalContext> owner,UUID profile,int version) {
@@ -490,7 +497,9 @@ public class RowCsvPractice {
         throw stale();
       out.put("state",current.model().at("/result/status").asText()).put("evidenceVerified",true)
           .put("verifiedReceiptRef",current.receipt().toString());
-      out.set("model",current.model());
+      out.set("model",CodelistChatProjection.model(current.model()));
+      if (CodelistPractice.present(current.model()))
+        out.set("codelists",CodelistReview.summaries(db,current.id(),current.model()));
       out.set("verifiedCatalog",current.pin().get("catalog"));
       return out;
     });
@@ -561,18 +570,35 @@ public class RowCsvPractice {
     var prior=h.model()!=null?h.model():h.basis();
     require(prior==null ? !h.eligible() || controlled : controlled==RowV2.columnPolicy(prior),"ACCESS_POLICY_REQUIRED");
     boolean enabled=localKeyEnabled() && h.eligible();
-    var proposed=args.path("basis");
+    require(args.path("basis").isObject(),"ROW_ARGUMENTS");
+    ObjectNode proposed=args.required("basis").deepCopy();
+    if (CodelistChatProjection.source(h.source()).equals(proposed.get("source"))) proposed.set("source",h.source());
+    require(!CodelistPractice.present(proposed),"CODELIST_PIN");
+    var receipts=JSON.createArrayNode();
+    if (CodelistPractice.proposed(proposed)) {
+      CodelistPractice.requireProfile(h.pin());
+      require(semantic.codesEnabled() && h.source().equals(proposed.get("source"))
+          && h.tenant().equals(proposed.path("tenant").asText()) && h.pin().get("catalog").equals(proposed.get("catalog"))
+          && scope.analysisId().toString().equals(proposed.path("analysisId").asText())
+          && proposed.path("revision").asInt()==h.revision()+1,"CODELIST_PIN");
+      for (var leaf:proposed.at("/plan/leaves")) require(!leaf.has("valueMapRef"),"CODELIST_PIN");
+      if (controlled) RowV2.csvAccess(proposed,true);
+      var frozen=RowCsv.snapshot(proposed,storage.getObject().get(h.staging()));
+      receipts.addAll(CodelistPractice.verify(proposed,h.id(),h.pinVersion(),h.pin().get("generation"),frozen,
+          h.pin().required("observedDate").asText(),semantic,
+          ()->tx.executeWithoutResult(status->proposalAuthority(caller.get(),lock(h),batch))));
+    }
     boolean local=enabled && RowLocalKey.present(proposed);
-    if (!local) RowCodelist.requireClassification(proposed,h.pin());
+    if (!local && receipts.isEmpty()) RowCodelist.requireClassification(proposed,h.pin());
     ObjectNode basis;
     try {
-      basis=RowDraft.first(scope.analysisId(),h.pin(),h.source(),args.get("basis"),prior,enabled);
+      basis=RowDraft.first(scope.analysisId(),h.pin(),h.source(),proposed,prior,enabled);
     } catch (IllegalArgumentException invalid) {
       if (local && Set.of(RowLocalKey.INVALID,RowLocalKey.USAGE,"CSV_RECORD_PROPERTY_REQUIRED")
           .contains(String.valueOf(invalid.getMessage()))) throw new InvalidPlan(invalid.getMessage());
       throw invalid;
     }
-    if (local) RowCodelist.requireClassification(basis,h.pin());
+    if (local && receipts.isEmpty()) RowCodelist.requireClassification(basis,h.pin());
     var change=basis.at("/plan/change");
     require((h.phase()==Phase.CHANGES_REQUESTED)==!change.isMissingNode(),"CHANGE_NOT_REQUESTED");
     if (h.phase()==Phase.CHANGES_REQUESTED) {
@@ -595,6 +621,7 @@ public class RowCsvPractice {
       proposalAuthority(caller.get(),current,batch);
       bind(current,batch,scope.analysisId());
       saveRevision(h,key,digest,basis,evidence,warnings,h.pinVersion());
+      if (!receipts.isEmpty()) CodelistReview.save(db,basis,receipts,h.version()+1);
       advance(current,Phase.VERIFYING);
       return recovery.enqueue(h.tenant(),h.id(),h.revision()+1);
     });
@@ -739,6 +766,7 @@ public class RowCsvPractice {
       var request=JSON.createObjectNode().put("practiceRef",h.id().toString()).put("analysisId",h.analysis().toString())
           .put("expectedVersion",h.version());
       request.set("basis",h.basis());
+      if (CodelistPractice.present(h.basis())) CodelistPractice.negotiate(request);
       try {
         reply=semantic.assessCsv(h.tenant(),request,()->tx.executeWithoutResult(status->{
           var current=lock(h);
@@ -834,7 +862,8 @@ public class RowCsvPractice {
         semanticPass|="SEMANTIC".equals(rule.path("owner").asText()) && "PASS".equals(rule.path("status").asText());
       require(semanticPass,"SEMANTIC_REQUIRED");
       var columns=RowCsv.snapshot(model,storage.getObject().get(h.staging()));
-      if (RowLocalKey.present(model)) require(hash(columns).equals(h.digest()),"VALUE_EVIDENCE_MISSING");
+      if (RowLocalKey.present(model) || CodelistPractice.present(model))
+        require(hash(columns).equals(h.digest()),"VALUE_EVIDENCE_MISSING");
       RowCsv.keys(model,columns,localKeyEnabled());
     }
     live(h);
@@ -943,9 +972,9 @@ public class RowCsvPractice {
     if (h.receipt()!=null && h.phase()!=Phase.STALE) {
       out.put("receiptRef",h.receipt());
       out.put("configurationHash",configuration(h));
-      if (h.phase()==Phase.BLOCKED) out.put("rules",h.model().at("/result/rules"));
+      if (CodelistPractice.present(h.model())) out.put("codelists",CodelistReview.summaries(db,h.id(),h.model()));
     }
-    if (h.phase()==Phase.CHANGES_REQUESTED) out.put("reviewFeedback",feedback(h.challenge()));
+    if (h.phase()==Phase.CHANGES_REQUESTED) out.put("changesRequested",true);
     out.put("next",SourceApiConversation.done("ROW_MODEL_RECORDED","Stato della pratica aggiornato.","SUCCEEDED"));
     if (h.phase()==Phase.VERIFYING) recovery.waiting(h.tenant(),h.id(),h.revision()).ifPresent(wait->{
       String message=RowCsvExecution.waiting("SOURCE_ADMISSION_DENIED".equals(wait.code())?"ACCESS":"SERVICE",wait.since(),wait.next());
@@ -959,13 +988,11 @@ public class RowCsvPractice {
       out.put("next",next);
     });
     if(h.correction()!=null) {
-      String message=h.correction();
+      String message="Rivedi la configurazione e richiedi una nuova verifica.";
       String code="CSV_REVISION_REQUIRED";
-      if (message.startsWith("{")) {
-        var correction=document(message);
-        out.put("termVerificationIssues",correction.get("termVerificationIssues"));
+      if (h.correction().startsWith("{")) {
         out.put("humanReviewPending",false);
-        message=correction.path("message").textValue();
+        message="Occorre verificare di nuovo i termini del catalogo.";
         code="CSV_REVIEW_TERMS_BLOCKED";
       }
       out.put("message",message);
@@ -985,7 +1012,7 @@ public class RowCsvPractice {
         String message="La verifica dei termini è in attesa. Aggiorna la scheda nella THS quando il registro risponde.";
         String code="CSV_REVIEW_TERMS_WAITING";
         out.put("termVerificationWaiting",true);
-        out.put("termVerificationIssues",h.termWait());
+        out.put("termVerificationPending",true);
         out.put("humanReviewPending",false);
         out.put("challengeRenewable",false);
         out.put("message",message);
@@ -1219,6 +1246,23 @@ public class RowCsvPractice {
     boolean repin=release!=null && !release.matches(before.pin());
     if (repin && !reviewBindingsMatch(before,release)) throw stale();
     String digest=hash(JSON.valueToTree(List.of(id,challenge,cmd)));
+    var refreshed=JSON.createArrayNode();
+    var checked=before.basis()==null?null:before.basis().deepCopy();
+    if (release!=null && CodelistPractice.present(checked)) {
+      RowCsvAccess.current(cmd,before.version(),configuration(before));
+      var revised=RowCsvAccess.revise(checked,cmd,before.warnings());
+      if (!revised.equals(checked)) {
+        CodelistPractice.reset(revised);
+        var frozen=RowCsv.snapshot(revised,storage.getObject().get(before.staging()));
+        require(hash(frozen).equals(before.digest()),"VALUE_EVIDENCE_MISSING");
+        refreshed.addAll(CodelistPractice.verify(revised,before.id(),before.pinVersion(),release.generation(),frozen,
+            before.pin().required("observedDate").asText(),semantic,()->{
+              authorize(actor,RowModelService.REVIEW,before.sourceId(),"COMMAND");
+              mandate(before,before.batch());
+            }));
+        checked.set("plan",revised.required("plan"));
+      }
+    }
     return tx.execute(status->{
       // Separate statement: a concurrent waiter must observe the winner's new transition.
       db.sql("select lock_version from ouf_onboarding.onboarding_version where onboarding_version_id=:p for update")
@@ -1250,6 +1294,10 @@ public class RowCsvPractice {
       var next=RowCsvAccess.revise(h.basis(),cmd,h.warnings());
       int revision=next.required("revision").intValue();
       boolean changed=revision!=h.revision();
+      if (changed && CodelistPractice.present(next)) {
+        require(!refreshed.isEmpty() && !repin,"CODELIST_REVERIFY_REQUIRED");
+        CodelistPractice.copyVerification(next,checked);
+      }
       var origin=accessRevision(h).orElseGet(()->JSON.createObjectNode()
           .put("originRevision",h.revision()).put("originBasisHash",hash(h.basis())));
       if (changed) {
@@ -1266,6 +1314,7 @@ public class RowCsvPractice {
           RowCsvAccess.useCatalog(next,release.catalog());
         }
         saveRevision(h,cmd.key(),digest,next,h.digest(),h.warnings(),pinVersion);
+        if (!refreshed.isEmpty()) CodelistReview.save(db,next,refreshed,h.version()+1);
       }
       if (db.sql("""
           insert into ouf_onboarding.csv_access_command(tenant_id,issuer,subject_id,command_key,request_hash,
@@ -1350,6 +1399,7 @@ public class RowCsvPractice {
       ManagedFileService.validateFileName(fileName);
       card.put("reviewSnapshot",Map.of("file",Map.of("fileName",fileName,"assetId",h.asset()),"owner",h.subject(),"sourceName",h.sourceId()));
       card.put("vocabularyUnverified",h.pin().path("classifications").isEmpty());
+      card.put("codelists",CodelistReview.summaries(db,id,h.model()));
       if (h.revision()>1) {
         var before=db.sql("""
             select r.basis,w.challenge_id from ouf_onboarding.csv_revision r
@@ -1466,6 +1516,10 @@ public class RowCsvPractice {
           .param("decision",confirm?"APPROVE":"REJECT")
           .param("outcome",changes?"CHANGES_REQUESTED":null,java.sql.Types.VARCHAR)
           .param("notes",notes,java.sql.Types.VARCHAR).update();
+      if (confirm && CodelistPractice.present(h.model())) {
+        CodelistReview.summaries(db,id,h.model());
+        CodelistReview.approve(db,id,h.model(),decisionId,h.version());
+      }
       advance(h,confirm?Phase.APPROVED:changes?Phase.CHANGES_REQUESTED:Phase.REJECTED);
       if(confirm) db.sql("insert into ouf_onboarding.csv_execution(practice_id,challenge_id,binding,routes_binding) values(:p,:c,:old,:b)")
           .param("old",route.previous()).param("b",route.binding()).param("p",h.id()).param("c",challenge).update();

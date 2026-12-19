@@ -46,6 +46,17 @@ final class MappingBundleCompiler {
     for (var leaf:plan.get("leaves")) if ("INCLUDE".equals(leaf.path("action").asText())) {
       ObjectNode copy=leaf.deepCopy();
       copy.putArray("alternatives");
+      if (CodelistPractice.verified(copy)) {
+        var c=(ObjectNode)copy.required("codelist");
+        c.remove("evidenceRef");
+        ObjectNode approval=result.required("approval").deepCopy();
+        var receipt=approval.required("receiptRef").asText();
+        require(receipt.startsWith("ths:row-model:"),"STALE_APPROVAL");
+        approval.put("decisionId",UUID.fromString(receipt.substring("ths:row-model:".length())).toString())
+            .put("decision","APPROVE").put("delegateAdditiveUpdates",false);
+        c.set("approval",approval);
+        RowSchema.Codes.RULE.verify(c);
+      }
       include.add(copy);
       String id=leaf.at("/target/node").asText();
       while (live.add(id) && nodes.containsKey(id)) id=nodes.get(id).get("parent").asText();

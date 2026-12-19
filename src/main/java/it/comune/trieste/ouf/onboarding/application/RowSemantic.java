@@ -23,6 +23,52 @@ class RowSemantic {
   static final String TERM_NOT_IN_RELEASE = "SEM_TERM_NOT_IN_RELEASE";
   @Value("${ouf.onboarding.row-model.codelist-url:}")
   private String codelistUrl;
+  @Value("${ouf.onboarding.row-model.codelist-v1-enabled:false}") private boolean codes;
+  @Value("${ouf.onboarding.row-model.first-lot-url:}") private String firstLotUrl;
+  @Value("${ouf.onboarding.row-model.first-lot-token-file:}") private String firstLotToken;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  private org.springframework.jdbc.core.simple.JdbcClient checkpointDb;
+
+  boolean codesEnabled() { return codes && v2; }
+
+  CodelistCheckpoint checkpoint(ObjectNode context,JsonNode proposal,boolean api,String observation) {
+    return new CodelistCheckpoint(checkpointDb,context,proposal,api,observation);
+  }
+
+  private static String dependency(String owner,String url) {
+    return "codelist-v1:"+owner+":"+hash(JSON.getNodeFactory().textNode(url));
+  }
+
+  @org.springframework.scheduling.annotation.Scheduled(fixedDelay=60000)
+  void checkCodelistDependencies() {
+    if (!codesEnabled() || workloadTenant.isBlank()) return;
+    if (!firstLotUrl.isBlank()) recovery.probe(workloadTenant,dependency("ingestion",firstLotUrl),()->ready(firstLotUrl));
+    if (!codelistUrl.isBlank()) recovery.probe(workloadTenant,dependency("semantic",codelistUrl),()->ready(codelistUrl));
+  }
+
+  private boolean ready(String route) {
+    try {
+      var uri=URI.create(route);
+      if (!"https".equals(uri.getScheme()) || uri.getUserInfo()!=null || uri.getRawQuery()!=null || uri.getFragment()!=null) return false;
+      var probe=HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10))
+          .method("HEAD",HttpRequest.BodyPublishers.noBody()).build();
+      var answer=http.send(probe,HttpResponse.BodyHandlers.discarding());
+      return answer.statusCode()==204 && answer.sslSession().map(s->s.getLocalCertificates())
+          .filter(chain->chain.length>0).isPresent()
+          && CodelistPractice.PROFILE.equals(answer.headers().firstValue("OUF-Ready-Profile").orElse(""));
+    } catch (InterruptedException stopped) {
+      Thread.currentThread().interrupt();
+      return false;
+    } catch (IOException | IllegalArgumentException unavailable) { return false; }
+  }
+
+  ObjectNode firstLot(String tenant,ObjectNode request) {
+    if (!codesEnabled() || firstLotUrl.isBlank() || firstLotToken.isBlank()
+        || firstLotToken.equals(assessmentCredential) || firstLotToken.equals(catalogCredential)
+        || firstLotUrl.equals(assessUrl) || firstLotUrl.equals(codelistUrl)) throw new SecurityException();
+    return post(tenant,"ouf.ingestion.codelist.first-lot.read",firstLotUrl,request,firstLotToken,"ingestion",true);
+  }
   @Value("${ouf.onboarding.row-model.terms-url:}") private String termsUrl;
   @Value("${ouf.onboarding.row-model.v2-enabled:false}") private boolean v2;
   @Value("${ouf.onboarding.row-model.catalog-token-file:}") private String catalogCredential;
@@ -65,7 +111,8 @@ class RowSemantic {
 
   Release catalog(String tenant) {
     var response = exchange(tenant,READ,catalogUrl,null);
-    if (v2) require(response.size()==2 && response.path("generation").isTextual(),"ROW_RELEASE");
+    if (codesEnabled() || response.has("extensions")) CodelistPractice.requireProfile(response);
+    if (v2) require(response.size()==(response.has("extensions")?3:2) && response.path("generation").isTextual(),"ROW_RELEASE");
     return new Release(response.path("catalog"),response.path("generation"));
   }
 
@@ -155,7 +202,7 @@ class RowSemantic {
     var builder=HttpRequest.newBuilder(destination).timeout(Duration.ofSeconds(25))
         .header("Accept","application/json").header("Authorization","Bearer "+token);
     if (body==null) return builder.POST(HttpRequest.BodyPublishers.noBody()).build();
-    if (!mtls || !"semantic".equals(owner)) builder.header("Idempotency-Key",hash(body));
+    if (!mtls || !"semantic".equals(owner) || body.has("extensions")) builder.header("Idempotency-Key",hash(body));
     return builder.header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(canonical(body))).build();
   }
 
@@ -179,6 +226,8 @@ class RowSemantic {
       token = new String(bytes,java.nio.charset.StandardCharsets.US_ASCII).strip();
       if (!token.matches("[A-Za-z0-9._~+/-]+=*")) throw unavailable();
     } catch (IOException e) { throw unavailable(); }
+    if (mtls && "ouf.ingestion.codelist.first-lot.read".equals(capability))
+      verify(token,tenant,capability,source(body).asText());
     if (mtls && "semantic".equals(owner)) {
       var jwt=verify(token,tenant,capability,beforeDispatch!=null || READ.equals(capability)?null:source(body).textValue());
       if (beforeDispatch!=null) {
@@ -206,7 +255,8 @@ class RowSemantic {
         resource+=":"+hash(source);
       }
       if (beforeDispatch!=null) beforeDispatch.run();
-      return recovery.fetch(tenant,"row-model:"+owner,resource,() -> send(request,mtls,terms));
+      boolean preliminary=body!=null && body.has("extensions") && (url.equals(codelistUrl) || url.equals(firstLotUrl));
+      return recovery.fetch(tenant,preliminary?dependency(owner,url):"row-model:"+owner,resource,() -> send(request,mtls,terms));
     } catch (SourceApiFetchPort.Failure invalid) { throw unavailable(); }
   }
 

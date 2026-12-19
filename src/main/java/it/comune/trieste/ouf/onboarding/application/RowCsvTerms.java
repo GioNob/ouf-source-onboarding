@@ -40,7 +40,11 @@ public final class RowCsvTerms {
     }
     for (var map:plan.path("valueMaps")) {
       add(JSON.getNodeFactory().textNode(mapId(model,map)),"VALUE_MAP");
-      for (var item:map.at("/definition/entries")) add(item.required("concept"),"CONCEPT");
+      // INDEX_REF is pinned once through its governed map revision, regardless of vocabulary size.
+      if ("INDEX_REF".equals(map.at("/definition/kind").asText())) {
+        RowSchema.Codes.MODEL.part("valueMap",map);
+        require(hash(map.required("definition")).substring(7).equals(map.path("definitionSha256").asText()),"MAP_DIGEST");
+      } else for (var item:map.at("/definition/entries")) add(item.required("concept"),"CONCEPT");
     }
     require(!kinds.isEmpty() && kinds.size()<=512,"ROW_TERMS_LIMIT");
   }
