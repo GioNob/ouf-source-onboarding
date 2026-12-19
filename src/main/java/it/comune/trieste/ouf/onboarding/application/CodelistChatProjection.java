@@ -18,6 +18,7 @@ final class CodelistChatProjection {
     var out=new LinkedHashMap<String,Object>();
     body.forEach((key,value)->{
       if (!(key instanceof String k)) return;
+      if ("errorCode".equals(k) && value==null) return;
       if ("candidateKeys".equals(k) && value instanceof List<?> keys && body.get("columns") instanceof List<?> columns) {
         var names=new HashSet<String>();
         for (var item:columns) if (item instanceof Map<?,?> column && column.get("name") instanceof String name) names.add(name);
