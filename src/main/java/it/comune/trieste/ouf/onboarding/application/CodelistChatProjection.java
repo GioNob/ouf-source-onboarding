@@ -8,7 +8,7 @@ import java.util.*;
 /** Applied at read time, including old profiles and cached job responses. */
 final class CodelistChatProjection {
   private static final Set<String> STRUCTURE=Set.of("assetId","profileId","profileVersion","jobId","status","resultRef",
-      "diagnosticCategory","format","rows","recordModel","proposalStatus","strategy","view","schemaHash","schemaVersion","columnCount","rowCount","nullCount",
+      "errorCode","diagnosticCategory","format","rows","recordModel","proposalStatus","strategy","view","schemaHash","schemaVersion","columnCount","rowCount","nullCount",
       "distinctCount","offset","limit","hasMore","nextOffset","limitsProfile","unitRef","unitProfileRef",
       "unitCount","layer","name","field","dataType","baseType","type","nullable","index","ordinal",
       "discoveryKind","discoveryVersion","metadataTruncated","kind","position","required","columnName");

@@ -415,13 +415,15 @@ public class RowCsvPractice {
   public ObjectNode pin(PrincipalContext actor,Supplier<PrincipalContext> owner,UUID profile,int version) {
     var h=frozen(actor,owner,profile,version);
     var pin=technicalPin(h.pin(),h.eligible());
-    if (Objects.equals(mcp,actor.servicePrincipalId())) pin.remove(List.of("fileHash","observedDate","sharedLists","points"));
+    if (semantic.codesEnabled() && Objects.equals(mcp,actor.servicePrincipalId()))
+      pin.remove(List.of("fileHash","observedDate","sharedLists","points"));
     return pin;
   }
 
   public ObjectNode source(PrincipalContext actor,Supplier<PrincipalContext> owner,UUID profile,int version) {
     if (mcp.isBlank() || !mcp.equals(actor.servicePrincipalId())) throw new SecurityException();
-    return (ObjectNode)CodelistChatProjection.source(frozen(actor,owner,profile,version).source());
+    var source=frozen(actor,owner,profile,version).source();
+    return semantic.codesEnabled() ? (ObjectNode)CodelistChatProjection.source(source) : source;
   }
 
   private Head frozen(PrincipalContext actor,Supplier<PrincipalContext> owner,UUID profile,int version) {
@@ -497,8 +499,9 @@ public class RowCsvPractice {
         throw stale();
       out.put("state",current.model().at("/result/status").asText()).put("evidenceVerified",true)
           .put("verifiedReceiptRef",current.receipt().toString());
-      out.set("model",CodelistChatProjection.model(current.model()));
-      if (CodelistPractice.present(current.model()))
+      boolean controlled=CodelistPractice.present(current.model());
+      out.set("model",semantic.codesEnabled() || controlled ? CodelistChatProjection.model(current.model()) : current.model());
+      if (controlled)
         out.set("codelists",CodelistReview.summaries(db,current.id(),current.model()));
       out.set("verifiedCatalog",current.pin().get("catalog"));
       return out;
@@ -572,7 +575,8 @@ public class RowCsvPractice {
     boolean enabled=localKeyEnabled() && h.eligible();
     require(args.path("basis").isObject(),"ROW_ARGUMENTS");
     ObjectNode proposed=args.required("basis").deepCopy();
-    if (CodelistChatProjection.source(h.source()).equals(proposed.get("source"))) proposed.set("source",h.source());
+    if (semantic.codesEnabled() && CodelistChatProjection.source(h.source()).equals(proposed.get("source")))
+      proposed.set("source",h.source());
     require(!CodelistPractice.present(proposed),"CODELIST_PIN");
     var receipts=JSON.createArrayNode();
     if (CodelistPractice.proposed(proposed)) {
@@ -969,12 +973,17 @@ public class RowCsvPractice {
     out.put("profileHash",hash(h.source()));
     if (h.basis()!=null) out.put("basisHash",hash(h.basis()));
     if (h.warnings()!=null) accessRevision(h).ifPresent(value->out.put("accessRevision",value));
+    boolean summary=semantic.codesEnabled() || CodelistPractice.present(h.model());
     if (h.receipt()!=null && h.phase()!=Phase.STALE) {
+      if (!summary && h.phase()==Phase.BLOCKED) out.put("rules",h.model().at("/result/rules"));
       out.put("receiptRef",h.receipt());
       out.put("configurationHash",configuration(h));
       if (CodelistPractice.present(h.model())) out.put("codelists",CodelistReview.summaries(db,h.id(),h.model()));
     }
-    if (h.phase()==Phase.CHANGES_REQUESTED) out.put("changesRequested",true);
+    if (h.phase()==Phase.CHANGES_REQUESTED) {
+      if (summary) out.put("changesRequested",true);
+      else out.put("reviewFeedback",feedback(h.challenge()));
+    }
     out.put("next",SourceApiConversation.done("ROW_MODEL_RECORDED","Stato della pratica aggiornato.","SUCCEEDED"));
     if (h.phase()==Phase.VERIFYING) recovery.waiting(h.tenant(),h.id(),h.revision()).ifPresent(wait->{
       String message=RowCsvExecution.waiting("SOURCE_ADMISSION_DENIED".equals(wait.code())?"ACCESS":"SERVICE",wait.since(),wait.next());
@@ -988,11 +997,16 @@ public class RowCsvPractice {
       out.put("next",next);
     });
     if(h.correction()!=null) {
-      String message="Rivedi la configurazione e richiedi una nuova verifica.";
+      String message=summary?"Rivedi la configurazione e richiedi una nuova verifica.":h.correction();
       String code="CSV_REVISION_REQUIRED";
       if (h.correction().startsWith("{")) {
         out.put("humanReviewPending",false);
-        message="Occorre verificare di nuovo i termini del catalogo.";
+        if (summary) message="Occorre verificare di nuovo i termini del catalogo.";
+        else {
+          var correction=document(h.correction());
+          out.put("termVerificationIssues",correction.get("termVerificationIssues"));
+          message=correction.path("message").textValue();
+        }
         code="CSV_REVIEW_TERMS_BLOCKED";
       }
       out.put("message",message);
@@ -1012,7 +1026,8 @@ public class RowCsvPractice {
         String message="La verifica dei termini è in attesa. Aggiorna la scheda nella THS quando il registro risponde.";
         String code="CSV_REVIEW_TERMS_WAITING";
         out.put("termVerificationWaiting",true);
-        out.put("termVerificationPending",true);
+        if (summary) out.put("termVerificationPending",true);
+        else out.put("termVerificationIssues",h.termWait());
         out.put("humanReviewPending",false);
         out.put("challengeRenewable",false);
         out.put("message",message);

@@ -296,9 +296,13 @@ public class RowExchange {
     report.set("revision",bundle.at("/model/revision"));
     report.set("configRevision",bundle.get("configRevision"));
     report.set("verification",bundle.get("verification"));
-    report.remove(List.of("reviews","measures","blocks","results","verification","anomalies"));
-    if (event.has("pendingSummary") && allowed.size()==bundle.path("include").size())
-      report.set("pendingSummary",event.get("pendingSummary"));
+    if (CodelistPractice.present(bundle) || event.has("pendingSummary")) {
+      report.remove(List.of("reviews","measures","blocks","results","verification","anomalies"));
+      if (event.has("pendingSummary") && allowed.size()==bundle.path("include").size())
+        report.set("pendingSummary",event.get("pendingSummary"));
+    } else if (!report.get("conflict").asBoolean()) {
+      addProposals(p,(String)row.get("source_id"),bundle,event,report);
+    }
     resolve(p,(String)row.get("bundle_ref"),READ,true);
     if (!permitted(p,bundle,event).containsAll(allowed)) throw new SecurityException();
     return report;
