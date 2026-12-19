@@ -1,0 +1,4 @@
+# CVE-2026-150246 (shadow-utils): l'immagine installa passwd/login.defs 1:4.17.4-2ubuntu3.2,
+# il cui changelog Ubuntu contiene le patch CVE-2026-150246-1..8. La banca dati di Trivy
+# non riporta ancora la versione corretta. Eccezione a scadenza, autorizzata dall'umano il 19/12.
+CVE-2026-150246 exp:2026-12-24
