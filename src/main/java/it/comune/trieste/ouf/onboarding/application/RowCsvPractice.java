@@ -56,7 +56,7 @@ public class RowCsvPractice {
   @Value("${ouf.onboarding.row-model.csv-eligible-from:}") private String since;
   @Value("${ouf.onboarding.row-model.ingestion-readers:}") private List<String> ingestion;
   @Value("${ouf.onboarding.row-model.udp-readers:}") private List<String> udp;
-  @Value("${ouf.onboarding.approval-challenge-ttl:PT10M}") private Duration ttl;
+  @Value(ReviewCardLifetime.PROPERTY) private Duration ttl;
   @Value("${ouf.authorization.ths.public-origin:}") private String origin;
 
   RowCsvPractice(JdbcClient db,TransactionTemplate tx,ManagedFileService files,OnboardingService onboarding,
@@ -126,7 +126,7 @@ public class RowCsvPractice {
                       ObjectNode pin,int version,Phase phase,int revision,String batch,UUID analysis,
                       ObjectNode basis,String digest,UUID receipt,ObjectNode model,UUID challenge,
                       ObjectNode terms,String challengeStatus,Instant expiresAt,boolean expired,String correction,
-                      boolean eligible,ObjectNode warnings) {
+                      boolean eligible,ObjectNode warnings,ObjectNode termWait) {
     String sourceId() { return source.get("sourceId").textValue(); }
     int pinVersion() { return pin==null?0:pin.get("version").intValue(); }
     SourceUnitProfiles.Reference unit() { return SourceUnitProfiles.Reference.parse(source.get("unitProfileRef")); }
@@ -144,7 +144,7 @@ public class RowCsvPractice {
     var h=db.sql("""
         select p.*,t.version,t.phase,t.revision,t.correction,k.document,b.batch_id,b.analysis_id,r.basis,r.evidence_hash,
                c.receipt_id,c.model,w.challenge_id,w.term_configuration,q.status challenge_status,q.expires_at,
-               r.personal_warnings,q.expires_at<=clock_timestamp() expired
+               r.personal_warnings,q.expires_at<=clock_timestamp() expired,q.csv_term_wait
           from ouf_onboarding.csv_practice p
           join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id and v.source_id=p.source_id
           join ouf_onboarding.source s on s.source_id=p.source_id and s.status<>'DISABLED'
@@ -177,7 +177,7 @@ public class RowCsvPractice {
             document(r.getString("model")),r.getObject("challenge_id",UUID.class),document(r.getString("term_configuration")),
             r.getString("challenge_status"),r.getObject("expires_at",OffsetDateTime.class)==null?null:r.getTimestamp("expires_at").toInstant(),
             r.getBoolean("expired"),r.getString("correction"),r.getBoolean("column_access_enabled"),
-            document(r.getString("personal_warnings")))).optional().orElseThrow(RowModelArchive::stale);
+            document(r.getString("personal_warnings")),document(r.getString("csv_term_wait")))).optional().orElseThrow(RowModelArchive::stale);
     if (RowLocalKey.present(h.basis()) && (!localKeyEnabled() || !h.eligible())) throw stale();
     files.resolve(h.asset(),null,null,h.unit(),tenant,h.subject());
     files.requireTenantOwner(h.asset(),tenant,h.subject());
@@ -240,7 +240,15 @@ public class RowCsvPractice {
   }
 
   private void live(Head h) {
-    if (h.pin()==null || !semantic.catalog(h.tenant()).matches(h.pin())) throw stale();
+    if (h.pin()==null) throw stale();
+    var release=semantic.catalog(h.tenant());
+    if (!release.matches(h.pin()) && (h.phase()!=Phase.IN_REVIEW || !reviewBindingsMatch(h,release))) throw stale();
+  }
+
+  private boolean reviewBindingsMatch(Head h,RowSemantic.Release release) {
+    var selection=new RowCsvTerms(h.model(),h.pin(),localKeyEnabled());
+    var reply=semantic.terms(h.tenant(),selection.request(release.catalog(),release.generation()));
+    return selection.sameBindings(h.terms(),reply,release.catalog(),release.generation());
   }
 
   private static Map<String,Object> opened(Head h) {
@@ -586,7 +594,7 @@ public class RowCsvPractice {
       var current=lock(h);
       proposalAuthority(caller.get(),current,batch);
       bind(current,batch,scope.analysisId());
-      saveRevision(h,key,digest,basis,evidence,warnings);
+      saveRevision(h,key,digest,basis,evidence,warnings,h.pinVersion());
       advance(current,Phase.VERIFYING);
       return recovery.enqueue(h.tenant(),h.id(),h.revision()+1);
     });
@@ -872,16 +880,20 @@ public class RowCsvPractice {
         var h=head(actor.tenantId(),id,false);
         if (h.pin()==null || h.phase().closed() || release.matches(h.pin())) continue;
         if (!release.equals(semantic.catalog(h.tenant()))) throw stale();
+        if (h.phase()==Phase.IN_REVIEW && reviewBindingsMatch(h,release)) continue;
         tx.executeWithoutResult(status->{
           var current=lock(h);
           if (catalogEpoch(current.tenant(),true)!=epoch) throw stale();
           authorize(actor,RowModelService.INVALIDATE,current.sourceId(),"COMMAND");
           var pin=current.pin().deepCopy().put("version",current.pinVersion()+1);
           savePin(id,pin,release);
-          if (current.phase()==Phase.IN_REVIEW)
+          String correction=null;
+          if (current.phase()==Phase.IN_REVIEW) {
             db.sql("update ouf_onboarding.approval_challenge set status='INVALIDATED' where challenge_id=:c and status='CREATED'")
                 .param("c",current.challenge()).update();
-          advance(current,Phase.STALE);
+            correction=termCorrection(Map.of());
+          }
+          advance(current.id(),current,Phase.STALE,correction,true);
         });
       }
       if (page.size()<100) return;
@@ -947,8 +959,19 @@ public class RowCsvPractice {
       out.put("next",next);
     });
     if(h.correction()!=null) {
-      out.put("message",h.correction());
-      out.put("next",SourceApiNext.blocked("CSV_REVISION_REQUIRED","AGENT",List.of(),h.correction()));
+      String message=h.correction();
+      String code="CSV_REVISION_REQUIRED";
+      if (message.startsWith("{")) {
+        var correction=document(message);
+        out.put("termVerificationIssues",correction.get("termVerificationIssues"));
+        out.put("humanReviewPending",false);
+        message=correction.path("message").textValue();
+        code="CSV_REVIEW_TERMS_BLOCKED";
+      }
+      out.put("message",message);
+      out.put("next","CSV_REVIEW_TERMS_BLOCKED".equals(code)
+          ? SourceApiConversation.input(code,"semantic.discovery.request",message)
+          : SourceApiNext.blocked(code,"AGENT",List.of(),message));
     }
     if (h.phase()==Phase.IN_REVIEW) {
       boolean renewable=h.expired() && Set.of("CREATED","EXPIRED").contains(h.challengeStatus());
@@ -958,11 +981,26 @@ public class RowCsvPractice {
       out.put("challengeExpired",h.expired());
       out.put("challengeStatus",h.challengeStatus());
       out.put("expiresAt",h.expiresAt().toString());
-      if (renewable) {
+      if (h.termWait()!=null) {
+        String message="La verifica dei termini è in attesa. Aggiorna la scheda nella THS quando il registro risponde.";
+        String code="CSV_REVIEW_TERMS_WAITING";
+        out.put("termVerificationWaiting",true);
+        out.put("termVerificationIssues",h.termWait());
+        out.put("humanReviewPending",false);
+        out.put("challengeRenewable",false);
+        out.put("message",message);
+        if (pending) {
+          out.put("next",SourceApiConversation.waitStep(Map.of("reviewUrl",reviewUrl(h),"expiresAt",out.get("expiresAt"),
+              "practiceRef",h.id().toString()),"RECHECK",code,message));
+        } else {
+          out.put("reviewVerificationUrl",reviewUrl(h));
+          out.put("next",SourceApiNext.blocked(code,"HUMAN_THS",List.of(),message));
+        }
+      } else if (renewable) {
         out.put("next",renewStep(h.id(),h.sourceId(),h.batch(),h.unit(),h.version(),h.challenge()));
       } else if (pending) {
         out.put("challengeId",h.challenge());
-        out.put("reviewUrl",ThsPublicOrigin.base(origin)+"/trusted-human/onboarding/?challenge="+h.challenge());
+        out.put("reviewUrl",reviewUrl(h));
         out.put("next",SourceApiConversation.waitStep(Map.of("reviewUrl",out.get("reviewUrl"),"expiresAt",out.get("expiresAt"),
             "practiceRef",h.id().toString()),"APPROVE_OR_REJECT","SOURCE_REVIEW","Esamina la tabella nella THS."));
       }
@@ -972,6 +1010,10 @@ public class RowCsvPractice {
     if(h.phase()==Phase.APPROVED) execution.progress(h.id(),out);
     RowSchema.next(out.get("next"));
     return out;
+  }
+
+  private String reviewUrl(Head h) {
+    return ThsPublicOrigin.base(origin)+"/trusted-human/onboarding/?challenge="+h.challenge();
   }
 
   static Map<String,Object> renewStep(UUID id,String source,String batch,SourceUnitProfiles.Reference unit,int version,UUID expired) {
@@ -1045,7 +1087,7 @@ public class RowCsvPractice {
   private Preview preview(Head h,UUID challenge) {
     ObjectNode terms;
     try {
-      terms=h.phase()==Phase.PASS || h.expired()?publishedTerms(h):h.terms();
+      terms=h.phase()==Phase.PASS?publishedTerms(h):h.terms();
     } catch(IllegalArgumentException invalid) {
       // Only local selection errors are correctable. A bad catalog reply must stop the review.
       return switch(String.valueOf(invalid.getMessage())) {
@@ -1069,7 +1111,7 @@ public class RowCsvPractice {
     h.phase().check(Phase.IN_REVIEW);
     if (h.receipt()==null) throw stale();
     var challenge=UUID.randomUUID();
-    var preview=request.expectedVersion()==h.version()?preview(h,challenge):null;
+    var preview=request.expectedVersion()==h.version() && h.termWait()==null?preview(h,challenge):null;
     live(h);
     return tx.execute(status->{
       var current=lock(h);
@@ -1081,7 +1123,7 @@ public class RowCsvPractice {
           throw SourceApiConversation.conflict("IDEMPOTENCY_KEY_REUSE");
         return progress(current);
       }
-      if (preview==null || ttl.isNegative() || ttl.isZero()) throw stale();
+      if (preview==null || current.termWait()!=null) throw stale();
       if(preview.problem()!=null && h.phase()==Phase.PASS) return correct(current,preview.problem());
       var terms=preview.terms();
       if (current.phase()==Phase.IN_REVIEW) {
@@ -1100,12 +1142,12 @@ public class RowCsvPractice {
   }
 
   private void saveReview(Head h,UUID challenge,ObjectNode terms,String key,String fingerprint) {
-    if (ttl.isZero() || ttl.isNegative()) throw stale();
+    var reviewLifetime=ReviewCardLifetime.checked(ttl);
     db.sql("""
         insert into ouf_onboarding.approval_challenge(challenge_id,onboarding_version_id,source_id,configuration_hash,
           status,expires_at,config_revision) values(:c,:p,:s,:h,'CREATED',:e,:v)
         """).param("c",challenge).param("p",h.id()).param("s",h.sourceId()).param("h",configuration(h,terms))
-        .param("e",OffsetDateTime.now(ZoneOffset.UTC).plus(ttl)).param("v",h.version()+1).update();
+        .param("e",OffsetDateTime.now(ZoneOffset.UTC).plus(reviewLifetime)).param("v",h.version()+1).update();
     if (db.sql("""
         insert into ouf_onboarding.csv_review(practice_id,revision,challenge_id,tenant_id,subject_id,command_key,request_hash,
             review_version,term_configuration)
@@ -1116,12 +1158,12 @@ public class RowCsvPractice {
     advance(h,Phase.IN_REVIEW);
   }
 
-  private void saveRevision(Head h,UUID key,String digest,ObjectNode basis,String evidence,ObjectNode warnings) {
+  private void saveRevision(Head h,UUID key,String digest,ObjectNode basis,String evidence,ObjectNode warnings,int pinVersion) {
     if (db.sql("""
         insert into ouf_onboarding.csv_revision(practice_id,revision,expected_version,pin_version,tenant_id,issuer,
             subject_id,command_key,request_hash,basis,evidence_hash,personal_warnings) values(:p,:r,:v,:pin,:t,:i,:s,:k,:h,:b,:e,:warnings)
         on conflict do nothing
-        """).param("p",h.id()).param("r",h.revision()+1).param("v",h.version()+1).param("pin",h.pinVersion())
+        """).param("p",h.id()).param("r",h.revision()+1).param("v",h.version()+1).param("pin",pinVersion)
         .param("t",h.tenant()).param("i",h.issuer()).param("s",h.subject()).param("k",key)
         .param("warnings",warnings==null?null:canonical(warnings),java.sql.Types.VARCHAR)
         .param("h",digest).param("b",canonical(basis)).param("e",evidence).update()!=1) throw stale();
@@ -1154,7 +1196,11 @@ public class RowCsvPractice {
           .param("p",passed.id()).param("r",access.required("originRevision").intValue()).query(String.class).single();
       RowCsvAccess.checkRevision(document(origin),access,passed.basis());
     }
-    saveReview(passed,UUID.randomUUID(),document((String)entry.get("term_configuration")),
+    var terms=document((String)entry.get("term_configuration"));
+    var set=passed.pin().at("/catalog/publicationSetId").textValue();
+    for (var binding:terms.required("semanticReferenceBindings"))
+      ((ObjectNode)binding).put("publicationSetId",set);
+    saveReview(passed,UUID.randomUUID(),terms,
         "access:"+entry.get("command_key"),(String)entry.get("request_hash"));
   }
 
@@ -1167,7 +1213,11 @@ public class RowCsvPractice {
     authorize(actor,RowModelService.REVIEW,before.sourceId(),"COMMAND");
     mandate(before,before.batch());
     // Polling an accepted command must not multiply calls to a paused dependency.
-    if (challenge.equals(before.challenge()) && before.phase()==Phase.IN_REVIEW) live(before);
+    long epoch=catalogEpoch(before.tenant(),false);
+    var release=challenge.equals(before.challenge()) && before.phase()==Phase.IN_REVIEW
+        ?semantic.catalog(before.tenant()):null;
+    boolean repin=release!=null && !release.matches(before.pin());
+    if (repin && !reviewBindingsMatch(before,release)) throw stale();
     String digest=hash(JSON.valueToTree(List.of(id,challenge,cmd)));
     return tx.execute(status->{
       // Separate statement: a concurrent waiter must observe the winner's new transition.
@@ -1203,13 +1253,19 @@ public class RowCsvPractice {
       var origin=accessRevision(h).orElseGet(()->JSON.createObjectNode()
           .put("originRevision",h.revision()).put("originBasisHash",hash(h.basis())));
       if (changed) {
+        if (catalogEpoch(h.tenant(),true)!=epoch) throw stale();
         if (db.sql("""
             update ouf_onboarding.approval_challenge set status='INVALIDATED'
               where challenge_id=:c and onboarding_version_id=:p and config_revision=:v and configuration_hash=:h
                 and status='CREATED' and expires_at>clock_timestamp()
             """).param("c",challenge).param("p",id).param("v",h.version()).param("h",cmd.configurationHash()).update()!=1)
           throw stale();
-        saveRevision(h,cmd.key(),digest,next,h.digest(),h.warnings());
+        int pinVersion=h.pinVersion();
+        if (repin) {
+          savePin(id,h.pin().deepCopy().put("version",++pinVersion),release);
+          RowCsvAccess.useCatalog(next,release.catalog());
+        }
+        saveRevision(h,cmd.key(),digest,next,h.digest(),h.warnings(),pinVersion);
       }
       if (db.sql("""
           insert into ouf_onboarding.csv_access_command(tenant_id,issuer,subject_id,command_key,request_hash,
@@ -1222,7 +1278,7 @@ public class RowCsvPractice {
           .param("open",canonical(JSON.valueToTree(cmd.open()))).param("checked",canonical(JSON.valueToTree(cmd.checked())))
           .update()!=1) throw SourceApiConversation.conflict("IDEMPOTENCY_KEY_REUSE");
       if (!changed) return accessResponse(h);
-      advance(h,Phase.VERIFYING);
+      advance(id,h,Phase.VERIFYING,null,repin);
       recovery.queueAssessment(h.tenant(),id,revision);
       return accessResponse(head(h.tenant(),id,false));
     });
@@ -1245,22 +1301,35 @@ public class RowCsvPractice {
     if (actor.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
     var h=head(actor.tenantId(),id,false);
     h.owner(actor);
-    if (!challenge.equals(h.challenge())) {
-      if (h.warnings()!=null) throw staleCard();
-      throw stale();
-    }
+    if (!challenge.equals(h.challenge())) throw staleCard();
     authorize(actor,RowModelService.REVIEW,h.sourceId(),"COMMAND");
     return h;
   }
 
   Map<String,Object> card(PrincipalContext actor,UUID challenge,UUID id) {
     var h=reviewing(actor,challenge,id);
+    if (h.phase()==Phase.STALE || "INVALIDATED".equals(h.challengeStatus())) throw staleCard();
+    long epoch=catalogEpoch(h.tenant(),false);
     if (h.phase()==Phase.IN_REVIEW) {
       mandate(h,h.batch());
-      live(h);
+      RowSemantic.Release release;
+      boolean matches;
+      try {
+        release=semantic.catalog(h.tenant());
+        matches=release.matches(h.pin()) || reviewBindingsMatch(h,release);
+      } catch (RuntimeException failure) {
+        if (dependencyDelay(failure)!=null) setReviewTermWait(actor,challenge,id,h.version(),Map.of());
+        throw failure;
+      }
+      if (!matches) {
+        blockReviewTerms(actor,h,Map.of(),release,epoch);
+        throw staleCard();
+      }
     }
     return tx.execute(status->{
-      lock(h);
+      var current=head(h.tenant(),id,true);
+      if (current.version()!=h.version() || catalogEpoch(h.tenant(),true)!=epoch) throw staleCard();
+      authorize(actor,RowModelService.REVIEW,current.sourceId(),"COMMAND");
       var card=new LinkedHashMap<>(db.sql("""
           select challenge_id,source_id,onboarding_version_id,configuration_hash,expires_at,status
           from ouf_onboarding.approval_challenge where challenge_id=:c and configuration_hash=:h
@@ -1303,26 +1372,81 @@ public class RowCsvPractice {
         "THS_REVIEW_STALE_CARD","THS_REVIEW_STALE_CARD");
   }
 
+  Map<String,Object> blockReviewTerms(PrincipalContext actor,UUID challenge,UUID id,long version,Map<String,String> issues) {
+    var before=reviewing(actor,challenge,id);
+    if (before.version()!=version || before.phase()!=Phase.IN_REVIEW
+        || !Set.of("CREATED","EXPIRED").contains(before.challengeStatus())) throw staleCard();
+    long epoch=catalogEpoch(before.tenant(),false);
+    var release=semantic.catalog(before.tenant());
+    return blockReviewTerms(actor,before,issues,release,epoch);
+  }
+
+  private Map<String,Object> blockReviewTerms(PrincipalContext actor,Head before,Map<String,String> issues,
+                                              RowSemantic.Release release,long epoch) {
+    boolean repin=!release.matches(before.pin());
+    return tx.execute(status->{
+      var current=head(before.tenant(),before.id(),true);
+      if (current.version()!=before.version() || catalogEpoch(current.tenant(),true)!=epoch) throw staleCard();
+      current.owner(actor);
+      authorize(actor,RowModelService.REVIEW,current.sourceId(),"COMMAND");
+      mandate(current,current.batch());
+      if (db.sql("""
+          update ouf_onboarding.approval_challenge set status='INVALIDATED'
+          where challenge_id=:c and status in ('CREATED','EXPIRED')
+          """).param("c",current.challenge()).update()!=1) throw staleCard();
+      if (repin) savePin(current.id(),current.pin().deepCopy().put("version",current.pinVersion()+1),release);
+      advance(current.id(),current,Phase.STALE,termCorrection(issues),repin);
+      return progress(head(before.tenant(),before.id(),false));
+    });
+  }
+
+  private static String termCorrection(Map<String,String> issues) {
+    var correction=JSON.createObjectNode().put("message","Verifica i riferimenti nel catalogo corrente, scegli termini "
+        +"pubblicati equivalenti con etichetta italiana e sottoponi una nuova revisione della stessa tabella.");
+    correction.set("termVerificationIssues",JSON.valueToTree(issues));
+    return canonical(correction);
+  }
+
+  Map<String,Object> setReviewTermWait(PrincipalContext actor,UUID challenge,UUID id,long version,Map<String,String> issues) {
+    var before=reviewing(actor,challenge,id);
+    return tx.execute(status->{
+      var current=head(before.tenant(),id,true);
+      if (current.version()!=version || current.phase()!=Phase.IN_REVIEW || !challenge.equals(current.challenge())
+          || !Set.of("CREATED","EXPIRED").contains(current.challengeStatus())) throw staleCard();
+      current.owner(actor);
+      authorize(actor,RowModelService.REVIEW,current.sourceId(),"COMMAND");
+      mandate(current,current.batch());
+      var waiting=issues==null?null:JSON.<ObjectNode>valueToTree(issues);
+      if (Objects.equals(waiting,current.termWait())) return progress(current);
+      db.sql("update ouf_onboarding.approval_challenge set csv_term_wait=cast(:issues as jsonb) where challenge_id=:c")
+          .param("issues",waiting==null?null:canonical(waiting),java.sql.Types.VARCHAR).param("c",challenge).update();
+      return progress(head(before.tenant(),id,false));
+    });
+  }
+
   Map<String,Object> decide(PrincipalContext actor,UUID challenge,UUID id,String action,Decision decision,String auth) {
     var h=reviewing(actor,challenge,id);
     if (h.phase()!=Phase.IN_REVIEW || h.expired() || !"CREATED".equals(h.challengeStatus())
         || !Set.of("changes","reject","confirm").contains(action) || decision.comparisonFingerprint()!=null) {
-      if (h.warnings()!=null && "confirm".equals(action)) throw staleCard();
+      if ("confirm".equals(action)) throw staleCard();
       throw stale();
     }
-    if (h.warnings()!=null && "confirm".equals(action))
+    if ("confirm".equals(action))
       currentCard(h.version(),configuration(h),decision.expectedVersion(),decision.configurationHash());
     else if (h.version()!=decision.expectedVersion() || !configuration(h).equals(decision.configurationHash())) throw stale();
     boolean changes="changes".equals(action);
     boolean confirm="confirm".equals(action);
     String notes=changes?notes(h,decision.reviewFeedback()):null;
-    if (confirm && !publishedTerms(h).equals(h.terms())) throw stale();
+    long epoch=confirm?catalogEpoch(h.tenant(),false):0;
+    if (confirm && !reviewBindingsMatch(h,semantic.catalog(h.tenant()))) throw staleCard();
     var decisionId=UUID.randomUUID();
     var route=confirm?execution.rehearsalRoute(h.tenant(),h.sourceId()):null;
     var problem=confirm?rehearse(h,h.terms(),challenge,decisionId,h.version(),route):null;
-    if (changes || confirm) live(h);
+    if (confirm && !reviewBindingsMatch(h,semantic.catalog(h.tenant()))) throw staleCard();
+    if (changes) live(h);
     return tx.execute(status->{
-      lock(h);
+      var current=lock(h);
+      if (confirm && (current.termWait()!=null || catalogEpoch(h.tenant(),true)!=epoch)) throw staleCard();
       if (changes || confirm) mandate(h,h.batch());
       authorize(actor,RowModelService.REVIEW,h.sourceId(),"COMMAND");
       if(problem!=null) return correct(h,problem);

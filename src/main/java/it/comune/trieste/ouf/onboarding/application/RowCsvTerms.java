@@ -79,17 +79,19 @@ public final class RowCsvTerms {
   }
 
   public ObjectNode request() {
+    return request(pin.get("catalog"),pin.get("generation"));
+  }
+
+  ObjectNode request(JsonNode catalog,JsonNode generation) {
     var out=JSON.createObjectNode();
-    out.set("catalog",pin.get("catalog"));
-    out.set("generation",pin.get("generation"));
+    out.set("catalog",catalog);
+    out.set("generation",generation);
     out.set("terms",JSON.valueToTree(kinds.keySet()));
     return out;
   }
 
   public ObjectNode configuration(ObjectNode reply) {
-    require(reply!=null && reply.size()==3 && pin.get("catalog").equals(reply.get("catalog"))
-        && pin.get("generation").equals(reply.get("generation")) && reply.path("terms").isArray()
-        && reply.get("terms").size()==kinds.size(),"ROW_TERMS_RELEASE");
+    checkRelease(reply,pin.get("catalog"),pin.get("generation"));
     var config=JSON.createObjectNode();
     var mapping=config.putObject("semanticMapping");
     var classes=mapping.putArray("targetClasses");
@@ -115,5 +117,31 @@ public final class RowCsvTerms {
     }
     config.set("semanticReferenceBindings",reply.get("terms"));
     return config;
+  }
+
+  private void checkRelease(ObjectNode reply,JsonNode catalog,JsonNode generation) {
+    require(reply!=null && reply.size()==3 && catalog.equals(reply.get("catalog"))
+        && generation.equals(reply.get("generation")) && reply.path("terms").isArray()
+        && reply.get("terms").size()==kinds.size(),"ROW_TERMS_RELEASE");
+  }
+
+  boolean sameBindings(ObjectNode frozen,ObjectNode reply,JsonNode catalog,JsonNode generation) {
+    if (reply!=null && reply.size()==1 && RowSemantic.TERM_NOT_IN_RELEASE.equals(reply.path("code").textValue())) return false;
+    checkRelease(reply,catalog,generation);
+    var before=frozen.path("semanticReferenceBindings");
+    if (!before.isArray() || before.size()!=kinds.size()) return false;
+    var originalSet=pin.at("/catalog/publicationSetId").textValue();
+    int index=0;
+    for (String iri:kinds.keySet()) {
+      var term=reply.get("terms").get(index);
+      require(term instanceof ObjectNode && term.size()==5 && iri.equals(term.path("semanticId").textValue())
+          && catalog.get("publicationSetId").equals(term.get("publicationSetId"))
+          && term.path("revisionId").asText().matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+          && term.path("semanticVersion").isTextual() && !term.path("semanticVersion").asText().isBlank()
+          && Set.of("CLASS","PROPERTY","RELATIONSHIP","VALUE_MAP","CONCEPT").contains(term.path("artifactType").asText()),
+          "ROW_TERM");
+      if (!before.get(index++).equals(term.<ObjectNode>deepCopy().put("publicationSetId",originalSet))) return false;
+    }
+    return true;
   }
 }

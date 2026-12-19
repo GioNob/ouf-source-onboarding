@@ -1,18 +1,19 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {app, caps, csv, rowCsv, sha256, tenant} from './predecessor-fixture.mjs';
+import {app, caps, csv, publication, publishedTerms, rowCsv, sha256, tenant} from './predecessor-fixture.mjs';
 
 const files = '/api/onboarding/v1/managed-files';
 const ths = '/trusted-human/onboarding/';
-const type = 'https://example.org/onto/Place', property = 'urn:fixture:name';
-const publication = randomUUID(), revision = randomUUID();
+const [{semanticId: type}, {semanticId: property}] = publishedTerms;
+const bindings = publishedTerms.map(({semanticId, semanticVersion, revisionId, publicationSetId}) =>
+  ({semanticId, semanticVersion, revisionId, publicationSetId}));
 const feedback = [{section: 'FIELD', target: 'unused', comment: 'Classificare come personale.'}];
 
 function proposal(sourceId) {
   const policyRef = 'urn:fixture:identity';
   return {
-    semanticBindings: [{semanticId: type, semanticVersion: '1', revisionId: revision, publicationSetId: publication}],
+    semanticBindings: bindings,
     semanticPublicationSetRef: publication, limits: {maxRows: 100, maxColumns: 2, maxCellChars: 1000},
     udp: {
       resolution: {strategyId: 'GOVERNED_IDENTITY', strategyVersion: '1', policyRef, governedIdentity: {
@@ -78,17 +79,14 @@ export async function prepareTimeZero(fixture, sourceApi, legacyReview) {
   assert.match(prepared.unitProfileRef.schemaHash, /^sha256:[0-9a-f]{64}$/);
   const draft = await command(fixture, 'create', caps.create, {
     sourceId: registration.sourceId, name: registration.name, owner: registration.owner, unitProfileRef: prepared.unitProfileRef,
-    targetClassIri: type, semanticRefs: [type + '@1'], sourceObjectKeyFields: ['id'],
+    targetClassIri: type, semanticRefs: [type + '@1', property + '@1'], sourceObjectKeyFields: ['id'],
     fields: [{fieldName: 'id', extractionDecision: 'INCLUDE', dataAccessLabel: 'OPEN', targetPropertyIri: property, transform: 'IDENTITY'}],
   }, randomUUID());
   const review = await command(fixture, 'review-prepare', caps.prepare, {
     sourceId: draft.sourceId, onboardingVersionId: draft.onboardingVersionId, expectedVersion: 0,
     commandKey: randomUUID(), executionProposal: proposal(draft.sourceId), unitProfileRef: prepared.unitProfileRef,
   }, randomUUID());
-  const approved = await json(`/api/trusted-human/v1/approval-challenges/${review.challengeId}/review/confirm`, {
-    method: 'POST', headers: {Authorization: 'Bearer ' + fixture.bearer()},
-    body: JSON.stringify({configurationHash: review.configurationHash, expectedVersion: review.lockVersion}),
-  });
+  const approved = await confirmReview(fixture, review);
   assert.equal(approved.state, 'APPROVED');
   const cadenceArgs = {
     practiceRef: practice.practiceRef, collection, sourceId: registration.sourceId,
@@ -175,7 +173,7 @@ async function profile(fixture, sourceId, content = csv) {
 
 function createDraft(fixture, file, label, key) {
   return command(fixture, 'create', caps.create, {...file, name: 'CI ' + file.sourceId, owner: 'CI',
-    targetClassIri: type, semanticRefs: [type + '@1'], sourceObjectKeyFields: ['name'],
+    targetClassIri: type, semanticRefs: [type + '@1', property + '@1'], sourceObjectKeyFields: ['name'],
     fields: [{fieldName: 'name', extractionDecision: 'INCLUDE', dataAccessLabel: 'OPEN',
       targetPropertyIri: property, transform: 'IDENTITY'},
     {fieldName: 'unused', extractionDecision: 'EXCLUDE', dataAccessLabel: label}],
@@ -196,6 +194,18 @@ async function version(fixture, draft) {
   assert.equal(row.source_id, draft.sourceId);
   assert.deepEqual(row.configuration.extractionProfile.selection, {assetId: draft.assetId, fileProfileId: draft.profileId});
   return row;
+}
+
+async function confirmReview(fixture, review) {
+  // The fingerprint binds the confirming person: read the card with the same bearer that confirms.
+  const card = await json(`/api/trusted-human/v1/approval-challenges/${review.challengeId}/review`, {
+    headers: {Authorization: 'Bearer ' + fixture.bearer()},
+  });
+  const decision = {configurationHash: review.configurationHash, expectedVersion: review.lockVersion};
+  if (card.termReviewFingerprint) decision.termReviewFingerprint = card.termReviewFingerprint;
+  return json(`/api/trusted-human/v1/approval-challenges/${review.challengeId}/review/confirm`, {
+    method: 'POST', headers: {Authorization: 'Bearer ' + fixture.bearer()}, body: JSON.stringify(decision),
+  });
 }
 
 async function openCard(fixture, review) {
@@ -254,10 +264,7 @@ export async function writePredecessor(fixture) {
   const legacyReview = await prepare(fixture, legacy, 'prepare-legacy');
   assert.equal(legacyReview.challengeStatus, 'CREATED');
   const decision = {configurationHash: legacyReview.configurationHash, expectedVersion: legacyReview.lockVersion};
-  // Confirm directly at the HUMAN owner endpoint. The loopback fixture provides no semantic catalogue for THS term lookup.
-  const approved = await json(`/api/trusted-human/v1/approval-challenges/${legacyReview.challengeId}/review/confirm`, {
-    method: 'POST', headers: {Authorization: 'Bearer ' + fixture.bearer()}, body: JSON.stringify(decision),
-  });
+  const approved = await confirmReview(fixture, legacyReview);
   assert.equal(approved.state, 'APPROVED');
   const {headers} = await openCard(fixture, legacyReview);
   const refusal = await json(ths + 'api/' + legacyReview.challengeId + '/activate', {method: 'POST', headers,
@@ -321,17 +328,14 @@ export async function writeCandidate(fixture, {legacyReview, parent, file}) {
 export async function approveRowProvenance(fixture) {
   const file = await profile(fixture, 'row-provenance', rowCsv);
   const draft = await command(fixture, 'create', caps.create, {...file, name: 'CI ROW provenance', owner: 'CI',
-    targetClassIri: type, semanticRefs: [type + '@1'], sourceObjectKeyFields: ['name'],
+    targetClassIri: type, semanticRefs: [type + '@1', property + '@1'], sourceObjectKeyFields: ['name'],
     fields: [{fieldName: 'name', extractionDecision: 'INCLUDE', dataAccessLabel: 'OPEN',
       targetPropertyIri: property, transform: 'IDENTITY'},
     {fieldName: 'origin', extractionDecision: 'PROVENANCE', dataAccessLabel: 'RESTRICTED',
       provenance: {type: 'SOURCE_URL', target: 'ROW'}}],
   }, 'create-row-provenance');
   const review = await prepare(fixture, draft, 'prepare-row-provenance');
-  const approved = await json(`/api/trusted-human/v1/approval-challenges/${review.challengeId}/review/confirm`, {
-    method: 'POST', headers: {Authorization: 'Bearer ' + fixture.bearer()},
-    body: JSON.stringify({configurationHash: review.configurationHash, expectedVersion: review.lockVersion}),
-  });
+  const approved = await confirmReview(fixture, review);
   assert.equal(approved.state, 'APPROVED');
   return {draft, review};
 }

@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding.api;
 
+import com.fasterxml.jackson.databind.JsonNode;
+
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -38,7 +40,8 @@ class WorkflowThsApiTest {
 
   private WorkflowThsApi adapter(ReviewCardFixture fixture,OAuth2AuthorizedClientService clients,
       AtomicReference<MockHttpServletResponse> received) throws Exception {
-    var owner=new ManagedOnboardingHumanApi(fixture.review,mock(TrustedActorResolver.class),null);
+    var mapper=new ObjectMapper();
+    var owner=new ManagedOnboardingHumanApi(fixture.review,mock(TrustedActorResolver.class),null,new ReviewTermsReader(mapper,""),mapper);
     var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(owner)
         .addFilters(new CorrelationFilter()).setControllerAdvice(new ProblemHandler()).build();
     var api=new WorkflowThsApi(clients,new ObjectMapper(),"https://gateway.invalid");
@@ -189,6 +192,7 @@ class WorkflowThsApiTest {
       if("POST".equals(exchange.getRequestMethod())){posts.incrementAndGet();body.set(new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8));}
       String card="{\"challenge_id\":\""+id+"\",\"target_content_hash\":\""+hash+"\",\"status\":\"OPEN\"}";
       if(path.get().endsWith("/review"))card="{\"challenge_id\":\""+id+"\",\"configuration_hash\":\"sha256:"+hash+"\",\"lockVersion\":2,"
+          +"\"termReviewFingerprint\":\"sha256:"+hash+"\","
           +"\"configuration\":{\"semanticReferenceBindings\":[],\"semanticMapping\":{\"targetClasses\":[],\"propertyMappings\":[]}}}";
       byte[] out=card.getBytes(StandardCharsets.UTF_8);
       exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(200,out.length);
@@ -206,9 +210,15 @@ class WorkflowThsApiTest {
       assertThat(json.readTree(body.get())).isEqualTo(json.readTree("{\"decision\":\"APPROVED\"}"));
       api.action("semantic",id,"publish",json.writeValueAsBytes(Map.of("approvalDecisionId",id.toString(),"contentHash",hash)),request);
       assertThat(key.get()).isEqualTo("ths-semantic-publish:"+id);assertThat(posts).hasValue(2);
-      api.action("onboarding",id,"confirm",json.writeValueAsBytes(Map.of("configurationHash","sha256:"+hash,"expectedVersion",2)),request);
+      var onboardingCard=json.valueToTree(api.card("onboarding",id,request).getBody()).path("card");
+      var termFingerprint=onboardingCard.path("termReviewFingerprint").asText();
+      api.action("onboarding",id,"confirm",json.writeValueAsBytes(Map.of(
+          "configurationHash","sha256:"+hash,"expectedVersion",2,"termReviewFingerprint",termFingerprint)),request);
       assertThat(path.get()).endsWith("/approval-challenges/"+id+"/review/confirm");assertThat(posts).hasValue(3);
-      assertThatThrownBy(()->api.action("onboarding",id,"confirm",json.writeValueAsBytes(Map.of("configurationHash","sha256:"+hash,"expectedVersion",2,"actor","HUMAN")),request)).hasMessageContaining("THS_REVIEW_INVALID");
+      assertThat(json.readTree(body.get()).path("termReviewFingerprint").asText()).isEqualTo(termFingerprint);
+      assertThatThrownBy(()->api.action("onboarding",id,"confirm",json.writeValueAsBytes(Map.of(
+          "configurationHash","sha256:"+hash,"expectedVersion",2,"termReviewFingerprint",termFingerprint,"actor","HUMAN")),request))
+          .hasMessageContaining("THS_REVIEW_INVALID");
       assertThat(posts).hasValue(3);
       api.action("onboarding",id,"resume",json.writeValueAsBytes(Map.of("configurationHash","sha256:"+hash,"expectedVersion",3,"expectedGeneration",1,"blockedCode","ONB_READINESS_DEPENDENCY_422")),request);
       assertThat(posts).hasValue(4);assertThat(path.get()).endsWith("/approval-challenges/"+id+"/review/resume");
@@ -301,7 +311,7 @@ class WorkflowThsApiTest {
     }
   }
 
-  @Test void onboardingReadsPinnedPublishedTermsWithHumanTokenAndRechecksBeforeConfirm()throws Exception{
+  @Test void ownerReadsPinnedPublishedTermsWithHumanTokenAndDiagnosesUnverifiedTerms()throws Exception{
     var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
     var json=new ObjectMapper();
     var id=UUID.randomUUID();var revision=UUID.randomUUID().toString();var set=UUID.randomUUID().toString();
@@ -311,7 +321,7 @@ class WorkflowThsApiTest {
     var config=Map.of("semanticMapping",Map.of("targetClasses",List.of(Map.of("classIri",iri)),
         "propertyMappings",List.of(Map.of("targetPropertyIri",property.get("semanticId")))),
         "semanticReferenceBindings",List.of(pin,pin,property),"semanticReviewTerms",Map.of(iri,Map.of("labelIt","Falso")));
-    byte[] card=json.writeValueAsBytes(Map.of("challenge_id",id,"configuration_hash",hash,"lockVersion",3,"configuration",config,
+    ObjectNode card=json.valueToTree(Map.of("challenge_id",id,"configuration_hash",hash,"lockVersion",3,"configuration",config,
         "verifiedTerms",Map.of(iri,Map.of("labelIt","Falso")),"termVerification","COMPLETE"));
     ObjectNode active=json.valueToTree(pin);
     active.put("status","ACTIVE").put("artifactType","CLASS").put("authority_ref","Comune").put("license","CC BY");
@@ -320,22 +330,19 @@ class WorkflowThsApiTest {
     activeProperty.put("status","ACTIVE").put("artifactType","PROPERTY").put("publisher","Registro");
     activeProperty.putObject("label").put("it","Nome");
     var registryBody=new AtomicReference<>(json.writeValueAsBytes(Map.of("terms",List.of(activeProperty,active),"missing",List.of())));
-    var status=new AtomicInteger(200);var posts=new AtomicInteger();var reads=new AtomicInteger();
+    var status=new AtomicInteger(200);
     var query=new AtomicReference<String>();var auth=new AtomicReference<String>();
     String prefix="/api/trusted-human/v1/";
-    server.createContext(prefix+"approval-challenges/"+id+"/review",exchange->{
-      if(exchange.getRequestMethod().equals("POST"))posts.incrementAndGet();
-      exchange.sendResponseHeaders(200,card.length);try(var out=exchange.getResponseBody()){out.write(card);}
-    });
     server.createContext(prefix+"semantic-published-terms",exchange->{
-      reads.incrementAndGet();query.set(exchange.getRequestURI().getRawQuery());auth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+      query.set(exchange.getRequestURI().getRawQuery());auth.set(exchange.getRequestHeaders().getFirst("Authorization"));
       var bytes=registryBody.get();exchange.sendResponseHeaders(status.get(),bytes.length);try(var out=exchange.getResponseBody()){out.write(bytes);}
     });
     server.start();
     try{
-      var clients=mock(OAuth2AuthorizedClientService.class);var request=session(clients);
-      var api=new WorkflowThsApi(clients,json,"http://127.0.0.1:"+server.getAddress().getPort());
-      var view=json.valueToTree(api.card("onboarding",id,request).getBody()).path("card");
+      var reader=new ReviewTermsReader(json,"http://127.0.0.1:"+server.getAddress().getPort());
+      String authorization="Bearer private-human-token";
+      var view=card.deepCopy();
+      assertThat(reader.verify(view,authorization)).isTrue();
       assertThat(view.path("termVerification").textValue()).isEqualTo("COMPLETE");
       var verified=view.path("verifiedTerms").path(iri);
       assertThat(verified.path("labelIt").textValue()).isEqualTo("Luogo");
@@ -344,19 +351,24 @@ class WorkflowThsApiTest {
       assertThat(view.path("verifiedTerms").path(property.get("semanticId")).path("labelIt").textValue()).isEqualTo("Nome");
       assertThat(query.get()).isEqualTo("revisionIds="+revision+","+property.get("revisionId"));
       assertThat(auth.get()).isEqualTo("Bearer private-human-token");
-      var confirm=json.writeValueAsBytes(Map.of("configurationHash",hash,"expectedVersion",3));
-      api.action("onboarding",id,"confirm",confirm,request);assertThat(posts).hasValue(1);
       status.set(503);
-      view=json.valueToTree(api.card("onboarding",id,request).getBody()).path("card");
+      assertThat(reader.verify(view,authorization)).isFalse();
       assertThat(view.path("termVerification").textValue()).isEqualTo("UNAVAILABLE");
       assertThat(view.path("verifiedTerms").size()).isZero();
-      assertThatThrownBy(()->api.action("onboarding",id,"confirm",confirm,request)).hasMessageContaining("THS_REVIEW_TERMS_UNVERIFIED");
+      assertThat(view.path("termVerificationIssues").path(iri).asText()).isEqualTo("REGISTRY_UNAVAILABLE");
       status.set(200);
       registryBody.set(json.writeValueAsBytes(Map.of("terms",List.of(activeProperty),"missing",List.of(revision))));
-      view=json.valueToTree(api.card("onboarding",id,request).getBody()).path("card");
+      assertThat(reader.verify(view,authorization)).isFalse();
       assertThat(view.path("termVerification").textValue()).isEqualTo("INCOMPLETE");
       assertThat(view.path("verifiedTerms").size()).isEqualTo(1);
       assertThat(view.path("verifiedTerms").has(iri)).isFalse();
+      assertThat(view.path("termVerificationIssues").path(iri).asText()).isEqualTo("NOT_PUBLISHED");
+      for (var issue:Map.of("VERSION_MISMATCH",active.deepCopy().put("semanticVersion","3"),
+          "ITALIAN_LABEL_MISSING",active.deepCopy().set("label",json.createObjectNode().put("en","Fixture"))).entrySet()) {
+        registryBody.set(json.writeValueAsBytes(Map.of("terms",List.of(activeProperty,issue.getValue()),"missing",List.of())));
+        assertThat(reader.verify(view,authorization)).isFalse();
+        assertThat(view.path("termVerificationIssues").path(iri).asText()).isEqualTo(issue.getKey());
+      }
       for(var bad:List.of(Map.of("terms",List.of(),"missing",List.of(revision)),
           Map.of("terms",List.of(active),"missing",List.of(revision)),
           Map.of("terms",List.of(active.deepCopy().put("revisionId",UUID.randomUUID().toString())),"missing",List.of()),
@@ -364,19 +376,14 @@ class WorkflowThsApiTest {
           Map.of("terms",List.of(active.deepCopy().put("semanticId","urn:wrong")),"missing",List.of()),
           Map.of("terms",List.of(active.deepCopy().put("status","DRAFT")),"missing",List.of()))){
         registryBody.set(json.writeValueAsBytes(bad));
-        view=json.valueToTree(api.card("onboarding",id,request).getBody()).path("card");
+        assertThat(reader.verify(view,authorization)).isFalse();
         assertThat(view.path("termVerification").textValue()).isEqualTo("INCOMPLETE");
         assertThat(view.path("verifiedTerms").size()).isZero();
-        assertThatThrownBy(()->api.action("onboarding",id,"confirm",confirm,request)).hasMessageContaining("THS_REVIEW_TERMS_UNVERIFIED");
       }
       // Publication sets are cumulative: the same immutable revision in a newer set stays verified.
       registryBody.set(json.writeValueAsBytes(Map.of("terms",List.of(activeProperty,active.deepCopy().put("publicationSetId","newer-set")),"missing",List.of())));
-      view=json.valueToTree(api.card("onboarding",id,request).getBody()).path("card");
+      assertThat(reader.verify(view,authorization)).isTrue();
       assertThat(view.path("verifiedTerms").has(iri)).isTrue();
-      assertThat(posts).hasValue(1);
-      int before=reads.get();
-      api.action("onboarding",id,"reject",confirm,request);
-      assertThat(posts).hasValue(2);assertThat(reads).hasValue(before);
     }finally{server.stop(0);SecurityContextHolder.clearContext();}
   }
   @Test void gatewayOriginCannotBeSuppliedByTheBrowser(){

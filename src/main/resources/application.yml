@@ -87,7 +87,6 @@ ouf:
     default-owner: ${OUF_ONB_DEFAULT_OWNER:}
     wait-max-seconds: ${OUF_ONB_WAIT_MAX_SECONDS:3600}
     handoff-retention-seconds: ${OUF_ONB_HANDOFF_RETENTION_SECONDS:86400}
-    approval-challenge-ttl: PT10M
     semantic:
       gateway-url: ${OUF_ONB_SEMANTIC_GATEWAY_URL:}
       token-file: ${OUF_ONB_SEMANTIC_TOKEN_FILE:}

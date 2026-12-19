@@ -50,7 +50,7 @@ public class RowModelService {
   RowModelService(SourceApiConversation conversation, SourceApiService sources, RowModelArchive archive,
       AuthorizationPolicyRegistry policy, RowSemantic semantic, RowDraft drafts,
       @Value("${ouf.authorization.ths.enabled:false}") boolean ths,
-      @Value("${ouf.onboarding.approval-challenge-ttl:PT10M}") Duration ttl,
+      @Value(ReviewCardLifetime.PROPERTY) Duration ttl,
       @Value("${ouf.onboarding.row-model.semantic-client:}") String semanticClient) {
     this.conversation = conversation;
     this.sources = sources;
@@ -58,7 +58,7 @@ public class RowModelService {
     this.policy = policy;
     this.semantic = semantic;
     this.drafts = drafts;
-    this.ttl = ttl;
+    this.ttl = ReviewCardLifetime.checked(ttl);
     this.ths = ths;
     this.semanticClient = semanticClient;
   }

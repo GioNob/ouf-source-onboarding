@@ -92,8 +92,25 @@ public final class RowCsvAccess {
     var expected=revise(origin,new Command(hash(origin),0,null,open,List.of()),JSON.createObjectNode()).deepCopy();
     expected.set("revision",next.get("revision"));
     ((ObjectNode)expected.get("plan")).remove("change");
+    useCatalog(expected,next.required("catalog"));
     if (origin.path("revision").asInt()>=next.path("revision").asInt() || !expected.equals(next))
       throw RowModelArchive.stale();
+  }
+
+  static void useCatalog(ObjectNode basis,JsonNode catalog) {
+    var before=basis.required("catalog");
+    if (before.equals(catalog)) return;
+    var oldSuffix="@"+before.required("publicationSetId").textValue();
+    var newSuffix="@"+catalog.required("publicationSetId").textValue();
+    for (String section:List.of("valueMaps","leaves")) {
+      for (var entry:basis.path("plan").path(section)) {
+        if (!entry.has("valueMapRef")) continue;
+        var ref=entry.required("valueMapRef").textValue();
+        require(ref!=null && ref.endsWith(oldSuffix),"MAP_PIN");
+        ((ObjectNode)entry).put("valueMapRef",ref.substring(0,ref.length()-oldSuffix.length())+newSuffix);
+      }
+    }
+    basis.set("catalog",catalog);
   }
 
   private static final Pattern HEADER=Pattern.compile(

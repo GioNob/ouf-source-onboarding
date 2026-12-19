@@ -2,7 +2,6 @@ package it.comune.trieste.ouf.onboarding.api;
 
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import it.comune.trieste.ouf.onboarding.application.RuntimePublicationEnvelope;
 import it.comune.trieste.ouf.onboarding.application.RowCsvAccess;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.ByteArrayOutputStream;
@@ -35,7 +34,7 @@ public class WorkflowThsApi {
   private static final int BATCH_DECISION_BYTES=60*1024;
   private static final Duration OWNER_TIMEOUT=Duration.ofSeconds(15);
   private static final String SEMANTIC_CHALLENGES="/api/trusted-human/v1/semantic-approval-challenges/";
-  private record OwnerResponse(int statusCode,String body,String retryAfter) {}
+  record OwnerResponse(int statusCode,String body,String retryAfter) {}
   private final OAuth2AuthorizedClientService clients;
   private final ObjectMapper json;
   private final URI gateway;
@@ -43,12 +42,15 @@ public class WorkflowThsApi {
       .followRedirects(HttpClient.Redirect.NEVER).build();
   public WorkflowThsApi(OAuth2AuthorizedClientService clients,ObjectMapper json,
       @Value("${ouf.workflow.ths.gateway-base-url}") String baseUrl){
-    this.clients=clients;this.json=json;
-    gateway=URI.create(baseUrl);
+    this.clients=clients;this.json=json;gateway=gatewayOrigin(baseUrl);
+  }
+  static URI gatewayOrigin(String baseUrl) {
+    var gateway=URI.create(baseUrl);
     if(gateway.getHost()==null||gateway.getRawUserInfo()!=null||gateway.getRawQuery()!=null||gateway.getRawFragment()!=null
         ||!(gateway.getPath().isEmpty()||"/".equals(gateway.getPath()))
         ||!("https".equals(gateway.getScheme())||"http".equals(gateway.getScheme())&&Set.of("localhost","127.0.0.1").contains(gateway.getHost())))
       throw new IllegalArgumentException("THS_WORKFLOW_GATEWAY_INVALID");
+    return gateway;
   }
   private URI owner(String flow,UUID id,String suffix){
     String path=switch(flow){case "onboarding"->"/api/trusted-human/v1/approval-challenges/"+id+"/review";
@@ -77,31 +79,12 @@ public class WorkflowThsApi {
     if(csrf==null)throw new ResponseStatusException(HttpStatus.FORBIDDEN,"THS_CSRF_REQUIRED");
     var card=json.readTree(response.body());
     if("onboarding".equals(flow)){
-      if(!(card instanceof ObjectNode ownerCard)||!id.toString().equals(card.path("challenge_id").textValue()))
+      if(!(card instanceof ObjectNode)||!id.toString().equals(card.path("challenge_id").textValue()))
         throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"THS_REVIEW_INVALID");
-      if(!ownerCard.path("progress").has("publicationEnvelopeBlock"))verifyTerms(ownerCard,access);
     }
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("card",card,"csrfHeader",csrf.getHeaderName(),"csrfToken",csrf.getToken()));
   }
 
-  private boolean verifyTerms(ObjectNode card,String access)throws InterruptedException{
-    var terms=new PublishedReviewTerms(card);
-    long deadline=System.nanoTime()+OWNER_TIMEOUT.toNanos();
-    for(var batch:terms.batches()){
-      long remaining=deadline-System.nanoTime();
-      if(remaining<=0)break;
-      var uri=gateway.resolve("/api/trusted-human/v1/semantic-published-terms?revisionIds="+String.join(",",batch));
-      try{
-        var registry=send(HttpRequest.newBuilder(uri).GET(),access,Duration.ofNanos(remaining));
-        if(registry.statusCode()!=200)break;
-        terms.read(json.readTree(registry.body()),batch);
-      }catch(IOException|ResponseStatusException unavailable){
-        // A failed registry read must still leave the owner card and negative decisions accessible.
-        break;
-      }
-    }
-    return terms.attachTo(card);
-  }
   @PostMapping("/api/{id}/{action}") public ResponseEntity<String> action(@PathVariable String flow,@PathVariable UUID id,
       @PathVariable String action,@RequestBody byte[] body,HttpServletRequest request)throws Exception{
     String access=token(request);
@@ -121,9 +104,13 @@ public class WorkflowThsApi {
       JsonNode proposed=json.readTree(body);
       if(proposed==null||!proposed.isObject())throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
       boolean budget="budget".equals(action);
-      boolean comparison="confirm".equals(action) && proposed.has("comparisonFingerprint");
-      if(!Set.of("confirm","reject","changes","activate","resume","budget").contains(action)||proposed.size()!=(budget?7:"resume".equals(action)?4:"changes".equals(action)||comparison?3:2)
+      boolean confirm="confirm".equals(action);
+      boolean comparison=confirm && proposed.has("comparisonFingerprint");
+      if(!Set.of("confirm","reject","changes","activate","resume","budget").contains(action)
+          ||proposed.size()!=(budget?7:"resume".equals(action)||comparison?4:"changes".equals(action)||confirm?3:2)
           ||!proposed.hasNonNull("configurationHash")||!proposed.has("expectedVersion")
+          ||confirm&&(!proposed.path("termReviewFingerprint").isTextual()
+              ||!proposed.path("termReviewFingerprint").asText().matches("sha256:[a-f0-9]{64}"))
           ||comparison&&(!proposed.path("comparisonFingerprint").isTextual()
               ||!proposed.path("comparisonFingerprint").asText().matches("sha256:[a-f0-9]{64}"))
           ||!proposed.get("configurationHash").isTextual()||!proposed.get("configurationHash").asText().matches("sha256:[a-f0-9]{64}")
@@ -151,23 +138,6 @@ public class WorkflowThsApi {
           ||proposed.path("maximumAttempts").asInt()!=3||!proposed.path("maximumElapsedSeconds").isIntegralNumber()
           ||!proposed.path("maximumElapsedSeconds").canConvertToInt()||proposed.path("maximumElapsedSeconds").asInt()!=900))
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
-      if("confirm".equals(action)){
-        var current=send(HttpRequest.newBuilder(owner(flow,id,"")).GET(),access);
-        if(current.statusCode()!=200)return upstream(current);
-        var card=json.readTree(current.body());
-        if(!(card instanceof ObjectNode ownerCard)||!id.toString().equals(card.path("challenge_id").textValue())
-            ||!proposed.get("configurationHash").equals(card.path("configuration_hash"))
-            ||!(comparison ? proposed.path("comparisonFingerprint") : com.fasterxml.jackson.databind.node.MissingNode.getInstance())
-                .equals(card.path("comparisonFingerprint"))
-            ||!card.path("lockVersion").isIntegralNumber()||!card.path("lockVersion").canConvertToLong()
-            ||proposed.get("expectedVersion").longValue()!=card.path("lockVersion").longValue())
-          throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_STALE_CARD");
-        var envelope=ownerCard.path("progress").path("publicationEnvelopeBlock");
-        if(envelope.isObject())
-          new RuntimePublicationEnvelope.Size(envelope.path("bytes").asInt(),envelope.path("limitBytes").asInt()).requireFits();
-        if(!verifyTerms(ownerCard,access))
-          throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_TERMS_UNVERIFIED");
-      }
     }else if("semantic".equals(flow)&&"decision".equals(action)){
       var current=send(HttpRequest.newBuilder(owner(flow,id,"")).GET(),access);
       if(current.statusCode()!=200)return upstream(current);
@@ -206,10 +176,12 @@ public class WorkflowThsApi {
     return upstream(send(builder,access));
   }
   private OwnerResponse send(HttpRequest.Builder builder,String access)throws IOException,InterruptedException{
-    return send(builder,access,builder.build().uri().getPath().endsWith("/review/activate")?Duration.ofSeconds(55):OWNER_TIMEOUT);
+    String path=builder.build().uri().getPath();
+    return send(http,json,builder,"Bearer "+access,path.endsWith("/review/activate")?Duration.ofSeconds(55):OWNER_TIMEOUT);
   }
-  private OwnerResponse send(HttpRequest.Builder builder,String access,Duration timeout)throws IOException,InterruptedException{
-    var request=builder.header("Authorization","Bearer "+access).header("Accept","application/json")
+  static OwnerResponse send(HttpClient http,ObjectMapper json,HttpRequest.Builder builder,String authorization,Duration timeout)
+      throws IOException,InterruptedException{
+    var request=builder.header("Authorization",authorization).header("Accept","application/json")
         .timeout(timeout).build();
     boolean semanticCard="GET".equals(request.method()) && request.uri().getPath().startsWith(SEMANTIC_CHALLENGES);
     boolean onboardingCard="GET".equals(request.method()) && request.uri().getPath().endsWith("/review");
@@ -229,7 +201,7 @@ public class WorkflowThsApi {
       throw failure;
     }
     String body=received.toString(StandardCharsets.UTF_8);
-    if(body.length()>OWNER_RESPONSE_CHARS && !(response.statusCode()==200 && (onboardingCard||semanticCard&&isExpandedSemanticCard(body))))
+    if(body.length()>OWNER_RESPONSE_CHARS && !(response.statusCode()==200 && (onboardingCard||semanticCard&&isExpandedSemanticCard(json,body))))
       throw responseTooLarge();
     return new OwnerResponse(response.statusCode(),body,response.headers().firstValue("Retry-After").orElse(""));
   }
@@ -239,7 +211,7 @@ public class WorkflowThsApi {
   private static boolean isReviewBatch(JsonNode card){
     return "REVIEW_BATCH".equals(card.path("kind").textValue());
   }
-  private boolean isExpandedSemanticCard(String body){
+  private static boolean isExpandedSemanticCard(ObjectMapper json,String body){
     try{
       var card=json.readTree(body);
       return isReviewBatch(card)||"VALUE_MAP".equals(card.path("artifact_type").textValue());

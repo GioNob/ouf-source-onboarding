@@ -1131,6 +1131,9 @@ class ManagedOnboardingReviewRuntimeTest {
     assertThatThrownBy(()->reviews.prepare(p,new ManagedOnboardingReviewService.Prepare("review-test",version,1,"changed-key",null),"c")).hasMessage("ONB_REVIEW_COMMAND_CONFLICT");
     UUID challenge=(UUID)prepared.get("challengeId");String hash=prepared.get("configurationHash").toString();
     assertThat(reviews.humanCard(p,challenge)).containsKey("configuration");
+    var legacyActor=new OnboardingService.Actor(p.subjectId(),"HUMAN_USER",Set.of("ouf.onboarding.configuration.write"));
+    assertThatThrownBy(()->onboarding.confirm("review-test",version,challenge,legacyActor,"test-correlation","test-auth"))
+        .hasMessage("THS_REVIEW_STALE_CARD");
     assertThatThrownBy(()->reviews.humanAction(p,challenge,"confirm",new ManagedOnboardingReviewService.Decision(hash,1),"test-auth")).hasMessage("ONB_REVIEW_STALE_CARD");
     var approved=reviews.humanAction(p,challenge,"confirm",new ManagedOnboardingReviewService.Decision(hash,2),"test-auth");
     assertThat(approved).containsEntry("state","APPROVED").containsEntry("humanApprovalRequired",false);

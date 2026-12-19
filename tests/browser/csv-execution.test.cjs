@@ -83,7 +83,7 @@ test('CSV confirmation after successful rehearsal reports correction, never a fa
   const source=script.slice(script.indexOf('async function decide('),script.indexOf("$('title').textContent = semantic"));
   for (const state of ['STALE','APPROVED','UNKNOWN']) {
     const seen=[], loaded=[], item={card:{csvPractice:true,challenge_id:'review',status:'CREATED'},flags:[],intent:{}};
-    const context={semantic:false,busy:false,selected:()=>[item],canApprove:()=>true,approvalBlocked:()=>false,
+    const context={semantic:false,busy:false,selected:()=>[item],canApprove:()=>true,approvalBlocked:()=>false,staleError:()=>false,
       controls:()=>{}, $:()=>({}),status:(message,error)=>seen.push({message,error}),
       ThsSession:{fetch:async()=>({ok:true,json:async()=>({state,message:'Dimensione oltre il limite.'})})},
       load:async id=>{loaded.push(id);}};
@@ -99,12 +99,36 @@ test('CSV confirmation after successful rehearsal reports correction, never a fa
   }
 });
 
+test('Semantic approval retains the exact approved selection for a separate publication',async()=>{
+  const script=view('workflow-review');
+  const decision=script.slice(script.indexOf('async function decide('),script.indexOf("$('title').textContent = semantic"));
+  for (const changed of [false,true]) {
+    const sent=[], notices=[], hash='a'.repeat(64), id='review';
+    const card={challenge_id:id,status:'OPEN',target_content_hash:hash};
+    const cards=new Map([[id,{card,actor:'human',checkbox:{checked:true},flags:[],intent:{}}]]);
+    const context={semantic:true,busy:false,cards,selected:()=>[...cards.values()].filter(item=>item.checkbox.checked),
+      canApprove:item=>item.card.status==='OPEN',canComplete:item=>item.card.status==='APPROVED',
+      approvalBlocked:()=>false,staleError:()=>false,controls(){}, $:()=>({}),status:message=>notices.push(message),
+      ThsSession:{fetch:async(path,options)=>{sent.push({path,body:JSON.parse(options.body)});return {ok:true};}},
+      load:async()=>cards.set(id,{actor:'human',checkbox:{checked:false},flags:[],intent:{},
+        card:{...card,status:'APPROVED',approvalDecisionId:'decision',target_content_hash:changed?'b'.repeat(64):hash}})};
+    const vm=require('node:vm').createContext(context);
+    await require('node:vm').runInContext(decision+";decide('approve')",vm);
+    assert.deepEqual(sent,[{path:'api/review/decision',body:{decision:'APPROVED',expectedContentHash:hash}}]);
+    assert.equal(cards.get(id).checkbox.checked,!changed);
+    if (!changed) assert.match(notices[0],/Ora puoi premere.*Pubblica/);
+    await require('node:vm').runInContext("decide('complete')",vm);
+    if (changed) assert.equal(sent.length,1);
+    else assert.deepEqual(sent[1],{path:'api/review/publish',body:{approvalDecisionId:'decision',contentHash:hash}});
+  }
+});
+
 test('CSV personal rejection with an unknown outcome prevents approval until refresh',async()=>{
   const script=view('workflow-review');
   const source=script.slice(script.indexOf('async function decide('),script.indexOf("$('title').textContent = semantic"));
   const item={card:{csvPractice:true,challenge_id:'review',status:'CREATED',onboardingState:'IN_REVIEW'},flags:[],intent:{},article:{}};
   const requests=[];
-  const context={semantic:false,busy:false,selected:()=>[item],canApprove:i=>!i.editing,approvalBlocked:()=>false,
+  const context={semantic:false,busy:false,selected:()=>[item],canApprove:i=>!i.editing,approvalBlocked:()=>false,staleError:()=>false,
     controls(){}, $:()=>({}),status(){},ThsSession:{async fetch(path){requests.push(path);throw new Error();}}};
   await require('node:vm').runInNewContext(source+";decide('reject',true).then(()=>decide('approve'))",context);
   assert.deepEqual(requests,['api/review/reject']);
@@ -215,6 +239,25 @@ async function page(fetch,storage=new Map(),start=1000) {
     async tick(){assert.ok(timers.size,'attesa programmata');const [[fn,ms]]=timers;timers.delete(fn);time+=ms;fn();await flush();},
     async edit(){const box=this.box();box.checked=!box.checked;box.onchange();await this.tick();}};
 }
+
+test('CSV correction is visible before a stale reread and survives it',async()=>{
+  const reason='La configurazione del lotto supera il limite consentito.';
+  let reread, loaded=false;
+  const ui=await page((path,options)=>{
+    if(options.method==='POST') return response(200,{state:'STALE',message:reason});
+    if(!loaded) { loaded=true; return response(200,reviewData()); }
+    return new Promise(resolve=>{reread=resolve;});
+  });
+  const decision=ui.fields.approve.onclick();
+  await flush();
+  assert.ok(reread);
+  const before=ui.fields.status.textContent;
+  reread(response(412,{code:'THS_REVIEW_STALE_CARD'}));
+  await decision;
+  assert.ok(before.includes(reason));
+  assert.ok(ui.fields.status.textContent.includes(reason));
+  assert.ok(ui.fields.approve.disabled);
+});
 
 test('failed refresh freezes the card and cannot confirm a different visible selection',async()=>{
   let count=0;
@@ -476,19 +519,113 @@ test('CSV card never leaves a separator without a value',()=>{
   assert.match(text,/Classe verificata/);
   assert.doesNotMatch(text,/· *(\||$)|· *·/);
 });
-test('CSV card shows verified labels, with complete addresses in the details and never hidden when unverified',()=>{
+test('CSV card shows each verified label and puts the term identifier in the corresponding detail',()=>{
   const {card,nodes,details,text}=plainCard((card,plan)=>{
-    card.verifiedTerms={[plan.roots.record]:{labelIt:'Classe verificata'}};
+    card.verifiedTerms={[plan.roots.record]:{labelIt:'Classe verificata'},
+      [plan.roots.dataset]:{labelIt:'Tipo del file'},
+      [plan.leaves[0].target.propertyIri]:{labelIt:'Proprietà verificata'}};
     card.previousPlan=undefined;
   });
   const {roots,leaves}=card.rowModel.plan;
   const address=iri=>nodes.find(n=>n.textContent===iri && details(n));
-  assert.ok(address(roots.record) && !details(address(roots.record)).open);
-  for(const iri of [roots.dataset,leaves[0].target.propertyIri]) {
-    assert.ok(details(address(iri)).open,iri);
+  for(const iri of [roots.record,roots.dataset,leaves[0].target.propertyIri]) {
+    assert.ok(address(iri) && !details(address(iri)).open,iri);
     assert.ok(!text.includes(iri),iri);
   }
-  assert.match(text,/etichetta non verificata dal registro/);
+  assert.ok(nodes.some(n=>n.tag==='summary' && n.textContent==='Identificativo nel registro'));
+  assert.ok(nodes.every(n=>n.textContent!=='Indirizzo completo'));
+  for (const label of ['Classe verificata','Tipo del file','Proprietà verificata']) assert.ok(text.includes(label));
+  assert.ok(details(address(leaves[1].target.propertyIri)).open);
+});
+
+test('CSV confirmation identifies the blocked terms and sends the reader back to the chat',async()=>{
+  const data=reviewData();
+  Object.assign(data.card,{termVerification:'INCOMPLETE',termVerificationIssues:{
+    'urn:fixture:class':'NOT_PUBLISHED','urn:fixture:property':'VERSION_MISMATCH',
+    'urn:fixture:other':'ITALIAN_LABEL_MISSING'}});
+  const ui=await page(()=>response(200,data));
+  assert.equal(ui.fields.approve.disabled,true);
+  const text=ui.nodes.map(n=>n.textContent).join(' ');
+  assert.match(text,/urn:fixture:class.*non pubblicat/i);
+  assert.match(text,/urn:fixture:property.*versione diversa/i);
+  assert.match(text,/urn:fixture:other.*etichetta italiana/i);
+  assert.match(text,/torna alla chat.*agente.*corregg/i);
+});
+
+test('CSV registry outage sends the reader to refresh the same card',async()=>{
+  const data=reviewData();
+  Object.assign(data.card,{termVerification:'UNAVAILABLE',
+    termVerificationIssues:{'urn:fixture:class':'REGISTRY_UNAVAILABLE'}});
+  const ui=await page(()=>response(200,data));
+  assert.equal(ui.fields.approve.disabled,true);
+  const text=ui.nodes.map(n=>n.textContent).join(' ');
+  assert.match(text,/registro semantico non disponibile.*aggiorna la scheda/i);
+});
+
+test('CSV lists a verified blocker even when another registry lookup is unavailable',async()=>{
+  const data=reviewData();
+  Object.assign(data.card,{status:'INVALIDATED',termVerification:'UNAVAILABLE',
+    termVerificationIssues:{'urn:fixture:class':'MISSING_BINDING','urn:fixture:property':'REGISTRY_UNAVAILABLE'}});
+  const ui=await page(()=>response(200,data));
+  assert.equal(ui.fields.approve.disabled,true);
+  assert.ok(ui.nodes.some(node=>/torna alla chat.*agente.*corregg/i.test(node.textContent)));
+});
+
+test('CSV challenge expires while open and a replaced challenge cannot be confirmed after refresh',async()=>{
+  const data=reviewData();
+  data.card.expires_at=new Date(2000).toISOString();
+  const ui=await page(()=>response(200,data));
+  assert.equal(ui.fields.approve.disabled,false);
+  await ui.tick();
+  assert.equal(ui.fields.approve.disabled,true);
+  assert.match(ui.fields.status.textContent,/scaduta/i);
+  let first=true;
+  const changed=await page(()=>first ? (first=false,response(200,reviewData())) :
+    response(412,{code:'THS_REVIEW_STALE_CARD'}));
+  assert.equal(changed.fields.approve.disabled,false);
+  await changed.fields.refresh.onclick();
+  assert.equal(changed.fields.approve.disabled,true);
+  assert.match(changed.fields.status.textContent,/scheda.*superata.*chat/i);
+});
+
+test('CSV expiry follows the replacement card after access choices change',async()=>{
+  const replacement=reviewData(nextId,true);
+  replacement.card.expires_at=new Date(10000).toISOString();
+  const ui=await page(path=>path.endsWith('/access')?success():
+    response(200,path.endsWith(nextId)?replacement:reviewData()));
+  await ui.edit();
+  assert.equal(ui.fields.approve.disabled,false);
+  await ui.tick();
+  assert.equal(ui.fields.approve.disabled,true);
+  assert.match(ui.fields.status.textContent,/scaduta/i);
+});
+
+test('CSV shows the current blocker when verification changes at confirmation',async()=>{
+  const data=reviewData();
+  data.card.termReviewFingerprint='sha256:'+'a'.repeat(64);
+  const ui=await page(path=>path.endsWith('/confirm')?response(412,{
+    code:'THS_REVIEW_TERMS_UNVERIFIED',termVerification:'INCOMPLETE',
+    termVerificationIssues:{'urn:fixture:property':'ITALIAN_LABEL_MISSING'}
+  }):response(200,data));
+  assert.equal(ui.fields.approve.disabled,false);
+  await ui.fields.approve.onclick();
+  assert.equal(ui.fields.approve.disabled,true);
+  assert.match(ui.fields.status.textContent,/verifica.*cambiata/i);
+  assert.ok(ui.nodes.some(n=>/urn:fixture:property.*etichetta italiana/i.test(n.textContent)));
+  assert.equal(JSON.parse(ui.calls.at(-1).options.body).termReviewFingerprint,data.card.termReviewFingerprint);
+  assert.equal(ui.calls.length,2);
+});
+
+test('CSV warns on the named column independently of leaf order',()=>{
+  const {nodes}=plainCard((card,plan)=>{
+    const [warned]=plan.leaves;
+    plan.leaves.reverse();
+    card.personalWarnings={[warned.field]:'Avviso sintetico'};
+  });
+  const warning=nodes.filter(n=>n.textContent==='Avviso sintetico');
+  assert.equal(warning.length,1);
+  assert.equal(nodes.find(n=>n.tag==='h4' && n.parent===warning[0].parent).textContent,
+    require('../../contracts/row-qualification/csv-practice.json').rounds[1].callback.model.plan.leaves[0].field);
 });
 test('CSV differences tell unverified terms apart, also in value tables',()=>{
   const {text}=plainCard((card,plan)=>{

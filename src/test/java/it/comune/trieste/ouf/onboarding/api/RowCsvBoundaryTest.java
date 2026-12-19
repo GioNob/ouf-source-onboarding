@@ -97,7 +97,8 @@ class RowCsvBoundaryTest {
   @Test void accessIsPrivateAndReturnsOnlyTheCommandReceipt() throws Exception {
     var review=mock(ManagedOnboardingReviewService.class);
     var actors=mock(TrustedActorResolver.class);
-    var handler=new ManagedOnboardingHumanApi(review,actors,null);
+    var mapper=new com.fasterxml.jackson.databind.ObjectMapper();
+    var handler=new ManagedOnboardingHumanApi(review,actors,null,new ReviewTermsReader(mapper,""),mapper);
     var request=new MockHttpServletRequest();
     var principal=mock(TrustedPrincipal.class);
     var actor=new PrincipalContext("author","tenant",PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
