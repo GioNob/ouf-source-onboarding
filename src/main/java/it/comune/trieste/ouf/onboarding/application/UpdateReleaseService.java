@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
 import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
+import java.sql.Timestamp;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -88,8 +89,8 @@ public class UpdateReleaseService {
     var items=new ArrayList<ObjectNode>();
     for (var e:entries) {
       // Rotate a bounded batch. Losing the response only defers the next observation.
-      db.sql("update ouf_onboarding.update_release_outbox set last_polled=clock_timestamp() where decision_ref=:d")
-          .param("d",e.notice.decision()).update();
+      db.sql("update ouf_onboarding.update_release_outbox set last_polled=:now where decision_ref=:d")
+          .param("now",Timestamp.from(store.now())).param("d",e.notice.decision()).update();
       if (!e.reserved) {
         if (!access.dispatch || !access.ths || !"DISPATCH_PENDING".equals(store.refresh(e.notice).state())) continue;
         try { authorize(e); }
@@ -116,12 +117,12 @@ public class UpdateReleaseService {
       current(n.state().equals("DISPATCH_PENDING"));
       authorize(e);
       current(db.sql("""
-          update ouf_onboarding.update_release_outbox set reserved_at=clock_timestamp(),
-            first_reserved=coalesce(first_reserved,clock_timestamp()), attempts=attempts+1,
-            reconcile_after=clock_timestamp()+interval '5 minutes'*(1+random()*0.2)
+          update ouf_onboarding.update_release_outbox set reserved_at=:now,
+            first_reserved=coalesce(first_reserved,:now), attempts=attempts+1,
+            reconcile_after=cast(:now as timestamptz)+interval '5 minutes'*(1+random()*0.2)
           where decision_ref=:d and reserved_at is null and attempts<2
-            and (first_reserved is null or clock_timestamp()<first_reserved+interval '24 hours')
-          """).param("d",n.decision()).update()==1);
+            and (first_reserved is null or :now<first_reserved+interval '24 hours')
+          """).param("now",Timestamp.from(store.now())).param("d",n.decision()).update()==1);
       store.event(n.id(),n.revision(),n.state(),subject,Map.of("delivery","RESERVED"));
       return Map.of("reserved",true);
     }
@@ -130,10 +131,10 @@ public class UpdateReleaseService {
       current(e.run==null && n.state().equals("DISPATCH_PENDING"));
       if (!e.reserved) return Map.of("reserved",false);
       var action=db.sql("""
-          select case when clock_timestamp()<reconcile_after then 'WAIT'
-            when attempts>=2 or clock_timestamp()>=first_reserved+interval '24 hours' then 'EXHAUSTED'
+          select case when :now<reconcile_after then 'WAIT'
+            when attempts>=2 or :now>=first_reserved+interval '24 hours' then 'EXHAUSTED'
             else 'RECONCILED' end from ouf_onboarding.update_release_outbox where decision_ref=:d
-          """).param("d",n.decision()).query(String.class).single();
+          """).param("now",Timestamp.from(store.now())).param("d",n.decision()).query(String.class).single();
       if ("EXHAUSTED".equals(action)) {
         store.transition(n,"BLOCKED",null,null,n.decision(),subject,Map.of("reason","UPDATE_DISPATCH_EXHAUSTED"));
       } else if ("RECONCILED".equals(action)) {
@@ -185,9 +186,9 @@ public class UpdateReleaseService {
     }
     current("consume".equals(operation) && n.decision().toString().equals(input.path("decisionRef").textValue()));
     current(db.sql("""
-        update ouf_onboarding.update_release_outbox set consumed_at=clock_timestamp(),plan_hash=:plan
+        update ouf_onboarding.update_release_outbox set consumed_at=:now,plan_hash=:plan
         where decision_ref=:d and consumed_at is null and run_ref=:run
-        """).param("d",n.decision()).param("run",run).param("plan",plan).update()==1);
+        """).param("now",Timestamp.from(store.now())).param("d",n.decision()).param("run",run).param("plan",plan).update()==1);
     store.event(n.id(),n.revision(),n.state(),subject,Map.of("delivery","CONSUMED","releasePlanHash",plan));
     ObjectNode response=input.deepCopy();
     return response.put("consumed",true);

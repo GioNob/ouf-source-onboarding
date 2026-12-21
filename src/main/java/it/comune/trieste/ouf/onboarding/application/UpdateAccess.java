@@ -3,7 +3,7 @@ package it.comune.trieste.ouf.onboarding.application;
 import it.comune.trieste.ouf.authorization.*;
 import it.comune.trieste.ouf.onboarding.authorization.*;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
-import java.time.Instant;
+import java.time.Clock;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -15,6 +15,7 @@ import org.springframework.stereotype.Component;
 public class UpdateAccess {
   static final String READ="ouf.updates.read", CONFIRM="ouf.updates.confirm";
   final String tenant, installation;
+  final Clock clock;
   final boolean ths, dispatch;
   final String confirmer;
   private final String issuer, reader, producer, consumer;
@@ -27,7 +28,8 @@ public class UpdateAccess {
       @Value("${UPDATE_CONFIRM_ROLE:}") String confirmer, @Value("${UPDATE_PRODUCER_CLIENT}") String producer,
       @Value("${UPDATE_RELEASE_CLIENT:}") String consumer,
       @Value("#{${UPDATE_THS_ENABLED:false} && ${ouf.authorization.ths.enabled:false}}") boolean ths,
-      @Value("${UPDATE_RELEASE_OUTBOX_ENABLED:false}") boolean dispatch) {
+      @Value("${UPDATE_RELEASE_OUTBOX_ENABLED:false}") boolean dispatch, Optional<Clock> clock) {
+    this.clock=clock.orElseGet(Clock::systemUTC);
     this.registry=registry;
     this.authority=authority;
     this.issuer=issuer;
@@ -73,7 +75,7 @@ public class UpdateAccess {
     var pointer=registry.active().orElseThrow(()->new SecurityException("UPDATE_POLICY_REQUIRED"));
     var policy=registry.load(pointer.bundleId(),pointer.version());
     var resource=new ResourceContext("capability",installation,tenant,null,Map.of());
-    var now=Instant.now();
+    var now=clock.instant();
     String operation=confirm ? "EXECUTE" : "READ";
     // Respect all DENYs. A named ALLOW can never substitute for the installation role.
     require(registry.authorizeActive(actor,resource,permission,operation,now).allowed());

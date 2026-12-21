@@ -36,7 +36,7 @@ public class UpdateNoticeService {
   JdbcClient.StatementSpec sql(String query) {
     return db.sql(query).param("tenant",access.tenant).param("site",access.installation);
   }
-  Instant now() { return db.sql("select clock_timestamp()").query((r,i)->r.getTimestamp(1).toInstant()).single(); }
+  Instant now() { return access.clock.instant(); }
   JsonNode parse(String text) {
     if (text==null) return null;
     try { return json.readTree(text); }
@@ -134,12 +134,16 @@ public class UpdateNoticeService {
     String id=p.get("noticeId").asText(), key=p.get("dedupKey").asText(), state=p.get("state").asText();
     int rev=p.get("revision").intValue();
     var seen=Timestamp.from(time(p,"lastSeenAt"));
-    var previous=sql("select * from ouf_onboarding.update_notice where "+SCOPE+
+    // Compare at PostgreSQL precision, including rounding across a second boundary.
+    record Previous(Notice notice,boolean inOrder) {}
+    var previous=sql("select *,last_seen<=cast(:seen as timestamptz) as in_order from ouf_onboarding.update_notice where "+SCOPE+
         " and (notice_id=:id or dedup_key=:key) and is_head for update")
-        .param("id",id).param("key",key).query(this::row).list();
+        .param("id",id).param("key",key).param("seen",seen)
+        .query((r,i)->new Previous(row(r,i),r.getBoolean("in_order"))).list();
     current(previous.size()<=1);
     if (!previous.isEmpty()) {
-      var old=refresh(previous.getFirst());
+      var head=previous.getFirst();
+      var old=refresh(head.notice());
       current(old.id.equals(id) && old.value("dedupKey").equals(key)
           && old.value("componentRef").equals(p.get("componentRef").asText())
           && time(old.p,"firstSeenAt").equals(time(p,"firstSeenAt")));
@@ -151,7 +155,7 @@ public class UpdateNoticeService {
         return summary(get(id));
       }
       current(rev>old.revision && !(old.state.equals("RELEASE_RUNNING") && consumed(old))
-          && !seen.toInstant().isBefore(old.seen));
+          && head.inOrder());
       transition(old,"SUPERSEDED",null,null,old.decision,actor.subjectId(),Map.of("replacement",rev));
     }
     var deadline=due(p);
@@ -180,10 +184,10 @@ public class UpdateNoticeService {
     int offset=Integer.parseInt(cursor);
     var rows=sql("select * from ouf_onboarding.update_notice where "+SCOPE+"""
          and is_head and proposal->>'severity' in ('HIGH','CRITICAL','MEDIUM')
-         and state <> 'INSTALLED' and (state <> 'EXCEPTED' or expires_at<=clock_timestamp())
+         and state <> 'INSTALLED' and (state <> 'EXCEPTED' or expires_at<=:now)
          order by case proposal->>'severity' when 'CRITICAL' then 0 when 'HIGH' then 1 else 2 end,
          due_at, (proposal->>'firstSeenAt')::timestamptz, notice_id limit :limit offset :offset
-        """).param("limit",limit+1).param("offset",offset).query(this::row).list();
+        """).param("now",Timestamp.from(now())).param("limit",limit+1).param("offset",offset).query(this::row).list();
     var notices=rows.stream().limit(limit).map(this::refresh).map(this::summary).toList();
     var out=new LinkedHashMap<String,Object>();
     out.put("notices",notices);

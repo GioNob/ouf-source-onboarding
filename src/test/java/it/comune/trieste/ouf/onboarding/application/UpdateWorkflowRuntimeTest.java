@@ -44,6 +44,8 @@ class UpdateWorkflowRuntimeTest {
   AuthorizationPolicyRegistry registry;
   ObjectNode proposal;
   PolicyBundle policy;
+  final Clock clock=mock(Clock.class);
+  Instant now=Instant.parse("2026-01-01T00:00:00.999999900Z");
 
   static String id() { return UUID.randomUUID().toString(); }
   PrincipalContext human(String workload,Set<String> roles) {
@@ -54,26 +56,27 @@ class UpdateWorkflowRuntimeTest {
     return new PrincipalContext(id(),tenant,SERVICE,client,"acr",issuer,site,Set.of("ouf.updates.publish","ouf.updates.release"));
   }
   Grant grant(String permission,String external) {
-    return new Grant(id(),permission,tenant,null,null,null,Instant.EPOCH,Instant.now().plusSeconds(600),
+    return new Grant(id(),permission,tenant,null,null,null,Instant.EPOCH,now.plus(Duration.ofDays(2)),
         new GrantConstraints("ALLOW",external,null,null,null,null,null,null,null,null));
   }
   <T> T transaction(Supplier<T> operation) { return tx.execute(s->operation.get()); }
   void restart() {
-    var access=new UpdateAccess(registry,authority,issuer,tenant,site,reader,role,producer,consumer,true,true);
+    var access=new UpdateAccess(registry,authority,issuer,tenant,site,reader,role,producer,consumer,true,true,Optional.of(clock));
     store=new UpdateNoticeService(db,access,json,hash);
     reviews=new UpdateReviewService(store,access,hash,json);
     releases=new UpdateReleaseService(store,access,db,json,hash,false);
   }
   @BeforeEach void setup() {
+    when(clock.instant()).thenAnswer(i->now);
     registry=mock(AuthorizationPolicyRegistry.class);
-    policy=new PolicyBundle(site,1,Instant.now(),List.of(new CapabilityDescriptor(READ,"READ",READ,Set.of(HUMAN)),
+    policy=new PolicyBundle(site,1,now,List.of(new CapabilityDescriptor(READ,"READ",READ,Set.of(HUMAN)),
         new CapabilityDescriptor(CONFIRM,"EXECUTE",CONFIRM,Set.of(HUMAN))),List.of(grant(READ,reader),grant(CONFIRM,role)));
-    when(registry.active()).thenReturn(Optional.of(new AuthorizationPolicyRegistry.ActiveBundle(site,1,Instant.now())));
+    when(registry.active()).thenReturn(Optional.of(new AuthorizationPolicyRegistry.ActiveBundle(site,1,now)));
     when(registry.load(site,1)).thenAnswer(i->policy);
     when(registry.authorizeActive(any(),any(),anyString(),anyString(),any())).thenAnswer(i->
         AuthorizationPolicy.evaluate(policy,i.getArgument(0),i.getArgument(1),i.getArgument(2),i.getArgument(3),i.getArgument(4)));
     restart();
-    var seen=Instant.now().minusSeconds(10);
+    var seen=now.minusSeconds(10);
     proposal=json.createObjectNode().put("contract","ouf.update-notice.v1").put("tenantId",tenant)
         .put("installationRef",site).put("noticeId",notice).put("dedupKey",plan).put("revision",1)
         .put("componentRef",id()).put("state","READY_FOR_REVIEW").put("type","SECURITY_PATCH")
@@ -114,7 +117,7 @@ class UpdateWorkflowRuntimeTest {
       assertThatThrownBy(()->transaction(()->reviews.decide(denied,challenge,approve()))).isInstanceOf(DomainFailure.class);
     }
     var original=policy;
-    policy=new PolicyBundle(site,2,Instant.now(),policy.capabilities(),List.of(grant(READ,reader)));
+    policy=new PolicyBundle(site,2,now,policy.capabilities(),List.of(grant(READ,reader)));
     assertThatThrownBy(()->transaction(()->reviews.decide(admin,challenge,approve()))).isInstanceOf(DomainFailure.class);
     policy=original;
     for (var stale:List.of(new Decision(1,plan,"APPROVED",id(),null,null,null,null),
@@ -129,20 +132,18 @@ class UpdateWorkflowRuntimeTest {
 
   @Test void expiryExceptionAndFeedback() {
     var challenge=prepare();
-    db.sql("update ouf_onboarding.update_notice set expires_at=now()-interval '9 hours' where challenge=:id")
-        .param("id",challenge).update();
+    now=now.plus(Duration.ofHours(9));
     assertThatThrownBy(()->transaction(()->reviews.decide(admin,challenge,approve()))).isInstanceOf(DomainFailure.class);
     var fresh=prepare();
     String stamp=approve().proposalHash();
-    for (var invalid:List.of(new Decision(1,stamp,"EXCEPTED",id(),null," ",id(),Instant.now().plusSeconds(10)),
+    for (var invalid:List.of(new Decision(1,stamp,"EXCEPTED",id(),null," ",id(),now.plusSeconds(10)),
         new Decision(1,stamp,"EXCEPTED",id(),null,id(),id(),null))) {
       assertThatThrownBy(()->transaction(()->reviews.decide(admin,fresh,invalid))).isInstanceOf(DomainFailure.class);
     }
-    var exception=new Decision(1,stamp,"EXCEPTED",id(),null,id(),id(),Instant.now().plusSeconds(120));
+    var exception=new Decision(1,stamp,"EXCEPTED",id(),null,id(),id(),now.plusSeconds(120));
     transaction(()->reviews.decide(admin,fresh,exception));
     assertThat(state()).isEqualTo("EXCEPTED");
-    db.sql("update ouf_onboarding.update_notice set expires_at=now()-interval '1 hour' where challenge=:id")
-        .param("id",fresh).update();
+    now=now.plus(Duration.ofHours(1));
     restart();
     var renewed=prepare();
     var change=new Decision(1,stamp,"CHANGES_REQUESTED",id(),Map.of("compatibility","Verificare"),null,null,null);
@@ -189,12 +190,15 @@ class UpdateWorkflowRuntimeTest {
     restart();
     assertThat(transaction(()->releases.outbox(worker)).getFirst().path("delivery").asText()).isEqualTo("RESERVED");
     assertThat(release("reserve",binding)).isEqualTo(Map.of("reserved",false));
-    binding.put("releaseRunRef","123");
+    // run_ref is globally unique, even across repeated runs against the same database.
+    var seq=store.sql("select min(seq) from ouf_onboarding.update_history where "+UpdateNoticeService.SCOPE+
+        " and notice_id=:id").param("id",notice).query(Long.class).single();
+    binding.put("releaseRunRef","9"+seq);
     release("run",binding);
     binding.put("releasePlanHash",plan).put("deployCommit",proposal.path("deployCommit").asText())
         .put("decisionRef",result.get("decisionRef").asText());
     var original=policy;
-    policy=new PolicyBundle(site,2,Instant.now(),policy.capabilities(),List.of(grant(READ,reader)));
+    policy=new PolicyBundle(site,2,now,policy.capabilities(),List.of(grant(READ,reader)));
     assertThatThrownBy(()->release("consume",binding)).isInstanceOf(DomainFailure.class);
     policy=original;
     assertThat(((JsonNode)release("authorize",binding)).has("mandate")).isFalse();
@@ -214,15 +218,12 @@ class UpdateWorkflowRuntimeTest {
   @Test void lostDispatchRequiresNegativeEvidenceAndHasFiniteBudget() {
     var challenge=prepare();
     var decision=approve();
-    var result=transaction(()->reviews.decide(admin,challenge,decision));
+    transaction(()->reviews.decide(admin,challenge,decision));
     var binding=json.createObjectNode().put("key",digest(List.of(notice,1),hash)).put("proposalHash",decision.proposalHash());
     for (int attempt=1;attempt<=2;attempt++) {
       assertThat(release("reserve",binding)).isEqualTo(Map.of("reserved",true));
       assertThat(release("unobserved",binding)).isEqualTo(Map.of("delivery","WAIT"));
-      db.sql("""
-          update ouf_onboarding.update_release_outbox set reconcile_after=now()-interval '6 hours'
-          where decision_ref=:d
-          """).param("d",UUID.fromString(result.get("decisionRef").asText())).update();
+      now=now.plus(Duration.ofMinutes(7));
       restart();
       assertThat(release("reserve",binding)).isEqualTo(Map.of("reserved",false));
       assertThat(release("unobserved",binding)).isEqualTo(Map.of("delivery",attempt==1?"RECONCILED":"EXHAUSTED"));
@@ -230,6 +231,18 @@ class UpdateWorkflowRuntimeTest {
     restart();
     assertThat(state()).isEqualTo("BLOCKED");
     assertThat(transaction(()->releases.outbox(worker))).isEmpty();
+  }
+
+  @Test void revisionUsesPostgresPrecisionAndRejectsOlderObservations() {
+    var seen=time(proposal,"lastSeenAt");
+    assertThat(transaction(()->store.get(notice).seen())).isEqualTo(seen.plusNanos(100));
+    proposal.put("revision",2);
+    publish();
+    proposal.put("lastSeenAt",seen.plusSeconds(1).toString());
+    publish();
+    proposal.put("revision",3).put("lastSeenAt",seen.toString());
+    assertThatThrownBy(this::publish).isInstanceOfSatisfying(DomainFailure.class,
+        failure->assertThat(failure.code()).isEqualTo("UPDATE_STALE"));
   }
 
   @Test void deploymentDigestDeadlinesDedupAndHistoryOnly() {
