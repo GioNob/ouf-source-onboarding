@@ -8,6 +8,19 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 class RowModelApiTest {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints={401,403})
+  void denialPreservesRetryAfter(int status) {
+    var api=new RowModelApi(mock(PermissionDelegationVerifier.class),mock(RowModelService.class));
+    var denied=new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+        org.springframework.http.HttpStatus.valueOf(status),"SOURCE_ADMISSION_DENIED","Accesso negato",
+        java.util.Map.of("retryAfter",73L,"retryable",true,"reason","CATALOG_READ_DENIED"));
+    var reply=api.failure(denied);
+    assertThat(reply.getStatusCode().value()).isEqualTo(status);
+    assertThat(reply.getHeaders().getFirst("Retry-After")).isEqualTo("73");
+    assertThat(((java.util.Map<?,?>)reply.getBody()).get("reason")).isEqualTo("CATALOG_READ_DENIED");
+  }
+
   @Test void sourceSharesThePrivatePinBoundary() throws Exception {
     var api=new RowModelApi(mock(PermissionDelegationVerifier.class),mock(RowModelService.class));
     var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(api).build();

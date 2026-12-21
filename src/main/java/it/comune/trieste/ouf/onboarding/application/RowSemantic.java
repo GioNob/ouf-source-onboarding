@@ -268,7 +268,20 @@ class RowSemantic {
       if (beforeDispatch!=null) beforeDispatch.run();
       boolean preliminary=body!=null && body.has("extensions") && (url.equals(codelistUrl) || url.equals(firstLotUrl));
       return recovery.fetch(tenant,preliminary?dependency(owner,url):"row-model:"+owner,resource,() -> send(request,mtls,terms));
-    } catch (SourceApiFetchPort.Failure invalid) { throw unavailable(); }
+    } catch (SourceApiFetchPort.Failure failure) { throw translated(failure,capability); }
+  }
+
+  static RuntimeException translated(SourceApiFetchPort.Failure failure,String capability) {
+    if(!"SOURCE_ADMISSION_DENIED".equals(failure.code())) return unavailable();
+    var status=failure.httpStatus()==401?HttpStatus.UNAUTHORIZED:HttpStatus.FORBIDDEN;
+    var details=new HashMap<String,Object>();
+    details.put("reason",failure.reason()!=null && failure.reason().matches("[A-Z][A-Z0-9_]{1,63}")
+        ?failure.reason():status==HttpStatus.UNAUTHORIZED?"AUTHENTICATION_REQUIRED":"PERMISSION_DENIED");
+    details.put("capability",capability);
+    details.put("retryable",true);
+    if(failure.retryAfter()!=null) details.put("retryAfter",failure.retryAfter().toSeconds());
+    return new it.comune.trieste.ouf.onboarding.domain.DomainFailure(status,failure.code(),
+        "Accesso negato per "+capability,details);
   }
 
   private ObjectNode send(HttpRequest request,boolean mtls,boolean terms) {
@@ -285,7 +298,8 @@ class RowSemantic {
           throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(Math.max(0,after)));
         }
         // Semantic names the next check when it knows it. None of these codes proves that a person has refused.
-        if (status==401 || status==403) throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",asked(response));
+        if (status==401 || status==403) throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",asked(response),
+            denialReason(in),null,null,status);
         if (status==409) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
         boolean missingTerm=terms && status==422;
         if (!missingTerm) {
@@ -313,6 +327,26 @@ class RowSemantic {
       Thread.currentThread().interrupt();
       throw invalid();
     } catch (IOException | IllegalArgumentException malformed) { throw invalid(); }
+  }
+
+  // Only a symbolic error code crosses the boundary. An empty, stalled or malformed
+  // error body cannot turn the HTTP denial into an availability error.
+  private static String denialReason(java.io.InputStream in) {
+    var timer=java.util.concurrent.CompletableFuture.runAsync(()->{
+      try { in.close(); } catch(IOException ignored) {}
+    },java.util.concurrent.CompletableFuture.delayedExecutor(2,java.util.concurrent.TimeUnit.SECONDS));
+    try {
+      byte[] bytes=in.readNBytes(4097);
+      if(bytes.length==0 || bytes.length>4096) return null;
+      var error=parse(bytes);
+      for(String key:List.of("reason","reasonCode","code")) {
+        String code=error.path(key).asText("");
+        if(code.matches("[A-Z][A-Z0-9_]{1,63}")) return code;
+      }
+    } catch(IOException | IllegalArgumentException ignored) {
+      // The status and Retry-After are still authoritative.
+    } finally { timer.cancel(false); }
+    return null;
   }
 
   static Duration asked(HttpResponse<?> response) {

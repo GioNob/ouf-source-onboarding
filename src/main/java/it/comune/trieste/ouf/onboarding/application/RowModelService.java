@@ -363,7 +363,14 @@ public class RowModelService {
     var attributes=RowV2.is(e.material())?Map.of("analysisId",scope.analysisId().toString(),"sourceRef",e.sourceId())
         :Map.of("analysisId",scope.analysisId().toString());
     var resource=new ResourceContext("source",e.sourceId(),p.tenantId(),null,attributes);
-    if (!policy.authorizeActive(p,resource,capability,"COMMAND",Instant.now()).allowed()) throw new SecurityException();
+    if (!policy.authorizeActive(p,resource,capability,"COMMAND",Instant.now()).allowed()) {
+      if(INVALIDATE.equals(capability)) throw noticeDenied();
+      throw new SecurityException();
+    }
+  }
+
+  private static RuntimeException noticeDenied() {
+    return RowSemantic.translated(new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null,"PERMISSION_DENIED",null,null,403),INVALIDATE);
   }
 
   public Event attest(PrincipalContext p,Scope scope,int version,JsonNode body) {
@@ -407,6 +414,9 @@ public class RowModelService {
   }
 
   public void catalogChanged(PrincipalContext p,ObjectNode body) {
+    if(p.actorType()==PrincipalContext.ActorType.SERVICE && !semanticClient.isBlank()
+        && semanticClient.equals(p.servicePrincipalId()) && !p.scopes().contains(INVALIDATE))
+      throw noticeDenied();
     service(p,INVALIDATE);
     if (csv!=null && !p.scopes().equals(Set.of(INVALIDATE))) throw new SecurityException();
     var event=body.path("eventId");

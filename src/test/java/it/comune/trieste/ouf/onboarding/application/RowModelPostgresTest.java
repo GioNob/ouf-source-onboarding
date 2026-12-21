@@ -363,6 +363,22 @@ class RowModelPostgresTest {
     var notice=JSON.createObjectNode().put("eventId",UUID.randomUUID().toString()).put("generation",2);
     notice.set("catalog",model.get("catalog"));
     assertThatThrownBy(() -> service.catalogChanged(bad,notice)).isInstanceOf(SecurityException.class);
+    // THS 7 absent, correct identity. No ACK and no invalidation.
+    var withoutNotice=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"verifier","acr","issuer","audience",
+        Set.of(RowModelService.ATTEST));
+    assertThatThrownBy(()->service.catalogChanged(withoutNotice,notice)).isInstanceOfSatisfying(DomainFailure.class,f->{
+      assertThat(f.status().value()).isEqualTo(403);
+      assertThat(f.properties()).containsEntry("capability",RowModelService.INVALIDATE);
+    });
+    // THS 7 restored, THS 2 absent. The same notice must still be deliverable.
+    var denied=RowSemantic.translated(new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",
+        java.time.Duration.ofSeconds(73),"PERMISSION_DENIED",null,null,403),RowSemantic.READ);
+    when(semantic.catalog(tenant)).thenThrow(denied).thenReturn(newRelease);
+    assertThatThrownBy(()->service.catalogChanged(worker,notice)).isInstanceOfSatisfying(DomainFailure.class,f->{
+      assertThat(f.status().value()).isEqualTo(403);
+      assertThat(f.properties()).containsEntry("retryAfter",73L).containsEntry("capability",RowSemantic.READ);
+    });
+    assertThat(archive.read(tenant,scope,null).version()).isEqualTo(8);
     service.catalogChanged(worker,notice);
     service.catalogChanged(worker,notice);
     assertThat(service.row(user,scope,query)).containsEntry("state","INVALIDATED").containsEntry("version",9)

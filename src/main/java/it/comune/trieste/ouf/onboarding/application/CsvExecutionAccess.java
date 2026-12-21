@@ -88,7 +88,12 @@ public class CsvExecutionAccess {
         .param("t",tenant).param("s",source).query(UUID.class).optional().orElseThrow(SecurityException::new);
     var rows=db.sql("""
         select x.*,o.artifact,o.outcome_hash,p.staging_ref,p.profile_id,a.content_hash,c.configuration_hash,d.decision_id,
-               pub.bundle::text live_bundle
+               pub.bundle::text live_bundle,
+               (x.reissue is not null or x.proof_generation=0 and x.started_at+interval '24 hours'<=clock_timestamp()
+                 or (x.facts::jsonb->>'expiresAt')::timestamptz<=clock_timestamp()
+                 or (x.proofs::jsonb#>>'{items,0,expiresAt}')::timestamptz<=clock_timestamp()
+                 or (x.proofs::jsonb#>>'{items,1,expiresAt}')::timestamptz<=clock_timestamp()
+                 or (x.pair::jsonb#>>'{grant,expiresAt}')::timestamptz<=clock_timestamp()) refreshing
         from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
         join ouf_onboarding.source s on s.source_id=p.source_id and s.status<>'DISABLED'
           and s.owner_ref=p.subject_id and s.metadata->>'managedTenantId'=p.tenant_id
@@ -106,9 +111,10 @@ public class CsvExecutionAccess {
         left join ouf_onboarding.published_configuration pub on pub.publication_id=x.publication_id
           and pub.source_id=p.source_id and pub.onboarding_version_id=x.practice_id and pub.active
         where p.source_id=:s and p.tenant_id=:t and coalesce(x.routes_binding,:b)=:b and x.incident is null
-          and x.started_at+interval '24 hours'>clock_timestamp()
-          and (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp()
-          and (x.pair is null or (x.pair::jsonb#>>'{grant,expiresAt}')::timestamptz>clock_timestamp())
+          and (d.consent_until is null or d.consent_until>clock_timestamp())
+          and (x.phase in ('PUBLISHED','INSTALLING','INSTALLED','EXECUTING','PROMOTING')
+            or (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp()
+              and (x.pair is null or (x.pair::jsonb#>>'{grant,expiresAt}')::timestamptz>clock_timestamp()))
           and ((not :published and v.state='DRAFT' and x.phase in ('PREFLIGHT','CHECKING'))
             or (v.state='ACTIVE' and v.configuration_hash=d.target_hash and pub.active and exists(
               select from ouf_onboarding.row_mapping_bundle b where b.publication_id=x.publication_id
@@ -139,8 +145,11 @@ public class CsvExecutionAccess {
         && row.get("profile_id").toString().equals(check.at("/asset/unitProfileRef/profileId").textValue())
         && (row.get("live_bundle")==null || document(row,"live_bundle").equals(check.get("publication"))));
     verifyCandidate(check,facts,staging);
+    if(Boolean.TRUE.equals(row.get("refreshing")) &&
+        !(CANDIDATE.equals(capability) && row.get("reissue")!=null && instant(facts,"expiresAt").isAfter(Instant.now())))
+      throw RowCsvExecution.pending();
     ObjectNode pair=null;
-    if(row.get("pair")!=null) {
+    if(row.get("pair")!=null && row.get("reissue")==null) {
       pair=document(row,"pair");
       verifyPair(row,check,facts,pair);
     }
@@ -194,7 +203,8 @@ public class CsvExecutionAccess {
     // Also without a new policy a grant may end, or a denial begin: both readers must be allowed at this instant.
     String tenant=text(facts.get("scope"),"tenant"),source=text(facts.get("scope"),"sourceId");
     for(String client:List.of(reader,udp)) policies.csvRead(tenant,source,ref,client);
-    var votes=db.sql("select producer,decision from ouf_onboarding.csv_assent where practice_id=:p")
+    var votes=db.sql("select producer,decision from ouf_onboarding.csv_assent where practice_id=:p and proof_generation=:generation")
+        .param("generation",row.get("proof_generation"))
         .param("p",row.get("practice_id")).query().listOfRows();
     allow(votes.size()==2);
     for(var vote:votes) {

@@ -118,6 +118,17 @@ final class RowDelivery {
 
   // Includes the rows stopped by the previous version. The next attempt asks the recipient before sending.
   // A renewal is opened again also when it is no longer valid: until its outcome is known no other can follow.
+  private String unresolvedCsv() {
+    String events=lot?"row_lot_command":"row_control_event";
+    return """
+        (d.absent_at is null and d.reason is distinct from 'INVALID' and exists(
+          select from ouf_onboarding.%s j join ouf_onboarding.row_mapping_bundle b using(bundle_ref)
+          join ouf_onboarding.csv_execution x on x.publication_id=b.publication_id
+          where j.event_id=d.event_id and x.reissue is not null and x.incident is null
+            and j.fresh_until<=clock_timestamp() and %s))
+        """.formatted(events,lot?"j.operation='INSTALL'":"j.allowed and not j.renewal");
+  }
+
   private void reopen() {
     var last=reopened.get();
     long now=System.nanoTime();
@@ -126,7 +137,7 @@ final class RowDelivery {
         update {queue} d set state='PAUSED',reason='LOOKUP_REQUIRED',first_at=clock_timestamp(),absent_at=null,
           due_at=greatest(due_at,clock_timestamp())
         where state in ('BLOCKED','EXHAUSTED') and (%s (reason is distinct from 'INVALID' or %s) and %s)
-        """.formatted(lot?"":"d.absent_at is null and "+RENEWAL+" or",REVOCATION,valid()));
+        """.formatted(unresolvedCsv()+" or "+(lot?"":"d.absent_at is null and "+RENEWAL+" or"),REVOCATION,valid()));
     if (lot) statement.param("reader",reader);
     statement.update();
   }
@@ -141,7 +152,8 @@ final class RowDelivery {
           order by
         """:"""
             and (d.recipient<>'INGESTION_RUNTIME' or e.operation<>'PUBLISH' or not exists(
-              select from ouf_onboarding.csv_publish_wait where publication_id=e.event_id))
+              select from ouf_onboarding.csv_publish_wait w join ouf_onboarding.row_mapping_bundle b using(publication_id)
+              where b.bundle_ref=e.bundle_ref and e.fresh_until>clock_timestamp()))
             and (e.operation='WITHDRAW' or (e.config_revision is not null and e.withdrawal_head is not null
                  and e.fresh_until is not null))
             and (e.sequence=1 or (not e.allowed and e.operation<>'WITHDRAW')
@@ -151,7 +163,9 @@ final class RowDelivery {
                 join ouf_onboarding.row_control_delivery a using(event_id)
                 where (p.tenant_id,p.source_id,p.producer,p.stream,p.sequence)=
                       (e.tenant_id,e.source_id,e.producer,e.stream,e.sequence-1)
-                  and a.recipient=d.recipient and (a.state='ACK' or p.renewal and a.absent_at is not null)))
+                  and a.recipient=d.recipient and (a.state='ACK' or a.absent_at is not null and (p.renewal
+                    or exists(select from ouf_onboarding.csv_execution x join ouf_onboarding.row_mapping_bundle b using(publication_id)
+                      where b.bundle_ref=e.bundle_ref and x.proof_generation>0 and x.incident is null)))))
           order by (e.operation='WITHDRAW') desc,e.allowed,e.closing desc,
         """;
     String source=lot?"ouf_onboarding.row_lot_command":"ouf_onboarding.row_control_event";
@@ -187,7 +201,7 @@ final class RowDelivery {
         where recipient=:recipient and state in ('READY','SENDING','PAUSED')
           and (state<>'SENDING' or due_at<=clock_timestamp())
           and (attempts>=128 or first_at+interval '24 hours'<=clock_timestamp()) and not\s"""+valid()
-        +(lot?"":" and not "+RENEWAL))
+        +" and not "+unresolvedCsv()+(lot?"":" and not "+RENEWAL))
         .param("recipient",recipient);
     if (lot) expired.param("reader",reader);
     expired.update();

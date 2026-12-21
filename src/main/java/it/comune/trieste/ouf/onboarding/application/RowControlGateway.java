@@ -195,7 +195,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         where p.tenant_id=:t and p.source_id=:s and x.incident is null and coalesce(x.routes_binding,:b)=:b
           and v.state in ('DRAFT','ACTIVE')
           and (x.phase<>'BLOCKED' or (x.receipt_id is not null and :closing))
-          and (x.phase='PROMOTING' and :head
+          and (x.reissue is not null and :technical and (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp()
+            or x.phase='PROMOTING' and :head
             or (x.pair is null or (x.pair::jsonb->'grant'->>'expiresAt')::timestamptz>clock_timestamp())
               and (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp())
           and ouf_onboarding.row_withdrawal_head(:t,:s)=0
@@ -205,6 +206,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         """).param("t",key.tenant).param("s",key.source).param("b",binding)
         .param("closing",Set.of("INSTALLED","HEAD").contains(key.operation))
         // After the receipt, reading the result stays possible beyond the authorized day.
+        .param("technical",Set.of("PREFLIGHT","CHECK","PUBLISH","MAPPING_READ","INSTALLED","HEAD").contains(key.operation))
         .param("head","HEAD".equals(key.operation))
         .query(String.class).optional().orElseThrow(SecurityException::new);
     checkPayload(key,payload,parse(frozen.getBytes(StandardCharsets.UTF_8)));

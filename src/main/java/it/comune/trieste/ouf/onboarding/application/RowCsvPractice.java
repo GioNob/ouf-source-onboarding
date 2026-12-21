@@ -669,7 +669,8 @@ public class RowCsvPractice {
     if (failure instanceof RowDelivery.Transient pending) return Duration.ofSeconds(pending.retryAfter);
     if (failure instanceof SourceApiFetchPort.Failure f && (f.transientFailure() || f.retryAfter()!=null))
       return Objects.requireNonNullElse(f.retryAfter(),Duration.ZERO);
-    if (failure instanceof DomainFailure f && f.status().value()==503 && Boolean.TRUE.equals(f.properties().get("retryable"))) {
+    if (failure instanceof DomainFailure f && (f.status().value()==503 || "SOURCE_ADMISSION_DENIED".equals(f.code()))
+        && Boolean.TRUE.equals(f.properties().get("retryable"))) {
       var delay=f.properties().getOrDefault("retryAfter",0);
       if (delay instanceof Number n && n.longValue()>=0) return Duration.ofSeconds(n.longValue());
     }
@@ -1076,6 +1077,7 @@ public class RowCsvPractice {
             join ouf_onboarding.approval_decision d using(challenge_id)
             join ouf_onboarding.onboarding_version v on v.onboarding_version_id=x.practice_id
             where x.practice_id=:p and x.challenge_id=:c and d.decision='APPROVE'
+              and (d.consent_until is null or d.consent_until>clock_timestamp())
               and d.onboarding_version_id=x.practice_id and d.actor_subject=:owner
               and d.config_revision=:rev and d.target_hash=:hash and v.state in ('DRAFT','ACTIVE')
               and (x.candidate is null or (x.candidate::jsonb#>>'{mapping,authorityPolicyRef}')=:policy))

@@ -483,7 +483,10 @@ public class AuthorizationPolicyRegistry {
                 and c.stream=jsonb_build_array('MAPPING_READ',b.bundle_ref,cast(:reader as text))::text
                 order by c.sequence desc limit 1) prev on true
             where b.bundle_ref=:ref and b.source_id=:s and b.tenant_id=:t
-              and (prev.event_id is null or prev.allowed and not prev.renewal and prev.grant_ref=:grant and prev.grant_revision<:revision
+              and (prev.event_id is null or prev.allowed and not prev.renewal and prev.grant_ref=:grant
+                and (prev.grant_revision<:revision or (:csv and prev.grant_revision=:revision
+                  and prev.fresh_until<=clock_timestamp() and exists(select from ouf_onboarding.csv_execution x
+                    where x.publication_id=b.publication_id and x.reissue='READERS' and x.incident is null)))
                 and not (:csv and exists(select from ouf_onboarding.row_live_decision l where l.event_id=prev.event_id)))
             """).param("id",auditId).param("reader",principal.servicePrincipalId()).param("decision",decision.decisionRef())
             .param("at",Timestamp.from(now)).param("expiry",Timestamp.from(proof.expiresAt()))

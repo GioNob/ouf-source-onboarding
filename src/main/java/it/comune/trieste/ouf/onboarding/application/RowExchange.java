@@ -155,7 +155,7 @@ public class RowExchange {
         && mapping.at("/model/approval/receiptRef").equals(evidence.get("receiptRef"))
         && evidence.get("receiptRef").equals(evidence.at("/thsApproval/receiptRef")),"ROW_INTEGRITY");
     var asset=db.sql("""
-        select payload::jsonb->'asset' from ouf_onboarding.row_lot_command where operation='INSTALL' and scope_hash=:h and payload::jsonb->'candidate'->'asset' is not null
+        select distinct payload::jsonb->'asset' from ouf_onboarding.row_lot_command where operation='INSTALL' and scope_hash=:h and payload::jsonb->'candidate'->'asset' is not null
         """).param("h",hash(mapping.get("scope")).substring(7)).query((r,i)->parse(r.getString(1).getBytes(StandardCharsets.UTF_8))).optional();
     var candidate=checkedCandidate(document(row,"publication"),mapping,evidence,(String)row.get("candidate_hash"),asset.orElse(null));
     var proofs=evidence.required("attestations");
