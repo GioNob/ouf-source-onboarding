@@ -1,5 +1,6 @@
 """Verify the pinned Onboarding release asset and return its loaded Docker image ID."""
-import hashlib
+from predecessor_asset import (REPO, download_artifact, download_asset, release_info,
+                               require, sha256)
 import json
 import os
 from pathlib import Path
@@ -15,18 +16,14 @@ def output(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def require(condition, message):
-    if not condition:
-        raise SystemExit(message)
-
-
-def sha256(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+def acquire_bundle(release, run, bundle, expected):
+    if not download_asset(release_info(release), bundle):
+        download_artifact(run, bundle)
+    require(sha256(bundle) == expected, "Governed ZIP checksum mismatch")
 
 
 def load_predecessor(work):
-    repository = "GioNob/ouf-source-onboarding"
+    repository = REPO
     commit = os.environ["PREDECESSOR_COMMIT"]
     run = os.environ["PREDECESSOR_RUN"]
     release = os.environ["PREDECESSOR_RELEASE"]
@@ -35,10 +32,7 @@ def load_predecessor(work):
 
     asset = f"source-onboarding-governed-image-{run}.zip"
     bundle = work / asset
-    subprocess.run(["gh", "release", "download", release, "--repo", repository,
-                    "--pattern", asset, "--dir", work], check=True, stdout=sys.stderr)
-    require(sha256(bundle) == os.environ["PREDECESSOR_ZIP_SHA256"],
-            "Governed release ZIP checksum mismatch")
+    acquire_bundle(release, run, bundle, os.environ["PREDECESSOR_ZIP_SHA256"])
 
     archive = work / "image.tar.gz"
     with ZipFile(bundle) as files:
