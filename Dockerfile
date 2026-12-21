@@ -2,6 +2,10 @@ FROM maven:3.9.11-eclipse-temurin-21 AS build
 WORKDIR /build
 COPY pom.xml .
 COPY src src
+COPY contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json contracts/ouf.row-model.v1/
+COPY contracts/ouf.row-model.v2/*.schema.json contracts/ouf.row-model.v2/
+COPY contracts/contract-next-step-v1.json contracts/
+COPY contracts/ouf-value-types-v1.json contracts/
 COPY catalogue/*-capabilities.json catalogue/
 COPY authorization-sdk authorization-sdk
 ARG MAVEN_OPTS
@@ -27,6 +31,10 @@ RUN sed -i -E 's#http://(archive|security)\.ubuntu\.com/#https://\1.ubuntu.com/#
  && rm -rf /var/lib/apt/lists/*
 # Java is the sole entrypoint; the base-image Pebble Go supervisor is unused.
 RUN rm -f /usr/bin/pebble
+# Read-only view of the kernel clock discipline, used by the local analysis mandate.
+RUN apt-get -o Acquire::Retries=0 update --error-on=any \
+ && apt-get install -y --no-install-recommends adjtimex=1.29-12build1 \
+ && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10003 --no-create-home onboarding
 WORKDIR /app
 COPY --from=onboarding-jar /application.jar application.jar
