@@ -71,6 +71,7 @@ public class AuthorizationAdminApi {
   return response(service.create(policy(input),a));
  }
  @GetMapping("/policies/active") ResponseEntity<?> active(HttpServletRequest r){var a=actor(r,false);return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.activePolicy(a));}
+ @GetMapping("/policies/active/grant-expiry") ResponseEntity<?> grantExpiry(HttpServletRequest r){var a=actor(r,false);return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.activeGrantExpiry(a));}
  @GetMapping("/policies/{id}") ResponseEntity<?> get(@PathVariable UUID id,HttpServletRequest r){var a=actor(r,false);return response(service.get(id,a));}
  @PutMapping(value="/policies/{id}",consumes={MediaType.APPLICATION_JSON_VALUE,"application/*+json"})
  ResponseEntity<?> replace(@PathVariable UUID id,@RequestHeader(value="If-Match",required=false) String etag,@RequestBody byte[] raw,HttpServletRequest r){
