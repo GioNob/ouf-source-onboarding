@@ -4,11 +4,93 @@ import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.*;
 import java.util.*;
+import java.net.URI;
+import java.sql.DriverManager;
+import java.time.*;
+import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
+import org.flywaydb.core.Flyway;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.*;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CodelistRedactionTest {
+  @Test void v82PreservesLegacyProfilesAndProtectsValuesAfterSwitchOff() throws Exception {
+    String url=System.getenv("OUF_ONB_DB_URL"),user=System.getenv("OUF_ONB_DB_USER"),password=System.getenv("OUF_ONB_DB_PASSWORD");
+    URI base=URI.create(url.substring(5));
+    String name="ouf_codelist_"+UUID.randomUUID().toString().replace("-","");
+    String local="jdbc:"+new URI(base.getScheme(),base.getUserInfo(),base.getHost(),base.getPort(),"/"+name,base.getQuery(),null);
+    try(var control=DriverManager.getConnection(url,user,password);var admin=control.createStatement()) {
+      admin.execute("create database "+name);
+      try {
+        var ds=new DriverManagerDataSource(local,user,password);
+        var db=JdbcClient.create(ds);
+        Flyway.configure().dataSource(ds).schemas("ouf_onboarding").target("81").load().migrate();
+        var hashes=new CanonicalHash(JSON);
+        var cursors=new DistinctValuesCursors(JSON,new byte[32],Clock.systemUTC(),Duration.ofMinutes(15));
+        var files=new ManagedFileService(db,JSON,hashes,new ManagedFileProfiler(),
+            new TransactionTemplate(new DataSourceTransactionManager(ds)),null,null,
+            new ManagedPreviewPaging(JSON,hashes,cursors,786432),null,null,null);
+        byte[] csv="code,unused\nprivate,1\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        UUID asset=(UUID)files.registerOwned(null,"object://staging/test",hashes.ofBytes(csv),"text/csv",
+            csv.length,"owner","retention://test","tenant").get("asset_id");
+        db.sql("""
+            insert into ouf_onboarding.file_profile
+              (profile_id,asset_id,version,format,metadata,inferred_schema,candidate_keys,sample_ref)
+            values(gen_random_uuid(),:a,1,'CSV','{}','[]','[]','profile://legacy')
+            """).param("a",asset).update();
+        Flyway.configure().dataSource(ds).schemas("ouf_onboarding").target("82").load().migrate();
+        assertFalse(db.sql("select codelist_protected from ouf_onboarding.file_profile").query(Boolean.class).single());
+
+        ReflectionTestUtils.setField(files,"codelistEnabled",true);
+        UUID id=(UUID)files.profile(asset,csv,"profile://protected").get("profile_id");
+        ReflectionTestUtils.setField(files,"codelistEnabled",false);
+        assertTrue(db.sql("select codelist_protected from ouf_onboarding.file_profile where profile_id=:p")
+            .param("p",id).query(Boolean.class).single());
+        var failure=assertThrows(org.springframework.dao.DataAccessException.class,()->db.sql(
+            "update ouf_onboarding.file_profile set codelist_protected=false where profile_id=:p").param("p",id).update());
+        assertEquals("23001",((java.sql.SQLException)failure.getMostSpecificCause()).getSQLState());
+        for(var page:List.of(files.previewProfile(asset,id,"tenant","owner"),
+            files.previewProfile(asset,id,"tenant","owner",Map.of("status","SUCCEEDED","resultRef",id)),
+            files.previewColumns(asset,id,"tenant","owner",null,0,1,null))) {
+          assertTrue(page.containsKey("columns"));
+          assertFalse(page.containsKey("redactedSample"));
+          assertFalse(page.toString().contains("private"));
+          assertFalse(page.toString().contains("distinctValues"));
+        }
+        assertEquals("ONB_DISTINCT_VALUES_CURSOR_INVALID",assertThrows(DomainFailure.class,
+            ()->files.previewColumns(asset,id,"tenant","owner",null,0,1,"legacy")).code());
+        // A later V80 practice promotes its pinned profile and protects subsequent profiling.
+        UUID practice=UUID.randomUUID();
+        db.sql("""
+            insert into ouf_onboarding.source(source_id,name,source_kind,acquisition_mode,owner_ref)
+            values('csv','CSV','INTERNAL_MANAGED','MANAGED','owner')
+            """).update();
+        db.sql("""
+            insert into ouf_onboarding.onboarding_version(onboarding_version_id,source_id,version,state)
+            values(:p,'csv',1,'DRAFT')
+            """).param("p",practice).update();
+        db.sql("""
+            insert into ouf_onboarding.csv_practice(practice_id,tenant_id,issuer,subject_id,source_id,
+              asset_id,profile_id,staging_ref,source_document,policy_hash,command_key,request_hash)
+            select :p,'tenant','issuer','owner','csv',asset_id,profile_id,'object://staging/test','{}',
+              :hash,gen_random_uuid(),:hash from ouf_onboarding.file_profile where version=1
+            """).param("p",practice).param("hash",hashes.ofBytes(csv)).update();
+        db.sql("""
+            insert into ouf_onboarding.codelist_practice(tenant_id,practice_id,analysis_id,revision,field_name,
+              expected_version,profile,checkpoint,evidence_ref,evidence_hash,receipt_hash,receipt,candidate)
+            values('tenant',:p,gen_random_uuid(),1,'code',1,'ouf.codelist.v1','VERIFIED','ref',:hash,:hash,'{}','{}')
+            """).param("p",practice).param("hash",hashes.ofBytes(csv)).update();
+        files.profile(asset,csv,"profile://repeated");
+        assertTrue(db.sql("select bool_and(codelist_protected) from ouf_onboarding.file_profile").query(Boolean.class).single());
+      } finally { admin.execute("drop database "+name+" with (force)"); }
+    }
+  }
+
   @Test void disabledSwitchCannotExposeRetainedValues() {
     Map<String,Object> cached=Map.of("status","SUCCEEDED","samples",List.of("private"),
         "columns",List.of(Map.of("name","field","distinctValues",List.of("private"),

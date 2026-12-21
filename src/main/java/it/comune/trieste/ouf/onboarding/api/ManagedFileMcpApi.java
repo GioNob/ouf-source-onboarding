@@ -106,36 +106,42 @@ public class ManagedFileMcpApi {
     try{
       JsonNode selection=json.readTree(raw).required("Arguments");
       String view=selection.path("view").textValue();
-      if (selection.has("distinctValuesCursor"))
+      if (codelist && selection.has("distinctValuesCursor"))
         throw new DomainFailure(HttpStatus.BAD_REQUEST,"ONB_DISTINCT_VALUES_CURSOR_INVALID","Invalid distinct values cursor query");
-      if ("GEOMETRY".equals(view))
+      if (codelist && "GEOMETRY".equals(view))
         throw new IllegalArgumentException("Invalid preview view");
-      if ("UNITS".equals(view) || "UNIT".equals(view)) {
+      if ("UNITS".equals(view) || "UNIT".equals(view) || "GEOMETRY".equals(view)) {
         var allowed=switch(view) {
           case "UNITS" -> Set.of("view","assetId","profileId","offset","limit");
-          default -> Set.of("view","assetId","profileId","unitRef","offset","limit");
+          case "GEOMETRY" -> Set.of("view","assetId","profileId","unitRef","limit");
+          default -> Set.of("view","assetId","profileId","unitRef","offset","limit","distinctValuesCursor");
         };
         for(var names=selection.fieldNames();names.hasNext();)if(!allowed.contains(names.next()))throw new IllegalArgumentException("Invalid unit argument");
         UUID profile=canonicalId(selection.required("profileId"));
         UUID asset=selection.has("assetId")?canonicalId(selection.get("assetId")):null;
-        String ref=selection.path("unitRef").textValue();
-        if ("UNIT".equals(view) && (ref==null || !ref.matches("(table|sheet|layer|collection):(0|[1-9][0-9]{0,3})")))
+        String ref=selection.path("unitRef").textValue(), continuation=selection.path("distinctValuesCursor").textValue();
+        if ("UNIT".equals(view) && (ref==null || !ref.matches("(table|sheet|layer|collection):(0|[1-9][0-9]{0,3})"))
+            || selection.has("distinctValuesCursor") && (continuation==null || continuation.isEmpty()))
           throw new IllegalArgumentException("Invalid unit selection");
         var page=files.mcpUnitView(asset,profile,caller.principal(),view,ref,selection.has("offset")?pageInteger(selection,"offset",0):null,
-            selection.has("limit")?pageInteger(selection,"limit",0):null);
+            selection.has("limit")?pageInteger(selection,"limit",0):null,continuation);
+        if("GEOMETRY".equals(view)) return page;
         return ManagedMcpObservation.preview(page,State.PROFILE_COLUMNS,Reason.COLUMN_PAGE,codelist);
       }
       boolean columnsView="COLUMNS".equals(selection.path("view").textValue());
       boolean exactProfile=selection.path("assetId").isTextual()&&selection.path("profileId").isTextual();
+      String cursor=selection.path("distinctValuesCursor").textValue();
+      if(selection.has("distinctValuesCursor")&&(!columnsView||!exactProfile||cursor==null||cursor.isEmpty()||selection.size()!=4))
+        throw new DomainFailure(HttpStatus.BAD_REQUEST,"ONB_DISTINCT_VALUES_CURSOR_INVALID","Invalid distinct values cursor query");
       if(columnsView){
-        Set<String> allowed=Set.of("view","assetId","profileId","offset","limit","layer");
+        Set<String> allowed=Set.of("view","assetId","profileId","offset","limit","layer","distinctValuesCursor");
         for(var keys=selection.fieldNames();keys.hasNext();)if(!allowed.contains(keys.next()))throw new IllegalArgumentException("invalid column page query");
         if(!exactProfile)throw new IllegalArgumentException("exact asset and profile required");
         String layer=selection.path("layer").textValue();
         if(selection.has("layer")&&(layer==null||layer.isEmpty()))throw new IllegalArgumentException("exact profile layer required");
         int offset=pageInteger(selection,"offset",0),limit=pageInteger(selection,"limit",ManagedFileLimits.COLUMN_PAGE_SIZE);
         UUID asset=UUID.fromString(selection.get("assetId").asText()),profile=UUID.fromString(selection.get("profileId").asText());
-        return ManagedMcpObservation.preview(files.previewColumns(asset,profile,tenant,owner,layer,offset,limit,null),
+        return ManagedMcpObservation.preview(files.previewColumns(asset,profile,tenant,owner,layer,offset,limit,cursor),
             State.PROFILE_COLUMNS,Reason.COLUMN_PAGE,codelist);
       }
       if(selection.has("view")){

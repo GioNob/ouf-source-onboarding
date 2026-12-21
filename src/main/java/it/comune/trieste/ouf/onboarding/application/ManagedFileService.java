@@ -227,11 +227,18 @@ public class ManagedFileService {
       UUID profileId=UUID.randomUUID();
       db.sql("""
           insert into ouf_onboarding.file_profile
-            (profile_id,asset_id,version,format,metadata,inferred_schema,candidate_keys,sample_ref,redacted_sample,distinct_cell_values)
-          values(:i,:a,:v,:f,cast(:m as jsonb),cast(:s as jsonb),cast(:k as jsonb),:r,cast(:q as jsonb),:d)
+            (profile_id,asset_id,version,format,metadata,inferred_schema,candidate_keys,sample_ref,redacted_sample,distinct_cell_values,codelist_protected)
+          values(:i,:a,:v,:f,cast(:m as jsonb),cast(:s as jsonb),cast(:k as jsonb),:r,cast(:q as jsonb),:d,
+            :enabled or exists (
+              select 1 from ouf_onboarding.csv_practice p where p.asset_id=:a and (
+                exists (select 1 from ouf_onboarding.codelist_practice c
+                        where c.tenant_id=p.tenant_id and c.practice_id=p.practice_id)
+                or exists (select 1 from ouf_onboarding.codelist_preliminary c
+                           where c.tenant_id=p.tenant_id and c.practice_id=p.practice_id and c.basis='CSV_FILE'))))
           """).param("i",profileId).param("a",assetId).param("v",version).param("f",result.format())
           .param("m",result.metadata()).param("s",result.columns()).param("k",result.candidateKeys())
-          .param("r",sampleRef).param("q",result.sample()).param("d",result.distinct()).update();
+          .param("r",sampleRef).param("q",result.sample()).param("d",result.distinct())
+          .param("enabled",codelistEnabled).update();
       db.sql("update ouf_onboarding.managed_file_asset set status='PROFILED' where asset_id=:a and status in ('STAGED','PROFILED')")
           .param("a",assetId).update();
       return fileProfile(assetId,profileId);
@@ -441,13 +448,23 @@ public class ManagedFileService {
 
   public boolean codelistEnabled() { return codelistEnabled; }
 
+  private boolean mcpValuesAllowed(UUID asset,UUID profile) {
+    return !codelistEnabled && db.sql("""
+        select not codelist_protected from ouf_onboarding.file_profile
+        where asset_id=:a and profile_id=:p
+        """).param("a",asset).param("p",profile).query(Boolean.class).optional().orElse(false);
+  }
+
   /** Fit the profile against the actual response envelope, including a job summary when supplied. */
   public Map<String,Object> previewProfile(UUID assetId,UUID profileId,String tenant,String subject,Map<String,Object> job){
     var file=fileProfile(assetId,profileId);
     Map<String,Object> retained=preview(assetId,profileId,file);
     var envelope=job==null?retained:new LinkedHashMap<>(job);
     envelope.put("unitSummary",new SourceUnitProfiles(file,hashes).summary());
-    return previewPaging.profile(retained,job==null?null:envelope,Map.of(),tenant,subject);
+    boolean allowed=mcpValuesAllowed(assetId,profileId) && tenantOwnerProven(assetId,tenant,subject);
+    var page=previewPaging.profile(retained,job==null?null:envelope,
+        allowed?distinctCellValues(assetId,profileId):Map.of(),tenant,subject);
+    return ManagedMcpObservation.project(page,allowed);
   }
 
   /** Immutable pages share the retained schema hash and exclude preview sample rows. */
@@ -462,9 +479,11 @@ public class ManagedFileService {
       if(cursor!=null&&"ONB_FILE_PROFILE_NOT_FOUND".equals(failure.code()))throw DistinctValuesCursors.invalid();
       throw failure;
     }
-    if (cursor!=null) throw DistinctValuesCursors.invalid();
-    return previewPaging.columns(retained,Map.of(),
+    boolean allowed=mcpValuesAllowed(assetId,profileId);
+    if (!allowed && cursor!=null) throw DistinctValuesCursors.invalid();
+    var page=previewPaging.columns(retained,allowed?distinctCellValues(assetId,profileId):Map.of(),
         tenant,subject,layer,offset,limit,cursor);
+    return ManagedMcpObservation.project(page,allowed);
   }
   @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.units.multiple-sources-per-asset:false}")
   private boolean multipleSourcesPerAsset;
@@ -518,21 +537,26 @@ public class ManagedFileService {
   }
 
   public Map<String,Object> mcpUnitView(UUID asset,UUID profile,PrincipalContext principal,String view,String ref,
-      Integer offset,Integer limit) {
-    if (!"UNIT".equals(view) && !"UNITS".equals(view)) throw invalid("ONB_PROFILE_PAGE_INVALID","Invalid unit query");
-    return unitView(asset,profile,principal.tenantId(),principal.subjectId(),principal,view,ref,offset,limit,null,true);
+      Integer offset,Integer limit,String cursor) {
+    if (!Set.of("UNIT","UNITS","GEOMETRY").contains(view)) throw invalid("ONB_PROFILE_PAGE_INVALID","Invalid unit query");
+    return unitView(asset,profile,principal.tenantId(),principal.subjectId(),principal,view,ref,offset,limit,cursor,true);
   }
 
   private Map<String,Object> unitView(UUID asset,UUID profile,String tenant,String subject,PrincipalContext principal,
-      String view,String ref,Integer offset,Integer limit,String cursor,boolean structureOnly) {
+      String view,String ref,Integer offset,Integer limit,String cursor,boolean mcp) {
     UUID actual=visibleProfile(profile,tenant,subject);
     if (asset!=null && !asset.equals(actual)) throw conflict("ONB_UNIT_SELECTION_CHANGED","Asset differs from profile");
+    boolean structureOnly=mcp && !mcpValuesAllowed(actual,profile);
+    if (structureOnly && cursor!=null) throw DistinctValuesCursors.invalid();
+    if (structureOnly && "GEOMETRY".equals(view)) throw invalid("ONB_PROFILE_PAGE_INVALID","Invalid unit query");
     var file=fileProfile(actual,profile);
     var units=new SourceUnitProfiles(file,hashes);
     var origin=asset(actual);
     String media=(String)origin.get("media_type");
-    if ("UNITS".equals(view) && ref==null && cursor==null)
-      return previewPaging.inventory(units.inventory(media,offset==null?0:offset,limit==null?64:limit),offset==null?0:offset);
+    if ("UNITS".equals(view) && ref==null && cursor==null) {
+      var page=previewPaging.inventory(units.inventory(media,offset==null?0:offset,limit==null?64:limit),offset==null?0:offset);
+      return mcp?ManagedMcpObservation.project(page,!structureOnly):page;
+    }
     if("GEOMETRY".equals(view)) {
       if(ref==null || !ref.matches("layer:(0|[1-9]|[1-5][0-9]|6[0-3])") || offset!=null || cursor!=null
           || limit!=null && (limit<1 || limit>3) || !ManagedFileContentInspector.GPKG.equals(media))
@@ -551,8 +575,9 @@ public class ManagedFileService {
     var header=units.header(unit,media);
     if(!structureOnly && unit.layer()) header.put("geometry",geometryPreview.unitGeometry(principal,actual,profile,unit,
         values.getOrDefault(GeoPackageFormatAdapter.EXTENTS,Map.of()).get(unit.ref())));
-    return previewPaging.unit(header,unit,values,tenant,subject,
+    var page=previewPaging.unit(header,unit,values,tenant,subject,
         offset==null?0:offset,limit==null?ManagedFileLimits.COLUMN_PAGE_SIZE:limit,cursor);
+    return mcp?ManagedMcpObservation.project(page,!structureOnly):page;
   }
 
   public Map<String,Object> profileWithUnitSummary(UUID asset,UUID profile) {
