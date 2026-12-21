@@ -43,24 +43,35 @@ class RowSemantic {
   @org.springframework.scheduling.annotation.Scheduled(fixedDelay=60000)
   void checkCodelistDependencies() {
     if (!codesEnabled() || workloadTenant.isBlank()) return;
-    if (!firstLotUrl.isBlank()) recovery.probe(workloadTenant,dependency("ingestion",firstLotUrl),()->ready(firstLotUrl));
-    if (!codelistUrl.isBlank()) recovery.probe(workloadTenant,dependency("semantic",codelistUrl),()->ready(codelistUrl));
+    if (!firstLotUrl.isBlank()) recovery.probe(workloadTenant,dependency("ingestion",firstLotUrl),(key,cause)->ready(firstLotUrl,key,cause));
+    if (!codelistUrl.isBlank()) recovery.probe(workloadTenant,dependency("semantic",codelistUrl),(key,cause)->ready(codelistUrl,key,cause));
   }
 
-  private boolean ready(String route) {
+  private long ready(String route,String key,String cause) {
     try {
       var uri=URI.create(route);
-      if (!"https".equals(uri.getScheme()) || uri.getUserInfo()!=null || uri.getRawQuery()!=null || uri.getFragment()!=null) return false;
+      if (!"https".equals(uri.getScheme()) || uri.getUserInfo()!=null || uri.getRawQuery()!=null || uri.getFragment()!=null) return 0;
+      String scope=hash(JSON.createArrayNode().add(workloadTenant).add(key));
       var probe=HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10))
-          .method("HEAD",HttpRequest.BodyPublishers.noBody()).build();
+          .header("OUF-Ready-Scope",scope).header("OUF-Ready-Cause",cause)
+          .header("Cache-Control","no-cache").method("HEAD",HttpRequest.BodyPublishers.noBody()).build();
       var answer=http.send(probe,HttpResponse.BodyHandlers.discarding());
-      return answer.statusCode()==204 && answer.sslSession().map(s->s.getLocalCertificates())
-          .filter(chain->chain.length>0).isPresent()
-          && CodelistPractice.PROFILE.equals(answer.headers().firstValue("OUF-Ready-Profile").orElse(""));
+      if (answer.statusCode()!=204 || answer.sslSession().map(s->s.getLocalCertificates())
+          .filter(chain->chain.length>0).isEmpty()) return 0;
+      return readyEpoch(answer.headers(),scope,cause);
     } catch (InterruptedException stopped) {
       Thread.currentThread().interrupt();
-      return false;
-    } catch (IOException | IllegalArgumentException unavailable) { return false; }
+      return 0;
+    } catch (IOException | IllegalArgumentException unavailable) { return 0; }
+  }
+
+  static long readyEpoch(HttpHeaders headers,String scope,String cause) {
+    if (!headers.allValues("OUF-Ready-Profile").equals(List.of(CodelistPractice.PROFILE))
+        || !headers.allValues("OUF-Ready-Scope").equals(List.of(scope))
+        || !headers.allValues("OUF-Ready-Cause").equals(List.of(cause))
+        || headers.allValues("OUF-Ready-Epoch").size()!=1) return 0;
+    try { return Math.max(0,headers.firstValueAsLong("OUF-Ready-Epoch").orElse(0)); }
+    catch (NumberFormatException invalid) { return 0; }
   }
 
   ObjectNode firstLot(String tenant,ObjectNode request) {

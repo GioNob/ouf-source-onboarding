@@ -981,8 +981,9 @@ public class RowCsvPractice {
       if (CodelistPractice.present(h.model())) out.put("codelists",CodelistReview.summaries(db,h.id(),h.model()));
     }
     if (h.phase()==Phase.CHANGES_REQUESTED) {
+      var notes=feedback(h.challenge());
       if (summary) out.put("changesRequested",true);
-      else out.put("reviewFeedback",feedback(h.challenge()));
+      out.put("reviewFeedback",summary?CodelistChatProjection.feedback(notes):notes);
     }
     out.put("next",SourceApiConversation.done("ROW_MODEL_RECORDED","Stato della pratica aggiornato.","SUCCEEDED"));
     if (h.phase()==Phase.VERIFYING) recovery.waiting(h.tenant(),h.id(),h.revision()).ifPresent(wait->{

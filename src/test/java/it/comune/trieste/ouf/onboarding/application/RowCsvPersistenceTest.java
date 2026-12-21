@@ -457,6 +457,15 @@ class RowCsvPersistenceTest {
         assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","IN_REVIEW");
         csv.decide(user,challenge,scope.practiceRef(),"changes",decision,"test");
         assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","CHANGES_REQUESTED");
+        when(semantic.codesEnabled()).thenReturn(true);
+        JsonNode notes=JSON.valueToTree(csv.read(user,id,scope.practiceRef()).get("reviewFeedback"));
+        assertThat(notes.size()).isEqualTo(decision.reviewFeedback().size());
+        var first=decision.reviewFeedback().getFirst();
+        assertThat(notes.get(0).path("target").asText()).isEqualTo(first.target());
+        assertThat(notes.get(0).path("section").asText()).isEqualTo(first.section());
+        assertThat(notes.get(0).path("reason").asText()).isEqualTo("CHANGES_REQUESTED");
+        assertThat(notes.get(0).size()).isEqualTo(3);
+        when(semantic.codesEnabled()).thenReturn(false);
       } else {
         assertThat(card).containsKeys("previousPlan","previousFeedback","configuration");
         var decision=new Decision((String)card.get("configuration_hash"),v+3,null);

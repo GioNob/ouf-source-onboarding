@@ -41,7 +41,7 @@ public final class ManagedMcpObservation {
   }
 
   public static Map<String,Object> profile(Map<String,Object> body, boolean codelistEnabled) {
-    if (codelistEnabled) body=ManagedPreviewPaging.chat(body);
+    body=ManagedPreviewPaging.chat(body);
     State state = State.valueOf((String) body.get("status"));
     return switch (state) {
       case QUEUED, RUNNING, RETRY_WAIT -> with(body, state, Reason.PROFILE_PENDING, Action.READ_AGAIN);
@@ -53,7 +53,7 @@ public final class ManagedMcpObservation {
   }
 
   public static Map<String,Object> preview(Map<String,Object> body, State state, Reason reason, boolean codelistEnabled) {
-    return previewActions(codelistEnabled ? ManagedPreviewPaging.chat(body) : body,state,reason);
+    return previewActions(ManagedPreviewPaging.chat(body),state,reason);
   }
 
   private static Map<String,Object> previewActions(Map<String,Object> body, State state, Reason reason) {

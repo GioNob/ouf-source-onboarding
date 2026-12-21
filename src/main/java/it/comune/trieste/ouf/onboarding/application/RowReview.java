@@ -30,6 +30,9 @@ final class RowReview {
 
   static ObjectNode invalidate(ObjectNode prior) {
     var next = prior.deepCopy();
+    // Preliminary receipts already occupy this revision even before model assessment.
+    if (CodelistPractice.present(prior.path("pending")))
+      next.put("revision",Math.max(prior.required("revision").asInt(),prior.at("/pending/revision").asInt()));
     next.remove(List.of("model","manifest","feedback","expiresAt","candidate","pending","proposal",
         "decision","catalog","generation","policy","profileHash","ruleHash","codelists","lotEpoch"));
     return next.put("state","INVALIDATED");

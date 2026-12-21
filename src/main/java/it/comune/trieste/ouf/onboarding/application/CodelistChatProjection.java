@@ -14,6 +14,26 @@ final class CodelistChatProjection {
       "discoveryKind","discoveryVersion","metadataTruncated","kind","position","required","columnName");
   private static final Set<String> GROUPS=Set.of("origin","metadata","layers","units","columns","unitProfileRef","unitSummary","identityProposal");
 
+  static ArrayNode feedback(JsonNode notes) {
+    var result=JSON.createArrayNode();
+    for (var note:notes) {
+      String section=note.path("section").asText();
+      if (Set.of("FIELD","IDENTITY","SEMANTIC").contains(section) && note.path("target").isTextual())
+        result.addObject().put("section",section).put("target",note.get("target").textValue())
+            .put("reason","CHANGES_REQUESTED");
+    }
+    return result;
+  }
+
+  static ArrayNode fieldFeedback(JsonNode change) {
+    var result=JSON.createArrayNode();
+    String kind=change.path("kind").asText();
+    if (!Set.of("ATTESTED","ERROR","UNKNOWN").contains(kind)) kind="CHANGES_REQUESTED";
+    for (var field:change.path("fields")) if (field.isTextual())
+      result.addObject().put("section","FIELD").put("target",field.textValue()).put("reason",kind);
+    return result;
+  }
+
   static Map<String,Object> preview(Map<?,?> body) {
     var out=new LinkedHashMap<String,Object>();
     body.forEach((key,value)->{

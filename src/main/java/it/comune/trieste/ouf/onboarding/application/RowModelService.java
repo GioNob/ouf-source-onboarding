@@ -630,6 +630,7 @@ public class RowModelService {
       }
     }
     var page=page(scope,event,0,1,"SOURCE",false);
+    if (page.containsKey("reviewFeedback")) out.put("reviewFeedback",page.get("reviewFeedback"));
     out.put("next",page.get("next"));
     if (page.containsKey("reviewUrl")) {
       out.put("reviewUrl",page.get("reviewUrl"));
@@ -700,6 +701,8 @@ public class RowModelService {
       }
     }
     if (model.isObject() && e.material().has("codelists")) out.put("codelists",e.material().get("codelists"));
+    if ("CHANGES_REQUESTED".equals(e.state()) && (semantic.codesEnabled() || e.material().has("codelists")))
+      out.put("reviewFeedback",CodelistChatProjection.fieldFeedback(e.material().at("/pending/plan/change")));
     if (RowV2.is(e.material()) && "DA_RIVEDERE".equals(e.state())) {
       out.put("next",SourceApiNext.blocked("ROW_VERIFICATION_REQUIRED","OPERATOR",List.of(),
           "Rivedi la proposta e richiedi una nuova verifica."));

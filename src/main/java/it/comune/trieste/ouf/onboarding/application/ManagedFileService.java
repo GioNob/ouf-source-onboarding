@@ -445,12 +445,9 @@ public class ManagedFileService {
   public Map<String,Object> previewProfile(UUID assetId,UUID profileId,String tenant,String subject,Map<String,Object> job){
     var file=fileProfile(assetId,profileId);
     Map<String,Object> retained=preview(assetId,profileId,file);
-    // Legacy subject ownership alone does not authorize distinct values.
-    Map<String,Map<String,List<String>>> distinct=!codelistEnabled && tenantOwnerProven(assetId,tenant,subject)
-        ? distinctCellValues(assetId,profileId) : Map.of();
     var envelope=job==null?retained:new LinkedHashMap<>(job);
     envelope.put("unitSummary",new SourceUnitProfiles(file,hashes).summary());
-    return previewPaging.profile(retained,job==null?null:envelope,distinct,tenant,subject);
+    return previewPaging.profile(retained,job==null?null:envelope,Map.of(),tenant,subject);
   }
 
   /** Immutable pages share the retained schema hash and exclude preview sample rows. */
@@ -465,8 +462,8 @@ public class ManagedFileService {
       if(cursor!=null&&"ONB_FILE_PROFILE_NOT_FOUND".equals(failure.code()))throw DistinctValuesCursors.invalid();
       throw failure;
     }
-    if (codelistEnabled && cursor!=null) throw DistinctValuesCursors.invalid();
-    return previewPaging.columns(retained,codelistEnabled ? Map.of() : distinctCellValues(assetId,profileId),
+    if (cursor!=null) throw DistinctValuesCursors.invalid();
+    return previewPaging.columns(retained,Map.of(),
         tenant,subject,layer,offset,limit,cursor);
   }
   @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.units.multiple-sources-per-asset:false}")
@@ -512,16 +509,22 @@ public class ManagedFileService {
 
   public Map<String,Object> unitView(UUID asset,UUID profile,String tenant,String subject,String view,String ref,
       Integer offset,Integer limit,String cursor) {
-    return unitView(asset,profile,tenant,subject,null,view,ref,offset,limit,cursor);
+    return unitView(asset,profile,tenant,subject,null,view,ref,offset,limit,cursor,false);
   }
 
   public Map<String,Object> unitView(UUID asset,UUID profile,PrincipalContext principal,String view,String ref,
       Integer offset,Integer limit,String cursor) {
-    return unitView(asset,profile,principal.tenantId(),principal.subjectId(),principal,view,ref,offset,limit,cursor);
+    return unitView(asset,profile,principal.tenantId(),principal.subjectId(),principal,view,ref,offset,limit,cursor,false);
+  }
+
+  public Map<String,Object> mcpUnitView(UUID asset,UUID profile,PrincipalContext principal,String view,String ref,
+      Integer offset,Integer limit) {
+    if (!"UNIT".equals(view) && !"UNITS".equals(view)) throw invalid("ONB_PROFILE_PAGE_INVALID","Invalid unit query");
+    return unitView(asset,profile,principal.tenantId(),principal.subjectId(),principal,view,ref,offset,limit,null,true);
   }
 
   private Map<String,Object> unitView(UUID asset,UUID profile,String tenant,String subject,PrincipalContext principal,
-      String view,String ref,Integer offset,Integer limit,String cursor) {
+      String view,String ref,Integer offset,Integer limit,String cursor,boolean structureOnly) {
     UUID actual=visibleProfile(profile,tenant,subject);
     if (asset!=null && !asset.equals(actual)) throw conflict("ONB_UNIT_SELECTION_CHANGED","Asset differs from profile");
     var file=fileProfile(actual,profile);
@@ -544,9 +547,9 @@ public class ManagedFileService {
     if (!"UNIT".equals(view) || ref==null || !ref.matches("(table|sheet|layer|collection):(0|[1-9][0-9]{0,3})") || cursor!=null && (offset!=null || limit!=null))
       throw invalid("ONB_PROFILE_PAGE_INVALID","Invalid unit query");
     var unit=units.find(ref);
-    var values=distinctCellValues(actual,profile);
+    Map<String,Map<String,List<String>>> values=structureOnly?Map.of():distinctCellValues(actual,profile);
     var header=units.header(unit,media);
-    if(unit.layer()) header.put("geometry",geometryPreview.unitGeometry(principal,actual,profile,unit,
+    if(!structureOnly && unit.layer()) header.put("geometry",geometryPreview.unitGeometry(principal,actual,profile,unit,
         values.getOrDefault(GeoPackageFormatAdapter.EXTENTS,Map.of()).get(unit.ref())));
     return previewPaging.unit(header,unit,values,tenant,subject,
         offset==null?0:offset,limit==null?ManagedFileLimits.COLUMN_PAGE_SIZE:limit,cursor);

@@ -42,7 +42,7 @@ public class SourceApiRecovery {
 
   // A probe is independent of the suspended command. No source or activation authority is replayed.
   // Reserve the next probe before I/O, then fence a new session on the observed generation.
-  void probe(String tenant,String binding,java.util.function.BooleanSupplier ready) {
+  void probe(String tenant,String binding,java.util.function.ToLongBiFunction<String,String> ready) {
     var due=db.sql("""
         with selected as (
           select incident_id from ouf_onboarding.api_fetch_recovery
@@ -51,15 +51,20 @@ public class SourceApiRecovery {
           order by retry_at,incident_id limit 32 for update skip locked
         )
         update ouf_onboarding.api_fetch_recovery r set retry_at=clock_timestamp()+interval '15 minutes',fence=:f
-        from selected s where r.incident_id=s.incident_id returning r.incident_id,r.generation,r.fence
+        from selected s where r.incident_id=s.incident_id returning r.incident_id,r.generation,r.fence,r.resource_key,r.last_code,r.ready_epoch
         """)
         .param("tenant",tenant).param("binding",binding).param("f",UUID.randomUUID()).query().listOfRows();
-    if (due.isEmpty() || !ready.getAsBoolean()) return;
-    for (var row:due) db.sql("update "+TABLE+" set generation=generation+1,started_at=clock_timestamp(),"+
-        "deadline=clock_timestamp()+interval '24 hours',attempts=0,maximum_attempts=128,maximum_seconds=86400,"+
+    for (var row:due) {
+      long epoch=ready.applyAsLong((String)row.get("resource_key"),(String)row.get("last_code"));
+      if (epoch<=(long)row.get("ready_epoch")) continue;
+      // One confirmation read per observed recovery. Exhausted sessions remain immutable.
+      db.sql("update "+TABLE+" set generation=generation+1,started_at=clock_timestamp(),"+
+        "deadline=clock_timestamp()+interval '24 hours',attempts=0,maximum_attempts=1,maximum_seconds=86400,ready_epoch=:epoch,"+
         "actor=null,reason='AUTOMATIC',decision_ref=null,paused=false,fence=null,retry_at=clock_timestamp()"+
-        ID+" and paused and generation=:g and fence=:f")
+        ID+" and paused and generation=:g and fence=:f and ready_epoch<:epoch")
+        .param("epoch",epoch)
         .param("id",row.get("incident_id")).param("g",row.get("generation")).param("f",row.get("fence")).update();
+    }
   }
 
   private static boolean ended(Map<String,Object> row,Instant now,Duration allowed) {

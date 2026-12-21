@@ -42,6 +42,28 @@ class RowModelPostgresTest {
   @MockitoBean RowDraft drafts;
   @Autowired SourceApiRecovery recovery;
 
+  @Test void genericReadinessCannotRenewRateLimitedSources() {
+    String tenant=UUID.randomUUID().toString(), binding="codelist-v1:"+UUID.randomUUID();
+    db.sql("""
+        insert into ouf_onboarding.api_fetch_recovery
+          (tenant_id,binding_ref,resource_key,deadline,retry_at,attempts,last_code,paused)
+        select :t,:b,k,clock_timestamp(),clock_timestamp(),128,'SOURCE_RATE_LIMITED',true
+        from (values ('one'),('two')) sources(k)
+        """).param("t",tenant).param("b",binding).update();
+    var generic=java.net.http.HttpHeaders.of(Map.of("OUF-Ready-Profile",List.of(CodelistPractice.PROFILE)),(k,v)->true);
+    recovery.probe(tenant,binding,(resource,cause)->RowSemantic.readyEpoch(generic,resource,cause));
+    assertThat(db.sql("select count(*) from ouf_onboarding.api_fetch_recovery where tenant_id=:t and paused and attempts=128")
+        .param("t",tenant).query(Integer.class).single()).isEqualTo(2);
+    db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where tenant_id=:t").param("t",tenant).update();
+    var scoped=java.net.http.HttpHeaders.of(Map.of("OUF-Ready-Profile",List.of(CodelistPractice.PROFILE),
+        "OUF-Ready-Scope",List.of("one"),"OUF-Ready-Cause",List.of("SOURCE_RATE_LIMITED"),
+        "OUF-Ready-Epoch",List.of("1")),(k,v)->true);
+    assertThat(RowSemantic.readyEpoch(scoped,"one","SOURCE_UNAVAILABLE")).isZero();
+    recovery.probe(tenant,binding,(resource,cause)->RowSemantic.readyEpoch(scoped,resource,cause));
+    assertThat(db.sql("select resource_key from ouf_onboarding.api_fetch_recovery where tenant_id=:t and not paused")
+        .param("t",tenant).query(String.class).list()).containsExactly("one");
+  }
+
   @Test void exhaustedPreliminaryReadWaitsForHealthyProbeAndRetainsHistory() {
     String tenant=UUID.randomUUID().toString(), binding="codelist-v1:"+UUID.randomUUID();
     var incident=UUID.randomUUID();
@@ -57,13 +79,21 @@ class RowModelPostgresTest {
     assertThat(db.sql("select paused and retry_at>clock_timestamp()+interval '119 minutes' from ouf_onboarding.api_fetch_recovery where incident_id=:i")
         .param("i",incident).query(Boolean.class).single()).isTrue();
     db.sql(due).param("i",incident).update();
-    recovery.probe(tenant,binding,()->false);
+    recovery.probe(tenant,binding,(resource,cause)->0L);
     assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->"unexpected")).isInstanceOf(DomainFailure.class);
     db.sql(due).param("i",incident).update();
-    recovery.probe(tenant,binding,()->true);
+    recovery.probe(tenant,binding,(resource,cause)->"read".equals(resource) && "SOURCE_UNAVAILABLE".equals(cause)?1L:0L);
+    assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->{
+      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(1));
+    })).isInstanceOf(DomainFailure.class);
+    db.sql(due).param("i",incident).update();
+    recovery.probe(tenant,binding,(resource,cause)->1L);
+    assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->"unexpected")).isInstanceOf(DomainFailure.class);
+    db.sql(due).param("i",incident).update();
+    recovery.probe(tenant,binding,(resource,cause)->2L);
     assertThat(recovery.fetch(tenant,binding,"read",()->"recovered")).isEqualTo("recovered");
     assertThat(db.sql("select attempts from ouf_onboarding.api_fetch_session where incident_id=:i order by generation")
-        .param("i",incident).query(Integer.class).list()).containsExactly(128,1);
+        .param("i",incident).query(Integer.class).list()).containsExactly(128,1,1);
     assertThat(db.sql("select resolved_at is not null from ouf_onboarding.api_fetch_incident where incident_id=:i")
         .param("i",incident).query(Boolean.class).single()).isTrue();
   }
@@ -309,6 +339,16 @@ class RowModelPostgresTest {
     }
     var approved=archive.read(tenant,scope,null);
     assertThat(archive.read(tenant,scope,4).state()).isEqualTo("CHANGES_REQUESTED");
+    if (v2) {
+      when(semantic.codesEnabled()).thenReturn(true);
+      var feedbackPage=service.page(scope,archive.read(tenant,scope,4),0,1,"SOURCE",true);
+      JsonNode notes=JSON.valueToTree(feedbackPage.get("reviewFeedback"));
+      assertThat(notes.at("/0/target").asText()).isEqualTo("/codice");
+      assertThat(notes.at("/0/section").asText()).isEqualTo("FIELD");
+      assertThat(notes.at("/0/reason").asText()).isEqualTo("ATTESTED");
+      assertThat(notes.path(0).size()).isEqualTo(3);
+      when(semantic.codesEnabled()).thenReturn(false);
+    }
     assertThat(approved.version()).isEqualTo(8);
     var response=service.row(user,scope,query);
     assertThat(response).containsEntry("state","ATTESA_LOTTO").doesNotContainKeys("reviewUrl","reviewExpiresAt");
