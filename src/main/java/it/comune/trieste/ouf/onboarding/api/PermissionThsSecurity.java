@@ -75,7 +75,7 @@ public class PermissionThsSecurity {
       ClientRegistrationRepository registrations, AuthenticationSuccessHandler thsLoginSuccess) throws Exception {
     http.securityMatcher("/trusted-human/authorization/**","/trusted-human/managed-files/**","/trusted-human/resolution/**",
         "/trusted-human/onboarding/**","/trusted-human/semantic/**","/trusted-human/ingestion-run-recovery/**",
-        "/trusted-human/table-review/**",
+        "/trusted-human/table-review/**","/trusted-human/updates/**",
         "/oauth2/**","/login/oauth2/**");
     http.authorizeHttpRequests(a -> a.requestMatchers("/oauth2/**","/login/oauth2/**").permitAll().anyRequest().authenticated());
     var resolver = new DefaultOAuth2AuthorizationRequestResolver(registrations,"/oauth2/authorization");
@@ -176,11 +176,15 @@ public class PermissionThsSecurity {
 
   @Bean AuthenticationSuccessHandler thsLoginSuccess() {
     return (r, s, auth) -> {
+      var page = takeReturnPage(r);
+      if (page != null && page.startsWith(r.getContextPath()+"/trusted-human/updates/")) {
+        s.sendRedirect(page);
+        return;
+      }
       if (sourceApiNotices) {
         s.sendRedirect(r.getContextPath() + NOTICES_PAGE);
         return;
       }
-      var page = takeReturnPage(r);
       s.sendRedirect(page != null ? page : r.getContextPath() + "/trusted-human/onboarding/");
     };
   }
