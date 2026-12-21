@@ -66,6 +66,12 @@ class CodelistContractTest {
     assertEquals(12, schemas.size());
   }
 
+  @Test void exhaustedIncidentRequiresPersistedHumanRenewal() throws Exception {
+    String contract = Files.readString(ROOT.resolve("CONTRATTO.md")).replaceAll("\\s+", " ");
+    assertTrue(contract.contains("Una sonda positiva non rinnova il budget"));
+    assertTrue(contract.contains("solo con autorizzazione HUMAN persistita"));
+  }
+
   @TestFactory List<DynamicTest> vectors() throws Exception {
     var tests = new ArrayList<DynamicTest>();
     try (var folders = Files.list(ROOT.resolve("vectors"))) {
@@ -279,12 +285,16 @@ class CodelistContractTest {
     if (v.has("outcome")) {
       var outcome = (ObjectNode) v.get("outcome");
       validate(outcome);
+      var handoff = v.required("handoff");
+      schemas.get(outcome.required("contract").asText()).part("lotHandoff", handoff);
+      assertEquals(outcome.required("lot"), handoff.required("lot"));
       ObjectNode body = outcome.deepCopy().without("outcomeHash");
       fingerprint(outcome, "outcomeHash", body);
       fingerprint(outcome.get("lot"), "bundleHash", v.get("published"));
-      fingerprint(outcome, "handoffsHash", JSON.createArrayNode().add(v.get("handoff")));
+      fingerprint(outcome, "handoffsHash", JSON.createArrayNode().add(handoff));
+      fingerprint(handoff.required("item"), "payloadHash", handoff.required("payload"));
       for (String k : List.of("contentHash","canonicalContentHash"))
-        fingerprint(v.get("handoff"), k, v.at("/handoff/payload"));
+        fingerprint(v.required("contentHashes"), k, handoff.required("payload"));
       assertEquals(v.at("/cases/0/expected"), v.at("/handoff/payload/codeResolutions/urn:ouf:test:p"));
     }
     if (!v.has("pending")) return;
