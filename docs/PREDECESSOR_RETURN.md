@@ -1,5 +1,43 @@
 # Prova CI del ritorno al predecessore
 
+## Prova D-080 per #110 su V57
+
+Eseguire **Onboarding D-080 predecessor return (V57)** da Actions su `main`, oppure usare
+`gh workflow run predecessor-return.yml --ref main`. Il workflow parte anche quando una
+pull request modifica i file della prova. Entrambi i trigger usano per default il run
+`48526890856`, l’artefatto `16395242666`, l’ID immagine
+`sha256:a50be3981459a55585dd81c07bd1c2bc7d9edba94256638d10bfa302e835b0d2`
+e il commit del predecessore `de982ea18c26d93a59720e06aa1dceb1096cf37f` (#82).
+Il dispatch permette di indicare altri pin per una coppia da verificare su V57.
+Il run richiede che l’artefatto candidato sia ancora disponibile in Actions.
+La CI di #110 conserva questo artefatto per 14 giorni.
+
+Su un solo PostgreSQL 17 inizialmente vuoto, il candidato applica V57 con le
+impostazioni Flyway del proprio container. Il job verifica l’archivio e il manifest,
+inclusi commit e albero sorgente governati di #110, e controlla ID ed etichetta
+dell’immagine caricata. Dopo aver fermato il candidato, ricostruisce il predecessore
+con il Dockerfile del commit indicato. Entrambe le immagini usano la configurazione
+Flyway inclusa nel binario, le credenziali del servizio CI e un issuer OIDC effimero.
+
+Il predecessore registra un file gestito con `POST /api/onboarding/v1/managed-files`
+(201), lo legge con `GET /api/onboarding/v1/managed-files/{assetId}` (200) e ripete
+il POST con lo stesso corpo e lo stesso token (201). Il vincolo su `staging_ref` e
+`content_hash` lascia una sola riga in `ouf_onboarding.managed_file_asset` e il
+retry restituisce lo stesso ID. La prova copre la registrazione dei metadati
+del file, con i grant HUMAN della fixture per registrazione e lettura.
+
+L’artefatto `onboarding-predecessor-return-<run_id>` contiene ID delle immagini,
+versione di PostgreSQL, esiti HTTP e cronologia Flyway completa, ordinata per
+`installed_rank`. La cronologia deve restare identica all’avvio del predecessore,
+dopo le sue richieste e dopo il riavvio del candidato fino a `UP`. Gli errori
+interrompono la prova e il job carica l’evidenza raccolta fino a quel punto.
+I test locali di input, manifest e confronto Flyway si eseguono con
+`node --test tests/d080-predecessor-return.test.mjs` (Node.js 24).
+
+## Matrice storica
+
+La matrice gira in `.github/workflows/predecessor-return-matrix.yml`.
+
 Il treno V prova il ritorno alla release Onboarding #104 in esercizio, su schema V49. Il profilo di installazione fissa il commit sorgente `1ecfa0a01bb9309dbc5ea75f45662c94b5c69398` e l’immagine governata del run 46608643307, artefatto 15467033352. Il caricamento verifica SHA-256 dello ZIP, manifest, albero sorgente, archivio e ID immagine.
 
 Il workflow gira su push e pull request. Il candidato è il commit estratto come HEAD dal runner, incluso il merge di prova nelle pull request. La prova applica V50–V56 sul database V49 e confronta l’intera cronologia Flyway prima e dopo il ritorno. D-080 richiede un esito verde per la coppia di immagini prima di qualificare il rilascio `rollbackCompatible`.
