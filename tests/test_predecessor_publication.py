@@ -131,6 +131,13 @@ class Publication(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "readback"):
             self.publish()
 
+    def test_direct_download_without_lookup(self):
+        with patch("subprocess.run", side_effect=lambda *a, **kw: self.bundle.write_bytes(self.data)) as gh:
+            acquire(TAG, "42", self.bundle, self.digest, allow_lookup=False)
+        gh.assert_called_once_with(["gh", "release", "download", TAG, "--repo", REPO,
+                                    "--pattern", self.bundle.name, "--dir", self.work],
+                                   check=True, stdout=sys.stderr)
+
     def test_release_preferred(self):
         self.exists, self.asset = True, self.data
         acquire(TAG, "42", self.bundle, self.digest)

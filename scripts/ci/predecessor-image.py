@@ -16,8 +16,11 @@ def output(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def acquire_bundle(release, run, bundle, expected):
-    if not download_asset(release_info(release), bundle):
+def acquire_bundle(release, run, bundle, expected, *, allow_lookup=True):
+    if not allow_lookup:
+        subprocess.run(["gh", "release", "download", release, "--repo", REPO,
+                        "--pattern", bundle.name, "--dir", bundle.parent], check=True, stdout=sys.stderr)
+    elif not download_asset(release_info(release), bundle):
         download_artifact(run, bundle)
     require(sha256(bundle) == expected, "Governed ZIP checksum mismatch")
 
@@ -32,7 +35,11 @@ def load_predecessor(work):
 
     asset = f"source-onboarding-governed-image-{run}.zip"
     bundle = work / asset
-    acquire_bundle(release, run, bundle, os.environ["PREDECESSOR_ZIP_SHA256"])
+    event = os.getenv("GITHUB_EVENT_NAME")
+    allow_lookup = event == "workflow_dispatch" or (
+        event == "push" and os.getenv("GITHUB_REF") == "refs/heads/main")
+    acquire_bundle(release, run, bundle, os.environ["PREDECESSOR_ZIP_SHA256"],
+                   allow_lookup=allow_lookup)
 
     archive = work / "image.tar.gz"
     with ZipFile(bundle) as files:
