@@ -176,15 +176,18 @@ public class PermissionThsSecurity {
 
   @Bean AuthenticationSuccessHandler thsLoginSuccess() {
     return (r, s, auth) -> {
-      var page = takeReturnPage(r);
-      if (page != null && page.startsWith(r.getContextPath()+"/trusted-human/updates/")) {
-        s.sendRedirect(page);
+      var session = r.getSession(false);
+      var pending = session == null ? null : (String) session.getAttribute(RETURN_PAGE);
+      if (pending != null && pending.startsWith(r.getContextPath()+"/trusted-human/updates/")) {
+        s.sendRedirect(takeReturnPage(r));
         return;
       }
       if (sourceApiNotices) {
+        // The notices page consumes the return page to link back to the original challenge.
         s.sendRedirect(r.getContextPath() + NOTICES_PAGE);
         return;
       }
+      var page = takeReturnPage(r);
       s.sendRedirect(page != null ? page : r.getContextPath() + "/trusted-human/onboarding/");
     };
   }
