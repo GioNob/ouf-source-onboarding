@@ -2,10 +2,6 @@ FROM maven:3.9.11-eclipse-temurin-21 AS build
 WORKDIR /build
 COPY pom.xml .
 COPY src src
-COPY contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json contracts/ouf.row-model.v1/
-COPY contracts/ouf.row-model.v2/*.schema.json contracts/ouf.row-model.v2/
-COPY contracts/contract-next-step-v1.json contracts/
-COPY contracts/ouf-value-types-v1.json contracts/
 COPY catalogue/*-capabilities.json catalogue/
 COPY authorization-sdk authorization-sdk
 ARG MAVEN_OPTS
@@ -21,7 +17,7 @@ FROM eclipse-temurin:21-jre@sha256:0b99b3376fbb50dbf9c0af8535fdd5b8eb0d3fdfc8b1e
 # USN-8996-1: patch APT before using the runtime image; retries=0 mitigates
 # CVE-2026-109518 during the update itself. No live host packages are changed.
 # CVE-2026-136270: patch glibc in the runtime image.
-# CVE-2026-150246: patch shadow-utils (passwd, login.defs) in the runtime image.
+# CVE-2026-150246: patch shadow (passwd, login.defs) in the runtime image.
 RUN sed -i -E 's#http://(archive|security)\.ubuntu\.com/#https://\1.ubuntu.com/#g' /etc/apt/sources.list.d/ubuntu.sources \
  && apt-get -o Acquire::Retries=0 update --error-on=any \
  && apt-get -o Acquire::Retries=0 install -y --no-install-recommends --only-upgrade apt=3.2.1ubuntu0.1 libapt-pkg7.0=3.2.1ubuntu0.1 \
@@ -31,10 +27,6 @@ RUN sed -i -E 's#http://(archive|security)\.ubuntu\.com/#https://\1.ubuntu.com/#
  && rm -rf /var/lib/apt/lists/*
 # Java is the sole entrypoint; the base-image Pebble Go supervisor is unused.
 RUN rm -f /usr/bin/pebble
-# Read-only view of the kernel clock discipline, used by the local analysis mandate.
-RUN apt-get -o Acquire::Retries=0 update --error-on=any \
- && apt-get install -y --no-install-recommends adjtimex=1.29-12build1 \
- && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10003 --no-create-home onboarding
 WORKDIR /app
 COPY --from=onboarding-jar /application.jar application.jar
