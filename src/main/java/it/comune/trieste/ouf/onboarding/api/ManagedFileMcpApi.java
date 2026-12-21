@@ -12,6 +12,7 @@ import it.comune.trieste.ouf.onboarding.application.ManagedFileService;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileLimits;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff;
 import it.comune.trieste.ouf.onboarding.application.OnboardingService;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.util.LinkedHashMap;
@@ -19,6 +20,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.List;
 import java.util.Set;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -96,38 +98,43 @@ public class ManagedFileMcpApi {
     try{
       JsonNode selection=json.readTree(raw).required("Arguments");
       String view=selection.path("view").textValue();
-      if (selection.has("distinctValuesCursor"))
-        throw new it.comune.trieste.ouf.onboarding.domain.DomainFailure(org.springframework.http.HttpStatus.BAD_REQUEST,
-            "ONB_DISTINCT_VALUES_CURSOR_INVALID","Invalid distinct values cursor query");
-      if ("GEOMETRY".equals(view))
+      if (files.codelistEnabled() && selection.has("distinctValuesCursor"))
+        throw new DomainFailure(HttpStatus.BAD_REQUEST,"ONB_DISTINCT_VALUES_CURSOR_INVALID","Invalid distinct values cursor query");
+      if (files.codelistEnabled() && "GEOMETRY".equals(view))
         throw new IllegalArgumentException("Invalid preview view");
-      if ("UNITS".equals(view) || "UNIT".equals(view)) {
+      if ("UNITS".equals(view) || "UNIT".equals(view) || "GEOMETRY".equals(view)) {
         var allowed=switch(view) {
           case "UNITS" -> Set.of("view","assetId","profileId","offset","limit");
-          default -> Set.of("view","assetId","profileId","unitRef","offset","limit");
+          case "GEOMETRY" -> Set.of("view","assetId","profileId","unitRef","limit");
+          default -> Set.of("view","assetId","profileId","unitRef","offset","limit","distinctValuesCursor");
         };
         for(var names=selection.fieldNames();names.hasNext();)if(!allowed.contains(names.next()))throw new IllegalArgumentException("Invalid unit argument");
         UUID profile=canonicalId(selection.required("profileId"));
         UUID asset=selection.has("assetId")?canonicalId(selection.get("assetId")):null;
-        String ref=selection.path("unitRef").textValue();
-        if ("UNIT".equals(view) && (ref==null || !ref.matches("(table|sheet|layer|collection):(0|[1-9][0-9]{0,3})")))
+        String ref=selection.path("unitRef").textValue(), continuation=selection.path("distinctValuesCursor").textValue();
+        if ("UNIT".equals(view) && (ref==null || !ref.matches("(table|sheet|layer|collection):(0|[1-9][0-9]{0,3})"))
+            || selection.has("distinctValuesCursor") && (continuation==null || continuation.isEmpty()))
           throw new IllegalArgumentException("Invalid unit selection");
         var page=files.unitView(asset,profile,caller.principal(),view,ref,selection.has("offset")?pageInteger(selection,"offset",0):null,
-            selection.has("limit")?pageInteger(selection,"limit",0):null,null);
-        return ManagedMcpObservation.preview(page,State.PROFILE_COLUMNS,Reason.COLUMN_PAGE);
+            selection.has("limit")?pageInteger(selection,"limit",0):null,continuation);
+        if("GEOMETRY".equals(view)) return page;
+        return ManagedMcpObservation.preview(page,State.PROFILE_COLUMNS,Reason.COLUMN_PAGE,files.codelistEnabled());
       }
       boolean columnsView="COLUMNS".equals(selection.path("view").textValue());
       boolean exactProfile=selection.path("assetId").isTextual()&&selection.path("profileId").isTextual();
+      String cursor=selection.path("distinctValuesCursor").textValue();
+      if(selection.has("distinctValuesCursor")&&(!columnsView||!exactProfile||cursor==null||cursor.isEmpty()||selection.size()!=4))
+        throw new DomainFailure(HttpStatus.BAD_REQUEST,"ONB_DISTINCT_VALUES_CURSOR_INVALID","Invalid distinct values cursor query");
       if(columnsView){
-        Set<String> allowed=Set.of("view","assetId","profileId","offset","limit","layer");
+        Set<String> allowed=Set.of("view","assetId","profileId","offset","limit","layer","distinctValuesCursor");
         for(var keys=selection.fieldNames();keys.hasNext();)if(!allowed.contains(keys.next()))throw new IllegalArgumentException("invalid column page query");
         if(!exactProfile)throw new IllegalArgumentException("exact asset and profile required");
         String layer=selection.path("layer").textValue();
         if(selection.has("layer")&&(layer==null||layer.isEmpty()))throw new IllegalArgumentException("exact profile layer required");
         int offset=pageInteger(selection,"offset",0),limit=pageInteger(selection,"limit",ManagedFileLimits.COLUMN_PAGE_SIZE);
         UUID asset=UUID.fromString(selection.get("assetId").asText()),profile=UUID.fromString(selection.get("profileId").asText());
-        return ManagedMcpObservation.preview(files.previewColumns(asset,profile,tenant,owner,layer,offset,limit,null),
-            State.PROFILE_COLUMNS,Reason.COLUMN_PAGE);
+        return ManagedMcpObservation.preview(files.previewColumns(asset,profile,tenant,owner,layer,offset,limit,cursor),
+            State.PROFILE_COLUMNS,Reason.COLUMN_PAGE,files.codelistEnabled());
       }
       if(selection.has("view")){
         if(!selection.path("view").isTextual()||!"ASSETS".equals(selection.path("view").asText())||selection.size()>3)throw new IllegalArgumentException("invalid owner asset query");
@@ -156,18 +163,19 @@ public class ManagedFileMcpApi {
       for(String key:new String[]{"jobId","status","resultRef","errorCode"})safe.put(key,job.get(key));
       if(job.get("errorCode")!=null) {
         String detail=String.valueOf(job.get("last_error"));
-
+        if(!files.codelistEnabled() && it.comune.trieste.ouf.onboarding.application.ManagedProfileFailurePolicy.csvDiagnostic(detail))
+          safe.put("message",detail);
         if("ONB_FILE_LIMIT_EXCEEDED".equals(job.get("errorCode")) && detail.matches("ONB_FILE_LIMIT_EXCEEDED:gpkg\\.[a-z-]+")) {
           safe.put("diagnosticCategory","PROFILE_LIMIT_EXCEEDED");
           safe.put("limit",detail.substring("ONB_FILE_LIMIT_EXCEEDED:".length()));
         } else safe.put("diagnosticCategory",profileFailureCategory(detail));
       }
       if("SUCCEEDED".equals(job.get("status")) && job.get("resultRef") instanceof UUID profileId)
-        return ManagedMcpObservation.profile(files.previewProfile(asset,profileId,tenant,owner,safe));
-      return ManagedMcpObservation.profile(safe);
+        return ManagedMcpObservation.profile(files.previewProfile(asset,profileId,tenant,owner,safe),files.codelistEnabled());
+      return ManagedMcpObservation.profile(safe,files.codelistEnabled());
     }
     return ManagedMcpObservation.preview(files.previewProfile(asset,UUID.fromString(args.get("profileId").asText()),tenant,owner),
-        State.PROFILE_AVAILABLE,Reason.PROFILE_READY);
+        State.PROFILE_AVAILABLE,Reason.PROFILE_READY,files.codelistEnabled());
   }
   private static UUID canonicalId(JsonNode value) {
     if (!value.isTextual()) throw new IllegalArgumentException("Expected UUID");

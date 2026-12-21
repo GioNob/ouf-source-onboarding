@@ -14,7 +14,7 @@ class CodelistRedactionTest {
         "examples",List.of("private"),"distribution",Map.of("private",1),"distinctValuesComplete",false);
     var view=ManagedMcpObservation.preview(Map.of("metadata",Map.of("layers",List.of(Map.of("columns",List.of(column)))),
         "columns",List.of(column),"message","private","unknown","private","nextOffset",2),
-        ManagedMcpObservation.State.PROFILE_COLUMNS,ManagedMcpObservation.Reason.COLUMN_PAGE);
+        ManagedMcpObservation.State.PROFILE_COLUMNS,ManagedMcpObservation.Reason.COLUMN_PAGE,true);
     assertFalse(view.toString().contains("private"));
     assertFalse(view.toString().contains("READ_DISTINCT_VALUES"));
     assertEquals(2,view.get("nextOffset"));

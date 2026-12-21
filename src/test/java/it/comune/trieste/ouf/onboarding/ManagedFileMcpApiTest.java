@@ -56,6 +56,7 @@ class ManagedFileMcpApiTest {
         new PrincipalContext.IdentityClaims(Set.of(),"1",Set.of(),null));
     when(receipts.verifyManagedFile(null,request.getRequestURI(),"ouf.managed-source.preview",raw))
         .thenReturn(new PermissionDelegationVerifier.Delegated(principal,"idem"));
+    when(files.codelistEnabled()).thenReturn(true);
     when(files.profileJob(asset,job)).thenReturn(Map.of("jobId",job,"status","SUCCEEDED","resultRef",profile,
         "staging_ref","object://private/secret","claimed_by","worker"));
     var columns=java.util.List.of(Map.of("name","code","distinctCount",2,"distinctValues",java.util.List.of("A"),

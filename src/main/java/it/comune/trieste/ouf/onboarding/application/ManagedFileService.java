@@ -436,12 +436,18 @@ public class ManagedFileService {
     return previewProfile(assetId,profileId,tenant,subject,null);
   }
 
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.codelist-v1-enabled:false}")
+  private boolean codelistEnabled;
+
+  public boolean codelistEnabled() { return codelistEnabled; }
+
   /** Fit the profile against the actual response envelope, including a job summary when supplied. */
   public Map<String,Object> previewProfile(UUID assetId,UUID profileId,String tenant,String subject,Map<String,Object> job){
     var file=fileProfile(assetId,profileId);
     Map<String,Object> retained=preview(assetId,profileId,file);
-    // The MCP route never loads the protected value collection, even for an owner.
-    Map<String,Map<String,List<String>>> distinct=Map.of();
+    // Legacy subject ownership alone does not authorize distinct values.
+    Map<String,Map<String,List<String>>> distinct=!codelistEnabled && tenantOwnerProven(assetId,tenant,subject)
+        ? distinctCellValues(assetId,profileId) : Map.of();
     var envelope=job==null?retained:new LinkedHashMap<>(job);
     envelope.put("unitSummary",new SourceUnitProfiles(file,hashes).summary());
     return previewPaging.profile(retained,job==null?null:envelope,distinct,tenant,subject);
@@ -459,8 +465,9 @@ public class ManagedFileService {
       if(cursor!=null&&"ONB_FILE_PROFILE_NOT_FOUND".equals(failure.code()))throw DistinctValuesCursors.invalid();
       throw failure;
     }
-    if (cursor!=null) throw DistinctValuesCursors.invalid();
-    return previewPaging.columns(retained,Map.of(),tenant,subject,layer,offset,limit,null);
+    if (codelistEnabled && cursor!=null) throw DistinctValuesCursors.invalid();
+    return previewPaging.columns(retained,codelistEnabled ? Map.of() : distinctCellValues(assetId,profileId),
+        tenant,subject,layer,offset,limit,cursor);
   }
   @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.units.multiple-sources-per-asset:false}")
   private boolean multipleSourcesPerAsset;

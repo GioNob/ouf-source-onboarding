@@ -25,7 +25,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
-@SpringBootTest(properties="ouf.onboarding.preview.max-response-bytes=786432")
+@SpringBootTest(properties={"ouf.onboarding.preview.max-response-bytes=786432","ouf.onboarding.row-model.codelist-v1-enabled=true"})
 @AutoConfigureMockMvc(addFilters=false)
 class ManagedWideProfileRuntimeTest {
   private static final String PREVIEW="/api/internal/v1/onboarding/managed-file-mcp/preview";
@@ -38,6 +38,31 @@ class ManagedWideProfileRuntimeTest {
   @DynamicPropertySource static void properties(DynamicPropertyRegistry r) {
     r.add("spring.datasource.url",()->required("OUF_ONB_DB_URL"));r.add("spring.datasource.username",()->required("OUF_ONB_DB_USER"));r.add("spring.datasource.password",()->required("OUF_ONB_DB_PASSWORD"));
   }
+  @Nested
+  @org.springframework.test.context.TestPropertySource(properties="ouf.onboarding.row-model.codelist-v1-enabled=false")
+  class CodelistDisabled {
+    @Autowired ManagedFileService service;
+
+    @Test void previewRestoresEligibleValuesAndKeepsNamesRedacted() throws Exception {
+      byte[] csv="name,unused\nKiosk,1\n".getBytes(StandardCharsets.UTF_8);
+      String tenant="tenant-a",subject="human:profile-owner";
+      UUID asset=(UUID)service.registerOwned(null,"object://staging/types.csv",hashes.ofBytes(csv),"text/csv",
+          csv.length,subject,"retention://30d",tenant).get("asset_id");
+      UUID profile=(UUID)service.profile(asset,csv,"profile://samples/types").get("profile_id");
+      var principal=new PrincipalContext(subject,tenant,PrincipalContext.ActorType.HUMAN,"mcp","1","issuer","aud",Set.of(PREVIEW_CAP));
+      var receipts=mock(PermissionDelegationVerifier.class);
+      byte[] raw=json.writeValueAsBytes(Map.of("Arguments",Map.of("assetId",asset,"profileId",profile)));
+      when(receipts.verifyManagedFile(null,PREVIEW,PREVIEW_CAP,raw))
+          .thenReturn(new PermissionDelegationVerifier.Delegated(principal,"preview"));
+      var api=new it.comune.trieste.ouf.onboarding.api.ManagedFileMcpApi(receipts,service,json,null);
+      var result=json.valueToTree(api.preview(raw,new org.springframework.mock.web.MockHttpServletRequest("POST",PREVIEW)));
+      assertThat(result.at("/columns/0/distinctCount").asInt()).isEqualTo(1);
+      assertThat(result.at("/columns/0").has("distinctValues")).isFalse();
+      assertThat(result.at("/columns/1/distinctValues")).isEqualTo(json.valueToTree(List.of("1")));
+      assertThat(result.at("/redactedSample/0/name").asText()).isEqualTo("[REDACTED]");
+    }
+  }
+
   @Test void d158_profileValuesRemainPrivateAfterPersistence()throws Exception{
     var json=new com.fasterxml.jackson.databind.ObjectMapper();
     String tenant="tenant-a",subject="human:profile-owner";

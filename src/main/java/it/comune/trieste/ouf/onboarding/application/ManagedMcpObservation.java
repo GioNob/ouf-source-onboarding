@@ -37,19 +37,38 @@ public final class ManagedMcpObservation {
   }
 
   public static Map<String,Object> profile(Map<String,Object> body) {
+    return profile(body,true);
+  }
+
+  public static Map<String,Object> profile(Map<String,Object> body, boolean codelistEnabled) {
+    if (codelistEnabled) body=ManagedPreviewPaging.chat(body);
     State state = State.valueOf((String) body.get("status"));
-    body=ManagedPreviewPaging.chat(body);
     return switch (state) {
       case QUEUED, RUNNING, RETRY_WAIT -> with(body, state, Reason.PROFILE_PENDING, Action.READ_AGAIN);
-      case SUCCEEDED -> preview(body, state, Reason.PROFILE_READY);
+      case SUCCEEDED -> previewActions(body, state, Reason.PROFILE_READY);
       case FAILED -> with(body, state, Reason.PROFILE_FAILED);
       case CANCELLED -> with(body, state, Reason.PROFILE_CANCELLED);
       default -> throw new IllegalStateException("Invalid profile job state");
     };
   }
 
-  public static Map<String,Object> preview(Map<String,Object> body, State state, Reason reason) {
-    return with(ManagedPreviewPaging.chat(body),state,reason,Action.READ_AGAIN);
+  public static Map<String,Object> preview(Map<String,Object> body, State state, Reason reason, boolean codelistEnabled) {
+    return previewActions(codelistEnabled ? ManagedPreviewPaging.chat(body) : body,state,reason);
+  }
+
+  private static Map<String,Object> previewActions(Map<String,Object> body, State state, Reason reason) {
+    boolean continuation = incompleteColumns(body.get("columns"));
+    if (!continuation && body.get("metadata") instanceof Map<?,?> metadata
+        && metadata.get("layers") instanceof List<?> layers) {
+      continuation = layers.stream().anyMatch(layer -> layer instanceof Map<?,?> map && incompleteColumns(map.get("columns")));
+    }
+    return continuation ? with(body, state, reason, Action.READ_AGAIN, Action.READ_DISTINCT_VALUES)
+        : with(body, state, reason, Action.READ_AGAIN);
+  }
+
+  private static boolean incompleteColumns(Object columns) {
+    return columns instanceof List<?> list && list.stream().anyMatch(column -> column instanceof Map<?,?> map
+        && Boolean.FALSE.equals(map.get("distinctValuesComplete")));
   }
 
   public static Map<String,Object> handoff(Map<String,Object> body) {
