@@ -299,7 +299,11 @@ class RowCsvPersistenceTest {
     assertThat(model.at("/plan/leaves/1/dataAccessLabel").asText()).isEqualTo("OPEN");
     assertThatThrownBy(()->csv.card(human,old,practice)).isInstanceOfSatisfying(DomainFailure.class,
         e->assertThat(e.code()).isEqualTo("THS_REVIEW_STALE_CARD"));
-    csv.decide(human,next,practice,"confirm",new Decision((String)current.get("configurationHash"),7),"test");
+    var limit=java.time.Instant.now().plusSeconds(7200).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+    csv.decide(human,next,practice,"confirm",new Decision((String)current.get("configurationHash"),7,null,null,null,
+        JSON.getNodeFactory().textNode(limit.toString())),"test");
+    assertThat(db.sql("select consent_until from ouf_onboarding.approval_decision where challenge_id=:c")
+        .param("c",next).query(java.sql.Timestamp.class).single().toInstant()).isEqualTo(limit);
     verify(semantic,times(2)).assess(eq(tenant),any());
   }
 
@@ -1406,7 +1410,7 @@ class RowCsvPersistenceTest {
       verifyNoInteractions(store);
       assertThat(incident()).isEqualTo("SUPERSEDED");
       var read=csv.read(user,id,scope.practiceRef());
-      assertThat(read).containsEntry("state","BLOCKED");
+      assertThat(read).containsEntry("state","HELD");
       assertThat((String)read.get("message")).contains("sostituita","più recente").doesNotContain("Ricarica");
     } else phase("PREFLIGHT");
   }
@@ -1588,6 +1592,7 @@ class RowCsvPersistenceTest {
         .isInstanceOf(IllegalArgumentException.class);
     var calls=new ArrayList<String>();
     var checkFailures=new HashSet<String>();
+    var udpRef=UUID.randomUUID().toString();
     when(channel.csvCall(eq(tenant),eq(id),eq("ONBOARDING"),anyString(),anyString(),any(),any()))
         .thenAnswer(call->{
           var op=call.getArgument(4,String.class);
@@ -1606,8 +1611,8 @@ class RowCsvPersistenceTest {
             throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(60));
           }
           var reply=JSON.createObjectNode().put("consumer",recipient).put("compatible",true)
-              .put("attestationRef",recipient.equals("UDP")?UUID.randomUUID().toString():"ingestion:"+hash(body).substring(7))
-              .put("expiresAt",routes.profile().policyUntil().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString());
+              .put("attestationRef",recipient.equals("UDP")?udpRef:"ingestion:"+hash(body).substring(7))
+              .put("expiresAt",executionDocument("facts").required("attestationExpiresAt").asText());
           for(String k:List.of("configurationHash","configRevision","bundleHash"))reply.set(k,body.get("mapping").get(k));
           return reply;
         });
@@ -1783,6 +1788,63 @@ class RowCsvPersistenceTest {
         where event_id=:e and recipient='INGESTION_RUNTIME' and body_hash=:h
         """).param("e",delivery.get("event_id")).param("h",delivery.get("body_hash")).query(String.class).single())
         .isEqualTo("receipt-INGESTION_RUNTIME");
+  }
+
+  private ObjectNode recheck(RowControlGateway transport,String effect) {
+    var owner=new CsvExecutionAccess(db,grants,Optional.of(transport),"worker-i","worker-u");
+    owner.transactions=transactions;
+    var actor=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"worker-u","acr","issuer","audience",
+        Set.of(CsvExecutionAccess.CANDIDATE));
+    var candidate=executionDocument("candidate");
+    var request=JSON.createObjectNode().put("contract","ouf.lot-recheck.v1").put("effect",effect)
+        .put("attestationRef",executionDocument("proofs").at("/items/1/attestationRef").asText())
+        .put("candidateHash",hash(candidate)).put("publicationHash",hash(candidate.required("publication")));
+    for(String key:List.of("scope","onboardingVersionId","configurationHash","configRevision","bundleHash"))
+      request.set(key,candidate.required("mapping").required(key));
+    var answer=owner.recheck(actor,request);
+    assertThat(answer.required("request")).isEqualTo(request);
+    return answer;
+  }
+
+  // As in travel(), simulate the passage of time on an append-only fixture.
+  private void consentFixture(java.time.Instant limit) {
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      db.sql("update ouf_onboarding.approval_decision set consent_until=:limit where onboarding_version_id=:p")
+          .param("p",scope.practiceRef()).param("limit",java.sql.Timestamp.from(limit)).update();
+    });
+  }
+
+  @Test void consentExpiresDuringFreshCheck() {
+    deliverInstall(false);
+    var positive=executionDocument("proofs").at("/items/0");
+    doAnswer(call->{
+      assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+      consentFixture(java.time.Instant.now().minusSeconds(1));
+      return positive;
+    }).when(channel).csvCall(eq(tenant),eq(id),eq("ONBOARDING"),eq("INGESTION_RUNTIME"),eq("CHECK"),any(),any());
+    var denied=recheck(channel,"INSTALL");
+    assertThat(denied.required("state").asText()).isEqualTo("CONSENT_EXPIRED");
+    assertThat(denied.has("proofRef")).isFalse();
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","HELD");
+  }
+
+  @Test void installLostProofRechecksConsentAndVeto() {
+    deliverInstall(false);
+    var limit=java.time.Instant.now().plusSeconds(20).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+    consentFixture(limit);
+    var lost=recheck(channel,"INSTALL");
+    var retry=recheck(channel,"INSTALL");
+    assertThat(retry.size()).isEqualTo(5);
+    assertThat(retry.required("state").asText()).isEqualTo("APPROVED");
+    assertThat(retry.required("consentExpiresAt").asText()).isEqualTo(limit.toString());
+    assertThat(retry.required("validUntil").longValue()).isBetween(System.currentTimeMillis(),limit.toEpochMilli());
+    assertThat(UUID.fromString(retry.required("proofRef").asText())).isNotEqualTo(UUID.fromString(lost.required("proofRef").asText()));
+    var veto=executionDocument("proofs").at("/items/0").<ObjectNode>deepCopy().put("compatible",false);
+    doReturn(veto).when(channel).csvCall(eq(tenant),eq(id),eq("ONBOARDING"),eq("INGESTION_RUNTIME"),eq("CHECK"),any(),any());
+    assertThat(recheck(channel,"INSTALL").required("state").asText()).isEqualTo("VETO");
+    assertThat(incident()).isEqualTo("VETO_CONFIRMED");
+    assertThat(recheck(channel,"INSTALL").has("proofRef")).isFalse();
   }
 
   private void readerDecisions(String ref) { readerDecisions(ref,1); }
@@ -2027,10 +2089,18 @@ class RowCsvPersistenceTest {
         var expired=java.time.Instant.now().minusSeconds(3600).truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString();
         var oldPair=pair.deepCopy();
         ((ObjectNode)oldPair.get("grant")).put("expiresAt",expired);
-        db.sql("""
-            update ouf_onboarding.csv_execution set facts=:facts,pair=:pair where practice_id=:p
-            """).param("facts",canonical(facts.deepCopy().put("expiresAt",expired))).param("pair",canonical(oldPair))
-            .param("p",scope.practiceRef()).update();
+        for(String role:List.of("ONBOARDING","AUTHORIZATION")) {
+          var original=(ObjectNode)oldPair.at("/grant/events/"+role+"/0");
+          original.put("effectiveAt",java.time.Instant.parse(original.get("effectiveAt").asText()).minusSeconds(90000).toString());
+        }
+        transactions.executeWithoutResult(status->{
+          // Shift the immutable fixture by the same interval as travel().
+          db.sql("set local session_replication_role=replica").update();
+          db.sql("""
+              update ouf_onboarding.csv_execution set facts=:facts,pair=:pair where practice_id=:p
+              """).param("facts",canonical(facts.deepCopy().put("expiresAt",expired))).param("pair",canonical(oldPair))
+              .param("p",scope.practiceRef()).update();
+        });
         assertThatThrownBy(()->worker.issue(client,id,request)).isInstanceOfSatisfying(DomainFailure.class,
             e->assertThat(e.code()).isEqualTo("CSV_PENDING"));
         var route=this.channel.csvProfile(tenant,id);
@@ -2065,7 +2135,21 @@ class RowCsvPersistenceTest {
         execution(channel).resume();
         var renewed=executionDocument("pair");
         assertThat(renewed.required("command")).isEqualTo(pair.required("command"));
-        assertThat(renewed.required("grant")).isNotEqualTo(oldPair.required("grant"));
+        assertThat(renewed).isEqualTo(oldPair);
+        for(String role:List.of("ONBOARDING","AUTHORIZATION")) {
+          var asks=ingestion("ouf."+role.toLowerCase(Locale.ROOT)+".ingestion-decision.read");
+          var fresh=execution(channel).answer(asks,id,digest,role).orElseThrow();
+          assertThat(fresh.size()).isEqualTo(10);
+          assertThat(fresh.required("consentExpiresAt").isNull()).isTrue();
+          assertThat(fresh.required("grantHash").asText()).isEqualTo(hash(oldPair.required("grant")));
+          assertThat(fresh.required("sequence")).isEqualTo(oldPair.at("/grant/events/"+role+"/0/sequence"));
+          assertThat(fresh.required("version")).isEqualTo(oldPair.at("/grant/events/"+role+"/0/version"));
+        }
+        var effect="PROMOTE:"+outcome.required("outcomeHash").asText();
+        var proof=recheck(channel,effect);
+        assertThat(proof.required("state").asText()).isEqualTo("APPROVED");
+        assertThat(proof.required("consentExpiresAt").isNull()).isTrue();
+        assertThat(recheck(channel,effect).required("proofRef")).isNotEqualTo(proof.required("proofRef"));
         assertThat(canonical(execution(channel).issue(client,id,request))).isEqualTo(canonical(renewed));
         assertThat(resolve.apply("PROMOTE").get("grantHash").asText()).isEqualTo(hash(renewed.required("grant")));
         assertThatThrownBy(()->resolve.apply("RAW")).isInstanceOf(SecurityException.class);

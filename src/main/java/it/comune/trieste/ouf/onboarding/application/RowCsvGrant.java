@@ -101,6 +101,23 @@ final class RowCsvGrant {
     return pair;
   }
 
+  static void verifyOriginal(ObjectNode pair,ObjectNode facts,ObjectNode request,ObjectNode check,JsonNode events) {
+    validatePair(pair);
+    var grant=pair.required("grant");
+    require(validate(request).equals(pair.get("command")) && hash(check).equals(text(grant,"candidateHash"))
+        && check.at("/asset/fileHash").equals(grant.at("/fileProof/fileHash"))
+        && check.at("/asset/unitProfileRef").equals(grant.at("/fileProof/unitProfileRef"))
+        && check.at("/mapping/onboardingVersionId").equals(grant.at("/fileProof/onboardingVersionId")),"CSV_DRIFT");
+    for(String k:P_FIELDS) if(!Set.of("expiresAt","attestationExpiresAt").contains(k))
+      require(grant.required(k).equals(facts.get(k)),"CSV_DRIFT");
+    for(String k:List.of("publicationId","lot","base","commandHash"))
+      require(grant.required(k).equals(request.get(k)),"CSV_DRIFT");
+    for(String role:List.of("ONBOARDING","AUTHORIZATION")) {
+      var original=grant.required("events").required(role);
+      for(int i=0;i<original.size();i++) require(canonical(original.get(i)).equals(canonical(events.required(role).required(i))),"CSV_DRIFT");
+    }
+  }
+
   static void validatePair(ObjectNode pair) {
     fields(pair,Set.of("grant","command"));
     var grant=pair.get("grant");

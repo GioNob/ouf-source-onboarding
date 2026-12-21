@@ -111,7 +111,7 @@ class RowAuthorityApi {
     var body=RowModelService.request(raw);
     var actor=principal(request).context();
     return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-        .body(candidate?access.candidate(actor,body):access.run(actor,body));
+        .body(!candidate?access.run(actor,body):body.has("contract")?access.recheck(actor,body):access.candidate(actor,body));
   }
 
   @ExceptionHandler({SourceApiFetchPort.Failure.class,SecurityException.class,IllegalArgumentException.class,

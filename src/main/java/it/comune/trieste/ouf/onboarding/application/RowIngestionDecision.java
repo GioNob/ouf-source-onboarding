@@ -224,6 +224,16 @@ public class RowIngestionDecision {
     return new Snapshot(grant,allowed);
   }
 
+  static ObjectNode renewed(ObjectNode grant,String role,Instant until,Instant consent,Instant now) {
+    if(consent!=null && !consent.isAfter(now)) return response(grant,role,false);
+    if(now.isBefore(Instant.parse(grant.required("expiresAt").asText())) || !until.isAfter(now))
+      throw RowCsvExecution.pending();
+    if(consent!=null && consent.isBefore(until)) until=consent;
+    if(until.isAfter(now.plusSeconds(86400))) until=now.plusSeconds(86400);
+    return response(grant,role,true).put("effectiveAt",now.toString()).put("expiresAt",until.toString())
+        .put("consentExpiresAt",consent==null?null:consent.toString());
+  }
+
   static ObjectNode response(ObjectNode grant,String producer,boolean allowed) {
     var stream=grant.required("events").required(producer);
     var head=stream.required(stream.size()-1);

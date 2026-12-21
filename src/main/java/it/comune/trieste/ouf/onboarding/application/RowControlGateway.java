@@ -197,7 +197,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
           and (x.phase<>'BLOCKED' or (x.receipt_id is not null and :closing))
           and (x.reissue is not null and :technical and (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp()
             or x.phase='PROMOTING' and :head
-            or (x.pair is null or (x.pair::jsonb->'grant'->>'expiresAt')::timestamptz>clock_timestamp())
+            or (x.pair is null or coalesce(x.technical::jsonb->>'expiresAt',x.pair::jsonb->'grant'->>'expiresAt')::timestamptz>clock_timestamp())
               and (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp())
           and ouf_onboarding.row_withdrawal_head(:t,:s)=0
           and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s)

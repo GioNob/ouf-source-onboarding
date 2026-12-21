@@ -1346,9 +1346,17 @@
     }
     const intent = document.createElement('output'); intent.hidden = true; article.append(intent);
     intent.oninput = () => { intent.hidden = !intent.value; };
-    mountReview(id, { card, csrfHeader: response.csrfHeader, csrfToken: response.csrfToken, checkbox, article, reason, intent, flags });
+    let consent;
+    if (!semantic && card.csvPractice && card.status === 'CREATED') {
+      const limit = element('label', 'Scadenza del consenso (ora locale, lascia vuoto per nessuna scadenza)', article);
+      consent = document.createElement('input');
+      consent.type = 'datetime-local';
+      limit.append(consent);
+    }
+    mountReview(id, { card, consent, csrfHeader: response.csrfHeader, csrfToken: response.csrfToken, checkbox, article, reason, intent, flags });
     checkbox.onchange = controls;
     const fields = [intent, ...flags.flatMap(flag => [flag.box,flag.comment])];
+    if (consent) fields.push(consent);
     if (semantic) fields.push(checkbox);
     if (reason) fields.push(reason);
     ThsSession.bind(JSON.stringify([id, card.target_content_hash || card.configuration_hash, card.status, card.lifecycleStatus,
@@ -1428,6 +1436,10 @@
         let body = semantic ? (operation === 'publish' ? { approvalDecisionId: card.approvalDecisionId, contentHash: card.target_content_hash } : { decision: action === 'approve' ? 'APPROVED' : 'REJECTED', expectedContentHash: card.target_content_hash }) : { configurationHash: card.configuration_hash, expectedVersion: card.lockVersion };
         if (!semantic && operation === 'confirm' && card.termReviewFingerprint)
           body.termReviewFingerprint = card.termReviewFingerprint;
+        if (operation === 'confirm' && card.csvPractice) {
+          if (!item.consent || !item.consent.validity.valid) throw new Error('CONSENT_INVALID');
+          body.consentExpiresAt = item.consent.value ? new Date(item.consent.value).toISOString() : null;
+        }
         if (action === 'changes') body.reviewFeedback = feedback;
         if (operation === 'confirm' && card.comparisonFingerprint) body.comparisonFingerprint = card.comparisonFingerprint;
         if (action === 'budget') {

@@ -1492,6 +1492,16 @@ public class RowCsvPractice {
     });
   }
 
+  static java.sql.Timestamp consentLimit(JsonNode value,Instant now) {
+    if(value!=null && value.isNull()) return null;
+    if(value==null || !value.isTextual() || !value.textValue().endsWith("Z")) throw staleCard();
+    try {
+      var end=OffsetDateTime.parse(value.textValue()).toInstant().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+      if(!end.isAfter(now)) throw staleCard();
+      return java.sql.Timestamp.from(end);
+    } catch(DateTimeException invalid) { throw staleCard(); }
+  }
+
   Map<String,Object> decide(PrincipalContext actor,UUID challenge,UUID id,String action,Decision decision,String auth) {
     var h=reviewing(actor,challenge,id);
     if (h.phase()!=Phase.IN_REVIEW || h.expired() || !"CREATED".equals(h.challengeStatus())
@@ -1527,10 +1537,11 @@ public class RowCsvPractice {
           .param("c",challenge).param("h",configuration(h)).param("v",h.version()).param("p",id).update()!=1) throw stale();
       db.sql("""
           insert into ouf_onboarding.approval_decision(decision_id,challenge_id,onboarding_version_id,actor_subject,
-            decision,target_hash,authentication_context_ref,review_outcome,review_feedback,config_revision)
-          values(:id,:c,:p,:s,:decision,:h,:auth,:outcome,cast(:notes as jsonb),:v)
+            decision,target_hash,authentication_context_ref,review_outcome,review_feedback,config_revision,consent_until)
+          values(:id,:c,:p,:s,:decision,:h,:auth,:outcome,cast(:notes as jsonb),:v,:consent)
           """).param("id",decisionId).param("c",challenge).param("p",id).param("s",actor.subjectId())
           .param("h",configuration(h)).param("auth",auth).param("v",h.version())
+          .param("consent",confirm?consentLimit(decision.consentExpiresAt(),Instant.now()):null,java.sql.Types.TIMESTAMP)
           .param("decision",confirm?"APPROVE":"REJECT")
           .param("outcome",changes?"CHANGES_REQUESTED":null,java.sql.Types.VARCHAR)
           .param("notes",notes,java.sql.Types.VARCHAR).update();
