@@ -58,6 +58,7 @@ public class RowCsvPractice {
   @Value("${ouf.onboarding.row-model.udp-readers:}") private List<String> udp;
   @Value(ReviewCardLifetime.PROPERTY) private Duration ttl;
   @Value("${ouf.authorization.ths.public-origin:}") private String origin;
+  @Value("${ouf.onboarding.published-data.enabled:false}") private boolean publishedData;
 
   RowCsvPractice(JdbcClient db,TransactionTemplate tx,ManagedFileService files,OnboardingService onboarding,
                  RowSemantic semantic,RowModelArchive archive,AuthorizationPolicyRegistry grants,SourceApiRecovery recovery,
@@ -492,8 +493,57 @@ public class RowCsvPractice {
           .put("verifiedReceiptRef",current.receipt().toString());
       out.set("model",current.model());
       out.set("verifiedCatalog",current.pin().get("catalog"));
+      if (publishedData && visible(current)!=null)
+        out.put("publishedDataUrl",ThsPublicOrigin.base(origin)+"/trusted-human/published-data/?practice="+current.id());
       return out;
     });
+  }
+
+  private Map<String,Object> visible(Head h) {
+    if (h.phase()!=Phase.APPROVED || !"CONFIRMED".equals(h.challengeStatus())) return null;
+    // Avoid the preparation/profile checks of progress() for unfinished lots.
+    if (!db.sql("select exists(select from ouf_onboarding.csv_execution where practice_id=:p and phase='VISIBLE')")
+        .param("p",h.id()).query(Boolean.class).single()) return null;
+    var status=new LinkedHashMap<String,Object>();
+    status.put("sourceId",h.sourceId());
+    execution.progress(h.id(),status);
+    return "VISIBLE".equals(status.get("state")) ? status : null;
+  }
+
+  public record Published(String sourceId,String canonicalType,String publicationRef,String name,
+                          Map<String,String> fields,ObjectNode configuration,List<String> linkedColumns) {}
+
+  // By column, not by property: the row and a linked object may share the same property.
+  static List<String> linkedColumns(JsonNode model) {
+    var linked=new ArrayList<String>();
+    for (var leaf:model.at("/plan/leaves")) {
+      String node=leaf.at("/target/node").asText("");
+      String iri=leaf.at("/target/propertyIri").asText("");
+      if ("INCLUDE".equals(leaf.path("action").textValue()) && "OPEN".equals(leaf.path("dataAccessLabel").textValue())
+          && !node.isBlank() && !"record".equals(node) && !iri.isBlank() && !RowLocalKey.technical(leaf))
+        linked.add(leaf.required("field").asText());
+    }
+    return List.copyOf(linked);
+  }
+
+  // Direct HUMAN read. The analysis mandate belongs to the delegated MCP path.
+  public Published published(PrincipalContext actor,UUID practice) {
+    if (!publishedData || actor.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
+    var h=head(actor.tenantId(),practice,false);
+    h.owner(actor);
+    authorize(actor,READ,h.sourceId(),"READ");
+    var status=visible(h);
+    if (status==null) throw new SecurityException();
+    var fields=new LinkedHashMap<String,String>();
+    for (var leaf:h.model().at("/plan/leaves")) {
+      String iri=leaf.at("/target/propertyIri").asText("");
+      if ("INCLUDE".equals(leaf.path("action").asText()) && !iri.isBlank() && !RowLocalKey.technical(leaf))
+        fields.put(iri,leaf.required("field").asText());
+    }
+    var name=Objects.toString(files.asset(h.asset()).get("display_name"),"File CSV");
+    ManagedFileService.validateFileName(name);
+    return new Published(h.sourceId(),(String)status.get("canonicalType"),(String)status.get("publicationRef"),
+        name,Map.copyOf(fields),h.terms(),linkedColumns(h.model()));
   }
 
   public ObjectNode reconcile(PrincipalContext actor,JsonNode args) {
