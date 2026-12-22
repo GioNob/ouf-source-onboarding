@@ -16,6 +16,7 @@ final class UpdateProposal {
       "severity severityReason expectedImpact serviceInterruption migrationSummary compatibility recoveryStrategy "+
       "workflowRef deployCommit profileFingerprint proposalHash state dueAt candidateExpiresAt riskRef incidentRef").split(" "));
   static final Set<String> HISTORY=Set.of("LOW","INFO");
+  static final Set<String> SCAN_STATES=Set.of("DETECTED","PREPARING","BLOCKED","READY_FOR_REVIEW");
   static final String DIGEST="sha256:[0-9a-f]{64}";
   static void check(boolean ok) {
     if (!ok) throw new DomainFailure(HttpStatus.BAD_REQUEST,"UPDATE_INVALID","UPDATE_INVALID");
@@ -91,7 +92,7 @@ final class UpdateProposal {
     check(p.has("affectedDependencies") && p.has("advisoryRefs") && p.path("currentImageId").asText().matches(DIGEST));
     for (var k:List.of("dedupKey","baselineFingerprint")) check(p.path(k).asText().matches("[a-f0-9]{64}"));
     String state=p.path("state").asText();
-    check(Set.of("DETECTED","PREPARING","BLOCKED","READY_FOR_REVIEW").contains(state));
+    check(SCAN_STATES.contains(state));
     if (!state.equals("READY_FOR_REVIEW")) return;
     for (var k:List.of("targetVersion","sourceRepository","pullRequest","ciRunRef","artifactId","expectedImpact",
         "serviceInterruption","migrationSummary","compatibility","recoveryStrategy","workflowRef"))

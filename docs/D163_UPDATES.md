@@ -1,6 +1,6 @@
 # D-163 B · Registro aggiornamenti
 
-V58 è additiva. La migrazione non abilita endpoint. Tutti gli interruttori partono spenti.
+V85 è additiva. La migrazione non abilita endpoint. Tutti gli interruttori partono spenti.
 
 | Interruttore | Effetto |
 | --- | --- |
@@ -19,8 +19,9 @@ Issuer, audience, chiave e workload della delega provengono dai binding IAM e di
 La policy attiva deve dichiarare `ouf.updates.read` (READ) e `ouf.updates.confirm` (EXECUTE), ciascuno con
 ambito omonimo, attore HUMAN e grant per ruolo esterno sulla risorsa capability dell’installazione.
 La conferma richiede anche la consultazione. Un grant nominativo da solo non abilita l’operazione.
-Alla prenotazione e al consumo l’owner rivaluta le condizioni della policy e controlla la versione e il ruolo
-della conferma. La rimozione di un ruolo nel solo IdP dopo la decisione richiede propagazione della revoca
+Alla prenotazione e al consumo l’owner rivaluta la policy e confronta ruolo e concessioni effettive di conferma.
+Se cambiano prima della prenotazione, la conferma scade e THS può raccoglierne una nuova a budget invariato.
+La rimozione di un ruolo nel solo IdP dopo la decisione richiede propagazione della revoca
 alla policy attiva. Le attestazioni di ruolo archiviate non sono una interrogazione live dell’IdP.
 
 ## Collegamenti da qualificare
@@ -49,7 +50,9 @@ Base interna `/api/internal/v1/onboarding/updates`. I messaggi tecnici e gli arg
 Il profilo di consegna v1 consente **due prenotazioni complessive in 24 ore** per la stessa decisione.
 Un dispatch può aver avuto effetto nonostante la perdita della risposta. Per questo la seconda prenotazione
 richiede che deploy certifichi una ricerca completa negativa dopo almeno cinque minuti più jitter fino al 20%.
-I tempi persistono in V58. Non c’è attesa in transazione. Un run osservato si riconcilia sullo stesso identificativo.
+I tempi persistono in V85. Non c’è attesa in transazione. Un run osservato si riconcilia sullo stesso identificativo.
+Qualsiasi run concluso prima del consumo produce RELEASE_FAILED. Solo per tale stato si può omettere
+`receiptRef` nella riconciliazione. Una ricevuta identica ripete la risposta senza duplicare la transizione.
 L’esaurimento dopo ricerca negativa lascia BLOCKED e un evento durevole. Nessun riavvio azzera il contatore.
 Durante un esito ambiguo del consumo, l’esecutore deve riconciliare il proprio giornale prima di qualsiasi effetto.
 
@@ -59,6 +62,10 @@ non attestano apertura o chiusura presso gli altri owner. Qualificare congiuntam
 tra consumo e scrittura del giornale di deploy, la riconciliazione tardiva, la rotazione sotto carico,
 la conservazione D-039 e l’eventuale rinnovo HUMAN prima dell’attivazione.
 
+La catena `origin/sprint-05/task-170-codelist-onboarding` occupa V58 con `row_model_history` e termina a V84.
+Le prove `node --test tests/update-review.test.mjs` verificano confronto, ora locale e scheda conclusa.
+Entrambe fallivano prima della correzione e passano dopo. `UpdateRegressionTest` copre senza database
+le regole su ricevute, conclusioni, scansioni e concessioni.
 Le prove `UpdateWorkflowRuntimeTest` usano PostgreSQL e una policy di test con il valutatore SDK.
 La ripartenza è simulata ricostruendo i servizi sullo stesso database. `UpdateThsApiTest` verifica il rifiuto
 di una chiamata senza sessione THS. Restano da eseguire le prove Java e la qualificazione integrata con IAM,

@@ -27,7 +27,10 @@ create table ouf_onboarding.update_command (
   primary key (tenant,installation,actor,command_key)
 );
 create table ouf_onboarding.update_release_outbox (
-  decision_ref uuid primary key references ouf_onboarding.update_notice(decision_ref),
+  decision_ref uuid primary key,
+  tenant_id text not null, installation_id text not null, finding_id text not null, finding_revision integer not null,
+  foreign key (tenant_id,installation_id,finding_id,finding_revision)
+    references ouf_onboarding.update_notice(tenant,installation,notice_id,revision),
   delivery_key text not null unique, approver jsonb not null, grant_ref text not null,
   created_at timestamptz not null default clock_timestamp(),
   -- Delivery profile v1 permits one re-reservation after a complete negative lookup.

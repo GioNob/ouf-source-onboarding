@@ -26,14 +26,14 @@ const MIGRATIONS = readdirSync(new URL('../../src/main/resources/db/migration/',
   .sort((a, b) => a.version - b.version);
 const LATEST = String(MIGRATIONS.at(-1).version);
 // The known ordered history after V43 stays pinned; later scripts extend it.
-assert.deepEqual(MIGRATIONS.filter(item => item.version >= 44 && item.version <= 58).map(item => item.script),
+assert.deepEqual(MIGRATIONS.filter(item => item.version >= 44 && item.version <= 57 || item.version === 85).map(item => item.script),
   ['V44__managed_profile_distinct_values.sql', 'V45__managed_value_map_preparation.sql',
     'V46__managed_file_handoff.sql', 'V47__managed_file_unit_binding.sql',
     'V48__managed_profile_operation.sql', 'V49__analysis_mandate_registry.sql',
     'V50__authorization_capability_revisions.sql', 'V51__published_row_provenance.sql',
     'V52__api_unit_registration.sql', 'V53__source_api_conversation.sql',
     'V54__source_api_recovery.sql', 'V55__schema_change_v4.sql', 'V56__analysis_mandate_api_unit.sql',
-    'V57__analysis_mandate_file_unit.sql', 'V58__update_notice.sql']);
+    'V57__analysis_mandate_file_unit.sql', 'V85__update_notice.sql']);
 function sql(query) {
   return docker('exec', db, 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1', '-U', user, '-d', user, '-c', query);
 }

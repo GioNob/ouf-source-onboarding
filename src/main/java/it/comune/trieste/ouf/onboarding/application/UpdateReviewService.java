@@ -127,9 +127,17 @@ public class UpdateReviewService {
           decision,actor.subjectId(),detail);
       if ("APPROVED".equals(d.action())) {
         current(store.sql("""
-            insert into ouf_onboarding.update_release_outbox(decision_ref,delivery_key,approver,grant_ref)
-            select decision_ref,:key,cast(:actor as jsonb),:grant from ouf_onboarding.update_notice where
-            """+HEAD).param("id",n.id()).param("key",digest(List.of(n.id(),n.revision()),hash))
+            insert into ouf_onboarding.update_release_outbox as o
+              (decision_ref,delivery_key,approver,grant_ref,tenant_id,installation_id,finding_id,finding_revision)
+            select decision_ref,:key,cast(:actor as jsonb),:grant,tenant,installation,notice_id,revision
+            from ouf_onboarding.update_notice where
+            """+HEAD+"""
+            on conflict (delivery_key) do update set decision_ref=excluded.decision_ref,
+              approver=excluded.approver,grant_ref=excluded.grant_ref,last_polled=null
+            where o.reserved_at is null and o.run_ref is null and o.consumed_at is null and o.receipt is null
+              and (o.tenant_id,o.installation_id,o.finding_id,o.finding_revision)=
+                  (excluded.tenant_id,excluded.installation_id,excluded.finding_id,excluded.finding_revision)
+            """).param("id",n.id()).param("key",digest(List.of(n.id(),n.revision()),hash))
             .param("actor",json.valueToTree(actor).toString()).param("grant",grant).update()==1);
         store.transition(store.get(n.id()),"DISPATCH_PENDING",id,null,decision,actor.subjectId(),Map.of("decisionRef",decision));
       }

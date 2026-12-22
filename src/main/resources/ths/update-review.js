@@ -18,6 +18,22 @@ const labels = {
   observedAt:'Osservazione',scanRunRef:'Controllo',noticeId:'Avviso',revision:'Revisione',
   dedupKey:'Identificativo del problema',contract:'Contratto',state:'Stato alla pubblicazione'
 };
+const descriptions = {
+  severity:{CRITICAL:'Critica',HIGH:'Alta',MEDIUM:'Media',LOW:'Bassa',INFO:'Informativa'},
+  type:{SECURITY_PATCH:'Correzione di sicurezza',LIBRARY_UPDATE:'Aggiornamento di una libreria',
+    NEW_LIBRARY:'Nuova libreria',DEPRECATION:'Dismissione annunciata',ABANDONMENT:'Manutenzione interrotta',
+    PLATFORM_EOL:'Fine del supporto della piattaforma',PLATFORM_UPDATE:'Aggiornamento della piattaforma'},
+  state:{DETECTED:'Rilevato',PREPARING:'In preparazione',BLOCKED:'Bloccato',READY_FOR_REVIEW:'Pronto per la revisione',
+    IN_REVIEW:'In revisione',APPROVED:'Approvato',REJECTED:'Respinto',EXCEPTED:'Eccezione concessa',
+    CHANGES_REQUESTED:'Modifiche richieste',EXPIRED:'Scaduto',SUPERSEDED:'Sostituito da una nuova revisione',
+    DISPATCH_PENDING:'In attesa di avvio',RELEASE_RUNNING:'Rilascio in corso',RELEASE_FAILED:'Rilascio fallito',
+    INSTALLED:'Installato',RECOVERED:'Versione precedente ripristinata'}
+};
+function display(key,value) {
+  if (value == null) return value;
+  if (key.endsWith('At')) return new Date(value).toLocaleString('it-IT');
+  return descriptions[key]?.[value] ?? value;
+}
 const challenge = new URLSearchParams(location.search).get('challenge');
 const path = 'api/' + encodeURIComponent(challenge);
 const fields = [], selections = [];
@@ -38,8 +54,8 @@ function render(card) {
     const changed = card.previous && JSON.stringify(card.previous[key]) !== JSON.stringify(p[key]);
     if (changed) row.className = 'changed';
     cell(row,'th',label + (changed ? ' · modificata' : ''));
-    if (card.previous) cell(row,'td',card.previous[key]);
-    cell(row,'td',p[key]);
+    if (card.previous) cell(row,'td',display(key,card.previous[key]));
+    cell(row,'td',display(key,p[key]));
     const edit = cell(row,'td','');
     if (key in p) {
       const flag = document.createElement('input'), note = document.createElement('textarea');
@@ -68,7 +84,7 @@ async function load() {
   if (!response.ok) throw Error();
   const {card,csrfHeader,csrfToken} = await response.json();
   if (card.state !== 'IN_REVIEW') {
-    byId('status').textContent = 'Scheda conclusa. Stato registrato · ' + card.state + '. Torna alla chat per l’esito.';
+    byId('status').textContent = 'Scheda conclusa. Stato registrato · ' + display('state',card.state) + '. Torna alla chat per l’esito.';
     return;
   }
   byId('status').textContent = 'Decidi entro ' + new Date(card.expiresAt).toLocaleString('it-IT');

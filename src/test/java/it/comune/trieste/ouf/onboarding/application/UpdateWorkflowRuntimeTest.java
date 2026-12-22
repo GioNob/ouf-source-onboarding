@@ -61,7 +61,7 @@ class UpdateWorkflowRuntimeTest {
   }
   <T> T transaction(Supplier<T> operation) { return tx.execute(s->operation.get()); }
   void restart() {
-    var access=new UpdateAccess(registry,authority,issuer,tenant,site,reader,role,producer,consumer,true,true,Optional.of(clock));
+    var access=new UpdateAccess(registry,authority,issuer,tenant,site,reader,role,producer,consumer,true,true,Optional.of(clock),hash);
     store=new UpdateNoticeService(db,access,json,hash);
     reviews=new UpdateReviewService(store,access,hash,json);
     releases=new UpdateReleaseService(store,access,db,json,hash,false);
@@ -106,6 +106,46 @@ class UpdateWorkflowRuntimeTest {
   Decision approve() { return new Decision(1,proposal.get("proposalHash").asText(),"APPROVED",id(),null,null,null,null); }
   Object release(String op,JsonNode input) { return transaction(()->releases.execute(worker,op,input)); }
   String state() { return transaction(()->store.get(notice).state()); }
+
+  @Test void reconfirmOnlyAfterEffectiveGrantChange() {
+    var challenge=prepare();
+    var first=transaction(()->reviews.decide(admin,challenge,approve()));
+    policy=new PolicyBundle(site,2,now,policy.capabilities(),List.of(policy.grants().getLast(),grant(READ,reader)));
+    assertThat(transaction(()->releases.outbox(worker))).hasSize(1);
+    policy=new PolicyBundle(site,3,now,policy.capabilities(),List.of(grant(CONFIRM,role),grant(READ,reader)));
+    assertThat(transaction(()->releases.outbox(worker))).isEmpty();
+    assertThat(state()).isEqualTo("EXPIRED");
+    var next=prepare();
+    var second=transaction(()->reviews.decide(admin,next,approve()));
+    assertThat(second.get("decisionRef")).isNotEqualTo(first.get("decisionRef"));
+    assertThat(transaction(()->releases.outbox(worker))).hasSize(1);
+  }
+
+  @Test void scanProgressAndLateFailureReceipt() {
+    for (String state:List.of("DETECTED","BLOCKED","PREPARING","READY_FOR_REVIEW")) {
+      proposal.put("state",state);
+      publish();
+      assertThat(state()).isEqualTo(state);
+    }
+    var challenge=prepare();
+    var decision=transaction(()->reviews.decide(admin,challenge,approve()));
+    proposal.put("state","BLOCKED");
+    publish();
+    assertThat(state()).isEqualTo("DISPATCH_PENDING");
+    var binding=json.createObjectNode().put("key",digest(List.of(notice,1),hash))
+        .put("proposalHash",proposal.path("proposalHash").asText());
+    release("reserve",binding);
+    binding.put("releaseRunRef",Long.toString(ThreadLocalRandom.current().nextLong(1,Long.MAX_VALUE)))
+        .put("status","completed").put("conclusion","success");
+    release("run",binding);
+    assertThat(state()).isEqualTo("RELEASE_FAILED");
+    binding.remove(List.of("status","conclusion"));
+    binding.put("decisionRef",decision.path("decisionRef").asText()).put("releasePlanHash",plan)
+        .put("deployCommit",proposal.path("deployCommit").asText()).put("state","RELEASE_FAILED");
+    var ack=release("receipt",binding);
+    restart();
+    assertThat(release("receipt",binding)).isEqualTo(ack);
+  }
 
   @Test void rolesDelegationRevocationAndStaleCards() {
     var ordinary=human(null,Set.of());
@@ -213,6 +253,25 @@ class UpdateWorkflowRuntimeTest {
     release("receipt",binding);
     assertThat(state()).isEqualTo("RECOVERED");
     assertThat(transaction(()->releases.outbox(worker))).isEmpty();
+  }
+
+  @Test void lostConsumptionResponseReconcilesWithoutReceiptReference() {
+    var challenge=prepare();
+    var decision=transaction(()->reviews.decide(admin,challenge,approve()));
+    var binding=json.createObjectNode().put("key",digest(List.of(notice,1),hash))
+        .put("proposalHash",proposal.path("proposalHash").asText());
+    release("reserve",binding);
+    binding.put("releaseRunRef",Long.toString(ThreadLocalRandom.current().nextLong(1,Long.MAX_VALUE)));
+    release("run",binding);
+    binding.put("releasePlanHash",plan).put("deployCommit",proposal.path("deployCommit").asText())
+        .put("decisionRef",decision.path("decisionRef").asText());
+    release("consume",binding);
+    restart();
+    binding.put("state","RELEASE_FAILED");
+    var ack=release("receipt",binding);
+    assertThat(state()).isEqualTo("RELEASE_FAILED");
+    assertThat(release("receipt",binding)).isEqualTo(ack);
+    assertThatThrownBy(()->release("receipt",binding.put("receiptRef",plan))).isInstanceOf(DomainFailure.class);
   }
 
   @Test void lostDispatchRequiresNegativeEvidenceAndHasFiniteBudget() {

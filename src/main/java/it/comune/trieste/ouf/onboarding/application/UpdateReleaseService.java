@@ -95,8 +95,9 @@ public class UpdateReleaseService {
         if (!access.dispatch || !access.ths || !"DISPATCH_PENDING".equals(store.refresh(e.notice).state())) continue;
         try { authorize(e); }
         catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure revoked) {
-          store.transition(e.notice,"BLOCKED",null,null,e.notice.decision(),actor.subjectId(),
-              Map.of("reason","UPDATE_AUTHORITY_CHANGED"));
+          // Detach only unreserved deliveries. A new HUMAN decision reuses the same delivery budget.
+          store.transition(e.notice,"EXPIRED",null,null,null,actor.subjectId(),
+              Map.of("reason","UPDATE_AUTHORITY_CHANGED","decisionRef",e.notice.decision()));
           continue;
         }
       }
@@ -138,7 +139,8 @@ public class UpdateReleaseService {
       if ("EXHAUSTED".equals(action)) {
         store.transition(n,"BLOCKED",null,null,n.decision(),subject,Map.of("reason","UPDATE_DISPATCH_EXHAUSTED"));
       } else if ("RECONCILED".equals(action)) {
-        authorize(e);
+        // Negative evidence closes the reservation even after revocation. Both the next
+        // outbox poll and reserve recheck the HUMAN grant before any new dispatch.
         current(db.sql("""
             update ouf_onboarding.update_release_outbox set reserved_at=null
             where decision_ref=:d and attempts=1 and run_ref is null and consumed_at is null
@@ -155,8 +157,7 @@ public class UpdateReleaseService {
             .param("run",run).param("d",n.decision()).update();
         store.transition(n,"RELEASE_RUNNING",n.challenge(),null,n.decision(),subject,Map.of("releaseRunRef",run));
       } else current(run.equals(e.run));
-      if (!e.consumed && "completed".equals(input.path("status").textValue())
-          && Set.of("cancelled","failure","timed_out","action_required").contains(input.path("conclusion").asText())) {
+      if (endedBeforeApply(e.consumed,input)) {
         var running=store.get(n.id());
         if (running.state().equals("RELEASE_RUNNING"))
           store.transition(running,"RELEASE_FAILED",running.challenge(),null,n.decision(),subject,
@@ -194,19 +195,30 @@ public class UpdateReleaseService {
     return response.put("consumed",true);
   }
 
-  private Object receipt(Entry e,JsonNode input,String actor) {
+  static boolean endedBeforeApply(boolean consumed,JsonNode input) {
+    return !consumed && "completed".equals(input.path("status").textValue());
+  }
+
+  static void validateReceipt(JsonNode input) {
     String state=input.path("state").asText();
-    var n=e.notice;
     check(Set.of("INSTALLED","RECOVERED","RELEASE_FAILED").contains(state));
-    check(input.path("receiptRef").asText().matches("[a-f0-9]{64}"));
+    if (!"RELEASE_FAILED".equals(state) || input.has("receiptRef"))
+      check(input.path("receiptRef").isTextual() && input.get("receiptRef").asText().matches("[a-f0-9]{64}"));
     input.fieldNames().forEachRemaining(k->check(Set.of("key","releaseRunRef","releasePlanHash","deployCommit",
         "decisionRef","proposalHash","state","receiptRef","activeImageId","ready").contains(k)));
+  }
+
+  private Object receipt(Entry e,JsonNode input,String actor) {
+    validateReceipt(input);
+    String state=input.path("state").asText();
+    var n=e.notice;
     current(n.decision().toString().equals(input.path("decisionRef").asText()));
     if (e.receipt!=null) {
       current(e.receipt.equals(input));
       return Map.of("key",e.key,"state",state);
     }
-    current(n.state().equals("RELEASE_RUNNING"));
+    boolean alreadyFailed="RELEASE_FAILED".equals(state) && state.equals(n.state());
+    current(alreadyFailed || n.state().equals("RELEASE_RUNNING"));
     if (!"RELEASE_FAILED".equals(state)) {
       current(e.consumed && input.path("releasePlanHash").asText().equals(e.plan)
           && input.path("ready").isBoolean() && input.get("ready").booleanValue()
@@ -214,7 +226,7 @@ public class UpdateReleaseService {
     }
     db.sql("update ouf_onboarding.update_release_outbox set receipt=cast(:receipt as jsonb) where decision_ref=:d")
         .param("receipt",input.toString()).param("d",n.decision()).update();
-    store.transition(n,state,n.challenge(),null,n.decision(),actor,input);
+    if (!alreadyFailed) store.transition(n,state,n.challenge(),null,n.decision(),actor,input);
     return Map.of("key",e.key,"state",state);
   }
 }

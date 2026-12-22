@@ -87,7 +87,7 @@ public class UpdateNoticeService {
       case "IN_REVIEW" -> Set.of("APPROVED","REJECTED","EXCEPTED","CHANGES_REQUESTED","EXPIRED").contains(state);
       case "EXCEPTED" -> "EXPIRED".equals(state);
       case "APPROVED" -> "DISPATCH_PENDING".equals(state);
-      case "DISPATCH_PENDING" -> Set.of("RELEASE_RUNNING","BLOCKED").contains(state);
+      case "DISPATCH_PENDING" -> Set.of("RELEASE_RUNNING","BLOCKED","EXPIRED").contains(state);
       case "RELEASE_RUNNING" -> Set.of("INSTALLED","RECOVERED","RELEASE_FAILED").contains(state);
       default -> false;
     };
@@ -148,8 +148,16 @@ public class UpdateNoticeService {
           && old.value("componentRef").equals(p.get("componentRef").asText())
           && time(old.p,"firstSeenAt").equals(time(p,"firstSeenAt")));
       if (rev==old.revision) {
-        current(fingerprint(p,json,hash).equals(fingerprint(old.p,json,hash))
-            && old.value("state").equals(state) && Objects.equals(old.p.get("proposalHash"),p.get("proposalHash")));
+        String stamp=fingerprint(p,json,hash);
+        current(stamp.equals(fingerprint(old.p,json,hash)) && (!p.has("proposalHash") || stamp.equals(p.path("proposalHash").asText())));
+        if (head.inOrder() && scanChange(old,state)) {
+          current(sql("""
+              update ouf_onboarding.update_notice set state=:state,proposal=cast(:p as jsonb) where
+              """+HEAD+" and revision=:rev and state=:old and decision_ref is null")
+              .param("id",id).param("rev",rev).param("old",old.state).param("state",state)
+              .param("p",p.toString()).update()==1);
+          event(id,rev,state,actor.subjectId(),Map.of("scanRunRef",p.get("scanRunRef")));
+        }
         sql("update ouf_onboarding.update_notice set last_seen=greatest(last_seen,:seen) where "+HEAD)
             .param("seen",seen).param("id",id).update();
         return summary(get(id));
@@ -166,6 +174,11 @@ public class UpdateNoticeService {
         .param("seen",seen).param("due",deadline==null?null:Timestamp.from(deadline)).update();
     event(id,rev,state,actor.subjectId(),Map.of("scanRunRef",p.get("scanRunRef")));
     return summary(get(id));
+  }
+
+  static boolean scanChange(Notice old,String state) {
+    return old.decision==null && old.challenge==null && SCAN_STATES.contains(old.state)
+        && old.state.equals(old.value("state")) && SCAN_STATES.contains(state) && !state.equals(old.state);
   }
 
   private Map<String,Object> summary(Notice n) {
@@ -231,7 +244,8 @@ public class UpdateNoticeService {
               out.put("releaseRunRef",r.getString(1));
               out.put("releasePlanHash",r.getString(2));
             }
-            if (r.getString(3)!=null) out.put("receiptRef",parse(r.getString(3)).get("receiptRef"));
+            var receipt=parse(r.getString(3));
+            if (receipt!=null && receipt.hasNonNull("receiptRef")) out.put("receiptRef",receipt.get("receiptRef"));
             return true;
           }).optional();
     }
@@ -260,7 +274,7 @@ public class UpdateNoticeService {
           next.put("deadline",out.get("expiresAt"));
           next.put("decision","REVIEW_UPDATE");
         } else {
-          next.put("terminalStates",List.of("INSTALLED","RECOVERED","RELEASE_FAILED","BLOCKED","SUPERSEDED"));
+          next.put("terminalStates",List.of("INSTALLED","RECOVERED","RELEASE_FAILED","BLOCKED","SUPERSEDED","EXPIRED"));
           next.put("deadline",n.until().toString());
         }
       }

@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.application;
 import it.comune.trieste.ouf.authorization.*;
 import it.comune.trieste.ouf.onboarding.authorization.*;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
+import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
 import java.time.Clock;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
@@ -21,6 +22,7 @@ public class UpdateAccess {
   private final String issuer, reader, producer, consumer;
   private final AuthorizationPolicyRegistry registry;
   private final SuperadminAuthority authority;
+  private final CanonicalHash hash;
 
   public UpdateAccess(AuthorizationPolicyRegistry registry, SuperadminAuthority authority,
       @Value("${ouf.iam.issuer}") String issuer, @Value("${UPDATE_TENANT}") String tenant,
@@ -28,7 +30,8 @@ public class UpdateAccess {
       @Value("${UPDATE_CONFIRM_ROLE:}") String confirmer, @Value("${UPDATE_PRODUCER_CLIENT}") String producer,
       @Value("${UPDATE_RELEASE_CLIENT:}") String consumer,
       @Value("#{${UPDATE_THS_ENABLED:false} && ${ouf.authorization.ths.enabled:false}}") boolean ths,
-      @Value("${UPDATE_RELEASE_OUTBOX_ENABLED:false}") boolean dispatch, Optional<Clock> clock) {
+      @Value("${UPDATE_RELEASE_OUTBOX_ENABLED:false}") boolean dispatch, Optional<Clock> clock, CanonicalHash hash) {
+    this.hash=hash;
     this.clock=clock.orElseGet(Clock::systemUTC);
     this.registry=registry;
     this.authority=authority;
@@ -81,9 +84,13 @@ public class UpdateAccess {
     require(registry.authorizeActive(actor,resource,permission,operation,now).allowed());
     var grants=policy.grants().stream().filter(g->g.subjectId()==null && g.servicePrincipalId()==null
         && g.constraints()!=null && role.equals(g.constraints().externalRoleRef())).toList();
-    var roles=new AuthorizationPolicy.PolicyBundle(policy.bundleId(),policy.version(),policy.publishedAt(),
-        policy.capabilities(),grants);
-    require(AuthorizationPolicy.evaluate(roles,actor,resource,permission,operation,now).allowed());
-    return policy.bundleId()+":"+policy.version()+":"+role;
+    // Evaluate each role grant after the global DENY check. Ignore unrelated grants and ordering.
+    var effective=grants.stream().filter(g->permission.equals(g.capabilityId()))
+        .filter(g->AuthorizationPolicy.evaluate(new AuthorizationPolicy.PolicyBundle(policy.bundleId(),
+            policy.version(),policy.publishedAt(),policy.capabilities(),List.of(g)),
+            actor,resource,permission,operation,now).allowed())
+        .sorted(Comparator.comparing(AuthorizationPolicy.Grant::grantId)).toList();
+    require(!effective.isEmpty());
+    return hash.of(List.of(role,effective));
   }
 }
