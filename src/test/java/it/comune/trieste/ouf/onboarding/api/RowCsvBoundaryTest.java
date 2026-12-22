@@ -56,6 +56,63 @@ class RowCsvBoundaryTest {
   }
   @AfterEach void clear() { SecurityContextHolder.clearContext(); }
 
+  @Test void typedPinBindsEverySelectorToTheDelegation() throws Exception {
+    var practice=UUID.randomUUID();
+    var analysis=UUID.randomUUID();
+    String extra="&practiceRef="+practice+"&batchId="+"a".repeat(64)+"&analysisId="+analysis+"&expectedRevision=17";
+    var req=request("pin","mcp",pin,null,peer);
+    req.setQueryString(query+extra);
+    for (String item:extra.substring(1).split("&")) {
+      var pair=item.split("=");
+      req.addParameter(pair[0],pair[1]);
+    }
+    req.addHeader(SourceApiMcpApi.HEADER,proof(path+"pin?"+query+extra));
+    assertThatThrownBy(()->api.pin(req)).isInstanceOf(SecurityException.class);
+    ReflectionTestUtils.setField(api,"readerProofs",true);
+    var expected=json.createObjectNode().put("practiceRef",practice.toString()).put("batchId","a".repeat(64))
+        .put("analysisId",analysis.toString()).put("expectedRevision",17);
+    when(csv.pin(any(),any(),eq(profile),eq(1),eq(expected))).thenReturn(json.createObjectNode());
+    assertThat(api.pin(req).getStatusCode().value()).isEqualTo(200);
+    verify(csv).pin(any(),any(),eq(profile),eq(1),eq(expected));
+    req.setParameter("expectedRevision","18");
+    req.setQueryString(query+extra.substring(0,extra.length()-2)+"18");
+    assertThatThrownBy(()->api.pin(req)).isInstanceOf(SecurityException.class);
+  }
+
+  @Test void readinessRequiresAuthenticatedBodylessHeadAndExactCause() throws Exception {
+    var probes=new RowCsvReadinessApi(api,csv);
+    String scope="sha256:"+"a".repeat(64);
+    for (var entry:Map.of("pin","PIN","csv-evidence","EVIDENCE","attest","ATTEST").entrySet()) {
+      String capability=switch(entry.getKey()) {
+        case "pin" -> pin;
+        case "attest" -> RowModelService.ATTEST;
+        default -> RowCsvPractice.EVIDENCE;
+      };
+      var req=request(entry.getKey(),"semantic",capability,null,peer);
+      req.setMethod("HEAD");
+      req.setContent(new byte[0]);
+      req.setQueryString(null);
+      req.removeAllParameters();
+      req.addHeader("OUF-Ready-Scope",scope);
+      req.addHeader("OUF-Ready-Cause",entry.getValue());
+      when(csv.readerEpoch(any(),eq(scope),eq(capability))).thenAnswer(call->{
+        call.<java.util.function.Supplier<PrincipalContext>>getArgument(0).get();
+        return 71L;
+      });
+      var reply=probes.probe(req);
+      assertThat(reply.getStatusCode().value()).isEqualTo(204);
+      assertThat(reply.getBody()).isNull();
+      assertThat(reply.getHeaders().getFirst("OUF-Ready-Epoch")).isEqualTo("71");
+      assertThat(reply.getHeaders().getFirst("OUF-Ready-Profile")).isEqualTo("ouf.csv-reader-proofs.v1");
+      assertThat(reply.getHeaders().getFirst("OUF-Ready-Scope")).isEqualTo(scope);
+      assertThat(reply.getHeaders().getFirst("OUF-Ready-Cause")).isEqualTo(entry.getValue());
+      req.setSecure(false);
+      assertThat(probes.probe(req).getStatusCode().value()).isEqualTo(403);
+      req.addHeader("OUF-Ready-Cause","OTHER");
+      assertThat(probes.probe(req).getStatusCode().value()).isEqualTo(400);
+    }
+  }
+
   MockHttpServletRequest request(String route,String client,String scope,String claim,byte[] certificate) throws Exception {
     var jwt=Jwt.withTokenValue("fixture").header("alg","RS256").issuer(issuer).audience(List.of("gateway"))
         .subject("worker").expiresAt(Instant.now().plusSeconds(120)).claim("acr","1").claim("tenant_id","tenant")

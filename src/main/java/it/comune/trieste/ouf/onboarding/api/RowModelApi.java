@@ -67,11 +67,13 @@ public class RowModelApi {
 
   @org.springframework.beans.factory.annotation.Value("${"+CsvBinding.CSV_PIN+":}")
   private String gatewayCert;
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.csv-reader-proofs-v1:false}")
+  private boolean readerProofs;
   @org.springframework.beans.factory.annotation.Value("${ouf.authorization.analysis-mandate.mcp-workload:}")
   private String mcp;
 
   // Gateway binds the original workload certificate. Verify our immediate TLS peer independently.
-  private PrincipalContext csvActor(HttpServletRequest request,String scope) {
+  PrincipalContext csvActor(HttpServletRequest request,String scope) {
     var auth=org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
     if (!(auth instanceof IamSecurityConfiguration.TrustedJwtAuthenticationToken token) || !token.isAuthenticated()
         || !request.isSecure() || !(request.getAttribute("jakarta.servlet.request.X509Certificate")
@@ -125,7 +127,9 @@ public class RowModelApi {
       throw new SecurityException();
     privateHeaders(request,true);
     var query=request.getParameterMap();
-    if (!query.keySet().equals(Set.of("profileId","profileVersion"))
+    boolean typed=readerProofs && !source && query.keySet().equals(
+        Set.of("profileId","profileVersion","practiceRef","batchId","analysisId","expectedRevision"));
+    if (!typed && !query.keySet().equals(Set.of("profileId","profileVersion"))
         || query.values().stream().anyMatch(a->a==null || a.length!=1 || a[0]==null || a[0].isBlank()))
       throw new SecurityException();
     if (!query.get("profileVersion")[0].matches("[1-9][0-9]{0,9}")) throw new IllegalArgumentException("ROW_ARGUMENTS");
@@ -133,6 +137,18 @@ public class RowModelApi {
     if (!id.toString().equals(query.get("profileId")[0])) throw new IllegalArgumentException("ROW_ID");
     int version=Integer.parseInt(query.get("profileVersion")[0]);
     String selectors="profileId="+id+"&profileVersion="+version;
+    var context=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+    if (typed) {
+      for (String name:List.of("practiceRef","batchId","analysisId","expectedRevision")) {
+        String value=query.get(name)[0];
+        selectors+="&"+name+"="+value;
+        if ("expectedRevision".equals(name)) {
+          if (!value.matches("0|[1-9][0-9]{0,9}") || Long.parseLong(value)>Integer.MAX_VALUE)
+            throw new IllegalArgumentException("CSV_READER_BINDING_MISMATCH");
+          context.put(name,Integer.parseInt(value));
+        } else context.put(name,value);
+      }
+    }
     if (!selectors.equals(request.getQueryString())) throw new IllegalArgumentException("ROW_ARGUMENTS");
     var actor=csvActor(request,RowCsvPractice.PIN);
     var proof=request.getHeader(SourceApiMcpApi.HEADER);
@@ -145,6 +161,7 @@ public class RowModelApi {
       return delegated?receipts.verifyCsvGet(proof,target):null;
     };
     owner.get();
+    if (typed) return csvResponse(csv.pin(actor,owner,id,version,context));
     return csvResponse(source?csv.source(actor,owner,id,version):csv.pin(actor,owner,id,version));
   }
 
@@ -216,8 +233,10 @@ public class RowModelApi {
       if (csv==null) throw new SecurityException();
       String capability=ManagedOnboardingReviewService.PREPARE;
       verify(request,raw,capability);
-      fields(args,"practiceRef","analysisId","batchId","expectedVersion","commandKey","basis");
-      var target=scope(args,"batchId","expectedVersion","commandKey","basis");
+      if (readerProofs && args.has("expectedRevision"))
+        fields(args,"practiceRef","analysisId","batchId","expectedVersion","commandKey","basis","expectedRevision");
+      else fields(args,"practiceRef","analysisId","batchId","expectedVersion","commandKey","basis");
+      var target=scope(args,"batchId","expectedVersion","commandKey","basis","expectedRevision");
       return ok(csv.propose(()->verify(request,raw,capability),target,integer(args,"expectedVersion",-1),args));
     }
     if (raw.length>65536) throw new DomainFailure(HttpStatus.PAYLOAD_TOO_LARGE,"ROW_SIZE","ROW_SIZE");
@@ -299,12 +318,18 @@ public class RowModelApi {
     var p = ServletAuthorization.principal(request).context();
     if (p.actorType() != PrincipalContext.ActorType.SERVICE) throw new SecurityException();
     var args = RowModelService.request(read(request,2*1024*1024));
-    fields(args,"practiceRef","analysisId","model","manifest","expectedVersion","generation");
-    var scope = scope(args,"model","manifest","expectedVersion","generation");
+    boolean extended=readerProofs && (args.has("batchId") || args.has("expectedRevision"));
+    if (extended) {
+      if (!args.hasNonNull("batchId") || !args.hasNonNull("expectedRevision"))
+        throw new IllegalArgumentException("CSV_READER_BINDING_MISMATCH");
+      fields(args,"practiceRef","analysisId","model","manifest","expectedVersion","generation","batchId","expectedRevision");
+    } else fields(args,"practiceRef","analysisId","model","manifest","expectedVersion","generation");
+    var scope = scope(args,"model","manifest","expectedVersion","generation","batchId","expectedRevision");
     if (csv!=null && csv.contains(scope.practiceRef())) {
       privateHeaders(request);
       return ok(receipt(csv.attest(()->csvActor(request,RowModelService.ATTEST),scope,integer(args,"expectedVersion",-1),args)));
     }
+    if (extended) throw new IllegalArgumentException("ROW_ARGUMENTS");
     if (csv!=null && !RowAuthorityApi.source().equals(args.at("/model/source/sourceId").textValue()))
       throw new SecurityException();
     var e = service.attest(p,scope,integer(args,"expectedVersion",-1),args);

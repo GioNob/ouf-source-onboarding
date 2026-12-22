@@ -52,10 +52,17 @@ class RowSemantic {
   @org.springframework.scheduling.annotation.Scheduled(fixedDelay=60000)
   void checkReaderDependencies() {
     if (!typed || !v2 || codesEnabled() || workloadTenant.isBlank()) return;
-    recovery.probe(workloadTenant,SourceApiRecovery.CATALOG,
-        (key,cause)->ready(catalogUrl,key,cause,RowCsvReaderProofs.CONTRACT));
-    recovery.probe(workloadTenant,SourceApiRecovery.TYPED,
-        (key,cause)->ready("CATALOG_UNAVAILABLE".equals(cause)?catalogUrl:assessUrl,key,cause,RowCsvReaderProofs.CONTRACT));
+    recovery.probe(workloadTenant,SourceApiRecovery.CATALOG,(key,cause)->readerReady(key,false,cause));
+    recovery.probe(workloadTenant,SourceApiRecovery.TYPED,(key,cause)->readerReady(key,true,cause));
+  }
+
+  long readerReady(String key,boolean review,String cause) {
+    if ("SOURCE_RATE_LIMITED".equals(cause)) cause="SOURCE_UNAVAILABLE";
+    if (!typed || !v2 || codesEnabled() || workloadTenant.isBlank()
+        || !("CATALOG_UNAVAILABLE".equals(cause) || "SOURCE_UNAVAILABLE".equals(cause))) return 0;
+    boolean assessment=review && "SOURCE_UNAVAILABLE".equals(cause);
+    return ready(assessment?assessUrl:catalogUrl,key,
+        cause,RowCsvReaderProofs.CONTRACT);
   }
 
   private long ready(String route,String key,String cause) {

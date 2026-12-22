@@ -10,6 +10,25 @@ final class RowCsvReaderBinding {
   private static final String XSD="http://www.w3.org/2001/XMLSchema#";
   static final String MARKER="csv-typed-v1";
 
+  static int revision(JsonNode message) {
+    var value=message.path("expectedRevision");
+    require(value.isIntegralNumber() && value.canConvertToInt() && value.intValue()>=0,BINDING);
+    return value.intValue();
+  }
+
+  static void check(JsonNode message,UUID practice,String batch,UUID analysis,Integer expected) {
+    require(expected!=null && analysis!=null && batch!=null && batch.matches("[0-9a-f]{64}")
+        && practice.toString().equals(message.path("practiceRef").textValue())
+        && batch.equals(message.path("batchId").textValue())
+        && analysis.toString().equals(message.path("analysisId").textValue())
+        && revision(message)==expected,BINDING);
+  }
+
+  static String scope(String tenant,UUID practice,int version) {
+    String owner=hash(JSON.createArrayNode().add(tenant).add(practice.toString()));
+    return hash(JSON.createArrayNode().add(owner).add(version));
+  }
+
   static boolean present(JsonNode model) {
     for (var item:model.path("evidence"))
       if (MARKER.equals(item.path("id").asText()) && CONTRACT.equals(item.path("ref").asText())) return true;

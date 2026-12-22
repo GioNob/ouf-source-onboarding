@@ -2248,8 +2248,60 @@ class RowCsvPersistenceTest {
         .param("id",asset).query(Boolean.class).single()).isEqualTo(v2);
   }
 
+  @Test @Tag("beforePin") void typedReviewChecksSnapshotAndProbesWithoutPublishing() {
+    var analysis=UUID.randomUUID();
+    var batch=vector.at("/rounds/0/proposal/batchId").asText();
+    open.put("readerProofsContract",RowCsvReaderProofs.CONTRACT).put("batchId",batch)
+        .put("analysisId",analysis.toString()).put("expectedRevision",17);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",true);
+    var old=org.springframework.test.util.ReflectionTestUtils.getField(csv,"workloadTenant");
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"workloadTenant",tenant);
+    try {
+      when(semantic.readerCatalog(eq(tenant),anyBoolean())).thenReturn(release);
+      when(semantic.readerReady(anyString(),eq(false),eq("CATALOG_UNAVAILABLE"))).thenReturn(3L);
+      var opened=csv.open(user,open,"typed");
+      scope=new RowModelArchive.Scope((UUID)opened.get("onboardingVersionId"),analysis);
+      source=csv.source(mcp(),()->user,profile,1).get("source").deepCopy();
+      var context=JSON.createObjectNode().put("practiceRef",scope.practiceRef().toString()).put("batchId",batch)
+          .put("analysisId",analysis.toString()).put("expectedRevision",17);
+      pin=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1,context);
+      var evidence=(com.fasterxml.jackson.databind.node.ArrayNode)vector.at("/rounds/0/proposal/basis/evidence");
+      ((ObjectNode)evidence.get(0)).set("detail",pin.get("fileHash"));
+      evidence.addObject().put("id","csv-typed-v1").put("kind","DECLARED").put("ref",RowCsvReaderProofs.CONTRACT)
+          .set("detail",pin.at("/typedColumns/proofHash"));
+      when(semantic.assessCsv(eq(tenant),any(),any())).thenAnswer(call->{
+        ObjectNode request=call.getArgument(1);
+        call.<Runnable>getArgument(2).run();
+        assertThat(request.path("expectedRevision").intValue()).isEqualTo(17);
+        assertThat(request.path("batchId").asText()).isEqualTo(batch);
+        assertThatThrownBy(()->csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1,context.deepCopy().put("expectedRevision",1)))
+            .hasMessage(RowCsvReaderProofs.BINDING);
+        var key=RowCsvReaderBinding.scope(tenant,scope.practiceRef(),2);
+        for (String cap:List.of(RowCsvPractice.PIN,RowCsvPractice.EVIDENCE,RowModelService.ATTEST))
+          assertThat(csv.readerEpoch(()->worker(cap),key,cap)).isPositive();
+        var before=csv.readerEpoch(()->worker(RowCsvPractice.PIN),key,RowCsvPractice.PIN);
+        assertThat(db.sql("select count(*) from ouf_onboarding.csv_page where practice_id=:p")
+            .param("p",scope.practiceRef()).query(Integer.class).single()).isZero();
+        csv.evidence(()->worker(RowCsvPractice.EVIDENCE),scope,2,hash(source),0,2);
+        assertThat(csv.readerEpoch(()->worker(RowCsvPractice.PIN),key,RowCsvPractice.PIN)).isNotEqualTo(before);
+        var body=callback(0).put("batchId",batch).put("expectedRevision",1);
+        assertThatThrownBy(()->csv.attest(()->worker(RowModelService.ATTEST),scope,2,body))
+            .hasMessage(RowCsvReaderProofs.BINDING);
+        body.put("expectedRevision",17);
+        var event=csv.attest(()->worker(RowModelService.ATTEST),scope,2,body);
+        assertThat(csv.attest(()->worker(RowModelService.ATTEST),scope,2,body).id()).isEqualTo(event.id());
+        return JSON.createObjectNode().put("state",event.state()).put("version",3).put("receiptRef",event.id().toString());
+      });
+      assertThat(csv.propose(()->user,scope,1,proposal(0).put("expectedRevision",17))).containsEntry("state","PASS");
+    } finally {
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",false);
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"workloadTenant",old);
+    }
+  }
+
   @Test @Tag("beforePin") void typedOpeningSurvivesCatalogFailureWithoutRescanning() {
-    open.put("readerProofsContract",RowCsvReaderProofs.CONTRACT);
+    open.put("readerProofsContract",RowCsvReaderProofs.CONTRACT).put("batchId","a".repeat(64))
+        .put("analysisId",UUID.randomUUID().toString()).put("expectedRevision",17);
     assertThatThrownBy(()->csv.open(user,open,"off")).hasMessage("CSV_TYPED_NOT_NEGOTIATED");
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",true);
     try {
@@ -2261,10 +2313,11 @@ class RowCsvPersistenceTest {
           """).param("a",asset).query(String.class).single();
       var opened=csv.open(user,open,"restart");
       verify(store,times(1)).get("object://staging/"+asset);
-      var compact=csv.pin(mcp(),()->user,profile,1);
+      var context=open.deepCopy().put("practiceRef",opened.get("onboardingVersionId").toString());
+      var compact=csv.pin(mcp(),()->user,profile,1,context);
       assertThat(db.sql("select reader_pin_hash from ouf_onboarding.csv_pin where practice_id=:p and version=1")
           .param("p",opened.get("onboardingVersionId")).query(String.class).single()).isEqualTo(hash(compact));
-      var technical=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1);
+      var technical=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1,context);
       var envelope=csv.source(mcp(),()->user,profile,1);
       assertThat(compact.has("readerProofs")).isFalse();
       assertThat(envelope.size()).isEqualTo(3);
@@ -2390,6 +2443,19 @@ class RowCsvPersistenceTest {
     recovery.probe(tenant,SourceApiRecovery.TYPED,(key,cause)->1);
     assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isTrue();
     recovery.probe(tenant,binding,(key,cause)->1);
+    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isTrue();
+    var incident=db.sql("select incident_id from ouf_onboarding.api_fetch_recovery"+match)
+        .param("t",tenant).query(UUID.class).single();
+    var operator=new PrincipalContext("operator",tenant,PrincipalContext.ActorType.HUMAN,null,
+        "acr","issuer","audience",Set.of("ouf.onboarding.quarantine.release"));
+    var decision=new SourceApiRecovery.Budget(1,UUID.randomUUID(),"Catalog checked",2,600);
+    org.springframework.test.util.ReflectionTestUtils.setField(recovery,"typedEnabled",true);
+    try {
+      assertThat(recovery.renew(operator,incident,decision)).containsEntry("generation",2L);
+      assertThat(recovery.renew(operator,incident,decision)).containsEntry("generation",2L);
+      assertThatThrownBy(()->recovery.renew(operator,incident,new SourceApiRecovery.Budget(
+          1,UUID.randomUUID(),"Other decision",2,600))).isInstanceOf(DomainFailure.class);
+    } finally { org.springframework.test.util.ReflectionTestUtils.setField(recovery,"typedEnabled",false); }
     assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isFalse();
     assertThat(recovery.fetch(tenant,binding,"read",()->"ok")).isEqualTo("ok");
     assertThat(db.sql("select sum(attempts) from ouf_onboarding.api_fetch_session join ouf_onboarding.api_fetch_incident using(incident_id)"+match)

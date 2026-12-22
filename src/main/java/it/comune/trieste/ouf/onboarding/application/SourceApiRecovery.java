@@ -51,7 +51,7 @@ public class SourceApiRecovery {
   }
 
   // A probe is independent of the suspended command. No source or activation authority is replayed.
-  // Reserve the next probe before I/O, then fence a new session on the observed generation.
+  // Reserve before I/O. For typed CSV only a HUMAN decision may open another budget.
   void probe(String tenant,String binding,java.util.function.ToLongBiFunction<String,String> ready) {
     boolean readers=typed(binding);
     var due=db.sql("""
@@ -62,7 +62,8 @@ public class SourceApiRecovery {
               or (:readers and (last_code='CATALOG_UNAVAILABLE' or last_code is null))) and retry_at<=clock_timestamp()
           order by retry_at,incident_id limit 32 for update skip locked
         )
-        update ouf_onboarding.api_fetch_recovery r set retry_at=clock_timestamp()+
+        update ouf_onboarding.api_fetch_recovery r set ready_epoch=case when :readers then 0 else r.ready_epoch end,
+            retry_at=clock_timestamp()+
           case when :readers then interval '1 hour' else interval '15 minutes' end,fence=:f
         from selected s where r.incident_id=s.incident_id returning r.incident_id,r.generation,r.fence,r.resource_key,r.last_code,r.ready_epoch
         """)
@@ -71,13 +72,20 @@ public class SourceApiRecovery {
       // A crash before settlement leaves no response code. Supply the HEAD cause only for the probe.
       String cause=(String)row.get("last_code");
       long epoch=ready.applyAsLong((String)row.get("resource_key"),cause==null?"SOURCE_UNAVAILABLE":cause);
-      if (epoch<=0 || !readers && epoch<=(long)row.get("ready_epoch")) continue;
-      // D-174 requires a fresh successful probe, even if the dependency did not restart.
+      if (epoch<=0) continue;
+      if (readers) {
+        db.sql("update "+TABLE+" set ready_epoch=:epoch,fence=null"+ID+
+            " and paused and generation=:g and fence=:f and retry_at>clock_timestamp()")
+            .param("epoch",epoch).param("id",row.get("incident_id")).param("g",row.get("generation"))
+            .param("f",row.get("fence")).update();
+        continue;
+      }
+      if (epoch<=(long)row.get("ready_epoch")) continue;
       db.sql("update "+TABLE+" set generation=generation+1,started_at=clock_timestamp(),"+
         "deadline=clock_timestamp()+interval '24 hours',attempts=0,maximum_attempts=:limit,maximum_seconds=86400,ready_epoch=:epoch,"+
         "actor=null,reason='AUTOMATIC',decision_ref=null,paused=false,fence=null,retry_at=clock_timestamp()"+
-        ID+" and paused and generation=:g and fence=:f and (:readers or ready_epoch<:epoch)")
-        .param("epoch",epoch).param("readers",readers).param("limit",readers?128:1)
+        ID+" and paused and generation=:g and fence=:f and ready_epoch<:epoch")
+        .param("epoch",epoch).param("limit",1)
         .param("id",row.get("incident_id")).param("g",row.get("generation")).param("f",row.get("fence")).update();
     }
   }
@@ -277,7 +285,7 @@ public class SourceApiRecovery {
         var previous=new SourceApiFetchPort.Failure(code,null);
         if (!previous.transientFailure()) throw previous;
       }
-      error=preliminary(row) || typed((String)row.get("binding_ref"))
+      error=preliminary(row)
           ?waiting(deadline,now,retry.isAfter(now)?retry:now.plusSeconds(60)):exhausted(id,generation);
     }
     else if ((automatic || now.isBefore(deadline)) && now.isBefore(retry) && row.get("fence")!=null)
@@ -344,7 +352,7 @@ public class SourceApiRecovery {
     if (typed(binding))
       db.sql("update "+TABLE+" set retry_at=greatest(retry_at,clock_timestamp()+interval '1 hour')"+ID)
           .param("id",id).update();
-    if (typed(binding) || binding.startsWith("codelist-v1:"))
+    if (binding.startsWith("codelist-v1:"))
       return new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_SOURCE_UNAVAILABLE",
           "Verifica sospesa in attesa della dipendenza",Map.of("retryable",true,"retryAfter",60));
     return exhausted(id,generation);
@@ -363,7 +371,8 @@ public class SourceApiRecovery {
           .param("id",id).param("t",p.tenantId()).query().listOfRows();
       if (rows.isEmpty()) throw denied();
       var row=rows.getFirst();
-      if (typed((String)row.get("binding_ref"))) throw denied();
+      boolean readers=typed((String)row.get("binding_ref"));
+      if (readers && (!typedEnabled || reduced)) throw denied();
       var resource=new ResourceContext("binding",(String)row.get("binding_ref"),p.tenantId(),null,
           Map.of("incidentId",id.toString(),"resourceKey",row.get("resource_key").toString()));
       // Serialize concurrent decisions with the worker. A completed worker has archived the receipt.
@@ -392,10 +401,14 @@ public class SourceApiRecovery {
       }
       int changed=db.sql("update "+TABLE+" set generation=generation+1,started_at=statement_timestamp(),"+
           "deadline=statement_timestamp()+ :seconds * interval '1 second',attempts=0,maximum_attempts=:attempts,"+
-          "maximum_seconds=:seconds,actor=:actor,reason=:reason,decision_ref=:decision,paused=false,fence=null"+
-          ID+" and paused and generation=:generation and exists(select 1 from ouf_onboarding.api_fetch_session "+
+          "maximum_seconds=:seconds,actor=:actor,reason=:reason,decision_ref=:decision,paused=false,fence=null,"+
+          "ready_epoch=case when :readers then 0 else ready_epoch end,"+
+          "retry_at=case when :readers then statement_timestamp() else retry_at end"+
+          ID+" and paused and generation=:generation and (not :readers or "+
+          "(ready_epoch>0 and fence is null and retry_at>clock_timestamp())) "+
+          "and exists(select 1 from ouf_onboarding.api_fetch_session "+
           "where incident_id=:id and generation=:generation and outcome='EXHAUSTED')")
-          .param("id",id).param("generation",decision.expectedGeneration()).param("seconds",decision.maximumSeconds())
+          .param("readers",readers).param("id",id).param("generation",decision.expectedGeneration()).param("seconds",decision.maximumSeconds())
           .param("attempts",decision.maximumAttempts()).param("actor",p.subjectId()).param("reason",decision.reason())
           .param("decision",decision.decisionRef()).update();
       if (changed!=1) throw SourceApiService.failure(HttpStatus.CONFLICT,"ONB_API_BUDGET_CHANGED",false);
