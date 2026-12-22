@@ -445,11 +445,16 @@ class RowCsvPersistenceTest {
     for (int i=0;i<2;i++) {
       var proposal=proposal(i);
       int v=1+4*i;
-      var saved=csv.propose(()->user,scope,v,proposal);
-      assertThat(csv.open(user,open,"lost-reply")).isEqualTo(opening);
       var query=proposal.deepCopy();
       query.remove(List.of("basis","practiceRef","expectedVersion"));
       query.put("operation","PROPOSE").put("requestHash",hash(JSON.createArrayNode().add("PROPOSE").add(proposal)));
+      // Lost before delivery: the owner has no trace, with or without an earlier binding.
+      assertThat(csv.reconcile(user,query)).isEqualTo(JSON.createObjectNode()
+          .put("requestHash",query.get("requestHash").asText()).put("status","UNKNOWN"));
+      var saved=csv.propose(()->user,scope,v,proposal);
+      assertThat(csv.open(user,open,"lost-reply")).isEqualTo(opening);
+      assertThatThrownBy(()->csv.reconcile(user,query.deepCopy().put("analysisId",UUID.randomUUID().toString())))
+          .isInstanceOf(SecurityException.class);
       var receipt=csv.reconcile(user,query);
       assertThat(receipt.size()).isEqualTo(5);
       assertThat(receipt.path("requestHash")).isEqualTo(query.get("requestHash"));

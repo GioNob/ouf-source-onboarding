@@ -644,7 +644,18 @@ public class RowCsvPractice {
         select practice_id from ouf_onboarding.row_csv_binding
         where tenant_id=:t and issuer=:i and subject_id=:s and batch_id=:b and analysis_id=:a
         """).param("t",actor.tenantId()).param("i",actor.issuer()).param("s",actor.subjectId())
-        .param("b",intent.batch()).param("a",analysis).query(UUID.class).optional().orElseThrow(SecurityException::new);
+        .param("b",intent.batch()).param("a",analysis).query(UUID.class).optional().orElse(null);
+    if (id==null) {
+      // The first proposal creates this binding. Without it, and without the caller's own command key,
+      // the command never arrived: that is a fact, not a refusal. The caller sends the same command again.
+      boolean known=db.sql("""
+          select exists(select from ouf_onboarding.csv_revision
+          where tenant_id=:t and issuer=:i and subject_id=:s and command_key=:key)
+          """).param("t",actor.tenantId()).param("i",actor.issuer()).param("s",actor.subjectId())
+          .param("key",intent.command()).query(Boolean.class).single();
+      if (known) throw new SecurityException();
+      return JSON.createObjectNode().put("requestHash",intent.digest()).put("status","UNKNOWN");
+    }
     var h=head(actor.tenantId(),id,false);
     readAuthority(actor,h);
     live(h);
