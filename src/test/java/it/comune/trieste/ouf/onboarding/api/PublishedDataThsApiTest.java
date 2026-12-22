@@ -1,0 +1,101 @@
+package it.comune.trieste.ouf.onboarding.api;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpServer;
+import it.comune.trieste.ouf.authorization.*;
+import it.comune.trieste.ouf.onboarding.application.RowCsvPractice;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.atomic.*;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
+import org.springframework.security.oauth2.core.OAuth2AccessToken;
+
+class PublishedDataThsApiTest {
+  @Test void noControllerWithoutExplicitOptIn() {
+    var context=new ApplicationContextRunner().withUserConfiguration(PublishedDataThsApi.class)
+        .withPropertyValues("ouf.authorization.ths.enabled=true");
+    context.run(c->assertThat(c).doesNotHaveBean(PublishedDataThsApi.class));
+    context.withPropertyValues("ouf.onboarding.published-data.enabled=false")
+        .run(c->assertThat(c).doesNotHaveBean(PublishedDataThsApi.class));
+  }
+
+  @Test void onlySavedSelectorAndSessionCredentialReachGateway() throws Exception {
+    var json=new ObjectMapper();
+    var csv=mock(RowCsvPractice.class);
+    var terms=mock(ReviewTermsReader.class);
+    var actor=new PrincipalContext("author","tenant",PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",Set.of());
+    UUID practice=UUID.randomUUID();
+    var request=new MockHttpServletRequest("GET","/trusted-human/published-data/api/rows");
+    request.setParameter("practice",practice.toString());
+    request.setParameter("cursor","a&b");
+    request.addHeader("Authorization","Bearer ignored");
+    var gateway=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+    var sent=new AtomicReference<byte[]>();
+    var auth=new AtomicReference<String>();
+    var status=new AtomicInteger(200);
+    gateway.createContext("/api/udp/v1/objects/published",exchange->{
+      sent.set(exchange.getRequestBody().readAllBytes());
+      auth.set(exchange.getRequestMethod()+" "+exchange.getRequestHeaders().getFirst("Authorization"));
+      String body=status.get()==200 ? """
+          {"contract":"ouf.published-data.v1","publicationRef":"pub","visibleHash":"hash","count":1,
+           "columns":[{"propertyIri":"a"},{"propertyIri":"b"}],"nextCursor":null,
+           "items":[{"id":"00000000-0000-4000-8000-000000000001","values":{"a":"<b>","b":["=1",false],"x":"secret"}}]}
+          """ : "private diagnostics";
+      byte[] bytes=body.getBytes(StandardCharsets.UTF_8);
+      exchange.getResponseHeaders().set("Retry-After","81");
+      exchange.sendResponseHeaders(status.get(),bytes.length);
+      try (var stream=exchange.getResponseBody()) { stream.write(bytes); }
+    });
+    gateway.start();
+    try {
+      var api=new PublishedDataThsApi(csv,terms,json,"http://127.0.0.1:"+gateway.getAddress().getPort());
+      assertThatThrownBy(()->api.rows(request)).isInstanceOf(SecurityException.class);
+      SecurityContextHolder.getContext().setAuthentication(mock(OAuth2AuthenticationToken.class));
+      request.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL,new TrustedPrincipal(actor));
+      request.setAttribute("ouf.permissionThsSession",true);
+      request.setAttribute(PermissionThsSecurity.PUBLISHED_TOKEN,new OAuth2AccessToken(
+          OAuth2AccessToken.TokenType.BEARER,"human",Instant.now(),Instant.now().plusSeconds(60)));
+      assertThat(api.page(request).getHeaders().getFirst("Content-Security-Policy")).contains("frame-ancestors 'none'");
+      assertThat(new String(api.script(request).getBody(),StandardCharsets.UTF_8)).contains("const ThsSession");
+      request.setParameter("sourceId","forged");
+      assertThat(api.rows(request).getStatusCode().value()).isEqualTo(400);
+      request.removeParameter("sourceId");
+      when(csv.published(actor,practice)).thenThrow(new SecurityException()).thenReturn(
+          new RowCsvPractice.Published("saved","kind","pub","File",Map.of("a","A","b","B","x","hidden"),json.createObjectNode()));
+      assertThat(api.rows(request).getStatusCode().value()).isEqualTo(404);
+      assertThat(sent.get()).isNull();
+      when(terms.verify(any(),eq("Bearer human"))).thenAnswer(call->{
+        call.<ObjectNode>getArgument(0).putObject("verifiedTerms").putObject("a").put("labelIt","Titolo");
+        return true;
+      });
+      var response=api.rows(request);
+      assertThat(auth.get()).isEqualTo("POST Bearer human");
+      assertThat(json.readTree(sent.get())).isEqualTo(json.createObjectNode().put("sourceId","saved")
+          .put("practiceRef",practice.toString()).put("publicationRef","pub").put("canonicalType","kind")
+          .put("pageSize",50).put("cursor","a&b"));
+      assertThat(response.getHeaders().getCacheControl()).isEqualTo("no-store");
+      assertThat(json.readTree(json.writeValueAsBytes(response.getBody()))).isEqualTo(json.readTree("""
+          {"name":"File","columns":["Titolo","B"],"count":1,"rows":[["<b>",["=1","false"]]],"nextCursor":null}
+          """));
+      for (int code:List.of(400,401,403,404,409,503)) {
+        status.set(code);
+        var error=api.rows(request);
+        assertThat(error.getStatusCode().value()).isEqualTo(code);
+        assertThat(error.getBody().toString()).doesNotContain("private");
+        if (code==503) assertThat(error.getHeaders().getFirst("Retry-After")).isEqualTo("81");
+      }
+    } finally {
+      gateway.stop(0);
+      SecurityContextHolder.clearContext();
+    }
+  }
+}

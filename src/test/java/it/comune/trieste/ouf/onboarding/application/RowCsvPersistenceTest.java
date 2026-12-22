@@ -1544,6 +1544,63 @@ class RowCsvPersistenceTest {
         """).param("p",scope.practiceRef()).update()).isOne();
   }
 
+  private void checkPublishedData(boolean blocked) {
+    UUID practice=scope.practiceRef();
+    var args=proposal(1);
+    args.remove(List.of("basis","commandKey","expectedVersion"));
+    args.put("contract",RowV2.CONTRACT).put("view","ROW_MODEL").set("unitProfileRef",pin.get("unitProfileRef"));
+    var before=csv.row(user,scope,args);
+    assertThat(before.has("publishedDataUrl")).isFalse();
+    byte[] original=RowModelService.csvBytes(before);
+    var model=callback(1).required("model");
+    var legacy=JSON.createObjectNode().put("analysisId",args.get("batchId").asText())
+        .put("practiceRef",practice.toString()).put("version",9)
+        .put("state",model.at("/result/status").asText()).put("evidenceVerified",true)
+        .put("verifiedReceiptRef",csv.read(user,id,practice).get("receiptRef").toString());
+    legacy.set("next",RowSchema.next(JSON.valueToTree(SourceApiConversation.done(
+        "ROW_MODEL_RECORDED","Verifica della tabella.","SUCCEEDED"))));
+    legacy.set("model",model);
+    legacy.set("verifiedCatalog",pin.get("catalog"));
+    assertThat(original).isEqualTo(RowModelService.csvBytes(legacy));
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"publishedData",true);
+    try {
+      var enabled=csv.row(user,scope,args);
+      var other=new PrincipalContext("second",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",human.scopes());
+      assertThatThrownBy(()->csv.published(other,practice)).isInstanceOf(SecurityException.class);
+      var noRead=new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",Set.of());
+      assertThatThrownBy(()->csv.published(noRead,practice)).isInstanceOf(SecurityException.class);
+      transactions.executeWithoutResult(tx->{
+        UUID nonCsv=UUID.randomUUID();
+        String sourceId="other-"+UUID.randomUUID();
+        db.sql("""
+            insert into ouf_onboarding.source(source_id,name,source_kind,acquisition_mode,owner_ref)
+            values(:s,'Fixture','INTERNAL_MANAGED','MANAGED','author')
+            """).param("s",sourceId).update();
+        db.sql("""
+            insert into ouf_onboarding.onboarding_version(onboarding_version_id,source_id,version,state,lock_version)
+            values(:p,:s,1,'DRAFT',1)
+            """).param("p",nonCsv).param("s",sourceId).update();
+        assertThatThrownBy(()->csv.published(human,nonCsv)).isInstanceOf(DomainFailure.class);
+        tx.setRollbackOnly();
+      });
+      if (blocked) {
+        assertThatThrownBy(()->csv.published(human,practice)).isInstanceOf(SecurityException.class);
+      } else {
+        assertThat(enabled.remove("publishedDataUrl").asText())
+            .isEqualTo("https://example.invalid/trusted-human/published-data/?practice="+practice);
+        var saved=csv.published(human,practice);
+        assertThat(saved.sourceId()).isEqualTo(id);
+        assertThat(saved.publicationRef()).isEqualTo(executionDocument("facts").at("/scope/bundleRef").asText());
+        assertThat(saved.canonicalType()).isEqualTo(executionDocument("facts").at("/scope/typeCode").asText());
+        assertThat(saved.fields()).isNotEmpty();
+      }
+      assertThat(RowModelService.csvBytes(enabled)).isEqualTo(original);
+    } finally {
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"publishedData",false);
+    }
+    assertThat(RowModelService.csvBytes(csv.row(user,scope,args))).isEqualTo(original);
+  }
+
   private void publishCsv() {
     duplicateTimeoutTwoRevisionsAndLateCallback();
     db.sql("""
@@ -1994,6 +2051,7 @@ class RowCsvPersistenceTest {
       execution(channel).resume();
     }
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state",blocked?"BLOCKED":"VISIBLE");
+    if ("COMPLETE".equals(order) || blocked) checkPublishedData(blocked);
     if("LATE".equals(order)) return;
     if(!blocked) renewByHand(lot.at("/scope/bundleRef").asText());
     for(String role:List.of("ONBOARDING","AUTHORIZATION")) {

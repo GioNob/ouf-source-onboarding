@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>I tuoi dati pubblicati</title>
+  <link rel="stylesheet" href="review.css">
+  <script defer src="review.js"></script>
+</head>
+<body>
+<main>
+  <h1 id="title">I tuoi dati pubblicati</h1>
+  <p id="status" role="status" aria-live="polite">Caricamento in corso…</p>
+  <div id="grid" role="region" aria-label="Righe pubblicate" tabindex="0" hidden>
+    <table>
+      <caption>Righe e colonne che puoi leggere</caption>
+      <thead><tr id="head"></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <button type="button" id="more" aria-controls="rows" hidden>Mostra altre righe</button>
+  <noscript>Attiva JavaScript per leggere i dati pubblicati.</noscript>
+</main>
+</body>
+</html>
