@@ -1,0 +1,19 @@
+body { margin: 0; font: 1rem/1.5 system-ui,sans-serif; color: #172f42; background: #f3f6fa }
+main { margin: auto; max-width: 78rem; padding: 3vw }
+header, legend, caption, summary { color: #075565; font-weight: 700; text-align: left }
+.scroll { overflow: auto }
+table { width: 100%; background: white; border-collapse: collapse }
+caption { padding: .8rem 0 }
+td, th { text-align: left; vertical-align: top; border-bottom: 1px solid #c1d0d9; padding: .75rem; min-width: 10rem;
+  overflow-wrap: anywhere; white-space: pre-wrap }
+thead, button { background: #163d57; color: white }
+.changed { background: #fff3d3 }
+fieldset { margin: 1.5rem 0; padding: 1rem; border: 1px solid #9db1c3 }
+button, textarea, input { font: inherit; padding: .5rem; border: 1px solid #536b80; border-radius: .25rem }
+textarea { width: 95%; min-height: 4rem }
+button { margin: .4rem .5rem .4rem 0; cursor: pointer }
+#approve { background: #00684f }
+button:disabled { opacity: .6; cursor: default }
+details, label { display: block; margin-top: 1rem }
+summary { cursor: pointer }
+#message { font-weight: 700 }

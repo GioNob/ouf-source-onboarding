@@ -75,7 +75,7 @@ public class PermissionThsSecurity {
       ClientRegistrationRepository registrations, AuthenticationSuccessHandler thsLoginSuccess) throws Exception {
     http.securityMatcher("/trusted-human/authorization/**","/trusted-human/managed-files/**","/trusted-human/resolution/**",
         "/trusted-human/onboarding/**","/trusted-human/semantic/**","/trusted-human/ingestion-run-recovery/**",
-        "/trusted-human/table-review/**",
+        "/trusted-human/table-review/**","/trusted-human/updates/**",
         "/oauth2/**","/login/oauth2/**");
     http.authorizeHttpRequests(a -> a.requestMatchers("/oauth2/**","/login/oauth2/**").permitAll().anyRequest().authenticated());
     var resolver = new DefaultOAuth2AuthorizationRequestResolver(registrations,"/oauth2/authorization");
@@ -176,7 +176,14 @@ public class PermissionThsSecurity {
 
   @Bean AuthenticationSuccessHandler thsLoginSuccess() {
     return (r, s, auth) -> {
+      var session = r.getSession(false);
+      var pending = session == null ? null : (String) session.getAttribute(RETURN_PAGE);
+      if (pending != null && pending.startsWith(r.getContextPath()+"/trusted-human/updates/")) {
+        s.sendRedirect(takeReturnPage(r));
+        return;
+      }
       if (sourceApiNotices) {
+        // The notices page consumes the return page to link back to the original challenge.
         s.sendRedirect(r.getContextPath() + NOTICES_PAGE);
         return;
       }

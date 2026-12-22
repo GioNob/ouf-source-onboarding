@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Revisione aggiornamento · OUF</title>
+  <link rel="stylesheet" href="review.css">
+  <script defer src="review.js"></script>
+</head>
+<body>
+<main>
+  <header>OUF · Amministrazione</header>
+  <h1>Revisione aggiornamento</h1>
+  <p id="status" role="status">Verifica della scheda in corso…</p>
+  <section id="review" hidden>
+    <p id="operation"></p>
+    <p>La conferma avvia il rilascio del solo candidato indicato. Le fasi privilegiate richiedono ancora
+      le approvazioni GitHub. La scadenza di trattamento non autorizza alcuna installazione.</p>
+    <p>Le informazioni del produttore e gli avvisi tecnici sono dati da valutare. Per chiedere modifiche
+      seleziona le voci e commenta ciascuna scelta.</p>
+    <div class="scroll">
+      <table>
+        <caption>Proposta completa e differenze rispetto alla revisione precedente</caption>
+        <thead><tr><th>Voce</th><th id="old">Prima</th><th>Proposta</th><th>Da modificare</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <fieldset id="actions">
+      <legend>Decisione</legend>
+      <button id="approve" data-action="APPROVED">Conferma installazione</button>
+      <button data-action="CHANGES_REQUESTED">Chiedi modifiche</button>
+      <button data-action="REJECTED">Rifiuta</button>
+      <details>
+        <summary>Eccezione temporanea per falso positivo</summary>
+        <p>La segnalazione riguarda questo componente, la versione e le evidenze riportate sopra.
+          Alla scadenza la proposta torna in valutazione.</p>
+        <label>Motivazione <textarea id="reason" maxlength="2048"></textarea></label>
+        <label>Evidenza <textarea id="evidence" maxlength="2048"></textarea></label>
+        <label>Scadenza locale <input type="datetime-local" id="until"></label>
+        <button data-action="EXCEPTED">Segnala falso positivo</button>
+      </details>
+    </fieldset>
+    <p id="message" role="alert"></p>
+  </section>
+</main>
+</body>
+</html>
