@@ -13,9 +13,13 @@ final class CodelistCheckpoint {
   private final String tenant,key;
   private final long fence;
   private int offset;
+  private final JsonNode proposal;
+  private final int pin;
 
   CodelistCheckpoint(JdbcClient db,ObjectNode context,JsonNode proposal,boolean api,String dateOrEpoch) {
     this.db=db;
+    this.proposal=proposal;
+    pin=context.required("pinVersion").asInt();
     tenant=context.required("tenant").asText();
     key=hash(JSON.createArrayNode().add(context).add(proposal).add(dateOrEpoch));
     var row=db.sql("""
@@ -32,16 +36,53 @@ final class CodelistCheckpoint {
     offset=(int)row.get("next_offset");
   }
 
+  static String attestation(JsonNode proposal,String digest) {
+    var binding=JSON.createObjectNode().put("evidenceHash",digest);
+    for (String k:List.of("node","field","dependsOn","validity")) binding.set(k,proposal.required(k));
+    if (proposal.path("match").has("descriptionField"))
+      binding.set("descriptionField",proposal.at("/match/descriptionField"));
+    return hash(binding);
+  }
+
+  static ObjectNode attestations(JdbcClient db,ObjectNode pin) {
+    pin.remove("observedDate");
+    pin.put("practiceState","DRAFT");
+    var hashes=db.sql("""
+        select distinct attestation from ouf_onboarding.codelist_preliminary
+        where tenant_id=:t and practice_id=:p and verification_pin=:v and attestation is not null
+          and checkpoint in ('VERIFYING','VERIFIED') order by attestation limit 4097
+        """).param("t",pin.required("tenant").asText()).param("p",UUID.fromString(pin.required("practiceRef").asText()))
+        .param("v",pin.required("version").asInt()).query(String.class).list();
+    require(hashes.size()<=4096,"ROW_SIZE");
+    pin.set("evidenceHashes",JSON.valueToTree(hashes));
+    return pin;
+  }
+
+  ObjectNode reserve(ObjectNode request,ObjectNode technical,JsonNode profile,String batch,java.time.Instant expires) {
+    request.put("operationId",key).put("expiresAt",expires.toString());
+    require(db.sql("""
+        update ouf_onboarding.codelist_preliminary set mandate_hash=:h,api_pin=:pin,api_batch=:b,api_profile_hash=:profile,
+          profile_id=:id,expires_at=:expires
+        where tenant_id=:t and operation_hash=:k and fence=:v and basis='FIRST_API_LOT'
+          and (mandate_hash is null or (mandate_hash=:h and api_pin=:pin and api_batch=:b and api_profile_hash=:profile))
+          and clock_timestamp()<:expires
+        """).param("h",hash(request)).param("pin",canonical(technical)).param("b",batch).param("profile",hash(profile))
+        .param("id",UUID.fromString(technical.at("/unitProfileRef/profileId").asText()))
+        .param("expires",java.sql.Timestamp.from(expires)).param("t",tenant).param("k",key).param("v",fence)
+        .update()==1,"CODELIST_MANDATE");
+    return request;
+  }
+
   int offset() { return offset; }
 
   void advance(JsonNode e,String digest,int next,String phase) {
     require(next>=offset && db.sql("""
-        update ouf_onboarding.codelist_preliminary set evidence_hash=:h,evidence_ref=:ref,lot_ref=:lot,
+        update ouf_onboarding.codelist_preliminary set verification_pin=:pin,attestation=:a,evidence_hash=:h,evidence_ref=:ref,lot_ref=:lot,
           epoch=:epoch,next_offset=:next,checkpoint=:phase,updated_at=clock_timestamp()
         where tenant_id=:t and operation_hash=:k and fence=:v and next_offset=:offset
           and (evidence_hash is null or evidence_hash=:h)
         """).param("t",tenant).param("k",key).param("v",fence).param("offset",offset).param("next",next)
-        .param("phase",phase).param("h",digest).param("ref",e.required("evidenceRef").asText())
+        .param("pin",pin).param("a",attestation(proposal,digest)).param("phase",phase).param("h",digest).param("ref",e.required("evidenceRef").asText())
         .param("lot",e.path("lotRef").textValue(),java.sql.Types.VARCHAR)
         .param("epoch",e.path("epoch").textValue(),java.sql.Types.VARCHAR).update()==1,"CODELIST_LOT_DRIFT");
     offset=next;

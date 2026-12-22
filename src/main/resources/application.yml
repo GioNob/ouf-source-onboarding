@@ -22,6 +22,7 @@ ouf:
       poll-ms: ${OUF_ONB_ROW_CONTROL_POLL_MS:1000}
     row-model:
       codelist-v1-enabled: ${OUF_ONB_ROW_CODELIST_V1_ENABLED:false}
+      first-lot-client: ${OUF_ONB_ROW_FIRST_LOT_CLIENT:}
       first-lot-url: ${OUF_ONB_ROW_FIRST_LOT_URL:}
       first-lot-token-file: ${OUF_ONB_ROW_FIRST_LOT_TOKEN_FILE:}
       csv-column-access-v1: ${OUF_ONB_ROW_MODEL_CSV_COLUMN_ACCESS_V1:false}

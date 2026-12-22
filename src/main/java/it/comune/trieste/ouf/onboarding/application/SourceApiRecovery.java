@@ -50,7 +50,7 @@ public class SourceApiRecovery {
             and last_code in ('SOURCE_UNAVAILABLE','SOURCE_RATE_LIMITED') and retry_at<=clock_timestamp()
           order by retry_at,incident_id limit 32 for update skip locked
         )
-        update ouf_onboarding.api_fetch_recovery r set retry_at=clock_timestamp()+interval '15 minutes',fence=:f
+        update ouf_onboarding.api_fetch_recovery r set retry_at=clock_timestamp()+interval '1 hour',fence=:f
         from selected s where r.incident_id=s.incident_id returning r.incident_id,r.generation,r.fence,r.resource_key,r.last_code,r.ready_epoch
         """)
         .param("tenant",tenant).param("binding",binding).param("f",UUID.randomUUID()).query().listOfRows();

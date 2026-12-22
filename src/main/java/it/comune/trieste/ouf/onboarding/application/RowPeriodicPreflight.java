@@ -81,6 +81,7 @@ final class RowPeriodicPreflight {
         .put("onboardingClient",profile.onboardingClient()).put("gatewayCertificateSha256",profile.gatewayCertificateSha256());
     for (String field:java.util.List.of("scope","bundleHash","generation"))
       p.set(field,bare.required("mapping").required(field).deepCopy());
+    if (CodelistPractice.present(bare.required("mapping"))) CodelistPractice.negotiate(p);
     return preflight(p,bare,profile,now);
   }
 

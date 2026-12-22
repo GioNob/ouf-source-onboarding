@@ -12,7 +12,7 @@ final class CodelistEvidence {
     var e=JSON.createObjectNode().put("contract","ouf.codelist.evidence.v1")
         .put("practiceRef",practice.toString()).put("field",field).put("pinVersion",pin)
         .put("profileHash",hash(source)).put("catalogHash",basis.at("/catalog/hash").asText());
-    e.set("generation",generation);
+    e.put("generation",generation.asText().matches("[a-f0-9]{64}")?"sha256:"+generation.asText():generation.asText());
     for (String key:List.of("tenant","analysisId","revision")) e.set(key,basis.required(key));
     for (String key:List.of("sourceId","schemaHash")) e.set(key,source.required(key));
     return e;
@@ -67,6 +67,7 @@ final class CodelistEvidence {
       page.put("pageHash",pageHash);
       var ack=semantic.codelistCsv(tenant,page,authority);
       CodelistPractice.requireProfile(ack);
+      require(ack.size()==3,"CODELIST_PAGE");
       int next=start+slice.size();
       require(pageHash.equals(ack.path("pageHash").textValue()) && ack.path("nextOffset").isInt()
           && next==ack.get("nextOffset").asInt(),"CODELIST_PAGE");
@@ -78,6 +79,10 @@ final class CodelistEvidence {
     RowSchema.Codes.RECEIPT.verify(receipt);
     var out=JSON.createObjectNode().put("contract","ouf.codelist.summary.v1");
     for (String k:List.of("field","status","distinct","rows")) out.set(k,receipt.required(k));
+    return checkCounts(out);
+  }
+
+  private static ObjectNode checkCounts(ObjectNode out) {
     RowSchema.Codes.SUMMARY.verify(out);
     for (String key:List.of("rows","distinct")) {
       var c=out.get(key);
@@ -96,6 +101,13 @@ final class CodelistEvidence {
     for (String key:List.of("tenant","sourceId","practiceRef","analysisId","revision","field","profileHash",
         "pinVersion","catalogHash","generation","basis","evidenceRef"))
       require(evidence.required(key).equals(receipt.get(key)),"CODELIST_PIN");
+    require(hash(evidence).equals(receipt.path("evidenceHash").asText()),"CODELIST_COVERAGE");
+    return coverage(evidence,out);
+  }
+
+  static ObjectNode coverage(JsonNode evidence,ObjectNode out) {
+    checkCounts(out);
+    require(evidence.required("field").equals(out.get("field")),"CODELIST_PIN");
     long total=0,missing=0;
     var distinct=new HashSet<JsonNode>();
     for (var item:evidence.required("observations")) {
@@ -104,8 +116,7 @@ final class CodelistEvidence {
       if (item.get("original").isNull()) missing=Math.addExact(missing,n);
       else distinct.add(item.get("original"));
     }
-    require(hash(evidence).equals(receipt.path("evidenceHash").asText())
-        && total==out.at("/rows/total").asLong() && missing==out.at("/rows/missing").asLong()
+    require(total==out.at("/rows/total").asLong() && missing==out.at("/rows/missing").asLong()
         && distinct.size()==out.at("/distinct/total").asLong(),"CODELIST_COVERAGE");
     return out;
   }

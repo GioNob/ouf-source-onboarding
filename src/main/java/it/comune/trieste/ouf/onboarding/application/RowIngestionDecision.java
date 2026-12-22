@@ -175,7 +175,7 @@ public class RowIngestionDecision {
         || job.projection()==null || job.projection().isNull()) throw new SecurityException();
     for (String flag:List.of("reserved","historyVerified","policyVerified","newPractice"))
       if (!grant.path(flag).booleanValue()) throw new SecurityException();
-    RowPeriodicGrant.fields(grant,RowPeriodicGrant.P_FIELDS);
+    RowPeriodicGrant.profileFields(grant,RowPeriodicGrant.P_FIELDS,CodelistPractice.present(candidate.required("mapping")));
     if (!grant.path("gatewayCertificateSha256").asText().matches("sha256:[a-f0-9]{64}")
         || grant.path("onboardingClient").asText().isBlank()) throw new SecurityException();
     grant.set("udpInstalled",job.projection().deepCopy());

@@ -138,7 +138,7 @@ final class RowCsvCompiler {
       }
     }
     Map<String,Object> config=JSON.convertValue(c,new com.fasterxml.jackson.core.type.TypeReference<>(){});
-    var nativeBundle=compiler.compile(id,a.practice,1,a.configurationHash,config,a.time);
+    var nativeBundle=compiler.compile(id,a.practice,1,a.configurationHash,config,a.time,CodelistPractice.present(model));
     var publication=JSON.<ObjectNode>valueToTree(nativeBundle);
     var scope=JSON.createObjectNode().put("tenant",model.required("tenant").asText()).put("sourceId",id)
         .put("typeCode",type).put("bundleRef",SourceApiCadence.publicationRef(nativeBundle)).put("bundleVersion","1");
@@ -164,6 +164,7 @@ final class RowCsvCompiler {
       var proof=proofs.addObject().put("consumer",name).put("compatible",true)
           .put("attestationRef",udp?id.toString():"ingestion:"+hash(check).substring(7))
           .put("expiresAt",udp?"9999-12-31T23:59:59.999999Z":"9999-12-31T23:59:59Z");
+      if (CodelistPractice.present(check.required("mapping"))) CodelistPractice.negotiate(proof);
       for(String k:List.of("configurationHash","configRevision","bundleHash"))
         proof.set(k,check.required("mapping").required(k));
     }

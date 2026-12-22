@@ -39,6 +39,10 @@ public class RowModelArchive {
     CodelistReview.save(db,basis,receipts,version);
   }
 
+  JsonNode summaries(UUID practice,JsonNode model) {
+    return CodelistReview.summaries(db,practice,model);
+  }
+
   void approveCodes(UUID practice,JsonNode model,UUID decision,int version) {
     CodelistReview.summaries(db,practice,model);
     CodelistReview.approve(db,practice,model,decision,version);
@@ -125,7 +129,7 @@ public class RowModelArchive {
         .query(Boolean.class).optional().orElse(false);
   }
 
-  private SourceUnitProfiles.Reference mandate(String tenant,String subject,String batch) {
+  SourceUnitProfiles.Reference mandate(String tenant,String subject,String batch) {
     if (mandates==null || mandates.getIfAvailable()==null || installation.isBlank() || workload.isBlank() || issuer.isBlank()
         || !batch.matches("[a-f0-9]{64}")) throw new SecurityException();
     return db.sql("""
@@ -149,6 +153,20 @@ public class RowModelArchive {
         .optional().orElseThrow(SecurityException::new);
   }
 
+  CodelistFirstLot.Authority preliminary(String tenant,String batch,UUID practice,JsonNode profile,RowSemantic.Release release) {
+    CodelistPractice.requireProfile(profile);
+    return db.sql("""
+        select u.collection,u.fields_sha256,m.expires_at_ms from ouf_authorization.analysis_mandate_api m
+        join ouf_onboarding.api_unit_snapshot u on u.profile_id=m.profile_id and u.tenant_id=m.tenant
+        join ouf_onboarding.api_conversation c on c.practice_id=:p and c.subject_id=m.subject_id and c.tenant_id=m.tenant
+        where m.installation=:i and m.analysis_id=:batch and m.tenant=:t and m.state='ACTIVE'
+          and m.profile_id=:id and m.version=1 and m.expires_at_ms>extract(epoch from clock_timestamp())*1000
+        """).param("p",practice).param("i",installation).param("batch",batch).param("t",tenant)
+        .param("id",UUID.fromString(profile.at("/unitProfileRef/profileId").asText()))
+        .query((r,i)->new CodelistFirstLot.Authority(batch,profile,release.catalog(),release.generation(),
+            r.getString(1),r.getString(2),Instant.ofEpochMilli(r.getLong(3)))).optional().orElseThrow(SecurityException::new);
+  }
+
   void beforeRead(PrincipalContext actor,Scope scope) {
     String batch=db.sql("""
         select batch_id from ouf_onboarding.row_model_batch where tenant_id=:tenant and analysis_id=:id and practice_id=:p
@@ -165,7 +183,7 @@ public class RowModelArchive {
     return resolve(actor.tenantId(),actor.subjectId(),profile);
   }
 
-  private UUID resolve(String tenant,String subject,UUID profile) {
+  UUID resolve(String tenant,String subject,UUID profile) {
     var matches = db.sql("""
         select p.practice_id from ouf_onboarding.api_conversation p
         join ouf_onboarding.api_conversation_selection s using (practice_id)

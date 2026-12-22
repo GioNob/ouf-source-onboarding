@@ -80,6 +80,8 @@ class RowModelPostgresTest {
         .param("i",incident).query(Boolean.class).single()).isTrue();
     db.sql(due).param("i",incident).update();
     recovery.probe(tenant,binding,(resource,cause)->0L);
+    assertThat(db.sql("select retry_at>clock_timestamp()+interval '59 minutes' from ouf_onboarding.api_fetch_recovery where incident_id=:i")
+        .param("i",incident).query(Boolean.class).single()).isTrue();
     assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->"unexpected")).isInstanceOf(DomainFailure.class);
     db.sql(due).param("i",incident).update();
     recovery.probe(tenant,binding,(resource,cause)->"read".equals(resource) && "SOURCE_UNAVAILABLE".equals(cause)?1L:0L);
@@ -98,6 +100,105 @@ class RowModelPostgresTest {
         .param("i",incident).query(Boolean.class).single()).isTrue();
   }
 
+  @Test void firstLotSurvivesRestartButCannotOutliveTheOwnerMandate() throws Exception {
+    var vectors=parse(java.nio.file.Files.readAllBytes(java.nio.file.Path.of("contracts","ouf.codelist-exchange.v1","vectors.json")));
+    var scope=new RowModelArchive.Scope(UUID.randomUUID(),UUID.randomUUID());
+    String tenant=UUID.randomUUID().toString(),id="src1";
+    String batch=hash(JSON.valueToTree(scope.analysisId())).substring(7);
+    var user=new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",
+        Set.of(RowModelService.PREPARE,RowModelService.READ));
+    ObjectNode ticket=vectors.at("/MANDATE/request/body").deepCopy();
+    var request=(ObjectNode)ticket.get("request");
+    request.put("tenant",tenant).put("practiceRef",scope.practiceRef().toString())
+        .put("analysisId",scope.analysisId().toString()).put("collection","unit").put("fieldsSha256","f".repeat(64))
+        .put("schemaVersion","v");
+    ((ObjectNode)request.get("unitProfileRef")).put("profileId",UUID.randomUUID().toString());
+    var pin=SourceUnitProfiles.Reference.parse(request.get("unitProfileRef"));
+    String binding = "gateway://sources/" + scope.practiceRef();
+    db.sql("""
+        insert into ouf_onboarding.api_conversation(practice_id,tenant_id,subject_id,binding_ref,custody_slot,
+          credential_state,credential_challenge,credential_expires_at)
+        values (:p,:t,:u,:b,:slot,'BINDING_AVAILABLE',:id,clock_timestamp())
+        """).param("p",scope.practiceRef()).param("t",tenant).param("u",user.subjectId()).param("b",binding)
+        .param("slot",scope.practiceRef().toString()).param("id",UUID.randomUUID()).update();
+    db.sql("""
+        insert into ouf_onboarding.api_conversation_selection(practice_id,ordinal,collection,source_id,prepare_arguments,
+          prepare_key,already_bound) values (:p,0,'unit',:s,'{}',:k,true)
+        """).param("p",scope.practiceRef()).param("s",id).param("k",UUID.randomUUID()).update();
+    // The native profile store and its Gateway metadata read are the fixture boundary.
+    db.sql("""
+        insert into ouf_onboarding.api_unit_snapshot(profile_id,tenant_id,binding_ref,collection,source_id,
+          profile_version,prepared_by,schema_version,fields_sha256,epoch,source_schema,unit_profile,schema_hash,
+          extraction,readiness,status) values (:id,:t,:b,'unit',:s,1,:u,'v',:f,'test-1','{}','{}',:h,'{}','{}','READY')
+        """).param("id",pin.profileId()).param("t",tenant).param("b",binding)
+        .param("s",id).param("u",user.subjectId()).param("f","f".repeat(64)).param("h",pin.schemaHash()).update();
+    db.sql("update ouf_onboarding.api_conversation_selection set profile_id=:id where practice_id=:p")
+        .param("id",pin.profileId()).param("p",scope.practiceRef()).update();
+    var policies=new AuthorizationPolicyRegistry(db,mapper,canonicalHash);
+    var bundle=policies.publish(new it.comune.trieste.ouf.authorization.AuthorizationPolicy.PolicyBundle(
+        "test-"+scope.analysisId(),1,java.time.Instant.now(),List.of(),List.of()),"test");
+    policies.activate(bundle.bundleId(),bundle.version());
+    db.sql("""
+        insert into ouf_authorization.analysis_mandate_api(mandate_ref,installation,analysis_id,unit_ref,
+          profile_version,profile_id,schema_hash,issuer,tenant,subject_id,client_id,mcp_workload,operations,
+          policy_epoch,policy_bundle_hash,rights_hash,scopes,start_ref,command_key,issue_key,issue_hash,generation,
+          state,version,authenticated_at_ms,issued_at_ms,expires_at_ms,discovery_kind,discovery_version)
+        select gen_random_uuid(),'row-test',:batch,'collection:0',:v,:profile,:hash,:issuer,:tenant,:subject,
+          'client','mcp',array['semantic.search.batch','semantic.discovery.request','semantic.discovery.status',
+          'semantic.discovery.candidates'],repeat('a',64),:policy,repeat('b',64),array['ouf.semantic.search',
+          'ouf.semantic.discovery'],gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),repeat('c',64),1,
+          'ACTIVE',1,ms,ms,ms+86400000,'API_SCHEMA',1
+        from (select floor(extract(epoch from clock_timestamp())*1000)::bigint ms) stamp
+        """).param("batch",batch).param("profile",pin.profileId()).param("v",pin.profileVersion())
+        .param("hash",pin.schemaHash().substring(7)).param("policy",bundle.contentHash().substring(7))
+        .param("tenant",tenant).param("issuer",user.issuer()).param("subject",user.subjectId()).update();
+    ObjectNode technical=vectors.at("/PIN_API/response/body").deepCopy();
+    technical.remove(List.of("practiceState","evidenceHashes"));
+    for (String k:List.of("tenant","practiceRef","unitProfileRef")) technical.set(k,request.get(k));
+    var profile=technical.deepCopy().put("pinVersion",1).put("catalogHash",request.get("catalogHash").asText());
+    var authority=archive.preliminary(tenant,batch,scope.practiceRef(),profile,
+        new RowSemantic.Release(technical.get("catalog"),technical.get("generation")));
+    when(drafts.unit(tenant,id,technical.get("unitProfileRef"))).thenReturn(Optional.of(profile));
+    when(grants.authorizeActive(any(),any(),anyString(),anyString(),any())).thenReturn(
+        new AuthorizationDecision(true,"ALLOW","test","test",1));
+    var source=new CodelistSource(db,archive,drafts,grants);
+    org.springframework.test.util.ReflectionTestUtils.setField(source,"ingestion","reader");
+    org.springframework.test.util.ReflectionTestUtils.setField(source,"semantic","verifier");
+    var reader=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"reader","acr","issuer","audience",
+        Set.of(CodelistSource.MANDATE));
+    var prober=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"reader","acr","issuer","audience",
+        Set.of(CodelistSource.PROBE));
+    var context=request.deepCopy();
+    var checkpoint=new CodelistCheckpoint(db,context,request.get("proposal"),true,"test-1");
+    checkpoint.reserve(request,technical,profile,batch,authority.expires());
+    var resumed=new CodelistCheckpoint(db,context,request.get("proposal"),true,"test-1");
+    assertThatThrownBy(()->checkpoint.reserve(request,technical,profile,batch,authority.expires())).isInstanceOf(IllegalArgumentException.class);
+    resumed.reserve(request,technical,profile,batch,authority.expires());
+    assertThat(source.answer(reader,ticket,false).path("requestHash").asText()).isEqualTo(hash(request));
+    ObjectNode probe=vectors.at("/PROBE_MANDATE/request/body").deepCopy();
+    probe.set("request",request);
+    assertThatThrownBy(()->source.answer(reader,probe,true)).isInstanceOf(SecurityException.class);
+    assertThat(source.answer(prober,probe,true).path("healthy").asBoolean()).isTrue();
+    var verifier=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"verifier","acr","issuer","audience",
+        Set.of(RowCsvPractice.PIN));
+    assertThat(source.pin(verifier,pin.profileId(),1)).isEmpty();
+    var evidence=vectors.at("/FIRST_LOT/response/body/evidence");
+    resumed.advance(evidence,hash(evidence),0,"VERIFYING");
+    assertThat(source.pin(verifier,pin.profileId(),1).orElseThrow().at("/evidenceHashes/0").asText())
+        .isEqualTo(CodelistCheckpoint.attestation(request.get("proposal"),hash(evidence)));
+    assertThat(source.answer(reader,ticket,false).path("authorized").asBoolean()).isTrue();
+    var wrong=ticket.deepCopy();
+    ((ObjectNode)wrong.get("request")).put("generation","urn:other");
+    assertThatThrownBy(()->source.answer(reader,wrong,false)).isInstanceOf(SecurityException.class);
+    db.sql("""
+        update ouf_authorization.analysis_mandate_api set state='REVOKED',version=2,terminal_reason='CLOSED'
+        where installation='row-test' and analysis_id=:batch
+        """).param("batch",batch).update();
+    assertThatThrownBy(()->source.pin(verifier,pin.profileId(),1)).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->source.answer(prober,probe,true)).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->source.answer(reader,ticket,false)).isInstanceOf(SecurityException.class);
+  }
+
   @Test void preliminaryCheckpointFencesOldWorkersAndBindsEvidenceAfterRestart() throws Exception {
     var v=CodelistPracticeTest.vector("11-api-first-lot");
     ObjectNode evidence=v.get("evidence").deepCopy();
@@ -107,6 +208,11 @@ class RowModelPostgresTest {
     first.advance(evidence,hash(evidence),1,"VERIFYING");
     var resumed=new CodelistCheckpoint(db,evidence,proposal,true,"epoch");
     assertThat(resumed.offset()).isEqualTo(1);
+    var pin=JSON.createObjectNode().put("tenant",evidence.get("tenant").asText())
+        .put("practiceRef",evidence.get("practiceRef").asText()).put("version",evidence.get("pinVersion").asInt());
+    assertThat(CodelistCheckpoint.attestations(db,pin).at("/evidenceHashes/0").asText())
+        .isEqualTo(CodelistCheckpoint.attestation(proposal,hash(evidence)));
+    assertThat(CodelistCheckpoint.attestations(db,pin.put("version",2)).get("evidenceHashes").size()).isZero();
     assertThatThrownBy(()->first.advance(evidence,hash(evidence),2,"VERIFIED")).isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(()->resumed.advance(evidence,hash(proposal),2,"VERIFIED")).isInstanceOf(IllegalArgumentException.class);
     resumed.advance(evidence,hash(evidence),2,"VERIFIED");

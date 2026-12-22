@@ -220,7 +220,7 @@ public class RowModelService {
               release.generation(),null,epoch,semantic,()->{
                 archive.mandate(receipt.get(),batch,ref);
                 authorize(receipt.get(),scope,id,ref.profileId(),PREPARE);
-              }));
+              },archive.preliminary(p.tenantId(),batch,scope.practiceRef(),profile,release)));
           RowSchema.csvPlan(basis,false);
           var summaries=prepared.putArray("codelists");
           receipts.forEach(r->summaries.add(CodelistEvidence.summary(r)));
@@ -561,7 +561,8 @@ public class RowModelService {
       if (CodelistPractice.present(pending)) {
         CodelistPractice.reset(pending);
         revisions.addAll(CodelistPractice.verify(pending,scope.practiceRef(),rule.required("pinVersion").asInt(),
-            release.generation(),null,m.required("lotEpoch").asText(),semantic,()->mandate(p,current)));
+            release.generation(),null,m.required("lotEpoch").asText(),semantic,()->mandate(p,current),
+            archive.preliminary(p.tenantId(),m.required("batchId").asText(),scope.practiceRef(),rule,release)));
         RowSchema.csvPlan(pending,false);
         var summaries=checked.putArray("codelists");
         revisions.forEach(r->summaries.add(CodelistEvidence.summary(r)));
@@ -631,8 +632,15 @@ public class RowModelService {
       require(p.tenantId().equals(model.path("tenant").asText()) && scope.analysisId().toString().equals(model.path("analysisId").asText())
           && event.material().get("catalog").equals(model.get("catalog"))
           && event.state().equals(model.at("/result/status").textValue()),"ROW_SCOPE");
-      out.put("model",CodelistChatProjection.model(model));
-      if (event.material().has("codelists")) out.put("codelists",event.material().get("codelists"));
+      if (semantic.codesEnabled() && CodelistPractice.present(model)) {
+        out.put("basisHash",model.at("/result/binding/basisHash"));
+        out.put("revision",model.required("revision"));
+        out.put("readingHash",model.at("/result/binding/planHash"));
+        out.put("codelistSummaries",archive.summaries(scope.practiceRef(),model));
+      } else {
+        out.put("model",CodelistChatProjection.model(model));
+        if (event.material().has("codelists")) out.put("codelists",event.material().get("codelists"));
+      }
       out.put("verifiedCatalog",model.get("catalog"));
       out.put("evidenceVerified",true);
       if (waiting) {
@@ -710,7 +718,7 @@ public class RowModelService {
         out.put("obligations",obligations);
       }
     }
-    if (model.isObject() && e.material().has("codelists")) out.put("codelists",e.material().get("codelists"));
+    if (model.isObject() && e.material().has("codelists")) out.put(semantic.codesEnabled()?"codelistSummaries":"codelists",e.material().get("codelists"));
     if ("CHANGES_REQUESTED".equals(e.state()) && (semantic.codesEnabled() || e.material().has("codelists")))
       out.put("reviewFeedback",CodelistChatProjection.fieldFeedback(e.material().at("/pending/plan/change")));
     if (RowV2.is(e.material()) && "DA_RIVEDERE".equals(e.state())) {

@@ -12,6 +12,9 @@ import org.springframework.stereotype.Component;
 public class PublishedBundleCompiler {
   private static final DateTimeFormatter PUBLICATION_TIME = new DateTimeFormatterBuilder().appendInstant(9).toFormatter();
   private final CanonicalHashAdapter hashes;
+  @org.springframework.beans.factory.annotation.Value(
+      "#{${ouf.onboarding.row-model.enabled:false} && ${ouf.onboarding.row-model.v2-enabled:false} && ${ouf.onboarding.row-model.codelist-v1-enabled:false}}")
+  private boolean codelists;
   public PublishedBundleCompiler(it.comune.trieste.ouf.onboarding.domain.CanonicalHash hashes){this.hashes=new CanonicalHashAdapter(hashes);}
 
   @SuppressWarnings("unchecked")
@@ -21,6 +24,13 @@ public class PublishedBundleCompiler {
 
   Map<String,Object> compile(String sourceId,UUID versionId,Object versionNumber,String configurationHash,
       Map<String,Object> configuration,Instant publicationTime){
+    boolean controlled=codelists && configuration.get("rowModel") instanceof Map<?,?> row
+        && row.containsKey("model") && CodelistPractice.present(RowJson.JSON.valueToTree(row.get("model")));
+    return compile(sourceId,versionId,versionNumber,configurationHash,configuration,publicationTime,controlled);
+  }
+
+  Map<String,Object> compile(String sourceId,UUID versionId,Object versionNumber,String configurationHash,
+      Map<String,Object> configuration,Instant publicationTime,boolean controlled){
     Map<String,Object> template=object(configuration,"bundle");Map<String,Object> source=object(template,"source");
     require(sourceId.equals(source.get("sourceId")),"bundle sourceId does not match the aggregate");
     Map<String,Object> extraction=object(configuration,"extractionProfile");Map<String,Object> semantic=object(configuration,"semanticMapping");
@@ -46,6 +56,7 @@ public class PublishedBundleCompiler {
     String now=PUBLICATION_TIME.format(publicationTime);
     out.put("createdFromOnboardingVersion",versionId.toString());out.put("effectiveFrom",now);out.put("activatedAt",now);
     out.put("configurationHash",configurationHash);out.put("status","ACTIVE");
+    if (controlled) out.put("extensions",List.of(CodelistPractice.PROFILE));
     out.put("checksum",hashes.of(out));validate(out);return Collections.unmodifiableMap(out);
   }
 
