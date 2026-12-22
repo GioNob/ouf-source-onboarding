@@ -149,6 +149,11 @@ final class RowV2 {
       if (!leaf.has("codelist")) continue;
       var c=leaf.get("codelist");
       String ref=leaf.get("valueMapRef").asText(), pub="@"+model.at("/catalog/publicationSetId").asText();
+      if (CodelistPractice.verified(leaf)) {
+        CodelistPractice.binding(leaf,maps.get(ref),model.at("/catalog/publicationSetId"));
+        for (String dep:deps) require(context.equals(layout.contexts.get(dep)),"INPUT_DEPENDENCY");
+        continue;
+      }
       var allowed=codes.get(ref);
       require(text && c.get("propertyIri").equals(target.get("propertyIri")) && ref.endsWith(pub)
           && (c.get("codelistRef").asText()+pub).equals(maps.get(ref).path("targetVocabulary").asText())

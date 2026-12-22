@@ -216,7 +216,11 @@ class RowDraft {
       basis.set("evidence",profile.required("evidence").deepCopy());
       for (var proof:basis.get("evidence")) RowSchema.V2.part("evidence",proof);
       var configured=profile.required("plan");
-      RowSchema.V2.part("plan",configured);
+      require(!CodelistPractice.present(profile),"CODELIST_PIN");
+      if (CodelistPractice.proposed(profile)) {
+        CodelistPractice.requireProfile(profile);
+        require("SCHEMA".equals(source.path("mode").asText()),"CODELIST_PIN");
+      } else RowSchema.V2.part("plan",configured);
       require(!configured.has("change"),"CHANGE_NOT_REQUESTED");
       var fields=new HashSet<String>();
       for (var leaf:configured.get("leaves")) {
@@ -350,7 +354,7 @@ class RowDraft {
     change.set("recheck",JSON.valueToTree(RowModel.dependencies(next,model)));
     change.set("newCollisions",RowModel.collisions(next,model));
     RowModel.checkChange(next,model);
-    if (v2) RowSchema.V2.part("plan",plan); else RowSchema.definition("plan",plan);
+    if (v2) RowSchema.csvPlan(next,false); else RowSchema.definition("plan",plan);
     return next;
   }
 }

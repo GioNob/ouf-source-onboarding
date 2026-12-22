@@ -308,6 +308,9 @@ export async function writeCandidate(fixture, {legacyReview, parent, file}) {
   const typedFile = await profile(fixture, 'value-types');
   const result = await command(fixture, 'preview', caps.preview,
     {assetId: typedFile.assetId, profileId: typedFile.profileId}, 'candidate-profile-read');
+  // With codelist-v1 off, V82 keeps eligible values and the marker stays internal.
+  assert.equal(result.codelist_protected, undefined);
+  assert.equal(result.codelistProtected, undefined);
   const [redacted, eligible] = result.columns;
   assert.equal(redacted.distinctValues, undefined);
   assert.equal(redacted.distinctCount, 1);

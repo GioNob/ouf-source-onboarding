@@ -74,6 +74,10 @@ public class RowLotCommands {
   }
 
   static void enqueue(JdbcClient db,ObjectNode body,String operation,String intent,Instant expiry) {
+    enqueue(db,body,operation,intent,expiry,null);
+  }
+
+  static void enqueue(JdbcClient db,ObjectNode body,String operation,String intent,Instant expiry,UUID replaces) {
     String payload=canonical(body);
     require(payload.getBytes(StandardCharsets.UTF_8).length<=("INSTALL".equals(operation)?MAX_BYTES:65536),"ROW_SIZE");
     UUID id=UUID.fromString(body.required("eventId").asText());
@@ -81,11 +85,11 @@ public class RowLotCommands {
     var source=body.required("sourceId").asText();
     db.sql("select ouf_onboarding.row_admit(:t,:s,1)").param("t",tenant).param("s",source).query().singleRow();
     int added=db.sql("""
-        insert into ouf_onboarding.row_lot_command(event_id,tenant_id,source_id,bundle_ref,operation,intent_ref,payload,fresh_until,scope_hash)
-        select :id,:t,:s,:ref,:op,:intent,:body,:expiry,:scope from ouf_onboarding.row_mapping_bundle
+        insert into ouf_onboarding.row_lot_command(event_id,tenant_id,source_id,bundle_ref,operation,intent_ref,payload,fresh_until,scope_hash,replaces)
+        select :id,:t,:s,:ref,:op,:intent,:body,:expiry,:scope,:previous from ouf_onboarding.row_mapping_bundle
         where bundle_ref=:ref and tenant_id=:t and source_id=:s on conflict do nothing
         """).param("id",id).param("t",tenant).param("s",source).param("ref",body.required("bundleRef").asText())
-        .param("scope","INSTALL".equals(operation)?hash(body.at("/candidate/mapping/scope")).substring(7):null)
+        .param("previous",replaces,java.sql.Types.OTHER).param("scope","INSTALL".equals(operation)?hash(body.at("/candidate/mapping/scope")).substring(7):null)
         .param("op",operation).param("intent",intent).param("body",payload).param("expiry",Timestamp.from(expiry)).update();
     if (added==1) db.sql("insert into ouf_onboarding.row_lot_delivery(event_id,recipient) values(:id,'UDP')")
         .param("id",id).update();

@@ -19,12 +19,18 @@ public interface SourceApiFetchPort {
         "SOURCE_RESPONSE_INVALID", "SOURCE_REQUEST_REJECTED", "SOURCE_ADMISSION_DENIED", "SOURCE_REQUEST_INVALID");
     private final String code; private final Duration retryAfter;
     private final String reason, schemaVersion, epoch;
+    private final int httpStatus;
+    public int httpStatus() { return httpStatus; }
     public String reason() { return reason; }
     public String schemaVersion() { return schemaVersion; }
     public String epoch() { return epoch; }
     public Failure(String code, Duration retryAfter) { this(code,retryAfter,null,null,null); }
     public Failure(String code, Duration retryAfter,String reason,String schemaVersion,String epoch) {
+      this(code,retryAfter,reason,schemaVersion,epoch,0);
+    }
+    Failure(String code,Duration retryAfter,String reason,String schemaVersion,String epoch,int httpStatus) {
       super(code != null && CODES.contains(code) ? code : "SOURCE_RESPONSE_INVALID");
+      this.httpStatus=httpStatus;
       this.code = getMessage();
       this.retryAfter = retryAfter;
       this.reason=reason; this.schemaVersion=schemaVersion; this.epoch=epoch;

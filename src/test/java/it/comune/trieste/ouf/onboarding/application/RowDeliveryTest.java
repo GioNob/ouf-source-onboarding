@@ -131,7 +131,9 @@ class RowDeliveryTest {
         """).param("seq",sequence).param("ref","bundle:"+sequence).update();
   }
 
-  @Test void independentAcksGapRestartAndDurableExhaustion() throws Exception {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void independentAcksGapRestartAndDurableExhaustion(boolean loseResponse) throws Exception {
     var url=System.getenv("OUF_ONB_DB_URL");
     var user=System.getenv("OUF_ONB_DB_USER");
     var password=System.getenv("OUF_ONB_DB_PASSWORD");
@@ -173,7 +175,7 @@ class RowDeliveryTest {
               first_at=clock_timestamp()-interval '25 hours',due_at=clock_timestamp()-interval '1 second'
             where state='READY'
             """).update();
-        neverEndingRevocation(db);
+        neverEndingRevocation(db,loseResponse);
         db.sql("""
             insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,
               operation,stream,sequence,version_id,allowed,effective_at)
@@ -241,13 +243,15 @@ class RowDeliveryTest {
   }
 
   // Beyond 24 hours and 128 attempts, across restarts, with every kind of failure, next to a healthy recipient.
-  private static void neverEndingRevocation(JdbcClient db) {
+  private static void neverEndingRevocation(JdbcClient db,boolean loseResponse) {
     var failures=new ArrayDeque<RuntimeException>(List.of(new SecurityException(),new IllegalArgumentException("ROW_RESPONSE"),
         new IllegalStateException("ROW_UNVERIFIED"),new org.springframework.security.oauth2.jwt.JwtException("expired"),
         new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null)));
     var known=new HashSet<String>();
     var sends=new ArrayList<String>();
     var routes=new int[1];
+    var lost=new boolean[1];
+    var recovered=new ArrayList<String>();
     var peer=new RowDelivery.Channel() {
       public String fingerprint(ObjectNode body,String recipient) { return hash(JSON.valueToTree(recipient+routes[0]++)); }
       public ObjectNode exchange(ObjectNode body,String recipient,boolean lookup) {
@@ -256,6 +260,11 @@ class RowDeliveryTest {
         var reply=JSON.createObjectNode().put("eventId",id).put("bodyHash",hash(body));
         if(lookup && !known.contains(recipient+id)) return reply.put("status","ABSENT");
         if(!lookup) { sends.add(recipient); known.add(recipient+id); }
+        if(loseResponse && recipient.equals(U) && !lookup && !lost[0]) {
+          lost[0]=true;
+          throw new RowDelivery.Transient(60);
+        }
+        if(lookup) recovered.add(recipient+id);
         return reply.put("receiptRef","receipt").put("duplicate",lookup);
       }
     };
@@ -278,6 +287,19 @@ class RowDeliveryTest {
     db.sql("update ouf_onboarding.row_control_delivery set state='BLOCKED',reason='RECONCILIATION_REQUIRED' where state='PAUSED'").update();
     assertThat(new RowDelivery(db).step(U,peer)).isTrue();
     assertThat(sends).containsExactly(I,U);
+    if(loseResponse) {
+      assertThat(lost[0]).isTrue();
+      assertThat(db.sql(open).query(Integer.class).single()).isOne();
+      assertThat(db.sql("""
+          update ouf_onboarding.row_control_delivery set due_at=clock_timestamp() where state='PAUSED' and recipient='UDP'
+          """).update()).isOne();
+      var restarted=new RowDelivery(db);
+      assertThat(restarted.step(U,peer)).isTrue();
+      assertThat(restarted.step(U,peer)).isFalse();
+      assertThat(recovered).hasSize(1);
+      assertThat(known).contains(recovered.getFirst()).hasSize(2);
+      assertThat(sends).containsExactly(I,U);
+    }
     assertThat(db.sql(open).query(Integer.class).single()).isZero();
     db.sql("delete from ouf_onboarding.row_delivery_incident").update();
   }

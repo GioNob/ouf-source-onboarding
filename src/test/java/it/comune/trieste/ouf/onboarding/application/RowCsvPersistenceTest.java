@@ -143,6 +143,41 @@ class RowCsvPersistenceTest {
     });
   }
 
+  @Test @Tag("beforePin") void rejectedCodelistDoesNotBindFirstAnalysis() throws Exception {
+    when(semantic.codesEnabled()).thenReturn(true);
+    var opened=csv.open(user,open,UUID.randomUUID().toString());
+    id=(String)opened.get("sourceId");
+    scope=new RowModelArchive.Scope((UUID)opened.get("onboardingVersionId"),UUID.randomUUID());
+    source=RowCsv.source(id,open.get("unitProfileRef"),"projection-1",";",
+        vector.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    var input=proposal(0);
+    var exchange=parse(Files.readAllBytes(Path.of("contracts/ouf.codelist-exchange.v1/vectors.json")));
+    ObjectNode leaf=exchange.at("/PROPOSE/request/body/Arguments/basis/plan/leaves/1").deepCopy();
+    leaf.withObject("/codelist").put("field","sigla");
+    ((com.fasterxml.jackson.databind.node.ArrayNode)input.at("/basis/plan/leaves")).set(1,leaf);
+    // Another attempt is waiting for Semantic; an expired one was abandoned by a crash.
+    var waiting=UUID.randomUUID();
+    for (var attempt:Map.of(waiting,10,UUID.randomUUID(),-1).entrySet()) db.sql("""
+        insert into ouf_onboarding.csv_pending_verification(practice_id,draft_version,batch_id,analysis_id,token,expires_at)
+        values(:p,1,:b,:a,:t,clock_timestamp()+make_interval(mins=>:m))
+        """).param("p",scope.practiceRef()).param("b","c".repeat(64)).param("a",UUID.randomUUID())
+        .param("t",attempt.getKey()).param("m",attempt.getValue()).update();
+    assertThatThrownBy(()->csv.propose(()->user,scope,1,input)).hasMessage("CODELIST_PIN");
+    assertThat(db.sql("select token from ouf_onboarding.csv_pending_verification where practice_id=:p")
+        .param("p",scope.practiceRef()).query(UUID.class).list()).containsExactly(waiting);
+    for (String table:List.of("row_csv_binding","csv_revision","codelist_preliminary"))
+      assertThat(db.sql("select count(*) from ouf_onboarding."+table+" where practice_id=:p")
+          .param("p",scope.practiceRef()).query(Integer.class).single()).isZero();
+
+    scope=new RowModelArchive.Scope(scope.practiceRef(),UUID.randomUUID());
+    var corrected=proposal(0).put("batchId","b".repeat(64)).put("commandKey",UUID.randomUUID().toString());
+    when(semantic.assessCsv(eq(tenant),any(),any()))
+        .thenThrow(new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(60)));
+    csv.propose(()->user,scope,1,corrected);
+    assertThat(db.sql("select analysis_id from ouf_onboarding.row_csv_binding where practice_id=:p")
+        .param("p",scope.practiceRef()).query(UUID.class).single()).isEqualTo(scope.analysisId());
+  }
+
   private ObjectNode proposal(int round) {
     ObjectNode command=vector.at("/rounds/"+round+"/proposal").deepCopy();
     command.put("practiceRef",scope.practiceRef().toString()).put("analysisId",scope.analysisId().toString());
@@ -299,7 +334,11 @@ class RowCsvPersistenceTest {
     assertThat(model.at("/plan/leaves/1/dataAccessLabel").asText()).isEqualTo("OPEN");
     assertThatThrownBy(()->csv.card(human,old,practice)).isInstanceOfSatisfying(DomainFailure.class,
         e->assertThat(e.code()).isEqualTo("THS_REVIEW_STALE_CARD"));
-    csv.decide(human,next,practice,"confirm",new Decision((String)current.get("configurationHash"),7),"test");
+    var limit=java.time.Instant.now().plusSeconds(7200).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+    csv.decide(human,next,practice,"confirm",new Decision((String)current.get("configurationHash"),7,null,null,null,
+        JSON.getNodeFactory().textNode(limit.toString())),"test");
+    assertThat(db.sql("select consent_until from ouf_onboarding.approval_decision where challenge_id=:c")
+        .param("c",next).query(java.sql.Timestamp.class).single().toInstant()).isEqualTo(limit);
     verify(semantic,times(2)).assess(eq(tenant),any());
   }
 
@@ -457,6 +496,15 @@ class RowCsvPersistenceTest {
         assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","IN_REVIEW");
         csv.decide(user,challenge,scope.practiceRef(),"changes",decision,"test");
         assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","CHANGES_REQUESTED");
+        when(semantic.codesEnabled()).thenReturn(true);
+        JsonNode notes=JSON.valueToTree(csv.read(user,id,scope.practiceRef()).get("reviewFeedback"));
+        assertThat(notes.size()).isEqualTo(decision.reviewFeedback().size());
+        var first=decision.reviewFeedback().getFirst();
+        assertThat(notes.get(0).path("target").asText()).isEqualTo(first.target());
+        assertThat(notes.get(0).path("section").asText()).isEqualTo(first.section());
+        assertThat(notes.get(0).path("reason").asText()).isEqualTo("CHANGES_REQUESTED");
+        assertThat(notes.get(0).size()).isEqualTo(3);
+        when(semantic.codesEnabled()).thenReturn(false);
       } else {
         assertThat(card).containsKeys("previousPlan","previousFeedback","configuration");
         var decision=new Decision((String)card.get("configuration_hash"),v+3,null);
@@ -620,7 +668,7 @@ class RowCsvPersistenceTest {
     when(store.get(anyString())).thenReturn("altro;contenuto\n1;2\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
     execution(channel).resume();
     assertThat(incident()).isEqualTo("INVALID");
-    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","BLOCKED");
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","HELD");
     dueNow();
     execution(channel).resume();
     assertThat(incident()).isEqualTo("INVALID");
@@ -1397,7 +1445,7 @@ class RowCsvPersistenceTest {
       verifyNoInteractions(store);
       assertThat(incident()).isEqualTo("SUPERSEDED");
       var read=csv.read(user,id,scope.practiceRef());
-      assertThat(read).containsEntry("state","BLOCKED");
+      assertThat(read).containsEntry("state","HELD");
       assertThat((String)read.get("message")).contains("sostituita","più recente").doesNotContain("Ricarica");
     } else phase("PREFLIGHT");
   }
@@ -1579,6 +1627,7 @@ class RowCsvPersistenceTest {
         .isInstanceOf(IllegalArgumentException.class);
     var calls=new ArrayList<String>();
     var checkFailures=new HashSet<String>();
+    var udpRef=UUID.randomUUID().toString();
     when(channel.csvCall(eq(tenant),eq(id),eq("ONBOARDING"),anyString(),anyString(),any(),any()))
         .thenAnswer(call->{
           var op=call.getArgument(4,String.class);
@@ -1597,8 +1646,8 @@ class RowCsvPersistenceTest {
             throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(60));
           }
           var reply=JSON.createObjectNode().put("consumer",recipient).put("compatible",true)
-              .put("attestationRef",recipient.equals("UDP")?UUID.randomUUID().toString():"ingestion:"+hash(body).substring(7))
-              .put("expiresAt",routes.profile().policyUntil().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString());
+              .put("attestationRef",recipient.equals("UDP")?udpRef:"ingestion:"+hash(body).substring(7))
+              .put("expiresAt",executionDocument("facts").required("attestationExpiresAt").asText());
           for(String k:List.of("configurationHash","configRevision","bundleHash"))reply.set(k,body.get("mapping").get(k));
           return reply;
         });
@@ -1640,6 +1689,34 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->owner.file(ingestion,"object://staging/"+asset)).isInstanceOf(SecurityException.class);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"CONTENT_CHANGED","CONSENT_EXPIRED","REVOKED","VETO_CONFIRMED"})
+  void noTechnicalRenewalAfterDefinitiveStop(String reason) {
+    publishCsv();
+    if("CONTENT_CHANGED".equals(reason)) when(store.get(anyString())).thenReturn(new byte[]{1,2});
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      if("CONSENT_EXPIRED".equals(reason))
+        db.sql("update ouf_onboarding.approval_decision set consent_until=clock_timestamp()-interval '1 hour' where onboarding_version_id=:p")
+            .param("p",scope.practiceRef()).update();
+      if("REVOKED".equals(reason))
+        db.sql("update ouf_onboarding.onboarding_version set state='REVOKED' where onboarding_version_id=:p")
+            .param("p",scope.practiceRef()).update();
+      db.sql("""
+          update ouf_onboarding.csv_execution set started_at=clock_timestamp()-interval '25 hours',facts=:f,
+            incident=case when :veto then 'VETO_CONFIRMED' end where practice_id=:p
+          """).param("p",scope.practiceRef()).param("veto","VETO_CONFIRMED".equals(reason))
+          .param("f",canonical(executionDocument("facts").put("expiresAt",java.time.Instant.now().minusSeconds(30).truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()))).update();
+    });
+    clearInvocations(channel);
+    for(int i=0;i<2;i++) execution(channel).resume();
+    assertThat(incident()).isEqualTo(reason);
+    var read=csv.read(user,id,scope.practiceRef());
+    assertThat(read).containsEntry("state","HELD");
+    assertThat(read.get("message").toString()).contains("amministratore","THS");
+    verify(channel,never()).csvCall(anyString(),anyString(),anyString(),anyString(),anyString(),any(),any());
+  }
+
   @Test void confirmedCsvRestartsAtPreflightAndPublishesOnce() {
     publishCsv();
     var owner=new CsvExecutionAccess(db,grants,Optional.of(channel),"worker-i","worker-u");
@@ -1654,7 +1731,7 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->owner.candidate(ingestion,query)).isInstanceOf(SecurityException.class);
     var restarted=new CsvExecutionAccess(db,grants,Optional.of(channel),"worker-i","worker-u");
     assertThatThrownBy(()->restarted.candidate(ingestion,query)).isInstanceOf(SecurityException.class);
-    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","BLOCKED");
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","HELD");
   }
 
   private ObjectNode executionDocument(String column) {
@@ -1748,7 +1825,66 @@ class RowCsvPersistenceTest {
         .isEqualTo("receipt-INGESTION_RUNTIME");
   }
 
-  private void readerDecisions(String ref) {
+  private ObjectNode recheck(RowControlGateway transport,String effect) {
+    var owner=new CsvExecutionAccess(db,grants,Optional.of(transport),"worker-i","worker-u");
+    owner.transactions=transactions;
+    var actor=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"worker-u","acr","issuer","audience",
+        Set.of(CsvExecutionAccess.CANDIDATE));
+    var candidate=executionDocument("candidate");
+    var request=JSON.createObjectNode().put("contract","ouf.lot-recheck.v1").put("effect",effect)
+        .put("attestationRef",executionDocument("proofs").at("/items/1/attestationRef").asText())
+        .put("candidateHash",hash(candidate)).put("publicationHash",hash(candidate.required("publication")));
+    for(String key:List.of("scope","onboardingVersionId","configurationHash","configRevision","bundleHash"))
+      request.set(key,candidate.required("mapping").required(key));
+    var answer=owner.recheck(actor,request);
+    assertThat(answer.required("request")).isEqualTo(request);
+    return answer;
+  }
+
+  // As in travel(), simulate the passage of time on an append-only fixture.
+  private void consentFixture(java.time.Instant limit) {
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      db.sql("update ouf_onboarding.approval_decision set consent_until=:limit where onboarding_version_id=:p")
+          .param("p",scope.practiceRef()).param("limit",java.sql.Timestamp.from(limit)).update();
+    });
+  }
+
+  @Test void consentExpiresDuringFreshCheck() {
+    deliverInstall(false);
+    var positive=executionDocument("proofs").at("/items/0");
+    doAnswer(call->{
+      assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+      consentFixture(java.time.Instant.now().minusSeconds(1));
+      return positive;
+    }).when(channel).csvCall(eq(tenant),eq(id),eq("ONBOARDING"),eq("INGESTION_RUNTIME"),eq("CHECK"),any(),any());
+    var denied=recheck(channel,"INSTALL");
+    assertThat(denied.required("state").asText()).isEqualTo("CONSENT_EXPIRED");
+    assertThat(denied.has("proofRef")).isFalse();
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","HELD");
+  }
+
+  @Test void installLostProofRechecksConsentAndVeto() {
+    deliverInstall(false);
+    var limit=java.time.Instant.now().plusSeconds(20).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+    consentFixture(limit);
+    var lost=recheck(channel,"INSTALL");
+    var retry=recheck(channel,"INSTALL");
+    assertThat(retry.size()).isEqualTo(5);
+    assertThat(retry.required("state").asText()).isEqualTo("APPROVED");
+    assertThat(retry.required("consentExpiresAt").asText()).isEqualTo(limit.toString());
+    assertThat(retry.required("validUntil").longValue()).isBetween(System.currentTimeMillis(),limit.toEpochMilli());
+    assertThat(UUID.fromString(retry.required("proofRef").asText())).isNotEqualTo(UUID.fromString(lost.required("proofRef").asText()));
+    var veto=executionDocument("proofs").at("/items/0").<ObjectNode>deepCopy().put("compatible",false);
+    doReturn(veto).when(channel).csvCall(eq(tenant),eq(id),eq("ONBOARDING"),eq("INGESTION_RUNTIME"),eq("CHECK"),any(),any());
+    assertThat(recheck(channel,"INSTALL").required("state").asText()).isEqualTo("VETO");
+    assertThat(incident()).isEqualTo("VETO_CONFIRMED");
+    assertThat(recheck(channel,"INSTALL").has("proofRef")).isFalse();
+  }
+
+  private void readerDecisions(String ref) { readerDecisions(ref,1); }
+
+  private void readerDecisions(String ref,int sequence) {
     for(String reader:List.of("worker-i","worker-u")) {
       var event=UUID.randomUUID();
       db.sql("""
@@ -1761,15 +1897,16 @@ class RowCsvPersistenceTest {
           insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,
             stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until,grant_ref,grant_revision)
           select decision_id,:t,:s,:ref,'AUTHORIZATION','MAPPING_READ',
-            jsonb_build_array('MAPPING_READ',cast(:ref as text),service_principal_id)::text,1,:v,11,'read',true,
+            jsonb_build_array('MAPPING_READ',cast(:ref as text),service_principal_id)::text,:sequence,:v,10+:sequence,'read',true,
             decided_at,decided_at+interval '2 hours','fixture',1
           from ouf_authorization.authorization_decision_audit where decision_id=:e
-          """).param("t",tenant).param("s",id).param("ref",ref).param("v",scope.practiceRef()).param("e",event).update();
+          """).param("sequence",sequence).param("t",tenant).param("s",id).param("ref",ref)
+          .param("v",scope.practiceRef()).param("e",event).update();
     }
   }
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"COMPLETE","BLOCKED","EARLY","LATE","REPLACED"})
+  @org.junit.jupiter.params.provider.ValueSource(strings={"COMPLETE","BLOCKED","EARLY","LATE","REPLACED","OUTAGE"})
   void grantReceiptAndPromotionSurviveRestart(String order) throws Exception {
     deliverInstall(false);
     var x=db.sql("select * from ouf_onboarding.csv_execution where practice_id=:p").param("p",scope.practiceRef()).query().singleRow();
@@ -1981,6 +2118,81 @@ class RowCsvPersistenceTest {
       assertThat(soon.get()).isTrue();
       advanceRetry("PROMOTING");
       unavailable.set(false);
+      if("OUTAGE".equals(order)) {
+        this.udp=new Udp();
+        travel(java.time.Duration.ofHours(25));
+        var expired=java.time.Instant.now().minusSeconds(3600).truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString();
+        var oldPair=pair.deepCopy();
+        ((ObjectNode)oldPair.get("grant")).put("expiresAt",expired);
+        for(String role:List.of("ONBOARDING","AUTHORIZATION")) {
+          var original=(ObjectNode)oldPair.at("/grant/events/"+role+"/0");
+          original.put("effectiveAt",java.time.Instant.parse(original.get("effectiveAt").asText()).minusSeconds(90000).toString());
+        }
+        transactions.executeWithoutResult(status->{
+          // Shift the immutable fixture by the same interval as travel().
+          db.sql("set local session_replication_role=replica").update();
+          db.sql("""
+              update ouf_onboarding.csv_execution set facts=:facts,pair=:pair where practice_id=:p
+              """).param("facts",canonical(facts.deepCopy().put("expiresAt",expired))).param("pair",canonical(oldPair))
+              .param("p",scope.practiceRef()).update();
+        });
+        assertThatThrownBy(()->worker.issue(client,id,request)).isInstanceOfSatisfying(DomainFailure.class,
+            e->assertThat(e.code()).isEqualTo("CSV_PENDING"));
+        var route=this.channel.csvProfile(tenant,id);
+        when(channel.csvProfile(tenant,id)).thenReturn(route);
+        doAnswer(call->this.channel.csvCall(tenant,id,"ONBOARDING",call.getArgument(3),call.getArgument(4),
+            call.getArgument(5),call.getArgument(6))).when(channel).csvCall(eq(tenant),eq(id),eq("ONBOARDING"),
+                anyString(),org.mockito.ArgumentMatchers.matches("PREFLIGHT|CHECK"),any(),any());
+        for(int i=0;i<3;i++) execution(channel).resume();
+        var bundleRef=lot.at("/scope/bundleRef").asText();
+        readerDecisions(bundleRef,2);
+        execution(channel).resume();
+        var peer=new RowDelivery.Channel() {
+          public String fingerprint(ObjectNode body,String recipient) { return hash(pin); }
+          public ObjectNode exchange(ObjectNode body,String recipient,boolean lookup) {
+            assertThat(body.path("sequence").asInt()).isEqualTo(2);
+            return JSON.createObjectNode().put("eventId",body.path("eventId").asText()).put("bodyHash",hash(body))
+                .put("receiptRef","receipt-"+recipient).put("duplicate",lookup);
+          }
+        };
+        transactions.executeWithoutResult(status->{
+          db.sql("""
+              select d.event_id from ouf_onboarding.row_control_delivery d
+              join ouf_onboarding.row_control_event e using(event_id)
+              where e.source_id<>:id and d.state in ('READY','PAUSED','SENDING') for update of d
+              """).param("id",id).query(UUID.class).list();
+          CompletableFuture.runAsync(()->{
+            var sender=new RowDelivery(db);
+            for(String to:List.of("UDP","INGESTION_RUNTIME"))
+              for(int i=0;i<3;i++) assertThat(sender.step(to,peer)).isTrue();
+          }).orTimeout(15,TimeUnit.SECONDS).join();
+        });
+        execution(channel).resume();
+        var renewed=executionDocument("pair");
+        assertThat(renewed.required("command")).isEqualTo(pair.required("command"));
+        assertThat(renewed).isEqualTo(oldPair);
+        for(String role:List.of("ONBOARDING","AUTHORIZATION")) {
+          var asks=ingestion("ouf."+role.toLowerCase(Locale.ROOT)+".ingestion-decision.read");
+          var fresh=execution(channel).answer(asks,id,digest,role).orElseThrow();
+          assertThat(fresh.size()).isEqualTo(10);
+          assertThat(fresh.required("consentExpiresAt").isNull()).isTrue();
+          assertThat(fresh.required("grantHash").asText()).isEqualTo(hash(oldPair.required("grant")));
+          assertThat(fresh.required("sequence")).isEqualTo(oldPair.at("/grant/events/"+role+"/0/sequence"));
+          assertThat(fresh.required("version")).isEqualTo(oldPair.at("/grant/events/"+role+"/0/version"));
+        }
+        var effect="PROMOTE:"+outcome.required("outcomeHash").asText();
+        var proof=recheck(channel,effect);
+        assertThat(proof.required("state").asText()).isEqualTo("APPROVED");
+        assertThat(proof.required("consentExpiresAt").isNull()).isTrue();
+        assertThat(recheck(channel,effect).required("proofRef")).isNotEqualTo(proof.required("proofRef"));
+        assertThat(canonical(execution(channel).issue(client,id,request))).isEqualTo(canonical(renewed));
+        assertThat(resolve.apply("PROMOTE").get("grantHash").asText()).isEqualTo(hash(renewed.required("grant")));
+        assertThatThrownBy(()->resolve.apply("RAW")).isInstanceOf(SecurityException.class);
+        assertThat(db.sql("select count(*) from ouf_onboarding.csv_proof_history where practice_id=:p")
+            .param("p",scope.practiceRef()).query(Integer.class).single()).isOne();
+        assertThat(db.sql("select count(*) from ouf_onboarding.row_lot_command where bundle_ref=:r and operation='INSTALL'")
+            .param("r",bundleRef).query(Integer.class).single()).isOne();
+      }
       promote.run();
       // UDP has promoted. A day later the result must still be read, without any new permission to write.
       if("LATE".equals(order)) {
@@ -1994,7 +2206,7 @@ class RowCsvPersistenceTest {
       execution(channel).resume();
     }
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state",blocked?"BLOCKED":"VISIBLE");
-    if("LATE".equals(order)) return;
+    if(Set.of("LATE","OUTAGE").contains(order)) return;
     if(!blocked) renewByHand(lot.at("/scope/bundleRef").asText());
     for(String role:List.of("ONBOARDING","AUTHORIZATION")) {
       var actor=ingestion("ouf."+role.toLowerCase(Locale.ROOT)+".ingestion-decision.read");
@@ -2660,14 +2872,19 @@ class RowCsvPersistenceTest {
     var retry=new String[1];
     server.createContext("/",exchange->{
       if(retry[0]!=null) exchange.getResponseHeaders().add("Retry-After",retry[0]);
-      exchange.sendResponseHeaders(status[0],-1);
+      if(status[0]==403) {
+        byte[] body="{\"reason\":\"CATALOG_READ_DENIED\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        exchange.sendResponseHeaders(status[0],body.length);
+        exchange.getResponseBody().write(body);
+      } else exchange.sendResponseHeaders(status[0],-1);
       exchange.close();
     });
     server.start();
     try {
       var request=java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:"+server.getAddress().getPort()+"/"))
           .POST(java.net.http.HttpRequest.BodyPublishers.noBody()).build();
-      for(var c:List.of(List.of("403","120","SOURCE_ADMISSION_DENIED","120"),List.of("403","","SOURCE_ADMISSION_DENIED",""),
+      for(var c:List.of(List.of("401","42","SOURCE_ADMISSION_DENIED","42"),
+          List.of("403","120","SOURCE_ADMISSION_DENIED","120"),List.of("403","","SOURCE_ADMISSION_DENIED",""),
           List.of("409","","SOURCE_REQUEST_REJECTED",""),List.of("503","30","SOURCE_UNAVAILABLE","30"),List.of("400","","SOURCE_REQUEST_INVALID",""),
           List.of("500","","SOURCE_RESPONSE_INVALID",""))) {
         status[0]=Integer.parseInt(c.get(0));
@@ -2675,6 +2892,16 @@ class RowCsvPersistenceTest {
         assertThatThrownBy(()->org.springframework.test.util.ReflectionTestUtils.invokeMethod(real,"send",request,false,false))
             .isInstanceOfSatisfying(SourceApiFetchPort.Failure.class,f->{
               assertThat(f.code()).isEqualTo(c.get(2));
+              if("SOURCE_ADMISSION_DENIED".equals(f.code())) {
+                assertThat(RowSemantic.translated(f,RowSemantic.READ)).isInstanceOfSatisfying(
+                      it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,denied->{
+                        assertThat(denied.status().value()).isEqualTo(status[0]);
+                        assertThat(denied.code()).isEqualTo("SOURCE_ADMISSION_DENIED");
+                        assertThat(denied.properties()).containsEntry("capability",RowSemantic.READ)
+                            .containsEntry("reason",status[0]==403?"CATALOG_READ_DENIED":"AUTHENTICATION_REQUIRED");
+                        if(retry[0]!=null) assertThat(denied.properties()).containsEntry("retryAfter",Long.valueOf(retry[0]));
+                      });
+              }
               assertThat(f.retryAfter()).isEqualTo(c.get(3).isEmpty()?null:java.time.Duration.ofSeconds(Long.parseLong(c.get(3))));
             });
       }

@@ -23,6 +23,66 @@ class RowSemantic {
   static final String TERM_NOT_IN_RELEASE = "SEM_TERM_NOT_IN_RELEASE";
   @Value("${ouf.onboarding.row-model.codelist-url:}")
   private String codelistUrl;
+  @Value("${ouf.onboarding.row-model.codelist-v1-enabled:false}") private boolean codes;
+  @Value("${ouf.onboarding.row-model.first-lot-url:}") private String firstLotUrl;
+  @Value("${ouf.onboarding.row-model.first-lot-token-file:}") private String firstLotToken;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  private org.springframework.jdbc.core.simple.JdbcClient checkpointDb;
+
+  boolean codesEnabled() { return codes && v2; }
+
+  CodelistCheckpoint checkpoint(ObjectNode context,JsonNode proposal,boolean api,String observation) {
+    return new CodelistCheckpoint(checkpointDb,context,proposal,api,observation);
+  }
+
+  private static String dependency(String owner,String url) {
+    return "codelist-v1:"+owner+":"+hash(JSON.getNodeFactory().textNode(url));
+  }
+
+  @org.springframework.scheduling.annotation.Scheduled(fixedDelay=60000)
+  void checkCodelistDependencies() {
+    if (!codesEnabled() || workloadTenant.isBlank()) return;
+    if (!firstLotUrl.isBlank()) recovery.probe(workloadTenant,dependency("ingestion",firstLotUrl),(key,cause)->ready(firstLotUrl,key,cause));
+    if (!codelistUrl.isBlank()) recovery.probe(workloadTenant,dependency("semantic",codelistUrl),(key,cause)->ready(codelistUrl,key,cause));
+  }
+
+  private long ready(String route,String key,String cause) {
+    try {
+      var uri=URI.create(route);
+      if (!"https".equals(uri.getScheme()) || uri.getUserInfo()!=null || uri.getRawQuery()!=null || uri.getFragment()!=null) return 0;
+      String scope=hash(JSON.createArrayNode().add(workloadTenant).add(key));
+      var probe=HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10))
+          .header("OUF-Ready-Scope",scope).header("OUF-Ready-Cause",cause)
+          .header("Cache-Control","no-cache").method("HEAD",HttpRequest.BodyPublishers.noBody()).build();
+      var answer=http.send(probe,HttpResponse.BodyHandlers.discarding());
+      if (answer.statusCode()==429 || Set.of(408,502,503,504).contains(answer.statusCode()))
+        exchangeStatus(answer.statusCode(),answer.headers());
+      if (answer.statusCode()!=204 || answer.sslSession().map(s->s.getLocalCertificates())
+          .filter(chain->chain.length>0).isEmpty()) return 0;
+      return readyEpoch(answer.headers(),scope,cause);
+    } catch (InterruptedException stopped) {
+      Thread.currentThread().interrupt();
+      return 0;
+    } catch (IOException | IllegalArgumentException unavailable) { return 0; }
+  }
+
+  static long readyEpoch(HttpHeaders headers,String scope,String cause) {
+    if (!headers.allValues("OUF-Ready-Profile").equals(List.of(CodelistPractice.PROFILE))
+        || !headers.allValues("OUF-Ready-Scope").equals(List.of(scope))
+        || !headers.allValues("OUF-Ready-Cause").equals(List.of(cause))
+        || headers.allValues("OUF-Ready-Epoch").size()!=1) return 0;
+    try { return Math.max(0,headers.firstValueAsLong("OUF-Ready-Epoch").orElse(0)); }
+    catch (NumberFormatException invalid) { return 0; }
+  }
+
+  ObjectNode firstLot(String tenant,ObjectNode request) {
+    if (!codesEnabled() || firstLotUrl.isBlank() || firstLotToken.isBlank()
+        || firstLotToken.equals(assessmentCredential) || firstLotToken.equals(catalogCredential)
+        || firstLotUrl.equals(assessUrl) || firstLotUrl.equals(codelistUrl)) throw new SecurityException();
+    require(canonical(request).getBytes(java.nio.charset.StandardCharsets.UTF_8).length<=65536,"ROW_SIZE");
+    return post(tenant,"ouf.ingestion.codelist.first-lot",firstLotUrl,request,firstLotToken,"ingestion",true);
+  }
   @Value("${ouf.onboarding.row-model.terms-url:}") private String termsUrl;
   @Value("${ouf.onboarding.row-model.v2-enabled:false}") private boolean v2;
   @Value("${ouf.onboarding.row-model.catalog-token-file:}") private String catalogCredential;
@@ -65,7 +125,10 @@ class RowSemantic {
 
   Release catalog(String tenant) {
     var response = exchange(tenant,READ,catalogUrl,null);
-    if (v2) require(response.size()==2 && response.path("generation").isTextual(),"ROW_RELEASE");
+    if (codesEnabled() || response.has("extensions")) CodelistPractice.requireProfile(response);
+    if (codesEnabled()) require(response.path("generation").asText().matches(
+        "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"),"ROW_GENERATION");
+    if (v2) require(response.size()==(response.has("extensions")?3:2) && response.path("generation").isTextual(),"ROW_RELEASE");
     return new Release(response.path("catalog"),response.path("generation"));
   }
 
@@ -179,6 +242,8 @@ class RowSemantic {
       token = new String(bytes,java.nio.charset.StandardCharsets.US_ASCII).strip();
       if (!token.matches("[A-Za-z0-9._~+/-]+=*")) throw unavailable();
     } catch (IOException e) { throw unavailable(); }
+    if (mtls && "ouf.ingestion.codelist.first-lot".equals(capability))
+      verify(token,tenant,capability,source(body).asText());
     if (mtls && "semantic".equals(owner)) {
       var jwt=verify(token,tenant,capability,beforeDispatch!=null || READ.equals(capability)?null:source(body).textValue());
       if (beforeDispatch!=null) {
@@ -206,8 +271,40 @@ class RowSemantic {
         resource+=":"+hash(source);
       }
       if (beforeDispatch!=null) beforeDispatch.run();
-      return recovery.fetch(tenant,"row-model:"+owner,resource,() -> send(request,mtls,terms));
-    } catch (SourceApiFetchPort.Failure invalid) { throw unavailable(); }
+      boolean preliminary=body!=null && body.has("extensions") && (url.equals(codelistUrl) || url.equals(firstLotUrl));
+      return recovery.fetch(tenant,preliminary?dependency(owner,url):"row-model:"+owner,resource,() -> send(request,mtls,terms));
+    } catch (SourceApiFetchPort.Failure failure) {
+      if (codesEnabled() && body!=null && body.has("extensions") && (url.equals(firstLotUrl) || url.equals(codelistUrl))
+          && !failure.transientFailure())
+        throw SourceApiService.failure(HttpStatus.CONFLICT,"CODELIST_EXCHANGE_REJECTED",false);
+      throw translated(failure,capability);
+    }
+  }
+
+  static RuntimeException translated(SourceApiFetchPort.Failure failure,String capability) {
+    if (!"SOURCE_ADMISSION_DENIED".equals(failure.code())) return unavailable();
+    var status=failure.httpStatus()==401?HttpStatus.UNAUTHORIZED:HttpStatus.FORBIDDEN;
+    var details=new HashMap<String,Object>();
+    details.put("reason",failure.reason()!=null && failure.reason().matches("[A-Z][A-Z0-9_]{1,63}")
+        ?failure.reason():status==HttpStatus.UNAUTHORIZED?"AUTHENTICATION_REQUIRED":"PERMISSION_DENIED");
+    details.put("capability",capability);
+    details.put("retryable",true);
+    if(failure.retryAfter()!=null) details.put("retryAfter",failure.retryAfter().toSeconds());
+    return new it.comune.trieste.ouf.onboarding.domain.DomainFailure(status,failure.code(),
+        "Accesso negato per "+capability,details);
+  }
+
+  static void exchangeStatus(int status,HttpHeaders headers) {
+    if (status==200) return;
+    if (!Set.of(202,408,429,502,503,504).contains(status))
+      throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
+    var values=headers.allValues("Retry-After");
+    if (values.size()>1 || status==202 && values.isEmpty()
+        || !values.isEmpty() && !values.getFirst().matches("[1-9][0-9]*")) throw invalid();
+    int after;
+    try { after=ManagedActivationCoordinator.retryAfter(values.isEmpty()?"":values.getFirst()); }
+    catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure malformed) { throw invalid(); }
+    throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",Duration.ofSeconds(after));
   }
 
   private ObjectNode send(HttpRequest request,boolean mtls,boolean terms) {
@@ -217,14 +314,20 @@ class RowSemantic {
         if (mtls && response.sslSession().map(session->session.getLocalCertificates())
             .filter(chain->chain.length>0).isEmpty()) throw invalid();
         int status = response.statusCode();
-        if (Set.of(408,429,502,503,504).contains(status)) {
+        boolean preliminary=codesEnabled() && request.uri().toString().equals(firstLotUrl);
+        if (preliminary || codesEnabled() && request.uri().toString().equals(codelistUrl)) {
+          if (!preliminary && status==202) throw invalid();
+          exchangeStatus(status,response.headers());
+        }
+        else if (Set.of(408,429,502,503,504).contains(status)) {
           int after;
           try { after=ManagedActivationCoordinator.retryAfter(response.headers().firstValue("Retry-After").orElse("")); }
           catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure malformed) { throw invalid(); }
-          throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(Math.max(0,after)));
+          throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",Duration.ofSeconds(after));
         }
         // Semantic names the next check when it knows it. None of these codes proves that a person has refused.
-        if (status==401 || status==403) throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",asked(response));
+        if (status==401 || status==403) throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",asked(response),
+            denialReason(in),null,null,status);
         if (status==409) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
         boolean missingTerm=terms && status==422;
         if (!missingTerm) {
@@ -252,6 +355,26 @@ class RowSemantic {
       Thread.currentThread().interrupt();
       throw invalid();
     } catch (IOException | IllegalArgumentException malformed) { throw invalid(); }
+  }
+
+  // Only a symbolic error code crosses the boundary. An empty, stalled or malformed
+  // error body cannot turn the HTTP denial into an availability error.
+  private static String denialReason(java.io.InputStream in) {
+    var timer=java.util.concurrent.CompletableFuture.runAsync(()->{
+      try { in.close(); } catch(IOException ignored) {}
+    },java.util.concurrent.CompletableFuture.delayedExecutor(2,java.util.concurrent.TimeUnit.SECONDS));
+    try {
+      byte[] bytes=in.readNBytes(4097);
+      if(bytes.length==0 || bytes.length>4096) return null;
+      var error=parse(bytes);
+      for(String key:List.of("reason","reasonCode","code")) {
+        String code=error.path(key).asText("");
+        if(code.matches("[A-Z][A-Z0-9_]{1,63}")) return code;
+      }
+    } catch(IOException | IllegalArgumentException ignored) {
+      // The status and Retry-After are still authoritative.
+    } finally { timer.cancel(false); }
+    return null;
   }
 
   static Duration asked(HttpResponse<?> response) {

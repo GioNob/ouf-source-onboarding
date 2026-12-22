@@ -195,8 +195,9 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         where p.tenant_id=:t and p.source_id=:s and x.incident is null and coalesce(x.routes_binding,:b)=:b
           and v.state in ('DRAFT','ACTIVE')
           and (x.phase<>'BLOCKED' or (x.receipt_id is not null and :closing))
-          and (x.phase='PROMOTING' and :head
-            or (x.pair is null or (x.pair::jsonb->'grant'->>'expiresAt')::timestamptz>clock_timestamp())
+          and (x.reissue is not null and :technical and (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp()
+            or x.phase='PROMOTING' and :head
+            or (x.pair is null or coalesce(x.technical::jsonb->>'expiresAt',x.pair::jsonb->'grant'->>'expiresAt')::timestamptz>clock_timestamp())
               and (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp())
           and ouf_onboarding.row_withdrawal_head(:t,:s)=0
           and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s)
@@ -205,6 +206,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         """).param("t",key.tenant).param("s",key.source).param("b",binding)
         .param("closing",Set.of("INSTALLED","HEAD").contains(key.operation))
         // After the receipt, reading the result stays possible beyond the authorized day.
+        .param("technical",Set.of("PREFLIGHT","CHECK","PUBLISH","MAPPING_READ","INSTALLED","HEAD").contains(key.operation))
         .param("head","HEAD".equals(key.operation))
         .query(String.class).optional().orElseThrow(SecurityException::new);
     checkPayload(key,payload,parse(frozen.getBytes(StandardCharsets.UTF_8)));
@@ -457,13 +459,15 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       throw new IllegalStateException("ROW_PREFLIGHT_TX");
     var route=Objects.requireNonNull(routes.get(new Key(tenant,source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT")));
     var digest=hash(facts);
-    recovery.fetch(tenant,"row-periodic:ONBOARDING","PREFLIGHT:"+digest,()->{
+    recovery.fetch(tenant,"row-periodic:ONBOARDING","PREFLIGHT:"+facts.required("candidateHash").asText(),()->{
       try {
         var ack=send(route,route.post,digest,facts,65536,4096,valid);
         require(ack.size()==1 && digest.equals(ack.path("preflightHash").textValue()),"ROW_PREFLIGHT_ACK");
         return digest;
       } catch (RowDelivery.Transient e) {
         throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
+      } catch (SourceApiFetchPort.Failure classified) {
+        throw classified;
       } catch (SecurityException denied) {
         throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
       } catch (RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
@@ -626,6 +630,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       try { return send(route,route.post,readKey(operation,body),body,MAX_BYTES,MAX_BYTES,valid); }
       catch (RowDelivery.Transient e) {
         throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
+      } catch (SourceApiFetchPort.Failure classified) {
+        throw classified;
       } catch (RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
     });
   }
@@ -686,6 +692,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         if (status==422 && "CHECK".equals(route.key.operation))
           throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
         // A 403 always vetoes the proof. Only a compliant HEAD can release a reservation.
+        if ("PREFLIGHT".equals(route.key.operation) && status==429) periodicError(status,retry);
         if (id==null && status!=200) periodicError(status,retry,noStore && "HEAD".equals(route.key.operation));
         if (TRANSIENT_STATUSES.contains(status)) throw new RowDelivery.Transient(retrySeconds(retry));
         if (periodic) require(noStore,"ROW_RESPONSE");

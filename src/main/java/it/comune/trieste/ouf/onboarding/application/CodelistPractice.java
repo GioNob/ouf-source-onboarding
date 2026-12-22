@@ -1,0 +1,244 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.*;
+import java.util.*;
+
+/** The proposal is replaced before validating or hashing the executable basis. */
+final class CodelistPractice {
+  static final class Abstention extends IllegalArgumentException {
+    final ObjectNode summary;
+    Abstention(ObjectNode summary) { super("CODELIST_ABSTAIN"); this.summary=summary; }
+  }
+
+  static final String PROFILE="ouf.codelist.v1";
+  static final String PROPOSAL="ouf.codelist.proposal.v1";
+
+  static boolean verified(JsonNode leaf) {
+    return "ouf.codelist.rule.v1".equals(leaf.at("/codelist/contract").asText());
+  }
+
+  static boolean present(JsonNode model) {
+    if (model==null) return false;
+    for (var leaf:model.has("include")?model.path("include"):model.at("/plan/leaves"))
+      if (verified(leaf)) return true;
+    return false;
+  }
+
+  static boolean proposed(JsonNode basis) {
+    for (var leaf:basis.at("/plan/leaves")) if (PROPOSAL.equals(leaf.at("/codelist/contract").asText())) return true;
+    return false;
+  }
+
+  static void negotiate(ObjectNode message) {
+    message.putArray("extensions").add(PROFILE);
+  }
+
+  static void requireProfile(JsonNode message) {
+    require(JSON.createArrayNode().add(PROFILE).equals(message.get("extensions")),"ROW_COMPATIBILITY");
+  }
+
+  static void dependencies(JsonNode proposal,JsonNode deps) {
+    var required=new HashSet<String>();
+    for (String path:List.of("/match/descriptionField","/validity/field")) {
+      var field=proposal.at(path);
+      if (field.isTextual()) require(required.add(field.asText()),"INPUT_DEPENDENCY");
+    }
+    require(!required.contains(proposal.path("field").asText()) && required.equals(RowModel.strings(deps))
+        && required.size()==deps.size(),"INPUT_DEPENDENCY");
+  }
+
+  static void binding(JsonNode leaf,JsonNode map,JsonNode publication) {
+    var c=leaf.required("codelist");
+    var rule=c.required("rule");
+    var vocab=rule.required("vocabulary");
+    var suffix="@"+publication.asText();
+    require(map!=null && "INDEX_REF".equals(map.at("/definition/kind").asText())
+        && !map.at("/definition").has("entries")
+        && "VALUE_MAP_V2".equals(leaf.path("reader").asText())
+        && "CONCEPT".equals(leaf.at("/target/role").asText())
+        && rule.required("field").equals(leaf.get("field"))
+        && rule.required("propertyIri").equals(leaf.at("/target/propertyIri"))
+        && rule.required("node").equals(leaf.at("/target/node"))
+        && publication.equals(rule.get("publicationSetId"))
+        && rule.required("valueMapRef").equals(leaf.get("valueMapRef"))
+        && leaf.get("valueMapRef").equals(map.get("valueMapRef"))
+        && leaf.get("valueMapRef").asText().endsWith(suffix)
+        && (vocab.required("schemeIri").asText()+suffix).equals(map.path("targetVocabulary").asText())
+        && map.get("targetVocabulary").equals(map.at("/definition/targetVocabulary"))
+        && vocab.required("indexHash").equals(map.at("/definition/indexHash"))
+        && vocab.required("indexRef").equals(map.at("/definition/indexRef"))
+        && hash(map.get("definition")).substring(7).equals(map.path("definitionSha256").asText())
+        && hash(rule).equals(c.path("ruleHash").asText()),"CODELIST_PIN");
+    dependencies(rule,leaf.required("dependsOn"));
+  }
+
+  static ObjectNode candidate(JsonNode proposal,JsonNode evidence,JsonNode receipt,JsonNode rule) {
+    RowSchema.Codes.PROPOSAL.verify(proposal);
+    var summary=CodelistEvidence.validate(evidence,receipt);
+    require(summary.at("/distinct/matched").asLong()>0 && summary.at("/rows/matched").asLong()>0
+        && (summary.at("/distinct/unmatched").asLong()>0?"VERIFIED_PARTIAL":"VERIFIED")
+            .equals(summary.path("status").asText()),"CODELIST_ABSTAIN");
+    require(proposal.get("field").equals(evidence.get("field"))
+        && proposal.get("schemeIri").equals(rule.at("/vocabulary/schemeIri"))
+        && hash(rule).equals(receipt.path("ruleHash").asText()),"CODELIST_PIN");
+    for (String key:List.of("field","node","propertyIri","rangeIri","match","normalization","validity"))
+      require(proposal.required(key).equals(rule.get(key)),"CODELIST_PIN");
+    dependencies(proposal,proposal.required("dependsOn"));
+    var c=JSON.createObjectNode().put("contract","ouf.codelist.rule.v1").put("ruleHash",hash(rule));
+    c.set("rule",rule);
+    c.set("evidenceRef",evidence.required("evidenceRef"));
+    c.putObject("verification").put("receiptHash",hash(receipt)).set("assessmentRef",receipt.required("assessmentRef"));
+    RowSchema.Codes.MODEL.part("codelist",c);
+    return c;
+  }
+
+  static void copyVerification(ObjectNode next,JsonNode checked) {
+    var refreshed=RowModel.index(checked.at("/plan/leaves"),"field");
+    for (var item:next.at("/plan/leaves")) if (verified(item)) {
+      var updated=refreshed.get(item.get("field").asText());
+      require(updated!=null && updated.at("/codelist/rule").equals(item.at("/codelist/rule"))
+          && updated.at("/codelist/ruleHash").equals(item.at("/codelist/ruleHash")),"CODELIST_REVERIFY_REQUIRED");
+      ((ObjectNode)item).set("codelist",updated.required("codelist"));
+    }
+  }
+
+  static void applyProposals(ObjectNode basis,JsonNode proposals) {
+    require(proposals.isArray() && !proposals.isEmpty(),"ROW_ARGUMENTS");
+    var fields=RowModel.index(basis.at("/plan/leaves"),"field");
+    var seen=new HashSet<String>();
+    for (var p:proposals) {
+      RowSchema.Codes.PROPOSAL.verify(p);
+      var field=p.get("field").asText();
+      var leaf=(ObjectNode)fields.get(field);
+      require(leaf!=null && seen.add(field) && !leaf.has("valueMapRef") && !leaf.has("constructor")
+          && !leaf.has("nativeList") && !leaf.has("transformations")
+          && "CONCEPT".equals(leaf.at("/target/role").asText())
+          && p.get("propertyIri").equals(leaf.at("/target/propertyIri"))
+          && p.get("node").equals(leaf.at("/target/node")),"CODELIST_PIN");
+      leaf.put("reader","VALUE_MAP_V2");
+      leaf.set("dependsOn",p.get("dependsOn"));
+      leaf.set("codelist",p);
+    }
+  }
+
+  // Rebuild a proposal from the prior authenticated rule, never reuse its receipt.
+  static void reset(ObjectNode basis) {
+    var maps=(ArrayNode)basis.at("/plan/valueMaps");
+    for (int i=maps.size()-1;i>=0;i--)
+      if ("INDEX_REF".equals(maps.get(i).at("/definition/kind").asText())) maps.remove(i);
+    for (var item:basis.at("/plan/leaves")) if (verified(item)) {
+      var leaf=(ObjectNode)item;
+      var rule=leaf.at("/codelist/rule");
+      var proposal=JSON.createObjectNode().put("contract",PROPOSAL);
+      for (String key:List.of("field","node","propertyIri","rangeIri","match","normalization","validity"))
+        proposal.set(key,rule.required(key));
+      proposal.set("schemeIri",rule.at("/vocabulary/schemeIri"));
+      proposal.set("dependsOn",leaf.required("dependsOn"));
+      leaf.remove("valueMapRef");
+      leaf.set("codelist",proposal);
+    }
+  }
+
+  private static Map<String,JsonNode> validatedFields(ObjectNode basis,JsonNode source,JsonNode columns) {
+    var fields=RowModel.index(basis.at("/plan/leaves"),"field");
+    var layout=columns==null?SourceApiSchemaV2.layout(source.required("projection"),true):RowModel.csv(source);
+    for (var item:fields.values()) if (item.has("codelist")) {
+      var leaf=(ObjectNode)item;
+      var proposal=leaf.required("codelist");
+      RowSchema.Codes.PROPOSAL.verify(proposal);
+      var field=proposal.get("field").asText();
+      require(leaf.required("field").equals(proposal.get("field")) && "INCLUDE".equals(leaf.path("action").asText())
+          && layout.columns.containsKey(field) && !leaf.has("valueMapRef")
+          && proposal.required("dependsOn").equals(leaf.get("dependsOn"))
+          && proposal.get("propertyIri").equals(leaf.at("/target/propertyIri"))
+          && proposal.get("node").equals(leaf.at("/target/node")),"CODELIST_PIN");
+      dependencies(proposal,leaf.get("dependsOn"));
+      for (String dep:RowModel.strings(leaf.get("dependsOn")))
+        require(fields.containsKey(dep) && "INCLUDE".equals(fields.get(dep).path("action").asText())
+            && layout.contexts.get(field).equals(layout.contexts.get(dep)),"INPUT_DEPENDENCY");
+    }
+    return fields;
+  }
+
+  static ArrayNode verify(ObjectNode basis,UUID practice,int pin,JsonNode generation,JsonNode columns,
+                          String observation,RowSemantic semantic,Runnable authority) {
+    return verify(basis,practice,pin,generation,columns,observation,semantic,authority,null);
+  }
+
+  static ArrayNode verify(ObjectNode basis,UUID practice,int pin,JsonNode generation,JsonNode columns,
+      String observation,RowSemantic semantic,Runnable authority,CodelistFirstLot.Authority api) {
+    require(semantic.codesEnabled(),"ROW_COMPATIBILITY");
+    var receipts=JSON.createArrayNode();
+    var maps=(ArrayNode)basis.required("plan").required("valueMaps");
+    var known=RowModel.index(maps,"valueMapRef");
+    var source=basis.required("source");
+    var fields=validatedFields(basis,source,columns);
+    JsonNode first=null;
+    for (var item:fields.values()) if (item.has("codelist")) {
+      var leaf=(ObjectNode)item;
+      var proposal=leaf.required("codelist");
+      var field=proposal.get("field").asText();
+      var context=CodelistEvidence.context(basis,practice,pin,generation,field);
+      authority.run();
+      require(context.path("pinVersion").asInt()>0 && context.path("revision").asInt()>0
+          && observation!=null && !observation.isBlank(),"CODELIST_PIN");
+      var checkpoint=semantic.checkpoint(context,proposal,columns==null,observation);
+      var evidence=columns==null?CodelistFirstLot.read(semantic,context,proposal,source,observation,checkpoint,api)
+          :CodelistEvidence.csv(context,source,proposal,columns,observation);
+      RowSchema.Codes.EVIDENCE.verify(evidence);
+      if (columns==null) {
+        if (first!=null) for (String key:List.of("lotRef","inputHash","epoch"))
+          require(first.required(key).equals(evidence.get(key)),"CODELIST_LOT_DRIFT");
+        first=evidence;
+      }
+      var unit=source.required("unitProfileRef");
+      var request=JSON.createObjectNode().put("contract",PROFILE);
+      for (String k:List.of("profileId","profileVersion")) request.set(k,unit.required(k));
+      negotiate(request);
+      request.set("sourceId",source.get("sourceId"));
+      request.set("proposal",proposal);
+      String tenant=basis.required("tenant").asText();
+      String digest=hash(evidence);
+      checkpoint.advance(evidence,digest,checkpoint.offset(),"VERIFYING");
+      request.set("evidence",evidence);
+      if (columns!=null && canonical(request).getBytes(java.nio.charset.StandardCharsets.UTF_8).length>MAX_BYTES)
+        CodelistEvidence.transfer(tenant,request,evidence,digest,checkpoint,semantic,authority);
+      authority.run();
+      var reply=columns==null?semantic.codelist(tenant,request):semantic.codelistCsv(tenant,request,authority);
+      authority.run();
+      require(reply.path("summary").isObject(),"CODELIST_ABSTENTION");
+      var summary=CodelistEvidence.coverage(evidence,(ObjectNode)reply.required("summary"));
+      if (!reply.has("receipt")) {
+        require(reply.size()==1 && Set.of("AMBIGUOUS_SCHEME","INCOMPATIBLE","STALE").contains(summary.path("status").asText()),
+            "CODELIST_ABSTENTION");
+        require(summary.at("/rows/matched").asLong()==0 && summary.at("/distinct/matched").asLong()==0,"CODELIST_COVERAGE");
+        checkpoint.advance(evidence,digest,checkpoint.offset(),"ABSTAINED");
+        throw new Abstention(summary);
+      }
+      var receipt=reply.required("receipt");
+      require(summary.equals(CodelistEvidence.summary(receipt)),"CODELIST_COVERAGE");
+      if (!Set.of("VERIFIED","VERIFIED_PARTIAL").contains(receipt.path("status").asText())) {
+        require(reply.size()==2,"CODELIST_ABSTENTION");
+        CodelistEvidence.validate(evidence,receipt);
+        checkpoint.advance(evidence,digest,checkpoint.offset(),"ABSTAINED");
+        throw new Abstention(CodelistEvidence.summary(receipt));
+      }
+      var descriptor=reply.required("descriptor");
+      RowSchema.Codes.MODEL.part("valueMap",descriptor);
+      var checked=candidate(proposal,evidence,receipt,reply.required("candidate").required("rule"));
+      require(reply.size()==4 && checked.equals(reply.get("candidate"))
+          && descriptor.required("revisionId").equals(checked.at("/rule/vocabulary/revisionId")),"CODELIST_PIN");
+      leaf.set("codelist",checked);
+      leaf.set("valueMapRef",descriptor.required("valueMapRef"));
+      binding(leaf,descriptor,basis.at("/catalog/publicationSetId"));
+      var old=known.putIfAbsent(descriptor.get("valueMapRef").asText(),descriptor);
+      if (old==null) maps.add(descriptor);
+      else require(old.equals(descriptor),"CODELIST_PIN");
+      checkpoint.advance(evidence,digest,checkpoint.offset(),"VERIFIED");
+      receipts.add(receipt);
+    }
+    return receipts;
+  }
+}

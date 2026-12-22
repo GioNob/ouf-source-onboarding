@@ -78,7 +78,8 @@ class CsvConfirmationTest {
         .param(eq("published"),anyBoolean()).param(eq("key"),any(Object.class)).query().listOfRows()).thenReturn(List.of(row));
     when(db.sql(contains("row_live_decision")).param("ref",facts.at("/scope/bundleRef").asText())
         .param(eq("until"),any(java.sql.Timestamp.class)).param("i","i").param("u","u").query(UUID.class).list()).thenReturn(live);
-    when(db.sql(contains("csv_assent")).param("p",row.get("practice_id")).query().listOfRows()).thenReturn(votes);
+    row.put("proof_generation",0L);
+    when(db.sql(contains("csv_assent")).param("generation",0L).param("p",row.get("practice_id")).query().listOfRows()).thenReturn(votes);
     candidate=facts.deepCopy().retain("scope","candidateHash","evidenceHash");
     run=JSON.createObjectNode().put("sourceId",source).put("operation","RAW")
         .put("ingestionRunId",row.get("ingestion_run_id").toString());

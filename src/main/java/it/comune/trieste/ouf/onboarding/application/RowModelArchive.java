@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.application;
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import static it.comune.trieste.ouf.onboarding.application.SourceApiService.failure;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.JsonNode;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
 import java.nio.charset.StandardCharsets;
 import java.time.*;
@@ -33,6 +34,19 @@ public class RowModelArchive {
   }
 
   private final JdbcClient db;
+
+  void saveCodes(JsonNode basis,JsonNode receipts,int version) {
+    CodelistReview.save(db,basis,receipts,version);
+  }
+
+  JsonNode summaries(UUID practice,JsonNode model) {
+    return CodelistReview.summaries(db,practice,model);
+  }
+
+  void approveCodes(UUID practice,JsonNode model,UUID decision,int version) {
+    CodelistReview.summaries(db,practice,model);
+    CodelistReview.approve(db,practice,model,decision,version);
+  }
   @org.springframework.beans.factory.annotation.Value("${ouf.authorization.analysis-mandate.installation:}")
   private String installation;
   @org.springframework.beans.factory.annotation.Value("${ouf.authorization.analysis-mandate.mcp-workload:}")
@@ -115,7 +129,7 @@ public class RowModelArchive {
         .query(Boolean.class).optional().orElse(false);
   }
 
-  private SourceUnitProfiles.Reference mandate(String tenant,String subject,String batch) {
+  SourceUnitProfiles.Reference mandate(String tenant,String subject,String batch) {
     if (mandates==null || mandates.getIfAvailable()==null || installation.isBlank() || workload.isBlank() || issuer.isBlank()
         || !batch.matches("[a-f0-9]{64}")) throw new SecurityException();
     return db.sql("""
@@ -139,6 +153,20 @@ public class RowModelArchive {
         .optional().orElseThrow(SecurityException::new);
   }
 
+  CodelistFirstLot.Authority preliminary(String tenant,String batch,UUID practice,JsonNode profile,RowSemantic.Release release) {
+    CodelistPractice.requireProfile(profile);
+    return db.sql("""
+        select u.collection,u.fields_sha256,m.expires_at_ms from ouf_authorization.analysis_mandate_api m
+        join ouf_onboarding.api_unit_snapshot u on u.profile_id=m.profile_id and u.tenant_id=m.tenant
+        join ouf_onboarding.api_conversation c on c.practice_id=:p and c.subject_id=m.subject_id and c.tenant_id=m.tenant
+        where m.installation=:i and m.analysis_id=:batch and m.tenant=:t and m.state='ACTIVE'
+          and m.profile_id=:id and m.version=1 and m.expires_at_ms>extract(epoch from clock_timestamp())*1000
+        """).param("p",practice).param("i",installation).param("batch",batch).param("t",tenant)
+        .param("id",UUID.fromString(profile.at("/unitProfileRef/profileId").asText()))
+        .query((r,i)->new CodelistFirstLot.Authority(batch,profile,release.catalog(),release.generation(),
+            r.getString(1),r.getString(2),Instant.ofEpochMilli(r.getLong(3)))).optional().orElseThrow(SecurityException::new);
+  }
+
   void beforeRead(PrincipalContext actor,Scope scope) {
     String batch=db.sql("""
         select batch_id from ouf_onboarding.row_model_batch where tenant_id=:tenant and analysis_id=:id and practice_id=:p
@@ -155,7 +183,7 @@ public class RowModelArchive {
     return resolve(actor.tenantId(),actor.subjectId(),profile);
   }
 
-  private UUID resolve(String tenant,String subject,UUID profile) {
+  UUID resolve(String tenant,String subject,UUID profile) {
     var matches = db.sql("""
         select p.practice_id from ouf_onboarding.api_conversation p
         join ouf_onboarding.api_conversation_selection s using (practice_id)
@@ -182,10 +210,16 @@ public class RowModelArchive {
           and s.completed_at is null and c.tenant_id=u.tenant_id and c.subject_id=u.prepared_by
           and c.binding_ref=u.binding_ref and s.collection=u.collection and s.source_id=u.source_id
           and u.status='READY' and u.profile_id=:id and u.profile_version=:v and u.schema_hash=:hash and u.source_id=:source
-          and u.extraction=cast(:extraction as jsonb))
+          and u.extraction=cast(:extraction as jsonb)
+            and (cast(:epoch as text) is null or (u.epoch=:epoch and not exists(
+              select 1 from ouf_onboarding.api_conversation_schema_notice n
+              where n.tenant_id=u.tenant_id and n.source_id=u.source_id and n.collection=u.collection
+                and n.state='OPEN' and (n.observed_schema_version<>u.schema_version
+                  or n.observed_fingerprint<>u.fields_sha256)))))
         """).param("p",scope.practiceRef()).param("id",event.profileId()).param("v",ref.path("profileVersion").intValue())
         .param("hash",ref.path("schemaHash").asText()).param("source",event.sourceId())
         .param("extraction",canonical(event.material().required("extraction")))
+        .param("epoch",event.material().path("lotEpoch").textValue(),java.sql.Types.VARCHAR)
         .query(Boolean.class).single();
     if (!match) throw stale();
   }

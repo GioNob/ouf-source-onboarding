@@ -175,7 +175,7 @@ public class RowIngestionDecision {
         || job.projection()==null || job.projection().isNull()) throw new SecurityException();
     for (String flag:List.of("reserved","historyVerified","policyVerified","newPractice"))
       if (!grant.path(flag).booleanValue()) throw new SecurityException();
-    RowPeriodicGrant.fields(grant,RowPeriodicGrant.P_FIELDS);
+    RowPeriodicGrant.profileFields(grant,RowPeriodicGrant.P_FIELDS,CodelistPractice.present(candidate.required("mapping")));
     if (!grant.path("gatewayCertificateSha256").asText().matches("sha256:[a-f0-9]{64}")
         || grant.path("onboardingClient").asText().isBlank()) throw new SecurityException();
     grant.set("udpInstalled",job.projection().deepCopy());
@@ -222,6 +222,16 @@ public class RowIngestionDecision {
         && authorization.orElseThrow(SecurityException::new).confirms(actor,digestGrant,job);
     if (!expiry.isAfter(Instant.now())) throw new SecurityException();
     return new Snapshot(grant,allowed);
+  }
+
+  static ObjectNode renewed(ObjectNode grant,String role,Instant until,Instant consent,Instant now) {
+    if(consent!=null && !consent.isAfter(now)) return response(grant,role,false);
+    if(now.isBefore(Instant.parse(grant.required("expiresAt").asText())) || !until.isAfter(now))
+      throw RowCsvExecution.pending();
+    if(consent!=null && consent.isBefore(until)) until=consent;
+    if(until.isAfter(now.plusSeconds(86400))) until=now.plusSeconds(86400);
+    return response(grant,role,true).put("effectiveAt",now.toString()).put("expiresAt",until.toString())
+        .put("consentExpiresAt",consent==null?null:consent.toString());
   }
 
   static ObjectNode response(ObjectNode grant,String producer,boolean allowed) {

@@ -155,7 +155,7 @@ public class RowExchange {
         && mapping.at("/model/approval/receiptRef").equals(evidence.get("receiptRef"))
         && evidence.get("receiptRef").equals(evidence.at("/thsApproval/receiptRef")),"ROW_INTEGRITY");
     var asset=db.sql("""
-        select payload::jsonb->'asset' from ouf_onboarding.row_lot_command where operation='INSTALL' and scope_hash=:h and payload::jsonb->'candidate'->'asset' is not null
+        select distinct payload::jsonb->'asset' from ouf_onboarding.row_lot_command where operation='INSTALL' and scope_hash=:h and payload::jsonb->'candidate'->'asset' is not null
         """).param("h",hash(mapping.get("scope")).substring(7)).query((r,i)->parse(r.getString(1).getBytes(StandardCharsets.UTF_8))).optional();
     var candidate=checkedCandidate(document(row,"publication"),mapping,evidence,(String)row.get("candidate_hash"),asset.orElse(null));
     var proofs=evidence.required("attestations");
@@ -197,7 +197,7 @@ public class RowExchange {
 
   @Transactional
   public Receipt receive(PrincipalContext p,ObjectNode event) {
-    RowSchema.OUTCOME.verify(event);
+    RowSchema.outcome(event);
     var lot=event.required("lot");
     String ref=lot.at("/scope/bundleRef").asText();
     if(access!=null && access.practice(lot.at("/scope/sourceId").asText())) access.outcome(p,lot);
@@ -296,7 +296,13 @@ public class RowExchange {
     report.set("revision",bundle.at("/model/revision"));
     report.set("configRevision",bundle.get("configRevision"));
     report.set("verification",bundle.get("verification"));
-    if (!report.get("conflict").asBoolean()) addProposals(p,(String)row.get("source_id"),bundle,event,report);
+    if (CodelistPractice.present(bundle) || event.has("pendingSummary")) {
+      report.remove(List.of("reviews","measures","blocks","results","verification","anomalies"));
+      if (event.has("pendingSummary") && allowed.size()==bundle.path("include").size())
+        report.set("pendingSummary",event.get("pendingSummary"));
+    } else if (!report.get("conflict").asBoolean()) {
+      addProposals(p,(String)row.get("source_id"),bundle,event,report);
+    }
     resolve(p,(String)row.get("bundle_ref"),READ,true);
     if (!permitted(p,bundle,event).containsAll(allowed)) throw new SecurityException();
     return report;

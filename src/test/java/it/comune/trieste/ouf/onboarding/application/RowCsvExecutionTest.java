@@ -8,6 +8,40 @@ import java.util.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 class RowCsvExecutionTest {
+  @Test void thsRequiresExplicitConsentIndependentOfChallenge() throws Exception {
+    var now=java.time.Instant.parse("2026-01-15T10:00:00Z");
+    var body=JSON.createObjectNode().put("configurationHash","hash").put("expectedVersion",1);
+    var type=ManagedOnboardingReviewService.Decision.class;
+    var absent=JSON.treeToValue(body,type);
+    assertThatThrownBy(()->RowCsvPractice.consentLimit(absent.consentExpiresAt(),now))
+        .isInstanceOf(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class);
+    var unlimited=JSON.treeToValue(body.putNull("consentExpiresAt"),type);
+    assertThat(RowCsvPractice.consentLimit(unlimited.consentExpiresAt(),now)).isNull();
+    var finite=JSON.treeToValue(body.put("consentExpiresAt",now.plusSeconds(60).toString()),type);
+    assertThat(RowCsvPractice.consentLimit(finite.consentExpiresAt(),now).toInstant()).isEqualTo(now.plusSeconds(60));
+    assertThatThrownBy(()->RowCsvPractice.consentLimit(finite.consentExpiresAt(),now.plusSeconds(60)))
+        .isInstanceOf(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class);
+  }
+
+  @Test void renewedOwnersKeepOriginalIdentityAndLimit() throws Exception {
+    var grant=(ObjectNode)produce().at("/pair/grant");
+    var now=java.time.Instant.parse(grant.required("expiresAt").asText()).plusSeconds(90000);
+    var end=now.plusSeconds(3600);
+    for(String role:List.of("ONBOARDING","AUTHORIZATION")) {
+      var original=RowIngestionDecision.response(grant,role,true);
+      assertThat(original.size()).isEqualTo(9);
+      var free=RowIngestionDecision.renewed(grant,role,end,null,now);
+      assertThat(free.required("consentExpiresAt").isNull()).isTrue();
+      var limit=now.plusSeconds(10);
+      var finite=RowIngestionDecision.renewed(grant,role,end,limit,now);
+      for(String key:List.of("grantHash","sequence","version","scope"))
+        assertThat(finite.required(key)).isEqualTo(original.required(key));
+      assertThat(finite.required("consentExpiresAt").asText()).isEqualTo(limit.toString());
+      assertThat(finite.required("expiresAt").asText()).isEqualTo(limit.toString());
+      assertThat(RowIngestionDecision.renewed(grant,role,end,now,now).required("allowed").booleanValue()).isFalse();
+    }
+  }
+
   private static String id(int n) { return "10000000-0000-4000-8000-"+String.format(java.util.Locale.ROOT,"%012d",n); }
   private static ObjectNode produce() throws Exception { return produce(null); }
 

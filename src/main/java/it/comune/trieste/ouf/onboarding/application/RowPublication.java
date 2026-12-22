@@ -278,6 +278,10 @@ class RowPublication {
     var model=(ObjectNode)link.required("model").deepCopy();
     var id=(UUID)version.get("onboarding_version_id");
     var scope=new Scope(UUID.fromString(link.required("practiceRef").asText()),UUID.fromString(model.required("analysisId").asText()));
+    if (CodelistPractice.present(model)) {
+      require(semantic.codesEnabled(),"ROW_COMPATIBILITY");
+      CodelistPractice.requireProfile(rule);
+    }
     var expected=link.required("expectedVersion").intValue();
     var source=(String)version.get("source_id");
     validateExtraction(link,config);
@@ -484,6 +488,10 @@ class RowPublication {
     candidate.set("mapping",artifact);
     var proof=candidate.putObject("evidence");
     proof.set("contracts",JSON.valueToTree(RowV2.CONTRACTS));
+    if (CodelistPractice.present(artifact)) {
+      CodelistPractice.requireProfile(nativeDoc);
+      CodelistPractice.negotiate(proof);
+    }
     for (String key:List.of("scope","bundleHash","onboardingVersionId","configRevision","configurationHash",
         "generation","authorityPolicyRef","changeRepresentationProfile")) proof.set(key,artifact.required(key));
     proof.set("sourceSchemaRef",artifact.at("/source/sourceSchemaRef"));

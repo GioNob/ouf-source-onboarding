@@ -107,7 +107,9 @@ public class WorkflowThsApi {
       boolean confirm="confirm".equals(action);
       boolean comparison=confirm && proposed.has("comparisonFingerprint");
       if(!Set.of("confirm","reject","changes","activate","resume","budget").contains(action)
-          ||proposed.size()!=(budget?7:"resume".equals(action)||comparison?4:"changes".equals(action)||confirm?3:2)
+          ||confirm && proposed.has("consentExpiresAt") && !proposed.get("consentExpiresAt").isNull()
+              && !proposed.get("consentExpiresAt").isTextual()
+          ||proposed.size()-(confirm && proposed.has("consentExpiresAt")?1:0)!=(budget?7:"resume".equals(action)||comparison?4:"changes".equals(action)||confirm?3:2)
           ||!proposed.hasNonNull("configurationHash")||!proposed.has("expectedVersion")
           ||confirm&&(!proposed.path("termReviewFingerprint").isTextual()
               ||!proposed.path("termReviewFingerprint").asText().matches("sha256:[a-f0-9]{64}"))

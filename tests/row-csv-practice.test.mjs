@@ -89,6 +89,28 @@ test('D-081 – column choices and revision differences expose alternatives, gap
     assert(output.some(([,label])=>String(label).includes(value)),value);
 });
 
+test('V16 · la THS mostra coperture e ambiguità senza esempi di codici',()=>{
+  const {rounds}=read('contracts/row-qualification/csv-practice.json');
+  const v=read('contracts/ouf.codelist.v1/vectors/10-partial-coverage/case.json');
+  const rowModel=rounds[1].callback.model;
+  const leaf=rowModel.plan.leaves.find(l=>l.action==='INCLUDE');
+  leaf.codelist=v.published;
+  leaf.reader='VALUE_MAP_V2';
+  const code=readFileSync(new URL('../src/main/resources/ths/workflow-review.js',import.meta.url),'utf8');
+  const block=code.slice(code.indexOf('  const unverified'),code.indexOf('  function identityText'))+
+    code.slice(code.indexOf('  function csvReview('),code.indexOf('  const selected ='));
+  const output=[], node=()=>({append(){},setAttribute(){}});
+  const context={card:{csvPractice:true,rowModel,codelists:[{...v.summary,field:leaf.field}],
+      reviewSnapshot:{owner:'owner',file:{fileName:'Test.csv'}}},
+    flags:[],canApprove:()=>true,sectionNames:{},document:{createElement:node},
+    element(tag,label){output.push(label);return node();},detail(){}};
+  vm.runInNewContext(block+'\nreviewCard(card,{},flags);',context);
+  const text=output.join(' ');
+  for(const s of ['Codici distinti riconosciuti 1 su 3','Righe valorizzate riconosciute 1 su 4','Codici ambigui 1','restano riservati','automaticamente'])
+    assert(text.includes(s),s);
+  for(const item of v.evidence.observations) if(item.original) assert(!text.includes(item.original));
+});
+
 test('pin is a distinct private SERVICE read',()=>{
   const item=read('catalogue/row-model-v2-capabilities.json').find(x=>x.descriptor.requiredScope==='ouf.onboarding.row-model.pin.read');
   assert.deepEqual(item?.descriptor.allowedActors,['SERVICE']);

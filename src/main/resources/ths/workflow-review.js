@@ -504,6 +504,30 @@
       DATE_ISO_V1:'data',DATETIME_ISO_OFFSET_V1:'data e ora con fuso',VALUE_MAP_V1:'valore da tabella',
       VALUE_MAP_V2:'voce del vocabolario verificato'})[id] || 'Lettura da verificare';
     function reader(leaf) {
+      const rule=leaf.codelist?.rule;
+      if (rule) {
+        const summary=card.codelists?.find(item=>item.field===leaf.field);
+        if (!summary) return 'Ricevuta mancante. Richiedi una nuova verifica.';
+        const {distinct,rows}=summary;
+        const match=rule.match;
+        const criterion=({NOTATION:'notazione',NOTATION_LEVEL:'notazione al livello '+match.level,
+          PAIR:'codice e descrizione in «'+match.descriptionField+'» ('+match.language+')',
+          LOCAL_MAP:'mappa locale approvata'})[match.criterion];
+        const transforms={TRIM_ASCII:'elimina gli spazi esterni',COLLAPSE_ASCII:'riduci gli spazi multipli',
+          UPPER_ASCII:'converti in maiuscolo',LOWER_ASCII:'converti in minuscolo',
+          PAD_LEFT:'completa con zeri fino a '+rule.normalization.width+' cifre',STRIP:'togli gli zeri iniziali'};
+        const steps=Object.values(rule.normalization).map(k=>transforms[k]).filter(Boolean);
+        if (!['STRIP','PAD_LEFT'].includes(rule.normalization.leadingZeros)) steps.push('conserva gli zeri iniziali');
+        const date=rule.validity.field?'campo «'+rule.validity.field+'»':rule.validity.date || 'giorno di osservazione';
+        const before=card.previousPlan?.leaves?.find(item=>item.field===leaf.field)?.codelist;
+        return ['Vocabolario '+(termFor(card,rule.vocabulary.schemeIri)?.labelIt || rule.vocabulary.schemeIri)+' · edizione '+rule.vocabulary.edition+'.',
+          'Confronto per '+criterion+' alla data del '+date+'.',steps.join(', ')+'.',
+          'Codici distinti riconosciuti '+distinct.matched+' su '+distinct.total+'. Righe valorizzate riconosciute '+
+            rows.matched+' su '+(rows.total-rows.missing)+'. Codici ambigui '+distinct.ambiguous+'.',
+          distinct.unmatched?'Codici in sospeso '+distinct.unmatched+'. Gli originali restano riservati. Le altre informazioni saranno pubblicate. Dopo un aggiornamento approvato la verifica ripartirà automaticamente.':'Copertura completa.',
+          before?(before.ruleHash===leaf.codelist.ruleHash?'Regola invariata.':'Regola modificata rispetto alla revisione precedente.'):'Nuova regola.'
+        ].join(' ');
+      }
       if (leaf.action==='EXCLUDE') return 'Non verrà acquisita';
       // Plain objects inherit Object.prototype.constructor.
       if (Object.hasOwn(leaf,'constructor')) {
@@ -1322,9 +1346,17 @@
     }
     const intent = document.createElement('output'); intent.hidden = true; article.append(intent);
     intent.oninput = () => { intent.hidden = !intent.value; };
-    mountReview(id, { card, csrfHeader: response.csrfHeader, csrfToken: response.csrfToken, checkbox, article, reason, intent, flags });
+    let consent;
+    if (!semantic && card.csvPractice && card.status === 'CREATED') {
+      const limit = element('label', 'Scadenza del consenso (ora locale, lascia vuoto per nessuna scadenza)', article);
+      consent = document.createElement('input');
+      consent.type = 'datetime-local';
+      limit.append(consent);
+    }
+    mountReview(id, { card, consent, csrfHeader: response.csrfHeader, csrfToken: response.csrfToken, checkbox, article, reason, intent, flags });
     checkbox.onchange = controls;
     const fields = [intent, ...flags.flatMap(flag => [flag.box,flag.comment])];
+    if (consent) fields.push(consent);
     if (semantic) fields.push(checkbox);
     if (reason) fields.push(reason);
     ThsSession.bind(JSON.stringify([id, card.target_content_hash || card.configuration_hash, card.status, card.lifecycleStatus,
@@ -1404,6 +1436,10 @@
         let body = semantic ? (operation === 'publish' ? { approvalDecisionId: card.approvalDecisionId, contentHash: card.target_content_hash } : { decision: action === 'approve' ? 'APPROVED' : 'REJECTED', expectedContentHash: card.target_content_hash }) : { configurationHash: card.configuration_hash, expectedVersion: card.lockVersion };
         if (!semantic && operation === 'confirm' && card.termReviewFingerprint)
           body.termReviewFingerprint = card.termReviewFingerprint;
+        if (operation === 'confirm' && card.csvPractice) {
+          if (!item.consent || !item.consent.validity.valid) throw new Error('CONSENT_INVALID');
+          body.consentExpiresAt = item.consent.value ? new Date(item.consent.value).toISOString() : null;
+        }
         if (action === 'changes') body.reviewFeedback = feedback;
         if (operation === 'confirm' && card.comparisonFingerprint) body.comparisonFingerprint = card.comparisonFingerprint;
         if (action === 'budget') {

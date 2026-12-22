@@ -116,7 +116,7 @@ final class RowModel {
         require(roots.has(owner) || nodes.containsKey(owner),"UNKNOWN_TARGET");
         if (nodes.containsKey(owner)) scope(layout,f,nodes.get(owner).get("portion").asText(),"TARGET_SCOPE");
       }
-      if (l.has("valueMapRef")) {
+      if (l.has("valueMapRef") && !CodelistPractice.verified(l)) {
         var codes = maps.get(l.get("valueMapRef").asText());
         for (var x : layout.columns.get(f).path("enum"))
           require(x.isNull() || x.isTextual() && codes.contains(x.asText()),"ENUM_COVERAGE");
@@ -207,7 +207,10 @@ final class RowModel {
       var def = pin.get("definition");
       String previous = null;
       var codes = new HashSet<String>();
-      for (var e : def.get("entries")) {
+      if ("INDEX_REF".equals(def.path("kind").asText()))
+        for (var leaf:plan.get("leaves")) if (pin.get("valueMapRef").equals(leaf.get("valueMapRef")))
+          require(CodelistPractice.verified(leaf),"CODELIST_PIN");
+      for (var e : def.path("entries")) {
         String code = e.get("code").asText();
         require((previous == null || previous.compareTo(code) < 0)
             && code.equals(schema ? code.strip() : CellWhitespace.trim(code)),"MAP_CODES");
@@ -228,6 +231,17 @@ final class RowModel {
     return maps;
   }
 
+  // Receipts are bound to a revision. Reverification alone does not change the
+  // human choice. Keep the entire rule, hash, mapping and dependencies in scope.
+  private static JsonNode decisionLeaves(JsonNode model) {
+    var leaves=model.at("/plan/leaves");
+    if (!CodelistPractice.present(model)) return leaves;
+    var copy=leaves.deepCopy();
+    for (var leaf:copy) if (CodelistPractice.verified(leaf))
+      ((ObjectNode)leaf.get("codelist")).remove(List.of("verification","evidenceRef"));
+    return copy;
+  }
+
   static void checkChange(JsonNode current, JsonNode prior) {
     var change = current.at("/plan/change");
     require(change.path("previousRevision").equals(prior.get("revision"))
@@ -237,14 +251,14 @@ final class RowModel {
     require(strings(change.get("recheck")).containsAll(dependencies(current,prior)),"RECHECK_DEPENDENCIES");
     require(change.get("newCollisions").equals(collisions(current,prior)),"RECHECK_COLLISIONS");
     if ("UNKNOWN".equals(change.get("kind").asText()))
-      require(current.at("/plan/leaves").equals(prior.at("/plan/leaves"))
+      require(decisionLeaves(current).equals(decisionLeaves(prior))
           && current.at("/plan/nodes").equals(prior.at("/plan/nodes")),"UNKNOWN_CHANGE");
   }
 
   static Set<String> dependencies(JsonNode current, JsonNode prior) {
     var change = current.at("/plan/change");
-    var before = index(prior.at("/plan/leaves"),"field");
-    var after = index(current.at("/plan/leaves"),"field");
+    var before = index(decisionLeaves(prior),"field");
+    var after = index(decisionLeaves(current),"field");
     var affected = new TreeSet<>(strings(change.get("fields")));
     for (String field : before.keySet()) if (!before.get(field).equals(after.get(field))) affected.add(field);
     Map<String,Set<String>> adjacency = new HashMap<>();

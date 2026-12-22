@@ -125,13 +125,13 @@ final class RowCodelist {
                           RowSemantic semantic,Runnable csvAuthority) {
     var source=basis.required("source");
     var schema="SCHEMA".equals(source.path("mode").asText());
-    if (!schema) requireClassification(basis,profile);
+    if (!schema && !CodelistPractice.present(basis)) requireClassification(basis,profile);
     boolean controlled=RowV2.columnPolicy(basis);
     if (controlled) RowV2.csvAccess(basis,false);
     var layout=schema?SourceApiSchemaV2.layout(source.required("projection"),true):RowModel.csv(source);
     var leaves=RowModel.index(basis.at("/plan/leaves"),"field");
     var maps=RowModel.index(basis.at("/plan/valueMaps"),"valueMapRef");
-    for (var leaf:leaves.values()) if (leaf.has("codelist")) {
+    for (var leaf:leaves.values()) if (leaf.has("codelist") && !CodelistPractice.verified(leaf)) {
       var field=leaf.required("field").asText();
       var c=leaf.required("codelist");
       var pair="PAIR".equals(c.path("criterion").asText());

@@ -13,7 +13,9 @@ final class LotOutcome {
   }
 
   static void validate(ObjectNode event,JsonNode bundle) {
-    RowSchema.OUTCOME.verify(event);
+    RowSchema.outcome(event);
+    boolean codes=CodelistPractice.present(bundle);
+    require(codes==event.has("pendingSummary"),"PENDING_SUMMARY");
     var body=event.deepCopy();
     require(body.remove("outcomeHash").asText().equals(hash(body)),"OUTCOME_HASH");
     var lot=event.get("lot");
@@ -47,9 +49,17 @@ final class LotOutcome {
       String f=a.get("field").asText(), code=a.get("code").asText();
       require(fields.containsKey(f) && anomalies.add(List.of(f,code)),"REPORT_FIELD");
       if ("UNRESOLVED_CODE".equals(code)) {
-        require(reviewed.contains(f),"REVIEW_MISSING");
+        if (!CodelistPractice.verified(fields.get(f))) require(reviewed.contains(f),"REVIEW_MISSING");
         unresolved.put(f,a.get("count").longValue());
       }
+    }
+    if (codes) {
+      long occurrences=0;
+      for (var entry:unresolved.entrySet()) if (CodelistPractice.verified(fields.get(entry.getKey())))
+        occurrences=Math.addExact(occurrences,entry.getValue());
+      long pending=event.at("/pendingSummary/codes").asLong();
+      require(occurrences==event.at("/pendingSummary/occurrences").asLong()
+          && pending<=occurrences && (pending==0)==(occurrences==0),"PENDING_SUMMARY");
     }
     measures.forEach((field,measure) -> {
       long count=0;

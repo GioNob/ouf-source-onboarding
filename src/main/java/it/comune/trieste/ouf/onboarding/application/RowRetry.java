@@ -43,6 +43,7 @@ final class RowRetry {
     if(RowCsvPractice.classify(failure).database()) return "DATABASE";
     if(failure instanceof DomainFailure f && "CSV_PENDING".equals(f.code())) return "PENDING";
     if(failure instanceof SecurityException
+        || failure instanceof DomainFailure denied && "SOURCE_ADMISSION_DENIED".equals(denied.code())
         || failure instanceof SourceApiFetchPort.Failure f && "SOURCE_ADMISSION_DENIED".equals(f.code())) return "ACCESS";
     if(failure instanceof SourceApiFetchPort.Failure || failure instanceof DomainFailure d && d.status().value()==503
         || failure instanceof RowDelivery.Transient) return "SERVICE";

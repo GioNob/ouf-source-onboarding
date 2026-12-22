@@ -1232,7 +1232,12 @@ public class ManagedOnboardingReviewService {
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
       String comparisonFingerprint,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-      String termReviewFingerprint){
+      String termReviewFingerprint,
+      @com.fasterxml.jackson.databind.annotation.JsonDeserialize(using=ConsentField.class)
+      com.fasterxml.jackson.databind.JsonNode consentExpiresAt){
+    public Decision(String hash,long version,List<Feedback> feedback,String comparison,String terms){
+      this(hash,version,feedback,comparison,terms,com.fasterxml.jackson.databind.node.NullNode.instance);
+    }
     public Decision(String hash,long version){this(hash,version,null,null,null);}
     public Decision(String hash,long version,List<Feedback> feedback){this(hash,version,feedback,null,null);}
     public Decision(String hash,long version,List<Feedback> feedback,String comparison){this(hash,version,feedback,comparison,null);}
@@ -1268,6 +1273,9 @@ public class ManagedOnboardingReviewService {
         ||(!"changes".equals(action)&&decision.reviewFeedback()!=null))
       throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_ACTION_INVALID");
     UUID practice=csvReview(p,challenge);
+    if (decision.consentExpiresAt()!=null && !decision.consentExpiresAt().isMissingNode()
+        && !decision.consentExpiresAt().isNull() && (practice==null || !"confirm".equals(action)))
+      throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_ACTION_INVALID");
     if (practice!=null) return csv.decide(p,challenge,practice,action,decision,authentication);
     if ("confirm".equals(action)) {
       var review=humanReview(p,challenge);

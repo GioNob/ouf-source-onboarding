@@ -48,14 +48,15 @@ public class CsvExecutionAccess {
   }
 
   private enum Selector {
-    SCOPE("x.scope_hash"), RUN("x.ingestion_run_id"), FILE("p.staging_ref"),
+    SCOPE("x.scope_hash"), RECHECK("x.scope_hash"), RUN("x.ingestion_run_id"), FILE("p.staging_ref"),
     BUNDLE("x.facts::jsonb#>>'{scope,bundleRef}'"), PUBLICATION("x.publication_id");
     final String column;
     Selector(String column) { this.column=column; }
   }
 
   private record Evidence(String source,UUID publication,String phase,ObjectNode facts,ObjectNode candidate,
-                          ObjectNode pair,String staging,ObjectNode outcome) {}
+                          ObjectNode pair,String staging,ObjectNode outcome,Instant until,Instant consent,
+                          JsonNode proofs,Object generation,boolean refreshing) {}
 
   private static ObjectNode document(Map<String,Object> row,String column) {
     return parse(((String)row.get(column)).getBytes(StandardCharsets.UTF_8));
@@ -79,7 +80,7 @@ public class CsvExecutionAccess {
         .param("s",source).query(String.class).optional().orElseThrow(SecurityException::new);
     String binding=route.csvProfile(tenant,source).binding();
     // Do not rely on the query planner to order row locks or upgrade a shared version lock after x.
-    boolean writing=RowExchange.WRITE.equals(capability);
+    boolean writing=RowExchange.WRITE.equals(capability) || selector==Selector.RECHECK;
     db.sql("""
         select v.onboarding_version_id from ouf_onboarding.csv_practice p
         join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id
@@ -87,8 +88,13 @@ public class CsvExecutionAccess {
         """+(writing?"for update of v":"for share of v"))
         .param("t",tenant).param("s",source).query(UUID.class).optional().orElseThrow(SecurityException::new);
     var rows=db.sql("""
-        select x.*,o.artifact,o.outcome_hash,p.staging_ref,p.profile_id,a.content_hash,c.configuration_hash,d.decision_id,
-               pub.bundle::text live_bundle
+        select x.*,o.artifact,o.outcome_hash,p.staging_ref,p.profile_id,a.content_hash,c.configuration_hash,d.decision_id,d.consent_until,
+               pub.bundle::text live_bundle,
+               (x.reissue is not null or x.proof_generation=0 and x.started_at+interval '24 hours'<=clock_timestamp()
+                 or (x.facts::jsonb->>'expiresAt')::timestamptz<=clock_timestamp()
+                 or (x.proofs::jsonb#>>'{items,0,expiresAt}')::timestamptz<=clock_timestamp()
+                 or (x.proofs::jsonb#>>'{items,1,expiresAt}')::timestamptz<=clock_timestamp()
+                 or coalesce(x.technical::jsonb->>'expiresAt',x.pair::jsonb#>>'{grant,expiresAt}')::timestamptz<=clock_timestamp()) refreshing
         from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
         join ouf_onboarding.source s on s.source_id=p.source_id and s.status<>'DISABLED'
           and s.owner_ref=p.subject_id and s.metadata->>'managedTenantId'=p.tenant_id
@@ -106,9 +112,10 @@ public class CsvExecutionAccess {
         left join ouf_onboarding.published_configuration pub on pub.publication_id=x.publication_id
           and pub.source_id=p.source_id and pub.onboarding_version_id=x.practice_id and pub.active
         where p.source_id=:s and p.tenant_id=:t and coalesce(x.routes_binding,:b)=:b and x.incident is null
-          and x.started_at+interval '24 hours'>clock_timestamp()
-          and (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp()
-          and (x.pair is null or (x.pair::jsonb#>>'{grant,expiresAt}')::timestamptz>clock_timestamp())
+          and (d.consent_until is null or d.consent_until>clock_timestamp())
+          and (x.phase in ('PUBLISHED','INSTALLING','INSTALLED','EXECUTING','PROMOTING')
+            or (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp()
+              and (x.pair is null or coalesce(x.technical::jsonb->>'expiresAt',x.pair::jsonb#>>'{grant,expiresAt}')::timestamptz>clock_timestamp()))
           and ((not :published and v.state='DRAFT' and x.phase in ('PREFLIGHT','CHECKING'))
             or (v.state='ACTIVE' and v.configuration_hash=d.target_hash and pub.active and exists(
               select from ouf_onboarding.row_mapping_bundle b where b.publication_id=x.publication_id
@@ -122,7 +129,7 @@ public class CsvExecutionAccess {
                          where o.receipt_id=x.receipt_id)
           and
         """+selector.column+"=:key "+(writing
-             ? "for update of x for share of c,a" : "for share of x,c,a"))
+             ? "for update of x for share of c,a,d" : "for share of x,c,a,d"))
         .param("s",source).param("t",tenant).param("b",binding)
         .param("published",published).param("key",key).query().listOfRows();
     allow(rows.size()==1);
@@ -139,8 +146,11 @@ public class CsvExecutionAccess {
         && row.get("profile_id").toString().equals(check.at("/asset/unitProfileRef/profileId").textValue())
         && (row.get("live_bundle")==null || document(row,"live_bundle").equals(check.get("publication"))));
     verifyCandidate(check,facts,staging);
+    if(Boolean.TRUE.equals(row.get("refreshing")) &&
+        !(CANDIDATE.equals(capability) && row.get("reissue")!=null && instant(facts,"expiresAt").isAfter(Instant.now())))
+      throw RowCsvExecution.pending();
     ObjectNode pair=null;
-    if(row.get("pair")!=null) {
+    if(row.get("pair")!=null && row.get("reissue")==null) {
       pair=document(row,"pair");
       verifyPair(row,check,facts,pair);
     }
@@ -153,7 +163,12 @@ public class CsvExecutionAccess {
         verifyOutcome(phase,pair,outcome,(String)row.get("outcome_hash"));
       }
     }
-    return new Evidence(source,(UUID)row.get("publication_id"),phase,facts,check,pair,staging,outcome);
+    var consent=(java.sql.Timestamp)row.get("consent_until");
+    var until=pair==null?instant(facts,"expiresAt"):RowCsvExecution.validity(row);
+    if(consent!=null && consent.toInstant().isBefore(until)) until=consent.toInstant();
+    return new Evidence(source,(UUID)row.get("publication_id"),phase,facts,check,pair,staging,outcome,until,
+        consent==null?null:consent.toInstant(),row.get("proofs")==null?null:document(row,"proofs").required("items"),
+        row.get("proof_generation"),row.get("reissue")!=null);
   }
 
   static void verifyOutcome(String phase,ObjectNode pair,ObjectNode outcome,String digest) {
@@ -176,12 +191,24 @@ public class CsvExecutionAccess {
 
   private void verifyPair(Map<String,Object> row,ObjectNode check,ObjectNode facts,ObjectNode pair) {
     var grant=(ObjectNode)pair.required("grant");
-    var until=instant(grant,"expiresAt");
+    var until=RowCsvExecution.validity(row);
+    var technical=row.get("technical")==null?null:document(row,"technical");
+    var currentEvents=technical==null?grant.required("events"):technical.required("events");
     var proofs=document(row,"proofs").required("items");
     allow(row.get("publication_id").toString().equals(text(grant,"publicationId"))
         && row.get("ingestion_run_id").toString().equals(grant.at("/lot/ingestionRunId").textValue())
-        && pair.equals(RowCsvGrant.pair(facts,document(row,"request_body"),check,proofs,
-            (ObjectNode)grant.required("events"),until,Instant.now())));
+        && until.isAfter(Instant.now()));
+    var request=document(row,"request_body");
+    if(technical==null) {
+      allow(pair.equals(RowCsvGrant.pair(facts,request,check,proofs,(ObjectNode)currentEvents,until,Instant.now())));
+    } else {
+      RowCsvGrant.verifyOriginal(pair,facts,request,check,currentEvents);
+      RowGateway.verify(proofs,check.required("mapping"));
+      allow(hash(grant).equals(text(technical,"grantHash")) && !until.isAfter(instant(facts,"expiresAt"))
+          && grant.at("/attestationRefs/UDP").equals(proofs.at("/1/attestationRef"))
+          && grant.at("/attestationRefs/INGESTION_RUNTIME").equals(proofs.at("/0/attestationRef")));
+      for(var proof:proofs) allow(!until.isAfter(instant(proof,"expiresAt")));
+    }
     String ref=text(facts.get("scope"),"bundleRef");
     var live=db.sql("""
         select event_id from ouf_onboarding.row_live_decision e where e.bundle_ref=:ref and not e.renewal and e.fresh_until>=:until
@@ -194,12 +221,13 @@ public class CsvExecutionAccess {
     // Also without a new policy a grant may end, or a denial begin: both readers must be allowed at this instant.
     String tenant=text(facts.get("scope"),"tenant"),source=text(facts.get("scope"),"sourceId");
     for(String client:List.of(reader,udp)) policies.csvRead(tenant,source,ref,client);
-    var votes=db.sql("select producer,decision from ouf_onboarding.csv_assent where practice_id=:p")
+    var votes=db.sql("select producer,decision from ouf_onboarding.csv_assent where practice_id=:p and proof_generation=:generation")
+        .param("generation",row.get("proof_generation"))
         .param("p",row.get("practice_id")).query().listOfRows();
     allow(votes.size()==2);
     for(var vote:votes) {
       String role=(String)vote.get("producer");
-      var events=grant.get("events").required(role);
+      var events=currentEvents.required(role);
       allow(live.contains(uuid(text(events.required(events.size()-1),"eventId"))) &&
           document(vote,"decision").equals(RowIngestionDecision.response(grant,role,true)));
     }
@@ -207,9 +235,111 @@ public class CsvExecutionAccess {
 
   private static long deadline(Evidence e) {
     var now=Instant.now();
-    var until=instant(e.pair==null?e.facts:e.pair.required("grant"),"expiresAt");
+    var until=e.until;
     allow(until.isAfter(now));
     return Math.min(until.toEpochMilli(),now.toEpochMilli()+30000);
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
+  org.springframework.transaction.support.TransactionTemplate transactions;
+
+  private static final String RECHECK="ouf.lot-recheck.v1";
+  private record Review(Evidence evidence,ObjectNode denial,long deadline) {}
+
+  @Transactional(propagation=org.springframework.transaction.annotation.Propagation.NEVER)
+  public ObjectNode recheck(PrincipalContext actor,ObjectNode body) {
+    fields(body,Set.of("contract","effect","attestationRef","candidateHash","publicationHash","scope",
+        "onboardingVersionId","configurationHash","configRevision","bundleHash"));
+    allow(RECHECK.equals(text(body,"contract")) && !udp.isBlank() && udp.equals(actor.servicePrincipalId())
+        && actor.actorType()==PrincipalContext.ActorType.SERVICE && actor.scopes().contains(CANDIDATE));
+    uuid(text(body,"attestationRef"));
+    String effect=text(body,"effect");
+    allow("INSTALL".equals(effect) || effect.matches("PROMOTE:sha256:[a-f0-9]{64}"));
+    var first=transactions.execute(status->review(actor,body));
+    if(first.denial!=null) return first.denial;
+    var e=first.evidence;
+    var checked=channel.orElseThrow(SecurityException::new).csvCall(actor.tenantId(),e.source,
+        "ONBOARDING","INGESTION_RUNTIME","CHECK",e.candidate,()->first.deadline>System.currentTimeMillis());
+    return transactions.execute(status->{
+      var last=review(actor,body);
+      if(last.denial!=null) return last.denial;
+      if(!e.equals(last.evidence)) throw RowCsvExecution.pending();
+      var expected=e.proofs.required(0);
+      if(checked!=null && checked.path("compatible").isBoolean() && !checked.path("compatible").booleanValue()
+          && checked.deepCopy().put("compatible",true).equals(expected)) {
+        db.sql("update ouf_onboarding.csv_execution set incident='VETO_CONFIRMED' where publication_id=:p and incident is null")
+            .param("p",e.publication).update();
+        return denied(body,"VETO").denial;
+      }
+      if(!expected.equals(checked)) throw RowCsvExecution.pending();
+      long end=Math.min(first.deadline,last.deadline);
+      if(end<=System.currentTimeMillis()) throw RowCsvExecution.pending();
+      return JSON.createObjectNode().put("state","APPROVED").put("proofRef",UUID.randomUUID().toString())
+          .put("validUntil",end).put("consentExpiresAt",e.consent==null?null:e.consent.toString())
+          .<ObjectNode>set("request",body.deepCopy());
+    });
+  }
+
+  private static Review denied(ObjectNode body,String reason) {
+    var answer=JSON.createObjectNode().put("state",reason);
+    answer.set("request",body.deepCopy());
+    return new Review(null,answer,0);
+  }
+
+  private Review review(PrincipalContext actor,ObjectNode body) {
+    String digest=hash(body.required("scope")).substring(7);
+    String source=text(body.get("scope"),"sourceId");
+    allow(actor.tenantId().equals(text(body.get("scope"),"tenant")) && !reader.isBlank() && !reader.equals(udp));
+    policies.requireExecution(actor,source,CANDIDATE);
+    var state=db.sql("""
+        select (%s) as reason from ouf_onboarding.csv_execution run join ouf_onboarding.csv_practice p using(practice_id)
+        where p.tenant_id=:t and p.source_id=:s and run.scope_hash=:h
+        """.formatted(RowCsvExecution.CLOSURE.formatted("run.practice_id")))
+        .param("t",actor.tenantId()).param("s",source).param("h",digest).param("passing",RowCsvExecution.PASSING)
+        .query().listOfRows();
+    allow(state.size()==1);
+    if(state.getFirst().get("reason") instanceof String reason) return denied(body,switch(reason) {
+      case "REVOKED","SUPERSEDED","CONSENT_EXPIRED","CONTENT_CHANGED","CONFLICT" -> reason;
+      default -> "VETO";
+    });
+    var e=resolve(actor,CANDIDATE,Selector.RECHECK,digest,true);
+    if(e.refreshing || e.proofs==null) throw RowCsvExecution.pending();
+    allow(Set.of("INSTALLING","PUBLISHED","PROMOTING").contains(e.phase));
+    var mapping=e.candidate.required("mapping");
+    for(String k:List.of("scope","onboardingVersionId","configurationHash","configRevision","bundleHash"))
+      if(!mapping.required(k).equals(body.get(k))) return denied(body,"CONTENT_CHANGED");
+    if(!text(e.facts,"candidateHash").equals(text(body,"candidateHash"))
+        || !hash(e.candidate.required("publication")).equals(text(body,"publicationHash"))
+        || !e.proofs.at("/1/attestationRef").equals(body.get("attestationRef")))
+      return denied(body,"CONTENT_CHANGED");
+    RowGateway.verify(e.proofs,mapping);
+    allow(("ingestion:"+text(e.facts,"candidateHash").substring(7)).equals(e.proofs.at("/0/attestationRef").textValue()));
+    long end=deadline(e);
+    for(var proof:e.proofs) end=Math.min(end,instant(proof,"expiresAt").toEpochMilli());
+    String ref=text(mapping.required("scope"),"bundleRef");
+    for(String client:List.of(reader,udp)) {
+      var proof=policies.csvRead(actor.tenantId(),source,ref,client).proof();
+      allow(proof!=null && proof.revision()>0 && !proof.grant().isBlank());
+      end=Math.min(end,proof.expiresAt().toEpochMilli());
+    }
+    if("INSTALL".equals(text(body,"effect"))) {
+      allow(e.pair==null && Set.of("PUBLISHED","INSTALLING").contains(e.phase));
+      var decisions=db.sql("""
+          select e.fresh_until from ouf_onboarding.row_live_decision e
+          join ouf_onboarding.row_control_delivery d using(event_id)
+          where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:r and not e.renewal
+            and d.recipient='UDP' and d.state='ACK' and (e.operation='PUBLISH'
+              or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:u as text))::text)
+          """).param("t",actor.tenantId()).param("s",source).param("r",ref).param("u",udp)
+          .query(java.sql.Timestamp.class).list();
+      if(decisions.size()!=2) throw RowCsvExecution.pending();
+      for(var expiry:decisions) end=Math.min(end,expiry.getTime());
+    } else {
+      allow("PROMOTING".equals(e.phase) && e.pair!=null && e.outcome!=null);
+      if(!("PROMOTE:"+text(e.outcome,"outcomeHash")).equals(text(body,"effect"))) return denied(body,"CONFLICT");
+    }
+    if(end<=System.currentTimeMillis()) throw RowCsvExecution.pending();
+    return new Review(e,null,end);
   }
 
   @Transactional public ObjectNode candidate(PrincipalContext actor,ObjectNode body) {
@@ -263,9 +393,10 @@ public class CsvExecutionAccess {
   @Transactional public String decision(PrincipalContext actor,String role,String digest) {
     // A closed run answers "no": a missing answer would make Ingestion wait for something that will never come.
     var closed=db.sql("""
-        select p.source_id from ouf_onboarding.csv_practice p join ouf_onboarding.csv_execution x using(practice_id)
-        where p.tenant_id=:t and x.scope_hash=:h and x.pair is not null and x.incident not in (:passing)
-        """).param("t",actor.tenantId()).param("h",digest).param("passing",RowCsvExecution.PASSING).query(String.class).optional();
+        select p.source_id from ouf_onboarding.csv_practice p join ouf_onboarding.csv_execution run using(practice_id)
+        where p.tenant_id=:t and run.scope_hash=:h and run.pair is not null
+          and (%s) is not null
+        """.formatted(RowCsvExecution.CLOSURE.formatted("run.practice_id"))).param("t",actor.tenantId()).param("h",digest).param("passing",RowCsvExecution.PASSING).query(String.class).optional();
     if(closed.isPresent()) {
       allow(!reader.isBlank() && reader.equals(actor.servicePrincipalId()));
       policies.requireExecution(actor,closed.get(),"ouf."+role.toLowerCase(Locale.ROOT)+".ingestion-decision.read");

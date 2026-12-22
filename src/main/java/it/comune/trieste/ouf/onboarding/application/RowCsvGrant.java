@@ -23,7 +23,8 @@ final class RowCsvGrant {
         .put("evidenceHash",hash(candidate.get("evidence"))).put("onboardingClient",identity.onboardingClient())
         .put("gatewayCertificateSha256",identity.gatewayCertificateSha256());
     for(String k:List.of("scope","bundleHash","generation")) p.set(k,mapping.required(k));
-    fields(p,P_FIELDS);
+    if (CodelistPractice.present(mapping)) CodelistPractice.negotiate(p);
+    profileFields(p,P_FIELDS,CodelistPractice.present(mapping));
     digest(p,"gatewayCertificateSha256");
     text(p,"onboardingClient");
     require(canonical(p).getBytes(java.nio.charset.StandardCharsets.UTF_8).length<=65536,"CSV_PREFLIGHT_SIZE");
@@ -51,6 +52,7 @@ final class RowCsvGrant {
     for(String k:List.of("tenant","sourceId","bundleRef")) q.set(k,p.required("scope").required(k));
     q.set("candidateHash",p.required("candidateHash"));
     q.set("attestationRef",proofs.required(1).required("attestationRef"));
+    if (proofs.get(1).has("extensions")) CodelistPractice.negotiate(q);
     return q;
   }
 
@@ -62,7 +64,7 @@ final class RowCsvGrant {
 
   static ObjectNode pair(ObjectNode p,ObjectNode request,ObjectNode check,JsonNode proofs,ObjectNode events,
                          Instant until,Instant now) {
-    fields(p,P_FIELDS);
+    profileFields(p,P_FIELDS,CodelistPractice.present(check.required("mapping")));
     var command=validate(request);
     var mapping=check.required("mapping");
     var asset=check.required("asset");
@@ -76,8 +78,11 @@ final class RowCsvGrant {
     grant.set("events",events.deepCopy());
     var refs=grant.putObject("attestationRefs");
     require(proofs.size()==2 && proofs.isArray(),"CSV_ATTESTATION");
+    boolean codes=CodelistPractice.present(mapping);
+    if (codes) CodelistPractice.negotiate(grant);
     for (var proof:proofs) {
-      require(proof.size()==7 && proof.path("compatible").booleanValue() && !instant(proof,"expiresAt").isBefore(until),"CSV_ATTESTATION");
+      if (codes) CodelistPractice.requireProfile(proof);
+      require(proof.size()==(codes?8:7) && proof.path("compatible").booleanValue() && !instant(proof,"expiresAt").isBefore(until),"CSV_ATTESTATION");
       for(String k:List.of("configurationHash","configRevision","bundleHash"))
         require(mapping.required(k).equals(proof.get(k)),"CSV_ATTESTATION");
       refs.put(text(proof,"consumer"),text(proof,"attestationRef"));
@@ -97,6 +102,24 @@ final class RowCsvGrant {
     return pair;
   }
 
+  static void verifyOriginal(ObjectNode pair,ObjectNode facts,ObjectNode request,ObjectNode check,JsonNode events) {
+    validatePair(pair);
+    var grant=pair.required("grant");
+    require(validate(request).equals(pair.get("command")) && hash(check).equals(text(grant,"candidateHash"))
+        && check.at("/asset/fileHash").equals(grant.at("/fileProof/fileHash"))
+        && check.at("/asset/unitProfileRef").equals(grant.at("/fileProof/unitProfileRef"))
+        && check.at("/mapping/onboardingVersionId").equals(grant.at("/fileProof/onboardingVersionId")),"CSV_DRIFT");
+    require(grant.has("extensions")==facts.has("extensions"),"CSV_DRIFT");
+    for(String k:P_FIELDS) if(!Set.of("expiresAt","attestationExpiresAt").contains(k))
+      require(grant.required(k).equals(facts.get(k)),"CSV_DRIFT");
+    for(String k:List.of("publicationId","lot","base","commandHash"))
+      require(grant.required(k).equals(request.get(k)),"CSV_DRIFT");
+    for(String role:List.of("ONBOARDING","AUTHORIZATION")) {
+      var original=grant.required("events").required(role);
+      for(int i=0;i<original.size();i++) require(canonical(original.get(i)).equals(canonical(events.required(role).required(i))),"CSV_DRIFT");
+    }
+  }
+
   static void validatePair(ObjectNode pair) {
     fields(pair,Set.of("grant","command"));
     var grant=pair.get("grant");
@@ -108,6 +131,10 @@ final class RowCsvGrant {
     }
     keys.addAll(Set.of("attestationRefs","udpInstalled","events","capabilities","sourceCapability",
         "lakeCapability","listChanges","fileProof"));
+    if (grant.has("extensions")) {
+      CodelistPractice.requireProfile(grant);
+      keys.add("extensions");
+    }
     fields(grant,keys);
     fields(grant.get("fileProof"),Set.of("fileHash","unitProfileRef","onboardingVersionId"));
     digest(grant.get("fileProof"),"fileHash");
