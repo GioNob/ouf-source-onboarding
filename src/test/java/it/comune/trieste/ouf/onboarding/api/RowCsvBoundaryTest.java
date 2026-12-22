@@ -19,6 +19,15 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.test.util.ReflectionTestUtils;
 
 class RowCsvBoundaryTest {
+  @org.junit.jupiter.api.Test void typedErrorsRemainSpecificAndPermanent() {
+    for (String code:java.util.List.of("CSV_TYPED_NOT_NEGOTIATED","CSV_READER_PROOF_INVALID",
+        "CSV_READER_PROOF_MISMATCH","CSV_READER_LIMIT","CSV_READER_BINDING_MISMATCH",
+        "CSV_READER_LEADING_ZERO","CSV_IDENTITY_READER_FORBIDDEN")) {
+      var response=api.invalid(new IllegalArgumentException(code));
+      assertThat(response.getStatusCode().value()).isEqualTo(422);
+      assertThat(response.getBody().toString()).contains(code,"AGENT").doesNotContain("retryable=true");
+    }
+  }
   final ObjectMapper json=new ObjectMapper();
   final RowCsvPractice csv=mock(RowCsvPractice.class);
   final RowModelService service=mock(RowModelService.class);

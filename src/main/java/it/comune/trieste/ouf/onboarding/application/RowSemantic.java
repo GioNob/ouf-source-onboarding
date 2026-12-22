@@ -47,7 +47,22 @@ class RowSemantic {
     if (!codelistUrl.isBlank()) recovery.probe(workloadTenant,dependency("semantic",codelistUrl),(key,cause)->ready(codelistUrl,key,cause));
   }
 
+  @Value("${ouf.onboarding.row-model.csv-reader-proofs-v1:false}") private boolean typed;
+
+  @org.springframework.scheduling.annotation.Scheduled(fixedDelay=60000)
+  void checkReaderDependencies() {
+    if (!typed || !v2 || codesEnabled() || workloadTenant.isBlank()) return;
+    recovery.probe(workloadTenant,SourceApiRecovery.CATALOG,
+        (key,cause)->ready(catalogUrl,key,cause,RowCsvReaderProofs.CONTRACT));
+    recovery.probe(workloadTenant,SourceApiRecovery.TYPED,
+        (key,cause)->ready("CATALOG_UNAVAILABLE".equals(cause)?catalogUrl:assessUrl,key,cause,RowCsvReaderProofs.CONTRACT));
+  }
+
   private long ready(String route,String key,String cause) {
+    return ready(route,key,cause,CodelistPractice.PROFILE);
+  }
+
+  private long ready(String route,String key,String cause,String profile) {
     try {
       var uri=URI.create(route);
       if (!"https".equals(uri.getScheme()) || uri.getUserInfo()!=null || uri.getRawQuery()!=null || uri.getFragment()!=null) return 0;
@@ -58,7 +73,7 @@ class RowSemantic {
       var answer=http.send(probe,HttpResponse.BodyHandlers.discarding());
       if (answer.statusCode()!=204 || answer.sslSession().map(s->s.getLocalCertificates())
           .filter(chain->chain.length>0).isEmpty()) return 0;
-      return readyEpoch(answer.headers(),scope,cause);
+      return readyEpoch(answer.headers(),scope,cause,profile);
     } catch (InterruptedException stopped) {
       Thread.currentThread().interrupt();
       return 0;
@@ -66,7 +81,11 @@ class RowSemantic {
   }
 
   static long readyEpoch(HttpHeaders headers,String scope,String cause) {
-    if (!headers.allValues("OUF-Ready-Profile").equals(List.of(CodelistPractice.PROFILE))
+    return readyEpoch(headers,scope,cause,CodelistPractice.PROFILE);
+  }
+
+  private static long readyEpoch(HttpHeaders headers,String scope,String cause,String profile) {
+    if (!headers.allValues("OUF-Ready-Profile").equals(List.of(profile))
         || !headers.allValues("OUF-Ready-Scope").equals(List.of(scope))
         || !headers.allValues("OUF-Ready-Cause").equals(List.of(cause))
         || headers.allValues("OUF-Ready-Epoch").size()!=1) return 0;
@@ -121,7 +140,16 @@ class RowSemantic {
   }
 
   Release catalog(String tenant) {
-    var response = exchange(tenant,READ,catalogUrl,null);
+    return release(exchange(tenant,READ,catalogUrl,null));
+  }
+
+  // The queued assessment already has a durable budget covering both calls.
+  Release readerCatalog(String tenant,boolean queued) {
+    java.util.function.Supplier<Release> call=()->release(exchange(tenant,READ,catalogUrl,null,()->{}));
+    return queued?call.get():recovery.fetch(tenant,SourceApiRecovery.CATALOG,READ,call);
+  }
+
+  private Release release(ObjectNode response) {
     if (codesEnabled() || response.has("extensions")) CodelistPractice.requireProfile(response);
     if (v2) require(response.size()==(response.has("extensions")?3:2) && response.path("generation").isTextual(),"ROW_RELEASE");
     return new Release(response.path("catalog"),response.path("generation"));
@@ -241,14 +269,14 @@ class RowSemantic {
       verify(token,tenant,capability,source(body).asText());
     if (mtls && "semantic".equals(owner)) {
       var jwt=verify(token,tenant,capability,beforeDispatch!=null || READ.equals(capability)?null:source(body).textValue());
-      if (beforeDispatch!=null) {
+      if (beforeDispatch!=null && !READ.equals(capability)) {
         var actor=it.comune.trieste.ouf.onboarding.api.IamSecurityConfiguration.verifiedPrincipal(
             jwt,gatewayAudience,"ouf_actor_type");
         grants.requireCsv(actor,source(body).textValue(),capability);
       }
     }
     var request=request(destination,token,body,owner,mtls);
-    if (beforeDispatch!=null && url.equals(assessUrl)) {
+    if (beforeDispatch!=null && (url.equals(assessUrl) || url.equals(catalogUrl))) {
       // The persisted CSV attempt already owns the budget and Retry-After.
       beforeDispatch.run();
       return send(request,mtls,false);

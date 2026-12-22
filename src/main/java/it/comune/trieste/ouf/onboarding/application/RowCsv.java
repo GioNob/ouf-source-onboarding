@@ -14,6 +14,17 @@ final class RowCsv {
   /** CSV cells are text. Derive statistics from the complete immutable file,
    * never from a preview or the caller's claimed profile. */
   static ObjectNode source(String id,JsonNode pin,String schemaVersion,String delimiter,byte[] bytes) {
+    return scan(id,pin,schemaVersion,delimiter,bytes,null);
+  }
+
+  static RowCsvReaderProofs prove(String id,JsonNode pin,String schemaVersion,String delimiter,byte[] bytes) {
+    var readers=new ArrayList<RowCsvReaderProofs.Column>();
+    var source=scan(id,pin,schemaVersion,delimiter,bytes,readers);
+    return RowCsvReaderProofs.build(source,readers);
+  }
+
+  private static ObjectNode scan(String id,JsonNode pin,String schemaVersion,String delimiter,byte[] bytes,
+                                 List<RowCsvReaderProofs.Column> readers) {
     require(bytes.length<=10485760 && Set.of(",",";").contains(delimiter),"CSV_DIALECT");
     var source=JSON.createObjectNode().put("sourceId",id).put("mode","CSV").put("schemaVersion",schemaVersion);
     source.set("unitProfileRef",pin);
@@ -27,18 +38,27 @@ final class RowCsv {
       try (var parser=format(projection).parse(new StringReader(text))) {
         var header=parser.getHeaderNames();
         require(!header.isEmpty() && header.size()<=ManagedFileLimits.MAX_COLUMNS,"CSV_HEADER");
+        if (readers!=null) {
+          require(header.size()<=512,"CSV_READER_LIMIT");
+          for (int i=0;i<header.size();i++) readers.add(new RowCsvReaderProofs.Column());
+        }
         projection.set("header",JSON.valueToTree(header));
         for (var field:header) {
           require(!field.isBlank() && field.length()<=ManagedFileLimits.MAX_COLUMN_NAME_CHARS &&
               counts.put(field,JSON.createObjectNode())==null,"CSV_HEADER");
         }
+        var packed=readers==null?null:new FrequencyBuffer(bytes.length,header.size());
         int rows=0;
         for (var row:parser) {
           if (empty(row,header.size(),text)) continue;
           require(++rows<=10000 && (long)rows*header.size()<=2_000_000,"CSV_COUNTS");
+          int ordinal=0;
           for (var field:header) {
             var value=row.get(field);
-            if (!value.isEmpty()) {
+            if (readers!=null) {
+              readers.get(ordinal++).accept(value);
+              packed.add(value);
+            } else if (!value.isEmpty()) {
               var freq=counts.get(field);
               freq.put(value,freq.path(value).asInt()+1);
             }
@@ -46,8 +66,9 @@ final class RowCsv {
         }
         require(rows>0,"CSV_COUNTS");
         var stats=observed.put("rowCount",rows).putObject("columns");
+        int index=0;
         for (var field:header) {
-          var freq=counts.get(field);
+          var freq=packed==null?counts.get(field):packed.frequencies(index++);
           int missing=rows;
           for (var count:freq) missing-=count.intValue();
           columns.putObject(field).put("type","string").put("description",field).put("nullable",missing>0);
@@ -60,6 +81,45 @@ final class RowCsv {
     source.put("schemaHash",SourceApiSchemaV2.fingerprint(schemaVersion,projection));
     RowSchema.V2.part("source",source);
     return source;
+  }
+
+  // Exact historical frequencies require the original lexemes. Bound the scratch
+  // space by the byte and cell ceilings instead of retaining a JSON entry per
+  // distinct cell across the entire table. Only one column is expanded at a time.
+  private static final class FrequencyBuffer {
+    private final byte[] data;
+    private final int[] ends;
+    private final int width;
+    private int cells;
+
+    FrequencyBuffer(int bytes,int width) {
+      this.width=width;
+      data=new byte[bytes];
+      // Each cell consumes at least one separator, terminator or byte of input
+      // (the header accounts for the last record without a line terminator).
+      ends=new int[1+Math.min(bytes,Math.min(2_000_000,10000*width))];
+    }
+
+    void add(String value) {
+      int pos=ends[cells];
+      if (!value.isEmpty()) {
+        byte[] raw=value.getBytes(StandardCharsets.UTF_8);
+        System.arraycopy(raw,0,data,pos,raw.length);
+        pos+=raw.length;
+      }
+      ends[++cells]=pos;
+    }
+
+    ObjectNode frequencies(int ordinal) {
+      var freq=JSON.createObjectNode();
+      for (int i=ordinal;i<cells;i+=width) {
+        int size=ends[i+1]-ends[i];
+        if (size==0) continue;
+        var value=new String(data,ends[i],size,StandardCharsets.UTF_8);
+        freq.put(value,freq.path(value).asInt()+1);
+      }
+      return freq;
+    }
   }
 
   private static CSVFormat format(JsonNode projection) {
@@ -168,6 +228,10 @@ final class RowCsv {
   }
 
   static Frozen freeze(JsonNode basis,byte[] bytes,ObjectNode warnings) {
+    return freeze(basis,bytes,warnings,false);
+  }
+
+  static Frozen freeze(JsonNode basis,byte[] bytes,ObjectNode warnings,boolean verifyReaders) {
     var src=basis.required("source");
     require(RowV2.is(basis) && "CSV".equals(src.path("mode").asText())
         && "table:0".equals(src.at("/unitProfileRef/unitRef").asText()),"VALUE_EVIDENCE_MISSING");
@@ -198,6 +262,11 @@ final class RowCsv {
         require(!columns.isEmpty() && parser.getHeaderNames().size()==counts.size()
             && JSON.valueToTree(parser.getHeaderNames()).equals(projection.required("header"))
             && counts.keySet().equals(new HashSet<>(parser.getHeaderNames())),"CSV_HEADER");
+        var readers=new LinkedHashMap<String,RowCsvReaderProofs.Column>();
+        if (verifyReaders) {
+          require(counts.size()<=512,"CSV_READER_LIMIT");
+          for (var field:parser.getHeaderNames()) readers.put(field,new RowCsvReaderProofs.Column());
+        }
         int rows=0;
         for (var row:parser) {
           if (empty(row,counts.size(),text)) continue;
@@ -206,6 +275,7 @@ final class RowCsv {
           var included=JSON.createObjectNode();
           for (var field:counts.keySet()) {
             var value=row.get(field);
+            if (verifyReaders) readers.get(field).accept(value);
             if (!value.isEmpty()) {
               var freq=counts.get(field);
               freq.put(value,freq.path(value).asInt()+1);
@@ -218,6 +288,7 @@ final class RowCsv {
           hashes.add(hash(included));
         }
         require(rows==observed.required("rowCount").asLong(),"CSV_COUNTS");
+        if (verifyReaders) RowDraft.readers(basis,RowCsvReaderProofs.build((ObjectNode)src,List.copyOf(readers.values())));
         for (var field:counts.keySet()) {
           var freq=counts.get(field);
           if (warnings!=null) {

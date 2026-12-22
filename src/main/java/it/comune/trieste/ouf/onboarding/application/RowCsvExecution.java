@@ -327,7 +327,9 @@ final class RowCsvExecution {
     var rows=db.sql("""
         with pending as (
           select x.practice_id from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
-          where p.tenant_id=:t and incident is null and (phase in (:workers) or phase in ('INSTALLED','EXECUTING') and
+          where p.tenant_id=:t and (:typed or not exists
+              (select from ouf_onboarding.csv_reader_proofs rp where rp.practice_id=p.practice_id))
+            and incident is null and (phase in (:workers) or phase in ('INSTALLED','EXECUTING') and
               (reissue is not null or proof_generation=0 and started_at+interval '24 hours'<=clock_timestamp()
                 or (facts::jsonb->>'expiresAt')::timestamptz<=clock_timestamp()
                 or (proofs::jsonb#>>'{items,0,expiresAt}')::timestamptz<=clock_timestamp()
@@ -337,10 +339,13 @@ final class RowCsvExecution {
           order by next_at,x.practice_id limit 1 for update of x skip locked
         )
         update ouf_onboarding.csv_execution x set fence=gen_random_uuid(),attempts=least(128,attempts+1),
+          reader_claim=case when :typed and exists (
+            select from ouf_onboarding.csv_reader_proofs rp where rp.practice_id=x.practice_id
+          ) then gen_random_uuid() else x.reader_claim end,
           lease_until=clock_timestamp()+interval '90 seconds'
         from pending k,ouf_onboarding.csv_practice p where k.practice_id=x.practice_id and p.practice_id=k.practice_id
         returning x.*,p.source_id,p.staging_ref,p.tenant_id
-        """).param("t",tenant).param("workers",RowCsvFlow.workers()).query().listOfRows();
+        """).param("t",tenant).param("typed",practice!=null && practice.typedEnabled()).param("workers",RowCsvFlow.workers()).query().listOfRows();
     if(rows.isEmpty()) return;
     var r=rows.getFirst();
     var w=new Work((UUID)r.get("practice_id"),(UUID)r.get("publication_id"),(UUID)r.get("fence"),
@@ -723,8 +728,11 @@ final class RowCsvExecution {
           """).param("p",w.id).param("s",w.source).query().singleRow();
       var model=doc(row,"model");
       var pin=doc(row,"document");
+      if (pin.has("typedColumns"))
+        RowRetry.same(practice.typedEnabled() && RowCsvReaderBinding.present(model),"CSV_INCOMPATIBLE");
       var terms=doc(row,"term_configuration");
-      RowRetry.same(semantic.catalog(tenant).matches(pin),"VOCABULARY");
+      var release=pin.has("typedColumns")?semantic.readerCatalog(tenant,false):semantic.catalog(tenant);
+      RowRetry.same(release.matches(pin),"VOCABULARY");
       RowRetry.same(tenant.equals(text(model,"tenant"))
           && w.source.equals(model.at("/source/sourceId").asText()),"CSV_DRIFT");
       var cfg=JSON.createObjectNode().put("batchId",row.get("batch_id").toString()).put("receiptRef",row.get("receipt_id").toString());
@@ -735,7 +743,7 @@ final class RowCsvExecution {
       var approved=new RowCsvCompiler.Approval(w.id,(UUID)w.row.get("challenge_id"),(UUID)row.get("decision_id"),
           hash(cfg),((Number)row.get("config_revision")).intValue(),model,doc(row,"manifest"),terms,
           text(pin,"generation"),(String)w.row.get("staging_ref"),((java.sql.Timestamp)row.get("started_at")).toInstant(),
-          practice.environment(),practice.policy());
+          practice.environment(),practice.policy(),pin.at("/typedColumns/proofHash").textValue());
       require(current(w) && route.binding().equals(transport.csvProfile(tenant,w.source).binding()),"CSV_FENCE");
       transport.requirePreparation(tenant,w.source);
       var raw=storage.getObject().get(approved.staging());

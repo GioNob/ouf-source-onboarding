@@ -25,9 +25,19 @@ public class SourceApiRecovery {
   private static final Duration MAX_CALL=Duration.ofSeconds(60);
   record Lease(UUID id,long generation,UUID fence,long dispatchUntil,DomainFailure failure) {}
   private static final String CSV="csv-assessment-v1";
+  static final String TYPED="csv-reader-assessment-v1", CATALOG="csv-reader-catalog-v1";
+
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.csv-reader-proofs-v1:false}")
+  private boolean typedEnabled;
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.codelist-v1-enabled:false}")
+  private boolean reduced;
+
+  private static boolean typed(String binding) {
+    return TYPED.equals(binding) || CATALOG.equals(binding);
+  }
   // A queued attempt includes the catalog read and the assessment, each bounded by MAX_CALL.
   private static Duration allowance(Map<String,Object> row) {
-    return CSV.equals(row.get("binding_ref"))?MAX_CALL.multipliedBy(2):MAX_CALL;
+    return CSV.equals(row.get("binding_ref")) || TYPED.equals(row.get("binding_ref"))?MAX_CALL.multipliedBy(2):MAX_CALL;
   }
 
   // Repeatable calls between services, and the verification of a committed proposal. When it ends a new one opens
@@ -43,26 +53,29 @@ public class SourceApiRecovery {
   // A probe is independent of the suspended command. No source or activation authority is replayed.
   // Reserve the next probe before I/O, then fence a new session on the observed generation.
   void probe(String tenant,String binding,java.util.function.ToLongBiFunction<String,String> ready) {
+    boolean readers=typed(binding);
     var due=db.sql("""
         with selected as (
           select incident_id from ouf_onboarding.api_fetch_recovery
           where tenant_id=:tenant and binding_ref=:binding and paused
-            and last_code in ('SOURCE_UNAVAILABLE','SOURCE_RATE_LIMITED') and retry_at<=clock_timestamp()
+            and (last_code in ('SOURCE_UNAVAILABLE','SOURCE_RATE_LIMITED')
+              or (:readers and last_code='CATALOG_UNAVAILABLE')) and retry_at<=clock_timestamp()
           order by retry_at,incident_id limit 32 for update skip locked
         )
-        update ouf_onboarding.api_fetch_recovery r set retry_at=clock_timestamp()+interval '15 minutes',fence=:f
+        update ouf_onboarding.api_fetch_recovery r set retry_at=clock_timestamp()+
+          case when :readers then interval '1 hour' else interval '15 minutes' end,fence=:f
         from selected s where r.incident_id=s.incident_id returning r.incident_id,r.generation,r.fence,r.resource_key,r.last_code,r.ready_epoch
         """)
-        .param("tenant",tenant).param("binding",binding).param("f",UUID.randomUUID()).query().listOfRows();
+        .param("readers",readers).param("tenant",tenant).param("binding",binding).param("f",UUID.randomUUID()).query().listOfRows();
     for (var row:due) {
       long epoch=ready.applyAsLong((String)row.get("resource_key"),(String)row.get("last_code"));
-      if (epoch<=(long)row.get("ready_epoch")) continue;
-      // One confirmation read per observed recovery. Exhausted sessions remain immutable.
+      if (epoch<=0 || !readers && epoch<=(long)row.get("ready_epoch")) continue;
+      // D-174 requires a fresh successful probe, even if the dependency did not restart.
       db.sql("update "+TABLE+" set generation=generation+1,started_at=clock_timestamp(),"+
-        "deadline=clock_timestamp()+interval '24 hours',attempts=0,maximum_attempts=1,maximum_seconds=86400,ready_epoch=:epoch,"+
+        "deadline=clock_timestamp()+interval '24 hours',attempts=0,maximum_attempts=:limit,maximum_seconds=86400,ready_epoch=:epoch,"+
         "actor=null,reason='AUTOMATIC',decision_ref=null,paused=false,fence=null,retry_at=clock_timestamp()"+
-        ID+" and paused and generation=:g and fence=:f and ready_epoch<:epoch")
-        .param("epoch",epoch)
+        ID+" and paused and generation=:g and fence=:f and (:readers or ready_epoch<:epoch)")
+        .param("epoch",epoch).param("readers",readers).param("limit",readers?128:1)
         .param("id",row.get("incident_id")).param("g",row.get("generation")).param("f",row.get("fence")).update();
     }
   }
@@ -91,9 +104,11 @@ public class SourceApiRecovery {
   }
 
   Map<String,Object> queueAssessment(String tenant,UUID practice,int revision) {
+    boolean readers=db.sql("select exists(select from ouf_onboarding.csv_reader_proofs where practice_id=:p)")
+        .param("p",practice).query(Boolean.class).single();
     return db.sql("insert into "+TABLE+"(tenant_id,binding_ref,resource_key,deadline,retry_at) "+
         "values(:t,:b,:r,clock_timestamp()+interval '24 hours',clock_timestamp()) returning *")
-        .param("t",tenant).param("b",CSV).param("r",practice+":"+revision).query().singleRow();
+        .param("t",tenant).param("b",readers?TYPED:CSV).param("r",practice+":"+revision).query().singleRow();
   }
 
   // A revision that still has to be verified: not answered, not replaced, its source still enabled.
@@ -116,8 +131,8 @@ public class SourceApiRecovery {
   Optional<Waiting> waiting(String tenant,UUID practice,int revision) {
     return db.sql("select r.last_code,least(r.started_at,(select min(s.started_at) from ouf_onboarding.api_fetch_session s "+
         "where s.incident_id=r.incident_id)),greatest(r.retry_at,clock_timestamp()) from "+TABLE+" r "+
-        "where r.tenant_id=:t and r.binding_ref=:b and r.resource_key=:r and r.last_code is not null")
-        .param("t",tenant).param("b",CSV).param("r",practice+":"+revision).query((r,n)->new Waiting(r.getString(1),
+        "where r.tenant_id=:t and r.binding_ref in (:b) and r.resource_key=:r and r.last_code is not null")
+        .param("t",tenant).param("b",List.of(CSV,TYPED)).param("r",practice+":"+revision).query((r,n)->new Waiting(r.getString(1),
             r.getTimestamp(2).toInstant(),r.getTimestamp(3).toInstant())).optional();
   }
 
@@ -125,13 +140,14 @@ public class SourceApiRecovery {
     // The previous version forgot a verification at its first unexpected answer. Nothing else would resume it.
     db.sql("insert into "+TABLE+"(tenant_id,binding_ref,resource_key,deadline,retry_at) "+
         "select p.tenant_id,:b,p.practice_id||':'||t.revision,clock_timestamp()+interval '24 hours',clock_timestamp() "+OPEN+
+        " and not exists(select from ouf_onboarding.csv_reader_proofs rp where rp.practice_id=p.practice_id) "+
         " and not exists(select from "+TABLE+" r where (r.tenant_id,r.binding_ref,r.resource_key)="+
         "(p.tenant_id,:b,p.practice_id||':'||t.revision)) on conflict do nothing").param("b",CSV).param("t",tenant).update();
     return tx.execute(status->{
-      var rows=db.sql("select * from "+TABLE+" where binding_ref=:b "+
+      var rows=db.sql("select * from "+TABLE+" where (binding_ref=:b or (:enabled and binding_ref=:typed and not paused)) "+
           "and tenant_id=:t and retry_at<=clock_timestamp() "+
           "order by retry_at,incident_id limit 1 for update skip locked")
-          .param("b",CSV).param("t",tenant).query().listOfRows();
+          .param("enabled",typedEnabled && !reduced).param("typed",TYPED).param("b",CSV).param("t",tenant).query().listOfRows();
       if (rows.isEmpty()) return null;
       var row=rows.getFirst();
       var key=row.get("resource_key").toString().split(":");
@@ -152,8 +168,8 @@ public class SourceApiRecovery {
   // An old worker may still return, but its fence can no longer settle any work.
   void received(String tenant,UUID practice,int revision) {
     var rows=db.sql("select incident_id,generation,paused from "+TABLE+
-        " where tenant_id=:t and binding_ref=:b and resource_key=:r for update")
-        .param("t",tenant).param("b",CSV).param("r",practice+":"+revision).query().listOfRows();
+        " where tenant_id=:t and binding_ref in (:b) and resource_key=:r for update")
+        .param("t",tenant).param("b",List.of(CSV,TYPED)).param("r",practice+":"+revision).query().listOfRows();
     if (rows.isEmpty()) return;
     var row=rows.getFirst();
     var id=(UUID)row.get("incident_id");
@@ -185,6 +201,21 @@ public class SourceApiRecovery {
     this.db=db; this.tx=tx; this.policy=policy;
   }
 
+  void blockReader(Lease lease) {
+    tx.executeWithoutResult(status->{
+      if (db.sql("update "+TABLE+" set last_code='SOURCE_RESPONSE_INVALID',fence=null"+ID+
+          " and fence=:f and generation=:g and binding_ref in (:b)")
+          .param("id",lease.id()).param("g",lease.generation()).param("f",lease.fence())
+          .param("b",List.of(TYPED,CATALOG)).update()==1) {
+        db.sql("insert into ouf_onboarding.api_fetch_incident(incident_id,tenant_id,binding_ref,resource_key) "+
+            "select incident_id,tenant_id,binding_ref,resource_key from "+TABLE+ID+" on conflict(incident_id) do nothing")
+            .param("id",lease.id()).update();
+        archive(lease.id(),"PERMANENT_FAILURE");
+        db.sql("update "+TABLE+" set paused=true"+ID).param("id",lease.id()).update();
+      }
+    });
+  }
+
   <T> T fetch(String tenant,String binding,String resource,Supplier<T> call) {
     var scope=Map.of("t",tenant,"b",binding,"r",resource);
     Lease lease=tx.execute(status -> admit(scope));
@@ -196,6 +227,10 @@ public class SourceApiRecovery {
     T result;
     try { result=call.get(); }
     catch (SourceApiFetchPort.Failure failure) {
+      if (typed(binding) && !failure.transientFailure()) {
+        blockReader(lease);
+        throw failure;
+      }
       Duration retryAfter = failure.transientFailure() ? Objects.requireNonNullElse(failure.retryAfter(), Duration.ZERO) : null;
       var state=tx.execute(status -> finish(lease,failure.code(),retryAfter,false));
       if (state!=null) throw state;
@@ -203,6 +238,9 @@ public class SourceApiRecovery {
     } catch (SourceApiSchema.Unreadable failure) {
       var state=tx.execute(status -> finish(lease,SourceApiSchema.Unreadable.CODE,null,false));
       if (state!=null) throw state;
+      throw failure;
+    } catch (RuntimeException failure) {
+      if (typed(binding)) blockReader(lease);
       throw failure;
     }
     var state=tx.execute(status -> finish(lease,null,null,false));
@@ -237,7 +275,8 @@ public class SourceApiRecovery {
         var previous=new SourceApiFetchPort.Failure(code,null);
         if (!previous.transientFailure()) throw previous;
       }
-      error=preliminary(row)?waiting(deadline,now,retry.isAfter(now)?retry:now.plusSeconds(60)):exhausted(id,generation);
+      error=preliminary(row) || typed((String)row.get("binding_ref"))
+          ?waiting(deadline,now,retry.isAfter(now)?retry:now.plusSeconds(60)):exhausted(id,generation);
     }
     else if ((automatic || now.isBefore(deadline)) && now.isBefore(retry) && row.get("fence")!=null)
       error=waiting(deadline,now,retry.isBefore(deadline)?retry:deadline);
@@ -300,7 +339,10 @@ public class SourceApiRecovery {
     archive(id,"EXHAUSTED");
     var binding=db.sql("update "+TABLE+" set paused=true,retry_at=case when fence is null then retry_at else clock_timestamp() end,"+
         "fence=null"+ID+" returning binding_ref").param("id",id).query(String.class).single();
-    if (binding.startsWith("codelist-v1:"))
+    if (typed(binding))
+      db.sql("update "+TABLE+" set retry_at=greatest(retry_at,clock_timestamp()+interval '1 hour')"+ID)
+          .param("id",id).update();
+    if (typed(binding) || binding.startsWith("codelist-v1:"))
       return new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_SOURCE_UNAVAILABLE",
           "Verifica sospesa in attesa della dipendenza",Map.of("retryable",true,"retryAfter",60));
     return exhausted(id,generation);
@@ -319,6 +361,7 @@ public class SourceApiRecovery {
           .param("id",id).param("t",p.tenantId()).query().listOfRows();
       if (rows.isEmpty()) throw denied();
       var row=rows.getFirst();
+      if (typed((String)row.get("binding_ref"))) throw denied();
       var resource=new ResourceContext("binding",(String)row.get("binding_ref"),p.tenantId(),null,
           Map.of("incidentId",id.toString(),"resourceKey",row.get("resource_key").toString()));
       // Serialize concurrent decisions with the worker. A completed worker has archived the receipt.

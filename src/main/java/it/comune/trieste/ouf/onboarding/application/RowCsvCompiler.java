@@ -11,7 +11,14 @@ import java.nio.charset.StandardCharsets;
 final class RowCsvCompiler {
   record Approval(UUID practice,UUID challenge,UUID decision,String configurationHash,int revision,
                   ObjectNode model,ObjectNode manifest,ObjectNode terms,String generation,
-                  String staging,Instant time,String environment,String policy) {}
+                  String staging,Instant time,String environment,String policy,String proofHash) {
+    Approval(UUID practice,UUID challenge,UUID decision,String configurationHash,int revision,
+             ObjectNode model,ObjectNode manifest,ObjectNode terms,String generation,
+             String staging,Instant time,String environment,String policy) {
+      this(practice,challenge,decision,configurationHash,revision,model,manifest,terms,generation,
+          staging,time,environment,policy,null);
+    }
+  }
 
   static ObjectNode compile(PublishedBundleCompiler compiler,Approval a,byte[] raw) {
     return compile(compiler,a,raw,false);
@@ -23,7 +30,11 @@ final class RowCsvCompiler {
     var src=model.required("source");
     var id=src.required("sourceId").asText();
     var plan=model.required("plan");
-    var frozen=RowCsv.freeze(model,raw);
+    if (a.proofHash()!=null) {
+      var marker=RowModel.index(model.path("evidence"),"id").get(RowCsvReaderBinding.MARKER);
+      require(marker!=null && a.proofHash().equals(marker.path("detail").textValue()),RowCsvReaderProofs.MISMATCH);
+    }
+    var frozen=RowCsv.freeze(model,raw,null,a.proofHash()!=null);
     RowCsv.keys(model,frozen.columns(),local);
     var asset=frozen.asset();
     String receipt="ths:row-model:"+a.decision;

@@ -48,6 +48,18 @@ public class RowCsvPractice {
   @Value("${ouf.onboarding.row-model.csv-page-rows:512}") private int pageRows;
   @Value("${ouf.onboarding.row-model.csv-page-bytes:2097152}") private int pageBytes;
   @Value("${ouf.onboarding.row-model.csv-local-key-enabled:false}") private boolean localKey;
+  @Value("${ouf.onboarding.row-model.csv-reader-proofs-v1:false}") private boolean readerProofs;
+
+  boolean typedEnabled() { return readerProofs && !semantic.codesEnabled(); }
+
+  public static boolean readerError(String code) {
+    return code!=null && RowCsvReaderProofs.ERRORS.contains(code);
+  }
+
+  private String practicePolicy(boolean typed) {
+    var base=policyDigest();
+    return typed?hash(JSON.createArrayNode().add(base).add(RowCsvReaderProofs.CONTRACT)):base;
+  }
   boolean localKeyEnabled() { return localKey && columnAccess; }
   @Value("${ouf.onboarding.row-model.csv-column-access-v1:false}") private boolean columnAccess;
   @Value("${ouf.onboarding.row-model.csv-schema-version:}") private String schema;
@@ -126,7 +138,7 @@ public class RowCsvPractice {
                       ObjectNode pin,int version,Phase phase,int revision,String batch,UUID analysis,
                       ObjectNode basis,String digest,UUID receipt,ObjectNode model,UUID challenge,
                       ObjectNode terms,String challengeStatus,Instant expiresAt,boolean expired,String correction,
-                      boolean eligible,ObjectNode warnings,ObjectNode termWait) {
+                      boolean eligible,ObjectNode warnings,ObjectNode termWait,RowCsvReaderProofs proofs) {
     String sourceId() { return source.get("sourceId").textValue(); }
     int pinVersion() { return pin==null?0:pin.get("version").intValue(); }
     SourceUnitProfiles.Reference unit() { return SourceUnitProfiles.Reference.parse(source.get("unitProfileRef")); }
@@ -140,12 +152,26 @@ public class RowCsvPractice {
         .param("p",practice).query(Boolean.class).single();
   }
 
+  private RowCsvReaderProofs restore(java.sql.ResultSet row) throws java.sql.SQLException {
+    if (row.getString("full_document")==null) return null;
+    require(typedEnabled(),RowCsvReaderProofs.DISABLED);
+    var proofs=RowCsvReaderProofs.project(document(row.getString("source_document")),document(row.getString("full_document")));
+    require(hash(proofs.full()).equals(row.getString("full_hash"))
+        && proofs.transport().equals(document(row.getString("transport")))
+        && hash(proofs.transport()).equals(row.getString("proof_hash")),RowCsvReaderProofs.MISMATCH);
+    if (row.getString("document")!=null)
+      require(hash(document(row.getString("document"))).equals(row.getString("reader_pin_hash")),RowCsvReaderProofs.MISMATCH);
+    return proofs;
+  }
+
   private Head head(String tenant,UUID practice,boolean lock) {
     var h=db.sql("""
         select p.*,t.version,t.phase,t.revision,t.correction,k.document,b.batch_id,b.analysis_id,r.basis,r.evidence_hash,
                c.receipt_id,c.model,w.challenge_id,w.term_configuration,q.status challenge_status,q.expires_at,
-               r.personal_warnings,q.expires_at<=clock_timestamp() expired,q.csv_term_wait
+               r.personal_warnings,q.expires_at<=clock_timestamp() expired,q.csv_term_wait,
+               rp.full_document,rp.full_hash,rp.transport,rp.proof_hash,k.reader_pin_hash
           from ouf_onboarding.csv_practice p
+          left join ouf_onboarding.csv_reader_proofs rp on rp.practice_id=p.practice_id
           join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id and v.source_id=p.source_id
           join ouf_onboarding.source s on s.source_id=p.source_id and s.status<>'DISABLED'
             and s.owner_ref=p.subject_id and s.source_kind='INTERNAL_MANAGED' and s.acquisition_mode='MANAGED'
@@ -167,9 +193,10 @@ public class RowCsvPractice {
             order by review_version desc limit 1
           ) w on true
           left join ouf_onboarding.approval_challenge q on q.challenge_id=w.challenge_id
-          where p.practice_id=:p and p.tenant_id=:t and (v.state='DRAFT' or (v.state in ('ACTIVE','REVOKED') and t.phase='APPROVED')) and p.policy_hash=:policy
+          where p.practice_id=:p and p.tenant_id=:t and (v.state='DRAFT' or (v.state in ('ACTIVE','REVOKED') and t.phase='APPROVED'))
+            and p.policy_hash=case when rp.practice_id is null then :policy else :typed end
         """+(lock?" for update of v for share of s,a":""))
-        .param("p",practice).param("t",tenant).param("policy",policyDigest()).query((r,i)->new Head(practice,tenant,
+        .param("p",practice).param("t",tenant).param("policy",policyDigest()).param("typed",practicePolicy(true)).query((r,i)->new Head(practice,tenant,
             r.getString("issuer"),r.getString("subject_id"),r.getObject("asset_id",UUID.class),r.getString("staging_ref"),
             document(r.getString("source_document")),document(r.getString("document")),r.getInt("version"),
             Phase.valueOf(r.getString("phase")),r.getInt("revision"),r.getString("batch_id"),r.getObject("analysis_id",UUID.class),
@@ -177,7 +204,9 @@ public class RowCsvPractice {
             document(r.getString("model")),r.getObject("challenge_id",UUID.class),document(r.getString("term_configuration")),
             r.getString("challenge_status"),r.getObject("expires_at",OffsetDateTime.class)==null?null:r.getTimestamp("expires_at").toInstant(),
             r.getBoolean("expired"),r.getString("correction"),r.getBoolean("column_access_enabled"),
-            document(r.getString("personal_warnings")),document(r.getString("csv_term_wait")))).optional().orElseThrow(RowModelArchive::stale);
+            document(r.getString("personal_warnings")),document(r.getString("csv_term_wait")),restore(r))).optional().orElseThrow(RowModelArchive::stale);
+    if (h.pin()!=null && (h.proofs()!=null || h.pin().has("typedColumns")))
+      require(h.proofs()!=null && h.proofs().marker().equals(h.pin().get("typedColumns")),RowCsvReaderProofs.MISMATCH);
     if (RowLocalKey.present(h.basis()) && (!localKeyEnabled() || !h.eligible())) throw stale();
     files.resolve(h.asset(),null,null,h.unit(),tenant,h.subject());
     files.requireTenantOwner(h.asset(),tenant,h.subject());
@@ -235,13 +264,20 @@ public class RowCsvPractice {
     require(release.generation().isTextual(),"ROW_GENERATION");
     pin.set("catalog",release.catalog());
     pin.set("generation",release.generation());
-    db.sql("insert into ouf_onboarding.csv_pin(practice_id,version,document) values(:p,:v,:k)")
-        .param("p",practice).param("v",pin.get("version").intValue()).param("k",canonical(pin)).update();
+    boolean typed=pin.has("typedColumns");
+    if (typed) RowCsvReaderProofs.bounded(technicalPin(pin,true),65536);
+    db.sql("insert into ouf_onboarding.csv_pin(practice_id,version,document,reader_pin_hash) values(:p,:v,:k,:hash)")
+        .param("p",practice).param("v",pin.get("version").intValue()).param("k",canonical(pin))
+        .param("hash",typed?hash(pin):null,java.sql.Types.VARCHAR).update();
+  }
+
+  private RowSemantic.Release catalog(Head h) {
+    return h.proofs()==null?semantic.catalog(h.tenant()):semantic.readerCatalog(h.tenant(),false);
   }
 
   private void live(Head h) {
     if (h.pin()==null) throw stale();
-    var release=semantic.catalog(h.tenant());
+    var release=catalog(h);
     if (!release.matches(h.pin()) && (h.phase()!=Phase.IN_REVIEW || !reviewBindingsMatch(h,release))) throw stale();
   }
 
@@ -271,7 +307,11 @@ public class RowCsvPractice {
   public Map<String,Object> open(PrincipalContext p,JsonNode args,String correlation) {
     delegated(p);
     authorize(p,CREATE,null,"COMMAND");
-    require(RowV2.is(args) && args.size()==4,"ROW_ARGUMENTS");
+    boolean typed=args.has("readerProofsContract");
+    require(RowV2.is(args) && args.size()==(typed?5:4),"ROW_ARGUMENTS");
+    if (typed) require(args.has("assetId") && args.has("commandKey") && args.has("unitProfileRef"),"ROW_ARGUMENTS");
+    if (typed) require(typedEnabled() && RowCsvReaderProofs.CONTRACT.equals(args.path("readerProofsContract").textValue()),
+        RowCsvReaderProofs.DISABLED);
     var key=uuid(args.path("commandKey"));
     var asset=uuid(args.path("assetId"));
     var ref=SourceUnitProfiles.Reference.parse(args.path("unitProfileRef"));
@@ -279,7 +319,7 @@ public class RowCsvPractice {
     String digest=hash(args),tenant=p.tenantId(),subject=p.subjectId();
     var prior=replay(p,key,digest);
     if (prior!=null) return finishOpening(p,prior);
-    String policyHash=policyDigest();
+    String policyHash=practicePolicy(typed);
     files.resolve(asset,null,null,ref,tenant,subject);
     files.requireTenantOwner(asset,tenant,subject);
     var file=files.asset(asset);
@@ -292,7 +332,10 @@ public class RowCsvPractice {
     for (var field:ManagedReviewSnapshot.list(profile.get("inferred_schema")))
       headers.add((String)ManagedReviewSnapshot.object(field).get("name"));
     require(bytes.length<=maxBytes,"CSV_COUNTS");
-    var source=RowCsv.source(sourceId,args.get("unitProfileRef"),schema,Objects.toString(metadata.get("delimiter"),""),bytes);
+    var delimiter=Objects.toString(metadata.get("delimiter"),"");
+    var proofs=typed?RowCsv.prove(sourceId,args.get("unitProfileRef"),schema,delimiter,bytes):null;
+    var source=typed?proofs.source():RowCsv.source(sourceId,args.get("unitProfileRef"),schema,delimiter,bytes);
+    if (typed) proofs.envelope();
     require(headers.equals(source.at("/projection/header")),"ROW_PROFILE_DRIFT");
     long rows=source.at("/observed/rowCount").longValue();
     require(rows>0 && rows<=maxRows && rows*headers.size()<=maxCells,"CSV_COUNTS");
@@ -321,6 +364,12 @@ public class RowCsvPractice {
           """).param("p",practice).param("t",tenant).param("i",p.issuer()).param("s",subject).param("source",sourceId)
           .param("a",asset).param("profile",ref.profileId()).param("staging",staging).param("doc",canonical(source))
           .param("policy",policyHash).param("key",key).param("hash",digest).param("eligible",columnAccess).update();
+      if (typed) db.sql("""
+          insert into ouf_onboarding.csv_reader_proofs(practice_id,contract,full_document,full_hash,transport,proof_hash)
+          values(:id,:contract,:full,:digest,:transport,:proof)
+          """).param("id",practice).param("contract",RowCsvReaderProofs.CONTRACT)
+          .param("full",canonical(proofs.full())).param("digest",hash(proofs.full()))
+          .param("transport",canonical(proofs.transport())).param("proof",hash(proofs.transport())).update();
       db.sql("insert into ouf_onboarding.csv_catalog_epoch(tenant_id) values(:t) on conflict do nothing")
           .param("t",tenant).update();
       advance(practice,null,Phase.DRAFT);
@@ -334,7 +383,7 @@ public class RowCsvPractice {
   private Map<String,Object> finishOpening(PrincipalContext actor,Head draft) {
     if (draft.pin()!=null) return opened(draft);
     long epoch=catalogEpoch(draft.tenant(),false);
-    var release=semantic.catalog(draft.tenant());
+    var release=catalog(draft);
     return tx.execute(status->{
       // Take the lock before the join so a waiting opener sees the committed pin
       // even when installing it did not increment the native draft version.
@@ -354,6 +403,7 @@ public class RowCsvPractice {
           .put("assetId",asset.toString()).put("profileHash",hash(source)).put("fileHash",source.at("/observed/fileHash").asText())
           .put("version",1).put("state","ACTIVE").put("eligibleFrom",since);
       pin.set("unitProfileRef",source.get("unitProfileRef"));
+      if (current.proofs()!=null) pin.set("typedColumns",current.proofs().marker());
       pin.set("contracts",JSON.valueToTree(RowV2.CONTRACTS));
       if (semantic.codesEnabled()) {
         CodelistPractice.negotiate(pin);
@@ -415,6 +465,11 @@ public class RowCsvPractice {
   public ObjectNode pin(PrincipalContext actor,Supplier<PrincipalContext> owner,UUID profile,int version) {
     var h=frozen(actor,owner,profile,version);
     var pin=technicalPin(h.pin(),h.eligible());
+    if (h.proofs()!=null) {
+      boolean compact=Objects.equals(mcp,actor.servicePrincipalId());
+      if (!compact) pin.set("readerProofs",h.proofs().transport());
+      return RowCsvReaderProofs.bounded(pin,compact?65536:MAX_BYTES);
+    }
     if (semantic.codesEnabled() && Objects.equals(mcp,actor.servicePrincipalId()))
       pin.remove(List.of("fileHash","observedDate","sharedLists","points"));
     return pin;
@@ -422,7 +477,9 @@ public class RowCsvPractice {
 
   public ObjectNode source(PrincipalContext actor,Supplier<PrincipalContext> owner,UUID profile,int version) {
     if (mcp.isBlank() || !mcp.equals(actor.servicePrincipalId())) throw new SecurityException();
-    var source=frozen(actor,owner,profile,version).source();
+    var current=frozen(actor,owner,profile,version);
+    if (current.proofs()!=null) return current.proofs().envelope();
+    var source=current.source();
     return semantic.codesEnabled() ? (ObjectNode)CodelistChatProjection.source(source) : source;
   }
 
@@ -597,6 +654,7 @@ public class RowCsvPractice {
     ObjectNode basis;
     try {
       basis=RowDraft.first(scope.analysisId(),h.pin(),h.source(),proposed,prior,enabled);
+      if (h.proofs()!=null) RowDraft.readers(basis,h.proofs());
     } catch (IllegalArgumentException invalid) {
       if (local && Set.of(RowLocalKey.INVALID,RowLocalKey.USAGE,"CSV_RECORD_PROPERTY_REQUIRED")
           .contains(String.valueOf(invalid.getMessage()))) throw new InvalidPlan(invalid.getMessage());
@@ -707,10 +765,11 @@ public class RowCsvPractice {
     if (error instanceof CatalogChanged changed) return revise(h,changed,CHANGED);
     if (error instanceof SourceApiFetchPort.Failure f && "SOURCE_REQUEST_REJECTED".equals(f.code())) {
       long epoch=catalogEpoch(h.tenant(),false);
-      var release=semantic.catalog(h.tenant());
+      var release=catalog(h);
       return release.matches(h.pin())?revise(h,null,CONFLICT):revise(h,new CatalogChanged(release,epoch),CHANGED);
     }
-    return (RowRetry.definitive(error) || error instanceof IllegalArgumentException && "ROW_SIZE".equals(error.getMessage()))
+    return (RowRetry.definitive(error) || error instanceof IllegalArgumentException &&
+        ("ROW_SIZE".equals(error.getMessage()) || RowCsvReaderProofs.ERRORS.contains(String.valueOf(error.getMessage()))))
         && revise(h,null,UNUSABLE);
   }
 
@@ -726,7 +785,7 @@ public class RowCsvPractice {
     return true;
   }
 
-  private Map<String,Object> stopped(SourceApiRecovery.Assessment work,RuntimeException error) {
+  private Map<String,Object> stopped(SourceApiRecovery.Assessment work,RuntimeException error,String dependency) {
     if (!recovery.open(work)) { // Answered, replaced or closed in the meantime.
       recovery.settle(work,null,false);
       var h=head(work.tenant(),work.practice(),false);
@@ -741,6 +800,16 @@ public class RowCsvPractice {
       recovery.settle(work,null,true);
       throw stale();
     }
+    if (dependency!=null) {
+      var delay=retryDelay(error);
+      if (delay==null || error instanceof SecurityException || "ACCESS".equals(RowRetry.reason(error))
+          || error instanceof SourceApiFetchPort.Failure f && !f.transientFailure()) {
+        recovery.blockReader(work.lease());
+        throw error;
+      }
+      recovery.settle(work,delay,dependency,false);
+      return result(head(work.tenant(),work.practice(),false));
+    }
     var asked=Objects.requireNonNullElse(retryDelay(error),Duration.ZERO);
     if (asked.compareTo(Duration.ofDays(1))>0) asked=Duration.ofDays(1);
     recovery.settle(work,asked,"ACCESS".equals(RowRetry.reason(error))?"SOURCE_ADMISSION_DENIED":"SOURCE_UNAVAILABLE",false);
@@ -754,8 +823,10 @@ public class RowCsvPractice {
     RuntimeException failure=null;
     Head recorded;
     int requestVersion;
+    String dependency=null;
     try {
       var h=head(work.tenant(),work.practice(),false);
+      if (h.proofs()!=null) dependency="CATALOG_UNAVAILABLE";
       requestVersion=h.version();
       if (h.revision()!=work.revision() || h.phase()==Phase.STALE) throw stale();
       if (h.receipt()!=null || h.phase()!=Phase.VERIFYING) {
@@ -766,7 +837,8 @@ public class RowCsvPractice {
         throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
       mandate(h,h.batch());
       long epoch=catalogEpoch(h.tenant(),false);
-      var release=semantic.catalog(h.tenant());
+      var release=h.proofs()==null?semantic.catalog(h.tenant()):semantic.readerCatalog(h.tenant(),true);
+      if (h.proofs()!=null) dependency="SOURCE_UNAVAILABLE";
       if (!release.matches(h.pin())) throw new CatalogChanged(release,epoch);
       var request=JSON.createObjectNode().put("practiceRef",h.id().toString()).put("analysisId",h.analysis().toString())
           .put("expectedVersion",h.version());
@@ -787,7 +859,7 @@ public class RowCsvPractice {
         throw stale();
       }
     } catch (RuntimeException error) {
-      return stopped(work,error);
+      return stopped(work,error,dependency);
     }
     if (reply!=null) require(reply.size()==3 && reply.path("version").isInt()
         && reply.get("version").intValue()==(recorded.warnings()==null?recorded.version():requestVersion+1)
@@ -856,7 +928,9 @@ public class RowCsvPractice {
       });
     var model=body.required("model");
     require(model.isObject() && !model.path("result").has("approval") && RowDraft.basis(model).equals(h.basis())
-        && h.pin().get("generation").equals(body.get("generation")),"ROW_PENDING_BASIS");
+        && h.pin().get("generation").equals(body.get("generation")),
+        h.proofs()==null?"ROW_PENDING_BASIS":RowCsvReaderProofs.BINDING);
+    if (h.proofs()!=null) RowDraft.readers(model,h.proofs());
     RowModel.validate(model,body.required("manifest"),localKeyEnabled());
     String outcome=model.at("/result/status").asText();
     require(Set.of("PASS","BLOCKED").contains(outcome),"ROW_STATUS");
@@ -907,13 +981,14 @@ public class RowCsvPractice {
           select practice_id from ouf_onboarding.csv_practice p join ouf_onboarding.onboarding_version v
             on v.onboarding_version_id=p.practice_id join ouf_onboarding.source s on s.source_id=p.source_id
           where p.tenant_id=:t and v.state='DRAFT' and s.status<>'DISABLED'
+            and (:typed or not exists(select from ouf_onboarding.csv_reader_proofs rp where rp.practice_id=p.practice_id))
             and (cast(:cursor as uuid) is null or practice_id>:cursor) order by practice_id limit 100
-          """).param("t",actor.tenantId()).param("cursor",cursor,java.sql.Types.OTHER).query(UUID.class).list();
+          """).param("typed",typedEnabled()).param("t",actor.tenantId()).param("cursor",cursor,java.sql.Types.OTHER).query(UUID.class).list();
       for (UUID id:page) {
         cursor=id;
         var h=head(actor.tenantId(),id,false);
         if (h.pin()==null || h.phase().closed() || release.matches(h.pin())) continue;
-        if (!release.equals(semantic.catalog(h.tenant()))) throw stale();
+        if (!release.equals(catalog(h))) throw stale();
         if (h.phase()==Phase.IN_REVIEW && reviewBindingsMatch(h,release)) continue;
         tx.executeWithoutResult(status->{
           var current=lock(h);
@@ -949,6 +1024,7 @@ public class RowCsvPractice {
   private String configuration(Head h) { return configuration(h,h.terms()); }
 
   private String configuration(Head h,ObjectNode terms) {
+    if (h.proofs()!=null) RowDraft.readers(h.model(),h.proofs());
     var config=JSON.createObjectNode().put("batchId",h.batch()).put("receiptRef",h.receipt().toString());
     config.set("pin",h.pin());
     config.set("model",h.model());
@@ -1093,7 +1169,8 @@ public class RowCsvPractice {
     var manifest=db.sql("select manifest from ouf_onboarding.csv_receipt where receipt_id=:r")
         .param("r",h.receipt()).query(String.class).single();
     var approval=new RowCsvCompiler.Approval(h.id(),challenge,decision,configuration(h,terms),version,
-        h.model(),document(manifest),terms,h.pin().required("generation").asText(),h.staging(),Instant.now(),environment,policy);
+        h.model(),document(manifest),terms,h.pin().required("generation").asText(),h.staging(),Instant.now(),environment,policy,
+        h.pin().at("/typedColumns/proofHash").textValue());
     var raw=storage.getObject().get(h.staging());
     if(environment.isBlank()) throw SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"ROW_COMPATIBILITY",false);
     try {
@@ -1260,7 +1337,7 @@ public class RowCsvPractice {
     // Polling an accepted command must not multiply calls to a paused dependency.
     long epoch=catalogEpoch(before.tenant(),false);
     var release=challenge.equals(before.challenge()) && before.phase()==Phase.IN_REVIEW
-        ?semantic.catalog(before.tenant()):null;
+        ?catalog(before):null;
     boolean repin=release!=null && !release.matches(before.pin());
     if (repin && !reviewBindingsMatch(before,release)) throw stale();
     String digest=hash(JSON.valueToTree(List.of(id,challenge,cmd)));
@@ -1382,7 +1459,7 @@ public class RowCsvPractice {
       RowSemantic.Release release;
       boolean matches;
       try {
-        release=semantic.catalog(h.tenant());
+        release=catalog(h);
         matches=release.matches(h.pin()) || reviewBindingsMatch(h,release);
       } catch (RuntimeException failure) {
         if (dependencyDelay(failure)!=null) setReviewTermWait(actor,challenge,id,h.version(),Map.of());
@@ -1413,6 +1490,7 @@ public class RowCsvPractice {
       card.put("onboardingState",progress.get("state"));
       card.put("progress",progress);
       card.put("rowModel",h.model());
+      if (h.proofs()!=null) card.put("readerProofs",h.proofs().transport());
       var fileName=Objects.toString(files.asset(h.asset()).get("display_name"),"File CSV");
       ManagedFileService.validateFileName(fileName);
       card.put("reviewSnapshot",Map.of("file",Map.of("fileName",fileName,"assetId",h.asset()),"owner",h.subject(),"sourceName",h.sourceId()));
@@ -1445,7 +1523,7 @@ public class RowCsvPractice {
     if (before.version()!=version || before.phase()!=Phase.IN_REVIEW
         || !Set.of("CREATED","EXPIRED").contains(before.challengeStatus())) throw staleCard();
     long epoch=catalogEpoch(before.tenant(),false);
-    var release=semantic.catalog(before.tenant());
+    var release=catalog(before);
     return blockReviewTerms(actor,before,issues,release,epoch);
   }
 
@@ -1516,11 +1594,11 @@ public class RowCsvPractice {
     boolean confirm="confirm".equals(action);
     String notes=changes?notes(h,decision.reviewFeedback()):null;
     long epoch=confirm?catalogEpoch(h.tenant(),false):0;
-    if (confirm && !reviewBindingsMatch(h,semantic.catalog(h.tenant()))) throw staleCard();
+    if (confirm && !reviewBindingsMatch(h,catalog(h))) throw staleCard();
     var decisionId=UUID.randomUUID();
     var route=confirm?execution.rehearsalRoute(h.tenant(),h.sourceId()):null;
     var problem=confirm?rehearse(h,h.terms(),challenge,decisionId,h.version(),route):null;
-    if (confirm && !reviewBindingsMatch(h,semantic.catalog(h.tenant()))) throw staleCard();
+    if (confirm && !reviewBindingsMatch(h,catalog(h))) throw staleCard();
     if (changes) live(h);
     return tx.execute(status->{
       var current=lock(h);

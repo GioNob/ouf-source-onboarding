@@ -15,6 +15,38 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.util.ReflectionTestUtils;
 
 class RowCsvPracticeTest {
+  @Test void typedEvidenceBindsOrdinalReaderRangeAndIdentity() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/ouf.csv-reader-proofs.v1/01.json")));
+    var p=RowCsvReaderProofs.project((ObjectNode)v.get("source"),(ObjectNode)v.get("proofs"));
+    var model=JSON.createObjectNode();
+    model.set("source",p.source());
+    var plan=model.putObject("plan");
+    var key=plan.putArray("groups").addObject().putArray("key");
+    var leaf=plan.putArray("leaves").addObject().put("action","INCLUDE").put("field","c0")
+        .put("reader","INTEGER_V1").put("verdict","FIT");
+    leaf.putObject("target").put("role","PROPERTY").put("direction","FORWARD").put("propertyIri","urn:test");
+    leaf.putArray("evidenceRefs").add("file").add("csv-typed-v1").add("assessment-0").add("reader-0");
+    var evidence=model.putArray("evidence");
+    evidence.addObject().put("id","file").put("kind","OBSERVED").put("ref","table:0").set("detail",p.full().get("fileHash"));
+    evidence.addObject().put("id","csv-typed-v1").put("kind","DECLARED").put("ref",RowCsvReaderProofs.CONTRACT)
+        .put("detail",hash(p.transport()));
+    evidence.addObject().put("id","assessment-0").put("kind","DECLARED").put("ref","urn:receipt").put("detail",hash(leaf));
+    var range=evidence.addObject().put("id","reader-0").put("kind","DECLARED")
+        .put("ref","http://www.w3.org/2001/XMLSchema#int");
+    range.set("detail",p.transport().at("/columns/0/columnHash"));
+    RowDraft.readers(model,p);
+    key.add("c0");
+    assertThatThrownBy(()->RowDraft.readers(model,p)).hasMessage("CSV_IDENTITY_READER_FORBIDDEN");
+    key.removeAll();
+    leaf.put("reader","DATE_ISO_V1");
+    assertThatThrownBy(()->RowDraft.readers(model,p)).hasMessage("CSV_READER_BINDING_MISMATCH");
+    leaf.put("reader","INTEGER_V1");
+    range.put("ref","http://www.w3.org/2001/XMLSchema#date");
+    assertThatThrownBy(()->RowDraft.readers(model,p)).hasMessage("CSV_READER_BINDING_MISMATCH");
+    range.put("detail",hash(model));
+    assertThatThrownBy(()->RowDraft.readers(model,p)).hasMessage("CSV_READER_PROOF_MISMATCH");
+  }
+
   @Test void onlyThePublicationSetMayChangeForEachSelectedBinding() throws Exception {
     var vector=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
     var pin=vector.get("pin");

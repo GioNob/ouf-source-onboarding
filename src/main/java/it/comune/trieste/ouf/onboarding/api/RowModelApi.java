@@ -338,6 +338,10 @@ public class RowModelApi {
   @ExceptionHandler(IllegalArgumentException.class)
   ResponseEntity<?> invalid(IllegalArgumentException e) {
     String code = e.getMessage();
+    if (RowCsvPractice.readerError(code))
+      return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())
+          .body(Map.of("code",code,"next",SourceApiNext.blocked(code,"AGENT",List.of(),
+              "Verifica la versione delle prove, la copertura e la lettura scelta prima di ripresentare il piano.")));
     if (e instanceof RowCsvPractice.InvalidPlan) {
       String message=switch(code) {
         case "CSV_RECORD_PROPERTY_REQUIRED" -> "Occorre ancora verificare che cosa rappresentano le righe e quali informazioni possono essere pubblicate.";

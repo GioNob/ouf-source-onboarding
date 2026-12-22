@@ -2248,6 +2248,60 @@ class RowCsvPersistenceTest {
         .param("id",asset).query(Boolean.class).single()).isEqualTo(v2);
   }
 
+  @Test @Tag("beforePin") void typedOpeningSurvivesCatalogFailureWithoutRescanning() {
+    open.put("readerProofsContract",RowCsvReaderProofs.CONTRACT);
+    assertThatThrownBy(()->csv.open(user,open,"off")).hasMessage("CSV_TYPED_NOT_NEGOTIATED");
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",true);
+    try {
+      doThrow(new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null)).doReturn(release).when(semantic).readerCatalog(tenant,false);
+      assertThatThrownBy(()->csv.open(user,open,"first")).isInstanceOf(SourceApiFetchPort.Failure.class);
+      var stored=db.sql("""
+          select transport from ouf_onboarding.csv_reader_proofs join ouf_onboarding.csv_practice using(practice_id)
+          where asset_id=:a
+          """).param("a",asset).query(String.class).single();
+      var opened=csv.open(user,open,"restart");
+      verify(store,times(1)).get("object://staging/"+asset);
+      var compact=csv.pin(mcp(),()->user,profile,1);
+      assertThat(db.sql("select reader_pin_hash from ouf_onboarding.csv_pin where practice_id=:p and version=1")
+          .param("p",opened.get("onboardingVersionId")).query(String.class).single()).isEqualTo(hash(compact));
+      var technical=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1);
+      var envelope=csv.source(mcp(),()->user,profile,1);
+      assertThat(compact.has("readerProofs")).isFalse();
+      assertThat(envelope.size()).isEqualTo(3);
+      assertThat(envelope.get("readerProofs")).isEqualTo(technical.get("readerProofs"));
+      assertThat(canonical(envelope.get("readerProofs"))).isEqualTo(stored);
+      assertThat(stored).doesNotContain("\"min\"","\"max\"");
+      assertThat(hash(envelope.get("readerProofs"))).isEqualTo(compact.at("/typedColumns/proofHash").asText());
+      assertThat(hash(envelope.get("source"))).isEqualTo(opened.get("profileHash"));
+      assertThatThrownBy(()->db.sql("update ouf_onboarding.csv_reader_proofs set transport='{}' where practice_id=:p")
+          .param("p",opened.get("onboardingVersionId")).update()).isInstanceOf(org.springframework.dao.DataAccessException.class);
+    } finally { org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",false); }
+    assertThatThrownBy(()->csv.source(mcp(),()->user,profile,1)).hasMessage("CSV_TYPED_NOT_NEGOTIATED");
+  }
+
+  @Test @Tag("beforePin") void typedBudgetRequiresPositiveProbeOfTheSameDependency() {
+    var binding=SourceApiRecovery.CATALOG;
+    assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->{
+      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(26));
+    })).isInstanceOf(DomainFailure.class);
+    String match=" where tenant_id=:t and binding_ref='csv-reader-catalog-v1'";
+    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp()"+match;
+    String state="select paused from ouf_onboarding.api_fetch_recovery"+match;
+    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isTrue();
+    db.sql(due).param("t",tenant).update();
+    recovery.probe(tenant,binding,(key,cause)->0);
+    recovery.probe(tenant,binding,(key,cause)->1);
+    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isTrue();
+    db.sql(due).param("t",tenant).update();
+    recovery.probe(tenant,SourceApiRecovery.TYPED,(key,cause)->1);
+    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isTrue();
+    recovery.probe(tenant,binding,(key,cause)->1);
+    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isFalse();
+    assertThat(recovery.fetch(tenant,binding,"read",()->"ok")).isEqualTo("ok");
+    assertThat(db.sql("select sum(attempts) from ouf_onboarding.api_fetch_session join ouf_onboarding.api_fetch_incident using(incident_id)"+match)
+        .param("t",tenant).query(Long.class).single()).isEqualTo(2);
+  }
+
   @Test @Tag("beforePin") void notificationDuringFirstPin() throws Exception {
     var read=new CountDownLatch(1);
     var proceed=new CountDownLatch(1);
