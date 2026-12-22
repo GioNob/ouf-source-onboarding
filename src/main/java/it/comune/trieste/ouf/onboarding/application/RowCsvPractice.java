@@ -489,21 +489,21 @@ public class RowCsvPractice {
       boolean compact=Objects.equals(mcp,actor.servicePrincipalId());
       if (h.proofs()!=null || !compact && semantic.codesEnabled() && h.pin().has("extensions")) {
         // Reader proofs already belong to a batch. Only a first codelist proposal is still provisional.
-        var binding=h.batch()==null && h.proofs()==null ? pendingVerification(h) : new Verification(h.batch(),h.analysis());
-        if (binding.batch()==null) throw new SecurityException();
-        mandate(h,binding.batch(),h.revision()>0);
-        return projectPin(h,compact,binding.analysis());
+        if (h.batch()==null && h.proofs()!=null) throw new SecurityException();
+        return projectPin(h,compact,verifications(h));
       }
-      return projectPin(h,compact,h.analysis());
+      return projectPin(h,compact,settled(h));
     });
   }
 
   // Only after checking the current mandate under the practice lock.
-  private ObjectNode projectPin(Head h,boolean compact,UUID analysis) {
+  private static Set<UUID> settled(Head h) { return h.analysis()==null ? Set.of() : Set.of(h.analysis()); }
+
+  private ObjectNode projectPin(Head h,boolean compact,Set<UUID> analyses) {
     var pin=technicalPin(h.pin(),h.eligible());
     if (semantic.codesEnabled()) {
       if (compact) pin.remove(List.of("fileHash","observedDate","sharedLists","points"));
-      else if (pin.has("extensions")) CodelistCheckpoint.attestations(db,pin,analysis);
+      else if (pin.has("extensions")) CodelistCheckpoint.attestations(db,pin,analyses);
     }
     if (h.proofs()==null) return pin;
     if (!compact) pin.set("readerProofs",h.proofs().transport());
@@ -550,14 +550,25 @@ public class RowCsvPractice {
 
   private record Verification(String batch,UUID analysis) {}
 
-  private Verification pendingVerification(Head h) {
-    return db.sql("""
-        select batch_id,analysis_id from ouf_onboarding.csv_pending_verification
+  // The analyses whose evidence Semantic may see now. Before the first revision, concurrent attempts
+  // each keep their own; one that lost its mandate drops out without stopping the others.
+  private Set<UUID> verifications(Head h) {
+    if (h.batch()!=null) {
+      mandate(h,h.batch(),h.revision()>0);
+      return Set.of(h.analysis());
+    }
+    var live=new HashSet<UUID>();
+    for (var attempt:db.sql("""
+        select distinct batch_id,analysis_id from ouf_onboarding.csv_pending_verification
         where practice_id=:p and draft_version=:v and expires_at>clock_timestamp()
-        order by expires_at desc,token limit 1
         """).param("p",h.id()).param("v",h.version())
-        .query((r,i)->new Verification(r.getString(1),r.getObject(2,UUID.class)))
-        .optional().orElseThrow(SecurityException::new);
+        .query((r,i)->new Verification(r.getString(1),r.getObject(2,UUID.class))).list()) {
+      try { mandate(h,attempt.batch(),h.revision()>0); }
+      catch (SecurityException lost) { continue; }
+      live.add(attempt.analysis());
+    }
+    if (live.isEmpty()) throw new SecurityException();
+    return live;
   }
 
   private void bind(Head h,String batch,UUID analysis) {
@@ -1116,7 +1127,7 @@ public class RowCsvPractice {
       var current=lock(h);
       if (!actor.equals(caller.get())) throw new SecurityException();
       checkService(current,actor,new Scope(h.id(),h.analysis()),capability);
-      var pin=projectPin(current,false,current.analysis());
+      var pin=projectPin(current,false,settled(current));
       var progress=db.sql("""
           select count(*) from ouf_onboarding.csv_page where practice_id=:p and revision=:r
           """).param("p",h.id()).param("r",h.revision()).query(Long.class).single();
