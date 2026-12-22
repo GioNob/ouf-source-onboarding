@@ -21,7 +21,7 @@ alter table ouf_onboarding.csv_revision add column proposal_hash char(71);
 alter table ouf_onboarding.api_fetch_recovery
   add column next_probe_at timestamptz;
 update ouf_onboarding.api_fetch_recovery set last_code='SOURCE_OUTCOME_UNKNOWN'
-  where binding_ref like 'codelist-v1:%' and paused and last_code is null;
+  where binding_ref like 'codelist-v1:%' and (paused or fence is not null or attempts>0) and last_code is null;
 
 -- The candidate owns the reservation. Each finite preflight has its own immutable ACK.
 create table ouf_onboarding.row_periodic_preflight_issue (

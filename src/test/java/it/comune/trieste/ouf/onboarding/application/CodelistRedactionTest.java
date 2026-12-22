@@ -50,7 +50,17 @@ class CodelistRedactionTest {
                distinct_cell_values,redacted_sample,codelist_protected)
             values(gen_random_uuid(),:a,2,'CSV','{}','[]','[]','profile://existing','private','["private"]',true)
             """).param("a",asset).update();
+        // A call lost before the upgrade, not yet paused and without a recorded cause.
+        for (String binding:List.of("codelist-v1:tenant","other:tenant"))
+          db.sql("""
+              insert into ouf_onboarding.api_fetch_recovery(tenant_id,binding_ref,resource_key,attempts,fence,deadline,retry_at)
+              values('tenant',:b,'lost',1,gen_random_uuid(),clock_timestamp(),clock_timestamp())
+              """).param("b",binding).update();
         Flyway.configure().dataSource(ds).schemas("ouf_onboarding").target("87").load().migrate();
+        assertEquals("codelist-v1:tenant=SOURCE_OUTCOME_UNKNOWN,other:tenant=",db.sql("""
+            select string_agg(binding_ref||'='||coalesce(last_code,''),',' order by binding_ref)
+            from ouf_onboarding.api_fetch_recovery where resource_key='lost'
+            """).query(String.class).single());
         assertTrue(db.sql("select bool_and(codelist_protected and distinct_cell_values is null and redacted_sample='[]'::jsonb) from ouf_onboarding.file_profile")
             .query(Boolean.class).single());
 
