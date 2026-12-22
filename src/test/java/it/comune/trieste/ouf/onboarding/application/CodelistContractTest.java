@@ -66,10 +66,11 @@ class CodelistContractTest {
     assertEquals(12, schemas.size());
   }
 
-  @Test void exhaustedIncidentRequiresPersistedHumanRenewal() throws Exception {
+  @Test void exhaustedIncidentResumesByItselfAfterProbingTheSameCause() throws Exception {
     String contract = Files.readString(ROOT.resolve("CONTRATTO.md")).replaceAll("\\s+", " ");
-    assertTrue(contract.contains("Una sonda positiva non rinnova il budget"));
-    assertTrue(contract.contains("solo con autorizzazione HUMAN persistita"));
+    assertTrue(contract.contains("Una sonda positiva di una dipendenza diversa non rinnova il budget"));
+    assertTrue(contract.contains("Solo se è positiva il servizio avvia da solo una nuova sessione finita"));
+    assertTrue(contract.contains("senza attendere una persona (D-155, D-174)"));
   }
 
   @TestFactory List<DynamicTest> vectors() throws Exception {
