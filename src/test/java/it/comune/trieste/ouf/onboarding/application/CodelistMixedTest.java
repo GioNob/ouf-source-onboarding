@@ -19,14 +19,24 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 class CodelistMixedTest {
-  @Test void proposeReadsTypedPinBeforeRecordingCodelistReceipt() throws Exception {
-    var vectors=parse(Files.readAllBytes(Path.of("contracts/ouf.codelist-exchange.v1/vectors.json")));
-    var args=vectors.at("/PROPOSE_MIXED/request/body/Arguments");
+  private final ObjectNode vectors=parse(Files.readAllBytes(Path.of("contracts/ouf.codelist-exchange.v1/vectors.json")));
+  private final ObjectNode pin=vectors.withObject("/PIN_CSV_MIXED/response/body").deepCopy();
+  private final String tenant=pin.required("tenant").asText();
+  private final JdbcClient db=mock(JdbcClient.class);
+  private final JdbcClient.StatementSpec sql=mock(JdbcClient.StatementSpec.class,RETURNS_SELF);
+  private final java.sql.ResultSet row=mock(java.sql.ResultSet.class);
+  private final RowSemantic semantic=mock(RowSemantic.class);
+  private final SourceApiRecovery recovery=mock(SourceApiRecovery.class);
+  private final PrincipalContext human=new PrincipalContext("operator",tenant,PrincipalContext.ActorType.HUMAN,
+      "mcp","session","issuer","audience",Set.of(ManagedOnboardingReviewService.PREPARE,"ouf.managed-source.onboarding.create"));
+  private RowCsvPractice practice;
+  private RowModelArchive.Scope scope;
+
+  CodelistMixedTest() throws Exception {}
+
+  private void draft(ObjectNode args) throws Exception {
     var history=vectors.at("/PROPOSE_MIXED/history");
-    var pin=vectors.at("/PIN_CSV_MIXED/response/body");
-    var reply=(ObjectNode)vectors.at("/VERIFY_MIXED/response/body");
-    var tenant=pin.get("tenant").asText();
-    var scope=new RowModelArchive.Scope(UUID.fromString(args.get("practiceRef").asText()),
+    scope=new RowModelArchive.Scope(UUID.fromString(pin.get("practiceRef").asText()),
         UUID.fromString(args.get("analysisId").asText()));
     var csv=history.get("csv").asText().getBytes(StandardCharsets.UTF_8);
     var proofs=RowCsv.prove(pin.get("sourceId").asText(),pin.get("unitProfileRef"),"prisma-projection-1",";",csv);
@@ -35,20 +45,15 @@ class CodelistMixedTest {
     stored.remove(List.of("readerProofs","practiceState","evidenceHashes"));
     stored.set("observedDate",history.get("observedDate"));
 
-    var human=new PrincipalContext("operator",tenant,PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",
-        Set.of(ManagedOnboardingReviewService.PREPARE));
-    var service=new PrincipalContext("worker",tenant,PrincipalContext.ActorType.SERVICE,"semantic","acr","issuer","audience",
-        Set.of(RowCsvPractice.PIN));
-    var db=mock(JdbcClient.class);
-    var sql=mock(JdbcClient.StatementSpec.class,RETURNS_SELF);
     when(db.sql(anyString())).thenReturn(sql);
     when(sql.update()).thenReturn(1);
     var strings=mock(JdbcClient.MappedQuerySpec.class);
     when(sql.query(String.class)).thenReturn(strings);
     when(strings.list()).thenReturn(List.of(pin.at("/evidenceHashes/0").asText()));
-    var row=mock(java.sql.ResultSet.class);
     when(row.getObject(1,UUID.class)).thenReturn(scope.practiceRef());
     when(row.getString(2)).thenReturn(pin.get("sourceId").asText());
+    when(row.getString(3)).thenReturn(human.issuer());
+    when(row.getString(4)).thenReturn(human.subjectId());
     when(row.getString("issuer")).thenReturn(human.issuer());
     when(row.getString("subject_id")).thenReturn(human.subjectId());
     when(row.getObject("asset_id",UUID.class)).thenReturn(UUID.fromString(pin.get("assetId").asText()));
@@ -61,7 +66,7 @@ class CodelistMixedTest {
     when(row.getString("proof_hash")).thenReturn(hash(proofs.transport()));
     when(row.getString("batch_id")).thenReturn(args.get("batchId").asText());
     when(row.getObject("analysis_id",UUID.class)).thenReturn(scope.analysisId());
-    when(row.getObject("reader_revision",Integer.class)).thenReturn(17);
+    when(row.getObject("reader_revision",Integer.class)).thenReturn(args.required("expectedRevision").intValue());
     when(row.getString("phase")).thenReturn("DRAFT");
     when(row.getInt("version")).thenReturn(1);
     when(sql.query(org.mockito.ArgumentMatchers.<RowMapper<Object>>any())).thenAnswer(call->{
@@ -71,7 +76,6 @@ class CodelistMixedTest {
       return result;
     });
 
-    var semantic=mock(RowSemantic.class);
     when(semantic.codesEnabled()).thenReturn(true);
     when(semantic.readerCatalog(tenant,false)).thenReturn(new RowSemantic.Release(pin.get("catalog"),pin.get("generation")));
     when(semantic.checkpoint(any(),any(),eq(false),any())).thenReturn(mock(CodelistCheckpoint.class));
@@ -83,8 +87,7 @@ class CodelistMixedTest {
     var store=mock(ManagedFileStagingStore.class);
     when(storage.getObject()).thenReturn(store);
     when(store.get(any())).thenReturn(csv);
-    var recovery=mock(SourceApiRecovery.class);
-    var practice=new RowCsvPractice(db,new TransactionTemplate(mock(PlatformTransactionManager.class)),files,null,
+    practice=new RowCsvPractice(db,new TransactionTemplate(mock(PlatformTransactionManager.class)),files,null,
         semantic,mock(RowModelArchive.class),grants,recovery,storage);
     setField(practice,"readerProofs",true);
     setField(practice,"mcp","mcp");
@@ -93,6 +96,42 @@ class CodelistMixedTest {
     for (String key:List.of("schema","policy","environment")) setField(practice,key,"test");
     for (String key:List.of("ingestion","udp")) setField(practice,key,RowV2.CONTRACTS);
     setField(practice,"since","2026-03-01T00:00:00Z");
+  }
+
+  @Test void replayOpeningAndReadChatProjectionsWithReaders() throws Exception {
+    var command=vectors.withObject("/OPEN_MIXED/request/body");
+    var args=command.withObject("/Arguments");
+    var query=vectors.withObject("/PIN_CHAT_MIXED/request/query");
+    pin.set("practiceRef",query.required("practiceRef"));
+    draft(args);
+    when(row.getBoolean("column_access_enabled")).thenReturn(true);
+    // The first lookup replays the persisted intent. Subsequent GETs resolve the source by profile.
+    when(row.getString(2)).thenReturn(hash(args),pin.required("sourceId").asText());
+    var output=JSON.createObjectNode();
+    output.set("OPEN_MIXED",JSON.valueToTree(practice.open(human,args,command.required("CorrelationID").asText())));
+    var mcp=new PrincipalContext("worker",tenant,PrincipalContext.ActorType.SERVICE,"mcp","acr","issuer","audience",
+        Set.of(RowCsvPractice.PIN));
+    var profile=UUID.fromString(query.required("profileId").asText());
+    int version=query.required("profileVersion").intValue();
+    ObjectNode context=query.deepCopy().without(List.of("profileId","profileVersion"));
+    output.set("PIN_CHAT_MIXED",practice.pin(mcp,()->human,profile,version,context));
+    var source=vectors.at("/SOURCE_CHAT_MIXED/request/query");
+    output.set("SOURCE_CHAT_MIXED",practice.source(mcp,()->human,UUID.fromString(source.required("profileId").asText()),
+        source.required("profileVersion").intValue()));
+    Files.writeString(Path.of("target/native-reader-opening.json"),canonical(output));
+    for (String name:List.of("OPEN_MIXED","PIN_CHAT_MIXED","SOURCE_CHAT_MIXED"))
+      assertEquals(canonical(vectors.at("/"+name+"/response/body")),canonical(output.required(name)),name);
+    assertThrows(IllegalArgumentException.class,()->practice.pin(mcp,()->human,profile,version));
+    context.put("expectedRevision",17);
+    assertThrows(IllegalArgumentException.class,()->practice.pin(mcp,()->human,profile,version,context));
+  }
+
+  @Test void proposeReadsTypedPinBeforeRecordingCodelistReceipt() throws Exception {
+    var args=vectors.withObject("/PROPOSE_MIXED/request/body/Arguments");
+    draft(args);
+    var reply=(ObjectNode)vectors.at("/VERIFY_MIXED/response/body");
+    var service=new PrincipalContext("worker",tenant,PrincipalContext.ActorType.SERVICE,"semantic","acr","issuer","audience",
+        Set.of(RowCsvPractice.PIN));
 
     when(semantic.codelistCsv(eq(tenant),any(),any())).thenAnswer(call->{
       ObjectNode request=call.getArgument(1);
