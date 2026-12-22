@@ -181,12 +181,15 @@ final class RowCsv {
     asset.set("unitProfileRef",src.required("unitProfileRef"));
     asset.set("fileHash",observed.required("fileHash"));
     var hashes=asset.putArray("rowHashes");
+    var dateFields=new HashSet<String>();
     boolean controlled=RowV2.columnPolicy(basis);
     if (controlled) RowV2.csvAccess(basis,false);
     for (var leaf:basis.at("/plan/leaves")) {
       if (!controlled) RowV2.access(leaf);
       var field=leaf.required("field").asText();
       require(counts.put(field,JSON.createObjectNode())==null,"CSV_HEADER");
+      if (Set.of("DATE_ISO_V1","DATE_DMY_V1","DATE_DMY_DASH_V1").contains(leaf.path("reader").asText()))
+        dateFields.add(field);
       if ("INCLUDE".equals(leaf.path("action").asText())) columns.putArray(field);
     }
     try {
@@ -221,7 +224,7 @@ final class RowCsv {
         for (var field:counts.keySet()) {
           var freq=counts.get(field);
           if (warnings!=null) {
-            var reason=RowCsvAccess.warning(field,freq.fieldNames());
+            var reason=RowCsvAccess.warning(field,freq.fieldNames(),dateFields.contains(field));
             if (reason!=null) warnings.put(field,reason);
           }
           var expected=stats.required(field);

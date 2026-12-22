@@ -105,7 +105,7 @@ class RowCsvPracticeTest {
     var warnings = JSON.createObjectNode();
     RowCsv.freeze(basis,bytes,warnings);
     assertThat(warnings).isEqualTo(JSON.createObjectNode().put("field_a","Possibile nome e cognome.")
-        .put("field_c","Possibile numero di telefono."));
+        .put("field_c","Verifica che le date non siano dati personali."));
   }
 
   @Test void rowsAcrossPhysicalLines() throws Exception {

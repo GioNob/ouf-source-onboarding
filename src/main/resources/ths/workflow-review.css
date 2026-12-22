@@ -34,3 +34,7 @@
 .csv-columns th, .csv-columns td, .csv-changes th, .csv-changes td { vertical-align: top; }
 .csv-changes th:first-child, .csv-changes th:last-child { width: 16%; }
 .csv-changes th:nth-child(4) { width: 18%; }
+
+#title { overflow-wrap: anywhere; }
+button.danger { background: #972b27; color: white; }
+#actions button:focus-visible { outline: 3px solid #163e61; outline-offset: 3px; }
