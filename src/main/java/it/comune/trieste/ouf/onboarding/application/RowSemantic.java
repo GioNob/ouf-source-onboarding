@@ -77,7 +77,7 @@ class RowSemantic {
           .header("OUF-Ready-Scope",scope).header("OUF-Ready-Cause",cause)
           .header("Cache-Control","no-cache").method("HEAD",HttpRequest.BodyPublishers.noBody()).build();
       var answer=http.send(probe,HttpResponse.BodyHandlers.discarding());
-      if (Set.of(408,429,502,503,504).contains(answer.statusCode())) exchangeStatus(answer.statusCode(),answer.headers());
+      if (Set.of(408,429,500,502,503,504).contains(answer.statusCode())) exchangeStatus(answer.statusCode(),answer.headers());
       if (answer.statusCode()==401 || answer.statusCode()==403)
         throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
       if (answer.statusCode()!=204 || answer.sslSession().map(s->s.getLocalCertificates())
@@ -331,7 +331,7 @@ class RowSemantic {
 
   static void exchangeStatus(int status,HttpHeaders headers) {
     if (status==200) return;
-    if (!Set.of(202,408,429,502,503,504).contains(status))
+    if (!Set.of(202,408,429,500,502,503,504).contains(status))
       throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
     var values=headers.allValues("Retry-After");
     if (values.size()>1 || status==202 && values.isEmpty()

@@ -122,13 +122,13 @@ class CodelistExchangeTest {
     }
     var empty=HttpHeaders.of(Map.of(),(k,v)->true);
     var delayed=HttpHeaders.of(Map.of("Retry-After",List.of("73")),(k,v)->true);
-    for (int status:List.of(202,429,503)) {
+    for (int status:List.of(202,429,500,503)) {
       var failure=assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.exchangeStatus(status,delayed));
       assertEquals(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",failure.code());
       assertTrue(failure.transientFailure());
       assertEquals(Duration.ofSeconds(73),failure.retryAfter());
     }
-    for (int status:List.of(202,204,400,403,409,422,500))
+    for (int status:List.of(202,204,400,403,409,422))
       assertFalse(assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.exchangeStatus(status,empty)).transientFailure());
     RowSemantic.exchangeStatus(200,empty);
   }
