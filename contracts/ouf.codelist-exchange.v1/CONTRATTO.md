@@ -36,7 +36,7 @@ JSON con `Content-Type: application/json`, risposte `Cache-Control: no-store`. L
 | 200 | Risultato completo della richiesta, compresa un'astensione Semantic o la lettura di uno stato ancora VERIFYING. |
 | 204 | Solo HEAD con tutte le prove fresche richieste. |
 | 202 | Solo FIRST_LOT e RECHECK. Lavoro registrato, risultato assente, Retry-After obbligatorio. Ripresentare corpo e chiave identici. |
-| 408, 429, 500, 502, 503, 504 | Timeout, pressione, errore interno sconosciuto, dipendenza irraggiungibile, indisponibilità o timeout a valle. Pausa limitata. Rispettare Retry-After. Un 500 non prova un rifiuto: non chiude mai il lavoro. |
+| 408, 429, 500, 502, 503, 504 | Timeout, pressione, errore interno sconosciuto, dipendenza irraggiungibile, indisponibilità o timeout a valle. Pausa limitata. Rispettare Retry-After. Un errore interno non prova un rifiuto: non chiude mai il lavoro. Ogni altro 5xx vale come 503. Un Retry-After assente o inutilizzabile vale come rinvio ordinario del modulo. |
 | 400, 413, 415, 422 | Forma, dimensione, formato o contenuto inammissibile. Correggere l'intento. |
 | 401, 403, 404, 409, 410 | Identità, autorità, risorsa sconosciuta, conflitto o scadenza. Arresto per questa operazione. |
 
