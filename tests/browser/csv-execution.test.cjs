@@ -227,6 +227,10 @@ async function page(fetch,storage=new Map(),start=1000) {
   let time=start;
   function createElement(tag) {
     const n={tag,value:"",append(){},replaceWith(){},setAttribute(k,v){this[k]=v;},classList:{toggle(){}}};
+    n.focus=()=>{context.document.activeElement=n;};
+    if(tag==='article') Object.defineProperty(n,'inert',{
+      set(value){this.busy=value;if(value) context.document.activeElement=null;},get(){return this.busy;}
+    });
     nodes.push(n);return n;
   }
   const prompts=[];
@@ -242,6 +246,58 @@ async function page(fetch,storage=new Map(),start=1000) {
     async tick(){assert.ok(timers.size,'attesa programmata');const [[fn,ms]]=timers;timers.delete(fn);time+=ms;fn();await flush();},
     async edit(){const box=this.box();box.checked=!box.checked;box.onchange();await this.tick();}};
 }
+
+for(const labels of [['OPEN'],['ANONYMOUS'],['OPEN','ANONYMOUS']]) test('Legacy CSV consent '+labels,async()=>{
+  const data=reviewData(), {card}=data;
+  delete card.columnAccess;
+  delete card.personalWarnings;
+  const leaves=card.rowModel.plan.leaves;
+  labels.forEach((label,i)=>leaves[i].dataAccessLabel=label);
+  const ui=await page(path=>path.endsWith('/confirm')?response(200,{state:'APPROVED'}):response(200,data));
+  assert.equal(ui.fields.zeroPublic.hidden,true);
+  assert.equal(ui.fields.approve.disabled,true);
+  await ui.fields.approve.onclick();
+  assert.equal(ui.calls.length,1);
+  const consent=ui.nodes.find(n=>n.id==='csv-public-consent');
+  assert.equal(ui.nodes.filter(n=>n.tag==='td' && /Chiunque/.test(n.textContent)).length,labels.length);
+  assert.ok(ui.nodes.some(n=>/chiunque/i.test(n.textContent)));
+  assert.deepEqual(ui.nodes.filter(n=>n.tag==='li' && leaves.some(l=>l.field===n.textContent)).map(n=>n.textContent),
+    leaves.slice(0,labels.length).map(l=>l.field));
+  consent.checked=true; consent.onchange();
+  assert.equal(ui.fields.approve.disabled,false);
+  consent.checked=false; consent.onchange();
+  assert.equal(ui.fields.approve.disabled,true);
+  consent.checked=true; consent.onchange();
+  await ui.fields.approve.onclick();
+  assert.equal(ui.prompts.length,0);
+  assert.equal(ui.calls.filter(c=>c.path.endsWith('/confirm')).length,1);
+});
+test('Legacy CSV with warnings counts both labels and leaves approved cards alone',async()=>{
+  const data=reviewData(firstId,true);
+  data.card.columnAccess=false;
+  data.card.rowModel.plan.leaves[0].dataAccessLabel='ANONYMOUS';
+  const ui=await page(()=>response(200,data));
+  assert.ok(ui.nodes.some(n=>/Proprietà pubbliche 2 · Riservate 0/.test(n.textContent)));
+  assert.equal(ui.fields.approve.disabled,true);
+  assert.ok(ui.nodes.some(n=>n.id==='csv-public-consent'));
+  Object.assign(data.card,{status:'CONFIRMED',onboardingState:'APPROVED'});
+  const approved=await page(()=>response(200,data));
+  assert.ok(approved.nodes.some(n=>/Proprietà pubbliche 2/.test(n.textContent)));
+  assert.ok(!approved.nodes.some(n=>n.id==='csv-public-consent'));
+});
+test('CSV restores keyboard focus after asynchronous verification',async()=>{
+  let finish;
+  const ui=await page(path=>path.endsWith('/access')?new Promise(resolve=>{finish=resolve;}):
+    response(200,path.endsWith(nextId)?reviewData(nextId,true):reviewData()));
+  const before=ui.box();
+  ui.context.document.getElementById=id=>ui.nodes.findLast(n=>n.id===id)??ui.fields[id];
+  before.focus();
+  await ui.edit();
+  assert.equal(ui.context.document.activeElement,null);
+  finish(success()); await flush();
+  assert.notEqual(ui.box(),before);
+  assert.equal(ui.context.document.activeElement,ui.box());
+});
 
 for(const count of [0,1,2]) test('CSV explicit approval with '+count+' public columns',async()=>{
   const data=reviewData();

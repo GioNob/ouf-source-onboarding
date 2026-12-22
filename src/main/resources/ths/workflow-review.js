@@ -331,9 +331,10 @@
   }
   // Debounce only local edits. Poll the identical command, never replay a decision.
   let accessTimer;
-  function queueAccess(card,rows) {
+  function queueAccess(card,rows,control) {
     const item=cards.get(card.challenge_id);
     if (!item || item.card!==card || busy) return;
+    item.accessFocus=control?.id;
     item.editing=true;
     controls();
     clearTimeout(accessTimer);
@@ -368,6 +369,7 @@
         busy=false; controls();
         status(detail==='CSV_PERSONAL_REVIEW_REQUIRED'?'Verifica prima che la colonna non contenga dati personali.':
           'Selezione non valida. Controlla che tutte le colonne usate nei calcoli siano pubbliche. Correggi la scelta o aggiorna lo stato.',true);
+        if (item?.accessFocus) $(item.accessFocus)?.focus();
         return;
       }
       if (outcome==='temporary') {
@@ -455,7 +457,7 @@
       const header=fresh.rowModel.source.projection.header;
       if (fields.size!==command.openOrdinals.length || !command.openOrdinals.every(i=>fields.has(header[i])) ||
           item.card && JSON.stringify(item.card.rowModel.source.projection.header)!==JSON.stringify(header)) throw new Error();
-      const focus=document.activeElement?.id;
+      const focus=item.accessFocus;
       if (item.article) { cards.delete(id); cards.set(next,item); }
       render(next,review);
       const current=cards.get(next);
@@ -533,7 +535,7 @@
       return [...steps,'leggi come '+reading(leaf.reader)].join(' → ');
     }
     const use = leaf => technical(leaf.target) ? 'Solo uso locale' : leaf.action === 'EXCLUDE' ? 'Esclusa' : leaf.target?.role === 'IDENTITY' ? 'Identità' : 'Proprietà';
-    const access = leaf => ({OPEN:'Tutti',ANONYMOUS:'Anche chi non ha effettuato l’accesso',
+    const access = leaf => publicColumn(card,leaf) ? 'Chiunque, anche senza effettuare l’accesso' : ({
       RESTRICTED:'Solo persone autorizzate',PERSONAL:'Persone autorizzate ai dati personali',
       SENSITIVE:'Persone autorizzate ai dati sensibili'})[leaf.dataAccessLabel] || 'Da verificare';
     element('h2',(card.reviewSnapshot.file.fileName || 'Tabella CSV')+' · revisione ' + revision,article);
@@ -591,6 +593,25 @@
         flag('FIELD',leaf.field,element('td','',tr));
       }
     }
+    if (!card.columnAccess && card.status==='CREATED' && canApprove({card})) {
+      const columns=plan.leaves.filter(leaf=>publicColumn(card,leaf));
+      if (columns.length) {
+        const warning=element('section','',article);
+        warning.className='warnings';
+        element('h3','Colonne che chiunque potrà leggere ('+columns.length+')',warning);
+        const list=element('ul','',warning);
+        list.id='csv-public-columns';
+        for (const column of columns) element('li',column.field,list);
+        const label=element('label','',warning), consent=element('input','',label);
+        consent.type='checkbox';
+        consent.id='csv-public-consent';
+        consent.checked=false;
+        consent.setAttribute('aria-describedby',list.id);
+        element('span','Confermo che chiunque potrà leggere i dati di queste colonne, anche senza effettuare l’accesso.',label);
+        consent.onchange=controls;
+        article.matchesAccess=()=>consent.checked;
+      }
+    }
     if (previous) {
       element('h3','Cosa cambia rispetto alla revisione precedente?',article);
       for (const note of card.previousFeedback || []) element('p',(note.section==='FIELD'?note.target:'Osservazione')+' · '+(note.comment || 'Da verificare'),article);
@@ -626,6 +647,11 @@
     detail('Dettagli tecnici',{caricatoDa:card.reviewSnapshot.owner,significatiDaVerificare:[...unknown.keys()],modello:card.rowModel,precedente:previous},article);
   }
 
+  function publicColumn(card,leaf) {
+    return leaf.action!=='EXCLUDE' && leaf.target?.role!=='LOCAL_KEY' &&
+      (leaf.dataAccessLabel==='OPEN' || (!card.columnAccess && leaf.dataAccessLabel==='ANONYMOUS'));
+  }
+
   function accessColumns(card,article,flag,reader,target,meaning,label,accessReason) {
     const {plan,source}=card.rowModel, rows=[];
     const fields=new Map(plan.leaves.map(leaf=>[leaf.field,leaf]));
@@ -634,7 +660,7 @@
     const local=leaf=>card.localKeyEnabled && leaf.target?.role==='LOCAL_KEY';
     const counts={open:0,restricted:0,excluded:0,technical:0};
     for (const leaf of plan.leaves)
-      counts[local(leaf)?'technical':leaf.action==='EXCLUDE'?'excluded':leaf.dataAccessLabel==='OPEN'?'open':'restricted']++;
+      counts[local(leaf)?'technical':leaf.action==='EXCLUDE'?'excluded':publicColumn(card,leaf)?'open':'restricted']++;
     element('h3','Chi potrà leggere i dati',article);
     element('p','Proprietà pubbliche '+counts.open+' · Riservate '+counts.restricted+' · Colonne escluse '+counts.excluded+
       (counts.technical?' · Colonne a solo uso locale '+counts.technical:''),article);
@@ -655,7 +681,7 @@
       return box;
     }
     source.projection.header.forEach((field,ordinal)=>{
-      const leaf=fields.get(field), excluded=leaf.action==='EXCLUDE', opened=leaf.dataAccessLabel==='OPEN';
+      const leaf=fields.get(field), excluded=leaf.action==='EXCLUDE', opened=publicColumn(card,leaf);
       const row=element('section','',article);
       row.className='csv-column';
       element('h4',field,row);
@@ -712,6 +738,7 @@
         box.id='csv-open-'+ordinal;
         rows.push({ordinal,box,verified,opened});
         if (verified) {
+          verified.id='csv-verified-'+ordinal;
           const help=element('p','Per rendere pubblica questa colonna, seleziona prima «Ho verificato».',row);
           help.id='csv-help-'+ordinal;
           box.setAttribute('aria-describedby',help.id);
@@ -720,10 +747,10 @@
           verified.onchange=()=>{
             help.hidden=verified.checked;
             box.disabled=!verified.checked;
-            if (box.disabled && box.checked) { box.checked=false; queueAccess(card,rows); }
+            if (box.disabled && box.checked) { box.checked=false; queueAccess(card,rows,verified); }
           };
         }
-        box.onchange=()=>queueAccess(card,rows);
+        box.onchange=()=>queueAccess(card,rows,box);
       }
       flag('FIELD',field,row);
     });
@@ -1122,7 +1149,7 @@
   const zeroMessage='Nessuna colonna pubblica. Dalla chat non vedrai né i dati né il conteggio delle righe. Dopo l’approvazione non potrai più rendere pubbliche le colonne da questa scheda.';
   function noPublicColumns({card}) {
     return card.csvPractice && card.onboardingState==='IN_REVIEW' && card.rowModel &&
-      !card.rowModel.plan.leaves.some(leaf=>leaf.action!=='EXCLUDE' && leaf.target?.role!=='LOCAL_KEY' && leaf.dataAccessLabel==='OPEN');
+      !card.rowModel.plan.leaves.some(leaf=>publicColumn(card,leaf));
   }
 
   function controls() {
