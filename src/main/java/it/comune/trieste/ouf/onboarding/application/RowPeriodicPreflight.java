@@ -85,19 +85,15 @@ final class RowPeriodicPreflight {
     return preflight(p,bare,profile,now);
   }
 
-  // This journal precedes CHECK. A new readiness lease must reuse the original bytes and deadline.
+  // The immutable reservation binds all renewals to one candidate and authority.
+  // Concurrent issuers compete for the same next sequence, or for the same digest
+  // when their facts are equal, then read the winner.
   Frozen deliver(String tenant,UUID publication,ObjectNode bare,ManagedOnboardingReviewService.ActivationClaim claim) {
     if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("ROW_PREFLIGHT_TX");
     String source=claim.source();
     var route=route(tenant,source);
     var p=facts(bare,route.profile(),active(tenant,publication,bare,claim),Instant.now());
-    db.sql("""
-        insert into ouf_onboarding.row_periodic_preflight
-          (publication_id,tenant_id,source_id,scope_hash,binding_hash,candidate,facts,preflight_hash)
-        values(:id,:t,:s,:scope,:binding,:candidate,:facts,:digest) on conflict do nothing
-        """).param("id",publication).param("t",tenant).param("s",source).param("scope",hash(p.get("scope")).substring(7))
-        .param("binding",binding(route)).param("candidate",canonical(bare)).param("facts",canonical(p))
-        .param("digest",hash(p)).update();
+    reserve(tenant,source,publication,bare,p,binding(route));
     var frozen=read(tenant,source,publication);
     check(canonical(bare).equals(canonical(frozen.candidate())));
     if (!frozen.acknowledged()) {
@@ -107,7 +103,35 @@ final class RowPeriodicPreflight {
           .param("h",hash(frozen.facts())).update();
     }
     check(valid(tenant,publication,frozen,claim));
-    return read(tenant,source,publication);
+    return new Frozen(frozen.candidate(),frozen.facts(),frozen.profile(),true);
+  }
+
+  private void reserve(String tenant,String source,UUID publication,ObjectNode bare,ObjectNode facts,String binding) {
+    var scope=hash(facts.get("scope")).substring(7);
+    db.sql("""
+        insert into ouf_onboarding.row_periodic_preflight
+          (publication_id,tenant_id,source_id,scope_hash,binding_hash,candidate)
+        values(:id,:t,:s,:scope,:binding,:candidate) on conflict do nothing
+        """).param("id",publication).param("t",tenant).param("s",source).param("scope",scope)
+        .param("binding",binding).param("candidate",canonical(bare)).update();
+    db.sql("""
+        insert into ouf_onboarding.row_periodic_preflight_issue(publication_id,sequence_no,facts,preflight_hash)
+        select f.publication_id,coalesce(last.sequence_no,0)+1,:facts,:digest
+        from ouf_onboarding.row_periodic_preflight f
+        left join lateral (
+          select sequence_no,facts::jsonb as prior from ouf_onboarding.row_periodic_preflight_issue
+          where publication_id=f.publication_id order by sequence_no desc limit 1
+        ) last on true
+        where f.publication_id=:id and f.tenant_id=:t and f.source_id=:s and f.scope_hash=:scope
+          and f.binding_hash=:binding and f.candidate=:candidate
+          and cast(cast(:facts as jsonb)->>'expiresAt' as timestamptz)>clock_timestamp()
+          and (last.sequence_no is null or (
+            cast(last.prior->>'expiresAt' as timestamptz)<=clock_timestamp()
+            and last.prior-'expiresAt'-'attestationExpiresAt'=cast(:facts as jsonb)-'expiresAt'-'attestationExpiresAt'))
+        on conflict do nothing
+        """).param("id",publication).param("t",tenant).param("s",source).param("scope",scope)
+        .param("binding",binding).param("candidate",canonical(bare)).param("facts",canonical(facts))
+        .param("digest",hash(facts)).update();
   }
 
   boolean valid(String tenant,UUID publication,Frozen frozen,ManagedOnboardingReviewService.ActivationClaim claim) {
@@ -158,12 +182,15 @@ final class RowPeriodicPreflight {
   Frozen read(String tenant,String source,UUID publication) {
     var route=route(tenant,source);
     return db.sql("""
-        select f.*,a.preflight_hash is not null acknowledged,
+        select f.*,i.facts,i.preflight_hash,a.preflight_hash is not null acknowledged,
           ouf_onboarding.row_withdrawal_head(f.tenant_id,f.source_id) withdrawal
-        from ouf_onboarding.row_periodic_preflight f left join ouf_onboarding.row_periodic_ack a using(preflight_hash)
+        from ouf_onboarding.row_periodic_preflight f
+        join ouf_onboarding.row_periodic_preflight_issue i using(publication_id)
+        left join ouf_onboarding.row_periodic_ack a using(preflight_hash)
         where f.publication_id=:p and f.tenant_id=:t and f.source_id=:s and f.binding_hash=:binding
           and not exists(select from ouf_authorization.row_iam_revocation
               where tenant_id=:t and source_id=:s and principal in (:i,:u))
+        order by i.sequence_no desc limit 1
         """).param("p",publication).param("t",tenant).param("s",source).param("binding",binding(route))
         .param("i",reader).param("u",udp).query((r,n)->{
           var candidate=parse(r.getString("candidate").getBytes(StandardCharsets.UTF_8));

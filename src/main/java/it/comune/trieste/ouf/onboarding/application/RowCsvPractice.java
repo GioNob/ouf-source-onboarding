@@ -413,25 +413,29 @@ public class RowCsvPractice {
   }
 
   public ObjectNode pin(PrincipalContext actor,Supplier<PrincipalContext> owner,UUID profile,int version) {
-    var h=frozen(actor,owner,profile,version);
-    var pin=technicalPin(h.pin(),h.eligible());
-    if (semantic.codesEnabled()) {
-      if (Objects.equals(mcp,actor.servicePrincipalId()))
-        pin.remove(List.of("fileHash","observedDate","sharedLists","points"));
-      else if (pin.has("extensions")) {
-        return CodelistCheckpoint.attestations(db,pin);
+    return frozen(actor,owner,profile,version,h->{
+      var pin=technicalPin(h.pin(),h.eligible());
+      if (semantic.codesEnabled()) {
+        if (Objects.equals(mcp,actor.servicePrincipalId()))
+          pin.remove(List.of("fileHash","observedDate","sharedLists","points"));
+        else if (pin.has("extensions")) {
+          if (h.batch()==null) throw new SecurityException();
+          mandate(h,h.batch(),h.revision()>0);
+          return CodelistCheckpoint.attestations(db,pin,h.analysis());
+        }
       }
-    }
-    return pin;
+      return pin;
+    });
   }
 
   public ObjectNode source(PrincipalContext actor,Supplier<PrincipalContext> owner,UUID profile,int version) {
     if (mcp.isBlank() || !mcp.equals(actor.servicePrincipalId())) throw new SecurityException();
-    var source=frozen(actor,owner,profile,version).source();
+    var source=frozen(actor,owner,profile,version,Head::source);
     return semantic.codesEnabled() ? (ObjectNode)CodelistChatProjection.source(source) : source;
   }
 
-  private Head frozen(PrincipalContext actor,Supplier<PrincipalContext> owner,UUID profile,int version) {
+  private ObjectNode frozen(PrincipalContext actor,Supplier<PrincipalContext> owner,UUID profile,int version,
+                            java.util.function.Function<Head,ObjectNode> projection) {
     var human=owner.get();
     var h=serviceHead(actor,profile,PIN,human);
     if (h.pin()==null) throw SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"ROW_PIN_PENDING",false);
@@ -442,7 +446,7 @@ public class RowCsvPractice {
       if (!Objects.equals(human,owner.get())) throw new SecurityException();
       if (human!=null) current.owner(human);
       grants.requireCsv(actor,current.sourceId(),PIN);
-      return current;
+      return projection.apply(current);
     });
   }
 
@@ -597,6 +601,12 @@ public class RowCsvPractice {
       for (var leaf:proposed.at("/plan/leaves")) require(!leaf.has("valueMapRef"),"CODELIST_PIN");
       if (controlled) RowV2.csvAccess(proposed,true);
       var frozen=RowCsv.snapshot(proposed,storage.getObject().get(h.staging()));
+      // Semantic reads the pin during VERIFY, before the revision is saved.
+      tx.executeWithoutResult(status->{
+        var current=lock(h);
+        proposalAuthority(caller.get(),current,batch);
+        bind(current,batch,scope.analysisId());
+      });
       receipts.addAll(CodelistPractice.verify(proposed,h.id(),h.pinVersion(),h.pin().get("generation"),frozen,
           h.pin().required("observedDate").asText(),semantic,
           ()->tx.executeWithoutResult(status->proposalAuthority(caller.get(),lock(h),batch))));
@@ -751,8 +761,9 @@ public class RowCsvPractice {
       throw stale();
     }
     var asked=Objects.requireNonNullElse(retryDelay(error),Duration.ZERO);
-    if (asked.compareTo(Duration.ofDays(1))>0) asked=Duration.ofDays(1);
-    recovery.settle(work,asked,"ACCESS".equals(RowRetry.reason(error))?"SOURCE_ADMISSION_DENIED":"SOURCE_UNAVAILABLE",false);
+    String cause=error instanceof SourceApiFetchPort.Failure f && f.transientFailure()?f.code():
+        "ACCESS".equals(RowRetry.reason(error))?"SOURCE_ADMISSION_DENIED":"SOURCE_UNAVAILABLE";
+    recovery.settle(work,asked,cause,false);
     return result(head(work.tenant(),work.practice(),false));
   }
 

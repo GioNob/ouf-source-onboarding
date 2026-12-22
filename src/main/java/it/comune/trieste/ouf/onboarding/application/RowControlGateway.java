@@ -459,13 +459,15 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       throw new IllegalStateException("ROW_PREFLIGHT_TX");
     var route=Objects.requireNonNull(routes.get(new Key(tenant,source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT")));
     var digest=hash(facts);
-    recovery.fetch(tenant,"row-periodic:ONBOARDING","PREFLIGHT:"+digest,()->{
+    recovery.fetch(tenant,"row-periodic:ONBOARDING","PREFLIGHT:"+facts.required("candidateHash").asText(),()->{
       try {
         var ack=send(route,route.post,digest,facts,65536,4096,valid);
         require(ack.size()==1 && digest.equals(ack.path("preflightHash").textValue()),"ROW_PREFLIGHT_ACK");
         return digest;
       } catch (RowDelivery.Transient e) {
         throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
+      } catch (SourceApiFetchPort.Failure classified) {
+        throw classified;
       } catch (SecurityException denied) {
         throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
       } catch (RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
@@ -628,6 +630,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       try { return send(route,route.post,readKey(operation,body),body,MAX_BYTES,MAX_BYTES,valid); }
       catch (RowDelivery.Transient e) {
         throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
+      } catch (SourceApiFetchPort.Failure classified) {
+        throw classified;
       } catch (RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
     });
   }
@@ -688,6 +692,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         if (status==422 && "CHECK".equals(route.key.operation))
           throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
         // A 403 always vetoes the proof. Only a compliant HEAD can release a reservation.
+        if ("PREFLIGHT".equals(route.key.operation) && status==429) periodicError(status,retry);
         if (id==null && status!=200) periodicError(status,retry,noStore && "HEAD".equals(route.key.operation));
         if (TRANSIENT_STATUSES.contains(status)) throw new RowDelivery.Transient(retrySeconds(retry));
         if (periodic) require(noStore,"ROW_RESPONSE");

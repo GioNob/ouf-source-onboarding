@@ -318,7 +318,7 @@
           "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
           "version": "prisma-2"
         },
-        "generation": "synthetic:release",
+        "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
         "version": 1,
         "state": "ACTIVE",
         "eligibleFrom": "2026-03-01T10:00:00Z",
@@ -335,7 +335,7 @@
         "sharedLists": [],
         "practiceState": "DRAFT",
         "evidenceHashes": [
-          "sha256:2a98e50c642dec3507cca496a50997091f5403c4f29368699a0946fb80ba6bc3"
+          "sha256:a977cb7fed25e9db4dd7b5b8ddef8f4c8a4c32abbccd362ec672520560f00f3b"
         ],
         "assetId": "00000000-0000-4000-8000-000000000021",
         "fileHash": "sha256:632a0d97fb999ab281ee99ceea7c8cdfab7460215128fc59332f811fed35936c"
@@ -369,6 +369,10 @@
       {
         "path": "/response/body/profileHash",
         "set": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+      },
+      {
+        "path": "/response/body/generation",
+        "set": "847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456"
       }
     ]
   },
@@ -492,7 +496,7 @@
           "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
           "version": "prisma-2"
         },
-        "generation": "synthetic:release",
+        "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
         "version": 1,
         "state": "ACTIVE",
         "eligibleFrom": "2026-03-01T10:00:00Z",
@@ -804,13 +808,13 @@
           "profileHash": "sha256:782d6a7af33ab5a7a9cdd75afc8466e6fd13fd9d98aa955d7ed812a461873534",
           "pinVersion": 1,
           "catalogHash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
-          "generation": "synthetic:release",
+          "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
           "basis": "CSV_FILE",
           "inputHash": "sha256:632a0d97fb999ab281ee99ceea7c8cdfab7460215128fc59332f811fed35936c",
           "schemaHash": "sha256:d2661e842880c0189eba486270263f5c3c6e30a76c9c22a40fb315ee10d30439",
-          "evidenceRef": "urn:ouf:csv:7c1e5dd4ff5ffaffc994c90a856fe828d24eefdd18efe4dcdd7bc367dbc081be"
+          "evidenceRef": "urn:ouf:csv:b6bb07623f2b770ed0214a1bb437b5c5e5eb5ca572be062941ec473babd7a90b"
         },
-        "evidenceHash": "sha256:f8f71f9008eb2577f6f1b73d395c47ba54aa696f9192e0d07e91fcac9baa61ce",
+        "evidenceHash": "sha256:fd0d8d1365b03aa3317ec8b7d1e91f0f94d4d7306ba04b94507f0b534b92c6cf",
         "observationCount": 2,
         "offset": 0,
         "observations": [
@@ -825,7 +829,7 @@
             "referenceDate": "2026-03-01"
           }
         ],
-        "pageHash": "sha256:4a141a001b79ba92ab4a77e2c74a7a7b5aa39d1f1071c153bab39cefa5d02f22"
+        "pageHash": "sha256:ab1b511cca84569fd1cde3332306fa08ae08746c161360b4fca2bc4a8741cfff"
       }
     },
     "response": {
@@ -838,7 +842,7 @@
         "extensions": [
           "ouf.codelist.v1"
         ],
-        "pageHash": "sha256:4a141a001b79ba92ab4a77e2c74a7a7b5aa39d1f1071c153bab39cefa5d02f22",
+        "pageHash": "sha256:ab1b511cca84569fd1cde3332306fa08ae08746c161360b4fca2bc4a8741cfff",
         "nextOffset": 2
       }
     },
@@ -916,13 +920,13 @@
           "profileHash": "sha256:782d6a7af33ab5a7a9cdd75afc8466e6fd13fd9d98aa955d7ed812a461873534",
           "pinVersion": 1,
           "catalogHash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
-          "generation": "synthetic:release",
+          "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
           "basis": "CSV_FILE",
           "inputHash": "sha256:632a0d97fb999ab281ee99ceea7c8cdfab7460215128fc59332f811fed35936c",
           "schemaHash": "sha256:d2661e842880c0189eba486270263f5c3c6e30a76c9c22a40fb315ee10d30439",
-          "evidenceRef": "urn:ouf:csv:7c1e5dd4ff5ffaffc994c90a856fe828d24eefdd18efe4dcdd7bc367dbc081be"
+          "evidenceRef": "urn:ouf:csv:b6bb07623f2b770ed0214a1bb437b5c5e5eb5ca572be062941ec473babd7a90b"
         },
-        "evidenceHash": "sha256:f8f71f9008eb2577f6f1b73d395c47ba54aa696f9192e0d07e91fcac9baa61ce",
+        "evidenceHash": "sha256:fd0d8d1365b03aa3317ec8b7d1e91f0f94d4d7306ba04b94507f0b534b92c6cf",
         "observationCount": 2
       }
     },
@@ -944,11 +948,11 @@
           "profileHash": "sha256:782d6a7af33ab5a7a9cdd75afc8466e6fd13fd9d98aa955d7ed812a461873534",
           "pinVersion": 1,
           "catalogHash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
-          "generation": "synthetic:release",
+          "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
           "basis": "CSV_FILE",
-          "evidenceRef": "urn:ouf:csv:7c1e5dd4ff5ffaffc994c90a856fe828d24eefdd18efe4dcdd7bc367dbc081be",
+          "evidenceRef": "urn:ouf:csv:b6bb07623f2b770ed0214a1bb437b5c5e5eb5ca572be062941ec473babd7a90b",
           "assessmentRef": "00000000-0000-4000-8000-000000000006",
-          "evidenceHash": "sha256:f8f71f9008eb2577f6f1b73d395c47ba54aa696f9192e0d07e91fcac9baa61ce",
+          "evidenceHash": "sha256:fd0d8d1365b03aa3317ec8b7d1e91f0f94d4d7306ba04b94507f0b534b92c6cf",
           "status": "VERIFIED",
           "distinct": {
             "total": 2,
@@ -1019,9 +1023,9 @@
           "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9",
           "verification": {
             "assessmentRef": "00000000-0000-4000-8000-000000000006",
-            "receiptHash": "sha256:535e26ea9b0c15aaa21676196048e943949fd62ab6c699b0062658c4ac1aec6d"
+            "receiptHash": "sha256:92c64e5a6943bdfd07b956c2588ef41b318d6f44bf08b6be2d3ae86134e65c9c"
           },
-          "evidenceRef": "urn:ouf:csv:7c1e5dd4ff5ffaffc994c90a856fe828d24eefdd18efe4dcdd7bc367dbc081be"
+          "evidenceRef": "urn:ouf:csv:b6bb07623f2b770ed0214a1bb437b5c5e5eb5ca572be062941ec473babd7a90b"
         },
         "descriptor": {
           "valueMapRef": "urn:ouf:test:map@6c17967c-8b18-5c63-beb0-1f7064735cb1",
@@ -1081,7 +1085,7 @@
           "ouf.codelist.v1"
         ],
         "indexRef": "urn:ouf:test:index",
-        "indexHash": "sha256:1dc611c882a57ed9098b63187fb9fd2ad1a23ab7e1dc08b56040e912ff434a99",
+        "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d",
         "ordinal": -1
       }
     },
@@ -1097,12 +1101,12 @@
         "schemeIri": "urn:ouf:test:s",
         "edition": "test4",
         "revisionId": "00000000-0000-4000-8000-000000000002",
-        "publicationSetId": "00000000-0000-4000-8000-000000000001",
+        "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
         "normalizerVersion": 1,
         "complete": true,
         "conceptCount": 2,
         "order": "IRI_UTF16",
-        "indexHash": "sha256:1dc611c882a57ed9098b63187fb9fd2ad1a23ab7e1dc08b56040e912ff434a99",
+        "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d",
         "pages": [
           {
             "ordinal": 0,
@@ -1152,7 +1156,7 @@
           "ouf.codelist.v1"
         ],
         "indexRef": "urn:ouf:test:index",
-        "indexHash": "sha256:1dc611c882a57ed9098b63187fb9fd2ad1a23ab7e1dc08b56040e912ff434a99",
+        "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d",
         "ordinal": 0
       }
     },
@@ -1253,7 +1257,7 @@
           "ouf.codelist.v1"
         ],
         "indexRef": "urn:ouf:test:index",
-        "indexHash": "sha256:1dc611c882a57ed9098b63187fb9fd2ad1a23ab7e1dc08b56040e912ff434a99",
+        "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d",
         "ordinal": -1
       }
     },
@@ -1269,12 +1273,12 @@
         "schemeIri": "urn:ouf:test:s",
         "edition": "test4",
         "revisionId": "00000000-0000-4000-8000-000000000002",
-        "publicationSetId": "00000000-0000-4000-8000-000000000001",
+        "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
         "normalizerVersion": 1,
         "complete": true,
         "conceptCount": 2,
         "order": "IRI_UTF16",
-        "indexHash": "sha256:1dc611c882a57ed9098b63187fb9fd2ad1a23ab7e1dc08b56040e912ff434a99",
+        "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d",
         "pages": [
           {
             "ordinal": 0,
@@ -1324,7 +1328,7 @@
           "ouf.codelist.v1"
         ],
         "indexRef": "urn:ouf:test:index",
-        "indexHash": "sha256:1dc611c882a57ed9098b63187fb9fd2ad1a23ab7e1dc08b56040e912ff434a99",
+        "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d",
         "ordinal": 0
       }
     },
@@ -1804,35 +1808,35 @@
       "body": {
         "contract": "ouf.codelist.recovery.v1",
         "operationId": "00000000-0000-4000-8000-000000000010",
-        "idempotencyKey": "sha256:9ebbb97c6431a3d19c7c1a99f581cdadc8790701e72646bd173e191f3109cd77",
-        "tenant": "t1",
-        "sourceId": "src1",
+        "idempotencyKey": "sha256:ecc1bfb0aa5bcb2282fb1aef6d0e985ed6c9b46502a0e37369e9b9a7dec61e6e",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "prisma-csv",
         "occurrenceId": "00000000-0000-4000-8000-000000000009",
         "expectedOccurrenceVersion": 1,
         "expectedSourceRevision": "8",
         "eventType": "RECHECK_REQUESTED",
         "eventId": "00000000-0000-4000-8000-000000000011",
         "pendingId": "00000000-0000-4000-8000-000000000008",
-        "field": "f1",
-        "propertyIri": "urn:ouf:test:p",
-        "trigger": "VOCABULARY_UPDATED",
+        "field": "titolo",
+        "propertyIri": "urn:fixture:prisma:titolo",
+        "trigger": "RULE_UPDATED",
         "origin": {
-          "bundleRef": "urn:ouf:test:bundle3",
+          "bundleRef": "10000000-0000-4000-8000-000000000002:1:sha256:add8076723729edca952b047527f439296ee90a741f1e4a935a6dbbfc2251813",
           "ruleId": "urn:ouf:test:rule",
-          "ruleVersion": 3
+          "ruleVersion": 1
         },
         "target": {
-          "bundleRef": "urn:ouf:test:bundle4",
-          "generation": "urn:ouf:test:g4",
+          "bundleRef": "10000000-0000-4000-8000-000000000001:1:sha256:1ca1ffefc81b8828b20fa5c37b1af8e04476fae896494d0852af8caa9b0f0842",
+          "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
           "ruleId": "urn:ouf:test:rule",
-          "ruleVersion": 4,
-          "ruleHash": "sha256:6fcaba8b41281acfeeb2f28b7012d4647ae9fa0c8558674ff80612724748df4a",
-          "indexHash": "sha256:1dc611c882a57ed9098b63187fb9fd2ad1a23ab7e1dc08b56040e912ff434a99",
-          "approvalRef": "urn:ouf:test:ths"
+          "ruleVersion": 2,
+          "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9",
+          "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d",
+          "approvalRef": "ths:row-model:10000000-0000-4000-8000-000000000121"
         },
         "originalRef": "urn:ouf:test:original",
         "referenceDate": "2026-03-01",
-        "createdAt": "2026-03-01T10:00:00Z"
+        "createdAt": "2026-03-03T10:00:00Z"
       }
     },
     "response": {
@@ -1844,24 +1848,24 @@
       "body": {
         "contract": "ouf.codelist.recovery.v1",
         "operationId": "00000000-0000-4000-8000-000000000010",
-        "idempotencyKey": "sha256:9ebbb97c6431a3d19c7c1a99f581cdadc8790701e72646bd173e191f3109cd77",
-        "tenant": "t1",
-        "sourceId": "src1",
+        "idempotencyKey": "sha256:ecc1bfb0aa5bcb2282fb1aef6d0e985ed6c9b46502a0e37369e9b9a7dec61e6e",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "prisma-csv",
         "occurrenceId": "00000000-0000-4000-8000-000000000009",
         "expectedOccurrenceVersion": 1,
         "expectedSourceRevision": "8",
         "eventType": "RECHECK_COMPLETED",
         "eventId": "00000000-0000-4000-8000-000000000012",
-        "targetBundleRef": "urn:ouf:test:bundle4",
-        "completedAt": "2026-03-01T10:01:00Z",
+        "targetBundleRef": "10000000-0000-4000-8000-000000000001:1:sha256:1ca1ffefc81b8828b20fa5c37b1af8e04476fae896494d0852af8caa9b0f0842",
+        "completedAt": "2026-03-03T10:01:00Z",
         "result": "RESOLVED",
         "value": {
           "contract": "ouf.codelist.value.v1",
-          "field": "f1",
-          "propertyIri": "urn:ouf:test:p",
+          "field": "titolo",
+          "propertyIri": "urn:fixture:prisma:titolo",
           "ruleId": "urn:ouf:test:rule",
-          "ruleVersion": 4,
-          "ruleHash": "sha256:6fcaba8b41281acfeeb2f28b7012d4647ae9fa0c8558674ff80612724748df4a",
+          "ruleVersion": 2,
+          "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9",
           "original": " x-b ",
           "referenceDate": "2026-03-01",
           "status": "resolved",
@@ -1893,6 +1897,30 @@
       {
         "path": "/request/body/idempotencyKey",
         "set": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+      },
+      {
+        "path": "/request/body/origin/bundleRef",
+        "set": "urn:test:bundle"
+      },
+      {
+        "path": "/request/body/target/bundleRef",
+        "set": "10000000-0000-4000-8000-000000000002:1:sha256:add8076723729edca952b047527f439296ee90a741f1e4a935a6dbbfc2251813"
+      },
+      {
+        "path": "/request/body/target/generation",
+        "set": "847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456"
+      },
+      {
+        "path": "/request/body/target/generation",
+        "set": "sha256:d448c0e0f65da7948e3edb7805b5272b54f75f427c33333157324b626f5ca51f"
+      },
+      {
+        "path": "/request/body/target/approvalRef",
+        "set": "urn:other"
+      },
+      {
+        "path": "/response/body/targetBundleRef",
+        "set": "urn:test:bundle"
       }
     ],
     "waiting": {
@@ -1917,35 +1945,35 @@
         "request": {
           "contract": "ouf.codelist.recovery.v1",
           "operationId": "00000000-0000-4000-8000-000000000010",
-          "idempotencyKey": "sha256:9ebbb97c6431a3d19c7c1a99f581cdadc8790701e72646bd173e191f3109cd77",
-          "tenant": "t1",
-          "sourceId": "src1",
+          "idempotencyKey": "sha256:ecc1bfb0aa5bcb2282fb1aef6d0e985ed6c9b46502a0e37369e9b9a7dec61e6e",
+          "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+          "sourceId": "prisma-csv",
           "occurrenceId": "00000000-0000-4000-8000-000000000009",
           "expectedOccurrenceVersion": 1,
           "expectedSourceRevision": "8",
           "eventType": "RECHECK_REQUESTED",
           "eventId": "00000000-0000-4000-8000-000000000011",
           "pendingId": "00000000-0000-4000-8000-000000000008",
-          "field": "f1",
-          "propertyIri": "urn:ouf:test:p",
-          "trigger": "VOCABULARY_UPDATED",
+          "field": "titolo",
+          "propertyIri": "urn:fixture:prisma:titolo",
+          "trigger": "RULE_UPDATED",
           "origin": {
-            "bundleRef": "urn:ouf:test:bundle3",
+            "bundleRef": "10000000-0000-4000-8000-000000000002:1:sha256:add8076723729edca952b047527f439296ee90a741f1e4a935a6dbbfc2251813",
             "ruleId": "urn:ouf:test:rule",
-            "ruleVersion": 3
+            "ruleVersion": 1
           },
           "target": {
-            "bundleRef": "urn:ouf:test:bundle4",
-            "generation": "urn:ouf:test:g4",
+            "bundleRef": "10000000-0000-4000-8000-000000000001:1:sha256:1ca1ffefc81b8828b20fa5c37b1af8e04476fae896494d0852af8caa9b0f0842",
+            "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
             "ruleId": "urn:ouf:test:rule",
-            "ruleVersion": 4,
-            "ruleHash": "sha256:6fcaba8b41281acfeeb2f28b7012d4647ae9fa0c8558674ff80612724748df4a",
-            "indexHash": "sha256:1dc611c882a57ed9098b63187fb9fd2ad1a23ab7e1dc08b56040e912ff434a99",
-            "approvalRef": "urn:ouf:test:ths"
+            "ruleVersion": 2,
+            "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9",
+            "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d",
+            "approvalRef": "ths:row-model:10000000-0000-4000-8000-000000000121"
           },
           "originalRef": "urn:ouf:test:original",
           "referenceDate": "2026-03-01",
-          "createdAt": "2026-03-01T10:00:00Z"
+          "createdAt": "2026-03-03T10:00:00Z"
         },
         "fence": 1
       }
@@ -1958,43 +1986,43 @@
       },
       "body": {
         "authorized": true,
-        "generation": "urn:ouf:test:g4",
-        "requestHash": "sha256:a1ee3c6647c16b074d011d5d99c54ad2b3624834bf4102a07bd8f255b03367e6",
+        "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+        "requestHash": "sha256:6405a53c4d5cea70c026e108f95433a36364a14acee0d1d9aef9f4fb6e6fea18",
         "fence": 1,
         "status": "CURRENT",
         "originalRef": "urn:ouf:test:original",
         "origin": {
-          "bundleRef": "urn:ouf:test:bundle3",
+          "bundleRef": "10000000-0000-4000-8000-000000000002:1:sha256:add8076723729edca952b047527f439296ee90a741f1e4a935a6dbbfc2251813",
           "ruleId": "urn:ouf:test:rule",
-          "ruleVersion": 3
+          "ruleVersion": 1
         },
         "target": {
-          "bundleRef": "urn:ouf:test:bundle4",
-          "generation": "urn:ouf:test:g4",
+          "bundleRef": "10000000-0000-4000-8000-000000000001:1:sha256:1ca1ffefc81b8828b20fa5c37b1af8e04476fae896494d0852af8caa9b0f0842",
+          "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
           "ruleId": "urn:ouf:test:rule",
-          "ruleVersion": 4,
-          "ruleHash": "sha256:6fcaba8b41281acfeeb2f28b7012d4647ae9fa0c8558674ff80612724748df4a",
-          "indexHash": "sha256:1dc611c882a57ed9098b63187fb9fd2ad1a23ab7e1dc08b56040e912ff434a99",
-          "approvalRef": "urn:ouf:test:ths"
+          "ruleVersion": 2,
+          "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9",
+          "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d",
+          "approvalRef": "ths:row-model:10000000-0000-4000-8000-000000000121"
         },
         "published": {
           "contract": "ouf.codelist.rule.v1",
           "rule": {
             "ruleId": "urn:ouf:test:rule",
-            "ruleVersion": 4,
-            "field": "f1",
-            "propertyIri": "urn:ouf:test:p",
+            "ruleVersion": 2,
+            "field": "titolo",
+            "propertyIri": "urn:fixture:prisma:titolo",
             "node": "record",
-            "rangeIri": "urn:ouf:test:range",
+            "rangeIri": "urn:fixture:prisma:Tono",
             "branchIri": "urn:ouf:test:s",
-            "publicationSetId": "00000000-0000-4000-8000-000000000001",
-            "valueMapRef": "urn:ouf:test:map@00000000-0000-4000-8000-000000000001",
+            "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+            "valueMapRef": "urn:ouf:test:map@6c17967c-8b18-5c63-beb0-1f7064735cb1",
             "vocabulary": {
               "schemeIri": "urn:ouf:test:s",
               "edition": "test4",
               "revisionId": "00000000-0000-4000-8000-000000000002",
               "indexRef": "urn:ouf:test:index",
-              "indexHash": "sha256:1dc611c882a57ed9098b63187fb9fd2ad1a23ab7e1dc08b56040e912ff434a99",
+              "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d",
               "snapshotHash": "sha256:e0d98243df8055d6dc776a4c6328dcb9ca73165ae555c0b27d316ac523607ff2"
             },
             "match": {
@@ -2010,32 +2038,32 @@
             },
             "unmatchedPolicy": "KEEP_RAW"
           },
-          "ruleHash": "sha256:6fcaba8b41281acfeeb2f28b7012d4647ae9fa0c8558674ff80612724748df4a",
+          "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9",
           "verification": {
             "assessmentRef": "00000000-0000-4000-8000-000000000006",
-            "receiptHash": "sha256:7d6a852d858c364b364606f3276dd88b78b0c23f82f9fc77f66356b433e85852"
+            "receiptHash": "sha256:92c64e5a6943bdfd07b956c2588ef41b318d6f44bf08b6be2d3ae86134e65c9c"
           },
           "approval": {
+            "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
             "channel": "THS",
+            "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000121",
+            "rulesHash": "sha256:1ecc51ac8e37f2791a996c6d8fdb2f957e2105aca564c452857352e2ed6be40f",
+            "decisionId": "10000000-0000-4000-8000-000000000121",
             "decision": "APPROVE",
-            "decisionId": "00000000-0000-4000-8000-000000000007",
-            "receiptRef": "urn:ouf:test:ths",
-            "basisHash": "sha256:16ef419c5b3a01ad16ce101162efaa7e8b1fe529da071052354b848922968e9a",
-            "rulesHash": "sha256:c220e5f0ef74f79187dc396e337dae917e314db0d54756f10cb536478c5a98e8",
-            "delegateAdditiveUpdates": true
+            "delegateAdditiveUpdates": false
           }
         },
         "descriptor": {
-          "valueMapRef": "urn:ouf:test:map@00000000-0000-4000-8000-000000000001",
+          "valueMapRef": "urn:ouf:test:map@6c17967c-8b18-5c63-beb0-1f7064735cb1",
           "revisionId": "00000000-0000-4000-8000-000000000002",
-          "targetVocabulary": "urn:ouf:test:s@00000000-0000-4000-8000-000000000001",
+          "targetVocabulary": "urn:ouf:test:s@6c17967c-8b18-5c63-beb0-1f7064735cb1",
           "definition": {
             "kind": "INDEX_REF",
-            "targetVocabulary": "urn:ouf:test:s@00000000-0000-4000-8000-000000000001",
+            "targetVocabulary": "urn:ouf:test:s@6c17967c-8b18-5c63-beb0-1f7064735cb1",
             "indexRef": "urn:ouf:test:index",
-            "indexHash": "sha256:1dc611c882a57ed9098b63187fb9fd2ad1a23ab7e1dc08b56040e912ff434a99"
+            "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d"
           },
-          "definitionSha256": "1d919194e63301e85b0b8b6eb43a39a94a9647ed1c6df4aabf11866ad049573c"
+          "definitionSha256": "e4b35fb0dad2ec0ee27c97e031b678d3d9de2462bb6adafe512f599f691f678d"
         },
         "original": " x-b ",
         "observedAt": "2026-03-01T10:00:00Z",
@@ -2337,35 +2365,35 @@
         "request": {
           "contract": "ouf.codelist.recovery.v1",
           "operationId": "00000000-0000-4000-8000-000000000010",
-          "idempotencyKey": "sha256:9ebbb97c6431a3d19c7c1a99f581cdadc8790701e72646bd173e191f3109cd77",
-          "tenant": "t1",
-          "sourceId": "src1",
+          "idempotencyKey": "sha256:ecc1bfb0aa5bcb2282fb1aef6d0e985ed6c9b46502a0e37369e9b9a7dec61e6e",
+          "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+          "sourceId": "prisma-csv",
           "occurrenceId": "00000000-0000-4000-8000-000000000009",
           "expectedOccurrenceVersion": 1,
           "expectedSourceRevision": "8",
           "eventType": "RECHECK_REQUESTED",
           "eventId": "00000000-0000-4000-8000-000000000011",
           "pendingId": "00000000-0000-4000-8000-000000000008",
-          "field": "f1",
-          "propertyIri": "urn:ouf:test:p",
-          "trigger": "VOCABULARY_UPDATED",
+          "field": "titolo",
+          "propertyIri": "urn:fixture:prisma:titolo",
+          "trigger": "RULE_UPDATED",
           "origin": {
-            "bundleRef": "urn:ouf:test:bundle3",
+            "bundleRef": "10000000-0000-4000-8000-000000000002:1:sha256:add8076723729edca952b047527f439296ee90a741f1e4a935a6dbbfc2251813",
             "ruleId": "urn:ouf:test:rule",
-            "ruleVersion": 3
+            "ruleVersion": 1
           },
           "target": {
-            "bundleRef": "urn:ouf:test:bundle4",
-            "generation": "urn:ouf:test:g4",
+            "bundleRef": "10000000-0000-4000-8000-000000000001:1:sha256:1ca1ffefc81b8828b20fa5c37b1af8e04476fae896494d0852af8caa9b0f0842",
+            "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
             "ruleId": "urn:ouf:test:rule",
-            "ruleVersion": 4,
-            "ruleHash": "sha256:6fcaba8b41281acfeeb2f28b7012d4647ae9fa0c8558674ff80612724748df4a",
-            "indexHash": "sha256:1dc611c882a57ed9098b63187fb9fd2ad1a23ab7e1dc08b56040e912ff434a99",
-            "approvalRef": "urn:ouf:test:ths"
+            "ruleVersion": 2,
+            "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9",
+            "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d",
+            "approvalRef": "ths:row-model:10000000-0000-4000-8000-000000000121"
           },
           "originalRef": "urn:ouf:test:original",
           "referenceDate": "2026-03-01",
-          "createdAt": "2026-03-01T10:00:00Z"
+          "createdAt": "2026-03-03T10:00:00Z"
         },
         "dependency": "UDP",
         "operation": "READ",
@@ -2380,8 +2408,8 @@
       },
       "body": {
         "authorized": true,
-        "generation": "urn:ouf:test:g4",
-        "requestHash": "sha256:a1ee3c6647c16b074d011d5d99c54ad2b3624834bf4102a07bd8f255b03367e6",
+        "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+        "requestHash": "sha256:6405a53c4d5cea70c026e108f95433a36364a14acee0d1d9aef9f4fb6e6fea18",
         "status": "CURRENT",
         "dependency": "UDP",
         "operation": "READ",
@@ -2428,7 +2456,7 @@
       "scope": "ouf.ingestion.codelist.first-lot.probe",
       "headers": {
         "OUF-Ready-Scope": "sha256:254cd3dfdf7f52b9df59cf43433326641a5d11bd490d128b092919761e4021f0",
-        "OUF-Ready-Cause": "SOURCE_UNAVAILABLE",
+        "OUF-Ready-Cause": "SOURCE_OUTCOME_UNKNOWN",
         "Cache-Control": "no-cache"
       },
       "body": null
@@ -2438,7 +2466,7 @@
       "headers": {
         "Cache-Control": "no-store",
         "OUF-Ready-Scope": "sha256:254cd3dfdf7f52b9df59cf43433326641a5d11bd490d128b092919761e4021f0",
-        "OUF-Ready-Cause": "SOURCE_UNAVAILABLE",
+        "OUF-Ready-Cause": "SOURCE_OUTCOME_UNKNOWN",
         "OUF-Ready-Profile": "ouf.codelist.v1",
         "OUF-Ready-Epoch": "1"
       },
@@ -2472,6 +2500,10 @@
       {
         "path": "/response/status",
         "set": 202
+      },
+      {
+        "path": "/response/headers/OUF-Ready-Cause",
+        "set": "SOURCE_UNAVAILABLE"
       }
     ]
   },
@@ -2482,7 +2514,7 @@
       "scope": "ouf.semantic.row-model.assess.probe",
       "headers": {
         "OUF-Ready-Scope": "sha256:535042fac128af8cca2efd879d5dd0dd836f1d60c1b16c19fdd963a88d64ef7f",
-        "OUF-Ready-Cause": "SOURCE_UNAVAILABLE",
+        "OUF-Ready-Cause": "SOURCE_RATE_LIMITED",
         "Cache-Control": "no-cache"
       },
       "body": null
@@ -2492,7 +2524,7 @@
       "headers": {
         "Cache-Control": "no-store",
         "OUF-Ready-Scope": "sha256:535042fac128af8cca2efd879d5dd0dd836f1d60c1b16c19fdd963a88d64ef7f",
-        "OUF-Ready-Cause": "SOURCE_UNAVAILABLE",
+        "OUF-Ready-Cause": "SOURCE_RATE_LIMITED",
         "OUF-Ready-Profile": "ouf.codelist.v1",
         "OUF-Ready-Epoch": "1"
       },
@@ -2526,6 +2558,10 @@
       {
         "path": "/response/status",
         "set": 202
+      },
+      {
+        "path": "/response/headers/OUF-Ready-Cause",
+        "set": "SOURCE_UNAVAILABLE"
       }
     ]
   },
@@ -2536,23 +2572,23 @@
       "scope": "ouf.ingestion.lot-preflight.write",
       "headers": {
         "Content-Type": "application/json",
-        "Idempotency-Key": "sha256:087fd11b35c5d3df4c8e1ccc00459bd00a88bb3dbd2e65c1c58adb99849889aa"
+        "Idempotency-Key": "sha256:43df8feb36450eccb30d8f9e863c6409d6dc97ac43949bb2c583a120113a8a12"
       },
       "body": {
-        "attestationExpiresAt": "2026-01-15T10:00:00Z",
-        "bundleHash": "sha256:cafcd1c301593426b91da788ba02e95ab8d5dd14011e0896119c397f2d971517",
-        "candidateHash": "sha256:4da2bf777dfc5a41d349a126df55a7c78058eb0ed85eb31a01a8695095a7144b",
-        "evidenceHash": "sha256:b407b198dc31c33b9a73268a4766ffe0fedd48587ea6c3f63414e6d3fc2dea4e",
-        "expiresAt": "2026-01-15T10:00:00Z",
+        "attestationExpiresAt": "2026-03-02T10:00:00Z",
+        "bundleHash": "sha256:62dc0297c6f2b8fddb4032608f6b457703a52ac15a94f590133c81fa0cc09af7",
+        "candidateHash": "sha256:d9320d50197b53601906ef1876e3c7dcdc532cc5ed5be9fa89efeafc88d03f1e",
+        "evidenceHash": "sha256:79908aea6924182af840984e6c9f9072e8e0278c0b0fec65f2bb2295519ef837",
+        "expiresAt": "2026-03-02T10:00:00Z",
         "gatewayCertificateSha256": "sha256:319ea077fe98008cd260c55907ede9e9576c5d8646e6bcfa0320fc2fd6a1d148",
-        "generation": "synthetic:release",
+        "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
         "historyVerified": true,
         "newPractice": true,
         "onboardingClient": "client-o",
         "policyVerified": true,
         "reserved": true,
         "scope": {
-          "bundleRef": "10000000-0000-4000-8000-000000000001:1:sha256:cc33a15d5296248d4d2239b75bd686376847f650a7ee308ae9b0e49768c0f29e",
+          "bundleRef": "10000000-0000-4000-8000-000000000001:1:sha256:1ca1ffefc81b8828b20fa5c37b1af8e04476fae896494d0852af8caa9b0f0842",
           "bundleVersion": "1",
           "sourceId": "prisma-csv",
           "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
@@ -2571,7 +2607,7 @@
         "Content-Type": "application/json"
       },
       "body": {
-        "preflightHash": "sha256:087fd11b35c5d3df4c8e1ccc00459bd00a88bb3dbd2e65c1c58adb99849889aa"
+        "preflightHash": "sha256:43df8feb36450eccb30d8f9e863c6409d6dc97ac43949bb2c583a120113a8a12"
       }
     },
     "reject": [
@@ -2633,7 +2669,7 @@
         },
         "evidence": {
           "authorityPolicyRef": "policy:fixture",
-          "bundleHash": "sha256:cafcd1c301593426b91da788ba02e95ab8d5dd14011e0896119c397f2d971517",
+          "bundleHash": "sha256:62dc0297c6f2b8fddb4032608f6b457703a52ac15a94f590133c81fa0cc09af7",
           "changeRepresentationProfile": "FULL_SNAPSHOT",
           "configRevision": 8,
           "configurationHash": "sha256:31c827cfccedcd06eb3e5a09da714b0c1484fa11d2a762a61bf0ef95ff48a2c6",
@@ -2642,7 +2678,7 @@
             "ouf.mapping-bundle.v1",
             "ouf.lot-outcome.v1"
           ],
-          "generation": "synthetic:release",
+          "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
           "manifest": {
             "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
             "turtle": "@prefix : <urn:fixture:prisma:> .\n@prefix v: <urn:fixture:toni:> .\n@prefix owl: <urn:ns:owl:> .\n@prefix rdfs: <urn:ns:rdfs:> .\n@prefix xsd: <urn:ns:xsd:> .\n@prefix skos: <urn:ns:skos:> .\n:Modulo a owl:Class . :Punto a owl:Class . :Ente a owl:Class . :Rilievo a owl:Class .\n:Tono a owl:Class .\n:sigla a owl:DatatypeProperty ; rdfs:domain :Modulo ; rdfs:range xsd:string .\n:titolo a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range :Tono .\n:presso a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range :Punto .\n:gestitoDa a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range :Ente .\n:codicePunto a owl:DatatypeProperty ; rdfs:domain :Punto ; rdfs:range xsd:string .\n:nomePunto a owl:DatatypeProperty ; rdfs:domain :Punto ; rdfs:range xsd:string .\n:codiceEnte a owl:DatatypeProperty ; rdfs:domain :Ente ; rdfs:range xsd:string .\n:nomeEnte a owl:DatatypeProperty ; rdfs:domain :Ente ; rdfs:range xsd:string .\n:riguarda a owl:ObjectProperty ; rdfs:domain :Rilievo ; rdfs:range :Punto .\n:ora a owl:DatatypeProperty ; rdfs:domain :Rilievo ; rdfs:range xsd:dateTime .\n:tono a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range :Tono .\nv:toni a skos:ConceptScheme .\nv:blu a skos:Concept, :Tono ; skos:inScheme v:toni ; skos:notation \"B\" .\nv:rosso a skos:Concept, :Tono ; skos:inScheme v:toni ; skos:notation \"R\" .\n:correlato a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range :Modulo .\n:voce a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range skos:Concept .\nskos:Concept a owl:Class .\n:peso a owl:DatatypeProperty ; rdfs:domain :Modulo ; rdfs:range xsd:decimal .\n",
@@ -2806,9 +2842,9 @@
                     "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9",
                     "verification": {
                       "assessmentRef": "00000000-0000-4000-8000-000000000006",
-                      "receiptHash": "sha256:535e26ea9b0c15aaa21676196048e943949fd62ab6c699b0062658c4ac1aec6d"
+                      "receiptHash": "sha256:92c64e5a6943bdfd07b956c2588ef41b318d6f44bf08b6be2d3ae86134e65c9c"
                     },
-                    "evidenceRef": "urn:ouf:csv:7c1e5dd4ff5ffaffc994c90a856fe828d24eefdd18efe4dcdd7bc367dbc081be"
+                    "evidenceRef": "urn:ouf:csv:b6bb07623f2b770ed0214a1bb437b5c5e5eb5ca572be062941ec473babd7a90b"
                   },
                   "valueMapRef": "urn:ouf:test:map@6c17967c-8b18-5c63-beb0-1f7064735cb1"
                 }
@@ -2835,14 +2871,14 @@
             },
             "result": {
               "approval": {
-                "basisHash": "sha256:40ae969c971a21fa3d2a9a1a0579c6924817c08316375cd9973bab3ef2c937db",
+                "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
                 "channel": "THS",
                 "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000121",
                 "rulesHash": "sha256:1ecc51ac8e37f2791a996c6d8fdb2f957e2105aca564c452857352e2ed6be40f"
               },
               "binding": {
-                "basisHash": "sha256:40ae969c971a21fa3d2a9a1a0579c6924817c08316375cd9973bab3ef2c937db",
-                "planHash": "sha256:df9beca7bfe368db34ac9b0a7d1f063da0ece07cb81a776f6bdb961e1fbf9497",
+                "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
+                "planHash": "sha256:481a773edaf635648c36c025bb29b539b31ef5b77836f7d014134f13097b01a1",
                 "profileHash": "sha256:782d6a7af33ab5a7a9cdd75afc8466e6fd13fd9d98aa955d7ed812a461873534"
               },
               "rules": [
@@ -2926,7 +2962,7 @@
           "onboardingVersionId": "10000000-0000-4000-8000-000000000001",
           "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000121",
           "scope": {
-            "bundleRef": "10000000-0000-4000-8000-000000000001:1:sha256:cc33a15d5296248d4d2239b75bd686376847f650a7ee308ae9b0e49768c0f29e",
+            "bundleRef": "10000000-0000-4000-8000-000000000001:1:sha256:1ca1ffefc81b8828b20fa5c37b1af8e04476fae896494d0852af8caa9b0f0842",
             "bundleVersion": "1",
             "sourceId": "prisma-csv",
             "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
@@ -2945,12 +2981,12 @@
         },
         "mapping": {
           "authorityPolicyRef": "policy:fixture",
-          "bundleHash": "sha256:cafcd1c301593426b91da788ba02e95ab8d5dd14011e0896119c397f2d971517",
+          "bundleHash": "sha256:62dc0297c6f2b8fddb4032608f6b457703a52ac15a94f590133c81fa0cc09af7",
           "changeRepresentationProfile": "FULL_SNAPSHOT",
           "configRevision": 8,
           "configurationHash": "sha256:31c827cfccedcd06eb3e5a09da714b0c1484fa11d2a762a61bf0ef95ff48a2c6",
           "contract": "ouf.mapping-bundle.v1",
-          "generation": "synthetic:release",
+          "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
           "groups": [
             {
               "action": "INCLUDE",
@@ -3040,10 +3076,10 @@
                 "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9",
                 "verification": {
                   "assessmentRef": "00000000-0000-4000-8000-000000000006",
-                  "receiptHash": "sha256:535e26ea9b0c15aaa21676196048e943949fd62ab6c699b0062658c4ac1aec6d"
+                  "receiptHash": "sha256:92c64e5a6943bdfd07b956c2588ef41b318d6f44bf08b6be2d3ae86134e65c9c"
                 },
                 "approval": {
-                  "basisHash": "sha256:40ae969c971a21fa3d2a9a1a0579c6924817c08316375cd9973bab3ef2c937db",
+                  "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
                   "channel": "THS",
                   "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000121",
                   "rulesHash": "sha256:1ecc51ac8e37f2791a996c6d8fdb2f957e2105aca564c452857352e2ed6be40f",
@@ -3058,14 +3094,14 @@
           "model": {
             "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae50b",
             "approval": {
-              "basisHash": "sha256:40ae969c971a21fa3d2a9a1a0579c6924817c08316375cd9973bab3ef2c937db",
+              "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
               "channel": "THS",
               "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000121",
               "rulesHash": "sha256:1ecc51ac8e37f2791a996c6d8fdb2f957e2105aca564c452857352e2ed6be40f"
             },
             "binding": {
-              "basisHash": "sha256:40ae969c971a21fa3d2a9a1a0579c6924817c08316375cd9973bab3ef2c937db",
-              "planHash": "sha256:df9beca7bfe368db34ac9b0a7d1f063da0ece07cb81a776f6bdb961e1fbf9497",
+              "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
+              "planHash": "sha256:481a773edaf635648c36c025bb29b539b31ef5b77836f7d014134f13097b01a1",
               "profileHash": "sha256:782d6a7af33ab5a7a9cdd75afc8466e6fd13fd9d98aa955d7ed812a461873534"
             },
             "catalog": {
@@ -3095,7 +3131,7 @@
             "record": "urn:fixture:prisma:Modulo"
           },
           "scope": {
-            "bundleRef": "10000000-0000-4000-8000-000000000001:1:sha256:cc33a15d5296248d4d2239b75bd686376847f650a7ee308ae9b0e49768c0f29e",
+            "bundleRef": "10000000-0000-4000-8000-000000000001:1:sha256:1ca1ffefc81b8828b20fa5c37b1af8e04476fae896494d0852af8caa9b0f0842",
             "bundleVersion": "1",
             "sourceId": "prisma-csv",
             "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
@@ -3143,13 +3179,13 @@
           }
         },
         "publication": {
-          "activatedAt": "2026-01-15T09:00:00.000000000Z",
+          "activatedAt": "2026-03-02T09:00:00.000000000Z",
           "bundleId": "10000000-0000-4000-8000-000000000001",
           "bundleVersion": "1",
           "changeRepresentationProfile": {
             "mode": "FULL_SNAPSHOT"
           },
-          "checksum": "sha256:cc33a15d5296248d4d2239b75bd686376847f650a7ee308ae9b0e49768c0f29e",
+          "checksum": "sha256:1ca1ffefc81b8828b20fa5c37b1af8e04476fae896494d0852af8caa9b0f0842",
           "configurationHash": "sha256:31c827cfccedcd06eb3e5a09da714b0c1484fa11d2a762a61bf0ef95ff48a2c6",
           "createdFromOnboardingVersion": "10000000-0000-4000-8000-000000000001",
           "dataAccessPolicies": [
@@ -3346,12 +3382,12 @@
           "ouf.codelist.v1"
         ],
         "consumer": "INGESTION_RUNTIME",
-        "attestationRef": "ingestion:4da2bf777dfc5a41d349a126df55a7c78058eb0ed85eb31a01a8695095a7144b",
+        "attestationRef": "ingestion:d9320d50197b53601906ef1876e3c7dcdc532cc5ed5be9fa89efeafc88d03f1e",
         "compatible": true,
-        "expiresAt": "2026-01-15T10:00:00Z",
+        "expiresAt": "2026-03-02T10:00:00Z",
         "configurationHash": "sha256:31c827cfccedcd06eb3e5a09da714b0c1484fa11d2a762a61bf0ef95ff48a2c6",
         "configRevision": 8,
-        "bundleHash": "sha256:cafcd1c301593426b91da788ba02e95ab8d5dd14011e0896119c397f2d971517"
+        "bundleHash": "sha256:62dc0297c6f2b8fddb4032608f6b457703a52ac15a94f590133c81fa0cc09af7"
       }
     },
     "reject": [
@@ -3417,7 +3453,7 @@
         },
         "evidence": {
           "authorityPolicyRef": "policy:fixture",
-          "bundleHash": "sha256:cafcd1c301593426b91da788ba02e95ab8d5dd14011e0896119c397f2d971517",
+          "bundleHash": "sha256:62dc0297c6f2b8fddb4032608f6b457703a52ac15a94f590133c81fa0cc09af7",
           "changeRepresentationProfile": "FULL_SNAPSHOT",
           "configRevision": 8,
           "configurationHash": "sha256:31c827cfccedcd06eb3e5a09da714b0c1484fa11d2a762a61bf0ef95ff48a2c6",
@@ -3426,7 +3462,7 @@
             "ouf.mapping-bundle.v1",
             "ouf.lot-outcome.v1"
           ],
-          "generation": "synthetic:release",
+          "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
           "manifest": {
             "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
             "turtle": "@prefix : <urn:fixture:prisma:> .\n@prefix v: <urn:fixture:toni:> .\n@prefix owl: <urn:ns:owl:> .\n@prefix rdfs: <urn:ns:rdfs:> .\n@prefix xsd: <urn:ns:xsd:> .\n@prefix skos: <urn:ns:skos:> .\n:Modulo a owl:Class . :Punto a owl:Class . :Ente a owl:Class . :Rilievo a owl:Class .\n:Tono a owl:Class .\n:sigla a owl:DatatypeProperty ; rdfs:domain :Modulo ; rdfs:range xsd:string .\n:titolo a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range :Tono .\n:presso a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range :Punto .\n:gestitoDa a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range :Ente .\n:codicePunto a owl:DatatypeProperty ; rdfs:domain :Punto ; rdfs:range xsd:string .\n:nomePunto a owl:DatatypeProperty ; rdfs:domain :Punto ; rdfs:range xsd:string .\n:codiceEnte a owl:DatatypeProperty ; rdfs:domain :Ente ; rdfs:range xsd:string .\n:nomeEnte a owl:DatatypeProperty ; rdfs:domain :Ente ; rdfs:range xsd:string .\n:riguarda a owl:ObjectProperty ; rdfs:domain :Rilievo ; rdfs:range :Punto .\n:ora a owl:DatatypeProperty ; rdfs:domain :Rilievo ; rdfs:range xsd:dateTime .\n:tono a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range :Tono .\nv:toni a skos:ConceptScheme .\nv:blu a skos:Concept, :Tono ; skos:inScheme v:toni ; skos:notation \"B\" .\nv:rosso a skos:Concept, :Tono ; skos:inScheme v:toni ; skos:notation \"R\" .\n:correlato a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range :Modulo .\n:voce a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range skos:Concept .\nskos:Concept a owl:Class .\n:peso a owl:DatatypeProperty ; rdfs:domain :Modulo ; rdfs:range xsd:decimal .\n",
@@ -3590,9 +3626,9 @@
                     "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9",
                     "verification": {
                       "assessmentRef": "00000000-0000-4000-8000-000000000006",
-                      "receiptHash": "sha256:535e26ea9b0c15aaa21676196048e943949fd62ab6c699b0062658c4ac1aec6d"
+                      "receiptHash": "sha256:92c64e5a6943bdfd07b956c2588ef41b318d6f44bf08b6be2d3ae86134e65c9c"
                     },
-                    "evidenceRef": "urn:ouf:csv:7c1e5dd4ff5ffaffc994c90a856fe828d24eefdd18efe4dcdd7bc367dbc081be"
+                    "evidenceRef": "urn:ouf:csv:b6bb07623f2b770ed0214a1bb437b5c5e5eb5ca572be062941ec473babd7a90b"
                   },
                   "valueMapRef": "urn:ouf:test:map@6c17967c-8b18-5c63-beb0-1f7064735cb1"
                 }
@@ -3619,14 +3655,14 @@
             },
             "result": {
               "approval": {
-                "basisHash": "sha256:40ae969c971a21fa3d2a9a1a0579c6924817c08316375cd9973bab3ef2c937db",
+                "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
                 "channel": "THS",
                 "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000121",
                 "rulesHash": "sha256:1ecc51ac8e37f2791a996c6d8fdb2f957e2105aca564c452857352e2ed6be40f"
               },
               "binding": {
-                "basisHash": "sha256:40ae969c971a21fa3d2a9a1a0579c6924817c08316375cd9973bab3ef2c937db",
-                "planHash": "sha256:df9beca7bfe368db34ac9b0a7d1f063da0ece07cb81a776f6bdb961e1fbf9497",
+                "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
+                "planHash": "sha256:481a773edaf635648c36c025bb29b539b31ef5b77836f7d014134f13097b01a1",
                 "profileHash": "sha256:782d6a7af33ab5a7a9cdd75afc8466e6fd13fd9d98aa955d7ed812a461873534"
               },
               "rules": [
@@ -3710,7 +3746,7 @@
           "onboardingVersionId": "10000000-0000-4000-8000-000000000001",
           "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000121",
           "scope": {
-            "bundleRef": "10000000-0000-4000-8000-000000000001:1:sha256:cc33a15d5296248d4d2239b75bd686376847f650a7ee308ae9b0e49768c0f29e",
+            "bundleRef": "10000000-0000-4000-8000-000000000001:1:sha256:1ca1ffefc81b8828b20fa5c37b1af8e04476fae896494d0852af8caa9b0f0842",
             "bundleVersion": "1",
             "sourceId": "prisma-csv",
             "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
@@ -3729,12 +3765,12 @@
         },
         "mapping": {
           "authorityPolicyRef": "policy:fixture",
-          "bundleHash": "sha256:cafcd1c301593426b91da788ba02e95ab8d5dd14011e0896119c397f2d971517",
+          "bundleHash": "sha256:62dc0297c6f2b8fddb4032608f6b457703a52ac15a94f590133c81fa0cc09af7",
           "changeRepresentationProfile": "FULL_SNAPSHOT",
           "configRevision": 8,
           "configurationHash": "sha256:31c827cfccedcd06eb3e5a09da714b0c1484fa11d2a762a61bf0ef95ff48a2c6",
           "contract": "ouf.mapping-bundle.v1",
-          "generation": "synthetic:release",
+          "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
           "groups": [
             {
               "action": "INCLUDE",
@@ -3824,10 +3860,10 @@
                 "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9",
                 "verification": {
                   "assessmentRef": "00000000-0000-4000-8000-000000000006",
-                  "receiptHash": "sha256:535e26ea9b0c15aaa21676196048e943949fd62ab6c699b0062658c4ac1aec6d"
+                  "receiptHash": "sha256:92c64e5a6943bdfd07b956c2588ef41b318d6f44bf08b6be2d3ae86134e65c9c"
                 },
                 "approval": {
-                  "basisHash": "sha256:40ae969c971a21fa3d2a9a1a0579c6924817c08316375cd9973bab3ef2c937db",
+                  "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
                   "channel": "THS",
                   "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000121",
                   "rulesHash": "sha256:1ecc51ac8e37f2791a996c6d8fdb2f957e2105aca564c452857352e2ed6be40f",
@@ -3842,14 +3878,14 @@
           "model": {
             "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae50b",
             "approval": {
-              "basisHash": "sha256:40ae969c971a21fa3d2a9a1a0579c6924817c08316375cd9973bab3ef2c937db",
+              "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
               "channel": "THS",
               "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000121",
               "rulesHash": "sha256:1ecc51ac8e37f2791a996c6d8fdb2f957e2105aca564c452857352e2ed6be40f"
             },
             "binding": {
-              "basisHash": "sha256:40ae969c971a21fa3d2a9a1a0579c6924817c08316375cd9973bab3ef2c937db",
-              "planHash": "sha256:df9beca7bfe368db34ac9b0a7d1f063da0ece07cb81a776f6bdb961e1fbf9497",
+              "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
+              "planHash": "sha256:481a773edaf635648c36c025bb29b539b31ef5b77836f7d014134f13097b01a1",
               "profileHash": "sha256:782d6a7af33ab5a7a9cdd75afc8466e6fd13fd9d98aa955d7ed812a461873534"
             },
             "catalog": {
@@ -3879,7 +3915,7 @@
             "record": "urn:fixture:prisma:Modulo"
           },
           "scope": {
-            "bundleRef": "10000000-0000-4000-8000-000000000001:1:sha256:cc33a15d5296248d4d2239b75bd686376847f650a7ee308ae9b0e49768c0f29e",
+            "bundleRef": "10000000-0000-4000-8000-000000000001:1:sha256:1ca1ffefc81b8828b20fa5c37b1af8e04476fae896494d0852af8caa9b0f0842",
             "bundleVersion": "1",
             "sourceId": "prisma-csv",
             "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
@@ -3927,13 +3963,13 @@
           }
         },
         "publication": {
-          "activatedAt": "2026-01-15T09:00:00.000000000Z",
+          "activatedAt": "2026-03-02T09:00:00.000000000Z",
           "bundleId": "10000000-0000-4000-8000-000000000001",
           "bundleVersion": "1",
           "changeRepresentationProfile": {
             "mode": "FULL_SNAPSHOT"
           },
-          "checksum": "sha256:cc33a15d5296248d4d2239b75bd686376847f650a7ee308ae9b0e49768c0f29e",
+          "checksum": "sha256:1ca1ffefc81b8828b20fa5c37b1af8e04476fae896494d0852af8caa9b0f0842",
           "configurationHash": "sha256:31c827cfccedcd06eb3e5a09da714b0c1484fa11d2a762a61bf0ef95ff48a2c6",
           "createdFromOnboardingVersion": "10000000-0000-4000-8000-000000000001",
           "dataAccessPolicies": [
@@ -4132,10 +4168,10 @@
         "consumer": "UDP",
         "attestationRef": "00000000-0000-4000-8000-000000000017",
         "compatible": true,
-        "expiresAt": "2026-01-15T10:00:00Z",
+        "expiresAt": "2026-03-02T10:00:00Z",
         "configurationHash": "sha256:31c827cfccedcd06eb3e5a09da714b0c1484fa11d2a762a61bf0ef95ff48a2c6",
         "configRevision": 8,
-        "bundleHash": "sha256:cafcd1c301593426b91da788ba02e95ab8d5dd14011e0896119c397f2d971517"
+        "bundleHash": "sha256:62dc0297c6f2b8fddb4032608f6b457703a52ac15a94f590133c81fa0cc09af7"
       }
     },
     "reject": [
@@ -4311,11 +4347,11 @@
         "Content-Type": "application/json"
       },
       "body": {
-        "tenant": "t1",
-        "sourceId": "src1",
-        "generation": "urn:ouf:test:g4",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "prisma-csv",
+        "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
         "kind": "receipt",
-        "digest": "sha256:677fc5ec2f6a2cd39494c2325c1688da19b69eb4c84234364153406459b1364b",
+        "digest": "sha256:92c64e5a6943bdfd07b956c2588ef41b318d6f44bf08b6be2d3ae86134e65c9c",
         "extensions": [
           "ouf.codelist.v1"
         ]
@@ -4329,38 +4365,38 @@
       },
       "body": {
         "kind": "receipt",
-        "digest": "sha256:677fc5ec2f6a2cd39494c2325c1688da19b69eb4c84234364153406459b1364b",
+        "digest": "sha256:92c64e5a6943bdfd07b956c2588ef41b318d6f44bf08b6be2d3ae86134e65c9c",
         "content": {
           "contract": "ouf.codelist.receipt.v1",
-          "tenant": "t1",
-          "sourceId": "src1",
-          "practiceRef": "00000000-0000-4000-8000-000000000004",
-          "analysisId": "00000000-0000-4000-8000-000000000005",
-          "revision": 1,
-          "field": "f1",
-          "profileHash": "sha256:d141ea6b413216e0020c7a2b3cae699a41e82b5228362adae3cd2e01895ea424",
+          "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+          "sourceId": "prisma-csv",
+          "practiceRef": "10000000-0000-4000-8000-000000000001",
+          "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae50b",
+          "revision": 2,
+          "field": "titolo",
+          "profileHash": "sha256:782d6a7af33ab5a7a9cdd75afc8466e6fd13fd9d98aa955d7ed812a461873534",
           "pinVersion": 1,
-          "catalogHash": "sha256:cc86083e4ff1577710c634a61c08ab5db1b2973a3b058693c16c40dc780a9ccf",
-          "generation": "urn:ouf:test:g4",
-          "basis": "FIRST_API_LOT",
-          "evidenceRef": "urn:ouf:evidence:bb2df8defb2a915d2fcd21f1bdfbfc86e770cd18e7f85186b7045a9859e4c0db",
+          "catalogHash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
+          "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+          "basis": "CSV_FILE",
+          "evidenceRef": "urn:ouf:csv:b6bb07623f2b770ed0214a1bb437b5c5e5eb5ca572be062941ec473babd7a90b",
           "assessmentRef": "00000000-0000-4000-8000-000000000006",
-          "evidenceHash": "sha256:8bdb9e098d9f3a0d7a067f109bd698a8862823e9863bc41ddd925b0813f1b8f5",
+          "evidenceHash": "sha256:fd0d8d1365b03aa3317ec8b7d1e91f0f94d4d7306ba04b94507f0b534b92c6cf",
           "status": "VERIFIED",
           "distinct": {
-            "total": 1,
-            "matched": 1,
+            "total": 2,
+            "matched": 2,
             "unmatched": 0,
             "ambiguous": 0
           },
           "rows": {
-            "total": 1,
-            "matched": 1,
+            "total": 2,
+            "matched": 2,
             "unmatched": 0,
             "ambiguous": 0,
             "missing": 0
           },
-          "ruleHash": "sha256:6fcaba8b41281acfeeb2f28b7012d4647ae9fa0c8558674ff80612724748df4a"
+          "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9"
         }
       }
     },
@@ -4404,11 +4440,11 @@
         "Content-Type": "application/json"
       },
       "body": {
-        "tenant": "t1",
-        "sourceId": "src1",
-        "generation": "urn:ouf:test:g4",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "prisma-csv",
+        "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
         "kind": "evidence",
-        "digest": "sha256:8bdb9e098d9f3a0d7a067f109bd698a8862823e9863bc41ddd925b0813f1b8f5",
+        "digest": "sha256:fd0d8d1365b03aa3317ec8b7d1e91f0f94d4d7306ba04b94507f0b534b92c6cf",
         "extensions": [
           "ouf.codelist.v1"
         ]
@@ -4422,28 +4458,31 @@
       },
       "body": {
         "kind": "evidence",
-        "digest": "sha256:8bdb9e098d9f3a0d7a067f109bd698a8862823e9863bc41ddd925b0813f1b8f5",
+        "digest": "sha256:fd0d8d1365b03aa3317ec8b7d1e91f0f94d4d7306ba04b94507f0b534b92c6cf",
         "content": {
           "contract": "ouf.codelist.evidence.v1",
-          "tenant": "t1",
-          "sourceId": "src1",
-          "practiceRef": "00000000-0000-4000-8000-000000000004",
-          "analysisId": "00000000-0000-4000-8000-000000000005",
-          "revision": 1,
-          "field": "f1",
-          "profileHash": "sha256:d141ea6b413216e0020c7a2b3cae699a41e82b5228362adae3cd2e01895ea424",
+          "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+          "sourceId": "prisma-csv",
+          "practiceRef": "10000000-0000-4000-8000-000000000001",
+          "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae50b",
+          "revision": 2,
+          "field": "titolo",
+          "profileHash": "sha256:782d6a7af33ab5a7a9cdd75afc8466e6fd13fd9d98aa955d7ed812a461873534",
           "pinVersion": 1,
-          "catalogHash": "sha256:cc86083e4ff1577710c634a61c08ab5db1b2973a3b058693c16c40dc780a9ccf",
-          "generation": "urn:ouf:test:g4",
-          "basis": "FIRST_API_LOT",
-          "evidenceRef": "urn:ouf:evidence:bb2df8defb2a915d2fcd21f1bdfbfc86e770cd18e7f85186b7045a9859e4c0db",
-          "inputHash": "sha256:4a9722452c823843278208e2051aacfcc447a74cac89501d672c15c972b9fb39",
-          "schemaHash": "sha256:47669616b293d4f212d1b2d66e29b749bda1419e993f5f3afb2a416bb9020585",
-          "lotRef": "urn:ouf:lot:a05558b5b8867fcba82618c445681aca04d4e6ce2ae604414708a520863a5d77",
-          "epoch": "test-1",
+          "catalogHash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
+          "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+          "basis": "CSV_FILE",
+          "inputHash": "sha256:632a0d97fb999ab281ee99ceea7c8cdfab7460215128fc59332f811fed35936c",
+          "schemaHash": "sha256:d2661e842880c0189eba486270263f5c3c6e30a76c9c22a40fb315ee10d30439",
+          "evidenceRef": "urn:ouf:csv:b6bb07623f2b770ed0214a1bb437b5c5e5eb5ca572be062941ec473babd7a90b",
           "observations": [
             {
               "original": "X-A",
+              "frequency": 1,
+              "referenceDate": "2026-03-01"
+            },
+            {
+              "original": "X-B",
               "frequency": 1,
               "referenceDate": "2026-03-01"
             }
@@ -4564,11 +4603,11 @@
         "Content-Type": "application/json"
       },
       "body": {
-        "tenant": "t1",
-        "sourceId": "src1",
-        "generation": "urn:ouf:test:g4",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "prisma-csv",
+        "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
         "kind": "receipt",
-        "digest": "sha256:677fc5ec2f6a2cd39494c2325c1688da19b69eb4c84234364153406459b1364b",
+        "digest": "sha256:92c64e5a6943bdfd07b956c2588ef41b318d6f44bf08b6be2d3ae86134e65c9c",
         "extensions": [
           "ouf.codelist.v1"
         ]
@@ -4582,38 +4621,38 @@
       },
       "body": {
         "kind": "receipt",
-        "digest": "sha256:677fc5ec2f6a2cd39494c2325c1688da19b69eb4c84234364153406459b1364b",
+        "digest": "sha256:92c64e5a6943bdfd07b956c2588ef41b318d6f44bf08b6be2d3ae86134e65c9c",
         "content": {
           "contract": "ouf.codelist.receipt.v1",
-          "tenant": "t1",
-          "sourceId": "src1",
-          "practiceRef": "00000000-0000-4000-8000-000000000004",
-          "analysisId": "00000000-0000-4000-8000-000000000005",
-          "revision": 1,
-          "field": "f1",
-          "profileHash": "sha256:d141ea6b413216e0020c7a2b3cae699a41e82b5228362adae3cd2e01895ea424",
+          "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+          "sourceId": "prisma-csv",
+          "practiceRef": "10000000-0000-4000-8000-000000000001",
+          "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae50b",
+          "revision": 2,
+          "field": "titolo",
+          "profileHash": "sha256:782d6a7af33ab5a7a9cdd75afc8466e6fd13fd9d98aa955d7ed812a461873534",
           "pinVersion": 1,
-          "catalogHash": "sha256:cc86083e4ff1577710c634a61c08ab5db1b2973a3b058693c16c40dc780a9ccf",
-          "generation": "urn:ouf:test:g4",
-          "basis": "FIRST_API_LOT",
-          "evidenceRef": "urn:ouf:evidence:bb2df8defb2a915d2fcd21f1bdfbfc86e770cd18e7f85186b7045a9859e4c0db",
+          "catalogHash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
+          "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+          "basis": "CSV_FILE",
+          "evidenceRef": "urn:ouf:csv:b6bb07623f2b770ed0214a1bb437b5c5e5eb5ca572be062941ec473babd7a90b",
           "assessmentRef": "00000000-0000-4000-8000-000000000006",
-          "evidenceHash": "sha256:8bdb9e098d9f3a0d7a067f109bd698a8862823e9863bc41ddd925b0813f1b8f5",
+          "evidenceHash": "sha256:fd0d8d1365b03aa3317ec8b7d1e91f0f94d4d7306ba04b94507f0b534b92c6cf",
           "status": "VERIFIED",
           "distinct": {
-            "total": 1,
-            "matched": 1,
+            "total": 2,
+            "matched": 2,
             "unmatched": 0,
             "ambiguous": 0
           },
           "rows": {
-            "total": 1,
-            "matched": 1,
+            "total": 2,
+            "matched": 2,
             "unmatched": 0,
             "ambiguous": 0,
             "missing": 0
           },
-          "ruleHash": "sha256:6fcaba8b41281acfeeb2f28b7012d4647ae9fa0c8558674ff80612724748df4a"
+          "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9"
         }
       }
     },
@@ -4657,11 +4696,11 @@
         "Content-Type": "application/json"
       },
       "body": {
-        "tenant": "t1",
-        "sourceId": "src1",
-        "generation": "urn:ouf:test:g4",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "prisma-csv",
+        "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
         "kind": "evidence",
-        "digest": "sha256:8bdb9e098d9f3a0d7a067f109bd698a8862823e9863bc41ddd925b0813f1b8f5",
+        "digest": "sha256:fd0d8d1365b03aa3317ec8b7d1e91f0f94d4d7306ba04b94507f0b534b92c6cf",
         "extensions": [
           "ouf.codelist.v1"
         ]
@@ -4675,28 +4714,31 @@
       },
       "body": {
         "kind": "evidence",
-        "digest": "sha256:8bdb9e098d9f3a0d7a067f109bd698a8862823e9863bc41ddd925b0813f1b8f5",
+        "digest": "sha256:fd0d8d1365b03aa3317ec8b7d1e91f0f94d4d7306ba04b94507f0b534b92c6cf",
         "content": {
           "contract": "ouf.codelist.evidence.v1",
-          "tenant": "t1",
-          "sourceId": "src1",
-          "practiceRef": "00000000-0000-4000-8000-000000000004",
-          "analysisId": "00000000-0000-4000-8000-000000000005",
-          "revision": 1,
-          "field": "f1",
-          "profileHash": "sha256:d141ea6b413216e0020c7a2b3cae699a41e82b5228362adae3cd2e01895ea424",
+          "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+          "sourceId": "prisma-csv",
+          "practiceRef": "10000000-0000-4000-8000-000000000001",
+          "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae50b",
+          "revision": 2,
+          "field": "titolo",
+          "profileHash": "sha256:782d6a7af33ab5a7a9cdd75afc8466e6fd13fd9d98aa955d7ed812a461873534",
           "pinVersion": 1,
-          "catalogHash": "sha256:cc86083e4ff1577710c634a61c08ab5db1b2973a3b058693c16c40dc780a9ccf",
-          "generation": "urn:ouf:test:g4",
-          "basis": "FIRST_API_LOT",
-          "evidenceRef": "urn:ouf:evidence:bb2df8defb2a915d2fcd21f1bdfbfc86e770cd18e7f85186b7045a9859e4c0db",
-          "inputHash": "sha256:4a9722452c823843278208e2051aacfcc447a74cac89501d672c15c972b9fb39",
-          "schemaHash": "sha256:47669616b293d4f212d1b2d66e29b749bda1419e993f5f3afb2a416bb9020585",
-          "lotRef": "urn:ouf:lot:a05558b5b8867fcba82618c445681aca04d4e6ce2ae604414708a520863a5d77",
-          "epoch": "test-1",
+          "catalogHash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
+          "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+          "basis": "CSV_FILE",
+          "inputHash": "sha256:632a0d97fb999ab281ee99ceea7c8cdfab7460215128fc59332f811fed35936c",
+          "schemaHash": "sha256:d2661e842880c0189eba486270263f5c3c6e30a76c9c22a40fb315ee10d30439",
+          "evidenceRef": "urn:ouf:csv:b6bb07623f2b770ed0214a1bb437b5c5e5eb5ca572be062941ec473babd7a90b",
           "observations": [
             {
               "original": "X-A",
+              "frequency": 1,
+              "referenceDate": "2026-03-01"
+            },
+            {
+              "original": "X-B",
               "frequency": 1,
               "referenceDate": "2026-03-01"
             }
@@ -5318,35 +5360,35 @@
         "request": {
           "contract": "ouf.codelist.recovery.v1",
           "operationId": "00000000-0000-4000-8000-000000000010",
-          "idempotencyKey": "sha256:9ebbb97c6431a3d19c7c1a99f581cdadc8790701e72646bd173e191f3109cd77",
-          "tenant": "t1",
-          "sourceId": "src1",
+          "idempotencyKey": "sha256:ecc1bfb0aa5bcb2282fb1aef6d0e985ed6c9b46502a0e37369e9b9a7dec61e6e",
+          "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+          "sourceId": "prisma-csv",
           "occurrenceId": "00000000-0000-4000-8000-000000000009",
           "expectedOccurrenceVersion": 1,
           "expectedSourceRevision": "8",
           "eventType": "RECHECK_REQUESTED",
           "eventId": "00000000-0000-4000-8000-000000000011",
           "pendingId": "00000000-0000-4000-8000-000000000008",
-          "field": "f1",
-          "propertyIri": "urn:ouf:test:p",
-          "trigger": "VOCABULARY_UPDATED",
+          "field": "titolo",
+          "propertyIri": "urn:fixture:prisma:titolo",
+          "trigger": "RULE_UPDATED",
           "origin": {
-            "bundleRef": "urn:ouf:test:bundle3",
+            "bundleRef": "10000000-0000-4000-8000-000000000002:1:sha256:add8076723729edca952b047527f439296ee90a741f1e4a935a6dbbfc2251813",
             "ruleId": "urn:ouf:test:rule",
-            "ruleVersion": 3
+            "ruleVersion": 1
           },
           "target": {
-            "bundleRef": "urn:ouf:test:bundle4",
-            "generation": "urn:ouf:test:g4",
+            "bundleRef": "10000000-0000-4000-8000-000000000001:1:sha256:1ca1ffefc81b8828b20fa5c37b1af8e04476fae896494d0852af8caa9b0f0842",
+            "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
             "ruleId": "urn:ouf:test:rule",
-            "ruleVersion": 4,
-            "ruleHash": "sha256:6fcaba8b41281acfeeb2f28b7012d4647ae9fa0c8558674ff80612724748df4a",
-            "indexHash": "sha256:1dc611c882a57ed9098b63187fb9fd2ad1a23ab7e1dc08b56040e912ff434a99",
-            "approvalRef": "urn:ouf:test:ths"
+            "ruleVersion": 2,
+            "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9",
+            "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d",
+            "approvalRef": "ths:row-model:10000000-0000-4000-8000-000000000121"
           },
           "originalRef": "urn:ouf:test:original",
           "referenceDate": "2026-03-01",
-          "createdAt": "2026-03-01T10:00:00Z"
+          "createdAt": "2026-03-03T10:00:00Z"
         },
         "dependency": "INGESTION",
         "operation": "RECHECK",
@@ -5361,8 +5403,8 @@
       },
       "body": {
         "authorized": true,
-        "generation": "urn:ouf:test:g4",
-        "requestHash": "sha256:a1ee3c6647c16b074d011d5d99c54ad2b3624834bf4102a07bd8f255b03367e6",
+        "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+        "requestHash": "sha256:6405a53c4d5cea70c026e108f95433a36364a14acee0d1d9aef9f4fb6e6fea18",
         "status": "CURRENT",
         "dependency": "INGESTION",
         "operation": "RECHECK",
@@ -5533,35 +5575,35 @@
         "request": {
           "contract": "ouf.codelist.recovery.v1",
           "operationId": "00000000-0000-4000-8000-000000000010",
-          "idempotencyKey": "sha256:9ebbb97c6431a3d19c7c1a99f581cdadc8790701e72646bd173e191f3109cd77",
-          "tenant": "t1",
-          "sourceId": "src1",
+          "idempotencyKey": "sha256:ecc1bfb0aa5bcb2282fb1aef6d0e985ed6c9b46502a0e37369e9b9a7dec61e6e",
+          "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+          "sourceId": "prisma-csv",
           "occurrenceId": "00000000-0000-4000-8000-000000000009",
           "expectedOccurrenceVersion": 1,
           "expectedSourceRevision": "8",
           "eventType": "RECHECK_REQUESTED",
           "eventId": "00000000-0000-4000-8000-000000000011",
           "pendingId": "00000000-0000-4000-8000-000000000008",
-          "field": "f1",
-          "propertyIri": "urn:ouf:test:p",
-          "trigger": "VOCABULARY_UPDATED",
+          "field": "titolo",
+          "propertyIri": "urn:fixture:prisma:titolo",
+          "trigger": "RULE_UPDATED",
           "origin": {
-            "bundleRef": "urn:ouf:test:bundle3",
+            "bundleRef": "10000000-0000-4000-8000-000000000002:1:sha256:add8076723729edca952b047527f439296ee90a741f1e4a935a6dbbfc2251813",
             "ruleId": "urn:ouf:test:rule",
-            "ruleVersion": 3
+            "ruleVersion": 1
           },
           "target": {
-            "bundleRef": "urn:ouf:test:bundle4",
-            "generation": "urn:ouf:test:g4",
+            "bundleRef": "10000000-0000-4000-8000-000000000001:1:sha256:1ca1ffefc81b8828b20fa5c37b1af8e04476fae896494d0852af8caa9b0f0842",
+            "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
             "ruleId": "urn:ouf:test:rule",
-            "ruleVersion": 4,
-            "ruleHash": "sha256:6fcaba8b41281acfeeb2f28b7012d4647ae9fa0c8558674ff80612724748df4a",
-            "indexHash": "sha256:1dc611c882a57ed9098b63187fb9fd2ad1a23ab7e1dc08b56040e912ff434a99",
-            "approvalRef": "urn:ouf:test:ths"
+            "ruleVersion": 2,
+            "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9",
+            "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d",
+            "approvalRef": "ths:row-model:10000000-0000-4000-8000-000000000121"
           },
           "originalRef": "urn:ouf:test:original",
           "referenceDate": "2026-03-01",
-          "createdAt": "2026-03-01T10:00:00Z"
+          "createdAt": "2026-03-03T10:00:00Z"
         },
         "fence": 1
       }
@@ -5574,8 +5616,8 @@
       },
       "body": {
         "authorized": true,
-        "generation": "urn:ouf:test:g4",
-        "requestHash": "sha256:a1ee3c6647c16b074d011d5d99c54ad2b3624834bf4102a07bd8f255b03367e6",
+        "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+        "requestHash": "sha256:6405a53c4d5cea70c026e108f95433a36364a14acee0d1d9aef9f4fb6e6fea18",
         "fence": 1,
         "status": "SUPERSEDED"
       }
@@ -5600,6 +5642,63 @@
       {
         "path": "/response/status",
         "set": 202
+      }
+    ]
+  },
+  "CATALOG_CSV": {
+    "request": {
+      "method": "POST",
+      "path": "/api/internal/v1/semantic/row-model/catalog",
+      "scope": "ouf.semantic.row-model.read",
+      "headers": {},
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "catalog": {
+          "hash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
+          "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "version": "prisma-2"
+        },
+        "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+        "extensions": [
+          "ouf.codelist.v1"
+        ]
+      }
+    },
+    "reject": [
+      {
+        "path": "/request/scope",
+        "set": "ouf.invalid"
+      },
+      {
+        "path": "/request/body",
+        "set": {}
+      },
+      {
+        "path": "/response/body/original",
+        "set": "forbidden"
+      },
+      {
+        "path": "/response/status",
+        "set": 201
+      },
+      {
+        "path": "/response/body/extensions",
+        "set": []
+      },
+      {
+        "path": "/response/status",
+        "set": 202
+      },
+      {
+        "path": "/response/body/generation",
+        "set": "847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456"
       }
     ]
   }

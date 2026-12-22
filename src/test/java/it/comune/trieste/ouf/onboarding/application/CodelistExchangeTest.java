@@ -19,6 +19,99 @@ class CodelistExchangeTest {
     return vectors.required(name).required(direction).required("body").deepCopy();
   }
 
+  @Test void correctionOfAnyFieldCanRefreshFirstLotProofWithoutChangingItsRule() {
+    var model=body("CHECK_I","request").withObject("/evidence/model");
+    for (var leaf:model.at("/plan/leaves")) {
+      var input=JSON.createObjectNode().put("kind","UNKNOWN").put("source","THS").put("question","Verificare il campo?");
+      input.putArray("fields").add(leaf.get("field"));
+      var revision=RowDraft.correct(model,-1,"Richiedo una verifica",UUID.randomUUID(),input);
+      var code=revision.withObject("/plan/leaves/1/codelist");
+      code.put("evidenceRef","urn:ouf:test:new");
+      code.withObject("/verification").put("receiptHash",hash(revision));
+      RowModel.checkChange(revision,model);
+      code.withObject("/rule").put("ruleVersion",99);
+      assertThrows(IllegalArgumentException.class,()->RowModel.checkChange(revision,model));
+    }
+  }
+
+  @Test void thsCorrectionChecksHumanAndOriginalDelegationOnEveryRead() {
+    var model=body("CHECK_I","request").withObject("/evidence/model");
+    var pin=body("PIN_CSV","response");
+    var tenant=model.get("tenant").asText();
+    var scope=new RowModelArchive.Scope(UUID.randomUUID(),UUID.randomUUID());
+    var actor=new it.comune.trieste.ouf.authorization.PrincipalContext("reviewer",tenant,
+        it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
+        Set.of(RowModelService.REVIEW));
+    var rule=pin.deepCopy().put("contract",RowV2.CONTRACT).put("pinVersion",1);
+    var material=rule.deepCopy().put("state","VERIFICATO_SU_SCHEMA").put("lotEpoch","test")
+        .put("ruleHash",hash(rule)).put("profileHash",hash(model.get("source"))).put("batchId","b".repeat(64));
+    material.set("source",model.get("source"));
+    material.set("model",model);
+    var event=new RowModelArchive.Event(3,UUID.randomUUID(),Instant.now(),"",material,"author","acr");
+    var conversation=mock(SourceApiConversation.class);
+    var archive=mock(RowModelArchive.class);
+    var semantic=mock(RowSemantic.class);
+    var drafts=mock(RowDraft.class);
+    var service=spy(new RowModelService(conversation,null,archive,null,semantic,drafts,true,Duration.ofMinutes(15),"verifier"));
+    service.v2Enabled=true;
+    doReturn(event).when(service).card(actor,scope);
+    when(archive.read(tenant,scope,null)).thenReturn(event);
+    when(conversation.current(scope.practiceRef())).thenReturn(Optional.of(Map.of(
+        "profile_id",event.profileId(),"source_id",event.sourceId())));
+    when(semantic.codesEnabled()).thenReturn(true);
+    when(semantic.catalog(tenant)).thenReturn(new RowSemantic.Release(pin.get("catalog"),pin.get("generation")));
+    when(drafts.profile(eq(tenant),any(),any())).thenReturn(rule);
+    // Exercise the real decision callback at the boundary of the first-lot reader.
+    try (var review=mockStatic(RowReview.class);var codes=mockStatic(CodelistPractice.class,call->{
+      if (!call.getMethod().getName().equals("verify")) return call.callRealMethod();
+      var authorize=call.getArgument(7,Runnable.class);
+      authorize.run();
+      authorize.run();
+      throw new IllegalStateException("before transport");
+    })) {
+      var pending=material.deepCopy();
+      pending.set("pending",RowDraft.basis(model));
+      review.when(()->RowReview.decide(any(),anyString(),anyString(),any(),any())).thenReturn(pending);
+      var failure=assertThrows(IllegalStateException.class,()->service.decide(actor,scope,3,event.configurationHash(),
+          "changes","Verificare il vocabolario",Map.of("fields",List.of("titolo"))));
+      assertEquals("before transport",failure.getMessage());
+      verify(archive,never()).mandate(eq(actor),anyString(),any());
+      verify(archive,atLeast(2)).requireDelegation(tenant,scope);
+      verify(conversation,atLeast(2)).require(actor,RowModelService.REVIEW,"source",event.sourceId(),"COMMAND");
+    }
+  }
+
+  @Test void unknownReadOutcomeCanBeProbed() {
+    // Only the local reservation can establish this cause.
+    String unknown="SOURCE_OUTCOME_UNKNOWN";
+    assertFalse(new SourceApiFetchPort.Failure(unknown,null).transientFailure());
+    var headers=HttpHeaders.of(Map.of("OUF-Ready-Profile",List.of(CodelistPractice.PROFILE),
+        "OUF-Ready-Scope",List.of("verify"),"OUF-Ready-Cause",List.of(unknown),
+        "OUF-Ready-Epoch",List.of("2")),(k,v)->true);
+    assertEquals(2,RowSemantic.readyEpoch(headers,"verify",unknown));
+    assertEquals(0,RowSemantic.readyEpoch(headers,"verify","SOURCE_UNAVAILABLE"));
+  }
+
+  @Test void verifyPreservesPressureAndRetryAfter() throws Exception {
+    var gateway=new RowSemantic(null,"catalog","assess","","t");
+    var client=mock(java.net.http.HttpClient.class);
+    var uri=java.net.URI.create("https://semantic.invalid/verify");
+    var q=java.net.http.HttpRequest.newBuilder(uri).build();
+    var answer=mock(java.net.http.HttpResponse.class);
+    when(client.send(eq(q),any())).thenReturn(answer);
+    when(answer.body()).thenReturn(java.io.InputStream.nullInputStream());
+    when(answer.statusCode()).thenReturn(429);
+    when(answer.headers()).thenReturn(HttpHeaders.of(Map.of("Retry-After",List.of("172800")),(k,v)->true));
+    org.springframework.test.util.ReflectionTestUtils.setField(gateway,"http",client);
+    org.springframework.test.util.ReflectionTestUtils.setField(gateway,"codes",true);
+    org.springframework.test.util.ReflectionTestUtils.setField(gateway,"v2",true);
+    org.springframework.test.util.ReflectionTestUtils.setField(gateway,"codelistUrl",uri.toString());
+    var failure=assertThrows(SourceApiFetchPort.Failure.class,()->
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(gateway,"send",q,false,false));
+    assertEquals("SOURCE_RATE_LIMITED",failure.code());
+    assertEquals(Duration.ofDays(2),failure.retryAfter());
+  }
+
   @Test void preliminaryRequestsUseBodyKeyOnlyForFirstLot() throws Exception {
     for (String name:List.of("FIRST_LOT","VERIFY","VERIFY_PAGE","VERIFY_FINAL")) {
       var body=body(name,"request");
@@ -30,13 +123,14 @@ class CodelistExchangeTest {
     var empty=HttpHeaders.of(Map.of(),(k,v)->true);
     var delayed=HttpHeaders.of(Map.of("Retry-After",List.of("73")),(k,v)->true);
     for (int status:List.of(202,429,503)) {
-      var failure=assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.firstLotStatus(status,delayed));
+      var failure=assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.exchangeStatus(status,delayed));
+      assertEquals(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",failure.code());
       assertTrue(failure.transientFailure());
       assertEquals(Duration.ofSeconds(73),failure.retryAfter());
     }
     for (int status:List.of(202,204,400,403,409,422,500))
-      assertFalse(assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.firstLotStatus(status,empty)).transientFailure());
-    RowSemantic.firstLotStatus(200,empty);
+      assertFalse(assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.exchangeStatus(status,empty)).transientFailure());
+    RowSemantic.exchangeStatus(200,empty);
   }
 
   @Test void flatFirstLotBindsEachFieldToTheSameSnapshot() {

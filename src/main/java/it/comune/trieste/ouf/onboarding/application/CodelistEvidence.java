@@ -12,7 +12,7 @@ final class CodelistEvidence {
     var e=JSON.createObjectNode().put("contract","ouf.codelist.evidence.v1")
         .put("practiceRef",practice.toString()).put("field",field).put("pinVersion",pin)
         .put("profileHash",hash(source)).put("catalogHash",basis.at("/catalog/hash").asText());
-    e.put("generation",generation.asText().matches("[a-f0-9]{64}")?"sha256:"+generation.asText():generation.asText());
+    e.set("generation",generation);
     for (String key:List.of("tenant","analysisId","revision")) e.set(key,basis.required(key));
     for (String key:List.of("sourceId","schemaHash")) e.set(key,source.required(key));
     return e;

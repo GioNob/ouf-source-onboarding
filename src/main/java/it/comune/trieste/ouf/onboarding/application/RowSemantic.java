@@ -56,6 +56,8 @@ class RowSemantic {
           .header("OUF-Ready-Scope",scope).header("OUF-Ready-Cause",cause)
           .header("Cache-Control","no-cache").method("HEAD",HttpRequest.BodyPublishers.noBody()).build();
       var answer=http.send(probe,HttpResponse.BodyHandlers.discarding());
+      if (answer.statusCode()==429 || Set.of(408,502,503,504).contains(answer.statusCode()))
+        exchangeStatus(answer.statusCode(),answer.headers());
       if (answer.statusCode()!=204 || answer.sslSession().map(s->s.getLocalCertificates())
           .filter(chain->chain.length>0).isEmpty()) return 0;
       return readyEpoch(answer.headers(),scope,cause);
@@ -124,6 +126,8 @@ class RowSemantic {
   Release catalog(String tenant) {
     var response = exchange(tenant,READ,catalogUrl,null);
     if (codesEnabled() || response.has("extensions")) CodelistPractice.requireProfile(response);
+    if (codesEnabled()) require(response.path("generation").asText().matches(
+        "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"),"ROW_GENERATION");
     if (v2) require(response.size()==(response.has("extensions")?3:2) && response.path("generation").isTextual(),"ROW_RELEASE");
     return new Release(response.path("catalog"),response.path("generation"));
   }
@@ -290,12 +294,13 @@ class RowSemantic {
         "Accesso negato per "+capability,details);
   }
 
-  static void firstLotStatus(int status,HttpHeaders headers) {
+  static void exchangeStatus(int status,HttpHeaders headers) {
     if (status==200) return;
     if (!Set.of(202,408,429,502,503,504).contains(status))
       throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
     var values=headers.allValues("Retry-After");
-    if (values.size()>1 || status==202 && (values.isEmpty() || !values.getFirst().matches("[1-9][0-9]*"))) throw invalid();
+    if (values.size()>1 || status==202 && values.isEmpty()
+        || !values.isEmpty() && !values.getFirst().matches("[1-9][0-9]*")) throw invalid();
     int after;
     try { after=ManagedActivationCoordinator.retryAfter(values.isEmpty()?"":values.getFirst()); }
     catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure malformed) { throw invalid(); }
@@ -310,16 +315,17 @@ class RowSemantic {
             .filter(chain->chain.length>0).isEmpty()) throw invalid();
         int status = response.statusCode();
         boolean preliminary=codesEnabled() && request.uri().toString().equals(firstLotUrl);
-        if (preliminary) firstLotStatus(status,response.headers());
-        if (Set.of(408,429,502,503,504).contains(status)) {
+        if (preliminary || codesEnabled() && request.uri().toString().equals(codelistUrl)) {
+          if (!preliminary && status==202) throw invalid();
+          exchangeStatus(status,response.headers());
+        }
+        else if (Set.of(408,429,502,503,504).contains(status)) {
           int after;
           try { after=ManagedActivationCoordinator.retryAfter(response.headers().firstValue("Retry-After").orElse("")); }
           catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure malformed) { throw invalid(); }
-          throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(Math.max(0,after)));
+          throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",Duration.ofSeconds(after));
         }
         // Semantic names the next check when it knows it. None of these codes proves that a person has refused.
-        if (codesEnabled() && request.uri().toString().equals(codelistUrl) && (status==401 || status==403))
-          throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
         if (status==401 || status==403) throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",asked(response),
             denialReason(in),null,null,status);
         if (status==409) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);

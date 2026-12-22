@@ -20,6 +20,12 @@ const equal = (x,y) => canonical(x) === canonical(y);
 const schema = load('exchange.schema.json');
 const { routes, transient, permanent } = load('routes.json');
 const cases = load('vectors.json');
+const request = name => cases[name].request.body;
+const response = name => cases[name].response.body;
+const checked = request('CHECK_I'), mapping = checked.mapping;
+const published = mapping.include.find(leaf=>leaf.codelist).codelist;
+const verified = response('VERIFY_FINAL');
+const recovery = request('RECHECK');
 const manifest = load('manifest.json');
 assert.deepEqual([...readdirSync(root)].sort(), [...Object.keys(manifest.files),'manifest.json'].sort());
 for (const [file, expected] of Object.entries(manifest.files)) assert.equal(digest(bytes(file)),expected,file);
@@ -92,7 +98,7 @@ function check(name,{request:q,response:s}) {
     const input=cases[operation].request.body;
     const resource=routes[operation].scope+(operation==='VERIFY'?'/codelist':'')+':'+hash(input.sourceId);
     assert.equal(q.headers['OUF-Ready-Scope'],hash([(input.evidence ?? input).tenant,resource]));
-    assert(['SOURCE_UNAVAILABLE','SOURCE_RATE_LIMITED'].includes(q.headers['OUF-Ready-Cause']));
+    assert(['SOURCE_UNAVAILABLE','SOURCE_RATE_LIMITED','SOURCE_OUTCOME_UNKNOWN'].includes(q.headers['OUF-Ready-Cause']));
     for (const k of ['OUF-Ready-Cause','OUF-Ready-Scope']) headers[k]=q.headers[k];
     headers['Cache-Control']='no-cache';
   }
@@ -128,7 +134,37 @@ function check(name,{request:q,response:s}) {
   }
   assert.deepEqual(s.headers,responseHeaders);
   if (r.method==='GET') for (const k of Object.keys(q.query)) assert.equal(q.query[k],b.unitProfileRef[k]);
+  if (name==='OPEN') {
+    const pin=response('PIN_CSV');
+    for (const k of ['sourceId','profileHash']) assert.equal(b[k],pin[k]);
+    assert.equal(b.onboardingVersionId,pin.practiceRef);
+    assert.equal(a.Identity.TenantID,pin.tenant);
+    for (const k of ['assetId','unitProfileRef']) assert.deepEqual(a.Arguments[k],pin[k]);
+  }
+  if (name==='PIN_CHAT')
+    assert.deepEqual(b,omit(response('PIN_CSV'),'practiceState','evidenceHashes','points','sharedLists','fileHash'));
+  if (name==='SOURCE_CHAT') assert.deepEqual(b,request('PROPOSE').Arguments.basis.source);
+  if (name==='PROPOSE' || name==='SUMMARY') {
+    const pin=response('PIN_CSV'), args=a.Arguments, proposal=request('PROPOSE').Arguments;
+    assert.equal(a.Identity.TenantID,pin.tenant);
+    for (const k of ['batchId','analysisId','practiceRef']) assert.equal(args[k],proposal[k]);
+    assert.equal(args.practiceRef,pin.practiceRef);
+    assert.equal(b.practiceRef,pin.practiceRef);
+    if (name==='PROPOSE') {
+      assert.equal(b.version,args.expectedVersion+1);
+      assert.equal(args.basis.analysisId,args.analysisId);
+      assert.deepEqual(args.basis.catalog,pin.catalog);
+      assert.deepEqual(args.basis.plan.leaves.find(l=>l.codelist).codelist,request('VERIFY_FINAL').proposal);
+    } else {
+      assert.deepEqual(args.unitProfileRef,pin.unitProfileRef);
+      assert.deepEqual(b.codelistSummaries,[verified.summary]);
+      assert.equal(b.revision,verified.receipt.revision);
+      assert.deepEqual(b.verifiedCatalog,pin.catalog);
+    }
+  }
   if (name==='PIN_API' || name==='PIN_CSV') {
+    const release=response(name==='PIN_API'?'CATALOG':'CATALOG_CSV');
+    for (const k of ['generation','catalog','extensions']) assert.deepEqual(b[k],release[k]);
     const evidence=name==='PIN_API'?cases.VERIFY.request.body.evidence:cases.VERIFY_FINAL.request.body.context;
     assert.equal(b.profileHash,evidence.profileHash);
     assert.equal(b.version,evidence.pinVersion);
@@ -139,6 +175,8 @@ function check(name,{request:q,response:s}) {
     assert.equal(a.CapabilityID,r.scope);
   }
   if (a?.request) {
+    if (a.request.target) assert.deepEqual(a.request,recovery);
+    else assert.deepEqual(a.request,request('FIRST_LOT'));
     assert.equal(b.requestHash,hash(a.request));
     assert.equal(b.fence,a.fence);
     assert.equal(b.generation,(a.request.target ?? a.request).generation);
@@ -164,9 +202,24 @@ function check(name,{request:q,response:s}) {
   }
   if (name==='READ' && b.status==='CURRENT') {
     for (const k of ['target','origin','originalRef']) assert.deepEqual(a.request[k],b[k]);
+    assert.deepEqual(b.published,published);
+    assert.deepEqual(b.descriptor,verified.descriptor);
     assert.equal(hash(b.published.rule),a.request.target.ruleHash);
   }
   if (name==='RECHECK') {
+    const {rule,ruleHash,approval}=published;
+    for (const k of ['tenant','sourceId']) assert.equal(a[k],mapping.scope[k]);
+    assert.deepEqual(a.target,{bundleRef:mapping.scope.bundleRef,generation:mapping.generation,
+      ruleId:rule.ruleId,ruleVersion:rule.ruleVersion,ruleHash,indexHash:rule.vocabulary.indexHash,
+      approvalRef:approval.receiptRef});
+    for (const k of ['field','propertyIri']) assert.equal(a[k],rule[k]);
+    if (b.value) {
+      for (const k of ['field','propertyIri','ruleId','ruleVersion']) assert.equal(b.value[k],rule[k]);
+      assert.equal(b.value.original,response('READ').original);
+      assert.equal(b.value.referenceDate,a.referenceDate);
+      const notation=b.value.original.trim().toUpperCase();
+      assert.equal(b.value.iri,response('PAGE_U').concepts.find(c=>c.notations.includes(notation))?.iri);
+    }
     assert.equal(a.idempotencyKey,hash([a.occurrenceId,a.expectedSourceRevision,a.target.ruleHash]));
     for (const k of ['idempotencyKey','operationId','tenant','sourceId','expectedOccurrenceVersion','occurrenceId','expectedSourceRevision'])
       assert.equal(a[k],b[k]);
@@ -178,13 +231,17 @@ function check(name,{request:q,response:s}) {
     assert.equal(a.digest,b.digest);
     assert.equal(a.digest,hash(b.content));
     if (a.kind!=='localMap') {
+      assert.equal(a.generation,mapping.generation);
       const expected=cases['ARTIFACT_'+r.from+'_receipt'].response.body.content;
       for (const k of ['tenant','sourceId','generation']) assert.equal(a[k],b.content[k]);
-      if (a.kind==='receipt') assert.equal(a.digest,cases.VERIFY.response.body.candidate.verification.receiptHash);
+      if (a.kind==='receipt') assert.equal(a.digest,published.verification.receiptHash);
       else assert.equal(a.digest,expected.evidenceHash);
     }
   }
   if (r.request==='manifestRequest') {
+    for (const key of ['indexRef','indexHash','revisionId','edition','schemeIri'])
+      assert.equal(b[key],published.rule.vocabulary[key]);
+    assert.equal(b.publicationSetId,published.rule.publicationSetId);
     assert.equal(b.indexHash,a.indexHash);
     assert.equal(b.indexRef,a.indexRef);
     assert.equal(b.conceptCount,b.pages.reduce((total,p,i)=>{assert.equal(p.ordinal,i);return total+p.count},0));
@@ -210,6 +267,13 @@ function check(name,{request:q,response:s}) {
     for (const key of ['node','field','dependsOn','validity']) binding[key]=a.proposal[key];
     if (a.proposal.match.descriptionField) binding.descriptionField=a.proposal.match.descriptionField;
     assert(pin.evidenceHashes.includes(hash(binding)));
+    assert.equal(pin.generation,evidence.generation);
+    if (a.evidence) assert.deepEqual(evidence,response('FIRST_LOT').evidence);
+    else {
+      assert.deepEqual(a.context,request('VERIFY_PAGE').context);
+      assert.deepEqual(a.proposal,request('VERIFY_PAGE').proposal);
+      assert.equal(a.evidenceHash,request('VERIFY_PAGE').evidenceHash);
+    }
     assert.equal(pin.catalog.hash,evidence.catalogHash);
     assert.equal(pin.profileHash,evidence.profileHash);
     assert.equal(pin.unitProfileRef.profileId,a.profileId);
@@ -246,12 +310,31 @@ function check(name,{request:q,response:s}) {
     }
   }
   if (name==='PREFLIGHT') {
+    for (const k of ['generation','scope','bundleHash']) assert.deepEqual(a[k],mapping[k]);
     assert.equal(b.preflightHash,hash(a));
     assert.equal(a.candidateHash,hash(cases.CHECK_I.request.body));
     assert.equal(a.evidenceHash,hash(cases.CHECK_I.request.body.evidence));
   }
   if (r.request==='check') {
+    assert.deepEqual(a,checked);
     const model=a.evidence.model;
+    const pin=response('PIN_CSV');
+    assert.equal(a.mapping.scope.bundleRef,[a.publication.bundleId,a.publication.bundleVersion,a.publication.checksum].join(':'));
+    assert.equal(a.mapping.generation,pin.generation);
+    assert.equal(a.evidence.generation,pin.generation);
+    assert.deepEqual(model.catalog,pin.catalog);
+    for (const k of ['tenant','analysisId','revision']) assert.equal(model[k],verified.receipt[k]);
+    assert.equal(hash(model.source),verified.receipt.profileHash);
+    assert.equal(model.source.sourceId,verified.receipt.sourceId);
+    assert.equal(model.source.observed.fileHash,pin.fileHash);
+    assert.equal(a.mapping.scope.tenant,model.tenant);
+    assert.equal(a.mapping.scope.sourceId,model.source.sourceId);
+    assert.deepEqual(a.evidence.scope,a.mapping.scope);
+    assert.deepEqual(model.source.unitProfileRef,pin.unitProfileRef);
+    assert.deepEqual(model.plan.leaves.find(l=>l.codelist).codelist,verified.candidate);
+    assert.deepEqual(omit(published,'approval'),omit(verified.candidate,'evidenceRef'));
+    assert.deepEqual(a.mapping.valueMaps,[verified.descriptor]);
+    assert.equal(published.approval.receiptRef,model.result.approval.receiptRef);
     assert.equal(hash(a.evidence.manifest),model.catalog.hash);
     assert.equal(hash(omit(model,'result')),model.result.binding.basisHash);
     assert.equal(hash(model.plan),model.result.binding.planHash);

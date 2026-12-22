@@ -42,6 +42,163 @@ class RowModelPostgresTest {
   @MockitoBean RowDraft drafts;
   @Autowired SourceApiRecovery recovery;
 
+  private void policyForTests() {
+    var policies=new AuthorizationPolicyRegistry(db,mapper,canonicalHash);
+    var bundle=policies.publish(new it.comune.trieste.ouf.authorization.AuthorizationPolicy.PolicyBundle(
+        "test-"+UUID.randomUUID(),1,java.time.Instant.now(),List.of(),List.of()),"test");
+    policies.activate(bundle.bundleId(),bundle.version());
+  }
+
+  @Autowired org.springframework.transaction.support.TransactionTemplate transactions;
+
+  @Test void csvPinChecksCurrentTableMandateEvenBeforeRevisionCommit() throws Exception {
+    var vectors=parse(java.nio.file.Files.readAllBytes(java.nio.file.Path.of("contracts","ouf.codelist-exchange.v1","vectors.json")));
+    ObjectNode pin=vectors.at("/PIN_CSV/response/body").deepCopy();
+    ObjectNode source=vectors.at("/CHECK_I/request/body/evidence/model/source").deepCopy();
+    String tenant=UUID.randomUUID().toString(), id="csv-"+tenant, batch=hash(JSON.valueToTree(tenant)).substring(7);
+    UUID practice=UUID.randomUUID(),asset=UUID.randomUUID(),profile=UUID.randomUUID(),analysis=UUID.randomUUID();
+    String staging="object://staging/"+asset;
+    var files=mock(ManagedFileService.class);
+    when(files.boundSource(asset,"table:0")).thenReturn(id);
+    var csv=new RowCsvPractice(db,transactions,files,null,semantic,archive,grants,recovery,null);
+    Map.of("schema","schema","policy","policy","environment","test","since","2026-01-01T00:00:00Z",
+        "ingestion",RowV2.CONTRACTS,"udp",RowV2.CONTRACTS,"verifier","verifier","mcp","mcp")
+        .forEach((k,v)->org.springframework.test.util.ReflectionTestUtils.setField(csv,k,v));
+    Map.of("maxBytes",10485760,"maxRows",10000,"maxCells",2000000,"pageRows",512,"pageBytes",2097152)
+        .forEach((k,v)->org.springframework.test.util.ReflectionTestUtils.setField(csv,k,v));
+    String digest=org.springframework.test.util.ReflectionTestUtils.invokeMethod(csv,"policyDigest");
+    source.put("sourceId",id).withObject("/unitProfileRef").put("profileId",profile.toString());
+    pin.remove(List.of("evidenceHashes","practiceState"));
+    pin.put("tenant",tenant).put("practiceRef",practice.toString()).put("sourceId",id)
+        .put("assetId",asset.toString()).put("profileHash",hash(source)).set("unitProfileRef",source.get("unitProfileRef"));
+    var metadata=JSON.createObjectNode().put("managedTenantId",tenant).put("managedFileAssetId",asset.toString())
+        .put("fileProfileId",profile.toString()).put("contentHash",pin.get("fileHash").asText());
+    db.sql("""
+        insert into ouf_onboarding.source(source_id,name,source_kind,acquisition_mode,owner_ref,metadata)
+        values(:s,'CSV','INTERNAL_MANAGED','MANAGED','owner',cast(:m as jsonb))
+        """).param("s",id).param("m",canonical(metadata)).update();
+    db.sql("""
+        insert into ouf_onboarding.onboarding_version(onboarding_version_id,source_id,version,state,lock_version)
+        values(:p,:s,1,'DRAFT',1)
+        """).param("p",practice).param("s",id).update();
+    db.sql("""
+        insert into ouf_onboarding.managed_file_asset(asset_id,staging_ref,content_hash,media_type,size_bytes,
+          uploaded_by,retention_ref,tenant_id,status) values(:a,:r,:h,'text/csv',10,'owner','retention://test',:t,'PROFILED')
+        """).param("a",asset).param("r",staging).param("t",tenant).param("h",pin.get("fileHash").asText()).update();
+    db.sql("""
+        insert into ouf_onboarding.file_profile(profile_id,asset_id,version,format,metadata,inferred_schema,candidate_keys,sample_ref)
+        values(:id,:a,1,'CSV','{}','[]','[]','sample')
+        """).param("id",profile).param("a",asset).update();
+    db.sql("""
+        insert into ouf_onboarding.csv_practice(practice_id,tenant_id,issuer,subject_id,source_id,asset_id,
+          profile_id,staging_ref,source_document,policy_hash,command_key,request_hash)
+        values(:p,:t,'issuer','owner',:s,:a,:id,:r,:doc,:hash,gen_random_uuid(),:hash)
+        """).param("p",practice).param("t",tenant).param("s",id).param("a",asset).param("id",profile)
+        .param("r",staging).param("doc",canonical(source)).param("hash",digest).update();
+    db.sql("insert into ouf_onboarding.csv_pin values(:p,1,:pin)").param("p",practice).param("pin",canonical(pin)).update();
+    db.sql("insert into ouf_onboarding.csv_transition(practice_id,version,revision,phase) values(:p,1,0,'DRAFT')")
+        .param("p",practice).update();
+    db.sql("""
+        insert into ouf_onboarding.row_csv_binding(practice_id,tenant_id,issuer,subject_id,batch_id,analysis_id,
+          unit_pin,draft_version,binding_hash) values(:p,:t,'issuer','owner',:b,:a,:pin,1,:h)
+        """).param("p",practice).param("t",tenant).param("b",batch).param("a",analysis)
+        .param("pin",canonical(source.get("unitProfileRef"))).param("h",digest).update();
+    policyForTests();
+    when(grants.keepsMandate(anyString(),any(),eq(tenant),eq("owner"),anyList())).thenReturn(true);
+    when(semantic.codesEnabled()).thenReturn(true);
+    when(semantic.catalog(tenant)).thenReturn(new RowSemantic.Release(pin.get("catalog"),pin.get("generation")));
+    db.sql("""
+        insert into ouf_authorization.analysis_mandate_file_unit(mandate_ref,installation,analysis_id,asset_id,
+          profile_id,schema_hash,issuer,tenant,subject_id,client_id,mcp_workload,operations,policy_epoch,policy_bundle_hash,
+          rights_hash,scopes,start_ref,command_key,issue_key,issue_hash,generation,state,version,authenticated_at_ms,
+          issued_at_ms,expires_at_ms,unit_ref,profile_version,table_discovery_version)
+        select gen_random_uuid(),'row-test',:b,:a,:id,:schema,'issuer',:t,'owner','client','mcp',
+          array['semantic.search.batch','semantic.discovery.request','semantic.discovery.status','semantic.discovery.candidates',
+          'semantic.discovery.row-classes','semantic.discovery.assess'],repeat('a',64),repeat('b',64),repeat('c',64),
+          array['ouf.semantic.search'],gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),repeat('d',64),
+          1,'ACTIVE',1,ms,ms,ms+86400000,'table:0',1,1
+        from (select floor(extract(epoch from clock_timestamp())*1000)::bigint ms) stamp
+        """).param("b",batch).param("a",asset).param("id",profile).param("t",tenant)
+        .param("schema",source.get("schemaHash").asText().substring(7)).update();
+    var verifier=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"verifier","acr","issuer","audience",
+        Set.of(RowCsvPractice.PIN));
+    ObjectNode evidence=vectors.at("/VERIFY_FINAL/request/body/context").deepCopy();
+    evidence.put("practiceRef",practice.toString()).put("tenant",tenant).put("analysisId",analysis.toString()).put("revision",1);
+    var proposal=vectors.at("/VERIFY_FINAL/request/body/proposal");
+    var pending=new CodelistCheckpoint(db,evidence,proposal,false,"2026-03-01");
+    pending.advance(evidence,hash(evidence),0,"VERIFYING");
+    assertThat(csv.pin(verifier,()->null,profile,1).at("/evidenceHashes/0").asText())
+        .isEqualTo(CodelistCheckpoint.attestation(proposal,hash(evidence)));
+    db.sql("""
+        update ouf_authorization.analysis_mandate_file_unit set state='REVOKED',version=2,terminal_reason='CANCELLED'
+        where installation='row-test' and analysis_id=:b
+        """).param("b",batch).update();
+    assertThatThrownBy(()->csv.pin(verifier,()->null,profile,1)).isInstanceOf(SecurityException.class);
+    pending.advance(evidence,hash(evidence),0,"VERIFIED");
+    assertThatThrownBy(()->csv.pin(verifier,()->null,profile,1)).isInstanceOf(SecurityException.class);
+  }
+
+  @Test void abandonedReservationAfterTwoDaysNeedsItsOwnProbe() {
+    String t=UUID.randomUUID().toString(), binding="codelist-v1:"+t;
+    for (String prior:List.of("first","pressure")) {
+      if ("pressure".equals(prior)) {
+        assertThatThrownBy(()->recovery.fetch(t,binding,prior,()->{
+          throw new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",java.time.Duration.ofSeconds(30));
+        })).isInstanceOf(DomainFailure.class);
+        db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where tenant_id=:t")
+            .param("t",t).update();
+      }
+      assertThatThrownBy(()->recovery.fetch(t,binding,prior,()->{throw new AssertionError("power loss");}))
+          .isInstanceOf(AssertionError.class);
+      db.sql("""
+          update ouf_onboarding.api_fetch_recovery set started_at=started_at-interval '48 hours',
+            deadline=deadline-interval '48 hours',retry_at=retry_at-interval '48 hours' where tenant_id=:t
+          """).param("t",t).update();
+      if ("first".equals(prior))
+        recovery.probe(t,binding,(key,cause)->"SOURCE_OUTCOME_UNKNOWN".equals(cause)?0L:fail("wrong cause"));
+      else
+        assertThatThrownBy(()->recovery.fetch(t,binding,prior,()->"unexpected")).isInstanceOf(DomainFailure.class);
+      assertThat(db.sql("select last_code from ouf_onboarding.api_fetch_recovery where paused and tenant_id=:t")
+          .param("t",t).query(String.class).single()).isEqualTo("SOURCE_OUTCOME_UNKNOWN");
+      if ("first".equals(prior))
+        db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null where tenant_id=:t")
+            .param("t",t).update();
+      recovery.probe(t,binding,(key,cause)->"SOURCE_OUTCOME_UNKNOWN".equals(cause)?1L:0L);
+      assertThat(recovery.fetch(t,binding,prior,()->"ok")).isEqualTo("ok");
+    }
+  }
+
+  @Test void pressureDeadlineSurvivesExhaustionAndRestart() {
+    String t=UUID.randomUUID().toString(), binding="codelist-v1:"+t;
+    assertThatThrownBy(()->recovery.fetch(t,binding,"verify",()->{
+      throw new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",java.time.Duration.ofDays(2));
+    })).isInstanceOf(DomainFailure.class);
+    recovery.probe(t,binding,(key,cause)->{throw new AssertionError("early probe");});
+    assertThatThrownBy(()->recovery.fetch(t,binding,"verify",()->"early")).isInstanceOf(DomainFailure.class);
+    assertThat(db.sql("""
+        select last_code from ouf_onboarding.api_fetch_recovery where tenant_id=:t and paused
+          and retry_at>clock_timestamp()+interval '47 hours'
+        """).param("t",t).query(String.class).single()).isEqualTo("SOURCE_RATE_LIMITED");
+  }
+
+  @Test void pressureWithoutHintRequiresCapacityEvenForOperatorRenewal() {
+    String t=UUID.randomUUID().toString(), binding="codelist-v1:"+t;
+    assertThatThrownBy(()->recovery.fetch(t,binding,"verify",()->{
+      throw new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",null);
+    })).isInstanceOf(DomainFailure.class);
+    UUID id=db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where tenant_id=:t and paused returning incident_id")
+        .param("t",t).query(UUID.class).single();
+    var actor=new PrincipalContext("reviewer",t,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
+        Set.of("ouf.onboarding.quarantine.release"));
+    when(grants.authorizeActive(any(),any(),anyString(),anyString(),any())).thenReturn(
+        new AuthorizationDecision(true,"ALLOW","test","test",1));
+    var decision=new SourceApiRecovery.Budget(1,UUID.randomUUID(),"retry",1,120);
+    assertThatThrownBy(()->recovery.renew(actor,id,decision)).isInstanceOfSatisfying(DomainFailure.class,
+        e->assertThat(e.code()).isEqualTo("ONB_API_BUDGET_CHANGED"));
+    recovery.probe(t,binding,(key,cause)->"SOURCE_RATE_LIMITED".equals(cause)?1L:0L);
+    assertThat(recovery.fetch(t,binding,"verify",()->"ok")).isEqualTo("ok");
+  }
+
   @Test void genericReadinessCannotRenewRateLimitedSources() {
     String tenant=UUID.randomUUID().toString(), binding="codelist-v1:"+UUID.randomUUID();
     db.sql("""
@@ -54,7 +211,7 @@ class RowModelPostgresTest {
     recovery.probe(tenant,binding,(resource,cause)->RowSemantic.readyEpoch(generic,resource,cause));
     assertThat(db.sql("select count(*) from ouf_onboarding.api_fetch_recovery where tenant_id=:t and paused and attempts=128")
         .param("t",tenant).query(Integer.class).single()).isEqualTo(2);
-    db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where tenant_id=:t").param("t",tenant).update();
+    db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null where tenant_id=:t").param("t",tenant).update();
     var scoped=java.net.http.HttpHeaders.of(Map.of("OUF-Ready-Profile",List.of(CodelistPractice.PROFILE),
         "OUF-Ready-Scope",List.of("one"),"OUF-Ready-Cause",List.of("SOURCE_RATE_LIMITED"),
         "OUF-Ready-Epoch",List.of("1")),(k,v)->true);
@@ -75,7 +232,7 @@ class RowModelPostgresTest {
     assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->{
       throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(2));
     })).isInstanceOf(DomainFailure.class);
-    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where incident_id=:i";
+    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null where incident_id=:i";
     assertThat(db.sql("select paused and retry_at>clock_timestamp()+interval '119 minutes' from ouf_onboarding.api_fetch_recovery where incident_id=:i")
         .param("i",incident).query(Boolean.class).single()).isTrue();
     db.sql(due).param("i",incident).update();
@@ -88,6 +245,9 @@ class RowModelPostgresTest {
     assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->{
       throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(1));
     })).isInstanceOf(DomainFailure.class);
+    db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where incident_id=:i")
+        .param("i",incident).update();
+    recovery.probe(tenant,binding,(resource,cause)->{throw new AssertionError("second probe within one hour");});
     db.sql(due).param("i",incident).update();
     recovery.probe(tenant,binding,(resource,cause)->1L);
     assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->"unexpected")).isInstanceOf(DomainFailure.class);
@@ -200,19 +360,21 @@ class RowModelPostgresTest {
   }
 
   @Test void preliminaryCheckpointFencesOldWorkersAndBindsEvidenceAfterRestart() throws Exception {
-    var v=CodelistPracticeTest.vector("11-api-first-lot");
+    var v=CodelistPracticeTest.vector("10-partial-coverage");
     ObjectNode evidence=v.get("evidence").deepCopy();
     evidence.put("practiceRef",UUID.randomUUID().toString());
     var proposal=v.get("proposal");
-    var first=new CodelistCheckpoint(db,evidence,proposal,true,"epoch");
+    var first=new CodelistCheckpoint(db,evidence,proposal,false,"2026-03-01");
     first.advance(evidence,hash(evidence),1,"VERIFYING");
-    var resumed=new CodelistCheckpoint(db,evidence,proposal,true,"epoch");
+    var resumed=new CodelistCheckpoint(db,evidence,proposal,false,"2026-03-01");
     assertThat(resumed.offset()).isEqualTo(1);
     var pin=JSON.createObjectNode().put("tenant",evidence.get("tenant").asText())
         .put("practiceRef",evidence.get("practiceRef").asText()).put("version",evidence.get("pinVersion").asInt());
-    assertThat(CodelistCheckpoint.attestations(db,pin).at("/evidenceHashes/0").asText())
+    var analysis=UUID.fromString(evidence.get("analysisId").asText());
+    assertThat(CodelistCheckpoint.attestations(db,pin,UUID.randomUUID()).get("evidenceHashes").size()).isZero();
+    assertThat(CodelistCheckpoint.attestations(db,pin,analysis).at("/evidenceHashes/0").asText())
         .isEqualTo(CodelistCheckpoint.attestation(proposal,hash(evidence)));
-    assertThat(CodelistCheckpoint.attestations(db,pin.put("version",2)).get("evidenceHashes").size()).isZero();
+    assertThat(CodelistCheckpoint.attestations(db,pin.put("version",2),analysis).get("evidenceHashes").size()).isZero();
     assertThatThrownBy(()->first.advance(evidence,hash(evidence),2,"VERIFIED")).isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(()->resumed.advance(evidence,hash(proposal),2,"VERIFIED")).isInstanceOf(IllegalArgumentException.class);
     resumed.advance(evidence,hash(evidence),2,"VERIFIED");
@@ -424,7 +586,9 @@ class RowModelPostgresTest {
       request.put("commandKey",UUID.randomUUID().toString());
       assertThat(service.reconcile(user,request).path("status").asText()).isEqualTo("UNKNOWN");
     }
-    var corrected=service.decide(user,scope,3,proposed.configurationHash(),"changes",example("rettifica").at("/plan/change/answer").asText(),
+    var reviewer=new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
+        Set.of(RowModelService.REVIEW));
+    var corrected=service.decide(reviewer,scope,3,proposed.configurationHash(),"changes",example("rettifica").at("/plan/change/answer").asText(),
         v2?Map.of("kind","ATTESTED","source","Verbale sintetico THS","fields",List.of("/codice"),"question","Sede o gestore?"):null);
     assertThat(corrected.version()).isEqualTo(5);
     var currentKey=UUID.randomUUID();

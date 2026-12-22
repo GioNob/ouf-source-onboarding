@@ -66,8 +66,7 @@
           "pattern": "^sha256:[0-9a-f]{64}$"
         },
         "generation": {
-          "type": "string",
-          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+          "$ref": "#/$defs/generation"
         },
         "basis": {
           "enum": [
@@ -432,8 +431,7 @@
           "pattern": "^sha256:[0-9a-f]{64}$"
         },
         "generation": {
-          "type": "string",
-          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+          "$ref": "#/$defs/generation"
         },
         "basis": {
           "enum": [
@@ -1051,8 +1049,7 @@
               ],
               "properties": {
                 "bundleRef": {
-                  "type": "string",
-                  "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+                  "$ref": "#/$defs/bundleRef"
                 },
                 "ruleId": {
                   "type": "string",
@@ -1079,8 +1076,7 @@
               ],
               "properties": {
                 "bundleRef": {
-                  "type": "string",
-                  "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+                  "$ref": "#/$defs/bundleRef"
                 },
                 "ruleId": {
                   "type": "string",
@@ -1092,8 +1088,7 @@
                   "maximum": 9007199254740991
                 },
                 "generation": {
-                  "type": "string",
-                  "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+                  "$ref": "#/$defs/generation"
                 },
                 "ruleHash": {
                   "type": "string",
@@ -1190,8 +1185,7 @@
               "const": "RECHECK_COMPLETED"
             },
             "targetBundleRef": {
-              "type": "string",
-              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+              "$ref": "#/$defs/bundleRef"
             },
             "completedAt": {
               "type": "string",
@@ -1328,8 +1322,7 @@
               "const": "RECHECK_COMPLETED"
             },
             "targetBundleRef": {
-              "type": "string",
-              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+              "$ref": "#/$defs/bundleRef"
             },
             "completedAt": {
               "type": "string",
@@ -1523,8 +1516,7 @@
               "const": "RECHECK_COMPLETED"
             },
             "targetBundleRef": {
-              "type": "string",
-              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+              "$ref": "#/$defs/bundleRef"
             },
             "completedAt": {
               "type": "string",
@@ -7068,7 +7060,7 @@
               "$ref": "#/$defs/bundle/$defs/text"
             },
             "bundleRef": {
-              "$ref": "#/$defs/bundle/$defs/text"
+              "$ref": "#/$defs/bundleRef"
             },
             "bundleVersion": {
               "$ref": "#/$defs/bundle/$defs/text"
@@ -7090,7 +7082,7 @@
           "maximum": 9007199254740991
         },
         "generation": {
-          "$ref": "#/$defs/bundle/$defs/text"
+          "$ref": "#/$defs/generation"
         },
         "model": {
           "type": "object",
@@ -9562,9 +9554,7 @@
           "$ref": "#/$defs/catalog"
         },
         "generation": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
+          "$ref": "#/$defs/generation"
         },
         "extensions": {
           "const": [
@@ -9630,9 +9620,7 @@
           "$ref": "#/$defs/catalog"
         },
         "generation": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
+          "$ref": "#/$defs/generation"
         },
         "version": {
           "type": "integer",
@@ -9741,9 +9729,7 @@
           "$ref": "#/$defs/catalog"
         },
         "generation": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
+          "$ref": "#/$defs/generation"
         },
         "version": {
           "type": "integer",
@@ -9838,9 +9824,7 @@
           "$ref": "#/$defs/catalog"
         },
         "generation": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
+          "$ref": "#/$defs/generation"
         },
         "version": {
           "type": "integer",
@@ -10676,8 +10660,7 @@
               "pattern": "^sha256:[0-9a-f]{64}$"
             },
             "generation": {
-              "type": "string",
-              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+              "$ref": "#/$defs/generation"
             },
             "basis": {
               "const": "CSV_FILE"
@@ -10813,8 +10796,7 @@
               "pattern": "^sha256:[0-9a-f]{64}$"
             },
             "generation": {
-              "type": "string",
-              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+              "$ref": "#/$defs/generation"
             },
             "basis": {
               "const": "CSV_FILE"
@@ -11282,8 +11264,7 @@
           "pattern": "^sha256:[0-9a-f]{64}$"
         },
         "generation": {
-          "type": "string",
-          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+          "$ref": "#/$defs/generation"
         },
         "basis": {
           "const": "FIRST_API_LOT"
@@ -11418,9 +11399,7 @@
           "const": true
         },
         "generation": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 4096
+          "$ref": "#/$defs/generation"
         },
         "requestHash": {
           "type": "string",
@@ -11475,9 +11454,7 @@
               "const": true
             },
             "generation": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4096
+              "$ref": "#/$defs/generation"
             },
             "requestHash": {
               "type": "string",
@@ -11516,9 +11493,7 @@
               "const": true
             },
             "generation": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4096
+              "$ref": "#/$defs/generation"
             },
             "requestHash": {
               "type": "string",
@@ -11651,9 +11626,7 @@
           "const": true
         },
         "generation": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 4096
+          "$ref": "#/$defs/generation"
         },
         "requestHash": {
           "type": "string",
@@ -11872,9 +11845,7 @@
           "const": true
         },
         "generation": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 4096
+          "$ref": "#/$defs/generation"
         },
         "requestHash": {
           "type": "string",
@@ -11976,9 +11947,7 @@
           "const": true
         },
         "generation": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 4096
+          "$ref": "#/$defs/generation"
         },
         "requestHash": {
           "type": "string",
@@ -12080,9 +12049,7 @@
           "const": true
         },
         "generation": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 4096
+          "$ref": "#/$defs/generation"
         },
         "requestHash": {
           "type": "string",
@@ -12193,9 +12160,7 @@
           "maxLength": 4096
         },
         "generation": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 4096
+          "$ref": "#/$defs/generation"
         },
         "kind": {
           "enum": [
@@ -12328,9 +12293,7 @@
           "pattern": "^sha256:[a-f0-9]{64}$"
         },
         "generation": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 4096
+          "$ref": "#/$defs/generation"
         },
         "historyVerified": {
           "const": true
@@ -12361,9 +12324,7 @@
           ],
           "properties": {
             "bundleRef": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4096
+              "$ref": "#/$defs/bundleRef"
             },
             "bundleVersion": {
               "type": "string",
@@ -14084,9 +14045,7 @@
           ]
         },
         "generation": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 4096
+          "$ref": "#/$defs/generation"
         },
         "manifest": {
           "type": "object",
@@ -14185,9 +14144,7 @@
           ],
           "properties": {
             "bundleRef": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4096
+              "$ref": "#/$defs/bundleRef"
             },
             "bundleVersion": {
               "type": "string",
@@ -15876,9 +15833,7 @@
           "const": true
         },
         "generation": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 4096
+          "$ref": "#/$defs/generation"
         },
         "requestHash": {
           "type": "string",
@@ -15940,6 +15895,15 @@
           "maxItems": 1
         }
       }
+    },
+    "generation": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$",
+      "maxLength": 256
+    },
+    "bundleRef": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}:[1-9][0-9]*:sha256:[a-f0-9]{64}$"
     }
   }
 }

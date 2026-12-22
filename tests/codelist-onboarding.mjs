@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {readFileSync, readdirSync, existsSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 
+assert.deepEqual(readdirSync('src/main/resources/db/migration').filter(f=>f.endsWith('__codelist_exchange.sql')),
+  ['V87__codelist_exchange.sql']);
 const root='contracts/ouf.codelist.v1/';
 const load=name=>JSON.parse(readFileSync(root+name));
 const digest=bytes=>'sha256:'+createHash('sha256').update(bytes).digest('hex');
@@ -9,6 +11,8 @@ const canonical=x=>Array.isArray(x)?x.map(canonical):x && typeof x==='object'
   ?Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
 const hash=x=>digest(JSON.stringify(canonical(x)));
 const manifest=load('manifest.json');
+const exchangeDigest=digest(readFileSync('contracts/ouf.codelist-exchange.v1/manifest.json')).slice(7);
+assert.ok(readFileSync('docs/codelist-onboarding.md','utf8').includes(exchangeDigest));
 const exchange=JSON.parse(readFileSync('contracts/ouf.codelist-exchange.v1/routes.json'));
 assert.equal(exchange.profileManifest,digest(readFileSync(root+'manifest.json')));
 await import('../contracts/ouf.codelist-exchange.v1/verify.mjs');

@@ -561,7 +561,12 @@ public class RowModelService {
       if (CodelistPractice.present(pending)) {
         CodelistPractice.reset(pending);
         revisions.addAll(CodelistPractice.verify(pending,scope.practiceRef(),rule.required("pinVersion").asInt(),
-            release.generation(),null,m.required("lotEpoch").asText(),semantic,()->mandate(p,current),
+            release.generation(),null,m.required("lotEpoch").asText(),semantic,()->{
+              conversation.require(p,REVIEW,"source",current.sourceId(),"COMMAND");
+              archive.requireDelegation(p.tenantId(),scope);
+              active(scope,current);
+              if (!archive.read(p.tenantId(),scope,null).id().equals(current.id())) throw stale();
+            },
             archive.preliminary(p.tenantId(),m.required("batchId").asText(),scope.practiceRef(),rule,release)));
         RowSchema.csvPlan(pending,false);
         var summaries=checked.putArray("codelists");

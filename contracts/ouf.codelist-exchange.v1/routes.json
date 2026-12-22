@@ -568,6 +568,20 @@
       "responseBytes": 2097152,
       "idempotencyKey": "none",
       "pending": false
+    },
+    "CATALOG_CSV": {
+      "from": "O",
+      "to": "S",
+      "method": "POST",
+      "path": "/api/internal/v1/semantic/row-model/catalog",
+      "scope": "ouf.semantic.row-model.read",
+      "request": null,
+      "response": "release",
+      "success": 200,
+      "requestBytes": 0,
+      "responseBytes": 2097152,
+      "idempotencyKey": "none",
+      "pending": false
     }
   }
 }
