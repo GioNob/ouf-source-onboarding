@@ -102,6 +102,22 @@ class PublishedDataThsApiTest {
             assertThat(fallback.path("columns")).isEqualTo(json.readTree("[\"A\",\"B\"]"));
             assertThat(fallback.path("verified")).isEqualTo(json.readTree("[false,false]"));
             assertThat(fallback.path("nextCursor").asText()).isEqualTo("more");
+            var labelled=(ObjectNode)json.readTree(page);
+            var item=(ObjectNode)labelled.at("/items/0");
+            item.putObject("values").put("a","urn:a").put("b","urn:b").put("x","urn:x");
+            var labels=item.putObject("conceptLabels");
+            labels.putObject("a").put("text","Albero").put("language","it");
+            labels.putObject("b").put("text",42).put("language","it");
+            labels.putObject("x").put("text","Segreto").put("language","it");
+            replacement.set(labelled.toString());
+            var result=(ObjectNode)json.readTree((byte[])api.rows(request).getBody());
+            assertThat(result.at("/rows/0/0").asText()).isEqualTo("urn:a");
+            assertThat(result.path("conceptLabels")).isEqualTo(json.readTree("""
+                {"0":{"0":{"text":"Albero","language":"it"}}}
+                """));
+            item.put("conceptLabels",false);
+            replacement.set(labelled.toString());
+            assertThat(json.readTree((byte[])api.rows(request).getBody())).isEqualTo(result.deepCopy().without("conceptLabels"));
             for (String changed:List.of(page.replace("\"hash\"","\"new\""),
                 page.replace("\"a\"","\"tmp\"").replace("\"b\"","\"a\"").replace("\"tmp\"","\"b\""),
                 page.replace("\"b\"","\"x\""))) {

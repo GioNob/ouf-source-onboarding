@@ -21,6 +21,32 @@
       th.setAttribute('aria-description', description);
     }
   }
+  function showConcept(td, value, label) {
+    if (typeof value !== 'string' || !value.trim() || typeof label?.text !== 'string'
+        || !label.text.trim() || typeof label.language !== 'string') return false;
+    let locale, language;
+    try {
+      locale = new Intl.Locale(label.language);
+      if (locale.language !== 'it') {
+        language = new Intl.DisplayNames('it', {type:'language', fallback:'none'}).of(locale.language);
+        if (!language) return false;
+      }
+    } catch { return false; }
+    const name = document.createElement('span');
+    name.lang = locale.toString();
+    name.textContent = label.text;
+    td.append(name);
+    if (language) {
+      const note = document.createElement('span');
+      note.textContent = ' (in ' + language + ')';
+      td.append(note);
+    }
+    const iri = document.createElement('small');
+    iri.style.display = 'block';
+    iri.textContent = value;
+    td.append(iri);
+    return true;
+  }
   function retry() {
     byId('status').textContent = 'Non è stato possibile caricare la pagina completa. Riprova tra poco.';
     more.textContent = 'Riprova';
@@ -74,11 +100,12 @@
           }
         });
       }
-      for (const row of data.rows) {
+      for (const [r,row] of data.rows.entries()) {
         const tr = document.createElement('tr');
-        for (const value of row) {
+        for (const [c,value] of row.entries()) {
           const td = document.createElement('td');
-          td.textContent = Array.isArray(value) ? value.join('\n') : value ?? '';
+          if (!showConcept(td, value, data.conceptLabels?.[r]?.[c]))
+            td.textContent = Array.isArray(value) ? value.join('\n') : value ?? '';
           tr.append(td);
         }
         rows.append(tr);

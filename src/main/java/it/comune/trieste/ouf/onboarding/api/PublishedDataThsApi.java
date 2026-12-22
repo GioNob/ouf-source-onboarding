@@ -141,7 +141,11 @@ public class PublishedDataThsApi {
     byte[] body=encode(out);
     if (body.length<=MAX_BYTES) return body;
 
-    // Keep every row and the UDP cursor together. Only the headings are optional.
+    // Drop optional labels before compacting headings and values.
+    if (out.remove("conceptLabels")!=null) {
+      body=encode(out);
+      if (body.length<=MAX_BYTES) return body;
+    }
     out.remove("descriptions");
     columns.removeAll();
     verified.removeAll();
@@ -161,8 +165,17 @@ public class PublishedDataThsApi {
       var values=item.required("values");
       if (!values.isObject()) throw new IllegalArgumentException();
       var row=rows.addArray();
+      var labels=out.objectNode();
       for (var iri:keys) {
         var cell=values.path(iri);
+        if (!compact && cell.isTextual() && !cell.textValue().isBlank()) {
+          var label=item.path("conceptLabels").path(iri);
+          var text=label.path("text").textValue();
+          var language=label.path("language").textValue();
+          if (label.isObject() && label.size()==2 && text!=null && !text.isBlank()
+              && language!=null && !language.isBlank())
+            labels.set(Integer.toString(row.size()),label);
+        }
         if (cell.isArray()) {
           var list=row.addArray();
           for (var value:cell) {
@@ -174,6 +187,8 @@ public class PublishedDataThsApi {
           }
         } else row.add(scalar(cell));
       }
+      if (!labels.isEmpty())
+        out.withObjectProperty("conceptLabels").set(Integer.toString(rows.size()-1),labels);
     }
   }
 

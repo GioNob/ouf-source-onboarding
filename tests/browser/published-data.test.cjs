@@ -6,7 +6,7 @@ const practice = 'ce51c26a-8311-4128-8c76-545f68a4bd06';
 function page(...responses) {
   const nodes = {}, urls = [];
   function element(tag) {
-    return {tag, children: [], append(...children) { this.children.push(...children); },
+    return {tag, style:{}, children: [], append(...children) { this.children.push(...children); },
       replaceChildren(...children) { this.children = children; }, focus() {}, setAttribute(name, value) { this[name] = value; },
       set innerHTML(_) { throw Error('HTML'); }};
   }
@@ -25,6 +25,23 @@ function page(...responses) {
   return {nodes, urls};
 }
 const ready = () => new Promise(resolve => setImmediate(resolve));
+test('nomi dei concetti, lingua e IRI canonico', async () => {
+  const {nodes} = page({...first, rows:[['urn:a','urn:b'],['urn:c','urn:d']],
+    conceptLabels:{0:{0:{text:'<b>Albero</b>',language:'it'},1:{text:'Tree',language:'en'}},
+      1:{0:{text:'Errore',language:'??'},1:{text:42,language:'it'}}}});
+  await ready();
+  const [it,en] = nodes.rows.children[0].children;
+  assert.equal(it.children[0].textContent,'<b>Albero</b>');
+  assert.equal(it.children[0].lang,'it');
+  assert.equal(it.children.length,2);
+  assert.equal(it.children[1].tag,'small');
+  assert.equal(it.children[1].style.display,'block');
+  assert.equal(it.children[1].textContent,'urn:a');
+  assert.equal(en.children[0].lang,'en');
+  assert.match(en.children[1].textContent,/in inglese/);
+  assert.equal(en.children[2].textContent,'urn:b');
+  assert.deepEqual(nodes.rows.children[1].children.map(td=>td.textContent),['urn:c','urn:d']);
+});
 test('solo testo, anche per intestazioni, formule ed elenchi, cursore opaco', async () => {
   const html = '<img src=x onerror=alert(1)>', formula = '=1+2', long = 'a'.repeat(1000000);
   const body = {name: html, identity:'id', verified:[true,false], count: 2, columns: [html,'B'], rows: [[html,[formula,long]]], nextCursor: 'a&b'};
