@@ -44,15 +44,15 @@ final class CodelistCheckpoint {
     return hash(binding);
   }
 
-  static ObjectNode attestations(JdbcClient db,ObjectNode pin,UUID analysis) {
+  static ObjectNode attestations(JdbcClient db,ObjectNode pin,Set<UUID> analyses) {
     pin.remove("observedDate");
     pin.put("practiceState","DRAFT");
     var hashes=db.sql("""
         select distinct attestation from ouf_onboarding.codelist_preliminary
         where tenant_id=:t and practice_id=:p and verification_pin=:v and attestation is not null
-          and basis='CSV_FILE' and analysis_id=:analysis and checkpoint in ('VERIFYING','VERIFIED') order by attestation limit 4097
+          and basis='CSV_FILE' and analysis_id in (:analyses) and checkpoint in ('VERIFYING','VERIFIED') order by attestation limit 4097
         """).param("t",pin.required("tenant").asText()).param("p",UUID.fromString(pin.required("practiceRef").asText()))
-        .param("analysis",analysis).param("v",pin.required("version").asInt()).query(String.class).list();
+        .param("analyses",analyses).param("v",pin.required("version").asInt()).query(String.class).list();
     require(hashes.size()<=4096,"ROW_SIZE");
     pin.set("evidenceHashes",JSON.valueToTree(hashes));
     return pin;

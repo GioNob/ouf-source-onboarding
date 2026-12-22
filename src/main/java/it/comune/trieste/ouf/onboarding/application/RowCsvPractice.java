@@ -419,9 +419,7 @@ public class RowCsvPractice {
         if (Objects.equals(mcp,actor.servicePrincipalId()))
           pin.remove(List.of("fileHash","observedDate","sharedLists","points"));
         else if (pin.has("extensions")) {
-          var binding=h.batch()==null ? pendingVerification(h) : new Verification(h.batch(),h.analysis());
-          mandate(h,binding.batch(),h.revision()>0);
-          return CodelistCheckpoint.attestations(db,pin,binding.analysis());
+          return CodelistCheckpoint.attestations(db,pin,verifications(h));
         }
       }
       return pin;
@@ -459,14 +457,25 @@ public class RowCsvPractice {
 
   private record Verification(String batch,UUID analysis) {}
 
-  private Verification pendingVerification(Head h) {
-    return db.sql("""
-        select batch_id,analysis_id from ouf_onboarding.csv_pending_verification
+  // The analyses whose evidence Semantic may see now. Before the first revision, concurrent attempts
+  // each keep their own; one that lost its mandate drops out without stopping the others.
+  private Set<UUID> verifications(Head h) {
+    if (h.batch()!=null) {
+      mandate(h,h.batch(),h.revision()>0);
+      return Set.of(h.analysis());
+    }
+    var live=new HashSet<UUID>();
+    for (var attempt:db.sql("""
+        select distinct batch_id,analysis_id from ouf_onboarding.csv_pending_verification
         where practice_id=:p and draft_version=:v and expires_at>clock_timestamp()
-        order by expires_at desc,token limit 1
         """).param("p",h.id()).param("v",h.version())
-        .query((r,i)->new Verification(r.getString(1),r.getObject(2,UUID.class)))
-        .optional().orElseThrow(SecurityException::new);
+        .query((r,i)->new Verification(r.getString(1),r.getObject(2,UUID.class))).list()) {
+      try { mandate(h,attempt.batch(),h.revision()>0); }
+      catch (SecurityException lost) { continue; }
+      live.add(attempt.analysis());
+    }
+    if (live.isEmpty()) throw new SecurityException();
+    return live;
   }
 
   private void bind(Head h,String batch,UUID analysis) {

@@ -371,10 +371,10 @@ class RowModelPostgresTest {
     var pin=JSON.createObjectNode().put("tenant",evidence.get("tenant").asText())
         .put("practiceRef",evidence.get("practiceRef").asText()).put("version",evidence.get("pinVersion").asInt());
     var analysis=UUID.fromString(evidence.get("analysisId").asText());
-    assertThat(CodelistCheckpoint.attestations(db,pin,UUID.randomUUID()).get("evidenceHashes").size()).isZero();
-    assertThat(CodelistCheckpoint.attestations(db,pin,analysis).at("/evidenceHashes/0").asText())
+    assertThat(CodelistCheckpoint.attestations(db,pin,Set.of(UUID.randomUUID())).get("evidenceHashes").size()).isZero();
+    assertThat(CodelistCheckpoint.attestations(db,pin,Set.of(UUID.randomUUID(),analysis)).at("/evidenceHashes/0").asText())
         .isEqualTo(CodelistCheckpoint.attestation(proposal,hash(evidence)));
-    assertThat(CodelistCheckpoint.attestations(db,pin.put("version",2),analysis).get("evidenceHashes").size()).isZero();
+    assertThat(CodelistCheckpoint.attestations(db,pin.put("version",2),Set.of(analysis)).get("evidenceHashes").size()).isZero();
     assertThatThrownBy(()->first.advance(evidence,hash(evidence),2,"VERIFIED")).isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(()->resumed.advance(evidence,hash(proposal),2,"VERIFIED")).isInstanceOf(IllegalArgumentException.class);
     resumed.advance(evidence,hash(evidence),2,"VERIFIED");
