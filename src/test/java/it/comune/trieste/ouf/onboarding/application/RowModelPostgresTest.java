@@ -80,6 +80,8 @@ class RowModelPostgresTest {
         .param("i",incident).query(Boolean.class).single()).isTrue();
     db.sql(due).param("i",incident).update();
     recovery.probe(tenant,binding,(resource,cause)->0L);
+    assertThat(db.sql("select retry_at>clock_timestamp()+interval '59 minutes' from ouf_onboarding.api_fetch_recovery where incident_id=:i")
+        .param("i",incident).query(Boolean.class).single()).isTrue();
     assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->"unexpected")).isInstanceOf(DomainFailure.class);
     db.sql(due).param("i",incident).update();
     recovery.probe(tenant,binding,(resource,cause)->"read".equals(resource) && "SOURCE_UNAVAILABLE".equals(cause)?1L:0L);

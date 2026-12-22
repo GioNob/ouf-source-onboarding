@@ -51,9 +51,10 @@ public class SourceApiRecovery {
   }
 
   // A probe is independent of the suspended command. No source or activation authority is replayed.
-  // Reserve before I/O. For typed CSV only a HUMAN decision may open another budget.
+  // D-174: reserve the hour before I/O. Only the current probe may open one read.
   void probe(String tenant,String binding,java.util.function.ToLongBiFunction<String,String> ready) {
     boolean readers=typed(binding);
+    if (!readers && !binding.startsWith("codelist-v1:")) return;
     var due=db.sql("""
         with selected as (
           select incident_id from ouf_onboarding.api_fetch_recovery
@@ -62,9 +63,8 @@ public class SourceApiRecovery {
               or (:readers and (last_code='CATALOG_UNAVAILABLE' or last_code is null))) and retry_at<=clock_timestamp()
           order by retry_at,incident_id limit 32 for update skip locked
         )
-        update ouf_onboarding.api_fetch_recovery r set ready_epoch=case when :readers then 0 else r.ready_epoch end,
-            retry_at=clock_timestamp()+
-          case when :readers then interval '1 hour' else interval '15 minutes' end,fence=:f
+        update ouf_onboarding.api_fetch_recovery r
+        set retry_at=clock_timestamp()+interval '1 hour',fence=:f
         from selected s where r.incident_id=s.incident_id returning r.incident_id,r.generation,r.fence,r.resource_key,r.last_code,r.ready_epoch
         """)
         .param("readers",readers).param("tenant",tenant).param("binding",binding).param("f",UUID.randomUUID()).query().listOfRows();
@@ -72,20 +72,14 @@ public class SourceApiRecovery {
       // A crash before settlement leaves no response code. Supply the HEAD cause only for the probe.
       String cause=(String)row.get("last_code");
       long epoch=ready.applyAsLong((String)row.get("resource_key"),cause==null?"SOURCE_UNAVAILABLE":cause);
-      if (epoch<=0) continue;
-      if (readers) {
-        db.sql("update "+TABLE+" set ready_epoch=:epoch,fence=null"+ID+
-            " and paused and generation=:g and fence=:f and retry_at>clock_timestamp()")
-            .param("epoch",epoch).param("id",row.get("incident_id")).param("g",row.get("generation"))
-            .param("f",row.get("fence")).update();
-        continue;
-      }
-      if (epoch<=(long)row.get("ready_epoch")) continue;
-      db.sql("update "+TABLE+" set generation=generation+1,started_at=clock_timestamp(),"+
-        "deadline=clock_timestamp()+interval '24 hours',attempts=0,maximum_attempts=:limit,maximum_seconds=86400,ready_epoch=:epoch,"+
+      // Reader epochs are opaque. Codelist epochs must advance.
+      if (epoch<=0 || !readers && epoch<=(long)row.get("ready_epoch")) continue;
+      db.sql("update "+TABLE+" set generation=generation+1,started_at=statement_timestamp(),"+
+        "deadline=statement_timestamp()+interval '24 hours',attempts=0,maximum_attempts=1,maximum_seconds=86400,ready_epoch=:epoch,"+
         "actor=null,reason='AUTOMATIC',decision_ref=null,paused=false,fence=null,retry_at=clock_timestamp()"+
-        ID+" and paused and generation=:g and fence=:f and ready_epoch<:epoch")
-        .param("epoch",epoch).param("limit",1)
+        ID+" and paused and generation=:g and fence=:f and retry_at>clock_timestamp()"+
+        " and last_code is not distinct from cast(:cause as text)")
+        .param("epoch",epoch).param("cause",cause)
         .param("id",row.get("incident_id")).param("g",row.get("generation")).param("f",row.get("fence")).update();
     }
   }
@@ -349,9 +343,10 @@ public class SourceApiRecovery {
     archive(id,"EXHAUSTED");
     var binding=db.sql("update "+TABLE+" set paused=true,retry_at=case when fence is null then retry_at else clock_timestamp() end,"+
         "fence=null"+ID+" returning binding_ref").param("id",id).query(String.class).single();
-    if (typed(binding))
-      db.sql("update "+TABLE+" set retry_at=greatest(retry_at,clock_timestamp()+interval '1 hour')"+ID)
-          .param("id",id).update();
+    if (typed(binding) || binding.startsWith("codelist-v1:"))
+      db.sql("update "+TABLE+" set retry_at=greatest(retry_at,clock_timestamp()+interval '1 hour'),"+
+          "ready_epoch=case when :readers then 0 else ready_epoch end"+ID)
+          .param("readers",typed(binding)).param("id",id).update();
     if (binding.startsWith("codelist-v1:"))
       return new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_SOURCE_UNAVAILABLE",
           "Verifica sospesa in attesa della dipendenza",Map.of("retryable",true,"retryAfter",60));
@@ -399,13 +394,17 @@ public class SourceApiRecovery {
           throw SourceApiService.failure(HttpStatus.CONFLICT,"ONB_API_BUDGET_CHANGED",false);
         return Map.of("incidentId",id,"generation",receipt.get("generation"));
       }
-      int changed=db.sql("update "+TABLE+" set generation=generation+1,started_at=statement_timestamp(),"+
+      // A HUMAN can still set the limits of an unused automatic reader window.
+      // Keep that generation and consume the evidence before the first dispatch.
+      int changed=db.sql("update "+TABLE+" set generation=:generation+1,started_at=statement_timestamp(),"+
           "deadline=statement_timestamp()+ :seconds * interval '1 second',attempts=0,maximum_attempts=:attempts,"+
           "maximum_seconds=:seconds,actor=:actor,reason=:reason,decision_ref=:decision,paused=false,fence=null,"+
           "ready_epoch=case when :readers then 0 else ready_epoch end,"+
           "retry_at=case when :readers then statement_timestamp() else retry_at end"+
-          ID+" and paused and generation=:generation and (not :readers or "+
-          "(ready_epoch>0 and fence is null and retry_at>clock_timestamp())) "+
+          ID+" and ((paused and generation=:generation and (not :readers or "+
+          "(ready_epoch>0 and fence is null and retry_at>clock_timestamp()))) or "+
+          "(:readers and not paused and generation=:generation+1 and reason='AUTOMATIC' and actor is null "+
+          "and attempts=0 and fence is null and ready_epoch>0 and started_at+interval '1 hour'>clock_timestamp())) "+
           "and exists(select 1 from ouf_onboarding.api_fetch_session "+
           "where incident_id=:id and generation=:generation and outcome='EXHAUSTED')")
           .param("readers",readers).param("id",id).param("generation",decision.expectedGeneration()).param("seconds",decision.maximumSeconds())
