@@ -9,7 +9,7 @@ const csv = {mediaType: 'text/csv', maxBytes: 50};
 const xlsx = {mediaType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', maxBytes: 50};
 const gpkg = {mediaType: 'application/geopackage+sqlite3', maxBytes: 50};
 
-async function submit(name, formats, size = 3) {
+async function submit(name, formats, size = 3, search = "") {
   const calls = [];
   let onSubmit;
   const file = {name, size, arrayBuffer: async () => new ArrayBuffer(size)};
@@ -25,7 +25,7 @@ async function submit(name, formats, size = 3) {
       : {assetId: '00000000-0000-4000-8000-000000000001'}};
   }};
   runInNewContext(script, {document: {getElementById: id => elements[id]}, URLSearchParams,
-    window: {location: {search: ''}}, crypto: webcrypto, ThsSession: session});
+    window: {location: {search}}, crypto: webcrypto, ThsSession: session});
   await onSubmit({preventDefault() {}});
   return {calls, file, status: elements.status.textContent};
 }
@@ -46,4 +46,10 @@ for (const [name, formats, type] of [
 test('disabled extension and per-format size are checked before upload', async () => {
   assert.equal((await submit('disabled.xlsx', {csv})).calls.length, 0);
   assert.equal((await submit('large.csv', {csv}, csv.maxBytes + 1)).calls.length, 0);
+});
+
+test('dopo il caricamento dalla chat indica cosa scrivere', async () => {
+  const {status} = await submit('dati.csv', {csv}, 3, '?handoff=00000000-0000-4000-8000-000000000001');
+  assert.match(status, /Torna alla chat e scrivi «fatto»/);
+  assert.doesNotMatch(status, /automaticamente/);
 });

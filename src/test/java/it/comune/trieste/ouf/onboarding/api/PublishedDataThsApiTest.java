@@ -71,7 +71,7 @@ class PublishedDataThsApiTest {
       assertThat(api.rows(request).getStatusCode().value()).isEqualTo(400);
       request.removeParameter("sourceId");
       when(csv.published(actor,practice)).thenThrow(new SecurityException()).thenReturn(
-          new RowCsvPractice.Published("saved","kind","pub","File",Map.of("a","A","b","B","x","hidden"),json.createObjectNode()));
+          new RowCsvPractice.Published("saved","kind","pub","File",Map.of("a","A","b","B","x","hidden"),json.createObjectNode(),List.of("specie")));
       assertThat(api.rows(request).getStatusCode().value()).isEqualTo(404);
       assertThat(sent.get()).isNull();
       when(terms.verify(any(),eq("Bearer human"))).thenAnswer(call->{
@@ -90,14 +90,14 @@ class PublishedDataThsApiTest {
           """;
       org.junit.jupiter.api.Assertions.assertAll(
           ()->{
-            var first=(ObjectNode)response.getBody();
+            var first=(ObjectNode)json.readTree((byte[])response.getBody());
             String identity=first.path("identity").asText();
             assertThat(identity).isNotBlank();
             assertThat(json.readTree(first.deepCopy().without("identity").toString())).isEqualTo(json.readTree("""
-                {"name":"File","columns":["Titolo","B"],"verified":[true,false],"count":1,"rows":[["<b>",["=1","false"]]],"nextCursor":null}
+                {"name":"File","columns":["Titolo","B"],"verified":[true,false],"descriptions":["",""],"linkedColumns":["specie"],"count":1,"rows":[["<b>",["=1","false"]]],"nextCursor":null}
                 """));
             replacement.set(page);
-            var fallback=(ObjectNode)api.rows(request).getBody();
+            var fallback=(ObjectNode)json.readTree((byte[])api.rows(request).getBody());
             assertThat(fallback.path("identity").asText()).isEqualTo(identity);
             assertThat(fallback.path("columns")).isEqualTo(json.readTree("[\"A\",\"B\"]"));
             assertThat(fallback.path("verified")).isEqualTo(json.readTree("[false,false]"));
@@ -106,7 +106,7 @@ class PublishedDataThsApiTest {
                 page.replace("\"a\"","\"tmp\"").replace("\"b\"","\"a\"").replace("\"tmp\"","\"b\""),
                 page.replace("\"b\"","\"x\""))) {
               replacement.set(changed);
-              assertThat(((ObjectNode)api.rows(request).getBody()).path("identity").asText()).isNotEqualTo(identity);
+              assertThat(((ObjectNode)json.readTree((byte[])api.rows(request).getBody())).path("identity").asText()).isNotEqualTo(identity);
             }
           },
           ()->{
@@ -121,6 +121,74 @@ class PublishedDataThsApiTest {
               assertThat(error.getHeaders().getFirst("Retry-After")).isNotBlank();
             }
           });
+      status.set(422);
+      replacement.set("{\"code\":\"PUBLISHED_DATA_ROW_TOO_LARGE\"}");
+      var large=api.rows(request);
+      org.junit.jupiter.api.Assertions.assertAll(
+          ()->assertThat(large.getStatusCode().value()).isEqualTo(422),
+          ()->assertThat(large.getHeaders().getFirst("Retry-After")).isNull(),
+          ()->assertThat(large.getBody().toString()).contains("PUBLISHED_DATA_ROW_TOO_LARGE"),
+          ()->{
+            status.set(200);
+            replacement.set(page);
+            when(terms.verify(any(),eq("Bearer human"))).thenAnswer(call->{
+              call.<ObjectNode>getArgument(0).putObject("verifiedTerms").putObject("a")
+                  .put("descriptionIt","d".repeat(6000)).put("labelIt","a".repeat(118)+"\uD83C\uDF33".repeat(6000));
+              return true;
+            });
+            var body=api.rows(request).getBody();
+            var projected=json.readTree((byte[])body);
+            assertThat(projected.at("/descriptions/0").asText()).isEqualTo("d".repeat(239)+"…");
+            assertThat(projected.at("/columns/0").asText().equals("a".repeat(118)+"\uD83C\uDF33\u2026")).isTrue();
+          },
+          ()->{
+            status.set(200);
+            int limit=4*1024*1024;
+            String dense=page.replace("\"C\"","\""+"c".repeat(limit-300)+"\"");
+            replacement.set(dense);
+            var result=api.rows(request);
+            assertThat(result.getStatusCode().value()).isEqualTo(200);
+            var payload=result.getBody();
+            byte[] bytes=(byte[])payload;
+            assertThat(bytes.length).isLessThanOrEqualTo(limit);
+            var projected=json.readTree(bytes);
+            assertThat(projected.at("/columns/0").asText()).isEqualTo("A");
+            assertThat(projected.at("/rows/0/0").asText().length()).isEqualTo(limit-300);
+          });
+      replacement.set(page.replace("\"C\"","["+"0,".repeat(1050000)+"0]"));
+      var numeric=api.rows(request);
+      assertThat(numeric.getStatusCode().value()).isEqualTo(200);
+      assertThat(json.readTree((byte[])numeric.getBody()).at("/rows/0/0").size()).isEqualTo(1050001);
+      var wide=(ObjectNode)json.readTree(page);
+      wide.put("count",51);
+      var columns=wide.putArray("columns");
+      var fields=new LinkedHashMap<String,String>();
+      var values=json.createObjectNode();
+      var labels=json.createObjectNode();
+      for (int i=0;i<256;i++) {
+        String iri="field"+i;
+        fields.put(iri,iri);
+        columns.addObject().put("propertyIri",iri);
+        values.put(iri,"a".repeat(220));
+        labels.putObject(iri).put("labelIt","à".repeat(6000)).put("descriptionIt","d".repeat(6000));
+      }
+      var items=wide.putArray("items");
+      for (int i=0;i<50;i++) items.addObject().set("values",values);
+      when(csv.published(actor,practice)).thenReturn(
+          new RowCsvPractice.Published("saved","kind","pub","File",fields,json.createObjectNode(),List.of()));
+      doAnswer(call->{
+        call.<ObjectNode>getArgument(0).set("verifiedTerms",labels);
+        return true;
+      }).when(terms).verify(any(),any());
+      replacement.set(wide.toString());
+      var result=api.rows(request);
+      assertThat(result.getStatusCode().value()).isEqualTo(200);
+      var bytes=(byte[])result.getBody();
+      assertThat(bytes.length).isLessThanOrEqualTo(4*1024*1024);
+      var projected=json.readTree(bytes);
+      assertThat(projected.path("rows").size()).isEqualTo(50);
+      assertThat(projected.at("/rows/49/255").asText().length()).isEqualTo(220);
+      assertThat(projected.path("nextCursor").asText()).isEqualTo("more");
       replacement.set(null);
       for (int code:List.of(400,401,403,404,409,503)) {
         status.set(code);

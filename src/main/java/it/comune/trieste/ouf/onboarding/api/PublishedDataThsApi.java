@@ -25,6 +25,7 @@ import org.springframework.web.bind.annotation.*;
 @ConditionalOnProperty(name={"ouf.onboarding.published-data.enabled","ouf.authorization.ths.enabled"},havingValue="true")
 public class PublishedDataThsApi {
   private static final int PAGE_SIZE=50, MAX_CURSOR=4096, MAX_BYTES=4*1024*1024;
+  private static final String ROW_TOO_LARGE="PUBLISHED_DATA_ROW_TOO_LARGE";
   private final RowCsvPractice csv;
   private final ReviewTermsReader terms;
   private final ObjectMapper json;
@@ -83,12 +84,15 @@ public class PublishedDataThsApi {
         if (part.length>MAX_BYTES-bytes.size()) throw new IllegalStateException();
         bytes.writeBytes(part);
       })));
-      if (response.statusCode()!=200)
+      if (response.statusCode()!=200 && response.statusCode()!=422)
         return error(response.statusCode(),response.headers().firstValue("Retry-After").orElse(""));
       var data=json.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
           DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
           .<JsonNode>readValue(bytes.toByteArray());
-      return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(project(saved,data,authorization));
+      if (response.statusCode()==422)
+        return error(ROW_TOO_LARGE.equals(data.path("code").textValue())?422:503,"");
+      byte[] body=project(saved,data,authorization);
+      return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore()).body(body);
     } catch (InterruptedException stopped) {
       Thread.currentThread().interrupt();
       return error(503,"");
@@ -98,7 +102,7 @@ public class PublishedDataThsApi {
   }
 
   // Only UDP's ordered column set can select labels or values for this response.
-  private ObjectNode project(RowCsvPractice.Published saved,JsonNode data,String authorization)
+  private byte[] project(RowCsvPractice.Published saved,JsonNode data,String authorization)
       throws IOException, NoSuchAlgorithmException {
     var count=data.path("count");
     var next=data.path("nextCursor");
@@ -117,17 +121,41 @@ public class PublishedDataThsApi {
     out.set("nextCursor",next);
     var columns=out.putArray("columns");
     var verified=out.putArray("verified");
+    var descriptions=out.putArray("descriptions");
     var keys=new LinkedHashSet<String>();
     for (var column:data.get("columns")) {
       String iri=column.required("propertyIri").textValue();
       if (!keys.add(iri) || !saved.fields().containsKey(iri)) throw new IllegalArgumentException();
-      String label=card.path("verifiedTerms").path(iri).path("labelIt").asText("");
-      columns.add(label.isBlank()?saved.fields().get(iri):label);
+      var term=card.path("verifiedTerms").path(iri);
+      String label=term.path("labelIt").asText("");
+      columns.add(shorten(label.isBlank()?saved.fields().get(iri):label,120));
+      descriptions.add(shorten(term.path("descriptionIt").asText(""),240));
       verified.add(!label.isBlank());
     }
+    var linked=out.putArray("linkedColumns");
+    saved.linkedColumns().forEach(field->linked.add(shorten(field,120)));
     // Keep the generation and ordered property IRIs opaque to the browser.
     byte[] identity=json.writeValueAsBytes(List.of(saved.publicationRef(),data.get("visibleHash").textValue(),keys));
     out.put("identity",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(identity)));
+    projectRows(out,data,keys,false);
+    byte[] body=encode(out);
+    if (body.length<=MAX_BYTES) return body;
+
+    // Keep every row and the UDP cursor together. Only the headings are optional.
+    out.remove("descriptions");
+    columns.removeAll();
+    verified.removeAll();
+    for (var iri:keys) {
+      columns.add(shorten(saved.fields().get(iri),48));
+      verified.add(false);
+    }
+    projectRows(out,data,keys,true);
+    body=encode(out);
+    if (body.length>MAX_BYTES) throw new IllegalArgumentException();
+    return body;
+  }
+
+  private static void projectRows(ObjectNode out,JsonNode data,Set<String> keys,boolean compact) {
     var rows=out.putArray("rows");
     for (var item:data.get("items")) {
       var values=item.required("values");
@@ -137,11 +165,25 @@ public class PublishedDataThsApi {
         var cell=values.path(iri);
         if (cell.isArray()) {
           var list=row.addArray();
-          for (var value:cell) list.add(scalar(value));
+          for (var value:cell) {
+            // Avoid two extra quotes per element in dense lists. Keep long numbers
+            // as strings so JavaScript never rounds a significant digit.
+            if (compact && (value.isBoolean() || value.isNumber() && value.asText().length()<=14
+                && !value.asText().contains("E"))) list.add(value);
+            else list.add(scalar(value));
+          }
         } else row.add(scalar(cell));
       }
     }
-    return out;
+  }
+
+  private byte[] encode(ObjectNode out) throws IOException {
+    return json.writeValueAsString(out).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+  }
+
+  private static String shorten(String text,int limit) {
+    if (text.codePointCount(0,text.length())<=limit) return text;
+    return text.substring(0,text.offsetByCodePoints(0,limit-1))+"…";
   }
 
   private static String scalar(JsonNode value) {
@@ -155,6 +197,7 @@ public class PublishedDataThsApi {
       case 401 -> "THS_SESSION_EXPIRED";
       case 403 -> "THS_ACCESS_DENIED";
       case 404 -> "CSV_GENERATION_NOT_VISIBLE";
+      case 422 -> ROW_TOO_LARGE;
       case 409 -> "PUBLISHED_DATA_CHANGED";
       default -> "THS_UNAVAILABLE";
     };
