@@ -3,9 +3,8 @@ spring:
   http.converters.preferred-json-mapper: jackson2
   application.name: ouf-source-onboarding
   datasource:
-    url: ${OUF_ONB_DB_URL:jdbc:postgresql://127.0.0.1:5432/ouf_onboarding}
+    url: ${OUF_ONB_DB_URL}
     username: ${OUF_ONB_DB_USER}
-    password: ${OUF_ONB_DB_PASSWORD}
   flyway:
     schemas: ouf_onboarding
     default-schema: ouf_onboarding
@@ -68,3 +67,8 @@ ouf:
       lease: ${OUF_ONB_LOG_EXPORT_WORKER_LEASE:PT2M}
       retention: ${OUF_ONB_LOG_EXPORT_RETENTION:PT1H}
       poll-delay-ms: ${OUF_ONB_LOG_EXPORT_POLL_DELAY_MS:1000}
+---
+# Compatibility with existing deployments and CI outside the installer.
+spring:
+  config.activate.on-profile: "!install"
+  datasource.password: ${OUF_ONB_DB_PASSWORD}
