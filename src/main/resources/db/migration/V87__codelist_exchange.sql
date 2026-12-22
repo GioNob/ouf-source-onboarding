@@ -55,9 +55,10 @@ alter table ouf_onboarding.row_periodic_preflight drop column facts, drop column
 
 -- Temporary authority for Semantic's pin read. Only a saved revision binds the practice.
 create table ouf_onboarding.csv_pending_verification (
-  practice_id uuid primary key references ouf_onboarding.csv_practice,
+  practice_id uuid not null references ouf_onboarding.csv_practice,
   draft_version integer not null, batch_id text not null, analysis_id uuid not null,
-  token uuid not null, expires_at timestamptz not null
+  token uuid not null, expires_at timestamptz not null,
+  primary key (practice_id,token)
 );
 
 -- Keep the predecessor's entire profile projection structural, including samples.

@@ -463,6 +463,7 @@ public class RowCsvPractice {
     return db.sql("""
         select batch_id,analysis_id from ouf_onboarding.csv_pending_verification
         where practice_id=:p and draft_version=:v and expires_at>clock_timestamp()
+        order by expires_at desc,token limit 1
         """).param("p",h.id()).param("v",h.version())
         .query((r,i)->new Verification(r.getString(1),r.getObject(2,UUID.class)))
         .optional().orElseThrow(SecurityException::new);
@@ -612,8 +613,8 @@ public class RowCsvPractice {
       for (var leaf:proposed.at("/plan/leaves")) require(!leaf.has("valueMapRef"),"CODELIST_PIN");
       if (controlled) RowV2.csvAccess(proposed,true);
       var frozen=RowCsv.snapshot(proposed,storage.getObject().get(h.staging()));
-      // Semantic reads the pin before the revision exists. A replacement fences
-      // earlier attempts, and a crash cannot leave permanent authority behind.
+      // Semantic reads the pin before the revision exists. Each attempt holds its own
+      // short authority: a refused one cannot stop another, and a crash leaves it to expire.
       var token=UUID.randomUUID();
       tx.executeWithoutResult(status->{
         var current=lock(h);
@@ -623,12 +624,13 @@ public class RowCsvPractice {
           return;
         }
         db.sql("""
+            delete from ouf_onboarding.csv_pending_verification
+            where practice_id=:p and (draft_version<>:v or expires_at<=clock_timestamp())
+            """).param("p",h.id()).param("v",h.version()).update();
+        db.sql("""
             insert into ouf_onboarding.csv_pending_verification
               (practice_id,draft_version,batch_id,analysis_id,token,expires_at)
             values(:p,:v,:b,:a,:token,clock_timestamp()+interval '15 minutes')
-            on conflict(practice_id) do update set draft_version=excluded.draft_version,
-              batch_id=excluded.batch_id,analysis_id=excluded.analysis_id,
-              token=excluded.token,expires_at=excluded.expires_at
             """).param("p",h.id()).param("v",h.version()).param("b",batch)
             .param("a",scope.analysisId()).param("token",token).update();
       });
