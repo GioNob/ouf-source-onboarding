@@ -488,7 +488,10 @@ class RowPublication {
     candidate.set("mapping",artifact);
     var proof=candidate.putObject("evidence");
     proof.set("contracts",JSON.valueToTree(RowV2.CONTRACTS));
-    if (CodelistPractice.present(artifact)) CodelistPractice.negotiate(proof);
+    if (CodelistPractice.present(artifact)) {
+      CodelistPractice.requireProfile(nativeDoc);
+      CodelistPractice.negotiate(proof);
+    }
     for (String key:List.of("scope","bundleHash","onboardingVersionId","configRevision","configurationHash",
         "generation","authorityPolicyRef","changeRepresentationProfile")) proof.set(key,artifact.required(key));
     proof.set("sourceSchemaRef",artifact.at("/source/sourceSchemaRef"));

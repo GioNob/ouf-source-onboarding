@@ -400,6 +400,53 @@ class RowPeriodicProjectionTest {
     withDatabase((ds,db,tx,params)->quotaReopen(db,tx,params));
   }
 
+  @Test void expiredPreflightGetsOneNewIssueAndIndependentAck() throws Exception {
+    withDatabase((ds,db,tx,params)->{
+      confirmCadence(db,params);
+      Flyway.configure().dataSource(ds).schemas("ouf_onboarding").target("84").load().migrate();
+      var bare=compiled.archive().deepCopy();
+      ((ObjectNode)bare.get("evidence")).remove("attestations");
+      var gateway=mock(RowControlGateway.class);
+      var profile=new Profile("test-o",compiled.profile().gatewayCertificateSha256(),"test.fetch",Instant.now().plusSeconds(3600));
+      var route=new RowControlGateway.PreflightRoute(profile,"fixture");
+      when(gateway.preflightRoute(key.tenant(),key.source())).thenReturn(route);
+      var journal=new RowPeriodicPreflight(db,gateway,true,true,true,I,U,profile.gatewayCertificateSha256());
+      var claim=mock(ManagedOnboardingReviewService.ActivationClaim.class);
+      when(claim.source()).thenReturn(key.source());
+      when(claim.version()).thenReturn((UUID)params.get("v"));
+      when(claim.hash()).thenReturn((String)params.get("hash"));
+      when(claim.challenge()).thenReturn((UUID)params.get("challenge"));
+      var pub=compiled.slot().publicationId();
+      String binding=org.springframework.test.util.ReflectionTestUtils.invokeMethod(journal,"binding",route);
+      var old=RowPeriodicPreflight.facts(bare,profile,0,Instant.now().minusSeconds(172800));
+      db.sql("""
+          insert into ouf_onboarding.row_periodic_preflight
+            (publication_id,tenant_id,source_id,scope_hash,binding_hash,candidate,facts,preflight_hash)
+          values(:pub,:t,:s,:scope,:bindingHash,:bare,:old,:digest)
+          """).params(params).param("bindingHash",binding).param("scope",hash(old.get("scope")).substring(7))
+          .param("bare",canonical(bare)).param("old",canonical(old)).param("digest",hash(old)).update();
+      db.sql("insert into ouf_onboarding.row_periodic_ack(preflight_hash) values(:digest)").param("digest",hash(old)).update();
+      Flyway.configure().dataSource(ds).schemas("ouf_onboarding").target("87").load().migrate();
+      assertThrows(IllegalArgumentException.class,()->journal.read(key.tenant(),key.source(),pub));
+      try (var pool=Executors.newFixedThreadPool(2)) {
+        Callable<RowPeriodicPreflight.Frozen> renew=()->journal.deliver(key.tenant(),pub,bare,claim);
+        var both=pool.invokeAll(List.of(renew,renew));
+        var current=both.getFirst().get();
+        assertTrue(current.acknowledged());
+        assertEquals(current.facts(),both.getLast().get().facts());
+        assertNotEquals(old,current.facts());
+        assertEquals(canonical(bare),canonical(current.candidate()));
+        assertEquals(List.of(hash(old),hash(current.facts())),db.sql("""
+            select preflight_hash from ouf_onboarding.row_periodic_preflight_issue
+            join ouf_onboarding.row_periodic_ack using(preflight_hash) where publication_id=:p order by sequence_no
+            """).param("p",pub).query(String.class).list());
+      }
+      db.sql("update ouf_onboarding.api_conversation_cadence set quota_expires_at=clock_timestamp() where publication_id=:p")
+          .param("p",pub).update();
+      assertThrows(SecurityException.class,()->journal.deliver(key.tenant(),pub,bare,claim));
+    });
+  }
+
   @Test void databaseRestartRaceLostRepliesAndSuccessor() throws Exception {
     withDatabase((ds,db,tx,params)->{
         var profile=(UUID)params.get("profile");

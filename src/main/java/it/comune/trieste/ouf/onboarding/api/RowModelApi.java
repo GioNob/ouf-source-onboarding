@@ -21,6 +21,8 @@ public class RowModelApi {
   private final PermissionDelegationVerifier receipts;
   @org.springframework.beans.factory.annotation.Autowired(required=false)
   private RowCsvPractice csv;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private CodelistSource preliminary;
   private final RowModelService service;
 
   RowModelApi(PermissionDelegationVerifier receipts, RowModelService service) {
@@ -73,7 +75,15 @@ public class RowModelApi {
   private String mcp;
 
   // Gateway binds the original workload certificate. Verify our immediate TLS peer independently.
+<<<<<<< HEAD
   PrincipalContext csvActor(HttpServletRequest request,String scope) {
+=======
+  private PrincipalContext csvActor(HttpServletRequest request,String scope) {
+    return serviceActor(request,scope,null);
+  }
+
+  private PrincipalContext serviceActor(HttpServletRequest request,String scope,String source) {
+>>>>>>> sprint-05/task-170-codelist-onboarding
     var auth=org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
     if (!(auth instanceof IamSecurityConfiguration.TrustedJwtAuthenticationToken token) || !token.isAuthenticated()
         || !request.isSecure() || !(request.getAttribute("jakarta.servlet.request.X509Certificate")
@@ -90,7 +100,7 @@ public class RowModelApi {
     String client=actor.servicePrincipalId();
     var now=java.time.Instant.now();
     if (!actor.equals(ServletAuthorization.principal(request).context()) || actor.actorType()!=PrincipalContext.ActorType.SERVICE
-        || !scope.equals(claims.get("scope")) || !actor.scopes().equals(Set.of(scope)) || claims.containsKey("source_id")
+        || !scope.equals(claims.get("scope")) || !actor.scopes().equals(Set.of(scope)) || (source==null?claims.containsKey("source_id"):!source.equals(claims.get("source_id")))
         || jwt.getExpiresAt()==null || !now.isBefore(jwt.getExpiresAt())
         || jwt.getNotBefore()!=null && now.isBefore(jwt.getNotBefore())
         || !client.equals(claims.getOrDefault("client_id",claims.get("azp")))
@@ -109,6 +119,35 @@ public class RowModelApi {
       if (name.regionMatches(true,0,"X-OUF-",0,6) && !(getReceipt && SourceApiMcpApi.HEADER.equalsIgnoreCase(name))
           || Collections.list(request.getHeaders(name)).size()>1)
         throw new IllegalArgumentException("ROW_HEADERS");
+    }
+  }
+
+  @PostMapping(value="/codelist/mandate",consumes=MediaType.APPLICATION_JSON_VALUE)
+  ResponseEntity<?> mandate(HttpServletRequest request) throws IOException {
+    return preliminary(request,false);
+  }
+
+  @PostMapping(value="/codelist/probe",consumes=MediaType.APPLICATION_JSON_VALUE)
+  ResponseEntity<?> probe(HttpServletRequest request) throws IOException {
+    return preliminary(request,true);
+  }
+
+  private ResponseEntity<?> preliminary(HttpServletRequest request,boolean probe) throws IOException {
+    if (preliminary==null) return ResponseEntity.notFound().build();
+    try {
+      privateHeaders(request);
+      if (request.getQueryString()!=null) throw new SecurityException();
+      var body=RowModelService.request(read(request,131072));
+      var source=body.at("/request/sourceId").textValue();
+      if (source==null || source.isBlank()) throw new SecurityException();
+      var actor=serviceActor(request,probe?CodelistSource.PROBE:CodelistSource.MANDATE,source);
+      return csvResponse(preliminary.answer(actor,body,probe));
+    } catch (SecurityException denied) {
+      return ResponseEntity.status(HttpStatus.FORBIDDEN).cacheControl(CacheControl.noStore()).build();
+    } catch (IllegalArgumentException invalid) {
+      return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).build();
+    } catch (DomainFailure failure) {
+      return ResponseEntity.status(failure.status()).cacheControl(CacheControl.noStore()).build();
     }
   }
 
@@ -161,7 +200,14 @@ public class RowModelApi {
       return delegated?receipts.verifyCsvGet(proof,target):null;
     };
     owner.get();
+<<<<<<< HEAD
     if (typed) return csvResponse(csv.pin(actor,owner,id,version,context));
+=======
+    if (!delegated && preliminary!=null) {
+      var apiPin=preliminary.pin(actor,id,version);
+      if (apiPin.isPresent()) return csvResponse(apiPin.get());
+    }
+>>>>>>> sprint-05/task-170-codelist-onboarding
     return csvResponse(source?csv.source(actor,owner,id,version):csv.pin(actor,owner,id,version));
   }
 
@@ -379,7 +425,7 @@ public class RowModelApi {
     var abstention=RowModelService.abstention(e);
     if (abstention.isPresent())
       return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())
-          .body(Map.of("code","CODELIST_ABSTAIN","codelists",List.of(abstention.get()),"next",
+          .body(Map.of("code","CODELIST_ABSTAIN",preliminary==null?"codelists":"codelistSummaries",List.of(abstention.get()),"next",
               SourceApiNext.blocked("CODELIST_ABSTAIN","AGENT",List.of(),"Rivedi la proposta e richiedi una nuova verifica.")));
     if ("CODELIST_REVERIFY_REQUIRED".equals(code))
       return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())

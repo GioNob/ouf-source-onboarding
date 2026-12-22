@@ -19,7 +19,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CodelistRedactionTest {
-  @Test void v82PreservesLegacyProfilesAndProtectsValuesAfterSwitchOff() throws Exception {
+  @Test void v87IsolatesProtectedValuesFromPredecessorReaders() throws Exception {
     String url=System.getenv("OUF_ONB_DB_URL"),user=System.getenv("OUF_ONB_DB_USER"),password=System.getenv("OUF_ONB_DB_PASSWORD");
     URI base=URI.create(url.substring(5));
     String name="ouf_codelist_"+UUID.randomUUID().toString().replace("-","");
@@ -44,11 +44,27 @@ class CodelistRedactionTest {
             values(gen_random_uuid(),:a,1,'CSV','{}','[]','[]','profile://legacy')
             """).param("a",asset).update();
         Flyway.configure().dataSource(ds).schemas("ouf_onboarding").target("82").load().migrate();
-        assertFalse(db.sql("select codelist_protected from ouf_onboarding.file_profile").query(Boolean.class).single());
+        db.sql("""
+            insert into ouf_onboarding.file_profile
+              (profile_id,asset_id,version,format,metadata,inferred_schema,candidate_keys,sample_ref,
+               distinct_cell_values,redacted_sample,codelist_protected)
+            values(gen_random_uuid(),:a,2,'CSV','{}','[]','[]','profile://existing','private','["private"]',true)
+            """).param("a",asset).update();
+        Flyway.configure().dataSource(ds).schemas("ouf_onboarding").target("87").load().migrate();
+        assertTrue(db.sql("select bool_and(codelist_protected and distinct_cell_values is null and redacted_sample='[]'::jsonb) from ouf_onboarding.file_profile")
+            .query(Boolean.class).single());
 
         ReflectionTestUtils.setField(files,"codelistEnabled",true);
         UUID id=(UUID)files.profile(asset,csv,"profile://protected").get("profile_id");
         ReflectionTestUtils.setField(files,"codelistEnabled",false);
+        // The predecessor reads these columns directly, without using the marker.
+        assertTrue(db.sql("""
+            select distinct_cell_values is null and redacted_sample='[]'::jsonb
+              and position('private' in row_to_json(f)::text)=0
+            from ouf_onboarding.file_profile f where profile_id=:p
+            """).param("p",id).query(Boolean.class).single());
+        assertTrue(db.sql("select distinct_cell_values like '%private%' from ouf_onboarding.codelist_profile_values where profile_id=:p")
+            .param("p",id).query(Boolean.class).single());
         assertTrue(db.sql("select codelist_protected from ouf_onboarding.file_profile where profile_id=:p")
             .param("p",id).query(Boolean.class).single());
         var failure=assertThrows(org.springframework.dao.DataAccessException.class,()->db.sql(
@@ -66,6 +82,11 @@ class CodelistRedactionTest {
             ()->files.previewColumns(asset,id,"tenant","owner",null,0,1,"legacy")).code());
         // A later V80 practice promotes its pinned profile and protects subsequent profiling.
         UUID practice=UUID.randomUUID();
+        UUID later=(UUID)files.registerOwned(null,"object://staging/later",hashes.ofBytes(csv),"text/csv",
+            csv.length,"owner","retention://test","tenant").get("asset_id");
+        files.profile(later,csv,"profile://before");
+        assertTrue(db.sql("select distinct_cell_values like '%private%' and not codelist_protected from ouf_onboarding.file_profile where asset_id=:a")
+            .param("a",later).query(Boolean.class).single());
         db.sql("""
             insert into ouf_onboarding.source(source_id,name,source_kind,acquisition_mode,owner_ref)
             values('csv','CSV','INTERNAL_MANAGED','MANAGED','owner')
@@ -77,15 +98,23 @@ class CodelistRedactionTest {
         db.sql("""
             insert into ouf_onboarding.csv_practice(practice_id,tenant_id,issuer,subject_id,source_id,
               asset_id,profile_id,staging_ref,source_document,policy_hash,command_key,request_hash)
-            select :p,'tenant','issuer','owner','csv',asset_id,profile_id,'object://staging/test','{}',
-              :hash,gen_random_uuid(),:hash from ouf_onboarding.file_profile where version=1
-            """).param("p",practice).param("hash",hashes.ofBytes(csv)).update();
+            select :p,'tenant','issuer','owner','csv',asset_id,profile_id,'object://staging/later','{}',
+              :hash,gen_random_uuid(),:hash from ouf_onboarding.file_profile where asset_id=:a and version=1
+            """).param("a",later).param("p",practice).param("hash",hashes.ofBytes(csv)).update();
         db.sql("""
             insert into ouf_onboarding.codelist_practice(tenant_id,practice_id,analysis_id,revision,field_name,
               expected_version,profile,checkpoint,evidence_ref,evidence_hash,receipt_hash,receipt,candidate)
             values('tenant',:p,gen_random_uuid(),1,'code',1,'ouf.codelist.v1','VERIFIED','ref',:hash,:hash,'{}','{}')
             """).param("p",practice).param("hash",hashes.ofBytes(csv)).update();
-        files.profile(asset,csv,"profile://repeated");
+        files.profile(later,csv,"profile://repeated");
+        // Even a writer using the predecessor column list inherits protection for this asset.
+        db.sql("""
+            insert into ouf_onboarding.file_profile
+              (profile_id,asset_id,version,format,metadata,inferred_schema,candidate_keys,sample_ref,distinct_cell_values)
+            values(gen_random_uuid(),:a,3,'CSV','{}','[]','[]','profile://old','private')
+            """).param("a",later).update();
+        assertTrue(db.sql("select bool_and(distinct_cell_values is null and redacted_sample='[]'::jsonb) from ouf_onboarding.file_profile")
+            .query(Boolean.class).single());
         assertTrue(db.sql("select bool_and(codelist_protected) from ouf_onboarding.file_profile").query(Boolean.class).single());
       } finally { admin.execute("drop database "+name+" with (force)"); }
     }

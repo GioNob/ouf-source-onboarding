@@ -143,6 +143,11 @@ final class CodelistPractice {
 
   static ArrayNode verify(ObjectNode basis,UUID practice,int pin,JsonNode generation,JsonNode columns,
                           String observation,RowSemantic semantic,Runnable authority) {
+    return verify(basis,practice,pin,generation,columns,observation,semantic,authority,null);
+  }
+
+  static ArrayNode verify(ObjectNode basis,UUID practice,int pin,JsonNode generation,JsonNode columns,
+      String observation,RowSemantic semantic,Runnable authority,CodelistFirstLot.Authority api) {
     require(semantic.codesEnabled(),"ROW_COMPATIBILITY");
     var receipts=JSON.createArrayNode();
     var maps=(ArrayNode)basis.required("plan").required("valueMaps");
@@ -170,7 +175,7 @@ final class CodelistPractice {
       require(context.path("pinVersion").asInt()>0 && context.path("revision").asInt()>0
           && observation!=null && !observation.isBlank(),"CODELIST_PIN");
       var checkpoint=semantic.checkpoint(context,proposal,columns==null,observation);
-      var evidence=columns==null?CodelistFirstLot.read(semantic,context,proposal,source,observation)
+      var evidence=columns==null?CodelistFirstLot.read(semantic,context,proposal,source,observation,checkpoint,api)
           :CodelistEvidence.csv(context,source,proposal,columns,observation);
       RowSchema.Codes.EVIDENCE.verify(evidence);
       if (columns==null) {
@@ -178,7 +183,9 @@ final class CodelistPractice {
           require(first.required(key).equals(evidence.get(key)),"CODELIST_LOT_DRIFT");
         first=evidence;
       }
-      var request=JSON.createObjectNode();
+      var unit=source.required("unitProfileRef");
+      var request=JSON.createObjectNode().put("contract",PROFILE);
+      for (String k:List.of("profileId","profileVersion")) request.set(k,unit.required(k));
       negotiate(request);
       request.set("sourceId",source.get("sourceId"));
       request.set("proposal",proposal);
@@ -190,16 +197,30 @@ final class CodelistPractice {
         CodelistEvidence.transfer(tenant,request,evidence,digest,checkpoint,semantic,authority);
       authority.run();
       var reply=columns==null?semantic.codelist(tenant,request):semantic.codelistCsv(tenant,request,authority);
-      requireProfile(reply);
+      authority.run();
+      require(reply.path("summary").isObject(),"CODELIST_ABSTENTION");
+      var summary=CodelistEvidence.coverage(evidence,(ObjectNode)reply.required("summary"));
+      if (!reply.has("receipt")) {
+        require(reply.size()==1 && Set.of("AMBIGUOUS_SCHEME","INCOMPATIBLE","STALE").contains(summary.path("status").asText()),
+            "CODELIST_ABSTENTION");
+        require(summary.at("/rows/matched").asLong()==0 && summary.at("/distinct/matched").asLong()==0,"CODELIST_COVERAGE");
+        checkpoint.advance(evidence,digest,checkpoint.offset(),"ABSTAINED");
+        throw new Abstention(summary);
+      }
       var receipt=reply.required("receipt");
+      require(summary.equals(CodelistEvidence.summary(receipt)),"CODELIST_COVERAGE");
       if (!Set.of("VERIFIED","VERIFIED_PARTIAL").contains(receipt.path("status").asText())) {
+        require(reply.size()==2,"CODELIST_ABSTENTION");
         CodelistEvidence.validate(evidence,receipt);
         checkpoint.advance(evidence,digest,checkpoint.offset(),"ABSTAINED");
         throw new Abstention(CodelistEvidence.summary(receipt));
       }
       var descriptor=reply.required("descriptor");
       RowSchema.Codes.MODEL.part("valueMap",descriptor);
-      leaf.set("codelist",candidate(proposal,evidence,receipt,reply.required("rule")));
+      var checked=candidate(proposal,evidence,receipt,reply.required("candidate").required("rule"));
+      require(reply.size()==4 && checked.equals(reply.get("candidate"))
+          && descriptor.required("revisionId").equals(checked.at("/rule/vocabulary/revisionId")),"CODELIST_PIN");
+      leaf.set("codelist",checked);
       leaf.set("valueMapRef",descriptor.required("valueMapRef"));
       binding(leaf,descriptor,basis.at("/catalog/publicationSetId"));
       var old=known.putIfAbsent(descriptor.get("valueMapRef").asText(),descriptor);

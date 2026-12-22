@@ -8,6 +8,26 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 class RowModelApiTest {
+  @Test void disabledCodelistDoesNotReadMandatesOrProbes() throws Exception {
+    var api=new RowModelApi(mock(PermissionDelegationVerifier.class),mock(RowModelService.class));
+    var request=mock(jakarta.servlet.http.HttpServletRequest.class);
+    assertThat(api.mandate(request).getStatusCode().value()).isEqualTo(404);
+    assertThat(api.probe(request).getStatusCode().value()).isEqualTo(404);
+    verifyNoInteractions(request);
+  }
+
+  @Test void mandateNeedsAnAuthenticatedSourceService() throws Exception {
+    var api=new RowModelApi(mock(PermissionDelegationVerifier.class),mock(RowModelService.class));
+    var source=mock(it.comune.trieste.ouf.onboarding.application.CodelistSource.class);
+    org.springframework.test.util.ReflectionTestUtils.setField(api,"preliminary",source);
+    var request=new MockHttpServletRequest("POST",RowModelApi.PATH+"/codelist/mandate");
+    request.setContent("{\"request\":{\"sourceId\":\"src1\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    var reply=api.mandate(request);
+    assertThat(reply.getStatusCode().value()).isEqualTo(403);
+    assertThat(reply.getBody()).isNull();
+    verifyNoInteractions(source);
+  }
+
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(ints={401,403})
   void denialPreservesRetryAfter(int status) {

@@ -23,7 +23,8 @@ final class RowCsvGrant {
         .put("evidenceHash",hash(candidate.get("evidence"))).put("onboardingClient",identity.onboardingClient())
         .put("gatewayCertificateSha256",identity.gatewayCertificateSha256());
     for(String k:List.of("scope","bundleHash","generation")) p.set(k,mapping.required(k));
-    fields(p,P_FIELDS);
+    if (CodelistPractice.present(mapping)) CodelistPractice.negotiate(p);
+    profileFields(p,P_FIELDS,CodelistPractice.present(mapping));
     digest(p,"gatewayCertificateSha256");
     text(p,"onboardingClient");
     require(canonical(p).getBytes(java.nio.charset.StandardCharsets.UTF_8).length<=65536,"CSV_PREFLIGHT_SIZE");
@@ -63,7 +64,7 @@ final class RowCsvGrant {
 
   static ObjectNode pair(ObjectNode p,ObjectNode request,ObjectNode check,JsonNode proofs,ObjectNode events,
                          Instant until,Instant now) {
-    fields(p,P_FIELDS);
+    profileFields(p,P_FIELDS,CodelistPractice.present(check.required("mapping")));
     var command=validate(request);
     var mapping=check.required("mapping");
     var asset=check.required("asset");
@@ -108,6 +109,7 @@ final class RowCsvGrant {
         && check.at("/asset/fileHash").equals(grant.at("/fileProof/fileHash"))
         && check.at("/asset/unitProfileRef").equals(grant.at("/fileProof/unitProfileRef"))
         && check.at("/mapping/onboardingVersionId").equals(grant.at("/fileProof/onboardingVersionId")),"CSV_DRIFT");
+    require(grant.has("extensions")==facts.has("extensions"),"CSV_DRIFT");
     for(String k:P_FIELDS) if(!Set.of("expiresAt","attestationExpiresAt").contains(k))
       require(grant.required(k).equals(facts.get(k)),"CSV_DRIFT");
     for(String k:List.of("publicationId","lot","base","commandHash"))

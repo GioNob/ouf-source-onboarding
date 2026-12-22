@@ -245,6 +245,7 @@ final class RowPeriodicGrant {
 
   private static void verifyFacts(ObjectNode facts,Candidate candidate,Profile profile,Instant now) {
     factsShape(facts);
+    check(facts.has("extensions")==CodelistPractice.present(candidate.mapping()));
     var expires=instant(facts,"expiresAt");
     check(profile!=null && profile.policyUntil()!=null && profile.fetchScope()!=null && !profile.fetchScope().isBlank()
         && text(facts,"onboardingClient").equals(profile.onboardingClient())
@@ -257,7 +258,7 @@ final class RowPeriodicGrant {
   }
 
   private static void factsShape(ObjectNode facts) {
-    fields(facts,P_FIELDS);
+    profileFields(facts,P_FIELDS,facts.has("extensions"));
     scope(facts.get("scope"));
     counter(facts,"withdrawalSequence",0);
     text(facts,"generation");
@@ -303,7 +304,7 @@ final class RowPeriodicGrant {
     verifyJob(proof,facts,udpRef,false);
   }
 
-  private static void profileFields(JsonNode node,Set<String> base,boolean codes) {
+  static void profileFields(JsonNode node,Set<String> base,boolean codes) {
     var keys=new java.util.HashSet<>(base);
     if (codes) {
       CodelistPractice.requireProfile(node);
