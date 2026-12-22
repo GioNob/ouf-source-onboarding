@@ -209,6 +209,34 @@ class CodelistExchangeTest {
     assertThrows(IllegalArgumentException.class,()->CodelistEvidence.coverage(evidence,summary));
   }
 
+  @Test void csvCorrectionUsesTheFirstExecutableBasis() {
+    var pin=body("PIN_CSV","response");
+    var model=body("CHECK_I","request").withObject("/evidence/model");
+    ObjectNode first=vectors.at("/PROPOSE/history/firstProposal/basis").deepCopy();
+    first.set("source",model.required("source"));
+    var id=UUID.fromString(first.get("analysisId").asText());
+    var prior=RowDraft.first(id,pin,model.get("source"),first,null);
+    var corrected=RowDraft.basis(model);
+    assertEquals(corrected,RowDraft.first(id,pin,model.get("source"),corrected,prior));
+  }
+
+  @Test void invalidSecondFieldStopsBeforeTheFirstCheckpoint() {
+    var gateway=mock(RowSemantic.class);
+    when(gateway.codesEnabled()).thenReturn(true);
+    var pin=body("PIN_CSV","response");
+    var basis=body("PROPOSE","request").withObject("/Arguments/basis");
+    basis.set("source",body("CHECK_I","request").at("/evidence/model/source"));
+    var leaves=(com.fasterxml.jackson.databind.node.ArrayNode)basis.at("/plan/leaves");
+    var invalid=(ObjectNode)leaves.remove(0);
+    invalid.set("codelist",leaves.get(0).get("codelist"));
+    leaves.add(invalid);
+    var failure=assertThrows(IllegalArgumentException.class,()->CodelistPractice.verify(basis,
+        UUID.fromString(pin.get("practiceRef").asText()),1,pin.get("generation"),
+        JSON.createObjectNode(),"2026-03-01",gateway,()->{}));
+    assertEquals("CODELIST_PIN",failure.getMessage());
+    verify(gateway,never()).checkpoint(any(),any(),anyBoolean(),any());
+  }
+
   @Test void verifyCsvUsesSevenFieldsAndAcceptsOnlyBoundResults() {
     var gateway=mock(RowSemantic.class);
     when(gateway.codesEnabled()).thenReturn(true);

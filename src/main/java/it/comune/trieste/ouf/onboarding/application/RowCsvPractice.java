@@ -419,9 +419,9 @@ public class RowCsvPractice {
         if (Objects.equals(mcp,actor.servicePrincipalId()))
           pin.remove(List.of("fileHash","observedDate","sharedLists","points"));
         else if (pin.has("extensions")) {
-          if (h.batch()==null) throw new SecurityException();
-          mandate(h,h.batch(),h.revision()>0);
-          return CodelistCheckpoint.attestations(db,pin,h.analysis());
+          var binding=h.batch()==null ? pendingVerification(h) : new Verification(h.batch(),h.analysis());
+          mandate(h,binding.batch(),h.revision()>0);
+          return CodelistCheckpoint.attestations(db,pin,binding.analysis());
         }
       }
       return pin;
@@ -455,6 +455,17 @@ public class RowCsvPractice {
 
   private void mandate(Head h,String batch,boolean continuing) {
     archive.tableMandate(h.tenant(),h.subject(),h.issuer(),batch,h.asset(),h.unit(),continuing);
+  }
+
+  private record Verification(String batch,UUID analysis) {}
+
+  private Verification pendingVerification(Head h) {
+    return db.sql("""
+        select batch_id,analysis_id from ouf_onboarding.csv_pending_verification
+        where practice_id=:p and draft_version=:v and expires_at>clock_timestamp()
+        """).param("p",h.id()).param("v",h.version())
+        .query((r,i)->new Verification(r.getString(1),r.getObject(2,UUID.class)))
+        .optional().orElseThrow(SecurityException::new);
   }
 
   private void bind(Head h,String batch,UUID analysis) {
@@ -601,15 +612,41 @@ public class RowCsvPractice {
       for (var leaf:proposed.at("/plan/leaves")) require(!leaf.has("valueMapRef"),"CODELIST_PIN");
       if (controlled) RowV2.csvAccess(proposed,true);
       var frozen=RowCsv.snapshot(proposed,storage.getObject().get(h.staging()));
-      // Semantic reads the pin during VERIFY, before the revision is saved.
+      // Semantic reads the pin before the revision exists. A replacement fences
+      // earlier attempts, and a crash cannot leave permanent authority behind.
+      var token=UUID.randomUUID();
       tx.executeWithoutResult(status->{
         var current=lock(h);
         proposalAuthority(caller.get(),current,batch);
-        bind(current,batch,scope.analysisId());
+        if (current.batch()!=null) {
+          if (!batch.equals(current.batch()) || !scope.analysisId().equals(current.analysis())) throw stale();
+          return;
+        }
+        db.sql("""
+            insert into ouf_onboarding.csv_pending_verification
+              (practice_id,draft_version,batch_id,analysis_id,token,expires_at)
+            values(:p,:v,:b,:a,:token,clock_timestamp()+interval '15 minutes')
+            on conflict(practice_id) do update set draft_version=excluded.draft_version,
+              batch_id=excluded.batch_id,analysis_id=excluded.analysis_id,
+              token=excluded.token,expires_at=excluded.expires_at
+            """).param("p",h.id()).param("v",h.version()).param("b",batch)
+            .param("a",scope.analysisId()).param("token",token).update();
       });
-      receipts.addAll(CodelistPractice.verify(proposed,h.id(),h.pinVersion(),h.pin().get("generation"),frozen,
-          h.pin().required("observedDate").asText(),semantic,
-          ()->tx.executeWithoutResult(status->proposalAuthority(caller.get(),lock(h),batch))));
+      try {
+        receipts.addAll(CodelistPractice.verify(proposed,h.id(),h.pinVersion(),h.pin().get("generation"),frozen,
+            h.pin().required("observedDate").asText(),semantic,
+            ()->tx.executeWithoutResult(status->{
+              proposalAuthority(caller.get(),lock(h),batch);
+              if (h.batch()==null && !db.sql("""
+                  select exists(select from ouf_onboarding.csv_pending_verification
+                    where practice_id=:p and token=:token and expires_at>clock_timestamp())
+                  """).param("p",h.id()).param("token",token).query(Boolean.class).single()) throw stale();
+            })));
+      } finally {
+        if (h.batch()==null) db.sql("""
+            delete from ouf_onboarding.csv_pending_verification where practice_id=:p and token=:token
+            """).param("p",h.id()).param("token",token).update();
+      }
     }
     boolean local=enabled && RowLocalKey.present(proposed);
     if (!local && receipts.isEmpty()) RowCodelist.requireClassification(proposed,h.pin());

@@ -141,21 +141,9 @@ final class CodelistPractice {
     }
   }
 
-  static ArrayNode verify(ObjectNode basis,UUID practice,int pin,JsonNode generation,JsonNode columns,
-                          String observation,RowSemantic semantic,Runnable authority) {
-    return verify(basis,practice,pin,generation,columns,observation,semantic,authority,null);
-  }
-
-  static ArrayNode verify(ObjectNode basis,UUID practice,int pin,JsonNode generation,JsonNode columns,
-      String observation,RowSemantic semantic,Runnable authority,CodelistFirstLot.Authority api) {
-    require(semantic.codesEnabled(),"ROW_COMPATIBILITY");
-    var receipts=JSON.createArrayNode();
-    var maps=(ArrayNode)basis.required("plan").required("valueMaps");
-    var known=RowModel.index(maps,"valueMapRef");
-    var source=basis.required("source");
+  private static Map<String,JsonNode> validatedFields(ObjectNode basis,JsonNode source,JsonNode columns) {
     var fields=RowModel.index(basis.at("/plan/leaves"),"field");
     var layout=columns==null?SourceApiSchemaV2.layout(source.required("projection"),true):RowModel.csv(source);
-    JsonNode first=null;
     for (var item:fields.values()) if (item.has("codelist")) {
       var leaf=(ObjectNode)item;
       var proposal=leaf.required("codelist");
@@ -170,6 +158,28 @@ final class CodelistPractice {
       for (String dep:RowModel.strings(leaf.get("dependsOn")))
         require(fields.containsKey(dep) && "INCLUDE".equals(fields.get(dep).path("action").asText())
             && layout.contexts.get(field).equals(layout.contexts.get(dep)),"INPUT_DEPENDENCY");
+    }
+    return fields;
+  }
+
+  static ArrayNode verify(ObjectNode basis,UUID practice,int pin,JsonNode generation,JsonNode columns,
+                          String observation,RowSemantic semantic,Runnable authority) {
+    return verify(basis,practice,pin,generation,columns,observation,semantic,authority,null);
+  }
+
+  static ArrayNode verify(ObjectNode basis,UUID practice,int pin,JsonNode generation,JsonNode columns,
+      String observation,RowSemantic semantic,Runnable authority,CodelistFirstLot.Authority api) {
+    require(semantic.codesEnabled(),"ROW_COMPATIBILITY");
+    var receipts=JSON.createArrayNode();
+    var maps=(ArrayNode)basis.required("plan").required("valueMaps");
+    var known=RowModel.index(maps,"valueMapRef");
+    var source=basis.required("source");
+    var fields=validatedFields(basis,source,columns);
+    JsonNode first=null;
+    for (var item:fields.values()) if (item.has("codelist")) {
+      var leaf=(ObjectNode)item;
+      var proposal=leaf.required("codelist");
+      var field=proposal.get("field").asText();
       var context=CodelistEvidence.context(basis,practice,pin,generation,field);
       authority.run();
       require(context.path("pinVersion").asInt()>0 && context.path("revision").asInt()>0

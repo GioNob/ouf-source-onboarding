@@ -77,7 +77,7 @@ function counts(summary) {
     assert(c.ambiguous <= c.unmatched);
   }
 }
-function check(name,{request:q,response:s}) {
+function check(name,{request:q,response:s,history}) {
   const r = routes[name], a = q.body, b = s.body;
   assert.equal(q.method,r.method);
   assert.equal(q.path,r.path);
@@ -151,12 +151,39 @@ function check(name,{request:q,response:s}) {
     assert.equal(args.practiceRef,pin.practiceRef);
     assert.equal(b.practiceRef,pin.practiceRef);
     if (name==='PROPOSE') {
+      const {firstProposal:first,assessment,prepare,review}=history;
+      const change=args.basis.plan.change;
+      assert.equal(first.expectedVersion,response('OPEN').version);
+      assert.equal(first.basis.revision,1);
+      assert(!first.basis.plan.change);
+      assert.notEqual(first.commandKey,args.commandKey);
+      for (const k of ['practiceRef','batchId','analysisId']) assert.equal(first[k],args[k]);
+      for (const k of ['source','catalog','tenant','analysisId']) assert.deepEqual(first.basis[k],args.basis[k]);
+      assert.equal(history.requestHash,hash(first).slice(7));
+      assert.equal(change.previousBasisHash,hash({...first.basis,source:checked.evidence.model.source}));
+      assert.equal(change.previousRevision,first.basis.revision);
+      assert.equal(args.basis.revision,change.previousRevision+1);
+      assert.deepEqual(change,checked.evidence.model.plan.change);
+      let version=first.expectedVersion+1; // VERIFYING
+      for (const [step,state] of [[assessment,'PASS'],[prepare,'IN_REVIEW'],[review,'CHANGES_REQUESTED']]) {
+        assert.equal(step.expectedVersion,version);
+        assert.equal(step.version,++version);
+        assert.equal(step.state,state);
+      }
+      assert.equal(review.source,change.source);
+      assert.equal(review.reviewFeedback[0].comment,change.question);
+      assert.equal(change.event,review.state);
+      assert.equal(args.expectedVersion,review.version);
+      assert.equal(b.state,'VERIFYING');
       assert.equal(b.version,args.expectedVersion+1);
       assert.equal(args.basis.analysisId,args.analysisId);
       assert.deepEqual(args.basis.catalog,pin.catalog);
       assert.deepEqual(args.basis.plan.leaves.find(l=>l.codelist).codelist,request('VERIFY_FINAL').proposal);
     } else {
       assert.deepEqual(args.unitProfileRef,pin.unitProfileRef);
+      assert.equal(b.version,response('PROPOSE').version+1);
+      assert.equal(b.state,'PASS');
+      assert.equal(b.revision,proposal.basis.revision);
       assert.deepEqual(b.codelistSummaries,[verified.summary]);
       assert.equal(b.revision,verified.receipt.revision);
       assert.deepEqual(b.verifiedCatalog,pin.catalog);
