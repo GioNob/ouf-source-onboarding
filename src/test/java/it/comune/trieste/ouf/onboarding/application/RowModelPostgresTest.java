@@ -1,0 +1,218 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import static it.comune.trieste.ouf.onboarding.application.RowModelContractTest.*;
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import it.comune.trieste.ouf.authorization.AuthorizationPolicy.AuthorizationDecision;
+import it.comune.trieste.ouf.authorization.PrincipalContext;
+import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
+import java.util.*;
+import java.util.concurrent.*;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+
+@SpringBootTest(properties={"ouf.onboarding.row-model.enabled=true","ouf.onboarding.row-model.semantic-client=verifier",
+    "ouf.onboarding.source-api.conversation-enabled=true"})
+class RowModelPostgresTest {
+  @Autowired JdbcClient db;
+  @Autowired SourceApiConversation conversation;
+  @org.springframework.test.context.DynamicPropertySource
+  static void publicOrigin(org.springframework.test.context.DynamicPropertyRegistry properties) {
+    String origin="https://"+UUID.randomUUID()+".invalid";
+    properties.add("ouf.authorization.ths.public-origin",() -> origin);
+  }
+  @Autowired RowModelArchive archive;
+  @MockitoBean AuthorizationPolicyRegistry grants;
+  @MockitoBean SourceApiService sources;
+  @MockitoBean RowSemantic semantic;
+  @MockitoBean RowDraft drafts;
+
+  @Test void ownerReadsOnlyMetadataAndFencesConcurrentThsAgainstFrozenHistory() throws Exception {
+    // Exercise the same owner with the THS gate on without opening an OAuth listener.
+    var service=new RowModelService(conversation,sources,archive,grants,semantic,drafts,true,
+        java.time.Duration.ofMinutes(10),"verifier");
+    var model = example("prima");
+    var scope = new RowModelArchive.Scope(UUID.randomUUID(),UUID.randomUUID());
+    String tenant = model.get("tenant").asText();
+    var user = new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
+        Set.of(RowModelService.PREPARE,RowModelService.READ,RowModelService.REVIEW));
+    var worker = new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"verifier","acr","issuer","audience",
+        Set.of(RowModelService.ATTEST,RowModelService.INVALIDATE));
+    var allow = new AuthorizationDecision(true,"ALLOW","test","test",1);
+    when(grants.authorizeActive(any(),any(),anyString(),anyString(),any())).thenReturn(allow);
+    ((ObjectNode)model.at("/source/unitProfileRef")).put("profileId",UUID.randomUUID().toString());
+    var pin = SourceUnitProfiles.Reference.parse(model.at("/source/unitProfileRef"));
+    var id = model.at("/source/sourceId").asText();
+    String binding = "gateway://sources/" + scope.practiceRef();
+    db.sql("""
+        insert into ouf_onboarding.api_conversation(practice_id,tenant_id,subject_id,binding_ref,custody_slot,
+          credential_state,credential_challenge,credential_expires_at)
+        values (:p,:t,:u,:b,:slot,'BINDING_AVAILABLE',:id,clock_timestamp())
+        """).param("p",scope.practiceRef()).param("t",tenant).param("u",user.subjectId()).param("b",binding)
+        .param("slot",scope.practiceRef().toString()).param("id",UUID.randomUUID()).update();
+    db.sql("""
+        insert into ouf_onboarding.api_conversation_selection(practice_id,ordinal,collection,source_id,prepare_arguments,
+          prepare_key,already_bound) values (:p,0,'unit',:s,'{}',:k,true)
+        """).param("p",scope.practiceRef()).param("s",id).param("k",UUID.randomUUID()).update();
+    // The native profile store and its Gateway metadata read are the fixture boundary.
+    db.sql("""
+        insert into ouf_onboarding.api_unit_snapshot(profile_id,tenant_id,binding_ref,collection,source_id,
+          profile_version,prepared_by,schema_version,fields_sha256,source_schema,unit_profile,schema_hash,
+          extraction,readiness,status) values (:id,:t,:b,'unit',:s,1,:u,'v',:f,'{}','{}',:h,'{}','{}','READY')
+        """).param("id",pin.profileId()).param("t",tenant).param("b",binding)
+        .param("s",id).param("u",user.subjectId()).param("f","f".repeat(64)).param("h",pin.schemaHash()).update();
+    db.sql("update ouf_onboarding.api_conversation_selection set profile_id=:id where practice_id=:p")
+        .param("id",pin.profileId()).param("p",scope.practiceRef()).update();
+    var schema = model.at("/source/schemaVersion").asText();
+    when(sources.verify(pin,tenant,user.subjectId())).thenReturn(Map.of("collection","unit","binding_ref",binding,
+        "source_id",id,"schema_version",schema,"fields_sha256","f".repeat(64),"extraction",Map.of()));
+    var raw = JSON.createObjectNode().put("collection","unit").put("fieldsSha256","f".repeat(64)).put("schemaVersion",schema);
+    ObjectNode projection = model.at("/source/projection").deepCopy();
+    projection.set("document",fixture("casi-riferimento/prima").at("/input/api/documento"));
+    raw.set("projection",projection);
+    when(sources.schemaMetadata(eq(tenant),eq(binding),eq("unit"),anyString())).thenReturn(raw);
+    var release=new RowSemantic.Release(model.get("catalog"),JSON.valueToTree(1));
+    when(semantic.catalog(tenant)).thenReturn(release);
+    var profile=JSON.createObjectNode().put("tenant",tenant).put("eligibleFrom",java.time.Instant.EPOCH.toString())
+        .put("grain",model.at("/plan/grain").asText()).put("recordReason",model.at("/plan/groups/0/reason").asText());
+    profile.putObject("policy").put("identity","key").put("temporal","none").put("authority","source")
+        .put("changeRepresentation","snapshot").put("sync","deferred");
+    profile.set("fields",model.at("/plan/leaves"));
+    profile.set("roots",model.at("/plan/roots"));
+    profile.set("nodes",model.at("/plan/nodes"));
+    profile.putObject("maps").set(model.at("/plan/valueMaps/0/valueMapRef").asText(),model.at("/plan/valueMaps/0"));
+    when(drafts.profile(eq(tenant),any(),eq(release.catalog()))).thenReturn(profile);
+    String batch=hash(JSON.valueToTree(scope.analysisId())).substring(7);
+    var args=JSON.createObjectNode().put("batchId",batch).put("analysisId",scope.analysisId().toString()).put("expectedVersion",0);
+    args.set("unitProfileRef",model.at("/source/unitProfileRef"));
+    var query=args.deepCopy().put("practiceRef",scope.practiceRef().toString()).put("contract","ouf.row-model.v1").put("view","ROW_MODEL");
+    query.remove("expectedVersion");
+    assertThat(service.resolve(user,scope.analysisId(),args)).isEqualTo(scope);
+    var manifest=fixture("catalogo");
+    var bad=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"other","acr","issuer","audience",
+        Set.of(RowModelService.ATTEST,RowModelService.INVALIDATE));
+    // Semantic verifies basis, then calls the owner twice. Capture the version actually sent.
+    var attempts=new java.util.concurrent.atomic.AtomicInteger();
+    doAnswer(call -> {
+      ObjectNode request=call.getArgument(1);
+      int revision=attempts.incrementAndGet();
+      int version=request.required("expectedVersion").intValue();
+      var basis=request.required("basis");
+      assertThat(basis.has("result")).isFalse();
+      assertThat(basis.path("revision").asInt()).isEqualTo(revision);
+      var vector=example(List.of("prima","rettifica","attesa").get(revision-1));
+      assertThat(basis.get("source")).isEqualTo(model.get("source"));
+      assertThat(basis.get("catalog")).isEqualTo(vector.get("catalog"));
+      for (int i=0;i<4;i++) assertThat(basis.at("/plan/leaves/"+i+"/target"))
+          .isEqualTo(vector.at("/plan/leaves/"+i+"/target"));
+      if (revision==1) assertThat(basis.get("plan")).isEqualTo(vector.get("plan"));
+      if (revision==2) assertThat(basis.at("/plan/change/recheck")).isEqualTo(vector.at("/plan/change/recheck"));
+      ObjectNode verified=basis.deepCopy();
+      var result=verified.putObject("result").put("status","VERIFICATO_SU_SCHEMA");
+      result.set("rules",vector.at("/result/rules"));
+      result.set("binding",RowModel.binding(verified));
+      var body=request.deepCopy().put("generation",1);
+      body.remove("basis");
+      body.set("model",verified);
+      body.set("manifest",manifest);
+      if (revision==1) {
+        assertThat(service.row(user,scope,query)).containsEntry("state","PROJECTED").doesNotContainKey("model");
+        assertThatThrownBy(() -> service.attest(bad,scope,version,body)).isInstanceOf(SecurityException.class);
+        assertThatThrownBy(() -> service.attest(user,scope,version,body)).isInstanceOf(SecurityException.class);
+        assertThatThrownBy(() -> service.attest(worker,scope,version,body.deepCopy().put("generation",2))).hasMessage("ROW_RELEASE");
+        var altered=body.deepCopy();
+        ((ObjectNode)altered.get("manifest")).put("version","other");
+        assertThatThrownBy(() -> service.attest(worker,scope,version,altered)).hasMessage("ROW_RELEASE");
+        var changed=body.deepCopy();
+        ((ObjectNode)changed.at("/model/plan")).put("grain","other");
+        assertThatThrownBy(() -> service.attest(worker,scope,version,changed)).hasMessage("ROW_PENDING_BASIS");
+      }
+      var recorded=service.attest(worker,scope,version,body);
+      assertThat(service.attest(worker,scope,version,body).id()).isEqualTo(recorded.id());
+      assertThat(archive.read(tenant,scope,null).version()).isEqualTo(version+1);
+      var assessment=JSON.createObjectNode().put("generation",1).put("catalogHash",hash(manifest));
+      assessment.set("result",result);
+      return assessment;
+    }).when(semantic).assess(eq(tenant),any());
+    var first=service.project(() -> user,scope,0,args);
+    assertThat(first.version()).isEqualTo(2);
+    var page=service.page(scope,first,0,1,"FIELDS",false);
+    JsonNode column=JSON.valueToTree(page.get("columns"));
+    assertThat(column.at("/0/description").asText()).isNotBlank();
+    assertThat(page).containsEntry("hasMore",true);
+    assertThat(service.row(user,scope,query)).containsEntry("analysisId",batch).containsEntry("evidenceVerified",true)
+        .containsEntry("verifiedCatalog",model.get("catalog")).containsKeys("reviewUrl","reviewExpiresAt");
+    var transientFailure=SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"ROW_SEMANTIC_UNAVAILABLE",true);
+    when(semantic.catalog(tenant)).thenThrow(transientFailure).thenReturn(release);
+    assertThatThrownBy(() -> service.row(user,scope,query)).isSameAs(transientFailure);
+    assertThat(archive.read(tenant,scope,null).id()).isEqualTo(first.id());
+    assertThatThrownBy(() -> service.row(user,scope,query.deepCopy().put("batchId","e".repeat(64))))
+        .isInstanceOf(DomainFailure.class);
+    UUID key=UUID.randomUUID();
+    var alternative=proposal(scope,batch,first,key,0);
+    var proposed=service.propose(() -> user,scope,2,1,key,alternative);
+    assertThat(service.propose(() -> user,scope,2,1,key,alternative).id()).isEqualTo(proposed.id());
+    assertThatThrownBy(() -> service.propose(() -> user,scope,2,1,key,alternative.deepCopy().put("reason","changed")))
+        .isInstanceOf(DomainFailure.class);
+    assertThatThrownBy(() -> service.decide(user,scope,3,proposed.configurationHash(),"confirm",""))
+        .hasMessage("ROW_CANDIDATE_REQUIRED");
+    var corrected=service.decide(user,scope,3,proposed.configurationHash(),"changes",example("rettifica").at("/plan/change/answer").asText());
+    assertThat(corrected.version()).isEqualTo(5);
+    var currentKey=UUID.randomUUID();
+    var card=service.propose(() -> user,scope,5,2,currentKey,proposal(scope,batch,corrected,currentKey,-1));
+    assertThat(card.version()).isEqualTo(7);
+    assertThat(card.material().at("/model/revision").asInt()).isEqualTo(2);
+    assertThat(card.material().at("/candidate/revision").asInt()).isEqualTo(3);
+    assertThatThrownBy(() -> service.decide(user,scope,7,corrected.configurationHash(),"confirm","")).isInstanceOf(DomainFailure.class);
+    assertThatThrownBy(() -> service.decide(user,scope,5,card.configurationHash(),"confirm","")).isInstanceOf(DomainFailure.class);
+    Callable<String> command=() -> {
+      try { return service.decide(user,scope,7,card.configurationHash(),"confirm","").state(); }
+      catch (DomainFailure stale) { return stale.code(); }
+    };
+    try (var pool=Executors.newFixedThreadPool(2)) {
+      var outcomes=pool.invokeAll(List.of(command,command));
+      assertThat(List.of(outcomes.getFirst().get(),outcomes.getLast().get()))
+          .contains("ATTESA_LOTTO").allMatch(value -> Set.of("ATTESA_LOTTO","ROW_STALE_VERSION").contains(value));
+    }
+    var approved=archive.read(tenant,scope,null);
+    assertThat(approved.version()).isEqualTo(8);
+    var response=service.row(user,scope,query);
+    assertThat(response).containsEntry("state","ATTESA_LOTTO").doesNotContainKeys("reviewUrl","reviewExpiresAt");
+    assertThat(response.get("verifiedReceiptRef")).isEqualTo(approved.material().at("/model/result/approval/receiptRef"));
+    assertThat(approved.material().at("/model/result/rules")).isEqualTo(example("attesa").at("/result/rules"));
+    assertThat(service.read(user,scope,2).state()).isEqualTo("VERIFICATO_SU_SCHEMA");
+    assertThatThrownBy(() -> archive.read("another",scope,null)).isInstanceOf(DomainFailure.class);
+    assertThatThrownBy(() -> db.sql("update ouf_onboarding.row_model_history set actor='other' where analysis_id=:a")
+        .param("a",scope.analysisId()).update()).isInstanceOf(org.springframework.dao.DataAccessException.class);
+    var newRelease=new RowSemantic.Release(model.get("catalog"),JSON.valueToTree(2));
+    when(semantic.catalog(tenant)).thenReturn(newRelease);
+    var notice=JSON.createObjectNode().put("eventId",UUID.randomUUID().toString()).put("generation",2);
+    notice.set("catalog",model.get("catalog"));
+    assertThatThrownBy(() -> service.catalogChanged(bad,notice)).isInstanceOf(SecurityException.class);
+    service.catalogChanged(worker,notice);
+    service.catalogChanged(worker,notice);
+    assertThat(service.row(user,scope,query)).containsEntry("state","INVALIDATED").containsEntry("version",9)
+        .doesNotContainKeys("verifiedReceiptRef","model","reviewUrl");
+    assertThat(attempts.get()).isEqualTo(3);
+    verify(sources).verify(pin,tenant,user.subjectId());
+    verify(sources).schemaMetadata(eq(tenant),eq(binding),eq("unit"),anyString());
+    verifyNoMoreInteractions(sources);
+  }
+
+  private static ObjectNode proposal(RowModelArchive.Scope scope,String batch,RowModelArchive.Event e,UUID key,int index) {
+    var model=e.material().get("model");
+    return JSON.createObjectNode().put("practiceRef",scope.practiceRef().toString()).put("analysisId",scope.analysisId().toString())
+        .put("batchId",batch).put("commandKey",key.toString()).put("reason","Confrontare le letture")
+        .put("expectedVersion",e.version()).put("expectedRevision",model.path("revision").asInt())
+        .put("basisHash",model.at("/result/binding/basisHash").asText())
+        .put("readingHash",index<0?model.at("/result/binding/planHash").asText():RowDraft.reading(model,index));
+  }
+}

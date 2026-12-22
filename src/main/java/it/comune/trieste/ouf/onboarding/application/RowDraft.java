@@ -1,0 +1,156 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.*;
+import java.io.IOException;
+import java.nio.file.*;
+import java.util.*;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Component;
+
+/** Wave 1. Only a source/version with governed classifications and published term pins is eligible. */
+@Component
+@ConditionalOnProperty(name="ouf.onboarding.row-model.enabled", havingValue="true")
+class RowDraft {
+  private final String file;
+
+  RowDraft(@Value("${ouf.onboarding.row-model.profiles-file:}") String file) { this.file=file; }
+
+  ObjectNode profile(String tenant, JsonNode source, JsonNode catalog) {
+    require(!file.isBlank(),"ROW_PROFILE_REQUIRED");
+    try (var in=Files.newInputStream(Path.of(file))) {
+      var profiles = parse(in.readNBytes(MAX_BYTES+1)).required("profiles");
+      ObjectNode selected = null;
+      for (var profile : profiles) {
+        if (tenant.equals(profile.path("tenant").textValue())
+            && source.get("sourceId").equals(profile.get("sourceId"))
+            && source.get("schemaVersion").equals(profile.get("schemaVersion"))
+            && source.get("schemaHash").equals(profile.get("schemaHash"))
+            && catalog.get("hash").equals(profile.get("catalogHash"))) {
+          require(selected==null,"ROW_AMBIGUOUS_PROFILE");
+          selected=(ObjectNode)profile;
+        }
+      }
+      require(selected!=null,"ROW_PROFILE_REQUIRED");
+      return selected;
+    } catch (IOException e) { throw new IllegalArgumentException("ROW_PROFILE_REQUIRED"); }
+  }
+
+  static ObjectNode first(UUID analysis, ObjectNode material, ObjectNode profile) {
+    var source = material.required("source");
+    var policy = profile.required("policy");
+    for (String key : List.of("identity","temporal","changeRepresentation","authority","sync"))
+      require(policy.hasNonNull(key) && !policy.path(key).asText("").isBlank() || policy.path(key).isObject()
+          && !policy.path(key).isEmpty(),"ROW_POLICY_REQUIRED");
+    material.set("policy",policy);
+    material.put("profileHash",hash(profile));
+    var basis = JSON.createObjectNode().put("contract","ouf.row-model.v1").put("tenant",profile.required("tenant").asText())
+        .put("analysisId",analysis.toString()).put("revision",material.required("revision").intValue()+1);
+    basis.set("source",source);
+    basis.set("catalog",material.required("catalog"));
+    var evidence = basis.putArray("evidence");
+    evidence.addObject().put("id","schema").put("kind","DECLARED").put("ref",source.at("/unitProfileRef/unitRef").asText())
+        .put("detail","Tipo dichiarato e descrizioni.");
+    evidence.addObject().put("id","lotto").put("kind","DEFERRED").put("ref","lot:next")
+        .put("detail","Prima lettura autorizzata.");
+    evidence.addObject().put("id","verifica").put("kind","DECLARED").put("ref","schema:"+analysis+":"+basis.get("revision"))
+        .put("detail","Proiezione dichiarata dalla fonte.");
+    var plan = basis.putObject("plan");
+    for (String key : List.of("grain","roots","nodes")) plan.set(key,profile.required(key));
+    var group = plan.putArray("groups").addObject().put("id","all").put("scope","LOT").put("action","INCLUDE")
+        .put("reason",profile.required("recordReason").textValue());
+    group.set("classIri",plan.at("/roots/record"));
+    group.set("key",source.at("/projection/key"));
+    group.putArray("when");
+    var leaves = plan.putArray("leaves");
+    var maps = plan.putArray("valueMaps");
+    var used = new HashSet<String>();
+    var fields = new LinkedHashSet<>(SourceApiSchemaV2.layout(source.get("projection")).columns.keySet());
+    for (var rule : profile.required("fields")) {
+      require(fields.remove(rule.path("field").textValue()),"LEAF_COVERAGE");
+      var leaf = leaves.addObject();
+      for (String k : List.of("field","action","reason","reader","target","alternatives","dependsOn","dataAccessLabel",
+          "accessReason","valueMapRef")) if (rule.has(k)) leaf.set(k,rule.get(k));
+      require(Set.of("OPEN","ANONYMOUS").contains(leaf.path("dataAccessLabel").asText())
+          && !leaf.path("accessReason").asText().isBlank(),"ACCESS_POLICY_REQUIRED");
+      leaf.put("verdict","INCLUDE".equals(rule.path("action").asText())?"FIT":"ABSTAIN");
+      leaf.putArray("evidenceRefs").add("schema");
+      if (leaf.has("valueMapRef") && used.add(leaf.get("valueMapRef").asText()))
+        maps.add(profile.required("maps").required(leaf.get("valueMapRef").asText()));
+    }
+    require(fields.isEmpty(),"LEAF_COVERAGE");
+    RowSchema.definition("plan",plan);
+    return basis;
+  }
+
+  static ObjectNode basis(JsonNode model) {
+    ObjectNode copy=model.deepCopy();
+    copy.remove("result");
+    return copy;
+  }
+
+  static ObjectNode successor(JsonNode model) {
+    var next=basis(model);
+    int revision=Math.addExact(model.required("revision").intValue(),1);
+    next.put("revision",revision);
+    for (var proof : next.required("evidence")) if ("verifica".equals(proof.path("id").asText()))
+      ((ObjectNode)proof).put("ref","schema:"+model.get("analysisId").asText()+":"+revision);
+    return next;
+  }
+
+  static String reading(JsonNode model,int index) {
+    var tuple=JSON.createArrayNode().add(model.at("/result/binding/basisHash")).add(index);
+    var choices=tuple.addArray();
+    for (var leaf : model.at("/plan/leaves")) {
+      var choice=leaf.path("alternatives").get(index);
+      if (choice!=null) choices.addArray().add(leaf.get("field")).add(choice);
+    }
+    require(!choices.isEmpty(),"ROW_ALTERNATIVE");
+    return hash(tuple);
+  }
+
+  static int choice(JsonNode model,String digest) {
+    if (model.at("/result/binding/planHash").asText().equals(digest)) return -1;
+    int count=0;
+    for (var leaf : model.at("/plan/leaves")) count=Math.max(count,leaf.path("alternatives").size());
+    for (int i=0;i<count;i++) if (reading(model,i).equals(digest)) return i;
+    throw new IllegalArgumentException("ROW_READING");
+  }
+
+  // A proposal cannot change an attribution. Only the THS action applies a published alternative.
+  static ObjectNode correct(JsonNode model,int index,String answer,UUID receipt) {
+    var next=successor(model);
+    var plan=(ObjectNode)next.get("plan");
+    var change=plan.putObject("change").put("event","CHANGES_REQUESTED").put("channel","THS")
+        .put("kind",index<0?"UNKNOWN":"ATTESTED").put("answer",answer).put("source","ths:row-model:"+receipt)
+        .put("question","Confermare la lettura proposta?").put("previousRevision",model.get("revision").intValue())
+        .put("previousBasisHash",model.at("/result/binding/basisHash").asText());
+    var affected=change.putArray("fields");
+    String proof="ths"+next.get("revision").intValue();
+    if (index>=0) ((ArrayNode)next.get("evidence")).addObject().put("kind","ATTESTED").put("id",proof)
+        .put("ref",change.get("source").asText()).put("detail",answer);
+    for (var item : plan.get("leaves")) {
+      var leaf=(ObjectNode)item;
+      if (index<0) { affected.add(leaf.get("field")); continue; }
+      var alternative=leaf.path("alternatives").get(index);
+      if (alternative==null) continue;
+      require(leaf.has("target") && alternative.has("target"),"ROW_ALTERNATIVE");
+      var reverse=alternative.deepCopy();
+      ((ObjectNode)reverse).set("target",leaf.get("target"));
+      ((ObjectNode)reverse).put("fact",leaf.get("reason").asText());
+      ((ArrayNode)leaf.get("alternatives")).set(index,reverse);
+      leaf.set("target",alternative.get("target"));
+      leaf.put("reason",answer);
+      ((ArrayNode)leaf.get("evidenceRefs")).add(proof);
+      affected.add(leaf.get("field"));
+    }
+    require(!affected.isEmpty(),"ROW_ALTERNATIVE");
+    change.set("recheck",JSON.valueToTree(RowModel.dependencies(next,model)));
+    change.set("newCollisions",RowModel.collisions(next,model));
+    RowModel.checkChange(next,model);
+    RowSchema.definition("plan",plan);
+    return next;
+  }
+}

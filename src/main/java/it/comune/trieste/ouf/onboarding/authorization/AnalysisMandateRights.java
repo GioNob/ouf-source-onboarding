@@ -79,6 +79,10 @@ class AnalysisMandateRights {
     query.put("profileId", binding.profileId());
     query.put("schemaHash", binding.schemaHash());
     if (binding.unitProfileRef() != null) query.put("unitProfileRef", binding.unitProfileRef());
+    if (binding.discoveryKind() != null) {
+      query.put("discoveryKind", binding.discoveryKind());
+      query.put("discoveryVersion", binding.discoveryVersion());
+    }
     query.put("commandKey", binding.commandKey());
     query.put("scope", binding.scope());
     if (dispatch != null) {

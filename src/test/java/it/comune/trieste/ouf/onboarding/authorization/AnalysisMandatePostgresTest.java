@@ -39,6 +39,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 @SpringBootTest(properties = {
     "ouf.authorization.analysis-mandate.enabled=true",
+    "ouf.onboarding.row-model.enabled=true",
     "ouf.authorization.analysis-mandate.installation=installation-test",
     "ouf.authorization.analysis-mandate.issuer=issuer:test",
     "ouf.authorization.analysis-mandate.mcp-workload=mcp-test",
@@ -131,6 +132,46 @@ class AnalysisMandatePostgresTest {
     ((ObjectNode) command.get("unitProfileRef")).put("schemaHash", "sha256:" + "e".repeat(64));
     assertThat(call("issue", command, gateway, null).code()).isEqualTo("CURRENT_RIGHTS_DENIED");
     assertThat(db.sql("select count(*) from " + FILE_UNIT_TABLE).query(Long.class).single()).isZero();
+  }
+
+  @Autowired AnalysisMandateSettings settings;
+  @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
+  @Autowired CanonicalHash hashes;
+  @Autowired it.comune.trieste.ouf.onboarding.application.SourceApiService apiSources;
+
+  @Test
+  void schemaDiscoverySurvivesFreshRegistryAndOnlyMatchingExpiryClosesIt() throws Exception {
+    var command = apiCommand().put("discoveryKind","API_SCHEMA").put("discoveryVersion",1);
+    var partial = command.deepCopy();
+    partial.remove("discoveryKind");
+    for (var bad : List.of(partial, command.deepCopy().put("discoveryVersion","1"),
+        command.deepCopy().put("discoveryVersion",2), command.deepCopy().put("tableDiscoveryVersion",1),
+        command.deepCopy().put("assetId",random()), command.deepCopy().putNull("discoveryVersion"))) {
+      assertThat(call("issue",bad,gateway,null).status()).isEqualTo(400);
+    }
+    verifyNoInteractions(rights);
+    var disabled = new AnalysisMandateRegistry(db,transactions,settings,rights,hashes,apiSources,files,false);
+    var disabledIssue = json.treeToValue(command, Issue.class);
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> disabled.issue(disabledIssue))
+        .isInstanceOf(Failure.class).hasMessage("OPERATION_DENIED");
+    verifyNoInteractions(rights);
+    var issued = view(call("issue",command,gateway,null));
+    var pin = ArgumentCaptor.forClass(Binding.class);
+    verify(rights).fetch(pin.capture(),eq(0L),eq(1L),eq("issue"),isNull(),isNull());
+    assertThat(pin.getValue().discoveryKind()).isEqualTo("API_SCHEMA");
+    assertThat(pin.getValue().discoveryVersion()).isOne();
+    assertThat(call("admit",admit(issued),gateway,null).code()).isEqualTo("OPERATION_DENIED");
+    command.remove(List.of("discoveryKind","discoveryVersion"));
+    assertThat(call("issue",command,gateway,null).code()).isEqualTo("ISSUE_KEY_CONFLICT");
+    var restart = new AnalysisMandateRegistry(db,transactions,settings,rights,hashes,apiSources,files,true);
+    var legacy = new Expire(issued.mandateRef(),1,1,ANALYSIS,"CLOSED",random());
+    assertThat(call("expire",legacy,gateway,null).code()).isEqualTo("MANDATE_BINDING_MISMATCH");
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> restart.expire(legacy))
+        .isInstanceOf(Failure.class).hasMessage("MANDATE_BINDING_MISMATCH");
+    assertThat(restart.read(new Read(issued.mandateRef(),1))).isEqualTo(issued);
+    var expiry = new Expire(issued.mandateRef(),1,1,ANALYSIS,"CLOSED",random(),"API_SCHEMA",1);
+    assertThat(restart.expire(expiry).state()).isEqualTo("EXPIRED");
+    assertThat(call("expire",legacy,gateway,null).code()).isEqualTo("MANDATE_BINDING_MISMATCH");
   }
 
   @Test

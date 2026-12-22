@@ -94,6 +94,7 @@ class SourceApiRuntimeTest {
   @MockitoBean UdpIdentityActivationVerifier identityVerifier;
   @Autowired FakeGateway gateway;
   @Autowired JdbcClient db;
+  @Autowired org.springframework.context.ApplicationContext context;
   final ObjectMapper json = new ObjectMapper();
   static final String TENANT = "tenant-a", ALICE = "human:alice", BOB = "human:bob", BINDING = "gateway://sources/lab-mock";
   // fieldsSha256 of FIELDS below, computed by the owner rule (CanonicalHash of fields ordered by name).
@@ -662,6 +663,9 @@ class SourceApiRuntimeTest {
   }
 
   @Test void prepareReadyRegistersThePairAndTheSourceAtomically() throws Exception {
+    assertThat(context.getBeansOfType(RowModelService.class)).isEmpty();
+    assertThat(context.getBeansOfType(it.comune.trieste.ouf.onboarding.api.RowModelApi.class)).isEmpty();
+    assertThat(context.getBeansOfType(it.comune.trieste.ouf.onboarding.api.RowModelThs.class)).isEmpty();
     var key = UUID.randomUUID();
     var result = service.prepare(TENANT, ALICE, args("edicole", "api-lab-mock-edicole", null, key), "c1");
     assertThat(result).containsEntry("schema", "ouf.source-api-registration.v1").containsEntry("sourceId", "api-lab-mock-edicole")

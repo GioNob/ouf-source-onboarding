@@ -2,6 +2,7 @@ FROM maven:3.9.11-eclipse-temurin-21 AS build
 WORKDIR /build
 COPY pom.xml .
 COPY src src
+COPY contracts/ouf.row-model.v1/ouf.row-model.v1.schema.json contracts/ouf.row-model.v1/
 COPY catalogue/*-capabilities.json catalogue/
 COPY authorization-sdk authorization-sdk
 ARG MAVEN_OPTS
