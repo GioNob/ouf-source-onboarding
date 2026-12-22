@@ -9,6 +9,9 @@ const canonical=x=>Array.isArray(x)?x.map(canonical):x && typeof x==='object'
   ?Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
 const hash=x=>digest(JSON.stringify(canonical(x)));
 const manifest=load('manifest.json');
+const exchange=JSON.parse(readFileSync('contracts/ouf.codelist-exchange.v1/routes.json'));
+assert.equal(exchange.profileManifest,digest(readFileSync(root+'manifest.json')));
+await import('../contracts/ouf.codelist-exchange.v1/verify.mjs');
 for(const [file,expected] of Object.entries(manifest.files)){
   const bytes=readFileSync(root+file);
   assert.equal(digest(bytes),expected,file);
