@@ -155,7 +155,16 @@ class RowCsvPersistenceTest {
     ObjectNode leaf=exchange.at("/PROPOSE/request/body/Arguments/basis/plan/leaves/1").deepCopy();
     leaf.withObject("/codelist").put("field","sigla");
     ((com.fasterxml.jackson.databind.node.ArrayNode)input.at("/basis/plan/leaves")).set(1,leaf);
+    // Another attempt is waiting for Semantic; an expired one was abandoned by a crash.
+    var waiting=UUID.randomUUID();
+    for (var attempt:Map.of(waiting,10,UUID.randomUUID(),-1).entrySet()) db.sql("""
+        insert into ouf_onboarding.csv_pending_verification(practice_id,draft_version,batch_id,analysis_id,token,expires_at)
+        values(:p,1,:b,:a,:t,clock_timestamp()+make_interval(mins=>:m))
+        """).param("p",scope.practiceRef()).param("b","c".repeat(64)).param("a",UUID.randomUUID())
+        .param("t",attempt.getKey()).param("m",attempt.getValue()).update();
     assertThatThrownBy(()->csv.propose(()->user,scope,1,input)).hasMessage("CODELIST_PIN");
+    assertThat(db.sql("select token from ouf_onboarding.csv_pending_verification where practice_id=:p")
+        .param("p",scope.practiceRef()).query(UUID.class).list()).containsExactly(waiting);
     for (String table:List.of("row_csv_binding","csv_revision","codelist_preliminary"))
       assertThat(db.sql("select count(*) from ouf_onboarding."+table+" where practice_id=:p")
           .param("p",scope.practiceRef()).query(Integer.class).single()).isZero();
