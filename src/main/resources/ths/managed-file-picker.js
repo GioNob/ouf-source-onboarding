@@ -63,7 +63,7 @@ form.addEventListener('submit', async event => {
     if (!/^[0-9a-f-]{36}$/.test(assetId ?? '')) throw new Error('RESPONSE');
     result.textContent = handoff ? '' : 'File registrato. Asset ID: ' + assetId;
     result.hidden = !!handoff;
-    status.textContent = handoff ? 'File caricato. Torna alla chat. Il chatbot riceverà automaticamente l’esito.' :
+    status.textContent = handoff ? 'File caricato. Torna alla chat e scrivi «fatto».' :
       'Caricamento completato. Torna alla chat e comunica l’Asset ID per avviare il profilo.';
   } catch (error) {
     status.textContent = handoff ? 'Non ho potuto confermare il caricamento. Controlla lo stato nella chat.' : 'Caricamento non riuscito: ' + (error.message ?? 'ERRORE');

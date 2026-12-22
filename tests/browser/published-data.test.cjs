@@ -7,7 +7,7 @@ function page(...responses) {
   const nodes = {}, urls = [];
   function element(tag) {
     return {tag, children: [], append(...children) { this.children.push(...children); },
-      replaceChildren(...children) { this.children = children; }, focus() {}, setAttribute() {},
+      replaceChildren(...children) { this.children = children; }, focus() {}, setAttribute(name, value) { this[name] = value; },
       set innerHTML(_) { throw Error('HTML'); }};
   }
   const document = {createElement: element, getElementById: id => nodes[id] ??= element(id)};
@@ -102,4 +102,28 @@ test('nessun dato leggibile', async () => {
   await ready();
   assert.match(nodes.status.textContent,/leggibile/);
   assert.equal(nodes.grid.hidden,true);
+});
+
+test('422 conserva le righe e ferma la paginazione', async () => {
+  const {nodes, urls} = page(first, 422);
+  await ready();
+  await nodes.more.onclick();
+  assert.equal(nodes.rows.children.length, 1);
+  assert.match(nodes.status.textContent, /riga.*troppo grande.*pagina.*riprovare non serve.*restano pubblicati/i);
+  assert.equal(nodes.more.hidden, true);
+  await nodes.more.onclick();
+  assert.equal(urls.length, 2);
+});
+test('colonna collegata omonima e revoca', async () => {
+  const {nodes} = page({...first, linkedColumns:['Via']}, 403);
+  await ready();
+  assert.match(nodes.linked.textContent, /Via è pubblica.*elemento collegato alla riga.*non è ancora mostrata/);
+  await nodes.more.onclick();
+  assert.equal(nodes.linked.textContent, '');
+});
+
+test('descrizione accessibile della colonna', async () => {
+  const {nodes} = page({...first, descriptions:['Nome della via','']});
+  await ready();
+  assert.equal(nodes.head.children[0]['aria-description'], 'Nome della via');
 });

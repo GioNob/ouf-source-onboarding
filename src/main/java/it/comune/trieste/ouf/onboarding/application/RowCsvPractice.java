@@ -511,7 +511,20 @@ public class RowCsvPractice {
   }
 
   public record Published(String sourceId,String canonicalType,String publicationRef,String name,
-                          Map<String,String> fields,ObjectNode configuration) {}
+                          Map<String,String> fields,ObjectNode configuration,List<String> linkedColumns) {}
+
+  // By column, not by property: the row and a linked object may share the same property.
+  static List<String> linkedColumns(JsonNode model) {
+    var linked=new ArrayList<String>();
+    for (var leaf:model.at("/plan/leaves")) {
+      String node=leaf.at("/target/node").asText("");
+      String iri=leaf.at("/target/propertyIri").asText("");
+      if ("INCLUDE".equals(leaf.path("action").textValue()) && "OPEN".equals(leaf.path("dataAccessLabel").textValue())
+          && !node.isBlank() && !"record".equals(node) && !iri.isBlank() && !RowLocalKey.technical(leaf))
+        linked.add(leaf.required("field").asText());
+    }
+    return List.copyOf(linked);
+  }
 
   // Direct HUMAN read. The analysis mandate belongs to the delegated MCP path.
   public Published published(PrincipalContext actor,UUID practice) {
@@ -530,7 +543,7 @@ public class RowCsvPractice {
     var name=Objects.toString(files.asset(h.asset()).get("display_name"),"File CSV");
     ManagedFileService.validateFileName(name);
     return new Published(h.sourceId(),(String)status.get("canonicalType"),(String)status.get("publicationRef"),
-        name,Map.copyOf(fields),h.terms());
+        name,Map.copyOf(fields),h.terms(),linkedColumns(h.model()));
   }
 
   public ObjectNode reconcile(PrincipalContext actor,JsonNode args) {
