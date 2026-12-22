@@ -1,10 +1,10 @@
 {
   "version": "ouf.codelist-exchange.v1",
   "files": {
-    "CONTRATTO.md": "sha256:c8fff70a73af1904a24ae7b3516a4825b84b2e4600d772f66a75a1a5c86bd979",
+    "CONTRATTO.md": "sha256:dc049d98a9cb93469153bceb49dbc4904601ebd2ba1bd11a4adaa64b0d1531e8",
     "exchange.schema.json": "sha256:b65efb8603c50808ad183c0bc02a8b972917ca68a90e445d232ea379783a8ab7",
     "routes.json": "sha256:60dfc32f060158331156fecedbdeaf00bbb4771c09719a51764c37b71c99eaca",
-    "vectors.json": "sha256:21edbc7c72bb504e05de473067bedcccdeeccea3f2c061e4f7d33e62d47d5335",
-    "verify.mjs": "sha256:92ce7822e7e1b52c01073781f3f8770e19e22620057f0596994f1e20decac082"
+    "vectors.json": "sha256:18b76a65756262bdf99eb7ab54d7ee4aba3e80ac305032612dff249c3f7e2349",
+    "verify.mjs": "sha256:584e23de5dc23ce4671747def486846412c9c90f537046c71cc99498e55843e4"
   }
 }

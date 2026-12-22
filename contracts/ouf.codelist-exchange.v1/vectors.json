@@ -2044,7 +2044,7 @@
             "receiptHash": "sha256:92c64e5a6943bdfd07b956c2588ef41b318d6f44bf08b6be2d3ae86134e65c9c"
           },
           "approval": {
-            "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
+            "basisHash": "sha256:fc5ca6948f61102c0c8852f1306795d4facb6e9a7262de814df7f8cadd02690d",
             "channel": "THS",
             "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000121",
             "rulesHash": "sha256:1ecc51ac8e37f2791a996c6d8fdb2f957e2105aca564c452857352e2ed6be40f",
@@ -2572,13 +2572,13 @@
       "scope": "ouf.ingestion.lot-preflight.write",
       "headers": {
         "Content-Type": "application/json",
-        "Idempotency-Key": "sha256:43df8feb36450eccb30d8f9e863c6409d6dc97ac43949bb2c583a120113a8a12"
+        "Idempotency-Key": "sha256:c470d06377c75e3b9cc334ddb965d8fd19259a0b28e0ca1fbed6afa03237bf55"
       },
       "body": {
         "attestationExpiresAt": "2026-03-02T10:00:00Z",
-        "bundleHash": "sha256:62dc0297c6f2b8fddb4032608f6b457703a52ac15a94f590133c81fa0cc09af7",
-        "candidateHash": "sha256:d9320d50197b53601906ef1876e3c7dcdc532cc5ed5be9fa89efeafc88d03f1e",
-        "evidenceHash": "sha256:79908aea6924182af840984e6c9f9072e8e0278c0b0fec65f2bb2295519ef837",
+        "bundleHash": "sha256:700d1cd69b97f62a33fc48ffb3c55ccb988623d9d9d60163940eb3aaaa3b656d",
+        "candidateHash": "sha256:2b5789d387720252eb8c79f401792114ddabb292100e576c00d70535e1e8486e",
+        "evidenceHash": "sha256:0020a1ef11a8bcbaf10121494d0b4a30b02098bab0736ec5ea0a00337dc33746",
         "expiresAt": "2026-03-02T10:00:00Z",
         "gatewayCertificateSha256": "sha256:319ea077fe98008cd260c55907ede9e9576c5d8646e6bcfa0320fc2fd6a1d148",
         "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
@@ -2607,7 +2607,7 @@
         "Content-Type": "application/json"
       },
       "body": {
-        "preflightHash": "sha256:43df8feb36450eccb30d8f9e863c6409d6dc97ac43949bb2c583a120113a8a12"
+        "preflightHash": "sha256:c470d06377c75e3b9cc334ddb965d8fd19259a0b28e0ca1fbed6afa03237bf55"
       }
     },
     "reject": [
@@ -2669,7 +2669,7 @@
         },
         "evidence": {
           "authorityPolicyRef": "policy:fixture",
-          "bundleHash": "sha256:62dc0297c6f2b8fddb4032608f6b457703a52ac15a94f590133c81fa0cc09af7",
+          "bundleHash": "sha256:700d1cd69b97f62a33fc48ffb3c55ccb988623d9d9d60163940eb3aaaa3b656d",
           "changeRepresentationProfile": "FULL_SNAPSHOT",
           "configRevision": 8,
           "configurationHash": "sha256:31c827cfccedcd06eb3e5a09da714b0c1484fa11d2a762a61bf0ef95ff48a2c6",
@@ -2743,7 +2743,7 @@
                 ],
                 "kind": "ERROR",
                 "newCollisions": [],
-                "previousBasisHash": "sha256:47ca93c56e0896f349e739403d28b3b8ad4f40a0e0cc02f4326e2c093289147c",
+                "previousBasisHash": "sha256:b24af2b2d029c854432ec361ce6b59fca40b94496f49c25124691ebbdf819b9c",
                 "previousRevision": 1,
                 "question": "Precisare se la chiave è stabile tra lotti.",
                 "recheck": [
@@ -2871,14 +2871,14 @@
             },
             "result": {
               "approval": {
-                "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
+                "basisHash": "sha256:fc5ca6948f61102c0c8852f1306795d4facb6e9a7262de814df7f8cadd02690d",
                 "channel": "THS",
                 "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000121",
                 "rulesHash": "sha256:1ecc51ac8e37f2791a996c6d8fdb2f957e2105aca564c452857352e2ed6be40f"
               },
               "binding": {
-                "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
-                "planHash": "sha256:481a773edaf635648c36c025bb29b539b31ef5b77836f7d014134f13097b01a1",
+                "basisHash": "sha256:fc5ca6948f61102c0c8852f1306795d4facb6e9a7262de814df7f8cadd02690d",
+                "planHash": "sha256:380a47b71963f1435471f67a16ba696971d492d7b17d5f6a8d9a3316fc25d536",
                 "profileHash": "sha256:782d6a7af33ab5a7a9cdd75afc8466e6fd13fd9d98aa955d7ed812a461873534"
               },
               "rules": [
@@ -2981,7 +2981,7 @@
         },
         "mapping": {
           "authorityPolicyRef": "policy:fixture",
-          "bundleHash": "sha256:62dc0297c6f2b8fddb4032608f6b457703a52ac15a94f590133c81fa0cc09af7",
+          "bundleHash": "sha256:700d1cd69b97f62a33fc48ffb3c55ccb988623d9d9d60163940eb3aaaa3b656d",
           "changeRepresentationProfile": "FULL_SNAPSHOT",
           "configRevision": 8,
           "configurationHash": "sha256:31c827cfccedcd06eb3e5a09da714b0c1484fa11d2a762a61bf0ef95ff48a2c6",
@@ -3079,7 +3079,7 @@
                   "receiptHash": "sha256:92c64e5a6943bdfd07b956c2588ef41b318d6f44bf08b6be2d3ae86134e65c9c"
                 },
                 "approval": {
-                  "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
+                  "basisHash": "sha256:fc5ca6948f61102c0c8852f1306795d4facb6e9a7262de814df7f8cadd02690d",
                   "channel": "THS",
                   "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000121",
                   "rulesHash": "sha256:1ecc51ac8e37f2791a996c6d8fdb2f957e2105aca564c452857352e2ed6be40f",
@@ -3094,14 +3094,14 @@
           "model": {
             "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae50b",
             "approval": {
-              "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
+              "basisHash": "sha256:fc5ca6948f61102c0c8852f1306795d4facb6e9a7262de814df7f8cadd02690d",
               "channel": "THS",
               "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000121",
               "rulesHash": "sha256:1ecc51ac8e37f2791a996c6d8fdb2f957e2105aca564c452857352e2ed6be40f"
             },
             "binding": {
-              "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
-              "planHash": "sha256:481a773edaf635648c36c025bb29b539b31ef5b77836f7d014134f13097b01a1",
+              "basisHash": "sha256:fc5ca6948f61102c0c8852f1306795d4facb6e9a7262de814df7f8cadd02690d",
+              "planHash": "sha256:380a47b71963f1435471f67a16ba696971d492d7b17d5f6a8d9a3316fc25d536",
               "profileHash": "sha256:782d6a7af33ab5a7a9cdd75afc8466e6fd13fd9d98aa955d7ed812a461873534"
             },
             "catalog": {
@@ -3382,12 +3382,12 @@
           "ouf.codelist.v1"
         ],
         "consumer": "INGESTION_RUNTIME",
-        "attestationRef": "ingestion:d9320d50197b53601906ef1876e3c7dcdc532cc5ed5be9fa89efeafc88d03f1e",
+        "attestationRef": "ingestion:2b5789d387720252eb8c79f401792114ddabb292100e576c00d70535e1e8486e",
         "compatible": true,
         "expiresAt": "2026-03-02T10:00:00Z",
         "configurationHash": "sha256:31c827cfccedcd06eb3e5a09da714b0c1484fa11d2a762a61bf0ef95ff48a2c6",
         "configRevision": 8,
-        "bundleHash": "sha256:62dc0297c6f2b8fddb4032608f6b457703a52ac15a94f590133c81fa0cc09af7"
+        "bundleHash": "sha256:700d1cd69b97f62a33fc48ffb3c55ccb988623d9d9d60163940eb3aaaa3b656d"
       }
     },
     "reject": [
@@ -3453,7 +3453,7 @@
         },
         "evidence": {
           "authorityPolicyRef": "policy:fixture",
-          "bundleHash": "sha256:62dc0297c6f2b8fddb4032608f6b457703a52ac15a94f590133c81fa0cc09af7",
+          "bundleHash": "sha256:700d1cd69b97f62a33fc48ffb3c55ccb988623d9d9d60163940eb3aaaa3b656d",
           "changeRepresentationProfile": "FULL_SNAPSHOT",
           "configRevision": 8,
           "configurationHash": "sha256:31c827cfccedcd06eb3e5a09da714b0c1484fa11d2a762a61bf0ef95ff48a2c6",
@@ -3527,7 +3527,7 @@
                 ],
                 "kind": "ERROR",
                 "newCollisions": [],
-                "previousBasisHash": "sha256:47ca93c56e0896f349e739403d28b3b8ad4f40a0e0cc02f4326e2c093289147c",
+                "previousBasisHash": "sha256:b24af2b2d029c854432ec361ce6b59fca40b94496f49c25124691ebbdf819b9c",
                 "previousRevision": 1,
                 "question": "Precisare se la chiave è stabile tra lotti.",
                 "recheck": [
@@ -3655,14 +3655,14 @@
             },
             "result": {
               "approval": {
-                "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
+                "basisHash": "sha256:fc5ca6948f61102c0c8852f1306795d4facb6e9a7262de814df7f8cadd02690d",
                 "channel": "THS",
                 "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000121",
                 "rulesHash": "sha256:1ecc51ac8e37f2791a996c6d8fdb2f957e2105aca564c452857352e2ed6be40f"
               },
               "binding": {
-                "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
-                "planHash": "sha256:481a773edaf635648c36c025bb29b539b31ef5b77836f7d014134f13097b01a1",
+                "basisHash": "sha256:fc5ca6948f61102c0c8852f1306795d4facb6e9a7262de814df7f8cadd02690d",
+                "planHash": "sha256:380a47b71963f1435471f67a16ba696971d492d7b17d5f6a8d9a3316fc25d536",
                 "profileHash": "sha256:782d6a7af33ab5a7a9cdd75afc8466e6fd13fd9d98aa955d7ed812a461873534"
               },
               "rules": [
@@ -3765,7 +3765,7 @@
         },
         "mapping": {
           "authorityPolicyRef": "policy:fixture",
-          "bundleHash": "sha256:62dc0297c6f2b8fddb4032608f6b457703a52ac15a94f590133c81fa0cc09af7",
+          "bundleHash": "sha256:700d1cd69b97f62a33fc48ffb3c55ccb988623d9d9d60163940eb3aaaa3b656d",
           "changeRepresentationProfile": "FULL_SNAPSHOT",
           "configRevision": 8,
           "configurationHash": "sha256:31c827cfccedcd06eb3e5a09da714b0c1484fa11d2a762a61bf0ef95ff48a2c6",
@@ -3863,7 +3863,7 @@
                   "receiptHash": "sha256:92c64e5a6943bdfd07b956c2588ef41b318d6f44bf08b6be2d3ae86134e65c9c"
                 },
                 "approval": {
-                  "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
+                  "basisHash": "sha256:fc5ca6948f61102c0c8852f1306795d4facb6e9a7262de814df7f8cadd02690d",
                   "channel": "THS",
                   "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000121",
                   "rulesHash": "sha256:1ecc51ac8e37f2791a996c6d8fdb2f957e2105aca564c452857352e2ed6be40f",
@@ -3878,14 +3878,14 @@
           "model": {
             "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae50b",
             "approval": {
-              "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
+              "basisHash": "sha256:fc5ca6948f61102c0c8852f1306795d4facb6e9a7262de814df7f8cadd02690d",
               "channel": "THS",
               "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000121",
               "rulesHash": "sha256:1ecc51ac8e37f2791a996c6d8fdb2f957e2105aca564c452857352e2ed6be40f"
             },
             "binding": {
-              "basisHash": "sha256:87ff323e8f7d21f15386509ca1257058bb6124a5d35f93205e55114d92dde9a5",
-              "planHash": "sha256:481a773edaf635648c36c025bb29b539b31ef5b77836f7d014134f13097b01a1",
+              "basisHash": "sha256:fc5ca6948f61102c0c8852f1306795d4facb6e9a7262de814df7f8cadd02690d",
+              "planHash": "sha256:380a47b71963f1435471f67a16ba696971d492d7b17d5f6a8d9a3316fc25d536",
               "profileHash": "sha256:782d6a7af33ab5a7a9cdd75afc8466e6fd13fd9d98aa955d7ed812a461873534"
             },
             "catalog": {
@@ -4171,7 +4171,7 @@
         "expiresAt": "2026-03-02T10:00:00Z",
         "configurationHash": "sha256:31c827cfccedcd06eb3e5a09da714b0c1484fa11d2a762a61bf0ef95ff48a2c6",
         "configRevision": 8,
-        "bundleHash": "sha256:62dc0297c6f2b8fddb4032608f6b457703a52ac15a94f590133c81fa0cc09af7"
+        "bundleHash": "sha256:700d1cd69b97f62a33fc48ffb3c55ccb988623d9d9d60163940eb3aaaa3b656d"
       }
     },
     "reject": [
@@ -4259,7 +4259,7 @@
       "body": {
         "analysisId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "practiceRef": "10000000-0000-4000-8000-000000000001",
-        "version": 4,
+        "version": 7,
         "state": "PASS",
         "next": {
           "contract": "ouf.next-step.v1",
@@ -4275,7 +4275,7 @@
           "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
           "version": "prisma-2"
         },
-        "basisHash": "sha256:853222c26bff8d92a3ac760bb00d7ce7f20d355b70c2eef314b4dbdb696f9f55",
+        "basisHash": "sha256:0d45a1ad7671367e4315bd0267829842bf53c43fb7ac65b2f0e4b165c0c23333",
         "revision": 2,
         "codelistSummaries": [
           {
@@ -4335,6 +4335,10 @@
       {
         "path": "/response/body/basisHash",
         "set": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+      },
+      {
+        "path": "/response/body/version",
+        "set": 4
       }
     ]
   },
@@ -4983,7 +4987,7 @@
                 ],
                 "kind": "ERROR",
                 "newCollisions": [],
-                "previousBasisHash": "sha256:47ca93c56e0896f349e739403d28b3b8ad4f40a0e0cc02f4326e2c093289147c",
+                "previousBasisHash": "sha256:b24af2b2d029c854432ec361ce6b59fca40b94496f49c25124691ebbdf819b9c",
                 "previousRevision": 1,
                 "question": "Precisare se la chiave è stabile tra lotti.",
                 "recheck": [
@@ -5122,7 +5126,7 @@
             },
             "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5"
           },
-          "expectedVersion": 2,
+          "expectedVersion": 5,
           "commandKey": "00000000-0000-4000-8000-000000000034"
         },
         "Identity": {
@@ -5136,7 +5140,7 @@
         "CorrelationID": "00000000-0000-4000-8000-000000000028",
         "IdempotencyKey": "00000000-0000-4000-8000-000000000034",
         "AttemptID": "00000000-0000-4000-8000-000000000029",
-        "RequestHash": "b70927de530e09d696f96e74e14706a00fada36fd22e829f5049cda2cf3db6c9",
+        "RequestHash": "2b3a6898579a20bc19174f05798684e403339bff03efcd9aaea207a5f9bf7318",
         "MaxResultBytes": 65536
       }
     },
@@ -5148,7 +5152,7 @@
       },
       "body": {
         "practiceRef": "10000000-0000-4000-8000-000000000001",
-        "version": 3,
+        "version": 6,
         "state": "VERIFYING",
         "next": {
           "contract": "ouf.next-step.v1",
@@ -5183,6 +5187,34 @@
       {
         "path": "/response/status",
         "set": 202
+      },
+      {
+        "path": "/history/firstProposal/expectedVersion",
+        "set": 2
+      },
+      {
+        "path": "/history/assessment/expectedVersion",
+        "set": 1
+      },
+      {
+        "path": "/history/prepare/expectedVersion",
+        "set": 2
+      },
+      {
+        "path": "/history/review/expectedVersion",
+        "set": 3
+      },
+      {
+        "path": "/history/review/state",
+        "set": "PASS"
+      },
+      {
+        "path": "/request/body/Arguments/expectedVersion",
+        "set": 2
+      },
+      {
+        "path": "/response/body/version",
+        "set": 3
       }
     ],
     "abstention": {
@@ -5219,6 +5251,159 @@
               "ambiguous": 0,
               "missing": 0
             }
+          }
+        ]
+      }
+    },
+    "history": {
+      "firstProposal": {
+        "batchId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae50b",
+        "practiceRef": "10000000-0000-4000-8000-000000000001",
+        "basis": {
+          "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae50b",
+          "catalog": {
+            "hash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
+            "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+            "version": "prisma-2"
+          },
+          "contract": "ouf.row-model.v2",
+          "evidence": [
+            {
+              "detail": "Profilo completo del file sintetico.",
+              "id": "file",
+              "kind": "OBSERVED",
+              "ref": "table:0"
+            }
+          ],
+          "plan": {
+            "grain": "Un modulo per record.",
+            "groups": [
+              {
+                "action": "INCLUDE",
+                "classIri": "urn:fixture:prisma:Modulo",
+                "id": "all",
+                "key": [
+                  "sigla"
+                ],
+                "reason": "Univocità osservata nel solo lotto corrente.",
+                "scope": "LOT",
+                "when": []
+              }
+            ],
+            "leaves": [
+              {
+                "accessReason": "Scheda tecnica pubblica senza dati personali.",
+                "action": "INCLUDE",
+                "alternatives": [],
+                "dataAccessLabel": "OPEN",
+                "dependsOn": [],
+                "evidenceRefs": [
+                  "file"
+                ],
+                "field": "sigla",
+                "reader": "IDENTITY",
+                "reason": "Il tracciato indica sigla per record.",
+                "target": {
+                  "direction": "FORWARD",
+                  "node": "record",
+                  "propertyIri": "urn:fixture:prisma:sigla",
+                  "role": "IDENTITY"
+                },
+                "verdict": "FIT"
+              },
+              {
+                "accessReason": "Scheda tecnica pubblica senza dati personali.",
+                "action": "EXCLUDE",
+                "alternatives": [],
+                "dataAccessLabel": "OPEN",
+                "dependsOn": [],
+                "evidenceRefs": [
+                  "file"
+                ],
+                "field": "titolo",
+                "reason": "Vocabolario da verificare.",
+                "verdict": "ABSTAIN"
+              }
+            ],
+            "nodes": [],
+            "roots": {
+              "dataset": "urn:ns:dcat:Dataset",
+              "record": "urn:fixture:prisma:Modulo"
+            },
+            "valueMaps": []
+          },
+          "revision": 1,
+          "source": {
+            "mode": "CSV",
+            "observed": {
+              "columns": {
+                "sigla": {
+                  "distinctCount": 2,
+                  "nullCount": 0
+                },
+                "titolo": {
+                  "distinctCount": 2,
+                  "nullCount": 0
+                }
+              },
+              "rowCount": 2
+            },
+            "projection": {
+              "columns": {
+                "sigla": {
+                  "nullable": false,
+                  "type": "string"
+                },
+                "titolo": {
+                  "nullable": false,
+                  "type": "string"
+                }
+              },
+              "delimiter": ";",
+              "encoding": "UTF-8",
+              "header": [
+                "sigla",
+                "titolo"
+              ],
+              "quote": "\""
+            },
+            "schemaHash": "sha256:d2661e842880c0189eba486270263f5c3c6e30a76c9c22a40fb315ee10d30439",
+            "schemaVersion": "prisma-projection-1",
+            "sourceId": "prisma-csv",
+            "unitProfileRef": {
+              "profileId": "618219ff-8a6f-5e44-bb7b-495d40297959",
+              "profileVersion": 1,
+              "schemaHash": "sha256:d2661e842880c0189eba486270263f5c3c6e30a76c9c22a40fb315ee10d30439",
+              "unitRef": "table:0"
+            }
+          },
+          "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5"
+        },
+        "expectedVersion": 1,
+        "commandKey": "10000000-0000-4000-8000-000000000005"
+      },
+      "requestHash": "9af09b0d3b71f2d7603cb2d4a668680c1fea0006ec2f7ba36c74b9ba93e86741",
+      "assessment": {
+        "expectedVersion": 2,
+        "state": "PASS",
+        "version": 3
+      },
+      "prepare": {
+        "expectedVersion": 3,
+        "state": "IN_REVIEW",
+        "version": 4
+      },
+      "review": {
+        "expectedVersion": 4,
+        "state": "CHANGES_REQUESTED",
+        "version": 5,
+        "source": "ths:review:10000000-0000-4000-8000-000000000008",
+        "reviewFeedback": [
+          {
+            "section": "IDENTITY",
+            "target": "all",
+            "comment": "Precisare se la chiave è stabile tra lotti."
           }
         ]
       }

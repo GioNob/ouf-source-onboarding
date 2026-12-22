@@ -143,6 +143,32 @@ class RowCsvPersistenceTest {
     });
   }
 
+  @Test @Tag("beforePin") void rejectedCodelistDoesNotBindFirstAnalysis() throws Exception {
+    when(semantic.codesEnabled()).thenReturn(true);
+    var opened=csv.open(user,open,UUID.randomUUID().toString());
+    id=(String)opened.get("sourceId");
+    scope=new RowModelArchive.Scope((UUID)opened.get("onboardingVersionId"),UUID.randomUUID());
+    source=RowCsv.source(id,open.get("unitProfileRef"),"projection-1",";",
+        vector.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    var input=proposal(0);
+    var exchange=parse(Files.readAllBytes(Path.of("contracts/ouf.codelist-exchange.v1/vectors.json")));
+    ObjectNode leaf=exchange.at("/PROPOSE/request/body/Arguments/basis/plan/leaves/1").deepCopy();
+    leaf.withObject("/codelist").put("field","sigla");
+    ((com.fasterxml.jackson.databind.node.ArrayNode)input.at("/basis/plan/leaves")).set(1,leaf);
+    assertThatThrownBy(()->csv.propose(()->user,scope,1,input)).hasMessage("CODELIST_PIN");
+    for (String table:List.of("row_csv_binding","csv_revision","codelist_preliminary"))
+      assertThat(db.sql("select count(*) from ouf_onboarding."+table+" where practice_id=:p")
+          .param("p",scope.practiceRef()).query(Integer.class).single()).isZero();
+
+    scope=new RowModelArchive.Scope(scope.practiceRef(),UUID.randomUUID());
+    var corrected=proposal(0).put("batchId","b".repeat(64)).put("commandKey",UUID.randomUUID().toString());
+    when(semantic.assessCsv(eq(tenant),any(),any()))
+        .thenThrow(new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(60)));
+    csv.propose(()->user,scope,1,corrected);
+    assertThat(db.sql("select analysis_id from ouf_onboarding.row_csv_binding where practice_id=:p")
+        .param("p",scope.practiceRef()).query(UUID.class).single()).isEqualTo(scope.analysisId());
+  }
+
   private ObjectNode proposal(int round) {
     ObjectNode command=vector.at("/rounds/"+round+"/proposal").deepCopy();
     command.put("practiceRef",scope.practiceRef().toString()).put("analysisId",scope.analysisId().toString());

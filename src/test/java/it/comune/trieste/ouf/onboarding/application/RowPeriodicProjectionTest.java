@@ -425,8 +425,37 @@ class RowPeriodicProjectionTest {
           values(:pub,:t,:s,:scope,:bindingHash,:bare,:old,:digest)
           """).params(params).param("bindingHash",binding).param("scope",hash(old.get("scope")).substring(7))
           .param("bare",canonical(bare)).param("old",canonical(old)).param("digest",hash(old)).update();
+      var incident=UUID.randomUUID();
+      var recovery=Map.of("tenant",key.tenant(),"id",incident,"oldKey","PREFLIGHT:"+hash(old),
+          "newKey","PREFLIGHT:"+hash(bare),"binding","row-periodic:ONBOARDING");
+      db.sql("""
+          insert into ouf_onboarding.api_fetch_recovery
+            (tenant_id,binding_ref,resource_key,deadline,retry_at,incident_id,generation,attempts,last_code)
+          values(:tenant,:binding,:oldKey,now()+interval '1 day',now()+interval '48 hours',:id,2,7,'SOURCE_UNAVAILABLE')
+          """).params(recovery).update();
+      db.sql("""
+          insert into ouf_onboarding.api_fetch_incident(incident_id,tenant_id,binding_ref,resource_key,resolved_at)
+          values(:id,:tenant,:binding,:oldKey,null),(gen_random_uuid(),:tenant,:binding,:oldKey,now())
+          """).params(recovery).update();
+      db.sql("""
+          insert into ouf_onboarding.api_fetch_session
+          values(:id,1,now()-interval '2 days',now()-interval '1 day',128,86400,12,null,null,null,'EXHAUSTED')
+          """).params(recovery).update();
       db.sql("insert into ouf_onboarding.row_periodic_ack(preflight_hash) values(:digest)").param("digest",hash(old)).update();
       Flyway.configure().dataSource(ds).schemas("ouf_onboarding").target("87").load().migrate();
+      var restarted=new SourceApiRecovery(db,tx,null);
+      assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,()->
+          restarted.fetch(key.tenant(),"row-periodic:ONBOARDING","PREFLIGHT:"+hash(bare),()->fail("early probe")));
+      assertEquals(2,db.sql("""
+          select count(*) from ouf_onboarding.api_fetch_incident
+          where tenant_id=:tenant and binding_ref=:binding and resource_key=:newKey
+          """).params(recovery).query(Integer.class).single());
+      assertTrue(db.sql("""
+          select exists(select from ouf_onboarding.api_fetch_recovery r
+            join ouf_onboarding.api_fetch_session s using(incident_id)
+            where incident_id=:id and r.resource_key=:newKey and r.attempts=7 and r.generation=2
+              and s.generation=1 and s.attempts=12 and retry_at>now()+interval '47 hours')
+          """).params(recovery).query(Boolean.class).single());
       assertThrows(IllegalArgumentException.class,()->journal.read(key.tenant(),key.source(),pub));
       try (var pool=Executors.newFixedThreadPool(2)) {
         Callable<RowPeriodicPreflight.Frozen> renew=()->journal.deliver(key.tenant(),pub,bare,claim);

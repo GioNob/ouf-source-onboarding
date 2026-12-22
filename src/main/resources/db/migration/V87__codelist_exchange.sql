@@ -38,7 +38,27 @@ create trigger row_preflight_issue_immutable before update or delete on ouf_onbo
 alter table ouf_onboarding.row_periodic_ack
   drop constraint row_periodic_ack_preflight_hash_fkey,
   add foreign key(preflight_hash) references ouf_onboarding.row_periodic_preflight_issue(preflight_hash);
+-- V86 reserved PREFLIGHT:H(P). P already contains H(candidate), even after expiry.
+-- Keep incident identities (and therefore sessions), fences and all deadlines intact.
+update ouf_onboarding.api_fetch_recovery r
+   set resource_key='PREFLIGHT:'||(p.facts::jsonb->>'candidateHash')
+  from ouf_onboarding.row_periodic_preflight p
+ where r.tenant_id=p.tenant_id and r.binding_ref='row-periodic:ONBOARDING'
+   and r.resource_key='PREFLIGHT:'||p.preflight_hash;
+update ouf_onboarding.api_fetch_incident i
+   set resource_key='PREFLIGHT:'||(p.facts::jsonb->>'candidateHash')
+  from ouf_onboarding.row_periodic_preflight p
+ where i.tenant_id=p.tenant_id and i.binding_ref='row-periodic:ONBOARDING'
+   and i.resource_key='PREFLIGHT:'||p.preflight_hash;
+
 alter table ouf_onboarding.row_periodic_preflight drop column facts, drop column preflight_hash;
+
+-- Temporary authority for Semantic's pin read. Only a saved revision binds the practice.
+create table ouf_onboarding.csv_pending_verification (
+  practice_id uuid primary key references ouf_onboarding.csv_practice,
+  draft_version integer not null, batch_id text not null, analysis_id uuid not null,
+  token uuid not null, expires_at timestamptz not null
+);
 
 -- Keep the predecessor's entire profile projection structural, including samples.
 create table ouf_onboarding.codelist_profile_values (
