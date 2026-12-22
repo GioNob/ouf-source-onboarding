@@ -1151,7 +1151,7 @@
     if(csv) $('title').textContent='Esamina la proposta di caricamento' +
       (csvCard?.reviewSnapshot?.file?.fileName ? ' · '+csvCard.reviewSnapshot.file.fileName : '');
     const zero=items.some(noPublicColumns);
-    $('zeroPublic').hidden=!zero;
+    $('zeroPublic').className=zero ? 'warnings' : ''; $('zeroPublic').hidden=!zero;
     $('zeroPublic').textContent=zero ? zeroMessage : '';
     if (zero) $('approve').setAttribute('aria-describedby','zeroPublic');
     else $('approve').removeAttribute?.('aria-describedby');
