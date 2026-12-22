@@ -11,7 +11,12 @@
     409: 'I dati sono stati sostituiti nel frattempo. Riapri la pratica per vedere quelli aggiornati.',
     503: 'Il servizio non è disponibile. Riprova più tardi.'
   };
-  let cursor, columns, count;
+  let cursor, identity, verified;
+  function retry() {
+    byId('status').textContent = 'Non è stato possibile caricare la pagina completa. Riprova tra poco.';
+    more.textContent = 'Riprova';
+    more.hidden = false;
+  }
   function stop(status) {
     rows.replaceChildren();
     head.replaceChildren();
@@ -27,21 +32,28 @@
       const query = new URLSearchParams({practice});
       if (cursor) query.set('cursor', cursor);
       const response = await ThsSession.fetch('api/rows?' + query, {cache:'no-store', redirect:'error'});
-      if (!response.ok) return stop(response.status);
+      if (!response.ok) return response.status >= 500 ? retry() : stop(response.status);
       const data = await response.json();
       if (!data.columns.length || !data.count) return stop(404);
+      if (!data.identity || data.verified.length !== data.columns.length) return retry();
+      if (cursor && identity !== data.identity) return stop(409);
       if (!cursor) {
-        columns = data.columns;
-        count = data.count;
+        identity = data.identity;
+        verified = [...data.verified];
         document.title = byId('title').textContent = 'I tuoi dati pubblicati · ' + data.name;
-        for (const label of columns) {
+        for (const label of data.columns) {
           const th = document.createElement('th');
           th.scope = 'col';
           th.textContent = label;
           head.append(th);
         }
-      } else if (count !== data.count || JSON.stringify(columns) !== JSON.stringify(data.columns)) {
-        return stop(409);
+      } else {
+        data.columns.forEach((label, i) => {
+          if (!verified[i] && data.verified[i]) {
+            head.children[i].textContent = label;
+            verified[i] = true;
+          }
+        });
       }
       for (const row of data.rows) {
         const tr = document.createElement('tr');
@@ -54,9 +66,10 @@
       }
       cursor = data.nextCursor;
       byId('grid').hidden = false;
+      more.textContent = 'Mostra altre righe';
       more.hidden = !cursor;
-      byId('status').textContent = 'Righe mostrate ' + rows.children.length + ' di ' + count;
-    } catch { stop(503); }
+      byId('status').textContent = 'Righe mostrate ' + rows.children.length + ' di ' + data.count;
+    } catch { retry(); }
     finally { more.disabled = false; }
   }
   more.onclick = load;

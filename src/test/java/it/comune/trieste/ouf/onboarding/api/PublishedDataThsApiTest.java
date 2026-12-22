@@ -42,6 +42,7 @@ class PublishedDataThsApiTest {
     var sent=new AtomicReference<byte[]>();
     var auth=new AtomicReference<String>();
     var status=new AtomicInteger(200);
+    var replacement=new AtomicReference<String>();
     gateway.createContext("/api/udp/v1/objects/published",exchange->{
       sent.set(exchange.getRequestBody().readAllBytes());
       auth.set(exchange.getRequestMethod()+" "+exchange.getRequestHeaders().getFirst("Authorization"));
@@ -50,7 +51,7 @@ class PublishedDataThsApiTest {
            "columns":[{"propertyIri":"a"},{"propertyIri":"b"}],"nextCursor":null,
            "items":[{"id":"00000000-0000-4000-8000-000000000001","values":{"a":"<b>","b":["=1",false],"x":"secret"}}]}
           """ : "private diagnostics";
-      byte[] bytes=body.getBytes(StandardCharsets.UTF_8);
+      byte[] bytes=Objects.requireNonNullElse(replacement.get(),body).getBytes(StandardCharsets.UTF_8);
       exchange.getResponseHeaders().set("Retry-After","81");
       exchange.sendResponseHeaders(status.get(),bytes.length);
       try (var stream=exchange.getResponseBody()) { stream.write(bytes); }
@@ -76,16 +77,51 @@ class PublishedDataThsApiTest {
       when(terms.verify(any(),eq("Bearer human"))).thenAnswer(call->{
         call.<ObjectNode>getArgument(0).putObject("verifiedTerms").putObject("a").put("labelIt","Titolo");
         return true;
-      });
+      }).thenReturn(false);
       var response=api.rows(request);
       assertThat(auth.get()).isEqualTo("POST Bearer human");
       assertThat(json.readTree(sent.get())).isEqualTo(json.createObjectNode().put("sourceId","saved")
           .put("practiceRef",practice.toString()).put("publicationRef","pub").put("canonicalType","kind")
           .put("pageSize",50).put("cursor","a&b"));
       assertThat(response.getHeaders().getCacheControl()).isEqualTo("no-store");
-      assertThat(json.readTree(json.writeValueAsBytes(response.getBody()))).isEqualTo(json.readTree("""
-          {"name":"File","columns":["Titolo","B"],"count":1,"rows":[["<b>",["=1","false"]]],"nextCursor":null}
-          """));
+      String page="""
+          {"contract":"ouf.published-data.v1","publicationRef":"pub","visibleHash":"hash","count":3,
+           "columns":[{"propertyIri":"a"},{"propertyIri":"b"}],"nextCursor":"more","items":[{"values":{"a":"C"}}]}
+          """;
+      org.junit.jupiter.api.Assertions.assertAll(
+          ()->{
+            var first=(ObjectNode)response.getBody();
+            String identity=first.path("identity").asText();
+            assertThat(identity).isNotBlank();
+            assertThat(json.readTree(first.deepCopy().without("identity").toString())).isEqualTo(json.readTree("""
+                {"name":"File","columns":["Titolo","B"],"verified":[true,false],"count":1,"rows":[["<b>",["=1","false"]]],"nextCursor":null}
+                """));
+            replacement.set(page);
+            var fallback=(ObjectNode)api.rows(request).getBody();
+            assertThat(fallback.path("identity").asText()).isEqualTo(identity);
+            assertThat(fallback.path("columns")).isEqualTo(json.readTree("[\"A\",\"B\"]"));
+            assertThat(fallback.path("verified")).isEqualTo(json.readTree("[false,false]"));
+            assertThat(fallback.path("nextCursor").asText()).isEqualTo("more");
+            for (String changed:List.of(page.replace("\"hash\"","\"new\""),
+                page.replace("\"a\"","\"tmp\"").replace("\"b\"","\"a\"").replace("\"tmp\"","\"b\""),
+                page.replace("\"b\"","\"x\""))) {
+              replacement.set(changed);
+              assertThat(((ObjectNode)api.rows(request).getBody()).path("identity").asText()).isNotEqualTo(identity);
+            }
+          },
+          ()->{
+            int limit=4*1024*1024;
+            String full=page+" ".repeat(limit-page.getBytes(StandardCharsets.UTF_8).length);
+            replacement.set(full);
+            assertThat(api.rows(request).getStatusCode().value()).isEqualTo(200);
+            for (String invalid:List.of("",page.substring(0,page.length()-2),full+" ")) {
+              replacement.set(invalid);
+              var error=api.rows(request);
+              assertThat(error.getStatusCode().value()).isEqualTo(503);
+              assertThat(error.getHeaders().getFirst("Retry-After")).isNotBlank();
+            }
+          });
+      replacement.set(null);
       for (int code:List.of(400,401,403,404,409,503)) {
         status.set(code);
         var error=api.rows(request);
