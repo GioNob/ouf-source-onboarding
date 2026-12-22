@@ -59,7 +59,7 @@ public class SourceApiRecovery {
           select incident_id from ouf_onboarding.api_fetch_recovery
           where tenant_id=:tenant and binding_ref=:binding and paused
             and (last_code in ('SOURCE_UNAVAILABLE','SOURCE_RATE_LIMITED')
-              or (:readers and last_code='CATALOG_UNAVAILABLE')) and retry_at<=clock_timestamp()
+              or (:readers and (last_code='CATALOG_UNAVAILABLE' or last_code is null))) and retry_at<=clock_timestamp()
           order by retry_at,incident_id limit 32 for update skip locked
         )
         update ouf_onboarding.api_fetch_recovery r set retry_at=clock_timestamp()+
@@ -68,7 +68,9 @@ public class SourceApiRecovery {
         """)
         .param("readers",readers).param("tenant",tenant).param("binding",binding).param("f",UUID.randomUUID()).query().listOfRows();
     for (var row:due) {
-      long epoch=ready.applyAsLong((String)row.get("resource_key"),(String)row.get("last_code"));
+      // A crash before settlement leaves no response code. Supply the HEAD cause only for the probe.
+      String cause=(String)row.get("last_code");
+      long epoch=ready.applyAsLong((String)row.get("resource_key"),cause==null?"SOURCE_UNAVAILABLE":cause);
       if (epoch<=0 || !readers && epoch<=(long)row.get("ready_epoch")) continue;
       // D-174 requires a fresh successful probe, even if the dependency did not restart.
       db.sql("update "+TABLE+" set generation=generation+1,started_at=clock_timestamp(),"+

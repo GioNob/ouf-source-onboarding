@@ -2279,6 +2279,100 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->csv.source(mcp(),()->user,profile,1)).hasMessage("CSV_TYPED_NOT_NEGOTIATED");
   }
 
+  // Only the immutable presence of the proof matters to the two queues.
+  private void markReaderPractice() {
+    db.sql("""
+        insert into ouf_onboarding.csv_reader_proofs(practice_id,contract,full_document,full_hash,transport,proof_hash)
+        values(:p,:c,'{}',:h,'{}',:h)
+        """).param("p",scope.practiceRef()).param("c",RowCsvReaderProofs.CONTRACT).param("h",hash(JSON.createObjectNode())).update();
+  }
+
+  @Test void predecessorCannotDuplicateTheReaderBudget() {
+    markReaderPractice();
+    var p=scope.practiceRef();
+    var work=recovery.enqueue(tenant,p,1);
+    String legacy="""
+        insert into ouf_onboarding.api_fetch_recovery(tenant_id,binding_ref,resource_key,deadline,retry_at)
+        values(:t,'csv-assessment-v1',:r,clock_timestamp()+interval '24 hours',clock_timestamp())
+        on conflict do nothing
+        """;
+    assertThat(db.sql(legacy).param("t",tenant).param("r",p+":1").update()).isZero();
+    assertThat(db.sql("select * from ouf_onboarding.api_fetch_recovery where tenant_id=:t and resource_key=:r")
+        .param("t",tenant).param("r",p+":1").query().singleRow())
+        .containsEntry("incident_id",work.lease().id()).containsEntry("attempts",1).containsEntry("fence",work.lease().fence());
+    recovery.received(tenant,p,1);
+    // A predecessor may already have selected the revision before the receipt committed.
+    assertThat(db.sql(legacy).param("t",tenant).param("r",p+":1").update()).isZero();
+  }
+
+  @Test void predecessorSkipsReaderAndClaimsLegacyOnNextPoll() {
+    duplicateTimeoutTwoRevisionsAndLateCallback();
+    approveAgain("SAME");
+    markReaderPractice();
+    var legacy=other();
+    db.sql("""
+        update ouf_onboarding.csv_execution set next_at=clock_timestamp()-
+          case when practice_id=:p then interval '2 hours' else interval '1 hour' end
+        where practice_id in (:p,:l)
+        """).param("p",scope.practiceRef()).param("l",legacy).update();
+    String poll="""
+        with pending as (
+          select x.practice_id from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
+          where p.tenant_id=:t and incident is null and phase='APPROVED' and next_at<=clock_timestamp()
+            and (lease_until is null or lease_until<=clock_timestamp())
+          order by next_at,x.practice_id limit 1 for update of x skip locked
+        )
+        update ouf_onboarding.csv_execution x set fence=gen_random_uuid(),attempts=least(128,attempts+1),
+          lease_until=clock_timestamp()+interval '90 seconds'
+        from pending k where k.practice_id=x.practice_id returning x.practice_id
+        """;
+    assertThat(db.sql(poll).param("t",tenant).query(UUID.class).optional()).isEmpty();
+    assertThat(db.sql(poll).param("t",tenant).query(UUID.class).single()).isEqualTo(legacy);
+    assertThat(db.sql("""
+        select next_at>clock_timestamp() and attempts=0 and fence is null and lease_until is null
+        from ouf_onboarding.csv_execution where practice_id=:p
+        """).param("p",scope.practiceRef()).query(Boolean.class).single()).isTrue();
+    dueNow();
+    assertThat(db.sql("""
+        update ouf_onboarding.csv_execution set reader_claim=gen_random_uuid(),fence=gen_random_uuid(),
+          lease_until=clock_timestamp()+interval '90 seconds' where practice_id=:p
+        """).param("p",scope.practiceRef()).update()).isOne();
+  }
+
+  @Test void interruptedReaderResumesAfterAnExpiredLeaseAndPositiveProbe() {
+    markReaderPractice();
+    var first=recovery.enqueue(tenant,scope.practiceRef(),1);
+    var id=first.lease().id();
+    String match=" where incident_id=:i";
+    db.sql("""
+        update ouf_onboarding.api_fetch_recovery set started_at=started_at-interval '25 hours',
+          deadline=deadline-interval '25 hours',retry_at=retry_at-interval '25 hours'
+        """+match).param("i",id).update();
+    var restarted=new SourceApiRecovery(db,transactions,grants);
+    org.springframework.test.util.ReflectionTestUtils.setField(restarted,"typedEnabled",true);
+    assertThat(restarted.nextAssessment(tenant)).isNull();
+    assertThat(db.sql("select paused and last_code is null and retry_at>clock_timestamp() from ouf_onboarding.api_fetch_recovery"+match)
+        .param("i",id).query(Boolean.class).single()).isTrue();
+    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp()"+match;
+    db.sql(due).param("i",id).update();
+    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause)->0);
+    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause)->1);
+    assertThat(restarted.nextAssessment(tenant)).isNull();
+    db.sql(due).param("i",id).update();
+    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause)->{
+      assertThat(cause).isEqualTo("SOURCE_UNAVAILABLE");
+      return 1;
+    });
+    var next=restarted.nextAssessment(tenant);
+    assertThat(next.lease().id()).isEqualTo(id);
+    assertThat(next.lease().generation()).isEqualTo(2);
+    assertThat(db.sql("select attempts from ouf_onboarding.api_fetch_session"+match+" and outcome='EXHAUSTED'")
+        .param("i",id).query(Integer.class).single()).isOne();
+    restarted.settle(first,null,false);
+    restarted.beforeDispatch(next.lease());
+    restarted.received(tenant,scope.practiceRef(),1);
+  }
+
   @Test @Tag("beforePin") void typedBudgetRequiresPositiveProbeOfTheSameDependency() {
     var binding=SourceApiRecovery.CATALOG;
     assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->{
