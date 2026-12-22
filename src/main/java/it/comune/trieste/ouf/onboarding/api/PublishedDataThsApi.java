@@ -10,6 +10,8 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,7 +24,7 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/trusted-human/published-data")
 @ConditionalOnProperty(name={"ouf.onboarding.published-data.enabled","ouf.authorization.ths.enabled"},havingValue="true")
 public class PublishedDataThsApi {
-  private static final int PAGE_SIZE=50, MAX_CURSOR=4096, MAX_BYTES=16*1024*1024;
+  private static final int PAGE_SIZE=50, MAX_CURSOR=4096, MAX_BYTES=4*1024*1024;
   private final RowCsvPractice csv;
   private final ReviewTermsReader terms;
   private final ObjectMapper json;
@@ -90,18 +92,20 @@ public class PublishedDataThsApi {
     } catch (InterruptedException stopped) {
       Thread.currentThread().interrupt();
       return error(503,"");
-    } catch (IOException | RuntimeException invalid) {
+    } catch (IOException | NoSuchAlgorithmException | RuntimeException invalid) {
       return error(503,"");
     }
   }
 
   // Only UDP's ordered column set can select labels or values for this response.
-  private ObjectNode project(RowCsvPractice.Published saved,JsonNode data,String authorization) {
+  private ObjectNode project(RowCsvPractice.Published saved,JsonNode data,String authorization)
+      throws IOException, NoSuchAlgorithmException {
     var count=data.path("count");
     var next=data.path("nextCursor");
     if (!"ouf.published-data.v1".equals(data.path("contract").textValue())
         || !saved.publicationRef().equals(data.path("publicationRef").textValue())
-        || data.path("visibleHash").asText("").isBlank() || !count.isIntegralNumber() || !count.canConvertToLong()
+        || !data.path("visibleHash").isTextual() || data.path("visibleHash").asText().isBlank()
+        || !count.isIntegralNumber() || !count.canConvertToLong()
         || !data.path("columns").isArray() || !data.path("items").isArray()
         || data.get("items").size()>PAGE_SIZE || count.longValue()<data.get("items").size()
         || !next.isNull() && (!next.isTextual() || next.asText().isBlank() || next.asText().length()>MAX_CURSOR))
@@ -112,13 +116,18 @@ public class PublishedDataThsApi {
     var out=json.createObjectNode().put("name",saved.name()).put("count",count.longValue());
     out.set("nextCursor",next);
     var columns=out.putArray("columns");
+    var verified=out.putArray("verified");
     var keys=new LinkedHashSet<String>();
     for (var column:data.get("columns")) {
       String iri=column.required("propertyIri").textValue();
       if (!keys.add(iri) || !saved.fields().containsKey(iri)) throw new IllegalArgumentException();
       String label=card.path("verifiedTerms").path(iri).path("labelIt").asText("");
       columns.add(label.isBlank()?saved.fields().get(iri):label);
+      verified.add(!label.isBlank());
     }
+    // Keep the generation and ordered property IRIs opaque to the browser.
+    byte[] identity=json.writeValueAsBytes(List.of(saved.publicationRef(),data.get("visibleHash").textValue(),keys));
+    out.put("identity",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(identity)));
     var rows=out.putArray("rows");
     for (var item:data.get("items")) {
       var values=item.required("values");

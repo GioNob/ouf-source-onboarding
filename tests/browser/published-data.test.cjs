@@ -14,8 +14,9 @@ function page(...responses) {
   async function fetch(url) {
     urls.push(String(url));
     const body = responses.shift();
-    return {ok: typeof body === 'object', status: Number(body), headers:new Map(),
-      clone: () => ({json: async () => ({code:'THS_SESSION_EXPIRED'})}), json: async () => body};
+    return {ok: typeof body !== 'number', status: typeof body === 'number' ? body : 200, headers:new Map(),
+      clone: () => ({json: async () => ({code:'THS_SESSION_EXPIRED'})}),
+      json: async () => typeof body === 'string' ? JSON.parse(body) : body};
   }
   document.body = {prepend(notice) { nodes.notice=notice; }};
   document.querySelector = () => document.getElementById('main');
@@ -26,7 +27,7 @@ function page(...responses) {
 const ready = () => new Promise(resolve => setImmediate(resolve));
 test('solo testo, anche per intestazioni, formule ed elenchi, cursore opaco', async () => {
   const html = '<img src=x onerror=alert(1)>', formula = '=1+2', long = 'a'.repeat(1000000);
-  const body = {name: html, count: 2, columns: [html,'B'], rows: [[html,[formula,long]]], nextCursor: 'a&b'};
+  const body = {name: html, identity:'id', verified:[true,false], count: 2, columns: [html,'B'], rows: [[html,[formula,long]]], nextCursor: 'a&b'};
   const {nodes,urls} = page(body, {...body,nextCursor:null});
   await ready();
   assert.equal(nodes.title.textContent.includes(html),true);
@@ -40,9 +41,9 @@ test('solo testo, anche per intestazioni, formule ed elenchi, cursore opaco', as
   assert.equal(nodes.more.hidden,true);
 });
 for (const [status,message] of [[400,/richiesta/i],[401,/sessione scaduta/i],[403,/permesso/i],
-    [404,/leggibile/i],[409,/sostituiti/i],[503,/riprova/i]]) {
+    [404,/leggibile/i],[409,/sostituiti/i]]) {
   test('errore italiano '+status+' e rimozione righe precedenti', async () => {
-    const {nodes} = page({name:'A', count:2, columns:['B'], rows:[['C']], nextCursor:'d'}, status);
+    const {nodes} = page(first, status);
     await ready();
     await nodes.more.onclick();
     assert.match(nodes.status.textContent,message);
@@ -54,6 +55,48 @@ for (const [status,message] of [[400,/richiesta/i],[401,/sessione scaduta/i],[40
     assert.equal(nodes.more.hidden,true);
   });
 }
+const first = {name:'A', identity:'id', count:3, columns:['Via','N'], verified:[true,false],
+  rows:[['Roma','1']], nextCursor:'d'};
+test('ripiego e miglioramento per singola colonna su pagine corte', async () => {
+  const {nodes} = page({...first, count:2}, {...first, columns:['V','Numero'], verified:[false,true], nextCursor:'e'},
+    {...first, nextCursor:null});
+  await ready();
+  await nodes.more.onclick();
+  assert.equal(nodes.rows.children.length,2);
+  assert.equal(nodes.status.textContent,'Righe mostrate 2 di 3');
+  assert.equal(nodes.more.hidden,false);
+  await nodes.more.onclick();
+  assert.deepEqual(nodes.head.children.map(th=>th.textContent),['Via','Numero']);
+  assert.equal(nodes.more.hidden,true);
+  assert.equal(nodes.status.textContent,'Righe mostrate 3 di 3');
+});
+test('identità diversa anche con titoli uguali', async () => {
+  const {nodes} = page(first, {...first, identity:'new'});
+  await ready();
+  await nodes.more.onclick();
+  assert.match(nodes.status.textContent,/sostituiti/);
+  assert.equal(nodes.rows.children.length,0);
+});
+for (const failure of [503,'','{"rows":']) {
+  test('riprova sullo stesso cursore dopo risposta incompleta '+failure, async () => {
+    const {nodes,urls} = page(first, failure, {...first, nextCursor:'e'});
+    await ready();
+    await nodes.more.onclick();
+    assert.equal(nodes.rows.children.length,1);
+    assert.match(nodes.status.textContent,/riprova/i);
+    assert.equal(nodes.more.hidden,false);
+    await nodes.more.onclick();
+    assert.equal(urls[2],urls[1]);
+    assert.equal(nodes.status.textContent,'Righe mostrate 2 di 3');
+  });
+}
+test('riprova anche sulla prima pagina', async () => {
+  const {nodes} = page(503, first);
+  await ready();
+  assert.equal(nodes.more.hidden,false);
+  await nodes.more.onclick();
+  assert.equal(nodes.rows.children.length,1);
+});
 test('nessun dato leggibile', async () => {
   const {nodes} = page({name:'A', count:0, columns:[], rows:[], nextCursor:null});
   await ready();
