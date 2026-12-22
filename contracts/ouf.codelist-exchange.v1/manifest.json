@@ -1,10 +1,10 @@
 {
   "version": "ouf.codelist-exchange.v1",
   "files": {
-    "CONTRATTO.md": "sha256:dc049d98a9cb93469153bceb49dbc4904601ebd2ba1bd11a4adaa64b0d1531e8",
-    "exchange.schema.json": "sha256:b65efb8603c50808ad183c0bc02a8b972917ca68a90e445d232ea379783a8ab7",
-    "routes.json": "sha256:60dfc32f060158331156fecedbdeaf00bbb4771c09719a51764c37b71c99eaca",
-    "vectors.json": "sha256:18b76a65756262bdf99eb7ab54d7ee4aba3e80ac305032612dff249c3f7e2349",
-    "verify.mjs": "sha256:584e23de5dc23ce4671747def486846412c9c90f537046c71cc99498e55843e4"
+    "CONTRATTO.md": "sha256:dbcc68320766b8054f7d56f12e9139bb704be21d5a297a913ebc242b78cc1006",
+    "exchange.schema.json": "sha256:c41972618edad854df6d1819fb622380d0c4ca73329e1c886654a197fd812128",
+    "routes.json": "sha256:47dac98b98f7d369634970e0eb6a641eec577c81c8969f494f31b2888b543034",
+    "vectors.json": "sha256:775441c3bc333ca4f51f9fa6d481e6e40998b747518f042bae7e7b62eca2e068",
+    "verify.mjs": "sha256:e387800de273d2b7c8374b3a9a533430ac2c982f1df1701b3689bd21560d14e9"
   }
 }

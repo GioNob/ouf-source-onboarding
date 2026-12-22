@@ -22,6 +22,18 @@ const { routes, transient, permanent } = load('routes.json');
 const cases = load('vectors.json');
 const request = name => cases[name].request.body;
 const response = name => cases[name].response.body;
+const readerKeys=['practiceRef','batchId','analysisId','expectedRevision'];
+const readerContext=x=>Object.fromEntries(readerKeys.filter(k=>Object.hasOwn(x,k)).map(k=>[k,x[k]]));
+function checkReaders(message,pin,evidence) {
+  const expected=pin.readerProofs ? readerContext(request('PROPOSE_MIXED').Arguments) : {};
+  assert.deepEqual(readerContext(message),expected);
+  if (pin.readerProofs) {
+    assert.equal(expected.practiceRef,pin.practiceRef);
+    assert.equal(expected.practiceRef,evidence.practiceRef);
+    assert.equal(expected.analysisId,evidence.analysisId);
+    assert.equal(evidence.basis,'CSV_FILE');
+  }
+}
 const checked = request('CHECK_I'), mapping = checked.mapping;
 const published = mapping.include.find(leaf=>leaf.codelist).codelist;
 const verified = response('VERIFY_FINAL');
@@ -85,7 +97,10 @@ function check(name,{request:q,response:s,history}) {
   const headers = {};
   if (r.method === 'GET') {
     assert.equal(a,null);
-    checkBody(r.request,q.query,256);
+    const extended=Object.hasOwn(q.query,'practiceRef');
+    assert.deepEqual(Object.keys(q.query),['profileId','profileVersion',...(extended?readerKeys:[])]);
+    assert(Buffer.byteLength(new URLSearchParams(q.query).toString()) <= (extended?270:256));
+    assert(matches(schema.$defs[r.request],q.query),r.request);
   }
   else {
     assert(!q.query);
@@ -133,7 +148,27 @@ function check(name,{request:q,response:s,history}) {
     responseHeaders['OUF-Ready-Epoch']=s.headers['OUF-Ready-Epoch'];
   }
   assert.deepEqual(s.headers,responseHeaders);
-  if (r.method==='GET') for (const k of Object.keys(q.query)) assert.equal(q.query[k],b.unitProfileRef[k]);
+  if (r.method==='GET') for (const k of ['profileId','profileVersion']) assert.equal(q.query[k],b.unitProfileRef[k]);
+  if (name==='PROPOSE_MIXED') {
+    const args=a.Arguments, basis=args.basis, verify=request('VERIFY_MIXED'), pin=response('PIN_CSV_MIXED');
+    assert.deepEqual(readerContext(args),readerContext(verify));
+    assert.equal(args.analysisId,basis.analysisId);
+    assert.equal(args.practiceRef,b.practiceRef);
+    assert.equal(b.version,args.expectedVersion+1);
+    assert.equal(basis.revision,verify.evidence.revision);
+    assert.equal(basis.tenant,pin.tenant);
+    assert.deepEqual(basis.catalog,pin.catalog);
+    assert.equal(basis.source.sourceId,pin.sourceId);
+    assert.equal(basis.source.schemaHash,verify.evidence.schemaHash);
+    assert.equal(basis.source.observed.rowCount,pin.readerProofs.rowCount);
+    assert.deepEqual(basis.source.unitProfileRef,pin.unitProfileRef);
+    assert.equal(digest(history.csv),pin.fileHash);
+    assert.deepEqual(basis.plan.leaves.find(l=>l.codelist).codelist,verify.proposal);
+    const column=basis.plan.leaves.find(l=>l.reader==='INTEGER_V1');
+    const ordinal=basis.source.projection.header.indexOf(column.field);
+    assert.equal(basis.evidence.find(x=>x.id==='reader-'+ordinal).detail,pin.readerProofs.columns[ordinal].columnHash);
+    assert.equal(basis.evidence.find(x=>x.id==='csv-typed-v1').detail,pin.typedColumns.proofHash);
+  }
   if (name==='OPEN') {
     const pin=response('PIN_CSV');
     for (const k of ['sourceId','profileHash']) assert.equal(b[k],pin[k]);
@@ -189,10 +224,17 @@ function check(name,{request:q,response:s,history}) {
       assert.deepEqual(b.verifiedCatalog,pin.catalog);
     }
   }
-  if (name==='PIN_API' || name==='PIN_CSV') {
+  if (name==='PIN_API' || name==='PIN_CSV' || name==='PIN_CSV_MIXED') {
     const release=response(name==='PIN_API'?'CATALOG':'CATALOG_CSV');
     for (const k of ['generation','catalog','extensions']) assert.deepEqual(b[k],release[k]);
-    const evidence=name==='PIN_API'?cases.VERIFY.request.body.evidence:cases.VERIFY_FINAL.request.body.context;
+    const verify=request(name==='PIN_API'?'VERIFY':name==='PIN_CSV'?'VERIFY_FINAL':'VERIFY_MIXED');
+    const evidence=verify.evidence ?? verify.context;
+    checkReaders(q.query,b,evidence);
+    assert.deepEqual(readerContext(q.query),readerContext(verify));
+    if (b.readerProofs) {
+      assert.equal(hash(b.readerProofs),b.typedColumns.proofHash);
+      for (const k of ['profileHash','fileHash','unitProfileRef']) assert.deepEqual(b.readerProofs[k],b[k]);
+    }
     assert.equal(b.profileHash,evidence.profileHash);
     assert.equal(b.version,evidence.pinVersion);
     assert.deepEqual(b.evidenceHashes,[...new Set(b.evidenceHashes)].sort());
@@ -281,29 +323,43 @@ function check(name,{request:q,response:s,history}) {
     assert.equal(hash(b.concepts),m.pages[a.ordinal].hash);
     assert.equal(hash({...omit(m,'pages','order','indexHash'),concepts:b.concepts}),m.indexHash);
   }
-  if (name==='VERIFY_PAGE') {
+  const mixed=name.endsWith('_MIXED');
+  if (r.request==='chunk') {
+    checkReaders(a,response(mixed?'PIN_CSV_MIXED':'PIN_CSV'),a.context);
+    const final=request(mixed?'VERIFY_FINAL_MIXED':'VERIFY_FINAL');
+    assert.deepEqual(omit(a,'offset','observations','pageHash'),final);
     assert.equal(hash(omit(a,'pageHash')),a.pageHash);
     assert.equal(a.pageHash,b.pageHash);
     assert.equal(a.offset+a.observations.length,b.nextOffset);
   }
-  if (r.request==='verify' || name==='VERIFY_FINAL') {
-    const evidence=a.evidence ?? {...a.context,observations:cases.VERIFY_PAGE.request.body.observations};
+  if (r.request==='verify' || r.request==='finalize') {
+    const page=request(mixed?'VERIFY_PAGE_MIXED':'VERIFY_PAGE');
+    const evidence=a.evidence ?? {...a.context,observations:page.observations};
     counts(b.summary);
-    const pin=cases[a.evidence?'PIN_API':'PIN_CSV'].response.body;
+    const pin=response(mixed?'PIN_CSV_MIXED':a.evidence?'PIN_API':'PIN_CSV');
+    checkReaders(a,pin,evidence);
     const binding={evidenceHash:hash(evidence)};
     for (const key of ['node','field','dependsOn','validity']) binding[key]=a.proposal[key];
     if (a.proposal.match.descriptionField) binding.descriptionField=a.proposal.match.descriptionField;
     assert(pin.evidenceHashes.includes(hash(binding)));
     assert.equal(pin.generation,evidence.generation);
-    if (a.evidence) assert.deepEqual(evidence,response('FIRST_LOT').evidence);
-    else {
-      assert.deepEqual(a.context,request('VERIFY_PAGE').context);
-      assert.deepEqual(a.proposal,request('VERIFY_PAGE').proposal);
-      assert.equal(a.evidenceHash,request('VERIFY_PAGE').evidenceHash);
+    if (mixed) {
+      assert.equal(evidence.inputHash,pin.fileHash);
+      assert.equal(evidence.tenant,pin.tenant);
+      assert.equal(evidence.sourceId,pin.sourceId);
+      assert.deepEqual(a.proposal,request('VERIFY_MIXED').proposal);
+      assert.equal(evidence.evidenceRef,'urn:ouf:csv:'+hash(omit(evidence,'evidenceRef')).slice(7));
+      assert.deepEqual(evidence,request('VERIFY_MIXED').evidence);
+      assert.deepEqual(b,response('VERIFY_MIXED'));
+    } else if (a.evidence) assert.deepEqual(evidence,response('FIRST_LOT').evidence);
+    if (!a.evidence) {
+      assert.deepEqual(a,omit(page,'offset','observations','pageHash'));
+      assert.equal(a.observationCount,evidence.observations.length);
     }
     assert.equal(pin.catalog.hash,evidence.catalogHash);
     assert.equal(pin.profileHash,evidence.profileHash);
     assert.equal(pin.unitProfileRef.profileId,a.profileId);
+    assert.equal(pin.unitProfileRef.profileVersion,a.profileVersion);
     assert.equal(b.summary.rows.total,evidence.observations.reduce((n,x)=>n+x.frequency,0));
     assert.equal(b.summary.distinct.total,new Set(evidence.observations.filter(x=>x.original!==null).map(x=>canonical(x.original))).size);
     assert.equal(a.sourceId,evidence.sourceId);
@@ -381,6 +437,24 @@ function check(name,{request:q,response:s,history}) {
 }
 
 let negatives=0;
+// All non-empty strict subsets must fail the schema, even without an owner lookup.
+for (const name of ['VERIFY_MIXED','VERIFY_PAGE_MIXED','VERIFY_FINAL_MIXED','PIN_CSV_MIXED']) {
+  const q=cases[name].request;
+  const shape=schema.$defs[routes[name].request];
+  for (let mask=1;mask<15;mask++) {
+    const partial=omit(q.body ?? q.query,...readerKeys.filter((_,i)=>mask & (1<<i)));
+    assert(!matches(shape,partial),name);
+    negatives++;
+  }
+}
+const selectors=readerContext(request('VERIFY_MIXED'));
+assert(!matches(schema.$defs.verify,{...request('VERIFY'),...selectors}));
+assert(!matches(schema.$defs.selector,{...cases.PIN_API.request.query,...selectors}));
+assert.throws(()=>checkReaders(selectors,response('PIN_CSV'),request('VERIFY_FINAL').context),assert.AssertionError);
+const proposal=schema.$defs.propose.properties.Arguments;
+assert(!matches(proposal,{...request('PROPOSE').Arguments,expectedRevision:0}));
+assert(!matches(proposal,omit(request('PROPOSE_MIXED').Arguments,'expectedRevision')));
+negatives+=5;
 for (const [name,v] of Object.entries(cases)) {
   try {
     check(name,v);

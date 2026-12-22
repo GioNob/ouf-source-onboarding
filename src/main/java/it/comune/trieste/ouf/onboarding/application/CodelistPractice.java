@@ -162,13 +162,20 @@ final class CodelistPractice {
     return fields;
   }
 
-  static ArrayNode verify(ObjectNode basis,UUID practice,int pin,JsonNode generation,JsonNode columns,
-                          String observation,RowSemantic semantic,Runnable authority) {
-    return verify(basis,practice,pin,generation,columns,observation,semantic,authority,null);
+  record Readers(String batch,UUID analysis,Integer revision) {}
+
+  static ArrayNode verifyCsv(ObjectNode basis,UUID practice,int pin,JsonNode generation,JsonNode columns,
+      String observation,RowSemantic semantic,Runnable authority,Readers readers) {
+    return verify(basis,practice,pin,generation,Objects.requireNonNull(columns),observation,semantic,authority,null,readers);
   }
 
   static ArrayNode verify(ObjectNode basis,UUID practice,int pin,JsonNode generation,JsonNode columns,
       String observation,RowSemantic semantic,Runnable authority,CodelistFirstLot.Authority api) {
+    return verify(basis,practice,pin,generation,columns,observation,semantic,authority,api,null);
+  }
+
+  private static ArrayNode verify(ObjectNode basis,UUID practice,int pin,JsonNode generation,JsonNode columns,
+      String observation,RowSemantic semantic,Runnable authority,CodelistFirstLot.Authority api,Readers readers) {
     require(semantic.codesEnabled(),"ROW_COMPATIBILITY");
     var receipts=JSON.createArrayNode();
     var maps=(ArrayNode)basis.required("plan").required("valueMaps");
@@ -199,6 +206,12 @@ final class CodelistPractice {
       negotiate(request);
       request.set("sourceId",source.get("sourceId"));
       request.set("proposal",proposal);
+      if (readers!=null) {
+        request.set("practiceRef",context.required("practiceRef"));
+        request.set("analysisId",context.required("analysisId"));
+        request.put("batchId",readers.batch()).put("expectedRevision",readers.revision());
+        RowCsvReaderBinding.check(request,practice,readers.batch(),readers.analysis(),readers.revision());
+      }
       String tenant=basis.required("tenant").asText();
       String digest=hash(evidence);
       checkpoint.advance(evidence,digest,checkpoint.offset(),"VERIFYING");

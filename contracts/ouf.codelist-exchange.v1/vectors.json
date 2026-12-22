@@ -5886,5 +5886,1204 @@
         "set": "847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456"
       }
     ]
+  },
+  "PROPOSE_MIXED": {
+    "request": {
+      "method": "POST",
+      "path": "/api/internal/v2/onboarding/row-model/propose",
+      "scope": "ouf.managed-source.onboarding.review.prepare",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "GatewayBindingRef": "capability://ouf.managed-source.onboarding.review.prepare",
+        "CapabilityID": "ouf.managed-source.onboarding.review.prepare",
+        "Owner": "onboarding",
+        "OperationClass": "COMMAND",
+        "Arguments": {
+          "batchId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae522",
+          "practiceRef": "10000000-0000-4000-8000-000000000022",
+          "basis": {
+            "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae522",
+            "catalog": {
+              "hash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
+              "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+              "version": "prisma-2"
+            },
+            "contract": "ouf.row-model.v2",
+            "evidence": [
+              {
+                "detail": "sha256:bd77180096ec1b745b7cb8b5ef4a482078cbf538ac6480caf4113f5bf4efdcb0",
+                "id": "file",
+                "kind": "OBSERVED",
+                "ref": "table:0"
+              },
+              {
+                "id": "csv-typed-v1",
+                "kind": "DECLARED",
+                "ref": "ouf.csv-reader-proofs.v1",
+                "detail": "sha256:729bb14ba24bd6fc7488e1279ffea25241452cc360d38fd094fc169e0e71341d"
+              },
+              {
+                "id": "assessment-2",
+                "kind": "DECLARED",
+                "ref": "urn:ouf:test:assessment:2",
+                "detail": "sha256:76f6ca3e7a5ce23684e03c90b4c9e6eccc8ca1c10adf9f32fafe97ab27da029c"
+              },
+              {
+                "id": "reader-2",
+                "kind": "DECLARED",
+                "ref": "http://www.w3.org/2001/XMLSchema#int",
+                "detail": "sha256:9b0c52d11bcb843a7b5a5cc7d8d46de05f1882f79722ccc47d3de373e0c952f0"
+              }
+            ],
+            "plan": {
+              "grain": "Un modulo per record.",
+              "groups": [
+                {
+                  "action": "INCLUDE",
+                  "classIri": "urn:fixture:prisma:Modulo",
+                  "id": "all",
+                  "key": [
+                    "sigla"
+                  ],
+                  "reason": "Univocità osservata nel solo lotto corrente.",
+                  "scope": "LOT",
+                  "when": []
+                }
+              ],
+              "leaves": [
+                {
+                  "accessReason": "Scheda tecnica pubblica senza dati personali.",
+                  "action": "INCLUDE",
+                  "alternatives": [],
+                  "dataAccessLabel": "OPEN",
+                  "dependsOn": [],
+                  "evidenceRefs": [
+                    "file"
+                  ],
+                  "field": "sigla",
+                  "reader": "IDENTITY",
+                  "reason": "Il tracciato indica sigla per record.",
+                  "target": {
+                    "direction": "FORWARD",
+                    "node": "record",
+                    "propertyIri": "urn:fixture:prisma:sigla",
+                    "role": "IDENTITY"
+                  },
+                  "verdict": "FIT"
+                },
+                {
+                  "accessReason": "Scheda tecnica pubblica senza dati personali.",
+                  "action": "INCLUDE",
+                  "alternatives": [],
+                  "dataAccessLabel": "OPEN",
+                  "dependsOn": [],
+                  "evidenceRefs": [
+                    "file"
+                  ],
+                  "field": "titolo",
+                  "reader": "VALUE_MAP_V2",
+                  "reason": "Il tracciato indica titolo per record.",
+                  "target": {
+                    "direction": "FORWARD",
+                    "node": "record",
+                    "propertyIri": "urn:fixture:prisma:titolo",
+                    "role": "CONCEPT"
+                  },
+                  "verdict": "FIT",
+                  "codelist": {
+                    "contract": "ouf.codelist.proposal.v1",
+                    "field": "titolo",
+                    "propertyIri": "urn:fixture:prisma:titolo",
+                    "node": "record",
+                    "rangeIri": "urn:fixture:prisma:Tono",
+                    "schemeIri": "urn:ouf:test:s",
+                    "match": {
+                      "criterion": "NOTATION"
+                    },
+                    "normalization": {
+                      "spaces": "TRIM_ASCII",
+                      "case": "UPPER_ASCII",
+                      "leadingZeros": "PRESERVE"
+                    },
+                    "validity": {
+                      "clock": "OBSERVED_AT"
+                    },
+                    "dependsOn": []
+                  }
+                },
+                {
+                  "accessReason": "Scheda tecnica pubblica senza dati personali.",
+                  "action": "INCLUDE",
+                  "alternatives": [],
+                  "dataAccessLabel": "OPEN",
+                  "dependsOn": [],
+                  "evidenceRefs": [
+                    "file",
+                    "csv-typed-v1",
+                    "assessment-2",
+                    "reader-2"
+                  ],
+                  "field": "numero",
+                  "reader": "INTEGER_V1",
+                  "reason": "Numero di moduli.",
+                  "target": {
+                    "direction": "FORWARD",
+                    "node": "record",
+                    "propertyIri": "urn:fixture:prisma:numero",
+                    "role": "PROPERTY"
+                  },
+                  "verdict": "FIT"
+                }
+              ],
+              "nodes": [],
+              "roots": {
+                "dataset": "urn:ns:dcat:Dataset",
+                "record": "urn:fixture:prisma:Modulo"
+              },
+              "valueMaps": []
+            },
+            "revision": 1,
+            "source": {
+              "mode": "CSV",
+              "observed": {
+                "columns": {
+                  "sigla": {
+                    "distinctCount": 2,
+                    "nullCount": 0
+                  },
+                  "titolo": {
+                    "distinctCount": 2,
+                    "nullCount": 0
+                  },
+                  "numero": {
+                    "distinctCount": 2,
+                    "nullCount": 0
+                  }
+                },
+                "rowCount": 2
+              },
+              "projection": {
+                "columns": {
+                  "sigla": {
+                    "nullable": false,
+                    "type": "string"
+                  },
+                  "titolo": {
+                    "nullable": false,
+                    "type": "string"
+                  },
+                  "numero": {
+                    "nullable": false,
+                    "type": "string"
+                  }
+                },
+                "delimiter": ";",
+                "encoding": "UTF-8",
+                "header": [
+                  "sigla",
+                  "titolo",
+                  "numero"
+                ],
+                "quote": "\""
+              },
+              "schemaHash": "sha256:6c7f3c573c51eafda72b5e8d6f17a2292730405ad0ffddefc2361469b2a01fd8",
+              "schemaVersion": "prisma-projection-1",
+              "sourceId": "prisma-csv",
+              "unitProfileRef": {
+                "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+                "profileVersion": 1,
+                "schemaHash": "sha256:6c7f3c573c51eafda72b5e8d6f17a2292730405ad0ffddefc2361469b2a01fd8",
+                "unitRef": "table:0"
+              }
+            },
+            "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5"
+          },
+          "expectedVersion": 1,
+          "commandKey": "00000000-0000-4000-8000-000000000035",
+          "expectedRevision": 17
+        },
+        "Identity": {
+          "ServicePrincipalID": "mcp",
+          "PrincipalID": "operator",
+          "TenantID": "9872343b-fad8-59d7-a048-8d39e2462db5",
+          "ActorType": "HUMAN",
+          "AuthenticationContextRef": "session"
+        },
+        "AuthorizationDecisionRef": "decision",
+        "CorrelationID": "00000000-0000-4000-8000-000000000028",
+        "IdempotencyKey": "00000000-0000-4000-8000-000000000035",
+        "AttemptID": "00000000-0000-4000-8000-000000000029",
+        "RequestHash": "1820adac0011cefba7e6576e9b65decaef7e9472d2c0e718b6a9268abe96d405",
+        "MaxResultBytes": 65536
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "practiceRef": "10000000-0000-4000-8000-000000000022",
+        "version": 2,
+        "state": "VERIFYING",
+        "next": {
+          "contract": "ouf.next-step.v1",
+          "action": "DONE",
+          "reasonCode": "ROW_MODEL_RECORDED",
+          "userMessage": "Rileggi lo stato della pratica.",
+          "outcome": "SUCCEEDED"
+        }
+      }
+    },
+    "reject": [
+      {
+        "path": "/request/scope",
+        "set": "ouf.invalid"
+      },
+      {
+        "path": "/request/body/unknown",
+        "set": {}
+      },
+      {
+        "path": "/response/body/original",
+        "set": "forbidden"
+      },
+      {
+        "path": "/response/status",
+        "set": 201
+      },
+      {
+        "path": "/request/body/Arguments/practiceRef",
+        "set": "00000000-0000-4000-8000-000000000078"
+      },
+      {
+        "path": "/request/body/Arguments/batchId",
+        "set": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      {
+        "path": "/request/body/Arguments/analysisId",
+        "set": "00000000-0000-4000-8000-000000000078"
+      },
+      {
+        "path": "/request/body/Arguments/expectedRevision",
+        "set": 18
+      },
+      {
+        "path": "/request/body/Arguments/expectedRevision",
+        "set": null
+      }
+    ],
+    "history": {
+      "csv": "sigla;titolo;numero\nA;X-A;12\nB;X-B;23\n",
+      "observedDate": "2026-03-01"
+    }
+  },
+  "VERIFY_MIXED": {
+    "request": {
+      "method": "POST",
+      "path": "/api/internal/v1/semantic/row-model/codelist",
+      "scope": "ouf.semantic.row-model.assess",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "contract": "ouf.codelist.v1",
+        "sourceId": "prisma-csv",
+        "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+        "profileVersion": 1,
+        "extensions": [
+          "ouf.codelist.v1"
+        ],
+        "proposal": {
+          "contract": "ouf.codelist.proposal.v1",
+          "field": "titolo",
+          "propertyIri": "urn:fixture:prisma:titolo",
+          "node": "record",
+          "rangeIri": "urn:fixture:prisma:Tono",
+          "schemeIri": "urn:ouf:test:s",
+          "match": {
+            "criterion": "NOTATION"
+          },
+          "normalization": {
+            "spaces": "TRIM_ASCII",
+            "case": "UPPER_ASCII",
+            "leadingZeros": "PRESERVE"
+          },
+          "validity": {
+            "clock": "OBSERVED_AT"
+          },
+          "dependsOn": []
+        },
+        "practiceRef": "10000000-0000-4000-8000-000000000022",
+        "batchId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae522",
+        "expectedRevision": 17,
+        "evidence": {
+          "contract": "ouf.codelist.evidence.v1",
+          "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+          "sourceId": "prisma-csv",
+          "practiceRef": "10000000-0000-4000-8000-000000000022",
+          "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae522",
+          "revision": 1,
+          "field": "titolo",
+          "profileHash": "sha256:8f8d1d68fc5cf09fc68443e1db6bcf28ffe9cb58e46f2f816b9e4dc09ff6f73a",
+          "pinVersion": 1,
+          "catalogHash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
+          "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+          "basis": "CSV_FILE",
+          "inputHash": "sha256:bd77180096ec1b745b7cb8b5ef4a482078cbf538ac6480caf4113f5bf4efdcb0",
+          "schemaHash": "sha256:6c7f3c573c51eafda72b5e8d6f17a2292730405ad0ffddefc2361469b2a01fd8",
+          "observations": [
+            {
+              "original": "X-A",
+              "frequency": 1,
+              "referenceDate": "2026-03-01"
+            },
+            {
+              "original": "X-B",
+              "frequency": 1,
+              "referenceDate": "2026-03-01"
+            }
+          ],
+          "evidenceRef": "urn:ouf:csv:26602f2b93be1b72aa37ac89dc69cdb4147a0029fdbfeadc26e577d80e7e6584"
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "receipt": {
+          "contract": "ouf.codelist.receipt.v1",
+          "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+          "sourceId": "prisma-csv",
+          "practiceRef": "10000000-0000-4000-8000-000000000022",
+          "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae522",
+          "revision": 1,
+          "field": "titolo",
+          "profileHash": "sha256:8f8d1d68fc5cf09fc68443e1db6bcf28ffe9cb58e46f2f816b9e4dc09ff6f73a",
+          "pinVersion": 1,
+          "catalogHash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
+          "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+          "basis": "CSV_FILE",
+          "evidenceRef": "urn:ouf:csv:26602f2b93be1b72aa37ac89dc69cdb4147a0029fdbfeadc26e577d80e7e6584",
+          "assessmentRef": "00000000-0000-4000-8000-000000000026",
+          "evidenceHash": "sha256:d81bcb0b52f34b7c87cd4e794707878fb4f9a0a4d6be2c4d74ad62fac8d752cf",
+          "status": "VERIFIED",
+          "distinct": {
+            "total": 2,
+            "matched": 2,
+            "unmatched": 0,
+            "ambiguous": 0
+          },
+          "rows": {
+            "total": 2,
+            "matched": 2,
+            "unmatched": 0,
+            "ambiguous": 0,
+            "missing": 0
+          },
+          "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9"
+        },
+        "summary": {
+          "contract": "ouf.codelist.summary.v1",
+          "field": "titolo",
+          "status": "VERIFIED",
+          "distinct": {
+            "total": 2,
+            "matched": 2,
+            "unmatched": 0,
+            "ambiguous": 0
+          },
+          "rows": {
+            "total": 2,
+            "matched": 2,
+            "unmatched": 0,
+            "ambiguous": 0,
+            "missing": 0
+          }
+        },
+        "candidate": {
+          "contract": "ouf.codelist.rule.v1",
+          "rule": {
+            "ruleId": "urn:ouf:test:rule",
+            "ruleVersion": 2,
+            "field": "titolo",
+            "propertyIri": "urn:fixture:prisma:titolo",
+            "node": "record",
+            "rangeIri": "urn:fixture:prisma:Tono",
+            "branchIri": "urn:ouf:test:s",
+            "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+            "valueMapRef": "urn:ouf:test:map@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+            "vocabulary": {
+              "schemeIri": "urn:ouf:test:s",
+              "edition": "test4",
+              "revisionId": "00000000-0000-4000-8000-000000000002",
+              "indexRef": "urn:ouf:test:index",
+              "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d",
+              "snapshotHash": "sha256:e0d98243df8055d6dc776a4c6328dcb9ca73165ae555c0b27d316ac523607ff2"
+            },
+            "match": {
+              "criterion": "NOTATION"
+            },
+            "normalization": {
+              "spaces": "TRIM_ASCII",
+              "case": "UPPER_ASCII",
+              "leadingZeros": "PRESERVE"
+            },
+            "validity": {
+              "clock": "OBSERVED_AT"
+            },
+            "unmatchedPolicy": "KEEP_RAW"
+          },
+          "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9",
+          "verification": {
+            "assessmentRef": "00000000-0000-4000-8000-000000000026",
+            "receiptHash": "sha256:04ef14ac0c129cf3854db6d1895e83191e730857d1fd88d51d5aa40f942f4834"
+          },
+          "evidenceRef": "urn:ouf:csv:26602f2b93be1b72aa37ac89dc69cdb4147a0029fdbfeadc26e577d80e7e6584"
+        },
+        "descriptor": {
+          "valueMapRef": "urn:ouf:test:map@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "revisionId": "00000000-0000-4000-8000-000000000002",
+          "targetVocabulary": "urn:ouf:test:s@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "definition": {
+            "kind": "INDEX_REF",
+            "targetVocabulary": "urn:ouf:test:s@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+            "indexRef": "urn:ouf:test:index",
+            "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d"
+          },
+          "definitionSha256": "e4b35fb0dad2ec0ee27c97e031b678d3d9de2462bb6adafe512f599f691f678d"
+        }
+      }
+    },
+    "reject": [
+      {
+        "path": "/request/scope",
+        "set": "ouf.invalid"
+      },
+      {
+        "path": "/request/body/unknown",
+        "set": {}
+      },
+      {
+        "path": "/response/body/original",
+        "set": "forbidden"
+      },
+      {
+        "path": "/response/status",
+        "set": 201
+      },
+      {
+        "path": "/request/body/practiceRef",
+        "set": "00000000-0000-4000-8000-000000000078"
+      },
+      {
+        "path": "/request/body/batchId",
+        "set": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      {
+        "path": "/request/body/analysisId",
+        "set": "00000000-0000-4000-8000-000000000078"
+      },
+      {
+        "path": "/request/body/expectedRevision",
+        "set": 18
+      },
+      {
+        "path": "/request/body/expectedRevision",
+        "set": null
+      },
+      {
+        "path": "/response/body/receipt/evidenceHash",
+        "set": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+      },
+      {
+        "path": "/request/body",
+        "set": {
+          "contract": "ouf.codelist.v1",
+          "sourceId": "prisma-csv",
+          "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+          "profileVersion": 1,
+          "extensions": [
+            "ouf.codelist.v1"
+          ],
+          "proposal": {
+            "contract": "ouf.codelist.proposal.v1",
+            "field": "titolo",
+            "propertyIri": "urn:fixture:prisma:titolo",
+            "node": "record",
+            "rangeIri": "urn:fixture:prisma:Tono",
+            "schemeIri": "urn:ouf:test:s",
+            "match": {
+              "criterion": "NOTATION"
+            },
+            "normalization": {
+              "spaces": "TRIM_ASCII",
+              "case": "UPPER_ASCII",
+              "leadingZeros": "PRESERVE"
+            },
+            "validity": {
+              "clock": "OBSERVED_AT"
+            },
+            "dependsOn": []
+          },
+          "evidence": {
+            "contract": "ouf.codelist.evidence.v1",
+            "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+            "sourceId": "prisma-csv",
+            "practiceRef": "10000000-0000-4000-8000-000000000022",
+            "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae522",
+            "revision": 1,
+            "field": "titolo",
+            "profileHash": "sha256:8f8d1d68fc5cf09fc68443e1db6bcf28ffe9cb58e46f2f816b9e4dc09ff6f73a",
+            "pinVersion": 1,
+            "catalogHash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
+            "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+            "basis": "CSV_FILE",
+            "inputHash": "sha256:bd77180096ec1b745b7cb8b5ef4a482078cbf538ac6480caf4113f5bf4efdcb0",
+            "schemaHash": "sha256:6c7f3c573c51eafda72b5e8d6f17a2292730405ad0ffddefc2361469b2a01fd8",
+            "observations": [
+              {
+                "original": "X-A",
+                "frequency": 1,
+                "referenceDate": "2026-03-01"
+              },
+              {
+                "original": "X-B",
+                "frequency": 1,
+                "referenceDate": "2026-03-01"
+              }
+            ],
+            "evidenceRef": "urn:ouf:csv:26602f2b93be1b72aa37ac89dc69cdb4147a0029fdbfeadc26e577d80e7e6584"
+          }
+        }
+      }
+    ]
+  },
+  "PIN_CSV_MIXED": {
+    "request": {
+      "method": "GET",
+      "path": "/api/internal/v2/onboarding/row-model/pin",
+      "scope": "ouf.onboarding.row-model.pin.read",
+      "headers": {},
+      "body": null,
+      "query": {
+        "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+        "profileVersion": 1,
+        "practiceRef": "10000000-0000-4000-8000-000000000022",
+        "batchId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae522",
+        "expectedRevision": 17
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "prisma-csv",
+        "profileHash": "sha256:8f8d1d68fc5cf09fc68443e1db6bcf28ffe9cb58e46f2f816b9e4dc09ff6f73a",
+        "practiceRef": "10000000-0000-4000-8000-000000000022",
+        "unitProfileRef": {
+          "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+          "profileVersion": 1,
+          "schemaHash": "sha256:6c7f3c573c51eafda72b5e8d6f17a2292730405ad0ffddefc2361469b2a01fd8",
+          "unitRef": "table:0"
+        },
+        "catalog": {
+          "hash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
+          "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "version": "prisma-2"
+        },
+        "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+        "version": 1,
+        "state": "ACTIVE",
+        "eligibleFrom": "2026-03-01T10:00:00Z",
+        "contracts": [
+          "ouf.row-model.v2",
+          "ouf.mapping-bundle.v1",
+          "ouf.lot-outcome.v1"
+        ],
+        "extensions": [
+          "ouf.codelist.v1"
+        ],
+        "classifications": [],
+        "points": [],
+        "sharedLists": [],
+        "practiceState": "DRAFT",
+        "evidenceHashes": [
+          "sha256:845a49e42f62ac26903e56b467d1ecb12cdda682a2c10d1cc8793a39d8880f93"
+        ],
+        "assetId": "00000000-0000-4000-8000-000000000021",
+        "fileHash": "sha256:bd77180096ec1b745b7cb8b5ef4a482078cbf538ac6480caf4113f5bf4efdcb0",
+        "readerProofs": {
+          "contract": "ouf.csv-reader-proofs.v1",
+          "profileHash": "sha256:8f8d1d68fc5cf09fc68443e1db6bcf28ffe9cb58e46f2f816b9e4dc09ff6f73a",
+          "fileHash": "sha256:bd77180096ec1b745b7cb8b5ef4a482078cbf538ac6480caf4113f5bf4efdcb0",
+          "unitProfileRef": {
+            "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+            "profileVersion": 1,
+            "schemaHash": "sha256:6c7f3c573c51eafda72b5e8d6f17a2292730405ad0ffddefc2361469b2a01fd8",
+            "unitRef": "table:0"
+          },
+          "rowCount": 2,
+          "columns": [
+            {
+              "ordinal": 0,
+              "nullCount": 0,
+              "blankCount": 0,
+              "nonNullCount": 2,
+              "INTEGER_V1": {
+                "validCount": 0,
+                "invalidCount": 2,
+                "leadingZeroCount": 0,
+                "outsideIntCount": 0,
+                "overLimitCount": 0
+              },
+              "DATE_ISO_V1": {
+                "validCount": 0,
+                "invalidCount": 2
+              },
+              "columnHash": "sha256:2ccea8845ba9683d407f498368db6f5365e551209a472fe27abb5499fa163b18"
+            },
+            {
+              "ordinal": 1,
+              "nullCount": 0,
+              "blankCount": 0,
+              "nonNullCount": 2,
+              "INTEGER_V1": {
+                "validCount": 0,
+                "invalidCount": 2,
+                "leadingZeroCount": 0,
+                "outsideIntCount": 0,
+                "overLimitCount": 0
+              },
+              "DATE_ISO_V1": {
+                "validCount": 0,
+                "invalidCount": 2
+              },
+              "columnHash": "sha256:2b7b6029d021a20341977337ee623e920c1ff70944d38545e2e676345a2a6f80"
+            },
+            {
+              "ordinal": 2,
+              "nullCount": 0,
+              "blankCount": 0,
+              "nonNullCount": 2,
+              "INTEGER_V1": {
+                "validCount": 2,
+                "invalidCount": 0,
+                "leadingZeroCount": 0,
+                "outsideIntCount": 0,
+                "overLimitCount": 0
+              },
+              "DATE_ISO_V1": {
+                "validCount": 0,
+                "invalidCount": 2
+              },
+              "columnHash": "sha256:9b0c52d11bcb843a7b5a5cc7d8d46de05f1882f79722ccc47d3de373e0c952f0"
+            }
+          ]
+        },
+        "typedColumns": {
+          "contract": "ouf.csv-reader-proofs.v1",
+          "proofHash": "sha256:729bb14ba24bd6fc7488e1279ffea25241452cc360d38fd094fc169e0e71341d"
+        }
+      }
+    },
+    "reject": [
+      {
+        "path": "/request/scope",
+        "set": "ouf.invalid"
+      },
+      {
+        "path": "/request/query/extra",
+        "set": {}
+      },
+      {
+        "path": "/response/body/original",
+        "set": "forbidden"
+      },
+      {
+        "path": "/response/status",
+        "set": 201
+      },
+      {
+        "path": "/request/query/practiceRef",
+        "set": "00000000-0000-4000-8000-000000000078"
+      },
+      {
+        "path": "/request/query/batchId",
+        "set": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      {
+        "path": "/request/query/analysisId",
+        "set": "00000000-0000-4000-8000-000000000078"
+      },
+      {
+        "path": "/request/query/expectedRevision",
+        "set": 18
+      },
+      {
+        "path": "/request/query/expectedRevision",
+        "set": null
+      },
+      {
+        "path": "/request/query",
+        "set": {
+          "profileId": "618219ff-8a6f-5e44-bb7b-495d40297959",
+          "profileVersion": 1
+        }
+      },
+      {
+        "path": "/response/body/typedColumns/proofHash",
+        "set": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+      },
+      {
+        "path": "/response/body/readerProofs/columns/2/nonNullCount",
+        "set": 1
+      }
+    ]
+  },
+  "VERIFY_PAGE_MIXED": {
+    "request": {
+      "method": "POST",
+      "path": "/api/internal/v1/semantic/row-model/codelist",
+      "scope": "ouf.semantic.row-model.assess",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "contract": "ouf.codelist.v1",
+        "sourceId": "prisma-csv",
+        "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+        "profileVersion": 1,
+        "extensions": [
+          "ouf.codelist.v1"
+        ],
+        "proposal": {
+          "contract": "ouf.codelist.proposal.v1",
+          "field": "titolo",
+          "propertyIri": "urn:fixture:prisma:titolo",
+          "node": "record",
+          "rangeIri": "urn:fixture:prisma:Tono",
+          "schemeIri": "urn:ouf:test:s",
+          "match": {
+            "criterion": "NOTATION"
+          },
+          "normalization": {
+            "spaces": "TRIM_ASCII",
+            "case": "UPPER_ASCII",
+            "leadingZeros": "PRESERVE"
+          },
+          "validity": {
+            "clock": "OBSERVED_AT"
+          },
+          "dependsOn": []
+        },
+        "context": {
+          "contract": "ouf.codelist.evidence.v1",
+          "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+          "sourceId": "prisma-csv",
+          "practiceRef": "10000000-0000-4000-8000-000000000022",
+          "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae522",
+          "revision": 1,
+          "field": "titolo",
+          "profileHash": "sha256:8f8d1d68fc5cf09fc68443e1db6bcf28ffe9cb58e46f2f816b9e4dc09ff6f73a",
+          "pinVersion": 1,
+          "catalogHash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
+          "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+          "basis": "CSV_FILE",
+          "inputHash": "sha256:bd77180096ec1b745b7cb8b5ef4a482078cbf538ac6480caf4113f5bf4efdcb0",
+          "schemaHash": "sha256:6c7f3c573c51eafda72b5e8d6f17a2292730405ad0ffddefc2361469b2a01fd8",
+          "evidenceRef": "urn:ouf:csv:26602f2b93be1b72aa37ac89dc69cdb4147a0029fdbfeadc26e577d80e7e6584"
+        },
+        "evidenceHash": "sha256:d81bcb0b52f34b7c87cd4e794707878fb4f9a0a4d6be2c4d74ad62fac8d752cf",
+        "observationCount": 2,
+        "offset": 0,
+        "observations": [
+          {
+            "original": "X-A",
+            "frequency": 1,
+            "referenceDate": "2026-03-01"
+          },
+          {
+            "original": "X-B",
+            "frequency": 1,
+            "referenceDate": "2026-03-01"
+          }
+        ],
+        "practiceRef": "10000000-0000-4000-8000-000000000022",
+        "batchId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae522",
+        "expectedRevision": 17,
+        "pageHash": "sha256:fe82a6f91df8ac7a5d9bde238d7ba26ca69a1a278c5a2395c9c4c6542161a2ef"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "extensions": [
+          "ouf.codelist.v1"
+        ],
+        "pageHash": "sha256:fe82a6f91df8ac7a5d9bde238d7ba26ca69a1a278c5a2395c9c4c6542161a2ef",
+        "nextOffset": 2
+      }
+    },
+    "reject": [
+      {
+        "path": "/request/scope",
+        "set": "ouf.invalid"
+      },
+      {
+        "path": "/request/body/unknown",
+        "set": {}
+      },
+      {
+        "path": "/response/body/original",
+        "set": "forbidden"
+      },
+      {
+        "path": "/response/status",
+        "set": 201
+      },
+      {
+        "path": "/request/body/batchId",
+        "set": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      {
+        "path": "/request/body/expectedRevision",
+        "set": 1
+      },
+      {
+        "path": "/request/body",
+        "set": {
+          "contract": "ouf.codelist.v1",
+          "sourceId": "prisma-csv",
+          "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+          "profileVersion": 1,
+          "extensions": [
+            "ouf.codelist.v1"
+          ],
+          "proposal": {
+            "contract": "ouf.codelist.proposal.v1",
+            "field": "titolo",
+            "propertyIri": "urn:fixture:prisma:titolo",
+            "node": "record",
+            "rangeIri": "urn:fixture:prisma:Tono",
+            "schemeIri": "urn:ouf:test:s",
+            "match": {
+              "criterion": "NOTATION"
+            },
+            "normalization": {
+              "spaces": "TRIM_ASCII",
+              "case": "UPPER_ASCII",
+              "leadingZeros": "PRESERVE"
+            },
+            "validity": {
+              "clock": "OBSERVED_AT"
+            },
+            "dependsOn": []
+          },
+          "context": {
+            "contract": "ouf.codelist.evidence.v1",
+            "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+            "sourceId": "prisma-csv",
+            "practiceRef": "10000000-0000-4000-8000-000000000022",
+            "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae522",
+            "revision": 1,
+            "field": "titolo",
+            "profileHash": "sha256:8f8d1d68fc5cf09fc68443e1db6bcf28ffe9cb58e46f2f816b9e4dc09ff6f73a",
+            "pinVersion": 1,
+            "catalogHash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
+            "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+            "basis": "CSV_FILE",
+            "inputHash": "sha256:bd77180096ec1b745b7cb8b5ef4a482078cbf538ac6480caf4113f5bf4efdcb0",
+            "schemaHash": "sha256:6c7f3c573c51eafda72b5e8d6f17a2292730405ad0ffddefc2361469b2a01fd8",
+            "evidenceRef": "urn:ouf:csv:26602f2b93be1b72aa37ac89dc69cdb4147a0029fdbfeadc26e577d80e7e6584"
+          },
+          "evidenceHash": "sha256:d81bcb0b52f34b7c87cd4e794707878fb4f9a0a4d6be2c4d74ad62fac8d752cf",
+          "observationCount": 2,
+          "offset": 0,
+          "observations": [
+            {
+              "original": "X-A",
+              "frequency": 1,
+              "referenceDate": "2026-03-01"
+            },
+            {
+              "original": "X-B",
+              "frequency": 1,
+              "referenceDate": "2026-03-01"
+            }
+          ],
+          "pageHash": "sha256:17cf7a19a6fa87f42d7a75197423821032b145b75acf5a6974d9dd99d4182059"
+        }
+      }
+    ]
+  },
+  "VERIFY_FINAL_MIXED": {
+    "request": {
+      "method": "POST",
+      "path": "/api/internal/v1/semantic/row-model/codelist",
+      "scope": "ouf.semantic.row-model.assess",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "contract": "ouf.codelist.v1",
+        "sourceId": "prisma-csv",
+        "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+        "profileVersion": 1,
+        "extensions": [
+          "ouf.codelist.v1"
+        ],
+        "proposal": {
+          "contract": "ouf.codelist.proposal.v1",
+          "field": "titolo",
+          "propertyIri": "urn:fixture:prisma:titolo",
+          "node": "record",
+          "rangeIri": "urn:fixture:prisma:Tono",
+          "schemeIri": "urn:ouf:test:s",
+          "match": {
+            "criterion": "NOTATION"
+          },
+          "normalization": {
+            "spaces": "TRIM_ASCII",
+            "case": "UPPER_ASCII",
+            "leadingZeros": "PRESERVE"
+          },
+          "validity": {
+            "clock": "OBSERVED_AT"
+          },
+          "dependsOn": []
+        },
+        "context": {
+          "contract": "ouf.codelist.evidence.v1",
+          "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+          "sourceId": "prisma-csv",
+          "practiceRef": "10000000-0000-4000-8000-000000000022",
+          "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae522",
+          "revision": 1,
+          "field": "titolo",
+          "profileHash": "sha256:8f8d1d68fc5cf09fc68443e1db6bcf28ffe9cb58e46f2f816b9e4dc09ff6f73a",
+          "pinVersion": 1,
+          "catalogHash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
+          "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+          "basis": "CSV_FILE",
+          "inputHash": "sha256:bd77180096ec1b745b7cb8b5ef4a482078cbf538ac6480caf4113f5bf4efdcb0",
+          "schemaHash": "sha256:6c7f3c573c51eafda72b5e8d6f17a2292730405ad0ffddefc2361469b2a01fd8",
+          "evidenceRef": "urn:ouf:csv:26602f2b93be1b72aa37ac89dc69cdb4147a0029fdbfeadc26e577d80e7e6584"
+        },
+        "evidenceHash": "sha256:d81bcb0b52f34b7c87cd4e794707878fb4f9a0a4d6be2c4d74ad62fac8d752cf",
+        "observationCount": 2,
+        "practiceRef": "10000000-0000-4000-8000-000000000022",
+        "batchId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae522",
+        "expectedRevision": 17
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "receipt": {
+          "contract": "ouf.codelist.receipt.v1",
+          "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+          "sourceId": "prisma-csv",
+          "practiceRef": "10000000-0000-4000-8000-000000000022",
+          "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae522",
+          "revision": 1,
+          "field": "titolo",
+          "profileHash": "sha256:8f8d1d68fc5cf09fc68443e1db6bcf28ffe9cb58e46f2f816b9e4dc09ff6f73a",
+          "pinVersion": 1,
+          "catalogHash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
+          "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+          "basis": "CSV_FILE",
+          "evidenceRef": "urn:ouf:csv:26602f2b93be1b72aa37ac89dc69cdb4147a0029fdbfeadc26e577d80e7e6584",
+          "assessmentRef": "00000000-0000-4000-8000-000000000026",
+          "evidenceHash": "sha256:d81bcb0b52f34b7c87cd4e794707878fb4f9a0a4d6be2c4d74ad62fac8d752cf",
+          "status": "VERIFIED",
+          "distinct": {
+            "total": 2,
+            "matched": 2,
+            "unmatched": 0,
+            "ambiguous": 0
+          },
+          "rows": {
+            "total": 2,
+            "matched": 2,
+            "unmatched": 0,
+            "ambiguous": 0,
+            "missing": 0
+          },
+          "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9"
+        },
+        "summary": {
+          "contract": "ouf.codelist.summary.v1",
+          "field": "titolo",
+          "status": "VERIFIED",
+          "distinct": {
+            "total": 2,
+            "matched": 2,
+            "unmatched": 0,
+            "ambiguous": 0
+          },
+          "rows": {
+            "total": 2,
+            "matched": 2,
+            "unmatched": 0,
+            "ambiguous": 0,
+            "missing": 0
+          }
+        },
+        "candidate": {
+          "contract": "ouf.codelist.rule.v1",
+          "rule": {
+            "ruleId": "urn:ouf:test:rule",
+            "ruleVersion": 2,
+            "field": "titolo",
+            "propertyIri": "urn:fixture:prisma:titolo",
+            "node": "record",
+            "rangeIri": "urn:fixture:prisma:Tono",
+            "branchIri": "urn:ouf:test:s",
+            "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+            "valueMapRef": "urn:ouf:test:map@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+            "vocabulary": {
+              "schemeIri": "urn:ouf:test:s",
+              "edition": "test4",
+              "revisionId": "00000000-0000-4000-8000-000000000002",
+              "indexRef": "urn:ouf:test:index",
+              "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d",
+              "snapshotHash": "sha256:e0d98243df8055d6dc776a4c6328dcb9ca73165ae555c0b27d316ac523607ff2"
+            },
+            "match": {
+              "criterion": "NOTATION"
+            },
+            "normalization": {
+              "spaces": "TRIM_ASCII",
+              "case": "UPPER_ASCII",
+              "leadingZeros": "PRESERVE"
+            },
+            "validity": {
+              "clock": "OBSERVED_AT"
+            },
+            "unmatchedPolicy": "KEEP_RAW"
+          },
+          "ruleHash": "sha256:7e701cb5a06825688efc52df0c9b09050dc5b16821f8ea54a930fae874bb88d9",
+          "verification": {
+            "assessmentRef": "00000000-0000-4000-8000-000000000026",
+            "receiptHash": "sha256:04ef14ac0c129cf3854db6d1895e83191e730857d1fd88d51d5aa40f942f4834"
+          },
+          "evidenceRef": "urn:ouf:csv:26602f2b93be1b72aa37ac89dc69cdb4147a0029fdbfeadc26e577d80e7e6584"
+        },
+        "descriptor": {
+          "valueMapRef": "urn:ouf:test:map@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "revisionId": "00000000-0000-4000-8000-000000000002",
+          "targetVocabulary": "urn:ouf:test:s@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "definition": {
+            "kind": "INDEX_REF",
+            "targetVocabulary": "urn:ouf:test:s@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+            "indexRef": "urn:ouf:test:index",
+            "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d"
+          },
+          "definitionSha256": "e4b35fb0dad2ec0ee27c97e031b678d3d9de2462bb6adafe512f599f691f678d"
+        }
+      }
+    },
+    "reject": [
+      {
+        "path": "/request/scope",
+        "set": "ouf.invalid"
+      },
+      {
+        "path": "/request/body/unknown",
+        "set": {}
+      },
+      {
+        "path": "/response/body/original",
+        "set": "forbidden"
+      },
+      {
+        "path": "/response/status",
+        "set": 201
+      },
+      {
+        "path": "/request/body/batchId",
+        "set": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      {
+        "path": "/request/body/expectedRevision",
+        "set": 1
+      },
+      {
+        "path": "/request/body",
+        "set": {
+          "contract": "ouf.codelist.v1",
+          "sourceId": "prisma-csv",
+          "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+          "profileVersion": 1,
+          "extensions": [
+            "ouf.codelist.v1"
+          ],
+          "proposal": {
+            "contract": "ouf.codelist.proposal.v1",
+            "field": "titolo",
+            "propertyIri": "urn:fixture:prisma:titolo",
+            "node": "record",
+            "rangeIri": "urn:fixture:prisma:Tono",
+            "schemeIri": "urn:ouf:test:s",
+            "match": {
+              "criterion": "NOTATION"
+            },
+            "normalization": {
+              "spaces": "TRIM_ASCII",
+              "case": "UPPER_ASCII",
+              "leadingZeros": "PRESERVE"
+            },
+            "validity": {
+              "clock": "OBSERVED_AT"
+            },
+            "dependsOn": []
+          },
+          "context": {
+            "contract": "ouf.codelist.evidence.v1",
+            "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+            "sourceId": "prisma-csv",
+            "practiceRef": "10000000-0000-4000-8000-000000000022",
+            "analysisId": "f64c0941-e660-5d24-afb9-3f61f3fae522",
+            "revision": 1,
+            "field": "titolo",
+            "profileHash": "sha256:8f8d1d68fc5cf09fc68443e1db6bcf28ffe9cb58e46f2f816b9e4dc09ff6f73a",
+            "pinVersion": 1,
+            "catalogHash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
+            "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+            "basis": "CSV_FILE",
+            "inputHash": "sha256:bd77180096ec1b745b7cb8b5ef4a482078cbf538ac6480caf4113f5bf4efdcb0",
+            "schemaHash": "sha256:6c7f3c573c51eafda72b5e8d6f17a2292730405ad0ffddefc2361469b2a01fd8",
+            "evidenceRef": "urn:ouf:csv:26602f2b93be1b72aa37ac89dc69cdb4147a0029fdbfeadc26e577d80e7e6584"
+          },
+          "evidenceHash": "sha256:d81bcb0b52f34b7c87cd4e794707878fb4f9a0a4d6be2c4d74ad62fac8d752cf",
+          "observationCount": 2
+        }
+      }
+    ]
   }
 }

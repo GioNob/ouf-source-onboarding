@@ -9671,7 +9671,34 @@
         },
         "accessPolicyRef": {
           "const": "urn:ouf:csv:access:v1"
+        },
+        "typedColumns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "contract",
+            "proofHash"
+          ],
+          "properties": {
+            "contract": {
+              "$ref": "#/$defs/readerProofs/properties/contract"
+            },
+            "proofHash": {
+              "$ref": "#/$defs/readerProofs/properties/profileHash"
+            }
+          }
+        },
+        "readerProofs": {
+          "$ref": "#/$defs/readerProofs"
         }
+      },
+      "dependentRequired": {
+        "typedColumns": [
+          "readerProofs"
+        ],
+        "readerProofs": [
+          "typedColumns"
+        ]
       }
     },
     "pinApi": {
@@ -10495,6 +10522,56 @@
         },
         "evidence": {
           "$ref": "#/$defs/evidence"
+        },
+        "practiceRef": {
+          "$ref": "#/$defs/selector/properties/profileId"
+        },
+        "batchId": {
+          "$ref": "#/$defs/readerBatch"
+        },
+        "analysisId": {
+          "$ref": "#/$defs/selector/properties/profileId"
+        },
+        "expectedRevision": {
+          "$ref": "#/$defs/readerRevision"
+        }
+      },
+      "dependentRequired": {
+        "practiceRef": [
+          "batchId",
+          "analysisId",
+          "expectedRevision"
+        ],
+        "batchId": [
+          "practiceRef",
+          "analysisId",
+          "expectedRevision"
+        ],
+        "analysisId": [
+          "practiceRef",
+          "batchId",
+          "expectedRevision"
+        ],
+        "expectedRevision": [
+          "practiceRef",
+          "batchId",
+          "analysisId"
+        ]
+      },
+      "if": {
+        "required": [
+          "practiceRef"
+        ]
+      },
+      "then": {
+        "properties": {
+          "evidence": {
+            "properties": {
+              "basis": {
+                "const": "CSV_FILE"
+              }
+            }
+          }
         }
       }
     },
@@ -10687,7 +10764,41 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 10000
+        },
+        "practiceRef": {
+          "$ref": "#/$defs/selector/properties/profileId"
+        },
+        "batchId": {
+          "$ref": "#/$defs/readerBatch"
+        },
+        "analysisId": {
+          "$ref": "#/$defs/selector/properties/profileId"
+        },
+        "expectedRevision": {
+          "$ref": "#/$defs/readerRevision"
         }
+      },
+      "dependentRequired": {
+        "practiceRef": [
+          "batchId",
+          "analysisId",
+          "expectedRevision"
+        ],
+        "batchId": [
+          "practiceRef",
+          "analysisId",
+          "expectedRevision"
+        ],
+        "analysisId": [
+          "practiceRef",
+          "batchId",
+          "expectedRevision"
+        ],
+        "expectedRevision": [
+          "practiceRef",
+          "batchId",
+          "analysisId"
+        ]
       }
     },
     "chunk": {
@@ -10894,7 +11005,41 @@
         "pageHash": {
           "type": "string",
           "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "practiceRef": {
+          "$ref": "#/$defs/selector/properties/profileId"
+        },
+        "batchId": {
+          "$ref": "#/$defs/readerBatch"
+        },
+        "analysisId": {
+          "$ref": "#/$defs/selector/properties/profileId"
+        },
+        "expectedRevision": {
+          "$ref": "#/$defs/readerRevision"
         }
+      },
+      "dependentRequired": {
+        "practiceRef": [
+          "batchId",
+          "analysisId",
+          "expectedRevision"
+        ],
+        "batchId": [
+          "practiceRef",
+          "analysisId",
+          "expectedRevision"
+        ],
+        "analysisId": [
+          "practiceRef",
+          "batchId",
+          "expectedRevision"
+        ],
+        "expectedRevision": [
+          "practiceRef",
+          "batchId",
+          "analysisId"
+        ]
       }
     },
     "ack": {
@@ -15317,6 +15462,45 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 9007199254740991
+            },
+            "expectedRevision": {
+              "$ref": "#/$defs/readerRevision"
+            }
+          },
+          "if": {
+            "properties": {
+              "basis": {
+                "properties": {
+                  "evidence": {
+                    "contains": {
+                      "required": [
+                        "id",
+                        "ref"
+                      ],
+                      "properties": {
+                        "id": {
+                          "const": "csv-typed-v1"
+                        },
+                        "ref": {
+                          "const": "ouf.csv-reader-proofs.v1"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "expectedRevision"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "expectedRevision"
+              ]
             }
           }
         },
@@ -15904,6 +16088,217 @@
     "bundleRef": {
       "type": "string",
       "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}:[1-9][0-9]*:sha256:[a-f0-9]{64}$"
+    },
+    "readerRevision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
+    },
+    "readerBatch": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "selectorCsv": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/selector"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "profileId",
+            "profileVersion",
+            "practiceRef",
+            "batchId",
+            "analysisId",
+            "expectedRevision"
+          ],
+          "properties": {
+            "profileId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+            },
+            "profileVersion": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "practiceRef": {
+              "$ref": "#/$defs/selector/properties/profileId"
+            },
+            "batchId": {
+              "$ref": "#/$defs/readerBatch"
+            },
+            "analysisId": {
+              "$ref": "#/$defs/selector/properties/profileId"
+            },
+            "expectedRevision": {
+              "$ref": "#/$defs/readerRevision"
+            }
+          }
+        }
+      ]
+    },
+    "readerProofs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "fileHash",
+        "profileHash",
+        "unitProfileRef",
+        "rowCount",
+        "columns"
+      ],
+      "properties": {
+        "contract": {
+          "const": "ouf.csv-reader-proofs.v1"
+        },
+        "fileHash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "profileHash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "unitProfileRef": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "profileId",
+            "profileVersion",
+            "unitRef",
+            "schemaHash"
+          ],
+          "properties": {
+            "profileId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "profileVersion": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "unitRef": {
+              "const": "table:0"
+            },
+            "schemaHash": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          }
+        },
+        "rowCount": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 512,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "ordinal",
+              "nullCount",
+              "blankCount",
+              "nonNullCount",
+              "INTEGER_V1",
+              "DATE_ISO_V1",
+              "columnHash"
+            ],
+            "properties": {
+              "ordinal": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 511
+              },
+              "nullCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "blankCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "nonNullCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "INTEGER_V1": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "validCount",
+                  "invalidCount",
+                  "leadingZeroCount",
+                  "outsideIntCount",
+                  "overLimitCount"
+                ],
+                "properties": {
+                  "validCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000
+                  },
+                  "invalidCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000
+                  },
+                  "leadingZeroCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000
+                  },
+                  "outsideIntCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000
+                  },
+                  "overLimitCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000
+                  }
+                }
+              },
+              "DATE_ISO_V1": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "validCount",
+                  "invalidCount"
+                ],
+                "properties": {
+                  "validCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000
+                  },
+                  "invalidCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000
+                  }
+                }
+              },
+              "columnHash": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

@@ -141,6 +141,9 @@ public class RowCsvPractice {
                       boolean eligible,ObjectNode warnings,ObjectNode termWait,RowCsvReaderProofs proofs,Integer readerRevision) {
     String sourceId() { return source.get("sourceId").textValue(); }
     int pinVersion() { return pin==null?0:pin.get("version").intValue(); }
+    CodelistPractice.Readers readers() {
+      return proofs==null?null:new CodelistPractice.Readers(batch,analysis,readerRevision);
+    }
     SourceUnitProfiles.Reference unit() { return SourceUnitProfiles.Reference.parse(source.get("unitProfileRef")); }
     void owner(PrincipalContext p) {
       if (!subject.equals(p.subjectId()) || !issuer.equals(p.issuer()) || !tenant.equals(p.tenantId())) throw new SecurityException();
@@ -726,7 +729,7 @@ public class RowCsvPractice {
             .param("a",scope.analysisId()).param("token",token).update();
       });
       try {
-        receipts.addAll(CodelistPractice.verify(proposed,h.id(),h.pinVersion(),h.pin().get("generation"),frozen,
+        receipts.addAll(CodelistPractice.verifyCsv(proposed,h.id(),h.pinVersion(),h.pin().get("generation"),frozen,
             h.pin().required("observedDate").asText(),semantic,
             ()->tx.executeWithoutResult(status->{
               proposalAuthority(caller.get(),lock(h),batch);
@@ -734,7 +737,7 @@ public class RowCsvPractice {
                   select exists(select from ouf_onboarding.csv_pending_verification
                     where practice_id=:p and token=:token and expires_at>clock_timestamp())
                   """).param("p",h.id()).param("token",token).query(Boolean.class).single()) throw stale();
-            })));
+            }),h.readers()));
       } finally {
         if (h.batch()==null) db.sql("""
             delete from ouf_onboarding.csv_pending_verification where practice_id=:p and token=:token
@@ -1520,11 +1523,11 @@ public class RowCsvPractice {
         CodelistPractice.reset(revised);
         var frozen=RowCsv.snapshot(revised,storage.getObject().get(before.staging()));
         require(hash(frozen).equals(before.digest()),"VALUE_EVIDENCE_MISSING");
-        refreshed.addAll(CodelistPractice.verify(revised,before.id(),before.pinVersion(),release.generation(),frozen,
+        refreshed.addAll(CodelistPractice.verifyCsv(revised,before.id(),before.pinVersion(),release.generation(),frozen,
             before.pin().required("observedDate").asText(),semantic,()->{
               authorize(actor,RowModelService.REVIEW,before.sourceId(),"COMMAND");
               mandate(before,before.batch());
-            }));
+            },before.readers()));
         checked.set("plan",revised.required("plan"));
       }
     }
