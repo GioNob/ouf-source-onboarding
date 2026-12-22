@@ -2248,7 +2248,11 @@ class RowCsvPersistenceTest {
         .param("id",asset).query(Boolean.class).single()).isEqualTo(v2);
   }
 
-  @Test @Tag("beforePin") void typedReviewChecksSnapshotAndProbesWithoutPublishing() {
+  @Tag("beforePin")
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void typedReviewChecksSnapshotAndProbesWithoutPublishing(boolean codes) throws Exception {
+    when(semantic.codesEnabled()).thenReturn(codes);
     var analysis=UUID.randomUUID();
     var batch=vector.at("/rounds/0/proposal/batchId").asText();
     open.put("readerProofsContract",RowCsvReaderProofs.CONTRACT).put("batchId",batch)
@@ -2261,10 +2265,25 @@ class RowCsvPersistenceTest {
       when(semantic.readerReady(anyString(),eq(false),eq("CATALOG_UNAVAILABLE"))).thenReturn(3L);
       var opened=csv.open(user,open,"typed");
       scope=new RowModelArchive.Scope((UUID)opened.get("onboardingVersionId"),analysis);
-      source=csv.source(mcp(),()->user,profile,1).get("source").deepCopy();
+      var envelope=csv.source(mcp(),()->user,profile,1);
+      source=db.sql("select source_document from ouf_onboarding.csv_practice where practice_id=:p")
+          .param("p",scope.practiceRef()).query((r,i)->parse(r.getString(1).getBytes(java.nio.charset.StandardCharsets.UTF_8))).single();
+      assertThat(envelope.get("source")).isEqualTo(codes?CodelistChatProjection.source(source):source);
       var context=JSON.createObjectNode().put("practiceRef",scope.practiceRef().toString()).put("batchId",batch)
           .put("analysisId",analysis.toString()).put("expectedRevision",17);
+      if (codes) {
+        var vectors=parse(Files.readAllBytes(Path.of("contracts/ouf.codelist-exchange.v1/vectors.json")));
+        ObjectNode pending=vectors.at("/VERIFY_FINAL/request/body/context").deepCopy();
+        pending.put("practiceRef",scope.practiceRef().toString()).put("tenant",tenant).put("analysisId",analysis.toString());
+        new CodelistCheckpoint(db,pending,vectors.at("/VERIFY_FINAL/request/body/proposal"),false,"2026-03-01")
+            .advance(pending,hash(pending),0,"VERIFYING");
+      }
       pin=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1,context);
+      assertThat(pin.get("readerProofs")).isEqualTo(envelope.get("readerProofs"));
+      assertThat(pin.path("evidenceHashes").size()).isEqualTo(codes?1:0);
+      var compact=csv.pin(mcp(),()->user,profile,1,context);
+      assertThat(compact.has("readerProofs") || compact.has("evidenceHashes")).isFalse();
+      assertThat(compact.has("fileHash")).isEqualTo(!codes);
       var evidence=(com.fasterxml.jackson.databind.node.ArrayNode)vector.at("/rounds/0/proposal/basis/evidence");
       ((ObjectNode)evidence.get(0)).set("detail",pin.get("fileHash"));
       evidence.addObject().put("id","csv-typed-v1").put("kind","DECLARED").put("ref",RowCsvReaderProofs.CONTRACT)
@@ -2292,7 +2311,16 @@ class RowCsvPersistenceTest {
         assertThat(csv.attest(()->worker(RowModelService.ATTEST),scope,2,body).id()).isEqualTo(event.id());
         return JSON.createObjectNode().put("state",event.state()).put("version",3).put("receiptRef",event.id().toString());
       });
-      assertThat(csv.propose(()->user,scope,1,proposal(0).put("expectedRevision",17))).containsEntry("state","PASS");
+      var command=proposal(0).put("expectedRevision",17);
+      ((ObjectNode)command.get("basis")).set("source",envelope.get("source"));
+      assertThat(csv.propose(()->user,scope,1,command)).containsEntry("state","PASS");
+      var saved=db.sql("select reader_revision,reader_scope,proposal_hash from ouf_onboarding.csv_revision where practice_id=:p")
+          .param("p",scope.practiceRef()).query().singleRow();
+      assertThat(saved).containsEntry("reader_revision",17)
+          .containsEntry("reader_scope",RowCsvReaderBinding.scope(tenant,scope.practiceRef(),2));
+      if (codes) assertThat(saved.get("proposal_hash")).isEqualTo(hash(command.get("basis")));
+      doThrow(new SecurityException()).when(archive).tableMandate(anyString(),anyString(),anyString(),eq(batch),any(),any(),anyBoolean());
+      assertThatThrownBy(()->csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1,context)).isInstanceOf(SecurityException.class);
     } finally {
       org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",false);
       org.springframework.test.util.ReflectionTestUtils.setField(csv,"workloadTenant",old);
@@ -2335,8 +2363,8 @@ class RowCsvPersistenceTest {
   // Only the immutable presence of the proof matters to the two queues.
   private void markReaderPractice() {
     db.sql("""
-        insert into ouf_onboarding.csv_reader_proofs(practice_id,contract,full_document,full_hash,transport,proof_hash)
-        values(:p,:c,'{}',:h,'{}',:h)
+        insert into ouf_onboarding.csv_reader_proofs(practice_id,contract,full_document,full_hash,transport,proof_hash,initial_revision)
+        values(:p,:c,'{}',:h,'{}',:h,17)
         """).param("p",scope.practiceRef()).param("c",RowCsvReaderProofs.CONTRACT).param("h",hash(JSON.createObjectNode())).update();
   }
 
@@ -2392,6 +2420,41 @@ class RowCsvPersistenceTest {
         """).param("p",scope.practiceRef()).update()).isOne();
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void readerPressureFollowsTheEndpointAcrossRestart(boolean catalog) {
+    markReaderPractice();
+    var work=recovery.enqueue(tenant,scope.practiceRef(),1);
+    var id=work.lease().id();
+    if (!catalog) recovery.beforeDispatch(work.lease());
+    recovery.settle(work,java.time.Duration.ZERO,"SOURCE_RATE_LIMITED",false);
+    var restarted=new SourceApiRecovery(db,transactions,grants);
+    org.springframework.test.util.ReflectionTestUtils.setField(restarted,"typedEnabled",true);
+    var actor=new PrincipalContext("operator",tenant,PrincipalContext.ActorType.HUMAN,null,
+        "acr","issuer","audience",Set.of("ouf.onboarding.quarantine.release"));
+    var decision=new SourceApiRecovery.Budget(1,UUID.randomUUID(),"Capacity checked",2,600);
+    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null where incident_id=:i";
+    db.sql(due).param("i",id).update();
+    assertThatThrownBy(()->restarted.renew(actor,id,decision)).isInstanceOfSatisfying(DomainFailure.class,
+        e->assertThat(e.code()).isEqualTo("ONB_API_BUDGET_CHANGED"));
+    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,route)->{
+      assertThat(route).isEqualTo(catalog);
+      assertThat(cause).isEqualTo("SOURCE_RATE_LIMITED");
+      throw new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",java.time.Duration.ofHours(48));
+    });
+    assertThat(db.sql("select paused and last_code='SOURCE_RATE_LIMITED' and retry_at>clock_timestamp()+interval '47 hours' "+
+        "from ouf_onboarding.api_fetch_recovery where incident_id=:i").param("i",id).query(Boolean.class).single()).isTrue();
+    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,route)->{throw new AssertionError("early");});
+    assertThat(restarted.nextAssessment(tenant)).isNull();
+    db.sql(due).param("i",id).update();
+    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,route)->
+        route==catalog && "SOURCE_RATE_LIMITED".equals(cause)?1:0);
+    var next=restarted.nextAssessment(tenant);
+    assertThat(next.lease().generation()).isEqualTo(2);
+    assertThat(next.lease().id()).isEqualTo(id);
+    restarted.received(tenant,scope.practiceRef(),1);
+  }
+
   @Test void interruptedReaderResumesAfterAnExpiredLeaseAndPositiveProbe() {
     markReaderPractice();
     var first=recovery.enqueue(tenant,scope.practiceRef(),1);
@@ -2404,27 +2467,29 @@ class RowCsvPersistenceTest {
     var restarted=new SourceApiRecovery(db,transactions,grants);
     org.springframework.test.util.ReflectionTestUtils.setField(restarted,"typedEnabled",true);
     assertThat(restarted.nextAssessment(tenant)).isNull();
-    assertThat(db.sql("select paused and last_code is null and retry_at>clock_timestamp() from ouf_onboarding.api_fetch_recovery"+match)
+    assertThat(db.sql("select paused and last_code='SOURCE_OUTCOME_UNKNOWN' and retry_at<=clock_timestamp() from ouf_onboarding.api_fetch_recovery"+match)
         .param("i",id).query(Boolean.class).single()).isTrue();
-    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp()"+match;
+    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null"+match;
     db.sql(due).param("i",id).update();
-    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause)->{
+    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->{
+      assertThat(cause).isEqualTo("SOURCE_OUTCOME_UNKNOWN");
+      assertThat(catalog).isTrue();
       assertThat(db.sql("select retry_at>clock_timestamp()+interval '59 minutes' from ouf_onboarding.api_fetch_recovery"+match)
           .param("i",id).query(Boolean.class).single()).isTrue();
-      recovery.probe(tenant,SourceApiRecovery.TYPED,(other,code)->{ throw new AssertionError("second probe"); });
+      recovery.probe(tenant,SourceApiRecovery.TYPED,(other,code,route)->{ throw new AssertionError("second probe"); });
       return 0;
     });
-    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause)->1);
+    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->1);
     assertThat(restarted.nextAssessment(tenant)).isNull();
     db.sql(due).param("i",id).update();
-    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause)->{
+    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->{
       db.sql("update ouf_onboarding.api_fetch_recovery set last_code='CATALOG_UNAVAILABLE'"+match)
           .param("i",id).update();
       return 1;
     });
     assertThat(restarted.nextAssessment(tenant)).isNull();
     db.sql(due).param("i",id).update();
-    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause)->{
+    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->{
       assertThat(cause).isEqualTo("CATALOG_UNAVAILABLE");
       return 1;
     });
@@ -2435,7 +2500,7 @@ class RowCsvPersistenceTest {
         .param("i",id).query(Boolean.class).single()).isTrue();
     assertThat(db.sql("select attempts from ouf_onboarding.api_fetch_session"+match+" and outcome='EXHAUSTED'")
         .param("i",id).query(Integer.class).single()).isOne();
-    restarted.settle(first,null,false);
+    restarted.settle(first,false);
     restarted.beforeDispatch(next.lease());
     restarted.received(tenant,scope.practiceRef(),1);
   }
@@ -2446,17 +2511,17 @@ class RowCsvPersistenceTest {
       throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(26));
     })).isInstanceOf(DomainFailure.class);
     String match=" where tenant_id=:t and binding_ref='csv-reader-catalog-v1'";
-    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp()"+match;
+    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null"+match;
     String state="select paused from ouf_onboarding.api_fetch_recovery"+match;
     assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isTrue();
     db.sql(due).param("t",tenant).update();
-    recovery.probe(tenant,binding,(key,cause)->0);
-    recovery.probe(tenant,binding,(key,cause)->1);
+    recovery.probe(tenant,binding,(key,cause,catalog)->0);
+    recovery.probe(tenant,binding,(key,cause,catalog)->1);
     assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isTrue();
     db.sql(due).param("t",tenant).update();
-    recovery.probe(tenant,SourceApiRecovery.TYPED,(key,cause)->1);
+    recovery.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->1);
     assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isTrue();
-    recovery.probe(tenant,binding,(key,cause)->1);
+    recovery.probe(tenant,binding,(key,cause,catalog)->1);
     assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isFalse();
     var incident=db.sql("select incident_id from ouf_onboarding.api_fetch_recovery"+match)
         .param("t",tenant).query(UUID.class).single();
@@ -2483,11 +2548,11 @@ class RowCsvPersistenceTest {
       throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(26));
     })).isInstanceOf(DomainFailure.class);
     String match=" where tenant_id=:t and binding_ref='csv-reader-catalog-v1'";
-    String advance="update ouf_onboarding.api_fetch_recovery set retry_at=retry_at-interval '48 hours'"+match;
+    String advance="update ouf_onboarding.api_fetch_recovery set retry_at=retry_at-interval '48 hours',next_probe_at=next_probe_at-interval '48 hours'"+match;
     db.sql(advance).param("t",tenant).update();
-    recovery.probe(tenant,binding,(key,cause)->{
+    recovery.probe(tenant,binding,(key,cause,catalog)->{
       db.sql(advance).param("t",tenant).update();
-      restarted.probe(tenant,binding,(resource,code)->7);
+      restarted.probe(tenant,binding,(resource,code,route)->7);
       return 8;
     });
     assertThat(db.sql("select generation=2 and ready_epoch=7 and maximum_attempts=1 and not paused "+
@@ -2496,7 +2561,7 @@ class RowCsvPersistenceTest {
       throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
     })).isInstanceOf(SourceApiFetchPort.Failure.class);
     db.sql(advance).param("t",tenant).update();
-    recovery.probe(tenant,binding,(key,cause)->{ throw new AssertionError("denied"); });
+    recovery.probe(tenant,binding,(key,cause,catalog)->{ throw new AssertionError("denied"); });
     assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->"unexpected"))
         .isInstanceOf(SourceApiFetchPort.Failure.class);
   }
@@ -2873,11 +2938,11 @@ class RowCsvPersistenceTest {
     due();
     var current=recovery.nextAssessment(tenant);
     assertThatThrownBy(()->recovery.beforeDispatch(old.lease())).isInstanceOf(SourceApiFetchPort.Failure.class);
-    recovery.settle(old,null,true);
+    recovery.settle(old,true);
     recovery.beforeDispatch(current.lease());
     assertThat(db.sql("select count(*) from ouf_onboarding.csv_reconcile where practice_id=:p")
         .param("p",scope.practiceRef()).query(Integer.class).single()).isZero();
-    recovery.settle(current,null,true);
+    recovery.settle(current,true);
   }
 
   @Test void callbackWhilePausedClosesWorkBeforeAnotherDispatch() {

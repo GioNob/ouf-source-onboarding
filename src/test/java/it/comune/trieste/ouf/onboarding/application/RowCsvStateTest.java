@@ -12,6 +12,15 @@ class RowCsvStateTest {
     assertThatThrownBy(()->REJECTED.check(PASS)).isInstanceOf(RuntimeException.class);
   }
 
+  @Test void typedAssessmentKeepsPressureDistinctFromTheUnavailableEndpoint() {
+    var pressure=new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",java.time.Duration.ofHours(48));
+    var outage=new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
+    for (boolean catalog:java.util.List.of(false,true)) {
+      assertThat(RowCsvPractice.readerCause(pressure,catalog)).isEqualTo("SOURCE_RATE_LIMITED");
+      assertThat(RowCsvPractice.readerCause(outage,catalog)).isEqualTo(catalog?"CATALOG_UNAVAILABLE":"SOURCE_UNAVAILABLE");
+    }
+  }
+
   @Test void onlyExplicitOutagesCanScheduleAnotherAttempt() {
     var wait=java.time.Duration.ofSeconds(500);
     assertThat(RowCsvPractice.retryDelay(new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",wait))).isEqualTo(wait);

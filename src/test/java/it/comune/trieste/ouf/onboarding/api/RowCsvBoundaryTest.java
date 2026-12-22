@@ -108,6 +108,12 @@ class RowCsvBoundaryTest {
       assertThat(reply.getHeaders().getFirst("OUF-Ready-Cause")).isEqualTo(entry.getValue());
       req.setSecure(false);
       assertThat(probes.probe(req).getStatusCode().value()).isEqualTo(403);
+      req.setSecure(true);
+      doThrow(new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",java.time.Duration.ofHours(2)))
+          .when(csv).readerEpoch(any(),eq(scope),eq(capability));
+      var limited=probes.probe(req);
+      assertThat(limited.getStatusCode().value()).isEqualTo(429);
+      assertThat(limited.getHeaders().getFirst("Retry-After")).isEqualTo("7200");
       req.addHeader("OUF-Ready-Cause","OTHER");
       assertThat(probes.probe(req).getStatusCode().value()).isEqualTo(400);
     }

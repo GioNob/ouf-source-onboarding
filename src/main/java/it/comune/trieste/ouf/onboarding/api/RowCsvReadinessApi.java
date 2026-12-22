@@ -44,6 +44,14 @@ final class RowCsvReadinessApi {
           .header("OUF-Ready-Cause",cause).header("OUF-Ready-Epoch",Long.toString(epoch)).build();
     } catch (SecurityException denied) { return empty(403); }
     catch (IllegalArgumentException invalid) { return empty(400); }
+    catch (SourceApiFetchPort.Failure failure) {
+      if ("SOURCE_ADMISSION_DENIED".equals(failure.code())) return empty(403);
+      if (!failure.transientFailure()) return empty(400);
+      var response=ResponseEntity.status("SOURCE_RATE_LIMITED".equals(failure.code())?429:503).cacheControl(CacheControl.noStore());
+      if (failure.retryAfter()!=null && failure.retryAfter().isPositive())
+        response.header(HttpHeaders.RETRY_AFTER,Long.toString(failure.retryAfter().toSeconds()));
+      return response.build();
+    }
     catch (RuntimeException unavailable) { return empty(503); }
   }
 

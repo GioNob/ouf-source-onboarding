@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import {readFileSync, readdirSync, existsSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 
-assert.deepEqual(readdirSync('src/main/resources/db/migration').filter(f=>f.endsWith('__codelist_exchange.sql')),
-  ['V87__codelist_exchange.sql']);
+assert.deepEqual(readdirSync('src/main/resources/db/migration')
+  .filter(f=>/__(codelist_exchange|csv_reader_proofs|csv_reader_context)\.sql$/.test(f)).sort(),
+  ['V87__codelist_exchange.sql','V88__csv_reader_proofs.sql','V89__csv_reader_context.sql']);
 const root='contracts/ouf.codelist.v1/';
 const load=name=>JSON.parse(readFileSync(root+name));
 const digest=bytes=>'sha256:'+createHash('sha256').update(bytes).digest('hex');

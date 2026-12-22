@@ -109,6 +109,41 @@ class RowCsvReaderProofsTest {
     assertThatThrownBy(()->RowCsv.freeze(draft,bytes,null,true)).hasMessage("CSV_HASH");
   }
 
+  @Test void typedColumnsAndVerifiedVocabularyShareOneDraft() throws Exception {
+    var exchange=parse(Files.readAllBytes(Path.of("contracts/ouf.codelist-exchange.v1/vectors.json")));
+    ObjectNode basis=exchange.at("/CHECK_I/request/body/evidence/model").deepCopy();
+    // Reuse the verified rule in a first draft, before any THS change request.
+    basis.remove("result");
+    basis.put("revision",1).withObject("/plan").remove("change");
+    ObjectNode pin=exchange.at("/PIN_CSV/response/body").deepCopy();
+    var bytes="sigla;titolo;numero;data\nA;X-A;12;2026-03-01\nB;X-B;42;2026-03-02\n".getBytes(UTF_8);
+    var proofs=RowCsv.prove(pin.get("sourceId").asText(),pin.get("unitProfileRef"),"1",";",bytes);
+    basis.set("source",proofs.source());
+    pin.put("profileHash",hash(proofs.source())).set("fileHash",proofs.full().get("fileHash"));
+    pin.set("typedColumns",proofs.marker());
+    var evidence=basis.withArray("evidence");
+    ((ObjectNode)evidence.get(0)).set("detail",proofs.full().get("fileHash"));
+    evidence.addObject().put("id","csv-typed-v1").put("kind","DECLARED").put("ref",RowCsvReaderProofs.CONTRACT)
+        .put("detail",hash(proofs.transport()));
+    var leaves=basis.withArray("/plan/leaves");
+    CodelistPractice.binding(leaves.get(1),basis.at("/plan/valueMaps/0"),basis.at("/catalog/publicationSetId"));
+    for (int i=2;i<=3;i++) {
+      var field=i==2?"numero":"data";
+      ObjectNode leaf=leaves.get(0).deepCopy();
+      leaf.put("field",field).put("reader",i==2?"INTEGER_V1":"DATE_ISO_V1");
+      leaf.withObject("/target").put("role","PROPERTY").put("propertyIri","urn:fixture:"+field);
+      leaf.putArray("evidenceRefs").add("file").add("csv-typed-v1").add("assessment-"+i).add("reader-"+i);
+      leaves.add(leaf);
+      evidence.addObject().put("id","assessment-"+i).put("kind","DECLARED").put("ref","urn:receipt:"+i).put("detail",hash(leaf));
+      evidence.addObject().put("id","reader-"+i).put("kind","DECLARED").put("ref","http://www.w3.org/2001/XMLSchema#"+(i==2?"int":"date"))
+          .set("detail",proofs.transport().at("/columns/"+i+"/columnHash"));
+    }
+    var draft=RowDraft.first(java.util.UUID.fromString(basis.path("analysisId").asText()),pin,proofs.source(),basis,null);
+    assertThat(CodelistPractice.present(draft)).isTrue();
+    RowDraft.readers(draft,proofs);
+    RowCsv.freeze(draft,bytes,null,true);
+  }
+
   @Test void exactAndBounded() {
     var p=scan("a\n-2147483648\n2147483647\n-2147483649\n2147483648\n9223372036854775808\n-0\n+0012\n00\n-0012\n1e3\n1.0\n12,5\n");
     var i=p.full().at("/columns/0/INTEGER_V1");

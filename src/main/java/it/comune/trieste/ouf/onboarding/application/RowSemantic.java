@@ -43,24 +43,23 @@ class RowSemantic {
   @org.springframework.scheduling.annotation.Scheduled(fixedDelay=60000)
   void checkCodelistDependencies() {
     if (!codesEnabled() || workloadTenant.isBlank()) return;
-    if (!firstLotUrl.isBlank()) recovery.probe(workloadTenant,dependency("ingestion",firstLotUrl),(key,cause)->ready(firstLotUrl,key,cause));
-    if (!codelistUrl.isBlank()) recovery.probe(workloadTenant,dependency("semantic",codelistUrl),(key,cause)->ready(codelistUrl,key,cause));
+    if (!firstLotUrl.isBlank()) recovery.probe(workloadTenant,dependency("ingestion",firstLotUrl),(key,cause,catalog)->ready(firstLotUrl,key,cause));
+    if (!codelistUrl.isBlank()) recovery.probe(workloadTenant,dependency("semantic",codelistUrl),(key,cause,catalog)->ready(codelistUrl,key,cause));
   }
 
   @Value("${ouf.onboarding.row-model.csv-reader-proofs-v1:false}") private boolean typed;
 
   @org.springframework.scheduling.annotation.Scheduled(fixedDelay=60000)
   void checkReaderDependencies() {
-    if (!typed || !v2 || codesEnabled() || workloadTenant.isBlank()) return;
-    recovery.probe(workloadTenant,SourceApiRecovery.CATALOG,(key,cause)->readerReady(key,false,cause));
-    recovery.probe(workloadTenant,SourceApiRecovery.TYPED,(key,cause)->readerReady(key,true,cause));
+    if (!typed || !v2 || workloadTenant.isBlank()) return;
+    recovery.probe(workloadTenant,SourceApiRecovery.CATALOG,(key,cause,catalog)->readerReady(key,false,cause));
+    recovery.probe(workloadTenant,SourceApiRecovery.TYPED,(key,cause,catalog)->readerReady(key,!catalog,cause));
   }
 
   long readerReady(String key,boolean review,String cause) {
-    if ("SOURCE_RATE_LIMITED".equals(cause)) cause="SOURCE_UNAVAILABLE";
-    if (!typed || !v2 || codesEnabled() || workloadTenant.isBlank()
-        || !("CATALOG_UNAVAILABLE".equals(cause) || "SOURCE_UNAVAILABLE".equals(cause))) return 0;
-    boolean assessment=review && "SOURCE_UNAVAILABLE".equals(cause);
+    if (!typed || !v2 || workloadTenant.isBlank()
+        || !Set.of("CATALOG_UNAVAILABLE","SOURCE_UNAVAILABLE","SOURCE_RATE_LIMITED","SOURCE_OUTCOME_UNKNOWN").contains(cause)) return 0;
+    boolean assessment=review && !"CATALOG_UNAVAILABLE".equals(cause);
     return ready(assessment?assessUrl:catalogUrl,key,
         cause,RowCsvReaderProofs.CONTRACT);
   }
@@ -78,8 +77,9 @@ class RowSemantic {
           .header("OUF-Ready-Scope",scope).header("OUF-Ready-Cause",cause)
           .header("Cache-Control","no-cache").method("HEAD",HttpRequest.BodyPublishers.noBody()).build();
       var answer=http.send(probe,HttpResponse.BodyHandlers.discarding());
-      if (answer.statusCode()==429 || Set.of(408,502,503,504).contains(answer.statusCode()))
-        exchangeStatus(answer.statusCode(),answer.headers());
+      if (Set.of(408,429,502,503,504).contains(answer.statusCode())) exchangeStatus(answer.statusCode(),answer.headers());
+      if (answer.statusCode()==401 || answer.statusCode()==403)
+        throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
       if (answer.statusCode()!=204 || answer.sslSession().map(s->s.getLocalCertificates())
           .filter(chain->chain.length>0).isEmpty()) return 0;
       return readyEpoch(answer.headers(),scope,cause,profile);

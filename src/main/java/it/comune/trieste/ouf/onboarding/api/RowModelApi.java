@@ -75,15 +75,11 @@ public class RowModelApi {
   private String mcp;
 
   // Gateway binds the original workload certificate. Verify our immediate TLS peer independently.
-<<<<<<< HEAD
   PrincipalContext csvActor(HttpServletRequest request,String scope) {
-=======
-  private PrincipalContext csvActor(HttpServletRequest request,String scope) {
     return serviceActor(request,scope,null);
   }
 
   private PrincipalContext serviceActor(HttpServletRequest request,String scope,String source) {
->>>>>>> sprint-05/task-170-codelist-onboarding
     var auth=org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
     if (!(auth instanceof IamSecurityConfiguration.TrustedJwtAuthenticationToken token) || !token.isAuthenticated()
         || !request.isSecure() || !(request.getAttribute("jakarta.servlet.request.X509Certificate")
@@ -200,14 +196,11 @@ public class RowModelApi {
       return delegated?receipts.verifyCsvGet(proof,target):null;
     };
     owner.get();
-<<<<<<< HEAD
     if (typed) return csvResponse(csv.pin(actor,owner,id,version,context));
-=======
     if (!delegated && preliminary!=null) {
       var apiPin=preliminary.pin(actor,id,version);
       if (apiPin.isPresent()) return csvResponse(apiPin.get());
     }
->>>>>>> sprint-05/task-170-codelist-onboarding
     return csvResponse(source?csv.source(actor,owner,id,version):csv.pin(actor,owner,id,version));
   }
 
