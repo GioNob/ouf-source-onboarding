@@ -121,18 +121,47 @@ public final class RowCsvAccess {
   private static final Pattern PHONE=Pattern.compile("(?=.{7,28}$)(?=(?:\\D*\\d){7,15}\\D*$)\\+?[\\d ()./-]+");
   private static final Pattern NAME=Pattern.compile("\\p{Lu}[\\p{L}’'-]+(?: +\\p{Lu}[\\p{L}’'-]+){1,4}");
 
+  private static final Pattern DATE=Pattern.compile("([0-9]{4}|[0-9]{1,2})([-./])([0-9]{1,2})\\2([0-9]{4}|[0-9]{1,2})");
+  private static boolean calendarDate(String value) {
+    var m=DATE.matcher(value);
+    if (!m.matches()) return false;
+    boolean iso=m.group(1).length()==4;
+    if (iso ? m.group(4).length()==4 : m.group(4).length()!=4) return false;
+    try {
+      java.time.LocalDate.of(Integer.parseInt(m.group(iso?1:4)),Integer.parseInt(m.group(3)),
+          Integer.parseInt(m.group(iso?4:1)));
+      return true;
+    } catch (java.time.DateTimeException invalid) {
+      return false;
+    }
+  }
+
   static String warning(String field,Iterator<String> values) {
+    return warning(field,values,false);
+  }
+
+  static String warning(String field,Iterator<String> values,boolean dateReader) {
     if (HEADER.matcher(field.replaceAll("(\\p{Ll})(\\p{Lu})","$1 $2")).find())
       return "L’intestazione suggerisce un dato personale.";
+    boolean dateSignal=false, otherValue=false;
     while (values.hasNext()) {
       String value=values.next().strip();
       if (value.contains("@") && value.contains(".")) return "Possibile indirizzo di posta elettronica.";
-      if (value.length()>128) continue;
+      if (value.isEmpty()) continue;
+      if (value.length()>128) { otherValue=true; continue; }
       if (FISCAL.matcher(value).matches()) return "Possibile codice fiscale.";
       if (IBAN.matcher(value).matches()) return "Possibile IBAN.";
-      if (PHONE.matcher(value).matches()) return "Possibile numero di telefono.";
+      if (PHONE.matcher(value).matches()) {
+        if (!calendarDate(value)) return "Possibile numero di telefono.";
+        dateSignal=true;
+        continue;
+      }
+      otherValue=true;
       if (NAME.matcher(value).matches()) return "Possibile nome e cognome.";
     }
-    return null;
+    // Keep the personal review gate even when the number pattern only matched dates.
+    if (!dateSignal) return null;
+    return dateReader || !otherValue ? "Verifica che le date non siano dati personali."
+        : "Possibile numero di telefono.";
   }
 }

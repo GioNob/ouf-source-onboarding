@@ -135,6 +135,17 @@ class RowCsvAccessTest {
     assertThatThrownBy(()->RowCsvAccess.parseCommand(new byte[16385],null)).hasMessage(RowV2.INVALID_SELECTION);
   }
 
+  @Test void datesKeepReviewWithoutFalsePhoneLabels() {
+    assertThat(RowCsvAccess.warning("campo",List.of("2024-02-29","n.d.").iterator(),true)).doesNotContain("telefono");
+    assertThat(RowCsvAccess.warning("campo",List.of("2024-02-29","3331234567").iterator(),true)).contains("telefono");
+    var dates=List.of("2024-02-29","31/12/2025","01-01-2026");
+    assertThat(RowCsvAccess.warning("campo",dates.iterator())).isNotBlank().doesNotContain("telefono");
+    assertThat(RowCsvAccess.warning("telefono",dates.iterator())).contains("intestazione");
+    for (String other:List.of("2025-02-29","3331234567","testo"))
+      assertThat(RowCsvAccess.warning("data_apertura",List.of("2024-02-29",other).iterator())).contains("telefono");
+    assertThat(RowCsvAccess.warning("campo",List.of("2024-02-29","a@b.it").iterator())).contains("posta");
+  }
+
   @Test void signalsNeverReturnValues() {
     for (String value:List.of("utente@example.invalid","RSSMRA80A01H501U","IT60X0542811101000000123456","Mario Rossi","+39 333 1234567"))
       assertThat(RowCsvAccess.warning("campo",List.of(value).iterator())).isNotBlank().doesNotContain(value);
