@@ -16,7 +16,8 @@ const exchangeDigest=digest(readFileSync('contracts/ouf.codelist-exchange.v1/man
 assert.ok(readFileSync('docs/codelist-onboarding.md','utf8').includes(exchangeDigest));
 const exchange=JSON.parse(readFileSync('contracts/ouf.codelist-exchange.v1/routes.json'));
 assert.equal(exchange.profileManifest,digest(readFileSync(root+'manifest.json')));
-await import('../contracts/ouf.codelist-exchange.v1/verify.mjs');
+const {checkNative}=await import('../contracts/ouf.codelist-exchange.v1/verify.mjs');
+if (process.argv.includes('--compiled')) checkNative(JSON.parse(readFileSync('target/native-publications.json')));
 for(const [file,expected] of Object.entries(manifest.files)){
   const bytes=readFileSync(root+file);
   assert.equal(digest(bytes),expected,file);
