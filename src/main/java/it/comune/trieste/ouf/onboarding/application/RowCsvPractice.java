@@ -1014,10 +1014,12 @@ public class RowCsvPractice {
     mandate(h,h.batch());
   }
 
-  public ObjectNode evidence(Supplier<PrincipalContext> caller,Scope scope,int version,String profileHash,int offset,int limit) {
+  public ObjectNode evidence(Supplier<PrincipalContext> caller,Scope scope,int version,JsonNode body,int offset,int limit) {
     var actor=caller.get();
     var h=serviceHead(actor,scope.practiceRef(),RowFileReview.EVIDENCE,null);
     if (!scope.analysisId().equals(h.analysis())) throw stale();
+    RowModelService.checkCallbackNegotiation(body,h.basis(),semantic.codesEnabled(),scope,h.readers());
+    String profileHash=body.path("profileHash").textValue();
     mandate(h,h.batch());
     if (h.phase()!=Phase.VERIFYING || version!=h.version() || !hash(h.source()).equals(profileHash)) throw stale();
     live(h);
@@ -1051,22 +1053,19 @@ public class RowCsvPractice {
   public Event attest(Supplier<PrincipalContext> caller,Scope scope,int version,JsonNode body) {
     var actor=caller.get();
     var h=serviceHead(actor,scope.practiceRef(),RowModelService.ATTEST,null);
-    if (h.proofs()!=null) {
-      var expected=db.sql("""
-          select reader_revision from ouf_onboarding.csv_revision where practice_id=:p and expected_version=:v
-          """).param("p",h.id()).param("v",version).query(Integer.class).optional().orElse(null);
-      RowCsvReaderBinding.check(body,h.id(),h.batch(),h.analysis(),expected);
-      require(h.analysis().toString().equals(body.at("/model/analysisId").textValue()),RowCsvReaderProofs.BINDING);
-    } else require(!body.has("batchId") && !body.has("expectedRevision"),"ROW_ARGUMENTS");
     if (!scope.analysisId().equals(h.analysis())) throw stale();
     mandate(h,h.batch());
     if (!h.sourceId().equals(body.at("/model/source/sourceId").textValue())) throw new SecurityException();
     String digest=hash(body);
     if (h.phase()!=Phase.VERIFYING || h.version()!=version)
       return tx.execute(status->{
+        // A later revision may negotiate differently. The digest identifies the callback already accepted.
         checkService(head(h.tenant(),h.id(),true),caller.get(),scope,RowModelService.ATTEST);
         return receipt(actor,h.id(),version,digest).orElseThrow(RowModelArchive::stale);
       });
+    RowModelService.checkCallbackNegotiation(body,h.basis(),semantic.codesEnabled(),scope,h.readers());
+    if (h.proofs()!=null)
+      require(h.analysis().toString().equals(body.at("/model/analysisId").textValue()),RowCsvReaderProofs.BINDING);
     var model=body.required("model");
     require(model.isObject() && !model.path("result").has("approval") && RowDraft.basis(model).equals(h.basis())
         && h.pin().get("generation").equals(body.get("generation")),
@@ -1091,6 +1090,7 @@ public class RowCsvPractice {
       var now=head(h.tenant(),h.id(),true);
       checkService(now,caller.get(),scope,RowModelService.ATTEST);
       if (now.phase()==Phase.VERIFYING && now.version()==version) {
+        RowModelService.checkCallbackNegotiation(body,now.basis(),semantic.codesEnabled(),scope,now.readers());
         if (pass && !db.sql("""
             select exists(select from ouf_onboarding.csv_page where practice_id=:p and revision=:r and end_offset=:o)
             """).param("p",h.id()).param("r",h.revision()).param("o",h.source().at("/observed/rowCount").intValue())

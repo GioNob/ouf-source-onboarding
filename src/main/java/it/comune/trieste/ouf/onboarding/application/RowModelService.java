@@ -373,11 +373,22 @@ public class RowModelService {
     return RowSemantic.translated(new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null,"PERMISSION_DENIED",null,null,403),INVALIDATE);
   }
 
+  static void checkCallbackNegotiation(JsonNode body,JsonNode basis,boolean codesEnabled,Scope scope,CodelistPractice.Readers readers) {
+    if (CodelistPractice.present(basis)) {
+      require(codesEnabled,"ROW_COMPATIBILITY");
+      CodelistPractice.requireProfile(body);
+    } else require(!body.has("extensions"),"ROW_ARGUMENTS");
+    if (readers!=null)
+      RowCsvReaderBinding.check(body,scope.practiceRef(),readers.batch(),readers.analysis(),readers.revision());
+    else require(!body.has("batchId") && !body.has("expectedRevision"),"ROW_ARGUMENTS");
+  }
+
   public Event attest(PrincipalContext p,Scope scope,int version,JsonNode body) {
     service(p,ATTEST);
     var model=body.path("model");
     if (RowV2.is(model) && "CSV".equals(model.at("/source/mode").asText())) {
       if (!v2Enabled || files==null) throw new SecurityException();
+      checkCallbackNegotiation(body,null,false,scope,null);
       return files.attest(p,scope,version,body);
     }
     require(p.tenantId().equals(model.path("tenant").textValue())
@@ -393,6 +404,8 @@ public class RowModelService {
         && hash(body.required("manifest")).equals(release.catalog().get("hash").asText()),"ROW_RELEASE");
     var requestHash=key(p,"attest",body);
     require(version>0,"ROW_VERSION");
+    var pending=version<e.version()?archive.read(p.tenantId(),scope,version):e;
+    checkCallbackNegotiation(body,pending.material().get("pending"),semantic.codesEnabled(),scope,null);
     if (version<e.version()) {
       var recorded=archive.read(p.tenantId(),scope,version+1);
       if (!requestHash.equals(recorded.requestHash())) throw stale();

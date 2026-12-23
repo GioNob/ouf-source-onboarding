@@ -191,6 +191,11 @@ class RowCsvPersistenceTest {
     return command;
   }
 
+  private ObjectNode evidencePage(int version,int offset,int limit) {
+    return JSON.createObjectNode().put("practiceRef",scope.practiceRef().toString()).put("analysisId",scope.analysisId().toString())
+        .put("expectedVersion",version).put("profileHash",hash(source)).put("offset",offset).put("limit",limit);
+  }
+
   private ObjectNode callback(int round) {
     ObjectNode body=vector.at("/rounds/"+round+"/callback").deepCopy();
     body.put("practiceRef",scope.practiceRef().toString()).put("analysisId",scope.analysisId().toString());
@@ -219,7 +224,7 @@ class RowCsvPersistenceTest {
       result.set("binding",RowModel.binding(model));
       model.set("result",result);
       body.set("model",model);
-      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,version,hash(source),0,2);
+      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,version,evidencePage(version,0,2),0,2);
       if (RowLocalKey.present(model)) {
         var missing=body.deepCopy();
         var rules=(com.fasterxml.jackson.databind.node.ArrayNode)missing.at("/model/result/rules");
@@ -437,8 +442,8 @@ class RowCsvPersistenceTest {
       expected.put("expectedVersion",version);
       assertThat(request).isEqualTo(expected);
       var evidence=worker(RowFileReview.EVIDENCE);
-      assertThatThrownBy(()->csv.evidence(()->evidence,scope,version,hash(source),1,1)).isInstanceOf(DomainFailure.class);
-      for (int i=0;i<2;i++) assertThat(csv.evidence(()->evidence,scope,version,hash(source),i,1).get("offset").asInt()).isEqualTo(i);
+      assertThatThrownBy(()->csv.evidence(()->evidence,scope,version,evidencePage(version,1,1),1,1)).isInstanceOf(DomainFailure.class);
+      for (int i=0;i<2;i++) assertThat(csv.evidence(()->evidence,scope,version,evidencePage(version,i,1),i,1).get("offset").asInt()).isEqualTo(i);
       var verifier=worker(RowModelService.ATTEST);
       var event=csv.attest(()->verifier,scope,version,callback(round));
       receipts.add(event);
@@ -535,7 +540,7 @@ class RowCsvPersistenceTest {
         .isInstanceOf(DomainFailure.class);
     assertThatThrownBy(()->csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1)).isInstanceOf(DomainFailure.class);
     assertThatThrownBy(()->csv.source(mcp(),()->user,profile,1)).isInstanceOf(DomainFailure.class);
-    assertThatThrownBy(()->csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),0,1))
+    assertThatThrownBy(()->csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,evidencePage(2,0,1),0,1))
         .isInstanceOf(DomainFailure.class);
     var swapped=callback(0);
     ((ObjectNode)swapped.at("/model/source")).put("sourceId",UUID.randomUUID().toString());
@@ -2345,7 +2350,12 @@ class RowCsvPersistenceTest {
         var before=csv.readerEpoch(()->worker(RowCsvPractice.PIN),key,RowCsvPractice.PIN);
         assertThat(db.sql("select count(*) from ouf_onboarding.csv_page where practice_id=:p")
             .param("p",scope.practiceRef()).query(Integer.class).single()).isZero();
-        csv.evidence(()->worker(RowCsvPractice.EVIDENCE),scope,2,hash(source),0,2);
+        var page=request.deepCopy();
+        page.remove("basis");
+        page.put("profileHash",hash(source)).put("limit",2).put("offset",0);
+        assertThatThrownBy(()->csv.evidence(()->worker(RowCsvPractice.EVIDENCE),scope,2,page.deepCopy().put("expectedRevision",1),0,2))
+            .hasMessage(RowCsvReaderProofs.BINDING);
+        csv.evidence(()->worker(RowCsvPractice.EVIDENCE),scope,2,page,0,2);
         assertThat(csv.readerEpoch(()->worker(RowCsvPractice.PIN),key,RowCsvPractice.PIN)).isNotEqualTo(before);
         var body=callback(0).put("batchId",batch).put("expectedRevision",1);
         assertThatThrownBy(()->csv.attest(()->worker(RowModelService.ATTEST),scope,2,body))
@@ -2780,7 +2790,7 @@ class RowCsvPersistenceTest {
   private Map<String,Object> openReviewForTermChecks() {
     var proposal=proposal(0);
     when(semantic.assess(eq(tenant),any())).thenAnswer(call->{
-      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),0,2);
+      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,evidencePage(2,0,2),0,2);
       var event=csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0));
       return JSON.createObjectNode().put("state",event.state()).put("version",event.version()).put("receiptRef",event.id().toString());
     });
@@ -2826,7 +2836,7 @@ class RowCsvPersistenceTest {
   void limitReducedBeforePreparationOrConfirmation(boolean afterPreparation) {
     var proposal=proposal(0);
     when(semantic.assess(eq(tenant),any())).thenAnswer(call->{
-      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),0,2);
+      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,evidencePage(2,0,2),0,2);
       var e=csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0));
       return JSON.createObjectNode().put("state",e.state()).put("version",e.version()).put("receiptRef",e.id().toString());
     });
@@ -2866,7 +2876,7 @@ class RowCsvPersistenceTest {
   @Test void expiredChallengeIsReplacedOnceAndCannotDecide() {
     var proposal=proposal(0);
     when(semantic.assess(eq(tenant),any())).thenAnswer(call->{
-      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),0,2);
+      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,evidencePage(2,0,2),0,2);
       var e=csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0));
       return JSON.createObjectNode().put("state",e.state()).put("version",e.version()).put("receiptRef",e.id().toString());
     });
@@ -2925,7 +2935,7 @@ class RowCsvPersistenceTest {
       assertThat((ObjectNode)call.getArgument(1)).isEqualTo(assessment());
       entered.countDown();
       assertThat(releaseWorker.await(15,TimeUnit.SECONDS)).isTrue();
-      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),0,2);
+      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,evidencePage(2,0,2),0,2);
       var event=csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0));
       return JSON.createObjectNode().put("state",event.state()).put("version",event.version()).put("receiptRef",event.id().toString());
     });
@@ -2992,7 +3002,7 @@ class RowCsvPersistenceTest {
   @Test void callbackWhilePausedClosesWorkBeforeAnotherDispatch() {
     when(semantic.assess(eq(tenant),any())).thenThrow(transientFailure());
     csv.propose(()->user,scope,1,proposal(0));
-    csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),0,2);
+    csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,evidencePage(2,0,2),0,2);
     csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0));
     assertThat(db.sql("select count(*)"+WORK).param("t",tenant).query(Integer.class).single()).isZero();
     csv.resumeOne(tenant);
@@ -3002,7 +3012,7 @@ class RowCsvPersistenceTest {
   private void verified() {
     doAnswer(call->{
       int version=call.getArgument(1,ObjectNode.class).get("expectedVersion").asInt();
-      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,version,hash(source),0,2);
+      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,version,evidencePage(version,0,2),0,2);
       var e=csv.attest(()->worker(RowModelService.ATTEST),scope,version,callback(0));
       return JSON.createObjectNode().put("state",e.state()).put("version",e.version()).put("receiptRef",e.id().toString());
     }).when(semantic).assess(eq(tenant),any());
@@ -3238,9 +3248,9 @@ class RowCsvPersistenceTest {
   @Test void revocationBetweenPagesAlsoDeniesCallback() {
     when(semantic.assess(eq(tenant),any())).thenThrow(transientFailure());
     csv.propose(()->user,scope,1,proposal(0));
-    csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),0,1);
+    csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,evidencePage(2,0,1),0,1);
     doThrow(new SecurityException()).when(grants).requireCsv(any(),eq(id),anyString());
-    assertThatThrownBy(()->csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),1,1))
+    assertThatThrownBy(()->csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,evidencePage(2,1,1),1,1))
         .isInstanceOf(SecurityException.class);
     assertThatThrownBy(()->csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0)))
         .isInstanceOf(SecurityException.class);
@@ -3265,10 +3275,10 @@ class RowCsvPersistenceTest {
       assertThat(a.get()).containsEntry("state","VERIFYING");
     }
     var evidence=worker(RowFileReview.EVIDENCE);
-    assertThatThrownBy(()->csv.evidence(()->worker(RowCsvPractice.PIN),scope,2,hash(source),0,1)).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->csv.evidence(()->worker(RowCsvPractice.PIN),scope,2,evidencePage(2,0,1),0,1)).isInstanceOf(SecurityException.class);
     var next=new RowSemantic.Release(release.catalog(),JSON.getNodeFactory().textNode("next"));
     when(semantic.catalog(tenant)).thenReturn(release,next);
-    assertThatThrownBy(()->csv.evidence(()->evidence,scope,2,hash(source),0,1)).isInstanceOf(DomainFailure.class);
+    assertThatThrownBy(()->csv.evidence(()->evidence,scope,2,evidencePage(2,0,1),0,1)).isInstanceOf(DomainFailure.class);
     doThrow(new SecurityException()).when(archive).tableMandate(anyString(),anyString(),anyString(),anyString(),any(),any(),anyBoolean());
     assertThatThrownBy(()->csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0))).isInstanceOf(SecurityException.class);
     csv.invalidate(worker(RowModelService.INVALIDATE),next);

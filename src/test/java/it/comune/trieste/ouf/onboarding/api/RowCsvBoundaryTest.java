@@ -273,6 +273,34 @@ class RowCsvBoundaryTest {
     assertThatThrownBy(()->read.verify(wrong,target,capability,new byte[0])).as(target).isInstanceOf(SecurityException.class);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"false,false","true,false","false,true","true,true"})
+  void bothCsvRoutesForwardTheWholeSemanticCommand(boolean codes,boolean readers) throws Exception {
+    var messages=new RowCsvSemanticFixture().messages(codes,readers);
+    var scope=messages.scope();
+    var page=messages.page();
+    var body=messages.attest();
+    int version=page.get("expectedVersion").intValue();
+    when(csv.contains(scope.practiceRef())).thenReturn(true);
+    var request=request("csv-evidence","semantic",RowCsvPractice.EVIDENCE,null,peer);
+    request.setMethod("POST");
+    request.setQueryString(null);
+    request.removeAllParameters();
+    request.setContent(json.writeValueAsBytes(page));
+    when(csv.evidence(any(),eq(scope),eq(version),eq(page),eq(0),eq(100))).thenReturn(json.createObjectNode());
+    assertThat(api.evidence(request).getStatusCode().value()).isEqualTo(200);
+    var callback=request("attest","semantic",RowModelService.ATTEST,null,peer);
+    callback.setContent(json.writeValueAsBytes(body));
+    var receipt=new RowModelArchive.Event(version+1,UUID.randomUUID(),Instant.now(),"digest",
+        json.createObjectNode().put("state","PASS"),"semantic","acr");
+    when(csv.attest(any(),eq(scope),eq(version),eq(body))).thenReturn(receipt);
+    assertThat(api.attest(callback).getBody()).isEqualTo(RowModelApi.receipt(receipt));
+    request.setContent(json.writeValueAsBytes(page.put("extra",true)));
+    callback.setContent(json.writeValueAsBytes(body.put("extra",true)));
+    assertThatThrownBy(()->api.evidence(request)).hasMessage("ROW_ARGUMENTS");
+    assertThatThrownBy(()->api.attest(callback)).hasMessage("ROW_ARGUMENTS");
+  }
+
   @Test void apiStillRequiresClaimBeforeDispatch() {
     for (String claim:new String[]{null,"b"})
       assertThatThrownBy(()->api.attest(request("attest","semantic",RowModelService.ATTEST,claim,peer)))

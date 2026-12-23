@@ -1,6 +1,7 @@
 package it.comune.trieste.ouf.onboarding.api;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.authorization.*;
 import it.comune.trieste.ouf.onboarding.application.*;
 import it.comune.trieste.ouf.onboarding.application.RowModelArchive.Scope;
@@ -43,6 +44,13 @@ public class RowModelApi {
   private static void fields(JsonNode args,String... names) {
     if (!args.isObject() || args.size()!=names.length || !Arrays.stream(names).allMatch(args::hasNonNull))
       throw new IllegalArgumentException("ROW_ARGUMENTS");
+  }
+
+  private static Scope callbackScope(ObjectNode args,String... names) {
+    ObjectNode required=args.objectNode().setAll(args);
+    required.remove(List.of("extensions","batchId","expectedRevision"));
+    fields(required,names);
+    return scope(required,names);
   }
 
   private static Scope scope(JsonNode args, String... names) {
@@ -301,15 +309,15 @@ public class RowModelApi {
   ResponseEntity<?> evidence(HttpServletRequest request) throws IOException {
     var p=ServletAuthorization.principal(request).context();
     var args=RowModelService.request(read(request,65536));
-    fields(args,"practiceRef","analysisId","expectedVersion","profileHash","offset","limit");
-    var scope=scope(args,"expectedVersion","profileHash","offset","limit");
+    var scope=callbackScope(args,"practiceRef","analysisId","expectedVersion","profileHash","offset","limit");
     if (csv!=null && csv.contains(scope.practiceRef())) {
       privateHeaders(request);
-      var page=csv.evidence(()->csvActor(request,RowCsvPractice.EVIDENCE),scope,integer(args,"expectedVersion",-1),args.get("profileHash").textValue(),
+      var page=csv.evidence(()->csvActor(request,RowCsvPractice.EVIDENCE),scope,integer(args,"expectedVersion",-1),args,
           integer(args,"offset",-1),integer(args,"limit",-1));
       return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore())
           .body(RowModelService.evidenceBytes(page));
     }
+    fields(args,"practiceRef","analysisId","expectedVersion","profileHash","offset","limit");
     if (csv!=null) RowAuthorityApi.source();
     var page=service.evidence(p,scope,integer(args,"expectedVersion",-1),args.get("profileHash").asText(),
         integer(args,"offset",-1),integer(args,"limit",-1));
@@ -357,18 +365,12 @@ public class RowModelApi {
     var p = ServletAuthorization.principal(request).context();
     if (p.actorType() != PrincipalContext.ActorType.SERVICE) throw new SecurityException();
     var args = RowModelService.request(read(request,2*1024*1024));
-    boolean extended=readerProofs && (args.has("batchId") || args.has("expectedRevision"));
-    if (extended) {
-      if (!args.hasNonNull("batchId") || !args.hasNonNull("expectedRevision"))
-        throw new IllegalArgumentException("CSV_READER_BINDING_MISMATCH");
-      fields(args,"practiceRef","analysisId","model","manifest","expectedVersion","generation","batchId","expectedRevision");
-    } else fields(args,"practiceRef","analysisId","model","manifest","expectedVersion","generation");
-    var scope = scope(args,"model","manifest","expectedVersion","generation","batchId","expectedRevision");
+    var scope=callbackScope(args,"practiceRef","analysisId","model","manifest","expectedVersion","generation");
     if (csv!=null && csv.contains(scope.practiceRef())) {
       privateHeaders(request);
       return ok(receipt(csv.attest(()->csvActor(request,RowModelService.ATTEST),scope,integer(args,"expectedVersion",-1),args)));
     }
-    if (extended) throw new IllegalArgumentException("ROW_ARGUMENTS");
+    if (args.has("batchId") || args.has("expectedRevision")) throw new IllegalArgumentException("ROW_ARGUMENTS");
     if (csv!=null && !RowAuthorityApi.source().equals(args.at("/model/source/sourceId").textValue()))
       throw new SecurityException();
     var e = service.attest(p,scope,integer(args,"expectedVersion",-1),args);
