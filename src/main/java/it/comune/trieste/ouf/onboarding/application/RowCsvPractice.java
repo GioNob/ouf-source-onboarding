@@ -992,7 +992,8 @@ public class RowCsvPractice {
       recovery.beforeDispatch(work.lease());
       return semantic.terms(h.tenant(),request);
     });
-    var wire=RowCsvMeanings.provisional(plan.basis(),offers,h.revision()+1);
+    var base=meanings.standing(h.id(),h.revision(),new CsvMeaningHistory.Plan(offers,plan.basis(),plan.origin(),plan.references()));
+    var wire=RowCsvMeanings.provisional(base,offers,h.revision()+1);
     var next=wire.deepCopy();
     next.set("source",h.source());
     RowCsvAccess.useCatalog(next,release.catalog());

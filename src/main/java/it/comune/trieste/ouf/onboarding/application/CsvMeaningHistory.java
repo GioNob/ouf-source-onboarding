@@ -117,6 +117,16 @@ record CsvMeaningHistory(JdbcClient db) {
         }).optional();
   }
 
+  /**
+   * The basis of an automatic recheck. A complete selection keeps its own while every choice still holds.
+   * Otherwise the original proposal returns: the choices that still hold stay in the history and on the card.
+   */
+  ObjectNode standing(UUID practice,int revision,Plan plan) {
+    if (revision==plan.origin() || change(practice,revision,plan).isPresent()) return plan.basis();
+    return document(db.sql("select meaning_basis from ouf_onboarding.csv_revision where practice_id=:p and revision=:origin")
+        .param("p",practice).param("origin",plan.origin()).query(String.class).single());
+  }
+
   private static void retired(JsonNode before,JsonNode after,ArrayNode out) {
     for (var column:before.get("columns")) {
       int i=column.get("ordinal").intValue();

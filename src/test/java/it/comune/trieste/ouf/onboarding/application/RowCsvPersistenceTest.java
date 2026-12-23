@@ -773,7 +773,8 @@ class RowCsvPersistenceTest {
     var review=meaningCard();
     var old=(UUID)review.get("challengeId");
     var practice=scope.practiceRef();
-    var cmd=choice(review,"changed".equals(scenario));
+    boolean lost="changed".equals(scenario);
+    var cmd=choice(review,lost);
     if ("draft".equals(scenario)) {
       cmd.put("complete",false);
       cmd.withArray("columns").remove(0);
@@ -782,7 +783,7 @@ class RowCsvPersistenceTest {
     csv.resumeOne(tenant);
     var current=(UUID)csv.read(user,id,practice).get("challengeId");
     boolean expiry="expiry".equals(scenario);
-    boolean removed=Set.of("changed","unselected").contains(scenario);
+    boolean removed=lost || "unselected".equals(scenario);
     if (expiry) {
       db.sql("update ouf_onboarding.approval_challenge set expires_at=clock_timestamp() where challenge_id=:c")
           .param("c",current).update();
@@ -800,15 +801,17 @@ class RowCsvPersistenceTest {
         e->assertThat(e.properties()).containsEntry("replacementChallengeId",replacement));
     var card=csv.card(human,replacement,practice);
     var choices=(JsonNode)card.get("meaningReview");
-    assertThat(choices.path("settled").asBoolean()).isEqualTo(!Set.of("changed","draft").contains(scenario));
+    assertThat(choices.path("settled").asBoolean()).isEqualTo(!lost && !"draft".equals(scenario));
     assertThat(choices.at("/columns/1/options").size()).isEqualTo(removed?1:2);
     assertThat(choices.at("/columns/1/catalogChanged").asBoolean()).isEqualTo(removed);
     assertThat(choices.at("/columns/0/choice").isNull()).isEqualTo("draft".equals(scenario));
-    assertThat(choices.at("/columns/1/choice").isNull()).isEqualTo("changed".equals(scenario));
+    assertThat(choices.at("/columns/1/choice").isNull()).isEqualTo(lost);
     assertThat(((JsonNode)card.get("rowModel")).get("catalog")).isEqualTo(release.catalog());
-    if (Set.of("draft","changed").contains(scenario)) {
+    if (lost || "draft".equals(scenario)) {
       assertThat(next).doesNotContainKey("meaningChange");
       var refresh=(JsonNode)next.get("meaningRefresh");
+      // The recheck starts again from the proposal that the caller knows, not from a lost selection.
+      if (lost) assertThat(refresh.at("/basis/plan")).isEqualTo(proposal(0).at("/basis/plan"));
       assertThat(refresh.get("originRevision").asInt()).isOne();
       assertThat(refresh.get("revision")).isEqualTo(JSON.valueToTree(next.get("revision")));
       assertThat(refresh.get("originBasisHash").asText()).isEqualTo(hash(proposal(0).get("basis")));
@@ -823,7 +826,8 @@ class RowCsvPersistenceTest {
       assertThatThrownBy(()->csv.decide(human,replacement,practice,"confirm",
           new Decision((String)next.get("configurationHash"),(int)next.get("version")),"test"))
           .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.code()).isEqualTo(RowCsvMeanings.REQUIRED));
-      assertThat(submit(replacement,choice(next,false))).containsEntry("state","VERIFYING");
+      // The recheck has already verified the original proposal, so choosing it needs no other verification.
+      assertThat(submit(replacement,choice(next,false))).containsEntry("state","IN_REVIEW");
       csv.resumeOne(tenant);
       assertThat(JSON.valueToTree(csv.read(user,id,practice)).at("/meaningReview/settled").asBoolean()).isTrue();
     }
