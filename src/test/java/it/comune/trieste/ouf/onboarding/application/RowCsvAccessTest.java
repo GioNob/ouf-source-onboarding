@@ -16,6 +16,58 @@ class RowCsvAccessTest {
   final ObjectNode first=(ObjectNode)basis.at("/plan/leaves/0");
   RowCsvAccessTest() throws Exception { restrict(basis); }
 
+  @Test void accessFromCorrectedProposalMatchesMcpEvenWhenClosingAll() throws Exception {
+    var shared=RowCsvLocalKeyTest.vector("V3");
+    var cmd=RowCsvAccess.parseCommand(canonical(shared.get("accessCommand")).getBytes(java.nio.charset.StandardCharsets.UTF_8),null);
+    var plain=RowDraft.basis(shared.at("/revision1/model"));
+    assertThat(hash(plain)).isEqualTo(shared.at("/accessRevision/originBasisHash").asText());
+    assertThat(hash(RowCsvAccess.revise(plain,cmd,JSON.createObjectNode())))
+        .isEqualTo(shared.at("/revision2/model/result/binding/basisHash").asText());
+
+    var origin=new RowCsvSemanticFixture().real.put("revision",2);
+    restrict(origin);
+    origin.withObject("/plan/change").put("previousRevision",1).put("previousBasisHash",hash(plain));
+    var previous=hash(shared.get("revision1"));
+    var sent=origin.deepCopy();
+    sent.set("source",CodelistChatProjection.source(origin.get("source")));
+    sent.withObject("/plan/change").put("previousBasisHash",previous);
+    CodelistPractice.reset(sent);
+    var opened=RowCsvAccess.revise(origin,cmd,JSON.createObjectNode());
+    var expected=sent.deepCopy().put("revision",3L);
+    expected.withObject("/plan").remove("change");
+    var selected=(ObjectNode)expected.at("/plan/leaves/1");
+    selected.put("dataAccessLabel","OPEN").put("accessReason","Apertura esplicita in THS.");
+    assertThat(RowCsvAccess.proposalHash(origin,hash(sent),previous,cmd,opened)).isEqualTo(hash(expected));
+    var correction=opened.deepCopy().put("revision",4);
+    var change=correction.withObject("/plan/change").put("previousRevision",3)
+        .put("previousBasisHash",hash(expected)).put("kind","ERROR");
+    for (String key:List.of("fields","recheck")) change.putArray(key).add(opened.at("/plan/leaves/1/field"));
+    change.putArray("newCollisions");
+    CodelistPractice.previousBasis(correction,opened,hash(expected));
+    RowModel.checkChange(correction,opened);
+
+    var more=new RowCsvAccess.Command("",0,null,List.of(1,2),List.of());
+    var both=RowCsvAccess.revise(opened,more,JSON.createObjectNode());
+    expected.put("revision",4);
+    ((ObjectNode)expected.at("/plan/leaves/2")).put("dataAccessLabel","OPEN").put("accessReason","Apertura esplicita in THS.");
+    assertThat(RowCsvAccess.proposalHash(origin,hash(sent),previous,more,both)).isEqualTo(hash(expected));
+    var close=new RowCsvAccess.Command("",0,null,List.of(),List.of());
+    var closed=RowCsvAccess.revise(both,close,JSON.createObjectNode());
+    var restricted=sent.deepCopy().put("revision",5);
+    restricted.withObject("/plan").remove("change");
+    assertThat(RowCsvAccess.proposalHash(origin,hash(sent),previous,close,closed)).isEqualTo(hash(restricted));
+    assertThatThrownBy(()->RowCsvAccess.proposalHash(origin,hash(sent),hash(plain),cmd,opened))
+        .isInstanceOf(IllegalArgumentException.class);
+    var access=JSON.createObjectNode().put("originRevision",2).put("originBasisHash",hash(origin));
+    access.putArray("openOrdinals");
+    RowCsvAccess.checkRevision(origin,access,closed);
+    assertThat(origin.at("/plan/change").isObject()).isTrue();
+    var repinned=opened.deepCopy();
+    RowCsvAccess.useCatalog(repinned,plain.get("catalog"));
+    assertThat(RowCsvAccess.proposalHash(origin,hash(sent),previous,cmd,repinned))
+        .isEqualTo(RowCsvAccess.proposalHash(origin,hash(sent),previous,cmd,opened));
+  }
+
   static void restrict(ObjectNode model) {
     ((ObjectNode)model.at("/plan/roots")).put("dataset",DATASET);
     for(var leaf:model.at("/plan/leaves")) ((ObjectNode)leaf).put("policyRef",POLICY)

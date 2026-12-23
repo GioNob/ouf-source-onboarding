@@ -276,6 +276,49 @@ class RowCsvPersistenceTest {
     verify(semantic,never()).assess(eq(tenant),any());
   }
 
+  @Test @Tag("columnAccess") void storedAccessKeepsVerifiedAndProposalOriginsSeparate() throws Exception {
+    var review=controlledCard();
+    var practice=scope.practiceRef();
+    var cmd=selection(review,List.of(1));
+    // Seed immutable history across a correction, independently of Semantic's receipt service.
+    var prior=new RowCsvSemanticFixture().real.put("revision",2);
+    RowCsvAccessTest.restrict(prior);
+    var proposal=prior.deepCopy();
+    CodelistPractice.reset(proposal);
+    proposal.set("source",CodelistChatProjection.source(prior.get("source")));
+    var corrected=prior.deepCopy().put("revision",3);
+    corrected.withObject("/plan/change").put("previousRevision",2).put("previousBasisHash",hash(prior));
+    var sent=proposal.deepCopy().put("revision",3);
+    sent.withObject("/plan/change").put("previousRevision",2).put("previousBasisHash",hash(proposal));
+    var opened=RowCsvAccess.revise(corrected,cmd,JSON.createObjectNode());
+    var expected=RowCsvAccess.revise(sent,cmd,JSON.createObjectNode());
+    for (var pair:List.of(List.of(prior,proposal),List.of(corrected,sent),List.of(opened,expected))) {
+      int revision=pair.getFirst().required("revision").intValue();
+      db.sql("""
+          insert into ouf_onboarding.csv_revision(practice_id,revision,expected_version,pin_version,tenant_id,
+              issuer,subject_id,command_key,request_hash,basis,evidence_hash,proposal_hash)
+          select practice_id,:r,:v,pin_version,tenant_id,issuer,subject_id,:key,:hash,:basis,evidence_hash,:proposal
+            from ouf_onboarding.csv_revision where practice_id=:p and revision=1
+          """).param("p",practice).param("r",revision).param("v",revision*3)
+          .param("key",UUID.randomUUID()).param("hash",hash(pair.getFirst())).param("basis",canonical(pair.getFirst()))
+          .param("proposal",hash(pair.getLast())).update();
+    }
+    db.sql("""
+        insert into ouf_onboarding.csv_access_command(tenant_id,issuer,subject_id,command_key,request_hash,
+          practice_id,challenge_id,from_revision,revision,origin_revision,origin_basis_hash,open_ordinals,checked_ordinals)
+        values(:t,:i,:s,:k,:hash,:p,:c,3,4,3,:origin,'[1]','[]')
+        """).param("t",tenant).param("i",human.issuer()).param("s",human.subjectId()).param("k",cmd.key())
+        .param("hash",hash(JSON.valueToTree(cmd))).param("p",practice).param("c",review.get("challengeId"))
+        .param("origin",hash(corrected)).update();
+    var internal=csv.accessRevision(practice,4,false).orElseThrow();
+    RowCsvAccess.checkRevision(corrected,internal,opened);
+    assertThat(csv.accessProposalHash(practice,internal,cmd,opened)).isEqualTo(hash(expected));
+    var external=csv.accessRevision(practice,4,true).orElseThrow();
+    assertThat(external.required("originBasisHash").asText()).isEqualTo(hash(sent));
+    assertThat(csv.accessRevision(practice,4,true)).contains(external);
+    assertThatThrownBy(()->csv.accessProposalHash(practice,external,cmd,opened)).hasMessage("CODELIST_PIN");
+  }
+
   @Test @Tag("columnAccess") void accessAfterMcpCorrectionHasANewPredecessor() {
     var first=controlledCard();
     var practice=scope.practiceRef();

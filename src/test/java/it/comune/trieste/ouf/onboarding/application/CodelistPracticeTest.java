@@ -12,6 +12,31 @@ import static org.junit.jupiter.api.Assertions.*;
 class CodelistPracticeTest {
   static final Path ROOT=Path.of("contracts","ouf.codelist.v1");
 
+  @Test void onlyRealRuleChangesRequireRecheckingTheVocabulary() throws Exception {
+    var prior=new RowCsvSemanticFixture().real;
+    var next=prior.deepCopy().put("revision",2);
+    var other=(ObjectNode)next.at("/plan/leaves/2");
+    other.put("reason","Revised");
+    var change=next.withObject("/plan/change").put("kind","ERROR").put("previousRevision",1)
+        .put("previousBasisHash",hash(prior));
+    for (String key:List.of("fields","recheck")) change.putArray(key).add(other.get("field"));
+    change.putArray("newCollisions");
+    var code=(ObjectNode)next.at("/plan/leaves/1/codelist");
+    code.withObject("/rule").put("ruleVersion",2);
+    code.put("ruleHash",hash(code.get("rule"))).put("evidenceRef","urn:test:new");
+    code.withObject("/verification").put("receiptHash",hash(next));
+    RowModel.checkChange(next,prior);
+    for (String path:List.of("/match/criterion","/vocabulary/schemeIri","/branchIri",
+        "/normalization/case","/vocabulary/indexHash")) {
+      var changed=next.deepCopy();
+      var rule=(ObjectNode)changed.at("/plan/leaves/1/codelist/rule");
+      int split=path.lastIndexOf('/');
+      ((ObjectNode)rule.at(path.substring(0,split))).put(path.substring(split+1),"changed");
+      assertEquals("RECHECK_DEPENDENCIES",assertThrows(IllegalArgumentException.class,
+          ()->RowModel.checkChange(changed,prior),path).getMessage());
+    }
+  }
+
   static ObjectNode vector(String name) throws Exception {
     return parse(Files.readAllBytes(ROOT.resolve("vectors").resolve(name).resolve("case.json")));
   }

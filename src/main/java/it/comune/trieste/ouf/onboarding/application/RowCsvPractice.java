@@ -1235,8 +1235,9 @@ public class RowCsvPractice {
     out.put("version",h.version());
     out.put("revision",h.revision());
     out.put("profileHash",hash(h.source()));
-    if (h.basis()!=null) out.put("basisHash",semantic.codesEnabled() && CodelistPractice.present(h.basis())?proposalHash(h):hash(h.basis()));
-    if (h.warnings()!=null) accessRevision(h).ifPresent(value->out.put("accessRevision",value));
+    boolean proposal=semantic.codesEnabled() && CodelistPractice.present(h.basis());
+    if (h.basis()!=null) out.put("basisHash",proposal?proposalHash(h):hash(h.basis()));
+    if (h.warnings()!=null) accessRevision(h.id(),h.revision(),proposal).ifPresent(value->out.put("accessRevision",value));
     boolean summary=semantic.codesEnabled() || CodelistPractice.present(h.model());
     if (h.receipt()!=null && h.phase()!=Phase.STALE) {
       if (!summary && h.phase()==Phase.BLOCKED) out.put("rules",h.model().at("/result/rules"));
@@ -1487,12 +1488,28 @@ public class RowCsvPractice {
         .param("h",digest).param("b",canonical(basis)).param("e",evidence).update()!=1) throw stale();
   }
 
-  private Optional<ObjectNode> accessRevision(Head h) {
+  Optional<ObjectNode> accessRevision(UUID practice,int revision,boolean proposal) {
     return db.sql("""
-        select jsonb_build_object('originRevision',origin_revision,'originBasisHash',origin_basis_hash,
-          'openOrdinals',open_ordinals)::text from ouf_onboarding.csv_access_command
-        where practice_id=:p and revision=:r and revision>from_revision
-        """).param("p",h.id()).param("r",h.revision()).query(String.class).optional().map(RowCsvPractice::document);
+        select jsonb_build_object('originRevision',a.origin_revision,
+          'originBasisHash',case when :proposal then o.proposal_hash else a.origin_basis_hash end,
+          'openOrdinals',a.open_ordinals)::text from ouf_onboarding.csv_access_command a
+        join ouf_onboarding.csv_revision o on o.practice_id=a.practice_id and o.revision=a.origin_revision
+        where a.practice_id=:p and a.revision=:r and a.revision>a.from_revision
+        """).param("p",practice).param("r",revision).param("proposal",proposal)
+        .query(String.class).optional().map(RowCsvPractice::document);
+  }
+
+  String accessProposalHash(UUID practice,JsonNode origin,RowCsvAccess.Command cmd,ObjectNode next) {
+    return db.sql("""
+        select o.basis,o.proposal_hash,p.proposal_hash from ouf_onboarding.csv_revision o
+        left join ouf_onboarding.csv_revision p on p.practice_id=o.practice_id and p.revision=o.revision-1
+        where o.practice_id=:p and o.revision=:r
+        """).param("p",practice).param("r",origin.required("originRevision").intValue())
+        .query((row,i)->{
+          var basis=document(row.getString(1));
+          require(hash(basis).equals(origin.path("originBasisHash").asText()),"CODELIST_PIN");
+          return RowCsvAccess.proposalHash(basis,row.getString(2),row.getString(3),cmd,next);
+        }).optional().orElseThrow(RowModelArchive::stale);
   }
 
   // The receipt and replacement challenge commit together. The same pinned term set
@@ -1508,8 +1525,8 @@ public class RowCsvPractice {
     var entry=previous.getFirst();
     var passed=head(verifying.tenant(),verifying.id(),true);
     if (passed.phase()!=Phase.PASS || passed.version()!=verifying.version()+1) throw stale();
-    if(localKeyEnabled() && RowLocalKey.present(passed.basis())) {
-      var access=accessRevision(passed).orElseThrow(RowModelArchive::stale);
+    if (CodelistPractice.present(passed.basis()) || localKeyEnabled() && RowLocalKey.present(passed.basis())) {
+      var access=accessRevision(passed.id(),passed.revision(),false).orElseThrow(RowModelArchive::stale);
       var origin=db.sql("select basis from ouf_onboarding.csv_revision where practice_id=:p and revision=:r")
           .param("p",passed.id()).param("r",access.required("originRevision").intValue()).query(String.class).single();
       RowCsvAccess.checkRevision(document(origin),access,passed.basis());
@@ -1589,7 +1606,7 @@ public class RowCsvPractice {
         require(!refreshed.isEmpty() && !repin,"CODELIST_REVERIFY_REQUIRED");
         CodelistPractice.copyVerification(next,checked);
       }
-      var origin=accessRevision(h).orElseGet(()->JSON.createObjectNode()
+      var origin=accessRevision(h.id(),h.revision(),false).orElseGet(()->JSON.createObjectNode()
           .put("originRevision",h.revision()).put("originBasisHash",hash(h.basis())));
       if (changed) {
         if (catalogEpoch(h.tenant(),true)!=epoch) throw stale();
@@ -1605,7 +1622,7 @@ public class RowCsvPractice {
           RowCsvAccess.useCatalog(next,release.catalog());
         }
         saveRevision(h,cmd.key(),digest,next,h.digest(),h.warnings(),pinVersion,h.readerRevision(),
-            refreshed.isEmpty()?null:hash(next));
+            refreshed.isEmpty()?null:accessProposalHash(id,origin,cmd,next));
         if (!refreshed.isEmpty()) CodelistReview.save(db,next,refreshed,h.version()+1);
       }
       if (db.sql("""

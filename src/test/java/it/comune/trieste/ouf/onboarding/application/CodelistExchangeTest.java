@@ -29,7 +29,10 @@ class CodelistExchangeTest {
       code.put("evidenceRef","urn:ouf:test:new");
       code.withObject("/verification").put("receiptHash",hash(revision));
       RowModel.checkChange(revision,model);
-      code.withObject("/rule").put("ruleVersion",99);
+      code.withObject("/rule").set("ruleVersion",revision.required("revision"));
+      code.put("ruleHash",hash(code.get("rule")));
+      RowModel.checkChange(revision,model);
+      code.withObject("/rule").put("branchIri","urn:test:other-branch");
       assertThrows(IllegalArgumentException.class,()->RowModel.checkChange(revision,model));
     }
   }
