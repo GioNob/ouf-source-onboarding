@@ -874,7 +874,10 @@ for (const chosen of [false,true]) test('CSV links are opt-in only at final conf
   assert.equal(links.length,1);
   assert.equal(links[0].checked,false);
   assert.ok(links[0]['aria-describedby']);
+  const notice=ui.fields.zeroPublic;
+  assert.match(notice.textContent,/titolo/);
   links[0].checked=chosen;
+
   await ui.fields.approve.onclick();
   const post=ui.calls.find(c=>c.options.method==='POST');
   assert.deepEqual(JSON.parse(post.options.body),{configurationHash:firstId,expectedVersion:4,consentExpiresAt:null,

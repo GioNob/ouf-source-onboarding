@@ -1426,6 +1426,8 @@
       element('p','Chi consulta i dati vedrà quali elementi appartengono a ciascuna riga. Le colonne riservate e i codici a solo uso locale resteranno riservati.',help);
       const list=element('ul','',help);
       box.disabled=true;
+      box.columns=[];
+      box.addEventListener?.('change',controls);
       for (const choice of card.linksChoice) {
         const name=choice.fields.join(', ');
         if (choice.local) element('li','Per collegare '+name+' rendi pubblica almeno una colonna che descrive la riga, come il nome.',list);
@@ -1433,6 +1435,7 @@
         else {
           element('li','Puoi collegare alla riga '+name+'.',list);
           box.disabled=false;
+          box.columns.push(name);
         }
       }
   }
@@ -1841,6 +1844,13 @@
       !card.rowModel.plan.leaves.some(leaf=>leaf.action!=='EXCLUDE' && leaf.target?.role!=='LOCAL_KEY' && leaf.dataAccessLabel==='OPEN');
   }
 
+  // Public columns of a linked element do not show in their row until the person opens the link (D-183).
+  function hiddenLinks(item) {
+    const box=item.article?.links;
+    return box && !box.disabled && !box.checked ? 'Pubbliche ma non visibili accanto alla riga: '+box.columns.join(', ')+
+      '. Per vederle nella riga seleziona «Rendi pubblici anche i collegamenti con le righe».' : '';
+  }
+
   function controls() {
     if (semantic) {
       const reviews = [...cards.values()];
@@ -1872,9 +1882,10 @@
       $('approve').textContent='Approva il caricamento';
     }
     const zero=items.some(item=>(!item.card.meaningReview || item.article.matchesAccess()) && noPublicColumns(item));
-    $('zeroPublic').className=zero ? 'warnings' : ''; $('zeroPublic').hidden=!zero;
-    $('zeroPublic').textContent=zero ? zeroMessage : '';
-    if (zero) $('approve').setAttribute('aria-describedby','zeroPublic');
+    const publicNotice=zero ? zeroMessage : items.map(hiddenLinks).filter(Boolean).join(' ');
+    $('zeroPublic').className=publicNotice ? 'warnings' : ''; $('zeroPublic').hidden=!publicNotice;
+    $('zeroPublic').textContent=publicNotice;
+    if (publicNotice) $('approve').setAttribute('aria-describedby','zeroPublic');
     else $('approve').removeAttribute?.('aria-describedby');
     $('reject').classList.toggle('danger',csv);
     const personal=$('personalReject');
