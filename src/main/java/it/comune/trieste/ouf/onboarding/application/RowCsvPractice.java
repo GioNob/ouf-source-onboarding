@@ -1202,6 +1202,14 @@ public class RowCsvPractice {
 
   private Map<String,Object> waitForDependency(SourceApiRecovery.Assessment work,RuntimeException error,boolean catalog) {
     var delay=error instanceof CatalogChanged?Duration.ZERO:retryDelay(error);
+    var h=head(work.tenant(),work.practice(),false);
+    // D-155: nobody is asked to restart these verifications, whatever the dependency answered.
+    if (h.meaning()!=null || CodelistProfiles.third(h.selection())) {
+      boolean access="ACCESS".equals(RowRetry.reason(error));
+      recovery.settle(work,Objects.requireNonNullElse(delay,Duration.ZERO),
+          access?"SOURCE_ADMISSION_DENIED":readerCause(error,catalog),false);
+      return result(h);
+    }
     if (delay==null || error instanceof SecurityException || "ACCESS".equals(RowRetry.reason(error))
         || error instanceof SourceApiFetchPort.Failure f && !f.transientFailure()) {
       recovery.blockRead(work.lease());

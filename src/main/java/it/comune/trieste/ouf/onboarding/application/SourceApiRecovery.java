@@ -57,9 +57,7 @@ public class SourceApiRecovery {
   private static boolean automatic(Map<String,Object> row) {
     String binding=(String)row.get("binding_ref");
     return CSV.equals(binding) || Boolean.TRUE.equals(row.get("continuous")) || binding.startsWith("row-model:") ||
-        third(binding) && (!Boolean.TRUE.equals(row.get("paused")) ||
-            Set.of("SOURCE_UNAVAILABLE","SOURCE_OUTCOME_UNKNOWN","SOURCE_RATE_LIMITED","CATALOG_UNAVAILABLE")
-                .contains(String.valueOf(row.get("last_code"))));
+        third(binding);
   }
 
   private static boolean codelist(String binding) {
@@ -70,7 +68,8 @@ public class SourceApiRecovery {
     return typed(binding) || codelist(binding);
   }
 
-  // D-155: the next due read itself confirms recovery, as for a committed CSV revision.
+  // D-155: the next due read itself confirms recovery, as for a committed CSV revision. Only the owner's
+  // refusal of one request ends that request. Every other answer, readable or not, is an outage of the service.
   private static boolean third(String binding) {
     return THIRD.equals(binding) || binding.startsWith("codelist-v3:");
   }
@@ -240,9 +239,9 @@ public class SourceApiRecovery {
         "and not exists(select from "+TABLE+" r where (r.tenant_id,r.binding_ref,r.resource_key)="+
         "(p.tenant_id,:b,p.practice_id||':'||t.revision)) on conflict do nothing").param("b",CSV).param("t",tenant).update();
     return tx.execute(status->{
-      var rows=db.sql("select *,"+POLICY+" from "+TABLE+" where ((binding_ref=:b and (not paused or last_code is distinct from 'SOURCE_RESPONSE_INVALID')) or (:enabled and binding_ref=:typed and not paused) "+
-          "or (:third and binding_ref=:v3 and (not paused or last_code in"+
-          "  ('SOURCE_UNAVAILABLE','SOURCE_OUTCOME_UNKNOWN','CATALOG_UNAVAILABLE','SOURCE_RATE_LIMITED')) and (:enabled or not exists "+
+      var rows=db.sql("select *,"+POLICY+" from "+TABLE+" where ((binding_ref=:b and (not paused or last_code is distinct from 'SOURCE_RESPONSE_INVALID' or "+COMMITTED+
+          ")) or (:enabled and binding_ref=:typed and (not paused or "+COMMITTED+")) "+
+          "or (:third and binding_ref=:v3 and (:enabled or not exists "+
           "(select from ouf_onboarding.csv_reader_proofs rp where rp.practice_id::text=split_part(resource_key,':',1))))) "+
           "and tenant_id=:t and retry_at<=clock_timestamp() "+
           "and (not exists(select from ouf_onboarding.csv_practice p where p.codelist_selection is not null and not (case when p.codelist_selection::jsonb#>>'{extensions,0}'='ouf.codelist.v3' then :third else :joint end) "+
@@ -347,6 +346,7 @@ public class SourceApiRecovery {
         tx.executeWithoutResult(status->finish(lease,null,null,false));
         throw failure;
       }
+      if (third(binding)) throw interrupted(lease,failure.code(),failure);
       if (probed(binding) && !failure.transientFailure()) {
         blockRead(lease);
         throw failure;
@@ -360,12 +360,19 @@ public class SourceApiRecovery {
       if (state!=null) throw state;
       throw failure;
     } catch (RuntimeException failure) {
+      if (third(binding))
+        throw interrupted(lease,failure instanceof SecurityException?"SOURCE_ADMISSION_DENIED":"SOURCE_UNAVAILABLE",failure);
       if (probed(binding)) blockRead(lease);
       throw failure;
     }
     var state=tx.execute(status -> finish(lease,null,null,false));
     if (state!=null) throw state;
     return result;
+  }
+
+  private DomainFailure interrupted(Lease lease,String code,RuntimeException failure) {
+    var asked=Objects.requireNonNullElse(RowCsvPractice.retryDelay(failure),Duration.ZERO);
+    return tx.execute(status->finish(lease,code,asked,false));
   }
 
   private Lease admit(Map<String,String> scope) {
@@ -389,14 +396,16 @@ public class SourceApiRecovery {
     // The automatic CSV assessment has only a dispatch lease. Keep one incident,
     // start time and counter even across a multi-day outage.
     boolean continuous=Boolean.TRUE.equals(row.get("continuous"));
-    if (!continuous && automatic && ended(row,now,allowed) && (!third(binding) || !now.isBefore(time(row,"retry_at"))))
+    // A committed verification stops only if an earlier version paused it. It resumes like the others.
+    if ((!continuous || Boolean.TRUE.equals(row.get("paused"))) && automatic && ended(row,now,allowed)
+        && (!third(binding) || !now.isBefore(time(row,"retry_at"))))
       row=reopen(row);
     long generation=(long)row.get("generation");
     Instant deadline=time(row,"deadline"), retry=time(row,"retry_at");
     var fence=UUID.randomUUID();
     DomainFailure error=null;
     if ((boolean)row.get("paused")) {
-      if (row.get("last_code") instanceof String code &&
+      if (!third(binding) && row.get("last_code") instanceof String code &&
           !(probed(binding) && ("SOURCE_OUTCOME_UNKNOWN".equals(code) || "CATALOG_UNAVAILABLE".equals(code)))) {
         if (SourceApiSchema.Unreadable.CODE.equals(code)) throw new SourceApiSchema.Unreadable();
         var previous=new SourceApiFetchPort.Failure(code,null);

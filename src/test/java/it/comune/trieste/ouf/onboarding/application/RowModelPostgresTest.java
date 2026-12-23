@@ -255,7 +255,7 @@ class RowModelPostgresTest {
         .param("id",id).query(Boolean.class).single()).isTrue();
   }
 
-  @Test void registeredThirdRetriesOrdinary429ButNeverReopensInvalidRead() {
+  @Test void registeredThirdRetriesOrdinary429AndReopensABlockedRead() {
     String tenant=UUID.randomUUID().toString();
     var worker=thirdWorker();
     var work=worker.enqueueThird(tenant,UUID.randomUUID(),1);
@@ -272,7 +272,62 @@ class RowModelPostgresTest {
     worker.blockRead(work.lease());
     db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),deadline=clock_timestamp() where incident_id=:id")
         .param("id",id).update();
-    assertThat(thirdWorker().nextAssessment(tenant)).isNull();
+    var resumed=thirdWorker().nextAssessment(tenant);
+    assertThat(resumed.lease().id()).isEqualTo(id);
+    assertThat(resumed.lease().generation()).isEqualTo(2);
+    worker.settle(work,false);
+    worker.settle(resumed,false);
+    assertThat(db.sql("""
+        select resolved_at is not null and not exists(select from ouf_onboarding.api_fetch_recovery r where r.incident_id=:id)
+        from ouf_onboarding.api_fetch_incident where incident_id=:id
+        """).param("id",id).query(Boolean.class).single()).isTrue();
+  }
+
+  @Test void sharedThirdReadOutlastsPassingFaultsAndABlockedRowReopens() {
+    String t=UUID.randomUUID().toString(), binding="codelist-v3:"+t;
+    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where tenant_id=:t";
+    var empty=java.net.http.HttpHeaders.of(Map.of(),(k,v)->true);
+    var unreadable=java.net.http.HttpHeaders.of(Map.of("Retry-After",List.of("soon")),(k,v)->true);
+    var faults=new ArrayList<Runnable>();
+    for (int status:List.of(401,403,404,500,599)) faults.add(()->RowSemantic.thirdStatus(status,empty));
+    faults.add(()->RowSemantic.thirdStatus(503,unreadable));
+    faults.add(()->{ throw new SecurityException(); });
+    faults.add(()->{ throw new IllegalArgumentException("ROW_RELEASE"); });
+    faults.add(()->{ throw SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"ROW_SEMANTIC_UNAVAILABLE",false); });
+    long[] waits={5,15,60,300,900};
+    int turn=0;
+    for (var fault:faults) {
+      long base=waits[Math.min(turn++,4)];
+      assertThatThrownBy(()->recovery.fetch(t,binding,"read",()->{ fault.run(); return "unexpected"; }))
+          .isInstanceOfSatisfying(DomainFailure.class,f->{
+            assertThat(f.properties()).containsEntry("retryable",true);
+            assertThat((Long)f.properties().get("retryAfter")).isBetween(base,Math.min(900,base+base/5));
+          });
+      assertThat(db.sql("select not paused and fence is null from ouf_onboarding.api_fetch_recovery where tenant_id=:t")
+          .param("t",t).query(Boolean.class).single()).isTrue();
+      db.sql(due).param("t",t).update();
+    }
+    for (int status:List.of(400,409,410,422))
+      assertThatThrownBy(()->recovery.fetch(t,binding,"other:"+status,()->{
+        RowSemantic.thirdStatus(status,unreadable); return "unexpected";
+      })).isInstanceOf(SourceApiFetchPort.Failure.class);
+    assertThat(db.sql("select count(*) from ouf_onboarding.api_fetch_recovery where tenant_id=:t").param("t",t)
+        .query(Integer.class).single()).isOne();
+    // The threshold makes the outage visible. It does not end the waiting.
+    db.sql("update ouf_onboarding.api_fetch_recovery set attempts=127,retry_at=clock_timestamp() where tenant_id=:t").param("t",t).update();
+    assertThatThrownBy(()->recovery.fetch(t,binding,"read",()->{ RowSemantic.thirdStatus(404,empty); return "unexpected"; }))
+        .isInstanceOf(DomainFailure.class);
+    assertThat(db.sql("select count(*) from ouf_onboarding.api_fetch_incident where tenant_id=:t and resolved_at is null").param("t",t)
+        .query(Integer.class).single()).isOne();
+    // A row stopped by the previous version needs no person either.
+    db.sql("update ouf_onboarding.api_fetch_recovery set paused=true,fence=null,last_code='SOURCE_RESPONSE_INVALID',retry_at=clock_timestamp()+interval '40 seconds' where tenant_id=:t")
+        .param("t",t).update();
+    assertThatThrownBy(()->recovery.fetch(t,binding,"read",()->"early")).isInstanceOfSatisfying(DomainFailure.class,f->
+        assertThat((Long)f.properties().get("retryAfter")).isBetween(30L,41L));
+    db.sql(due).param("t",t).update();
+    assertThat(new SourceApiRecovery(db,transactions,grants).fetch(t,binding,"read",()->"ok")).isEqualTo("ok");
+    assertThat(db.sql("select bool_and(resolved_at is not null) from ouf_onboarding.api_fetch_incident where tenant_id=:t").param("t",t)
+        .query(Boolean.class).single()).isTrue();
   }
 
   @Test void jointRateLimitWithoutHintRetriesInSameSession() {
