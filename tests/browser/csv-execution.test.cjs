@@ -409,7 +409,7 @@ async function checkRecovery(ui) {
   assert.ok(resumed.box().checked && !resumed.fields.approve.disabled);
 }
 test('reload reconciles an in-flight POST',async()=>checkRecovery(await pendingAccess()));
-for(const code of ['CSV_ACCESS_SELECTION_INVALID','CSV_PERSONAL_REVIEW_REQUIRED'])
+for(const code of ['CSV_ACCESS_SELECTION_INVALID','CSV_PERSONAL_REVIEW_REQUIRED','CSV_PROPERTY_ACCESS_CONFLICT'])
   test('a rejected selection can be corrected without replaying '+code,async()=>{
     const ui=await page(path=>path.endsWith('access')?response(422,{code}):recovered(path));
     await ui.edit();
@@ -432,10 +432,10 @@ for(const [index,path] of reconciliation.entries()) {
     assert.equal(saved(broken).body,before.body);
     await checkRecovery(ui);
   });
-  for(const retry of [undefined,'180']) test(path+' temporary, Retry-After '+retry,async()=>{
+  for(const [status,retry] of [[500],[502],[503],[503,'180'],[504],[599]]) test(path+' temporary '+status+', Retry-After '+retry,async()=>{
     const ui=await pendingAccess(), before=saved(ui);
     let unavailable=true;
-    const waiting=await page(url=>url===path && unavailable?response(503,{},retry):recovered(url),ui.storage,ui.time());
+    const waiting=await page(url=>url===path && unavailable?response(status,{},retry):recovered(url),ui.storage,ui.time());
     assert.deepEqual(waiting.calls.map(c=>c.path),reconciliation.slice(0,index+1));
     const delay=saved(waiting).due-waiting.time();
     assert.ok(retry?delay===180000:delay>=15000 && delay<=18000);
@@ -448,7 +448,6 @@ for(const [index,path] of reconciliation.entries()) {
   });
   for(const [cause,failure] of [
     ['denied',response(403,{},'180')],
-    ['owner paused',response(502,{})],
     ['invalid JSON',{...recovered(path),async json(){throw new SyntaxError();}}],
     ['exhausted',response(503,{},'86400')]
   ]) test(path+' stops on '+cause,async()=>{
@@ -549,6 +548,20 @@ test('CSV card never leaves a separator without a value',()=>{
   assert.match(text,/Classe verificata/);
   assert.doesNotMatch(text,/· *(\||$)|· *·/);
 });
+for (const [root,child] of [['Teatro','Sede'],['Museo','Collezione']]) {
+  test('CSV distinguishes the same property on '+root+' and '+child,()=>{
+    const {text}=plainCard((card,plan)=>{
+      const iri=plan.leaves[0].target.propertyIri;
+      plan.nodes=[{id:'linked',parent:'record',path:[{propertyIri:'link',classIri:'child',key:[]}]}];
+      Object.assign(plan.leaves[1].target,{node:'linked',propertyIri:iri});
+      card.verifiedTerms={[plan.roots.record]:{labelIt:root},child:{labelIt:child},[iri]:{labelIt:'Nome'}};
+    });
+    assert.ok(text.includes('Oggetto: '+root));
+    assert.ok(text.includes('Oggetto: '+child));
+    assert.ok(text.includes('stessa autorizzazione'));
+  });
+}
+
 test('CSV card shows each verified label and puts the term identifier in the corresponding detail',()=>{
   const {card,nodes,details,text}=plainCard((card,plan)=>{
     card.verifiedTerms={[plan.roots.record]:{labelIt:'Classe verificata'},

@@ -63,7 +63,7 @@ public class WorkflowThsApi {
   @GetMapping("/review.css") public ResponseEntity<byte[]> css(HttpServletRequest request)throws IOException{token(request);return asset("workflow-review.css",MediaType.valueOf("text/css"));}
   @GetMapping("/api/{id}") public ResponseEntity<?> card(@PathVariable String flow,@PathVariable UUID id,HttpServletRequest request)throws Exception{
     String access=token(request);var response=send(HttpRequest.newBuilder(owner(flow,id,"")).GET(),access);
-    if (response.statusCode()==503 && response.retryAfter().matches("[0-9]{1,10}"))
+    if (response.statusCode()>=500 && response.statusCode()<600 && response.retryAfter().matches("[0-9]{1,10}"))
       return ResponseEntity.status(503).header("Retry-After",response.retryAfter()).cacheControl(CacheControl.noStore()).build();
     // An accepted access command invalidates the old challenge. Supply a fresh
     // session CSRF token for reconciliation without exposing the obsolete card.
@@ -96,7 +96,7 @@ public class WorkflowThsApi {
             .POST(HttpRequest.BodyPublishers.ofByteArray(body));
         if (checked!=null) post.header(RowCsvAccess.CHECKED,checked);
         var result=send(post,access);
-        if (result.statusCode()==503 && result.retryAfter().matches("[0-9]{1,10}"))
+        if (result.statusCode()>=500 && result.statusCode()<600 && result.retryAfter().matches("[0-9]{1,10}"))
           return ResponseEntity.status(503).header("Retry-After",result.retryAfter()).cacheControl(CacheControl.noStore()).build();
         return upstream(result);
       }

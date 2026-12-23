@@ -362,11 +362,12 @@
     const save=()=>sessionStorage.setItem(slot,JSON.stringify(pending));
     const exhausted=()=>pending.attempts>=128 || Math.max(Date.now(),pending.due)>=pending.deadline;
     function suspend(outcome,detail) {
-      if (outcome==='refused' && (detail==='CSV_ACCESS_SELECTION_INVALID' || detail==='CSV_PERSONAL_REVIEW_REQUIRED')) {
+      if (outcome==='refused' && ['CSV_ACCESS_SELECTION_INVALID','CSV_PERSONAL_REVIEW_REQUIRED','CSV_PROPERTY_ACCESS_CONFLICT'].includes(detail)) {
         sessionStorage.removeItem(slot);
         if (item?.article) item.article.inert=false;
         busy=false; controls();
-        status(detail==='CSV_PERSONAL_REVIEW_REQUIRED'?'Verifica prima che la colonna non contenga dati personali.':
+        status(detail==='CSV_PROPERTY_ACCESS_CONFLICT'?'Accesso invariato. Seleziona tutte le colonne con la stessa proprietà oppure lasciale tutte riservate.':
+          detail==='CSV_PERSONAL_REVIEW_REQUIRED'?'Verifica prima che la colonna non contenga dati personali.':
           'Selezione non valida. Controlla che tutte le colonne usate nei calcoli siano pubbliche. Correggi la scelta o aggiorna lo stato.',true);
         return;
       }
@@ -400,7 +401,7 @@
       let response,data;
       try {
         response=await ThsSession.fetch(path,{...options,signal,credentials:'same-origin'});
-        if (response.status===503) return suspend('temporary',response);
+        if (response.status>=500 && response.status<600) return suspend('temporary',response);
         if (!post && actorOf(response)!==pending.actor) return suspend('refused');
         const stale=kind==='resume' && response.status===412;
         if (!response.ok && !stale) {
@@ -491,9 +492,21 @@
       element('p',joined(label(iri),termFor(card,iri)?.descriptionIt),parent);
       termIdentifier(card,iri,parent);
     }
+    const shared=new Map();
+    for (const leaf of plan.leaves) {
+      const iri=leaf.target?.propertyIri;
+      if (iri && leaf.action==='INCLUDE') shared.set(iri,(shared.get(iri)||0)+1);
+    }
     function meaning(ref,parent) {
       const iri=!technical(ref) && ref?.propertyIri;
       element('p',iri ? label(iri) : target(ref),parent);
+      if (shared.get(iri)>1) {
+        const index=plan.nodes.findIndex(n=>n.id===ref.node);
+        const node=plan.nodes[index];
+        const object=node ? label(node.path.at(-1).classIri)+' (collegamento '+(index+1)+')' : label(plan.roots[ref.node]);
+        element('p','Oggetto: '+object,parent);
+        element('p','Le colonne con questa proprietà condividono la stessa autorizzazione. Puoi aprirle solo tutte insieme.',parent);
+      }
       if (iri) termIdentifier(card,iri,parent);
     }
     const identity = group => group.action === 'EXCLUDE' ? 'Righe escluse' :
@@ -693,7 +706,8 @@
           };
         }
       }
-      const use=({IDENTITY:'Distingue le righe del file',METADATA:'Descrive il file',PROPERTY:'Descrive la riga'})[leaf.target?.role];
+      const use=({IDENTITY:'Distingue le righe del file',METADATA:'Descrive il file',
+        PROPERTY:leaf.target?.node==='record'?'Descrive la riga':'Descrive un oggetto collegato'})[leaf.target?.role];
       element('p',excluded?'Esclusa. Il valore non verrà acquisito né pubblicato.':(use || 'Proprietà')+' · '+reader(leaf),row);
       if (leaf.verdict!=='FIT' && !excluded) element('p','Corrispondenza da verificare.',row);
       if (leaf.dependsOn.length) element('p','Dipende da '+leaf.dependsOn.join(', ')+'. Per renderla pubblica apri anche queste colonne.',row);

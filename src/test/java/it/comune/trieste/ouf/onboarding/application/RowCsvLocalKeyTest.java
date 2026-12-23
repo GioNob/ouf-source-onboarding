@@ -142,6 +142,68 @@ class RowCsvLocalKeyTest {
     assertThat(actual).isEqualTo(candidate(r));
     assertThat(canonical(actual).getBytes(StandardCharsets.UTF_8))
         .isEqualTo(canonical(candidate(r)).getBytes(StandardCharsets.UTF_8));
+    if(name.equals("V3"))
+      assertThat(canonical(compile(v,r,false)).getBytes(StandardCharsets.UTF_8))
+          .isEqualTo(canonical(candidate(r)).getBytes(StandardCharsets.UTF_8));
+  }
+
+  @ParameterizedTest @CsvSource({"V1,Teatro,Sede","V3,Museo,Collezione"})
+  void sharedPropertyKeepsBothSources(String name,String root,String child) throws Exception {
+    var v=vector(name).put("csv","id_sede;titolo;altro\n1;Uno;Due\n2;Tre;Quattro\n");
+    var r=v.get("revision1");
+    var review=r.get("reviewInput");
+    var model=(ObjectNode)review.get("model");
+    var pin=(ObjectNode)review.get("pin");
+    var source=RowCsv.source(pin.get("sourceId").asText(),pin.get("unitProfileRef"),
+        model.at("/source/schemaVersion").asText(),";",v.get("csv").asText().getBytes(StandardCharsets.UTF_8));
+    model.set("source",source);
+    pin.put("profileHash",hash(source)).set("fileHash",source.at("/observed/fileHash"));
+    ((ObjectNode)model.at("/evidence/0")).set("detail",pin.get("fileHash"));
+    String cls="urn:test:"+root;
+    ((ObjectNode)model.at("/plan/roots")).put("record",cls);
+    ((ObjectNode)model.at("/plan/groups/0")).put("classIri",cls);
+    var node=((ArrayNode)model.at("/plan/nodes")).addObject().put("id","linked").put("parent","record")
+        .put("portion","").put("reason","Oggetto collegato.");
+    node.putArray("evidenceRefs").add("file");
+    node.putArray("path").addObject().put("propertyIri","urn:test:link").put("classIri","urn:test:"+child)
+        .put("optionalKey",false).put("direction","FORWARD").putArray("key");
+    var leaves=(ArrayNode)model.at("/plan/leaves");
+    var second=((ObjectNode)leaves.get(1)).deepCopy().put("field","altro");
+    leaves.add(second);
+    assertThatThrownBy(()->compile(v,r)).hasMessage("CSV_NATIVE_PROPERTY");
+    ((ObjectNode)second.get("target")).put("node","linked");
+    second.put("reader","INTEGER_V1");
+    assertThatThrownBy(()->compile(v,r)).hasMessage("CSV_PROPERTY_DATATYPE_CONFLICT");
+    second.put("reader","TEXT_NFC_TRIM_V1");
+    assertThatThrownBy(()->compile(v,r)).hasMessage("CSV_PROPERTY_RULE_CONFLICT");
+    second.put("reader","IDENTITY");
+    var cmd=new RowCsvAccess.Command(hash(model),1,UUID.randomUUID(),List.of(1),List.of());
+    assertThatThrownBy(()->RowCsvAccess.revise(model,cmd,JSON.createObjectNode()))
+        .hasMessage("CSV_PROPERTY_ACCESS_CONFLICT");
+    assertThat(second.path("dataAccessLabel").asText()).isEqualTo("RESTRICTED");
+    var both=RowCsvAccess.revise(model,new RowCsvAccess.Command(hash(model),1,UUID.randomUUID(),
+        List.of(1,2),List.of()),JSON.createObjectNode());
+    for(int i:List.of(1,2)) assertThat(both.at("/plan/leaves/"+i+"/dataAccessLabel").asText()).isEqualTo("OPEN");
+    ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
+    var check=compile(v,r);
+    assertThat(canonical(compile(v,r))).isEqualTo(canonical(check));
+    assertThat(check.at("/mapping/include")).isEqualTo(leaves);
+    var pub=check.get("publication");
+    int count=name.equals("V1")?1:2;
+    assertThat(pub.at("/semanticMapping/propertyMappings").size()).isEqualTo(count+1);
+    assertThat(pub.at("/extractionProfile/runtime/udp/materialization/properties").size()).isEqualTo(count);
+    assertThat(pub.path("dataAccessPolicies").size()).isEqualTo(count+1);
+    assertThat(check.at("/mapping/groups")).isEqualTo(model.at("/plan/groups"));
+    var changed=model.deepCopy();
+    ((ObjectNode)changed.at("/plan")).putObject("change").putArray("fields").add("altro");
+    assertThat(RowModel.dependencies(changed,model)).containsExactly("altro");
+    var sources=pub.at("/semanticMapping/propertyMappings");
+    assertThat(sources.get(count-1).path("sourceField").asText()).isEqualTo("titolo");
+    assertThat(sources.get(count).path("sourceField").asText()).isEqualTo("altro");
+    assertThat(sources.get(count).get("targetPropertyIri")).isEqualTo(sources.get(count-1).get("targetPropertyIri"));
+    ((ObjectNode)check.at("/mapping/include/2")).put("dataAccessLabel","OPEN").put("accessReason",RowV2.OPEN_REASON);
+    assertThatThrownBy(()->RowPublication.executionPins(pub,check.get("mapping"),r.at("/evidence/manifest"),true))
+        .hasMessage("ROW_EXECUTION_PINS");
   }
 
   static void differences(String path,JsonNode a,JsonNode b,List<String> out) {

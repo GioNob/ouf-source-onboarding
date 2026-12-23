@@ -537,8 +537,10 @@ public class RowCsvPractice {
     var fields=new LinkedHashMap<String,String>();
     for (var leaf:h.model().at("/plan/leaves")) {
       String iri=leaf.at("/target/propertyIri").asText("");
-      if ("INCLUDE".equals(leaf.path("action").asText()) && !iri.isBlank() && !RowLocalKey.technical(leaf))
-        fields.put(iri,leaf.required("field").asText());
+      if ("INCLUDE".equals(leaf.path("action").asText()) && !iri.isBlank() && !RowLocalKey.technical(leaf)) {
+        if ("record".equals(leaf.at("/target/node").asText())) fields.put(iri,leaf.required("field").asText());
+        else fields.putIfAbsent(iri,leaf.required("field").asText());
+      }
     }
     var name=Objects.toString(files.asset(h.asset()).get("display_name"),"File CSV");
     ManagedFileService.validateFileName(name);
@@ -1116,7 +1118,10 @@ public class RowCsvPractice {
         case "CSV_INSTALL_SIZE","CSV_CHECK_SIZE","ROW_SIZE" ->
             "La configurazione del lotto supera il limite di 2 MiB. Chiedi all’agente di ridurre il piano o di dividere il file.";
         case "CSV_MULTIPLE_POINTS" -> "Il caricamento accetta un solo punto geografico. Chiedi all’agente di sceglierne uno.";
-        case "CSV_NATIVE_PROPERTY" -> "Più colonne usano la stessa proprietà. Chiedi all’agente di distinguere le proprietà o unire i valori.";
+        case "CSV_NATIVE_PROPERTY" -> "Più colonne usano la stessa proprietà sullo stesso oggetto. Chiedi all’agente di distinguerle o unire i valori.";
+        case "CSV_PROPERTY_DATATYPE_CONFLICT" -> "La stessa proprietà su oggetti diversi richiede lo stesso tipo di dato.";
+        case "CSV_PROPERTY_RULE_CONFLICT" -> "La stessa proprietà su oggetti diversi richiede la stessa regola di materializzazione.";
+        case RowCsvAccess.CONFLICT -> "Le colonne con la stessa proprietà devono avere lo stesso livello di accesso.";
         default -> "Il piano non è eseguibile. Chiedi all’agente di rivedere le chiavi, le proprietà e le colonne usate nei calcoli.";
       };
     }

@@ -12,6 +12,7 @@ import org.springframework.http.HttpStatus;
 /** Closed THS request. A separate declaration identifies the reviewed ordinals, never cell values. */
 public final class RowCsvAccess {
   public static final String CHECKED="X-OUF-CSV-Personal-Checked";
+  static final String CONFLICT="CSV_PROPERTY_ACCESS_CONFLICT";
   public static final String PERSONAL="CSV_PERSONAL_REVIEW_REQUIRED";
   public record Command(String configurationHash,int expectedVersion,UUID key,List<Integer> open,List<Integer> checked) {}
 
@@ -66,6 +67,9 @@ public final class RowCsvAccess {
       leaf.put("dataAccessLabel",open?"OPEN":"RESTRICTED").put("accessReason",open?OPEN_REASON:RESTRICTED_REASON);
     }
     require(selected.isEmpty(),INVALID_SELECTION);
+    var properties=new RowCsvCompiler.PropertyIndex();
+    for(var leaf:leaves.values())
+      if("INCLUDE".equals(leaf.path("action").asText()) && !RowLocalKey.technical(leaf)) properties.add(leaf);
     csvAccess(next,false);
     if (basis.equals(next)) return basis;
     ((ObjectNode)next.get("plan")).remove("change");
