@@ -11,8 +11,12 @@ final class CodelistChatProjection {
       "errorCode","diagnosticCategory","format","rows","recordModel","proposalStatus","strategy","view","schemaHash","schemaVersion","columnCount","rowCount","nullCount",
       "distinctCount","offset","limit","hasMore","nextOffset","limitsProfile","unitRef","unitProfileRef",
       "unitCount","layer","name","field","dataType","baseType","type","nullable","index","ordinal",
-      "discoveryKind","discoveryVersion","metadataTruncated","kind","position","required","columnName");
-  private static final Set<String> GROUPS=Set.of("origin","metadata","layers","units","columns","unitProfileRef","unitSummary","identityProposal");
+      "discoveryKind","discoveryVersion","metadataTruncated","kind","position","required","columnName",
+      "schema","sourceKind","mediaType","readerVersion","inventoryComplete","readyUnits","singleReadyUnitRef",
+      "unitKind","unitName","recordCount","columnsHash","hidden","hasGeometry","code","at",
+      "delimiter","encoding","headerRow","sheet","sheetIndex","dateSystem","timeZone","cellText","geometryColumn","sourceCrs");
+  private static final Set<String> GROUPS=Set.of("origin","metadata","layers","units","columns","unitProfileRef","unitSummary","identityProposal",
+      "rejection","readParameters","csv","xlsx","geopackage");
 
   static ArrayNode feedback(JsonNode notes) {
     var result=JSON.createArrayNode();
