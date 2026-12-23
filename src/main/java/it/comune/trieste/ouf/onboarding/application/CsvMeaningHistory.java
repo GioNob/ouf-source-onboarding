@@ -54,6 +54,13 @@ record CsvMeaningHistory(JdbcClient db) {
             if (selected<plan.origin() || kept.size()!=choices.size()) return new Snapshot(State.UNCONFIRMED,kept);
             choices=kept;
           }
+          // A choice refused after this selection is to be made again. The others remain.
+          var refused=refused(practice,selected,revision);
+          if (!refused.isEmpty()) {
+            var kept=JSON.createArrayNode();
+            for (var c:choices) if (!refused.containsKey(c.get("ordinal").intValue())) kept.add(c);
+            return new Snapshot(State.UNCONFIRMED,kept);
+          }
           return new Snapshot(switch (outcome) {
             case SAVED -> State.DRAFT;
             case CONFIRMED,VERIFYING -> passed?State.SETTLED:State.VERIFYING;
@@ -61,9 +68,10 @@ record CsvMeaningHistory(JdbcClient db) {
         }).optional().orElseGet(()->new Snapshot(State.UNCONFIRMED,JSON.createArrayNode()));
   }
 
-  static Map<String,Object> saved(int version,JsonNode offers,JsonNode choices,JsonNode warnings) {
-    return Map.of("state","SAVED","version",version,"confirmed",choices.size(),"total",offers.get("columns").size(),
-        "conflicts",RowCsvMeanings.conflicts(offers,choices,warnings));
+  static Map<String,Object> saved(int version,JsonNode basis,JsonNode offers,JsonNode choices,JsonNode warnings) {
+    var reply=new HashMap<>(RowCsvMeanings.Conflict.report(RowCsvMeanings.conflicts(basis,offers,choices,warnings)));
+    reply.putAll(Map.of("state","SAVED","version",version,"confirmed",choices.size(),"total",offers.get("columns").size()));
+    return reply;
   }
 
   void append(UUID practice,UUID challenge,int revision,int version,RowCsvMeanings.Command cmd,String digest,Outcome outcome) {
@@ -87,6 +95,8 @@ record CsvMeaningHistory(JdbcClient db) {
           join ouf_onboarding.csv_revision s using(practice_id,revision)
           join ouf_onboarding.csv_revision r on r.practice_id=m.practice_id and r.revision=:origin
           where m.practice_id=:p and m.revision between :origin and :r and m.outcome<>'SAVED'
+            and not exists(select from ouf_onboarding.csv_meaning_refusal x
+              where x.practice_id=m.practice_id and m.version=any(x.commands))
           order by m.version desc limit 1
         """).param("p",practice).param("origin",plan.origin()).param("r",revision).query((r,i)->{
           var choices=document(r.getString(2)).get("columns");
@@ -137,5 +147,104 @@ record CsvMeaningHistory(JdbcClient db) {
         if (!current.contains(option.get("optionId"))) ids.add(option.get("optionId"));
       if (!ids.isEmpty()) out.addObject().put("ordinal",i).set("optionIds",ids);
     }
+  }
+
+  /** A definitive answer about the content of a selection. The fields are the columns it names, if any. */
+  record Refusal(String reason,Set<String> fields) {}
+
+  /** The verified content to which the practice returns, and the choices that did not succeed. */
+  record Return(String reason,ObjectNode basis,ArrayNode columns,List<Integer> commands) {}
+
+  /**
+   * Empty when this revision carries no selection of the person, or when nothing verified is left to return to.
+   * Each return retires at least one selection, so the returns are finite.
+   */
+  Optional<Return> previous(UUID practice,int revision,Plan plan,Refusal refusal) {
+    var current=change(practice,revision,plan);
+    if (current.isEmpty()) return Optional.empty();
+    record Selection(int version,JsonNode choices,ObjectNode offers,ObjectNode basis) {}
+    var past=db.sql("""
+        select m.version,m.choices,s.meaning_offers,s.meaning_basis from ouf_onboarding.csv_meaning_command m
+          join ouf_onboarding.csv_revision s using(practice_id,revision)
+          where m.practice_id=:p and m.revision between :origin and :r and m.outcome<>'SAVED'
+            and not exists(select from ouf_onboarding.csv_meaning_refusal x
+              where x.practice_id=m.practice_id and m.version=any(x.commands))
+          order by m.version desc
+        """).param("p",practice).param("origin",plan.origin()).param("r",revision)
+        .query((r,i)->new Selection(r.getInt(1),document(r.getString(2)).get("columns"),document(r.getString(3)),
+            document(r.getString(4)))).list();
+    var refused=past.getFirst().choices();
+    var commands=new ArrayList<Integer>();
+    ObjectNode basis=null;
+    for (var selection:past) {
+      if (selection.choices().equals(refused) || same(selection.basis(),plan.basis())) commands.add(selection.version());
+      else {
+        // The reads of this practice describe the latest selection that still holds, or the original proposal.
+        if (RowCsvMeanings.carry(plan.offers(),selection.choices(),selection.offers()).size()==selection.choices().size())
+          basis=selection.basis();
+        break;
+      }
+    }
+    if (basis==null) basis=document(db.sql("select meaning_basis from ouf_onboarding.csv_revision where practice_id=:p and revision=:origin")
+        .param("p",practice).param("origin",plan.origin()).query(String.class).single());
+    basis=RowCsvMeanings.provisional(basis,plan.offers(),revision+1);
+    if (same(basis,plan.basis())) return Optional.empty();
+    var changed=changed(plan.basis(),basis,refused,Set.of());
+    var named=changed(plan.basis(),basis,refused,refusal.fields());
+    if (changed.isEmpty()) return Optional.empty();
+    return Optional.of(new Return(refusal.reason(),basis,named.isEmpty()?changed:named,commands));
+  }
+
+  private static boolean same(ObjectNode a,ObjectNode b) {
+    return a.deepCopy().without("revision").equals(b.deepCopy().without("revision"));
+  }
+
+  // The previous content was verified, so only the choices that differ from it can have failed.
+  private static ArrayNode changed(JsonNode refused,JsonNode verified,JsonNode choices,Set<String> fields) {
+    var before=RowModel.index(verified.at("/plan/leaves"),"field");
+    var after=RowModel.index(refused.at("/plan/leaves"),"field");
+    var out=JSON.createArrayNode();
+    for (var c:choices) {
+      var field=refused.at("/source/projection/header").get(c.get("ordinal").intValue()).asText();
+      if (!before.get(field).equals(after.get(field)) && (fields.isEmpty() || fields.contains(field))) out.add(c);
+    }
+    return out;
+  }
+
+  void refuse(UUID practice,int revision,Return back) {
+    var columns=JSON.createObjectNode();
+    columns.set("columns",back.columns());
+    if (db.sql("""
+        insert into ouf_onboarding.csv_meaning_refusal(practice_id,revision,reason,columns,commands)
+        values(:p,:r,:reason,:columns,cast(:commands as integer[])) on conflict do nothing
+        """).param("p",practice).param("r",revision).param("reason",back.reason()).param("columns",canonical(columns))
+        .param("commands",back.commands().stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(",","{","}")))
+        .update()!=1) throw RowModelArchive.stale();
+  }
+
+  /** The choices refused from this revision on, by position. */
+  private Map<Integer,JsonNode> refused(UUID practice,int from,int revision) {
+    var out=new TreeMap<Integer,JsonNode>();
+    db.sql("""
+        select reason,columns from ouf_onboarding.csv_meaning_refusal
+          where practice_id=:p and revision between :from and :r order by revision
+        """).param("p",practice).param("from",from).param("r",revision).query((r,i)->{
+          for (var c:document(r.getString(2)).get("columns")) {
+            var mark=JSON.createObjectNode().put("reason",r.getString(1));
+            mark.set("choice",((ObjectNode)c).deepCopy().without("ordinal"));
+            out.put(c.get("ordinal").intValue(),mark);
+          }
+          return true;
+        }).list();
+    return out;
+  }
+
+  /** Marks last until the next complete selection. A draft does not remove them. */
+  Map<Integer,JsonNode> marks(UUID practice,int revision) {
+    int from=db.sql("""
+        select coalesce(max(revision),0) from ouf_onboarding.csv_meaning_command
+          where practice_id=:p and revision<=:r and outcome<>'SAVED'
+        """).param("p",practice).param("r",revision).query(Integer.class).single();
+    return refused(practice,from,revision);
   }
 }

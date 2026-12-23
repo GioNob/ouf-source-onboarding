@@ -197,19 +197,27 @@ final class RowCsvCompiler {
       require(!iri.isBlank() && targets.add(List.of(leaf.at("/target/node").asText(),iri)),"CSV_NATIVE_PROPERTY");
       var prior=first.putIfAbsent(iri,leaf);
       if(prior==null) return true;
-      require(prior.required("dataAccessLabel").equals(leaf.required("dataAccessLabel")),RowCsvAccess.CONFLICT);
-      require(materializedType(prior).equals(materializedType(leaf)),"CSV_PROPERTY_DATATYPE_CONFLICT");
+      String mismatch=mismatch(prior,leaf);
+      require(mismatch==null,mismatch);
+      return false;
+    }
+
+    /** Why the same property cannot be written by both leaves, or null. */
+    static String mismatch(JsonNode prior,JsonNode leaf) {
+      if(!prior.required("dataAccessLabel").equals(leaf.required("dataAccessLabel"))) return RowCsvAccess.CONFLICT;
+      if(!materializedType(prior).equals(materializedType(leaf))) return "CSV_PROPERTY_DATATYPE_CONFLICT";
+      String rule="CSV_PROPERTY_RULE_CONFLICT";
       for(String path:List.of("/reader","/transformations","/valueMapRef","/nativeList/kind","/nativeList/scope",
           "/constructor/constructorId","/constructor/params"))
-        require(prior.at(path).equals(leaf.at(path)),"CSV_PROPERTY_RULE_CONFLICT");
+        if(!prior.at(path).equals(leaf.at(path))) return rule;
       // Input names and dependencies are local to the node. Roles and readers define the operation.
       var inputs=leaf.at("/constructor/inputs");
       var original=prior.at("/constructor/inputs");
-      require(inputs.size()==original.size(),"CSV_PROPERTY_RULE_CONFLICT");
+      if(inputs.size()!=original.size()) return rule;
       for(int i=0;i<inputs.size();i++)
-        require(inputs.get(i).path("role").equals(original.get(i).path("role"))
-            && inputs.get(i).path("reader").equals(original.get(i).path("reader")),"CSV_PROPERTY_RULE_CONFLICT");
-      return false;
+        if(!inputs.get(i).path("role").equals(original.get(i).path("role"))
+            || !inputs.get(i).path("reader").equals(original.get(i).path("reader"))) return rule;
+      return null;
     }
   }
 

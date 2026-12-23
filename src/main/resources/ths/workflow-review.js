@@ -586,7 +586,7 @@
       if (row.pending || !sameChoice(row.choice,row.base)) rememberMeaning(meaningJob(item),row);
     }
     if (item.job) {
-      if (job.rejected) item.job.rejected=job.rejected;
+      if (job.rejected) Object.assign(item.job,{rejected:job.rejected,reasons:job.reasons});
       persistMeaning(item.job);
     }
     if (!item.job || item.job.id!==job.id) forgetMeaning(job.id);
@@ -642,6 +642,8 @@
     for (const row of view.rows) {
       const edit=job.edits[row.column.ordinal];
       if (!edit || sameChoice(row.base,edit.choice)) continue;
+      // The verification has already refused this attempt. Only the person can make it again.
+      if (row.column.refused && sameChoice(row.column.refused.choice,edit.choice)) continue;
       const choice=meaningChoice(row.column,edit.choice,row.warning);
       const lost=!choice || edit.key && edit.key!==row.column.options[0]?.optionId;
       if (lost || !sameChoice(row.base,edit.base) && row.base) {
@@ -654,7 +656,7 @@
       }
       row.sync?.();
     }
-    if (job.rejected) view.showConflicts(job.rejected);
+    if (job.rejected) view.showConflicts(job.rejected,job.reasons);
     else view.update();
     if (focus?.id) {
       if (focusedRow>=0 && view.rows[focusedRow]) view.build(view.rows[focusedRow]);
@@ -666,6 +668,7 @@
     finishMeaning(current,job,!canApprove(current)?'Scheda aggiornata. Controlla lo stato della pratica.':
       job.rejected?'Controlla le colonne indicate e correggi la scelta.':
       conflict?'Alcune colonne sono cambiate. Controlla le scelte indicate.':
+      view.rows.some(r=>r.column.refused && !decided(r.choice))?'Almeno una scelta non è riuscita. Scegli di nuovo nelle colonne indicate.':
       current.article.matchesAccess() && !approvalBlocked(card)?'Scelte verificate. Controllale prima di approvare.':'Scheda aggiornata. Controlla le scelte.');
     if (!job.rejected && canApprove(current) && (changed || view.ready() && !card.meaningReview.settled)) {
       if (job.stale || job.receipt) {
@@ -754,6 +757,7 @@
         const groups=Array.isArray(result.conflicts)?[...result.conflicts]:[result.ordinals || result.positions || []];
         if (Array.isArray(result.missing)) for (const ordinal of result.missing) groups.push([ordinal]);
         job.rejected=groups;
+        job.reasons=Array.isArray(result.conflictReasons)?result.conflictReasons:[];
         if (!item) {
           if (!auth.card) throw new Error();
           return replaceMeaning(null,job,auth);
@@ -761,7 +765,7 @@
         const view=item.article.meanings;
         const sent=new Map(command.columns.map(({ordinal,...choice})=>[ordinal,choice]));
         const newer=view.rows.some(r=>decided(r.choice) && !sameChoice(r.choice,sent.get(r.column.ordinal)));
-        view.showConflicts(groups);
+        view.showConflicts(groups,job.reasons);
         finishMeaning(item,job,groups.flat().length?'Controlla le colonne indicate e correggi la scelta.':
           'Il salvataggio non è riuscito. Controlla e correggi le scelte.');
         if (expired(item.card)) return readMeaning(item);
@@ -794,8 +798,8 @@
           card.meaningReview.settled=false;
           const view=article.meanings;
           for (const row of view.rows) row.base=sent.get(row.column.ordinal) || null;
-          view.showConflicts(result.conflicts);
-          finishMeaning(item,job,result.conflicts.length?'Controlla le colonne con lo stesso significato.':'Le tue scelte sono salvate.');
+          view.showConflicts(result.conflicts,result.conflictReasons);
+          finishMeaning(item,job,result.conflicts.length?'Le tue scelte sono salvate. Controlla le colonne indicate.':'Le tue scelte sono salvate.');
           if (expired(card)) return readMeaning(item);
           if (view.ready() || Object.values(job.edits).some(edit=>decided(edit.choice))) queueMeanings(item);
           return;
@@ -835,6 +839,28 @@
       reader==='INTEGER_V1' ? 'Lettura come numero intero.' :
       reader==='DATE_ISO_V1' ? 'Lettura come data di calendario.' : 'Lettura come testo.';
     element('span',how,parent).className='state';
+  }
+
+  function meaningProblem(positions,reason) {
+    const names='Le colonne '+positions.slice(0,4).map(n=>n+1).join(', ')+(positions.length>4?'…':'');
+    if (reason==='CONDITION') return 'Questa colonna serve a distinguere i gruppi di righe. Scegli un significato invece di escluderla.';
+    if (positions.length<2) return 'Controlla il significato e chi può leggere questa colonna.';
+    if (!reason || reason==='SAME_MEANING') return names+' usano lo stesso significato. Cambia una scelta o escludi una delle colonne.';
+    if (reason==='DEPENDENCY') return names+' vanno usate insieme: una serve a leggere l’altra. Includile tutte oppure escludile tutte.';
+    if (reason==='ACCESS_TOGETHER') return names+' vanno lette insieme. Rendile tutte pubbliche oppure mantienile tutte riservate.';
+    if (reason==='ACCESS') return names+' riportano la stessa informazione. Rendile tutte pubbliche oppure mantienile tutte riservate.';
+    if (reason==='RULE') return names+' riportano la stessa informazione letta in modi diversi. Scegli per tutte la stessa lettura oppure escludine una.';
+    return names+' hanno scelte che non possono stare insieme. Cambiane almeno una.';
+  }
+  function refusedChoice({refused,options}) {
+    const {reason,choice}=refused;
+    const title=choice.action==='EXCLUDE'?'Escludi questa colonna':choice.action==='KEEP'?'Serve a distinguere le righe':
+      meaningText(options.find(o=>o.optionId===choice.optionId)?.label);
+    return (title?'La scelta «'+title+'»'+(choice.open?' con lettura pubblica':''):'La tua scelta')+' non è riuscita. '+
+      (reason==='ABSTAINED'?'La verifica non ha trovato corrispondenze abbastanza sicure fra i dati e l’elenco ufficiale. ':
+        reason==='REFUSED'?'Il servizio di verifica non ha accettato la proposta. ':
+        reason==='BLOCKED'?'La verifica ha trovato un problema nei dati o nel significato. ':'')+
+      'Scegli un’altra possibilità. Le altre colonne sono conservate.';
   }
 
   // A partial choice stays local until the person has also decided who may read it.
@@ -901,14 +927,15 @@
       progress.textContent='Hai confermato '+count+(count===1?' colonna':' colonne')+' su '+total+'.';
       next.disabled=view.ready();
     }
-    function showConflicts(groups) {
+    function showConflicts(groups,reasons=[]) {
       const involved=new Map();
-      for (const group of groups) {
+      for (const [i,group] of groups.entries()) {
         const positions=Array.isArray(group)?group:[group];
-        const names=positions.slice(0,4).map(n=>n+1).join(', ')+(positions.length>4?'…':'');
-        const problem=positions.length>1 ? 'Le colonne '+names+' usano lo stesso significato. Cambia una scelta o escludi una delle colonne.' :
-          'Controlla il significato e chi può leggere questa colonna.';
-        for (const ordinal of positions) involved.set(ordinal,problem);
+        const problem=meaningProblem(positions,reasons?.[i]);
+        for (const ordinal of positions) {
+          const known=involved.get(ordinal);
+          if (!known?.includes(problem)) involved.set(ordinal,known?known+' '+problem:problem);
+        }
       }
       for (const row of rows) {
         row.problem=involved.get(row.column.ordinal) || '';
@@ -936,6 +963,7 @@
       const key=use==='KEY';
       if (column.catalogChanged) element('p','Il catalogo è cambiato. Alcune proposte non sono più disponibili.'+
         (column.choice?' La tua scelta è conservata.':' Controlla questa colonna.'),group).className='warnings';
+      if (column.refused) element('p',refusedChoice(column),group).className='warnings';
       if (column.complete===false) element('p','La ricerca non ha potuto esaminare tutti i percorsi disponibili.',group);
       else if (!options.length) element('p','Non ho trovato un significato verificato per questa colonna.',group);
       function radio(parent,name,id,text,select,option) {
@@ -1021,7 +1049,7 @@
         if (!decided(row.choice) || row.problem || row.notice) { build(row); row.focus(); break; }
       }
     };
-    showConflicts(conflicts);
+    showConflicts(conflicts,card.meaningReview.conflictReasons);
     // Keep the order and native tab sequence, yielding between blocks on long files.
     let index=0;
     function draw() {

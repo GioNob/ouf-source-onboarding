@@ -14,8 +14,11 @@ class RowCsvMeaningsTest {
     var current=offers.deepCopy();
     current.withArray("/columns/0/options").removeAll();
     assertThat(RowCsvMeanings.carry(current,choices,offers).size()).isOne();
-    assertThatThrownBy(()->RowCsvMeanings.conflicts(current,choices,JSON.createObjectNode()))
-        .isInstanceOf(IllegalArgumentException.class).hasMessage(RowCsvMeanings.SELECTION);
+    assertThatThrownBy(()->RowCsvMeanings.compose(new RowCsvAccessTest().basis,current,choices,JSON.createObjectNode()))
+        .isInstanceOfSatisfying(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,e->{
+          assertThat(e.code()).isEqualTo(RowCsvMeanings.SELECTION);
+          assertThat(e.properties()).containsEntry("conflicts",List.of(List.of(0)));
+        });
   }
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings={"unchanged","link","missing","vocabulary","outage","wrongRelease"})
@@ -236,7 +239,8 @@ class RowCsvMeaningsTest {
     for (int i=2;i<4;i++) offers.withArray("columns").add(offers.withObject("/columns/1").deepCopy().put("ordinal",i));
     var columns=command(offers).withArray("columns");
     var warnings=JSON.createObjectNode();
-    assertThat(RowCsvMeanings.conflicts(offers,columns,warnings)).isEqualTo(List.of(List.of(1,2,3)));
+    for (int i=2;i<4;i++) basis.withArray("/source/projection/header").add("other-"+i);
+    assertThat(RowCsvMeanings.review(basis,offers,columns,false,warnings).get("conflicts")).isEqualTo(JSON.valueToTree(List.of(List.of(1,2,3))));
     columns.remove(0);
     assertThatThrownBy(()->RowCsvMeanings.compose(basis,offers,columns,warnings))
         .isInstanceOfSatisfying(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,e->{
@@ -274,6 +278,51 @@ class RowCsvMeaningsTest {
     assertThatThrownBy(()->RowCsvMeanings.validate(base,offers)).isInstanceOf(IllegalArgumentException.class);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"dependency","reading","access","reader","condition","personal"})
+  void everyColumnOfAnImpossibleCombinationIsNamed(String combination) throws Exception {
+    var basis=new RowCsvAccessTest().basis;
+    var third=basis.withObject("/plan/leaves/1").deepCopy().put("field","third");
+    var same=basis.at("/plan/leaves/1/target/propertyIri").asText();
+    third.withObject("/target").put("propertyIri",Set.of("access","reader").contains(combination)?same:"urn:property:third");
+    if (Set.of("dependency","reading").contains(combination)) third.putArray("dependsOn").add("titolo");
+    if ("reader".equals(combination)) third.put("reader","TEXT_NFC_TRIM_V1");
+    basis.withArray("/plan/leaves").add(third);
+    basis.withArray("/source/projection/header").add("third");
+    if ("condition".equals(combination)) basis.withArray("/plan/groups/0/when").addObject().put("field","titolo");
+    var offers=offers(basis);
+    if (Set.of("access","reader").contains(combination)) addPath(offers.withObject("/columns/2/options/0"),basis);
+    var input=command(offers);
+    var warnings=JSON.createObjectNode();
+    switch (combination) {
+      case "dependency","condition" -> input.withObject("/columns/1").put("action","EXCLUDE").remove("optionId");
+      case "reading" -> input.withObject("/columns/2").put("open",true);
+      case "access","personal" -> input.withObject("/columns/1").put("open",true);
+    }
+    if ("personal".equals(combination)) warnings.put("titolo","!");
+    var choices=input.withArray("columns");
+    List<List<Integer>> expected=Set.of("condition","personal").contains(combination)?List.of(List.of(1)):List.of(List.of(1,2));
+    var reason=List.of(switch (combination) {
+      case "dependency" -> "DEPENDENCY"; case "reading" -> "ACCESS_TOGETHER"; case "access" -> "ACCESS";
+      case "reader" -> "RULE"; case "condition" -> "CONDITION"; default -> "PERSONAL"; });
+    var before=hash(basis);
+    assertThatThrownBy(()->RowCsvMeanings.compose(basis,offers,choices,warnings))
+        .isInstanceOfSatisfying(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,e->{
+          assertThat(e.status().value()).isEqualTo(422);
+          assertThat(e.properties()).containsEntry("conflicts",expected).containsEntry("conflictReasons",reason);
+        });
+    if ("personal".equals(combination)) return;
+    var saved=CsvMeaningHistory.saved(5,basis,offers,choices,warnings);
+    assertThat(saved).containsEntry("conflicts",expected).containsEntry("conflictReasons",reason);
+    var review=RowCsvMeanings.review(basis,offers,choices,false,warnings);
+    assertThat(review.get("conflicts")).isEqualTo(JSON.valueToTree(expected));
+    assertThat(review.get("conflictReasons")).isEqualTo(JSON.valueToTree(reason));
+    assertThat(hash(basis)).isEqualTo(before);
+    // A column not decided yet is no conflict.
+    choices.remove(1);
+    assertThat((List<?>)CsvMeaningHistory.saved(5,basis,offers,choices,warnings).get("conflicts")).isEmpty();
+  }
+
   @Test void missingChoiceAndKeyExclusionCannotSettle() throws Exception {
     var basis=new RowCsvAccessTest().basis;
     var offers=offers(basis);
@@ -283,7 +332,7 @@ class RowCsvMeaningsTest {
         .isInstanceOfSatisfying(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,e->
             assertThat(e.properties()).containsEntry("missing",Set.of(1)));
     ((ObjectNode)columns.get(0)).put("action","EXCLUDE");
-    assertThatThrownBy(()->RowCsvMeanings.conflicts(offers,columns,JSON.createObjectNode())).hasMessage(RowCsvMeanings.SELECTION);
+    assertThatThrownBy(()->RowCsvMeanings.compose(basis,offers,columns,JSON.createObjectNode())).hasMessage(RowCsvMeanings.SELECTION);
   }
 
   @Test void closedCommandsAndVerifiedContentIdentifiers() throws Exception {

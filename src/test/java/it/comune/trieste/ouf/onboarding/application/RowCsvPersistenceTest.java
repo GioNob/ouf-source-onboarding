@@ -490,18 +490,8 @@ class RowCsvPersistenceTest {
       var index=RowModel.index(terms,"semanticId");
       index.put("urn:link",JSON.createObjectNode().put("semanticId","urn:link").put("artifactType","RELATIONSHIP")
           .put("revisionId",UUID.randomUUID().toString()).put("semanticVersion","1"));
-      doAnswer(call->{
-        var request=call.getArgument(1,ObjectNode.class);
-        var reply=request.deepCopy();
-        var result=reply.putArray("terms");
-        for (var iri:request.get("terms")) {
-          var term=index.get(iri.asText()).<ObjectNode>deepCopy();
-          term.set("publicationSetId",request.at("/catalog/publicationSetId"));
-          if (iri.asText().equals(changedTerm)) term.put("revisionId",changedRevision);
-          result.add(term);
-        }
-        return reply;
-      }).when(semantic).terms(eq(tenant),any());
+      termIndex=index;
+      doAnswer(this::terms).when(semantic).terms(eq(tenant),any());
     }
     when(semantic.assess(eq(tenant),any())).thenAnswer(call->{
       ObjectNode request=call.getArgument(1);
@@ -538,6 +528,20 @@ class RowCsvPersistenceTest {
     assertThat(csv.card(human,(UUID)review.get("challengeId"),scope.practiceRef()))
         .containsEntry("columnAccess",true).containsKey("personalWarnings");
     return review;
+  }
+
+  private Map<String,JsonNode> termIndex;
+  private ObjectNode terms(org.mockito.invocation.InvocationOnMock call) {
+    var request=call.getArgument(1,ObjectNode.class);
+    var reply=request.deepCopy();
+    var result=reply.putArray("terms");
+    for (var iri:request.get("terms")) {
+      var term=termIndex.get(iri.asText()).<ObjectNode>deepCopy();
+      term.set("publicationSetId",request.at("/catalog/publicationSetId"));
+      if (iri.asText().equals(changedTerm)) term.put("revisionId",changedRevision);
+      result.add(term);
+    }
+    return reply;
   }
 
   private String changedTerm;
@@ -769,6 +773,202 @@ class RowCsvPersistenceTest {
         .param("t",tenant).query(Integer.class).single()).isZero();
   }
 
+  private void wake() {
+    db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where tenant_id=:t and fence is null").param("t",tenant).update();
+  }
+
+  private interface Answer { ObjectNode reply(ObjectNode request) throws Exception; }
+
+  /** Semantic answers this way until the selection has been refused; then as usual. */
+  private void refuse(int revision,Answer answer) {
+    doAnswer(call->{
+      ObjectNode request=call.getArgument(1);
+      call.<Runnable>getArgument(2).run();
+      return request.at("/basis/revision").intValue()==revision?answer.reply(request):semantic.assess(tenant,request);
+    }).when(semantic).assessCsv(eq(tenant),any(),any());
+  }
+
+  private ObjectNode blocked(ObjectNode request) {
+    int version=request.get("expectedVersion").intValue();
+    var body=callback(0).put("expectedVersion",version);
+    body.set("generation",release.generation());
+    ObjectNode model=request.get("basis").deepCopy();
+    var result=(ObjectNode)body.at("/model/result");
+    result.put("status","BLOCKED").set("binding",RowModel.binding(model));
+    var rule=(ObjectNode)result.at("/rules/0");
+    rule.put("status","FAIL").put("severity","ERROR").put("counterexample","Conflitto nella classificazione").remove("proof");
+    rule.putArray("fields").add("titolo");
+    model.set("result",result);
+    body.set("model",model);
+    var e=csv.attest(()->worker(RowModelService.ATTEST),scope,version,body);
+    assertThat(csv.attest(()->worker(RowModelService.ATTEST),scope,version,body)).isEqualTo(e);
+    return JSON.createObjectNode().put("state",e.state()).put("version",e.version()).put("receiptRef",e.id().toString());
+  }
+
+  @Tag("columnAccess") @Tag("meanings") @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"abstain","conflict","invalid","terms","blocked"})
+  void refusedSelectionReturnsToTheVerifiedCardAndNamesItsColumn(String answer) {
+    var review=meaningCard();
+    var first=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    var kept=choice(review,false);
+    var settled=submit(first,kept);
+    var cmd=choice(settled,true);
+    submit(first,cmd);
+    // An outage first: the selection waits, across a restart, and nothing is lost.
+    doThrow(transientFailure()).when(semantic).catalog(tenant);
+    csv.resumeOne(tenant);
+    assertThat(csv.read(user,id,practice)).containsEntry("state","VERIFYING").containsEntry("revision",2);
+    doReturn(release).when(semantic).catalog(tenant);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"recovery",new SourceApiRecovery(db,transactions,grants));
+    switch (answer) {
+      case "abstain" -> refuse(2,request->{ throw new CodelistPractice.Abstention(JSON.createObjectNode().put("field","titolo")); });
+      case "conflict" -> refuse(2,request->{ throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null); });
+      case "invalid" -> refuse(2,request->{ throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null); });
+      case "blocked" -> refuse(2,this::blocked);
+      default -> doReturn(JSON.createObjectNode().put("code",RowSemantic.TERM_NOT_IN_RELEASE))
+          .doAnswer(this::terms).when(semantic).terms(eq(tenant),any());
+    }
+    due();
+    csv.resumeOne(tenant);
+    var back=csv.read(user,id,practice);
+    assertThat(back).containsEntry("state","VERIFYING").containsEntry("revision",3).doesNotContainKeys("rules","receiptRef");
+    // The previous selection, complete, is what is being verified again: the caller can check it.
+    var change=(JsonNode)back.get("meaningChange");
+    assertThat(change.at("/columns/1/optionId")).isEqualTo(offerSet.at("/columns/1/options/0/optionId"));
+    assertThat(change.at("/basis/plan/nodes")).isEmpty();
+    assertThat(submit(first,cmd)).containsEntry("state","VERIFYING").containsEntry("revision",3);
+    due();
+    csv.resumeOne(tenant);
+    csv.resumeOne(tenant);
+    var result=submit(first,cmd);
+    assertThat(result).containsEntry("state","IN_REVIEW").containsEntry("revision",3);
+    var next=(UUID)result.get("challengeId");
+    assertThatThrownBy(()->csv.card(human,first,practice)).isInstanceOfSatisfying(DomainFailure.class,
+        e->assertThat(e.properties()).containsEntry("replacementChallengeId",next));
+    var card=csv.card(human,next,practice);
+    var columns=((JsonNode)card.get("meaningReview")).get("columns");
+    assertThat(((JsonNode)card.get("meaningReview")).path("settled").booleanValue()).isFalse();
+    assertThat(columns.at("/0/choice/action").asText()).isEqualTo("KEEP");
+    assertThat(columns.at("/0/refused").isMissingNode()).isTrue();
+    assertThat(columns.at("/1/choice").isNull()).isTrue();
+    assertThat(columns.at("/1/refused/reason").asText()).isEqualTo(switch (answer) {
+      case "abstain" -> "ABSTAINED"; case "blocked" -> "BLOCKED"; default -> "REFUSED"; });
+    assertThat(columns.at("/1/refused/choice/optionId")).isEqualTo(offerSet.at("/columns/1/options/1/optionId"));
+    assertThat(JSON.<JsonNode>valueToTree(card.get("previousPlan"))).isEqualTo(((JsonNode)card.get("rowModel")).get("plan"));
+    // A choice that failed cannot be approved by mistake, and another one is enough to go on.
+    assertThatThrownBy(()->csv.decide(human,next,practice,"confirm",
+        new Decision((String)result.get("configurationHash"),(int)result.get("version")),"test"))
+        .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.code()).isEqualTo(RowCsvMeanings.REQUIRED));
+    assertThat(submit(next,choice(result,false))).containsEntry("state","IN_REVIEW").containsEntry("revision",3);
+    var ready=(JsonNode)csv.card(human,next,practice).get("meaningReview");
+    assertThat(ready.path("settled").booleanValue()).isTrue();
+    assertThat(ready.at("/columns/1/refused").isMissingNode()).isTrue();
+    assertThat(db.sql("select count(*)"+WORK).param("t",tenant).query(Integer.class).single()).isZero();
+    assertThat(db.sql("select count(*) from ouf_onboarding.api_fetch_incident where tenant_id=:t and resolved_at is null")
+        .param("t",tenant).query(Integer.class).single()).isZero();
+    // The same choice may be tried again: the refusal belongs to that attempt.
+    var again=submit(next,choice(submit(next,choice(result,false).put("expectedVersion",(int)result.get("version")+1)),true));
+    assertThat(again).containsEntry("state","VERIFYING").containsEntry("revision",4);
+    csv.resumeOne(tenant);
+    assertThat(((JsonNode)csv.read(user,id,practice).get("meaningChange")).at("/columns/1/optionId"))
+        .isEqualTo(offerSet.at("/columns/1/options/1/optionId"));
+  }
+
+  @Tag("columnAccess") @Tag("meanings") @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"never confirmed","recheck","everything"})
+  void refusalFallsBackToTheProposalAndNeverTurnsInCircles(String scenario) {
+    var review=meaningCard();
+    var first=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    var cmd=choice(review,true);
+    submit(first,cmd);
+    int refused=2;
+    if ("recheck".equals(scenario)) {
+      csv.resumeOne(tenant);
+      publish(null);
+      csv.invalidate(worker(RowModelService.INVALIDATE),release);
+      refused=3;
+      due();
+    }
+    int from=refused;
+    doAnswer(call->{
+      ObjectNode request=call.getArgument(1);
+      call.<Runnable>getArgument(2).run();
+      int revision=request.at("/basis/revision").intValue();
+      if (revision==from || "everything".equals(scenario) && revision>from)
+        throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
+      return semantic.assess(tenant,request);
+    }).when(semantic).assessCsv(eq(tenant),any(),any());
+    for (int i=0;i<6;i++) { wake(); csv.resumeOne(tenant); }
+    var read=csv.read(user,id,practice);
+    assertThat(read).containsEntry("revision",from+1).doesNotContainKey("meaningChange");
+    var refresh=(JsonNode)read.get("meaningRefresh");
+    assertThat(refresh.at("/basis/plan")).isEqualTo(proposal(0).at("/basis/plan"));
+    assertThat(refresh.get("retired")).isEmpty();
+    if ("everything".equals(scenario)) {
+      // Nothing verified is left. The agent proposes again, nobody waits.
+      assertThat(read).containsEntry("state","STALE");
+      assertThat(db.sql("select count(*)"+WORK).param("t",tenant).query(Integer.class).single()).isZero();
+      return;
+    }
+    assertThat(read).containsEntry("state","IN_REVIEW");
+    var columns=((JsonNode)csv.card(human,(UUID)read.get("challengeId"),practice).get("meaningReview")).get("columns");
+    assertThat(columns.at("/0/choice").isNull()).isFalse();
+    assertThat(columns.at("/1/choice").isNull()).isTrue();
+    assertThat(columns.at("/1/refused/reason").asText()).isEqualTo("REFUSED");
+  }
+
+  @Tag("columnAccess") @Tag("meanings") @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"denied","malformed","silent"})
+  void unreadableAnswersKeepTheSelectionWaiting(String answer) {
+    var review=meaningCard();
+    var first=(UUID)review.get("challengeId");
+    var cmd=choice(review,true);
+    submit(first,cmd);
+    refuse(2,request->{
+      if ("denied".equals(answer)) throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
+      if ("malformed".equals(answer)) throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null);
+      return JSON.createObjectNode().put("state","PASS");
+    });
+    for (int i=0;i<3;i++) {
+      due();
+      csv.resumeOne(tenant);
+      assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","VERIFYING").containsEntry("revision",2);
+      assertThat(db.sql("select not paused and retry_at>clock_timestamp()"+WORK).param("t",tenant).query(Boolean.class).single()).isTrue();
+    }
+    refuse(0,request->null);
+    due();
+    csv.resumeOne(tenant);
+    assertThat(submit(first,cmd)).containsEntry("state","IN_REVIEW").containsEntry("revision",2);
+  }
+
+  @Test @Tag("columnAccess") @Tag("meanings") void twoWorkersReturnOnceFromARefusal() throws Exception {
+    var review=meaningCard();
+    submit((UUID)review.get("challengeId"),choice(review,true));
+    var asked=new CountDownLatch(1);
+    var proceed=new CountDownLatch(1);
+    refuse(2,request->{
+      asked.countDown();
+      assertThat(proceed.await(20,TimeUnit.SECONDS)).isTrue();
+      throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
+    });
+    try (var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+      var slow=pool.submit(()->csv.resumeOne(tenant));
+      assertThat(asked.await(20,TimeUnit.SECONDS)).isTrue();
+      // The lease expires while the first worker is still waiting for its answer.
+      due();
+      proceed.countDown();
+      var quick=pool.submit(()->csv.resumeOne(tenant));
+      slow.get(30,TimeUnit.SECONDS);
+      quick.get(30,TimeUnit.SECONDS);
+    }
+    for (int i=0;i<4;i++) { wake(); csv.resumeOne(tenant); }
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","IN_REVIEW").containsEntry("revision",3);
+    assertThat(db.sql("select count(*) from ouf_onboarding.csv_revision where practice_id=:p").param("p",scope.practiceRef())
+        .query(Integer.class).single()).isEqualTo(3);
+  }
+
   private void publish(String changed) {
     changedTerm=changed;
     var publication=UUID.randomUUID().toString();
@@ -842,6 +1042,114 @@ class RowCsvPersistenceTest {
       csv.resumeOne(tenant);
       assertThat(JSON.valueToTree(csv.read(user,id,practice)).at("/meaningReview/settled").asBoolean()).isTrue();
     }
+  }
+
+  // Reviews of this tenant that no longer belong to an active source: none of them can be reopened.
+  private List<UUID> unavailableReviews(int count) {
+    var ids=new ArrayList<UUID>();
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      for (int i=0;i<count;i++) {
+        var copy=UUID.randomUUID();
+        ids.add(copy);
+        var changed=JSON.createObjectNode().put("practice_id",copy.toString()).put("onboarding_version_id",copy.toString())
+            .put("source_id",copy.toString()).put("asset_id",copy.toString()).put("profile_id",copy.toString()).put("command_key",copy.toString())
+            .put("challenge_id",UUID.randomUUID().toString()).put("csrf_hash",copy.toString()).put("status","CREATED")
+            .put("expires_at",java.time.Instant.now().minusSeconds(86400-i).toString());
+        for (var table:List.of("onboarding_version","csv_practice","csv_transition","csv_revision","approval_challenge")) {
+          var fields=changed.deepCopy();
+          if (!"approval_challenge".equals(table)) fields.remove(List.of("status","expires_at"));
+          var key=Set.of("onboarding_version","approval_challenge").contains(table)?"onboarding_version_id":"practice_id";
+          db.sql("insert into ouf_onboarding."+table+" select n.* from ouf_onboarding."+table+" o, lateral "
+              +"jsonb_populate_record(o,cast(:x as jsonb)) n where o."+key+"=:p").param("x",canonical(fields))
+              .param("p",scope.practiceRef()).update();
+        }
+      }
+    });
+    return ids;
+  }
+
+  private void expireReview() {
+    db.sql("update ouf_onboarding.approval_challenge set expires_at=clock_timestamp() where onboarding_version_id=:p and status='CREATED'")
+        .param("p",scope.practiceRef()).update();
+  }
+
+  // A read could reopen the review by itself: look only at what the worker stored.
+  private Object challenge() {
+    return db.sql("select challenge_id from ouf_onboarding.approval_challenge where onboarding_version_id=:p order by config_revision desc limit 1")
+        .param("p",scope.practiceRef()).query(UUID.class).single();
+  }
+
+  private Map<Integer,Long> reopenings() {
+    var result=new TreeMap<Integer,Long>();
+    db.sql("select attempts,count(*) n from ouf_onboarding.csv_review_reopen w join ouf_onboarding.csv_practice p using(practice_id) "
+        +"where p.tenant_id=:t group by attempts").param("t",tenant).query((org.springframework.jdbc.core.RowCallbackHandler)
+            r->result.put(r.getInt(1),r.getLong(2)));
+    return result;
+  }
+
+  @Tag("columnAccess") @Tag("meanings") @Test void reviewsThatCannotReopenNeverHoldBackTheOthers() throws Exception {
+    var old=meaningCard().get("challengeId");
+    int count=20;
+    unavailableReviews(count);
+    expireReview();
+    csv.resumeOne(tenant);
+    csv.resumeOne(tenant);
+    var next=challenge();
+    assertThat(next).isNotNull().isNotEqualTo(old);
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","IN_REVIEW").containsEntry("humanReviewPending",true);
+    // Each failure waits, even after a restart: the wait is stored.
+    assertThat(reopenings()).isEqualTo(Map.of(1,(long)count));
+    csv.resumeOne(tenant);
+    assertThat(reopenings()).isEqualTo(Map.of(1,(long)count));
+    // Every wait ends together, before this review expires again: the turn still arrives.
+    for (int turn=2;turn<8;turn++) {
+      db.sql("update ouf_onboarding.csv_review_reopen set retry_at=clock_timestamp()").update();
+      expireReview();
+      old=next;
+      csv.resumeOne(tenant);
+      csv.resumeOne(tenant);
+      next=challenge();
+      assertThat(next).isNotNull().isNotEqualTo(old);
+      assertThat(reopenings()).isEqualTo(Map.of(Math.min(5,turn),(long)count));
+    }
+    assertThat(db.sql("select max(extract(epoch from retry_at-clock_timestamp()))::int from ouf_onboarding.csv_review_reopen")
+        .query(Integer.class).single()).isBetween(880,900);
+  }
+
+  @Tag("columnAccess") @Tag("meanings") @Test void aReviewReopensByItselfWhenItsObstacleEnds() throws Exception {
+    var old=meaningCard().get("challengeId");
+    expireReview();
+    java.util.function.Consumer<String> source=state->db.sql("update ouf_onboarding.source set status=:s where source_id=:i")
+        .param("s",state).param("i",id).update();
+    var active=db.sql("select status from ouf_onboarding.source where source_id=:i").param("i",id).query(String.class).single();
+    source.accept("DISABLED");
+    csv.resumeOne(tenant);
+    assertThat(reopenings()).isEqualTo(Map.of(1,1L));
+    source.accept(active);
+    csv.resumeOne(tenant);
+    assertThat(challenge()).isEqualTo(old);
+    db.sql("update ouf_onboarding.csv_review_reopen set retry_at=clock_timestamp()").update();
+    csv.resumeOne(tenant);
+    assertThat(challenge()).isNotNull().isNotEqualTo(old);
+    assertThat(reopenings()).isEmpty();
+  }
+
+  @Tag("columnAccess") @Tag("meanings") @Test void simultaneousWorkersReopenEachReviewOnce() throws Exception {
+    var old=meaningCard().get("challengeId");
+    unavailableReviews(20);
+    expireReview();
+    try (var pool=java.util.concurrent.Executors.newFixedThreadPool(4)) {
+      var start=new java.util.concurrent.CountDownLatch(1);
+      var work=new ArrayList<java.util.concurrent.Future<?>>();
+      for (int i=0;i<4;i++) work.add(pool.submit(()->{ start.await(); csv.resumeOne(tenant); csv.resumeOne(tenant); return null; }));
+      start.countDown();
+      for (var one:work) one.get(60,java.util.concurrent.TimeUnit.SECONDS);
+    }
+    assertThat(challenge()).isNotNull().isNotEqualTo(old);
+    assertThat(db.sql("select count(*) from ouf_onboarding.approval_challenge where onboarding_version_id=:p")
+        .param("p",scope.practiceRef()).query(Integer.class).single()).isEqualTo(2);
+    assertThat(reopenings()).isEqualTo(Map.of(1,20L));
   }
 
   private RowCsvAccess.Command selection(Map<String,Object> card,List<Integer> open) {
