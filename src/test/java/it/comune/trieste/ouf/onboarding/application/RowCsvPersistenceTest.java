@@ -553,6 +553,7 @@ class RowCsvPersistenceTest {
     var card=csv.card(human,(UUID)review.get("challengeId"),scope.practiceRef());
     assertThat(((JsonNode)card.get("meaningReview")).path("confirmed").asInt()).isZero();
     assertThat(card).doesNotContainKey("meaningChange");
+    assertThat(csv.read(user,id,scope.practiceRef())).doesNotContainKeys("meaningChange","meaningRefresh");
     return review;
   }
 
@@ -805,8 +806,20 @@ class RowCsvPersistenceTest {
     assertThat(choices.at("/columns/0/choice").isNull()).isEqualTo("draft".equals(scenario));
     assertThat(choices.at("/columns/1/choice").isNull()).isEqualTo("changed".equals(scenario));
     assertThat(((JsonNode)card.get("rowModel")).get("catalog")).isEqualTo(release.catalog());
-    if ("changed".equals(scenario)) {
+    if (Set.of("draft","changed").contains(scenario)) {
       assertThat(next).doesNotContainKey("meaningChange");
+      var refresh=(JsonNode)next.get("meaningRefresh");
+      assertThat(refresh.get("originRevision").asInt()).isOne();
+      assertThat(refresh.get("revision")).isEqualTo(JSON.valueToTree(next.get("revision")));
+      assertThat(refresh.get("originBasisHash").asText()).isEqualTo(hash(proposal(0).get("basis")));
+      assertThat(refresh.get("basisHash").asText()).isEqualTo(hash(refresh.get("basis")));
+      assertThat(refresh.at("/basis/catalog")).isEqualTo(proposal(0).at("/basis/catalog"));
+      var retired=JSON.createArrayNode();
+      if (removed) retired.addObject().put("ordinal",1).putArray("optionIds").add(offerSet.at("/columns/1/options/1/optionId"));
+      assertThat(refresh.get("retired")).isEqualTo(retired);
+    } else if (expiry) assertThat(next).doesNotContainKeys("meaningChange","meaningRefresh");
+    else assertThat(next).containsKey("meaningChange").doesNotContainKey("meaningRefresh");
+    if ("changed".equals(scenario)) {
       assertThatThrownBy(()->csv.decide(human,replacement,practice,"confirm",
           new Decision((String)next.get("configurationHash"),(int)next.get("version")),"test"))
           .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.code()).isEqualTo(RowCsvMeanings.REQUIRED));

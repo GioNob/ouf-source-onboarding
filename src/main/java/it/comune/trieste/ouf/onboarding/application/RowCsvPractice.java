@@ -1556,7 +1556,9 @@ public class RowCsvPractice {
     h=replaceExpired(h);
     var out=new LinkedHashMap<>(progress(h));
     out.put("meaningReview",snapshot(h).summary(h.meaning().offers()));
-    meanings.change(id,h.revision(),h.meaning()).ifPresent(change->out.put("meaningChange",change));
+    var change=meanings.change(id,h.revision(),h.meaning());
+    if (change.isPresent()) out.put("meaningChange",change.get());
+    else meanings.refresh(id,h.revision(),h.meaning()).ifPresent(refresh->out.put("meaningRefresh",refresh));
     return out;
   }
 

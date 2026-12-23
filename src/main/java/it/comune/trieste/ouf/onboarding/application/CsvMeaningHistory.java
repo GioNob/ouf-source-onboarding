@@ -2,6 +2,7 @@ package it.comune.trieste.ouf.onboarding.application;
 
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -99,5 +100,32 @@ record CsvMeaningHistory(JdbcClient db) {
           for (var c:choices) columns.add(((ObjectNode)c).without("checked"));
           return result;
         }).optional();
+  }
+
+  /** The automatic recheck, when no complete selection of the person still holds. */
+  Optional<ObjectNode> refresh(UUID practice,int revision,Plan plan) {
+    if (revision==plan.origin()) return Optional.empty();
+    return db.sql("""
+        select meaning_basis,meaning_offers from ouf_onboarding.csv_revision where practice_id=:p and revision=:origin
+        """).param("p",practice).param("origin",plan.origin()).query((r,i)->{
+          var result=JSON.createObjectNode().put("originRevision",plan.origin())
+              .put("originBasisHash",hash(document(r.getString(1)))).put("revision",revision)
+              .put("basisHash",hash(plan.basis()));
+          result.set("basis",plan.basis());
+          retired(document(r.getString(2)),plan.offers(),result.putArray("retired"));
+          return result;
+        }).optional();
+  }
+
+  private static void retired(JsonNode before,JsonNode after,ArrayNode out) {
+    for (var column:before.get("columns")) {
+      int i=column.get("ordinal").intValue();
+      var current=new HashSet<JsonNode>();
+      for (var option:after.path("columns").path(i).path("options")) current.add(option.get("optionId"));
+      var ids=JSON.createArrayNode();
+      for (var option:column.get("options"))
+        if (!current.contains(option.get("optionId"))) ids.add(option.get("optionId"));
+      if (!ids.isEmpty()) out.addObject().put("ordinal",i).set("optionIds",ids);
+    }
   }
 }
