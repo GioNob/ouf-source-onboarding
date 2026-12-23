@@ -6,11 +6,13 @@ import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistr
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.time.*;
 import java.util.*;
-import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.*;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /** Poll-driven read recovery. Only admission and settlement hold a database lock. */
@@ -330,9 +332,80 @@ public class SourceApiRecovery {
     });
   }
 
+  /** A read whose answer depends only on this text. The copy keeps callers independent. */
+  record Question<T>(String text,UnaryOperator<T> copy) {}
+
+  // Another caller's read in progress is not an outage. The next one waits here for a bounded time, holding
+  // neither a transaction nor a connection, and is then told to come back at once.
+  private static final Duration TURN=Duration.ofSeconds(5);
+
+  private static final class InFlight extends DomainFailure {
+    InFlight(Instant deadline) {
+      super(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_SOURCE_UNAVAILABLE","Un’altra lettura della stessa dipendenza è in corso",
+          Map.of("retryable",true,"deadline",deadline.toString(),"retryAfter",ThreadLocalRandom.current().nextLong(1,3)));
+    }
+  }
+
+  // Callers of this instance take turns in order of arrival. The fence in the row orders the instances.
+  private static final class Turn {
+    final Semaphore permit=new Semaphore(1,true);
+    int callers;
+    String question;
+    long started;
+    Object answer;
+  }
+  private final ConcurrentHashMap<List<String>,Turn> turns=new ConcurrentHashMap<>();
+
   <T> T fetch(String tenant,String binding,String resource,Supplier<T> call) {
-    var scope=Map.of("t",tenant,"b",binding,"r",resource);
-    Lease lease=tx.execute(status -> admit(scope));
+    return fetch(tenant,binding,resource,null,call);
+  }
+
+  <T> T fetch(String tenant,String binding,String resource,Question<T> question,Supplier<T> call) {
+    long arrived=System.nanoTime();
+    // A caller that already holds a transaction must not keep it open while waiting.
+    long patience=TransactionSynchronizationManager.isActualTransactionActive()?0:TURN.toNanos();
+    var key=List.of(tenant,binding,resource);
+    var turn=turns.compute(key,(k,current)->{
+      var value=current==null?new Turn():current;
+      value.callers++;
+      return value;
+    });
+    boolean mine=false;
+    try {
+      mine=turn.permit.tryAcquire(patience,TimeUnit.NANOSECONDS);
+      if (!mine) throw new InFlight(Instant.now().plus(MAX_CALL));
+      // Only a read that started after this caller arrived can answer it: a change announced before cannot be missed.
+      if (question!=null && question.text().equals(turn.question) && turn.started-arrived>=0) {
+        @SuppressWarnings("unchecked") T answer=(T)turn.answer;
+        return question.copy().apply(answer);
+      }
+      var scope=Map.of("t",tenant,"b",binding,"r",resource);
+      while (true) {
+        long started=System.nanoTime();
+        Lease lease=tx.execute(status -> admit(scope));
+        if (lease.failure() instanceof InFlight busy) {
+          if (System.nanoTime()-arrived>=patience) throw busy;
+          Thread.sleep(ThreadLocalRandom.current().nextLong(20,60));
+          continue;
+        }
+        T result=read(lease,binding,call);
+        if (question!=null) {
+          turn.question=question.text();
+          turn.started=started;
+          turn.answer=question.copy().apply(result);
+        }
+        return result;
+      }
+    } catch (InterruptedException stopped) {
+      Thread.currentThread().interrupt();
+      throw new InFlight(Instant.now().plus(MAX_CALL));
+    } finally {
+      if (mine) turn.permit.release();
+      turns.computeIfPresent(key,(k,current)->--current.callers==0?null:current);
+    }
+  }
+
+  private <T> T read(Lease lease,String binding,Supplier<T> call) {
     if (lease.failure()!=null) throw lease.failure();
     if (System.nanoTime()-lease.dispatchUntil()>=0) {
       DomainFailure expired=tx.execute(status -> finish(lease,null,null,true));
@@ -415,7 +488,7 @@ public class SourceApiRecovery {
           ?waiting(deadline,now,retry.isAfter(now)?retry:now.plusSeconds(60)):exhausted(id,generation);
     }
     else if ((automatic || now.isBefore(deadline)) && now.isBefore(retry) && row.get("fence")!=null)
-      error=waiting(deadline,now,retry.isBefore(deadline)?retry:deadline);
+      error=new InFlight(deadline);
     else if (third(binding) && now.isBefore(retry)) error=waiting(deadline,now,retry);
     else if (!continuous && (!automatic && (!fits(now,deadline,allowed) || !fits(retry,deadline,allowed))
         || (int)row.get("attempts")>=(int)row.get("maximum_attempts")))
