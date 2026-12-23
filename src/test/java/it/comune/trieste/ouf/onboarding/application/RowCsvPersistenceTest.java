@@ -2692,6 +2692,8 @@ class RowCsvPersistenceTest {
             .advance(pending,hash(pending),0,"VERIFYING");
       }
       pin=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1,context);
+      assertThat(csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1)).isEqualTo(pin);
+      assertThatThrownBy(()->csv.pin(mcp(),()->user,profile,1)).hasMessage(RowCsvReaderProofs.BINDING);
       assertThat(pin.get("readerProofs")).isEqualTo(envelope.get("readerProofs"));
       assertThat(pin.path("evidenceHashes").size()).isEqualTo(codes?1:0);
       var compact=csv.pin(mcp(),()->user,profile,1,context);

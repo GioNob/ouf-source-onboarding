@@ -143,7 +143,7 @@ class CodelistMixedTest {
           UUID.fromString(request.get("profileId").asText()),request.get("profileVersion").intValue(),echo);
       assertEquals(pin,read.apply(context.isEmpty()?null:context));
       assertEquals(vectors.at("/VERIFY_MIXED/request/body"),request);
-      assertEquals(RowCsvReaderProofs.BINDING,assertThrows(IllegalArgumentException.class,()->read.apply(null)).getMessage());
+      assertEquals(pin,read.apply(null));
       for (String key:keys) {
         var bad=context.deepCopy();
         bad.remove(key);

@@ -575,7 +575,9 @@ public class RowCsvPractice {
     var h=serviceHead(actor,profile,PIN,human);
     if (h.pin()==null) throw SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"ROW_PIN_PENDING",false);
     if (!profile.equals(h.unit().profileId()) || h.unit().profileVersion()!=version || h.phase().closed()) throw stale();
-    if (pin && h.proofs()!=null) {
+    // Semantic searches classes and properties before any verification: the profile alone selects the practice.
+    boolean search=context==null && !Objects.equals(mcp,actor.servicePrincipalId());
+    if (pin && h.proofs()!=null && !search) {
       require(context!=null,RowCsvReaderProofs.BINDING);
       RowCsvReaderBinding.check(context,h.id(),h.batch(),h.analysis(),h.readerRevision());
     } else require(context==null,"ROW_ARGUMENTS");
