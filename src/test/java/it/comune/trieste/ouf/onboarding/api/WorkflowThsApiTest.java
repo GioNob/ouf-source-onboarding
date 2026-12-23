@@ -532,6 +532,23 @@ class WorkflowThsApiTest {
     }finally{server.stop(0);SecurityContextHolder.clearContext();}
   }
 
+  @Test void reviewScriptKeepsLegacyBytesUnlessThirdProfileIsEnabled() throws Exception {
+    var clients=mock(OAuth2AuthorizedClientService.class);
+    var api=new WorkflowThsApi(clients,new ObjectMapper(),"https://gateway.invalid");
+    var request=session(clients);
+    try {
+      var charset=java.nio.charset.StandardCharsets.UTF_8;
+      byte[] current=ThsAssets.read("workflow-review.js");
+      String previous=new String(current,charset).replace(
+          "I dubbi restano da decidere e non bloccano il caricamento. Gli originali restano riservati.",
+          "I dubbi richiedono una verifica della persona. L’acquisizione continua e gli originali restano riservati.");
+      assertThat(previous).contains("L’acquisizione continua");
+      assertThat(java.util.Arrays.equals(previous.getBytes(charset),api.script(request).getBody())).isTrue();
+      org.springframework.test.util.ReflectionTestUtils.setField(api,"thirdEnabled",true);
+      assertThat(java.util.Arrays.equals(current,api.script(request).getBody())).isTrue();
+    } finally { SecurityContextHolder.clearContext(); }
+  }
+
   private MockHttpServletRequest session(OAuth2AuthorizedClientService clients){
     var registration=ClientRegistration.withRegistrationId("ouf-ths").clientId("test").authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE).redirectUri("http://localhost/callback").authorizationUri("http://localhost/auth").tokenUri("http://localhost/token").build();
     var access=new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER,"private-human-token",Instant.now().minusSeconds(1),Instant.now().plusSeconds(60));

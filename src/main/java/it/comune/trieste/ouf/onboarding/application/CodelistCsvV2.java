@@ -59,7 +59,21 @@ final class CodelistCsvV2 {
     var summary=JSON.createObjectNode().put("contract",summaryContract(p))
         .put("status","UNVERIFIED").put("reason",reason);
     if (p!=null && p.path("field").isTextual()) summary.set("field",p.get("field"));
+    if (third(p)) describe(summary);
     return new CodelistPractice.Abstention(summary);
+  }
+
+  // The transport adds prose to the closed profile. Never forward the peer's text.
+  private static void describe(ObjectNode out) {
+    for (String group:List.of("rows","distinct")) if (!out.has(group)) {
+      var counts=out.putObject(group);
+      for (String key:List.of("total","positive","negative","doubt","missing")) counts.put(key,0);
+    }
+    var r=out.get("rows");
+    out.put("route","Valori distinti esaminati: "+out.at("/distinct/total")+".")
+        .put("meaning","Righe esaminate: "+r.get("total")+".")
+        .put("explanation","Abbinamenti: "+r.get("positive")+". Senza corrispondenza: "+r.get("negative")
+            +". Dubbi: "+r.get("doubt")+". Mancanti: "+r.get("missing")+".");
   }
 
   static void date(JsonNode pin,JsonNode validity,Map<String,JsonNode> leaves,JsonNode columns) {
@@ -196,16 +210,14 @@ final class CodelistCsvV2 {
       long n=entry.getValue().longValue(),m=rows.get(entry.getKey()).longValue();
       require(n<=m && (n==0)==(m==0),"CODELIST_COVERAGE");
     });
+    if (third(receipt)) {
+      if ("INCOMPATIBLE".equals(out.path("status").asText())) out.put("status","ABSTAINED").put("reason","INCOMPATIBLE");
+      describe(out);
+    }
     return out;
   }
 
-  static void validate(JsonNode p,JsonNode evidence,JsonNode receipt,JsonNode published) {
-    require(proposalContract(p) && third(p)==third(receipt) && (published==null || third(p)==third(published)),
-        "CODELIST_VERSION_UNSUPPORTED");
-    var counts=summary(receipt);
-    require(hash(evidence).equals(receipt.get("evidenceHash").textValue())
-        && receipt.get("field").equals(p.required("field")),"CODELIST_EVIDENCE");
-    evidence.required("context").fields().forEachRemaining(e->require(e.getValue().equals(receipt.get(e.getKey())),"CODELIST_PIN"));
+  private static void coverage(JsonNode p,JsonNode evidence,JsonNode counts) {
     var items=evidence.required("observations");
     long[] prefix=new long[items.size()+1];
     int index=0;
@@ -215,12 +227,23 @@ final class CodelistCsvV2 {
     long total=prefix[items.size()];
     require(items.size()==counts.at("/distinct/total").longValue() && total==counts.at("/rows/total").longValue(),"CODELIST_COVERAGE");
     // The lightest and heaviest n tuples bound every category, including unmatched subsets.
-    for (String key:List.of("matched","unmatched","missing","ambiguous","conflicting","outOfPeriod")) {
+    for (String key:third(p)?List.of("positive","negative","doubt","missing")
+        :List.of("matched","unmatched","missing","ambiguous","conflicting","outOfPeriod")) {
       int n=counts.get("distinct").required(key).intValue();
       long rows=counts.get("rows").required(key).longValue();
       require(n>=0 && n<=items.size() && rows>=prefix[n] && rows<=total-prefix[items.size()-n],"CODELIST_COVERAGE");
     }
-    if ("INCOMPATIBLE".equals(counts.path("status").asText())) {
+  }
+
+  static void validate(JsonNode p,JsonNode evidence,JsonNode receipt,JsonNode published) {
+    require(proposalContract(p) && third(p)==third(receipt) && (published==null || third(p)==third(published)),
+        "CODELIST_VERSION_UNSUPPORTED");
+    var counts=summary(receipt);
+    require(hash(evidence).equals(receipt.get("evidenceHash").textValue())
+        && receipt.get("field").equals(p.required("field")),"CODELIST_EVIDENCE");
+    evidence.required("context").fields().forEachRemaining(e->require(e.getValue().equals(receipt.get(e.getKey())),"CODELIST_PIN"));
+    coverage(p,evidence,counts);
+    if ("INCOMPATIBLE".equals(receipt.path("status").asText())) {
       require(published==null,"CODELIST_ABSTENTION");
       return;
     }
@@ -250,10 +273,15 @@ final class CodelistCsvV2 {
         require(receipt.get(key).equals(message.get(key)),"CODELIST_COVERAGE");
     }
     if (published!=null) {
-      if (third(proposal)) RowSchema.CodesV3.V3.part("summary",message);
+      if (third(proposal)) {
+        ObjectNode core=message.deepCopy();
+        core.remove(List.of("route","meaning","explanation"));
+        RowSchema.CodesV3.V3.part("summary",core);
+      }
       require(receipt!=null && receipt.get("status").equals(message.get("status")) && !message.has("reason"),"CODELIST_PIN");
       return;
     }
+    if (third(proposal) && receipt!=null) require("INCOMPATIBLE".equals(receipt.path("status").asText()),"CODELIST_PIN");
     var reason=message.path("reason").asText("");
     require("ABSTAINED".equals(message.path("status").textValue()) && reason.matches("[A-Z][A-Z0-9_]{0,63}"),
         "CODELIST_ABSTENTION");
@@ -264,6 +292,19 @@ final class CodelistCsvV2 {
     };
     var safe=pending(proposal,code).summary.put("status","ABSTAINED");
     if (receipt!=null) for (String key:List.of("rows","distinct")) safe.set(key,receipt.required(key));
+    if (third(proposal)) {
+      if (receipt==null && (message.has("rows") || message.has("distinct"))) {
+        for (String key:List.of("rows","distinct")) {
+          var c=message.required(key);
+          RowSchema.CodesV3.V3.part("counts",c);
+          require(c.path("positive").asLong()==0 && c.path("total").asLong()==c.path("negative").asLong()
+              +c.path("doubt").asLong()+c.path("missing").asLong(),"CODELIST_COVERAGE");
+          safe.set(key,c);
+        }
+        coverage(proposal,evidence,safe);
+      }
+      describe(safe);
+    }
     throw new CodelistPractice.Abstention(safe);
   }
 

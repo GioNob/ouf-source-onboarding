@@ -205,6 +205,76 @@ class RowModelPostgresTest {
     assertThatThrownBy(()->csv.pin(verifier,()->null,profile,1)).isInstanceOf(SecurityException.class);
   }
 
+  private SourceApiRecovery thirdWorker() {
+    var worker=new SourceApiRecovery(db,transactions,grants);
+    org.springframework.test.util.ReflectionTestUtils.setField(worker,"thirdEnabled",true);
+    return worker;
+  }
+
+  @Test void registeredThirdResumesAfterThresholdAndIgnoresLateSettlement() {
+    String tenant=UUID.randomUUID().toString();
+    var worker=thirdWorker();
+    var first=worker.enqueueThird(tenant,UUID.randomUUID(),1);
+    var id=first.lease().id();
+    db.sql("update ouf_onboarding.api_fetch_recovery set attempts=128 where incident_id=:id")
+        .param("id",id).update();
+    worker.settle(first,java.time.Duration.ofDays(2),"SOURCE_RATE_LIMITED",false);
+    assertThat(thirdWorker().nextAssessment(tenant)).isNull();
+    assertThat(db.sql("""
+        select paused and retry_at>clock_timestamp()+interval '47 hours'
+        from ouf_onboarding.api_fetch_recovery where incident_id=:id
+        """).param("id",id).query(Boolean.class).single()).isTrue();
+    var stale=first;
+    for (long generation=2;generation<=3;generation++) {
+      db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where incident_id=:id")
+          .param("id",id).update();
+      assertThat(new SourceApiRecovery(db,transactions,grants).nextAssessment(tenant)).isNull();
+      var work=thirdWorker().nextAssessment(tenant);
+      assertThat(work.lease().id()).isEqualTo(id);
+      assertThat(work.lease().generation()).isEqualTo(generation);
+      worker.settle(stale,false);
+      assertThat(thirdWorker().nextAssessment(tenant)).isNull();
+      assertThat(db.sql("""
+          select count(*) from ouf_onboarding.api_fetch_incident where tenant_id=:t and resolved_at is null
+          """).param("t",tenant).query(Integer.class).single()).isOne();
+      if (generation==2) {
+        db.sql("update ouf_onboarding.api_fetch_recovery set deadline=clock_timestamp() where incident_id=:id")
+            .param("id",id).update();
+        worker.settle(work,java.time.Duration.ZERO,"SOURCE_RATE_LIMITED",false);
+        assertThat(db.sql("""
+            select retry_at between clock_timestamp()+interval '14 minutes' and clock_timestamp()+interval '15 minutes'
+            from ouf_onboarding.api_fetch_recovery where incident_id=:id
+            """).param("id",id).query(Boolean.class).single()).isTrue();
+        stale=work;
+      } else worker.settle(work,false);
+    }
+    assertThat(db.sql("""
+        select outcome from ouf_onboarding.api_fetch_session where incident_id=:id order by generation
+        """).param("id",id).query(String.class).list()).containsExactly("EXHAUSTED","EXHAUSTED","RECOVERED");
+    assertThat(db.sql("select resolved_at is not null from ouf_onboarding.api_fetch_incident where incident_id=:id")
+        .param("id",id).query(Boolean.class).single()).isTrue();
+  }
+
+  @Test void registeredThirdRetriesOrdinary429ButNeverReopensInvalidRead() {
+    String tenant=UUID.randomUUID().toString();
+    var worker=thirdWorker();
+    var work=worker.enqueueThird(tenant,UUID.randomUUID(),1);
+    var id=work.lease().id();
+    for (int base:new int[]{5,15,60,300,900}) {
+      worker.settle(work,java.time.Duration.ZERO,"SOURCE_RATE_LIMITED",false);
+      assertThat(db.sql("""
+          update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp()
+          where incident_id=:id and not paused and generation=1 and
+            extract(epoch from retry_at-clock_timestamp()) between :low and :high
+          """).param("id",id).param("low",base-3).param("high",Math.min(900,base+base/5)).update()).isOne();
+      work=thirdWorker().nextAssessment(tenant);
+    }
+    worker.blockRead(work.lease());
+    db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),deadline=clock_timestamp() where incident_id=:id")
+        .param("id",id).update();
+    assertThat(thirdWorker().nextAssessment(tenant)).isNull();
+  }
+
   @Test void jointRateLimitWithoutHintRetriesInSameSession() {
     String t=UUID.randomUUID().toString(), binding="codelist-v2:"+t;
     for (long base:new long[]{5,15}) {

@@ -60,6 +60,9 @@ class CodelistV3Test {
 
   @Test void onlyTransientStatusesWaitAndRetryAfterIsRespected() {
     var headers=java.net.http.HttpHeaders.of(java.util.Map.of("Retry-After",java.util.List.of("7200")),(k,v)->true);
+    var empty=java.net.http.HttpHeaders.of(java.util.Map.of(),(k,v)->true);
+    assertEquals(java.time.Duration.ZERO,RowCsvPractice.retryDelay(
+        assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.thirdStatus(429,empty))));
     for (int code:new int[]{408,425,429,500,502,503,504}) {
       var error=assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.thirdStatus(code,headers));
       assertTrue(error.transientFailure());
@@ -70,7 +73,7 @@ class CodelistV3Test {
       assertFalse(assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.thirdStatus(code,headers)).transientFailure());
   }
 
-  @Test void restartUsesTheSameDeadlineAndCannotReopenExhaustedWork() {
+  @Test void restartKeepsRetryAfterAndAutomaticallyReopensAfterThreshold() {
     var db=mock(org.springframework.jdbc.core.simple.JdbcClient.class);
     var statement=mock(org.springframework.jdbc.core.simple.JdbcClient.StatementSpec.class,RETURNS_SELF);
     when(db.sql(anyString())).thenReturn(statement);
@@ -97,13 +100,43 @@ class CodelistV3Test {
     };
     assertEquals(3600L,restart.apply(3600).failure().properties().get("retryAfter"));
     assertNull(restart.apply(7201).failure());
-    assertEquals("ONB_API_FETCH_PAUSED",restart.apply(86401).failure().code());
+    var next=new java.util.HashMap<>(row);
+    next.put("generation",2L);
+    next.put("attempts",0);
+    next.put("deadline",java.sql.Timestamp.from(start.plusSeconds(180000)));
+    var result=mock(org.springframework.jdbc.core.simple.JdbcClient.ResultQuerySpec.class);
+    when(statement.query()).thenReturn(result);
+    when(result.singleRow()).thenReturn(next);
+    assertNull(restart.apply(86401).failure());
     row.put("attempts",128);
-    assertEquals("ONB_API_FETCH_PAUSED",restart.apply(7300).failure().code());
+    assertNull(restart.apply(7300).failure());
     row.put("paused",true);
-    assertEquals("ONB_API_FETCH_PAUSED",restart.apply(90000).failure().code());
-    verify(db,times(1)).sql(contains("attempts=attempts+1"));
-    verify(db,never()).sql(contains("generation=generation+1"));
+    row.put("last_code","SOURCE_RATE_LIMITED");
+    row.put("retry_at",java.sql.Timestamp.from(start.plusSeconds(90000)));
+    assertEquals(3000L,restart.apply(87000).failure().properties().get("retryAfter"));
+    assertNull(restart.apply(90001).failure());
+    verify(db,times(3)).sql(contains("generation=generation+1"));
+    verify(db,times(2)).sql(contains("insert into ouf_onboarding.api_fetch_incident"));
+  }
+
+  @Test void exchangeSummary() throws Exception {
+    var cases=parse(Files.readAllBytes(Path.of("contracts/ouf.codelist-exchange.v3/vectors.json")));
+    for (String name:java.util.List.of("VERIFY","VERIFY_MIXED","VERIFY_FINAL")) {
+      var reply=cases.get(name).at("/response/body");
+      assertEquals(reply.get("summary"),CodelistEvidence.summary(reply.get("receipt")));
+    }
+    var request=cases.at("/VERIFY_ABSTAIN/request/body");
+    for (var body:java.util.List.of(cases.at("/VERIFY_ABSTAIN/response/body"),cases.at("/VERIFY_ABSTAIN/history/withReceipt"))) {
+      ObjectNode reply=body.deepCopy();
+      reply.withObject("/summary").put("explanation","PRIVATE").put("meaning","PRIVATE").put("route","PRIVATE");
+      var refusal=assertThrows(CodelistPractice.Abstention.class,
+          ()->CodelistCsvV2.response(request.get("proposal"),request.get("evidence"),reply));
+      assertEquals(body.get("summary"),refusal.summary);
+    }
+    var pending=CodelistCsvV2.pending(request.get("proposal"),"LIMIT").summary;
+    assertEquals("UNVERIFIED",pending.path("status").asText());
+    assertEquals("LIMIT",pending.path("reason").asText());
+    for (String key:java.util.List.of("rows","distinct")) assertEquals(5,pending.path(key).size());
   }
 
   @Test void inconsistentCountsCannotReachReview() throws Exception {
@@ -113,6 +146,7 @@ class CodelistV3Test {
     assertTrue(summary.at("/rows/negative").asInt()>0);
     assertTrue(summary.at("/rows/positive").asInt()>0);
     assertFalse(summary.has("originals"));
+    for (String k:java.util.List.of("route","meaning","explanation")) assertTrue(summary.path(k).isTextual());
     receipt.withObject("/rows").put("doubt",0);
     assertThrows(IllegalArgumentException.class,()->CodelistEvidence.summary(receipt));
   }

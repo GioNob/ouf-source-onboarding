@@ -2,7 +2,11 @@ alter table ouf_onboarding.codelist_practice
   drop constraint codelist_practice_profile_check,
   add constraint codelist_practice_profile_check check (profile in ('ouf.codelist.v1','ouf.codelist.v2','ouf.codelist.v3'));
 
--- Even a predecessor backfilling an interrupted assessment must respect the same budget.
+-- One durable reservation per revision across automatic recovery windows.
+create index csv_assessment_v3_due on ouf_onboarding.api_fetch_recovery(tenant_id,retry_at,incident_id)
+  where binding_ref='csv-assessment-v3';
+
+-- Prevent legacy backfill from duplicating a registered verification.
 create or replace function ouf_onboarding.csv_legacy_assessment() returns trigger language plpgsql as $$
 begin
   if exists (select from ouf_onboarding.csv_reader_proofs

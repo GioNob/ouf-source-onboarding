@@ -387,7 +387,7 @@ class CodelistCsvV2Test {
         .put("reason","AMBIGUOUS_SCHEME").put("field",leaf.get("field").asText());
     var inconsistent=noRule.deepCopy();
     var badReceipt=v.withObject("/receipt").deepCopy();
-    badReceipt.withObject("/rows").put("matched",0);
+    badReceipt.withObject("/rows").put(third?"positive":"matched",0);
     inconsistent.set("receipt",badReceipt);
     when(abstain.codelistCsv(anyString(),any(),any())).thenReturn(inconsistent,noRule);
     var retry=assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,
@@ -397,7 +397,12 @@ class CodelistCsvV2Test {
     verify(checkpoint,never()).advance(any(),anyString(),anyInt(),eq("ABSTAINED"));
     var refusal=assertThrows(CodelistPractice.Abstention.class,
         ()->CodelistPractice.verifyCsv(basis.deepCopy(),pin,columns,abstain,()->{},null));
-    assertEquals(summary,refusal.summary);
+    if (third) {
+      assertEquals("ABSTAINED",refusal.summary.path("status").asText());
+      assertEquals("AMBIGUOUS_SCHEME",refusal.summary.path("reason").asText());
+      assertEquals(0,refusal.summary.at("/rows/total").intValue());
+      assertTrue(refusal.summary.path("explanation").isTextual());
+    } else assertEquals(summary,refusal.summary);
     verify(checkpoint).advance(any(),anyString(),eq(0),eq("ABSTAINED"));
     var receipts=CodelistPractice.verifyCsv(basis,pin,columns,semantic,()->{},null);
     assertEquals(1,receipts.size());

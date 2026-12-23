@@ -53,7 +53,16 @@ Rifiutare indice incompleto, pagine fuori ordine, anomalie incoerenti e impronte
 Restano i limiti CSV v2 di 10.000 righe, 8.192 combinazioni, 32 vie e dipendenze, 4.096 scalari per originale, 16 MiB canonici e pagine di 512 combinazioni entro 2 MiB.
 La ricerca G14 limita la chiave a 512 scalari e 64 gettoni, il margine a 16 errori, l'assegnazione a 65.536 stati per candidato e le opzioni a 200.000 per ricerca. L'indice accetta fino a 100.000 concetti e 500.000 valori proiettati. Per dizionario valgono 500.000 elementi fra voci, etichette e archi, 4 milioni di unità UTF-16 di etichette e 4.096 antenati visitati per voce. La ricerca usa liste inverse per caratteri e bigrammi, filtri conservativi e distanza esatta in banda con limite di lavoro di 16 milioni per ricerca. `G14_LIMIT` richiede astensione sulla verifica interessata, senza campionamento o esiti inventati.
 
-La verifica CSV già registrata usa una prenotazione durevole v3 per pratica e revisione. Il worker ricontrolla mandato, pin e ricevuta prima di riprendere. I guasti transitori rispettano Retry-After, attese 5/15/60/300/900 secondi più jitter fino al 20%, massimo 128 tentativi e 24 ore inclusa la durata delle chiamate. Una sonda o un riavvio non riaprono il budget. Il rinnovo richiede HUMAN e versione attesa. Il checkpoint delle pagine avanza solo dopo riscontro e nuova verifica dell'autorità. Prima della registrazione della revisione rimane necessario il rientro del chiamante autorizzato per completare apertura e proposta. Il servizio non conserva credenziali della persona. Le prove offline non qualificano il database, l'installazione distribuita, la pressione reale né il recupero fra servizi.
+La verifica CSV già registrata usa una prenotazione durevole v3 per pratica e revisione. Il worker ricontrolla mandato, pin e ricevuta prima di riprendere. Per D-155 i guasti transitori causano attese di 5, 15, 60, 300 e poi 900 secondi, con jitter fino al 20% entro il massimo ordinario di 900 secondi. Retry-After può prolungare l’attesa. Un 429 senza intestazione segue il ritardo ordinario. La soglia di 128 tentativi o 24 ore apre un solo incidente. La ripresa è automatica senza limite di tempo o tentativi, anche dopo riavvio, senza intervento della persona. Le finestre successive conservano lo storico e il ritardo massimo fino alla ripresa. Il checkpoint delle pagine avanza solo dopo riscontro e nuova verifica dell'autorità. Prima della registrazione della revisione rimane necessario il rientro del chiamante autorizzato per completare apertura e proposta. Il servizio non conserva credenziali della persona. Le prove offline non qualificano il database, l'installazione distribuita, la pressione reale né il recupero fra servizi.
+
+## Scambi D-185
+
+Per rigenerare il [pacchetto degli scambi](../contracts/ouf.codelist-exchange.v3/) dalla radice eseguire
+`node scripts/codelist-exchange-v3.mjs <directory-del-pacchetto-v2>`. Il generatore verifica il manifesto di ingresso e ricalcola le impronte collegate.
+Per verificare la copia eseguire `node contracts/ouf.codelist-exchange.v3/verify.mjs`.
+Il riepilogo MCP per colonna distingue VERIFIED, VERIFIED_PARTIAL, ABSTAINED e UNVERIFIED.
+In assenza della regola riporta il motivo. I tre testi italiani derivano dai conteggi di righe e valori distinti esaminati.
+Prima della verifica i conteggi sono zero. La scheda THS ricorda che i dubbi restano da decidere e non bloccano il caricamento.
 
 ## Prove offline e copia
 

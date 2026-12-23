@@ -30,6 +30,7 @@ import org.springframework.web.server.ResponseStatusException;
 @ConditionalOnProperty(name="ouf.workflow.ths.gateway-base-url")
 public class WorkflowThsApi {
   @Value("${ouf.onboarding.row-model.links-choice:false}") private boolean linksChoice;
+  @Value("${ouf.onboarding.row-model.codelist-v3-enabled:false}") private boolean thirdEnabled;
   private static final int OWNER_RESPONSE_CHARS=1_048_576;
   private static final int EXPANDED_CARD_BYTES=8*1_048_576;
   private static final int BATCH_DECISION_BYTES=60*1024;
@@ -60,7 +61,17 @@ public class WorkflowThsApi {
     return URI.create(gateway.toString().replaceAll("/+$","")+path+suffix);
   }
   @GetMapping("/") public ResponseEntity<byte[]> page(HttpServletRequest request)throws IOException{token(request);return asset("workflow-review.html",MediaType.TEXT_HTML);}
-  @GetMapping("/review.js") public ResponseEntity<byte[]> script(HttpServletRequest request)throws IOException{token(request);return asset("workflow-review.js",MediaType.valueOf("text/javascript"));}
+  @GetMapping("/review.js")
+  public ResponseEntity<byte[]> script(HttpServletRequest request)throws IOException {
+    token(request);
+    var script=asset("workflow-review.js",MediaType.valueOf("text/javascript"));
+    if (thirdEnabled) return script;
+    // The shared page is also served by installations with the legacy profile.
+    var legacy=new String(script.getBody(),StandardCharsets.UTF_8).replace(
+        "I dubbi restano da decidere e non bloccano il caricamento. Gli originali restano riservati.",
+        "I dubbi richiedono una verifica della persona. L’acquisizione continua e gli originali restano riservati.");
+    return new ResponseEntity<>(legacy.getBytes(StandardCharsets.UTF_8),script.getHeaders(),script.getStatusCode());
+  }
   @GetMapping("/review.css") public ResponseEntity<byte[]> css(HttpServletRequest request)throws IOException{token(request);return asset("workflow-review.css",MediaType.valueOf("text/css"));}
   @GetMapping("/api/{id}") public ResponseEntity<?> card(@PathVariable String flow,@PathVariable UUID id,HttpServletRequest request)throws Exception{
     String access=token(request);var response=send(HttpRequest.newBuilder(owner(flow,id,"")).GET(),access);

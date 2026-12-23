@@ -7,7 +7,9 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 class SourceApiRecoveryTest {
-  @Test void jointRateLimitWithoutHintSchedulesOrdinaryRetry() {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"codelist-v2:test","codelist-v3:test","csv-assessment-v3"})
+  void jointRateLimitWithoutHintSchedulesOrdinaryRetry(String dependency) {
     var failure=catchThrowableOfType(()->RowSemantic.jointStatus(429,
         java.net.http.HttpHeaders.of(Map.of(),(k,v)->true)),SourceApiFetchPort.Failure.class);
     var db=mock(JdbcClient.class);
@@ -17,9 +19,9 @@ class SourceApiRecoveryTest {
     when(statement.query()).thenReturn(result);
     var binding=mock(JdbcClient.MappedQuerySpec.class);
     when(statement.query(String.class)).thenReturn(binding);
-    when(binding.single()).thenReturn("codelist-v2:test");
+    when(binding.single()).thenReturn(dependency);
     var now=java.time.Instant.now();
-    when(result.listOfRows()).thenReturn(List.of(Map.of("binding_ref","codelist-v2:test",
+    when(result.listOfRows()).thenReturn(List.of(Map.of("binding_ref",dependency,
         "now",java.sql.Timestamp.from(now),"deadline",java.sql.Timestamp.from(now.plusSeconds(86400)),
         "attempts",1,"maximum_attempts",128)));
     var lease=new SourceApiRecovery.Lease(UUID.randomUUID(),1,UUID.randomUUID(),0,false,null);

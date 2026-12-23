@@ -535,7 +535,7 @@
         const counts=(label,c)=>label+' '+c.total+'. Abbinati '+c.positive+', senza corrispondenza '+c.negative+
           ', dubbi '+c.doubt+', mancanti '+c.missing+'.';
         return ['Confronto '+ways.join(' e ')+'.',date,counts('Valori distinti',distinct),counts('Righe',rows),
-          'I dubbi richiedono una verifica della persona. L’acquisizione continua e gli originali restano riservati.'].join(' ');
+          'I dubbi restano da decidere e non bloccano il caricamento. Gli originali restano riservati.'].join(' ');
       }
       const other=rows.unmatched-rows.ambiguous-rows.conflicting-rows.outOfPeriod;
       return ['Confronto '+ways.join(' e ')+'.',date,
