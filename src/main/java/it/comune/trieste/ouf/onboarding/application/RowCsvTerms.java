@@ -69,8 +69,9 @@ public final class RowCsvTerms {
     var bindings=RowModel.index(terms,"semanticId");
     var set=model.at("/catalog/publicationSetId");
     for(var map:maps) {
-      if (indexed(map)) continue;
       var binding=(ObjectNode)bindings.get(mapId(model,map));
+      // The exchange contract admits an index with or without an embedded binding.
+      if (binding==null && indexed(map)) continue;
       require(binding!=null && "VALUE_MAP".equals(binding.path("artifactType").asText())
           && map.required("revisionId").equals(binding.get("revisionId")) && set.equals(binding.get("publicationSetId")),"MAP_PIN");
       for(var entry:map.at("/definition/entries")) {
