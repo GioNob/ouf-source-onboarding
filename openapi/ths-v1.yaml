@@ -185,7 +185,7 @@ paths:
   /api/trusted-human/v1/approval-challenges/{challengeId}/review/confirm:
     post:
       operationId: confirmManagedOnboardingReview
-      summary: Approve the displayed comparison by fingerprint for a V4 schema revision
+      summary: Conferma la revisione mostrata nella scheda della persona
       parameters:
         - {name: challengeId, in: path, required: true, schema: {type: string, format: uuid}}
       requestBody:
@@ -200,6 +200,11 @@ paths:
                 configurationHash: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
                 expectedVersion: {type: integer, minimum: 0}
                 comparisonFingerprint: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+                termReviewFingerprint: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+                consentExpiresAt: {type: [string, 'null'], format: date-time}
+                openLinksV1:
+                  const: true
+                  description: Solo nella conferma CSV con links-choice attivo. Omettere il campo se la casella non è selezionata.
       responses:
         '200': {description: Approval recorded}
         '409': {description: Comparison or schema changed and requires a new decision}

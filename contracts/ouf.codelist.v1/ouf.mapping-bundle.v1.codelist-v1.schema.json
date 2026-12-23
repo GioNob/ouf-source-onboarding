@@ -57,6 +57,9 @@
         }
       }
     },
+    "openLinksV1": {
+      "const": true
+    },
     "bundleHash": {
       "$ref": "#/$defs/hash"
     },

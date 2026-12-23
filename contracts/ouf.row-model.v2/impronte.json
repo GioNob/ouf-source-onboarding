@@ -48,6 +48,6 @@
   "lotto-duplicato.json": "sha256:a2b7389bb58863d7065766911b24c239481ad060d8ccf7062be542162a6c07c6",
   "lotto-sintetico.json": "sha256:32cc8f3c97d0336226badb5783ee9e96202d47cdb8688b49ca4fae658e9544ff",
   "ouf.lot-outcome.v1.schema.json": "sha256:5ec05efd92d1e9e3cc6f2c9409cba5bd8505a51f728f7cdea829a108c0bbc18d",
-  "ouf.mapping-bundle.v1.schema.json": "sha256:39ab72f2dbfcb69087a1710685f5be5f2ba589447c13a8b37c25510d806c9b34",
+  "ouf.mapping-bundle.v1.schema.json": "sha256:0185291168f968e22c7495f439b895abd1578f1b01f11b27a4787202bbc30dd9",
   "ouf.row-model.v2.schema.json": "sha256:bf2f0e313f9b209535551d1ba1572c6f2bfe5ed5549f3d849515afa0422fc390"
 }

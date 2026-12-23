@@ -1,0 +1,120 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.require;
+import com.fasterxml.jackson.databind.JsonNode;
+import java.util.*;
+
+/** The same calculation runs over the frozen plan and over the executable projection. */
+final class RowCsvLinks {
+  static final String FIELD="openLinksV1", INVALID="CSV_LINKS_INVALID";
+
+  static boolean confirmed(JsonNode document) {
+    if (!document.has(FIELD)) return false;
+    require(document.get(FIELD).booleanValue(),INVALID);
+    return true;
+  }
+
+  static void verify(JsonNode mapping,JsonNode evidence) {
+    var ths=evidence.required("thsApproval");
+    require(confirmed(mapping)==confirmed(ths),INVALID);
+    if (!confirmed(mapping)) return;
+    var nativeDecision=evidence.required("nativeDecision");
+    for (String key:List.of("onboardingVersionId","configRevision","configurationHash"))
+      require(mapping.required(key).equals(evidence.get(key))
+          && mapping.get(key).equals(nativeDecision.get(key)),INVALID);
+    require(ths.size()==5 && "THS".equals(ths.path("channel").textValue())
+        && "APPROVE".equals(nativeDecision.path("decision").textValue())
+        && ("ths:row-model:"+ths.path("decisionId").asText()).equals(ths.path("receiptRef").textValue())
+        && mapping.required("configurationHash").equals(ths.get("configurationHash"))
+        && mapping.at("/model/revision").equals(evidence.at("/model/revision"))
+        && mapping.at("/model/binding").equals(evidence.at("/model/result/binding"))
+        && ths.required("decisionId").equals(nativeDecision.get("decisionId"))
+        && mapping.at("/model/approval/receiptRef").equals(ths.get("receiptRef"))
+        && labels(mapping,true).equals(labels(evidence.required("model"),true)),INVALID);
+  }
+
+  record Choice(Set<String> fields,Set<String> missing,boolean local) {}
+  private record Path(Set<String> fields,Set<String> required,Set<String> relations) {}
+  private final Map<String,JsonNode> included=new LinkedHashMap<>();
+  private final Map<String,Path> paths=new LinkedHashMap<>();
+  private final Map<String,Set<String>> requirements=new LinkedHashMap<>();
+  private final Set<String> open=new HashSet<>();
+  private boolean local;
+
+  private RowCsvLinks(JsonNode document) {
+    require(RowV2.columnPolicy(document),INVALID);
+    var plan=document.has("plan")?document.get("plan"):document;
+    var nodes=RowModel.index(plan.required("nodes"),"id");
+    for (var leaf:plan.required(document.has("plan")?"leaves":"include")) {
+      if (!"INCLUDE".equals(leaf.path("action").asText())) continue;
+      String field=leaf.required("field").asText();
+      require(included.put(field,leaf)==null,INVALID);
+      if (RowV2.openable(leaf) && "OPEN".equals(leaf.path("dataAccessLabel").asText())) open.add(field);
+      String id=leaf.at("/target/node").asText();
+      if (nodes.containsKey(id)) paths.computeIfAbsent(id,k->new Path(
+          new LinkedHashSet<>(),new LinkedHashSet<>(),new LinkedHashSet<>())).fields.add(field);
+    }
+    var key=new LinkedHashSet<String>();
+    for (var group:plan.required("groups")) if ("INCLUDE".equals(group.path("action").asText())) {
+      require(!group.required("key").isEmpty(),INVALID);
+      for (var part:group.get("key")) {
+        var leaf=included.get(part.asText());
+        require(leaf!=null && "record".equals(leaf.at("/target/node").asText()),INVALID);
+        // Until HUMAN approval even a mixed key with public descriptions stays private.
+        local |= RowLocalKey.technical(leaf);
+        key.add(part.asText());
+      }
+    }
+    require(!key.isEmpty(),INVALID);
+    for (var entry:paths.entrySet()) {
+      var path=entry.getValue();
+      path.required.addAll(key);
+      var seen=new HashSet<String>();
+      String id=entry.getKey();
+      while (!"record".equals(id)) {
+        var node=nodes.get(id);
+        require(node!=null && seen.add(id),INVALID);
+        if (paths.containsKey(id)) path.required.addAll(paths.get(id).fields);
+        for (var edge:node.required("path")) {
+          path.relations.add(edge.required("propertyIri").asText());
+          for (var input:edge.required("key")) path.required.add(input.asText());
+        }
+        id=node.required("parent").asText();
+      }
+      var queue=new ArrayDeque<>(path.required);
+      while (!queue.isEmpty()) {
+        var leaf=included.get(queue.remove());
+        require(leaf!=null,INVALID);
+        for (var dep:leaf.path("dependsOn")) if (path.required.add(dep.asText())) queue.add(dep.asText());
+        for (var input:leaf.at("/constructor/inputs")) {
+          String field=input.required("fieldName").asText();
+          if (path.required.add(field)) queue.add(field);
+        }
+      }
+      // Policies are indexed by IRI. Union the required inputs across all live uses.
+      for (String iri:path.relations)
+        requirements.computeIfAbsent(iri,k->new LinkedHashSet<>()).addAll(path.required);
+    }
+  }
+
+  static Map<String,String> labels(JsonNode document,boolean confirmed) {
+    var links=new RowCsvLinks(document);
+    var labels=new LinkedHashMap<String,String>();
+    links.requirements.forEach((iri,fields)->labels.put(iri,
+        confirmed && !links.local && links.open.containsAll(fields)?"OPEN":"RESTRICTED"));
+    return labels;
+  }
+
+  static List<Choice> choices(JsonNode model) {
+    var links=new RowCsvLinks(model);
+    var choices=new ArrayList<Choice>();
+    for (var path:links.paths.values()) {
+      if (Collections.disjoint(path.fields,links.open)) continue;
+      var missing=new LinkedHashSet<String>();
+      for (String iri:path.relations) missing.addAll(links.requirements.get(iri));
+      missing.removeAll(links.open);
+      choices.add(new Choice(path.fields,missing,links.local));
+    }
+    return choices;
+  }
+}

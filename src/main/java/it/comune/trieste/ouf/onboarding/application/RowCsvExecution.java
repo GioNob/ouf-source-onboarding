@@ -508,9 +508,11 @@ final class RowCsvExecution {
     return route;
   }
 
+  boolean linksEnabled() { return practice!=null && practice.linksEnabled(); }
   boolean localKeyEnabled() { return practice!=null && practice.localKeyEnabled(); }
 
   ObjectNode compile(RowCsvCompiler.Approval approval,byte[] raw) {
+    require(!approval.links() || linksEnabled(),RowCsvLinks.INVALID);
     require(codesEnabled || !CodelistPractice.present(approval.model()),"ROW_COMPATIBILITY");
     var candidate=RowCsvCompiler.compile(compiler,approval,raw,localKeyEnabled());
     envelopes.measure(approval.practice(),approval.model().at("/source/sourceId").asText(),approval.practice(),1,
@@ -726,7 +728,7 @@ final class RowCsvExecution {
     require(route.accepts(w.row.get("routes_binding")),"CSV_ROUTES");
     if("APPROVED".equals(w.phase)) {
       var row=db.sql("""
-          select d.decision_id,d.config_revision,d.target_hash,d.consent_until,r.term_configuration,c.model,c.manifest,c.receipt_id,
+          select d.decision_id,d.config_revision,d.target_hash,d.consent_until,d.csv_open_links_v1,r.term_configuration,c.model,c.manifest,c.receipt_id,
             b.batch_id,k.document,x.started_at
           from ouf_onboarding.csv_execution x
           join ouf_onboarding.csv_review r using(practice_id,challenge_id)
@@ -755,7 +757,7 @@ final class RowCsvExecution {
       var approved=new RowCsvCompiler.Approval(w.id,(UUID)w.row.get("challenge_id"),(UUID)row.get("decision_id"),
           hash(cfg),((Number)row.get("config_revision")).intValue(),model,doc(row,"manifest"),terms,
           text(pin,"generation"),(String)w.row.get("staging_ref"),((java.sql.Timestamp)row.get("started_at")).toInstant(),
-          practice.environment(),practice.policy(),pin.at("/typedColumns/proofHash").textValue());
+          practice.environment(),practice.policy(),pin.at("/typedColumns/proofHash").textValue(),Boolean.TRUE.equals(row.get("csv_open_links_v1")));
       require(current(w) && route.binding().equals(transport.csvProfile(tenant,w.source).binding()),"CSV_FENCE");
       transport.requirePreparation(tenant,w.source);
       var raw=storage.getObject().get(approved.staging());
@@ -791,6 +793,11 @@ final class RowCsvExecution {
       require(codesEnabled || !CodelistPractice.present(candidate.get("mapping")),"ROW_COMPATIBILITY");
     var p=doc(w.row,"facts");
     RowRetry.same(hash(candidate).equals(text(p,"candidateHash")),"CSV_DRIFT");
+    if (RowCsvLinks.confirmed(candidate.required("mapping"))) {
+      RowCsvLinks.verify(candidate.required("mapping"),candidate.required("evidence"));
+      RowPublication.executionPins(candidate.required("publication"),candidate.required("mapping"),
+          candidate.at("/evidence/manifest"),localKeyEnabled());
+    }
     if(!RENEWABLE.contains(w.phase) && (w.row.get("reissue")!=null || !"PROMOTING".equals(w.phase) && expired(w.row))) {
       reissue(w,candidate,p,route.profile());
       return;

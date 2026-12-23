@@ -90,7 +90,7 @@ public class RowExchange {
   private ObjectNode resolve(PrincipalContext p,String ref,String cap,boolean human) {
     require(!ref.isBlank() && ref.length()<=2048,"ROW_REF");
     var rows=db.sql("""
-        select b.*,p.checksum,p.bundle->>'configurationHash' config_hash,p.onboarding_version_id
+        select b.*,p.checksum,p.bundle::text publication,p.bundle->>'configurationHash' config_hash,p.onboarding_version_id
         from ouf_onboarding.row_mapping_bundle b join ouf_onboarding.published_configuration p using(publication_id,source_id)
         join ouf_onboarding.source s on s.source_id=b.source_id and s.status<>'DISABLED'
         join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.onboarding_version_id
@@ -114,7 +114,25 @@ public class RowExchange {
         b.at("/source/sourceSchemaRef").asText(),b.required("authorityPolicyRef").asText(),
         b.required("changeRepresentationProfile").asText(),b.required("projections"));
     boolean local=csv!=null && csv.localKeyEnabled() && RowLocalKey.present(m) && csvExecution(tenant,source);
-    MappingBundleCompiler.verify(b,m,document(row,"manifest"),pins,local);
+    boolean links=RowCsvLinks.confirmed(b);
+    if (links) {
+      require(csv!=null && csv.linksEnabled() && db.sql("""
+          select exists(select from ouf_onboarding.csv_execution x
+            join ouf_onboarding.approval_decision d using(challenge_id)
+            join ouf_onboarding.approval_challenge c using(challenge_id)
+            where x.practice_id=:p and d.onboarding_version_id=x.practice_id
+              and c.onboarding_version_id=x.practice_id and c.status='CONFIRMED'
+              and d.decision='APPROVE' and d.csv_open_links_v1 is true
+              and d.config_revision=:v and c.config_revision=d.config_revision
+              and d.target_hash=:h and c.configuration_hash=d.target_hash
+              and 'ths:row-model:'||d.decision_id::text=:receipt)
+          """).param("p",row.get("onboarding_version_id")).param("v",b.required("configRevision").longValue())
+          .param("h",row.get("config_hash")).param("receipt",row.get("receipt_ref"))
+          .query(Boolean.class).single(),RowCsvLinks.INVALID);
+    }
+    var manifest=document(row,"manifest");
+    MappingBundleCompiler.verify(b,m,manifest,pins,local,links);
+    if (RowV2.columnPolicy(b)) RowPublication.executionPins(document(row,"publication"),b,manifest,local);
     // The audit transaction may have overlapped the withdrawal commit.
     if (db.sql("""
         select exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=:ref)
@@ -130,7 +148,7 @@ public class RowExchange {
     var mapping=resolve(actor,ref,EVIDENCE,false);
     var rows=db.sql("""
         select a.archive,a.candidate_hash,b.manifest,b.approved_model,p.bundle::text publication,
-               d.decision_id,d.config_revision,d.challenge_id
+               d.decision_id,d.config_revision,d.challenge_id,d.csv_open_links_v1
         from ouf_onboarding.row_mapping_bundle b
         join ouf_onboarding.published_configuration p using(publication_id,source_id)
         join ouf_onboarding.managed_onboarding_review r on r.onboarding_version_id=p.onboarding_version_id
@@ -146,6 +164,7 @@ public class RowExchange {
     if (rows.size()!=1) throw new SecurityException();
     var row=rows.getFirst();
     var evidence=document(row,"archive");
+    require(Boolean.TRUE.equals(row.get("csv_open_links_v1"))==RowCsvLinks.confirmed(mapping),RowCsvLinks.INVALID);
     var approval=evidence.required("nativeDecision");
     require(row.get("decision_id").toString().equals(approval.path("decisionId").asText())
         && row.get("challenge_id").toString().equals(approval.path("challengeId").asText())
@@ -173,6 +192,9 @@ public class RowExchange {
   static ObjectNode checkedCandidate(JsonNode publication,JsonNode mapping,ObjectNode evidence,String digest,JsonNode asset) {
     var original=evidence.deepCopy();
     var proofs=original.remove("attestations");
+    RowCsvLinks.verify(mapping,original);
+    if (RowV2.columnPolicy(mapping))
+      RowPublication.executionPins(publication,mapping,original.required("manifest"),RowLocalKey.present(mapping));
     var ths=original.path("thsApproval");
     var decision=original.path("nativeDecision");
     var mode=original.at("/model/source/mode").asText();
@@ -181,7 +203,7 @@ public class RowExchange {
         && ths.path("configurationHash").asText().matches("sha256:[0-9a-f]{64}")
         && ("SCHEMA".equals(mode) && ths.size()==5 && ths.path("version").isIntegralNumber()
             && ths.path("version").longValue()>0
-          || "CSV".equals(mode) && ths.size()==4 && decision.path("decisionId").equals(ths.get("decisionId"))
+          || "CSV".equals(mode) && ths.size()==(mapping.has(RowCsvLinks.FIELD)?5:4) && decision.path("decisionId").equals(ths.get("decisionId"))
             && mapping.required("configurationHash").equals(ths.get("configurationHash")))
         && ths.hasNonNull("receiptRef")
         && decision.hasNonNull("decisionId") && decision.hasNonNull("challengeId"),"ROW_INTEGRITY");

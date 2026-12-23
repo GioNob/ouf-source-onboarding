@@ -1235,7 +1235,18 @@ public class ManagedOnboardingReviewService {
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
       String termReviewFingerprint,
       @com.fasterxml.jackson.databind.annotation.JsonDeserialize(using=ConsentField.class)
-      com.fasterxml.jackson.databind.JsonNode consentExpiresAt){
+      com.fasterxml.jackson.databind.JsonNode consentExpiresAt,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      @com.fasterxml.jackson.databind.annotation.JsonDeserialize(using=ConsentField.class)
+      com.fasterxml.jackson.databind.JsonNode openLinksV1){
+    public Decision {
+      if (openLinksV1!=null && openLinksV1.isMissingNode()) openLinksV1=null;
+      if (openLinksV1!=null && !openLinksV1.booleanValue()) throw new IllegalArgumentException(RowCsvLinks.INVALID);
+    }
+    public Decision(String hash,long version,List<Feedback> feedback,String comparison,String terms,
+                    com.fasterxml.jackson.databind.JsonNode consent){
+      this(hash,version,feedback,comparison,terms,consent,null);
+    }
     public Decision(String hash,long version,List<Feedback> feedback,String comparison,String terms){
       this(hash,version,feedback,comparison,terms,com.fasterxml.jackson.databind.node.NullNode.instance);
     }
@@ -1274,6 +1285,8 @@ public class ManagedOnboardingReviewService {
         ||(!"changes".equals(action)&&decision.reviewFeedback()!=null))
       throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_ACTION_INVALID");
     UUID practice=csvReview(p,challenge);
+    if (decision.openLinksV1()!=null && (practice==null || !"confirm".equals(action)))
+      throw fail(HttpStatus.BAD_REQUEST,RowCsvLinks.INVALID);
     if (decision.consentExpiresAt()!=null && !decision.consentExpiresAt().isMissingNode()
         && !decision.consentExpiresAt().isNull() && (practice==null || !"confirm".equals(action)))
       throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_ACTION_INVALID");

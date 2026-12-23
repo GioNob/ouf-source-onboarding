@@ -41,6 +41,7 @@ class RowCsvPersistenceTest {
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"execution",configured);
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"columnAccess",false);
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"localKey",false);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"linksChoice",false);
   }
   @Autowired SourceApiRecovery recovery;
   @MockitoBean ManagedFileStagingStore store;
@@ -213,7 +214,8 @@ class RowCsvPersistenceTest {
   private Map<String,Object> controlledCard() {
     RowCsvAccessTest.restrict((ObjectNode)vector.at("/rounds/0/proposal/basis"));
     var terms=(com.fasterxml.jackson.databind.node.ArrayNode)vector.at("/terms/terms");
-    terms.remove(3);
+    if (vector.at("/rounds/0/proposal/basis/plan/nodes").isEmpty()) terms.remove(3);
+    else ((ObjectNode)terms.get(3)).put("semanticId","urn:link").put("artifactType","RELATIONSHIP");
     if(csv.localKeyEnabled()) terms.remove(1);
     when(semantic.assess(eq(tenant),any())).thenAnswer(call->{
       ObjectNode request=call.getArgument(1);
@@ -399,6 +401,55 @@ class RowCsvPersistenceTest {
     RowCsvAccessTest.restrict((ObjectNode)p.get("basis"));
     assertThatThrownBy(()->csv.propose(()->user,scope,1,p)).isInstanceOf(SecurityException.class);
     verify(semantic,never()).assessCsv(anyString(),any(),any());
+  }
+
+  @Test @Tag("columnAccess") void linkChoiceSurvivesConcurrentConfirmationRestartAndPause() throws Exception {
+    RowCsvAccessTest.link((ObjectNode)vector.at("/rounds/0/proposal/basis"));
+    var review=controlledCard();
+    var old=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    var edit=selection(review,List.of(0,1));
+    csv.access(human,old,practice,edit);
+    csv.resumeOne(tenant);
+    var current=csv.access(human,old,practice,edit);
+    var next=(UUID)current.get("challengeId");
+    var choice=new Decision((String)current.get("configurationHash"),7,null,null,null,
+        JSON.nullNode(),JSON.getNodeFactory().booleanNode(true));
+    assertThat(csv.card(human,next,practice)).doesNotContainKey("linksChoice");
+    assertThatThrownBy(()->csv.decide(human,next,practice,"confirm",choice,"test"))
+        .isInstanceOfSatisfying(DomainFailure.class,f->assertThat(f.code()).isEqualTo(RowCsvLinks.INVALID));
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"linksChoice",true);
+    assertThat(csv.card(human,next,practice)).containsKey("linksChoice");
+    assertThatThrownBy(()->csv.decide(human,old,practice,"confirm",choice,"test")).isInstanceOf(DomainFailure.class);
+    assertThatThrownBy(()->csv.decide(user,next,practice,"confirm",choice,"test")).isInstanceOf(SecurityException.class);
+    try (var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+      Callable<Boolean> confirm=()->{
+        try { return "APPROVED".equals(csv.decide(human,next,practice,"confirm",choice,"test").get("state")); }
+        catch (DomainFailure stale) { return false; }
+      };
+      var results=pool.invokeAll(List.of(confirm,confirm));
+      assertThat(List.of(results.getFirst().get(),results.getLast().get())).containsExactlyInAnyOrder(true,false);
+    }
+    assertThat(db.sql("""
+        select count(*) from ouf_onboarding.approval_decision
+        where challenge_id=:c and onboarding_version_id=:p and config_revision=7
+          and target_hash=:h and csv_open_links_v1 is true
+        """).param("c",next).param("p",practice).param("h",choice.configurationHash()).query(Integer.class).single()).isOne();
+    var channel=mock(RowControlGateway.class);
+    healthy(channel);
+    execution(channel).resume();
+    phase("PREFLIGHT");
+    var candidate=executionDocument("candidate");
+    assertThat(candidate.at("/mapping/openLinksV1").booleanValue()).isTrue();
+    assertThat(candidate.at("/evidence/thsApproval/openLinksV1").booleanValue()).isTrue();
+    assertThat(candidate.at("/publication/dataAccessPolicies/2/label").asText()).isEqualTo("OPEN");
+    when(channel.csvCall(eq(tenant),eq(id),eq("ONBOARDING"),anyString(),eq("PREFLIGHT"),any(),any()))
+        .thenThrow(new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null)).thenReturn(JSON.createObjectNode());
+    execution(channel).resume();
+    advanceRetry("PREFLIGHT");
+    execution(channel).resume();
+    phase("CHECKING");
+    assertThat(executionDocument("candidate")).isEqualTo(candidate);
   }
 
   @Test @Tag("columnAccess") void concurrentSelectionRestartAndCloseWithOneDecision() throws Exception {
