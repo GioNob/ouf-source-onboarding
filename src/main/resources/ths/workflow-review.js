@@ -486,9 +486,13 @@
   const meaningInvalid=({status})=>[400,413,422].includes(status);
   const meaningDenied='Non hai più l’autorizzazione per modificare questa pratica.';
   function meaningClosed(card) {
-    const states=[card?.status,card?.onboardingState];
+    const state=card?.onboardingState, states=[card?.status,state];
+    if (csvStopped(state)) return 'La pratica è ferma. Leggi il motivo in cima alla scheda.';
+    // A refusal and a request for changes also cancel the card: the state of the practice tells them apart.
+    if (state==='CHANGES_REQUESTED') return 'La tua decisione è registrata. Torna alla chat per ricevere la nuova proposta.';
+    if (state==='REJECTED') return 'La tua decisione è registrata. Da questa pratica non sarà pubblicato nulla.';
     if (states.some(s=>['CANCELLED','CANCELED','REVOKED'].includes(s))) return 'La pratica è stata annullata o revocata.';
-    if (states.some(s=>['CONFIRMED','APPROVED','ACTIVE','REJECTED','CHANGES_REQUESTED'].includes(s))) return 'È già stata presa una decisione sulla pratica.';
+    if (states.some(s=>['CONFIRMED','APPROVED','ACTIVE'].includes(s))) return 'La tua decisione è registrata. In cima alla scheda trovi lo stato della pratica.';
   }
   let meaningTimer, restoringMeanings=false;
   function meaningStatus(item,text,error=false) {
@@ -541,12 +545,11 @@
     }
     if (options.method && meaningInvalid(response)) return {response,data:data || {}};
     if (!data || typeof data!=='object') return waitMeaning(item,job,response);
+    const actor=actorOf(response), known=/^[a-f0-9]{64}$/.test(actor);
+    if (known && actor!==job.actor) return stopMeaning(item,job);
     const closed=meaningClosed(data.card || data);
-    if (closed) return stopMeaning(item,job,closed);
-    const actor=actorOf(response);
-    if (/^[a-f0-9]{64}$/.test(actor)) {
-      if (actor!==job.actor) return stopMeaning(item,job);
-    } else if (!options.method && response.ok) return waitMeaning(item,job,response);
+    if (closed) return response.ok && data.card ? settleMeaning(item,job,data,closed) : stopMeaning(item,job,closed);
+    if (!known && !options.method && response.ok) return waitMeaning(item,job,response);
     return {response,data};
   }
   function rememberMeaning(job,row) {
@@ -607,20 +610,44 @@
     job.attempts=1;
     waitMeaning(item,job,response);
   }
-  function replaceMeaning(item,job,data) {
-    const {card}=data, id=card.challenge_id;
-    const focus=document.activeElement, offset=focus?.getBoundingClientRect?.().top;
-    const focusedRow=item?.article.meanings.rows.findIndex(r=>r.box.contains(focus));
-    const position=window.scrollY;
+  function swapMeaning(item,job,data) {
+    const id=data.card.challenge_id;
     if (item && id!==job.id) cards.set(id,item);
     try { render(id,data); }
     catch (error) {
       if (id!==job.id) cards.delete(id);
       throw error;
     }
-    if (id!==job.id) cards.delete(job.id);
+    if (id!==job.id) {
+      cards.delete(job.id);
+      const url=new URL(location.href);
+      url.searchParams.delete('challenges'); url.searchParams.set('challenge',id);
+      history.replaceState(null,'',url);
+      ids[0]=id;
+    }
     const current=cards.get(id);
     current.actor=job.actor;
+    return current;
+  }
+  // A decided or stopped practice is only read. Draw the card again: the previous one still shows the choices as open.
+  function settleMeaning(item,job,data,reason) {
+    clearTimeout(meaningTimer);
+    let current;
+    try {
+      if (data.card.challenge_id!==(job.read || job.id)) throw new Error();
+      current=swapMeaning(item,job,data);
+    } catch { return stopMeaning(item,job,reason); }
+    forgetMeaning(job.id);
+    restoringMeanings=false;
+    controls();
+    meaningStatus(current,reason);
+  }
+  function replaceMeaning(item,job,data) {
+    const {card}=data;
+    const focus=document.activeElement, offset=focus?.getBoundingClientRect?.().top;
+    const focusedRow=item?.article.meanings.rows.findIndex(r=>r.box.contains(focus));
+    const position=window.scrollY;
+    const current=swapMeaning(item,job,data);
     const view=current.article.meanings;
     const previous=new Map(item?.flags.map(f=>[f.section+'\n'+f.target,f]) || []);
     for (const flag of current.flags) {
@@ -632,12 +659,6 @@
       }
     }
     if (item?.consent && current.consent) current.consent.value=item.consent.value;
-    if (id!==job.id) {
-      const url=new URL(location.href);
-      url.searchParams.delete('challenges'); url.searchParams.set('challenge',id);
-      history.replaceState(null,'',url);
-      ids[0]=id;
-    }
     let changed=false, conflict=false;
     for (const row of view.rows) {
       const edit=job.edits[row.column.ordinal];
@@ -1066,6 +1087,28 @@
     if (card.termVerification!=='COMPLETE') element('p','Alcuni significati sono ancora da verificare.',article).className='warnings';
   }
 
+  // What is happening to the table, for the person who approves it. The reason is written by the owner.
+  const csvLoading='approvata, caricamento in corso';
+  const csvStates={IN_REVIEW:'in revisione',CHANGES_REQUESTED:'modifiche richieste',REJECTED:'rifiutata',STALE:'da correggere',
+    CANCELLED:'annullata',REVOKED:'revocata',APPROVED:'approvata',CANDIDATE_FROZEN:csvLoading,RESERVED:csvLoading,
+    PUBLISHED:csvLoading,INSTALLED:csvLoading,AUTHORIZED:csvLoading,OUTCOME_READY:csvLoading,VISIBLE:'pubblicata',
+    HELD:'ferma',BLOCKED:'ferma'};
+  const csvStopped=state=>['HELD','BLOCKED'].includes(state);
+  function csvOutcome(card,article) {
+    const section=element('section','',article);
+    section.id='csv-outcome';
+    section.setAttribute('role','status');
+    const state=element('strong','',section), reason=element('p','',section);
+    article.showOutcome=({onboardingState,progress})=>{
+      section.className=csvStopped(onboardingState)?'warnings':'state';
+      // Written only when it changes, or a screen reader would repeat it at every read.
+      const texts=['Stato: '+(csvStates[onboardingState] || 'da verificare'),progress?.message || ''];
+      for (const [i,part] of [state,reason].entries()) if (part.textContent!==texts[i]) part.textContent=texts[i];
+      reason.hidden=!texts[1];
+    };
+    article.showOutcome(card);
+  }
+
   function csvReview(card, article, flag) {
     if (card.meaningReview) return meaningView(card,article,flag);
     const {plan,source,revision,result} = card.rowModel, previous = card.previousPlan;
@@ -1272,7 +1315,7 @@
     if(card.onboardingState==='IN_REVIEW') {
       element('p','Se approvi, OUF preparerà il caricamento con queste regole ed esclusioni. I dati saranno consultabili solo dopo i controlli e l’elaborazione.',article);
       element('p','Per correggere una scelta seleziona «Da modificare» e premi «Chiedi modifiche all’agente». Potrai esaminare la nuova proposta.',article);
-    } else if(card.progress?.message) element('p',card.progress.message,article);
+    }
     detail('Dettagli tecnici',{caricatoDa:card.reviewSnapshot.owner,significatiDaVerificare:[...unknown.keys()],modello:card.rowModel,precedente:previous},article);
   }
 
@@ -1874,11 +1917,12 @@
     $('complete').hidden=csv;
     $('resume').hidden=$('budget').hidden=semantic || csv;
     const csvCard=csv && items.length===1 && items[0].card;
-    if(csv && !csvCard?.meaningReview) $('title').textContent='Esamina la proposta di caricamento' +
+    const decidedCsv=csvCard && csvCard.onboardingState!=='IN_REVIEW';
+    if(csv && !csvCard?.meaningReview) $('title').textContent=(decidedCsv ? 'Caricamento della tabella' : 'Esamina la proposta di caricamento') +
       (csvCard?.reviewSnapshot?.file?.fileName ? ' · '+csvCard.reviewSnapshot.file.fileName : '');
     if (csvCard?.meaningReview) {
-      $('title').textContent='Esamina il caricamento della tabella';
-      $('intro').textContent='Scegli che cosa rappresenta ogni colonna. Resta riservata finché non scegli «Rendi pubblica». Puoi cambiare le scelte fino all’approvazione.';
+      $('title').textContent=decidedCsv ? 'Caricamento della tabella' : 'Esamina il caricamento della tabella';
+      $('intro').textContent=decidedCsv ? 'Qui trovi lo stato della pratica e le scelte registrate nella scheda.' : 'Scegli che cosa rappresenta ogni colonna. Resta riservata finché non scegli «Rendi pubblica». Puoi cambiare le scelte fino all’approvazione.';
       $('approve').textContent='Approva il caricamento';
     }
     const zero=items.some(item=>(!item.card.meaningReview || item.article.matchesAccess()) && noPublicColumns(item));
@@ -1952,6 +1996,7 @@
       }
       return;
     }
+    if (card.csvPractice) csvOutcome(card,article);
     if (semantic) semanticSummary(card, article);
     else if (card.reviewSnapshot) reviewCard(card,article,flags);
     else {
@@ -1962,7 +2007,7 @@
     if (card.schemaComparison) schemaComparison(card.schemaComparison, article);
     const states = {IN_REVIEW:'in revisione', APPROVED:'approvata', ACTIVE:'attiva', REJECTED:'rifiutata', CHANGES_REQUESTED:'modifiche richieste', SUPERSEDED:'sostituita', REVOKED:'revocata'};
     const state = semantic ? card.lifecycleStatus || card.status : card.reviewSnapshot || envelopeBlock(card) ? states[card.onboardingState] || card.onboardingState : card.onboardingState;
-    element('p','Stato: ' + state,article).className = 'state';
+    if (!card.csvPractice) element('p','Stato: ' + state,article).className = 'state';
     if (card.progress?.reviewFeedback?.length) {
       element('h3','Modifiche richieste all’agente',article);
       for (const note of card.progress.reviewFeedback) element('p',sectionNames[note.section] + ' ' + targetName(card,note.section,note.target) + ' · ' + (note.comment || 'segnalato senza commento'),article);
@@ -2106,6 +2151,37 @@
     else $('cards').append(review.article);
     cards.set(id, review);
     watchExpiry();
+    if (review.card.csvPractice) {
+      followUntil=Date.now()+30*60*1000; // Only the person has a card drawn again.
+      followLoading(review);
+    }
+  }
+
+  // After the approval the page only reads, at the pace given by the owner. It stops at the end of the loading and
+  // half an hour after the last action of the person, so that an open page does not keep the session alive.
+  let loadingTimer, followUntil=0;
+  function followLoading(item) {
+    clearTimeout(loadingTimer);
+    const next=item.card.progress?.next;
+    if (item.card.status!=='CONFIRMED' || next?.action!=='POLL') return;
+    const delay=Math.max(5,Math.min(900,Number(next.pollAfterSeconds) || 15))*1000;
+    if (Date.now()+delay<=followUntil) loadingTimer=setTimeout(()=>readLoading(item),delay);
+  }
+  async function readLoading(item) {
+    const id=item.card.challenge_id, current=()=>cards.get(id)===item && !busy;
+    if (!current()) return;
+    let response, card;
+    try {
+      response=await ThsSession.fetch(`api/${encodeURIComponent(id)}`,{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
+      if (response.ok) ({card}=await response.json());
+    } catch { /* A lost reply is only a delay. */ }
+    if (!current() || response && !response.ok && !meaningTemporary(response)) return;
+    if (card?.challenge_id===id && card.configuration_hash===item.card.configuration_hash) {
+      item.card=card;
+      item.article.showOutcome(card);
+      controls();
+    }
+    followLoading(item);
   }
   let expiryTimer;
   function watchExpiry() {
@@ -2182,7 +2258,7 @@
       if (item?.card.meaningReview) {
         const {card}=item;
         const closed=meaningClosed(card);
-        if (closed) return stopMeaning(item,meaningJob(item),closed);
+        if (closed) return meaningStatus(item,closed);
         if (!canApprove(item) || termVerificationWaiting(card)) return readMeaning(item);
         if (canApprove(item) && !card.meaningReview.settled && item.article.meanings.ready()) return queueMeanings(item);
       }
@@ -2265,7 +2341,15 @@
           throw error;
         }
         if (card.meaningReview) forgetMeaning(id);
-        const csvConfirmation = card.csvPractice && operation === 'confirm' ? await response.json() : null;
+        const csvReply = card.csvPractice && ['confirm','changes'].includes(operation) ? await response.json().catch(() => null) : null;
+        const csvConfirmation = operation === 'confirm' ? csvReply : null;
+        // Nothing was decided: the same content has been published in the meantime.
+        if (csvReply?.state === 'HELD') {
+          if (card.meaningReview) return readMeaning(item);
+          await load(id).catch(() => { item.stale = true; });
+          status(csvReply.message || 'La pratica è ferma.', true);
+          return;
+        }
         if (card.meaningReview) {
           if (operation==='confirm' && csvConfirmation?.state!=='APPROVED') return reconcileMeaningDecision(item,response);
           return readMeaning(item);

@@ -1371,3 +1371,97 @@ test('CSV tables scroll in a focusable named region with scoped headings',()=>{
   const css=fs.readFileSync('src/main/resources/ths/workflow-review.css','utf8');
   assert.match(css,/\.csv-changes table *{[^}]*min-width:[^}]*table-layout: *fixed/);
 });
+
+// After the decision the page says what is really happening to the table.
+const published='I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida.';
+const outcome=ui=>ui.nodes.findLast(n=>n.id==='csv-outcome');
+const shown=ui=>ui.nodes.filter(n=>n.isConnected && inside(n,outcome(ui))).map(n=>n.textContent).filter(Boolean).join(' | ');
+const inside=(n,box)=>!!n && (n===box || inside(n.parent,box));
+const progressCard=(data,onboardingState,message,seconds,status='CONFIRMED')=>{
+  Object.assign(data.card,{status,onboardingState,progress:{message,
+    next:seconds?{action:'POLL',pollAfterSeconds:seconds}:{action:'BLOCKED'}}});
+  return data;
+};
+for (const [state,label] of [['APPROVED','approvata'],['CANDIDATE_FROZEN','approvata, caricamento in corso'],
+  ['RESERVED','approvata, caricamento in corso'],['PUBLISHED','approvata, caricamento in corso'],
+  ['INSTALLED','approvata, caricamento in corso'],['AUTHORIZED','approvata, caricamento in corso'],
+  ['OUTCOME_READY','approvata, caricamento in corso'],['VISIBLE','pubblicata'],['BLOCKED','ferma'],['HELD','ferma'],
+  ['REJECTED','rifiutata'],['CHANGES_REQUESTED','modifiche richieste']]) {
+  for (const [kind,make] of [['columns',meaningData],['table',reviewData]]) {
+    test('the '+kind+' card in '+state+' says '+label+' and why',async()=>{
+      const ui=await page(()=>response(200,progressCard(make(),state,'Motivo in parole semplici.')));
+      assert.equal(shown(ui),'Stato: '+label+' | Motivo in parole semplici.');
+      assert.equal(outcome(ui).className==='warnings',label==='ferma');
+      assert.ok(ui.nodes.every(n=>!String(n.textContent).includes('in revisione')));
+      assert.ok(ui.fields.approve.disabled);
+      assert.equal(ui.timers.size,0);
+      const [first]=ui.nodes.filter(n=>n.parent?.className==='card');
+      assert.equal(first,outcome(ui));
+    });
+  }
+}
+test('approving the columns shows the loading and follows it to the end without a new decision',async()=>{
+  const steps=[['APPROVED','Preparo il caricamento.',15],['AUTHORIZED','Righe in elaborazione.',30],['VISIBLE','I dati sono consultabili.']];
+  let reads=0, drawn=0;
+  const ui=await page((path,options)=>{
+    if (options.method) return response(200,{state:'APPROVED'});
+    const data=settledData(firstId);
+    return response(200,reads++?progressCard(data,...steps[Math.min(reads-2,2)]):data);
+  });
+  assert.match(shown(ui),/^Stato: in revisione/);
+  await ui.fields.approve.onclick();
+  assert.equal(shown(ui),'Stato: approvata | Preparo il caricamento.');
+  assert.match(ui.fields.status.textContent,/decisione/);
+  assert.ok(!/ogni colonna/.test(ui.fields.intro.textContent));
+  drawn=ui.nodes.length;
+  assert.deepEqual([...ui.timers.values()],[15000]);
+  await ui.tick();
+  assert.equal(shown(ui),'Stato: approvata, caricamento in corso | Righe in elaborazione.');
+  assert.deepEqual([...ui.timers.values()],[30000]);
+  await ui.tick();
+  assert.equal(shown(ui),'Stato: pubblicata | I dati sono consultabili.');
+  assert.equal(ui.timers.size,0);
+  assert.equal(ui.nodes.length,drawn); // Only the text changes: the reader keeps the place on the page.
+  assert.equal(posts(ui).length,1);
+});
+test('the state of the loading survives a temporary fault and stops on a refusal or after half an hour',async()=>{
+  let status=200;
+  const ui=await page(()=>response(status,status===200?progressCard(meaningData(),'AUTHORIZED','Righe in elaborazione.',15):{}));
+  status=503;await ui.tick();
+  assert.match(shown(ui),/Righe in elaborazione/);
+  assert.equal(ui.timers.size,1);
+  status=200;await ui.tick();
+  while (ui.timers.size && ui.time()<3e6) await ui.tick();
+  assert.ok(ui.time()>1.7e6 && ui.time()<1.9e6);
+  await ui.fields.refresh.onclick();
+  assert.equal(ui.timers.size,1);
+  status=403;await ui.tick();
+  assert.equal(ui.timers.size,0);
+  assert.equal(posts(ui).length,0);
+});
+for (const [kind,make] of [['columns',settledData],['table',reviewData]]) {
+  test('a file already published is told on top of the '+kind+' card before any work',async()=>{
+    const ui=await page(()=>response(200,progressCard(make(firstId),'HELD',published,0,'CREATED')));
+    assert.equal(shown(ui),'Stato: ferma | '+published);
+    assert.ok(ui.fields.approve.disabled && ui.fields.changes.disabled && ui.fields.reject.disabled);
+    assert.equal(ui.timers.size,0);
+    assert.equal(posts(ui).length,0);
+  });
+  test('a file published while the person decides on the '+kind+' card is told instead of an approval',async()=>{
+    let reads=0;
+    const ui=await page((path,options)=>options.method?response(200,{state:'HELD',message:published})
+      :response(200,reads++?progressCard(make(firstId),'HELD',published,0,'CREATED'):make(firstId)));
+    await ui.fields.approve.onclick();
+    assert.equal(shown(ui),'Stato: ferma | '+published);
+    assert.match(ui.fields.status.textContent,/ferma|già pubblicati/);
+    assert.doesNotMatch(ui.fields.status.textContent,/approvata|verificare l’esito/);
+    assert.equal(ui.timers.size,0);
+    assert.equal(posts(ui).length,1);
+  });
+}
+for (const [state,text] of [['REJECTED',/non sarà pubblicato nulla/],['CHANGES_REQUESTED',/nuova proposta/]])
+  test('a card closed by '+state+' is not called cancelled',async()=>{
+    const ui=await page(()=>response(200,progressCard(meaningData(),state,undefined,0,'CANCELLED')));
+    assert.match(ui.fields.status.textContent,text);
+    assert.match(ui.fields.status.textContent,/decisione è registrata/);
+  });

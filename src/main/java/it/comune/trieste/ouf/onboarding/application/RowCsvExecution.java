@@ -420,19 +420,20 @@ final class RowCsvExecution {
         .param("t",tenant).param("p",practice,java.sql.Types.OTHER).param("passing",PASSING).update();
   }
 
-  // The practices of the same owner with the same content, confirmed before this one.
+  // The practices of the same owner with the same content, confirmed before this one. One that still has no
+  // decision comes after all of them.
   private List<UUID> earlier(UUID practice) {
     return db.sql("""
-        select o.practice_id from ouf_onboarding.csv_execution x
-        join ouf_onboarding.csv_practice p using(practice_id) join ouf_onboarding.managed_file_asset a using(asset_id)
-        join ouf_onboarding.approval_challenge c on c.challenge_id=x.challenge_id
+        select o.practice_id from ouf_onboarding.csv_practice p join ouf_onboarding.managed_file_asset a using(asset_id)
+        left join ouf_onboarding.csv_execution x on x.practice_id=p.practice_id
+        left join ouf_onboarding.approval_challenge c on c.challenge_id=x.challenge_id
         join ouf_onboarding.csv_practice o on (o.tenant_id,o.issuer,o.subject_id)=(p.tenant_id,p.issuer,p.subject_id)
           and o.practice_id<>p.practice_id
         join ouf_onboarding.managed_file_asset f on f.asset_id=o.asset_id and f.content_hash=a.content_hash
         join ouf_onboarding.csv_execution y on y.practice_id=o.practice_id
         join ouf_onboarding.approval_challenge d on d.challenge_id=y.challenge_id and d.status='CONFIRMED'
-          and d.confirmed_at<=c.confirmed_at
-        where x.practice_id=:p order by d.confirmed_at,o.practice_id
+          and (x.practice_id is null or d.confirmed_at<=c.confirmed_at)
+        where p.practice_id=:p order by d.confirmed_at,o.practice_id
         """).param("p",practice).query(UUID.class).list();
   }
 
@@ -441,7 +442,20 @@ final class RowCsvExecution {
         .query(String.class).single()) && closure(practice)==null;
   }
 
-  // As seen by a later one that has not published anything yet.
+  /**
+   * The content is already published by an earlier practice of the same owner, which is still good. Known from the
+   * file alone, so the person is told before any work. An earlier one that is still running, stopped or withdrawn
+   * does not count. The practices of other people are never considered, nor mentioned.
+   */
+  boolean alreadyPublished(UUID practice) {
+    return earlier(practice).stream().anyMatch(other->inPhase(other,"VISIBLE"));
+  }
+
+  static Map<String,Object> duplicate() {
+    return SourceApiNext.blocked("CSV_DUPLICATE","OPERATOR",List.of(),stopped("DUPLICATE",false));
+  }
+
+  // As seen by a later one that has not published anything yet. This is the check that counts when two run together.
   private void requireFirst(Work w) {
     for(var other:earlier(w.id)) {
       RowRetry.same(!inPhase(other,"VISIBLE"),"DUPLICATE");
@@ -462,7 +476,7 @@ final class RowCsvExecution {
     if("SUPERSEDED".equals(reason) && !superseded(practice))
       return "Questa pratica è stata sostituita da una più recente con lo stesso file, che poi si è fermata prima di "
           +"pubblicare i dati. Ricarica il file per aprire una nuova pratica.";
-    if("DUPLICATE".equals(reason) && earlier(practice).stream().noneMatch(other->inPhase(other,"VISIBLE")))
+    if("DUPLICATE".equals(reason) && !alreadyPublished(practice))
       return "Da questa pratica non è stato pubblicato nulla, perché i dati erano già pubblicati da una tua pratica precedente. "
           +"Quella pubblicazione è stata ritirata: ora puoi ricaricare il file per aprire una nuova pratica.";
     return stopped(reason,published);

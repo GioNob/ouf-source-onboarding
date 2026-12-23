@@ -107,6 +107,8 @@ public class RowCsvPractice {
       if (!legal && !(next==STALE && !closed())) throw stale();
     }
     boolean closed() { return this==REJECTED || this==APPROVED; }
+    /** The checks have passed and only the person is missing. A published content is held here, without a transition. */
+    boolean awaitsPerson() { return this==PASS || this==IN_REVIEW; }
   }
 
   private String policyDigest() {
@@ -353,9 +355,13 @@ public class RowCsvPractice {
     return selection.sameBindings(h.terms(),reply,release.catalog(),release.generation());
   }
 
-  private static Map<String,Object> opened(Head h) {
+  private boolean duplicate(Head h) { return !h.phase().closed() && execution.alreadyPublished(h.id()); }
+
+  private Map<String,Object> opened(Head h) {
+    var next=duplicate(h)?RowCsvExecution.duplicate()
+        :SourceApiConversation.done("ROW_DRAFT_OPEN","Pratica aperta. Avvia la verifica della tabella.","SUCCEEDED");
     return Map.of("sourceId",h.sourceId(),"onboardingVersionId",h.id(),"version",1,"state","DRAFT",
-        "profileHash",hash(h.source()),"next",RowSchema.next(SourceApiConversation.done("ROW_DRAFT_OPEN","Pratica aperta. Avvia la verifica della tabella.","SUCCEEDED")));
+        "profileHash",hash(h.source()),"next",RowSchema.next(next));
   }
 
   private Head replay(PrincipalContext p,UUID key,String digest) {
@@ -1740,6 +1746,14 @@ public class RowCsvPractice {
       if (summary) out.put("changesRequested",true);
       out.put("reviewFeedback",summary?CodelistChatProjection.feedback(notes):notes);
     }
+    if (duplicate(h)) {
+      // No card and no link to one. The earlier practice can still be withdrawn: nothing is recorded here.
+      if (h.phase().awaitsPerson()) out.put("state","HELD");
+      var next=RowCsvExecution.duplicate();
+      out.put("message",next.get("userMessage"));
+      out.put("next",RowSchema.next(next));
+      return out;
+    }
     out.put("next",SourceApiConversation.done("ROW_MODEL_RECORDED","Stato della pratica aggiornato.","SUCCEEDED"));
     if (h.phase()==Phase.VERIFYING) recovery.waiting(h.tenant(),h.id(),h.revision()).ifPresent(wait->{
       String message=RowCsvExecution.waiting("SOURCE_ADMISSION_DENIED".equals(wait.code())?"ACCESS":"SERVICE",wait.since(),wait.next());
@@ -1936,6 +1950,7 @@ public class RowCsvPractice {
         return progress(current);
       }
       if (preview==null || current.termWait()!=null) throw stale();
+      if (duplicate(current)) return progress(current);
       if(preview.problem()!=null && h.phase()==Phase.PASS) return correct(current,preview.problem());
       var terms=preview.terms();
       if (current.phase()==Phase.IN_REVIEW) {
@@ -2518,6 +2533,8 @@ public class RowCsvPractice {
         throw staleCard();
       if (changes || confirm) mandate(h,h.batch());
       authorize(actor,RowModelService.REVIEW,h.sourceId(),"COMMAND");
+      // Refusing the practice is the only decision left on a content that is already published.
+      if ((confirm || changes) && duplicate(current)) return progress(current);
       if(problem!=null) return correct(h,problem);
       if (db.sql("""
           update ouf_onboarding.approval_challenge set status=:status,

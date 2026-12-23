@@ -20,6 +20,23 @@ Preparazione e conferma ricompilano dai byte vincolati alla pratica con lo stess
 | CHANGES_REQUESTED, BLOCKED della revisione, STALE | Una proposta corretta può tornare in VERIFYING secondo le condizioni di RowCsvPractice. |
 | REJECTED | Fine della pratica. |
 
+### Contenuto già pubblicato
+
+L’impronta del file è nota all’apertura. Prima di ogni decisione la pratica verifica se una pratica **confermata in precedenza dalla stessa persona**, con lo stesso contenuto, è in VISIBLE ed è ancora valida. È lo stesso criterio del controllo finale. Le pratiche di altre persone non vengono considerate né citate. Una pratica precedente mai confermata, ancora in corso, ferma, ritirata o revocata non conta.
+
+La verifica si ripete a ogni lettura e non registra nulla: se la pubblicazione precedente viene ritirata, la pratica prosegue dal punto in cui era.
+
+| Fase | Che cosa si vede | Che cosa resta possibile |
+| --- | --- | --- |
+| DRAFT, VERIFYING, BLOCKED, CHANGES_REQUESTED, STALE | Lo stato resta quello della revisione. `next` è BLOCKED con `reasonCode` `CSV_DUPLICATE` e lo spiega in `message`. Vale anche per la risposta di apertura | La verifica già avviata si conclude |
+| PASS | `state` HELD con lo stesso `next` | La preparazione non crea la scheda |
+| IN_REVIEW | `state` HELD con lo stesso `next`, senza collegamento alla scheda. La scheda aperta lo dice in cima | Nella scheda le decisioni sono disattivate. Un rifiuto inviato da una pagina già aperta viene registrato; conferma e richiesta di modifiche rispondono HELD senza registrare una decisione |
+| APPROVED | Il controllo in COMPILE e PUBLISH chiude l’esecuzione con DUPLICATE | Protegge dalle pratiche approvate insieme |
+
+### Stato mostrato nella scheda
+
+La scheda mostra in cima lo stato della pratica e il motivo scritto da Onboarding. Dopo la decisione la pagina rilegge lo stato con il ritardo indicato in `next.pollAfterSeconds`, fino alla fine del caricamento e per non più di mezz’ora dall’ultima azione della persona. Le riletture non inviano decisioni.
+
 ### Fase di esecuzione × evento
 
 | Fase persistita | Evento e prova necessaria | Effetto o fase successiva |
