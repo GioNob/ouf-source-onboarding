@@ -266,6 +266,25 @@ class CodelistCsvV2Test {
     assertThrows(CodelistPractice.Abstention.class,()->CodelistCsvV2.date(pin,observed,leaves,columns));
   }
 
+  @Test void openingWithoutChoiceTakesTheDateFromEachProposal() throws Exception {
+    var pin=CodelistCsvV2.selection();
+    CodelistProfiles.requireVersion(pin,CodelistProfiles.V2);
+    var observed=vector("11-observed").withObject("/published/rule/validity");
+    pin.set("observedDate",observed.get("observedDate"));
+    var leaves=new HashMap<String,JsonNode>();
+    var columns=JSON.createObjectNode();
+    CodelistCsvV2.date(pin,observed,leaves,columns);
+    observed.put("observedDate","1999-01-01");
+    assertThrows(CodelistPractice.Abstention.class,()->CodelistCsvV2.date(pin,observed,leaves,columns));
+    var fixed=JSON.createObjectNode().put("clock","FIXED_DATE").put("date","2026-12-23");
+    CodelistCsvV2.date(pin,fixed,leaves,columns);
+    var field=vector("10-time").withObject("/published/rule/validity").put("field","day");
+    columns.putArray("day").add("2000-02-29").addNull();
+    assertThrows(CodelistPractice.Abstention.class,()->CodelistCsvV2.date(pin,field,leaves,columns));
+    leaves.put("day",JSON.createObjectNode().put("action","INCLUDE").put("reader","DATE_ISO_V1"));
+    CodelistCsvV2.date(pin,field,leaves,columns);
+  }
+
   @Test void immutableVerificationAndProfileOnBothReaders() throws Exception {
     var v=vector("11-observed");
     var c=v.withObject("/published");

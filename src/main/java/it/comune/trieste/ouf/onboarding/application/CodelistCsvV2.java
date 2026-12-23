@@ -25,6 +25,13 @@ final class CodelistCsvV2 {
     return choice;
   }
 
+  // The caller names no profile: take the newest one enabled here. The reference date comes with each proposal.
+  static ObjectNode selection() {
+    var choice=JSON.createObjectNode();
+    choice.putArray("extensions").add(V2);
+    return choice;
+  }
+
   static void identity(JsonNode rule) {
     // Single authority boundary for any future governed identity decision.
     require(!rule.has("identityPolicy"),"CODELIST_AUTHORITY");
@@ -52,12 +59,17 @@ final class CodelistCsvV2 {
     if (validity.has("field")) {
       String name=validity.get("field").asText();
       var leaf=leaves.get(name);
-      if (!validity.get("field").equals(pin.get("confirmedDateField")) || leaf==null
+      if ((pin.has("sourceCurrent") && !validity.get("field").equals(pin.get("confirmedDateField"))) || leaf==null
           || !"INCLUDE".equals(leaf.path("action").textValue()) || !columns.path(name).isArray())
         throw pending(validity,"DATE_CONFIRMATION_REQUIRED");
       for (var raw:columns.get(name))
         if (CodelistIndexV2.date(raw.textValue())!=null) return;
       throw pending(validity,"DATE_NOT_RECOGNIZED");
+    }
+    // Without a choice at opening, the person answers in the conversation and reviews the date in THS.
+    if (!pin.has("sourceCurrent")) {
+      if (validity.has("date") || pin.required("observedDate").equals(validity.get("observedDate"))) return;
+      throw pending(validity,"DATE_CONFIRMATION_REQUIRED");
     }
     if (pin.has("confirmedDateField") || !pin.path("sourceCurrent").booleanValue()
         || !validity.path("sourceCurrent").booleanValue() || !pin.required("observedDate").equals(validity.get("observedDate")))
@@ -310,7 +322,8 @@ final class CodelistCsvV2 {
       authority.run();
       var key=CodelistEvidence.context(basis,practice,pin.required("version").intValue(),pin.required("generation"),p.get("field").asText());
       key.put("contract",V2).put("basis","CSV_FILE");
-      for (String k:List.of("sourceCurrent","observedDate")) key.set(k,pin.required(k));
+      key.set("observedDate",pin.required("observedDate"));
+      key.put("sourceCurrent",pin.has("sourceCurrent")?pin.get("sourceCurrent").booleanValue():validity.has("observedDate"));
       var context=key.deepCopy().retain("tenant","sourceId","practiceRef","analysisId","revision","profileHash",
           "pinVersion","catalogHash","generation","basis","sourceCurrent","observedDate");
       context.put("evidenceRef","urn:ouf:csv:"+hash(JSON.createArrayNode().add(key).add(p)).substring(7));

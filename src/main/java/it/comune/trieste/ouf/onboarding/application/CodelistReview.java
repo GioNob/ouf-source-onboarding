@@ -17,8 +17,9 @@ final class CodelistReview {
     String profile=CodelistProfiles.profile(model);
     CodelistProfiles.expect(pin,profile);
     if (CodelistProfiles.V2.equals(profile)) for (var receipt:receipts) {
-      for (String key:List.of("tenant","sourceId","practiceRef","profileHash","generation","sourceCurrent","observedDate"))
+      for (String key:List.of("tenant","sourceId","practiceRef","profileHash","generation","observedDate"))
         require(pin.required(key).equals(receipt.get(key)),"CODELIST_PIN");
+      if (pin.has("sourceCurrent")) require(pin.get("sourceCurrent").equals(receipt.get("sourceCurrent")),"CODELIST_PIN");
       require(pin.required("version").equals(receipt.get("pinVersion"))
           && pin.requiredAt("/catalog/hash").equals(receipt.get("catalogHash")),"CODELIST_PIN");
     }
