@@ -31,4 +31,17 @@ class RowRetryTest {
     }
     assertThat(RowRetry.seconds(0,new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",Duration.ofHours(2)))).isEqualTo(7200);
   }
+
+  @Test void workRunningElsewhereIsReadAgainInProportionToTheWait() {
+    var running=RowCsvExecution.pending();
+    long elapsed=0;
+    int reads=0;
+    while(elapsed<120) {
+      long wait=RowRetry.seconds(reads++,running,Duration.ofSeconds(elapsed));
+      assertThat(wait).isBetween(5L,Math.max(6L,elapsed*3/10+1));
+      elapsed+=wait;
+    }
+    assertThat(RowRetry.seconds(3,running,Duration.ofDays(2))).isBetween(750L,900L);
+    assertThat(RowRetry.seconds(3,new IllegalStateException(),Duration.ZERO)).isBetween(300L,360L);
+  }
 }

@@ -370,7 +370,8 @@ final class RowCsvExecution {
         closed=Set.of("CONTENT_CHANGED","VETO_CONFIRMED","VOCABULARY","SUPERSEDED","DUPLICATE","CSV_INCOMPATIBLE")
             .contains(failure.getMessage())?failure.getMessage():"INVALID";
       // Only failures of this phase: the total of past passes would turn a first wait into the longest one.
-      long wait=RowRetry.seconds((int)w.row.get("failures"),failure);
+      var since=w.row.get("waiting_since") instanceof java.sql.Timestamp at?at.toInstant():Instant.now();
+      long wait=RowRetry.seconds((int)w.row.get("failures"),failure,Duration.between(since,Instant.now()));
       int settled=db.sql("""
           update ouf_onboarding.csv_execution set fence=null,lease_until=null,failures=failures+1,incident=:closed,
             waiting_reason=:reason,waiting_since=coalesce(waiting_since,clock_timestamp()),
