@@ -66,21 +66,24 @@ final class CodelistCsvV2 {
     var summary=JSON.createObjectNode().put("contract",summaryContract(p))
         .put("status","UNVERIFIED").put("reason",reason);
     if (p!=null && p.path("field").isTextual()) summary.set("field",p.get("field"));
-    if (third(p)) describe(summary);
+    describe(summary);
     return new CodelistPractice.Abstention(summary);
   }
 
   // The transport adds prose to the closed profile. Never forward the peer's text.
   private static void describe(ObjectNode out) {
+    boolean third=out.path("contract").asText().endsWith(".v3");
     for (String group:List.of("rows","distinct")) if (!out.has(group)) {
       var counts=out.putObject(group);
-      for (String key:List.of("total","positive","negative","doubt","missing")) counts.put(key,0);
+      for (String key:third?List.of("total","positive","negative","doubt","missing")
+          :List.of("total","matched","unmatched","missing","ambiguous","conflicting","outOfPeriod")) counts.put(key,0);
     }
     var r=out.get("rows");
     out.put("route","Valori distinti esaminati: "+out.at("/distinct/total")+".")
         .put("meaning","Righe esaminate: "+r.get("total")+".")
-        .put("explanation","Abbinamenti: "+r.get("positive")+". Senza corrispondenza: "+r.get("negative")
-            +". Dubbi: "+r.get("doubt")+". Mancanti: "+r.get("missing")+".");
+        .put("explanation",third?"Abbinamenti: "+r.get("positive")+". Senza corrispondenza: "+r.get("negative")
+            +". Dubbi: "+r.get("doubt")+". Mancanti: "+r.get("missing")+"."
+            :"Abbinamenti: "+r.get("matched")+". Senza corrispondenza: "+r.get("unmatched")+". Mancanti: "+r.get("missing")+".");
   }
 
   static void date(JsonNode pin,JsonNode validity,Map<String,JsonNode> leaves,JsonNode columns) {
@@ -222,10 +225,8 @@ final class CodelistCsvV2 {
       long n=entry.getValue().longValue(),m=rows.get(entry.getKey()).longValue();
       require(n<=m && (n==0)==(m==0),"CODELIST_COVERAGE");
     });
-    if (third(receipt)) {
-      if ("INCOMPATIBLE".equals(out.path("status").asText())) out.put("status","ABSTAINED").put("reason","INCOMPATIBLE");
-      describe(out);
-    }
+    if ("INCOMPATIBLE".equals(out.path("status").asText())) out.put("status","ABSTAINED").put("reason","INCOMPATIBLE");
+    describe(out);
     return out;
   }
 
@@ -315,8 +316,8 @@ final class CodelistCsvV2 {
         }
         coverage(proposal,evidence,safe);
       }
-      describe(safe);
     }
+    describe(safe);
     throw new CodelistPractice.Abstention(safe);
   }
 
