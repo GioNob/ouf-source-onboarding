@@ -1,7 +1,8 @@
 # ouf.codelist-doubts.v1 · valori dubbi in THS (D-185, D-189)
 
 UDP possiede i dubbi, il loro raggruppamento, gli elenchi e le decisioni. Onboarding ospita la pagina THS e non conserva nulla.
-Le forme sono in `$defs` dello schema. Le due chiamate portano il token della persona. UDP autorizza ogni volta la persona,
+Le forme sono in `$defs` dello schema. Le due chiamate portano il token della persona. I conteggi per la chat
+passano da un'altra rotta di UDP, con la ricevuta del Gateway e senza valori. UDP autorizza ogni volta la persona,
 la fonte e l'etichetta di accesso della colonna, con permessi distinti per leggere e per decidere.
 
 ## Lettura
@@ -21,6 +22,8 @@ la fonte e l'etichetta di accesso della colonna, con permessi distinti per legge
   dubbio, con un altro `doubtId`. La data usata per la validità non separa i dubbi.
 * `options` non è in ordine di probabilità. `complete` è falso se il motore ha raggiunto il limite di cinque voci,
   quindi quella giusta può mancare. `detail` distingue voci con la stessa etichetta e in quel caso è obbligatorio.
+* I dubbi aperti non hanno un numero massimo e non fermano né rallentano mai un caricamento (D-185). Questa regola vale al
+  posto del limite indicato in `capacity` dal vettore `18-capacity` di `ouf.codelist.v1`, che resta immutato perché congelato.
 * I testi oltre 512 caratteri si accorciano con «…». Valori e voci non arrivano mai alla chat.
 
 ## Approvazione di una pagina

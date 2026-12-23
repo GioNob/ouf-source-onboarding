@@ -48,6 +48,24 @@ class PermissionConstraintCatalogueTest {
         }
     }
 
+    @Test void doubtPermissionsExistOnlyWithTheirPageAndAcceptTheLimitsThatUdpChecks() throws Exception {
+        var registry = org.mockito.Mockito.mock(CapabilityRevisionRegistry.class);
+        var release = new ReleaseCapabilityRegistration(registry, json);
+        release.run(null);
+        java.util.function.Supplier<List<String>> registered = () -> org.mockito.Mockito.mockingDetails(registry).getInvocations()
+                .stream().map(call -> ((it.comune.trieste.ouf.authorization.AuthorizationPolicy.CapabilityDescriptor)
+                        call.getArgument(1)).capabilityId()).filter(id -> id.startsWith("codelist.doubt.")).sorted().toList();
+        assertThat(registered.get()).isEmpty();
+        org.springframework.test.util.ReflectionTestUtils.setField(release, "codelistDoubts", true);
+        release.run(null);
+        assertThat(registered.get()).containsExactly("codelist.doubt.count", "codelist.doubt.decide", "codelist.doubt.read");
+        try (var input = new ClassPathResource(PermissionConstraintCatalogue.RESOURCE).getInputStream()) {
+            var declared = PermissionConstraintCatalogue.read(json, input);
+            for (String id : registered.get())
+                assertThat(declared.get(id)).containsExactlyInAnyOrder("dataAccessLabel", "propertyIri", "sourceRef");
+        }
+    }
+
     @Test void everyReleasedSemanticAndOnboardingCapabilityHasAnExplicitDeclaration() throws Exception {
         for (String file : ReleaseCapabilityRegistration.CATALOGUES) {
             try (var input = new ClassPathResource(file).getInputStream()) {

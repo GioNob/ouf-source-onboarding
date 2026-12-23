@@ -17,11 +17,21 @@ di pagina, mai valori. Con un guasto la pagina conserva le scelte e ripete lo st
 ## Attivazione
 
 1. Installare in UDP lettura, approvazione e applicazione delle decisioni.
-2. Aggiungere al Gateway le due rotte del contratto e la pagina. I registri di accesso non devono acquisire i corpi.
-3. Assegnare i permessi di lettura e di decisione, distinti.
-4. Impostare `ouf.onboarding.codelist-doubts.enabled=true` e riavviare. Per disattivare procedere in ordine inverso.
+2. Impostare `ouf.onboarding.codelist-doubts.enabled=true` e riavviare. All'avvio si registrano i tre permessi.
+3. Aggiungere i loro scope in IAM e in `spring.security.oauth2.client.registration.ouf-ths.scope` come sotto.
+4. Rilasciare il Gateway con `--codelist-doubts`. I registri di accesso non devono acquisire i corpi.
+5. Assegnare i permessi a un ruolo con una proposta confermata in THS. Per ultimo accendere MCP.
 
-I servizi dei punti 1 e 2 non sono ancora disponibili. Le prove usano un Gateway simulato.
+Per disattivare procedere in ordine inverso. Le prove di questo modulo usano un Gateway simulato.
+
+| Permesso | Uso | Client IAM |
+|---|---|---|
+| `codelist.doubt.read` | Leggere i valori nella pagina | Solo quello della THS |
+| `codelist.doubt.decide` | Approvare una pagina, insieme a `read` | Solo quello della THS |
+| `codelist.doubt.count` | Conteggi e titoli delle colonne nella chat | Solo quello della chat |
+
+`read` e `decide` non vanno mai dati al client della chat: con quegli scope il suo token leggerebbe i valori da UDP.
+Un permesso si può limitare con `sourceRef`, `propertyIri` e l'etichetta di accesso della colonna.
 
 ## Verifica
 
