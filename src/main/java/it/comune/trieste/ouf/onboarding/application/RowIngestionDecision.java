@@ -240,10 +240,7 @@ public class RowIngestionDecision {
     var answer=JSON.createObjectNode().put("producer",producer).put("recipient","INGESTION_RUNTIME")
         .put("grantHash",hash(grant)).put("allowed",allowed && !head.required("revoked").asBoolean(true));
     for (String k:List.of("sequence","version","scope","effectiveAt")) answer.set(k,head.required(k));
-    if (CodelistProfiles.joint(grant)) {
-      CodelistProfiles.requireVersion(grant,CodelistProfiles.V2);
-      answer.set("extensions",grant.get("extensions"));
-    }
+    if (CodelistProfiles.joint(grant)) CodelistProfiles.requireVersion(grant,CodelistProfiles.V2);
     answer.set("expiresAt",grant.required("expiresAt"));
     return answer;
   }

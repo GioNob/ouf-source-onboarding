@@ -112,6 +112,10 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         hash(JSON.valueToTree(List.of(active,pins))));
   }
 
+  static void preflightAck(ObjectNode facts,ObjectNode reply) {
+    require(reply.size()==1 && hash(facts).equals(reply.path("preflightHash").textValue()),"CSV_PREFLIGHT");
+  }
+
   ObjectNode csvCall(String tenant,String source,String role,String to,String op,ObjectNode body,
                      java.util.function.BooleanSupplier valid) {
     var k=new Key(tenant,source,role,to,op);
@@ -120,11 +124,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     boolean check="CHECK".equals(op),p="PREFLIGHT".equals(op);
     try {
       var reply=send(r,r.post,p?hash(body):null,body,check?MAX_BYTES:p?65536:4096,4096,valid);
-      if(p) {
-        boolean joint=CodelistProfiles.joint(body);
-        if (joint) CodelistProfiles.requireVersion(reply,CodelistProfiles.V2);
-        require(reply.size()==(joint?2:1) && hash(body).equals(reply.path("preflightHash").textValue()),"CSV_PREFLIGHT");
-      }
+      if(p) preflightAck(body,reply);
       return reply;
     } catch(RowDelivery.Transient e) {
       throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
@@ -223,9 +223,12 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         "CSV_BINDING");
     if (CodelistProfiles.joint(facts)) {
       CodelistProfiles.requireVersion(facts,CodelistProfiles.V2);
-      if ("INSTALL".equals(key.operation) || "INSTALLED".equals(key.operation))
+      if ("INSTALLED".equals(key.operation))
         CodelistProfiles.requireVersion(payload,CodelistProfiles.V2);
-      if ("INSTALL".equals(key.operation)) CodelistProfiles.checkCandidate(payload.required("candidate"),true);
+      if ("INSTALL".equals(key.operation)) {
+        require(!payload.has("extensions"),"ROW_COMPATIBILITY");
+        CodelistProfiles.checkCandidate(payload.required("candidate"),true);
+      }
       if ("CHECK".equals(key.operation)) CodelistProfiles.checkCandidate(payload,false);
     }
     switch(key.operation) {
@@ -700,6 +703,12 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         var retry=response.headers().allValues("Retry-After");
         boolean noStore=periodic && response.headers().allValues("Cache-Control").stream()
             .flatMap(v->Arrays.stream(v.split(","))).anyMatch(v->"no-store".equalsIgnoreCase(v.strip()));
+        if (dynamic && (CodelistProfiles.joint(payload) || CodelistProfiles.joint(payload.get("publication"))
+            || CodelistProfiles.joint(payload.at("/candidate/publication")))) {
+          if (status==410 || status==422) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
+          if (Set.of(401,403,404,408,425,429).contains(status) || status>=500 && status<600)
+            throw new RowDelivery.Transient(retrySeconds(retry));
+        }
         // The owner has read the candidate and rejects its content.
         if (status==422 && "CHECK".equals(route.key.operation))
           throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);

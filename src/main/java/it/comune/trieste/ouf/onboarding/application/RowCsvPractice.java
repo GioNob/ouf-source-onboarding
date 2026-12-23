@@ -176,7 +176,7 @@ public class RowCsvPractice {
 
   private Head head(String tenant,UUID practice,boolean lock) {
     var h=db.sql("""
-        select p.*,t.version,t.phase,t.revision,t.correction,k.document,b.batch_id,b.analysis_id,r.basis,r.evidence_hash,
+        select p.*,case when rev.practice_id is null then p.codelist_selection end active_selection,t.version,t.phase,t.revision,t.correction,k.document,b.batch_id,b.analysis_id,r.basis,r.evidence_hash,
                c.receipt_id,c.model,w.challenge_id,w.term_configuration,q.status challenge_status,q.expires_at,
                r.personal_warnings,q.expires_at<=clock_timestamp() expired,q.csv_term_wait,
                rp.full_document,rp.full_hash,rp.transport,rp.proof_hash,k.reader_pin_hash,
@@ -194,6 +194,7 @@ public class RowCsvPractice {
             and a.content_hash=(cast(p.source_document as jsonb)#>>'{observed,fileHash}')
           join ouf_onboarding.csv_transition t on t.practice_id=p.practice_id and t.version=v.lock_version
           left join ouf_onboarding.csv_pin k on k.practice_id=p.practice_id and k.version=coalesce(t.pin_version,1)
+          left join ouf_onboarding.csv_codelist_revocation rev on rev.practice_id=k.practice_id and rev.pin_version<=k.version
           left join ouf_onboarding.row_csv_binding b on b.practice_id=p.practice_id and b.tenant_id=p.tenant_id
             and b.issuer=p.issuer and b.subject_id=p.subject_id
           left join ouf_onboarding.csv_revision r on r.practice_id=p.practice_id and r.revision=t.revision
@@ -212,7 +213,7 @@ public class RowCsvPractice {
         .param("p",practice).param("t",tenant).param("policy",policyDigest()).param("typed",practicePolicy(true))
         .param("joint",jointPolicy(false)).param("jointTyped",jointPolicy(true)).query((r,i)->new Head(practice,tenant,
             r.getString("issuer"),r.getString("subject_id"),r.getObject("asset_id",UUID.class),r.getString("staging_ref"),
-            document(r.getString("source_document")),document(r.getString("document")),document(r.getString("codelist_selection")),r.getInt("version"),
+            document(r.getString("source_document")),document(r.getString("document")),document(r.getString("active_selection")),r.getInt("version"),
             Phase.valueOf(r.getString("phase")),r.getInt("revision"),r.getString("batch_id"),r.getObject("analysis_id",UUID.class),
             document(r.getString("basis")),r.getString("evidence_hash"),r.getObject("receipt_id",UUID.class),
             document(r.getString("model")),r.getObject("challenge_id",UUID.class),document(r.getString("term_configuration")),
@@ -220,7 +221,7 @@ public class RowCsvPractice {
             r.getBoolean("expired"),r.getString("correction"),r.getBoolean("column_access_enabled"),
             document(r.getString("personal_warnings")),document(r.getString("csv_term_wait")),restore(r),r.getObject("reader_revision",Integer.class))).optional().orElseThrow(RowModelArchive::stale);
     if (h.selection()!=null || CodelistProfiles.joint(h.pin())) {
-      require(semantic.jointEnabled() && h.selection()!=null,"CODELIST_VERSION_UNSUPPORTED");
+      require((h.phase()==Phase.APPROVED || semantic.jointEnabled()) && h.selection()!=null,"CODELIST_VERSION_UNSUPPORTED");
       CodelistProfiles.requireVersion(h.selection(),CodelistProfiles.V2);
       if (h.pin()!=null) {
         h.selection().fields().forEachRemaining(e->require(e.getValue().equals(h.pin().get(e.getKey())),"CODELIST_PIN"));
@@ -290,9 +291,13 @@ public class RowCsvPractice {
     pin.set("generation",release.generation());
     boolean typed=pin.has("typedColumns");
     if (typed) RowCsvReaderProofs.bounded(technicalPin(pin,true),65536);
-    db.sql("insert into ouf_onboarding.csv_pin(practice_id,version,document,reader_pin_hash) values(:p,:v,:k,:hash)")
+    db.sql("""
+        insert into ouf_onboarding.csv_pin(practice_id,version,document,reader_pin_hash)
+        select practice_id,:v,:k,case when :typed or codelist_selection is not null then :hash end
+        from ouf_onboarding.csv_practice where practice_id=:p
+        """)
         .param("p",practice).param("v",pin.get("version").intValue()).param("k",canonical(pin))
-        .param("hash",typed || CodelistProfiles.joint(pin)?hash(pin):null,java.sql.Types.VARCHAR).update();
+        .param("typed",typed).param("hash",hash(pin)).update();
   }
 
   private boolean codes(Head h) {
@@ -509,6 +514,7 @@ public class RowCsvPractice {
 
   static ObjectNode technicalPin(ObjectNode stored,boolean eligible) {
     var pin=stored.deepCopy();
+    if (CodelistProfiles.joint(pin)) pin.remove(List.of("sourceCurrent","observedDate","confirmedDateField"));
     // Classified pairs and sentinels are not public profile metadata.
     pin.putArray("classifications");
     if (eligible) pin.put("accessPolicyRef",RowV2.CSV_POLICY);
@@ -539,7 +545,7 @@ public class RowCsvPractice {
     if (codes(h)) {
       if (compact) {
         pin.remove(List.of("fileHash","sharedLists","points"));
-        if (!CodelistProfiles.joint(pin)) pin.remove("observedDate");
+        pin.remove("observedDate");
       }
       else if (pin.has("extensions")) CodelistCheckpoint.attestations(db,pin,analyses);
     }
@@ -810,7 +816,11 @@ public class RowCsvPractice {
     if (h.selection()==null) require(!CodelistPractice.present(proposed),"CODELIST_PIN");
     if (prior!=null) CodelistPractice.previousBasis(proposed,prior,proposalHash(h));
     var receipts=JSON.createArrayNode();
-    if (h.selection()!=null || CodelistPractice.proposed(proposed)) {
+    boolean joint=h.selection()!=null;
+    var saved=joint?CodelistCsvV2.proposals(proposed):null;
+    boolean withdraw=joint && saved.isEmpty();
+    if (withdraw) require(h.phase()==Phase.DRAFT && h.revision()==0,"CODELIST_PIN");
+    if (joint?!withdraw:CodelistPractice.proposed(proposed)) {
       if (h.selection()==null) CodelistPractice.requireProfile(h.pin());
       require(codes(h) && h.source().equals(proposed.get("source"))
           && h.tenant().equals(proposed.path("tenant").asText()) && h.pin().get("catalog").equals(proposed.get("catalog"))
@@ -888,10 +898,19 @@ public class RowCsvPractice {
       var current=lock(h);
       proposalAuthority(caller.get(),current,batch);
       bind(current,batch,scope.analysisId());
-      saveRevision(h,key,digest,basis,evidence,warnings,h.pinVersion(),
-          h.readerRevision(),codes(h)?hash(args.required("basis")):null);
+      int version=h.pinVersion();
+      if (withdraw) {
+        // Removing the last proposal is an explicit new draft intent. Retain the immutable opening and old pin.
+        var plain=h.pin().deepCopy().put("version",++version);
+        plain.remove(List.of("extensions","sourceCurrent","observedDate","confirmedDateField"));
+        savePin(h.id(),plain,new RowSemantic.Release(plain.get("catalog"),plain.get("generation")));
+        db.sql("insert into ouf_onboarding.csv_codelist_revocation(practice_id,pin_version) values(:p,:v)")
+            .param("p",h.id()).param("v",version).update();
+      }
+      saveRevision(h,key,digest,basis,evidence,warnings,version,h.readerRevision(),
+          codes(h) && !withdraw?hash(args.required("basis")):null,withdraw?null:saved);
       if (!receipts.isEmpty()) CodelistReview.saveCsv(db,basis,receipts,h.version()+1,h.pin());
-      advance(current,Phase.VERIFYING);
+      advance(current.id(),current,Phase.VERIFYING,null,withdraw);
       return recovery.enqueue(h.tenant(),h.id(),h.revision()+1);
     });
     return assess(caller,pending);
@@ -975,7 +994,7 @@ public class RowCsvPractice {
       var release=catalog(h);
       return release.matches(h.pin())?revise(h,null,CONFLICT):revise(h,new CatalogChanged(release,epoch),CHANGED);
     }
-    return (RowRetry.definitive(error) || h.selection()!=null && error instanceof IllegalArgumentException
+    return (RowRetry.definitive(error)
         || error instanceof IllegalArgumentException &&
         ("ROW_SIZE".equals(error.getMessage()) || RowCsvReaderProofs.ERRORS.contains(String.valueOf(error.getMessage()))))
         && revise(h,null,UNUSABLE);
@@ -1086,8 +1105,7 @@ public class RowCsvPractice {
     } catch (RuntimeException error) {
       return stopped(work,error,catalog);
     }
-    if (reply!=null && recorded.selection()!=null) CodelistProfiles.requireVersion(reply,CodelistProfiles.V2);
-    if (reply!=null) require(reply.size()==(recorded.selection()==null?3:4) && reply.path("version").isInt()
+    if (reply!=null) require(reply.size()==3 && reply.path("version").isInt()
         && reply.get("version").intValue()==(recorded.warnings()==null?recorded.version():requestVersion+1)
         && recorded.model().at("/result/status").equals(reply.get("state"))
         && recorded.receipt().toString().equals(reply.path("receiptRef").textValue()),"ROW_RECEIPT");
@@ -1117,8 +1135,7 @@ public class RowCsvPractice {
     live(h);
     var columns=RowCsv.snapshot(h.basis(),storage.getObject().get(h.staging()));
     require(hash(columns).equals(h.digest()),"VALUE_EVIDENCE_MISSING");
-    var page=RowCsv.page(h.basis(),columns,profileHash,offset,Math.min(limit,pageRows),pageBytes-(h.selection()==null?0:64));
-    if (h.selection()!=null) CodelistProfiles.attach(page,h.basis());
+    var page=RowCsv.page(h.basis(),columns,profileHash,offset,Math.min(limit,pageRows),pageBytes);
     live(h);
     return tx.execute(status->{
       checkService(lock(h),caller.get(),scope,RowFileReview.EVIDENCE);
@@ -1260,7 +1277,7 @@ public class RowCsvPractice {
           select practice_id from ouf_onboarding.csv_practice p join ouf_onboarding.onboarding_version v
             on v.onboarding_version_id=p.practice_id join ouf_onboarding.source s on s.source_id=p.source_id
           where p.tenant_id=:t and v.state='DRAFT' and s.status<>'DISABLED'
-            and (:joint or p.codelist_selection is null)
+            and (:joint or p.codelist_selection is null or exists(select from ouf_onboarding.csv_codelist_revocation where practice_id=p.practice_id))
             and (:typed or not exists(select from ouf_onboarding.csv_reader_proofs rp where rp.practice_id=p.practice_id))
             and (cast(:cursor as uuid) is null or practice_id>:cursor) order by practice_id limit 100
           """).param("typed",typedEnabled()).param("joint",semantic.jointEnabled()).param("t",actor.tenantId()).param("cursor",cursor,java.sql.Types.OTHER).query(UUID.class).list();
@@ -1569,17 +1586,18 @@ public class RowCsvPractice {
         .param("p",h.id()).param("r",h.revision()).query(String.class).optional().orElseGet(()->hash(h.basis()));
   }
 
-  private void saveRevision(Head h,UUID key,String digest,ObjectNode basis,String evidence,ObjectNode warnings,int pinVersion,Integer readerRevision,String proposalHash) {
+  private void saveRevision(Head h,UUID key,String digest,ObjectNode basis,String evidence,ObjectNode warnings,int pinVersion,Integer readerRevision,String proposalHash,JsonNode proposals) {
     if (db.sql("""
         insert into ouf_onboarding.csv_revision(practice_id,revision,expected_version,pin_version,tenant_id,issuer,
-            subject_id,command_key,request_hash,basis,evidence_hash,personal_warnings,reader_revision,reader_scope,proposal_hash)
-            values(:p,:r,:v,:pin,:t,:i,:s,:k,:h,:b,:e,:warnings,:reader,:scope,:proposal)
+            subject_id,command_key,request_hash,basis,evidence_hash,personal_warnings,reader_revision,reader_scope,proposal_hash,codelist_proposals)
+            values(:p,:r,:v,:pin,:t,:i,:s,:k,:h,:b,:e,:warnings,:reader,:scope,:proposal,:proposals)
         on conflict do nothing
         """).param("p",h.id()).param("r",h.revision()+1).param("v",h.version()+1).param("pin",pinVersion)
         .param("t",h.tenant()).param("i",h.issuer()).param("s",h.subject()).param("k",key)
         .param("reader",readerRevision,java.sql.Types.INTEGER)
         .param("scope",readerRevision==null?null:RowCsvReaderBinding.scope(h.tenant(),h.id(),h.version()+1),java.sql.Types.VARCHAR)
         .param("proposal",proposalHash,java.sql.Types.VARCHAR)
+        .param("proposals",proposals==null?null:canonical(proposals),java.sql.Types.VARCHAR)
         .param("warnings",warnings==null?null:canonical(warnings),java.sql.Types.VARCHAR)
         .param("h",digest).param("b",canonical(basis)).param("e",evidence).update()!=1) throw stale();
   }
@@ -1597,14 +1615,14 @@ public class RowCsvPractice {
 
   String accessProposalHash(UUID practice,JsonNode origin,RowCsvAccess.Command cmd,ObjectNode next) {
     return db.sql("""
-        select o.basis,o.proposal_hash,p.proposal_hash from ouf_onboarding.csv_revision o
+        select o.basis,o.proposal_hash,p.proposal_hash,o.codelist_proposals from ouf_onboarding.csv_revision o
         left join ouf_onboarding.csv_revision p on p.practice_id=o.practice_id and p.revision=o.revision-1
         where o.practice_id=:p and o.revision=:r
         """).param("p",practice).param("r",origin.required("originRevision").intValue())
         .query((row,i)->{
           var basis=document(row.getString(1));
           require(hash(basis).equals(origin.path("originBasisHash").asText()),"CODELIST_PIN");
-          return RowCsvAccess.proposalHash(basis,row.getString(2),row.getString(3),cmd,next);
+          return RowCsvAccess.proposalHash(basis,row.getString(2),row.getString(3),cmd,next,document(row.getString(4)));
         }).optional().orElseThrow(RowModelArchive::stale);
   }
 
@@ -1648,15 +1666,24 @@ public class RowCsvPractice {
     var release=challenge.equals(before.challenge()) && before.phase()==Phase.IN_REVIEW
         ?catalog(before):null;
     boolean repin=release!=null && !release.matches(before.pin());
+    if (repin && before.selection()!=null && CodelistPractice.present(before.model())) {
+      RowCsvAccess.current(cmd,before.version(),configuration(before));
+      // Semantic rereads the committed pin. Retire this challenge before asking for a revision on the new release.
+      blockReviewTerms(actor,before,Map.of(),release,epoch);
+      throw staleCard();
+    }
     if (repin && !reviewBindingsMatch(before,release)) throw stale();
     String digest=hash(JSON.valueToTree(List.of(id,challenge,cmd)));
+    var saved=before.selection()==null?null:document(db.sql("""
+        select codelist_proposals from ouf_onboarding.csv_revision where practice_id=:p and revision=:r
+        """).param("p",id).param("r",before.revision()).query(String.class).single());
     var refreshed=JSON.createArrayNode();
     var checked=before.basis()==null?null:before.basis().deepCopy();
     if (release!=null && CodelistPractice.present(checked)) {
       RowCsvAccess.current(cmd,before.version(),configuration(before));
       var revised=RowCsvAccess.revise(checked,cmd,before.warnings());
       if (!revised.equals(checked)) {
-        CodelistPractice.reset(revised);
+        CodelistPractice.reset(revised,saved);
         var frozen=RowCsv.snapshot(revised,storage.getObject().get(before.staging()));
         require(hash(frozen).equals(before.digest()),"VALUE_EVIDENCE_MISSING");
         refreshed.addAll(CodelistPractice.verifyCsv(revised,before.pin(),frozen,semantic,()->{
@@ -1717,7 +1744,7 @@ public class RowCsvPractice {
           RowCsvAccess.useCatalog(next,release.catalog());
         }
         saveRevision(h,cmd.key(),digest,next,h.digest(),h.warnings(),pinVersion,h.readerRevision(),
-            refreshed.isEmpty()?null:accessProposalHash(id,origin,cmd,next));
+            refreshed.isEmpty()?null:accessProposalHash(id,origin,cmd,next),saved);
         if (!refreshed.isEmpty()) CodelistReview.saveCsv(db,next,refreshed,h.version()+1,h.pin());
       }
       if (db.sql("""

@@ -14,6 +14,151 @@ class CodelistCsvV2Test {
     return parse(Files.readAllBytes(Path.of("contracts","ouf.codelist.v2","vectors",name+".json")));
   }
 
+  static ObjectNode proposal(JsonNode rule) {
+    var p=JSON.createObjectNode().put("contract","ouf.codelist.proposal.v2");
+    for (String k:List.of("field","target","validity")) p.set(k,rule.required(k).deepCopy());
+    var policy=p.putObject("labelPolicy");
+    policy.putArray("languages").add("it").addNull();
+    policy.putArray("kinds").add("PREF").add("ALT");
+    var fields=p.putArray("fields");
+    for (var route:rule.required("routes")) {
+      var field=fields.addObject();
+      field.set("field",route.required("field"));
+      field.set("placeholders",route.required("placeholders").deepCopy());
+    }
+    p.set("ignoreEmpty",rule.at("/combination/ignoreEmpty").deepCopy());
+    return p;
+  }
+
+  @Test void technicalPinOmitsPrivateClockAndAttestsOnlyProposalAndEvidence() throws Exception {
+    var v=vector("11-observed");
+    var stored=JSON.createObjectNode().put("sourceCurrent",true).put("observedDate","2024-06-01").put("confirmedDateField","day");
+    stored.putArray("extensions").add("ouf.codelist.v2");
+    var expected=JSON.createObjectNode();
+    expected.putArray("extensions").add("ouf.codelist.v2");
+    expected.putArray("classifications");
+    assertEquals(expected,RowCsvPractice.technicalPin(stored,false));
+    assertEquals(4,stored.size());
+    var p=proposal(v.at("/published/rule"));
+    var binding=JSON.createObjectNode().put("evidenceHash",hash(v.get("evidence")));
+    binding.set("proposal",p);
+    assertEquals(hash(binding),CodelistCheckpoint.attestation(p,hash(v.get("evidence"))));
+  }
+
+  @Test void grantDecisionHasExactlyTheLegacyFields() {
+    var now=java.time.Instant.now();
+    var grant=JSON.createObjectNode().put("expiresAt",now.minusSeconds(1).toString());
+    grant.putArray("extensions").add("ouf.codelist.v2");
+    var head=grant.putObject("events").putArray("ONBOARDING").addObject().put("revoked",false)
+        .put("sequence",1).put("version","v").put("effectiveAt",now.minusSeconds(10).toString());
+    head.putObject("scope");
+    var expected=JSON.createObjectNode().put("producer","ONBOARDING").put("recipient","INGESTION_RUNTIME")
+        .put("grantHash",hash(grant)).put("allowed",true).put("expiresAt",grant.get("expiresAt").asText());
+    for (String key:List.of("sequence","version","scope","effectiveAt")) expected.set(key,head.get(key));
+    assertEquals(expected,RowIngestionDecision.response(grant,"ONBOARDING",true));
+    var until=now.plusSeconds(60);
+    assertEquals(expected.put("effectiveAt",now.toString()).put("expiresAt",until.toString()).put("consentExpiresAt",until.toString()),
+        RowIngestionDecision.renewed(grant,"ONBOARDING",until,until,now));
+  }
+
+  @Test void jointTransientStatusesKeepPressureAndOnlyExplicitRefusalsEndTheRequest() {
+    var headers=java.net.http.HttpHeaders.of(Map.of("Retry-After",List.of("7200")),(k,v)->true);
+    for (int code:List.of(401,403,404,408,425,429,500,502,503,504,599)) {
+      var failure=assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.jointStatus(code,headers));
+      assertTrue(failure.transientFailure());
+      assertFalse(RowRetry.definitive(failure));
+      assertEquals(7200,failure.retryAfter().toSeconds());
+    }
+    for (int code:List.of(400,409,410,422))
+      assertTrue(RowRetry.definitive(assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.jointStatus(code,headers))));
+  }
+
+  @Test void jointCatalogHasNoStageAndReadinessRequiresLegacyEcho() throws Exception {
+    assertEquals("{\"extensions\":[\"ouf.codelist.v2\"]}",canonical(RowSemantic.jointCatalogRequest()));
+    var recovery=mock(SourceApiRecovery.class);
+    var client=mock(java.net.http.HttpClient.class);
+    var gateway=new RowSemantic(recovery,"catalog","assess","","test");
+    var url="https://semantic.invalid/verify";
+    for (var entry:Map.<String,Object>of("joint",true,"v2",true,"codes",false,"codelistUrl",url,"http",client).entrySet())
+      org.springframework.test.util.ReflectionTestUtils.setField(gateway,entry.getKey(),entry.getValue());
+    var answer=mock(java.net.http.HttpResponse.class);
+    var ssl=mock(javax.net.ssl.SSLSession.class);
+    when(ssl.getLocalCertificates()).thenReturn(new java.security.cert.Certificate[1]);
+    when(answer.sslSession()).thenReturn(Optional.of(ssl));
+    when(answer.statusCode()).thenReturn(204);
+    var scope=hash(JSON.createArrayNode().add("test").add("resource"));
+    when(answer.headers()).thenReturn(java.net.http.HttpHeaders.of(Map.of(
+        "OUF-Ready-Scope",List.of(scope),"OUF-Ready-Cause",List.of("SOURCE_UNAVAILABLE"),
+        "OUF-Ready-Epoch",List.of("3"),"OUF-Ready-Profile",List.of("ouf.codelist.v1")),(k,v)->true));
+    when(client.send(any(),any())).thenAnswer(call->{
+      var request=call.getArgument(0,java.net.http.HttpRequest.class);
+      assertEquals(url,request.uri().toString());
+      assertEquals("HEAD",request.method());
+      assertEquals(Map.of("OUF-Ready-Scope",List.of(scope),"OUF-Ready-Cause",List.of("SOURCE_UNAVAILABLE"),
+          "Cache-Control",List.of("no-cache")),request.headers().map());
+      return answer;
+    });
+    gateway.checkCodelistDependencies();
+    var callback=org.mockito.ArgumentCaptor.forClass(SourceApiRecovery.Readiness.class);
+    verify(recovery).probe(eq("test"),startsWith("codelist-v2:"),callback.capture());
+    assertEquals(3,callback.getValue().check("resource","SOURCE_UNAVAILABLE",false));
+  }
+
+  @Test void closedProposalAndEveryRouteMustDescendFromOfferedFields() throws Exception {
+    var rule=vector("08-intersection").withObject("/published/rule");
+    var p=proposal(rule);
+    for (var route:rule.get("routes")) if (route.has("labelPolicy")) p.set("labelPolicy",route.get("labelPolicy"));
+    CodelistCsvV2.descendant(p,rule);
+    var extra=p.deepCopy();
+    extra.putArray("routes");
+    assertThrows(IllegalArgumentException.class,()->CodelistCsvV2.descendant(extra,rule));
+    var other=p.deepCopy();
+    other.withObject("/target").put("rangeIri","urn:fixture:other");
+    assertThrows(IllegalArgumentException.class,()->CodelistCsvV2.descendant(other,rule));
+    var bad=rule.deepCopy();
+    bad.withObject("/routes/1").putArray("placeholders").add("-");
+    assertThrows(IllegalArgumentException.class,()->CodelistCsvV2.descendant(p,bad));
+    var hidden=rule.deepCopy();
+    hidden.withObject("/routes/1").put("field","other");
+    hidden.putArray("dependsOn").add("other");
+    assertThrows(IllegalArgumentException.class,()->CodelistCsvV2.descendant(p,hidden));
+    var changed=rule.deepCopy();
+    changed.withObject("/routes/0").put("criterion","LABEL").putObject("labelPolicy");
+    assertThrows(IllegalArgumentException.class,()->CodelistCsvV2.descendant(p,changed));
+    var optional=rule.deepCopy();
+    optional.withObject("/combination").putArray("ignoreEmpty").add(rule.at("/routes/1/field"));
+    assertThrows(IllegalArgumentException.class,()->CodelistCsvV2.descendant(p,optional));
+    var dated=vector("10-time").withObject("/published/rule");
+    dated.remove("identityPolicy");
+    var datedProposal=proposal(dated);
+    CodelistCsvV2.descendant(datedProposal,dated);
+    dated.putArray("dependsOn");
+    assertThrows(IllegalArgumentException.class,()->CodelistCsvV2.descendant(datedProposal,dated));
+  }
+
+  @Test void negativeReceiptMustBelongToAbstentionAndCannotLeakDetails() throws Exception {
+    var v=vector("11-observed");
+    var p=proposal(v.at("/published/rule"));
+    var receipt=v.withObject("/receipt").put("status","INCOMPATIBLE");
+    for (String k:List.of("rows","distinct")) receipt.withObject("/"+k).put("matched",0).put("unmatched",1);
+    var reply=JSON.createObjectNode();
+    reply.putArray("extensions").add("ouf.codelist.v2");
+    reply.set("receipt",receipt);
+    var summary=CodelistCsvV2.summary(receipt).put("status","ABSTAINED").put("reason","INCOMPATIBLE");
+    reply.set("summary",summary.deepCopy().put("explanation","private"));
+    var abstention=assertThrows(CodelistPractice.Abstention.class,()->CodelistCsvV2.response(p,v.get("evidence"),reply));
+    assertEquals(summary,abstention.summary);
+    reply.withObject("/summary").put("reason","PRIVATE");
+    assertEquals("CODELIST_ABSTENTION",assertThrows(CodelistPractice.Abstention.class,
+        ()->CodelistCsvV2.response(p,v.get("evidence"),reply)).summary.get("reason").asText());
+    reply.withObject("/summary").remove("reason");
+    assertEquals("CODELIST_ABSTENTION",assertThrows(IllegalArgumentException.class,
+        ()->CodelistCsvV2.response(p,v.get("evidence"),reply)).getMessage());
+    reply.set("published",v.get("published"));
+    assertEquals("CODELIST_ABSTENTION",assertThrows(IllegalArgumentException.class,
+        ()->CodelistCsvV2.response(p,v.get("evidence"),reply)).getMessage());
+  }
+
   @Test void publishedRuleSurvivesReviewAndCannotBeReplacedByIdentity() throws Exception {
     var published=vector("11-observed").withObject("/published");
     var basis=JSON.createObjectNode();
@@ -54,7 +199,7 @@ class CodelistCsvV2Test {
     columns.putArray("day").add("2001-02-03").add("2001-02-03").add("2001-02-03").addNull().add("?");
     rule.withArray("dependsOn").add("day");
     rule.set("validity",vector("10-time").withObject("/published/rule/validity").put("field","day"));
-    var proposal=CodelistCsvV2.proposal(rule);
+    var proposal=proposal(rule);
     var context=vector("11-observed").withObject("/evidence/context");
     var e=CodelistCsvV2.collect(context,proposal,columns,5);
     assertEquals(4,e.path("observations").size());
@@ -94,7 +239,7 @@ class CodelistCsvV2Test {
   @Test void immutableVerificationAndProfileOnBothReaders() throws Exception {
     var v=vector("11-observed");
     var c=v.withObject("/published");
-    var p=CodelistCsvV2.proposal(c.get("rule"));
+    var p=proposal(c.get("rule"));
     var e=v.withObject("/evidence");
     CodelistCsvV2.validate(p,e,v.required("receipt"),c);
     var r=v.withObject("/receipt");
@@ -146,7 +291,12 @@ class CodelistCsvV2Test {
     for (String k:List.of("tenant","catalog")) pin.set(k,basis.get(k));
     leaf.remove("valueMapRef");
     leaf.set("dependsOn",rule.get("dependsOn"));
-    leaf.set("codelist",CodelistCsvV2.proposal(rule));
+    var original=proposal(rule);
+    original.withObject("/target").put("schemeIri","urn:fixture:proposed");
+    original.withArray("fields").addObject().put("field",names.get(2)).putArray("placeholders").add("-");
+    original.withArray("ignoreEmpty").add(names.get(2));
+    leaf.set("codelist",original);
+    var saved=CodelistCsvV2.proposals(basis);
     ((ObjectNode)basis.get("plan")).putArray("valueMaps");
     var semantic=mock(RowSemantic.class);
     when(semantic.jointEnabled()).thenReturn(true);
@@ -154,7 +304,11 @@ class CodelistCsvV2Test {
     when(semantic.codelistCsv(anyString(),any(),any())).thenAnswer(call->{
       ObjectNode request=call.getArgument(1);
       CodelistProfiles.requireVersion(request,CodelistProfiles.V2);
-      assertFalse(request.has("identityPolicy"));
+      assertEquals(7,request.size());
+      assertEquals("ouf.codelist.v2",request.path("contract").asText());
+      assertEquals(original,request.required("proposal"));
+      for (String k:List.of("profileId","profileVersion")) assertEquals(frozen.at("/unitProfileRef/"+k),request.required(k));
+      assertEquals(source.get("sourceId"),request.required("sourceId"));
       var e=request.required("evidence");
       RowSchema.CodesV2.V2.part("evidence",e);
       assertEquals(2,e.get("observations").size());
@@ -166,9 +320,22 @@ class CodelistCsvV2Test {
       published.withObject("/verification").put("receiptHash",hash(receipt));
       var reply=JSON.createObjectNode();
       reply.set("extensions",request.get("extensions"));
+      reply.set("summary",CodelistCsvV2.summary(receipt));
       reply.set("receipt",receipt);
       reply.set("published",published);
       return reply;
+    });
+    when(semantic.terms(anyString(),any())).thenAnswer(call->{
+      var request=call.getArgument(1,ObjectNode.class);
+      var expected=JSON.createObjectNode();
+      expected.set("catalog",pin.get("catalog"));
+      expected.set("generation",pin.get("generation"));
+      expected.putArray("terms").add(rule.at("/target/schemeIri"));
+      assertEquals(expected,request);
+      var term=expected.putArray("terms").addObject().put("artifactType","VOCABULARY").put("semanticVersion","1");
+      term.set("semanticId",rule.at("/target/schemeIri"));
+      for (String key:List.of("publicationSetId","revisionId")) term.set(key,rule.get(key));
+      return expected;
     });
     var columns=RowCsv.snapshot(basis,raw);
     var mixed=basis.deepCopy();
@@ -176,8 +343,24 @@ class CodelistCsvV2Test {
     assertThrows(IllegalArgumentException.class,()->CodelistPractice.verifyCsv(mixed,pin,columns,semantic,()->{},null));
     assertEquals(0,mockingDetails(semantic).getInvocations().stream()
         .filter(call->call.getMethod().getName().equals("codelistCsv")).count());
+    var abstain=mock(RowSemantic.class);
+    when(abstain.jointEnabled()).thenReturn(true);
+    var checkpoint=mock(CodelistCheckpoint.class);
+    when(abstain.checkpoint(any(),any(),eq(false),any())).thenReturn(checkpoint);
+    var noRule=JSON.createObjectNode();
+    noRule.putArray("extensions").add("ouf.codelist.v2");
+    var summary=noRule.putObject("summary").put("contract","ouf.codelist.summary.v2").put("status","ABSTAINED")
+        .put("reason","AMBIGUOUS_SCHEME").put("field",leaf.get("field").asText());
+    when(abstain.codelistCsv(anyString(),any(),any())).thenReturn(noRule);
+    var refusal=assertThrows(CodelistPractice.Abstention.class,
+        ()->CodelistPractice.verifyCsv(basis.deepCopy(),pin,columns,abstain,()->{},null));
+    assertEquals(summary,refusal.summary);
+    verify(checkpoint).advance(any(),anyString(),eq(0),eq("ABSTAINED"));
     var receipts=CodelistPractice.verifyCsv(basis,pin,columns,semantic,()->{},null);
     assertEquals(1,receipts.size());
+    var unpinned=rule.deepCopy();
+    unpinned.put("revisionId",UUID.randomUUID().toString());
+    assertThrows(IllegalArgumentException.class,()->CodelistCsvV2.admitted(pin,unpinned,semantic,()->{}));
     RowSchema.csvPlan(basis,false);
     var cmd=JSON.createObjectNode();
     cmd.set("basis",basis);
@@ -189,8 +372,25 @@ class CodelistCsvV2Test {
         UUID.randomUUID(),hash(model),3,model,fixture.manifest,terms,rule.get("generation").asText(),"fixture",now,"test","policy");
     var check=RowCsvCompiler.compile(new PublishedBundleCompiler(new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(JSON)),approval,raw);
     var mapping=check.get("mapping");
-    assertTrue(published.equals(check.at("/mapping/include/1/codelist")));
+    ObjectNode expectedModel=published.deepCopy();
+    expectedModel.set("evidenceRef",receipts.get(0).get("evidenceRef"));
+    assertTrue(expectedModel.equals(check.at("/evidence/model/plan/leaves/1/codelist")));
+    var expectedBundle=published.deepCopy();
+    var approved=check.at("/mapping/model/approval").<ObjectNode>deepCopy();
+    approved.put("decisionId",approval.decision().toString()).put("decision","APPROVE").put("delegateAdditiveUpdates",false);
+    expectedBundle.set("approval",approved);
+    assertTrue(expectedBundle.equals(check.at("/mapping/include/1/codelist")));
+    assertThrows(IllegalArgumentException.class,()->RowSchema.CodesV2.MODEL.descriptor(published));
+    assertThrows(IllegalArgumentException.class,()->RowSchema.CodesV2.BUNDLE.descriptor(published));
+    assertThrows(IllegalArgumentException.class,()->RowSchema.CodesV2.BUNDLE.descriptor(
+        expectedBundle.deepCopy().set("evidenceRef",expectedModel.required("evidenceRef"))));
     var facts=RowCsvGrant.preflight(check,new RowPeriodicGrant.Profile("worker",hash(pin),RowCsvGrant.CONTENT,until),now);
+    var worker=new RowCsvExecution(null,null,Optional.empty(),null,null,null,null,null,null);
+    org.springframework.test.util.ReflectionTestUtils.invokeMethod(worker,"verifyPreflight",check,facts);
+    var ack=JSON.createObjectNode().put("preflightHash",hash(facts));
+    RowControlGateway.preflightAck(facts,ack);
+    ack.putArray("extensions").add(CodelistProfiles.V2);
+    assertThrows(IllegalArgumentException.class,()->RowControlGateway.preflightAck(facts,ack));
     var archive=check.deepCopy();
     var proofs=archive.withObject("/evidence").putArray("attestations");
     for (String name:List.of("INGESTION_RUNTIME","UDP")) {
@@ -200,6 +400,7 @@ class CodelistCsvV2Test {
       for (String k:List.of("configurationHash","configRevision","bundleHash")) proof.set(k,mapping.get(k));
     }
     var install=RowLotCommands.install(UUID.randomUUID(),archive,check.get("asset"));
+    assertFalse(install.has("extensions"));
     var query=RowCsvGrant.installedQuery(facts,proofs);
     RowPeriodicGrant.verifyJob(query.deepCopy().put("state","INSTALLED"),facts,proofs.at("/1/attestationRef"),CodelistProfiles.V2);
     var request=JSON.createObjectNode().put("publicationId",UUID.randomUUID().toString());
@@ -219,22 +420,51 @@ class CodelistCsvV2Test {
       event.set("scope",facts.get("scope"));
       for (String k:List.of("tenant","sourceId")) event.set(k,facts.get("scope").get(k));
     }
+    installedRereadWaits(check,facts,request,proofs,query);
     var pair=RowCsvGrant.pair(facts,request,check,proofs,events,until,now);
     RowCsvGrant.verifyOriginal(pair,facts,request,check,events);
-    for (var message:List.of(check.get("publication"),check.get("evidence"),facts,install,query,pair.get("grant")))
+    for (var message:List.of(check.get("publication"),check.get("evidence"),facts,query,pair.get("grant")))
       CodelistProfiles.requireVersion(message,CodelistProfiles.V2);
     pair.withObject("/grant").putArray("extensions").add(CodelistPractice.PROFILE);
     assertThrows(IllegalArgumentException.class,()->RowCsvGrant.verifyOriginal(pair,facts,request,check,events));
     ((ObjectNode)proofs.get(0)).remove("extensions");
     assertThrows(IllegalArgumentException.class,()->RowLotCommands.install(UUID.randomUUID(),archive,check.get("asset")));
-    CodelistPractice.reset(basis);
-    assertEquals(CodelistCsvV2.PROPOSAL,leaf.at("/codelist/contract").asText());
+    CodelistPractice.reset(basis,saved);
+    assertEquals(original,leaf.get("codelist"));
+  }
+
+  private static void installedRereadWaits(ObjectNode check,ObjectNode facts,ObjectNode request,JsonNode proofs,ObjectNode query) {
+    var tenant=facts.at("/scope/tenant").asText();
+    var source=facts.at("/scope/sourceId").asText();
+    var db=mock(org.springframework.jdbc.core.simple.JdbcClient.class);
+    var stmt=mock(org.springframework.jdbc.core.simple.JdbcClient.StatementSpec.class,RETURNS_SELF);
+    when(db.sql(anyString())).thenReturn(stmt);
+    var acknowledged=mock(org.springframework.jdbc.core.simple.JdbcClient.MappedQuerySpec.class);
+    when(stmt.query(String.class)).thenReturn(acknowledged);
+    when(acknowledged.optional()).thenReturn(Optional.of("ACK"));
+    var inactive=mock(org.springframework.jdbc.core.simple.JdbcClient.MappedQuerySpec.class);
+    when(stmt.query(Boolean.class)).thenReturn(inactive);
+    when(inactive.single()).thenReturn(false);
+    var channel=mock(RowControlGateway.class);
+    when(channel.csvProfile(tenant,source)).thenReturn(new RowControlGateway.PreflightRoute(null,"binding"));
+    when(channel.csvCall(eq(tenant),eq(source),eq("ONBOARDING"),eq("UDP"),eq("INSTALLED"),eq(query),any()))
+        .thenReturn(query.deepCopy().put("state","INCOMPLETE"));
+    var worker=new RowCsvExecution(db,null,Optional.of(channel),null,null,null,null,null,null);
+    org.springframework.test.util.ReflectionTestUtils.setField(worker,"tenant",tenant);
+    org.springframework.test.util.ReflectionTestUtils.setField(worker,"practice",mock(RowCsvPractice.class));
+    var row=Map.<String,Object>of("practice_id",UUID.randomUUID(),"phase","INSTALLED","routes_binding","binding",
+        "facts",canonical(facts),"candidate",canonical(check),"proofs",canonical(JSON.createObjectNode().set("items",proofs)));
+    var wait=assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,()->
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(worker,"observeAll",source,row,request,List.of("ONBOARDING"),null));
+    assertEquals("CSV_PENDING",wait.code());
+    verify(channel).csvCall(eq(tenant),eq(source),eq("ONBOARDING"),eq("UDP"),eq("INSTALLED"),eq(query),any());
+    verify(stmt,never()).update();
   }
 
   @Test void noSamplingAtDistinctLimitAndVersionedAckOnResume() throws Exception {
     var v=vector("11-observed");
     var rule=v.at("/published/rule");
-    var p=CodelistCsvV2.proposal(rule);
+    var p=proposal(rule);
     var context=v.withObject("/evidence/context");
     var columns=JSON.createObjectNode();
     var values=columns.putArray(rule.get("field").asText());
@@ -243,8 +473,13 @@ class CodelistCsvV2Test {
     assertEquals("DISTINCT_LIMIT",rejected.summary.path("reason").textValue());
     values.remove(8192);
     var e=CodelistCsvV2.collect(context,p,columns,8192);
-    var request=JSON.createObjectNode();
+    var request=JSON.createObjectNode().put("contract",CodelistProfiles.V2)
+        .put("profileId",UUID.randomUUID().toString()).put("profileVersion",1);
+    request.set("sourceId",context.required("sourceId"));
+    request.set("proposal",p);
     request.putArray("extensions").add(CodelistProfiles.V2);
+    var last=request.deepCopy().put("observationCount",8192).put("evidenceHash",hash(e));
+    last.set("context",context);
     var cp=mock(CodelistCheckpoint.class);
     when(cp.offset()).thenReturn(7680,7680,8192);
     var semantic=mock(RowSemantic.class);
@@ -253,7 +488,11 @@ class CodelistCsvV2Test {
       CodelistProfiles.requireVersion(page,CodelistProfiles.V2);
       assertTrue(context.equals(page.get("context")));
       assertEquals(7680,page.get("offset").intValue());
-      assertEquals(512,page.get("observations").size());
+      var expected=last.deepCopy().put("offset",7680);
+      var slice=expected.putArray("observations");
+      for(int i=7680;i<8192;i++) slice.add(e.required("observations").get(i));
+      expected.put("pageHash",hash(expected));
+      assertTrue(expected.equals(page));
       var ack=JSON.createObjectNode().put("nextOffset",8192);
       ack.set("extensions",page.required("extensions"));
       ack.set("pageHash",page.get("pageHash"));
@@ -271,7 +510,7 @@ class CodelistCsvV2Test {
         .noneMatch(call->call.getMethod().getName().equals("advance")));
     CodelistEvidence.transfer("test",request,e,digest,cp,semantic,()->{});
     verify(cp).advance(same(e),eq(digest),eq(8192),eq("VERIFYING"));
-    assertFalse(request.has("observations"));
+    assertTrue(last.equals(request));
     CodelistProfiles.requireVersion(request,CodelistProfiles.V2);
   }
 }

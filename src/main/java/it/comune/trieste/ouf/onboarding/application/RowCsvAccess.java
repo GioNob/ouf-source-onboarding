@@ -89,8 +89,12 @@ public final class RowCsvAccess {
   }
 
   static String proposalHash(ObjectNode origin,String sent,String previous,Command cmd,ObjectNode next) {
+    return proposalHash(origin,sent,previous,cmd,next,null);
+  }
+
+  static String proposalHash(ObjectNode origin,String sent,String previous,Command cmd,ObjectNode next,JsonNode saved) {
     var proposal=origin.deepCopy();
-    CodelistPractice.reset(proposal);
+    CodelistPractice.reset(proposal,saved);
     proposal.set("source",CodelistChatProjection.source(origin.required("source")));
     // Undo previousBasis only for the correction that started this access history.
     if (proposal.at("/plan/change") instanceof ObjectNode change && previous!=null && !hash(proposal).equals(sent))

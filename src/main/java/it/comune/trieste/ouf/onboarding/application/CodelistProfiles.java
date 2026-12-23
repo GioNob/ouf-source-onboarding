@@ -83,7 +83,9 @@ final class CodelistProfiles {
       var checked=new java.util.HashSet<String>();
       for (var leaf:mapping.required("include")) if (CodelistPractice.verified(leaf)) {
         var original=fields.get(leaf.required("field").asText());
-        require(original!=null && leaf.get("codelist").equals(original.get("codelist"))
+        var published=RowSchema.CodesV2.BUNDLE.descriptor(leaf.required("codelist"));
+        require(original!=null && published.equals(RowSchema.CodesV2.MODEL.descriptor(original.required("codelist")))
+            && MappingBundleCompiler.approval(model.at("/result/approval")).equals(leaf.at("/codelist/approval"))
             && mapping.get("generation").equals(leaf.at("/codelist/rule/generation")),"CODELIST_PIN");
         CodelistCsvV2.binding(leaf,maps.get(leaf.path("valueMapRef").asText()),model.at("/catalog/publicationSetId"));
         require(checked.add(leaf.get("field").asText()),"CODELIST_PIN");

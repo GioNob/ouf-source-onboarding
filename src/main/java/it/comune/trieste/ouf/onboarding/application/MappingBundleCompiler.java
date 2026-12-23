@@ -49,20 +49,14 @@ final class MappingBundleCompiler {
     for (var leaf:plan.get("leaves")) if ("INCLUDE".equals(leaf.path("action").asText())) {
       ObjectNode copy=leaf.deepCopy();
       copy.putArray("alternatives");
-      if (CodelistCsvV2.PUBLISHED.equals(copy.at("/codelist/contract").asText())) {
-        require("CSV".equals(source.path("mode").asText()) && p.generation.equals(copy.at("/codelist/rule/generation").asText())
-            && result.at("/approval/receiptRef").asText().startsWith("ths:row-model:"),"CODELIST_PIN");
-        RowSchema.CodesV2.V2.part("published",copy.required("codelist"));
-      } else if (CodelistPractice.verified(copy)) {
+      if (CodelistPractice.verified(copy)) {
         var c=(ObjectNode)copy.required("codelist");
         c.remove("evidenceRef");
-        ObjectNode approval=result.required("approval").deepCopy();
-        var receipt=approval.required("receiptRef").asText();
-        require(receipt.startsWith("ths:row-model:"),"STALE_APPROVAL");
-        approval.put("decisionId",UUID.fromString(receipt.substring("ths:row-model:".length())).toString())
-            .put("decision","APPROVE").put("delegateAdditiveUpdates",false);
-        c.set("approval",approval);
-        RowSchema.Codes.RULE.verify(c);
+        c.set("approval",approval(result.required("approval")));
+        if (CodelistCsvV2.PUBLISHED.equals(c.path("contract").asText())) {
+          require("CSV".equals(source.path("mode").asText()) && p.generation.equals(c.at("/rule/generation").asText()),"CODELIST_PIN");
+          RowSchema.CodesV2.BUNDLE.descriptor(c);
+        } else RowSchema.Codes.RULE.verify(c);
       }
       if (readers && Set.of("INTEGER_V1","DATE_ISO_V1").contains(copy.path("reader").asText())) {
         var ordinal=ordinals.get(copy.path("field").asText());
@@ -119,5 +113,12 @@ final class MappingBundleCompiler {
     var digest=unsigned.remove("bundleHash");
     require(hash(unsigned).equals(digest.textValue()),"BUNDLE_HASH");
     require(compile(model,manifest,p,enabled).equals(bundle),"MODEL_PROJECTION");
+  }
+  static ObjectNode approval(JsonNode decision) {
+    ObjectNode approval=decision.deepCopy();
+    var receipt=approval.required("receiptRef").asText();
+    require(receipt.startsWith("ths:row-model:"),"STALE_APPROVAL");
+    return approval.put("decisionId",UUID.fromString(receipt.substring("ths:row-model:".length())).toString())
+        .put("decision","APPROVE").put("delegateAdditiveUpdates",false);
   }
 }

@@ -31,7 +31,8 @@ final class CodelistReview {
       var candidate=leaves.get(r.required("field").asText()).required("codelist");
       if (CodelistProfiles.V2.equals(profile)) {
         CodelistCsvV2.summary(r);
-        RowSchema.CodesV2.V2.part("published",candidate);
+        RowSchema.CodesV2.MODEL.descriptor(candidate);
+        require(r.required("evidenceRef").equals(candidate.get("evidenceRef")),"CODELIST_PIN");
         for (String key:List.of("tenant","analysisId","revision")) require(r.required(key).equals(model.get(key)),"CODELIST_PIN");
       } else {
         CodelistPractice.requireLegacy(r);

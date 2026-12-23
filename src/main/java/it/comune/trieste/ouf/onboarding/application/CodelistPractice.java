@@ -157,8 +157,10 @@ final class CodelistPractice {
     }
   }
 
-  // Rebuild a proposal from the prior authenticated rule, never reuse its receipt.
-  static void reset(ObjectNode basis) {
+  static void reset(ObjectNode basis) { reset(basis,null); }
+
+  // The v2 rule may omit offered inputs, so only the saved intent can be replayed.
+  static void reset(ObjectNode basis,JsonNode saved) {
     var maps=(ArrayNode)basis.at("/plan/valueMaps");
     for (int i=maps.size()-1;i>=0;i--)
       if ("INDEX_REF".equals(maps.get(i).at("/definition/kind").asText())) maps.remove(i);
@@ -166,7 +168,12 @@ final class CodelistPractice {
       var leaf=(ObjectNode)item;
       var rule=leaf.at("/codelist/rule");
       if (CodelistCsvV2.PUBLISHED.equals(leaf.at("/codelist/contract").textValue())) {
-        leaf.set("codelist",CodelistCsvV2.proposal(rule));
+        require(saved!=null,"CODELIST_PIN");
+        var entry=saved.required(leaf.required("field").asText());
+        var proposal=entry.required("proposal");
+        CodelistCsvV2.descendant(proposal,rule);
+        leaf.set("codelist",proposal.deepCopy());
+        leaf.set("dependsOn",entry.required("dependsOn").deepCopy());
         leaf.remove("valueMapRef");
         continue;
       }

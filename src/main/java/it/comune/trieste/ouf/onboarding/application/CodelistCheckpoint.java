@@ -49,7 +49,7 @@ final class CodelistCheckpoint {
   }
 
   static ObjectNode attestations(JdbcClient db,ObjectNode pin,Set<UUID> analyses) {
-    if (!CodelistProfiles.joint(pin)) pin.remove("observedDate");
+    pin.remove("observedDate");
     pin.put("practiceState","DRAFT");
     List<String> hashes=analyses.isEmpty() ? List.of() : db.sql("""
         select distinct attestation from ouf_onboarding.codelist_preliminary

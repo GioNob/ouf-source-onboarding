@@ -295,6 +295,13 @@ class RowCsvBoundaryTest {
         json.createObjectNode().put("state","PASS"),"semantic","acr");
     when(csv.attest(any(),eq(scope),eq(version),eq(body))).thenReturn(receipt);
     assertThat(api.attest(callback).getBody()).isEqualTo(RowModelApi.receipt(receipt));
+    if (codes) {
+      body.putArray("extensions").add("ouf.codelist.v2");
+      var joint=request("attest","semantic",RowModelService.ATTEST,null,peer);
+      joint.setContent(json.writeValueAsBytes(body));
+      when(csv.attest(any(),eq(scope),eq(version),eq(body))).thenReturn(receipt);
+      assertThat(api.attest(joint).getBody()).isEqualTo(RowModelApi.receipt(receipt));
+    }
     request.setContent(json.writeValueAsBytes(page.put("extra",true)));
     callback.setContent(json.writeValueAsBytes(body.put("extra",true)));
     assertThatThrownBy(()->api.evidence(request)).hasMessage("ROW_ARGUMENTS");

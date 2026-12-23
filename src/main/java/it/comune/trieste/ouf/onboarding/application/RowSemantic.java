@@ -50,7 +50,7 @@ class RowSemantic {
   void checkCodelistDependencies() {
     if (workloadTenant.isBlank()) return;
     if (jointEnabled() && !codelistUrl.isBlank())
-      recovery.probe(workloadTenant,jointDependency(codelistUrl),(key,cause,catalog)->ready(codelistUrl,key,cause,CodelistProfiles.V2));
+      recovery.probe(workloadTenant,jointDependency(codelistUrl),(key,cause,catalog)->ready(codelistUrl,key,cause,CodelistPractice.PROFILE,true));
     if (!codesEnabled()) return;
     if (!firstLotUrl.isBlank()) recovery.probe(workloadTenant,dependency("ingestion",firstLotUrl),(key,cause,catalog)->ready(firstLotUrl,key,cause));
     if (!codelistUrl.isBlank()) recovery.probe(workloadTenant,dependency("semantic",codelistUrl),(key,cause,catalog)->ready(codelistUrl,key,cause));
@@ -78,6 +78,10 @@ class RowSemantic {
   }
 
   private long ready(String route,String key,String cause,String profile) {
+    return ready(route,key,cause,profile,false);
+  }
+
+  private long ready(String route,String key,String cause,String profile,boolean jointProbe) {
     try {
       var uri=URI.create(route);
       if (!"https".equals(uri.getScheme()) || uri.getUserInfo()!=null || uri.getRawQuery()!=null || uri.getFragment()!=null) return 0;
@@ -86,6 +90,7 @@ class RowSemantic {
           .header("OUF-Ready-Scope",scope).header("OUF-Ready-Cause",cause)
           .header("Cache-Control","no-cache").method("HEAD",HttpRequest.BodyPublishers.noBody()).build();
       var answer=http.send(probe,HttpResponse.BodyHandlers.discarding());
+      if (jointProbe && answer.statusCode()!=204) jointStatus(answer.statusCode(),answer.headers());
       if (Set.of(408,429,500,502,503,504).contains(answer.statusCode())) exchangeStatus(answer.statusCode(),answer.headers());
       if (answer.statusCode()==401 || answer.statusCode()==403)
         throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
@@ -168,10 +173,15 @@ class RowSemantic {
     return queued?call.get():recovery.fetch(tenant,SourceApiRecovery.CATALOG,READ,call);
   }
 
-  Release jointCatalog(String tenant,boolean typed,boolean queued) {
-    require(jointEnabled(),"CODELIST_VERSION_UNSUPPORTED");
+  static ObjectNode jointCatalogRequest() {
     var request=JSON.createObjectNode();
     request.putArray("extensions").add(CodelistProfiles.V2);
+    return request;
+  }
+
+  Release jointCatalog(String tenant,boolean typed,boolean queued) {
+    require(jointEnabled(),"CODELIST_VERSION_UNSUPPORTED");
+    var request=jointCatalogRequest();
     java.util.function.Supplier<Release> call=()->{
       var response=exchange(tenant,READ,catalogUrl,request,typed || queued?()->{}:null);
       CodelistProfiles.requireVersion(response,CodelistProfiles.V2);
@@ -318,7 +328,7 @@ class RowSemantic {
     if (beforeDispatch!=null && (url.equals(assessUrl) || url.equals(catalogUrl))) {
       // The persisted CSV attempt already owns the budget and Retry-After.
       beforeDispatch.run();
-      return send(request,mtls,false);
+      return send(request,mtls,false,CodelistProfiles.joint(body));
     }
     try {
       boolean terms="semantic".equals(owner) && READ.equals(capability) && url.equals(termsUrl);
@@ -335,7 +345,7 @@ class RowSemantic {
       if (beforeDispatch!=null) beforeDispatch.run();
       boolean preliminary=body!=null && body.has("extensions") && (url.equals(codelistUrl) || url.equals(firstLotUrl));
       String binding=preliminary?(CodelistProfiles.joint(body)?jointDependency(url):dependency(owner,url)):"row-model:"+owner;
-      return recovery.fetch(tenant,binding,resource,() -> send(request,mtls,terms));
+      return recovery.fetch(tenant,binding,resource,() -> send(request,mtls,terms,CodelistProfiles.joint(body)));
     } catch (SourceApiFetchPort.Failure failure) {
       if ((codesEnabled() || jointEnabled()) && body!=null && body.has("extensions") && (url.equals(firstLotUrl) || url.equals(codelistUrl))
           && !failure.transientFailure())
@@ -370,7 +380,24 @@ class RowSemantic {
     throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",Duration.ofSeconds(after));
   }
 
+  static void jointStatus(int status,HttpHeaders headers) {
+    if (status==200) return;
+    if (Set.of(400,409,410,422).contains(status))
+      throw new SourceApiFetchPort.Failure(status==409?"SOURCE_REQUEST_REJECTED":"SOURCE_REQUEST_INVALID",null);
+    Duration delay=Duration.ZERO;
+    var values=headers.allValues("Retry-After");
+    if (values.size()==1 && values.getFirst().matches("[1-9][0-9]*")) {
+      try { delay=Duration.ofSeconds(Long.parseLong(values.getFirst())); }
+      catch (NumberFormatException overflow) { delay=Duration.ofSeconds(Long.MAX_VALUE); }
+    }
+    throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",delay);
+  }
+
   private ObjectNode send(HttpRequest request,boolean mtls,boolean terms) {
+    return send(request,mtls,terms,false);
+  }
+
+  private ObjectNode send(HttpRequest request,boolean mtls,boolean terms,boolean jointRequest) {
     try {
       var response = http.send(request,HttpResponse.BodyHandlers.ofInputStream());
       try (var in = response.body()) {
@@ -378,7 +405,8 @@ class RowSemantic {
             .filter(chain->chain.length>0).isEmpty()) throw invalid();
         int status = response.statusCode();
         boolean preliminary=codesEnabled() && request.uri().toString().equals(firstLotUrl);
-        if (preliminary || (codesEnabled() || jointEnabled()) && request.uri().toString().equals(codelistUrl)) {
+        if (jointRequest) jointStatus(status,response.headers());
+        else if (preliminary || (codesEnabled() || jointEnabled()) && request.uri().toString().equals(codelistUrl)) {
           if (!preliminary && status==202) throw invalid();
           exchangeStatus(status,response.headers());
         }
@@ -403,6 +431,7 @@ class RowSemantic {
         },java.util.concurrent.CompletableFuture.delayedExecutor(25,java.util.concurrent.TimeUnit.SECONDS));
         try {
           byte[] bytes = in.readNBytes(MAX_BYTES+1);
+          if (jointRequest && bytes.length==0) throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
           var reply=bytes.length==0 && request.method().equals("POST") ? JSON.createObjectNode() : parse(bytes);
           if (missingTerm) {
             if (!TERM_NOT_IN_RELEASE.equals(reply.path("code").textValue()))
@@ -417,7 +446,10 @@ class RowSemantic {
     } catch (InterruptedException stopped) {
       Thread.currentThread().interrupt();
       throw invalid();
-    } catch (IOException | IllegalArgumentException malformed) { throw invalid(); }
+    } catch (IOException | IllegalArgumentException malformed) {
+      if (jointRequest) throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
+      throw invalid();
+    }
   }
 
   // Only a symbolic error code crosses the boundary. An empty, stalled or malformed

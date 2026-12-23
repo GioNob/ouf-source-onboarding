@@ -84,9 +84,27 @@ final class RowSchema {
   private RowSchema(RowSchema envelope) { root=envelope.root; joint=true; }
 
   void proposal(JsonNode proposal) {
-    var properties=root.requiredAt("/$defs/rule/properties");
-    for (String key:List.of("field","dependsOn","target","routes","combination","validity"))
-      check(properties.required(key),proposal.required(key),"$");
+    RowJson.require(proposal.isObject() && proposal.size()==7 &&
+        CodelistCsvV2.PROPOSAL.equals(proposal.path("contract").textValue()),"CODELIST_PIN");
+    for (String key:List.of("field","target","validity","labelPolicy")) part(key,proposal.required(key));
+    check(root.requiredAt("/$defs/combination/properties/ignoreEmpty"),proposal.required("ignoreEmpty"),"$");
+    var fields=proposal.required("fields");
+    RowJson.require(fields.isArray() && fields.size()<=32 && proposal.get("field").equals(fields.at("/0/field")),"INPUT_DEPENDENCY");
+    for (var field:fields) {
+      RowJson.require(field.isObject() && field.size()==2,"INPUT_DEPENDENCY");
+      part("field",field.required("field"));
+      check(root.requiredAt("/$defs/route/oneOf/0/properties/placeholders"),field.required("placeholders"),"$");
+    }
+  }
+
+  // The model references the evidence. Only the executable mapping carries the THS decision.
+  JsonNode descriptor(JsonNode value) {
+    String extra=this==CodesV2.MODEL?"evidenceRef":"approval";
+    if (!value.isObject() || !value.has(extra)) throw new Violation("$.codelist","required");
+    var published=value.<com.fasterxml.jackson.databind.node.ObjectNode>deepCopy();
+    check(root.requiredAt("/$defs/codelist/oneOf/1/properties/"+extra),published.remove(extra),"$.codelist."+extra);
+    CodesV2.V2.part("published",published);
+    return published;
   }
   private static final Map<String,Pattern> PATTERNS = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -158,7 +176,7 @@ final class RowSchema {
 
   private void check(JsonNode s, JsonNode v, String path) {
     if (joint && "#/$defs/codelist".equals(s.path("$ref").textValue())) {
-      CodesV2.V2.part("published",v);
+      descriptor(v);
       return;
     }
     if (s.isBoolean() && !s.booleanValue()) throw new Violation(path, "additionalProperties");

@@ -164,6 +164,13 @@ class CodelistExchangeTest {
     assertEquals(body("VERIFY","request").get("evidence"),evidence);
   }
 
+  @Test void installedV1PreflightIsStillValidWithAdmissionDisabled() {
+    var worker=new RowCsvExecution(null,null,Optional.empty(),null,null,null,null,null,null);
+    var check=body("CHECK_I","request");
+    var facts=body("PREFLIGHT","request");
+    org.springframework.test.util.ReflectionTestUtils.invokeMethod(worker,"verifyPreflight",check,facts);
+  }
+
   @Test void csvCheckRecomputesBothBindingsAndPreflight() {
     var check=body("CHECK_I","request");
     var expected=body("PREFLIGHT","request");

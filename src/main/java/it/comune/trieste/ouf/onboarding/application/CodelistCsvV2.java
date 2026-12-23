@@ -10,7 +10,6 @@ import java.nio.charset.StandardCharsets;
 /** CSV only. The pin owns the clock, Semantic owns index selection and resolution. */
 final class CodelistCsvV2 {
   static final String PROPOSAL="ouf.codelist.proposal.v2", PUBLISHED="ouf.codelist.rule.v2";
-  private static final List<String> INPUTS=List.of("field","dependsOn","target","routes","combination","validity");
   private static final int MAX_ROWS=10000, MAX_DISTINCT=8192, MAX_EVIDENCE_BYTES=16*1024*1024;
 
   static ObjectNode selection(JsonNode args,boolean enabled) {
@@ -31,11 +30,15 @@ final class CodelistCsvV2 {
     require(!rule.has("identityPolicy"),"CODELIST_AUTHORITY");
   }
 
-  static ObjectNode proposal(JsonNode rule) {
-    identity(rule);
-    var p=JSON.createObjectNode().put("contract",PROPOSAL);
-    for (String key:INPUTS) p.set(key,rule.required(key));
-    return p;
+  // Local revision metadata only. Semantic may use fewer fields than the sender proposed.
+  static ObjectNode proposals(JsonNode basis) {
+    var saved=JSON.createObjectNode();
+    for (var leaf:basis.at("/plan/leaves")) if (leaf.has("codelist")) {
+      var entry=saved.putObject(leaf.required("field").asText());
+      entry.set("proposal",leaf.required("codelist").deepCopy());
+      entry.set("dependsOn",leaf.required("dependsOn").deepCopy());
+    }
+    return saved;
   }
 
   static CodelistPractice.Abstention pending(JsonNode p,String reason) {
@@ -61,23 +64,71 @@ final class CodelistCsvV2 {
       throw pending(validity,"DATE_CONFIRMATION_REQUIRED");
   }
 
-  private static Set<String> fields(JsonNode p) {
-    var names=new LinkedHashSet<String>();
-    for (var route:p.required("routes")) names.add(route.required("field").asText());
-    String primary=p.required("field").asText();
-    var optional=RowModel.strings(p.at("/combination/ignoreEmpty"));
-    require(names.contains(primary) && names.containsAll(optional) && !optional.contains(primary),"INPUT_DEPENDENCY");
+  private static Set<String> inputs(JsonNode p) {
+    RowSchema.CodesV2.V2.proposal(p);
+    var names=new LinkedHashSet<>(RowModel.index(p.get("fields"),"field").keySet());
+    var optional=RowModel.strings(p.get("ignoreEmpty"));
+    require(names.containsAll(optional) && !optional.contains(p.get("field").asText()),"INPUT_DEPENDENCY");
     var date=p.at("/validity/field");
     if (date.isTextual()) require(names.add(date.asText()),"INPUT_DEPENDENCY");
-    var deps=RowModel.strings(p.required("dependsOn"));
-    require(names.size()==deps.size()+1 && !deps.contains(primary) && names.containsAll(deps),"INPUT_DEPENDENCY");
     return names;
+  }
+
+  private static void dependencies(JsonNode rule) {
+    var names=new HashSet<String>();
+    for (var route:rule.required("routes")) names.add(route.required("field").asText());
+    require(names.remove(rule.required("field").asText())
+        && names.containsAll(RowModel.strings(rule.at("/combination/ignoreEmpty"))),"INPUT_DEPENDENCY");
+    var date=rule.at("/validity/field");
+    if (date.isTextual()) require(!date.equals(rule.get("field")) && names.add(date.asText()),"INPUT_DEPENDENCY");
+    require(names.equals(RowModel.strings(rule.required("dependsOn"))) && names.size()==rule.get("dependsOn").size(),
+        "INPUT_DEPENDENCY");
+  }
+
+  static void descendant(JsonNode p,JsonNode rule) {
+    identity(rule);
+    inputs(p);
+    dependencies(rule);
+    var target=p.required("target").<ObjectNode>deepCopy();
+    target.set("schemeIri",rule.requiredAt("/target/schemeIri"));
+    require(p.get("field").equals(rule.get("field")) && target.equals(rule.get("target"))
+        && p.get("validity").equals(rule.get("validity"))
+        && RowModel.strings(p.get("ignoreEmpty")).containsAll(RowModel.strings(rule.at("/combination/ignoreEmpty"))),
+        "CODELIST_PIN");
+    var fields=RowModel.index(p.get("fields"),"field");
+    for (var route:rule.required("routes")) {
+      var field=fields.get(route.required("field").asText());
+      require(field!=null && field.get("placeholders").equals(route.get("placeholders"))
+          && (!"LABEL".equals(route.path("criterion").textValue()) || p.get("labelPolicy").equals(route.get("labelPolicy"))),
+          "CODELIST_PIN");
+    }
+  }
+
+  // The compact release has no vocabulary list. Resolve the selected scheme against that exact release.
+  static void admitted(JsonNode pin,JsonNode rule,RowSemantic semantic,Runnable authority) {
+    require(pin.requiredAt("/catalog/publicationSetId").equals(rule.get("publicationSetId"))
+        && pin.required("generation").equals(rule.get("generation")),"CODELIST_PIN");
+    var request=JSON.createObjectNode();
+    request.set("catalog",pin.get("catalog"));
+    request.set("generation",pin.get("generation"));
+    var scheme=rule.requiredAt("/target/schemeIri");
+    request.putArray("terms").add(scheme);
+    authority.run();
+    var reply=semantic.terms(pin.required("tenant").asText(),request);
+    authority.run();
+    var term=reply.at("/terms/0");
+    require(reply.size()==3 && pin.get("catalog").equals(reply.get("catalog"))
+        && pin.get("generation").equals(reply.get("generation")) && reply.path("terms").isArray()
+        && reply.get("terms").size()==1 && term.size()==5 && scheme.equals(term.get("semanticId"))
+        && "VOCABULARY".equals(term.path("artifactType").textValue()) && rule.get("revisionId").equals(term.get("revisionId"))
+        && rule.get("publicationSetId").equals(term.get("publicationSetId"))
+        && term.path("semanticVersion").isTextual() && !term.get("semanticVersion").asText().isBlank(),"CODELIST_PIN");
   }
 
   static ObjectNode collect(ObjectNode context,JsonNode p,JsonNode columns,long rows) {
     if (rows>MAX_ROWS) throw pending(p,"ROW_LIMIT");
     require(rows>0,"CODELIST_COVERAGE");
-    var names=fields(p);
+    var names=inputs(p);
     for (String name:names) require(columns.path(name).isArray() && columns.get(name).size()==rows,"CODELIST_COVERAGE");
     var evidence=JSON.createObjectNode();
     evidence.set("context",context);
@@ -136,17 +187,48 @@ final class CodelistCsvV2 {
     require(items.size()==counts.at("/distinct/total").longValue() && total==counts.at("/rows/total").longValue(),"CODELIST_COVERAGE");
     if ("INCOMPATIBLE".equals(counts.path("status").asText())) {
       require(published==null,"CODELIST_ABSTENTION");
-      throw new CodelistPractice.Abstention(counts);
+      return;
     }
     require(published!=null,"CODELIST_PIN");
     RowSchema.CodesV2.V2.part("published",published);
     var rule=published.get("rule");
-    require(p.equals(proposal(rule)) && hash(rule).equals(published.get("ruleHash").asText())
+    descendant(p,rule);
+    require(hash(rule).equals(published.get("ruleHash").asText())
         && hash(receipt).equals(published.at("/verification/receiptHash").asText())
         && receipt.get("assessmentRef").equals(published.at("/verification/assessmentRef"))
         && receipt.get("ruleHash").equals(published.get("ruleHash"))
         && receipt.get("generation").equals(rule.get("generation"))
         && receipt.get("indexHash").equals(rule.get("indexHash")),"CODELIST_PIN");
+  }
+
+  static void response(JsonNode proposal,JsonNode evidence,JsonNode reply) {
+    CodelistProfiles.requireVersion(reply,V2);
+    var message=reply.required("summary");
+    require("ouf.codelist.summary.v2".equals(message.path("contract").textValue())
+        && (!message.has("field") || proposal.get("field").equals(message.get("field"))),"CODELIST_ABSTENTION");
+    var published=reply.get("published");
+    var receipt=reply.get("receipt");
+    require(reply.size()==2+(published==null?0:1)+(receipt==null?0:1),"CODELIST_PIN");
+    if (receipt!=null) {
+      validate(proposal,evidence,receipt,published);
+      for (String key:List.of("rows","distinct"))
+        require(receipt.get(key).equals(message.get(key)),"CODELIST_COVERAGE");
+    }
+    if (published!=null) {
+      require(receipt!=null && receipt.get("status").equals(message.get("status")) && !message.has("reason"),"CODELIST_PIN");
+      return;
+    }
+    var reason=message.path("reason").asText("");
+    require("ABSTAINED".equals(message.path("status").textValue()) && reason.matches("[A-Z][A-Z0-9_]{0,63}"),
+        "CODELIST_ABSTENTION");
+    // Never echo free text, unknown keys or the peer's copy of a field name.
+    String code=switch(reason) {
+      case "INCOMPATIBLE","AMBIGUOUS_SCHEME","INSUFFICIENT_SUPPORT","DIVERGENT_IRIS","LIMIT" -> reason;
+      default -> "CODELIST_ABSTENTION";
+    };
+    var safe=pending(proposal,code).summary.put("status","ABSTAINED");
+    if (receipt!=null) for (String key:List.of("rows","distinct")) safe.set(key,receipt.required(key));
+    throw new CodelistPractice.Abstention(safe);
   }
 
   static ObjectNode descriptor(JsonNode rule) {
@@ -164,10 +246,10 @@ final class CodelistCsvV2 {
 
   static void binding(JsonNode leaf,JsonNode map,JsonNode publication) {
     var c=leaf.required("codelist");
-    RowSchema.CodesV2.V2.part("published",c);
+    (c.has("approval")?RowSchema.CodesV2.BUNDLE:RowSchema.CodesV2.MODEL).descriptor(c);
     var rule=c.get("rule");
     identity(rule);
-    fields(rule);
+    dependencies(rule);
     require(hash(rule).equals(c.get("ruleHash").textValue()) && descriptor(rule).equals(map)
         && publication.equals(rule.get("publicationSetId")) && rule.get("valueMapRef").equals(leaf.get("valueMapRef"))
         && "VALUE_MAP_V2".equals(leaf.path("reader").asText()),"CODELIST_PIN");
@@ -176,7 +258,8 @@ final class CodelistCsvV2 {
 
   private static void target(JsonNode leaf,JsonNode rule) {
     require("INCLUDE".equals(leaf.path("action").asText()) && "CONCEPT".equals(leaf.at("/target/role").asText())
-        && rule.required("field").equals(leaf.get("field")) && rule.required("dependsOn").equals(leaf.get("dependsOn"))
+        && rule.required("field").equals(leaf.get("field"))
+        && (!rule.has("dependsOn") || rule.get("dependsOn").equals(leaf.get("dependsOn")))
         && rule.at("/target/propertyIri").equals(leaf.at("/target/propertyIri"))
         && rule.at("/target/node").equals(leaf.at("/target/node")),"CODELIST_PIN");
   }
@@ -202,13 +285,12 @@ final class CodelistCsvV2 {
     for (var item:leaves.values()) if (item.has("codelist")) {
       var leaf=(ObjectNode)item;
       var p=leaf.required("codelist");
-      require(p.size()==INPUTS.size()+1 && !leaf.has("valueMapRef") && !leaf.has("constructor")
+      require(!leaf.has("valueMapRef") && !leaf.has("constructor")
           && !leaf.has("nativeList") && !leaf.has("transformations") && "VALUE_MAP_V2".equals(leaf.path("reader").asText()),
           "CODELIST_PIN");
       target(leaf,p);
-      if (p.path("routes").size()>32 || p.path("dependsOn").size()>32) throw pending(p,"FIELD_LIMIT");
-      RowSchema.CodesV2.V2.proposal(p);
-      for (String name:fields(p))
+      if (p.path("fields").size()>32) throw pending(p,"FIELD_LIMIT");
+      for (String name:inputs(p))
         require(leaves.containsKey(name) && "INCLUDE".equals(leaves.get(name).path("action").asText()),"INPUT_DEPENDENCY");
       var validity=p.get("validity");
       var period=CodelistIndexV2.readPeriod(validity);
@@ -245,16 +327,18 @@ final class CodelistCsvV2 {
       authority.run();
       var reply=semantic.codelistCsv(tenant,request,authority);
       authority.run();
-      CodelistProfiles.requireVersion(reply,V2);
-      var receipt=reply.required("receipt");
-      var published=reply.get("published");
-      require(reply.size()==(published==null?2:3),"CODELIST_PIN");
-      try { validate(p,evidence,receipt,published); }
+      try { response(p,evidence,reply); }
       catch (CodelistPractice.Abstention refusal) {
         checkpoint.advance(evidence,digest,checkpoint.offset(),"ABSTAINED");
         throw refusal;
       }
-      var map=descriptor(published.get("rule"));
+      var receipt=reply.required("receipt");
+      ObjectNode published=reply.required("published").deepCopy();
+      var rule=published.required("rule");
+      admitted(pin,rule,semantic,authority);
+      var map=descriptor(rule);
+      published.set("evidenceRef",receipt.required("evidenceRef"));
+      leaf.set("dependsOn",rule.required("dependsOn"));
       leaf.set("codelist",published);
       leaf.set("valueMapRef",map.get("valueMapRef"));
       binding(leaf,map,basis.at("/catalog/publicationSetId"));

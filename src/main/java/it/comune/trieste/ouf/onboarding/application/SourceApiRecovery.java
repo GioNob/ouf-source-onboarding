@@ -192,6 +192,7 @@ public class SourceApiRecovery {
       var rows=db.sql("select * from "+TABLE+" where (binding_ref=:b or (:enabled and binding_ref=:typed and not paused)) "+
           "and tenant_id=:t and retry_at<=clock_timestamp() "+
           "and (:joint or not exists(select from ouf_onboarding.csv_practice p where p.codelist_selection is not null "+
+          "and not exists(select from ouf_onboarding.csv_codelist_revocation where practice_id=p.practice_id) "+
           "and p.practice_id::text=split_part(resource_key,':',1))) "+
           "order by retry_at,incident_id limit 1 for update skip locked")
           .param("enabled",typedEnabled).param("joint",jointEnabled).param("typed",TYPED).param("b",CSV).param("t",tenant).query().listOfRows();
@@ -281,6 +282,11 @@ public class SourceApiRecovery {
     T result;
     try { result=call.get(); }
     catch (SourceApiFetchPort.Failure failure) {
+      // A refused verification ends this request, not the shared dependency for every future pin.
+      if (binding.startsWith("codelist-v2:") && RowRetry.definitive(failure)) {
+        tx.executeWithoutResult(status->finish(lease,null,null,false));
+        throw failure;
+      }
       if (probed(binding) && !failure.transientFailure()) {
         blockRead(lease);
         throw failure;

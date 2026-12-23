@@ -339,7 +339,8 @@ final class RowCsvExecution {
     var rows=db.sql("""
         with pending as (
           select x.practice_id from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
-          where p.tenant_id=:t and (:joint or p.codelist_selection is null) and (:typed or not exists
+          where p.tenant_id=:t and (:joint or x.phase not in (:renewable) or p.codelist_selection is null
+              or exists(select from ouf_onboarding.csv_codelist_revocation where practice_id=p.practice_id)) and (:typed or not exists
               (select from ouf_onboarding.csv_reader_proofs rp where rp.practice_id=p.practice_id))
             and incident is null and (phase in (:workers) or phase in ('INSTALLED','EXECUTING') and
               (reissue is not null or proof_generation=0 and started_at+interval '24 hours'<=clock_timestamp()
@@ -358,7 +359,7 @@ final class RowCsvExecution {
         from pending k,ouf_onboarding.csv_practice p where k.practice_id=x.practice_id and p.practice_id=k.practice_id
         returning x.*,p.source_id,p.staging_ref,p.tenant_id
         """).param("t",tenant).param("typed",practice!=null && practice.typedEnabled()).param("joint",jointEnabled)
-        .param("workers",RowCsvFlow.workers()).query().listOfRows();
+        .param("renewable",RENEWABLE).param("workers",RowCsvFlow.workers()).query().listOfRows();
     if(rows.isEmpty()) return;
     var r=rows.getFirst();
     var w=new Work((UUID)r.get("practice_id"),(UUID)r.get("publication_id"),(UUID)r.get("fence"),
@@ -367,10 +368,12 @@ final class RowCsvExecution {
       process(w);
     } catch(RuntimeException failure) {
       String closed=closure(w.id);
-      if(closed==null && (RowRetry.definitive(failure) || failure instanceof IllegalArgumentException
-          && w.row.get("facts")!=null && CodelistProfiles.joint(doc(w.row,"facts"))))
+      if(closed==null && RowRetry.definitive(failure)) {
         closed=Set.of("CONTENT_CHANGED","VETO_CONFIRMED","VOCABULARY","SUPERSEDED","DUPLICATE","CSV_INCOMPATIBLE")
             .contains(failure.getMessage())?failure.getMessage():"INVALID";
+        if (failure instanceof SourceApiFetchPort.Failure && CodelistProfiles.joint(doc(w.row,"facts")))
+          closed="CSV_INCOMPATIBLE";
+      }
       // Only failures of this phase: the total of past passes would turn a first wait into the longest one.
       long wait=RowRetry.seconds((int)w.row.get("failures"),failure);
       int settled=db.sql("""
@@ -519,7 +522,6 @@ final class RowCsvExecution {
 
   private void verifyPreflight(ObjectNode candidate,ObjectNode facts) {
     var mapping=candidate.required("mapping");
-    enabled(mapping);
     CodelistProfiles.checkCandidate(candidate,false);
     profileFields(facts,P_FIELDS,CodelistProfiles.profile(mapping));
     require(hash(candidate).equals(text(facts,"candidateHash")) && hash(candidate.required("evidence")).equals(text(facts,"evidenceHash"))
@@ -626,7 +628,10 @@ final class RowCsvExecution {
     try {
       CsvExecutionAccess.verifyCandidate(candidate,p,(String)w.row.get("staging_ref"));
       RowRetry.same(RowCsv.freeze(candidate.at("/evidence/model"),raw).asset().equals(candidate.get("asset")),"CONTENT_CHANGED");
-    } catch(IllegalArgumentException | SecurityException invalid) { throw new RowRetry.Definitive("CONTENT_CHANGED"); }
+    } catch(IllegalArgumentException | SecurityException invalid) {
+      if (invalid instanceof IllegalArgumentException && CodelistProfiles.joint(p)) throw invalid;
+      throw new RowRetry.Definitive("CONTENT_CHANGED");
+    }
     if(expired(w.row)) {
       var until=profile.policyUntil();
       for(String client:List.of(reader,udp)) {
@@ -719,8 +724,9 @@ final class RowCsvExecution {
       var proof=transport.csvCall(tenant,w.source,"ONBOARDING",to,"CHECK",candidate,()->current(w));
       CodelistProfiles.expect(proof,CodelistProfiles.selected(p));
       require(to.equals(text(proof,"consumer")) && proof.path("compatible").isBoolean(),"CSV_CHECK");
-      RowRetry.same(proof.get("compatible").booleanValue(),"CSV_INCOMPATIBLE");
-      if (CodelistProfiles.joint(p)) {
+      boolean joint=CodelistProfiles.joint(p);
+      if (!joint) RowRetry.same(proof.get("compatible").booleanValue(),"CSV_INCOMPATIBLE");
+      if (joint) {
         require(proof.size()==8 && instant(proof,"expiresAt").isAfter(Instant.now()),"CSV_CHECK");
         for (String key:List.of("configurationHash","configRevision","bundleHash"))
           require(candidate.required("mapping").required(key).equals(proof.get(key)),"CSV_CHECK");
@@ -728,6 +734,7 @@ final class RowCsvExecution {
       if("INGESTION_RUNTIME".equals(to)) require(("ingestion:"+hash(candidate).substring(7)).equals(text(proof,"attestationRef"))
           && p.get("attestationExpiresAt").equals(proof.get("expiresAt")),"CSV_CHECK");
       else uuid(text(proof,"attestationRef"));
+      if (joint) RowRetry.same(proof.get("compatible").booleanValue(),"CSV_INCOMPATIBLE");
       proofs.add(proof);
     }
     RowGateway.verify(proofs,candidate.get("mapping"));
@@ -788,7 +795,10 @@ final class RowCsvExecution {
       var raw=storage.getObject().get(approved.staging());
       ObjectNode candidate;
       try { candidate=compile(approved,raw); }
-      catch(IllegalArgumentException invalid) { throw new RowRetry.Definitive(invalid.getMessage()); }
+      catch(IllegalArgumentException invalid) {
+        if (CodelistProfiles.joint(pin)) throw invalid;
+        throw new RowRetry.Definitive(invalid.getMessage());
+      }
       catch(DomainFailure invalid) {
         if(!RuntimePublicationEnvelope.TOO_LARGE.equals(invalid.code())) throw invalid;
         throw new RowRetry.Definitive(invalid.code());
@@ -817,7 +827,7 @@ final class RowCsvExecution {
     var p=doc(w.row,"facts");
     if (CodelistProfiles.joint(p) || CodelistProfiles.V2.equals(CodelistProfiles.profile(candidate.get("mapping"))))
       verifyPreflight(candidate,p);
-    else if (Set.of("PREFLIGHT","CHECKING").contains(w.phase) || w.row.get("reissue")!=null)
+    if (RENEWABLE.contains(w.phase))
       enabled(candidate.get("mapping"));
     RowRetry.same(hash(candidate).equals(text(p,"candidateHash")),"CSV_DRIFT");
     if(!RENEWABLE.contains(w.phase) && (w.row.get("reissue")!=null || !"PROMOTING".equals(w.phase) && expired(w.row))) {
@@ -1047,8 +1057,13 @@ final class RowCsvExecution {
         && expired(row)) throw pending();
     try { return observeAll(source,row,request,roles,null); }
     catch(RowRetry.Definitive conflict) {
-      veto(practice);
+      boolean refused=CodelistProfiles.joint(doc(row,"facts"))
+          && Set.of("SOURCE_REQUEST_INVALID","SOURCE_REQUEST_REJECTED","CSV_INCOMPATIBLE").contains(conflict.getMessage());
+      veto(practice,refused?"CSV_INCOMPATIBLE":"INVALID");
       throw new SecurityException();
+    } catch(IllegalArgumentException unusable) {
+      if (!CodelistProfiles.joint(doc(row,"facts"))) throw unusable;
+      throw pending(60);
     } catch(SecurityException denied) {
       var until=validity(row);
       requireActive(source);
@@ -1085,7 +1100,6 @@ final class RowCsvExecution {
       if(RowRetry.definitive(failure)) throw new RowRetry.Definitive(failure.code());
       throw pending(failure.retryAfter()==null?5:failure.retryAfter().toSeconds());
     } catch(IllegalArgumentException unusable) {
-      if (CodelistProfiles.joint(p)) throw new RowRetry.Definitive("CSV_INCOMPATIBLE");
       throw pending(60);
     }
     var ingestion=registry.csvRead(tenant,source,ref,reader);
@@ -1241,9 +1255,9 @@ final class RowCsvExecution {
         .query(Boolean.class).single()) throw new SecurityException();
   }
 
-  private void veto(UUID practice) {
-    db.sql("update ouf_onboarding.csv_execution set incident='INVALID' where practice_id=:p and incident is null")
-        .param("p",practice).update();
+  private void veto(UUID practice,String reason) {
+    db.sql("update ouf_onboarding.csv_execution set incident=:reason where practice_id=:p and incident is null")
+        .param("reason",reason).param("p",practice).update();
   }
 
   RowExchange.RejectedOutcome rejectOutcome(JsonNode lot,String code) {

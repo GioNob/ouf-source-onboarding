@@ -8,6 +8,37 @@ import java.util.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 class RowCsvExecutionTest {
+  @Test void jointWaitNeverBecomesAVetoOnRereadOrRouteChange() {
+    var db=org.mockito.Mockito.mock(org.springframework.jdbc.core.simple.JdbcClient.class);
+    var stmt=org.mockito.Mockito.mock(org.springframework.jdbc.core.simple.JdbcClient.StatementSpec.class,
+        org.mockito.Mockito.RETURNS_SELF);
+    org.mockito.Mockito.when(db.sql(org.mockito.Mockito.anyString())).thenReturn(stmt);
+    var result=org.mockito.Mockito.mock(org.springframework.jdbc.core.simple.JdbcClient.ResultQuerySpec.class);
+    org.mockito.Mockito.when(stmt.query()).thenReturn(result);
+    var facts=JSON.createObjectNode();
+    facts.putArray("extensions").add(CodelistProfiles.V2);
+    var row=Map.<String,Object>of("practice_id",UUID.randomUUID(),"publication_id",UUID.randomUUID(),
+        "fence",UUID.randomUUID(),"source_id","s","phase","CHECKING","attempts",128,"failures",128,"facts",canonical(facts));
+    org.mockito.Mockito.when(result.listOfRows()).thenReturn(List.of(row));
+    var closed=org.mockito.Mockito.mock(org.springframework.jdbc.core.simple.JdbcClient.MappedQuerySpec.class);
+    org.mockito.Mockito.doReturn(closed).when(stmt).query(org.mockito.Mockito.any(org.springframework.jdbc.core.RowMapper.class));
+    org.mockito.Mockito.when(closed.optional()).thenReturn(Optional.of(Optional.empty()));
+    var practice=org.mockito.Mockito.mock(RowCsvPractice.class);
+    org.mockito.Mockito.doThrow(new IllegalArgumentException("CSV_ROUTES"),new IllegalArgumentException("CSV_CHECK"),
+        new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null),
+        new RowRetry.Definitive("CSV_INCOMPATIBLE")).when(practice).approved("t",(UUID)row.get("practice_id"),"s",false);
+    var worker=new RowCsvExecution(db,null,Optional.of(org.mockito.Mockito.mock(RowControlGateway.class)),null,null,null,
+        org.mockito.Mockito.mock(it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry.class),null,null);
+    org.springframework.test.util.ReflectionTestUtils.setField(worker,"tenant","t");
+    org.springframework.test.util.ReflectionTestUtils.setField(worker,"practice",practice);
+    worker.resume();
+    worker.resume();
+    worker.resume();
+    worker.resume();
+    org.mockito.Mockito.verify(stmt,org.mockito.Mockito.times(2)).param("closed",null,java.sql.Types.VARCHAR);
+    org.mockito.Mockito.verify(stmt,org.mockito.Mockito.times(2)).param("closed","CSV_INCOMPATIBLE",java.sql.Types.VARCHAR);
+  }
+
   @Test void thsRequiresExplicitConsentIndependentOfChallenge() throws Exception {
     var now=java.time.Instant.parse("2026-01-15T10:00:00Z");
     var body=JSON.createObjectNode().put("configurationHash","hash").put("expectedVersion",1);

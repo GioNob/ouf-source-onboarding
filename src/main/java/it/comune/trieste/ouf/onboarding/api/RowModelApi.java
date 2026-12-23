@@ -371,12 +371,7 @@ public class RowModelApi {
     var scope=callbackScope(args,"practiceRef","analysisId","model","manifest","expectedVersion","generation");
     if (csv!=null && csv.contains(scope.practiceRef())) {
       privateHeaders(request);
-      var response=receipt(csv.attest(()->csvActor(request,RowModelService.ATTEST),scope,integer(args,"expectedVersion",-1),args));
-      if ("ouf.codelist.v2".equals(args.at("/extensions/0").textValue())) {
-        response=new java.util.LinkedHashMap<>(response);
-        response.put("extensions",args.get("extensions"));
-      }
-      return ok(response);
+      return ok(receipt(csv.attest(()->csvActor(request,RowModelService.ATTEST),scope,integer(args,"expectedVersion",-1),args)));
     }
     if (args.has("batchId") || args.has("expectedRevision"))
       throw new IllegalArgumentException(readerProofs && !(args.hasNonNull("batchId") && args.hasNonNull("expectedRevision"))

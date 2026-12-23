@@ -57,6 +57,7 @@ class RowModelPostgresTest {
     var r=v.withObject("/receipt").put("practiceRef",id.toString());
     var candidate=v.withObject("/published");
     candidate.withObject("/verification").put("receiptHash",hash(r));
+    candidate.set("evidenceRef",r.get("evidenceRef"));
     var model=JSON.createObjectNode();
     for (String key:List.of("tenant","analysisId","revision")) model.set(key,r.get(key));
     var leaf=model.putObject("plan").putArray("leaves").addObject();
