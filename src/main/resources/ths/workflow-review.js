@@ -480,7 +480,558 @@
     } catch { suspend('refused'); }
   }
 
+  // One journal per challenge. Keep the immutable request separate from later edits.
+  const meaningSlot=id=>'ouf-csv-meanings-v1:'+id;
+  const meaningTemporary=({status})=>status===408 || status===429 || status>=500 && status<600;
+  const meaningInvalid=({status})=>[400,413,422].includes(status);
+  const meaningDenied='Non hai più l’autorizzazione per modificare questa pratica.';
+  function meaningClosed(card) {
+    const states=[card?.status,card?.onboardingState];
+    if (states.some(s=>['CANCELLED','CANCELED','REVOKED'].includes(s))) return 'La pratica è stata annullata o revocata.';
+    if (states.some(s=>['CONFIRMED','APPROVED','ACTIVE','REJECTED','CHANGES_REQUESTED'].includes(s))) return 'È già stata presa una decisione sulla pratica.';
+  }
+  let meaningTimer, restoringMeanings=false;
+  function meaningStatus(item,text,error=false) {
+    status(text,error);
+    if (item?.article.meanings) item.article.meanings.message.textContent=text;
+  }
+  function meaningJob(item) {
+    return item.job ??= {id:item.card.challenge_id,actor:item.actor,attempts:0,due:0,edits:{}};
+  }
+  function forgetMeaning(id) {
+    try { sessionStorage.removeItem(meaningSlot(id)); } catch { /* Storage is optional. */ }
+  }
+  function persistMeaning(job) {
+    try { sessionStorage.setItem(meaningSlot(job.id),JSON.stringify(job)); }
+    catch { forgetMeaning(job.id); }
+  }
+  function stopMeaning(item,job,reason=meaningDenied) {
+    clearTimeout(meaningTimer);
+    forgetMeaning(job.id);
+    restoringMeanings=false;
+    if (item) item.stale=true;
+    controls();
+    meaningStatus(item,reason,true);
+  }
+  function scheduleMeaning(item,job,due) {
+    clearTimeout(meaningTimer);
+    job.due=due;
+    if (item) item.editing=true;
+    controls();
+    persistMeaning(job);
+    meaningTimer=setTimeout(()=>runMeaning(item,job),Math.min(2147483647,Math.max(0,due-Date.now())));
+  }
+  function waitMeaning(item,job,response) {
+    const after=response?.headers?.get('Retry-After');
+    const retry=/^\d+$/.test(after) ? Number(after)*1000 : (Date.parse(after)-Date.now() || 0);
+    const delay=[5,15,60,300,900][Math.min(4,Math.max(0,job.attempts-1))]*1000;
+    meaningStatus(item,response?.status===202?'Sto controllando le tue scelte':'Controllo in attesa. Riprenderò automaticamente.');
+    scheduleMeaning(item,job,Date.now()+Math.max(retry,Math.ceil(delay*(1+Math.random()*.2))));
+  }
+  // A missing or unreadable reply cannot establish the outcome of a command.
+  async function meaningRequest(item,job,path,options) {
+    const response=await ThsSession.fetch(path,{...options,credentials:'same-origin'});
+    if (response.status===403) return stopMeaning(item,job);
+    if (meaningTemporary(response)) return waitMeaning(item,job,response);
+    let data;
+    try { data=await response.json(); } catch { /* The HTTP status can still identify a content error. */ }
+    if (response.status===401 && data?.code==='THS_SESSION_EXPIRED') {
+      meaningStatus(item,'Accedi di nuovo per riprendere il controllo.');
+      return;
+    }
+    if (options.method && meaningInvalid(response)) return {response,data:data || {}};
+    if (!data || typeof data!=='object') return waitMeaning(item,job,response);
+    const closed=meaningClosed(data.card || data);
+    if (closed) return stopMeaning(item,job,closed);
+    const actor=actorOf(response);
+    if (/^[a-f0-9]{64}$/.test(actor)) {
+      if (actor!==job.actor) return stopMeaning(item,job);
+    } else if (!options.method && response.ok) return waitMeaning(item,job,response);
+    return {response,data};
+  }
+  function rememberMeaning(job,row) {
+    const {column,choice,base}=row;
+    job.edits[column.ordinal]=row.pending || {base,choice,key:column.use==='KEY'?column.options[0]?.optionId:undefined};
+  }
+  function queueMeanings(item,row) {
+    const job=meaningJob(item);
+    if (row) {
+      delete job.rejected;
+      rememberMeaning(job,row);
+      if (item.article.links) {
+        item.article.links.checked=false;
+        item.article.links.disabled=true;
+      }
+    }
+    if (job.body || job.read) {
+      persistMeaning(job);
+      return;
+    }
+    meaningStatus(item,'Sto salvando le tue scelte.');
+    scheduleMeaning(item,job,Date.now()+600);
+  }
+  function meaningBody(item) {
+    const {card,article}=item;
+    const columns=article.meanings.rows.filter(r=>decided(r.choice)).map(r=>({ordinal:r.column.ordinal,...r.choice}));
+    if (!columns.length) return null;
+    return JSON.stringify({contract:'ouf.csv-meaning-selection.v1',configurationHash:card.configuration_hash,
+      expectedVersion:card.lockVersion,commandKey:crypto.randomUUID(),complete:article.meanings.ready(),columns});
+  }
+  function finishMeaning(item,job,text) {
+    restoringMeanings=false;
+    item.editing=false;
+    item.job=null;
+    const view=item.article.meanings;
+    for (const row of view.rows) {
+      if (row.pending || !sameChoice(row.choice,row.base)) rememberMeaning(meaningJob(item),row);
+    }
+    if (item.job) {
+      if (job.rejected) item.job.rejected=job.rejected;
+      persistMeaning(item.job);
+    }
+    if (!item.job || item.job.id!==job.id) forgetMeaning(job.id);
+    meaningStatus(item,text);
+    controls();
+  }
+  function readMeaning(item,id=item.card.challenge_id) {
+    const job=meaningJob(item);
+    job.read=id;
+    item.editing=true;
+    controls();
+    return runMeaning(item,job);
+  }
+  // Final decisions have no command key. Reconcile by reading only.
+  function reconcileMeaningDecision(item,response,id) {
+    const job=meaningJob(item);
+    job.read=uuid.test(id)?id:job.id;
+    job.attempts=1;
+    waitMeaning(item,job,response);
+  }
+  function replaceMeaning(item,job,data) {
+    const {card}=data, id=card.challenge_id;
+    const focus=document.activeElement, offset=focus?.getBoundingClientRect?.().top;
+    const focusedRow=item?.article.meanings.rows.findIndex(r=>r.box.contains(focus));
+    const position=window.scrollY;
+    if (item && id!==job.id) cards.set(id,item);
+    try { render(id,data); }
+    catch (error) {
+      if (id!==job.id) cards.delete(id);
+      throw error;
+    }
+    if (id!==job.id) cards.delete(job.id);
+    const current=cards.get(id);
+    current.actor=job.actor;
+    const view=current.article.meanings;
+    const previous=new Map(item?.flags.map(f=>[f.section+'\n'+f.target,f]) || []);
+    for (const flag of current.flags) {
+      const old=previous.get(flag.section+'\n'+flag.target);
+      if (old) {
+        flag.box.checked=old.box.checked;
+        flag.comment.value=old.comment.value;
+        flag.comment.hidden=!old.box.checked;
+      }
+    }
+    if (item?.consent && current.consent) current.consent.value=item.consent.value;
+    if (id!==job.id) {
+      const url=new URL(location.href);
+      url.searchParams.delete('challenges'); url.searchParams.set('challenge',id);
+      history.replaceState(null,'',url);
+      ids[0]=id;
+    }
+    let changed=false, conflict=false;
+    for (const row of view.rows) {
+      const edit=job.edits[row.column.ordinal];
+      if (!edit || sameChoice(row.base,edit.choice)) continue;
+      const choice=meaningChoice(row.column,edit.choice,row.warning);
+      const lost=!choice || edit.key && edit.key!==row.column.options[0]?.optionId;
+      if (lost || !sameChoice(row.base,edit.base) && row.base) {
+        row.notice=lost?'La proposta è cambiata. Scegli di nuovo.':'Questa colonna è cambiata in un’altra finestra. Controlla la scelta mostrata.';
+        if (!lost) row.pending=edit;
+        conflict=true;
+      } else {
+        row.choice=choice;
+        changed ||= decided(choice);
+      }
+      row.sync?.();
+    }
+    if (job.rejected) view.showConflicts(job.rejected);
+    else view.update();
+    if (focus?.id) {
+      if (focusedRow>=0 && view.rows[focusedRow]) view.build(view.rows[focusedRow]);
+      const target=$(focus.id) || $('column-'+focusedRow);
+      target?.focus({preventScroll:true});
+      if (target && offset!=null) window.scrollBy(0,target.getBoundingClientRect().top-offset);
+      else window.scrollTo(0,position);
+    } else window.scrollTo(0,position);
+    finishMeaning(current,job,!canApprove(current)?'Scheda aggiornata. Controlla lo stato della pratica.':
+      job.rejected?'Controlla le colonne indicate e correggi la scelta.':
+      conflict?'Alcune colonne sono cambiate. Controlla le scelte indicate.':
+      current.article.matchesAccess() && !approvalBlocked(card)?'Scelte verificate. Controllale prima di approvare.':'Scheda aggiornata. Controlla le scelte.');
+    if (!job.rejected && canApprove(current) && (changed || view.ready() && !card.meaningReview.settled)) {
+      if (job.stale || job.receipt) {
+        const retry=meaningJob(current);
+        retry.attempts=job.attempts;
+        if (job.stale===card.lockVersion || job.receipt) return waitMeaning(current,retry);
+      }
+      queueMeanings(current);
+    }
+  }
+  async function runMeaning(item,job) {
+    if (item && (cards.get(job.id)!==item || item.job!==job)) return;
+    if (job.due>Date.now()) return scheduleMeaning(item,job,job.due);
+    let lastResponse;
+    try {
+      if (!uuid.test(job.id) || !/^[a-f0-9]{64}$/.test(job.actor)) throw new Error();
+      if (!item && !job.body) job.read ??= job.id;
+      if (!job.body && !job.read) {
+        if (!canApprove({card:item.card})) job.read=job.id;
+        else {
+          job.body=meaningBody(item);
+          if (!job.body) return finishMeaning(item,job,'Scegli un significato per la colonna.');
+        }
+      }
+      job.attempts++;
+      persistMeaning(job);
+      const command=job.body && JSON.parse(job.body);
+      const signal=AbortSignal.timeout(60000);
+      let auth=item;
+      if (!item || job.read || job.attempts>1) {
+        const id=job.read || job.id;
+        if (!uuid.test(id)) throw new Error();
+        const read=await meaningRequest(item,job,'api/'+id,{signal,cache:'no-store',headers:{Accept:'application/json'}});
+        if (!read) return;
+        const {response,data}=read, fresh=data.card;
+        lastResponse=response;
+        if ([409,412].includes(response.status)) {
+          if (uuid.test(data.replacementChallengeId)) {
+            job.read=data.replacementChallengeId;
+            job.body=null;
+          }
+          return waitMeaning(item,job,response);
+        } else {
+          if (response.status!==200 || fresh.challenge_id!==id) throw new Error();
+          if (!canApprove({card:fresh}) || termVerificationWaiting(fresh)) {
+            if (uuid.test(data.replacementChallengeId)) {
+              job.read=data.replacementChallengeId;
+              job.body=null;
+            }
+            return waitMeaning(item,job,response);
+          }
+          if (!fresh.meaningReview) throw new Error();
+          if (job.read) {
+            const receipt=job.receipt;
+            if (receipt && (fresh.configuration_hash!==receipt.configurationHash || fresh.lockVersion!==receipt.version ||
+                fresh.rowModel.revision!==receipt.revision || fresh.rowModel.result.status!=='PASS')) throw new Error();
+            if (item && JSON.stringify(item.card.rowModel.source.projection.header)!==JSON.stringify(fresh.rowModel.source.projection.header)) throw new Error();
+            return replaceMeaning(item,job,data);
+          }
+          if (fresh.configuration_hash!==command.configurationHash) throw new Error();
+        }
+        auth=data;
+      }
+      if (!auth.csrfHeader || !auth.csrfToken) throw new Error();
+      meaningStatus(item,command.complete?'Sto controllando le tue scelte':'Sto salvando le tue scelte.');
+      const reply=await meaningRequest(item,job,'api/'+job.id+'/meanings',{method:'POST',signal,
+        headers:{'Content-Type':'application/json',[auth.csrfHeader]:auth.csrfToken},body:job.body});
+      if (!reply) return;
+      const {response,data:result}=reply;
+      lastResponse=response;
+      if (response.status===202 && result.state==='VERIFYING' && command.complete) return waitMeaning(item,job,response);
+      const code=result.code || result.detail;
+      if ([409,412].includes(response.status) && (staleError({code}) || ['CSV_REVIEW_STALE','CSV_STALE_VERSION'].includes(code))) {
+        job.stale=command.expectedVersion;
+        job.body=null;
+        job.read=uuid.test(result.replacementChallengeId)?result.replacementChallengeId:job.id;
+        meaningStatus(item,'La scheda è cambiata. Sto ricontrollando le tue scelte.');
+        return waitMeaning(item,job,response);
+      }
+      if (meaningInvalid(response)) {
+        const groups=Array.isArray(result.conflicts)?result.conflicts:[result.ordinals || result.positions || []];
+        job.rejected=groups;
+        if (!item) {
+          if (!auth.card) throw new Error();
+          return replaceMeaning(null,job,auth);
+        }
+        const view=item.article.meanings;
+        const sent=new Map(command.columns.map(({ordinal,...choice})=>[ordinal,choice]));
+        const newer=view.rows.some(r=>decided(r.choice) && !sameChoice(r.choice,sent.get(r.column.ordinal)));
+        view.showConflicts(groups);
+        finishMeaning(item,job,groups.flat().length?'Controlla le colonne indicate e correggi la scelta.':
+          'Il salvataggio non è riuscito. Controlla e correggi le scelte.');
+        if (expired(item.card)) return readMeaning(item);
+        if (newer) {
+          delete meaningJob(item).rejected;
+          queueMeanings(item);
+        }
+        return;
+      }
+      if (response.status!==200 || !Number.isInteger(result.version) || result.version<command.expectedVersion) throw new Error();
+      const sent=new Map(command.columns.map(({ordinal,...choice})=>[ordinal,choice]));
+      const verified=result.state==='IN_REVIEW' && command.complete && uuid.test(result.challengeId) &&
+        Number.isInteger(result.revision) && typeof result.configurationHash==='string';
+      const saved=result.state==='SAVED' && !command.complete && result.confirmed===sent.size &&
+        Array.isArray(result.conflicts) && result.total===auth.card.meaningReview.total;
+      if (!verified && !saved) throw new Error();
+      for (const [ordinal,edit] of Object.entries(job.edits)) {
+        const base=sent.get(Number(ordinal)) || null;
+        if (sameChoice(edit.choice,base)) delete job.edits[ordinal];
+        else edit.base=base;
+      }
+      if (verified) {
+        job.receipt={version:result.version,configurationHash:result.configurationHash,revision:result.revision};
+        job.read=result.challengeId;
+      } else {
+        if (!item) job.read=job.id;
+        else {
+          const {card,article}=item;
+          card.lockVersion=result.version;
+          card.meaningReview.settled=false;
+          const view=article.meanings;
+          for (const row of view.rows) row.base=sent.get(row.column.ordinal) || null;
+          view.showConflicts(result.conflicts);
+          finishMeaning(item,job,result.conflicts.length?'Controlla le colonne con lo stesso significato.':'Le tue scelte sono salvate.');
+          if (expired(card)) return readMeaning(item);
+          if (view.ready() || Object.values(job.edits).some(edit=>decided(edit.choice))) queueMeanings(item);
+          return;
+        }
+      }
+      job.body=null;
+      return runMeaning(item,job);
+    } catch { return waitMeaning(item,job,lastResponse); }
+  }
+
+  const meaningReasons = {
+    PROPERTY_LABEL:'Il titolo richiama il nome di questa informazione.',
+    LINK_LABEL:'Il titolo richiama il collegamento con la riga.',
+    CLASS_LABEL:'Il titolo indica il tipo di elemento descritto.',
+    IDENTIFYING_SUBPROPERTY:'Questa informazione aiuta a distinguere gli elementi.',
+    SOLE_PROPERTY:'È l’unica informazione prevista per questo elemento.',
+    CLASS_NAMED_PROPERTY:'Il nome riprende il tipo di elemento.',
+    GENERIC_NAME:'Può indicare il nome dell’elemento.',
+    GENERIC_IDENTIFIER:'Può indicare il codice dell’elemento.',
+    TYPE_COMPATIBLE:'Il formato dei dati è adatto.',
+    CODE_SHAPE:'I dati hanno la forma di un codice.',
+    TEXT_SHAPE:'I dati hanno la forma di un testo.',
+    ABBREVIATION:'Il titolo sembra abbreviato.'
+  };
+  function meaningText(value) {
+    return typeof value==='string' && !/(?:\b[a-z][\w+.-]*:\S|[A-Z]{2,}_[A-Z_0-9]+|\b[a-f0-9]{32,}\b)/u.test(value) ? value : '';
+  }
+  function explainOption(option,parent) {
+    const path=(option.path || []).map(meaningText).filter(Boolean);
+    if (path.length) element('span',path.join(' → '),parent);
+    const definition=meaningText(option.definition);
+    if (definition) element('span',definition,parent);
+    const reasons=(option.reasons || []).map(code=>Object.hasOwn(meaningReasons,code) ? meaningReasons[code] : '').filter(Boolean);
+    if (reasons.length) element('span',reasons.join(' '),parent);
+    const reader=option.reader?.id || option.reader;
+    const how=option.vocabulary || reader==='VALUE_MAP_V2' ? 'Confronto con un elenco ufficiale.' :
+      reader==='INTEGER_V1' ? 'Lettura come numero intero.' :
+      reader==='DATE_ISO_V1' ? 'Lettura come data di calendario.' : 'Lettura come testo.';
+    element('span',how,parent).className='state';
+  }
+
+  // A partial choice stays local until the person has also decided who may read it.
+  function meaningChoice(column,choice,warning) {
+    if (!choice) return null;
+    const {action,optionId}=choice;
+    if (column.use==='VALUE' && action==='EXCLUDE') return {action,open:false,checked:false};
+    const key=column.use==='KEY';
+    const option=key ? column.options[0] : column.options.find(o=>o.optionId===optionId);
+    if (!option || action!==(key?'KEEP':'SELECT')) return null;
+    if (choice.open && !option.openable) return null;
+    if (choice.open && warning && choice.checked!==true) return null;
+    const open=choice.open===true;
+    return {action,...(key?{}:{optionId}),open,checked:!!(warning && choice.checked && open)};
+  }
+  const decided=choice=>typeof choice?.open==='boolean';
+  const sameChoice=(a,b)=>a?.action===b?.action && a?.optionId===b?.optionId && a?.open===b?.open && a?.checked===b?.checked;
+
+  function meaningView(card,article,flag) {
+    const {columns,total,conflicts}=card.meaningReview, {plan,source}=card.rowModel;
+    if (card.meaningReview.contract!=='ouf.csv-meaning-review.v1' || total!==columns.length || total<1 || total>1024 ||
+        source.projection.header.length!==total || columns.some((c,i)=>c.ordinal!==i || !['VALUE','KEY'].includes(c.use))) {
+      throw new Error('Non è possibile leggere le proposte per tutte le colonne.');
+    }
+    const editable=canApprove({card});
+    element('h2',meaningText(card.reviewSnapshot.file.fileName) || 'Colonne della tabella',article);
+    const summary=element('section','',article);
+    summary.setAttribute('aria-label','Scelte sulle colonne');
+    summary.className='meaning-progress';
+    const progress=element('strong','',summary);
+    progress.setAttribute('role','status');
+    const next=element('button','Vai alla prossima colonna da scegliere',summary);
+    next.type='button';
+    const message=element('p','',summary);
+    element('p','Il file originale resta riservato.',article);
+    element('p','Il file contiene '+source.observed.rowCount+' righe e '+total+' colonne.',article);
+    element('h3','Che cosa rappresenta una riga?',article);
+    element('p',meaningText(plan.grain) || meaningText(termFor(card,plan.roots.record)?.labelIt),article);
+    flag('SEMANTIC','grain',article);
+    for (const [i,group] of plan.groups.entries()) {
+      const prefix=plan.groups.length>1 ? 'Gruppo '+(i+1)+' · ' : '';
+      element('p',prefix+(group.action==='EXCLUDE'?'Righe escluse':'Le righe si distinguono in base a '+group.key.map(meaningText).join(' e ')+'.'),article);
+      flag('IDENTITY',group.id,article);
+    }
+    element('p','Gli avvisi sono indicativi. Anche senza avvisi il file può contenere dati personali o sensibili. In quel caso fermati e usa un file idoneo o il percorso dedicato.',article).className='warnings';
+    if (editable) element('p','Se nessuna proposta è adatta, indica cosa contiene la colonna e premi «Chiedi modifiche all’agente».',article);
+    const list=element('div','',article);
+    const rows=columns.map(column=>{
+      const {ordinal}=column, field=source.projection.header[ordinal];
+      const warning=Object.hasOwn(card.personalWarnings || {},field) && card.personalWarnings[field];
+      const base=meaningChoice(column,column.choice,warning);
+      const box=element('section','',list);
+      box.className='csv-column meaning-column pending-column';
+      const body=element('div','',box);
+      const note=element('div','',box);
+      flag('FIELD',field,note);
+      return {column,field,warning,base,choice:base,box,body};
+    });
+    let cursor=-1;
+    const view=article.meanings={rows,build,message,update,showConflicts,ready:()=>rows.length===total && rows.every(r=>decided(r.choice) && !r.problem && !r.notice)};
+    article.matchesAccess=()=>card.meaningReview.settled===true && card.rowModel.result.status==='PASS' && view.ready() && rows.every(r=>sameChoice(r.choice,r.base));
+    function update() {
+      const count=rows.filter(r=>decided(r.choice) && !r.notice).length;
+      progress.textContent='Hai confermato '+count+(count===1?' colonna':' colonne')+' su '+total+'.';
+      next.disabled=view.ready();
+    }
+    function showConflicts(groups) {
+      const involved=new Map();
+      for (const group of groups) {
+        const positions=Array.isArray(group)?group:[group];
+        const names=positions.slice(0,4).map(n=>n+1).join(', ')+(positions.length>4?'…':'');
+        const problem=positions.length>1 ? 'Le colonne '+names+' usano lo stesso significato. Cambia una scelta o escludi una delle colonne.' :
+          'Controlla il significato e chi può leggere questa colonna.';
+        for (const ordinal of positions) involved.set(ordinal,problem);
+      }
+      for (const row of rows) {
+        row.problem=involved.get(row.column.ordinal) || '';
+        if (row.alert && row.alert.textContent!==(row.notice || row.problem)) row.alert.textContent=row.notice || row.problem;
+      }
+      update();
+    }
+    function build(row) {
+      if (row.sync) return;
+      const {column,warning,box,body}=row, {ordinal,options,use}=column;
+      box.className='csv-column meaning-column';
+      const title=meaningText(column.title) || 'Senza titolo';
+      const heading=element('h4','Colonna '+(ordinal+1)+' di '+total+' — '+title,body);
+      heading.id='column-'+ordinal;
+      heading.tabIndex=-1;
+      box.setAttribute('aria-labelledby',heading.id);
+      row.alert=element('p',row.notice || row.problem,body);
+      row.alert.id='conflict-'+ordinal;
+      row.alert.className='meaning-conflict';
+      row.alert.setAttribute('role','alert');
+      const group=element('fieldset','',body);
+      element('legend','Che cosa contiene questa colonna?',group);
+      group.setAttribute('aria-describedby',row.alert.id);
+      group.disabled=!editable;
+      const key=use==='KEY';
+      if (column.complete===false) element('p','La ricerca non ha potuto esaminare tutti i percorsi disponibili.',group);
+      else if (!options.length) element('p','Non ho trovato un significato verificato per questa colonna.',group);
+      function radio(parent,name,id,text,select,option) {
+        const label=element('label','',parent);
+        const input=element('input','',label);
+        input.type='radio'; input.id=id; input.name=name+'-'+ordinal; input.autocomplete='off';
+        element('strong',text,label);
+        if (option) explainOption(option,label);
+        input.onchange=()=>{ if (input.checked) select(); };
+        return input;
+      }
+      function change(choice) {
+        const item=cards.get(card.challenge_id);
+        if (!item || item.stale || item.card!==card || busy || !canApprove({card})) return;
+        row.notice=row.pending=null;
+        row.choice=meaningChoice(column,choice,warning);
+        row.sync();
+        update();
+        queueMeanings(item,row);
+      }
+      const buttons=options.map((option,i)=>radio(group,'meaning','meaning-'+ordinal+'-'+i,
+        key?'Serve a distinguere le righe':meaningText(option.label) || 'Proposta '+(i+1),
+        ()=>change({action:key?'KEEP':'SELECT',optionId:option.optionId,open:false}),option));
+      const exclude=!key && radio(group,'meaning','exclude-'+ordinal,'Escludi questa colonna',()=>change({action:'EXCLUDE'}));
+      if (warning) element('p',meaningText(warning) || 'Possibili dati personali.',body).className='warnings';
+      const privacy=element('fieldset','',body);
+      element('legend','Chi potrà leggerla?',privacy);
+      const closed=radio(privacy,'access','private-'+ordinal,'Mantieni riservata',()=>change({...row.choice,open:false}));
+      let checked;
+      if (warning) {
+        const label=element('label','',privacy);
+        checked=element('input','',label);
+        checked.type='checkbox'; checked.id='checked-'+ordinal; checked.autocomplete='off';
+        element('span','Ho verificato: non contiene dati personali',label);
+        checked.onchange=()=>{
+          if (!checked.checked && row.choice?.open) return change({...row.choice,open:false});
+          opened.disabled=!checked.checked;
+          help.hidden=checked.checked;
+        };
+      }
+      const opened=radio(privacy,'access','public-'+ordinal,'Rendi pubblica',()=>change({...row.choice,open:true,checked:checked?.checked}));
+      const help=element('p','Per rendere pubblica questa colonna, seleziona prima «Ho verificato».',privacy);
+      help.id='help-'+ordinal;
+      opened.setAttribute('aria-describedby',help.id);
+      const fixed=element('p','Questa colonna resterà riservata.',body);
+      const resolve=element('div','',body);
+      row.sync=()=>{
+        const choice=row.choice;
+        row.alert.textContent=row.notice || row.problem;
+        resolve.hidden=!row.notice;
+        if (row.notice && row.base) {
+          const keep=element('button','Mantieni la scelta mostrata',resolve);
+          keep.type='button';
+          keep.onclick=()=>change(row.base);
+          if (row.pending) {
+            const local=row.pending.choice;
+            const option=options.find(o=>o.optionId===local.optionId);
+            const title=local.action==='EXCLUDE'?'Escludi questa colonna':local.action==='KEEP'?'Serve a distinguere le righe':meaningText(option?.label);
+            const restore=element('button','Ripristina la mia scelta · '+title+(local.open?' · Pubblica':''),resolve);
+            restore.type='button';
+            restore.onclick=()=>change(local);
+          }
+        }
+        const index=choice?.action==='KEEP'?0:options.findIndex(o=>o.optionId===choice?.optionId);
+        buttons.forEach((b,i)=>b.checked=i===index);
+        if (exclude) exclude.checked=choice?.action==='EXCLUDE';
+        privacy.hidden=!options.some(o=>o.openable) || choice?.action==='EXCLUDE' || !!choice && !options[index]?.openable;
+        privacy.disabled=!editable || index<0 || privacy.hidden;
+        fixed.hidden=index<0 || !!options[index]?.openable;
+        closed.checked=!privacy.hidden && choice?.open===false;
+        opened.checked=choice?.open===true;
+        if (checked) checked.checked=!!choice?.checked;
+        opened.disabled=!!warning && !checked.checked;
+        help.hidden=!opened.disabled;
+      };
+      row.sync();
+      row.focus=()=>{ heading.focus({preventScroll:true}); heading.scrollIntoView({block:'center'}); };
+    }
+    next.onclick=()=>{
+      for (let i=0;i<rows.length;i++) {
+        cursor=(cursor+1)%rows.length;
+        const row=rows[cursor];
+        if (!decided(row.choice) || row.problem || row.notice) { build(row); row.focus(); break; }
+      }
+    };
+    showConflicts(conflicts);
+    // Keep the order and native tab sequence, yielding between blocks on long files.
+    let index=0;
+    function draw() {
+      const end=Math.min(rows.length,index+16);
+      while (index<end) build(rows[index++]);
+      if (index<rows.length) requestAnimationFrame(()=>{ if (article.isConnected) draw(); });
+    }
+    draw();
+    if (editable && card.linksChoice?.length) {
+      csvLinks(card,article);
+      if (!article.matchesAccess()) article.links.disabled=true;
+    }
+    if (editable) element('p','Il caricamento inizierà soltanto quando approverai la scheda.',article);
+    if (card.termVerification!=='COMPLETE') element('p','Alcuni significati sono ancora da verificare.',article).className='warnings';
+  }
+
   function csvReview(card, article, flag) {
+    if (card.meaningReview) return meaningView(card,article,flag);
     const {plan,source,revision,result} = card.rowModel, previous = card.previousPlan;
     const joined = (...parts) => parts.filter(Boolean).join(' · ');
     const unknown=new Map();
@@ -741,13 +1292,6 @@
       warning.className='warnings';
       element('p','Gli avvisi sono indicativi. Anche senza avvisi il file può contenere dati personali o sensibili. In quel caso fermati e usa un file idoneo o il percorso dedicato.',warning);
     }
-    function check(parent,text,field,checked) {
-      const label=element('label','',parent), box=element('input','',label);
-      box.type='checkbox'; box.checked=checked;
-      box.setAttribute('aria-label',text+' · '+field);
-      element('span',text,label);
-      return box;
-    }
     source.projection.header.forEach((field,ordinal)=>{
       const leaf=fields.get(field), excluded=leaf.action==='EXCLUDE', opened=leaf.dataAccessLabel==='OPEN';
       const row=element('section','',article);
@@ -804,8 +1348,8 @@
       const reason=Object.hasOwn(card.personalWarnings,field) && card.personalWarnings[field];
       if (reason) element('p',reason,row).className='warnings';
       if (editable && !excluded && leaf.target?.propertyIri) {
-        const verified=reason?check(row,'Ho verificato: non contiene dati personali',field,opened):null;
-        const box=check(row,'Rendi pubblica questa proprietà',field,opened);
+        const verified=reason?csvCheck(row,'Ho verificato: non contiene dati personali',field,opened):null;
+        const box=csvCheck(row,'Rendi pubblica questa proprietà',field,opened);
         box.id='csv-open-'+ordinal;
         rows.push({ordinal,box,verified,opened});
         if (verified) {
@@ -824,10 +1368,19 @@
       }
       flag('FIELD',field,row);
     });
-    if (editable && card.linksChoice?.length) {
+    if (editable && card.linksChoice?.length) csvLinks(card,article);
+  }
+  function csvCheck(parent,text,field,checked) {
+    const label=element('label','',parent), box=element('input','',label);
+    box.type='checkbox'; box.checked=checked;
+    box.setAttribute('aria-label',text+' · '+field);
+    element('span',text,label);
+    return box;
+  }
+  function csvLinks(card,article) {
       const section=element('section','',article);
       element('h3','Collegamenti con le righe',section);
-      const box=check(section,'Rendi pubblici anche i collegamenti con le righe','Facoltativo',false);
+      const box=csvCheck(section,'Rendi pubblici anche i collegamenti con le righe','Facoltativo',false);
       article.links=box;
       box.id='csv-links';
       box.autocomplete='off';
@@ -846,7 +1399,6 @@
           box.disabled=false;
         }
       }
-    }
   }
 
   function reviewCard(card, article, flags) {
@@ -867,12 +1419,19 @@
       if (!editable) return;
       const name = sectionNames[section] + ' ' + targetName(card,section,target);
       const box = document.createElement('input'); box.type = 'checkbox';
-      const choice = element('label','',parent); choice.append(box); element('span','Da modificare',choice);
-      box.setAttribute('aria-label','Da modificare · ' + name);
+      const alternative=card.meaningReview && section==='FIELD';
+      const prompt=alternative?'Nessuna di queste. La colonna contiene…':'Da modificare';
+      const choice = element('label','',parent); choice.append(box); element('span',prompt,choice);
+      box.setAttribute('aria-label',prompt+' · ' + name);
       const comment = element('textarea','',parent); comment.maxLength = 500; comment.rows = 2;
       comment.placeholder = 'Commento facoltativo (500 caratteri)';
       comment.setAttribute('aria-label','Commento per ' + name);
       comment.hidden = true;
+      if (card.meaningReview) {
+        box.id='flag-'+flags.length;
+        comment.id='comment-'+flags.length;
+        if (alternative) comment.placeholder='Descrivi il significato senza riportare dati del file.';
+      }
       box.onchange = () => { comment.hidden = !box.checked; controls(); };
       flags.push({section,target,box,comment});
     }
@@ -1254,8 +1813,8 @@
       for (const item of reviews) item.updateBatch?.();
     }
     const items = selected(); $('actions').disabled = busy || items.length === 0;
-    if (items.some(item=>item.card.personalWarnings)) $('refresh').disabled=busy;
-    for (const item of items) if (item.card.personalWarnings) {
+    if (items.some(item=>item.card.personalWarnings || item.card.meaningReview)) $('refresh').disabled=busy || items.some(item=>item.card.meaningReview && item.editing);
+    for (const item of items) if (item.card.personalWarnings || item.card.meaningReview) {
       item.article.inert=busy || !!item.pendingDecision;
       if (item.stale || item.card.status==='CREATED' && expired(item.card))
         for (const field of item.article.querySelectorAll?.('input, button, textarea') || []) field.disabled = true;
@@ -1268,17 +1827,22 @@
     $('complete').hidden=csv;
     $('resume').hidden=$('budget').hidden=semantic || csv;
     const csvCard=csv && items.length===1 && items[0].card;
-    if(csv) $('title').textContent='Esamina la proposta di caricamento' +
+    if(csv && !csvCard?.meaningReview) $('title').textContent='Esamina la proposta di caricamento' +
       (csvCard?.reviewSnapshot?.file?.fileName ? ' · '+csvCard.reviewSnapshot.file.fileName : '');
-    const zero=items.some(noPublicColumns);
+    if (csvCard?.meaningReview) {
+      $('title').textContent='Esamina il caricamento della tabella';
+      $('intro').textContent='Scegli che cosa rappresenta ogni colonna. Resta riservata finché non scegli «Rendi pubblica». Puoi cambiare le scelte fino all’approvazione.';
+      $('approve').textContent='Approva il caricamento';
+    }
+    const zero=items.some(item=>(!item.card.meaningReview || item.article.matchesAccess()) && noPublicColumns(item));
     $('zeroPublic').className=zero ? 'warnings' : ''; $('zeroPublic').hidden=!zero;
     $('zeroPublic').textContent=zero ? zeroMessage : '';
     if (zero) $('approve').setAttribute('aria-describedby','zeroPublic');
     else $('approve').removeAttribute?.('aria-describedby');
     $('reject').classList.toggle('danger',csv);
     const personal=$('personalReject');
-    personal.hidden=!(csvCard?.columnAccess && csvCard.personalWarnings && canApprove({card:csvCard}));
-    personal.disabled=busy || personal.hidden || items[0].stale || !!items[0].pendingDecision;
+    personal.hidden=!((csvCard?.columnAccess || csvCard?.meaningReview) && csvCard.personalWarnings && canApprove({card:csvCard}));
+    personal.disabled=busy || personal.hidden || items[0].stale || !!items[0].pendingDecision || !!(csvCard.meaningReview && items[0].editing);
     personal.onclick=()=>{
       if (busy || personal.disabled) return;
       clearTimeout(accessTimer);
@@ -1355,15 +1919,15 @@
       element('h3','Modifiche richieste all’agente',article);
       for (const note of card.progress.reviewFeedback) element('p',sectionNames[note.section] + ' ' + targetName(card,note.section,note.target) + ' · ' + (note.comment || 'segnalato senza commento'),article);
     }
-    if (card.status === 'EXPIRED' || expired(card) && ["CREATED", "OPEN"].includes(card.status)) element('p',expiredReview,article);
-    if (!semantic && card.status === 'INVALIDATED') element('p',staleReview,article).className = 'warnings';
+    if (!card.meaningReview && (card.status === 'EXPIRED' || expired(card) && ["CREATED", "OPEN"].includes(card.status))) element('p',expiredReview,article);
+    if (!semantic && !card.meaningReview && card.status === 'INVALIDATED') element('p',staleReview,article).className = 'warnings';
     if (semantic) {
       if (canComplete({card})) element('p','Per pubblicare, seleziona la proposta approvata e premi «Pubblica le proposte approvate».',article);
       const definition = card.definition_json || {};
       detail('Definizione, ambito e vincoli', definition, article);
       if (card.interchangeSnapshot) detail('Contenuto semantico esatto', card.interchangeSnapshot, article);
     } else if (card.csvPractice) {
-      if ((canApprove({card}) || card.status === 'INVALIDATED') && card.termVerification !== 'COMPLETE') showTermIssues(card,article);
+      if (!card.meaningReview && (canApprove({card}) || card.status === 'INVALIDATED') && card.termVerification !== 'COMPLETE') showTermIssues(card,article);
     } else if (envelopeBlock(card)) {
       article.querySelector('h2').after(blockedPublication(card));
     } else {
@@ -1464,7 +2028,7 @@
       if (card.progress?.provenancePublicationBlocked) element('p', 'La pubblicazione con provenienza di riga richiede l’abilitazione in Ingestion e UDP.', article);
       if (canComplete({card}) && !card.progress?.ingestionCompatibilityObserved) element('p', 'Approvazione registrata. “Verifica e attiva” controlla la configurazione con Ingestion e confronta l’identità con gli oggetti esistenti prima di attivare.', article);
     }
-    detail('Riferimenti della revisione', { challenge: id, version: card.onboarding_version_id || card.revision_id, hash: card.configuration_hash || card.target_content_hash, expiresAt: card.expires_at }, article);
+    if (!card.meaningReview) detail('Riferimenti della revisione', { challenge: id, version: card.onboarding_version_id || card.revision_id, hash: card.configuration_hash || card.target_content_hash, expiresAt: card.expires_at }, article);
     const label = document.createElement('label'), checkbox = document.createElement('input'); checkbox.type = 'checkbox';
     if (semantic) {
       label.append(checkbox); element('span', 'Ho esaminato questa proposta e la seleziono per la decisione.', label); article.append(label);
@@ -1476,6 +2040,7 @@
       const limit = element('label', 'Scadenza del consenso (ora locale, lascia vuoto per nessuna scadenza)', article);
       consent = document.createElement('input');
       consent.type = 'datetime-local';
+      if (card.meaningReview) consent.id='meaning-consent';
       limit.append(consent);
     }
     mountReview(id, { card, consent, csrfHeader: response.csrfHeader, csrfToken: response.csrfToken, checkbox, article, reason, intent, flags });
@@ -1504,6 +2069,10 @@
     if (delay > 0) expiryTimer = setTimeout(() => {
       if (item.stale) return;
       if (!expired(item.card)) return watchExpiry();
+      if (item.card.meaningReview) {
+        if (!item.editing && !busy) readMeaning(item);
+        return;
+      }
       controls();
       status(expiredReview,true);
     }, Math.min(delay,2147483647));
@@ -1520,8 +2089,28 @@
     cards.get(id).actor=actorOf(response);
   }
   async function refresh() {
+    if (restoringMeanings) return;
+    const current=cards.get(ids[0]);
+    if (!busy && current?.card.meaningReview) {
+      if (!current.editing) return readMeaning(current);
+      return;
+    }
     if (busy) return; busy = true; controls();
     if (!semantic) {
+      let journal;
+      try { journal=sessionStorage.getItem(meaningSlot(ids[0])); } catch { /* Use the server draft. */ }
+      if (journal) {
+        try {
+          const job=JSON.parse(journal);
+          if (job.id!==ids[0] || !job.edits || !/^[a-f0-9]{64}$/.test(job.actor)) throw new Error();
+          if (job.body) JSON.parse(job.body);
+          busy=false;
+          restoringMeanings=true;
+          $('refresh').disabled=true;
+          meaningStatus(null,'Riprendo il controllo delle tue scelte.');
+          return runMeaning(null,job);
+        } catch { forgetMeaning(ids[0]); }
+      }
       let saved;
       try { saved=sessionStorage.getItem(accessSlot(ids[0])); } catch { /* Read-only review remains available. */ }
       if (saved) {
@@ -1531,6 +2120,14 @@
     }
     try {
       for (const id of ids) await load(id);
+      const item=cards.get(ids[0]);
+      if (item?.card.meaningReview) {
+        const {card}=item;
+        const closed=meaningClosed(card);
+        if (closed) return stopMeaning(item,meaningJob(item),closed);
+        if (!canApprove(item) || termVerificationWaiting(card)) return readMeaning(item);
+        if (canApprove(item) && !card.meaningReview.settled && item.article.meanings.ready()) return queueMeanings(item);
+      }
       const hasBatch = semantic && [...cards.values()].some(item => !item.checkbox);
       status(selected().some(item=>item.card.csvPractice) ? 'Scheda della tabella aggiornata.' : hasBatch ? 'Scheda di revisione aggiornata.' : 'Esamina le proposte. Approvazione e pubblicazione o attivazione sono decisioni distinte.');
     }
@@ -1582,6 +2179,17 @@
         if (readinessAction) item.needsRefresh = true;
         const response = await ThsSession.fetch(`api/${encodeURIComponent(id)}/${operation}`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', [item.csrfHeader]: item.csrfToken }, body: JSON.stringify(body) });
         if (!response.ok) {
+          if (card.meaningReview) {
+            if (response.status===403) return stopMeaning(item,meaningJob(item));
+            if (meaningInvalid(response)) {
+              item.pendingDecision=false;
+              item.editing=false;
+              return meaningStatus(item,'Controlla e correggi le scelte prima di riprovare.',true);
+            }
+            if (meaningTemporary(response)) return reconcileMeaningDecision(item,response);
+            const failure=await ownerError(response);
+            return reconcileMeaningDecision(item,response,failure.replacementChallengeId);
+          }
           const error = await ownerError(response);
           if (staleError(error)) item.stale = true;
           if (error.code === 'THS_REVIEW_TERMS_UNVERIFIED') {
@@ -1598,7 +2206,12 @@
           if (readinessAction || error.code === 'ONB_PUBLICATION_ENVELOPE_TOO_LARGE') await load(id).catch(() => {});
           throw error;
         }
+        if (card.meaningReview) forgetMeaning(id);
         const csvConfirmation = card.csvPractice && operation === 'confirm' ? await response.json() : null;
+        if (card.meaningReview) {
+          if (operation==='confirm' && csvConfirmation?.state!=='APPROVED') return reconcileMeaningDecision(item,response);
+          return readMeaning(item);
+        }
         if (csvConfirmation?.state === 'STALE') {
           item.stale = true;
           status((csvConfirmation.message || 'La configurazione richiede modifiche.') +
@@ -1628,6 +2241,7 @@
           ? `${completed} decisioni registrate. Ora puoi premere «Pubblica le proposte approvate».`
           : `${completed} decisioni registrate. Puoi tornare alla chat per proseguire.`);
     } catch (error) {
+      if (items[0].card.meaningReview) return reconcileMeaningDecision(items[0]);
       if (staleError(error)) status(staleReview,true);
       else if (error.code==='THS_REVIEW_TERMS_UNVERIFIED')
         status(termVerificationWaiting(error.termVerification)

@@ -224,25 +224,494 @@ const response=(status,body,retry)=>({status,ok:status<300,json:async()=>body,
 const success=()=>response(200,{state:'IN_REVIEW',revision:2,version:7,configurationHash:nextId,challengeId:nextId});
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 async function page(fetch,storage=new Map(),start=1000) {
-  const nodes=[], fields={}, calls=[], timers=new Map();
+  const nodes=[], fields={}, calls=[], timers=new Map(), frames=[];
   let time=start;
   function createElement(tag) {
-    const n={tag,value:"",validity:{valid:true},append(){},replaceWith(){},setAttribute(k,v){this[k]=v;},classList:{toggle(){}}};
+    const n={tag,value:"",validity:{valid:true},isConnected:true,replaceWith(){this.isConnected=false;},
+      append(child){child.parent=this;},contains(child){return child===this || !!child?.parent && this.contains(child.parent);},
+      focus(){context.document.activeElement=this;},scrollIntoView(){this.scrolled=true;},getBoundingClientRect(){return {top:40};},
+      setAttribute(k,v){this[k]=v;},classList:{toggle(){}}};
     nodes.push(n);return n;
   }
   const prompts=[];
-  const context={Blob,AbortSignal,confirm(message){prompts.push(message);return context.accept;},accept:true,document:{createElement,getElementById:id=>fields[id]??=createElement(id)},URL,URLSearchParams,
-    location:new URL('https://example.invalid/trusted-human/onboarding/?challenge='+firstId),history:{replaceState(){}},
+  const context={Blob,AbortSignal,confirm(message){prompts.push(message);return context.accept;},accept:true,
+    document:{createElement,getElementById:id=>fields[id] || nodes.findLast(n=>n.id===id) || (fields[id]=createElement(id))},URL,URLSearchParams,
+    window:{scrollY:500,scrollBy(x,y){this.scrollY+=y;},scrollTo(x,y){this.scrollY=y;}},
+    requestAnimationFrame(fn){frames.push(fn);},
+    location:new URL('https://example.invalid/trusted-human/onboarding/?challenge='+firstId),history:{replaceState(a,b,url){context.location=url;}},
     Date:class extends Date {static now(){return time;}},crypto:{randomUUID:()=>require('node:crypto').randomUUID()},
     sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     setTimeout(fn,ms){timers.set(fn,ms);return fn;},clearTimeout(fn){timers.delete(fn);},
     ThsSession:{bind(){},async fetch(path,options){calls.push({path,options});return fetch(path,options);}}};
   require('node:vm').runInNewContext(view('workflow-review'),context);
   await flush();
-  return {fields,calls,nodes,storage,timers,prompts,context,time:()=>time,box:()=>nodes.findLast(n=>n.id==='csv-open-1'),
-    async tick(){assert.ok(timers.size,'attesa programmata');const [[fn,ms]]=timers;timers.delete(fn);time+=ms;fn();await flush();},
+  return {fields,calls,nodes,storage,timers,frames,prompts,context,time:()=>time,box:()=>nodes.findLast(n=>n.id==='csv-open-1'),
+    async tick(){assert.ok(timers.size,'attesa programmata');const [[fn,ms]]=[...timers].sort((a,b)=>a[1]-b[1]);
+      timers.delete(fn);for(const [timer,delay] of timers)timers.set(timer,delay-ms);
+      time+=ms;fn();await flush();},
     async edit(){const box=this.box();box.checked=!box.checked;box.onchange();await this.tick();}};
 }
+
+function meaningData(count=5,id=firstId) {
+  const data=reviewData(id), {card}=data;
+  const titles=['Inventario','Altezza','Fioritura','Tecnica','Ambiente'];
+  const header=Array.from({length:count},(_,i)=>titles[i] || 'Voce '+i);
+  card.rowModel.source.projection.header=header;
+  card.rowModel.plan={grain:'Una riga per elemento',roots:{},groups:[{id:'all',key:[header[0]],when:[]}],
+    leaves:header.map(field=>({field,dataAccessLabel:'RESTRICTED'}))};
+  card.personalWarnings={[header[1]]:'Possibili dati personali.'};
+  card.meaningReview={contract:'ouf.csv-meaning-review.v1',total:count,confirmed:0,settled:false,conflicts:[],
+    columns:header.map((title,ordinal)=>({ordinal,title,use:ordinal?'VALUE':'KEY',choice:null,
+      state:[3,4].includes(ordinal)?'EMPTY':'READY',complete:ordinal!==4,
+      options:Array.from({length:[3,4].includes(ordinal)?0:ordinal===1 || ordinal>4?5:1},(_,i)=>({
+        optionId:'sha256:'+(10*ordinal+i).toString(16).padStart(64,'0'),label:'Misura '+i,
+        definition:'Dimensione rilevata.',path:['Opera','Ingombro'],reasons:['PROPERTY_LABEL','TYPE_COMPATIBLE'],
+        reader:ordinal===2?'DATE_ISO_V1':i?'INTEGER_V1':'IDENTITY',vocabulary:i===4,openable:ordinal!==0
+      }))}))};
+  return data;
+}
+const meaningNode=(ui,id)=>ui.nodes.findLast(n=>n.id===id);
+function choose(ui,id,checked=true) {
+  const field=meaningNode(ui,id);
+  assert.ok(field && !field.disabled,id);
+  field.checked=checked;
+  field.onchange();
+}
+const posts=ui=>ui.calls.filter(c=>c.options.method==='POST');
+test('meanings require explicit choices including sole proposals, keys and publication',async()=>{
+  const data=meaningData();
+  const ui=await page(()=>response(200,data));
+  assert.equal(ui.fields.approve.disabled,true);
+  assert.equal(ui.nodes.filter(n=>n.textContent==='Che cosa contiene questa colonna?').length,5);
+  assert.ok(!ui.nodes.some(n=>n.checked));
+  assert.ok(!ui.box());
+  const text=ui.nodes.map(n=>n.textContent).join(' ');
+  for(const s of ['0 colonne su 5','Serve a distinguere le righe','Opera → Ingombro','Dimensione rilevata.',
+    'testo','numero intero','data di calendario','elenco ufficiale','Il titolo','Possibili dati personali.',
+    'Mantieni riservata','Rendi pubblica','Non ho trovato','La ricerca non ha potuto']) assert.ok(text.includes(s),s);
+  assert.doesNotMatch(text,/sha256:|urn:|PROPERTY_LABEL|TYPE_COMPATIBLE|INTEGER_V1|DATE_ISO_V1/);
+  choose(ui,'meaning-1-0');
+  assert.ok(meaningNode(ui,'public-1').disabled);
+  choose(ui,'checked-1');
+  choose(ui,'public-1');
+  choose(ui,'meaning-1-1');
+  assert.ok(meaningNode(ui,'private-1').checked);
+  assert.ok(!meaningNode(ui,'checked-1').checked && !meaningNode(ui,'public-1').checked);
+  assert.ok(meaningNode(ui,'public-1').disabled);
+  assert.equal(posts(ui).length,0);
+});
+
+const savedDraft=(version,confirmed,total,conflicts=[])=>response(200,{state:'SAVED',version,confirmed,total,conflicts});
+const excluded={action:'EXCLUDE',open:false,checked:false};
+const kept={action:'KEEP',open:false,checked:false};
+function settledData(id=nextId) {
+  const data=meaningData(2,id);
+  const review=data.card.meaningReview;
+  Object.assign(review,{confirmed:2,settled:true});
+  review.columns[0].choice=kept;
+  review.columns[1].choice=excluded;
+  return data;
+}
+test('meanings batch changes once, serialize edits during save and keep an ordered full draft',async()=>{
+  let release;
+  const data=meaningData();
+  const ui=await page((path,options)=>!options.method?response(200,data):JSON.parse(options.body).expectedVersion===4?
+    new Promise(resolve=>release=resolve):savedDraft(6,3,5));
+  choose(ui,'meaning-1-2');
+  choose(ui,'checked-1');
+  choose(ui,'public-1');
+  choose(ui,'meaning-0-0');
+  assert.deepEqual([...ui.timers.values()],[600]);
+  await ui.tick();
+  const [{path,options}]=posts(ui);
+  assert.equal(path,'api/'+firstId+'/meanings');
+  assert.equal(options.headers['X-CSRF'],'fresh-token');
+  const body=JSON.parse(options.body);
+  assert.match(body.commandKey,/^[a-f0-9-]{36}$/);
+  assert.deepEqual(body,{contract:'ouf.csv-meaning-selection.v1',commandKey:body.commandKey,configurationHash:firstId,
+    expectedVersion:4,complete:false,columns:[{ordinal:0,...kept},{ordinal:1,action:'SELECT',open:true,checked:true,
+      optionId:data.card.meaningReview.columns[1].options[2].optionId}]});
+  choose(ui,'exclude-3');
+  assert.equal(ui.timers.size,0);
+  assert.equal(posts(ui).length,1);
+  release(savedDraft(5,2,5));
+  await flush(); await ui.tick();
+  const second=JSON.parse(posts(ui)[1].options.body);
+  assert.equal(second.expectedVersion,5);
+  assert.notEqual(body.commandKey,second.commandKey);
+  assert.deepEqual(second.columns,[...body.columns,{ordinal:3,...excluded}]);
+  assert.equal(ui.storage.size,0);
+  assert.ok(ui.fields.approve.disabled);
+});
+for (const id of [firstId,nextId]) test('meanings settle only after reading the attested card '+(id===firstId?'in place':'after verification'),async()=>{
+  const ready=settledData(id);
+  let count=0;
+  const ui=await page((path,options)=>{
+    if (!options.method) return response(200,count && path.endsWith(id)?ready:meaningData(2));
+    if (path.endsWith('/confirm')) return response(200,{state:'APPROVED'});
+    if (++count===1 && id===nextId) return response(202,{state:'VERIFYING'});
+    return id===nextId?success():response(200,{state:'IN_REVIEW',revision:1,version:4,challengeId:id,configurationHash:id});
+  });
+  const button=ui.nodes.find(n=>n.tag==='button' && /prossima/.test(n.textContent));
+  button.onclick();
+  assert.equal(ui.context.document.activeElement.id,'column-0');
+  choose(ui,'meaning-0-0');
+  button.onclick();
+  assert.equal(ui.context.document.activeElement.id,'column-1');
+  choose(ui,'exclude-1');
+  meaningNode(ui,'exclude-1').focus();
+  meaningNode(ui,'meaning-consent').value='2035-02-01T10:00';
+  await ui.tick();
+  assert.equal(JSON.parse(posts(ui)[0].options.body).complete,true);
+  if (id===nextId) {
+    assert.ok(ui.fields.approve.disabled);
+    assert.match(ui.fields.status.textContent,/Sto controllando le tue scelte/);
+    await ui.tick();
+    assert.equal(posts(ui)[0].options.body,posts(ui)[1].options.body);
+  }
+  assert.equal(ui.context.location.searchParams.get('challenge'),id);
+  assert.equal(ui.context.document.activeElement,meaningNode(ui,'exclude-1'));
+  assert.equal(ui.context.window.scrollY,500);
+  assert.ok(meaningNode(ui,'meaning-consent').value);
+  assert.ok(posts(ui).every(p=>p.path.endsWith('/meanings')));
+  assert.equal(ui.fields.approve.disabled,false);
+  await ui.fields.approve.onclick();
+  assert.equal(posts(ui).at(-1).path,'api/'+id+'/confirm');
+});
+test('meanings report every conflicting column and allow per-column feedback before settlement',async()=>{
+  const ui=await page((path,options)=>!options.method?response(200,meaningData(3)):path.endsWith('/changes')?
+    response(200,{}):response(422,{code:'CSV_MEANING_CONFLICT',conflicts:[[1,2]]}));
+  choose(ui,'meaning-0-0');
+  for(const i of [1,2]) {choose(ui,'meaning-'+i+'-0');choose(ui,'private-'+i);}
+  await ui.tick();
+  for(const i of [1,2]) assert.match(meaningNode(ui,'conflict-'+i).textContent,/stesso significato/);
+  assert.equal(meaningNode(ui,'conflict-0').textContent,'');
+  assert.equal(ui.timers.size,0);
+  assert.ok(ui.fields.approve.disabled);
+  const flag=ui.nodes.find(n=>n['aria-label']?.startsWith('Nessuna di queste') && n['aria-label'].includes('Fioritura'));
+  choose(ui,flag.id);
+  const comment=ui.nodes.find(n=>n.tag==='textarea' && !n.hidden);
+  comment.value='Indica il periodo della fioritura.';
+  assert.equal(ui.fields.changes.disabled,false);
+  await ui.fields.changes.onclick();
+  assert.equal(posts(ui).at(-1).path,'api/'+firstId+'/changes');
+  assert.deepEqual(JSON.parse(posts(ui).at(-1).options.body).reviewFeedback,[{section:'FIELD',target:'Fioritura',comment:comment.value}]);
+});
+test('meanings stale selection rebases only matching options, preserves concurrent work and flags',async()=>{
+  let reads=0;
+  const newer=meaningData();
+  newer.card.lockVersion=9;
+  newer.card.meaningReview.columns[3].choice=excluded;
+  newer.card.meaningReview.columns[2].options=[];
+  const ui=await page((path,options)=>!options.method?response(200,++reads===1?meaningData():newer):
+    reads===1?response(409,{code:'ROW_STALE_VERSION'}):savedDraft(10,2,5));
+  choose(ui,'flag-3');
+  meaningNode(ui,'comment-3').value='Da riesaminare';
+  for(const i of [1,2]) {choose(ui,'meaning-'+i+'-0');choose(ui,'private-'+i);}
+  await ui.tick();
+  assert.ok([...ui.timers.values()][0]>=5000);
+  await ui.tick();
+  assert.ok(meaningNode(ui,'private-1').checked);
+  assert.ok(meaningNode(ui,'exclude-3').checked);
+  assert.match(meaningNode(ui,'conflict-2').textContent,/Scegli di nuovo/);
+  assert.equal(meaningNode(ui,'comment-3').value,'Da riesaminare');
+  await ui.tick();
+  const rebased=JSON.parse(posts(ui)[1].options.body);
+  assert.equal(rebased.expectedVersion,9);
+  assert.deepEqual(rebased.columns.map(c=>c.ordinal),[1,3]);
+  assert.notEqual(rebased.commandKey,JSON.parse(posts(ui)[0].options.body).commandKey);
+});
+test('meanings resume the identical command through a lost response, hours offline and reload',async()=>{
+  let attempts=0;
+  const fetch=(path,options)=>{
+    if (!options.method) return response(200,meaningData());
+    if (++attempts===1) throw new TypeError();
+    if (attempts===2) return response(429,{},'10800');
+    return savedDraft(5,1,5);
+  };
+  const ui=await page(fetch);
+  choose(ui,'meaning-0-0');
+  await ui.tick();
+  const body=posts(ui)[0].options.body;
+  assert.ok([...ui.timers.values()][0]>=5000);
+  await ui.tick();
+  assert.equal(posts(ui)[1].options.body,body);
+  assert.doesNotMatch([...ui.storage.values()][0],/fresh-token|Altezza/);
+  const restored=await page(fetch,ui.storage,ui.time());
+  assert.deepEqual([...restored.timers.values()],[10800000]);
+  await restored.tick();
+  assert.equal(posts(restored)[0].options.body,body);
+  assert.equal(restored.storage.size,0);
+});
+test('meanings explain refusal and never repeat a forbidden command',async()=>{
+  const ui=await page((path,options)=>!options.method?response(200,meaningData()):response(403,{}));
+  choose(ui,'exclude-4');
+  await ui.tick();
+  assert.equal(ui.timers.size,0);
+  assert.ok(ui.fields.approve.disabled);
+  assert.match(ui.fields.status.textContent,/autorizz/i);
+  const reload=await page(()=>response(200,meaningData()),ui.storage,ui.time());
+  assert.equal(posts(reload).length,0);
+});
+test('meanings recover beyond 128 attempts and 24 hours with identical bytes and fresh reads',async()=>{
+  let attempts=0,reads=0;
+  const ui=await page((path,options)=>{
+    if (!options.method) {reads++;return response(200,meaningData());}
+    return ++attempts<=130?response(599,{},attempts===1?'86400':undefined):savedDraft(5,1,5);
+  });
+  choose(ui,'exclude-4');await ui.tick();
+  assert.deepEqual([...ui.timers.values()],[86400000]);
+  for(let i=0;i<130;i++)await ui.tick();
+  assert.ok(ui.time()>86401000 && reads>=131);
+  assert.equal(attempts,131);
+  assert.equal(new Set(posts(ui).map(p=>p.options.body)).size,1);
+  assert.match(ui.fields.status.textContent,/salvate/);
+  assert.equal(ui.timers.size,0);
+});
+for(const [name,bad] of [['non-JSON',{...response(200),async json(){throw new SyntaxError();}}],
+  ['unexpected state',response(200,{state:'UNKNOWN',version:5})]])
+test('meanings retry '+name+' after rereading',async()=>{
+  let attempts=0;
+  const ui=await page((path,options)=>!options.method?response(200,meaningData()):++attempts===1?bad:savedDraft(5,1,5));
+  choose(ui,'exclude-4');await ui.tick();await ui.tick();
+  assert.equal(ui.calls[2].path,'api/'+firstId);
+  assert.equal(posts(ui)[1].options.body,posts(ui)[0].options.body);
+  assert.match(ui.fields.status.textContent,/salvate/);
+});
+for(const code of [400,413,422]) test('meanings allow correction without losing other choices '+code,async()=>{
+  let attempts=0;
+  const ui=await page((path,options)=>!options.method?response(200,meaningData()):
+    ++attempts===1?response(code,{positions:[1]}):savedDraft(5,2,5));
+  choose(ui,'exclude-1');choose(ui,'exclude-2');await ui.tick();
+  assert.equal(ui.timers.size,0);
+  assert.match(meaningNode(ui,'conflict-1').textContent,/Controlla/);
+  choose(ui,'meaning-1-1');await ui.tick();
+  assert.deepEqual(JSON.parse(posts(ui)[1].options.body).columns[1],{ordinal:2,...excluded});
+  assert.match(ui.fields.status.textContent,/salvate/);
+});
+test('meanings yield while building 500 columns and leave the focused control in place on save',async()=>{
+  const ui=await page((path,options)=>options.method?savedDraft(5,1,500):response(200,meaningData(500)));
+  assert.ok(ui.frames.length);
+  assert.ok(!meaningNode(ui,'column-499'));
+  while(ui.frames.length) ui.frames.shift()();
+  const last=meaningNode(ui,'exclude-499');
+  last.focus();choose(ui,last.id);await ui.tick();
+  assert.equal(ui.context.document.activeElement,last);
+  assert.equal(meaningNode(ui,last.id),last);
+  assert.equal(ui.nodes.filter(n=>n.textContent==='Che cosa contiene questa colonna?').length,500);
+});
+
+test('meanings keep both alternatives available when another window edited the same column',async()=>{
+  let reads=0;
+  const fresh=meaningData(3);
+  fresh.card.lockVersion=6;
+  fresh.card.meaningReview.columns[1].choice=excluded;
+  const ui=await page((path,options)=>!options.method?response(200,++reads===1?meaningData(3):fresh):
+    reads===1?response(412,{code:'THS_REVIEW_STALE_CARD'}):savedDraft(7,1,3));
+  choose(ui,'meaning-1-2');choose(ui,'private-1');await ui.tick();
+  await ui.tick();
+  assert.ok(meaningNode(ui,'exclude-1').checked);
+  assert.equal(ui.timers.size,0);
+  assert.match(meaningNode(ui,'conflict-1').textContent,/altra finestra/);
+  ui.nodes.find(n=>n.tag==='button' && n.textContent.startsWith('Ripristina la mia scelta')).onclick();
+  await ui.tick();
+  const body=JSON.parse(posts(ui).at(-1).options.body);
+  assert.equal(body.expectedVersion,6);
+  assert.equal(body.columns[0].optionId,fresh.card.meaningReview.columns[1].options[2].optionId);
+});
+test('meanings use the server conflict list until a corrected draft is clear',async()=>{
+  let writes=0;
+  const ui=await page((path,options)=>{
+    if (!options.method) return response(200,meaningData(4));
+    if (++writes===1) return savedDraft(5,3,4,[[1,2]]);
+    if (writes===2) return savedDraft(6,4,4);
+    return response(202,{state:'VERIFYING'});
+  });
+  choose(ui,'meaning-0-0');
+  for(const i of [1,2]) {choose(ui,'meaning-'+i+'-0');choose(ui,'private-'+i);}
+  await ui.tick();
+  assert.match(meaningNode(ui,'conflict-1').textContent,/2, 3/);
+  assert.match(meaningNode(ui,'conflict-2').textContent,/2, 3/);
+  choose(ui,'exclude-1');choose(ui,'exclude-3');await ui.tick();await ui.tick();
+  assert.deepEqual(posts(ui).map(p=>JSON.parse(p.options.body).complete),[false,false,true]);
+  assert.equal(meaningNode(ui,'conflict-2').textContent,'');
+  assert.ok(ui.fields.approve.disabled);
+});
+for(const state of ['CANCELLED','APPROVED']) test('meanings stop before replay when the case is '+state,async()=>{
+  let reads=0;
+  const ui=await page((path,options)=>{
+    if(options.method)return response(408,{});
+    const data=meaningData();
+    if(++reads===2)data.card.onboardingState=state;
+    return response(200,data);
+  });
+  choose(ui,'exclude-1');await ui.tick();await ui.tick();
+  assert.equal(posts(ui).length,1);
+  assert.equal(ui.timers.size,0);
+  assert.match(ui.fields.status.textContent,state==='CANCELLED'?/annullata/:/decisione/);
+});
+for(const fault of ['network','non-JSON','403','413']) test('meanings never replay confirmation after '+fault,async()=>{
+  let reads=0;
+  const ui=await page((path,options)=>{
+    if (options.method) {
+      if(fault==='network')throw new TypeError();
+      if(fault==='non-JSON')return {...response(200),async json(){throw new SyntaxError();}};
+      return response(Number(fault),{});
+    }
+    const data=settledData(firstId);
+    if (++reads===2) Object.assign(data.card,{status:'CONFIRMED',onboardingState:'APPROVED'});
+    return response(200,data);
+  });
+  await ui.fields.approve.onclick();
+  if(fault==='network' || fault==='non-JSON') {
+    assert.ok([...ui.timers.values()][0]>=5000);
+    await ui.tick();
+    assert.equal(reads,2);
+    assert.match(ui.fields.status.textContent,/decisione/);
+  } else {
+    assert.equal(reads,1);
+    assert.match(ui.fields.status.textContent,fault==='403'?/autorizz/:/correggi/i);
+  }
+  assert.equal(ui.timers.size,0);
+  assert.equal(posts(ui).length,1);
+  assert.equal(posts(ui)[0].path,'api/'+firstId+'/confirm');
+  if(fault!=='413')assert.ok(ui.fields.approve.disabled);
+  assert.doesNotMatch(ui.fields.status.textContent,/puoi.*approvare/i);
+});
+test('meanings refresh expiring authority and resume a temporary term check without posting',async()=>{
+  let reads=0;
+  const ui=await page(()=>{
+    const data=settledData(firstId);
+    if (++reads===1) data.card.expires_at=new Date(1200).toISOString();
+    if (reads===2) data.card.termVerification='UNAVAILABLE';
+    return response(200,data);
+  });
+  await ui.tick();
+  assert.ok(ui.fields.approve.disabled);
+  await ui.tick();
+  assert.equal(reads,3);
+  assert.equal(posts(ui).length,0);
+  assert.equal(ui.fields.approve.disabled,false);
+});
+test('meanings refresh after expiry during an in-flight draft save',async()=>{
+  let release,reads=0;
+  const ui=await page((path,options)=>{
+    if(options.method)return new Promise(resolve=>release=resolve);
+    const data=meaningData();
+    if(++reads===1)data.card.expires_at=new Date(2000).toISOString();
+    else {
+      data.card.lockVersion=5;
+      data.card.meaningReview.columns[2].choice=excluded;
+    }
+    return response(200,data);
+  });
+  choose(ui,'exclude-2');await ui.tick();await ui.tick();
+  release(savedDraft(5,1,5));await flush();
+  assert.equal(reads,2);
+  assert.equal(posts(ui).length,1);
+  assert.ok(meaningNode(ui,'exclude-2').checked);
+});
+for(const blocked of [false,true]) test('meanings save a private choice in one gesture, storage blocked '+blocked,async()=>{
+  const storage=new Map();
+  if(blocked) storage.set=()=>{throw new Error('QuotaExceededError');};
+  const ui=await page((path,options)=>options.method?savedDraft(5,1,5):response(200,meaningData()),storage);
+  choose(ui,'meaning-1-3');
+  assert.ok(meaningNode(ui,'private-1').checked);
+  assert.ok(ui.nodes.some(n=>/Hai confermato 1 colonna su 5/.test(n.textContent)));
+  await ui.tick();
+  const [choice]=JSON.parse(posts(ui)[0].options.body).columns;
+  assert.equal(choice.open,false);
+  assert.equal(choice.checked,false);
+  assert.match(ui.fields.status.textContent,/salvate/);
+});
+test('meanings stop when a retry is revoked or the signed-in person changes',async()=>{
+  const ui=await page((path,options)=>options.method?response(503,{}):response(200,meaningData()));
+  choose(ui,'meaning-0-0');await ui.tick();
+  for(const result of [response(403,{}),{...response(200,meaningData()),headers:{get:()=> 'b'.repeat(64)}}]){
+    const reload=await page(()=>result,new Map(ui.storage),ui.time());
+    await reload.tick();
+    assert.equal(posts(reload).length,0);
+    assert.equal(reload.timers.size,0);
+    assert.ok(reload.fields.approve.disabled);
+  }
+});
+test('meanings reject a mismatched receipt, and never approve without all existing checks',async()=>{
+  for (const change of [card=>card.termVerification='INVALID',card=>card.rowModel.result.status='BLOCKED',
+    card=>card.meaningReview.conflicts=[[0,1]],card=>card.meaningReview.columns[0].choice=null]) {
+    const data=settledData(firstId);
+    change(data.card);
+    const ui=await page(()=>response(200,data));
+    assert.ok(ui.fields.approve.disabled);
+  }
+  const bad=settledData();
+  bad.card.configuration_hash='different';
+  const ui=await page((path,options)=>options.method?success():response(200,path.endsWith(firstId)?meaningData(2):bad));
+  choose(ui,'meaning-0-0');choose(ui,'exclude-1');await ui.tick();
+  assert.ok(ui.fields.approve.disabled);
+  assert.equal(ui.timers.size,1);
+  bad.card.configuration_hash=nextId;
+  await ui.tick();
+  assert.equal(posts(ui).length,1);
+  assert.equal(ui.fields.approve.disabled,false);
+});
+
+test('meanings recover from a lost replacement read without another command, even on refresh',async()=>{
+  let failed=false;
+  const fetch=(path,options)=>{
+    if (options.method) return success();
+    if (path.endsWith(firstId)) return response(200,meaningData(2));
+    if (!failed) {failed=true;return response(503,{},'180');}
+    return response(200,settledData());
+  };
+  const ui=await page(fetch);
+  choose(ui,'meaning-0-0');choose(ui,'exclude-1');await ui.tick();
+  assert.ok(ui.fields.approve.disabled);
+  const restored=await page(fetch,ui.storage,ui.time());
+  await restored.fields.refresh.onclick();
+  assert.deepEqual([...restored.timers.values()],[180000]);
+  await restored.tick();
+  assert.deepEqual(restored.calls.map(r=>r.path),['api/'+nextId]);
+  assert.equal(restored.fields.approve.disabled,false);
+  assert.equal(restored.fields.refresh.disabled,false);
+  assert.equal(restored.storage.size,0);
+});
+test('meanings only resume after fresh sign-in and keep the original command',async()=>{
+  const ui=await page((path,options)=>options.method?response(401,{code:'THS_SESSION_EXPIRED'}):response(200,meaningData()));
+  choose(ui,'exclude-2');await ui.tick();
+  assert.equal(ui.timers.size,0);
+  const original=JSON.parse([...ui.storage.values()][0]);
+  const resumed=await page((path,options)=>options.method?response(503,{}):response(200,meaningData()),ui.storage,ui.time());
+  assert.equal(posts(resumed)[0].options.body,original.body);
+  const pending=JSON.parse([...resumed.storage.values()][0]);
+  assert.ok(!('deadline' in pending));
+  assert.equal(pending.attempts,original.attempts+1);
+});
+test('meanings without opening permission cannot carry an earlier public choice',async()=>{
+  const data=meaningData(3);
+  data.card.meaningReview.columns[1].options[3].openable=false;
+  const ui=await page((path,options)=>options.method?savedDraft(5,1,3):response(200,data));
+  choose(ui,'meaning-1-0');choose(ui,'checked-1');choose(ui,'public-1');
+  choose(ui,'meaning-1-3');await ui.tick();
+  const [{open,checked}]=JSON.parse(posts(ui)[0].options.body).columns;
+  assert.equal(open,false);
+  assert.equal(checked,false);
+  assert.ok(!meaningNode(ui,'public-1').checked);
+});
+
+test('meanings recover a conflict returned while reconciling a command after reload',async()=>{
+  const ui=await page((path,options)=>options.method?new Promise(()=>{}):response(200,meaningData(3)));
+  choose(ui,'meaning-0-0');
+  for(const i of [1,2]) {choose(ui,'meaning-'+i+'-0');choose(ui,'private-'+i);}
+  await ui.tick();
+  const resumed=await page((path,options)=>options.method?
+    response(422,{code:'CSV_MEANING_CONFLICT',ordinals:[1,2]}):response(200,meaningData(3)),ui.storage,ui.time());
+  assert.equal(posts(resumed)[0].options.body,posts(ui)[0].options.body);
+  assert.equal(resumed.timers.size,0);
+  assert.ok(meaningNode(resumed,'private-1')?.checked && meaningNode(resumed,'private-2')?.checked);
+  assert.match(meaningNode(resumed,'conflict-2').textContent,/stesso significato/);
+  choose(resumed,'exclude-2');
+  assert.equal(resumed.timers.size,1);
+});
 
 test('CSV access review compares indexed vocabularies alongside reader proofs and a local key',async()=>{
   const data=reviewData(), {card}=data, {plan}=card.rowModel;

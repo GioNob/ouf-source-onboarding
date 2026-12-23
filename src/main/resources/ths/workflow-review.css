@@ -38,3 +38,33 @@
 #title { overflow-wrap: anywhere; }
 button.danger { background: #972b27; color: white; }
 #actions button:focus-visible { outline: 3px solid #163e61; outline-offset: 3px; }
+
+.meaning-progress {
+  position: sticky; top: 0; z-index: 1;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  padding: .6rem 1rem; background: #e7f1eb; border-bottom: 2px solid #55977a;
+}
+.meaning-progress p { flex-basis: 100%; margin: 0; }
+.meaning-progress button { padding: .45rem .8rem; }
+.meaning-column {
+  margin: 1rem 0; padding: 1rem; border: 1px solid #b6cbbd; border-radius: .6rem;
+  content-visibility: auto; contain-intrinsic-block-size: auto 34rem;
+}
+.meaning-column fieldset { min-width: 0; padding: .6rem; margin: .75rem 0; }
+.meaning-column.pending-column { min-block-size: 34rem; }
+.meaning-column.pending-column > * { visibility: hidden; }
+.meaning-column legend { font-weight: 600; }
+.meaning-column label { display: block; width: auto; padding: .5rem; border-radius: .35rem; }
+.meaning-column label:has(input:checked) { background: #e7f1eb; }
+.meaning-column label:has(input:disabled) { cursor: default; }
+.meaning-column label strong ~ span { display: block; margin-left: 2rem; }
+.meaning-column input { accent-color: #176b50; }
+.meaning-column textarea { width: 100%; }
+.meaning-column :focus, .meaning-progress button:focus-visible { outline: 3px solid #163e61; outline-offset: 2px; }
+.meaning-column :is(h4, input, textarea) { scroll-margin-block-start: 9rem; }
+.meaning-conflict:not(:empty) { padding: .5rem; color: #842d25; background: #faeae8; border-left: 4px solid #ad453d; }
+@media (max-height: 36rem), (max-width: 30rem) {
+  .meaning-progress { position: static; }
+  .meaning-column { padding: .6rem; }
+  .meaning-column :is(h4, input, textarea) { scroll-margin-block-start: 1rem; }
+}
