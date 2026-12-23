@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -205,7 +206,7 @@ public final class ManagedPreviewPaging {
     if (column.values() == null || position.offset() < 0 || position.offset() >= column.values().size())
       throw DistinctValuesCursors.invalid();
     if (layer != FLAT) out.put("layer", schema.layerName(layer));
-    var page = pageEnvelope(out, schema.columns(layer).size(), index);
+    var page = pageEnvelope(out, schema.columns(layer), index);
     page.add(fitValues(column, scope, position.offset(), position.expiresAt(), budget - bytes(out), true));
     return checked(out);
   }
@@ -237,7 +238,7 @@ public final class ManagedPreviewPaging {
       var minimalLayers = new ArrayList<Map<String,Object>>();
       var retainedLayers = items(metadata.get("layers"));
       for (int i = 0; i < schema.layers().size(); i++) {
-        var minimal = Map.<String,Object>of("layer", schema.layerName(i), "columns", List.of(), "columnCount", schema.columns(i).size());
+        var minimal = Map.<String,Object>of("layer", schema.layerName(i), "columns", new ColumnPage(schema.columns(i)), "columnCount", schema.columns(i).size());
         var layer = new LinkedHashMap<>(object(retainedLayers.get(i)));
         layer.putAll(minimal);
         layers.add(layer);
@@ -257,7 +258,7 @@ public final class ManagedPreviewPaging {
     int count = schema.columns(layer).size();
     if (offset < 0 || offset >= count || count > ManagedFileLimits.MAX_COLUMNS
         || limit < 1 || limit > ManagedFileLimits.COLUMN_PAGE_SIZE) throw invalidPage("Invalid retained profile or page bounds");
-    var page = pageEnvelope(out, count, offset);
+    var page = pageEnvelope(out, schema.columns(layer), offset);
     int remaining = budget - bytes(out);
     int end = offset;
     for (; end < Math.min(count, offset + limit); end++) {
@@ -279,10 +280,22 @@ public final class ManagedPreviewPaging {
     return checked(out);
   }
 
-  private static List<Map<String,Object>> pageEnvelope(Map<String,Object> out, int count, int offset) {
-    var page = new ArrayList<Map<String,Object>>();
+  // Only the page serializes. Keep header names for both passes of chat projection.
+  static final class ColumnPage extends ArrayList<Map<String,Object>> {
+    private final Set<String> names;
+    ColumnPage(List<?> columns) { names = namesOf(columns); }
+
+    static Set<String> namesOf(List<?> columns) {
+      return columns instanceof ColumnPage page ? page.names : columns.stream()
+          .map(c -> object(c).get("name")).filter(String.class::isInstance).map(String.class::cast)
+          .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    }
+  }
+
+  private static List<Map<String,Object>> pageEnvelope(Map<String,Object> out, List<?> columns, int offset) {
+    var page = new ColumnPage(columns);
     out.put("columns", page);
-    out.put("columnCount", count);
+    out.put("columnCount", columns.size());
     out.put("offset", offset);
     // false and null reserve at least as many bytes as true and a column index (at most 1024).
     out.put("hasMore", false);

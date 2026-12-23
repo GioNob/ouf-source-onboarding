@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.application;
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.*;
+import it.comune.trieste.ouf.onboarding.application.ManagedPreviewPaging.ColumnPage;
 import java.util.*;
 
 /** Applied at read time, including old profiles and cached job responses. */
@@ -14,9 +15,12 @@ final class CodelistChatProjection {
       "discoveryKind","discoveryVersion","metadataTruncated","kind","position","required","columnName",
       "schema","sourceKind","mediaType","readerVersion","inventoryComplete","readyUnits","singleReadyUnitRef",
       "unitKind","unitName","recordCount","columnsHash","hidden","hasGeometry","code","at",
+      "workflowState","sizeBytes","nativeType","role","invalidCount","inferredType","inferredDataType","dataAccessLabel",
+      "reader","workbookSheets","maxCellChars","layerSelection","featureCount","candidateKeysTruncated","normalizationRuleRef",
+      "column","geometryType","dimensions","srsId","bindingRef","collection","fieldsSha256","deltaMode","pageSize",
       "delimiter","encoding","headerRow","sheet","sheetIndex","dateSystem","timeZone","cellText","geometryColumn","sourceCrs");
   private static final Set<String> GROUPS=Set.of("origin","metadata","layers","units","columns","unitProfileRef","unitSummary","identityProposal",
-      "rejection","readParameters","csv","xlsx","geopackage");
+      "rejection","readParameters","csv","xlsx","geopackage","api","sheets","rejectedLayers","geometry");
 
   static ArrayNode feedback(JsonNode notes) {
     var result=JSON.createArrayNode();
@@ -39,17 +43,47 @@ final class CodelistChatProjection {
   }
 
   static Map<String,Object> preview(Map<?,?> body) {
+    return preview(body,Set.of());
+  }
+
+  private static Map<String,Object> preview(Map<?,?> body,Set<String> inherited) {
+    var names=body.get("columns") instanceof List<?> columns ? ColumnPage.namesOf(columns) : inherited;
     var out=new LinkedHashMap<String,Object>();
     body.forEach((key,value)->{
       if (!(key instanceof String k)) return;
       if ("errorCode".equals(k) && value==null) return;
-      if ("candidateKeys".equals(k) && value instanceof List<?> keys && body.get("columns") instanceof List<?> columns) {
-        var names=new HashSet<String>();
-        for (var item:columns) if (item instanceof Map<?,?> column && column.get("name") instanceof String name) names.add(name);
-        out.put(k,keys.stream().filter(names::contains).toList());
-      } else if (GROUPS.contains(k) && value instanceof Map<?,?> group) out.put(k,preview(group));
-      else if (GROUPS.contains(k) && value instanceof List<?> list)
-        out.put(k,list.stream().filter(Map.class::isInstance).map(item->preview((Map<?,?>)item)).toList());
+      if ("candidateKeys".equals(k) && value instanceof List<?> keys)
+        out.put(k,keys.stream().filter(name->name instanceof String && names.contains(name)).toList());
+      else if ("keys".equals(k) && value instanceof Map<?,?> keys) {
+        var filtered=new LinkedHashMap<String,Object>();
+        for (String kind:List.of("declared","candidates")) if (keys.get(kind) instanceof List<?> groups)
+          filtered.put(kind,groups.stream().filter(g->g instanceof List<?> fields && !fields.isEmpty()
+              && fields.stream().allMatch(f->f instanceof String && names.contains(f))).toList());
+        out.put(k,filtered);
+      } else if ("sourceFields".equals(k) && value instanceof List<?> fields)
+        out.put(k,fields.stream().filter(f->f instanceof String && (names.contains(f) || "$managedRowOrdinal".equals(f))).toList());
+      else if ("primaryKey".equals(k) && value instanceof String name && (names.contains(name) || name.isEmpty())) out.put(k,name);
+      else if ("nativeTypes".equals(k) && value instanceof Map<?,?> types) {
+        var filtered=new LinkedHashMap<String,String>();
+        types.forEach((name,type)->{if (name instanceof String n && names.contains(n) && type instanceof String t) filtered.put(n,t);});
+        out.put(k,filtered);
+      } else if (("columns".equals(k) && value instanceof Number) || ("geometry".equals(k) && value==null)) out.put(k,value);
+      else if ("extent".equals(k) && value instanceof Map<?,?> extent) {
+        var bounds=new LinkedHashMap<String,Number>();
+        for (String axis:List.of("minX","minY","maxX","maxY")) if (extent.get(axis) instanceof Number n) bounds.put(axis,n);
+        if (bounds.size()==4) out.put(k,bounds);
+      } else if ("keyEvidence".equals(k) && value instanceof Map<?,?> evidence) {
+        var stats=new LinkedHashMap<String,Object>();
+        if ("FULL_PROFILE".equals(evidence.get("scope"))) stats.put("scope","FULL_PROFILE");
+        for (String field:List.of("rows","distinct","nulls")) if (evidence.get(field) instanceof Number n) stats.put(field,n);
+        out.put(k,stats);
+      } else if (GROUPS.contains(k) && value instanceof Map<?,?> group)
+        out.put(k,preview(group,"identityProposal".equals(k)?names:Set.of()));
+      else if (GROUPS.contains(k) && value instanceof List<?> list) {
+        List<Map<String,Object>> rows=list instanceof ColumnPage page ? new ColumnPage(page) : new ArrayList<>();
+        for (var item:list) if (item instanceof Map<?,?> row) rows.add(preview(row));
+        out.put(k,rows);
+      }
       else if (STRUCTURE.contains(k) && (value==null || value instanceof String || value instanceof UUID
           || value instanceof Boolean || value instanceof Number)) out.put(k,value);
     });
