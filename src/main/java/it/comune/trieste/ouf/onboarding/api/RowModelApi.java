@@ -398,7 +398,10 @@ public class RowModelApi {
   ResponseEntity<?> failure(DomainFailure e) {
     var body = new LinkedHashMap<>(e.properties());
     body.put("code",e.code());
-    body.put("next",SourceApiNext.blocked(e.code(),"OPERATOR",List.of(),"Controlla lo stato prima di proseguire."));
+    // Nobody is called for this wait: the same command goes on when the service answers.
+    body.put("next","CSV_SERVICE_WAIT".equals(e.code())
+        ?SourceApiNext.step("POLL",e.code(),"In attesa di un servizio. La proposta è conservata e riprende da sola.")
+        :SourceApiNext.blocked(e.code(),"OPERATOR",List.of(),"Controlla lo stato prima di proseguire."));
     var response = ResponseEntity.status(e.status()).cacheControl(CacheControl.noStore());
     if (Boolean.TRUE.equals(body.get("retryable")) && body.get("retryAfter") instanceof Number delay)
       response.header(HttpHeaders.RETRY_AFTER,Long.toString(delay.longValue()));
@@ -421,7 +424,8 @@ public class RowModelApi {
       String message=switch(code) {
         case "CSV_RECORD_PROPERTY_REQUIRED" -> "Occorre ancora verificare che cosa rappresentano le righe e quali informazioni possono essere pubblicate.";
         case "CSV_LOCAL_KEY_USAGE" -> "Verifica quali colonne distinguono le righe. Non usare il codice locale per calcoli o collegamenti.";
-        default -> "Correggi la chiave locale e mantienila riservata, senza assegnarle una proprietà.";
+        case "CSV_LOCAL_KEY_INVALID" -> "Correggi la chiave locale e mantienila riservata, senza assegnarle una proprietà.";
+        default -> RowCsvPractice.refused(code);
       };
       return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())
           .body(Map.of("code",code,"next",SourceApiNext.blocked(code,"AGENT",List.of(),message)));

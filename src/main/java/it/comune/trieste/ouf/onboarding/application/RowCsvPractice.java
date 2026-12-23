@@ -157,6 +157,13 @@ public class RowCsvPractice {
       return proofs==null?null:new CodelistPractice.Readers(batch,analysis,readerRevision);
     }
     SourceUnitProfiles.Reference unit() { return SourceUnitProfiles.Reference.parse(source.get("unitProfileRef")); }
+    /** An automatic check of this proposal opened the current revision: the origin is still the same. */
+    boolean continues(int proposal) { return meaning!=null && meaning.origin()==proposal && revision>proposal; }
+    /** The code that closed this revision, when the agent can correct it. */
+    String refusal() {
+      return phase==Phase.STALE && correction!=null && correction.startsWith("{")
+          ?document(correction).path("refusal").textValue():null;
+    }
     void owner(PrincipalContext p) {
       if (!subject.equals(p.subjectId()) || !issuer.equals(p.issuer()) || !tenant.equals(p.tenantId())) throw new SecurityException();
     }
@@ -806,7 +813,8 @@ public class RowCsvPractice {
     }
     var h=head(actor.tenantId(),id,false);
     readAuthority(actor,h);
-    live(h);
+    // With offers a new catalog is followed by an automatic check, it does not undo the command.
+    if (h.meaning()==null) live(h);
     return tx.execute(status->{
       var current=lock(h);
       readAuthority(actor,current);
@@ -821,8 +829,12 @@ public class RowCsvPractice {
       if (revision==null) return out.put("status","UNKNOWN");
       if (!id.equals(revision.practice()) || !intent.digest().equals(revision.hash()))
         throw SourceApiConversation.conflict("IDEMPOTENCY_KEY_REUSE");
-      if (current.pinVersion()!=revision.pin() || current.revision()!=revision.number() || current.phase()==Phase.REJECTED)
-        throw stale();
+      // An automatic check of the same proposal opens a later revision with the same origin. The command stays the caller's.
+      boolean continued=current.continues(revision.number());
+      if (current.phase()==Phase.REJECTED
+          || !continued && (current.pinVersion()!=revision.pin() || current.revision()!=revision.number())) throw stale();
+      if (continued) return out.put("status","SUCCEEDED").put("practiceRef",id.toString())
+          .put("version",revision.version()).put("state","VERIFYING");
       return out.put("status","SUCCEEDED").put("practiceRef",id.toString())
           .put("version",revision.version()+(current.receipt()==null?0:1))
           .put("state",current.receipt()==null?"VERIFYING":current.model().at("/result/status").asText());
@@ -854,7 +866,11 @@ public class RowCsvPractice {
         """).param("t",h.tenant()).param("i",h.issuer()).param("s",h.subject()).param("k",key).query(String.class).optional();
     if (existing.isPresent()) {
       if (!existing.get().equals(digest)) throw SourceApiConversation.conflict("IDEMPOTENCY_KEY_REUSE");
+      if (h.meaning()!=null && h.continues(h.meaning().origin()) && h.phase()!=Phase.REJECTED && db.sql("""
+          select exists(select from ouf_onboarding.csv_revision where practice_id=:p and revision=:r and command_key=:k)
+          """).param("p",h.id()).param("r",h.meaning().origin()).param("k",key).query(Boolean.class).single()) return recorded(h);
       if (h.version()==expected+2 && h.receipt()!=null) return result(h);
+      if (h.version()==expected+2 && h.refusal()!=null) return recorded(h);
       if (h.version()!=expected+1 || h.phase()!=Phase.VERIFYING) throw stale();
       return result(h);
     }
@@ -923,6 +939,16 @@ public class RowCsvPractice {
       } catch (CodelistPractice.Abstention refusal) {
         saveRefusal(h,digest,hash(args.required("basis")),refusal);
         throw refusal;
+      } catch (DomainFailure refused) {
+        if (!"CODELIST_EXCHANGE_REJECTED".equals(refused.code())) throw refused;
+        // Nothing was recorded. The same command starts again, unless a code says what to correct.
+        var verdict=RowRefusal.of(refused,archive.withdrawn(h.tenant(),h.subject(),batch));
+        LOG.warn("CSV_PROPOSAL_REFUSED outcome={} cause={}",verdict.outcome(),verdict.code());
+        switch (verdict.outcome()) {
+          case CORRECT -> throw new InvalidPlan(verdict.code());
+          case WAIT -> throw RowRefusal.waiting();
+          case CLOSED -> throw refused;
+        }
       } finally {
         if (h.batch()==null) db.sql("""
             delete from ouf_onboarding.csv_pending_verification where practice_id=:p and token=:token
@@ -1136,8 +1162,56 @@ public class RowCsvPractice {
         """).param("p",review.practice()).param("c",review.challenge()).update()==1;
   }
 
+  // STALE -> VERIFYING, without a person, only for what the previous version closed after a refusal without a reason.
+  // The content is the one already recorded, in a new revision: the mandate, the pin and the lease decide as for any other.
+  // One pass over the closed practices, then a pause: a practice that cannot start again never holds back the others.
+  private static final Duration REVIVE_PAUSE=Duration.ofMinutes(15);
+  private record Sweep(UUID after,Instant next) {}
+  private final java.util.concurrent.ConcurrentHashMap<String,Sweep> sweeps=new java.util.concurrent.ConcurrentHashMap<>();
+
+  private void reviveRefused(String tenant) {
+    var sweep=sweeps.getOrDefault(tenant,new Sweep(new UUID(0,0),Instant.EPOCH));
+    if (Instant.now().isBefore(sweep.next())) return;
+    var closed=db.sql("""
+        select p.practice_id from ouf_onboarding.csv_practice p
+          join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id and v.state='DRAFT'
+          join ouf_onboarding.csv_transition t on t.practice_id=p.practice_id and t.version=v.lock_version
+          join ouf_onboarding.csv_revision r on r.practice_id=p.practice_id and r.revision=t.revision
+          join ouf_onboarding.csv_reconcile c on c.practice_id=p.practice_id and c.revision=t.revision
+          where p.tenant_id=:t and p.practice_id>:after and t.phase='STALE' and t.correction in (:texts)
+            and r.meaning_offers is not null
+          order by p.practice_id limit 8
+        """).param("t",tenant).param("after",sweep.after()).param("texts",List.of(CONFLICT,UNUSABLE)).query(UUID.class).list();
+    sweeps.put(tenant,closed.isEmpty()?new Sweep(new UUID(0,0),Instant.now().plus(REVIVE_PAUSE)):new Sweep(closed.getLast(),Instant.EPOCH));
+    for (var practice:closed) {
+      try { revive(head(tenant,practice,false)); }
+      catch (RuntimeException kept) { LOG.warn("CSV_REFUSED_KEPT_CLOSED cause={}",RowRetry.reason(kept)); }
+    }
+  }
+
+  private void revive(Head h) {
+    if (archive.withdrawn(h.tenant(),h.subject(),h.batch())) return;
+    var plan=h.meaning();
+    var wire=RowCsvMeanings.provisional(plan.basis(),plan.offers(),h.revision()+1);
+    var next=wire.deepCopy();
+    next.set("source",h.source());
+    RowCsvAccess.useCatalog(next,h.pin().get("catalog"));
+    var warnings=JSON.createObjectNode();
+    var evidence=hash(RowCsv.freeze(next,storage.getObject().get(h.staging()),warnings).columns());
+    tx.executeWithoutResult(status->{
+      var current=lock(h);
+      mandate(current,current.batch());
+      if (current.phase()!=Phase.STALE) throw stale();
+      saveRevision(current,UUID.randomUUID(),hash(next),next,evidence,warnings,current.pinVersion(),current.readerRevision(),
+          hash(wire),current.selection()==null?null:CodelistCsvV2.proposals(next),plan.revision(wire));
+      queueSelection(current,false);
+    });
+    LOG.warn("CSV_REFUSED_VERIFIED_AGAIN");
+  }
+
   void resumeOne(String tenant) {
     reopenExpired(tenant);
+    reviveRefused(tenant);
     var work=recovery.nextAssessment(tenant);
     if (work!=null) {
       try { assess(null,work); }
@@ -1184,6 +1258,8 @@ public class RowCsvPractice {
 
   private static final String CHANGED="Durante la verifica il vocabolario condiviso è cambiato. Il file e le tue scelte non "
       +"sono stati modificati. L’agente deve rileggere il vocabolario e proporre una nuova revisione della stessa tabella.";
+  // The previous version closed the revision with these two texts after any refusal, explained or not.
+  // They are no longer written. They only identify what can be verified again, see reviveRefused.
   private static final String CONFLICT="Il servizio di verifica chiede una nuova revisione. Il file e le tue scelte non sono "
       +"stati modificati. L’agente deve proporre di nuovo la stessa tabella.";
   private static final String UNUSABLE="Il servizio di verifica non accetta questa proposta. Il file non è stato modificato. "
@@ -1193,12 +1269,14 @@ public class RowCsvPractice {
 
   /**
    * A verification stays VERIFYING until its receipt, or becomes STALE with a message, from which a new revision starts:
-   * Semantic rejected the content, the mandate was withdrawn, or a legacy proposal lost its catalog.
-   * With offers, a new catalog re-enters verification. False delegates failure classification to the caller.
+   * Semantic named what is wrong in the content, the mandate was withdrawn, or a legacy proposal lost its catalog.
+   * With offers, a new catalog re-enters verification. False means that the verification waits (RowRefusal.Outcome.WAIT)
+   * or that the caller classifies the failure.
    */
   private boolean revise(SourceApiRecovery.Assessment work,Head h,RuntimeException error) {
     if (h.revision()!=work.revision() || h.phase()!=Phase.VERIFYING) throw stale();
-    if (archive.withdrawn(h.tenant(),h.subject(),h.batch())) return revise(work.lease(),h,null,WITHDRAWN);
+    var verdict=RowRefusal.of(error,archive.withdrawn(h.tenant(),h.subject(),h.batch()));
+    if (verdict.outcome()==RowRefusal.Outcome.CLOSED) return revise(work.lease(),h,null,WITHDRAWN);
     if (error instanceof CatalogChanged changed) return revise(work.lease(),h,changed,CHANGED);
     if (h.meaning()!=null && error instanceof DomainFailure failure && "ROW_STALE_VERSION".equals(failure.code())) {
       long epoch=catalogEpoch(h.tenant(),false);
@@ -1209,19 +1287,23 @@ public class RowCsvPractice {
       long epoch=catalogEpoch(h.tenant(),false);
       var release=catalog(h);
       if (!release.matches(h.pin())) return revise(work.lease(),h,new CatalogChanged(release,epoch),CHANGED);
-      return giveBack(work,h,CONFLICT,new CsvMeaningHistory.Refusal("REFUSED",Set.of())) || revise(work.lease(),h,null,CONFLICT);
+      return giveBack(work,h,CONFLICT,new CsvMeaningHistory.Refusal("REFUSED",Set.of())) || correct(work,h,verdict);
     }
     var refusal=h.meaning()==null?null:refusal(error);
     if (refusal!=null) {
       long epoch=catalogEpoch(h.tenant(),false);
       var release=catalog(h);
       if (!release.matches(h.pin())) throw new CatalogChanged(release,epoch);
-      return giveBack(work,h,UNUSABLE,refusal) || revise(work.lease(),h,null,UNUSABLE);
+      return giveBack(work,h,UNUSABLE,refusal) || correct(work,h,verdict);
     }
-    return (RowRetry.definitive(error)
-        || error instanceof IllegalArgumentException &&
-        ("ROW_SIZE".equals(error.getMessage()) || RowCsvReaderProofs.ERRORS.contains(String.valueOf(error.getMessage()))))
-        && revise(work.lease(),h,null,UNUSABLE);
+    return correct(work,h,verdict);
+  }
+
+  /** Back to the proposal only when a code says what to change. The code stays with the revision it closed. */
+  private boolean correct(SourceApiRecovery.Assessment work,Head h,RowRefusal.Verdict verdict) {
+    if (verdict.outcome()!=RowRefusal.Outcome.CORRECT) return false;
+    return revise(work.lease(),h,null,canonical(JSON.createObjectNode().put("refusal",verdict.code())
+        .put("message",RowRefusal.message(verdict.code()))));
   }
 
   /** Null when the error says nothing definitive about the chosen content: then the verification waits. */
@@ -1297,10 +1379,14 @@ public class RowCsvPractice {
     return "SOURCE_OUTCOME_UNKNOWN";
   }
 
+  /** What the person reads when a proposal is refused with this code. */
+  public static String refused(String code) { return RowRefusal.message(code); }
+
   private Map<String,Object> stopped(SourceApiRecovery.Assessment work,RuntimeException error,boolean catalog) {
     if (!recovery.open(work)) { // Answered, replaced or closed in the meantime.
       recovery.settle(work,false);
       var h=head(work.tenant(),work.practice(),false);
+      if (h.revision()==work.revision() && h.refusal()!=null) return recorded(h);
       if (h.revision()==work.revision()?h.receipt()!=null:h.meaning()!=null) return result(h);
       throw error;
     }
@@ -1318,9 +1404,17 @@ public class RowCsvPractice {
     if (ended) {
       var next=head(work.tenant(),work.practice(),false);
       if (next.revision()>work.revision()) return result(next);
-      LOG.warn("CSV_ASSESSMENT_ENDED cause={}",RowRetry.reason(error));
+      LOG.warn("CSV_ASSESSMENT_ENDED cause={}",next.refusal()==null?RowRetry.reason(error):next.refusal());
       recovery.settle(work,true);
+      // The command was recorded. What to correct is read from the practice, not from the outcome of the command.
+      if (next.refusal()!=null) return recorded(next);
       throw stale();
+    }
+    if (current.phase()==Phase.VERIFYING && RowRetry.refused(error)) {
+      // A refusal without a usable reason may be a defect of a service: the same content is asked again, ever more rarely.
+      LOG.warn("CSV_ASSESSMENT_WAITING cause=UNEXPLAINED_REFUSAL");
+      recovery.settle(work,Duration.ZERO,"SOURCE_UNAVAILABLE",false);
+      return result(head(work.tenant(),work.practice(),false));
     }
     if (work.lease().reader() || meaning) return waitForDependency(work,error,catalog);
     var asked=Objects.requireNonNullElse(retryDelay(error),Duration.ZERO);
@@ -1458,6 +1552,14 @@ public class RowCsvPractice {
         && recorded.model().at("/result/status").equals(reply.get("state"))
         && recorded.receipt().toString().equals(reply.path("receiptRef").textValue()),"ROW_RECEIPT");
     return result(recorded);
+  }
+
+  /** The receipt of a command whose verification has already ended: its own version, never a later one. */
+  private Map<String,Object> recorded(Head h) {
+    int version=db.sql("select expected_version from ouf_onboarding.csv_revision where practice_id=:p and revision=:r")
+        .param("p",h.id()).param("r",h.meaning()==null?h.revision():h.meaning().origin()).query(Integer.class).single();
+    return Map.of("practiceRef",h.id(),"version",version,"state",Phase.VERIFYING.name(),
+        "next",RowSchema.next(SourceApiConversation.done("ROW_MODEL_RECORDED","Rileggi lo stato della pratica.","SUCCEEDED")));
   }
 
   private Map<String,Object> result(Head h) {
@@ -1714,6 +1816,9 @@ public class RowCsvPractice {
     return out;
   }
 
+  /** An attempt still running, or never answered, is not yet a failure of the service. */
+  private static boolean failed(String cause) { return !"SOURCE_OUTCOME_UNKNOWN".equals(cause); }
+
   private Map<String,Object> progress(Head h) {
     var out=new LinkedHashMap<String,Object>();
     out.put("onboardingVersionId",h.id());
@@ -1757,7 +1862,8 @@ public class RowCsvPractice {
     out.put("next",SourceApiConversation.done("ROW_MODEL_RECORDED","Stato della pratica aggiornato.","SUCCEEDED"));
     if (h.phase()==Phase.VERIFYING) recovery.waiting(h.tenant(),h.id(),h.revision()).ifPresent(wait->{
       String message=RowCsvExecution.waiting("SOURCE_ADMISSION_DENIED".equals(wait.code())?"ACCESS":"SERVICE",wait.since(),wait.next());
-      var next=SourceApiNext.step("POLL","CSV_VERIFYING",message);
+      // The caller tells a check in progress from the wait for a service that has already failed once.
+      var next=SourceApiNext.step("POLL",failed(wait.code())?"CSV_SERVICE_WAIT":"CSV_VERIFYING",message);
       next.put("tool","source.onboarding.read");
       next.put("arguments",Map.of("sourceId",h.sourceId(),"onboardingVersionId",h.id().toString()));
       next.put("terminalStates",List.of("VERIFIED","BLOCKED","STALE"));
@@ -1769,7 +1875,10 @@ public class RowCsvPractice {
     if(h.correction()!=null) {
       String message=summary?"Rivedi la configurazione e richiedi una nuova verifica.":h.correction();
       String code="CSV_REVISION_REQUIRED";
-      if (h.correction().startsWith("{")) {
+      if (h.refusal()!=null) {
+        code=h.refusal();
+        message=RowRefusal.message(code);
+      } else if (h.correction().startsWith("{")) {
         out.put("humanReviewPending",false);
         if (summary) message="Occorre verificare di nuovo i termini del catalogo.";
         else {

@@ -577,8 +577,7 @@ class RowCsvPersistenceTest {
     return review;
   }
 
-  // The checks have passed. The card is still to be prepared.
-  private Prepare checkedPractice() {
+  private ObjectNode firstProposal() {
     RowCsvAccessTest.restrict((ObjectNode)vector.at("/rounds/0/proposal/basis"));
     var terms=(com.fasterxml.jackson.databind.node.ArrayNode)vector.at("/terms/terms");
     if (vector.at("/rounds/0/proposal/basis/plan/nodes").isEmpty()) terms.remove(3);
@@ -617,6 +616,12 @@ class RowCsvPersistenceTest {
     });
     var proposal=proposal(0);
     if (offerSet!=null) proposal.set("meaningOffers",offerSet);
+    return proposal;
+  }
+
+  // The checks have passed. The card is still to be prepared.
+  private Prepare checkedPractice() {
+    var proposal=firstProposal();
     csv.propose(()->user,scope,1,proposal);
     var binding=new RowModelBinding(RowV2.CONTRACT,proposal.get("batchId").asText(),scope.analysisId().toString());
     return new Prepare(id,scope.practiceRef(),3,UUID.randomUUID().toString(),null,null,
@@ -640,12 +645,21 @@ class RowCsvPersistenceTest {
   private String changedTerm;
   private final String changedRevision=UUID.randomUUID().toString();
   private ObjectNode offerSet;
-  private Map<String,Object> meaningCard() {
+  private ObjectNode firstMeaning() {
+    meaningOffers();
+    return firstProposal();
+  }
+
+  private void meaningOffers() {
     var base=proposal(0).withObject("/basis");
     RowCsvAccessTest.restrict(base);
     offerSet=RowCsvMeaningsTest.offers(base);
     var part=RowCsvMeaningsTest.addPath(RowCsvMeaningsTest.option(base.at("/plan/leaves/1")),base);
     offerSet.withArray("/columns/1/options").add(part);
+  }
+
+  private Map<String,Object> meaningCard() {
+    meaningOffers();
     var review=controlledCard();
     var card=csv.card(human,(UUID)review.get("challengeId"),scope.practiceRef());
     assertThat(((JsonNode)card.get("meaningReview")).path("confirmed").asInt()).isZero();
@@ -1000,9 +1014,13 @@ class RowCsvPersistenceTest {
     assertThat(refresh.at("/basis/plan")).isEqualTo(proposal(0).at("/basis/plan"));
     assertThat(refresh.get("retired")).isEmpty();
     if ("everything".equals(scenario)) {
-      // Nothing verified is left. The agent proposes again, nobody waits.
-      assertThat(read).containsEntry("state","STALE");
-      assertThat(db.sql("select count(*)"+WORK).param("t",tenant).query(Integer.class).single()).isZero();
+      // Nothing verified is left to return to, and no answer said why: the proposal waits for the service.
+      assertThat(read).containsEntry("state","VERIFYING");
+      assertThat(db.sql("select not paused and retry_at>clock_timestamp()"+WORK).param("t",tenant).query(Boolean.class).single()).isTrue();
+      refuse(0,request->null);
+      wake();
+      csv.resumeOne(tenant);
+      assertThat(csv.read(user,id,practice)).containsEntry("state","IN_REVIEW").containsEntry("revision",from+1);
       return;
     }
     assertThat(read).containsEntry("state","IN_REVIEW");
@@ -1010,6 +1028,265 @@ class RowCsvPersistenceTest {
     assertThat(columns.at("/0/choice").isNull()).isFalse();
     assertThat(columns.at("/1/choice").isNull()).isTrue();
     assertThat(columns.at("/1/refused/reason").asText()).isEqualTo("REFUSED");
+  }
+
+  private static SourceApiFetchPort.Failure refusal(int status,String reason) {
+    return new SourceApiFetchPort.Failure(status==409?"SOURCE_REQUEST_REJECTED":"SOURCE_REQUEST_INVALID",null,reason,null,null,status);
+  }
+
+  private void restart() {
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"recovery",new SourceApiRecovery(db,transactions,grants));
+  }
+
+  private int count(String table) {
+    return db.sql("select count(*) from ouf_onboarding."+table+" where practice_id=:p").param("p",scope.practiceRef())
+        .query(Integer.class).single();
+  }
+
+  private String next(String field) {
+    return (String)((Map<?,?>)csv.read(user,id,scope.practiceRef()).get("next")).get(field);
+  }
+
+  /** The recorded command, read as the caller does after a lost answer. */
+  private ObjectNode receipt(ObjectNode proposal) {
+    var query=JSON.createObjectNode().put("batchId",proposal.get("batchId").asText()).put("analysisId",scope.analysisId().toString())
+        .put("operation","PROPOSE").put("commandKey",proposal.get("commandKey").asText())
+        .put("requestHash",RowIntent.original("PROPOSE",proposal).digest());
+    return csv.reconcile(user,query);
+  }
+
+  // D-155: a defect between the services answered 400 to the first proposal and the practice stayed closed for ever.
+  @Tag("columnAccess") @Tag("meanings") @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"400","400 unknown code","409","422","503","exchange"})
+  void firstProposalRefusedWithoutAReasonWaitsAndGoesOnByItself(String answer) {
+    var proposal=firstMeaning();
+    refuse(1,request->{
+      throw switch (answer) {
+        case "503" -> new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
+        case "exchange" -> SourceApiService.failure(HttpStatus.CONFLICT,"CODELIST_EXCHANGE_REJECTED",false);
+        case "400 unknown code" -> refusal(400,"ROW_CONTRACT");
+        default -> refusal(Integer.parseInt(answer),null);
+      };
+    });
+    assertThat(csv.propose(()->user,scope,1,proposal)).containsEntry("state","VERIFYING").containsEntry("version",2);
+    var practice=scope.practiceRef();
+    long[] least={5,15,60,300,750,750,750};
+    for (int n=0;n<least.length;n++) {
+      if (n==3) restart();
+      if (n>0) {
+        due();
+        csv.resumeOne(tenant);
+      }
+      // Nothing is sent before the time: a second pass finds no work.
+      csv.resumeOne(tenant);
+      verify(semantic,times(n+1)).assessCsv(eq(tenant),any(),any());
+      assertThat(db.sql("select not paused and fence is null and retry_at between clock_timestamp()+make_interval(secs=>:a) "+
+          "and clock_timestamp()+interval '900 seconds'"+WORK).param("a",least[n]-2).param("t",tenant).query(Boolean.class).single()).isTrue();
+      var read=csv.read(user,id,practice);
+      assertThat(read).containsEntry("state","VERIFYING").containsEntry("version",2).containsEntry("revision",1);
+      assertThat((String)read.get("message")).contains("riprenderà automaticamente","prossimo tentativo");
+      assertThat(next("action")).isEqualTo("POLL");
+      assertThat(next("reasonCode")).isEqualTo("CSV_SERVICE_WAIT");
+    }
+    // The caller that lost the answer finds its command, once.
+    assertThat(csv.propose(()->user,scope,1,proposal)).containsEntry("state","VERIFYING").containsEntry("version",2);
+    assertThat(receipt(proposal)).isEqualTo(JSON.createObjectNode().put("requestHash",RowIntent.original("PROPOSE",proposal).digest())
+        .put("status","SUCCEEDED").put("practiceRef",practice.toString()).put("version",2).put("state","VERIFYING"));
+    assertThat(count("csv_reconcile")).isZero();
+    refuse(0,request->null);
+    due();
+    csv.resumeOne(tenant);
+    var read=csv.read(user,id,practice);
+    assertThat(read).containsEntry("state","VERIFIED").containsEntry("revision",1).containsEntry("basisHash",hash(proposal.get("basis")));
+    assertThat(count("csv_revision")).isOne();
+    assertThat(db.sql("select count(*) from ouf_onboarding.api_fetch_incident where tenant_id=:t and resolved_at is null")
+        .param("t",tenant).query(Integer.class).single()).isZero();
+  }
+
+  @Tag("columnAccess") @Tag("meanings") @Test void aKnownReasonReturnsToTheProposalAndKeepsWhatWasChosen() {
+    var proposal=firstMeaning();
+    refuse(1,request->{ throw refusal(400,"KEY_INCOMPLETE"); });
+    // The command was recorded. A conflict here would tell the caller that its proposal never arrived.
+    var receipt=csv.propose(()->user,scope,1,proposal);
+    assertThat(receipt).containsEntry("state","VERIFYING").containsEntry("version",2);
+    assertThat(csv.propose(()->user,scope,1,proposal)).isEqualTo(receipt);
+    assertThat(receipt(proposal).path("version").asInt()).isEqualTo(2);
+    var read=csv.read(user,id,scope.practiceRef());
+    assertThat(read).containsEntry("state","STALE").containsEntry("version",3).containsEntry("revision",1)
+        .containsEntry("basisHash",hash(proposal.get("basis")));
+    assertThat((String)read.get("message")).contains("distinguono le righe","conservati");
+    assertThat(next("reasonCode")).isEqualTo("KEY_INCOMPLETE");
+    assertThat(((Map<?,?>)read.get("next")).get("actor")).isEqualTo("AGENT");
+    csv.resumeOne(tenant);
+    csv.resumeOne(tenant);
+    verify(semantic,times(1)).assessCsv(eq(tenant),any(),any());
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","STALE").containsEntry("revision",1);
+    // The corrected proposal goes on in the same practice, and the old command cannot come back.
+    var again=again(proposal);
+    assertThat(csv.propose(()->user,scope,3,again)).containsEntry("state","PASS");
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","VERIFIED").containsEntry("revision",2);
+    assertThatThrownBy(()->csv.propose(()->user,scope,1,proposal)).isInstanceOf(DomainFailure.class);
+    assertThatThrownBy(()->receipt(proposal)).isInstanceOf(DomainFailure.class);
+  }
+
+  private ObjectNode again(ObjectNode proposal) {
+    var next=proposal.deepCopy().put("expectedVersion",3).put("commandKey",UUID.randomUUID().toString());
+    next.withObject("/basis").put("revision",2);
+    return next;
+  }
+
+  @Tag("columnAccess") @Tag("meanings") @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"unexplained","correctable","attestation"})
+  void anAnswerThatArrivesAfterANewProposalChangesNothing(String late) throws Exception {
+    var proposal=firstMeaning();
+    var asked=new CountDownLatch(1);
+    var proceed=new CountDownLatch(1);
+    var calls=new java.util.concurrent.atomic.AtomicInteger();
+    refuse(1,request->{
+      if (calls.incrementAndGet()>1) throw refusal(400,"KEY_INCOMPLETE");
+      asked.countDown();
+      assertThat(proceed.await(30,TimeUnit.SECONDS)).isTrue();
+      if ("attestation".equals(late)) return semantic.assess(tenant,request);
+      throw refusal(400,"correctable".equals(late)?"GROUP_OVERLAP":null);
+    });
+    try (var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+      var slow=pool.submit(()->csv.propose(()->user,scope,1,proposal));
+      try {
+        assertThat(asked.await(20,TimeUnit.SECONDS)).isTrue();
+        // The lease expires, another process gets the refusal and the person proposes again.
+        due();
+        csv.resumeOne(tenant);
+        assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","STALE").containsEntry("version",3);
+        refuse(2,request->{ throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null); });
+        assertThat(csv.propose(()->user,scope,3,again(proposal))).containsEntry("state","VERIFYING").containsEntry("version",4);
+      } finally { proceed.countDown(); }
+      try { slow.get(30,TimeUnit.SECONDS); } catch (ExecutionException old) { /* The old command may only be told that it is old. */ }
+    }
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","VERIFYING").containsEntry("version",4).containsEntry("revision",2);
+    assertThat(db.sql("select attempts=1 and not paused"+WORK).param("t",tenant).query(Boolean.class).single()).isTrue();
+    assertThat(count("csv_receipt")).isZero();
+    refuse(0,request->null);
+    due();
+    csv.resumeOne(tenant);
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","VERIFIED").containsEntry("revision",2);
+  }
+
+  @Tag("columnAccess") @Tag("meanings") @Test void aNewCatalogDuringTheWaitIsFollowedByTheSameProposal() {
+    var proposal=firstMeaning();
+    refuse(1,request->{ throw refusal(400,null); });
+    csv.propose(()->user,scope,1,proposal);
+    publish(null);
+    // The command is still recorded, before and after the check follows the catalog.
+    assertThat(receipt(proposal).path("status").asText()).isEqualTo("SUCCEEDED");
+    for (int i=0;i<4;i++) { wake(); csv.resumeOne(tenant); }
+    var read=csv.read(user,id,scope.practiceRef());
+    assertThat(read).containsEntry("state","IN_REVIEW").containsEntry("revision",2);
+    assertThat(((JsonNode)read.get("meaningRefresh")).path("originRevision").asInt()).isOne();
+    assertThat(receipt(proposal).path("version").asInt()).isEqualTo(2);
+  }
+
+  @Tag("columnAccess") @Tag("meanings") @Test void aWithdrawnPermissionClosesTheWaitForGood() {
+    var proposal=firstMeaning();
+    refuse(1,request->{ throw refusal(400,null); });
+    csv.propose(()->user,scope,1,proposal);
+    // Denied, and nobody has withdrawn it: the practice waits and nothing is sent.
+    doThrow(new SecurityException()).when(archive).tableMandate(anyString(),anyString(),anyString(),anyString(),any(),any(),anyBoolean());
+    due();
+    csv.resumeOne(tenant);
+    verify(semantic,times(1)).assessCsv(eq(tenant),any(),any());
+    assertThatThrownBy(()->receipt(proposal)).isInstanceOf(SecurityException.class);
+    when(archive.withdrawn(eq(tenant),eq("author"),anyString())).thenReturn(true);
+    due();
+    csv.resumeOne(tenant);
+    refuse(0,request->null);
+    restart();
+    for (int i=0;i<3;i++) { wake(); csv.resumeOne(tenant); }
+    verify(semantic,times(1)).assessCsv(eq(tenant),any(),any());
+    assertThat(db.sql("select phase from ouf_onboarding.csv_transition where practice_id=:p order by version desc limit 1")
+        .param("p",scope.practiceRef()).query(String.class).single()).isEqualTo("STALE");
+    assertThat(count("csv_revision")).isOne();
+    assertThatThrownBy(()->csv.propose(()->user,scope,1,proposal)).isInstanceOf(SecurityException.class);
+  }
+
+  /** What the previous version left behind: the revision closed, without a reason and without any work. */
+  private void closedByThePreviousVersion(ObjectNode proposal,String correction) {
+    refuse(1,request->{ throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null); });
+    csv.propose(()->user,scope,1,proposal);
+    var p=scope.practiceRef();
+    db.sql("update ouf_onboarding.onboarding_version set lock_version=3 where onboarding_version_id=:p").param("p",p).update();
+    db.sql("insert into ouf_onboarding.csv_transition(practice_id,version,phase,revision,pin_version,correction) values(:p,3,'STALE',1,1,:c)")
+        .param("p",p).param("c",correction).update();
+    db.sql("insert into ouf_onboarding.csv_reconcile(practice_id,revision) values(:p,1)").param("p",p).update();
+    db.sql("delete from ouf_onboarding.api_fetch_recovery where tenant_id=:t").param("t",tenant).update();
+    refuse(0,request->null);
+    // Another process starts on this database.
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"sweeps",new ConcurrentHashMap<>());
+  }
+
+  private static final String UNUSABLE="Il servizio di verifica non accetta questa proposta. Il file non è stato modificato. "
+      +"L’agente deve correggere la proposta e presentare una nuova revisione.";
+
+  @Tag("columnAccess") @Tag("meanings") @Test void practicesClosedByThePreviousVersionStartAgainOnce() throws Exception {
+    var proposal=firstMeaning();
+    closedByThePreviousVersion(proposal,UNUSABLE);
+    assertThat(receipt(proposal).path("status").asText()).isEqualTo("SUCCEEDED");
+    try (var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+      var jobs=pool.invokeAll(Collections.nCopies(2,(Callable<Void>)()->{ csv.resumeOne(tenant); return null; }));
+      for (var job:jobs) job.get(30,TimeUnit.SECONDS);
+    }
+    for (int i=0;i<3;i++) { wake(); csv.resumeOne(tenant); }
+    var read=csv.read(user,id,scope.practiceRef());
+    // Verified, it goes to the person as after any automatic check. Nothing is approved here.
+    assertThat(read).containsEntry("state","IN_REVIEW").containsEntry("revision",2);
+    // The caller checks that it is still its own proposal.
+    var refresh=(JsonNode)read.get("meaningRefresh");
+    assertThat(refresh.path("originRevision").asInt()).isOne();
+    assertThat(refresh.path("originBasisHash").asText()).isEqualTo(hash(proposal.get("basis")));
+    assertThat(refresh.at("/basis/plan")).isEqualTo(proposal.at("/basis/plan"));
+    assertThat(refresh.get("retired")).isEmpty();
+    assertThat(count("csv_revision")).isEqualTo(2);
+    var receipt=receipt(proposal);
+    assertThat(receipt.path("status").asText()).isEqualTo("SUCCEEDED");
+    assertThat(receipt.path("version").asInt()).isEqualTo(2);
+    assertThat(receipt.path("state").asText()).isEqualTo("VERIFYING");
+    assertThat(csv.propose(()->user,scope,1,proposal)).containsEntry("state","VERIFYING").containsEntry("version",2);
+    var other=proposal.deepCopy().put("commandKey",UUID.randomUUID().toString());
+    assertThatThrownBy(()->csv.propose(()->user,scope,1,other)).isInstanceOf(DomainFailure.class);
+  }
+
+  @Tag("columnAccess") @Tag("meanings") @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"withdrawn","denied","replaced text","corrected"})
+  void whatWasClosedForAnotherReasonStaysClosed(String reason) {
+    var proposal=firstMeaning();
+    closedByThePreviousVersion(proposal,"replaced text".equals(reason)?"La verifica si è fermata: l’autorizzazione all’analisi è stata revocata o annullata.":UNUSABLE);
+    if ("withdrawn".equals(reason)) when(archive.withdrawn(eq(tenant),eq("author"),anyString())).thenReturn(true);
+    if ("denied".equals(reason)) doThrow(new SecurityException()).when(archive)
+        .tableMandate(anyString(),anyString(),anyString(),anyString(),any(),any(),anyBoolean());
+    if ("corrected".equals(reason)) csv.propose(()->user,scope,3,again(proposal));
+    for (int i=0;i<3;i++) { wake(); csv.resumeOne(tenant); }
+    boolean corrected="corrected".equals(reason);
+    verify(semantic,times(corrected?2:1)).assessCsv(eq(tenant),any(),any());
+    assertThat(count("csv_revision")).isEqualTo(corrected?2:1);
+  }
+
+  @Test @Tag("beforePin") void vocabularyRefusedWithoutAReasonRecordsNothingAndMayBeSentAgain() throws Exception {
+    var proposal=jointProposal(true);
+    var rejected=SourceApiService.failure(HttpStatus.CONFLICT,"CODELIST_EXCHANGE_REJECTED",false);
+    doThrow(rejected).when(semantic).codelistCsv(eq(tenant),any(),any());
+    for (int i=0;i<2;i++) assertThatThrownBy(()->csv.propose(()->user,scope,1,proposal)).isInstanceOfSatisfying(DomainFailure.class,e->{
+      assertThat(e.status().value()).isEqualTo(503);
+      assertThat(e.code()).isEqualTo("CSV_SERVICE_WAIT");
+      assertThat(e.properties()).containsEntry("retryable",true).containsKey("retryAfter");
+    });
+    assertThat(count("csv_revision")+count("row_csv_binding")+count("csv_pending_verification")).isZero();
+    // The same exchange, with a reason that the agent can correct.
+    var explained=SourceApiService.failure(HttpStatus.CONFLICT,"CODELIST_EXCHANGE_REJECTED",false);
+    explained.initCause(refusal(400,"CODELIST_COVERAGE"));
+    doThrow(explained).when(semantic).codelistCsv(eq(tenant),any(),any());
+    assertThatThrownBy(()->csv.propose(()->user,scope,1,proposal)).isInstanceOf(RowCsvPractice.InvalidPlan.class).hasMessage("CODELIST_COVERAGE");
+    when(archive.withdrawn(eq(tenant),eq("author"),anyString())).thenReturn(true);
+    assertThatThrownBy(()->csv.propose(()->user,scope,1,proposal)).isSameAs(explained);
+    assertThat(count("csv_revision")).isZero();
   }
 
   @Tag("columnAccess") @Tag("meanings") @org.junit.jupiter.params.ParameterizedTest
@@ -4374,23 +4651,32 @@ class RowCsvPersistenceTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"HERE","SEMANTIC","SAME","INVALID"})
+  @org.junit.jupiter.params.provider.ValueSource(strings={"HERE","SEMANTIC","SAME","INVALID","CODE"})
   void changedCatalogOrContentAsksForANewRevision(String found) {
     when(semantic.assess(eq(tenant),any())).thenThrow(transientFailure());
     csv.propose(()->user,scope,1,proposal(0));
     var next=new RowSemantic.Release(release.catalog(),JSON.getNodeFactory().textNode("next"));
-    doThrow(new SourceApiFetchPort.Failure(found.equals("INVALID")?"SOURCE_REQUEST_INVALID":"SOURCE_REQUEST_REJECTED",null))
+    doThrow(refusal(Set.of("INVALID","CODE").contains(found)?400:409,found.equals("CODE")?"GROUP_OVERLAP":null))
         .when(semantic).assess(eq(tenant),any());
     if(found.equals("HERE")) doReturn(next).when(semantic).catalog(tenant);
     if(found.equals("SEMANTIC")) doReturn(release,next).when(semantic).catalog(tenant);
     due();
     csv.resumeOne(tenant);
     verify(semantic,times(found.equals("HERE")?1:2)).assess(eq(tenant),any());
+    if (Set.of("SAME","INVALID").contains(found)) {
+      // Same catalog and no reason: the verification is not over.
+      assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","VERIFYING").containsEntry("version",2);
+      verified();
+      due();
+      csv.resumeOne(tenant);
+      assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","VERIFIED").containsEntry("version",3);
+      return;
+    }
     var read=csv.read(user,id,scope.practiceRef());
     assertThat(read).containsEntry("state","STALE").containsEntry("version",3);
     assertThat(((Map<?,?>)read.get("next")).get("actor")).isEqualTo("AGENT");
     boolean changed=Set.of("HERE","SEMANTIC").contains(found);
-    assertThat((String)read.get("message")).contains(changed?"vocabolario":found.equals("SAME")?"nuova revisione":"non accetta");
+    assertThat((String)read.get("message")).contains(changed?"vocabolario":"si raggruppano");
     assertThat(db.sql("select count(*) from ouf_onboarding.csv_pin where practice_id=:p").param("p",scope.practiceRef())
         .query(Integer.class).single()).isEqualTo(changed?2:1);
     if(changed) return;
@@ -4512,8 +4798,8 @@ class RowCsvPersistenceTest {
     var retry=new String[1];
     server.createContext("/",exchange->{
       if(retry[0]!=null) exchange.getResponseHeaders().add("Retry-After",retry[0]);
-      if(status[0]==403) {
-        byte[] body="{\"reason\":\"CATALOG_READ_DENIED\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      if(status[0]==403 || status[0]==422) {
+        byte[] body=(status[0]==422?"{\"code\":\"KEY_INCOMPLETE\"}":"{\"reason\":\"CATALOG_READ_DENIED\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
         exchange.sendResponseHeaders(status[0],body.length);
         exchange.getResponseBody().write(body);
       } else exchange.sendResponseHeaders(status[0],-1);
@@ -4526,12 +4812,15 @@ class RowCsvPersistenceTest {
       for(var c:List.of(List.of("401","42","SOURCE_ADMISSION_DENIED","42"),
           List.of("403","120","SOURCE_ADMISSION_DENIED","120"),List.of("403","","SOURCE_ADMISSION_DENIED",""),
           List.of("409","","SOURCE_REQUEST_REJECTED",""),List.of("503","30","SOURCE_UNAVAILABLE","30"),List.of("400","","SOURCE_REQUEST_INVALID",""),
+          List.of("422","","SOURCE_REQUEST_INVALID",""),List.of("413","","SOURCE_REQUEST_INVALID",""),
           List.of("500","","SOURCE_RESPONSE_INVALID",""))) {
         status[0]=Integer.parseInt(c.get(0));
         retry[0]=c.get(1).isEmpty()?null:c.get(1);
         assertThatThrownBy(()->org.springframework.test.util.ReflectionTestUtils.invokeMethod(real,"send",request,false,false))
             .isInstanceOfSatisfying(SourceApiFetchPort.Failure.class,f->{
               assertThat(f.code()).isEqualTo(c.get(2));
+              if(Set.of(400,409,413,422).contains(status[0]))
+                assertThat(f.reason()).isEqualTo(status[0]==422?"KEY_INCOMPLETE":status[0]==413?"ROW_SIZE":null);
               if("SOURCE_ADMISSION_DENIED".equals(f.code())) {
                 assertThat(RowSemantic.translated(f,RowSemantic.READ)).isInstanceOfSatisfying(
                       it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,denied->{

@@ -375,8 +375,11 @@ class RowSemantic {
           () -> send(request,mtls,terms,CodelistProfiles.joint(body),CodelistProfiles.third(body)));
     } catch (SourceApiFetchPort.Failure failure) {
       if ((codesEnabled() || jointEnabled() || thirdEnabled()) && body!=null && body.has("extensions") && (url.equals(firstLotUrl) || url.equals(codelistUrl))
-          && !failure.transientFailure())
-        throw SourceApiService.failure(HttpStatus.CONFLICT,"CODELIST_EXCHANGE_REJECTED",false);
+          && !failure.transientFailure()) {
+        var rejected=SourceApiService.failure(HttpStatus.CONFLICT,"CODELIST_EXCHANGE_REJECTED",false);
+        rejected.initCause(failure);
+        throw rejected;
+      }
       throw translated(failure,capability);
     }
   }
@@ -455,6 +458,10 @@ class RowSemantic {
         if (mtls && response.sslSession().map(session->session.getLocalCertificates())
             .filter(chain->chain.length>0).isEmpty()) throw invalid();
         int status = response.statusCode();
+        // The code of the owner, when there is one. RowRefusal decides which codes a person can correct.
+        String refusal=Set.of(400,409,413,422).contains(status) && !(terms && status==422)?refusalCode(status,in):null;
+        if (refusal!=null) throw new SourceApiFetchPort.Failure(status==409?"SOURCE_REQUEST_REJECTED":"SOURCE_REQUEST_INVALID",
+            null,refusal,null,null,status);
         boolean preliminary=codesEnabled() && request.uri().toString().equals(firstLotUrl);
         if (thirdRequest) thirdStatus(status,response.headers());
         else if (jointRequest) jointStatus(status,response.headers());
@@ -502,6 +509,10 @@ class RowSemantic {
       if (jointRequest) throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
       throw invalid();
     }
+  }
+
+  private static String refusalCode(int status,java.io.InputStream in) {
+    return status==413?"ROW_SIZE":denialReason(in);
   }
 
   // Only a symbolic error code crosses the boundary. An empty, stalled or malformed
