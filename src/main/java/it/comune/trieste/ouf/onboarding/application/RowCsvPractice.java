@@ -719,6 +719,7 @@ public class RowCsvPractice {
     if (semantic.codesEnabled() && CodelistChatProjection.source(h.source()).equals(proposed.get("source")))
       proposed.set("source",h.source());
     require(!CodelistPractice.present(proposed),"CODELIST_PIN");
+    if (prior!=null) CodelistPractice.previousBasis(proposed,prior,proposalHash(h));
     var receipts=JSON.createArrayNode();
     if (CodelistPractice.proposed(proposed)) {
       CodelistPractice.requireProfile(h.pin());

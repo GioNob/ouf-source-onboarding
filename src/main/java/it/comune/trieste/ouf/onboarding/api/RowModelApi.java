@@ -373,7 +373,9 @@ public class RowModelApi {
       privateHeaders(request);
       return ok(receipt(csv.attest(()->csvActor(request,RowModelService.ATTEST),scope,integer(args,"expectedVersion",-1),args)));
     }
-    if (args.has("batchId") || args.has("expectedRevision")) throw new IllegalArgumentException("ROW_ARGUMENTS");
+    if (args.has("batchId") || args.has("expectedRevision"))
+      throw new IllegalArgumentException(readerProofs && !(args.hasNonNull("batchId") && args.hasNonNull("expectedRevision"))
+          ?"CSV_READER_BINDING_MISMATCH":"ROW_ARGUMENTS");
     if (csv!=null && !RowAuthorityApi.source().equals(args.at("/model/source/sourceId").textValue()))
       throw new SecurityException();
     var e = service.attest(p,scope,integer(args,"expectedVersion",-1),args);

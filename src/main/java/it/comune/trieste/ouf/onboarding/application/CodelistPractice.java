@@ -74,6 +74,16 @@ final class CodelistPractice {
     dependencies(rule,leaf.required("dependsOn"));
   }
 
+  // The caller only knows the hash of the proposal it sent. Verification adds the rule,
+  // so the stored change must refer to the verified basis of the same revision.
+  static void previousBasis(JsonNode proposed,JsonNode prior,String proposalHash) {
+    if (prior==null || !present(prior)) return;
+    if (proposed.at("/plan/change") instanceof ObjectNode change
+        && change.path("previousRevision").equals(prior.get("revision"))
+        && proposalHash.equals(change.path("previousBasisHash").textValue()))
+      change.set("previousBasisHash",RowModel.binding(prior).get("basisHash"));
+  }
+
   static ObjectNode candidate(JsonNode proposal,JsonNode evidence,JsonNode receipt,JsonNode rule) {
     RowSchema.Codes.PROPOSAL.verify(proposal);
     var summary=CodelistEvidence.validate(evidence,receipt);

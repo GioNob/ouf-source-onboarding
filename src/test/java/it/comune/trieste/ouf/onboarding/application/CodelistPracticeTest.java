@@ -65,6 +65,34 @@ class CodelistPracticeTest {
     assertEquals(18,seen);
   }
 
+  @Test void anIndexOfAnotherRevisionIsNotAccepted() throws Exception {
+    var evidence=parse(Files.readAllBytes(Path.of("contracts/ouf.codelist-exchange.v1/vectors.json")))
+        .at("/CHECK_I/request/body/evidence");
+    var plan=evidence.at("/model/plan");
+    assertEquals(1,RowModel.maps(plan,evidence.get("manifest"),true).size());
+    ((ObjectNode)plan.at("/valueMaps/0")).put("revisionId","00000000-0000-4000-8000-0000000000ff");
+    assertThrows(IllegalArgumentException.class,()->RowModel.maps(plan,evidence.get("manifest"),true));
+  }
+
+  @Test void aChangeRefersToTheVerifiedBasisOfTheSameRevision() throws Exception {
+    var prior=(ObjectNode)parse(Files.readAllBytes(Path.of("contracts/ouf.codelist-exchange.v1/vectors.json")))
+        .at("/CHECK_I/request/body/evidence/model");
+    var verified=RowModel.binding(prior).get("basisHash");
+    String sent="sha256:"+"a".repeat(64);
+    var proposed=JSON.createObjectNode();
+    var change=proposed.putObject("plan").putObject("change").put("previousBasisHash",sent);
+    change.set("previousRevision",prior.get("revision"));
+    var untouched=proposed.deepCopy();
+    CodelistPractice.previousBasis(proposed,prior,"sha256:"+"b".repeat(64));
+    assertEquals(untouched,proposed);
+    change.put("previousRevision",prior.get("revision").asInt()+1);
+    CodelistPractice.previousBasis(proposed,prior,sent);
+    assertEquals(sent,change.get("previousBasisHash").asText());
+    change.set("previousRevision",prior.get("revision"));
+    CodelistPractice.previousBasis(proposed,prior,sent);
+    assertEquals(verified,change.get("previousBasisHash"));
+  }
+
   @Test void manifestAndBundledSchemasAreByteIdentical() throws Exception {
     var files=parse(Files.readAllBytes(ROOT.resolve("manifest.json"))).required("files");
     var names=files.fieldNames();

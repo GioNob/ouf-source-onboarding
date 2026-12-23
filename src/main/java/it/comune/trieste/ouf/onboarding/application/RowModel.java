@@ -196,7 +196,7 @@ final class RowModel {
     return layout;
   }
 
-  private static Map<String,Set<String>> maps(JsonNode plan, JsonNode manifest, boolean schema) {
+  static Map<String,Set<String>> maps(JsonNode plan, JsonNode manifest, boolean schema) {
     var pinned = index(plan.get("valueMaps"),"valueMapRef");
     var used = new HashSet<String>();
     for (var l : plan.get("leaves")) if (l.has("valueMapRef")) used.add(l.get("valueMapRef").asText());
@@ -210,7 +210,8 @@ final class RowModel {
       boolean indexed = "INDEX_REF".equals(def.path("kind").asText());
       if (indexed)
         for (var leaf:plan.get("leaves")) if (pin.get("valueMapRef").equals(leaf.get("valueMapRef")))
-          require(CodelistPractice.verified(leaf),"CODELIST_PIN");
+          require(CodelistPractice.verified(leaf)
+              && leaf.at("/codelist/rule/vocabulary/revisionId").equals(pin.get("revisionId")),"CODELIST_PIN");
       for (var e : def.path("entries")) {
         String code = e.get("code").asText();
         require((previous == null || previous.compareTo(code) < 0)
