@@ -192,22 +192,100 @@ public final class RowCsvMeanings {
     };
   }
 
-  static List<List<Integer>> conflicts(JsonNode offers,JsonNode choices,JsonNode warnings) {
-    var uses=new LinkedHashMap<List<String>,List<Integer>>();
+  /** A combination that cannot be verified, with every column involved. The page explains the reason. */
+  record Conflict(String reason,List<Integer> columns) {
+    static Map<String,Object> report(List<Conflict> conflicts) {
+      return Map.of("conflicts",conflicts.stream().map(Conflict::columns).toList(),
+          "conflictReasons",conflicts.stream().map(Conflict::reason).toList());
+    }
+    static DomainFailure failure(String code,Conflict conflict) {
+      return new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,code,code,report(List.of(conflict)));
+    }
+  }
+
+  /** The composed plan did not pass the common rules: the choices that changed it cannot stand together. */
+  static DomainFailure rejected(JsonNode before,JsonNode after) {
+    var prior=RowModel.index(before.at("/plan/leaves"),"field");
+    var next=RowModel.index(after.at("/plan/leaves"),"field");
+    var changed=new ArrayList<Integer>();
+    var header=before.at("/source/projection/header");
+    for (int i=0;i<header.size();i++)
+      if (!Objects.equals(prior.get(header.get(i).asText()),next.get(header.get(i).asText()))) changed.add(i);
+    return Conflict.failure(SELECTION,new Conflict("COMBINATION",changed));
+  }
+
+  // These are the rules of compose, RowCsvAccess and PropertyIndex, read by column. Columns still to be
+  // decided do not count.
+  static List<Conflict> conflicts(JsonNode base,JsonNode offers,JsonNode choices,JsonNode warnings) {
+    var header=base.at("/source/projection/header");
+    var positions=new HashMap<String,Integer>();
+    for (int i=0;i<header.size();i++) positions.put(header.get(i).asText(),i);
+    var chosen=new TreeMap<Integer,JsonNode>();
+    var excluded=new TreeSet<Integer>();
     for (var choice:choices) {
       int i=choice.get("ordinal").intValue();
       var col=offers.path("columns").path(i);
       require(col.isObject(),SELECTION);
-      var part=selected(col,choice);
-      if (part==null) continue;
-      var leaf=part.get("leaf");
-      RowCsvAccess.checkOpening(leaf,choice.path("open").booleanValue(),choice.path("checked").booleanValue(),warnings);
-      if (!RowLocalKey.technical(leaf)) {
-        var target=List.of(leaf.at("/target/node").asText(),leaf.at("/target/propertyIri").asText());
-        uses.computeIfAbsent(target,k->new ArrayList<>()).add(i);
+      boolean open=choice.path("open").booleanValue();
+      try {
+        var part=selected(col,choice);
+        if (part==null) excluded.add(i);
+        else {
+          RowCsvAccess.checkOpening(part.get("leaf"),open,choice.path("checked").booleanValue(),warnings);
+          chosen.put(i,part.get("leaf").<ObjectNode>deepCopy().put("dataAccessLabel",open?"OPEN":"RESTRICTED"));
+        }
+      } catch (IllegalArgumentException invalid) {
+        boolean personal=RowCsvAccess.PERSONAL.equals(invalid.getMessage());
+        throw Conflict.failure(personal?RowCsvAccess.PERSONAL:SELECTION,new Conflict(personal?"PERSONAL":"COLUMN",List.of(i)));
       }
     }
-    return uses.values().stream().filter(group->group.size()>1).toList();
+    var found=new ArrayList<Conflict>();
+    var targets=new LinkedHashMap<List<String>,List<Integer>>();
+    var properties=new LinkedHashMap<String,List<Integer>>();
+    for (var entry:chosen.entrySet()) if (!RowLocalKey.technical(entry.getValue())) {
+      var target=entry.getValue().path("target");
+      String property=target.path("propertyIri").asText();
+      targets.computeIfAbsent(List.of(target.path("node").asText(),property),k->new ArrayList<>()).add(entry.getKey());
+      properties.computeIfAbsent(property,k->new ArrayList<>()).add(entry.getKey());
+    }
+    for (var group:targets.values()) if (group.size()>1) found.add(new Conflict("SAME_MEANING",group));
+    for (var group:properties.values()) {
+      // The same column set is already explained when all of them also share the element described.
+      String reason=null;
+      for (int i:group) {
+        var mismatch=RowCsvCompiler.PropertyIndex.mismatch(chosen.get(group.getFirst()),chosen.get(i));
+        if (mismatch!=null && reason==null) reason=RowCsvAccess.CONFLICT.equals(mismatch)?"ACCESS":"RULE";
+      }
+      if (reason!=null && !targets.containsValue(group)) found.add(new Conflict(reason,group));
+    }
+    for (var entry:chosen.entrySet()) {
+      var leaf=entry.getValue();
+      var inputs=new HashSet<>(RowModel.strings(leaf.path("dependsOn")));
+      for (var input:leaf.at("/constructor/inputs")) inputs.add(input.path("fieldName").asText());
+      var absent=new TreeSet<Integer>();
+      var closed=new TreeSet<Integer>();
+      for (var input:inputs) {
+        Integer i=positions.get(input);
+        if (i==null) continue;
+        if (excluded.contains(i)) absent.add(i);
+        else if (chosen.containsKey(i) && "OPEN".equals(leaf.get("dataAccessLabel").asText())
+            && !"OPEN".equals(chosen.get(i).get("dataAccessLabel").asText())) closed.add(i);
+      }
+      if (!absent.isEmpty()) found.add(together("DEPENDENCY",absent,entry.getKey()));
+      if (!closed.isEmpty()) found.add(together("ACCESS_TOGETHER",closed,entry.getKey()));
+    }
+    var conditions=new TreeSet<Integer>();
+    for (var group:base.at("/plan/groups")) for (var condition:group.path("when")) {
+      Integer i=positions.get(condition.path("field").asText());
+      if (i!=null && excluded.contains(i)) conditions.add(i);
+    }
+    for (int i:conditions) found.add(new Conflict("CONDITION",List.of(i)));
+    return found;
+  }
+
+  private static Conflict together(String reason,TreeSet<Integer> inputs,int column) {
+    inputs.add(column);
+    return new Conflict(reason,List.copyOf(inputs));
   }
 
   private static ObjectNode excluded(String field) {
@@ -221,14 +299,16 @@ public final class RowCsvMeanings {
   }
 
   static ObjectNode compose(ObjectNode base,JsonNode offers,JsonNode choices,JsonNode warnings) {
-    var conflicts=conflicts(offers,choices,warnings);
+    var conflicts=conflicts(base,offers,choices,warnings);
     var columns=offers.get("columns");
     var missing=new TreeSet<Integer>();
     for (int i=0;i<columns.size();i++) missing.add(i);
     for (var choice:choices) require(missing.remove(choice.get("ordinal").intValue()),SELECTION);
     if (!conflicts.isEmpty() || !missing.isEmpty()) {
       String code=conflicts.isEmpty()?"CSV_MEANING_INCOMPLETE":"CSV_MEANING_CONFLICT";
-      throw new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,code,code,Map.of("conflicts",conflicts,"missing",missing));
+      var details=new HashMap<>(Conflict.report(conflicts));
+      details.put("missing",missing);
+      throw new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,code,code,details);
     }
     var next=base.deepCopy();
     var plan=(ObjectNode)next.get("plan");
@@ -381,7 +461,6 @@ public final class RowCsvMeanings {
             leaf.at("/codelist/schemeIri").asText(leaf.path("valueMapRef").asText(null))));
       }
     }
-    result.set("conflicts",JSON.valueToTree(conflicts(offers,choices,warnings)));
-    return result;
+    return result.setAll((ObjectNode)JSON.valueToTree(Conflict.report(conflicts(basis,offers,choices,warnings))));
   }
 }

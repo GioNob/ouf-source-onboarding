@@ -322,6 +322,29 @@ test('old meaning link follows the replacement on first load and explains remove
   assert.ok(ui.nodes.some(n=>/catalogo/i.test(n.textContent)));
   assert.equal(posts(ui).length,0);
 });
+test('each impossible combination names every column and says how to correct it',async()=>{
+  const groups=[[1,2],[2,4],[1,4],[2],[1,2,4],[0,1]];
+  const conflictReasons=['DEPENDENCY','ACCESS','RULE','CONDITION','ACCESS_TOGETHER','NEW_CODE'];
+  const expected=[/colonne 2, 3 .*serve a leggere/,/colonne 3, 5 .*tutte pubbliche oppure/,/colonne 2, 5 .*stessa lettura/,
+    /distinguere i gruppi/,/colonne 2, 3, 5 .*tutte pubbliche oppure/,/colonne 1, 2 .*non possono stare insieme/];
+  for (const [i,reason] of conflictReasons.entries()) {
+    for (const saved of [false,true]) {
+      const data=meaningData();
+      if (saved) Object.assign(data.card.meaningReview,{conflicts:[groups[i]],conflictReasons:[reason]});
+      const ui=await page((path,o)=>o.method?response(422,{code:'CSV_MEANING_CONFLICT',conflicts:[groups[i]],conflictReasons:[reason]}):response(200,data));
+      if (!saved) {
+        choose(ui,'meaning-0-0');
+        await ui.tick();
+        assert.match(ui.fields.status.textContent,/colonne indicate/);
+      }
+      for (const n of [0,1,2,3,4]) {
+        const text=meaningNode(ui,'conflict-'+n).textContent;
+        if (!groups[i].includes(n)) assert.equal(text,'');
+        else { assert.match(text,expected[i]); assert.doesNotMatch(text,/stesso significato|[A-Z]_[A-Z]/); }
+      }
+    }
+  }
+});
 test('a refused choice is explained on its column and never sent again by the page',async()=>{
   for (const [reason,expected] of [['ABSTAINED',/corrispondenze abbastanza sicure/],['REFUSED',/non ha accettato/],
     ['BLOCKED',/ha trovato un problema/],['NEW_CODE',/non è riuscita/]]) {

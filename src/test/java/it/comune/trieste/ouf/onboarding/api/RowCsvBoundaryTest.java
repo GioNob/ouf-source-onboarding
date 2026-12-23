@@ -222,13 +222,13 @@ class RowCsvBoundaryTest {
     when(review.humanMeanings(actor,challenge,command)).thenReturn(Map.of("state","SAVED","version",5))
         .thenReturn(Map.of("state","VERIFYING","revision",2,"version",6))
         .thenThrow(new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
-            org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,"CSV_MEANING_CONFLICT","invalid",Map.of("conflicts",positions)))
+            org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,"CSV_MEANING_CONFLICT","invalid",Map.of("conflicts",positions,"conflictReasons",List.of("DEPENDENCY"),"other","hidden")))
         .thenThrow(new SecurityException());
     assertThat(handler.meanings(challenge,body,request).getStatusCode().value()).isEqualTo(200);
     assertThat(handler.meanings(challenge,body,request).getStatusCode().value()).isEqualTo(202);
     var refused=handler.meanings(challenge,body,request);
     assertThat(refused.getStatusCode().value()).isEqualTo(422);
-    assertThat(refused.getBody()).isEqualTo(Map.of("code","CSV_MEANING_CONFLICT","conflicts",positions));
+    assertThat(refused.getBody()).isEqualTo(Map.of("code","CSV_MEANING_CONFLICT","conflicts",positions,"conflictReasons",List.of("DEPENDENCY")));
     assertThat(handler.meanings(challenge,body,request).getStatusCode().value()).isEqualTo(403);
     verify(actors,times(4)).requireHuman(request,RowModelService.REVIEW);
     verify(review,never()).humanAccess(any(),any(),any());

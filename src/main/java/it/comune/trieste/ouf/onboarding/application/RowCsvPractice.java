@@ -2040,9 +2040,10 @@ public class RowCsvPractice {
     if (meaning && (int)row.get("version")>h.version()) return null;
     if ("SAVED".equals(row.get("outcome"))) {
       var draft=(RowCsvMeanings.Command)cmd;
-      var original=db.sql("select meaning_offers,personal_warnings from ouf_onboarding.csv_revision where practice_id=:p and revision=:r")
+      var original=db.sql("select meaning_basis,meaning_offers,personal_warnings from ouf_onboarding.csv_revision where practice_id=:p and revision=:r")
           .param("p",h.id()).param("r",row.get("revision")).query().singleRow();
-      return CsvMeaningHistory.saved((Integer)row.get("version"),document((String)original.get("meaning_offers")),
+      return CsvMeaningHistory.saved((Integer)row.get("version"),document((String)original.get("meaning_basis")),
+          document((String)original.get("meaning_offers")),
           draft.columns(),document((String)original.get("personal_warnings")));
     }
     if (!Objects.equals(row.get("revision"),h.revision())
@@ -2117,12 +2118,14 @@ public class RowCsvPractice {
         next=composed.deepCopy();
         next.set("source",before.source());
         RowCsvAccess.useCatalog(next,before.pin().get("catalog"));
-        if (CodelistCsvV2.proposals(next).isEmpty()) {
-          RowDraft.human(before.analysis(),before.pin(),before.source(),next,before.basis(),localKeyEnabled());
-          RowCodelist.requireClassification(next,before.pin());
-        }
-        new RowCsvTerms(next,before.pin(),localKeyEnabled());
-        if (before.proofs()!=null) RowDraft.readers(next,before.proofs());
+        try {
+          if (CodelistCsvV2.proposals(next).isEmpty()) {
+            RowDraft.human(before.analysis(),before.pin(),before.source(),next,before.basis(),localKeyEnabled());
+            RowCodelist.requireClassification(next,before.pin());
+          }
+          new RowCsvTerms(next,before.pin(),localKeyEnabled());
+          if (before.proofs()!=null) RowDraft.readers(next,before.proofs());
+        } catch (IllegalArgumentException invalid) { throw RowCsvMeanings.rejected(plan.basis(),composed); }
         evidence=hash(RowCsv.freeze(next,storage.getObject().get(before.staging()),warnings).columns());
       }
     }
@@ -2148,7 +2151,7 @@ public class RowCsvPractice {
       if (outcome==CsvMeaningHistory.Outcome.VERIFYING) return queueSelection(h,false);
       advance(h,Phase.IN_REVIEW);
       if (outcome==CsvMeaningHistory.Outcome.SAVED)
-        return CsvMeaningHistory.saved(h.version()+1,plan.offers(),cmd.columns(),h.warnings());
+        return CsvMeaningHistory.saved(h.version()+1,plan.basis(),plan.offers(),cmd.columns(),h.warnings());
       return accessResponse(head(h.tenant(),id,false));
     });
   }

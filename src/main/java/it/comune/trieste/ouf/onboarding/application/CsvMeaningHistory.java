@@ -68,9 +68,10 @@ record CsvMeaningHistory(JdbcClient db) {
         }).optional().orElseGet(()->new Snapshot(State.UNCONFIRMED,JSON.createArrayNode()));
   }
 
-  static Map<String,Object> saved(int version,JsonNode offers,JsonNode choices,JsonNode warnings) {
-    return Map.of("state","SAVED","version",version,"confirmed",choices.size(),"total",offers.get("columns").size(),
-        "conflicts",RowCsvMeanings.conflicts(offers,choices,warnings));
+  static Map<String,Object> saved(int version,JsonNode basis,JsonNode offers,JsonNode choices,JsonNode warnings) {
+    var reply=new HashMap<>(RowCsvMeanings.Conflict.report(RowCsvMeanings.conflicts(basis,offers,choices,warnings)));
+    reply.putAll(Map.of("state","SAVED","version",version,"confirmed",choices.size(),"total",offers.get("columns").size()));
+    return reply;
   }
 
   void append(UUID practice,UUID challenge,int revision,int version,RowCsvMeanings.Command cmd,String digest,Outcome outcome) {
