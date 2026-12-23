@@ -10,6 +10,36 @@ import java.util.*;
 import org.junit.jupiter.api.Test;
 
 class CodelistCsvV2Test {
+  @Test void receiptCountsMustFitObservedFrequencies() throws Exception {
+    var v=vector("11-observed");
+    var p=proposal(v.at("/published/rule"));
+    var e=v.withObject("/evidence");
+    var sample=e.withObject("/observations/0");
+    var items=e.putArray("observations");
+    for (int n:List.of(7,2,5,3)) {
+      var item=sample.deepCopy().put("frequency",n);
+      item.withObject("/input/0").put("original","v"+n);
+      items.add(item);
+    }
+    var r=v.withObject("/receipt").put("status","INCOMPATIBLE").put("evidenceHash",hash(e));
+    var rows=r.withObject("/rows").put("total",17).put("matched",0).put("unmatched",17);
+    var distinct=r.withObject("/distinct").put("total",4).put("matched",0).put("unmatched",4);
+    for (String key:List.of("ambiguous","conflicting","outOfPeriod")) {
+      distinct.put(key,2);
+      for (int n:List.of(5,12)) {
+        rows.put(key,n);
+        CodelistCsvV2.validate(p,e,r,null);
+      }
+      for (int n:List.of(4,13)) {
+        rows.put(key,n);
+        assertEquals("CODELIST_COVERAGE",assertThrows(IllegalArgumentException.class,
+            ()->CodelistCsvV2.validate(p,e,r,null)).getMessage());
+      }
+      rows.put(key,0);
+      distinct.put(key,0);
+    }
+  }
+
   static ObjectNode vector(String name) throws Exception {
     return parse(Files.readAllBytes(Path.of("contracts","ouf.codelist.v2","vectors",name+".json")));
   }
@@ -355,7 +385,16 @@ class CodelistCsvV2Test {
     noRule.putArray("extensions").add(profile);
     var summary=noRule.putObject("summary").put("contract",third?"ouf.codelist.summary.v3":"ouf.codelist.summary.v2").put("status","ABSTAINED")
         .put("reason","AMBIGUOUS_SCHEME").put("field",leaf.get("field").asText());
-    when(abstain.codelistCsv(anyString(),any(),any())).thenReturn(noRule);
+    var inconsistent=noRule.deepCopy();
+    var badReceipt=v.withObject("/receipt").deepCopy();
+    badReceipt.withObject("/rows").put("matched",0);
+    inconsistent.set("receipt",badReceipt);
+    when(abstain.codelistCsv(anyString(),any(),any())).thenReturn(inconsistent,noRule);
+    var retry=assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,
+        ()->CodelistPractice.verifyCsv(basis.deepCopy(),pin,columns,abstain,()->{},null));
+    assertEquals(503,retry.status().value());
+    assertEquals(true,retry.properties().get("retryable"));
+    verify(checkpoint,never()).advance(any(),anyString(),anyInt(),eq("ABSTAINED"));
     var refusal=assertThrows(CodelistPractice.Abstention.class,
         ()->CodelistPractice.verifyCsv(basis.deepCopy(),pin,columns,abstain,()->{},null));
     assertEquals(summary,refusal.summary);

@@ -207,9 +207,19 @@ final class CodelistCsvV2 {
         && receipt.get("field").equals(p.required("field")),"CODELIST_EVIDENCE");
     evidence.required("context").fields().forEachRemaining(e->require(e.getValue().equals(receipt.get(e.getKey())),"CODELIST_PIN"));
     var items=evidence.required("observations");
-    long total=0;
-    for (var item:items) total=Math.addExact(total,item.required("frequency").longValue());
+    long[] prefix=new long[items.size()+1];
+    int index=0;
+    for (var item:items) prefix[++index]=item.required("frequency").longValue();
+    Arrays.sort(prefix,1,prefix.length);
+    for (int i=1;i<prefix.length;i++) prefix[i]=Math.addExact(prefix[i-1],prefix[i]);
+    long total=prefix[items.size()];
     require(items.size()==counts.at("/distinct/total").longValue() && total==counts.at("/rows/total").longValue(),"CODELIST_COVERAGE");
+    // The lightest and heaviest n tuples bound every category, including unmatched subsets.
+    for (String key:List.of("matched","unmatched","missing","ambiguous","conflicting","outOfPeriod")) {
+      int n=counts.get("distinct").required(key).intValue();
+      long rows=counts.get("rows").required(key).longValue();
+      require(n>=0 && n<=items.size() && rows>=prefix[n] && rows<=total-prefix[items.size()-n],"CODELIST_COVERAGE");
+    }
     if ("INCOMPATIBLE".equals(counts.path("status").asText())) {
       require(published==null,"CODELIST_ABSTENTION");
       return;
@@ -358,6 +368,10 @@ final class CodelistCsvV2 {
       catch (CodelistPractice.Abstention refusal) {
         checkpoint.advance(evidence,digest,checkpoint.offset(),"ABSTAINED");
         throw refusal;
+      } catch (IllegalArgumentException invalid) {
+        if (!"CODELIST_COVERAGE".equals(invalid.getMessage())) throw invalid;
+        throw SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+            "ROW_SEMANTIC_UNAVAILABLE",true);
       }
       var receipt=reply.required("receipt");
       ObjectNode published=reply.required("published").deepCopy();

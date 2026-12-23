@@ -7,6 +7,29 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 class SourceApiRecoveryTest {
+  @Test void jointRateLimitWithoutHintSchedulesOrdinaryRetry() {
+    var failure=catchThrowableOfType(()->RowSemantic.jointStatus(429,
+        java.net.http.HttpHeaders.of(Map.of(),(k,v)->true)),SourceApiFetchPort.Failure.class);
+    var db=mock(JdbcClient.class);
+    var statement=mock(JdbcClient.StatementSpec.class,RETURNS_SELF);
+    var result=mock(JdbcClient.ResultQuerySpec.class);
+    when(db.sql(anyString())).thenReturn(statement);
+    when(statement.query()).thenReturn(result);
+    var binding=mock(JdbcClient.MappedQuerySpec.class);
+    when(statement.query(String.class)).thenReturn(binding);
+    when(binding.single()).thenReturn("codelist-v2:test");
+    var now=java.time.Instant.now();
+    when(result.listOfRows()).thenReturn(List.of(Map.of("binding_ref","codelist-v2:test",
+        "now",java.sql.Timestamp.from(now),"deadline",java.sql.Timestamp.from(now.plusSeconds(86400)),
+        "attempts",1,"maximum_attempts",128)));
+    var lease=new SourceApiRecovery.Lease(UUID.randomUUID(),1,UUID.randomUUID(),0,false,null);
+    org.springframework.test.util.ReflectionTestUtils.invokeMethod(new SourceApiRecovery(db,null,null),
+        "finish",lease,failure.code(),failure.retryAfter(),false);
+    verify(statement).param(eq("delay"),longThat(n->n>=5 && n<=6));
+    verify(statement,never()).param("outcome","EXHAUSTED");
+    verify(statement).update();
+  }
+
   @Test void schedulersFollowIndependentSwitches() {
     var recovery=mock(SourceApiRecovery.class);
     var gateway=new RowSemantic(recovery,"catalog","assess","","tenant");

@@ -205,6 +205,26 @@ class RowModelPostgresTest {
     assertThatThrownBy(()->csv.pin(verifier,()->null,profile,1)).isInstanceOf(SecurityException.class);
   }
 
+  @Test void jointRateLimitWithoutHintRetriesInSameSession() {
+    String t=UUID.randomUUID().toString(), binding="codelist-v2:"+t;
+    for (long base:new long[]{5,15}) {
+      assertThatThrownBy(()->recovery.fetch(t,binding,"verify",()->{
+        RowSemantic.jointStatus(429,java.net.http.HttpHeaders.of(java.util.Map.of(),(k,v)->true));
+        return "unexpected";
+      })).isInstanceOfSatisfying(DomainFailure.class,f->{
+        assertThat(f.code()).isEqualTo("SOURCE_RATE_LIMITED");
+        assertThat((Long)f.properties().get("retryAfter")).isBetween(base,base+base/5);
+      });
+      assertThat(db.sql("""
+          update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp()
+          where tenant_id=:t and generation=1 and not paused and fence is null
+            and retry_at>clock_timestamp() and not exists
+              (select 1 from ouf_onboarding.api_fetch_incident where tenant_id=:t)
+          """).param("t",t).update()).isOne();
+    }
+    assertThat(recovery.fetch(t,binding,"verify",()->"ok")).isEqualTo("ok");
+  }
+
   @Test void jointOutageKeepsOneIncidentAndHonoursPressureAcrossAttempts() {
     String t=UUID.randomUUID().toString(), binding="codelist-v2:"+t;
     assertThatThrownBy(()->recovery.fetch(t,binding,"verify",()->{
