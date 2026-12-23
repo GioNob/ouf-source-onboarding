@@ -497,7 +497,7 @@
       const iri=leaf.target?.propertyIri;
       if (iri && leaf.action==='INCLUDE') shared.set(iri,(shared.get(iri)||0)+1);
     }
-    function meaning(ref,parent) {
+    function meaning(ref,parent,plain=false) {
       const iri=!technical(ref) && ref?.propertyIri;
       element('p',iri ? label(iri) : target(ref),parent);
       if (shared.get(iri)>1) {
@@ -507,7 +507,7 @@
         element('p','Oggetto: '+object,parent);
         element('p','Le colonne con questa proprietà condividono la stessa autorizzazione. Puoi aprirle solo tutte insieme.',parent);
       }
-      if (iri) termIdentifier(card,iri,parent);
+      if (iri && !plain) termIdentifier(card,iri,parent);
     }
     const identity = group => group.action === 'EXCLUDE' ? 'Righe escluse' :
       'Due righe si distinguono in base a ' + group.key.join(' e ') +
@@ -522,12 +522,25 @@
       DECIMAL_COMMA_V1:'numero con virgola',DECIMAL_DOT_V1:'numero con punto',INTEGER_V1:'numero intero',
       DATE_ISO_V1:'data',DATE_DMY_V1:'data',DATE_DMY_DASH_V1:'data',DATETIME_ISO_OFFSET_V1:'data e ora con fuso',VALUE_MAP_V1:'valore da tabella',
       VALUE_MAP_V2:'voce del vocabolario verificato'})[id] || 'Lettura da verificare';
+    function jointReading(rule,rows) {
+      const ways=[...new Set(rule.routes.map(route=>route.criterion==='LABEL'?'per nome':'per codice'))];
+      const date=rule.validity.field
+        ? 'Per ogni riga usiamo la data della colonna «'+rule.validity.field+'».'
+        : 'Usiamo la data di osservazione perché la fonte è dichiarata corrente.';
+      const other=rows.unmatched-rows.ambiguous-rows.conflicting-rows.outOfPeriod;
+      return ['Confronto '+ways.join(' e ')+'.',date,
+        'Righe riconosciute '+rows.matched+' su '+rows.total+'. Righe non riconosciute '+(rows.unmatched+rows.missing)+'.',
+        'Righe con dati assenti '+rows.missing+', ambigue '+rows.ambiguous+', in conflitto '+rows.conflicting+
+          ', fuori periodo '+rows.outOfPeriod+', senza corrispondenza o con data non utilizzabile '+other+'.',
+        'I valori originali non riconosciuti restano riservati.'].join(' ');
+    }
     function reader(leaf) {
       const rule=leaf.codelist?.rule;
       if (rule) {
         const summary=card.codelists?.find(item=>item.field===leaf.field);
         if (!summary) return 'Ricevuta mancante. Richiedi una nuova verifica.';
         const {distinct,rows}=summary;
+        if (leaf.codelist.contract==='ouf.codelist.rule.v2') return jointReading(rule,rows);
         const match=rule.match;
         const criterion=({NOTATION:'notazione',NOTATION_LEVEL:'notazione al livello '+match.level,
           PAIR:'codice e descrizione in «'+match.descriptionField+'» ('+match.language+')',
@@ -613,7 +626,7 @@
         const tr = element('tr','',table), excluded=leaf.action==='EXCLUDE';
         element('th',leaf.field,tr).scope='row';
         const term=element('td','',tr);
-        meaning(leaf.target,term);
+        meaning(leaf.target,term,leaf.codelist?.contract==='ouf.codelist.rule.v2');
         const description=termFor(card,leaf.target?.propertyIri)?.descriptionIt;
         if (description) element('p',description,term);
         if (leaf.verdict !== 'FIT') element('p','Corrispondenza da verificare.',term);
@@ -727,7 +740,7 @@
       const row=element('section','',article);
       row.className='csv-column';
       element('h4',field,row);
-      meaning(leaf.target,row);
+      meaning(leaf.target,row,leaf.codelist?.contract==='ouf.codelist.rule.v2');
       if (local(leaf)) {
         element('p','Solo per distinguere le righe nel file corrente. Il valore originale rimane nel file riservato.',row);
         readerCoverage(card,leaf,row);

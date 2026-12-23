@@ -51,6 +51,41 @@ class RowModelPostgresTest {
 
   @Autowired org.springframework.transaction.support.TransactionTemplate transactions;
 
+  @Test void csvJointReceiptAndApprovedRuleRemainBoundToRevision() throws Exception {
+    var v=CodelistCsvV2Test.vector("11-observed");
+    var id=UUID.randomUUID();
+    var r=v.withObject("/receipt").put("practiceRef",id.toString());
+    var candidate=v.withObject("/published");
+    candidate.withObject("/verification").put("receiptHash",hash(r));
+    var model=JSON.createObjectNode();
+    for (String key:List.of("tenant","analysisId","revision")) model.set(key,r.get(key));
+    var leaf=model.putObject("plan").putArray("leaves").addObject();
+    leaf.set("field",r.get("field"));
+    leaf.set("codelist",candidate);
+    var pin=JSON.createObjectNode();
+    pin.putArray("extensions").add(CodelistProfiles.V2);
+    for (String key:List.of("tenant","sourceId","practiceRef","profileHash","generation","sourceCurrent","observedDate"))
+      pin.set(key,r.required(key));
+    pin.set("version",r.required("pinVersion"));
+    pin.putObject("catalog").set("hash",r.required("catalogHash"));
+    transactions.executeWithoutResult(status->{
+      status.setRollbackOnly();
+      var stale=pin.deepCopy().put("version",pin.get("version").asInt()+1);
+      assertThatThrownBy(()->CodelistReview.saveCsv(db,model,JSON.createArrayNode().add(r),2,stale))
+          .isInstanceOf(IllegalArgumentException.class);
+      CodelistReview.saveCsv(db,model,JSON.createArrayNode().add(r),2,pin);
+      assertThat(CodelistReview.summaries(db,id,model).size()).isEqualTo(1);
+      CodelistReview.approve(db,id,model,UUID.randomUUID(),2);
+      assertThat(db.sql("""
+          select count(*) from ouf_onboarding.codelist_practice
+          where practice_id=:p and profile='ouf.codelist.v2' and approved_rule=candidate
+            and checkpoint='APPROVED' and receipt_hash=:h
+          """).param("p",id).param("h",hash(r)).query(Integer.class).single()).isEqualTo(1);
+      assertThatThrownBy(()->CodelistReview.approve(db,id,model,UUID.randomUUID(),2))
+          .isInstanceOf(IllegalArgumentException.class);
+    });
+  }
+
   @Test void v2CannotEnterAV1Practice() throws Exception {
     var legacy=CodelistPracticeTest.vector("01-notation-new-code");
     var next=parse(java.nio.file.Files.readAllBytes(java.nio.file.Path.of(
@@ -167,6 +202,37 @@ class RowModelPostgresTest {
     assertThatThrownBy(()->csv.pin(verifier,()->null,profile,1)).isInstanceOf(SecurityException.class);
     pending.advance(evidence,hash(evidence),0,"VERIFIED");
     assertThatThrownBy(()->csv.pin(verifier,()->null,profile,1)).isInstanceOf(SecurityException.class);
+  }
+
+  @Test void jointOutageKeepsOneIncidentAndHonoursPressureAcrossAttempts() {
+    String t=UUID.randomUUID().toString(), binding="codelist-v2:"+t;
+    assertThatThrownBy(()->recovery.fetch(t,binding,"verify",()->{
+      throw new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",java.time.Duration.ofDays(2));
+    })).isInstanceOf(DomainFailure.class);
+    recovery.probe(t,binding,(key,cause,catalog)->fail("early probe"));
+    for (long epoch=1;epoch<=2;epoch++) {
+      db.sql("""
+          update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null where tenant_id=:t
+          """).param("t",t).update();
+      long ready=epoch;
+      recovery.probe(t,binding,(key,cause,catalog)->ready);
+      assertThat(db.sql("""
+          select count(*) from ouf_onboarding.api_fetch_incident where tenant_id=:t and resolved_at is null
+          """).param("t",t).query(Integer.class).single()).isOne();
+      if (epoch==1) {
+        assertThatThrownBy(()->recovery.fetch(t,binding,"verify",()->{
+          throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
+        })).isInstanceOf(DomainFailure.class);
+        assertThat(db.sql("""
+            select paused and retry_at>clock_timestamp()+interval '14 minutes'
+            from ouf_onboarding.api_fetch_recovery where tenant_id=:t
+            """).param("t",t).query(Boolean.class).single()).isTrue();
+      }
+    }
+    assertThat(recovery.fetch(t,binding,"verify",()->true)).isTrue();
+    assertThat(db.sql("""
+        select count(*) from ouf_onboarding.api_fetch_incident where tenant_id=:t and resolved_at is not null
+        """).param("t",t).query(Integer.class).single()).isOne();
   }
 
   @Test void abandonedReservationAfterTwoDaysNeedsItsOwnProbe() {

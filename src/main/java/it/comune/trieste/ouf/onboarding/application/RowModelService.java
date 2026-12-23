@@ -376,7 +376,7 @@ public class RowModelService {
   static void checkCallbackNegotiation(JsonNode body,JsonNode basis,boolean codesEnabled,Scope scope,CodelistPractice.Readers readers) {
     if (CodelistPractice.present(basis)) {
       require(codesEnabled,"ROW_COMPATIBILITY");
-      CodelistPractice.requireProfile(body);
+      CodelistProfiles.expect(body,CodelistProfiles.profile(basis));
     } else require(!body.has("extensions"),"ROW_ARGUMENTS");
     if (readers!=null)
       RowCsvReaderBinding.check(body,scope.practiceRef(),readers.batch(),readers.analysis(),readers.revision());

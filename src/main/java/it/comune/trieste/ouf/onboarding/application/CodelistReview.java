@@ -10,17 +10,39 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 /** Runs in the native revision/decision transaction. */
 final class CodelistReview {
   static void save(JdbcClient db,JsonNode model,JsonNode receipts,int version) {
+    save(db,model,receipts,version,CodelistPractice.PROFILE);
+  }
+
+  static void saveCsv(JdbcClient db,JsonNode model,JsonNode receipts,int version,JsonNode pin) {
+    String profile=CodelistProfiles.profile(model);
+    CodelistProfiles.expect(pin,profile);
+    if (CodelistProfiles.V2.equals(profile)) for (var receipt:receipts) {
+      for (String key:List.of("tenant","sourceId","practiceRef","profileHash","generation","sourceCurrent","observedDate"))
+        require(pin.required(key).equals(receipt.get(key)),"CODELIST_PIN");
+      require(pin.required("version").equals(receipt.get("pinVersion"))
+          && pin.requiredAt("/catalog/hash").equals(receipt.get("catalogHash")),"CODELIST_PIN");
+    }
+    save(db,model,receipts,version,profile);
+  }
+
+  private static void save(JdbcClient db,JsonNode model,JsonNode receipts,int version,String profile) {
     var leaves=RowModel.index(model.at("/plan/leaves"),"field");
     for (var r:receipts) {
       var candidate=leaves.get(r.required("field").asText()).required("codelist");
-      CodelistPractice.requireLegacy(r);
-      CodelistPractice.requireLegacy(candidate);
+      if (CodelistProfiles.V2.equals(profile)) {
+        CodelistCsvV2.summary(r);
+        RowSchema.CodesV2.V2.part("published",candidate);
+        for (String key:List.of("tenant","analysisId","revision")) require(r.required(key).equals(model.get(key)),"CODELIST_PIN");
+      } else {
+        CodelistPractice.requireLegacy(r);
+        CodelistPractice.requireLegacy(candidate);
+      }
       require(hash(r).equals(candidate.at("/verification/receiptHash").asText()),"CODELIST_PIN");
       db.sql("""
           insert into ouf_onboarding.codelist_practice(tenant_id,practice_id,analysis_id,revision,field_name,
             expected_version,profile,checkpoint,evidence_ref,evidence_hash,receipt_hash,receipt,candidate)
-          values(:t,:p,:a,:r,:f,:v,'ouf.codelist.v1',:s,:e,:h,:rh,:receipt,:candidate)
-          """).param("t",r.get("tenant").asText()).param("p",UUID.fromString(r.get("practiceRef").asText()))
+          values(:t,:p,:a,:r,:f,:v,:profile,:s,:e,:h,:rh,:receipt,:candidate)
+          """).param("profile",profile).param("t",r.get("tenant").asText()).param("p",UUID.fromString(r.get("practiceRef").asText()))
           .param("a",UUID.fromString(r.get("analysisId").asText())).param("r",r.get("revision").asInt())
           .param("f",r.get("field").asText()).param("v",version).param("s",r.get("status").asText())
           .param("e",r.get("evidenceRef").asText()).param("h",r.get("evidenceHash").asText())
@@ -35,8 +57,8 @@ final class CodelistReview {
       var receipt=db.sql("""
           select receipt from ouf_onboarding.codelist_practice
           where tenant_id=:t and practice_id=:p and analysis_id=:a and revision=:r and field_name=:f
-            and receipt_hash=:h and candidate=:c
-          """).param("t",model.get("tenant").asText()).param("p",practice)
+            and receipt_hash=:h and candidate=:c and profile=:profile
+          """).param("profile",CodelistProfiles.profile(model)).param("t",model.get("tenant").asText()).param("p",practice)
           .param("a",UUID.fromString(model.get("analysisId").asText())).param("r",model.get("revision").asInt())
           .param("f",leaf.get("field").asText()).param("h",leaf.at("/codelist/verification/receiptHash").asText())
           .param("c",canonical(leaf.get("codelist"))).query(String.class).single();
@@ -53,8 +75,8 @@ final class CodelistReview {
           update ouf_onboarding.codelist_practice set checkpoint='APPROVED',decision_id=:id,
             approved_rule=candidate,expected_version=:next
           where tenant_id=:t and practice_id=:p and analysis_id=:a and revision=:r and field_name=:f
-            and expected_version<=:v and decision_id is null and candidate=:c and receipt_hash=:h
-          """).param("t",model.get("tenant").asText()).param("p",practice).param("id",decision)
+            and profile=:profile and expected_version<=:v and decision_id is null and candidate=:c and receipt_hash=:h
+          """).param("profile",CodelistProfiles.profile(model)).param("t",model.get("tenant").asText()).param("p",practice).param("id",decision)
           .param("a",UUID.fromString(model.get("analysisId").asText())).param("r",model.get("revision").asInt())
           .param("f",leaf.get("field").asText()).param("h",leaf.at("/codelist/verification/receiptHash").asText())
           .param("c",canonical(leaf.get("codelist"))).param("v",version).param("next",version+1).update()==1,"STALE_APPROVAL");

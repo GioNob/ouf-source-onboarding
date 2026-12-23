@@ -175,7 +175,7 @@ public class RowIngestionDecision {
         || job.projection()==null || job.projection().isNull()) throw new SecurityException();
     for (String flag:List.of("reserved","historyVerified","policyVerified","newPractice"))
       if (!grant.path(flag).booleanValue()) throw new SecurityException();
-    RowPeriodicGrant.profileFields(grant,RowPeriodicGrant.P_FIELDS,CodelistPractice.present(candidate.required("mapping")));
+    RowPeriodicGrant.profileFields(grant,RowPeriodicGrant.P_FIELDS,CodelistProfiles.profile(candidate.required("mapping")));
     if (!grant.path("gatewayCertificateSha256").asText().matches("sha256:[a-f0-9]{64}")
         || grant.path("onboardingClient").asText().isBlank()) throw new SecurityException();
     grant.set("udpInstalled",job.projection().deepCopy());
@@ -240,6 +240,10 @@ public class RowIngestionDecision {
     var answer=JSON.createObjectNode().put("producer",producer).put("recipient","INGESTION_RUNTIME")
         .put("grantHash",hash(grant)).put("allowed",allowed && !head.required("revoked").asBoolean(true));
     for (String k:List.of("sequence","version","scope","effectiveAt")) answer.set(k,head.required(k));
+    if (CodelistProfiles.joint(grant)) {
+      CodelistProfiles.requireVersion(grant,CodelistProfiles.V2);
+      answer.set("extensions",grant.get("extensions"));
+    }
     answer.set("expiresAt",grant.required("expiresAt"));
     return answer;
   }

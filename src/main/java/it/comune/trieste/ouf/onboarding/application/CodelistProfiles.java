@@ -26,22 +26,76 @@ final class CodelistProfiles {
     require(stage.name().equals(message.path("stage").asText()),"CODELIST_STAGE_MISMATCH");
   }
 
-  // Existing CHECK and INSTALL envelopes stay byte-for-byte v1.
+  static boolean joint(JsonNode message) {
+    return message!=null && V2.equals(message.at("/extensions/0").textValue());
+  }
+
+  static String profile(JsonNode model) {
+    if (model==null) return null;
+    String result=null;
+    for (var leaf:model.has("include")?model.path("include"):model.at("/plan/leaves")) {
+      if (!CodelistPractice.verified(leaf)) continue;
+      String next=CodelistCsvV2.PUBLISHED.equals(leaf.at("/codelist/contract").asText())?V2:CodelistPractice.PROFILE;
+      require(result==null || next.equals(result),"CODELIST_VERSION_UNSUPPORTED");
+      result=next;
+    }
+    return result;
+  }
+
+  static void attach(com.fasterxml.jackson.databind.node.ObjectNode message,JsonNode model) {
+    String selected=profile(model);
+    if (selected!=null) {
+      if (message.has("extensions")) requireVersion(message,selected);
+      message.putArray("extensions").add(selected);
+    }
+  }
+
+  static void expect(JsonNode message,String selected) {
+    if (selected!=null || message.has("extensions"))
+      requireVersion(message,selected==null?CodelistPractice.PROFILE:selected);
+    require((selected!=null)==message.has("extensions"),"ROW_COMPATIBILITY");
+  }
+
+  static String selected(JsonNode message) {
+    if (!message.has("extensions")) return null;
+    String profile=joint(message)?V2:CodelistPractice.PROFILE;
+    requireVersion(message,profile);
+    return profile;
+  }
+
   static void checkCandidate(JsonNode candidate,boolean install) {
-    boolean extended=CodelistPractice.present(candidate.path("mapping"));
-    for (var leaf:candidate.at("/evidence/model/plan/leaves")) CodelistPractice.requireLegacy(leaf.path("codelist"));
-    for (String part:List.of("publication","evidence")) {
-      var document=candidate.path(part);
-      if (extended || document.has("extensions")) CodelistPractice.requireProfile(document);
-      require(extended==document.has("extensions"),"ROW_COMPATIBILITY");
+    var mapping=candidate.path("mapping");
+    var model=candidate.at("/evidence/model");
+    String profile=profile(mapping);
+    require(java.util.Objects.equals(profile,profile(model)),"CODELIST_VERSION_UNSUPPORTED");
+    for (String part:List.of("publication","evidence")) expect(candidate.path(part),profile);
+    if (V2.equals(profile)) {
+      var unsigned=mapping.<com.fasterxml.jackson.databind.node.ObjectNode>deepCopy();
+      var digest=unsigned.remove("bundleHash");
+      require(digest!=null && hash(unsigned).equals(digest.textValue()) && digest.equals(candidate.at("/evidence/bundleHash"))
+          && RowModel.binding(model).equals(mapping.at("/model/binding"))
+          && mapping.at("/model/approval").equals(model.at("/result/approval"))
+          && mapping.at("/model/approval/receiptRef").asText().startsWith("ths:row-model:"),"CODELIST_PIN");
+      require("CSV".equals(mapping.at("/source/mode").textValue())
+          && mapping.required("generation").equals(candidate.at("/evidence/generation")),"CODELIST_PIN");
+      var fields=RowModel.index(model.at("/plan/leaves"),"field");
+      var maps=RowModel.index(mapping.required("valueMaps"),"valueMapRef");
+      var checked=new java.util.HashSet<String>();
+      for (var leaf:mapping.required("include")) if (CodelistPractice.verified(leaf)) {
+        var original=fields.get(leaf.required("field").asText());
+        require(original!=null && leaf.get("codelist").equals(original.get("codelist"))
+            && mapping.get("generation").equals(leaf.at("/codelist/rule/generation")),"CODELIST_PIN");
+        CodelistCsvV2.binding(leaf,maps.get(leaf.path("valueMapRef").asText()),model.at("/catalog/publicationSetId"));
+        require(checked.add(leaf.get("field").asText()),"CODELIST_PIN");
+      }
+      for (var leaf:fields.values()) if (CodelistPractice.verified(leaf))
+        require(checked.contains(leaf.get("field").asText()),"CODELIST_PIN");
     }
     if (install) {
       var proofs=candidate.at("/evidence/attestations");
-      if (extended) require(proofs.isArray() && proofs.size()==2,"ROW_COMPATIBILITY");
-      for (var proof:proofs) {
-        if (extended || proof.has("extensions")) CodelistPractice.requireProfile(proof);
-        require(extended==proof.has("extensions"),"ROW_COMPATIBILITY");
-      }
+      if (profile!=null) require(proofs.isArray() && proofs.size()==2,"ROW_COMPATIBILITY");
+      for (var proof:proofs) expect(proof,profile);
+      if (V2.equals(profile)) RowGateway.verify(proofs,mapping);
     }
   }
 }

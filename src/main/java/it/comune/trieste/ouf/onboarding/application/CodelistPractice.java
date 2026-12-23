@@ -16,6 +16,10 @@ final class CodelistPractice {
   static final String PROPOSAL="ouf.codelist.proposal.v1";
 
   static boolean verified(JsonNode leaf) {
+    if (CodelistCsvV2.PUBLISHED.equals(leaf.at("/codelist/contract").textValue())) {
+      CodelistCsvV2.identity(leaf.at("/codelist/rule"));
+      return true;
+    }
     requireLegacy(leaf.path("codelist"));
     return "ouf.codelist.rule.v1".equals(leaf.at("/codelist/contract").asText());
   }
@@ -26,11 +30,7 @@ final class CodelistPractice {
   }
 
   static boolean present(JsonNode model) {
-    if (model==null) return false;
-    boolean found=false;
-    for (var leaf:model.has("include")?model.path("include"):model.at("/plan/leaves"))
-      found |= verified(leaf);
-    return found;
+    return CodelistProfiles.profile(model)!=null;
   }
 
   static boolean proposed(JsonNode basis) {
@@ -62,6 +62,10 @@ final class CodelistPractice {
   }
 
   static void binding(JsonNode leaf,JsonNode map,JsonNode publication) {
+    if (CodelistCsvV2.PUBLISHED.equals(leaf.at("/codelist/contract").textValue())) {
+      CodelistCsvV2.binding(leaf,map,publication);
+      return;
+    }
     var c=leaf.required("codelist");
     var rule=c.required("rule");
     var vocab=rule.required("vocabulary");
@@ -161,6 +165,11 @@ final class CodelistPractice {
     for (var item:basis.at("/plan/leaves")) if (verified(item)) {
       var leaf=(ObjectNode)item;
       var rule=leaf.at("/codelist/rule");
+      if (CodelistCsvV2.PUBLISHED.equals(leaf.at("/codelist/contract").textValue())) {
+        leaf.set("codelist",CodelistCsvV2.proposal(rule));
+        leaf.remove("valueMapRef");
+        continue;
+      }
       var proposal=JSON.createObjectNode().put("contract",PROPOSAL);
       for (String key:List.of("field","node","propertyIri","rangeIri","match","normalization","validity"))
         proposal.set(key,rule.required(key));
@@ -193,6 +202,14 @@ final class CodelistPractice {
   }
 
   record Readers(String batch,UUID analysis,Integer revision) {}
+
+  static ArrayNode verifyCsv(ObjectNode basis,ObjectNode pin,JsonNode columns,RowSemantic semantic,
+                             Runnable authority,Readers readers) {
+    if (CodelistProfiles.joint(pin)) return CodelistCsvV2.verify(basis,pin,columns,semantic,authority,readers);
+    requireProfile(pin);
+    return verifyCsv(basis,UUID.fromString(pin.required("practiceRef").asText()),pin.required("version").asInt(),
+        pin.required("generation"),columns,pin.required("observedDate").asText(),semantic,authority,readers);
+  }
 
   static ArrayNode verifyCsv(ObjectNode basis,UUID practice,int pin,JsonNode generation,JsonNode columns,
       String observation,RowSemantic semantic,Runnable authority,Readers readers) {

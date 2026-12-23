@@ -21,6 +21,8 @@ final class RowSchema {
 
   static final class CodesV2 {
     static final RowSchema V2=new RowSchema("ouf.codelist.v2");
+    static final RowSchema MODEL=new RowSchema(Codes.MODEL);
+    static final RowSchema BUNDLE=new RowSchema(Codes.BUNDLE);
   }
 
   static final class Codes {
@@ -51,7 +53,7 @@ final class RowSchema {
         RowJson.require(enabled,RowLocalKey.INVALID);
         RowLocalKey.plan(model);
       }
-      Codes.MODEL.part("plan",model.get("plan"));
+      modelSchema(model).part("plan",model.get("plan"));
     } else if (enabled && RowLocalKey.present(model)) {
       RowLocalKey.plan(model);
       local(()->Local.MODEL.part("plan",model.get("plan")));
@@ -61,21 +63,35 @@ final class RowSchema {
   static void csvModel(JsonNode model,boolean enabled) {
     if (CodelistPractice.present(model)) {
       RowJson.require(enabled || !RowLocalKey.present(model),RowLocalKey.INVALID);
-      Codes.MODEL.verify(model);
+      modelSchema(model).verify(model);
     } else if (enabled && RowV2.is(model)) local(()->Local.MODEL.verify(model));
     else validate(model);
   }
 
   static void csvBundle(JsonNode mapping,boolean enabled) {
-    if (CodelistPractice.present(mapping)) Codes.BUNDLE.verify(mapping);
+    if (CodelistPractice.present(mapping)) (CodelistProfiles.V2.equals(CodelistProfiles.profile(mapping))?CodesV2.BUNDLE:Codes.BUNDLE).verify(mapping);
     else if (enabled) local(()->Local.BUNDLE.verify(mapping));
     else BUNDLE.verify(mapping);
   }
 
+  private static RowSchema modelSchema(JsonNode model) {
+    return CodelistProfiles.V2.equals(CodelistProfiles.profile(model))?CodesV2.MODEL:Codes.MODEL;
+  }
+
+  // Reuse the closed outer grammar. Only the codelist slot changes schema root.
   private final JsonNode root;
+  private final boolean joint;
+  private RowSchema(RowSchema envelope) { root=envelope.root; joint=true; }
+
+  void proposal(JsonNode proposal) {
+    var properties=root.requiredAt("/$defs/rule/properties");
+    for (String key:List.of("field","dependsOn","target","routes","combination","validity"))
+      check(properties.required(key),proposal.required(key),"$");
+  }
   private static final Map<String,Pattern> PATTERNS = new java.util.concurrent.ConcurrentHashMap<>();
 
   private RowSchema(String contract) {
+    joint=false;
     try (var in = RowSchema.class.getResourceAsStream("/contracts/"+(contract.endsWith(".json")?contract:contract+".schema.json"))) {
       root = RowJson.JSON.readTree(Objects.requireNonNull(in));
       checkVocabulary(root);
@@ -105,7 +121,7 @@ final class RowSchema {
     return value;
   }
 
-  static void validate(JsonNode model) { (CodelistPractice.present(model)?Codes.MODEL:RowV2.is(model)?V2:V1).verify(model); }
+  static void validate(JsonNode model) { (CodelistPractice.present(model)?modelSchema(model):RowV2.is(model)?V2:V1).verify(model); }
   static void definition(String name, JsonNode value) { V1.part(name,value); }
   void verify(JsonNode value) { check(root,value,"$"); }
   void part(String name, JsonNode value) { check(root.required("$defs").required(name),value,"$"); }
@@ -141,6 +157,10 @@ final class RowSchema {
   }
 
   private void check(JsonNode s, JsonNode v, String path) {
+    if (joint && "#/$defs/codelist".equals(s.path("$ref").textValue())) {
+      CodesV2.V2.part("published",v);
+      return;
+    }
     if (s.isBoolean() && !s.booleanValue()) throw new Violation(path, "additionalProperties");
     if (s.has("$ref")) check(root.requiredAt(s.get("$ref").asText().substring(1)), v, path);
     if (s.has("type") && !type(s.get("type"), v)) throw new Violation(path, "type");

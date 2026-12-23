@@ -38,6 +38,10 @@ final class CodelistCheckpoint {
 
   static String attestation(JsonNode proposal,String digest) {
     var binding=JSON.createObjectNode().put("evidenceHash",digest);
+    if (CodelistCsvV2.PROPOSAL.equals(proposal.path("contract").asText())) {
+      binding.set("proposal",proposal);
+      return hash(binding);
+    }
     for (String k:List.of("node","field","dependsOn","validity")) binding.set(k,proposal.required(k));
     if (proposal.path("match").has("descriptionField"))
       binding.set("descriptionField",proposal.at("/match/descriptionField"));
@@ -45,7 +49,7 @@ final class CodelistCheckpoint {
   }
 
   static ObjectNode attestations(JdbcClient db,ObjectNode pin,Set<UUID> analyses) {
-    pin.remove("observedDate");
+    if (!CodelistProfiles.joint(pin)) pin.remove("observedDate");
     pin.put("practiceState","DRAFT");
     List<String> hashes=analyses.isEmpty() ? List.of() : db.sql("""
         select distinct attestation from ouf_onboarding.codelist_preliminary
@@ -82,7 +86,7 @@ final class CodelistCheckpoint {
         where tenant_id=:t and operation_hash=:k and fence=:v and next_offset=:offset
           and (evidence_hash is null or evidence_hash=:h)
         """).param("t",tenant).param("k",key).param("v",fence).param("offset",offset).param("next",next)
-        .param("pin",pin).param("a",attestation(proposal,digest)).param("phase",phase).param("h",digest).param("ref",e.required("evidenceRef").asText())
+        .param("pin",pin).param("a",attestation(proposal,digest)).param("phase",phase).param("h",digest).param("ref",(e.has("context")?e.required("context"):e).required("evidenceRef").asText())
         .param("lot",e.path("lotRef").textValue(),java.sql.Types.VARCHAR)
         .param("epoch",e.path("epoch").textValue(),java.sql.Types.VARCHAR).update()==1,"CODELIST_LOT_DRIFT");
     offset=next;

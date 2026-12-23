@@ -120,7 +120,11 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     boolean check="CHECK".equals(op),p="PREFLIGHT".equals(op);
     try {
       var reply=send(r,r.post,p?hash(body):null,body,check?MAX_BYTES:p?65536:4096,4096,valid);
-      if(p) require(reply.size()==1 && hash(body).equals(reply.path("preflightHash").textValue()),"CSV_PREFLIGHT");
+      if(p) {
+        boolean joint=CodelistProfiles.joint(body);
+        if (joint) CodelistProfiles.requireVersion(reply,CodelistProfiles.V2);
+        require(reply.size()==(joint?2:1) && hash(body).equals(reply.path("preflightHash").textValue()),"CSV_PREFLIGHT");
+      }
       return reply;
     } catch(RowDelivery.Transient e) {
       throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
@@ -209,13 +213,21 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         .param("technical",Set.of("PREFLIGHT","CHECK","PUBLISH","MAPPING_READ","INSTALLED","HEAD").contains(key.operation))
         .param("head","HEAD".equals(key.operation))
         .query(String.class).optional().orElseThrow(SecurityException::new);
-    checkPayload(key,payload,parse(frozen.getBytes(StandardCharsets.UTF_8)));
+    var facts=parse(frozen.getBytes(StandardCharsets.UTF_8));
+    checkPayload(key,payload,facts);
   }
 
   static void checkPayload(Key key,ObjectNode payload,ObjectNode facts) {
     var scope=facts.required("scope");
     require(key.tenant.equals(scope.path("tenant").textValue()) && key.source.equals(scope.path("sourceId").textValue()),
         "CSV_BINDING");
+    if (CodelistProfiles.joint(facts)) {
+      CodelistProfiles.requireVersion(facts,CodelistProfiles.V2);
+      if ("INSTALL".equals(key.operation) || "INSTALLED".equals(key.operation))
+        CodelistProfiles.requireVersion(payload,CodelistProfiles.V2);
+      if ("INSTALL".equals(key.operation)) CodelistProfiles.checkCandidate(payload.required("candidate"),true);
+      if ("CHECK".equals(key.operation)) CodelistProfiles.checkCandidate(payload,false);
+    }
     switch(key.operation) {
       case "PREFLIGHT" -> require(facts.equals(payload),"CSV_PREFLIGHT");
       case "CHECK" -> require(hash(payload).equals(facts.path("candidateHash").textValue()),"CSV_CHECK");

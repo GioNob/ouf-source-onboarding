@@ -305,15 +305,23 @@ final class RowPeriodicGrant {
   }
 
   static void profileFields(JsonNode node,Set<String> base,boolean codes) {
+    profileFields(node,base,codes?CodelistPractice.PROFILE:null);
+  }
+
+  static void profileFields(JsonNode node,Set<String> base,String profile) {
     check(node!=null && node.isObject());
     var keys=new java.util.HashSet<>(base);
-    if (codes || node.has("extensions")) CodelistPractice.requireProfile(node);
-    if (codes) keys.add("extensions");
+    CodelistProfiles.expect(node,profile);
+    if (profile!=null) keys.add("extensions");
     fields(node,keys);
   }
 
   static void verifyJob(JsonNode proof,JsonNode facts,JsonNode udpRef,boolean codes) {
-    profileFields(proof,PROOF_FIELDS,codes);
+    verifyJob(proof,facts,udpRef,codes?CodelistPractice.PROFILE:null);
+  }
+
+  static void verifyJob(JsonNode proof,JsonNode facts,JsonNode udpRef,String profile) {
+    profileFields(proof,PROOF_FIELDS,profile);
     for (String key:List.of("tenant","sourceId","bundleRef")) check(proof.get(key).equals(facts.path("scope").get(key)));
     check(proof.get("candidateHash").equals(facts.get("candidateHash")) && proof.get("attestationRef").equals(udpRef)
         && "INSTALLED".equals(text(proof,"state")));

@@ -143,6 +143,28 @@ class RowCsvPersistenceTest {
     });
   }
 
+  @Test @Tag("beforePin") void jointSelectionSurvivesInterruptedOpeningAndRefusesDowngrade() {
+    open.putArray("extensions").add(CodelistProfiles.V2);
+    open.put("sourceCurrent",true);
+    assertThatThrownBy(()->csv.open(user,open,"create")).hasMessage("CODELIST_VERSION_UNSUPPORTED");
+    when(semantic.jointEnabled()).thenReturn(true);
+    when(semantic.jointCatalog(tenant,false,false)).thenThrow(new IllegalStateException("CATALOG_UNAVAILABLE")).thenReturn(release);
+    assertThatThrownBy(()->csv.open(user,open,"create")).hasMessage("CATALOG_UNAVAILABLE");
+    var opened=csv.open(user,open,"retry");
+    var technical=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1);
+    CodelistProfiles.requireVersion(technical,CodelistProfiles.V2);
+    assertThat(technical.path("sourceCurrent").booleanValue()).isTrue();
+    assertThat(technical.path("observedDate").asText()).isEqualTo(db.sql("""
+        select (created_at at time zone 'UTC')::date from ouf_onboarding.managed_file_asset where asset_id=:id
+        """).param("id",asset).query(java.time.LocalDate.class).single().toString());
+    assertThat(csv.open(user,open,"retry").get("onboardingVersionId")).isEqualTo(opened.get("onboardingVersionId"));
+    assertThatThrownBy(()->csv.open(user,open.deepCopy().put("sourceCurrent",false),"changed"))
+        .isInstanceOf(DomainFailure.class);
+    when(semantic.jointEnabled()).thenReturn(false);
+    assertThatThrownBy(()->csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1))
+        .hasMessage("CODELIST_VERSION_UNSUPPORTED");
+  }
+
   @Test @Tag("beforePin") void rejectedCodelistDoesNotBindFirstAnalysis() throws Exception {
     when(semantic.codesEnabled()).thenReturn(true);
     var opened=csv.open(user,open,UUID.randomUUID().toString());

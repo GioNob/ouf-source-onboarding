@@ -23,8 +23,9 @@ final class RowCsvGrant {
         .put("evidenceHash",hash(candidate.get("evidence"))).put("onboardingClient",identity.onboardingClient())
         .put("gatewayCertificateSha256",identity.gatewayCertificateSha256());
     for(String k:List.of("scope","bundleHash","generation")) p.set(k,mapping.required(k));
-    if (CodelistPractice.present(mapping)) CodelistPractice.negotiate(p);
-    profileFields(p,P_FIELDS,CodelistPractice.present(mapping));
+    CodelistProfiles.checkCandidate(candidate,false);
+    CodelistProfiles.attach(p,mapping);
+    profileFields(p,P_FIELDS,CodelistProfiles.profile(mapping));
     digest(p,"gatewayCertificateSha256");
     text(p,"onboardingClient");
     require(canonical(p).getBytes(java.nio.charset.StandardCharsets.UTF_8).length<=65536,"CSV_PREFLIGHT_SIZE");
@@ -48,14 +49,14 @@ final class RowCsvGrant {
   }
 
   static ObjectNode installedQuery(JsonNode p,JsonNode proofs) {
-    if (p.has("extensions")) CodelistPractice.requireProfile(p);
-    if (proofs.required(1).has("extensions")) CodelistPractice.requireProfile(proofs.get(1));
-    require(p.has("extensions")==proofs.get(1).has("extensions"),"CSV_DRIFT");
+    String profile=CodelistProfiles.selected(p);
+    for (var proof:proofs) CodelistProfiles.expect(proof,profile);
+    require(proofs.isArray() && proofs.size()==2,"CSV_DRIFT");
     var q=JSON.createObjectNode();
     for(String k:List.of("tenant","sourceId","bundleRef")) q.set(k,p.required("scope").required(k));
     q.set("candidateHash",p.required("candidateHash"));
     q.set("attestationRef",proofs.required(1).required("attestationRef"));
-    if (p.has("extensions")) CodelistPractice.negotiate(q);
+    if (profile!=null) q.putArray("extensions").add(profile);
     return q;
   }
 
@@ -67,7 +68,8 @@ final class RowCsvGrant {
 
   static ObjectNode pair(ObjectNode p,ObjectNode request,ObjectNode check,JsonNode proofs,ObjectNode events,
                          Instant until,Instant now) {
-    profileFields(p,P_FIELDS,CodelistPractice.present(check.required("mapping")));
+    CodelistProfiles.checkCandidate(check,false);
+    profileFields(p,P_FIELDS,CodelistProfiles.profile(check.required("mapping")));
     var command=validate(request);
     var mapping=check.required("mapping");
     var asset=check.required("asset");
@@ -82,9 +84,9 @@ final class RowCsvGrant {
     var refs=grant.putObject("attestationRefs");
     require(proofs.size()==2 && proofs.isArray(),"CSV_ATTESTATION");
     boolean codes=CodelistPractice.present(mapping);
-    if (codes) CodelistPractice.negotiate(grant);
+    if (CodelistProfiles.joint(p)) RowGateway.verify(proofs,mapping);
     for (var proof:proofs) {
-      if (codes) CodelistPractice.requireProfile(proof);
+      CodelistProfiles.expect(proof,CodelistProfiles.profile(mapping));
       require(proof.size()==(codes?8:7) && proof.path("compatible").booleanValue() && !instant(proof,"expiresAt").isBefore(until),"CSV_ATTESTATION");
       for(String k:List.of("configurationHash","configRevision","bundleHash"))
         require(mapping.required(k).equals(proof.get(k)),"CSV_ATTESTATION");
@@ -113,7 +115,9 @@ final class RowCsvGrant {
         && check.at("/asset/unitProfileRef").equals(grant.at("/fileProof/unitProfileRef"))
         && check.at("/mapping/onboardingVersionId").equals(grant.at("/fileProof/onboardingVersionId")),"CSV_DRIFT");
     require(grant.has("extensions")==facts.has("extensions"),"CSV_DRIFT");
-    if (facts.has("extensions")) CodelistPractice.requireProfile(facts);
+    CodelistProfiles.checkCandidate(check,false);
+    CodelistProfiles.expect(facts,CodelistProfiles.profile(check.required("mapping")));
+    CodelistProfiles.expect(grant,CodelistProfiles.selected(facts));
     for(String k:P_FIELDS) if(!Set.of("expiresAt","attestationExpiresAt").contains(k))
       require(grant.required(k).equals(facts.get(k)),"CSV_DRIFT");
     for(String k:List.of("publicationId","lot","base","commandHash"))
@@ -136,7 +140,7 @@ final class RowCsvGrant {
     keys.addAll(Set.of("attestationRefs","udpInstalled","events","capabilities","sourceCapability",
         "lakeCapability","listChanges","fileProof"));
     if (grant.has("extensions")) {
-      CodelistPractice.requireProfile(grant);
+      CodelistProfiles.selected(grant);
       keys.add("extensions");
     }
     fields(grant,keys);

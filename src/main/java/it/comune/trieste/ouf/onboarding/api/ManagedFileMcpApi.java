@@ -46,7 +46,7 @@ public class ManagedFileMcpApi {
   @org.springframework.beans.factory.annotation.Autowired
   public ManagedFileMcpApi(PermissionDelegationVerifier receipts,ManagedFileService files,ObjectMapper json,
       ManagedFileChatHandoff handoffs,
-      @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.codelist-v1-enabled:false}") boolean codelist){
+      @org.springframework.beans.factory.annotation.Value("#{${ouf.onboarding.row-model.codelist-v1-enabled:false} || ${ouf.onboarding.row-model.codelist-v2-enabled:false}}") boolean codelist){
     this.receipts=receipts;this.files=files;this.json=json;this.handoffs=handoffs;this.codelist=codelist;
   }
   /** readOptions = {xlsx:{headerRows:{"sheet:n":row}}}; anything else is rejected before the owner. */

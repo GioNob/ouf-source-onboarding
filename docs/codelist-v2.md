@@ -5,7 +5,7 @@ Semantic costruisce l'indice e verifica la regola. Ingestion applica la regola c
 
 ## Stato e negoziazione
 
-La proprietà `ouf.onboarding.row-model.codelist-v2-enabled` (`OUF_ONB_ROW_CODELIST_V2_ENABLED`) vale **false** per default. Abilita il componente di riferimento locale `CodelistV2`. La pipeline di pubblicazione e le tabelle delle pratiche restano v1. L'abilitazione del componente non autorizza pubblicazione, installazione, grant o decisioni di identità. Il profilo [v1](codelist-onboarding.md), le mappe locali e le formule già pubblicate conservano i propri byte.
+La proprietà `ouf.onboarding.row-model.codelist-v2-enabled` (`OUF_ONB_ROW_CODELIST_V2_ENABLED`) vale **false** per default. Abilita il riferimento locale e, con il modello di riga CSV v2 attivo e la migrazione V90, la scelta esplicita per pratica. Il profilo [v1](codelist-onboarding.md), le mappe locali e le formule già pubblicate conservano i propri byte. Il primo lotto API resta sul percorso precedente.
 
 In ogni passaggio si seleziona **un solo** profilo con `extensions: ["ouf.codelist.v2"]`. In `negotiation.json` e in `$defs/negotiation`, `stage` identifica la proiezione dello scambio, senza aggiungere campi ai messaggi v1. Il chiamante passa separatamente il profilo atteso dalla pratica e le capacità locali. Una richiesta v2 a un modulo solo v1 o una versione diversa da quella fissata dà `CODELIST_VERSION_UNSUPPORTED`. Rifiutare anche profili assenti, duplicati, misti o fuori fase. Nessuna riscrittura o ripetizione con un'altra versione.
 
@@ -17,7 +17,17 @@ In ogni passaggio si seleziona **un solo** profilo con `extensions: ["ouf.codeli
 | INSTALL | Ricontrollare il candidato con entrambe le attestazioni. Ripetere il profilo anche nella richiesta e nella prova INSTALLED. |
 | GRANT | Verificare di nuovo profilo di preflight, impronte, prove e autorità attuali. Legare la versione al grant e alle sue riletture. |
 
-L'accordo di versione non sostituisce le verifiche di provenienza, IAM, HUMAN o THS. Le prove del pacchetto sono sintetiche. Restano separati l'implementazione degli scambi v2 nei moduli, la raccolta congiunta di produzione e il rilascio dopo la qualifica dei lettori.
+L'accordo di versione non sostituisce le verifiche di provenienza, IAM, HUMAN o THS. Le prove del pacchetto sono sintetiche. Prima del rilascio qualificare gli scambi con Semantic, Gateway, Ingestion e UDP.
+
+## Pratica CSV
+
+All'apertura delegata indicare `extensions` con il solo profilo v2, il booleano `sourceCurrent` e, se confermato, `confirmedDateField`. La scelta viene conservata insieme all'intento, anche quando il catalogo è temporaneamente indisponibile. Il campo confermato deve appartenere al file, essere incluso e contenere una data civile riconoscibile. Eventuali date mancanti o non valide nelle altre righe restano tali. Solo senza campo confermato e con fonte dichiarata corrente si può usare il giorno UTC di acquisizione del file, congelato nel pin. La scheda sottopone questa scelta alla persona prima della pubblicazione.
+
+Per la colonna da verificare usare `codelist.contract` uguale a `ouf.codelist.proposal.v2`, con i soli parametri `field`, `dependsOn`, `target`, `routes`, `combination` e `validity` della regola. Il profilo applicativo CSV ammette `FIELD_DATE` e `OBSERVATION_DATE`. Onboarding non accetta decisioni di identità nella proposta o nella risposta.
+
+Si applicano i limiti del file congelato e, per colonna, 10.000 righe, 32 vie, 32 dipendenze, 4.096 caratteri Unicode per originale, 8.192 combinazioni distinte e 16 MiB di evidenza canonica UTF-8 (riserva di 32 byte per involucro e frequenza di ciascuna combinazione). Sono limiti di memoria e trasporto. Le righe vengono lette nell'ordine del file, i campi nell'ordine della prima via e la data per ultima. Una combinazione ripetuta incrementa soltanto la frequenza. Oltre i limiti la colonna resta da verificare, con motivo aggregato e senza campionamento.
+
+Il catalogo riceve la selezione in `extensions`. VERIFY usa i selettori CSV esistenti, la proposta e `evidence`. Oltre 2 MiB il trasporto usa `context`, impronta e numero delle osservazioni, pagine di massimo 512 combinazioni entro 2 MiB e finalizzazione sullo stesso insieme completo. L'attestazione del pin è l'impronta di `{proposal,evidenceHash}`. La risposta contiene `extensions`, `receipt` e, per le verifiche positive, `published`. Il descrittore della mappa deriva dalla regola. Il modello e la pubblicazione conservano `published` intatto, con decisione THS esterna. Il riscontro preliminare ripete l'estensione insieme a `preflightHash`. Il riepilogo autorizzato espone campo, stato e conteggi per combinazioni e righe.
 
 ## Copia e riproduzione offline
 

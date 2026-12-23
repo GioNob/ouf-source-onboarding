@@ -29,6 +29,8 @@ public class SourceApiRecovery {
 
   @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.csv-reader-proofs-v1:false}")
   private boolean typedEnabled;
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.codelist-v2-enabled:false}")
+  private boolean jointEnabled;
 
   private static boolean typed(String binding) {
     return TYPED.equals(binding) || CATALOG.equals(binding);
@@ -44,8 +46,12 @@ public class SourceApiRecovery {
     return CSV.equals(row.get("binding_ref")) || ((String)row.get("binding_ref")).startsWith("row-model:");
   }
 
+  private static boolean codelist(String binding) {
+    return binding.startsWith("codelist-v1:") || binding.startsWith("codelist-v2:");
+  }
+
   private static boolean probed(String binding) {
-    return typed(binding) || binding.startsWith("codelist-v1:");
+    return typed(binding) || codelist(binding);
   }
 
   @FunctionalInterface
@@ -81,11 +87,12 @@ public class SourceApiRecovery {
               or (:readers and last_code='CATALOG_UNAVAILABLE'))
           order by retry_at,incident_id limit 32 for update skip locked
         )
-        update ouf_onboarding.api_fetch_recovery r set retry_at=statement_timestamp()+interval '1 hour',
-          next_probe_at=statement_timestamp()+interval '1 hour',fence=:f
+        update ouf_onboarding.api_fetch_recovery r set retry_at=statement_timestamp()+make_interval(secs=>:cadence),
+          next_probe_at=statement_timestamp()+make_interval(secs=>:cadence),fence=:f
         from selected s where r.incident_id=s.incident_id returning r.incident_id,r.generation,r.fence,r.resource_key,r.last_code,r.ready_epoch,r.reader_catalog
         """)
-        .param("tenant",tenant).param("binding",binding).param("readers",readers).param("f",UUID.randomUUID()).query().listOfRows();
+        .param("tenant",tenant).param("binding",binding).param("readers",readers).param("f",UUID.randomUUID())
+        .param("cadence",binding.startsWith("codelist-v2:")?900:3600).query().listOfRows();
     for (var row:due) {
       String cause=(String)row.get("last_code");
       boolean catalog=CATALOG.equals(binding) || Boolean.TRUE.equals(row.get("reader_catalog"));
@@ -184,8 +191,10 @@ public class SourceApiRecovery {
     return tx.execute(status->{
       var rows=db.sql("select * from "+TABLE+" where (binding_ref=:b or (:enabled and binding_ref=:typed and not paused)) "+
           "and tenant_id=:t and retry_at<=clock_timestamp() "+
+          "and (:joint or not exists(select from ouf_onboarding.csv_practice p where p.codelist_selection is not null "+
+          "and p.practice_id::text=split_part(resource_key,':',1))) "+
           "order by retry_at,incident_id limit 1 for update skip locked")
-          .param("enabled",typedEnabled).param("typed",TYPED).param("b",CSV).param("t",tenant).query().listOfRows();
+          .param("enabled",typedEnabled).param("joint",jointEnabled).param("typed",TYPED).param("b",CSV).param("t",tenant).query().listOfRows();
       if (rows.isEmpty()) return null;
       var row=rows.getFirst();
       var key=row.get("resource_key").toString().split(":");
@@ -323,7 +332,7 @@ public class SourceApiRecovery {
         var previous=new SourceApiFetchPort.Failure(code,null);
         if (!previous.transientFailure()) throw previous;
       }
-      error=binding.startsWith("codelist-v1:")
+      error=codelist(binding)
           ?waiting(deadline,now,retry.isAfter(now)?retry:now.plusSeconds(60)):exhausted(id,generation);
     }
     else if ((automatic || now.isBefore(deadline)) && now.isBefore(retry) && row.get("fence")!=null)
@@ -369,7 +378,8 @@ public class SourceApiRecovery {
     }
     int attempt=(int)row.get("attempts");
     long[] backoff={5,15,60,300,900};
-    long base=backoff[Math.min(attempt,backoff.length)-1];
+    long base=((String)row.get("binding_ref")).startsWith("codelist-v2:") && lease.generation()>1
+        ?900:backoff[Math.min(attempt,backoff.length)-1];
     long delay=Math.max(base+ThreadLocalRandom.current().nextLong(base/5+1),retryAfter.toSeconds());
     // A delay beyond the representable scheduling horizon must never wrap to an earlier retry.
     db.sql("update "+TABLE+" set last_code=:code,fence=null,retry_at=case when :delay>31536000000 "+
@@ -400,7 +410,7 @@ public class SourceApiRecovery {
     var binding=db.sql("update "+TABLE+" set paused=true,"+
         "retry_at=case when fence is null then retry_at else clock_timestamp() end,"+
         "fence=null"+ID+" returning binding_ref").param("id",id).query(String.class).single();
-    if (binding.startsWith("codelist-v1:"))
+    if (codelist(binding))
       return new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_SOURCE_UNAVAILABLE",
           "Verifica sospesa in attesa della dipendenza",Map.of("retryable",true,"retryAfter",60));
     return exhausted(id,generation);

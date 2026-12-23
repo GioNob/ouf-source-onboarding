@@ -48,9 +48,13 @@ final class CodelistEvidence {
                        CodelistCheckpoint checkpoint,RowSemantic semantic,Runnable authority) {
     request.remove("evidence");
     var items=evidence.required("observations");
-    var context=evidence.deepCopy();
-    context.remove("observations");
-    request.set("context",context);
+    boolean joint=CodelistProfiles.joint(request);
+    if (joint) request.set("context",evidence.required("context"));
+    else {
+      var context=evidence.deepCopy();
+      context.remove("observations");
+      request.set("context",context);
+    }
     request.put("evidenceHash",digest).put("observationCount",items.size());
     while (checkpoint.offset()<items.size()) {
       int start=checkpoint.offset(),end=Math.min(start+512,items.size());
@@ -62,11 +66,13 @@ final class CodelistEvidence {
         if (bytes>MAX_BYTES) break;
         slice.add(items.get(i));
       }
+      if (joint && slice.isEmpty()) throw CodelistCsvV2.pending(request.get("proposal"),"PAGE_LIMIT");
       require(!slice.isEmpty(),"ROW_SIZE");
       String pageHash=hash(page);
       page.put("pageHash",pageHash);
       var ack=semantic.codelistCsv(tenant,page,authority);
-      CodelistPractice.requireProfile(ack);
+      if (joint) authority.run();
+      CodelistProfiles.requireVersion(ack,joint?CodelistProfiles.V2:CodelistPractice.PROFILE);
       require(ack.size()==3,"CODELIST_PAGE");
       int next=start+slice.size();
       require(pageHash.equals(ack.path("pageHash").textValue()) && ack.path("nextOffset").isInt()
@@ -76,6 +82,7 @@ final class CodelistEvidence {
   }
 
   static ObjectNode summary(JsonNode receipt) {
+    if ("ouf.codelist.receipt.v2".equals(receipt.path("contract").textValue())) return CodelistCsvV2.summary(receipt);
     RowSchema.Codes.RECEIPT.verify(receipt);
     var out=JSON.createObjectNode().put("contract","ouf.codelist.summary.v1");
     for (String k:List.of("field","status","distinct","rows")) out.set(k,receipt.required(k));

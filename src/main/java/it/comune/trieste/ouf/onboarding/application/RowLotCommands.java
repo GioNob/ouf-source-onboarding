@@ -63,6 +63,7 @@ public class RowLotCommands {
     var command=JSON.createObjectNode().put("eventId",id.toString());
     for (String k:List.of("tenant","sourceId","bundleRef")) command.set(k,scope.required(k));
     command.set("candidate",archive.deepCopy());
+    if (CodelistProfiles.joint(archive.get("publication"))) CodelistProfiles.attach(command,archive.get("mapping"));
     if ("CSV".equals(archive.at("/evidence/model/source/mode").asText())) {
       require(asset.size()==4 && asset.equals(archive.get("asset")) && asset.path("rowGroups").isArray()
           && asset.get("rowGroups").size()==asset.path("rowHashes").size() && asset.path("rowHashes").isArray() && asset.path("rowHashes").size()<=10000

@@ -38,8 +38,7 @@ class RowGateway implements RowDistinctEvidence {
     var proofs=JSON.createArrayNode();
     proofs.add(facts==null?transport.check(tenant,source,"INGESTION_RUNTIME","CHECK",candidate)
         :transport.check(tenant,source,"INGESTION_RUNTIME","CHECK",candidate,valid));
-    if (CodelistPractice.present(candidate.get("mapping")) || proofs.get(0).has("extensions"))
-      CodelistPractice.requireProfile(proofs.get(0));
+    CodelistProfiles.expect(proofs.get(0),CodelistProfiles.profile(candidate.get("mapping")));
     require("INGESTION_RUNTIME".equals(proofs.at("/0/consumer").asText())
         && proofs.at("/0/compatible").isBoolean() && proofs.at("/0/compatible").booleanValue(),"ROW_COMPATIBILITY");
     if (facts!=null) {
@@ -66,7 +65,7 @@ class RowGateway implements RowDistinctEvidence {
     var refs=new HashSet<String>();
     for (var proof:proofs) {
       boolean extended=CodelistPractice.present(mapping);
-      if (extended || proof.has("extensions")) CodelistPractice.requireProfile(proof);
+      CodelistProfiles.expect(proof,CodelistProfiles.profile(mapping));
       require(proof.isObject() && proof.size()==(extended?8:7) && consumers.remove(proof.path("consumer").asText())
           && proof.path("compatible").isBoolean() && proof.path("compatible").booleanValue()
           && proof.path("attestationRef").isTextual() && !proof.path("attestationRef").asText().isBlank()

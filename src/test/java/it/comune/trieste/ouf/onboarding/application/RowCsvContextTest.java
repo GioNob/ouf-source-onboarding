@@ -24,6 +24,7 @@ class RowCsvContextTest {
         .getScheduledTasks()).anyMatch(task->task.toString().contains("RowCsvPractice.resume"));
     assertThat(context.getBean(RowCsvPractice.class).typedEnabled()).isFalse();
     assertThat(context.getBean(RowSemantic.class).codesEnabled()).isFalse();
+    assertThat(context.getBean(RowSemantic.class).jointEnabled()).isFalse();
     for (var component : java.util.List.of(ManagedOnboardingReviewService.class, RowCsvPractice.class,
         RowModelArchive.class, SourceApiConversation.class, RowCsvExecution.class,
         it.comune.trieste.ouf.onboarding.authorization.RowAuthority.class))

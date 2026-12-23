@@ -499,8 +499,8 @@ class RowPublication {
     var proof=candidate.putObject("evidence");
     proof.set("contracts",JSON.valueToTree(RowV2.CONTRACTS));
     if (CodelistPractice.present(artifact)) {
-      CodelistPractice.requireProfile(nativeDoc);
-      CodelistPractice.negotiate(proof);
+      CodelistProfiles.expect(nativeDoc,CodelistProfiles.profile(artifact));
+      CodelistProfiles.attach(proof,artifact);
     }
     for (String key:List.of("scope","bundleHash","onboardingVersionId","configRevision","configurationHash",
         "generation","authorityPolicyRef","changeRepresentationProfile")) proof.set(key,artifact.required(key));

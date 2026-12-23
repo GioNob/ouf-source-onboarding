@@ -339,7 +339,7 @@ final class RowCsvExecution {
     var rows=db.sql("""
         with pending as (
           select x.practice_id from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
-          where p.tenant_id=:t and (:typed or not exists
+          where p.tenant_id=:t and (:joint or p.codelist_selection is null) and (:typed or not exists
               (select from ouf_onboarding.csv_reader_proofs rp where rp.practice_id=p.practice_id))
             and incident is null and (phase in (:workers) or phase in ('INSTALLED','EXECUTING') and
               (reissue is not null or proof_generation=0 and started_at+interval '24 hours'<=clock_timestamp()
@@ -357,7 +357,8 @@ final class RowCsvExecution {
           lease_until=clock_timestamp()+interval '90 seconds'
         from pending k,ouf_onboarding.csv_practice p where k.practice_id=x.practice_id and p.practice_id=k.practice_id
         returning x.*,p.source_id,p.staging_ref,p.tenant_id
-        """).param("t",tenant).param("typed",practice!=null && practice.typedEnabled()).param("workers",RowCsvFlow.workers()).query().listOfRows();
+        """).param("t",tenant).param("typed",practice!=null && practice.typedEnabled()).param("joint",jointEnabled)
+        .param("workers",RowCsvFlow.workers()).query().listOfRows();
     if(rows.isEmpty()) return;
     var r=rows.getFirst();
     var w=new Work((UUID)r.get("practice_id"),(UUID)r.get("publication_id"),(UUID)r.get("fence"),
@@ -366,7 +367,8 @@ final class RowCsvExecution {
       process(w);
     } catch(RuntimeException failure) {
       String closed=closure(w.id);
-      if(closed==null && RowRetry.definitive(failure))
+      if(closed==null && (RowRetry.definitive(failure) || failure instanceof IllegalArgumentException
+          && w.row.get("facts")!=null && CodelistProfiles.joint(doc(w.row,"facts"))))
         closed=Set.of("CONTENT_CHANGED","VETO_CONFIRMED","VOCABULARY","SUPERSEDED","DUPLICATE","CSV_INCOMPATIBLE")
             .contains(failure.getMessage())?failure.getMessage():"INVALID";
       // Only failures of this phase: the total of past passes would turn a first wait into the longest one.
@@ -379,7 +381,7 @@ final class RowCsvExecution {
           """).param("wait",wait).param("closed",closed,java.sql.Types.VARCHAR).param("reason",RowRetry.reason(failure))
           .param("p",w.id).param("f",w.fence).update();
       if(settled==1 && closed!=null)
-        LOG.warn("CSV_RUN_HELD practice={} phase={} reason={} action=THS_CONFIRMATION",w.id,w.phase,closed);
+        LOG.warn("CSV_RUN_HELD phase={} reason={} action=THS_CONFIRMATION",w.phase,closed);
     }
   }
 
@@ -508,10 +510,27 @@ final class RowCsvExecution {
     return route;
   }
 
+  @Value("${ouf.onboarding.row-model.codelist-v2-enabled:false}") private boolean jointEnabled;
+
+  private void enabled(JsonNode model) {
+    var profile=CodelistProfiles.profile(model);
+    require(profile==null || (CodelistProfiles.V2.equals(profile)?jointEnabled:codesEnabled),"ROW_COMPATIBILITY");
+  }
+
+  private void verifyPreflight(ObjectNode candidate,ObjectNode facts) {
+    var mapping=candidate.required("mapping");
+    enabled(mapping);
+    CodelistProfiles.checkCandidate(candidate,false);
+    profileFields(facts,P_FIELDS,CodelistProfiles.profile(mapping));
+    require(hash(candidate).equals(text(facts,"candidateHash")) && hash(candidate.required("evidence")).equals(text(facts,"evidenceHash"))
+        && mapping.required("scope").equals(facts.get("scope")) && mapping.required("bundleHash").equals(facts.get("bundleHash"))
+        && mapping.required("generation").equals(facts.get("generation")),"CSV_DRIFT");
+  }
+
   boolean localKeyEnabled() { return practice!=null && practice.localKeyEnabled(); }
 
   ObjectNode compile(RowCsvCompiler.Approval approval,byte[] raw) {
-    require(codesEnabled || !CodelistPractice.present(approval.model()),"ROW_COMPATIBILITY");
+    enabled(approval.model());
     var candidate=RowCsvCompiler.compile(compiler,approval,raw,localKeyEnabled());
     envelopes.measure(approval.practice(),approval.model().at("/source/sourceId").asText(),approval.practice(),1,
         candidate.at("/publication/checksum").asText(),canonical(candidate.get("publication"))).requireFits();
@@ -694,11 +713,18 @@ final class RowCsvExecution {
   }
 
   private JsonNode checks(Work w,ObjectNode candidate,ObjectNode p) {
+    verifyPreflight(candidate,p);
     var proofs=JSON.createArrayNode();
     for(String to:List.of("INGESTION_RUNTIME","UDP")) {
       var proof=transport.csvCall(tenant,w.source,"ONBOARDING",to,"CHECK",candidate,()->current(w));
+      CodelistProfiles.expect(proof,CodelistProfiles.selected(p));
       require(to.equals(text(proof,"consumer")) && proof.path("compatible").isBoolean(),"CSV_CHECK");
       RowRetry.same(proof.get("compatible").booleanValue(),"CSV_INCOMPATIBLE");
+      if (CodelistProfiles.joint(p)) {
+        require(proof.size()==8 && instant(proof,"expiresAt").isAfter(Instant.now()),"CSV_CHECK");
+        for (String key:List.of("configurationHash","configRevision","bundleHash"))
+          require(candidate.required("mapping").required(key).equals(proof.get(key)),"CSV_CHECK");
+      }
       if("INGESTION_RUNTIME".equals(to)) require(("ingestion:"+hash(candidate).substring(7)).equals(text(proof,"attestationRef"))
           && p.get("attestationExpiresAt").equals(proof.get("expiresAt")),"CSV_CHECK");
       else uuid(text(proof,"attestationRef"));
@@ -743,7 +769,8 @@ final class RowCsvExecution {
       if (pin.has("typedColumns"))
         RowRetry.same(practice.typedEnabled() && RowCsvReaderBinding.present(model),"CSV_INCOMPATIBLE");
       var terms=doc(row,"term_configuration");
-      var release=pin.has("typedColumns")?semantic.readerCatalog(tenant,false):semantic.catalog(tenant);
+      var release=CodelistProfiles.joint(pin)?semantic.jointCatalog(tenant,pin.has("typedColumns"),false)
+          :pin.has("typedColumns")?semantic.readerCatalog(tenant,false):semantic.catalog(tenant);
       RowRetry.same(release.matches(pin),"VOCABULARY");
       RowRetry.same(tenant.equals(text(model,"tenant"))
           && w.source.equals(model.at("/source/sourceId").asText()),"CSV_DRIFT");
@@ -787,9 +814,11 @@ final class RowCsvExecution {
       return;
     }
     ObjectNode candidate=doc(w.row,"candidate");
-    if (Set.of("PREFLIGHT","CHECKING").contains(w.phase) || w.row.get("reissue")!=null)
-      require(codesEnabled || !CodelistPractice.present(candidate.get("mapping")),"ROW_COMPATIBILITY");
     var p=doc(w.row,"facts");
+    if (CodelistProfiles.joint(p) || CodelistProfiles.V2.equals(CodelistProfiles.profile(candidate.get("mapping"))))
+      verifyPreflight(candidate,p);
+    else if (Set.of("PREFLIGHT","CHECKING").contains(w.phase) || w.row.get("reissue")!=null)
+      enabled(candidate.get("mapping"));
     RowRetry.same(hash(candidate).equals(text(p,"candidateHash")),"CSV_DRIFT");
     if(!RENEWABLE.contains(w.phase) && (w.row.get("reissue")!=null || !"PROMOTING".equals(w.phase) && expired(w.row))) {
       reissue(w,candidate,p,route.profile());
@@ -813,7 +842,7 @@ final class RowCsvExecution {
         var proofs=doc(w.row,"proofs").required("items");
         var installed=transport.csvCall(tenant,w.source,"ONBOARDING","UDP","INSTALLED",
             RowCsvGrant.installedQuery(p,proofs),()->current(w));
-        verifyJob(installed,p,proofs.at("/1/attestationRef"),proofs.get(1).has("extensions"));
+        verifyJob(installed,p,proofs.at("/1/attestationRef"),CodelistProfiles.selected(p));
         transition(w,RowCsvFlow.INSTALL_ACK,"",Map.of());
       }
       case "PROMOTING" -> {
@@ -912,7 +941,7 @@ final class RowCsvExecution {
 
   private Observation observe(String role,String source,ObjectNode p,JsonNode proofs,JsonNode request) {
     var installed=transport.csvCall(tenant,source,role,"UDP","INSTALLED",RowCsvGrant.installedQuery(p,proofs),()->true);
-    verifyJob(installed,p,proofs.at("/1/attestationRef"),proofs.get(1).has("extensions"));
+    verifyJob(installed,p,proofs.at("/1/attestationRef"),CodelistProfiles.selected(p));
     var head=transport.csvCall(tenant,source,role,"UDP","HEAD",RowCsvGrant.headQuery(request.get("lot")),()->true);
     validateBase(head);
     RowRetry.same(request.get("base").equals(head) || RowCsvGrant.sameLot(request.required("lot"),head),"CSV_HEAD");
@@ -1030,6 +1059,7 @@ final class RowCsvExecution {
 
   private ObjectNode observeAll(String source,Map<String,Object> row,ObjectNode request,List<String> roles,Work renewal) {
     ObjectNode p=doc(row,"facts"),check=doc(row,"candidate");
+    verifyPreflight(check,p);
     String ref=text(p.get("scope"),"bundleRef");
     require(tenant.equals(p.at("/scope/tenant").asText()) && source.equals(p.at("/scope/sourceId").asText())
         && p.get("scope").equals(request.at("/lot/scope")) && hash(check).equals(text(p,"candidateHash")),"CSV_BINDING");
@@ -1054,7 +1084,10 @@ final class RowCsvExecution {
     } catch(SourceApiFetchPort.Failure failure) {
       if(RowRetry.definitive(failure)) throw new RowRetry.Definitive(failure.code());
       throw pending(failure.retryAfter()==null?5:failure.retryAfter().toSeconds());
-    } catch(IllegalArgumentException unusable) { throw pending(60); }
+    } catch(IllegalArgumentException unusable) {
+      if (CodelistProfiles.joint(p)) throw new RowRetry.Definitive("CSV_INCOMPATIBLE");
+      throw pending(60);
+    }
     var ingestion=registry.csvRead(tenant,source,ref,reader);
     var resolver=registry.csvRead(tenant,source,ref,udp);
     var pair=tx.execute(status->{

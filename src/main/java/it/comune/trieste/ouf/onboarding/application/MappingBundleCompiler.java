@@ -49,7 +49,11 @@ final class MappingBundleCompiler {
     for (var leaf:plan.get("leaves")) if ("INCLUDE".equals(leaf.path("action").asText())) {
       ObjectNode copy=leaf.deepCopy();
       copy.putArray("alternatives");
-      if (CodelistPractice.verified(copy)) {
+      if (CodelistCsvV2.PUBLISHED.equals(copy.at("/codelist/contract").asText())) {
+        require("CSV".equals(source.path("mode").asText()) && p.generation.equals(copy.at("/codelist/rule/generation").asText())
+            && result.at("/approval/receiptRef").asText().startsWith("ths:row-model:"),"CODELIST_PIN");
+        RowSchema.CodesV2.V2.part("published",copy.required("codelist"));
+      } else if (CodelistPractice.verified(copy)) {
         var c=(ObjectNode)copy.required("codelist");
         c.remove("evidenceRef");
         ObjectNode approval=result.required("approval").deepCopy();

@@ -30,6 +30,8 @@ class RowSemantic {
   @org.springframework.beans.factory.annotation.Autowired
   private org.springframework.jdbc.core.simple.JdbcClient checkpointDb;
 
+  @Value("${ouf.onboarding.row-model.codelist-v2-enabled:false}") private boolean joint;
+  boolean jointEnabled() { return joint && v2; }
   boolean codesEnabled() { return codes && v2; }
 
   CodelistCheckpoint checkpoint(ObjectNode context,JsonNode proposal,boolean api,String observation) {
@@ -40,9 +42,16 @@ class RowSemantic {
     return "codelist-v1:"+owner+":"+hash(JSON.getNodeFactory().textNode(url));
   }
 
+  private static String jointDependency(String url) {
+    return "codelist-v2:semantic:"+hash(JSON.getNodeFactory().textNode(url));
+  }
+
   @org.springframework.scheduling.annotation.Scheduled(fixedDelay=60000)
   void checkCodelistDependencies() {
-    if (!codesEnabled() || workloadTenant.isBlank()) return;
+    if (workloadTenant.isBlank()) return;
+    if (jointEnabled() && !codelistUrl.isBlank())
+      recovery.probe(workloadTenant,jointDependency(codelistUrl),(key,cause,catalog)->ready(codelistUrl,key,cause,CodelistProfiles.V2));
+    if (!codesEnabled()) return;
     if (!firstLotUrl.isBlank()) recovery.probe(workloadTenant,dependency("ingestion",firstLotUrl),(key,cause,catalog)->ready(firstLotUrl,key,cause));
     if (!codelistUrl.isBlank()) recovery.probe(workloadTenant,dependency("semantic",codelistUrl),(key,cause,catalog)->ready(codelistUrl,key,cause));
   }
@@ -159,6 +168,20 @@ class RowSemantic {
     return queued?call.get():recovery.fetch(tenant,SourceApiRecovery.CATALOG,READ,call);
   }
 
+  Release jointCatalog(String tenant,boolean typed,boolean queued) {
+    require(jointEnabled(),"CODELIST_VERSION_UNSUPPORTED");
+    var request=JSON.createObjectNode();
+    request.putArray("extensions").add(CodelistProfiles.V2);
+    java.util.function.Supplier<Release> call=()->{
+      var response=exchange(tenant,READ,catalogUrl,request,typed || queued?()->{}:null);
+      CodelistProfiles.requireVersion(response,CodelistProfiles.V2);
+      RowSchema.CodesV2.V2.part("iri",response.required("generation"));
+      require(response.size()==3,"ROW_RELEASE");
+      return new Release(response.required("catalog"),response.get("generation"));
+    };
+    return typed && !queued?recovery.fetch(tenant,SourceApiRecovery.CATALOG,READ,call):call.get();
+  }
+
   private Release release(ObjectNode response) {
     if (codesEnabled() || response.has("extensions")) CodelistPractice.requireProfile(response);
     if (codesEnabled()) require(response.path("generation").asText().matches(
@@ -184,6 +207,10 @@ class RowSemantic {
   }
 
   ObjectNode codelistCsv(String tenant,ObjectNode request,Runnable beforeDispatch) {
+    if (CodelistProfiles.joint(request)) {
+      require(jointEnabled(),"CODELIST_VERSION_UNSUPPORTED");
+      CodelistProfiles.requireVersion(request,CodelistProfiles.V2);
+    }
     if (!v2 || codelistUrl.isBlank() || codelistUrl.equals(assessUrl) || codelistUrl.equals(catalogUrl))
       throw unavailable();
     return exchange(tenant,ASSESS,codelistUrl,request,Objects.requireNonNull(beforeDispatch));
@@ -296,7 +323,7 @@ class RowSemantic {
     try {
       boolean terms="semantic".equals(owner) && READ.equals(capability) && url.equals(termsUrl);
       String resource=terms?capability+"/terms":url.equals(codelistUrl)?capability+"/codelist":capability;
-      if (body!=null && mtls && !terms) {
+      if (body!=null && mtls && !terms && !url.equals(catalogUrl)) {
         // Keep the incident on the dependency and source across job IDs and retries.
         var source=body.path("sourceId");
         if (source.isMissingNode()) source=body.at("/basis/source/sourceId");
@@ -307,9 +334,10 @@ class RowSemantic {
       }
       if (beforeDispatch!=null) beforeDispatch.run();
       boolean preliminary=body!=null && body.has("extensions") && (url.equals(codelistUrl) || url.equals(firstLotUrl));
-      return recovery.fetch(tenant,preliminary?dependency(owner,url):"row-model:"+owner,resource,() -> send(request,mtls,terms));
+      String binding=preliminary?(CodelistProfiles.joint(body)?jointDependency(url):dependency(owner,url)):"row-model:"+owner;
+      return recovery.fetch(tenant,binding,resource,() -> send(request,mtls,terms));
     } catch (SourceApiFetchPort.Failure failure) {
-      if (codesEnabled() && body!=null && body.has("extensions") && (url.equals(firstLotUrl) || url.equals(codelistUrl))
+      if ((codesEnabled() || jointEnabled()) && body!=null && body.has("extensions") && (url.equals(firstLotUrl) || url.equals(codelistUrl))
           && !failure.transientFailure())
         throw SourceApiService.failure(HttpStatus.CONFLICT,"CODELIST_EXCHANGE_REJECTED",false);
       throw translated(failure,capability);
@@ -350,7 +378,7 @@ class RowSemantic {
             .filter(chain->chain.length>0).isEmpty()) throw invalid();
         int status = response.statusCode();
         boolean preliminary=codesEnabled() && request.uri().toString().equals(firstLotUrl);
-        if (preliminary || codesEnabled() && request.uri().toString().equals(codelistUrl)) {
+        if (preliminary || (codesEnabled() || jointEnabled()) && request.uri().toString().equals(codelistUrl)) {
           if (!preliminary && status==202) throw invalid();
           exchangeStatus(status,response.headers());
         }
