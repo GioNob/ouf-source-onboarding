@@ -84,14 +84,32 @@ public final class RowCsvAccess {
     if (version!=command.expectedVersion() || !hash.equals(command.configurationHash())) throw RowModelArchive.stale();
   }
 
+  static String proposalHash(ObjectNode origin,String sent,String previous,Command cmd,ObjectNode next) {
+    var proposal=origin.deepCopy();
+    CodelistPractice.reset(proposal);
+    proposal.set("source",CodelistChatProjection.source(origin.required("source")));
+    // Undo previousBasis only for the correction that started this access history.
+    if (proposal.at("/plan/change") instanceof ObjectNode change && previous!=null && !hash(proposal).equals(sent))
+      change.put("previousBasisHash",previous);
+    require(hash(proposal).equals(sent),"CODELIST_PIN");
+    csvAccess(proposal,true);
+    // MCP keeps the original catalog. Only the executable basis can be repinned.
+    return hash(selection(proposal,cmd.open(),next));
+  }
+
+  private static ObjectNode selection(ObjectNode origin,List<Integer> open,ObjectNode next) {
+    var selected=revise(origin,new Command(null,0,null,open,List.of()),JSON.createObjectNode());
+    // Closing every column returns the unchanged origin from revise.
+    if (selected==origin) selected=origin.deepCopy();
+    selected.set("revision",next.required("revision"));
+    ((ObjectNode)selected.required("plan")).remove("change");
+    return selected;
+  }
+
   static void checkRevision(ObjectNode origin,JsonNode access,ObjectNode next) {
     if (!hash(origin).equals(access.path("originBasisHash").asText())
         || !origin.path("revision").equals(access.get("originRevision"))) throw RowModelArchive.stale();
-    var open=ordinals(access.path("openOrdinals"));
-    // Reconstruct from the MCP origin, also when a later edit closes every property.
-    var expected=revise(origin,new Command(hash(origin),0,null,open,List.of()),JSON.createObjectNode()).deepCopy();
-    expected.set("revision",next.get("revision"));
-    ((ObjectNode)expected.get("plan")).remove("change");
+    var expected=selection(origin,ordinals(access.path("openOrdinals")),next);
     useCatalog(expected,next.required("catalog"));
     if (CodelistPractice.present(expected)) CodelistPractice.copyVerification(expected,next);
     if (origin.path("revision").asInt()>=next.path("revision").asInt() || !expected.equals(next))

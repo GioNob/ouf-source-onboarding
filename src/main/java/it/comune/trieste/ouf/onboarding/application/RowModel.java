@@ -196,7 +196,7 @@ final class RowModel {
     return layout;
   }
 
-  private static Map<String,Set<String>> maps(JsonNode plan, JsonNode manifest, boolean schema) {
+  static Map<String,Set<String>> maps(JsonNode plan, JsonNode manifest, boolean schema) {
     var pinned = index(plan.get("valueMaps"),"valueMapRef");
     var used = new HashSet<String>();
     for (var l : plan.get("leaves")) if (l.has("valueMapRef")) used.add(l.get("valueMapRef").asText());
@@ -207,9 +207,11 @@ final class RowModel {
       var def = pin.get("definition");
       String previous = null;
       var codes = new HashSet<String>();
-      if ("INDEX_REF".equals(def.path("kind").asText()))
+      boolean indexed = "INDEX_REF".equals(def.path("kind").asText());
+      if (indexed)
         for (var leaf:plan.get("leaves")) if (pin.get("valueMapRef").equals(leaf.get("valueMapRef")))
-          require(CodelistPractice.verified(leaf),"CODELIST_PIN");
+          require(CodelistPractice.verified(leaf)
+              && leaf.at("/codelist/rule/vocabulary/revisionId").equals(pin.get("revisionId")),"CODELIST_PIN");
       for (var e : def.path("entries")) {
         String code = e.get("code").asText();
         require((previous == null || previous.compareTo(code) < 0)
@@ -222,7 +224,8 @@ final class RowModel {
       int size = canonical(def).getBytes(StandardCharsets.UTF_8).length;
       require(size <= 786432,"MAP_SIZE");
       total += size;
-      boolean found = false;
+      // The manifest lists local maps. CodelistPractice.binding ties an index to its verified rule.
+      boolean found = indexed;
       for (var m : manifest.path("valueMaps")) if (m.equals(pin)) found = true;
       require(found,"MAP_PIN");
       maps.put(pin.get("valueMapRef").asText(),codes);
@@ -232,13 +235,13 @@ final class RowModel {
   }
 
   // Receipts are bound to a revision. Reverification alone does not change the
-  // human choice. Keep the entire rule, hash, mapping and dependencies in scope.
+  // human choice. Keep the content of the rule, mapping and dependencies in scope.
   private static JsonNode decisionLeaves(JsonNode model) {
     var leaves=model.at("/plan/leaves");
     if (!CodelistPractice.present(model)) return leaves;
     var copy=leaves.deepCopy();
     for (var leaf:copy) if (CodelistPractice.verified(leaf))
-      ((ObjectNode)leaf.get("codelist")).remove(List.of("verification","evidenceRef"));
+      ((ObjectNode)leaf).set("codelist",CodelistPractice.decision(leaf));
     return copy;
   }
 

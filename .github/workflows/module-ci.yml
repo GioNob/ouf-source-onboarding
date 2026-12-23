@@ -99,6 +99,8 @@ jobs:
             "-Daether.connector.http.retryHandler.interval.central=$central_retry_interval" \
             -Daether.connector.http.retryHandler.intervalMax.central=300000 \
             clean verify
+      - name: Verify native API and CSV publications against the exchange contract
+        run: node tests/codelist-onboarding.mjs --compiled
       - uses: actions/checkout@v4
         with:
           repository: GioNob/ouf-ingestion-runtime

@@ -205,7 +205,16 @@ public class ManagedFileMcpApi {
       JsonNode envelope=json.readTree(raw),args=envelope.required("Arguments");
       if (csv!=null && args.has("contract")) {
         var strict=it.comune.trieste.ouf.onboarding.application.RowModelService.request(raw);
-        return csv.open(delegated.principal(),strict.required("Arguments"),strict.required("CorrelationID").asText());
+        var arguments=strict.required("Arguments");
+        try {
+          return csv.open(delegated.principal(),arguments,strict.required("CorrelationID").asText());
+        } catch (IllegalArgumentException invalid) {
+          if (arguments.has("readerProofsContract") &&
+              it.comune.trieste.ouf.onboarding.application.RowCsvPractice.readerError(invalid.getMessage()))
+            throw new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+                org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,invalid.getMessage(),invalid.getMessage());
+          throw invalid;
+        }
       }
       Set<String> allowed=Set.of("assetId","profileId","sourceId","name","owner","targetClassIri","semanticRefs","sourceObjectKeyFields","fields","layer","category","compositions","semanticBindings","unitProfileRef");
       if(!args.isObject()||args.size()>allowed.size())throw new IllegalArgumentException("invalid draft arguments");

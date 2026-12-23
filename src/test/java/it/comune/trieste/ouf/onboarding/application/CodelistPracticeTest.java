@@ -12,6 +12,31 @@ import static org.junit.jupiter.api.Assertions.*;
 class CodelistPracticeTest {
   static final Path ROOT=Path.of("contracts","ouf.codelist.v1");
 
+  @Test void onlyRealRuleChangesRequireRecheckingTheVocabulary() throws Exception {
+    var prior=new RowCsvSemanticFixture().real;
+    var next=prior.deepCopy().put("revision",2);
+    var other=(ObjectNode)next.at("/plan/leaves/2");
+    other.put("reason","Revised");
+    var change=next.withObject("/plan/change").put("kind","ERROR").put("previousRevision",1)
+        .put("previousBasisHash",hash(prior));
+    for (String key:List.of("fields","recheck")) change.putArray(key).add(other.get("field"));
+    change.putArray("newCollisions");
+    var code=(ObjectNode)next.at("/plan/leaves/1/codelist");
+    code.withObject("/rule").put("ruleVersion",2);
+    code.put("ruleHash",hash(code.get("rule"))).put("evidenceRef","urn:test:new");
+    code.withObject("/verification").put("receiptHash",hash(next));
+    RowModel.checkChange(next,prior);
+    for (String path:List.of("/match/criterion","/vocabulary/schemeIri","/branchIri",
+        "/normalization/case","/vocabulary/indexHash")) {
+      var changed=next.deepCopy();
+      var rule=(ObjectNode)changed.at("/plan/leaves/1/codelist/rule");
+      int split=path.lastIndexOf('/');
+      ((ObjectNode)rule.at(path.substring(0,split))).put(path.substring(split+1),"changed");
+      assertEquals("RECHECK_DEPENDENCIES",assertThrows(IllegalArgumentException.class,
+          ()->RowModel.checkChange(changed,prior),path).getMessage());
+    }
+  }
+
   static ObjectNode vector(String name) throws Exception {
     return parse(Files.readAllBytes(ROOT.resolve("vectors").resolve(name).resolve("case.json")));
   }
@@ -63,6 +88,34 @@ class CodelistPracticeTest {
       }
     }
     assertEquals(18,seen);
+  }
+
+  @Test void anIndexOfAnotherRevisionIsNotAccepted() throws Exception {
+    var evidence=parse(Files.readAllBytes(Path.of("contracts/ouf.codelist-exchange.v1/vectors.json")))
+        .at("/CHECK_I/request/body/evidence");
+    var plan=evidence.at("/model/plan");
+    assertEquals(1,RowModel.maps(plan,evidence.get("manifest"),true).size());
+    ((ObjectNode)plan.at("/valueMaps/0")).put("revisionId","00000000-0000-4000-8000-0000000000ff");
+    assertThrows(IllegalArgumentException.class,()->RowModel.maps(plan,evidence.get("manifest"),true));
+  }
+
+  @Test void aChangeRefersToTheVerifiedBasisOfTheSameRevision() throws Exception {
+    var prior=(ObjectNode)parse(Files.readAllBytes(Path.of("contracts/ouf.codelist-exchange.v1/vectors.json")))
+        .at("/CHECK_I/request/body/evidence/model");
+    var verified=RowModel.binding(prior).get("basisHash");
+    String sent="sha256:"+"a".repeat(64);
+    var proposed=JSON.createObjectNode();
+    var change=proposed.putObject("plan").putObject("change").put("previousBasisHash",sent);
+    change.set("previousRevision",prior.get("revision"));
+    var untouched=proposed.deepCopy();
+    CodelistPractice.previousBasis(proposed,prior,"sha256:"+"b".repeat(64));
+    assertEquals(untouched,proposed);
+    change.put("previousRevision",prior.get("revision").asInt()+1);
+    CodelistPractice.previousBasis(proposed,prior,sent);
+    assertEquals(sent,change.get("previousBasisHash").asText());
+    change.set("previousRevision",prior.get("revision"));
+    CodelistPractice.previousBasis(proposed,prior,sent);
+    assertEquals(verified,change.get("previousBasisHash"));
   }
 
   @Test void manifestAndBundledSchemasAreByteIdentical() throws Exception {

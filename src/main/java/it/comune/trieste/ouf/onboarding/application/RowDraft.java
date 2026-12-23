@@ -122,6 +122,10 @@ class RowDraft {
 
   // A dynamic CSV pin carries no semantic plan. Only the authenticated analysis
   // supplies the plan and its observations. Rebuild all server-owned fields.
+  static void readers(JsonNode model,RowCsvReaderProofs proofs) {
+    RowCsvReaderBinding.verify(model,proofs);
+  }
+
   static ObjectNode first(UUID analysis,JsonNode pin,JsonNode source,JsonNode proposal,JsonNode prior) {
     return first(analysis,pin,source,proposal,prior,false);
   }

@@ -1,0 +1,98 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import java.util.*;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.simple.JdbcClient;
+
+class SourceApiRecoveryTest {
+  @Test void schedulersFollowIndependentSwitches() {
+    var recovery=mock(SourceApiRecovery.class);
+    var gateway=new RowSemantic(recovery,"catalog","assess","","tenant");
+    org.springframework.test.util.ReflectionTestUtils.setField(gateway,"v2",true);
+    org.springframework.test.util.ReflectionTestUtils.setField(gateway,"codelistUrl","codes");
+    org.springframework.test.util.ReflectionTestUtils.setField(gateway,"firstLotUrl","");
+    for (boolean readers:List.of(false,true)) for (boolean codes:List.of(false,true)) {
+      clearInvocations(recovery);
+      org.springframework.test.util.ReflectionTestUtils.setField(gateway,"typed",readers);
+      org.springframework.test.util.ReflectionTestUtils.setField(gateway,"codes",codes);
+      gateway.checkReaderDependencies();
+      gateway.checkCodelistDependencies();
+      verify(recovery,times(readers?1:0)).probe(eq("tenant"),eq(SourceApiRecovery.TYPED),any());
+      verify(recovery,times(readers?1:0)).probe(eq("tenant"),eq(SourceApiRecovery.CATALOG),any());
+      verify(recovery,times(codes?1:0)).probe(eq("tenant"),startsWith("codelist-v1:"),any());
+    }
+  }
+
+  @Test void typedReservationPersistsUnknownOutcomeBeforeDispatch() {
+    var db=mock(JdbcClient.class);
+    var statement=mock(JdbcClient.StatementSpec.class,RETURNS_SELF);
+    var result=mock(JdbcClient.ResultQuerySpec.class);
+    when(db.sql(anyString())).thenReturn(statement);
+    when(statement.query()).thenReturn(result);
+    var readers=mock(JdbcClient.MappedQuerySpec.class);
+    var clock=mock(JdbcClient.MappedQuerySpec.class);
+    when(statement.query(Boolean.class)).thenReturn(readers);
+    when(readers.single()).thenReturn(true);
+    when(statement.query(java.sql.Timestamp.class)).thenReturn(clock);
+    var now=java.time.Instant.now();
+    when(clock.single()).thenReturn(java.sql.Timestamp.from(now));
+    when(result.singleRow()).thenReturn(Map.of("binding_ref",SourceApiRecovery.TYPED,"generation",1L,
+        "incident_id",UUID.randomUUID(),"deadline",java.sql.Timestamp.from(now.plusSeconds(86400)),
+        "retry_at",java.sql.Timestamp.from(now),"paused",false,"attempts",0,"maximum_attempts",128));
+    new SourceApiRecovery(db,null,null).enqueue("tenant",UUID.randomUUID(),1);
+    verify(db).sql(argThat(sql->sql.contains("attempts=attempts+1") && sql.contains("SOURCE_OUTCOME_UNKNOWN")));
+    verify(statement).param("probed",true);
+    verify(statement).update();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={SourceApiRecovery.TYPED,SourceApiRecovery.CATALOG,"codelist-v1:semantic:test"})
+  void positiveProbeOpensOneFencedWindowAfterHourlyReservation(String binding) {
+    var db=mock(JdbcClient.class);
+    var statement=mock(JdbcClient.StatementSpec.class,RETURNS_SELF);
+    var result=mock(JdbcClient.ResultQuerySpec.class);
+    when(db.sql(anyString())).thenReturn(statement);
+    when(statement.query()).thenReturn(result);
+    when(result.listOfRows()).thenReturn(List.of(Map.of("resource_key","read","last_code","SOURCE_UNAVAILABLE",
+        "generation",1L,"ready_epoch",0L,"incident_id",UUID.randomUUID(),"fence",UUID.randomUUID())));
+    new SourceApiRecovery(db,mock(org.springframework.transaction.support.TransactionTemplate.class),null).probe("tenant",binding,(key,cause,catalog)->{
+      verify(statement).query();
+      assertThat(cause).isEqualTo("SOURCE_UNAVAILABLE");
+      return 7;
+    });
+    verify(db).sql(argThat(sql->sql.contains("generation=generation+1") && sql.contains("paused=false")
+        && sql.contains("generation=:g") && sql.contains("fence=:f") && sql.contains("retry_at>clock_timestamp()")));
+    verify(db).sql(argThat(sql->sql.contains("interval '1 hour'") && !sql.contains("15 minutes")));
+    verify(statement).update();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"SOURCE_OUTCOME_UNKNOWN","SOURCE_RATE_LIMITED"})
+  void readerProbeCannotAcceptUnavailabilityForAnotherCause(String cause) throws Exception {
+    var gateway=new RowSemantic(null,"https://semantic.invalid/catalog","https://semantic.invalid/assess","","tenant");
+    var client=mock(java.net.http.HttpClient.class);
+    org.springframework.test.util.ReflectionTestUtils.setField(gateway,"http",client);
+    org.springframework.test.util.ReflectionTestUtils.setField(gateway,"typed",true);
+    org.springframework.test.util.ReflectionTestUtils.setField(gateway,"v2",true);
+    org.springframework.test.util.ReflectionTestUtils.setField(gateway,"codes",true);
+    var answer=mock(java.net.http.HttpResponse.class);
+    var session=mock(javax.net.ssl.SSLSession.class);
+    when(session.getLocalCertificates()).thenReturn(new java.security.cert.Certificate[]{mock(java.security.cert.Certificate.class)});
+    when(answer.sslSession()).thenReturn(Optional.of(session));
+    when(answer.statusCode()).thenReturn(204);
+    when(client.send(any(),any())).thenAnswer(call->{
+      java.net.http.HttpRequest request=call.getArgument(0);
+      assertThat(request.uri().getPath()).isEqualTo("/assess");
+      assertThat(request.headers().allValues("OUF-Ready-Cause")).containsExactly(cause);
+      when(answer.headers()).thenReturn(java.net.http.HttpHeaders.of(Map.of(
+          "OUF-Ready-Scope",request.headers().allValues("OUF-Ready-Scope"),
+          "OUF-Ready-Profile",List.of(RowCsvReaderProofs.CONTRACT),
+          "OUF-Ready-Epoch",List.of("2"),"OUF-Ready-Cause",List.of("SOURCE_UNAVAILABLE")),(k,v)->true));
+      return answer;
+    });
+    assertThat(gateway.readerReady("read",true,cause)).isZero();
+    verify(client).send(any(),any());
+  }
+}

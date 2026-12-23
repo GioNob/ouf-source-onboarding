@@ -1,6 +1,7 @@
 package it.comune.trieste.ouf.onboarding.api;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.authorization.*;
 import it.comune.trieste.ouf.onboarding.application.*;
 import it.comune.trieste.ouf.onboarding.application.RowModelArchive.Scope;
@@ -25,6 +26,9 @@ public class RowModelApi {
   private CodelistSource preliminary;
   private final RowModelService service;
 
+  private static final String CODE="[A-Z][A-Z_0-9]{2,79}";
+  private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowModelApi.class);
+
   RowModelApi(PermissionDelegationVerifier receipts, RowModelService service) {
     this.receipts = receipts;
     this.service = service;
@@ -43,6 +47,13 @@ public class RowModelApi {
   private static void fields(JsonNode args,String... names) {
     if (!args.isObject() || args.size()!=names.length || !Arrays.stream(names).allMatch(args::hasNonNull))
       throw new IllegalArgumentException("ROW_ARGUMENTS");
+  }
+
+  private static Scope callbackScope(ObjectNode args,String... names) {
+    ObjectNode required=args.objectNode().setAll(args);
+    required.remove(List.of("extensions","batchId","expectedRevision"));
+    fields(required,names);
+    return scope(required,names);
   }
 
   private static Scope scope(JsonNode args, String... names) {
@@ -69,11 +80,13 @@ public class RowModelApi {
 
   @org.springframework.beans.factory.annotation.Value("${"+CsvBinding.CSV_PIN+":}")
   private String gatewayCert;
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.csv-reader-proofs-v1:false}")
+  private boolean readerProofs;
   @org.springframework.beans.factory.annotation.Value("${ouf.authorization.analysis-mandate.mcp-workload:}")
   private String mcp;
 
   // Gateway binds the original workload certificate. Verify our immediate TLS peer independently.
-  private PrincipalContext csvActor(HttpServletRequest request,String scope) {
+  PrincipalContext csvActor(HttpServletRequest request,String scope) {
     return serviceActor(request,scope,null);
   }
 
@@ -160,7 +173,9 @@ public class RowModelApi {
       throw new SecurityException();
     privateHeaders(request,true);
     var query=request.getParameterMap();
-    if (!query.keySet().equals(Set.of("profileId","profileVersion"))
+    boolean typed=readerProofs && !source && query.keySet().equals(
+        Set.of("profileId","profileVersion","practiceRef","batchId","analysisId","expectedRevision"));
+    if (!typed && !query.keySet().equals(Set.of("profileId","profileVersion"))
         || query.values().stream().anyMatch(a->a==null || a.length!=1 || a[0]==null || a[0].isBlank()))
       throw new SecurityException();
     if (!query.get("profileVersion")[0].matches("[1-9][0-9]{0,9}")) throw new IllegalArgumentException("ROW_ARGUMENTS");
@@ -168,6 +183,18 @@ public class RowModelApi {
     if (!id.toString().equals(query.get("profileId")[0])) throw new IllegalArgumentException("ROW_ID");
     int version=Integer.parseInt(query.get("profileVersion")[0]);
     String selectors="profileId="+id+"&profileVersion="+version;
+    var context=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+    if (typed) {
+      for (String name:List.of("practiceRef","batchId","analysisId","expectedRevision")) {
+        String value=query.get(name)[0];
+        selectors+="&"+name+"="+value;
+        if ("expectedRevision".equals(name)) {
+          if (!value.matches("0|[1-9][0-9]{0,9}") || Long.parseLong(value)>Integer.MAX_VALUE)
+            throw new IllegalArgumentException("CSV_READER_BINDING_MISMATCH");
+          context.put(name,Integer.parseInt(value));
+        } else context.put(name,value);
+      }
+    }
     if (!selectors.equals(request.getQueryString())) throw new IllegalArgumentException("ROW_ARGUMENTS");
     var actor=csvActor(request,RowCsvPractice.PIN);
     var proof=request.getHeader(SourceApiMcpApi.HEADER);
@@ -180,6 +207,7 @@ public class RowModelApi {
       return delegated?receipts.verifyCsvGet(proof,target):null;
     };
     owner.get();
+    if (typed) return csvResponse(csv.pin(actor,owner,id,version,context));
     if (!delegated && preliminary!=null) {
       var apiPin=preliminary.pin(actor,id,version);
       if (apiPin.isPresent()) return csvResponse(apiPin.get());
@@ -255,8 +283,10 @@ public class RowModelApi {
       if (csv==null) throw new SecurityException();
       String capability=ManagedOnboardingReviewService.PREPARE;
       verify(request,raw,capability);
-      fields(args,"practiceRef","analysisId","batchId","expectedVersion","commandKey","basis");
-      var target=scope(args,"batchId","expectedVersion","commandKey","basis");
+      if (readerProofs && args.has("expectedRevision"))
+        fields(args,"practiceRef","analysisId","batchId","expectedVersion","commandKey","basis","expectedRevision");
+      else fields(args,"practiceRef","analysisId","batchId","expectedVersion","commandKey","basis");
+      var target=scope(args,"batchId","expectedVersion","commandKey","basis","expectedRevision");
       return ok(csv.propose(()->verify(request,raw,capability),target,integer(args,"expectedVersion",-1),args));
     }
     if (raw.length>65536) throw new DomainFailure(HttpStatus.PAYLOAD_TOO_LARGE,"ROW_SIZE","ROW_SIZE");
@@ -282,15 +312,15 @@ public class RowModelApi {
   ResponseEntity<?> evidence(HttpServletRequest request) throws IOException {
     var p=ServletAuthorization.principal(request).context();
     var args=RowModelService.request(read(request,65536));
-    fields(args,"practiceRef","analysisId","expectedVersion","profileHash","offset","limit");
-    var scope=scope(args,"expectedVersion","profileHash","offset","limit");
+    var scope=callbackScope(args,"practiceRef","analysisId","expectedVersion","profileHash","offset","limit");
     if (csv!=null && csv.contains(scope.practiceRef())) {
       privateHeaders(request);
-      var page=csv.evidence(()->csvActor(request,RowCsvPractice.EVIDENCE),scope,integer(args,"expectedVersion",-1),args.get("profileHash").textValue(),
+      var page=csv.evidence(()->csvActor(request,RowCsvPractice.EVIDENCE),scope,integer(args,"expectedVersion",-1),args,
           integer(args,"offset",-1),integer(args,"limit",-1));
       return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore())
           .body(RowModelService.evidenceBytes(page));
     }
+    fields(args,"practiceRef","analysisId","expectedVersion","profileHash","offset","limit");
     if (csv!=null) RowAuthorityApi.source();
     var page=service.evidence(p,scope,integer(args,"expectedVersion",-1),args.get("profileHash").asText(),
         integer(args,"offset",-1),integer(args,"limit",-1));
@@ -338,12 +368,14 @@ public class RowModelApi {
     var p = ServletAuthorization.principal(request).context();
     if (p.actorType() != PrincipalContext.ActorType.SERVICE) throw new SecurityException();
     var args = RowModelService.request(read(request,2*1024*1024));
-    fields(args,"practiceRef","analysisId","model","manifest","expectedVersion","generation");
-    var scope = scope(args,"model","manifest","expectedVersion","generation");
+    var scope=callbackScope(args,"practiceRef","analysisId","model","manifest","expectedVersion","generation");
     if (csv!=null && csv.contains(scope.practiceRef())) {
       privateHeaders(request);
       return ok(receipt(csv.attest(()->csvActor(request,RowModelService.ATTEST),scope,integer(args,"expectedVersion",-1),args)));
     }
+    if (args.has("batchId") || args.has("expectedRevision"))
+      throw new IllegalArgumentException(readerProofs && !(args.hasNonNull("batchId") && args.hasNonNull("expectedRevision"))
+          ?"CSV_READER_BINDING_MISMATCH":"ROW_ARGUMENTS");
     if (csv!=null && !RowAuthorityApi.source().equals(args.at("/model/source/sourceId").textValue()))
       throw new SecurityException();
     var e = service.attest(p,scope,integer(args,"expectedVersion",-1),args);
@@ -377,6 +409,12 @@ public class RowModelApi {
   @ExceptionHandler(IllegalArgumentException.class)
   ResponseEntity<?> invalid(IllegalArgumentException e) {
     String code = e.getMessage();
+    // Codes only: other messages may carry request content.
+    LOG.warn("ROW_REQUEST_INVALID cause={}",code!=null && code.matches(CODE)?code:"ROW_INVALID");
+    if (RowCsvPractice.readerError(code))
+      return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())
+          .body(Map.of("code",code,"next",SourceApiNext.blocked(code,"AGENT",List.of(),
+              "Verifica la versione delle prove, la copertura e la lettura scelta prima di ripresentare il piano.")));
     if (e instanceof RowCsvPractice.InvalidPlan) {
       String message=switch(code) {
         case "CSV_RECORD_PROPERTY_REQUIRED" -> "Occorre ancora verificare che cosa rappresentano le righe e quali informazioni possono essere pubblicate.";
@@ -399,7 +437,7 @@ public class RowModelApi {
       return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).cacheControl(CacheControl.noStore())
           .body(Map.of("code","CSV_VOCABULARY_UNVERIFIED","next",
               SourceApiNext.blocked("CSV_VOCABULARY_UNVERIFIED","AGENT",List.of(),code)));
-    if (code == null || !code.matches("[A-Z][A-Z_0-9]{2,79}")) code = "ROW_INVALID";
+    if (code == null || !code.matches(CODE)) code = "ROW_INVALID";
     return failure(new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,code,code));
   }
 }

@@ -39,14 +39,21 @@ public final class RowCsvTerms {
       add(leaf.at("/target/propertyIri"),"PROPERTY");
     }
     for (var map:plan.path("valueMaps")) {
-      add(JSON.getNodeFactory().textNode(mapId(model,map)),"VALUE_MAP");
-      // INDEX_REF is pinned once through its governed map revision, regardless of vocabulary size.
-      if ("INDEX_REF".equals(map.at("/definition/kind").asText())) {
+      String id=mapId(model,map);
+      // An index is not a published artifact. Its verified rule pins it, whatever its size.
+      if (indexed(map)) {
         RowSchema.Codes.MODEL.part("valueMap",map);
         require(hash(map.required("definition")).substring(7).equals(map.path("definitionSha256").asText()),"MAP_DIGEST");
-      } else for (var item:map.at("/definition/entries")) add(item.required("concept"),"CONCEPT");
+        continue;
+      }
+      add(JSON.getNodeFactory().textNode(id),"VALUE_MAP");
+      for (var item:map.at("/definition/entries")) add(item.required("concept"),"CONCEPT");
     }
     require(!kinds.isEmpty() && kinds.size()<=512,"ROW_TERMS_LIMIT");
+  }
+
+  private static boolean indexed(JsonNode map) {
+    return "INDEX_REF".equals(map.at("/definition/kind").asText());
   }
 
   private static String mapId(JsonNode model,JsonNode map) {
@@ -63,6 +70,8 @@ public final class RowCsvTerms {
     var set=model.at("/catalog/publicationSetId");
     for(var map:maps) {
       var binding=(ObjectNode)bindings.get(mapId(model,map));
+      // The exchange contract admits an index with or without an embedded binding.
+      if (binding==null && indexed(map)) continue;
       require(binding!=null && "VALUE_MAP".equals(binding.path("artifactType").asText())
           && map.required("revisionId").equals(binding.get("revisionId")) && set.equals(binding.get("publicationSetId")),"MAP_PIN");
       for(var entry:map.at("/definition/entries")) {

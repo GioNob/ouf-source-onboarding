@@ -47,7 +47,7 @@ final class CodelistCheckpoint {
   static ObjectNode attestations(JdbcClient db,ObjectNode pin,Set<UUID> analyses) {
     pin.remove("observedDate");
     pin.put("practiceState","DRAFT");
-    var hashes=db.sql("""
+    List<String> hashes=analyses.isEmpty() ? List.of() : db.sql("""
         select distinct attestation from ouf_onboarding.codelist_preliminary
         where tenant_id=:t and practice_id=:p and verification_pin=:v and attestation is not null
           and basis='CSV_FILE' and analysis_id in (:analyses) and checkpoint in ('VERIFYING','VERIFIED') order by attestation limit 4097

@@ -600,6 +600,7 @@
         if (description) element('p',description,term);
         if (leaf.verdict !== 'FIT') element('p','Corrispondenza da verificare.',term);
         const how=element('td',reader(leaf),tr);
+        readerCoverage(card,leaf,how);
         if (card.vocabularyUnverified && !excluded && leaf.reader==='IDENTITY')
           element('p','Attenzione, vocabolario non ancora verificato.',how);
         element('td',use(leaf),tr);
@@ -643,6 +644,34 @@
       element('p','Per correggere una scelta seleziona «Da modificare» e premi «Chiedi modifiche all’agente». Potrai esaminare la nuova proposta.',article);
     } else if(card.progress?.message) element('p',card.progress.message,article);
     detail('Dettagli tecnici',{caricatoDa:card.reviewSnapshot.owner,modello:card.rowModel,precedente:previous},article);
+  }
+
+  function readerCoverage(card,leaf,parent) {
+    if (!card.readerProofs) return;
+    const model=card.rowModel;
+    const index=model.source.projection.header.indexOf(leaf.field);
+    const column=card.readerProofs.columns[index];
+    if (!column || column.ordinal!==index) return;
+    const n=column.nonNullCount, integer=column.INTEGER_V1, date=column.DATE_ISO_V1;
+    const messages=['CSV testuale', 'Valori significativi '+n, 'Celle vuote '+column.nullCount, 'Celle di soli spazi '+column.blankCount];
+    const typed=leaf.reader==='INTEGER_V1' || leaf.reader==='DATE_ISO_V1';
+    if (!n) messages.push('Nessun valore da verificare');
+    else if (leaf.target?.role==='IDENTITY' || model.plan.groups.some(g=>g.key?.includes(leaf.field)))
+      messages.push('La chiave conserva il testo originale');
+    else if (integer.overLimitCount) messages.push('Interi oltre 256 cifre '+integer.overLimitCount);
+    else if (integer.leadingZeroCount) messages.push('Valori che perderebbero gli zeri iniziali '+integer.leadingZeroCount);
+    else if (!integer.invalidCount || !date.invalidCount) {
+      messages.push((!date.invalidCount?'Date ISO valide ':'Interi validi ')+n+' su '+n);
+      if (integer.outsideIntCount) messages.push(integer.outsideIntCount+' oltre i limiti a 32 bit');
+      if (typed) {
+        const range=model.evidence.find(e=>e.id==='reader-'+index)?.ref;
+        messages.push(leaf.reader==='INTEGER_V1'?'Il segno + viene eliminato e −0 diventa 0':'Data di calendario senza fuso');
+        if (leaf.target?.propertyIri) messages.push('Proprietà '+leaf.target.propertyIri);
+        if (range) messages.push('Intervallo '+range);
+        messages.push('Per mantenere il testo chiedi una modifica del piano');
+      } else messages.push('Lettura tipizzata non scelta');
+    } else messages.push('Interi non validi '+integer.invalidCount+', date ISO non valide '+date.invalidCount);
+    element('p',messages.join(' · '),parent);
   }
 
   function accessColumns(card,article,flag,reader,target,meaning) {
@@ -726,6 +755,7 @@
       }
       const use=({IDENTITY:'Distingue le righe del file',METADATA:'Descrive il file',PROPERTY:'Descrive la riga'})[leaf.target?.role];
       element('p',excluded?'Esclusa. Il valore non verrà acquisito né pubblicato.':(use || 'Proprietà')+' · '+reader(leaf),row);
+      readerCoverage(card,leaf,row);
       if (leaf.verdict!=='FIT' && !excluded) element('p','Corrispondenza da verificare.',row);
       if (leaf.dependsOn.length) element('p','Dipende da '+leaf.dependsOn.join(', ')+'. Per renderla pubblica apri anche queste colonne.',row);
       if (!excluded && card.vocabularyUnverified && leaf.reader==='IDENTITY') element('p','Vocabolario non ancora verificato.',row);

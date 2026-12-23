@@ -43,6 +43,9 @@ final class MappingBundleCompiler {
     live.add("record");
     var nodes=RowModel.index(plan.get("nodes"),"id");
     var include=b.putArray("include");
+    boolean readers=RowCsvReaderBinding.present(model);
+    var ordinals=new HashMap<String,Integer>();
+    if (readers) for (var field:source.at("/projection/header")) ordinals.put(field.asText(),ordinals.size());
     for (var leaf:plan.get("leaves")) if ("INCLUDE".equals(leaf.path("action").asText())) {
       ObjectNode copy=leaf.deepCopy();
       copy.putArray("alternatives");
@@ -56,6 +59,11 @@ final class MappingBundleCompiler {
             .put("decision","APPROVE").put("delegateAdditiveUpdates",false);
         c.set("approval",approval);
         RowSchema.Codes.RULE.verify(c);
+      }
+      if (readers && Set.of("INTEGER_V1","DATE_ISO_V1").contains(copy.path("reader").asText())) {
+        var ordinal=ordinals.get(copy.path("field").asText());
+        require(ordinal!=null && copy.path("evidenceRefs").equals(JSON.valueToTree(List.of(
+            "file",RowCsvReaderBinding.MARKER,"assessment-"+ordinal,"reader-"+ordinal))),RowCsvReaderProofs.BINDING);
       }
       include.add(copy);
       String id=leaf.at("/target/node").asText();

@@ -74,6 +74,16 @@ final class CodelistPractice {
     dependencies(rule,leaf.required("dependsOn"));
   }
 
+  // The caller only knows the hash of the proposal it sent. Verification adds the rule,
+  // so the stored change must refer to the verified basis of the same revision.
+  static void previousBasis(JsonNode proposed,JsonNode prior,String proposalHash) {
+    if (prior==null || !present(prior)) return;
+    if (proposed.at("/plan/change") instanceof ObjectNode change
+        && change.path("previousRevision").equals(prior.get("revision"))
+        && proposalHash.equals(change.path("previousBasisHash").textValue()))
+      change.set("previousBasisHash",RowModel.binding(prior).get("basisHash"));
+  }
+
   static ObjectNode candidate(JsonNode proposal,JsonNode evidence,JsonNode receipt,JsonNode rule) {
     RowSchema.Codes.PROPOSAL.verify(proposal);
     var summary=CodelistEvidence.validate(evidence,receipt);
@@ -94,12 +104,20 @@ final class CodelistPractice {
     return c;
   }
 
+  // Every revision gets its own rule version, hash and receipt. What the person decides
+  // on is the content of the rule, so compare that and nothing derived from the revision.
+  static JsonNode decision(JsonNode leaf) {
+    var codelist=(ObjectNode)leaf.required("codelist").deepCopy();
+    codelist.remove(List.of("verification","evidenceRef","ruleHash"));
+    ((ObjectNode)codelist.required("rule")).remove("ruleVersion");
+    return codelist;
+  }
+
   static void copyVerification(ObjectNode next,JsonNode checked) {
     var refreshed=RowModel.index(checked.at("/plan/leaves"),"field");
     for (var item:next.at("/plan/leaves")) if (verified(item)) {
       var updated=refreshed.get(item.get("field").asText());
-      require(updated!=null && updated.at("/codelist/rule").equals(item.at("/codelist/rule"))
-          && updated.at("/codelist/ruleHash").equals(item.at("/codelist/ruleHash")),"CODELIST_REVERIFY_REQUIRED");
+      require(updated!=null && decision(updated).equals(decision(item)),"CODELIST_REVERIFY_REQUIRED");
       ((ObjectNode)item).set("codelist",updated.required("codelist"));
     }
   }
@@ -162,13 +180,20 @@ final class CodelistPractice {
     return fields;
   }
 
-  static ArrayNode verify(ObjectNode basis,UUID practice,int pin,JsonNode generation,JsonNode columns,
-                          String observation,RowSemantic semantic,Runnable authority) {
-    return verify(basis,practice,pin,generation,columns,observation,semantic,authority,null);
+  record Readers(String batch,UUID analysis,Integer revision) {}
+
+  static ArrayNode verifyCsv(ObjectNode basis,UUID practice,int pin,JsonNode generation,JsonNode columns,
+      String observation,RowSemantic semantic,Runnable authority,Readers readers) {
+    return verify(basis,practice,pin,generation,Objects.requireNonNull(columns),observation,semantic,authority,null,readers);
   }
 
   static ArrayNode verify(ObjectNode basis,UUID practice,int pin,JsonNode generation,JsonNode columns,
       String observation,RowSemantic semantic,Runnable authority,CodelistFirstLot.Authority api) {
+    return verify(basis,practice,pin,generation,columns,observation,semantic,authority,api,null);
+  }
+
+  private static ArrayNode verify(ObjectNode basis,UUID practice,int pin,JsonNode generation,JsonNode columns,
+      String observation,RowSemantic semantic,Runnable authority,CodelistFirstLot.Authority api,Readers readers) {
     require(semantic.codesEnabled(),"ROW_COMPATIBILITY");
     var receipts=JSON.createArrayNode();
     var maps=(ArrayNode)basis.required("plan").required("valueMaps");
@@ -199,6 +224,12 @@ final class CodelistPractice {
       negotiate(request);
       request.set("sourceId",source.get("sourceId"));
       request.set("proposal",proposal);
+      if (readers!=null) {
+        request.set("practiceRef",context.required("practiceRef"));
+        request.set("analysisId",context.required("analysisId"));
+        request.put("batchId",readers.batch()).put("expectedRevision",readers.revision());
+        RowCsvReaderBinding.check(request,practice,readers.batch(),readers.analysis(),readers.revision());
+      }
       String tenant=basis.required("tenant").asText();
       String digest=hash(evidence);
       checkpoint.advance(evidence,digest,checkpoint.offset(),"VERIFYING");

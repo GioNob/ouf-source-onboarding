@@ -155,6 +155,10 @@ class RowCsvPersistenceTest {
     ObjectNode leaf=exchange.at("/PROPOSE/request/body/Arguments/basis/plan/leaves/1").deepCopy();
     leaf.withObject("/codelist").put("field","sigla");
     ((com.fasterxml.jackson.databind.node.ArrayNode)input.at("/basis/plan/leaves")).set(1,leaf);
+    // Semantic reads the pin to search classes before anyone proposes a model.
+    var searching=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1);
+    assertThat(searching.get("evidenceHashes")).isEmpty();
+    assertThat(searching.get("practiceState").asText()).isEqualTo("DRAFT");
     // Another attempt is waiting for Semantic; an expired one was abandoned by a crash.
     var waiting=UUID.randomUUID();
     for (var attempt:Map.of(waiting,10,UUID.randomUUID(),-1).entrySet()) db.sql("""
@@ -187,6 +191,11 @@ class RowCsvPersistenceTest {
     return command;
   }
 
+  private ObjectNode evidencePage(int version,int offset,int limit) {
+    return JSON.createObjectNode().put("practiceRef",scope.practiceRef().toString()).put("analysisId",scope.analysisId().toString())
+        .put("expectedVersion",version).put("profileHash",hash(source)).put("offset",offset).put("limit",limit);
+  }
+
   private ObjectNode callback(int round) {
     ObjectNode body=vector.at("/rounds/"+round+"/callback").deepCopy();
     body.put("practiceRef",scope.practiceRef().toString()).put("analysisId",scope.analysisId().toString());
@@ -215,7 +224,7 @@ class RowCsvPersistenceTest {
       result.set("binding",RowModel.binding(model));
       model.set("result",result);
       body.set("model",model);
-      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,version,hash(source),0,2);
+      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,version,evidencePage(version,0,2),0,2);
       if (RowLocalKey.present(model)) {
         var missing=body.deepCopy();
         var rules=(com.fasterxml.jackson.databind.node.ArrayNode)missing.at("/model/result/rules");
@@ -265,6 +274,49 @@ class RowCsvPersistenceTest {
     }
     assertThatThrownBy(()->csv.propose(()->user,scope,1,p)).hasMessage("ACCESS_POLICY_REQUIRED");
     verify(semantic,never()).assess(eq(tenant),any());
+  }
+
+  @Test @Tag("columnAccess") void storedAccessKeepsVerifiedAndProposalOriginsSeparate() throws Exception {
+    var review=controlledCard();
+    var practice=scope.practiceRef();
+    var cmd=selection(review,List.of(1));
+    // Seed immutable history across a correction, independently of Semantic's receipt service.
+    var prior=new RowCsvSemanticFixture().real.put("revision",2);
+    RowCsvAccessTest.restrict(prior);
+    var proposal=prior.deepCopy();
+    CodelistPractice.reset(proposal);
+    proposal.set("source",CodelistChatProjection.source(prior.get("source")));
+    var corrected=prior.deepCopy().put("revision",3);
+    corrected.withObject("/plan/change").put("previousRevision",2).put("previousBasisHash",hash(prior));
+    var sent=proposal.deepCopy().put("revision",3);
+    sent.withObject("/plan/change").put("previousRevision",2).put("previousBasisHash",hash(proposal));
+    var opened=RowCsvAccess.revise(corrected,cmd,JSON.createObjectNode());
+    var expected=RowCsvAccess.revise(sent,cmd,JSON.createObjectNode());
+    for (var pair:List.of(List.of(prior,proposal),List.of(corrected,sent),List.of(opened,expected))) {
+      int revision=pair.getFirst().required("revision").intValue();
+      db.sql("""
+          insert into ouf_onboarding.csv_revision(practice_id,revision,expected_version,pin_version,tenant_id,
+              issuer,subject_id,command_key,request_hash,basis,evidence_hash,proposal_hash)
+          select practice_id,:r,:v,pin_version,tenant_id,issuer,subject_id,:key,:hash,:basis,evidence_hash,:proposal
+            from ouf_onboarding.csv_revision where practice_id=:p and revision=1
+          """).param("p",practice).param("r",revision).param("v",revision*3)
+          .param("key",UUID.randomUUID()).param("hash",hash(pair.getFirst())).param("basis",canonical(pair.getFirst()))
+          .param("proposal",hash(pair.getLast())).update();
+    }
+    db.sql("""
+        insert into ouf_onboarding.csv_access_command(tenant_id,issuer,subject_id,command_key,request_hash,
+          practice_id,challenge_id,from_revision,revision,origin_revision,origin_basis_hash,open_ordinals,checked_ordinals)
+        values(:t,:i,:s,:k,:hash,:p,:c,3,4,3,:origin,'[1]','[]')
+        """).param("t",tenant).param("i",human.issuer()).param("s",human.subjectId()).param("k",cmd.key())
+        .param("hash",hash(JSON.valueToTree(cmd))).param("p",practice).param("c",review.get("challengeId"))
+        .param("origin",hash(corrected)).update();
+    var internal=csv.accessRevision(practice,4,false).orElseThrow();
+    RowCsvAccess.checkRevision(corrected,internal,opened);
+    assertThat(csv.accessProposalHash(practice,internal,cmd,opened)).isEqualTo(hash(expected));
+    var external=csv.accessRevision(practice,4,true).orElseThrow();
+    assertThat(external.required("originBasisHash").asText()).isEqualTo(hash(sent));
+    assertThat(csv.accessRevision(practice,4,true)).contains(external);
+    assertThatThrownBy(()->csv.accessProposalHash(practice,external,cmd,opened)).hasMessage("CODELIST_PIN");
   }
 
   @Test @Tag("columnAccess") void accessAfterMcpCorrectionHasANewPredecessor() {
@@ -433,8 +485,8 @@ class RowCsvPersistenceTest {
       expected.put("expectedVersion",version);
       assertThat(request).isEqualTo(expected);
       var evidence=worker(RowFileReview.EVIDENCE);
-      assertThatThrownBy(()->csv.evidence(()->evidence,scope,version,hash(source),1,1)).isInstanceOf(DomainFailure.class);
-      for (int i=0;i<2;i++) assertThat(csv.evidence(()->evidence,scope,version,hash(source),i,1).get("offset").asInt()).isEqualTo(i);
+      assertThatThrownBy(()->csv.evidence(()->evidence,scope,version,evidencePage(version,1,1),1,1)).isInstanceOf(DomainFailure.class);
+      for (int i=0;i<2;i++) assertThat(csv.evidence(()->evidence,scope,version,evidencePage(version,i,1),i,1).get("offset").asInt()).isEqualTo(i);
       var verifier=worker(RowModelService.ATTEST);
       var event=csv.attest(()->verifier,scope,version,callback(round));
       receipts.add(event);
@@ -445,11 +497,16 @@ class RowCsvPersistenceTest {
     for (int i=0;i<2;i++) {
       var proposal=proposal(i);
       int v=1+4*i;
-      var saved=csv.propose(()->user,scope,v,proposal);
-      assertThat(csv.open(user,open,"lost-reply")).isEqualTo(opening);
       var query=proposal.deepCopy();
       query.remove(List.of("basis","practiceRef","expectedVersion"));
       query.put("operation","PROPOSE").put("requestHash",hash(JSON.createArrayNode().add("PROPOSE").add(proposal)));
+      // Lost before delivery: the owner has no trace, with or without an earlier binding.
+      assertThat(csv.reconcile(user,query)).isEqualTo(JSON.createObjectNode()
+          .put("requestHash",query.get("requestHash").asText()).put("status","UNKNOWN"));
+      var saved=csv.propose(()->user,scope,v,proposal);
+      assertThat(csv.open(user,open,"lost-reply")).isEqualTo(opening);
+      assertThatThrownBy(()->csv.reconcile(user,query.deepCopy().put("analysisId",UUID.randomUUID().toString())))
+          .isInstanceOf(SecurityException.class);
       var receipt=csv.reconcile(user,query);
       assertThat(receipt.size()).isEqualTo(5);
       assertThat(receipt.path("requestHash")).isEqualTo(query.get("requestHash"));
@@ -526,7 +583,7 @@ class RowCsvPersistenceTest {
         .isInstanceOf(DomainFailure.class);
     assertThatThrownBy(()->csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1)).isInstanceOf(DomainFailure.class);
     assertThatThrownBy(()->csv.source(mcp(),()->user,profile,1)).isInstanceOf(DomainFailure.class);
-    assertThatThrownBy(()->csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),0,1))
+    assertThatThrownBy(()->csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,evidencePage(2,0,1),0,1))
         .isInstanceOf(DomainFailure.class);
     var swapped=callback(0);
     ((ObjectNode)swapped.at("/model/source")).put("sourceId",UUID.randomUUID().toString());
@@ -2283,6 +2340,329 @@ class RowCsvPersistenceTest {
         .param("id",asset).query(Boolean.class).single()).isEqualTo(v2);
   }
 
+  @Tag("beforePin")
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void typedReviewChecksSnapshotAndProbesWithoutPublishing(boolean codes) throws Exception {
+    when(semantic.codesEnabled()).thenReturn(codes);
+    var analysis=UUID.randomUUID();
+    var batch=vector.at("/rounds/0/proposal/batchId").asText();
+    open.put("readerProofsContract",RowCsvReaderProofs.CONTRACT).put("batchId",batch)
+        .put("analysisId",analysis.toString()).put("expectedRevision",17);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",true);
+    var old=org.springframework.test.util.ReflectionTestUtils.getField(csv,"workloadTenant");
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"workloadTenant",tenant);
+    try {
+      when(semantic.readerCatalog(eq(tenant),anyBoolean())).thenReturn(release);
+      when(semantic.readerReady(anyString(),eq(false),eq("CATALOG_UNAVAILABLE"))).thenReturn(3L);
+      var opened=csv.open(user,open,"typed");
+      scope=new RowModelArchive.Scope((UUID)opened.get("onboardingVersionId"),analysis);
+      var envelope=csv.source(mcp(),()->user,profile,1);
+      source=db.sql("select source_document from ouf_onboarding.csv_practice where practice_id=:p")
+          .param("p",scope.practiceRef()).query((r,i)->parse(r.getString(1).getBytes(java.nio.charset.StandardCharsets.UTF_8))).single();
+      assertThat(envelope.get("source")).isEqualTo(codes?CodelistChatProjection.source(source):source);
+      var context=JSON.createObjectNode().put("practiceRef",scope.practiceRef().toString()).put("batchId",batch)
+          .put("analysisId",analysis.toString()).put("expectedRevision",17);
+      if (codes) {
+        var vectors=parse(Files.readAllBytes(Path.of("contracts/ouf.codelist-exchange.v1/vectors.json")));
+        ObjectNode pending=vectors.at("/VERIFY_FINAL/request/body/context").deepCopy();
+        pending.put("practiceRef",scope.practiceRef().toString()).put("tenant",tenant).put("analysisId",analysis.toString());
+        new CodelistCheckpoint(db,pending,vectors.at("/VERIFY_FINAL/request/body/proposal"),false,"2026-03-01")
+            .advance(pending,hash(pending),0,"VERIFYING");
+      }
+      pin=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1,context);
+      assertThat(pin.get("readerProofs")).isEqualTo(envelope.get("readerProofs"));
+      assertThat(pin.path("evidenceHashes").size()).isEqualTo(codes?1:0);
+      var compact=csv.pin(mcp(),()->user,profile,1,context);
+      assertThat(compact.has("readerProofs") || compact.has("evidenceHashes")).isFalse();
+      assertThat(compact.has("fileHash")).isEqualTo(!codes);
+      var evidence=(com.fasterxml.jackson.databind.node.ArrayNode)vector.at("/rounds/0/proposal/basis/evidence");
+      ((ObjectNode)evidence.get(0)).set("detail",pin.get("fileHash"));
+      evidence.addObject().put("id","csv-typed-v1").put("kind","DECLARED").put("ref",RowCsvReaderProofs.CONTRACT)
+          .set("detail",pin.at("/typedColumns/proofHash"));
+      when(semantic.assessCsv(eq(tenant),any(),any())).thenAnswer(call->{
+        ObjectNode request=call.getArgument(1);
+        call.<Runnable>getArgument(2).run();
+        assertThat(request.path("expectedRevision").intValue()).isEqualTo(17);
+        assertThat(request.path("batchId").asText()).isEqualTo(batch);
+        assertThatThrownBy(()->csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1,context.deepCopy().put("expectedRevision",1)))
+            .hasMessage(RowCsvReaderProofs.BINDING);
+        var key=RowCsvReaderBinding.scope(tenant,scope.practiceRef(),2);
+        for (String cap:List.of(RowCsvPractice.PIN,RowCsvPractice.EVIDENCE,RowModelService.ATTEST))
+          assertThat(csv.readerEpoch(()->worker(cap),key,cap)).isPositive();
+        var before=csv.readerEpoch(()->worker(RowCsvPractice.PIN),key,RowCsvPractice.PIN);
+        assertThat(db.sql("select count(*) from ouf_onboarding.csv_page where practice_id=:p")
+            .param("p",scope.practiceRef()).query(Integer.class).single()).isZero();
+        var page=request.deepCopy();
+        page.remove("basis");
+        page.put("profileHash",hash(source)).put("limit",2).put("offset",0);
+        assertThatThrownBy(()->csv.evidence(()->worker(RowCsvPractice.EVIDENCE),scope,2,page.deepCopy().put("expectedRevision",1),0,2))
+            .hasMessage(RowCsvReaderProofs.BINDING);
+        csv.evidence(()->worker(RowCsvPractice.EVIDENCE),scope,2,page,0,2);
+        assertThat(csv.readerEpoch(()->worker(RowCsvPractice.PIN),key,RowCsvPractice.PIN)).isNotEqualTo(before);
+        var body=callback(0).put("batchId",batch).put("expectedRevision",1);
+        assertThatThrownBy(()->csv.attest(()->worker(RowModelService.ATTEST),scope,2,body))
+            .hasMessage(RowCsvReaderProofs.BINDING);
+        body.put("expectedRevision",17);
+        var event=csv.attest(()->worker(RowModelService.ATTEST),scope,2,body);
+        assertThat(csv.attest(()->worker(RowModelService.ATTEST),scope,2,body).id()).isEqualTo(event.id());
+        return JSON.createObjectNode().put("state",event.state()).put("version",3).put("receiptRef",event.id().toString());
+      });
+      var command=proposal(0).put("expectedRevision",17);
+      ((ObjectNode)command.get("basis")).set("source",envelope.get("source"));
+      assertThat(csv.propose(()->user,scope,1,command)).containsEntry("state","PASS");
+      var saved=db.sql("select reader_revision,reader_scope,proposal_hash from ouf_onboarding.csv_revision where practice_id=:p")
+          .param("p",scope.practiceRef()).query().singleRow();
+      assertThat(saved).containsEntry("reader_revision",17)
+          .containsEntry("reader_scope",RowCsvReaderBinding.scope(tenant,scope.practiceRef(),2));
+      if (codes) assertThat(saved.get("proposal_hash")).isEqualTo(hash(command.get("basis")));
+      doThrow(new SecurityException()).when(archive).tableMandate(anyString(),anyString(),anyString(),eq(batch),any(),any(),anyBoolean());
+      assertThatThrownBy(()->csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1,context)).isInstanceOf(SecurityException.class);
+    } finally {
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",false);
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"workloadTenant",old);
+    }
+  }
+
+  @Test @Tag("beforePin") void typedOpeningSurvivesCatalogFailureWithoutRescanning() {
+    open.put("readerProofsContract",RowCsvReaderProofs.CONTRACT).put("batchId","a".repeat(64))
+        .put("analysisId",UUID.randomUUID().toString()).put("expectedRevision",17);
+    assertThatThrownBy(()->csv.open(user,open,"off")).hasMessage("CSV_TYPED_NOT_NEGOTIATED");
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",true);
+    try {
+      doThrow(new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null)).doReturn(release).when(semantic).readerCatalog(tenant,false);
+      assertThatThrownBy(()->csv.open(user,open,"first")).isInstanceOf(SourceApiFetchPort.Failure.class);
+      var stored=db.sql("""
+          select transport from ouf_onboarding.csv_reader_proofs join ouf_onboarding.csv_practice using(practice_id)
+          where asset_id=:a
+          """).param("a",asset).query(String.class).single();
+      var opened=csv.open(user,open,"restart");
+      verify(store,times(1)).get("object://staging/"+asset);
+      var context=open.deepCopy().put("practiceRef",opened.get("onboardingVersionId").toString());
+      var compact=csv.pin(mcp(),()->user,profile,1,context);
+      assertThat(db.sql("select reader_pin_hash from ouf_onboarding.csv_pin where practice_id=:p and version=1")
+          .param("p",opened.get("onboardingVersionId")).query(String.class).single()).isEqualTo(hash(compact));
+      var technical=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1,context);
+      var envelope=csv.source(mcp(),()->user,profile,1);
+      assertThat(compact.has("readerProofs")).isFalse();
+      assertThat(envelope.size()).isEqualTo(3);
+      assertThat(envelope.get("readerProofs")).isEqualTo(technical.get("readerProofs"));
+      assertThat(canonical(envelope.get("readerProofs"))).isEqualTo(stored);
+      assertThat(stored).doesNotContain("\"min\"","\"max\"");
+      assertThat(hash(envelope.get("readerProofs"))).isEqualTo(compact.at("/typedColumns/proofHash").asText());
+      assertThat(hash(envelope.get("source"))).isEqualTo(opened.get("profileHash"));
+      assertThatThrownBy(()->db.sql("update ouf_onboarding.csv_reader_proofs set transport='{}' where practice_id=:p")
+          .param("p",opened.get("onboardingVersionId")).update()).isInstanceOf(org.springframework.dao.DataAccessException.class);
+    } finally { org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",false); }
+    assertThatThrownBy(()->csv.source(mcp(),()->user,profile,1)).hasMessage("CSV_TYPED_NOT_NEGOTIATED");
+  }
+
+  // Only the immutable presence of the proof matters to the two queues.
+  private void markReaderPractice() {
+    db.sql("""
+        insert into ouf_onboarding.csv_reader_proofs(practice_id,contract,full_document,full_hash,transport,proof_hash,initial_revision)
+        values(:p,:c,'{}',:h,'{}',:h,17)
+        """).param("p",scope.practiceRef()).param("c",RowCsvReaderProofs.CONTRACT).param("h",hash(JSON.createObjectNode())).update();
+  }
+
+  @Test void predecessorCannotDuplicateTheReaderBudget() {
+    markReaderPractice();
+    var p=scope.practiceRef();
+    var work=recovery.enqueue(tenant,p,1);
+    String legacy="""
+        insert into ouf_onboarding.api_fetch_recovery(tenant_id,binding_ref,resource_key,deadline,retry_at)
+        values(:t,'csv-assessment-v1',:r,clock_timestamp()+interval '24 hours',clock_timestamp())
+        on conflict do nothing
+        """;
+    assertThat(db.sql(legacy).param("t",tenant).param("r",p+":1").update()).isZero();
+    assertThat(db.sql("select * from ouf_onboarding.api_fetch_recovery where tenant_id=:t and resource_key=:r")
+        .param("t",tenant).param("r",p+":1").query().singleRow())
+        .containsEntry("incident_id",work.lease().id()).containsEntry("attempts",1).containsEntry("fence",work.lease().fence());
+    recovery.received(tenant,p,1);
+    // A predecessor may already have selected the revision before the receipt committed.
+    assertThat(db.sql(legacy).param("t",tenant).param("r",p+":1").update()).isZero();
+  }
+
+  @Test void predecessorSkipsReaderAndClaimsLegacyOnNextPoll() {
+    duplicateTimeoutTwoRevisionsAndLateCallback();
+    approveAgain("SAME");
+    markReaderPractice();
+    var legacy=other();
+    db.sql("""
+        update ouf_onboarding.csv_execution set next_at=clock_timestamp()-
+          case when practice_id=:p then interval '2 hours' else interval '1 hour' end
+        where practice_id in (:p,:l)
+        """).param("p",scope.practiceRef()).param("l",legacy).update();
+    String poll="""
+        with pending as (
+          select x.practice_id from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
+          where p.tenant_id=:t and incident is null and phase='APPROVED' and next_at<=clock_timestamp()
+            and (lease_until is null or lease_until<=clock_timestamp())
+          order by next_at,x.practice_id limit 1 for update of x skip locked
+        )
+        update ouf_onboarding.csv_execution x set fence=gen_random_uuid(),attempts=least(128,attempts+1),
+          lease_until=clock_timestamp()+interval '90 seconds'
+        from pending k where k.practice_id=x.practice_id returning x.practice_id
+        """;
+    assertThat(db.sql(poll).param("t",tenant).query(UUID.class).optional()).isEmpty();
+    assertThat(db.sql(poll).param("t",tenant).query(UUID.class).single()).isEqualTo(legacy);
+    assertThat(db.sql("""
+        select next_at>clock_timestamp() and attempts=0 and fence is null and lease_until is null
+        from ouf_onboarding.csv_execution where practice_id=:p
+        """).param("p",scope.practiceRef()).query(Boolean.class).single()).isTrue();
+    dueNow();
+    assertThat(db.sql("""
+        update ouf_onboarding.csv_execution set reader_claim=gen_random_uuid(),fence=gen_random_uuid(),
+          lease_until=clock_timestamp()+interval '90 seconds' where practice_id=:p
+        """).param("p",scope.practiceRef()).update()).isOne();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void readerPressureFollowsTheEndpointAcrossRestart(boolean catalog) {
+    markReaderPractice();
+    var work=recovery.enqueue(tenant,scope.practiceRef(),1);
+    var id=work.lease().id();
+    if (!catalog) recovery.beforeDispatch(work.lease());
+    recovery.settle(work,java.time.Duration.ZERO,"SOURCE_RATE_LIMITED",false);
+    var restarted=new SourceApiRecovery(db,transactions,grants);
+    org.springframework.test.util.ReflectionTestUtils.setField(restarted,"typedEnabled",true);
+    var actor=new PrincipalContext("operator",tenant,PrincipalContext.ActorType.HUMAN,null,
+        "acr","issuer","audience",Set.of("ouf.onboarding.quarantine.release"));
+    var decision=new SourceApiRecovery.Budget(1,UUID.randomUUID(),"Capacity checked",2,600);
+    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null where incident_id=:i";
+    db.sql(due).param("i",id).update();
+    assertThatThrownBy(()->restarted.renew(actor,id,decision)).isInstanceOfSatisfying(DomainFailure.class,
+        e->assertThat(e.code()).isEqualTo("ONB_API_BUDGET_CHANGED"));
+    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,route)->{
+      assertThat(route).isEqualTo(catalog);
+      assertThat(cause).isEqualTo("SOURCE_RATE_LIMITED");
+      throw new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",java.time.Duration.ofHours(48));
+    });
+    assertThat(db.sql("select paused and last_code='SOURCE_RATE_LIMITED' and retry_at>clock_timestamp()+interval '47 hours' "+
+        "from ouf_onboarding.api_fetch_recovery where incident_id=:i").param("i",id).query(Boolean.class).single()).isTrue();
+    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,route)->{throw new AssertionError("early");});
+    assertThat(restarted.nextAssessment(tenant)).isNull();
+    db.sql(due).param("i",id).update();
+    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,route)->
+        route==catalog && "SOURCE_RATE_LIMITED".equals(cause)?1:0);
+    var next=restarted.nextAssessment(tenant);
+    assertThat(next.lease().generation()).isEqualTo(2);
+    assertThat(next.lease().id()).isEqualTo(id);
+    restarted.received(tenant,scope.practiceRef(),1);
+  }
+
+  @Test void interruptedReaderResumesAfterAnExpiredLeaseAndPositiveProbe() {
+    markReaderPractice();
+    var first=recovery.enqueue(tenant,scope.practiceRef(),1);
+    var id=first.lease().id();
+    String match=" where incident_id=:i";
+    db.sql("""
+        update ouf_onboarding.api_fetch_recovery set started_at=started_at-interval '48 hours',
+          deadline=deadline-interval '48 hours',retry_at=retry_at-interval '48 hours'
+        """+match).param("i",id).update();
+    var restarted=new SourceApiRecovery(db,transactions,grants);
+    org.springframework.test.util.ReflectionTestUtils.setField(restarted,"typedEnabled",true);
+    assertThat(restarted.nextAssessment(tenant)).isNull();
+    assertThat(db.sql("select paused and last_code='SOURCE_OUTCOME_UNKNOWN' and retry_at<=clock_timestamp() from ouf_onboarding.api_fetch_recovery"+match)
+        .param("i",id).query(Boolean.class).single()).isTrue();
+    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null"+match;
+    db.sql(due).param("i",id).update();
+    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->{
+      assertThat(cause).isEqualTo("SOURCE_OUTCOME_UNKNOWN");
+      assertThat(catalog).isTrue();
+      assertThat(db.sql("select retry_at>clock_timestamp()+interval '59 minutes' from ouf_onboarding.api_fetch_recovery"+match)
+          .param("i",id).query(Boolean.class).single()).isTrue();
+      recovery.probe(tenant,SourceApiRecovery.TYPED,(other,code,route)->{ throw new AssertionError("second probe"); });
+      return 0;
+    });
+    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->1);
+    assertThat(restarted.nextAssessment(tenant)).isNull();
+    db.sql(due).param("i",id).update();
+    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->{
+      db.sql("update ouf_onboarding.api_fetch_recovery set last_code='CATALOG_UNAVAILABLE'"+match)
+          .param("i",id).update();
+      return 1;
+    });
+    assertThat(restarted.nextAssessment(tenant)).isNull();
+    db.sql(due).param("i",id).update();
+    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->{
+      assertThat(cause).isEqualTo("CATALOG_UNAVAILABLE");
+      return 1;
+    });
+    var next=restarted.nextAssessment(tenant);
+    assertThat(next.lease().id()).isEqualTo(id);
+    assertThat(next.lease().generation()).isEqualTo(2);
+    assertThat(db.sql("select resolved_at is null from ouf_onboarding.api_fetch_incident"+match)
+        .param("i",id).query(Boolean.class).single()).isTrue();
+    assertThat(db.sql("select attempts from ouf_onboarding.api_fetch_session"+match+" and outcome='EXHAUSTED'")
+        .param("i",id).query(Integer.class).single()).isOne();
+    restarted.settle(first,false);
+    restarted.beforeDispatch(next.lease());
+    restarted.received(tenant,scope.practiceRef(),1);
+  }
+
+  @Test @Tag("beforePin") void typedBudgetRequiresPositiveProbeOfTheSameDependency() {
+    var binding=SourceApiRecovery.CATALOG;
+    assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->{
+      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(26));
+    })).isInstanceOf(DomainFailure.class);
+    String match=" where tenant_id=:t and binding_ref='csv-reader-catalog-v1'";
+    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null"+match;
+    String state="select paused from ouf_onboarding.api_fetch_recovery"+match;
+    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isTrue();
+    db.sql(due).param("t",tenant).update();
+    recovery.probe(tenant,binding,(key,cause,catalog)->0);
+    recovery.probe(tenant,binding,(key,cause,catalog)->1);
+    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isTrue();
+    db.sql(due).param("t",tenant).update();
+    recovery.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->1);
+    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isTrue();
+    recovery.probe(tenant,binding,(key,cause,catalog)->1);
+    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isFalse();
+    var incident=db.sql("select incident_id from ouf_onboarding.api_fetch_recovery"+match)
+        .param("t",tenant).query(UUID.class).single();
+    var operator=new PrincipalContext("operator",tenant,PrincipalContext.ActorType.HUMAN,null,
+        "acr","issuer","audience",Set.of("ouf.onboarding.quarantine.release"));
+    var decision=new SourceApiRecovery.Budget(1,UUID.randomUUID(),"Catalog checked",2,600);
+    org.springframework.test.util.ReflectionTestUtils.setField(recovery,"typedEnabled",true);
+    try {
+      assertThat(recovery.renew(operator,incident,decision)).containsEntry("generation",2L);
+      assertThat(recovery.renew(operator,incident,decision)).containsEntry("generation",2L);
+      assertThatThrownBy(()->recovery.renew(operator,incident,new SourceApiRecovery.Budget(
+          1,UUID.randomUUID(),"Other decision",2,600))).isInstanceOf(DomainFailure.class);
+    } finally { org.springframework.test.util.ReflectionTestUtils.setField(recovery,"typedEnabled",false); }
+    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isFalse();
+    assertThat(recovery.fetch(tenant,binding,"read",()->"ok")).isEqualTo("ok");
+    assertThat(db.sql("select sum(attempts) from ouf_onboarding.api_fetch_session join ouf_onboarding.api_fetch_incident using(incident_id)"+match)
+        .param("t",tenant).query(Long.class).single()).isEqualTo(2);
+  }
+
+  @Test @Tag("beforePin") void lateCatalogProbeCannotReplaceANewerWindow() {
+    var binding=SourceApiRecovery.CATALOG;
+    var restarted=new SourceApiRecovery(db,transactions,grants);
+    assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->{
+      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(26));
+    })).isInstanceOf(DomainFailure.class);
+    String match=" where tenant_id=:t and binding_ref='csv-reader-catalog-v1'";
+    String advance="update ouf_onboarding.api_fetch_recovery set retry_at=retry_at-interval '48 hours',next_probe_at=next_probe_at-interval '48 hours'"+match;
+    db.sql(advance).param("t",tenant).update();
+    recovery.probe(tenant,binding,(key,cause,catalog)->{
+      db.sql(advance).param("t",tenant).update();
+      restarted.probe(tenant,binding,(resource,code,route)->7);
+      return 8;
+    });
+    assertThat(db.sql("select generation=2 and ready_epoch=7 and maximum_attempts=1 and not paused "+
+        "from ouf_onboarding.api_fetch_recovery"+match).param("t",tenant).query(Boolean.class).single()).isTrue();
+    assertThatThrownBy(()->restarted.fetch(tenant,binding,"read",()->{
+      throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
+    })).isInstanceOf(SourceApiFetchPort.Failure.class);
+    db.sql(advance).param("t",tenant).update();
+    recovery.probe(tenant,binding,(key,cause,catalog)->{ throw new AssertionError("denied"); });
+    assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->"unexpected"))
+        .isInstanceOf(SourceApiFetchPort.Failure.class);
+  }
+
   @Test @Tag("beforePin") void notificationDuringFirstPin() throws Exception {
     var read=new CountDownLatch(1);
     var proceed=new CountDownLatch(1);
@@ -2453,7 +2833,7 @@ class RowCsvPersistenceTest {
   private Map<String,Object> openReviewForTermChecks() {
     var proposal=proposal(0);
     when(semantic.assess(eq(tenant),any())).thenAnswer(call->{
-      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),0,2);
+      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,evidencePage(2,0,2),0,2);
       var event=csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0));
       return JSON.createObjectNode().put("state",event.state()).put("version",event.version()).put("receiptRef",event.id().toString());
     });
@@ -2499,7 +2879,7 @@ class RowCsvPersistenceTest {
   void limitReducedBeforePreparationOrConfirmation(boolean afterPreparation) {
     var proposal=proposal(0);
     when(semantic.assess(eq(tenant),any())).thenAnswer(call->{
-      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),0,2);
+      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,evidencePage(2,0,2),0,2);
       var e=csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0));
       return JSON.createObjectNode().put("state",e.state()).put("version",e.version()).put("receiptRef",e.id().toString());
     });
@@ -2539,7 +2919,7 @@ class RowCsvPersistenceTest {
   @Test void expiredChallengeIsReplacedOnceAndCannotDecide() {
     var proposal=proposal(0);
     when(semantic.assess(eq(tenant),any())).thenAnswer(call->{
-      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),0,2);
+      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,evidencePage(2,0,2),0,2);
       var e=csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0));
       return JSON.createObjectNode().put("state",e.state()).put("version",e.version()).put("receiptRef",e.id().toString());
     });
@@ -2598,7 +2978,7 @@ class RowCsvPersistenceTest {
       assertThat((ObjectNode)call.getArgument(1)).isEqualTo(assessment());
       entered.countDown();
       assertThat(releaseWorker.await(15,TimeUnit.SECONDS)).isTrue();
-      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),0,2);
+      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,evidencePage(2,0,2),0,2);
       var event=csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0));
       return JSON.createObjectNode().put("state",event.state()).put("version",event.version()).put("receiptRef",event.id().toString());
     });
@@ -2655,17 +3035,17 @@ class RowCsvPersistenceTest {
     due();
     var current=recovery.nextAssessment(tenant);
     assertThatThrownBy(()->recovery.beforeDispatch(old.lease())).isInstanceOf(SourceApiFetchPort.Failure.class);
-    recovery.settle(old,null,true);
+    recovery.settle(old,true);
     recovery.beforeDispatch(current.lease());
     assertThat(db.sql("select count(*) from ouf_onboarding.csv_reconcile where practice_id=:p")
         .param("p",scope.practiceRef()).query(Integer.class).single()).isZero();
-    recovery.settle(current,null,true);
+    recovery.settle(current,true);
   }
 
   @Test void callbackWhilePausedClosesWorkBeforeAnotherDispatch() {
     when(semantic.assess(eq(tenant),any())).thenThrow(transientFailure());
     csv.propose(()->user,scope,1,proposal(0));
-    csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),0,2);
+    csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,evidencePage(2,0,2),0,2);
     csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0));
     assertThat(db.sql("select count(*)"+WORK).param("t",tenant).query(Integer.class).single()).isZero();
     csv.resumeOne(tenant);
@@ -2675,7 +3055,7 @@ class RowCsvPersistenceTest {
   private void verified() {
     doAnswer(call->{
       int version=call.getArgument(1,ObjectNode.class).get("expectedVersion").asInt();
-      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,version,hash(source),0,2);
+      csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,version,evidencePage(version,0,2),0,2);
       var e=csv.attest(()->worker(RowModelService.ATTEST),scope,version,callback(0));
       return JSON.createObjectNode().put("state",e.state()).put("version",e.version()).put("receiptRef",e.id().toString());
     }).when(semantic).assess(eq(tenant),any());
@@ -2911,9 +3291,9 @@ class RowCsvPersistenceTest {
   @Test void revocationBetweenPagesAlsoDeniesCallback() {
     when(semantic.assess(eq(tenant),any())).thenThrow(transientFailure());
     csv.propose(()->user,scope,1,proposal(0));
-    csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),0,1);
+    csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,evidencePage(2,0,1),0,1);
     doThrow(new SecurityException()).when(grants).requireCsv(any(),eq(id),anyString());
-    assertThatThrownBy(()->csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,hash(source),1,1))
+    assertThatThrownBy(()->csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,evidencePage(2,1,1),1,1))
         .isInstanceOf(SecurityException.class);
     assertThatThrownBy(()->csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0)))
         .isInstanceOf(SecurityException.class);
@@ -2938,10 +3318,10 @@ class RowCsvPersistenceTest {
       assertThat(a.get()).containsEntry("state","VERIFYING");
     }
     var evidence=worker(RowFileReview.EVIDENCE);
-    assertThatThrownBy(()->csv.evidence(()->worker(RowCsvPractice.PIN),scope,2,hash(source),0,1)).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->csv.evidence(()->worker(RowCsvPractice.PIN),scope,2,evidencePage(2,0,1),0,1)).isInstanceOf(SecurityException.class);
     var next=new RowSemantic.Release(release.catalog(),JSON.getNodeFactory().textNode("next"));
     when(semantic.catalog(tenant)).thenReturn(release,next);
-    assertThatThrownBy(()->csv.evidence(()->evidence,scope,2,hash(source),0,1)).isInstanceOf(DomainFailure.class);
+    assertThatThrownBy(()->csv.evidence(()->evidence,scope,2,evidencePage(2,0,1),0,1)).isInstanceOf(DomainFailure.class);
     doThrow(new SecurityException()).when(archive).tableMandate(anyString(),anyString(),anyString(),anyString(),any(),any(),anyBoolean());
     assertThatThrownBy(()->csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0))).isInstanceOf(SecurityException.class);
     csv.invalidate(worker(RowModelService.INVALIDATE),next);

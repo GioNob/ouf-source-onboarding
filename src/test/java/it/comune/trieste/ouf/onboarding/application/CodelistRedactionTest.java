@@ -64,6 +64,13 @@ class CodelistRedactionTest {
         assertTrue(db.sql("select bool_and(codelist_protected and distinct_cell_values is null and redacted_sample='[]'::jsonb) from ouf_onboarding.file_profile")
             .query(Boolean.class).single());
 
+        Flyway.configure().dataSource(ds).schemas("ouf_onboarding").target("89").load().migrate();
+        assertEquals(java.util.List.of("87","88","89"),db.sql("""
+            select version from ouf_onboarding.flyway_schema_history
+            where version in ('87','88','89') and success order by installed_rank
+            """).query(String.class).list());
+        db.sql("select reader_revision,reader_scope,proposal_hash from ouf_onboarding.csv_revision limit 0").query().listOfRows();
+
         ReflectionTestUtils.setField(files,"codelistEnabled",true);
         UUID id=(UUID)files.profile(asset,csv,"profile://protected").get("profile_id");
         ReflectionTestUtils.setField(files,"codelistEnabled",false);

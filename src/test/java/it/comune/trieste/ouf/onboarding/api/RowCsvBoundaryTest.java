@@ -19,6 +19,15 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.test.util.ReflectionTestUtils;
 
 class RowCsvBoundaryTest {
+  @org.junit.jupiter.api.Test void typedErrorsRemainSpecificAndPermanent() {
+    for (String code:java.util.List.of("CSV_TYPED_NOT_NEGOTIATED","CSV_READER_PROOF_INVALID",
+        "CSV_READER_PROOF_MISMATCH","CSV_READER_LIMIT","CSV_READER_BINDING_MISMATCH",
+        "CSV_READER_LEADING_ZERO","CSV_IDENTITY_READER_FORBIDDEN")) {
+      var response=api.invalid(new IllegalArgumentException(code));
+      assertThat(response.getStatusCode().value()).isEqualTo(422);
+      assertThat(response.getBody().toString()).contains(code,"AGENT").doesNotContain("retryable=true");
+    }
+  }
   final ObjectMapper json=new ObjectMapper();
   final RowCsvPractice csv=mock(RowCsvPractice.class);
   final RowModelService service=mock(RowModelService.class);
@@ -46,6 +55,69 @@ class RowCsvBoundaryTest {
     when(csv.source(any(),any(),eq(profile),eq(1))).thenReturn(json.createObjectNode());
   }
   @AfterEach void clear() { SecurityContextHolder.clearContext(); }
+
+  @Test void typedPinBindsEverySelectorToTheDelegation() throws Exception {
+    var practice=UUID.randomUUID();
+    var analysis=UUID.randomUUID();
+    String extra="&practiceRef="+practice+"&batchId="+"a".repeat(64)+"&analysisId="+analysis+"&expectedRevision=17";
+    var req=request("pin","mcp",pin,null,peer);
+    req.setQueryString(query+extra);
+    for (String item:extra.substring(1).split("&")) {
+      var pair=item.split("=");
+      req.addParameter(pair[0],pair[1]);
+    }
+    req.addHeader(SourceApiMcpApi.HEADER,proof(path+"pin?"+query+extra));
+    assertThatThrownBy(()->api.pin(req)).isInstanceOf(SecurityException.class);
+    ReflectionTestUtils.setField(api,"readerProofs",true);
+    var expected=json.createObjectNode().put("practiceRef",practice.toString()).put("batchId","a".repeat(64))
+        .put("analysisId",analysis.toString()).put("expectedRevision",17);
+    when(csv.pin(any(),any(),eq(profile),eq(1),eq(expected))).thenReturn(json.createObjectNode());
+    assertThat(api.pin(req).getStatusCode().value()).isEqualTo(200);
+    verify(csv).pin(any(),any(),eq(profile),eq(1),eq(expected));
+    req.setParameter("expectedRevision","18");
+    req.setQueryString(query+extra.substring(0,extra.length()-2)+"18");
+    assertThatThrownBy(()->api.pin(req)).isInstanceOf(SecurityException.class);
+  }
+
+  @Test void readinessRequiresAuthenticatedBodylessHeadAndExactCause() throws Exception {
+    var probes=new RowCsvReadinessApi(api,csv);
+    String scope="sha256:"+"a".repeat(64);
+    for (var entry:Map.of("pin","PIN","csv-evidence","EVIDENCE","attest","ATTEST").entrySet()) {
+      String capability=switch(entry.getKey()) {
+        case "pin" -> pin;
+        case "attest" -> RowModelService.ATTEST;
+        default -> RowCsvPractice.EVIDENCE;
+      };
+      var req=request(entry.getKey(),"semantic",capability,null,peer);
+      req.setMethod("HEAD");
+      req.setContent(new byte[0]);
+      req.setQueryString(null);
+      req.removeAllParameters();
+      req.addHeader("OUF-Ready-Scope",scope);
+      req.addHeader("OUF-Ready-Cause",entry.getValue());
+      when(csv.readerEpoch(any(),eq(scope),eq(capability))).thenAnswer(call->{
+        call.<java.util.function.Supplier<PrincipalContext>>getArgument(0).get();
+        return 71L;
+      });
+      var reply=probes.probe(req);
+      assertThat(reply.getStatusCode().value()).isEqualTo(204);
+      assertThat(reply.getBody()).isNull();
+      assertThat(reply.getHeaders().getFirst("OUF-Ready-Epoch")).isEqualTo("71");
+      assertThat(reply.getHeaders().getFirst("OUF-Ready-Profile")).isEqualTo("ouf.csv-reader-proofs.v1");
+      assertThat(reply.getHeaders().getFirst("OUF-Ready-Scope")).isEqualTo(scope);
+      assertThat(reply.getHeaders().getFirst("OUF-Ready-Cause")).isEqualTo(entry.getValue());
+      req.setSecure(false);
+      assertThat(probes.probe(req).getStatusCode().value()).isEqualTo(403);
+      req.setSecure(true);
+      doThrow(new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",java.time.Duration.ofHours(2)))
+          .when(csv).readerEpoch(any(),eq(scope),eq(capability));
+      var limited=probes.probe(req);
+      assertThat(limited.getStatusCode().value()).isEqualTo(429);
+      assertThat(limited.getHeaders().getFirst("Retry-After")).isEqualTo("7200");
+      req.addHeader("OUF-Ready-Cause","OTHER");
+      assertThat(probes.probe(req).getStatusCode().value()).isEqualTo(400);
+    }
+  }
 
   MockHttpServletRequest request(String route,String client,String scope,String claim,byte[] certificate) throws Exception {
     var jwt=Jwt.withTokenValue("fixture").header("alg","RS256").issuer(issuer).audience(List.of("gateway"))
@@ -199,6 +271,34 @@ class RowCsvBoundaryTest {
     assertThat(read.verify(valid,target,capability,new byte[0]).principal().scopes()).containsExactly(capability);
     String wrong=proof(target,"POST",capability,capability.equals(preview)?pin:preview,purpose,domain);
     assertThatThrownBy(()->read.verify(wrong,target,capability,new byte[0])).as(target).isInstanceOf(SecurityException.class);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"false,false","true,false","false,true","true,true"})
+  void bothCsvRoutesForwardTheWholeSemanticCommand(boolean codes,boolean readers) throws Exception {
+    var messages=new RowCsvSemanticFixture().messages(codes,readers);
+    var scope=messages.scope();
+    var page=messages.page();
+    var body=messages.attest();
+    int version=page.get("expectedVersion").intValue();
+    when(csv.contains(scope.practiceRef())).thenReturn(true);
+    var request=request("csv-evidence","semantic",RowCsvPractice.EVIDENCE,null,peer);
+    request.setMethod("POST");
+    request.setQueryString(null);
+    request.removeAllParameters();
+    request.setContent(json.writeValueAsBytes(page));
+    when(csv.evidence(any(),eq(scope),eq(version),eq(page),eq(0),eq(100))).thenReturn(json.createObjectNode());
+    assertThat(api.evidence(request).getStatusCode().value()).isEqualTo(200);
+    var callback=request("attest","semantic",RowModelService.ATTEST,null,peer);
+    callback.setContent(json.writeValueAsBytes(body));
+    var receipt=new RowModelArchive.Event(version+1,UUID.randomUUID(),Instant.now(),"digest",
+        json.createObjectNode().put("state","PASS"),"semantic","acr");
+    when(csv.attest(any(),eq(scope),eq(version),eq(body))).thenReturn(receipt);
+    assertThat(api.attest(callback).getBody()).isEqualTo(RowModelApi.receipt(receipt));
+    request.setContent(json.writeValueAsBytes(page.put("extra",true)));
+    callback.setContent(json.writeValueAsBytes(body.put("extra",true)));
+    assertThatThrownBy(()->api.evidence(request)).hasMessage("ROW_ARGUMENTS");
+    assertThatThrownBy(()->api.attest(callback)).hasMessage("ROW_ARGUMENTS");
   }
 
   @Test void apiStillRequiresClaimBeforeDispatch() {

@@ -4,11 +4,36 @@ import static org.assertj.core.api.Assertions.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.onboarding.application.RowCsvTerms;
+import it.comune.trieste.ouf.onboarding.application.RowCsvSemanticFixture;
 import java.nio.file.*;
 import java.util.*;
 import org.junit.jupiter.api.Test;
 
 class RowCsvTermsTest {
+  @Test void verifiedVocabularyDoesNotBlockTheThsCard() throws Exception {
+    var fixture=new RowCsvSemanticFixture();
+    var messages=fixture.messages(true,true);
+    var model=(ObjectNode)messages.attest().get("model");
+    var pin=json.createObjectNode().put("practiceRef",messages.scope().practiceRef().toString());
+    pin.set("generation",messages.attest().get("generation"));
+    pin.set("catalog",model.get("catalog"));
+    var card=json.createObjectNode().put("csvPractice",true);
+    card.set("rowModel",model);
+    card.set("configuration",fixture.configuration(model,pin));
+    var verifier=new PublishedReviewTerms(card);
+    var registry=json.createObjectNode();
+    registry.putArray("missing");
+    var terms=registry.putArray("terms");
+    for (var binding:card.at("/configuration/semanticReferenceBindings")) {
+      var active=(ObjectNode)binding.deepCopy();
+      active.put("status","ACTIVE").putObject("label").put("it","Termine");
+      terms.add(active);
+    }
+    verifier.read(registry,verifier.batches().getFirst());
+    assertThat(verifier.attachTo(card)).isTrue();
+    assertThat(card.get("verifiedTerms").has(model.at("/plan/leaves/1/target/propertyIri").asText())).isTrue();
+  }
+
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings={"PROPERTY","RELATIONSHIP"})
   void intermediateKindSurvivesThsAndCannotReplaceTerminal(String kind) {

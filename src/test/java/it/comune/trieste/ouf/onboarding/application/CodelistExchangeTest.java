@@ -29,7 +29,10 @@ class CodelistExchangeTest {
       code.put("evidenceRef","urn:ouf:test:new");
       code.withObject("/verification").put("receiptHash",hash(revision));
       RowModel.checkChange(revision,model);
-      code.withObject("/rule").put("ruleVersion",99);
+      code.withObject("/rule").set("ruleVersion",revision.required("revision"));
+      code.put("ruleHash",hash(code.get("rule")));
+      RowModel.checkChange(revision,model);
+      code.withObject("/rule").put("branchIri","urn:test:other-branch");
       assertThrows(IllegalArgumentException.class,()->RowModel.checkChange(revision,model));
     }
   }
@@ -122,13 +125,13 @@ class CodelistExchangeTest {
     }
     var empty=HttpHeaders.of(Map.of(),(k,v)->true);
     var delayed=HttpHeaders.of(Map.of("Retry-After",List.of("73")),(k,v)->true);
-    for (int status:List.of(202,429,503)) {
+    for (int status:List.of(202,429,500,503)) {
       var failure=assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.exchangeStatus(status,delayed));
       assertEquals(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",failure.code());
       assertTrue(failure.transientFailure());
       assertEquals(Duration.ofSeconds(73),failure.retryAfter());
     }
-    for (int status:List.of(202,204,400,403,409,422,500))
+    for (int status:List.of(202,204,400,403,409,422))
       assertFalse(assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.exchangeStatus(status,empty)).transientFailure());
     RowSemantic.exchangeStatus(200,empty);
   }
@@ -230,9 +233,9 @@ class CodelistExchangeTest {
     var invalid=(ObjectNode)leaves.remove(0);
     invalid.set("codelist",leaves.get(0).get("codelist"));
     leaves.add(invalid);
-    var failure=assertThrows(IllegalArgumentException.class,()->CodelistPractice.verify(basis,
+    var failure=assertThrows(IllegalArgumentException.class,()->CodelistPractice.verifyCsv(basis,
         UUID.fromString(pin.get("practiceRef").asText()),1,pin.get("generation"),
-        JSON.createObjectNode(),"2026-03-01",gateway,()->{}));
+        JSON.createObjectNode(),"2026-03-01",gateway,()->{},null));
     assertEquals("CODELIST_PIN",failure.getMessage());
     verify(gateway,never()).checkpoint(any(),any(),anyBoolean(),any());
   }
@@ -247,21 +250,50 @@ class CodelistExchangeTest {
     basis.set("source",body("CHECK_I","request").at("/evidence/model/source"));
     var columns=JSON.createObjectNode();
     columns.putArray("titolo").add("X-A").add("X-B");
+    var expected=body("VERIFY_FINAL","request");
+    var evidence=(ObjectNode)expected.remove("context");
+    evidence.set("observations",body("VERIFY_PAGE","request").required("observations"));
+    expected.remove(List.of("evidenceHash","observationCount"));
+    expected.set("evidence",evidence);
     var answer=body("VERIFY_FINAL","response");
     when(gateway.codelistCsv(anyString(),any(),any())).thenAnswer(call->{
       ObjectNode actual=call.getArgument(1);
       assertEquals(7,actual.size());
+      assertEquals(canonical(expected),canonical(actual));
       assertEquals(hash(actual.get("evidence")),answer.at("/receipt/evidenceHash").textValue());
       assertEquals(pin.at("/unitProfileRef/profileId"),actual.get("profileId"));
       return answer;
     });
-    Runnable run=()->CodelistPractice.verify(basis,UUID.fromString(pin.get("practiceRef").asText()),1,pin.get("generation"),
-        columns,"2026-03-01",gateway,()->{});
+    Runnable run=()->CodelistPractice.verifyCsv(basis,UUID.fromString(pin.get("practiceRef").asText()),1,pin.get("generation"),
+        columns,"2026-03-01",gateway,()->{},null);
     var candidate=(ObjectNode)answer.required("candidate");
     var original=candidate.put("ruleHash",hash(columns));
     assertThrows(IllegalArgumentException.class,run::run);
     original.set("ruleHash",answer.at("/receipt/ruleHash"));
     run.run();
     assertEquals(candidate,basis.at("/plan/leaves/1/codelist"));
+  }
+
+  @Test void pageAndFinalKeepTheExactSelectorsAndEvidenceDigest() {
+    for (String suffix:List.of("","_MIXED")) {
+      var request=body("VERIFY_FINAL"+suffix,"request");
+      var page=body("VERIFY_PAGE"+suffix,"request");
+      ObjectNode evidence=request.get("context").deepCopy();
+      evidence.set("observations",page.required("observations"));
+      var inline=request.deepCopy();
+      inline.remove(List.of("context","observationCount","evidenceHash"));
+      inline.set("evidence",evidence);
+      if (!suffix.isEmpty()) assertEquals(body("VERIFY_MIXED","request"),inline);
+      var checkpoint=mock(CodelistCheckpoint.class);
+      when(checkpoint.offset()).thenReturn(0,0,page.get("observations").size());
+      var semantic=mock(RowSemantic.class);
+      when(semantic.codelistCsv(anyString(),any(),any())).thenAnswer(call->{
+        assertEquals(canonical(page),canonical(call.getArgument(1,ObjectNode.class)));
+        return body("VERIFY_PAGE"+suffix,"response");
+      });
+      CodelistEvidence.transfer(evidence.get("tenant").asText(),inline,evidence,hash(evidence),checkpoint,semantic,()->{});
+      assertEquals(canonical(request),canonical(inline));
+      verify(checkpoint).advance(evidence,hash(evidence),page.get("observations").size(),"VERIFYING");
+    }
   }
 }
