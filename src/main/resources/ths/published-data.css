@@ -6,6 +6,11 @@ table { border-spacing: 0; width: 100%; }
 caption, th, td { padding: .65rem 1rem; text-align: left; }
 th { position: sticky; top: 0; color: white; background: #18476e; }
 th, td { min-width: 8rem; max-width: 30rem; vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+td h3 { margin: .25rem 0; font-size: 1em; }
+td ol { padding-inline-start: 1.6rem; margin-block: .25rem; }
+td dl { margin: 0 0 .65rem; }
+td dt { font-weight: 600; }
+td dd { margin: 0 0 .25rem; }
 tbody tr:nth-child(even) { background: #eaf2fa; }
 button { margin-top: 1rem; padding: .75rem 1.25rem; font: inherit; background: #0056a6; color: white; border: 0; border-radius: .25rem; cursor: pointer; }
 button:disabled { cursor: wait; }

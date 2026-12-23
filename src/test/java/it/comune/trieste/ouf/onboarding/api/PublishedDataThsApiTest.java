@@ -43,8 +43,15 @@ class PublishedDataThsApiTest {
     var auth=new AtomicReference<String>();
     var status=new AtomicInteger(200);
     var replacement=new AtomicReference<String>();
+    var legacy=new AtomicBoolean();
     gateway.createContext("/api/udp/v1/objects/published",exchange->{
       sent.set(exchange.getRequestBody().readAllBytes());
+      if (legacy.get() && json.readTree(sent.get()).has("contract")) {
+        var invalid="{\"code\":\"UDP_INVALID_SEARCH_REQUEST\"}".getBytes(StandardCharsets.UTF_8);
+        exchange.sendResponseHeaders(400,invalid.length);
+        try (var stream=exchange.getResponseBody()) { stream.write(invalid); }
+        return;
+      }
       auth.set(exchange.getRequestMethod()+" "+exchange.getRequestHeaders().getFirst("Authorization"));
       String body=status.get()==200 ? """
           {"contract":"ouf.published-data.v1","publicationRef":"pub","visibleHash":"hash","count":1,
@@ -189,6 +196,61 @@ class PublishedDataThsApiTest {
       assertThat(projected.path("rows").size()).isEqualTo(50);
       assertThat(projected.at("/rows/49/255").asText().length()).isEqualTo(220);
       assertThat(projected.path("nextCursor").asText()).isEqualTo("more");
+      request.removeParameter("cursor");
+      var linked="""
+          {"contract":"ouf.published-data.v2","publicationRef":"pub","visibleHash":"hash","count":1,
+           "items":[{"id":"00000000-0000-4000-8000-000000000001",
+           "properties":[{"node":"record","propertyIri":"a","value":"Riga"}],
+           "groups":[{"path":"detail","objects":[{"id":"00000000-0000-4000-8000-000000000002",
+           "properties":[{"node":"detail","propertyIri":"a","value":["Dettaglio",999999999999999999]}]}],
+           "nextCursor":"GROUP"}]}],"linksRestricted":true,"nextCursor":null}
+          """.replace("GROUP","a".repeat(172));
+      replacement.set(linked);
+      assertThat(api.rows(request).getStatusCode().value()).isEqualTo(503);
+      org.springframework.test.util.ReflectionTestUtils.setField(api,"linksChoice",true);
+      doReturn(new RowCsvPractice.Published("saved","kind","pub","File",Map.of("a","A"),json.createObjectNode(),
+          List.of("B"),Map.of("record",Map.of("a","A"),"detail",Map.of("a","B")))).when(csv).published(actor,practice);
+      var v2=json.readTree((byte[])api.rows(request).getBody());
+      assertThat(json.readTree(sent.get()).path("contract").asText()).isEqualTo("ouf.published-data.v2");
+      assertThat(v2.at("/rows/0/0").asText()).isEqualTo("Riga");
+      assertThat(v2.at("/columns/0").asText()).isEqualTo("A");
+      assertThat(v2.at("/groups/0/0/objects/0/0/0").asText()).isEqualTo("B");
+      assertThat(v2.at("/groups/0/0/objects/0/0/1/1").asText()).isEqualTo("999999999999999999");
+      assertThat(v2.path("linksRestricted").booleanValue()).isTrue();
+      assertThat(v2.toString()).doesNotContain("00000000-","propertyIri","detail","linkedColumns");
+      var continuation=(ObjectNode)json.readTree(linked);
+      ((ObjectNode)continuation.at("/items/0")).remove("properties");
+      ((ObjectNode)continuation.at("/items/0/groups/0")).putNull("nextCursor");
+      request.setParameter("groupCursor","a".repeat(172));
+      replacement.set(continuation.toString());
+      var extra=json.readTree((byte[])api.rows(request).getBody());
+      assertThat(json.readTree(sent.get()).path("cursor").asText()).isEqualTo("a".repeat(172));
+      assertThat(extra.at("/group/path")).isEqualTo(v2.at("/groups/0/0/path"));
+      assertThat(extra.has("rows")).isFalse();
+      assertThat(extra.get("identity")).isEqualTo(v2.get("identity"));
+      request.removeParameter("groupCursor");
+      var tooMany=(ObjectNode)json.readTree(linked);
+      var objects=tooMany.withArray("/items/0/groups/0/objects");
+      for(int i=0;i<50;i++) objects.add(((ObjectNode)objects.get(0)).deepCopy().put("id",UUID.randomUUID().toString()));
+      for (String invalid:List.of(tooMany.toString(),linked.replace("detail","other"),
+          linked.replace("\"count\":1","\"count\":10001"),linked.replace("\"linksRestricted\":true","\"linksRestricted\":2"),
+          linked.replace("\"node\":\"detail\"","\"node\":\"record\""),linked+" ".repeat(3*1024*1024))) {
+        replacement.set(invalid);
+        assertThat(api.rows(request).getStatusCode().value()).isEqualTo(503);
+      }
+      replacement.set(page);
+      doReturn(new RowCsvPractice.Published("saved","kind","pub","File",Map.of("a","A","b","B"),
+          json.createObjectNode(),List.of("B"))).when(csv).published(actor,practice);
+      assertThat(json.readTree((byte[])api.rows(request).getBody()).has("linkedColumns")).isTrue();
+      legacy.set(true);
+      var fallbackPage=json.readTree((byte[])api.rows(request).getBody());
+      assertThat(fallbackPage.at("/linkedColumns/0").asText()).isEqualTo("B");
+      assertThat(json.readTree(sent.get()).has("contract")).isFalse();
+      request.setParameter("groupCursor","a".repeat(172));
+      assertThat(api.rows(request).getStatusCode().value()).isEqualTo(400);
+      assertThat(json.readTree(sent.get()).has("contract")).isTrue();
+      request.removeParameter("groupCursor");
+      legacy.set(false);
       replacement.set(null);
       for (int code:List.of(400,401,403,404,409,503)) {
         status.set(code);

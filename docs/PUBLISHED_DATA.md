@@ -16,7 +16,25 @@ Ogni richiesta di righe verifica la sessione HUMAN, il proprietario (tenant, iss
 
 Il nome è quello del file della pratica. La proposta conserva riferimenti semantici e titoli di colonna. Il lettore THS verifica le revisioni salvate e recupera le etichette italiane. Se una manca si usa il titolo CSV. La risposta locale contiene soltanto nome, conteggio leggibile, intestazioni, celle ordinate e cursore. Le celle sono testo. Nessuna cache, persistenza delle righe, scrittura sul dominio o registrazione dei valori.
 
-La lettura interattiva richiede 50 righe, con cursore opaco fino a 4096 caratteri. Il limite locale di 16 MiB per risposta UDP protegge la memoria. Timeout di connessione 3 secondi, richiesta UDP 15 secondi, verifica delle etichette fino a 5 secondi. Nessun tentativo automatico in background. Su errore la pagina cancella i risultati. Un 409 richiede di riaprire la pratica. Il 503 espone `Retry-After`.
+La lettura interattiva richiede 50 righe, con cursore opaco v1 fino a 4096 caratteri. La risposta locale ha un limite di 4 MiB. Il timeout di connessione è di 3 secondi, quello della richiesta UDP di 15 e quello della verifica delle etichette di 5. Con un 503 la pagina resta in attesa e la persona può riprendere la lettura dallo stesso cursore. Non ci sono richieste automatiche in background. In caso di revoca o cambio della generazione (409) la pagina cancella i risultati.
+
+## Collegamenti CSV
+
+L'estensione facoltativa `openLinksV1` si applica ai CSV ordinari, con chiave locale o con vocabolari. Senza scelta, entrambi i campi restano assenti e la serializzazione rimane invariata.
+
+La mappa e il modello approvato devono indicare `source.mode = CSV`. Nel candidato, `mapping.openLinksV1` ed `evidence.thsApproval.openLinksV1` devono comparire insieme con il booleano JSON `true`. La presenza su un solo lato e qualsiasi altro valore, inclusi `false`, `null` e la stringa `"true"`, invalidano la scelta.
+
+Dopo il controllo dell'estensione, il validatore applica lo schema congelato del profilo a una copia della mappa priva del solo campo `openLinksV1`. Le impronte usano sempre i documenti completi, inclusa la scelta quando presente. Per calcolare `bundleHash` si esclude solo `bundleHash` stesso.
+
+L’opzione `ouf.onboarding.row-model.links-choice` è spenta per default. Attivarla con `OUF_ONB_ROW_MODEL_LINKS_CHOICE=true` solo dopo aver verificato la compatibilità di Ingestion e UDP. Per la scelta nella scheda deve essere attiva anche la gestione delle aperture per colonna. La migrazione V90 non cambia le decisioni precedenti.
+
+La casella appare quando la revisione verificata contiene proprietà pubbliche di oggetti collegati. Solo una conferma HUMAN può inviare `openLinksV1: true`. La scelta è legata alla decisione della pratica, alla sua versione, alla challenge e all’impronta verificata. Una pubblicazione esistente richiede una nuova approvazione e pubblicazione per aprire i collegamenti. Le chiavi locali mantengono riservati i collegamenti in attesa della decisione umana.
+
+Il [contratto v2 con esempi](../contracts/ouf.published-data.v2/ouf.published-data.v2.schema.json) usa lo stesso POST. THS aggiunge `contract` alla prima richiesta. Se UDP risponde in v1, la pagina mantiene la lettura precedente. Se il vecchio endpoint respinge il formato con 400 `UDP_INVALID_SEARCH_REQUEST`, THS ripete la prima lettura senza `contract`. Le continuazioni v2 rimangono in v2.
+
+UDP verifica a ogni lettura i permessi, gli estremi, le singole proprietà e la generazione. `count` conta solo le radici leggibili, fino a 10.000. Una pagina UDP occupa al massimo 3 MiB. Ogni gruppo identifica il nodo terminale in `path` e contiene al massimo 50 oggetti. La coppia `node` e `propertyIri` distingue le proprietà. Un gruppo può iniziare senza oggetti se lo spazio richiede una continuazione. Il suo `nextCursor` viaggia come `groupCursor` verso THS e come `cursor` verso UDP. La risposta contiene solo il gruppo della riga richiesta. Un elemento indivisibile troppo grande restituisce 422.
+
+I cursori dipendono da persona, tenant, pubblicazione e generazione. Per i gruppi dipendono anche da riga e percorso. THS ricontrolla la pratica prima della risposta e non espone gli identificativi UDP. L’avviso `linksRestricted` riguarda la configurazione complessiva e non indica righe o quantità nascoste.
 
 ## Verifica
 

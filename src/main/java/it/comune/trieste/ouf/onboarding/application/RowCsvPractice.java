@@ -63,7 +63,8 @@ public class RowCsvPractice {
   private String jointPolicy(boolean typed) {
     return hash(JSON.createArrayNode().add(practicePolicy(typed)).add(CodelistProfiles.V2));
   }
-
+  @Value("${ouf.onboarding.row-model.links-choice:false}") private boolean linksChoice;
+  boolean linksEnabled() { return linksChoice && columnAccess; }
   boolean localKeyEnabled() { return localKey && columnAccess; }
   @Value("${ouf.onboarding.row-model.csv-column-access-v1:false}") private boolean columnAccess;
   @Value("${ouf.onboarding.row-model.csv-schema-version:}") private String schema;
@@ -693,7 +694,13 @@ public class RowCsvPractice {
   }
 
   public record Published(String sourceId,String canonicalType,String publicationRef,String name,
-                          Map<String,String> fields,ObjectNode configuration,List<String> linkedColumns) {}
+                          Map<String,String> fields,ObjectNode configuration,List<String> linkedColumns,
+                          Map<String,Map<String,String>> byNode) {
+    public Published(String sourceId,String canonicalType,String publicationRef,String name,
+                     Map<String,String> fields,ObjectNode configuration,List<String> linkedColumns) {
+      this(sourceId,canonicalType,publicationRef,name,fields,configuration,linkedColumns,Map.of());
+    }
+  }
 
   // By column, not by property: the row and a linked object may share the same property.
   static List<String> linkedColumns(JsonNode model) {
@@ -717,17 +724,21 @@ public class RowCsvPractice {
     var status=visible(h);
     if (status==null) throw new SecurityException();
     var fields=new LinkedHashMap<String,String>();
+    var byNode=new LinkedHashMap<String,Map<String,String>>();
     for (var leaf:h.model().at("/plan/leaves")) {
       String iri=leaf.at("/target/propertyIri").asText("");
       if ("INCLUDE".equals(leaf.path("action").asText()) && !iri.isBlank() && !RowLocalKey.technical(leaf)) {
-        if ("record".equals(leaf.at("/target/node").asText())) fields.put(iri,leaf.required("field").asText());
+        String node=leaf.at("/target/node").asText();
+        if (linksChoice && !"dataset".equals(node))
+          byNode.computeIfAbsent(node,key->new LinkedHashMap<>()).putIfAbsent(iri,leaf.required("field").asText());
+        if ("record".equals(node)) fields.put(iri,leaf.required("field").asText());
         else fields.putIfAbsent(iri,leaf.required("field").asText());
       }
     }
     var name=Objects.toString(files.asset(h.asset()).get("display_name"),"File CSV");
     ManagedFileService.validateFileName(name);
     return new Published(h.sourceId(),(String)status.get("canonicalType"),(String)status.get("publicationRef"),
-        name,Map.copyOf(fields),h.terms(),linkedColumns(h.model()));
+        name,Map.copyOf(fields),h.terms(),linkedColumns(h.model()),byNode);
   }
 
   public ObjectNode reconcile(PrincipalContext actor,JsonNode args) {
@@ -1454,21 +1465,30 @@ public class RowCsvPractice {
               and (d.consent_until is null or d.consent_until>clock_timestamp())
               and d.onboarding_version_id=x.practice_id and d.actor_subject=:owner
               and d.config_revision=:rev and d.target_hash=:hash and v.state in ('DRAFT','ACTIVE')
-              and (x.candidate is null or (x.candidate::jsonb#>>'{mapping,authorityPolicyRef}')=:policy))
+              and (d.csv_open_links_v1 is null or (:links and (x.candidate is null or (
+                (x.candidate::jsonb#>>'{mapping,onboardingVersionId}')=x.practice_id::text
+                and (x.candidate::jsonb#>>'{mapping,configRevision}')=d.config_revision::text
+                and (x.candidate::jsonb#>>'{mapping,configurationHash}')=d.target_hash
+                and (x.candidate::jsonb#>>'{evidence,nativeDecision,challengeId}')=d.challenge_id::text
+                and (x.candidate::jsonb#>>'{evidence,thsApproval,decisionId}')=d.decision_id::text))))
+              and (x.candidate is null or (
+                (x.candidate::jsonb#>>'{mapping,authorityPolicyRef}')=:policy
+                and (x.candidate::jsonb#>'{mapping,openLinksV1}') is not distinct from to_jsonb(d.csv_open_links_v1)
+                and (x.candidate::jsonb#>'{evidence,thsApproval,openLinksV1}') is not distinct from to_jsonb(d.csv_open_links_v1))))
           """).param("p",id).param("c",h.challenge()).param("owner",h.subject()).param("rev",h.version()-1)
-          .param("hash",configuration(h)).param("policy",policy).query(Boolean.class).single()) throw new SecurityException();
+          .param("hash",configuration(h)).param("policy",policy).param("links",linksEnabled()).query(Boolean.class).single()) throw new SecurityException();
   }
 
   String policy() { return policy; }
   String environment() { return environment; }
 
   private String rehearse(Head h,ObjectNode terms,UUID challenge,UUID decision,int version,
-                          RowControlGateway.PreflightRoute route) {
+                          RowControlGateway.PreflightRoute route,boolean links) {
     var manifest=db.sql("select manifest from ouf_onboarding.csv_receipt where receipt_id=:r")
         .param("r",h.receipt()).query(String.class).single();
     var approval=new RowCsvCompiler.Approval(h.id(),challenge,decision,configuration(h,terms),version,
         h.model(),document(manifest),terms,h.pin().required("generation").asText(),h.staging(),Instant.now(),environment,policy,
-        h.pin().at("/typedColumns/proofHash").textValue());
+        h.pin().at("/typedColumns/proofHash").textValue(),links);
     var raw=storage.getObject().get(h.staging());
     if(environment.isBlank()) throw SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"ROW_COMPATIBILITY",false);
     try {
@@ -1520,7 +1540,7 @@ public class RowCsvPractice {
       };
     }
     return new Preview(terms,rehearse(h,terms,challenge,UUID.randomUUID(),h.version()+1,
-        execution.rehearsalRoute(h.tenant(),h.sourceId())));
+        execution.rehearsalRoute(h.tenant(),h.sourceId()),false));
   }
 
   Map<String,Object> prepare(PrincipalContext actor,Prepare request,String fingerprint) {
@@ -1818,6 +1838,10 @@ public class RowCsvPractice {
       card.put("csvPractice",true);
       if (h.warnings()!=null) {
         card.put("columnAccess",columnAccess);
+        if (linksEnabled() && h.eligible() && RowV2.columnPolicy(h.model())) {
+          var choices=RowCsvLinks.choices(h.model());
+          if (!choices.isEmpty()) card.put("linksChoice",choices);
+        }
         if (localKeyEnabled() && h.eligible()) card.put("localKeyEnabled",true);
         card.put("personalWarnings",h.warnings());
       }
@@ -1928,17 +1952,25 @@ public class RowCsvPractice {
     else if (h.version()!=decision.expectedVersion() || !configuration(h).equals(decision.configurationHash())) throw stale();
     boolean changes="changes".equals(action);
     boolean confirm="confirm".equals(action);
+    boolean links=decision.openLinksV1()!=null;
+    if (links && mcp.equals(actor.servicePrincipalId())) throw new SecurityException();
+    if (links && (!confirm || !linksEnabled() || !h.eligible() || h.warnings()==null
+        || !RowV2.columnPolicy(h.model()) || !RowCsvLinks.labels(h.model(),true).containsValue("OPEN")))
+      throw new DomainFailure(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,RowCsvLinks.INVALID,
+          "La scelta sui collegamenti non è valida per questa scheda. Controlla le proprietà pubbliche.");
     String notes=changes?notes(h,decision.reviewFeedback()):null;
     long epoch=confirm?catalogEpoch(h.tenant(),false):0;
     if (confirm && !reviewBindingsMatch(h,catalog(h))) throw staleCard();
     var decisionId=UUID.randomUUID();
     var route=confirm?execution.rehearsalRoute(h.tenant(),h.sourceId()):null;
-    var problem=confirm?rehearse(h,h.terms(),challenge,decisionId,h.version(),route):null;
+    var problem=confirm?rehearse(h,h.terms(),challenge,decisionId,h.version(),route,links):null;
     if (confirm && !reviewBindingsMatch(h,catalog(h))) throw staleCard();
     if (changes) live(h);
     return tx.execute(status->{
       var current=lock(h);
       if (confirm && (current.termWait()!=null || catalogEpoch(h.tenant(),true)!=epoch)) throw staleCard();
+      if (links && (!challenge.equals(current.challenge()) || !configuration(current).equals(decision.configurationHash())))
+        throw staleCard();
       if (changes || confirm) mandate(h,h.batch());
       authorize(actor,RowModelService.REVIEW,h.sourceId(),"COMMAND");
       if(problem!=null) return correct(h,problem);
@@ -1951,11 +1983,12 @@ public class RowCsvPractice {
           .param("c",challenge).param("h",configuration(h)).param("v",h.version()).param("p",id).update()!=1) throw stale();
       db.sql("""
           insert into ouf_onboarding.approval_decision(decision_id,challenge_id,onboarding_version_id,actor_subject,
-            decision,target_hash,authentication_context_ref,review_outcome,review_feedback,config_revision,consent_until)
-          values(:id,:c,:p,:s,:decision,:h,:auth,:outcome,cast(:notes as jsonb),:v,:consent)
+            decision,target_hash,authentication_context_ref,review_outcome,review_feedback,config_revision,consent_until,csv_open_links_v1)
+          values(:id,:c,:p,:s,:decision,:h,:auth,:outcome,cast(:notes as jsonb),:v,:consent,:links)
           """).param("id",decisionId).param("c",challenge).param("p",id).param("s",actor.subjectId())
           .param("h",configuration(h)).param("auth",auth).param("v",h.version())
           .param("consent",confirm?consentLimit(decision.consentExpiresAt(),Instant.now()):null,java.sql.Types.TIMESTAMP)
+          .param("links",links?Boolean.TRUE:null,java.sql.Types.BOOLEAN)
           .param("decision",confirm?"APPROVE":"REJECT")
           .param("outcome",changes?"CHANGES_REQUESTED":null,java.sql.Types.VARCHAR)
           .param("notes",notes,java.sql.Types.VARCHAR).update();

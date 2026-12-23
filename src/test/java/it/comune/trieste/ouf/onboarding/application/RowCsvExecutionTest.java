@@ -157,6 +157,57 @@ class RowCsvExecutionTest {
     return out;
   }
 
+  @Test void confirmedLinkIsBoundToMappingAndDecision() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var model=(ObjectNode)v.at("/rounds/1/callback/model");
+    RowCsvAccessTest.restrict(model);
+    RowCsvAccessTest.link(model);
+    for (var leaf:model.at("/plan/leaves"))
+      ((ObjectNode)leaf).put("dataAccessLabel","OPEN").put("accessReason",RowV2.OPEN_REASON);
+    ((ObjectNode)v.at("/terms/terms/3")).put("semanticId","urn:link").put("artifactType","RELATIONSHIP");
+    ((ObjectNode)model.get("result")).set("binding",RowModel.binding(model));
+    var raw=v.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    var before=compile(v,raw);
+    assertThat(canonical(before)).doesNotContain("openLinksV1");
+    var check=compile(v,raw,true);
+    assertThat(check.at("/publication/dataAccessPolicies/2/label").asText()).isEqualTo("OPEN");
+    assertThat(check.at("/evidence/thsApproval/openLinksV1").booleanValue()).isTrue();
+    var mapping=(ObjectNode)check.get("mapping");
+    assertThat(mapping.required("openLinksV1").booleanValue()).isTrue();
+    assertThat(hash(mapping.deepCopy().without("bundleHash"))).isEqualTo(mapping.get("bundleHash").asText());
+    var evidence=(ObjectNode)check.get("evidence");
+    RowCsvLinks.verify(mapping,evidence);
+    assertThatThrownBy(()->RowSchema.BUNDLE.verify(mapping)).isInstanceOf(IllegalArgumentException.class);
+    RowCsvLinks.verify(before.get("mapping"),before.get("evidence"));
+    assertThatThrownBy(()->RowCsvLinks.verify(before.get("mapping"),evidence)).hasMessage(RowCsvLinks.INVALID);
+    assertThatThrownBy(()->RowCsvLinks.verify(mapping,before.get("evidence"))).hasMessage(RowCsvLinks.INVALID);
+    var nonCsv=mapping.deepCopy();
+    nonCsv.withObject("/source").put("mode","SCHEMA");
+    assertThatThrownBy(()->RowSchema.csvBundle(nonCsv,false)).hasMessage(RowCsvLinks.INVALID);
+    for (var bad:List.of(JSON.getNodeFactory().booleanNode(false),JSON.getNodeFactory().nullNode(),JSON.getNodeFactory().textNode("true"))) {
+      var invalid=mapping.deepCopy();
+      invalid.set("openLinksV1",bad);
+      assertThatThrownBy(()->RowSchema.csvBundle(invalid,false)).hasMessage(RowCsvLinks.INVALID);
+      var invalidProof=evidence.deepCopy();
+      invalidProof.withObject("/thsApproval").set("openLinksV1",bad);
+      assertThatThrownBy(()->RowCsvLinks.verify(mapping,invalidProof)).hasMessage(RowCsvLinks.INVALID);
+    }
+    for (var altered:List.of(mapping.deepCopy().put("openLinksV1",false),mapping.deepCopy().putNull("openLinksV1"),
+        mapping.deepCopy().put("configRevision",9),mapping.deepCopy().put("configurationHash",hash(evidence)),
+        mapping.deepCopy().put("onboardingVersionId",UUID.randomUUID().toString())))
+      assertThatThrownBy(()->RowCsvLinks.verify(altered,evidence)).hasMessage(RowCsvLinks.INVALID);
+    for (String part:List.of("thsApproval","nativeDecision")) {
+      var altered=evidence.deepCopy();
+      if ("thsApproval".equals(part)) altered.withObject("/thsApproval").remove("openLinksV1");
+      else altered.withObject("/nativeDecision").put("configRevision",9);
+      assertThatThrownBy(()->RowExchange.checkedCandidate(check.get("publication"),mapping,altered,hash(check),check.get("asset")))
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+    ((ObjectNode)check.at("/publication/dataAccessPolicies/2")).put("label","RESTRICTED");
+    assertThatThrownBy(()->RowPublication.executionPins(check.get("publication"),mapping,evidence.get("manifest")))
+        .hasMessage("ROW_EXECUTION_PINS");
+  }
+
   @Test void compiledRelationIsRestrictedEvenForAnOpenProperty() throws Exception {
     var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
     var model=(ObjectNode)v.at("/rounds/1/callback/model");
@@ -207,12 +258,16 @@ class RowCsvExecutionTest {
   }
 
   private static ObjectNode compile(ObjectNode v,byte[] raw) {
+    return compile(v,raw,false);
+  }
+
+  private static ObjectNode compile(ObjectNode v,byte[] raw,boolean links) {
     var pin=v.get("pin");
     ObjectNode model=(ObjectNode)v.at("/rounds/1/callback/model");
     var terms=new RowCsvTerms(model,pin).configuration((ObjectNode)v.get("terms"));
     var approval=new RowCsvCompiler.Approval(UUID.fromString(pin.get("practiceRef").asText()),UUID.fromString(id(120)),
         UUID.fromString(id(121)),hash(model),8,model,(ObjectNode)v.at("/rounds/1/callback/manifest"),terms,
-        pin.get("generation").asText(),"staging://fixture/approved",java.time.Instant.now(),"test","policy:fixture");
+        pin.get("generation").asText(),"staging://fixture/approved",java.time.Instant.now(),"test","policy:fixture",null,links);
     return RowCsvCompiler.compile(new PublishedBundleCompiler(new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(JSON)),
         approval,raw);
   }

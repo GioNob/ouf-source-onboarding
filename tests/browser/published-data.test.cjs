@@ -7,7 +7,9 @@ function page(...responses) {
   const nodes = {}, urls = [];
   function element(tag) {
     return {tag, children: [], append(...children) { this.children.push(...children); },
-      replaceChildren(...children) { this.children = children; }, focus() {}, setAttribute(name, value) { this[name] = value; },
+      get lastElementChild() { return this.children.at(-1); },
+      insertBefore(child,ref) { this.children.splice(this.children.indexOf(ref),0,child); },
+      replaceChildren(...children) { this.children = children; }, focus() { this.focused=true; }, setAttribute(name, value) { this[name] = value; },
       set innerHTML(_) { throw Error('HTML'); }};
   }
   const document = {createElement: element, getElementById: id => nodes[id] ??= element(id)};
@@ -121,6 +123,54 @@ test('colonna collegata omonima e revoca', async () => {
   await nodes.more.onclick();
   assert.equal(nodes.linked.textContent, '');
 });
+
+test('più oggetti per riga, ripresa dello stesso gruppo, revoca',async()=>{
+  const group={title:'Dettagli',path:1,objects:[[['Titolo','<uno>']],[['Titolo','Due']]],nextCursor:'g&1'};
+  const root={...first,linksRestricted:true,groups:[[group],[group]],rows:[['A','1'],['B','2']]};
+  const {nodes,urls}=page(root,503,{identity:'id',group:{...group,objects:[[['Titolo','Tre']]],nextCursor:null}},403);
+  const all=n=>[n,...n.children.flatMap(all)];
+  await ready();
+  assert.match(nodes.linked.textContent,/permesso/);
+  const buttons=all(nodes.rows).filter(n=>n.tag==='button');
+  assert.equal(buttons.length,2);
+  assert.equal(buttons[0].textContent,'Mostra altri');
+  await buttons[0].onclick();
+  await buttons[0].onclick();
+  assert.equal(urls[1],urls[2]);
+  assert.match(urls[2],/groupCursor=g%261/);
+  assert.equal(nodes.rows.children.length,2);
+  assert.equal(all(nodes.rows).filter(n=>n.textContent==='Tre').length,1);
+  assert.equal(all(nodes.rows).filter(n=>n.tag==='li' && n.focused).length,1);
+  assert.equal(all(nodes.rows).filter(n=>n.textContent==='<uno>').length,2);
+  await buttons[1].onclick();
+  assert.equal(nodes.rows.children.length,0);
+  assert.equal(nodes.linked.textContent,'');
+});
+
+test('pagine v2 con proprietà diverse mantengono le celle sotto la colonna giusta',async()=>{
+  const base={...first,count:2,linksRestricted:false,groups:[[]]};
+  const {nodes,urls}=page({...base,keys:['a','b']},
+    {...base,columns:['Altro','Via'],keys:['c','a'],rows:[['Nuovo','Piazza']],nextCursor:null});
+  await ready();
+  await nodes.more.onclick();
+  assert.match(urls[1],/cursor=d&version=2/);
+  assert.deepEqual(nodes.head.children.map(n=>n.textContent),['Via','N','Altro','Elementi collegati']);
+  assert.deepEqual(nodes.rows.children[1].children.map(n=>n.textContent),['Piazza','','Nuovo','—']);
+  assert.equal(nodes.rows.children[0].children.length,4);
+  assert.equal(nodes.linked.textContent,'');
+});
+
+for (const outcome of [409,{identity:'changed'},{identity:'id',group:{path:'other'}}]) {
+  test('la continuazione non può cambiare generazione o riga '+JSON.stringify(outcome),async()=>{
+    const group={title:'Altri',path:'initial',objects:[],nextCursor:'group'};
+    const {nodes}=page({...first,groups:[[group]],linksRestricted:true},outcome);
+    await ready();
+    await nodes.rows.children[0].children.at(-1).children.at(-1).onclick();
+    assert.equal(nodes.rows.children.length,0);
+    assert.equal(nodes.linked.textContent,'');
+    assert.match(nodes.status.textContent,/sostituiti/i);
+  });
+}
 
 test('descrizione accessibile della colonna', async () => {
   const {nodes} = page({...first, descriptions:['Nome della via','']});

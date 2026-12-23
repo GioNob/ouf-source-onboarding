@@ -11,7 +11,13 @@ import java.nio.charset.StandardCharsets;
 final class RowCsvCompiler {
   record Approval(UUID practice,UUID challenge,UUID decision,String configurationHash,int revision,
                   ObjectNode model,ObjectNode manifest,ObjectNode terms,String generation,
-                  String staging,Instant time,String environment,String policy,String proofHash) {
+                  String staging,Instant time,String environment,String policy,String proofHash,boolean links) {
+    Approval(UUID practice,UUID challenge,UUID decision,String configurationHash,int revision,
+             ObjectNode model,ObjectNode manifest,ObjectNode terms,String generation,
+             String staging,Instant time,String environment,String policy,String proofHash) {
+      this(practice,challenge,decision,configurationHash,revision,model,manifest,terms,generation,
+          staging,time,environment,policy,proofHash,false);
+    }
     Approval(UUID practice,UUID challenge,UUID decision,String configurationHash,int revision,
              ObjectNode model,ObjectNode manifest,ObjectNode terms,String generation,
              String staging,Instant time,String environment,String policy) {
@@ -42,6 +48,7 @@ final class RowCsvCompiler {
         .put("basisHash",RowModel.binding(model).path("basisHash").asText()).put("rulesHash",hash(model.at("/result/rules")));
     var ths=JSON.createObjectNode().put("channel","THS").put("decisionId",a.decision.toString())
         .put("configurationHash",a.configurationHash);
+    if (a.links) ths.put(RowCsvLinks.FIELD,true);
     var root=plan.at("/roots/record").asText();
     var type="CSV_"+hash(plan.at("/roots/record")).substring(7,23).toUpperCase(Locale.ROOT);
     String schema="onboarding://sources/"+id+"/schemas/"+type;
@@ -116,6 +123,7 @@ final class RowCsvCompiler {
     RowPublication.projection(model,names);
     var projections=JSON.createArrayNode();
     boolean controlled=RowV2.columnPolicy(model);
+    var relations=a.links?RowCsvLinks.labels(model,true):Map.<String,String>of();
     var links=new HashSet<String>();
     var nodes=RowModel.index(plan.required("nodes"),"id");
     var live=new HashSet<>(Set.of("record"));
@@ -134,7 +142,7 @@ final class RowCsvCompiler {
       int step=0;
       for(var edge:n.required("path")) {
         String iri=edge.required("propertyIri").asText();
-        if(links.add(iri)) labels.addObject().put("scope","RELATIONSHIP").put("target",iri).put("label",controlled?"RESTRICTED":"OPEN");
+        if(links.add(iri)) labels.addObject().put("scope","RELATIONSHIP").put("target",iri).put("label",controlled?relations.getOrDefault(iri,"RESTRICTED"):"OPEN");
         project(projections,n.get("id").asText(),++step,type+"_"+projections.size(),edge.required("classIri").asText(),
             edge.required("key").isEmpty()?"OCCURRENCE":"CANONICAL_KEY");
       }
@@ -146,7 +154,7 @@ final class RowCsvCompiler {
         .put("typeCode",type).put("bundleRef",SourceApiCadence.publicationRef(nativeBundle)).put("bundleVersion","1");
     var pins=new MappingBundleCompiler.Publication(scope,mappingId,a.configurationHash,a.revision,a.generation,
         schema,a.policy,"FULL_SNAPSHOT",projections);
-    var mapping=MappingBundleCompiler.compile(model,a.manifest,pins,local);
+    var mapping=MappingBundleCompiler.compile(model,a.manifest,pins,local,a.links);
     RowPublication.executionPins(publication,mapping,a.manifest,local);
     var check=RowPublication.envelope(publication,mapping,model,a.manifest,ths,a.decision.toString(),a.challenge.toString());
     check.set("asset",asset);

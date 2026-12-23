@@ -177,6 +177,13 @@ class CodelistExchangeTest {
     assertEquals(check,body("CHECK_U","request"));
     RowModel.validate(check.at("/evidence/model"),check.at("/evidence/manifest"));
     RowSchema.csvBundle(check.required("mapping"),false);
+    ObjectNode extended=check.required("mapping").deepCopy();
+    extended.put("openLinksV1",true);
+    assertThrows(IllegalArgumentException.class,()->RowSchema.Codes.BUNDLE.verify(extended));
+    var fullHash=hash(extended);
+    RowSchema.csvBundle(extended,false);
+    assertEquals(fullHash,hash(extended));
+    assertThrows(IllegalArgumentException.class,()->RowSchema.csvBundle(extended.put("unexpected",true),false));
     var profile=new RowPeriodicGrant.Profile(expected.get("onboardingClient").asText(),
         expected.get("gatewayCertificateSha256").asText(),RowCsvGrant.CONTENT,Instant.parse(expected.get("expiresAt").asText()));
     assertEquals(expected,RowCsvGrant.preflight(check,profile,profile.policyUntil().minusSeconds(60)));
