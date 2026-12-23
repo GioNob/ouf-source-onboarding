@@ -72,7 +72,7 @@ class RowDeliveryTest {
     var decoder=org.springframework.security.oauth2.jwt.NimbusJwtDecoder.withPublicKey(
         (java.security.interfaces.RSAPublicKey)issuer.getPublic()).build();
     var scope="ouf.udp.lot.authorization.decision";
-    var route=new RowControlGateway.Route(null,null,null,null,null,
+    var route=new RowControlGateway.Route(null,null,null,null,null,null,
         new RowControlGateway.Key("tenant","source","AUTHORIZATION",U,"DECISION"),"client",scope);
     var claims=JSON.createObjectNode().put("iss","https://example.invalid").put("aud","gateway")
         .put("azp","client").put("source_id","source").put("tenant_id","tenant").put("scope",scope)

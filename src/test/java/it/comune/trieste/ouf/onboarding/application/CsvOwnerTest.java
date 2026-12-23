@@ -39,7 +39,7 @@ class CsvOwnerTest {
 
   @Test void a04to08SingleScopeAndSeparateApiBranch() {
     var key=new RowControlGateway.Key("town","$CSV","ONBOARDING","UDP","HEAD");
-    var route=new RowControlGateway.Route(null,null,null,null,null,key,"client","read");
+    var route=new RowControlGateway.Route(null,null,null,null,null,null,key,"client","read");
     var token=Jwt.withTokenValue("fixture").header("alg","RS256").claim("tenant_id","town")
         .claim("ouf_actor_type","SERVICE").claim("scope","read").claim("azp","client")
         .issuer("https://issuer.test").audience(List.of("gateway")).expiresAt(Instant.now().plusSeconds(120));
@@ -51,7 +51,7 @@ class CsvOwnerTest {
           .claim(name,name.equals("scope")?"read write":"other").build(),route,"https://issuer.test","gateway"));
     assertThrows(RuntimeException.class,()->RowControlGateway.verifyToken(valid,route,"https://issuer.test","other"));
     assertThrows(RuntimeException.class,()->RowControlGateway.verifyToken(token.expiresAt(Instant.EPOCH).build(),route,"https://issuer.test","gateway"));
-    var api=new RowControlGateway.Route(null,null,null,null,null,
+    var api=new RowControlGateway.Route(null,null,null,null,null,null,
         new RowControlGateway.Key("town","csv-api","ONBOARDING","UDP","HEAD"),"client","read");
     assertThrows(RuntimeException.class,()->RowControlGateway.verifyToken(valid,api,"https://issuer.test","gateway"));
     RowControlGateway.verifyToken(token.expiresAt(Instant.now().plusSeconds(120)).claim("source_id","csv-api").build(),api,"https://issuer.test","gateway");
@@ -86,6 +86,24 @@ class CsvOwnerTest {
     }
     assertEquals(14,tokens.size());
     assertEquals(2,new HashSet<>(clients.values()).size());
+  }
+
+  /** The exchange host refuses plain messages, the ordinary one serves every practice without vocabularies. */
+  @Test void onlyNegotiatedMessagesUseTheExchangeHost() {
+    var plain=java.net.URI.create("https://plain.test/x");
+    var exchange=java.net.URI.create("https://exchange.test/x");
+    var key=new RowControlGateway.Key("town","$CSV","ONBOARDING","INGESTION_RUNTIME","PREFLIGHT");
+    var route=new RowControlGateway.Route(plain,exchange,null,null,null,null,key,"client","read");
+    var facts=JSON.createObjectNode().put("reserved",true);
+    assertEquals(plain,route.target(facts));
+    facts.putArray("extensions").add(CodelistProfiles.V3);
+    assertEquals(exchange,route.target(facts));
+    var candidate=JSON.createObjectNode();
+    var leaf=candidate.putObject("mapping").putArray("include").addObject().put("field","seats");
+    assertEquals(plain,route.target(candidate));
+    leaf.putObject("codelist").put("contract",CodelistCsvV2.PUBLISHED3);
+    assertEquals(exchange,route.target(candidate));
+    assertEquals(plain,new RowControlGateway.Route(plain,null,null,null,null,null,key,"client","read").target(candidate));
   }
 
   @Test void a05RejectForeignCertificate() throws Exception {

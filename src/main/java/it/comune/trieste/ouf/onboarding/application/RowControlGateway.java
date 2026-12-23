@@ -32,9 +32,15 @@ import org.springframework.security.oauth2.jwt.*;
 final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.Clients {
   record Key(String tenant,String source,String producer,String recipient,String operation) {}
   static Key csvKey(Key k) { return new Key(k.tenant,"$CSV",k.producer,k.recipient,k.operation); }
-  record Route(URI post,URI lookup,Path credential,String fingerprint,HttpClient http,Key key,String client,String scope,boolean template) {
-    Route(URI post,URI lookup,Path credential,String fingerprint,HttpClient http,Key key,String client,String scope) {
-      this(post,lookup,credential,fingerprint,http,key,client,scope,"$CSV".equals(key.source));
+  record Route(URI post,URI exchange,URI lookup,Path credential,String fingerprint,HttpClient http,Key key,String client,String scope,boolean template) {
+    Route(URI post,URI exchange,URI lookup,Path credential,String fingerprint,HttpClient http,Key key,String client,String scope) {
+      this(post,exchange,lookup,credential,fingerprint,http,key,client,scope,"$CSV".equals(key.source));
+    }
+
+    /** The exchange host admits negotiated messages only. The same practice may hold no vocabulary at all. */
+    URI target(ObjectNode payload) {
+      return exchange!=null && (payload.has("extensions") || CodelistProfiles.profile(payload.get("mapping"))!=null)
+          ?exchange:post;
     }
   }
   @org.springframework.beans.factory.annotation.Autowired
@@ -77,7 +83,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     if (!csv(key)) return Objects.requireNonNull(routes.get(key));
     var route=routes.get(csvKey(key));
     if(route==null) throw new SecurityException();
-    return new Route(route.post,route.lookup,route.credential,route.fingerprint,
+    return new Route(route.post,route.exchange,route.lookup,route.credential,route.fingerprint,
         route.http,key,route.client,route.scope,true);
   }
 
@@ -123,7 +129,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     var r=resolve(k);
     boolean check="CHECK".equals(op),p="PREFLIGHT".equals(op);
     try {
-      var reply=send(r,r.post,p?hash(body):null,body,check?MAX_BYTES:p?65536:4096,4096,valid);
+      var reply=send(r,r.target(body),p?hash(body):null,body,check?MAX_BYTES:p?65536:4096,4096,valid);
       if(p) preflightAck(body,reply);
       return reply;
     } catch(RowDelivery.Transient e) {
@@ -343,7 +349,10 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         boolean preflight="PREFLIGHT".equals(operation);
         boolean direct=preflight || Set.of("CHECK","DISTINCT","INSTALLED","HEAD").contains(operation);
         var lookup=direct?null:endpoint(item.required("lookupUrl").asText());
-        require(item.size()==(preflight?13:direct?10:11) && (!direct || !item.has("lookupUrl")),"ROW_ROUTE");
+        boolean negotiable=item.has("exchangeUrl");
+        require(!negotiable || preflight || "CHECK".equals(operation),"ROW_ROUTE");
+        var exchange=negotiable?endpoint(item.get("exchangeUrl").asText()):null;
+        require(item.size()==(preflight?13:direct?10:11)+(negotiable?1:0) && (!direct || !item.has("lookupUrl")),"ROW_ROUTE");
         if (preflight) {
           String fetch=RowPeriodicGrant.text(item,"fetchScope");
           require(fetch.matches("\\S+"),"ROW_ROUTE");
@@ -352,6 +361,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
               RowPeriodicGrant.digest(item,"gatewayCertificateSha256"),fetch,RowPeriodicGrant.instant(item,"policyUntil")));
         }
         validate(key,post,lookup,item.get("scope").asText());
+        if (negotiable) validate(key,exchange,null,item.get("scope").asText());
         for (var identity:List.of("tls:"+bundle,"token:"+token,"client:"+item.get("clientId").asText()))
           {
             String binding="$CSV".equals(key.source) && !identity.startsWith("token:")?"csv:"+producer:operation;
@@ -387,7 +397,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
           return HttpClient.newBuilder().sslContext(tls.createSslContext()).followRedirects(HttpClient.Redirect.NEVER)
               .connectTimeout(Duration.ofSeconds(4)).build();
         });
-        require(routes.putIfAbsent(key,new Route(post,lookup,"$CSV".equals(key.source)?filePath:token,hash(fingerprint),http,key,
+        require(routes.putIfAbsent(key,new Route(post,exchange,lookup,"$CSV".equals(key.source)?filePath:token,hash(fingerprint),http,key,
             item.get("clientId").asText(),item.get("scope").asText()))==null,"ROW_ROUTE");
       } catch(IOException | RuntimeException bad) {
         throw new IllegalArgumentException("OUF_ONB_ROW_CONTROL_ROUTES_FILE, voce "+index+
@@ -480,7 +490,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     var digest=hash(facts);
     recovery.fetch(tenant,"row-periodic:ONBOARDING","PREFLIGHT:"+facts.required("candidateHash").asText(),()->{
       try {
-        var ack=send(route,route.post,digest,facts,65536,4096,valid);
+        var ack=send(route,route.target(facts),digest,facts,65536,4096,valid);
         require(ack.size()==1 && digest.equals(ack.path("preflightHash").textValue()),"ROW_PREFLIGHT_ACK");
         return digest;
       } catch (RowDelivery.Transient e) {
@@ -646,7 +656,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     var key=new Key(tenant,source,"ONBOARDING",recipient,operation);
     var route=resolve(key);
     return recovery.fetch(tenant,"row-model:"+recipient,operation+":"+hash(JSON.valueToTree(source)),()->{
-      try { return send(route,route.post,readKey(operation,body),body,MAX_BYTES,MAX_BYTES,valid); }
+      try { return send(route,route.target(body),readKey(operation,body),body,MAX_BYTES,MAX_BYTES,valid); }
       catch (RowDelivery.Transient e) {
         throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
       } catch (SourceApiFetchPort.Failure classified) {

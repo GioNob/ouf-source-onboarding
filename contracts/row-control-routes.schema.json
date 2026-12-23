@@ -61,6 +61,12 @@
             "format": "uri",
             "pattern": "^https://[^?#@]+$"
           },
+          "exchangeUrl": {
+            "description": "Same route on the exchange host of the Gateway, for messages that negotiate a vocabulary profile.",
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https://[^?#@]+$"
+          },
           "clientId": {
             "type": "string",
             "pattern": "^\\S+$"
@@ -120,7 +126,7 @@
               "fetchScope",
               "policyUntil"
             ],
-            "maxProperties": 13
+            "maxProperties": 14
           },
           {
             "properties": {
@@ -137,6 +143,11 @@
             "required": [
               "lookupUrl"
             ],
+            "not": {
+              "required": [
+                "exchangeUrl"
+              ]
+            },
             "maxProperties": 11
           },
           {
@@ -150,7 +161,22 @@
                 ]
               }
             },
-            "maxProperties": 10
+            "if": {
+              "required": [
+                "exchangeUrl"
+              ]
+            },
+            "then": {
+              "properties": {
+                "operation": {
+                  "const": "CHECK"
+                }
+              },
+              "maxProperties": 11
+            },
+            "else": {
+              "maxProperties": 10
+            }
           }
         ],
         "if": {

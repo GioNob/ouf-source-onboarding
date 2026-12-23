@@ -215,6 +215,7 @@ class RowPeriodicProjectionTest {
           var route=routes.addObject().put("tenant",key.tenant()).put("sourceId",key.source()).put("producer",producer)
               .put("recipient",recipient).put("operation",op).put("url",url).put("scope",scope).put("clientId",name)
               .put("sslBundle",name).put("tokenFile",java.nio.file.Files.createFile(dir.resolve(name)).toString());
+          if (Set.of("PREFLIGHT","CHECK").contains(op)) route.put("exchangeUrl",url.replace("gateway.","exchange."));
           if (op.equals("PREFLIGHT")) route.put("fetchScope","test.fetch").put("gatewayCertificateSha256",pin)
               .put("policyUntil",Instant.now().plusSeconds(600).truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString());
           else if (!read && !op.equals("CHECK")) route.put("lookupUrl",url+"/lookup");
