@@ -338,6 +338,7 @@ public class SourceApiRecovery {
   // Another caller's read in progress is not an outage. The next one waits here for a bounded time, holding
   // neither a transaction nor a connection, and is then told to come back at once.
   private static final Duration TURN=Duration.ofSeconds(5);
+  private static final Duration PEEK=Duration.ofSeconds(1);
 
   private static final class InFlight extends DomainFailure {
     InFlight(Instant deadline) {
@@ -372,8 +373,13 @@ public class SourceApiRecovery {
     });
     boolean mine=false;
     try {
-      mine=turn.permit.tryAcquire(patience,TimeUnit.NANOSECONDS);
-      if (!mine) throw new InFlight(Instant.now().plus(MAX_CALL));
+      // The caller ahead may be stuck after its lease was lost. The row says so before its call ends.
+      while (!(mine=turn.permit.tryAcquire(Math.min(PEEK.toNanos(),Math.max(0,patience-(System.nanoTime()-arrived))),
+          TimeUnit.NANOSECONDS))) {
+        Lease lease=tx.execute(status -> admit(Map.of("t",tenant,"b",binding,"r",resource)));
+        if (!(lease.failure() instanceof InFlight busy)) return read(lease,binding,call);
+        if (System.nanoTime()-arrived>=patience) throw busy;
+      }
       // Only a read that started after this caller arrived can answer it: a change announced before cannot be missed.
       if (question!=null && question.text().equals(turn.question) && turn.started-arrived>=0) {
         @SuppressWarnings("unchecked") T answer=(T)turn.answer;
