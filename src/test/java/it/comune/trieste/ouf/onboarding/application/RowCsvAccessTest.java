@@ -237,7 +237,28 @@ class RowCsvAccessTest {
         entry("urn:link",key && columns && confirmed?"OPEN":"RESTRICTED"));
   }
 
-  @Test void sharedIriDependenciesAndTechnicalKeysStayPrivate() {
+  @ParameterizedTest
+  @CsvSource({"true,false,true,OPEN","false,false,true,RESTRICTED","true,true,true,OPEN",
+              "false,true,true,RESTRICTED","true,false,false,RESTRICTED"})
+  void localKeyLinks(boolean nameOpen,boolean mixed,boolean confirmed,String expected) {
+    link(basis);
+    var code=first.deepCopy().put("field","internal");
+    code.withObject("/target").put("role","LOCAL_KEY").remove("propertyIri");
+    basis.withArray("/plan/leaves").add(code);
+    var key=basis.withArray("/plan/groups/0/key").removeAll().add("internal");
+    if (mixed) key.add("sigla");
+    if (nameOpen) first.put("dataAccessLabel","OPEN");
+    ((ObjectNode)basis.at("/plan/leaves/1")).put("dataAccessLabel","OPEN");
+    assertThat(RowCsvLinks.labels(basis,confirmed)).containsOnly(entry("urn:link",expected));
+    assertThat(RowCsvLinks.choices(basis)).containsExactly(new RowCsvLinks.Choice(
+        Set.of("titolo"),mixed && !nameOpen?Set.of("sigla"):Set.of(),!nameOpen));
+    key.removeAll();
+    assertThat(RowCsvLinks.labels(basis,true)).containsValue("RESTRICTED");
+    basis.withArray("/plan/groups").removeAll();
+    assertThat(RowCsvLinks.labels(basis,true)).containsValue("RESTRICTED");
+  }
+
+  @Test void sharedIriDependenciesAndMixedKeys() {
     link(basis);
     var model=RowCsvAccess.revise(basis,selection(List.of(0,1),List.of()),JSON.createObjectNode());
     var other=first.deepCopy().put("field","extra");
@@ -249,7 +270,12 @@ class RowCsvAccessTest {
     assertThat(RowCsvLinks.labels(model,true)).containsValue("OPEN");
     other.withObject("/target").put("role","LOCAL_KEY").remove("propertyIri");
     model.withArray("/plan/groups/0/key").add("extra");
+    assertThat(RowCsvLinks.labels(model,true)).containsValue("OPEN");
+    ((ObjectNode)model.at("/plan/leaves/0")).put("dataAccessLabel","RESTRICTED");
+    var name=first.deepCopy().put("field","nome").put("dataAccessLabel","OPEN");
+    model.withArray("/plan/leaves").add(name);
     assertThat(RowCsvLinks.labels(model,true)).containsValue("RESTRICTED");
+    ((ObjectNode)model.at("/plan/leaves/0")).put("dataAccessLabel","OPEN");
     model.withArray("/plan/groups/0/key").remove(1);
     var sibling=(ObjectNode)model.at("/plan/nodes/0").deepCopy();
     model.withArray("/plan/nodes").add(sibling.put("id","second"));
