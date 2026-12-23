@@ -211,7 +211,7 @@ final class RowModel {
       if (indexed)
         for (var leaf:plan.get("leaves")) if (pin.get("valueMapRef").equals(leaf.get("valueMapRef")))
           require(CodelistPractice.verified(leaf)
-              && leaf.at(CodelistCsvV2.PUBLISHED.equals(leaf.at("/codelist/contract").asText())
+              && leaf.at(CodelistCsvV2.published(leaf.at("/codelist/contract").asText())
                   ?"/codelist/rule/revisionId":"/codelist/rule/vocabulary/revisionId").equals(pin.get("revisionId")),"CODELIST_PIN");
       for (var e : def.path("entries")) {
         String code = e.get("code").asText();

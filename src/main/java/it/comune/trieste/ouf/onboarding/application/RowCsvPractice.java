@@ -60,8 +60,8 @@ public class RowCsvPractice {
     var base=policyDigest();
     return typed?hash(JSON.createArrayNode().add(base).add(RowCsvReaderProofs.CONTRACT)):base;
   }
-  private String jointPolicy(boolean typed) {
-    return hash(JSON.createArrayNode().add(practicePolicy(typed)).add(CodelistProfiles.V2));
+  private String jointPolicy(boolean typed,String profile) {
+    return hash(JSON.createArrayNode().add(practicePolicy(typed)).add(profile));
   }
   @Value("${ouf.onboarding.row-model.links-choice:false}") private boolean linksChoice;
   boolean linksEnabled() { return linksChoice && columnAccess; }
@@ -207,12 +207,15 @@ public class RowCsvPractice {
           ) w on true
           left join ouf_onboarding.approval_challenge q on q.challenge_id=w.challenge_id
           where p.practice_id=:p and p.tenant_id=:t and (v.state='DRAFT' or (v.state in ('ACTIVE','REVOKED') and t.phase='APPROVED'))
-            and p.policy_hash=case when p.codelist_selection is not null then
+            and p.policy_hash=case when p.codelist_selection::jsonb#>>'{extensions,0}'='ouf.codelist.v3' then
+              case when rp.practice_id is null then :third else :thirdTyped end
+              when p.codelist_selection is not null then
               case when rp.practice_id is null then :joint else :jointTyped end
               when rp.practice_id is null then :policy else :typed end
         """+(lock?" for update of v for share of s,a":""))
         .param("p",practice).param("t",tenant).param("policy",policyDigest()).param("typed",practicePolicy(true))
-        .param("joint",jointPolicy(false)).param("jointTyped",jointPolicy(true)).query((r,i)->new Head(practice,tenant,
+        .param("third",jointPolicy(false,CodelistProfiles.V3)).param("thirdTyped",jointPolicy(true,CodelistProfiles.V3))
+        .param("joint",jointPolicy(false,CodelistProfiles.V2)).param("jointTyped",jointPolicy(true,CodelistProfiles.V2)).query((r,i)->new Head(practice,tenant,
             r.getString("issuer"),r.getString("subject_id"),r.getObject("asset_id",UUID.class),r.getString("staging_ref"),
             document(r.getString("source_document")),document(r.getString("document")),document(r.getString("active_selection")),r.getInt("version"),
             Phase.valueOf(r.getString("phase")),r.getInt("revision"),r.getString("batch_id"),r.getObject("analysis_id",UUID.class),
@@ -222,8 +225,8 @@ public class RowCsvPractice {
             r.getBoolean("expired"),r.getString("correction"),r.getBoolean("column_access_enabled"),
             document(r.getString("personal_warnings")),document(r.getString("csv_term_wait")),restore(r),r.getObject("reader_revision",Integer.class))).optional().orElseThrow(RowModelArchive::stale);
     if (h.selection()!=null || CodelistProfiles.joint(h.pin())) {
-      require((h.phase()==Phase.APPROVED || semantic.jointEnabled()) && h.selection()!=null,"CODELIST_VERSION_UNSUPPORTED");
-      CodelistProfiles.requireVersion(h.selection(),CodelistProfiles.V2);
+      require((h.phase()==Phase.APPROVED || CodelistProfiles.enabled(semantic,h.selection())) && h.selection()!=null,"CODELIST_VERSION_UNSUPPORTED");
+      CodelistProfiles.requireVersion(h.selection(),CodelistProfiles.version(h.selection()));
       if (h.pin()!=null) {
         h.selection().fields().forEachRemaining(e->require(e.getValue().equals(h.pin().get(e.getKey())),"CODELIST_PIN"));
         require(Objects.equals(h.selection().get("confirmedDateField"),h.pin().get("confirmedDateField")),"CODELIST_PIN");
@@ -302,11 +305,11 @@ public class RowCsvPractice {
   }
 
   private boolean codes(Head h) {
-    return h.selection()==null?semantic.codesEnabled():semantic.jointEnabled();
+    return h.selection()==null?semantic.codesEnabled():CodelistProfiles.enabled(semantic,h.selection());
   }
 
   private RowSemantic.Release catalog(Head h) {
-    if (h.selection()!=null) return semantic.jointCatalog(h.tenant(),h.proofs()!=null,false);
+    if (h.selection()!=null) return CodelistProfiles.catalog(semantic,h.selection(),h.tenant(),h.proofs()!=null,false);
     return h.proofs()==null?semantic.catalog(h.tenant()):semantic.readerCatalog(h.tenant(),false);
   }
 
@@ -343,7 +346,7 @@ public class RowCsvPractice {
     delegated(p);
     authorize(p,CREATE,null,"COMMAND");
     boolean typed=args.has("readerProofsContract");
-    var selection=args.has("extensions")?CodelistCsvV2.selection(args,semantic.jointEnabled()):null;
+    var selection=args.has("extensions")?CodelistCsvV2.selection(args,CodelistProfiles.enabled(semantic,args)):null;
     int width=args.size()-(selection==null?0:selection.size());
     require(RowV2.is(args) && (typed || width==4),"ROW_ARGUMENTS");
     if (typed) require(args.has("assetId") && args.has("commandKey") && args.has("unitProfileRef"),"ROW_ARGUMENTS");
@@ -363,7 +366,7 @@ public class RowCsvPractice {
     String digest=hash(args),tenant=p.tenantId(),subject=p.subjectId();
     var prior=replay(p,key,digest);
     if (prior!=null) return finishOpening(p,prior);
-    String policyHash=selection==null?practicePolicy(typed):jointPolicy(typed);
+    String policyHash=selection==null?practicePolicy(typed):jointPolicy(typed,CodelistProfiles.selected(selection));
     files.resolve(asset,null,null,ref,tenant,subject);
     files.requireTenantOwner(asset,tenant,subject);
     var file=files.asset(asset);
@@ -922,6 +925,7 @@ public class RowCsvPractice {
           codes(h) && !withdraw?hash(args.required("basis")):null,withdraw?null:saved);
       if (!receipts.isEmpty()) CodelistReview.saveCsv(db,basis,receipts,h.version()+1,h.pin());
       advance(current.id(),current,Phase.VERIFYING,null,withdraw);
+      if (!withdraw && CodelistProfiles.third(h.selection())) return recovery.enqueueThird(h.tenant(),h.id(),h.revision()+1);
       return recovery.enqueue(h.tenant(),h.id(),h.revision()+1);
     });
     return assess(caller,pending);
@@ -1084,7 +1088,7 @@ public class RowCsvPractice {
       }
       mandate(h,h.batch());
       long epoch=catalogEpoch(h.tenant(),false);
-      var release=h.selection()!=null?semantic.jointCatalog(h.tenant(),h.proofs()!=null,true)
+      var release=h.selection()!=null?CodelistProfiles.catalog(semantic,h.selection(),h.tenant(),h.proofs()!=null,true)
           :h.proofs()==null?semantic.catalog(h.tenant()):semantic.readerCatalog(h.tenant(),true);
       catalog=false;
       if (!release.matches(h.pin())) throw new CatalogChanged(release,epoch);
@@ -1288,10 +1292,10 @@ public class RowCsvPractice {
           select practice_id from ouf_onboarding.csv_practice p join ouf_onboarding.onboarding_version v
             on v.onboarding_version_id=p.practice_id join ouf_onboarding.source s on s.source_id=p.source_id
           where p.tenant_id=:t and v.state='DRAFT' and s.status<>'DISABLED'
-            and (:joint or p.codelist_selection is null or exists(select from ouf_onboarding.csv_codelist_revocation where practice_id=p.practice_id))
+            and ((case when p.codelist_selection::jsonb#>>'{extensions,0}'='ouf.codelist.v3' then :third else :joint end) or p.codelist_selection is null or exists(select from ouf_onboarding.csv_codelist_revocation where practice_id=p.practice_id))
             and (:typed or not exists(select from ouf_onboarding.csv_reader_proofs rp where rp.practice_id=p.practice_id))
             and (cast(:cursor as uuid) is null or practice_id>:cursor) order by practice_id limit 100
-          """).param("typed",typedEnabled()).param("joint",semantic.jointEnabled()).param("t",actor.tenantId()).param("cursor",cursor,java.sql.Types.OTHER).query(UUID.class).list();
+          """).param("typed",typedEnabled()).param("joint",semantic.jointEnabled()).param("third",semantic.thirdEnabled()).param("t",actor.tenantId()).param("cursor",cursor,java.sql.Types.OTHER).query(UUID.class).list();
       for (UUID id:page) {
         cursor=id;
         var h=head(actor.tenantId(),id,false);
@@ -1779,7 +1783,8 @@ public class RowCsvPractice {
           .update()!=1) throw SourceApiConversation.conflict("IDEMPOTENCY_KEY_REUSE");
       if (!changed) return accessResponse(h);
       advance(id,h,Phase.VERIFYING,null,repin);
-      recovery.queueAssessment(h.tenant(),id,revision);
+      if (CodelistProfiles.third(h.selection())) recovery.queueThird(h.tenant(),id,revision);
+      else recovery.queueAssessment(h.tenant(),id,revision);
       return accessResponse(head(h.tenant(),id,false));
     });
   }

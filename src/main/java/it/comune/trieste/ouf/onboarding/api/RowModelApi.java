@@ -427,7 +427,7 @@ public class RowModelApi {
     var abstention=RowModelService.abstention(e);
     if (abstention.isPresent())
       return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())
-          .body(Map.of("code","CODELIST_ABSTAIN",preliminary==null && !"ouf.codelist.summary.v2".equals(abstention.get().path("contract").asText())?"codelists":"codelistSummaries",List.of(abstention.get()),"next",
+          .body(Map.of("code","CODELIST_ABSTAIN",preliminary==null && !java.util.Set.of("ouf.codelist.summary.v2","ouf.codelist.summary.v3").contains(abstention.get().path("contract").asText())?"codelists":"codelistSummaries",List.of(abstention.get()),"next",
               SourceApiNext.blocked("CODELIST_ABSTAIN","AGENT",List.of(),"Rivedi la proposta e richiedi una nuova verifica.")));
     if ("CODELIST_REVERIFY_REQUIRED".equals(code))
       return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())

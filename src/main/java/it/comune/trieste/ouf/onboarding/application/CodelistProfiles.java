@@ -7,6 +7,16 @@ import java.util.List;
 /** A selected profile is a pin, never a list of fallback choices. */
 final class CodelistProfiles {
   static final String V2="ouf.codelist.v2";
+  static final String V3="ouf.codelist.v3";
+  static boolean jointProfile(String profile) { return V2.equals(profile) || V3.equals(profile); }
+  static boolean third(JsonNode message) { return message!=null && V3.equals(message.at("/extensions/0").textValue()); }
+  static String version(JsonNode message) { return third(message)?V3:V2; }
+  static boolean enabled(RowSemantic service,JsonNode pin) {
+    return third(pin)?service.thirdEnabled():service.jointEnabled();
+  }
+  static RowSemantic.Release catalog(RowSemantic service,JsonNode selection,String tenant,boolean typed,boolean queued) {
+    return third(selection)?service.thirdCatalog(tenant,typed,queued):service.jointCatalog(tenant,typed,queued);
+  }
   enum Stage { PIN, VERIFY, CHECK, INSTALL, GRANT }
 
   static void requireVersion(JsonNode message,String selected) {
@@ -19,15 +29,19 @@ final class CodelistProfiles {
   }
 
   static void negotiate(Stage stage,JsonNode message,String pinned,boolean supportsV2) {
-    require(CodelistPractice.PROFILE.equals(pinned) || (supportsV2 && V2.equals(pinned)),
+    negotiate(stage,message,pinned,supportsV2,false);
+  }
+
+  static void negotiate(Stage stage,JsonNode message,String pinned,boolean supportsV2,boolean supportsV3) {
+    require(CodelistPractice.PROFILE.equals(pinned) || (supportsV2 && V2.equals(pinned)) || (supportsV3 && V3.equals(pinned)),
         "CODELIST_VERSION_UNSUPPORTED");
     requireVersion(message,pinned);
-    RowSchema.CodesV2.V2.part("negotiation",message);
+    (V3.equals(pinned)?RowSchema.CodesV3.V3:RowSchema.CodesV2.V2).part("negotiation",message);
     require(stage.name().equals(message.path("stage").asText()),"CODELIST_STAGE_MISMATCH");
   }
 
   static boolean joint(JsonNode message) {
-    return message!=null && V2.equals(message.at("/extensions/0").textValue());
+    return message!=null && jointProfile(message.at("/extensions/0").textValue());
   }
 
   static String profile(JsonNode model) {
@@ -35,7 +49,8 @@ final class CodelistProfiles {
     String result=null;
     for (var leaf:model.has("include")?model.path("include"):model.at("/plan/leaves")) {
       if (!CodelistPractice.verified(leaf)) continue;
-      String next=CodelistCsvV2.PUBLISHED.equals(leaf.at("/codelist/contract").asText())?V2:CodelistPractice.PROFILE;
+      String next=CodelistCsvV2.PUBLISHED3.equals(leaf.at("/codelist/contract").asText())?V3:
+          CodelistCsvV2.PUBLISHED.equals(leaf.at("/codelist/contract").asText())?V2:CodelistPractice.PROFILE;
       require(result==null || next.equals(result),"CODELIST_VERSION_UNSUPPORTED");
       result=next;
     }
@@ -58,7 +73,7 @@ final class CodelistProfiles {
 
   static String selected(JsonNode message) {
     if (!message.has("extensions")) return null;
-    String profile=joint(message)?V2:CodelistPractice.PROFILE;
+    String profile=joint(message)?version(message):CodelistPractice.PROFILE;
     requireVersion(message,profile);
     return profile;
   }
@@ -69,7 +84,7 @@ final class CodelistProfiles {
     String profile=profile(mapping);
     require(java.util.Objects.equals(profile,profile(model)),"CODELIST_VERSION_UNSUPPORTED");
     for (String part:List.of("publication","evidence")) expect(candidate.path(part),profile);
-    if (V2.equals(profile)) {
+    if (jointProfile(profile)) {
       var unsigned=mapping.<com.fasterxml.jackson.databind.node.ObjectNode>deepCopy();
       var digest=unsigned.remove("bundleHash");
       require(digest!=null && hash(unsigned).equals(digest.textValue()) && digest.equals(candidate.at("/evidence/bundleHash"))
@@ -97,7 +112,7 @@ final class CodelistProfiles {
       var proofs=candidate.at("/evidence/attestations");
       if (profile!=null) require(proofs.isArray() && proofs.size()==2,"ROW_COMPATIBILITY");
       for (var proof:proofs) expect(proof,profile);
-      if (V2.equals(profile)) RowGateway.verify(proofs,mapping);
+      if (jointProfile(profile)) RowGateway.verify(proofs,mapping);
     }
   }
 }

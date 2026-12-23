@@ -339,7 +339,7 @@ final class RowCsvExecution {
     var rows=db.sql("""
         with pending as (
           select x.practice_id from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
-          where p.tenant_id=:t and (:joint or x.phase not in (:renewable) or p.codelist_selection is null
+          where p.tenant_id=:t and ((case when p.codelist_selection::jsonb#>>'{extensions,0}'='ouf.codelist.v3' then :third else :joint end) or x.phase not in (:renewable) or p.codelist_selection is null
               or exists(select from ouf_onboarding.csv_codelist_revocation where practice_id=p.practice_id)) and (:typed or not exists
               (select from ouf_onboarding.csv_reader_proofs rp where rp.practice_id=p.practice_id))
             and incident is null and (phase in (:workers) or phase in ('INSTALLED','EXECUTING') and
@@ -358,7 +358,7 @@ final class RowCsvExecution {
           lease_until=clock_timestamp()+interval '90 seconds'
         from pending k,ouf_onboarding.csv_practice p where k.practice_id=x.practice_id and p.practice_id=k.practice_id
         returning x.*,p.source_id,p.staging_ref,p.tenant_id
-        """).param("t",tenant).param("typed",practice!=null && practice.typedEnabled()).param("joint",jointEnabled)
+        """).param("t",tenant).param("typed",practice!=null && practice.typedEnabled()).param("joint",jointEnabled).param("third",thirdEnabled)
         .param("renewable",RENEWABLE).param("workers",RowCsvFlow.workers()).query().listOfRows();
     if(rows.isEmpty()) return;
     var r=rows.getFirst();
@@ -515,10 +515,12 @@ final class RowCsvExecution {
   }
 
   @Value("${ouf.onboarding.row-model.codelist-v2-enabled:false}") private boolean jointEnabled;
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.codelist-v3-enabled:false}")
+  private boolean thirdEnabled;
 
   private void enabled(JsonNode model) {
     var profile=CodelistProfiles.profile(model);
-    require(profile==null || (CodelistProfiles.V2.equals(profile)?jointEnabled:codesEnabled),"ROW_COMPATIBILITY");
+    require(profile==null || (CodelistProfiles.V3.equals(profile)?thirdEnabled:CodelistProfiles.V2.equals(profile)?jointEnabled:codesEnabled),"ROW_COMPATIBILITY");
   }
 
   private void verifyPreflight(ObjectNode candidate,ObjectNode facts) {
@@ -779,7 +781,7 @@ final class RowCsvExecution {
       if (pin.has("typedColumns"))
         RowRetry.same(practice.typedEnabled() && RowCsvReaderBinding.present(model),"CSV_INCOMPATIBLE");
       var terms=doc(row,"term_configuration");
-      var release=CodelistProfiles.joint(pin)?semantic.jointCatalog(tenant,pin.has("typedColumns"),false)
+      var release=CodelistProfiles.joint(pin)?CodelistProfiles.catalog(semantic,pin,tenant,pin.has("typedColumns"),false)
           :pin.has("typedColumns")?semantic.readerCatalog(tenant,false):semantic.catalog(tenant);
       RowRetry.same(release.matches(pin),"VOCABULARY");
       RowRetry.same(tenant.equals(text(model,"tenant"))
@@ -828,7 +830,7 @@ final class RowCsvExecution {
     }
     ObjectNode candidate=doc(w.row,"candidate");
     var p=doc(w.row,"facts");
-    if (CodelistProfiles.joint(p) || CodelistProfiles.V2.equals(CodelistProfiles.profile(candidate.get("mapping"))))
+    if (CodelistProfiles.joint(p) || CodelistProfiles.jointProfile(CodelistProfiles.profile(candidate.get("mapping"))))
       verifyPreflight(candidate,p);
     if (RENEWABLE.contains(w.phase))
       enabled(candidate.get("mapping"));

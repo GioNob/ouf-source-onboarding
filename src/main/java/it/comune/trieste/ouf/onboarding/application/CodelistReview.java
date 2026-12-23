@@ -16,7 +16,7 @@ final class CodelistReview {
   static void saveCsv(JdbcClient db,JsonNode model,JsonNode receipts,int version,JsonNode pin) {
     String profile=CodelistProfiles.profile(model);
     CodelistProfiles.expect(pin,profile);
-    if (CodelistProfiles.V2.equals(profile)) for (var receipt:receipts) {
+    if (CodelistProfiles.jointProfile(profile)) for (var receipt:receipts) {
       for (String key:List.of("tenant","sourceId","practiceRef","profileHash","generation","sourceCurrent","observedDate"))
         require(pin.required(key).equals(receipt.get(key)),"CODELIST_PIN");
       require(pin.required("version").equals(receipt.get("pinVersion"))
@@ -29,7 +29,8 @@ final class CodelistReview {
     var leaves=RowModel.index(model.at("/plan/leaves"),"field");
     for (var r:receipts) {
       var candidate=leaves.get(r.required("field").asText()).required("codelist");
-      if (CodelistProfiles.V2.equals(profile)) {
+      if (CodelistProfiles.jointProfile(profile)) {
+        require(CodelistCsvV2.third(r)==CodelistProfiles.V3.equals(profile),"CODELIST_PIN");
         CodelistCsvV2.summary(r);
         RowSchema.CodesV2.MODEL.descriptor(candidate);
         require(r.required("evidenceRef").equals(candidate.get("evidenceRef")),"CODELIST_PIN");

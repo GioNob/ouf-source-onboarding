@@ -72,7 +72,7 @@ final class CodelistEvidence {
       page.put("pageHash",pageHash);
       var ack=semantic.codelistCsv(tenant,page,authority);
       if (joint) authority.run();
-      CodelistProfiles.requireVersion(ack,joint?CodelistProfiles.V2:CodelistPractice.PROFILE);
+      CodelistProfiles.requireVersion(ack,joint?CodelistProfiles.version(request):CodelistPractice.PROFILE);
       require(ack.size()==3,"CODELIST_PAGE");
       int next=start+slice.size();
       require(pageHash.equals(ack.path("pageHash").textValue()) && ack.path("nextOffset").isInt()
@@ -82,7 +82,7 @@ final class CodelistEvidence {
   }
 
   static ObjectNode summary(JsonNode receipt) {
-    if ("ouf.codelist.receipt.v2".equals(receipt.path("contract").textValue())) return CodelistCsvV2.summary(receipt);
+    if ("ouf.codelist.receipt.v3".equals(receipt.path("contract").textValue()) || "ouf.codelist.receipt.v2".equals(receipt.path("contract").textValue())) return CodelistCsvV2.summary(receipt);
     RowSchema.Codes.RECEIPT.verify(receipt);
     var out=JSON.createObjectNode().put("contract","ouf.codelist.summary.v1");
     for (String k:List.of("field","status","distinct","rows")) out.set(k,receipt.required(k));

@@ -54,6 +54,10 @@
     <resources>
       <resource><directory>src/main/resources</directory></resource>
       <resource>
+        <directory>contracts/ouf.codelist.v3</directory><targetPath>contracts</targetPath>
+        <includes><include>*.schema.json</include><include>g14.txt</include></includes>
+      </resource>
+      <resource>
         <directory>contracts/ouf.codelist.v2</directory><targetPath>contracts</targetPath>
         <includes><include>*.schema.json</include></includes>
       </resource>

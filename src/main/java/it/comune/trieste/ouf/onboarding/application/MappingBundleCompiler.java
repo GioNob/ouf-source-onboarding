@@ -57,7 +57,7 @@ final class MappingBundleCompiler {
         var c=(ObjectNode)copy.required("codelist");
         c.remove("evidenceRef");
         c.set("approval",approval(result.required("approval")));
-        if (CodelistCsvV2.PUBLISHED.equals(c.path("contract").asText())) {
+        if (CodelistCsvV2.published(c.path("contract").asText())) {
           require("CSV".equals(source.path("mode").asText()) && p.generation.equals(c.at("/rule/generation").asText()),"CODELIST_PIN");
           RowSchema.CodesV2.BUNDLE.descriptor(c);
         } else RowSchema.Codes.RULE.verify(c);

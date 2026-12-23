@@ -19,6 +19,10 @@ final class RowSchema {
     static final RowSchema BUNDLE=new RowSchema("ouf.mapping-bundle.v1.csv-key-128");
   }
 
+  static final class CodesV3 {
+    static final RowSchema V3=new RowSchema("ouf.codelist.v3");
+  }
+
   static final class CodesV2 {
     static final RowSchema V2=new RowSchema("ouf.codelist.v2");
     static final RowSchema MODEL=new RowSchema(Codes.MODEL);
@@ -73,13 +77,13 @@ final class RowSchema {
     JsonNode base=RowCsvLinks.mappingChoice(mapping)
         ? ((com.fasterxml.jackson.databind.node.ObjectNode)mapping).deepCopy().without(RowCsvLinks.FIELD)
         : mapping;
-    if (CodelistPractice.present(base)) (CodelistProfiles.V2.equals(CodelistProfiles.profile(base))?CodesV2.BUNDLE:Codes.BUNDLE).verify(base);
+    if (CodelistPractice.present(base)) (CodelistProfiles.jointProfile(CodelistProfiles.profile(base))?CodesV2.BUNDLE:Codes.BUNDLE).verify(base);
     else if (enabled) local(()->Local.BUNDLE.verify(base));
     else BUNDLE.verify(base);
   }
 
   private static RowSchema modelSchema(JsonNode model) {
-    return CodelistProfiles.V2.equals(CodelistProfiles.profile(model))?CodesV2.MODEL:Codes.MODEL;
+    return CodelistProfiles.jointProfile(CodelistProfiles.profile(model))?CodesV2.MODEL:Codes.MODEL;
   }
 
   // Reuse the closed outer grammar. Only the codelist slot changes schema root.
@@ -88,6 +92,11 @@ final class RowSchema {
   private RowSchema(RowSchema envelope) { root=envelope.root; joint=true; }
 
   void proposal(JsonNode proposal) {
+    if (this!=CodesV2.V2) {
+      part("proposal",proposal);
+      RowJson.require(proposal.get("field").equals(proposal.at("/fields/0/field")),"INPUT_DEPENDENCY");
+      return;
+    }
     RowJson.require(proposal.isObject() && proposal.size()==7 &&
         CodelistCsvV2.PROPOSAL.equals(proposal.path("contract").textValue()),"CODELIST_PIN");
     for (String key:List.of("field","target","validity","labelPolicy")) part(key,proposal.required(key));
@@ -107,7 +116,7 @@ final class RowSchema {
     if (!value.isObject() || !value.has(extra)) throw new Violation("$.codelist","required");
     var published=value.<com.fasterxml.jackson.databind.node.ObjectNode>deepCopy();
     check(root.requiredAt("/$defs/codelist/oneOf/1/properties/"+extra),published.remove(extra),"$.codelist."+extra);
-    CodesV2.V2.part("published",published);
+    CodelistCsvV2.schema(published).part("published",published);
     return published;
   }
   private static final Map<String,Pattern> PATTERNS = new java.util.concurrent.ConcurrentHashMap<>();

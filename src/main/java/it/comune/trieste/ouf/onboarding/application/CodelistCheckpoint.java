@@ -38,7 +38,7 @@ final class CodelistCheckpoint {
 
   static String attestation(JsonNode proposal,String digest) {
     var binding=JSON.createObjectNode().put("evidenceHash",digest);
-    if (CodelistCsvV2.PROPOSAL.equals(proposal.path("contract").asText())) {
+    if (CodelistCsvV2.proposalContract(proposal)) {
       binding.set("proposal",proposal);
       return hash(binding);
     }

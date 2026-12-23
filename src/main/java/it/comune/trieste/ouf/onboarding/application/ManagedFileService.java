@@ -443,7 +443,7 @@ public class ManagedFileService {
     return previewProfile(assetId,profileId,tenant,subject,null);
   }
 
-  @org.springframework.beans.factory.annotation.Value("#{${ouf.onboarding.row-model.codelist-v1-enabled:false} || ${ouf.onboarding.row-model.codelist-v2-enabled:false}}")
+  @org.springframework.beans.factory.annotation.Value("#{${ouf.onboarding.row-model.codelist-v1-enabled:false} || ${ouf.onboarding.row-model.codelist-v2-enabled:false} || ${ouf.onboarding.row-model.codelist-v3-enabled:false}}")
   private boolean codelistEnabled;
 
   public boolean codelistEnabled() { return codelistEnabled; }

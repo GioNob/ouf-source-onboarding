@@ -6,4 +6,6 @@ contracts/ouf.csv-reader-proofs.v1/** text eol=lf
 contracts/ouf.codelist-exchange.v1/** text eol=lf
 contracts/ouf.codelist.v1/** text eol=lf
 contracts/ouf.codelist.v2/** text eol=lf
+contracts/ouf.codelist.v3/** text eol=lf
+src/main/java/ouf/codelist/v3/*.java text eol=lf
 src/main/resources/contracts/*codelist*.json text eol=lf

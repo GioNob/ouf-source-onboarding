@@ -64,7 +64,8 @@ class SourceApiRecoveryTest {
     });
     verify(db).sql(argThat(sql->sql.contains("generation=generation+1") && sql.contains("paused=false")
         && sql.contains("generation=:g") && sql.contains("fence=:f") && sql.contains("retry_at>clock_timestamp()")));
-    verify(db).sql(argThat(sql->sql.contains("interval '1 hour'") && !sql.contains("15 minutes")));
+    verify(db).sql(argThat(sql->sql.contains("next_probe_at=statement_timestamp()+make_interval(secs=>:cadence)")));
+    verify(statement).param("cadence",3600);
     verify(statement).update();
   }
 

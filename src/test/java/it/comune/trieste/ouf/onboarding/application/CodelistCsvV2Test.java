@@ -260,7 +260,10 @@ class CodelistCsvV2Test {
     assertThrows(IllegalArgumentException.class,()->RowCsvGrant.installedQuery(facts,proofs));
   }
 
-  @Test void frozenFileThroughSemanticPublicationInstallationAndGrant() throws Exception {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void frozenFileThroughSemanticPublicationInstallationAndGrant(boolean third) throws Exception {
+    var profile=third?CodelistProfiles.V3:CodelistProfiles.V2;
     var fixture=new RowCsvSemanticFixture();
     var basis=fixture.real;
     var source=basis.get("source");
@@ -273,7 +276,7 @@ class CodelistCsvV2Test {
     basis.set("source",frozen);
     ((ObjectNode)basis.at("/evidence/0")).set("detail",frozen.at("/observed/fileHash"));
     var leaf=(ObjectNode)basis.at("/plan/leaves/1");
-    var v=vector("11-observed");
+    var v=third?parse(Files.readAllBytes(Path.of("contracts/ouf.codelist.v3/vectors/11-observed.json"))):vector("11-observed");
     var published=v.withObject("/published");
     var rule=published.withObject("/rule");
     for (String key:List.of("propertyIri","node")) rule.withObject("/target").set(key,leaf.at("/target/"+key));
@@ -284,7 +287,7 @@ class CodelistCsvV2Test {
     published.put("ruleHash",hash(rule));
     var pin=JSON.createObjectNode().put("sourceCurrent",true).put("version",1)
         .put("practiceRef",UUID.randomUUID().toString()).put("profileHash",hash(frozen));
-    pin.putArray("extensions").add(CodelistProfiles.V2);
+    pin.putArray("extensions").add(profile);
     pin.set("observedDate",rule.at("/validity/observedDate"));
     pin.set("sourceId",source.get("sourceId"));
     pin.set("generation",rule.get("generation"));
@@ -292,6 +295,7 @@ class CodelistCsvV2Test {
     leaf.remove("valueMapRef");
     leaf.set("dependsOn",rule.get("dependsOn"));
     var original=proposal(rule);
+    if (third) original.put("contract",CodelistCsvV2.PROPOSAL3);
     original.withObject("/target").put("schemeIri","urn:fixture:proposed");
     original.withArray("fields").addObject().put("field",names.get(2)).putArray("placeholders").add("-");
     original.withArray("ignoreEmpty").add(names.get(2));
@@ -299,24 +303,24 @@ class CodelistCsvV2Test {
     var saved=CodelistCsvV2.proposals(basis);
     ((ObjectNode)basis.get("plan")).putArray("valueMaps");
     var semantic=mock(RowSemantic.class);
-    when(semantic.jointEnabled()).thenReturn(true);
+    when(third?semantic.thirdEnabled():semantic.jointEnabled()).thenReturn(true);
     when(semantic.checkpoint(any(),any(),eq(false),any())).thenReturn(mock(CodelistCheckpoint.class));
     when(semantic.codelistCsv(anyString(),any(),any())).thenAnswer(call->{
       ObjectNode request=call.getArgument(1);
-      CodelistProfiles.requireVersion(request,CodelistProfiles.V2);
+      CodelistProfiles.requireVersion(request,profile);
       assertEquals(7,request.size());
-      assertEquals("ouf.codelist.v2",request.path("contract").asText());
+      assertEquals(profile,request.path("contract").asText());
       assertEquals(original,request.required("proposal"));
       for (String k:List.of("profileId","profileVersion")) assertEquals(frozen.at("/unitProfileRef/"+k),request.required(k));
       assertEquals(source.get("sourceId"),request.required("sourceId"));
       var e=request.required("evidence");
-      RowSchema.CodesV2.V2.part("evidence",e);
+      CodelistCsvV2.schema(original).part("evidence",e);
       assertEquals(2,e.get("observations").size());
       var receipt=v.withObject("/receipt");
       receipt.setAll((ObjectNode)e.get("context"));
       receipt.set("field",leaf.get("field"));
       receipt.put("evidenceHash",hash(e)).put("ruleHash",hash(rule));
-      for (String k:List.of("rows","distinct")) receipt.withObject("/"+k).put("matched",2).put("total",2);
+      for (String k:List.of("rows","distinct")) receipt.withObject("/"+k).put(third?"positive":"matched",2).put("total",2);
       published.withObject("/verification").put("receiptHash",hash(receipt));
       var reply=JSON.createObjectNode();
       reply.set("extensions",request.get("extensions"));
@@ -344,12 +348,12 @@ class CodelistCsvV2Test {
     assertEquals(0,mockingDetails(semantic).getInvocations().stream()
         .filter(call->call.getMethod().getName().equals("codelistCsv")).count());
     var abstain=mock(RowSemantic.class);
-    when(abstain.jointEnabled()).thenReturn(true);
+    when(third?abstain.thirdEnabled():abstain.jointEnabled()).thenReturn(true);
     var checkpoint=mock(CodelistCheckpoint.class);
     when(abstain.checkpoint(any(),any(),eq(false),any())).thenReturn(checkpoint);
     var noRule=JSON.createObjectNode();
-    noRule.putArray("extensions").add("ouf.codelist.v2");
-    var summary=noRule.putObject("summary").put("contract","ouf.codelist.summary.v2").put("status","ABSTAINED")
+    noRule.putArray("extensions").add(profile);
+    var summary=noRule.putObject("summary").put("contract",third?"ouf.codelist.summary.v3":"ouf.codelist.summary.v2").put("status","ABSTAINED")
         .put("reason","AMBIGUOUS_SCHEME").put("field",leaf.get("field").asText());
     when(abstain.codelistCsv(anyString(),any(),any())).thenReturn(noRule);
     var refusal=assertThrows(CodelistPractice.Abstention.class,
@@ -389,7 +393,7 @@ class CodelistCsvV2Test {
     org.springframework.test.util.ReflectionTestUtils.invokeMethod(worker,"verifyPreflight",check,facts);
     var ack=JSON.createObjectNode().put("preflightHash",hash(facts));
     RowControlGateway.preflightAck(facts,ack);
-    ack.putArray("extensions").add(CodelistProfiles.V2);
+    ack.putArray("extensions").add(profile);
     assertThrows(IllegalArgumentException.class,()->RowControlGateway.preflightAck(facts,ack));
     var archive=check.deepCopy();
     var proofs=archive.withObject("/evidence").putArray("attestations");
@@ -402,7 +406,7 @@ class CodelistCsvV2Test {
     var install=RowLotCommands.install(UUID.randomUUID(),archive,check.get("asset"));
     assertFalse(install.has("extensions"));
     var query=RowCsvGrant.installedQuery(facts,proofs);
-    RowPeriodicGrant.verifyJob(query.deepCopy().put("state","INSTALLED"),facts,proofs.at("/1/attestationRef"),CodelistProfiles.V2);
+    RowPeriodicGrant.verifyJob(query.deepCopy().put("state","INSTALLED"),facts,proofs.at("/1/attestationRef"),profile);
     var request=JSON.createObjectNode().put("publicationId",UUID.randomUUID().toString());
     var lot=request.putObject("lot").put("partitionKey","part-0").put("sequenceNo",1).putNull("baseVisibleHash")
         .put("lotId",UUID.randomUUID().toString()).put("ingestionRunId",UUID.randomUUID().toString());
@@ -424,7 +428,7 @@ class CodelistCsvV2Test {
     var pair=RowCsvGrant.pair(facts,request,check,proofs,events,until,now);
     RowCsvGrant.verifyOriginal(pair,facts,request,check,events);
     for (var message:List.of(check.get("publication"),check.get("evidence"),facts,query,pair.get("grant")))
-      CodelistProfiles.requireVersion(message,CodelistProfiles.V2);
+      CodelistProfiles.requireVersion(message,profile);
     pair.withObject("/grant").putArray("extensions").add(CodelistPractice.PROFILE);
     assertThrows(IllegalArgumentException.class,()->RowCsvGrant.verifyOriginal(pair,facts,request,check,events));
     ((ObjectNode)proofs.get(0)).remove("extensions");
@@ -461,10 +465,14 @@ class CodelistCsvV2Test {
     verify(stmt,never()).update();
   }
 
-  @Test void noSamplingAtDistinctLimitAndVersionedAckOnResume() throws Exception {
-    var v=vector("11-observed");
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void noSamplingAtDistinctLimitAndVersionedAckOnResume(boolean third) throws Exception {
+    var profile=third?CodelistProfiles.V3:CodelistProfiles.V2;
+    var v=third?parse(Files.readAllBytes(Path.of("contracts/ouf.codelist.v3/vectors/11-observed.json"))):vector("11-observed");
     var rule=v.at("/published/rule");
     var p=proposal(rule);
+    if (third) p.put("contract",CodelistCsvV2.PROPOSAL3);
     var context=v.withObject("/evidence/context");
     var columns=JSON.createObjectNode();
     var values=columns.putArray(rule.get("field").asText());
@@ -473,11 +481,11 @@ class CodelistCsvV2Test {
     assertEquals("DISTINCT_LIMIT",rejected.summary.path("reason").textValue());
     values.remove(8192);
     var e=CodelistCsvV2.collect(context,p,columns,8192);
-    var request=JSON.createObjectNode().put("contract",CodelistProfiles.V2)
+    var request=JSON.createObjectNode().put("contract",profile)
         .put("profileId",UUID.randomUUID().toString()).put("profileVersion",1);
     request.set("sourceId",context.required("sourceId"));
     request.set("proposal",p);
-    request.putArray("extensions").add(CodelistProfiles.V2);
+    request.putArray("extensions").add(profile);
     var last=request.deepCopy().put("observationCount",8192).put("evidenceHash",hash(e));
     last.set("context",context);
     var cp=mock(CodelistCheckpoint.class);
@@ -485,7 +493,7 @@ class CodelistCsvV2Test {
     var semantic=mock(RowSemantic.class);
     when(semantic.codelistCsv(anyString(),any(),any())).thenAnswer(call->{
       ObjectNode page=call.getArgument(1);
-      CodelistProfiles.requireVersion(page,CodelistProfiles.V2);
+      CodelistProfiles.requireVersion(page,profile);
       assertTrue(context.equals(page.get("context")));
       assertEquals(7680,page.get("offset").intValue());
       var expected=last.deepCopy().put("offset",7680);
@@ -508,9 +516,14 @@ class CodelistCsvV2Test {
     assertThrows(IllegalArgumentException.class,()->CodelistEvidence.transfer("test",request.deepCopy(),e,digest,paused,wrong,()->{}));
     assertTrue(mockingDetails(paused).getInvocations().stream()
         .noneMatch(call->call.getMethod().getName().equals("advance")));
+    var revoked=mock(CodelistCheckpoint.class);
+    when(revoked.offset()).thenReturn(7680);
+    assertThrows(SecurityException.class,()->CodelistEvidence.transfer("test",request.deepCopy(),e,digest,revoked,semantic,
+        ()->{throw new SecurityException();}));
+    verify(revoked,never()).advance(any(),anyString(),anyInt(),anyString());
     CodelistEvidence.transfer("test",request,e,digest,cp,semantic,()->{});
     verify(cp).advance(same(e),eq(digest),eq(8192),eq("VERIFYING"));
     assertTrue(last.equals(request));
-    CodelistProfiles.requireVersion(request,CodelistProfiles.V2);
+    CodelistProfiles.requireVersion(request,profile);
   }
 }

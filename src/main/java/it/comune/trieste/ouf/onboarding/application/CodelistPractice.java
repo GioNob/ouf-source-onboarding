@@ -16,7 +16,7 @@ final class CodelistPractice {
   static final String PROPOSAL="ouf.codelist.proposal.v1";
 
   static boolean verified(JsonNode leaf) {
-    if (CodelistCsvV2.PUBLISHED.equals(leaf.at("/codelist/contract").textValue())) {
+    if (CodelistCsvV2.published(leaf.at("/codelist/contract").textValue())) {
       CodelistCsvV2.identity(leaf.at("/codelist/rule"));
       return true;
     }
@@ -62,7 +62,7 @@ final class CodelistPractice {
   }
 
   static void binding(JsonNode leaf,JsonNode map,JsonNode publication) {
-    if (CodelistCsvV2.PUBLISHED.equals(leaf.at("/codelist/contract").textValue())) {
+    if (CodelistCsvV2.published(leaf.at("/codelist/contract").textValue())) {
       CodelistCsvV2.binding(leaf,map,publication);
       return;
     }
@@ -167,7 +167,7 @@ final class CodelistPractice {
     for (var item:basis.at("/plan/leaves")) if (verified(item)) {
       var leaf=(ObjectNode)item;
       var rule=leaf.at("/codelist/rule");
-      if (CodelistCsvV2.PUBLISHED.equals(leaf.at("/codelist/contract").textValue())) {
+      if (CodelistCsvV2.published(leaf.at("/codelist/contract").textValue())) {
         require(saved!=null,"CODELIST_PIN");
         var entry=saved.required(leaf.required("field").asText());
         var proposal=entry.required("proposal");

@@ -10,14 +10,28 @@ import java.nio.charset.StandardCharsets;
 /** CSV only. The pin owns the clock, Semantic owns index selection and resolution. */
 final class CodelistCsvV2 {
   static final String PROPOSAL="ouf.codelist.proposal.v2", PUBLISHED="ouf.codelist.rule.v2";
+  static final String PROPOSAL3="ouf.codelist.proposal.v3", PUBLISHED3="ouf.codelist.rule.v3";
+
+  static boolean third(JsonNode value) {
+    return value!=null && value.path("contract").asText().endsWith(".v3");
+  }
+  static boolean proposalContract(JsonNode value) {
+    return (third(value)?PROPOSAL3:PROPOSAL).equals(value.path("contract").textValue());
+  }
+  static boolean published(String contract) { return PUBLISHED.equals(contract) || PUBLISHED3.equals(contract); }
+  static RowSchema schema(JsonNode value) { return third(value)?RowSchema.CodesV3.V3:RowSchema.CodesV2.V2; }
+  private static String summaryContract(JsonNode value) {
+    return third(value)?"ouf.codelist.summary.v3":"ouf.codelist.summary.v2";
+  }
   private static final int MAX_ROWS=10000, MAX_DISTINCT=8192, MAX_EVIDENCE_BYTES=16*1024*1024;
 
   static ObjectNode selection(JsonNode args,boolean enabled) {
     require(enabled,"CODELIST_VERSION_UNSUPPORTED");
-    CodelistProfiles.requireVersion(args,V2);
+    var profile=CodelistProfiles.version(args);
+    CodelistProfiles.requireVersion(args,profile);
     require(args.path("sourceCurrent").isBoolean(),"CODELIST_DATE");
     var choice=JSON.createObjectNode().put("sourceCurrent",args.get("sourceCurrent").booleanValue());
-    choice.putArray("extensions").add(V2);
+    choice.putArray("extensions").add(profile);
     if (args.has("confirmedDateField")) {
       RowSchema.CodesV2.V2.part("field",args.get("confirmedDateField"));
       choice.set("confirmedDateField",args.get("confirmedDateField"));
@@ -42,7 +56,7 @@ final class CodelistCsvV2 {
   }
 
   static CodelistPractice.Abstention pending(JsonNode p,String reason) {
-    var summary=JSON.createObjectNode().put("contract","ouf.codelist.summary.v2")
+    var summary=JSON.createObjectNode().put("contract",summaryContract(p))
         .put("status","UNVERIFIED").put("reason",reason);
     if (p!=null && p.path("field").isTextual()) summary.set("field",p.get("field"));
     return new CodelistPractice.Abstention(summary);
@@ -65,7 +79,7 @@ final class CodelistCsvV2 {
   }
 
   private static Set<String> inputs(JsonNode p) {
-    RowSchema.CodesV2.V2.proposal(p);
+    schema(p).proposal(p);
     var names=new LinkedHashSet<>(RowModel.index(p.get("fields"),"field").keySet());
     var optional=RowModel.strings(p.get("ignoreEmpty"));
     require(names.containsAll(optional) && !optional.contains(p.get("field").asText()),"INPUT_DEPENDENCY");
@@ -88,6 +102,7 @@ final class CodelistCsvV2 {
   static void descendant(JsonNode p,JsonNode rule) {
     identity(rule);
     inputs(p);
+    require(third(p)==rule.has("engineHash"),"CODELIST_PIN");
     dependencies(rule);
     var target=p.required("target").<ObjectNode>deepCopy();
     target.set("schemeIri",rule.requiredAt("/target/schemeIri"));
@@ -152,17 +167,25 @@ final class CodelistCsvV2 {
       }
     }
     distinct.forEach((tuple,n)->observations.addObject().put("frequency",n).set("input",tuple));
-    RowSchema.CodesV2.V2.part("evidence",evidence);
+    schema(p).part("evidence",evidence);
     return evidence;
   }
 
   static ObjectNode summary(JsonNode receipt) {
-    RowSchema.CodesV2.V2.part("receipt",receipt);
-    var out=JSON.createObjectNode().put("contract","ouf.codelist.summary.v2");
+    schema(receipt).part("receipt",receipt);
+    var out=JSON.createObjectNode().put("contract",summaryContract(receipt));
     for (String key:List.of("field","status","rows","distinct")) out.set(key,receipt.required(key));
     var rows=receipt.get("rows");
     var distinct=receipt.get("distinct");
     for (var counts:List.of(rows,distinct)) {
+      if (third(receipt)) {
+        long positive=counts.required("positive").longValue();
+        long rest=counts.required("negative").longValue()+counts.required("doubt").longValue();
+        require(counts.required("total").longValue()==positive+rest+counts.required("missing").longValue()
+            && (positive==0?"INCOMPATIBLE":rest==0?"VERIFIED":"VERIFIED_PARTIAL").equals(receipt.get("status").asText()),
+            "CODELIST_COVERAGE");
+        continue;
+      }
       long matched=counts.get("matched").longValue(), unmatched=counts.get("unmatched").longValue();
       require(counts.get("total").longValue()==matched+unmatched+counts.get("missing").longValue()
           && counts.get("ambiguous").longValue()+counts.get("conflicting").longValue()+counts.get("outOfPeriod").longValue()<=unmatched
@@ -177,6 +200,8 @@ final class CodelistCsvV2 {
   }
 
   static void validate(JsonNode p,JsonNode evidence,JsonNode receipt,JsonNode published) {
+    require(proposalContract(p) && third(p)==third(receipt) && (published==null || third(p)==third(published)),
+        "CODELIST_VERSION_UNSUPPORTED");
     var counts=summary(receipt);
     require(hash(evidence).equals(receipt.get("evidenceHash").textValue())
         && receipt.get("field").equals(p.required("field")),"CODELIST_EVIDENCE");
@@ -190,7 +215,7 @@ final class CodelistCsvV2 {
       return;
     }
     require(published!=null,"CODELIST_PIN");
-    RowSchema.CodesV2.V2.part("published",published);
+    schema(p).part("published",published);
     var rule=published.get("rule");
     descendant(p,rule);
     require(hash(rule).equals(published.get("ruleHash").asText())
@@ -202,9 +227,9 @@ final class CodelistCsvV2 {
   }
 
   static void response(JsonNode proposal,JsonNode evidence,JsonNode reply) {
-    CodelistProfiles.requireVersion(reply,V2);
+    CodelistProfiles.requireVersion(reply,third(proposal)?CodelistProfiles.V3:V2);
     var message=reply.required("summary");
-    require("ouf.codelist.summary.v2".equals(message.path("contract").textValue())
+    require(summaryContract(proposal).equals(message.path("contract").textValue())
         && (!message.has("field") || proposal.get("field").equals(message.get("field"))),"CODELIST_ABSTENTION");
     var published=reply.get("published");
     var receipt=reply.get("receipt");
@@ -215,6 +240,7 @@ final class CodelistCsvV2 {
         require(receipt.get(key).equals(message.get(key)),"CODELIST_COVERAGE");
     }
     if (published!=null) {
+      if (third(proposal)) RowSchema.CodesV3.V3.part("summary",message);
       require(receipt!=null && receipt.get("status").equals(message.get("status")) && !message.has("reason"),"CODELIST_PIN");
       return;
     }
@@ -266,8 +292,9 @@ final class CodelistCsvV2 {
 
   static ArrayNode verify(ObjectNode basis,JsonNode pin,JsonNode columns,RowSemantic semantic,
                           Runnable authority,CodelistPractice.Readers readers) {
-    require(semantic.jointEnabled(),"CODELIST_VERSION_UNSUPPORTED");
-    CodelistProfiles.requireVersion(pin,V2);
+    require(CodelistProfiles.enabled(semantic,pin),"CODELIST_VERSION_UNSUPPORTED");
+    var profile=CodelistProfiles.version(pin);
+    CodelistProfiles.requireVersion(pin,profile);
     var source=basis.required("source");
     var practice=UUID.fromString(pin.required("practiceRef").asText());
     require("CSV".equals(source.path("mode").textValue()) && hash(source).equals(pin.path("profileHash").textValue())
@@ -278,7 +305,7 @@ final class CodelistCsvV2 {
     var known=RowModel.index(maps,"valueMapRef");
     // Reject a mixed revision before sending even its first column.
     for (var item:leaves.values()) if (item.has("codelist")) {
-      require(PROPOSAL.equals(item.at("/codelist/contract").textValue()),"CODELIST_VERSION_UNSUPPORTED");
+      require((CodelistProfiles.third(pin)?PROPOSAL3:PROPOSAL).equals(item.at("/codelist/contract").textValue()),"CODELIST_VERSION_UNSUPPORTED");
       identity(item.get("codelist"));
     }
     var receipts=JSON.createArrayNode();
@@ -299,14 +326,14 @@ final class CodelistCsvV2 {
       catch (CodelistPractice.Abstention failure) { throw pending(p,failure.summary.get("reason").asText()); }
       authority.run();
       var key=CodelistEvidence.context(basis,practice,pin.required("version").intValue(),pin.required("generation"),p.get("field").asText());
-      key.put("contract",V2).put("basis","CSV_FILE");
+      key.put("contract",profile).put("basis","CSV_FILE");
       for (String k:List.of("sourceCurrent","observedDate")) key.set(k,pin.required(k));
       var context=key.deepCopy().retain("tenant","sourceId","practiceRef","analysisId","revision","profileHash",
           "pinVersion","catalogHash","generation","basis","sourceCurrent","observedDate");
       context.put("evidenceRef","urn:ouf:csv:"+hash(JSON.createArrayNode().add(key).add(p)).substring(7));
       var evidence=collect(context,p,columns,source.at("/observed/rowCount").longValue());
-      var request=JSON.createObjectNode().put("contract",V2);
-      request.putArray("extensions").add(V2);
+      var request=JSON.createObjectNode().put("contract",profile);
+      request.putArray("extensions").add(profile);
       for (String k:List.of("profileId","profileVersion")) request.set(k,source.required("unitProfileRef").required(k));
       request.set("sourceId",source.get("sourceId"));
       request.set("proposal",p);

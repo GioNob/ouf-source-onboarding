@@ -222,14 +222,18 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     require(key.tenant.equals(scope.path("tenant").textValue()) && key.source.equals(scope.path("sourceId").textValue()),
         "CSV_BINDING");
     if (CodelistProfiles.joint(facts)) {
-      CodelistProfiles.requireVersion(facts,CodelistProfiles.V2);
+      var selected=CodelistProfiles.selected(facts);
       if ("INSTALLED".equals(key.operation))
-        CodelistProfiles.requireVersion(payload,CodelistProfiles.V2);
+        CodelistProfiles.requireVersion(payload,selected);
       if ("INSTALL".equals(key.operation)) {
         require(!payload.has("extensions"),"ROW_COMPATIBILITY");
+        CodelistProfiles.requireVersion(payload.at("/candidate/publication"),selected);
         CodelistProfiles.checkCandidate(payload.required("candidate"),true);
       }
-      if ("CHECK".equals(key.operation)) CodelistProfiles.checkCandidate(payload,false);
+      if ("CHECK".equals(key.operation)) {
+        CodelistProfiles.requireVersion(payload.path("publication"),selected);
+        CodelistProfiles.checkCandidate(payload,false);
+      }
     }
     switch(key.operation) {
       case "PREFLIGHT" -> require(facts.equals(payload),"CSV_PREFLIGHT");

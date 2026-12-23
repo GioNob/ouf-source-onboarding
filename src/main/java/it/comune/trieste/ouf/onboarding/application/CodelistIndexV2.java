@@ -60,7 +60,11 @@ final class CodelistIndexV2 {
   }
 
   static Map<String,Entry> reconstruct(JsonNode manifest,JsonNode pages,JsonNode rule) {
-    RowSchema.CodesV2.V2.part("manifest",manifest);
+    return reconstruct(manifest,pages,rule,RowSchema.CodesV2.V2);
+  }
+
+  static Map<String,Entry> reconstruct(JsonNode manifest,JsonNode pages,JsonNode rule,RowSchema schema) {
+    schema.part("manifest",manifest);
     ObjectNode unsigned=manifest.deepCopy();
     var indexHash=unsigned.remove("indexHash");
     require(hash(unsigned).equals(indexHash.textValue()),"CODELIST_INDEX_HASH");
@@ -75,7 +79,7 @@ final class CodelistIndexV2 {
     for (int i=0;i<pages.size();i++) {
       var page=pages.get(i);
       var ref=refs.get(i);
-      RowSchema.CodesV2.V2.part("page",page);
+      schema.part("page",page);
       require(hash(page).equals(ref.get("pageHash").textValue()),"CODELIST_PAGE_HASH");
       for (String key:List.of("indexRef","revisionId","generation"))
         require(page.get(key).equals(manifest.get(key)),"CODELIST_PAGE_BINDING");
