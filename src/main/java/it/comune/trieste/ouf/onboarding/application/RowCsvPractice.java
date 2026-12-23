@@ -880,6 +880,9 @@ public class RowCsvPractice {
           && proposed.path("revision").asInt()==h.revision()+1,"CODELIST_PIN");
       for (var leaf:proposed.at("/plan/leaves")) require(!leaf.has("valueMapRef"),"CODELIST_PIN");
       if (controlled) RowV2.csvAccess(proposed,true);
+      // The answer to this same command was lost: nothing it depends on has changed since.
+      var answered=vocabularyRefusal(h).filter(r->digest.equals(r.request()) && CodelistCsvV2.unrecognized(r.summary()));
+      if (answered.isPresent()) throw new CodelistPractice.Abstention(answered.get().summary());
       var frozen=RowCsv.snapshot(proposed,storage.getObject().get(h.staging()));
       // Semantic reads the pin before the revision exists. Each attempt holds its own
       // short authority: a refused one cannot stop another, and a crash leaves it to expire.
@@ -911,6 +914,9 @@ public class RowCsvPractice {
                     where practice_id=:p and token=:token and expires_at>clock_timestamp())
                   """).param("p",h.id()).param("token",token).query(Boolean.class).single()) throw stale();
             }),h.readers()));
+      } catch (CodelistPractice.Abstention refusal) {
+        saveRefusal(h,digest,hash(args.required("basis")),refusal);
+        throw refusal;
       } finally {
         if (h.batch()==null) db.sql("""
             delete from ouf_onboarding.csv_pending_verification where practice_id=:p and token=:token
@@ -967,6 +973,42 @@ public class RowCsvPractice {
       return recovery.enqueue(h.tenant(),h.id(),h.revision()+1);
     });
     return assess(caller,pending);
+  }
+
+  private record VocabularyRefusal(int revision,String request,String basis,List<Integer> columns,ObjectNode summary) {}
+
+  private void saveRefusal(Head h,String request,String basis,CodelistPractice.Abstention refusal) {
+    var fields=new HashSet<String>();
+    for (var summary:refusal.all) if (CodelistCsvV2.unrecognized(summary)) fields.add(summary.get("field").textValue());
+    var header=h.source().at("/projection/header");
+    var ordinals=new ArrayList<Integer>();
+    for (int i=0;i<header.size();i++) if (fields.contains(header.get(i).textValue())) ordinals.add(i);
+    if (ordinals.isEmpty()) return;
+    tx.executeWithoutResult(status->{
+      var current=lock(h);
+      if (current.version()!=h.version() || current.pinVersion()!=h.pinVersion()) return;
+      db.sql("""
+          insert into ouf_onboarding.csv_vocabulary_refusal
+            (practice_id,draft_version,pin_version,revision,request_hash,basis_hash,columns,summary)
+          values(:p,:v,:pin,:r,:request,:basis,cast(:columns as integer[]),:summary)
+          on conflict(practice_id) do update set draft_version=excluded.draft_version,pin_version=excluded.pin_version,
+            revision=excluded.revision,request_hash=excluded.request_hash,basis_hash=excluded.basis_hash,
+            columns=excluded.columns,summary=excluded.summary,recorded_at=clock_timestamp()
+          """).param("p",h.id()).param("v",h.version()).param("pin",h.pinVersion()).param("r",h.revision()+1)
+          .param("request",request).param("basis",basis)
+          .param("columns",ordinals.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(",","{","}")))
+          .param("summary",canonical(refusal.summary)).update();
+    });
+  }
+
+  private Optional<VocabularyRefusal> vocabularyRefusal(Head h) {
+    if (h.pin()==null || h.selection()==null) return Optional.empty();
+    return db.sql("""
+        select revision,request_hash,basis_hash,columns,summary from ouf_onboarding.csv_vocabulary_refusal
+        where practice_id=:p and draft_version=:v and pin_version=:pin
+        """).param("p",h.id()).param("v",h.version()).param("pin",h.pinVersion())
+        .query((r,i)->new VocabularyRefusal(r.getInt(1),r.getString(2),r.getString(3),
+            List.of((Integer[])r.getArray(4).getArray()),document(r.getString(5)))).optional();
   }
 
   @org.springframework.scheduling.annotation.Scheduled(fixedDelay=2000,
@@ -1178,10 +1220,8 @@ public class RowCsvPractice {
 
   /** Null when the error says nothing definitive about the chosen content: then the verification waits. */
   private static CsvMeaningHistory.Refusal refusal(RuntimeException error) {
-    if (error instanceof CodelistPractice.Abstention abstention) {
-      var field=abstention.summary.path("field");
-      return new CsvMeaningHistory.Refusal("ABSTAINED",field.isTextual()?Set.of(field.textValue()):Set.of());
-    }
+    if (error instanceof CodelistPractice.Abstention abstention)
+      return new CsvMeaningHistory.Refusal("ABSTAINED",abstention.fields());
     boolean refused=error instanceof DomainFailure f && "CODELIST_EXCHANGE_REJECTED".equals(f.code())
         || error instanceof IllegalArgumentException
             && ("ROW_SIZE".equals(error.getMessage()) || RowCsvReaderProofs.ERRORS.contains(String.valueOf(error.getMessage())));
@@ -1683,6 +1723,11 @@ public class RowCsvPractice {
       if (h.basis()!=null) out.put("basisHash",proposal?proposalHash(h):hash(h.basis()));
       if (h.warnings()!=null) accessRevision(h.id(),h.revision(),proposal).ifPresent(value->out.put("accessRevision",value));
     }
+    vocabularyRefusal(h).ifPresent(refusal->{
+      var known=JSON.createObjectNode().put("revision",refusal.revision()).put("basisHash",refusal.basis());
+      known.set("columns",JSON.valueToTree(refusal.columns()));
+      out.put("vocabularyRefusal",known);
+    });
     boolean summary=codes(h) || CodelistPractice.present(h.model());
     if (h.receipt()!=null && h.phase()!=Phase.STALE) {
       if (!summary && h.phase()==Phase.BLOCKED) out.put("rules",h.model().at("/result/rules"));
