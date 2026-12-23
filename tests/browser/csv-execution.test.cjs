@@ -322,6 +322,38 @@ test('old meaning link follows the replacement on first load and explains remove
   assert.ok(ui.nodes.some(n=>/catalogo/i.test(n.textContent)));
   assert.equal(posts(ui).length,0);
 });
+test('a refused choice is explained on its column and never sent again by the page',async()=>{
+  for (const [reason,expected] of [['ABSTAINED',/corrispondenze abbastanza sicure/],['REFUSED',/non ha accettato/],
+    ['BLOCKED',/ha trovato un problema/],['NEW_CODE',/non è riuscita/]]) {
+    const next=meaningData(2,nextId), columns=next.card.meaningReview.columns;
+    const refused={action:'SELECT',optionId:columns[1].options[1].optionId,open:false,checked:false};
+    columns[0].choice=kept;
+    columns[1].refused={reason,choice:refused};
+    next.card.meaningReview.confirmed=1;
+    let posted=false;
+    const ui=await page((path,o)=>{
+      if (o.method) { posted=true; return response(202,{state:'VERIFYING',revision:2,version:5}); }
+      return posted?path==='api/'+nextId?response(200,next):
+        response(412,{code:'THS_REVIEW_STALE_CARD',replacementChallengeId:nextId}):response(200,meaningData(2));
+    });
+    choose(ui,'meaning-0-0');
+    choose(ui,'meaning-1-1');
+    await ui.tick();
+    await ui.tick();
+    assert.equal(ui.context.location.searchParams.get('challenge'),nextId);
+    assert.equal(posts(ui).length,1);
+    assert.ok(!meaningNode(ui,'meaning-1-1').checked);
+    const text=ui.nodes.map(n=>n.textContent).join(' ');
+    assert.match(text,expected);
+    assert.match(text,/«Misura 1»/);
+    assert.doesNotMatch(text,/ABSTAINED|REFUSED|BLOCKED|NEW_CODE/);
+    assert.match(ui.fields.status.textContent,/scelta non è riuscita/);
+    assert.equal(ui.fields.approve.disabled,true);
+    choose(ui,'meaning-1-0');
+    await ui.tick();
+    assert.equal(posts(ui).length,2);
+  }
+});
 function settledData(id=nextId) {
   const data=meaningData(2,id);
   const review=data.card.meaningReview;

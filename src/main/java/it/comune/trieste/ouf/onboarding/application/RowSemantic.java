@@ -382,7 +382,11 @@ class RowSemantic {
   }
 
   static RuntimeException translated(SourceApiFetchPort.Failure failure,String capability) {
-    if (!"SOURCE_ADMISSION_DENIED".equals(failure.code())) return unavailable();
+    if (!"SOURCE_ADMISSION_DENIED".equals(failure.code())) {
+      var error=unavailable();
+      if (RowRetry.definitive(failure)) error.initCause(failure);
+      return error;
+    }
     var status=failure.httpStatus()==401?HttpStatus.UNAUTHORIZED:HttpStatus.FORBIDDEN;
     var details=new HashMap<String,Object>();
     details.put("reason",failure.reason()!=null && failure.reason().matches("[A-Z][A-Z0-9_]{1,63}")

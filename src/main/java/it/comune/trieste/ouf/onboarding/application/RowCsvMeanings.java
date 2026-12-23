@@ -352,6 +352,11 @@ public final class RowCsvMeanings {
   }
 
   static ObjectNode review(JsonNode basis,JsonNode offers,JsonNode choices,boolean settled,JsonNode warnings) {
+    return review(basis,offers,choices,settled,warnings,Map.of());
+  }
+
+  static ObjectNode review(JsonNode basis,JsonNode offers,JsonNode choices,boolean settled,JsonNode warnings,
+                           Map<Integer,JsonNode> refused) {
     var result=JSON.createObjectNode().put("contract","ouf.csv-meaning-review.v1")
         .put("total",offers.get("columns").size()).put("confirmed",choices.size()).put("settled",settled);
     var columns=result.putArray("columns");
@@ -362,6 +367,7 @@ public final class RowCsvMeanings {
       var view=columns.addObject();
       for (var key:List.of("ordinal","use","state","complete")) view.set(key,col.get(key));
       if (col.path("catalogChanged").asBoolean()) view.put("catalogChanged",true);
+      if (refused.containsKey(i)) view.set("refused",refused.get(i));
       view.set("title",basis.at("/source/projection/header").get(i));
       view.set("choice",selected.get(i));
       var options=view.putArray("options");

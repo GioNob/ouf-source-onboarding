@@ -642,6 +642,8 @@
     for (const row of view.rows) {
       const edit=job.edits[row.column.ordinal];
       if (!edit || sameChoice(row.base,edit.choice)) continue;
+      // The verification has already refused this attempt. Only the person can make it again.
+      if (row.column.refused && sameChoice(row.column.refused.choice,edit.choice)) continue;
       const choice=meaningChoice(row.column,edit.choice,row.warning);
       const lost=!choice || edit.key && edit.key!==row.column.options[0]?.optionId;
       if (lost || !sameChoice(row.base,edit.base) && row.base) {
@@ -666,6 +668,7 @@
     finishMeaning(current,job,!canApprove(current)?'Scheda aggiornata. Controlla lo stato della pratica.':
       job.rejected?'Controlla le colonne indicate e correggi la scelta.':
       conflict?'Alcune colonne sono cambiate. Controlla le scelte indicate.':
+      view.rows.some(r=>r.column.refused && !decided(r.choice))?'Almeno una scelta non è riuscita. Scegli di nuovo nelle colonne indicate.':
       current.article.matchesAccess() && !approvalBlocked(card)?'Scelte verificate. Controllale prima di approvare.':'Scheda aggiornata. Controlla le scelte.');
     if (!job.rejected && canApprove(current) && (changed || view.ready() && !card.meaningReview.settled)) {
       if (job.stale || job.receipt) {
@@ -837,6 +840,17 @@
     element('span',how,parent).className='state';
   }
 
+  function refusedChoice({refused,options}) {
+    const {reason,choice}=refused;
+    const title=choice.action==='EXCLUDE'?'Escludi questa colonna':choice.action==='KEEP'?'Serve a distinguere le righe':
+      meaningText(options.find(o=>o.optionId===choice.optionId)?.label);
+    return (title?'La scelta «'+title+'»'+(choice.open?' con lettura pubblica':''):'La tua scelta')+' non è riuscita. '+
+      (reason==='ABSTAINED'?'La verifica non ha trovato corrispondenze abbastanza sicure fra i dati e l’elenco ufficiale. ':
+        reason==='REFUSED'?'Il servizio di verifica non ha accettato la proposta. ':
+        reason==='BLOCKED'?'La verifica ha trovato un problema nei dati o nel significato. ':'')+
+      'Scegli un’altra possibilità. Le altre colonne sono conservate.';
+  }
+
   // A partial choice stays local until the person has also decided who may read it.
   function meaningChoice(column,choice,warning) {
     if (!choice) return null;
@@ -936,6 +950,7 @@
       const key=use==='KEY';
       if (column.catalogChanged) element('p','Il catalogo è cambiato. Alcune proposte non sono più disponibili.'+
         (column.choice?' La tua scelta è conservata.':' Controlla questa colonna.'),group).className='warnings';
+      if (column.refused) element('p',refusedChoice(column),group).className='warnings';
       if (column.complete===false) element('p','La ricerca non ha potuto esaminare tutti i percorsi disponibili.',group);
       else if (!options.length) element('p','Non ho trovato un significato verificato per questa colonna.',group);
       function radio(parent,name,id,text,select,option) {
