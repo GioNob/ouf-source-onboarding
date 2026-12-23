@@ -395,7 +395,7 @@ public class SourceApiRecovery {
     boolean limited=probed(binding) && "SOURCE_RATE_LIMITED".equals(failureCode);
     boolean exhausted=attempt>=(int)row.get("maximum_attempts")
         || delay>=Duration.between(now,deadline).toSeconds()-allowance(binding).toSeconds();
-    if (limited && retryAfter.isZero() || !automatic && exhausted) {
+    if ((limited && retryAfter.isZero() && !binding.startsWith("codelist-v2:")) || (!automatic && exhausted)) {
       var paused=pause(lease.id(),lease.generation());
       if (!limited) return paused;
     }
