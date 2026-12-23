@@ -761,6 +761,10 @@ final class RowCsvExecution {
     if(RENEWABLE.contains(w.phase)) requireFirst(w);
     transport.requirePreparation(tenant,w.source);
     var route=route(tenant,w.source,false);
+    if(RENEWABLE.contains(w.phase) && !route.accepts(w.row.get("routes_binding"))) {
+      restart(w);
+      return;
+    }
     require(route.accepts(w.row.get("routes_binding")),"CSV_ROUTES");
     if("APPROVED".equals(w.phase)) {
       var row=db.sql("""
@@ -893,6 +897,16 @@ final class RowCsvExecution {
       }
       default -> throw new IllegalStateException("CSV_STATE");
     }
+  }
+
+  // Nothing is published yet: with new routes, for instance after a renewed deadline, the same approval is
+  // compiled and checked again at once, instead of waiting for half of the day to pass.
+  private void restart(Work w) {
+    require(db.sql("""
+        update ouf_onboarding.csv_execution set phase='APPROVED',started_at=clock_timestamp(),next_at=clock_timestamp(),
+          candidate=null,facts=null,proofs=null,scope_hash=null,routes_binding=null,fence=null,lease_until=null
+        where practice_id=:p and fence=:f and lease_until>clock_timestamp() and incident is null and phase in (:renewable)
+        """).param("p",w.id).param("f",w.fence).param("renewable",RENEWABLE).update()==1,"CSV_FENCE");
   }
 
   private void publish(Work w,ObjectNode candidate,ObjectNode facts,JsonNode proofs) {

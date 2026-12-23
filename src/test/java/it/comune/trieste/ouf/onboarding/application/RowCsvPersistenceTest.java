@@ -1250,9 +1250,12 @@ class RowCsvPersistenceTest {
       var row=db.sql("""
           select *,next_at>clock_timestamp() as later from ouf_onboarding.csv_execution where practice_id=:p and candidate is null
           """).param("p",scope.practiceRef()).query().singleRow();
-      assertThat(row).containsEntry("incident",null).containsEntry("phase","APPROVED").containsEntry("later",true)
-          .containsEntry("fence",null).containsKey("waiting_since");
-      assertThat(row.get("waiting_reason")).isNotNull();
+      // New routes need no wait: nothing has been sent, and the next pass compiles with them.
+      boolean waits=!drift.equals("route");
+      assertThat(row).containsEntry("incident",null).containsEntry("phase","APPROVED").containsEntry("later",waits)
+          .containsEntry("fence",null);
+      if(waits) assertThat(row.get("waiting_reason")).isNotNull();
+      else assertThat(row).containsEntry("waiting_reason",null).containsEntry("routes_binding",null);
       // The cause passes. Another instance resumes the same approval.
       if(drift.equals("owner"))
         db.sql("update ouf_onboarding.source set owner_ref='author' where source_id=:id").param("id",id).update();
@@ -1303,6 +1306,24 @@ class RowCsvPersistenceTest {
         select started_at>clock_timestamp()-interval '1 minute' and routes_binding is not null
         from ouf_onboarding.csv_execution where practice_id=:p
         """).param("p",scope.practiceRef()).query(Boolean.class).single()).isTrue();
+  }
+
+  @Test void newRoutesBeforePublicationCompileTheSameApprovalAgainAtOnce() {
+    duplicateTimeoutTwoRevisionsAndLateCallback();
+    var channel=mock(RowControlGateway.class);
+    healthy(channel);
+    execution(channel).resume();
+    phase("PREFLIGHT");
+    var binding="select routes_binding from ouf_onboarding.csv_execution where practice_id=:p";
+    var current=db.sql(binding).param("p",scope.practiceRef()).query(String.class).single();
+    db.sql("update ouf_onboarding.csv_execution set routes_binding='before',next_at=clock_timestamp() where practice_id=:p")
+        .param("p",scope.practiceRef()).update();
+    execution(channel).resume();
+    phase("APPROVED");
+    execution(channel).resume();
+    phase("PREFLIGHT");
+    assertThat(db.sql(binding).param("p",scope.practiceRef()).query(String.class).single()).isEqualTo(current);
+    assertThat(incident()).isEmpty();
   }
 
   @Test void outageLongerThanADayBeforePublicationReopensTheSameApprovalOnce() {
