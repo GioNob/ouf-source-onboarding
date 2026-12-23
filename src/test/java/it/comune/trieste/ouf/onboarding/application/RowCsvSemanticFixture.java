@@ -72,10 +72,11 @@ public final class RowCsvSemanticFixture {
     var ids=reply.remove("terms");
     var terms=reply.putArray("terms");
     for (var id:ids) {
-      boolean map=id.asText().startsWith("urn:ouf:codelist:map:");
-      var type=map?"VALUE_MAP":id.equals(real.at("/plan/roots/record"))?"CLASS":"PROPERTY";
+      // Semantic derives index maps from the verified rule. It publishes no such artifact.
+      require(!id.asText().startsWith("urn:ouf:codelist:map:"),"ROW_TERM_NOT_IN_RELEASE");
+      var type=id.equals(real.at("/plan/roots/record"))?"CLASS":"PROPERTY";
       terms.addObject().put("semanticId",id.asText()).put("artifactType",type).put("semanticVersion","1")
-          .put("revisionId",map?real.at("/plan/valueMaps/0/revisionId").asText():UUID.randomUUID().toString())
+          .put("revisionId",UUID.randomUUID().toString())
           .set("publicationSetId",manifest.get("publicationSetId"));
     }
     return selection.configuration(reply);
