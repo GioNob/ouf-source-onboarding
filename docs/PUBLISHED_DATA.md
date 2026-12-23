@@ -20,6 +20,12 @@ La lettura interattiva richiede 50 righe, con cursore opaco v1 fino a 4096 carat
 
 ## Collegamenti CSV
 
+L'estensione facoltativa `openLinksV1` si applica ai CSV ordinari, con chiave locale o con vocabolari. Senza scelta, entrambi i campi restano assenti e la serializzazione rimane invariata.
+
+La mappa e il modello approvato devono indicare `source.mode = CSV`. Nel candidato, `mapping.openLinksV1` ed `evidence.thsApproval.openLinksV1` devono comparire insieme con il booleano JSON `true`. La presenza su un solo lato e qualsiasi altro valore, inclusi `false`, `null` e la stringa `"true"`, invalidano la scelta.
+
+Dopo il controllo dell'estensione, il validatore applica lo schema congelato del profilo a una copia della mappa priva del solo campo `openLinksV1`. Le impronte usano sempre i documenti completi, inclusa la scelta quando presente. Per calcolare `bundleHash` si esclude solo `bundleHash` stesso.
+
 L’opzione `ouf.onboarding.row-model.links-choice` è spenta per default. Attivarla con `OUF_ONB_ROW_MODEL_LINKS_CHOICE=true` solo dopo aver verificato la compatibilità di Ingestion e UDP. Per la scelta nella scheda deve essere attiva anche la gestione delle aperture per colonna. La migrazione V90 non cambia le decisioni precedenti.
 
 La casella appare quando la revisione verificata contiene proprietà pubbliche di oggetti collegati. Solo una conferma HUMAN può inviare `openLinksV1: true`. La scelta è legata alla decisione della pratica, alla sua versione, alla challenge e all’impronta verificata. Una pubblicazione esistente richiede una nuova approvazione e pubblicazione per aprire i collegamenti. Le chiavi locali mantengono riservati i collegamenti in attesa della decisione umana.

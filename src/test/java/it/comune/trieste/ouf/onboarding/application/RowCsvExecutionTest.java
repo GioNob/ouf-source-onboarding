@@ -146,6 +146,21 @@ class RowCsvExecutionTest {
     assertThat(hash(mapping.deepCopy().without("bundleHash"))).isEqualTo(mapping.get("bundleHash").asText());
     var evidence=(ObjectNode)check.get("evidence");
     RowCsvLinks.verify(mapping,evidence);
+    assertThatThrownBy(()->RowSchema.BUNDLE.verify(mapping)).isInstanceOf(IllegalArgumentException.class);
+    RowCsvLinks.verify(before.get("mapping"),before.get("evidence"));
+    assertThatThrownBy(()->RowCsvLinks.verify(before.get("mapping"),evidence)).hasMessage(RowCsvLinks.INVALID);
+    assertThatThrownBy(()->RowCsvLinks.verify(mapping,before.get("evidence"))).hasMessage(RowCsvLinks.INVALID);
+    var nonCsv=mapping.deepCopy();
+    nonCsv.withObject("/source").put("mode","SCHEMA");
+    assertThatThrownBy(()->RowSchema.csvBundle(nonCsv,false)).hasMessage(RowCsvLinks.INVALID);
+    for (var bad:List.of(JSON.getNodeFactory().booleanNode(false),JSON.getNodeFactory().nullNode(),JSON.getNodeFactory().textNode("true"))) {
+      var invalid=mapping.deepCopy();
+      invalid.set("openLinksV1",bad);
+      assertThatThrownBy(()->RowSchema.csvBundle(invalid,false)).hasMessage(RowCsvLinks.INVALID);
+      var invalidProof=evidence.deepCopy();
+      invalidProof.withObject("/thsApproval").set("openLinksV1",bad);
+      assertThatThrownBy(()->RowCsvLinks.verify(mapping,invalidProof)).hasMessage(RowCsvLinks.INVALID);
+    }
     for (var altered:List.of(mapping.deepCopy().put("openLinksV1",false),mapping.deepCopy().putNull("openLinksV1"),
         mapping.deepCopy().put("configRevision",9),mapping.deepCopy().put("configurationHash",hash(evidence)),
         mapping.deepCopy().put("onboardingVersionId",UUID.randomUUID().toString())))

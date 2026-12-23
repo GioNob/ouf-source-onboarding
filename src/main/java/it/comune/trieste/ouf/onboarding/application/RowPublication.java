@@ -496,7 +496,7 @@ class RowPublication {
 
   static ObjectNode envelope(JsonNode nativeDoc,JsonNode artifact,JsonNode model,JsonNode manifest,
                              ObjectNode ths,String decisionId,String challengeId) {
-    require(RowCsvLinks.confirmed(artifact)==RowCsvLinks.confirmed(ths),RowCsvLinks.INVALID);
+    RowCsvLinks.paired(artifact,ths,model);
     var candidate=JSON.createObjectNode();
     candidate.set("publication",nativeDoc);
     candidate.set("mapping",artifact);

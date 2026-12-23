@@ -67,9 +67,13 @@ final class RowSchema {
   }
 
   static void csvBundle(JsonNode mapping,boolean enabled) {
-    if (CodelistPractice.present(mapping)) Codes.BUNDLE.verify(mapping);
-    else if (enabled) local(()->Local.BUNDLE.verify(mapping));
-    else BUNDLE.verify(mapping);
+    // Only the schema sees the base form. Hashes and publication use the original.
+    JsonNode base=RowCsvLinks.mappingChoice(mapping)
+        ? ((com.fasterxml.jackson.databind.node.ObjectNode)mapping).deepCopy().without(RowCsvLinks.FIELD)
+        : mapping;
+    if (CodelistPractice.present(base)) Codes.BUNDLE.verify(base);
+    else if (enabled) local(()->Local.BUNDLE.verify(base));
+    else BUNDLE.verify(base);
   }
 
   private final JsonNode root;

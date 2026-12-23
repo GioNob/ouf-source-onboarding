@@ -820,7 +820,7 @@
       box.disabled=true;
       for (const choice of card.linksChoice) {
         const name=choice.fields.join(', ');
-        if (choice.local) element('li',name+' resta riservato perché la riga usa un codice locale.',list);
+        if (choice.local) element('li','Per collegare '+name+' rendi pubblica almeno una colonna che descrive la riga, come il nome.',list);
         else if (choice.missing.length) element('li','Per collegare '+name+' rendi pubbliche anche le colonne '+choice.missing.join(', ')+'.',list);
         else {
           element('li','Puoi collegare alla riga '+name+'.',list);

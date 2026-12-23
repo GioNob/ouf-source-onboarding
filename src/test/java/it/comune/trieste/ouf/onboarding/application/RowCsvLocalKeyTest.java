@@ -84,6 +84,11 @@ class RowCsvLocalKeyTest {
     var pin=review.get("pin");
     var basis=RowDraft.basis(model);
     var mapping=r.get("mapping");
+    ObjectNode extended=mapping.deepCopy();
+    extended.put("openLinksV1",true);
+    var fullHash=hash(extended);
+    RowSchema.csvBundle(extended,!name.equals("V3"));
+    assertThat(hash(extended)).isEqualTo(fullHash);
     var hashes=r.get("hashes");
     assertThat(RowDraft.basis(review.get("model"))).isEqualTo(basis);
     assertThat(hash(basis)).isEqualTo(hashes.path("basisHash").asText());

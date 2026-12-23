@@ -10,14 +10,26 @@ final class RowCsvLinks {
 
   static boolean confirmed(JsonNode document) {
     if (!document.has(FIELD)) return false;
-    require(document.get(FIELD).booleanValue(),INVALID);
+    require(document.get(FIELD).isBoolean() && document.get(FIELD).booleanValue(),INVALID);
     return true;
+  }
+
+  static boolean mappingChoice(JsonNode mapping) {
+    if (!confirmed(mapping)) return false;
+    require("CSV".equals(mapping.at("/source/mode").textValue()),INVALID);
+    return true;
+  }
+
+  static boolean paired(JsonNode mapping,JsonNode ths,JsonNode model) {
+    boolean links=mappingChoice(mapping);
+    require(links==confirmed(ths) && (!links || "CSV".equals(model.at("/source/mode").textValue())),INVALID);
+    return links;
   }
 
   static void verify(JsonNode mapping,JsonNode evidence) {
     var ths=evidence.required("thsApproval");
-    require(confirmed(mapping)==confirmed(ths),INVALID);
-    if (!confirmed(mapping)) return;
+    if (!paired(mapping,ths,evidence.path("model"))) return;
+    RowSchema.csvBundle(mapping,RowLocalKey.present(mapping));
     var nativeDecision=evidence.required("nativeDecision");
     for (String key:List.of("onboardingVersionId","configRevision","configurationHash"))
       require(mapping.required(key).equals(evidence.get(key))
@@ -39,7 +51,7 @@ final class RowCsvLinks {
   private final Map<String,Path> paths=new LinkedHashMap<>();
   private final Map<String,Set<String>> requirements=new LinkedHashMap<>();
   private final Set<String> open=new HashSet<>();
-  private boolean local;
+  private final boolean validKey, missingRowProperty;
 
   private RowCsvLinks(JsonNode document) {
     require(RowV2.columnPolicy(document),INVALID);
@@ -55,17 +67,21 @@ final class RowCsvLinks {
           new LinkedHashSet<>(),new LinkedHashSet<>(),new LinkedHashSet<>())).fields.add(field);
     }
     var key=new LinkedHashSet<String>();
+    boolean grouped=false, incomplete=false, local=false;
     for (var group:plan.required("groups")) if ("INCLUDE".equals(group.path("action").asText())) {
-      require(!group.required("key").isEmpty(),INVALID);
+      grouped=true;
+      incomplete |= group.required("key").isEmpty();
       for (var part:group.get("key")) {
         var leaf=included.get(part.asText());
-        require(leaf!=null && "record".equals(leaf.at("/target/node").asText()),INVALID);
-        // Until HUMAN approval even a mixed key with public descriptions stays private.
-        local |= RowLocalKey.technical(leaf);
-        key.add(part.asText());
+        if (leaf==null) { incomplete=true; continue; }
+        require("record".equals(leaf.at("/target/node").asText()),INVALID);
+        if (RowLocalKey.technical(leaf)) local=true;
+        else key.add(part.asText());
       }
     }
-    require(!key.isEmpty(),INVALID);
+    validKey=grouped && !incomplete;
+    missingRowProperty=local && open.stream().noneMatch(field->
+        "record".equals(included.get(field).at("/target/node").asText()));
     for (var entry:paths.entrySet()) {
       var path=entry.getValue();
       path.required.addAll(key);
@@ -101,19 +117,21 @@ final class RowCsvLinks {
     var links=new RowCsvLinks(document);
     var labels=new LinkedHashMap<String,String>();
     links.requirements.forEach((iri,fields)->labels.put(iri,
-        confirmed && !links.local && links.open.containsAll(fields)?"OPEN":"RESTRICTED"));
+        confirmed && links.validKey && !links.missingRowProperty && links.open.containsAll(fields)?"OPEN":"RESTRICTED"));
     return labels;
   }
 
   static List<Choice> choices(JsonNode model) {
     var links=new RowCsvLinks(model);
     var choices=new ArrayList<Choice>();
+    if (!links.validKey) return choices;
     for (var path:links.paths.values()) {
       if (Collections.disjoint(path.fields,links.open)) continue;
       var missing=new LinkedHashSet<String>();
       for (String iri:path.relations) missing.addAll(links.requirements.get(iri));
       missing.removeAll(links.open);
-      choices.add(new Choice(path.fields,missing,links.local));
+      if (missing.stream().anyMatch(field->RowLocalKey.technical(links.included.get(field)))) continue;
+      choices.add(new Choice(path.fields,missing,links.missingRowProperty));
     }
     return choices;
   }

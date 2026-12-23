@@ -280,6 +280,16 @@ for (const chosen of [false,true]) test('CSV links are opt-in only at final conf
   assert.deepEqual(JSON.parse(post.options.body),{configurationHash:firstId,expectedVersion:4,consentExpiresAt:null,
     ...(chosen?{openLinksV1:true}:{})});
 });
+test('CSV local key needs a public row property',async()=>{
+  const data=reviewData(firstId,true);
+  data.card.linksChoice=[{fields:['titolo'],missing:[],local:true}];
+  const ui=await page(()=>response(200,data));
+  assert.equal(ui.nodes.find(n=>n.id==='csv-links').disabled,true);
+  assert.ok(ui.nodes.some(n=>n.textContent==='Per collegare titolo rendi pubblica almeno una colonna che descrive la riga, come il nome.'));
+  data.card.linksChoice[0].local=false;
+  const ready=await page(()=>response(200,data));
+  assert.equal(ready.nodes.find(n=>n.id==='csv-links').disabled,false);
+});
 test('CSV links explain missing properties and reset on edit',async()=>{
   const data=reviewData(firstId,true);
   data.card.linksChoice=[{fields:['titolo'],missing:['sigla'],local:false}];
