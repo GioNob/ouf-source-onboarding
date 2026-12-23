@@ -8,6 +8,73 @@ import java.util.*;
 import org.junit.jupiter.api.Test;
 
 class RowCsvMeaningsTest {
+  @Test void noKeyCanBeConfirmedWhenItsOnlyOptionDisappeared() throws Exception {
+    var offers=offers(new RowCsvAccessTest().basis);
+    var choices=command(offers).get("columns");
+    var current=offers.deepCopy();
+    current.withArray("/columns/0/options").removeAll();
+    assertThat(RowCsvMeanings.carry(current,choices,offers).size()).isOne();
+    assertThatThrownBy(()->RowCsvMeanings.conflicts(current,choices,JSON.createObjectNode()))
+        .isInstanceOf(IllegalArgumentException.class).hasMessage(RowCsvMeanings.SELECTION);
+  }
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"unchanged","link","missing","vocabulary","outage","wrongRelease"})
+  void onlyAnActiveRevisionCanPreserveAnAlternative(String change) throws Exception {
+    var fixture=new RowCsvAccessTest();
+    var basis=fixture.basis;
+    var offers=offers(basis);
+    var path=addPath(option(basis.at("/plan/leaves/1")),basis);
+    var vocabulary=option(basis.at("/plan/leaves/1"));
+    vocabulary.withObject("/leaf/codelist/target").put("schemeIri","urn:scheme");
+    offers.withArray("/columns/1/options").add(path).add(sign(vocabulary));
+    var chosen=command(offers).withArray("columns");
+    ((ObjectNode)chosen.get(1)).set("optionId",path.get("optionId"));
+    var release=new RowSemantic.Release(basis.get("catalog"),fixture.vector.at("/pin/generation"));
+    var next=new RowSemantic.Release(release.catalog().<ObjectNode>deepCopy().put("publicationSetId",UUID.randomUUID().toString()),
+        JSON.getNodeFactory().textNode("next"));
+    var known=RowModel.index(fixture.vector.at("/terms/terms"),"semanticId");
+    for (var id:List.of("urn:link","urn:scheme"))
+      known.put(id,JSON.createObjectNode().put("semanticId",id).put("semanticVersion","1")
+          .put("artifactType",id.endsWith("link")?"RELATIONSHIP":"VOCABULARY").put("revisionId",UUID.randomUUID().toString()));
+    java.util.function.Function<ObjectNode,ObjectNode> resolve=request->{
+      var reply=request.deepCopy();
+      var terms=reply.putArray("terms");
+      for (var id:request.get("terms")) {
+        var term=known.get(id.asText()).<ObjectNode>deepCopy();
+        term.set("publicationSetId",request.at("/catalog/publicationSetId"));
+        if (next.generation().equals(request.get("generation"))) {
+          if ("outage".equals(change)) throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
+          if ("wrongRelease".equals(change)) reply.set("generation",release.generation());
+          if ("missing".equals(change) && id.asText().equals("urn:link"))
+            return JSON.createObjectNode().put("code",RowSemantic.TERM_NOT_IN_RELEASE);
+          if ("link".equals(change) && id.asText().equals("urn:link") ||
+              "vocabulary".equals(change) && id.asText().equals("urn:scheme")) term.put("revisionId",UUID.randomUUID().toString());
+        }
+        terms.add(term);
+      }
+      return reply;
+    };
+    var before=CsvMeaningCatalog.capture(offers,release,resolve);
+    var original=offers.deepCopy();
+    if (Set.of("outage","wrongRelease").contains(change)) {
+      assertThatThrownBy(()->CsvMeaningCatalog.refresh(offers,before,next,resolve))
+          .isInstanceOf("outage".equals(change)?SourceApiFetchPort.Failure.class:IllegalArgumentException.class);
+      assertThat(offers).isEqualTo(original);
+      return;
+    }
+    var updated=CsvMeaningCatalog.refresh(offers,before,next,resolve);
+    boolean lost=Set.of("link","missing").contains(change);
+    assertThat(updated.at("/columns/1/options").size()).isEqualTo("unchanged".equals(change)?3:2);
+    assertThat(RowCsvMeanings.carry(updated,chosen,offers).size()).isEqualTo(lost?1:2);
+    var model=RowCsvMeanings.compose(basis,offers,chosen,JSON.createObjectNode());
+    var revised=RowCsvMeanings.provisional(model,updated,3);
+    assertThat(revised.at("/plan/nodes").size()).isEqualTo(lost?0:1);
+    assertThat(revised.at("/plan/leaves/1/action").asText()).isEqualTo(lost?"EXCLUDE":"INCLUDE");
+    assertThat(offers).isEqualTo(original);
+    assertThat(RowCsvMeanings.compose(revised,updated,command(updated).get("columns"),JSON.createObjectNode())
+        .at("/plan/leaves/1")).isEqualTo(basis.at("/plan/leaves/1"));
+  }
+
   static ObjectNode option(JsonNode leaf) {
     var part=JSON.createObjectNode();
     part.set("leaf",leaf.deepCopy());

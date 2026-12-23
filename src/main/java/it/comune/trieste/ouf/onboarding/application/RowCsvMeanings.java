@@ -181,7 +181,7 @@ public final class RowCsvMeanings {
   private static JsonNode selected(JsonNode col,JsonNode choice) {
     boolean key="KEY".equals(col.path("use").textValue());
     return switch (choice.path("action").asText()) {
-      case "KEEP" -> { require(key,SELECTION); yield col.at("/options/0"); }
+      case "KEEP" -> { require(key && col.path("options").size()==1,SELECTION); yield col.at("/options/0"); }
       case "EXCLUDE" -> { require(!key && !choice.path("open").asBoolean(),SELECTION); yield null; }
       case "SELECT" -> {
         var part=option(col,choice);
@@ -285,6 +285,56 @@ public final class RowCsvMeanings {
     return array;
   }
 
+  // This is a provisional model for Semantic only. A retired option must not
+  // become a HUMAN exclusion or silently select its neighbour.
+  static ObjectNode provisional(ObjectNode base,JsonNode offers,int revision) {
+    var next=base.deepCopy().put("revision",revision);
+    var plan=next.withObject("plan");
+    plan.remove("change");
+    var fields=RowModel.index(plan.get("leaves"),"field");
+    var removed=new HashSet<String>();
+    for (var column:offers.get("columns")) {
+      if (!column.path("catalogChanged").asBoolean() || !"VALUE".equals(column.get("use").asText())) continue;
+      String field=base.at("/source/projection/header").get(column.get("ordinal").intValue()).asText();
+      var leaf=(ObjectNode)fields.get(field);
+      if (!"INCLUDE".equals(leaf.path("action").asText())) continue;
+      var restricted=leaf.deepCopy().put("dataAccessLabel","RESTRICTED").put("accessReason",RowV2.RESTRICTED_REASON);
+      boolean retained=false;
+      for (var option:column.get("options")) retained|=restricted.equals(option.get("leaf"));
+      if (!retained) removed.add(field);
+    }
+    if (removed.isEmpty()) return next;
+    boolean changed;
+    do {
+      changed=false;
+      for (var entry:fields.entrySet())
+        if (!Collections.disjoint(removed,RowModel.strings(entry.getValue().path("dependsOn"))))
+          changed|=removed.add(entry.getKey());
+    } while (changed);
+    var nodes=RowModel.index(plan.get("nodes"),"id");
+    var keep=new HashSet<String>();
+    var maps=new HashSet<String>();
+    var proofs=new HashSet<>(List.of("file",RowCsvReaderBinding.MARKER));
+    for (var entry:fields.entrySet()) {
+      var leaf=(ObjectNode)entry.getValue();
+      if (removed.contains(entry.getKey())) {
+        leaf.removeAll().setAll(excluded(entry.getKey()).put("reason","Significato da verificare nel catalogo corrente."));
+        continue;
+      }
+      proofs.addAll(RowModel.strings(leaf.path("evidenceRefs")));
+      if (leaf.has("valueMapRef")) maps.add(leaf.get("valueMapRef").asText());
+      var id=leaf.at("/target/node").asText();
+      while (nodes.containsKey(id) && keep.add(id)) {
+        proofs.addAll(RowModel.strings(nodes.get(id).path("evidenceRefs")));
+        id=nodes.get(id).path("parent").asText();
+      }
+    }
+    plan.withArray("nodes").removeIf(n->!keep.contains(n.get("id").asText()));
+    plan.withArray("valueMaps").removeIf(m->!maps.contains(m.get("valueMapRef").asText()));
+    next.withArray("evidence").removeIf(e->!proofs.contains(e.get("id").asText()));
+    return next;
+  }
+
   static ArrayNode carry(JsonNode offers,JsonNode previous,JsonNode previousOffers) {
     var kept=JSON.createArrayNode();
     for (var c:previous) {
@@ -311,6 +361,7 @@ public final class RowCsvMeanings {
       int i=col.get("ordinal").intValue();
       var view=columns.addObject();
       for (var key:List.of("ordinal","use","state","complete")) view.set(key,col.get(key));
+      if (col.path("catalogChanged").asBoolean()) view.put("catalogChanged",true);
       view.set("title",basis.at("/source/projection/header").get(i));
       view.set("choice",selected.get(i));
       var options=view.putArray("options");

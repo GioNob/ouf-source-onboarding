@@ -1,18 +1,19 @@
--- A committed meaning selection keeps one finite reservation across restarts.
-alter table ouf_onboarding.api_fetch_recovery add column meaning_review boolean not null default false;
-
 -- Practice policy, offers and the MCP representation belong to immutable rows.
 alter table ouf_onboarding.csv_practice add column meaning_enabled boolean not null default false;
 alter table ouf_onboarding.csv_revision
   add column meaning_offers text,
   add column meaning_basis text,
+  add column meaning_references text,
   add column meaning_origin int,
   add constraint csv_meaning_origin foreign key(practice_id,meaning_origin)
     references ouf_onboarding.csv_revision(practice_id,revision),
   add constraint csv_meaning_shape check (
-    (meaning_offers is null and meaning_basis is null and meaning_origin is null) or
+    (meaning_offers is null and meaning_basis is null and meaning_references is null and meaning_origin is null) or
     (meaning_offers is not null and octet_length(meaning_offers)<=1048576 and meaning_basis is not null
-     and meaning_origin is not null and meaning_origin between 1 and revision));
+     and meaning_references is not null and meaning_origin is not null and meaning_origin between 1 and revision));
+
+create index csv_offered_revision on ouf_onboarding.csv_revision ((practice_id::text),(revision::text))
+  where meaning_offers is not null;
 
 -- Each accepted replacement consumes a version, even if it leaves the challenge open.
 create table ouf_onboarding.csv_meaning_command (

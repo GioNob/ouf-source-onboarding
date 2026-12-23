@@ -182,7 +182,7 @@ public class RowCsvPractice {
   private Head head(String tenant,UUID practice,boolean lock) {
     var h=db.sql("""
         select p.*,case when rev.practice_id is null then p.codelist_selection end active_selection,t.version,t.phase,t.revision,t.correction,k.document,b.batch_id,b.analysis_id,
-               coalesce(mv.basis,r.basis) basis,r.evidence_hash,r.meaning_offers,r.meaning_basis,r.meaning_origin,
+               coalesce(mv.basis,r.basis) basis,r.evidence_hash,r.meaning_offers,r.meaning_basis,r.meaning_origin,r.meaning_references,
                (r.meaning_origin<r.revision and mv.practice_id is null) pending_meaning,
                c.receipt_id,c.model,w.challenge_id,w.term_configuration,q.status challenge_status,q.expires_at,
                r.personal_warnings,q.expires_at<=clock_timestamp() expired,q.csv_term_wait,
@@ -232,7 +232,8 @@ public class RowCsvPractice {
             r.getBoolean("expired"),r.getString("correction"),r.getBoolean("column_access_enabled"),
             document(r.getString("personal_warnings")),document(r.getString("csv_term_wait")),restore(r),r.getObject("reader_revision",Integer.class),
             r.getBoolean("meaning_enabled"),r.getString("meaning_offers")==null?null:new CsvMeaningHistory.Plan(
-                document(r.getString("meaning_offers")),document(r.getString("meaning_basis")),r.getInt("meaning_origin")),
+                document(r.getString("meaning_offers")),document(r.getString("meaning_basis")),r.getInt("meaning_origin"),
+                document(r.getString("meaning_references"))),
             r.getBoolean("pending_meaning"))).optional().orElseThrow(RowModelArchive::stale);
     if (h.selection()!=null || CodelistProfiles.joint(h.pin())) {
       require((h.phase()==Phase.APPROVED || CodelistProfiles.enabled(semantic,h.selection())) && h.selection()!=null,"CODELIST_VERSION_UNSUPPORTED");
@@ -287,6 +288,12 @@ public class RowCsvPractice {
   private void advance(UUID practice,Head before,Phase phase,String correction,boolean repinned) {
     if (before==null) {
       if (phase!=Phase.DRAFT) throw stale();
+    } else if (repinned && phase==Phase.VERIFYING && before.meaning()!=null) {
+      // Only a new pin may supersede an assessment without a receipt.
+      switch (before.phase()) {
+        case IN_REVIEW, VERIFYING, PASS -> { }
+        default -> throw stale();
+      }
     } else before.phase().check(phase);
     int expected=before==null?0:before.version();
     int revision=before==null?0:before.revision()+(phase==Phase.VERIFYING?1:0);
@@ -336,7 +343,10 @@ public class RowCsvPractice {
   }
 
   private boolean reviewBindingsMatch(Head h,RowSemantic.Release release) {
-    if (h.meaning()!=null && !release.matches(h.pin())) return false;
+    if (h.meaning()!=null && !release.matches(h.pin())) {
+      if (h.phase()==Phase.IN_REVIEW) requestRefresh(h);
+      return false;
+    }
     if (CodelistPractice.present(h.model()) && (!codes(h) || !release.matches(h.pin()))) return false;
     var selection=new RowCsvTerms(h.model(),h.pin(),localKeyEnabled());
     var reply=semantic.terms(h.tenant(),selection.request(release.catalog(),release.generation()));
@@ -969,7 +979,97 @@ public class RowCsvPractice {
     });
   }
 
+  // IN_REVIEW keeps its last receipt while references are being checked. The
+  // worker owns the same durable wait as VERIFYING, including during an outage.
+  private void requestRefresh(Head h) {
+    recovery.refresh(h.tenant(),h.id(),h.revision(),h.proofs()!=null,CodelistProfiles.third(h.selection()));
+  }
+
+  private Map<String,Object> recheck(Head h,SourceApiRecovery.Assessment work,RowSemantic.Release release,long epoch) {
+    var plan=h.meaning();
+    var offers=CsvMeaningCatalog.refresh(plan.offers(),plan.references(),release,request->{
+      mandate(h,h.batch());
+      recovery.beforeDispatch(work.lease());
+      return semantic.terms(h.tenant(),request);
+    });
+    var wire=RowCsvMeanings.provisional(plan.basis(),offers,h.revision()+1);
+    var next=wire.deepCopy();
+    next.set("source",h.source());
+    RowCsvAccess.useCatalog(next,release.catalog());
+    var warnings=JSON.createObjectNode();
+    var evidence=hash(RowCsv.freeze(next,storage.getObject().get(h.staging()),warnings).columns());
+    var saved=h.selection()==null?null:CodelistCsvV2.proposals(next);
+    return tx.execute(status->{
+      var current=head(h.tenant(),h.id(),true);
+      if (current.revision()!=h.revision() || current.phase().closed()) throw stale();
+      // A concurrent draft or an automatic expiry may have advanced the review.
+      // Do not quarantine the replacement, or publish from the older snapshot.
+      if (current.version()!=h.version()) throw new CatalogChanged(release,epoch);
+      mandate(current,current.batch());
+      recovery.requireCurrent(work.lease());
+      if (catalogEpoch(h.tenant(),true)!=epoch) throw new CatalogChanged(release,epoch);
+      if (h.phase()==Phase.IN_REVIEW && db.sql("""
+          update ouf_onboarding.approval_challenge set status='INVALIDATED'
+            where challenge_id=:c and onboarding_version_id=:p and config_revision=:v
+              and status in ('CREATED','EXPIRED')
+          """).param("c",h.challenge()).param("p",h.id()).param("v",h.version()).update()!=1) throw stale();
+      int version=h.pinVersion()+1;
+      savePin(h.id(),h.pin().deepCopy().put("version",version),release);
+      saveRevision(h,UUID.randomUUID(),hash(next),next,evidence,warnings,version,h.readerRevision(),hash(wire),saved,
+          new CsvMeaningHistory.Plan(offers,wire,plan.origin(),plan.references()));
+      recovery.received(h.tenant(),h.id(),h.revision());
+      return queueSelection(h,true);
+    });
+  }
+
+  private void expireChallenge(Head h) {
+    if (db.sql("""
+        update ouf_onboarding.approval_challenge set status='EXPIRED'
+        where challenge_id=:c and onboarding_version_id=:p and config_revision=:v and configuration_hash=:h
+          and status in ('CREATED','EXPIRED') and expires_at<=clock_timestamp()
+        """).param("c",h.challenge()).param("p",h.id()).param("v",h.version())
+        .param("h",configuration(h)).update()!=1) throw stale();
+  }
+
+  private boolean renewable(Head h) {
+    return h.meaning()!=null && h.phase()==Phase.IN_REVIEW && h.expired()
+        && Set.of("CREATED","EXPIRED").contains(h.challengeStatus());
+  }
+
+  // IN_REVIEW -> IN_REVIEW. The approval, consent and CSRF are never copied.
+  private Head replaceExpired(Head h) {
+    if (!renewable(h)) return h;
+    return tx.execute(status->{
+      db.sql("select lock_version from ouf_onboarding.onboarding_version where onboarding_version_id=:p for update")
+          .param("p",h.id()).query(Integer.class).single();
+      var current=head(h.tenant(),h.id(),true);
+      if (current.version()!=h.version() || !renewable(current)) return current;
+      mandate(current,current.batch());
+      expireChallenge(current);
+      saveReview(current,UUID.randomUUID(),current.terms(),"expiry:"+current.challenge(),configuration(current));
+      return head(h.tenant(),h.id(),false);
+    });
+  }
+
+  private void reopenExpired(String tenant) {
+    var expired=db.sql("""
+        select p.practice_id from ouf_onboarding.csv_practice p
+          join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id and v.state='DRAFT'
+          join ouf_onboarding.csv_transition t on t.practice_id=p.practice_id and t.version=v.lock_version
+          join ouf_onboarding.csv_revision r on r.practice_id=p.practice_id and r.revision=t.revision
+          join ouf_onboarding.approval_challenge q on q.onboarding_version_id=p.practice_id and q.config_revision=t.version
+          where p.tenant_id=:t and p.meaning_enabled and r.meaning_offers is not null and t.phase='IN_REVIEW'
+            and q.status in ('CREATED','EXPIRED') and q.expires_at<=clock_timestamp()
+          order by q.expires_at,p.practice_id limit 16
+        """).param("t",tenant).query(UUID.class).list();
+    for (var id:expired) {
+      try { replaceExpired(head(tenant,id,false)); }
+      catch (RuntimeException blocked) { LOG.warn("CSV_REVIEW_REOPEN_UNAVAILABLE"); }
+    }
+  }
+
   void resumeOne(String tenant) {
+    reopenExpired(tenant);
     var work=recovery.nextAssessment(tenant);
     if (work!=null) {
       try { assess(null,work); }
@@ -1025,14 +1125,18 @@ public class RowCsvPractice {
 
   /**
    * A verification stays VERIFYING until its receipt, or becomes STALE with a message, from which a new revision starts:
-   * the catalog has changed, Semantic asks for another revision or rejects the content, a person withdrew the mandate.
-   * Anything else is a wait, however long. False: wait.
+   * Semantic rejected the content, the mandate was withdrawn, or a legacy proposal lost its catalog.
+   * With offers, a new catalog re-enters verification. False delegates failure classification to the caller.
    */
-  private boolean revise(SourceApiRecovery.Assessment work,RuntimeException error) {
-    var h=head(work.tenant(),work.practice(),false);
+  private boolean revise(SourceApiRecovery.Assessment work,Head h,RuntimeException error) {
     if (h.revision()!=work.revision() || h.phase()!=Phase.VERIFYING) throw stale();
     if (archive.withdrawn(h.tenant(),h.subject(),h.batch())) return revise(work.lease(),h,null,WITHDRAWN);
     if (error instanceof CatalogChanged changed) return revise(work.lease(),h,changed,CHANGED);
+    if (h.meaning()!=null && error instanceof DomainFailure failure && "ROW_STALE_VERSION".equals(failure.code())) {
+      long epoch=catalogEpoch(h.tenant(),false);
+      var release=catalog(h);
+      if (!release.matches(h.pin())) throw new CatalogChanged(release,epoch);
+    }
     if (error instanceof SourceApiFetchPort.Failure f && "SOURCE_REQUEST_REJECTED".equals(f.code())) {
       long epoch=catalogEpoch(h.tenant(),false);
       var release=catalog(h);
@@ -1045,6 +1149,7 @@ public class RowCsvPractice {
   }
 
   private boolean revise(SourceApiRecovery.Lease lease,Head h,CatalogChanged changed,String message) {
+    if (h.meaning()!=null && changed!=null) throw changed;
     tx.executeWithoutResult(status->{
       var current=lock(h);
       if (current.meaning()!=null) recovery.requireCurrent(lease);
@@ -1071,28 +1176,38 @@ public class RowCsvPractice {
       if (h.revision()==work.revision() && h.receipt()!=null) return result(h);
       throw error;
     }
+    var current=head(work.tenant(),work.practice(),false);
+    boolean meaning=current.meaning()!=null && current.revision()==work.revision();
+    if (meaning && (current.phase()==Phase.IN_REVIEW || current.phase()==Phase.PASS))
+      return waitForDependency(work,error,catalog);
     boolean ended=false;
-    try { ended=revise(work,error); }
-    catch (RuntimeException later) { LOG.warn("CSV_REVISION_DELAYED cause={}",later.getClass().getSimpleName()); }
+    try { ended=revise(work,current,error); }
+    catch (CatalogChanged newer) { return waitForDependency(work,newer,true); }
+    catch (RuntimeException later) {
+      if (meaning) return waitForDependency(work,later,catalog);
+      LOG.warn("CSV_REVISION_DELAYED cause={}",later.getClass().getSimpleName());
+    }
     if (ended) {
       LOG.warn("CSV_ASSESSMENT_ENDED cause={}",RowRetry.reason(error));
       recovery.settle(work,true);
       throw stale();
     }
-    if (work.lease().reader() || recovery.meaning(work.lease())) {
-      var delay=retryDelay(error);
-      if (delay==null || error instanceof SecurityException || "ACCESS".equals(RowRetry.reason(error))
-          || error instanceof SourceApiFetchPort.Failure f && !f.transientFailure()) {
-        recovery.blockRead(work.lease());
-        throw error;
-      }
-      recovery.settle(work,delay,readerCause(error,catalog),false);
-      return result(head(work.tenant(),work.practice(),false));
-    }
+    if (work.lease().reader() || meaning) return waitForDependency(work,error,catalog);
     var asked=Objects.requireNonNullElse(retryDelay(error),Duration.ZERO);
     String cause=error instanceof SourceApiFetchPort.Failure f && f.transientFailure()?f.code():
         "ACCESS".equals(RowRetry.reason(error))?"SOURCE_ADMISSION_DENIED":"SOURCE_UNAVAILABLE";
     recovery.settle(work,asked,cause,false);
+    return result(head(work.tenant(),work.practice(),false));
+  }
+
+  private Map<String,Object> waitForDependency(SourceApiRecovery.Assessment work,RuntimeException error,boolean catalog) {
+    var delay=error instanceof CatalogChanged?Duration.ZERO:retryDelay(error);
+    if (delay==null || error instanceof SecurityException || "ACCESS".equals(RowRetry.reason(error))
+        || error instanceof SourceApiFetchPort.Failure f && !f.transientFailure()) {
+      recovery.blockRead(work.lease());
+      throw error;
+    }
+    recovery.settle(work,delay,readerCause(error,catalog),false);
     return result(head(work.tenant(),work.practice(),false));
   }
 
@@ -1121,7 +1236,8 @@ public class RowCsvPractice {
       var current=lock(h);
       mandate(current,current.batch());
       recovery.beforeDispatch(work.lease());
-      if (!current.pendingMeaning() || catalogEpoch(h.tenant(),true)!=epoch) throw stale();
+      if (!current.pendingMeaning()) throw stale();
+      if (catalogEpoch(h.tenant(),true)!=epoch) throw new CatalogChanged(release,epoch);
       db.sql("""
           insert into ouf_onboarding.csv_meaning_verification(practice_id,revision,basis,term_configuration)
           values(:p,:r,:basis,:terms)
@@ -1143,7 +1259,8 @@ public class RowCsvPractice {
       var pending=head(work.tenant(),work.practice(),false);
       requestVersion=pending.version();
       if (pending.revision()!=work.revision() || pending.phase()==Phase.STALE) throw stale();
-      if (pending.receipt()!=null || pending.phase()!=Phase.VERIFYING) {
+      boolean refresh=pending.meaning()!=null && (pending.phase()==Phase.IN_REVIEW || pending.phase()==Phase.PASS);
+      if (!refresh && (pending.receipt()!=null || pending.phase()!=Phase.VERIFYING)) {
         recovery.settle(work,false);
         return result(pending);
       }
@@ -1156,7 +1273,14 @@ public class RowCsvPractice {
       var release=pending.selection()!=null?CodelistProfiles.catalog(semantic,pending.selection(),pending.tenant(),pending.proofs()!=null,true)
           :pending.proofs()==null?semantic.catalog(pending.tenant()):semantic.readerCatalog(pending.tenant(),true);
       catalog=false;
-      if (!release.matches(pending.pin())) throw new CatalogChanged(release,epoch);
+      if (!release.matches(pending.pin())) {
+        if (pending.meaning()!=null) return recheck(pending,work,release,epoch);
+        throw new CatalogChanged(release,epoch);
+      }
+      if (refresh) {
+        recovery.settle(work,false);
+        return result(pending);
+      }
       var h=pending.pendingMeaning()?prepareMeaning(pending,work,release,epoch):pending;
       var request=JSON.createObjectNode().put("practiceRef",h.id().toString()).put("analysisId",h.analysis().toString())
           .put("expectedVersion",h.version());
@@ -1278,10 +1402,12 @@ public class RowCsvPractice {
         require(hash(columns).equals(h.digest()),"VALUE_EVIDENCE_MISSING");
       RowCsv.keys(model,columns,localKeyEnabled());
     }
+    long epoch=h.meaning()==null?0:catalogEpoch(h.tenant(),false);
     live(h);
     return tx.execute(status->{
       var now=head(h.tenant(),h.id(),true);
       checkService(now,caller.get(),scope,RowModelService.ATTEST);
+      if (h.meaning()!=null && now.version()==version && catalogEpoch(h.tenant(),true)!=epoch) throw stale();
       if (now.phase()==Phase.VERIFYING && now.version()==version) {
         RowModelService.checkCallbackNegotiation(body,now.basis(),codes(now),scope,now.readers());
         if (pass && !db.sql("""
@@ -1368,6 +1494,15 @@ public class RowCsvPractice {
         cursor=id;
         var h=head(actor.tenantId(),id,false);
         if (h.pin()==null || h.phase().closed() || release.matches(h.pin())) continue;
+        if (h.meaning()!=null && Set.of(Phase.VERIFYING,Phase.IN_REVIEW,Phase.PASS).contains(h.phase())) {
+          tx.executeWithoutResult(status->{
+            var current=lock(h);
+            authorize(actor,RowModelService.INVALIDATE,current.sourceId(),"COMMAND");
+            if (catalogEpoch(h.tenant(),true)!=epoch) throw stale();
+            requestRefresh(current);
+          });
+          continue;
+        }
         if (!release.equals(catalog(h))) throw stale();
         if (h.phase()==Phase.IN_REVIEW && reviewBindingsMatch(h,release)) continue;
         tx.executeWithoutResult(status->{
@@ -1418,6 +1553,7 @@ public class RowCsvPractice {
     if (!source.equals(h.sourceId())) throw new SecurityException();
     if (h.meaning()==null) return progress(h);
     mandate(h,h.batch());
+    h=replaceExpired(h);
     var out=new LinkedHashMap<>(progress(h));
     out.put("meaningReview",snapshot(h).summary(h.meaning().offers()));
     meanings.change(id,h.revision(),h.meaning()).ifPresent(change->out.put("meaningChange",change));
@@ -1650,12 +1786,8 @@ public class RowCsvPractice {
       if(preview.problem()!=null && h.phase()==Phase.PASS) return correct(current,preview.problem());
       var terms=preview.terms();
       if (current.phase()==Phase.IN_REVIEW) {
-        if (!h.expired() || !Objects.equals(terms,current.terms()) || db.sql("""
-            update ouf_onboarding.approval_challenge set status='EXPIRED'
-            where challenge_id=:c and onboarding_version_id=:p and config_revision=:v and configuration_hash=:h
-              and status in ('CREATED','EXPIRED') and expires_at<=clock_timestamp()
-            """).param("c",current.challenge()).param("p",h.id()).param("v",h.version())
-            .param("h",configuration(h)).update()!=1) throw stale();
+        if (!h.expired() || !Objects.equals(terms,current.terms())) throw stale();
+        expireChallenge(current);
         // The replacement is one IN_REVIEW transition, on the same verified revision.
       }
       if(preview.problem()!=null) return correct(current,preview.problem());
@@ -1690,8 +1822,8 @@ public class RowCsvPractice {
     if (db.sql("""
         insert into ouf_onboarding.csv_revision(practice_id,revision,expected_version,pin_version,tenant_id,issuer,
             subject_id,command_key,request_hash,basis,evidence_hash,personal_warnings,reader_revision,reader_scope,proposal_hash,codelist_proposals,
-            meaning_offers,meaning_basis,meaning_origin)
-            values(:p,:r,:v,:pin,:t,:i,:s,:k,:h,:b,:e,:warnings,:reader,:scope,:proposal,:proposals,:offers,:wire,:origin)
+            meaning_offers,meaning_basis,meaning_origin,meaning_references)
+            values(:p,:r,:v,:pin,:t,:i,:s,:k,:h,:b,:e,:warnings,:reader,:scope,:proposal,:proposals,:offers,:wire,:origin,:refs)
         on conflict do nothing
         """).param("p",h.id()).param("r",h.revision()+1).param("v",h.version()+1).param("pin",pinVersion)
         .param("t",h.tenant()).param("i",h.issuer()).param("s",h.subject()).param("k",key)
@@ -1700,6 +1832,7 @@ public class RowCsvPractice {
         .param("proposal",proposalHash,java.sql.Types.VARCHAR)
         .param("proposals",proposals==null?null:canonical(proposals),java.sql.Types.VARCHAR)
         .param("offers",meaning==null?null:canonical(meaning.offers()),java.sql.Types.VARCHAR)
+        .param("refs",meaning==null?null:canonical(meaning.references()),java.sql.Types.VARCHAR)
         .param("wire",meaning==null?null:canonical(meaning.basis()),java.sql.Types.VARCHAR)
         .param("origin",meaning==null?null:meaning.origin(),java.sql.Types.INTEGER)
         .param("warnings",warnings==null?null:canonical(warnings),java.sql.Types.VARCHAR)
@@ -1739,9 +1872,9 @@ public class RowCsvPractice {
             on w.challenge_id=a.challenge_id and w.practice_id=a.practice_id and w.revision=a.from_revision
           where a.practice_id=:p and a.revision=:r and a.revision>a.from_revision
         union all
-        select m.command_key,m.request_hash,v.term_configuration,'meanings:' prefix
-          from ouf_onboarding.csv_meaning_command m join ouf_onboarding.csv_meaning_verification v using(practice_id,revision)
-          where m.practice_id=:p and m.revision=:r and m.outcome='VERIFYING'
+        select r.command_key,r.request_hash,v.term_configuration,'meanings:' prefix
+          from ouf_onboarding.csv_revision r join ouf_onboarding.csv_meaning_verification v using(practice_id,revision)
+          where r.practice_id=:p and r.revision=:r
         """).param("p",verifying.id()).param("r",verifying.revision()).query().listOfRows();
     if (previous.isEmpty()) return;
     var entry=previous.getFirst();
@@ -1781,8 +1914,10 @@ public class RowCsvPractice {
             CodelistProfiles.third(h.selection())?CodelistCsvV2.PROPOSAL3:CodelistCsvV2.PROPOSAL;
         require(contract.equals(proposal.path("contract").asText()) && h.pin().has("extensions"),RowCsvMeanings.INVALID);
       }
-      return new CsvMeaningHistory.Plan((ObjectNode)offers,base.deepCopy(),h.revision()+1);
-    } catch (IllegalArgumentException | NullPointerException | SecurityException malformed) {
+      var release=new RowSemantic.Release(h.pin().get("catalog"),h.pin().get("generation"));
+      var references=CsvMeaningCatalog.capture(offers,release,request->semantic.terms(h.tenant(),request));
+      return new CsvMeaningHistory.Plan((ObjectNode)offers,base.deepCopy(),h.revision()+1,references);
+    } catch (IllegalArgumentException | NullPointerException malformed) {
       throw invalidOffers();
     }
   }
@@ -1822,7 +1957,8 @@ public class RowCsvPractice {
       return CsvMeaningHistory.saved((Integer)row.get("version"),document((String)original.get("meaning_offers")),
           draft.columns(),document((String)original.get("personal_warnings")));
     }
-    if (!Objects.equals(row.get("revision"),h.revision())) throw stale();
+    if (!Objects.equals(row.get("revision"),h.revision())
+        && !(meaning && h.meaning()!=null && (int)row.get("revision")>=h.meaning().origin())) throw stale();
     return accessResponse(h);
   }
 
@@ -1878,6 +2014,7 @@ public class RowCsvPractice {
     var digest=hash(JSON.valueToTree(List.of(id,challenge,cmd)));
     var replay=replaySelection(before,cmd,digest);
     if (replay!=null) return replay;
+    if (renewable(before)) throw replaced(replaceExpired(before));
     long epoch=catalogEpoch(before.tenant(),false);
     var plan=before.meaning();
     var warnings=JSON.createObjectNode();
@@ -1891,6 +2028,7 @@ public class RowCsvPractice {
       if (!composed.equals(plan.basis())) {
         next=composed.deepCopy();
         next.set("source",before.source());
+        RowCsvAccess.useCatalog(next,before.pin().get("catalog"));
         if (CodelistCsvV2.proposals(next).isEmpty()) {
           RowDraft.human(before.analysis(),before.pin(),before.source(),next,before.basis(),localKeyEnabled());
           RowCodelist.requireClassification(next,before.pin());
@@ -1907,10 +2045,11 @@ public class RowCsvPractice {
       if (outcome==CsvMeaningHistory.Outcome.VERIFYING) {
         invalidateSelection(h,cmd,epoch);
         var wire=revision.deepCopy();
+        RowCsvAccess.useCatalog(wire,plan.basis().get("catalog"));
         wire.set("source",plan.basis().get("source"));
         var saved=h.selection()==null?null:CodelistCsvV2.proposals(revision);
         saveRevision(h,cmd.key(),digest,revision,fileHash,warnings,h.pinVersion(),h.readerRevision(),hash(wire),saved,
-            new CsvMeaningHistory.Plan(plan.offers(),wire,plan.origin()));
+            plan.revision(wire));
       } else {
         if (catalogEpoch(h.tenant(),true)!=epoch || db.sql("""
             update ouf_onboarding.approval_challenge set config_revision=config_revision+1
@@ -2014,13 +2153,21 @@ public class RowCsvPractice {
     if (actor.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
     var h=head(actor.tenantId(),id,false);
     h.owner(actor);
-    if (!challenge.equals(h.challenge())) throw staleCard();
+    if (h.meaning()==null && !challenge.equals(h.challenge())) throw staleCard();
     authorize(actor,RowModelService.REVIEW,h.sourceId(),"COMMAND");
+    if (!challenge.equals(h.challenge())) {
+      if (h.meaning()!=null && challenge(h.tenant(),challenge).filter(id::equals).isPresent()) {
+        mandate(h,h.batch());
+        throw replaced(replaceExpired(h));
+      }
+      throw staleCard();
+    }
     return h;
   }
 
   Map<String,Object> card(PrincipalContext actor,UUID challenge,UUID id) {
     var h=reviewing(actor,challenge,id);
+    if (renewable(h)) throw replaced(replaceExpired(h));
     if (h.phase()==Phase.STALE || "INVALIDATED".equals(h.challengeStatus())) throw staleCard();
     long epoch=catalogEpoch(h.tenant(),false);
     if (h.phase()==Phase.IN_REVIEW) {
@@ -2035,6 +2182,7 @@ public class RowCsvPractice {
         throw failure;
       }
       if (!matches) {
+        if (h.meaning()!=null) throw refreshing();
         blockReviewTerms(actor,h,Map.of(),release,epoch);
         throw staleCard();
       }
@@ -2092,6 +2240,18 @@ public class RowCsvPractice {
     if (version!=expected || !hash.equals(requested)) throw staleCard();
   }
 
+  private static DomainFailure refreshing() {
+    return new DomainFailure(org.springframework.http.HttpStatus.PRECONDITION_FAILED,
+        "THS_REVIEW_STALE_CARD","THS_REVIEW_STALE_CARD",Map.of("state","VERIFYING"));
+  }
+
+  private static DomainFailure replaced(Head h) {
+    if (h.phase()==Phase.VERIFYING) return refreshing();
+    if (h.phase()!=Phase.IN_REVIEW || !"CREATED".equals(h.challengeStatus())) return staleCard();
+    return new DomainFailure(org.springframework.http.HttpStatus.PRECONDITION_FAILED,
+        "THS_REVIEW_STALE_CARD","THS_REVIEW_STALE_CARD",Map.of("replacementChallengeId",h.challenge()));
+  }
+
   private static DomainFailure staleCard() {
     return new DomainFailure(org.springframework.http.HttpStatus.PRECONDITION_FAILED,
         "THS_REVIEW_STALE_CARD","THS_REVIEW_STALE_CARD");
@@ -2109,6 +2269,11 @@ public class RowCsvPractice {
   private Map<String,Object> blockReviewTerms(PrincipalContext actor,Head before,Map<String,String> issues,
                                               RowSemantic.Release release,long epoch) {
     boolean repin=!release.matches(before.pin());
+    if (repin && before.meaning()!=null) {
+      mandate(before,before.batch());
+      requestRefresh(before);
+      throw refreshing();
+    }
     return tx.execute(status->{
       var current=head(before.tenant(),before.id(),true);
       if (current.version()!=before.version() || catalogEpoch(current.tenant(),true)!=epoch) throw staleCard();
@@ -2161,6 +2326,7 @@ public class RowCsvPractice {
 
   Map<String,Object> decide(PrincipalContext actor,UUID challenge,UUID id,String action,Decision decision,String auth) {
     var h=reviewing(actor,challenge,id);
+    if (renewable(h)) throw replaced(replaceExpired(h));
     if (h.phase()!=Phase.IN_REVIEW || h.expired() || !"CREATED".equals(h.challengeStatus())
         || !Set.of("changes","reject","confirm").contains(action) || decision.comparisonFingerprint()!=null) {
       if ("confirm".equals(action)) throw staleCard();

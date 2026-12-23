@@ -526,7 +526,7 @@
     const retry=/^\d+$/.test(after) ? Number(after)*1000 : (Date.parse(after)-Date.now() || 0);
     const delay=[5,15,60,300,900][Math.min(4,Math.max(0,job.attempts-1))]*1000;
     meaningStatus(item,response?.status===202?'Sto controllando le tue scelte':'Controllo in attesa. Riprenderò automaticamente.');
-    scheduleMeaning(item,job,Date.now()+Math.max(retry,Math.ceil(delay*(1+Math.random()*.2))));
+    scheduleMeaning(item,job,Date.now()+Math.max(retry,Math.min(900000,Math.ceil(delay*(1+Math.random()*.2)))));
   }
   // A missing or unreadable reply cannot establish the outcome of a command.
   async function meaningRequest(item,job,path,options) {
@@ -706,6 +706,11 @@
           if (uuid.test(data.replacementChallengeId)) {
             job.read=data.replacementChallengeId;
             job.body=null;
+            delete job.receipt;
+            if (job.read!==id && !job.redirected) {
+              job.redirected=true;
+              return runMeaning(item,job);
+            }
           }
           return waitMeaning(item,job,response);
         } else {
@@ -746,7 +751,8 @@
         return waitMeaning(item,job,response);
       }
       if (meaningInvalid(response)) {
-        const groups=Array.isArray(result.conflicts)?result.conflicts:[result.ordinals || result.positions || []];
+        const groups=Array.isArray(result.conflicts)?[...result.conflicts]:[result.ordinals || result.positions || []];
+        if (Array.isArray(result.missing)) for (const ordinal of result.missing) groups.push([ordinal]);
         job.rejected=groups;
         if (!item) {
           if (!auth.card) throw new Error();
@@ -928,6 +934,8 @@
       group.setAttribute('aria-describedby',row.alert.id);
       group.disabled=!editable;
       const key=use==='KEY';
+      if (column.catalogChanged) element('p','Il catalogo è cambiato. Alcune proposte non sono più disponibili.'+
+        (column.choice?' La tua scelta è conservata.':' Controlla questa colonna.'),group).className='warnings';
       if (column.complete===false) element('p','La ricerca non ha potuto esaminare tutti i percorsi disponibili.',group);
       else if (!options.length) element('p','Non ho trovato un significato verificato per questa colonna.',group);
       function radio(parent,name,id,text,select,option) {
@@ -1796,6 +1804,7 @@
     error.code = code;
     if (code === 'THS_REVIEW_TERMS_UNVERIFIED') error.termVerification = failure;
     error.replacementChallengeId = failure?.replacementChallengeId;
+    error.verifying = failure?.state==='VERIFYING';
     return error;
   }
   const zeroMessage='Nessuna colonna pubblica. Dalla chat non vedrai né i dati né il conteggio delle righe. Dopo l’approvazione non potrai più rendere pubbliche le colonne da questa scheda.';
@@ -2081,12 +2090,22 @@
     const response = await ThsSession.fetch(`api/${encodeURIComponent(id)}`, { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
     if (!response.ok) {
       const error = await ownerError(response, 'Revisione non disponibile');
+      if (!semantic && response.status===412 && staleError(error) &&
+          (error.verifying || uuid.test(error.replacementChallengeId))) {
+        const job={id,actor:actorOf(response),attempts:1,due:0,edits:{},read:error.replacementChallengeId || id};
+        busy=false;
+        restoringMeanings=true;
+        if (error.verifying) waitMeaning(null,job,response);
+        else await runMeaning(null,job);
+        return false;
+      }
       const item = cards.get(id);
       if (item && staleError(error)) item.stale = true;
       throw error;
     }
     render(id, await response.json());
     cards.get(id).actor=actorOf(response);
+    return true;
   }
   async function refresh() {
     if (restoringMeanings) return;
@@ -2119,7 +2138,7 @@
       }
     }
     try {
-      for (const id of ids) await load(id);
+      for (const id of ids) if (!await load(id)) return;
       const item=cards.get(ids[0]);
       if (item?.card.meaningReview) {
         const {card}=item;

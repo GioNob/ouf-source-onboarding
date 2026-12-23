@@ -84,8 +84,7 @@ public class WorkflowThsApi {
       var failure=json.readTree(response.body());
       var csrf=(CsrfToken)request.getAttribute(CsrfToken.class.getName());
       if (csrf!=null && "THS_REVIEW_STALE_CARD".equals(failure.path("code").asText(failure.path("detail").asText())))
-        return ResponseEntity.status(412).cacheControl(CacheControl.noStore()).body(Map.of(
-            "code","THS_REVIEW_STALE_CARD","csrfHeader",csrf.getHeaderName(),"csrfToken",csrf.getToken()));
+        return staleCard(failure,csrf);
     }
     if(response.statusCode()!=200)return upstream(response);
     CsrfToken csrf=(CsrfToken)request.getAttribute(CsrfToken.class.getName());
@@ -96,6 +95,17 @@ public class WorkflowThsApi {
         throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"THS_REVIEW_INVALID");
     }
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("card",card,"csrfHeader",csrf.getHeaderName(),"csrfToken",csrf.getToken()));
+  }
+
+  static ResponseEntity<?> staleCard(JsonNode failure,CsrfToken csrf) {
+    var reply=new LinkedHashMap<String,Object>();
+    reply.put("code","THS_REVIEW_STALE_CARD");
+    reply.put("csrfHeader",csrf.getHeaderName());
+    reply.put("csrfToken",csrf.getToken());
+    var replacement=failure.path("replacementChallengeId").asText();
+    if (replacement.matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")) reply.put("replacementChallengeId",replacement);
+    if ("VERIFYING".equals(failure.path("state").textValue())) reply.put("state","VERIFYING");
+    return ResponseEntity.status(412).cacheControl(CacheControl.noStore()).body(reply);
   }
 
   @PostMapping("/api/{id}/{action}") public ResponseEntity<String> action(@PathVariable String flow,@PathVariable UUID id,

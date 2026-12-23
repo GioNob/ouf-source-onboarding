@@ -8,6 +8,46 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 
 class SourceApiRecoveryTest {
   @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"csv-assessment-v1",SourceApiRecovery.TYPED,"csv-assessment-v3"})
+  void continuousAssessmentKeepsItsFenceAndIncidentBeyondBothLegacyLimits(String binding) {
+    var db=mock(JdbcClient.class);
+    var statement=mock(JdbcClient.StatementSpec.class,RETURNS_SELF);
+    var result=mock(JdbcClient.ResultQuerySpec.class);
+    var clock=mock(JdbcClient.MappedQuerySpec.class);
+    when(db.sql(anyString())).thenReturn(statement);
+    when(statement.query()).thenReturn(result);
+    when(statement.query(java.sql.Timestamp.class)).thenReturn(clock);
+    var now=java.sql.Timestamp.from(java.time.Instant.now());
+    when(clock.single()).thenReturn(now);
+    var id=UUID.randomUUID();
+    var row=new HashMap<String,Object>();
+    row.put("incident_id",id);
+    row.put("generation",1L);
+    row.put("binding_ref",binding);
+    row.put("continuous",true);
+    row.put("now",now);
+    row.put("paused",false);
+    row.put("attempts",150);
+    row.put("maximum_attempts",128);
+    row.put("deadline",java.sql.Timestamp.from(now.toInstant().minusSeconds(90000)));
+    row.put("retry_at",now);
+    when(result.listOfRows()).thenReturn(List.of(row));
+    var recovery=new SourceApiRecovery(db,null,null);
+    SourceApiRecovery.Lease lease=org.springframework.test.util.ReflectionTestUtils.invokeMethod(recovery,"reserve",row);
+    assertThat(lease.id()).isEqualTo(id);
+    assertThat(lease.failure()).isNull();
+    assertThat(lease.generation()).isOne();
+    assertThat(lease.dispatchUntil()-System.nanoTime()).isPositive();
+    for (long seconds:List.of(0L,7200L)) {
+      org.springframework.test.util.ReflectionTestUtils.invokeMethod(recovery,"finish",lease,"SOURCE_UNAVAILABLE",
+          java.time.Duration.ofSeconds(seconds),false);
+      verify(statement).param("delay",Math.max(900L,seconds));
+    }
+    verify(statement,never()).param("outcome","EXHAUSTED");
+    verify(db,never()).sql(contains("generation=generation+1"));
+    verify(db,never()).sql(contains("set paused=true"));
+  }
+  @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings={"codelist-v2:test","codelist-v3:test","csv-assessment-v3"})
   void jointRateLimitWithoutHintSchedulesOrdinaryRetry(String dependency) {
     var failure=catchThrowableOfType(()->RowSemantic.jointStatus(429,

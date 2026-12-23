@@ -85,7 +85,7 @@ public class ManagedOnboardingHumanApi {
       if (meanings && failure instanceof DomainFailure domain) {
         var problem=new java.util.LinkedHashMap<String,Object>();
         problem.put("code",domain.code());
-        for (String key:java.util.List.of("missing","conflicts"))
+        for (String key:java.util.List.of("missing","conflicts","replacementChallengeId","state"))
           if (domain.properties().containsKey(key)) problem.put(key,domain.properties().get(key));
         if (domain.status().is4xxClientError() && domain.status().value()!=429)
           return ResponseEntity.status(domain.status()).cacheControl(CacheControl.noStore()).body(problem);

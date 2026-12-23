@@ -223,7 +223,7 @@ const response=(status,body,retry)=>({status,ok:status<300,json:async()=>body,
   headers:{get:key=>({'Retry-After':retry,'X-OUF-Review-Actor':'a'.repeat(64)})[key]}});
 const success=()=>response(200,{state:'IN_REVIEW',revision:2,version:7,configurationHash:nextId,challengeId:nextId});
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
-async function page(fetch,storage=new Map(),start=1000) {
+async function page(fetch,storage=new Map(),start=1000,initialId=firstId) {
   const nodes=[], fields={}, calls=[], timers=new Map(), frames=[];
   let time=start;
   function createElement(tag) {
@@ -238,7 +238,7 @@ async function page(fetch,storage=new Map(),start=1000) {
     document:{createElement,getElementById:id=>fields[id] || nodes.findLast(n=>n.id===id) || (fields[id]=createElement(id))},URL,URLSearchParams,
     window:{scrollY:500,scrollBy(x,y){this.scrollY+=y;},scrollTo(x,y){this.scrollY=y;}},
     requestAnimationFrame(fn){frames.push(fn);},
-    location:new URL('https://example.invalid/trusted-human/onboarding/?challenge='+firstId),history:{replaceState(a,b,url){context.location=url;}},
+    location:new URL('https://example.invalid/trusted-human/onboarding/?challenge='+initialId),history:{replaceState(a,b,url){context.location=url;}},
     Date:class extends Date {static now(){return time;}},crypto:{randomUUID:()=>require('node:crypto').randomUUID()},
     sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     setTimeout(fn,ms){timers.set(fn,ms);return fn;},clearTimeout(fn){timers.delete(fn);},
@@ -304,6 +304,24 @@ test('meanings require explicit choices including sole proposals, keys and publi
 const savedDraft=(version,confirmed,total,conflicts=[])=>response(200,{state:'SAVED',version,confirmed,total,conflicts});
 const excluded={action:'EXCLUDE',open:false,checked:false};
 const kept={action:'KEEP',open:false,checked:false};
+test('meanings mark missing ordinals even with an empty conflict list',async()=>{
+  const ui=await page((path,o)=>o.method?response(422,{code:'CSV_MEANING_INCOMPLETE',missing:[1],conflicts:[]}):response(200,meaningData(2)));
+  choose(ui,'meaning-0-0');
+  choose(ui,'exclude-1');
+  await ui.tick();
+  assert.match(meaningNode(ui,'conflict-1').textContent,/Controlla/);
+  assert.equal(meaningNode(ui,'conflict-0').textContent,'');
+  assert.equal(ui.timers.size,0);
+});
+test('old meaning link follows the replacement on first load and explains removed options',async()=>{
+  const next=meaningData(2,nextId);
+  next.card.meaningReview.columns[1].catalogChanged=true;
+  const ui=await page(path=>path==='api/'+firstId?
+    response(412,{code:'THS_REVIEW_STALE_CARD',replacementChallengeId:nextId}):response(200,next));
+  assert.equal(ui.context.location.searchParams.get('challenge'),nextId);
+  assert.ok(ui.nodes.some(n=>/catalogo/i.test(n.textContent)));
+  assert.equal(posts(ui).length,0);
+});
 function settledData(id=nextId) {
   const data=meaningData(2,id);
   const review=data.card.meaningReview;
@@ -312,6 +330,64 @@ function settledData(id=nextId) {
   review.columns[1].choice=excluded;
   return data;
 }
+if (process.env.CSV_PERSISTED_RESPONSES) test('PostgreSQL responses update the real page from draft to replacement',async()=>{
+  const data=JSON.parse(fs.readFileSync(process.env.CSV_PERSISTED_RESPONSES,'utf8'));
+  const first=data.initial.challenge_id, next=data.updated.challenge_id;
+  // Only session wrapping and the external human term check are supplied here.
+  const card=body=>response(200,{csrfHeader:'X-CSRF',csrfToken:'fixture',card:{...body,termVerification:'COMPLETE'}});
+  const writes=[response(200,data.saved),response(200,data.confirmed),response(202,data.verifying)];
+  const ui=await page((path,o)=>{
+    if (o.method) return writes.shift();
+    if (path==='api/'+next) return card(data.updated);
+    if (!writes.length) return response(412,data.replacement);
+    return card(writes.length===1?data.same:data.initial);
+  },new Map(),1000,first);
+  choose(ui,'meaning-0-0');
+  await ui.tick();
+  assert.match(ui.fields.status.textContent,/salvate/);
+  choose(ui,'meaning-1-0');
+  await ui.tick();
+  assert.equal(ui.fields.approve.disabled,false);
+  choose(ui,'meaning-1-1');
+  await ui.tick();
+  assert.ok(ui.fields.approve.disabled);
+  await ui.tick();
+  assert.equal(ui.context.location.searchParams.get('challenge'),next);
+  assert.ok(meaningNode(ui,'meaning-1-1').checked);
+  assert.equal(ui.fields.approve.disabled,false);
+  assert.deepEqual(posts(ui).map(p=>JSON.parse(p.options.body).expectedVersion),
+    [data.initial.lockVersion,data.saved.version,data.same.lockVersion]);
+});
+if (process.env.CSV_CONTROLLER_RESPONSES) test('Java controller replies drive meaning actions without remapping fields',async()=>{
+  const replies=JSON.parse(process.env.CSV_CONTROLLER_RESPONSES);
+  const served=name=>response(replies[name].status,replies[name].body);
+  for (const name of ['saved','verifying','confirmed','conflict','missing','denied']) {
+    let posted=false;
+    const ui=await page((path,o)=>{
+      if (o.method) {posted=true;return served(name);}
+      if (posted && name==='verifying' && path.endsWith(firstId)) return served('replacement');
+      const data=posted?settledData(name==='verifying'?nextId:firstId):meaningData(2);
+      data.card.configuration_hash='sha256:'+'a'.repeat(64);
+      if (posted && name==='confirmed') data.card.lockVersion=5;
+      return response(200,data);
+    });
+    choose(ui,'meaning-0-0');
+    if (name!=='saved') choose(ui,'exclude-1');
+    await ui.tick();
+    if (name==='verifying') {
+      assert.ok(ui.fields.approve.disabled);
+      await ui.tick();
+      assert.equal(ui.context.location.searchParams.get('challenge'),nextId);
+    }
+    if (name==='saved') assert.match(ui.fields.status.textContent,/salvate/);
+    if (name==='denied') assert.match(ui.fields.status.textContent,/autorizz/);
+    if (name==='conflict') for(const i of [0,1]) assert.match(meaningNode(ui,'conflict-'+i).textContent,/stesso significato/);
+    if (name==='missing') assert.match(meaningNode(ui,'conflict-1').textContent,/Controlla/);
+    assert.equal(ui.fields.approve.disabled,!['confirmed','verifying'].includes(name),name);
+    assert.equal(posts(ui).length,1,name);
+    assert.equal(ui.timers.size,0,name);
+  }
+});
 test('meanings batch changes once, serialize edits during save and keep an ordered full draft',async()=>{
   let release;
   const data=meaningData();

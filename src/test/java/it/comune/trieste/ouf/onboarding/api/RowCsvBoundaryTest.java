@@ -234,6 +234,47 @@ class RowCsvBoundaryTest {
     verify(review,never()).humanAccess(any(),any(),any());
   }
 
+  @Test void meaningControllerResponsesDriveTheActualPage() throws Exception {
+    var service=mock(ManagedOnboardingReviewService.class);
+    var controller=new ManagedOnboardingHumanApi(service,mock(TrustedActorResolver.class),null,null,json);
+    var request=new MockHttpServletRequest();
+    var principal=mock(TrustedPrincipal.class);
+    when(principal.context()).thenReturn(new PrincipalContext("author","tenant",PrincipalContext.ActorType.HUMAN,
+        null,"acr","issuer","audience",Set.of(RowModelService.REVIEW)));
+    request.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL,principal);
+    var first=UUID.fromString("11111111-1111-4111-8111-111111111111");
+    var next=UUID.fromString("22222222-2222-4222-8222-222222222222");
+    var config="sha256:"+"a".repeat(64);
+    var draft=json.createObjectNode().put("contract","ouf.csv-meaning-selection.v1").put("configurationHash",config)
+        .put("expectedVersion",4).put("commandKey",UUID.randomUUID().toString()).put("complete",false);
+    draft.putArray("columns").addObject().put("ordinal",0).put("action","KEEP").put("open",false).put("checked",false);
+    var replies=json.createObjectNode();
+    when(service.humanMeanings(any(),eq(first),any()))
+        .thenReturn(Map.of("state","SAVED","version",5,"confirmed",1,"total",2,"conflicts",List.of()))
+        .thenReturn(Map.of("state","VERIFYING","revision",2,"version",5))
+        .thenReturn(Map.of("state","IN_REVIEW","revision",1,"version",5,"challengeId",first,"configurationHash",config))
+        .thenThrow(new it.comune.trieste.ouf.onboarding.domain.DomainFailure(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+            "CSV_MEANING_CONFLICT","invalid",Map.of("conflicts",List.of(List.of(0,1)),"missing",List.of())))
+        .thenThrow(new it.comune.trieste.ouf.onboarding.domain.DomainFailure(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+            "CSV_MEANING_INCOMPLETE","invalid",Map.of("conflicts",List.of(),"missing",Set.of(1))))
+        .thenThrow(new SecurityException());
+    for (var key:List.of("saved","verifying","confirmed","conflict","missing","denied")) {
+      draft.put("commandKey",UUID.randomUUID().toString()).put("complete",!"saved".equals(key));
+      var response=controller.meanings(first,json.writeValueAsBytes(draft),request);
+      replies.putObject(key).put("status",response.getStatusCode().value()).set("body",json.valueToTree(response.getBody()));
+    }
+    var replacement=WorkflowThsApi.staleCard(json.createObjectNode().put("replacementChallengeId",next.toString()),
+        new org.springframework.security.web.csrf.DefaultCsrfToken("X-CSRF","csrf","fixture"));
+    replies.putObject("replacement").put("status",replacement.getStatusCode().value()).set("body",json.valueToTree(replacement.getBody()));
+    var builder=new ProcessBuilder("node","--test","--test-name-pattern=Java controller","tests/browser/csv-execution.test.cjs")
+        .redirectErrorStream(true);
+    builder.environment().put("CSV_CONTROLLER_RESPONSES",json.writeValueAsString(replies));
+    var node=builder.start();
+    var report=new String(node.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+    assertThat(node.waitFor()).as(report).isZero();
+    assertThat(report).contains("Java controller");
+  }
+
   @Test void noClaimOnlyForCsv() throws Exception {
     assertThat(api.pin(request("pin","semantic",pin,null,peer)).getStatusCode().value()).isEqualTo(200);
   }
