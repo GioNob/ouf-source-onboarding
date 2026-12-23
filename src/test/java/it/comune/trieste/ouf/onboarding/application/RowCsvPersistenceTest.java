@@ -481,6 +481,16 @@ class RowCsvPersistenceTest {
       null,"acr","issuer","audience",user.scopes());
 
   private Map<String,Object> controlledCard() {
+    var command=checkedPractice();
+    var review=csv.prepare(user,command,hash(JSON.valueToTree(command)));
+    assertThat(review).doesNotContainKey("accessRevision");
+    assertThat(csv.card(human,(UUID)review.get("challengeId"),scope.practiceRef()))
+        .containsEntry("columnAccess",true).containsKey("personalWarnings");
+    return review;
+  }
+
+  // The checks have passed. The card is still to be prepared.
+  private Prepare checkedPractice() {
     RowCsvAccessTest.restrict((ObjectNode)vector.at("/rounds/0/proposal/basis"));
     var terms=(com.fasterxml.jackson.databind.node.ArrayNode)vector.at("/terms/terms");
     if (vector.at("/rounds/0/proposal/basis/plan/nodes").isEmpty()) terms.remove(3);
@@ -521,13 +531,8 @@ class RowCsvPersistenceTest {
     if (offerSet!=null) proposal.set("meaningOffers",offerSet);
     csv.propose(()->user,scope,1,proposal);
     var binding=new RowModelBinding(RowV2.CONTRACT,proposal.get("batchId").asText(),scope.analysisId().toString());
-    var command=new Prepare(id,scope.practiceRef(),3,UUID.randomUUID().toString(),null,null,
+    return new Prepare(id,scope.practiceRef(),3,UUID.randomUUID().toString(),null,null,
         SourceUnitProfiles.Reference.parse(pin.get("unitProfileRef")),binding);
-    var review=csv.prepare(user,command,hash(JSON.valueToTree(command)));
-    assertThat(review).doesNotContainKey("accessRevision");
-    assertThat(csv.card(human,(UUID)review.get("challengeId"),scope.practiceRef()))
-        .containsEntry("columnAccess",true).containsKey("personalWarnings");
-    return review;
   }
 
   private Map<String,JsonNode> termIndex;
@@ -2415,7 +2420,6 @@ class RowCsvPersistenceTest {
   /** The same person confirms another practice. */
   private void approveAgain(String other) {
     var p=scope.practiceRef();
-    var challenge=db.sql("select challenge_id from ouf_onboarding.csv_execution where practice_id=:p").param("p",p).query(UUID.class).single();
     var next=UUID.randomUUID();
     var file=UUID.randomUUID();
     var table=UUID.randomUUID();
@@ -2432,11 +2436,15 @@ class RowCsvPersistenceTest {
     copy("onboarding_version","onboarding_version_id",p,Map.of("onboarding_version_id",next,"source_id",again));
     copy("csv_practice","practice_id",p,Map.of("practice_id",next,"source_id",again,"asset_id",file,"profile_id",table,
         "command_key",UUID.randomUUID(),"subject_id",other.equals("OWNER")?"another":"author"));
-    copy("approval_challenge","challenge_id",challenge,Map.of("challenge_id",confirmed,"onboarding_version_id",next,"source_id",again,
-        "confirmed_at",java.time.Instant.now().plusSeconds(other.equals("OLDER")?-86400:5).toString()));
     transactions.executeWithoutResult(status->{
       // The analysis of the second practice is not needed here: skip its foreign keys.
       db.sql("set local session_replication_role=replica").update();
+      db.sql("""
+          insert into ouf_onboarding.approval_challenge(challenge_id,onboarding_version_id,source_id,configuration_hash,
+            status,expires_at,config_revision,confirmed_at)
+          values(:c,:p,:s,:h,'CONFIRMED',clock_timestamp()+interval '1 day',8,clock_timestamp()+make_interval(secs=>:at))
+          """).param("c",confirmed).param("p",next).param("s",again).param("h",hash(pin))
+          .param("at",other.equals("OLDER")?-86400:5).update();
       db.sql("insert into ouf_onboarding.csv_execution(practice_id,challenge_id,binding,next_at) values(:p,:c,:b,clock_timestamp()+interval '1 day')")
           .param("p",next).param("c",confirmed).param("b",hash(pin)).update();
     });
@@ -2527,6 +2535,91 @@ class RowCsvPersistenceTest {
     withdraw(other);
     assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("è stata ritirata","ora puoi ricaricare il file")
         .doesNotContain("amministratore");
+  }
+
+  private static final String PUBLISHED_BEFORE="I dati di questo file sono già pubblicati da una tua pratica precedente";
+
+  private void assertDuplicate(Map<String,Object> read,String state) {
+    assertThat(read).containsEntry("state",state);
+    assertThat((String)read.get("message")).startsWith(PUBLISHED_BEFORE);
+    assertThat((Map<?,?>)RowSchema.next(read.get("next"))).satisfies(next->{
+      assertThat(next.get("action")).isEqualTo("BLOCKED");
+      assertThat(next.get("reasonCode")).isEqualTo("CSV_DUPLICATE");
+      assertThat(next.get("userMessage")).isEqualTo(read.get("message"));
+    });
+  }
+
+  // The content is known when the practice opens: nobody has worked on it yet.
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"SAME,VISIBLE,true","OLDER,VISIBLE,true","SAME,EXECUTING,false","SAME,PROMOTING,false",
+      "SAME,BLOCKED,false","SAME,REVOKED,false","CONTENT,VISIBLE,false","OWNER,VISIBLE,false"})
+  void publishedContentIsToldWhenThePracticeOpens(String other,String phase,boolean duplicate) {
+    var opened=csv.open(user,open,"before");
+    approveAgain(other);
+    phaseOf(other(),phase.equals("REVOKED")?"VISIBLE":phase);
+    if(phase.equals("REVOKED")) withdraw(other());
+    var again=csv.open(user,open,"after");
+    var read=csv.read(user,id,scope.practiceRef());
+    if(!duplicate) {
+      assertThat(again).isEqualTo(opened);
+      assertThat(read).containsEntry("state","PINNED").doesNotContainKey("message");
+      assertThat(((Map<?,?>)read.get("next")).get("reasonCode")).isEqualTo("ROW_MODEL_RECORDED");
+      return;
+    }
+    assertThat(again).containsEntry("state","DRAFT").containsOnlyKeys(opened.keySet());
+    assertThat((Map<?,?>)RowSchema.next(again.get("next"))).satisfies(next->{
+      assertThat(next.get("reasonCode")).isEqualTo("CSV_DUPLICATE");
+      assertThat((String)next.get("userMessage")).startsWith(PUBLISHED_BEFORE);
+    });
+    assertDuplicate(read,"PINNED"); // The phase stays the one of the revision. The next step says to stop.
+    withdraw(other());
+    assertThat(csv.open(user,open,"after")).isEqualTo(opened);
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","PINNED").doesNotContainKey("message");
+  }
+
+  @Test @Tag("columnAccess") void publishedContentNeverReachesACard() {
+    approveAgain("SAME");
+    phaseOf(other(),"VISIBLE");
+    var command=checkedPractice();
+    assertDuplicate(csv.read(user,id,scope.practiceRef()),"HELD");
+    var digest=hash(JSON.valueToTree(command));
+    assertDuplicate(csv.prepare(user,command,digest),"HELD");
+    assertThat(db.sql("select count(*) from ouf_onboarding.csv_review where practice_id=:p").param("p",scope.practiceRef())
+        .query(Integer.class).single()).isZero();
+    // Nothing has been spent: once the earlier publication is withdrawn the same command prepares the card.
+    withdraw(other());
+    assertThat(csv.prepare(user,command,digest)).containsEntry("state","IN_REVIEW");
+  }
+
+  @Test @Tag("columnAccess") void cardOfPublishedContentSaysSoAndCannotBeApproved() {
+    var review=controlledCard();
+    var challenge=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    approveAgain("SAME");
+    phaseOf(other(),"VISIBLE");
+    var read=csv.read(user,id,practice);
+    assertDuplicate(read,"HELD");
+    assertThat(read).doesNotContainKeys("reviewUrl","challengeId","challengeRenewable").containsKey("receiptRef");
+    var card=csv.card(human,challenge,practice);
+    assertThat(card).containsEntry("onboardingState","HELD").containsEntry("status","CREATED");
+    assertThat(((Map<?,?>)card.get("progress")).get("message")).isEqualTo(read.get("message"));
+    var decision=new Decision((String)card.get("configuration_hash"),(int)review.get("version"));
+    assertDuplicate(csv.decide(human,challenge,practice,"confirm",decision,"test"),"HELD");
+    assertThat(db.sql("select count(*) from ouf_onboarding.approval_decision where onboarding_version_id=:p")
+        .param("p",practice).query(Integer.class).single()).isZero();
+    withdraw(other());
+    assertThat(csv.read(user,id,practice)).containsEntry("state","IN_REVIEW").containsEntry("humanReviewPending",true);
+    assertThat(csv.decide(human,challenge,practice,"confirm",decision,"test")).containsEntry("state","APPROVED");
+  }
+
+  // The person can still close a practice that will not publish anything.
+  @Test @Tag("columnAccess") void cardOfPublishedContentCanBeRefused() {
+    var review=controlledCard();
+    approveAgain("SAME");
+    phaseOf(other(),"VISIBLE");
+    var decision=new Decision((String)review.get("configurationHash"),(int)review.get("version"));
+    assertThat(csv.decide(human,(UUID)review.get("challengeId"),scope.practiceRef(),"reject",decision,"test"))
+        .containsEntry("state","REJECTED").doesNotContainKey("message");
   }
 
   // The earlier one is replaced together with the publication of the later one.

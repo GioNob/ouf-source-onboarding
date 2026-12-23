@@ -89,6 +89,7 @@ class CodelistMixedTest {
     when(store.get(any())).thenReturn(csv);
     practice=new RowCsvPractice(db,new TransactionTemplate(mock(PlatformTransactionManager.class)),files,null,
         semantic,mock(RowModelArchive.class),grants,recovery,storage);
+    setField(practice,"execution",mock(RowCsvExecution.class));
     setField(practice,"readerProofs",true);
     setField(practice,"mcp","mcp");
     setField(practice,"verifier","semantic");
