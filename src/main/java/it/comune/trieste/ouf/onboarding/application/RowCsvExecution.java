@@ -793,7 +793,7 @@ final class RowCsvExecution {
       require(codesEnabled || !CodelistPractice.present(candidate.get("mapping")),"ROW_COMPATIBILITY");
     var p=doc(w.row,"facts");
     RowRetry.same(hash(candidate).equals(text(p,"candidateHash")),"CSV_DRIFT");
-    if (RowCsvLinks.confirmed(candidate.required("mapping"))) {
+    if (candidate.required("mapping").has(RowCsvLinks.FIELD) || candidate.at("/evidence/thsApproval").has(RowCsvLinks.FIELD)) {
       RowCsvLinks.verify(candidate.required("mapping"),candidate.required("evidence"));
       RowPublication.executionPins(candidate.required("publication"),candidate.required("mapping"),
           candidate.at("/evidence/manifest"),localKeyEnabled());

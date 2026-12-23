@@ -10,14 +10,26 @@ final class RowCsvLinks {
 
   static boolean confirmed(JsonNode document) {
     if (!document.has(FIELD)) return false;
-    require(document.get(FIELD).booleanValue(),INVALID);
+    require(document.get(FIELD).isBoolean() && document.get(FIELD).booleanValue(),INVALID);
     return true;
+  }
+
+  static boolean mappingChoice(JsonNode mapping) {
+    if (!confirmed(mapping)) return false;
+    require("CSV".equals(mapping.at("/source/mode").textValue()),INVALID);
+    return true;
+  }
+
+  static boolean paired(JsonNode mapping,JsonNode ths,JsonNode model) {
+    boolean links=mappingChoice(mapping);
+    require(links==confirmed(ths) && (!links || "CSV".equals(model.at("/source/mode").textValue())),INVALID);
+    return links;
   }
 
   static void verify(JsonNode mapping,JsonNode evidence) {
     var ths=evidence.required("thsApproval");
-    require(confirmed(mapping)==confirmed(ths),INVALID);
-    if (!confirmed(mapping)) return;
+    if (!paired(mapping,ths,evidence.path("model"))) return;
+    RowSchema.csvBundle(mapping,RowLocalKey.present(mapping));
     var nativeDecision=evidence.required("nativeDecision");
     for (String key:List.of("onboardingVersionId","configRevision","configurationHash"))
       require(mapping.required(key).equals(evidence.get(key))

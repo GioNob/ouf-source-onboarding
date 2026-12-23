@@ -12,7 +12,7 @@
     "ouf.codelist.summary.v1.schema.json": "sha256:01ed1da4767a2e4cb647ac6532a08634f515489d2ffbb00aef3e3f9c93025ba2",
     "ouf.codelist.value.v1.schema.json": "sha256:540dbc9cbc6043c41f8761363fde65fe9592dfa9f11d2f3fe9861aba4f72fc74",
     "ouf.lot-outcome.v1.codelist-v1.schema.json": "sha256:2843747df2b3b30927bedabeea486a3620007cc03bbb805afcc2af2dd65f9a37",
-    "ouf.mapping-bundle.v1.codelist-v1.schema.json": "sha256:d01cc6714b5cd9228507c083a2f6e38a456166e9ac936e51f8e052caf70b54f1",
+    "ouf.mapping-bundle.v1.codelist-v1.schema.json": "sha256:ac54e02f6ec9f43eed0f1f6952a4c41cd378d149258db8bd143aec7bad72babe",
     "ouf.row-model.v2.codelist-v1.schema.json": "sha256:accea99b221353e463c671b088e510713a83848b79d79a4f43dbd6c6b7309b81",
     "vectors/01-notation-new-code/case.json": "sha256:475caf60af6ce290d49417e1139710f5f8d1c9a4315dc49e352944987caa36d8",
     "vectors/02-unknown-code/case.json": "sha256:231851fe533bd6635c028a792ebe6841950116cd67de7a9115ede351ec0c7ee5",
