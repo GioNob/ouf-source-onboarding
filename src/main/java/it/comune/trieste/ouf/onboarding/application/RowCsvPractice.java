@@ -346,8 +346,11 @@ public class RowCsvPractice {
     delegated(p);
     authorize(p,CREATE,null,"COMMAND");
     boolean typed=args.has("readerProofsContract");
-    var selection=args.has("extensions")?CodelistCsvV2.selection(args,CodelistProfiles.enabled(semantic,args)):null;
-    int width=args.size()-(selection==null?0:selection.size());
+    boolean chosen=args.has("extensions");
+    String newest=semantic.thirdEnabled()?CodelistProfiles.V3:semantic.jointEnabled()?CodelistProfiles.V2:null;
+    var selection=chosen?CodelistCsvV2.selection(args,CodelistProfiles.enabled(semantic,args))
+        :newest==null?null:CodelistCsvV2.selection(newest);
+    int width=args.size()-(chosen?selection.size():0);
     require(RowV2.is(args) && (typed || width==4),"ROW_ARGUMENTS");
     if (typed) require(args.has("assetId") && args.has("commandKey") && args.has("unitProfileRef"),"ROW_ARGUMENTS");
     if (typed) require(typedEnabled() && RowCsvReaderProofs.CONTRACT.equals(args.path("readerProofsContract").textValue()),

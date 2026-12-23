@@ -144,6 +144,17 @@ class RowCsvPersistenceTest {
     });
   }
 
+  @Test @Tag("beforePin") void openingWithoutProfileTakesTheNewestEnabled() {
+    when(semantic.jointEnabled()).thenReturn(true);
+    when(semantic.jointCatalog(tenant,false,false)).thenReturn(release);
+    var opened=csv.open(user,open,"create");
+    assertThat(csv.open(user,open,"retry").get("onboardingVersionId")).isEqualTo(opened.get("onboardingVersionId"));
+    for (var pin:List.of(csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1),csv.pin(mcp(),()->user,profile,1))) {
+      CodelistProfiles.requireVersion(pin,CodelistProfiles.V2);
+      assertThat(pin.has("sourceCurrent") || pin.has("observedDate") || pin.has("confirmedDateField")).isFalse();
+    }
+  }
+
   @Test @Tag("beforePin") void jointSelectionSurvivesInterruptedOpeningAndRefusesDowngrade() {
     open.putArray("extensions").add(CodelistProfiles.V2);
     open.put("sourceCurrent",true);
