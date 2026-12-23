@@ -482,8 +482,14 @@
 
   // One journal per challenge. Keep the immutable request separate from later edits.
   const meaningSlot=id=>'ouf-csv-meanings-v1:'+id;
-  const meaningTemporary=response=>[408,429,500,502,503,504].includes(response?.status);
-  const interrupted=error=>['TypeError','AbortError','TimeoutError','NetworkError'].includes(error?.name);
+  const meaningTemporary=({status})=>status===408 || status===429 || status>=500 && status<600;
+  const meaningInvalid=({status})=>[400,413,422].includes(status);
+  const meaningDenied='Non hai più l’autorizzazione per modificare questa pratica.';
+  function meaningClosed(card) {
+    const states=[card?.status,card?.onboardingState];
+    if (states.some(s=>['CANCELLED','CANCELED','REVOKED'].includes(s))) return 'La pratica è stata annullata o revocata.';
+    if (states.some(s=>['CONFIRMED','APPROVED','ACTIVE','REJECTED','CHANGES_REQUESTED'].includes(s))) return 'È già stata presa una decisione sulla pratica.';
+  }
   let meaningTimer, restoringMeanings=false;
   function meaningStatus(item,text,error=false) {
     status(text,error);
@@ -492,53 +498,56 @@
   function meaningJob(item) {
     return item.job ??= {id:item.card.challenge_id,actor:item.actor,attempts:0,due:0,edits:{}};
   }
-  function persistMeaning(job) {
-    sessionStorage.setItem(meaningSlot(job.id),JSON.stringify(job));
+  function forgetMeaning(id) {
+    try { sessionStorage.removeItem(meaningSlot(id)); } catch { /* Storage is optional. */ }
   }
-  function stopMeaning(item,job) {
-    job.stopped=true;
+  function persistMeaning(job) {
+    try { sessionStorage.setItem(meaningSlot(job.id),JSON.stringify(job)); }
+    catch { forgetMeaning(job.id); }
+  }
+  function stopMeaning(item,job,reason=meaningDenied) {
     clearTimeout(meaningTimer);
-    try { persistMeaning(job); } catch { /* No request may leave without a checkpoint. */ }
+    forgetMeaning(job.id);
+    restoringMeanings=false;
     if (item) item.stale=true;
     controls();
-    meaningStatus(item,'Verifica sospesa. Richiedi assistenza prima di proseguire.',true);
+    meaningStatus(item,reason,true);
   }
   function scheduleMeaning(item,job,due) {
     clearTimeout(meaningTimer);
     job.due=due;
     if (item) item.editing=true;
     controls();
-    if (job.stopped || job.attempts>=128 || Math.max(due,Date.now())>=job.deadline) return stopMeaning(item,job);
-    try { persistMeaning(job); } catch { return stopMeaning(item,job); }
-    meaningTimer=setTimeout(()=>runMeaning(item,job),Math.max(0,due-Date.now()));
+    persistMeaning(job);
+    meaningTimer=setTimeout(()=>runMeaning(item,job),Math.min(2147483647,Math.max(0,due-Date.now())));
   }
   function waitMeaning(item,job,response) {
     const after=response?.headers?.get('Retry-After');
     const retry=/^\d+$/.test(after) ? Number(after)*1000 : (Date.parse(after)-Date.now() || 0);
-    const delay=[5,15,60,300,900][Math.min(4,job.attempts-1)]*1000;
+    const delay=[5,15,60,300,900][Math.min(4,Math.max(0,job.attempts-1))]*1000;
     meaningStatus(item,response?.status===202?'Sto controllando le tue scelte':'Controllo in attesa. Riprenderò automaticamente.');
     scheduleMeaning(item,job,Date.now()+Math.max(retry,Math.ceil(delay*(1+Math.random()*.2))));
   }
-  // Only transport interruptions are retryable. Invalid replies and local failures stop here.
+  // A missing or unreadable reply cannot establish the outcome of a command.
   async function meaningRequest(item,job,path,options) {
-    let response;
-    try {
-      response=await ThsSession.fetch(path,{...options,credentials:'same-origin'});
-      if (meaningTemporary(response)) return waitMeaning(item,job,response);
-      if (response.status===401 && (await response.json()).code==='THS_SESSION_EXPIRED') {
-        // ThsSession owns sign-in. Keep the command until a fresh, actor-bound read.
-        meaningStatus(item,'Accedi di nuovo per riprendere il controllo.');
-        return;
-      }
-      if (!options.method && actorOf(response)!==job.actor) throw new Error();
-      if (![200,202,409,412,422].includes(response.status)) throw new Error();
-      const data=await response.json();
-      if (job.stopped || Date.now()>=job.deadline) throw new Error();
-      return {response,data};
-    } catch (error) {
-      if (interrupted(error) && (!response || response.ok)) return waitMeaning(item,job);
-      throw error;
+    const response=await ThsSession.fetch(path,{...options,credentials:'same-origin'});
+    if (response.status===403) return stopMeaning(item,job);
+    if (meaningTemporary(response)) return waitMeaning(item,job,response);
+    let data;
+    try { data=await response.json(); } catch { /* The HTTP status can still identify a content error. */ }
+    if (response.status===401 && data?.code==='THS_SESSION_EXPIRED') {
+      meaningStatus(item,'Accedi di nuovo per riprendere il controllo.');
+      return;
     }
+    if (options.method && meaningInvalid(response)) return {response,data:data || {}};
+    if (!data || typeof data!=='object') return waitMeaning(item,job,response);
+    const closed=meaningClosed(data.card || data);
+    if (closed) return stopMeaning(item,job,closed);
+    const actor=actorOf(response);
+    if (/^[a-f0-9]{64}$/.test(actor)) {
+      if (actor!==job.actor) return stopMeaning(item,job);
+    } else if (!options.method && response.ok) return waitMeaning(item,job,response);
+    return {response,data};
   }
   function rememberMeaning(job,row) {
     const {column,choice,base}=row;
@@ -555,7 +564,7 @@
       }
     }
     if (job.body || job.read) {
-      try { persistMeaning(job); } catch { stopMeaning(item,job); }
+      persistMeaning(job);
       return;
     }
     meaningStatus(item,'Sto salvando le tue scelte.');
@@ -580,7 +589,7 @@
       if (job.rejected) item.job.rejected=job.rejected;
       persistMeaning(item.job);
     }
-    if (!item.job || item.job.id!==job.id) sessionStorage.removeItem(meaningSlot(job.id));
+    if (!item.job || item.job.id!==job.id) forgetMeaning(job.id);
     meaningStatus(item,text);
     controls();
   }
@@ -591,16 +600,25 @@
     controls();
     return runMeaning(item,job);
   }
+  // Final decisions have no command key. Reconcile by reading only.
+  function reconcileMeaningDecision(item,response,id) {
+    const job=meaningJob(item);
+    job.read=uuid.test(id)?id:job.id;
+    job.attempts=1;
+    waitMeaning(item,job,response);
+  }
   function replaceMeaning(item,job,data) {
     const {card}=data, id=card.challenge_id;
     const focus=document.activeElement, offset=focus?.getBoundingClientRect?.().top;
     const focusedRow=item?.article.meanings.rows.findIndex(r=>r.box.contains(focus));
     const position=window.scrollY;
-    if (item) {
-      cards.delete(job.id);
-      cards.set(id,item);
+    if (item && id!==job.id) cards.set(id,item);
+    try { render(id,data); }
+    catch (error) {
+      if (id!==job.id) cards.delete(id);
+      throw error;
     }
-    render(id,data);
+    if (id!==job.id) cards.delete(job.id);
     const current=cards.get(id);
     current.actor=job.actor;
     const view=current.article.meanings;
@@ -653,7 +671,6 @@
       if (job.stale || job.receipt) {
         const retry=meaningJob(current);
         retry.attempts=job.attempts;
-        retry.deadline=job.deadline;
         if (job.stale===card.lockVersion || job.receipt) return waitMeaning(current,retry);
       }
       queueMeanings(current);
@@ -661,9 +678,8 @@
   }
   async function runMeaning(item,job) {
     if (item && (cards.get(job.id)!==item || item.job!==job)) return;
-    job.deadline ??= Date.now()+86400000;
-    if (job.stopped || job.attempts>=128 || Date.now()>=job.deadline) return stopMeaning(item,job);
     if (job.due>Date.now()) return scheduleMeaning(item,job,job.due);
+    let lastResponse;
     try {
       if (!uuid.test(job.id) || !/^[a-f0-9]{64}$/.test(job.actor)) throw new Error();
       if (!item && !job.body) job.read ??= job.id;
@@ -671,38 +687,45 @@
         if (!canApprove({card:item.card})) job.read=job.id;
         else {
           job.body=meaningBody(item);
-          if (!job.body) return finishMeaning(item,job,'Scegli chi potrà leggere la colonna.');
+          if (!job.body) return finishMeaning(item,job,'Scegli un significato per la colonna.');
         }
       }
       job.attempts++;
       persistMeaning(job);
       const command=job.body && JSON.parse(job.body);
-      const signal=AbortSignal.timeout(Math.min(60000,Math.max(1,job.deadline-Date.now())));
+      const signal=AbortSignal.timeout(60000);
       let auth=item;
-      if (!item || job.read) {
+      if (!item || job.read || job.attempts>1) {
         const id=job.read || job.id;
         if (!uuid.test(id)) throw new Error();
         const read=await meaningRequest(item,job,'api/'+id,{signal,cache:'no-store',headers:{Accept:'application/json'}});
         if (!read) return;
         const {response,data}=read, fresh=data.card;
+        lastResponse=response;
         if ([409,412].includes(response.status)) {
-          if (!staleError({code:data.code || data.detail})) throw new Error();
-          if (job.read) {
-            if (uuid.test(data.replacementChallengeId)) job.read=data.replacementChallengeId;
+          if (uuid.test(data.replacementChallengeId)) {
+            job.read=data.replacementChallengeId;
+            job.body=null;
+          }
+          return waitMeaning(item,job,response);
+        } else {
+          if (response.status!==200 || fresh.challenge_id!==id) throw new Error();
+          if (!canApprove({card:fresh}) || termVerificationWaiting(fresh)) {
+            if (uuid.test(data.replacementChallengeId)) {
+              job.read=data.replacementChallengeId;
+              job.body=null;
+            }
             return waitMeaning(item,job,response);
           }
-        } else {
-          if (response.status!==200 || fresh.challenge_id!==id || !fresh.meaningReview) throw new Error();
+          if (!fresh.meaningReview) throw new Error();
           if (job.read) {
             const receipt=job.receipt;
             if (receipt && (fresh.configuration_hash!==receipt.configurationHash || fresh.lockVersion!==receipt.version ||
                 fresh.rowModel.revision!==receipt.revision || fresh.rowModel.result.status!=='PASS')) throw new Error();
             if (item && JSON.stringify(item.card.rowModel.source.projection.header)!==JSON.stringify(fresh.rowModel.source.projection.header)) throw new Error();
-            if (fresh.status==='EXPIRED' || fresh.status==='CREATED' && (expired(fresh) || termVerificationWaiting(fresh))) return waitMeaning(item,job,response);
-            if (!canApprove({card:fresh})) job.edits={};
             return replaceMeaning(item,job,data);
           }
-          if (fresh.configuration_hash!==command.configurationHash || !canApprove({card:fresh})) throw new Error();
+          if (fresh.configuration_hash!==command.configurationHash) throw new Error();
         }
         auth=data;
       }
@@ -712,17 +735,18 @@
         headers:{'Content-Type':'application/json',[auth.csrfHeader]:auth.csrfToken},body:job.body});
       if (!reply) return;
       const {response,data:result}=reply;
+      lastResponse=response;
       if (response.status===202 && result.state==='VERIFYING' && command.complete) return waitMeaning(item,job,response);
       const code=result.code || result.detail;
       if ([409,412].includes(response.status) && (staleError({code}) || ['CSV_REVIEW_STALE','CSV_STALE_VERSION'].includes(code))) {
         job.stale=command.expectedVersion;
         job.body=null;
-        job.read=result.replacementChallengeId || job.id;
+        job.read=uuid.test(result.replacementChallengeId)?result.replacementChallengeId:job.id;
         meaningStatus(item,'La scheda è cambiata. Sto ricontrollando le tue scelte.');
-        return runMeaning(item,job);
+        return waitMeaning(item,job,response);
       }
-      if (response.status===422) {
-        const groups=result.conflicts || [result.ordinals || result.positions || []];
+      if (meaningInvalid(response)) {
+        const groups=Array.isArray(result.conflicts)?result.conflicts:[result.ordinals || result.positions || []];
         job.rejected=groups;
         if (!item) {
           if (!auth.card) throw new Error();
@@ -732,7 +756,9 @@
         const sent=new Map(command.columns.map(({ordinal,...choice})=>[ordinal,choice]));
         const newer=view.rows.some(r=>decided(r.choice) && !sameChoice(r.choice,sent.get(r.column.ordinal)));
         view.showConflicts(groups);
-        finishMeaning(item,job,'Controlla le colonne indicate e correggi la scelta.');
+        finishMeaning(item,job,groups.flat().length?'Controlla le colonne indicate e correggi la scelta.':
+          'Il salvataggio non è riuscito. Controlla e correggi le scelte.');
+        if (expired(item.card)) return readMeaning(item);
         if (newer) {
           delete meaningJob(item).rejected;
           queueMeanings(item);
@@ -741,32 +767,37 @@
       }
       if (response.status!==200 || !Number.isInteger(result.version) || result.version<command.expectedVersion) throw new Error();
       const sent=new Map(command.columns.map(({ordinal,...choice})=>[ordinal,choice]));
+      const verified=result.state==='IN_REVIEW' && command.complete && uuid.test(result.challengeId) &&
+        Number.isInteger(result.revision) && typeof result.configurationHash==='string';
+      const saved=result.state==='SAVED' && !command.complete && result.confirmed===sent.size &&
+        Array.isArray(result.conflicts) && result.total===auth.card.meaningReview.total;
+      if (!verified && !saved) throw new Error();
       for (const [ordinal,edit] of Object.entries(job.edits)) {
         const base=sent.get(Number(ordinal)) || null;
         if (sameChoice(edit.choice,base)) delete job.edits[ordinal];
         else edit.base=base;
       }
-      if (result.state==='IN_REVIEW' && command.complete && uuid.test(result.challengeId)) {
+      if (verified) {
         job.receipt={version:result.version,configurationHash:result.configurationHash,revision:result.revision};
         job.read=result.challengeId;
-      } else if (result.state==='SAVED' && !command.complete && result.confirmed===sent.size && Array.isArray(result.conflicts)) {
+      } else {
         if (!item) job.read=job.id;
         else {
           const {card,article}=item;
-          if (result.total!==card.meaningReview.total) throw new Error();
           card.lockVersion=result.version;
           card.meaningReview.settled=false;
           const view=article.meanings;
           for (const row of view.rows) row.base=sent.get(row.column.ordinal) || null;
           view.showConflicts(result.conflicts);
           finishMeaning(item,job,result.conflicts.length?'Controlla le colonne con lo stesso significato.':'Le tue scelte sono salvate.');
+          if (expired(card)) return readMeaning(item);
           if (view.ready() || Object.values(job.edits).some(edit=>decided(edit.choice))) queueMeanings(item);
           return;
         }
-      } else throw new Error();
+      }
       job.body=null;
       return runMeaning(item,job);
-    } catch { stopMeaning(item,job); }
+    } catch { return waitMeaning(item,job,lastResponse); }
   }
 
   const meaningReasons = {
@@ -809,8 +840,9 @@
     const option=key ? column.options[0] : column.options.find(o=>o.optionId===optionId);
     if (!option || action!==(key?'KEEP':'SELECT')) return null;
     if (choice.open && !option.openable) return null;
-    const open=choice.open===true && warning && !choice.checked ? null : option.openable ? choice.open : false;
-    return {action,...(key?{}:{optionId}),open,checked:!!(warning && choice.checked && open!==false)};
+    if (choice.open && warning && choice.checked!==true) return null;
+    const open=choice.open===true;
+    return {action,...(key?{}:{optionId}),open,checked:!!(warning && choice.checked && open)};
   }
   const decided=choice=>typeof choice?.open==='boolean';
   const sameChoice=(a,b)=>a?.action===b?.action && a?.optionId===b?.optionId && a?.open===b?.open && a?.checked===b?.checked;
@@ -918,7 +950,7 @@
       }
       const buttons=options.map((option,i)=>radio(group,'meaning','meaning-'+ordinal+'-'+i,
         key?'Serve a distinguere le righe':meaningText(option.label) || 'Proposta '+(i+1),
-        ()=>change({action:key?'KEEP':'SELECT',optionId:option.optionId,open:null}),option));
+        ()=>change({action:key?'KEEP':'SELECT',optionId:option.optionId,open:false}),option));
       const exclude=!key && radio(group,'meaning','exclude-'+ordinal,'Escludi questa colonna',()=>change({action:'EXCLUDE'}));
       if (warning) element('p',meaningText(warning) || 'Possibili dati personali.',body).className='warnings';
       const privacy=element('fieldset','',body);
@@ -930,9 +962,13 @@
         checked=element('input','',label);
         checked.type='checkbox'; checked.id='checked-'+ordinal; checked.autocomplete='off';
         element('span','Ho verificato: non contiene dati personali',label);
-        checked.onchange=()=>change({...row.choice,checked:checked.checked,open:null});
+        checked.onchange=()=>{
+          if (!checked.checked && row.choice?.open) return change({...row.choice,open:false});
+          opened.disabled=!checked.checked;
+          help.hidden=checked.checked;
+        };
       }
-      const opened=radio(privacy,'access','public-'+ordinal,'Rendi pubblica',()=>change({...row.choice,open:true}));
+      const opened=radio(privacy,'access','public-'+ordinal,'Rendi pubblica',()=>change({...row.choice,open:true,checked:checked?.checked}));
       const help=element('p','Per rendere pubblica questa colonna, seleziona prima «Ho verificato».',privacy);
       help.id='help-'+ordinal;
       opened.setAttribute('aria-describedby',help.id);
@@ -1795,7 +1831,7 @@
       (csvCard?.reviewSnapshot?.file?.fileName ? ' · '+csvCard.reviewSnapshot.file.fileName : '');
     if (csvCard?.meaningReview) {
       $('title').textContent='Esamina il caricamento della tabella';
-      $('intro').textContent='Per ogni colonna scegli che cosa rappresenta e chi potrà leggerla. Puoi cambiare le scelte fino all’approvazione.';
+      $('intro').textContent='Scegli che cosa rappresenta ogni colonna. Resta riservata finché non scegli «Rendi pubblica». Puoi cambiare le scelte fino all’approvazione.';
       $('approve').textContent='Approva il caricamento';
     }
     const zero=items.some(item=>(!item.card.meaningReview || item.article.matchesAccess()) && noPublicColumns(item));
@@ -2062,17 +2098,18 @@
     if (busy) return; busy = true; controls();
     if (!semantic) {
       let journal;
-      try { journal=sessionStorage.getItem(meaningSlot(ids[0])); } catch { /* Read-only review remains available. */ }
+      try { journal=sessionStorage.getItem(meaningSlot(ids[0])); } catch { /* Use the server draft. */ }
       if (journal) {
-        busy=false;
-        restoringMeanings=true;
-        $('refresh').disabled=true;
         try {
           const job=JSON.parse(journal);
-          if (job.id!==ids[0]) throw new Error();
+          if (job.id!==ids[0] || !job.edits || !/^[a-f0-9]{64}$/.test(job.actor)) throw new Error();
+          if (job.body) JSON.parse(job.body);
+          busy=false;
+          restoringMeanings=true;
+          $('refresh').disabled=true;
           meaningStatus(null,'Riprendo il controllo delle tue scelte.');
-          return await runMeaning(null,job);
-        } catch { status('Verifica sospesa. Richiedi assistenza.',true); return; }
+          return runMeaning(null,job);
+        } catch { forgetMeaning(ids[0]); }
       }
       let saved;
       try { saved=sessionStorage.getItem(accessSlot(ids[0])); } catch { /* Read-only review remains available. */ }
@@ -2084,9 +2121,11 @@
     try {
       for (const id of ids) await load(id);
       const item=cards.get(ids[0]);
-      if (item?.card.meaningReview && ['CREATED','EXPIRED'].includes(item.card.status)) {
+      if (item?.card.meaningReview) {
         const {card}=item;
-        if (card.status==='EXPIRED' || expired(card) || termVerificationWaiting(card)) return readMeaning(item);
+        const closed=meaningClosed(card);
+        if (closed) return stopMeaning(item,meaningJob(item),closed);
+        if (!canApprove(item) || termVerificationWaiting(card)) return readMeaning(item);
         if (canApprove(item) && !card.meaningReview.settled && item.article.meanings.ready()) return queueMeanings(item);
       }
       const hasBatch = semantic && [...cards.values()].some(item => !item.checkbox);
@@ -2140,18 +2179,18 @@
         if (readinessAction) item.needsRefresh = true;
         const response = await ThsSession.fetch(`api/${encodeURIComponent(id)}/${operation}`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', [item.csrfHeader]: item.csrfToken }, body: JSON.stringify(body) });
         if (!response.ok) {
-          if (card.meaningReview && meaningTemporary(response)) {
-            const job=meaningJob(item);
-            job.read=id;
-            job.attempts=1;
-            job.deadline=Date.now()+86400000;
-            return waitMeaning(item,job,response);
+          if (card.meaningReview) {
+            if (response.status===403) return stopMeaning(item,meaningJob(item));
+            if (meaningInvalid(response)) {
+              item.pendingDecision=false;
+              item.editing=false;
+              return meaningStatus(item,'Controlla e correggi le scelte prima di riprovare.',true);
+            }
+            if (meaningTemporary(response)) return reconcileMeaningDecision(item,response);
+            const failure=await ownerError(response);
+            return reconcileMeaningDecision(item,response,failure.replacementChallengeId);
           }
           const error = await ownerError(response);
-          if (card.meaningReview && (staleError(error) || error.code==='CSV_MEANING_REVIEW_REQUIRED' ||
-              error.code==='THS_REVIEW_TERMS_UNVERIFIED' && termVerificationWaiting(error.termVerification))) {
-            return readMeaning(item,error.replacementChallengeId || id);
-          }
           if (staleError(error)) item.stale = true;
           if (error.code === 'THS_REVIEW_TERMS_UNVERIFIED') {
             item.termsNeedRefresh = true;
@@ -2167,8 +2206,12 @@
           if (readinessAction || error.code === 'ONB_PUBLICATION_ENVELOPE_TOO_LARGE') await load(id).catch(() => {});
           throw error;
         }
-        if (card.meaningReview) sessionStorage.removeItem(meaningSlot(id));
+        if (card.meaningReview) forgetMeaning(id);
         const csvConfirmation = card.csvPractice && operation === 'confirm' ? await response.json() : null;
+        if (card.meaningReview) {
+          if (operation==='confirm' && csvConfirmation?.state!=='APPROVED') return reconcileMeaningDecision(item,response);
+          return readMeaning(item);
+        }
         if (csvConfirmation?.state === 'STALE') {
           item.stale = true;
           status((csvConfirmation.message || 'La configurazione richiede modifiche.') +
@@ -2198,7 +2241,7 @@
           ? `${completed} decisioni registrate. Ora puoi premere «Pubblica le proposte approvate».`
           : `${completed} decisioni registrate. Puoi tornare alla chat per proseguire.`);
     } catch (error) {
-      if (items[0].card.meaningReview && interrupted(error)) return readMeaning(items[0]);
+      if (items[0].card.meaningReview) return reconcileMeaningDecision(items[0]);
       if (staleError(error)) status(staleReview,true);
       else if (error.code==='THS_REVIEW_TERMS_UNVERIFIED')
         status(termVerificationWaiting(error.termVerification)

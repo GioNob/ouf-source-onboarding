@@ -246,7 +246,9 @@ async function page(fetch,storage=new Map(),start=1000) {
   require('node:vm').runInNewContext(view('workflow-review'),context);
   await flush();
   return {fields,calls,nodes,storage,timers,frames,prompts,context,time:()=>time,box:()=>nodes.findLast(n=>n.id==='csv-open-1'),
-    async tick(){assert.ok(timers.size,'attesa programmata');const [[fn,ms]]=timers;timers.delete(fn);time+=ms;fn();await flush();},
+    async tick(){assert.ok(timers.size,'attesa programmata');const [[fn,ms]]=[...timers].sort((a,b)=>a[1]-b[1]);
+      timers.delete(fn);for(const [timer,delay] of timers)timers.set(timer,delay-ms);
+      time+=ms;fn();await flush();},
     async edit(){const box=this.box();box.checked=!box.checked;box.onchange();await this.tick();}};
 }
 
@@ -276,7 +278,7 @@ function choose(ui,id,checked=true) {
   field.onchange();
 }
 const posts=ui=>ui.calls.filter(c=>c.options.method==='POST');
-test('meanings require explicit choices including sole proposals, keys and privacy',async()=>{
+test('meanings require explicit choices including sole proposals, keys and publication',async()=>{
   const data=meaningData();
   const ui=await page(()=>response(200,data));
   assert.equal(ui.fields.approve.disabled,true);
@@ -293,6 +295,7 @@ test('meanings require explicit choices including sole proposals, keys and priva
   choose(ui,'checked-1');
   choose(ui,'public-1');
   choose(ui,'meaning-1-1');
+  assert.ok(meaningNode(ui,'private-1').checked);
   assert.ok(!meaningNode(ui,'checked-1').checked && !meaningNode(ui,'public-1').checked);
   assert.ok(meaningNode(ui,'public-1').disabled);
   assert.equal(posts(ui).length,0);
@@ -344,7 +347,7 @@ for (const id of [firstId,nextId]) test('meanings settle only after reading the 
   const ready=settledData(id);
   let count=0;
   const ui=await page((path,options)=>{
-    if (!options.method) return response(200,count?ready:meaningData(2));
+    if (!options.method) return response(200,count && path.endsWith(id)?ready:meaningData(2));
     if (path.endsWith('/confirm')) return response(200,{state:'APPROVED'});
     if (++count===1 && id===nextId) return response(202,{state:'VERIFYING'});
     return id===nextId?success():response(200,{state:'IN_REVIEW',revision:1,version:4,challengeId:id,configurationHash:id});
@@ -406,6 +409,8 @@ test('meanings stale selection rebases only matching options, preserves concurre
   meaningNode(ui,'comment-3').value='Da riesaminare';
   for(const i of [1,2]) {choose(ui,'meaning-'+i+'-0');choose(ui,'private-'+i);}
   await ui.tick();
+  assert.ok([...ui.timers.values()][0]>=5000);
+  await ui.tick();
   assert.ok(meaningNode(ui,'private-1').checked);
   assert.ok(meaningNode(ui,'exclude-3').checked);
   assert.match(meaningNode(ui,'conflict-2').textContent,/Scegli di nuovo/);
@@ -438,16 +443,51 @@ test('meanings resume the identical command through a lost response, hours offli
   assert.equal(posts(restored)[0].options.body,body);
   assert.equal(restored.storage.size,0);
 });
-for(const cause of [403,409,503]) test('meanings stop on refusal, key reuse or exhausted budget '+cause,async()=>{
-  const ui=await page((path,options)=>!options.method?response(200,meaningData()):
-    response(cause,{code:'IDEMPOTENCY_KEY_REUSE'},'86400'));
+test('meanings explain refusal and never repeat a forbidden command',async()=>{
+  const ui=await page((path,options)=>!options.method?response(200,meaningData()):response(403,{}));
   choose(ui,'exclude-4');
   await ui.tick();
   assert.equal(ui.timers.size,0);
   assert.ok(ui.fields.approve.disabled);
+  assert.match(ui.fields.status.textContent,/autorizz/i);
   const reload=await page(()=>response(200,meaningData()),ui.storage,ui.time());
-  assert.equal(reload.calls.length,0);
-  assert.equal(reload.timers.size,0);
+  assert.equal(posts(reload).length,0);
+});
+test('meanings recover beyond 128 attempts and 24 hours with identical bytes and fresh reads',async()=>{
+  let attempts=0,reads=0;
+  const ui=await page((path,options)=>{
+    if (!options.method) {reads++;return response(200,meaningData());}
+    return ++attempts<=130?response(599,{},attempts===1?'86400':undefined):savedDraft(5,1,5);
+  });
+  choose(ui,'exclude-4');await ui.tick();
+  assert.deepEqual([...ui.timers.values()],[86400000]);
+  for(let i=0;i<130;i++)await ui.tick();
+  assert.ok(ui.time()>86401000 && reads>=131);
+  assert.equal(attempts,131);
+  assert.equal(new Set(posts(ui).map(p=>p.options.body)).size,1);
+  assert.match(ui.fields.status.textContent,/salvate/);
+  assert.equal(ui.timers.size,0);
+});
+for(const [name,bad] of [['non-JSON',{...response(200),async json(){throw new SyntaxError();}}],
+  ['unexpected state',response(200,{state:'UNKNOWN',version:5})]])
+test('meanings retry '+name+' after rereading',async()=>{
+  let attempts=0;
+  const ui=await page((path,options)=>!options.method?response(200,meaningData()):++attempts===1?bad:savedDraft(5,1,5));
+  choose(ui,'exclude-4');await ui.tick();await ui.tick();
+  assert.equal(ui.calls[2].path,'api/'+firstId);
+  assert.equal(posts(ui)[1].options.body,posts(ui)[0].options.body);
+  assert.match(ui.fields.status.textContent,/salvate/);
+});
+for(const code of [400,413,422]) test('meanings allow correction without losing other choices '+code,async()=>{
+  let attempts=0;
+  const ui=await page((path,options)=>!options.method?response(200,meaningData()):
+    ++attempts===1?response(code,{positions:[1]}):savedDraft(5,2,5));
+  choose(ui,'exclude-1');choose(ui,'exclude-2');await ui.tick();
+  assert.equal(ui.timers.size,0);
+  assert.match(meaningNode(ui,'conflict-1').textContent,/Controlla/);
+  choose(ui,'meaning-1-1');await ui.tick();
+  assert.deepEqual(JSON.parse(posts(ui)[1].options.body).columns[1],{ordinal:2,...excluded});
+  assert.match(ui.fields.status.textContent,/salvate/);
 });
 test('meanings yield while building 500 columns and leave the focused control in place on save',async()=>{
   const ui=await page((path,options)=>options.method?savedDraft(5,1,500):response(200,meaningData(500)));
@@ -469,6 +509,7 @@ test('meanings keep both alternatives available when another window edited the s
   const ui=await page((path,options)=>!options.method?response(200,++reads===1?meaningData(3):fresh):
     reads===1?response(412,{code:'THS_REVIEW_STALE_CARD'}):savedDraft(7,1,3));
   choose(ui,'meaning-1-2');choose(ui,'private-1');await ui.tick();
+  await ui.tick();
   assert.ok(meaningNode(ui,'exclude-1').checked);
   assert.equal(ui.timers.size,0);
   assert.match(meaningNode(ui,'conflict-1').textContent,/altra finestra/);
@@ -496,19 +537,45 @@ test('meanings use the server conflict list until a corrected draft is clear',as
   assert.equal(meaningNode(ui,'conflict-2').textContent,'');
   assert.ok(ui.fields.approve.disabled);
 });
-test('meanings never replay confirmation when its response was lost',async()=>{
+for(const state of ['CANCELLED','APPROVED']) test('meanings stop before replay when the case is '+state,async()=>{
   let reads=0;
   const ui=await page((path,options)=>{
-    if (options.method) throw new TypeError();
+    if(options.method)return response(408,{});
+    const data=meaningData();
+    if(++reads===2)data.card.onboardingState=state;
+    return response(200,data);
+  });
+  choose(ui,'exclude-1');await ui.tick();await ui.tick();
+  assert.equal(posts(ui).length,1);
+  assert.equal(ui.timers.size,0);
+  assert.match(ui.fields.status.textContent,state==='CANCELLED'?/annullata/:/decisione/);
+});
+for(const fault of ['network','non-JSON','403','413']) test('meanings never replay confirmation after '+fault,async()=>{
+  let reads=0;
+  const ui=await page((path,options)=>{
+    if (options.method) {
+      if(fault==='network')throw new TypeError();
+      if(fault==='non-JSON')return {...response(200),async json(){throw new SyntaxError();}};
+      return response(Number(fault),{});
+    }
     const data=settledData(firstId);
     if (++reads===2) Object.assign(data.card,{status:'CONFIRMED',onboardingState:'APPROVED'});
     return response(200,data);
   });
   await ui.fields.approve.onclick();
-  assert.equal(reads,2);
+  if(fault==='network' || fault==='non-JSON') {
+    assert.ok([...ui.timers.values()][0]>=5000);
+    await ui.tick();
+    assert.equal(reads,2);
+    assert.match(ui.fields.status.textContent,/decisione/);
+  } else {
+    assert.equal(reads,1);
+    assert.match(ui.fields.status.textContent,fault==='403'?/autorizz/:/correggi/i);
+  }
+  assert.equal(ui.timers.size,0);
   assert.equal(posts(ui).length,1);
   assert.equal(posts(ui)[0].path,'api/'+firstId+'/confirm');
-  assert.ok(ui.fields.approve.disabled);
+  if(fault!=='413')assert.ok(ui.fields.approve.disabled);
   assert.doesNotMatch(ui.fields.status.textContent,/puoi.*approvare/i);
 });
 test('meanings refresh expiring authority and resume a temporary term check without posting',async()=>{
@@ -526,15 +593,36 @@ test('meanings refresh expiring authority and resume a temporary term check with
   assert.equal(posts(ui).length,0);
   assert.equal(ui.fields.approve.disabled,false);
 });
-test('meanings restore a partial choice without inventing access or losing the next edit',async()=>{
-  const ui=await page(()=>response(200,meaningData()));
-  choose(ui,'meaning-1-3');await ui.tick();
-  assert.equal(posts(ui).length,0);
-  const resumed=await page((path,options)=>options.method?savedDraft(5,1,5):response(200,meaningData()),ui.storage,ui.time());
-  assert.ok(meaningNode(resumed,'meaning-1-3').checked);
-  assert.ok(!meaningNode(resumed,'private-1').checked && !meaningNode(resumed,'public-1').checked);
-  choose(resumed,'private-1');await resumed.tick();
-  assert.equal(posts(resumed).length,1);
+test('meanings refresh after expiry during an in-flight draft save',async()=>{
+  let release,reads=0;
+  const ui=await page((path,options)=>{
+    if(options.method)return new Promise(resolve=>release=resolve);
+    const data=meaningData();
+    if(++reads===1)data.card.expires_at=new Date(2000).toISOString();
+    else {
+      data.card.lockVersion=5;
+      data.card.meaningReview.columns[2].choice=excluded;
+    }
+    return response(200,data);
+  });
+  choose(ui,'exclude-2');await ui.tick();await ui.tick();
+  release(savedDraft(5,1,5));await flush();
+  assert.equal(reads,2);
+  assert.equal(posts(ui).length,1);
+  assert.ok(meaningNode(ui,'exclude-2').checked);
+});
+for(const blocked of [false,true]) test('meanings save a private choice in one gesture, storage blocked '+blocked,async()=>{
+  const storage=new Map();
+  if(blocked) storage.set=()=>{throw new Error('QuotaExceededError');};
+  const ui=await page((path,options)=>options.method?savedDraft(5,1,5):response(200,meaningData()),storage);
+  choose(ui,'meaning-1-3');
+  assert.ok(meaningNode(ui,'private-1').checked);
+  assert.ok(ui.nodes.some(n=>/Hai confermato 1 colonna su 5/.test(n.textContent)));
+  await ui.tick();
+  const [choice]=JSON.parse(posts(ui)[0].options.body).columns;
+  assert.equal(choice.open,false);
+  assert.equal(choice.checked,false);
+  assert.match(ui.fields.status.textContent,/salvate/);
 });
 test('meanings stop when a retry is revoked or the signed-in person changes',async()=>{
   const ui=await page((path,options)=>options.method?response(503,{}):response(200,meaningData()));
@@ -560,7 +648,11 @@ test('meanings reject a mismatched receipt, and never approve without all existi
   const ui=await page((path,options)=>options.method?success():response(200,path.endsWith(firstId)?meaningData(2):bad));
   choose(ui,'meaning-0-0');choose(ui,'exclude-1');await ui.tick();
   assert.ok(ui.fields.approve.disabled);
-  assert.equal(ui.timers.size,0);
+  assert.equal(ui.timers.size,1);
+  bad.card.configuration_hash=nextId;
+  await ui.tick();
+  assert.equal(posts(ui).length,1);
+  assert.equal(ui.fields.approve.disabled,false);
 });
 
 test('meanings recover from a lost replacement read without another command, even on refresh',async()=>{
@@ -583,7 +675,7 @@ test('meanings recover from a lost replacement read without another command, eve
   assert.equal(restored.fields.refresh.disabled,false);
   assert.equal(restored.storage.size,0);
 });
-test('meanings only resume after fresh sign-in and keep the original command and deadline',async()=>{
+test('meanings only resume after fresh sign-in and keep the original command',async()=>{
   const ui=await page((path,options)=>options.method?response(401,{code:'THS_SESSION_EXPIRED'}):response(200,meaningData()));
   choose(ui,'exclude-2');await ui.tick();
   assert.equal(ui.timers.size,0);
@@ -591,7 +683,7 @@ test('meanings only resume after fresh sign-in and keep the original command and
   const resumed=await page((path,options)=>options.method?response(503,{}):response(200,meaningData()),ui.storage,ui.time());
   assert.equal(posts(resumed)[0].options.body,original.body);
   const pending=JSON.parse([...resumed.storage.values()][0]);
-  assert.equal(pending.deadline,original.deadline);
+  assert.ok(!('deadline' in pending));
   assert.equal(pending.attempts,original.attempts+1);
 });
 test('meanings without opening permission cannot carry an earlier public choice',async()=>{
