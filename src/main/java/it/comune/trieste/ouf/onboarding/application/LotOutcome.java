@@ -73,10 +73,14 @@ final class LotOutcome {
       var c=measure.get("coverage");
       long matched=c.get("matched").longValue(), unmatched=c.get("unmatched").longValue();
       long ok=c.get("matchedRows").longValue(), missing=c.get("unmatchedRows").longValue();
-      require(count==measure.get("observations").longValue() && count==ok+missing && matched<=ok && unmatched<=missing
+      long observations=measure.get("observations").longValue(), distinct=measure.get("distinct").longValue();
+      // LotQuality omits enumerable bucket hashes only for verified vocabulary fields.
+      boolean redacted=CodelistPractice.verified(fields.get(field)) && measure.get("distribution").isEmpty();
+      require((redacted ? distinct<=observations && (distinct==0)==(observations==0)
+              : count==observations && distinct==measure.get("distribution").size())
+          && observations==ok+missing && matched<=ok && unmatched<=missing
           && c.get("ambiguous").longValue()<=unmatched && c.get("ambiguousRows").longValue()<=missing
-          && matched+unmatched==measure.get("distinct").longValue()
-          && matched+unmatched==measure.get("distribution").size(),"COVERAGE");
+          && matched+unmatched==distinct,"COVERAGE");
       if ("VALUE_MAP_V2".equals(fields.get(field).path("reader").asText()))
         require(missing==unresolved.getOrDefault(field,0L),"UNRESOLVED_COUNT");
     });

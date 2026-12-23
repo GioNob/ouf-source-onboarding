@@ -74,5 +74,11 @@ class RowExchangeApi {
   @ExceptionHandler(SecurityException.class)
   ResponseEntity<Void> denied() { return ResponseEntity.status(403).cacheControl(CacheControl.noStore()).build(); }
   @ExceptionHandler({IllegalArgumentException.class,ArithmeticException.class})
-  ResponseEntity<Void> invalid() { return ResponseEntity.status(422).cacheControl(CacheControl.noStore()).build(); }
+  ResponseEntity<?> invalid(RuntimeException failure,HttpServletRequest request) {
+    var response=ResponseEntity.status(422).cacheControl(CacheControl.noStore());
+    if(!"POST".equals(request.getMethod())) return response.build();
+    String code=failure instanceof RowExchange.RejectedOutcome ? failure.getMessage()
+        : "ROW_IDEMPOTENCY".equals(failure.getMessage()) ? "ROW_IDEMPOTENCY" : "OUTCOME_SCHEMA";
+    return response.body(java.util.Map.of("code",code));
+  }
 }

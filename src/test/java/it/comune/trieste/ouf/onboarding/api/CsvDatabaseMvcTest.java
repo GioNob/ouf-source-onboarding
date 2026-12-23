@@ -197,6 +197,11 @@ class CsvDatabaseMvcTest {
           .header("Idempotency-Key",event.get("outcomeHash").textValue()).content(JSON.writeValueAsBytes(event)),
           "ouf.onboarding.lot-outcome.write")).andExpect(database(expected));
     }
+    when(exchange.receive(any(),any())).thenThrow(new IllegalArgumentException("private"));
+    mvc.perform(owner(post(ONB+"lot-outcomes").contentType("application/json")
+        .header("Idempotency-Key",event.get("outcomeHash").textValue()).content(JSON.writeValueAsBytes(event)),
+        "ouf.onboarding.lot-outcome.write")).andExpect(status().is(422))
+        .andExpect(content().string("{\"code\":\"OUTCOME_SCHEMA\"}"));
   }
 
   @Test void dataPlaneAndM8DoNotTrustEachOthersCertificate() throws Exception {

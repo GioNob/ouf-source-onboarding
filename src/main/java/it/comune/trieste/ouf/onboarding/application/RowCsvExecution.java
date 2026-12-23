@@ -84,7 +84,16 @@ final class RowCsvExecution {
     }
   }
 
+  private static final Map<String,String> OUTCOME_ERRORS=Map.of(
+      "OUTCOME_SCHEMA","La ricevuta del lotto non rispetta il formato previsto.",
+      "OUTCOME_HASH","L’impronta della ricevuta del lotto non corrisponde al contenuto.",
+      "OUTCOME_COVERAGE","Le misure di copertura del lotto non sono coerenti.",
+      "OUTCOME_PENDING_SUMMARY","Il riepilogo dei codici irrisolti del lotto non è coerente.",
+      "OUTCOME_ROWS","Il conteggio delle righe del lotto non è coerente.",
+      "OUTCOME_INVALID","La ricevuta del lotto non corrisponde alle regole approvate.");
+
   private static String stopped(String reason,boolean published) {
+    if(OUTCOME_ERRORS.containsKey(reason)) return OUTCOME_ERRORS.get(reason);
     return switch(reason) {
       case "REVOKED" -> "Caricamento fermato: l’autorizzazione è stata revocata o la fonte è stata disattivata. "
           +"Per caricare questi dati serve una nuova approvazione.";
@@ -262,7 +271,10 @@ final class RowCsvExecution {
     describe(out,state,scope,outcome);
     if(closed!=null) {
       String message=stopped(practice,closed,!RENEWABLE.contains((String)row.get("phase")));
-      if(Set.of("SUPERSEDED","CONSENT_EXPIRED","REVOKED","CONTENT_CHANGED","VETO_CONFIRMED","CSV_INCOMPATIBLE","INVALID","CONFLICT").contains(closed)) {
+      if(OUTCOME_ERRORS.containsKey(closed)) {
+        out.put("state","HELD");
+        message+=" Chiedi all’amministratore di verificare la ricevuta di Ingestion.";
+      } else if(Set.of("SUPERSEDED","CONSENT_EXPIRED","REVOKED","CONTENT_CHANGED","VETO_CONFIRMED","CSV_INCOMPATIBLE","INVALID","CONFLICT").contains(closed)) {
         out.put("state","HELD");
         message+=" Avviso per l’amministratore. Verifica il motivo e chiedi una nuova conferma in THS.";
       }
@@ -1201,23 +1213,43 @@ final class RowCsvExecution {
         .param("p",practice).update();
   }
 
-  void outcome(ObjectNode event,UUID receipt) {
+  RowExchange.RejectedOutcome rejectOutcome(JsonNode lot,String code) {
+    // Access already matched the authenticated run. Fence a concurrent receipt or reissue.
+    int changed=db.sql("""
+        update ouf_onboarding.csv_execution x set incident=:code,fence=null,lease_until=null
+        from ouf_onboarding.csv_practice p where p.practice_id=x.practice_id and p.tenant_id=:t
+          and p.source_id=:s and x.phase='EXECUTING' and x.receipt_id is null and x.incident is null
+          and x.reissue is null and x.pair::jsonb#>'{command,lot}'=cast(:lot as jsonb)
+        """).param("code",code).param("t",tenant).param("s",lot.at("/scope/sourceId").asText())
+        .param("lot",canonical(lot)).update();
+    if(changed==0 && find(lot.at("/scope/sourceId").asText(),hash(lot.get("scope")).substring(7))
+        .filter(row->row.get("reissue")!=null).isPresent()) throw pending();
+    return new RowExchange.RejectedOutcome(code);
+  }
+
+  UUID checkOutcome(ObjectNode event) {
     var lot=event.required("lot");
     var row=find(lot.at("/scope/sourceId").asText(),hash(lot.get("scope")).substring(7));
-    if(row.isEmpty()) return;
+    if(row.isEmpty()) return null;
     var state=row.get();
     var pair=doc(state,"pair");
     practice.approved(tenant,(UUID)state.get("practice_id"),lot.at("/scope/sourceId").asText(),true);
-    require(state.get("reissue")==null && pair!=null && lot.equals(pair.at("/command/lot")) && validity(state).isAfter(Instant.now()),
-        "CSV_OUTCOME");
+    if(state.get("reissue")!=null || !validity(state).isAfter(Instant.now())) throw pending();
+    if(pair==null || !lot.equals(pair.at("/command/lot"))) throw new SecurityException();
     var asset=doc(state,"candidate").required("asset");
     boolean complete="COMPLETE".equals(text(event,"status"));
     long count=counter(event,"rows",0);
-    require(count<=asset.get("rowGroups").size() && (!complete || count==asset.get("rowGroups").size()),"CSV_ROWS");
-    var edge=complete?RowCsvFlow.COMPLETE:RowCsvFlow.BLOCK;
+    int expected=asset.get("rowGroups").size();
+    if(count>expected || complete && count!=expected) throw rejectOutcome(lot,"OUTCOME_ROWS");
+    return (UUID)state.get("practice_id");
+  }
+
+  void outcome(UUID execution,ObjectNode event,UUID receipt) {
+    var edge="COMPLETE".equals(text(event,"status"))?RowCsvFlow.COMPLETE:RowCsvFlow.BLOCK;
     // Serialize receipt vs early promotion, retaining both facts on disagreement.
-    var observed=db.sql("select observed_head from ouf_onboarding.csv_execution where practice_id=:p for update")
-        .param("p",state.get("practice_id")).query().singleRow();
+    var observed=db.sql("select observed_head,reissue from ouf_onboarding.csv_execution where practice_id=:p for update")
+        .param("p",execution).query().singleRow();
+    if(observed.get("reissue")!=null) throw pending();
     var early=doc(observed,"observed_head");
     boolean conflict=early!=null && !RowCsvGrant.promoted(event,early);
     require(db.sql("""
@@ -1225,6 +1257,6 @@ final class RowCsvExecution {
             incident=case when :conflict then 'CSV_HEAD' else incident end
         where practice_id=:p and phase=:expected and incident is null and receipt_id is null
         """).param("conflict",conflict).param("r",receipt).param("phase",edge.to).param("expected",edge.from)
-        .param("p",state.get("practice_id")).update()==1,"CSV_OUTCOME");
+        .param("p",execution).update()==1,"CSV_OUTCOME");
   }
 }

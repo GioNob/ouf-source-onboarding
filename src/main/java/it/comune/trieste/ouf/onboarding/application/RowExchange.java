@@ -195,12 +195,23 @@ public class RowExchange {
 
   public record Receipt(UUID receiptRef,String outcomeHash,boolean duplicate) {}
 
-  @Transactional
+  public static final class RejectedOutcome extends IllegalArgumentException {
+    RejectedOutcome(String code) { super(code); }
+  }
+
+  // Only before insertion. Commit the incident, never a partial receipt.
+  private RejectedOutcome reject(boolean managed,JsonNode lot,String code) {
+    if(managed) return csv.rejectOutcome(lot,code);
+    return new RejectedOutcome(code);
+  }
+
+  @Transactional(noRollbackFor=RejectedOutcome.class)
   public Receipt receive(PrincipalContext p,ObjectNode event) {
-    RowSchema.outcome(event);
     var lot=event.required("lot");
+    RowSchema.OUTCOME.part("lot",lot);
     String ref=lot.at("/scope/bundleRef").asText();
-    if(access!=null && access.practice(lot.at("/scope/sourceId").asText())) access.outcome(p,lot);
+    boolean managed=access!=null && access.practice(lot.at("/scope/sourceId").asText());
+    if(managed) access.outcome(p,lot);
     else authorize(p,WRITE,lot.at("/scope/sourceId").asText(),false);
     if (!p.tenantId().equals(lot.at("/scope/tenant").asText())) throw new SecurityException();
     // Fence durable withdrawal against a late receipt or a duplicate delivery.
@@ -208,11 +219,13 @@ public class RowExchange {
         .param("s",lot.at("/scope/sourceId").asText()).query(String.class).optional().orElseThrow(SecurityException::new);
     var mapping=resolve(p,ref,WRITE,false);
     if (!mapping.required("scope").equals(lot.get("scope"))) throw new SecurityException();
+    try { RowSchema.outcome(event); }
+    catch(IllegalArgumentException invalid) { throw reject(managed,lot,"OUTCOME_SCHEMA"); }
     var key=LotOutcome.key(lot);
     String digest=event.required("outcomeHash").asText();
     var unsigned=event.deepCopy();
     unsigned.remove("outcomeHash");
-    require(hash(unsigned).equals(digest),"OUTCOME_HASH");
+    if(!hash(unsigned).equals(digest)) throw reject(managed,lot,"OUTCOME_HASH");
     db.sql("select pg_advisory_xact_lock(hashtextextended(:k,0))").param("k","row-lot:"+key).query().singleRow();
     var prior=db.sql("select receipt_id,outcome_hash,artifact from ouf_onboarding.row_lot_outcome where lot_key=:k")
         .param("k",key).query().listOfRows();
@@ -222,16 +235,29 @@ public class RowExchange {
           .param("k",key).param("h",digest).update();
       return null; // Return the conflict after the durable incident commits.
     }
-    SourceApiService.checkRowMetadata(event);
-    LotOutcome.validate(event,mapping);
+    try {
+      SourceApiService.checkRowMetadata(event);
+      LotOutcome.validate(event,mapping);
+    } catch(IllegalArgumentException | ArithmeticException invalid) {
+      String code=switch(Objects.toString(invalid.getMessage(),"")) {
+        case "COVERAGE","DISTRIBUTION","MEASURE_SET","UNRESOLVED_COUNT" -> "OUTCOME_COVERAGE";
+        case "PENDING_SUMMARY" -> "OUTCOME_PENDING_SUMMARY";
+        case "ROW_BALANCE" -> "OUTCOME_ROWS";
+        default -> "OUTCOME_INVALID";
+      };
+      throw reject(managed,lot,code);
+    }
     if (!prior.isEmpty()) return new Receipt((UUID)prior.getFirst().get("receipt_id"),digest,true);
+    boolean csvSource=csv!=null && "CSV".equals(mapping.at("/source/mode").asText());
+    UUID execution=csvSource?csv.checkOutcome(event):null;
+    if(managed && execution==null) throw new SecurityException();
     UUID receipt=UUID.randomUUID();
     db.sql("""
         insert into ouf_onboarding.row_lot_outcome(lot_key,bundle_ref,lot_id,outcome_hash,receipt_id,artifact)
         values(:k,:r,:lot,:h,:id,:body)
         """).param("k",key).param("r",ref).param("lot",UUID.fromString(lot.required("lotId").asText()))
         .param("h",digest).param("id",receipt).param("body",canonical(event)).update();
-    if(csv!=null && "CSV".equals(mapping.at("/source/mode").asText())) csv.outcome(event,receipt);
+    if(execution!=null) csv.outcome(execution,event,receipt);
     return new Receipt(receipt,digest,false);
   }
 

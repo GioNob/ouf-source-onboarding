@@ -1963,7 +1963,7 @@ class RowCsvPersistenceTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"COMPLETE","BLOCKED","EARLY","LATE","REPLACED","OUTAGE"})
+  @org.junit.jupiter.params.provider.ValueSource(strings={"COMPLETE","BLOCKED","EARLY","LATE","REPLACED","OUTAGE","REJECT"})
   void grantReceiptAndPromotionSurviveRestart(String order) throws Exception {
     deliverInstall(false);
     var x=db.sql("select * from ouf_onboarding.csv_execution where practice_id=:p").param("p",scope.practiceRef()).query().singleRow();
@@ -2116,6 +2116,32 @@ class RowCsvPersistenceTest {
     org.springframework.test.util.ReflectionTestUtils.setField(exchange,"csv",worker);
     org.springframework.test.util.ReflectionTestUtils.setField(exchange,"access",owner);
     // COMPLETE reached UDP with its handoffs. For BLOCKED the valid prefix is still in transit.
+    if("REJECT".equals(order)) {
+      var invalid=outcome.deepCopy();
+      ((ObjectNode)invalid.at("/measures/0")).putArray("distribution");
+      invalid.remove("outcomeHash");
+      invalid.put("outcomeHash",hash(invalid));
+      var proxy=new org.springframework.aop.framework.ProxyFactory(exchange);
+      proxy.setProxyTargetClass(true);
+      proxy.addAdvice(new org.springframework.transaction.interceptor.TransactionInterceptor(
+          (org.springframework.transaction.TransactionManager)transactions.getTransactionManager(),
+          new org.springframework.transaction.annotation.AnnotationTransactionAttributeSource()));
+      var endpoint=(RowExchange)proxy.getProxy();
+      assertThatThrownBy(()->endpoint.receive(ingestion(RowExchange.WRITE),invalid))
+          .isInstanceOf(RowExchange.RejectedOutcome.class).hasMessage("OUTCOME_COVERAGE");
+      assertThat(db.sql("select incident,receipt_id from ouf_onboarding.csv_execution where practice_id=:p")
+          .param("p",scope.practiceRef()).query().singleRow())
+          .containsEntry("incident","OUTCOME_COVERAGE").containsEntry("receipt_id",null);
+      var card=csv.read(user,id,scope.practiceRef());
+      assertThat(card).containsEntry("state","HELD");
+      var next=JSON.valueToTree(card.get("next"));
+      assertThat(next.path("action").asText()).isEqualTo("BLOCKED");
+      assertThat(next.path("reasonCode").asText()).isEqualTo("CSV_OUTCOME_COVERAGE");
+      assertThat(next.path("userMessage").asText()).contains("copertura").isEqualTo(card.get("message"));
+      var ths=csv.card(user,(UUID)x.get("challenge_id"),scope.practiceRef());
+      assertThat(ths.get("progress")).isEqualTo(card);
+      return;
+    }
     transactions.executeWithoutResult(status->{
       assertThat(exchange.receive(ingestion(RowExchange.WRITE),outcome).duplicate()).isFalse();
       status.setRollbackOnly();
@@ -2134,6 +2160,7 @@ class RowCsvPersistenceTest {
           hash(pin),RowCsvGrant.headQuery(lot));
     });
     assertThat(receipt.duplicate()).isFalse();
+    phase(blocked?"BLOCKED":"PROMOTING");
     deliverPrefix.run();
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state",blocked?"BLOCKED":"OUTCOME_READY");
     assertThatThrownBy(()->owner.file(ingestion(RowCsvGrant.CONTENT),"object://staging/"+asset)).isInstanceOf(SecurityException.class);
