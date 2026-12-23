@@ -36,6 +36,41 @@ class CodelistV3Test {
     }
   }
 
+  /** Written by Semantic: cells beyond the search limits beside ordinary ones, with every expected value. */
+  @Test void longCellsHaveTheSameOutcomeAsInTheOtherModules() throws Exception {
+    var sample=parse(Files.readAllBytes(Path.of("src/test/resources/codelist-v3-long-cells.json")));
+    var resolver=new CodelistV3().verify(sample.get("manifest"),sample.get("pages"),sample.get("published"),
+        sample.get("receipt"),sample.get("evidence"));
+    for (var c:sample.get("cases")) assertEquals(canonical(c.get("expected")),canonical(resolver.resolve(c.get("input"))));
+  }
+
+  /** The evidence cannot carry these originals: the column goes on and no part of them ever matches. */
+  @Test void originalsBeyondTheContractStayInTheSampleWithoutMatching() throws Exception {
+    var sample=parse(Files.readAllBytes(Path.of("src/test/resources/codelist-v3-long-cells.json")));
+    var rule=sample.at("/published/rule");
+    var proposal=CodelistCsvV2Test.proposal(rule).put("contract","ouf.codelist.proposal.v3");
+    while (proposal.withArray("fields").size()>1) proposal.withArray("fields").remove(1);
+    String field=rule.get("field").asText(),blank=" ".repeat(5000);
+    var columns=JSON.createObjectNode();
+    var cells=columns.putArray(field).add("rosso").add("blu");
+    for (String cell:java.util.List.of("rosso"+blank,blank+"rosso","rosso"+blank+"blu"+blank,"rosso"+"-".repeat(4100),
+        "rosso ".repeat(1000),"w".repeat(4097),"\u00bd".repeat(4097),"\ud835\udc00".repeat(4097),"CODICE1"+"\u0301".repeat(4097),"rosso"+blank))
+      cells.add(cell);
+    ObjectNode context=sample.at("/evidence/context").deepCopy();
+    var evidence=CodelistCsvV2.collect(context,proposal,columns,cells.size());
+    var resolver=new CodelistV3().verify(sample.get("manifest"),sample.get("pages"),sample.get("published"),
+        sample.get("receipt"),sample.get("evidence"));
+    int rows=0,matched=0;
+    for (var o:evidence.get("observations")) {
+      var value=resolver.resolve(o.get("input"));
+      assertNotEquals("FIELD_MISSING",value.get("reason").asText());
+      rows+=o.get("frequency").asInt();
+      if ("POSITIVE".equals(value.get("class").asText())) matched+=o.get("frequency").asInt();
+    }
+    assertEquals(cells.size(),rows);
+    assertEquals(2,matched);
+  }
+
   @Test void stagesAndFlags() throws Exception {
     for (var row:JSON.readTree(ROOT.resolve("negotiation.json").toFile())) {
       var message=row.get("message");

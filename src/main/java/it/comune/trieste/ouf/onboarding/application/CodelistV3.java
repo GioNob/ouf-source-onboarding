@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.util.*;
+import ouf.codelist.bounds.CellIndex;
 import ouf.codelist.v3.*;
 import ouf.codelist.v3.Projection.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -16,12 +17,14 @@ import org.springframework.stereotype.Component;
 @Component
 @ConditionalOnProperty(name="ouf.onboarding.row-model.codelist-v3-enabled",havingValue="true")
 final class CodelistV3 {
+  private final byte[] lists;
   private final G14.Tables tables;
 
   CodelistV3() throws IOException {
     try (var in=CodelistV3.class.getResourceAsStream("/contracts/g14.txt")) {
-      tables=G14.tables(Objects.requireNonNull(in).readAllBytes());
+      lists=Objects.requireNonNull(in).readAllBytes();
     }
+    tables=G14.tables(lists);
   }
 
   Resolver verify(JsonNode manifest,JsonNode pages,JsonNode published,JsonNode receipt,JsonNode evidence) {
@@ -99,11 +102,8 @@ final class CodelistV3 {
   final class Resolver {
     private final JsonNode rule,validity;
     private final Map<String,Entry> entries;
-    private final List<RowIndex.Concept> concepts;
-    private final List<RowIndex.Route> routes;
-    private final RowIndex.Period range;
-    private final Set<String> fields=new HashSet<>(),optional;
-    private RowIndex index;
+    private final Set<String> fields=new HashSet<>();
+    private final CellIndex index;
     private final String digest;
 
     Resolver(JsonNode rule,Map<String,Entry> entries) {
@@ -114,7 +114,6 @@ final class CodelistV3 {
       var p=readPeriod(validity);
       require(p!=null && (p.from()==null || !p.from().equals(p.until()))
           && (!validity.has("date") || date(validity.get("date").asText())!=null),"CODELIST_DATE");
-      range=period(p);
       var filters=new ArrayList<Filter>();
       for (var r:rule.get("routes")) {
         String field=r.get("field").asText();
@@ -123,17 +122,18 @@ final class CodelistV3 {
         filters.add(new Filter(route,type(r.path("identifierType")),list(r.at("/labelPolicy/languages")),list(r.at("/labelPolicy/kinds"))));
       }
       var primary=rule.get("field").asText();
-      optional=Set.copyOf(list(rule.at("/combination/ignoreEmpty")));
+      var optional=Set.copyOf(list(rule.at("/combination/ignoreEmpty")));
       require(fields.contains(primary) && fields.containsAll(optional) && !optional.contains(primary),"INPUT_DEPENDENCY");
       if (validity.has("field")) require(fields.add(validity.get("field").asText()),"INPUT_DEPENDENCY");
       var dependencies=new HashSet<>(fields);
       dependencies.remove(primary);
       require(dependencies.equals(RowModel.strings(rule.get("dependsOn"))),"INPUT_DEPENDENCY");
-      routes=filters.stream().map(Filter::route).toList();
+      var routes=filters.stream().map(Filter::route).toList();
       var t=rule.get("target");
       var target=new Target(t.get("rangeIri").asText(),t.get("branchIri").textValue(),t.get("level").textValue());
       boolean required=validity.get("requireInterval").asBoolean();
-      concepts=Projection.project(target,filters,entries.values().stream().map(e->item(e,required)).toList());
+      index=new CellIndex(tables,lists,primary,routes,optional,period(p),
+          Projection.project(target,filters,entries.values().stream().map(e->item(e,required)).toList()));
       if (rule.has("identityPolicy")) {
         var policy=rule.get("identityPolicy");
         Projection.stable(List.of(),policy.get("predicate").asText(),policy.get("source").asText(),policy.get("authority").asText());
@@ -174,8 +174,6 @@ final class CodelistV3 {
       if (day==null) return out.putNull("referenceDate").put("class","NEGATIVE")
           .put("reason",raw==null || raw.isEmpty()?"REFERENCE_DATE_MISSING":"REFERENCE_DATE_INVALID");
       out.put("referenceDate",raw);
-      if (index==null || !index.covers(day))
-        index=new RowIndex(tables,rule.get("field").asText(),routes,optional,range,concepts,day);
       var resolution=index.resolve(originals,day);
       var result=resolution.result();
       out.put("class",result.kind().name()).put("reason",result.reason().name());

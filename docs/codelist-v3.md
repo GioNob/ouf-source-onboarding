@@ -51,7 +51,21 @@ Rifiutare indice incompleto, pagine fuori ordine, anomalie incoerenti e impronte
 ## Limiti, pause e verifiche
 
 Restano i limiti CSV v2 di 10.000 righe, 8.192 combinazioni, 32 vie e dipendenze, 4.096 scalari per originale, 16 MiB canonici e pagine di 512 combinazioni entro 2 MiB.
-La ricerca G14 limita la chiave a 512 scalari e 64 gettoni, il margine a 16 errori, l'assegnazione a 65.536 stati per candidato e le opzioni a 200.000 per ricerca. L'indice accetta fino a 100.000 concetti e 500.000 valori proiettati. Per dizionario valgono 500.000 elementi fra voci, etichette e archi, 4 milioni di unità UTF-16 di etichette e 4.096 antenati visitati per voce. La ricerca usa liste inverse per caratteri e bigrammi, filtri conservativi e distanza esatta in banda con limite di lavoro di 16 milioni per ricerca. `G14_LIMIT` richiede astensione sulla verifica interessata, senza campionamento o esiti inventati.
+La ricerca G14 limita la chiave a 512 scalari e 64 gettoni, il margine a 16 errori, l'assegnazione a 65.536 stati per candidato e le opzioni a 200.000 per ricerca. L'indice accetta fino a 100.000 concetti e 500.000 valori proiettati. Per dizionario valgono 500.000 elementi fra voci, etichette e archi, 4 milioni di unità UTF-16 di etichette e 4.096 antenati visitati per voce. La ricerca usa liste inverse per caratteri e bigrammi, filtri conservativi e distanza esatta in banda con limite di lavoro di 16 milioni per ricerca. `G14_LIMIT` su una cella riguarda solo quella cella: la colonna, la regola e le altre righe proseguono.
+
+[`CellIndex`](../src/main/java/ouf/codelist/bounds/CellIndex.java) interroga il motore e, solo dopo `G14_LIMIT`, [`CellBounds`](../src/main/java/ouf/codelist/bounds/CellBounds.java). L'esito non è mai `POSITIVE`.
+
+| Esito della cella oltre limite | Condizione |
+| --- | --- |
+| `NEGATIVE`, `NONE` | In almeno una colonna oltre limite nessuna voce soddisfa le condizioni necessarie a ogni candidato di G14 |
+| `DOUBT`, `WEAK` | Resta possibile una sola voce |
+| `DOUBT`, `MULTIPLE` | Restano possibili più voci, con al massimo cinque alternative |
+| `DOUBT`, `CONFLICTING_EVIDENCE` | Le colonne lasciano aperte voci diverse, senza una in comune |
+
+Nella scelta del vocabolario la cella pesa come ogni altra senza corrispondenza: entra nei totali e nella soglia di supporto, mai fra le prove a favore.
+Se il vocabolario supera i limiti della proiezione (100.000 voci o 500.000 valori), la verifica si astiene con `G14_LIMIT` prima di leggere le celle.
+L'evidenza CSV non può contenere un originale oltre 4.096 scalari. Nel profilo v3 ne porta una parte che non può corrispondere a una voce: i primi 4.096 scalari se contengono oltre 512 lettere e cifre, altrimenti il tratto più lungo senza lettere né cifre. Il lotto classifica l'originale intero. La sua classe può quindi differire da quella nel campione fra `NEGATIVE` e `DOUBT`. Nel profilo v2 resta l'astensione `ORIGINAL_LIMIT`.
+`CellIndex` conserva gli indici di pochi intervalli di date usati di recente, al massimo 16 e 12.000 voci in tutto oppure un solo intervallo, perché le righe possono arrivare in qualunque ordine di data.
 
 La verifica CSV già registrata usa una prenotazione durevole v3 per pratica e revisione. Il worker ricontrolla mandato, pin e ricevuta prima di riprendere. Per D-155 ogni esito diverso dal rifiuto della singola richiesta (400, 409, 410 e 422) causa attese: diniego di accesso, stato imprevisto, corpo vuoto o illeggibile e credenziale assente seguono la stessa ripresa, con attese di 5, 15, 60, 300 e poi 900 secondi, con jitter fino al 20% entro il massimo ordinario di 900 secondi. Retry-After può prolungare l’attesa. Un’intestazione assente, ripetuta, illeggibile o superiore a 31 giorni segue il ritardo ordinario. Il rifiuto di una richiesta non sospende le altre letture della stessa dipendenza. Una lettura in corso non è un guasto: chi arriva attende il proprio turno per al massimo 5 secondi, senza transazioni né connessioni aperte, poi riceve un `retryAfter` di 1 o 2 secondi. Le letture di catalogo e termini identiche si servono della stessa risposta se è stata richiesta dopo il loro arrivo. Vale per ogni dipendenza condivisa e fra più istanze. La soglia di 128 tentativi o 24 ore apre un solo incidente. La ripresa è automatica senza limite di tempo o tentativi, anche dopo riavvio, senza intervento della persona. Le finestre successive conservano lo storico e il ritardo massimo fino alla ripresa. Il checkpoint delle pagine avanza solo dopo riscontro e nuova verifica dell'autorità. Prima della registrazione della revisione rimane necessario il rientro del chiamante autorizzato per completare apertura e proposta. Il servizio non conserva credenziali della persona. Le prove offline non qualificano il database, l'installazione distribuita, la pressione reale né il recupero fra servizi.
 
@@ -74,6 +88,9 @@ Copiare senza conversioni di fine riga il pacchetto intero e questi file negli s
 | `Neighbors.java` | Indici inversi e distanza OSA |
 | `Projection.java` | Selezione v2 e riferimento stabile |
 | `RowIndex.java` | Periodi, vie, contesto e prove della riga |
+
+Copiare anche `CellIndex.java` e `CellBounds.java` da `src/main/java/ouf/codelist/bounds/`, identici in tutti i moduli, con `CellIndexTest.java` e `CellBoundsTest.java`.
+`src/test/resources/codelist-v3-long-cells.json` è scritto da Semantic e contiene un campione con celle oltre limite e i valori attesi. Ogni modulo deve ottenere gli stessi valori.
 
 Distribuire `g14.txt` come risorsa e passare i byte a `G14.tables`. I moduli possono copiare anche `G14Test.java` e `G14Benchmark.java` sotto `src/test/java/ouf/codelist/v3/`. Il test usa Jackson e JUnit, il benchmark e i quattro sorgenti richiedono solo il JDK.
 
