@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.*;
 import java.util.*;
 import java.nio.charset.StandardCharsets;
+import ouf.codelist.bounds.CellBounds;
 
 /** CSV only. The pin owns the clock, Semantic owns index selection and resolution. */
 final class CodelistCsvV2 {
@@ -169,6 +170,18 @@ final class CodelistCsvV2 {
         && term.path("semanticVersion").isTextual() && !term.get("semanticVersion").asText().isBlank(),"CODELIST_PIN");
   }
 
+  /** A part of an original that the v3 evidence cannot carry whole. The cell keeps its weight among the
+   * rows without a match and never becomes a match: the beginning, when it alone has more letters and digits
+   * than a search key admits, otherwise its longest run without any. The lot reads the whole original. */
+  static String excerpt(String original) {
+    String start=original.substring(0,original.offsetByCodePoints(0,CellBounds.ORIGINAL));
+    String letters=start.replaceAll("[^\\p{L}\\p{N}]+","");
+    if (letters.codePointCount(0,letters.length())>512) return start;
+    String run="";
+    for (String part:start.split("[\\p{L}\\p{N}]+")) if (part.length()>run.length()) run=part;
+    return run;
+  }
+
   static ObjectNode collect(ObjectNode context,JsonNode p,JsonNode columns,long rows) {
     if (rows>MAX_ROWS) throw pending(p,"ROW_LIMIT");
     require(rows>0,"CODELIST_COVERAGE");
@@ -184,8 +197,10 @@ final class CodelistCsvV2 {
       for (String name:names) {
         var raw=columns.get(name).get(i);
         require(raw.isNull() || raw.isTextual(),"CODELIST_COVERAGE");
-        if (raw.isTextual() && raw.textValue().codePointCount(0,raw.textValue().length())>4096)
-          throw pending(p,"ORIGINAL_LIMIT");
+        if (CellBounds.oversize(raw.textValue())) {
+          if (!third(p)) throw pending(p,"ORIGINAL_LIMIT");
+          raw=JSON.getNodeFactory().textNode(excerpt(raw.textValue()));
+        }
         input.addObject().put("field",name).set("original",raw);
       }
       if (distinct.merge(input,1,Math::addExact)==1) {
