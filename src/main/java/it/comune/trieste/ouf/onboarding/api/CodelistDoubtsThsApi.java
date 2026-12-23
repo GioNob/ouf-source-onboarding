@@ -22,7 +22,7 @@ import org.springframework.web.bind.annotation.*;
 public class CodelistDoubtsThsApi {
   private static final String CONTRACT="ouf.codelist-doubts.v1";
   private static final int PAGE_SIZE=50, MAX_PAGE=1000000, MAX_REPLY=4*1024*1024, MAX_COMMAND=128*1024;
-  private static final Set<String> STATES=Set.of("OPEN","DECIDED","WITHDRAWN");
+  private static final Set<String> STATES=Set.of("OPEN","DECIDED");
   private final OAuth2AuthorizedClientService clients;
   private final ObjectMapper json;
   private final URI owner;
@@ -108,7 +108,10 @@ public class CodelistDoubtsThsApi {
     require(items.size()==Math.clamp(total-before,0,PAGE_SIZE) && (!items.isEmpty() || total==0));
     var seen=new HashSet<String>();
     for (var item:items) {
-      require(item.size()==10 && uuid(item.path("doubtId").textValue()) && seen.add(item.get("doubtId").textValue())
+      require(uuid(item.path("doubtId").textValue()) && seen.add(item.get("doubtId").textValue()));
+      // UDP has no value left to show for a doubt that is no longer current.
+      if (item.size()==2 && "WITHDRAWN".equals(item.path("state").textValue())) continue;
+      require(item.size()==10
           && STATES.contains(item.path("state").asText()) && item.path("source").isTextual() && item.path("column").isTextual()
           && item.path("value").isTextual() && item.path("reason").isTextual() && number(item.path("rows"),0,Long.MAX_VALUE)
           && item.path("complete").isBoolean() && item.path("context").isArray()

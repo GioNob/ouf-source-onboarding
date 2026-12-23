@@ -16,6 +16,8 @@ class CodelistDoubtsContract(unittest.TestCase):
         self.assertTrue(valid('page', PAGE))
         for change in ({'extra': 1}, {'page': 0}, {'items': PAGE['items'] * 26}):
             self.assertFalse(valid('page', {**PAGE, **change}))
+        for item in ({**PAGE['items'][1], 'value': 'x'}, {**PAGE['items'][0], 'state': 'WITHDRAWN'}):
+            self.assertFalse(valid('page', {**PAGE, 'items': [item]}))
         broken = copy.deepcopy(PAGE)
         broken['items'][0]['options'] = []
         self.assertFalse(valid('page', broken))

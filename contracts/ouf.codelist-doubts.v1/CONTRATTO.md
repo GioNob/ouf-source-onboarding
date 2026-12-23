@@ -15,7 +15,8 @@ la fonte e l'etichetta di accesso della colonna, con permessi distinti per legge
 * `values` conta i dubbi dell'elenco. `arrivedLater` conta quelli arrivati dopo, che entrano nell'elenco successivo.
   Un dubbio non visto resta in attesa senza scadenza.
 * `rows` è il numero corrente di righe che pongono quella domanda. Può differire da quello usato per l'ordine.
-* Un dubbio già deciso o non più attuale resta al suo posto con stato `DECIDED` o `WITHDRAWN`.
+* Un dubbio già deciso resta al suo posto con stato `DECIDED`. Uno non più attuale, o che la persona non può più vedere,
+  resta al suo posto come `WITHDRAWN` e porta solo `doubtId` e `state`: UDP non ha più un valore da mostrare.
 * Un dubbio è un valore distinto con il suo contesto e le sue voci proposte, mai una riga. Se cambiano le voci è un altro
   dubbio, con un altro `doubtId`. La data usata per la validità non separa i dubbi.
 * `options` non è in ordine di probabilità. `complete` è falso se il motore ha raggiunto il limite di cinque voci,

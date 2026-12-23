@@ -22,15 +22,7 @@
     },
     {
       "doubtId": "00000000-0000-4000-8000-000000000012",
-      "state": "WITHDRAWN",
-      "source": "Fonte di esempio",
-      "column": "categoria",
-      "value": "vocee B",
-      "context": [],
-      "rows": 0,
-      "reason": "WEAK",
-      "options": [{"iri": "https://example.invalid/voce/3", "label": "Voce B", "detail": null}],
-      "complete": false
+      "state": "WITHDRAWN"
     }
   ]
 }

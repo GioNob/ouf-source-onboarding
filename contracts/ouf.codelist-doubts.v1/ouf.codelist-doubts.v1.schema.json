@@ -29,8 +29,14 @@
         "page": {"$ref": "#/$defs/pageNumber"},
         "values": {"$ref": "#/$defs/count"},
         "arrivedLater": {"$ref": "#/$defs/count"},
-        "items": {"type": "array", "maxItems": 50, "items": {"$ref": "#/$defs/doubt"}}
+        "items": {"type": "array", "maxItems": 50, "items": {"oneOf": [{"$ref": "#/$defs/doubt"}, {"$ref": "#/$defs/withdrawn"}]}}
       }
+    },
+    "withdrawn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["doubtId", "state"],
+      "properties": {"doubtId": {"$ref": "#/$defs/uuid"}, "state": {"const": "WITHDRAWN"}}
     },
     "doubt": {
       "type": "object",
@@ -38,7 +44,7 @@
       "required": ["doubtId", "state", "source", "column", "value", "context", "rows", "reason", "options", "complete"],
       "properties": {
         "doubtId": {"$ref": "#/$defs/uuid"},
-        "state": {"enum": ["OPEN", "DECIDED", "WITHDRAWN"]},
+        "state": {"enum": ["OPEN", "DECIDED"]},
         "source": {"$ref": "#/$defs/text"},
         "column": {"$ref": "#/$defs/text"},
         "value": {"type": "string", "maxLength": 512},

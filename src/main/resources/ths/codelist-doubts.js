@@ -41,13 +41,18 @@
   }
   function show(item, position) {
     const card = child(byId('items'), 'li');
+    if (item.state === 'WITHDRAWN') {
+      child(card, 'h2', position + '. Valore non più disponibile');
+      child(card, 'p', 'La decisione non serve più oppure non puoi più vedere questo valore.');
+      return;
+    }
     child(card, 'h2', position + '. ' + (item.value || '(vuoto)'));
     child(card, 'p', 'Colonna ' + item.column + ' · ' + item.source + ' · ' + count(item.rows, 'riga', 'righe'));
     if (item.context.length)
       child(card, 'p', 'Nella stessa riga: ' + item.context.map(c => c.column + ': ' + (c.value || 'vuoto')).join(' · '));
     child(card, 'p', 'Perché è dubbio: ' + (Object.hasOwn(reasons, item.reason) ? reasons[item.reason] : 'ouf non può scegliere con certezza.'));
     if (item.state !== 'OPEN') {
-      child(card, 'p', item.state === 'DECIDED' ? 'Questo valore è già deciso.' : 'La decisione non serve più: i dati o il vocabolario sono cambiati.');
+      child(card, 'p', 'Questo valore è già deciso.');
       return;
     }
     if (!item.complete) child(card, 'p', 'Le voci possibili sono molte e quella giusta potrebbe mancare. In quel caso lascia il valore in attesa.');

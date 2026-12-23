@@ -83,7 +83,7 @@ test('sull’ultima pagina non propone la prossima', async () => {
   assert.equal(nodes.actions.hidden, false);
 });
 test('stati chiusi senza scelta, voci troncate e motivo sconosciuto', async () => {
-  const {nodes, selects} = open('', page({items: [{...item, state: 'WITHDRAWN'}, {...item, state: 'DECIDED'},
+  const {nodes, selects} = open('', page({items: [{doubtId: item.doubtId, state: 'WITHDRAWN'}, {...item, state: 'DECIDED'},
     {...item, complete: false, reason: 'NUOVO'}]}));
   await ready();
   const shown = text(nodes.items);
