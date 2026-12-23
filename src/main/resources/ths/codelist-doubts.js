@@ -1,0 +1,124 @@
+'use strict';
+(() => {
+  const PAGE_SIZE = 50;
+  const byId = id => document.getElementById(id);
+  const reasons = {
+    OUTSIDE_CONTEXT: 'La voce con questo nome non si accorda con le altre colonne della riga.',
+    HOMONYM: 'Più voci hanno lo stesso nome.',
+    PARTIAL: 'Il valore corrisponde solo in parte a una voce.',
+    MULTIPLE: 'Più voci sono abbastanza simili.',
+    WEAK: 'Una sola voce è simile, ma non abbastanza da essere certa.',
+    DAMAGED_NEGATION: 'Una parola che può cambiare il significato sembra scritta male.',
+    CLOSE_RIVAL: 'Una seconda voce è quasi altrettanto simile.',
+    CONFLICTING_EVIDENCE: 'Le colonne della riga indicano voci diverse.'
+  };
+  const messages = {
+    400: 'Il collegamento non è valido. Riapri la pagina dal collegamento di ouf.',
+    401: 'Sessione scaduta. Accedi di nuovo.',
+    403: 'Non hai il permesso di vedere o decidere questi valori.',
+    404: 'Questo elenco non è disponibile. Riapri la pagina senza indicare un elenco.',
+    409: 'Questa pagina non è stata approvata. Ricarica per vedere la situazione attuale.',
+    422: 'Questa pagina non è stata approvata perché le voci proposte sono cambiate. Ricarica per vederle.'
+  };
+  const count = (n, one, many) => n.toLocaleString('it-IT', {useGrouping: 'always'}) + ' ' + (n === 1 ? one : many);
+  let current, csrf, choices = [];
+
+  function child(parent, tag, text) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    parent.append(node);
+    return node;
+  }
+  function clear() {
+    byId('items').replaceChildren();
+    byId('actions').hidden = true;
+    byId('place').textContent = byId('later').textContent = '';
+    choices = [];
+  }
+  function busy(value) {
+    byId('stop').disabled = byId('next').disabled = value;
+    for (const {select} of choices) select.disabled = value;
+  }
+  function show(item, position) {
+    const card = child(byId('items'), 'li');
+    child(card, 'h2', position + '. ' + (item.value || '(vuoto)'));
+    child(card, 'p', 'Colonna ' + item.column + ' · ' + item.source + ' · ' + count(item.rows, 'riga', 'righe'));
+    if (item.context.length)
+      child(card, 'p', 'Nella stessa riga: ' + item.context.map(c => c.column + ': ' + (c.value || 'vuoto')).join(' · '));
+    child(card, 'p', 'Perché è dubbio: ' + (Object.hasOwn(reasons, item.reason) ? reasons[item.reason] : 'ouf non può scegliere con certezza.'));
+    if (item.state !== 'OPEN') {
+      child(card, 'p', item.state === 'DECIDED' ? 'Questo valore è già deciso.' : 'La decisione non serve più: i dati o il vocabolario sono cambiati.');
+      return;
+    }
+    if (!item.complete) child(card, 'p', 'Le voci possibili sono molte e quella giusta potrebbe mancare. In quel caso lascia il valore in attesa.');
+    const label = child(card, 'label', 'Voce giusta'), select = child(label, 'select');
+    const add = (value, text) => { child(select, 'option', text).value = value; };
+    add('', 'Non scelgo ora, resta in attesa');
+    item.options.forEach((option, i) => add(String(i), option.label + (option.detail ? ' — ' + option.detail : '')));
+    add('none', 'Nessuna di queste');
+    select.value = '';
+    choices.push({item, select});
+  }
+  function render(data) {
+    clear();
+    ({page: current} = data);
+    csrf = {[data.csrfHeader]: data.csrfToken};
+    if (current.arrivedLater)
+      byId('later').textContent = count(current.arrivedLater, 'valore arrivato', 'valori arrivati') + ' dopo l’apertura: nell’elenco successivo.';
+    if (!current.items.length) {
+      byId('status').textContent = 'Nessun valore da decidere.';
+      return;
+    }
+    const pages = Math.ceil(current.values / PAGE_SIZE);
+    history.replaceState(null, '', '?' + new URLSearchParams({list: current.listId, page: current.page}));
+    current.items.forEach((item, i) => show(item, (current.page - 1) * PAGE_SIZE + i + 1));
+    ThsSession.bind(current.listId + ':' + current.page, choices.map(c => c.select));
+    byId('place').textContent = 'Pagina ' + current.page + ' di ' + pages;
+    byId('status').textContent = count(current.values, 'valore', 'valori') + ' in questo elenco, prima quelli che toccano più righe.';
+    byId('next').hidden = current.page >= pages;
+    byId('actions').hidden = false;
+    busy(false);
+  }
+
+  // A temporary failure repeats the identical request. Only a definitive answer ends the attempt.
+  async function send(url, options, done) {
+    let after = 0;
+    try {
+      const response = await ThsSession.fetch(url, {cache: 'no-store', redirect: 'error', ...options});
+      if (response.ok) return await done(await response.json());
+      if (Object.hasOwn(messages, response.status)) {
+        clear();
+        byId('status').textContent = messages[response.status];
+        return;
+      }
+      after = Number(response.headers.get('Retry-After')) || 0;
+    } catch { /* The same command key makes the repetition safe. */ }
+    byId('status').textContent = 'Il servizio non risponde. La pagina riprova da sola, le scelte restano qui.';
+    setTimeout(() => send(url, options, done), Math.max(5, after) * 1000);
+  }
+  const load = query => send('api/page' + query, {}, render);
+
+  function approve(proceed) {
+    const chosen = choices.filter(c => c.select.value !== '').map(({item, select}) =>
+      ({doubtId: item.doubtId, iri: select.value === 'none' ? null : item.options[Number(select.value)].iri}));
+    const body = JSON.stringify({contract: current.contract, listId: current.listId, page: current.page,
+      commandKey: crypto.randomUUID(), choices: chosen});
+    busy(true);
+    byId('status').textContent = 'Salvataggio in corso…';
+    return send('api/approve', {method: 'POST', headers: {'Content-Type': 'application/json', ...csrf}, body}, async result => {
+      const receipt = count(result.saved, 'valore salvato', 'valori salvati') + '. '
+        + (result.closedBefore ? count(result.closedBefore, 'valore era già chiuso e resta com’era', 'valori erano già chiusi e restano com’erano') + '. ' : '');
+      if (proceed) {
+        await load('?' + new URLSearchParams({list: current.listId, page: current.page + 1}));
+        byId('status').textContent = receipt + byId('status').textContent;
+        byId('title').focus();
+        return;
+      }
+      clear();
+      byId('status').textContent = receipt + 'Gli altri restano in attesa. Puoi chiudere la pagina e riprendere quando vuoi.';
+    });
+  }
+  byId('stop').onclick = () => approve(false);
+  byId('next').onclick = () => approve(true);
+  load(location.search);
+})();

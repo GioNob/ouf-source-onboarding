@@ -45,6 +45,8 @@ public class PermissionThsSecurity {
   private boolean sourceApiNotices;
   @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.published-data.enabled:false}")
   private boolean publishedData;
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.codelist-doubts.enabled:false}")
+  private boolean codelistDoubts;
   static final String PUBLISHED_TOKEN=PermissionThsSecurity.class.getName()+".publishedToken";
   static final String CLIENT = "ouf-ths";
   static final String LOGIN = "/oauth2/authorization/" + CLIENT;
@@ -81,6 +83,7 @@ public class PermissionThsSecurity {
         "/trusted-human/table-review/**",
         "/oauth2/**","/login/oauth2/**"));
     if (publishedData) paths.add("/trusted-human/published-data/**");
+    if (codelistDoubts) paths.add("/trusted-human/codelist-doubts/**");
     http.securityMatcher(paths.toArray(String[]::new));
     http.authorizeHttpRequests(a -> a.requestMatchers("/oauth2/**","/login/oauth2/**").permitAll().anyRequest().authenticated());
     var resolver = new DefaultOAuth2AuthorizationRequestResolver(registrations,"/oauth2/authorization");
