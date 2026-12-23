@@ -393,9 +393,12 @@ class RowPublication {
     }
     var properties=RowModel.index(runtime.at("/udp/materialization/properties"),"propertyIri");
     var expected=new HashSet<String>();
+    var csvTargets="CSV".equals(mapping.at("/source/mode").asText()) ? new RowCsvCompiler.PropertyIndex() : null;
     for (var leaf:mapping.required("include")) {
       String iri=leaf.at("/target/propertyIri").asText();
       var rule=properties.get(iri);
+      if(csvTargets!=null && !csvTargets.add(leaf))
+        require(RowCsvCompiler.materializedType(leaf).equals(rule.path("datatype").asText()),"ROW_EXECUTION_PINS");
       expected.add(iri);
       require(rule!=null && iri.equals(rule.path("sourceField").asText())
           && !rule.path("datatype").asText().isBlank() && leaf.required("dataAccessLabel").equals(rule.get("accessLabel"))
@@ -432,7 +435,8 @@ class RowPublication {
       fields.add(leaf.required("field"));
       if(RowLocalKey.technical(leaf)) continue;
       String iri=leaf.at("/target/propertyIri").asText();
-      require(!iri.isBlank() && iris.add(iri),error);
+      require(!iri.isBlank(),error);
+      iris.add(iri);
       expected.addObject().put("sourceField",leaf.path("field").asText())
           .put("targetPropertyIri",iri).put("transform",leaf.path("reader").asText());
     }
@@ -455,12 +459,18 @@ class RowPublication {
       require(policies.put(key,policy.path("label").asText())==null,error);
     }
     var seen=new HashSet<String>();
+    var targets=new RowCsvCompiler.PropertyIndex();
     String geometry=null;
     for (var leaf:mapping.required("include")) {
       if(local && RowLocalKey.technical(leaf)) continue;
       String iri=leaf.at("/target/propertyIri").asText(), label=leaf.required("dataAccessLabel").asText();
       var rule=properties.get(iri);
-      require(seen.add(iri) && rule!=null && iri.equals(rule.path("sourceField").asText())
+      if(!targets.add(leaf)) {
+        require(RowCsvCompiler.materializedType(leaf).equals(rule.path("datatype").asText()),error);
+        continue;
+      }
+      seen.add(iri);
+      require(rule!=null && iri.equals(rule.path("sourceField").asText())
           && !rule.path("datatype").asText().isBlank() && label.equals(rule.path("accessLabel").asText())
           && label.equals(policies.remove(List.of("PROPERTY",iri)))
           && RowModel.strings(rule.required("authorityOrder")).contains(mapping.at("/scope/sourceId").asText()),error);

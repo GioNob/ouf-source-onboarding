@@ -80,40 +80,31 @@ final class RowCsvCompiler {
     materialization.putArray("bitemporalProperties");
     var rules=materialization.putArray("properties");
     var names=extraction.putObject("projection").putArray(type);
-    var used=new HashSet<String>();
+    var used=new PropertyIndex();
     String key=null;
     for(var leaf:plan.required("leaves")) if("INCLUDE".equals(leaf.path("action").asText())) {
       names.add(leaf.required("field"));
       if(local && RowLocalKey.technical(leaf)) continue;
       String iri=leaf.at("/target/propertyIri").asText(), label=leaf.required("dataAccessLabel").asText();
       String reader=leaf.required("reader").asText(),field=leaf.required("field").asText();
-      require(!iri.isBlank() && used.add(iri),"CSV_NATIVE_PROPERTY");
-      String datatype=leafDatatype(leaf);
+      boolean first=used.add(leaf);
+      String datatype=materializedType(leaf);
       if(leaf.has("transformations")) require("PROPERTY".equals(leaf.at("/target/role").asText()),"CSV_TRANSFORM");
-      if(leaf.has("nativeList") && !"LIST".equals(leaf.at("/nativeList/kind").asText())) datatype=ValueReader.DATATYPES.get("concept");
-      if(leaf.has("constructor")) {
-        var spec=leaf.required("constructor");
-        switch(spec.required("constructorId").asText()) {
-          case "TEXT_JOIN_V1" -> datatype=ValueReader.DATATYPES.get("string");
-          case "POINT_FROM_LAT_LON_V1" -> {
-            // UDP binds exactly one geometry to its property and access label.
-            require(!udp.has("spatial"),"CSV_MULTIPLE_POINTS");
-            datatype=ValueReader.DATATYPES.get("geometry");
-            var spatial=udp.putObject("spatial").put("policyRef",a.policy);
-            spatial.putArray("relationships");
-            spatial.putObject("geometry").put("sourceField",iri).put("accessLabel",label)
-                .put("expectedSourceCrs","EPSG:4326").put("canonicalSrid",4326)
-                .put("normalizationVersion","POINT_FROM_LAT_LON_V1")
-                .putObject("crsPolicy").put("sourceAxisOrder","XY").put("mismatchAction","REJECT");
-          }
-          default -> throw new IllegalArgumentException("CSV_CONSTRUCTOR");
-        }
+      if(first && "POINT_FROM_LAT_LON_V1".equals(leaf.at("/constructor/constructorId").asText())) {
+        require(!udp.has("spatial"),"CSV_MULTIPLE_POINTS");
+        var spatial=udp.putObject("spatial").put("policyRef",a.policy);
+        spatial.putArray("relationships");
+        spatial.putObject("geometry").put("sourceField",iri).put("accessLabel",label)
+            .put("expectedSourceCrs","EPSG:4326").put("canonicalSrid",4326)
+            .put("normalizationVersion","POINT_FROM_LAT_LON_V1")
+            .putObject("crsPolicy").put("sourceAxisOrder","XY").put("mismatchAction","REJECT");
       }
       if(key==null && "IDENTITY".equals(leaf.at("/target/role").asText()) && "record".equals(leaf.at("/target/node").asText())) key=iri;
       var property=properties.addObject().put("sourceField",field).put("targetPropertyIri",iri).put("transform",reader);
       // Ingestion checks a closed three-field native mapping for local keys.
       // The lot reader resolves valueMapRef from mapping.include and mapping.valueMaps.
       if(!local && leaf.has("valueMapRef")) property.set("valueMapRef",leaf.get("valueMapRef"));
+      if(!first) continue;
       labels.addObject().put("scope","PROPERTY").put("target",iri).put("label",label);
       rules.addObject().put("sourceField",iri).put("propertyIri",iri).put("accessLabel",label)
           .put("datatype",datatype).putArray("authorityOrder").add(id);
@@ -186,6 +177,44 @@ final class RowCsvCompiler {
   private static void project(ArrayNode out,String node,int step,String type,String iri,String strategy) {
     out.addObject().put("node",node).put("step",step).put("typeCode",type).put("classIri",iri)
         .put("resolutionStrategy",strategy).put("onNoMatch","CANONICAL_KEY".equals(strategy)?"QUARANTINE_RELATION":"NONE");
+  }
+
+  // Source mappings belong to fields. UDP rules and access policies belong to IRIs.
+  static final class PropertyIndex {
+    private final Set<List<String>> targets=new HashSet<>();
+    private final Map<String,JsonNode> first=new HashMap<>();
+
+    boolean add(JsonNode leaf) {
+      String iri=leaf.at("/target/propertyIri").asText("");
+      require(!iri.isBlank() && targets.add(List.of(leaf.at("/target/node").asText(),iri)),"CSV_NATIVE_PROPERTY");
+      var prior=first.putIfAbsent(iri,leaf);
+      if(prior==null) return true;
+      require(prior.required("dataAccessLabel").equals(leaf.required("dataAccessLabel")),RowCsvAccess.CONFLICT);
+      require(materializedType(prior).equals(materializedType(leaf)),"CSV_PROPERTY_DATATYPE_CONFLICT");
+      for(String path:List.of("/reader","/transformations","/valueMapRef","/nativeList/kind","/nativeList/scope",
+          "/constructor/constructorId","/constructor/params"))
+        require(prior.at(path).equals(leaf.at(path)),"CSV_PROPERTY_RULE_CONFLICT");
+      // Input names and dependencies are local to the node. Roles and readers define the operation.
+      var inputs=leaf.at("/constructor/inputs");
+      var original=prior.at("/constructor/inputs");
+      require(inputs.size()==original.size(),"CSV_PROPERTY_RULE_CONFLICT");
+      for(int i=0;i<inputs.size();i++)
+        require(inputs.get(i).path("role").equals(original.get(i).path("role"))
+            && inputs.get(i).path("reader").equals(original.get(i).path("reader")),"CSV_PROPERTY_RULE_CONFLICT");
+      return false;
+    }
+  }
+
+  static String materializedType(JsonNode leaf) {
+    String type=leafDatatype(leaf);
+    if(leaf.has("constructor")) return switch(leaf.at("/constructor/constructorId").asText()) {
+      case "TEXT_JOIN_V1" -> ValueReader.DATATYPES.get("string");
+      case "POINT_FROM_LAT_LON_V1" -> ValueReader.DATATYPES.get("geometry");
+      default -> throw new IllegalArgumentException("CSV_CONSTRUCTOR");
+    };
+    if(leaf.has("nativeList") && !"LIST".equals(leaf.at("/nativeList/kind").asText()))
+      return ValueReader.DATATYPES.get("concept");
+    return type;
   }
 
   static String leafDatatype(JsonNode leaf) {

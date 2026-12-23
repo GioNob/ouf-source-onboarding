@@ -3,7 +3,7 @@ const view=name=>fs.readFileSync('src/main/resources/ths/'+name+'.js','utf8');
 test('CSV approval has no manual activation and explains what follows',()=>{
   const script=view('workflow-review');
   assert.match(script,/canComplete.*!item.card.csvPractice/);
-  for(const word of ['vocabolario non ancora verificato','Se approvi','Prima','Adesso','Torna alla chat','fileName'])assert.ok(script.includes(word),word);
+  for(const word of ['valori non sono stati confrontati','Se approvi','Prima','Adesso','Torna alla chat','fileName'])assert.ok(script.includes(word),word);
 });
 test('draft permission and picker explain their scope',()=>{
   assert.match(view('permissions'),/Verifica dei CSV in bozza/);
@@ -44,7 +44,7 @@ test('approved card uses verified terms and offers no unsupported operations',()
   context.card.verifiedTerms[context.card.rowModel.plan.roots.record]={labelIt:'Classe verificata'};
   const result=vm.runInNewContext(source+';csvReview(card,{},()=>{}); [canComplete,canResume,canBudget].some(f=>f({card}))',context);
   assert.equal(result,false);
-  for(const word of ['Prova.csv','Classe verificata','vocabolario non ancora verificato','Adesso']) assert.ok(seen.join(' ').includes(word),word);
+  for(const word of ['Prova.csv','Classe verificata','valori non sono stati confrontati','Adesso']) assert.ok(seen.join(' ').includes(word),word);
 });
 
 test('CSV explains the ordered operations, inputs and differences without claiming unchanged data',()=>{
@@ -82,7 +82,8 @@ test('CSV confirmation after successful rehearsal reports correction, never a fa
   const script=view('workflow-review');
   const source=script.slice(script.indexOf('async function decide('),script.indexOf("$('title').textContent = semantic"));
   for (const state of ['STALE','APPROVED','UNKNOWN']) {
-    const seen=[], loaded=[], item={card:{csvPractice:true,challenge_id:'review',status:'CREATED'},flags:[],intent:{}};
+    const seen=[], loaded=[], item={card:{csvPractice:true,challenge_id:'review',status:'CREATED'},
+      consent:{value:'',validity:{valid:true}},flags:[],intent:{}};
     const context={semantic:false,busy:false,selected:()=>[item],canApprove:()=>true,approvalBlocked:()=>false,staleError:()=>false,
       controls:()=>{}, $:()=>({}),status:(message,error)=>seen.push({message,error}),
       ThsSession:{fetch:async()=>({ok:true,json:async()=>({state,message:'Dimensione oltre il limite.'})})},
@@ -155,8 +156,10 @@ test('CSV access uses header order, separate personal review and one final decis
   const checked=input('Ho verificato: non contiene dati personali · titolo');
   assert.ok(open && checked);
   assert.ok(!open.checked && !checked.checked && open.disabled);
+  assert.ok(nodes.some(n=>/prima.*Ho verificato/i.test(n.textContent)));
   checked.checked=true; checked.onchange();
   assert.ok(!open.disabled);
+  assert.ok(nodes.find(n=>n.id===open['aria-describedby']).hidden);
   open.checked=true; open.onchange();
   const rows=edits.at(-1);
   assert.deepEqual(Array.from(rows.filter(r=>r.box.checked),r=>r.ordinal),[1]);
@@ -224,10 +227,11 @@ async function page(fetch,storage=new Map(),start=1000) {
   const nodes=[], fields={}, calls=[], timers=new Map();
   let time=start;
   function createElement(tag) {
-    const n={tag,value:"",append(){},replaceWith(){},setAttribute(k,v){this[k]=v;},classList:{toggle(){}}};
+    const n={tag,value:"",validity:{valid:true},append(){},replaceWith(){},setAttribute(k,v){this[k]=v;},classList:{toggle(){}}};
     nodes.push(n);return n;
   }
-  const context={Blob,AbortSignal,document:{createElement,getElementById:id=>fields[id]??=createElement(id)},URL,URLSearchParams,
+  const prompts=[];
+  const context={Blob,AbortSignal,confirm(message){prompts.push(message);return context.accept;},accept:true,document:{createElement,getElementById:id=>fields[id]??=createElement(id)},URL,URLSearchParams,
     location:new URL('https://example.invalid/trusted-human/onboarding/?challenge='+firstId),history:{replaceState(){}},
     Date:class extends Date {static now(){return time;}},crypto:{randomUUID:()=>require('node:crypto').randomUUID()},
     sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
@@ -235,11 +239,57 @@ async function page(fetch,storage=new Map(),start=1000) {
     ThsSession:{bind(){},async fetch(path,options){calls.push({path,options});return fetch(path,options);}}};
   require('node:vm').runInNewContext(view('workflow-review'),context);
   await flush();
-  return {fields,calls,nodes,storage,timers,time:()=>time,box:()=>nodes.findLast(n=>n.id==='csv-open-1'),
+  return {fields,calls,nodes,storage,timers,prompts,context,time:()=>time,box:()=>nodes.findLast(n=>n.id==='csv-open-1'),
     async tick(){assert.ok(timers.size,'attesa programmata');const [[fn,ms]]=timers;timers.delete(fn);time+=ms;fn();await flush();},
     async edit(){const box=this.box();box.checked=!box.checked;box.onchange();await this.tick();}};
 }
 
+test('CSV access review compares indexed vocabularies alongside reader proofs and a local key',async()=>{
+  const data=reviewData(), {card}=data, {plan}=card.rowModel;
+  card.rowModel.revision=2;
+  const v=require('../../contracts/ouf.codelist.v1/vectors/10-partial-coverage/case.json');
+  card.localKeyEnabled=true;
+  plan.leaves[0].target={role:'LOCAL_KEY',node:'record'};
+  const leaf=plan.leaves[1];
+  Object.assign(leaf,{reader:'VALUE_MAP_V2',codelist:v.published,valueMapRef:v.descriptor.valueMapRef});
+  plan.valueMaps=[v.descriptor];
+  card.previousPlan=structuredClone(plan);
+  card.codelists=[{...v.summary,field:leaf.field}];
+  card.readerProofs={columns:[0,1].map(ordinal=>({ordinal,nonNullCount:4,nullCount:0,blankCount:0,
+    INTEGER_V1:{invalidCount:4},DATE_ISO_V1:{invalidCount:4}}))};
+  const ui=await page(()=>response(200,data));
+  const text=ui.nodes.filter(n=>n.tag!=='pre').map(n=>n.textContent).join(' ');
+  for(const s of ['Indice del vocabolario verificato','Codici distinti riconosciuti 1 su 3',
+      'Righe in sospeso 3','Gli originali restano riservati','La chiave conserva il testo originale',
+      'Interi non validi 4','Regola invariata']) assert.ok(text.includes(s),s);
+  assert.ok(!text.includes(v.descriptor.definition.indexRef));
+  assert.ok(ui.box());
+});
+
+for(const count of [0,1,2]) test('CSV explicit approval with '+count+' public columns',async()=>{
+  const data=reviewData();
+  const name='<img src=x onerror=alert(1)> & "scuole".csv';
+  data.card.reviewSnapshot.file.fileName=name;
+  data.card.rowModel.plan.leaves.forEach((leaf,i)=>leaf.dataAccessLabel=i<count?'OPEN':'RESTRICTED');
+  const ui=await page(path=>path.endsWith('/confirm')?response(200,{state:'APPROVED'}):response(200,data));
+  assert.ok(ui.fields.title.textContent.includes(name));
+  assert.ok(ui.nodes.some(n=>n.tag==='h2' && n.textContent.includes(name)));
+  assert.ok(!ui.nodes.some(n=>n.tag==='img'));
+  assert.equal(ui.fields.approve.disabled,false);
+  assert.equal(ui.fields.zeroPublic.hidden,count!==0);
+  if (!count) {
+    ui.context.accept=false;
+    await ui.fields.approve.onclick();
+    assert.match(ui.prompts[0],/chat.*né i dati né il conteggio.*non potrai più.*scheda/i);
+    assert.equal(ui.calls.length,1);
+    ui.context.accept=true;
+  }
+  await ui.fields.approve.onclick();
+  assert.equal(ui.prompts.length,count?0:2);
+  const posts=ui.calls.filter(c=>c.options.method==='POST');
+  assert.equal(posts.length,1);
+  assert.deepEqual(JSON.parse(posts[0].options.body),{configurationHash:firstId,expectedVersion:4,consentExpiresAt:null});
+});
 test('CSV correction is visible before a stale reread and survives it',async()=>{
   const reason='La configurazione del lotto supera il limite consentito.';
   let reread, loaded=false;
@@ -284,7 +334,10 @@ test('failed GET leaves confirmation disabled on a mismatching checkbox',async()
 test('the personal-data button actually rejects and never sends an access change',async()=>{
   const ui=await page(()=>response(200,reviewData()));
   ui.box().checked=true;ui.box().onchange();
-  ui.nodes.find(n=>n.tag==='button'&&n.textContent.includes('Rifiuta la pratica')).onclick();
+  const html=fs.readFileSync('src/main/resources/ths/workflow-review.html','utf8');
+  assert.match(html,/id="approve"[\s\S]*id="personalReject"[^>]*class="danger"[^>]*>Rifiuta la pratica/);
+  assert.equal(ui.fields.personalReject.hidden,false);
+  ui.fields.personalReject.onclick();
   await flush();
   assert.deepEqual(ui.calls.filter(c=>c.options.method==='POST').map(c=>c.path),['api/'+firstId+'/reject']);
   assert.equal(ui.timers.size,0);
@@ -347,13 +400,13 @@ for (const name of ['128-01-local','128-02-composite','128-03-property']) {
     const text=ui.nodes.map(n=>n.textContent).join(' ');
     const key=card.rowModel.plan.groups[0].key;
     assert.ok(text.includes(key.join(' e ')));
-    assert.match(text,/completezza.*unicità.*minimalità/i);
+    assert.match(text,/Nessun valore manca.*nessuna colonna è superflua/i);
     assert.doesNotMatch(text,/ 007 | 01 |undefined|Proprietà sconosciuta/);
     if(name.includes('property')) {
       assert.ok(ui.nodes.some(n=>n.id==='csv-open-0'));
       assert.ok(!text.includes('nessuna proprietà pubblicata'));
     } else {
-      assert.match(text,/Chiave locale · nessuna proprietà pubblicata/);
+      assert.match(text,/Serve solo a distinguere le righe/);
       for(const field of key)assert.ok(!ui.nodes.some(n=>n['aria-label']==='Rendi pubblica questa proprietà · '+field));
       assert.ok(!ui.nodes.some(n=>n.textContent==='Usa come chiave e pubblica il significato'&&!n.disabled));
       assert.match(text,key.length===1?/Il codice non sarà pubblicato come proprietà/:/Queste colonne insieme distinguono/);
@@ -379,7 +432,7 @@ async function checkRecovery(ui) {
   assert.ok(resumed.box().checked && !resumed.fields.approve.disabled);
 }
 test('reload reconciles an in-flight POST',async()=>checkRecovery(await pendingAccess()));
-for(const code of ['CSV_ACCESS_SELECTION_INVALID','CSV_PERSONAL_REVIEW_REQUIRED'])
+for(const code of ['CSV_ACCESS_SELECTION_INVALID','CSV_PERSONAL_REVIEW_REQUIRED','CSV_PROPERTY_ACCESS_CONFLICT'])
   test('a rejected selection can be corrected without replaying '+code,async()=>{
     const ui=await page(path=>path.endsWith('access')?response(422,{code}):recovered(path));
     await ui.edit();
@@ -402,10 +455,10 @@ for(const [index,path] of reconciliation.entries()) {
     assert.equal(saved(broken).body,before.body);
     await checkRecovery(ui);
   });
-  for(const retry of [undefined,'180']) test(path+' temporary, Retry-After '+retry,async()=>{
+  for(const [status,retry] of [[500],[502],[503],[503,'180'],[504],[599]]) test(path+' temporary '+status+', Retry-After '+retry,async()=>{
     const ui=await pendingAccess(), before=saved(ui);
     let unavailable=true;
-    const waiting=await page(url=>url===path && unavailable?response(503,{},retry):recovered(url),ui.storage,ui.time());
+    const waiting=await page(url=>url===path && unavailable?response(status,{},retry):recovered(url),ui.storage,ui.time());
     assert.deepEqual(waiting.calls.map(c=>c.path),reconciliation.slice(0,index+1));
     const delay=saved(waiting).due-waiting.time();
     assert.ok(retry?delay===180000:delay>=15000 && delay<=18000);
@@ -418,7 +471,6 @@ for(const [index,path] of reconciliation.entries()) {
   });
   for(const [cause,failure] of [
     ['denied',response(403,{},'180')],
-    ['owner paused',response(502,{})],
     ['invalid JSON',{...recovered(path),async json(){throw new SyntaxError();}}],
     ['exhausted',response(503,{},'86400')]
   ]) test(path+' stops on '+cause,async()=>{
@@ -461,7 +513,7 @@ test('changing a verified property into a local key only requests a revised plan
   Object.assign(data.card,{rowModel:model,localKeyEnabled:true,verifiedTerms:{'urn:fixture:prisma:sigla':{
     labelIt:'Sigla',descriptionIt:'Codice della sede'}}});
   const ui=await page(()=>response(200,data));
-  ui.nodes.find(n=>n.tag==='button' && n.textContent==='Usa solo come chiave locale').onclick();
+  ui.nodes.find(n=>n.tag==='button' && n.textContent==='Usa solo per distinguere le righe').onclick();
   assert.ok(ui.fields.approve.disabled);
   await ui.fields.changes.onclick();
   const requests=ui.calls.filter(c=>c.options.method==='POST');
@@ -519,6 +571,20 @@ test('CSV card never leaves a separator without a value',()=>{
   assert.match(text,/Classe verificata/);
   assert.doesNotMatch(text,/· *(\||$)|· *·/);
 });
+for (const [root,child] of [['Teatro','Sede'],['Museo','Collezione']]) {
+  test('CSV distinguishes the same property on '+root+' and '+child,()=>{
+    const {text}=plainCard((card,plan)=>{
+      const iri=plan.leaves[0].target.propertyIri;
+      plan.nodes=[{id:'linked',parent:'record',path:[{propertyIri:'link',classIri:'child',key:[]}]}];
+      Object.assign(plan.leaves[1].target,{node:'linked',propertyIri:iri});
+      card.verifiedTerms={[plan.roots.record]:{labelIt:root},child:{labelIt:child},[iri]:{labelIt:'Nome'}};
+    });
+    assert.ok(text.includes('Oggetto: '+root));
+    assert.ok(text.includes('Oggetto: '+child));
+    assert.ok(text.includes('stessa autorizzazione'));
+  });
+}
+
 test('CSV card shows each verified label and puts the term identifier in the corresponding detail',()=>{
   const {card,nodes,details,text}=plainCard((card,plan)=>{
     card.verifiedTerms={[plan.roots.record]:{labelIt:'Classe verificata'},
@@ -535,7 +601,7 @@ test('CSV card shows each verified label and puts the term identifier in the cor
   assert.ok(nodes.some(n=>n.tag==='summary' && n.textContent==='Identificativo nel registro'));
   assert.ok(nodes.every(n=>n.textContent!=='Indirizzo completo'));
   for (const label of ['Classe verificata','Tipo del file','Proprietà verificata']) assert.ok(text.includes(label));
-  assert.ok(details(address(leaves[1].target.propertyIri)).open);
+  assert.ok(!details(address(leaves[1].target.propertyIri)).open);
 });
 
 test('CSV confirmation identifies the blocked terms and sends the reader back to the chat',async()=>{
@@ -546,9 +612,9 @@ test('CSV confirmation identifies the blocked terms and sends the reader back to
   const ui=await page(()=>response(200,data));
   assert.equal(ui.fields.approve.disabled,true);
   const text=ui.nodes.map(n=>n.textContent).join(' ');
-  assert.match(text,/urn:fixture:class.*non pubblicat/i);
-  assert.match(text,/urn:fixture:property.*versione diversa/i);
-  assert.match(text,/urn:fixture:other.*etichetta italiana/i);
+  for (const iri of Object.keys(data.card.termVerificationIssues))
+    assert.ok(ui.nodes.some(n=>n.tag==='p' && n.textContent===iri));
+  assert.match(text,/non pubblicat.*versione diversa.*etichetta italiana/i);
   assert.match(text,/torna alla chat.*agente.*corregg/i);
 });
 
@@ -611,7 +677,7 @@ test('CSV shows the current blocker when verification changes at confirmation',a
   await ui.fields.approve.onclick();
   assert.equal(ui.fields.approve.disabled,true);
   assert.match(ui.fields.status.textContent,/verifica.*cambiata/i);
-  assert.ok(ui.nodes.some(n=>/urn:fixture:property.*etichetta italiana/i.test(n.textContent)));
+  assert.ok(ui.nodes.some(n=>/etichetta italiana/i.test(n.textContent)));
   assert.equal(JSON.parse(ui.calls.at(-1).options.body).termReviewFingerprint,data.card.termReviewFingerprint);
   assert.equal(ui.calls.length,2);
 });
@@ -628,11 +694,12 @@ test('CSV warns on the named column independently of leaf order',()=>{
     require('../../contracts/row-qualification/csv-practice.json').rounds[1].callback.model.plan.leaves[0].field);
 });
 test('CSV differences tell unverified terms apart, also in value tables',()=>{
-  const {text}=plainCard((card,plan)=>{
+  const {text,technical}=plainCard((card,plan)=>{
     plan.roots.record='urn:nuova';
     plan.valueMaps=[{valueMapRef:'m',definition:{entries:[{code:'A',concept:'urn:concetto'}]}}];
   });
-  for(const iri of ['urn:nuova','urn:concetto']) assert.ok(text.includes('etichetta non verificata dal registro ('+iri+')'),iri);
+  for(const iri of ['urn:nuova','urn:concetto']) assert.ok(!text.includes(iri) && JSON.stringify(technical).includes(iri),iri);
+  assert.match(text,/Significato da verificare 1/);
 });
 test('CSV tables scroll in a focusable named region with scoped headings',()=>{
   for(const personalWarnings of [{},undefined]) {

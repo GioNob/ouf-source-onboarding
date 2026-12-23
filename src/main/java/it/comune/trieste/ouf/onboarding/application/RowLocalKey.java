@@ -44,7 +44,7 @@ final class RowLocalKey {
     require(header.isArray() && leaves.isArray() && header.size()==leaves.size(),USAGE);
     var technical=new HashSet<String>();
     var identity=new HashSet<String>();
-    var properties=new HashSet<String>();
+    var properties=new RowCsvCompiler.PropertyIndex();
     boolean record=false;
     for(int i=0;i<leaves.size();i++) {
       var leaf=leaves.get(i);
@@ -65,7 +65,7 @@ final class RowLocalKey {
       if (!key && "INCLUDE".equals(leaf.path("action").textValue())) {
         String iri=target.path("propertyIri").asText("");
         require(!iri.isBlank(),INVALID);
-        require(properties.add(iri),"CSV_NATIVE_PROPERTY");
+        properties.add(leaf);
         record|="record".equals(target.path("node").asText()) && !"METADATA".equals(target.path("role").asText());
       }
     }

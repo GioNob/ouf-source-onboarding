@@ -1,5 +1,13 @@
 # Registro della configurazione di Source Onboarding
 
+## I tuoi dati pubblicati (ouf.published-data.v1)
+
+| Proprietà | Tipo e default | Segreti | Attivazione e ripristino |
+|---|---|---|---|
+| `ouf.onboarding.published-data.enabled` | Booleano, `false` | Nessuno | Conservare il valore per ambiente. Richiede THS, Row Model v2, origine pubblica HTTPS e Gateway del workflow. Attivare dopo UDP e le rotte Gateway. Ripristinare il valore precedente e riavviare tutte le repliche per rimuovere rotte e link. Nessuna migrazione. |
+
+[Dipendenze, limiti e prove della pagina THS](PUBLISHED_DATA.md)
+
 ## Consegna preventiva e assenso periodico (D-065, V65–V66)
 
 | Proprietà o archivio | Tipo, contenuto, default | Segreti | Cattura e ripristino |

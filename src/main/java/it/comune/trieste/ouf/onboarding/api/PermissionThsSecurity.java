@@ -43,6 +43,9 @@ import org.springframework.web.filter.OncePerRequestFilter;
 public class PermissionThsSecurity {
   @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.source-api.conversation-enabled:false}")
   private boolean sourceApiNotices;
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.published-data.enabled:false}")
+  private boolean publishedData;
+  static final String PUBLISHED_TOKEN=PermissionThsSecurity.class.getName()+".publishedToken";
   static final String CLIENT = "ouf-ths";
   static final String LOGIN = "/oauth2/authorization/" + CLIENT;
   static final String NOTICES_PAGE = "/trusted-human/onboarding/source-api/notices";
@@ -73,10 +76,12 @@ public class PermissionThsSecurity {
   @Bean @Order(1) SecurityFilterChain permissionThsChain(HttpSecurity http, OAuth2AuthorizedClientManager manager,
       JwtDecoder decoder, Converter<Jwt,? extends AbstractAuthenticationToken> converter,
       ClientRegistrationRepository registrations, AuthenticationSuccessHandler thsLoginSuccess) throws Exception {
-    http.securityMatcher("/trusted-human/authorization/**","/trusted-human/managed-files/**","/trusted-human/resolution/**",
+    var paths=new java.util.ArrayList<>(java.util.List.of("/trusted-human/authorization/**","/trusted-human/managed-files/**","/trusted-human/resolution/**",
         "/trusted-human/onboarding/**","/trusted-human/semantic/**","/trusted-human/ingestion-run-recovery/**",
         "/trusted-human/table-review/**",
-        "/oauth2/**","/login/oauth2/**");
+        "/oauth2/**","/login/oauth2/**"));
+    if (publishedData) paths.add("/trusted-human/published-data/**");
+    http.securityMatcher(paths.toArray(String[]::new));
     http.authorizeHttpRequests(a -> a.requestMatchers("/oauth2/**","/login/oauth2/**").permitAll().anyRequest().authenticated());
     var resolver = new DefaultOAuth2AuthorizationRequestResolver(registrations,"/oauth2/authorization");
     resolver.setAuthorizationRequestCustomizer(OAuth2AuthorizationRequestCustomizers.withPkce());
@@ -159,6 +164,8 @@ public class PermissionThsSecurity {
           }
           r.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL, principal);
           r.setAttribute("ouf.permissionThsSession", Boolean.TRUE);
+          if (publishedData && r.getRequestURI().equals(r.getContextPath()+"/trusted-human/published-data/api/rows"))
+            r.setAttribute(PUBLISHED_TOKEN,client.getAccessToken());
           if ("GET".equals(r.getMethod()) && r.getRequestURI().contains("/api/"))
             s.setHeader("X-OUF-Review-Actor", draftBinding(principal.context()));
         } catch (BadJwtException | IllegalArgumentException | OAuth2AuthenticationException invalidIdentity) {
