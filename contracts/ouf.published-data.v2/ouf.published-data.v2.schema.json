@@ -328,6 +328,45 @@
               }
             }
           ]
+        },
+        "labels": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/label"
+          },
+          "description": "Nomi ufficiali dei valori riconosciuti, al massimo uno per valore. Provengono solo dall'indice fissato per la pubblicazione. Manca se non ci sono nomi disponibili."
+        }
+      }
+    },
+    "label": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "label",
+        "language"
+      ],
+      "properties": {
+        "value": {
+          "type": "string",
+          "description": "Uguale, carattere per carattere, a un valore testuale della stessa proprietà."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$"
+        },
+        "language": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64,
+          "pattern": "^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$",
+          "description": "Lingua dichiarata dall'indice, null se assente."
         }
       }
     },
@@ -382,6 +421,18 @@
               "node": "record",
               "propertyIri": "urn:example:title",
               "value": "Scuola A"
+            },
+            {
+              "node": "record",
+              "propertyIri": "urn:example:kind",
+              "value": "urn:example:kind:primary",
+              "labels": [
+                {
+                  "value": "urn:example:kind:primary",
+                  "label": "Scuola primaria",
+                  "language": "it"
+                }
+              ]
             }
           ],
           "groups": [

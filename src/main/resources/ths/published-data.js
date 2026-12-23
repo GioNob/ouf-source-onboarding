@@ -19,6 +19,25 @@
     parent.append(node);
     return node;
   }
+  // A cell carries names only for the values recognised in an official vocabulary.
+  function showValue(node, cell) {
+    if (!cell?.names) {
+      node.textContent = Array.isArray(cell) ? cell.join('\n') : cell ?? '';
+      return;
+    }
+    const names = new Map(cell.names.map(name => [name[0], name]));
+    for (const value of [].concat(cell.value)) {
+      const name = names.get(value);
+      if (!name) {
+        child(node, 'div', value);
+        continue;
+      }
+      const line = child(node, 'div');
+      const label = child(line, 'span', name[1]);
+      if (name[2]) label.lang = name[2];
+      child(line, 'small', 'Riferimento: ' + value);
+    }
+  }
   function showObjects(list,objects,headings) {
     let first;
     for (const properties of objects) {
@@ -27,7 +46,7 @@
       const fields=child(item,'dl');
       for (const [label,value] of properties) {
         child(fields,'dt',headings?headings[label]:label);
-        child(fields,'dd',Array.isArray(value)?value.join('\n'):value);
+        showValue(child(fields,'dd'),value);
       }
     }
     return first;
@@ -185,7 +204,7 @@
         const tr = document.createElement('tr');
         for (const value of order?order.map(i=>row[i]):row) {
           const td = document.createElement('td');
-          td.textContent = Array.isArray(value) ? value.join('\n') : value ?? '';
+          showValue(td, value);
           tr.append(td);
         }
         if (linkedPage) {

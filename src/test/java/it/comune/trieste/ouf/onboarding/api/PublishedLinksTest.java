@@ -1,0 +1,113 @@
+package it.comune.trieste.ouf.onboarding.api;
+
+import static org.assertj.core.api.Assertions.*;
+import com.fasterxml.jackson.databind.*;
+import com.fasterxml.jackson.databind.node.*;
+import it.comune.trieste.ouf.onboarding.application.RowCsvPractice;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import org.junit.jupiter.api.Test;
+
+class PublishedLinksTest {
+  private static final int LIMIT=4*1024*1024;
+  private static final String A="urn:x:a", B="urn:x:b";
+  private final ObjectMapper json=new ObjectMapper();
+  private final RowCsvPractice.Published saved=new RowCsvPractice.Published("saved","kind","pub","File",Map.of("p","P"),
+      json.createObjectNode(),List.of(),Map.of("record",Map.of("p","P","q","Q"),"detail",Map.of("p","D")));
+
+  private ObjectNode property(String node,String iri,Object value) {
+    return json.createObjectNode().put("node",node).put("propertyIri",iri).set("value",json.valueToTree(value));
+  }
+
+  private static ObjectNode named(ObjectNode property,String value,String label,String language) {
+    property.withArray("labels").addObject().put("value",value).put("label",label).put("language",language);
+    return property;
+  }
+
+  private ObjectNode page(ObjectNode root,ObjectNode linked) {
+    var page=json.createObjectNode().put("contract","ouf.published-data.v2").put("publicationRef","pub")
+        .put("visibleHash","hash").put("count",1).put("linksRestricted",false).putNull("nextCursor");
+    var row=page.putArray("items").addObject().put("id",new UUID(0,1).toString());
+    row.putArray("properties").add(root);
+    var group=row.putArray("groups").addObject().put("path","detail").putNull("nextCursor");
+    group.putArray("objects").addObject().put("id",new UUID(0,2).toString()).putArray("properties").add(linked);
+    return page;
+  }
+
+  private byte[] project(JsonNode page,int limit) throws Exception {
+    boolean continuation=!page.at("/items/0").has("properties");
+    return new PublishedLinks(json,saved,json.createObjectNode()).project(page,continuation,limit);
+  }
+
+  private JsonNode project(JsonNode page) throws Exception {return json.readTree(project(page,LIMIT));}
+
+  @Test void namesReachRowsLinkedObjectsAndContinuations() throws Exception {
+    var root=named(named(property("record","p",Arrays.asList(A,"libero",B,7)),B,"Secondo",null),A,"Primo","it");
+    var page=page(root,named(property("detail","p",A),A,"<b>Erste</b>","de"));
+    var result=project(page);
+    assertThat(result.at("/rows/0/0")).isEqualTo(json.readTree("""
+        {"value":["urn:x:a","libero","urn:x:b",7],"names":[["urn:x:b","Secondo",null],["urn:x:a","Primo","it"]]}
+        """));
+    var linked=json.readTree("""
+        ["D",{"value":"urn:x:a","names":[["urn:x:a","<b>Erste</b>","de"]]}]
+        """);
+    assertThat(result.at("/groups/0/0/objects/0/0")).isEqualTo(linked);
+    ((ObjectNode)page.at("/items/0")).remove("properties");
+    assertThat(project(page).at("/group/objects/0/0")).isEqualTo(linked);
+  }
+
+  @Test void withoutNamesTheProjectionIsUnchanged() throws Exception {
+    var plain=page(property("record","p",List.of(A,B)),property("detail","p",A));
+    var result=project(plain);
+    assertThat(result.at("/rows/0/0")).isEqualTo(json.valueToTree(List.of(A,B)));
+    assertThat(result.at("/groups/0/0/objects/0/0/1").textValue()).isEqualTo(A);
+    assertThat(new String(project(plain,LIMIT),StandardCharsets.UTF_8)).doesNotContain("names");
+  }
+
+  @Test void malformedNamesInvalidateTheResponse() throws Exception {
+    var bad=new ArrayList<ObjectNode>();
+    bad.add(named(property("record","p",A),B,"Altro","it"));
+    bad.add(named(property("record","p",A),A+" ","Altro","it"));
+    bad.add(named(property("record","p",7),"7","Sette","it"));
+    bad.add(named(named(property("record","p",A),A,"Primo","it"),A,"Primo","it"));
+    for (String label:List.of("","x".repeat(513),"a\nb","a\u0085b")) bad.add(named(property("record","p",A),A,label,"it"));
+    for (String language:List.of("","it_IT","italiano-","-it")) bad.add(named(property("record","p",A),A,"Primo",language));
+    for (String entry:List.of("null","[]","{}","\"Primo\"","[null]","[[]]","[{\"value\":\"urn:x:a\",\"label\":\"Primo\"}]",
+        "[{\"value\":\"urn:x:a\",\"label\":7,\"language\":\"it\"}]","[{\"value\":\"urn:x:a\",\"label\":\"Primo\",\"language\":1}]",
+        "[{\"value\":\"urn:x:a\",\"label\":\"Primo\",\"language\":\"it\",\"kind\":\"PREF\"}]"))
+      bad.add(property("record","p",A).set("labels",json.readTree(entry)));
+    bad.add(named(property("record","p",A),A,"Primo","it").put("other",1));
+    bad.add(property("record","p",A).put("other",1));
+    for (var root:bad) assertThatThrownBy(()->project(page(root,property("detail","p",A)))).as(root.toString())
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(()->project(page(property("record","p",A),named(property("detail","p",A),B,"Altro","it"))))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(project(page(named(property("record","p",A),A,"\uD83C\uDFDB".repeat(512),"zh-hant-tw"),
+        property("detail","p",A))).at("/rows/0/0/names/0/2").textValue()).isEqualTo("zh-hant-tw");
+  }
+
+  @Test void namesGiveWayToRowsAtTheSizeLimit() throws Exception {
+    var plain=page(property("record","p",A),property("detail","p",A));
+    var full=page(named(property("record","p",A),A,"Primo","it"),named(property("detail","p",A),A,"Primo","it"));
+    // Repeated headings are compacted before any name is given up.
+    int complete=project(full,LIMIT).length;
+    assertThat(json.readTree(project(full,complete)).at("/rows/0/0/names")).hasSize(1);
+    int room=complete;
+    while (new String(project(full,room),StandardCharsets.UTF_8).contains("names")) room--;
+    var reduced=json.readTree(project(full,room));
+    assertThat(reduced.path("rows")).isEqualTo(project(plain).path("rows"));
+    assertThat(reduced.at("/groups/0/0/objects/0/0/1").textValue()).isEqualTo(A);
+  }
+
+  @Test void contractDeclaresTheClosedList() throws Exception {
+    var schema=json.readTree(Files.readAllBytes(Path.of("contracts/ouf.published-data.v2/ouf.published-data.v2.schema.json")));
+    var property=schema.at("/$defs/property");
+    assertThat(property.at("/properties/labels/items/$ref").textValue()).isEqualTo("#/$defs/label");
+    assertThat(property.path("required").toString()).doesNotContain("labels");
+    var label=schema.at("/$defs/label");
+    assertThat(label.path("additionalProperties").booleanValue()).isFalse();
+    assertThat(label.path("required")).hasSize(3);
+    assertThat(schema.path("examples").toString()).contains("\"labels\":[{");
+  }
+}

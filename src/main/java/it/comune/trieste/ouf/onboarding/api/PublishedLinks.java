@@ -61,15 +61,44 @@ final class PublishedLinks {
     return result;
   }
 
+  // Every name must belong to one textual value of its own property. The browser receives compact triples.
+  private ArrayNode names(JsonNode labels,JsonNode raw) {
+    check(labels.isArray() && !labels.isEmpty());
+    var values=new HashSet<String>();
+    for (var item:raw.isArray()?raw:List.of(raw)) if (item.isTextual()) values.add(item.textValue());
+    var names=json.createArrayNode();
+    for (var entry:labels) {
+      check(entry.isObject() && entry.size()==3);
+      var value=entry.required("value");
+      var label=entry.required("label");
+      var language=entry.required("language");
+      check(value.isTextual() && values.remove(value.textValue()) && label.isTextual()
+          && (language.isNull() || language.isTextual() && language.textValue().length()<=64
+              && language.textValue().matches("[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*")));
+      String text=label.textValue();
+      check(!text.isEmpty() && text.codePointCount(0,text.length())<=512
+          && text.chars().noneMatch(Character::isISOControl));
+      names.addArray().add(value).add(label).add(language);
+    }
+    return names;
+  }
+
   private Map<String,JsonNode> properties(JsonNode item,String node) {
     var values=new LinkedHashMap<String,JsonNode>();
     var properties=item.required("properties");
     check(properties.isArray() && properties.size()<=1024);
     for (var property:properties) {
       String iri=property.required("propertyIri").textValue();
-      check(property.size()==3 && node.equals(property.path("node").textValue()) && iri!=null
+      var labels=property.get("labels");
+      check(property.size()==(labels==null?3:4) && node.equals(property.path("node").textValue()) && iri!=null
           && saved.byNode().getOrDefault(node,Map.of()).containsKey(iri));
-      check(values.put(iri,value(property.required("value")))==null);
+      var raw=property.required("value");
+      var cell=value(raw);
+      if (labels!=null) {
+        var names=names(labels,raw);
+        cell=json.createObjectNode().<ObjectNode>set("value",cell).set("names",names);
+      }
+      check(values.put(iri,cell)==null);
     }
     return values;
   }
@@ -161,8 +190,19 @@ final class PublishedLinks {
     else for (var row:out.required("groups")) for (var group:row) compact(group,dictionary);
     out.set("headings",json.valueToTree(dictionary.keySet()));
     bytes=json.writeValueAsBytes(out);
+    if (bytes.length<=limit) return bytes;
+    // Names are an aid: give them up before any row.
+    for (var row:out.path("rows")) unname(row);
+    for (var groups:continuation?List.of(json.createArrayNode().add(out.required("group"))):out.required("groups"))
+      for (var group:groups) for (var object:group.required("objects")) object.forEach(PublishedLinks::unname);
+    bytes=json.writeValueAsBytes(out);
     check(bytes.length<=limit);
     return bytes;
+  }
+
+  private static void unname(JsonNode cells) {
+    for (int i=0;i<cells.size();i++)
+      if (cells.get(i).isObject()) ((ArrayNode)cells).set(i,cells.get(i).required("value"));
   }
 
   private static void compact(JsonNode group,Map<String,Integer> dictionary) {
