@@ -26,6 +26,9 @@ public class RowModelApi {
   private CodelistSource preliminary;
   private final RowModelService service;
 
+  private static final String CODE="[A-Z][A-Z_0-9]{2,79}";
+  private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowModelApi.class);
+
   RowModelApi(PermissionDelegationVerifier receipts, RowModelService service) {
     this.receipts = receipts;
     this.service = service;
@@ -404,6 +407,8 @@ public class RowModelApi {
   @ExceptionHandler(IllegalArgumentException.class)
   ResponseEntity<?> invalid(IllegalArgumentException e) {
     String code = e.getMessage();
+    // Codes only: other messages may carry request content.
+    LOG.warn("ROW_REQUEST_INVALID cause={}",code!=null && code.matches(CODE)?code:"ROW_INVALID");
     if (RowCsvPractice.readerError(code))
       return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())
           .body(Map.of("code",code,"next",SourceApiNext.blocked(code,"AGENT",List.of(),
@@ -430,7 +435,7 @@ public class RowModelApi {
       return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).cacheControl(CacheControl.noStore())
           .body(Map.of("code","CSV_VOCABULARY_UNVERIFIED","next",
               SourceApiNext.blocked("CSV_VOCABULARY_UNVERIFIED","AGENT",List.of(),code)));
-    if (code == null || !code.matches("[A-Z][A-Z_0-9]{2,79}")) code = "ROW_INVALID";
+    if (code == null || !code.matches(CODE)) code = "ROW_INVALID";
     return failure(new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,code,code));
   }
 }

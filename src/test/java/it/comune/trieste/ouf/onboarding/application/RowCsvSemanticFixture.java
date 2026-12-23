@@ -14,12 +14,11 @@ public final class RowCsvSemanticFixture {
   public RowCsvSemanticFixture() throws Exception {
     vector=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
     real=parse(Files.readAllBytes(Path.of("src/test/resources/row-csv-codelist-basis.json")));
-    // The sample contains a catalog digest only. Pin a test manifest to its exact map.
-    var catalog=(ObjectNode)real.get("catalog");
-    manifest=catalog.deepCopy();
+    // A live catalog publishes neither turtle nor maps. The index descriptor stays in the plan.
+    manifest=real.get("catalog").deepCopy();
     manifest.remove("hash");
-    manifest.set("valueMaps",real.at("/plan/valueMaps"));
-    catalog.put("hash",hash(manifest));
+    manifest.put("turtle","").putArray("valueMaps");
+    require(hash(manifest).equals(real.at("/catalog/hash").asText()),"CATALOG_HASH");
   }
 
   ObjectNode attest(ObjectNode command,boolean codes) {

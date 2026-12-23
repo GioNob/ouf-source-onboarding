@@ -207,7 +207,8 @@ final class RowModel {
       var def = pin.get("definition");
       String previous = null;
       var codes = new HashSet<String>();
-      if ("INDEX_REF".equals(def.path("kind").asText()))
+      boolean indexed = "INDEX_REF".equals(def.path("kind").asText());
+      if (indexed)
         for (var leaf:plan.get("leaves")) if (pin.get("valueMapRef").equals(leaf.get("valueMapRef")))
           require(CodelistPractice.verified(leaf),"CODELIST_PIN");
       for (var e : def.path("entries")) {
@@ -222,7 +223,8 @@ final class RowModel {
       int size = canonical(def).getBytes(StandardCharsets.UTF_8).length;
       require(size <= 786432,"MAP_SIZE");
       total += size;
-      boolean found = false;
+      // The manifest lists local maps. CodelistPractice.binding ties an index to its verified rule.
+      boolean found = indexed;
       for (var m : manifest.path("valueMaps")) if (m.equals(pin)) found = true;
       require(found,"MAP_PIN");
       maps.put(pin.get("valueMapRef").asText(),codes);
