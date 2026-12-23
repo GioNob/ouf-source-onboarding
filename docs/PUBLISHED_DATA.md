@@ -34,6 +34,8 @@ Il [contratto v2 con esempi](../contracts/ouf.published-data.v2/ouf.published-da
 
 UDP verifica a ogni lettura i permessi, gli estremi, le singole proprietà e la generazione. `count` conta solo le radici leggibili, fino a 10.000. Una pagina UDP occupa al massimo 3 MiB. Ogni gruppo identifica il nodo terminale in `path` e contiene al massimo 50 oggetti. La coppia `node` e `propertyIri` distingue le proprietà. Un gruppo può iniziare senza oggetti se lo spazio richiede una continuazione. Il suo `nextCursor` viaggia come `groupCursor` verso THS e come `cursor` verso UDP. La risposta contiene solo il gruppo della riga richiesta. Un elemento indivisibile troppo grande restituisce 422.
 
+Ogni proprietà può avere `labels`, con il nome ufficiale dei valori riconosciuti in un vocabolario: `value` uguale a un valore testuale della proprietà, `label` da 1 a 512 caratteri senza caratteri di controllo, `language` o `null`. UDP legge i nomi solo dall'indice fissato per quella pubblicazione. La lista manca se nessun valore ha un nome, se l'indice non è leggibile o se i nomi farebbero superare il limite della pagina. Una lista malformata, vuota, con doppioni o con valori estranei rende non valida la risposta. La pagina mostra il nome e, sotto, il riferimento originale come testo. Un valore senza nome appare com'è. Anche THS rinuncia ai nomi, mai alle righe, se la risposta locale supera il limite.
+
 I cursori dipendono da persona, tenant, pubblicazione e generazione. Per i gruppi dipendono anche da riga e percorso. THS ricontrolla la pratica prima della risposta e non espone gli identificativi UDP. L’avviso `linksRestricted` riguarda la configurazione complessiva e non indica righe o quantità nascoste.
 
 ## Verifica

@@ -177,3 +177,31 @@ test('descrizione accessibile della colonna', async () => {
   await ready();
   assert.equal(nodes.head.children[0]['aria-description'], 'Nome della via');
 });
+
+const flat = n => [n, ...n.children.flatMap(flat)];
+const texts = (n, tag) => flat(n).filter(x => x.tag === tag).map(x => x.textContent);
+test('il nome ufficiale precede il riferimento, un nome per valore', async () => {
+  const names = [['urn:a','Città',null],['urn:b','See','de'],['__proto__','<img src=x onerror=alert(1)>','it']];
+  const {nodes} = page({...first, rows:[[{value:['urn:b','libero','urn:a',7],names}, {value:'__proto__',names}]]});
+  await ready();
+  const [many, one] = nodes.rows.children[0].children;
+  assert.equal(many.children.length, 4);
+  assert.deepEqual(texts(many,'span'), ['See','Città']);
+  assert.deepEqual(texts(many,'small'), ['Riferimento: urn:b','Riferimento: urn:a']);
+  assert.deepEqual(many.children.map(line => line.textContent), [undefined,'libero',undefined,7]);
+  assert.deepEqual(flat(many).filter(n => n.tag==='span').map(n => n.lang), ['de',undefined]);
+  assert.deepEqual(texts(one,'span'), ['<img src=x onerror=alert(1)>']);
+  assert.deepEqual(texts(one,'small'), ['Riferimento: __proto__']);
+  assert.equal(flat(nodes.rows).some(n => n.tag==='a'), false);
+});
+test('nomi anche negli elementi collegati e nella continuazione', async () => {
+  const cell = (value,name) => ({value,names:[[value,name,'it']]});
+  const group = {title:'Dettagli',path:'g',objects:[[['Tipo',cell('urn:a','Primo')],['Nota','libera']]],nextCursor:'g1'};
+  const {nodes} = page({...first, groups:[[group]], linksRestricted:false},
+    {identity:'id', group:{...group, objects:[[['Tipo',cell('urn:b','Secondo')]]], nextCursor:null}});
+  await ready();
+  await flat(nodes.rows).find(n => n.tag==='button').onclick();
+  assert.deepEqual(texts(nodes.rows,'span'), ['Primo','Secondo']);
+  assert.deepEqual(texts(nodes.rows,'small'), ['Riferimento: urn:a','Riferimento: urn:b']);
+  assert.equal(flat(nodes.rows).filter(n => n.tag==='dd')[1].textContent, 'libera');
+});
