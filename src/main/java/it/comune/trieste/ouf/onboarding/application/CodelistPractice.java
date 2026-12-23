@@ -94,6 +94,10 @@ final class CodelistPractice {
   // so the stored change must refer to the verified basis of the same revision.
   static void previousBasis(JsonNode proposed,JsonNode prior,String proposalHash) {
     if (prior==null || !present(prior)) return;
+    previousHash(proposed,prior,proposalHash);
+  }
+
+  static void previousHash(JsonNode proposed,JsonNode prior,String proposalHash) {
     if (proposed.at("/plan/change") instanceof ObjectNode change
         && change.path("previousRevision").equals(prior.get("revision"))
         && proposalHash.equals(change.path("previousBasisHash").textValue()))

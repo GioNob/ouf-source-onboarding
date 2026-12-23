@@ -107,7 +107,10 @@ public class CsvExecutionAccess {
         join ouf_onboarding.csv_review r on r.practice_id=p.practice_id and r.challenge_id=x.challenge_id and r.revision=t.revision
         join ouf_onboarding.approval_challenge c on c.challenge_id=r.challenge_id and c.status='CONFIRMED'
         join ouf_onboarding.approval_decision d on d.challenge_id=c.challenge_id and d.decision='APPROVE'
-          and d.onboarding_version_id=x.practice_id and d.target_hash=c.configuration_hash and d.config_revision=r.review_version
+          and d.onboarding_version_id=x.practice_id and d.target_hash=c.configuration_hash and (d.config_revision=r.review_version or exists(
+              select from ouf_onboarding.csv_meaning_command m where m.practice_id=r.practice_id
+                and m.challenge_id=r.challenge_id and m.revision=r.revision and m.version=d.config_revision
+                and m.outcome='CONFIRMED'))
         left join ouf_onboarding.row_lot_outcome o on o.receipt_id=x.receipt_id
         left join ouf_onboarding.published_configuration pub on pub.publication_id=x.publication_id
           and pub.source_id=p.source_id and pub.onboarding_version_id=x.practice_id and pub.active

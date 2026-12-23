@@ -773,7 +773,10 @@ final class RowCsvExecution {
           join ouf_onboarding.row_csv_binding b using(practice_id)
           join ouf_onboarding.csv_pin k on k.practice_id=x.practice_id and k.version=v.pin_version
           join ouf_onboarding.approval_decision d on d.challenge_id=x.challenge_id and d.decision='APPROVE'
-            and d.onboarding_version_id=x.practice_id and d.config_revision=r.review_version
+            and d.onboarding_version_id=x.practice_id and (d.config_revision=r.review_version or exists(
+              select from ouf_onboarding.csv_meaning_command m where m.practice_id=r.practice_id
+                and m.challenge_id=r.challenge_id and m.revision=r.revision and m.version=d.config_revision
+                and m.outcome='CONFIRMED'))
           where x.practice_id=:p and not exists(select from ouf_onboarding.published_configuration where source_id=:s)
           """).param("p",w.id).param("s",w.source).query().singleRow();
       var model=doc(row,"model");

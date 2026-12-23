@@ -283,10 +283,12 @@ public class RowModelApi {
       if (csv==null) throw new SecurityException();
       String capability=ManagedOnboardingReviewService.PREPARE;
       verify(request,raw,capability);
+      ObjectNode required=((ObjectNode)args).objectNode().setAll((ObjectNode)args);
+      required.remove("meaningOffers");
       if (readerProofs && args.has("expectedRevision"))
-        fields(args,"practiceRef","analysisId","batchId","expectedVersion","commandKey","basis","expectedRevision");
-      else fields(args,"practiceRef","analysisId","batchId","expectedVersion","commandKey","basis");
-      var target=scope(args,"batchId","expectedVersion","commandKey","basis","expectedRevision");
+        fields(required,"practiceRef","analysisId","batchId","expectedVersion","commandKey","basis","expectedRevision");
+      else fields(required,"practiceRef","analysisId","batchId","expectedVersion","commandKey","basis");
+      var target=scope(required,"batchId","expectedVersion","commandKey","basis","expectedRevision");
       return ok(csv.propose(()->verify(request,raw,capability),target,integer(args,"expectedVersion",-1),args));
     }
     if (raw.length>65536) throw new DomainFailure(HttpStatus.PAYLOAD_TOO_LARGE,"ROW_SIZE","ROW_SIZE");

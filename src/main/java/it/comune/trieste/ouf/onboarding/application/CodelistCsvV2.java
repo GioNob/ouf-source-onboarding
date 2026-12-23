@@ -345,7 +345,7 @@ final class CodelistCsvV2 {
     target(leaf,rule);
   }
 
-  private static void target(JsonNode leaf,JsonNode rule) {
+  static void target(JsonNode leaf,JsonNode rule) {
     require("INCLUDE".equals(leaf.path("action").asText()) && "CONCEPT".equals(leaf.at("/target/role").asText())
         && rule.required("field").equals(leaf.get("field"))
         && (!rule.has("dependsOn") || rule.get("dependsOn").equals(leaf.get("dependsOn")))

@@ -8,6 +8,7 @@ import it.comune.trieste.ouf.authorization.ServletAuthorization;
 import it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService;
 import it.comune.trieste.ouf.onboarding.application.ManagedActivationCoordinator;
 import it.comune.trieste.ouf.onboarding.application.RowCsvAccess;
+import it.comune.trieste.ouf.onboarding.application.RowCsvMeanings;
 import it.comune.trieste.ouf.onboarding.application.RowCsvPractice;
 import it.comune.trieste.ouf.onboarding.application.RuntimePublicationEnvelope;
 import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
@@ -55,17 +56,40 @@ public class ManagedOnboardingHumanApi {
     actors.requireHuman(request,"ouf.onboarding.configuration.write");
     return service.resumeActivation(ServletAuthorization.principal(request).context(),id,body,actors.authenticationContextRef(request));
   }
+  @PostMapping(value="/{id}/meanings",consumes="application/json")
+  public ResponseEntity<?> meanings(@PathVariable UUID id,@RequestBody byte[] body,HttpServletRequest request) {
+    return selection(id,body,request,true);
+  }
+
   @PostMapping(value="/{id}/review/access",consumes="application/json")
   public ResponseEntity<?> access(@PathVariable UUID id,@RequestBody byte[] body,HttpServletRequest request) {
+    return selection(id,body,request,false);
+  }
+
+  private ResponseEntity<?> selection(UUID id,byte[] body,HttpServletRequest request,boolean meanings) {
     try {
       actors.requireHuman(request,"ouf.onboarding.configuration.write");
-      var command=RowCsvAccess.parseCommand(body,request.getHeader(RowCsvAccess.CHECKED));
-      var result=service.humanAccess(ServletAuthorization.principal(request).context(),id,command);
+      Map<String,Object> result;
+      if (meanings) {
+        var command=RowCsvMeanings.parseCommand(body);
+        result=service.humanMeanings(ServletAuthorization.principal(request).context(),id,command);
+      } else {
+        var command=RowCsvAccess.parseCommand(body,request.getHeader(RowCsvAccess.CHECKED));
+        result=service.humanAccess(ServletAuthorization.principal(request).context(),id,command);
+      }
       return ResponseEntity.status("VERIFYING".equals(result.get("state"))?202:200)
           .cacheControl(org.springframework.http.CacheControl.noStore()).body(result);
     } catch (RuntimeException failure) {
       if (failure instanceof SecurityException || failure instanceof it.comune.trieste.ouf.onboarding.domain.DomainFailure domain
           && domain.status().value()==403) return ResponseEntity.status(403).body(Map.of("code","ROW_DENIED"));
+      if (meanings && failure instanceof DomainFailure domain) {
+        var problem=new java.util.LinkedHashMap<String,Object>();
+        problem.put("code",domain.code());
+        for (String key:java.util.List.of("missing","conflicts"))
+          if (domain.properties().containsKey(key)) problem.put(key,domain.properties().get(key));
+        if (domain.status().is4xxClientError() && domain.status().value()!=429)
+          return ResponseEntity.status(domain.status()).cacheControl(CacheControl.noStore()).body(problem);
+      }
       return reviewFailure(failure);
     }
   }
@@ -90,6 +114,8 @@ public class ManagedOnboardingHumanApi {
       ObjectNode card;
       try { card=review(person,id,request); }
       catch (ManagedOnboardingReviewService.CsvCardFailure failure) { throw failure.getCause(); }
+      if (card.has("meaningReview") && !card.at("/meaningReview/settled").asBoolean())
+        throw new DomainFailure(HttpStatus.CONFLICT,"CSV_MEANING_REVIEW_REQUIRED","CSV_MEANING_REVIEW_REQUIRED");
       if (!Objects.equals(body.configurationHash(),card.path("configuration_hash").textValue())
           || !card.path("lockVersion").isIntegralNumber() || body.expectedVersion()!=card.path("lockVersion").longValue()
           || !Objects.equals(body.comparisonFingerprint(),card.path("comparisonFingerprint").textValue()))

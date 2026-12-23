@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.api;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.onboarding.application.RowCsvAccess;
+import it.comune.trieste.ouf.onboarding.application.RowCsvMeanings;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -55,7 +56,7 @@ public class WorkflowThsApi {
     return gateway;
   }
   private URI owner(String flow,UUID id,String suffix){
-    String path=switch(flow){case "onboarding"->"/api/trusted-human/v1/approval-challenges/"+id+"/review";
+    String path=switch(flow){case "onboarding"->"/api/trusted-human/v1/approval-challenges/"+id+("/meanings".equals(suffix)?"":"/review");
       case "semantic"->SEMANTIC_CHALLENGES+id;
       default->throw new IllegalArgumentException("THS_WORKFLOW_INVALID");};
     return URI.create(gateway.toString().replaceAll("/+$","")+path+suffix);
@@ -101,10 +102,12 @@ public class WorkflowThsApi {
       @PathVariable String action,@RequestBody byte[] body,HttpServletRequest request)throws Exception{
     String access=token(request);
     if("onboarding".equals(flow)){
-      if ("access".equals(action)) {
-        String checked=request.getHeader(RowCsvAccess.CHECKED);
-        RowCsvAccess.parseCommand(body,checked);
-        var post=HttpRequest.newBuilder(owner(flow,id,"/access")).header("Content-Type","application/json")
+      boolean meanings="meanings".equals(action);
+      if ("access".equals(action) || meanings) {
+        String checked=meanings?null:request.getHeader(RowCsvAccess.CHECKED);
+        if (meanings) RowCsvMeanings.parseCommand(body);
+        else RowCsvAccess.parseCommand(body,checked);
+        var post=HttpRequest.newBuilder(owner(flow,id,"/"+action)).header("Content-Type","application/json")
             .POST(HttpRequest.BodyPublishers.ofByteArray(body));
         if (checked!=null) post.header(RowCsvAccess.CHECKED,checked);
         var result=send(post,access);

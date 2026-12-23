@@ -203,6 +203,37 @@ class RowCsvBoundaryTest {
     verify(actors,times(5)).requireHuman(request,RowModelService.REVIEW);
   }
 
+  @Test void meaningsPreserveHumanAuthorityStatusAndConflictPositions() throws Exception {
+    var review=mock(ManagedOnboardingReviewService.class);
+    var actors=mock(TrustedActorResolver.class);
+    var handler=new ManagedOnboardingHumanApi(review,actors,null,new ReviewTermsReader(json,""),json);
+    var request=new MockHttpServletRequest();
+    var principal=mock(TrustedPrincipal.class);
+    var actor=new PrincipalContext("author","tenant",PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
+        Set.of(RowModelService.REVIEW));
+    when(principal.context()).thenReturn(actor);
+    request.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL,principal);
+    var body=json.writeValueAsBytes(Map.of("contract","ouf.csv-meaning-selection.v1","configurationHash","sha256:"+"a".repeat(64),
+        "expectedVersion",4,"commandKey",UUID.randomUUID(),"complete",false,
+        "columns",List.of(Map.of("ordinal",0,"action","KEEP","open",false,"checked",false))));
+    var challenge=UUID.randomUUID();
+    var command=RowCsvMeanings.parseCommand(body);
+    var positions=List.of(List.of(1,2,3));
+    when(review.humanMeanings(actor,challenge,command)).thenReturn(Map.of("state","SAVED","version",5))
+        .thenReturn(Map.of("state","VERIFYING","revision",2,"version",6))
+        .thenThrow(new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+            org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,"CSV_MEANING_CONFLICT","invalid",Map.of("conflicts",positions)))
+        .thenThrow(new SecurityException());
+    assertThat(handler.meanings(challenge,body,request).getStatusCode().value()).isEqualTo(200);
+    assertThat(handler.meanings(challenge,body,request).getStatusCode().value()).isEqualTo(202);
+    var refused=handler.meanings(challenge,body,request);
+    assertThat(refused.getStatusCode().value()).isEqualTo(422);
+    assertThat(refused.getBody()).isEqualTo(Map.of("code","CSV_MEANING_CONFLICT","conflicts",positions));
+    assertThat(handler.meanings(challenge,body,request).getStatusCode().value()).isEqualTo(403);
+    verify(actors,times(4)).requireHuman(request,RowModelService.REVIEW);
+    verify(review,never()).humanAccess(any(),any(),any());
+  }
+
   @Test void noClaimOnlyForCsv() throws Exception {
     assertThat(api.pin(request("pin","semantic",pin,null,peer)).getStatusCode().value()).isEqualTo(200);
   }

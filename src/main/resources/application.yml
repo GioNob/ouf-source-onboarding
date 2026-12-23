@@ -18,6 +18,7 @@ management:
   endpoint.health.probes.enabled: true
 ouf:
   onboarding:
+    csv-meaning-review-enabled: ${OUF_ONBOARDING_CSV_MEANING_REVIEW_ENABLED:false}
     row-control:
       csv-gateway-cert-sha256: ${OUF_ONB_ROW_CONTROL_CSV_GATEWAY_CERT_SHA256:}
       enabled: ${OUF_ONB_ROW_CONTROL_ENABLED:false}

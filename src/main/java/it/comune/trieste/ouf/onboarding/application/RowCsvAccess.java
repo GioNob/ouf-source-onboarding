@@ -14,7 +14,8 @@ public final class RowCsvAccess {
   public static final String CHECKED="X-OUF-CSV-Personal-Checked";
   static final String CONFLICT="CSV_PROPERTY_ACCESS_CONFLICT";
   public static final String PERSONAL="CSV_PERSONAL_REVIEW_REQUIRED";
-  public record Command(String configurationHash,int expectedVersion,UUID key,List<Integer> open,List<Integer> checked) {}
+  interface ReviewCommand { String configurationHash(); int expectedVersion(); UUID key(); }
+  public record Command(String configurationHash,int expectedVersion,UUID key,List<Integer> open,List<Integer> checked) implements ReviewCommand {}
 
   public static Command parseCommand(byte[] bytes,String declaration) {
     if (bytes.length>16384) throw new DomainFailure(HttpStatus.PAYLOAD_TOO_LARGE,INVALID_SELECTION,INVALID_SELECTION);
@@ -48,6 +49,12 @@ public final class RowCsvAccess {
     return List.copyOf(out);
   }
 
+  static void checkOpening(JsonNode leaf,boolean open,boolean checked,JsonNode warnings) {
+    if (!open) return;
+    require(openable(leaf),INVALID_SELECTION);
+    require(!warnings.has(leaf.path("field").asText()) || checked,PERSONAL);
+  }
+
   static ObjectNode revise(ObjectNode basis,Command cmd,JsonNode warnings) {
     require(columnPolicy(basis),"ACCESS_POLICY_REQUIRED");
     csvAccess(basis,false);
@@ -60,10 +67,7 @@ public final class RowCsvAccess {
       String field=header.get(i).asText();
       var leaf=(ObjectNode)leaves.get(field);
       boolean open=selected.remove(i);
-      if (open) {
-        require(openable(leaf),INVALID_SELECTION);
-        require(!warnings.has(field) || reviewed.contains(i),PERSONAL);
-      }
+      checkOpening(leaf,open,reviewed.contains(i),warnings);
       leaf.put("dataAccessLabel",open?"OPEN":"RESTRICTED").put("accessReason",open?OPEN_REASON:RESTRICTED_REASON);
     }
     require(selected.isEmpty(),INVALID_SELECTION);
@@ -84,7 +88,7 @@ public final class RowCsvAccess {
     if (!digest.equals(prior)) throw SourceApiConversation.conflict("IDEMPOTENCY_KEY_REUSE");
   }
 
-  static void current(Command command,int version,String hash) {
+  static void current(ReviewCommand command,int version,String hash) {
     if (version!=command.expectedVersion() || !hash.equals(command.configurationHash())) throw RowModelArchive.stale();
   }
 

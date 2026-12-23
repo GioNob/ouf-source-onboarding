@@ -1,0 +1,330 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.*;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import org.springframework.http.HttpStatus;
+
+/** Closed HUMAN commands and deterministic composition over the original MCP representation. */
+public final class RowCsvMeanings {
+  static final String INVALID="CSV_MEANING_OFFERS_INVALID";
+  static final String REQUIRED="CSV_MEANING_REVIEW_REQUIRED";
+  static final String SELECTION="CSV_MEANING_SELECTION_INVALID";
+  private static final String HASH="sha256:[0-9a-f]{64}";
+  private RowCsvMeanings() {}
+
+  public record Command(String configurationHash,int expectedVersion,UUID key,boolean complete,JsonNode columns)
+      implements RowCsvAccess.ReviewCommand {}
+
+  public static Command parseCommand(byte[] bytes) {
+    if (bytes.length>256*1024) throw new DomainFailure(HttpStatus.PAYLOAD_TOO_LARGE,SELECTION,SELECTION);
+    try {
+      var body=parse(bytes);
+      var columns=body.path("columns");
+      var version=body.path("expectedVersion");
+      var key=body.path("commandKey").asText();
+      var digest=body.path("configurationHash").asText();
+      require(body.size()==6 && "ouf.csv-meaning-selection.v1".equals(body.path("contract").textValue())
+          && version.isInt() && version.intValue()>0 && digest.matches(HASH)
+          && UUID.fromString(key).toString().equals(key) && body.path("complete").isBoolean()
+          && columns.isArray() && !columns.isEmpty() && columns.size()<=1024,SELECTION);
+      int previous=-1;
+      for (var c:columns) {
+        var index=c.path("ordinal");
+        var action=c.path("action").asText();
+        boolean select="SELECT".equals(action);
+        require(c.isObject() && c.size()==(select?5:4) && index.isInt() && index.intValue()>previous
+            && index.intValue()<1024 && Set.of("SELECT","EXCLUDE","KEEP").contains(action)
+            && (!select || c.path("optionId").asText().matches(HASH))
+            && c.path("open").isBoolean() && c.path("checked").isBoolean()
+            && (!c.get("checked").booleanValue() || c.get("open").booleanValue())
+            && (!"EXCLUDE".equals(action) || !c.get("open").booleanValue()),SELECTION);
+        previous=index.intValue();
+      }
+      return new Command(digest,version.intValue(),UUID.fromString(key),body.get("complete").booleanValue(),columns);
+    } catch (IllegalArgumentException invalid) {
+      throw new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,SELECTION,SELECTION);
+    }
+  }
+
+  private static boolean text(JsonNode value,int limit) {
+    return value.isTextual() && value.textValue().codePointCount(0,value.textValue().length())<=limit
+        && !value.textValue().contains("\u0000");
+  }
+
+  static void validate(ObjectNode base,JsonNode offers) {
+    var header=base.at("/source/projection/header");
+    var columns=offers.path("columns");
+    require(RowV2.is(base) && RowV2.columnPolicy(base) && header.isArray(),INVALID);
+    require(offers.isObject() && offers.size()==5 && canonical(offers).getBytes(StandardCharsets.UTF_8).length<=1048576
+        && "ouf.csv-meaning-offers.v1".equals(offers.path("contract").textValue())
+        && base.at("/catalog/publicationSetId").equals(offers.get("publicationSetId"))
+        && UUID.fromString(offers.path("publicationSetId").asText()).toString().equals(offers.get("publicationSetId").textValue())
+        && base.at("/plan/roots/record").equals(offers.get("rowClassRef"))
+        && offers.path("ruleVersion").isTextual() && !offers.get("ruleVersion").asText().isBlank()
+        && columns.isArray() && columns.size()==header.size() && !columns.isEmpty() && columns.size()<=1024,INVALID);
+    RowV2.csvAccess(base,true);
+    var fields=RowModel.index(base.at("/plan/leaves"),"field");
+    var keys=new HashSet<String>();
+    for (var group:base.at("/plan/groups")) keys.addAll(RowModel.strings(group.path("key")));
+    var nodes=new HashMap<String,JsonNode>();
+    var original=RowModel.index(base.at("/plan/nodes"),"id");
+    var evidence=RowModel.index(base.path("evidence"),"id");
+    require(evidence.containsKey("file"),INVALID);
+    var names=RowModel.strings(header);
+    require(names.size()==header.size() && fields.keySet().equals(names) && names.containsAll(keys),INVALID);
+    for (int i=0;i<columns.size();i++) {
+      var col=columns.get(i);
+      var options=col.path("options");
+      var field=header.get(i);
+      boolean key=keys.contains(field.asText());
+      var current=fields.get(field.asText());
+      require(col.isObject() && col.size()==5 && col.path("ordinal").isInt() && col.get("ordinal").intValue()==i
+          && (key?"KEY":"VALUE").equals(col.path("use").textValue()) && col.path("complete").isBoolean()
+          && options.isArray() && options.size()<=5 && (!key || options.size()==1)
+          && (options.isEmpty()?Set.of("EMPTY","UNKNOWN_HEADING").contains(col.path("state").asText()):
+              "READY".equals(col.path("state").textValue())) && current!=null,INVALID);
+      var ids=new HashSet<String>();
+      boolean covered="EXCLUDE".equals(current.path("action").asText());
+      for (var option:options) {
+        var leaf=option.path("leaf");
+        var id=option.path("optionId").asText();
+        require(option.isObject() && option.size()==8 && ids.add(id)
+            && text(option.path("label"),90) && !option.get("label").asText().isBlank()
+            && text(option.path("definition"),300) && option.path("path").isArray() && option.path("reasons").isArray()
+            && option.path("nodes").isArray() && option.path("evidence").isArray()
+            && leaf.isObject() && field.equals(leaf.get("field")) && "INCLUDE".equals(leaf.path("action").asText())
+            && "RESTRICTED".equals(leaf.path("dataAccessLabel").asText())
+            && RowV2.RESTRICTED_REASON.equals(leaf.path("accessReason").asText())
+            && RowV2.CSV_POLICY.equals(leaf.path("policyRef").asText())
+            && id.equals(hash(((ObjectNode)option).deepCopy().retain("leaf","nodes","evidence"))),INVALID);
+        for (var step:option.get("path")) require(text(step,90),INVALID);
+        for (var reason:option.get("reasons")) require(reason.asText().matches("[A-Za-z0-9_.:-]+") && reason.isTextual(),INVALID);
+        checkLeaf(leaf,key);
+        require(names.containsAll(RowModel.strings(leaf.get("dependsOn"))) && !leaf.path("reason").asText().isBlank(),INVALID);
+        boolean same=leaf.equals(current);
+        String parent="record";
+        var path=JSON.createArrayNode();
+        for (var node:option.get("nodes")) {
+          RowSchema.V2.part("node",node);
+          require(node.path("portion").asText().isEmpty() && parent.equals(node.path("parent").asText()),INVALID);
+          for (var step:node.get("path")) {
+            path.addArray().add(step.get("propertyIri")).add(step.get("classIri"));
+            require(keys.containsAll(RowModel.strings(step.get("key"))),INVALID);
+          }
+          parent="n-"+hash(path).substring(7,31);
+          require(parent.equals(node.get("id").asText()),INVALID);
+          merge(nodes,node,INVALID);
+          same &= node.equals(original.get(parent));
+        }
+        require(parent.equals(leaf.at("/target/node").asText()),INVALID);
+        var cited=RowModel.strings(leaf.get("evidenceRefs"));
+        var refs=new HashSet<>(cited);
+        refs.remove("file");
+        for (var proof:option.get("evidence")) {
+          RowSchema.V2.part("evidence",proof);
+          var name=proof.get("id").asText();
+          require(refs.remove(name) && Set.of("DECLARED","OBSERVED").contains(proof.get("kind").asText()),INVALID);
+          same &= proof.equals(evidence.get(name));
+        }
+        require(refs.isEmpty(),INVALID);
+        for (var node:option.get("nodes")) for (var ref:node.get("evidenceRefs"))
+          require("file".equals(ref.asText()) || cited.contains(ref.asText()),INVALID);
+        covered |= same;
+      }
+      require(covered && (!key || "INCLUDE".equals(current.path("action").asText())),INVALID);
+    }
+  }
+
+  private static void checkLeaf(JsonNode leaf,boolean key) {
+    if (RowLocalKey.technical(leaf)) {
+      require(key,INVALID);
+      RowSchema.localLeaf(leaf);
+      return;
+    }
+    RowCsvCompiler.leafDatatype(leaf);
+    var proposal=leaf.path("codelist");
+    if (CodelistCsvV2.proposalContract(proposal) || CodelistPractice.PROPOSAL.equals(proposal.path("contract").asText())) {
+      require("VALUE_MAP_V2".equals(leaf.path("reader").asText()) && !leaf.has("valueMapRef")
+          && "CONCEPT".equals(leaf.at("/target/role").asText()) && !leaf.has("constructor")
+          && !leaf.has("nativeList") && !leaf.has("transformations"),INVALID);
+      if (CodelistCsvV2.proposalContract(proposal)) {
+        CodelistCsvV2.schema(proposal).proposal(proposal);
+        CodelistCsvV2.target(leaf,proposal);
+      } else {
+        RowSchema.Codes.PROPOSAL.verify(proposal);
+        for (var name:List.of("propertyIri","node")) require(proposal.required(name).equals(leaf.path("target").get(name)),INVALID);
+        for (var name:List.of("field","dependsOn")) require(proposal.required(name).equals(leaf.get(name)),INVALID);
+      }
+      // The verified value map does not exist until the queued vocabulary check.
+      var shape=(ObjectNode)leaf.deepCopy();
+      shape.remove("codelist");
+      shape.put("reader","IDENTITY").withObject("/target").put("role","PROPERTY");
+      RowSchema.V2.part("leaf",shape);
+    } else RowSchema.V2.part("leaf",leaf);
+  }
+
+  private static void merge(Map<String,JsonNode> items,JsonNode item,String code) {
+    var old=items.putIfAbsent(item.required("id").asText(),item);
+    require(old==null || old.equals(item),code);
+  }
+
+  private static JsonNode option(JsonNode column,JsonNode choice) {
+    for (var option:column.path("options"))
+      if (option.get("optionId").equals(choice.get("optionId"))) return option;
+    return null;
+  }
+
+  private static JsonNode selected(JsonNode col,JsonNode choice) {
+    boolean key="KEY".equals(col.path("use").textValue());
+    return switch (choice.path("action").asText()) {
+      case "KEEP" -> { require(key,SELECTION); yield col.at("/options/0"); }
+      case "EXCLUDE" -> { require(!key && !choice.path("open").asBoolean(),SELECTION); yield null; }
+      case "SELECT" -> {
+        var part=option(col,choice);
+        require(!key && part!=null,SELECTION);
+        yield part;
+      }
+      default -> throw new IllegalArgumentException(SELECTION);
+    };
+  }
+
+  static List<List<Integer>> conflicts(JsonNode offers,JsonNode choices,JsonNode warnings) {
+    var uses=new LinkedHashMap<List<String>,List<Integer>>();
+    for (var choice:choices) {
+      int i=choice.get("ordinal").intValue();
+      var col=offers.path("columns").path(i);
+      require(col.isObject(),SELECTION);
+      var part=selected(col,choice);
+      if (part==null) continue;
+      var leaf=part.get("leaf");
+      RowCsvAccess.checkOpening(leaf,choice.path("open").booleanValue(),choice.path("checked").booleanValue(),warnings);
+      if (!RowLocalKey.technical(leaf)) {
+        var target=List.of(leaf.at("/target/node").asText(),leaf.at("/target/propertyIri").asText());
+        uses.computeIfAbsent(target,k->new ArrayList<>()).add(i);
+      }
+    }
+    return uses.values().stream().filter(group->group.size()>1).toList();
+  }
+
+  private static ObjectNode excluded(String field) {
+    var leaf=JSON.createObjectNode().put("field",field).put("verdict","ABSTAIN").put("action","EXCLUDE")
+        .put("reason","Esclusa dalla persona in THS.").put("policyRef",RowV2.CSV_POLICY)
+        .put("dataAccessLabel","RESTRICTED").put("accessReason",RowV2.RESTRICTED_REASON);
+    leaf.putArray("evidenceRefs").add("file");
+    leaf.putArray("alternatives");
+    leaf.putArray("dependsOn");
+    return leaf;
+  }
+
+  static ObjectNode compose(ObjectNode base,JsonNode offers,JsonNode choices,JsonNode warnings) {
+    var conflicts=conflicts(offers,choices,warnings);
+    var columns=offers.get("columns");
+    var missing=new TreeSet<Integer>();
+    for (int i=0;i<columns.size();i++) missing.add(i);
+    for (var choice:choices) require(missing.remove(choice.get("ordinal").intValue()),SELECTION);
+    if (!conflicts.isEmpty() || !missing.isEmpty()) {
+      String code=conflicts.isEmpty()?"CSV_MEANING_INCOMPLETE":"CSV_MEANING_CONFLICT";
+      throw new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,code,code,Map.of("conflicts",conflicts,"missing",missing));
+    }
+    var next=base.deepCopy();
+    var plan=(ObjectNode)next.get("plan");
+    var leaves=RowModel.index(plan.get("leaves"),"field");
+    var nodes=new LinkedHashMap<String,JsonNode>();
+    var evidence=new LinkedHashMap<String,JsonNode>();
+    for (var proof:base.path("evidence"))
+      if (Set.of("file",RowCsvReaderBinding.MARKER).contains(proof.path("id").asText())) merge(evidence,proof,SELECTION);
+    var open=new ArrayList<Integer>();
+    var checked=new ArrayList<Integer>();
+    var maps=new HashSet<String>();
+    int i=0;
+    for (var choice:choices) {
+      require(i==choice.get("ordinal").intValue(),SELECTION);
+      var part=selected(columns.get(i),choice);
+      String field=base.at("/source/projection/header").get(i).asText();
+      if (part==null) leaves.put(field,excluded(field));
+      else {
+        for (var node:part.get("nodes")) merge(nodes,node,INVALID);
+        for (var proof:part.get("evidence")) merge(evidence,proof,SELECTION);
+        var leaf="KEEP".equals(choice.path("action").asText())?leaves.get(field):part.get("leaf");
+        leaves.put(field,leaf);
+        if (leaf.has("valueMapRef")) maps.add(leaf.get("valueMapRef").asText());
+        if (choice.get("open").booleanValue()) open.add(i);
+        if (choice.get("checked").booleanValue()) checked.add(i);
+      }
+      i++;
+    }
+    var included=new HashSet<String>();
+    for (var entry:leaves.entrySet())
+      if ("INCLUDE".equals(entry.getValue().path("action").asText())) included.add(entry.getKey());
+    for (var leaf:leaves.values())
+      require(included.containsAll(RowModel.strings(leaf.path("dependsOn"))),SELECTION);
+    for (var group:plan.get("groups")) for (var condition:group.path("when"))
+      require(included.contains(condition.path("field").asText()),SELECTION);
+    plan.putArray("leaves").addAll(leaves.values().stream().map(n->n.<JsonNode>deepCopy()).toList());
+    plan.set("nodes",ordered(base.at("/plan/nodes"),nodes));
+    next.set("evidence",ordered(base.get("evidence"),evidence));
+    ((ArrayNode)plan.get("valueMaps")).removeIf(m->!maps.contains(m.path("valueMapRef").asText()));
+    require(maps.equals(RowModel.index(plan.get("valueMaps"),"valueMapRef").keySet()),SELECTION);
+    var access=new RowCsvAccess.Command(null,0,null,open,checked);
+    next=RowCsvAccess.revise(next,access,warnings);
+    next.set("revision",base.get("revision"));
+    if (base.equals(next)) return base.deepCopy();
+    next.withObject("/plan").remove("change");
+    return next.put("revision",Math.addExact(base.get("revision").intValue(),1));
+  }
+
+  // Preserve the wire order on confirmation, including the typed marker.
+  private static ArrayNode ordered(JsonNode prior,Map<String,JsonNode> items) {
+    if (RowModel.index(prior,"id").equals(items)) return prior.deepCopy();
+    var array=JSON.createArrayNode();
+    items.values().forEach(n->array.add(n.deepCopy()));
+    return array;
+  }
+
+  static ArrayNode carry(JsonNode offers,JsonNode previous,JsonNode previousOffers) {
+    var kept=JSON.createArrayNode();
+    for (var c:previous) {
+      int i=c.get("ordinal").intValue();
+      var col=offers.path("columns").path(i);
+      if (!col.isObject() || !col.path("use").equals(previousOffers.path("columns").path(i).get("use"))) continue;
+      boolean keep=switch (c.get("action").asText()) {
+        case "KEEP" -> col.at("/options/0/optionId").equals(previousOffers.path("columns").path(i).at("/options/0/optionId"));
+        case "EXCLUDE" -> true;
+        default -> option(col,c)!=null;
+      };
+      if (keep) kept.add(c);
+    }
+    return kept;
+  }
+
+  static ObjectNode review(JsonNode basis,JsonNode offers,JsonNode choices,boolean settled,JsonNode warnings) {
+    var result=JSON.createObjectNode().put("contract","ouf.csv-meaning-review.v1")
+        .put("total",offers.get("columns").size()).put("confirmed",choices.size()).put("settled",settled);
+    var columns=result.putArray("columns");
+    var selected=new HashMap<Integer,JsonNode>();
+    for (var c:choices) selected.put(c.get("ordinal").intValue(),((ObjectNode)c).deepCopy().without("ordinal"));
+    for (var col:offers.get("columns")) {
+      int i=col.get("ordinal").intValue();
+      var view=columns.addObject();
+      for (var key:List.of("ordinal","use","state","complete")) view.set(key,col.get(key));
+      view.set("title",basis.at("/source/projection/header").get(i));
+      view.set("choice",selected.get(i));
+      var options=view.putArray("options");
+      for (var part:col.get("options")) {
+        var out=options.addObject();
+        for (var key:List.of("optionId","label","definition","path","reasons")) out.set(key,part.get(key));
+        var leaf=part.get("leaf");
+        out.set("reader",leaf.get("reader"));
+        out.put("openable",RowV2.openable(leaf));
+        out.put("vocabulary",leaf.at("/codelist/target/schemeIri").asText(
+            leaf.at("/codelist/schemeIri").asText(leaf.path("valueMapRef").asText(null))));
+      }
+    }
+    result.set("conflicts",JSON.valueToTree(conflicts(offers,choices,warnings)));
+    return result;
+  }
+}

@@ -131,6 +131,16 @@ class RowDraft {
   }
 
   static ObjectNode first(UUID analysis,JsonNode pin,JsonNode source,JsonNode proposal,JsonNode prior,boolean enabled) {
+    return checked(analysis,pin,source,proposal,prior,enabled,true);
+  }
+
+  static ObjectNode human(UUID analysis,JsonNode pin,JsonNode source,JsonNode proposal,JsonNode prior,boolean enabled) {
+    require(RowV2.columnPolicy(proposal),"ACCESS_POLICY_REQUIRED");
+    return checked(analysis,pin,source,proposal,prior,enabled,false);
+  }
+
+  private static ObjectNode checked(UUID analysis,JsonNode pin,JsonNode source,JsonNode proposal,JsonNode prior,
+                                    boolean enabled,boolean restricted) {
     require(RowV2.is(proposal) && proposal.size()==8 && proposal.path("evidence").isArray()
         && !proposal.path("evidence").isEmpty() && proposal.path("plan").isObject(),"ROW_ARGUMENTS");
     require(pin.get("unitProfileRef").equals(source.get("unitProfileRef"))
@@ -149,7 +159,7 @@ class RowDraft {
       require(JSON.valueToTree(RowV2.CONTRACTS).equals(pin.path("contracts")),"ROW_COMPATIBILITY");
       for (var leaf:basis.at("/plan/leaves")) if (RowLocalKey.technical(leaf)) RowSchema.localLeaf(leaf);
     }
-    if (controlled) RowV2.csvAccess(basis,true);
+    if (controlled) RowV2.csvAccess(basis,restricted);
     // Report unavailable readers before schema enum/oneOf errors obscure the cause.
     for(var leaf:basis.at("/plan/leaves")) if("INCLUDE".equals(leaf.path("action").asText())
         && !(enabled && RowLocalKey.technical(leaf))) {

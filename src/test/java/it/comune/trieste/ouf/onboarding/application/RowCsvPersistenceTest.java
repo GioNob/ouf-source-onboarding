@@ -39,6 +39,8 @@ class RowCsvPersistenceTest {
 
   @AfterEach void restoreExecution() {
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"execution",configured);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"recovery",recovery);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"meaningEnabled",false);
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"columnAccess",false);
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"localKey",false);
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"linksChoice",false);
@@ -67,6 +69,7 @@ class RowCsvPersistenceTest {
 
   @BeforeEach void profileAndOpen(TestInfo info) throws Exception {
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"columnAccess",info.getTags().contains("columnAccess"));
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"meaningEnabled",info.getTags().contains("meanings"));
     vector=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
     var bytes=vector.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8);
     var template=vector.at("/rounds/0/proposal/basis/source");
@@ -187,11 +190,18 @@ class RowCsvPersistenceTest {
         .hasMessage("CODELIST_VERSION_UNSUPPORTED");
   }
 
-  private ObjectNode jointProposal() throws Exception {
-    open.putArray("extensions").add(CodelistProfiles.V2);
+  private ObjectNode jointProposal() throws Exception { return jointProposal(false); }
+
+  private ObjectNode jointProposal(boolean third) throws Exception {
+    open.putArray("extensions").add(third?CodelistProfiles.V3:CodelistProfiles.V2);
     open.put("sourceCurrent",true);
-    when(semantic.jointEnabled()).thenReturn(true);
-    when(semantic.jointCatalog(eq(tenant),eq(false),anyBoolean())).thenReturn(release);
+    if (third) {
+      when(semantic.thirdEnabled()).thenReturn(true);
+      when(semantic.thirdCatalog(eq(tenant),eq(false),anyBoolean())).thenReturn(release);
+    } else {
+      when(semantic.jointEnabled()).thenReturn(true);
+      when(semantic.jointCatalog(eq(tenant),eq(false),anyBoolean())).thenReturn(release);
+    }
     var opened=csv.open(user,open,"create");
     id=(String)opened.get("sourceId");
     scope=new RowModelArchive.Scope((UUID)opened.get("onboardingVersionId"),UUID.randomUUID());
@@ -200,7 +210,9 @@ class RowCsvPersistenceTest {
     var attempted=proposal(0);
     var leaf=attempted.withObject("/basis/plan/leaves/1");
     var p=CodelistCsvV2Test.proposal(CodelistCsvV2Test.vector("11-observed").at("/published/rule"));
-    p.put("field","titolo").withObject("/fields/0").put("field","titolo");
+    if (third) p.put("contract",CodelistCsvV2.PROPOSAL3);
+    p.set("field",leaf.get("field"));
+    p.withObject("/fields/0").set("field",leaf.get("field"));
     leaf.put("reader","VALUE_MAP_V2").withObject("/target").put("role","CONCEPT");
     for (String k:List.of("node","propertyIri")) p.withObject("/target").set(k,leaf.at("/target/"+k));
     p.withObject("/validity").put("observedDate",db.sql("""
@@ -247,11 +259,63 @@ class RowCsvPersistenceTest {
 
   @Test @Tag("beforePin") @Tag("columnAccess")
   void jointAssessmentPersistsIntentAndCatalogDriftRetiresAccessChallenge() throws Exception {
-    var attempted=jointProposal();
+    var card=jointReview(false);
+    var challenge=(UUID)card.get("challengeId");
+    assertThat(challenge).isNotNull();
+    var changed=new RowSemantic.Release(release.catalog(),JSON.getNodeFactory().textNode("urn:fixture:next"));
+    when(semantic.jointCatalog(tenant,false,false)).thenReturn(changed);
+    assertThatThrownBy(()->csv.access(human,challenge,scope.practiceRef(),selection(card,List.of(1))))
+        .isInstanceOf(DomainFailure.class);
+    assertThat(db.sql("select status from ouf_onboarding.approval_challenge where challenge_id=:c")
+        .param("c",challenge).query(String.class).single()).isEqualTo("INVALIDATED");
+    assertThat(csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1).get("generation")).isEqualTo(changed.generation());
+    verify(semantic,times(1)).codelistCsv(eq(tenant),any(),any());
+  }
+
+  @Test @Tag("beforePin") @Tag("columnAccess") @Tag("meanings")
+  void meaningChangesVocabularyOnceOnPinnedThirdProfile() throws Exception {
+    var review=jointReview(true);
+    var challenge=(UUID)review.get("challengeId");
+    var cmd=choice(review,true);
+    assertThat(submit(challenge,cmd)).containsEntry("state","VERIFYING");
+    var restarted=new SourceApiRecovery(db,transactions,grants);
+    org.springframework.test.util.ReflectionTestUtils.setField(restarted,"thirdEnabled",true);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"recovery",restarted);
+    csv.resumeOne(tenant);
+    csv.resumeOne(tenant);
+    var replacement=submit(challenge,cmd);
+    assertThat(replacement).containsEntry("state","IN_REVIEW").containsEntry("revision",2);
+    var card=csv.card(human,(UUID)replacement.get("challengeId"),scope.practiceRef());
+    var model=(JsonNode)card.get("rowModel");
+    assertThat(CodelistProfiles.profile(model)).isEqualTo(CodelistProfiles.V3);
+    assertThat(model.at("/plan/leaves/1/codelist/rule/target/schemeIri"))
+        .isEqualTo(offerSet.at("/columns/1/options/1/leaf/codelist/target/schemeIri"));
+    var change=(JsonNode)csv.read(user,id,scope.practiceRef()).get("meaningChange");
+    assertThat(change.at("/basis/plan/leaves/1/codelist")).isEqualTo(offerSet.at("/columns/1/options/1/leaf/codelist"));
+    assertThat(db.sql("select count(*) from ouf_onboarding.codelist_practice where practice_id=:p and profile=:profile")
+        .param("p",scope.practiceRef()).param("profile",CodelistProfiles.V3).query(Integer.class).single()).isEqualTo(2);
+    verify(semantic,times(2)).codelistCsv(eq(tenant),any(),any());
+    verify(semantic,times(2)).assessCsv(eq(tenant),any(),any());
+  }
+
+  private Map<String,Object> jointReview(boolean third) throws Exception {
+    String profile=third?CodelistProfiles.V3:CodelistProfiles.V2;
+    var attempted=jointProposal(third);
     RowCsvAccessTest.restrict(attempted.withObject("/basis"));
     var p=attempted.withObject("/basis/plan/leaves/1/codelist");
-    p.withArray("fields").addObject().put("field","sigla").putArray("placeholders");
-    var v=CodelistCsvV2Test.vector("11-observed");
+    if (third) {
+      offerSet=RowCsvMeaningsTest.offers(attempted.withObject("/basis"));
+      var alternative=offerSet.withObject("/columns/1/options/0").deepCopy();
+      alternative.withObject("/leaf/codelist/target").put("schemeIri","urn:fixture:other");
+      offerSet.withArray("/columns/1/options").add(RowCsvMeaningsTest.sign(alternative));
+      attempted.set("meaningOffers",offerSet);
+    } else {
+      var extra=p.withArray("fields").addObject();
+      extra.set("field",attempted.at("/basis/plan/leaves/0/field"));
+      extra.putArray("placeholders");
+    }
+    var v=third?parse(Files.readAllBytes(Path.of("contracts/ouf.codelist.v3/vectors/11-observed.json")))
+        :CodelistCsvV2Test.vector("11-observed");
     var published=v.withObject("/published");
     var rule=published.withObject("/rule");
     for (String key:List.of("target","field","validity")) rule.set(key,p.get(key));
@@ -263,14 +327,17 @@ class RowCsvPersistenceTest {
     when(semantic.codelistCsv(eq(tenant),any(),any())).thenAnswer(call->{
       var request=call.getArgument(1,ObjectNode.class);
       var evidence=request.required("evidence");
+      CodelistProfiles.requireVersion(request,profile);
+      rule.set("target",request.at("/proposal/target"));
+      published.put("ruleHash",hash(rule));
       var receipt=v.withObject("/receipt");
       receipt.setAll((ObjectNode)evidence.required("context"));
       receipt.set("field",p.get("field"));
       receipt.put("evidenceHash",hash(evidence)).put("ruleHash",hash(rule));
-      for (String k:List.of("rows","distinct")) receipt.withObject("/"+k).put("matched",2).put("total",2);
+      for (String k:List.of("rows","distinct")) receipt.withObject("/"+k).put(third?"positive":"matched",2).put("total",2);
       published.withObject("/verification").put("receiptHash",hash(receipt));
       var response=JSON.createObjectNode();
-      response.putArray("extensions").add(CodelistProfiles.V2);
+      response.putArray("extensions").add(profile);
       response.set("summary",CodelistCsvV2.summary(receipt));
       response.set("receipt",receipt);
       response.set("published",published);
@@ -292,23 +359,25 @@ class RowCsvPersistenceTest {
     when(semantic.assessCsv(eq(tenant),any(),any())).thenAnswer(call->{
       call.<Runnable>getArgument(2).run();
       var request=call.getArgument(1,ObjectNode.class);
+      int version=request.get("expectedVersion").asInt();
+      assertThat(version).isEqualTo(request.at("/basis/revision").asInt()==1?2:5);
       var expected=JSON.createObjectNode().put("practiceRef",scope.practiceRef().toString())
-          .put("analysisId",scope.analysisId().toString()).put("expectedVersion",2);
-      expected.putArray("extensions").add("ouf.codelist.v2");
+          .put("analysisId",scope.analysisId().toString()).put("expectedVersion",version);
+      expected.putArray("extensions").add(profile);
       expected.set("basis",request.required("basis"));
       assertThat(request.equals(expected)).isTrue();
-      var body=callback(0);
-      body.putArray("extensions").add("ouf.codelist.v2");
+      var body=callback(0).put("expectedVersion",version);
+      body.putArray("extensions").add(profile);
       ObjectNode model=request.required("basis").deepCopy();
       var result=body.withObject("/model/result");
       result.set("binding",RowModel.binding(model));
       model.set("result",result);
       body.set("model",model);
-      var query=evidencePage(2,0,2);
-      query.putArray("extensions").add("ouf.codelist.v2");
-      var page=csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,query,0,2);
+      var query=evidencePage(version,0,2);
+      query.putArray("extensions").add(profile);
+      var page=csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,version,query,0,2);
       assertThat(page.has("extensions")).isFalse();
-      var event=csv.attest(()->worker(RowModelService.ATTEST),scope,2,body);
+      var event=csv.attest(()->worker(RowModelService.ATTEST),scope,version,body);
       return JSON.createObjectNode().put("state",event.state()).put("version",event.version()).put("receiptRef",event.id().toString());
     });
     assertThat(csv.propose(()->user,scope,1,attempted)).containsEntry("state","PASS");
@@ -322,22 +391,12 @@ class RowCsvPersistenceTest {
         java.time.Instant.now().plusSeconds(3600)),hash(p));
     when(channel.rehearsalProfile(tenant,id)).thenReturn(route);
     var worker=execution(channel);
-    org.springframework.test.util.ReflectionTestUtils.setField(worker,"jointEnabled",true);
+    org.springframework.test.util.ReflectionTestUtils.setField(worker,third?"thirdEnabled":"jointEnabled",true);
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"execution",worker);
     var binding=new RowModelBinding(RowV2.CONTRACT,attempted.get("batchId").asText(),scope.analysisId().toString());
     var cmd=new Prepare(id,scope.practiceRef(),3,UUID.randomUUID().toString(),null,null,
         SourceUnitProfiles.Reference.parse(open.get("unitProfileRef")),binding);
-    var card=csv.prepare(user,cmd,hash(JSON.valueToTree(cmd)));
-    var challenge=(UUID)card.get("challengeId");
-    assertThat(challenge).isNotNull();
-    var changed=new RowSemantic.Release(release.catalog(),JSON.getNodeFactory().textNode("urn:fixture:next"));
-    when(semantic.jointCatalog(tenant,false,false)).thenReturn(changed);
-    assertThatThrownBy(()->csv.access(human,challenge,scope.practiceRef(),selection(card,List.of(1))))
-        .isInstanceOf(DomainFailure.class);
-    assertThat(db.sql("select status from ouf_onboarding.approval_challenge where challenge_id=:c")
-        .param("c",challenge).query(String.class).single()).isEqualTo("INVALIDATED");
-    assertThat(csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1).get("generation")).isEqualTo(changed.generation());
-    verify(semantic,times(1)).codelistCsv(eq(tenant),any(),any());
+    return csv.prepare(user,cmd,hash(JSON.valueToTree(cmd)));
   }
 
   @Test @Tag("beforePin") void rejectedCodelistDoesNotBindFirstAnalysis() throws Exception {
@@ -437,6 +496,7 @@ class RowCsvPersistenceTest {
       return JSON.createObjectNode().put("state",e.state()).put("version",e.version()).put("receiptRef",e.id().toString());
     });
     var proposal=proposal(0);
+    if (offerSet!=null) proposal.set("meaningOffers",offerSet);
     csv.propose(()->user,scope,1,proposal);
     var binding=new RowModelBinding(RowV2.CONTRACT,proposal.get("batchId").asText(),scope.analysisId().toString());
     var command=new Prepare(id,scope.practiceRef(),3,UUID.randomUUID().toString(),null,null,
@@ -446,6 +506,185 @@ class RowCsvPersistenceTest {
     assertThat(csv.card(human,(UUID)review.get("challengeId"),scope.practiceRef()))
         .containsEntry("columnAccess",true).containsKey("personalWarnings");
     return review;
+  }
+
+  private ObjectNode offerSet;
+  private Map<String,Object> meaningCard() {
+    var base=proposal(0).withObject("/basis");
+    RowCsvAccessTest.restrict(base);
+    offerSet=RowCsvMeaningsTest.offers(base);
+    var part=RowCsvMeaningsTest.addPath(RowCsvMeaningsTest.option(base.at("/plan/leaves/1")),base);
+    offerSet.withArray("/columns/1/options").add(part);
+    var review=controlledCard();
+    var card=csv.card(human,(UUID)review.get("challengeId"),scope.practiceRef());
+    assertThat(((JsonNode)card.get("meaningReview")).path("confirmed").asInt()).isZero();
+    assertThat(card).doesNotContainKey("meaningChange");
+    return review;
+  }
+
+  private ObjectNode choice(Map<String,Object> review,boolean path) {
+    var body=RowCsvMeaningsTest.command(offerSet).put("configurationHash",(String)review.get("configurationHash"))
+        .put("expectedVersion",(int)review.get("version"));
+    if (path) body.withObject("/columns/1").set("optionId",offerSet.at("/columns/1/options/1/optionId"));
+    return body;
+  }
+
+  private Map<String,Object> submit(UUID challenge,ObjectNode body) {
+    return csv.meanings(human,challenge,scope.practiceRef(),RowCsvMeaningsTest.parseChoice(body));
+  }
+
+  @Test @Tag("columnAccess") @Tag("meanings")
+  void meaningReaderChangeAndLostAssessmentReplyAreReconciled() {
+    var base=proposal(0).withObject("/basis");
+    RowCsvAccessTest.restrict(base);
+    offerSet=RowCsvMeaningsTest.offers(base);
+    var other=base.withObject("/plan/leaves/1").deepCopy().put("reader","TEXT_NFC_TRIM_V1");
+    offerSet.withArray("/columns/1/options").add(RowCsvMeaningsTest.option(other));
+    var review=controlledCard();
+    var challenge=(UUID)review.get("challengeId");
+    var cmd=choice(review,true);
+    assertThat(submit(challenge,cmd)).containsEntry("state","VERIFYING");
+    doAnswer(call->{
+      call.<Runnable>getArgument(2).run();
+      semantic.assess(tenant,call.getArgument(1));
+      throw transientFailure();
+    }).when(semantic).assessCsv(eq(tenant),any(),any());
+    csv.resumeOne(tenant);
+    csv.resumeOne(tenant);
+    var result=submit(challenge,cmd);
+    assertThat(result).containsEntry("state","IN_REVIEW").containsEntry("revision",2);
+    var card=csv.card(human,(UUID)result.get("challengeId"),scope.practiceRef());
+    assertThat(((JsonNode)card.get("rowModel")).at("/plan/leaves/1/reader").asText()).isEqualTo("TEXT_NFC_TRIM_V1");
+    verify(semantic,times(2)).assessCsv(eq(tenant),any(),any());
+    assertThat(db.sql("select count(*)"+WORK).param("t",tenant).query(Integer.class).single()).isZero();
+  }
+
+  @Test @Tag("columnAccess") void meaningOffAtOpenCannotBeEnabledRetroactively() {
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"meaningEnabled",true);
+    var proposal=proposal(0);
+    RowCsvAccessTest.restrict(proposal.withObject("/basis"));
+    proposal.set("meaningOffers",RowCsvMeaningsTest.offers(proposal.withObject("/basis")));
+    assertThatThrownBy(()->csv.propose(()->user,scope,1,proposal))
+        .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.status().value()).isEqualTo(422));
+    verify(semantic,never()).assessCsv(anyString(),any(),any());
+  }
+
+  @Test @Tag("columnAccess") @Tag("meanings")
+  void meaningDraftReplayAndIdenticalConfirmationAreLocal() {
+    var review=meaningCard();
+    var challenge=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    var cmd=choice(review,false);
+    var decision=new Decision(cmd.get("configurationHash").asText(),4);
+    assertThatThrownBy(()->csv.decide(human,challenge,practice,"confirm",decision,"test"))
+        .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.code()).isEqualTo(RowCsvMeanings.REQUIRED));
+    assertThatThrownBy(()->csv.access(human,challenge,practice,selection(review,List.of())))
+        .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.code()).isEqualTo(RowCsvMeanings.REQUIRED));
+    assertThatThrownBy(()->csv.meanings(user,challenge,practice,RowCsvMeaningsTest.parseChoice(cmd)))
+        .isInstanceOf(SecurityException.class);
+    clearInvocations(semantic);
+    var draft=cmd.deepCopy().put("complete",false);
+    draft.withArray("columns").remove(1);
+    var saved=submit(challenge,draft);
+    assertThat(saved).containsEntry("version",5).containsEntry("confirmed",1).containsEntry("state","SAVED");
+    assertThat(submit(challenge,draft)).isEqualTo(saved);
+    assertThatThrownBy(()->submit(challenge,cmd))
+        .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.code()).isEqualTo("IDEMPOTENCY_KEY_REUSE"));
+    var complete=choice(review,false).put("expectedVersion",5);
+    var confirmation=submit(challenge,complete);
+    assertThat(confirmation).containsEntry("state","IN_REVIEW").containsEntry("version",6).containsEntry("revision",1);
+    assertThat(submit(challenge,complete)).isEqualTo(confirmation);
+    assertThat(submit(challenge,draft)).isEqualTo(saved);
+    verify(semantic,never()).assessCsv(anyString(),any(),any());
+    verify(semantic,never()).catalog(anyString());
+    verify(semantic,never()).terms(anyString(),any());
+    var card=csv.card(human,challenge,practice);
+    assertThat(((JsonNode)card.get("meaningReview")).get("settled").booleanValue()).isTrue();
+    csv.decide(human,challenge,practice,"confirm",new Decision((String)confirmation.get("configurationHash"),6),"test");
+    assertThat(db.sql("select count(*) from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",practice).query(Integer.class).single()).isOne();
+  }
+
+  @Test @Tag("columnAccess") @Tag("meanings")
+  void meaningConcurrentWindowsFenceTheLosingDraft() throws Exception {
+    var review=meaningCard();
+    var challenge=(UUID)review.get("challengeId");
+    var commands=List.of(choice(review,false).put("complete",false),choice(review,true).put("complete",false));
+    var barrier=new CyclicBarrier(2);
+    try (var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+      var jobs=pool.invokeAll(commands.stream().map(cmd->(Callable<String>)()->{
+        barrier.await(10,TimeUnit.SECONDS);
+        try { return submit(challenge,cmd).get("state").toString(); }
+        catch (DomainFailure stale) { return stale.code(); }
+      }).toList());
+      assertThat(List.of(jobs.getFirst().get(),jobs.getLast().get())).containsExactlyInAnyOrder("SAVED","ROW_STALE_VERSION");
+    }
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("version",5);
+  }
+
+  @Tag("columnAccess") @Tag("meanings") @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"recover","catalog","revoke","exhaust"})
+  void meaningRestartAndOutage(String end) {
+    var review=meaningCard();
+    var challenge=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    var cmd=choice(review,true);
+    var verifying=submit(challenge,cmd);
+    assertThat(verifying).containsEntry("state","VERIFYING").containsEntry("version",5);
+    assertThat(submit(challenge,cmd)).isEqualTo(verifying);
+    assertThatThrownBy(()->csv.card(human,challenge,practice)).isInstanceOf(DomainFailure.class);
+    var change=(JsonNode)csv.read(user,id,practice).get("meaningChange");
+    assertThat(change.get("basisHash").asText()).isEqualTo(hash(change.get("basis")));
+    assertThat(change.path("originBasisHash").asText()).isEqualTo(hash(proposal(0).get("basis")));
+    assertThat(change.at("/basis/plan/nodes").size()).isOne();
+    assertThat(change.at("/columns/1/checked").isMissingNode()).isTrue();
+    // A replacement worker knows only the committed database and the deployment settings.
+    var restarted=new SourceApiRecovery(db,transactions,grants);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"recovery",restarted);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"meaningEnabled",false);
+    doThrow(transientFailure()).when(semantic).catalog(tenant);
+    csv.resumeOne(tenant);
+    assertThat(db.sql("select retry_at>clock_timestamp()+interval '60 seconds'"+WORK)
+        .param("t",tenant).query(Boolean.class).single()).isTrue();
+    assertThat(submit(challenge,cmd)).isEqualTo(verifying);
+    db.sql("update ouf_onboarding.api_fetch_recovery set started_at=started_at-interval '4 hours',"+
+        "deadline=deadline-interval '4 hours',attempts=127 where tenant_id=:t").param("t",tenant).update();
+    if ("catalog".equals(end)) doReturn(new RowSemantic.Release(release.catalog(),JSON.getNodeFactory().textNode("changed")))
+        .when(semantic).catalog(tenant);
+    else if (!"exhaust".equals(end)) doReturn(release).when(semantic).catalog(tenant);
+    if ("revoke".equals(end)) doThrow(new SecurityException()).when(archive)
+        .tableMandate(anyString(),anyString(),anyString(),anyString(),any(),any(),anyBoolean());
+    var terms=vector.withObject("/terms").deepCopy();
+    var link=terms.withArray("terms").addObject().put("semanticId","urn:link").put("artifactType","RELATIONSHIP")
+        .put("revisionId",UUID.randomUUID().toString()).put("semanticVersion","1");
+    link.set("publicationSetId",release.catalog().get("publicationSetId"));
+    doReturn(terms).when(semantic).terms(eq(tenant),any());
+    due();
+    csv.resumeOne(tenant);
+    csv.resumeOne(tenant);
+    if ("exhaust".equals(end)) {
+      var incident=db.sql("select incident_id"+WORK+" and paused and attempts=128").param("t",tenant).query(UUID.class).single();
+      var operator=new PrincipalContext("operator",tenant,PrincipalContext.ActorType.HUMAN,null,
+          "acr","issuer","audience",Set.of("ouf.onboarding.quarantine.release"));
+      var budget=new SourceApiRecovery.Budget(1,UUID.randomUUID(),"Catalog checked",2,600);
+      assertThat(restarted.renew(operator,incident,budget)).containsEntry("generation",2L);
+      assertThat(restarted.renew(operator,incident,budget)).containsEntry("generation",2L);
+      doReturn(release).when(semantic).catalog(tenant);
+      due();
+      csv.resumeOne(tenant);
+    }
+    if ("recover".equals(end) || "exhaust".equals(end)) {
+      var result=submit(challenge,cmd);
+      assertThat(result).containsEntry("state","IN_REVIEW").containsEntry("version",7).containsEntry("revision",2);
+      var card=csv.card(human,(UUID)result.get("challengeId"),practice);
+      assertThat(((JsonNode)card.get("meaningReview")).path("settled").booleanValue()).isTrue();
+      assertThat(((JsonNode)card.get("configuration")).path("semanticReferenceBindings").size()).isEqualTo(4);
+      verify(semantic,times(2)).assessCsv(eq(tenant),any(),any());
+    } else {
+      verify(semantic,times(1)).assessCsv(eq(tenant),any(),any());
+      if ("catalog".equals(end)) assertThat(csv.read(user,id,practice)).containsEntry("state","STALE");
+      else assertThatThrownBy(()->submit(challenge,cmd)).isInstanceOf(SecurityException.class);
+    }
   }
 
   private RowCsvAccess.Command selection(Map<String,Object> card,List<Integer> open) {
