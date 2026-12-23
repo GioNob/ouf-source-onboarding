@@ -29,6 +29,7 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/trusted-human/{flow:onboarding|semantic}")
 @ConditionalOnProperty(name="ouf.workflow.ths.gateway-base-url")
 public class WorkflowThsApi {
+  @Value("${ouf.onboarding.row-model.links-choice:false}") private boolean linksChoice;
   private static final int OWNER_RESPONSE_CHARS=1_048_576;
   private static final int EXPANDED_CARD_BYTES=8*1_048_576;
   private static final int BATCH_DECISION_BYTES=60*1024;
@@ -101,15 +102,25 @@ public class WorkflowThsApi {
         return upstream(result);
       }
       if(body.length>("changes".equals(action)?52*1024:4096))throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
-      JsonNode proposed=json.readTree(body);
+      JsonNode proposed;
+      try {
+        proposed=json.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,
+            DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(body);
+      } catch (IOException invalid) {
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
+      }
       if(proposed==null||!proposed.isObject())throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
       boolean budget="budget".equals(action);
       boolean confirm="confirm".equals(action);
       boolean comparison=confirm && proposed.has("comparisonFingerprint");
+      boolean links=proposed.has("openLinksV1");
+      if (links && (!linksChoice || !confirm || comparison || !proposed.has("consentExpiresAt")
+          || !proposed.get("openLinksV1").booleanValue()))
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"CSV_LINKS_INVALID");
       if(!Set.of("confirm","reject","changes","activate","resume","budget").contains(action)
           ||confirm && proposed.has("consentExpiresAt") && !proposed.get("consentExpiresAt").isNull()
               && !proposed.get("consentExpiresAt").isTextual()
-          ||proposed.size()-(confirm && proposed.has("consentExpiresAt")?1:0)!=(budget?7:"resume".equals(action)||comparison?4:"changes".equals(action)||confirm?3:2)
+          ||proposed.size()-(links?1:0)-(confirm && proposed.has("consentExpiresAt")?1:0)!=(budget?7:"resume".equals(action)||comparison?4:"changes".equals(action)||confirm?3:2)
           ||!proposed.hasNonNull("configurationHash")||!proposed.has("expectedVersion")
           ||confirm&&(!proposed.path("termReviewFingerprint").isTextual()
               ||!proposed.path("termReviewFingerprint").asText().matches("sha256:[a-f0-9]{64}"))

@@ -452,6 +452,9 @@ class RowPublication {
   private static void accessPins(JsonNode publication,JsonNode mapping,JsonNode udp,boolean local) {
     final String error="ROW_EXECUTION_PINS";
     RowV2.csvAccess(mapping,false);
+    boolean confirmed=RowCsvLinks.confirmed(mapping);
+    var expected=confirmed?RowCsvLinks.labels(mapping,true):Map.<String,String>of();
+    require(!confirmed || expected.containsValue("OPEN"),error);
     var properties=RowModel.index(udp.at("/materialization/properties"),"propertyIri");
     var policies=new HashMap<List<String>,String>();
     for (var policy:publication.required("dataAccessPolicies")) {
@@ -486,13 +489,14 @@ class RowPublication {
     var links=new HashSet<String>();
     for (var node:mapping.required("nodes")) for (var edge:node.required("path")) {
       String iri=edge.required("propertyIri").asText();
-      if (links.add(iri)) require("RESTRICTED".equals(policies.remove(List.of("RELATIONSHIP",iri))),error);
+      if (links.add(iri)) require(expected.getOrDefault(iri,"RESTRICTED").equals(policies.remove(List.of("RELATIONSHIP",iri))),error);
     }
     require(policies.isEmpty(),error);
   }
 
   static ObjectNode envelope(JsonNode nativeDoc,JsonNode artifact,JsonNode model,JsonNode manifest,
                              ObjectNode ths,String decisionId,String challengeId) {
+    require(RowCsvLinks.confirmed(artifact)==RowCsvLinks.confirmed(ths),RowCsvLinks.INVALID);
     var candidate=JSON.createObjectNode();
     candidate.set("publication",nativeDoc);
     candidate.set("mapping",artifact);

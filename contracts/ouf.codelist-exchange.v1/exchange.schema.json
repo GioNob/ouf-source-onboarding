@@ -7067,6 +7067,9 @@
             }
           }
         },
+        "openLinksV1": {
+          "const": true
+        },
         "bundleHash": {
           "$ref": "#/$defs/bundle/$defs/hash"
         },
@@ -14401,6 +14404,9 @@
             "receiptRef"
           ],
           "properties": {
+            "openLinksV1": {
+              "const": true
+            },
             "channel": {
               "type": "string",
               "minLength": 1,

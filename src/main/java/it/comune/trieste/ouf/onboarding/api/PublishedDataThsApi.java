@@ -25,6 +25,8 @@ import org.springframework.web.bind.annotation.*;
 @ConditionalOnProperty(name={"ouf.onboarding.published-data.enabled","ouf.authorization.ths.enabled"},havingValue="true")
 public class PublishedDataThsApi {
   private static final int PAGE_SIZE=50, MAX_CURSOR=4096, MAX_BYTES=4*1024*1024;
+  @Value("${ouf.onboarding.row-model.links-choice:false}") private boolean linksChoice;
+  private static final String V2="ouf.published-data.v2";
   private static final String ROW_TOO_LARGE="PUBLISHED_DATA_ROW_TOO_LARGE";
   private final RowCsvPractice csv;
   private final ReviewTermsReader terms;
@@ -59,9 +61,16 @@ public class PublishedDataThsApi {
     if (!(request.getAttribute(PermissionThsSecurity.PUBLISHED_TOKEN) instanceof OAuth2AccessToken token))
       return error(403,"");
     String id=request.getParameter("practice"),cursor=request.getParameter("cursor");
+    String group=request.getParameter("groupCursor"),version=request.getParameter("version");
+    boolean continuation=group!=null;
+    if (continuation && (cursor!=null || version!=null) || version!=null && (!"2".equals(version) || cursor==null))
+      return error(400,"");
+    if (continuation) cursor=group;
+    boolean v2=linksChoice && (cursor==null || continuation || version!=null);
+    if (v2 && cursor!=null && !cursor.matches("[A-Za-z0-9_-]{107,256}")) return error(400,"");
     if (id==null || !id.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
         || request.getParameterMap().values().stream().anyMatch(values->values.length!=1)
-        || !Set.of("practice","cursor").containsAll(request.getParameterMap().keySet())
+        || !(linksChoice?Set.of("practice","cursor","version","groupCursor"):Set.of("practice","cursor")).containsAll(request.getParameterMap().keySet())
         || cursor!=null && (cursor.isBlank() || cursor.length()>MAX_CURSOR)) return error(400,"");
     RowCsvPractice.Published saved;
     try {
@@ -75,15 +84,18 @@ public class PublishedDataThsApi {
         .put("publicationRef",saved.publicationRef()).put("practiceRef",id).put("pageSize",PAGE_SIZE);
     if (cursor!=null) query.put("cursor",cursor);
     String authorization="Bearer "+token.getTokenValue();
+    if (v2) query.put("contract",V2);
     try {
-      var post=HttpRequest.newBuilder(owner).timeout(Duration.ofSeconds(15))
-          .header("Content-Type","application/json").header("Accept","application/json")
-          .header("Authorization",authorization).POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(query))).build();
       var bytes=new ByteArrayOutputStream();
-      var response=http.send(post,info->HttpResponse.BodySubscribers.ofByteArrayConsumer(chunk->chunk.ifPresent(part->{
-        if (part.length>MAX_BYTES-bytes.size()) throw new IllegalStateException();
-        bytes.writeBytes(part);
-      })));
+      var response=fetch(query,authorization,bytes);
+      // Old UDP has a closed v1 request. Never downgrade a continuation or a denial.
+      if (v2 && cursor==null && response.statusCode()==400 &&
+          legacyRequest(bytes)) {
+        query.remove("contract");
+        v2=false;
+        bytes.reset();
+        response=fetch(query,authorization,bytes);
+      }
       if (response.statusCode()!=200 && response.statusCode()!=422)
         return error(response.statusCode(),response.headers().firstValue("Retry-After").orElse(""));
       var data=json.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
@@ -91,7 +103,25 @@ public class PublishedDataThsApi {
           .<JsonNode>readValue(bytes.toByteArray());
       if (response.statusCode()==422)
         return error(ROW_TOO_LARGE.equals(data.path("code").textValue())?422:503,"");
-      byte[] body=project(saved,data,authorization);
+      byte[] body;
+      if (v2 && V2.equals(data.path("contract").textValue())) {
+        if (bytes.size()>3*1024*1024) return error(503,"");
+        var card=json.createObjectNode().put("csvPractice",true);
+        card.set("configuration",saved.configuration());
+        terms.verify(card,authorization);
+        body=new PublishedLinks(json,saved,card.path("verifiedTerms")).project(data,continuation,MAX_BYTES);
+        try {
+          var current=csv.published(actor,UUID.fromString(id));
+          if (!saved.publicationRef().equals(current.publicationRef())) return error(409,"");
+        } catch (SecurityException denied) {
+          return error(404,"");
+        } catch (DomainFailure unavailable) {
+          return error(unavailable.status().is5xxServerError()?503:404,"");
+        }
+      } else {
+        if (continuation || version!=null) return error(409,"");
+        body=project(saved,data,authorization);
+      }
       return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore()).body(body);
     } catch (InterruptedException stopped) {
       Thread.currentThread().interrupt();
@@ -99,6 +129,27 @@ public class PublishedDataThsApi {
     } catch (IOException | NoSuchAlgorithmException | RuntimeException invalid) {
       return error(503,"");
     }
+  }
+
+  private boolean legacyRequest(ByteArrayOutputStream bytes) {
+    try {
+      JsonNode body=json.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+          DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readValue(bytes.toByteArray());
+      return body!=null && "UDP_INVALID_SEARCH_REQUEST".equals(body.path("code").textValue());
+    } catch (IOException invalid) {
+      return false;
+    }
+  }
+
+  private HttpResponse<Void> fetch(ObjectNode query,String authorization,ByteArrayOutputStream bytes)
+      throws IOException,InterruptedException {
+    var post=HttpRequest.newBuilder(owner).timeout(Duration.ofSeconds(15))
+        .header("Content-Type","application/json").header("Accept","application/json")
+        .header("Authorization",authorization).POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(query))).build();
+    return http.send(post,info->HttpResponse.BodySubscribers.ofByteArrayConsumer(chunk->chunk.ifPresent(part->{
+      if (part.length>MAX_BYTES-bytes.size()) throw new IllegalStateException();
+      bytes.writeBytes(part);
+    })));
   }
 
   // Only UDP's ordered column set can select labels or values for this response.
@@ -181,12 +232,12 @@ public class PublishedDataThsApi {
     return json.writeValueAsString(out).getBytes(java.nio.charset.StandardCharsets.UTF_8);
   }
 
-  private static String shorten(String text,int limit) {
+  static String shorten(String text,int limit) {
     if (text.codePointCount(0,text.length())<=limit) return text;
     return text.substring(0,text.offsetByCodePoints(0,limit-1))+"…";
   }
 
-  private static String scalar(JsonNode value) {
+  static String scalar(JsonNode value) {
     if (value.isContainerNode()) throw new IllegalArgumentException();
     return value.asText("");
   }

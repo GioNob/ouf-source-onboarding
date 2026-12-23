@@ -335,6 +335,10 @@
     const item=cards.get(card.challenge_id);
     if (!item || item.card!==card || busy) return;
     item.editing=true;
+    if (item.article?.links) {
+      item.article.links.checked=false;
+      item.article.links.disabled=true;
+    }
     controls();
     clearTimeout(accessTimer);
     status('Sto preparando la verifica. Nessuna approvazione è stata inviata.');
@@ -706,7 +710,10 @@
     element('h3','Chi potrà leggere i dati',article);
     element('p','Proprietà pubbliche '+counts.open+' · Riservate '+counts.restricted+' · Colonne escluse '+counts.excluded+
       (counts.technical?' · Colonne a solo uso locale '+counts.technical:''),article);
-    element('p','Il file originale e i collegamenti restano riservati. Aprire una proprietà ne permette la lettura pubblica secondo le regole in vigore.',article);
+    element('p',card.linksChoice?.length ? (editable ?
+      'Il file originale resta riservato. Puoi scegliere se rendere pubblici anche i collegamenti.' :
+      'Il file originale resta riservato. Per i collegamenti vale la decisione della scheda.') :
+      'Il file originale e i collegamenti restano riservati. Aprire una proprietà ne permette la lettura pubblica secondo le regole in vigore.',article);
     element('p','Tipo di file nel catalogo · '+label(plan.roots.dataset),article);
     termIdentifier(card,plan.roots.dataset,article);
     if (editable) {
@@ -774,7 +781,7 @@
       element('p',excluded?'Nessun accesso. '+accessReason(leaf):
         (opened?'Pubblica. La proprietà sarà consultabile secondo le regole in vigore. ':
         'Riservata. Il valore verrà acquisito e sarà leggibile solo con un permesso esplicito. ')+accessReason(leaf),row);
-      if (opened && leaf.target?.role==='IDENTITY') element('p','Il collegamento interno tra le righe resta protetto.',row);
+      if (!card.linksChoice?.length && opened && leaf.target?.role==='IDENTITY') element('p','Il collegamento interno tra le righe resta protetto.',row);
       const reason=Object.hasOwn(card.personalWarnings,field) && card.personalWarnings[field];
       if (reason) element('p',reason,row).className='warnings';
       if (editable && !excluded && leaf.target?.propertyIri) {
@@ -798,6 +805,29 @@
       }
       flag('FIELD',field,row);
     });
+    if (editable && card.linksChoice?.length) {
+      const section=element('section','',article);
+      element('h3','Collegamenti con le righe',section);
+      const box=check(section,'Rendi pubblici anche i collegamenti con le righe','Facoltativo',false);
+      article.links=box;
+      box.id='csv-links';
+      box.autocomplete='off';
+      const help=element('div','',section);
+      help.id='csv-links-help';
+      box.setAttribute('aria-describedby',help.id);
+      element('p','Chi consulta i dati vedrà quali elementi appartengono a ciascuna riga. Le colonne riservate e i codici a solo uso locale resteranno riservati.',help);
+      const list=element('ul','',help);
+      box.disabled=true;
+      for (const choice of card.linksChoice) {
+        const name=choice.fields.join(', ');
+        if (choice.local) element('li',name+' resta riservato perché la riga usa un codice locale.',list);
+        else if (choice.missing.length) element('li','Per collegare '+name+' rendi pubbliche anche le colonne '+choice.missing.join(', ')+'.',list);
+        else {
+          element('li','Puoi collegare alla riga '+name+'.',list);
+          box.disabled=false;
+        }
+      }
+    }
   }
 
   function reviewCard(card, article, flags) {
@@ -1514,6 +1544,7 @@
           body.termReviewFingerprint = card.termReviewFingerprint;
         if (operation === 'confirm' && card.csvPractice) {
           if (!item.consent || !item.consent.validity.valid) throw new Error('CONSENT_INVALID');
+          if (item.article?.links?.checked && !item.article.links.disabled) body.openLinksV1=true;
           body.consentExpiresAt = item.consent.value ? new Date(item.consent.value).toISOString() : null;
         }
         if (action === 'changes') body.reviewFeedback = feedback;
@@ -1583,6 +1614,13 @@
         status(termVerificationWaiting(error.termVerification)
           ? 'La verifica dei termini è in attesa. Aggiorna la scheda per proseguire.'
           : 'La verifica dei termini è cambiata. Leggi i motivi nella scheda e torna alla chat per proseguire.',true);
+      else if (error.code==='CSV_LINKS_INVALID') {
+        for (const item of items) if (item.article?.links) {
+          item.article.links.checked=false;
+          item.article.links.disabled=true;
+        }
+        status('La scelta dei collegamenti non è valida per questa revisione. Aggiorna la scheda e controlla le colonne pubbliche.',true);
+      }
       else if (items.some(item=>item.card.csvPractice)) status("Non è stato possibile verificare l’esito. Aggiorna lo stato prima di ripetere la decisione.",true);
       else status(`${error.message} Decisioni già confermate in questa operazione: ${completed}. Aggiorna lo stato; nessun invio viene ripetuto automaticamente.`, true);
     } finally { busy = false; controls(); }

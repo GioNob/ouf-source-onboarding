@@ -266,6 +266,46 @@ test('CSV access review compares indexed vocabularies alongside reader proofs an
   assert.ok(ui.box());
 });
 
+for (const chosen of [false,true]) test('CSV links are opt-in only at final confirmation '+chosen,async()=>{
+  const data=reviewData(firstId,true);
+  data.card.linksChoice=[{fields:['titolo'],missing:[],local:false}];
+  const ui=await page(path=>path.endsWith('/confirm')?response(200,{state:'APPROVED'}):response(200,data));
+  const links=ui.nodes.filter(n=>n.id==='csv-links');
+  assert.equal(links.length,1);
+  assert.equal(links[0].checked,false);
+  assert.ok(links[0]['aria-describedby']);
+  links[0].checked=chosen;
+  await ui.fields.approve.onclick();
+  const post=ui.calls.find(c=>c.options.method==='POST');
+  assert.deepEqual(JSON.parse(post.options.body),{configurationHash:firstId,expectedVersion:4,consentExpiresAt:null,
+    ...(chosen?{openLinksV1:true}:{})});
+});
+test('CSV links explain missing properties and reset on edit',async()=>{
+  const data=reviewData(firstId,true);
+  data.card.linksChoice=[{fields:['titolo'],missing:['sigla'],local:false}];
+  const ui=await page(()=>response(200,data));
+  const box=ui.nodes.find(n=>n.id==='csv-links');
+  assert.equal(box.disabled,true);
+  assert.ok(ui.nodes.some(n=>/pubblic.*sigla/i.test(n.textContent)));
+  data.card.linksChoice[0].missing=[];
+  const edited=await page(()=>response(200,data));
+  const choice=edited.nodes.find(n=>n.id==='csv-links');
+  choice.checked=true;
+  edited.box().checked=false;
+  edited.box().onchange();
+  assert.equal(choice.checked,false);
+});
+test('CSV invalid link confirmation clears the choice and explains how to continue',async()=>{
+  const data=reviewData(firstId,true);
+  data.card.linksChoice=[{fields:['titolo'],missing:[],local:false}];
+  const ui=await page(path=>path.endsWith('/confirm')?response(422,{code:'CSV_LINKS_INVALID'}):response(200,data));
+  const box=ui.nodes.find(n=>n.id==='csv-links');
+  box.checked=true;
+  await ui.fields.approve.onclick();
+  assert.equal(box.checked,false);
+  assert.match(ui.fields.status.textContent,/collegamenti.*aggiorna/i);
+});
+
 for(const count of [0,1,2]) test('CSV explicit approval with '+count+' public columns',async()=>{
   const data=reviewData();
   const name='<img src=x onerror=alert(1)> & "scuole".csv';

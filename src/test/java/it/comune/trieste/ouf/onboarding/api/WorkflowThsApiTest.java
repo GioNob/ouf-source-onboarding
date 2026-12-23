@@ -241,6 +241,22 @@ class WorkflowThsApiTest {
       assertThat(json.readTree(body.get())).isEqualTo(json.valueToTree(changes));
       assertThatThrownBy(()->api.action("onboarding",id,"confirm",json.writeValueAsBytes(changes),request)).hasMessageContaining("THS_REVIEW_INVALID");
       assertThat(posts).hasValue(6);
+      var csv=json.createObjectNode().put("configurationHash","sha256:"+hash).put("expectedVersion",2)
+          .put("termReviewFingerprint",termFingerprint).putNull("consentExpiresAt").put("openLinksV1",true);
+      assertThatThrownBy(()->api.action("onboarding",id,"confirm",json.writeValueAsBytes(csv),request))
+          .hasMessageContaining("CSV_LINKS_INVALID");
+      org.springframework.test.util.ReflectionTestUtils.setField(api,"linksChoice",true);
+      for (var bad:List.of(csv.deepCopy().putNull("openLinksV1"),csv.deepCopy().put("openLinksV1",false),
+          csv.deepCopy().put("openLinksV1","true"))) {
+        assertThatThrownBy(()->api.action("onboarding",id,"confirm",json.writeValueAsBytes(bad),request))
+            .hasMessageContaining("CSV_LINKS_INVALID");
+        assertThatThrownBy(()->json.treeToValue(bad,
+            it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService.Decision.class))
+            .isInstanceOf(com.fasterxml.jackson.core.JsonProcessingException.class);
+      }
+      api.action("onboarding",id,"confirm",json.writeValueAsBytes(csv),request);
+      assertThat(json.readTree(body.get())).isEqualTo(csv);
+      assertThat(posts).hasValue(7);
       request.removeAttribute("ouf.permissionThsSession");
       assertThatThrownBy(()->api.card("semantic",id,request)).hasMessageContaining("THS_SESSION_REQUIRED");
     }finally{SecurityContextHolder.clearContext();server.stop(0);}

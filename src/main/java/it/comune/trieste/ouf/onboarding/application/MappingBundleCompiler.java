@@ -16,6 +16,10 @@ final class MappingBundleCompiler {
   }
 
   static ObjectNode compile(JsonNode model,JsonNode manifest,Publication p,boolean enabled) {
+    return compile(model,manifest,p,enabled,false);
+  }
+
+  static ObjectNode compile(JsonNode model,JsonNode manifest,Publication p,boolean enabled,boolean links) {
     require(RowV2.is(model),"ROW_CONTRACT");
     boolean local=enabled && RowLocalKey.present(model);
     RowModel.validate(model,manifest,local);
@@ -90,6 +94,10 @@ final class MappingBundleCompiler {
     var checks=b.putObject("verification").put("preRun","CHECK_BINDINGS_V1");
     checks.putArray("warn").add("REQUIRED").add("TYPE").add("FORMAT").add("ENUM").add("UNRESOLVED_CODE");
     checks.putArray("blockScope").add("INCOMPATIBLE_DRIFT").add("UNUSABLE_IDENTITY");
+    if (links) {
+      require(RowCsvLinks.labels(b,true).containsValue("OPEN"),RowCsvLinks.INVALID);
+      b.put(RowCsvLinks.FIELD,true);
+    }
     b.put("bundleHash",hash(b));
     RowSchema.csvBundle(b,local);
     return b.deepCopy();
@@ -110,10 +118,14 @@ final class MappingBundleCompiler {
   }
 
   static void verify(JsonNode bundle,JsonNode model,JsonNode manifest,Publication p,boolean enabled) {
+    verify(bundle,model,manifest,p,enabled,false);
+  }
+
+  static void verify(JsonNode bundle,JsonNode model,JsonNode manifest,Publication p,boolean enabled,boolean links) {
     RowSchema.csvBundle(bundle,enabled && RowLocalKey.present(model));
     ObjectNode unsigned=bundle.deepCopy();
     var digest=unsigned.remove("bundleHash");
     require(hash(unsigned).equals(digest.textValue()),"BUNDLE_HASH");
-    require(compile(model,manifest,p,enabled).equals(bundle),"MODEL_PROJECTION");
+    require(compile(model,manifest,p,enabled,links).equals(bundle),"MODEL_PROJECTION");
   }
 }
