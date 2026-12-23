@@ -1047,25 +1047,44 @@ public class RowCsvPractice {
       mandate(current,current.batch());
       expireChallenge(current);
       saveReview(current,UUID.randomUUID(),current.terms(),"expiry:"+current.challenge(),configuration(current));
+      db.sql("delete from ouf_onboarding.csv_review_reopen where practice_id=:p").param("p",h.id()).update();
       return head(h.tenant(),h.id(),false);
     });
   }
 
+  private record Expired(UUID practice,UUID challenge) {}
+
+  // Expired reviews and retries share one queue by due time: a review that cannot reopen goes back behind the others.
   private void reopenExpired(String tenant) {
     var expired=db.sql("""
-        select p.practice_id from ouf_onboarding.csv_practice p
+        select p.practice_id,q.challenge_id from ouf_onboarding.csv_practice p
           join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id and v.state='DRAFT'
           join ouf_onboarding.csv_transition t on t.practice_id=p.practice_id and t.version=v.lock_version
           join ouf_onboarding.csv_revision r on r.practice_id=p.practice_id and r.revision=t.revision
           join ouf_onboarding.approval_challenge q on q.onboarding_version_id=p.practice_id and q.config_revision=t.version
+          left join ouf_onboarding.csv_review_reopen w on w.practice_id=p.practice_id and w.challenge_id=q.challenge_id
           where p.tenant_id=:t and p.meaning_enabled and r.meaning_offers is not null and t.phase='IN_REVIEW'
             and q.status in ('CREATED','EXPIRED') and q.expires_at<=clock_timestamp()
-          order by q.expires_at,p.practice_id limit 16
-        """).param("t",tenant).query(UUID.class).list();
-    for (var id:expired) {
-      try { replaceExpired(head(tenant,id,false)); }
+            and (w.retry_at is null or w.retry_at<=clock_timestamp())
+          order by coalesce(w.retry_at,q.expires_at),p.practice_id limit 16
+        """).param("t",tenant).query((r,i)->new Expired(r.getObject(1,UUID.class),r.getObject(2,UUID.class))).list();
+    for (var review:expired) {
+      try { if (reserveReopening(review)) replaceExpired(head(tenant,review.practice(),false)); }
       catch (RuntimeException blocked) { LOG.warn("CSV_REVIEW_REOPEN_UNAVAILABLE"); }
     }
+  }
+
+  // Stored before the attempt: a restart or another instance finds the wait already started.
+  private boolean reserveReopening(Expired review) {
+    return db.sql("""
+        insert into ouf_onboarding.csv_review_reopen as w(practice_id,challenge_id,attempts,retry_at)
+          values(:p,:c,1,clock_timestamp()+interval '5 seconds')
+        on conflict(practice_id) do update set challenge_id=excluded.challenge_id,
+          attempts=case when w.challenge_id=excluded.challenge_id then least(w.attempts+1,5) else 1 end,
+          retry_at=clock_timestamp()+make_interval(secs=>case when w.challenge_id=excluded.challenge_id
+            then (array[15,60,300,900,900])[w.attempts] else 5 end)
+          where w.challenge_id<>excluded.challenge_id or w.retry_at<=clock_timestamp()
+        """).param("p",review.practice()).param("c",review.challenge()).update()==1;
   }
 
   void resumeOne(String tenant) {

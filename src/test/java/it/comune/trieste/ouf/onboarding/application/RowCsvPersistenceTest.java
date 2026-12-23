@@ -1040,6 +1040,114 @@ class RowCsvPersistenceTest {
     }
   }
 
+  // Reviews of this tenant that no longer belong to an active source: none of them can be reopened.
+  private List<UUID> unavailableReviews(int count) {
+    var ids=new ArrayList<UUID>();
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      for (int i=0;i<count;i++) {
+        var copy=UUID.randomUUID();
+        ids.add(copy);
+        var changed=JSON.createObjectNode().put("practice_id",copy.toString()).put("onboarding_version_id",copy.toString())
+            .put("source_id",copy.toString()).put("asset_id",copy.toString()).put("profile_id",copy.toString()).put("command_key",copy.toString())
+            .put("challenge_id",UUID.randomUUID().toString()).put("csrf_hash",copy.toString()).put("status","CREATED")
+            .put("expires_at",java.time.Instant.now().minusSeconds(86400-i).toString());
+        for (var table:List.of("onboarding_version","csv_practice","csv_transition","csv_revision","approval_challenge")) {
+          var fields=changed.deepCopy();
+          if (!"approval_challenge".equals(table)) fields.remove(List.of("status","expires_at"));
+          var key=Set.of("onboarding_version","approval_challenge").contains(table)?"onboarding_version_id":"practice_id";
+          db.sql("insert into ouf_onboarding."+table+" select n.* from ouf_onboarding."+table+" o, lateral "
+              +"jsonb_populate_record(o,cast(:x as jsonb)) n where o."+key+"=:p").param("x",canonical(fields))
+              .param("p",scope.practiceRef()).update();
+        }
+      }
+    });
+    return ids;
+  }
+
+  private void expireReview() {
+    db.sql("update ouf_onboarding.approval_challenge set expires_at=clock_timestamp() where onboarding_version_id=:p and status='CREATED'")
+        .param("p",scope.practiceRef()).update();
+  }
+
+  // A read could reopen the review by itself: look only at what the worker stored.
+  private Object challenge() {
+    return db.sql("select challenge_id from ouf_onboarding.approval_challenge where onboarding_version_id=:p order by config_revision desc limit 1")
+        .param("p",scope.practiceRef()).query(UUID.class).single();
+  }
+
+  private Map<Integer,Long> reopenings() {
+    var result=new TreeMap<Integer,Long>();
+    db.sql("select attempts,count(*) n from ouf_onboarding.csv_review_reopen w join ouf_onboarding.csv_practice p using(practice_id) "
+        +"where p.tenant_id=:t group by attempts").param("t",tenant).query((org.springframework.jdbc.core.RowCallbackHandler)
+            r->result.put(r.getInt(1),r.getLong(2)));
+    return result;
+  }
+
+  @Tag("columnAccess") @Tag("meanings") @Test void reviewsThatCannotReopenNeverHoldBackTheOthers() throws Exception {
+    var old=meaningCard().get("challengeId");
+    int count=20;
+    unavailableReviews(count);
+    expireReview();
+    csv.resumeOne(tenant);
+    csv.resumeOne(tenant);
+    var next=challenge();
+    assertThat(next).isNotNull().isNotEqualTo(old);
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","IN_REVIEW").containsEntry("humanReviewPending",true);
+    // Each failure waits, even after a restart: the wait is stored.
+    assertThat(reopenings()).isEqualTo(Map.of(1,(long)count));
+    csv.resumeOne(tenant);
+    assertThat(reopenings()).isEqualTo(Map.of(1,(long)count));
+    // Every wait ends together, before this review expires again: the turn still arrives.
+    for (int turn=2;turn<8;turn++) {
+      db.sql("update ouf_onboarding.csv_review_reopen set retry_at=clock_timestamp()").update();
+      expireReview();
+      old=next;
+      csv.resumeOne(tenant);
+      csv.resumeOne(tenant);
+      next=challenge();
+      assertThat(next).isNotNull().isNotEqualTo(old);
+      assertThat(reopenings()).isEqualTo(Map.of(Math.min(5,turn),(long)count));
+    }
+    assertThat(db.sql("select max(extract(epoch from retry_at-clock_timestamp()))::int from ouf_onboarding.csv_review_reopen")
+        .query(Integer.class).single()).isBetween(880,900);
+  }
+
+  @Tag("columnAccess") @Tag("meanings") @Test void aReviewReopensByItselfWhenItsObstacleEnds() throws Exception {
+    var old=meaningCard().get("challengeId");
+    expireReview();
+    java.util.function.Consumer<String> source=state->db.sql("update ouf_onboarding.source set status=:s where source_id=:i")
+        .param("s",state).param("i",id).update();
+    var active=db.sql("select status from ouf_onboarding.source where source_id=:i").param("i",id).query(String.class).single();
+    source.accept("DISABLED");
+    csv.resumeOne(tenant);
+    assertThat(reopenings()).isEqualTo(Map.of(1,1L));
+    source.accept(active);
+    csv.resumeOne(tenant);
+    assertThat(challenge()).isEqualTo(old);
+    db.sql("update ouf_onboarding.csv_review_reopen set retry_at=clock_timestamp()").update();
+    csv.resumeOne(tenant);
+    assertThat(challenge()).isNotNull().isNotEqualTo(old);
+    assertThat(reopenings()).isEmpty();
+  }
+
+  @Tag("columnAccess") @Tag("meanings") @Test void simultaneousWorkersReopenEachReviewOnce() throws Exception {
+    var old=meaningCard().get("challengeId");
+    unavailableReviews(20);
+    expireReview();
+    try (var pool=java.util.concurrent.Executors.newFixedThreadPool(4)) {
+      var start=new java.util.concurrent.CountDownLatch(1);
+      var work=new ArrayList<java.util.concurrent.Future<?>>();
+      for (int i=0;i<4;i++) work.add(pool.submit(()->{ start.await(); csv.resumeOne(tenant); csv.resumeOne(tenant); return null; }));
+      start.countDown();
+      for (var one:work) one.get(60,java.util.concurrent.TimeUnit.SECONDS);
+    }
+    assertThat(challenge()).isNotNull().isNotEqualTo(old);
+    assertThat(db.sql("select count(*) from ouf_onboarding.approval_challenge where onboarding_version_id=:p")
+        .param("p",scope.practiceRef()).query(Integer.class).single()).isEqualTo(2);
+    assertThat(reopenings()).isEqualTo(Map.of(1,20L));
+  }
+
   private RowCsvAccess.Command selection(Map<String,Object> card,List<Integer> open) {
     return new RowCsvAccess.Command((String)card.get("configurationHash"),(int)card.get("version"),
         UUID.randomUUID(),open,List.of());
