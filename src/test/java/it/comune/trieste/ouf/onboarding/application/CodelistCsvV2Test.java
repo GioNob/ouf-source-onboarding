@@ -189,6 +189,22 @@ class CodelistCsvV2Test {
         ()->CodelistCsvV2.response(p,v.get("evidence"),reply)).getMessage());
   }
 
+  // The exchange contract closes the summary: the chatbot can read it only with every member present.
+  @Test void everySummaryCarriesTheClosedExchangeShape() throws Exception {
+    var v=vector("11-observed");
+    var positive=CodelistCsvV2.summary(v.get("receipt"));
+    var pending=CodelistCsvV2.pending(proposal(v.at("/published/rule")),"LIMIT").summary;
+    var members=new java.util.TreeSet<>(List.of("contract","field","distinct","rows","route","meaning","explanation","status"));
+    var names=new java.util.TreeSet<String>();
+    positive.fieldNames().forEachRemaining(names::add);
+    assertEquals(members,names);
+    names.clear();
+    members.add("reason");
+    pending.fieldNames().forEachRemaining(names::add);
+    assertEquals(members,names);
+    for (var s:List.of(positive,pending)) for (String key:List.of("rows","distinct")) assertEquals(7,s.get(key).size());
+  }
+
   @Test void publishedRuleSurvivesReviewAndCannotBeReplacedByIdentity() throws Exception {
     var published=vector("11-observed").withObject("/published");
     var basis=JSON.createObjectNode();
@@ -212,10 +228,10 @@ class CodelistCsvV2Test {
     }
   }
 
-  @Test void summaryIsCountsOnly() throws Exception {
+  @Test void summaryCarriesOnlyCountsAndProse() throws Exception {
     var r=vector("08-intersection").withObject("/receipt");
     var summary=CodelistEvidence.summary(r);
-    assertEquals(5,summary.size());
+    assertEquals(8,summary.size());
     assertTrue(summary.get("rows").equals(r.get("rows")));
     r.withObject("/rows").put("conflicting",r.at("/rows/unmatched").intValue()+1);
     assertThrows(IllegalArgumentException.class,()->CodelistEvidence.summary(r));
@@ -416,12 +432,10 @@ class CodelistCsvV2Test {
     verify(checkpoint,never()).advance(any(),anyString(),anyInt(),eq("ABSTAINED"));
     var refusal=assertThrows(CodelistPractice.Abstention.class,
         ()->CodelistPractice.verifyCsv(basis.deepCopy(),pin,columns,abstain,()->{},null));
-    if (third) {
-      assertEquals("ABSTAINED",refusal.summary.path("status").asText());
-      assertEquals("AMBIGUOUS_SCHEME",refusal.summary.path("reason").asText());
-      assertEquals(0,refusal.summary.at("/rows/total").intValue());
-      assertTrue(refusal.summary.path("explanation").isTextual());
-    } else assertEquals(summary,refusal.summary);
+    assertEquals("ABSTAINED",refusal.summary.path("status").asText());
+    assertEquals("AMBIGUOUS_SCHEME",refusal.summary.path("reason").asText());
+    assertEquals(0,refusal.summary.at("/rows/total").intValue());
+    assertTrue(refusal.summary.path("explanation").isTextual());
     verify(checkpoint).advance(any(),anyString(),eq(0),eq("ABSTAINED"));
     var receipts=CodelistPractice.verifyCsv(basis,pin,columns,semantic,()->{},null);
     assertEquals(1,receipts.size());
