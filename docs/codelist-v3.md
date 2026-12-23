@@ -99,9 +99,9 @@ Il benchmark `ouf.codelist.v3.G14Benchmark` usa seme 341, 12.000 etichette sinte
 ## Oggetti collegati e proprietà condivise
 
 * Più colonne su oggetti diversi possono scrivere la stessa proprietà. Ogni colonna conserva la propria regola, con campi, vie, date, `ruleId` e `valueMapRef` distinti. Devono coincidere vocabolario e ambito (`target` senza `node`), indice, pubblicazione, impronte del motore, `unmatchedPolicy`, `identityPolicy`, tipo e accesso. Altrimenti la configurazione è rifiutata.
-* Un oggetto collegato senza chiave, o con chiave facoltativa vuota, non viene trasmesso quando nessuna cella sua o degli oggetti sotto di lui porta un'informazione. Una cella assente, null o vuota non è un'informazione, salvo che la regola risponda da un altro campo. Il testo di soli spazi ha un esito proprio (`EMPTY`) e viene trasmesso.
+* Un oggetto collegato senza chiave, o con chiave facoltativa vuota, non viene trasmesso quando nessuna cella sua o degli oggetti sotto di lui porta un'informazione. Una cella assente, null, vuota o di soli spazi non è un'informazione, salvo che la sua regola dia un esito positivo o dubbio.
 * Una cella vuota o di soli spazi non vale come chiave.
-* Le celle degli oggetti non trasmessi restano nei conteggi: UDP le ricava dalla riga originale e le somma in `missing`.
+* Le celle degli oggetti non trasmessi restano nei conteggi: UDP ne ricalcola l'esito dalla riga originale, `missing` se la cella manca, `EMPTY` negativo se contiene soli spazi.
 
 `CsvAgreementV3Test` esiste con lo stesso nome in Onboarding, Ingestion e UDP. Onboarding produce candidati e autorizzazioni sintetici, Ingestion ne ricava messaggi ed esito, UDP li verifica fino al grafo. Per rigenerarli eseguire il test con `-Dcsv.agreement.write=true` in Onboarding, copiare i file di `src/test/resources/csv-agreement-v3`, ripetere in Ingestion e copiare `lots` in UDP.
 
