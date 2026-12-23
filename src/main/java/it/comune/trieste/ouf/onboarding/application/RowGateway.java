@@ -31,12 +31,15 @@ class RowGateway implements RowDistinctEvidence {
   }
 
   private ArrayNode attest(String tenant,ObjectNode candidate,java.util.function.BooleanSupplier valid,JsonNode facts) {
+    CodelistProfiles.checkCandidate(candidate,false);
     var source=candidate.at("/mapping/scope/sourceId").asText();
     require(transport!=null && !source.isBlank() && tenant.equals(candidate.at("/mapping/scope/tenant").asText())
         && !candidate.path("evidence").has("attestations"),"ROW_COMPATIBILITY");
     var proofs=JSON.createArrayNode();
     proofs.add(facts==null?transport.check(tenant,source,"INGESTION_RUNTIME","CHECK",candidate)
         :transport.check(tenant,source,"INGESTION_RUNTIME","CHECK",candidate,valid));
+    if (CodelistPractice.present(candidate.get("mapping")) || proofs.get(0).has("extensions"))
+      CodelistPractice.requireProfile(proofs.get(0));
     require("INGESTION_RUNTIME".equals(proofs.at("/0/consumer").asText())
         && proofs.at("/0/compatible").isBoolean() && proofs.at("/0/compatible").booleanValue(),"ROW_COMPATIBILITY");
     if (facts!=null) {
@@ -63,7 +66,7 @@ class RowGateway implements RowDistinctEvidence {
     var refs=new HashSet<String>();
     for (var proof:proofs) {
       boolean extended=CodelistPractice.present(mapping);
-      if (extended) CodelistPractice.requireProfile(proof);
+      if (extended || proof.has("extensions")) CodelistPractice.requireProfile(proof);
       require(proof.isObject() && proof.size()==(extended?8:7) && consumers.remove(proof.path("consumer").asText())
           && proof.path("compatible").isBoolean() && proof.path("compatible").booleanValue()
           && proof.path("attestationRef").isTextual() && !proof.path("attestationRef").asText().isBlank()

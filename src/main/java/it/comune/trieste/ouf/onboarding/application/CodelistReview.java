@@ -13,6 +13,8 @@ final class CodelistReview {
     var leaves=RowModel.index(model.at("/plan/leaves"),"field");
     for (var r:receipts) {
       var candidate=leaves.get(r.required("field").asText()).required("codelist");
+      CodelistPractice.requireLegacy(r);
+      CodelistPractice.requireLegacy(candidate);
       require(hash(r).equals(candidate.at("/verification/receiptHash").asText()),"CODELIST_PIN");
       db.sql("""
           insert into ouf_onboarding.codelist_practice(tenant_id,practice_id,analysis_id,revision,field_name,

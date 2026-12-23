@@ -58,6 +58,7 @@ public class RowLotCommands {
   }
 
   static ObjectNode install(UUID id,ObjectNode archive,JsonNode asset) {
+    CodelistProfiles.checkCandidate(archive,true);
     var scope=archive.at("/mapping/scope");
     var command=JSON.createObjectNode().put("eventId",id.toString());
     for (String k:List.of("tenant","sourceId","bundleRef")) command.set(k,scope.required(k));

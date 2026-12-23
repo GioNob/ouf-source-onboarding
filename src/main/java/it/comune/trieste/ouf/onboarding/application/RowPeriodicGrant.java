@@ -305,11 +305,10 @@ final class RowPeriodicGrant {
   }
 
   static void profileFields(JsonNode node,Set<String> base,boolean codes) {
+    check(node!=null && node.isObject());
     var keys=new java.util.HashSet<>(base);
-    if (codes) {
-      CodelistPractice.requireProfile(node);
-      keys.add("extensions");
-    }
+    if (codes || node.has("extensions")) CodelistPractice.requireProfile(node);
+    if (codes) keys.add("extensions");
     fields(node,keys);
   }
 

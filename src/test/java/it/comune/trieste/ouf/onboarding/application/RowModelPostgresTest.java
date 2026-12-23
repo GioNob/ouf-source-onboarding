@@ -51,6 +51,37 @@ class RowModelPostgresTest {
 
   @Autowired org.springframework.transaction.support.TransactionTemplate transactions;
 
+  @Test void v2CannotEnterAV1Practice() throws Exception {
+    var legacy=CodelistPracticeTest.vector("01-notation-new-code");
+    var next=parse(java.nio.file.Files.readAllBytes(java.nio.file.Path.of(
+        "contracts","ouf.codelist.v2","vectors","01-lexical.json")));
+    var id=UUID.randomUUID();
+    var model=JSON.createObjectNode();
+    var leaf=model.putObject("plan").putArray("leaves").addObject();
+    var receipt=legacy.withObject("/receipt").put("practiceRef",id.toString());
+    var candidate=legacy.withObject("/published");
+    candidate.withObject("/verification").put("receiptHash",hash(receipt));
+    leaf.set("field",receipt.get("field"));
+    leaf.set("codelist",candidate);
+    transactions.executeWithoutResult(status->{
+      status.setRollbackOnly();
+      CodelistReview.save(db,model,JSON.createArrayNode().add(receipt),1);
+      var changed=next.withObject("/receipt").put("practiceRef",id.toString());
+      var replacement=next.withObject("/published");
+      replacement.withObject("/verification").put("receiptHash",hash(changed));
+      leaf.set("field",changed.get("field"));
+      leaf.set("codelist",replacement);
+      assertThatThrownBy(()->CodelistReview.save(db,model,JSON.createArrayNode().add(changed),2))
+          .isInstanceOf(IllegalArgumentException.class).hasMessage("CODELIST_VERSION_UNSUPPORTED");
+      assertThat(db.sql("""
+          select receipt_hash from ouf_onboarding.codelist_practice where practice_id=:id
+          """).param("id",id).query(String.class).list()).containsExactly(hash(receipt));
+      assertThat(db.sql("""
+          select profile from ouf_onboarding.codelist_practice where practice_id=:id
+          """).param("id",id).query(String.class).single()).isEqualTo("ouf.codelist.v1");
+    });
+  }
+
   @Test void csvPinChecksCurrentTableMandateEvenBeforeRevisionCommit() throws Exception {
     var vectors=parse(java.nio.file.Files.readAllBytes(java.nio.file.Path.of("contracts","ouf.codelist-exchange.v1","vectors.json")));
     ObjectNode pin=vectors.at("/PIN_CSV/response/body").deepCopy();

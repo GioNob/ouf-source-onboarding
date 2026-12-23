@@ -48,11 +48,14 @@ final class RowCsvGrant {
   }
 
   static ObjectNode installedQuery(JsonNode p,JsonNode proofs) {
+    if (p.has("extensions")) CodelistPractice.requireProfile(p);
+    if (proofs.required(1).has("extensions")) CodelistPractice.requireProfile(proofs.get(1));
+    require(p.has("extensions")==proofs.get(1).has("extensions"),"CSV_DRIFT");
     var q=JSON.createObjectNode();
     for(String k:List.of("tenant","sourceId","bundleRef")) q.set(k,p.required("scope").required(k));
     q.set("candidateHash",p.required("candidateHash"));
     q.set("attestationRef",proofs.required(1).required("attestationRef"));
-    if (proofs.get(1).has("extensions")) CodelistPractice.negotiate(q);
+    if (p.has("extensions")) CodelistPractice.negotiate(q);
     return q;
   }
 
@@ -110,6 +113,7 @@ final class RowCsvGrant {
         && check.at("/asset/unitProfileRef").equals(grant.at("/fileProof/unitProfileRef"))
         && check.at("/mapping/onboardingVersionId").equals(grant.at("/fileProof/onboardingVersionId")),"CSV_DRIFT");
     require(grant.has("extensions")==facts.has("extensions"),"CSV_DRIFT");
+    if (facts.has("extensions")) CodelistPractice.requireProfile(facts);
     for(String k:P_FIELDS) if(!Set.of("expiresAt","attestationExpiresAt").contains(k))
       require(grant.required(k).equals(facts.get(k)),"CSV_DRIFT");
     for(String k:List.of("publicationId","lot","base","commandHash"))

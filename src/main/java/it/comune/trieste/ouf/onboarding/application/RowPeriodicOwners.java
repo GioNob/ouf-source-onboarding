@@ -137,6 +137,11 @@ final class RowPeriodicOwners {
     for (String k:List.of("tenant","sourceId","bundleRef")) installed.set(k,basis.facts().path("scope").required(k));
     installed.set("candidateHash",basis.facts().required("candidateHash"));
     installed.set("attestationRef",local.archive().at("/evidence/attestations/1/attestationRef"));
+    if (basis.facts().has("extensions")) {
+      CodelistPractice.requireProfile(basis.facts());
+      CodelistPractice.requireProfile(local.archive().at("/evidence/attestations/1"));
+      CodelistPractice.negotiate(installed);
+    }
     var head=JSON.createObjectNode();
     head.set("scope",basis.facts().get("scope"));
     head.set("partitionKey",basis.request().at("/lot/partitionKey"));
@@ -244,7 +249,7 @@ final class RowPeriodicOwners {
     var local=snapshot.local();
     var installed=probe(key,producer,"INSTALLED",snapshot.installed(),null);
     var proof=installed.response();
-    verifyJob(proof,facts,snapshot.installed().get("attestationRef"));
+    verifyJob(proof,facts,snapshot.installed().get("attestationRef"),facts.has("extensions"));
     var input=new Input(facts,local.archive(),basis.request(),basis.slot(),producer==ONBOARDING?proof:null,
         producer==AUTHORIZATION?proof:null,local.history(),basis.profile(),basis.listChanges());
     var draft=prepareOwner(input,reader,clock.instant(),producer);

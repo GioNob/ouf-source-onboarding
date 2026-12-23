@@ -16,27 +16,39 @@ final class CodelistPractice {
   static final String PROPOSAL="ouf.codelist.proposal.v1";
 
   static boolean verified(JsonNode leaf) {
+    requireLegacy(leaf.path("codelist"));
     return "ouf.codelist.rule.v1".equals(leaf.at("/codelist/contract").asText());
+  }
+
+  static void requireLegacy(JsonNode document) {
+    String contract=document.path("contract").asText();
+    require(!contract.startsWith("ouf.codelist.") || contract.endsWith(".v1"),"CODELIST_VERSION_UNSUPPORTED");
   }
 
   static boolean present(JsonNode model) {
     if (model==null) return false;
+    boolean found=false;
     for (var leaf:model.has("include")?model.path("include"):model.at("/plan/leaves"))
-      if (verified(leaf)) return true;
-    return false;
+      found |= verified(leaf);
+    return found;
   }
 
   static boolean proposed(JsonNode basis) {
-    for (var leaf:basis.at("/plan/leaves")) if (PROPOSAL.equals(leaf.at("/codelist/contract").asText())) return true;
-    return false;
+    boolean found=false;
+    for (var leaf:basis.at("/plan/leaves")) {
+      requireLegacy(leaf.path("codelist"));
+      found |= PROPOSAL.equals(leaf.at("/codelist/contract").asText());
+    }
+    return found;
   }
 
   static void negotiate(ObjectNode message) {
+    if (message.has("extensions")) requireProfile(message);
     message.putArray("extensions").add(PROFILE);
   }
 
   static void requireProfile(JsonNode message) {
-    require(JSON.createArrayNode().add(PROFILE).equals(message.get("extensions")),"ROW_COMPATIBILITY");
+    CodelistProfiles.requireVersion(message,PROFILE);
   }
 
   static void dependencies(JsonNode proposal,JsonNode deps) {
@@ -239,6 +251,8 @@ final class CodelistPractice {
       authority.run();
       var reply=columns==null?semantic.codelist(tenant,request):semantic.codelistCsv(tenant,request,authority);
       authority.run();
+      if (reply.has("extensions")) requireProfile(reply);
+      for (String part:List.of("summary","receipt","candidate")) requireLegacy(reply.path(part));
       require(reply.path("summary").isObject(),"CODELIST_ABSTENTION");
       var summary=CodelistEvidence.coverage(evidence,(ObjectNode)reply.required("summary"));
       if (!reply.has("receipt")) {

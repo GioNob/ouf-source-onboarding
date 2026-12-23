@@ -19,6 +19,10 @@ final class RowSchema {
     static final RowSchema BUNDLE=new RowSchema("ouf.mapping-bundle.v1.csv-key-128");
   }
 
+  static final class CodesV2 {
+    static final RowSchema V2=new RowSchema("ouf.codelist.v2");
+  }
+
   static final class Codes {
     static final RowSchema MODEL=new RowSchema("ouf.row-model.v2.codelist-v1");
     static final RowSchema BUNDLE=new RowSchema("ouf.mapping-bundle.v1.codelist-v1");
