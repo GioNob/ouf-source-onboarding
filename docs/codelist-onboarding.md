@@ -1,6 +1,6 @@
 # Vocabolari controllati nella pratica di onboarding
 
-Il [contratto degli scambi D-158](../contracts/ouf.codelist-exchange.v1/CONTRATTO.md) fissa la matrice HTTP, le scelte e i casi di prova. Il profilo [ouf.codelist.v1](../contracts/ouf.codelist.v1/CONTRATTO.md) rimane invariato. Eseguire `node contracts/ouf.codelist-exchange.v1/verify.mjs` e `node tests/codelist-onboarding.mjs`. Il secondo confronto copre il profilo e le risorse applicative. L'impronta SHA-256 del manifesto degli scambi è `3ee009dbd43f6eb340e46b304d0086e5b496e8a45a7fe012ba8e0205531eaaa3`.
+Il [contratto degli scambi D-158](../contracts/ouf.codelist-exchange.v1/CONTRATTO.md) fissa la matrice HTTP, le scelte e i casi di prova. Il profilo [ouf.codelist.v1](../contracts/ouf.codelist.v1/CONTRATTO.md) rimane invariato. Eseguire `node contracts/ouf.codelist-exchange.v1/verify.mjs` e `node tests/codelist-onboarding.mjs`. Il secondo confronto copre il profilo e le risorse applicative. L'impronta SHA-256 del manifesto degli scambi è `6b2302dc9cc1ef5ccedd639c58f63e7e60f8f0af956b43ef01be9f6cd5e07cad`.
 
 ## Introduzione del profilo
 
