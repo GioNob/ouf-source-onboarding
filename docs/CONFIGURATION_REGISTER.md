@@ -1,5 +1,13 @@
 # Registro della configurazione di Source Onboarding
 
+## Valori da decidere (ouf.codelist-doubts.v1)
+
+| Proprietà | Tipo e default | Segreti | Attivazione e ripristino |
+|---|---|---|---|
+| `ouf.onboarding.codelist-doubts.enabled` · `OUF_ONB_CODELIST_DOUBTS_ENABLED` | Booleano, `false` | Nessuno | Richiede `ouf.authorization.ths.enabled` e `ouf.workflow.ths.gateway-base-url`. Attivare dopo UDP, le rotte Gateway e i permessi. Per spegnere ripristinare `false` e riavviare tutte le repliche. Nessuna migrazione. |
+
+[Pagina THS, dipendenze e prove](CODELIST_DOUBTS.md)
+
 ## I tuoi dati pubblicati (ouf.published-data.v1)
 
 | Proprietà | Tipo e default | Segreti | Attivazione e ripristino |

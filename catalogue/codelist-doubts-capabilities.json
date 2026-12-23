@@ -1,0 +1,35 @@
+[
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "codelist.doubt.count",
+      "operation": "READ",
+      "requiredScope": "codelist.doubt.count",
+      "allowedActors": [
+        "HUMAN"
+      ]
+    }
+  },
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "codelist.doubt.decide",
+      "operation": "COMMAND",
+      "requiredScope": "codelist.doubt.decide",
+      "allowedActors": [
+        "HUMAN"
+      ]
+    }
+  },
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "codelist.doubt.read",
+      "operation": "READ",
+      "requiredScope": "codelist.doubt.read",
+      "allowedActors": [
+        "HUMAN"
+      ]
+    }
+  }
+]

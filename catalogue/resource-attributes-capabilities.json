@@ -1,6 +1,9 @@
 {
   "version": 1,
   "capabilities": {
+    "codelist.doubt.count": ["dataAccessLabel", "propertyIri", "sourceRef"],
+    "codelist.doubt.decide": ["dataAccessLabel", "propertyIri", "sourceRef"],
+    "codelist.doubt.read": ["dataAccessLabel", "propertyIri", "sourceRef"],
     "authorization.bootstrap": [],
     "authorization.bundle.read": [],
     "authorization.permissions.propose": [],
