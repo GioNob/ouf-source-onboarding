@@ -6,6 +6,9 @@ spring:
     url: ${OUF_ONB_DB_URL:jdbc:postgresql://127.0.0.1:5432/ouf_onboarding}
     username: ${OUF_ONB_DB_USER}
     password: ${OUF_ONB_DB_PASSWORD}
+    hikari:
+      # Short queries only: compiling one can take seconds, running it takes milliseconds.
+      connection-init-sql: set jit=off
   flyway:
     schemas: ouf_onboarding
     default-schema: ouf_onboarding

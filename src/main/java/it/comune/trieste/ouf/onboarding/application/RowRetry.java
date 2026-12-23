@@ -1,6 +1,7 @@
 package it.comune.trieste.ouf.onboarding.application;
 
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -34,6 +35,18 @@ final class RowRetry {
 
   static long seconds(int failures,RuntimeException failure) {
     long wait=seconds(failures);
+    var asked=RowCsvPractice.retryDelay(failure);
+    return asked==null?wait:Math.min(86400,Math.max(wait,asked.toSeconds()));
+  }
+
+  /**
+   * Work still running elsewhere is not a failure: look again after a quarter of the time already waited.
+   * A short job is seen at once, and a long one costs few reads.
+   */
+  static long seconds(int failures,RuntimeException failure,Duration waited) {
+    if(!"PENDING".equals(reason(failure))) return seconds(failures,failure);
+    long base=Math.max(5,Math.min(750,waited.toSeconds()/4));
+    long wait=base+ThreadLocalRandom.current().nextLong(base/5+1);
     var asked=RowCsvPractice.retryDelay(failure);
     return asked==null?wait:Math.min(86400,Math.max(wait,asked.toSeconds()));
   }
