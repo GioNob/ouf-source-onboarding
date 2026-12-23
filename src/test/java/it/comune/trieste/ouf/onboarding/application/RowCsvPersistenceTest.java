@@ -692,7 +692,7 @@ class RowCsvPersistenceTest {
   }
 
   @Tag("columnAccess") @Tag("meanings") @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"recover","catalog","revoke","outage","permanent"})
+  @org.junit.jupiter.params.provider.ValueSource(strings={"recover","catalog","revoke","outage","blocked"})
   void meaningRestartAndOutage(String end) {
     var review=meaningCard();
     var challenge=(UUID)review.get("challengeId");
@@ -733,19 +733,30 @@ class RowCsvPersistenceTest {
       org.springframework.test.util.ReflectionTestUtils.setField(csv,"recovery",recovery);
     }
     if ("catalog".equals(end)) publish(null);
-    if ("permanent".equals(end)) doThrow(new IllegalStateException()).when(semantic).catalog(tenant);
-    else doReturn(release).when(semantic).catalog(tenant);
+    if ("blocked".equals(end)) {
+      for (var fault:List.of(new IllegalStateException(),new SecurityException(),new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null),
+          new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null))) {
+        doThrow(fault).when(semantic).catalog(tenant);
+        due();
+        csv.resumeOne(tenant);
+        assertThat(db.sql("select not paused and fence is null and retry_at>clock_timestamp()"+WORK).param("t",tenant)
+            .query(Boolean.class).single()).isTrue();
+      }
+      // The previous version stopped here. The row it left must resume without a person.
+      db.sql("update ouf_onboarding.api_fetch_recovery set paused=true,last_code='SOURCE_RESPONSE_INVALID' where tenant_id=:t")
+          .param("t",tenant).update();
+    }
+    doReturn(release).when(semantic).catalog(tenant);
     if ("revoke".equals(end)) doThrow(new SecurityException()).when(archive)
         .tableMandate(anyString(),anyString(),anyString(),anyString(),any(),any(),anyBoolean());
     due();
     csv.resumeOne(tenant);
     csv.resumeOne(tenant);
-    if ("revoke".equals(end) || "permanent".equals(end)) {
+    if ("revoke".equals(end)) {
       due();
       csv.resumeOne(tenant);
       verify(semantic,times(1)).assessCsv(eq(tenant),any(),any());
-      if ("revoke".equals(end)) assertThatThrownBy(()->submit(challenge,cmd)).isInstanceOf(SecurityException.class);
-      else assertThat(db.sql("select paused"+WORK).param("t",tenant).query(Boolean.class).single()).isTrue();
+      assertThatThrownBy(()->submit(challenge,cmd)).isInstanceOf(SecurityException.class);
       return;
     }
     var result=submit(challenge,cmd);

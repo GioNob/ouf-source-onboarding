@@ -63,14 +63,50 @@ class CodelistV3Test {
     var empty=java.net.http.HttpHeaders.of(java.util.Map.of(),(k,v)->true);
     assertEquals(java.time.Duration.ZERO,RowCsvPractice.retryDelay(
         assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.thirdStatus(429,empty))));
-    for (int code:new int[]{408,425,429,500,502,503,504}) {
+    for (int code:new int[]{404,408,425,429,500,502,503,504,599}) {
       var error=assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.thirdStatus(code,headers));
       assertTrue(error.transientFailure());
       assertEquals(java.time.Duration.ofHours(2),RowCsvPractice.retryDelay(error));
       assertFalse(RowRetry.definitive(error));
     }
-    for (int code:new int[]{401,403,409,410,422,599})
-      assertFalse(assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.thirdStatus(code,headers)).transientFailure());
+    for (int code:new int[]{401,403}) {
+      var error=assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.thirdStatus(code,headers));
+      assertEquals("SOURCE_ADMISSION_DENIED",error.code());
+      assertEquals(java.time.Duration.ofHours(2),RowCsvPractice.retryDelay(error));
+      assertFalse(RowRetry.definitive(error));
+    }
+    for (int code:new int[]{400,409,410,422})
+      assertTrue(RowRetry.definitive(assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.thirdStatus(code,headers))));
+    // An unreadable, repeated or absurd hint is no hint. It cannot stop the service.
+    for (var hint:java.util.List.of(java.util.List.of("soon"),java.util.List.of("5","6"),java.util.List.of("99999999999999999999"),
+        java.util.List.of("31536000000"),java.util.List.of("-3"))) {
+      var broken=java.net.http.HttpHeaders.of(java.util.Map.of("Retry-After",hint),(k,v)->true);
+      var error=assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.thirdStatus(503,broken));
+      assertTrue(error.transientFailure());
+      assertEquals(java.time.Duration.ZERO,RowCsvPractice.retryDelay(error));
+    }
+  }
+
+  @Test void emptyTruncatedOrUnprotectedRepliesAreAnOutage() throws Exception {
+    var gateway=new RowSemantic(null,"https://semantic.invalid/catalog","https://semantic.invalid/assess","","tenant");
+    var client=mock(java.net.http.HttpClient.class);
+    org.springframework.test.util.ReflectionTestUtils.setField(gateway,"http",client);
+    var request=java.net.http.HttpRequest.newBuilder(java.net.URI.create("https://semantic.invalid/catalog"))
+        .POST(java.net.http.HttpRequest.BodyPublishers.noBody()).build();
+    for (String body:java.util.List.of("","{\"catalog\":")) {
+      var answer=mock(java.net.http.HttpResponse.class);
+      when(answer.statusCode()).thenReturn(200);
+      when(answer.sslSession()).thenReturn(java.util.Optional.empty());
+      when(answer.headers()).thenReturn(java.net.http.HttpHeaders.of(java.util.Map.of(),(k,v)->true));
+      when(answer.body()).thenReturn(new java.io.ByteArrayInputStream(body.getBytes()));
+      doReturn(answer).when(client).send(any(),any());
+      var error=assertThrows(SourceApiFetchPort.Failure.class,()->org.springframework.test.util.ReflectionTestUtils
+          .invokeMethod(gateway,"send",request,false,false,true,true));
+      assertTrue(error.transientFailure());
+    }
+    doThrow(new javax.net.ssl.SSLHandshakeException("reset")).when(client).send(any(),any());
+    assertTrue(assertThrows(SourceApiFetchPort.Failure.class,()->org.springframework.test.util.ReflectionTestUtils
+        .invokeMethod(gateway,"send",request,false,false,true,true)).transientFailure());
   }
 
   @Test void restartKeepsRetryAfterAndAutomaticallyReopensAfterThreshold() {

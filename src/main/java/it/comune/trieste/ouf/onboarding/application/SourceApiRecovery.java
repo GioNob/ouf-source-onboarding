@@ -6,11 +6,13 @@ import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistr
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.time.*;
 import java.util.*;
-import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.*;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /** Poll-driven read recovery. Only admission and settlement hold a database lock. */
@@ -57,9 +59,7 @@ public class SourceApiRecovery {
   private static boolean automatic(Map<String,Object> row) {
     String binding=(String)row.get("binding_ref");
     return CSV.equals(binding) || Boolean.TRUE.equals(row.get("continuous")) || binding.startsWith("row-model:") ||
-        third(binding) && (!Boolean.TRUE.equals(row.get("paused")) ||
-            Set.of("SOURCE_UNAVAILABLE","SOURCE_OUTCOME_UNKNOWN","SOURCE_RATE_LIMITED","CATALOG_UNAVAILABLE")
-                .contains(String.valueOf(row.get("last_code"))));
+        third(binding);
   }
 
   private static boolean codelist(String binding) {
@@ -70,7 +70,8 @@ public class SourceApiRecovery {
     return typed(binding) || codelist(binding);
   }
 
-  // D-155: the next due read itself confirms recovery, as for a committed CSV revision.
+  // D-155: the next due read itself confirms recovery, as for a committed CSV revision. Only the owner's
+  // refusal of one request ends that request. Every other answer, readable or not, is an outage of the service.
   private static boolean third(String binding) {
     return THIRD.equals(binding) || binding.startsWith("codelist-v3:");
   }
@@ -240,9 +241,9 @@ public class SourceApiRecovery {
         "and not exists(select from "+TABLE+" r where (r.tenant_id,r.binding_ref,r.resource_key)="+
         "(p.tenant_id,:b,p.practice_id||':'||t.revision)) on conflict do nothing").param("b",CSV).param("t",tenant).update();
     return tx.execute(status->{
-      var rows=db.sql("select *,"+POLICY+" from "+TABLE+" where ((binding_ref=:b and (not paused or last_code is distinct from 'SOURCE_RESPONSE_INVALID')) or (:enabled and binding_ref=:typed and not paused) "+
-          "or (:third and binding_ref=:v3 and (not paused or last_code in"+
-          "  ('SOURCE_UNAVAILABLE','SOURCE_OUTCOME_UNKNOWN','CATALOG_UNAVAILABLE','SOURCE_RATE_LIMITED')) and (:enabled or not exists "+
+      var rows=db.sql("select *,"+POLICY+" from "+TABLE+" where ((binding_ref=:b and (not paused or last_code is distinct from 'SOURCE_RESPONSE_INVALID' or "+COMMITTED+
+          ")) or (:enabled and binding_ref=:typed and (not paused or "+COMMITTED+")) "+
+          "or (:third and binding_ref=:v3 and (:enabled or not exists "+
           "(select from ouf_onboarding.csv_reader_proofs rp where rp.practice_id::text=split_part(resource_key,':',1))))) "+
           "and tenant_id=:t and retry_at<=clock_timestamp() "+
           "and (not exists(select from ouf_onboarding.csv_practice p where p.codelist_selection is not null and not (case when p.codelist_selection::jsonb#>>'{extensions,0}'='ouf.codelist.v3' then :third else :joint end) "+
@@ -331,9 +332,80 @@ public class SourceApiRecovery {
     });
   }
 
+  /** A read whose answer depends only on this text. The copy keeps callers independent. */
+  record Question<T>(String text,UnaryOperator<T> copy) {}
+
+  // Another caller's read in progress is not an outage. The next one waits here for a bounded time, holding
+  // neither a transaction nor a connection, and is then told to come back at once.
+  private static final Duration TURN=Duration.ofSeconds(5);
+
+  private static final class InFlight extends DomainFailure {
+    InFlight(Instant deadline) {
+      super(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_SOURCE_UNAVAILABLE","Un’altra lettura della stessa dipendenza è in corso",
+          Map.of("retryable",true,"deadline",deadline.toString(),"retryAfter",ThreadLocalRandom.current().nextLong(1,3)));
+    }
+  }
+
+  // Callers of this instance take turns in order of arrival. The fence in the row orders the instances.
+  private static final class Turn {
+    final Semaphore permit=new Semaphore(1,true);
+    int callers;
+    String question;
+    long started;
+    Object answer;
+  }
+  private final ConcurrentHashMap<List<String>,Turn> turns=new ConcurrentHashMap<>();
+
   <T> T fetch(String tenant,String binding,String resource,Supplier<T> call) {
-    var scope=Map.of("t",tenant,"b",binding,"r",resource);
-    Lease lease=tx.execute(status -> admit(scope));
+    return fetch(tenant,binding,resource,null,call);
+  }
+
+  <T> T fetch(String tenant,String binding,String resource,Question<T> question,Supplier<T> call) {
+    long arrived=System.nanoTime();
+    // A caller that already holds a transaction must not keep it open while waiting.
+    long patience=TransactionSynchronizationManager.isActualTransactionActive()?0:TURN.toNanos();
+    var key=List.of(tenant,binding,resource);
+    var turn=turns.compute(key,(k,current)->{
+      var value=current==null?new Turn():current;
+      value.callers++;
+      return value;
+    });
+    boolean mine=false;
+    try {
+      mine=turn.permit.tryAcquire(patience,TimeUnit.NANOSECONDS);
+      if (!mine) throw new InFlight(Instant.now().plus(MAX_CALL));
+      // Only a read that started after this caller arrived can answer it: a change announced before cannot be missed.
+      if (question!=null && question.text().equals(turn.question) && turn.started-arrived>=0) {
+        @SuppressWarnings("unchecked") T answer=(T)turn.answer;
+        return question.copy().apply(answer);
+      }
+      var scope=Map.of("t",tenant,"b",binding,"r",resource);
+      while (true) {
+        long started=System.nanoTime();
+        Lease lease=tx.execute(status -> admit(scope));
+        if (lease.failure() instanceof InFlight busy) {
+          if (System.nanoTime()-arrived>=patience) throw busy;
+          Thread.sleep(ThreadLocalRandom.current().nextLong(20,60));
+          continue;
+        }
+        T result=read(lease,binding,call);
+        if (question!=null) {
+          turn.question=question.text();
+          turn.started=started;
+          turn.answer=question.copy().apply(result);
+        }
+        return result;
+      }
+    } catch (InterruptedException stopped) {
+      Thread.currentThread().interrupt();
+      throw new InFlight(Instant.now().plus(MAX_CALL));
+    } finally {
+      if (mine) turn.permit.release();
+      turns.computeIfPresent(key,(k,current)->--current.callers==0?null:current);
+    }
+  }
+
+  private <T> T read(Lease lease,String binding,Supplier<T> call) {
     if (lease.failure()!=null) throw lease.failure();
     if (System.nanoTime()-lease.dispatchUntil()>=0) {
       DomainFailure expired=tx.execute(status -> finish(lease,null,null,true));
@@ -347,6 +419,7 @@ public class SourceApiRecovery {
         tx.executeWithoutResult(status->finish(lease,null,null,false));
         throw failure;
       }
+      if (third(binding)) throw interrupted(lease,failure.code(),failure);
       if (probed(binding) && !failure.transientFailure()) {
         blockRead(lease);
         throw failure;
@@ -360,12 +433,19 @@ public class SourceApiRecovery {
       if (state!=null) throw state;
       throw failure;
     } catch (RuntimeException failure) {
+      if (third(binding))
+        throw interrupted(lease,failure instanceof SecurityException?"SOURCE_ADMISSION_DENIED":"SOURCE_UNAVAILABLE",failure);
       if (probed(binding)) blockRead(lease);
       throw failure;
     }
     var state=tx.execute(status -> finish(lease,null,null,false));
     if (state!=null) throw state;
     return result;
+  }
+
+  private DomainFailure interrupted(Lease lease,String code,RuntimeException failure) {
+    var asked=Objects.requireNonNullElse(RowCsvPractice.retryDelay(failure),Duration.ZERO);
+    return tx.execute(status->finish(lease,code,asked,false));
   }
 
   private Lease admit(Map<String,String> scope) {
@@ -389,14 +469,16 @@ public class SourceApiRecovery {
     // The automatic CSV assessment has only a dispatch lease. Keep one incident,
     // start time and counter even across a multi-day outage.
     boolean continuous=Boolean.TRUE.equals(row.get("continuous"));
-    if (!continuous && automatic && ended(row,now,allowed) && (!third(binding) || !now.isBefore(time(row,"retry_at"))))
+    // A committed verification stops only if an earlier version paused it. It resumes like the others.
+    if ((!continuous || Boolean.TRUE.equals(row.get("paused"))) && automatic && ended(row,now,allowed)
+        && (!third(binding) || !now.isBefore(time(row,"retry_at"))))
       row=reopen(row);
     long generation=(long)row.get("generation");
     Instant deadline=time(row,"deadline"), retry=time(row,"retry_at");
     var fence=UUID.randomUUID();
     DomainFailure error=null;
     if ((boolean)row.get("paused")) {
-      if (row.get("last_code") instanceof String code &&
+      if (!third(binding) && row.get("last_code") instanceof String code &&
           !(probed(binding) && ("SOURCE_OUTCOME_UNKNOWN".equals(code) || "CATALOG_UNAVAILABLE".equals(code)))) {
         if (SourceApiSchema.Unreadable.CODE.equals(code)) throw new SourceApiSchema.Unreadable();
         var previous=new SourceApiFetchPort.Failure(code,null);
@@ -406,7 +488,7 @@ public class SourceApiRecovery {
           ?waiting(deadline,now,retry.isAfter(now)?retry:now.plusSeconds(60)):exhausted(id,generation);
     }
     else if ((automatic || now.isBefore(deadline)) && now.isBefore(retry) && row.get("fence")!=null)
-      error=waiting(deadline,now,retry.isBefore(deadline)?retry:deadline);
+      error=new InFlight(deadline);
     else if (third(binding) && now.isBefore(retry)) error=waiting(deadline,now,retry);
     else if (!continuous && (!automatic && (!fits(now,deadline,allowed) || !fits(retry,deadline,allowed))
         || (int)row.get("attempts")>=(int)row.get("maximum_attempts")))

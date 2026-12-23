@@ -164,9 +164,14 @@ class RowSemantic {
           || generation.isTextual() && !generation.asText().isBlank() && generation.asText().length()<=256,
           "ROW_GENERATION");
     }
+    Release copy() { return new Release(catalog.deepCopy(),generation.deepCopy()); }
     boolean matches(ObjectNode material) {
       return catalog.equals(material.get("catalog")) && generation.equals(material.get("generation"));
     }
+  }
+
+  private static <T> SourceApiRecovery.Question<T> question(String url,ObjectNode body,java.util.function.UnaryOperator<T> copy) {
+    return new SourceApiRecovery.Question<>(url+(body==null?"":"#"+hash(body)),copy);
   }
 
   Release catalog(String tenant) {
@@ -176,7 +181,7 @@ class RowSemantic {
   // The queued assessment already has a durable budget covering both calls.
   Release readerCatalog(String tenant,boolean queued) {
     java.util.function.Supplier<Release> call=()->release(exchange(tenant,READ,catalogUrl,null,()->{}));
-    return queued?call.get():recovery.fetch(tenant,SourceApiRecovery.CATALOG,READ,call);
+    return queued?call.get():recovery.fetch(tenant,SourceApiRecovery.CATALOG,READ,question(catalogUrl,null,Release::copy),call);
   }
 
   static ObjectNode jointCatalogRequest() {
@@ -206,8 +211,8 @@ class RowSemantic {
       return new Release(response.required("catalog"),response.get("generation"));
     };
     if (typed && !queued && CodelistProfiles.V3.equals(profile))
-      return recovery.fetch(tenant,thirdDependency(catalogUrl),READ,call);
-    return typed && !queued?recovery.fetch(tenant,SourceApiRecovery.CATALOG,READ,call):call.get();
+      return recovery.fetch(tenant,thirdDependency(catalogUrl),READ,question(catalogUrl,request,Release::copy),call);
+    return typed && !queued?recovery.fetch(tenant,SourceApiRecovery.CATALOG,READ,question(catalogUrl,request,Release::copy),call):call.get();
   }
 
   private Release release(ObjectNode response) {
@@ -364,7 +369,10 @@ class RowSemantic {
       boolean preliminary=body!=null && body.has("extensions") && (url.equals(codelistUrl) || url.equals(firstLotUrl));
       String binding=preliminary?(CodelistProfiles.joint(body)?jointDependency(url):dependency(owner,url)):"row-model:"+owner;
       if (CodelistProfiles.third(body)) binding=thirdDependency(url);
-      return recovery.fetch(tenant,binding,resource,() -> send(request,mtls,terms,CodelistProfiles.joint(body),CodelistProfiles.third(body)));
+      // Catalog and terms depend on the request alone. A verification always reaches its owner.
+      boolean plain="semantic".equals(owner) && READ.equals(capability) && (terms || url.equals(catalogUrl));
+      return recovery.fetch(tenant,binding,resource,plain?question(url,body,ObjectNode::deepCopy):null,
+          () -> send(request,mtls,terms,CodelistProfiles.joint(body),CodelistProfiles.third(body)));
     } catch (SourceApiFetchPort.Failure failure) {
       if ((codesEnabled() || jointEnabled() || thirdEnabled()) && body!=null && body.has("extensions") && (url.equals(firstLotUrl) || url.equals(codelistUrl))
           && !failure.transientFailure())
@@ -421,17 +429,19 @@ class RowSemantic {
   }
 
   static void thirdStatus(int status,HttpHeaders headers) {
-    if (status==401 || status==403) throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
-    if (!Set.of(200,400,409,410,422,408,425,429,500,502,503,504).contains(status)) throw invalid();
-    var delays=headers.allValues("Retry-After");
-    if (delays.size()>1) throw invalid();
-    if (status!=200 && delays.size()==1 && !delays.getFirst().matches("[1-9][0-9]*")) {
-      try {
-        int seconds=ManagedActivationCoordinator.retryAfter(delays.getFirst());
-        headers=HttpHeaders.of(Map.of("Retry-After",List.of(Integer.toString(seconds))),(k,v)->true);
-      } catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure malformed) { throw invalid(); }
-    }
-    jointStatus(status,headers);
+    var delay=status==200?Duration.ZERO:hint(headers);
+    if (status==401 || status==403) throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",delay);
+    jointStatus(status,HttpHeaders.of(Map.of("Retry-After",List.of(Long.toString(delay.toSeconds()))),(k,v)->true));
+  }
+
+  // A hint that cannot be read, or that asks for more than a month, is not a hint. The ordinary wait applies.
+  private static Duration hint(HttpHeaders headers) {
+    var values=headers.allValues("Retry-After");
+    if (values.size()!=1) return Duration.ZERO;
+    try {
+      var asked=Duration.ofSeconds(ManagedActivationCoordinator.retryAfter(values.getFirst().strip()));
+      return asked.compareTo(Duration.ofDays(31))>0?Duration.ZERO:asked;
+    } catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure malformed) { return Duration.ZERO; }
   }
 
   private ObjectNode send(HttpRequest request,boolean mtls,boolean terms,boolean jointRequest,boolean thirdRequest) {
@@ -469,7 +479,6 @@ class RowSemantic {
         },java.util.concurrent.CompletableFuture.delayedExecutor(25,java.util.concurrent.TimeUnit.SECONDS));
         try {
           byte[] bytes = in.readNBytes(MAX_BYTES+1);
-          if (thirdRequest && bytes.length==0) throw invalid();
           if (jointRequest && bytes.length==0) throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
           var reply=bytes.length==0 && request.method().equals("POST") ? JSON.createObjectNode() : parse(bytes);
           if (missingTerm) {
@@ -486,8 +495,6 @@ class RowSemantic {
       Thread.currentThread().interrupt();
       throw invalid();
     } catch (IOException | IllegalArgumentException malformed) {
-      if (thirdRequest && (malformed instanceof IllegalArgumentException || malformed instanceof javax.net.ssl.SSLException))
-        throw invalid();
       if (jointRequest) throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
       throw invalid();
     }
