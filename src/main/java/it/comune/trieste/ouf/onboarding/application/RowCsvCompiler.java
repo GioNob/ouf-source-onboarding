@@ -207,9 +207,10 @@ final class RowCsvCompiler {
       if(!prior.required("dataAccessLabel").equals(leaf.required("dataAccessLabel"))) return RowCsvAccess.CONFLICT;
       if(!materializedType(prior).equals(materializedType(leaf))) return "CSV_PROPERTY_DATATYPE_CONFLICT";
       String rule="CSV_PROPERTY_RULE_CONFLICT";
-      for(String path:List.of("/reader","/transformations","/valueMapRef","/nativeList/kind","/nativeList/scope",
+      for(String path:List.of("/reader","/transformations","/nativeList/kind","/nativeList/scope",
           "/constructor/constructorId","/constructor/params"))
         if(!prior.at(path).equals(leaf.at(path))) return rule;
+      if(!sameVocabulary(prior,leaf)) return rule;
       // Input names and dependencies are local to the node. Roles and readers define the operation.
       var inputs=leaf.at("/constructor/inputs");
       var original=prior.at("/constructor/inputs");
@@ -219,6 +220,28 @@ final class RowCsvCompiler {
             || !inputs.get(i).path("reader").equals(original.get(i).path("reader"))) return rule;
       return null;
     }
+  }
+
+  // From v2 every column has its own rule, and the map takes its name from the rule. Fields, routes and dates
+  // say how a column is read. The columns of one property share the terms they can give.
+  static boolean sameVocabulary(JsonNode a,JsonNode b) {
+    var left=a.path("codelist");
+    var right=b.path("codelist");
+    if(!OWN_RULE.contains(left.path("contract").asText()) || !OWN_RULE.contains(right.path("contract").asText()))
+      return a.path("valueMapRef").equals(b.path("valueMapRef"));
+    boolean published=left.has("rule") && right.has("rule");
+    return terms(left,published).equals(terms(right,published));
+  }
+
+  private static final Set<String> OWN_RULE=Set.of(CodelistCsvV2.PROPOSAL,CodelistCsvV2.PROPOSAL3,
+      CodelistCsvV2.PUBLISHED,CodelistCsvV2.PUBLISHED3);
+
+  private static JsonNode terms(JsonNode codes,boolean published) {
+    ObjectNode shared=codes.path("rule").isObject()?codes.get("rule").deepCopy():codes.deepCopy();
+    if(published) shared.remove(List.of("ruleId","ruleVersion","field","dependsOn","valueMapRef","routes","combination","validity"));
+    else shared.retain("target");
+    ((ObjectNode)shared.required("target")).remove("node");
+    return shared;
   }
 
   static String materializedType(JsonNode leaf) {

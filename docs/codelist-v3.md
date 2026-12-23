@@ -96,6 +96,15 @@ Il JSONL contiene un gruppo per indice con `active`, `retired` e `cases`. Ogni v
 Misura con seme 341 e 115 estrazioni per famiglia, con e senza contesto quando disponibile, 108.850 casi su 43 vocabolari e zero differenze per classe, identità e motivo. Il prototipo non produce alternative.
 Il benchmark `ouf.codelist.v3.G14Benchmark` usa seme 341, 12.000 etichette sintetiche, 10.000 valori distinti con omissione di una lettera, costruzione inclusa. Due processi separati con affinità a un processore, Serial GC e heap massimo 192 MiB hanno impiegato 9,354 e 8,172 secondi.
 
+## Oggetti collegati e proprietà condivise
+
+* Più colonne su oggetti diversi possono scrivere la stessa proprietà. Ogni colonna conserva la propria regola, con campi, vie, date, `ruleId` e `valueMapRef` distinti. Devono coincidere vocabolario e ambito (`target` senza `node`), indice, pubblicazione, impronte del motore, `unmatchedPolicy`, `identityPolicy`, tipo e accesso. Altrimenti la configurazione è rifiutata.
+* Un oggetto collegato senza chiave, o con chiave facoltativa vuota, non viene trasmesso quando nessuna cella sua o degli oggetti sotto di lui porta un'informazione. Una cella assente, null o vuota non è un'informazione, salvo che la regola risponda da un altro campo. Il testo di soli spazi ha un esito proprio (`EMPTY`) e viene trasmesso.
+* Una cella vuota o di soli spazi non vale come chiave.
+* Le celle degli oggetti non trasmessi restano nei conteggi: UDP le ricava dalla riga originale e le somma in `missing`.
+
+`CsvAgreementV3Test` esiste con lo stesso nome in Onboarding, Ingestion e UDP. Onboarding produce candidati e autorizzazioni sintetici, Ingestion ne ricava messaggi ed esito, UDP li verifica fino al grafo. Per rigenerarli eseguire il test con `-Dcsv.agreement.write=true` in Onboarding, copiare i file di `src/test/resources/csv-agreement-v3`, ripetere in Ingestion e copiare `lots` in UDP.
+
 ## Campi per la futura coda THS
 
 Per ogni dubbio serviranno ambito autorizzato, pratica, revisione, lotto, riferimento protetto dell'occorrenza, campo, riferimento agli originali e al contesto, data, motivo, alternative ordinate, frequenza e impronte di regola, indice e ricevuta. La chiave idempotente deve distinguere occorrenze e versioni. Per la decisione serviranno stato, versione attesa, autorità, attore, motivazione e riferimento alla decisione. Lettura, decisione ed eventuale rielaborazione restano distinte. Nessuna correzione diventa una regola memorizzata. Questa versione non crea la coda.
