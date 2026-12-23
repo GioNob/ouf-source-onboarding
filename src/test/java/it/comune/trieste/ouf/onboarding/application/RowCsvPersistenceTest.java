@@ -155,6 +155,10 @@ class RowCsvPersistenceTest {
     ObjectNode leaf=exchange.at("/PROPOSE/request/body/Arguments/basis/plan/leaves/1").deepCopy();
     leaf.withObject("/codelist").put("field","sigla");
     ((com.fasterxml.jackson.databind.node.ArrayNode)input.at("/basis/plan/leaves")).set(1,leaf);
+    // Semantic reads the pin to search classes before anyone proposes a model.
+    var searching=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1);
+    assertThat(searching.get("evidenceHashes")).isEmpty();
+    assertThat(searching.get("practiceState").asText()).isEqualTo("DRAFT");
     // Another attempt is waiting for Semantic; an expired one was abandoned by a crash.
     var waiting=UUID.randomUUID();
     for (var attempt:Map.of(waiting,10,UUID.randomUUID(),-1).entrySet()) db.sql("""

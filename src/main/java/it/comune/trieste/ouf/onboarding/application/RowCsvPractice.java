@@ -552,6 +552,7 @@ public class RowCsvPractice {
 
   // The analyses whose evidence Semantic may see now. Before the first revision, concurrent attempts
   // each keep their own; one that lost its mandate drops out without stopping the others.
+  // With none, Semantic still needs the pin to search classes and properties: it gets no evidence.
   private Set<UUID> verifications(Head h) {
     if (h.batch()!=null) {
       mandate(h,h.batch(),h.revision()>0);
@@ -567,7 +568,6 @@ public class RowCsvPractice {
       catch (SecurityException lost) { continue; }
       live.add(attempt.analysis());
     }
-    if (live.isEmpty()) throw new SecurityException();
     return live;
   }
 
