@@ -317,5 +317,16 @@
         "SERVICE"
       ]
     }
+  },
+  {
+    "ownerRef": "semantic",
+    "descriptor": {
+      "capabilityId": "ouf.semantic.codelist.artifact.read",
+      "operation": "READ",
+      "requiredScope": "ouf.semantic.codelist.artifact.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
   }
 ]

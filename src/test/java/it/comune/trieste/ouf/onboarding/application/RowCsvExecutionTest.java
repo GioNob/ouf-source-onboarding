@@ -801,7 +801,7 @@ class RowCsvExecutionTest {
   @Test void standingServiceCapabilitiesAreRegisteredForTheCurrentPolicy() throws Exception {
     var catalogue=JSON.readTree(Files.readAllBytes(Path.of("catalogue/row-model-v2-capabilities.json")));
     for(var expected:Map.of("ouf.udp.lot-outcome.write","COMMAND","ouf.udp.lot.ingestion.head.read","READ",
-        RowSemantic.READ,"READ").entrySet()) {
+        RowSemantic.READ,"READ","ouf.semantic.codelist.artifact.read","READ").entrySet()) {
       var found=new ArrayList<com.fasterxml.jackson.databind.JsonNode>();
       for(var entry:catalogue) if(expected.getKey().equals(entry.at("/descriptor/capabilityId").asText())) found.add(entry);
       assertThat(found).as(expected.getKey()).singleElement().satisfies(entry->{

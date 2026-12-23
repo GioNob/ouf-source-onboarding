@@ -96,7 +96,13 @@ Le due regole CSV non comprendono questi permessi. Onboarding ne registra le cap
 | Ingestion | `ouf.udp.lot.ingestion.head.read` | `ingestion-intake` | `module=UDP` |
 | Ingestion | `ouf.udp.lot-outcome.write` | `ingestion-intake` | `module=UDP` |
 | Onboarding | `ouf.semantic.row-model.read` | `semantic.row-model` | `module=SEMANTIC` |
+| Ingestion | `ouf.semantic.row-model.read` | `semantic.row-model` | `module=SEMANTIC` |
+| Ingestion | `ouf.semantic.codelist.artifact.read` | `semantic.row-model` | `module=SEMANTIC` |
+| UDP | `ouf.semantic.row-model.read` | `semantic.row-model` | `module=SEMANTIC` |
+| UDP | `ouf.semantic.codelist.artifact.read` | `semantic.row-model` | `module=SEMANTIC` |
 | Semantic | `ouf.onboarding.row-model.invalidate` | `source` | nessuno |
+
+I quattro permessi di Ingestion e UDP su Semantic servono solo con i vocabolari attivi: indice del vocabolario e prove della regola approvata. Senza, l'acquisizione attende con un 403 di Semantic e riprende da sola dopo la conferma.
 
 L'ultimo non serve al primo caricamento. Serve al primo cambio di catalogo: senza, le bozze superate non vengono invalidate.
 
