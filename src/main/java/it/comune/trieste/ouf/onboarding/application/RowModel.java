@@ -235,13 +235,13 @@ final class RowModel {
   }
 
   // Receipts are bound to a revision. Reverification alone does not change the
-  // human choice. Keep the entire rule, hash, mapping and dependencies in scope.
+  // human choice. Keep the content of the rule, mapping and dependencies in scope.
   private static JsonNode decisionLeaves(JsonNode model) {
     var leaves=model.at("/plan/leaves");
     if (!CodelistPractice.present(model)) return leaves;
     var copy=leaves.deepCopy();
     for (var leaf:copy) if (CodelistPractice.verified(leaf))
-      ((ObjectNode)leaf.get("codelist")).remove(List.of("verification","evidenceRef"));
+      ((ObjectNode)leaf).set("codelist",CodelistPractice.decision(leaf));
     return copy;
   }
 

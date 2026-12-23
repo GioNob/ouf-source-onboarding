@@ -104,12 +104,20 @@ final class CodelistPractice {
     return c;
   }
 
+  // Every revision gets its own rule version, hash and receipt. What the person decides
+  // on is the content of the rule, so compare that and nothing derived from the revision.
+  static JsonNode decision(JsonNode leaf) {
+    var codelist=(ObjectNode)leaf.required("codelist").deepCopy();
+    codelist.remove(List.of("verification","evidenceRef","ruleHash"));
+    ((ObjectNode)codelist.required("rule")).remove("ruleVersion");
+    return codelist;
+  }
+
   static void copyVerification(ObjectNode next,JsonNode checked) {
     var refreshed=RowModel.index(checked.at("/plan/leaves"),"field");
     for (var item:next.at("/plan/leaves")) if (verified(item)) {
       var updated=refreshed.get(item.get("field").asText());
-      require(updated!=null && updated.at("/codelist/rule").equals(item.at("/codelist/rule"))
-          && updated.at("/codelist/ruleHash").equals(item.at("/codelist/ruleHash")),"CODELIST_REVERIFY_REQUIRED");
+      require(updated!=null && decision(updated).equals(decision(item)),"CODELIST_REVERIFY_REQUIRED");
       ((ObjectNode)item).set("codelist",updated.required("codelist"));
     }
   }
