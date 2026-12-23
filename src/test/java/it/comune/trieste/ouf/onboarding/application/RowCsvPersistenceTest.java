@@ -224,6 +224,94 @@ class RowCsvPersistenceTest {
     return attempted;
   }
 
+  // Both columns propose a vocabulary. Null means a service that is not ready yet.
+  private ObjectNode twoVocabularies(boolean third,Map<String,String> reasons) throws Exception {
+    var attempted=jointProposal(third);
+    var from=(ObjectNode)attempted.at("/basis/plan/leaves/1");
+    var to=(ObjectNode)attempted.at("/basis/plan/leaves/0");
+    to.put("reader","VALUE_MAP_V2").withObject("/target").put("role","CONCEPT");
+    var p=from.withObject("/codelist").deepCopy();
+    p.set("field",to.get("field"));
+    p.withObject("/fields/0").set("field",to.get("field"));
+    for (String k:List.of("node","propertyIri")) p.withObject("/target").set(k,to.at("/target/"+k));
+    to.set("codelist",p);
+    when(semantic.codelistCsv(eq(tenant),any(),any())).thenAnswer(call->{
+      String field=call.getArgument(1,ObjectNode.class).at("/proposal/field").asText();
+      if (reasons.get(field)==null) throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(5));
+      var response=JSON.createObjectNode();
+      response.putArray("extensions").add(third?CodelistProfiles.V3:CodelistProfiles.V2);
+      response.putObject("summary").put("contract","ouf.codelist.summary."+(third?"v3":"v2")).put("field",field)
+          .put("status","ABSTAINED").put("reason",reasons.get(field));
+      return response;
+    });
+    return attempted;
+  }
+
+  private List<String> refusedBy(ObjectNode attempted) {
+    var error=catchThrowableOfType(CodelistPractice.Abstention.class,()->csv.propose(()->user,scope,1,attempted));
+    assertThat(error).isNotNull();
+    return List.of(error.summary.path("field").asText(),error.summary.path("reason").asText());
+  }
+
+  private JsonNode vocabularyRefusal() {
+    return JSON.valueToTree(csv.read(user,id,scope.practiceRef())).path("vocabularyRefusal");
+  }
+
+  private long calls(Object mock,String method) {
+    return mockingDetails(mock).getInvocations().stream().filter(i->i.getMethod().getName().equals(method)).count();
+  }
+
+  @Tag("beforePin") @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void everyUnrecognizedColumnIsKnownAfterOnePass(boolean third) throws Exception {
+    var attempted=twoVocabularies(third,Map.of("sigla","INCOMPATIBLE","titolo","INSUFFICIENT_SUPPORT"));
+    assertThat(vocabularyRefusal().isMissingNode()).isTrue();
+    long reads=calls(store,"get");
+    assertThat(refusedBy(attempted)).containsExactly("sigla","INCOMPATIBLE");
+    assertThat(calls(store,"get")-reads).isOne();
+    assertThat(calls(semantic,"codelistCsv")).isEqualTo(2);
+    var expected=JSON.createObjectNode().put("revision",1).put("basisHash",hash(attempted.get("basis")));
+    expected.putArray("columns").add(0).add(1);
+    assertThat(vocabularyRefusal()).isEqualTo(expected);
+    // The answer was lost: the same command receives it again without another verification.
+    assertThat(refusedBy(attempted)).containsExactly("sigla","INCOMPATIBLE");
+    assertThat(calls(store,"get")-reads).isOne();
+    assertThat(calls(semantic,"codelistCsv")).isEqualTo(2);
+    // Another proposal is verified, and only its own columns are named.
+    var second=attempted.deepCopy().put("commandKey",UUID.randomUUID().toString());
+    ((com.fasterxml.jackson.databind.node.ArrayNode)second.at("/basis/plan/leaves")).set(0,proposal(0).at("/basis/plan/leaves/0"));
+    assertThat(refusedBy(second)).containsExactly("titolo","INSUFFICIENT_SUPPORT");
+    expected.put("basisHash",hash(second.get("basis"))).putArray("columns").add(1);
+    assertThat(vocabularyRefusal()).isEqualTo(expected);
+    when(semantic.assessCsv(eq(tenant),any(),any()))
+        .thenThrow(new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(60)));
+    var plain=proposal(0).put("commandKey",UUID.randomUUID().toString());
+    assertThat(csv.propose(()->user,scope,1,plain)).containsEntry("state","VERIFYING");
+    assertThat(vocabularyRefusal().isMissingNode()).isTrue();
+  }
+
+  @Tag("beforePin") @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"sigla","titolo"})
+  void aServiceNotReadyIsAWaitEvenAfterARefusal(String waiting) throws Exception {
+    var reasons=new HashMap<>(Map.of("sigla","INCOMPATIBLE","titolo","INCOMPATIBLE"));
+    reasons.put(waiting,null);
+    var attempted=twoVocabularies(true,reasons);
+    assertThatThrownBy(()->csv.propose(()->user,scope,1,attempted)).isInstanceOf(SourceApiFetchPort.Failure.class);
+    assertThat(vocabularyRefusal().isMissingNode()).isTrue();
+    reasons.put(waiting,"INCOMPATIBLE");
+    assertThat(refusedBy(attempted)).containsExactly("sigla","INCOMPATIBLE");
+    assertThat(vocabularyRefusal().get("columns")).isEqualTo(JSON.createArrayNode().add(0).add(1));
+  }
+
+  @Test @Tag("beforePin") void anInconclusiveAnswerIsNeverAnUnrecognizedColumn() throws Exception {
+    var attempted=twoVocabularies(true,Map.of("sigla","STALE","titolo","INCOMPATIBLE"));
+    assertThat(refusedBy(attempted)).containsExactly("sigla","CODELIST_ABSTENTION");
+    assertThat(vocabularyRefusal().get("columns")).isEqualTo(JSON.createArrayNode().add(1));
+    // It proves nothing about the column, so the same command verifies again.
+    assertThat(refusedBy(attempted)).containsExactly("sigla","CODELIST_ABSTENTION");
+    assertThat(calls(semantic,"codelistCsv")).isEqualTo(4);
+  }
+
   @Test @Tag("beforePin") void removingLastAbstainedColumnCommitsPlainPinAndResumesWithoutJointFlag() throws Exception {
     var attempted=jointProposal();
     var p=attempted.at("/basis/plan/leaves/1/codelist");

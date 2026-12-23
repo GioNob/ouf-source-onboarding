@@ -24,6 +24,9 @@ final class CodelistCsvV2 {
   private static String summaryContract(JsonNode value) {
     return third(value)?"ouf.codelist.summary.v3":"ouf.codelist.summary.v2";
   }
+  // Verdicts of Semantic on the values themselves. Any other reason says nothing about the column.
+  private static final Set<String> CONCLUSIVE=
+      Set.of("INCOMPATIBLE","AMBIGUOUS_SCHEME","INSUFFICIENT_SUPPORT","DIVERGENT_IRIS","LIMIT");
   private static final int MAX_ROWS=10000, MAX_DISTINCT=8192, MAX_EVIDENCE_BYTES=16*1024*1024;
 
   static ObjectNode selection(JsonNode args,boolean enabled) {
@@ -314,10 +317,7 @@ final class CodelistCsvV2 {
     require("ABSTAINED".equals(message.path("status").textValue()) && reason.matches("[A-Z][A-Z0-9_]{0,63}"),
         "CODELIST_ABSTENTION");
     // Never echo free text, unknown keys or the peer's copy of a field name.
-    String code=switch(reason) {
-      case "INCOMPATIBLE","AMBIGUOUS_SCHEME","INSUFFICIENT_SUPPORT","DIVERGENT_IRIS","LIMIT" -> reason;
-      default -> "CODELIST_ABSTENTION";
-    };
+    String code=CONCLUSIVE.contains(reason)?reason:"CODELIST_ABSTENTION";
     var safe=pending(proposal,code).summary.put("status","ABSTAINED");
     if (receipt!=null) for (String key:List.of("rows","distinct")) safe.set(key,receipt.required(key));
     if (third(proposal)) {
@@ -369,13 +369,18 @@ final class CodelistCsvV2 {
         && rule.at("/target/node").equals(leaf.at("/target/node")),"CODELIST_PIN");
   }
 
+  static boolean unrecognized(JsonNode summary) {
+    return "ABSTAINED".equals(summary.path("status").textValue()) && CONCLUSIVE.contains(summary.path("reason").asText());
+  }
+
+  /** One pass over every column with a vocabulary. The refusals leave together, in plan order. An unavailable
+   * service interrupts the pass instead: it is a wait, and a partial list would look complete. */
   static ArrayNode verify(ObjectNode basis,JsonNode pin,JsonNode columns,RowSemantic semantic,
                           Runnable authority,CodelistPractice.Readers readers) {
     require(CodelistProfiles.enabled(semantic,pin),"CODELIST_VERSION_UNSUPPORTED");
     var profile=CodelistProfiles.version(pin);
     CodelistProfiles.requireVersion(pin,profile);
     var source=basis.required("source");
-    var practice=UUID.fromString(pin.required("practiceRef").asText());
     require("CSV".equals(source.path("mode").textValue()) && hash(source).equals(pin.path("profileHash").textValue())
         && pin.required("catalog").equals(basis.get("catalog")) && pin.required("tenant").equals(basis.get("tenant"))
         && pin.required("sourceId").equals(source.get("sourceId")),"CODELIST_PIN");
@@ -388,78 +393,89 @@ final class CodelistCsvV2 {
       identity(item.get("codelist"));
     }
     var receipts=JSON.createArrayNode();
+    var refused=new ArrayList<ObjectNode>();
     for (var item:leaves.values()) if (item.has("codelist")) {
-      var leaf=(ObjectNode)item;
-      var p=leaf.required("codelist");
-      require(!leaf.has("valueMapRef") && !leaf.has("constructor")
-          && !leaf.has("nativeList") && !leaf.has("transformations") && "VALUE_MAP_V2".equals(leaf.path("reader").asText()),
-          "CODELIST_PIN");
-      target(leaf,p);
-      if (p.path("fields").size()>32) throw pending(p,"FIELD_LIMIT");
-      for (String name:inputs(p))
-        require(leaves.containsKey(name) && "INCLUDE".equals(leaves.get(name).path("action").asText()),"INPUT_DEPENDENCY");
-      var validity=p.get("validity");
-      var period=CodelistIndexV2.readPeriod(validity);
-      require(period!=null && (period.from()==null || !period.from().equals(period.until())),"CODELIST_DATE");
-      try { date(pin,validity,leaves,columns); }
-      catch (CodelistPractice.Abstention failure) { throw pending(p,failure.summary.get("reason").asText()); }
-      authority.run();
-      var key=CodelistEvidence.context(basis,practice,pin.required("version").intValue(),pin.required("generation"),p.get("field").asText());
-      key.put("contract",profile).put("basis","CSV_FILE");
-      key.set("observedDate",pin.required("observedDate"));
-      key.put("sourceCurrent",pin.has("sourceCurrent")?pin.get("sourceCurrent").booleanValue():validity.has("observedDate"));
-      var context=key.deepCopy().retain("tenant","sourceId","practiceRef","analysisId","revision","profileHash",
-          "pinVersion","catalogHash","generation","basis","sourceCurrent","observedDate");
-      context.put("evidenceRef","urn:ouf:csv:"+hash(JSON.createArrayNode().add(key).add(p)).substring(7));
-      var evidence=collect(context,p,columns,source.at("/observed/rowCount").longValue());
-      var request=JSON.createObjectNode().put("contract",profile);
-      request.putArray("extensions").add(profile);
-      for (String k:List.of("profileId","profileVersion")) request.set(k,source.required("unitProfileRef").required(k));
-      request.set("sourceId",source.get("sourceId"));
-      request.set("proposal",p);
-      if (readers!=null) {
-        request.set("practiceRef",context.get("practiceRef"));
-        request.set("analysisId",context.get("analysisId"));
-        request.put("batchId",readers.batch()).put("expectedRevision",readers.revision());
-        RowCsvReaderBinding.check(request,practice,readers.batch(),readers.analysis(),readers.revision());
-      }
-      var tenant=key.get("tenant").asText();
-      var digest=hash(evidence);
-      var checkpoint=semantic.checkpoint(key,p,false,pin.get("observedDate").asText());
-      require(checkpoint.offset()<=evidence.get("observations").size(),"CODELIST_PAGE");
-      checkpoint.advance(evidence,digest,checkpoint.offset(),"VERIFYING");
-      request.set("evidence",evidence);
-      if (canonical(request).getBytes(StandardCharsets.UTF_8).length>MAX_BYTES)
-        CodelistEvidence.transfer(tenant,request,evidence,digest,checkpoint,semantic,authority);
-      authority.run();
-      var reply=semantic.codelistCsv(tenant,request,authority);
-      authority.run();
-      try { response(p,evidence,reply); }
-      catch (CodelistPractice.Abstention refusal) {
-        checkpoint.advance(evidence,digest,checkpoint.offset(),"ABSTAINED");
-        throw refusal;
-      } catch (IllegalArgumentException invalid) {
-        if (!"CODELIST_COVERAGE".equals(invalid.getMessage())) throw invalid;
-        throw SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
-            "ROW_SEMANTIC_UNAVAILABLE",true);
-      }
-      var receipt=reply.required("receipt");
-      ObjectNode published=reply.required("published").deepCopy();
-      var rule=published.required("rule");
-      admitted(pin,rule,semantic,authority);
-      var map=descriptor(rule);
-      published.set("evidenceRef",receipt.required("evidenceRef"));
-      leaf.set("dependsOn",rule.required("dependsOn"));
-      leaf.set("codelist",published);
-      leaf.set("valueMapRef",map.get("valueMapRef"));
-      binding(leaf,map,basis.at("/catalog/publicationSetId"));
-      var old=known.putIfAbsent(map.get("valueMapRef").asText(),map);
-      if (old==null) maps.add(map);
-      else require(old.equals(map),"CODELIST_PIN");
-      checkpoint.advance(evidence,digest,checkpoint.offset(),"VERIFIED");
-      receipts.add(receipt);
+      try { receipts.add(column((ObjectNode)item,basis,pin,columns,semantic,authority,readers,leaves,maps,known)); }
+      catch (CodelistPractice.Abstention refusal) { refused.add(refusal.summary); }
     }
+    if (!refused.isEmpty()) throw new CodelistPractice.Abstention(refused);
     require(!receipts.isEmpty(),"CODELIST_PIN");
     return receipts;
+  }
+
+  private static JsonNode column(ObjectNode leaf,ObjectNode basis,JsonNode pin,JsonNode columns,RowSemantic semantic,
+                                 Runnable authority,CodelistPractice.Readers readers,Map<String,JsonNode> leaves,
+                                 ArrayNode maps,Map<String,JsonNode> known) {
+    var profile=CodelistProfiles.version(pin);
+    var source=basis.required("source");
+    var practice=UUID.fromString(pin.required("practiceRef").asText());
+    var p=leaf.required("codelist");
+    require(!leaf.has("valueMapRef") && !leaf.has("constructor")
+        && !leaf.has("nativeList") && !leaf.has("transformations") && "VALUE_MAP_V2".equals(leaf.path("reader").asText()),
+        "CODELIST_PIN");
+    target(leaf,p);
+    if (p.path("fields").size()>32) throw pending(p,"FIELD_LIMIT");
+    for (String name:inputs(p))
+      require(leaves.containsKey(name) && "INCLUDE".equals(leaves.get(name).path("action").asText()),"INPUT_DEPENDENCY");
+    var validity=p.get("validity");
+    var period=CodelistIndexV2.readPeriod(validity);
+    require(period!=null && (period.from()==null || !period.from().equals(period.until())),"CODELIST_DATE");
+    try { date(pin,validity,leaves,columns); }
+    catch (CodelistPractice.Abstention failure) { throw pending(p,failure.summary.get("reason").asText()); }
+    authority.run();
+    var key=CodelistEvidence.context(basis,practice,pin.required("version").intValue(),pin.required("generation"),p.get("field").asText());
+    key.put("contract",profile).put("basis","CSV_FILE");
+    key.set("observedDate",pin.required("observedDate"));
+    key.put("sourceCurrent",pin.has("sourceCurrent")?pin.get("sourceCurrent").booleanValue():validity.has("observedDate"));
+    var context=key.deepCopy().retain("tenant","sourceId","practiceRef","analysisId","revision","profileHash",
+        "pinVersion","catalogHash","generation","basis","sourceCurrent","observedDate");
+    context.put("evidenceRef","urn:ouf:csv:"+hash(JSON.createArrayNode().add(key).add(p)).substring(7));
+    var evidence=collect(context,p,columns,source.at("/observed/rowCount").longValue());
+    var request=JSON.createObjectNode().put("contract",profile);
+    request.putArray("extensions").add(profile);
+    for (String k:List.of("profileId","profileVersion")) request.set(k,source.required("unitProfileRef").required(k));
+    request.set("sourceId",source.get("sourceId"));
+    request.set("proposal",p);
+    if (readers!=null) {
+      request.set("practiceRef",context.get("practiceRef"));
+      request.set("analysisId",context.get("analysisId"));
+      request.put("batchId",readers.batch()).put("expectedRevision",readers.revision());
+      RowCsvReaderBinding.check(request,practice,readers.batch(),readers.analysis(),readers.revision());
+    }
+    var tenant=key.get("tenant").asText();
+    var digest=hash(evidence);
+    var checkpoint=semantic.checkpoint(key,p,false,pin.get("observedDate").asText());
+    require(checkpoint.offset()<=evidence.get("observations").size(),"CODELIST_PAGE");
+    checkpoint.advance(evidence,digest,checkpoint.offset(),"VERIFYING");
+    request.set("evidence",evidence);
+    if (canonical(request).getBytes(StandardCharsets.UTF_8).length>MAX_BYTES)
+      CodelistEvidence.transfer(tenant,request,evidence,digest,checkpoint,semantic,authority);
+    authority.run();
+    var reply=semantic.codelistCsv(tenant,request,authority);
+    authority.run();
+    try { response(p,evidence,reply); }
+    catch (CodelistPractice.Abstention refusal) {
+      checkpoint.advance(evidence,digest,checkpoint.offset(),"ABSTAINED");
+      throw refusal;
+    } catch (IllegalArgumentException invalid) {
+      if (!"CODELIST_COVERAGE".equals(invalid.getMessage())) throw invalid;
+      throw SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+          "ROW_SEMANTIC_UNAVAILABLE",true);
+    }
+    var receipt=reply.required("receipt");
+    ObjectNode published=reply.required("published").deepCopy();
+    var rule=published.required("rule");
+    admitted(pin,rule,semantic,authority);
+    var map=descriptor(rule);
+    published.set("evidenceRef",receipt.required("evidenceRef"));
+    leaf.set("dependsOn",rule.required("dependsOn"));
+    leaf.set("codelist",published);
+    leaf.set("valueMapRef",map.get("valueMapRef"));
+    binding(leaf,map,basis.at("/catalog/publicationSetId"));
+    var old=known.putIfAbsent(map.get("valueMapRef").asText(),map);
+    if (old==null) maps.add(map);
+    else require(old.equals(map),"CODELIST_PIN");
+    checkpoint.advance(evidence,digest,checkpoint.offset(),"VERIFIED");
+    return receipt;
   }
 }

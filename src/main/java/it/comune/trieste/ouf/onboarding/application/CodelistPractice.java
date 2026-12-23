@@ -8,8 +8,20 @@ import java.util.*;
 /** The proposal is replaced before validating or hashing the executable basis. */
 final class CodelistPractice {
   static final class Abstention extends IllegalArgumentException {
+    /** The first column in plan order, the only one the closed exchange carries. */
     final ObjectNode summary;
-    Abstention(ObjectNode summary) { super("CODELIST_ABSTAIN"); this.summary=summary; }
+    final List<ObjectNode> all;
+    Abstention(ObjectNode summary) { this(List.of(summary)); }
+    Abstention(List<ObjectNode> all) {
+      super("CODELIST_ABSTAIN");
+      this.all=List.copyOf(all);
+      summary=this.all.getFirst();
+    }
+    Set<String> fields() {
+      var fields=new HashSet<String>();
+      for (var item:all) if (item.path("field").isTextual()) fields.add(item.get("field").textValue());
+      return fields;
+    }
   }
 
   static final String PROFILE="ouf.codelist.v1";
