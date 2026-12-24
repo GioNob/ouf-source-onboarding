@@ -148,6 +148,10 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
     } catch(IllegalArgumentException | IllegalStateException | JwtException unverified) {
       // Token, TLS or an unusable reply. It says nothing about the content of the request.
+      // Only our own codes are written: another message could repeat a token or a header.
+      String code=String.valueOf(unverified.getMessage());
+      LOG.warn("ROW_CALL_UNVERIFIED to={} operation={} cause={} code={}",to,op,unverified.getClass().getSimpleName(),
+          code.matches("[A-Z][A-Z0-9_]{2,60}")?code:"-");
       throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null);
     }
   }
