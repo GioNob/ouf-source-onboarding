@@ -520,6 +520,8 @@ public class RowCsvPractice {
     require("PROFILED".equals(file.get("status")) && "CSV".equals(profile.get("format")),"ROW_UNIT");
     String staging=(String)file.get("staging_ref"),sourceId="csv-"+UUID.randomUUID();
     var metadata=ManagedReviewSnapshot.object(profile.get("metadata"));
+    // Before the file: the one of a finished practice may be gone, and the answer must stay the same.
+    files.scopedAsset(file,"table:0",sourceId,p);
     var bytes=storage.getObject().get(staging);
     var headers=JSON.createArrayNode();
     for (var field:ManagedReviewSnapshot.list(profile.get("inferred_schema")))

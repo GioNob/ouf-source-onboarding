@@ -53,7 +53,8 @@
               "HEAD",
               "MAPPING_READ",
               "DISTINCT",
-              "DECISION"
+              "DECISION",
+              "CUSTODY"
             ]
           },
           "url": {
@@ -157,7 +158,8 @@
                   "CHECK",
                   "INSTALLED",
                   "HEAD",
-                  "DISTINCT"
+                  "DISTINCT",
+                  "CUSTODY"
                 ]
               }
             },
@@ -459,6 +461,25 @@
                 },
                 "url": {
                   "pattern": "/api/internal/v1/udp/lot-head/AUTHORIZATION$"
+                }
+              }
+            },
+            {
+              "properties": {
+                "operation": {
+                  "const": "CUSTODY"
+                },
+                "recipient": {
+                  "const": "UDP"
+                },
+                "producer": {
+                  "const": "ONBOARDING"
+                },
+                "scope": {
+                  "const": "ouf.udp.original-custody.read"
+                },
+                "url": {
+                  "pattern": "/api/internal/v1/lake/original-custody$"
                 }
               }
             }

@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.application;
 import io.minio.GetObjectArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
+import io.minio.RemoveObjectArgs;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.io.IOException;
 import java.io.InputStream;
@@ -62,6 +63,12 @@ public class MinioManagedFileStagingStore implements ManagedFileStagingStore {
       return result;
     } catch(DomainFailure e){throw e;}
       catch(Exception e){throw new DomainFailure(HttpStatus.BAD_GATEWAY,"ONB_STAGING_READ_FAILED","Managed file staging read failed");}
+  }
+
+  @Override public void delete(String ref){
+    String id=objectId(ref);
+    try{minio.removeObject(RemoveObjectArgs.builder().bucket(bucket).object("managed-files/"+id).build());}
+    catch(Exception e){throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_STAGING_DELETE_FAILED","Managed file staging delete failed");}
   }
 
   static String objectId(String ref){

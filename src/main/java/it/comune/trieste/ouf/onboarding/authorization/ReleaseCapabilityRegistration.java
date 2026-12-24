@@ -26,6 +26,7 @@ public class ReleaseCapabilityRegistration implements ApplicationRunner {
             "catalogue/semantic-table-discovery-capabilities.json",
             "catalogue/source-api-capabilities.json");
     static final String CODELIST_DOUBTS = "catalogue/codelist-doubts-capabilities.json";
+    static final String ORIGINAL_CUSTODY = "catalogue/original-custody-capabilities.json";
     private final CapabilityRevisionRegistry registry;
     private final ObjectMapper json;
     @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.enabled:false}")
@@ -34,6 +35,8 @@ public class ReleaseCapabilityRegistration implements ApplicationRunner {
     private boolean v2;
     @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.codelist-doubts.enabled:false}")
     private boolean codelistDoubts;
+    @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.csv-staging-cleanup-enabled:false}")
+    private boolean stagingCleanup;
 
     public ReleaseCapabilityRegistration(CapabilityRevisionRegistry registry, ObjectMapper json) {
         this.registry = registry;
@@ -48,6 +51,7 @@ public class ReleaseCapabilityRegistration implements ApplicationRunner {
         if (rowModel) catalogues.add("catalogue/row-model-capabilities.json");
         if (rowModel && v2) catalogues.add("catalogue/row-model-v2-capabilities.json");
         if (codelistDoubts) catalogues.add(CODELIST_DOUBTS);
+        if (stagingCleanup) catalogues.add(ORIGINAL_CUSTODY);
         for (String catalogue : catalogues) {
             try (var input = new ClassPathResource(catalogue).getInputStream()) {
                 JsonNode entries = json.reader().withFeatures(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,

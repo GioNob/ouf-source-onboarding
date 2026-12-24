@@ -1,0 +1,143 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.nimbusds.jose.*;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jwt.*;
+import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.time.Instant;
+import java.util.*;
+import java.util.function.Consumer;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.ssl.*;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.*;
+
+/** The optional question to UDP about an original, beside the fourteen routes of the loads. */
+class RowCustodyRouteTest {
+  private static final String TENANT="ente-esempio";
+  @TempDir Path dir;
+  private final AuthorizationPolicyRegistry policies=mock(AuthorizationPolicyRegistry.class);
+  private final RowCsvPractice practice=mock(RowCsvPractice.class);
+  private KeyPair keys;
+
+  @BeforeEach void identity() throws Exception {
+    keys=KeyPairGenerator.getInstance("RSA").generateKeyPair();
+    Files.write(dir.resolve("issuer"),Base64.getEncoder().encode(keys.getPublic().getEncoded()));
+  }
+
+  private RowControlGateway gateway(Consumer<ArrayNode> change) throws Exception {
+    var profile=parse(Files.readAllBytes(Path.of("contracts/row-control-routes.example.json")));
+    var routes=(ArrayNode)profile.get("routes");
+    change.accept(routes);
+    for(var item:routes) {
+      var route=(com.fasterxml.jackson.databind.node.ObjectNode)item;
+      var claims=new JWTClaimsSet.Builder().issuer("https://issuer.invalid").audience("test").expirationTime(Date.from(Instant.now().plusSeconds(300)))
+          .issueTime(new Date()).subject("service").jwtID(UUID.randomUUID().toString())
+          .claim("acr","1").claim("ouf_actor_type","SERVICE").claim("tenant_id",TENANT).claim("scope",route.get("scope").asText())
+          .claim("azp",route.get("clientId").asText()).build();
+      var token=new SignedJWT(new JWSHeader(JWSAlgorithm.RS256),claims);
+      token.sign(new RSASSASigner(keys.getPrivate()));
+      var name=route.get("tokenFile").asText();
+      route.put("tokenFile",Files.writeString(dir.resolve(name.substring(name.lastIndexOf('/')+1)),token.serialize()).toString());
+    }
+    var ssl=mock(SslBundles.class);
+    for(String name:List.of("onboarding-mtls","authorization-mtls")) {
+      var tls=mock(SslBundle.class,RETURNS_DEEP_STUBS);
+      when(ssl.getBundle(name)).thenReturn(tls);
+      var store=tls.getStores().getKeyStore();
+      when(store.aliases()).thenAnswer(call->Collections.enumeration(List.of(name)));
+      when(store.isKeyEntry(name)).thenReturn(true);
+      var certificate=mock(java.security.cert.X509Certificate.class,RETURNS_DEEP_STUBS);
+      when(certificate.getPublicKey().getEncoded()).thenReturn(name.getBytes(StandardCharsets.UTF_8));
+      when(certificate.getEncoded()).thenReturn(name.getBytes(StandardCharsets.UTF_8));
+      when(store.getCertificate(name)).thenReturn(certificate);
+      when(tls.createSslContext()).thenReturn(javax.net.ssl.SSLContext.getDefault());
+    }
+    var db=mock(JdbcClient.class,RETURNS_DEEP_STUBS);
+    var query=mock(JdbcClient.StatementSpec.class,RETURNS_DEEP_STUBS);
+    when(db.sql(anyString())).thenReturn(query);
+    when(query.param(anyString(),any())).thenReturn(query);
+    when(query.query(Boolean.class).single()).thenReturn(true);
+    when(query.query(String.class).single()).thenReturn("policy");
+    var out=new RowControlGateway(db,ssl,"https://issuer.invalid","test",dir.resolve("issuer").toString(),"udp",
+        Files.writeString(dir.resolve("routes"),canonical(profile)).toString());
+    var tx=mock(TransactionTemplate.class);
+    when(tx.execute(any())).thenAnswer(call->call.<TransactionCallback<?>>getArgument(0).doInTransaction(null));
+    Map.of("transactions",provider(tx),"policies",provider(policies),"practices",provider(practice))
+        .forEach((name,value)->ReflectionTestUtils.setField(out,name,value));
+    return out;
+  }
+
+  @SuppressWarnings("unchecked") private static <T> ObjectProvider<T> provider(T value) {
+    var out=(ObjectProvider<T>)mock(ObjectProvider.class);
+    when(out.getObject()).thenReturn(value);
+    when(out.getIfAvailable()).thenReturn(value);
+    return out;
+  }
+
+  private static void remove(ArrayNode routes,String operation) {
+    for(int n=routes.size()-1;n>=0;n--) if(operation.equals(routes.get(n).get("operation").asText())) {
+      routes.remove(n);
+      return;
+    }
+  }
+
+  @Test void itIsOptionalAndDoesNotChangeTheBindingOfTheLoads() throws Exception {
+    var without=gateway(routes->remove(routes,"CUSTODY")).rehearsalProfile(TENANT,"csv-1");
+    var with=gateway(routes->{}).rehearsalProfile(TENANT,"csv-1");
+    assertThat(with.binding()).isEqualTo(without.binding());
+    // It never stands in for one of the fourteen.
+    assertThatThrownBy(()->gateway(routes->remove(routes,"HEAD"))).hasMessageContaining("14 rotte");
+  }
+
+  @Test void itGoesOnlyFromOnboardingToUdpOnItsOwnPath() {
+    var url=java.net.URI.create("https://gateway.invalid/api/internal/v1/lake/original-custody");
+    String scope="ouf.udp.original-custody.read";
+    RowControlGateway.validate(new RowControlGateway.Key(TENANT,"$CSV","ONBOARDING","UDP","CUSTODY"),url,null,scope);
+    for(var key:List.of(new RowControlGateway.Key(TENANT,"$CSV","AUTHORIZATION","UDP","CUSTODY"),
+        new RowControlGateway.Key(TENANT,"$CSV","ONBOARDING","INGESTION_RUNTIME","CUSTODY")))
+      assertThatThrownBy(()->RowControlGateway.validate(key,url,null,scope)).isInstanceOf(IllegalArgumentException.class);
+    var key=new RowControlGateway.Key(TENANT,"$CSV","ONBOARDING","UDP","CUSTODY");
+    assertThatThrownBy(()->RowControlGateway.validate(key,java.net.URI.create(url.toString().replace("/lake/","/udp/lake/")),null,scope))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(()->gateway(routes->((com.fasterxml.jackson.databind.node.ObjectNode)routes.get(routes.size()-1))
+        .put("sourceId","api-1"))).isInstanceOf(IllegalArgumentException.class);
+  }
+
+  /** The practice may be finished or revoked: the question needs its own permission, not a load that is still approved. */
+  @Test void itNeedsAnOrdinaryPermissionAndNoLoad() throws Exception {
+    var gateway=gateway(routes->{});
+    // The host does not exist: the request passed every check and was sent.
+    assertThatThrownBy(()->ask(gateway)).isInstanceOfSatisfying(SourceApiFetchPort.Failure.class,
+        f->assertThat(f.code()).isEqualTo("SOURCE_UNAVAILABLE"));
+    verify(policies).requireUdpRead(argThat(actor->actor.scopes().equals(Set.of("ouf.udp.original-custody.read"))),
+        eq("csv-1"),eq("ouf.udp.original-custody.read"));
+    verify(policies,never()).requireExecution(any(),any(),any());
+    verifyNoInteractions(practice);
+    doThrow(new SecurityException()).when(policies).requireUdpRead(any(),any(),any());
+    assertThatThrownBy(()->ask(gateway)).isInstanceOfSatisfying(SourceApiFetchPort.Failure.class,
+        f->assertThat(f.code()).isEqualTo("SOURCE_ADMISSION_DENIED"));
+  }
+
+  @Test void withoutItsRouteTheQuestionIsRefusedHere() throws Exception {
+    var gateway=gateway(routes->remove(routes,"CUSTODY"));
+    assertThatThrownBy(()->ask(gateway)).isInstanceOf(SecurityException.class);
+  }
+
+  private static Object ask(RowControlGateway gateway) {
+    return gateway.csvCall(TENANT,"csv-1","ONBOARDING","UDP","CUSTODY",JSON.createObjectNode().put("sourceId","csv-1"),()->true);
+  }
+}

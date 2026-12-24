@@ -66,6 +66,22 @@ class PermissionConstraintCatalogueTest {
         }
     }
 
+    @Test void theQuestionAboutAnOriginalExistsOnlyWithTheCleanupThatAsksIt() throws Exception {
+        var registry = org.mockito.Mockito.mock(CapabilityRevisionRegistry.class);
+        var release = new ReleaseCapabilityRegistration(registry, json);
+        String id = "ouf.udp.original-custody.read";
+        java.util.function.LongSupplier registered = () -> org.mockito.Mockito.mockingDetails(registry).getInvocations().stream()
+                .filter(call -> id.equals(((CapabilityDescriptor) call.getArgument(1)).capabilityId())).count();
+        release.run(null);
+        assertThat(registered.getAsLong()).isZero();
+        org.springframework.test.util.ReflectionTestUtils.setField(release, "stagingCleanup", true);
+        release.run(null);
+        assertThat(registered.getAsLong()).isOne();
+        try (var input = new ClassPathResource(PermissionConstraintCatalogue.RESOURCE).getInputStream()) {
+            assertThat(PermissionConstraintCatalogue.read(json, input).get(id)).containsExactlyInAnyOrder("module", "sourceRef");
+        }
+    }
+
     @Test void everyReleasedSemanticAndOnboardingCapabilityHasAnExplicitDeclaration() throws Exception {
         for (String file : ReleaseCapabilityRegistration.CATALOGUES) {
             try (var input = new ClassPathResource(file).getInputStream()) {
