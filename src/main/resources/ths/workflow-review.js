@@ -881,7 +881,7 @@
       reader==='INTEGER_V1' ? 'Lettura come numero intero.' :
       reader==='DATE_ISO_V1' ? 'Lettura come data di calendario.' :
       Object.hasOwn(dateForms,reader) ? 'Lettura come data scritta '+dateForms[reader]+'.' : 'Lettura come testo.';
-    element('span',how,parent).className='state';
+    element('span',how+unreadableCells(proof,reader),parent).className='state';
     if (doubtfulDates(proof,reader)) element('span',dateQuestion,parent).className='warnings';
     for (const line of comparisonLines(option)) element('span',line,parent);
   }
@@ -1020,7 +1020,7 @@
       else if (!options.length) element('p','Non ho trovato un significato verificato per questa colonna.',group);
       const proof=readerProof(card,ordinal), partial=key?[]:partialDates(proof);
       if (partial.length) element('p',partial.map(line=>line+'. ').join('')+
-        'Per leggere la colonna come data, ogni valore deve essere una data valida e nello stesso formato.',group);
+        dateRule(card.readerProofs.partialRule,proof),group);
       function radio(parent,name,id,text,select,option) {
         const label=element('label','',parent);
         const input=element('input','',label);
@@ -1375,7 +1375,10 @@
     return column?.ordinal===index ? column : null;
   }
   const countedDates=proof=>proof ? Object.keys(dateForms).filter(reader=>Object.hasOwn(proof,reader)) : [];
-  const completeDate=proof=>proof?.nonNullCount ? countedDates(proof).find(reader=>!proof[reader].invalidCount) : undefined;
+  // The owner decides whether a few unreadable cells leave the reader in place: the page only reads its answer.
+  const applies=(proof,reader)=>proof?.nonNullCount>0 && Object.hasOwn(proof,reader) &&
+    (!proof[reader].invalidCount || proof.partial===true && proof[reader].validCount>0);
+  const completeDate=proof=>countedDates(proof).find(reader=>applies(proof,reader));
   const doubtfulDates=(proof,reader)=>completeDate(proof)===reader && proof?.[reader]?.ambiguousCount>0;
   function partialDates(proof) {
     if (completeDate(proof)) return [];
@@ -1384,6 +1387,25 @@
       return validCount+(validCount===1?' valore su ':' valori su ')+proof.nonNullCount+
         (validCount===1?' è una data ':' sono date ')+dateForms[reader]+', '+invalidCount+' no';
     });
+  }
+
+  // Unreadable cells and cells already empty in the file are two different numbers.
+  function unreadableCells(proof,reader) {
+    if (proof?.partial!==true || !applies(proof,reader)) return '';
+    const {validCount,invalidCount}=proof[reader], empty=proof.nullCount+proof.blankCount;
+    return ' '+validCount+' valori su '+proof.nonNullCount+' sono leggibili. '+
+      (invalidCount===1?'1 non lo è: resterà vuoto':invalidCount+' non lo sono: resteranno vuoti')+
+      ' nel dato, l’originale resta conservato.'+
+      (!empty?'':empty===1?' Un’altra cella è già vuota nel file.':' Altre '+empty+' celle sono già vuote nel file.');
+  }
+  function dateRule(rule,proof) {
+    if (!rule || rule.minReadablePerMille===1000)
+      return 'Per leggere la colonna come data, ogni valore deve essere una data valida e nello stesso formato.';
+    return 'Per leggere la colonna come data, i valori devono essere date valide nello stesso formato: tutti, oppure almeno il '+
+      String(rule.minReadablePerMille/10).replace('.',',')+'% quando sono almeno '+rule.minValues+
+      ' e quelli che restano sono illeggibili, non scritti in un altro formato.'+
+      (countedDates(proof).some(reader=>proof[reader].ambiguousCount>0)?
+        ' Qui inoltre nessun giorno supera 12: con celle illeggibili l’ordine fra giorno e mese non è certo.':'');
   }
 
   function readerCoverage(card,leaf,parent) {
@@ -1399,8 +1421,10 @@
       messages.push('La chiave conserva il testo originale');
     else if (integer.overLimitCount) messages.push('Interi oltre 256 cifre '+integer.overLimitCount);
     else if (integer.leadingZeroCount) messages.push('Valori che perderebbero gli zeri iniziali '+integer.leadingZeroCount);
-    else if (!integer.invalidCount || date) {
-      messages.push((date?'Date '+(date==='DATE_ISO_V1'?'ISO':dateForms[date])+' valide ':'Interi validi ')+n+' su '+n);
+    else if (applies(column,'INTEGER_V1') || date) {
+      const {validCount,invalidCount}=column[date || 'INTEGER_V1'];
+      messages.push((date?'Date '+(date==='DATE_ISO_V1'?'ISO':dateForms[date])+' valide ':'Interi validi ')+validCount+' su '+n);
+      if (invalidCount) messages.push('Celle illeggibili '+invalidCount+(typed?': resteranno vuote nel dato, l’originale resta conservato':''));
       if (integer.outsideIntCount) messages.push(integer.outsideIntCount+' oltre i limiti a 32 bit');
       if (typed) {
         const range=model.evidence.find(e=>e.id==='reader-'+index)?.ref;

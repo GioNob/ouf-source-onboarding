@@ -50,7 +50,18 @@ public class RowCsvPractice {
   @Value("${ouf.onboarding.row-model.csv-local-key-enabled:false}") private boolean localKey;
   @Value("${ouf.onboarding.row-model.csv-reader-proofs-v1:false}") private boolean readerProofs;
 
+  @Value("${ouf.onboarding.row-model.csv-partial-min-readable-per-mille:990}") private int partialPerMille;
+  @Value("${ouf.onboarding.row-model.csv-partial-min-values:100}") private int partialValues;
+
   boolean typedEnabled() { return readerProofs; }
+
+  /** The current threshold serves only the openings: every practice keeps its own. */
+  private RowCsvReaderProofs.PartialRule openingRule(String contract) {
+    if (!RowCsvReaderProofs.contract(contract).partial()) return null;
+    if (!RowCsvReaderProofs.PartialRule.allowed(partialPerMille,partialValues))
+      throw SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"ROW_COMPATIBILITY",false);
+    return new RowCsvReaderProofs.PartialRule(partialPerMille,partialValues);
+  }
 
   public static boolean readerError(String code) {
     return code!=null && RowCsvReaderProofs.ERRORS.contains(code);
@@ -409,6 +420,7 @@ public class RowCsvPractice {
     String contract=args.path("readerProofsContract").textValue();
     if (typed) require(typedEnabled() && contract!=null && RowCsvReaderProofs.contracts().contains(contract),
         RowCsvReaderProofs.DISABLED);
+    var rule=typed?openingRule(contract):null;
     if (typed) {
       require(width==8 && args.hasNonNull("analysisId"),RowCsvReaderProofs.BINDING);
       RowCsvReaderBinding.revision(args);
@@ -437,7 +449,7 @@ public class RowCsvPractice {
       headers.add((String)ManagedReviewSnapshot.object(field).get("name"));
     require(bytes.length<=maxBytes,"CSV_COUNTS");
     var delimiter=Objects.toString(metadata.get("delimiter"),"");
-    var proofs=typed?RowCsv.prove(sourceId,args.get("unitProfileRef"),schema,delimiter,bytes,contract):null;
+    var proofs=typed?RowCsv.prove(sourceId,args.get("unitProfileRef"),schema,delimiter,bytes,contract,rule):null;
     var source=typed?proofs.source():RowCsv.source(sourceId,args.get("unitProfileRef"),schema,delimiter,bytes);
     if (typed) proofs.envelope();
     if (selection!=null && selection.has("confirmedDateField"))
@@ -2066,7 +2078,8 @@ public class RowCsvPractice {
         .param("r",h.receipt()).query(String.class).single();
     var approval=new RowCsvCompiler.Approval(h.id(),challenge,decision,configuration(h,terms),version,
         h.model(),document(manifest),terms,h.pin().required("generation").asText(),h.staging(),Instant.now(),environment,policy,
-        h.pin().at("/typedColumns/proofHash").textValue(),links);
+        h.pin().at("/typedColumns/proofHash").textValue(),
+        h.proofs()==null?null:h.proofs().rule(),links);
     var raw=storage.getObject().get(h.staging());
     if(environment.isBlank()) throw SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"ROW_COMPATIBILITY",false);
     try {

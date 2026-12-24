@@ -11,7 +11,7 @@ import java.util.regex.Pattern;
 
 /** Only the redacted projection crosses the owner boundary. */
 record RowCsvReaderProofs(ObjectNode source,ObjectNode full,ObjectNode transport) {
-  static final String V1="ouf.csv-reader-proofs.v1", V2="ouf.csv-reader-proofs.v2";
+  static final String V1="ouf.csv-reader-proofs.v1", V2="ouf.csv-reader-proofs.v2", V3="ouf.csv-reader-proofs.v3";
   /** Names the protocol of the readiness probe, whatever the version of the proof. */
   static final String READY_PROFILE=V1;
   private static final String XSD="http://www.w3.org/2001/XMLSchema#", AMBIGUOUS="ambiguousCount";
@@ -39,14 +39,35 @@ record RowCsvReaderProofs(ObjectNode source,ObjectNode full,ObjectNode transport
       this.counters=counters;
     }
 
-    LocalDate date(String s) {
+    private java.util.regex.Matcher shaped(String s) {
       if (s.length()!=10) return null;
       var m=form.matcher(s);
-      if (!m.matches()) return null;
+      return m.matches()?m:null;
+    }
+
+    /** A day of the calendar, including those of year 0, which is a leap year. */
+    private static LocalDate day(java.util.regex.Matcher m) {
       try {
-        var date=LocalDate.of(Integer.parseInt(m.group("y")),Integer.parseInt(m.group("m")),Integer.parseInt(m.group("d")));
-        return date.getYear()>0?date:null;
+        return LocalDate.of(Integer.parseInt(m.group("y")),Integer.parseInt(m.group("m")),Integer.parseInt(m.group("d")));
       } catch (DateTimeException invalid) { return null; }
+    }
+
+    LocalDate date(String s) {
+      var m=shaped(s);
+      var day=m==null?null:day(m);
+      return day!=null && day.getYear()>0?day:null;
+    }
+
+    /**
+     * A cell with digits that this reader refuses although a person could understand it: emptying it would lose data.
+     * In the form of the reader only a real day of year 0 is understandable. Every other cell of that form is unreadable.
+     */
+    boolean otherFormat(String s) {
+      if (form==null) return !NUMBER.matcher(s).matches();
+      var m=shaped(s);
+      if (m==null) return true;
+      var day=day(m);
+      return day!=null && day.getYear()==0;
     }
 
     boolean dates() { return form!=null; }
@@ -58,10 +79,47 @@ record RowCsvReaderProofs(ObjectNode source,ObjectNode full,ObjectNode transport
   }
 
   /** A saved proof must stay reproducible: a published contract never changes its readers or its limit. */
-  record Contract(String id,int fullBytes,List<Reader> readers) {}
+  record Contract(String id,int fullBytes,List<Reader> readers,boolean partial) {}
   private static final Map<String,Contract> CONTRACTS=Map.of(
-      V1,new Contract(V1,512*1024,List.of(Reader.INTEGER_V1,Reader.DATE_ISO_V1)),
-      V2,new Contract(V2,1024*1024,List.of(Reader.values())));
+      V1,new Contract(V1,512*1024,List.of(Reader.INTEGER_V1,Reader.DATE_ISO_V1),false),
+      V2,new Contract(V2,1024*1024,List.of(Reader.values()),false),
+      V3,new Contract(V3,1024*1024,List.of(Reader.values()),true));
+
+  /** How many unreadable cells a column may have. Each practice keeps the rule of its opening. */
+  record PartialRule(int minReadablePerMille,int minValues) {
+    static boolean allowed(int minReadablePerMille,int minValues) {
+      return minReadablePerMille>=900 && minReadablePerMille<=1000 && minValues>=1 && minValues<=10000;
+    }
+
+    PartialRule { require(allowed(minReadablePerMille,minValues),INVALID); }
+
+    /** The rule of a proof, or null when its contract has none. */
+    static PartialRule of(JsonNode proofs) {
+      var rule=proofs.get("partialRule");
+      if (rule==null) return null;
+      require(rule.isObject() && rule.size()==2,INVALID);
+      return new PartialRule(count(rule,"minReadablePerMille",1000),count(rule,"minValues",10000));
+    }
+
+    ObjectNode json() {
+      return JSON.createObjectNode().put("minReadablePerMille",minReadablePerMille).put("minValues",minValues);
+    }
+
+    /** The only reader that the counts let apply despite some unreadable cells. The cells may still deny it. */
+    private Reader candidate(Contract contract,JsonNode column) {
+      Reader only=null;
+      for (var reader:contract.readers()) if (column.path(reader.name()).path("validCount").asInt()>0) {
+        if (only!=null) return null;
+        only=reader;
+      }
+      if (only==null) return null;
+      var proof=column.path(only.name());
+      int n=column.path("nonNullCount").asInt();
+      for (String counter:List.of(AMBIGUOUS,"leadingZeroCount","overLimitCount")) if (proof.path(counter).asInt()>0) return null;
+      return n>=minValues && proof.path("invalidCount").asInt()>0
+          && proof.path("validCount").asInt()*1000L>=n*(long)minReadablePerMille?only:null;
+    }
+  }
 
   static Set<String> contracts() { return CONTRACTS.keySet(); }
 
@@ -90,8 +148,12 @@ record RowCsvReaderProofs(ObjectNode source,ObjectNode full,ObjectNode transport
     private int empty,blank,present,numbers,zero,outside,over;
     private BigInteger low,high;
     private final Map<Reader,Dates> dates=new EnumMap<>(Reader.class);
+    private final Contract contract;
+    // The readers that met a cell in another format.
+    private final Set<Reader> denied=EnumSet.noneOf(Reader.class);
 
     Column(Contract contract) {
+      this.contract=contract;
       for (var reader:contract.readers()) if (reader.dates()) dates.put(reader,new Dates());
     }
 
@@ -100,6 +162,8 @@ record RowCsvReaderProofs(ObjectNode source,ObjectNode full,ObjectNode transport
       String value=CellWhitespace.trim(raw);
       if (value.isEmpty()) { blank++; return; }
       present++;
+      if (contract.partial() && value.chars().anyMatch(c->c>='0' && c<='9'))
+        for (var reader:contract.readers()) if (!denied.contains(reader) && reader.otherFormat(value)) denied.add(reader);
       if (NUMBER.matcher(value).matches()) {
         numbers++;
         int start=value.startsWith("+") || value.startsWith("-") ? 1:0;
@@ -120,7 +184,9 @@ record RowCsvReaderProofs(ObjectNode source,ObjectNode full,ObjectNode transport
       }
     }
 
-    ObjectNode result(int ordinal) {
+    ObjectNode result(int ordinal) { return result(ordinal,null); }
+
+    ObjectNode result(int ordinal,PartialRule rule) {
       var c=JSON.createObjectNode().put("ordinal",ordinal).put("nullCount",empty)
           .put("blankCount",blank).put("nonNullCount",present);
       c.putObject(Reader.INTEGER_V1.name()).put("validCount",numbers).put("invalidCount",present-numbers)
@@ -131,17 +197,23 @@ record RowCsvReaderProofs(ObjectNode source,ObjectNode full,ObjectNode transport
             .put("min",d.first==null?null:d.first.toString()).put("max",d.last==null?null:d.last.toString());
         if (reader.counters.contains(AMBIGUOUS)) proof.put(AMBIGUOUS,d.certain?0:d.ambiguous);
       });
+      if (contract.partial()) {
+        var reader=rule.candidate(contract,c);
+        c.put("partial",reader!=null && !denied.contains(reader));
+      }
       return c;
     }
   }
 
-  static RowCsvReaderProofs build(ObjectNode source,Contract contract,List<Column> readers) {
+  static RowCsvReaderProofs build(ObjectNode source,Contract contract,PartialRule rule,List<Column> readers) {
+    require(contract.partial()==(rule!=null),INVALID);
     var p=JSON.createObjectNode().put("contract",contract.id()).put("profileHash",hash(source));
     p.set("fileHash",source.at("/observed/fileHash"));
     p.set("unitProfileRef",source.required("unitProfileRef"));
     p.set("rowCount",source.at("/observed/rowCount"));
+    if (rule!=null) p.set("partialRule",rule.json());
     var columns=p.putArray("columns");
-    for (var reader:readers) columns.add(reader.result(columns.size()));
+    for (var reader:readers) columns.add(reader.result(columns.size(),rule));
     return project(source,p);
   }
 
@@ -195,7 +267,8 @@ record RowCsvReaderProofs(ObjectNode source,ObjectNode full,ObjectNode transport
     var contract=contract(p.path("contract").textValue());
     bounded(p,contract.fullBytes());
     var header=source.at("/projection/header");
-    require(p.size()==6 && p.path("columns").isArray()
+    var rule=PartialRule.of(p);
+    require(contract.partial()==(rule!=null) && p.size()==(rule==null?6:7) && p.path("columns").isArray()
         && header.size()>0 && header.size()<=512 && p.path("columns").size()==header.size(),INVALID);
     require(hash(source).equals(p.path("profileHash").textValue())
         && source.at("/observed/fileHash").equals(p.get("fileHash"))
@@ -206,18 +279,22 @@ record RowCsvReaderProofs(ObjectNode source,ObjectNode full,ObjectNode transport
     var s=p.deepCopy();
     int i=0;
     for (var c:s.path("columns")) {
-      require(c.isObject() && c.size()==4+contract.readers().size() && count(c,"ordinal",511)==i,INVALID);
+      require(c.isObject() && c.size()==(rule==null?4:5)+contract.readers().size() && count(c,"ordinal",511)==i,INVALID);
       int missing=count(c,"nullCount",rows), n=count(c,"nonNullCount",rows);
       require(missing==source.at("/observed/columns").path(header.get(i++).textValue()).path("nullCount").asInt(-1),MISMATCH);
       int valid=0;
       for (var reader:contract.readers()) valid+=check(c.path(reader.name()),n,reader);
       require(missing+count(c,"blankCount",rows)+n==rows && valid<=n,INVALID);
+      if (rule!=null) require(c.path("partial").isBoolean()
+          && (!c.path("partial").booleanValue() || rule.candidate(contract,c)!=null),INVALID);
       redact(contract,p.get("profileHash"),(ObjectNode)c);
     }
     return new RowCsvReaderProofs(source,p,bounded(s,256*1024));
   }
 
   Contract contract() { return contract(full.path("contract").textValue()); }
+
+  PartialRule rule() { return PartialRule.of(full); }
 
   ObjectNode marker() {
     return JSON.createObjectNode().put("contract",contract().id()).put("proofHash",hash(transport));

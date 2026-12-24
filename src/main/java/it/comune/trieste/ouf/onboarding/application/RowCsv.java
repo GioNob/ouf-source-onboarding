@@ -18,10 +18,15 @@ final class RowCsv {
   }
 
   static RowCsvReaderProofs prove(String id,JsonNode pin,String schemaVersion,String delimiter,byte[] bytes,String contract) {
+    return prove(id,pin,schemaVersion,delimiter,bytes,contract,null);
+  }
+
+  static RowCsvReaderProofs prove(String id,JsonNode pin,String schemaVersion,String delimiter,byte[] bytes,String contract,
+                                  RowCsvReaderProofs.PartialRule rule) {
     var version=RowCsvReaderProofs.contract(contract);
     var readers=new ArrayList<RowCsvReaderProofs.Column>();
     var source=scan(id,pin,schemaVersion,delimiter,bytes,version,readers);
-    return RowCsvReaderProofs.build(source,version,readers);
+    return RowCsvReaderProofs.build(source,version,rule,readers);
   }
 
   private static ObjectNode scan(String id,JsonNode pin,String schemaVersion,String delimiter,byte[] bytes,
@@ -233,6 +238,12 @@ final class RowCsv {
   }
 
   static Frozen freeze(JsonNode basis,byte[] bytes,ObjectNode warnings,boolean verifyReaders) {
+    return freeze(basis,bytes,warnings,verifyReaders,null);
+  }
+
+  /** The rule is the one saved with the practice, never the current one: the proof must come out identical. */
+  static Frozen freeze(JsonNode basis,byte[] bytes,ObjectNode warnings,boolean verifyReaders,
+                       RowCsvReaderProofs.PartialRule rule) {
     var src=basis.required("source");
     require(RowV2.is(basis) && "CSV".equals(src.path("mode").asText())
         && "table:0".equals(src.at("/unitProfileRef/unitRef").asText()),"VALUE_EVIDENCE_MISSING");
@@ -293,7 +304,7 @@ final class RowCsv {
           hashes.add(hash(included));
         }
         require(rows==observed.required("rowCount").asLong(),"CSV_COUNTS");
-        if (verifyReaders) RowDraft.readers(basis,RowCsvReaderProofs.build((ObjectNode)src,contract,List.copyOf(readers.values())));
+        if (verifyReaders) RowDraft.readers(basis,RowCsvReaderProofs.build((ObjectNode)src,contract,rule,List.copyOf(readers.values())));
         for (var field:counts.keySet()) {
           var freq=counts.get(field);
           if (warnings!=null) {

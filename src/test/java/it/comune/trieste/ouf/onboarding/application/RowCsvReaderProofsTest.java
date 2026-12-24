@@ -109,7 +109,7 @@ class RowCsvReaderProofsTest {
     var source=(ObjectNode)v.get("source");
     var changes=new java.util.LinkedHashMap<String,java.util.function.Consumer<ObjectNode>>();
     changes.put("second declared as first",p->p.put("contract",RowCsvReaderProofs.V1));
-    changes.put("unknown contract",p->p.put("contract","ouf.csv-reader-proofs.v3"));
+    changes.put("unknown contract",p->p.put("contract","ouf.csv-reader-proofs.unknown"));
     changes.put("one key only",p->((ObjectNode)p.at("/columns/4")).remove("DATE_DMY_DASH_V1"));
     changes.put("no counter",p->((ObjectNode)p.at("/columns/4/DATE_DMY_V1")).remove("ambiguousCount"));
     changes.put("counter over the valid ones",p->((ObjectNode)p.at("/columns/5/DATE_DMY_V1")).put("ambiguousCount",
@@ -124,11 +124,99 @@ class RowCsvReaderProofsTest {
     });
     var old=vector.get("proofs").<ObjectNode>deepCopy().put("contract",RowCsvReaderProofs.V2);
     assertThatThrownBy(()->RowCsvReaderProofs.project((ObjectNode)vector.get("source"),old)).hasMessage("CSV_READER_PROOF_INVALID");
-    assertThatThrownBy(()->RowCsv.prove("x",source.get("unitProfileRef"),"1",";","a\n1\n".getBytes(UTF_8),"ouf.csv-reader-proofs.v3"))
+    assertThatThrownBy(()->RowCsv.prove("x",source.get("unitProfileRef"),"1",";","a\n1\n".getBytes(UTF_8),"ouf.csv-reader-proofs.unknown"))
         .hasMessage("CSV_READER_PROOF_INVALID");
   }
 
-  @Test void theWidestFileFitsTheLimitsOfTheSecondContract() {
+  private static final RowCsvReaderProofs.PartialRule RULE=new RowCsvReaderProofs.PartialRule(990,100);
+
+  private static ObjectNode third(String name) throws Exception {
+    // Some refused documents carry a decimal, that the strict reader of the owner does not accept.
+    return (ObjectNode)JSON.readTree(Files.readAllBytes(Path.of("contracts",RowCsvReaderProofs.V3,name)));
+  }
+
+  @Test void theThirdContractHasItsOwnSharedVector() throws Exception {
+    var v=third("01.json");
+    var s=v.get("source");
+    var bytes=v.get("csv").asText().getBytes(UTF_8);
+    var proofs=RowCsv.prove(s.path("sourceId").asText(),s.get("unitProfileRef"),"1",";",bytes,RowCsvReaderProofs.V3,RULE);
+    assertThat(proofs.source()).isEqualTo(s);
+    assertThat(proofs.full()).isEqualTo(v.get("proofs"));
+    assertThat(proofs.transport()).isEqualTo(v.get("transport"));
+    assertThat(hash(proofs.full())).isEqualTo(v.get("fullHash").asText());
+    assertThat(hash(proofs.transport())).isEqualTo(v.get("proofHash").asText());
+    assertThat(third("vectors/v2-01.json")).isEqualTo(parse(Files.readAllBytes(Path.of("contracts",RowCsvReaderProofs.V2,"01.json"))));
+    // The rule belongs to the third contract only, and that contract always needs it.
+    assertThatThrownBy(()->RowCsv.prove("x",s.get("unitProfileRef"),"1",";",bytes,RowCsvReaderProofs.V3)).hasMessage("CSV_READER_PROOF_INVALID");
+    assertThatThrownBy(()->RowCsv.prove("x",s.get("unitProfileRef"),"1",";",bytes,RowCsvReaderProofs.V2,RULE)).hasMessage("CSV_READER_PROOF_INVALID");
+  }
+
+  private static java.util.stream.Stream<ObjectNode> partial() throws Exception {
+    var all=third("vectors/partial.json");
+    assertThat(all.get("vectors")).hasSize(78);
+    return java.util.stream.StreamSupport.stream(all.get("vectors").spliterator(),false)
+        .map(v->((ObjectNode)v).set("profileHash",all.get("profileHash")));
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.MethodSource("partial")
+  void sharedPartialVector(ObjectNode v) {
+    var contract=RowCsvReaderProofs.contract(RowCsvReaderProofs.V3);
+    var rule=new RowCsvReaderProofs.PartialRule(v.at("/partialRule/minReadablePerMille").intValue(),v.at("/partialRule/minValues").intValue());
+    var column=new RowCsvReaderProofs.Column(contract);
+    for (var run:v.get("runs")) for (int i=0;i<run.get(1).intValue();i++) column.accept(run.get(0).textValue());
+    var full=column.result(0,rule);
+    assertThat(full).isEqualTo(v.get("proofsColumn"));
+    assertThat(full.get("partial")).isEqualTo(v.get("partial"));
+    var redacted=RowCsvReaderProofs.redact(contract,v.get("profileHash"),full.deepCopy());
+    assertThat(redacted).isEqualTo(v.get("transportColumn"));
+    String expected=v.path("reader").textValue();
+    for (var reader:RowCsvReaderProofs.Reader.values()) {
+      org.assertj.core.api.ThrowableAssert.ThrowingCallable check=()->RowCsvReaderBinding.eligible(redacted,reader,
+          "http://www.w3.org/2001/XMLSchema#"+(reader==RowCsvReaderProofs.Reader.INTEGER_V1?"integer":"date"));
+      if (reader.name().equals(expected)) assertThatCode(check).doesNotThrowAnyException();
+      else assertThatThrownBy(check).isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @Test void aProofChangedAfterwardsIsNeverRestored() throws Exception {
+    var v=third("01.json");
+    var second=third("vectors/v2-01.json");
+    int seen=0;
+    for (var bad:third("vectors/partial.json").get("negative")) {
+      var origin=bad.get("document").asText().startsWith("v2")?second:v;
+      // The owner restores only P: a change that exists only in S has no counterpart here.
+      ObjectNode p=origin.get("proofs").deepCopy();
+      boolean relevant=true;
+      for (var change:bad.get("change")) {
+        var path=new java.util.ArrayList<String>();
+        change.get("path").forEach(k->path.add(k.asText()));
+        String last=path.removeLast();
+        if ("columnHash".equals(last)) { relevant&=bad.get("change").size()>1; continue; }
+        var parent=(ObjectNode)p.at(path.isEmpty()?"":"/"+String.join("/",path));
+        if (change.has("value")) parent.set(last,change.get("value")); else parent.remove(last);
+      }
+      if (!relevant) continue;
+      seen++;
+      var name=bad.get("name").asText();
+      if ("SCHEMA".equals(bad.get("rejectedBy").asText()))
+        assertThatThrownBy(()->RowCsvReaderProofs.project((ObjectNode)origin.get("source"),p)).as(name).isInstanceOf(IllegalArgumentException.class);
+      else assertThatThrownBy(()->{
+        var projected=RowCsvReaderProofs.project((ObjectNode)origin.get("source"),p);
+        if (!hash(projected.transport()).equals(origin.get("proofHash").asText())) throw new IllegalArgumentException("CSV_READER_PROOF_INVALID");
+      }).as(name).hasMessage("CSV_READER_PROOF_INVALID");
+    }
+    assertThat(seen).isEqualTo(37);
+    // The counts alone already deny these two.
+    for (int column:new int[]{4,6}) {
+      ObjectNode p=v.get("proofs").deepCopy();
+      ((ObjectNode)p.at("/columns/"+column)).put("partial",true);
+      assertThatThrownBy(()->RowCsvReaderProofs.project((ObjectNode)v.get("source"),p)).hasMessage("CSV_READER_PROOF_INVALID");
+    }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={RowCsvReaderProofs.V2,RowCsvReaderProofs.V3})
+  void theWidestFileFitsTheLimitsOfItsContract(String contract) {
     var csv=new StringBuilder("a0");
     for (int i=1;i<512;i++) csv.append(";a").append(i);
     csv.append('\n');
@@ -145,7 +233,8 @@ class RowCsvReaderProofsTest {
       csv.append(cell.isBlank()?"1":cell).append((";"+cell).repeat(511)).append('\n');
     }
     var s=vector.get("source");
-    var p=RowCsv.prove(s.path("sourceId").asText(),s.get("unitProfileRef"),"1",";",csv.toString().getBytes(UTF_8),RowCsvReaderProofs.V2);
+    var p=RowCsv.prove(s.path("sourceId").asText(),s.get("unitProfileRef"),"1",";",csv.toString().getBytes(UTF_8),contract,
+        contract.equals(RowCsvReaderProofs.V3)?RULE:null);
     assertThat(canonical(p.full()).length()).isBetween(512*1024+1,1024*1024);
     assertThat(canonical(p.transport()).length()).isLessThanOrEqualTo(256*1024);
   }

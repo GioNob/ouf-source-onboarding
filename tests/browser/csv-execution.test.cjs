@@ -1037,6 +1037,92 @@ test('the summary of a verified plan covers every date form',async()=>{
   assert.ok((await show(dates[2].transportColumn,'DATE_ISO_V1')).includes('Date ISO valide 2 su 2'));
 });
 
+// The third contract tolerates a few unreadable cells. All the numbers come from the proof of the practice.
+const partials=JSON.parse(fs.readFileSync('contracts/ouf.csv-reader-proofs.v3/vectors/partial.json','utf8')).vectors;
+const thirdProof=(v,column)=>({contract:'ouf.csv-reader-proofs.v3',partialRule:v.partialRule,columns:column});
+const ruled=(share,least)=>'Per leggere la colonna come data, i valori devono essere date valide nello stesso formato: tutti, oppure almeno il '+
+  share+'% quando sono almeno '+least+' e quelli che restano sono illeggibili, non scritti in un altro formato.';
+function choiceOf(v,transportColumn=v.transportColumn) {
+  const data=meaningData(3), {card}=data;
+  card.readerProofs=thirdProof(v,[0,1,2].map(i=>proof(i===2?transportColumn:dates[27].transportColumn,i)));
+  card.meaningReview.columns[2].options=[v.reader || 'IDENTITY','IDENTITY'].map((reader,i)=>
+    ({...card.meaningReview.columns[2].options[0],optionId:'sha256:'+String(i).padStart(64,'0'),reader}));
+  return data;
+}
+for (const v of partials) test('the choice of a meaning tells the unreadable cells: '+v.id+' '+v.name,async()=>{
+  const ui=await page(()=>response(200,choiceOf(v)));
+  const box=id=>ui.nodes.filter(n=>n.parent===meaningNode(ui,id).parent).map(n=>n.textContent);
+  const line=box('meaning-2-0').filter(text=>text.includes('sono leggibili'));
+  assert.equal(line.length,v.partial?1:0);
+  assert.ok(box('meaning-2-0').some(text=>text.startsWith(v.reader==='INTEGER_V1'?'Lettura come numero intero.':
+    lined[v.reader] || 'Lettura come testo.')));
+  if (v.partial) {
+    const c=v.transportColumn, {validCount,invalidCount}=c[v.reader];
+    assert.ok(line[0].includes(validCount+' valori su '+c.nonNullCount+' sono leggibili. '+invalidCount+' non l'));
+  }
+  assert.ok(!box('meaning-2-1').some(text=>text.includes('leggibili')),'the text reading empties nothing');
+  const text=ui.nodes.map(n=>n.textContent).join(' ');
+  const refused=!v.reader && Object.keys(lined).some(r=>v.transportColumn[r].validCount);
+  assert.equal(text.includes('Per leggere la colonna come data'),refused);
+  assert.ok(!text.includes(same),'the rule of the practice replaces the old one');
+  for (const [cell] of v.runs) if (cell.trim().length>2 && cell!=='03/04/2026') assert.ok(!text.includes(cell.trim()),'no value of the file');
+  assert.doesNotMatch(text,/undefined|NaN|DATE_|INTEGER_|partial|PerMille/);
+});
+
+test('unreadable cells and cells already empty are two numbers',async()=>{
+  const v=partials.find(v=>v.name==='297 su 300, barra');
+  const shown=async(nullCount,blankCount,invalidCount=3)=>{
+    const c={...v.transportColumn,nullCount,blankCount,DATE_DMY_V1:{validCount:300-invalidCount,invalidCount,ambiguousCount:0}};
+    const ui=await page(()=>response(200,choiceOf(v,c)));
+    return ui.nodes.filter(n=>n.parent===meaningNode(ui,'meaning-2-0').parent).map(n=>n.textContent)
+      .find(text=>text.startsWith('Lettura'));
+  };
+  const read='Lettura come data scritta giorno/mese/anno. ';
+  const three=read+'297 valori su 300 sono leggibili. 3 non lo sono: resteranno vuoti nel dato, l’originale resta conservato.';
+  assert.equal(await shown(3,2),three+' Altre 5 celle sono già vuote nel file.');
+  assert.equal(await shown(0,0),three);
+  assert.equal(await shown(0,1,1),read+'299 valori su 300 sono leggibili. 1 non lo è: resterà vuoto nel dato, l’originale resta conservato.'+
+    ' Un’altra cella è già vuota nel file.');
+});
+
+test('a column that stays text shows its counts and the rule of its practice',async()=>{
+  async function shown(id) {
+    const v=partials.find(v=>v.id===id), ui=await page(()=>response(200,choiceOf(v)));
+    return ui.nodes.filter(n=>n.tag==='p').map(n=>n.textContent).find(text=>text.includes('Per leggere la colonna'));
+  }
+  assert.equal(await shown(2),'98 valori su 100 sono date giorno/mese/anno, 2 no. '+ruled('99',100));
+  assert.equal(await shown(15),'99 valori su 100 sono date giorno/mese/anno, 1 no. '+ruled('99,1',100));
+  // Enough readable dates, but nobody can tell the day from the month.
+  assert.equal(await shown(70),partials.find(v=>v.id===70).transportColumn.DATE_DMY_V1.validCount+' valori su '+
+    partials.find(v=>v.id===70).transportColumn.nonNullCount+' sono date giorno/mese/anno, '+
+    partials.find(v=>v.id===70).transportColumn.DATE_DMY_V1.invalidCount+' no. '+ruled('99',100)+
+    ' Qui inoltre nessun giorno supera 12: con celle illeggibili l’ordine fra giorno e mese non è certo.');
+  // A practice that tolerates nothing keeps the plain rule.
+  const strict=structuredClone(partials.find(v=>v.id===2));
+  strict.partialRule.minReadablePerMille=1000;
+  const ui=await page(()=>response(200,choiceOf(strict)));
+  assert.ok(ui.nodes.some(n=>n.textContent==='98 valori su 100 sono date giorno/mese/anno, 2 no. '+same));
+});
+
+test('the summary of a plan with unreadable cells',async()=>{
+  async function show(v,reader) {
+    const data=reviewData(), {card}=data, leaf=card.rowModel.plan.leaves[1];
+    const ordinal=card.rowModel.source.projection.header.indexOf(leaf.field);
+    leaf.reader=reader;
+    card.readerProofs=thirdProof(v,[0,1].map(i=>proof(i===ordinal?{...v.transportColumn,nullCount:4,blankCount:1}:dates[27].transportColumn,i)));
+    const ui=await page(()=>response(200,data));
+    return ui.nodes.filter(n=>n.tag!=='pre').map(n=>n.textContent).join('\n');
+  }
+  for (const [id,label] of [[5,'Interi validi 297 su 300'],[6,'Date ISO valide 297 su 300'],[7,'Date giorno/mese/anno valide 297 su 300'],
+    [8,'Date giorno-mese-anno valide 297 su 300']]) {
+    const v=partials.find(v=>v.id===id), text=await show(v,v.reader);
+    for (const s of [label,'Celle illeggibili 3: resteranno vuote nel dato, l’originale resta conservato','Celle vuote 4','Celle di soli spazi 1'])
+      assert.ok(text.includes(s),id+' '+s);
+    const plain=await show(v,'IDENTITY');
+    assert.ok(plain.includes(label) && plain.includes('Lettura tipizzata non scelta') && !plain.includes('resteranno vuote'));
+  }
+});
+
 test('a practice of the first contract keeps its summary',async()=>{
   const v1=JSON.parse(fs.readFileSync('contracts/ouf.csv-reader-proofs.v1/01.json','utf8')).transport.columns;
   const data=reviewData(), {card}=data, count=v1.find(c=>c.DATE_ISO_V1.invalidCount===0 && c.nonNullCount);

@@ -52,6 +52,14 @@ La frase riporta il titolo italiano dell'elenco: «Confronto con l'elenco uffici
 - Il titolo è un aiuto alla lettura. Non entra nei termini verificati, nelle impronte o nella decisione, e la conferma non lo richiede.
 - È testo di terzi: arriva su una sola riga, al massimo 200 caratteri, e la pagina lo scrive come testo.
 
+### Celle illeggibili in una colonna di date o interi
+
+Con il contratto [`ouf.csv-reader-proofs.v3`](../contracts/ouf.csv-reader-proofs.v3/CONTRATTO.md), scelto da MCP all'apertura, una colonna conserva il suo tipo anche se poche celle sono illeggibili. Onboarding conta le celle e scrive `partial` sulla colonna. La soglia (`partialRule`) è salvata nella prova della pratica: prova generale e pubblicazione ricontano le celle con quella, non con la configurazione corrente. Le pratiche v1 e v2 non cambiano.
+
+La scheda mostra come numeri distinti le celle illeggibili, che resteranno vuote nel dato, e quelle già vuote nel file. Non mostra mai i valori. Dopo il caricamento il messaggio riporta «celle illeggibili lasciate vuote: N», sommando i soli avvisi `FORMAT`.
+
+La migrazione V98 ammette il terzo contratto e non tocca le prove salvate. Una versione precedente non legge le pratiche v3: prima di un ritorno fermarne l'apertura da MCP e concludere quelle aperte.
+
 ### Fase di esecuzione × evento
 
 | Fase persistita | Evento e prova necessaria | Effetto o fase successiva |

@@ -11,12 +11,13 @@ import java.nio.charset.StandardCharsets;
 final class RowCsvCompiler {
   record Approval(UUID practice,UUID challenge,UUID decision,String configurationHash,int revision,
                   ObjectNode model,ObjectNode manifest,ObjectNode terms,String generation,
-                  String staging,Instant time,String environment,String policy,String proofHash,boolean links) {
+                  String staging,Instant time,String environment,String policy,String proofHash,
+                  RowCsvReaderProofs.PartialRule partialRule,boolean links) {
     Approval(UUID practice,UUID challenge,UUID decision,String configurationHash,int revision,
              ObjectNode model,ObjectNode manifest,ObjectNode terms,String generation,
              String staging,Instant time,String environment,String policy,String proofHash) {
       this(practice,challenge,decision,configurationHash,revision,model,manifest,terms,generation,
-          staging,time,environment,policy,proofHash,false);
+          staging,time,environment,policy,proofHash,null,false);
     }
     Approval(UUID practice,UUID challenge,UUID decision,String configurationHash,int revision,
              ObjectNode model,ObjectNode manifest,ObjectNode terms,String generation,
@@ -40,7 +41,7 @@ final class RowCsvCompiler {
       var marker=RowModel.index(model.path("evidence"),"id").get(RowCsvReaderBinding.MARKER);
       require(marker!=null && a.proofHash().equals(marker.path("detail").textValue()),RowCsvReaderProofs.MISMATCH);
     }
-    var frozen=RowCsv.freeze(model,raw,null,a.proofHash()!=null);
+    var frozen=RowCsv.freeze(model,raw,null,a.proofHash()!=null,a.partialRule());
     RowCsv.keys(model,frozen.columns(),local);
     var asset=frozen.asset();
     String receipt="ths:row-model:"+a.decision;

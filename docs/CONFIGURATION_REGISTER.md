@@ -77,6 +77,8 @@ Il controllo del mandato riusa installation, issuer e mcp-workload di Authorizat
 |---|---|---|---|
 | `ouf.onboarding.row-model.enabled` | `OUF_ONB_ROW_MODEL_ENABLED` | `false` | Booleano. Abilita API v2, archivio, emissione mandati API_SCHEMA, descrittori e scheda THS quando THS è attiva. |
 | `ouf.onboarding.row-model.v2-enabled` | `OUF_ONB_ROW_MODEL_V2_ENABLED` | `false` | Abilita il profilo v2 solo insieme al flag principale. |
+| `ouf.onboarding.row-model.csv-partial-min-readable-per-mille` | `OUF_ONB_ROW_MODEL_CSV_PARTIAL_MIN_READABLE_PER_MILLE` | `990` | Intero 900–1000. Quota minima di celle leggibili, in millesimi, perché una colonna CSV di date o interi conservi il suo tipo. Vale per le pratiche aperte da quel momento: ognuna conserva la sua. Fuori intervallo le aperture v3 rispondono `ROW_COMPATIBILITY`. |
+| `ouf.onboarding.row-model.csv-partial-min-values` | `OUF_ONB_ROW_MODEL_CSV_PARTIAL_MIN_VALUES` | `100` | Intero 1–10000. Valori non vuoti necessari perché la quota si applichi. Stesse regole della riga precedente. |
 | `ouf.onboarding.row-model.ingestion-client` | `OUF_ONB_ROW_MODEL_INGESTION_CLIENT` | vuoto | Client IAM Ingestion. |
 | `ouf.onboarding.row-model.udp-client` | `OUF_ONB_ROW_MODEL_UDP_CLIENT` | vuoto | Client IAM UDP distinto da Ingestion e Semantic. |
 | `ouf.onboarding.row-model.codelist-url` | `OUF_ONB_ROW_MODEL_CODELIST_URL` | vuoto | URL HTTPS privato di Semantic per le prove CODELIST. |

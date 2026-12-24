@@ -93,6 +93,12 @@ final class RowCsvReaderBinding {
     return item;
   }
 
+  /** The reader covers the whole column, or the owner accepted its few unreadable cells: they stay empty in the data. */
+  private static boolean applies(JsonNode column,JsonNode proof) {
+    return proof.path("invalidCount").isInt() && (proof.path("invalidCount").intValue()==0
+        || column.path("partial").booleanValue() && proof.path("validCount").intValue()>0);
+  }
+
   /** An ambiguous date order stays eligible: the person settles it on the card. */
   static void eligible(JsonNode column,Reader reader,String range) {
     var proof=column.path(reader.name());
@@ -100,6 +106,6 @@ final class RowCsvReaderBinding {
     require(proof.path("overLimitCount").intValue()==0,LIMIT);
     require(proof.path("leadingZeroCount").intValue()==0,ZERO);
     require(reader.ranges.contains(range) && (!range.endsWith("#int") || proof.path("outsideIntCount").intValue()==0),BINDING);
-    require(proof.path("invalidCount").isInt() && proof.path("invalidCount").intValue()==0,BINDING);
+    require(applies(column,proof),BINDING);
   }
 }

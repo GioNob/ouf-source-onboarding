@@ -93,6 +93,26 @@ class RowCsvPracticeTest {
     assertThatThrownBy(()->RowDraft.readers(italian,old)).hasMessage("CSV_READER_BINDING_MISMATCH");
   }
 
+  @Test void aFewUnreadableCellsLeaveTheReaderOfTheThirdContract() throws Exception {
+    String second="ouf.csv-reader-proofs.v2", third="ouf.csv-reader-proofs.v3";
+    var v=parse(Files.readAllBytes(Path.of("contracts",third,"01.json")));
+    var p=RowCsvReaderProofs.project((ObjectNode)v.get("source"),(ObjectNode)v.get("proofs"));
+    assertThat(p.marker().path("contract").asText()).isEqualTo(third);
+    for (var good:Map.of(1,"DATE_ISO_V1",2,"DATE_DMY_V1",3,"DATE_DMY_DASH_V1",4,"DATE_DMY_V1").entrySet()) {
+      RowDraft.readers(typed(p,third,good.getKey(),good.getValue()),p);
+      for (String reader:List.of("INTEGER_V1","DATE_ISO_V1","DATE_DMY_V1","DATE_DMY_DASH_V1"))
+        if (!reader.equals(good.getValue())) assertThatThrownBy(()->RowDraft.readers(typed(p,third,good.getKey(),reader),p))
+            .as(good.getKey()+" "+reader).hasMessage("CSV_READER_BINDING_MISMATCH");
+    }
+    // A second format, then an order that nobody can settle.
+    for (int column:List.of(5,8)) assertThatThrownBy(()->RowDraft.readers(typed(p,third,column,"DATE_DMY_V1"),p))
+        .hasMessage("CSV_READER_BINDING_MISMATCH");
+    // The same cells in a practice of the second contract stay text.
+    var old=RowCsv.prove(p.source().get("sourceId").asText(),p.source().get("unitProfileRef"),"1",";",
+        v.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8),second);
+    assertThatThrownBy(()->RowDraft.readers(typed(old,second,2,"DATE_DMY_V1"),old)).hasMessage("CSV_READER_BINDING_MISMATCH");
+  }
+
   @Test void onlyThePublicationSetMayChangeForEachSelectedBinding() throws Exception {
     var vector=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
     var pin=vector.get("pin");

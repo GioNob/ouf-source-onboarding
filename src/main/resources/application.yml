@@ -40,6 +40,8 @@ ouf:
       csv-max-cells: ${OUF_ONB_ROW_MODEL_CSV_MAX_CELLS:2000000}
       csv-page-rows: ${OUF_ONB_ROW_MODEL_CSV_PAGE_ROWS:512}
       csv-page-bytes: ${OUF_ONB_ROW_MODEL_CSV_PAGE_BYTES:2097152}
+      csv-partial-min-readable-per-mille: ${OUF_ONB_ROW_MODEL_CSV_PARTIAL_MIN_READABLE_PER_MILLE:990}
+      csv-partial-min-values: ${OUF_ONB_ROW_MODEL_CSV_PARTIAL_MIN_VALUES:100}
       csv-schema-version: ${OUF_ONB_ROW_MODEL_CSV_SCHEMA_VERSION:}
       csv-policy-version: ${OUF_ONB_ROW_MODEL_CSV_POLICY_VERSION:}
       csv-eligible-from: ${OUF_ONB_ROW_MODEL_CSV_ELIGIBLE_FROM:}

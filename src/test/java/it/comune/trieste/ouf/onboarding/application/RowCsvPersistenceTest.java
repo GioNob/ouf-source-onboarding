@@ -4117,7 +4117,8 @@ class RowCsvPersistenceTest {
   @Tag("beforePin")
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.CsvSource({"false,ouf.csv-reader-proofs.v1","true,ouf.csv-reader-proofs.v1",
-      "false,ouf.csv-reader-proofs.v2","true,ouf.csv-reader-proofs.v2"})
+      "false,ouf.csv-reader-proofs.v2","true,ouf.csv-reader-proofs.v2",
+      "false,ouf.csv-reader-proofs.v3","true,ouf.csv-reader-proofs.v3"})
   void typedReviewChecksSnapshotAndProbesWithoutPublishing(boolean codes,String contract) throws Exception {
     when(semantic.codesEnabled()).thenReturn(codes);
     var analysis=UUID.randomUUID();
@@ -4210,7 +4211,10 @@ class RowCsvPersistenceTest {
           add constraint csv_reader_proofs_full_document_check check (octet_length(full_document)<=524288) not valid
         """).update();
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",true);
-    var migration=Files.readString(Path.of("src/main/resources/db/migration/V97__csv_reader_proofs_v2.sql"));
+    // Other tests may have saved proofs of the third contract in this database: only the check of V97 on old rows is skipped.
+    var migration=Files.readString(Path.of("src/main/resources/db/migration/V97__csv_reader_proofs_v2.sql"))
+        .replace("'ouf.csv-reader-proofs.v2')),","'ouf.csv-reader-proofs.v2')) not valid,")
+        +Files.readString(Path.of("src/main/resources/db/migration/V98__csv_reader_proofs_v3.sql"));
     try {
       open.put("readerProofsContract","ouf.csv-reader-proofs.v1").put("batchId","a".repeat(64))
           .put("analysisId",UUID.randomUUID().toString()).put("expectedRevision",17);
@@ -4237,6 +4241,98 @@ class RowCsvPersistenceTest {
     } finally { org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",false); }
   }
 
+  @Tag("beforePin")
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"ouf.csv-reader-proofs.v2","ouf.csv-reader-proofs.v3"})
+  void aPracticeIsPublishedWithTheContractAndTheRuleOfItsOpening(String contract) throws Exception {
+    boolean second=contract.endsWith("v2");
+    // The table as the previous release left it.
+    if (second) db.sql("""
+        alter table ouf_onboarding.csv_reader_proofs
+          drop constraint csv_reader_proofs_contract_check,
+          add constraint csv_reader_proofs_contract_check
+            check (contract in ('ouf.csv-reader-proofs.v1','ouf.csv-reader-proofs.v2')) not valid
+        """).update();
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",true);
+    try {
+      var analysis=UUID.randomUUID();
+      var batch=vector.at("/rounds/0/proposal/batchId").asText();
+      open.put("readerProofsContract",contract).put("batchId",batch)
+          .put("analysisId",analysis.toString()).put("expectedRevision",17);
+      when(semantic.readerCatalog(eq(tenant),anyBoolean())).thenReturn(release);
+      var opened=csv.open(user,open,"typed");
+      id=(String)opened.get("sourceId");
+      scope=new RowModelArchive.Scope((UUID)opened.get("onboardingVersionId"),analysis);
+      source=(ObjectNode)csv.source(mcp(),()->user,profile,1).get("source");
+      var context=JSON.createObjectNode().put("practiceRef",scope.practiceRef().toString()).put("batchId",batch)
+          .put("analysisId",analysis.toString()).put("expectedRevision",17);
+      pin=csv.pin(mcp(),()->user,profile,1,context);
+
+      // The next release arrives, and with it another threshold.
+      if (second) db.sql(Files.readString(Path.of("src/main/resources/db/migration/V98__csv_reader_proofs_v3.sql"))).update();
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"partialPerMille",950);
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"partialValues",10);
+      assertThat(csv.open(user,open,"after")).isEqualTo(opened);
+      assertThat(csv.pin(mcp(),()->user,profile,1,context)).isEqualTo(pin);
+
+      var evidence=(com.fasterxml.jackson.databind.node.ArrayNode)vector.at("/rounds/0/proposal/basis/evidence");
+      ((ObjectNode)evidence.get(0)).set("detail",pin.get("fileHash"));
+      evidence.addObject().put("id","csv-typed-v1").put("kind","DECLARED").put("ref",contract)
+          .set("detail",pin.at("/typedColumns/proofHash"));
+      when(semantic.assessCsv(eq(tenant),any(),any())).thenAnswer(call->{
+        ObjectNode request=call.getArgument(1);
+        call.<Runnable>getArgument(2).run();
+        var page=request.deepCopy();
+        page.remove("basis");
+        page.put("profileHash",hash(source)).put("limit",2).put("offset",0);
+        csv.evidence(()->worker(RowCsvPractice.EVIDENCE),scope,2,page,0,2);
+        var event=csv.attest(()->worker(RowModelService.ATTEST),scope,2,
+            callback(0).put("batchId",batch).put("expectedRevision",17));
+        return JSON.createObjectNode().put("state",event.state()).put("version",3).put("receiptRef",event.id().toString());
+      });
+      when(semantic.terms(eq(tenant),any())).thenAnswer(call->vector.get("terms").deepCopy());
+      var command=proposal(0).put("expectedRevision",17);
+      assertThat(csv.propose(()->user,scope,1,command)).containsEntry("state","PASS");
+
+      var channel=mock(RowControlGateway.class);
+      healthy(channel);
+      when(channel.rehearsalProfile(tenant,id)).thenAnswer(call->channel.csvProfile(tenant,id));
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"execution",execution(channel));
+      var prepare=new Prepare(id,scope.practiceRef(),3,UUID.randomUUID().toString(),null,null,
+          SourceUnitProfiles.Reference.parse(pin.get("unitProfileRef")),new RowModelBinding(RowV2.CONTRACT,batch,analysis.toString()));
+      var challenge=(UUID)csv.prepare(user,prepare,hash(JSON.valueToTree(prepare))).get("challengeId");
+      var card=csv.card(user,challenge,scope.practiceRef());
+      var proofs=(JsonNode)card.get("readerProofs");
+      assertThat(proofs.at("/partialRule/minReadablePerMille").asInt()).isEqualTo(second?0:990);
+      assertThat(proofs.at("/partialRule/minValues").asInt()).isEqualTo(second?0:100);
+      assertThat(csv.decide(user,challenge,scope.practiceRef(),"confirm",
+          new Decision((String)card.get("configuration_hash"),4,null),"test")).containsEntry("state","APPROVED");
+      var evidenceOf=RowModel.index(compiled().at("/evidence/model/evidence"),"id");
+      assertThat(evidenceOf.get("csv-typed-v1").get("ref").asText()).isEqualTo(contract);
+      assertThat(evidenceOf.get("csv-typed-v1").get("detail")).isEqualTo(pin.at("/typedColumns/proofHash"));
+    } finally {
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",false);
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"partialPerMille",990);
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"partialValues",100);
+    }
+  }
+
+  @Test @Tag("beforePin") void aThresholdOutOfRangeOpensNothing() {
+    open.put("readerProofsContract","ouf.csv-reader-proofs.v3").put("batchId","a".repeat(64))
+        .put("analysisId",UUID.randomUUID().toString()).put("expectedRevision",17);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",true);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"partialPerMille",899);
+    try {
+      assertThatThrownBy(()->csv.open(user,open,"wrong")).isInstanceOfSatisfying(DomainFailure.class,e->{
+        assertThat(e.status()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(e.code()).isEqualTo("ROW_COMPATIBILITY");
+      });
+    } finally {
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",false);
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"partialPerMille",990);
+    }
+  }
+
   @Test void eachContractHasItsOwnLimit() {
     java.util.function.BiConsumer<String,Integer> insert=(contract,size)->db.sql("""
         insert into ouf_onboarding.csv_reader_proofs(practice_id,contract,full_document,full_hash,transport,proof_hash,initial_revision)
@@ -4245,22 +4341,23 @@ class RowCsvPersistenceTest {
     var refused=new LinkedHashMap<String,Integer>();
     refused.put("ouf.csv-reader-proofs.v1",524289);
     refused.put("ouf.csv-reader-proofs.v2",1048577);
-    refused.put("ouf.csv-reader-proofs.v3",2);
+    refused.put("ouf.csv-reader-proofs.v3",1048577);
+    refused.put("ouf.csv-reader-proofs.unknown",2);
     refused.forEach((contract,size)->assertThatThrownBy(()->insert.accept(contract,size)).as(contract)
         .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class));
-    insert.accept("ouf.csv-reader-proofs.v2",1048576);
+    insert.accept("ouf.csv-reader-proofs.v3",1048576);
   }
 
   @Tag("beforePin")
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"ouf.csv-reader-proofs.v1","ouf.csv-reader-proofs.v2"})
+  @org.junit.jupiter.params.provider.ValueSource(strings={"ouf.csv-reader-proofs.v1","ouf.csv-reader-proofs.v2","ouf.csv-reader-proofs.v3"})
   void typedOpeningSurvivesCatalogFailureWithoutRescanning(String contract) {
     open.put("readerProofsContract",contract).put("batchId","a".repeat(64))
         .put("analysisId",UUID.randomUUID().toString()).put("expectedRevision",17);
     assertThatThrownBy(()->csv.open(user,open,"off")).hasMessage("CSV_TYPED_NOT_NEGOTIATED");
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",true);
     try {
-      assertThatThrownBy(()->csv.open(user,open.deepCopy().put("readerProofsContract","ouf.csv-reader-proofs.v3"),"unknown"))
+      assertThatThrownBy(()->csv.open(user,open.deepCopy().put("readerProofsContract","ouf.csv-reader-proofs.unknown"),"unknown"))
           .hasMessage("CSV_TYPED_NOT_NEGOTIATED");
       doThrow(new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null)).doReturn(release).when(semantic).readerCatalog(tenant,false);
       assertThatThrownBy(()->csv.open(user,open,"first")).isInstanceOf(SourceApiFetchPort.Failure.class);
@@ -4280,7 +4377,7 @@ class RowCsvPersistenceTest {
       assertThat(envelope.size()).isEqualTo(3);
       for (var version:List.of(envelope.get("contract"),envelope.at("/readerProofs/contract"),compact.at("/typedColumns/contract")))
         assertThat(version.asText()).isEqualTo(contract);
-      assertThat(envelope.at("/readerProofs/columns/0").has("DATE_DMY_V1")).isEqualTo(contract.endsWith("v2"));
+      assertThat(envelope.at("/readerProofs/columns/0").has("DATE_DMY_V1")).isEqualTo(!contract.endsWith("v1"));
       assertThat(envelope.get("readerProofs")).isEqualTo(technical.get("readerProofs"));
       assertThat(canonical(envelope.get("readerProofs"))).isEqualTo(stored);
       assertThat(stored).doesNotContain("\"min\"","\"max\"");

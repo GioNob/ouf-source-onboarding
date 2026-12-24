@@ -266,7 +266,7 @@ class RowCsvExecutionTest {
     var terms=new RowCsvTerms(model,pin).configuration((ObjectNode)v.get("terms"));
     var approval=new RowCsvCompiler.Approval(UUID.fromString(pin.get("practiceRef").asText()),UUID.fromString(id(120)),
         UUID.fromString(id(121)),hash(model),8,model,(ObjectNode)v.at("/rounds/1/callback/manifest"),terms,
-        pin.get("generation").asText(),"staging://fixture/approved",java.time.Instant.now(),"test","policy:fixture",null,links);
+        pin.get("generation").asText(),"staging://fixture/approved",java.time.Instant.now(),"test","policy:fixture",null,null,links);
     return RowCsvCompiler.compile(new PublishedBundleCompiler(new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(JSON)),
         approval,raw);
   }
@@ -720,6 +720,22 @@ class RowCsvExecutionTest {
     RowCsvExecution.describe(out,"APPROVED",null,null);
     assertThat(out).containsKeys("message","next").doesNotContainKeys("represented","publicationRef","canonicalType");
     assertThatThrownBy(()->RowCsvExecution.describe(out,"VISIBLE",null,null)).isInstanceOf(RuntimeException.class);
+  }
+
+  @Test void onlyTheFormatWarningsAreUnreadableCells() {
+    var outcome=JSON.createObjectNode().put("represented",300);
+    for (String k:List.of("excluded","blocks","anomalies")) outcome.putArray(k);
+    var out=new HashMap<String,Object>();
+    var scope=JSON.createObjectNode().put("bundleRef","ref").put("typeCode","kind");
+    outcome.withArray("anomalies").addObject().put("field","a").put("code","REQUIRED").put("count",7);
+    RowCsvExecution.describe(out,"PROMOTING",scope,outcome);
+    assertThat((String)out.get("message")).endsWith("anomalie 7, blocchi 0.");
+    outcome.withArray("anomalies").addObject().put("field","a").put("code","FORMAT").put("count",3);
+    outcome.withArray("anomalies").addObject().put("field","b").put("code","FORMAT").put("count",2);
+    RowCsvExecution.describe(out,"PROMOTING",scope,outcome);
+    assertThat((String)out.get("message")).endsWith("anomalie 12, blocchi 0, celle illeggibili lasciate vuote: 5.");
+    assertThat(((Map<?,?>)out.get("next")).get("userMessage")).isEqualTo(out.get("message"));
+    assertThat(out).containsEntry("anomalies",12L);
   }
 
   @Test void routesUseRoleAndOperationForNewCsvOnly() {

@@ -40,6 +40,33 @@ class CsvAgreementV3Test {
       "scadenza",new String[]{"22/10/1999","03/04/2026",""," 29/02/2024 ","31/12/9999","01/01/0001","05/06/2026","22/10/1999"," ","30/04/2025"},
       "chiusura",new String[]{"03-04-2026","","05-06-2026","01-01-2026"," 12-11-2025 ","02-01-2026","03-01-2026"," ","03-04-2026","10-09-2025"});
 
+  // Three hundred rows and the default rule: each column has two unreadable cells and three cells already empty.
+  private static final int MANY=300;
+  private static final RowCsvReaderProofs.PartialRule RULE=new RowCsvReaderProofs.PartialRule(990,100);
+  private static final Map<String,String[]> UNREADABLE=new LinkedHashMap<>();
+  static {
+    UNREADABLE.put("posti",new String[]{"n.d.","da verificare"});
+    UNREADABLE.put("giorno",new String[]{"2024-02-30","n.d."});
+    UNREADABLE.put("scadenza",new String[]{"31/02/2026","da definire"});
+    UNREADABLE.put("chiusura",new String[]{"00-00-0000","-"});
+    UNREADABLE.put("avvio",new String[]{"00/00/0000","n.d."});
+  }
+
+  /** The cell of the long file. Row 150 is unreadable in every column, row 151 is empty in every column. */
+  private static String partial(String name,int n) {
+    if ("id_sede".equals(name)) return n<KEYS.length?KEYS[n]:String.valueOf(1000+n);
+    var bad=UNREADABLE.get(name);
+    if (bad==null) return CELLS.get(name)[n%KEYS.length];
+    int column=new ArrayList<>(UNREADABLE.keySet()).indexOf(name);
+    if (n==20+column) return bad[0];
+    if (n==150) return bad[1];
+    if (n==30+column || n==151) return "";
+    if (n==40+column) return " ";
+    var day=java.time.LocalDate.of(2000,1,1).plusDays(31L*n);
+    return "posti".equals(name)?String.valueOf(n-20):day.format(java.time.format.DateTimeFormatter.ofPattern(
+        "giorno".equals(name)?"yyyy-MM-dd":"chiusura".equals(name)?"dd-MM-yyyy":"dd/MM/yyyy"));
+  }
+
   private final ObjectNode index=parse(Files.readAllBytes(Path.of("contracts/ouf.codelist.v3/index.json")));
   private final CodelistV3 engine=new CodelistV3();
   private final Set<String> options=new TreeSet<>();
@@ -240,6 +267,14 @@ class CsvAgreementV3Test {
       leaf("scadenza","record","urn:fixture:prisma:scadenza","DATE_DMY_V1");
       leaf("chiusura","record","urn:fixture:prisma:chiusura","DATE_DMY_DASH_V1");
     }
+    if (options.contains("partial")) {
+      leaf("posti","record","urn:fixture:prisma:posti","INTEGER_V1");
+      leaf("giorno","record","urn:fixture:prisma:giorno","DATE_ISO_V1");
+      leaf("scadenza","record","urn:fixture:prisma:scadenza","DATE_DMY_V1");
+      leaf("chiusura","record","urn:fixture:prisma:chiusura","DATE_DMY_DASH_V1");
+      // The only property of the linked object.
+      leaf("avvio","luogo","urn:fixture:prisma:avvio","DATE_DMY_V1");
+    }
     if (options.contains("dated")) {
       if (!options.contains("typed")) leaf("giorno","record","urn:fixture:prisma:giorno","DATE_ISO_V1");
       p.withArray("fields").addObject().put("field","titolo").putArray("placeholders");
@@ -258,21 +293,23 @@ class CsvAgreementV3Test {
     var header=new ArrayList<String>();
     for (var leaf:leaves) header.add(leaf.get("field").asText());
     var csv=new StringBuilder(String.join(";",header)).append('\n');
-    for (int n=0;n<KEYS.length;n++) {
+    boolean partial=options.contains("partial");
+    for (int n=0;n<(partial?MANY:KEYS.length);n++) {
       var line=new ArrayList<String>();
-      for (String name:header) line.add("id_sede".equals(name)?KEYS[n]
+      for (String name:header) line.add(partial?partial(name,n):"id_sede".equals(name)?KEYS[n]
           :n==1 && options.contains("dirty") && Set.of("posti","importo","giorno","avvio").contains(name)?"n.d.":(ITALIAN.containsKey(name)?ITALIAN:CELLS).get(name)[n]);
       csv.append(String.join(";",line)).append('\n');
     }
     var raw=csv.toString().getBytes(StandardCharsets.UTF_8);
     var proofs=RowCsv.prove(pin.get("sourceId").asText(),pin.get("unitProfileRef"),
-        model.at("/source/schemaVersion").asText(),";",raw,options.contains("italian")?RowCsvReaderProofs.V2:RowCsvReaderProofs.V1);
+        model.at("/source/schemaVersion").asText(),";",raw,
+        partial?RowCsvReaderProofs.V3:options.contains("italian")?RowCsvReaderProofs.V2:RowCsvReaderProofs.V1,partial?RULE:null);
     var source=proofs.source();
     model.set("source",source);
     pin.put("profileHash",hash(source)).set("fileHash",source.at("/observed/fileHash"));
     ((ObjectNode)model.at("/evidence/0")).set("detail",pin.get("fileHash"));
 
-    boolean proved=options.contains("proved") || options.contains("italian");
+    boolean proved=options.contains("proved") || options.contains("italian") || partial;
     if (proved) prove(proofs,header);
 
     model.remove("result");
@@ -303,7 +340,7 @@ class CsvAgreementV3Test {
     var approval=new RowCsvCompiler.Approval(UUID.fromString(pin.get("practiceRef").asText()),UUID.fromString(id(1)),
         UUID.fromString(id(2)),hash(model),2,model,manifest,terms.configuration(reply),pin.get("generation").asText(),
         "object://fixture/approved",NOW,"test","policy:fixture",
-        proved?hash(proofs.transport()):null,options.contains("open") && options.contains("linked"));
+        proved?hash(proofs.transport()):null,partial?RULE:null,options.contains("open") && options.contains("linked"));
     var check=RowCsvCompiler.compile(new PublishedBundleCompiler(new CanonicalHash(JSON)),approval,raw,true);
 
     var out=JSON.createObjectNode().put("csv",csv.toString());
@@ -395,6 +432,7 @@ class CsvAgreementV3Test {
       "typed-dirty,local typed dirty",
       "local-proved,local linked proved",
       "dated-dmy,italian",
+      "dated-partial,linked alone partial",
       "open-linked,open linked",
       "remote,local linked remote",
       "keyed,linked keyed",
@@ -411,6 +449,17 @@ class CsvAgreementV3Test {
       Files.writeString(ROOT.resolve("index.json"),canonical(index)+"\n");
     }
     assertEquals(hash(parse(Files.readAllBytes(file))),hash(parse(actual.getBytes(StandardCharsets.UTF_8))));
+  }
+
+  @org.junit.jupiter.api.Test void aThresholdChangedAfterTheOpeningDoesNotReachTheCompilation() throws Exception {
+    // build() compiles with the rule of the practice. Any other rule gives another proof.
+    var raw=build("linked alone partial").get("csv").asText().getBytes(StandardCharsets.UTF_8);
+    RowCsv.freeze(model,raw,null,true,RULE);
+    for (var other:List.of(new RowCsvReaderProofs.PartialRule(980,100),new RowCsvReaderProofs.PartialRule(990,101)))
+      assertEquals(RowCsvReaderProofs.MISMATCH,assertThrows(IllegalArgumentException.class,
+          ()->RowCsv.freeze(model,raw,null,true,other)).getMessage());
+    assertEquals(RowCsvReaderProofs.INVALID,assertThrows(IllegalArgumentException.class,
+        ()->RowCsv.freeze(model,raw,null,true,null)).getMessage());
   }
 
   @ParameterizedTest @ValueSource(strings={"/target/schemeIri","/target/level","/indexHash","/unmatchedPolicy"})

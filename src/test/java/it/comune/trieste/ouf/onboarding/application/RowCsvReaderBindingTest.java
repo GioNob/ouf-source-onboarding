@@ -6,7 +6,7 @@ import java.nio.file.*;
 
 class RowCsvReaderBindingTest {
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={RowCsvReaderProofs.V1,RowCsvReaderProofs.V2})
+  @org.junit.jupiter.params.provider.ValueSource(strings={RowCsvReaderProofs.V1,RowCsvReaderProofs.V2,RowCsvReaderProofs.V3})
   void contextUsesDiscoveryAndMcpSnapshot(String contract) throws Exception {
     var dir=Path.of("contracts",contract);
     var fixture=parse(Files.readAllBytes(dir.resolve("vectors/02-binding.json")));

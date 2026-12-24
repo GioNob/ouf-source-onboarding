@@ -54,9 +54,13 @@ final class RowCsvExecution {
       out.put("canonicalType",text(scope,"typeCode"));
     }
     if(outcome!=null) {
-      long excluded=0,anomalies=0;
+      long excluded=0,anomalies=0,unreadable=0;
       for(var entry:outcome.required("excluded")) excluded=Math.addExact(excluded,counter(entry,"count",0));
-      for(var entry:outcome.required("anomalies")) anomalies=Math.addExact(anomalies,counter(entry,"count",0));
+      for(var entry:outcome.required("anomalies")) {
+        long count=counter(entry,"count",0);
+        anomalies=Math.addExact(anomalies,count);
+        if ("FORMAT".equals(entry.path("code").asText())) unreadable=Math.addExact(unreadable,count);
+      }
       long represented=counter(outcome,"represented",0);
       int blocks=outcome.required("blocks").size();
       out.put("represented",represented);
@@ -68,7 +72,8 @@ final class RowCsvExecution {
             "occurrences",counter(pending,"occurrences",0)));
       }
       out.put("blocks",blocks);
-      msg+=" Righe rappresentate "+represented+", escluse "+excluded+", anomalie "+anomalies+", blocchi "+blocks+".";
+      msg+=" Righe rappresentate "+represented+", escluse "+excluded+", anomalie "+anomalies+", blocchi "+blocks
+          +(unreadable>0?", celle illeggibili lasciate vuote: "+unreadable:"")+".";
     }
     out.put("message",msg);
     if ("BLOCKED".equals(state)) out.put("next",SourceApiNext.blocked("CSV_BLOCKED","OPERATOR",List.of(),msg));
@@ -795,13 +800,14 @@ final class RowCsvExecution {
     if("APPROVED".equals(w.phase)) {
       var row=db.sql("""
           select d.decision_id,d.config_revision,d.target_hash,d.consent_until,d.csv_open_links_v1,r.term_configuration,c.model,c.manifest,c.receipt_id,
-            b.batch_id,k.document,x.started_at
+            b.batch_id,k.document,x.started_at,rp.transport reader_transport
           from ouf_onboarding.csv_execution x
           join ouf_onboarding.csv_review r using(practice_id,challenge_id)
           join ouf_onboarding.csv_receipt c using(practice_id,revision)
           join ouf_onboarding.csv_revision v using(practice_id,revision)
           join ouf_onboarding.row_csv_binding b using(practice_id)
           join ouf_onboarding.csv_pin k on k.practice_id=x.practice_id and k.version=v.pin_version
+          left join ouf_onboarding.csv_reader_proofs rp on rp.practice_id=x.practice_id
           join ouf_onboarding.approval_decision d on d.challenge_id=x.challenge_id and d.decision='APPROVE'
             and d.onboarding_version_id=x.practice_id and (d.config_revision=r.review_version or exists(
               select from ouf_onboarding.csv_meaning_command m where m.practice_id=r.practice_id
@@ -827,7 +833,8 @@ final class RowCsvExecution {
       var approved=new RowCsvCompiler.Approval(w.id,(UUID)w.row.get("challenge_id"),(UUID)row.get("decision_id"),
           hash(cfg),((Number)row.get("config_revision")).intValue(),model,doc(row,"manifest"),terms,
           text(pin,"generation"),(String)w.row.get("staging_ref"),((java.sql.Timestamp)row.get("started_at")).toInstant(),
-          practice.environment(),practice.policy(),pin.at("/typedColumns/proofHash").textValue(),Boolean.TRUE.equals(row.get("csv_open_links_v1")));
+          practice.environment(),practice.policy(),pin.at("/typedColumns/proofHash").textValue(),
+          row.get("reader_transport")==null?null:RowCsvReaderProofs.PartialRule.of(doc(row,"reader_transport")),Boolean.TRUE.equals(row.get("csv_open_links_v1")));
       require(current(w) && route.binding().equals(transport.csvProfile(tenant,w.source).binding()),"CSV_FENCE");
       transport.requirePreparation(tenant,w.source);
       var raw=storage.getObject().get(approved.staging());
