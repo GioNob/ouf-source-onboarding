@@ -3285,6 +3285,10 @@ class RowCsvPersistenceTest {
         assertThat(((Map<?,?>)decided.get("decision")).get("outcome")).isEqualTo("APPROVED");
         var saved=csv.published(human,practice);
         assertThat(saved.sourceId()).isEqualTo(id);
+        // The page title: the name of the file, when the person's upload has one.
+        assertThat(saved.name()).isEqualTo("File CSV");
+        db.sql("update ouf_onboarding.managed_file_asset set display_name='Mercati 2026.csv' where asset_id=:a").param("a",asset).update();
+        assertThat(csv.published(human,practice).name()).isEqualTo("Mercati 2026.csv");
         assertThat(saved.publicationRef()).isEqualTo(executionDocument("facts").at("/scope/bundleRef").asText());
         assertThat(saved.canonicalType()).isEqualTo(executionDocument("facts").at("/scope/typeCode").asText());
         assertThat(saved.fields()).isNotEmpty();
