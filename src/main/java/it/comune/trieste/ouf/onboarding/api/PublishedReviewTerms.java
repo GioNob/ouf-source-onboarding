@@ -70,6 +70,10 @@ final class PublishedReviewTerms {
     if(!valid||required.isEmpty())return List.of();
     var ids=pins.entrySet().stream().filter(entry->required.containsKey(text(entry.getValue(),"semanticId")))
         .map(Map.Entry::getKey).toList();
+    return batches(ids);
+  }
+
+  static List<List<String>> batches(List<String> ids){
     var batches=new ArrayList<List<String>>();
     for(int offset=0;offset<ids.size();offset+=TERMS_PER_REQUEST)
       batches.add(ids.subList(offset,Math.min(offset+TERMS_PER_REQUEST,ids.size())));

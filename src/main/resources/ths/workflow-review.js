@@ -871,7 +871,7 @@
       ' comparire anche in altri elenchi. Verifica che l’elenco sia quello giusto.');
     return lines;
   }
-  function explainOption(option,parent) {
+  function explainOption(option,parent,titles) {
     const path=(option.path || []).map(meaningText).filter(Boolean);
     if (path.length) element('span',path.join(' → '),parent);
     const definition=meaningText(option.definition);
@@ -879,7 +879,9 @@
     const reasons=(option.reasons || []).map(code=>Object.hasOwn(meaningReasons,code) ? meaningReasons[code] : '').filter(Boolean);
     if (reasons.length) element('span',reasons.join(' '),parent);
     const reader=option.reader?.id || option.reader;
-    const how=option.vocabulary || reader==='VALUE_MAP_V2' ? 'Confronto con un elenco ufficiale.' :
+    const list=titles && Object.hasOwn(titles,option.vocabulary) ? meaningText(titles[option.vocabulary]) : '';
+    const how=list ? 'Confronto con l’elenco ufficiale «'+list+'».' :
+      option.vocabulary || reader==='VALUE_MAP_V2' ? 'Confronto con un elenco ufficiale.' :
       reader==='INTEGER_V1' ? 'Lettura come numero intero.' :
       reader==='DATE_ISO_V1' ? 'Lettura come data di calendario.' : 'Lettura come testo.';
     element('span',how,parent).className='state';
@@ -1016,7 +1018,7 @@
         const input=element('input','',label);
         input.type='radio'; input.id=id; input.name=name+'-'+ordinal; input.autocomplete='off';
         element('strong',text,label);
-        if (option) explainOption(option,label);
+        if (option) explainOption(option,label,card.meaningReview.vocabularyTitles);
         input.onchange=()=>{ if (input.checked) select(); };
         return input;
       }

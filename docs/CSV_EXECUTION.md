@@ -46,6 +46,12 @@ Nella scelta dei significati ogni proposta con vocabolario riporta sotto «Confr
 - `counts` nullo indica una proposta non confrontata in questa revisione. La scheda dice che il confronto avviene se la persona la sceglie.
 - Con meno di cinque valori diversi riconosciuti la scheda invita a verificare che l'elenco sia quello giusto. È una regola di Onboarding sui conteggi: il giudizio di supporto debole di Semantic arriva solo in un testo libero, che Onboarding non inoltra.
 
+La frase riporta il titolo italiano dell'elenco: «Confronto con l'elenco ufficiale «titolo»». Onboarding lo legge da `semantic-published-terms` con il token della persona, a partire dalle revisioni `VOCABULARY` in `meaning_references`, e lo consegna alla pagina in `meaningReview.vocabularyTitles`, per IRI.
+
+- La lettura procede insieme alla verifica dei termini e si ferma dopo due secondi. Se il titolo manca, non è leggibile o Semantic non risponde, resta «Confronto con un elenco ufficiale».
+- Il titolo è un aiuto alla lettura. Non entra nei termini verificati, nelle impronte o nella decisione, e la conferma non lo richiede.
+- È testo di terzi: arriva su una sola riga, al massimo 200 caratteri, e la pagina lo scrive come testo.
+
 ### Fase di esecuzione × evento
 
 | Fase persistita | Evento e prova necessaria | Effetto o fase successiva |

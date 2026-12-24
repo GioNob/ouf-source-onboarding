@@ -31,6 +31,17 @@ record CsvMeaningHistory(JdbcClient db) {
 
   record Plan(ObjectNode offers,ObjectNode basis,int origin,ObjectNode references) {
     Plan revision(ObjectNode next) { return new Plan(offers,next,origin,references); }
+
+    /** Published revision of each official list among the offers. */
+    Map<String,String> vocabularies() {
+      var kind="VOCABULARY:";
+      var revisions=new TreeMap<String,String>();
+      references.properties().forEach(e->{
+        var reference=e.getValue().asText();
+        if (reference.startsWith(kind)) revisions.put(e.getKey(),reference.substring(kind.length()));
+      });
+      return revisions;
+    }
   }
 
   private static ObjectNode document(String text) {

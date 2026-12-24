@@ -330,6 +330,25 @@ for (const [name,counts,expected] of [
   assert.ok(!ui.nodes.some(n=>n.checked));
 });
 
+for (const [name,titles,first,second] of [
+  ['each proposal has its own',{'urn:elenco:uno':'Elenco dei generi','urn:elenco:due':'<b>Elenco</b> & specie'},
+    'Confronto con l’elenco ufficiale «Elenco dei generi».','Confronto con l’elenco ufficiale «<b>Elenco</b> & specie».'],
+  ['only one is known',{'urn:elenco:due':'Elenco delle specie'},
+    'Confronto con un elenco ufficiale.','Confronto con l’elenco ufficiale «Elenco delle specie».'],
+  ['a technical name is not a title',{'urn:elenco:uno':'urn:elenco:uno','urn:elenco:due':7},
+    'Confronto con un elenco ufficiale.','Confronto con un elenco ufficiale.'],
+  ['none is known',undefined,'Confronto con un elenco ufficiale.','Confronto con un elenco ufficiale.']
+]) test('a proposal names its official list: '+name,async()=>{
+  const data=meaningData(3), review=data.card.meaningReview;
+  if (titles) review.vocabularyTitles=titles;
+  review.columns[1].options.forEach((option,i)=>Object.assign(option,{reader:'VALUE_MAP_V2',
+    vocabulary:['urn:elenco:uno','urn:elenco:due','constructor'][Math.min(i,2)]}));
+  const ui=await page(()=>response(200,data));
+  const how=i=>ui.nodes.filter(n=>n.className==='state' && n.parent===meaningNode(ui,'meaning-1-'+i).parent).map(n=>n.textContent);
+  assert.deepEqual([how(0),how(1),how(2)],[[first],[second],['Confronto con un elenco ufficiale.']]);
+  assert.ok(!ui.nodes.some(n=>n.innerHTML!==undefined || n.checked));
+});
+
 const savedDraft=(version,confirmed,total,conflicts=[])=>response(200,{state:'SAVED',version,confirmed,total,conflicts});
 const excluded={action:'EXCLUDE',open:false,checked:false};
 const kept={action:'KEEP',open:false,checked:false};

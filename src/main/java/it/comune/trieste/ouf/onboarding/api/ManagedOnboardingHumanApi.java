@@ -45,8 +45,12 @@ public class ManagedOnboardingHumanApi {
     actors.requireHuman(request,"ouf.onboarding.configuration.write");
     try {
       var person=ServletAuthorization.principal(request).context();
-      var card=json.convertValue(review(person,id,request),JSON_OBJECT);
-      return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(card);
+      ObjectNode card=json.valueToTree(service.humanCard(person,id));
+      try (var titles=terms.titles(card,request.getHeader("Authorization"))) {
+        review(card,person,id,request);
+        titles.attachTo(card);
+      }
+      return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(json.convertValue(card,JSON_OBJECT));
     } catch (ManagedOnboardingReviewService.CsvCardFailure failure) {
       return reviewFailure(failure.getCause());
     }
@@ -112,7 +116,7 @@ public class ManagedOnboardingHumanApi {
     if("activate".equals(action))return activation.activate(person,id,body,actors.authenticationContextRef(request),request.getHeader("Authorization"));
     if ("confirm".equals(action)) {
       ObjectNode card;
-      try { card=review(person,id,request); }
+      try { card=review(json.valueToTree(service.humanCard(person,id)),person,id,request); }
       catch (ManagedOnboardingReviewService.CsvCardFailure failure) { throw failure.getCause(); }
       if (card.has("meaningReview") && !card.at("/meaningReview/settled").asBoolean())
         throw new DomainFailure(HttpStatus.CONFLICT,"CSV_MEANING_REVIEW_REQUIRED","CSV_MEANING_REVIEW_REQUIRED");
@@ -134,8 +138,7 @@ public class ManagedOnboardingHumanApi {
     return service.humanAction(person,id,action,body,actors.authenticationContextRef(request));
   }
 
-  private ObjectNode review(PrincipalContext person,UUID id,HttpServletRequest request) {
-    ObjectNode card=json.valueToTree(service.humanCard(person,id));
+  private ObjectNode review(ObjectNode card,PrincipalContext person,UUID id,HttpServletRequest request) {
     if (!card.path("configuration").isObject()) return card;
     boolean complete=terms.verify(card,request.getHeader("Authorization"));
     String status=card.path("status").asText();

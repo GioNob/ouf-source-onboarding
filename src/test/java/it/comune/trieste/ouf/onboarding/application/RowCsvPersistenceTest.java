@@ -364,7 +364,15 @@ class RowCsvPersistenceTest {
   void meaningChangesVocabularyOnceOnPinnedThirdProfile() throws Exception {
     var review=jointReview(true);
     var challenge=(UUID)review.get("challengeId");
-    assertThat(compared(csv.card(human,challenge,scope.practiceRef()))).containsExactly(2,null);
+    var first=csv.card(human,challenge,scope.practiceRef());
+    assertThat(compared(first)).containsExactly(2,null);
+    var lists=new TreeSet<String>();
+    for (var option:((JsonNode)first.get("meaningReview")).at("/columns/1/options")) lists.add(option.get("vocabulary").asText());
+    assertThat(lists).hasSize(2);
+    var stored=JSON.readTree(db.sql("select meaning_references from ouf_onboarding.csv_revision where practice_id=:p and revision=1")
+        .param("p",scope.practiceRef()).query(String.class).single());
+    var revisions=JSON.valueToTree(first.get("vocabularyRevisions"));
+    for (var list:lists) assertThat("VOCABULARY:"+revisions.path(list).asText()).isEqualTo(stored.path(list).asText());
     var cmd=choice(review,true);
     assertThat(submit(challenge,cmd)).containsEntry("state","VERIFYING");
     var restarted=new SourceApiRecovery(db,transactions,grants);

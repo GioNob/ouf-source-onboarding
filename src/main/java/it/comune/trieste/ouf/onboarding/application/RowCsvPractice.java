@@ -2485,6 +2485,7 @@ public class RowCsvPractice {
         var selection=snapshot(h);
         card.put("meaningReview",RowCsvMeanings.review(h.basis(),h.meaning().offers(),selection.choices(),
             selection.settled(),h.warnings(),meanings.marks(h.id(),h.revision()),h.meaning().basis(),codelists));
+        card.put("vocabularyRevisions",h.meaning().vocabularies());
       }
       if (h.warnings()!=null) {
         card.put("columnAccess",columnAccess);
