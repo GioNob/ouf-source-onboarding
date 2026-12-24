@@ -82,6 +82,8 @@ public class ManagedFileService {
         """).param("tenant",tenant).param("sources",sources).query((r,i)->names.put(r.getString(1),r.getString(2))).list();
     return names;
   }
+  private static final java.time.format.DateTimeFormatter UPLOADED=java.time.format.DateTimeFormatter
+      .ofPattern("dd/MM/yyyy 'alle' HH:mm '(ora italiana)'").withZone(java.time.ZoneId.of("Europe/Rome"));
   /** Only durable tenant+subject proofs; legacy unbound assets are not inferred. */
   public Map<String,Object> ownedAssets(String tenant,String subject,int limit,UUID after){
     if(tenant==null||tenant.isBlank()||subject==null||subject.isBlank()||limit<1||limit>50)throw invalid("ONB_FILE_ASSET_QUERY_INVALID","Bounded authenticated owner query required");
@@ -106,9 +108,11 @@ public class ManagedFileService {
     boolean more=rows.size()>limit;var items=new ArrayList<Map<String,Object>>();
     for(var row:rows.subList(0,Math.min(rows.size(),limit))){
       var item=new LinkedHashMap<String,Object>();item.put("assetId",row.get("asset_id"));item.put("status",row.get("status"));
-      item.put("uploadedAt",row.get("created_at").toString());item.put("mediaType",row.get("media_type"));item.put("sizeBytes",row.get("size_bytes"));
+      // An instant with its zone for programs, the local clock for the person who chooses the file.
+      var uploaded=((java.sql.Timestamp)row.get("created_at")).toInstant();
+      item.put("uploadedAt",uploaded.toString());item.put("mediaType",row.get("media_type"));item.put("sizeBytes",row.get("size_bytes"));
       // Derived only from metadata already authorized for this asset. A missing filename is never inferred.
-      item.put("workLabel",Objects.toString(row.get("display_name"),"CSV")+" · "+item.get("uploadedAt")+" · "+item.get("sizeBytes")+" B");
+      item.put("workLabel",Objects.toString(row.get("display_name"),"CSV")+" · "+UPLOADED.format(uploaded)+" · "+item.get("sizeBytes")+" B");
       if(row.get("job_id")!=null){
         var job=new LinkedHashMap<String,Object>();job.put("jobId",row.get("job_id"));job.put("status","READY".equals(row.get("profile_job_state"))?"QUEUED":row.get("profile_job_state"));
         // Details remain in exact-job preview; do not expose last_error or arbitrary error strings here.

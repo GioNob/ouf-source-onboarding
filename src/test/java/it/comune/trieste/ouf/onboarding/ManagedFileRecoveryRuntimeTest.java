@@ -43,7 +43,8 @@ class ManagedFileRecoveryRuntimeTest {
     assertThat(files.fileNames("tenant-b",asked)).isEmpty();
     assertThat(files.fileNames("tenant-a",Set.of())).isEmpty();
     var labels=((List<Map<String,Object>>)files.ownedAssets("tenant-a","alice",10,null).get("items")).stream().map(i->(String)i.get("workLabel")).toList();
-    assertThat(labels).hasSize(2).anyMatch(l->l.startsWith("Mercati 2026.csv · ")).anyMatch(l->l.startsWith("CSV · "));
+    assertThat(labels).hasSize(2).anyMatch(l->l.startsWith("Mercati 2026.csv · ")).anyMatch(l->l.startsWith("CSV · "))
+        .allMatch(l->l.matches(".+ · \\d\\d/\\d\\d/\\d{4} alle \\d\\d:\\d\\d \\(ora italiana\\) · \\d+ B"));
   }
   @SuppressWarnings("unchecked") @Test void nativeDraftRecordsAuthenticatedTenantAndCrossTenantRetryCannotReuseIt(){
     UUID asset=asset("alice");proof(asset,"tenant-a","alice");proof(asset,"tenant-b","alice");
