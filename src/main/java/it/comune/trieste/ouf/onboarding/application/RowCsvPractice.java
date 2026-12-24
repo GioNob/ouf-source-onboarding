@@ -2019,10 +2019,6 @@ public class RowCsvPractice {
     return SourceApiConversation.done("ROW_MODEL_RECORDED","Stato della pratica aggiornato.","SUCCEEDED");
   }
 
-  private String publishedDataUrl(Head h) {
-    return ThsPublicOrigin.base(origin)+"/trusted-human/published-data/?practice="+h.id();
-  }
-
   private String reviewUrl(Head h) {
     return ThsPublicOrigin.base(origin)+"/trusted-human/onboarding/?challenge="+h.challenge();
   }
