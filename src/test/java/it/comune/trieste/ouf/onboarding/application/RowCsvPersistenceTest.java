@@ -2925,17 +2925,12 @@ class RowCsvPersistenceTest {
     if(phase.equals("REVOKED")) withdraw(other());
     var again=csv.open(user,open,"after");
     var read=csv.read(user,id,scope.practiceRef());
+    assertThat(again).isEqualTo(opened); // The exchange admits no other answer.
     if(!duplicate) {
-      assertThat(again).isEqualTo(opened);
       assertThat(read).containsEntry("state","PINNED").doesNotContainKey("message");
       assertThat(((Map<?,?>)read.get("next")).get("reasonCode")).isEqualTo("ROW_MODEL_RECORDED");
       return;
     }
-    assertThat(again).containsEntry("state","DRAFT").containsOnlyKeys(opened.keySet());
-    assertThat((Map<?,?>)RowSchema.next(again.get("next"))).satisfies(next->{
-      assertThat(next.get("reasonCode")).isEqualTo("CSV_DUPLICATE");
-      assertThat((String)next.get("userMessage")).startsWith(PUBLISHED_BEFORE);
-    });
     assertDuplicate(read,"PINNED"); // The phase stays the one of the revision. The next step says to stop.
     withdraw(other());
     assertThat(csv.open(user,open,"after")).isEqualTo(opened);

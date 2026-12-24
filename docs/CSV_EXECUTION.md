@@ -28,7 +28,7 @@ La verifica si ripete a ogni lettura e non registra nulla: se la pubblicazione p
 
 | Fase | Che cosa si vede | Che cosa resta possibile |
 | --- | --- | --- |
-| DRAFT, VERIFYING, BLOCKED, CHANGES_REQUESTED, STALE | Lo stato resta quello della revisione. `next` è BLOCKED con `reasonCode` `CSV_DUPLICATE` e lo spiega in `message`. Vale anche per la risposta di apertura | La verifica già avviata si conclude |
+| DRAFT, VERIFYING, BLOCKED, CHANGES_REQUESTED, STALE | Lo stato resta quello della revisione. `next` è BLOCKED con `reasonCode` `CSV_DUPLICATE` e lo spiega in `message`. La risposta di apertura non cambia, perché il contratto dello scambio la fissa: lo dice la prima lettura | La verifica già avviata si conclude |
 | PASS | `state` HELD con lo stesso `next` | La preparazione non crea la scheda |
 | IN_REVIEW | `state` HELD con lo stesso `next`, senza collegamento alla scheda. La scheda aperta lo dice in cima | Nella scheda le decisioni sono disattivate. Un rifiuto inviato da una pagina già aperta viene registrato; conferma e richiesta di modifiche rispondono HELD senza registrare una decisione |
 | APPROVED | Il controllo in COMPILE e PUBLISH chiude l’esecuzione con DUPLICATE | Protegge dalle pratiche approvate insieme |

@@ -364,11 +364,10 @@ public class RowCsvPractice {
 
   private boolean duplicate(Head h) { return !h.phase().closed() && execution.alreadyPublished(h.id()); }
 
-  private Map<String,Object> opened(Head h) {
-    var next=duplicate(h)?RowCsvExecution.duplicate()
-        :SourceApiConversation.done("ROW_DRAFT_OPEN","Pratica aperta. Avvia la verifica della tabella.","SUCCEEDED");
+  // The exchange closes this answer to one next step. The first read tells about an earlier publication.
+  private static Map<String,Object> opened(Head h) {
     return Map.of("sourceId",h.sourceId(),"onboardingVersionId",h.id(),"version",1,"state","DRAFT",
-        "profileHash",hash(h.source()),"next",RowSchema.next(next));
+        "profileHash",hash(h.source()),"next",RowSchema.next(SourceApiConversation.done("ROW_DRAFT_OPEN","Pratica aperta. Avvia la verifica della tabella.","SUCCEEDED")));
   }
 
   private Head replay(PrincipalContext p,UUID key,String digest) {
