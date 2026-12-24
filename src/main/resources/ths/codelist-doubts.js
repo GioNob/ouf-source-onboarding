@@ -57,6 +57,7 @@
     }
     if (!item.complete) child(card, 'p', 'Le voci possibili sono molte e quella giusta potrebbe mancare. In quel caso lascia il valore in attesa.');
     const label = child(card, 'label', 'Voce giusta'), select = child(label, 'select');
+    select.setAttribute('aria-label', 'Voce giusta per il valore ' + position + ', ' + (item.value || 'vuoto'));
     const add = (value, text) => { child(select, 'option', text).value = value; };
     add('', 'Non scelgo ora, resta in attesa');
     item.options.forEach((option, i) => add(String(i), option.label + (option.detail ? ' — ' + option.detail : '')));
