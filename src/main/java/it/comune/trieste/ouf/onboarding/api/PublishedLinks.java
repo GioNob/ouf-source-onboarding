@@ -164,10 +164,13 @@ final class PublishedLinks {
         String root=id(row);
         check(row.size()==3 && ids.add(root));
         var values=properties(row,"record");
-        for (var iri:values.keySet()) labels.computeIfAbsent(iri,key->label("record",key));
+        for (var iri:values.keySet()) label("record",iri);
         rows.add(values);
         groups.add(groups(row,root,false));
       }
+      // People compare this page with their own file: keep its column order.
+      for (var iri:saved.byNode().getOrDefault("record",Map.of()).keySet())
+        if (rows.stream().anyMatch(values->values.containsKey(iri))) labels.put(iri,label("record",iri));
       var columns=out.putArray("columns");
       var keys=out.putArray("keys");
       var verified=out.putArray("verified");

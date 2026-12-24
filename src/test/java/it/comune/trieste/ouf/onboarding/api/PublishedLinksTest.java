@@ -57,6 +57,22 @@ class PublishedLinksTest {
     assertThat(project(page).at("/group/objects/0/0")).isEqualTo(linked);
   }
 
+  @Test void columnsFollowTheFileAndNotTheAnswer() throws Exception {
+    var order=new LinkedHashMap<String,String>();
+    for (String column:List.of("z","m","a")) order.put("urn:"+column,column);
+    var file=new RowCsvPractice.Published("saved","kind","pub","File",Map.of(),json.createObjectNode(),List.of(),
+        Map.of("record",order,"detail",Map.of("p","D")));
+    // The first row lacks a value: its columns alone must not decide the order.
+    var page=page(property("record","urn:a","1"),property("detail","p",A));
+    var second=((ArrayNode)page.get("items")).addObject().put("id",new UUID(0,3).toString());
+    second.putArray("properties").add(property("record","urn:m","2")).add(property("record","urn:z","3"));
+    second.putArray("groups");
+    page.put("count",2);
+    var result=json.readTree(new PublishedLinks(json,file,json.createObjectNode()).project(page,false,LIMIT));
+    assertThat(result.path("columns")).isEqualTo(json.valueToTree(List.of("z","m","a")));
+    assertThat(result.path("rows")).isEqualTo(json.readTree("[[null,null,\"1\"],[\"3\",\"2\",null]]"));
+  }
+
   @Test void withoutNamesTheProjectionIsUnchanged() throws Exception {
     var plain=page(property("record","p",List.of(A,B)),property("detail","p",A));
     var result=project(plain);
