@@ -2953,6 +2953,40 @@ class RowCsvPersistenceTest {
     }
   }
 
+  // Ingestion asks for the evidence once for each version, then only for the active publication before every block.
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"REVOKED","WITHDRAWN","DISABLED","REPLACED"})
+  void activePublicationIsRefusedWheneverItsEvidenceIs(String end) throws Exception {
+    promoted();
+    var archive=parse(db.sql("""
+        select a.archive from ouf_onboarding.row_mapping_check a join ouf_onboarding.row_mapping_bundle b using(publication_id)
+        where b.bundle_ref=:r
+        """).param("r",ref).query(String.class).single().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    var gateway=mock(RowGateway.class);
+    when(gateway.attest(eq(tenant),any())).thenReturn((com.fasterxml.jackson.databind.node.ArrayNode)archive.get("attestations"));
+    var envelopes=new RuntimePublicationEnvelope(JSON,tenant,2097152);
+    var exchange=new RowExchange(db,permissions.registry,envelopes,"worker-i","worker-u");
+    var access=new CsvExecutionAccess(db,permissions.registry,Optional.of(channel),"worker-i","worker-u");
+    org.springframework.test.util.ReflectionTestUtils.setField(exchange,"csv",execution(channel));
+    org.springframework.test.util.ReflectionTestUtils.setField(exchange,"access",access);
+    org.springframework.test.util.ReflectionTestUtils.setField(exchange,"gateway",gateway);
+    org.assertj.core.api.ThrowableAssert.ThrowingCallable evidence=()->exchange.evidence(ingestion(RowExchange.EVIDENCE),ref);
+    // The route of the active publication ends in this call, for the reference that is active now.
+    org.assertj.core.api.ThrowableAssert.ThrowingCallable active=()->exchange.resolve(ingestion(RowExchange.READ),ref);
+    assertThatCode(evidence).doesNotThrowAnyException();
+    assertThatCode(active).doesNotThrowAnyException();
+    switch(end) {
+      case "REVOKED" -> permissions.revoke(1,"worker-i");
+      case "WITHDRAWN" -> db.sql("""
+          insert into ouf_onboarding.row_mapping_withdrawal_outbox(tenant_id,source_id,scope,sequence,version) values(:t,:s,:r,1,:v)
+          """).param("t",tenant).param("s",id).param("r",ref).param("v",scope.practiceRef()).update();
+      case "DISABLED" -> disable();
+      default -> db.sql("update ouf_onboarding.published_configuration set active=false where source_id=:s").param("s",id).update();
+    }
+    assertThatThrownBy(evidence).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(active).isInstanceOf(SecurityException.class);
+  }
+
   // UDP examines the request when its validity is over, for example after waiting for a connection.
   @Test void closingDecisionExaminedTooLateHasNoLastingEffect() throws Exception {
     promoted();
