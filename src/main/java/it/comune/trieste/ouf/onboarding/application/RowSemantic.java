@@ -309,8 +309,14 @@ class RowSemantic {
         && client.equals(claims.getOrDefault("client_id",claims.get("azp")));
   }
 
+  // Semantic reads every page of the file before it answers. With the body the call stays within SourceApiRecovery.MAX_CALL.
+  static Duration patience(ObjectNode body) {
+    long rows=body==null?0:body.at("/basis/source/observed/rowCount").asLong();
+    return Duration.ofSeconds(25+Math.min(20,Math.max(0,rows-10_000)/4_500));
+  }
+
   static HttpRequest request(URI destination,String token,ObjectNode body,String owner,boolean mtls) {
-    var builder=HttpRequest.newBuilder(destination).timeout(Duration.ofSeconds(25))
+    var builder=HttpRequest.newBuilder(destination).timeout(patience(body))
         .header("Accept","application/json").header("Authorization","Bearer "+token);
     if (body==null) return builder.POST(HttpRequest.BodyPublishers.noBody()).build();
     if (!mtls || !"semantic".equals(owner)) builder.header("Idempotency-Key",hash(body));
@@ -487,7 +493,8 @@ class RowSemantic {
         // Closing the stream also bounds a stalled body, beyond the JDK header timeout.
         var timer = java.util.concurrent.CompletableFuture.runAsync(() -> {
           try { in.close(); } catch (IOException ignored) {}
-        },java.util.concurrent.CompletableFuture.delayedExecutor(25,java.util.concurrent.TimeUnit.SECONDS));
+        },java.util.concurrent.CompletableFuture.delayedExecutor(
+            Math.min(25,55-request.timeout().map(Duration::toSeconds).orElse(25L)),java.util.concurrent.TimeUnit.SECONDS));
         try {
           byte[] bytes = in.readNBytes(MAX_BYTES+1);
           if (jointRequest && bytes.length==0) throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);

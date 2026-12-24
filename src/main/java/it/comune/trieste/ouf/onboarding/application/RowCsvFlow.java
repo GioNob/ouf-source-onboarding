@@ -28,24 +28,26 @@ enum RowCsvFlow {
     return Arrays.stream(values()).filter(edge->edge.worker).map(edge->edge.from).toList();
   }
 
-  enum Operation { RAW, HANDOFF, OUTCOME, PROMOTE, RECONCILE }
+  enum Operation { READ, RAW, HANDOFF, OUTCOME, PROMOTE, RECONCILE }
   enum Gate { ALLOW, WAIT, DENY }
 
+  // READ is Ingestion taking the file, RAW is UDP keeping its original. UDP may ask for a lost original again
+  // until the lot is promoted, so RAW outlives the receipt. READ does not.
   // RECONCILE means another observation of the original grant, never a new issue.
   // After receipt HANDOFF also requires a non-empty prefix bound to that exact lot.
   private static final Gate A=Gate.ALLOW, W=Gate.WAIT, D=Gate.DENY;
   private static final java.util.Map<String,List<Gate>> RUN=java.util.Map.of(
-      //                   RAW HANDOFF OUTCOME PROMOTE RECONCILE
-      "APPROVED",   List.of(D,    D,      D,      D,      D),
-      "PREFLIGHT",  List.of(D,    D,      D,      D,      D),
-      "CHECKING",   List.of(D,    D,      D,      D,      D),
-      "PUBLISHED",  List.of(D,    D,      D,      D,      W),
-      "INSTALLING", List.of(D,    D,      D,      D,      W),
-      "INSTALLED",  List.of(D,    D,      D,      D,      W),
-      "EXECUTING",  List.of(A,    A,      A,      W,      A),
-      "PROMOTING",  List.of(D,    A,      A,      A,      A),
-      "VISIBLE",    List.of(D,    A,      A,      A,      A),
-      "BLOCKED",    List.of(D,    A,      A,      D,      A));
+      //                  READ RAW HANDOFF OUTCOME PROMOTE RECONCILE
+      "APPROVED",   List.of(D,  D,   D,      D,      D,      D),
+      "PREFLIGHT",  List.of(D,  D,   D,      D,      D,      D),
+      "CHECKING",   List.of(D,  D,   D,      D,      D,      D),
+      "PUBLISHED",  List.of(D,  D,   D,      D,      D,      W),
+      "INSTALLING", List.of(D,  D,   D,      D,      D,      W),
+      "INSTALLED",  List.of(D,  D,   D,      D,      D,      W),
+      "EXECUTING",  List.of(A,  A,   A,      A,      W,      A),
+      "PROMOTING",  List.of(D,  A,   A,      A,      A,      A),
+      "VISIBLE",    List.of(D,  D,   A,      A,      A,      A),
+      "BLOCKED",    List.of(D,  D,   A,      A,      D,      A));
 
   static Gate permission(String phase,Operation operation) {
     var row=RUN.get(phase);

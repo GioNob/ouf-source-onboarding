@@ -79,7 +79,8 @@ class RowCsvStateTest {
         default -> false;
       };
       boolean allowed=switch(operation) {
-        case RAW -> running;
+        case READ -> running;
+        case RAW -> running || phase.equals("PROMOTING"); // UDP may have lost its original.
         case HANDOFF,OUTCOME,RECONCILE -> running || complete || blocked;
         case PROMOTE -> complete;
       };
@@ -87,7 +88,7 @@ class RowCsvStateTest {
           .isEqualTo(waiting?RowCsvFlow.Gate.WAIT:allowed?RowCsvFlow.Gate.ALLOW:RowCsvFlow.Gate.DENY);
       cells++;
     }
-    assertThat(cells).isEqualTo(50);
+    assertThat(cells).isEqualTo(60);
   }
 
   @Test void correctionMustPassThroughAnotherCallback() {

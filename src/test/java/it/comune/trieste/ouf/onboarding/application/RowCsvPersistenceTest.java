@@ -4052,14 +4052,16 @@ class RowCsvPersistenceTest {
     var receipt=receiveWhileResolving(exchange,outcome,()->{
       if(blocked) resolve.apply("OUTCOME");
       else RowControlGateway.lockDispatch(db,csv,new RowControlGateway.Key(tenant,id,"ONBOARDING","UDP","HEAD"),
-          hash(pin),RowCsvGrant.headQuery(lot));
+          hash(pin),RowCsvGrant.headQuery(lot),null);
     });
     assertThat(receipt.duplicate()).isFalse();
     phase(blocked?"BLOCKED":"PROMOTING");
     deliverPrefix.run();
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state",blocked?"BLOCKED":"OUTCOME_READY");
     assertThatThrownBy(()->owner.file(ingestion(RowCsvGrant.CONTENT),"object://staging/"+asset)).isInstanceOf(SecurityException.class);
-    assertThatThrownBy(()->resolve.apply("RAW")).isInstanceOf(SecurityException.class);
+    // UDP may still have to write its original again. After the promotion, or a refusal, no more.
+    if(blocked) assertThatThrownBy(()->resolve.apply("RAW")).isInstanceOf(SecurityException.class);
+    else assertThat(resolve.apply("RAW").get("lotId")).isEqualTo(lot.get("lotId"));
     for(String op:List.of("HANDOFF","OUTCOME"))
       assertThat(resolve.apply(op).get("grantHash").asText()).isEqualTo(hash(pair.get("grant")));
     if(blocked) assertThatThrownBy(()->resolve.apply("PROMOTE")).isInstanceOf(SecurityException.class);
@@ -4166,7 +4168,7 @@ class RowCsvPersistenceTest {
         assertThat(recheck(channel,effect).required("proofRef")).isNotEqualTo(proof.required("proofRef"));
         assertThat(canonical(execution(channel).issue(client,id,request))).isEqualTo(canonical(renewed));
         assertThat(resolve.apply("PROMOTE").get("grantHash").asText()).isEqualTo(hash(renewed.required("grant")));
-        assertThatThrownBy(()->resolve.apply("RAW")).isInstanceOf(SecurityException.class);
+        assertThat(resolve.apply("RAW").get("grantHash").asText()).isEqualTo(hash(renewed.required("grant")));
         assertThat(db.sql("select count(*) from ouf_onboarding.csv_proof_history where practice_id=:p")
             .param("p",scope.practiceRef()).query(Integer.class).single()).isOne();
         assertThat(db.sql("select count(*) from ouf_onboarding.row_lot_command where bundle_ref=:r and operation='INSTALL'")
@@ -4188,6 +4190,7 @@ class RowCsvPersistenceTest {
     if (blocked) readings("BLOCKED","APPROVED","READINESS_BLOCKED","NONE");
     else readings("VISIBLE","ACTIVE","PUBLICATION_ACTIVE","NONE");
     if ("COMPLETE".equals(order) || blocked) checkPublishedData(blocked);
+    if ("COMPLETE".equals(order)) assertThatThrownBy(()->resolve.apply("RAW")).isInstanceOf(SecurityException.class);
     if(Set.of("LATE","OUTAGE").contains(order)) return;
     if(!blocked) renewByHand(lot.at("/scope/bundleRef").asText());
     for(String role:List.of("ONBOARDING","AUTHORIZATION")) {

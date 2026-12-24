@@ -129,7 +129,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     var r=resolve(k);
     boolean check="CHECK".equals(op),p="PREFLIGHT".equals(op);
     try {
-      var reply=send(r,r.target(body),p?hash(body):null,body,check?MAX_BYTES:p?65536:4096,4096,valid);
+      var reply=send(r,r.target(body),p?hash(body):null,body,check?fileBytes(body):p?65536:4096,4096,valid);
       if(p) preflightAck(body,reply);
       return reply;
     } catch(RowDelivery.Transient e) {
@@ -144,6 +144,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
 
   private CompletableFuture<HttpResponse<InputStream>> begin(Route route,HttpRequest request,
         java.util.function.BooleanSupplier valid,Jwt jwt,ObjectNode payload) {
+    // The digest of a large candidate is ready before the locks.
+    String digest=digest(route.key,payload);
     // Start the HTTP request while the same policy and source rows as revocation are fenced.
     // The response future is awaited only after transaction commit.
     return transactions.getObject().execute(status->{
@@ -156,7 +158,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
           "MAPPING_READ".equals(route.key.operation) && payload.path("allowed").isBoolean() && !payload.path("allowed").booleanValue();
       if(!removal && !request.uri().equals(route.lookup) && !lockRenewal(database,route.key,payload)) {
         var binding=csvProfile(route.key.tenant,route.key.source).binding();
-        lockDispatch(database,practices.getObject(),route.key,binding,payload);
+        lockDispatch(database,practices.getObject(),route.key,binding,payload,digest);
       }
       verifyToken(jwt,route,issuer,audience);
       verifyCertificate(jwt,periodicCertificates.get(csvKey(route.key)));
@@ -190,7 +192,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     return true;
   }
 
-  static void lockDispatch(JdbcClient database,RowCsvPractice csv,Key key,String binding,ObjectNode payload) {
+  static void lockDispatch(JdbcClient database,RowCsvPractice csv,Key key,String binding,ObjectNode payload,String digest) {
     // Same order as receipt registration: the practice version before its execution.
     var practice=database.sql("""
         select practice_id from ouf_onboarding.csv_practice where tenant_id=:t and source_id=:s
@@ -220,10 +222,19 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         .param("head","HEAD".equals(key.operation))
         .query(String.class).optional().orElseThrow(SecurityException::new);
     var facts=parse(frozen.getBytes(StandardCharsets.UTF_8));
-    checkPayload(key,payload,facts);
+    checkPayload(key,payload,facts,digest);
   }
 
-  static void checkPayload(Key key,ObjectNode payload,ObjectNode facts) {
+  /** The digest of the candidate in the payload, for the operations that carry one. */
+  static String digest(Key key,ObjectNode payload) {
+    return switch(key.operation) {
+      case "CHECK" -> hash(payload);
+      case "INSTALL" -> bareHash(payload.required("candidate"));
+      default -> null;
+    };
+  }
+
+  static void checkPayload(Key key,ObjectNode payload,ObjectNode facts,String digest) {
     var scope=facts.required("scope");
     require(key.tenant.equals(scope.path("tenant").textValue()) && key.source.equals(scope.path("sourceId").textValue()),
         "CSV_BINDING");
@@ -243,12 +254,12 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     }
     switch(key.operation) {
       case "PREFLIGHT" -> require(facts.equals(payload),"CSV_PREFLIGHT");
-      case "CHECK" -> require(hash(payload).equals(facts.path("candidateHash").textValue()),"CSV_CHECK");
+      case "CHECK" -> require(facts.required("candidateHash").textValue().equals(digest),"CSV_CHECK");
       case "HEAD" -> require(scope.equals(payload.get("scope")),"CSV_HEAD");
       case "INSTALL","INSTALLED","PUBLISH","MAPPING_READ" -> {
         for(String name:List.of("tenant","sourceId","bundleRef")) require(scope.required(name).equals(payload.get(name)),"CSV_BINDING");
         if("INSTALLED".equals(key.operation)) require(facts.required("candidateHash").equals(payload.get("candidateHash")),"CSV_BINDING");
-        if("INSTALL".equals(key.operation)) require(bareHash(payload.required("candidate")).equals(facts.get("candidateHash").textValue())
+        if("INSTALL".equals(key.operation)) require(facts.get("candidateHash").textValue().equals(digest)
             && payload.required("asset").equals(payload.at("/candidate/asset")),"CSV_BINDING");
       }
       default -> throw new SecurityException();
@@ -634,8 +645,11 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   }
 
   private static String bareHash(com.fasterxml.jackson.databind.JsonNode archive) {
-    ObjectNode check=archive.deepCopy();
-    ((ObjectNode)check.get("evidence")).remove("attestations");
+    ObjectNode check=JSON.createObjectNode(),evidence=JSON.createObjectNode();
+    evidence.setAll((ObjectNode)archive.required("evidence"));
+    evidence.remove("attestations");
+    check.setAll((ObjectNode)archive);
+    check.set("evidence",evidence);
     return hash(check);
   }
 
@@ -656,7 +670,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     var key=new Key(tenant,source,"ONBOARDING",recipient,operation);
     var route=resolve(key);
     return recovery.fetch(tenant,"row-model:"+recipient,operation+":"+hash(JSON.valueToTree(source)),()->{
-      try { return send(route,route.target(body),readKey(operation,body),body,MAX_BYTES,MAX_BYTES,valid); }
+      try { return send(route,route.target(body),readKey(operation,body),body,fileBytes(body),MAX_BYTES,valid); }
       catch (RowDelivery.Transient e) {
         throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
       } catch (SourceApiFetchPort.Failure classified) {
@@ -678,14 +692,18 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
 
   @Override public ObjectNode dispatch(ObjectNode body,String recipient,java.util.function.BooleanSupplier valid) {
     var route=route(body,recipient);
-    return send(route,route.post,body.required("eventId").asText(),body,body.has("candidate")?MAX_BYTES:65536,4096,valid);
+    return send(route,route.post,body.required("eventId").asText(),body,body.has("candidate")?fileBytes(body):65536,4096,valid);
   }
+
+  /** One more second for each MiB after the first two: the peer reads and verifies all of it before it answers. */
+  static int patience(int bytes) { return Math.min(20,Math.max(0,bytes-MAX_BYTES)+(1<<20)-1>>20); }
 
   private ObjectNode send(Route route,URI url,String id,ObjectNode payload,int requestLimit,int responseLimit,
                           java.util.function.BooleanSupplier valid) {
     var bytesOut=canonical(payload).getBytes(StandardCharsets.UTF_8);
     if (id==null && bytesOut.length>requestLimit) periodicError(413,List.of());
     require(bytesOut.length<=requestLimit,"ROW_SIZE");
+    int patience=patience(bytesOut.length);
     try {
       String token;
       try (var stream=Files.newInputStream(route.credential)) {
@@ -695,7 +713,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       }
       var jwt=decoder().decode(token);
       verifyToken(jwt,route,issuer,audience);
-      var builder=HttpRequest.newBuilder(url).timeout(Duration.ofSeconds(12))
+      var builder=HttpRequest.newBuilder(url).timeout(Duration.ofSeconds(12+patience))
           .header("Accept","application/json").header("Content-Type","application/json")
           .header("Authorization","Bearer "+token);
       if (id!=null) builder.header("Idempotency-Key",id);
@@ -707,7 +725,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       var request=builder.POST(HttpRequest.BodyPublishers.ofByteArray(bytesOut)).build();
       if (!valid.getAsBoolean()) throw new SecurityException();
       var response=dynamic
-          ?begin(route,request,valid,jwt,payload).get(13,TimeUnit.SECONDS)
+          ?begin(route,request,valid,jwt,payload).get(13+patience,TimeUnit.SECONDS)
           :route.http.send(request,HttpResponse.BodyHandlers.ofInputStream());
       try (var in=response.body()) {
         require(response.sslSession().map(s->s.getLocalCertificates()).filter(c->c.length>0).isPresent(),"ROW_TLS");

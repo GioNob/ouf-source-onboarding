@@ -137,7 +137,7 @@ public class CsvExecutionAccess {
         .param("published",published).param("key",key).query().listOfRows();
     allow(rows.size()==1);
     var row=rows.getFirst();
-    var check=document(row,"candidate");
+    var check=parseFile((String)row.get("candidate"));
     var facts=document(row,"facts");
     var staging=(String)row.get("staging_ref");
     allow(source.equals(facts.at("/scope/sourceId").textValue()) && tenant.equals(facts.at("/scope/tenant").textValue())
@@ -263,6 +263,7 @@ public class CsvExecutionAccess {
     var e=first.evidence;
     var checked=channel.orElseThrow(SecurityException::new).csvCall(actor.tenantId(),e.source,
         "ONBOARDING","INGESTION_RUNTIME","CHECK",e.candidate,()->first.deadline>System.currentTimeMillis());
+    // The answer takes longer for a larger file. What follows verifies everything again, so its time starts here.
     return transactions.execute(status->{
       var last=review(actor,body);
       if(last.denial!=null) return last.denial;
@@ -275,7 +276,7 @@ public class CsvExecutionAccess {
         return denied(body,"VETO").denial;
       }
       if(!expected.equals(checked)) throw RowCsvExecution.pending();
-      long end=Math.min(first.deadline,last.deadline);
+      long end=last.deadline;
       if(end<=System.currentTimeMillis()) throw RowCsvExecution.pending();
       return JSON.createObjectNode().put("state","APPROVED").put("proofRef",UUID.randomUUID().toString())
           .put("validUntil",end).put("consentExpiresAt",e.consent==null?null:e.consent.toString())
@@ -382,7 +383,7 @@ public class CsvExecutionAccess {
   @Transactional public String file(PrincipalContext actor,String ref) {
     var e=resolve(actor,RowCsvGrant.CONTENT,Selector.FILE,ref,true);
     allow(e.pair!=null && e.staging.equals(ref));
-    RowCsvFlow.requireRun(e.phase,RowCsvFlow.Operation.RAW,e.outcome);
+    RowCsvFlow.requireRun(e.phase,RowCsvFlow.Operation.READ,e.outcome);
     deadline(e);
     return text(e.candidate.get("asset"),"fileHash");
   }
