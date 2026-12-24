@@ -1,6 +1,7 @@
 package it.comune.trieste.ouf.onboarding.api;
 
 import com.fasterxml.jackson.databind.*;
+import it.comune.trieste.ouf.onboarding.application.ManagedFileService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.*;
 import java.net.URI;
@@ -25,14 +26,16 @@ public class CodelistDoubtsThsApi {
   private static final Set<String> STATES=Set.of("OPEN","DECIDED");
   private final OAuth2AuthorizedClientService clients;
   private final ObjectMapper json;
+  private final ManagedFileService files;
   private final URI owner;
   private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3))
       .followRedirects(HttpClient.Redirect.NEVER).build();
 
-  CodelistDoubtsThsApi(OAuth2AuthorizedClientService clients,ObjectMapper json,
+  CodelistDoubtsThsApi(OAuth2AuthorizedClientService clients,ObjectMapper json,ManagedFileService files,
       @Value("${ouf.workflow.ths.gateway-base-url}") String gateway) {
     this.clients=clients;
     this.json=json;
+    this.files=files;
     owner=WorkflowThsApi.gatewayOrigin(gateway).resolve("/api/udp/v1/governance/codelist/doubts/");
   }
 
@@ -53,6 +56,7 @@ public class CodelistDoubtsThsApi {
   @GetMapping("/api/page") ResponseEntity<?> page(HttpServletRequest request) {
     String token=WorkflowThsApi.token(request,clients);
     var csrf=SourceApiThs.csrf(request);
+    String tenant=SourceApiThs.principal(request).tenantId();
     String list=request.getParameter("list"),number=request.getParameter("page");
     boolean resume=list==null && number==null;
     if (!Set.of("list","page").containsAll(request.getParameterMap().keySet())
@@ -64,7 +68,10 @@ public class CodelistDoubtsThsApi {
     return call("read",query,token,Set.of(403,404),data->{
       verify(data);
       require(resume || same(query,data));
-      return Map.of("page",data,"csrfHeader",csrf.getHeaderName(),"csrfToken",csrf.getToken());
+      // UDP has just shown these sources to the person, with their values. The file name adds no access.
+      var sources=new HashSet<String>();
+      for (var item:data.get("items")) if (item.has("source")) sources.add(item.get("source").textValue());
+      return Map.of("page",data,"files",files.fileNames(tenant,sources),"csrfHeader",csrf.getHeaderName(),"csrfToken",csrf.getToken());
     });
   }
 

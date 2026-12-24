@@ -71,12 +71,23 @@ public class ManagedFileService {
     if(!proven)throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_THS_LINK_SOURCE_SCOPE_UNPROVEN",
         "Managed source owner scope is not proven");
   }
+  /** The name given by the person to the latest file of each source, within the tenant. Sources without a name are absent. */
+  public Map<String,String> fileNames(String tenant,Set<String> sources){
+    var names=new HashMap<String,String>();
+    if(!sources.isEmpty())db.sql("""
+        select distinct on(b.source_id) b.source_id,a.display_name from ouf_onboarding.managed_file_effective_binding b
+          join ouf_onboarding.managed_file_asset a using(asset_id)
+          where a.tenant_id=:tenant and b.source_id in (:sources) and a.display_name is not null
+          order by b.source_id,a.created_at desc,a.asset_id
+        """).param("tenant",tenant).param("sources",sources).query((r,i)->names.put(r.getString(1),r.getString(2))).list();
+    return names;
+  }
   /** Only durable tenant+subject proofs; legacy unbound assets are not inferred. */
   public Map<String,Object> ownedAssets(String tenant,String subject,int limit,UUID after){
     if(tenant==null||tenant.isBlank()||subject==null||subject.isBlank()||limit<1||limit>50)throw invalid("ONB_FILE_ASSET_QUERY_INVALID","Bounded authenticated owner query required");
     if(after!=null)requireTenantOwner(after,tenant,subject);
     var rows=db.sql("""
-        select a.asset_id,a.created_at,a.status,a.media_type,a.size_bytes,f.profile_id,
+        select a.asset_id,a.display_name,a.created_at,a.status,a.media_type,a.size_bytes,f.profile_id,
           j.job_id,j.state profile_job_state,j.error_code profile_job_error_code,
           visible.source_id
         from ouf_onboarding.managed_file_asset a
@@ -96,8 +107,8 @@ public class ManagedFileService {
     for(var row:rows.subList(0,Math.min(rows.size(),limit))){
       var item=new LinkedHashMap<String,Object>();item.put("assetId",row.get("asset_id"));item.put("status",row.get("status"));
       item.put("uploadedAt",row.get("created_at").toString());item.put("mediaType",row.get("media_type"));item.put("sizeBytes",row.get("size_bytes"));
-      // Derived only from metadata already authorized for this asset. No filename is inferred.
-      item.put("workLabel","CSV · "+item.get("uploadedAt")+" · "+item.get("sizeBytes")+" B");
+      // Derived only from metadata already authorized for this asset. A missing filename is never inferred.
+      item.put("workLabel",Objects.toString(row.get("display_name"),"CSV")+" · "+item.get("uploadedAt")+" · "+item.get("sizeBytes")+" B");
       if(row.get("job_id")!=null){
         var job=new LinkedHashMap<String,Object>();job.put("jobId",row.get("job_id"));job.put("status","READY".equals(row.get("profile_job_state"))?"QUEUED":row.get("profile_job_state"));
         // Details remain in exact-job preview; do not expose last_error or arbitrary error strings here.
