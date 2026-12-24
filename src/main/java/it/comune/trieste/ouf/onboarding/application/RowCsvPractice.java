@@ -2476,10 +2476,11 @@ public class RowCsvPractice {
           """).param("c",challenge).param("h",configuration(h)).query().singleRow());
       card.put("lockVersion",h.version());
       card.put("csvPractice",true);
+      var codelists=CodelistReview.summaries(db,id,h.model());
       if (h.meaning()!=null) {
         var selection=snapshot(h);
         card.put("meaningReview",RowCsvMeanings.review(h.basis(),h.meaning().offers(),selection.choices(),
-            selection.settled(),h.warnings(),meanings.marks(h.id(),h.revision())));
+            selection.settled(),h.warnings(),meanings.marks(h.id(),h.revision()),h.meaning().basis(),codelists));
       }
       if (h.warnings()!=null) {
         card.put("columnAccess",columnAccess);
@@ -2500,7 +2501,7 @@ public class RowCsvPractice {
       ManagedFileService.validateFileName(fileName);
       card.put("reviewSnapshot",Map.of("file",Map.of("fileName",fileName,"assetId",h.asset()),"owner",h.subject(),"sourceName",h.sourceId()));
       card.put("vocabularyUnverified",h.pin().path("classifications").isEmpty());
-      card.put("codelists",CodelistReview.summaries(db,id,h.model()));
+      card.put("codelists",codelists);
       if (h.revision()>1) {
         var before=db.sql("""
             select coalesce(mv.basis,r.basis) basis,w.challenge_id from ouf_onboarding.csv_revision r

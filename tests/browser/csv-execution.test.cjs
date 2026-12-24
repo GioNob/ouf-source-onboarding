@@ -301,6 +301,35 @@ test('meanings require explicit choices including sole proposals, keys and publi
   assert.equal(posts(ui).length,0);
 });
 
+const third=(positive,doubt,negative,missing)=>({total:positive+doubt+negative+missing,positive,doubt,negative,missing});
+const few=n=>'Sono stati riconosciuti solo '+n+' valori diversi, che potrebbero comparire anche in altri elenchi. Verifica che l’elenco sia quello giusto.';
+const later='Le righe da verificare non fermano il caricamento: il valore resta in attesa di una decisione.';
+const outside='Se un valore non è nell’elenco, il testo originale resta riservato e le altre informazioni della riga vengono caricate.';
+for (const [name,counts,expected] of [
+  ['all rows',{rows:third(40,0,0,0),distinct:third(12,0,0,0)},['Righe riconosciute: 40 su 40.']],
+  ['some rows',{rows:third(38,1,1,0),distinct:third(13,1,1,0)},
+    ['Righe riconosciute: 38 su 40. Da verificare: 1. Non presenti nell’elenco: 1.',later+' '+outside]],
+  ['empty cells',{rows:third(30,0,0,10),distinct:third(5,0,0,1)},['Righe riconosciute: 30 su 40. Vuote: 10.']],
+  ['few codes',{rows:third(40,0,0,0),distinct:third(4,0,0,0)},['Righe riconosciute: 40 su 40.',few(4)]],
+  ['one code and row',{rows:third(1,0,0,0),distinct:third(1,0,0,0)},['Riga riconosciuta: 1 su 1.',
+    'È stato riconosciuto un solo valore, che potrebbe comparire anche in altri elenchi. Verifica che l’elenco sia quello giusto.']],
+  ['previous profile',{rows:{total:40,matched:25,unmatched:15,missing:0},distinct:{total:9,matched:6,unmatched:3,missing:0}},
+    ['Righe riconosciute: 25 su 40. Non riconosciute: 15.',
+      'Se un valore non è riconosciuto, il testo originale resta riservato e le altre informazioni della riga vengono caricate.']],
+  ['not compared',null,['Se scegli questa proposta, ouf confronta i valori della colonna con l’elenco prima di proseguire.']],
+  ['no comparison foreseen',undefined,[]]
+]) test('a proposal with a vocabulary tells the outcome of the comparison: '+name,async()=>{
+  const data=meaningData(3);
+  const option=data.card.meaningReview.columns[2].options[0];
+  Object.assign(option,{reader:'VALUE_MAP_V2',vocabulary:'urn:elenco:PRIVATO'},counts===undefined?{}:{counts});
+  const ui=await page(()=>response(200,data));
+  const label=meaningNode(ui,'meaning-2-0').parent;
+  const lines=ui.nodes.filter(n=>n.tag==='span' && n.parent===label).map(n=>n.textContent);
+  assert.deepEqual(lines.slice(lines.indexOf('Confronto con un elenco ufficiale.')+1),expected);
+  assert.doesNotMatch(lines.join(' '),/PRIVATO|undefined|NaN/);
+  assert.ok(!ui.nodes.some(n=>n.checked));
+});
+
 const savedDraft=(version,confirmed,total,conflicts=[])=>response(200,{state:'SAVED',version,confirmed,total,conflicts});
 const excluded={action:'EXCLUDE',open:false,checked:false};
 const kept={action:'KEEP',open:false,checked:false};

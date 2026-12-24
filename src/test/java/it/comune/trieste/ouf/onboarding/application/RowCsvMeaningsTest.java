@@ -233,6 +233,32 @@ class RowCsvMeaningsTest {
     assertThat(RowCsvMeanings.carry(updated,command(offers).get("columns"),offers).size()).isOne();
   }
 
+  @Test void onlyTheProposalAlreadyComparedCarriesItsCounts() throws Exception {
+    var basis=new RowCsvAccessTest().basis;
+    var field=basis.at("/plan/leaves/1/field").asText();
+    basis.withObject("/plan/leaves/1/codelist/target").put("node","record").put("schemeIri","urn:a");
+    var offers=offers(basis);
+    var options=offers.withArray("/columns/1/options");
+    for (var target:List.of(List.of("other","urn:a"),List.of("record","urn:b"))) {
+      var part=options.get(0).<ObjectNode>deepCopy();
+      part.withObject("/leaf/codelist/target").put("node",target.get(0)).put("schemeIri",target.get(1));
+      options.add(sign(part));
+    }
+    var summaries=JSON.createArrayNode();
+    var summary=summaries.addObject().put("field",field).put("route","internal");
+    for (var key:List.of("rows","distinct")) summary.putObject(key).put("total",3).put("positive",2);
+    var verified=basis.deepCopy();
+    verified.withObject("/plan/leaves/1").putObject("codelist").put("contract","ouf.codelist.rule.v3");
+    var none=JSON.createArrayNode();
+    var view=RowCsvMeanings.review(verified,offers,none,false,JSON.createObjectNode(),Map.of(),basis,summaries);
+    assertThat(view.at("/columns/0/options/0").has("counts")).isFalse();
+    for (int i:List.of(0,1))
+      assertThat(view.at("/columns/1/options/"+i+"/counts")).isEqualTo(summary.deepCopy().retain("rows","distinct"));
+    assertThat(view.at("/columns/1/options/2/counts").isNull()).isTrue();
+    var waiting=RowCsvMeanings.review(verified,offers,none,false,JSON.createObjectNode(),Map.of(),basis,none);
+    assertThat(waiting.at("/columns/1/options/0/counts").isNull()).isTrue();
+  }
+
   @Test void allCollidingOrdinalsAndMissingColumnsAreReturned() throws Exception {
     var basis=new RowCsvAccessTest().basis;
     var offers=offers(basis);

@@ -432,11 +432,22 @@ public final class RowCsvMeanings {
   }
 
   static ObjectNode review(JsonNode basis,JsonNode offers,JsonNode choices,boolean settled,JsonNode warnings) {
-    return review(basis,offers,choices,settled,warnings,Map.of());
+    return review(basis,offers,choices,settled,warnings,Map.of(),basis,JSON.createArrayNode());
   }
 
+  // Two options that differ only in the element described ask Semantic the same question.
+  private static JsonNode question(JsonNode leaf) {
+    var proposal=leaf.path("codelist").deepCopy();
+    if (proposal.path("target") instanceof ObjectNode target) target.remove("node");
+    return proposal;
+  }
+
+  /** The verified basis holds rules, so the proposals come from the plan sent to verification. Summaries belong
+   * to the same revision. An option that revision did not compare has null counts. */
   static ObjectNode review(JsonNode basis,JsonNode offers,JsonNode choices,boolean settled,JsonNode warnings,
-                           Map<Integer,JsonNode> refused) {
+                           Map<Integer,JsonNode> refused,JsonNode proposed,JsonNode summaries) {
+    var asked=RowModel.index(proposed.at("/plan/leaves"),"field");
+    var compared=RowModel.index(summaries,"field");
     var result=JSON.createObjectNode().put("contract","ouf.csv-meaning-review.v1")
         .put("total",offers.get("columns").size()).put("confirmed",choices.size()).put("settled",settled);
     var columns=result.putArray("columns");
@@ -459,6 +470,12 @@ public final class RowCsvMeanings {
         out.put("openable",RowV2.openable(leaf));
         out.put("vocabulary",leaf.at("/codelist/target/schemeIri").asText(
             leaf.at("/codelist/schemeIri").asText(leaf.path("valueMapRef").asText(null))));
+        if (leaf.has("codelist")) {
+          var field=leaf.get("field").asText();
+          var summary=compared.get(field);
+          out.set("counts",summary!=null && asked.containsKey(field) && question(leaf).equals(question(asked.get(field)))
+              ?((ObjectNode)summary).deepCopy().retain("rows","distinct"):null);
+        }
       }
     }
     return result.setAll((ObjectNode)JSON.valueToTree(Conflict.report(conflicts(basis,offers,choices,warnings))));

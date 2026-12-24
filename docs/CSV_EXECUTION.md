@@ -37,6 +37,14 @@ La verifica si ripete a ogni lettura e non registra nulla: se la pubblicazione p
 
 La scheda mostra in cima lo stato della pratica e il motivo scritto da Onboarding. Dopo la decisione la pagina rilegge lo stato con il ritardo indicato in `next.pollAfterSeconds`, fino alla fine del caricamento e per non più di mezz’ora dall’ultima azione della persona. Le riletture non inviano decisioni.
 
+### Esito del confronto con un vocabolario
+
+Nella scelta dei significati ogni proposta con vocabolario riporta sotto «Confronto con un elenco ufficiale» quante righe sono riconosciute, da verificare, non presenti e vuote, e che cosa accade ai valori non riconosciuti. I numeri vengono dalla ricevuta di Semantic già salvata per la revisione mostrata (`codelist_practice`) e arrivano alla pagina nel campo `counts` dell'opzione, senza valori delle celle, codici o nomi interni.
+
+- `counts` è presente per le proposte già confrontate. Vale anche per quelle che differiscono solo per l'elemento descritto, perché il confronto è lo stesso.
+- `counts` nullo indica una proposta non confrontata in questa revisione. La scheda dice che il confronto avviene se la persona la sceglie.
+- Con meno di cinque valori diversi riconosciuti la scheda invita a verificare che l'elenco sia quello giusto. È una regola di Onboarding sui conteggi: il giudizio di supporto debole di Semantic arriva solo in un testo libero, che Onboarding non inoltra.
+
 ### Fase di esecuzione × evento
 
 | Fase persistita | Evento e prova necessaria | Effetto o fase successiva |

@@ -848,6 +848,27 @@
   function meaningText(value) {
     return typeof value==='string' && !/(?:\b[a-z][\w+.-]*:\S|[A-Z]{2,}_[A-Z_0-9]+|\b[a-f0-9]{32,}\b)/u.test(value) ? value : '';
   }
+  // Only counts reach this page, never cell values. An absent field means that no comparison is foreseen.
+  function comparisonLines({counts}) {
+    if (counts===undefined) return [];
+    if (!counts) return ['Se scegli questa proposta, ouf confronta i valori della colonna con l’elenco prima di proseguire.'];
+    const {rows,distinct}=counts, classes=Object.hasOwn(rows,'positive');
+    const known=c=>classes?c.positive:c.matched;
+    const doubt=classes?rows.doubt:0, other=classes?rows.negative:rows.unmatched, different=known(distinct);
+    const lines=[[(rows.total===1?'Riga riconosciuta: ':'Righe riconosciute: ')+known(rows)+' su '+rows.total+'.',
+      doubt && 'Da verificare: '+doubt+'.',
+      other && (classes?'Non presenti nell’elenco: ':'Non riconosciute: ')+other+'.',
+      rows.missing && 'Vuote: '+rows.missing+'.'].filter(Boolean).join(' ')];
+    const later=[doubt && 'Le righe da verificare non fermano il caricamento: il valore resta in attesa di una decisione.',
+      other && 'Se un valore non è '+(classes?'nell’elenco':'riconosciuto')+
+        ', il testo originale resta riservato e le altre informazioni della riga vengono caricate.'].filter(Boolean);
+    if (later.length) lines.push(later.join(' '));
+    // Semantic judges the support on the codes, which stay there. A handful of recognized values is what the counts can tell.
+    if (different<5) lines.push((different===1?'È stato riconosciuto un solo valore, che potrebbe':
+      'Sono stati riconosciuti solo '+different+' valori diversi, che potrebbero')+
+      ' comparire anche in altri elenchi. Verifica che l’elenco sia quello giusto.');
+    return lines;
+  }
   function explainOption(option,parent) {
     const path=(option.path || []).map(meaningText).filter(Boolean);
     if (path.length) element('span',path.join(' → '),parent);
@@ -860,6 +881,7 @@
       reader==='INTEGER_V1' ? 'Lettura come numero intero.' :
       reader==='DATE_ISO_V1' ? 'Lettura come data di calendario.' : 'Lettura come testo.';
     element('span',how,parent).className='state';
+    for (const line of comparisonLines(option)) element('span',line,parent);
   }
 
   function meaningProblem(positions,reason) {

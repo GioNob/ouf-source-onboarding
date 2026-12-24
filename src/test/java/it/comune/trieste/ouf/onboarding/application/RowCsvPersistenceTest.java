@@ -364,6 +364,7 @@ class RowCsvPersistenceTest {
   void meaningChangesVocabularyOnceOnPinnedThirdProfile() throws Exception {
     var review=jointReview(true);
     var challenge=(UUID)review.get("challengeId");
+    assertThat(compared(csv.card(human,challenge,scope.practiceRef()))).containsExactly(2,null);
     var cmd=choice(review,true);
     assertThat(submit(challenge,cmd)).containsEntry("state","VERIFYING");
     var restarted=new SourceApiRecovery(db,transactions,grants);
@@ -374,6 +375,7 @@ class RowCsvPersistenceTest {
     var replacement=submit(challenge,cmd);
     assertThat(replacement).containsEntry("state","IN_REVIEW").containsEntry("revision",2);
     var card=csv.card(human,(UUID)replacement.get("challengeId"),scope.practiceRef());
+    assertThat(compared(card)).containsExactly(null,2);
     var model=(JsonNode)card.get("rowModel");
     assertThat(CodelistProfiles.profile(model)).isEqualTo(CodelistProfiles.V3);
     assertThat(model.at("/plan/leaves/1/codelist/rule/target/schemeIri"))
@@ -384,6 +386,16 @@ class RowCsvPersistenceTest {
         .param("p",scope.practiceRef()).param("profile",CodelistProfiles.V3).query(Integer.class).single()).isEqualTo(2);
     verify(semantic,times(2)).codelistCsv(eq(tenant),any(),any());
     verify(semantic,times(2)).assessCsv(eq(tenant),any(),any());
+  }
+
+  // Recognized rows by proposal of the second column. Null means a list still to be compared.
+  private static List<Integer> compared(Map<String,Object> card) {
+    var rows=new ArrayList<Integer>();
+    for (var option:((JsonNode)card.get("meaningReview")).at("/columns/1/options")) {
+      assertThat(option.has("counts")).isTrue();
+      rows.add(option.get("counts").isNull()?null:option.at("/counts/rows/positive").intValue());
+    }
+    return rows;
   }
 
   private Map<String,Object> jointReview(boolean third) throws Exception {
