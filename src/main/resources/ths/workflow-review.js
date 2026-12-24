@@ -525,13 +525,14 @@
     persistMeaning(job);
     meaningTimer=setTimeout(()=>runMeaning(item,job),Math.min(2147483647,Math.max(0,due-Date.now())));
   }
-  function waitMeaning(item,job,response) {
+  function waitMeaning(item,job,response,stopped) {
     const after=response?.headers?.get('Retry-After');
     const retry=/^\d+$/.test(after) ? Number(after)*1000 : (Date.parse(after)-Date.now() || 0);
     const delay=[5,15,60,300,900][Math.min(4,Math.max(0,job.attempts-1))]*1000;
-    meaningStatus(item,response?.status===202?'Sto controllando le tue scelte':'Controllo in attesa. Riprenderò automaticamente.');
+    meaningStatus(item,stopped || (response?.status===202?'Sto controllando le tue scelte':'Controllo in attesa. Riprenderò automaticamente.'));
     scheduleMeaning(item,job,Date.now()+Math.max(retry,Math.min(900000,Math.ceil(delay*(1+Math.random()*.2)))));
   }
+  const stoppedMeaning = data => data?.state==='STALE' && typeof data.message==='string' ? data.message : null;
   // A missing or unreadable reply cannot establish the outcome of a command.
   async function meaningRequest(item,job,path,options) {
     const response=await ThsSession.fetch(path,{...options,credentials:'same-origin'});
@@ -736,7 +737,8 @@
               return runMeaning(item,job);
             }
           }
-          return waitMeaning(item,job,response);
+          // Nothing is being checked now. The page keeps looking for the card of the next proposal.
+          return waitMeaning(item,job,response,stoppedMeaning(data));
         } else {
           if (response.status!==200 || fresh.challenge_id!==id) throw new Error();
           if (!canApprove({card:fresh}) || termVerificationWaiting(fresh)) {
@@ -1901,6 +1903,7 @@
     if (code === 'THS_REVIEW_TERMS_UNVERIFIED') error.termVerification = failure;
     error.replacementChallengeId = failure?.replacementChallengeId;
     error.verifying = failure?.state==='VERIFYING';
+    error.stopped = stoppedMeaning(failure);
     return error;
   }
   const zeroMessage='Nessuna colonna pubblica. Dalla chat non vedrai né i dati né il conteggio delle righe. Dopo l’approvazione non potrai più rendere pubbliche le colonne da questa scheda.';
@@ -2228,11 +2231,11 @@
     if (!response.ok) {
       const error = await ownerError(response, 'Revisione non disponibile');
       if (!semantic && response.status===412 && staleError(error) &&
-          (error.verifying || uuid.test(error.replacementChallengeId))) {
+          (error.verifying || error.stopped || uuid.test(error.replacementChallengeId))) {
         const job={id,actor:actorOf(response),attempts:1,due:0,edits:{},read:error.replacementChallengeId || id};
         busy=false;
         restoringMeanings=true;
-        if (error.verifying) waitMeaning(null,job,response);
+        if (error.verifying || error.stopped) waitMeaning(null,job,response,error.stopped);
         else await runMeaning(null,job);
         return false;
       }

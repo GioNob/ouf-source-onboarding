@@ -159,7 +159,7 @@ public class RowCsvPractice {
     SourceUnitProfiles.Reference unit() { return SourceUnitProfiles.Reference.parse(source.get("unitProfileRef")); }
     /** An automatic check of this proposal opened the current revision: the origin is still the same. */
     boolean continues(int proposal) { return meaning!=null && meaning.origin()==proposal && revision>proposal; }
-    /** The code that closed this revision, when the agent can correct it. */
+    /** The code that closed this revision, when the agent can go on from it. */
     String refusal() {
       return phase==Phase.STALE && correction!=null && correction.startsWith("{")
           ?document(correction).path("refusal").textValue():null;
@@ -944,7 +944,7 @@ public class RowCsvPractice {
         var verdict=RowRefusal.of(refused,archive.withdrawn(h.tenant(),h.subject(),batch));
         LOG.warn("CSV_PROPOSAL_REFUSED outcome={} cause={}",verdict.outcome(),verdict.code());
         switch (verdict.outcome()) {
-          case CORRECT -> throw new InvalidPlan(verdict.code());
+          case CORRECT, REVERIFY -> throw new InvalidPlan(verdict.code());
           case WAIT -> throw RowRefusal.waiting();
           case CLOSED -> throw refused;
         }
@@ -1268,7 +1268,8 @@ public class RowCsvPractice {
 
   /**
    * A verification stays VERIFYING until its receipt, or becomes STALE with a message, from which a new revision starts:
-   * Semantic named what is wrong in the content, the mandate was withdrawn, or a legacy proposal lost its catalog.
+   * Semantic named what is wrong in the content or found the proof of a column out of date, the mandate was withdrawn,
+   * or a legacy proposal lost its catalog.
    * With offers, a new catalog re-enters verification. False means that the verification waits (RowRefusal.Outcome.WAIT)
    * or that the caller classifies the failure.
    */
@@ -1282,25 +1283,27 @@ public class RowCsvPractice {
       var release=catalog(h);
       if (!release.matches(h.pin())) throw new CatalogChanged(release,epoch);
     }
+    // Earlier content has proofs that are just as old, and the choice of the person is not the reason.
+    boolean reverify=verdict.outcome()==RowRefusal.Outcome.REVERIFY;
     if (error instanceof SourceApiFetchPort.Failure f && "SOURCE_REQUEST_REJECTED".equals(f.code())) {
       long epoch=catalogEpoch(h.tenant(),false);
       var release=catalog(h);
       if (!release.matches(h.pin())) return revise(work.lease(),h,new CatalogChanged(release,epoch),CHANGED);
-      return giveBack(work,h,CONFLICT,new CsvMeaningHistory.Refusal("REFUSED",Set.of())) || correct(work,h,verdict);
+      return !reverify && giveBack(work,h,CONFLICT,new CsvMeaningHistory.Refusal("REFUSED",Set.of())) || correct(work,h,verdict);
     }
     var refusal=h.meaning()==null?null:refusal(error);
     if (refusal!=null) {
       long epoch=catalogEpoch(h.tenant(),false);
       var release=catalog(h);
       if (!release.matches(h.pin())) throw new CatalogChanged(release,epoch);
-      return giveBack(work,h,UNUSABLE,refusal) || correct(work,h,verdict);
+      return !reverify && giveBack(work,h,UNUSABLE,refusal) || correct(work,h,verdict);
     }
     return correct(work,h,verdict);
   }
 
-  /** Back to the proposal only when a code says what to change. The code stays with the revision it closed. */
+  /** Back to the proposal only when a code says what to change or to check again. The code stays with the revision it closed. */
   private boolean correct(SourceApiRecovery.Assessment work,Head h,RowRefusal.Verdict verdict) {
-    if (verdict.outcome()!=RowRefusal.Outcome.CORRECT) return false;
+    if (verdict.outcome()!=RowRefusal.Outcome.CORRECT && verdict.outcome()!=RowRefusal.Outcome.REVERIFY) return false;
     return revise(work.lease(),h,null,canonical(JSON.createObjectNode().put("refusal",verdict.code())
         .put("message",RowRefusal.message(verdict.code()))));
   }
@@ -1378,8 +1381,8 @@ public class RowCsvPractice {
     return "SOURCE_OUTCOME_UNKNOWN";
   }
 
-  /** What the person reads when a proposal is refused with this code. */
-  public static String refused(String code) { return RowRefusal.message(code); }
+  /** What the agent has to do when a proposal is refused with this code. */
+  public static String refused(String code) { return RowRefusal.instruction(code); }
 
   private Map<String,Object> stopped(SourceApiRecovery.Assessment work,RuntimeException error,boolean catalog) {
     if (!recovery.open(work)) { // Answered, replaced or closed in the meantime.
@@ -1873,10 +1876,11 @@ public class RowCsvPractice {
     });
     if(h.correction()!=null) {
       String message=summary?"Rivedi la configurazione e richiedi una nuova verifica.":h.correction();
-      String code="CSV_REVISION_REQUIRED";
+      String code="CSV_REVISION_REQUIRED", instruction=null;
       if (h.refusal()!=null) {
         code=h.refusal();
         message=RowRefusal.message(code);
+        instruction=RowRefusal.instruction(code);
       } else if (h.correction().startsWith("{")) {
         out.put("humanReviewPending",false);
         if (summary) message="Occorre verificare di nuovo i termini del catalogo.";
@@ -1890,7 +1894,7 @@ public class RowCsvPractice {
       out.put("message",message);
       out.put("next","CSV_REVIEW_TERMS_BLOCKED".equals(code)
           ? SourceApiConversation.input(code,"semantic.discovery.request",message)
-          : SourceApiNext.blocked(code,"AGENT",List.of(),message));
+          : SourceApiNext.blocked(code,"AGENT",List.of(),instruction==null?message:instruction));
     }
     if (h.phase()==Phase.IN_REVIEW) {
       boolean renewable=h.expired() && Set.of("CREATED","EXPIRED").contains(h.challengeStatus());
@@ -2447,7 +2451,7 @@ public class RowCsvPractice {
   Map<String,Object> card(PrincipalContext actor,UUID challenge,UUID id) {
     var h=reviewing(actor,challenge,id);
     if (renewable(h)) throw replaced(replaceExpired(h));
-    if (h.phase()==Phase.STALE || "INVALIDATED".equals(h.challengeStatus())) throw staleCard();
+    if (h.phase()==Phase.STALE || "INVALIDATED".equals(h.challengeStatus())) throw staleCard(h);
     long epoch=catalogEpoch(h.tenant(),false);
     if (h.phase()==Phase.IN_REVIEW) {
       mandate(h,h.batch());
@@ -2530,9 +2534,15 @@ public class RowCsvPractice {
 
   private static DomainFailure replaced(Head h) {
     if (h.phase()==Phase.VERIFYING) return refreshing();
-    if (h.phase()!=Phase.IN_REVIEW || !"CREATED".equals(h.challengeStatus())) return staleCard();
+    if (h.phase()!=Phase.IN_REVIEW || !"CREATED".equals(h.challengeStatus())) return staleCard(h);
     return new DomainFailure(org.springframework.http.HttpStatus.PRECONDITION_FAILED,
         "THS_REVIEW_STALE_CARD","THS_REVIEW_STALE_CARD",Map.of("replacementChallengeId",h.challenge()));
+  }
+
+  // The page follows a table with choices until its next card, so it has to say why no check is running.
+  private static DomainFailure staleCard(Head h) {
+    return h.meaning()==null || h.refusal()==null?staleCard():new DomainFailure(org.springframework.http.HttpStatus.PRECONDITION_FAILED,
+        "THS_REVIEW_STALE_CARD","THS_REVIEW_STALE_CARD",Map.of("state","STALE","message",RowRefusal.message(h.refusal())));
   }
 
   private static DomainFailure staleCard() {

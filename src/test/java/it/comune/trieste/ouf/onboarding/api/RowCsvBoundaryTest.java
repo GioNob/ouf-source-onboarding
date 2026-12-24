@@ -265,6 +265,10 @@ class RowCsvBoundaryTest {
     }
     var replacement=WorkflowThsApi.staleCard(json.createObjectNode().put("replacementChallengeId",next.toString()),
         new org.springframework.security.web.csrf.DefaultCsrfToken("X-CSRF","csrf","fixture"));
+    var stopped=WorkflowThsApi.staleCard(json.createObjectNode().put("state","STALE").put("message","Motivo").put("detail","x"),
+        new org.springframework.security.web.csrf.DefaultCsrfToken("X-CSRF","csrf","fixture"));
+    assertThat(json.<com.fasterxml.jackson.databind.JsonNode>valueToTree(stopped.getBody()))
+        .isEqualTo(json.createObjectNode().put("code","THS_REVIEW_STALE_CARD").put("csrfHeader","X-CSRF").put("csrfToken","fixture").put("state","STALE").put("message","Motivo"));
     replies.putObject("replacement").put("status",replacement.getStatusCode().value()).set("body",json.valueToTree(replacement.getBody()));
     var builder=new ProcessBuilder("node","--test","--test-name-pattern=Java controller","tests/browser/csv-execution.test.cjs")
         .redirectErrorStream(true);

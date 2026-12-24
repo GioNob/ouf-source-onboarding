@@ -14,6 +14,7 @@ Preparazione e conferma ricompilano dai byte vincolati alla pratica con lo stess
 | --- | --- |
 | DRAFT | File e profilo del titolare. La prima proposta con pin verificato entra in VERIFYING. |
 | VERIFYING | La revisione e il bisogno di assessment sono persistiti. Il callback di Semantic porta a PASS o BLOCKED. |
+| VERIFYING con prova di colonna superata | STALE con `SEM_ASSESS_BINDING_STALE`. File e scelte restano, l'agente verifica di nuovo le colonne e ripresenta la stessa proposta. Dettagli in ROW_MODEL_V2.md. |
 | PASS | Solo dopo la prova generale la preparazione associa termini pubblicati, hash della configurazione e challenge THS alla revisione e apre IN_REVIEW. |
 | PASS o IN_REVIEW con piano ineseguibile | STALE con motivazione e richiesta di correzione. La pratica conserva pin e ricevuta. La challenge eventualmente aperta viene invalidata. |
 | IN_REVIEW | Una nuova challenge può sostituire quella scaduta. La persona può chiedere modifiche, rifiutare o approvare. |

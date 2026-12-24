@@ -1141,6 +1141,48 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->receipt(proposal)).isInstanceOf(DomainFailure.class);
   }
 
+  private static final String STALE_PROOF="SEM_ASSESS_BINDING_STALE";
+
+  // Permissions, pin or rules changed after a column was checked. Waiting cannot renew that proof.
+  @Tag("columnAccess") @Tag("meanings") @Test void aProofOutOfDateEndsTheWaitAndAsksForANewCheck() {
+    var proposal=firstMeaning();
+    refuse(1,request->{ throw refusal(400,null); });
+    csv.propose(()->user,scope,1,proposal);
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","VERIFYING");
+    // The practice was already waiting on an answer without a reason. The next attempt gets the code.
+    refuse(1,request->{ throw refusal(409,STALE_PROOF); });
+    for (int i=0;i<3;i++) { wake(); csv.resumeOne(tenant); }
+    verify(semantic,times(2)).assessCsv(eq(tenant),any(),any());
+    var read=csv.read(user,id,scope.practiceRef());
+    assertThat(read).containsEntry("state","STALE").containsEntry("version",3).containsEntry("revision",1)
+        .containsEntry("basisHash",hash(proposal.get("basis"))).containsEntry("message",RowRefusal.message(STALE_PROOF));
+    assertThat(next("reasonCode")).isEqualTo(STALE_PROOF);
+    assertThat(next("actor")).isEqualTo("AGENT");
+    assertThat(next("userMessage")).isEqualTo(RowRefusal.instruction(STALE_PROOF));
+    assertThat(db.sql("select count(*)"+WORK).param("t",tenant).query(Integer.class).single()).isZero();
+    assertThat(receipt(proposal).path("status").asText()).isEqualTo("SUCCEEDED");
+    // The same proposal, checked again, goes on in the same practice.
+    assertThat(csv.propose(()->user,scope,3,again(proposal))).containsEntry("state","PASS");
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","VERIFIED").containsEntry("revision",2);
+  }
+
+  @Tag("columnAccess") @Tag("meanings") @Test void aProofOutOfDateNeverRefusesTheChoicesOfThePerson() {
+    var review=meaningCard();
+    var first=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    var cmd=choice(review,true);
+    submit(first,cmd);
+    refuse(2,request->{ throw refusal(409,STALE_PROOF); });
+    for (int i=0;i<3;i++) { wake(); csv.resumeOne(tenant); }
+    var read=csv.read(user,id,practice);
+    assertThat(read).containsEntry("state","STALE").containsEntry("revision",2);
+    assertThat(((JsonNode)read.get("meaningChange")).at("/columns/1/optionId")).isEqualTo(cmd.at("/columns/1/optionId"));
+    assertThat(count("csv_meaning_refusal")).isZero();
+    // The open page learns why, instead of waiting for a check that has ended.
+    assertThatThrownBy(()->csv.card(human,first,practice)).isInstanceOfSatisfying(DomainFailure.class,e->
+        assertThat(e.properties()).containsEntry("state","STALE").containsEntry("message",RowRefusal.message(STALE_PROOF)));
+  }
+
   private ObjectNode again(ObjectNode proposal) {
     var next=proposal.deepCopy().put("expectedVersion",3).put("commandKey",UUID.randomUUID().toString());
     next.withObject("/basis").put("revision",2);
@@ -1296,6 +1338,10 @@ class RowCsvPersistenceTest {
     explained.initCause(refusal(400,"CODELIST_COVERAGE"));
     doThrow(explained).when(semantic).codelistCsv(eq(tenant),any(),any());
     assertThatThrownBy(()->csv.propose(()->user,scope,1,proposal)).isInstanceOf(RowCsvPractice.InvalidPlan.class).hasMessage("CODELIST_COVERAGE");
+    var outdated=SourceApiService.failure(HttpStatus.CONFLICT,"CODELIST_EXCHANGE_REJECTED",false);
+    outdated.initCause(refusal(409,STALE_PROOF));
+    doThrow(outdated).doThrow(explained).when(semantic).codelistCsv(eq(tenant),any(),any());
+    assertThatThrownBy(()->csv.propose(()->user,scope,1,proposal)).isInstanceOf(RowCsvPractice.InvalidPlan.class).hasMessage(STALE_PROOF);
     when(archive.withdrawn(eq(tenant),eq("author"),anyString())).thenReturn(true);
     assertThatThrownBy(()->csv.propose(()->user,scope,1,proposal)).isSameAs(explained);
     assertThat(count("csv_revision")).isZero();

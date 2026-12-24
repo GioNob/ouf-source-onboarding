@@ -8,20 +8,26 @@ import java.util.*;
  *
  * <pre>
  *   VERIFYING --CORRECT, a known code names what to change--------> STALE, the agent proposes again
+ *   VERIFYING --REVERIFY, the proof of a column is out of date----> STALE, the agent checks the columns and proposes again
  *   VERIFYING --WAIT, no usable reason or a fault of a service----> VERIFYING, next attempt from 5 seconds to 15 minutes
  *   VERIFYING --CLOSED, the authorization was withdrawn-----------> STALE, nothing resumes
  * </pre>
  *
+ * After REVERIFY the proposal and the choices of the person are still good: the next revision has the same content with
+ * new proofs. Neither waiting nor an earlier content can help, because the earlier proofs are just as old.
  * A status alone never says that a proposal is wrong: a defect between the services answers 400 as well.
  */
 final class RowRefusal {
   private RowRefusal() {}
 
-  enum Outcome { CORRECT, WAIT, CLOSED }
+  enum Outcome { CORRECT, REVERIFY, WAIT, CLOSED }
   record Verdict(Outcome outcome,String code) {}
   private static final Verdict WAITING=new Verdict(Outcome.WAIT,null), WITHDRAWN=new Verdict(Outcome.CLOSED,null);
 
-  // Each code belongs to the content of the proposal. Pins, authority and bindings are not here: a person cannot correct them.
+  /** Permissions, pin or rules changed after Semantic checked the columns. */
+  private static final String PROOF_STALE="SEM_ASSESS_BINDING_STALE";
+
+  // Each code belongs to the content of the proposal. Pins, authority and bindings are not here: no correction can fix them.
   private static final Map<String,String> CORRECTIONS=corrections();
 
   private static Map<String,String> corrections() {
@@ -34,8 +40,8 @@ final class RowRefusal {
         "NODE_KEY","NODE_SCOPE","NODE_PORTION","NODE_CYCLE","UNKNOWN_PARENT","ROOT_SHADOW");
     put(all,"Occorre rivedere il significato o la trasformazione di alcune colonne.",
         "LEAF_COVERAGE","INPUT_DEPENDENCY","EXCLUDED_DEPENDENCY","EXCLUDED_CONDITION","JOIN_TYPE","TRANSFORM_TYPE","LIST_TYPE",
-        "LIST_TARGET","LIST_DEPENDENCY","DECIMAL_CONSTRAINT","PAIR_FIELD","CODELIST_COVERAGE","CODELIST_CODES","CODELIST_ABSTAIN",
-        RowSemantic.TERM_NOT_IN_RELEASE);
+        "LIST_TARGET","LIST_DEPENDENCY","DECIMAL_CONSTRAINT","PAIR_FIELD","CODELIST_COVERAGE","CODELIST_CODES","CODELIST_PERIOD",
+        "CODELIST_ABSTAIN",RowSemantic.TERM_NOT_IN_RELEASE);
     put(all,"La proposta è troppo grande per essere verificata.","ROW_SIZE");
     return Map.copyOf(all);
   }
@@ -46,9 +52,20 @@ final class RowRefusal {
 
   static boolean correctable(String code) { return code!=null && CORRECTIONS.containsKey(code); }
 
+  /** What the person reads. */
   static String message(String code) {
+    if (PROOF_STALE.equals(code)) return "Dopo il controllo delle colonne sono cambiati i permessi, il catalogo o le regole "
+        +"di verifica. La proposta non è sbagliata. Il file e le tue scelte sono conservati. L’agente ripete il controllo "
+        +"delle colonne e presenta di nuovo la stessa proposta. Nella nuova scheda potresti dover confermare di nuovo le scelte.";
     return CORRECTIONS.getOrDefault(code,"La verifica ha respinto la proposta.")
         +" Il file e le tue scelte sono conservati. L’agente deve correggere la proposta e presentarla di nuovo.";
+  }
+
+  /** What the agent has to do. */
+  static String instruction(String code) {
+    return PROOF_STALE.equals(code)?"La prova che lega i significati alle colonne è superata. Ripeti la verifica delle colonne "
+        +"con semantic.discovery.assess sul pin corrente, poi presenta la stessa proposta in una nuova revisione. "
+        +"Non attendere e non cambiare le scelte della persona.":message(code);
   }
 
   static Verdict of(RuntimeException error,boolean withdrawn) {
@@ -56,7 +73,7 @@ final class RowRefusal {
     var seen=Collections.newSetFromMap(new IdentityHashMap<Throwable,Boolean>());
     for (Throwable cause=error;cause!=null && seen.add(cause);cause=cause.getCause()) {
       String code=reason(cause);
-      if (code!=null) return new Verdict(Outcome.CORRECT,code);
+      if (code!=null) return new Verdict(PROOF_STALE.equals(code)?Outcome.REVERIFY:Outcome.CORRECT,code);
     }
     return WAITING;
   }
@@ -64,7 +81,7 @@ final class RowRefusal {
   private static String reason(Throwable error) {
     if (error instanceof CodelistPractice.Abstention) return "CODELIST_ABSTAIN";
     if (error instanceof SourceApiFetchPort.Failure f)
-      return RowRetry.definitive(f) && correctable(f.reason())?f.reason():null;
+      return RowRetry.definitive(f) && (correctable(f.reason()) || PROOF_STALE.equals(f.reason()))?f.reason():null;
     // Checked here, on stored content: waiting cannot change the outcome.
     if (error instanceof RowRetry.Definitive) return error.getMessage();
     if (error instanceof IllegalArgumentException
