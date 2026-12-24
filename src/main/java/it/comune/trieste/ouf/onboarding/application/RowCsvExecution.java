@@ -247,6 +247,17 @@ final class RowCsvExecution {
     return value==null?null:parse(value.getBytes(StandardCharsets.UTF_8));
   }
 
+  private static ObjectNode candidate(Map<String,Object> row) {
+    var value=(String)row.get("candidate");
+    return value==null?null:parseFile(value);
+  }
+
+  // All but the candidate, which grows with the file.
+  private static final String STATE="""
+      x.practice_id,x.publication_id,x.phase,x.started_at,x.next_at,x.incident,x.facts,x.proofs,x.pair,x.technical,x.request_body,
+      x.receipt_id,x.visible_head,x.routes_binding,x.waiting_since,x.waiting_reason,x.lot_notice,x.proof_generation,x.reissue
+      """;
+
   /** The withdrawn authorization, told in the same way before and after the approval. */
   static Map<String,Object> revoked() {
     return SourceApiNext.blocked("CSV_REVOKED","OPERATOR",List.of(),stopped("REVOKED",false)+NOTICE);
@@ -256,12 +267,12 @@ final class RowCsvExecution {
 
   CsvPracticeState progress(UUID practice,Map<String,Object> out) {
     var rows=db.sql("""
-        select x.*,o.artifact,b.bundle_ref
+        select %s,o.artifact,b.bundle_ref
         from ouf_onboarding.csv_execution x
         left join ouf_onboarding.row_mapping_bundle b on b.publication_id=x.publication_id
         left join ouf_onboarding.row_lot_outcome o on o.receipt_id=x.receipt_id
         where x.practice_id=:p
-        """).param("p",practice).query().listOfRows();
+        """.formatted(STATE)).param("p",practice).query().listOfRows();
     if(rows.isEmpty()) { describe(out,"BLOCKED",null,null); return CsvPracticeState.STOPPED; }
     var row=rows.getFirst();
     String state=(String)row.get("phase");
@@ -664,10 +675,11 @@ final class RowCsvExecution {
           join ouf_onboarding.published_configuration pub on pub.publication_id=x.publication_id and pub.active
           join ouf_onboarding.row_mapping_check c on c.publication_id=x.publication_id and c.challenge_id=x.challenge_id
           join ouf_onboarding.approval_decision d on d.challenge_id=x.challenge_id and d.decision='APPROVE'
+          cross join lateral (select x.candidate::jsonb document offset 0) k
           where x.practice_id=:p and c.candidate_hash=:digest and a.staging_ref=p.staging_ref
-            and d.decision_id::text=x.candidate::jsonb#>>'{evidence,nativeDecision,decisionId}'
-            and d.target_hash=x.candidate::jsonb#>>'{mapping,configurationHash}'
-            and pub.bundle=x.candidate::jsonb->'publication' and a.content_hash=x.candidate::jsonb#>>'{asset,fileHash}')
+            and d.decision_id::text=k.document#>>'{evidence,nativeDecision,decisionId}'
+            and d.target_hash=k.document#>>'{mapping,configurationHash}'
+            and pub.bundle=k.document->'publication' and a.content_hash=k.document#>>'{asset,fileHash}')
         """).param("p",w.id).param("digest",hash(candidate)).query(Boolean.class).single(),"CONTENT_CHANGED");
     var raw=storage.getObject().get((String)w.row.get("staging_ref"));
     try {
@@ -878,7 +890,7 @@ final class RowCsvExecution {
       readings.close(w.id);
       return;
     }
-    ObjectNode candidate=doc(w.row,"candidate");
+    ObjectNode candidate=candidate(w.row);
     var p=doc(w.row,"facts");
     if (CodelistProfiles.joint(p) || CodelistProfiles.jointProfile(CodelistProfiles.profile(candidate.get("mapping"))))
       verifyPreflight(candidate,p);
@@ -1043,7 +1055,13 @@ final class RowCsvExecution {
         """).param("t",tenant).param("s",source).param("h",digest).query().listOfRows().stream().findFirst();
   }
 
-  boolean owns(String source,String digest) { return find(source,digest).isPresent(); }
+  boolean owns(String source,String digest) {
+    return db.sql("""
+        select exists(select from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
+          join ouf_onboarding.approval_decision d on d.challenge_id=x.challenge_id and d.decision='APPROVE'
+          where p.tenant_id=:t and p.source_id=:s and x.scope_hash=:h)
+        """).param("t",tenant).param("s",source).param("h",digest).query(Boolean.class).single();
+  }
 
   Optional<ObjectNode> answer(PrincipalContext actor,String source,String digest,String role) {
     if(!tenant.equals(actor.tenantId()) || !digest.matches("[a-f0-9]{64}")) throw new SecurityException();
@@ -1143,7 +1161,7 @@ final class RowCsvExecution {
   }
 
   private ObjectNode observeAll(String source,Map<String,Object> row,ObjectNode request,List<String> roles,Work renewal) {
-    ObjectNode p=doc(row,"facts"),check=doc(row,"candidate");
+    ObjectNode p=doc(row,"facts"),check=candidate(row);
     verifyPreflight(check,p);
     String ref=text(p.get("scope"),"bundleRef");
     require(tenant.equals(p.at("/scope/tenant").asText()) && source.equals(p.at("/scope/sourceId").asText())
@@ -1353,7 +1371,7 @@ final class RowCsvExecution {
     practice.approved(tenant,(UUID)state.get("practice_id"),lot.at("/scope/sourceId").asText(),true);
     if(state.get("reissue")!=null || !validity(state).isAfter(Instant.now())) throw pending();
     if(pair==null || !lot.equals(pair.at("/command/lot"))) throw new SecurityException();
-    var asset=doc(state,"candidate").required("asset");
+    var asset=candidate(state).required("asset");
     boolean complete="COMPLETE".equals(text(event,"status"));
     long count=counter(event,"rows",0);
     int expected=asset.get("rowGroups").size();

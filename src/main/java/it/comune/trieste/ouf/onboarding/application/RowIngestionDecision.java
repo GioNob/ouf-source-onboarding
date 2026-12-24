@@ -158,7 +158,7 @@ public class RowIngestionDecision {
           and d.state='ACK' and d.recipient='UDP'
         """).param("t",tenant).param("s",source).param("h",scopeHash).param("ref",ref)
         .query(String.class).optional().orElseThrow(SecurityException::new);
-    var install=parse(command.getBytes(StandardCharsets.UTF_8));
+    var install=parseFile(command);
     if ("SCHEMA".equals(install.at("/candidate/evidence/model/source/mode").textValue())) throw new SecurityException();
     var candidate=(ObjectNode)install.required("candidate").deepCopy();
     var archive=(ObjectNode)candidate.required("evidence");

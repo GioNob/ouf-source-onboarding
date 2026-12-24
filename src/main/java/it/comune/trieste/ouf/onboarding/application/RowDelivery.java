@@ -72,7 +72,7 @@ final class RowDelivery {
     var id=r.getObject("event_id",UUID.class);
     ObjectNode body;
     if (r.getString("payload")!=null) {
-      body=parse(r.getString("payload").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      body=parseFile(r.getString("payload"));
       require(id.toString().equals(body.path("eventId").textValue())
           && r.getString("tenant_id").equals(body.path("tenant").textValue())
           && r.getString("source_id").equals(body.path("sourceId").textValue())
