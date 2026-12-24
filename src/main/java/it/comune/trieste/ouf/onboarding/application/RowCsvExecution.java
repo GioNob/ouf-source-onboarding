@@ -240,7 +240,14 @@ final class RowCsvExecution {
     return value==null?null:parse(value.getBytes(StandardCharsets.UTF_8));
   }
 
-  void progress(UUID practice,Map<String,Object> out) {
+  /** The withdrawn authorization, told in the same way before and after the approval. */
+  static Map<String,Object> revoked() {
+    return SourceApiNext.blocked("CSV_REVOKED","OPERATOR",List.of(),stopped("REVOKED",false)+NOTICE);
+  }
+
+  private static final String NOTICE=" Avviso per l’amministratore. Verifica il motivo e chiedi una nuova conferma in THS.";
+
+  CsvPracticeState progress(UUID practice,Map<String,Object> out) {
     var rows=db.sql("""
         select x.*,o.artifact,b.bundle_ref
         from ouf_onboarding.csv_execution x
@@ -248,7 +255,7 @@ final class RowCsvExecution {
         left join ouf_onboarding.row_lot_outcome o on o.receipt_id=x.receipt_id
         where x.practice_id=:p
         """).param("p",practice).query().listOfRows();
-    if(rows.isEmpty()) { describe(out,"BLOCKED",null,null); return; }
+    if(rows.isEmpty()) { describe(out,"BLOCKED",null,null); return CsvPracticeState.STOPPED; }
     var row=rows.getFirst();
     String state=(String)row.get("phase");
     String closed=closure(practice);
@@ -276,7 +283,7 @@ final class RowCsvExecution {
         message+=" Chiedi all’amministratore di verificare la ricevuta di Ingestion.";
       } else if(Set.of("SUPERSEDED","CONSENT_EXPIRED","REVOKED","CONTENT_CHANGED","VETO_CONFIRMED","CSV_INCOMPATIBLE","INVALID","CONFLICT").contains(closed)) {
         out.put("state","HELD");
-        message+=" Avviso per l’amministratore. Verifica il motivo e chiedi una nuova conferma in THS.";
+        message+=NOTICE;
       }
       out.put("message",message);
       out.put("next",SourceApiNext.blocked("HELD".equals(out.get("state"))?"CSV_"+closed:"CSV_BLOCKED","OPERATOR",List.of(),message));
@@ -285,6 +292,7 @@ final class RowCsvExecution {
       out.put("message",out.get("message")+" In questo momento i dati non sono leggibili: il permesso di lettura non è attivo "
           +"oppure non è stato ancora ricontrollato. Torneranno leggibili da soli, senza un nuovo caricamento.");
     if(row.get("receipt_id")!=null) out.put("outcomeReceiptRef",row.get("receipt_id"));
+    boolean waiting=false;
     if(out.get("next") instanceof Map<?,?> next && "POLL".equals(next.get("action"))) {
       var poll=new LinkedHashMap<String,Object>();
       next.forEach((k,v)->poll.put(k.toString(),v));
@@ -303,6 +311,7 @@ final class RowCsvExecution {
         out.put("message",message);
         poll.put("userMessage",message);
       } else if(suspended || scheduled && !processing) {
+        waiting=true;
         String message=waiting(row,scheduled);
         out.put("message",message);
         poll.put("userMessage",message);
@@ -317,6 +326,7 @@ final class RowCsvExecution {
       poll.put("deadline",deadline.toString());
       out.put("next",poll);
     }
+    return CsvPracticeState.of((String)row.get("phase"),closed,waiting);
   }
 
   // The last decision received by UDP is no longer valid.
