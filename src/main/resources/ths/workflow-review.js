@@ -1022,6 +1022,8 @@
       const proof=readerProof(card,ordinal), partial=key?[]:partialDates(proof);
       if (partial.length) element('p',partial.map(line=>line+'. ').join('')+
         dateRule(card.readerProofs.partialRule,proof),group);
+      const integers=key?'':partialIntegers(card.readerProofs?.partialRule,proof);
+      if (integers) element('p',integers,group);
       function radio(parent,name,id,text,select,option) {
         const label=element('label','',parent);
         const input=element('input','',label);
@@ -1395,6 +1397,16 @@
       return validCount+(validCount===1?' valore su ':' valori su ')+proof.nonNullCount+
         (validCount===1?' è una data ':' sono date ')+dateForms[reader]+', '+invalidCount+' no';
     });
+  }
+
+  // Mostly numbers. Leading zeros and oversized numbers make a code, not a number with mistakes.
+  function partialIntegers(rule,proof) {
+    const counts=proof?.INTEGER_V1;
+    if (!counts || applies(proof,'INTEGER_V1') || counts.validCount*2<=proof.nonNullCount || counts.leadingZeroCount || counts.overLimitCount) return '';
+    const {validCount,invalidCount}=counts;
+    return validCount+' valori su '+proof.nonNullCount+' sono numeri interi, '+invalidCount+' no. '+
+      'Per leggere la colonna come numero intero, '+(!rule || rule.minReadablePerMille===1000 ? 'ogni valore deve essere un numero intero.' :
+      'i valori devono essere numeri interi: tutti, oppure almeno il '+String(rule.minReadablePerMille/10).replace('.',',')+'% quando sono almeno '+rule.minValues+'.');
   }
 
   // Unreadable cells and cells already empty in the file are two different numbers.

@@ -55,11 +55,15 @@ final class RowCsvExecution {
     }
     if(outcome!=null) {
       long excluded=0,anomalies=0,unreadable=0;
+      var columns=new java.util.TreeMap<String,Long>();
       for(var entry:outcome.required("excluded")) excluded=Math.addExact(excluded,counter(entry,"count",0));
       for(var entry:outcome.required("anomalies")) {
         long count=counter(entry,"count",0);
         anomalies=Math.addExact(anomalies,count);
-        if ("FORMAT".equals(entry.path("code").asText())) unreadable=Math.addExact(unreadable,count);
+        if ("FORMAT".equals(entry.path("code").asText())) {
+          unreadable=Math.addExact(unreadable,count);
+          columns.merge(text(entry,"field"),count,Math::addExact);
+        }
       }
       long represented=counter(outcome,"represented",0);
       int blocks=outcome.required("blocks").size();
@@ -67,6 +71,9 @@ final class RowCsvExecution {
       out.put("excluded",excluded);
       out.put("anomalies",anomalies);
       out.put("unreadable",unreadable);
+      // Names of the columns and counts, never values.
+      if (unreadable>0) out.put("unreadableColumns",columns.entrySet().stream().filter(e->e.getValue()>0)
+          .map(e->Map.of("name",e.getKey(),"count",e.getValue())).toList());
       if (outcome.has("pendingSummary")) {
         var pending=outcome.required("pendingSummary");
         out.put("pendingSummary",Map.of("codes",counter(pending,"codes",0),

@@ -730,12 +730,14 @@ class RowCsvExecutionTest {
     outcome.withArray("anomalies").addObject().put("field","a").put("code","REQUIRED").put("count",7);
     RowCsvExecution.describe(out,"PROMOTING",scope,outcome);
     assertThat((String)out.get("message")).endsWith("anomalie 7, blocchi 0.");
+    assertThat(out).doesNotContainKey("unreadableColumns");
     outcome.withArray("anomalies").addObject().put("field","a").put("code","FORMAT").put("count",3);
     outcome.withArray("anomalies").addObject().put("field","b").put("code","FORMAT").put("count",2);
     RowCsvExecution.describe(out,"PROMOTING",scope,outcome);
     assertThat((String)out.get("message")).endsWith("anomalie 12, blocchi 0, celle illeggibili lasciate vuote: 5.");
     assertThat(((Map<?,?>)out.get("next")).get("userMessage")).isEqualTo(out.get("message"));
-    assertThat(out).containsEntry("anomalies",12L).containsEntry("unreadable",5L);
+    assertThat(out).containsEntry("anomalies",12L).containsEntry("unreadable",5L)
+        .containsEntry("unreadableColumns",List.of(Map.of("name","a","count",3L),Map.of("name","b","count",2L)));
   }
 
   @Test void routesUseRoleAndOperationForNewCsvOnly() {

@@ -1104,6 +1104,24 @@ test('a column that stays text shows its counts and the rule of its practice',as
   assert.ok(ui.nodes.some(n=>n.textContent==='98 valori su 100 sono date giorno/mese/anno, 2 no. '+same));
 });
 
+test('a column that is almost all numbers shows its counts, a code does not',async()=>{
+  const v=partials.find(v=>v.reader==='INTEGER_V1');
+  async function shown(counts,perMille=990) {
+    const other=structuredClone(v);
+    other.partialRule.minReadablePerMille=perMille;
+    other.reader=null;
+    const c={...v.transportColumn,partial:false,INTEGER_V1:{...v.transportColumn.INTEGER_V1,leadingZeroCount:0,overLimitCount:0,...counts}};
+    const ui=await page(()=>response(200,choiceOf(other,c)));
+    return ui.nodes.filter(n=>n.tag==='p').map(n=>n.textContent).find(text=>text.includes('come numero intero'));
+  }
+  const total=v.transportColumn.nonNullCount, counts={validCount:total-5,invalidCount:5}, told=(total-5)+' valori su '+total+' sono numeri interi, 5 no. ';
+  assert.equal(await shown(counts),told+'Per leggere la colonna come numero intero, i valori devono essere numeri interi: tutti, oppure almeno il 99% quando sono almeno '+
+    v.partialRule.minValues+'.');
+  assert.equal(await shown(counts,1000),told+'Per leggere la colonna come numero intero, ogni valore deve essere un numero intero.');
+  for (const other of [{leadingZeroCount:1},{overLimitCount:1},{validCount:total/2,invalidCount:total/2},{validCount:total,invalidCount:0}])
+    assert.equal(await shown({...counts,...other}),undefined);
+});
+
 test('the summary of a plan with unreadable cells',async()=>{
   async function show(v,reader) {
     const data=reviewData(), {card}=data, leaf=card.rowModel.plan.leaves[1];
