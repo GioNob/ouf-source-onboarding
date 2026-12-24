@@ -900,8 +900,8 @@
     if (!reason || reason==='SAME_MEANING') return names+' usano lo stesso significato. Cambia una scelta o escludi una delle colonne.';
     if (reason==='DEPENDENCY') return names+' vanno usate insieme: una serve a leggere l’altra. Includile tutte oppure escludile tutte.';
     if (reason==='ACCESS_TOGETHER') return names+' vanno lette insieme. Rendile tutte pubbliche oppure mantienile tutte riservate.';
-    if (reason==='ACCESS') return names+' riportano la stessa informazione. Rendile tutte pubbliche oppure mantienile tutte riservate.';
-    if (reason==='RULE') return names+' riportano la stessa informazione letta in modi diversi. Scegli per tutte la stessa lettura oppure escludine una.';
+    if (reason==='ACCESS') return names+' usano la stessa definizione per elementi diversi, e chi può leggerla si decide una volta sola. Rendile tutte pubbliche oppure tutte riservate, o scegli un altro significato per una di loro.';
+    if (reason==='RULE') return names+' usano la stessa definizione con letture diverse. Scegli per tutte la stessa lettura, un altro significato per una di loro, oppure escludine una.';
     return names+' hanno scelte che non possono stare insieme. Cambiane almeno una.';
   }
   function refusedChoice({refused,options}) {
