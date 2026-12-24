@@ -561,7 +561,17 @@ public class ManagedOnboardingReviewService {
       return SourceApiNext.registration(apiSources.readSource(p.tenantId(),p.subjectId(),source));
     }
     requireLatestOwner(p,source,version);
+    if (csv!=null && csv.contains(version)) {
+      visibleReviews(p,source,version);
+      return csv.latest(p,source,version);
+    }
     return readAuthorized(p,source,version,ifObservationVersion);
+  }
+
+  /** The state alone of a CSV practice, for an owner reading that has its own permission. */
+  Optional<ManagedMcpObservation.State> csvState(PrincipalContext p,String source,UUID version) {
+    if (csv==null || !csv.contains(version)) return Optional.empty();
+    return Optional.of(csv.state(p,source,version));
   }
 
   public boolean mayReadApiLatest(PrincipalContext p,String source) {

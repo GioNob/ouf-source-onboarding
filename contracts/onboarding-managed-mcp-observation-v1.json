@@ -221,7 +221,9 @@
         "REVISION_COMMAND_ABSENT",
         "CURRENT_REVIEW_REQUIRED",
         "OWNER_ERROR",
-        "ONB_PUBLICATION_ENVELOPE_TOO_LARGE"
+        "ONB_PUBLICATION_ENVELOPE_TOO_LARGE",
+        "CSV_REQUIREMENTS_COMPILED",
+        "CSV_REQUIREMENTS_REMAIN"
       ],
       "x-ouf-semantics": {
         "PROFILE_PENDING": "Il job può avanzare.",
@@ -255,7 +257,9 @@
         "REVISION_COMMAND_ABSENT": "Il comando non risulta registrato per il riferimento interrogato.",
         "CURRENT_REVIEW_REQUIRED": "Il replay di create restituisce l’identità corrente. Leggere lo stato di revisione per i dettagli.",
         "OWNER_ERROR": "Errore applicativo. Usare anche il campo code preesistente.",
-        "ONB_PUBLICATION_ENVELOPE_TOO_LARGE": "La busta serializzata eccede il limite di lettura. Ritirare la proposta e prepararne una più piccola."
+        "ONB_PUBLICATION_ENVELOPE_TOO_LARGE": "La busta serializzata eccede il limite di lettura. Ritirare la proposta e prepararne una più piccola.",
+        "CSV_REQUIREMENTS_COMPILED": "Pratica CSV in preparazione. Le sezioni esecutive le compila l’Onboarding: riprendere dall’analisi del file.",
+        "CSV_REQUIREMENTS_REMAIN": "Pratica CSV da correggere o verificare di nuovo. Riprendere dall’analisi del file."
       }
     },
     "action": {

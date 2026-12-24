@@ -91,6 +91,13 @@ public class SourceRevisionService {
       return receipt(current,row);
     }
     var out=new LinkedHashMap<String,Object>();
+    // A CSV practice has no property rules to revise. Its details belong to the review reading.
+    var csv=reviews.csvState(p,source,version);
+    if(csv.isPresent()){
+      out.put("sourceId",source);out.put("onboardingVersionId",version);out.put("state",csv.get().name());
+      out.put("lockVersion",current.get("lock_version"));
+      return ManagedMcpObservation.with(out,csv.get(),ManagedMcpObservation.Reason.CURRENT_REVIEW_REQUIRED,ManagedMcpObservation.Action.READ_AGAIN);
+    }
     out.put("sourceId",source);out.put("onboardingVersionId",version);out.put("state",current.get("state"));
     out.put("lockVersion",current.get("lock_version"));out.put("configurationHash",current.get("configuration_hash"));
     out.put("propertyRules",properties(configuration(current)));

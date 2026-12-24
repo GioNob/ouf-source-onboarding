@@ -3184,6 +3184,8 @@ class RowCsvPersistenceTest {
       } else {
         assertThat(enabled.remove("publishedDataUrl").asText())
             .isEqualTo("https://example.invalid/trusted-human/published-data/?practice="+practice);
+        for (var read:List.of(csv.read(user,id,practice),reviews.readLatest(user,id))) assertThat(read)
+            .containsEntry("publishedDataUrl","https://example.invalid/trusted-human/published-data/?practice="+practice);
         var saved=csv.published(human,practice);
         assertThat(saved.sourceId()).isEqualTo(id);
         assertThat(saved.publicationRef()).isEqualTo(executionDocument("facts").at("/scope/bundleRef").asText());
@@ -3419,7 +3421,8 @@ class RowCsvPersistenceTest {
     assertThat(delivery).containsEntry("state",withdraw?"PAUSED":"ACK").containsEntry("fence",null);
     if(withdraw) {
       assertThat(delivery.get("receipt_ref")).isNull();
-      assertThatThrownBy(()->csv.read(user,id,scope.practiceRef())).isInstanceOf(DomainFailure.class);
+      readings("HELD","REVOKED","PUBLICATION_REVOKED","NONE");
+      assertThatThrownBy(()->csv.published(human,scope.practiceRef())).isInstanceOfAny(DomainFailure.class,SecurityException.class);
       assertThat(db.sql("select count(*) from ouf_onboarding.row_live_decision where bundle_ref=:r")
           .param("r",ref).query(Integer.class).single()).isZero();
     }
@@ -3838,6 +3841,8 @@ class RowCsvPersistenceTest {
       execution(channel).resume();
     }
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state",blocked?"BLOCKED":"VISIBLE");
+    if (blocked) readings("BLOCKED","APPROVED","READINESS_BLOCKED","NONE");
+    else readings("VISIBLE","ACTIVE","PUBLICATION_ACTIVE","NONE");
     if ("COMPLETE".equals(order) || blocked) checkPublishedData(blocked);
     if(Set.of("LATE","OUTAGE").contains(order)) return;
     if(!blocked) renewByHand(lot.at("/scope/bundleRef").asText());
@@ -4997,5 +5002,204 @@ class RowCsvPersistenceTest {
     assertThat(csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1).get("version").asInt()).isEqualTo(2);
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","STALE");
     verify(semantic,times(1)).assess(eq(tenant),any());
+  }
+
+  @Autowired ManagedOnboardingReviewService reviews;
+  @Autowired SourceRevisionService revisions;
+
+  /** Every reading of the practice, as MCP asks for them. They must tell the same state. */
+  private Map<String,Object> readings(String state,String workflow,String reason,String... actions) {
+    UUID practice=scope.practiceRef();
+    var exact=reviews.read(user,id,practice);
+    assertThat(exact).containsEntry("state",state).containsEntry("sourceId",id).containsEntry("onboardingVersionId",practice)
+        .doesNotContainKeys("executionProposalRequired","missingSections");
+    assertThat(exact.get("lockVersion")).isEqualTo(exact.get("version"));
+    assertThat(exact.get("profileHash").toString()).matches("sha256:[a-f0-9]{64}");
+    assertThat(exact.get("revision")).isInstanceOf(Integer.class);
+    observed(exact,workflow,reason,actions);
+    var latest=reviews.readLatest(user,id);
+    observed(latest,workflow,reason,actions);
+    assertThat(stable(latest)).isEqualTo(stable(exact));
+    // A validator of any earlier view never hides the state.
+    assertThat(stable(reviews.readLatest(user,id,hash(source)))).isEqualTo(stable(exact));
+    assertThat(stable(reviews.read(user,id,practice,hash(source)))).isEqualTo(stable(exact));
+    // The property revision has its own permission: it tells the state and sends to the reading above.
+    var reviser=new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",
+        Set.of(SourceRevisionService.READ));
+    var revision=revisions.read(reviser,id,practice);
+    observed(revision,workflow,"CURRENT_REVIEW_REQUIRED","READ_AGAIN");
+    assertThat(revision).containsEntry("state",workflow).containsOnlyKeys("sourceId","onboardingVersionId","state","lockVersion",
+        "workflowState","reasonCode","allowedActions");
+    return exact;
+  }
+
+  private static void observed(Map<String,Object> body,String workflow,String reason,String... actions) {
+    assertThat(Objects.toString(body.get("workflowState"))).isEqualTo(workflow);
+    assertThat(Objects.toString(body.get("reasonCode"))).isEqualTo(reason);
+    assertThat(((List<?>)body.get("allowedActions")).stream().map(Object::toString).toList()).containsExactly(actions);
+  }
+
+  // The time of the next check moves between two readings.
+  private static JsonNode stable(Map<String,Object> body) {
+    var out=JSON.valueToTree(body).<ObjectNode>deepCopy();
+    if (out.path("next") instanceof ObjectNode next) next.remove(List.of("pollAfterSeconds","deadline"));
+    return out;
+  }
+
+  private void decided(String action) {
+    var review=openReviewForTermChecks();
+    var card=csv.card(user,(UUID)review.get("challengeId"),scope.practiceRef());
+    var notes="changes".equals(action)?JSON.convertValue(vector.get("changes"),Decision.class).reviewFeedback():null;
+    csv.decide(user,(UUID)review.get("challengeId"),scope.practiceRef(),action,
+        new Decision((String)card.get("configuration_hash"),(int)review.get("version"),notes),"test");
+  }
+
+  private void disable() {
+    db.sql("update ouf_onboarding.source set status='DISABLED' where source_id=:s").param("s",id).update();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+      "PINNED,PINNED,DRAFT,CSV_REQUIREMENTS_COMPILED,READ_AGAIN",
+      "VERIFYING,VERIFYING,DRAFT,CSV_REQUIREMENTS_COMPILED,READ_AGAIN",
+      "PASS,VERIFIED,DRAFT,CSV_REQUIREMENTS_COMPILED,READ_AGAIN",
+      "RULES,BLOCKED,DRAFT,CSV_REQUIREMENTS_REMAIN,READ_AGAIN",
+      "STALE,STALE,DRAFT,CSV_REQUIREMENTS_REMAIN,READ_AGAIN",
+      "changes,CHANGES_REQUESTED,CHANGES_REQUESTED,CSV_REQUIREMENTS_REMAIN,READ_AGAIN",
+      "IN_REVIEW,IN_REVIEW,IN_REVIEW,HUMAN_DECISION_PENDING,WAIT_HUMAN_REVIEW READ_AGAIN",
+      "EXPIRED,IN_REVIEW,IN_REVIEW,CHALLENGE_EXPIRED,RENEW_REVIEW",
+      "PUBLISHED_BEFORE,HELD,SUPERSEDED,PUBLICATION_SUPERSEDED,NONE",
+      "reject,REJECTED,REJECTED,REVIEW_REJECTED,NONE",
+      "REVOKED,HELD,REVOKED,PUBLICATION_REVOKED,NONE",
+      "DISABLED,HELD,REVOKED,PUBLICATION_REVOKED,NONE"})
+  void everyReadingTellsTheStateBeforeTheApproval(String moment,String state,String workflow,String reason,String actions) {
+    switch (moment) {
+      case "PINNED" -> { }
+      case "VERIFYING" -> {
+        when(semantic.assess(eq(tenant),any())).thenThrow(transientFailure());
+        csv.propose(()->user,scope,1,proposal(0));
+      }
+      case "PASS" -> {
+        verified();
+        csv.propose(()->user,scope,1,proposal(0));
+      }
+      case "RULES" -> blockedReceiptKeepsTheReasonsAndCannotEnterReview();
+      case "STALE" -> {
+        var newer=new RowSemantic.Release(release.catalog(),JSON.getNodeFactory().textNode("next"));
+        when(semantic.catalog(tenant)).thenReturn(newer);
+        csv.invalidate(worker(RowModelService.INVALIDATE),newer);
+      }
+      case "changes","reject" -> decided(moment);
+      case "PUBLISHED_BEFORE" -> {
+        openReviewForTermChecks();
+        approveAgain("SAME");
+        phaseOf(other(),"VISIBLE");
+      }
+      default -> {
+        openReviewForTermChecks();
+        if (moment.equals("EXPIRED")) expireReview();
+        if (moment.equals("REVOKED")) withdraw(scope.practiceRef());
+        if (moment.equals("DISABLED")) disable();
+      }
+    }
+    var read=readings(state,workflow,reason,actions.split(" "));
+    if (moment.equals("IN_REVIEW")) assertThat((String)read.get("reviewUrl")).endsWith("?challenge="+read.get("challengeId"));
+    else assertThat(read).doesNotContainKey("reviewUrl");
+    if (Set.of("REVOKED","DISABLED").contains(moment)) assertThat((String)read.get("message")).contains("revocata","nuova approvazione");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+      "APPROVED,,APPROVED,APPROVED,READINESS_IN_PROGRESS,READ_AGAIN",
+      "PREFLIGHT,,CANDIDATE_FROZEN,APPROVED,READINESS_IN_PROGRESS,READ_AGAIN",
+      "CHECKING,,RESERVED,APPROVED,READINESS_IN_PROGRESS,READ_AGAIN",
+      "PUBLISHED,,PUBLISHED,APPROVED,READINESS_IN_PROGRESS,READ_AGAIN",
+      "INSTALLING,,PUBLISHED,APPROVED,READINESS_IN_PROGRESS,READ_AGAIN",
+      "INSTALLED,,INSTALLED,APPROVED,READINESS_IN_PROGRESS,READ_AGAIN",
+      "EXECUTING,,AUTHORIZED,APPROVED,READINESS_IN_PROGRESS,READ_AGAIN",
+      "PROMOTING,,OUTCOME_READY,APPROVED,READINESS_IN_PROGRESS,READ_AGAIN",
+      "BLOCKED,,BLOCKED,APPROVED,READINESS_BLOCKED,NONE",
+      "CHECKING,CONSENT_EXPIRED,HELD,APPROVED,READINESS_BLOCKED,NONE",
+      "CHECKING,CONTENT_CHANGED,HELD,APPROVED,READINESS_BLOCKED,NONE",
+      "CHECKING,VETO_CONFIRMED,HELD,APPROVED,READINESS_BLOCKED,NONE",
+      "CHECKING,CSV_INCOMPATIBLE,HELD,APPROVED,READINESS_BLOCKED,NONE",
+      "CHECKING,INVALID,HELD,APPROVED,READINESS_BLOCKED,NONE",
+      "EXECUTING,OUTCOME_HASH,HELD,APPROVED,READINESS_BLOCKED,NONE",
+      "CHECKING,VOCABULARY,BLOCKED,APPROVED,READINESS_BLOCKED,NONE",
+      "CHECKING,SUPERSEDED,HELD,SUPERSEDED,PUBLICATION_SUPERSEDED,NONE",
+      "CHECKING,DUPLICATE,BLOCKED,SUPERSEDED,PUBLICATION_SUPERSEDED,NONE",
+      "CHECKING,REVOKED,HELD,REVOKED,PUBLICATION_REVOKED,NONE",
+      "EXECUTING,DISABLED,HELD,REVOKED,PUBLICATION_REVOKED,NONE"})
+  void everyReadingTellsTheStateAfterTheApproval(String phase,String stop,String state,String workflow,String reason,String actions) {
+    duplicateTimeoutTwoRevisionsAndLateCallback();
+    healthy(channel);
+    dueNow();
+    phaseOf(scope.practiceRef(),phase);
+    if ("REVOKED".equals(stop)) withdraw(scope.practiceRef());
+    else if ("DISABLED".equals(stop)) disable();
+    else if (stop!=null) db.sql("update ouf_onboarding.csv_execution set incident=:i where practice_id=:p")
+        .param("i",stop).param("p",scope.practiceRef()).update();
+    var read=readings(state,workflow,reason,actions);
+    assertThat(read).doesNotContainKeys("reviewUrl","publishedDataUrl");
+    assertThat((String)read.get("message")).isNotBlank();
+    if (reason.equals("READINESS_IN_PROGRESS")) {
+      // A service that does not answer is a wait. It never looks like a missing approval.
+      db.sql("update ouf_onboarding.csv_execution set next_at=clock_timestamp()+interval '10 minutes',waiting_reason='DATABASE',"
+          +"waiting_since=clock_timestamp() where practice_id=:p").param("p",scope.practiceRef()).update();
+      readings(state,"APPROVED",Set.of("AUTHORIZED","OUTCOME_READY").contains(state)?reason:"READINESS_BACKOFF","READ_AGAIN");
+    }
+  }
+
+  @Test @Tag("beforePin") void openingThatWaitsForTheCatalogIsADraft() {
+    doThrow(transientFailure()).when(semantic).catalog(tenant);
+    try { csv.open(user,open,"waiting"); }
+    catch (RuntimeException waiting) { /* The practice is saved: only its first catalog is missing. */ }
+    var row=db.sql("select practice_id,source_id from ouf_onboarding.csv_practice where asset_id=:a").param("a",asset).query().singleRow();
+    id=(String)row.get("source_id");
+    scope=new RowModelArchive.Scope((UUID)row.get("practice_id"),UUID.randomUUID());
+    source=open;
+    readings("HELD","DRAFT","CSV_REQUIREMENTS_COMPILED","READ_AGAIN");
+  }
+
+  // The latest reading never asked for the analysis: without its mandate it tells the state and nothing else.
+  @Test @Tag("columnAccess") @Tag("meanings") void withoutTheMandateTheLatestReadingTellsOnlyTheState() {
+    meaningCard();
+    UUID practice=scope.practiceRef();
+    assertThat(reviews.readLatest(user,id)).containsKeys("meaningReview","reviewUrl");
+    doThrow(new SecurityException()).when(archive).tableMandate(anyString(),anyString(),anyString(),anyString(),any(),any(),anyBoolean());
+    assertThatThrownBy(()->reviews.read(user,id,practice)).isInstanceOf(SecurityException.class);
+    var read=reviews.readLatest(user,id);
+    observed(read,"IN_REVIEW","REVIEW_UNAVAILABLE","NONE");
+    assertThat(read).containsOnlyKeys("sourceId","onboardingVersionId","state","version","lockVersion","revision","profileHash",
+        "workflowState","reasonCode","allowedActions");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"RULES","changes","reject"})
+  void theWithdrawnPracticeTellsNothingOfTheAnalysis(String moment) {
+    if (moment.equals("RULES")) blockedReceiptKeepsTheReasonsAndCannotEnterReview();
+    else decided(moment);
+    var before=reviews.read(user,id,scope.practiceRef());
+    disable();
+    var read=moment.equals("reject")?readings("REJECTED","REJECTED","REVIEW_REJECTED","NONE")
+        :readings("HELD","REVOKED","PUBLICATION_REVOKED","NONE");
+    assertThat(read).doesNotContainKeys("rules","reviewFeedback","changesRequested","codelists","codelistSummaries",
+        "vocabularyRefusal","configurationHash","reviewUrl");
+    for (String known:List.of("receiptRef","basisHash","revision","version"))
+      assertThat(read.get(known)).isEqualTo(before.get(known)).isNotNull();
+  }
+
+  @Test void nobodyElseLearnsTheStateOfThePractice() {
+    duplicateTimeoutTwoRevisionsAndLateCallback();
+    UUID practice=scope.practiceRef();
+    for (var person:List.of(
+        new PrincipalContext("second",tenant,PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",user.scopes()),
+        new PrincipalContext("author","elsewhere",PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",user.scopes()),
+        new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",Set.of(PREPARE)),
+        new PrincipalContext("author",tenant,PrincipalContext.ActorType.SERVICE,"mcp","acr","issuer","audience",user.scopes()))) {
+      assertThatThrownBy(()->reviews.readLatest(person,id)).isInstanceOfAny(DomainFailure.class,SecurityException.class);
+      assertThatThrownBy(()->reviews.read(person,id,practice)).isInstanceOfAny(DomainFailure.class,SecurityException.class);
+      assertThatThrownBy(()->revisions.read(person,id,practice)).isInstanceOfAny(DomainFailure.class,SecurityException.class);
+    }
   }
 }

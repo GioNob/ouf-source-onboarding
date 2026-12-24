@@ -161,7 +161,7 @@ public class RowCsvPractice {
                       ObjectNode basis,String digest,UUID receipt,ObjectNode model,UUID challenge,
                       ObjectNode terms,String challengeStatus,Instant expiresAt,boolean expired,String correction,
                       boolean eligible,ObjectNode warnings,ObjectNode termWait,RowCsvReaderProofs proofs,Integer readerRevision,
-                      boolean meaningEnabled,CsvMeaningHistory.Plan meaning,boolean pendingMeaning) {
+                      boolean meaningEnabled,CsvMeaningHistory.Plan meaning,boolean pendingMeaning,boolean withdrawn) {
     String sourceId() { return source.get("sourceId").textValue(); }
     int pinVersion() { return pin==null?0:pin.get("version").intValue(); }
     CodelistPractice.Readers readers() {
@@ -200,7 +200,10 @@ public class RowCsvPractice {
     return proofs;
   }
 
-  private Head head(String tenant,UUID practice,boolean lock) {
+  private Head head(String tenant,UUID practice,boolean lock) { return head(tenant,practice,lock,false); }
+
+  /** Only a reading may also see a withdrawn practice: nothing can be done on it any more. */
+  private Head head(String tenant,UUID practice,boolean lock,boolean withdrawn) {
     var h=db.sql("""
         select p.*,case when rev.practice_id is null then p.codelist_selection end active_selection,t.version,t.phase,t.revision,t.correction,k.document,b.batch_id,b.analysis_id,
                coalesce(mv.basis,r.basis) basis,r.evidence_hash,r.meaning_offers,r.meaning_basis,r.meaning_origin,r.meaning_references,
@@ -208,11 +211,12 @@ public class RowCsvPractice {
                c.receipt_id,c.model,w.challenge_id,w.term_configuration,q.status challenge_status,q.expires_at,
                r.personal_warnings,q.expires_at<=clock_timestamp() expired,q.csv_term_wait,
                rp.contract reader_contract,rp.full_document,rp.full_hash,rp.transport,rp.proof_hash,k.reader_pin_hash,
-               case when t.revision=0 then rp.initial_revision else r.reader_revision end reader_revision
+               case when t.revision=0 then rp.initial_revision else r.reader_revision end reader_revision,
+               (s.status='DISABLED' or v.state='REVOKED' and t.phase<>'APPROVED') withdrawn
           from ouf_onboarding.csv_practice p
           left join ouf_onboarding.csv_reader_proofs rp on rp.practice_id=p.practice_id
           join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id and v.source_id=p.source_id
-          join ouf_onboarding.source s on s.source_id=p.source_id and s.status<>'DISABLED'
+          join ouf_onboarding.source s on s.source_id=p.source_id and (:withdrawn or s.status<>'DISABLED')
             and s.owner_ref=p.subject_id and s.source_kind='INTERNAL_MANAGED' and s.acquisition_mode='MANAGED'
             and s.metadata->>'managedTenantId'=p.tenant_id and s.metadata->>'managedFileAssetId'=p.asset_id::text
             and s.metadata->>'fileProfileId'=p.profile_id::text
@@ -234,13 +238,13 @@ public class RowCsvPractice {
             order by review_version desc limit 1
           ) w on true
           left join ouf_onboarding.approval_challenge q on q.challenge_id=w.challenge_id
-          where p.practice_id=:p and p.tenant_id=:t and (v.state='DRAFT' or (v.state in ('ACTIVE','REVOKED') and t.phase='APPROVED'))
+          where p.practice_id=:p and p.tenant_id=:t and (v.state='DRAFT' or :withdrawn and v.state='REVOKED' or (v.state in ('ACTIVE','REVOKED') and t.phase='APPROVED'))
             and p.policy_hash=cast(:policies as jsonb)#>>array[case
               when p.codelist_selection is null then 'none'
               when p.codelist_selection::jsonb#>>'{extensions,0}'='ouf.codelist.v3' then 'ouf.codelist.v3'
               else 'ouf.codelist.v2' end,coalesce(rp.contract,'none')]
         """+(lock?" for update of v for share of s,a":""))
-        .param("p",practice).param("t",tenant).param("policies",canonical(policies())).query((r,i)->new Head(practice,tenant,
+        .param("p",practice).param("t",tenant).param("policies",canonical(policies())).param("withdrawn",withdrawn).query((r,i)->new Head(practice,tenant,
             r.getString("issuer"),r.getString("subject_id"),r.getObject("asset_id",UUID.class),r.getString("staging_ref"),
             document(r.getString("source_document")),document(r.getString("document")),document(r.getString("active_selection")),r.getInt("version"),
             Phase.valueOf(r.getString("phase")),r.getInt("revision"),r.getString("batch_id"),r.getObject("analysis_id",UUID.class),
@@ -252,7 +256,7 @@ public class RowCsvPractice {
             r.getBoolean("meaning_enabled"),r.getString("meaning_offers")==null?null:new CsvMeaningHistory.Plan(
                 document(r.getString("meaning_offers")),document(r.getString("meaning_basis")),r.getInt("meaning_origin"),
                 document(r.getString("meaning_references"))),
-            r.getBoolean("pending_meaning"))).optional().orElseThrow(RowModelArchive::stale);
+            r.getBoolean("pending_meaning"),r.getBoolean("withdrawn"))).optional().orElseThrow(RowModelArchive::stale);
     if (h.selection()!=null || CodelistProfiles.joint(h.pin())) {
       require((h.phase()==Phase.APPROVED || CodelistProfiles.enabled(semantic,h.selection())) && h.selection()!=null,"CODELIST_VERSION_UNSUPPORTED");
       CodelistProfiles.requireVersion(h.selection(),CodelistProfiles.version(h.selection()));
@@ -735,7 +739,7 @@ public class RowCsvPractice {
       }
       out.set("verifiedCatalog",current.pin().get("catalog"));
       if (publishedData && visible(current)!=null)
-        out.put("publishedDataUrl",ThsPublicOrigin.base(origin)+"/trusted-human/published-data/?practice="+current.id());
+        out.put("publishedDataUrl",publishedDataUrl(current));
       return out;
     });
   }
@@ -1835,11 +1839,31 @@ public class RowCsvPractice {
     return hash(config);
   }
 
-  Map<String,Object> read(PrincipalContext actor,String source,UUID id) {
-    var h=head(actor.tenantId(),id,false);
+  private Head readable(PrincipalContext actor,String source,UUID id) {
+    var h=head(actor.tenantId(),id,false,true);
     h.owner(actor);
     if (!source.equals(h.sourceId())) throw new SecurityException();
-    if (h.meaning()==null) return progress(h);
+    return h;
+  }
+
+  /** Nothing is renewed for a caller who sees only the state. */
+  ManagedMcpObservation.State state(PrincipalContext actor,String source,UUID id) {
+    return (ManagedMcpObservation.State)progress(readable(actor,source,id)).get("workflowState");
+  }
+
+  /** The latest version of a source. This reading never asked for the analysis: without its mandate it tells only the state. */
+  Map<String,Object> latest(PrincipalContext actor,String source,UUID id) {
+    var h=readable(actor,source,id);
+    if (h.meaning()!=null && !h.withdrawn()) {
+      try { mandate(h,h.batch()); }
+      catch (SecurityException lost) { return CsvPracticeState.summary(progress(h)); }
+    }
+    return read(actor,source,id);
+  }
+
+  Map<String,Object> read(PrincipalContext actor,String source,UUID id) {
+    var h=readable(actor,source,id);
+    if (h.meaning()==null || h.withdrawn()) return progress(h);
     mandate(h,h.batch());
     h=replaceExpired(h);
     var out=new LinkedHashMap<>(progress(h));
@@ -1855,6 +1879,12 @@ public class RowCsvPractice {
 
   private Map<String,Object> progress(Head h) {
     var out=new LinkedHashMap<String,Object>();
+    var state=describe(h,out);
+    RowSchema.next(out.get("next"));
+    return state.observe(out);
+  }
+
+  private CsvPracticeState describe(Head h,Map<String,Object> out) {
     out.put("onboardingVersionId",h.id());
     out.put("sourceId",h.sourceId());
     out.put("state",h.pin()==null?"HELD":RowCsvExecution.publicState(h.phase().name()));
@@ -1867,6 +1897,19 @@ public class RowCsvPractice {
       boolean proposal=codes(h) && CodelistPractice.present(h.basis());
       if (h.basis()!=null) out.put("basisHash",proposal?proposalHash(h):hash(h.basis()));
       if (h.warnings()!=null) accessRevision(h.id(),h.revision(),proposal).ifPresent(value->out.put("accessRevision",value));
+    }
+    if (h.withdrawn()) {
+      // The mandate is not asked here: nothing of the analysis is told.
+      if (h.receipt()!=null && h.phase()!=Phase.STALE) out.put("receiptRef",h.receipt());
+      if (h.phase()==Phase.REJECTED) {
+        out.put("next",recorded());
+        return CsvPracticeState.REJECTED;
+      }
+      var next=RowCsvExecution.revoked();
+      out.put("state","HELD");
+      out.put("message",next.get("userMessage"));
+      out.put("next",next);
+      return CsvPracticeState.WITHDRAWN;
     }
     vocabularyRefusal(h).ifPresent(refusal->{
       var known=JSON.createObjectNode().put("revision",refusal.revision()).put("basisHash",refusal.basis());
@@ -1890,10 +1933,10 @@ public class RowCsvPractice {
       if (h.phase().awaitsPerson()) out.put("state","HELD");
       var next=RowCsvExecution.duplicate();
       out.put("message",next.get("userMessage"));
-      out.put("next",RowSchema.next(next));
-      return out;
+      out.put("next",next);
+      return CsvPracticeState.REPLACED;
     }
-    out.put("next",SourceApiConversation.done("ROW_MODEL_RECORDED","Stato della pratica aggiornato.","SUCCEEDED"));
+    out.put("next",recorded());
     if (h.phase()==Phase.VERIFYING) recovery.waiting(h.tenant(),h.id(),h.revision()).ifPresent(wait->{
       String message=RowCsvExecution.waiting("SOURCE_ADMISSION_DENIED".equals(wait.code())?"ACCESS":"SERVICE",wait.since(),wait.next());
       // The caller tells a check in progress from the wait for a service that has already failed once.
@@ -1960,12 +2003,19 @@ public class RowCsvPractice {
         out.put("next",SourceApiConversation.waitStep(Map.of("reviewUrl",out.get("reviewUrl"),"expiresAt",out.get("expiresAt"),
             "practiceRef",h.id().toString()),"APPROVE_OR_REJECT","SOURCE_REVIEW","Esamina la tabella nella THS."));
       }
-      RowSchema.next(out.get("next"));
-      return ManagedMcpObservation.version(out,false);
     }
-    if(h.phase()==Phase.APPROVED) execution.progress(h.id(),out);
-    RowSchema.next(out.get("next"));
-    return out;
+    if (h.phase()!=Phase.APPROVED) return CsvPracticeState.of(h.phase());
+    var state=execution.progress(h.id(),out);
+    if (publishedData && state==CsvPracticeState.PUBLISHED) out.put("publishedDataUrl",publishedDataUrl(h));
+    return state;
+  }
+
+  private static Map<String,Object> recorded() {
+    return SourceApiConversation.done("ROW_MODEL_RECORDED","Stato della pratica aggiornato.","SUCCEEDED");
+  }
+
+  private String publishedDataUrl(Head h) {
+    return ThsPublicOrigin.base(origin)+"/trusted-human/published-data/?practice="+h.id();
   }
 
   private String reviewUrl(Head h) {
