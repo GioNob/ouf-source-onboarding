@@ -68,4 +68,37 @@ class VocabularyOutcomeTest {
       assertThatThrownBy(()->LotOutcome.validate(event,mapping)).as(change).hasMessage("COVERAGE");
     }
   }
+
+  /** Written by Ingestion from the candidates of csv-agreement-v3, and shared with UDP. */
+  @Test void everyLotWithThreeClassesIsAccepted() throws Exception {
+    var root=java.nio.file.Path.of("src/test/resources");
+    var outcomes=JSON.readTree(root.resolve("csv-lot-outcomes-v3.json").toFile());
+    assertThat(outcomes.size()).isEqualTo(27);
+    int doubts=0;
+    for (var entry:outcomes.properties()) {
+      var bundle=JSON.readTree(root.resolve("csv-agreement-v3/"+entry.getKey()+".json").toFile()).at("/candidate/mapping");
+      ObjectNode event=(ObjectNode)entry.getValue();
+      LotOutcome.validate(event.deepCopy(),bundle);
+      SourceApiService.checkRowMetadata(event);
+      doubts+=event.at("/pendingSummary/occurrences").asInt();
+      for (int i=0;i<event.get("measures").size();i++) {
+        if (!event.at("/measures/"+i).has("summary")) continue;
+        for (String change:List.of("doubt","negative","total","status","extra","absent")) {
+          var wrong=event.deepCopy();
+          var summary=(ObjectNode)wrong.at("/measures/"+i+"/summary");
+          var rows=(ObjectNode)summary.get("rows");
+          switch (change) {
+            case "status" -> summary.put("status","ABSTAINED");
+            case "extra" -> summary.put("value","x");
+            case "absent" -> ((ObjectNode)wrong.at("/measures/"+i)).remove("summary");
+            default -> rows.put(change,rows.get(change).asLong()+1);
+          }
+          sign(wrong);
+          assertThatThrownBy(()->LotOutcome.validate(wrong,bundle)).as(entry.getKey()+" "+change)
+              .isInstanceOf(RuntimeException.class);
+        }
+      }
+    }
+    assertThat(doubts).isPositive();
+  }
 }

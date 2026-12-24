@@ -41,7 +41,8 @@ final class RowSchema {
   }
 
   static void outcome(JsonNode event) {
-    (event.has("pendingSummary")?Codes.OUTCOME:OUTCOME).verify(event);
+    if (event.has("pendingSummary")) Codes.OUTCOME.verify(LotOutcome.withoutClasses(event));
+    else OUTCOME.verify(event);
   }
 
   private static void local(Runnable check) {
