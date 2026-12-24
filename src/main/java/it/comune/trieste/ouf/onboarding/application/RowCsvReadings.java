@@ -65,7 +65,7 @@ class RowCsvReadings {
   private long used;
 
   @Autowired
-  RowCsvReadings(@Value("${ouf.onboarding.row-model.csv-reading-max-bytes:67108864}") long maxBytes,
+  RowCsvReadings(@Value("${ouf.onboarding.row-model.csv-reading-max-bytes:268435456}") long maxBytes,
                  @Value("${ouf.onboarding.row-model.csv-reading-idle:PT5M}") Duration idle,
                  @Value("${ouf.onboarding.row-model.csv-reading-max-age:PT30M}") Duration age) {
     // A generous setting must not take the memory that the readings themselves need.

@@ -18,7 +18,7 @@ import org.springframework.stereotype.Component;
 @Component
 @ConditionalOnProperty(name="ouf.onboarding.staging.bucket")
 public class MinioManagedFileStagingStore implements ManagedFileStagingStore {
-  private static final int MAX_BYTES=ManagedFileContentInspector.MAX_BYTES;
+  private static final int MAX_BYTES=ManagedFileContentInspector.CEILING;
   private static final String PREFIX="object://managed-files/";
   private final MinioClient minio;
   private final String bucket;

@@ -35,7 +35,6 @@ ouf:
       csv-column-access-v1: ${OUF_ONB_ROW_MODEL_CSV_COLUMN_ACCESS_V1:false}
       links-choice: ${OUF_ONB_ROW_MODEL_LINKS_CHOICE:false}
       v2-enabled: ${OUF_ONB_ROW_MODEL_V2_ENABLED:false}
-      csv-max-bytes: ${OUF_ONB_ROW_MODEL_CSV_MAX_BYTES:10485760}
       csv-max-rows: ${OUF_ONB_ROW_MODEL_CSV_MAX_ROWS:10000}
       csv-max-cells: ${OUF_ONB_ROW_MODEL_CSV_MAX_CELLS:2000000}
       csv-lot-max-elements: ${OUF_ONB_ROW_MODEL_CSV_LOT_MAX_ELEMENTS:10000}
@@ -43,7 +42,7 @@ ouf:
       csv-lot-max-delivery-bytes: ${OUF_ONB_ROW_MODEL_CSV_LOT_MAX_DELIVERY_BYTES:67108864}
       csv-page-rows: ${OUF_ONB_ROW_MODEL_CSV_PAGE_ROWS:512}
       csv-page-bytes: ${OUF_ONB_ROW_MODEL_CSV_PAGE_BYTES:2097152}
-      csv-reading-max-bytes: ${OUF_ONB_ROW_MODEL_CSV_READING_MAX_BYTES:67108864}
+      csv-reading-max-bytes: ${OUF_ONB_ROW_MODEL_CSV_READING_MAX_BYTES:268435456}
       csv-reading-idle: ${OUF_ONB_ROW_MODEL_CSV_READING_IDLE:PT5M}
       csv-reading-max-age: ${OUF_ONB_ROW_MODEL_CSV_READING_MAX_AGE:PT30M}
       csv-partial-min-readable-per-mille: ${OUF_ONB_ROW_MODEL_CSV_PARTIAL_MIN_READABLE_PER_MILLE:990}

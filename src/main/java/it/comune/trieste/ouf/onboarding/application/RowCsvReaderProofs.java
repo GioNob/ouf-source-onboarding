@@ -274,7 +274,7 @@ record RowCsvReaderProofs(ObjectNode source,ObjectNode full,ObjectNode transport
         && source.at("/observed/fileHash").equals(p.get("fileHash"))
         && source.path("unitProfileRef").equals(p.get("unitProfileRef")),MISMATCH);
     require("table:0".equals(SourceUnitProfiles.Reference.parse(p.path("unitProfileRef")).unitRef()),INVALID);
-    int rows=count(p,"rowCount",10000);
+    int rows=count(p,"rowCount",CsvLimits.ROWS);
     require(rows>0 && rows==source.at("/observed/rowCount").intValue(),MISMATCH);
     var s=p.deepCopy();
     int i=0;

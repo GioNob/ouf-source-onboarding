@@ -43,9 +43,7 @@ public class RowCsvPractice {
   private final ObjectProvider<ManagedFileStagingStore> storage;
   @Value("${ouf.onboarding.row-model.semantic-client:}") private String verifier;
   @Value("${ouf.authorization.analysis-mandate.mcp-workload:}") private String mcp;
-  @Value("${ouf.onboarding.row-model.csv-max-bytes:10485760}") private int maxBytes;
-  @Value("${ouf.onboarding.row-model.csv-max-rows:10000}") private int maxRows;
-  @Value("${ouf.onboarding.row-model.csv-max-cells:2000000}") private int maxCells;
+  @org.springframework.beans.factory.annotation.Autowired private CsvLimits limits=CsvLimits.DEFAULT;
   // What the lot accepts downstream today. Not part of the practice policy: a larger lot must free the open cards.
   @Value("${ouf.onboarding.row-model.csv-lot-max-elements:10000}") private long lotMaxElements=10_000;
   @Value("${ouf.onboarding.row-model.csv-lot-max-state-bytes:33554432}") private long lotMaxStateBytes=33_554_432;
@@ -146,15 +144,15 @@ public class RowCsvPractice {
   }
 
   private String policyDigest() {
-    if (maxBytes<1 || maxBytes>10485760 ||
-        maxRows<1 || maxRows>10000 ||
-        maxCells<1 || maxCells>2000000 ||
-        pageRows<1 || pageRows>512 ||
+    if (pageRows<1 || pageRows>512 ||
         pageBytes<1 || pageBytes>2097152 ||
         schema.isBlank() || policy.isBlank() || since.isBlank() || !RowV2.CONTRACTS.equals(ingestion)
         || !RowV2.CONTRACTS.equals(udp) || Instant.parse(since).isAfter(Instant.now()))
       throw SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"ROW_COMPATIBILITY",false);
-    return hash(JSON.valueToTree(List.of(schema,policy,environment,since,ingestion,udp,maxBytes,maxRows,maxCells,pageRows,pageBytes)));
+    // A limit above the default must not change the policy of the practices that are already open or published.
+    var base=CsvLimits.DEFAULT;
+    return hash(JSON.valueToTree(List.of(schema,policy,environment,since,ingestion,udp,base.maxBytes(),
+        Math.min(limits.maxRows(),base.maxRows()),Math.min(limits.maxCells(),base.maxCells()),pageRows,pageBytes)));
   }
 
   private static UUID uuid(JsonNode node) {
@@ -523,7 +521,6 @@ public class RowCsvPractice {
     var headers=JSON.createArrayNode();
     for (var field:ManagedReviewSnapshot.list(profile.get("inferred_schema")))
       headers.add((String)ManagedReviewSnapshot.object(field).get("name"));
-    require(bytes.length<=maxBytes,"CSV_COUNTS");
     var delimiter=Objects.toString(metadata.get("delimiter"),"");
     var proofs=typed?counted(asset,staging,delimiter,contract,bytes).proofs(sourceId,args.get("unitProfileRef"),schema,rule):null;
     var source=typed?proofs.source():RowCsv.source(sourceId,args.get("unitProfileRef"),schema,delimiter,bytes);
@@ -532,7 +529,9 @@ public class RowCsvPractice {
       require(source.path("projection").path("columns").has(selection.get("confirmedDateField").asText()),"CODELIST_DATE");
     require(headers.equals(source.at("/projection/header")),"ROW_PROFILE_DRIFT");
     long rows=source.at("/observed/rowCount").longValue();
-    require(rows>0 && rows<=maxRows && rows*headers.size()<=maxCells,"CSV_COUNTS");
+    require(rows>0,"CSV_COUNTS");
+    try { limits.check(rows,headers.size()); }
+    catch (IllegalArgumentException refused) { throw CsvLimits.failure(refused); }
     require(source.at("/observed/fileHash").asText().equals(file.get("content_hash")),"CSV_HASH");
     Head draft=tx.execute(status->{
       db.sql("select pg_advisory_xact_lock(hashtextextended(:k,107))").param("k",key.toString()).query((r,i)->true).single();
@@ -1022,6 +1021,7 @@ public class RowCsvPractice {
     var saved=joint?CodelistCsvV2.proposals(proposed):null;
     boolean noCodes=joint && saved.isEmpty();
     boolean withdraw=noCodes && offerPlan==null;
+    byte[] file=null; // Read once, for the vocabularies and for the plan.
     if (withdraw) require(h.phase()==Phase.DRAFT && h.revision()==0,"CODELIST_PIN");
     if (joint?!noCodes:CodelistPractice.proposed(proposed)) {
       if (h.selection()==null) CodelistPractice.requireProfile(h.pin());
@@ -1034,7 +1034,8 @@ public class RowCsvPractice {
       // The answer to this same command was lost: nothing it depends on has changed since.
       var answered=vocabularyRefusal(h).filter(r->digest.equals(r.request()) && CodelistCsvV2.unrecognized(r.summary()));
       if (answered.isPresent()) throw new CodelistPractice.Abstention(answered.get().summary());
-      var frozen=RowCsv.snapshot(proposed,storage.getObject().get(h.staging()));
+      file=storage.getObject().get(h.staging());
+      var frozen=RowCsv.snapshot(proposed,file);
       // Semantic reads the pin before the revision exists. Each attempt holds its own
       // short authority: a refused one cannot stop another, and a crash leaves it to expire.
       var token=UUID.randomUUID();
@@ -1108,7 +1109,8 @@ public class RowCsvPractice {
       }
     }
     var warnings=controlled?JSON.createObjectNode():null;
-    var reading=RowCsvReading.of(basis,storage.getObject().get(h.staging()),warnings,h.proofs());
+    if (file==null) file=storage.getObject().get(h.staging());
+    var reading=RowCsvReading.of(basis,file,warnings,h.proofs());
     var columns=reading.frozen().columns();
     var evidence=reading.digest();
     RowCodelist.verifyDraft(basis,h.pin(),new RowSemantic.Release(h.pin().get("catalog"),h.pin().get("generation")),columns,semantic,

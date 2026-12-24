@@ -14,8 +14,9 @@ public final class ManagedProfileFailurePolicy {
       "Onboarding workload token is unavailable","CSV must be valid UTF-8 text","CSV must be UTF-8 text",
       "headers must be non-empty and unique","invalid CSV","CSV row exceeds declared headers","row limit exceeded","column limit exceeded",
       "file size outside profiling limits","unsupported media type");
+  /** Texts for the person: positions and limits, never content. */
   public static boolean csvDiagnostic(String detail) {
-    return detail!=null && detail.matches("CSV (incompleto|con dati oltre le colonne) alla riga [1-9][0-9]{0,7}");
+    return detail!=null && detail.matches("CSV (incompleto|con dati oltre le colonne) alla riga [1-9][0-9]{0,7}") || CsvLimits.refused(detail);
   }
   public static Decision classify(Exception failure,Duration legacyDelay){
     if(legacyDelay==null||legacyDelay.isNegative())throw new IllegalArgumentException("ONB_RETRY_DELAY_INVALID");

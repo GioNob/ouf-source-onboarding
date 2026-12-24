@@ -7,6 +7,11 @@ import java.nio.charset.*;
 import org.apache.commons.csv.*;
 
 final class CsvFormatAdapter implements ManagedFileFormatAdapter {
+  private final CsvLimits limits;
+
+  CsvFormatAdapter() { this(CsvLimits.DEFAULT); }
+  CsvFormatAdapter(CsvLimits limits) { this.limits=limits; }
+
   static String decode(byte[] bytes) {
     String text;
     try {
@@ -44,7 +49,7 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
       List<Map<String,String>> sample=new ArrayList<>(5);int rows=0,maxCellChars=0;
       for(CSVRecord record:parser) {
         if(v2 && RowCsv.empty(record,headers.size(),text))continue;
-        if(rows>=MAX_ROWS)throw new IllegalArgumentException("row limit exceeded");
+        if(rows>=limits.maxRows()){rows++;continue;} // Only counted, to tell how many they are.
         if(tally!=null)tally.attempt(()->tally.accept(record));
         if(!v2 && !record.isConsistent())
           throw new IllegalArgumentException(record.size()>headers.size()
@@ -57,13 +62,14 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
           if(value.isEmpty())nullable[c]=true;
           else {
             distinct.get(c).add(value);
-            types[c]=merge(types[c],infer(value));
+            if(!"STRING".equals(types[c]))types[c]=merge(types[c],infer(value));
           }
           if(example!=null)example.put(headers.get(c),redact(headers.get(c),raw));
         }
         if(example!=null)sample.add(example);
         rows++;
       }
+      limits.check(rows,0);
       List<ColumnProfile> columns=new ArrayList<>(headers.size());List<String> keys=new ArrayList<>();
       Map<String,List<String>> values=new LinkedHashMap<>();
       for(int c=0;c<headers.size();c++) {
@@ -77,6 +83,22 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
           Map.of(FLAT_PROFILE,values));
     } catch(IOException e) {throw new IllegalArgumentException("invalid CSV",e);}
   }
+
+  /** Refuses a file with too many rows when it arrives. Rows are never more than line ends: only then they are counted. */
+  void admit(byte[] bytes) {
+    int ends=0;
+    for(int i=0;i<bytes.length;i++)if(bytes[i]=='\n'||bytes[i]=='\r'&&(i+1==bytes.length||bytes[i+1]!='\n'))ends++;
+    if(ends<=limits.maxRows())return;
+    long rows=0;
+    try {
+      String text=decode(bytes);
+      try(var parser=CSVParser.parse(text,format(String.valueOf(delimiter(text,true)),'"'))) {
+        for(var row:parser)if(!RowCsv.empty(row,parser.getHeaderNames().size(),text))rows++;
+      }
+    } catch(IOException|UncheckedIOException|IllegalArgumentException malformed) {return;} // The profile tells why.
+    limits.check(rows,0);
+  }
+
   static boolean overflow(CSVRecord row,int width) {
     for(int i=width;i<row.size();i++) if(!CellWhitespace.trim(row.get(i)).isEmpty()) return true;
     return false;
@@ -84,7 +106,7 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
 
   // Count only outside quoted fields of the first logical record. An escaped
   // quote toggles twice, so it leaves the quoted state unchanged.
-  private static char delimiter(String text,boolean v2) {
+  private char delimiter(String text,boolean v2) {
     int comma=0,semicolon=0;
     boolean quoted=false;
     for(int i=0;i<text.length();i++) {
@@ -106,12 +128,14 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
     return preferred;
   }
 
-  private static boolean consistent(String text,char delimiter,boolean v2) {
+  private boolean consistent(String text,char delimiter,boolean v2) {
     try(var parser=CSVParser.parse(text,format(String.valueOf(delimiter),'"'))) {
       int count=0;
       for(var row:parser) {
         if(v2 && RowCsv.empty(row,parser.getHeaderNames().size(),text))continue;
-        if(++count>MAX_ROWS || !v2 && !row.isConsistent())return false;
+        // Enough to choose it: the profile then tells that the file has too many rows.
+        if(++count>limits.maxRows())return true;
+        if(!v2 && !row.isConsistent())return false;
       }
       return true;
     } catch(IOException|UncheckedIOException|IllegalArgumentException malformed) {return false;}

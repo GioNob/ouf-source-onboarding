@@ -163,7 +163,7 @@ final class PublishedLinks {
     cursor(next);
     check(data.size()==7 && saved.publicationRef().equals(data.path("publicationRef").textValue())
         && generation.isTextual() && !generation.asText().isBlank() && restricted.isBoolean()
-        && count.isIntegralNumber() && count.canConvertToInt() && count.intValue()<=10000
+        && count.isIntegralNumber() && count.canConvertToInt() && count.intValue()>=0
         && items.isArray() && items.size()<=50 && count.intValue()>=items.size()
         && (!continuation || items.size()==1 && next.isNull()));
     var out=json.createObjectNode().put("identity",identity(saved.publicationRef(),generation,count,restricted));

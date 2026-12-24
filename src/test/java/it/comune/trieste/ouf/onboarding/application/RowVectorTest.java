@@ -98,7 +98,7 @@ class RowVectorTest {
     }
   }
 
-  @Test void csvLimitAndEmptyCellsBeforeExclusions() throws Exception {
+  @Test void emptyCellsBeforeExclusionsWhateverTheConfiguredRows() throws Exception {
     for (int rows:List.of(10000,10001)) {
       var basis=model("liste");
       var bytes=("sigla;lista;voce\n"+"M01;;X\n".repeat(rows)).getBytes(StandardCharsets.UTF_8);
@@ -110,14 +110,11 @@ class RowVectorTest {
         if (!field.equals("lista")) counts.put(field.equals("sigla")?"M01":"X",rows);
         stats.put("nullCount",counts.isEmpty()?rows:0).put("distinctCount",counts.size()).put("frequenciesHash",hash(counts));
       }
-      if (rows>10000) assertThatThrownBy(()->RowCsv.freeze(basis,bytes)).hasMessage("CSV_COUNTS");
-      else {
-        var frozen=RowCsv.freeze(basis,bytes);
-        var digest=hash(JSON.createObjectNode().put("sigla","M01").putNull("lista").put("voce","X"));
-        assertThat(frozen.asset().path("rowHashes").size()).isEqualTo(rows);
-        assertThat(frozen.asset().at("/rowHashes/9999").asText()).isEqualTo(digest);
-        assertThat(frozen.columns().at("/lista/0").isNull()).isTrue();
-      }
+      var frozen=RowCsv.freeze(basis,bytes);
+      var digest=hash(JSON.createObjectNode().put("sigla","M01").putNull("lista").put("voce","X"));
+      assertThat(frozen.asset().path("rowHashes").size()).isEqualTo(rows);
+      assertThat(frozen.asset().path("rowHashes").get(rows-1).asText()).isEqualTo(digest);
+      assertThat(frozen.columns().at("/lista/0").isNull()).isTrue();
     }
   }
 

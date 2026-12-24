@@ -95,7 +95,7 @@ final class RowCsvCompiler {
         .put("sourceSchemaVersion",src.required("schemaVersion").asText())
         .put("semanticPublicationSetRef",a.manifest.required("publicationSetId").asText())
         .put("observationPolicy","ACQUISITION_TIME").put("authorityPolicyRef",a.policy)
-        .put("expectedSize",file.size()).put("maxRows",10000).put("maxColumns",ManagedFileLimits.MAX_COLUMNS)
+        .put("expectedSize",file.size()).put("maxRows",Math.max(CsvLimits.DEFAULT.maxRows(),asset.get("rowHashes").size())).put("maxColumns",ManagedFileLimits.MAX_COLUMNS)
         .put("maxCellChars",1000000).putArray("mappingRefs").add(mappingId);
     var udp=runtime.putObject("udp");
     var materialization=udp.putObject("materialization").put("policyRef",a.policy).put("checkpointInterval",100);
@@ -176,9 +176,13 @@ final class RowCsvCompiler {
   // Publication times and UUIDs have fixed width. Ingestion echoes P14 (whole
   // seconds), UDP may use the full six fractional digits allowed on the wire.
   static void measure(ObjectNode check) {
-    require(canonical(check).getBytes(StandardCharsets.UTF_8).length<=MAX_BYTES,"CSV_CHECK_SIZE");
-    var archive=check.deepCopy();
-    var proofs=((ObjectNode)archive.required("evidence")).putArray("attestations");
+    long limit=fileBytes(check.at("/asset/rowHashes").size());
+    require(size(check)<=limit,"CSV_CHECK_SIZE");
+    // Only the evidence changes: the rows are not copied.
+    ObjectNode archive=JSON.createObjectNode().setAll(check);
+    var evidence=check.required("evidence").<ObjectNode>deepCopy();
+    archive.set("evidence",evidence);
+    var proofs=evidence.putArray("attestations");
     var id=new UUID(0,0);
     for(String name:List.of("INGESTION_RUNTIME","UDP")) {
       boolean udp="UDP".equals(name);
@@ -190,7 +194,7 @@ final class RowCsvCompiler {
         proof.set(k,check.required("mapping").required(k));
     }
     var install=RowLotCommands.install(id,archive,check.required("asset"));
-    require(canonical(install).getBytes(StandardCharsets.UTF_8).length<=MAX_BYTES,"CSV_INSTALL_SIZE");
+    require(size(install)<=limit,"CSV_INSTALL_SIZE");
   }
 
   private static void project(ArrayNode out,String node,int step,String type,String iri,String strategy) {

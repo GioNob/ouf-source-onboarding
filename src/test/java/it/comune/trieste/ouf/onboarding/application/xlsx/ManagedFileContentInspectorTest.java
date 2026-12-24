@@ -82,7 +82,7 @@ class ManagedFileContentInspectorTest {
 
   @ParameterizedTest @CsvSource({"media-types,application/pdf","xlsx.max-uncompressed-bytes,268435457",
       "xlsx.max-entry-bytes,0","xlsx.max-entries,10001","xlsx.min-inflate-ratio,NaN","xlsx.max-sheets,65",
-      "xlsx.max-rows,10001","xlsx.max-columns,1025","csv.max-bytes,10485761","gpkg.max-bytes,-1"})
+      "xlsx.max-rows,10001","xlsx.max-columns,1025","csv.max-bytes,104857601","gpkg.max-bytes,-1"})
   void rejectsInvalidInstallationPolicy(String key, String value) {
     assertThatThrownBy(() -> new ManagedFileContentInspector(new MockEnvironment().withProperty(PREFIX+key,value)))
         .isInstanceOf(IllegalArgumentException.class);

@@ -48,7 +48,7 @@ final class RowCsvTally {
   }
 
   void header(List<String> names,String separator) {
-    require(size<=10485760 && Set.of(",",";").contains(separator),"CSV_DIALECT");
+    require(size<=CsvLimits.BYTES && Set.of(",",";").contains(separator),"CSV_DIALECT");
     require(names.size()<=512 || names.size()>ManagedFileLimits.MAX_COLUMNS,"CSV_READER_LIMIT");
     RowCsv.header(names);
     header=List.copyOf(names);
@@ -58,7 +58,7 @@ final class RowCsvTally {
   }
 
   void accept(CSVRecord row) {
-    require(++rows<=10000 && (long)rows*header.size()<=2_000_000,"CSV_COUNTS");
+    require(CsvLimits.readable(++rows,header.size()),"CSV_COUNTS");
     for (int i=0;i<header.size();i++) {
       var value=row.get(i);
       readers.get(i).accept(value);
@@ -96,20 +96,17 @@ final class RowCsvTally {
   }
 
   // Exact historical frequencies require the original lexemes. Bound the scratch
-  // space by the byte and cell ceilings instead of retaining a JSON entry per
+  // space by the bytes and cells of the file instead of retaining a JSON entry per
   // distinct cell across the entire table. Only one column is expanded at a time.
   private static final class FrequencyBuffer {
     private final byte[] data;
-    private final int[] ends;
+    private int[] ends=new int[1024];
     private final int width;
     private int cells;
 
     FrequencyBuffer(int bytes,int width) {
       this.width=width;
       data=new byte[bytes];
-      // Each cell consumes at least one separator, terminator or byte of input
-      // (the header accounts for the last record without a line terminator).
-      ends=new int[1+Math.min(bytes,Math.min(2_000_000,10000*width))];
     }
 
     void add(String value) {
@@ -119,7 +116,8 @@ final class RowCsvTally {
         System.arraycopy(raw,0,data,pos,raw.length);
         pos+=raw.length;
       }
-      ends[++cells]=pos;
+      if (++cells==ends.length) ends=Arrays.copyOf(ends,ends.length*2);
+      ends[cells]=pos;
     }
 
     ObjectNode frequencies(int ordinal) {

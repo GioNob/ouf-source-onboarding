@@ -42,6 +42,7 @@ form.addEventListener('submit', async event => {
     return;
   }
   const button = document.getElementById('send');
+  let refused = false;
   button.disabled = true;
   result.hidden = true;
   status.textContent = 'Caricamento in corso…';
@@ -58,6 +59,15 @@ form.addEventListener('submit', async event => {
       method: 'POST', credentials: 'same-origin', cache: 'no-store',
       headers: { 'Content-Type': format.mediaType, 'X-File-Name': encodeURIComponent(file.name), 'X-Content-SHA256': hash, [csrfHeader]: csrfToken }, body: file,
     });
+    if (response.status === 422) {
+      const problem = await response.json().catch(() => null);
+      if (problem?.limit === 'csv.counts' && typeof problem.detail === 'string') {
+        status.textContent = problem.detail + (handoff ? ' Per riprovare, avvia un nuovo caricamento dalla chat.' : '');
+        await reportRejection('SIZE_INVALID');
+        refused = !!handoff;
+        return;
+      }
+    }
     if (!response.ok) throw new Error('HTTP_' + response.status);
     const uploaded = await response.json();
     const assetId = uploaded.assetId;
@@ -69,6 +79,6 @@ form.addEventListener('submit', async event => {
   } catch (error) {
     status.textContent = handoff ? 'Non ho potuto confermare il caricamento. Controlla lo stato nella chat.' : 'Caricamento non riuscito: ' + (error.message ?? 'ERRORE');
   } finally {
-    button.disabled = false;
+    button.disabled = refused;
   }
 });

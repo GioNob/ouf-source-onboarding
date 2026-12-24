@@ -94,7 +94,7 @@ class CodelistMixedTest {
     setField(practice,"readerProofs",true);
     setField(practice,"mcp","mcp");
     setField(practice,"verifier","semantic");
-    for (String key:List.of("maxBytes","maxRows","maxCells","pageRows","pageBytes")) setField(practice,key,1);
+    for (String key:List.of("pageRows","pageBytes")) setField(practice,key,1);
     for (String key:List.of("schema","policy","environment")) setField(practice,key,"test");
     for (String key:List.of("ingestion","udp")) setField(practice,key,RowV2.CONTRACTS);
     setField(practice,"since","2026-03-01T00:00:00Z");

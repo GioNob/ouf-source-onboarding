@@ -241,7 +241,7 @@ public final class ManagedFileExecutionProposal {
         && assetId.equals(object(extraction,"selection").get("assetId"))
         && profileId.equals(object(extraction,"selection").get("fileProfileId")));
     require(text(bundle,"schemaRef").equals("profile://managed-files/"+assetId+"/profiles/"+profileId));
-    return integer(asset.get("size_bytes"),1,10_485_760);
+    return integer(asset.get("size_bytes"),1,ManagedFileContentInspector.CEILING);
   }
   static void bind(Map<String,Object> config,Map<String,Object> semantic,List<SemanticBinding> supplied,String publication,
       Set<String> classes,Set<String> mapped,Set<String> typeRefs,Set<String> compositionTargets,Set<String> valueMapRefs){

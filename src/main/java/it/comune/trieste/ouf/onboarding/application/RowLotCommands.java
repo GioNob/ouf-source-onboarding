@@ -62,14 +62,14 @@ public class RowLotCommands {
     var scope=archive.at("/mapping/scope");
     var command=JSON.createObjectNode().put("eventId",id.toString());
     for (String k:List.of("tenant","sourceId","bundleRef")) command.set(k,scope.required(k));
-    command.set("candidate",archive.deepCopy());
+    command.set("candidate",archive);
     if ("CSV".equals(archive.at("/evidence/model/source/mode").asText())) {
       require(asset.size()==4 && asset.equals(archive.get("asset")) && asset.path("rowGroups").isArray()
-          && asset.get("rowGroups").size()==asset.path("rowHashes").size() && asset.path("rowHashes").isArray() && asset.path("rowHashes").size()<=10000
+          && asset.get("rowGroups").size()==asset.path("rowHashes").size() && asset.path("rowHashes").isArray() && asset.path("rowHashes").size()<=CsvLimits.ROWS
           && archive.at("/evidence/model/source/observed/rowCount").asInt(-1)==asset.path("rowHashes").size()
           && archive.at("/evidence/model/source/observed/fileHash").equals(asset.get("fileHash"))
           && archive.at("/mapping/source/unitProfileRef").equals(asset.get("unitProfileRef")),"CSV_HASH");
-      command.set("asset",asset.deepCopy());
+      command.set("asset",asset);
     } else require(asset.isMissingNode(),"CSV_HASH");
     return command;
   }
@@ -80,7 +80,7 @@ public class RowLotCommands {
 
   static void enqueue(JdbcClient db,ObjectNode body,String operation,String intent,Instant expiry,UUID replaces) {
     String payload=canonical(body);
-    require(payload.getBytes(StandardCharsets.UTF_8).length<=("INSTALL".equals(operation)?MAX_BYTES:65536),"ROW_SIZE");
+    require(payload.getBytes(StandardCharsets.UTF_8).length<=("INSTALL".equals(operation)?fileBytes(body.at("/asset/rowHashes").size()):65536),"ROW_SIZE");
     UUID id=UUID.fromString(body.required("eventId").asText());
     var tenant=body.required("tenant").asText();
     var source=body.required("sourceId").asText();

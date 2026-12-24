@@ -20,7 +20,10 @@ public final class ManagedFileContentInspector {
   public static final String CSV = "text/csv";
   public static final String XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   public static final String GPKG = "application/geopackage+sqlite3";
+  /** For every format but CSV, whose ceiling is in {@link CsvLimits}. */
   public static final int MAX_BYTES = 10 << 20;
+  /** The largest file of any format. */
+  public static final int CEILING = CsvLimits.BYTES;
   private static final String PREFIX = "ouf.onboarding.files.";
   private static final byte[] SQLITE = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
   private static final byte[] OLE = HexFormat.of().parseHex("d0cf11e0a1b11ae1");
@@ -29,13 +32,15 @@ public final class ManagedFileContentInspector {
   private final Map<String,Format> formats;
   private final XlsxArchive.Limits xlsx;
   private final ZoneId zone;
+  private final CsvFormatAdapter csv;
 
   public ManagedFileContentInspector(Environment env) {
+    csv = new CsvFormatAdapter(new CsvLimits(env));
     var enabled = new LinkedHashMap<String,Format>();
     var sizes = new HashMap<String,Integer>();
     EXTENSIONS.forEach((type, ext) -> {
       int size = env.getProperty(PREFIX + ext + ".max-bytes", Integer.class, MAX_BYTES);
-      if (size < 1 || size > MAX_BYTES) throw new IllegalArgumentException(ext + ".max-bytes");
+      if (size < 1 || size > ceiling(type)) throw new IllegalArgumentException(ext + ".max-bytes");
       sizes.put(type, size);
     });
     var configured = Binder.get(env).bind(PREFIX + "media-types", Bindable.listOf(String.class)).orElse(List.of(CSV, XLSX));
@@ -65,6 +70,9 @@ public final class ManagedFileContentInspector {
     ZipSecureFile.setMaxFileCount(xlsx.maxEntries());
   }
 
+  /** The largest size that can ever be configured for this format. */
+  public static int ceiling(String mediaType) { return CSV.equals(mediaType) ? CEILING : MAX_BYTES; }
+
   public Map<String,Format> formats() { return formats; }
   public ZoneId sourceTimeZone() { return zone; }
   public XlsxArchive.Limits xlsxLimits() { return xlsx; }
@@ -92,6 +100,8 @@ public final class ManagedFileContentInspector {
         boolean zip = bytes.length >= 4 && bytes[0] == 'P' && bytes[1] == 'K'
             && (bytes[2] == 3 && bytes[3] == 4 || bytes[2] == 5 && bytes[3] == 6 || bytes[2] == 7 && bytes[3] == 8);
         if (zip || startsWith(bytes, OLE) || startsWith(bytes, SQLITE)) throw XlsxArchive.mismatch();
+        try { csv.admit(bytes); }
+        catch (IllegalArgumentException refused) { throw CsvLimits.failure(refused); }
       }
       case XLSX -> XlsxArchive.verify(bytes, xlsx);
       case GPKG -> {

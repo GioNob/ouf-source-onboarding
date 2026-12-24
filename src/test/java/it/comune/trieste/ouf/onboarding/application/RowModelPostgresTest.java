@@ -132,7 +132,7 @@ class RowModelPostgresTest {
     Map.of("schema","schema","policy","policy","environment","test","since","2026-01-01T00:00:00Z",
         "ingestion",RowV2.CONTRACTS,"udp",RowV2.CONTRACTS,"verifier","verifier","mcp","mcp")
         .forEach((k,v)->org.springframework.test.util.ReflectionTestUtils.setField(csv,k,v));
-    Map.of("maxBytes",10485760,"maxRows",10000,"maxCells",2000000,"pageRows",512,"pageBytes",2097152)
+    Map.of("pageRows",512,"pageBytes",2097152)
         .forEach((k,v)->org.springframework.test.util.ReflectionTestUtils.setField(csv,k,v));
     String digest=org.springframework.test.util.ReflectionTestUtils.invokeMethod(csv,"policyDigest");
     source.put("sourceId",id).withObject("/unitProfileRef").put("profileId",profile.toString());

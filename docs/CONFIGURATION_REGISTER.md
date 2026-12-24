@@ -20,6 +20,9 @@
 
 | Proprietà | Tipo e default | Segreti | Attivazione e ripristino |
 |---|---|---|---|
+| `ouf.onboarding.row-model.csv-max-rows` · `OUF_ONB_ROW_MODEL_CSV_MAX_ROWS` | Intero 1–1000000, `10000`. Righe di dati accettate in un file CSV, dal profilo alla pubblicazione. | Nessuno | Aumentare insieme agli altri moduli. Le pratiche già aperte e la loro `policy_hash` non cambiano. |
+| `ouf.onboarding.files.csv.max-bytes` · `OUF_ONBOARDING_FILES_CSV_MAX_BYTES` | Intero 1–104857600, `10485760`. Unico limite in byte del file CSV: sostituisce `OUF_ONB_ROW_MODEL_CSV_MAX_BYTES`, non più letto. | Nessuno | Aumentare insieme al Gateway. Prima di tornare a una versione precedente a V100 riportarlo a `10485760`. |
+| `ouf.onboarding.row-model.csv-max-cells` · `OUF_ONB_ROW_MODEL_CSV_MAX_CELLS` | Intero 1–20000000, `2000000`. Righe per colonne. | Nessuno | Come le righe. |
 | `ouf.onboarding.row-model.csv-lot-max-elements` · `OUF_ONB_ROW_MODEL_CSV_LOT_MAX_ELEMENTS` | Intero positivo, `10000`. Elementi, cioè consegne, che UDP accetta in un lotto. | Nessuno | Aumentare solo dopo i consumatori, mai oltre il più piccolo dei loro limiti. Riavviare tutte le repliche. Le schede aperte seguono subito il nuovo valore. |
 | `ouf.onboarding.row-model.csv-lot-max-state-bytes` · `OUF_ONB_ROW_MODEL_CSV_LOT_MAX_STATE_BYTES` | Intero positivo in byte, `33554432`. Deve coincidere con `ouf.ingestion.mapping-bundle.max-partition-bytes` di Ingestion. | Nessuno | Come sopra. |
 | `ouf.onboarding.row-model.csv-lot-max-delivery-bytes` · `OUF_ONB_ROW_MODEL_CSV_LOT_MAX_DELIVERY_BYTES` | Intero positivo in byte, `67108864`. Byte delle consegne che UDP accetta in un lotto. | Nessuno | Come sopra. |
@@ -90,7 +93,7 @@ Il controllo del mandato riusa installation, issuer e mcp-workload di Authorizat
 | `ouf.onboarding.row-model.v2-enabled` | `OUF_ONB_ROW_MODEL_V2_ENABLED` | `false` | Abilita il profilo v2 solo insieme al flag principale. |
 | `ouf.onboarding.row-model.csv-partial-min-readable-per-mille` | `OUF_ONB_ROW_MODEL_CSV_PARTIAL_MIN_READABLE_PER_MILLE` | `990` | Intero 900–1000. Quota minima di celle leggibili, in millesimi, perché una colonna CSV di date o interi conservi il suo tipo. Vale per le pratiche aperte da quel momento: ognuna conserva la sua. Fuori intervallo le aperture v3 rispondono `ROW_COMPATIBILITY`. |
 | `ouf.onboarding.row-model.csv-partial-min-values` | `OUF_ONB_ROW_MODEL_CSV_PARTIAL_MIN_VALUES` | `100` | Intero 1–10000. Valori non vuoti necessari perché la quota si applichi. Stesse regole della riga precedente. |
-| `ouf.onboarding.row-model.csv-reading-max-bytes` | `OUF_ONB_ROW_MODEL_CSV_READING_MAX_BYTES` | `67108864` | Byte, da 0. Memoria del processo per le letture già verificate dei file CSV, mai più di un quarto dell’heap. Quando è piena, o con 0, ogni richiesta rilegge il file: più lento, stesso risultato. I valori restano solo in memoria e si chiudono con la verifica. |
+| `ouf.onboarding.row-model.csv-reading-max-bytes` | `OUF_ONB_ROW_MODEL_CSV_READING_MAX_BYTES` | `268435456` | Byte, da 0. Un file di 100.000 righe e 10 MB ne occupa circa 20 MB. Memoria del processo per le letture già verificate dei file CSV, mai più di un quarto dell’heap. Quando è piena, o con 0, ogni richiesta rilegge il file: più lento, stesso risultato. I valori restano solo in memoria e si chiudono con la verifica. |
 | `ouf.onboarding.row-model.csv-reading-idle` | `OUF_ONB_ROW_MODEL_CSV_READING_IDLE` | `PT5M` | Durata ISO positiva. Senza richieste per questo tempo i valori di una verifica si chiudono. |
 | `ouf.onboarding.row-model.csv-reading-max-age` | `OUF_ONB_ROW_MODEL_CSV_READING_MAX_AGE` | `PT30M` | Durata ISO positiva, al massimo un giorno. Oltre questa età ogni risultato si chiude, anche se in uso. |
 | `ouf.onboarding.row-model.ingestion-client` | `OUF_ONB_ROW_MODEL_INGESTION_CLIENT` | vuoto | Client IAM Ingestion. |
@@ -234,7 +237,7 @@ Source Onboarding validates these installation settings at startup. Capture and 
 | Property | Environment | Default | Accepted values or scope |
 |---|---|---|---|
 | `ouf.onboarding.files.media-types` | OUF_ONBOARDING_FILES_MEDIA_TYPES | text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet | Comma-separated supported formats. Add application/geopackage+sqlite3 for GPKG. |
-| `ouf.onboarding.files.csv.max-bytes` | OUF_ONBOARDING_FILES_CSV_MAX_BYTES | 10485760 | 1–10485760 bytes |
+| `ouf.onboarding.files.csv.max-bytes` | OUF_ONBOARDING_FILES_CSV_MAX_BYTES | 10485760 | 1–104857600 bytes, for the whole CSV path (V100) |
 | `ouf.onboarding.files.xlsx.max-bytes` | OUF_ONBOARDING_FILES_XLSX_MAX_BYTES | 10485760 | 1–10485760 bytes |
 | `ouf.onboarding.files.gpkg.max-bytes` | OUF_ONBOARDING_FILES_GPKG_MAX_BYTES | 10485760 | 1–10485760 bytes |
 | `ouf.onboarding.files.xlsx.max-uncompressed-bytes` | OUF_ONBOARDING_FILES_XLSX_MAX_UNCOMPRESSED_BYTES | 104857600 | 1–268435456 bytes across all entries |

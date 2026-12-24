@@ -27,7 +27,7 @@ final class CodelistCsvV2 {
   // Verdicts of Semantic on the values themselves. Any other reason says nothing about the column.
   private static final Set<String> CONCLUSIVE=
       Set.of("INCOMPATIBLE","AMBIGUOUS_SCHEME","INSUFFICIENT_SUPPORT","DIVERGENT_IRIS","LIMIT");
-  private static final int MAX_ROWS=10000, MAX_DISTINCT=8192, MAX_EVIDENCE_BYTES=16*1024*1024;
+  private static final int MAX_DISTINCT=8192, MAX_EVIDENCE_BYTES=16*1024*1024;
 
   static ObjectNode selection(JsonNode args,boolean enabled) {
     require(enabled,"CODELIST_VERSION_UNSUPPORTED");
@@ -186,8 +186,7 @@ final class CodelistCsvV2 {
   }
 
   static ObjectNode collect(ObjectNode context,JsonNode p,JsonNode columns,long rows) {
-    if (rows>MAX_ROWS) throw pending(p,"ROW_LIMIT");
-    require(rows>0,"CODELIST_COVERAGE");
+    require(rows>0 && rows<=CsvLimits.ROWS,"CODELIST_COVERAGE");
     var names=inputs(p);
     for (String name:names) require(columns.path(name).isArray() && columns.get(name).size()==rows,"CODELIST_COVERAGE");
     var evidence=JSON.createObjectNode();
@@ -195,6 +194,7 @@ final class CodelistCsvV2 {
     var observations=evidence.putArray("observations");
     var distinct=new LinkedHashMap<ArrayNode,Integer>();
     int bytes=canonical(evidence).getBytes(StandardCharsets.UTF_8).length;
+    int width=27+Math.max(5,Long.toString(rows).length());
     for (int i=0;i<rows;i++) {
       var input=JSON.createArrayNode();
       for (String name:names) {
@@ -208,8 +208,8 @@ final class CodelistCsvV2 {
       }
       if (distinct.merge(input,1,Math::addExact)==1) {
         if (distinct.size()>MAX_DISTINCT) throw pending(p,"DISTINCT_LIMIT");
-        // Upper bound including the wrapper, frequency (at most five digits) and separator.
-        bytes+=canonical(input).getBytes(StandardCharsets.UTF_8).length+32;
+        // Upper bound including the wrapper, frequency and separator.
+        bytes+=canonical(input).getBytes(StandardCharsets.UTF_8).length+width;
         if (bytes>MAX_EVIDENCE_BYTES) throw pending(p,"EVIDENCE_LIMIT");
       }
     }

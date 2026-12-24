@@ -171,7 +171,7 @@ public class ManagedFileMcpApi {
       for(String key:new String[]{"jobId","status","resultRef","errorCode"})safe.put(key,job.get(key));
       if(job.get("errorCode")!=null) {
         String detail=String.valueOf(job.get("last_error"));
-        if(!codelist && it.comune.trieste.ouf.onboarding.application.ManagedProfileFailurePolicy.csvDiagnostic(detail))
+        if(it.comune.trieste.ouf.onboarding.application.ManagedProfileFailurePolicy.csvDiagnostic(detail)) // The chat view keeps the limits only.
           safe.put("message",detail);
         if("ONB_FILE_LIMIT_EXCEEDED".equals(job.get("errorCode")) && detail.matches("ONB_FILE_LIMIT_EXCEEDED:gpkg\\.[a-z-]+")) {
           safe.put("diagnosticCategory","PROFILE_LIMIT_EXCEEDED");
@@ -242,6 +242,7 @@ public class ManagedFileMcpApi {
   /** Fixed categories over retained owner evidence; never release exception text or guess unknowns. */
   static String profileFailureCategory(Object retained) {
     if(!(retained instanceof String detail)||detail.length()>512)return "UNCLASSIFIED";
+    if(it.comune.trieste.ouf.onboarding.application.CsvLimits.refused(detail)) return "PROFILE_LIMIT_EXCEEDED";
     return switch(detail) {
       case "CSV must be valid UTF-8 text","CSV must be UTF-8 text" -> "CSV_ENCODING_INVALID";
       case "headers must be non-empty and unique" -> "CSV_HEADERS_INVALID";

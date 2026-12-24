@@ -25,7 +25,7 @@ final class RowCsv {
         int rows=0;
         for (var row:parser) {
           if (empty(row,header.size(),text)) continue;
-          require(++rows<=10000 && (long)rows*header.size()<=2_000_000,"CSV_COUNTS");
+          require(CsvLimits.readable(++rows,header.size()),"CSV_COUNTS");
           for (var field:header) {
             var value=row.get(field);
             if (!value.isEmpty()) {
@@ -69,7 +69,7 @@ final class RowCsv {
   }
 
   private static void dialect(String delimiter,byte[] bytes) {
-    require(bytes.length<=10485760 && Set.of(",",";").contains(delimiter),"CSV_DIALECT");
+    require(bytes.length<=CsvLimits.BYTES && Set.of(",",";").contains(delimiter),"CSV_DIALECT");
   }
 
   static void header(List<String> header) {
@@ -141,7 +141,8 @@ final class RowCsv {
     var leaves=RowModel.index(basis.at("/plan/leaves"),"field");
     var groups=RowModel.index(basis.at("/plan/groups"),"id");
     int count=basis.at("/source/observed/rowCount").intValue();
-    var assigned=new HashMap<JsonNode,List<Integer>>();
+    var assigned=new IdentityHashMap<JsonNode,List<Integer>>();
+    var conditions=new IdentityHashMap<JsonNode,Set<String>>();
     JsonNode fallback=null;
     for (var group:groups.values()) {
       require(!group.path("reason").asText().isBlank(),"GROUP_REASON");
@@ -149,6 +150,7 @@ final class RowCsv {
         require(fallback==null,"DUPLICATE_DEFAULT");
         fallback=group;
       }
+      for (var condition:group.path("when")) conditions.put(condition,RowModel.strings(condition.get("in")));
     }
     for (int i=0;i<count;i++) {
       JsonNode match=null;
@@ -157,7 +159,7 @@ final class RowCsv {
         boolean matches=true;
         for (var condition:group.get("when")) {
           var value=columns.required(condition.get("field").asText()).required(i);
-          if (!value.isTextual() || !RowModel.strings(condition.get("in")).contains(value.textValue())) matches=false;
+          if (!value.isTextual() || !conditions.get(condition).contains(value.textValue())) matches=false;
         }
         if (matches) {
           require(match==null,"GROUP_OVERLAP");
@@ -228,8 +230,8 @@ final class RowCsv {
     var projection=src.required("projection");
     var observed=src.required("observed");
     var stats=observed.required("columns");
-    require("UTF-8".equals(projection.path("encoding").asText()) && bytes.length<=10485760,"CSV_DIALECT");
-    var counts=new LinkedHashMap<String,ObjectNode>();
+    require("UTF-8".equals(projection.path("encoding").asText()) && bytes.length<=CsvLimits.BYTES,"CSV_DIALECT");
+    var cells=new LinkedHashMap<String,ArrayNode>();
     var columns=JSON.createObjectNode();
     var asset=JSON.createObjectNode();
     asset.set("unitProfileRef",src.required("unitProfileRef"));
@@ -241,10 +243,10 @@ final class RowCsv {
     for (var leaf:basis.at("/plan/leaves")) {
       if (!controlled) RowV2.access(leaf);
       var field=leaf.required("field").asText();
-      require(counts.put(field,JSON.createObjectNode())==null,"CSV_HEADER");
+      require(cells.put(field,JSON.createArrayNode())==null,"CSV_HEADER");
       var reader=RowCsvReaderProofs.Reader.named(leaf.path("reader").asText());
       if (reader!=null && reader.dates()) dateFields.add(field);
-      if ("INCLUDE".equals(leaf.path("action").asText())) columns.putArray(field);
+      if ("INCLUDE".equals(leaf.path("action").asText())) columns.set(field,cells.get(field));
     }
     try {
       var sha=java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
@@ -252,39 +254,38 @@ final class RowCsv {
       var text=CsvFormatAdapter.decode(bytes);
       var format=format(projection);
       try (var parser=format.parse(new StringReader(text))) {
-        require(!columns.isEmpty() && parser.getHeaderNames().size()==counts.size()
+        require(!columns.isEmpty() && parser.getHeaderNames().size()==cells.size()
             && JSON.valueToTree(parser.getHeaderNames()).equals(projection.required("header"))
-            && counts.keySet().equals(new HashSet<>(parser.getHeaderNames())),"CSV_HEADER");
+            && cells.keySet().equals(new HashSet<>(parser.getHeaderNames())),"CSV_HEADER");
         var readers=new LinkedHashMap<String,RowCsvReaderProofs.Column>();
         var contract=verifyReaders?RowCsvReaderProofs.contract(RowCsvReaderBinding.contract(basis)):null;
         if (verifyReaders) {
-          require(counts.size()<=512,"CSV_READER_LIMIT");
+          require(cells.size()<=512,"CSV_READER_LIMIT");
           for (var field:parser.getHeaderNames()) readers.put(field,new RowCsvReaderProofs.Column(contract));
         }
         int rows=0;
+        long expectedRows=observed.required("rowCount").asLong();
         for (var row:parser) {
-          if (empty(row,counts.size(),text)) continue;
-          require(++rows<=10000 && rows<=observed.required("rowCount").asLong()
-              && (long)rows*counts.size()<=2_000_000,"CSV_COUNTS");
+          if (empty(row,cells.size(),text)) continue;
+          require(++rows<=expectedRows && CsvLimits.readable(rows,cells.size()),"CSV_COUNTS");
           var included=JSON.createObjectNode();
-          for (var field:counts.keySet()) {
-            var value=row.get(field);
-            if (verifyReaders) readers.get(field).accept(value);
-            if (!value.isEmpty()) {
-              var freq=counts.get(field);
-              freq.put(value,freq.path(value).asInt()+1);
-            }
-            if (columns.has(field)) {
-              included.put(field,value.isEmpty()?null:value);
-              ((ArrayNode)columns.get(field)).add(included.get(field));
-            }
+          for (var column:cells.entrySet()) {
+            var value=row.get(column.getKey());
+            if (verifyReaders) readers.get(column.getKey()).accept(value);
+            JsonNode cell=value.isEmpty()?NullNode.instance:TextNode.valueOf(value);
+            column.getValue().add(cell);
+            if (columns.has(column.getKey())) included.set(column.getKey(),cell);
           }
           hashes.add(hash(included));
         }
-        require(rows==observed.required("rowCount").asLong(),"CSV_COUNTS");
+        require(rows==expectedRows,"CSV_COUNTS");
         if (verifyReaders) RowDraft.readers(basis,RowCsvReaderProofs.build((ObjectNode)src,contract,rule,List.copyOf(readers.values())));
-        for (var field:counts.keySet()) {
-          var freq=counts.get(field);
+        // One column at a time: the frequencies of the whole table would weigh more than its cells.
+        for (var column:cells.entrySet()) {
+          var field=column.getKey();
+          var freq=JSON.createObjectNode();
+          for (var cell:column.getValue()) if (!cell.isNull())
+            freq.put(cell.textValue(),freq.path(cell.textValue()).asInt()+1);
           if (warnings!=null) {
             var reason=RowCsvAccess.warning(field,freq.fieldNames(),dateFields.contains(field));
             if (reason!=null) warnings.put(field,reason);

@@ -84,6 +84,7 @@ final class CodelistChatProjection {
         for (var item:list) if (item instanceof Map<?,?> row) rows.add(preview(row));
         out.put(k,rows);
       }
+      else if ("message".equals(k) && value instanceof String text && CsvLimits.refused(text)) out.put(k,text);
       else if (STRUCTURE.contains(k) && (value==null || value instanceof String || value instanceof UUID
           || value instanceof Boolean || value instanceof Number)) out.put(k,value);
     });
