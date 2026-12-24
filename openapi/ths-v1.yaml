@@ -202,12 +202,16 @@ paths:
                 comparisonFingerprint: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
                 termReviewFingerprint: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
                 consentExpiresAt: {type: [string, 'null'], format: date-time}
-                openLinksV1:
-                  const: true
-                  description: Solo nella conferma CSV con links-choice attivo. Omettere il campo se la casella non è selezionata.
+                shownLinkOrdinals:
+                  type: array
+                  maxItems: 1024
+                  uniqueItems: true
+                  items: {type: integer, minimum: 0, maximum: 1023}
+                  description: Solo nella conferma CSV con links-choice attivo. Posizioni crescenti delle colonne collegate che la scheda ha mostrato insieme alla riga.
       responses:
         '200': {description: Approval recorded}
         '409': {description: Comparison or schema changed and requires a new decision}
+        '412': {description: La scheda non è più attuale. Con linksChanged true i collegamenti mostrati differiscono da quelli pubblicabili e la scheda va riletta.}
   /api/trusted-human/v1/approval-challenges/{challengeId}/review/changes:
     post:
       operationId: requestManagedOnboardingChanges

@@ -460,6 +460,9 @@ if (process.env.CSV_PERSISTED_RESPONSES) test('PostgreSQL responses update the r
   assert.equal(ui.fields.approve.disabled,false);
   assert.deepEqual(posts(ui).map(p=>JSON.parse(p.options.body).expectedVersion),
     [data.initial.lockVersion,data.saved.version,data.same.lockVersion]);
+  choose(ui,'public-1');
+  assert.equal(ui.nodes.findLast(n=>n.id==='csv-links').textContent,
+    'Nessuna colonna che descrive la riga è pubblica. titolo resta fuori finché sigla è riservata.');
 });
 if (process.env.CSV_CONTROLLER_RESPONSES) test('Java controller replies drive meaning actions without remapping fields',async()=>{
   const replies=JSON.parse(process.env.CSV_CONTROLLER_RESPONSES);
@@ -1046,57 +1049,173 @@ test('a practice of the first contract keeps its summary',async()=>{
   assert.ok(!text.includes(question));
 });
 
-for (const chosen of [false,true]) test('CSV links are opt-in only at final confirmation '+chosen,async()=>{
-  const data=reviewData(firstId,true);
-  data.card.linksChoice=[{fields:['titolo'],missing:[],local:false}];
-  const ui=await page(path=>path.endsWith('/confirm')?response(200,{state:'APPROVED'}):response(200,data));
-  const links=ui.nodes.filter(n=>n.id==='csv-links');
-  assert.equal(links.length,1);
-  assert.equal(links[0].checked,false);
-  assert.ok(links[0]['aria-describedby']);
-  const notice=ui.fields.zeroPublic;
-  assert.match(notice.textContent,/titolo/);
-  links[0].checked=chosen;
+// The page and the owner read the same cases (RowCsvAccessTest).
+test('the page follows the rules of the owner on what is read with the row',()=>{
+  const script=view('workflow-review');
+  const source=script.slice(script.indexOf('function csvReview'),script.indexOf('function reviewCard'));
+  const run=(plan,opened)=>JSON.parse(JSON.stringify(require('node:vm').runInNewContext(source+
+    ';linkChoices(plan.groups,plan.nodes,plan.leaves.filter(l=>l.action==="INCLUDE").map(l=>linkLeaf(l,l.dataAccessLabel==="OPEN")))',{plan})));
+  const sorted=choices=>choices.map(c=>({...c,fields:[...c.fields].sort(),missing:[...c.missing].sort()}));
+  for (const {name,plan,choices} of JSON.parse(fs.readFileSync('src/test/resources/csv-links-choices.json','utf8')))
+    assert.deepEqual(sorted(run(plan)),sorted(choices),name);
+});
 
+// A row with a period described by two columns. The names are only those of the file.
+function linkedData(open,choices,id=firstId) {
+  const data=reviewData(id), {card}=data, {plan,source}=card.rowModel;
+  const header=['codice','titolo','data di inizio','data di fine'], sample=plan.leaves[0];
+  source.projection.header=header;
+  plan.groups[0].key=['codice'];
+  plan.nodes=[{id:'period',parent:'record',path:[{propertyIri:'urn:link',classIri:plan.roots.record,direction:'FORWARD',key:[]}]}];
+  plan.leaves=header.map((field,i)=>({...structuredClone(sample),field,dataAccessLabel:open.includes(field)?'OPEN':'RESTRICTED',
+    target:{node:i<2?'record':'period',propertyIri:'urn:property:'+i,role:i?'PROPERTY':'IDENTITY',direction:'FORWARD'}}));
+  card.linksChoice=choices;
+  return data;
+}
+const start='data di inizio', end='data di fine';
+const readTogether=ui=>ui.nodes.filter(n=>n.id==='csv-links' && n.parent.parent.isConnected);
+const sentence=ui=>{
+  const [shown,...others]=readTogether(ui);
+  assert.ok(shown && !others.length);
+  assert.equal(shown['aria-live'],'polite');
+  assert.notEqual(shown.tag,'input');
+  return shown.textContent;
+};
+const setOpen=(ui,ordinal,value)=>{
+  const box=ui.nodes.findLast(n=>n.id==='csv-open-'+ordinal);
+  box.checked=value;
+  box.onchange();
+};
+test('CSV links follow the public columns, without a choice of their own',async()=>{
+  const data=linkedData(['codice','titolo',start,end],[{fields:[start,end],missing:[],local:false}]);
+  const ui=await page(path=>path.endsWith('/confirm')?response(200,{state:'APPROVED'}):response(200,data));
+  assert.equal(sentence(ui),'Chi legge vedrà insieme: codice, titolo, data di inizio, data di fine.');
+  assert.ok(!ui.nodes.some(n=>n.tag==='input' && /collegament/i.test(n['aria-label'])),'no box about the links');
+  assert.ok(!ui.nodes.some(n=>/scegliere se rendere pubblici|seleziona «Rendi pubblici/.test(n.textContent)));
+  assert.ok(ui.fields.zeroPublic.hidden);
   await ui.fields.approve.onclick();
-  const post=ui.calls.find(c=>c.options.method==='POST');
-  assert.deepEqual(JSON.parse(post.options.body),{configurationHash:firstId,expectedVersion:4,consentExpiresAt:null,
-    ...(chosen?{openLinksV1:true}:{})});
+  assert.deepEqual(JSON.parse(posts(ui)[0].options.body),{configurationHash:firstId,expectedVersion:4,consentExpiresAt:null,
+    shownLinkOrdinals:[2,3]});
 });
-test('CSV local key needs a public row property',async()=>{
-  const data=reviewData(firstId,true);
-  data.card.linksChoice=[{fields:['titolo'],missing:[],local:true}];
+test('CSV links say at once what stays out and why',async()=>{
+  const data=linkedData(['codice','titolo',start],[{fields:[start,end],missing:[end],local:false}]);
+  const ui=await page(path=>path.endsWith('/confirm')?response(200,{state:'APPROVED'}):response(200,data));
+  const partial='Chi legge vedrà insieme: codice, titolo. data di inizio resta fuori finché data di fine è riservata.';
+  assert.equal(sentence(ui),partial);
+  setOpen(ui,3,true);
+  assert.equal(posts(ui).length,0);
+  assert.equal(sentence(ui),'Chi legge vedrà insieme: codice, titolo, data di inizio, data di fine.');
+  setOpen(ui,0,false);
+  assert.equal(sentence(ui),'Chi legge vedrà: titolo. data di inizio, data di fine restano fuori finché codice è riservata.');
+  setOpen(ui,1,false);
+  assert.equal(sentence(ui),'Nessuna colonna che descrive la riga è pubblica. data di inizio, data di fine restano fuori finché codice è riservata.');
+  setOpen(ui,3,false);
+  setOpen(ui,2,false);
+  assert.equal(sentence(ui),'Nessuna colonna è pubblica.');
+  const same=await page(path=>path.endsWith('/confirm')?response(200,{state:'APPROVED'}):response(200,data));
+  await same.fields.approve.onclick();
+  assert.deepEqual(JSON.parse(posts(same)[0].options.body).shownLinkOrdinals,[]);
+});
+test('CSV local key asks for a public column that describes the row',async()=>{
+  const data=linkedData([start,end],[{fields:[start,end],missing:[],local:true}]);
+  Object.assign(data.card,{localKeyEnabled:true});
+  data.card.rowModel.plan.leaves[0].target={node:'record',role:'LOCAL_KEY'};
   const ui=await page(()=>response(200,data));
-  assert.equal(ui.nodes.find(n=>n.id==='csv-links').disabled,true);
-  assert.ok(ui.nodes.some(n=>n.textContent==='Per collegare titolo rendi pubblica almeno una colonna che descrive la riga, come il nome.'));
-  data.card.linksChoice[0].local=false;
-  const ready=await page(()=>response(200,data));
-  assert.equal(ready.nodes.find(n=>n.id==='csv-links').disabled,false);
+  assert.equal(sentence(ui),'data di inizio, data di fine restano fuori finché nessuna colonna che descrive la riga è pubblica.');
+  setOpen(ui,1,true);
+  assert.equal(sentence(ui),'Chi legge vedrà insieme: titolo, data di inizio, data di fine.');
 });
-test('CSV links explain missing properties and reset on edit',async()=>{
-  const data=reviewData(firstId,true);
-  data.card.linksChoice=[{fields:['titolo'],missing:['sigla'],local:false}];
+test('CSV public columns that can never reach the row are named',async()=>{
+  const data=linkedData(['titolo',start,end],[]);
+  data.card.localKeyEnabled=true;
+  data.card.rowModel.plan.leaves[0].target={node:'record',role:'LOCAL_KEY'};
+  data.card.rowModel.plan.nodes[0].path[0].key=['codice'];
   const ui=await page(()=>response(200,data));
-  const box=ui.nodes.find(n=>n.id==='csv-links');
-  assert.equal(box.disabled,true);
-  assert.ok(ui.nodes.some(n=>/pubblic.*sigla/i.test(n.textContent)));
-  data.card.linksChoice[0].missing=[];
-  const edited=await page(()=>response(200,data));
-  const choice=edited.nodes.find(n=>n.id==='csv-links');
-  choice.checked=true;
-  edited.box().checked=false;
-  edited.box().onchange();
-  assert.equal(choice.checked,false);
+  assert.equal(sentence(ui),'Chi legge vedrà: titolo. data di inizio, data di fine restano fuori: non si possono collegare alla riga.');
 });
-test('CSV invalid link confirmation clears the choice and explains how to continue',async()=>{
-  const data=reviewData(firstId,true);
-  data.card.linksChoice=[{fields:['titolo'],missing:[],local:false}];
-  const ui=await page(path=>path.endsWith('/confirm')?response(422,{code:'CSV_LINKS_INVALID'}):response(200,data));
-  const box=ui.nodes.find(n=>n.id==='csv-links');
-  box.checked=true;
+test('CSV card without the links switch keeps its text and sends nothing about them',async()=>{
+  const data=linkedData(['codice','titolo',start,end]);
+  delete data.card.linksChoice;
+  const ui=await page(path=>path.endsWith('/confirm')?response(200,{state:'APPROVED'}):response(200,data));
+  assert.equal(readTogether(ui).length,0);
+  assert.ok(ui.nodes.some(n=>/^Il file originale e i collegamenti restano riservati/.test(n.textContent)));
   await ui.fields.approve.onclick();
-  assert.equal(box.checked,false);
-  assert.match(ui.fields.status.textContent,/collegamenti.*aggiorna/i);
+  assert.deepEqual(JSON.parse(posts(ui)[0].options.body),{configurationHash:firstId,expectedVersion:4,consentExpiresAt:null});
+});
+test('CSV approval of links that differ from the page reads the card again and keeps the choices',async()=>{
+  const before=linkedData(['codice','titolo',start,end],[{fields:[start,end],missing:[],local:false}]);
+  const after=linkedData(['codice','titolo',start,end],[{fields:[start,end],missing:['codice'],local:false}]);
+  let refused=false;
+  const ui=await page(path=>{
+    if (path.endsWith('/confirm') && !refused) { refused=true; return response(412,{code:'THS_REVIEW_STALE_CARD',linksChanged:true}); }
+    return path.endsWith('/confirm')?response(200,{state:'APPROVED'}):response(200,refused?after:before);
+  });
+  const consent=()=>ui.nodes.findLast(n=>n.type==='datetime-local');
+  consent().value='2035-02-01T10:00';
+  await ui.fields.approve.onclick();
+  assert.equal(posts(ui).length,1);
+  assert.match(ui.fields.status.textContent,/cambiato ciò che chi legge vedrà insieme.*approva di nuovo/);
+  assert.match(sentence(ui),/^Chi legge vedrà insieme: codice, titolo\. data di inizio, data di fine restano fuori/);
+  assert.equal(consent().value,'2035-02-01T10:00');
+  assert.equal(ui.fields.approve.disabled,false);
+  await ui.fields.approve.onclick();
+  assert.deepEqual(JSON.parse(posts(ui)[1].options.body).shownLinkOrdinals,[]);
+});
+
+// The same row while its meanings are still being chosen: the proposals say where each column would go.
+function linkedMeanings(id=firstId) {
+  const data=meaningData(4,id), {card}=data, review=card.meaningReview;
+  const header=['codice','titolo',start,end];
+  card.personalWarnings={};
+  card.linksChoice=[];
+  card.rowModel.source.projection.header=header;
+  card.rowModel.plan.groups[0].key=['codice'];
+  card.rowModel.plan.leaves=header.map((field,i)=>({field,action:'INCLUDE',dataAccessLabel:'RESTRICTED',dependsOn:[],
+    target:{node:'record',role:i?'PROPERTY':'LOCAL_KEY'}}));
+  review.nodes=[{id:'period',parent:'record',path:[{propertyIri:'urn:link',key:[]}]}];
+  review.columns.forEach((column,i)=>{
+    const [option={...review.columns[1].options[0],optionId:'sha256:'+String(i).repeat(64)}]=column.options;
+    Object.assign(column,{title:header[i],state:'READY',complete:true,options:[{...option,openable:i>0,node:i<2?'record':'period',inputs:[]}]});
+  });
+  return data;
+}
+test('the sentence follows the meanings while they are chosen and is approved as shown',async()=>{
+  const settled=linkedMeanings();
+  const select=(i,open)=>({action:'SELECT',optionId:settled.card.meaningReview.columns[i].options[0].optionId,open,checked:false});
+  settled.card.meaningReview.columns.forEach((column,i)=>column.choice=i?select(i,true):kept);
+  Object.assign(settled.card.meaningReview,{settled:true,confirmed:4});
+  settled.card.linksChoice=[{fields:[start,end],missing:[],local:false}];
+  let refused=0, sent=false;
+  const ui=await page((path,o)=>{
+    if (path.endsWith('/confirm')) return ++refused===1?response(412,{code:'THS_REVIEW_STALE_CARD',linksChanged:true}):response(200,{state:'APPROVED'});
+    if (o.method) { sent=true; return response(200,{state:'IN_REVIEW',revision:1,version:4,challengeId:firstId,configurationHash:firstId}); }
+    return response(200,sent?settled:linkedMeanings());
+  });
+  assert.equal(sentence(ui),'Nessuna colonna è pubblica.');
+  choose(ui,'meaning-0-0');
+  choose(ui,'meaning-2-0');
+  choose(ui,'public-2');
+  assert.equal(sentence(ui),'data di inizio resta fuori finché nessuna colonna che descrive la riga è pubblica.');
+  choose(ui,'meaning-1-0');
+  choose(ui,'public-1');
+  assert.equal(sentence(ui),'Chi legge vedrà insieme: titolo, data di inizio.');
+  choose(ui,'meaning-3-0');
+  assert.equal(sentence(ui),'Chi legge vedrà: titolo. data di inizio resta fuori finché data di fine è riservata.');
+  choose(ui,'public-3');
+  assert.equal(sentence(ui),'Chi legge vedrà insieme: titolo, data di inizio, data di fine.');
+  assert.equal(posts(ui).length,0,'nothing has been checked yet');
+  await ui.tick();
+  assert.equal(ui.fields.approve.disabled,false);
+  meaningNode(ui,'meaning-consent').value='2035-02-01T10:00';
+  await ui.fields.approve.onclick();
+  await flush();
+  assert.match(ui.fields.status.textContent,/cambiato ciò che chi legge vedrà insieme.*approva di nuovo/);
+  assert.ok(meaningNode(ui,'public-3').checked);
+  assert.equal(meaningNode(ui,'meaning-consent').value,'2035-02-01T10:00');
+  assert.equal(ui.fields.approve.disabled,false);
+  await ui.fields.approve.onclick();
+  const confirms=posts(ui).filter(p=>p.path.endsWith('/confirm')).map(p=>JSON.parse(p.options.body));
+  assert.deepEqual(confirms.map(c=>c.shownLinkOrdinals),[[2,3],[2,3]]);
 });
 
 for(const count of [0,1,2]) test('CSV explicit approval with '+count+' public columns',async()=>{

@@ -111,7 +111,7 @@ public class ManagedOnboardingHumanApi {
       @PathVariable UUID id,@PathVariable String action,@RequestBody ManagedOnboardingReviewService.Decision body,HttpServletRequest request){
     actors.requireHuman(request,"ouf.onboarding.configuration.write");
     var person=ServletAuthorization.principal(request).context();
-    if (body.openLinksV1()!=null && !"confirm".equals(action))
+    if (body.shownLinkOrdinals()!=null && !"confirm".equals(action))
       throw new DomainFailure(HttpStatus.BAD_REQUEST,"CSV_LINKS_INVALID","Scelta non valida per questa operazione.");
     if("activate".equals(action))return activation.activate(person,id,body,actors.authenticationContextRef(request),request.getHeader("Authorization"));
     if ("confirm".equals(action)) {

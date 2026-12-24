@@ -754,6 +754,7 @@ class RowCsvPersistenceTest {
 
   @Test @Tag("columnAccess") @Tag("meanings")
   void persistedResponsesDriveMeaningPage(@org.junit.jupiter.api.io.TempDir Path temp) throws Exception {
+    linksSwitch(true);
     var review=meaningCard();
     var first=(UUID)review.get("challengeId");
     var practice=scope.practiceRef();
@@ -1834,24 +1835,111 @@ class RowCsvPersistenceTest {
     verify(semantic,never()).assessCsv(anyString(),any(),any());
   }
 
-  @Test @Tag("columnAccess") void linkChoiceSurvivesConcurrentConfirmationRestartAndPause() throws Exception {
+  // As the THS sends it: the columns that the page has shown together with the row.
+  private Decision approval(Map<String,Object> review,Integer... shown) {
+    var body=JSON.createObjectNode().put("configurationHash",(String)review.get("configurationHash"))
+        .put("expectedVersion",(int)review.get("version")).putNull("consentExpiresAt");
+    if (shown!=null) body.set("shownLinkOrdinals",JSON.valueToTree(shown));
+    try {
+      return new com.fasterxml.jackson.databind.ObjectMapper()
+          .configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,false)
+          .treeToValue(body,Decision.class);
+    } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) { throw new IllegalStateException(invalid); }
+  }
+
+  /** A row with one linked column, verified with the given columns made public. */
+  private Map<String,Object> linkedCard(List<Integer> open) {
     RowCsvAccessTest.link((ObjectNode)vector.at("/rounds/0/proposal/basis"));
     var review=controlledCard();
-    var old=(UUID)review.get("challengeId");
-    var practice=scope.practiceRef();
-    var edit=selection(review,List.of(0,1));
-    csv.access(human,old,practice,edit);
+    var edit=selection(review,open);
+    csv.access(human,(UUID)review.get("challengeId"),scope.practiceRef(),edit);
     csv.resumeOne(tenant);
-    var current=csv.access(human,old,practice,edit);
+    return csv.access(human,(UUID)review.get("challengeId"),scope.practiceRef(),edit);
+  }
+
+  private void linksSwitch(boolean on) {
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"linksChoice",on);
+  }
+
+  private void linksChanged(PrincipalContext person,Map<String,Object> review,Integer... shown) {
+    assertThatThrownBy(()->csv.decide(person,(UUID)review.get("challengeId"),scope.practiceRef(),"confirm",approval(review,shown),"test"))
+        .isInstanceOfSatisfying(DomainFailure.class,e->{
+          assertThat(e.status().value()).isEqualTo(412);
+          assertThat(e.code()).isEqualTo("THS_REVIEW_STALE_CARD");
+          assertThat(e.properties()).containsEntry("linksChanged",true);
+        });
+    assertThat(db.sql("select count(*) from ouf_onboarding.approval_decision where onboarding_version_id=:p")
+        .param("p",scope.practiceRef()).query(Integer.class).single()).isZero();
+  }
+
+  private ObjectNode compiled() {
+    var channel=mock(RowControlGateway.class);
+    healthy(channel);
+    execution(channel).resume();
+    phase("PREFLIGHT");
+    return executionDocument("candidate");
+  }
+
+  @Test @Tag("columnAccess") void aLinkWithAReservedColumnStaysReserved() {
+    linksSwitch(true);
+    var current=linkedCard(List.of(1));
+    var challenge=(UUID)current.get("challengeId");
+    var practice=scope.practiceRef();
+    assertThat(csv.card(human,challenge,practice)).containsEntry("linksChoice",
+        List.of(new RowCsvLinks.Choice(Set.of("titolo"),Set.of("sigla"),false)));
+    linksChanged(human,current,1);
+    assertThat(csv.decide(human,challenge,practice,"confirm",approval(current),"test")).containsEntry("state","APPROVED");
+    assertThat(csv.card(human,challenge,practice)).containsKey("linksChoice");
+    var candidate=compiled();
+    assertThat(candidate.get("mapping").has("openLinksV1")).isFalse();
+    assertThat(candidate.at("/evidence/thsApproval").has("openLinksV1")).isFalse();
+  }
+
+  @Test @Tag("columnAccess") void anEarlierApprovalWithoutLinksKeepsThemReserved() {
+    var current=linkedCard(List.of(0,1));
+    var challenge=(UUID)current.get("challengeId");
+    var practice=scope.practiceRef();
+    // The page of a moment ago had shown the link, and now it would not be published.
+    linksChanged(human,current,1);
+    csv.decide(human,challenge,practice,"confirm",new Decision((String)current.get("configurationHash"),7),"test");
+    linksSwitch(true);
+    assertThat(csv.card(human,challenge,practice)).containsEntry("onboardingState","APPROVED").doesNotContainKey("linksChoice");
+    var candidate=compiled();
+    assertThat(candidate.get("mapping").has("openLinksV1")).isFalse();
+    assertThat(candidate.at("/evidence/thsApproval").has("openLinksV1")).isFalse();
+  }
+
+  @Test @Tag("columnAccess") @Tag("meanings") void proposalsSayWhereTheirColumnWouldBeRead() {
+    var review=meaningCard();
+    var challenge=(UUID)review.get("challengeId");
+    var off=csv.card(human,challenge,scope.practiceRef());
+    assertThat(off).doesNotContainKey("linksChoice");
+    assertThat(((JsonNode)off.get("meaningReview")).has("nodes")).isFalse();
+    linksSwitch(true);
+    var card=csv.card(human,challenge,scope.practiceRef());
+    assertThat(card).containsEntry("linksChoice",List.of());
+    var shown=(JsonNode)card.get("meaningReview");
+    var part=offerSet.at("/columns/1/options/1");
+    assertThat(shown.get("nodes")).isEqualTo(JSON.createArrayNode().add(JSON.createObjectNode()
+        .put("id",part.at("/nodes/0/id").asText()).put("parent","record")
+        .set("path",JSON.createArrayNode().add(JSON.createObjectNode().put("propertyIri","urn:link").set("key",JSON.createArrayNode())))));
+    assertThat(shown.at("/columns/1/options/0/node").asText()).isEqualTo("record");
+    assertThat(shown.at("/columns/1/options/1/node")).isEqualTo(part.at("/leaf/target/node"));
+    assertThat(shown.at("/columns/1/options/1/inputs")).isEqualTo(JSON.createArrayNode());
+  }
+
+  @Test @Tag("columnAccess") void linksShownSurviveConcurrentConfirmationRestartAndPause() throws Exception {
+    var current=linkedCard(List.of(0,1));
     var next=(UUID)current.get("challengeId");
-    var choice=new Decision((String)current.get("configurationHash"),7,null,null,null,
-        JSON.nullNode(),JSON.getNodeFactory().booleanNode(true));
+    var practice=scope.practiceRef();
     assertThat(csv.card(human,next,practice)).doesNotContainKey("linksChoice");
-    assertThatThrownBy(()->csv.decide(human,next,practice,"confirm",choice,"test"))
-        .isInstanceOfSatisfying(DomainFailure.class,f->assertThat(f.code()).isEqualTo(RowCsvLinks.INVALID));
-    org.springframework.test.util.ReflectionTestUtils.setField(csv,"linksChoice",true);
-    assertThat(csv.card(human,next,practice)).containsKey("linksChoice");
-    assertThatThrownBy(()->csv.decide(human,old,practice,"confirm",choice,"test")).isInstanceOf(DomainFailure.class);
+    linksSwitch(true);
+    assertThat(csv.card(human,next,practice)).containsEntry("linksChoice",
+        List.of(new RowCsvLinks.Choice(Set.of("titolo"),Set.of(),false)));
+    linksChanged(human,current,(Integer[])null);
+    linksChanged(human,current);
+    linksChanged(human,current,0,1);
+    var choice=approval(current,1);
     assertThatThrownBy(()->csv.decide(user,next,practice,"confirm",choice,"test")).isInstanceOf(SecurityException.class);
     try (var pool=Executors.newVirtualThreadPerTaskExecutor()) {
       Callable<Boolean> confirm=()->{
@@ -1861,6 +1949,8 @@ class RowCsvPersistenceTest {
       var results=pool.invokeAll(List.of(confirm,confirm));
       assertThat(List.of(results.getFirst().get(),results.getLast().get())).containsExactlyInAnyOrder(true,false);
     }
+    assertThatThrownBy(()->csv.decide(human,next,practice,"confirm",choice,"test")).isInstanceOf(DomainFailure.class);
+    assertThat(csv.card(human,next,practice)).containsKey("linksChoice");
     assertThat(db.sql("""
         select count(*) from ouf_onboarding.approval_decision
         where challenge_id=:c and onboarding_version_id=:p and config_revision=7

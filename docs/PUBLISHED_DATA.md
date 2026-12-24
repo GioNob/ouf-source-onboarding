@@ -20,15 +20,19 @@ La lettura interattiva richiede 50 righe, con cursore opaco v1 fino a 4096 carat
 
 ## Collegamenti CSV
 
-L'estensione facoltativa `openLinksV1` si applica ai CSV ordinari, con chiave locale o con vocabolari. Senza scelta, entrambi i campi restano assenti e la serializzazione rimane invariata.
+L'estensione facoltativa `openLinksV1` si applica ai CSV ordinari, con chiave locale o con vocabolari. Senza collegamenti pubblici, entrambi i campi restano assenti e la serializzazione rimane invariata.
 
 La mappa e il modello approvato devono indicare `source.mode = CSV`. Nel candidato, `mapping.openLinksV1` ed `evidence.thsApproval.openLinksV1` devono comparire insieme con il booleano JSON `true`. La presenza su un solo lato e qualsiasi altro valore, inclusi `false`, `null` e la stringa `"true"`, invalidano la scelta.
 
 Dopo il controllo dell'estensione, il validatore applica lo schema congelato del profilo a una copia della mappa priva del solo campo `openLinksV1`. Le impronte usano sempre i documenti completi, inclusa la scelta quando presente. Per calcolare `bundleHash` si esclude solo `bundleHash` stesso.
 
-L’opzione `ouf.onboarding.row-model.links-choice` è spenta per default. Attivarla con `OUF_ONB_ROW_MODEL_LINKS_CHOICE=true` solo dopo aver verificato la compatibilità di Ingestion e UDP. Per la scelta nella scheda deve essere attiva anche la gestione delle aperture per colonna. La migrazione V90 non cambia le decisioni precedenti.
+L’opzione `ouf.onboarding.row-model.links-choice` è spenta per default. Attivarla con `OUF_ONB_ROW_MODEL_LINKS_CHOICE=true` solo dopo aver verificato la compatibilità di Ingestion e UDP. Deve essere attiva anche la gestione delle aperture per colonna. La migrazione V90 non cambia le decisioni precedenti.
 
-La casella appare quando la revisione verificata contiene proprietà pubbliche di oggetti collegati. Solo una conferma HUMAN può inviare `openLinksV1: true`. La scelta è legata alla decisione della pratica, alla sua versione, alla challenge e all’impronta verificata. Una pubblicazione esistente richiede una nuova approvazione e pubblicazione per aprire i collegamenti. Le chiavi locali mantengono riservati i collegamenti in attesa della decisione umana.
+I collegamenti seguono le colonne, senza una conferma a parte. Un collegamento diventa pubblico quando sono pubbliche tutte le colonne che richiede: quelle dell'oggetto collegato, quelle attraversate per raggiungerlo e la chiave della riga. Se la chiave contiene un codice a solo uso locale, il codice resta riservato e serve almeno una colonna pubblica che descrive la riga. Se manca una sola condizione il collegamento resta riservato e `openLinksV1` è assente.
+
+La scheda dice con una frase che cosa si leggerà insieme alla riga e che cosa resta fuori. La frase segue subito le scelte della persona, con le stesse regole del server (casi comuni in `src/test/resources/csv-links-choices.json`). Sulla revisione verificata vale il calcolo del server, `linksChoice`. L'approvazione HUMAN invia in `shownLinkOrdinals` le posizioni delle colonne collegate mostrate, anche se l'elenco è vuoto. Il server le confronta con il proprio calcolo sulla revisione approvata. Se differiscono, o se l'elenco manca e un collegamento sarebbe pubblico, risponde 412 `THS_REVIEW_STALE_CARD` con `linksChanged: true`, non registra nulla e la pagina rilegge la scheda conservando le scelte.
+
+Le decisioni precedenti restano valide. Una pubblicazione esistente richiede una nuova approvazione e pubblicazione per aprire i collegamenti. La scheda di una pratica approvata senza collegamenti non li presenta come pubblici.
 
 Il [contratto v2 con esempi](../contracts/ouf.published-data.v2/ouf.published-data.v2.schema.json) usa lo stesso POST. THS aggiunge `contract` alla prima richiesta. Se UDP risponde in v1, la pagina mantiene la lettura precedente. Se il vecchio endpoint respinge il formato con 400 `UDP_INVALID_SEARCH_REQUEST`, THS ripete la prima lettura senza `contract`. Le continuazioni v2 rimangono in v2.
 

@@ -312,6 +312,20 @@ class RowCsvAccessTest {
     assertThat(RowCsvLinks.labels(model,true)).containsOnly(entry("urn:link","RESTRICTED"));
   }
 
+  /** The page reads the same cases (csv-execution.test.cjs). */
+  @Test void linkRulesSharedWithThePage() throws Exception {
+    for (var example:JSON.readTree(Files.readAllBytes(Path.of("src/test/resources/csv-links-choices.json")))) {
+      var model=JSON.createObjectNode();
+      model.putObject("source").put("mode","CSV");
+      model.set("plan",example.get("plan"));
+      var expected=new ArrayList<RowCsvLinks.Choice>();
+      for (var choice:example.get("choices"))
+        expected.add(new RowCsvLinks.Choice(RowModel.strings(choice.get("fields")),RowModel.strings(choice.get("missing")),
+            choice.get("local").booleanValue()));
+      assertThat(RowCsvLinks.choices(model)).as(example.get("name").asText()).isEqualTo(expected);
+    }
+  }
+
   @Test void accessTransition() {
     RowCsvPractice.Phase.IN_REVIEW.check(RowCsvPractice.Phase.VERIFYING);
   }

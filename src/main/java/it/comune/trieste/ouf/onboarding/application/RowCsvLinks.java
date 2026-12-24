@@ -136,4 +136,14 @@ final class RowCsvLinks {
     }
     return choices;
   }
+
+  /** The columns of the file that are read together with their row: the page shows them and the approval opens them. */
+  static Set<Integer> shown(JsonNode model,List<Choice> choices) {
+    var fields=new HashSet<String>();
+    for (var choice:choices) if (choice.missing().isEmpty() && !choice.local()) fields.addAll(choice.fields());
+    var shown=new TreeSet<Integer>();
+    var header=model.at("/source/projection/header");
+    for (int i=0;i<header.size();i++) if (fields.contains(header.get(i).asText())) shown.add(i);
+    return shown;
+  }
 }

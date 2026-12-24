@@ -457,6 +457,29 @@ public final class RowCsvMeanings {
     return review(basis,offers,choices,settled,warnings,Map.of(),basis,JSON.createArrayNode());
   }
 
+  /** Where each proposal puts its column: the page needs it to say what will be read together before any check. */
+  static void places(ObjectNode review,JsonNode offers) {
+    var nodes=new LinkedHashMap<String,JsonNode>();
+    for (int i=0;i<offers.get("columns").size();i++) {
+      var parts=offers.at("/columns/"+i+"/options");
+      for (int j=0;j<parts.size();j++) {
+        var leaf=parts.get(j).get("leaf");
+        var option=(ObjectNode)review.at("/columns/"+i+"/options/"+j);
+        option.set("node",leaf.at("/target/node"));
+        var inputs=new LinkedHashSet<>(RowModel.strings(leaf.path("dependsOn")));
+        for (var input:leaf.at("/constructor/inputs")) inputs.add(input.path("fieldName").asText());
+        option.set("inputs",JSON.valueToTree(inputs));
+        for (var node:parts.get(j).get("nodes")) nodes.computeIfAbsent(node.get("id").asText(),id->{
+          var place=JSON.createObjectNode().put("id",id).put("parent",node.get("parent").asText());
+          var path=place.putArray("path");
+          for (var step:node.get("path")) path.addObject().<ObjectNode>set("propertyIri",step.get("propertyIri")).set("key",step.get("key"));
+          return place;
+        });
+      }
+    }
+    review.putArray("nodes").addAll(nodes.values());
+  }
+
   // Two options that differ only in the element described ask Semantic the same question.
   private static JsonNode question(JsonNode leaf) {
     var proposal=leaf.path("codelist").deepCopy();

@@ -335,10 +335,6 @@
     const item=cards.get(card.challenge_id);
     if (!item || item.card!==card || busy) return;
     item.editing=true;
-    if (item.article?.links) {
-      item.article.links.checked=false;
-      item.article.links.disabled=true;
-    }
     controls();
     clearTimeout(accessTimer);
     status('Sto preparando la verifica. Nessuna approvazione è stata inviata.');
@@ -562,10 +558,6 @@
     if (row) {
       delete job.rejected;
       rememberMeaning(job,row);
-      if (item.article.links) {
-        item.article.links.checked=false;
-        item.article.links.disabled=true;
-      }
     }
     if (job.body || job.read) {
       persistMeaning(job);
@@ -691,6 +683,7 @@
     } else window.scrollTo(0,position);
     finishMeaning(current,job,!canApprove(current)?'Scheda aggiornata. Controlla lo stato della pratica.':
       job.rejected?'Controlla le colonne indicate e correggi la scelta.':
+      job.linksChanged?linksChanged:
       conflict?'Alcune colonne sono cambiate. Controlla le scelte indicate.':
       view.rows.some(r=>r.column.refused && !decided(r.choice))?'Almeno una scelta non è riuscita. Scegli di nuovo nelle colonne indicate.':
       current.article.matchesAccess() && !approvalBlocked(card)?'Scelte verificate. Controllale prima di approvare.':'Scheda aggiornata. Controlla le scelte.');
@@ -974,10 +967,17 @@
     let cursor=-1;
     const view=article.meanings={rows,build,message,update,showConflicts,ready:()=>rows.length===total && rows.every(r=>decided(r.choice) && !r.problem && !r.notice)};
     article.matchesAccess=()=>card.meaningReview.settled===true && card.rowModel.result.status==='PASS' && view.ready() && rows.every(r=>sameChoice(r.choice,r.base));
+    // The key keeps its place. Any other column goes where the chosen proposal says.
+    const showLinks=linksView(card,article,()=>rows.flatMap(({field,column,choice})=>{
+      if (column.use==='KEY') return linkLeaf(plan.leaves.find(l=>l.field===field),choice?.open===true);
+      const option=column.options.find(o=>o.optionId===choice?.optionId);
+      return option ? {field,node:option.node,open:choice.open===true,inputs:option.inputs} : [];
+    }),card.meaningReview.nodes);
     function update() {
       const count=rows.filter(r=>decided(r.choice) && !r.notice).length;
       progress.textContent='Hai confermato '+count+(count===1?' colonna':' colonne')+' su '+total+'.';
       next.disabled=view.ready();
+      showLinks?.();
     }
     function showConflicts(groups,reasons=[]) {
       const involved=new Map();
@@ -1113,10 +1113,6 @@
       if (index<rows.length) requestAnimationFrame(()=>{ if (article.isConnected) draw(); });
     }
     draw();
-    if (editable && card.linksChoice?.length) {
-      csvLinks(card,article);
-      if (!article.matchesAccess()) article.links.disabled=true;
-    }
     if (editable) element('p','Il caricamento inizierà soltanto quando approverai la scheda.',article);
     if (card.termVerification!=='COMPLETE') element('p','Alcuni significati sono ancora da verificare.',article).className='warnings';
   }
@@ -1425,6 +1421,8 @@
     const fields=new Map(plan.leaves.map(leaf=>[leaf.field,leaf]));
     const editable=card.columnAccess && canApprove({card});
     article.matchesAccess=()=>rows.every(r=>r.box.checked===r.opened && (!r.opened || !r.verified || r.verified.checked));
+    let showLinks;
+    const changed=()=>{ showLinks?.(); queueAccess(card,rows); };
     const local=leaf=>card.localKeyEnabled && leaf.target?.role==='LOCAL_KEY';
     const counts={open:0,restricted:0,excluded:0,technical:0};
     for (const leaf of plan.leaves)
@@ -1432,9 +1430,7 @@
     element('h3','Chi potrà leggere i dati',article);
     element('p','Proprietà pubbliche '+counts.open+' · Riservate '+counts.restricted+' · Colonne escluse '+counts.excluded+
       (counts.technical?' · Colonne a solo uso locale '+counts.technical:''),article);
-    element('p',card.linksChoice?.length ? (editable ?
-      'Il file originale resta riservato. Puoi scegliere se rendere pubblici anche i collegamenti.' :
-      'Il file originale resta riservato. Per i collegamenti vale la decisione della scheda.') :
+    element('p',card.linksChoice ? 'Il file originale resta riservato.' :
       'Il file originale e i collegamenti restano riservati. Aprire una proprietà ne permette la lettura pubblica secondo le regole in vigore.',article);
     element('p','Tipo di file nel catalogo · '+label(plan.roots.dataset),article);
     termIdentifier(card,plan.roots.dataset,article);
@@ -1496,7 +1492,7 @@
       element('p',excluded?'Nessun accesso. '+accessReason(leaf):
         (opened?'Pubblica. La proprietà sarà consultabile secondo le regole in vigore. ':
         'Riservata. Il valore verrà acquisito e sarà leggibile solo con un permesso esplicito. ')+accessReason(leaf),row);
-      if (!card.linksChoice?.length && opened && leaf.target?.role==='IDENTITY') element('p','Il collegamento interno tra le righe resta protetto.',row);
+      if (!card.linksChoice && opened && leaf.target?.role==='IDENTITY') element('p','Il collegamento interno tra le righe resta protetto.',row);
       const reason=Object.hasOwn(card.personalWarnings,field) && card.personalWarnings[field];
       if (reason) element('p',reason,row).className='warnings';
       if (editable && !excluded && leaf.target?.propertyIri) {
@@ -1513,14 +1509,17 @@
           verified.onchange=()=>{
             help.hidden=verified.checked;
             box.disabled=!verified.checked;
-            if (box.disabled && box.checked) { box.checked=false; queueAccess(card,rows); }
+            if (box.disabled && box.checked) { box.checked=false; changed(); }
           };
         }
-        box.onchange=()=>queueAccess(card,rows);
+        box.onchange=changed;
       }
       flag('FIELD',field,row);
     });
-    if (editable && card.linksChoice?.length) csvLinks(card,article);
+    showLinks=linksView(card,article,()=>plan.leaves.filter(l=>l.action==='INCLUDE').map(leaf=>{
+      const row=rows.find(r=>source.projection.header[r.ordinal]===leaf.field);
+      return linkLeaf(leaf,row ? row.box.checked : leaf.dataAccessLabel==='OPEN');
+    }),plan.nodes);
   }
   function csvCheck(parent,text,field,checked) {
     const label=element('label','',parent), box=element('input','',label);
@@ -1529,31 +1528,70 @@
     element('span',text,label);
     return box;
   }
-  function csvLinks(card,article) {
-      const section=element('section','',article);
-      element('h3','Collegamenti con le righe',section);
-      const box=csvCheck(section,'Rendi pubblici anche i collegamenti con le righe','Facoltativo',false);
-      article.links=box;
-      box.id='csv-links';
-      box.autocomplete='off';
-      const help=element('div','',section);
-      help.id='csv-links-help';
-      box.setAttribute('aria-describedby',help.id);
-      element('p','Chi consulta i dati vedrà quali elementi appartengono a ciascuna riga. Le colonne riservate e i codici a solo uso locale resteranno riservati.',help);
-      const list=element('ul','',help);
-      box.disabled=true;
-      box.columns=[];
-      box.addEventListener?.('change',controls);
-      for (const choice of card.linksChoice) {
-        const name=choice.fields.join(', ');
-        if (choice.local) element('li','Per collegare '+name+' rendi pubblica almeno una colonna che descrive la riga, come il nome.',list);
-        else if (choice.missing.length) element('li','Per collegare '+name+' rendi pubbliche anche le colonne '+choice.missing.join(', ')+'.',list);
-        else {
-          element('li','Puoi collegare alla riga '+name+'.',list);
-          box.disabled=false;
-          box.columns.push(name);
+  // What is read together with the row. RowCsvLinks decides: these are its rules, for the choices it has not checked yet.
+  const linkLeaf=(leaf,open)=>({field:leaf.field,node:leaf.target?.node,technical:leaf.target?.role==='LOCAL_KEY',open,
+    inputs:[...leaf.dependsOn || [],...Object.hasOwn(leaf,'constructor')?leaf.constructor.inputs.map(i=>i.fieldName):[]]});
+  function linkChoices(groups,nodes,leaves) {
+    const included=new Map(leaves.map(leaf=>[leaf.field,leaf])), byId=new Map(nodes.map(node=>[node.id,node]));
+    const keys=groups.filter(g=>g.action!=='EXCLUDE').map(g=>g.key);
+    if (!keys.length || keys.some(key=>!key.length || key.some(field=>!included.has(field)))) return [];
+    const key=keys.flat(), technical=field=>!!included.get(field)?.technical;
+    const local=key.some(technical) && !leaves.some(leaf=>leaf.open && leaf.node==='record');
+    const fields=id=>leaves.filter(leaf=>leaf.node===id).map(leaf=>leaf.field);
+    const paths=[...new Set(leaves.map(leaf=>leaf.node))].filter(id=>byId.has(id)).map(id=>{
+      const required=new Set(key.filter(field=>!technical(field))), relations=[];
+      for (let node=byId.get(id);node;node=byId.get(node.parent)) {
+        for (const field of fields(node.id)) required.add(field);
+        for (const step of node.path) {
+          relations.push(step.propertyIri);
+          for (const field of step.key || []) required.add(field);
         }
       }
+      // A set also visits what is added while it is read.
+      for (const field of required) for (const input of included.get(field)?.inputs || []) required.add(input);
+      return {fields:fields(id),required,relations};
+    });
+    const isOpen=field=>!!included.get(field)?.open;
+    return paths.filter(path=>path.fields.some(isOpen)).map(path=>({fields:path.fields,local,
+      // A relation is opened once for all its uses.
+      missing:[...new Set(paths.filter(other=>other.relations.some(iri=>path.relations.includes(iri)))
+        .flatMap(other=>[...other.required]))].filter(field=>!isOpen(field))}))
+      .filter(choice=>!choice.missing.some(technical));
+  }
+  // The sentence changes with every choice. The approval sends the columns it has shown, and the owner compares them.
+  function linksView(card,article,leaves,nodes) {
+    if (!card.linksChoice) return;
+    const {plan,source}=card.rowModel, {header}=source.projection;
+    const section=element('section','',article);
+    element('h3','Che cosa vedrà chi legge',section);
+    const text=element('p','',section);
+    text.id='csv-links';
+    text.setAttribute('aria-live','polite');
+    function show() {
+      const current=leaves(), choices=article.matchesAccess() ? card.linksChoice : linkChoices(plan.groups,nodes,current);
+      const inOrder=fields=>header.filter(field=>fields.includes(field));
+      const visible=current.filter(leaf=>leaf.open);
+      const own=visible.filter(leaf=>leaf.node==='record').map(leaf=>leaf.field);
+      const linked=visible.filter(leaf=>nodes.some(node=>node.id===leaf.node)).map(leaf=>leaf.field);
+      const ready=choices.filter(choice=>!choice.local && !choice.missing.length).flatMap(choice=>choice.fields);
+      const together=inOrder([...own,...ready]), sentences=[];
+      const out=(fields,why)=>inOrder(fields).join(', ')+(fields.length===1?' resta fuori':' restano fuori')+why+'.';
+      if (together.length) sentences.push('Chi legge vedrà'+(together.length>1?' insieme':'')+': '+together.join(', ')+'.');
+      else if (!visible.length) sentences.push('Nessuna colonna è pubblica.');
+      else if (!choices.some(choice=>choice.local)) sentences.push('Nessuna colonna che descrive la riga è pubblica.');
+      for (const {fields,missing,local} of choices) {
+        const reasons=[missing.length && inOrder(missing).join(', ')+(missing.length===1?' è riservata':' sono riservate'),
+          local && 'nessuna colonna che descrive la riga è pubblica'].filter(Boolean);
+        if (reasons.length) sentences.push(out(fields.filter(field=>linked.includes(field)),' finché '+reasons.join(' e ')));
+      }
+      const never=linked.filter(field=>!choices.some(choice=>choice.fields.includes(field)));
+      if (never.length) sentences.push(out(never,': non si '+(never.length===1?'può':'possono')+' collegare alla riga'));
+      const value=sentences.join(' ');
+      if (text.textContent!==value) text.textContent=value;
+      article.shownLinks=header.flatMap((field,i)=>ready.includes(field)?[i]:[]);
+    }
+    show();
+    return show;
   }
 
   function reviewCard(card, article, flags) {
@@ -1698,6 +1736,7 @@
   const closedReasons = {REPLACED:'Questa scheda è stata sostituita da una revisione più recente',STALE:'Questa scheda non è più valida'};
   const closedReview = ({closed}) => closedReasons[closed?.reason]
     ? closedReasons[closed.reason]+moment(closed.at)+'. Torna alla chat per aprire la revisione aggiornata.' : staleReview;
+  const linksChanged = 'È cambiato ciò che chi legge vedrà insieme. Ho riletto la scheda e le tue scelte sono conservate. Controlla la frase e approva di nuovo.';
   const expiredReview = 'La scheda è scaduta. Torna alla chat per ricevere una nuova scheda.';
   const staleError = error => ['THS_REVIEW_STALE_CARD','ONB_REVIEW_STALE_CARD','ONB_REVIEW_STALE_VERSION','ROW_STALE_VERSION'].includes(error.code);
   function termVerificationWaiting(card) {
@@ -1955,6 +1994,7 @@
     if (code === 'THS_REVIEW_TERMS_UNVERIFIED') error.termVerification = failure;
     error.replacementChallengeId = failure?.replacementChallengeId;
     error.closed = failure?.closed;
+    error.linksChanged = failure?.linksChanged===true;
     error.verifying = failure?.state==='VERIFYING';
     error.stopped = stoppedMeaning(failure);
     return error;
@@ -1963,13 +2003,6 @@
   function noPublicColumns({card}) {
     return card.csvPractice && card.onboardingState==='IN_REVIEW' && card.rowModel &&
       !card.rowModel.plan.leaves.some(leaf=>leaf.action!=='EXCLUDE' && leaf.target?.role!=='LOCAL_KEY' && leaf.dataAccessLabel==='OPEN');
-  }
-
-  // Public columns of a linked element do not show in their row until the person opens the link (D-183).
-  function hiddenLinks(item) {
-    const box=item.article?.links;
-    return box && !box.disabled && !box.checked ? 'Pubbliche ma non visibili accanto alla riga: '+box.columns.join(', ')+
-      '. Per vederle nella riga seleziona «Rendi pubblici anche i collegamenti con le righe».' : '';
   }
 
   function controls() {
@@ -2004,10 +2037,9 @@
       $('approve').textContent='Approva il caricamento';
     }
     const zero=items.some(item=>(!item.card.meaningReview || item.article.matchesAccess()) && noPublicColumns(item));
-    const publicNotice=zero ? zeroMessage : items.map(hiddenLinks).filter(Boolean).join(' ');
-    $('zeroPublic').className=publicNotice ? 'warnings' : ''; $('zeroPublic').hidden=!publicNotice;
-    $('zeroPublic').textContent=publicNotice;
-    if (publicNotice) $('approve').setAttribute('aria-describedby','zeroPublic');
+    $('zeroPublic').className=zero ? 'warnings' : ''; $('zeroPublic').hidden=!zero;
+    $('zeroPublic').textContent=zero ? zeroMessage : '';
+    if (zero) $('approve').setAttribute('aria-describedby','zeroPublic');
     else $('approve').removeAttribute?.('aria-describedby');
     $('reject').classList.toggle('danger',csv);
     const personal=$('personalReject');
@@ -2372,7 +2404,7 @@
           body.termReviewFingerprint = card.termReviewFingerprint;
         if (operation === 'confirm' && card.csvPractice) {
           if (!item.consent || !item.consent.validity.valid) throw new Error('CONSENT_INVALID');
-          if (item.article?.links?.checked && !item.article.links.disabled) body.openLinksV1=true;
+          if (item.article?.shownLinks) body.shownLinkOrdinals=item.article.shownLinks;
           body.consentExpiresAt = item.consent.value ? new Date(item.consent.value).toISOString() : null;
         }
         if (action === 'changes') body.reviewFeedback = feedback;
@@ -2400,10 +2432,23 @@
             }
             if (meaningTemporary(response)) return reconcileMeaningDecision(item,response);
             const failure=await ownerError(response);
+            if (failure.linksChanged) {
+              meaningJob(item).linksChanged=true;
+              return readMeaning(item);
+            }
             return reconcileMeaningDecision(item,response,failure.replacementChallengeId);
           }
           const error = await ownerError(response);
           if (staleError(error)) item.stale = true;
+          if (error.linksChanged) {
+            // An approval has no open choice left: only the limit of the consent is not in the card.
+            if (await load(id)) {
+              const current = cards.get(id);
+              if (current.consent) current.consent.value = item.consent.value;
+              status(linksChanged,true);
+            }
+            return;
+          }
           if (error.code === 'THS_REVIEW_TERMS_UNVERIFIED') {
             item.termsNeedRefresh = true;
             showTermIssues(error.termVerification,item.article,item.card);
@@ -2467,13 +2512,6 @@
         status(termVerificationWaiting(error.termVerification)
           ? 'La verifica dei termini è in attesa. Aggiorna la scheda per proseguire.'
           : 'La verifica dei termini è cambiata. Leggi i motivi nella scheda e torna alla chat per proseguire.',true);
-      else if (error.code==='CSV_LINKS_INVALID') {
-        for (const item of items) if (item.article?.links) {
-          item.article.links.checked=false;
-          item.article.links.disabled=true;
-        }
-        status('La scelta dei collegamenti non è valida per questa revisione. Aggiorna la scheda e controlla le colonne pubbliche.',true);
-      }
       else if (items.some(item=>item.card.csvPractice)) status("Non è stato possibile verificare l’esito. Aggiorna lo stato prima di ripetere la decisione.",true);
       else status(`${error.message} Decisioni già confermate in questa operazione: ${completed}. Aggiorna lo stato; nessun invio viene ripetuto automaticamente.`, true);
     } finally { busy = false; controls(); }

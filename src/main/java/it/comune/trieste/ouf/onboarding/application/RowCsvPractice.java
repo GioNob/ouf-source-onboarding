@@ -2592,10 +2592,11 @@ public class RowCsvPractice {
       }
       if (h.warnings()!=null) {
         card.put("columnAccess",columnAccess);
-        if (linksEnabled() && h.eligible() && RowV2.columnPolicy(h.model())) {
-          var choices=RowCsvLinks.choices(h.model());
-          if (!choices.isEmpty()) card.put("linksChoice",choices);
-        }
+        links(h).filter(choices->!h.phase().decided()
+            || approvedLinks(h)==!RowCsvLinks.shown(h.model(),choices).isEmpty()).ifPresent(choices->{
+          card.put("linksChoice",choices);
+          if (h.meaning()!=null) RowCsvMeanings.places((ObjectNode)card.get("meaningReview"),h.meaning().offers());
+        });
         if (localKeyEnabled() && h.eligible()) card.put("localKeyEnabled",true);
         card.put("personalWarnings",personal(h));
       }
@@ -2627,6 +2628,18 @@ public class RowCsvPractice {
       }
       return card;
     });
+  }
+
+  // The links follow the public columns (D-192). The card and the decision read the same calculation.
+  private Optional<List<RowCsvLinks.Choice>> links(Head h) {
+    return linksEnabled() && h.eligible() && h.warnings()!=null && RowV2.columnPolicy(h.model())
+        ?Optional.of(RowCsvLinks.choices(h.model())):Optional.empty();
+  }
+
+  // An earlier approval may have left reserved the links that its columns would open today.
+  private boolean approvedLinks(Head h) {
+    return db.sql("select csv_open_links_v1 from ouf_onboarding.approval_decision where challenge_id=:c")
+        .param("c",h.challenge()).query((r,i)->r.getBoolean(1)).optional().orElse(false);
   }
 
   static void currentCard(int version,String hash,long expected,String requested) {
@@ -2757,12 +2770,13 @@ public class RowCsvPractice {
     boolean changes="changes".equals(action);
     boolean confirm="confirm".equals(action);
     if (confirm && h.meaning()!=null && !snapshot(h).settled()) throw meaningRequired();
-    boolean links=decision.openLinksV1()!=null;
+    var linked=confirm?links(h).map(choices->RowCsvLinks.shown(h.model(),choices)).orElse(Set.of()):Set.<Integer>of();
+    boolean links=!linked.isEmpty();
     if (links && mcp.equals(actor.servicePrincipalId())) throw new SecurityException();
-    if (links && (!confirm || !linksEnabled() || !h.eligible() || h.warnings()==null
-        || !RowV2.columnPolicy(h.model()) || !RowCsvLinks.labels(h.model(),true).containsValue("OPEN")))
-      throw new DomainFailure(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,RowCsvLinks.INVALID,
-          "La scelta sui collegamenti non è valida per questa scheda. Controlla le proprietà pubbliche.");
+    // What the page has shown is what gets published: any difference is read again by the person.
+    if (confirm && !linked.equals(new HashSet<>(Objects.requireNonNullElse(decision.shownLinkOrdinals(),List.of()))))
+      throw new DomainFailure(org.springframework.http.HttpStatus.PRECONDITION_FAILED,
+          "THS_REVIEW_STALE_CARD","THS_REVIEW_STALE_CARD",Map.of("linksChanged",true));
     String notes=changes?notes(h,decision.reviewFeedback()):null;
     long epoch=confirm?catalogEpoch(h.tenant(),false):0;
     if (confirm && !reviewBindingsMatch(h,catalog(h))) throw staleCard();

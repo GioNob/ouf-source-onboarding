@@ -242,18 +242,18 @@ class WorkflowThsApiTest {
       assertThatThrownBy(()->api.action("onboarding",id,"confirm",json.writeValueAsBytes(changes),request)).hasMessageContaining("THS_REVIEW_INVALID");
       assertThat(posts).hasValue(6);
       var csv=json.createObjectNode().put("configurationHash","sha256:"+hash).put("expectedVersion",2)
-          .put("termReviewFingerprint",termFingerprint).putNull("consentExpiresAt").put("openLinksV1",true);
-      assertThatThrownBy(()->api.action("onboarding",id,"confirm",json.writeValueAsBytes(csv),request))
-          .hasMessageContaining("CSV_LINKS_INVALID");
-      org.springframework.test.util.ReflectionTestUtils.setField(api,"linksChoice",true);
-      for (var bad:List.of(csv.deepCopy().putNull("openLinksV1"),csv.deepCopy().put("openLinksV1",false),
-          csv.deepCopy().put("openLinksV1","true"))) {
-        assertThatThrownBy(()->api.action("onboarding",id,"confirm",json.writeValueAsBytes(bad),request))
+          .put("termReviewFingerprint",termFingerprint).putNull("consentExpiresAt");
+      for (String bad:List.of("null","true","1","{}","[-1]","[1024]","[1.5]","[\"1\"]","[null]","[1,1]","[2,1]"))
+        assertThatThrownBy(()->api.action("onboarding",id,"confirm",
+            json.writeValueAsBytes(csv.deepCopy().set("shownLinkOrdinals",json.readTree(bad))),request)).as(bad)
             .hasMessageContaining("CSV_LINKS_INVALID");
-        assertThatThrownBy(()->json.treeToValue(bad,
-            it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService.Decision.class))
-            .isInstanceOf(com.fasterxml.jackson.core.JsonProcessingException.class);
-      }
+      assertThatThrownBy(()->api.action("onboarding",id,"confirm",json.writeValueAsBytes(csv.deepCopy().put("openLinksV1",true)),request))
+          .hasMessageContaining("THS_REVIEW_INVALID");
+      assertThatThrownBy(()->api.action("onboarding",id,"reject",json.writeValueAsBytes(Map.of(
+          "configurationHash","sha256:"+hash,"expectedVersion",2,"shownLinkOrdinals",List.of(1))),request))
+          .hasMessageContaining("CSV_LINKS_INVALID");
+      // A table can have 1024 columns, all of them shown.
+      csv.set("shownLinkOrdinals",json.valueToTree(java.util.stream.IntStream.range(0,1024).toArray()));
       api.action("onboarding",id,"confirm",json.writeValueAsBytes(csv),request);
       assertThat(json.readTree(body.get())).isEqualTo(csv);
       assertThat(posts).hasValue(7);

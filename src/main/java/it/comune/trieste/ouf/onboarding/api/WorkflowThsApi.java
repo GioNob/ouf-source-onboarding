@@ -30,7 +30,6 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/trusted-human/{flow:onboarding|semantic}")
 @ConditionalOnProperty(name="ouf.workflow.ths.gateway-base-url")
 public class WorkflowThsApi {
-  @Value("${ouf.onboarding.row-model.links-choice:false}") private boolean linksChoice;
   @Value("${ouf.onboarding.row-model.codelist-v3-enabled:false}") private boolean thirdEnabled;
   private static final int OWNER_RESPONSE_CHARS=1_048_576;
   private static final int EXPANDED_CARD_BYTES=8*1_048_576;
@@ -139,7 +138,7 @@ public class WorkflowThsApi {
           return ResponseEntity.status(503).header("Retry-After",result.retryAfter()).cacheControl(CacheControl.noStore()).build();
         return upstream(result);
       }
-      if(body.length>("changes".equals(action)?52*1024:4096))throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
+      if(body.length>("changes".equals(action)?52*1024:"confirm".equals(action)?16*1024:4096))throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
       JsonNode proposed;
       try {
         proposed=json.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,
@@ -151,9 +150,8 @@ public class WorkflowThsApi {
       boolean budget="budget".equals(action);
       boolean confirm="confirm".equals(action);
       boolean comparison=confirm && proposed.has("comparisonFingerprint");
-      boolean links=proposed.has("openLinksV1");
-      if (links && (!linksChoice || !confirm || comparison || !proposed.has("consentExpiresAt")
-          || !proposed.get("openLinksV1").booleanValue()))
+      boolean links=proposed.has("shownLinkOrdinals");
+      if (links && (!confirm || !columnOrdinals(proposed.get("shownLinkOrdinals"))))
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"CSV_LINKS_INVALID");
       if(!Set.of("confirm","reject","changes","activate","resume","budget").contains(action)
           ||confirm && proposed.has("consentExpiresAt") && !proposed.get("consentExpiresAt").isNull()
@@ -225,6 +223,15 @@ public class WorkflowThsApi {
         .POST(HttpRequest.BodyPublishers.ofByteArray(body));
     if("publish".equals(action))builder.header("Idempotency-Key","ths-semantic-publish:"+id);
     return upstream(send(builder,access));
+  }
+  // The positions of the columns in the file, in order. The owner compares them with its own calculation.
+  private static boolean columnOrdinals(JsonNode positions) {
+    int previous=-1;
+    for (var position:positions) {
+      if (!position.isInt() || position.intValue()<=previous || position.intValue()>=1024) return false;
+      previous=position.intValue();
+    }
+    return positions.isArray();
   }
   private OwnerResponse send(HttpRequest.Builder builder,String access)throws IOException,InterruptedException{
     String path=builder.build().uri().getPath();
