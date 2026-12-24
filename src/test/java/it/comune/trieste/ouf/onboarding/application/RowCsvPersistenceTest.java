@@ -2361,9 +2361,12 @@ class RowCsvPersistenceTest {
           new it.comune.trieste.ouf.onboarding.authorization.RowAuthority.ReadProof("fixture",1,java.time.Instant.now().plusSeconds(7200))));
   }
 
+  // The wait has passed, so it also began that much earlier.
   private void dueNow() {
-    db.sql("update ouf_onboarding.csv_execution set next_at=clock_timestamp() where practice_id=:p")
-        .param("p",scope.practiceRef()).update();
+    db.sql("""
+        update ouf_onboarding.csv_execution set next_at=clock_timestamp(),
+          waiting_since=waiting_since-greatest(next_at-clock_timestamp(),interval '0') where practice_id=:p
+        """).param("p",scope.practiceRef()).update();
   }
 
   private String incident() {
