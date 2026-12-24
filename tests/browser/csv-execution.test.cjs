@@ -146,7 +146,7 @@ test('CSV access uses header order, separate personal review and one final decis
   model.plan.leaves.reverse();
   const card={rowModel:model,reviewSnapshot:{file:{}},verifiedTerms:{},columnAccess:true,
     challenge_id:'first',configuration_hash:'hash',lockVersion:4,onboardingState:'IN_REVIEW',
-    personalWarnings:{titolo:'Possibile nome e cognome.'}};
+    personalWarnings:{titolo:'Possibile nome e cognome. Valori diversi con questa forma: 12 su 40.'}};
   const nodes=[], edits=[];
   const element=(tag,t)=>{const n={tag,textContent:t,setAttribute(k,v){this[k]=v;}};nodes.push(n);return n;};
   const context={card,element,detail(){},canApprove:()=>true,queueAccess:(card,rows)=>edits.push(rows)};
@@ -164,7 +164,7 @@ test('CSV access uses header order, separate personal review and one final decis
   const rows=edits.at(-1);
   assert.deepEqual(Array.from(rows.filter(r=>r.box.checked),r=>r.ordinal),[1]);
   assert.ok(nodes.some(n=>String(n.textContent).includes(model.plan.roots.dataset)));
-  assert.ok(nodes.some(n=>String(n.textContent).includes('Possibile nome e cognome.')));
+  assert.ok(nodes.some(n=>String(n.textContent).includes('Possibile nome e cognome. Valori diversi con questa forma: 12 su 40.')));
   checked.checked=false; checked.onchange();
   assert.ok(!open.checked && open.disabled);
 });

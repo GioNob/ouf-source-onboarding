@@ -2242,7 +2242,24 @@ public class RowCsvPractice {
   private CsvMeaningHistory.Snapshot snapshot(Head h) {
     boolean passed=h.model()!=null && "PASS".equals(h.model().at("/result/status").asText())
         && (h.phase()==Phase.IN_REVIEW || h.phase()==Phase.APPROVED);
-    return meanings.snapshot(h.id(),h.revision(),h.version(),h.meaning(),passed);
+    var snapshot=meanings.snapshot(h.id(),h.revision(),h.version(),h.meaning(),passed);
+    if (!passed || h.phase()!=Phase.IN_REVIEW || h.warnings()==null) return snapshot;
+    // A column opened when its values were recognized may have a warning now: the person has not seen it yet.
+    var warnings=personal(h);
+    var header=h.basis().at("/source/projection/header");
+    var kept=JSON.createArrayNode();
+    for (var c:snapshot.choices())
+      if (!c.path("open").asBoolean() || c.path("checked").asBoolean()
+          || !warnings.has(header.path(c.get("ordinal").intValue()).asText())) kept.add(c);
+    return kept.size()==snapshot.choices().size()?snapshot:new CsvMeaningHistory.Snapshot(CsvMeaningHistory.State.UNCONFIRMED,kept);
+  }
+
+  /** The warnings of a revision, read with the official lists that its own verification compared. */
+  private ObjectNode personal(Head h) { return personal(h.id(),h.warnings(),h.model()); }
+
+  private ObjectNode personal(UUID practice,ObjectNode warnings,ObjectNode model) {
+    return warnings==null || model==null || !RowCsvAccess.names(warnings) ? warnings
+        : RowCsvAccess.unrecognized(warnings,CodelistReview.summaries(db,practice,model));
   }
 
   private Head reviewOwner(PrincipalContext actor,UUID id) {
@@ -2269,11 +2286,14 @@ public class RowCsvPractice {
     if (meaning && (int)row.get("version")>h.version()) return null;
     if ("SAVED".equals(row.get("outcome"))) {
       var draft=(RowCsvMeanings.Command)cmd;
-      var original=db.sql("select meaning_basis,meaning_offers,personal_warnings from ouf_onboarding.csv_revision where practice_id=:p and revision=:r")
+      var original=db.sql("""
+          select r.meaning_basis,r.meaning_offers,r.personal_warnings,c.model from ouf_onboarding.csv_revision r
+            join ouf_onboarding.csv_receipt c using(practice_id,revision) where r.practice_id=:p and r.revision=:r
+          """)
           .param("p",h.id()).param("r",row.get("revision")).query().singleRow();
       return CsvMeaningHistory.saved((Integer)row.get("version"),document((String)original.get("meaning_basis")),
           document((String)original.get("meaning_offers")),
-          draft.columns(),document((String)original.get("personal_warnings")));
+          draft.columns(),personal(h.id(),document((String)original.get("personal_warnings")),document((String)original.get("model"))));
     }
     if (!Objects.equals(row.get("revision"),h.revision())
         && !(meaning && h.meaning()!=null && (int)row.get("revision")>=h.meaning().origin())) throw stale();
@@ -2342,7 +2362,7 @@ public class RowCsvPractice {
     if (cmd.complete() && challenge.equals(before.challenge()) && before.phase()==Phase.IN_REVIEW
         && before.version()==cmd.expectedVersion()) {
       RowCsvAccess.current(cmd,before.version(),configuration(before));
-      var composed=RowCsvMeanings.compose(plan.basis(),plan.offers(),cmd.columns(),before.warnings());
+      var composed=RowCsvMeanings.compose(plan.basis(),plan.offers(),cmd.columns(),personal(before));
       if (!composed.equals(plan.basis())) {
         next=composed.deepCopy();
         next.set("source",before.source());
@@ -2380,7 +2400,7 @@ public class RowCsvPractice {
       if (outcome==CsvMeaningHistory.Outcome.VERIFYING) return queueSelection(h,false);
       advance(h,Phase.IN_REVIEW);
       if (outcome==CsvMeaningHistory.Outcome.SAVED)
-        return CsvMeaningHistory.saved(h.version()+1,plan.basis(),plan.offers(),cmd.columns(),h.warnings());
+        return CsvMeaningHistory.saved(h.version()+1,plan.basis(),plan.offers(),cmd.columns(),personal(h));
       return accessResponse(head(h.tenant(),id,false));
     });
   }
@@ -2408,7 +2428,7 @@ public class RowCsvPractice {
     var checked=before.basis()==null?null:before.basis().deepCopy();
     if (release!=null && CodelistPractice.present(checked)) {
       RowCsvAccess.current(cmd,before.version(),configuration(before));
-      var revised=RowCsvAccess.revise(checked,cmd,before.warnings());
+      var revised=RowCsvAccess.revise(checked,cmd,personal(before));
       if (!revised.equals(checked)) {
         CodelistPractice.reset(revised,saved);
         var frozen=RowCsv.snapshot(revised,storage.getObject().get(before.staging()));
@@ -2421,7 +2441,7 @@ public class RowCsvPractice {
       }
     }
     return selection(actor,challenge,before,cmd,digest,h->{
-      var next=RowCsvAccess.revise(h.basis(),cmd,h.warnings());
+      var next=RowCsvAccess.revise(h.basis(),cmd,personal(h));
       int revision=next.required("revision").intValue();
       boolean changed=revision!=h.revision();
       if (changed && CodelistPractice.present(next)) {
@@ -2521,7 +2541,7 @@ public class RowCsvPractice {
       if (h.meaning()!=null) {
         var selection=snapshot(h);
         card.put("meaningReview",RowCsvMeanings.review(h.basis(),h.meaning().offers(),selection.choices(),
-            selection.settled(),h.warnings(),meanings.marks(h.id(),h.revision()),h.meaning().basis(),codelists));
+            selection.settled(),personal(h),meanings.marks(h.id(),h.revision()),h.meaning().basis(),codelists));
         card.put("vocabularyRevisions",h.meaning().vocabularies());
       }
       if (h.warnings()!=null) {
@@ -2531,7 +2551,7 @@ public class RowCsvPractice {
           if (!choices.isEmpty()) card.put("linksChoice",choices);
         }
         if (localKeyEnabled() && h.eligible()) card.put("localKeyEnabled",true);
-        card.put("personalWarnings",h.warnings());
+        card.put("personalWarnings",personal(h));
       }
       card.put("configuration",h.terms());
       var progress=progress(h);

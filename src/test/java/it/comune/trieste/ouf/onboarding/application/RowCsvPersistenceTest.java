@@ -71,7 +71,9 @@ class RowCsvPersistenceTest {
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"columnAccess",info.getTags().contains("columnAccess"));
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"meaningEnabled",info.getTags().contains("meanings"));
     vector=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    if (info.getTags().contains("names")) vector.put("csv",vector.get("csv").asText().replace("Luce","Mario Rossi").replace("Ombra","Anna Verdi"));
     var bytes=vector.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    if (info.getTags().contains("names")) vector.withObject("/pin").put("fileHash",new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(JSON).ofBytes(bytes));
     var template=vector.at("/rounds/0/proposal/basis/source");
     String ref="object://staging/"+asset;
     when(store.get(ref)).thenReturn(bytes);
@@ -406,6 +408,55 @@ class RowCsvPersistenceTest {
     return rows;
   }
 
+  // The proposed list recognizes every value. The person then opens the column with another list, which does not.
+  @Test @Tag("beforePin") @Tag("columnAccess") @Tag("meanings") @Tag("names")
+  void theNameSignalFollowsTheOfficialListOfEachRevision() throws Exception {
+    var review=jointReview(true);
+    var first=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    assertThat(db.sql("select personal_warnings from ouf_onboarding.csv_revision where practice_id=:p and revision=1")
+        .param("p",practice).query(String.class).single()).contains("Possibile nome e cognome. Valori diversi con questa forma: 2 su 2.");
+    assertThat(csv.card(human,first,practice).get("personalWarnings")).isEqualTo(JSON.createObjectNode());
+    // A draft that opens the column needs no declaration, and its replay answers the same.
+    var draft=choice(review,false).put("complete",false);
+    draft.withObject("/columns/1").put("open",true);
+    var saved=submit(first,draft);
+    assertThat(saved).containsEntry("state","SAVED").containsEntry("confirmed",2);
+    assertThat(submit(first,draft)).isEqualTo(saved);
+    recognized=1;
+    reviewed=6;
+    var restarted=new SourceApiRecovery(db,transactions,grants);
+    org.springframework.test.util.ReflectionTestUtils.setField(restarted,"thirdEnabled",true);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"recovery",restarted);
+    var change=choice(review,true).put("expectedVersion",(int)saved.get("version"));
+    change.withObject("/columns/1").put("open",true);
+    assertThat(submit(first,change)).containsEntry("state","VERIFYING");
+    csv.resumeOne(tenant);
+    csv.resumeOne(tenant);
+    var result=submit(first,change);
+    assertThat(result).containsEntry("state","IN_REVIEW").containsEntry("revision",2);
+    var second=(UUID)result.get("challengeId");
+    var card=csv.card(human,second,practice);
+    assertThat(card.get("personalWarnings")).isEqualTo(JSON.createObjectNode().put("titolo",
+        "Possibile nome e cognome fra i valori che l’elenco ufficiale non riconosce: 1 valore diverso su 2."));
+    // The column was opened before this signal existed: the person has to decide it again.
+    var shown=(JsonNode)card.get("meaningReview");
+    assertThat(shown.path("settled").booleanValue()).isFalse();
+    assertThat(shown.at("/columns/0/choice/action").asText()).isEqualTo("KEEP");
+    assertThat(shown.at("/columns/1/choice").isNull()).isTrue();
+    assertThatThrownBy(()->csv.decide(human,second,practice,"confirm",
+        new Decision((String)result.get("configurationHash"),(int)result.get("version")),"test"))
+        .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.code()).isEqualTo(RowCsvMeanings.REQUIRED));
+    var again=choice(result,true);
+    again.withObject("/columns/1").put("open",true);
+    assertThatThrownBy(()->submit(second,again))
+        .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.code()).isEqualTo(RowCsvAccess.PERSONAL));
+    again.withObject("/columns/1").put("checked",true);
+    assertThat(submit(second,again)).containsEntry("state","IN_REVIEW").containsEntry("revision",2);
+    assertThat(((JsonNode)csv.card(human,second,practice).get("meaningReview")).path("settled").booleanValue()).isTrue();
+  }
+
+  private int recognized=2, reviewed=5;
   private Map<String,Object> jointReview(boolean third) throws Exception {
     String profile=third?CodelistProfiles.V3:CodelistProfiles.V2;
     var attempted=jointProposal(third);
@@ -442,7 +493,9 @@ class RowCsvPersistenceTest {
       receipt.setAll((ObjectNode)evidence.required("context"));
       receipt.set("field",p.get("field"));
       receipt.put("evidenceHash",hash(evidence)).put("ruleHash",hash(rule));
-      for (String k:List.of("rows","distinct")) receipt.withObject("/"+k).put(third?"positive":"matched",2).put("total",2);
+      for (String k:List.of("rows","distinct")) receipt.withObject("/"+k).put(third?"positive":"matched",recognized)
+          .put(third?"negative":"unmatched",2-recognized).put("total",2);
+      receipt.put("status",recognized==2?"VERIFIED":"VERIFIED_PARTIAL");
       published.withObject("/verification").put("receiptHash",hash(receipt));
       var response=JSON.createObjectNode();
       response.putArray("extensions").add(profile);
@@ -482,7 +535,7 @@ class RowCsvPersistenceTest {
       call.<Runnable>getArgument(2).run();
       var request=call.getArgument(1,ObjectNode.class);
       int version=request.get("expectedVersion").asInt();
-      assertThat(version).isEqualTo(request.at("/basis/revision").asInt()==1?2:5);
+      assertThat(version).isEqualTo(request.at("/basis/revision").asInt()==1?2:reviewed);
       var expected=JSON.createObjectNode().put("practiceRef",scope.practiceRef().toString())
           .put("analysisId",scope.analysisId().toString()).put("expectedVersion",version);
       expected.putArray("extensions").add(profile);

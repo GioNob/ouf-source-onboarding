@@ -167,6 +167,30 @@ public final class RowCsvAccess {
     }
   }
 
+  private static final String NAMES="Possibile nome e cognome";
+
+  static boolean names(JsonNode warnings) {
+    for (var text:warnings) if (text.asText().startsWith(NAMES)) return true;
+    return false;
+  }
+
+  /** The shape of a name says nothing about a value found in a closed official list. It still does for the others. */
+  static ObjectNode unrecognized(ObjectNode warnings,JsonNode summaries) {
+    var out=warnings.deepCopy();
+    for (var summary:summaries) {
+      String field=summary.path("field").asText();
+      if (!out.path(field).asText().startsWith(NAMES)) continue;
+      var distinct=summary.path("distinct");
+      long total=distinct.path("total").asLong()-distinct.path("missing").asLong();
+      long known=distinct.path(distinct.has("positive")?"positive":"matched").asLong(), rest=total-known;
+      if (known<=0) continue;
+      if (rest==0) out.remove(field);
+      else out.put(field,NAMES+" fra i valori che l’elenco ufficiale non riconosce: "+rest+
+          (rest==1?" valore diverso":" valori diversi")+" su "+total+".");
+    }
+    return out;
+  }
+
   static String warning(String field,Iterator<String> values) {
     return warning(field,values,false);
   }
@@ -175,10 +199,12 @@ public final class RowCsvAccess {
     if (HEADER.matcher(field.replaceAll("(\\p{Ll})(\\p{Lu})","$1 $2")).find())
       return "L’intestazione suggerisce un dato personale.";
     boolean dateSignal=false, otherValue=false;
+    int names=0, total=0;
     while (values.hasNext()) {
       String value=values.next().strip();
       if (value.contains("@") && value.contains(".")) return "Possibile indirizzo di posta elettronica.";
       if (value.isEmpty()) continue;
+      total++;
       if (value.length()>128) { otherValue=true; continue; }
       if (FISCAL.matcher(value).matches()) return "Possibile codice fiscale.";
       if (IBAN.matcher(value).matches()) return "Possibile IBAN.";
@@ -188,8 +214,9 @@ public final class RowCsvAccess {
         continue;
       }
       otherValue=true;
-      if (NAME.matcher(value).matches()) return "Possibile nome e cognome.";
+      if (NAME.matcher(value).matches()) names++;
     }
+    if (names>0) return NAMES+". Valori diversi con questa forma: "+names+" su "+total+".";
     // Keep the personal review gate even when the number pattern only matched dates.
     if (!dateSignal) return null;
     return dateReader || !otherValue ? "Verifica che le date non siano dati personali."

@@ -182,7 +182,7 @@ class RowCsvPracticeTest {
     }
     var warnings = JSON.createObjectNode();
     RowCsv.freeze(basis,bytes,warnings);
-    assertThat(warnings).isEqualTo(JSON.createObjectNode().put("field_a","Possibile nome e cognome.")
+    assertThat(warnings).isEqualTo(JSON.createObjectNode().put("field_a","Possibile nome e cognome. Valori diversi con questa forma: 1 su 1.")
         .put("field_c","Verifica che le date non siano dati personali."));
   }
 
