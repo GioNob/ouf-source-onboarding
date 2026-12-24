@@ -743,7 +743,12 @@ public class RowCsvPractice {
 
   public record Published(String sourceId,String canonicalType,String publicationRef,String name,
                           Map<String,String> fields,ObjectNode configuration,List<String> linkedColumns,
-                          Map<String,Map<String,String>> byNode) {
+                          Map<String,Map<String,String>> byNode,Map<String,List<String>> routes) {
+    public Published(String sourceId,String canonicalType,String publicationRef,String name,
+                     Map<String,String> fields,ObjectNode configuration,List<String> linkedColumns,
+                     Map<String,Map<String,String>> byNode) {
+      this(sourceId,canonicalType,publicationRef,name,fields,configuration,linkedColumns,byNode,Map.of());
+    }
     public Published(String sourceId,String canonicalType,String publicationRef,String name,
                      Map<String,String> fields,ObjectNode configuration,List<String> linkedColumns) {
       this(sourceId,canonicalType,publicationRef,name,fields,configuration,linkedColumns,Map.of());
@@ -786,7 +791,24 @@ public class RowCsvPractice {
     var name=Objects.toString(files.asset(h.asset()).get("display_name"),"File CSV");
     ManagedFileService.validateFileName(name);
     return new Published(h.sourceId(),(String)status.get("canonicalType"),(String)status.get("publicationRef"),
-        name,Map.copyOf(fields),h.terms(),linkedColumns(h.model()),byNode);
+        name,Map.copyOf(fields),h.terms(),linkedColumns(h.model()),byNode,routes(h.model()));
+  }
+
+  // The properties that lead from the row to each linked object, in order.
+  static Map<String,List<String>> routes(JsonNode model) {
+    var nodes=new HashMap<String,JsonNode>();
+    for (var node:model.at("/plan/nodes")) nodes.put(node.path("id").asText(),node);
+    var routes=new HashMap<String,List<String>>();
+    for (String id:nodes.keySet()) {
+      var steps=new ArrayDeque<String>();
+      var seen=new HashSet<String>();
+      for (var node=nodes.get(id);node!=null && seen.add(node.path("id").asText());node=nodes.get(node.path("parent").asText())) {
+        var path=node.path("path");
+        for (int i=path.size();i-->0;) steps.addFirst(path.get(i).path("propertyIri").asText());
+      }
+      routes.put(id,List.copyOf(steps));
+    }
+    return routes;
   }
 
   public ObjectNode reconcile(PrincipalContext actor,JsonNode args) {

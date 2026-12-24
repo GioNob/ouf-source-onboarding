@@ -57,6 +57,30 @@ class PublishedLinksTest {
     assertThat(project(page).at("/group/objects/0/0")).isEqualTo(linked);
   }
 
+  @Test void aLinkedElementSaysHowItIsLinkedToTheRow() throws Exception {
+    var routes=Map.of("street",List.of("urn:address","urn:street"),"first",List.of("urn:from","urn:place"),
+        "second",List.of("urn:to","urn:place"),"plain",List.of("urn:unknown"));
+    var byNode=new HashMap<String,Map<String,String>>(Map.of("record",Map.of("p","P")));
+    for (String node:routes.keySet()) byNode.put(node,Map.of("name","Colonna"));
+    var file=new RowCsvPractice.Published("saved","kind","pub","File",Map.of(),json.createObjectNode(),List.of(),byNode,routes);
+    var terms=json.readTree("""
+        {"urn:address":{"labelIt":"ha indirizzo"},"urn:street":{"labelIt":"ha via"},"urn:from":{"labelIt":"da"},
+         "urn:to":{"labelIt":"a"},"urn:place":{"labelIt":"ha luogo"},"name":{"labelIt":"nome"}}
+        """);
+    var page=page(property("record","p","1"),property("street","name","Via Giulia"));
+    var groups=(ArrayNode)page.at("/items/0/groups");
+    ((ObjectNode)groups.get(0)).put("path","street");
+    for (String node:List.of("first","second","plain")) {
+      var group=groups.addObject().put("path",node).putNull("nextCursor");
+      group.putArray("objects").addObject().put("id",new UUID(1,groups.size()).toString())
+          .putArray("properties").add(property(node,"name","x"));
+    }
+    var shown=json.readTree(new PublishedLinks(json,file,terms).project(page,false,LIMIT)).at("/groups/0");
+    // The last step is enough, unless two of them read the same.
+    assertThat(shown.findValuesAsText("title")).containsExactly("ha via","da → ha luogo","a → ha luogo","nome");
+    assertThat(shown.at("/0/objects/0/0")).isEqualTo(json.valueToTree(List.of("nome","Via Giulia")));
+  }
+
   @Test void columnsFollowTheFileAndNotTheAnswer() throws Exception {
     var order=new LinkedHashMap<String,String>();
     for (String column:List.of("z","m","a")) order.put("urn:"+column,column);

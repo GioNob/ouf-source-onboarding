@@ -50,6 +50,22 @@ final class PublishedLinks {
     return shorten(label.isBlank()?field:label,120);
   }
 
+  // The same words the person approved on the card. The last step is enough, unless two of them read the same.
+  private String title(String node) {
+    var route=steps(node);
+    if (route.isEmpty()) return null;
+    String last=route.getLast();
+    boolean unique=saved.byNode().keySet().stream().filter(other->!other.equals(node)).map(this::steps)
+        .noneMatch(other->!other.isEmpty() && other.getLast().equals(last));
+    return shorten(unique?last:String.join(" → ",route),120);
+  }
+
+  private List<String> steps(String node) {
+    var route=saved.routes().getOrDefault(node,List.of()).stream()
+        .map(iri->terms.path(iri).path("labelIt").asText("")).toList();
+    return route.stream().anyMatch(String::isBlank)?List.of():route;
+  }
+
   private JsonNode value(JsonNode raw) {
     if (!raw.isArray()) return TextNode.valueOf(scalar(raw));
     var result=json.createArrayNode();
@@ -118,6 +134,8 @@ final class PublishedLinks {
       check(objects.isArray() && objects.size()<=50 && (!objects.isEmpty() || !continuation && !next.isNull()));
       var section=result.addObject().put("path",identity(root,node));
       section.set("nextCursor",next);
+      String route=title(node);
+      if (route!=null) section.put("title",route);
       var entries=section.putArray("objects");
       var ids=new HashSet<String>();
       for (var object:objects) {
