@@ -170,7 +170,7 @@ class RowCsvReadingsTest {
     for (String field:List.of("uno","due","tre")) plan.withArray("leaves").addObject().put("field",field)
         .put("action",field.equals("due")?"EXCLUDE":"INCLUDE").put("dataAccessLabel","OPEN").put("accessReason","r").put("reason","r");
     var frozen=RowCsv.freeze(basis,bytes);
-    var reading=new RowCsvReading(frozen);
+    var reading=new RowCsvReading(frozen,bytes.length,true);
     assertThat(reading.digest()).isEqualTo(hash(frozen.columns()));
     assertThat(reading.frozen()).isEqualTo(frozen);
     assertThat(canonical(reading.frozen().asset())).isEqualTo(canonical(frozen.asset()));
@@ -179,6 +179,14 @@ class RowCsvReadingsTest {
       for (int offset=0;offset<rows;offset+=97)
         assertThat(canonical(RowCsv.page(basis,reading,digest,offset,limit,size)))
             .isEqualTo(canonical(RowCsv.page(basis,frozen.columns(),digest,offset,limit,size)));
+    // Proofs that do not match never replace the values, and leave the check to the compiler.
+    assertThat(reading.checked(frozen).asset()).isEqualTo(frozen.asset());
+    assertThat(reading.checked(frozen).size()).isEqualTo(bytes.length);
+    var proofs=RowCsv.prove("altra",pin,"1",";",bytes,RowCsvReaderProofs.V2);
+    var unproven=RowCsvReading.of(basis,bytes,JSON.createObjectNode(),proofs);
+    assertThat(unproven.digest()).isEqualTo(reading.digest());
+    assertThat(unproven.checked(frozen)).isNull();
+    assertThat(RowCsvReading.of(basis,bytes,null,null).checked(frozen)).isNotNull();
     assertThat(reading.covers("due",rows)).isFalse();
     assertThat(reading.covers("uno",rows-1)).isFalse();
     assertThat(reading.bytes()).isLessThan(3L*bytes.length+80L*rows);

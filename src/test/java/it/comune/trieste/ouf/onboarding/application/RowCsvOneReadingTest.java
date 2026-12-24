@@ -17,7 +17,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -68,8 +68,13 @@ class RowCsvOneReadingTest {
     String id;
     RowModelArchive.Scope scope;
 
-    Practice(int rows) throws Exception {
+    final boolean typed;
+
+    Practice(int rows) throws Exception { this(rows,false); }
+
+    Practice(int rows,boolean typed) throws Exception {
       this.rows=rows;
+      this.typed=typed;
       var text=new StringBuilder("sigla;titolo\n");
       for (int i=0;i<rows;i++) text.append('M').append(i).append(';').append(i%5==3?"":i%5==4?"\"Luce; è\n🙂\"":"Ombra "+i%3).append('\n');
       bytes=text.toString().getBytes(StandardCharsets.UTF_8);
@@ -93,13 +98,23 @@ class RowCsvOneReadingTest {
       open=vector.get("create").deepCopy();
       open.put("assetId",asset.toString()).put("commandKey",UUID.randomUUID().toString());
       ((ObjectNode)open.get("unitProfileRef")).put("profileId",profile.toString()).put("schemaHash",(String)unit.get("schemaHash"));
+      var analysis=UUID.randomUUID();
+      if (typed) open.put("readerProofsContract",RowCsvReaderProofs.V3).put("batchId",batch()).put("analysisId",analysis.toString())
+          .put("expectedRevision",17);
+      when(semantic.readerCatalog(eq(tenant),anyBoolean())).thenReturn(release);
       var opened=csv.open(user,open,"open");
       id=(String)opened.get("sourceId");
-      scope=new RowModelArchive.Scope((UUID)opened.get("onboardingVersionId"),UUID.randomUUID());
+      scope=new RowModelArchive.Scope((UUID)opened.get("onboardingVersionId"),analysis);
       source=RowCsv.source(id,open.get("unitProfileRef"),"projection-1",";",bytes);
       when(semantic.terms(eq(tenant),any())).thenAnswer(call->vector.get("terms").deepCopy());
       doThrow(new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(60)))
           .when(semantic).assessCsv(eq(tenant),any(),any());
+    }
+
+    String batch() { return vector.at("/rounds/0/proposal/batchId").asText(); }
+
+    ObjectNode bound(ObjectNode body) {
+      return typed?body.put("batchId",batch()).put("expectedRevision",17):body;
     }
 
     PrincipalContext worker(String capability) {
@@ -112,7 +127,14 @@ class RowCsvOneReadingTest {
           .put("commandKey",UUID.randomUUID().toString());
       basis=command.withObject("/basis");
       basis.put("tenant",tenant).put("analysisId",scope.analysisId().toString()).set("source",source);
-      return command;
+      if (typed) {
+        var proofs=RowCsv.prove(id,open.get("unitProfileRef"),"projection-1",";",bytes,RowCsvReaderProofs.V3,
+            new RowCsvReaderProofs.PartialRule(990,100));
+        ((ObjectNode)basis.at("/evidence/0")).set("detail",source.at("/observed/fileHash"));
+        basis.withArray("evidence").addObject().put("id",RowCsvReaderBinding.MARKER).put("kind","DECLARED")
+            .put("ref",RowCsvReaderProofs.V3).put("detail",hash(proofs.transport()));
+      }
+      return bound(command);
     }
 
     void propose() { assertThat(csv.propose(()->user,scope,1,proposal())).containsEntry("state","VERIFYING"); }
@@ -120,7 +142,7 @@ class RowCsvOneReadingTest {
     ObjectNode page(int version,int offset,int limit) {
       var body=JSON.createObjectNode().put("practiceRef",scope.practiceRef().toString()).put("analysisId",scope.analysisId().toString())
           .put("expectedVersion",version).put("profileHash",hash(source)).put("offset",offset).put("limit",limit);
-      return csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,version,body,offset,limit);
+      return csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,version,bound(body),offset,limit);
     }
 
     List<ObjectNode> pages() {
@@ -140,23 +162,65 @@ class RowCsvOneReadingTest {
       result.set("binding",RowModel.binding(model));
       model.set("result",result);
       body.set("model",model);
-      return body;
+      return bound(body);
     }
 
     void attest() {
       assertThat(csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback()).state()).isEqualTo("PASS");
     }
 
+    ObjectNode candidate;
+
     RowCsvExecution execution() {
       var transport=mock(RowControlGateway.class);
       var route=new RowControlGateway.PreflightRoute(new RowPeriodicGrant.Profile("test-onboarding",hash(source),RowCsvGrant.CONTENT,
           Instant.now().plusSeconds(3600)),hash(source));
       when(transport.rehearsalProfile(tenant,id)).thenReturn(route);
+      when(transport.csvProfile(tenant,id)).thenReturn(route);
+      when(grants.csvRead(eq(tenant),eq(id),anyString(),anyString())).thenAnswer(call->
+          new AuthorizationPolicyRegistry.CurrentRead(worker("ouf.onboarding.configuration.read"),
+              new it.comune.trieste.ouf.onboarding.authorization.RowAuthority.ReadProof("fixture",1,Instant.now().plusSeconds(7200))));
       var out=new RowCsvExecution(db,tx,Optional.of(transport),publications,compiler,
           new RuntimePublicationEnvelope(JSON,tenant,2097152),grants,semantic,storage);
-      Map.of("reader","worker-i","udp","worker-u","tenant",tenant,"practice",csv)
+      Map.of("reader","worker-i","udp","worker-u","tenant",tenant,"practice",csv,
+          "readings",ReflectionTestUtils.getField(csv,"readings"))
           .forEach((name,value)->ReflectionTestUtils.setField(out,name,value));
       return out;
+    }
+
+    Map<String,Object> review;
+
+    void approve() {
+      ReflectionTestUtils.setField(csv,"execution",execution());
+      assertThat(csv.decide(user,(UUID)review.get("challengeId"),scope.practiceRef(),"confirm",
+          new Decision((String)review.get("configurationHash"),(int)review.get("version")),"test")).containsEntry("state","APPROVED");
+    }
+
+    void publish() {
+      execution().resume();
+      var row=db.sql("select phase,incident,candidate from ouf_onboarding.csv_execution where practice_id=:p")
+          .param("p",scope.practiceRef()).query().singleRow();
+      assertThat(row).containsEntry("incident",null).containsEntry("phase","PREFLIGHT");
+      candidate=parse(((String)row.get("candidate")).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** The same approval compiled from the file alone. */
+    ObjectNode compiledAgain() {
+      var row=db.sql("""
+          select c.model,c.manifest,rp.transport,r.term_configuration,d.decision_id,d.config_revision,d.target_hash,x.started_at,r.challenge_id,k.document
+          from ouf_onboarding.csv_execution x join ouf_onboarding.csv_review r using(practice_id,challenge_id)
+          join ouf_onboarding.csv_receipt c using(practice_id,revision)
+          join ouf_onboarding.approval_decision d on d.challenge_id=x.challenge_id
+          join ouf_onboarding.csv_pin k on k.practice_id=x.practice_id
+          left join ouf_onboarding.csv_reader_proofs rp on rp.practice_id=x.practice_id
+          where x.practice_id=:p""").param("p",scope.practiceRef()).query().singleRow();
+      java.util.function.Function<String,ObjectNode> doc=name->parse(((String)row.get(name)).getBytes(StandardCharsets.UTF_8));
+      return RowCsvCompiler.compile(compiler,new RowCsvCompiler.Approval(scope.practiceRef(),(UUID)row.get("challenge_id"),
+          (UUID)row.get("decision_id"),(String)row.get("target_hash"),((Number)row.get("config_revision")).intValue(),
+          doc.apply("model"),doc.apply("manifest"),doc.apply("term_configuration"),doc.apply("document").get("generation").asText(),
+          ref,((java.sql.Timestamp)row.get("started_at")).toInstant(),"test","1",
+          doc.apply("document").at("/typedColumns/proofHash").textValue(),
+          typed?RowCsvReaderProofs.PartialRule.of(doc.apply("transport")):null,false),bytes,false);
     }
 
     Map<String,Object> prepare() {
@@ -164,7 +228,7 @@ class RowCsvOneReadingTest {
       var cmd=new Prepare(id,scope.practiceRef(),3,UUID.randomUUID().toString(),null,null,
           SourceUnitProfiles.Reference.parse(open.get("unitProfileRef")),
           new RowModelBinding(RowV2.CONTRACT,vector.at("/rounds/0/proposal/batchId").asText(),scope.analysisId().toString()));
-      return csv.prepare(user,cmd,hash(JSON.valueToTree(cmd)));
+      return review=csv.prepare(user,cmd,hash(JSON.valueToTree(cmd)));
     }
 
     /** The page as the complete file gives it, without any reuse. */
@@ -197,6 +261,7 @@ class RowCsvOneReadingTest {
   @AfterEach void restore() {
     ReflectionTestUtils.setField(csv,"execution",configured);
     ReflectionTestUtils.setField(csv,"readings",readings);
+    ReflectionTestUtils.setField(csv,"readerProofs",false);
     for (var key:readings.keys(RowCsvReadings.Key.class)) readings.close(key);
   }
 
@@ -210,9 +275,10 @@ class RowCsvOneReadingTest {
     }
   }
 
-  @ParameterizedTest @ValueSource(ints={1,4,16})
-  void readingsDoNotGrowWithTheRows(int count) throws Exception {
-    var practice=new Practice(count*PAGE);
+  @ParameterizedTest @CsvSource({"1,false","4,false","16,false","1,true","4,true","16,true"})
+  void readingsDoNotGrowWithTheRows(int count,boolean typed) throws Exception {
+    ReflectionTestUtils.setField(csv,"readerProofs",typed);
+    var practice=new Practice(count*PAGE,typed);
     long start=practice.reads();
     var counted=new TreeMap<String,List<Long>>();
     var pages=new ArrayList<ObjectNode>();
@@ -221,16 +287,59 @@ class RowCsvOneReadingTest {
     steps.put("2 pagine",()->pages.addAll(practice.pages()));
     steps.put("3 attestazione",practice::attest);
     steps.put("4 scheda",()->assertThat(practice.prepare()).containsEntry("state","IN_REVIEW"));
+    steps.put("5 approvazione",practice::approve);
+    steps.put("6 pacchetto",practice::publish);
     for (var step:steps.entrySet()) {
       long before=practice.reads();
       int scans=scans(step.getValue());
       counted.put(step.getKey(),List.of(practice.reads()-before,(long)scans));
     }
-    System.out.println("LETTURE pagine="+count+" [depositi, scansioni] "+counted+" totale="+(practice.reads()-start));
+    System.out.println("LETTURE pagine="+count+" con tipi="+typed+" [depositi, scansioni] "+counted+" totale="+(practice.reads()-start));
     assertThat(pages).hasSize(count);
     practice.same(pages);
     assertThat(counted).isEqualTo(Map.of("1 proposta",List.of(1L,1L),"2 pagine",List.of(0L,0L),
-        "3 attestazione",List.of(0L,0L),"4 scheda",List.of(1L,1L)));
+        "3 attestazione",List.of(0L,0L),"4 scheda",List.of(1L,0L),"5 approvazione",List.of(1L,0L),"6 pacchetto",List.of(1L,0L)));
+    assertThat(canonical(practice.candidate)).isEqualTo(canonical(practice.compiledAgain()));
+    assertThat(practice.candidate.at("/asset/rowHashes")).hasSize(practice.rows);
+    assertThat(readings.keys(RowCsvReadings.Key.class)).isEmpty();
+  }
+
+  @Test void withoutAnyReuseThePackageIsTheSame() throws Exception {
+    use(replica(0));
+    var practice=new Practice(2*PAGE);
+    practice.propose();
+    practice.same(practice.pages());
+    assertThat(scans(practice::attest)).isOne();
+    assertThat(scans(practice::prepare)).isOne();
+    assertThat(scans(practice::approve)).isOne();
+    assertThat(scans(practice::publish)).isOne();
+    assertThat(canonical(practice.candidate)).isEqualTo(canonical(practice.compiledAgain()));
+  }
+
+  @Test void aFileThatChangedAfterTheApprovalIsNeverPublished() throws Exception {
+    var practice=new Practice(2*PAGE);
+    practice.propose();
+    practice.pages();
+    practice.attest();
+    practice.prepare();
+    practice.approve();
+    assertThat(readings.keys(RowCsvChecked.Key.class)).hasSize(1);
+    practice.bytes[practice.bytes.length-2]^=1;
+    assertThatThrownBy(practice::publish).isInstanceOf(AssertionError.class);
+    assertThat(db.sql("select incident from ouf_onboarding.csv_execution where practice_id=:p and candidate is null")
+        .param("p",practice.scope.practiceRef()).query(String.class).single()).isEqualTo("INVALID");
+  }
+
+  @Test void aRejectedCardReleasesTheDigests() throws Exception {
+    var practice=new Practice(2*PAGE);
+    practice.propose();
+    practice.pages();
+    practice.attest();
+    practice.prepare();
+    assertThat(readings.keys(RowCsvChecked.Key.class)).hasSize(1);
+    csv.decide(practice.user,(UUID)practice.review.get("challengeId"),practice.scope.practiceRef(),"reject",
+        new Decision((String)practice.review.get("configurationHash"),(int)practice.review.get("version")),"test");
+    assertThat(readings.keys(RowCsvReadings.Key.class)).isEmpty();
   }
 
   private RowCsvReadings replica(long bytes) {

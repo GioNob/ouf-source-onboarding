@@ -32,18 +32,32 @@ final class RowCsvCompiler {
   }
 
   static ObjectNode compile(PublishedBundleCompiler compiler,Approval a,byte[] raw,boolean enabled) {
+    return compile(compiler,a,check(a,raw,enabled),enabled);
+  }
+
+  private static void marker(Approval a) {
+    if (a.proofHash()!=null) {
+      var marker=RowModel.index(a.model.path("evidence"),"id").get(RowCsvReaderBinding.MARKER);
+      require(marker!=null && a.proofHash().equals(marker.path("detail").textValue()),RowCsvReaderProofs.MISMATCH);
+    }
+  }
+
+  /** The only part of the compilation that reads the rows. It does not depend on the decision. */
+  static RowCsvChecked check(Approval a,byte[] raw,boolean enabled) {
+    marker(a);
+    var frozen=RowCsv.freeze(a.model,raw,null,a.proofHash()!=null,a.partialRule());
+    RowCsv.keys(a.model,frozen.columns(),enabled);
+    return new RowCsvChecked(frozen.asset(),raw.length);
+  }
+
+  static ObjectNode compile(PublishedBundleCompiler compiler,Approval a,RowCsvChecked file,boolean enabled) {
+    marker(a);
     var model=a.model.deepCopy();
     boolean local=enabled && RowLocalKey.present(model);
     var src=model.required("source");
     var id=src.required("sourceId").asText();
     var plan=model.required("plan");
-    if (a.proofHash()!=null) {
-      var marker=RowModel.index(model.path("evidence"),"id").get(RowCsvReaderBinding.MARKER);
-      require(marker!=null && a.proofHash().equals(marker.path("detail").textValue()),RowCsvReaderProofs.MISMATCH);
-    }
-    var frozen=RowCsv.freeze(model,raw,null,a.proofHash()!=null,a.partialRule());
-    RowCsv.keys(model,frozen.columns(),local);
-    var asset=frozen.asset();
+    var asset=file.asset();
     String receipt="ths:row-model:"+a.decision;
     ((ObjectNode)model.required("result")).putObject("approval").put("channel","THS").put("receiptRef",receipt)
         .put("basisHash",RowModel.binding(model).path("basisHash").asText()).put("rulesHash",hash(model.at("/result/rules")));
@@ -81,7 +95,7 @@ final class RowCsvCompiler {
         .put("sourceSchemaVersion",src.required("schemaVersion").asText())
         .put("semanticPublicationSetRef",a.manifest.required("publicationSetId").asText())
         .put("observationPolicy","ACQUISITION_TIME").put("authorityPolicyRef",a.policy)
-        .put("expectedSize",raw.length).put("maxRows",10000).put("maxColumns",ManagedFileLimits.MAX_COLUMNS)
+        .put("expectedSize",file.size()).put("maxRows",10000).put("maxColumns",ManagedFileLimits.MAX_COLUMNS)
         .put("maxCellChars",1000000).putArray("mappingRefs").add(mappingId);
     var udp=runtime.putObject("udp");
     var materialization=udp.putObject("materialization").put("policyRef",a.policy).put("checkpointInterval",100);

@@ -22,8 +22,27 @@ final class RowCsvReading implements RowCsvReadings.Held, RowCsv.Cells {
   private final int[] ends;
   private final byte[] asset;
   private final String digest;
+  private final int size;
+  private final boolean proven;
 
-  RowCsvReading(RowCsv.Frozen frozen) {
+  /**
+   * One scan for the pages, the attestation and the compiler. With reader proofs, it also counts them again.
+   * If they do not match, the values are still those of the file: the compiler repeats the check and tells the reason.
+   */
+  static RowCsvReading of(JsonNode basis,byte[] bytes,ObjectNode warnings,RowCsvReaderProofs proofs) {
+    if (proofs!=null) {
+      try {
+        return new RowCsvReading(RowCsv.freeze(basis,bytes,warnings,true,proofs.rule()),bytes.length,true);
+      } catch (IllegalArgumentException unproven) {
+        if (warnings!=null) warnings.removeAll();
+      }
+    }
+    return new RowCsvReading(RowCsv.freeze(basis,bytes,warnings),bytes.length,proofs==null);
+  }
+
+  RowCsvReading(RowCsv.Frozen frozen,int size,boolean proven) {
+    this.size=size;
+    this.proven=proven;
     digest=hash(frozen.columns());
     asset=canonical(frozen.asset()).getBytes(StandardCharsets.UTF_8);
     rows=frozen.asset().required("rowHashes").size();
@@ -42,6 +61,9 @@ final class RowCsvReading implements RowCsvReadings.Held, RowCsv.Cells {
   }
 
   String digest() { return digest; }
+
+  /** For the compiler, once the caller has also checked the keys. Null if the reader proofs are still to be checked. */
+  RowCsvChecked checked(RowCsv.Frozen frozen) { return proven?new RowCsvChecked(frozen.asset(),size):null; }
 
   @Override public boolean covers(String field,long count) { return rows==count && fields.containsKey(field); }
 

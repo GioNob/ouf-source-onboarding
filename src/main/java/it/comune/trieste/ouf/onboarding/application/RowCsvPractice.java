@@ -318,20 +318,22 @@ public class RowCsvPractice {
   private RowCsvReading reading(Head h) {
     var key=readingKey(h);
     var reading=readings.read(key,RowCsvReading.class,
-        ()->new RowCsvReading(RowCsv.freeze(h.basis(),storage.getObject().get(h.staging()))));
+        ()->RowCsvReading.of(h.basis(),storage.getObject().get(h.staging()),null,h.proofs()));
     if (!reading.digest().equals(h.digest())) readings.close(key);
     return reading;
   }
 
   /** The values serve one verification. Every transition ends it, here at once and on the other replicas with the sweep. */
-  private void closeReadings(UUID practice) {
+  private void closeReadings(UUID practice,Phase next) {
+    // The digests of the rows follow the same model up to its publication.
+    Runnable close=next.awaitsPerson() || next==Phase.APPROVED?()->readings.closeValues(practice):()->readings.close(practice);
     if (!org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
-      readings.closeValues(practice);
+      close.run();
       return;
     }
     org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
         new org.springframework.transaction.support.TransactionSynchronization() {
-          @Override public void afterCompletion(int status) { readings.closeValues(practice); }
+          @Override public void afterCompletion(int status) { close.run(); }
         });
   }
 
@@ -397,7 +399,7 @@ public class RowCsvPractice {
         insert into ouf_onboarding.csv_transition(practice_id,version,phase,revision,pin_version,correction) values(:p,:v,:s,:r,:k,:why)
         """).param("p",practice).param("v",expected+1).param("s",phase.name()).param("why",correction,java.sql.Types.VARCHAR)
         .param("r",revision).param("k",pin==0?null:pin,java.sql.Types.INTEGER).update();
-    closeReadings(practice);
+    closeReadings(practice,phase);
   }
 
   private void advance(Head h,Phase phase) {
@@ -1089,9 +1091,8 @@ public class RowCsvPractice {
       }
     }
     var warnings=controlled?JSON.createObjectNode():null;
-    var frozen=RowCsv.freeze(basis,storage.getObject().get(h.staging()),warnings);
-    var columns=frozen.columns();
-    var reading=new RowCsvReading(frozen);
+    var reading=RowCsvReading.of(basis,storage.getObject().get(h.staging()),warnings,h.proofs());
+    var columns=reading.frozen().columns();
     var evidence=reading.digest();
     RowCodelist.verifyDraft(basis,h.pin(),new RowSemantic.Release(h.pin().get("catalog"),h.pin().get("generation")),columns,semantic,
         ()->tx.executeWithoutResult(status->proposalAuthority(caller.get(),lock(h),batch)));
@@ -1754,6 +1755,7 @@ public class RowCsvPractice {
     String outcome=model.at("/result/status").asText();
     require(Set.of("PASS","BLOCKED").contains(outcome),"ROW_STATUS");
     boolean pass="PASS".equals(outcome);
+    RowCsvChecked checked=null;
     if (pass) {
       boolean semanticPass=false;
       for (var rule:model.at("/result/rules"))
@@ -1764,11 +1766,13 @@ public class RowCsvPractice {
       require(reading.digest().equals(h.digest()),"VALUE_EVIDENCE_MISSING");
       var frozen=reading.frozen();
       RowCsv.keys(model,frozen.columns(),localKeyEnabled());
+      checked=reading.checked(frozen);
     }
+    var file=checked;
     long epoch=h.meaning()==null?0:catalogEpoch(h.tenant(),false);
     live(h);
     var back=pass?null:previous(h,new CsvMeaningHistory.Refusal("BLOCKED",failed(model)));
-    return tx.execute(status->{
+    var event=tx.execute(status->{
       var now=head(h.tenant(),h.id(),true);
       checkService(now,caller.get(),scope,RowModelService.ATTEST);
       if (h.meaning()!=null && now.version()==version && catalogEpoch(h.tenant(),true)!=epoch) throw stale();
@@ -1790,6 +1794,9 @@ public class RowCsvPractice {
       }
       return receipt(actor,h.id(),version,digest).orElseThrow(RowModelArchive::stale);
     });
+    if (file!=null) readings.keep(new RowCsvChecked.Key(h.id(),h.staging(),hash(model),
+        h.pin().at("/typedColumns/proofHash").textValue(),h.proofs()==null?null:h.proofs().rule(),localKeyEnabled()),file);
+    return event;
   }
 
   private static Set<String> failed(JsonNode model) {
