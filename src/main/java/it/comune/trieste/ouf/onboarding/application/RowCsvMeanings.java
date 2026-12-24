@@ -178,6 +178,25 @@ public final class RowCsvMeanings {
     return null;
   }
 
+  // Each check of a column issues a new receipt, which does not change what the person chose.
+  private static boolean sameMeaning(JsonNode a,JsonNode b) {
+    return a.isObject() && b.isObject() && withoutReceipts(a).equals(withoutReceipts(b));
+  }
+
+  private static JsonNode sameMeaning(JsonNode column,JsonNode earlier,JsonNode choice) {
+    var exact=option(column,choice);
+    var chosen=option(earlier,choice);
+    if (exact!=null || chosen==null) return exact;
+    for (var option:column.path("options")) if (sameMeaning(option,chosen)) return option;
+    return null;
+  }
+
+  private static JsonNode withoutReceipts(JsonNode option) {
+    var part=((ObjectNode)option.deepCopy()).retain("leaf","nodes","evidence");
+    part.withArray("evidence").removeIf(e->e.path("id").asText().startsWith("assessment-"));
+    return part;
+  }
+
   private static JsonNode selected(JsonNode col,JsonNode choice) {
     boolean key="KEY".equals(col.path("use").textValue());
     return switch (choice.path("action").asText()) {
@@ -420,13 +439,16 @@ public final class RowCsvMeanings {
     for (var c:previous) {
       int i=c.get("ordinal").intValue();
       var col=offers.path("columns").path(i);
-      if (!col.isObject() || !col.path("use").equals(previousOffers.path("columns").path(i).get("use"))) continue;
-      boolean keep=switch (c.get("action").asText()) {
-        case "KEEP" -> col.at("/options/0/optionId").equals(previousOffers.path("columns").path(i).at("/options/0/optionId"));
-        case "EXCLUDE" -> true;
-        default -> option(col,c)!=null;
-      };
-      if (keep) kept.add(c);
+      var before=previousOffers.path("columns").path(i);
+      if (!col.isObject() || !col.path("use").equals(before.get("use"))) continue;
+      switch (c.get("action").asText()) {
+        case "KEEP" -> { if (sameMeaning(col.at("/options/0"),before.at("/options/0"))) kept.add(c); }
+        case "EXCLUDE" -> kept.add(c);
+        default -> {
+          var part=sameMeaning(col,before,c);
+          if (part!=null) kept.add(((ObjectNode)c.deepCopy()).set("optionId",part.get("optionId")));
+        }
+      }
     }
     return kept;
   }

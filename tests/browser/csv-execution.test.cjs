@@ -679,6 +679,29 @@ test('meanings keep both alternatives available when another window edited the s
   assert.equal(body.expectedVersion,6);
   assert.equal(body.columns[0].optionId,fresh.card.meaningReview.columns[1].options[2].optionId);
 });
+for (const opened of [true,false]) test('meanings say why no check is running and follow the next card, page '+(opened?'open':'reopened'),async()=>{
+  const message='Il file e le tue scelte sono conservati. L’agente ripete il controllo.';
+  let stopped=!opened, again=false;
+  const ui=await page((path,options)=>{
+    if (options.method) { stopped=true; return response(202,{state:'VERIFYING'}); }
+    if (path.endsWith(nextId)) return response(200,meaningData(2,nextId));
+    if (!stopped) return response(200,meaningData(2));
+    return response(412,{code:'THS_REVIEW_STALE_CARD',csrfHeader:'X-CSRF',csrfToken:'csrf',
+      ...(again?{replacementChallengeId:nextId}:{state:'STALE',message})});
+  });
+  if (opened) {
+    choose(ui,'meaning-0-0'); choose(ui,'exclude-1');
+    await ui.tick(); await ui.tick();
+  }
+  assert.equal(ui.fields.status.textContent,message);
+  assert.ok(ui.fields.approve.disabled);
+  await ui.tick();
+  assert.equal(ui.fields.status.textContent,message);
+  again=true;
+  await ui.tick();
+  assert.equal(ui.context.location.searchParams.get('challenge'),nextId);
+  assert.notEqual(ui.fields.status.textContent,message);
+});
 test('meanings use the server conflict list until a corrected draft is clear',async()=>{
   let writes=0;
   const ui=await page((path,options)=>{

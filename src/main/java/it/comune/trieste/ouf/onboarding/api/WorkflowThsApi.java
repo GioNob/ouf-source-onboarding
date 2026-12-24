@@ -105,6 +105,11 @@ public class WorkflowThsApi {
     var replacement=failure.path("replacementChallengeId").asText();
     if (replacement.matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")) reply.put("replacementChallengeId",replacement);
     if ("VERIFYING".equals(failure.path("state").textValue())) reply.put("state","VERIFYING");
+    var message=failure.path("message").textValue();
+    if ("STALE".equals(failure.path("state").textValue()) && message!=null) {
+      reply.put("state","STALE");
+      reply.put("message",message);
+    }
     return ResponseEntity.status(412).cacheControl(CacheControl.noStore()).body(reply);
   }
 

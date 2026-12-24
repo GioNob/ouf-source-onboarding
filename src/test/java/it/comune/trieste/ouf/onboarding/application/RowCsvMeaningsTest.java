@@ -229,7 +229,8 @@ class RowCsvMeaningsTest {
     assertThat(review.path("settled").asBoolean()).isFalse();
     for (var key:List.of("leaf","nodes","evidence")) assertThat(review.findValues(key)).isEmpty();
     var updated=offers.deepCopy();
-    updated.withObject("/columns/1/options/0").put("optionId",hash(empty));
+    updated.withObject("/columns/1/options/0/leaf").put("reason","Altro significato.");
+    sign(updated.withObject("/columns/1/options/0"));
     assertThat(RowCsvMeanings.carry(updated,command(offers).get("columns"),offers).size()).isOne();
   }
 
@@ -257,6 +258,28 @@ class RowCsvMeaningsTest {
     assertThat(view.at("/columns/1/options/2/counts").isNull()).isTrue();
     var waiting=RowCsvMeanings.review(verified,offers,none,false,JSON.createObjectNode(),Map.of(),basis,none);
     assertThat(waiting.at("/columns/1/options/0/counts").isNull()).isTrue();
+  }
+
+  // A new check of a column issues a new receipt. The person has already chosen that meaning.
+  @Test void aChoiceSurvivesANewReceiptButNotAnotherMeaning() throws Exception {
+    var basis=new RowCsvAccessTest().basis;
+    var before=offers(basis);
+    for (int i:List.of(0,1)) receipt(before,i,"first");
+    var after=before.deepCopy();
+    for (int i:List.of(0,1)) receipt(after,i,"second");
+    var kept=RowCsvMeanings.carry(after,command(before).get("columns"),before);
+    assertThat(kept).isEqualTo(command(after).get("columns"));
+    assertThat(kept).isNotEqualTo(command(before).get("columns"));
+    var option=(ObjectNode)after.at("/columns/1/options/0");
+    option.withObject("/leaf/target").put("propertyIri","urn:other");
+    sign(option);
+    assertThat(RowCsvMeanings.carry(after,command(before).get("columns"),before)).hasSize(1);
+  }
+
+  private static void receipt(ObjectNode offers,int column,String ref) {
+    var option=(ObjectNode)offers.at("/columns/"+column+"/options/0");
+    option.putArray("evidence").addObject().put("id","assessment-"+column).put("kind","DECLARED").put("ref",ref).put("detail",ref);
+    sign(option);
   }
 
   @Test void allCollidingOrdinalsAndMissingColumnsAreReturned() throws Exception {
