@@ -1,0 +1,95 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+
+/** The verified columns of one revision, in the compact form that serves every page. Immutable. */
+final class RowCsvReading implements RowCsvReadings.Held, RowCsv.Cells {
+  /** Everything a page depends on. The basis has the source, with the digest of the file. */
+  record Key(String tenant,String issuer,String subject,UUID practice,int revision,int version,
+             UUID asset,String staging,String basis,String digest) implements RowCsvReadings.Key {
+    @Override public UUID owner() { return practice; }
+  }
+
+  private final Map<String,Integer> fields=new LinkedHashMap<>();
+  private final int rows;
+  // One column after the other. An empty cell is the null of the frozen columns: it never holds an empty text.
+  private final byte[] data;
+  private final int[] ends;
+  private final byte[] asset;
+  private final String digest;
+  private final int size;
+  private final boolean proven;
+
+  /**
+   * One scan for the pages, the attestation and the compiler. With reader proofs, it also counts them again.
+   * If they do not match, the values are still those of the file: the compiler repeats the check and tells the reason.
+   */
+  static RowCsvReading of(JsonNode basis,byte[] bytes,ObjectNode warnings,RowCsvReaderProofs proofs) {
+    if (proofs!=null) {
+      try {
+        return new RowCsvReading(RowCsv.freeze(basis,bytes,warnings,true,proofs.rule()),bytes.length,true);
+      } catch (IllegalArgumentException unproven) {
+        if (warnings!=null) warnings.removeAll();
+      }
+    }
+    return new RowCsvReading(RowCsv.freeze(basis,bytes,warnings),bytes.length,proofs==null);
+  }
+
+  RowCsvReading(RowCsv.Frozen frozen,int size,boolean proven) {
+    this.size=size;
+    this.proven=proven;
+    digest=hash(frozen.columns());
+    asset=canonical(frozen.asset()).getBytes(StandardCharsets.UTF_8);
+    rows=frozen.asset().required("rowHashes").size();
+    ends=new int[Math.addExact(1,Math.multiplyExact(rows,frozen.columns().size()))];
+    var out=new ByteArrayOutputStream();
+    int cell=0;
+    for (var column:frozen.columns().properties()) {
+      fields.put(column.getKey(),fields.size());
+      require(column.getValue().size()==rows,"VALUE_EVIDENCE_MISSING");
+      for (var value:column.getValue()) {
+        if (!value.isNull()) out.writeBytes(value.textValue().getBytes(StandardCharsets.UTF_8));
+        ends[++cell]=out.size();
+      }
+    }
+    data=out.toByteArray();
+  }
+
+  String digest() { return digest; }
+
+  /** For the compiler, once the caller has also checked the keys. Null if the reader proofs are still to be checked. */
+  RowCsvChecked checked(RowCsv.Frozen frozen) { return proven?new RowCsvChecked(frozen.asset(),size):null; }
+
+  @Override public boolean covers(String field,long count) { return rows==count && fields.containsKey(field); }
+
+  @Override public JsonNode at(String field,int row) {
+    int cell=fields.get(field)*rows+Objects.checkIndex(row,rows);
+    int size=ends[cell+1]-ends[cell];
+    return size==0?NullNode.instance:TextNode.valueOf(new String(data,ends[cell],size,StandardCharsets.UTF_8));
+  }
+
+  /** The same documents of the original reading, for who needs the whole table. */
+  RowCsv.Frozen frozen() {
+    var columns=JSON.createObjectNode();
+    for (var field:fields.keySet()) {
+      var column=columns.putArray(field);
+      for (int i=0;i<rows;i++) column.add(at(field,i));
+    }
+    try {
+      return new RowCsv.Frozen(columns,(ObjectNode)JSON.readTree(asset));
+    } catch (IOException impossible) { throw new UncheckedIOException(impossible); }
+  }
+
+  @Override public long bytes() {
+    long names=0;
+    for (var field:fields.keySet()) names+=64+2L*field.length();
+    return data.length+4L*ends.length+asset.length+names;
+  }
+
+  @Override public boolean values() { return true; }
+}

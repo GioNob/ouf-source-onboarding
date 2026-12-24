@@ -735,7 +735,7 @@ class RowCsvExecutionTest {
     RowCsvExecution.describe(out,"PROMOTING",scope,outcome);
     assertThat((String)out.get("message")).endsWith("anomalie 12, blocchi 0, celle illeggibili lasciate vuote: 5.");
     assertThat(((Map<?,?>)out.get("next")).get("userMessage")).isEqualTo(out.get("message"));
-    assertThat(out).containsEntry("anomalies",12L);
+    assertThat(out).containsEntry("anomalies",12L).containsEntry("unreadable",5L);
   }
 
   @Test void routesUseRoleAndOperationForNewCsvOnly() {

@@ -27,13 +27,17 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
     return profile(bytes,false);
   }
 
-  Profile profile(byte[] bytes,boolean v2) {
+  Profile profile(byte[] bytes,boolean v2) { return profile(bytes,v2,null); }
+
+  /** The tally, if any, counts the same rows. It never changes the profile. */
+  Profile profile(byte[] bytes,boolean v2,RowCsvTally tally) {
     String text=decode(bytes);
     char separator=delimiter(text,v2);
     CSVFormat format=format(String.valueOf(separator),'"');
     // validateHeaders rejects duplicates with the retained, data-free profiling diagnostic.
     try(CSVParser parser=CSVParser.parse(text,format)) {
       List<String> headers=parser.getHeaderNames();validateHeaders(headers);
+      if(tally!=null)tally.attempt(()->tally.header(headers,String.valueOf(separator)));
       List<Set<String>> distinct=new ArrayList<>(headers.size());
       for(int c=0;c<headers.size();c++)distinct.add(new HashSet<>());
       String[] types=new String[headers.size()];boolean[] nullable=new boolean[headers.size()];
@@ -41,6 +45,7 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
       for(CSVRecord record:parser) {
         if(v2 && RowCsv.empty(record,headers.size(),text))continue;
         if(rows>=MAX_ROWS)throw new IllegalArgumentException("row limit exceeded");
+        if(tally!=null)tally.attempt(()->tally.accept(record));
         if(!v2 && !record.isConsistent())
           throw new IllegalArgumentException(record.size()>headers.size()
               ?"CSV row exceeds declared headers":"CSV row shorter than declared headers");

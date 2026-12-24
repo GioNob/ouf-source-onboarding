@@ -14,7 +14,34 @@ final class RowCsv {
   /** CSV cells are text. Derive statistics from the complete immutable file,
    * never from a preview or the caller's claimed profile. */
   static ObjectNode source(String id,JsonNode pin,String schemaVersion,String delimiter,byte[] bytes) {
-    return scan(id,pin,schemaVersion,delimiter,bytes,null,null);
+    dialect(delimiter,bytes);
+    try {
+      var text=CsvFormatAdapter.decode(bytes);
+      try (var parser=CsvFormatAdapter.format(delimiter,'"').parse(new StringReader(text))) {
+        var header=parser.getHeaderNames();
+        header(header);
+        var counts=new LinkedHashMap<String,ObjectNode>();
+        for (var field:header) counts.put(field,JSON.createObjectNode());
+        int rows=0;
+        for (var row:parser) {
+          if (empty(row,header.size(),text)) continue;
+          require(++rows<=10000 && (long)rows*header.size()<=2_000_000,"CSV_COUNTS");
+          for (var field:header) {
+            var value=row.get(field);
+            if (!value.isEmpty()) {
+              var freq=counts.get(field);
+              freq.put(value,freq.path(value).asInt()+1);
+            }
+          }
+        }
+        require(rows>0,"CSV_COUNTS");
+        var stats=new ArrayList<RowCsvTally.Stat>();
+        for (var freq:counts.values()) stats.add(RowCsvTally.stat(freq,rows));
+        return describe(id,pin,schemaVersion,delimiter,digest(bytes),header,rows,stats);
+      }
+    } catch (IOException|UncheckedIOException invalid) {
+      throw new IllegalArgumentException("CSV_DIALECT");
+    }
   }
 
   static RowCsvReaderProofs prove(String id,JsonNode pin,String schemaVersion,String delimiter,byte[] bytes,String contract) {
@@ -23,109 +50,60 @@ final class RowCsv {
 
   static RowCsvReaderProofs prove(String id,JsonNode pin,String schemaVersion,String delimiter,byte[] bytes,String contract,
                                   RowCsvReaderProofs.PartialRule rule) {
-    var version=RowCsvReaderProofs.contract(contract);
-    var readers=new ArrayList<RowCsvReaderProofs.Column>();
-    var source=scan(id,pin,schemaVersion,delimiter,bytes,version,readers);
-    return RowCsvReaderProofs.build(source,version,rule,readers);
+    return count(delimiter,bytes,RowCsvReaderProofs.contract(contract)).proofs(id,pin,schemaVersion,rule);
   }
 
-  private static ObjectNode scan(String id,JsonNode pin,String schemaVersion,String delimiter,byte[] bytes,
-                                 RowCsvReaderProofs.Contract contract,List<RowCsvReaderProofs.Column> readers) {
+  static RowCsvTally.Counted count(String delimiter,byte[] bytes,RowCsvReaderProofs.Contract contract) {
+    dialect(delimiter,bytes);
+    try {
+      var text=CsvFormatAdapter.decode(bytes);
+      try (var parser=CsvFormatAdapter.format(delimiter,'"').parse(new StringReader(text))) {
+        var tally=new RowCsvTally(contract,bytes.length);
+        tally.header(parser.getHeaderNames(),delimiter);
+        for (var row:parser) if (!empty(row,parser.getHeaderNames().size(),text)) tally.accept(row);
+        return tally.finish(digest(bytes));
+      }
+    } catch (IOException|UncheckedIOException invalid) {
+      throw new IllegalArgumentException("CSV_DIALECT");
+    }
+  }
+
+  private static void dialect(String delimiter,byte[] bytes) {
     require(bytes.length<=10485760 && Set.of(",",";").contains(delimiter),"CSV_DIALECT");
+  }
+
+  static void header(List<String> header) {
+    require(!header.isEmpty() && header.size()<=ManagedFileLimits.MAX_COLUMNS,"CSV_HEADER");
+    var seen=new HashSet<String>();
+    for (var field:header)
+      require(!field.isBlank() && field.length()<=ManagedFileLimits.MAX_COLUMN_NAME_CHARS && seen.add(field),"CSV_HEADER");
+  }
+
+  static String digest(byte[] bytes) {
+    try {
+      return "sha256:"+HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+    } catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+  }
+
+  /** The source of a practice, from the counts of its whole file. */
+  static ObjectNode describe(String id,JsonNode pin,String schemaVersion,String delimiter,String fileHash,List<String> header,
+                             int rows,List<RowCsvTally.Stat> counts) {
     var source=JSON.createObjectNode().put("sourceId",id).put("mode","CSV").put("schemaVersion",schemaVersion);
     source.set("unitProfileRef",pin);
     var projection=source.putObject("projection").put("encoding","UTF-8").put("delimiter",delimiter).put("quote","\"");
     var columns=projection.putObject("columns");
-    var observed=source.putObject("observed");
-    var counts=new LinkedHashMap<String,ObjectNode>();
-    try {
-      observed.put("fileHash","sha256:"+HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));
-      var text=CsvFormatAdapter.decode(bytes);
-      try (var parser=format(projection).parse(new StringReader(text))) {
-        var header=parser.getHeaderNames();
-        require(!header.isEmpty() && header.size()<=ManagedFileLimits.MAX_COLUMNS,"CSV_HEADER");
-        if (readers!=null) {
-          require(header.size()<=512,"CSV_READER_LIMIT");
-          for (int i=0;i<header.size();i++) readers.add(new RowCsvReaderProofs.Column(contract));
-        }
-        projection.set("header",JSON.valueToTree(header));
-        for (var field:header) {
-          require(!field.isBlank() && field.length()<=ManagedFileLimits.MAX_COLUMN_NAME_CHARS &&
-              counts.put(field,JSON.createObjectNode())==null,"CSV_HEADER");
-        }
-        var packed=readers==null?null:new FrequencyBuffer(bytes.length,header.size());
-        int rows=0;
-        for (var row:parser) {
-          if (empty(row,header.size(),text)) continue;
-          require(++rows<=10000 && (long)rows*header.size()<=2_000_000,"CSV_COUNTS");
-          int ordinal=0;
-          for (var field:header) {
-            var value=row.get(field);
-            if (readers!=null) {
-              readers.get(ordinal++).accept(value);
-              packed.add(value);
-            } else if (!value.isEmpty()) {
-              var freq=counts.get(field);
-              freq.put(value,freq.path(value).asInt()+1);
-            }
-          }
-        }
-        require(rows>0,"CSV_COUNTS");
-        var stats=observed.put("rowCount",rows).putObject("columns");
-        int index=0;
-        for (var field:header) {
-          var freq=packed==null?counts.get(field):packed.frequencies(index++);
-          int missing=rows;
-          for (var count:freq) missing-=count.intValue();
-          columns.putObject(field).put("type","string").put("description",field).put("nullable",missing>0);
-          stats.putObject(field).put("nullCount",missing).put("distinctCount",freq.size()).put("frequenciesHash",hash(freq));
-        }
-      }
-    } catch (IOException|UncheckedIOException|java.security.NoSuchAlgorithmException invalid) {
-      throw new IllegalArgumentException("CSV_DIALECT");
+    projection.set("header",JSON.valueToTree(header));
+    var stats=source.putObject("observed").put("fileHash",fileHash).put("rowCount",rows).putObject("columns");
+    for (int i=0;i<header.size();i++) {
+      var field=header.get(i);
+      var count=counts.get(i);
+      columns.putObject(field).put("type","string").put("description",field).put("nullable",count.missing()>0);
+      stats.putObject(field).put("nullCount",count.missing()).put("distinctCount",count.distinct())
+          .put("frequenciesHash",count.frequencies());
     }
     source.put("schemaHash",SourceApiSchemaV2.fingerprint(schemaVersion,projection));
     RowSchema.V2.part("source",source);
     return source;
-  }
-
-  // Exact historical frequencies require the original lexemes. Bound the scratch
-  // space by the byte and cell ceilings instead of retaining a JSON entry per
-  // distinct cell across the entire table. Only one column is expanded at a time.
-  private static final class FrequencyBuffer {
-    private final byte[] data;
-    private final int[] ends;
-    private final int width;
-    private int cells;
-
-    FrequencyBuffer(int bytes,int width) {
-      this.width=width;
-      data=new byte[bytes];
-      // Each cell consumes at least one separator, terminator or byte of input
-      // (the header accounts for the last record without a line terminator).
-      ends=new int[1+Math.min(bytes,Math.min(2_000_000,10000*width))];
-    }
-
-    void add(String value) {
-      int pos=ends[cells];
-      if (!value.isEmpty()) {
-        byte[] raw=value.getBytes(StandardCharsets.UTF_8);
-        System.arraycopy(raw,0,data,pos,raw.length);
-        pos+=raw.length;
-      }
-      ends[++cells]=pos;
-    }
-
-    ObjectNode frequencies(int ordinal) {
-      var freq=JSON.createObjectNode();
-      for (int i=ordinal;i<cells;i+=width) {
-        int size=ends[i+1]-ends[i];
-        if (size==0) continue;
-        var value=new String(data,ends[i],size,StandardCharsets.UTF_8);
-        freq.put(value,freq.path(value).asInt()+1);
-      }
-      return freq;
-    }
   }
 
   private static CSVFormat format(JsonNode projection) {
@@ -329,9 +307,25 @@ final class RowCsv {
     return page(basis,columns,digest,offset,limit,MAX_BYTES);
   }
 
+  /** The cells of a frozen table, whatever their form in memory. */
+  interface Cells {
+    /** Whether the field is present with exactly this number of rows. */
+    boolean covers(String field,long rows);
+    JsonNode at(String field,int row);
+  }
+
   static ObjectNode page(JsonNode basis,JsonNode columns,String digest,int offset,int limit,int pageBytes) {
+    return page(basis,new Cells() {
+      @Override public boolean covers(String field,long rows) {
+        return columns.path(field).isArray() && columns.path(field).size()==rows;
+      }
+      @Override public JsonNode at(String field,int row) { return columns.get(field).get(row); }
+    },digest,offset,limit,pageBytes);
+  }
+
+  static ObjectNode page(JsonNode basis,Cells cells,String digest,int offset,int limit,int pageBytes) {
     require("CSV".equals(basis.at("/source/mode").asText()) && hash(basis.required("source")).equals(digest)
-        && offset>=0 && limit>0 && !columns.isEmpty(),"VALUE_EVIDENCE_MISSING");
+        && offset>=0 && limit>0,"VALUE_EVIDENCE_MISSING");
     long count=basis.at("/source/observed/rowCount").asLong();
     require(offset<count || count==0 && offset==0,"ROW_PAGE");
     int end=(int)Math.min(count,offset+(long)Math.min(limit,512));
@@ -342,15 +336,15 @@ final class RowCsv {
     for (var leaf:basis.at("/plan/leaves")) if ("INCLUDE".equals(leaf.path("action").asText())) {
       if (!controlled) RowV2.access(leaf);
       var f=leaf.path("field").asText();
-      var cells=columns.required(f);
-      require(cells.isArray() && cells.size()==count,"VALUE_EVIDENCE_MISSING");
+      require(cells.covers(f,count),"VALUE_EVIDENCE_MISSING");
       var array=slice.putArray(f);
-      for (int i=offset;i<end;i++) array.add(cells.get(i));
+      for (int i=offset;i<end;i++) array.add(cells.at(f,i));
     }
+    require(!slice.isEmpty(),"VALUE_EVIDENCE_MISSING");
     if (end==count) page.putNull("nextOffset"); else page.put("nextOffset",end);
     if (canonical(page).getBytes(StandardCharsets.UTF_8).length>Math.min(pageBytes,MAX_BYTES)) {
       require(end-offset>1,"ROW_SIZE");
-      return page(basis,columns,digest,offset,(end-offset)/2,pageBytes);
+      return page(basis,cells,digest,offset,(end-offset)/2,pageBytes);
     }
     return page;
   }

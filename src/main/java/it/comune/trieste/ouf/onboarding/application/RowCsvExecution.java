@@ -66,6 +66,7 @@ final class RowCsvExecution {
       out.put("represented",represented);
       out.put("excluded",excluded);
       out.put("anomalies",anomalies);
+      out.put("unreadable",unreadable);
       if (outcome.has("pendingSummary")) {
         var pending=outcome.required("pendingSummary");
         out.put("pendingSummary",Map.of("codes",counter(pending,"codes",0),
@@ -218,6 +219,7 @@ final class RowCsvExecution {
   private final RowSemantic semantic;
   private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowCsvExecution.class);
   private final org.springframework.beans.factory.ObjectProvider<ManagedFileStagingStore> storage;
+  @org.springframework.beans.factory.annotation.Autowired private RowCsvReadings readings=RowCsvReadings.none();
   @Value("${ouf.onboarding.row-model.codelist-v1-enabled:false}") private boolean codesEnabled;
   @Value("${ouf.onboarding.row-model.ingestion-client:}") private String reader;
   @Value("${ouf.onboarding.row-model.udp-client:}") private String udp;
@@ -566,10 +568,17 @@ final class RowCsvExecution {
   boolean linksEnabled() { return practice!=null && practice.linksEnabled(); }
   boolean localKeyEnabled() { return practice!=null && practice.localKeyEnabled(); }
 
+  // The stored file is read and its digest verified every time. Its rows are scanned again only if nobody has done it.
+  private RowCsvChecked checked(RowCsvCompiler.Approval approval,byte[] raw) {
+    boolean local=localKeyEnabled();
+    if (!RowCsvChecked.same(approval.model(),raw)) return RowCsvCompiler.check(approval,raw,local);
+    return readings.read(RowCsvChecked.key(approval,local),RowCsvChecked.class,()->RowCsvCompiler.check(approval,raw,local));
+  }
+
   ObjectNode compile(RowCsvCompiler.Approval approval,byte[] raw) {
     require(!approval.links() || linksEnabled(),RowCsvLinks.INVALID);
     enabled(approval.model());
-    var candidate=RowCsvCompiler.compile(compiler,approval,raw,localKeyEnabled());
+    var candidate=RowCsvCompiler.compile(compiler,approval,checked(approval,raw),localKeyEnabled());
     envelopes.measure(approval.practice(),approval.model().at("/source/sourceId").asText(),approval.practice(),1,
         candidate.at("/publication/checksum").asText(),canonical(candidate.get("publication"))).requireFits();
     return candidate;
@@ -866,6 +875,7 @@ final class RowCsvExecution {
       require(current(w) && instant(p,"expiresAt").isAfter(Instant.now()),"CSV_AUTHORITY");
       transition(w,RowCsvFlow.COMPILE,",candidate=:c,facts=:p,scope_hash=:h,routes_binding=coalesce(routes_binding,:rb)",
           Map.of("rb",route.binding(),"c",canonical(candidate),"p",canonical(p),"h",hash(p.get("scope")).substring(7)));
+      readings.close(w.id);
       return;
     }
     ObjectNode candidate=doc(w.row,"candidate");

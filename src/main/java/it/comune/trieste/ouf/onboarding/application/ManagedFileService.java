@@ -227,9 +227,14 @@ public class ManagedFileService {
       throw invalid("ONB_FILE_HASH_MISMATCH","Staged content hash does not match downloaded content");
     var media=String.valueOf(asset.get("media_type"));
     if(csvV2 && !"text/csv".equals(media))throw invalid("ONB_PROFILE_OPERATION_INVALID","CSV profile expected");
+    // The practice opened on this file needs exact counts of the same rows. One scan gives both.
+    var tally=csvV2 && readerProofs
+        ?new RowCsvTally(RowCsvReaderProofs.contract(RowCsvReaderProofs.V3),bytes.length):null;
     var result=ManagedFileContentInspector.GPKG.equals(media)
         ?profiler.geoPackageProfile(bytes,(profile,budget)->encodeProfile(profile,value->writeBounded(value,budget)))
-        :encodeProfile(csvV2 ? profiler.csvV2(bytes) : profiler.profile(bytes,media,options),this::write);
+        :encodeProfile(csvV2 ? profiler.csvV2(bytes,tally) : profiler.profile(bytes,media,options),this::write);
+    if(tally!=null)tally.result(String.valueOf(asset.get("content_hash"))).ifPresent(counted->readings.keep(
+        new RowCsvTally.Key(assetId,String.valueOf(asset.get("staging_ref")),counted.fileHash(),counted.delimiter(),counted.contract().id()),counted));
     return tx.execute(status->{
       db.sql("select 1 as acquired from pg_advisory_xact_lock(hashtextextended(:i,0))")
           .param("i",assetId.toString()).query(Integer.class).single();
@@ -358,6 +363,9 @@ public class ManagedFileService {
   private boolean rowModel;
   @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.v2-enabled:false}")
   private boolean rowV2;
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.csv-reader-proofs-v1:false}")
+  private boolean readerProofs;
+  @org.springframework.beans.factory.annotation.Autowired private RowCsvReadings readings=RowCsvReadings.none();
 
   public Map<String,Object> requestMcpProfile(UUID assetId,String key,Map<String,Integer> headerRows) {
     if(rowModel && rowV2 && headerRows==null && "text/csv".equals(asset(assetId).get("media_type")))

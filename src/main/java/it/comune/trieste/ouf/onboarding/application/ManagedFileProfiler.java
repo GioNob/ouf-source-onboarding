@@ -36,9 +36,11 @@ public class ManagedFileProfiler {
   /** Installation zone used when an operation is requested; null when the installation declares none. */
   public java.time.ZoneId sourceTimeZone() { return zone; }
 
-  Profile csvV2(byte[] bytes) {
+  Profile csvV2(byte[] bytes) { return csvV2(bytes,null); }
+
+  Profile csvV2(byte[] bytes,RowCsvTally tally) {
     if(bytes.length==0 || bytes.length>MAX_BYTES)throw new IllegalArgumentException("file size outside profiling limits");
-    return csv.profile(bytes,true);
+    return csv.profile(bytes,true,tally);
   }
 
   public Profile profile(byte[] bytes,String mediaType){return profile(bytes,mediaType,null);}
