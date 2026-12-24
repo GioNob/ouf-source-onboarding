@@ -53,9 +53,10 @@ form.addEventListener('submit', async event => {
     const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
     const hash = 'sha256:' + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
     const uploadPath = '/trusted-human/managed-files/upload' + (handoff ? '?handoff=' + encodeURIComponent(handoff) : '');
+    // The Gateway removes X-OUF-* from browser requests: the name chosen by the person is not one of its headers.
     const response = await ThsSession.fetch(uploadPath, {
       method: 'POST', credentials: 'same-origin', cache: 'no-store',
-      headers: { 'Content-Type': format.mediaType, 'X-OUF-File-Name': encodeURIComponent(file.name), 'X-Content-SHA256': hash, [csrfHeader]: csrfToken }, body: file,
+      headers: { 'Content-Type': format.mediaType, 'X-File-Name': encodeURIComponent(file.name), 'X-Content-SHA256': hash, [csrfHeader]: csrfToken }, body: file,
     });
     if (!response.ok) throw new Error('HTTP_' + response.status);
     const uploaded = await response.json();

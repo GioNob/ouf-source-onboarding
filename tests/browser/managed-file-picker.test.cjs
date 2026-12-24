@@ -43,6 +43,14 @@ for (const [name, formats, type] of [
   });
 }
 
+// The Gateway removes X-OUF-* and Authorization from every browser request to the THS pages.
+test('il nome del file supera la pulizia delle intestazioni riservate', async () => {
+  const name = 'Società, elenco è 2026.csv';
+  const {calls} = await submit(name, {csv});
+  const kept = Object.entries(calls.at(-1).options.headers).filter(([key]) => !/^(x-ouf-|authorization$)/i.test(key));
+  assert.equal(decodeURIComponent(Object.fromEntries(kept)['X-File-Name']), name);
+});
+
 test('disabled extension and per-format size are checked before upload', async () => {
   assert.equal((await submit('disabled.xlsx', {csv})).calls.length, 0);
   assert.equal((await submit('large.csv', {csv}, csv.maxBytes + 1)).calls.length, 0);

@@ -135,8 +135,8 @@ public class ManagedFilePickerPage {
       connection.setRequestProperty("Authorization", "Bearer " + client.getAccessToken().getTokenValue());
       connection.setRequestProperty("Content-Type", format.mediaType());
       connection.setRequestProperty("X-Content-SHA256", hash);
-      String fileName=request.getHeader("X-OUF-File-Name");
-      if(fileName!=null && fileName.matches("[!-~]{1,3072}"))connection.setRequestProperty("X-OUF-File-Name",fileName);
+      String fileName=request.getHeader(ManagedFileStagingApi.FILE_NAME);
+      if(fileName!=null && fileName.matches("[!-~]{1,3072}"))connection.setRequestProperty(ManagedFileStagingApi.FILE_NAME,fileName);
       try (var target = connection.getOutputStream()) {
         target.write(verified);
       }
