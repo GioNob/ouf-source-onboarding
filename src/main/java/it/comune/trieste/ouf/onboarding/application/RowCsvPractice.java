@@ -28,6 +28,7 @@ public class RowCsvPractice {
   public static final String EVIDENCE=RowFileReview.EVIDENCE;
   private static final String CREATE="ouf.managed-source.onboarding.create";
   @org.springframework.beans.factory.annotation.Autowired private RowCsvExecution execution;
+  @org.springframework.beans.factory.annotation.Autowired private RowCsvReadings readings=RowCsvReadings.none();
   private final JdbcClient db;
   private final TransactionTemplate tx;
   private final ManagedFileService files;
@@ -305,6 +306,62 @@ public class RowCsvPractice {
       throw new SecurityException();
   }
 
+  private static RowCsvReading.Key readingKey(Head h,int revision,int version,String basis,String digest) {
+    return new RowCsvReading.Key(h.tenant(),h.issuer(),h.subject(),h.id(),revision,version,h.asset(),h.staging(),basis,digest);
+  }
+
+  private static RowCsvReading.Key readingKey(Head h) {
+    return readingKey(h,h.revision(),h.version(),hash(h.basis()),h.digest());
+  }
+
+  /** The verified columns of this revision, read from the file once. The caller has checked who asks and still compares the digest. */
+  private RowCsvReading reading(Head h) {
+    var key=readingKey(h);
+    var reading=readings.read(key,RowCsvReading.class,
+        ()->new RowCsvReading(RowCsv.freeze(h.basis(),storage.getObject().get(h.staging()))));
+    if (!reading.digest().equals(h.digest())) readings.close(key);
+    return reading;
+  }
+
+  /** The values serve one verification. Every transition ends it, here at once and on the other replicas with the sweep. */
+  private void closeReadings(UUID practice) {
+    if (!org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+      readings.closeValues(practice);
+      return;
+    }
+    org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+        new org.springframework.transaction.support.TransactionSynchronization() {
+          @Override public void afterCompletion(int status) { readings.closeValues(practice); }
+        });
+  }
+
+  private final java.util.concurrent.atomic.AtomicBoolean sweeping=new java.util.concurrent.atomic.AtomicBoolean();
+
+  @org.springframework.scheduling.annotation.Scheduled(fixedDelay=5000,
+      initialDelayString="${ouf.onboarding.row-model.csv-resume-initial-ms:5000}")
+  void sweep() {
+    if (readings.keys(RowCsvReading.Key.class).isEmpty() || !sweeping.compareAndSet(false,true)) return;
+    Thread.startVirtualThread(()->{
+      try { releaseReadings(); }
+      finally { sweeping.set(false); }
+    });
+  }
+
+  // A revocation or a new revision may arrive when nobody asks for a page, or on another replica.
+  void releaseReadings() {
+    for (var key:readings.keys(RowCsvReading.Key.class)) {
+      boolean current=false;
+      try {
+        var h=head(key.tenant(),key.practice(),false);
+        mandate(h,h.batch());
+        current=h.phase()==Phase.VERIFYING && key.equals(readingKey(h));
+      } catch (RuntimeException unproven) {
+        LOG.debug("CSV_READING_RELEASED");
+      }
+      if (!current) readings.close(key);
+    }
+  }
+
   private Head lock(Head before) {
     var current=head(before.tenant(),before.id(),true);
     if (current.version()!=before.version()) throw stale();
@@ -340,6 +397,7 @@ public class RowCsvPractice {
         insert into ouf_onboarding.csv_transition(practice_id,version,phase,revision,pin_version,correction) values(:p,:v,:s,:r,:k,:why)
         """).param("p",practice).param("v",expected+1).param("s",phase.name()).param("why",correction,java.sql.Types.VARCHAR)
         .param("r",revision).param("k",pin==0?null:pin,java.sql.Types.INTEGER).update();
+    closeReadings(practice);
   }
 
   private void advance(Head h,Phase phase) {
@@ -1031,8 +1089,10 @@ public class RowCsvPractice {
       }
     }
     var warnings=controlled?JSON.createObjectNode():null;
-    var columns=RowCsv.freeze(basis,storage.getObject().get(h.staging()),warnings).columns();
-    var evidence=hash(columns);
+    var frozen=RowCsv.freeze(basis,storage.getObject().get(h.staging()),warnings);
+    var columns=frozen.columns();
+    var reading=new RowCsvReading(frozen);
+    var evidence=reading.digest();
     RowCodelist.verifyDraft(basis,h.pin(),new RowSemantic.Release(h.pin().get("catalog"),h.pin().get("generation")),columns,semantic,
         ()->tx.executeWithoutResult(status->proposalAuthority(caller.get(),lock(h),batch)));
     live(h);
@@ -1056,6 +1116,7 @@ public class RowCsvPractice {
       if (!withdraw && CodelistProfiles.third(h.selection())) return recovery.enqueueThird(h.tenant(),h.id(),h.revision()+1);
       return recovery.enqueue(h.tenant(),h.id(),h.revision()+1);
     });
+    readings.keep(readingKey(h,h.revision()+1,h.version()+1,hash(basis),evidence),reading);
     return assess(caller,pending);
   }
 
@@ -1502,8 +1563,9 @@ public class RowCsvPractice {
   // a crash between resolving the selected terms and requesting the model assessment.
   private Head prepareMeaning(Head h,SourceApiRecovery.Assessment work,RowSemantic.Release release,long epoch) {
     var basis=h.basis().deepCopy();
-    var columns=RowCsv.snapshot(basis,storage.getObject().get(h.staging()));
-    require(hash(columns).equals(h.digest()),"VALUE_EVIDENCE_MISSING");
+    var reading=reading(h);
+    require(reading.digest().equals(h.digest()),"VALUE_EVIDENCE_MISSING");
+    var columns=reading.frozen().columns();
     Runnable authority=()->tx.executeWithoutResult(status->{
       var current=lock(h);
       mandate(current,current.batch());
@@ -1639,9 +1701,9 @@ public class RowCsvPractice {
     mandate(h,h.batch());
     if (h.phase()!=Phase.VERIFYING || version!=h.version() || !hash(h.source()).equals(profileHash)) throw stale();
     live(h);
-    var columns=RowCsv.snapshot(h.basis(),storage.getObject().get(h.staging()));
-    require(hash(columns).equals(h.digest()),"VALUE_EVIDENCE_MISSING");
-    var page=RowCsv.page(h.basis(),columns,profileHash,offset,Math.min(limit,pageRows),pageBytes);
+    var reading=reading(h);
+    require(reading.digest().equals(h.digest()),"VALUE_EVIDENCE_MISSING");
+    var page=RowCsv.page(h.basis(),reading,profileHash,offset,Math.min(limit,pageRows),pageBytes);
     live(h);
     return tx.execute(status->{
       checkService(lock(h),caller.get(),scope,RowFileReview.EVIDENCE);
@@ -1755,9 +1817,9 @@ public class RowCsvPractice {
         || h.version()!=target.version() || !scope.equals(RowCsvReaderBinding.scope(h.tenant(),h.id(),h.version()))) return 0;
     mandate(h,h.batch());
     if (!PIN.equals(capability)) {
-      var columns=RowCsv.snapshot(h.basis(),storage.getObject().get(h.staging()));
-      if (!hash(columns).equals(h.digest())) return 0;
-      if (EVIDENCE.equals(capability)) RowCsv.page(h.basis(),columns,hash(h.source()),0,pageRows,pageBytes);
+      var reading=reading(h);
+      if (!reading.digest().equals(h.digest())) return 0;
+      if (EVIDENCE.equals(capability)) RowCsv.page(h.basis(),reading,hash(h.source()),0,pageRows,pageBytes);
       else RowDraft.readers(h.basis(),h.proofs());
     }
     long remote=semantic.readerReady(scope,false,"CATALOG_UNAVAILABLE");

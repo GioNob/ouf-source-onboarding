@@ -329,9 +329,25 @@ final class RowCsv {
     return page(basis,columns,digest,offset,limit,MAX_BYTES);
   }
 
+  /** The cells of a frozen table, whatever their form in memory. */
+  interface Cells {
+    /** Whether the field is present with exactly this number of rows. */
+    boolean covers(String field,long rows);
+    JsonNode at(String field,int row);
+  }
+
   static ObjectNode page(JsonNode basis,JsonNode columns,String digest,int offset,int limit,int pageBytes) {
+    return page(basis,new Cells() {
+      @Override public boolean covers(String field,long rows) {
+        return columns.path(field).isArray() && columns.path(field).size()==rows;
+      }
+      @Override public JsonNode at(String field,int row) { return columns.get(field).get(row); }
+    },digest,offset,limit,pageBytes);
+  }
+
+  static ObjectNode page(JsonNode basis,Cells cells,String digest,int offset,int limit,int pageBytes) {
     require("CSV".equals(basis.at("/source/mode").asText()) && hash(basis.required("source")).equals(digest)
-        && offset>=0 && limit>0 && !columns.isEmpty(),"VALUE_EVIDENCE_MISSING");
+        && offset>=0 && limit>0,"VALUE_EVIDENCE_MISSING");
     long count=basis.at("/source/observed/rowCount").asLong();
     require(offset<count || count==0 && offset==0,"ROW_PAGE");
     int end=(int)Math.min(count,offset+(long)Math.min(limit,512));
@@ -342,15 +358,15 @@ final class RowCsv {
     for (var leaf:basis.at("/plan/leaves")) if ("INCLUDE".equals(leaf.path("action").asText())) {
       if (!controlled) RowV2.access(leaf);
       var f=leaf.path("field").asText();
-      var cells=columns.required(f);
-      require(cells.isArray() && cells.size()==count,"VALUE_EVIDENCE_MISSING");
+      require(cells.covers(f,count),"VALUE_EVIDENCE_MISSING");
       var array=slice.putArray(f);
-      for (int i=offset;i<end;i++) array.add(cells.get(i));
+      for (int i=offset;i<end;i++) array.add(cells.at(f,i));
     }
+    require(!slice.isEmpty(),"VALUE_EVIDENCE_MISSING");
     if (end==count) page.putNull("nextOffset"); else page.put("nextOffset",end);
     if (canonical(page).getBytes(StandardCharsets.UTF_8).length>Math.min(pageBytes,MAX_BYTES)) {
       require(end-offset>1,"ROW_SIZE");
-      return page(basis,columns,digest,offset,(end-offset)/2,pageBytes);
+      return page(basis,cells,digest,offset,(end-offset)/2,pageBytes);
     }
     return page;
   }
