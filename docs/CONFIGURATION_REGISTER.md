@@ -261,6 +261,23 @@ V56 introduce `ouf_authorization.analysis_mandate_api`. La tabella conserva il r
 
 Il candidato serializza l’emissione per analisi e chiave di emissione. Un trigger di inserimento sul registro FILE impedisce al predecessore V49 di riutilizzare un’analisi o una chiave già assegnata a un mandato API. I backup devono conservare il registro API, il riferimento V52 e l’audit. Il contratto D-104 documenta il payload API richiesto al servizio configurato in `ouf.authorization.analysis-mandate.rights-uri`.
 
+### Mandati e nuove versioni dei permessi
+
+Una nuova versione dei permessi non ferma di per sé un mandato già emesso. A ogni chiamata il registro confronta la versione registrata con il mandato e quella attiva, con una sola regola (`AuthorizationPolicyRegistry.mandateChange`), usata anche dal rinnovo e dalla lettura dei modelli di riga.
+
+| Stato | Significato | Esito della chiamata |
+|---|---|---|
+| `SAME` | la versione attiva è quella registrata | i diritti devono coincidere esattamente, altrimenti `RIGHTS_CHANGED` |
+| `KEPT` | altra versione; la persona conserva ogni permesso delle operazioni del mandato, con gli stessi vincoli, e non ha divieti nuovi | decisa adesso, solo con i permessi presenti in entrambe le versioni e con i divieti di entrambe |
+| `REDUCED` | un permesso manca o ha altri vincoli, oppure c’è un divieto nuovo | `RIGHTS_CHANGED`; `CURRENT_RIGHTS_DENIED` se la versione attiva non consente più la chiamata |
+| `UNKNOWN` | la versione registrata non è in archivio o non corrisponde alla propria impronta | `POLICY_CHANGED` |
+
+Nomi e date dei permessi, e i permessi di altre persone o di ruoli che la persona non ha, non contano. Ruoli, scope e autenticazione devono restare quelli dell’emissione. Lo stato non viene conservato: un permesso tolto ferma le chiamate finché manca, e il suo ritorno fa ripartire il mandato, se non è scaduto o revocato. La prima emissione richiede sempre la versione attiva.
+
+`policy_epoch` nella riga del mandato e nelle richieste resta quella di apertura dell’analisi. Nell’audit delle chiamate valutate è quella della versione che ha deciso, anche per i dinieghi, e `decisionRef` della ricevuta è l’impronta dei diritti usati per decidere.
+
+Con `rights-uri` (IAM esterno) il servizio riceve la `policyEpoch` di apertura e deve rispondere con epoca e impronta della versione attiva. La chiamata prosegue se la regola precedente dà `KEPT` e se le impronte dei permessi restituite dal servizio sono identiche a quelle dell’emissione. Se il servizio include nelle impronte nomi, date o versione dei permessi, il mandato si ferma con `RIGHTS_CHANGED`. Il rinnovo con questo servizio richiede ancora la stessa epoca.
+
 ## Revisione THS della mappatura per tabella (D-065, D-129)
 
 La presenza di `ouf.workflow.table-review.mcp-url` registra le nuove route. L’installazione richiede la sessione OIDC THS già configurata e le route Gateway verso la pagina e verso gli owner. Gli URL seguenti sono assoluti HTTPS, privi di credenziali, query e frammento. HTTP è ammesso su loopback per le fixture locali.

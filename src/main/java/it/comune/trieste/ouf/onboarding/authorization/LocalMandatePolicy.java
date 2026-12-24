@@ -11,7 +11,10 @@ import it.comune.trieste.ouf.authorization.ResourceContext;
 import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -33,18 +36,40 @@ final class LocalMandatePolicy {
       "semantic.discovery.assess", new Operation("ouf.semantic.discovery.assess", "COMMAND", DISCOVERY));
 
   /**
+   * What a later policy did to the rights recorded with a mandate. {@link AuthorizationPolicyRegistry#mandateChange}
+   * is the only place that tells.
+   *
+   *   SAME     the active policy is the recorded one: the rights are compared exactly
+   *   KEPT     another version, nothing taken from this person: the call is decided on what both versions grant
+   *   REDUCED  a grant is gone or has other conditions, or a new prohibition exists: RIGHTS_CHANGED
+   *   UNKNOWN  the recorded version cannot be read: POLICY_CHANGED
+   *
+   * Nothing is stored. Each call starts again from the recorded version, so a right that comes back resumes the
+   * mandate, and the calls made in between stay denied.
+   */
+  enum Continuity { SAME, KEPT, REDUCED, UNKNOWN }
+
+  record Change(Continuity continuity, PolicyBundle recorded) {
+    void require() {
+      if (continuity == Continuity.UNKNOWN) throw new Failure(POLICY_CHANGED);
+      if (continuity == Continuity.REDUCED) throw new Failure(RIGHTS_CHANGED);
+    }
+  }
+
+  /**
    * The rights of this person, for these operations, have not been reduced between the two policies. Dates and names
-   * of the grants do not count, nor do the grants of other people: a policy changes for many reasons.
+   * of the grants do not count, nor do the grants of other people: a policy changes for many reasons. Without the
+   * roles of the person (null) the grants of every role count, which can only stop more.
    */
   static boolean keeps(PolicyBundle before, Instant then, PolicyBundle now, Instant at, String tenant, String subject,
-      List<String> operations) {
+      Collection<String> roles, List<String> operations) {
     for (String name : operations) {
       var op = OPERATIONS_BY_NAME.get(name);
       if (op == null || now.capabilities().stream().noneMatch(c -> c.capabilityId().equals(op.capability())
           && c.operation().equals(op.action()) && c.requiredScope().equals(op.scope())
           && c.allowedActors().contains(PrincipalContext.ActorType.HUMAN))) return false;
-      var old = rights(before, then, tenant, subject, op.capability());
-      var current = rights(now, at, tenant, subject, op.capability());
+      var old = rights(before, then, tenant, subject, roles, op.capability());
+      var current = rights(now, at, tenant, subject, roles, op.capability());
       if (old.stream().anyMatch(g -> !denies(g) && !current.contains(g))
           || current.stream().anyMatch(g -> denies(g) && !old.contains(g))) return false;
     }
@@ -55,12 +80,61 @@ final class LocalMandatePolicy {
     return grant.constraints() != null && "DENY".equals(grant.constraints().effect());
   }
 
-  private static Set<Grant> rights(PolicyBundle bundle, Instant at, String tenant, String subject, String capability) {
+  private static Set<Grant> rights(PolicyBundle bundle, Instant at, String tenant, String subject, Collection<String> roles,
+      String capability) {
     return bundle.grants().stream().filter(g -> g.capabilityId().equals(capability) && g.tenantId().equals(tenant)
             && (blank(g.subjectId()) || g.subjectId().equals(subject)) && blank(g.servicePrincipalId())
+            && (roles == null || g.constraints() == null || g.constraints().externalRoleRef() == null
+                || roles.contains(g.constraints().externalRoleRef()))
             && !at.isBefore(g.validFrom()) && at.isBefore(g.validUntil()))
-        .map(g -> new Grant("-", capability, tenant, g.subjectId(), null, g.organizationId(), Instant.EPOCH, Instant.MAX, g.constraints()))
-        .collect(java.util.stream.Collectors.toSet());
+        .map(LocalMandatePolicy::right).collect(java.util.stream.Collectors.toSet());
+  }
+
+  /** The grant without its name and dates. */
+  private static Grant right(Grant g) {
+    return new Grant("-", g.capabilityId(), g.tenantId(), blank(g.subjectId()) ? null : g.subjectId(), null,
+        g.organizationId(), Instant.EPOCH, Instant.MAX, g.constraints());
+  }
+
+  /**
+   * The active policy without what the person did not have when the mandate was recorded: a grant added later is left
+   * out, a prohibition of either version counts.
+   */
+  private static PolicyBundle common(PolicyBundle before, Instant then, PolicyBundle now, Binding binding, List<String> roles) {
+    var held = new HashSet<Grant>();
+    for (String name : binding.operations())
+      held.addAll(rights(before, then, binding.tenant(), binding.subject(), roles, OPERATIONS_BY_NAME.get(name).capability()));
+    var capabilities = held.stream().map(Grant::capabilityId).collect(java.util.stream.Collectors.toSet());
+    var grants = new ArrayList<Grant>();
+    for (var g : now.grants()) if (capabilities.contains(g.capabilityId()) && (denies(g) || held.contains(right(g)))) grants.add(g);
+    int n = 0;
+    for (var g : before.grants()) if (capabilities.contains(g.capabilityId()) && denies(g))
+      grants.add(new Grant("recorded/" + n++ + "/" + g.grantId(), g.capabilityId(), g.tenantId(), g.subjectId(),
+          g.servicePrincipalId(), g.organizationId(), g.validFrom(), g.validUntil(), g.constraints()));
+    return new PolicyBundle(now.bundleId(), now.version(), now.publishedAt(), now.capabilities(), grants);
+  }
+
+  /** Decides one call of a recorded mandate, with the active policy and the current roles of the person. */
+  static AnalysisMandateRights.Snapshot admit(PolicyBundle active, Change change, Row row, List<String> roles,
+      String audience, long nowMs, CanonicalHash hashes) {
+    var current = evaluate(active, row.binding(), row.consent(), roles, audience, nowMs, hashes);
+    change.require();
+    if (change.continuity() == Continuity.SAME) {
+      AnalysisMandate.require(row.rightsHash().equals(current.rightsHash()), RIGHTS_CHANGED);
+      return current;
+    }
+    AnalysisMandateRights.Snapshot recorded, common;
+    try {
+      // The recorded policy gives the recorded fingerprint only with the same roles, scope and authentication.
+      recorded = evaluate(change.recorded(), row.binding(), row.consent(), roles, audience, row.issuedAtMs(), hashes);
+      common = evaluate(common(change.recorded(), Instant.ofEpochMilli(row.issuedAtMs()), active, row.binding(), roles),
+          row.binding(), row.consent(), roles, audience, nowMs, hashes);
+    } catch (Failure notHeldBefore) {
+      throw new Failure(RIGHTS_CHANGED);
+    }
+    AnalysisMandate.require(row.rightsHash().equals(recorded.rightsHash()), RIGHTS_CHANGED);
+    return new AnalysisMandateRights.Snapshot(current.policyEpoch(), current.policyBundleHash(), common.rightsHash(),
+        common.scope(), common.decisionRef(), common.acr(), common.roles(), common.validUntilMs());
   }
 
   private static boolean blank(String value) { return value == null || value.isBlank(); }
@@ -71,7 +145,6 @@ final class LocalMandatePolicy {
     consent.validate();
     require(validTokens(roles) && validScopes(binding.scope()), RIGHTS_EVIDENCE_INVALID);
     String epoch = epoch(bundle.bundleId(), bundle.version(), hashes);
-    require(binding.policyEpoch().equals(epoch), POLICY_EPOCH_CHANGED);
     var claims = new PrincipalContext.IdentityClaims(Set.copyOf(roles), consent.acr(), Set.copyOf(consent.amr()),
         Instant.ofEpochMilli(consent.authenticatedAtMs()));
     var principal = new PrincipalContext(binding.subject(), binding.tenant(), PrincipalContext.ActorType.HUMAN,

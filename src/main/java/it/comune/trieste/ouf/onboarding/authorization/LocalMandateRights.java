@@ -3,7 +3,9 @@ package it.comune.trieste.ouf.onboarding.authorization;
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.*;
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.Error.*;
 
+import it.comune.trieste.ouf.authorization.AuthorizationPolicy.PolicyBundle;
 import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
+import java.time.Instant;
 import java.util.function.LongSupplier;
 
 final class LocalMandateRights implements MandateAuthority {
@@ -71,14 +73,39 @@ final class LocalMandateRights implements MandateAuthority {
       return new Actor("HUMAN", settings.issuer(), person.tenant(), person.subject());
     }
 
-    AnalysisMandateRights.Snapshot snapshot(Binding binding, Consent consent, Proof proof, LongSupplier writer) {
+    /**
+     * Consent is given under the active policy. Only a renewal may name an earlier version, the one that names the
+     * analysis, if the rights of the mandate that it replaces are all still there.
+     */
+    AnalysisMandateRights.Snapshot issue(Binding binding, Proof proof, Row previous, LongSupplier writer) {
+      var active = lock(proof, writer);
+      boolean current = binding.policyEpoch().equals(LocalMandatePolicy.epoch(active.bundleId(), active.version(), hashes));
+      require(current || previous != null && previous.binding().policyEpoch().equals(binding.policyEpoch()), POLICY_EPOCH_CHANGED);
+      var snapshot = LocalMandatePolicy.evaluate(active, binding, proof.consent(), person.roles(), settings.local().audience(),
+          sample.earliestMs(), hashes);
+      if (!current) change(active, previous).require();
+      return snapshot;
+    }
+
+    /** Names the version that decides before deciding, so that the audit of a denial has it too. */
+    AnalysisMandateRights.Snapshot admit(Row row, LongSupplier writer, java.util.function.Consumer<String> decided) {
+      var active = lock(null, writer);
+      decided.accept(LocalMandatePolicy.epoch(active.bundleId(), active.version(), hashes));
+      return LocalMandatePolicy.admit(active, change(active, row), row, person.roles(), settings.local().audience(),
+          sample.earliestMs(), hashes);
+    }
+
+    private LocalMandatePolicy.Change change(PolicyBundle active, Row row) {
+      return policies.mandateChange(active, row, Instant.ofEpochMilli(sample.earliestMs()), person.roles());
+    }
+
+    private PolicyBundle lock(Proof proof, LongSupplier writer) {
       require(person != null && authentication == null, RIGHTS_EVIDENCE_INVALID);
       var active = policies.lockMandatePolicy();
       if (proof != null) sample.gateway(proof.observedAtMs());
+      // Decisions start at the earliest supported instant. The registry checks the next change against the latest.
       sample.verify(writer.getAsLong());
-      // Start at the earliest supported instant. The registry checks the next change against the latest.
-      return LocalMandatePolicy.evaluate(active, binding, consent, person.roles(), settings.local().audience(),
-          sample.earliestMs(), hashes);
+      return active;
     }
   }
 }
