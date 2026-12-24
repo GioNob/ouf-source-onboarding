@@ -2,7 +2,7 @@ package it.comune.trieste.ouf.onboarding.application;
 
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import static org.assertj.core.api.Assertions.*;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.*;
 import java.util.*;
 import org.junit.jupiter.api.Test;
 
@@ -51,14 +51,39 @@ class VocabularyOutcomeTest {
     assertThatThrownBy(()->LotOutcome.validate(event,mapping)).hasMessage("PENDING_SUMMARY");
   }
 
-  @Test void onlyVerifiedFieldsCanOmitBucketsAndCountsStillBalance() throws Exception {
+  // In a free column the list of hashes is as long as the file. UDP compares the counts with the rows.
+  @Test void aFreeFieldCanOmitItsBuckets() throws Exception {
     var mapping=fixture("mapping");
-    for(String change:List.of("ordinary","partial","rows","distinct","ambiguous")) {
+    var event=fixture("outcome");
+    var measure=(ObjectNode)event.at("/measures/0");
+    var leaf=RowModel.index(mapping.get("include"),"field").get(measure.get("field").asText());
+    assertThat(leaf.has("codelist")).isFalse();
+    measure.putArray("distribution");
+    sign(event);
+    RowSchema.outcome(event);
+    LotOutcome.validate(event,mapping);
+    // A list that a person decided is compared value by value: it cannot be omitted.
+    var decided=mapping.deepCopy();
+    ((ObjectNode)RowModel.index(decided.get("include"),"field").get(measure.get("field").asText())).putObject("codelist");
+    assertThatThrownBy(()->LotOutcome.validate(event,decided)).hasMessage("COVERAGE");
+    for(String change:List.of("none","many")) {
+      var wrong=event.deepCopy();
+      var counts=(ObjectNode)wrong.at("/measures/0");
+      long distinct="none".equals(change)?0:counts.get("observations").asLong()+1;
+      ((ObjectNode)counts.put("distinct",distinct).get("coverage")).put("matched",distinct);
+      sign(wrong);
+      assertThatThrownBy(()->LotOutcome.validate(wrong,mapping)).as(change).hasMessage("COVERAGE");
+    }
+  }
+
+  @Test void bucketsAreAllOrNoneAndCountsStillBalance() throws Exception {
+    var mapping=fixture("mapping");
+    for(String change:List.of("shorter","partial","rows","distinct","ambiguous")) {
       var event=fixture("outcome");
       var measure=(ObjectNode)event.at("/measures/1");
       var coverage=(ObjectNode)measure.get("coverage");
       switch(change) {
-        case "ordinary" -> ((ObjectNode)event.at("/measures/0")).putArray("distribution");
+        case "shorter" -> ((ArrayNode)event.at("/measures/0/distribution")).remove(0);
         case "partial" -> measure.withArray("distribution").add(event.at("/measures/0/distribution/0"));
         case "rows" -> coverage.put("matchedRows",23);
         case "distinct" -> measure.put("distinct",4);

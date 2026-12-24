@@ -126,8 +126,10 @@ final class LotOutcome {
       long matched=c.get("matched").longValue(), unmatched=c.get("unmatched").longValue();
       long ok=c.get("matchedRows").longValue(), missing=c.get("unmatchedRows").longValue();
       long observations=measure.get("observations").longValue(), distinct=measure.get("distinct").longValue();
-      // LotQuality omits enumerable bucket hashes only for verified vocabulary fields.
-      boolean redacted=CodelistPractice.verified(fields.get(field)) && measure.get("distribution").isEmpty();
+      // In a free column of a file the list grows with the file. Omitted, UDP compares the counts with the rows.
+      boolean redacted=(CodelistPractice.verified(fields.get(field))
+              || "CSV".equals(bundle.at("/source/mode").asText()) && !fields.get(field).has("codelist"))
+          && measure.get("distribution").isEmpty();
       require((redacted ? distinct<=observations && (distinct==0)==(observations==0)
               : count==observations && distinct==measure.get("distribution").size())
           && observations==ok+missing && matched<=ok && unmatched<=missing

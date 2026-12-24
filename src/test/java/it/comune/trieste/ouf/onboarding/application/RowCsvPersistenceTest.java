@@ -4013,7 +4013,7 @@ class RowCsvPersistenceTest {
     // COMPLETE reached UDP with its handoffs. For BLOCKED the valid prefix is still in transit.
     if("REJECT".equals(order)) {
       var invalid=outcome.deepCopy();
-      ((ObjectNode)invalid.at("/measures/0")).putArray("distribution");
+      ((ObjectNode)invalid.at("/measures/0")).put("distinct",2);
       invalid.remove("outcomeHash");
       invalid.put("outcomeHash",hash(invalid));
       var proxy=new org.springframework.aop.framework.ProxyFactory(exchange);
