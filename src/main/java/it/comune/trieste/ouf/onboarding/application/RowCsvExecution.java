@@ -368,7 +368,7 @@ final class RowCsvExecution {
       process(w);
     } catch(RuntimeException failure) {
       String closed=closure(w.id);
-      if(closed==null && RowRetry.definitive(failure)) {
+      if(closed==null && RowRetry.closes(failure)) {
         closed=Set.of("CONTENT_CHANGED","VETO_CONFIRMED","VOCABULARY","SUPERSEDED","DUPLICATE","CSV_INCOMPATIBLE")
             .contains(failure.getMessage())?failure.getMessage():"INVALID";
         if (failure instanceof SourceApiFetchPort.Failure && CodelistProfiles.joint(doc(w.row,"facts")))
@@ -384,6 +384,8 @@ final class RowCsvExecution {
           where practice_id=:p and fence=:f and lease_until>clock_timestamp() and incident is null
           """).param("wait",wait).param("closed",closed,java.sql.Types.VARCHAR).param("reason",RowRetry.reason(failure))
           .param("p",w.id).param("f",w.fence).update();
+      if(settled==1 && closed==null && RowRetry.malformed(failure))
+        LOG.error("CSV_RUN_REQUEST_REFUSED phase={} action=CHECK_SERVICE_CONTRACTS",w.phase);
       if(settled==1 && closed!=null)
         LOG.warn("CSV_RUN_HELD phase={} reason={} action=THS_CONFIRMATION",w.phase,closed);
     }
@@ -1099,7 +1101,7 @@ final class RowCsvExecution {
     try { return observeAll(source,row,request,roles,null); }
     catch(RowRetry.Definitive conflict) {
       boolean refused=CodelistProfiles.joint(doc(row,"facts"))
-          && Set.of("SOURCE_REQUEST_INVALID","SOURCE_REQUEST_REJECTED","CSV_INCOMPATIBLE").contains(conflict.getMessage());
+          && Set.of("SOURCE_REQUEST_REJECTED","CSV_INCOMPATIBLE").contains(conflict.getMessage());
       veto(practice,refused?"CSV_INCOMPATIBLE":"INVALID");
       throw new SecurityException();
     } catch(IllegalArgumentException unusable) {
@@ -1138,7 +1140,7 @@ final class RowCsvExecution {
     try {
       for(String role:roles) observations.add(observe(role,source,p,proofs,request));
     } catch(SourceApiFetchPort.Failure failure) {
-      if(RowRetry.definitive(failure)) throw new RowRetry.Definitive(failure.code());
+      if(RowRetry.closes(failure)) throw new RowRetry.Definitive(failure.code());
       throw pending(failure.retryAfter()==null?5:failure.retryAfter().toSeconds());
     } catch(IllegalArgumentException unusable) {
       throw pending(60);

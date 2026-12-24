@@ -27,6 +27,18 @@ final class RowRetry {
             && Set.of("SOURCE_REQUEST_INVALID","SOURCE_REQUEST_REJECTED").contains(f.code());
   }
 
+  /**
+   * An approved run ends on a conflict that the owner recorded, never on a malformed request: ouf writes the request
+   * from approved content, so a 400 is a disagreement between services. No confirmation by a person can repair it.
+   */
+  static boolean closes(RuntimeException failure) {
+    return definitive(failure) && !malformed(failure);
+  }
+
+  static boolean malformed(RuntimeException failure) {
+    return failure instanceof SourceApiFetchPort.Failure f && "SOURCE_REQUEST_INVALID".equals(f.code());
+  }
+
   /** The owner refused this request, or an exchange that belongs to it. The status alone does not say why. */
   static boolean refused(RuntimeException failure) {
     if (failure instanceof DomainFailure f && "CODELIST_EXCHANGE_REJECTED".equals(f.code())) return true;
@@ -65,6 +77,7 @@ final class RowRetry {
     if(failure instanceof SecurityException
         || failure instanceof DomainFailure denied && "SOURCE_ADMISSION_DENIED".equals(denied.code())
         || failure instanceof SourceApiFetchPort.Failure f && "SOURCE_ADMISSION_DENIED".equals(f.code())) return "ACCESS";
+    if(malformed(failure)) return "CONFIGURATION";
     if(failure instanceof SourceApiFetchPort.Failure || failure instanceof DomainFailure d && d.status().value()==503
         || failure instanceof RowDelivery.Transient) return "SERVICE";
     return "CONFIGURATION";

@@ -21,6 +21,14 @@ class RowRetryTest {
       assertThat(RowRetry.definitive(passing)).as(passing.toString()).isFalse();
   }
 
+  @Test void anApprovedRunWaitsWhenTheServicesDisagreeOnARequest() {
+    var malformed=new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
+    assertThat(RowRetry.closes(malformed)).isFalse();
+    assertThat(RowRetry.reason(malformed)).isEqualTo("CONFIGURATION");
+    assertThat(RowRetry.closes(new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null))).isTrue();
+    assertThat(RowRetry.closes(new RowRetry.Definitive("CSV_INCOMPATIBLE"))).isTrue();
+  }
+
   @Test void waitsGrowToFifteenMinutesAndRespectTheOwner() {
     long previous=0;
     for(int failures=0;failures<200;failures++) {

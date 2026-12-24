@@ -26,16 +26,15 @@ class RowCsvExecutionTest {
     var practice=org.mockito.Mockito.mock(RowCsvPractice.class);
     org.mockito.Mockito.doThrow(new IllegalArgumentException("CSV_ROUTES"),new IllegalArgumentException("CSV_CHECK"),
         new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null),
+        // ouf wrote this request from approved content: only the services can agree on it again (D-155).
+        new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null),
         new RowRetry.Definitive("CSV_INCOMPATIBLE")).when(practice).approved("t",(UUID)row.get("practice_id"),"s",false);
     var worker=new RowCsvExecution(db,null,Optional.of(org.mockito.Mockito.mock(RowControlGateway.class)),null,null,null,
         org.mockito.Mockito.mock(it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry.class),null,null);
     org.springframework.test.util.ReflectionTestUtils.setField(worker,"tenant","t");
     org.springframework.test.util.ReflectionTestUtils.setField(worker,"practice",practice);
-    worker.resume();
-    worker.resume();
-    worker.resume();
-    worker.resume();
-    org.mockito.Mockito.verify(stmt,org.mockito.Mockito.times(2)).param("closed",null,java.sql.Types.VARCHAR);
+    for(int i=0;i<5;i++) worker.resume();
+    org.mockito.Mockito.verify(stmt,org.mockito.Mockito.times(3)).param("closed",null,java.sql.Types.VARCHAR);
     org.mockito.Mockito.verify(stmt,org.mockito.Mockito.times(2)).param("closed","CSV_INCOMPATIBLE",java.sql.Types.VARCHAR);
   }
 
