@@ -96,12 +96,14 @@ test('sull’ultima pagina non propone la prossima', async () => {
 });
 test('stati chiusi senza scelta, voci troncate e motivo sconosciuto', async () => {
   const {nodes, selects} = open('', page({items: [{doubtId: item.doubtId, state: 'WITHDRAWN'}, {...item, state: 'DECIDED'},
-    {...item, complete: false, reason: 'NUOVO'}]}));
+    {...item, complete: false, reason: 'NUOVO',
+      options: [{iri: 'urn:3', label: 'Voce C', detail: 'non più in vigore dal 01/03/2020 · Ramo'}]}]}));
   await ready();
   const shown = text(nodes.items);
   assert.match(shown, /non serve più/i);
   assert.match(shown, /già deciso/i);
   assert.match(shown, /potrebbe mancare/i);
+  assert.match(shown, /Voce C — non più in vigore dal 01\/03\/2020 · Ramo/);
   assert.doesNotMatch(shown, /undefined|NUOVO/);
   assert.equal(selects().length, 1);
 });

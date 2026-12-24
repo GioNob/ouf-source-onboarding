@@ -24,7 +24,7 @@ Valgono le formule, i vincoli di selezione e gli intervalli del [contratto v2](c
 Le pagine e il manifesto dell'indice portano la versione v3. L'unico dato gerarchico aggiunto è `concept.parents`, elenco facoltativo di IRI di genitori diretti dimostrati. Entra nello snapshot. L'assenza non attribuisce alcun genitore.
 Rifiutare indice incompleto, pagine fuori ordine, anomalie incoerenti e impronte diverse prima di risolvere.
 
-* `manifest.json` del pacchetto contiene `engine`, mappa nome file → SHA-256 dei byte UTF-8 LF dei quattro sorgenti. `engineHash = H(engine)` usa il JSON canonico OUF. `listsHash` copre i byte di `g14.txt`. Entrambi sono costanti obbligatorie nella regola e partecipano a `ruleHash`. Un cambiamento richiede ripubblicazione e nuova verifica.
+* `manifest.json` del pacchetto contiene `engine`, mappa nome file → SHA-256 dei byte UTF-8 LF dei quattro sorgenti. `engineHash = H(engine)` usa il JSON canonico OUF. `listsHash` copre i byte di `g14.txt`. Entrambi sono obbligatori nella regola e partecipano a `ruleHash`. `equivalentEngines` elenca le impronte precedenti ancora ammesse, vedi [Sostituire il motore](#sostituire-il-motore). Ogni altra impronta è rifiutata con `SCHEMA`.
 * Le prime cinque righe di `g14.txt` contengono funzionali, negazioni, coppie di tasti, coppie ottiche e sostituzioni OCR. Seguono eccezioni al minuscolo semplice per il case folding Unicode 15 (scalare decimale e testo) e 12.157 digest SHA-256 di parole piegate. Il caricatore verifica i byte prima dell'uso.
 * Il prototipo consulta le parole degli altri elenchi e quelle piene dell'indice corrente. La licenza per ridistribuire il lessico aggregato in chiaro non è stata accertata. La forma pubblicata conserva solo l'informazione di appartenenza tramite impronte dell'unione, senza etichette, frequenze o provenienze. Le impronte non garantiscono anonimato. La forma ancora più piccola, solo parole dell'indice corrente e liste chiuse, cambia 154 risposte su 108.850.
 
@@ -45,8 +45,21 @@ Rifiutare indice incompleto, pagine fuori ordine, anomalie incoerenti e impronte
 5. Le cessate concorrono anche nella ricerca dei rivali. Una scritta attiva prevale sulla stessa scritta cessata. Il nucleo distingue `EXACT_RETIRED` e `UNIQUE_RETIRED`. La proiezione della riga emette soltanto IRI validi alla data. Una cessata da sola fuori periodo dà `OUT_OF_PERIOD`. Il riferimento stabile facoltativo resta separato, diretto, unico e soggetto alla decisione governata v2. Onboarding CSV esclude `identityPolicy`.
 6. Confrontare l'intera scritta con distanza OSA, un errore ogni cinque caratteri fino a tre, e le parole in qualunque ordine con assegnazione uno a uno. Soglie 5 e 10, con ancora 4, 7 e 10. Proteggere numeri, negazioni e lettere singole. Valutare spazi, parole attestate, errore meccanico, OCR, abbreviazioni puntate fino a cinque lettere e copertura informativa dei parziali almeno pari a metà. Il consenso ampio deve identificare una sola entità e almeno una spiegazione prudente. Negazione danneggiata e rivale entro un errore in più sulla parola isolata impediscono il positivo.
 7. Unire le vie di ciascun campo, intersecare i campi di contesto prima del primario. I campi facoltativi assenti si ignorano solo se dichiarati. Un contesto valido funge da ancora. Omonimi esatti e codici si intersecano prima del limite di cinque. Una spiegazione dubbia non si trasforma in certezza per troncamento. Le prove positive seguono ordine dei campi, precedenza NOTATION, IDENTIFIER, LABEL e indice della via.
-8. `class` e `reason` sono chiusi. Solo `POSITIVE` porta `iri`, prove ed eventuale riferimento stabile. `NEGATIVE` non crea una relazione. Solo `DOUBT` porta da una a cinque alternative distinte, ordinate per unità UTF-16 dell'IRI. Nessuna alternativa è una relazione. `unmatchedPolicy: CONTINUE` lascia proseguire le altre informazioni.
+8. `class` e `reason` sono chiusi. Solo `POSITIVE` porta `iri`, prove ed eventuale riferimento stabile. `NEGATIVE` non crea una relazione. Solo `DOUBT` porta da una a cinque alternative distinte, dalla più plausibile. Contano nell'ordine gli errori, dove una parola della cella che la voce non spiega vale un errore, poi le voci in vigore prima delle cessate, poi la parte della voce coperta dalla cella, infine l'IRI per unità UTF-16. Se le colonne si contraddicono ogni colonna divide un voto fra le proprie voci. La ricerca delle altre voci plausibili parte solo a esito deciso e non lo cambia mai. Nessuna alternativa è una relazione. `unmatchedPolicy: CONTINUE` lascia proseguire le altre informazioni.
 9. Per `distinct` contare una volta la tupla di originali, per `rows` usare la frequenza. `total = positive + negative + doubt + missing`. Solo `FIELD_MISSING` alimenta `missing`, senza doppio conteggio nei negativi. Come in v2, zero positivi comporta astensione dalla pubblicazione della regola. Altrimenti negativi o dubbi danno `VERIFIED_PARTIAL`, gli altri casi `VERIFIED`.
+
+## Sostituire il motore
+
+In ogni modulo esiste un solo motore. Lo schema ammette in `engineHash` l'impronta corrente, che è la prima, e quelle precedenti di `equivalentEngines`.
+Un'impronta precedente resta nell'elenco solo se il nuovo motore dà la stessa classe, lo stesso motivo e la stessa voce positiva per ogni ingresso, dimostrato con un confronto fra i due motori. Possono cambiare solo le alternative dei dubbi.
+Se cambia anche un solo esito l'impronta precedente si toglie e le pratiche vanno verificate di nuovo.
+
+* Una pratica con un'impronta precedente si legge, si carica e si ricalcola senza una nuova approvazione. Le sue celle passano dal motore corrente.
+* Una regola nuova porta sempre l'impronta corrente.
+* Un dubbio già aperto conserva le voci con cui è nato fino al caricamento successivo della stessa fonte. Se le voci cambiano è un altro dubbio e la scelta si chiede di nuovo. Per queste regole la pagina avvisa sempre che la voce giusta può mancare.
+* UDP ricalcola l'esito intero, alternative comprese. Ingestion e UDP si aggiornano insieme e senza lotti in corso: un lotto preparato con un motore e controllato con l'altro sarebbe rifiutato.
+
+Il vettore `13-earlier-engine` prova la lettura in ogni modulo.
 
 ## Limiti, pause e verifiche
 
@@ -101,9 +114,9 @@ Distribuire `g14.txt` come risorsa e passare i byte a `G14.tables`. I moduli pos
 | UDP Object Resolution | `LotCompatibility.verifyCandidate` controlla il profilo e il pin. `LotContract` e `LotValues` ricalcolano l'esito completo prima che `LotGraph` produca la relazione. |
 
 Eseguire `node contracts/ouf.codelist.v3/verify.mjs` e `mvn -o -Dtest=G14Test,CodelistV3Test test`.
-Il verificatore controlla l'inventario, le impronte, le negoziazioni e i conteggi. Controlla anche i sorgenti se presenti nella posizione prevista. Il manifesto atteso è `sha256:b10355c3b3fc49175aa1b35d0ec2e4f8e886bda39cec7be6c074a89d8e349266`.
+Il verificatore controlla l'inventario, le impronte, le negoziazioni e i conteggi. Controlla anche i sorgenti se presenti nella posizione prevista. Il manifesto atteso è `sha256:6b95131acf5ab5609067dc523d27b18cf10886e5d8a3f38d23fc7b1e73843457`.
 Ogni modulo deve confrontare l'intero `expected` dei vettori con il proprio adattatore e ripartire dalla base per ogni mutazione `reject`.
-I 720 casi sintetici in `oracle.json` provengono dal prototipo, 240 per classe. Le 53 risoluzioni di contratto verificano anche le estensioni al prototipo.
+I 720 casi sintetici in `oracle.json` provengono dal prototipo, 240 per classe. Le 64 risoluzioni di contratto verificano anche le estensioni al prototipo.
 
 Per riprodurre la misura impostare `PYTHONPATH` sul prototipo locale fidato, `PYTHONHASHSEED=0`, Python 3.12 con NumPy e Unicode 15.
 `python -B scripts/g14-oracle.py --synthetic` rigenera i casi sintetici. `--tables` richiede anche il corpus.
