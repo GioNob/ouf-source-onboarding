@@ -2174,26 +2174,38 @@ public class RowCsvPractice {
   void approved(String tenant,UUID id,String source,boolean lock) {
     var h=head(tenant,id,lock);
     if(h.phase()!=Phase.APPROVED || !"CONFIRMED".equals(h.challengeStatus()) || !source.equals(h.sourceId())
-        || h.batch()==null || !h.source().equals(h.model().get("source")) || !db.sql("""
-          select exists(select from ouf_onboarding.csv_execution x
-            join ouf_onboarding.approval_decision d using(challenge_id)
-            join ouf_onboarding.onboarding_version v on v.onboarding_version_id=x.practice_id
-            where x.practice_id=:p and x.challenge_id=:c and d.decision='APPROVE'
-              and (d.consent_until is null or d.consent_until>clock_timestamp())
-              and d.onboarding_version_id=x.practice_id and d.actor_subject=:owner
-              and d.config_revision=:rev and d.target_hash=:hash and v.state in ('DRAFT','ACTIVE')
-              and (d.csv_open_links_v1 is null or (:links and (x.candidate is null or (
-                (x.candidate::jsonb#>>'{mapping,onboardingVersionId}')=x.practice_id::text
-                and (x.candidate::jsonb#>>'{mapping,configRevision}')=d.config_revision::text
-                and (x.candidate::jsonb#>>'{mapping,configurationHash}')=d.target_hash
-                and (x.candidate::jsonb#>>'{evidence,nativeDecision,challengeId}')=d.challenge_id::text
-                and (x.candidate::jsonb#>>'{evidence,thsApproval,decisionId}')=d.decision_id::text))))
-              and (x.candidate is null or (
-                (x.candidate::jsonb#>>'{mapping,authorityPolicyRef}')=:policy
-                and (x.candidate::jsonb#>'{mapping,openLinksV1}') is not distinct from to_jsonb(d.csv_open_links_v1)
-                and (x.candidate::jsonb#>'{evidence,thsApproval,openLinksV1}') is not distinct from to_jsonb(d.csv_open_links_v1))))
+        || h.batch()==null || !h.source().equals(h.model().get("source"))) throw new SecurityException();
+    var decisions=db.sql("""
+          select x.practice_id,'sha256:'||encode(sha256(convert_to(x.candidate,'UTF8')),'hex') candidate_digest,
+            d.csv_open_links_v1 links,d.config_revision revision,d.target_hash target,d.challenge_id challenge,d.decision_id decision
+          from ouf_onboarding.csv_execution x
+          join ouf_onboarding.approval_decision d using(challenge_id)
+          join ouf_onboarding.onboarding_version v on v.onboarding_version_id=x.practice_id
+          where x.practice_id=:p and x.challenge_id=:c and d.decision='APPROVE'
+            and (d.consent_until is null or d.consent_until>clock_timestamp())
+            and d.onboarding_version_id=x.practice_id and d.actor_subject=:owner
+            and d.config_revision=:rev and d.target_hash=:hash and v.state in ('DRAFT','ACTIVE')
           """).param("p",id).param("c",h.challenge()).param("owner",h.subject()).param("rev",h.version()-1)
-          .param("hash",configuration(h)).param("policy",policy).param("links",linksEnabled()).query(Boolean.class).single()) throw new SecurityException();
+        .param("hash",configuration(h)).query().listOfRows();
+    if(decisions.stream().noneMatch(this::decided)) throw new SecurityException();
+  }
+
+  /** Whether the candidate, when there is one, is that of the decision: same policy, same choice on the links. */
+  private boolean decided(Map<String,Object> decision) {
+    var links=(Boolean)decision.get("links");
+    if(links!=null && !linksEnabled()) return false;
+    if(decision.get("candidate_digest")==null) return true;
+    var candidate=RowCsvFrozen.view(db,readings,decision).document();
+    return candidate.at("/mapping/authorityPolicyRef").isTextual() && candidate.at("/mapping/authorityPolicyRef").textValue().equals(policy)
+        && chosen(candidate.at("/mapping/openLinksV1"),links) && chosen(candidate.at("/evidence/thsApproval/openLinksV1"),links)
+        && (links==null || Map.of("/mapping/onboardingVersionId","practice_id","/mapping/configRevision","revision",
+            "/mapping/configurationHash","target","/evidence/nativeDecision/challengeId","challenge",
+            "/evidence/thsApproval/decisionId","decision").entrySet().stream()
+            .allMatch(pin->candidate.at(pin.getKey()).asText().equals(decision.get(pin.getValue()).toString())));
+  }
+
+  private static boolean chosen(com.fasterxml.jackson.databind.JsonNode pinned,Boolean links) {
+    return links==null?pinned.isMissingNode():pinned.isBoolean() && links.equals(pinned.booleanValue());
   }
 
   String policy() { return policy; }
