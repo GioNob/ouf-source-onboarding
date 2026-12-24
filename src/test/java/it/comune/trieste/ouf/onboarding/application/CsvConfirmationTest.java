@@ -184,8 +184,8 @@ class CsvConfirmationTest {
     assertThrows(SecurityException.class,()->owner.file(actor,"staging://fixture/elsewhere"));
     outcome("PROMOTING",2);
     assertThrows(SecurityException.class,()->owner.file(actor,"staging://fixture/approved"));
-    assertThrows(SecurityException.class,()->owner.run(actor("u",CsvExecutionAccess.RUN),run));
-    for(String op:List.of("HANDOFF","OUTCOME","PROMOTE"))
+    // Ingestion has no new reading. UDP may still write the original of the same lot again, if it lost it.
+    for(String op:List.of("RAW","HANDOFF","OUTCOME","PROMOTE"))
       assertEquals(op,owner.run(actor("u",CsvExecutionAccess.RUN),run.deepCopy().put("operation",op)).get("operation").asText());
   }
 }

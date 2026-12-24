@@ -233,7 +233,7 @@ class PublishedDataThsApiTest {
       var objects=tooMany.withArray("/items/0/groups/0/objects");
       for(int i=0;i<50;i++) objects.add(((ObjectNode)objects.get(0)).deepCopy().put("id",UUID.randomUUID().toString()));
       for (String invalid:List.of(tooMany.toString(),linked.replace("detail","other"),
-          linked.replace("\"count\":1","\"count\":10001"),linked.replace("\"linksRestricted\":true","\"linksRestricted\":2"),
+          linked.replace("\"count\":1","\"count\":1000001"),linked.replace("\"linksRestricted\":true","\"linksRestricted\":2"),
           linked.replace("\"node\":\"detail\"","\"node\":\"record\""),linked+" ".repeat(3*1024*1024))) {
         replacement.set(invalid);
         assertThat(api.rows(request).getStatusCode().value()).isEqualTo(503);
