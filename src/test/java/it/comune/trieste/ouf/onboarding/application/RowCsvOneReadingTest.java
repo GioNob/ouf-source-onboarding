@@ -230,7 +230,7 @@ class RowCsvOneReadingTest {
     assertThat(pages).hasSize(count);
     practice.same(pages);
     assertThat(counted).isEqualTo(Map.of("1 proposta",List.of(1L,1L),"2 pagine",List.of(0L,0L),
-        "3 attestazione",List.of(1L,1L),"4 scheda",List.of(1L,1L)));
+        "3 attestazione",List.of(0L,0L),"4 scheda",List.of(1L,1L)));
   }
 
   private RowCsvReadings replica(long bytes) {

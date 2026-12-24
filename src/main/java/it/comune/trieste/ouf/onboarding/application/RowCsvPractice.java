@@ -1759,10 +1759,11 @@ public class RowCsvPractice {
       for (var rule:model.at("/result/rules"))
         semanticPass|="SEMANTIC".equals(rule.path("owner").asText()) && "PASS".equals(rule.path("status").asText());
       require(semanticPass,"SEMANTIC_REQUIRED");
-      var columns=RowCsv.snapshot(model,storage.getObject().get(h.staging()));
-      if (RowLocalKey.present(model) || CodelistPractice.present(model))
-        require(hash(columns).equals(h.digest()),"VALUE_EVIDENCE_MISSING");
-      RowCsv.keys(model,columns,localKeyEnabled());
+      // The model is the saved basis plus its result, so the reading of the pages is the reading of the model.
+      var reading=reading(h);
+      require(reading.digest().equals(h.digest()),"VALUE_EVIDENCE_MISSING");
+      var frozen=reading.frozen();
+      RowCsv.keys(model,frozen.columns(),localKeyEnabled());
     }
     long epoch=h.meaning()==null?0:catalogEpoch(h.tenant(),false);
     live(h);
