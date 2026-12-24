@@ -41,7 +41,7 @@ class CsvAgreementV3Test {
       "chiusura",new String[]{"03-04-2026","","05-06-2026","01-01-2026"," 12-11-2025 ","02-01-2026","03-01-2026"," ","03-04-2026","10-09-2025"});
 
   // Three hundred rows and the default rule: each column has two unreadable cells and three cells already empty.
-  private static final int MANY=300;
+  private int many=300;
   private static final RowCsvReaderProofs.PartialRule RULE=new RowCsvReaderProofs.PartialRule(990,100);
   private static final Map<String,String[]> UNREADABLE=new LinkedHashMap<>();
   static {
@@ -62,7 +62,7 @@ class CsvAgreementV3Test {
     if (n==150) return bad[1];
     if (n==30+column || n==151) return "";
     if (n==40+column) return " ";
-    var day=java.time.LocalDate.of(2000,1,1).plusDays(31L*n);
+    var day=java.time.LocalDate.of(2000,1,1).plusDays(31L*(n%1000));
     return "posti".equals(name)?String.valueOf(n-20):day.format(java.time.format.DateTimeFormatter.ofPattern(
         "giorno".equals(name)?"yyyy-MM-dd":"chiusura".equals(name)?"dd-MM-yyyy":"dd/MM/yyyy"));
   }
@@ -294,7 +294,7 @@ class CsvAgreementV3Test {
     for (var leaf:leaves) header.add(leaf.get("field").asText());
     var csv=new StringBuilder(String.join(";",header)).append('\n');
     boolean partial=options.contains("partial");
-    for (int n=0;n<(partial?MANY:KEYS.length);n++) {
+    for (int n=0;n<(partial?many:KEYS.length);n++) {
       var line=new ArrayList<String>();
       for (String name:header) line.add(partial?partial(name,n):"id_sede".equals(name)?KEYS[n]
           :n==1 && options.contains("dirty") && Set.of("posti","importo","giorno","avvio").contains(name)?"n.d.":(ITALIAN.containsKey(name)?ITALIAN:CELLS).get(name)[n]);
@@ -449,6 +449,18 @@ class CsvAgreementV3Test {
       Files.writeString(ROOT.resolve("index.json"),canonical(index)+"\n");
     }
     assertEquals(hash(parse(Files.readAllBytes(file))),hash(parse(actual.getBytes(StandardCharsets.UTF_8))));
+  }
+
+  @ParameterizedTest @ValueSource(ints={10_000,100_000})
+  void aLargeFileWithAVocabularyFollowsTheSamePath(int rows) throws Exception {
+    many=rows;
+    var threads=(com.sun.management.ThreadMXBean)java.lang.management.ManagementFactory.getThreadMXBean();
+    long bytes=threads.getCurrentThreadAllocatedBytes(),start=System.nanoTime();
+    var candidate=build("linked partial").get("candidate");
+    System.out.println("MISURA vocabolario righe="+rows+" ms="+(System.nanoTime()-start)/1_000_000
+        +" MB allocati="+(threads.getCurrentThreadAllocatedBytes()-bytes>>20));
+    assertEquals(rows,candidate.at("/asset/rowHashes").size());
+    assertEquals(rows,candidate.at("/asset/rowGroups").size());
   }
 
   @org.junit.jupiter.api.Test void aThresholdChangedAfterTheOpeningDoesNotReachTheCompilation() throws Exception {
