@@ -26,7 +26,7 @@ class LocalMandatePolicyTest {
       throw new DomainFailure(org.springframework.http.HttpStatus.NOT_FOUND,"ONB_FILE_PROFILE_NOT_FOUND","missing");
     });
     var registry = new AnalysisMandateRegistry(null,mock(org.springframework.transaction.PlatformTransactionManager.class),
-        settings,null,HASH,null,files,false);
+        settings,null,null,HASH,null,files,false);
     var file = new Binding("id",java.util.UUID.randomUUID().toString(),java.util.UUID.randomUUID().toString(),
         "c".repeat(64),"issuer","city","alice","plan","mcp","start","command",binding.policyEpoch(),SCOPES,null,null,null,null);
     assertThatThrownBy(() -> ReflectionTestUtils.invokeMethod(registry,"verifyUnitProfile",file))
@@ -146,7 +146,7 @@ class LocalMandatePolicyTest {
     var settings = mock(AnalysisMandateSettings.class);
     when(settings.clockSkewMs()).thenReturn(2000L);
     var registry = new AnalysisMandateRegistry(null,mock(org.springframework.transaction.PlatformTransactionManager.class),
-        settings,null,HASH,null,null,false);
+        settings,null,null,HASH,null,null,false);
     for (long elapsed : List.of(500L,1000L)) {
       tick.set(elapsed*1_000_000);
       long verified = sample.verify(NOW+elapsed);

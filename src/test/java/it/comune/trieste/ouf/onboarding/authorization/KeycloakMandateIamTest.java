@@ -159,7 +159,8 @@ class KeycloakMandateIamTest {
           "plan","mcp","start","command","epoch",SCOPES,null,null,null,null);
       var evidence = (LocalMandateRights.LocalEvidence) provider.fetch(binding,1,1,"dispatch",null,null);
       evidence.check(start,2000);
-      assertThatThrownBy(() -> evidence.snapshot(binding,LocalMandatePolicyTest.MFA,null,() -> start+10000))
+      assertThatThrownBy(() -> evidence.admit(new Row(null,binding,"","","",binding.operations(),LocalMandatePolicyTest.MFA,start,null),
+          () -> start+10000,epoch -> {}))
           .hasMessage("RIGHTS_EVIDENCE_INVALID");
       for (String token : List.of("holder","operator")) {
         var actor = (LocalMandateRights.LocalEvidence) provider.fetch(binding,1,1,"revoke",null,"Bearer "+token);

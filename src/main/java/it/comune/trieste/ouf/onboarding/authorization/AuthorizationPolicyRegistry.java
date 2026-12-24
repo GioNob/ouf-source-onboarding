@@ -255,14 +255,37 @@ public class AuthorizationPolicyRegistry {
   /** The active policy still grants what the person had when the mandate was recorded. The caller has locked it. */
   public boolean keepsMandate(String policyHash, Instant issued, String tenant, String subject, java.util.List<String> operations) {
     var active = active().orElseThrow(SecurityException::new);
+    // The caller does not know the roles of the person.
+    var change = mandateChange(active, () -> load(active.bundleId(), active.version()), policyHash, issued, Instant.now(),
+        tenant, subject, null, operations);
+    return change.continuity() == LocalMandatePolicy.Continuity.SAME || change.continuity() == LocalMandatePolicy.Continuity.KEPT;
+  }
+
+  LocalMandatePolicy.Change mandateChange(PolicyBundle active, AnalysisMandate.Row row, Instant at, java.util.List<String> roles) {
+    return mandateChange(new ActiveBundle(active.bundleId(), active.version(), null), () -> active, row.policyBundleHash(),
+        Instant.ofEpochMilli(row.issuedAtMs()), at, row.binding().tenant(), row.binding().subject(), roles, row.operations());
+  }
+
+  private LocalMandatePolicy.Change mandateChange(ActiveBundle active, java.util.function.Supplier<PolicyBundle> current,
+      String policyHash, Instant issued, Instant at, String tenant, String subject, java.util.List<String> roles,
+      java.util.List<String> operations) {
     record Version(String id, long number) {}
-    var recorded = db.sql("select bundle_id, version from ouf_authorization.policy_bundle where content_hash=:h limit 1")
+    var found = db.sql("select bundle_id, version from ouf_authorization.policy_bundle where content_hash=:h limit 1")
         .param("h", "sha256:" + policyHash).query((rs, n) -> new Version(rs.getString(1), rs.getLong(2))).optional();
-    if (recorded.isEmpty()) return false;
-    var then = recorded.get();
-    if (then.id().equals(active.bundleId()) && then.number() == active.version()) return true;
-    return LocalMandatePolicy.keeps(load(then.id(), then.number()), issued, load(active.bundleId(), active.version()),
-        Instant.now(), tenant, subject, operations);
+    if (found.isEmpty()) return new LocalMandatePolicy.Change(LocalMandatePolicy.Continuity.UNKNOWN, null);
+    var then = found.get();
+    if (then.id().equals(active.bundleId()) && then.number() == active.version())
+      return new LocalMandatePolicy.Change(LocalMandatePolicy.Continuity.SAME, null);
+    PolicyBundle recorded;
+    try {
+      recorded = load(then.id(), then.number());
+    } catch (IllegalStateException unreadable) {
+      return new LocalMandatePolicy.Change(LocalMandatePolicy.Continuity.UNKNOWN, null);
+    }
+    if (!canonicalHash.of(recorded).equals("sha256:" + policyHash))
+      return new LocalMandatePolicy.Change(LocalMandatePolicy.Continuity.UNKNOWN, null);
+    return new LocalMandatePolicy.Change(LocalMandatePolicy.keeps(recorded, issued, current.get(), at, tenant, subject, roles, operations)
+        ? LocalMandatePolicy.Continuity.KEPT : LocalMandatePolicy.Continuity.REDUCED, recorded);
   }
 
   public PolicyBundle load(String bundleId, long version) {

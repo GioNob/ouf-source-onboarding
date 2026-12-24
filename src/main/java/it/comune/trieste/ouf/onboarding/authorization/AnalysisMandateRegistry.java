@@ -38,6 +38,7 @@ public class AnalysisMandateRegistry {
   private final TransactionTemplate transaction;
   private final AnalysisMandateSettings settings;
   private final MandateAuthority rights;
+  private final AuthorizationPolicyRegistry policies;
   private final SourceApiService apiSources;
   private final ManagedFileService files;
   private final CanonicalHash hashes;
@@ -51,7 +52,8 @@ public class AnalysisMandateRegistry {
   }
 
   AnalysisMandateRegistry(JdbcClient db, PlatformTransactionManager transactions,
-                          AnalysisMandateSettings settings, MandateAuthority rights, CanonicalHash hashes,
+                          AnalysisMandateSettings settings, MandateAuthority rights,
+                          AuthorizationPolicyRegistry policies, CanonicalHash hashes,
                           SourceApiService apiSources, ManagedFileService files,
                           @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.enabled:false}") boolean rowModel) {
     this.rowModel = rowModel;
@@ -62,6 +64,7 @@ public class AnalysisMandateRegistry {
     transaction.setTimeout(5);
     this.settings = settings;
     this.rights = rights;
+    this.policies = policies;
     this.apiSources = apiSources;
     this.files = files;
     this.hashes = hashes;
@@ -110,7 +113,8 @@ public class AnalysisMandateRegistry {
       var currentEvidence = issueCheck.get();
       long initialTime = currentEvidence.check(now(), settings.clockSkewMs());
       if (settings.isLocal()) validateProof(proof, initialTime, started);
-      var snapshot = snapshot(currentEvidence, binding, proof.consent(), proof);
+      var snapshot = issueRights(currentEvidence, binding, proof, previous);
+      event.decided = snapshot.policyEpoch();
       long issueTime = now();
       var created = insert(request, binding, snapshot, issueHash, issueTime, () -> {
         long verified = currentEvidence.check(issueTime, settings.clockSkewMs());
@@ -154,9 +158,7 @@ public class AnalysisMandateRegistry {
       var evidence = check.get();
       denyIfTerminal(expireForDispatch(event, row, checkDeadline(row, evidence, now())));
       verifyUnitProfile(row.binding());
-      var snapshot = snapshot(evidence, row.binding(), row.consent(), null);
-      require(row.policyBundleHash().equals(snapshot.policyBundleHash()), POLICY_CHANGED);
-      require(row.rightsHash().equals(snapshot.rightsHash()), RIGHTS_CHANGED);
+      var snapshot = admitRights(evidence, row, event);
       long dbNow = now();
       long verifiedNow = checkDeadline(row, evidence, dbNow);
       denyIfTerminal(expireForDispatch(event, row, verifiedNow));
@@ -332,16 +334,45 @@ public class AnalysisMandateRegistry {
     }
   }
 
-  private Snapshot snapshot(TimedEvidence evidence, Binding binding, Consent consent, Proof proof) {
-    boolean local = evidence instanceof LocalEvidence;
-    require(local == settings.isLocal(), RIGHTS_EVIDENCE_INVALID);
-    var snapshot = evidence instanceof LocalEvidence current
-        ? current.snapshot(binding, consent, proof, this::now)
-        : AnalysisMandateRights.snapshot((Evidence) evidence, hashes, binding.operations());
+  private Snapshot issueRights(TimedEvidence evidence, Binding binding, Proof proof, Row previous) {
+    require(evidence instanceof LocalEvidence == settings.isLocal(), RIGHTS_EVIDENCE_INVALID);
+    if (evidence instanceof LocalEvidence local) return scoped(binding, local.issue(binding, proof, previous, this::now));
+    var snapshot = AnalysisMandateRights.snapshot((Evidence) evidence, hashes, binding.operations());
+    // The authority does not tell which version it recorded for the previous mandate, so a renewal needs the same one.
     require(binding.policyEpoch().equals(snapshot.policyEpoch()), POLICY_EPOCH_CHANGED);
+    return external(binding, snapshot);
+  }
+
+  /** The rights of now for a recorded mandate. LocalMandatePolicy.Continuity says what a new policy version means. */
+  private Snapshot admitRights(TimedEvidence evidence, Row row, Event event) {
+    require(evidence instanceof LocalEvidence == settings.isLocal(), RIGHTS_EVIDENCE_INVALID);
+    var binding = row.binding();
+    if (evidence instanceof LocalEvidence local) return scoped(binding, local.admit(row, this::now, epoch -> event.decided = epoch));
+    var snapshot = AnalysisMandateRights.snapshot((Evidence) evidence, hashes, binding.operations());
+    boolean sameEpoch = binding.policyEpoch().equals(snapshot.policyEpoch());
+    boolean sameBundle = row.policyBundleHash().equals(snapshot.policyBundleHash());
+    require(sameEpoch || !sameBundle, POLICY_EPOCH_CHANGED);
+    external(binding, snapshot);
+    event.decided = snapshot.policyEpoch();
+    if (!sameBundle) {
+      require(!sameEpoch, POLICY_CHANGED);
+      var active = policies.lockMandatePolicy();
+      policies.mandateChange(active, row, java.time.Instant.ofEpochMilli(now()), snapshot.roles()).require();
+    }
+    // The fingerprints come from the authority: equal ones also exclude a right added later.
+    require(row.rightsHash().equals(snapshot.rightsHash()), RIGHTS_CHANGED);
+    return snapshot;
+  }
+
+  private Snapshot scoped(Binding binding, Snapshot snapshot) {
     require(binding.scope().equals(snapshot.scope()) && snapshot.scope().contains("ouf.semantic.search")
         && snapshot.scope().contains("ouf.semantic.discovery"), RIGHTS_CHANGED);
-    if (local) return snapshot; // The local evaluator already locked and checked the bundle.
+    return snapshot;
+  }
+
+  // The local evaluator locks and checks the bundle by itself.
+  private Snapshot external(Binding binding, Snapshot snapshot) {
+    scoped(binding, snapshot);
     String activeHash = db.sql("""
         select b.content_hash from ouf_authorization.active_policy_bundle a
         join ouf_authorization.policy_bundle b on (a.bundle_id, a.version) = (b.bundle_id, b.version)
@@ -561,7 +592,8 @@ public class AnalysisMandateRegistry {
         """).param("installation", settings.installation())
         .param("ref", id(row == null ? event.ref : row.view().mandateRef()))
         .param("analysis", row == null ? event.analysis : row.binding().analysisId())
-        .param("generation", event.generation).param("epoch", row == null ? event.epoch : row.binding().policyEpoch())
+        .param("generation", event.generation).param("epoch", event.decided != null ? event.decided
+            : row == null ? event.epoch : row.binding().policyEpoch())
         .param("actorType", actor.type()).param("actorIssuer", actor.issuer()).param("actorTenant", actor.tenant())
         .param("actor", actor.id()).param("operation", event.operation).param("correlation", id(event.correlation))
         .param("outcome", outcome).param("reason", reason).update();
@@ -591,6 +623,7 @@ public class AnalysisMandateRegistry {
     final String epoch;
     final String operation;
     final String correlation;
+    String decided; // The version that decided the call. The registry row keeps the one of the opening.
     Actor actor = gateway;
     Row row;
     Failure failure;

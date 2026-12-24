@@ -213,10 +213,10 @@ class AnalysisMandatePostgresTest {
     var mandate=view(call("issue",command,gateway,null));
     assertThat(json.valueToTree(mandate).path("tableDiscoveryVersion").asInt()).isOne();
     assertThat(read(mandate)).isEqualTo(mandate);
-    var restart=new AnalysisMandateRegistry(db,transactions,settings,rights,hashes,apiSources,files,true);
+    var restart=new AnalysisMandateRegistry(db,transactions,settings,rights,policies,hashes,apiSources,files,true);
     org.springframework.test.util.ReflectionTestUtils.setField(restart,"v2",true);
     assertThat(restart.read(new Read(mandate.mandateRef(),1))).isEqualTo(mandate);
-    var disabled=new AnalysisMandateRegistry(db,transactions,settings,rights,hashes,apiSources,files,true);
+    var disabled=new AnalysisMandateRegistry(db,transactions,settings,rights,policies,hashes,apiSources,files,true);
     org.assertj.core.api.Assertions.assertThatThrownBy(()->disabled.admit(admit(mandate)))
         .isInstanceOf(Failure.class).hasMessage("OPERATION_DENIED");
     assertThat(db.sql("select cardinality(operations) from "+FILE_UNIT_TABLE+
@@ -306,7 +306,7 @@ class AnalysisMandatePostgresTest {
       assertThat(call("issue",bad,gateway,null).status()).isEqualTo(400);
     }
     verifyNoInteractions(rights);
-    var disabled = new AnalysisMandateRegistry(db,transactions,settings,rights,hashes,apiSources,files,false);
+    var disabled = new AnalysisMandateRegistry(db,transactions,settings,rights,policies,hashes,apiSources,files,false);
     var disabledIssue = json.treeToValue(command, Issue.class);
     org.assertj.core.api.Assertions.assertThatThrownBy(() -> disabled.issue(disabledIssue))
         .isInstanceOf(Failure.class).hasMessage("OPERATION_DENIED");
@@ -319,7 +319,7 @@ class AnalysisMandatePostgresTest {
     assertThat(call("admit",admit(issued),gateway,null).code()).isEqualTo("OPERATION_DENIED");
     command.remove(List.of("discoveryKind","discoveryVersion"));
     assertThat(call("issue",command,gateway,null).code()).isEqualTo("ISSUE_KEY_CONFLICT");
-    var restart = new AnalysisMandateRegistry(db,transactions,settings,rights,hashes,apiSources,files,true);
+    var restart = new AnalysisMandateRegistry(db,transactions,settings,rights,policies,hashes,apiSources,files,true);
     var legacy = new Expire(issued.mandateRef(),1,1,ANALYSIS,"CLOSED",random());
     assertThat(call("expire",legacy,gateway,null).code()).isEqualTo("MANDATE_BINDING_MISMATCH");
     org.assertj.core.api.Assertions.assertThatThrownBy(() -> restart.expire(legacy))
@@ -559,6 +559,45 @@ class AnalysisMandatePostgresTest {
     bundleHash = newBundleHash;
     assertThat(call("admit", admit(mandate), gateway, null).code()).isEqualTo("POLICY_CHANGED");
     assertThat(audit("ADMITTED")).isZero();
+  }
+
+  // The external authority reports the new version, and the fingerprint of every right of the person.
+  @Test
+  void externalRightsKeptAcrossAVersionAdmitAndReducedOnesDoNot() throws Exception {
+    java.util.function.BiFunction<Long,Boolean,String> version = (number, kept) -> {
+      var base = LocalMandatePolicyTest.bundle(bundleId + "-real", number, Instant.now());
+      var grants = base.grants().stream().filter(g -> kept || !g.capabilityId().equals("ouf.semantic.search.batch"))
+          .map(g -> new Grant(g.grantId(), g.capabilityId(), "tenant-test", "owner-test", null, null,
+              g.validFrom(), g.validUntil())).toList();
+      var published = policies.publishAndActivate(new PolicyBundle(base.bundleId(), number, base.publishedAt(),
+          base.capabilities(), grants), "policy-test");
+      return db.sql("select content_hash from ouf_authorization.policy_bundle where bundle_id=? and version=?")
+          .param(published.bundleId()).param(number).query(String.class).single().substring(7);
+    };
+    bundleHash = version.apply(1L, true);
+    var mandate = issue();
+    var now = new java.util.concurrent.atomic.AtomicReference<>(List.of("7", "f"));
+    when(rights.fetch(any(), anyLong(), anyLong(), eq("dispatch"), any(), isNull()))
+        .thenAnswer(call -> current(true, now.get().getFirst().repeat(64), bundleHash, now.get().getLast()));
+    String old = bundleHash;
+    bundleHash = version.apply(2L, true);
+    assertThat(call("admit", admit(mandate), gateway, null).status()).isEqualTo(200);
+    assertThat(db.sql("select policy_epoch from ouf_authorization.analysis_mandate_audit where outcome='ADMITTED'")
+        .query(String.class).single()).isEqualTo("7".repeat(64));
+    now.set(List.of("7", "e"));
+    assertThat(call("admit", admit(mandate), gateway, null).code()).isEqualTo("RIGHTS_CHANGED");
+    // The new version with the old epoch, and an authority still on the old version, are not coherent answers.
+    now.set(List.of("a", "f"));
+    assertThat(call("admit", admit(mandate), gateway, null).code()).isEqualTo("POLICY_CHANGED");
+    now.set(List.of("7", "f"));
+    String active = bundleHash;
+    bundleHash = old;
+    assertThat(call("admit", admit(mandate), gateway, null).code()).isEqualTo("POLICY_EPOCH_CHANGED");
+    bundleHash = active;
+    // The archived policies are compared too, whatever the authority answers.
+    bundleHash = version.apply(3L, false);
+    assertThat(call("admit", admit(mandate), gateway, null).code()).isEqualTo("RIGHTS_CHANGED");
+    assertThat(audit("ADMITTED")).isEqualTo(1);
   }
 
   @ParameterizedTest
