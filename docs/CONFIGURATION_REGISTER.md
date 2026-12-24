@@ -16,6 +16,17 @@
 
 [Dipendenze, limiti e prove della pagina THS](PUBLISHED_DATA.md)
 
+## Capienza di un caricamento CSV (D-155, V99)
+
+| Proprietà | Tipo e default | Segreti | Attivazione e ripristino |
+|---|---|---|---|
+| `ouf.onboarding.row-model.csv-lot-max-elements` · `OUF_ONB_ROW_MODEL_CSV_LOT_MAX_ELEMENTS` | Intero positivo, `10000`. Elementi, cioè consegne, che UDP accetta in un lotto. | Nessuno | Aumentare solo dopo i consumatori, mai oltre il più piccolo dei loro limiti. Riavviare tutte le repliche. Le schede aperte seguono subito il nuovo valore. |
+| `ouf.onboarding.row-model.csv-lot-max-state-bytes` · `OUF_ONB_ROW_MODEL_CSV_LOT_MAX_STATE_BYTES` | Intero positivo in byte, `33554432`. Deve coincidere con `ouf.ingestion.mapping-bundle.max-partition-bytes` di Ingestion. | Nessuno | Come sopra. |
+| `ouf.onboarding.row-model.csv-lot-max-delivery-bytes` · `OUF_ONB_ROW_MODEL_CSV_LOT_MAX_DELIVERY_BYTES` | Intero positivo in byte, `67108864`. Byte delle consegne che UDP accetta in un lotto. | Nessuno | Come sopra. |
+| `ouf_onboarding.csv_lot_size` (V99) | Tabella PostgreSQL immutabile. Per ogni ricevuta PASS conserva righe, elementi e byte stimati, senza valori della fonte. | No | Snapshot e WAL insieme a `csv_receipt`. Una misura assente si ricalcola dal file alla preparazione della scheda o alla conferma. |
+
+Un valore non positivo impedisce l'avvio. I limiti non entrano nella policy della pratica: cambiarli non invalida le verifiche già fatte. [Regole e messaggi](CSV_EXECUTION.md#capienza-del-caricamento)
+
 ## Consegna preventiva e assenso periodico (D-065, V65–V66)
 
 | Proprietà o archivio | Tipo, contenuto, default | Segreti | Cattura e ripristino |

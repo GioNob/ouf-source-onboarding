@@ -1813,3 +1813,60 @@ for (const [state,text] of [['REJECTED',/non sarà pubblicato nulla/],['CHANGES_
     assert.match(ui.fields.status.textContent,text);
     assert.match(ui.fields.status.textContent,/decisione è registrata/);
   });
+
+// More objects than one loading can take: the card says it with numbers and stays open for other choices.
+const tooLarge='Il file ha 4.000 righe e il caricamento creerebbe 14.000 elementi. Il massimo per un caricamento è di 10.000, quindi la scheda non si può approvare.';
+function largeCard(data,linkedColumns=[1],linkedEnough=true) {
+  data.card.progress={message:tooLarge,next:{action:'WAIT_FOR_HUMAN',reasonCode:'CSV_LOT_CAPACITY'}};
+  data.card.capacity={rows:4000,includedRows:4000,elements:14000,maxElements:10000,partRows:2500,linkedColumns,linkedEnough};
+  return data;
+}
+for (const [kind,make,how] of [['columns',settledData,/Altezza.*Escludi questa colonna/],['table',reviewData,/titolo.*Chiedi modifiche/]])
+  test('the '+kind+' card larger than a loading cannot be approved and says why and what to do',async()=>{
+    const ui=await page(()=>response(200,largeCard(make(firstId))));
+    assert.match(shown(ui),/^Stato: in revisione \| Il file ha 4\.000 righe .*14\.000 elementi/);
+    assert.match(shown(ui),how);
+    assert.equal(outcome(ui).className,'warnings');
+    assert.equal(ui.fields.approve.disabled,true);
+    assert.equal(ui.fields.reject.disabled,false);
+    await ui.fields.approve.onclick();
+    assert.equal(posts(ui).length,0);
+  });
+test('a card that cannot become smaller by leaving columns out does not name any',async()=>{
+  const ui=await page(()=>response(200,largeCard(settledData(firstId),[])));
+  assert.equal(shown(ui),'Stato: in revisione | '+tooLarge);
+  assert.equal(ui.fields.approve.disabled,true);
+});
+test('other choices bring the card back below the maximum and it can be approved',async()=>{
+  const first=largeCard(settledData(firstId));
+  first.card.meaningReview.columns[1].choice={action:'SELECT',optionId:first.card.meaningReview.columns[1].options[0].optionId,open:false,checked:false};
+  let changed=false;
+  const ui=await page((path,o)=>{
+    if (path.endsWith('/confirm')) return response(200,{state:'APPROVED'});
+    if (o.method) { changed=true; return success(); }
+    return response(200,changed?settledData():first);
+  });
+  assert.equal(ui.fields.approve.disabled,true);
+  choose(ui,'exclude-1');
+  await ui.tick();
+  await flush();
+  assert.equal(ui.fields.approve.disabled,false);
+  assert.equal(shown(ui),'Stato: in revisione');
+});
+for (const [kind,make] of [['columns',settledData],['table',reviewData]])
+  test('a size found only by the approval is told on the '+kind+' card, read again and still open',async()=>{
+    let refused=false;
+    const ui=await page((path,o)=>{
+      if (o.method) { refused=true; return response(409,{code:'CSV_LOT_CAPACITY',detail:tooLarge}); }
+      return response(200,refused?largeCard(make(firstId)):make(firstId));
+    });
+    assert.equal(ui.fields.approve.disabled,false);
+    await ui.fields.approve.onclick();
+    await flush();
+    assert.match(shown(ui),/14\.000 elementi/);
+    assert.match(ui.fields.status.textContent,/troppo grande/);
+    assert.equal(ui.fields.approve.disabled,true);
+    assert.equal(ui.fields.reject.disabled,false);
+    assert.equal(posts(ui).length,1);
+    assert.equal(ui.timers.size,0);
+  });

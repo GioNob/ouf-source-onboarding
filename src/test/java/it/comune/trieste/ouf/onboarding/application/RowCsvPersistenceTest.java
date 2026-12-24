@@ -44,6 +44,7 @@ class RowCsvPersistenceTest {
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"columnAccess",false);
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"localKey",false);
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"linksChoice",false);
+    lotLimits(10_000,33_554_432,67_108_864);
   }
   @Autowired SourceApiRecovery recovery;
   @MockitoBean ManagedFileStagingStore store;
@@ -811,6 +812,122 @@ class RowCsvPersistenceTest {
     assertThat(((JsonNode)card.get("rowModel")).at("/plan/leaves/1/reader").asText()).isEqualTo("TEXT_NFC_TRIM_V1");
     verify(semantic,times(2)).assessCsv(eq(tenant),any(),any());
     assertThat(db.sql("select count(*)"+WORK).param("t",tenant).query(Integer.class).single()).isZero();
+  }
+
+  private void lotLimits(long elements,long state,long delivery) {
+    Map.of("lotMaxElements",elements,"lotMaxStateBytes",state,"lotMaxDeliveryBytes",delivery)
+        .forEach((name,value)->org.springframework.test.util.ReflectionTestUtils.setField(csv,name,value));
+  }
+
+  private void tooLarge(UUID challenge,Map<String,Object> review) {
+    var before=csv.read(user,id,scope.practiceRef());
+    assertThatThrownBy(()->csv.decide(human,challenge,scope.practiceRef(),"confirm",approval(review),"test"))
+        .isInstanceOfSatisfying(DomainFailure.class,e->{
+          assertThat(e.status().value()).isEqualTo(409);
+          assertThat(e.code()).isEqualTo("CSV_LOT_CAPACITY");
+          assertThat(e.getMessage()).isEqualTo(csv.read(user,id,scope.practiceRef()).get("message"));
+        });
+    // Nothing was decided and the card is still the same.
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("version",before.get("version"))
+        .containsEntry("state","IN_REVIEW").containsEntry("humanReviewPending",true).containsEntry("reviewUrl",before.get("reviewUrl"));
+    assertThat(db.sql("select count(*) from ouf_onboarding.approval_decision where challenge_id=:c")
+        .param("c",challenge).query(Integer.class).single()).isZero();
+  }
+
+  @Test @Tag("columnAccess") @Tag("meanings")
+  void aLoadingLargerThanTheLotWaitsForOtherChoices() {
+    lotLimits(3,33_554_432,67_108_864);
+    var review=meaningCard();
+    var first=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    assertThat(csv.card(human,first,practice)).doesNotContainKey("capacity");
+    assertThat(csv.read(user,id,practice)).doesNotContainKey("message");
+    // The second column now describes a linked object: two rows, four elements.
+    var change=choice(review,true);
+    submit(first,change);
+    csv.resumeOne(tenant);
+    var linked=submit(first,change);
+    var second=(UUID)linked.get("challengeId");
+    var read=csv.read(user,id,practice);
+    var message=(String)read.get("message");
+    assertThat(message).startsWith("Il file ha 2 righe e il caricamento creerebbe 4 elementi fra righe e oggetti collegati. Il massimo per un caricamento è di 3, ")
+        .contains("parti di circa 1 riga","escludi le colonne che creano oggetti collegati").doesNotContain("titolo","sigla");
+    assertThat(read).containsEntry("state","IN_REVIEW").containsEntry("humanReviewPending",true).containsKey("reviewUrl")
+        .doesNotContainKey("capacity");
+    var next=JSON.valueToTree(read.get("next"));
+    assertThat(next.path("action").asText()).isEqualTo("WAIT_FOR_HUMAN");
+    assertThat(next.path("reasonCode").asText()).isEqualTo("CSV_LOT_CAPACITY");
+    assertThat(next.path("userMessage").asText()).isEqualTo(message);
+    assertThat(next.at("/human/reviewUrl").asText()).isEqualTo(read.get("reviewUrl"));
+    var card=csv.card(human,second,practice);
+    assertThat(card).containsEntry("capacity",Map.of("rows",2,"includedRows",2,
+        "elements",4L,"maxElements",3L,"partRows",1,"linkedColumns",List.of(1),"linkedEnough",true));
+    assertThat(((Map<?,?>)card.get("progress")).get("message")).isEqualTo(message);
+    assertThat(((JsonNode)card.get("meaningReview")).get("settled").booleanValue()).isTrue();
+    tooLarge(second,linked);
+    // The choices go back below the maximum and the same person can approve.
+    var back=choice(linked,false);
+    submit(second,back);
+    csv.resumeOne(tenant);
+    var fitting=submit(second,back);
+    var third=(UUID)fitting.get("challengeId");
+    assertThat(csv.card(human,third,practice)).doesNotContainKey("capacity");
+    assertThat(csv.read(user,id,practice)).doesNotContainKey("message");
+    assertThat(csv.decide(human,third,practice,"confirm",approval(fitting),"test")).containsEntry("state","APPROVED");
+  }
+
+  @Test @Tag("columnAccess")
+  void aLargerLotFreesTheOpenCard() {
+    lotLimits(1,33_554_432,67_108_864);
+    var review=controlledCard();
+    var challenge=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    assertThat(review.get("message")).asString().contains("creerebbe 2 elementi","di circa 1 riga.").doesNotContain("collegati");
+    assertThat(csv.card(human,challenge,practice)).containsKey("capacity");
+    tooLarge(challenge,review);
+    lotLimits(2,33_554_432,67_108_864);
+    assertThat(csv.card(human,challenge,practice)).doesNotContainKey("capacity");
+    assertThat(csv.decide(human,challenge,practice,"confirm",approval(review),"test")).containsEntry("state","APPROVED");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest @Tag("columnAccess")
+  @org.junit.jupiter.params.provider.ValueSource(strings={"changes","reject"})
+  void aLoadingTooLargeCanStillBeReturnedOrRefused(String action) {
+    lotLimits(10_000,1_000,67_108_864);
+    var review=controlledCard();
+    var decision=new Decision((String)review.get("configurationHash"),(int)review.get("version"),
+        "changes".equals(action)?List.of(new Feedback("FIELD","titolo",null)):null);
+    assertThat(csv.decide(human,(UUID)review.get("challengeId"),scope.practiceRef(),action,decision,"test"))
+        .containsEntry("state","changes".equals(action)?"CHANGES_REQUESTED":"REJECTED").doesNotContainKey("message");
+  }
+
+  // The receipt of an earlier version has no size: the approval measures the file before anything is decided.
+  @Test @Tag("columnAccess")
+  void anEarlierReceiptIsMeasuredByTheApproval() {
+    var review=controlledCard();
+    var challenge=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      assertThat(db.sql("delete from ouf_onboarding.csv_lot_size where practice_id=:p").param("p",practice).update()).isOne();
+    });
+    lotLimits(1,33_554_432,67_108_864);
+    assertThat(csv.card(human,challenge,practice)).doesNotContainKey("capacity");
+    assertThatThrownBy(()->csv.decide(human,challenge,practice,"confirm",approval(review),"test"))
+        .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.code()).isEqualTo("CSV_LOT_CAPACITY"));
+    assertThat(csv.card(human,challenge,practice)).containsKey("capacity");
+    tooLarge(challenge,review);
+  }
+
+  @Test @Tag("columnAccess")
+  void aTableThatFitsOnlyKeepsItsSize() {
+    var review=controlledCard();
+    assertThat(review).doesNotContainKeys("message","capacity");
+    assertThat(JSON.valueToTree(review.get("next")).path("reasonCode").asText()).isEqualTo("SOURCE_REVIEW");
+    assertThat(db.sql("select file_rows,included_rows,elements from ouf_onboarding.csv_lot_size where practice_id=:p")
+        .param("p",scope.practiceRef()).query().singleRow().values()).extracting(Object::toString).containsExactly("2","2","2");
+    assertThatThrownBy(()->db.sql("update ouf_onboarding.csv_lot_size set elements=1 where practice_id=:p")
+        .param("p",scope.practiceRef()).update()).isInstanceOf(org.springframework.dao.DataAccessException.class);
   }
 
   @Test @Tag("columnAccess") void meaningOffAtOpenCannotBeEnabledRetroactively() {

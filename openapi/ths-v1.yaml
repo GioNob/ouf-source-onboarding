@@ -210,7 +210,7 @@ paths:
                   description: Solo nella conferma CSV con links-choice attivo. Posizioni crescenti delle colonne collegate che la scheda ha mostrato insieme alla riga.
       responses:
         '200': {description: Approval recorded}
-        '409': {description: Comparison or schema changed and requires a new decision}
+        '409': {description: Comparison or schema changed and requires a new decision. Con CSV_LOT_CAPACITY il caricamento supera la capienza di un lotto e la scheda resta aperta}
         '412': {description: La scheda non è più attuale. Con linksChanged true i collegamenti mostrati differiscono da quelli pubblicabili e la scheda va riletta.}
   /api/trusted-human/v1/approval-challenges/{challengeId}/review/changes:
     post:
