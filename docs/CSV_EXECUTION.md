@@ -38,6 +38,18 @@ La verifica si ripete a ogni lettura e non registra nulla: se la pubblicazione p
 
 La scheda mostra in cima lo stato della pratica e il motivo scritto da Onboarding. Dopo la decisione la pagina rilegge lo stato con il ritardo indicato in `next.pollAfterSeconds`, fino alla fine del caricamento e per non più di mezz’ora dall’ultima azione della persona. Le riletture non inviano decisioni.
 
+### Capienza del caricamento
+
+Un lotto accetta un numero massimo di elementi e di byte. Quando registra una ricevuta PASS, Onboarding misura il caricamento sul file: per ogni riga inclusa conta una consegna per ogni radice usata e una per ogni passo di un oggetto collegato che su quella riga ha una chiave o un valore. È la regola dell'interprete di Ingestion. Una riga che l'interprete bloccherebbe si conta lo stesso. Una cella vuota letta insieme ad altre colonne da un vocabolario v3 conta se una di quelle colonne è piena. Il numero quindi non è mai inferiore a quello reale. I byte sono una stima prudente.
+
+Se il caricamento supera un limite la pratica resta IN_REVIEW con la stessa scheda:
+
+- la scheda riceve `capacity` con righe, elementi, massimo, righe consigliate per parte e posizioni delle colonne che creano oggetti collegati. «Approva» è disattivato, le scelte, «Chiedi modifiche» e «Rifiuta» restano disponibili
+- la lettura della pratica porta lo stesso motivo in `message` e in `next`, con `reasonCode` `CSV_LOT_CAPACITY`. Contiene solo numeri, mai nomi di colonne o valori
+- la conferma diretta riceve 409 `CSV_LOT_CAPACITY`. Non registra una decisione e non chiude la scheda
+
+Il confronto con i limiti si ripete a ogni lettura. Nuove scelte producono una nuova misura, un limite più alto libera le schede aperte. Le proprietà sono nel [registro della configurazione](CONFIGURATION_REGISTER.md).
+
 ### Esito del confronto con un vocabolario
 
 Nella scelta dei significati ogni proposta con vocabolario riporta sotto «Confronto con un elenco ufficiale» quante righe sono riconosciute, da verificare, non presenti e vuote, e che cosa accade ai valori non riconosciuti. I numeri vengono dalla ricevuta di Semantic già salvata per la revisione mostrata (`codelist_practice`) e arrivano alla pagina nel campo `counts` dell'opzione, senza valori delle celle, codici o nomi interni.

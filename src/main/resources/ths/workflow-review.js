@@ -684,6 +684,7 @@
     finishMeaning(current,job,!canApprove(current)?'Scheda aggiornata. Controlla lo stato della pratica.':
       job.rejected?'Controlla le colonne indicate e correggi la scelta.':
       job.linksChanged?linksChanged:
+      job.tooLarge?tooLarge:
       conflict?'Alcune colonne sono cambiate. Controlla le scelte indicate.':
       view.rows.some(r=>r.column.refused && !decided(r.choice))?'Almeno una scelta non è riuscita. Scegli di nuovo nelle colonne indicate.':
       current.article.matchesAccess() && !approvalBlocked(card)?'Scelte verificate. Controllale prima di approvare.':'Scheda aggiornata. Controlla le scelte.');
@@ -1137,8 +1138,15 @@
     const state=element('strong','',section), reason=element('p','',section), decision=element('p','',section);
     const link=element('a','',section);
     link.hidden=true;
+    const large=card.capacity;
+    if (large?.linkedColumns.length) {
+      const names=large.linkedColumns.map(ordinal=>card.rowModel.source.projection.header[ordinal]).join(', ');
+      element('p','Colonne che creano oggetti collegati: '+names+'. '+(card.meaningReview
+        ? 'Per escluderle scegli «Escludi questa colonna» qui sotto.'
+        : 'Per escluderle segnalale qui sotto e premi «Chiedi modifiche».'),section);
+    }
     article.showOutcome=({onboardingState,progress,decision:taken,publishedDataUrl})=>{
-      section.className=csvStopped(onboardingState)?'warnings':'state';
+      section.className=large || csvStopped(onboardingState)?'warnings':'state';
       // Written only when it changes, or a screen reader would repeat it at every read.
       const texts=['Stato: '+(csvStates[onboardingState] || 'da verificare'),progress?.message || '',
         csvDecisions[taken?.outcome] ? csvDecisions[taken.outcome]+moment(taken.at)+'.' : ''];
@@ -1752,7 +1760,7 @@
   const missingFileSnapshot = card => !card.reviewSnapshot && (card.configuration?.extractionProfile?.selection?.assetId || card.configuration?.semanticMapping?.sourceType?.typeCode === 'FILE');
   const envelopeBlock = card => card.progress?.publicationEnvelopeBlock;
   const approvalBlocked = card => semantic ? card.artifact_type === 'VALUE_MAP' && !hasValueMapReview(card)
-    : !!envelopeBlock(card) || missingFileSnapshot(card) || card.termVerification !== 'COMPLETE';
+    : !!card.capacity || !!envelopeBlock(card) || missingFileSnapshot(card) || card.termVerification !== 'COMPLETE';
   const canComplete = item => !item.stale && (semantic ? item.card.status === 'APPROVED' && item.card.lifecycleStatus !== 'ACTIVE' && !!item.card.approvalDecisionId : !item.card.csvPractice && !item.needsRefresh && !item.card.sourceApiConversation && !item.card.progress?.provenancePublicationBlocked && !envelopeBlock(item.card) && item.card.status === 'CONFIRMED' && item.card.onboardingState === 'APPROVED' && !item.card.progress?.activationProgress?.budgetExhausted && item.card.progress?.activationProgress?.counterLineageVerified !== false && !['BLOCKED','EXHAUSTED'].includes(item.card.progress?.activationProgress?.readiness_phase) && !(Date.parse(item.card.progress?.activationProgress?.readiness_lease_until) > Date.now()) && !(Date.parse(item.card.progress?.activationProgress?.readiness_next_at) > Date.now()));
   const canBudget = item => !item.card.csvPractice && !semantic && !item.needsRefresh && item.card.onboardingState === 'APPROVED' && item.card.status === 'CONFIRMED' && item.card.progress?.activationProgress?.humanBudgetGrantAvailable === true && (item.reason?.value.trim().length || 0) >= 10;
   const canResume = item => !item.card.csvPractice && !semantic && !item.needsRefresh && item.card.progress?.activationProgress?.humanRecheckAllowed === true;
@@ -1761,6 +1769,7 @@
   const closedReview = ({closed}) => closedReasons[closed?.reason]
     ? closedReasons[closed.reason]+moment(closed.at)+'. Torna alla chat per aprire la revisione aggiornata.' : staleReview;
   const linksChanged = 'È cambiato ciò che chi legge vedrà insieme. Ho riletto la scheda e le tue scelte sono conservate. Controlla la frase e approva di nuovo.';
+  const tooLarge = 'Il caricamento è troppo grande e non è stato approvato. In cima alla scheda trovi i numeri e che cosa puoi fare.';
   const expiredReview = 'La scheda è scaduta. Torna alla chat per ricevere una nuova scheda.';
   const staleError = error => ['THS_REVIEW_STALE_CARD','ONB_REVIEW_STALE_CARD','ONB_REVIEW_STALE_VERSION','ROW_STALE_VERSION'].includes(error.code);
   function termVerificationWaiting(card) {
@@ -2460,6 +2469,10 @@
               meaningJob(item).linksChanged=true;
               return readMeaning(item);
             }
+            if (failure.code === 'CSV_LOT_CAPACITY') {
+              meaningJob(item).tooLarge=true;
+              return readMeaning(item);
+            }
             return reconcileMeaningDecision(item,response,failure.replacementChallengeId);
           }
           const error = await ownerError(response);
@@ -2471,6 +2484,10 @@
               if (current.consent) current.consent.value = item.consent.value;
               status(linksChanged,true);
             }
+            return;
+          }
+          if (error.code === 'CSV_LOT_CAPACITY') {
+            if (await load(id)) status(tooLarge,true);
             return;
           }
           if (error.code === 'THS_REVIEW_TERMS_UNVERIFIED') {

@@ -45,6 +45,10 @@ public class RowCsvPractice {
   @Value("${ouf.onboarding.row-model.csv-max-bytes:10485760}") private int maxBytes;
   @Value("${ouf.onboarding.row-model.csv-max-rows:10000}") private int maxRows;
   @Value("${ouf.onboarding.row-model.csv-max-cells:2000000}") private int maxCells;
+  // What the lot accepts downstream today. Not part of the practice policy: a larger lot must free the open cards.
+  @Value("${ouf.onboarding.row-model.csv-lot-max-elements:10000}") private long lotMaxElements=10_000;
+  @Value("${ouf.onboarding.row-model.csv-lot-max-state-bytes:33554432}") private long lotMaxStateBytes=33_554_432;
+  @Value("${ouf.onboarding.row-model.csv-lot-max-delivery-bytes:67108864}") private long lotMaxDeliveryBytes=67_108_864;
   @Value("${ouf.onboarding.row-model.csv-page-rows:512}") private int pageRows;
   @Value("${ouf.onboarding.row-model.csv-page-bytes:2097152}") private int pageBytes;
   @Value("${ouf.onboarding.row-model.csv-local-key-enabled:false}") private boolean localKey;
@@ -62,6 +66,12 @@ public class RowCsvPractice {
       throw SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"ROW_COMPATIBILITY",false);
     return new RowCsvReaderProofs.PartialRule(partialPerMille,partialValues);
   }
+
+  private RowCsvCapacity.Limits lotLimits() {
+    return new RowCsvCapacity.Limits(lotMaxElements,lotMaxStateBytes,lotMaxDeliveryBytes);
+  }
+
+  @jakarta.annotation.PostConstruct void checkLotLimits() { lotLimits(); }
 
   public static boolean readerError(String code) {
     return code!=null && RowCsvReaderProofs.ERRORS.contains(code);
@@ -1692,16 +1702,19 @@ public class RowCsvPractice {
     String outcome=model.at("/result/status").asText();
     require(Set.of("PASS","BLOCKED").contains(outcome),"ROW_STATUS");
     boolean pass="PASS".equals(outcome);
+    RowCsvCapacity.Size size=null;
     if (pass) {
       boolean semanticPass=false;
       for (var rule:model.at("/result/rules"))
         semanticPass|="SEMANTIC".equals(rule.path("owner").asText()) && "PASS".equals(rule.path("status").asText());
       require(semanticPass,"SEMANTIC_REQUIRED");
-      var columns=RowCsv.snapshot(model,storage.getObject().get(h.staging()));
+      var frozen=RowCsv.freeze(model,storage.getObject().get(h.staging()));
       if (RowLocalKey.present(model) || CodelistPractice.present(model))
-        require(hash(columns).equals(h.digest()),"VALUE_EVIDENCE_MISSING");
-      RowCsv.keys(model,columns,localKeyEnabled());
+        require(hash(frozen.columns()).equals(h.digest()),"VALUE_EVIDENCE_MISSING");
+      RowCsv.keys(model,frozen.columns(),localKeyEnabled());
+      size=RowCsvCapacity.measure(model,frozen);
     }
+    var measured=size;
     long epoch=h.meaning()==null?0:catalogEpoch(h.tenant(),false);
     live(h);
     var back=pass?null:previous(h,new CsvMeaningHistory.Refusal("BLOCKED",failed(model)));
@@ -1720,6 +1733,7 @@ public class RowCsvPractice {
             values(:p,:r,:id,:h,:model,:manifest)
             """).param("p",h.id()).param("r",h.revision()).param("id",UUID.randomUUID()).param("h",digest)
             .param("model",canonical(model)).param("manifest",canonical(body.get("manifest"))).update();
+        if (measured!=null) saveSize(h,measured);
         advance(now,pass?Phase.PASS:Phase.BLOCKED);
         if (pass && now.warnings()!=null) prepareReplacementReview(now);
         if (back!=null) giveBack(head(now.tenant(),now.id(),true),back);
@@ -1727,6 +1741,33 @@ public class RowCsvPractice {
       }
       return receipt(actor,h.id(),version,digest).orElseThrow(RowModelArchive::stale);
     });
+  }
+
+  private void saveSize(Head h,RowCsvCapacity.Size size) {
+    db.sql("""
+        insert into ouf_onboarding.csv_lot_size(practice_id,revision,file_rows,included_rows,
+          elements,state_bytes,delivery_bytes,own_elements,own_state_bytes,own_delivery_bytes)
+        values(:p,:r,:rows,:included,:e,:s,:d,:oe,:os,:od) on conflict do nothing
+        """).param("p",h.id()).param("r",h.revision()).param("rows",size.fileRows()).param("included",size.includedRows())
+        .param("e",size.load().elements()).param("s",size.load().stateBytes()).param("d",size.load().deliveryBytes())
+        .param("oe",size.own().elements()).param("os",size.own().stateBytes()).param("od",size.own().deliveryBytes()).update();
+  }
+
+  /** The size is a fact of the receipt. Whether it fits is decided at every reading, with the limits of today. */
+  private Optional<RowCsvCapacity.Excess> excess(Head h) {
+    return db.sql("select * from ouf_onboarding.csv_lot_size where practice_id=:p and revision=:r")
+        .param("p",h.id()).param("r",h.revision())
+        .query((r,i)->new RowCsvCapacity.Size(r.getInt("file_rows"),r.getInt("included_rows"),
+            new RowCsvCapacity.Load(r.getLong("elements"),r.getLong("state_bytes"),r.getLong("delivery_bytes")),
+            new RowCsvCapacity.Load(r.getLong("own_elements"),r.getLong("own_state_bytes"),r.getLong("own_delivery_bytes"))))
+        .optional().flatMap(size->RowCsvCapacity.check(h.model(),size,lotLimits()));
+  }
+
+  // A receipt of an earlier version has no size yet. Outside any transaction, because it reads the file.
+  private void ensureSize(Head h) {
+    if (h.receipt()==null || db.sql("select exists(select from ouf_onboarding.csv_lot_size where practice_id=:p and revision=:r)")
+        .param("p",h.id()).param("r",h.revision()).query(Boolean.class).single()) return;
+    saveSize(h,RowCsvCapacity.measure(h.model(),RowCsv.freeze(h.model(),storage.getObject().get(h.staging()))));
   }
 
   private static Set<String> failed(JsonNode model) {
@@ -2017,8 +2058,12 @@ public class RowCsvPractice {
       } else if (pending) {
         out.put("challengeId",h.challenge());
         out.put("reviewUrl",reviewUrl(h));
+        // The card stays open: other choices, or a larger lot, make it approvable again.
+        var reason=excess(h).map(RowCsvCapacity.Excess::message);
+        reason.ifPresent(message->out.put("message",message));
         out.put("next",SourceApiConversation.waitStep(Map.of("reviewUrl",out.get("reviewUrl"),"expiresAt",out.get("expiresAt"),
-            "practiceRef",h.id().toString()),"APPROVE_OR_REJECT","SOURCE_REVIEW","Esamina la tabella nella THS."));
+            "practiceRef",h.id().toString()),"APPROVE_OR_REJECT",reason.isPresent()?RowCsvCapacity.EXCEEDED:"SOURCE_REVIEW",
+            reason.orElse("Esamina la tabella nella THS.")));
       }
     }
     if (h.phase()!=Phase.APPROVED) return CsvPracticeState.of(h.phase());
@@ -2144,6 +2189,7 @@ public class RowCsvPractice {
     proposalAuthority(actor,h,h.batch(),true);
     h.phase().check(Phase.IN_REVIEW);
     if (h.receipt()==null) throw stale();
+    ensureSize(h);
     var challenge=UUID.randomUUID();
     var preview=request.expectedVersion()==h.version() && h.termWait()==null?preview(h,challenge):null;
     live(h);
@@ -2617,6 +2663,8 @@ public class RowCsvPractice {
       var progress=progress(h);
       card.put("onboardingState",progress.get("state"));
       card.put("progress",progress);
+      if ("IN_REVIEW".equals(progress.get("state")))
+        excess(h).ifPresent(excess->card.put("capacity",excess.card(h.model())));
       if (h.phase().decided()) decidedAt(challenge).ifPresent(at->card.put("decision",Map.of("outcome",h.phase().name(),"at",at)));
       if (publishedData && visible(h)!=null) card.put("publishedDataUrl",publishedDataUrl(h));
       card.put("rowModel",h.model());
@@ -2783,6 +2831,13 @@ public class RowCsvPractice {
     boolean changes="changes".equals(action);
     boolean confirm="confirm".equals(action);
     if (confirm && h.meaning()!=null && !snapshot(h).settled()) throw meaningRequired();
+    if (confirm && !duplicate(h)) {
+      ensureSize(h);
+      excess(h).ifPresent(excess->{
+        throw new DomainFailure(org.springframework.http.HttpStatus.CONFLICT,RowCsvCapacity.EXCEEDED,excess.message(),
+            Map.of("capacity",excess.card(h.model())));
+      });
+    }
     var linked=confirm?links(h).map(choices->RowCsvLinks.shown(h.model(),choices)).orElse(Set.of()):Set.<Integer>of();
     boolean links=!linked.isEmpty();
     if (links && mcp.equals(actor.servicePrincipalId())) throw new SecurityException();

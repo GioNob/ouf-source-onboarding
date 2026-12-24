@@ -127,11 +127,7 @@ final class RowCsvCompiler {
     var relations=a.links?RowCsvLinks.labels(model,true):Map.<String,String>of();
     var links=new HashSet<String>();
     var nodes=RowModel.index(plan.required("nodes"),"id");
-    var live=new HashSet<>(Set.of("record"));
-    for(var leaf:plan.get("leaves")) if("INCLUDE".equals(leaf.path("action").asText())) {
-      String n=leaf.at("/target/node").asText();
-      while(live.add(n) && nodes.containsKey(n)) n=nodes.get(n).required("parent").asText();
-    }
+    var live=RowCsvCapacity.live(plan,Set.of());
     // Keep MappingBundleCompiler's root order, including after canonical storage.
     plan.required("roots").fields().forEachRemaining(e->{
       if(!live.contains(e.getKey())) return;
