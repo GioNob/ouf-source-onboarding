@@ -304,6 +304,67 @@ class RowCsvOneReadingTest {
     assertThat(readings.keys(RowCsvReadings.Key.class)).isEmpty();
   }
 
+  private static int counts(Step step) throws Exception {
+    try (var counted=mockStatic(RowCsv.class,CALLS_REAL_METHODS)) {
+      step.run();
+      return (int)mockingDetails(RowCsv.class).getInvocations().stream().filter(i->i.getMethod().getName().equals("count")).count();
+    }
+  }
+
+  @ParameterizedTest @CsvSource({"false,true,0","true,true,1","false,false,1"})
+  void theOpeningUsesTheCountsOfTheProfile(boolean restarted,boolean counting,int expected) throws Exception {
+    for (var bean:List.of(csv,files)) ReflectionTestUtils.setField(bean,"readerProofs",counting);
+    ReflectionTestUtils.setField(files,"rowModel",true);
+    ReflectionTestUtils.setField(files,"rowV2",true);
+    try {
+      var asset=UUID.randomUUID();
+      String tenant=asset.toString(),ref="object://staging/"+asset;
+      var bytes="\uFEFFcodice;data;nota\n001;31/12/2025; \n;;\n-7;01/02/2026;\"a;\nb\"\n+5;x;è🙂;;\n".getBytes(StandardCharsets.UTF_8);
+      when(store.get(ref)).thenReturn(bytes);
+      db.sql("""
+          insert into ouf_onboarding.managed_file_asset
+            (asset_id,staging_ref,content_hash,media_type,size_bytes,uploaded_by,retention_ref,tenant_id)
+          values (:a,:ref,:h,'text/csv',:n,'author','retention://fixture',:t)
+          """).param("a",asset).param("ref",ref).param("h",new CanonicalHash(JSON).ofBytes(bytes)).param("n",bytes.length)
+          .param("t",tenant).update();
+      var requested=(UUID)files.requestMcpProfile(asset,"key",null).get("job_id");
+      var job=files.claimProfile("worker",Duration.ofMinutes(2),Instant.now()).orElseThrow();
+      assertThat(job.get("job_id")).isEqualTo(requested);
+      files.completeProfile(requested,"worker",((Number)job.get("generation")).longValue(),bytes,"object://sample/fixture");
+      var profile=db.sql("select profile_id from ouf_onboarding.file_profile where asset_id=:a").param("a",asset).query(UUID.class).single();
+      assertThat(readings.keys(RowCsvTally.Key.class)).hasSize(counting?1:0);
+      if (restarted) use(replica(1<<20));
+      ReflectionTestUtils.setField(csv,"readerProofs",true);
+      var user=new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,"mcp",
+          "acr","issuer","audience",Set.of(PREPARE,READ,RowModelService.REVIEW,"ouf.managed-source.onboarding.create"));
+      var published=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json"))).get("pin");
+      when(semantic.readerCatalog(eq(tenant),anyBoolean()))
+          .thenReturn(new RowSemantic.Release(published.get("catalog"),published.get("generation")));
+      var unit=files.unitView(asset,profile,tenant,"author","UNIT","table:0",null,null,null);
+      var open=JSON.createObjectNode().put("contract",RowV2.CONTRACT).put("assetId",asset.toString())
+          .put("commandKey",UUID.randomUUID().toString()).put("readerProofsContract",RowCsvReaderProofs.V3)
+          .put("batchId","a".repeat(64)).put("analysisId",UUID.randomUUID().toString()).put("expectedRevision",1);
+      open.putObject("unitProfileRef").put("profileId",profile.toString()).put("profileVersion",1).put("unitRef","table:0")
+          .put("schemaHash",(String)unit.get("schemaHash"));
+      var opened=new HashMap<String,Object>();
+      assertThat(counts(()->opened.putAll(csv.open(user,open,"open")))).isEqualTo(expected);
+      verify(store).get(ref);
+      var saved=db.sql("""
+          select p.source_document,r.full_document,r.transport from ouf_onboarding.csv_practice p
+          join ouf_onboarding.csv_reader_proofs r using(practice_id) where practice_id=:p
+          """).param("p",opened.get("onboardingVersionId")).query().singleRow();
+      var alone=RowCsv.prove((String)opened.get("sourceId"),open.get("unitProfileRef"),"projection-1",";",bytes,
+          RowCsvReaderProofs.V3,new RowCsvReaderProofs.PartialRule(990,100));
+      assertThat(saved).containsEntry("source_document",canonical(alone.source()))
+          .containsEntry("full_document",canonical(alone.full())).containsEntry("transport",canonical(alone.transport()));
+      assertThat(alone.source()).isEqualTo(RowCsv.source((String)opened.get("sourceId"),open.get("unitProfileRef"),"projection-1",";",bytes));
+      assertThat(alone.source().at("/observed/rowCount").intValue()).isEqualTo(3);
+    } finally {
+      ReflectionTestUtils.setField(files,"readerProofs",false);
+      ReflectionTestUtils.setField(files,"rowV2",true);
+    }
+  }
+
   @Test void withoutAnyReuseThePackageIsTheSame() throws Exception {
     use(replica(0));
     var practice=new Practice(2*PAGE);

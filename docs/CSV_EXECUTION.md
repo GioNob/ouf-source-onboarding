@@ -175,3 +175,19 @@ Il selettore del file previsto dalla convenzione è il solo `ref`. Onboarding ve
 La prova strutturale `RowCsvStateTest.everyPersistedPhaseHasAPathToClosure` estrae le fasi dal vincolo di V70. Sulle transizioni di RowCsvFlow usate dal codice calcola la raggiungibilità da APPROVED e, a ritroso, da VISIBLE e BLOCKED. Entrambi gli insiemi devono coincidere con il vincolo. Verifica anche le fasi del worker e tutte le combinazioni di presenza della coppia e della ricevuta. La prova copre il grafo locale. La disponibilità degli eventi esterni richiede la verifica tra servizi.
 
 RowCsvExecutionTest produce e rilegge csv-execution.json con il compilatore nativo, P14, INSTALL, grant e risposte dei due titolari. Le risposte dei servizi remoti sono fixture. RowCsvPracticeTest produce righe.json da byte UTF-8 tramite la proiezione v2. La scrittura di entrambi i vettori richiede la proprietà di test writeCsvVector. RowCsvPersistenceTest richiede PostgreSQL e copre anche la rettifica prima della challenge, la deriva dopo conferma, la ripresa dopo indisponibilità, la pubblicazione univoca, la dipendenza da INSTALL e le riconciliazioni con promozione anticipata, ordinaria o esito bloccante. Le prove PostgreSQL spettano al coordinatore.
+
+## Letture del file
+
+Il file conservato non cambia. `RowCsvReadings` tiene nella memoria del processo ciò che una lettura ha già verificato, così le letture non crescono con le righe:
+
+| Passo | Lettura dal deposito | Scansione delle righe |
+|---|---|---|
+| Profilo | sì | sì, conta anche per le prove di lettura |
+| Apertura | sì, con impronta | solo se mancano i conteggi del profilo |
+| Proposta | sì, con impronta | sì |
+| Pagine di valori e attestazione | solo se la lettura manca | solo se la lettura manca |
+| Scheda, approvazione, pacchetto | sì, con impronta | solo se manca il risultato |
+
+Una proposta con vocabolari e una scelta che cambia il piano aggiungono letture in numero fisso.
+
+Ogni risultato ha una chiave con tutto ciò da cui dipende: pratica, proprietario, revisione, versione, file, deposito e impronte. Passa da `READING` a `READY` e poi a `CLOSED`, senza ritorno. I valori delle celle si chiudono con la verifica, con una nuova revisione, con una revoca, per inattività e per età; restano più a lungo solo impronte e conteggi. Se il risultato manca (riavvio, altra replica, memoria piena) il file si rilegge e si riverifica: più lento, stesso esito. Permessi, fase, versione e catalogo si controllano a ogni richiesta, prima e dopo la pagina. I limiti sono in [registro di configurazione](CONFIGURATION_REGISTER.md).

@@ -32,10 +32,7 @@ final class RowCsvChecked implements RowCsvReadings.Held {
 
   /** Whether these bytes are still the ones the model was verified on. */
   static boolean same(JsonNode model,byte[] raw) {
-    try {
-      var digest=java.security.MessageDigest.getInstance("SHA-256").digest(raw);
-      return ("sha256:"+java.util.HexFormat.of().formatHex(digest)).equals(model.at("/source/observed/fileHash").textValue());
-    } catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    return RowCsv.digest(raw).equals(model.at("/source/observed/fileHash").textValue());
   }
 
   ObjectNode asset() {

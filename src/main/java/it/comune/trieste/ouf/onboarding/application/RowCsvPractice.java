@@ -466,6 +466,12 @@ public class RowCsvPractice {
         }).optional().map(id->head(p.tenantId(),id,false)).orElse(null);
   }
 
+  // The profile may have just counted these rows. The stored file is read and its digest verified in any case.
+  private RowCsvTally.Counted counted(UUID asset,String staging,String delimiter,String contract,byte[] bytes) {
+    return readings.read(new RowCsvTally.Key(asset,staging,RowCsv.digest(bytes),delimiter,contract),RowCsvTally.Counted.class,
+        ()->RowCsv.count(delimiter,bytes,RowCsvReaderProofs.contract(contract)));
+  }
+
   public Map<String,Object> open(PrincipalContext p,JsonNode args,String correlation) {
     delegated(p);
     authorize(p,CREATE,null,"COMMAND");
@@ -509,7 +515,7 @@ public class RowCsvPractice {
       headers.add((String)ManagedReviewSnapshot.object(field).get("name"));
     require(bytes.length<=maxBytes,"CSV_COUNTS");
     var delimiter=Objects.toString(metadata.get("delimiter"),"");
-    var proofs=typed?RowCsv.prove(sourceId,args.get("unitProfileRef"),schema,delimiter,bytes,contract,rule):null;
+    var proofs=typed?counted(asset,staging,delimiter,contract,bytes).proofs(sourceId,args.get("unitProfileRef"),schema,rule):null;
     var source=typed?proofs.source():RowCsv.source(sourceId,args.get("unitProfileRef"),schema,delimiter,bytes);
     if (typed) proofs.envelope();
     if (selection!=null && selection.has("confirmedDateField"))
@@ -562,6 +568,7 @@ public class RowCsvPractice {
       }
       return created;
     });
+    readings.close(asset); // The proof is saved: its counts have no other use.
     return finishOpening(p,draft);
   }
 

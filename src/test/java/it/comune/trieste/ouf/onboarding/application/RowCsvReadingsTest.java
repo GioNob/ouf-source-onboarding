@@ -150,6 +150,28 @@ class RowCsvReadingsTest {
     assertThat(read(store,2,10,true).name()).isEqualTo(3);
   }
 
+  // The profile accepts more than a practice does. Its outcome stays the same, with or without the counts.
+  @Test void countsThatCannotBeUsedNeverChangeTheProfile() {
+    var profiler=new ManagedFileProfiler();
+    var contract=RowCsvReaderProofs.contract(RowCsvReaderProofs.V3);
+    var wide=String.join(";",java.util.stream.IntStream.range(0,513).mapToObj(i->"c"+i).toList())+"\n"+"1;".repeat(512)+"1\n";
+    for (var text:List.of(wide,"a;b\n","a;b\n1;2\n","a,b\n1,\n,2\n")) {
+      var bytes=text.getBytes(StandardCharsets.UTF_8);
+      var tally=new RowCsvTally(contract,bytes.length);
+      assertThat(profiler.csvV2(bytes,tally)).isEqualTo(profiler.csvV2(bytes));
+      var counted=tally.result(RowCsv.digest(bytes));
+      if (text==wide || text.length()<5) assertThat(counted).isEmpty();
+      else {
+        var pin=JSON.createObjectNode().put("profileId",UUID.randomUUID().toString()).put("profileVersion",1).put("unitRef","table:0")
+            .put("schemaHash","sha256:"+"a".repeat(64));
+        var rule=new RowCsvReaderProofs.PartialRule(990,100);
+        String delimiter=text.contains(";")?";":",";
+        assertThat(counted.orElseThrow().proofs("s",pin,"1",rule))
+            .isEqualTo(RowCsv.prove("s",pin,"1",delimiter,bytes,RowCsvReaderProofs.V3,rule));
+      }
+    }
+  }
+
   @Test void theCompactFormGivesTheSamePagesAndTheSameTable() {
     var random=new Random(7);
     var words=List.of(""," ","à","\u00a0","🙂","a;b","riga\nnuova","\"","0","null");
