@@ -165,12 +165,12 @@ class RowCsvMeaningsTest {
       }
       case "integer","date" -> {
         boolean integer="integer".equals(example);
-        leaf.put("reader",integer?RowCsvReaderProofs.INTEGER:RowCsvReaderProofs.DATE);
+        leaf.put("reader",integer?"INTEGER_V1":"DATE_ISO_V1");
         leaf.putArray("evidenceRefs").add("file").add(RowCsvReaderBinding.MARKER).add("assessment-1").add("reader-1");
         var proofs=part.withArray("evidence");
         for (String id:List.of(RowCsvReaderBinding.MARKER,"assessment-1","reader-1"))
           proofs.addObject().put("kind","DECLARED").put("id",id).put("detail",hash(leaf)).put("ref",switch(id) {
-            case RowCsvReaderBinding.MARKER -> RowCsvReaderProofs.CONTRACT;
+            case RowCsvReaderBinding.MARKER -> RowCsvReaderProofs.V1;
             case "reader-1" -> "http://www.w3.org/2001/XMLSchema#"+(integer?"integer":"date");
             default -> "urn:assessment";
           });

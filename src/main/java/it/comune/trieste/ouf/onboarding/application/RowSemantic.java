@@ -76,7 +76,7 @@ class RowSemantic {
         || !Set.of("CATALOG_UNAVAILABLE","SOURCE_UNAVAILABLE","SOURCE_RATE_LIMITED","SOURCE_OUTCOME_UNKNOWN").contains(cause)) return 0;
     boolean assessment=review && !"CATALOG_UNAVAILABLE".equals(cause);
     return ready(assessment?assessUrl:catalogUrl,key,
-        cause,RowCsvReaderProofs.CONTRACT);
+        cause,RowCsvReaderProofs.READY_PROFILE);
   }
 
   private long ready(String route,String key,String cause) {

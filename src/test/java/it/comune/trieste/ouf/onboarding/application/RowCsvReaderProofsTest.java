@@ -15,7 +15,7 @@ class RowCsvReaderProofsTest {
 
   private RowCsvReaderProofs scan(String csv) {
     var s=vector.get("source");
-    return RowCsv.prove(s.path("sourceId").asText(),s.get("unitProfileRef"),"1",";",csv.getBytes(UTF_8));
+    return RowCsv.prove(s.path("sourceId").asText(),s.get("unitProfileRef"),"1",";",csv.getBytes(UTF_8),RowCsvReaderProofs.V1);
   }
 
   @Test void sharedVectorAndHistoricalSource() throws Exception {
@@ -45,6 +45,111 @@ class RowCsvReaderProofsTest {
     assertThat(bom.get("fileHash")).isNotEqualTo(proofs.full().get("fileHash"));
   }
 
+  @Test void theSecondContractHasItsOwnSharedVector() throws Exception {
+    var next=Path.of("contracts",RowCsvReaderProofs.V2);
+    ObjectNode v=parse(Files.readAllBytes(next.resolve("01.json")));
+    var s=v.get("source");
+    var proofs=RowCsv.prove(s.path("sourceId").asText(),s.get("unitProfileRef"),"1",";",v.get("csv").asText().getBytes(UTF_8),
+        RowCsvReaderProofs.V2);
+    assertThat(proofs.source()).isEqualTo(s);
+    assertThat(proofs.full()).isEqualTo(v.get("proofs"));
+    assertThat(proofs.transport()).isEqualTo(v.get("transport"));
+    assertThat(hash(proofs.full())).isEqualTo(v.get("fullHash").asText());
+    assertThat(hash(proofs.transport())).isEqualTo(v.get("proofHash").asText());
+    // The first contract did not move: same bytes, and the same file still gives the same proof.
+    assertThat(Files.readAllBytes(next.resolve("vectors/v1-01.json"))).isEqualTo(Files.readAllBytes(dir.resolve("01.json")));
+  }
+
+  private static java.util.stream.Stream<ObjectNode> dates() throws Exception {
+    var all=parse(Files.readAllBytes(Path.of("contracts",RowCsvReaderProofs.V2,"vectors/date.json")));
+    assertThat(all.get("vectors")).hasSize(28);
+    return java.util.stream.StreamSupport.stream(all.get("vectors").spliterator(),false)
+        .map(v->((ObjectNode)v).set("profileHash",all.get("profileHash")));
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.MethodSource("dates")
+  void sharedDateVector(ObjectNode v) {
+    var contract=RowCsvReaderProofs.contract(RowCsvReaderProofs.V2);
+    var column=new RowCsvReaderProofs.Column(contract);
+    var csv=new StringBuilder("a;b\n");
+    for (var cell:v.get("cells")) {
+      column.accept(cell.textValue());
+      csv.append('"').append(cell.textValue()).append("\";x\n");
+    }
+    var full=column.result(0);
+    assertThat(full).isEqualTo(v.get("proofsColumn"));
+    var redacted=RowCsvReaderProofs.redact(contract,v.get("profileHash"),full.deepCopy());
+    assertThat(redacted).isEqualTo(v.get("transportColumn"));
+    var s=vector.get("source");
+    var scanned=RowCsv.prove(s.path("sourceId").asText(),s.get("unitProfileRef"),"1",";",csv.toString().getBytes(UTF_8),
+        RowCsvReaderProofs.V2);
+    assertThat(scanned.full().at("/columns/0")).isEqualTo(full);
+
+    String complete=v.path("completeReader").textValue();
+    for (var reader:RowCsvReaderProofs.Reader.values()) {
+      org.assertj.core.api.ThrowableAssert.ThrowingCallable check=()->RowCsvReaderBinding.eligible(redacted,reader,
+          "http://www.w3.org/2001/XMLSchema#"+(reader==RowCsvReaderProofs.Reader.INTEGER_V1?"integer":"date"));
+      if (reader.name().equals(complete)) assertThatCode(check).doesNotThrowAnyException();
+      else assertThatThrownBy(check).isInstanceOf(IllegalArgumentException.class);
+    }
+    boolean date=complete!=null && complete.startsWith("DATE_");
+    boolean doubt=date && redacted.path(complete).path("ambiguousCount").asInt()>0;
+    assertThat(!date?"NO":doubt?"DUBBIA":"CERTA").isEqualTo(v.get("class").asText());
+    for (int i=0;i<v.get("cells").size();i++) {
+      String value=CellWhitespace.trim(v.get("cells").get(i).textValue());
+      var expected=v.get("dates").get(i);
+      for (var reader:RowCsvReaderProofs.Reader.values()) if (reader!=RowCsvReaderProofs.Reader.INTEGER_V1)
+        assertThat(java.util.Objects.toString(reader.date(value),null))
+            .isEqualTo(reader.name().equals(expected.path("reader").asText())?expected.get("value").asText():null);
+    }
+  }
+
+  @Test void theTwoContractsNeverMix() throws Exception {
+    ObjectNode v=parse(Files.readAllBytes(Path.of("contracts",RowCsvReaderProofs.V2,"01.json")));
+    var source=(ObjectNode)v.get("source");
+    var changes=new java.util.LinkedHashMap<String,java.util.function.Consumer<ObjectNode>>();
+    changes.put("second declared as first",p->p.put("contract",RowCsvReaderProofs.V1));
+    changes.put("unknown contract",p->p.put("contract","ouf.csv-reader-proofs.v3"));
+    changes.put("one key only",p->((ObjectNode)p.at("/columns/4")).remove("DATE_DMY_DASH_V1"));
+    changes.put("no counter",p->((ObjectNode)p.at("/columns/4/DATE_DMY_V1")).remove("ambiguousCount"));
+    changes.put("counter over the valid ones",p->((ObjectNode)p.at("/columns/5/DATE_DMY_V1")).put("ambiguousCount",
+        p.at("/columns/5/DATE_DMY_V1/validCount").intValue()+1));
+    changes.put("doubt with a day after the 12th",p->((ObjectNode)p.at("/columns/4/DATE_DMY_V1")).put("ambiguousCount",1));
+    changes.put("dates in their original form",p->((ObjectNode)p.at("/columns/4/DATE_DMY_V1")).put("min","22/10/1999"));
+    changes.put("two readers for one value",p->((ObjectNode)p.at("/columns/4")).set("DATE_DMY_DASH_V1",p.at("/columns/4/DATE_DMY_V1").deepCopy()));
+    changes.forEach((name,change)->{
+      var p=v.get("proofs").<ObjectNode>deepCopy();
+      change.accept(p);
+      assertThatThrownBy(()->RowCsvReaderProofs.project(source,p)).as(name).hasMessage("CSV_READER_PROOF_INVALID");
+    });
+    var old=vector.get("proofs").<ObjectNode>deepCopy().put("contract",RowCsvReaderProofs.V2);
+    assertThatThrownBy(()->RowCsvReaderProofs.project((ObjectNode)vector.get("source"),old)).hasMessage("CSV_READER_PROOF_INVALID");
+    assertThatThrownBy(()->RowCsv.prove("x",source.get("unitProfileRef"),"1",";","a\n1\n".getBytes(UTF_8),"ouf.csv-reader-proofs.v3"))
+        .hasMessage("CSV_READER_PROOF_INVALID");
+  }
+
+  @Test void theWidestFileFitsTheLimitsOfTheSecondContract() {
+    var csv=new StringBuilder("a0");
+    for (int i=1;i<512;i++) csv.append(";a").append(i);
+    csv.append('\n');
+    for (int row=0;row<3906;row++) {
+      // Every counter grows, and so does every extreme. The first column keeps the blank rows alive.
+      String cell=switch(row) {
+        case 0 -> "9".repeat(256);
+        case 1 -> "-"+"9".repeat(256);
+        case 2 -> "2026-04-03";
+        case 3 -> "03/04/2026";
+        case 4 -> "03-04-2026";
+        default -> row<1010?"":row<2020?" ":row<3030?"9999999999":"01";
+      };
+      csv.append(cell.isBlank()?"1":cell).append((";"+cell).repeat(511)).append('\n');
+    }
+    var s=vector.get("source");
+    var p=RowCsv.prove(s.path("sourceId").asText(),s.get("unitProfileRef"),"1",";",csv.toString().getBytes(UTF_8),RowCsvReaderProofs.V2);
+    assertThat(canonical(p.full()).length()).isBetween(512*1024+1,1024*1024);
+    assertThat(canonical(p.transport()).length()).isLessThanOrEqualTo(256*1024);
+  }
+
   @Test void countsEveryLogicalOccurrenceAcrossExcludedGroups() {
     var p=scan("a;b\n"+"7;x\n".repeat(9999)+"bad;\"a\nb\"\n");
     assertThat(p.full().at("/columns/0/INTEGER_V1/invalidCount").intValue()).isOne();
@@ -62,10 +167,10 @@ class RowCsvReaderProofsTest {
     assertThatThrownBy(()->scan(header+";extra\n"+"1;".repeat(512)+"1")).hasMessage("CSV_READER_LIMIT");
     for (String value:java.util.List.of("0012","+0012","-00","9".repeat(257),"bad","2147483648")) {
       var column=scan("a;b\n1;kept\n"+value+";excluded").transport().at("/columns/0");
-      assertThatThrownBy(()->RowCsvReaderBinding.eligible(column,"INTEGER_V1","http://www.w3.org/2001/XMLSchema#int"))
+      assertThatThrownBy(()->RowCsvReaderBinding.eligible(column,RowCsvReaderProofs.Reader.INTEGER_V1,"http://www.w3.org/2001/XMLSchema#int"))
           .hasMessage(value.length()>256?"CSV_READER_LIMIT":value.contains("00")?"CSV_READER_LEADING_ZERO":"CSV_READER_BINDING_MISMATCH");
       if ("2147483648".equals(value))
-        RowCsvReaderBinding.eligible(column,"INTEGER_V1","http://www.w3.org/2001/XMLSchema#integer");
+        RowCsvReaderBinding.eligible(column,RowCsvReaderProofs.Reader.INTEGER_V1,"http://www.w3.org/2001/XMLSchema#integer");
     }
   }
 
@@ -89,7 +194,7 @@ class RowCsvReaderProofsTest {
     ObjectNode basis=old.at("/rounds/0/proposal/basis").deepCopy();
     var pin=(ObjectNode)old.get("pin");
     var bytes="sigla;titolo\nA;12\nB;42\n".getBytes(UTF_8);
-    var p=RowCsv.prove(pin.get("sourceId").asText(),pin.get("unitProfileRef"),"1",";",bytes);
+    var p=RowCsv.prove(pin.get("sourceId").asText(),pin.get("unitProfileRef"),"1",";",bytes,RowCsvReaderProofs.V1);
     basis.set("source",p.source());
     pin.put("profileHash",hash(p.source())).set("fileHash",p.full().get("fileHash"));
     pin.set("typedColumns",p.marker());
@@ -97,7 +202,7 @@ class RowCsvReaderProofsTest {
     leaf.put("reader","INTEGER_V1").putArray("evidenceRefs").add("file").add("csv-typed-v1").add("assessment-1").add("reader-1");
     var evidence=basis.withArray("evidence");
     ((ObjectNode)evidence.get(0)).set("detail",p.full().get("fileHash"));
-    evidence.addObject().put("id","csv-typed-v1").put("kind","DECLARED").put("ref",RowCsvReaderProofs.CONTRACT)
+    evidence.addObject().put("id","csv-typed-v1").put("kind","DECLARED").put("ref",RowCsvReaderProofs.V1)
         .put("detail",hash(p.transport()));
     evidence.addObject().put("id","assessment-1").put("kind","DECLARED").put("ref","urn:receipt").put("detail",hash(leaf));
     evidence.addObject().put("id","reader-1").put("kind","DECLARED").put("ref","http://www.w3.org/2001/XMLSchema#int")
@@ -117,13 +222,13 @@ class RowCsvReaderProofsTest {
     basis.put("revision",1).withObject("/plan").remove("change");
     ObjectNode pin=exchange.at("/PIN_CSV/response/body").deepCopy();
     var bytes="sigla;titolo;numero;data\nA;X-A;12;2026-03-01\nB;X-B;42;2026-03-02\n".getBytes(UTF_8);
-    var proofs=RowCsv.prove(pin.get("sourceId").asText(),pin.get("unitProfileRef"),"1",";",bytes);
+    var proofs=RowCsv.prove(pin.get("sourceId").asText(),pin.get("unitProfileRef"),"1",";",bytes,RowCsvReaderProofs.V1);
     basis.set("source",proofs.source());
     pin.put("profileHash",hash(proofs.source())).set("fileHash",proofs.full().get("fileHash"));
     pin.set("typedColumns",proofs.marker());
     var evidence=basis.withArray("evidence");
     ((ObjectNode)evidence.get(0)).set("detail",proofs.full().get("fileHash"));
-    evidence.addObject().put("id","csv-typed-v1").put("kind","DECLARED").put("ref",RowCsvReaderProofs.CONTRACT)
+    evidence.addObject().put("id","csv-typed-v1").put("kind","DECLARED").put("ref",RowCsvReaderProofs.V1)
         .put("detail",hash(proofs.transport()));
     var leaves=basis.withArray("/plan/leaves");
     CodelistPractice.binding(leaves.get(1),basis.at("/plan/valueMaps/0"),basis.at("/catalog/publicationSetId"));

@@ -42,11 +42,11 @@ public final class RowCsvSemanticFixture {
       var source=basis.get("source");
       var csv=codes?"identificativo;finitura;denominazione\n1;A;Uno\n2;B;Due\n":vector.get("csv").asText();
       var proofs=RowCsv.prove(source.get("sourceId").asText(),source.get("unitProfileRef"),
-          source.get("schemaVersion").asText(),source.at("/projection/delimiter").asText(),csv.getBytes(StandardCharsets.UTF_8));
+          source.get("schemaVersion").asText(),source.at("/projection/delimiter").asText(),csv.getBytes(StandardCharsets.UTF_8),RowCsvReaderProofs.V1);
       basis.set("source",proofs.source());
       ((ObjectNode)basis.at("/evidence/0")).set("detail",proofs.full().get("fileHash"));
       basis.withArray("evidence").addObject().put("id","csv-typed-v1").put("kind","DECLARED")
-          .put("ref",RowCsvReaderProofs.CONTRACT).put("detail",hash(proofs.transport()));
+          .put("ref",RowCsvReaderProofs.V1).put("detail",hash(proofs.transport()));
       RowDraft.readers(basis,proofs);
     }
     var scope=new RowModelArchive.Scope(UUID.randomUUID(),UUID.fromString(basis.required("analysisId").asText()));

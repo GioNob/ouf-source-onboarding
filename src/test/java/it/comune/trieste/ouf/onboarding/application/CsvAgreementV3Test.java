@@ -35,6 +35,10 @@ class CsvAgreementV3Test {
       "giorno",new String[]{"2024-06-01","2020-02-29","2000-01-01","","2024-06-01","1999-01-01","2010-05-05","2024-06-01"," ","2024-02-29"},
       "avvio",new String[]{"01/02/2024","29/02/2020","","31/12/1999","01/01/2000"," 05/05/2010 ","02/02/2022","03/03/2023"," ","04/04/2024"},
       "nota",new String[]{"a","","c","d","e","f","g","h"," ","l"});
+  // The second column never has a day after the 12th: the person settles it, the loading reads it the same way.
+  private static final Map<String,String[]> ITALIAN=Map.of(
+      "scadenza",new String[]{"22/10/1999","03/04/2026",""," 29/02/2024 ","31/12/9999","01/01/0001","05/06/2026","22/10/1999"," ","30/04/2025"},
+      "chiusura",new String[]{"03-04-2026","","05-06-2026","01-01-2026"," 12-11-2025 ","02-01-2026","03-01-2026"," ","03-04-2026","10-09-2025"});
 
   private final ObjectNode index=parse(Files.readAllBytes(Path.of("contracts/ouf.codelist.v3/index.json")));
   private final CodelistV3 engine=new CodelistV3();
@@ -231,6 +235,11 @@ class CsvAgreementV3Test {
       leaf("posti","record","urn:fixture:prisma:posti","INTEGER_V1");
       leaf("giorno","record","urn:fixture:prisma:giorno","DATE_ISO_V1");
     }
+    if (options.contains("italian")) {
+      leaf("giorno","record","urn:fixture:prisma:giorno","DATE_ISO_V1");
+      leaf("scadenza","record","urn:fixture:prisma:scadenza","DATE_DMY_V1");
+      leaf("chiusura","record","urn:fixture:prisma:chiusura","DATE_DMY_DASH_V1");
+    }
     if (options.contains("dated")) {
       if (!options.contains("typed")) leaf("giorno","record","urn:fixture:prisma:giorno","DATE_ISO_V1");
       p.withArray("fields").addObject().put("field","titolo").putArray("placeholders");
@@ -252,18 +261,19 @@ class CsvAgreementV3Test {
     for (int n=0;n<KEYS.length;n++) {
       var line=new ArrayList<String>();
       for (String name:header) line.add("id_sede".equals(name)?KEYS[n]
-          :n==1 && options.contains("dirty") && Set.of("posti","importo","giorno","avvio").contains(name)?"n.d.":CELLS.get(name)[n]);
+          :n==1 && options.contains("dirty") && Set.of("posti","importo","giorno","avvio").contains(name)?"n.d.":(ITALIAN.containsKey(name)?ITALIAN:CELLS).get(name)[n]);
       csv.append(String.join(";",line)).append('\n');
     }
     var raw=csv.toString().getBytes(StandardCharsets.UTF_8);
     var proofs=RowCsv.prove(pin.get("sourceId").asText(),pin.get("unitProfileRef"),
-        model.at("/source/schemaVersion").asText(),";",raw);
+        model.at("/source/schemaVersion").asText(),";",raw,options.contains("italian")?RowCsvReaderProofs.V2:RowCsvReaderProofs.V1);
     var source=proofs.source();
     model.set("source",source);
     pin.put("profileHash",hash(source)).set("fileHash",source.at("/observed/fileHash"));
     ((ObjectNode)model.at("/evidence/0")).set("detail",pin.get("fileHash"));
 
-    if (options.contains("proved")) prove(proofs,header);
+    boolean proved=options.contains("proved") || options.contains("italian");
+    if (proved) prove(proofs,header);
 
     model.remove("result");
     CodelistPractice.verifyCsv(model,pin,RowCsv.snapshot(model,raw),semantic(shape),()->{},null);
@@ -293,7 +303,7 @@ class CsvAgreementV3Test {
     var approval=new RowCsvCompiler.Approval(UUID.fromString(pin.get("practiceRef").asText()),UUID.fromString(id(1)),
         UUID.fromString(id(2)),hash(model),2,model,manifest,terms.configuration(reply),pin.get("generation").asText(),
         "object://fixture/approved",NOW,"test","policy:fixture",
-        options.contains("proved")?hash(proofs.transport()):null,options.contains("open") && options.contains("linked"));
+        proved?hash(proofs.transport()):null,options.contains("open") && options.contains("linked"));
     var check=RowCsvCompiler.compile(new PublishedBundleCompiler(new CanonicalHash(JSON)),approval,raw,true);
 
     var out=JSON.createObjectNode().put("csv",csv.toString());
@@ -306,15 +316,15 @@ class CsvAgreementV3Test {
   // The live path admits a number or a date only with the proof of every cell.
   private void prove(RowCsvReaderProofs proofs,List<String> header) {
     var evidence=(ArrayNode)model.get("evidence");
-    evidence.addObject().put("id",RowCsvReaderBinding.MARKER).put("kind","DECLARED").put("ref",RowCsvReaderProofs.CONTRACT)
+    evidence.addObject().put("id",RowCsvReaderBinding.MARKER).put("kind","DECLARED").put("ref",proofs.full().get("contract").asText())
         .put("detail",hash(proofs.transport()));
-    for (var leaf:leaves) if (Set.of("INTEGER_V1","DATE_ISO_V1").contains(leaf.path("reader").asText())) {
+    for (var leaf:leaves) if (RowCsvReaderProofs.Reader.named(leaf.path("reader").asText())!=null) {
       int n=header.indexOf(leaf.get("field").asText());
       var refs=((ObjectNode)leaf).withArray("evidenceRefs").add(RowCsvReaderBinding.MARKER).add("assessment-"+n).add("reader-"+n);
       evidence.addObject().put("id","assessment-"+n).put("kind","DECLARED").put("ref","urn:fixture:assessment:"+n)
           .put("detail",hash(refs));
       evidence.addObject().put("id","reader-"+n).put("kind","DECLARED")
-          .put("ref","http://www.w3.org/2001/XMLSchema#"+("DATE_ISO_V1".equals(leaf.get("reader").asText())?"date":"integer"))
+          .put("ref","http://www.w3.org/2001/XMLSchema#"+("INTEGER_V1".equals(leaf.get("reader").asText())?"integer":"date"))
           .set("detail",proofs.transport().at("/columns/"+n+"/columnHash"));
     }
     RowDraft.readers(model,proofs);
@@ -384,6 +394,7 @@ class CsvAgreementV3Test {
       "open-local-nested,open local linked nested",
       "typed-dirty,local typed dirty",
       "local-proved,local linked proved",
+      "dated-dmy,italian",
       "open-linked,open linked",
       "remote,local linked remote",
       "keyed,linked keyed",

@@ -7,7 +7,6 @@ import java.util.*;
 
 /** Verify local facts. Semantic owns the opaque assessment binding and must attest this exact basis. */
 final class RowCsvReaderBinding {
-  private static final String XSD="http://www.w3.org/2001/XMLSchema#";
   static final String MARKER="csv-typed-v1";
 
   static int revision(JsonNode message) {
@@ -30,9 +29,13 @@ final class RowCsvReaderBinding {
   }
 
   static boolean present(JsonNode model) {
-    for (var item:model.path("evidence"))
-      if (MARKER.equals(item.path("id").asText()) && CONTRACT.equals(item.path("ref").asText())) return true;
-    return false;
+    return contracts().contains(contract(model));
+  }
+
+  /** The contract that the model declares, or an empty text. */
+  static String contract(JsonNode model) {
+    for (var item:model.path("evidence")) if (MARKER.equals(item.path("id").asText())) return item.path("ref").asText();
+    return "";
   }
 
   static void verify(JsonNode model,RowCsvReaderProofs proofs) {
@@ -42,7 +45,7 @@ final class RowCsvReaderBinding {
     require(file!=null && "OBSERVED".equals(file.path("kind").asText()) && "table:0".equals(file.path("ref").asText())
         && proofs.full().get("fileHash").equals(file.get("detail")),MISMATCH);
     var marker=declared(evidence,MARKER);
-    require(CONTRACT.equals(marker.path("ref").asText()) && hash(proofs.transport()).equals(marker.path("detail").asText()),MISMATCH);
+    require(proofs.contract().id().equals(marker.path("ref").asText()) && hash(proofs.transport()).equals(marker.path("detail").asText()),MISMATCH);
 
     var keys=new HashSet<String>();
     var plan=model.path("plan");
@@ -54,12 +57,14 @@ final class RowCsvReaderBinding {
     var used=new HashSet<String>();
     var receipts=new HashSet<String>();
     for (var leaf:plan.path("leaves")) {
-      String reader=leaf.path("reader").asText(), field=leaf.path("field").asText();
-      if (!INTEGER.equals(reader) && !DATE.equals(reader)) {
+      String field=leaf.path("field").asText();
+      var reader=Reader.named(leaf.path("reader").asText());
+      if (reader==null) {
         for (var ref:leaf.path("evidenceRefs"))
           require(!MARKER.equals(ref.asText()) && !ref.asText().startsWith("reader-"),BINDING);
         continue;
       }
+      require(proofs.contract().readers().contains(reader),BINDING);
       var target=leaf.path("target");
       require(!keys.contains(field) && !RowLocalKey.technical(leaf)
           && !"IDENTITY".equals(target.path("role").asText()),IDENTITY);
@@ -88,15 +93,13 @@ final class RowCsvReaderBinding {
     return item;
   }
 
-  static void eligible(JsonNode column,String reader,String range) {
-    var integer=column.path(INTEGER);
+  /** An ambiguous date order stays eligible: the person settles it on the card. */
+  static void eligible(JsonNode column,Reader reader,String range) {
+    var proof=column.path(reader.name());
     require(column.path("nonNullCount").intValue()>0,BINDING);
-    if (INTEGER.equals(reader)) {
-      require(integer.path("overLimitCount").intValue()==0,LIMIT);
-      require(integer.path("leadingZeroCount").intValue()==0,ZERO);
-      require((XSD+"integer").equals(range) || (XSD+"int").equals(range)
-          && integer.path("outsideIntCount").intValue()==0,BINDING);
-    } else require(DATE.equals(reader) && (XSD+"date").equals(range),BINDING);
-    require(column.path(reader).path("invalidCount").intValue()==0,BINDING);
+    require(proof.path("overLimitCount").intValue()==0,LIMIT);
+    require(proof.path("leadingZeroCount").intValue()==0,ZERO);
+    require(reader.ranges.contains(range) && (!range.endsWith("#int") || proof.path("outsideIntCount").intValue()==0),BINDING);
+    require(proof.path("invalidCount").isInt() && proof.path("invalidCount").intValue()==0,BINDING);
   }
 }
