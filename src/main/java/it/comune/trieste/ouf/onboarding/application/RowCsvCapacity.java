@@ -31,6 +31,9 @@ final class RowCsvCapacity {
         throw new IllegalArgumentException("ouf.onboarding.row-model.csv-lot-max-* must be positive");
     }
 
+    /** Deliveries in groups travel as a stream and leave no copy of the elements behind: only their number counts. */
+    static Limits bulk(long elements) { return new Limits(elements,Long.MAX_VALUE,Long.MAX_VALUE); }
+
     private double bytes(Load load) {
       return Math.max((double)load.stateBytes()/stateBytes,(double)load.deliveryBytes()/deliveryBytes);
     }

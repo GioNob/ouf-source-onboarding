@@ -23,7 +23,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 /** A file above the default limit, from its profile to the candidate for the other modules. */
 @TestPropertySource(properties={"ouf.onboarding.row-model.csv-max-rows=100000","ouf.onboarding.row-model.csv-lot-max-elements=500000",
-    "ouf.onboarding.row-model.csv-lot-max-state-bytes=1073741824","ouf.onboarding.row-model.csv-lot-max-delivery-bytes=671088640"})
+    "ouf.onboarding.row-model.csv-lot-bulk-enabled=true"})
 class RowCsvLargeFileTest extends RowCsvPracticeFixture {
   private static final List<String> HEADER=List.of("sigla","titolo","via","comune","posti","giorno","referente");
 

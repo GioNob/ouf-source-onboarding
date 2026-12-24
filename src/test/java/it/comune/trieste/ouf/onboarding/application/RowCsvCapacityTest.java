@@ -135,6 +135,17 @@ class RowCsvCapacityTest {
     assertThat(rowsToo.message()).contains("da solo non basta");
   }
 
+  @Test void deliveriesInGroupsStopOnlyForTheirNumber() throws Exception {
+    var fixture=nested();
+    var model=fixture.withObject("/candidate/evidence/model");
+    var size=size(model,fixture.get("csv").asText(),400);
+    assertThat(RowCsvCapacity.check(model,size,new Limits(14_000,33_554_432,67_108_864))).isPresent();
+    assertThat(RowCsvCapacity.check(model,size,Limits.bulk(14_000))).isEmpty();
+    var excess=RowCsvCapacity.check(model,size,Limits.bulk(13_999)).orElseThrow();
+    assertThat(excess.message()).contains("creerebbe 14.000 elementi","Il massimo per un caricamento è di 13.999, ","in parti di circa 3.500 righe");
+    assertThat(excess.estimated()).isFalse();
+  }
+
   @ParameterizedTest @CsvSource({"33554432,1000","1000,67108864"})
   void eachMeasureInBytesStopsTheLoading(long state,long delivery) throws Exception {
     var fixture=fixture("excluded");

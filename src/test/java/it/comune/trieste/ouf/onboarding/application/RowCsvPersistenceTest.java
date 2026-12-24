@@ -901,6 +901,26 @@ class RowCsvPersistenceTest {
         .containsEntry("state","changes".equals(action)?"CHANGES_REQUESTED":"REJECTED").doesNotContainKey("message");
   }
 
+  // The same open card follows the way the lots are delivered.
+  @Test @Tag("columnAccess")
+  void deliveriesInGroupsDoNotCountTheBytesOfTheOthers() {
+    lotLimits(10_000,1_000,1_000);
+    var review=controlledCard();
+    var challenge=(UUID)review.get("challengeId");
+    tooLarge(challenge,review);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"lotBulk",true);
+    try {
+      assertThat(csv.card(human,challenge,scope.practiceRef())).doesNotContainKey("capacity");
+      lotLimits(1,1_000,1_000);
+      tooLarge(challenge,review);
+      assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("Il massimo per un caricamento è di 1, ");
+      lotLimits(2,1_000,1_000);
+      assertThat(csv.decide(human,challenge,scope.practiceRef(),"confirm",approval(review),"test")).containsEntry("state","APPROVED");
+    } finally {
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"lotBulk",false);
+    }
+  }
+
   // The receipt of an earlier version has no size: the approval measures the file before anything is decided.
   @Test @Tag("columnAccess")
   void anEarlierReceiptIsMeasuredByTheApproval() {

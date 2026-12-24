@@ -37,6 +37,7 @@ ouf:
       v2-enabled: ${OUF_ONB_ROW_MODEL_V2_ENABLED:false}
       csv-max-rows: ${OUF_ONB_ROW_MODEL_CSV_MAX_ROWS:10000}
       csv-max-cells: ${OUF_ONB_ROW_MODEL_CSV_MAX_CELLS:2000000}
+      csv-lot-bulk-enabled: ${OUF_ONB_ROW_MODEL_CSV_LOT_BULK_ENABLED:false}
       csv-lot-max-elements: ${OUF_ONB_ROW_MODEL_CSV_LOT_MAX_ELEMENTS:10000}
       csv-lot-max-state-bytes: ${OUF_ONB_ROW_MODEL_CSV_LOT_MAX_STATE_BYTES:33554432}
       csv-lot-max-delivery-bytes: ${OUF_ONB_ROW_MODEL_CSV_LOT_MAX_DELIVERY_BYTES:67108864}

@@ -46,6 +46,8 @@ public class RowCsvPractice {
   @org.springframework.beans.factory.annotation.Autowired private CsvLimits limits=CsvLimits.DEFAULT;
   // What the lot accepts downstream today. Not part of the practice policy: a larger lot must free the open cards.
   @Value("${ouf.onboarding.row-model.csv-lot-max-elements:10000}") private long lotMaxElements=10_000;
+  // How Ingestion delivers to UDP: in groups, or one element at a time. The two sizes in bytes belong to the second.
+  @Value("${ouf.onboarding.row-model.csv-lot-bulk-enabled:false}") private boolean lotBulk;
   @Value("${ouf.onboarding.row-model.csv-lot-max-state-bytes:33554432}") private long lotMaxStateBytes=33_554_432;
   @Value("${ouf.onboarding.row-model.csv-lot-max-delivery-bytes:67108864}") private long lotMaxDeliveryBytes=67_108_864;
   @Value("${ouf.onboarding.row-model.csv-page-rows:512}") private int pageRows;
@@ -67,7 +69,8 @@ public class RowCsvPractice {
   }
 
   private RowCsvCapacity.Limits lotLimits() {
-    return new RowCsvCapacity.Limits(lotMaxElements,lotMaxStateBytes,lotMaxDeliveryBytes);
+    return lotBulk?RowCsvCapacity.Limits.bulk(lotMaxElements)
+        :new RowCsvCapacity.Limits(lotMaxElements,lotMaxStateBytes,lotMaxDeliveryBytes);
   }
 
   @jakarta.annotation.PostConstruct void checkLotLimits() { lotLimits(); }
