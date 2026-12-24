@@ -110,6 +110,15 @@ public class WorkflowThsApi {
       reply.put("state","STALE");
       reply.put("message",message);
     }
+    var closed=failure.path("closed");
+    var reason=closed.path("reason").asText();
+    if (Set.of("REPLACED","STALE").contains(reason)) {
+      var shown=new LinkedHashMap<String,Object>();
+      shown.put("reason",reason);
+      try { shown.put("at",java.time.Instant.parse(closed.path("at").asText()).toString()); }
+      catch (java.time.DateTimeException unknown) { /* The page still says what happened. */ }
+      reply.put("closed",shown);
+    }
     return ResponseEntity.status(412).cacheControl(CacheControl.noStore()).body(reply);
   }
 

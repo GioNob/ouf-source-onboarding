@@ -1124,18 +1124,34 @@
     CANCELLED:'annullata',REVOKED:'revocata',APPROVED:'approvata',CANDIDATE_FROZEN:csvLoading,RESERVED:csvLoading,
     PUBLISHED:csvLoading,INSTALLED:csvLoading,AUTHORIZED:csvLoading,OUTCOME_READY:csvLoading,VISIBLE:'pubblicata',
     HELD:'ferma',BLOCKED:'ferma'};
+  const csvDecisions={APPROVED:'Hai approvato questa proposta',REJECTED:'Hai rifiutato questa proposta',
+    CHANGES_REQUESTED:'Hai chiesto modifiche a questa proposta'};
+  const moment=value=>{
+    const date=new Date(value);
+    return value && Number.isFinite(date.valueOf()) ? ' ('+date.toLocaleString('it-IT',{dateStyle:'long',timeStyle:'short'})+')' : '';
+  };
   const csvStopped=state=>['HELD','BLOCKED'].includes(state);
   function csvOutcome(card,article) {
     const section=element('section','',article);
     section.id='csv-outcome';
     section.setAttribute('role','status');
-    const state=element('strong','',section), reason=element('p','',section);
-    article.showOutcome=({onboardingState,progress})=>{
+    const state=element('strong','',section), reason=element('p','',section), decision=element('p','',section);
+    const link=element('a','',section);
+    link.hidden=true;
+    article.showOutcome=({onboardingState,progress,decision:taken,publishedDataUrl})=>{
       section.className=csvStopped(onboardingState)?'warnings':'state';
       // Written only when it changes, or a screen reader would repeat it at every read.
-      const texts=['Stato: '+(csvStates[onboardingState] || 'da verificare'),progress?.message || ''];
-      for (const [i,part] of [state,reason].entries()) if (part.textContent!==texts[i]) part.textContent=texts[i];
-      reason.hidden=!texts[1];
+      const texts=['Stato: '+(csvStates[onboardingState] || 'da verificare'),progress?.message || '',
+        csvDecisions[taken?.outcome] ? csvDecisions[taken.outcome]+moment(taken.at)+'.' : ''];
+      for (const [i,part] of [state,reason,decision].entries()) {
+        if (part.textContent!==texts[i]) part.textContent=texts[i];
+        part.hidden=!texts[i];
+      }
+      if (link.hidden && /^https?:\/\//.test(publishedDataUrl)) {
+        link.href=publishedDataUrl;
+        link.textContent='Apri i dati pubblicati';
+        link.hidden=false;
+      }
     };
     article.showOutcome(card);
   }
@@ -1676,6 +1692,9 @@
   const canBudget = item => !item.card.csvPractice && !semantic && !item.needsRefresh && item.card.onboardingState === 'APPROVED' && item.card.status === 'CONFIRMED' && item.card.progress?.activationProgress?.humanBudgetGrantAvailable === true && (item.reason?.value.trim().length || 0) >= 10;
   const canResume = item => !item.card.csvPractice && !semantic && !item.needsRefresh && item.card.progress?.activationProgress?.humanRecheckAllowed === true;
   const staleReview = 'Questa scheda è superata. Torna alla chat per aprire la revisione aggiornata.';
+  const closedReasons = {REPLACED:'Questa scheda è stata sostituita da una revisione più recente',STALE:'Questa scheda non è più valida'};
+  const closedReview = ({closed}) => closedReasons[closed?.reason]
+    ? closedReasons[closed.reason]+moment(closed.at)+'. Torna alla chat per aprire la revisione aggiornata.' : staleReview;
   const expiredReview = 'La scheda è scaduta. Torna alla chat per ricevere una nuova scheda.';
   const staleError = error => ['THS_REVIEW_STALE_CARD','ONB_REVIEW_STALE_CARD','ONB_REVIEW_STALE_VERSION','ROW_STALE_VERSION'].includes(error.code);
   function termVerificationWaiting(card) {
@@ -1932,6 +1951,7 @@
     error.code = code;
     if (code === 'THS_REVIEW_TERMS_UNVERIFIED') error.termVerification = failure;
     error.replacementChallengeId = failure?.replacementChallengeId;
+    error.closed = failure?.closed;
     error.verifying = failure?.state==='VERIFYING';
     error.stopped = stoppedMeaning(failure);
     return error;
@@ -2320,7 +2340,7 @@
       const hasBatch = semantic && [...cards.values()].some(item => !item.checkbox);
       status(selected().some(item=>item.card.csvPractice) ? 'Scheda della tabella aggiornata.' : hasBatch ? 'Scheda di revisione aggiornata.' : 'Esamina le proposte. Approvazione e pubblicazione o attivazione sono decisioni distinte.');
     }
-    catch (error) { status(staleError(error) ? staleReview : error.message, true); }
+    catch (error) { status(staleError(error) ? closedReview(error) : error.message, true); }
     finally { busy = false; controls(); }
   }
   async function decide(action,personal=false) {
@@ -2439,7 +2459,7 @@
           : `${completed} decisioni registrate. Puoi tornare alla chat per proseguire.`);
     } catch (error) {
       if (items[0].card.meaningReview) return reconcileMeaningDecision(items[0]);
-      if (staleError(error)) status(staleReview,true);
+      if (staleError(error)) status(closedReview(error),true);
       else if (error.code==='THS_REVIEW_TERMS_UNVERIFIED')
         status(termVerificationWaiting(error.termVerification)
           ? 'La verifica dei termini è in attesa. Aggiorna la scheda per proseguire.'

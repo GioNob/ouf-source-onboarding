@@ -769,6 +769,48 @@ class RowCsvPersistenceTest {
     verify(semantic,never()).assessCsv(anyString(),any(),any());
   }
 
+  private Map<String,Object> stale(UUID challenge) {
+    return catchThrowableOfType(()->csv.card(human,challenge,scope.practiceRef()),DomainFailure.class).properties();
+  }
+
+  // The link in the chat is the first one: after the decision it must still lead to the outcome.
+  @Test @Tag("columnAccess") @Tag("meanings")
+  void anOldLinkLeadsToTheDecisionTaken() {
+    var review=meaningCard();
+    var first=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    var change=choice(review,true);
+    submit(first,change);
+    csv.resumeOne(tenant);
+    var result=submit(first,change);
+    var last=(UUID)result.get("challengeId");
+    assertThat(csv.card(human,last,practice)).doesNotContainKeys("decision","publishedDataUrl");
+    csv.decide(human,last,practice,"reject",new Decision((String)result.get("configurationHash"),(int)result.get("version")),"test");
+    assertThat(stale(first)).isEqualTo(Map.of("replacementChallengeId",last));
+    assertThat(csv.card(human,last,practice).get("decision")).isEqualTo(Map.of("outcome","REJECTED","at",
+        db.sql("select decided_at from ouf_onboarding.approval_decision where challenge_id=:c").param("c",last)
+            .query(java.time.OffsetDateTime.class).single().toInstant().toString()));
+    var other=new PrincipalContext("other",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",user.scopes());
+    assertThatThrownBy(()->csv.card(other,first,practice)).isInstanceOf(SecurityException.class);
+  }
+
+  @Test @Tag("columnAccess")
+  void aReplacedCardSaysWhenAndThenLeadsToTheDecision() {
+    var review=controlledCard();
+    var first=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    var edit=selection(review,List.of(1));
+    csv.access(human,first,practice,edit);
+    csv.resumeOne(tenant);
+    var result=csv.access(human,first,practice,edit);
+    var at=db.sql("select min(recorded_at) from ouf_onboarding.csv_transition where practice_id=:p and version>:v")
+        .param("p",practice).param("v",(int)review.get("version")).query(java.time.OffsetDateTime.class).single().toInstant().toString();
+    assertThat(stale(first)).isEqualTo(Map.of("closed",Map.of("reason","REPLACED","at",at)));
+    var last=(UUID)result.get("challengeId");
+    csv.decide(human,last,practice,"reject",new Decision((String)result.get("configurationHash"),(int)result.get("version")),"test");
+    assertThat(stale(first)).isEqualTo(Map.of("replacementChallengeId",last));
+  }
+
   @Test @Tag("columnAccess") @Tag("meanings")
   void meaningDraftReplayAndIdenticalConfirmationAreLocal() {
     var review=meaningCard();
@@ -3184,6 +3226,10 @@ class RowCsvPersistenceTest {
       } else {
         assertThat(enabled.remove("publishedDataUrl").asText())
             .isEqualTo("https://example.invalid/trusted-human/published-data/?practice="+practice);
+        var decided=csv.card(human,db.sql("select challenge_id from ouf_onboarding.csv_execution where practice_id=:p")
+            .param("p",practice).query(UUID.class).single(),practice);
+        assertThat(decided).containsEntry("publishedDataUrl","https://example.invalid/trusted-human/published-data/?practice="+practice);
+        assertThat(((Map<?,?>)decided.get("decision")).get("outcome")).isEqualTo("APPROVED");
         var saved=csv.published(human,practice);
         assertThat(saved.sourceId()).isEqualTo(id);
         assertThat(saved.publicationRef()).isEqualTo(executionDocument("facts").at("/scope/bundleRef").asText());

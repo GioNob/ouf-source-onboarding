@@ -269,6 +269,14 @@ class RowCsvBoundaryTest {
         new org.springframework.security.web.csrf.DefaultCsrfToken("X-CSRF","csrf","fixture"));
     assertThat(json.<com.fasterxml.jackson.databind.JsonNode>valueToTree(stopped.getBody()))
         .isEqualTo(json.createObjectNode().put("code","THS_REVIEW_STALE_CARD").put("csrfHeader","X-CSRF").put("csrfToken","fixture").put("state","STALE").put("message","Motivo"));
+    var closed=json.createObjectNode();
+    closed.putObject("closed").put("reason","REPLACED").put("at","2026-12-24T03:24:00Z").put("actor","x");
+    var superseded=json.<com.fasterxml.jackson.databind.JsonNode>valueToTree(WorkflowThsApi.staleCard(closed,
+        new org.springframework.security.web.csrf.DefaultCsrfToken("X-CSRF","csrf","fixture")).getBody());
+    assertThat(superseded.get("closed")).isEqualTo(json.createObjectNode().put("reason","REPLACED").put("at","2026-12-24T03:24:00Z"));
+    closed.putObject("closed").put("reason","<b>").put("at","ieri");
+    assertThat(json.<com.fasterxml.jackson.databind.JsonNode>valueToTree(WorkflowThsApi.staleCard(closed,
+        new org.springframework.security.web.csrf.DefaultCsrfToken("X-CSRF","csrf","fixture")).getBody()).has("closed")).isFalse();
     replies.putObject("replacement").put("status",replacement.getStatusCode().value()).set("body",json.valueToTree(replacement.getBody()));
     var builder=new ProcessBuilder("node","--test","--test-name-pattern=Java controller","tests/browser/csv-execution.test.cjs")
         .redirectErrorStream(true);
