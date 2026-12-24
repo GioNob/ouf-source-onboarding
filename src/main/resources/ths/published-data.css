@@ -9,6 +9,9 @@ th, td { min-width: 8rem; max-width: 30rem; vertical-align: top; white-space: pr
 td h3 { margin: .25rem 0; font-size: 1em; }
 td ol { padding-inline-start: 1.6rem; margin-block: .25rem; }
 td dl { margin: 0 0 .65rem; }
+/* A single linked element needs neither a number nor a title that repeats its first field. */
+td h3:has(+ ol > li:only-child):not(:has(+ ol + button)) { display: none; }
+td h3:has(+ ol > li:only-child):not(:has(+ ol + button)) + ol { list-style: none; padding: 0; }
 td dt { font-weight: 600; }
 td dd { margin: 0 0 .25rem; }
 td small { display: block; font-size: .8em; color: #44586b; }
