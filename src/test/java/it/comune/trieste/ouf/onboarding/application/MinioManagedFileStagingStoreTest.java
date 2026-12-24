@@ -40,6 +40,19 @@ class MinioManagedFileStagingStoreTest {
     verifyNoInteractions(minio);
   }
 
+  @Test void deletesOnlyItsOwnObjectAndReportsAFailure() throws Exception {
+    var minio=mock(MinioClient.class);
+    var storage=new MinioManagedFileStagingStore(minio,"ouf-managed-files",new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment()));
+    String id=java.util.UUID.randomUUID().toString();
+    storage.delete("object://managed-files/"+id);
+    verify(minio).removeObject(argThat(a->"ouf-managed-files".equals(a.bucket()) && ("managed-files/"+id).equals(a.object())));
+    assertThatThrownBy(()->storage.delete("object://managed-files/../../secret")).isInstanceOf(IllegalArgumentException.class);
+    verifyNoMoreInteractions(minio);
+    doThrow(new java.io.IOException("closed")).when(minio).removeObject(any());
+    assertThatThrownBy(()->storage.delete("object://managed-files/"+id))
+        .isInstanceOf(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class).hasMessageContaining("delete failed");
+  }
+
   @Test void rejectsOversizedInputBeforeMinioAccess(){
     var minio=mock(MinioClient.class);
     var storage=new MinioManagedFileStagingStore(minio,"ouf-managed-files",new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment()));

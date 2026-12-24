@@ -84,7 +84,7 @@ class CsvOwnerTest {
       RowControlGateway.validate(key,uri,lookup,r.get("scope").asText());
       assertThrows(IllegalArgumentException.class,()->RowControlGateway.validate(key,uri,lookup,"other"));
     }
-    assertEquals(14,tokens.size());
+    assertEquals(15,tokens.size()); // The last one is the optional question about an original.
     assertEquals(2,new HashSet<>(clients.values()).size());
   }
 

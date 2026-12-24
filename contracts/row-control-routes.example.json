@@ -177,6 +177,18 @@
       "sslBundle": "authorization-mtls",
       "tokenFile": "/run/credentials/authorization/ouf.udp.lot.authorization.head.read",
       "scope": "ouf.udp.lot.authorization.head.read"
+    },
+    {
+      "tenant": "ente-esempio",
+      "sourceId": "$CSV",
+      "producer": "ONBOARDING",
+      "recipient": "UDP",
+      "operation": "CUSTODY",
+      "url": "https://gateway.example.invalid/api/internal/v1/lake/original-custody",
+      "clientId": "onboarding-example",
+      "sslBundle": "onboarding-mtls",
+      "tokenFile": "/run/credentials/onboarding/ouf.udp.original-custody.read",
+      "scope": "ouf.udp.original-custody.read"
     }
   ]
 }

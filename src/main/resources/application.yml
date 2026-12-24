@@ -48,6 +48,8 @@ ouf:
       csv-reading-max-age: ${OUF_ONB_ROW_MODEL_CSV_READING_MAX_AGE:PT30M}
       csv-partial-min-readable-per-mille: ${OUF_ONB_ROW_MODEL_CSV_PARTIAL_MIN_READABLE_PER_MILLE:990}
       csv-partial-min-values: ${OUF_ONB_ROW_MODEL_CSV_PARTIAL_MIN_VALUES:100}
+      csv-staging-cleanup-enabled: ${OUF_ONB_ROW_MODEL_CSV_STAGING_CLEANUP_ENABLED:false}
+      csv-staging-cleanup-after: ${OUF_ONB_ROW_MODEL_CSV_STAGING_CLEANUP_AFTER:PT24H}
       csv-schema-version: ${OUF_ONB_ROW_MODEL_CSV_SCHEMA_VERSION:}
       csv-policy-version: ${OUF_ONB_ROW_MODEL_CSV_POLICY_VERSION:}
       csv-eligible-from: ${OUF_ONB_ROW_MODEL_CSV_ELIGIBLE_FROM:}

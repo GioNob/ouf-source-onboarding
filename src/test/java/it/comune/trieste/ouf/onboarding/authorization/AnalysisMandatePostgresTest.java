@@ -200,6 +200,26 @@ class AnalysisMandatePostgresTest {
     }
   }
 
+  /** An ordinary grant is enough, and only the exact one: no load has to be approved. */
+  @Test void theQuestionToUdpNeedsItsOwnOrdinaryGrant() {
+    var now=Instant.now();
+    String tenant="tenant-test",cap="ouf.udp.original-custody.read",source=random();
+    var descriptor=new CapabilityDescriptor(cap,"READ",cap,Set.of(PrincipalContext.ActorType.SERVICE));
+    java.util.function.BiFunction<String,Set<String>,PrincipalContext> actor=(client,scopes)->new PrincipalContext(client,tenant,
+        PrincipalContext.ActorType.SERVICE,client,"1","issuer","gateway",scopes);
+    assertThatThrownBy(()->policies.requireUdpRead(actor.apply("onboarding-test",Set.of(cap)),source,cap))
+        .isInstanceOf(SecurityException.class);
+    policies.publishAndActivate(new PolicyBundle(bundleId,2,now,List.of(descriptor),
+        List.of(new Grant("custody",cap,tenant,null,"onboarding-test",null,now.minusSeconds(1),now.plusSeconds(600),
+            new GrantConstraints("ALLOW",null,"source",null,java.util.Map.of("module","UDP"),null,null,null,null,null)))),"test");
+    policies.requireUdpRead(actor.apply("onboarding-test",Set.of(cap)),source,cap);
+    for(var refused:List.of(actor.apply("other",Set.of(cap)),actor.apply("onboarding-test",Set.of(cap,"other")),
+        actor.apply("onboarding-test",Set.of())))
+      assertThatThrownBy(()->policies.requireUdpRead(refused,source,cap)).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->policies.requireUdpRead(actor.apply("onboarding-test",Set.of(cap)),"",cap))
+        .isInstanceOf(SecurityException.class);
+  }
+
   @Test void tableMandateRoundTripAndLegacyIsolation() throws Exception {
     var command=fileUnitCommand("CSV","table:0").put("tableDiscoveryVersion",1);
     var operations=List.of("semantic.discovery.row-classes","semantic.discovery.assess");

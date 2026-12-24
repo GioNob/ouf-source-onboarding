@@ -39,6 +39,17 @@ public class AuthorizationPolicyRegistry {
       throw new SecurityException();
   }
 
+  /** An ordinary permission, outside the closed CSV rule. The attributes are the ones that UDP checks again. */
+  @Transactional(noRollbackFor=SecurityException.class)
+  public void requireUdpRead(PrincipalContext actor,String source,String capability) {
+    if(actor.actorType()!=PrincipalContext.ActorType.SERVICE || !actor.scopes().equals(java.util.Set.of(capability))
+        || source==null || source.isBlank()) throw new SecurityException();
+    db.sql("select version from ouf_authorization.active_policy_bundle where singleton_key for share")
+        .query(Long.class).optional().orElseThrow(SecurityException::new);
+    var resource=new ResourceContext("source",source,actor.tenantId(),null,Map.of("module","UDP","sourceRef",source));
+    if(!evaluate(actor,resource,capability,"READ",Instant.now(),null).allowed()) throw new SecurityException();
+  }
+
   public CurrentRead csvRead(String tenant,String source,String ref,String reader) {
     var actor=csvOwner.periodicPrincipal(tenant,source,ref,reader);
     return new CurrentRead(actor,csvOwner.read(actor,source,ref));

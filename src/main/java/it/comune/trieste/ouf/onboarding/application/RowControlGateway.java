@@ -31,6 +31,13 @@ import org.springframework.security.oauth2.jwt.*;
 @ConditionalOnProperty(name="ouf.onboarding.row-control.enabled",havingValue="true")
 final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.Clients {
   record Key(String tenant,String source,String producer,String recipient,String operation) {}
+  /**
+   * Asks UDP whether it keeps the original of a run. The practice may have ended long ago, so the question needs an
+   * ordinary permission and not the approval of a load. For the same reason its route is optional and is not
+   * part of the binding of the loads: adding it never stops one that is running.
+   */
+  static final String CUSTODY="CUSTODY";
+  private static final String CUSTODY_PATH="/api/internal/v1/lake/original-custody",CUSTODY_SCOPE="ouf.udp.original-custody.read";
   static Key csvKey(Key k) { return new Key(k.tenant,"$CSV",k.producer,k.recipient,k.operation); }
   record Route(URI post,URI exchange,URI lookup,Path credential,String fingerprint,HttpClient http,Key key,String client,String scope,boolean template) {
     Route(URI post,URI exchange,URI lookup,Path credential,String fingerprint,HttpClient http,Key key,String client,String scope) {
@@ -60,7 +67,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         ?new PrincipalContext(route.client,route.key.tenant,PrincipalContext.ActorType.SERVICE,
             route.client,route.fingerprint,issuer,audience,Set.of(route.scope))
         :it.comune.trieste.ouf.onboarding.api.IamSecurityConfiguration.verifiedPrincipal(jwt,audience,"ouf_actor_type");
-    policies.getObject().requireExecution(actor,route.key.source,route.scope);
+    if(CUSTODY.equals(route.key.operation)) policies.getObject().requireUdpRead(actor,route.key.source,route.scope);
+    else policies.getObject().requireExecution(actor,route.key.source,route.scope);
   }
 
   void requirePreparation(String tenant,String source) {
@@ -95,6 +103,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     return rehearsalProfile(tenant,source);
   }
 
+  private static boolean load(Key k) { return "$CSV".equals(k.source) && !CUSTODY.equals(k.operation); }
+
   // Local sizing and configuration binding only. Dispatch always rechecks approval in begin().
   PreflightRoute rehearsalProfile(String tenant,String source) {
     var key=new Key(tenant,source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT");
@@ -107,7 +117,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       for(String op:List.of("INSTALLED","HEAD"))
         require(routes.containsKey(csvKey(new Key(tenant,source,role,"UDP",op))),"ROW_ROUTE");
     require(routes.containsKey(csvKey(new Key(tenant,source,"ONBOARDING","UDP","INSTALL"))),"ROW_ROUTE");
-    var pins=routes.values().stream().filter(r->tenant.equals(r.key.tenant) && "$CSV".equals(r.key.source))
+    var pins=routes.values().stream().filter(r->tenant.equals(r.key.tenant) && load(r.key))
         .map(Route::fingerprint).sorted().toList();
     var active=database.sql("""
         select jsonb_build_array(bundle_id,version,extract(epoch from activated_at))::text
@@ -156,7 +166,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       authorize(route,jwt);
       boolean removal="WITHDRAW".equals(route.key.operation) ||
           "MAPPING_READ".equals(route.key.operation) && payload.path("allowed").isBoolean() && !payload.path("allowed").booleanValue();
-      if(!removal && !request.uri().equals(route.lookup) && !lockRenewal(database,route.key,payload)) {
+      if(!removal && !CUSTODY.equals(route.key.operation) && !request.uri().equals(route.lookup) && !lockRenewal(database,route.key,payload)) {
         var binding=csvProfile(route.key.tenant,route.key.source).binding();
         lockDispatch(database,practices.getObject(),route.key,binding,payload,digest);
       }
@@ -355,10 +365,10 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
           String workload=item.get("clientId").textValue();
           require(workload.equals(csvClients.computeIfAbsent(role,k->workload))
               && bundle.equals(csvBundles.computeIfAbsent(role,k->bundle)),"clientId e sslBundle devono essere unici per titolare");
-        } else require(!key.source.startsWith("$"),"sourceId deve essere $CSV o una fonte API");
+        } else require(!key.source.startsWith("$") && !CUSTODY.equals(operation),"sourceId deve essere $CSV o una fonte API");
         var post=endpoint(item.get("url").asText());
         boolean preflight="PREFLIGHT".equals(operation);
-        boolean direct=preflight || Set.of("CHECK","DISTINCT","INSTALLED","HEAD").contains(operation);
+        boolean direct=preflight || Set.of("CHECK","DISTINCT","INSTALLED","HEAD",CUSTODY).contains(operation);
         var lookup=direct?null:endpoint(item.required("lookupUrl").asText());
         boolean negotiable=item.has("exchangeUrl");
         require(!negotiable || preflight || "CHECK".equals(operation),"ROW_ROUTE");
@@ -416,8 +426,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       }
     }
     for(var role:csvClients.keySet()) {
-      long count=routes.keySet().stream().filter(k->"$CSV".equals(k.source) && role.getFirst().equals(k.tenant)).count();
-      require(count==14,"OUF_ONB_ROW_CONTROL_ROUTES_FILE richiede 14 rotte $CSV per ente");
+      long count=routes.keySet().stream().filter(k->load(k) && role.getFirst().equals(k.tenant)).count();
+      require(count==14,"OUF_ONB_ROW_CONTROL_ROUTES_FILE richiede 14 rotte $CSV per ente, oltre a quella facoltativa CUSTODY");
     }
   }
 
@@ -447,6 +457,11 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         require(lookup==null && (check || to.equals("ingestion")),"ROW_ROUTE");
         base+=check?"mapping-compatibility":"lot-distinct/resolve";
         expected=check?(to.equals("udp")?RowGateway.CHECK_U:RowGateway.CHECK_I):RowGateway.DISTINCT;
+      }
+      case CUSTODY -> {
+        require(to.equals("udp") && lookup==null,"ROW_ROUTE");
+        base=CUSTODY_PATH;
+        expected=CUSTODY_SCOPE;
       }
       case "INSTALL","DECISION" -> {
         require(to.equals("udp") && lookup!=null,"ROW_ROUTE");

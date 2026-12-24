@@ -1,0 +1,13 @@
+[
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "ouf.udp.original-custody.read",
+      "operation": "READ",
+      "requiredScope": "ouf.udp.original-custody.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  }
+]

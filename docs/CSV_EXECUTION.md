@@ -164,7 +164,7 @@ Non aggiungere una fonte nei vincoli: i CSV nuovi resterebbero esclusi. Devono e
 
 Usare [schema](../contracts/row-control-routes.schema.json) ed [esempio completo sintetico](../contracts/row-control-routes.example.json) per la voce pending `OUF_ONB_ROW_CONTROL_ROUTES_FILE` del profilo `ouf.deploy.csv.dynamic.v2`. Il documento UTF-8 contiene solo `routes`, massimo 2 MiB. Le URL sono HTTPS verso il Gateway, senza query, frammenti o credenziali. Il controllo Java verifica anche le combinazioni esatte fra operazione, destinatario, URL e scope, l'unicità e i materiali TLS.
 
-- Per ente sono previste 14 voci con `sourceId` letterale `$CSV`. Dieci di ONBOARDING e quattro di AUTHORIZATION. Le sole altre voci sono quelle API esistenti con fonte esplicita, token nominativo e claim esatto. Non inserire nomi di fonti CSV.
+- Per ente sono previste 14 voci con `sourceId` letterale `$CSV`. Dieci di ONBOARDING e quattro di AUTHORIZATION. Se ne può aggiungere una quindicesima di ONBOARDING, `CUSTODY` verso UDP, per la [cancellazione del file caricato](#cancellazione-del-file-caricato). Non fa parte del vincolo dei caricamenti: aggiungerla non ferma quelli in corso. Le sole altre voci sono quelle API esistenti con fonte esplicita, token nominativo e claim esatto. Non inserire nomi di fonti CSV.
 - Un solo `clientId` e un solo `sslBundle` per titolare, diversi fra titolari. Ogni bundle contiene una sola chiave con certificato valido e trust store. `tokenFile` è il percorso assoluto di un file per scope letto a ogni tentativo, compresa la riconciliazione. I file sono tutti distinti. La rotazione deve mantenere il percorso. Il client Onboarding coincide con `OUF_ONB_ROW_MODEL_WORKLOAD_CLIENT`. Anche Ingestion e UDP hanno client distinti.
 - PREFLIGHT aggiunge `policyUntil` UTC, `gatewayCertificateSha256` del peer Gateway visto da Ingestion e `fetchScope` uguale alla capability `ouf.object-storage.content.read`. L'unico scope OAuth della lettura è `ouf.internal.object-storage.read`. PUBLISH, WITHDRAW, MAPPING_READ e INSTALL richiedono `lookupUrl` uguale alla URL principale con suffisso `/lookup`. CHECK, HEAD e INSTALLED non hanno lookup.
 - Con lo scambio dei vocabolari attivo sul Gateway, PREFLIGHT e CHECK aggiungono `exchangeUrl`, lo stesso percorso sull'host dello scambio. Onboarding lo usa solo per i messaggi che negoziano un profilo di vocabolari. Una pratica senza vocabolari resta su `url`. Le altre operazioni non ammettono il campo.
@@ -203,3 +203,29 @@ Il file conservato non cambia. `RowCsvReadings` tiene nella memoria del processo
 Una proposta con vocabolari e una scelta che cambia il piano aggiungono letture in numero fisso.
 
 Ogni risultato ha una chiave con tutto ciò da cui dipende: pratica, proprietario, revisione, versione, file, deposito e impronte. Passa da `READING` a `READY` e poi a `CLOSED`, senza ritorno. I valori delle celle si chiudono con la verifica, con una nuova revisione, con una revoca, per inattività e per età; restano più a lungo solo impronte e conteggi. Se il risultato manca (riavvio, altra replica, memoria piena) il file si rilegge e si riverifica: più lento, stesso esito. Permessi, fase, versione e catalogo si controllano a ogni richiesta, prima e dopo la pagina. I limiti sono in [registro di configurazione](CONFIGURATION_REGISTER.md).
+
+## Cancellazione del file caricato
+
+Con `ouf.onboarding.row-model.csv-staging-cleanup-enabled=true` Onboarding cancella dal deposito il file di una pratica conclusa, quando UDP prova di custodire gli stessi byte. Gli stati sono nella migrazione V101 e il processo è `StagedFileCleanup`.
+
+| Stato | Significato | Passaggi |
+|---|---|---|
+| WAITING | Manca una prova valida | CONFIRMED con impronta e dimensione uguali |
+| CONFIRMED | Prova ricevuta, decorre il tempo di sicurezza | DELETING con una nuova prova a tempo scaduto. WAITING se la risposta non è più positiva o il file serve di nuovo |
+| DELETING | Intenzione registrata prima di toccare il deposito | DELETED dopo la cancellazione. Dopo un arresto o un errore si ripete lo stesso passo, con una nuova prova |
+| DELETED | File cancellato | Nessuno |
+
+- **Quando entra.** La pratica ha un lotto autorizzato ed è VISIBLE, BLOCKED o chiusa in modo definitivo. Sono escluse le chiusure che la ripresa può riaprire (`RowCsvExecution.PASSING` ed EXPIRED). I file mai approvati non entrano: per loro non esiste alcuna scadenza.
+- **Quando attende.** Il file è ancora in uso (NEEDED: un altro file caricato sullo stesso oggetto, un profilo in corso, una revisione che lo cita), UDP non lo custodisce (PENDING) o ne custodisce uno diverso (MISMATCH). La domanda si ripete da 5 minuti a un giorno. Un errore, un 403 o una risposta malformata seguono la ripresa ordinaria, fino a 15 minuti o al `Retry-After`. Nessuna attesa chiude la pratica e nessuna richiede un intervento.
+- **Limiti.** UDP custodisce gli originali solo per i lotti consegnati a gruppi. Per gli altri la risposta resta PENDING e il file resta nel deposito. Un originale consegnato in più parti resta MISMATCH, perché l'impronta dell'intero file non si ricava da quelle delle parti.
+- **Dopo la cancellazione** nessun passaggio della pratica legge il file. Riaprire lo stesso file dà la risposta già prevista per un file usato. Per una nuova pratica si carica di nuovo.
+
+Ordine di attivazione:
+
+1. UDP con la rotta `POST /api/internal/v1/lake/original-custody`, poi il Gateway con `--lot-bulk`.
+2. Nell'IAM lo scope `ouf.udp.original-custody.read` per il client di Onboarding, con il suo file del token, e la voce `CUSTODY` delle rotte.
+3. Al deposito il permesso di cancellare sotto `managed-files/` per l'identità di Onboarding. Senza, lo stato resta DELETING con motivo SERVICE e riparte da solo dopo la concessione. In un deposito con le versioni attive una cancellazione nasconde il file ma ne conserva la versione precedente.
+4. L'interruttore di Onboarding. L'avvio registra la capacità senza concederla.
+5. In THS il permesso ordinario `ouf.udp.original-custody.read` per Onboarding, risorsa `source`, attributo `module=UDP`. Fino ad allora l'attesa ha motivo ACCESS.
+
+All'attivazione entrano anche le pratiche concluse in passato, con le stesse prove e lo stesso tempo di sicurezza.
