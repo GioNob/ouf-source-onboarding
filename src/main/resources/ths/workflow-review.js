@@ -661,6 +661,8 @@
     }
     if (item?.consent && current.consent) current.consent.value=item.consent.value;
     let changed=false, conflict=false;
+    // What this page has sent is its own starting point, even when the person went on editing during the check.
+    const sent=new Map(job.sent);
     for (const row of view.rows) {
       const edit=job.edits[row.column.ordinal];
       if (!edit || sameChoice(row.base,edit.choice)) continue;
@@ -668,7 +670,7 @@
       if (row.column.refused && sameChoice(row.column.refused.choice,edit.choice)) continue;
       const choice=meaningChoice(row.column,edit.choice,row.warning);
       const lost=!choice || edit.key && edit.key!==row.column.options[0]?.optionId;
-      if (lost || !sameChoice(row.base,edit.base) && row.base) {
+      if (lost || row.base && !sameChoice(row.base,edit.base) && !sameChoice(row.base,sent.get(row.column.ordinal))) {
         row.notice=lost?'La proposta è cambiata. Scegli di nuovo.':'Questa colonna è cambiata in un’altra finestra. Controlla la scelta mostrata.';
         if (!lost) row.pending=edit;
         conflict=true;
@@ -712,6 +714,7 @@
         if (!canApprove({card:item.card})) job.read=job.id;
         else {
           job.body=meaningBody(item);
+          job.sent=JSON.parse(job.body || '{}').columns?.map(({ordinal,...choice})=>[ordinal,choice]);
           if (!job.body) return finishMeaning(item,job,'Scegli un significato per la colonna.');
         }
       }

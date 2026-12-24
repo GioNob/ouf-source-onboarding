@@ -698,6 +698,33 @@ test('meanings keep both alternatives available when another window edited the s
   assert.equal(body.expectedVersion,6);
   assert.equal(body.columns[0].optionId,fresh.card.meaningReview.columns[1].options[2].optionId);
 });
+for (const [name,elsewhere] of [['own request',false],['another window',true]])
+test('meanings keep an edit made during the check: '+name,async()=>{
+  const next=meaningData(3,nextId), columns=next.card.meaningReview.columns;
+  columns[0].choice=kept;
+  columns[1].choice=excluded;
+  columns[2].choice=elsewhere?excluded:{action:'SELECT',optionId:columns[2].options[0].optionId,open:false,checked:false};
+  Object.assign(next.card.meaningReview,{confirmed:3,settled:true});
+  let sent=false;
+  const ui=await page((path,options)=>{
+    if (options.method && path.includes(nextId)) return response(202,{state:'VERIFYING'});
+    if (options.method) { sent=true; return response(202,{state:'VERIFYING'}); }
+    if (path.endsWith(nextId)) return response(200,next);
+    return sent?response(412,{code:'THS_REVIEW_STALE_CARD',replacementChallengeId:nextId}):response(200,meaningData(3));
+  });
+  choose(ui,'meaning-0-0');choose(ui,'exclude-1');choose(ui,'meaning-2-0');
+  await ui.tick();
+  assert.equal(JSON.parse(posts(ui)[0].options.body).complete,true);
+  choose(ui,'public-2');
+  await ui.tick();
+  assert.equal(/altra finestra/.test(meaningNode(ui,'conflict-2').textContent),elsewhere);
+  assert.equal(meaningNode(ui,'public-2').checked,!elsewhere);
+  if (elsewhere) return assert.equal(ui.timers.size,0);
+  await ui.tick();
+  const last=posts(ui).at(-1);
+  assert.equal(last.path,'api/'+nextId+'/meanings');
+  assert.equal(JSON.parse(last.options.body).columns[2].open,true);
+});
 for (const opened of [true,false]) test('meanings say why no check is running and follow the next card, page '+(opened?'open':'reopened'),async()=>{
   const message='Il file e le tue scelte sono conservati. L’agente ripete il controllo.';
   let stopped=!opened, again=false;
