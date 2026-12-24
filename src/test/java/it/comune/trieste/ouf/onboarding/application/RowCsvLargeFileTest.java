@@ -86,9 +86,15 @@ class RowCsvLargeFileTest extends RowCsvPracticeFixture {
     step("proposta",p::propose);
     long reads=p.reads();
     step("pagine",()->{
-      int count=0;
-      for (int next=0;next<rows;next+=512) count+=p.page(2,next,512).at("/columns/sigla").size();
+      int count=0,pages=0;
+      for (int next=0;next<rows;pages++) {
+        var page=p.page(2,next,8192);
+        int size=page.at("/columns/sigla").size();
+        assertThat(page.get("nextOffset").isNull()?rows:page.get("nextOffset").asInt()).isEqualTo(next+=size);
+        count+=size;
+      }
       assertThat(count).isEqualTo(rows);
+      assertThat(pages).isEqualTo((rows+8191)/8192);
     });
     assertThat(p.reads()).as("the pages come from the reading of the proposal").isEqualTo(reads);
     step("attestazione",p::attest);

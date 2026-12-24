@@ -304,6 +304,9 @@ final class RowCsv {
     }
   }
 
+  /** What bounds a page is its size in bytes: a page of rows that is too large is halved. */
+  static final int PAGE_ROWS=32768;
+
   static ObjectNode page(JsonNode basis,JsonNode columns,String digest,int offset,int limit) {
     return page(basis,columns,digest,offset,limit,MAX_BYTES);
   }
@@ -329,7 +332,7 @@ final class RowCsv {
         && offset>=0 && limit>0,"VALUE_EVIDENCE_MISSING");
     long count=basis.at("/source/observed/rowCount").asLong();
     require(offset<count || count==0 && offset==0,"ROW_PAGE");
-    int end=(int)Math.min(count,offset+(long)Math.min(limit,512));
+    int end=(int)Math.min(count,offset+(long)Math.min(limit,PAGE_ROWS));
     var page=JSON.createObjectNode().put("profileHash",digest).put("offset",offset);
     var slice=page.putObject("columns");
     boolean controlled=RowV2.columnPolicy(basis);

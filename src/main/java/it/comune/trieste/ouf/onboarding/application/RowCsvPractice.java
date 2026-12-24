@@ -50,7 +50,7 @@ public class RowCsvPractice {
   @Value("${ouf.onboarding.row-model.csv-lot-bulk-enabled:false}") private boolean lotBulk;
   @Value("${ouf.onboarding.row-model.csv-lot-max-state-bytes:33554432}") private long lotMaxStateBytes=33_554_432;
   @Value("${ouf.onboarding.row-model.csv-lot-max-delivery-bytes:67108864}") private long lotMaxDeliveryBytes=67_108_864;
-  @Value("${ouf.onboarding.row-model.csv-page-rows:512}") private int pageRows;
+  @Value("${ouf.onboarding.row-model.csv-page-rows:8192}") private int pageRows;
   @Value("${ouf.onboarding.row-model.csv-page-bytes:2097152}") private int pageBytes;
   @Value("${ouf.onboarding.row-model.csv-local-key-enabled:false}") private boolean localKey;
   @Value("${ouf.onboarding.row-model.csv-reader-proofs-v1:false}") private boolean readerProofs;
@@ -147,7 +147,7 @@ public class RowCsvPractice {
   }
 
   private String policyDigest() {
-    if (pageRows<1 || pageRows>512 ||
+    if (pageRows<1 || pageRows>RowCsv.PAGE_ROWS ||
         pageBytes<1 || pageBytes>2097152 ||
         schema.isBlank() || policy.isBlank() || since.isBlank() || !RowV2.CONTRACTS.equals(ingestion)
         || !RowV2.CONTRACTS.equals(udp) || Instant.parse(since).isAfter(Instant.now()))
@@ -155,7 +155,7 @@ public class RowCsvPractice {
     // A limit above the default must not change the policy of the practices that are already open or published.
     var base=CsvLimits.DEFAULT;
     return hash(JSON.valueToTree(List.of(schema,policy,environment,since,ingestion,udp,base.maxBytes(),
-        Math.min(limits.maxRows(),base.maxRows()),Math.min(limits.maxCells(),base.maxCells()),pageRows,pageBytes)));
+        Math.min(limits.maxRows(),base.maxRows()),Math.min(limits.maxCells(),base.maxCells()),Math.min(pageRows,512),pageBytes)));
   }
 
   private static UUID uuid(JsonNode node) {

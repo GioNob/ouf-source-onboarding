@@ -41,7 +41,7 @@ ouf:
       csv-lot-max-elements: ${OUF_ONB_ROW_MODEL_CSV_LOT_MAX_ELEMENTS:10000}
       csv-lot-max-state-bytes: ${OUF_ONB_ROW_MODEL_CSV_LOT_MAX_STATE_BYTES:33554432}
       csv-lot-max-delivery-bytes: ${OUF_ONB_ROW_MODEL_CSV_LOT_MAX_DELIVERY_BYTES:67108864}
-      csv-page-rows: ${OUF_ONB_ROW_MODEL_CSV_PAGE_ROWS:512}
+      csv-page-rows: ${OUF_ONB_ROW_MODEL_CSV_PAGE_ROWS:8192}
       csv-page-bytes: ${OUF_ONB_ROW_MODEL_CSV_PAGE_BYTES:2097152}
       csv-reading-max-bytes: ${OUF_ONB_ROW_MODEL_CSV_READING_MAX_BYTES:268435456}
       csv-reading-idle: ${OUF_ONB_ROW_MODEL_CSV_READING_IDLE:PT5M}
