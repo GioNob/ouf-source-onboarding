@@ -56,12 +56,23 @@ public class RowCsvPractice {
     return code!=null && RowCsvReaderProofs.ERRORS.contains(code);
   }
 
-  private String practicePolicy(boolean typed) {
-    var base=policyDigest();
-    return typed?hash(JSON.createArrayNode().add(base).add(RowCsvReaderProofs.CONTRACT)):base;
+  /** Null means no reader proof and no vocabulary profile. */
+  private String practicePolicy(String readers,String profile) {
+    var policy=policyDigest();
+    if (readers!=null) policy=hash(JSON.createArrayNode().add(policy).add(readers));
+    return profile==null?policy:hash(JSON.createArrayNode().add(policy).add(profile));
   }
-  private String jointPolicy(boolean typed,String profile) {
-    return hash(JSON.createArrayNode().add(practicePolicy(typed)).add(profile));
+  private static final String NONE="none";
+  /** The expected digest by profile and by the contract saved with the practice: every version stays readable. */
+  private ObjectNode policies() {
+    var out=JSON.createObjectNode();
+    for (String profile:List.of(NONE,CodelistProfiles.V2,CodelistProfiles.V3)) {
+      var by=out.putObject(profile);
+      by.put(NONE,practicePolicy(null,NONE.equals(profile)?null:profile));
+      for (String contract:RowCsvReaderProofs.contracts())
+        by.put(contract,practicePolicy(contract,NONE.equals(profile)?null:profile));
+    }
+    return out;
   }
   @Value("${ouf.onboarding.row-model.links-choice:false}") private boolean linksChoice;
   boolean linksEnabled() { return linksChoice && columnAccess; }
@@ -182,6 +193,7 @@ public class RowCsvPractice {
     var proofs=RowCsvReaderProofs.project(document(row.getString("source_document")),document(row.getString("full_document")));
     require(hash(proofs.full()).equals(row.getString("full_hash"))
         && proofs.transport().equals(document(row.getString("transport")))
+        && proofs.contract().id().equals(row.getString("reader_contract"))
         && hash(proofs.transport()).equals(row.getString("proof_hash")),RowCsvReaderProofs.MISMATCH);
     if (row.getString("document")!=null)
       require(hash(document(row.getString("document"))).equals(row.getString("reader_pin_hash")),RowCsvReaderProofs.MISMATCH);
@@ -195,7 +207,7 @@ public class RowCsvPractice {
                (r.meaning_origin<r.revision and mv.practice_id is null) pending_meaning,
                c.receipt_id,c.model,w.challenge_id,w.term_configuration,q.status challenge_status,q.expires_at,
                r.personal_warnings,q.expires_at<=clock_timestamp() expired,q.csv_term_wait,
-               rp.full_document,rp.full_hash,rp.transport,rp.proof_hash,k.reader_pin_hash,
+               rp.contract reader_contract,rp.full_document,rp.full_hash,rp.transport,rp.proof_hash,k.reader_pin_hash,
                case when t.revision=0 then rp.initial_revision else r.reader_revision end reader_revision
           from ouf_onboarding.csv_practice p
           left join ouf_onboarding.csv_reader_proofs rp on rp.practice_id=p.practice_id
@@ -223,15 +235,12 @@ public class RowCsvPractice {
           ) w on true
           left join ouf_onboarding.approval_challenge q on q.challenge_id=w.challenge_id
           where p.practice_id=:p and p.tenant_id=:t and (v.state='DRAFT' or (v.state in ('ACTIVE','REVOKED') and t.phase='APPROVED'))
-            and p.policy_hash=case when p.codelist_selection::jsonb#>>'{extensions,0}'='ouf.codelist.v3' then
-              case when rp.practice_id is null then :third else :thirdTyped end
-              when p.codelist_selection is not null then
-              case when rp.practice_id is null then :joint else :jointTyped end
-              when rp.practice_id is null then :policy else :typed end
+            and p.policy_hash=cast(:policies as jsonb)#>>array[case
+              when p.codelist_selection is null then 'none'
+              when p.codelist_selection::jsonb#>>'{extensions,0}'='ouf.codelist.v3' then 'ouf.codelist.v3'
+              else 'ouf.codelist.v2' end,coalesce(rp.contract,'none')]
         """+(lock?" for update of v for share of s,a":""))
-        .param("p",practice).param("t",tenant).param("policy",policyDigest()).param("typed",practicePolicy(true))
-        .param("third",jointPolicy(false,CodelistProfiles.V3)).param("thirdTyped",jointPolicy(true,CodelistProfiles.V3))
-        .param("joint",jointPolicy(false,CodelistProfiles.V2)).param("jointTyped",jointPolicy(true,CodelistProfiles.V2)).query((r,i)->new Head(practice,tenant,
+        .param("p",practice).param("t",tenant).param("policies",canonical(policies())).query((r,i)->new Head(practice,tenant,
             r.getString("issuer"),r.getString("subject_id"),r.getObject("asset_id",UUID.class),r.getString("staging_ref"),
             document(r.getString("source_document")),document(r.getString("document")),document(r.getString("active_selection")),r.getInt("version"),
             Phase.valueOf(r.getString("phase")),r.getInt("revision"),r.getString("batch_id"),r.getObject("analysis_id",UUID.class),
@@ -392,7 +401,8 @@ public class RowCsvPractice {
     int width=args.size()-(chosen?selection.size():0);
     require(RowV2.is(args) && (typed || width==4),"ROW_ARGUMENTS");
     if (typed) require(args.has("assetId") && args.has("commandKey") && args.has("unitProfileRef"),"ROW_ARGUMENTS");
-    if (typed) require(typedEnabled() && RowCsvReaderProofs.CONTRACT.equals(args.path("readerProofsContract").textValue()),
+    String contract=args.path("readerProofsContract").textValue();
+    if (typed) require(typedEnabled() && contract!=null && RowCsvReaderProofs.contracts().contains(contract),
         RowCsvReaderProofs.DISABLED);
     if (typed) {
       require(width==8 && args.hasNonNull("analysisId"),RowCsvReaderProofs.BINDING);
@@ -408,7 +418,7 @@ public class RowCsvPractice {
     String digest=hash(args),tenant=p.tenantId(),subject=p.subjectId();
     var prior=replay(p,key,digest);
     if (prior!=null) return finishOpening(p,prior);
-    String policyHash=selection==null?practicePolicy(typed):jointPolicy(typed,CodelistProfiles.selected(selection));
+    String policyHash=practicePolicy(contract,selection==null?null:CodelistProfiles.selected(selection));
     files.resolve(asset,null,null,ref,tenant,subject);
     files.requireTenantOwner(asset,tenant,subject);
     var file=files.asset(asset);
@@ -422,7 +432,7 @@ public class RowCsvPractice {
       headers.add((String)ManagedReviewSnapshot.object(field).get("name"));
     require(bytes.length<=maxBytes,"CSV_COUNTS");
     var delimiter=Objects.toString(metadata.get("delimiter"),"");
-    var proofs=typed?RowCsv.prove(sourceId,args.get("unitProfileRef"),schema,delimiter,bytes):null;
+    var proofs=typed?RowCsv.prove(sourceId,args.get("unitProfileRef"),schema,delimiter,bytes,contract):null;
     var source=typed?proofs.source():RowCsv.source(sourceId,args.get("unitProfileRef"),schema,delimiter,bytes);
     if (typed) proofs.envelope();
     if (selection!=null && selection.has("confirmedDateField"))
@@ -460,7 +470,7 @@ public class RowCsvPractice {
       if (typed) db.sql("""
           insert into ouf_onboarding.csv_reader_proofs(practice_id,contract,full_document,full_hash,transport,proof_hash,initial_revision)
           values(:id,:contract,:full,:digest,:transport,:proof,:initial)
-          """).param("id",practice).param("contract",RowCsvReaderProofs.CONTRACT)
+          """).param("id",practice).param("contract",contract)
           .param("full",canonical(proofs.full())).param("digest",hash(proofs.full()))
           .param("initial",RowCsvReaderBinding.revision(args))
           .param("transport",canonical(proofs.transport())).param("proof",hash(proofs.transport())).update();

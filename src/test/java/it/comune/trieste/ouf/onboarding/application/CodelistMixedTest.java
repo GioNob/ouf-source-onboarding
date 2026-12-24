@@ -39,7 +39,7 @@ class CodelistMixedTest {
     scope=new RowModelArchive.Scope(UUID.fromString(pin.get("practiceRef").asText()),
         UUID.fromString(args.get("analysisId").asText()));
     var csv=history.get("csv").asText().getBytes(StandardCharsets.UTF_8);
-    var proofs=RowCsv.prove(pin.get("sourceId").asText(),pin.get("unitProfileRef"),"prisma-projection-1",";",csv);
+    var proofs=RowCsv.prove(pin.get("sourceId").asText(),pin.get("unitProfileRef"),"prisma-projection-1",";",csv,pin.at("/readerProofs/contract").asText());
     assertEquals(pin.get("readerProofs"),proofs.transport());
     var stored=pin.<ObjectNode>deepCopy();
     stored.remove(List.of("readerProofs","practiceState","evidenceHashes"));
@@ -60,6 +60,7 @@ class CodelistMixedTest {
     when(row.getString("source_document")).thenReturn(canonical(proofs.source()));
     when(row.getString("document")).thenReturn(canonical(stored));
     when(row.getString("reader_pin_hash")).thenReturn(hash(stored));
+    when(row.getString("reader_contract")).thenReturn(proofs.full().get("contract").asText());
     when(row.getString("full_document")).thenReturn(canonical(proofs.full()));
     when(row.getString("full_hash")).thenReturn(hash(proofs.full()));
     when(row.getString("transport")).thenReturn(canonical(proofs.transport()));

@@ -3,12 +3,12 @@ package it.comune.trieste.ouf.onboarding.application;
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import static org.assertj.core.api.Assertions.*;
 import java.nio.file.*;
-import org.junit.jupiter.api.Test;
 
 class RowCsvReaderBindingTest {
-  private final Path dir=Path.of("contracts/ouf.csv-reader-proofs.v1");
-
-  @Test void contextUsesDiscoveryAndMcpSnapshot() throws Exception {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={RowCsvReaderProofs.V1,RowCsvReaderProofs.V2})
+  void contextUsesDiscoveryAndMcpSnapshot(String contract) throws Exception {
+    var dir=Path.of("contracts",contract);
     var fixture=parse(Files.readAllBytes(dir.resolve("vectors/02-binding.json")));
     var good=fixture.path("positive");
     var id=java.util.UUID.fromString(good.path("practiceRef").asText());

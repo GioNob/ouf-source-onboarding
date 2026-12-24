@@ -937,6 +937,88 @@ test('CSV access review compares indexed vocabularies alongside reader proofs an
   assert.ok(ui.box());
 });
 
+// The counts come from the shared vectors: the page receives nothing else about the values.
+const dates=JSON.parse(fs.readFileSync('contracts/ouf.csv-reader-proofs.v2/vectors/date.json','utf8')).vectors;
+const question='In questa colonna nessun giorno supera 12, quindi le date si possono leggere in due modi. '+
+  'Con questa proposta 03/04/2026 è il 3 aprile 2026. Se nel file è il 4 marzo, escludi la colonna o chiedi modifiche.';
+const same='Per leggere la colonna come data, ogni valore deve essere una data valida e nello stesso formato.';
+const proof=(column,ordinal)=>({...column,ordinal});
+const lined={DATE_ISO_V1:'Lettura come data di calendario.',DATE_DMY_V1:'Lettura come data scritta giorno/mese/anno.',
+  DATE_DMY_DASH_V1:'Lettura come data scritta giorno-mese-anno.'};
+for (const v of dates) test('the choice of a meaning explains the dates of the column: '+v.id+' '+v.name,async()=>{
+  const data=meaningData(3), {card}=data;
+  card.readerProofs={contract:'ouf.csv-reader-proofs.v2',columns:[0,1,2].map(i=>proof(i===2?v.transportColumn:dates[27].transportColumn,i))};
+  const reader=v.class==='NO'?'IDENTITY':v.completeReader;
+  card.meaningReview.columns[2].options=[reader,'IDENTITY'].map((reader,i)=>
+    ({...card.meaningReview.columns[2].options[0],optionId:'sha256:'+String(i).padStart(64,'0'),reader}));
+  const ui=await page(()=>response(200,data));
+  const box=id=>ui.nodes.filter(n=>n.parent===meaningNode(ui,id).parent).map(n=>n.textContent);
+  assert.ok(box('meaning-2-0').includes(lined[reader] || 'Lettura come testo.'));
+  assert.equal(box('meaning-2-0').includes(question),v.class==='DUBBIA');
+  assert.ok(!box('meaning-2-1').includes(question),'the text reading has no doubt');
+  const text=ui.nodes.map(n=>n.textContent).join(' ');
+  assert.equal(text.includes(same),v.class==='NO' && v.dates.some(Boolean));
+  for (const cell of v.cells) if (cell.trim() && cell!=='03/04/2026') assert.ok(!text.includes(cell),'no value of the file');
+  assert.doesNotMatch(text,/undefined|NaN|DATE_|ambiguous/);
+});
+
+test('an unreadable value is told with its numbers, without the value',async()=>{
+  const data=meaningData(3), {card}=data;
+  const column=(DATE_DMY_V1,DATE_ISO_V1)=>({ordinal:2,nonNullCount:300,nullCount:0,blankCount:0,INTEGER_V1:{validCount:0,invalidCount:300},
+    DATE_ISO_V1,DATE_DMY_V1,DATE_DMY_DASH_V1:{validCount:0,invalidCount:300,ambiguousCount:0}});
+  for (const [dmy,iso,expected] of [
+    [299,0,'299 valori su 300 sono date giorno/mese/anno, 1 no. '],
+    [1,0,'1 valore su 300 è una data giorno/mese/anno, 299 no. '],
+    [200,100,'100 valori su 300 sono date anno-mese-giorno, 200 no. 200 valori su 300 sono date giorno/mese/anno, 100 no. ']]) {
+    const count=n=>({validCount:n,invalidCount:300-n,ambiguousCount:0});
+    card.readerProofs={contract:'ouf.csv-reader-proofs.v2',columns:[0,1,2].map(i=>proof(i===2?column(count(dmy),count(iso)):dates[27].transportColumn,i))};
+    const ui=await page(()=>response(200,data));
+    const line=ui.nodes.filter(n=>n.textContent===expected+same);
+    assert.equal(line.length,1,expected);
+    assert.equal(line[0].tag,'p');
+    assert.equal(line[0].parent,ui.nodes.findLast(n=>n.id==='meaning-2-0').parent.parent);
+  }
+});
+
+test('the summary of a verified plan covers every date form',async()=>{
+  const contract='ouf.csv-reader-proofs.v2';
+  async function show(v,reader) {
+    const data=reviewData(), {card}=data, leaf=card.rowModel.plan.leaves[1];
+    const ordinal=card.rowModel.source.projection.header.indexOf(leaf.field);
+    leaf.reader=reader;
+    card.readerProofs={contract,columns:[0,1].map(i=>proof(i===ordinal?v:dates[27].transportColumn,i))};
+    const ui=await page(()=>response(200,data));
+    return ui.nodes.filter(n=>n.tag!=='pre').map(n=>n.textContent).join('\n');
+  }
+  const certain=await show(dates[0].transportColumn,'DATE_DMY_V1');
+  for (const s of ['leggi come data giorno/mese/anno','Date giorno/mese/anno valide 2 su 2','Data di calendario senza fuso']) assert.ok(certain.includes(s),s);
+  assert.ok(!certain.includes(question));
+  const dash=await show(dates[1].transportColumn,'DATE_DMY_DASH_V1');
+  for (const s of ['leggi come data giorno-mese-anno','Date giorno-mese-anno valide 2 su 2']) assert.ok(dash.includes(s),s);
+  const doubt=await show(dates[5].transportColumn,'DATE_DMY_V1');
+  assert.ok(doubt.includes(question) && doubt.includes('Date giorno/mese/anno valide 2 su 2'));
+  // Read as text there is nothing to settle.
+  const text=await show(dates[5].transportColumn,'IDENTITY');
+  assert.ok(!text.includes(question) && text.includes('Lettura tipizzata non scelta'));
+  const mixed=await show(dates[20].transportColumn,'IDENTITY');
+  assert.ok(mixed.includes('1 valore su 2 è una data giorno/mese/anno, 1 no'));
+  assert.doesNotMatch(mixed,/date ISO non valide/);
+  assert.ok((await show(dates[13].transportColumn,'IDENTITY')).includes('Interi non validi 1, date non valide 1'));
+  assert.ok((await show(dates[2].transportColumn,'DATE_ISO_V1')).includes('Date ISO valide 2 su 2'));
+});
+
+test('a practice of the first contract keeps its summary',async()=>{
+  const v1=JSON.parse(fs.readFileSync('contracts/ouf.csv-reader-proofs.v1/01.json','utf8')).transport.columns;
+  const data=reviewData(), {card}=data, count=v1.find(c=>c.DATE_ISO_V1.invalidCount===0 && c.nonNullCount);
+  assert.ok(count);
+  card.rowModel.plan.leaves[1].reader='DATE_ISO_V1';
+  card.readerProofs={contract:'ouf.csv-reader-proofs.v1',columns:[proof(count,0),proof(count,1)]};
+  const ui=await page(()=>response(200,data));
+  const text=ui.nodes.map(n=>n.textContent).join('\n');
+  assert.ok(text.includes('Date ISO valide '+count.nonNullCount+' su '+count.nonNullCount+' · Data di calendario senza fuso'));
+  assert.ok(!text.includes(question));
+});
+
 for (const chosen of [false,true]) test('CSV links are opt-in only at final confirmation '+chosen,async()=>{
   const data=reviewData(firstId,true);
   data.card.linksChoice=[{fields:['titolo'],missing:[],local:false}];

@@ -11,20 +11,89 @@ import java.util.regex.Pattern;
 
 /** Only the redacted projection crosses the owner boundary. */
 record RowCsvReaderProofs(ObjectNode source,ObjectNode full,ObjectNode transport) {
-  static final String CONTRACT="ouf.csv-reader-proofs.v1";
-  static final String INTEGER="INTEGER_V1", DATE="DATE_ISO_V1";
+  static final String V1="ouf.csv-reader-proofs.v1", V2="ouf.csv-reader-proofs.v2";
+  /** Names the protocol of the readiness probe, whatever the version of the proof. */
+  static final String READY_PROFILE=V1;
+  private static final String XSD="http://www.w3.org/2001/XMLSchema#", AMBIGUOUS="ambiguousCount";
   static final String INVALID="CSV_READER_PROOF_INVALID", MISMATCH="CSV_READER_PROOF_MISMATCH";
   static final String BINDING="CSV_READER_BINDING_MISMATCH", LIMIT="CSV_READER_LIMIT";
   static final String IDENTITY="CSV_IDENTITY_READER_FORBIDDEN", ZERO="CSV_READER_LEADING_ZERO";
   static final String DISABLED="CSV_TYPED_NOT_NEGOTIATED";
   static final Set<String> ERRORS=Set.of(INVALID,MISMATCH,BINDING,LIMIT,IDENTITY,ZERO,DISABLED);
   private static final Pattern NUMBER=Pattern.compile("[+-]?[0-9]+");
-  private static final Pattern ISO=Pattern.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}");
+
+  /** The only list of proven readers, with their ranges and the counters that each one adds to the proof. */
+  enum Reader {
+    INTEGER_V1(null,Set.of(XSD+"integer",XSD+"int"),List.of("leadingZeroCount","outsideIntCount","overLimitCount")),
+    DATE_ISO_V1("(?<y>[0-9]{4})-(?<m>[0-9]{2})-(?<d>[0-9]{2})",Set.of(XSD+"date"),List.of()),
+    DATE_DMY_V1("(?<d>[0-9]{2})/(?<m>[0-9]{2})/(?<y>[0-9]{4})",Set.of(XSD+"date"),List.of(AMBIGUOUS)),
+    DATE_DMY_DASH_V1("(?<d>[0-9]{2})-(?<m>[0-9]{2})-(?<y>[0-9]{4})",Set.of(XSD+"date"),List.of(AMBIGUOUS));
+
+    private final Pattern form;
+    final Set<String> ranges;
+    final List<String> counters;
+
+    Reader(String form,Set<String> ranges,List<String> counters) {
+      this.form=form==null?null:Pattern.compile(form);
+      this.ranges=ranges;
+      this.counters=counters;
+    }
+
+    LocalDate date(String s) {
+      if (s.length()!=10) return null;
+      var m=form.matcher(s);
+      if (!m.matches()) return null;
+      try {
+        var date=LocalDate.of(Integer.parseInt(m.group("y")),Integer.parseInt(m.group("m")),Integer.parseInt(m.group("d")));
+        return date.getYear()>0?date:null;
+      } catch (DateTimeException invalid) { return null; }
+    }
+
+    boolean dates() { return form!=null; }
+
+    static Reader named(String id) {
+      for (var reader:values()) if (reader.name().equals(id)) return reader;
+      return null;
+    }
+  }
+
+  /** A saved proof must stay reproducible: a published contract never changes its readers or its limit. */
+  record Contract(String id,int fullBytes,List<Reader> readers) {}
+  private static final Map<String,Contract> CONTRACTS=Map.of(
+      V1,new Contract(V1,512*1024,List.of(Reader.INTEGER_V1,Reader.DATE_ISO_V1)),
+      V2,new Contract(V2,1024*1024,List.of(Reader.values())));
+
+  static Set<String> contracts() { return CONTRACTS.keySet(); }
+
+  static Contract contract(String id) {
+    var contract=id==null?null:CONTRACTS.get(id);
+    require(contract!=null,INVALID);
+    return contract;
+  }
+
+  private static final class Dates {
+    private int valid,ambiguous;
+    private boolean certain;
+    private LocalDate first,last;
+
+    void accept(LocalDate date) {
+      valid++;
+      // One reader covers the whole column: a single day after the 12th settles the order for all its values.
+      if (date.getDayOfMonth()>12) certain=true;
+      else if (date.getDayOfMonth()!=date.getMonthValue()) ambiguous++;
+      if (first==null || date.isBefore(first)) first=date;
+      if (last==null || date.isAfter(last)) last=date;
+    }
+  }
 
   static final class Column {
-    private int empty,blank,present,numbers,dates,zero,outside,over;
+    private int empty,blank,present,numbers,zero,outside,over;
     private BigInteger low,high;
-    private String first,last;
+    private final Map<Reader,Dates> dates=new EnumMap<>(Reader.class);
+
+    Column(Contract contract) {
+      for (var reader:contract.readers()) if (reader.dates()) dates.put(reader,new Dates());
+    }
 
     void accept(String raw) {
       if (raw.isEmpty()) { empty++; return; }
@@ -45,32 +114,29 @@ record RowCsvReaderProofs(ObjectNode source,ObjectNode full,ObjectNode transport
         if (n.bitLength()>31) outside++;
         if (low==null || n.compareTo(low)<0) low=n;
         if (high==null || n.compareTo(high)>0) high=n;
-      } else if (date(value)) {
-        dates++;
-        if (first==null || value.compareTo(first)<0) first=value;
-        if (last==null || value.compareTo(last)>0) last=value;
+      } else for (var reader:dates.entrySet()) {
+        var date=reader.getKey().date(value);
+        if (date!=null) { reader.getValue().accept(date); return; }
       }
     }
 
     ObjectNode result(int ordinal) {
       var c=JSON.createObjectNode().put("ordinal",ordinal).put("nullCount",empty)
           .put("blankCount",blank).put("nonNullCount",present);
-      c.putObject(INTEGER).put("validCount",numbers).put("invalidCount",present-numbers)
+      c.putObject(Reader.INTEGER_V1.name()).put("validCount",numbers).put("invalidCount",present-numbers)
           .put("leadingZeroCount",zero).put("outsideIntCount",outside).put("overLimitCount",over)
           .put("min",over>0 || low==null?null:low.toString()).put("max",over>0 || high==null?null:high.toString());
-      c.putObject(DATE).put("validCount",dates).put("invalidCount",present-dates).put("min",first).put("max",last);
+      dates.forEach((reader,d)->{
+        var proof=c.putObject(reader.name()).put("validCount",d.valid).put("invalidCount",present-d.valid)
+            .put("min",d.first==null?null:d.first.toString()).put("max",d.last==null?null:d.last.toString());
+        if (reader.counters.contains(AMBIGUOUS)) proof.put(AMBIGUOUS,d.certain?0:d.ambiguous);
+      });
       return c;
     }
   }
 
-  private static boolean date(String s) {
-    if (s.length()!=10 || !ISO.matcher(s).matches()) return false;
-    try { return LocalDate.parse(s).getYear()>0; }
-    catch (DateTimeException invalid) { return false; }
-  }
-
-  static RowCsvReaderProofs build(ObjectNode source,List<Column> readers) {
-    var p=JSON.createObjectNode().put("contract",CONTRACT).put("profileHash",hash(source));
+  static RowCsvReaderProofs build(ObjectNode source,Contract contract,List<Column> readers) {
+    var p=JSON.createObjectNode().put("contract",contract.id()).put("profileHash",hash(source));
     p.set("fileHash",source.at("/observed/fileHash"));
     p.set("unitProfileRef",source.required("unitProfileRef"));
     p.set("rowCount",source.at("/observed/rowCount"));
@@ -90,37 +156,46 @@ record RowCsvReaderProofs(ObjectNode source,ObjectNode full,ObjectNode transport
     return v.intValue();
   }
 
-  private static int check(JsonNode proof,int n,boolean integer) {
-    require(proof.isObject() && proof.size()==(integer?7:4),INVALID);
+  private static int check(JsonNode proof,int n,Reader reader) {
+    require(proof.isObject() && proof.size()==4+reader.counters.size(),INVALID);
     int valid=count(proof,"validCount",n);
     require(valid+count(proof,"invalidCount",n)==n,INVALID);
-    int over=0,outside=0;
-    if (integer) {
-      count(proof,"leadingZeroCount",valid);
-      outside=count(proof,"outsideIntCount",valid);
-      over=count(proof,"overLimitCount",valid);
-    }
+    for (String counter:reader.counters) count(proof,counter,valid);
+    int over=proof.path("overLimitCount").asInt(), outside=proof.path("outsideIntCount").asInt();
     var min=proof.path("min");
     var max=proof.path("max");
     if (valid==0 || over>0) require(min.isNull() && max.isNull(),INVALID);
     else {
       require(min.isTextual() && max.isTextual() && (valid>1 || min.equals(max)),INVALID);
       String a=min.textValue(),b=max.textValue();
-      if (integer) {
+      if (reader==Reader.INTEGER_V1) {
         for (String value:List.of(a,b))
           require(value.matches("0|-?[1-9][0-9]{0,255}"),INVALID);
         var l=new BigInteger(a);
         var h=new BigInteger(b);
         require(l.compareTo(h)<=0 && (outside>0)==(l.bitLength()>31 || h.bitLength()>31),INVALID);
-      } else require(date(a) && date(b) && a.compareTo(b)<=0,INVALID);
+      } else {
+        var from=Reader.DATE_ISO_V1.date(a);
+        var until=Reader.DATE_ISO_V1.date(b);
+        require(from!=null && until!=null && !from.isAfter(until) && (proof.path(AMBIGUOUS).asInt()==0
+            || from.getDayOfMonth()<=12 && until.getDayOfMonth()<=12),INVALID);
+      }
     }
     return valid;
   }
 
+  /** The digest covers the extremes, which never leave the owner. */
+  static ObjectNode redact(Contract contract,JsonNode profileHash,ObjectNode column) {
+    column.put("columnHash",hash(JSON.createArrayNode().add(contract.id()).add(profileHash).add(column)));
+    for (var reader:contract.readers()) ((ObjectNode)column.get(reader.name())).remove(List.of("min","max"));
+    return column;
+  }
+
   static RowCsvReaderProofs project(ObjectNode source,ObjectNode p) {
-    bounded(p,512*1024);
+    var contract=contract(p.path("contract").textValue());
+    bounded(p,contract.fullBytes());
     var header=source.at("/projection/header");
-    require(p.size()==6 && CONTRACT.equals(p.path("contract").textValue()) && p.path("columns").isArray()
+    require(p.size()==6 && p.path("columns").isArray()
         && header.size()>0 && header.size()<=512 && p.path("columns").size()==header.size(),INVALID);
     require(hash(source).equals(p.path("profileHash").textValue())
         && source.at("/observed/fileHash").equals(p.get("fileHash"))
@@ -131,24 +206,25 @@ record RowCsvReaderProofs(ObjectNode source,ObjectNode full,ObjectNode transport
     var s=p.deepCopy();
     int i=0;
     for (var c:s.path("columns")) {
-      require(c.isObject() && c.size()==6 && count(c,"ordinal",511)==i,INVALID);
+      require(c.isObject() && c.size()==4+contract.readers().size() && count(c,"ordinal",511)==i,INVALID);
       int missing=count(c,"nullCount",rows), n=count(c,"nonNullCount",rows);
       require(missing==source.at("/observed/columns").path(header.get(i++).textValue()).path("nullCount").asInt(-1),MISMATCH);
-      require(missing+count(c,"blankCount",rows)+n==rows
-          && check(c.path(INTEGER),n,true)+check(c.path(DATE),n,false)<=n,INVALID);
-      var digest=hash(JSON.createArrayNode().add(CONTRACT).add(p.get("profileHash")).add(c));
-      ((ObjectNode)c).put("columnHash",digest);
-      for (String key:List.of(INTEGER,DATE)) ((ObjectNode)c.get(key)).remove(List.of("min","max"));
+      int valid=0;
+      for (var reader:contract.readers()) valid+=check(c.path(reader.name()),n,reader);
+      require(missing+count(c,"blankCount",rows)+n==rows && valid<=n,INVALID);
+      redact(contract,p.get("profileHash"),(ObjectNode)c);
     }
     return new RowCsvReaderProofs(source,p,bounded(s,256*1024));
   }
 
+  Contract contract() { return contract(full.path("contract").textValue()); }
+
   ObjectNode marker() {
-    return JSON.createObjectNode().put("contract",CONTRACT).put("proofHash",hash(transport));
+    return JSON.createObjectNode().put("contract",contract().id()).put("proofHash",hash(transport));
   }
 
   ObjectNode envelope() {
-    var out=JSON.createObjectNode().put("contract",CONTRACT);
+    var out=JSON.createObjectNode().put("contract",contract().id());
     out.set("source",source);
     out.set("readerProofs",transport);
     return bounded(out,MAX_BYTES);

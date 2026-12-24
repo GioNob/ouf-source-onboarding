@@ -14,17 +14,18 @@ final class RowCsv {
   /** CSV cells are text. Derive statistics from the complete immutable file,
    * never from a preview or the caller's claimed profile. */
   static ObjectNode source(String id,JsonNode pin,String schemaVersion,String delimiter,byte[] bytes) {
-    return scan(id,pin,schemaVersion,delimiter,bytes,null);
+    return scan(id,pin,schemaVersion,delimiter,bytes,null,null);
   }
 
-  static RowCsvReaderProofs prove(String id,JsonNode pin,String schemaVersion,String delimiter,byte[] bytes) {
+  static RowCsvReaderProofs prove(String id,JsonNode pin,String schemaVersion,String delimiter,byte[] bytes,String contract) {
+    var version=RowCsvReaderProofs.contract(contract);
     var readers=new ArrayList<RowCsvReaderProofs.Column>();
-    var source=scan(id,pin,schemaVersion,delimiter,bytes,readers);
-    return RowCsvReaderProofs.build(source,readers);
+    var source=scan(id,pin,schemaVersion,delimiter,bytes,version,readers);
+    return RowCsvReaderProofs.build(source,version,readers);
   }
 
   private static ObjectNode scan(String id,JsonNode pin,String schemaVersion,String delimiter,byte[] bytes,
-                                 List<RowCsvReaderProofs.Column> readers) {
+                                 RowCsvReaderProofs.Contract contract,List<RowCsvReaderProofs.Column> readers) {
     require(bytes.length<=10485760 && Set.of(",",";").contains(delimiter),"CSV_DIALECT");
     var source=JSON.createObjectNode().put("sourceId",id).put("mode","CSV").put("schemaVersion",schemaVersion);
     source.set("unitProfileRef",pin);
@@ -40,7 +41,7 @@ final class RowCsv {
         require(!header.isEmpty() && header.size()<=ManagedFileLimits.MAX_COLUMNS,"CSV_HEADER");
         if (readers!=null) {
           require(header.size()<=512,"CSV_READER_LIMIT");
-          for (int i=0;i<header.size();i++) readers.add(new RowCsvReaderProofs.Column());
+          for (int i=0;i<header.size();i++) readers.add(new RowCsvReaderProofs.Column(contract));
         }
         projection.set("header",JSON.valueToTree(header));
         for (var field:header) {
@@ -252,8 +253,8 @@ final class RowCsv {
       if (!controlled) RowV2.access(leaf);
       var field=leaf.required("field").asText();
       require(counts.put(field,JSON.createObjectNode())==null,"CSV_HEADER");
-      if (Set.of("DATE_ISO_V1","DATE_DMY_V1","DATE_DMY_DASH_V1").contains(leaf.path("reader").asText()))
-        dateFields.add(field);
+      var reader=RowCsvReaderProofs.Reader.named(leaf.path("reader").asText());
+      if (reader!=null && reader.dates()) dateFields.add(field);
       if ("INCLUDE".equals(leaf.path("action").asText())) columns.putArray(field);
     }
     try {
@@ -266,9 +267,10 @@ final class RowCsv {
             && JSON.valueToTree(parser.getHeaderNames()).equals(projection.required("header"))
             && counts.keySet().equals(new HashSet<>(parser.getHeaderNames())),"CSV_HEADER");
         var readers=new LinkedHashMap<String,RowCsvReaderProofs.Column>();
+        var contract=verifyReaders?RowCsvReaderProofs.contract(RowCsvReaderBinding.contract(basis)):null;
         if (verifyReaders) {
           require(counts.size()<=512,"CSV_READER_LIMIT");
-          for (var field:parser.getHeaderNames()) readers.put(field,new RowCsvReaderProofs.Column());
+          for (var field:parser.getHeaderNames()) readers.put(field,new RowCsvReaderProofs.Column(contract));
         }
         int rows=0;
         for (var row:parser) {
@@ -291,7 +293,7 @@ final class RowCsv {
           hashes.add(hash(included));
         }
         require(rows==observed.required("rowCount").asLong(),"CSV_COUNTS");
-        if (verifyReaders) RowDraft.readers(basis,RowCsvReaderProofs.build((ObjectNode)src,List.copyOf(readers.values())));
+        if (verifyReaders) RowDraft.readers(basis,RowCsvReaderProofs.build((ObjectNode)src,contract,List.copyOf(readers.values())));
         for (var field:counts.keySet()) {
           var freq=counts.get(field);
           if (warnings!=null) {

@@ -28,7 +28,7 @@ class RowCsvPracticeTest {
     leaf.putArray("evidenceRefs").add("file").add("csv-typed-v1").add("assessment-0").add("reader-0");
     var evidence=model.putArray("evidence");
     evidence.addObject().put("id","file").put("kind","OBSERVED").put("ref","table:0").set("detail",p.full().get("fileHash"));
-    evidence.addObject().put("id","csv-typed-v1").put("kind","DECLARED").put("ref",RowCsvReaderProofs.CONTRACT)
+    evidence.addObject().put("id","csv-typed-v1").put("kind","DECLARED").put("ref",RowCsvReaderProofs.V1)
         .put("detail",hash(p.transport()));
     evidence.addObject().put("id","assessment-0").put("kind","DECLARED").put("ref","urn:receipt").put("detail",hash(leaf));
     var range=evidence.addObject().put("id","reader-0").put("kind","DECLARED")
@@ -45,6 +45,52 @@ class RowCsvPracticeTest {
     assertThatThrownBy(()->RowDraft.readers(model,p)).hasMessage("CSV_READER_BINDING_MISMATCH");
     range.put("detail",hash(model));
     assertThatThrownBy(()->RowDraft.readers(model,p)).hasMessage("CSV_READER_PROOF_MISMATCH");
+  }
+
+  private static ObjectNode typed(RowCsvReaderProofs p,String contract,int column,String reader) {
+    var model=JSON.createObjectNode();
+    model.set("source",p.source());
+    var leaf=model.putObject("plan").putArray("leaves").addObject().put("action","INCLUDE").put("field","c"+column)
+        .put("reader",reader).put("verdict","FIT");
+    leaf.putObject("target").put("role","PROPERTY").put("direction","FORWARD").put("propertyIri","urn:test");
+    leaf.putArray("evidenceRefs").add("file").add("csv-typed-v1").add("assessment-"+column).add("reader-"+column);
+    var evidence=model.putArray("evidence");
+    evidence.addObject().put("id","file").put("kind","OBSERVED").put("ref","table:0").set("detail",p.full().get("fileHash"));
+    evidence.addObject().put("id","csv-typed-v1").put("kind","DECLARED").put("ref",contract).put("detail",hash(p.transport()));
+    evidence.addObject().put("id","assessment-"+column).put("kind","DECLARED").put("ref","urn:receipt").put("detail",hash(leaf));
+    evidence.addObject().put("id","reader-"+column).put("kind","DECLARED").put("ref","http://www.w3.org/2001/XMLSchema#date")
+        .set("detail",p.transport().at("/columns/"+column+"/columnHash"));
+    return model;
+  }
+
+  @Test void italianDatesNeedTheProofOfTheirOwnContract() throws Exception {
+    String first="ouf.csv-reader-proofs.v1", second="ouf.csv-reader-proofs.v2";
+    var v=parse(Files.readAllBytes(Path.of("contracts",second,"01.json")));
+    var p=RowCsvReaderProofs.project((ObjectNode)v.get("source"),(ObjectNode)v.get("proofs"));
+    assertThat(p.marker().path("contract").asText()).isEqualTo(second);
+    assertThat(p.envelope().path("contract").asText()).isEqualTo(second);
+    // A doubtful order (column 5) reaches the person as a proposal. It is not a refusal.
+    for (var good:Map.of(1,"DATE_ISO_V1",4,"DATE_DMY_V1",5,"DATE_DMY_V1",6,"DATE_DMY_DASH_V1").entrySet()) {
+      var model=typed(p,second,good.getKey(),good.getValue());
+      assertThat(RowCsvReaderBinding.present(model)).isTrue();
+      RowDraft.readers(model,p);
+      for (String reader:List.of("INTEGER_V1","DATE_ISO_V1","DATE_DMY_V1","DATE_DMY_DASH_V1"))
+        if (!reader.equals(good.getValue())) assertThatThrownBy(()->RowDraft.readers(typed(p,second,good.getKey(),reader),p))
+            .as(good.getKey()+" "+reader).hasMessage("CSV_READER_BINDING_MISMATCH");
+      assertThatThrownBy(()->RowDraft.readers(typed(p,first,good.getKey(),good.getValue()),p)).hasMessage("CSV_READER_PROOF_MISMATCH");
+    }
+    // A column with one unreadable value is never proven.
+    assertThatThrownBy(()->RowDraft.readers(typed(p,second,7,"DATE_DMY_V1"),p)).hasMessage("CSV_READER_BINDING_MISMATCH");
+
+    var old=RowCsv.prove(p.source().get("sourceId").asText(),p.source().get("unitProfileRef"),"1",";",
+        v.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8),first);
+    RowDraft.readers(typed(old,first,1,"DATE_ISO_V1"),old);
+    var italian=typed(old,first,4,"DATE_DMY_V1");
+    assertThatThrownBy(()->RowDraft.readers(italian,old)).hasMessage("CSV_READER_BINDING_MISMATCH");
+    // Not even as a reader without evidence.
+    italian.withObject("/plan/leaves/0").putArray("evidenceRefs").add("file");
+    italian.withArray("evidence").remove(3);
+    assertThatThrownBy(()->RowDraft.readers(italian,old)).hasMessage("CSV_READER_BINDING_MISMATCH");
   }
 
   @Test void onlyThePublicationSetMayChangeForEachSelectedBinding() throws Exception {

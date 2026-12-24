@@ -62,7 +62,7 @@ final class MappingBundleCompiler {
           RowSchema.CodesV2.BUNDLE.descriptor(c);
         } else RowSchema.Codes.RULE.verify(c);
       }
-      if (readers && Set.of("INTEGER_V1","DATE_ISO_V1").contains(copy.path("reader").asText())) {
+      if (readers && RowCsvReaderProofs.Reader.named(copy.path("reader").asText())!=null) {
         var ordinal=ordinals.get(copy.path("field").asText());
         require(ordinal!=null && copy.path("evidenceRefs").equals(JSON.valueToTree(List.of(
             "file",RowCsvReaderBinding.MARKER,"assessment-"+ordinal,"reader-"+ordinal))),RowCsvReaderProofs.BINDING);

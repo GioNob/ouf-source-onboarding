@@ -154,7 +154,7 @@ class SourceApiRecoveryTest {
       assertThat(request.headers().allValues("OUF-Ready-Cause")).containsExactly(cause);
       when(answer.headers()).thenReturn(java.net.http.HttpHeaders.of(Map.of(
           "OUF-Ready-Scope",request.headers().allValues("OUF-Ready-Scope"),
-          "OUF-Ready-Profile",List.of(RowCsvReaderProofs.CONTRACT),
+          "OUF-Ready-Profile",List.of("ouf.csv-reader-proofs.v1"),
           "OUF-Ready-Epoch",List.of("2"),"OUF-Ready-Cause",List.of("SOURCE_UNAVAILABLE")),(k,v)->true));
       return answer;
     });

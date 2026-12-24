@@ -871,7 +871,7 @@
       ' comparire anche in altri elenchi. Verifica che l’elenco sia quello giusto.');
     return lines;
   }
-  function explainOption(option,parent,titles) {
+  function explainOption(option,parent,titles,proof) {
     const path=(option.path || []).map(meaningText).filter(Boolean);
     if (path.length) element('span',path.join(' → '),parent);
     const definition=meaningText(option.definition);
@@ -883,8 +883,10 @@
     const how=list ? 'Confronto con l’elenco ufficiale «'+list+'».' :
       option.vocabulary || reader==='VALUE_MAP_V2' ? 'Confronto con un elenco ufficiale.' :
       reader==='INTEGER_V1' ? 'Lettura come numero intero.' :
-      reader==='DATE_ISO_V1' ? 'Lettura come data di calendario.' : 'Lettura come testo.';
+      reader==='DATE_ISO_V1' ? 'Lettura come data di calendario.' :
+      Object.hasOwn(dateForms,reader) ? 'Lettura come data scritta '+dateForms[reader]+'.' : 'Lettura come testo.';
     element('span',how,parent).className='state';
+    if (doubtfulDates(proof,reader)) element('span',dateQuestion,parent).className='warnings';
     for (const line of comparisonLines(option)) element('span',line,parent);
   }
 
@@ -1013,12 +1015,15 @@
       if (column.refused) element('p',refusedChoice(column),group).className='warnings';
       if (column.complete===false) element('p','La ricerca non ha potuto esaminare tutti i percorsi disponibili.',group);
       else if (!options.length) element('p','Non ho trovato un significato verificato per questa colonna.',group);
+      const proof=readerProof(card,ordinal), partial=key?[]:partialDates(proof);
+      if (partial.length) element('p',partial.map(line=>line+'. ').join('')+
+        'Per leggere la colonna come data, ogni valore deve essere una data valida e nello stesso formato.',group);
       function radio(parent,name,id,text,select,option) {
         const label=element('label','',parent);
         const input=element('input','',label);
         input.type='radio'; input.id=id; input.name=name+'-'+ordinal; input.autocomplete='off';
         element('strong',text,label);
-        if (option) explainOption(option,label,card.meaningReview.vocabularyTitles);
+        if (option) explainOption(option,label,card.meaningReview.vocabularyTitles,proof);
         input.onchange=()=>{ if (input.checked) select(); };
         return input;
       }
@@ -1180,7 +1185,7 @@
       groups.length>1 ? 'Tutte le altre righe del file' : 'Tutte le righe del file';
     const reading = id => ({IDENTITY:'testo',TEXT_NFC_TRIM_V1:'testo normalizzato senza spazi esterni',
       DECIMAL_COMMA_V1:'numero con virgola',DECIMAL_DOT_V1:'numero con punto',INTEGER_V1:'numero intero',
-      DATE_ISO_V1:'data',DATE_DMY_V1:'data',DATE_DMY_DASH_V1:'data',DATETIME_ISO_OFFSET_V1:'data e ora con fuso',VALUE_MAP_V1:'valore da tabella',
+      DATE_ISO_V1:'data',DATE_DMY_V1:'data giorno/mese/anno',DATE_DMY_DASH_V1:'data giorno-mese-anno',DATETIME_ISO_OFFSET_V1:'data e ora con fuso',VALUE_MAP_V1:'valore da tabella',
       VALUE_MAP_V2:'voce del vocabolario verificato'})[id] || 'Lettura da verificare';
     function jointReading(rule,rows,distinct) {
       const ways=[...new Set(rule.routes.map(route=>route.criterion==='LABEL'?'per nome':'per codice'))];
@@ -1345,22 +1350,42 @@
     detail('Dettagli tecnici',{caricatoDa:card.reviewSnapshot.owner,significatiDaVerificare:[...unknown.keys()],modello:card.rowModel,precedente:previous},article);
   }
 
+  // The date forms a proof can count. The proof of the practice says which ones it did.
+  const dateForms={DATE_ISO_V1:'anno-mese-giorno',DATE_DMY_V1:'giorno/mese/anno',DATE_DMY_DASH_V1:'giorno-mese-anno'};
+  // A fixed example: the values of the file never reach this page.
+  const dateQuestion='In questa colonna nessun giorno supera 12, quindi le date si possono leggere in due modi. '+
+    'Con questa proposta 03/04/2026 è il 3 aprile 2026. Se nel file è il 4 marzo, escludi la colonna o chiedi modifiche.';
+  function readerProof(card,index) {
+    const column=card.readerProofs?.columns[index];
+    return column?.ordinal===index ? column : null;
+  }
+  const countedDates=proof=>proof ? Object.keys(dateForms).filter(reader=>Object.hasOwn(proof,reader)) : [];
+  const completeDate=proof=>proof?.nonNullCount ? countedDates(proof).find(reader=>!proof[reader].invalidCount) : undefined;
+  const doubtfulDates=(proof,reader)=>completeDate(proof)===reader && proof?.[reader]?.ambiguousCount>0;
+  function partialDates(proof) {
+    if (completeDate(proof)) return [];
+    return countedDates(proof).filter(reader=>proof[reader].validCount).map(reader=>{
+      const {validCount,invalidCount}=proof[reader];
+      return validCount+(validCount===1?' valore su ':' valori su ')+proof.nonNullCount+
+        (validCount===1?' è una data ':' sono date ')+dateForms[reader]+', '+invalidCount+' no';
+    });
+  }
+
   function readerCoverage(card,leaf,parent) {
-    if (!card.readerProofs) return;
     const model=card.rowModel;
     const index=model.source.projection.header.indexOf(leaf.field);
-    const column=card.readerProofs.columns[index];
-    if (!column || column.ordinal!==index) return;
-    const n=column.nonNullCount, integer=column.INTEGER_V1, date=column.DATE_ISO_V1;
+    const column=readerProof(card,index);
+    if (!column) return;
+    const n=column.nonNullCount, integer=column.INTEGER_V1, date=completeDate(column), partial=partialDates(column);
     const messages=['CSV testuale', 'Valori significativi '+n, 'Celle vuote '+column.nullCount, 'Celle di soli spazi '+column.blankCount];
-    const typed=leaf.reader==='INTEGER_V1' || leaf.reader==='DATE_ISO_V1';
+    const typed=leaf.reader==='INTEGER_V1' || Object.hasOwn(dateForms,leaf.reader);
     if (!n) messages.push('Nessun valore da verificare');
     else if (leaf.target?.role==='IDENTITY' || model.plan.groups.some(g=>g.key?.includes(leaf.field)))
       messages.push('La chiave conserva il testo originale');
     else if (integer.overLimitCount) messages.push('Interi oltre 256 cifre '+integer.overLimitCount);
     else if (integer.leadingZeroCount) messages.push('Valori che perderebbero gli zeri iniziali '+integer.leadingZeroCount);
-    else if (!integer.invalidCount || !date.invalidCount) {
-      messages.push((!date.invalidCount?'Date ISO valide ':'Interi validi ')+n+' su '+n);
+    else if (!integer.invalidCount || date) {
+      messages.push((date?'Date '+(date==='DATE_ISO_V1'?'ISO':dateForms[date])+' valide ':'Interi validi ')+n+' su '+n);
       if (integer.outsideIntCount) messages.push(integer.outsideIntCount+' oltre i limiti a 32 bit');
       if (typed) {
         const range=model.evidence.find(e=>e.id==='reader-'+index)?.ref;
@@ -1369,8 +1394,11 @@
         if (range) messages.push('Intervallo '+range);
         messages.push('Per mantenere il testo chiedi una modifica del piano');
       } else messages.push('Lettura tipizzata non scelta');
-    } else messages.push('Interi non validi '+integer.invalidCount+', date ISO non valide '+date.invalidCount);
+    } else if (partial.length) messages.push(...partial);
+    else messages.push('Interi non validi '+integer.invalidCount+', date '+
+      (Object.hasOwn(column,'DATE_DMY_V1')?'':'ISO ')+'non valide '+n);
     element('p',messages.join(' · '),parent);
+    if (doubtfulDates(column,leaf.reader)) element('p',dateQuestion,parent).className='warnings';
   }
 
   function accessColumns(card,article,flag,reader,target,meaning,label,accessReason) {
