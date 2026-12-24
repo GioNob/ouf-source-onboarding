@@ -412,16 +412,26 @@ public class CsvExecutionAccess {
     return e.source;
   }
 
-  /** What Ingestion tells about its lot, after the same identity has been accepted for the decision. Never an error. */
+  /**
+   * What Ingestion tells about its lot. It is only shown, so it asks for the caller, its permission and its practice,
+   * not for a decision that can be given now: a stopped lot is often one for which none can be given any more.
+   * Never an error: the decision that follows gives its own answer.
+   */
   public void notice(PrincipalContext actor,String digest,String header) {
     var notice=RowCsvExecution.notice(header);
-    if(notice==null) return;
+    if(notice==null || reader.isBlank() || !reader.equals(actor.servicePrincipalId())) return;
     try {
+      var told=db.sql("""
+          select x.practice_id,p.source_id from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
+          where p.tenant_id=:t and x.scope_hash=:h and x.lot_notice is distinct from :n
+          """).param("n",canonical(notice)).param("t",actor.tenantId()).param("h",digest).query().listOfRows();
+      if(told.size()!=1) return;
+      policies.requireExecution(actor,(String)told.getFirst().get("source_id"),"ouf.onboarding.ingestion-decision.read");
       db.sql("""
           update ouf_onboarding.csv_execution set lot_notice=:n where practice_id in (
-            select x.practice_id from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
-            where p.tenant_id=:t and x.scope_hash=:h and x.lot_notice is distinct from :n for update of x skip locked)
-          """).param("n",canonical(notice)).param("t",actor.tenantId()).param("h",digest).update();
+            select practice_id from ouf_onboarding.csv_execution where practice_id=:p and scope_hash=:h for update skip locked)
+          """).param("n",canonical(notice)).param("p",told.getFirst().get("practice_id")).param("h",digest).update();
+    } catch(SecurityException denied) { /* Nothing is kept from a caller without permission. */
     } catch(org.springframework.dao.DataAccessException later) { /* It comes again with the next request. */ }
   }
 

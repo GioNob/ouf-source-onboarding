@@ -3878,7 +3878,7 @@ class RowCsvPersistenceTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"COMPLETE","BLOCKED","EARLY","LATE","REPLACED","OUTAGE","REJECT"})
+  @org.junit.jupiter.params.provider.ValueSource(strings={"COMPLETE","BLOCKED","EARLY","LATE","REPLACED","OUTAGE","REJECT","STOPPED"})
   void grantReceiptAndPromotionSurviveRestart(String order) throws Exception {
     deliverInstall(false);
     var x=db.sql("select * from ouf_onboarding.csv_execution where practice_id=:p").param("p",scope.practiceRef()).query().singleRow();
@@ -3897,12 +3897,14 @@ class RowCsvPersistenceTest {
     for(String k:List.of("lotId","ingestionRunId","outcomeHash","visibleHash")) head.putNull(k);
     request.set("base",head.deepCopy());
     var unavailable=new java.util.concurrent.atomic.AtomicBoolean(true);
+    var refused=new java.util.concurrent.atomic.AtomicBoolean();
     var racing=new java.util.concurrent.atomic.AtomicBoolean();
     var barrier=new CyclicBarrier(2);
     when(channel.csvCall(eq(tenant),eq(id),anyString(),eq("UDP"),anyString(),any(),any())).thenAnswer(call->{
       if(unavailable.get()) throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(60));
       if("INSTALLED".equals(call.getArgument(4))) return call.getArgument(5,ObjectNode.class).deepCopy().put("state","INSTALLED");
       if(racing.get() && "AUTHORIZATION".equals(call.getArgument(2))) barrier.await(10,TimeUnit.SECONDS);
+      if(refused.get()) throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null); // What a 403 becomes.
       return head.deepCopy();
     });
     var worker=execution(channel);
@@ -3951,6 +3953,11 @@ class RowCsvPersistenceTest {
     unavailable.set(false);
     assertThat(execution(channel).answer(decision,id,digest,"ONBOARDING").orElseThrow().get("allowed").booleanValue()).isTrue();
     assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("Attendo la ricevuta");
+    if("STOPPED".equals(order)) {
+      refused.set(true);
+      aStoppedLotReachesThePerson(worker,owner,digest);
+      return;
+    }
     owner.notice(decision,digest,"{\"lotId\":\"l\",\"nextAttemptAt\":\"2030-01-01T00:15:00Z\",\"reason\":\"TOKEN\",\"since\":\"2026-01-01T00:00:00Z\",\"state\":\"WAITING\"}");
     for(String unusable:new String[]{null,"","[]","{\"state\":\"OTHER\"}","{\"state\":\"WAITING\"}","x".repeat(2000)})
       owner.notice(decision,digest,unusable);
@@ -3959,7 +3966,7 @@ class RowCsvPersistenceTest {
     assertThat((String)lotWaiting.get("message")).contains("permesso","In attesa dal 01/01 alle 01:00","01/01 alle 01:15");
     assertThat(RowSchema.next((Map<?,?>)lotWaiting.get("next")).get("userMessage")).isEqualTo(lotWaiting.get("message"));
     owner.notice(decision,digest,"{\"state\":\"CLOSED\",\"reason\":\"INVALID\",\"since\":\"2026-01-01T00:00:00Z\"}");
-    assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("non è risultato valido");
+    assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("si è fermato");
     phase("EXECUTING"); // Only told: nothing is closed or authorized by it.
     owner.notice(decision,digest,"{\"state\":\"RUNNING\"}");
     assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("Attendo la ricevuta");
@@ -4224,6 +4231,71 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->worker.issue(client,id,request)).isInstanceOf(SecurityException.class);
     assertThat(worker.answer(decision,id,digest,"ONBOARDING").orElseThrow().get("allowed").booleanValue()).isFalse();
     verify(channel,never()).csvCall(anyString(),anyString(),anyString(),anyString(),anyString(),any(),any());
+  }
+
+  /** Ingestion closed the lot and UDP holds it, so its head answers 403 and no decision can be given any more. */
+  private void aStoppedLotReachesThePerson(RowCsvExecution worker,CsvExecutionAccess owner,String digest) throws Exception {
+    var decisions=new RowIngestionDecision(db,"worker-i",Optional.empty(),Optional.empty(),false,false);
+    org.springframework.test.util.ReflectionTestUtils.setField(decisions,"csv",worker);
+    var proxy=new org.springframework.aop.framework.ProxyFactory(owner);
+    proxy.setProxyTargetClass(true);
+    proxy.addAdvice(new org.springframework.transaction.interceptor.TransactionInterceptor(
+        (org.springframework.transaction.TransactionManager)transactions.getTransactionManager(),
+        new org.springframework.transaction.annotation.AnnotationTransactionAttributeSource()));
+    var http=new it.comune.trieste.ouf.onboarding.api.LotStateCall((CsvExecutionAccess)proxy.getProxy(),decisions,tenant);
+    java.util.function.Function<String,String> closed=reason->"{\"lotId\":\""+UUID.randomUUID()+"\",\"reason\":\""+reason
+        +"\",\"since\":\"2026-01-01T00:00:00Z\",\"state\":\"CLOSED\"}";
+    java.util.function.Supplier<String> saved=()->db.sql("""
+        select coalesce(lot_notice,'') from ouf_onboarding.csv_execution where practice_id=:p
+        """).param("p",scope.practiceRef()).query(String.class).single();
+    java.util.function.IntConsumer age=hours->db.sql("""
+        update ouf_onboarding.csv_execution set started_at=clock_timestamp()-make_interval(hours=>:h) where practice_id=:p
+        """).param("h",hours).param("p",scope.practiceRef()).update();
+
+    // Nobody else can tell anything about this lot: another client, another tenant, an unknown lot, a source without permission.
+    assertThat(http.ask(tenant,"worker-u",digest,closed.apply("INVALID")).getStatus()).isEqualTo(403);
+    assertThat(http.ask("elsewhere","worker-i",digest,closed.apply("INVALID")).getStatus()).isEqualTo(403);
+    assertThat(http.ask(tenant,"worker-i","a".repeat(64),closed.apply("INVALID")).getStatus()).isEqualTo(403);
+    doThrow(new SecurityException()).when(grants).requireExecution(any(),eq(id),eq("ouf.onboarding.ingestion-decision.read"));
+    assertThat(http.ask(tenant,"worker-i",digest,closed.apply("INVALID")).getStatus()).isEqualTo(403);
+    doNothing().when(grants).requireExecution(any(),eq(id),eq("ouf.onboarding.ingestion-decision.read"));
+    assertThat(saved.get()).isEmpty();
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","AUTHORIZED");
+
+    // The decision waits as before, and the notice is kept: also after a day, when the decision stops earlier.
+    for(int hours:List.of(0,25)) {
+      age.accept(hours);
+      assertThat(http.ask(tenant,"worker-i",digest,"{\"state\":\"RUNNING\"}").getStatus()).isEqualTo(503);
+      assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","AUTHORIZED");
+      var reply=http.ask(tenant,"worker-i",digest,closed.apply("INVALID"));
+      assertThat(reply.getStatus()).isEqualTo(503);
+      assertThat(reply.getHeader("Retry-After")).isNotBlank();
+      assertThat(saved.get()).contains("CLOSED","INVALID");
+      phase("EXECUTING"); // Only told: nothing is closed or authorized by it.
+      var card=readings("HELD","APPROVED","READINESS_BLOCKED","NONE");
+      var next=JSON.valueToTree(card.get("next"));
+      assertThat(next.path("action").asText()).isEqualTo("BLOCKED");
+      assertThat(next.path("reasonCode").asText()).isEqualTo("CSV_LOT_STOPPED");
+      assertThat(next.path("userMessage").asText()).isEqualTo(card.get("message"))
+          .contains("si è fermato","amministratore").doesNotContain("Attendo","Ricarica il file");
+      RowSchema.next(card.get("next"));
+      assertThat(csv.card(user,db.sql("select challenge_id from ouf_onboarding.csv_execution where practice_id=:p")
+          .param("p",scope.practiceRef()).query(UUID.class).single(),scope.practiceRef()).get("progress")).isEqualTo(card);
+    }
+    age.accept(0);
+    for(String reason:List.of("REVOKED","EXPIRED","DISCARDED")) {
+      http.ask(tenant,"worker-i",digest,closed.apply(reason));
+      assertThat((String)readings("HELD","APPROVED","READINESS_BLOCKED","NONE").get("message"))
+          .contains("si è fermato","nuova approvazione");
+    }
+    http.ask(tenant,"worker-i",digest,closed.apply("A_LATER_REASON"));
+    assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("si è fermato","amministratore");
+    // The lot can stop before the grant is issued.
+    phaseOf(scope.practiceRef(),"INSTALLED");
+    readings("HELD","APPROVED","READINESS_BLOCKED","NONE");
+    // A receipt recorded later counts more than the notice.
+    phaseOf(scope.practiceRef(),"PROMOTING");
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","OUTCOME_READY");
   }
 
   // A renewal of promoted data leaves the receipts and the answers on the finished run as they were.

@@ -157,12 +157,23 @@ final class RowCsvExecution {
     } catch(RuntimeException unusable) { return null; }
   }
 
+  /** The lot has ended in Ingestion without an outcome: nothing more will arrive. Null while it can still go on. */
+  private static String ended(ObjectNode notice) {
+    if(notice==null || !"CLOSED".equals(text(notice,"state"))) return null;
+    String renew=" Per caricare questi dati serve una nuova approvazione: ricarica il file per aprire una nuova pratica.";
+    return "Il caricamento delle righe si è fermato e non riprenderà da solo. Da questa pratica non è stato pubblicato nulla."
+        +switch(text(notice,"reason")) {
+          case "REVOKED" -> " L’autorizzazione non era più valida."+renew;
+          case "EXPIRED" -> " Il consenso era scaduto."+renew;
+          case "DISCARDED" -> " Il lotto è stato scartato."+renew;
+          // Ingestion says INVALID also for a refusal between services, which nobody can correct in the file.
+          default -> " Il motivo può non dipendere dal file: caricarlo di nuovo potrebbe non bastare. "
+              +"Chiedi a un amministratore di verificare perché Ingestion ha chiuso il lotto.";
+        };
+  }
+
   private static String lot(ObjectNode notice) {
-    if(notice==null || "RUNNING".equals(text(notice,"state"))) return null;
-    if("CLOSED".equals(text(notice,"state")))
-      return "INVALID".equals(text(notice,"reason"))
-          ?"Il caricamento delle righe si è fermato: il contenuto non è risultato valido. Ricarica il file per aprire una nuova pratica."
-          :"Il caricamento delle righe si è fermato. Attendo la conferma della chiusura.";
+    if(notice==null || !"WAITING".equals(text(notice,"state"))) return null;
     return waiting(switch(text(notice,"reason")) {
       case "TOKEN","ACCESS" -> "ACCESS";
       case "DATABASE" -> "DATABASE";
@@ -306,6 +317,13 @@ final class RowCsvExecution {
       out.put("message",message);
       out.put("next",SourceApiNext.blocked("HELD".equals(out.get("state"))?"CSV_"+closed:"CSV_BLOCKED","OPERATOR",List.of(),message));
     }
+    // Only told, so the run stays open: a later notice, a receipt or a recorded closure still replaces this answer.
+    String ended=Set.of("PUBLISHED","INSTALLING","INSTALLED","EXECUTING").contains(state)?ended(doc(row,"lot_notice")):null;
+    if(ended!=null) {
+      out.put("state","HELD");
+      out.put("message",ended);
+      out.put("next",SourceApiNext.blocked("CSV_LOT_STOPPED","OPERATOR",List.of(),ended));
+    }
     if("VISIBLE".equals(state) && !udp.isBlank() && hidden(scope,(String)out.get("sourceId")))
       out.put("message",out.get("message")+" In questo momento i dati non sono leggibili: il permesso di lettura non è attivo "
           +"oppure non è stato ancora ricontrollato. Torneranno leggibili da soli, senza un nuovo caricamento.");
@@ -344,7 +362,7 @@ final class RowCsvExecution {
       poll.put("deadline",deadline.toString());
       out.put("next",poll);
     }
-    return CsvPracticeState.of((String)row.get("phase"),closed,waiting);
+    return ended!=null?CsvPracticeState.STOPPED:CsvPracticeState.of((String)row.get("phase"),closed,waiting);
   }
 
   // The last decision received by UDP is no longer valid.
