@@ -72,8 +72,10 @@
     ({page: current} = data);
     csrf = {[data.csrfHeader]: data.csrfToken};
     files = data.files || {};
-    if (current.arrivedLater)
-      byId('later').textContent = count(current.arrivedLater, 'valore arrivato', 'valori arrivati') + ' dopo l’apertura: nell’elenco successivo.';
+    if (current.arrivedLater) {
+      byId('later').textContent = count(current.arrivedLater, 'valore arrivato', 'valori arrivati') + ' dopo l’apertura di questo elenco. ';
+      child(byId('later'), 'a', 'Apri l’elenco aggiornato').href = location.pathname;
+    }
     if (!current.items.length) {
       byId('status').textContent = 'Nessun valore da decidere.';
       return;

@@ -48,7 +48,9 @@ test('mostra il dubbio come testo, senza alcuna scelta già fatta', async () => 
   assert.match(shown, /più voci hanno lo stesso nome/i);
   assert.equal(selects()[0].value, '');
   assert.equal(nodes.place.textContent, 'Pagina 1 di 3');
-  assert.match(nodes.later.textContent, /4 .*elenco successivo/);
+  assert.match(nodes.later.textContent, /^4 valori arrivati dopo/);
+  const [update] = nodes.later.children;
+  assert.deepEqual([update.tag, update.textContent, update.href], ['a', 'Apri l’elenco aggiornato', '/p/']);
   assert.deepEqual(history, ['?list=' + list + '&page=1']);
 });
 test('mostra il nome del file e tiene il codice della fonte come dettaglio', async () => {
