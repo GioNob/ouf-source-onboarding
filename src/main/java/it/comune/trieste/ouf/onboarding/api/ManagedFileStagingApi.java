@@ -23,6 +23,8 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @ConditionalOnBean(ManagedFileStagingStore.class)
 public class ManagedFileStagingApi {
+  /** Declared by the person. X-OUF-* is reserved: the Gateway clears it from every browser request. */
+  static final String FILE_NAME="X-File-Name";
   @org.springframework.beans.factory.annotation.Autowired private CsvBinding binding;
   @org.springframework.beans.factory.annotation.Autowired private it.comune.trieste.ouf.onboarding.application.CsvExecutionAccess access;
   private final ManagedFileContentInspector inspector;
@@ -39,7 +41,7 @@ public class ManagedFileStagingApi {
     var actor=actors.requireHuman(request,"ouf.managed-source.file.upload");
     var principal=ServletAuthorization.principal(request).context();
     if(!actor.subject().equals(principal.subjectId()))throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_FILE_OWNER_DENIED","Authenticated upload owner differs");
-    String encodedName=request.getHeader("X-OUF-File-Name");
+    String encodedName=request.getHeader(FILE_NAME);
     String fileName=encodedName==null?null:java.net.URLDecoder.decode(encodedName,java.nio.charset.StandardCharsets.UTF_8);
     ManagedFileService.validateFileName(fileName);
     var format=inspector.requireFormat(request.getContentType());

@@ -205,6 +205,34 @@ class RowCsvAccessTest {
     assertThat(RowCsvAccess.warning("titolo",List.of("Luce","Ombra").iterator())).isNull();
   }
 
+  @Test void theNameSignalCountsTheValuesWithThatShape() {
+    assertThat(RowCsvAccess.warning("campo",List.of("Mario Rossi","Luce","","Anna Verdi").iterator()))
+        .isEqualTo("Possibile nome e cognome. Valori diversi con questa forma: 2 su 3.");
+    // A stronger signal is never hidden by the first name found.
+    assertThat(RowCsvAccess.warning("campo",List.of("Mario Rossi","utente@example.invalid").iterator())).contains("posta");
+    assertThat(RowCsvAccess.warning("campo",List.of("Mario Rossi","3331234567").iterator())).contains("telefono");
+    assertThat(RowCsvAccess.warning("campo",List.of("2024-02-29","Mario Rossi").iterator(),true)).contains("nome e cognome");
+  }
+
+  // Only a closed official list can tell that a value is not a person, and only for the values it recognizes.
+  @Test void valuesRecognizedByAnOfficialListNeedNoNameSignal() {
+    var warnings=JSON.createObjectNode().put("a","Possibile nome e cognome. Valori diversi con questa forma: 40 su 100.")
+        .put("b","Possibile nome e cognome.").put("c","Possibile numero di telefono.").put("d","L’intestazione suggerisce un dato personale.");
+    var before=warnings.deepCopy();
+    for (String known:List.of("matched","positive")) {
+      var all=JSON.createArrayNode();
+      for (String field:List.of("a","b","c","d")) all.addObject().put("field",field).putObject("distinct").put("total",101).put(known,100).put("missing",1);
+      assertThat(RowCsvAccess.unrecognized(warnings,all)).isEqualTo(before.deepCopy().without(List.of("a","b")));
+      var some=JSON.createArrayNode();
+      some.addObject().put("field","a").putObject("distinct").put("total",100).put(known,90).put("missing",0);
+      some.addObject().put("field","b").putObject("distinct").put("total",100).put(known,0).put("missing",0);
+      assertThat(RowCsvAccess.unrecognized(warnings,some)).isEqualTo(before.deepCopy()
+          .put("a","Possibile nome e cognome fra i valori che l’elenco ufficiale non riconosce: 10 valori diversi su 100."));
+    }
+    assertThat(RowCsvAccess.unrecognized(warnings,JSON.createArrayNode())).isEqualTo(before);
+    assertThat(warnings).isEqualTo(before);
+  }
+
   @Test void onlyAnActualAccessChangeDropsThePreviousCorrection() {
     ObjectNode corrected=vector.at("/rounds/1/proposal/basis").deepCopy();
     restrict(corrected);

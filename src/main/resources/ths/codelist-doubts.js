@@ -21,7 +21,7 @@
     422: 'Questa pagina non è stata approvata perché le voci proposte sono cambiate. Ricarica per vederle.'
   };
   const count = (n, one, many) => n.toLocaleString('it-IT', {useGrouping: 'always'}) + ' ' + (n === 1 ? one : many);
-  let current, csrf, choices = [];
+  let current, csrf, files = {}, choices = [];
 
   function child(parent, tag, text) {
     const node = document.createElement(tag);
@@ -47,7 +47,9 @@
       return;
     }
     child(card, 'h2', position + '. ' + (item.value || '(vuoto)'));
-    child(card, 'p', 'Colonna ' + item.column + ' · ' + item.source + ' · ' + count(item.rows, 'riga', 'righe'));
+    const file = Object.hasOwn(files, item.source) && files[item.source];
+    child(card, 'p', 'Colonna ' + item.column + ' · ' + (file ? 'File «' + file + '»' : 'Fonte ' + item.source) + ' · ' + count(item.rows, 'riga', 'righe'));
+    if (file) child(card, 'small', 'Codice della fonte: ' + item.source);
     if (item.context.length)
       child(card, 'p', 'Nella stessa riga: ' + item.context.map(c => c.column + ': ' + (c.value || 'vuoto')).join(' · '));
     child(card, 'p', 'Perché è dubbio: ' + (Object.hasOwn(reasons, item.reason) ? reasons[item.reason] : 'ouf non può scegliere con certezza.'));
@@ -69,6 +71,7 @@
     clear();
     ({page: current} = data);
     csrf = {[data.csrfHeader]: data.csrfToken};
+    files = data.files || {};
     if (current.arrivedLater)
       byId('later').textContent = count(current.arrivedLater, 'valore arrivato', 'valori arrivati') + ' dopo l’apertura: nell’elenco successivo.';
     if (!current.items.length) {

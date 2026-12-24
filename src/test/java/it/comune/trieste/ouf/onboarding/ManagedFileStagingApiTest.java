@@ -35,7 +35,7 @@ class ManagedFileStagingApiTest {
       assertThat(((InputStream)invocation.getArgument(0)).readAllBytes()).isEqualTo(csv);
       return "object://managed-files/91f68ba6-4849-451b-a3d7-5856d685e6d8";
     });
-    request.addHeader("X-OUF-File-Name","Dati%20locali.csv");
+    request.addHeader("X-File-Name","Dati%20locali.csv");
     UUID asset=UUID.randomUUID();when(files.registerOwned(eq(null),anyString(),anyString(),eq("text/csv"),eq((long)csv.length),eq("human:operator"),anyString(),eq("tenant-a"),eq("Dati locali.csv"))).thenReturn(Map.of("asset_id",asset));
     var api=new ManagedFileStagingApi(store,files,new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment()),actors);
     var response=api.upload(request,"sha256:"+hashes.ofBytes(csv).substring(7));

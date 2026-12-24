@@ -118,6 +118,7 @@ public class RowCsvPractice {
       if (!legal && !(next==STALE && !closed())) throw stale();
     }
     boolean closed() { return this==REJECTED || this==APPROVED; }
+    boolean decided() { return closed() || this==CHANGES_REQUESTED; }
     /** The checks have passed and only the person is missing. A published content is held here, without a transition. */
     boolean awaitsPerson() { return this==PASS || this==IN_REVIEW; }
   }
@@ -735,9 +736,13 @@ public class RowCsvPractice {
       }
       out.set("verifiedCatalog",current.pin().get("catalog"));
       if (publishedData && visible(current)!=null)
-        out.put("publishedDataUrl",ThsPublicOrigin.base(origin)+"/trusted-human/published-data/?practice="+current.id());
+        out.put("publishedDataUrl",publishedDataUrl(current));
       return out;
     });
+  }
+
+  private String publishedDataUrl(Head h) {
+    return ThsPublicOrigin.base(origin)+"/trusted-human/published-data/?practice="+h.id();
   }
 
   private Map<String,Object> visible(Head h) {
@@ -2237,7 +2242,24 @@ public class RowCsvPractice {
   private CsvMeaningHistory.Snapshot snapshot(Head h) {
     boolean passed=h.model()!=null && "PASS".equals(h.model().at("/result/status").asText())
         && (h.phase()==Phase.IN_REVIEW || h.phase()==Phase.APPROVED);
-    return meanings.snapshot(h.id(),h.revision(),h.version(),h.meaning(),passed);
+    var snapshot=meanings.snapshot(h.id(),h.revision(),h.version(),h.meaning(),passed);
+    if (!passed || h.phase()!=Phase.IN_REVIEW || h.warnings()==null) return snapshot;
+    // A column opened when its values were recognized may have a warning now: the person has not seen it yet.
+    var warnings=personal(h);
+    var header=h.basis().at("/source/projection/header");
+    var kept=JSON.createArrayNode();
+    for (var c:snapshot.choices())
+      if (!c.path("open").asBoolean() || c.path("checked").asBoolean()
+          || !warnings.has(header.path(c.get("ordinal").intValue()).asText())) kept.add(c);
+    return kept.size()==snapshot.choices().size()?snapshot:new CsvMeaningHistory.Snapshot(CsvMeaningHistory.State.UNCONFIRMED,kept);
+  }
+
+  /** The warnings of a revision, read with the official lists that its own verification compared. */
+  private ObjectNode personal(Head h) { return personal(h.id(),h.warnings(),h.model()); }
+
+  private ObjectNode personal(UUID practice,ObjectNode warnings,ObjectNode model) {
+    return warnings==null || model==null || !RowCsvAccess.names(warnings) ? warnings
+        : RowCsvAccess.unrecognized(warnings,CodelistReview.summaries(db,practice,model));
   }
 
   private Head reviewOwner(PrincipalContext actor,UUID id) {
@@ -2264,11 +2286,14 @@ public class RowCsvPractice {
     if (meaning && (int)row.get("version")>h.version()) return null;
     if ("SAVED".equals(row.get("outcome"))) {
       var draft=(RowCsvMeanings.Command)cmd;
-      var original=db.sql("select meaning_basis,meaning_offers,personal_warnings from ouf_onboarding.csv_revision where practice_id=:p and revision=:r")
+      var original=db.sql("""
+          select r.meaning_basis,r.meaning_offers,r.personal_warnings,c.model from ouf_onboarding.csv_revision r
+            join ouf_onboarding.csv_receipt c using(practice_id,revision) where r.practice_id=:p and r.revision=:r
+          """)
           .param("p",h.id()).param("r",row.get("revision")).query().singleRow();
       return CsvMeaningHistory.saved((Integer)row.get("version"),document((String)original.get("meaning_basis")),
           document((String)original.get("meaning_offers")),
-          draft.columns(),document((String)original.get("personal_warnings")));
+          draft.columns(),personal(h.id(),document((String)original.get("personal_warnings")),document((String)original.get("model"))));
     }
     if (!Objects.equals(row.get("revision"),h.revision())
         && !(meaning && h.meaning()!=null && (int)row.get("revision")>=h.meaning().origin())) throw stale();
@@ -2337,7 +2362,7 @@ public class RowCsvPractice {
     if (cmd.complete() && challenge.equals(before.challenge()) && before.phase()==Phase.IN_REVIEW
         && before.version()==cmd.expectedVersion()) {
       RowCsvAccess.current(cmd,before.version(),configuration(before));
-      var composed=RowCsvMeanings.compose(plan.basis(),plan.offers(),cmd.columns(),before.warnings());
+      var composed=RowCsvMeanings.compose(plan.basis(),plan.offers(),cmd.columns(),personal(before));
       if (!composed.equals(plan.basis())) {
         next=composed.deepCopy();
         next.set("source",before.source());
@@ -2375,7 +2400,7 @@ public class RowCsvPractice {
       if (outcome==CsvMeaningHistory.Outcome.VERIFYING) return queueSelection(h,false);
       advance(h,Phase.IN_REVIEW);
       if (outcome==CsvMeaningHistory.Outcome.SAVED)
-        return CsvMeaningHistory.saved(h.version()+1,plan.basis(),plan.offers(),cmd.columns(),h.warnings());
+        return CsvMeaningHistory.saved(h.version()+1,plan.basis(),plan.offers(),cmd.columns(),personal(h));
       return accessResponse(head(h.tenant(),id,false));
     });
   }
@@ -2403,7 +2428,7 @@ public class RowCsvPractice {
     var checked=before.basis()==null?null:before.basis().deepCopy();
     if (release!=null && CodelistPractice.present(checked)) {
       RowCsvAccess.current(cmd,before.version(),configuration(before));
-      var revised=RowCsvAccess.revise(checked,cmd,before.warnings());
+      var revised=RowCsvAccess.revise(checked,cmd,personal(before));
       if (!revised.equals(checked)) {
         CodelistPractice.reset(revised,saved);
         var frozen=RowCsv.snapshot(revised,storage.getObject().get(before.staging()));
@@ -2416,7 +2441,7 @@ public class RowCsvPractice {
       }
     }
     return selection(actor,challenge,before,cmd,digest,h->{
-      var next=RowCsvAccess.revise(h.basis(),cmd,h.warnings());
+      var next=RowCsvAccess.revise(h.basis(),cmd,personal(h));
       int revision=next.required("revision").intValue();
       boolean changed=revision!=h.revision();
       if (changed && CodelistPractice.present(next)) {
@@ -2468,14 +2493,13 @@ public class RowCsvPractice {
     if (actor.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
     var h=head(actor.tenantId(),id,false);
     h.owner(actor);
-    if (h.meaning()==null && !challenge.equals(h.challenge())) throw staleCard();
     authorize(actor,RowModelService.REVIEW,h.sourceId(),"COMMAND");
     if (!challenge.equals(h.challenge())) {
-      if (h.meaning()!=null && challenge(h.tenant(),challenge).filter(id::equals).isPresent()) {
-        mandate(h,h.batch());
-        throw replaced(replaceExpired(h));
-      }
-      throw staleCard();
+      if (challenge(h.tenant(),challenge).filter(id::equals).isEmpty()) throw staleCard();
+      if (h.phase().decided() && !"INVALIDATED".equals(h.challengeStatus())) throw replaced(h);
+      if (h.phase().decided() || h.meaning()==null) throw closed(h,challenge);
+      mandate(h,h.batch());
+      throw replaced(replaceExpired(h));
     }
     return h;
   }
@@ -2483,7 +2507,8 @@ public class RowCsvPractice {
   Map<String,Object> card(PrincipalContext actor,UUID challenge,UUID id) {
     var h=reviewing(actor,challenge,id);
     if (renewable(h)) throw replaced(replaceExpired(h));
-    if (h.phase()==Phase.STALE || "INVALIDATED".equals(h.challengeStatus())) throw staleCard(h);
+    if (h.phase()==Phase.STALE || "INVALIDATED".equals(h.challengeStatus()))
+      throw h.meaning()==null || h.refusal()==null ? closed(h,challenge) : staleCard(h);
     long epoch=catalogEpoch(h.tenant(),false);
     if (h.phase()==Phase.IN_REVIEW) {
       mandate(h,h.batch());
@@ -2516,7 +2541,7 @@ public class RowCsvPractice {
       if (h.meaning()!=null) {
         var selection=snapshot(h);
         card.put("meaningReview",RowCsvMeanings.review(h.basis(),h.meaning().offers(),selection.choices(),
-            selection.settled(),h.warnings(),meanings.marks(h.id(),h.revision()),h.meaning().basis(),codelists));
+            selection.settled(),personal(h),meanings.marks(h.id(),h.revision()),h.meaning().basis(),codelists));
         card.put("vocabularyRevisions",h.meaning().vocabularies());
       }
       if (h.warnings()!=null) {
@@ -2526,12 +2551,14 @@ public class RowCsvPractice {
           if (!choices.isEmpty()) card.put("linksChoice",choices);
         }
         if (localKeyEnabled() && h.eligible()) card.put("localKeyEnabled",true);
-        card.put("personalWarnings",h.warnings());
+        card.put("personalWarnings",personal(h));
       }
       card.put("configuration",h.terms());
       var progress=progress(h);
       card.put("onboardingState",progress.get("state"));
       card.put("progress",progress);
+      if (h.phase().decided()) decidedAt(challenge).ifPresent(at->card.put("decision",Map.of("outcome",h.phase().name(),"at",at)));
+      if (publishedData && visible(h)!=null) card.put("publishedDataUrl",publishedDataUrl(h));
       card.put("rowModel",h.model());
       if (h.proofs()!=null) card.put("readerProofs",h.proofs().transport());
       var fileName=Objects.toString(files.asset(h.asset()).get("display_name"),"File CSV");
@@ -2565,9 +2592,29 @@ public class RowCsvPractice {
         "THS_REVIEW_STALE_CARD","THS_REVIEW_STALE_CARD",Map.of("state","VERIFYING"));
   }
 
+  private Optional<String> decidedAt(UUID challenge) {
+    return db.sql("select decided_at from ouf_onboarding.approval_decision where challenge_id=:c")
+        .param("c",challenge).query((r,i)->r.getTimestamp(1).toInstant().toString()).optional();
+  }
+
+  // What happened to a card that has no successor to open: a newer revision, or a proposal to be corrected.
+  private DomainFailure closed(Head h,UUID challenge) {
+    var closed=new LinkedHashMap<String,Object>();
+    closed.put("reason",h.phase()==Phase.STALE || h.phase().decided()?"STALE":"REPLACED");
+    db.sql("""
+        select t.recorded_at from ouf_onboarding.approval_challenge q
+          join ouf_onboarding.csv_transition t on t.practice_id=q.onboarding_version_id and t.version>q.config_revision
+          where q.challenge_id=:c order by t.version limit 1
+        """).param("c",challenge).query((r,i)->r.getTimestamp(1).toInstant().toString()).optional()
+        .ifPresent(at->closed.put("at",at));
+    return new DomainFailure(org.springframework.http.HttpStatus.PRECONDITION_FAILED,
+        "THS_REVIEW_STALE_CARD","THS_REVIEW_STALE_CARD",Map.of("closed",closed));
+  }
+
+  // A decided practice has no other card to approve: any earlier link leads to the outcome.
   private static DomainFailure replaced(Head h) {
     if (h.phase()==Phase.VERIFYING) return refreshing();
-    if (h.phase()!=Phase.IN_REVIEW || !"CREATED".equals(h.challengeStatus())) return staleCard(h);
+    if (!h.phase().decided() && (h.phase()!=Phase.IN_REVIEW || !"CREATED".equals(h.challengeStatus()))) return staleCard(h);
     return new DomainFailure(org.springframework.http.HttpStatus.PRECONDITION_FAILED,
         "THS_REVIEW_STALE_CARD","THS_REVIEW_STALE_CARD",Map.of("replacementChallengeId",h.challenge()));
   }

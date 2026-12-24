@@ -146,7 +146,7 @@ test('CSV access uses header order, separate personal review and one final decis
   model.plan.leaves.reverse();
   const card={rowModel:model,reviewSnapshot:{file:{}},verifiedTerms:{},columnAccess:true,
     challenge_id:'first',configuration_hash:'hash',lockVersion:4,onboardingState:'IN_REVIEW',
-    personalWarnings:{titolo:'Possibile nome e cognome.'}};
+    personalWarnings:{titolo:'Possibile nome e cognome. Valori diversi con questa forma: 12 su 40.'}};
   const nodes=[], edits=[];
   const element=(tag,t)=>{const n={tag,textContent:t,setAttribute(k,v){this[k]=v;}};nodes.push(n);return n;};
   const context={card,element,detail(){},canApprove:()=>true,queueAccess:(card,rows)=>edits.push(rows)};
@@ -164,7 +164,7 @@ test('CSV access uses header order, separate personal review and one final decis
   const rows=edits.at(-1);
   assert.deepEqual(Array.from(rows.filter(r=>r.box.checked),r=>r.ordinal),[1]);
   assert.ok(nodes.some(n=>String(n.textContent).includes(model.plan.roots.dataset)));
-  assert.ok(nodes.some(n=>String(n.textContent).includes('Possibile nome e cognome.')));
+  assert.ok(nodes.some(n=>String(n.textContent).includes('Possibile nome e cognome. Valori diversi con questa forma: 12 su 40.')));
   checked.checked=false; checked.onchange();
   assert.ok(!open.checked && open.disabled);
 });
@@ -1458,6 +1458,55 @@ test('CSV challenge expires while open and a replaced challenge cannot be confir
   await changed.fields.refresh.onclick();
   assert.equal(changed.fields.approve.disabled,true);
   assert.match(changed.fields.status.textContent,/scheda.*superata.*chat/i);
+});
+
+// The person who reopens a closed card reads what happened to it.
+const decidedAt='2026-12-24T03:24:00Z';
+const when=new Date(decidedAt).toLocaleString('it-IT',{dateStyle:'long',timeStyle:'short'});
+for (const [reason,text] of [['REPLACED','è stata sostituita da una revisione più recente'],['STALE','non è più valida']])
+  test('a card that is '+reason+' says what happened and when',async()=>{
+    const ui=await page(()=>response(412,{code:'THS_REVIEW_STALE_CARD',closed:{reason,at:decidedAt}}));
+    assert.ok(ui.fields.status.textContent.includes(text+' ('+when+')'),ui.fields.status.textContent);
+    assert.match(ui.fields.status.textContent,/Torna alla chat/);
+    assert.equal(ui.timers.size,0);
+    let first=true;
+    const open=await page(()=>first?(first=false,response(200,reviewData())):response(412,{code:'THS_REVIEW_STALE_CARD',closed:{reason,at:decidedAt}}));
+    await open.fields.refresh.onclick();
+    assert.ok(open.fields.status.textContent.includes(text+' ('+when+')'));
+    assert.ok(open.fields.approve.disabled);
+  });
+for (const [outcomeName,state,text] of [['APPROVED','VISIBLE','Hai approvato questa proposta'],
+  ['REJECTED','REJECTED','Hai rifiutato questa proposta'],['CHANGES_REQUESTED','CHANGES_REQUESTED','Hai chiesto modifiche a questa proposta']]) {
+  for (const [kind,make] of [['columns',meaningData],['table',reviewData]]) {
+    test('an old link to the '+kind+' card leads to the decision '+outcomeName+' with its date',async()=>{
+      const data=progressCard(make(kind==='columns'?2:nextId,nextId),state,'Motivo.');
+      data.card.challenge_id=nextId;
+      data.card.decision={outcome:outcomeName,at:decidedAt};
+      if (state==='VISIBLE') data.card.publishedDataUrl='https://example.invalid/trusted-human/published-data/?practice='+firstId;
+      const ui=await page(path=>path==='api/'+firstId?
+        response(412,{code:'THS_REVIEW_STALE_CARD',replacementChallengeId:nextId}):response(200,data));
+      assert.ok(shown(ui).includes(text+' ('+when+').'),shown(ui));
+      const links=ui.nodes.filter(n=>n.tag==='a' && inside(n,outcome(ui)) && !n.hidden);
+      assert.deepEqual(links.map(n=>[n.textContent,n.href]),state==='VISIBLE'?[['Apri i dati pubblicati',data.card.publishedDataUrl]]:[]);
+      assert.doesNotMatch(ui.fields.status.textContent,/superata/);
+      assert.ok(ui.fields.approve.disabled);
+      assert.equal(posts(ui).length,0);
+    });
+  }
+}
+test('the link to the published data appears when the loading ends',async()=>{
+  let reads=0;
+  const ui=await page(()=>{
+    const data=progressCard(meaningData(),reads++?'VISIBLE':'AUTHORIZED','Righe.',reads>1?0:15);
+    data.card.decision={outcome:'APPROVED',at:decidedAt};
+    if (reads>1) data.card.publishedDataUrl='https://example.invalid/trusted-human/published-data/?practice='+firstId;
+    return response(200,data);
+  });
+  const link=()=>ui.nodes.find(n=>n.tag==='a' && inside(n,outcome(ui)));
+  assert.equal(link().hidden,true);
+  await ui.tick();
+  assert.equal(link().hidden,false);
+  assert.match(link().href,/published-data/);
 });
 
 test('CSV expiry follows the replacement card after access choices change',async()=>{

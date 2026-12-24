@@ -93,7 +93,7 @@ paths:
       description: Receives a HUMAN file through the governed Gateway. Only installation-enabled formats are accepted.
       parameters:
         - {name: X-Content-SHA256, in: header, required: false, schema: {type: string}}
-        - {name: X-OUF-File-Name, in: header, required: false, schema: {type: string}}
+        - {name: X-File-Name, in: header, required: false, schema: {type: string}}
       requestBody:
         required: true
         content:

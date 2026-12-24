@@ -6,10 +6,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.*;
 import com.sun.net.httpserver.HttpServer;
+import it.comune.trieste.ouf.authorization.*;
+import it.comune.trieste.ouf.onboarding.application.ManagedFileService;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.time.Instant;
+import java.util.*;
 import java.util.concurrent.atomic.*;
 import org.junit.jupiter.api.*;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -26,6 +29,7 @@ import org.springframework.web.server.ResponseStatusException;
 class CodelistDoubtsThsApiTest {
   private static final String LIST="00000000-0000-4000-8000-000000000001",KEY="00000000-0000-4000-8000-000000000002";
   private static final Path CONTRACT=Path.of("contracts/ouf.codelist-doubts.v1");
+  private static final TrustedPrincipal PERSON=TestAuthorization.principal("persona","HUMAN",Set.of());
   private static final String COMMAND="""
       {"contract":"ouf.codelist-doubts.v1","listId":"%s","page":1,"commandKey":"%s","choices":[
        {"doubtId":"00000000-0000-4000-8000-000000000011","iri":"https://example.invalid/voce/2"},
@@ -37,6 +41,7 @@ class CodelistDoubtsThsApiTest {
   private final ObjectMapper json=new ObjectMapper();
   private final AtomicReference<String> reply=new AtomicReference<>(),sent=new AtomicReference<>(),auth=new AtomicReference<>();
   private final AtomicInteger status=new AtomicInteger(200);
+  private final ManagedFileService files=mock(ManagedFileService.class);
   private HttpServer gateway;
   private CodelistDoubtsThsApi api;
   private ObjectNode sample;
@@ -64,7 +69,7 @@ class CodelistDoubtsThsApiTest {
     var clients=mock(OAuth2AuthorizedClientService.class);
     when(clients.loadAuthorizedClient("ouf-ths","persona")).thenReturn(new OAuth2AuthorizedClient(registration,"persona",
         new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER,"human",Instant.now(),Instant.now().plusSeconds(60))));
-    api=new CodelistDoubtsThsApi(clients,json,"http://127.0.0.1:"+gateway.getAddress().getPort());
+    api=new CodelistDoubtsThsApi(clients,json,files,"http://127.0.0.1:"+gateway.getAddress().getPort());
   }
   @AfterEach void stop() {
     gateway.stop(0);
@@ -74,6 +79,7 @@ class CodelistDoubtsThsApiTest {
   private MockHttpServletRequest request(String... parameters) {
     var request=new MockHttpServletRequest("GET","/trusted-human/codelist-doubts/api/page");
     request.setAttribute("ouf.permissionThsSession",true);
+    request.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL,PERSON);
     request.setAttribute(CsrfToken.class.getName(),new DefaultCsrfToken("X-CSRF-TOKEN","_csrf","csrf"));
     for (int i=0;i<parameters.length;i+=2) request.addParameter(parameters[i],parameters[i+1]);
     return request;
@@ -106,6 +112,18 @@ class CodelistDoubtsThsApiTest {
     assertThat(json.readTree(sent.get())).isEqualTo(json.readTree("{\"contract\":\"ouf.codelist-doubts.v1\"}"));
     assertThat(out.path("page")).isEqualTo(sample);
     assertThat(out.path("csrfHeader").asText()+out.path("csrfToken").asText()).isEqualTo("X-CSRF-TOKENcsrf");
+  }
+
+  // Only the sources UDP has just shown to this person, in the person's own tenant.
+  @Test void theFileNameAccompaniesTheSourcesAlreadyVisible() throws Exception {
+    when(files.fileNames("tenant-a",Set.of("Fonte di esempio"))).thenReturn(Map.of("Fonte di esempio","Mercati 2026.csv"));
+    var out=body(api.page(request()));
+    assertThat(out.path("page")).isEqualTo(sample);
+    assertThat(out.path("files")).isEqualTo(json.createObjectNode().put("Fonte di esempio","Mercati 2026.csv"));
+    status.set(403);
+    clearInvocations(files);
+    api.page(request());
+    verifyNoInteractions(files);
   }
 
   @Test void pagesAreExactSlicesOfTheFrozenList() throws Exception {
@@ -193,7 +211,8 @@ class CodelistDoubtsThsApiTest {
         .addFilters(new CsrfFilter(new HttpSessionCsrfTokenRepository())).build();
     var session=new org.springframework.mock.web.MockHttpSession();
     String path="/trusted-human/codelist-doubts/api/";
-    var read=json.readTree(mvc.perform(get(path+"page").session(session).requestAttr("ouf.permissionThsSession",true))
+    var read=json.readTree(mvc.perform(get(path+"page").session(session).requestAttr("ouf.permissionThsSession",true)
+        .requestAttr(ServletAuthorization.TRUSTED_PRINCIPAL,PERSON))
         .andReturn().getResponse().getContentAsByteArray());
     assertThat(read.path("page")).isEqualTo(sample);
     reply.set(SAVED);

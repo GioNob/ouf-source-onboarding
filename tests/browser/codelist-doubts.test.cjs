@@ -51,6 +51,16 @@ test('mostra il dubbio come testo, senza alcuna scelta già fatta', async () => 
   assert.match(nodes.later.textContent, /4 .*elenco successivo/);
   assert.deepEqual(history, ['?list=' + list + '&page=1']);
 });
+test('mostra il nome del file e tiene il codice della fonte come dettaglio', async () => {
+  const other = {...item, doubtId: id(2), source: 'csv-senza-nome'};
+  const {nodes} = open('', {...page({items: [item, other]}), files: {Fonte: 'Mercati <b>2026</b>.csv'}});
+  await ready();
+  const [named, unnamed] = nodes.items.children;
+  assert.match(text(named), /Colonna categoria · File «Mercati <b>2026<\/b>\.csv» · 1\.240 righe/);
+  assert.equal(named.children.find(n => n.tag === 'small').textContent, 'Codice della fonte: Fonte');
+  assert.match(text(unnamed), /Colonna categoria · Fonte csv-senza-nome · 1\.240 righe/);
+  assert.ok(!unnamed.children.some(n => n.tag === 'small'));
+});
 test('approva solo le scelte fatte e va alla pagina seguente dello stesso elenco', async () => {
   const {nodes, calls, selects} = open('', page(), {saved: 2, closedBefore: 0}, page({page: 2}));
   await ready();
