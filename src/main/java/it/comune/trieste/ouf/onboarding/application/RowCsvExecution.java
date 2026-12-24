@@ -613,10 +613,15 @@ final class RowCsvExecution {
   }
 
   private void verifyPreflight(ObjectNode candidate,ObjectNode facts) {
+    verified(RowCsvFrozen.View.of(candidate),facts);
+  }
+
+  private static void verified(RowCsvFrozen.View frozen,ObjectNode facts) {
+    var candidate=frozen.document();
     var mapping=candidate.required("mapping");
     CodelistProfiles.checkCandidate(candidate,false);
     profileFields(facts,P_FIELDS,CodelistProfiles.profile(mapping));
-    require(hash(candidate).equals(text(facts,"candidateHash")) && hash(candidate.required("evidence")).equals(text(facts,"evidenceHash"))
+    require(frozen.hash().equals(text(facts,"candidateHash")) && frozen.evidenceHash().equals(text(facts,"evidenceHash"))
         && mapping.required("scope").equals(facts.get("scope")) && mapping.required("bundleHash").equals(facts.get("bundleHash"))
         && mapping.required("generation").equals(facts.get("generation")),"CSV_DRIFT");
   }
@@ -1095,10 +1100,10 @@ final class RowCsvExecution {
 
   private Optional<Map<String,Object>> find(String source,String digest) {
     return db.sql("""
-        select x.*,d.consent_until from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
+        select %s,d.consent_until from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
         join ouf_onboarding.approval_decision d on d.challenge_id=x.challenge_id and d.decision='APPROVE'
         where p.tenant_id=:t and p.source_id=:s and x.scope_hash=:h
-        """).param("t",tenant).param("s",source).param("h",digest).query().listOfRows().stream().findFirst();
+        """.formatted(RowCsvFrozen.COLUMNS)).param("t",tenant).param("s",source).param("h",digest).query().listOfRows().stream().findFirst();
   }
 
   boolean owns(String source,String digest) {
@@ -1207,11 +1212,13 @@ final class RowCsvExecution {
   }
 
   private ObjectNode observeAll(String source,Map<String,Object> row,ObjectNode request,List<String> roles,Work renewal) {
-    ObjectNode p=doc(row,"facts"),check=candidate(row);
-    verifyPreflight(check,p);
+    ObjectNode p=doc(row,"facts");
+    var approved=RowCsvFrozen.view(db,readings,row);
+    verified(approved,p);
+    var check=approved.document();
     String ref=text(p.get("scope"),"bundleRef");
     require(tenant.equals(p.at("/scope/tenant").asText()) && source.equals(p.at("/scope/sourceId").asText())
-        && p.get("scope").equals(request.at("/lot/scope")) && hash(check).equals(text(p,"candidateHash")),"CSV_BINDING");
+        && p.get("scope").equals(request.at("/lot/scope")),"CSV_BINDING");
     if(!transport.csvProfile(tenant,source).accepts(row.get("routes_binding"))) throw new SecurityException();
     if(row.get("incident")!=null || !instant(p,"expiresAt").isAfter(Instant.now())
         || renewal==null && row.get("pair")!=null && !validity(row).isAfter(Instant.now()))
@@ -1245,12 +1252,12 @@ final class RowCsvExecution {
       if(!instant(p,"expiresAt").isAfter(Instant.now())) throw new SecurityException();
       if(!transport.csvProfile(tenant,source).accepts(row.get("routes_binding"))) throw new SecurityException();
       var stored=db.sql("""
-          select x.*,o.artifact from ouf_onboarding.csv_execution x
+          select %s,o.artifact from ouf_onboarding.csv_execution x
           left join ouf_onboarding.row_lot_outcome o on o.receipt_id=x.receipt_id
           where x.practice_id=:p and x.incident is null
             and not exists(select from ouf_onboarding.row_lot_conflict where lot_key=o.lot_key)
           for update of x
-          """).param("p",row.get("practice_id")).query().listOfRows();
+          """.formatted(RowCsvFrozen.COLUMNS)).param("p",row.get("practice_id")).query().listOfRows();
       if(stored.size()!=1) throw new SecurityException();
       var current=stored.getFirst();
       admission(current);
@@ -1260,7 +1267,7 @@ final class RowCsvExecution {
       if(!Objects.equals(current.get("routes_binding"),row.get("routes_binding"))
           || !Objects.equals(current.get("facts"),row.get("facts"))
           || !Objects.equals(current.get("proofs"),row.get("proofs"))
-          || !Objects.equals(current.get("candidate"),row.get("candidate"))) throw new SecurityException();
+          || !Objects.equals(RowCsvFrozen.digest(current),RowCsvFrozen.digest(row))) throw new SecurityException();
       if(current.get("pair")!=null && !canonical(request).equals(current.get("request_body")))
         throw new DomainFailure(HttpStatus.CONFLICT,"CSV_CONFLICT","È già stato richiesto un altro caricamento.");
       requireActive(source);
@@ -1306,11 +1313,11 @@ final class RowCsvExecution {
       var facts=p.deepCopy().put("expiresAt",until.toString());
       var events=RowPeriodicControl.events(facts,check.required("mapping"),reader,
           new RowPeriodicControl.History(0L,false,o,a),Instant.now());
-      var result=renewal==null && current.get("technical")==null?RowCsvGrant.pair(p,request,check,proofs,events,until,Instant.now())
+      var result=renewal==null && current.get("technical")==null?RowCsvGrant.pair(p,request,approved,proofs,events,until,Instant.now())
           :doc(current,"pair");
       if(current.get("pair")!=null) {
         if(!canonical(result).equals(current.get("pair"))) throw new SecurityException();
-        RowCsvGrant.verifyOriginal(result,p,request,check,events);
+        RowCsvGrant.verifyOriginal(result,p,request,approved,events);
         if(renewal==null) {
           var technical=doc(current,"technical");
           if(!canonical(events).equals(canonical(technical==null?result.at("/grant/events"):technical.required("events")))
@@ -1417,10 +1424,9 @@ final class RowCsvExecution {
     practice.approved(tenant,(UUID)state.get("practice_id"),lot.at("/scope/sourceId").asText(),true);
     if(state.get("reissue")!=null || !validity(state).isAfter(Instant.now())) throw pending();
     if(pair==null || !lot.equals(pair.at("/command/lot"))) throw new SecurityException();
-    var asset=candidate(state).required("asset");
     boolean complete="COMPLETE".equals(text(event,"status"));
     long count=counter(event,"rows",0);
-    int expected=asset.get("rowGroups").size();
+    int expected=RowCsvFrozen.view(db,readings,state).rows();
     if(count>expected || complete && count!=expected) throw rejectOutcome(lot,"OUTCOME_ROWS");
     return (UUID)state.get("practice_id");
   }

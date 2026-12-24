@@ -74,7 +74,7 @@ class CsvConfirmationTest {
     when(db.sql(contains("for share")).param("s",source).query(String.class).optional()).thenReturn(Optional.of(source));
     when(db.sql(contains("select v.onboarding_version_id from")).param("t",tenant).param("s",source)
         .query(UUID.class).optional()).thenReturn(Optional.of((UUID)row.get("practice_id")));
-    when(db.sql(contains("select x.*")).param("s",source).param("t",tenant).param("b",binding)
+    when(db.sql(contains("o.outcome_hash")).param("s",source).param("t",tenant).param("b",binding)
         .param(eq("published"),anyBoolean()).param(eq("key"),any(Object.class)).query().listOfRows()).thenReturn(List.of(row));
     when(db.sql(contains("row_live_decision")).param("ref",facts.at("/scope/bundleRef").asText())
         .param(eq("until"),any(java.sql.Timestamp.class)).param("i","i").param("u","u").query(UUID.class).list()).thenReturn(live);

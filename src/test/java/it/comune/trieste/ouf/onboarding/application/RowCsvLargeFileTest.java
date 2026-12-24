@@ -55,6 +55,22 @@ class RowCsvLargeFileTest extends RowCsvPracticeFixture {
         THREADS.getCurrentThreadAllocatedBytes()-bytes>>20,heap()));
   }
 
+  /** Asked many times during a lot, so its cost must not follow the size of the file. */
+  private void light(String name,RowCsvOneReadingTest.Step step) throws Exception {
+    long bytes=THREADS.getCurrentThreadAllocatedBytes(),start=System.nanoTime();
+    step.run();
+    long used=THREADS.getCurrentThreadAllocatedBytes()-bytes;
+    report.add("%s: %d ms, %d kB allocati".formatted(name,(System.nanoTime()-start)/1_000_000,used>>10));
+    assertThat(used).as(name).isLessThan(6<<20);
+  }
+
+  @Test void everyColumnOfTheExecutionIsReadExceptTheCandidate() {
+    var read=Arrays.stream(RowCsvFrozen.COLUMNS.split("[,\\s]+")).filter(name->name.matches("x\\.[a-z_]+"))
+        .map(name->name.substring(2)).toList();
+    assertThat(db.sql("select column_name from information_schema.columns where table_schema='ouf_onboarding' "
+        +"and table_name='csv_execution' and column_name<>'candidate'").query(String.class).list()).containsExactlyInAnyOrderElementsOf(read);
+  }
+
   @AfterEach void restore() {
     ReflectionTestUtils.setField(csv,"execution",configured);
     db.sql("delete from ouf_authorization.active_policy_bundle where bundle_id='csv-test'").update();
@@ -248,7 +264,16 @@ class RowCsvLargeFileTest extends RowCsvPracticeFixture {
       java.util.function.Function<String,ObjectNode> resolve=operation->tx.execute(status->owner.run(
           service("worker-u",CsvExecutionAccess.RUN),JSON.createObjectNode().put("sourceId",p.id)
               .put("ingestionRunId",lot.get("ingestionRunId").asText()).put("operation",operation)));
+      ReflectionTestUtils.setField(owner,"readings",ReflectionTestUtils.getField(csv,"readings"));
       step("conferma del permesso",()->resolve.apply("RAW"));
+      light("conferma ripetuta",()->resolve.apply("RAW"));
+      light("permesso ripetuto",()->p.execution().issue(service("worker-i","ouf.onboarding.lot-grant.request"),p.id,request));
+      var reader=service("worker-i","ouf.onboarding.ingestion-decision.read");
+      String scope=hash(lot.get("scope")).substring(7);
+      light("decisione",()->{
+        assertThat(tx.<String>execute(status->owner.decision(reader,"ONBOARDING",scope))).isEqualTo(p.id);
+        assertThat(p.execution().answer(reader,p.id,scope,"ONBOARDING")).isPresent();
+      });
       assertThat(tx.<String>execute(status->owner.file(service("worker-i",RowCsvGrant.CONTENT),p.ref)))
           .isEqualTo(p.source.at("/observed/fileHash").asText());
       var exchange=new RowExchange(db,grants,new RuntimePublicationEnvelope(JSON,p.tenant,2097152),"worker-i","worker-u");

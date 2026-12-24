@@ -22,6 +22,7 @@ public class CsvExecutionAccess {
   private final AuthorizationPolicyRegistry policies;
   private final Optional<RowControlGateway> channel;
   private final String reader,udp;
+  @org.springframework.beans.factory.annotation.Autowired private RowCsvReadings readings=RowCsvReadings.none();
 
   CsvExecutionAccess(JdbcClient db,AuthorizationPolicyRegistry policies,Optional<RowControlGateway> channel,
       @Value("${ouf.onboarding.row-model.ingestion-client:}") String reader,
@@ -54,7 +55,7 @@ public class CsvExecutionAccess {
     Selector(String column) { this.column=column; }
   }
 
-  private record Evidence(String source,UUID publication,String phase,ObjectNode facts,ObjectNode candidate,
+  private record Evidence(String source,UUID publication,String phase,ObjectNode facts,RowCsvFrozen.Key text,ObjectNode candidate,
                           ObjectNode pair,String staging,ObjectNode outcome,Instant until,Instant consent,
                           JsonNode proofs,Object generation,boolean refreshing) {}
 
@@ -88,7 +89,7 @@ public class CsvExecutionAccess {
         """+(writing?"for update of v":"for share of v"))
         .param("t",tenant).param("s",source).query(UUID.class).optional().orElseThrow(SecurityException::new);
     var rows=db.sql("""
-        select x.*,o.artifact,o.outcome_hash,p.staging_ref,p.profile_id,a.content_hash,c.configuration_hash,d.decision_id,d.consent_until,
+        select %s,o.artifact,o.outcome_hash,p.staging_ref,p.profile_id,a.content_hash,c.configuration_hash,d.decision_id,d.consent_until,
                pub.bundle::text live_bundle,
                (x.reissue is not null or x.proof_generation=0 and x.started_at+interval '24 hours'<=clock_timestamp()
                  or (x.facts::jsonb->>'expiresAt')::timestamptz<=clock_timestamp()
@@ -131,13 +132,14 @@ public class CsvExecutionAccess {
           and not exists(select from ouf_onboarding.row_lot_conflict k join ouf_onboarding.row_lot_outcome o using(lot_key)
                          where o.receipt_id=x.receipt_id)
           and
-        """+selector.column+"=:key "+(writing
+        """.formatted(RowCsvFrozen.COLUMNS)+selector.column+"=:key "+(writing
              ? "for update of x for share of c,a,d" : "for share of x,c,a,d"))
         .param("s",source).param("t",tenant).param("b",binding)
         .param("published",published).param("key",key).query().listOfRows();
     allow(rows.size()==1);
     var row=rows.getFirst();
-    var check=parseFile((String)row.get("candidate"));
+    var frozen=RowCsvFrozen.view(db,readings,row);
+    var check=frozen.document();
     var facts=document(row,"facts");
     var staging=(String)row.get("staging_ref");
     allow(source.equals(facts.at("/scope/sourceId").textValue()) && tenant.equals(facts.at("/scope/tenant").textValue())
@@ -148,14 +150,14 @@ public class CsvExecutionAccess {
         && row.get("content_hash").equals(check.at("/asset/fileHash").textValue())
         && row.get("profile_id").toString().equals(check.at("/asset/unitProfileRef/profileId").textValue())
         && (row.get("live_bundle")==null || document(row,"live_bundle").equals(check.get("publication"))));
-    verifyCandidate(check,facts,staging);
+    verifyCandidate(frozen,facts,staging);
     if(Boolean.TRUE.equals(row.get("refreshing")) &&
         !(CANDIDATE.equals(capability) && row.get("reissue")!=null && instant(facts,"expiresAt").isAfter(Instant.now())))
       throw RowCsvExecution.pending();
     ObjectNode pair=null;
     if(row.get("pair")!=null && row.get("reissue")==null) {
       pair=document(row,"pair");
-      verifyPair(row,check,facts,pair);
+      verifyPair(row,frozen,facts,pair);
     }
     String phase=(String)row.get("phase");
     ObjectNode outcome=null;
@@ -169,7 +171,8 @@ public class CsvExecutionAccess {
     var consent=(java.sql.Timestamp)row.get("consent_until");
     var until=pair==null?instant(facts,"expiresAt"):RowCsvExecution.validity(row);
     if(consent!=null && consent.toInstant().isBefore(until)) until=consent.toInstant();
-    return new Evidence(source,(UUID)row.get("publication_id"),phase,facts,check,pair,staging,outcome,until,
+    return new Evidence(source,(UUID)row.get("publication_id"),phase,facts,
+        new RowCsvFrozen.Key((UUID)row.get("practice_id"),RowCsvFrozen.digest(row)),check,pair,staging,outcome,until,
         consent==null?null:consent.toInstant(),row.get("proofs")==null?null:document(row,"proofs").required("items"),
         row.get("proof_generation"),row.get("reissue")!=null);
   }
@@ -184,15 +187,21 @@ public class CsvExecutionAccess {
   }
 
   static void verifyCandidate(ObjectNode check,ObjectNode facts,String ref) {
+    verifyCandidate(RowCsvFrozen.View.of(check),facts,ref);
+  }
+
+  private static void verifyCandidate(RowCsvFrozen.View frozen,ObjectNode facts,String ref) {
+    var check=frozen.document();
     allow("CSV".equals(check.at("/mapping/source/mode").textValue())
-        && hash(check).equals(text(facts,"candidateHash")) && hash(check.required("evidence")).equals(text(facts,"evidenceHash"))
+        && frozen.hash().equals(text(facts,"candidateHash")) && frozen.evidenceHash().equals(text(facts,"evidenceHash"))
         && facts.required("scope").equals(check.at("/mapping/scope"))
         && facts.required("bundleHash").equals(check.at("/mapping/bundleHash"))
         && ref.equals(check.at("/publication/extractionProfile/runtime/stagingRef").textValue())
         && check.at("/asset/fileHash").equals(check.at("/publication/extractionProfile/runtime/contentHash")));
   }
 
-  private void verifyPair(Map<String,Object> row,ObjectNode check,ObjectNode facts,ObjectNode pair) {
+  private void verifyPair(Map<String,Object> row,RowCsvFrozen.View frozen,ObjectNode facts,ObjectNode pair) {
+    var check=frozen.document();
     var grant=(ObjectNode)pair.required("grant");
     var until=RowCsvExecution.validity(row);
     var technical=row.get("technical")==null?null:document(row,"technical");
@@ -203,9 +212,9 @@ public class CsvExecutionAccess {
         && until.isAfter(Instant.now()));
     var request=document(row,"request_body");
     if(technical==null) {
-      allow(pair.equals(RowCsvGrant.pair(facts,request,check,proofs,(ObjectNode)currentEvents,until,Instant.now())));
+      allow(pair.equals(RowCsvGrant.pair(facts,request,frozen,proofs,(ObjectNode)currentEvents,until,Instant.now())));
     } else {
-      RowCsvGrant.verifyOriginal(pair,facts,request,check,currentEvents);
+      RowCsvGrant.verifyOriginal(pair,facts,request,frozen,currentEvents);
       RowGateway.verify(proofs,check.required("mapping"));
       allow(hash(grant).equals(text(technical,"grantHash")) && !until.isAfter(instant(facts,"expiresAt"))
           && grant.at("/attestationRefs/UDP").equals(proofs.at("/1/attestationRef"))
@@ -262,7 +271,7 @@ public class CsvExecutionAccess {
     if(first.denial!=null) return first.denial;
     var e=first.evidence;
     var checked=channel.orElseThrow(SecurityException::new).csvCall(actor.tenantId(),e.source,
-        "ONBOARDING","INGESTION_RUNTIME","CHECK",e.candidate,()->first.deadline>System.currentTimeMillis());
+        "ONBOARDING","INGESTION_RUNTIME","CHECK",RowCsvFrozen.whole(db,e.text),()->first.deadline>System.currentTimeMillis());
     // The answer takes longer for a larger file. What follows verifies everything again, so its time starts here.
     return transactions.execute(status->{
       var last=review(actor,body);

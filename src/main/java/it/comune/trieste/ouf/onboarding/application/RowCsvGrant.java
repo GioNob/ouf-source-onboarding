@@ -68,12 +68,18 @@ final class RowCsvGrant {
 
   static ObjectNode pair(ObjectNode p,ObjectNode request,ObjectNode check,JsonNode proofs,ObjectNode events,
                          Instant until,Instant now) {
+    return pair(p,request,RowCsvFrozen.View.of(check),proofs,events,until,now);
+  }
+
+  static ObjectNode pair(ObjectNode p,ObjectNode request,RowCsvFrozen.View candidate,JsonNode proofs,ObjectNode events,
+                         Instant until,Instant now) {
+    var check=candidate.document();
     CodelistProfiles.checkCandidate(check,false);
     profileFields(p,P_FIELDS,CodelistProfiles.profile(check.required("mapping")));
     var command=validate(request);
     var mapping=check.required("mapping");
     var asset=check.required("asset");
-    require(hash(check).equals(text(p,"candidateHash")) && hash(check.required("evidence")).equals(text(p,"evidenceHash"))
+    require(candidate.hash().equals(text(p,"candidateHash")) && candidate.evidenceHash().equals(text(p,"evidenceHash"))
         && request.get("publicationId").equals(events.at("/ONBOARDING/0/eventId"))
         && request.at("/lot/revision").equals(mapping.at("/model/revision"))
         && p.get("scope").equals(request.at("/lot/scope")) && p.get("bundleHash").equals(request.at("/lot/bundleHash"))
@@ -93,7 +99,7 @@ final class RowCsvGrant {
       refs.put(text(proof,"consumer"),text(proof,"attestationRef"));
     }
     uuid(text(refs,"UDP"));
-    require(("ingestion:"+hash(check).substring(7)).equals(text(refs,"INGESTION_RUNTIME")),"CSV_ATTESTATION");
+    require(("ingestion:"+candidate.hash().substring(7)).equals(text(refs,"INGESTION_RUNTIME")),"CSV_ATTESTATION");
     grant.putArray("capabilities").add(RowExchange.READ).add(RowExchange.EVIDENCE).add(CONTENT)
         .add("datalake.write").add("udp.candidate.write").add("ouf.udp.lot-outcome.write").add(RowExchange.WRITE);
     grant.put("sourceCapability",CONTENT).put("lakeCapability","datalake.write").putObject("listChanges");
@@ -108,9 +114,14 @@ final class RowCsvGrant {
   }
 
   static void verifyOriginal(ObjectNode pair,ObjectNode facts,ObjectNode request,ObjectNode check,JsonNode events) {
+    verifyOriginal(pair,facts,request,RowCsvFrozen.View.of(check),events);
+  }
+
+  static void verifyOriginal(ObjectNode pair,ObjectNode facts,ObjectNode request,RowCsvFrozen.View candidate,JsonNode events) {
+    var check=candidate.document();
     validatePair(pair);
     var grant=pair.required("grant");
-    require(validate(request).equals(pair.get("command")) && hash(check).equals(text(grant,"candidateHash"))
+    require(validate(request).equals(pair.get("command")) && candidate.hash().equals(text(grant,"candidateHash"))
         && check.at("/asset/fileHash").equals(grant.at("/fileProof/fileHash"))
         && check.at("/asset/unitProfileRef").equals(grant.at("/fileProof/unitProfileRef"))
         && check.at("/mapping/onboardingVersionId").equals(grant.at("/fileProof/onboardingVersionId")),"CSV_DRIFT");
