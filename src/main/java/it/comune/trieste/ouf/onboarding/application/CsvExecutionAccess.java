@@ -278,6 +278,7 @@ public class CsvExecutionAccess {
       if(!expected.equals(checked)) throw RowCsvExecution.pending();
       long end=last.deadline;
       if(end<=System.currentTimeMillis()) throw RowCsvExecution.pending();
+      if("INSTALL".equals(effect)) expectResult("INSTALLING","publication_id",e.publication);
       return JSON.createObjectNode().put("state","APPROVED").put("proofRef",UUID.randomUUID().toString())
           .put("validUntil",end).put("consentExpiresAt",e.consent==null?null:e.consent.toString())
           .<ObjectNode>set("request",body.deepCopy());
@@ -362,7 +363,7 @@ public class CsvExecutionAccess {
     var e=resolve(actor,RUN,Selector.RUN,uuid(text(body,"ingestionRunId")),true);
     allow(e.source.equals(text(body,"sourceId")) && e.pair!=null);
     RowCsvFlow.requireRun(e.phase,RowCsvFlow.Operation.valueOf(op),e.outcome);
-    if("PROMOTE".equals(op)) expectPromotion(uuid(text(body,"ingestionRunId")));
+    if("PROMOTE".equals(op)) expectResult("PROMOTING","ingestion_run_id",uuid(text(body,"ingestionRunId")));
     var grant=e.pair.get("grant");
     return body.deepCopy().put("contract","ouf.lot-run.v1").put("mode","CSV").put("state","ACTIVE")
         .put("grantHash",hash(grant)).put("publicationId",e.publication.toString())
@@ -370,14 +371,16 @@ public class CsvExecutionAccess {
         .put("validUntil",deadline(e));
   }
 
-  // UDP confirms the run while promoting: check its head shortly after, not at the next step of a long wait.
+  // UDP asks for the last time before an installation or a promotion: read its result shortly after, not at the next
+  // step of a long wait, and grow again from there.
   // The caller already shares this row, so a concurrent confirmation is skipped instead of deadlocking.
-  private void expectPromotion(UUID run) {
+  private void expectResult(String phase,String column,UUID key) {
     db.sql("""
-        update ouf_onboarding.csv_execution set failures=0,next_at=least(next_at,clock_timestamp()+interval '5 seconds')
+        update ouf_onboarding.csv_execution set failures=0,waiting_reason=null,waiting_since=null,
+          next_at=least(next_at,clock_timestamp()+interval '1 second')
         where practice_id in (select practice_id from ouf_onboarding.csv_execution
-          where ingestion_run_id=:run and phase='PROMOTING' and incident is null and fence is null for update skip locked)
-        """).param("run",run).update();
+          where %s=:key and phase=:phase and incident is null and fence is null for update skip locked)
+        """.formatted(column)).param("key",key).param("phase",phase).update();
   }
 
   @Transactional public String file(PrincipalContext actor,String ref) {

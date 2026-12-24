@@ -156,7 +156,7 @@ class CsvConfirmationTest {
     var promote=run.deepCopy().put("operation","PROMOTE");
     var wait=assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,()->restart().run(udp,promote));
     assertEquals(503,wait.status().value());
-    assertEquals(5L,wait.properties().get("retryAfter"));
+    assertEquals(1L,wait.properties().get("retryAfter"));
     outcome("PROMOTING",2);
     assertEquals(hash(grant),restart().run(udp,promote).get("grantHash").asText());
     row.put("outcome_hash",hash(run));

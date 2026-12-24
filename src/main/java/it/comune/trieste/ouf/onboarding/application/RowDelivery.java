@@ -62,11 +62,14 @@ final class RowDelivery {
   }
 
   static final class Transient extends RuntimeException {
-    final int retryAfter;
-    Transient(int seconds) { retryAfter=seconds; }
+    final int retryAfter,status;
+    /** Nobody answered, or the answer says nothing about when. */
+    Transient(int seconds) { this(seconds,0); }
+    Transient(int seconds,int status) { retryAfter=seconds; this.status=status; }
   }
 
-  record Claim(UUID event,String recipient,UUID fence,int attempt,boolean replay,boolean csv,ObjectNode body,String digest,String route) {}
+  record Claim(UUID event,String recipient,UUID fence,int attempt,boolean replay,boolean csv,ObjectNode body,String digest,String route,
+               java.time.Instant first) {}
 
   private static Claim claim(ResultSet r,int index) throws SQLException {
     var id=r.getObject("event_id",UUID.class);
@@ -79,7 +82,8 @@ final class RowDelivery {
           && r.getString("bundle_ref").equals(body.path("bundleRef").textValue()),"ROW_DRIFT");
     } else body=control(r);
     return new Claim(id,r.getString("recipient"),r.getObject("fence",UUID.class),
-        r.getInt("attempts"),r.getInt("attempts")>1 || r.getLong("session_no")>0,r.getBoolean("csv"),body,r.getString("body_hash"),r.getString("route_hash"));
+        r.getInt("attempts"),r.getInt("attempts")>1 || r.getLong("session_no")>0,r.getBoolean("csv"),body,r.getString("body_hash"),r.getString("route_hash"),
+        r.getTimestamp("first_at").toInstant());
   }
 
   private static long sequence(ResultSet r) throws SQLException {
@@ -300,6 +304,12 @@ final class RowDelivery {
         update {queue} set state='ACK',recovered=:recovered,fence=null,reason=null,
           ack_at=clock_timestamp(),duplicate=:dup,receipt_ref=:ref
         """).param("recovered",recovered).param("dup",ack.get("duplicate").booleanValue()).param("ref",ack.get("receiptRef").asText()).update();
+    // The practice that waits for this receipt goes on now, not at the end of its own wait.
+    if(lot && c.csv) db.sql("""
+        update ouf_onboarding.csv_execution set next_at=clock_timestamp(),failures=0,waiting_reason=null,waiting_since=null
+        where phase='INSTALLING' and incident is null and fence is null and publication_id=
+          (select publication_id from ouf_onboarding.row_mapping_bundle where bundle_ref=:r)
+        """).param("r",c.body.required("bundleRef").asText()).update();
   }
 
   private static boolean missing(ObjectNode reply,UUID id,String digest) {
@@ -336,7 +346,7 @@ final class RowDelivery {
   }
 
   private void pause(Claim c,RuntimeException failure) {
-    long seconds=RowRetry.seconds(c.attempt-1,failure);
+    long seconds=RowRetry.seconds(c.attempt-1,failure,java.time.Duration.between(c.first,java.time.Instant.now()));
     boolean invalid=RowRetry.definitive(failure);
     fenced(c,"""
         update {queue} d set fence=null,state=case when :invalid and not (%s) then 'BLOCKED' else 'PAUSED' end,

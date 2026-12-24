@@ -157,7 +157,7 @@ class CsvOwnerTest {
     var pending=assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,
         ()->RowCsvFlow.requireRun("EXECUTING",RowCsvFlow.Operation.PROMOTE,null));
     assertEquals(503,pending.status().value());
-    assertEquals(5L,pending.properties().get("retryAfter"));
+    assertEquals(1L,pending.properties().get("retryAfter"));
   }
 
   @Test void canonicalNextValidatesTerminalStatesAndClosedShape() {

@@ -3134,7 +3134,7 @@ class RowCsvPersistenceTest {
         .param("p",scope.practiceRef()).query(Boolean.class).single()).isTrue();
   }
 
-  private void publicationStartsWithMostOfTheDayAhead(String phase,Runnable lastCheck) {
+  private RowControlGateway approvedForPublication(Runnable lastCheck) {
     duplicateTimeoutTwoRevisionsAndLateCallback();
     db.sql("""
         insert into ouf_authorization.policy_bundle(bundle_id,version,published_at,published_by,content_hash,bundle_payload)
@@ -3157,6 +3157,11 @@ class RowCsvPersistenceTest {
       for(String k:List.of("configurationHash","configRevision","bundleHash")) reply.set(k,body.get("mapping").get(k));
       return reply;
     });
+    return channel;
+  }
+
+  private void publicationStartsWithMostOfTheDayAhead(String phase,Runnable lastCheck) {
+    var channel=approvedForPublication(lastCheck);
     for(int i=0;i<List.of("APPROVED","PREFLIGHT","CHECKING").indexOf(phase);i++) execution(channel).resume();
     phase(phase);
     db.sql("""
@@ -3166,6 +3171,59 @@ class RowCsvPersistenceTest {
       dueNow();
       execution(channel).resume();
     }
+  }
+
+  private String nextIn(String interval) {
+    return db.sql("select case when next_at<=clock_timestamp()+cast(:i as interval) then 'SOON' else 'LATER' end "
+        +"from ouf_onboarding.csv_execution where practice_id=:p").param("i",interval).param("p",scope.practiceRef())
+        .query(String.class).single();
+  }
+
+  private void waitLong(String phase) {
+    phaseOf(scope.practiceRef(),phase);
+    db.sql("""
+        update ouf_onboarding.csv_execution set failures=3,waiting_reason='PENDING',waiting_since=clock_timestamp()-interval '1 hour',
+          next_at=clock_timestamp()+interval '15 minutes' where practice_id=:p
+        """).param("p",scope.practiceRef()).update();
+    assertThat(nextIn("2 seconds")).isEqualTo("LATER");
+  }
+
+  // Five steps that need nobody else: a pause after each one would only add up.
+  @Test void aStepThatSucceedsIsFollowedByTheNextOneAtOnce() throws Exception {
+    var channel=approvedForPublication(()->{});
+    when(grants.csvMapping(any(),eq(id),anyString())).thenReturn(new AuthorizationDecision(true,"ALLOW","test","test",1));
+    dueNow();
+    execution(channel).poll();
+    java.util.function.Supplier<String> phase=()->db.sql("select phase from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query(String.class).single();
+    for(int n=0;n<300 && !"INSTALLING".equals(phase.get());n++) Thread.sleep(100);
+    phase("INSTALLING");
+    // The installation is still being delivered: work in progress, looked at again in a second or two, and not a failure.
+    java.util.function.Supplier<String> reason=()->db.sql("""
+        select coalesce(waiting_reason,'')||failures from ouf_onboarding.csv_execution where practice_id=:p
+        """).param("p",scope.practiceRef()).query(String.class).single();
+    for(int n=0;n<100 && !reason.get().startsWith("PENDING");n++) Thread.sleep(50);
+    assertThat(reason.get()).isEqualTo("PENDING0");
+    assertThat(nextIn("2 seconds")).isEqualTo("SOON");
+  }
+
+  @Test void theReceiptOfTheInstallationWakesThePracticeThatWaitsForIt() {
+    publishCsv();
+    waitLong("INSTALLING");
+    deliver(false);
+    assertThat(nextIn("0 seconds")).isEqualTo("SOON");
+  }
+
+  @Test void theLastCheckBeforeAnEffectBringsTheReadingOfItsResultForward() {
+    deliverInstall(false);
+    waitLong("INSTALLING");
+    doReturn(executionDocument("proofs").at("/items/0")).when(channel)
+        .csvCall(eq(tenant),eq(id),eq("ONBOARDING"),eq("INGESTION_RUNTIME"),eq("CHECK"),any(),any());
+    recheck(channel,"INSTALL");
+    assertThat(nextIn("2 seconds")).isEqualTo("SOON");
+    // From here the wait grows again from the beginning.
+    assertThat(db.sql("select failures=0 and waiting_since is null from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query(Boolean.class).single()).isTrue();
   }
 
   @Test void changedVocabularyIsToldToThePerson() {
@@ -3491,7 +3549,7 @@ class RowCsvPersistenceTest {
     assertThat(poll.get("action")).isEqualTo("POLL");
     assertThat(poll.get("userMessage")).isEqualTo(waiting.get("message"));
     assertThat(db.sql("""
-        update ouf_onboarding.csv_execution set next_at=clock_timestamp()
+        update ouf_onboarding.csv_execution set next_at=clock_timestamp(),waiting_since=waiting_since-(next_at-clock_timestamp())
         where practice_id=:p and next_at>clock_timestamp() and fence is null and attempts>0
         """).param("p",scope.practiceRef()).update()).isOne();
   }
@@ -3727,6 +3785,10 @@ class RowCsvPersistenceTest {
 
   private void deliverInstall(boolean withdraw) {
     publishCsv();
+    deliver(withdraw);
+  }
+
+  private void deliver(boolean withdraw) {
     String ref=executionDocument("facts").at("/scope/bundleRef").asText();
     readerDecisions(ref);
     when(grants.csvMapping(any(),eq(id),eq(ref))).thenReturn(new AuthorizationDecision(true,"ALLOW","test","test",1));

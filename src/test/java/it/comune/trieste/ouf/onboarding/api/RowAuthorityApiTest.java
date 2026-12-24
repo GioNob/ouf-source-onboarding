@@ -20,6 +20,20 @@ class RowAuthorityApiTest {
     }
   }
 
+  @Test void theCallerWaitsAsLongAsTheNeighbourAsksAndNoMore() {
+    var api=new RowAuthorityApi(null,null);
+    var request=new MockHttpServletRequest();
+    request.setAttribute(CsvBinding.class.getName()+".verified",Boolean.TRUE);
+    java.util.function.BiFunction<String,Integer,String> told=(code,seconds)->api.dependency(
+        new it.comune.trieste.ouf.onboarding.application.SourceApiFetchPort.Failure(code,
+            seconds==null?null:java.time.Duration.ofSeconds(seconds)),request).getHeaders().getFirst("Retry-After");
+    assertEquals("1",told.apply("SOURCE_UNAVAILABLE",null));
+    assertEquals("1",told.apply("SOURCE_UNAVAILABLE",0));
+    assertEquals("1",told.apply("SOURCE_UNAVAILABLE",1));
+    assertEquals("40",told.apply("SOURCE_UNAVAILABLE",40));
+    assertEquals("5",told.apply("SOURCE_RATE_LIMITED",null));
+  }
+
   @Test void revocationRequiresDedicatedClientScopeAndAuthenticatedPeerEvenWithoutPeriodicAdmission() throws Exception {
     var request=new MockHttpServletRequest();
     var actor=new it.comune.trieste.ouf.authorization.PrincipalContext("service","tenant",

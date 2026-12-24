@@ -377,11 +377,36 @@ final class RowCsvExecution {
 
   private record Work(UUID id,UUID publication,UUID fence,String source,String phase,int attempt,Map<String,Object> row) {}
 
-  @org.springframework.scheduling.annotation.Scheduled(fixedDelay=2000,
+  private final java.util.concurrent.atomic.AtomicBoolean working=new java.util.concurrent.atomic.AtomicBoolean();
+  private long maintained=System.nanoTime()-MAINTENANCE_NANOS;
+  private static final long MAINTENANCE_NANOS=Duration.ofSeconds(2).toNanos();
+
+  /** A step that succeeds leaves the next one ready, so go on until nothing is due. Another round looks after new work. */
+  @org.springframework.scheduling.annotation.Scheduled(fixedDelay=1000,
       initialDelayString="${ouf.onboarding.row-model.csv-resume-initial-ms:5000}")
+  void poll() {
+    if(transport==null || tenant.isBlank() || !working.compareAndSet(false,true)) return;
+    Thread.startVirtualThread(()->{
+      try {
+        if(System.nanoTime()-maintained>=MAINTENANCE_NANOS) {
+          maintain();
+          maintained=System.nanoTime();
+        }
+        for(int n=0;n<50 && step();n++);
+      } catch(RuntimeException unavailable) {
+        LOG.warn("CSV_RUN_UNAVAILABLE cause={}",unavailable.getClass().getSimpleName());
+      } finally { working.set(false); }
+    });
+  }
+
   void resume() {
     if(transport==null || tenant.isBlank()) return;
     maintain();
+    step();
+  }
+
+  /** One step of the practice that has been due for the longest time. False when none is due. */
+  private boolean step() {
     var rows=db.sql("""
         with pending as (
           select x.practice_id from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
@@ -406,7 +431,7 @@ final class RowCsvExecution {
         returning x.*,p.source_id,p.staging_ref,p.tenant_id
         """).param("t",tenant).param("typed",practice!=null && practice.typedEnabled()).param("joint",jointEnabled).param("third",thirdEnabled)
         .param("renewable",RENEWABLE).param("workers",RowCsvFlow.workers()).query().listOfRows();
-    if(rows.isEmpty()) return;
+    if(rows.isEmpty()) return false;
     var r=rows.getFirst();
     var w=new Work((UUID)r.get("practice_id"),(UUID)r.get("publication_id"),(UUID)r.get("fence"),
         (String)r.get("source_id"),(String)r.get("phase"),(int)r.get("attempts"),r);
@@ -424,7 +449,8 @@ final class RowCsvExecution {
       var since=w.row.get("waiting_since") instanceof java.sql.Timestamp at?at.toInstant():Instant.now();
       long wait=RowRetry.seconds((int)w.row.get("failures"),failure,Duration.between(since,Instant.now()));
       int settled=db.sql("""
-          update ouf_onboarding.csv_execution set fence=null,lease_until=null,failures=failures+1,incident=:closed,
+          update ouf_onboarding.csv_execution set fence=null,lease_until=null,incident=:closed,
+            failures=failures+case when cast(:reason as text)='PENDING' then 0 else 1 end,
             waiting_reason=:reason,waiting_since=coalesce(waiting_since,clock_timestamp()),
             next_at=clock_timestamp()+make_interval(secs=>:wait)
           where practice_id=:p and fence=:f and lease_until>clock_timestamp() and incident is null
@@ -435,6 +461,7 @@ final class RowCsvExecution {
       if(settled==1 && closed!=null)
         LOG.warn("CSV_RUN_HELD phase={} reason={} action=THS_CONFIRMATION",w.phase,closed);
     }
+    return true;
   }
 
   // A later practice counts from its publication, the first effect outside, and only if it has not been closed before
@@ -507,7 +534,7 @@ final class RowCsvExecution {
   private void requireFirst(Work w) {
     for(var other:earlier(w.id)) {
       RowRetry.same(!inPhase(other,"VISIBLE"),"DUPLICATE");
-      if(inPhase(other,"PROMOTING")) throw pending(60); // Its result is about to be known.
+      if(inPhase(other,"PROMOTING")) throw pending(); // Its result is about to be known.
     }
   }
 
@@ -643,11 +670,12 @@ final class RowCsvExecution {
         .param("id",w.id).param("f",w.fence).param("phase",w.phase).param("next",event.to).params(params).update()==1,"CSV_FENCE");
   }
 
-  static DomainFailure pending() { return pending(5); }
+  /** Work in progress, here or elsewhere: whoever asked may look again soon. */
+  static DomainFailure pending() { return pending(1); }
 
   private static DomainFailure pending(long seconds) {
     return new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"CSV_PENDING","Controllo in corso",
-        Map.of("retryable",true,"retryAfter",Math.max(5,seconds)));
+        Map.of("retryable",true,"retryAfter",Math.max(1,seconds)));
   }
 
   // A second state machine beside the business phase. Never rewind the latter.
@@ -1204,7 +1232,7 @@ final class RowCsvExecution {
       for(String role:roles) observations.add(observe(role,source,p,proofs,request));
     } catch(SourceApiFetchPort.Failure failure) {
       if(RowRetry.closes(failure)) throw new RowRetry.Definitive(failure.code());
-      throw pending(failure.retryAfter()==null?5:failure.retryAfter().toSeconds());
+      throw pending(failure.transientFailure()?failure.callerWait():5);
     } catch(IllegalArgumentException unusable) {
       throw pending(60);
     }

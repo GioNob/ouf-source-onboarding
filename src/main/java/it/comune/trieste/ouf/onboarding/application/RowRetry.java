@@ -46,10 +46,12 @@ final class RowRetry {
     return false;
   }
 
+  private static final long[] EARLY={1,2,4}, SCALE={5,15,60,300,750};
+
   // From 5 seconds to 15 minutes, spread. A longer Retry-After always wins.
   static long seconds(int failures) {
-    int base=new int[]{5,15,60,300,750}[Math.max(0,Math.min(4,failures))];
-    return base+ThreadLocalRandom.current().nextInt(base/5+1);
+    long base=SCALE[Math.clamp(failures,0,SCALE.length-1)];
+    return base+ThreadLocalRandom.current().nextLong(base/5+1);
   }
 
   static long seconds(int failures,RuntimeException failure) {
@@ -59,13 +61,38 @@ final class RowRetry {
   }
 
   /**
-   * Work still running elsewhere is not a failure: look again after a quarter of the time already waited.
-   * A short job is seen at once, and a long one costs few reads.
+   * A neighbour that answered and may be ready in a few seconds. Not 429, which asks for fewer requests, nor a
+   * silence: a timeout, or the one a Gateway reports with 504, holds the worker for seconds at every attempt.
+   */
+  private static boolean soon(RuntimeException failure) {
+    int status=switch(failure) {
+      case RowDelivery.Transient t -> t.status;
+      case SourceApiFetchPort.Failure f -> f.httpStatus();
+      default -> 0;
+    };
+    return status==425 || status>=500 && status<600 && status!=504;
+  }
+
+  /**
+   * The next attempt of an operation that has failed this many times, and has waited for so long, since its last progress.
+   * Work still running elsewhere is not a failure: look again after a quarter of the time already waited, so that a
+   * short job is seen at once and a long one costs few reads. A neighbour that is not ready yet has three short
+   * waits instead of the first step of the scale. They come back only after progress.
    */
   static long seconds(int failures,RuntimeException failure,Duration waited) {
-    if(!"PENDING".equals(reason(failure))) return seconds(failures,failure);
-    long base=Math.max(5,Math.min(750,waited.toSeconds()/4));
-    long wait=base+ThreadLocalRandom.current().nextLong(base/5+1);
+    long wait;
+    if("PENDING".equals(reason(failure))) {
+      long base=Math.clamp(waited.toSeconds()/4,1,750);
+      wait=base+ThreadLocalRandom.current().nextLong(base/5+1);
+    } else if(soon(failure) && failures<EARLY.length) {
+      long base=EARLY[failures];
+      wait=base+ThreadLocalRandom.current().nextLong((base+1)/2+1);
+    } else {
+      // The step comes from the time spent: three short waits must not count as three steps.
+      int step=0;
+      for(long passed=SCALE[0];step<Math.min(failures,SCALE.length-1) && passed<=waited.toSeconds();passed+=SCALE[step]) step++;
+      wait=seconds(step);
+    }
     var asked=RowCsvPractice.retryDelay(failure);
     return asked==null?wait:Math.min(86400,Math.max(wait,asked.toSeconds()));
   }

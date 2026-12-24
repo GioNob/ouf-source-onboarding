@@ -37,6 +37,11 @@ public interface SourceApiFetchPort {
     }
     public String code() { return code; }
     public Duration retryAfter() { return retryAfter; }
+    /** What a caller of ours is told: the owner's own time. Without one, its own scale is enough, except for a limit. */
+    public long callerWait() {
+      long least=httpStatus==429 || "SOURCE_RATE_LIMITED".equals(code)?5:1;
+      return retryAfter==null?least:Math.max(least,retryAfter.toSeconds());
+    }
     public boolean transientFailure() { return code.equals("SOURCE_RATE_LIMITED") || code.equals("SOURCE_UNAVAILABLE"); }
   }
 

@@ -154,7 +154,7 @@ class CsvDatabaseMvcTest {
     return result->{
       var response=result.getResponse();
       assertThat(response.getStatus()).isEqualTo(expected);
-      assertThat(response.getHeader("Retry-After")).isEqualTo(expected==503?"5":null);
+      assertThat(response.getHeader("Retry-After")).isEqualTo(expected==503?"1":null);
       assertThat(response.getHeader("Cache-Control")).contains("no-store");
       assertThat(response.getContentAsString()).isEmpty();
     };
@@ -343,7 +343,7 @@ class CsvDatabaseMvcTest {
     when(access.run(any(),any())).thenThrow(new SecurityException("private"),
         new CannotCreateTransactionException("private",new SQLNonTransientConnectionException("private")),
         new CannotCreateTransactionException("private"),
-        new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"CSV_PENDING","private",Map.of("retryAfter",5,"retryable",true)));
+        new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"CSV_PENDING","private",Map.of("retryAfter",1,"retryable",true)));
     for(int expected:List.of(403,500,500,503)) mvc.perform(run()).andExpect(database(expected));
   }
 

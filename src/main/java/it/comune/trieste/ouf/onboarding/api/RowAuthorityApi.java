@@ -119,9 +119,8 @@ class RowAuthorityApi {
   ResponseEntity<Void> dependency(RuntimeException failure,HttpServletRequest request) {
     if(CsvBinding.verified(request) && failure instanceof SourceApiFetchPort.Failure dependency
         && dependency.transientFailure()) {
-      var delay=dependency.retryAfter();
       return ResponseEntity.status(503).cacheControl(CacheControl.noStore())
-          .header(HttpHeaders.RETRY_AFTER,Long.toString(delay==null?5:Math.max(5,delay.toSeconds()))).build();
+          .header(HttpHeaders.RETRY_AFTER,Long.toString(dependency.callerWait())).build();
     }
     return ResponseEntity.status(403).cacheControl(CacheControl.noStore()).build();
   }

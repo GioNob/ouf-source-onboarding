@@ -133,7 +133,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       if(p) preflightAck(body,reply);
       return reply;
     } catch(RowDelivery.Transient e) {
-      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
+      throw unavailable(e);
     } catch(SecurityException denied) {
       throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
     } catch(IllegalArgumentException | IllegalStateException | JwtException unverified) {
@@ -505,7 +505,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         require(ack.size()==1 && digest.equals(ack.path("preflightHash").textValue()),"ROW_PREFLIGHT_ACK");
         return digest;
       } catch (RowDelivery.Transient e) {
-        throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
+        throw unavailable(e);
       } catch (SourceApiFetchPort.Failure classified) {
         throw classified;
       } catch (SecurityException denied) {
@@ -542,7 +542,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         long generation=beginProbe.getAsLong();
         try { return new Probe(periodicExchange(tenant,source,producer,operation,query),generation); }
         catch (RowDelivery.Transient e) {
-          throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
+          throw unavailable(e);
         } catch (SourceApiFetchPort.Failure classified) {
           // Commit the immutable veto before finish can remove the lease. A failure to persist
           // must escape without settling it. A replayed recovery error is not a new U response.
@@ -562,6 +562,10 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     return send(route,route.post,null,query,4096,4096,()->true);
   }
 
+  private static SourceApiFetchPort.Failure unavailable(RowDelivery.Transient e) {
+    return new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter),null,null,null,e.status);
+  }
+
   private static int retrySeconds(List<String> retryAfter) {
     require(retryAfter.size()<=1,"ROW_RETRY");
     return ManagedActivationCoordinator.retryAfter(retryAfter.isEmpty()?"":retryAfter.getFirst());
@@ -575,7 +579,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   static void periodicError(int status,List<String> retryAfter,boolean confirmedHead) {
     if (TRANSIENT_STATUSES.contains(status))
       throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",
-          Duration.ofSeconds(retrySeconds(retryAfter)));
+          Duration.ofSeconds(retrySeconds(retryAfter)),null,null,null,status);
     switch (status) {
       case 400 -> throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
       case 403 -> throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null,
@@ -583,7 +587,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       case 409 -> throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null,
           confirmedHead?"HEAD_CONFLICT":null,null,null);
       case 413 -> throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_TOO_LARGE",null);
-      default -> throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null);
+      default -> throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null,null,null,null,status);
     }
   }
 
@@ -672,7 +676,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     return recovery.fetch(tenant,"row-model:"+recipient,operation+":"+hash(JSON.valueToTree(source)),()->{
       try { return send(route,route.target(body),readKey(operation,body),body,fileBytes(body),MAX_BYTES,valid); }
       catch (RowDelivery.Transient e) {
-        throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter));
+        throw unavailable(e);
       } catch (SourceApiFetchPort.Failure classified) {
         throw classified;
       } catch (RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
@@ -739,7 +743,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
             || CodelistProfiles.joint(payload.at("/candidate/publication")))) {
           if (status==410 || status==422) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
           if (Set.of(401,403,404,408,425,429).contains(status) || status>=500 && status<600)
-            throw new RowDelivery.Transient(retrySeconds(retry));
+            throw new RowDelivery.Transient(retrySeconds(retry),status);
         }
         // The owner has read the candidate and rejects its content.
         if (status==422 && "CHECK".equals(route.key.operation))
@@ -747,7 +751,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         // A 403 always vetoes the proof. Only a compliant HEAD can release a reservation.
         if ("PREFLIGHT".equals(route.key.operation) && status==429) periodicError(status,retry);
         if (id==null && status!=200) periodicError(status,retry,noStore && "HEAD".equals(route.key.operation));
-        if (TRANSIENT_STATUSES.contains(status)) throw new RowDelivery.Transient(retrySeconds(retry));
+        if (TRANSIENT_STATUSES.contains(status)) throw new RowDelivery.Transient(retrySeconds(retry),status);
         if (periodic) require(noStore,"ROW_RESPONSE");
         if (status==403) throw new SecurityException();
         if (status==400 || status==409) refused(status,in);
@@ -784,7 +788,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       catch(RuntimeException other) { /* Not this answer. */ }
     }
     // UDP recorded nothing: the decision arrived too early or too late. The same one is sent again while valid.
-    if(late) throw new RowDelivery.Transient(0);
+    if(late) throw new RowDelivery.Transient(0,425);
     periodicError(status,List.of());
   }
 

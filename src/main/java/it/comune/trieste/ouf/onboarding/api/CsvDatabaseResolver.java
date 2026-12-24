@@ -36,7 +36,8 @@ final class CsvDatabaseResolver implements HandlerExceptionResolver, Ordered {
     boolean temporary=diagnosis==DatabaseFailure.TEMPORARY;
     response.setStatus(temporary?503:500);
     response.setHeader(HttpHeaders.CACHE_CONTROL,"no-store");
-    if (temporary) response.setHeader(HttpHeaders.RETRY_AFTER,"5");
+    // The least wait. The callers are services with a growing wait of their own.
+    if (temporary) response.setHeader(HttpHeaders.RETRY_AFTER,"1");
     return new ModelAndView();
   }
 }
