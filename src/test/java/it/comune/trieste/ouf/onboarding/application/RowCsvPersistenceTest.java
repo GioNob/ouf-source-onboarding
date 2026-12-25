@@ -3911,6 +3911,55 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->owner.file(ingestion,"object://staging/"+asset)).isInstanceOf(SecurityException.class);
   }
 
+  // The administrator renews a certificate or the deadline of the routes. 0: the routes of the fixture.
+  private void renewRoutes(RowControlGateway channel,int number) {
+    if(number>0) doReturn(new RowControlGateway.PreflightRoute(new RowPeriodicGrant.Profile("test-onboarding",hash(source),
+        RowCsvGrant.CONTENT,java.time.Instant.now().plusSeconds(7200)),routesHash(number))).when(channel).csvProfile(tenant,id);
+  }
+
+  // Another instance, as after the restart that loads them.
+  private void followRoutes(RowControlGateway channel,int number) {
+    renewRoutes(channel,number);
+    execution(channel).resume();
+    assertThat(db.sql("select routes_binding from ouf_onboarding.csv_execution where practice_id=:p and incident is null")
+        .param("p",scope.practiceRef()).query(String.class).single()).isEqualTo(channel.csvProfile(tenant,id).binding());
+  }
+
+  private static String routesHash(int number) { return hash(JSON.createObjectNode().put("routes",number)); }
+
+  @Test void aShorterDeadlineOrAnotherGatewayCertificateIsAWaitForAPublishedTable() {
+    publishCsv();
+    var fixture=channel.csvProfile(tenant,id);
+    java.util.function.Supplier<String> followed=()->db.sql(
+        "select routes_binding from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query(String.class).single();
+    var before=followed.get();
+    var expiry=java.time.Instant.parse(executionDocument("facts").required("expiresAt").asText());
+    // The proofs already given would outlive the new deadline.
+    doReturn(new RowControlGateway.PreflightRoute(new RowPeriodicGrant.Profile("test-onboarding",hash(source),
+        RowCsvGrant.CONTENT,expiry.minusSeconds(60)),routesHash(1))).when(channel).csvProfile(tenant,id);
+    execution(channel).resume();
+    phase("PUBLISHED");
+    assertThat(followed.get()).isEqualTo(before);
+    // They end. The gateway certificate has changed too, and Ingestion still holds the previous one.
+    db.sql("update ouf_onboarding.csv_execution set facts=:f,next_at=clock_timestamp() where practice_id=:p")
+        .param("f",canonical(executionDocument("facts").put("expiresAt",java.time.Instant.now().minusSeconds(30)
+            .truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()))).param("p",scope.practiceRef()).update();
+    doReturn(new RowControlGateway.PreflightRoute(new RowPeriodicGrant.Profile("test-onboarding",hash(pin),
+        RowCsvGrant.CONTENT,expiry.plusSeconds(3600)),routesHash(2))).when(channel).csvProfile(tenant,id);
+    execution(channel).resume();
+    phase("PUBLISHED");
+    assertThat(followed.get()).isEqualTo(routesHash(2));
+    assertThat(db.sql("select reissue is null and waiting_reason is not null from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query(Boolean.class).single()).isTrue();
+    // The identity is the expected one again: the proofs are asked once more, by another instance.
+    doReturn(new RowControlGateway.PreflightRoute(fixture.profile(),routesHash(3))).when(channel).csvProfile(tenant,id);
+    execution(channel).resume();
+    phase("PUBLISHED");
+    assertThat(db.sql("select reissue from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query(String.class).single()).isEqualTo("PREFLIGHT");
+  }
+
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings={"CONTENT_CHANGED","CONSENT_EXPIRED","REVOKED","VETO_CONFIRMED"})
   void noTechnicalRenewalAfterDefinitiveStop(String reason) {
@@ -4133,7 +4182,7 @@ class RowCsvPersistenceTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"COMPLETE","BLOCKED","EARLY","LATE","REPLACED","OUTAGE","REJECT","STOPPED"})
+  @org.junit.jupiter.params.provider.ValueSource(strings={"COMPLETE","BLOCKED","EARLY","LATE","REPLACED","OUTAGE","REJECT","STOPPED","ROUTES"})
   void grantReceiptAndPromotionSurviveRestart(String order) throws Exception {
     deliverInstall(false);
     var x=db.sql("select * from ouf_onboarding.csv_execution where practice_id=:p").param("p",scope.practiceRef()).query().singleRow();
@@ -4168,8 +4217,11 @@ class RowCsvPersistenceTest {
     worker.resume();
     advanceRetry("INSTALLING");
     unavailable.set(false);
+    var rotated="ROUTES".equals(order);
+    if(rotated) renewRoutes(channel,1);
     execution(channel).resume();
     phase("INSTALLED");
+    if(rotated) followRoutes(channel,2);
     var client=ingestion("ouf.onboarding.lot-grant.request");
     // A16-A18: both workers have read the unissued grant. Lose the response after commit.
     racing.set(true);
@@ -4193,11 +4245,17 @@ class RowCsvPersistenceTest {
     java.util.function.Function<String,ObjectNode> resolve=op->transactions.execute(status->
         owner.run(udp,JSON.createObjectNode().put("sourceId",id).put("ingestionRunId",lot.get("ingestionRunId").asText())
             .put("operation",op)));
+    if(rotated) {
+      renewRoutes(channel,3);
+      assertThatThrownBy(()->resolve.apply("RAW")).isInstanceOf(SecurityException.class);
+      followRoutes(channel,3);
+    }
     assertThat(resolve.apply("RAW").get("grantHash").asText()).isEqualTo(hash(pair.get("grant")));
     // A reader without permission at this instant stops every step, although its decisions are still recorded.
     doThrow(new SecurityException()).when(grants).csvRead(eq(tenant),eq(id),anyString(),eq("worker-u"));
     assertThatThrownBy(()->resolve.apply("RAW")).isInstanceOf(SecurityException.class);
     healthy(channel);
+    if(rotated) followRoutes(channel,0);
     assertThat(owner.file(ingestion(RowCsvGrant.CONTENT),"object://staging/"+asset)).isEqualTo(pin.get("fileHash").asText());
     var digest=hash(lot.get("scope")).substring(7);
     var decision=ingestion("ouf.onboarding.ingestion-decision.read");
@@ -4457,6 +4515,7 @@ class RowCsvPersistenceTest {
             .param("r",bundleRef).query(Integer.class).single()).isOne();
       }
       promote.run();
+      if(rotated) renewRoutes(channel,4);
       // UDP has promoted. A day later the result must still be read, without any new permission to write.
       if("LATE".equals(order)) {
         var expired=executionDocument("facts").put("expiresAt",

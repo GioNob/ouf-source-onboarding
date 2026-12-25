@@ -636,6 +636,41 @@ final class RowCsvExecution {
     // Normally done by the activation itself. This covers a policy activated by the previous version.
     try { registry.confirmCsvReads(); }
     catch(RuntimeException later) { LOG.warn("CSV_CONFIRMATION_DELAYED cause={}",later.getClass().getSimpleName()); }
+    followRoutes();
+  }
+
+  /**
+   * A published run follows the routes in force: a renewed certificate, key or deadline never strands it. The approval,
+   * the publication and the grant stay the same, and every call still checks its own route, token and permission.
+   * Proofs that would outlive a shortened deadline are not carried over: the run waits for their end, then they are
+   * asked again under the new deadline.
+   */
+  private void followRoutes() {
+    if(transport==null) return;
+    for(var run:db.sql("""
+        select x.practice_id,p.source_id,x.routes_binding from ouf_onboarding.csv_execution x
+        join ouf_onboarding.csv_practice p using(practice_id)
+        where p.tenant_id=:t and x.incident is null and x.routes_binding is not null and x.facts is not null
+          and x.phase in ('PUBLISHED','INSTALLING','INSTALLED','EXECUTING','PROMOTING')
+        """).param("t",tenant).query().listOfRows()) {
+      try {
+        var route=route(tenant,(String)run.get("source_id"),false);
+        if(route.accepts(run.get("routes_binding"))) continue;
+        db.sql("""
+            update ouf_onboarding.csv_execution set routes_binding=:new,failures=0,next_at=clock_timestamp()
+            where practice_id=:p and routes_binding=:old and incident is null
+              and phase in ('PUBLISHED','INSTALLING','INSTALLED','EXECUTING','PROMOTING')
+              and (lease_until is null or lease_until<=clock_timestamp())
+              and ((facts::jsonb->>'expiresAt')::timestamptz<=clock_timestamp()
+                or (facts::jsonb->>'expiresAt')::timestamptz<=:until)
+            """).param("new",route.binding()).param("old",run.get("routes_binding")).param("p",run.get("practice_id"))
+            .param("until",java.sql.Timestamp.from(route.profile().policyUntil())).update();
+      } catch(RuntimeException unavailable) {
+        if(DatabaseFailure.classify(unavailable)!=DatabaseFailure.NONE) throw unavailable;
+        // Not approved or not configured now: this run waits, the others go on.
+        LOG.debug("CSV_ROUTES_UNAVAILABLE cause={}",unavailable.getClass().getSimpleName());
+      }
+    }
   }
 
   RowControlGateway.PreflightRoute rehearsalRoute(String ownerTenant,String source) {
@@ -807,6 +842,9 @@ final class RowCsvExecution {
           profile.fetchScope(),until),Instant.now());
       var original=p.deepCopy();
       for(String field:List.of("expiresAt","attestationExpiresAt")) original.set(field,fresh.required(field));
+      // The consumers still hold the previous identity. It is a wait: the approved content has not changed.
+      for(String field:List.of("onboardingClient","gatewayCertificateSha256"))
+        require(original.required(field).equals(fresh.required(field)),"CSV_ROUTES");
       RowRetry.same(original.equals(fresh),"CONTENT_CHANGED");
       tx.executeWithoutResult(status->{
         lock(w.source);
