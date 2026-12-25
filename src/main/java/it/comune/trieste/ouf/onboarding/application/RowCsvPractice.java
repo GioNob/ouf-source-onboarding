@@ -856,11 +856,11 @@ public class RowCsvPractice {
   public record Published(String sourceId,String canonicalType,String publicationRef,String name,
                           Map<String,String> fields,ObjectNode configuration,List<String> linkedColumns,
                           Map<String,Map<String,String>> byNode,Map<String,List<String>> routes,List<Outside> outside,
-                          Set<String> readWithRow) {
+                          Map<String,Set<String>> readWithRow) {
     public Published(String sourceId,String canonicalType,String publicationRef,String name,
                      Map<String,String> fields,ObjectNode configuration,List<String> linkedColumns,
                      Map<String,Map<String,String>> byNode,Map<String,List<String>> routes,List<Outside> outside) {
-      this(sourceId,canonicalType,publicationRef,name,fields,configuration,linkedColumns,byNode,routes,outside,Set.of());
+      this(sourceId,canonicalType,publicationRef,name,fields,configuration,linkedColumns,byNode,routes,outside,Map.of());
     }
     public Published(String sourceId,String canonicalType,String publicationRef,String name,
                      Map<String,String> fields,ObjectNode configuration,List<String> linkedColumns,
@@ -923,7 +923,7 @@ public class RowCsvPractice {
     boolean links=linksChoice && RowV2.columnPolicy(h.model()), confirmed=links && approvedLinks(h);
     return new Published(h.sourceId(),(String)status.get("canonicalType"),(String)status.get("publicationRef"),
         name,Map.copyOf(fields),h.terms(),linkedColumns(h.model()),byNode,routes(h.model()),
-        links?RowCsvLinks.outside(h.model(),confirmed):List.of(),links?RowCsvLinks.readWithRow(h.model(),confirmed):Set.of());
+        links?RowCsvLinks.outside(h.model(),confirmed):List.of(),links?RowCsvLinks.readWithRow(h.model(),confirmed):Map.of());
   }
 
   // The properties that lead from the row to each linked object, in order.

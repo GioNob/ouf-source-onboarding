@@ -26,8 +26,6 @@ import org.springframework.web.bind.annotation.*;
 public class PublishedDataThsApi {
   private static final int PAGE_SIZE=50, MAX_CURSOR=4096, MAX_BYTES=4*1024*1024;
   @Value("${ouf.onboarding.row-model.links-choice:false}") private boolean linksChoice;
-  // UDP receives the same token and opens links with this same scope.
-  private static final String READ_LINKS="urban.relationship.read";
   private static final String V2="ouf.published-data.v2";
   private static final String ROW_TOO_LARGE="PUBLISHED_DATA_ROW_TOO_LARGE";
   private final RowCsvPractice csv;
@@ -111,8 +109,9 @@ public class PublishedDataThsApi {
         var card=json.createObjectNode().put("csvPractice",true);
         card.set("configuration",saved.configuration());
         terms.verify(card,authorization);
+        // UDP receives the same token and opens the links with these same scopes.
         body=new PublishedLinks(json,saved,card.path("verifiedTerms"),
-            actor.scopes().contains(READ_LINKS)).project(data,continuation,MAX_BYTES);
+            actor.scopes()).project(data,continuation,MAX_BYTES);
         try {
           var current=csv.published(actor,UUID.fromString(id));
           if (!saved.publicationRef().equals(current.publicationRef())) return error(409,"");

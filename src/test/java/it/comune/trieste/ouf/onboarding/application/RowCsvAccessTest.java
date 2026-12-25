@@ -302,13 +302,36 @@ class RowCsvAccessTest {
     basis.withArray("/plan/leaves").remove(basis.at("/plan/leaves").size()-1);
     first.put("dataAccessLabel","OPEN");
     assertThat(RowCsvLinks.outside(basis,true)).isEmpty();
-    assertThat(RowCsvLinks.readWithRow(basis,true)).containsExactly("detail");
+    assertThat(RowCsvLinks.readWithRow(basis,true)).containsOnlyKeys("detail");
     assertThat(RowCsvLinks.readWithRow(basis,false)).isEmpty();
     assertThat(RowCsvLinks.outside(basis,false)).containsExactly(new RowCsvPractice.Outside("detail",List.of("titolo"),
         RowCsvPractice.Reason.APPROVED,List.of(),false));
     basis.withArray("/plan/groups/0/key").removeAll();
     assertThat(RowCsvLinks.outside(basis,true)).containsExactly(new RowCsvPractice.Outside("detail",List.of("titolo"),
         RowCsvPractice.Reason.UNLINKED,List.of(),false));
+  }
+
+  /** UDP asks for these rights before it shows a linked object: without one of them it hides it. */
+  @Test void everyLinkedObjectSaysWhichRightsShowIt() {
+    link(basis);
+    first.put("dataAccessLabel","OPEN");
+    var detail=(ObjectNode)basis.at("/plan/leaves/1");
+    detail.put("dataAccessLabel","OPEN");
+    var text=Set.of("urban.relationship.read","urban.object.read");
+    var point=Set.of("urban.relationship.read","urban.object.read","urban.geometry.read");
+    assertThat(RowCsvLinks.readWithRow(basis,true)).containsOnly(entry("detail",text));
+    detail.putObject("constructor").put("constructorId","TEXT_JOIN_V1");
+    assertThat(RowCsvLinks.readWithRow(basis,true)).containsOnly(entry("detail",text));
+    detail.withObject("/constructor").put("constructorId","POINT_FROM_LAT_LON_V1");
+    assertThat(RowCsvLinks.readWithRow(basis,true)).containsOnly(entry("detail",point));
+    // What is reached through an object with a point needs the same right.
+    var inner=(ObjectNode)basis.at("/plan/nodes/0").deepCopy();
+    basis.withArray("/plan/nodes").add(inner.put("id","inner").put("parent","detail"));
+    ((ObjectNode)inner.at("/path/0")).put("propertyIri","urn:inner");
+    var name=first.deepCopy().put("field","via");
+    name.withObject("/target").put("role","PROPERTY").put("node","inner").put("propertyIri","urn:via");
+    basis.withArray("/plan/leaves").add(name);
+    assertThat(RowCsvLinks.readWithRow(basis,true)).containsOnly(entry("detail",point),entry("inner",point));
   }
 
   @Test void sharedIriDependenciesAndMixedKeys() {

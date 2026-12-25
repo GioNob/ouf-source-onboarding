@@ -14,17 +14,17 @@ final class PublishedLinks {
   private final ObjectMapper json;
   private final RowCsvPractice.Published saved;
   private final JsonNode terms;
-  private final boolean linksReadable;
+  private final Set<String> scopes;
   private final MessageDigest sha;
   private final Set<String> cursors=new HashSet<>();
   private final Map<String,String> labels=new LinkedHashMap<>();
 
-  PublishedLinks(ObjectMapper json,RowCsvPractice.Published saved,JsonNode terms,boolean linksReadable)
+  PublishedLinks(ObjectMapper json,RowCsvPractice.Published saved,JsonNode terms,Set<String> scopes)
       throws NoSuchAlgorithmException {
     this.json=json;
     this.saved=saved;
     this.terms=terms;
-    this.linksReadable=linksReadable;
+    this.scopes=scopes;
     sha=MessageDigest.getInstance("SHA-256");
   }
 
@@ -170,11 +170,11 @@ final class PublishedLinks {
       causes.computeIfAbsent(List.of(out.reason(),out.missing(),out.local()),k->new ArrayList<>()).addAll(out.fields());
     }
     var result=json.createObjectNode();
-    // Other links that this person does not see: here a permission is what is missing. Not for an object that every
-    // reader of links sees with its row: on this page its cells are only empty.
+    // Other links that this person does not see: here a permission is what is missing. Not for an object that
+    // the rights of this person already open: on this page its cells are only empty.
     result.put("permission",saved.byNode().keySet().stream()
         .anyMatch(node->!"record".equals(node) && !visible.contains(node) && !explained.contains(node)
-            && !(linksReadable && saved.readWithRow().contains(node))));
+            && !(saved.readWithRow().containsKey(node) && scopes.containsAll(saved.readWithRow().get(node)))));
     var list=result.putArray("causes");
     causes.entrySet().stream().limit(OUTSIDE).forEach(entry->{
       var cause=list.addObject().put("reason",entry.getKey().get(0).toString()).put("local",(boolean)entry.getKey().get(2));

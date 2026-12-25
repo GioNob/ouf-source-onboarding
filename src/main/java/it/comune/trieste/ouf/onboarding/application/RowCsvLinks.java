@@ -159,13 +159,20 @@ final class RowCsvLinks {
     return List.copyOf(outside);
   }
 
-  /** The linked objects with public columns that anyone who reads links sees with their row. */
-  static Set<String> readWithRow(JsonNode model,boolean confirmed) {
+  /** The linked objects whose public columns are read with their row, and the rights that UDP asks to show them:
+   * a point needs one more, on the object itself or on any column that leads to it. */
+  static Map<String,Set<String>> readWithRow(JsonNode model,boolean confirmed) {
     var links=new RowCsvLinks(model);
-    var nodes=new HashSet<String>();
-    links.paths.forEach((id,path)->{ if (!Collections.disjoint(path.fields,links.open)) nodes.add(id); });
+    var nodes=new HashMap<String,Set<String>>();
+    links.paths.forEach((id,path)->{
+      if (Collections.disjoint(path.fields,links.open)) return;
+      var rights=new HashSet<>(Set.of("urban.relationship.read","urban.object.read"));
+      if (path.required.stream().anyMatch(field->"POINT_FROM_LAT_LON_V1".equals(
+          links.included.get(field).at("/constructor/constructorId").asText()))) rights.add("urban.geometry.read");
+      nodes.put(id,Set.copyOf(rights));
+    });
     outside(model,confirmed).forEach(out->nodes.remove(out.node()));
-    return Set.copyOf(nodes);
+    return Map.copyOf(nodes);
   }
 
   /** The columns of the file that are read together with their row: the page shows them and the approval opens them. */

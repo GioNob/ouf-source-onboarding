@@ -37,7 +37,7 @@ class PublishedLinksTest {
 
   private byte[] project(JsonNode page,int limit) throws Exception {
     boolean continuation=!page.at("/items/0").has("properties");
-    return new PublishedLinks(json,saved,json.createObjectNode(),true).project(page,continuation,limit);
+    return new PublishedLinks(json,saved,json.createObjectNode(),Set.of()).project(page,continuation,limit);
   }
 
   private JsonNode project(JsonNode page) throws Exception {return json.readTree(project(page,LIMIT));}
@@ -75,7 +75,7 @@ class PublishedLinksTest {
       group.putArray("objects").addObject().put("id",new UUID(1,groups.size()).toString())
           .putArray("properties").add(property(node,"name","x"));
     }
-    var shown=json.readTree(new PublishedLinks(json,file,terms,true).project(page,false,LIMIT)).at("/groups/0");
+    var shown=json.readTree(new PublishedLinks(json,file,terms,Set.of()).project(page,false,LIMIT)).at("/groups/0");
     // The last step is enough, unless two of them read the same.
     assertThat(shown.findValuesAsText("title")).containsExactly("ha via","da → ha luogo","a → ha luogo","nome");
     assertThat(shown.at("/0/objects/0/0")).isEqualTo(json.valueToTree(List.of("nome","Via Giulia")));
@@ -93,16 +93,16 @@ class PublishedLinksTest {
     var page=page(property("record","p","1"),property("detail","p","x"));
     var terms=json.createObjectNode();
     // Nothing is said when this person already sees every link.
-    assertThat(json.readTree(new PublishedLinks(json,file,terms,true).project(page,false,LIMIT)).has("outside")).isFalse();
+    assertThat(json.readTree(new PublishedLinks(json,file,terms,Set.of()).project(page,false,LIMIT)).has("outside")).isFalse();
     page.put("linksRestricted",true);
-    var shown=json.readTree(new PublishedLinks(json,file,terms,true).project(page,false,LIMIT));
+    var shown=json.readTree(new PublishedLinks(json,file,terms,Set.of()).project(page,false,LIMIT));
     // A column that this page shows is not outside. The link that nobody explains needs a permission.
     assertThat(shown.get("outside")).isEqualTo(json.readTree("""
         {"permission":true,"causes":[{"reason":"RESERVED","local":false,"columns":["comune","data_apertura"],"columnsMore":0,
           "missing":["codice_struttura"],"missingMore":0}],"more":0}"""));
     nodes.remove("altro");
     ((ObjectNode)page.at("/items/0")).putArray("groups");
-    shown=json.readTree(new PublishedLinks(json,file,terms,true).project(page,false,LIMIT));
+    shown=json.readTree(new PublishedLinks(json,file,terms,Set.of()).project(page,false,LIMIT));
     assertThat(shown.at("/outside/permission").booleanValue()).isFalse();
     assertThat(shown.at("/outside/causes/1/columns")).hasSize(10);
     assertThat(shown.at("/outside/causes/1/columnsMore").asInt()).isEqualTo(4);
@@ -112,18 +112,23 @@ class PublishedLinksTest {
   }
 
   @Test void emptyCellsOfAPublicLinkDoNotAskForAPermission() throws Exception {
+    var needed=Set.of("urban.relationship.read","urban.object.read","urban.geometry.read");
     var nodes=Map.of("record",Map.of("p","P"),"detail",Map.of("p","D"),"closed",Map.of("p","C"));
     var file=new RowCsvPractice.Published("saved","kind","pub","File",Map.of(),json.createObjectNode(),List.of(),nodes,Map.of(),
-        List.of(new RowCsvPractice.Outside("closed",List.of("chiusa"),RowCsvPractice.Reason.UNLINKED,List.of(),false)),Set.of("detail"));
+        List.of(new RowCsvPractice.Outside("closed",List.of("chiusa"),RowCsvPractice.Reason.UNLINKED,List.of(),false)),Map.of("detail",needed));
     var page=page(property("record","p","1"),property("detail","p","x")).put("linksRestricted",true);
     ((ObjectNode)page.at("/items/0")).putArray("groups");
     var terms=json.createObjectNode();
-    // Every cell of the linked object is empty on this page: nothing is hidden from a reader of links.
-    assertThat(json.readTree(new PublishedLinks(json,file,terms,true).project(page,false,LIMIT))
+    // Every cell of the linked object is empty on this page: nothing is hidden from a person with every right.
+    assertThat(json.readTree(new PublishedLinks(json,file,terms,needed).project(page,false,LIMIT))
         .at("/outside/permission")).isEqualTo(BooleanNode.FALSE);
-    // Without that right no link ever opens, and an empty cell would look like missing data.
-    assertThat(json.readTree(new PublishedLinks(json,file,terms,false).project(page,false,LIMIT))
-        .at("/outside/permission")).isEqualTo(BooleanNode.TRUE);
+    // Without any one of them UDP never shows the object, and an empty cell would look like missing data.
+    for (String missing:needed) {
+      var scopes=new HashSet<>(needed);
+      scopes.remove(missing);
+      assertThat(json.readTree(new PublishedLinks(json,file,terms,scopes).project(page,false,LIMIT))
+          .at("/outside/permission")).as(missing).isEqualTo(BooleanNode.TRUE);
+    }
   }
 
   @Test void columnsFollowTheFileAndNotTheAnswer() throws Exception {
@@ -137,7 +142,7 @@ class PublishedLinksTest {
     second.putArray("properties").add(property("record","urn:m","2")).add(property("record","urn:z","3"));
     second.putArray("groups");
     page.put("count",2);
-    var result=json.readTree(new PublishedLinks(json,file,json.createObjectNode(),true).project(page,false,LIMIT));
+    var result=json.readTree(new PublishedLinks(json,file,json.createObjectNode(),Set.of()).project(page,false,LIMIT));
     assertThat(result.path("columns")).isEqualTo(json.valueToTree(List.of("z","m","a")));
     assertThat(result.path("rows")).isEqualTo(json.readTree("[[null,null,\"1\"],[\"3\",\"2\",null]]"));
   }
