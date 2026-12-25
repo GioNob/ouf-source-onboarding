@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 @Component
 @ConditionalOnProperty(name="ouf.onboarding.row-model.enabled", havingValue="true")
 class RowDraft {
+  private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowDraft.class);
   private final String file;
   @Value("${ouf.onboarding.row-model.v2-enabled:false}") private boolean v2;
   @Value("${ouf.onboarding.row-model.units-hash:}") private String unitsHash;
@@ -54,64 +55,65 @@ class RowDraft {
     return selection;
   }
 
-  private JsonNode profiles(java.io.InputStream in) throws IOException {
-    var config=parse(in.readNBytes(MAX_BYTES+1));
-    var profiles=config.required("profiles");
-    if (v2) {
-      var selected=units(profiles);
-      if (!unitsHash.isBlank() || !selected.get("units").isEmpty())
-        require(config.size()==1 && hash(selected).equals(unitsHash),"ROW_UNITS_HASH");
+  // A file missing, half written or not yet the configured one says nothing about a profile: it is a wait. Only a
+  // whole file that no longer holds the approved profile is a change.
+  private JsonNode profiles() {
+    try (var in=Files.newInputStream(Path.of(file))) {
+      var config=parse(in.readNBytes(MAX_BYTES+1));
+      var profiles=config.required("profiles");
+      if (v2) {
+        var selected=units(profiles);
+        if (!unitsHash.isBlank() || !selected.get("units").isEmpty())
+          require(config.size()==1 && hash(selected).equals(unitsHash),"ROW_UNITS_HASH");
+      }
+      return profiles;
+    } catch (IOException | IllegalArgumentException unreadable) {
+      LOG.warn("ROW_PROFILES_UNREADABLE cause={}",unreadable.getClass().getSimpleName());
+      throw new it.comune.trieste.ouf.onboarding.domain.DomainFailure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+          "ROW_PROFILES_UNAVAILABLE","Profili delle fonti momentaneamente non leggibili",Map.of("retryable",true,"retryAfter",60));
     }
-    return profiles;
   }
 
   ObjectNode profile(String tenant, JsonNode source, JsonNode catalog) {
     require(!file.isBlank(),"ROW_PROFILE_REQUIRED");
-    try (var in=Files.newInputStream(Path.of(file))) {
-      var profiles = profiles(in);
-      ObjectNode selected = null;
-      for (var profile : profiles) {
-        if (tenant.equals(profile.path("tenant").textValue())
-            && (!RowV2.is(profile) || source.required("unitProfileRef").equals(profile.get("unitProfileRef")))
-            && source.get("sourceId").equals(profile.get("sourceId"))
-            && source.get("schemaVersion").equals(profile.get("schemaVersion"))
-            && source.get("schemaHash").equals(profile.get("schemaHash"))
-            && catalog.get("hash").equals(profile.get("catalogHash"))) {
-          require(selected==null,"ROW_AMBIGUOUS_PROFILE");
-          selected=(ObjectNode)profile;
-        }
+    ObjectNode selected = null;
+    for (var profile : profiles()) {
+      if (tenant.equals(profile.path("tenant").textValue())
+          && (!RowV2.is(profile) || source.required("unitProfileRef").equals(profile.get("unitProfileRef")))
+          && source.get("sourceId").equals(profile.get("sourceId"))
+          && source.get("schemaVersion").equals(profile.get("schemaVersion"))
+          && source.get("schemaHash").equals(profile.get("schemaHash"))
+          && catalog.get("hash").equals(profile.get("catalogHash"))) {
+        require(selected==null,"ROW_AMBIGUOUS_PROFILE");
+        selected=(ObjectNode)profile;
       }
-      require(selected!=null,"ROW_PROFILE_REQUIRED");
-      return selected;
-    } catch (IOException e) { throw new IllegalArgumentException("ROW_PROFILE_REQUIRED"); }
+    }
+    require(selected!=null,"ROW_PROFILE_REQUIRED");
+    return selected;
   }
 
   boolean fileUnit(String tenant,String id,JsonNode profileId) {
     if (file.isBlank()) return false;
-    try (var in=Files.newInputStream(Path.of(file))) {
-      for (var profile:profiles(in))
-        if (RowV2.is(profile) && tenant.equals(profile.path("tenant").asText())
-            && id.equals(profile.path("sourceId").asText()) && profileId.equals(profile.at("/unitProfileRef/profileId"))) return true;
-      return false;
-    } catch (IOException e) { throw new IllegalArgumentException("ROW_PROFILE_REQUIRED"); }
+    for (var profile:profiles())
+      if (RowV2.is(profile) && tenant.equals(profile.path("tenant").asText())
+          && id.equals(profile.path("sourceId").asText()) && profileId.equals(profile.at("/unitProfileRef/profileId"))) return true;
+    return false;
   }
 
   Optional<ObjectNode> unit(String tenant,String id,JsonNode pin) {
     if (file.isBlank() || pin.isMissingNode()) return Optional.empty();
-    try (var in=Files.newInputStream(Path.of(file))) {
-      ObjectNode chosen=null;
-      for (var profile:profiles(in)) {
-        if (RowV2.is(profile) && tenant.equals(profile.path("tenant").asText())
-            && pin.path("profileId").equals(profile.at("/unitProfileRef/profileId"))) {
-          require(id.equals(profile.path("sourceId").textValue())
-              && pin.equals(profile.get("unitProfileRef")),"ROW_PROFILE_DRIFT");
-          require(chosen==null,"ROW_AMBIGUOUS_PROFILE");
-          RowV2.negotiated(profile);
-          chosen=(ObjectNode)profile;
-        }
+    ObjectNode chosen=null;
+    for (var profile:profiles()) {
+      if (RowV2.is(profile) && tenant.equals(profile.path("tenant").asText())
+          && pin.path("profileId").equals(profile.at("/unitProfileRef/profileId"))) {
+        require(id.equals(profile.path("sourceId").textValue())
+            && pin.equals(profile.get("unitProfileRef")),"ROW_PROFILE_DRIFT");
+        require(chosen==null,"ROW_AMBIGUOUS_PROFILE");
+        RowV2.negotiated(profile);
+        chosen=(ObjectNode)profile;
       }
-      return Optional.ofNullable(chosen);
-    } catch (IOException e) { throw new IllegalArgumentException("ROW_PROFILE_REQUIRED"); }
+    }
+    return Optional.ofNullable(chosen);
   }
 
   static boolean current(JsonNode material,JsonNode rule) {
