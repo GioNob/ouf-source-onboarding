@@ -9,8 +9,11 @@ cursor. A source disabled after publication remains visible with sourceStatus
 DISABLED so the consumer can stop new admission. Draft/review/approved-only
 versions are not emitted. A row-model source that cannot be resolved now (denied,
 disabled, or with the row model switched off) is left out of the page and does not
-stop the others. It returns by itself on a later sweep. Every run still reads the
-active publication of its own source, so an omitted source starts nothing new.
+stop the others. It is listed again on the first sweep that can resolve it.
+That does not always restart its work. Ingestion may start an ordinary run of an
+omitted source shortly after its last check: the run finds the active publication
+denied (403), and the source stays paused until a person resumes it there.
+Periodic row sources wait and resume alone.
 An ACTIVE lookup is available at
 `GET /api/onboarding/v1/runtime/publications/{sourceId}/active`.
 
