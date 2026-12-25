@@ -69,6 +69,8 @@ final class RowCsvFrozen implements RowCsvReadings.Held {
   static Key key(Map<String,Object> row) { return new Key((UUID)row.get("practice_id"),(String)row.get("candidate_version")); }
 
   static View view(JdbcClient db,RowCsvReadings readings,Map<String,Object> row) {
+    // A row read with its candidate needs no other reading.
+    if (row.get("candidate") instanceof String text) return View.of(parseFile(text));
     var key=key(row);
     return readings.read(key,RowCsvFrozen.class,()->new RowCsvFrozen(whole(db,key))).view();
   }
