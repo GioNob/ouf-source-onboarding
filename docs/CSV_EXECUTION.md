@@ -215,7 +215,7 @@ Con `ouf.onboarding.row-model.csv-staging-cleanup-enabled=true` Onboarding cance
 | DELETING | Intenzione registrata prima di toccare il deposito | DELETED dopo la cancellazione. Dopo un arresto o un errore si ripete lo stesso passo, con una nuova prova |
 | DELETED | File cancellato | Nessuno |
 
-- **Quando entra.** La pratica ha un lotto autorizzato ed è VISIBLE, BLOCKED o chiusa in modo definitivo. Sono escluse le chiusure che la ripresa può riaprire (`RowCsvExecution.PASSING` ed EXPIRED). I file mai approvati non entrano: per loro non esiste alcuna scadenza.
+- **Quando entra.** La pratica ha un lotto autorizzato ed è VISIBLE, BLOCKED o chiusa in modo definitivo. Sono escluse le chiusure che la ripresa può riaprire (`RowCsvExecution.PASSING` ed EXPIRED). I file mai approvati non entrano: seguono la loro [scadenza](FILE_EXPIRY.md).
 - **Quando attende.** Il file è ancora in uso (NEEDED: un altro file caricato sullo stesso oggetto, un profilo in corso, una revisione che lo cita), UDP non lo custodisce (PENDING) o ne custodisce uno diverso (MISMATCH). La domanda si ripete da 5 minuti a un giorno. Un errore, un 403 o una risposta malformata seguono la ripresa ordinaria, fino a 15 minuti o al `Retry-After`. Nessuna attesa chiude la pratica e nessuna richiede un intervento.
 - **Limiti.** UDP custodisce gli originali solo per i lotti consegnati a gruppi. Per gli altri la risposta resta PENDING e il file resta nel deposito. Un originale consegnato in più parti resta MISMATCH, perché l'impronta dell'intero file non si ricava da quelle delle parti.
 - **Dopo la cancellazione** nessun passaggio della pratica legge il file. Riaprire lo stesso file dà la risposta già prevista per un file usato. Per una nuova pratica si carica di nuovo.

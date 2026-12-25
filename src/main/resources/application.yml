@@ -19,6 +19,12 @@ management:
 ouf:
   onboarding:
     csv-meaning-review-enabled: ${OUF_ONBOARDING_CSV_MEANING_REVIEW_ENABLED:false}
+    file-expiry:
+      default-days: ${OUF_ONB_FILE_EXPIRY_DEFAULT_DAYS:30}
+      notice-days: ${OUF_ONB_FILE_EXPIRY_NOTICE_DAYS:7}
+      min-days: ${OUF_ONB_FILE_EXPIRY_MIN_DAYS:7}
+      max-days: ${OUF_ONB_FILE_EXPIRY_MAX_DAYS:365}
+      standard-retention-ref: ${OUF_ONB_FILE_EXPIRY_STANDARD_RETENTION_REF:retention://managed-files/30d}
     codelist-doubts.enabled: ${OUF_ONB_CODELIST_DOUBTS_ENABLED:false}
     row-control:
       csv-gateway-cert-sha256: ${OUF_ONB_ROW_CONTROL_CSV_GATEWAY_CERT_SHA256:}

@@ -244,7 +244,7 @@ public class RowCsvPractice {
             and s.owner_ref=p.subject_id and s.source_kind='INTERNAL_MANAGED' and s.acquisition_mode='MANAGED'
             and s.metadata->>'managedTenantId'=p.tenant_id and s.metadata->>'managedFileAssetId'=p.asset_id::text
             and s.metadata->>'fileProfileId'=p.profile_id::text
-          join ouf_onboarding.managed_file_asset a on a.asset_id=p.asset_id and a.status='PROFILED'
+          join ouf_onboarding.managed_file_asset a on a.asset_id=p.asset_id and (a.status='PROFILED' or :withdrawn and a.status='EXPIRED')
             and a.uploaded_by=p.subject_id and a.staging_ref=p.staging_ref
             and s.metadata->>'contentHash'=a.content_hash
             and a.content_hash=(cast(p.source_document as jsonb)#>>'{observed,fileHash}')
@@ -510,6 +510,7 @@ public class RowCsvPractice {
     var ref=SourceUnitProfiles.Reference.parse(args.path("unitProfileRef"));
     require("table:0".equals(ref.unitRef()),"ROW_UNIT");
     String digest=hash(args),tenant=p.tenantId(),subject=p.subjectId();
+    if (files.tenantOwnerProven(asset,tenant,subject)) UploadedFileExpiry.requireAvailable(db,asset);
     var prior=replay(p,key,digest);
     if (prior!=null) return finishOpening(p,prior);
     String policyHash=practicePolicy(contract,selection==null?null:CodelistProfiles.selected(selection));
@@ -544,6 +545,7 @@ public class RowCsvPractice {
       if (past!=null) return past;
       db.sql("select asset_id from ouf_onboarding.managed_file_asset where asset_id=:a for update")
           .param("a",asset).query(UUID.class).single();
+      UploadedFileExpiry.requireAvailable(db,asset);
       authorize(p,CREATE,null,"COMMAND");
       files.resolve(asset,null,null,ref,tenant,subject);
       files.scopedAsset(files.asset(asset),"table:0",sourceId,p);
@@ -2060,7 +2062,9 @@ public class RowCsvPractice {
         out.put("next",recorded());
         return CsvPracticeState.REJECTED;
       }
-      var next=RowCsvExecution.revoked();
+      var expiry=files.expiry(List.of(h.asset())).getOrDefault(h.asset(),Map.of());
+      var next="EXPIRED".equals(expiry.get("phase"))
+          ?SourceApiNext.blocked("CSV_FILE_EXPIRED","AGENT",List.of(),(String)expiry.get("note")):RowCsvExecution.revoked();
       out.put("state","HELD");
       out.put("message",next.get("userMessage"));
       out.put("next",next);
@@ -2705,6 +2709,9 @@ public class RowCsvPractice {
 
   private Head reviewer(PrincipalContext actor,UUID id) {
     if (actor.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
+    db.sql("select asset_id from ouf_onboarding.csv_practice where practice_id=:p and tenant_id=:t and issuer=:i and subject_id=:s")
+        .param("p",id).param("t",actor.tenantId()).param("i",actor.issuer()).param("s",actor.subjectId())
+        .query(UUID.class).optional().ifPresent(asset->UploadedFileExpiry.requireAvailable(db,asset));
     var h=head(actor.tenantId(),id,false);
     h.owner(actor);
     authorize(actor,RowModelService.REVIEW,h.sourceId(),"COMMAND");
@@ -2786,6 +2793,7 @@ public class RowCsvPractice {
       var fileName=Objects.toString(files.asset(h.asset()).get("display_name"),"File CSV");
       ManagedFileService.validateFileName(fileName);
       card.put("reviewSnapshot",Map.of("file",Map.of("fileName",fileName,"assetId",h.asset()),"owner",h.subject(),"sourceName",h.sourceId()));
+      files.expiry(List.of(h.asset())).values().forEach(expiry->card.put("fileExpiry",expiry));
       card.put("vocabularyUnverified",h.pin().path("classifications").isEmpty());
       card.put("codelists",codelists);
       if (h.revision()>1) {

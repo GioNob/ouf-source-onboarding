@@ -735,6 +735,8 @@ public class ManagedOnboardingReviewService {
     if("REJECTED".equals(current.get("state"))&&db.sql("select exists(select 1 from ouf_onboarding.managed_candidate_recovery where candidate_id=:v and operation='WITHDRAW')")
         .param("v",current.get("onboarding_version_id")).query(Boolean.class).single())result.put("candidateDisposition","WITHDRAWN");
     result.put("humanApprovalRequired",!Set.of("APPROVED","ACTIVE","SUPERSEDED").contains(current.get("state")));
+    UploadedFileExpiry.file(db,(UUID)current.get("onboarding_version_id")).ifPresent(file->files.expiry(List.of(file)).values().stream()
+        .filter(expiry->!"SCHEDULED".equals(expiry.get("phase"))).forEach(expiry->result.put("fileExpiry",expiry)));
     if(review!=null){
       if(!Objects.equals(review.get("configuration_hash"),current.get("configuration_hash")))
         throw fail(HttpStatus.CONFLICT,"ONB_REVIEW_CONFIGURATION_DRIFT");
@@ -913,6 +915,8 @@ public class ManagedOnboardingReviewService {
     var review=humanReview(p,challenge);
     String source=String.valueOf(review.get("source_id"));
     UUID versionId=(UUID)review.get("onboarding_version_id");
+    var file=UploadedFileExpiry.file(db,versionId);
+    file.ifPresent(id->UploadedFileExpiry.requireAvailable(db,id));
     var comparison=schemaNotices.getObject().authorizedComparison(p,source,versionId);
     var card=new LinkedHashMap<>(onboarding.approvalCard(challenge));
     var version=onboarding.version(source,versionId);
@@ -927,6 +931,7 @@ public class ManagedOnboardingReviewService {
       card.remove("configuration");
       return card;
     }
+    file.ifPresent(id->files.expiry(List.of(id)).values().forEach(expiry->card.put("fileExpiry",expiry)));
     var snapshot=snapshot(version);
     if(!snapshot.isEmpty())card.put("reviewSnapshot",snapshot);
     comparison.ifPresent(value -> {

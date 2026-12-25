@@ -210,6 +210,7 @@ public class SourceRevisionService {
     // Serialize custody with initial onboarding and other sources competing for an unattached upload.
     db.sql("select asset_id from ouf_onboarding.managed_file_asset where asset_id=:a for update")
         .param("a",ref.assetId()).query(UUID.class).single();
+    UploadedFileExpiry.requireAvailable(db,ref.assetId());
     var pin=request.unitProfileRef();
     String unit=pin==null?"table:0":pin.unitRef();
     var asset=files.checkBinding(files.asset(ref.assetId()),unit,source,bound->reviews.assetConflict(p,bound));

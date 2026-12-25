@@ -15,6 +15,7 @@
     "installation.configuration.read": [],
     "installation.configuration.write": [],
     "ouf.ingestion.configuration.attest": ["module", "onboardingVersionId"],
+    "ouf.managed-source.file.expiry.manage": [],
     "ouf.managed-source.file.profile": ["assetRef", "detailLevel", "jobRef", "module"],
     "ouf.managed-source.file.upload": [],
     "ouf.managed-source.onboarding.create": [],
