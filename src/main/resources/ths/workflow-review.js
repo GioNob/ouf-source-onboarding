@@ -243,6 +243,11 @@
   function termLabel(card, iri) {
     return termFor(card,iri)?.labelIt || unverified;
   }
+  // The plan keeps the words of the day it was proposed. A term named since then is shown with its name.
+  function leafReason(card, leaf) {
+    const label = termFor(card,leaf.target?.propertyIri)?.labelIt;
+    return label ? leaf.reason.replace(/^«Etichetta assente · [^»]*»/,() => '«'+label+'»') : leaf.reason;
+  }
   function termIdentifier(card, iri, parent) {
     const reference = element('details','',parent);
     reference.open = false;
@@ -1342,7 +1347,7 @@
           element('p','I valori non sono stati confrontati con un elenco di termini riconosciuti.',how);
         element('td',use(leaf),tr);
         element('td',excluded ? 'Nessuno' : joined(access(leaf),accessReason(leaf)),tr);
-        const choices = element('td',leaf.reason,tr);
+        const choices = element('td',leafReason(card,leaf),tr);
         for (const choice of leaf.alternatives) element('p',joined(target(choice.target),choice.fact),choices);
         if (leaf.dependsOn.length) element('p','Dipende da ' + leaf.dependsOn.join(', '),choices);
         flag('FIELD',leaf.field,element('td','',tr));
@@ -1359,12 +1364,12 @@
         const row=element('tr','',changes);
         element('th',name,row).scope='row';
         for (const text of [before,after,
-          same?'Invariata':card.progress?.accessRevision?'Scelta di accesso nella scheda':plan.change?.answer || b?.reason || 'Nuova verifica',
+          same?'Invariata':card.progress?.accessRevision?'Scelta di accesso nella scheda':plan.change?.answer || b && leafReason(card,b) || 'Nuova verifica',
           (plan.change?.recheck||[]).filter(f=>f!==name).join(', ') || '—']) element('td',text,row);
       }
       compare('Significato della riga',previous,plan,p=>joined(p.grain,label(p.roots.record)));
       for(const [key,field,title,describe] of [
-        ['leaves','field','',l=>joined(target(l.target),use(l),reader(l),access(l),l.reason)],
+        ['leaves','field','',l=>joined(target(l.target),use(l),reader(l),access(l),leafReason(card,l))],
         ['groups','id','Gruppo ',(g,p)=>conditions(g,p.groups)+' · '+identity(g)+' '+g.reason],
         ['nodes','id','Collegamento ',n=>n.path.map(p=>label(p.propertyIri)+' verso '+label(p.classIri)).join(', ')],
         ['valueMaps','valueMapRef','Tabella di valori ',m=>m.definition.kind==='INDEX_REF'
@@ -1543,7 +1548,7 @@
       if (leaf.verdict!=='FIT' && !excluded) element('p','Corrispondenza da verificare.',row);
       if (leaf.dependsOn.length) element('p','Dipende da '+leaf.dependsOn.join(', ')+'. Per renderla pubblica apri anche queste colonne.',row);
       if (!excluded && card.vocabularyUnverified && leaf.reader==='IDENTITY') element('p','I valori non sono stati confrontati con un elenco di termini riconosciuti.',row);
-      element('p',leaf.reason,row);
+      element('p',leafReason(card,leaf),row);
       for (const choice of leaf.alternatives) element('p','Alternativa · '+[target(choice.target),choice.fact].filter(Boolean).join(' · '),row);
       element('p',excluded?'Nessun accesso. '+accessReason(leaf):
         (opened?'Pubblica. La proprietà sarà consultabile secondo le regole in vigore. ':
@@ -2129,7 +2134,7 @@
     return rows;
   }
   function batchResult(counts) {
-    return `Decisioni registrate: ${counts.published} termini pubblicati, ${counts.changesRequested} con modifiche richieste, ${counts.rejected} rifiutati. Torna nella chat: l'agente riceve l'esito e prosegue.`;
+    return `Decisioni registrate: ${counts.published} termini pubblicati, ${counts.changesRequested} con modifiche richieste, ${counts.rejected} rifiutati. Torna alla chat e scrivi «fatto»: l’agente legge l’esito e prosegue.`;
   }
   function renderBatch(review) {
     const {card, article} = review;

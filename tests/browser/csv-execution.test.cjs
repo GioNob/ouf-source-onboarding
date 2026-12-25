@@ -136,6 +136,27 @@ test('CSV personal rejection with an unknown outcome prevents approval until ref
   assert.ok(item.article.inert);
 });
 
+test('a term named after the proposal is shown with its name in every view', async () => {
+  const script=view('workflow-review');
+  const source=script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+
+    script.slice(script.indexOf('function csvReview'),script.indexOf('function reviewCard'));
+  const iri='https://example.org/onto/'+'x'.repeat(80), prefix='«Etichetta assente · '+iri.slice(0,60)+'…» ';
+  for (const personal of [false,true]) for (const named of [true,false]) {
+    const model=structuredClone(require('../../contracts/row-qualification/csv-practice.json').rounds[0].callback.model);
+    const leaf=model.plan.leaves.find(l=>l.target?.role==='PROPERTY');
+    leaf.target.propertyIri=iri;
+    const previousPlan=structuredClone(model.plan);
+    leaf.reason=prefix+'Confermato dalla persona.';
+    const seen=[], card={rowModel:model,previousPlan,reviewSnapshot:{file:{}},challenge_id:'c',configuration_hash:'h',lockVersion:1,
+      verifiedTerms:named?{[iri]:{labelIt:'nome del parcheggio'}}:{},...(personal?{personalWarnings:{}}:{})};
+    require('node:vm').runInNewContext(source+';csvReview(card,{},()=>{});',{card,canApprove:()=>false,detail(){},
+      element:(tag,t)=>{seen.push(String(t));return {setAttribute(){}};}});
+    const text=seen.join('\n');
+    // Without a name in the registry the sentence is still true.
+    assert.equal(text.includes('Etichetta assente'),!named);
+    if (named) assert.ok(text.split('«nome del parcheggio» Confermato dalla persona.').length>2,'card and comparison');
+  }
+});
 test('CSV access uses header order, separate personal review and one final decision', async () => {
   const script=view('workflow-review');
   const source=script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+

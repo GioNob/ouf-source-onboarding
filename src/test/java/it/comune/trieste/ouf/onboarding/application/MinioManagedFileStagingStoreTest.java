@@ -1,6 +1,7 @@
 package it.comune.trieste.ouf.onboarding.application;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.Mockito.*;
 import io.minio.MinioClient;
 import java.io.ByteArrayInputStream;
@@ -28,6 +29,61 @@ class MinioManagedFileStagingStoreTest {
             new SystemEnvironmentPropertySource("deployment",variables)))
         .withUserConfiguration(MinioManagedFileStagingStore.class,ManagedFileContentInspector.class)
         .run(ctx->{assertThat(ctx).hasNotFailed();assertThat(ctx).hasSingleBean(MinioManagedFileStagingStore.class);});
+  }
+
+  /** A store that accepts and says nothing, or says one byte at a time without ever finishing. */
+  private static java.net.ServerSocket stuck(boolean trickle) throws java.io.IOException {
+    var server=new java.net.ServerSocket(0,50,java.net.InetAddress.getLoopbackAddress());
+    Thread.ofVirtual().start(()->{
+      while (!server.isClosed()) try {
+        var socket=server.accept();
+        Thread.ofVirtual().start(()->{
+          try (socket) {
+            var out=socket.getOutputStream();
+            if (trickle) out.write("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n".getBytes());
+            while (!server.isClosed()) {
+              if (trickle) out.write('x');
+              Thread.sleep(50);
+            }
+          } catch (Exception closed) { }
+        });
+      } catch (java.io.IOException closed) { }
+    });
+    return server;
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void aStoreThatNeverAnswersGivesTheReadingPlaceBack(boolean trickle,@TempDir Path directory) throws Exception {
+    Path key=Files.writeString(directory.resolve("key"),"fake-test-secret-only");
+    try (var server=stuck(trickle)) {
+      new ApplicationContextRunner().withPropertyValues(
+          "ouf.onboarding.staging.endpoint=http://127.0.0.1:"+server.getLocalPort(),
+          "ouf.onboarding.staging.bucket=ouf-managed-files",
+          "ouf.onboarding.staging.access-key-file="+key,"ouf.onboarding.staging.secret-key-file="+key,
+          "ouf.onboarding.staging.idle-timeout=PT0.3S","ouf.onboarding.staging.call-timeout=PT1S")
+          .withUserConfiguration(MinioManagedFileStagingStore.class,ManagedFileContentInspector.class)
+          .run(ctx->{
+            var storage=ctx.getBean(MinioManagedFileStagingStore.class);
+            String ref="object://managed-files/"+java.util.UUID.randomUUID();
+            assertTimeoutPreemptively(java.time.Duration.ofSeconds(10),()->{
+              assertThatThrownBy(()->storage.get(ref)).hasMessageContaining("read failed");
+              assertThat(storage.missing(ref)).isFalse();
+              assertThatThrownBy(()->storage.put(new ByteArrayInputStream(new byte[]{1}),1,"text/csv")).hasMessageContaining("write failed");
+              assertThatThrownBy(()->storage.delete(ref)).hasMessageContaining("delete failed");
+            });
+          });
+    }
+  }
+
+  @Test void aTimeoutWithoutAnEndIsRefused(@TempDir Path directory) throws Exception {
+    Path key=Files.writeString(directory.resolve("key"),"fake-test-secret-only");
+    for (String name:java.util.List.of("connect-timeout","idle-timeout","call-timeout"))
+      new ApplicationContextRunner().withPropertyValues("ouf.onboarding.staging.endpoint=http://127.0.0.1:9000",
+          "ouf.onboarding.staging.bucket=ouf-managed-files","ouf.onboarding.staging.access-key-file="+key,
+          "ouf.onboarding.staging.secret-key-file="+key,"ouf.onboarding.staging."+name+"=PT0S")
+          .withUserConfiguration(MinioManagedFileStagingStore.class,ManagedFileContentInspector.class)
+          .run(ctx->assertThat(ctx).as(name).hasFailed());
   }
 
   @Test void rejectsNonManagedReferencesBeforeMinioAccess(){

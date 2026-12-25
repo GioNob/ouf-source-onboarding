@@ -19,6 +19,34 @@ class RowModelContractTest {
   }
   static ObjectNode example(String name) throws IOException { return fixture("esempi/"+name); }
 
+  @Test void aLongPathIsReadLikeAShortOne() {
+    var node=JSON.createObjectNode().put("id","detail").put("parent","record").put("portion","").put("reason","x");
+    node.putArray("evidenceRefs").add("e");
+    node.putArray("path").addObject();
+    for (String path:List.of("/"+"a".repeat(200_000),"/a~1b".repeat(50_000),"/".repeat(200_000))) {
+      // The path is accepted: the only thing left to refuse is the empty step.
+      assertThatThrownBy(()->RowSchema.V2.part("node",node.put("portion",path)))
+          .isInstanceOf(IllegalArgumentException.class).hasMessageStartingWith("$.path[0]");
+      assertThatThrownBy(()->RowSchema.V2.part("node",node.put("portion",path+"~2")))
+          .isInstanceOf(IllegalArgumentException.class).hasMessage("$.portion pattern");
+    }
+  }
+
+  @Test void thePathGrammarOfTheContractIsUnchanged() throws IOException {
+    var schema=parse(Files.readAllBytes(Path.of("contracts/ouf.row-model.v2/ouf.row-model.v2.schema.json")));
+    String grammar=schema.at("/$defs/node/properties/portion/pattern").textValue();
+    var published=java.util.regex.Pattern.compile(grammar);
+    var used=RowSchema.compile(grammar);
+    var texts=new ArrayList<>(List.of(""));
+    for (int start=0,length=1;length<=6;length++) {
+      int end=texts.size();
+      for (int i=start;i<end;i++) for (char c:"/~02a\n".toCharArray()) texts.add(texts.get(i)+c);
+      start=end;
+    }
+    assertThat(texts).hasSizeGreaterThan(50_000)
+        .allMatch(text->published.matcher(text).find()==used.matcher(text).find());
+  }
+
   @Test void allExamplesIncludingExactNegativeReasons() throws IOException {
     var manifest = fixture("catalogo");
     var reasons = example("motivi");

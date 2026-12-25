@@ -122,6 +122,15 @@ final class RowSchema {
   }
   private static final Map<String,Pattern> PATTERNS = new java.util.concurrent.ConcurrentHashMap<>();
 
+  // The JSON Pointer grammar of the contracts, whose bytes are frozen by shared digests. Java repeats a group by recursion
+  // and a path of a few thousand characters exhausts the stack. Each character has one reading only, so the possessive
+  // form accepts exactly the same texts without going back.
+  private static final String POINTER="^(?:/(?:[^~/]|~[01])*)*$", POSSESSIVE="^(?:/(?:[^~/]|~[01])*+)*+$";
+
+  static Pattern compile(String pattern) {
+    return Pattern.compile(POINTER.equals(pattern)?POSSESSIVE:pattern,Pattern.UNICODE_CHARACTER_CLASS);
+  }
+
   private RowSchema(String contract) {
     joint=false;
     try (var in = RowSchema.class.getResourceAsStream("/contracts/"+(contract.endsWith(".json")?contract:contract+".schema.json"))) {
@@ -246,7 +255,7 @@ final class RowSchema {
       if (length < s.path("minLength").asInt()) throw new Violation(path, "minLength");
       if (length > s.path("maxLength").asInt(Integer.MAX_VALUE)) throw new Violation(path, "maxLength");
       if (s.has("pattern") && !PATTERNS.computeIfAbsent(s.get("pattern").asText(),
-          p -> Pattern.compile(p, Pattern.UNICODE_CHARACTER_CLASS)).matcher(text).find()) throw new Violation(path, "pattern");
+          RowSchema::compile).matcher(text).find()) throw new Violation(path, "pattern");
     } else if (v.isIntegralNumber()) {
       if (v.longValue() < s.path("minimum").asLong(Long.MIN_VALUE)) throw new Violation(path, "minimum");
       if (v.longValue() > s.path("maximum").asLong(Long.MAX_VALUE)) throw new Violation(path, "maximum");

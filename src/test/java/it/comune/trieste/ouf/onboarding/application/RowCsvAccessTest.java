@@ -291,6 +291,7 @@ class RowCsvAccessTest {
     link(basis);
     var titolo=(ObjectNode)basis.at("/plan/leaves/1");
     assertThat(RowCsvLinks.outside(basis,true)).as("a reserved column is not missing").isEmpty();
+    assertThat(RowCsvLinks.readWithRow(basis,true)).as("nor can everybody read it").isEmpty();
     titolo.put("dataAccessLabel","OPEN");
     for (boolean confirmed:new boolean[]{false,true})
       assertThat(RowCsvLinks.outside(basis,confirmed)).containsExactly(new RowCsvPractice.Outside("detail",List.of("titolo"),
@@ -301,6 +302,8 @@ class RowCsvAccessTest {
     basis.withArray("/plan/leaves").remove(basis.at("/plan/leaves").size()-1);
     first.put("dataAccessLabel","OPEN");
     assertThat(RowCsvLinks.outside(basis,true)).isEmpty();
+    assertThat(RowCsvLinks.readWithRow(basis,true)).containsExactly("detail");
+    assertThat(RowCsvLinks.readWithRow(basis,false)).isEmpty();
     assertThat(RowCsvLinks.outside(basis,false)).containsExactly(new RowCsvPractice.Outside("detail",List.of("titolo"),
         RowCsvPractice.Reason.APPROVED,List.of(),false));
     basis.withArray("/plan/groups/0/key").removeAll();

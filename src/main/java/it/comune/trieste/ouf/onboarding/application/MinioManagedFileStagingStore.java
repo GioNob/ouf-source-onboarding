@@ -6,12 +6,16 @@ import io.minio.PutObjectArgs;
 import io.minio.RemoveObjectArgs;
 import io.minio.StatObjectArgs;
 import io.minio.errors.ErrorResponseException;
+import io.minio.http.HttpUtils;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
+import okhttp3.OkHttpClient;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -32,14 +36,27 @@ public class MinioManagedFileStagingStore implements ManagedFileStagingStore {
       @Value("${ouf.onboarding.staging.endpoint}") String endpoint,
       @Value("${ouf.onboarding.staging.bucket}") String bucket,
       @Value("${ouf.onboarding.staging.access-key-file}") Path accessKeyFile,
-      @Value("${ouf.onboarding.staging.secret-key-file}") Path secretKeyFile, ManagedFileContentInspector inspector) throws Exception {
+      @Value("${ouf.onboarding.staging.secret-key-file}") Path secretKeyFile,
+      @Value("${ouf.onboarding.staging.connect-timeout:PT5S}") Duration connect,
+      @Value("${ouf.onboarding.staging.idle-timeout:PT10S}") Duration idle,
+      @Value("${ouf.onboarding.staging.call-timeout:PT2M}") Duration call, ManagedFileContentInspector inspector) throws Exception {
     this.inspector=inspector;
     this.bucket=bucket;
     if(!bucket.matches("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]"))throw new IllegalArgumentException("invalid staging bucket");
     String access=Files.readString(accessKeyFile).strip();
     String secret=Files.readString(secretKeyFile).strip();
     if(access.isEmpty()||secret.isEmpty())throw new IllegalArgumentException("staging credentials must not be empty");
-    this.minio=MinioClient.builder().endpoint(endpoint).credentials(access,secret).build();
+    this.minio=MinioClient.builder().endpoint(endpoint).credentials(access,secret)
+        .httpClient(bounded(connect,idle,call),true).build();
+  }
+
+  // The defaults of the library wait five minutes for every read and set no end to the whole call:
+  // a store that accepts and says nothing would keep the only place where files are read.
+  private static OkHttpClient bounded(Duration connect,Duration idle,Duration call) {
+    for (var limit:List.of(connect,idle,call))
+      if (limit.toMillis()<1) throw new IllegalArgumentException("staging timeouts must be positive");
+    return HttpUtils.newDefaultHttpClient(connect.toMillis(),idle.toMillis(),idle.toMillis())
+        .newBuilder().callTimeout(call).build();
   }
 
   // Visible for storage tests without reading any real credentials.

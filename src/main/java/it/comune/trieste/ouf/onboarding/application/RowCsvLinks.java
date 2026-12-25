@@ -159,6 +159,15 @@ final class RowCsvLinks {
     return List.copyOf(outside);
   }
 
+  /** The linked objects with public columns that anyone who reads links sees with their row. */
+  static Set<String> readWithRow(JsonNode model,boolean confirmed) {
+    var links=new RowCsvLinks(model);
+    var nodes=new HashSet<String>();
+    links.paths.forEach((id,path)->{ if (!Collections.disjoint(path.fields,links.open)) nodes.add(id); });
+    outside(model,confirmed).forEach(out->nodes.remove(out.node()));
+    return Set.copyOf(nodes);
+  }
+
   /** The columns of the file that are read together with their row: the page shows them and the approval opens them. */
   static Set<Integer> shown(JsonNode model,List<Choice> choices) {
     var fields=new HashSet<String>();

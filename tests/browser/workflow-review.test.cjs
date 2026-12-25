@@ -634,7 +634,7 @@ async function semanticBatchReview(browser, base) {
     assert.equal(posts.length,0);
     mode = 'success';
     await confirm.click();
-    const result = /Decisioni registrate: 2 termini pubblicati, 1 con modifiche richieste, 0 rifiutati.*Torna nella chat/;
+    const result = /Decisioni registrate: 2 termini pubblicati, 1 con modifiche richieste, 0 rifiutati.*Torna alla chat e scrivi «fatto»/;
     await page.locator('#status').filter({hasText:result}).waitFor();
     assert.deepEqual(posts,[{body:request,path:'/trusted-human/semantic/api/'+card.challenge_id+'/decision',csrf:'fixture-csrf'}]);
     assert.equal(await choices.count(),0);
