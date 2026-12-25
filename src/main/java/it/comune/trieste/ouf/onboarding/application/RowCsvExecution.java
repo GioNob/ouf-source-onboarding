@@ -971,6 +971,18 @@ final class RowCsvExecution {
 
   private ObjectNode whole(Work w) { return RowCsvFrozen.whole(db,RowCsvFrozen.key(w.row)); }
 
+  /**
+   * What Semantic publishes now. It refuses the question itself when it publishes between the reading of the catalog and
+   * that of the terms: a wait, and the next attempt reads both again. Only an answer can say that the approval has changed.
+   */
+  private static <T> T published(java.util.function.Supplier<T> question) {
+    try { return question.get(); }
+    catch(SourceApiFetchPort.Failure refused) {
+      if(!RowRetry.closes(refused)) throw refused;
+      throw RowSemantic.translated(refused,RowSemantic.READ);
+    }
+  }
+
   private void process(Work w) {
     require(current(w),"CSV_AUTHORITY");
     if(RENEWABLE.contains(w.phase)) requireFirst(w);
@@ -1004,8 +1016,8 @@ final class RowCsvExecution {
       if (pin.has("typedColumns"))
         RowRetry.same(practice.typedEnabled() && RowCsvReaderBinding.present(model),"CSV_INCOMPATIBLE");
       var terms=doc(row,"term_configuration");
-      var release=CodelistProfiles.joint(pin)?CodelistProfiles.catalog(semantic,pin,tenant,pin.has("typedColumns"),false)
-          :pin.has("typedColumns")?semantic.readerCatalog(tenant,false):semantic.catalog(tenant);
+      var release=published(()->CodelistProfiles.joint(pin)?CodelistProfiles.catalog(semantic,pin,tenant,pin.has("typedColumns"),false)
+          :pin.has("typedColumns")?semantic.readerCatalog(tenant,false):semantic.catalog(tenant));
       RowRetry.same(tenant.equals(text(model,"tenant"))
           && w.source.equals(model.at("/source/sourceId").asText()),"CSV_DRIFT");
       var cfg=JSON.createObjectNode().put("batchId",row.get("batch_id").toString()).put("receiptRef",row.get("receipt_id").toString());
@@ -1013,7 +1025,8 @@ final class RowCsvExecution {
       cfg.set("pin",pin);
       cfg.set("configuration",terms);
       RowRetry.same(hash(cfg).equals(row.get("target_hash")),"CSV_CONFIGURATION");
-      RowRetry.same(RowCsvTerms.unchanged(model,pin,terms,release,localKeyEnabled(),request->semantic.terms(tenant,request)),
+      RowRetry.same(RowCsvTerms.unchanged(model,pin,terms,release,localKeyEnabled(),
+          request->published(()->semantic.terms(tenant,request))),
           "VOCABULARY");
       var approved=new RowCsvCompiler.Approval(w.id,(UUID)w.row.get("challenge_id"),(UUID)row.get("decision_id"),
           hash(cfg),((Number)row.get("config_revision")).intValue(),model,doc(row,"manifest"),terms,

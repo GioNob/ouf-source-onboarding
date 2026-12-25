@@ -541,6 +541,114 @@ class RowModelPostgresTest {
     }
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"READY","DOWN"})
+  void aLateProbeCannotReplaceANewerWindow(String answer) {
+    String t=UUID.randomUUID().toString(), binding="codelist-v1:"+t;
+    var restarted=new SourceApiRecovery(db,transactions,grants);
+    assertThatThrownBy(()->recovery.fetch(t,binding,"read",()->{
+      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(26));
+    })).isInstanceOf(DomainFailure.class);
+    Runnable twoDays=()->assertThat(db.sql("""
+        update ouf_onboarding.api_fetch_recovery set retry_at=retry_at-interval '48 hours',
+          next_probe_at=next_probe_at-interval '48 hours' where tenant_id=:t and paused
+        """).param("t",t).update()).isOne();
+    twoDays.run();
+    recovery.probe(t,binding,(key,cause)->{
+      // This probe is slow. Meanwhile another instance has asked again and opened the window.
+      twoDays.run();
+      restarted.probe(t,binding,(other,reason)->7);
+      if ("DOWN".equals(answer)) throw new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",java.time.Duration.ofHours(1));
+      return 8;
+    });
+    assertThat(db.sql("""
+        select generation=2 and ready_epoch=7 and maximum_attempts=1 and not paused and last_code='SOURCE_UNAVAILABLE'
+          and retry_at<=clock_timestamp() from ouf_onboarding.api_fetch_recovery where tenant_id=:t
+        """).param("t",t).query(Boolean.class).single()).isTrue();
+    assertThat(restarted.fetch(t,binding,"read",()->"ok")).isEqualTo("ok");
+  }
+
+  /** The pages of one evidence at Semantic, which keeps them for a limited time and answers 409 to what follows a missing one. */
+  private static final class Pages {
+    final RowSemantic service=mock(RowSemantic.class);
+    final List<Integer> offsets=new ArrayList<>();
+    int stored,down=-1;
+    String reason;
+    boolean refused;
+
+    Pages() {
+      when(service.codelistCsv(anyString(),any(),any())).thenAnswer(call->{
+        ObjectNode request=call.getArgument(1);
+        int count=request.get("observationCount").asInt(), offset=request.path("offset").asInt(count);
+        offsets.add(offset);
+        if (down==offset) throw SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"ROW_SEMANTIC_UNAVAILABLE",true);
+        if (refused || offset>stored) {
+          var conflict=SourceApiService.failure(org.springframework.http.HttpStatus.CONFLICT,"CODELIST_EXCHANGE_REJECTED",false);
+          conflict.initCause(new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null,reason,null,null,409));
+          throw conflict;
+        }
+        if (!request.has("offset")) return JSON.createObjectNode().put("verified",true);
+        stored=Math.max(stored,offset+request.get("observations").size());
+        var ack=JSON.createObjectNode().put("nextOffset",offset+request.get("observations").size());
+        ack.set("extensions",request.get("extensions"));
+        ack.set("pageHash",request.get("pageHash"));
+        return ack;
+      });
+    }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void pagesThatHaveExpiredAreSentAgain(boolean complete) {
+    var context=JSON.createObjectNode().put("tenant",UUID.randomUUID().toString()).put("practiceRef",UUID.randomUUID().toString())
+        .put("analysisId",UUID.randomUUID().toString()).put("revision",1).put("pinVersion",1).put("field","CODE")
+        .put("evidenceRef","urn:ouf:csv:fixture");
+    var proposal=JSON.createObjectNode().put("node","record").put("field","CODE");
+    proposal.putArray("dependsOn");
+    proposal.putObject("validity");
+    var evidence=context.deepCopy();
+    var items=evidence.putArray("observations");
+    for (int i=0;i<1500;i++) items.addObject().put("original",i+"x".repeat(1500)).put("frequency",1);
+    String tenant=context.get("tenant").asText(), digest=hash(evidence);
+    var semantic=new Pages();
+    // A new checkpoint for each attempt, as after a restart.
+    java.util.function.Supplier<ObjectNode> attempt=()->{
+      var checkpoint=new CodelistCheckpoint(db,context,proposal,false,"2026-03-01");
+      checkpoint.advance(evidence,digest,checkpoint.offset(),"VERIFYING");
+      var request=JSON.createObjectNode();
+      request.putArray("extensions").add(CodelistPractice.PROFILE);
+      return CodelistEvidence.exchange(tenant,request,evidence,digest,checkpoint,semantic.service,()->{});
+    };
+    java.util.function.IntSupplier saved=()->db.sql("select next_offset from ouf_onboarding.codelist_preliminary where tenant_id=:t")
+        .param("t",tenant).query(Integer.class).single();
+    semantic.down=complete?1500:1024;
+    assertThatThrownBy(attempt::get).isInstanceOf(DomainFailure.class);
+    assertThat(saved.getAsInt()).isEqualTo(semantic.down);
+    // The pages are still there: the next attempt goes on from where it was.
+    semantic.offsets.clear();
+    assertThatThrownBy(attempt::get).isInstanceOf(DomainFailure.class);
+    assertThat(semantic.offsets).containsExactly(semantic.down);
+    int reached=semantic.down;
+    semantic.down=-1;
+    semantic.stored=0;
+    semantic.offsets.clear();
+    assertThat(attempt.get().path("verified").asBoolean()).isTrue();
+    assertThat(semantic.offsets).containsExactly(reached,0,512,1024,1500);
+    assertThat(saved.getAsInt()).isEqualTo(1500);
+    // A reason that concerns the proof is not about the pages.
+    semantic.refused=true;
+    semantic.reason="SEM_ASSESS_BINDING_STALE";
+    semantic.offsets.clear();
+    assertThatThrownBy(attempt::get).isInstanceOf(DomainFailure.class);
+    assertThat(semantic.offsets).containsExactly(1500);
+    // Refused from the first page: one attempt never goes round in circles, and the refusal reaches the practice.
+    semantic.reason=null;
+    semantic.offsets.clear();
+    assertThatThrownBy(attempt::get).isInstanceOfSatisfying(DomainFailure.class,
+        f->assertThat(f.code()).isEqualTo("CODELIST_EXCHANGE_REJECTED"));
+    assertThat(semantic.offsets).containsExactly(1500,0);
+  }
+
   @Test void abandonedReservationAfterTwoDaysNeedsItsOwnProbe() {
     String t=UUID.randomUUID().toString(), binding="codelist-v1:"+t;
     for (String prior:List.of("first","pressure")) {

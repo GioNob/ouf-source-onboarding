@@ -2620,7 +2620,7 @@ class RowCsvPersistenceTest {
     String ref=executionDocument("facts").at("/scope/bundleRef").asText();
     var permissions=new Permissions();
     try {
-      permissions.activate(1,permissions.members);
+      permissions.activate(21,permissions.members);
       var sender=new PrincipalContext("revoker",tenant,PrincipalContext.ActorType.SERVICE,"revoker","acr","issuer","audience",Set.of("revoke"));
       var effective=permissions.now.minusSeconds(45);
       record Named(String reader,String grant) {}
@@ -2633,25 +2633,74 @@ class RowCsvPersistenceTest {
       java.util.function.Consumer<it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation> send=
           value->permissions.registry.revokeMapping(sender,value,true);
       // The permission has been renewed since: the revocation still names the one it was written for.
-      permissions.activate(2,permissions.compile(permissions.now.minusSeconds(30)));
-      var first=event.apply(readers.getFirst(),1);
+      permissions.activate(22,permissions.compile(permissions.now.minusSeconds(30)));
+      var first=event.apply(readers.getFirst(),21);
       send.accept(first);
       // Then it disappears from the policy. The other reader is revoked too, and the same event can be repeated.
-      permissions.activate(3,List.of(permissions.unrelated));
+      permissions.activate(23,List.of(permissions.unrelated));
       send.accept(first);
-      send.accept(event.apply(readers.getLast(),1));
+      send.accept(event.apply(readers.getLast(),21));
       assertThat(db.sql("select principal from ouf_authorization.row_iam_revocation where source_id=:s order by principal")
           .param("s",id).query(String.class).list()).containsExactly("worker-i","worker-u");
       // What was never granted is still refused: a revision, a grant or a moment that does not exist.
-      assertThatThrownBy(()->send.accept(event.apply(readers.getFirst(),4))).isInstanceOf(SecurityException.class);
-      assertThatThrownBy(()->send.accept(event.apply(readers.getFirst(),3))).isInstanceOf(SecurityException.class);
-      assertThatThrownBy(()->send.accept(event.apply(new Named("worker-i",readers.getLast().grant),1))).isInstanceOf(SecurityException.class);
-      assertThatThrownBy(()->send.accept(event.apply(readers.getFirst(),2))).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->send.accept(event.apply(readers.getFirst(),24))).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->send.accept(event.apply(readers.getFirst(),23))).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->send.accept(event.apply(new Named("worker-i",readers.getLast().grant),21))).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->send.accept(event.apply(readers.getFirst(),22))).isInstanceOf(SecurityException.class);
       // The permission comes back, the revoked reader does not.
-      permissions.activate(4,permissions.members);
+      permissions.activate(24,permissions.members);
       dueNow();
       execution(channel).resume();
       assertThat(incident()).isEqualTo("REVOKED");
+    } finally { permissions.restore(); }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={true,false})
+  void aRevocationHoldsWhenItsPolicyCannotBeRead(boolean active) throws Exception {
+    publishCsv();
+    String ref=executionDocument("facts").at("/scope/bundleRef").asText();
+    var permissions=new Permissions();
+    try {
+      permissions.activate(31,permissions.members);
+      String grant=permissions.registry.csvRead(tenant,id,ref,"worker-i").proof().grant();
+      if(!active) permissions.activate(32,permissions.compile(permissions.now.minusSeconds(30)));
+      permissions.damage(31);
+      if(!active) assertThat(permissions.registry.csvRead(tenant,id,ref,"worker-i").proof()).isNotNull();
+      var event=permissions.event(grant,"worker-i",31);
+      permissions.send(event);
+      permissions.send(event); // The same event can be repeated.
+      assertThat(permissions.revoked()).containsExactly("worker-i");
+      // Neither a readable policy nor a new permission lets the reader back in.
+      permissions.activate(33,permissions.members);
+      dueNow();
+      execution(channel).resume();
+      assertThat(incident()).isEqualTo("REVOKED");
+    } finally { permissions.restore(); }
+  }
+
+  @Test void aRevocationThatCannotBeVerifiedIsAWaitAndGoesThroughLater() throws Exception {
+    publishCsv();
+    var permissions=new Permissions();
+    try {
+      // A reader that has since been replaced: only the policy knows it.
+      var reader=permissions.members.stream().filter(g->g.capabilityId().equals("ouf.onboarding.configuration.read")
+          && "worker-i".equals(g.servicePrincipalId())).findFirst().orElseThrow();
+      permissions.activate(41,List.of(new Grant(reader.grantId(),reader.capabilityId(),tenant,null,"worker-before",null,
+          reader.validFrom(),reader.validUntil(),reader.constraints())));
+      permissions.activate(42,permissions.members);
+      var event=permissions.event(reader.grantId(),"worker-before",41);
+      var never=permissions.event(reader.grantId(),"worker-never",41);
+      String readable=permissions.damage(41);
+      for(var each:List.of(event,never)) assertThatThrownBy(()->permissions.send(each)).isInstanceOfSatisfying(DomainFailure.class,f->{
+        assertThat(f.status().value()).isEqualTo(503);
+        assertThat(f.properties()).containsEntry("retryable",true).containsKey("retryAfter");
+      });
+      assertThat(permissions.revoked()).isEmpty();
+      permissions.payload(41,readable);
+      assertThatThrownBy(()->permissions.send(never)).isInstanceOf(SecurityException.class);
+      permissions.send(event);
+      assertThat(permissions.revoked()).containsExactly("worker-before");
     } finally { permissions.restore(); }
   }
 
@@ -2714,6 +2763,36 @@ class RowCsvPersistenceTest {
       String ref=executionDocument("facts").at("/scope/bundleRef").asText();
       registry.revokeMapping(sender,new it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation(UUID.randomUUID(),
           registry.csvRead(tenant,id,ref,reader).proof().grant(),tenant,id,reader,version,java.time.Instant.now()),true);
+    }
+
+    it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation event(String grant,String reader,int version) {
+      return new it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation(UUID.randomUUID(),grant,tenant,id,reader,
+          version,now.minusSeconds(45));
+    }
+
+    void send(it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation event) {
+      registry.revokeMapping(new PrincipalContext("revoker",tenant,PrincipalContext.ActorType.SERVICE,"revoker","acr","issuer",
+          "audience",Set.of("revoke")),event,true);
+    }
+
+    List<String> revoked() {
+      return db.sql("select principal from ouf_authorization.row_iam_revocation where source_id=:s order by principal")
+          .param("s",id).query(String.class).list();
+    }
+
+    String damage(int version) {
+      String before=db.sql("select bundle_payload::text from ouf_authorization.policy_bundle where bundle_id=:b and version=:v")
+          .param("b",bundle).param("v",version).query(String.class).single();
+      payload(version,"{\"grants\":\"damaged\"}");
+      return before;
+    }
+
+    void payload(int version,String document) {
+      transactions.executeWithoutResult(status->{
+        db.sql("set local session_replication_role=replica").update(); // A stored policy cannot be changed otherwise.
+        db.sql("update ouf_authorization.policy_bundle set bundle_payload=cast(:d as jsonb) where bundle_id=:b and version=:v")
+            .param("d",document).param("b",bundle).param("v",version).update();
+      });
     }
 
     void restore() {
@@ -3474,6 +3553,51 @@ class RowCsvPersistenceTest {
     var candidate=parse(db.sql("select candidate from ouf_onboarding.csv_execution where practice_id=:p")
         .param("p",scope.practiceRef()).query(String.class).single().getBytes(java.nio.charset.StandardCharsets.UTF_8));
     assertThat(candidate.at("/evidence/model/catalog")).as("What the person approved").isEqualTo(release.catalog());
+  }
+
+  /** The conflict of the real client, which reads the 409 of Semantic on this path. */
+  private RuntimeException conflict() throws Exception {
+    var real=new RowSemantic(recovery,"https://semantic.invalid/catalog","https://semantic.invalid/assess","",tenant);
+    org.springframework.test.util.ReflectionTestUtils.setField(real,"termsUrl","https://semantic.invalid/terms");
+    var client=mock(java.net.http.HttpClient.class);
+    var answer=mock(java.net.http.HttpResponse.class);
+    when(answer.statusCode()).thenReturn(409);
+    when(answer.body()).thenReturn(java.io.InputStream.nullInputStream());
+    when(answer.headers()).thenReturn(java.net.http.HttpHeaders.of(Map.of(),(k,v)->true));
+    when(client.send(any(),any())).thenReturn(answer);
+    org.springframework.test.util.ReflectionTestUtils.setField(real,"http",client);
+    var credential=Files.createTempFile("terms",".txt");
+    try {
+      Files.writeString(credential,"fixture");
+      return (RuntimeException)catchThrowable(()->real.post(tenant,RowSemantic.READ,"https://semantic.invalid/terms",
+          JSON.createObjectNode(),credential.toString(),"semantic",false));
+    } finally {
+      verify(client).send(any(),any());
+      Files.delete(credential);
+    }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"client","terms","catalog"})
+  void aPublicationBetweenTheTwoReadingsIsAWait(String where) throws Exception {
+    duplicateTimeoutTwoRevisionsAndLateCallback();
+    var channel=mock(RowControlGateway.class);
+    healthy(channel);
+    published(false);
+    // The client turns the conflict of some paths into an outage and lets that of the others through.
+    var conflict="client".equals(where)?conflict():new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
+    if("catalog".equals(where)) doThrow(conflict).when(semantic).catalog(tenant);
+    else doThrow(conflict).when(semantic).terms(eq(tenant),any());
+    for(int i=0;i<3;i++) {
+      execution(channel).resume();
+      phase("APPROVED");
+      assertThat(incident()).as(where).isEmpty();
+      dueNow();
+    }
+    assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).doesNotContain("contenuto non corrisponde");
+    published(false);
+    execution(channel).resume();
+    phase("PREFLIGHT");
   }
 
   @org.junit.jupiter.params.ParameterizedTest

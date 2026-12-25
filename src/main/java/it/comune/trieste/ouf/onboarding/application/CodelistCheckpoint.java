@@ -13,6 +13,7 @@ final class CodelistCheckpoint {
   private final String tenant,key;
   private final long fence;
   private int offset;
+  private boolean earlier;
   private final JsonNode proposal;
   private final int pin;
 
@@ -34,6 +35,7 @@ final class CodelistCheckpoint {
         .query().singleRow();
     fence=(long)row.get("fence");
     offset=(int)row.get("next_offset");
+    earlier=offset>0;
   }
 
   static String attestation(JsonNode proposal,String digest) {
@@ -78,6 +80,22 @@ final class CodelistCheckpoint {
   }
 
   int offset() { return offset; }
+
+  /**
+   * Pages confirmed in an earlier attempt are only a memory: Semantic keeps them for a limited time. When it refuses what
+   * follows them, the same evidence is sent again from its first page, once in each attempt.
+   * @return false if this attempt has itself sent every page: the refusal has another cause
+   */
+  boolean again() {
+    if (!earlier) return false;
+    require(db.sql("""
+        update ouf_onboarding.codelist_preliminary set next_offset=0,updated_at=clock_timestamp()
+        where tenant_id=:t and operation_hash=:k and fence=:v and next_offset=:offset
+        """).param("t",tenant).param("k",key).param("v",fence).param("offset",offset).update()==1,"CODELIST_LOT_DRIFT");
+    earlier=false;
+    offset=0;
+    return true;
+  }
 
   void advance(JsonNode e,String digest,int next,String phase) {
     require(next>=offset && db.sql("""
