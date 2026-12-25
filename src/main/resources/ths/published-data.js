@@ -114,6 +114,24 @@
       }
     };
   }
+  // Public columns that are not here, with the reason known since the approval. A missing permission is another matter.
+  function linksText(outside) {
+    if (!outside) return 'Per vedere alcuni collegamenti con le righe serve un permesso specifico.';
+    const names=(list,more)=>more ? list.join(', ')+' e altre '+more :
+      list.length>1 ? list.slice(0,-1).join(', ')+' e '+list.at(-1) : list.join('');
+    const sentences=outside.causes.map(cause=>{
+      const one=cause.columns.length===1 && !cause.columnsMore, single=cause.missing.length===1 && !cause.missingMore;
+      const why=[cause.missing.length && names(cause.missing,cause.missingMore)+(single?' è riservata':' sono riservate'),
+        cause.local && 'nessuna colonna che descrive la riga è pubblica'].filter(Boolean).join(' e ');
+      return names(cause.columns,cause.columnsMore)+(one?' è pubblica':' sono pubbliche')+', ma qui non si '+(one?'vede: ':'vedono: ')+
+        ({UNLINKED:'non si '+(one?'può':'possono')+' collegare alla riga.',
+          APPROVED:'con la tua approvazione il collegamento con la riga è rimasto riservato.'}[cause.reason] ||
+          'il collegamento con la riga resta riservato perché '+why+'.');
+    });
+    if (outside.more) sentences.push('Lo stesso vale per altre colonne pubbliche.');
+    if (outside.permission) sentences.push('Per vedere altri collegamenti con le righe può servire un permesso specifico.');
+    return sentences.join(' ');
+  }
   let keys;
   function heading(th, data, i) {
     th.textContent = data.columns[i];
@@ -167,7 +185,7 @@
         verified = [...data.verified];
         document.title = byId('title').textContent = 'I tuoi dati pubblicati · ' + data.name;
         byId('linked').textContent = linkedPage ? (data.linksRestricted ?
-          'Per vedere alcuni collegamenti con le righe serve un permesso specifico.' : '') :
+          linksText(data.outside) : '') :
           (data.linkedColumns || []).map(field =>
           field + ' è pubblica, ma appartiene a un elemento collegato alla riga. Qui non è ancora mostrata.'
         ).join(' ');

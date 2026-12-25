@@ -68,3 +68,20 @@ button.danger { background: #972b27; color: white; }
   .meaning-column { padding: .6rem; }
   .meaning-column :is(h4, input, textarea) { scroll-margin-block-start: 1rem; }
 }
+
+/* The values of the file stay beside the column while its choices are read. On a narrow screen they go below. */
+.csv-column > .csv-values { margin-block-start: .75rem; }
+.csv-values { padding: .7rem .8rem; background: #f5f7f6; border: 1px solid #d2dfd8; border-radius: .5rem; }
+.csv-values p { margin: .3rem 0; font-size: .9rem; }
+.csv-values .csv-values-title { font-weight: 600; margin-top: 0; }
+.csv-value { display: block; max-block-size: 9rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 1.05rem; }
+.csv-value[hidden] { display: none; }
+.csv-values button { min-width: 2.75rem; padding: .35rem .8rem; font-size: 1.15rem; line-height: 1.4; }
+.csv-values button[aria-disabled=true] { opacity: .5; cursor: default; }
+.csv-values button:focus-visible { outline: 3px solid #163e61; outline-offset: 2px; }
+.csv-columns .csv-values { padding: 0; background: none; border: 0; border-bottom: 1px solid #e1e8e3; }
+@media (min-width: 48rem) {
+  .csv-column { display: grid; grid-template-columns: minmax(0, 1fr) 15rem; column-gap: 1.25rem; align-items: start; }
+  .csv-column > * { grid-column: 1; }
+  .csv-column > .csv-values { grid-column: 2; grid-row: 1 / span 2; margin: 0; position: sticky; top: 5.5rem; }
+}

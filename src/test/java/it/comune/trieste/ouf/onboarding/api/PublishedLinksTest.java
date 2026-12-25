@@ -81,6 +81,36 @@ class PublishedLinksTest {
     assertThat(shown.at("/0/objects/0/0")).isEqualTo(json.valueToTree(List.of("nome","Via Giulia")));
   }
 
+  @Test void publicColumnsOutsideAreNamedWithTheirReason() throws Exception {
+    var reserved=RowCsvPractice.Reason.RESERVED;
+    var many=java.util.stream.IntStream.range(0,14).mapToObj(i->"c"+i).toList();
+    var nodes=new HashMap<String,Map<String,String>>();
+    for (String node:List.of("record","detail","comune","data","altro")) nodes.put(node,Map.of("p","P"));
+    var file=new RowCsvPractice.Published("saved","kind","pub","File",Map.of(),json.createObjectNode(),List.of(),nodes,Map.of(),List.of(
+        new RowCsvPractice.Outside("comune",List.of("comune"),reserved,List.of("codice_struttura"),false),
+        new RowCsvPractice.Outside("data",List.of("data_apertura"),reserved,List.of("codice_struttura"),false),
+        new RowCsvPractice.Outside("detail",many,RowCsvPractice.Reason.UNLINKED,List.of(),false)));
+    var page=page(property("record","p","1"),property("detail","p","x"));
+    var terms=json.createObjectNode();
+    // Nothing is said when this person already sees every link.
+    assertThat(json.readTree(new PublishedLinks(json,file,terms).project(page,false,LIMIT)).has("outside")).isFalse();
+    page.put("linksRestricted",true);
+    var shown=json.readTree(new PublishedLinks(json,file,terms).project(page,false,LIMIT));
+    // A column that this page shows is not outside. The link that nobody explains needs a permission.
+    assertThat(shown.get("outside")).isEqualTo(json.readTree("""
+        {"permission":true,"causes":[{"reason":"RESERVED","local":false,"columns":["comune","data_apertura"],"columnsMore":0,
+          "missing":["codice_struttura"],"missingMore":0}],"more":0}"""));
+    nodes.remove("altro");
+    ((ObjectNode)page.at("/items/0")).putArray("groups");
+    shown=json.readTree(new PublishedLinks(json,file,terms).project(page,false,LIMIT));
+    assertThat(shown.at("/outside/permission").booleanValue()).isFalse();
+    assertThat(shown.at("/outside/causes/1/columns")).hasSize(10);
+    assertThat(shown.at("/outside/causes/1/columnsMore").asInt()).isEqualTo(4);
+    // Without a reason in the approval, what is missing is a permission.
+    assertThat(project(page).path("linksRestricted").booleanValue()).isTrue();
+    assertThat(project(page).has("outside")).isFalse();
+  }
+
   @Test void columnsFollowTheFileAndNotTheAnswer() throws Exception {
     var order=new LinkedHashMap<String,String>();
     for (String column:List.of("z","m","a")) order.put("urn:"+column,column);

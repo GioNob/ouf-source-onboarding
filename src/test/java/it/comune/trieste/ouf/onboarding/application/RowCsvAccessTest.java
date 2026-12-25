@@ -286,6 +286,24 @@ class RowCsvAccessTest {
     assertThat(RowCsvLinks.labels(basis,true)).containsValue("RESTRICTED");
   }
 
+  /** The page of the published data says why, with the same calculation as the card. */
+  @Test void publicColumnsThatStayOutSayWhy() {
+    link(basis);
+    var titolo=(ObjectNode)basis.at("/plan/leaves/1");
+    assertThat(RowCsvLinks.outside(basis,true)).as("a reserved column is not missing").isEmpty();
+    titolo.put("dataAccessLabel","OPEN");
+    for (boolean confirmed:new boolean[]{false,true})
+      assertThat(RowCsvLinks.outside(basis,confirmed)).containsExactly(new RowCsvPractice.Outside("detail",List.of("titolo"),
+          RowCsvPractice.Reason.RESERVED,List.of("sigla"),false));
+    first.put("dataAccessLabel","OPEN");
+    assertThat(RowCsvLinks.outside(basis,true)).isEmpty();
+    assertThat(RowCsvLinks.outside(basis,false)).containsExactly(new RowCsvPractice.Outside("detail",List.of("titolo"),
+        RowCsvPractice.Reason.APPROVED,List.of(),false));
+    basis.withArray("/plan/groups/0/key").removeAll();
+    assertThat(RowCsvLinks.outside(basis,true)).containsExactly(new RowCsvPractice.Outside("detail",List.of("titolo"),
+        RowCsvPractice.Reason.UNLINKED,List.of(),false));
+  }
+
   @Test void sharedIriDependenciesAndMixedKeys() {
     link(basis);
     var model=RowCsvAccess.revise(basis,selection(List.of(0,1),List.of()),JSON.createObjectNode());

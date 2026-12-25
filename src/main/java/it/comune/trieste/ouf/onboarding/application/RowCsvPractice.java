@@ -855,7 +855,12 @@ public class RowCsvPractice {
 
   public record Published(String sourceId,String canonicalType,String publicationRef,String name,
                           Map<String,String> fields,ObjectNode configuration,List<String> linkedColumns,
-                          Map<String,Map<String,String>> byNode,Map<String,List<String>> routes) {
+                          Map<String,Map<String,String>> byNode,Map<String,List<String>> routes,List<Outside> outside) {
+    public Published(String sourceId,String canonicalType,String publicationRef,String name,
+                     Map<String,String> fields,ObjectNode configuration,List<String> linkedColumns,
+                     Map<String,Map<String,String>> byNode,Map<String,List<String>> routes) {
+      this(sourceId,canonicalType,publicationRef,name,fields,configuration,linkedColumns,byNode,routes,List.of());
+    }
     public Published(String sourceId,String canonicalType,String publicationRef,String name,
                      Map<String,String> fields,ObjectNode configuration,List<String> linkedColumns,
                      Map<String,Map<String,String>> byNode) {
@@ -866,6 +871,13 @@ public class RowCsvPractice {
       this(sourceId,canonicalType,publicationRef,name,fields,configuration,linkedColumns,Map.of());
     }
   }
+
+  /** Why public columns are not read with their row. APPROVED: the approval left the link reserved. */
+  public enum Reason { RESERVED, UNLINKED, APPROVED }
+
+  /** The public columns of one linked object that stay out, the reserved ones that keep them out,
+   * and whether the row has no public column of its own. */
+  public record Outside(String node,List<String> fields,Reason reason,List<String> missing,boolean local) {}
 
   // By column, not by property: the row and a linked object may share the same property.
   static List<String> linkedColumns(JsonNode model) {
@@ -903,7 +915,8 @@ public class RowCsvPractice {
     var name=Objects.toString(files.asset(h.asset()).get("display_name"),"File CSV");
     ManagedFileService.validateFileName(name);
     return new Published(h.sourceId(),(String)status.get("canonicalType"),(String)status.get("publicationRef"),
-        name,Map.copyOf(fields),h.terms(),linkedColumns(h.model()),byNode,routes(h.model()));
+        name,Map.copyOf(fields),h.terms(),linkedColumns(h.model()),byNode,routes(h.model()),
+        linksChoice && RowV2.columnPolicy(h.model())?RowCsvLinks.outside(h.model(),approvedLinks(h)):List.of());
   }
 
   // The properties that lead from the row to each linked object, in order.
@@ -2690,11 +2703,16 @@ public class RowCsvPractice {
         .param("t",tenant).param("c",challenge).query(UUID.class).optional();
   }
 
-  private Head reviewing(PrincipalContext actor,UUID challenge,UUID id) {
+  private Head reviewer(PrincipalContext actor,UUID id) {
     if (actor.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
     var h=head(actor.tenantId(),id,false);
     h.owner(actor);
     authorize(actor,RowModelService.REVIEW,h.sourceId(),"COMMAND");
+    return h;
+  }
+
+  private Head reviewing(PrincipalContext actor,UUID challenge,UUID id) {
+    var h=reviewer(actor,id);
     if (!challenge.equals(h.challenge())) {
       if (challenge(h.tenant(),challenge).filter(id::equals).isEmpty()) throw staleCard();
       if (h.phase().decided() && !"INVALIDATED".equals(h.challengeStatus())) throw replaced(h);
@@ -2785,6 +2803,69 @@ public class RowCsvPractice {
       }
       return card;
     });
+  }
+
+  /** One file at a time: the scan holds the whole file in memory. Who does not find room asks again. */
+  private final java.util.concurrent.Semaphore valueReadings=new java.util.concurrent.Semaphore(1);
+
+  /** The values of the file for the page of its owner. Same person and state as the card, and nothing is renewed or written. */
+  ObjectNode values(PrincipalContext actor,UUID challenge,UUID id,int from) {
+    var h=valuesOwner(actor,challenge,id);
+    var fresh=new boolean[1];
+    var values=readings.read(new RowCsvValues.Key(h.tenant(),h.issuer(),h.subject(),h.id(),h.asset(),h.staging(),hash(h.source())),
+        RowCsvValues.class,()->{
+          fresh[0]=true;
+          return readValues(h);
+        });
+    // A permission may end while the file is being read.
+    if (fresh[0]) valuesOwner(actor,challenge,id);
+    if (from>=h.source().at("/projection/header").size())
+      throw new DomainFailure(org.springframework.http.HttpStatus.BAD_REQUEST,"CSV_VALUES_COLUMN","CSV_VALUES_COLUMN");
+    return values.page(from);
+  }
+
+  private Head valuesOwner(PrincipalContext actor,UUID challenge,UUID id) {
+    // The chatbot acts for the same person: what the file contains is not for it.
+    if (!mcp.isBlank() && mcp.equals(actor.servicePrincipalId())) throw new SecurityException();
+    var h=reviewer(actor,id);
+    if (!challenge.equals(h.challenge())) {
+      if (challenge(h.tenant(),challenge).filter(id::equals).isEmpty()) throw staleCard();
+      throw replaced(h);
+    }
+    if (renewable(h) || h.phase()==Phase.STALE || "INVALIDATED".equals(h.challengeStatus())) throw staleCard();
+    if (h.phase()==Phase.IN_REVIEW) mandate(h,h.batch());
+    return h;
+  }
+
+  private RowCsvValues readValues(Head h) {
+    boolean room=false;
+    try {
+      room=valueReadings.tryAcquire(5,java.util.concurrent.TimeUnit.SECONDS);
+      if (!room) throw valuesWait();
+      var store=storage.getObject();
+      byte[] bytes;
+      try { bytes=store.get(h.staging()); }
+      catch (RuntimeException failed) {
+        if (store.missing(h.staging()))
+          throw new DomainFailure(org.springframework.http.HttpStatus.GONE,"CSV_FILE_GONE","CSV_FILE_GONE");
+        throw valuesWait();
+      }
+      try { return new RowCsvValues(h.source(),bytes); }
+      // The reason may quote the file: only the outcome goes on.
+      catch (IllegalArgumentException different) {
+        throw new DomainFailure(org.springframework.http.HttpStatus.CONFLICT,"CSV_FILE_CHANGED","CSV_FILE_CHANGED");
+      }
+    } catch (InterruptedException stopped) {
+      Thread.currentThread().interrupt();
+      throw valuesWait();
+    } finally {
+      if (room) valueReadings.release();
+    }
+  }
+
+  private static DomainFailure valuesWait() {
+    return new DomainFailure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"CSV_VALUES_WAIT","CSV_VALUES_WAIT",
+        Map.of("retryable",true,"retryAfter",5));
   }
 
   // The links follow the public columns (D-192). The card and the decision read the same calculation.

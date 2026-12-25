@@ -53,6 +53,21 @@ class MinioManagedFileStagingStoreTest {
         .isInstanceOf(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class).hasMessageContaining("delete failed");
   }
 
+  @Test void onlyTheStoreItselfSaysThatAFileIsGone() throws Exception {
+    var minio=mock(MinioClient.class);
+    var storage=new MinioManagedFileStagingStore(minio,"ouf-managed-files",new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment()));
+    String ref="object://managed-files/"+java.util.UUID.randomUUID();
+    assertThat(storage.missing(ref)).isFalse();
+    for (String code:java.util.List.of("NoSuchKey","AccessDenied","NoSuchBucket")) {
+      var refused=mock(io.minio.errors.ErrorResponseException.class);
+      when(refused.errorResponse()).thenReturn(new io.minio.messages.ErrorResponse(code,"","","","","",""));
+      doThrow(refused).when(minio).statObject(any());
+      assertThat(storage.missing(ref)).as(code).isEqualTo("NoSuchKey".equals(code));
+    }
+    doThrow(new java.io.IOException("closed")).when(minio).statObject(any());
+    assertThat(storage.missing(ref)).isFalse();
+  }
+
   @Test void rejectsOversizedInputBeforeMinioAccess(){
     var minio=mock(MinioClient.class);
     var storage=new MinioManagedFileStagingStore(minio,"ouf-managed-files",new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment()));

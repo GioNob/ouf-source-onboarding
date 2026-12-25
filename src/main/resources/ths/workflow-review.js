@@ -961,19 +961,25 @@
       const box=element('section','',list);
       box.className='csv-column meaning-column pending-column';
       const body=element('div','',box);
+      const side=element('div','',box);
       const note=element('div','',box);
       flag('FIELD',field,note);
-      return {column,field,warning,base,choice:base,box,body};
+      return {column,field,warning,base,choice:base,box,body,side};
     });
     let cursor=-1;
     const view=article.meanings={rows,build,message,update,showConflicts,ready:()=>rows.length===total && rows.every(r=>decided(r.choice) && !r.problem && !r.notice)};
     article.matchesAccess=()=>card.meaningReview.settled===true && card.rowModel.result.status==='PASS' && view.ready() && rows.every(r=>sameChoice(r.choice,r.base));
     // The key keeps its place. Any other column goes where the chosen proposal says.
     const showLinks=linksView(card,article,()=>rows.flatMap(({field,column,choice})=>{
-      if (column.use==='KEY') return linkLeaf(plan.leaves.find(l=>l.field===field),choice?.open===true);
+      if (column.use==='KEY') return linkLeaf(plan.leaves.find(l=>l.field===field),choice?.open===true,!!column.options[0]?.openable);
       const option=column.options.find(o=>o.optionId===choice?.optionId);
-      return option ? {field,node:option.node,open:choice.open===true,inputs:option.inputs} : [];
-    }),card.meaningReview.nodes);
+      return option ? {field,node:option.node,open:choice.open===true,openable:!!option.openable,inputs:option.inputs} : [];
+    }),card.meaningReview.nodes,left=>{
+      for (const row of rows) {
+        row.left=left.get(row.field);
+        if (row.outside) showOutside(row.outside,row.left);
+      }
+    });
     function update() {
       const count=rows.filter(r=>decided(r.choice) && !r.notice).length;
       progress.textContent='Hai confermato '+count+(count===1?' colonna':' colonne')+' su '+total+'.';
@@ -998,13 +1004,14 @@
     }
     function build(row) {
       if (row.sync) return;
-      const {column,warning,box,body}=row, {ordinal,options,use}=column;
+      const {column,warning,box,body,side}=row, {ordinal,options,use}=column;
       box.className='csv-column meaning-column';
       const title=meaningText(column.title) || 'Senza titolo';
       const heading=element('h4','Colonna '+(ordinal+1)+' di '+total+' — '+title,body);
       heading.id='column-'+ordinal;
       heading.tabIndex=-1;
       box.setAttribute('aria-labelledby',heading.id);
+      valuesView(card,ordinal,row.field,side,box);
       row.alert=element('p',row.notice || row.problem,body);
       row.alert.id='conflict-'+ordinal;
       row.alert.className='meaning-conflict';
@@ -1066,6 +1073,8 @@
       const help=element('p','Per rendere pubblica questa colonna, seleziona prima «Ho verificato».',privacy);
       help.id='help-'+ordinal;
       opened.setAttribute('aria-describedby',help.id);
+      row.outside=outsideNotice(body);
+      showOutside(row.outside,row.left);
       const fixed=element('p','Questa colonna resterà riservata.',body);
       const resolve=element('div','',body);
       row.sync=()=>{
@@ -1316,11 +1325,12 @@
     if (card.personalWarnings) accessColumns(card,article,flag,reader,target,meaning,label,accessReason);
     else {
       element('h3','Colonne, alternative e lacune',article);
-      const table=scrollTable('Decisione per ogni colonna del file',['Colonna del file','Che cosa significa','Come verrà letta',
+      const table=scrollTable('Decisione per ogni colonna del file',['Colonna del file','Valori nel file','Che cosa significa','Come verrà letta',
         'Utilizzo','Chi può leggerla','Motivo e alternative','Da modificare'],article,'csv-columns');
       for (const leaf of plan.leaves) {
         const tr = element('tr','',table), excluded=leaf.action==='EXCLUDE';
         element('th',leaf.field,tr).scope='row';
+        valuesView(card,source.projection.header.indexOf(leaf.field),leaf.field,element('td','',tr),tr);
         const term=element('td','',tr);
         meaning(leaf.target,term,['ouf.codelist.rule.v2','ouf.codelist.rule.v3'].includes(leaf.codelist?.contract));
         const description=termFor(card,leaf.target?.propertyIri)?.descriptionIt;
@@ -1461,7 +1471,7 @@
   }
 
   function accessColumns(card,article,flag,reader,target,meaning,label,accessReason) {
-    const {plan,source}=card.rowModel, rows=[];
+    const {plan,source}=card.rowModel, rows=[], notices=new Map();
     const fields=new Map(plan.leaves.map(leaf=>[leaf.field,leaf]));
     const editable=card.columnAccess && canApprove({card});
     article.matchesAccess=()=>rows.every(r=>r.box.checked===r.opened && (!r.opened || !r.verified || r.verified.checked));
@@ -1486,8 +1496,10 @@
     }
     source.projection.header.forEach((field,ordinal)=>{
       const leaf=fields.get(field), excluded=leaf.action==='EXCLUDE', opened=leaf.dataAccessLabel==='OPEN';
-      const row=element('section','',article);
-      row.className='csv-column';
+      const box=element('section','',article);
+      box.className='csv-column';
+      const row=element('div','',box);
+      valuesView(card,ordinal,field,element('div','',box),box);
       element('h4',field,row);
       meaning(leaf.target,row,['ouf.codelist.rule.v2','ouf.codelist.rule.v3'].includes(leaf.codelist?.contract));
       if (local(leaf)) {
@@ -1543,7 +1555,8 @@
         const verified=reason?csvCheck(row,'Ho verificato: non contiene dati personali',field,opened):null;
         const box=csvCheck(row,'Rendi pubblica questa proprietà',field,opened);
         box.id='csv-open-'+ordinal;
-        rows.push({ordinal,box,verified,opened});
+        notices.set(field,outsideNotice(row));
+        rows.push({ordinal,field,box,verified,opened});
         if (verified) {
           const help=element('p','Per rendere pubblica questa colonna, seleziona prima «Ho verificato».',row);
           help.id='csv-help-'+ordinal;
@@ -1561,9 +1574,9 @@
       flag('FIELD',field,row);
     });
     showLinks=linksView(card,article,()=>plan.leaves.filter(l=>l.action==='INCLUDE').map(leaf=>{
-      const row=rows.find(r=>source.projection.header[r.ordinal]===leaf.field);
-      return linkLeaf(leaf,row ? row.box.checked : leaf.dataAccessLabel==='OPEN');
-    }),plan.nodes);
+      const row=rows.find(r=>r.field===leaf.field);
+      return linkLeaf(leaf,row ? row.box.checked : leaf.dataAccessLabel==='OPEN',!!row);
+    }),plan.nodes,left=>{ for (const [field,notice] of notices) showOutside(notice,left.get(field)); });
   }
   function csvCheck(parent,text,field,checked) {
     const label=element('label','',parent), box=element('input','',label);
@@ -1572,8 +1585,142 @@
     element('span',text,label);
     return box;
   }
+  // The values of the file, for the person who loaded it. They stay in the memory of this page: never in its storage.
+  const valueBooks=new Map();
+  function valueBook(card) {
+    // The practice keeps its file: a card drawn again after a choice finds the values where they were.
+    const key=card.onboarding_version_id || card.challenge_id;
+    if (!valueBooks.has(key)) valueBooks.set(key,{columns:new Map(),index:new Map(),views:new Map(),wanted:new Set(),attempts:0});
+    return valueBooks.get(key);
+  }
+  const number=n=>n.toLocaleString('it-IT');
+  // Characters that would act on the page are shown as signs. The value is always written as text.
+  const visibleText=text=>text.replace(/\r\n|[\p{Cc}\p{Zl}\p{Zp}]|(?![\u200c\u200d])\p{Cf}/gu,sign=>sign==='\t'?'⇥':
+    /[\r\n]/.test(sign)?'↵':'⟨U+'+sign.codePointAt(0).toString(16).toUpperCase().padStart(4,'0')+'⟩');
+  function valuesView(card,ordinal,field,parent,box) {
+    const book=valueBook(card);
+    parent.className='csv-values';
+    parent.setAttribute('role','group');
+    parent.setAttribute('aria-label','Valori di '+field+' nel file');
+    element('p','Valori nel file',parent).className='csv-values-title';
+    // Silent until the person asks for another value: many columns are filled together.
+    const live=element('div','',parent);
+    live.setAttribute('aria-live','off');
+    live.setAttribute('aria-atomic','true');
+    const value=element('bdi','',live), place=element('p','',live), note=element('p','',live);
+    value.className='csv-value';
+    const steps=element('div','',parent);
+    const button=(sign,name,id,delta)=>{
+      const b=element('button',sign,steps);
+      b.type='button'; b.className='secondary'; b.id=id+ordinal;
+      b.setAttribute('aria-label',name+' di '+field);
+      b.onclick=()=>{
+        const column=book.columns.get(ordinal), next=(book.index.get(ordinal) || 0)+delta;
+        live.setAttribute('aria-live','polite');
+        if (!column) return wantValues(card,ordinal,true);
+        if (next<0 || next>=column.values.length) return;
+        book.index.set(ordinal,next);
+        view.show();
+      };
+      return b;
+    };
+    const less=button('−','Valore precedente','value-before-',-1), more=button('+','Valore successivo','value-after-',1);
+    const view={show() {
+      const column=book.columns.get(ordinal), at=book.index.get(ordinal) || 0;
+      const [text,rows,length]=column?.values[at] || [];
+      // The button that is off keeps the focus: the keyboard stays where it was.
+      less.setAttribute('aria-disabled',String(!column || at===0));
+      more.setAttribute('aria-disabled',String(column ? at+1>=column.values.length : !!book.message && !book.again));
+      value.textContent=text===undefined ? '' : (text.trim() ? visibleText(text) : '(solo spazi)')+(length ? '…' : '');
+      value.hidden=text===undefined;
+      const empty=column?.empty ? 'Celle vuote: '+number(column.empty)+'.' : '';
+      place.textContent=!column ? book.message || (book.reading ? 'Leggo i valori…' : 'Premi + per vedere i valori.') :
+        text===undefined ? 'In questa colonna tutte le celle sono vuote.' :
+        'Valore '+(at+1)+' di '+number(column.distinct)+' · in '+(rows===1?'1 riga':number(rows)+' righe');
+      note.textContent=[length && 'Valore accorciato: ha '+number(length)+' caratteri.',
+        column && column.distinct>column.values.length && 'Qui puoi scorrere solo i primi '+column.values.length+' valori diversi.',
+        text!==undefined && empty].filter(Boolean).join(' ');
+      note.hidden=!note.textContent;
+    }};
+    book.views.set(ordinal,view);
+    view.show();
+    // Only what is near the screen is asked for. Without this aid of the browser, the person asks with +.
+    if (typeof IntersectionObserver==='function' && !book.columns.has(ordinal)) {
+      const near=new IntersectionObserver(seen=>{
+        if (!seen.some(entry=>entry.isIntersecting)) return;
+        near.disconnect();
+        if (book.views.get(ordinal)===view) wantValues(card,ordinal);
+      },{rootMargin:'400px'});
+      near.observe(box);
+    }
+  }
+  const showValues=book=>{ for (const view of book.views.values()) view.show(); };
+  function wantValues(card,ordinal,asked) {
+    const book=valueBook(card);
+    if (book.columns.has(ordinal)) return;
+    book.wanted.add(ordinal);
+    if (asked && book.again) {
+      clearTimeout(book.timer);
+      Object.assign(book,{message:'',again:false,timer:null,attempts:0});
+    }
+    // A new card is a new occasion after a change of the previous one.
+    if (book.stale && book.stale!==card.challenge_id) Object.assign(book,{message:'',stale:null});
+    if (!book.message && !book.reading) readValues(card,book);
+  }
+  async function readValues(card,book) {
+    const from=Math.min(...book.wanted);
+    const current=[...cards.values()].find(item=>item.card.csvPractice && valueBook(item.card)===book)?.card || card;
+    book.reading=true;
+    showValues(book);
+    let response, data;
+    try {
+      response=await ThsSession.fetch(`api/${encodeURIComponent(current.challenge_id)}/values?from=${from}`,
+        {credentials:'same-origin',cache:'no-store',redirect:'error',headers:{Accept:'application/json'}});
+      data=await response.json();
+    } catch { /* A lost reply is only a delay. */ }
+    book.reading=false;
+    const status=response?.status;
+    if (response?.ok && data?.columns?.some(column=>column.ordinal===from)) {
+      for (const column of data.columns) {
+        book.columns.set(column.ordinal,column);
+        book.wanted.delete(column.ordinal);
+      }
+      book.attempts=0;
+      showValues(book);
+      if (book.wanted.size) return readValues(card,book);
+      return;
+    }
+    if ([401,404].includes(status)) book.columns.clear(); // Whoever is reading now has not been recognised.
+    const checking=status===412 && data?.state==='VERIFYING';
+    if (checking || response && !response.ok && !meaningTemporary(response) || status===500) {
+      if (!checking) {
+        book.again=status===500;
+        book.stale=status===412 ? current.challenge_id : null;
+        book.message=({401:'Accedi di nuovo per vedere i valori.',404:'Non puoi vedere i valori di questa scheda.',
+          409:'Il file nel deposito non è più quello della pratica: i valori non si possono mostrare.',
+          410:'Il file non è più nel deposito: i valori non si possono mostrare. La scheda resta valida.',
+          412:'La scheda è cambiata. Aggiorna lo stato per rivedere i valori.'})[status] || 'Non riesco a mostrare i valori. Premi + per riprovare.';
+        return showValues(book);
+      }
+    }
+    // The wait is for the values only: the choices and the decision go on.
+    book.again=true;
+    if (++book.attempts>8) {
+      book.message='Per ora non riesco a leggere i valori. Premi + per riprovare.';
+      return showValues(book);
+    }
+    const retry=Number(response?.headers?.get('Retry-After')) || 0;
+    const delay=Math.max(retry,[5,15,60,300][Math.min(3,book.attempts-1)]*(1+Math.random()*.2));
+    book.message=checking ? 'I valori tornano al termine del controllo.' : 'I valori per ora non si possono leggere. Riprovo da solo.';
+    book.timer=setTimeout(()=>{
+      Object.assign(book,{message:'',again:false,timer:null});
+      readValues(card,book);
+    },delay*1000);
+    showValues(book);
+  }
+
   // What is read together with the row. RowCsvLinks decides: these are its rules, for the choices it has not checked yet.
-  const linkLeaf=(leaf,open)=>({field:leaf.field,node:leaf.target?.node,technical:leaf.target?.role==='LOCAL_KEY',open,
+  const linkLeaf=(leaf,open,openable)=>({field:leaf.field,node:leaf.target?.node,technical:leaf.target?.role==='LOCAL_KEY',open,openable,
     inputs:[...leaf.dependsOn || [],...Object.hasOwn(leaf,'constructor')?leaf.constructor.inputs.map(i=>i.fieldName):[]]});
   function linkChoices(groups,nodes,leaves) {
     const included=new Map(leaves.map(leaf=>[leaf.field,leaf])), byId=new Map(nodes.map(node=>[node.id,node]));
@@ -1605,7 +1752,18 @@
       .filter(choice=>!choice.missing.some(technical));
   }
   // The sentence changes with every choice. The approval sends the columns it has shown, and the owner compares them.
-  function linksView(card,article,leaves,nodes) {
+  // The same calculation tells each column why it stays out, and the approval which ones do.
+  function outsideNotice(parent) {
+    const notice=element('p','',parent);
+    notice.className='warnings csv-outside';
+    notice.hidden=true;
+    return notice;
+  }
+  function showOutside(notice,reason) {
+    notice.hidden=!reason;
+    if (notice.textContent!==(reason || '')) notice.textContent=reason || '';
+  }
+  function linksView(card,article,leaves,nodes,tell) {
     if (!card.linksChoice) return;
     const {plan,source}=card.rowModel, {header}=source.projection;
     const section=element('section','',article);
@@ -1621,19 +1779,34 @@
       const linked=visible.filter(leaf=>nodes.some(node=>node.id===leaf.node)).map(leaf=>leaf.field);
       const ready=choices.filter(choice=>!choice.local && !choice.missing.length).flatMap(choice=>choice.fields);
       const together=inOrder([...own,...ready]), sentences=[];
-      const out=(fields,why)=>inOrder(fields).join(', ')+(fields.length===1?' resta fuori':' restano fuori')+why+'.';
+      const left=new Map(), editable=canApprove({card});
+      const out=(fields,why,help,alone=why)=>{
+        for (const field of fields) left.set(field,'Resta fuori'+alone+'.'+(editable?' '+help:''));
+        return inOrder(fields).join(', ')+(fields.length===1?' resta fuori':' restano fuori')+why+'.';
+      };
+      const remedy=(missing,local)=>{
+        const fixed=inOrder(missing).filter(field=>current.find(leaf=>leaf.field===field)?.openable===false);
+        if (fixed.length) return fixed.join(', ')+(fixed.length===1?' non si può':' non si possono')+
+          ' rendere pubblic'+(fixed.length===1?'a':'he')+' in questa scheda: se questa colonna deve essere visibile, chiedi modifiche all’agente.';
+        return 'Per mostrarla rendi '+[missing.length && (missing.length===1?'pubblica anche ':'pubbliche anche ')+inOrder(missing).join(', '),
+          local && 'pubblica almeno una colonna che descrive la riga'].filter(Boolean).join(' e ')+'.';
+      };
       if (together.length) sentences.push('Chi legge vedrà'+(together.length>1?' insieme':'')+': '+together.join(', ')+'.');
       else if (!visible.length) sentences.push('Nessuna colonna è pubblica.');
       else if (!choices.some(choice=>choice.local)) sentences.push('Nessuna colonna che descrive la riga è pubblica.');
       for (const {fields,missing,local} of choices) {
         const reasons=[missing.length && inOrder(missing).join(', ')+(missing.length===1?' è riservata':' sono riservate'),
           local && 'nessuna colonna che descrive la riga è pubblica'].filter(Boolean);
-        if (reasons.length) sentences.push(out(fields.filter(field=>linked.includes(field)),' finché '+reasons.join(' e ')));
+        if (reasons.length) sentences.push(out(fields.filter(field=>linked.includes(field)),' finché '+reasons.join(' e '),remedy(missing,local)));
       }
       const never=linked.filter(field=>!choices.some(choice=>choice.fields.includes(field)));
-      if (never.length) sentences.push(out(never,': non si '+(never.length===1?'può':'possono')+' collegare alla riga'));
+      if (never.length) sentences.push(out(never,': non si '+(never.length===1?'può':'possono')+' collegare alla riga',
+        'Se questa colonna deve essere visibile, chiedi modifiche all’agente.',': non si può collegare alla riga'));
       const value=sentences.join(' ');
       if (text.textContent!==value) text.textContent=value;
+      article.outside=inOrder([...left.keys()]);
+      tell(left);
+      if ([...cards.values()].some(item=>item.article===article)) describeApproval(selected());
       article.shownLinks=header.flatMap((field,i)=>ready.includes(field)?[i]:[]);
     }
     show();
@@ -2052,6 +2225,19 @@
       !card.rowModel.plan.leaves.some(leaf=>leaf.action!=='EXCLUDE' && leaf.target?.role!=='LOCAL_KEY' && leaf.dataAccessLabel==='OPEN');
   }
 
+  // Beside the approval, also while the last choice is still being saved.
+  function describeApproval(items) {
+    const outside=items.filter(item=>canApprove({...item,editing:false})).flatMap(item=>item.article?.outside || []);
+    const message=outside.length ? 'Se approvi così, chi legge non vedrà '+outside.join(', ')+
+      (outside.length===1?', anche se l’hai resa pubblica. Il motivo è scritto accanto alla colonna.':
+        ', anche se le hai rese pubbliche. Il motivo è scritto accanto a ciascuna colonna.') : '';
+    $('outside').className=message ? 'warnings' : '';
+    $('outside').hidden=!message;
+    if (($('outside').textContent || '')!==message) $('outside').textContent=message;
+    const described=['zeroPublic','outside'].filter(id=>$(id).className).join(' ');
+    if (described) $('approve').setAttribute('aria-describedby',described);
+    else $('approve').removeAttribute?.('aria-describedby');
+  }
   function controls() {
     if (semantic) {
       const reviews = [...cards.values()];
@@ -2086,8 +2272,7 @@
     const zero=items.some(item=>(!item.card.meaningReview || item.article.matchesAccess()) && noPublicColumns(item));
     $('zeroPublic').className=zero ? 'warnings' : ''; $('zeroPublic').hidden=!zero;
     $('zeroPublic').textContent=zero ? zeroMessage : '';
-    if (zero) $('approve').setAttribute('aria-describedby','zeroPublic');
-    else $('approve').removeAttribute?.('aria-describedby');
+    describeApproval(items);
     $('reject').classList.toggle('danger',csv);
     const personal=$('personalReject');
     personal.hidden=!((csvCard?.columnAccess || csvCard?.meaningReview) && csvCard.personalWarnings && canApprove({card:csvCard}));

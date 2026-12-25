@@ -106,7 +106,7 @@ final class RowCsv {
     return source;
   }
 
-  private static CSVFormat format(JsonNode projection) {
+  static CSVFormat format(JsonNode projection) {
     return CsvFormatAdapter.format(projection.required("delimiter").asText(),projection.required("quote").asText().charAt(0));
   }
 

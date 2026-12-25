@@ -4,6 +4,8 @@ import io.minio.GetObjectArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
 import io.minio.RemoveObjectArgs;
+import io.minio.StatObjectArgs;
+import io.minio.errors.ErrorResponseException;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.io.IOException;
 import java.io.InputStream;
@@ -63,6 +65,13 @@ public class MinioManagedFileStagingStore implements ManagedFileStagingStore {
       return result;
     } catch(DomainFailure e){throw e;}
       catch(Exception e){throw new DomainFailure(HttpStatus.BAD_GATEWAY,"ONB_STAGING_READ_FAILED","Managed file staging read failed");}
+  }
+
+  @Override public boolean missing(String ref){
+    String id=objectId(ref);
+    try{minio.statObject(StatObjectArgs.builder().bucket(bucket).object("managed-files/"+id).build());return false;}
+    catch(ErrorResponseException e){return "NoSuchKey".equals(e.errorResponse().code());}
+    catch(Exception e){return false;}
   }
 
   @Override public void delete(String ref){

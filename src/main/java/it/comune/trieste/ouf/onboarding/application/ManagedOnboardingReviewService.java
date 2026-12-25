@@ -883,6 +883,13 @@ public class ManagedOnboardingReviewService {
     }
   }
 
+  /** The values of the file, for the trusted page only: no other route may call this. */
+  public com.fasterxml.jackson.databind.node.ObjectNode humanValues(PrincipalContext p,UUID challenge,int from) {
+    UUID id=csvReview(p,challenge);
+    if (id==null) throw new SecurityException();
+    return csv.values(p,challenge,id,from);
+  }
+
   /** Only the card read after CSV resolution and authorization uses CSV error handling. */
   public static final class CsvCardFailure extends RuntimeException {
     private CsvCardFailure(RuntimeException cause) { super("CSV card read failed",cause); }

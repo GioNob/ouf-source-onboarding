@@ -223,7 +223,7 @@ const response=(status,body,retry)=>({status,ok:status<300,json:async()=>body,
   headers:{get:key=>({'Retry-After':retry,'X-OUF-Review-Actor':'a'.repeat(64)})[key]}});
 const success=()=>response(200,{state:'IN_REVIEW',revision:2,version:7,configurationHash:nextId,challengeId:nextId});
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
-async function page(fetch,storage=new Map(),start=1000,initialId=firstId) {
+async function page(fetch,storage=new Map(),start=1000,initialId=firstId,browser={}) {
   const nodes=[], fields={}, calls=[], timers=new Map(), frames=[];
   let time=start;
   function createElement(tag) {
@@ -242,7 +242,7 @@ async function page(fetch,storage=new Map(),start=1000,initialId=firstId) {
     Date:class extends Date {static now(){return time;}},crypto:{randomUUID:()=>require('node:crypto').randomUUID()},
     sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     setTimeout(fn,ms){timers.set(fn,ms);return fn;},clearTimeout(fn){timers.delete(fn);},
-    ThsSession:{bind(){},async fetch(path,options){calls.push({path,options});return fetch(path,options);}}};
+    ThsSession:{bind(){},async fetch(path,options){calls.push({path,options});return fetch(path,options);}},...browser};
   require('node:vm').runInNewContext(view('workflow-review'),context);
   await flush();
   return {fields,calls,nodes,storage,timers,frames,prompts,context,time:()=>time,box:()=>nodes.findLast(n=>n.id==='csv-open-1'),
@@ -1975,3 +1975,223 @@ for (const [kind,make] of [['columns',settledData],['table',reviewData]])
     assert.equal(posts(ui).length,1);
     assert.equal(ui.timers.size,0);
   });
+
+// The values of the file beside each column.
+const valuesOf=(...columns)=>({rows:24,columns:columns.map((column,ordinal)=>({ordinal,empty:0,distinct:column.values.length,...column}))});
+const near=()=>{
+  const watched=[];
+  return {watched,IntersectionObserver:class {
+    constructor(seen){this.seen=seen;}
+    observe(box){watched.push({box,see:()=>this.seen([{isIntersecting:true}])});}
+    disconnect(){this.off=true;}
+  }};
+};
+async function valuesPage(reply,data=meaningData(3),all=true) {
+  const browser=near();
+  const ui=await page((path,options)=>path.includes('/values')?reply(path,options):response(200,data),undefined,undefined,undefined,browser);
+  if (all) for (const item of browser.watched) item.see();
+  await flush(); await flush();
+  const inside=(n,box)=>!!n && (n===box || inside(n.parent,box));
+  return Object.assign(ui,{watched:browser.watched,asked:()=>ui.calls.filter(c=>c.path.includes('/values')).map(c=>c.path),
+    values(ordinal) {
+      const more=ui.nodes.findLast(n=>n.id==='value-after-'+ordinal), less=ui.nodes.findLast(n=>n.id==='value-before-'+ordinal);
+      const box=more.parent.parent, parts=ui.nodes.filter(n=>inside(n,box));
+      return {more,less,box,live:parts.find(n=>n['aria-live']),value:parts.find(n=>n.tag==='bdi'),
+        text:parts.filter(n=>n.tag==='p' && !n.hidden && n.textContent).map(n=>n.textContent).join(' | ')};
+    }});
+}
+const three=valuesOf({values:[['A1',1],['A2',1]]},{values:[['Trieste',7],['Muggia',2],['Duino',1]],empty:14},{values:[['x',24]]});
+test('each column shows its first value and walks through the others in the order of the file',async()=>{
+  const ui=await valuesPage(()=>response(200,three));
+  assert.deepEqual(ui.asked(),['api/'+firstId+'/values?from=0']);
+  const {more,less,live,box}=ui.values(1), read=()=>[ui.values(1).value.textContent,ui.values(1).text];
+  assert.deepEqual(read(),['Trieste','Valori nel file | Valore 1 di 3 · in 7 righe | Celle vuote: 14.']);
+  assert.equal(live['aria-live'],'off');
+  assert.equal(less['aria-disabled'],'true');
+  less.onclick();
+  assert.equal(read()[0],'Trieste');
+  ui.context.document.activeElement=more;
+  more.onclick();
+  assert.deepEqual(read(),['Muggia','Valori nel file | Valore 2 di 3 · in 2 righe | Celle vuote: 14.']);
+  assert.equal(live['aria-live'],'polite');
+  more.onclick(); more.onclick();
+  assert.deepEqual(read(),['Duino','Valori nel file | Valore 3 di 3 · in 1 riga | Celle vuote: 14.']);
+  assert.equal(more['aria-disabled'],'true');
+  assert.ok(!more.disabled,'a button switched off by the browser would lose the focus');
+  assert.equal(ui.context.document.activeElement,more);
+  less.onclick();
+  assert.equal(read()[0],'Muggia');
+  assert.equal(ui.asked().length,1,'no request for a click');
+  assert.equal(more['aria-label'],'Valore successivo di Altezza');
+  assert.equal(less['aria-label'],'Valore precedente di Altezza');
+  assert.equal(box['aria-label'],'Valori di Altezza nel file');
+  assert.ok(more.tag==='button' && more.type==='button');
+  // The column that tells the rows apart, and the one with a warning on personal data.
+  assert.equal(ui.values(0).value.textContent,'A1');
+  assert.equal(ui.values(2).more['aria-disabled'],'true');
+  assert.equal([...ui.storage.values()].join(''),'','nothing is stored in the browser');
+});
+test('the values are written as text, long, blank or hostile as they are',async()=>{
+  const html='<img src=x onerror=alert(1)>', bidi='a\u202Eb\u0000c\r\nd\te\u200f';
+  const ui=await valuesPage(()=>response(200,valuesOf({values:[[html,1],[bidi,1],['   ',2],['👨‍👩‍👧 è',1]]},
+    {values:Array.from({length:50},(_,i)=>['v'+i,1]),distinct:3212},{values:[['p'.repeat(200),3,5312]]})));
+  const {value,more}=ui.values(0), seen=[value.textContent];
+  for (let i=0;i<3;i++) { more.onclick(); seen.push(value.textContent); }
+  assert.deepEqual(seen,[html,'a⟨U+202E⟩b⟨U+0000⟩c↵d⇥e⟨U+200F⟩','(solo spazi)','👨‍👩‍👧 è']);
+  assert.ok(!ui.nodes.some(n=>n.innerHTML!==undefined));
+  assert.match(ui.values(1).text,/Valore 1 di 3212 · in 1 riga \| Qui puoi scorrere solo i primi 50 valori diversi\./);
+  assert.equal(ui.values(2).value.textContent,'p'.repeat(200)+'…');
+  assert.match(ui.values(2).text,/Valore accorciato: ha 5312 caratteri\./);
+});
+test('a column of empty cells says so and shows no value',async()=>{
+  const ui=await valuesPage(()=>response(200,valuesOf({values:[],empty:24},{values:[['a',1]]},{values:[['b',1]]})));
+  const {value,text,more,less}=ui.values(0);
+  assert.ok(value.hidden && !value.textContent);
+  assert.match(text,/tutte le celle sono vuote/);
+  assert.ok(more['aria-disabled']==='true' && less['aria-disabled']==='true');
+});
+test('only the columns near the screen are asked for, and a wide table in parts',async()=>{
+  const wide=from=>({rows:9,columns:Array.from({length:Math.min(32,70-from)},(_,i)=>({ordinal:from+i,empty:0,distinct:1,values:[['v'+(from+i),9]]}))});
+  const ui=await valuesPage(path=>response(200,wide(Number(path.split('=')[1]))),meaningData(70),false);
+  while (ui.frames.length) ui.frames.shift()();
+  assert.equal(ui.asked().length,0);
+  ui.watched[0].see(); await flush(); await flush();
+  assert.equal(ui.values(31).value.textContent,'v31');
+  ui.watched[5].see(); await flush();
+  assert.equal(ui.asked().length,1);
+  ui.watched[40].see(); ui.watched[69].see();
+  for (let i=0;i<6;i++) await flush();
+  assert.deepEqual(ui.asked().map(p=>p.split('=')[1]),['0','40']);
+  assert.equal(ui.values(69).value.textContent,'v69');
+});
+test('a passing fault of the store is a wait that ends by itself, and the card goes on',async()=>{
+  let down=true;
+  const ui=await valuesPage(()=>down?response(503,{code:'CSV_VALUES_WAIT'},'40'):response(200,three));
+  assert.match(ui.values(1).text,/per ora non si possono leggere\. Riprovo da solo/);
+  choose(ui,'checked-1'); choose(ui,'public-1',true);
+  assert.equal(ui.asked().length,1);
+  const delays=[...ui.timers.values()];
+  assert.ok(delays.some(ms=>ms>=40000),'the wait asked by the server is respected');
+  down=false;
+  const [retry]=[...ui.timers].find(([,ms])=>ms>=40000);
+  ui.timers.delete(retry); retry(); await flush(); await flush();
+  assert.equal(ui.values(1).value.textContent,'Trieste');
+});
+test('the retries end, and the person can ask again',async()=>{
+  let down=true;
+  const ui=await valuesPage(()=>{ if (down) throw new Error('offline'); return response(200,three); });
+  for (let i=0;i<8;i++) await ui.tick();
+  assert.equal(ui.asked().length,9);
+  assert.equal(ui.timers.size,0);
+  assert.match(ui.values(1).text,/Premi \+ per riprovare/);
+  down=false;
+  ui.values(1).more.onclick(); await flush(); await flush();
+  assert.equal(ui.values(1).value.textContent,'Trieste');
+});
+for (const [status,body,message] of [[410,{code:'CSV_FILE_GONE'},/non è più nel deposito.*La scheda resta valida/],
+  [409,{code:'CSV_FILE_CHANGED'},/non è più quello della pratica/],[404,{code:'CSV_VALUES_NOT_VISIBLE'},/Non puoi vedere/],
+  [401,{code:'THS_SESSION_EXPIRED'},/Accedi di nuovo/]])
+test('values not available, the card still works: '+status,async()=>{
+  const ui=await valuesPage(()=>response(status,body));
+  assert.match(ui.values(1).text,message);
+  assert.equal(ui.timers.size,0,'no retry');
+  ui.values(1).more.onclick(); await flush();
+  assert.equal(ui.asked().length,1);
+  assert.ok(!ui.nodes.some(n=>n.id==='status' && /valori/i.test(n.textContent)));
+  choose(ui,'meaning-2-0');
+  assert.match(ui.fields.status?.textContent || '',/./);
+});
+test('without the aid of the browser the person asks for the values',async()=>{
+  const data=meaningData(3);
+  const ui=await page(path=>path.includes('/values')?response(200,three):response(200,data));
+  const more=ui.nodes.findLast(n=>n.id==='value-after-1');
+  assert.equal(ui.calls.length,1);
+  more.onclick(); await flush(); await flush();
+  assert.equal(ui.calls[1].path,'api/'+firstId+'/values?from=1');
+});
+test('a card drawn again after a choice keeps the values and the place',async()=>{
+  const first=linkedMeanings(), second=linkedMeanings();
+  for (const data of [first,second]) data.card.onboarding_version_id='practice';
+  let current=first;
+  const four=valuesOf(...[0,1,2,3].map(i=>({values:[['p'+i,1],['q'+i,1]]})));
+  const browser=near();
+  const ui=await page(path=>path.includes('/values')?response(200,four):
+    path.endsWith('/meanings')?savedDraft(5,1,4):response(200,current),undefined,undefined,undefined,browser);
+  for (const item of browser.watched) item.see();
+  await flush(); await flush();
+  ui.nodes.findLast(n=>n.id==='value-after-1').onclick();
+  current=second;
+  second.card.lockVersion=9;
+  await ui.fields.refresh.onclick(); await flush(); await flush();
+  const after=ui.nodes.findLast(n=>n.id==='value-after-1');
+  assert.equal(ui.nodes.filter(n=>n.id==='value-after-1').length,2,'drawn again');
+  assert.equal(after['aria-disabled'],'true');
+  assert.equal(ui.calls.filter(c=>c.path.includes('/values')).length,1);
+});
+test('the other two forms of the card have the values too',async()=>{
+  const access=await valuesPage(()=>response(200,valuesOf({values:[['M1',1]]},{values:[['Luce',1]]})),reviewData());
+  assert.equal(access.values(1).value.textContent,'Luce');
+  const plain=reviewData();
+  delete plain.card.personalWarnings;
+  const table=await valuesPage(()=>response(200,valuesOf({values:[['M1',1]]},{values:[['Luce',1]]})),plain);
+  assert.equal(table.values(0).value.textContent,'M1');
+});
+
+// What stays out is told beside its column and beside the approval.
+const noticeOf=(ui,ordinal)=>{
+  const [box]=ui.nodes.filter(n=>n.id==='value-after-'+ordinal).slice(-1).map(n=>n.parent.parent.parent);
+  const inside=(n,parent)=>!!n && (n===parent || inside(n.parent,parent));
+  const found=ui.nodes.filter(n=>/csv-outside/.test(n.className) && inside(n,box));
+  return found.map(n=>n.hidden?'':n.textContent).join('|');
+};
+test('a public column that stays out says why beside it, at every choice',async()=>{
+  const data=linkedData(['titolo',start,end],[{fields:[start,end],missing:['codice'],local:false}]);
+  const ui=await page(path=>path.endsWith('/confirm')?response(200,{state:'APPROVED'}):response(200,data));
+  const why='Resta fuori finché codice è riservata. Per mostrarla rendi pubblica anche codice.';
+  assert.deepEqual([0,1,2,3].map(i=>noticeOf(ui,i)),['','',why,why]);
+  assert.match(sentence(ui),/data di inizio, data di fine restano fuori finché codice è riservata\.$/);
+  assert.equal(ui.fields.outside.hidden,false);
+  assert.equal(ui.fields.outside.textContent,'Se approvi così, chi legge non vedrà data di inizio, data di fine, anche se le hai rese pubbliche. '+
+    'Il motivo è scritto accanto a ciascuna colonna.');
+  assert.equal(ui.fields.approve['aria-describedby'],'outside');
+  assert.equal(ui.fields.approve.disabled,false);
+  setOpen(ui,0,true);
+  assert.deepEqual([2,3].map(i=>noticeOf(ui,i)),['','']);
+  assert.ok(ui.fields.outside.hidden && !ui.fields.outside.textContent);
+  setOpen(ui,0,false); setOpen(ui,2,false);
+  assert.deepEqual([2,3].map(i=>noticeOf(ui,i)),['','Resta fuori finché codice, data di inizio sono riservate. Per mostrarla rendi pubbliche anche codice, data di inizio.']);
+  const same=await page(path=>path.endsWith('/confirm')?response(200,{state:'APPROVED'}):response(200,data));
+  await same.fields.approve.onclick();
+  assert.equal(posts(same).length,1,'no further confirmation');
+  assert.equal(same.prompts.length,0);
+});
+test('a column kept out for good or by a column that cannot be opened asks for changes',async()=>{
+  const never=linkedData(['titolo',start,end],[]);
+  never.card.localKeyEnabled=true;
+  never.card.rowModel.plan.leaves[0].target={node:'record',role:'LOCAL_KEY'};
+  never.card.rowModel.plan.nodes[0].path[0].key=['codice'];
+  assert.equal(noticeOf(await page(()=>response(200,never)),2),
+    'Resta fuori: non si può collegare alla riga. Se questa colonna deve essere visibile, chiedi modifiche all’agente.');
+  const local=linkedData([start,end],[{fields:[start,end],missing:[],local:true}]);
+  local.card.localKeyEnabled=true;
+  local.card.rowModel.plan.leaves[0].target={node:'record',role:'LOCAL_KEY'};
+  assert.equal(noticeOf(await page(()=>response(200,local)),3),
+    'Resta fuori finché nessuna colonna che descrive la riga è pubblica. Per mostrarla rendi pubblica almeno una colonna che descrive la riga.');
+});
+test('the same notice follows the meanings while they are chosen',async()=>{
+  const data=linkedMeanings();
+  const key=data.card.meaningReview.columns[0].options[0];
+  key.openable=true;
+  data.card.rowModel.plan.leaves[0].target.role='IDENTITY';
+  const ui=await page(()=>response(200,data));
+  for (const i of [2,3]) { choose(ui,'meaning-'+i+'-0'); choose(ui,'public-'+i); }
+  assert.match(noticeOf(ui,2),/^Resta fuori finché codice è riservata\. Per mostrarla rendi pubblica anche codice\.$/);
+  assert.match(ui.fields.outside.textContent,/^Se approvi così, chi legge non vedrà data di inizio, data di fine,/);
+  choose(ui,'meaning-0-0'); choose(ui,'public-0');
+  assert.equal(noticeOf(ui,2),'');
+  assert.ok(ui.fields.outside.hidden && !ui.fields.outside.textContent,'the notice beside the approval follows every choice');
+  key.openable=false;
+  const fixed=await page(()=>response(200,data));
+  for (const i of [2,3]) { choose(fixed,'meaning-'+i+'-0'); choose(fixed,'public-'+i); }
+  assert.match(noticeOf(fixed,2),/codice non si può rendere pubblica in questa scheda.*chiedi modifiche all’agente/);
+});
