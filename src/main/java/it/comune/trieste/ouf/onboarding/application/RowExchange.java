@@ -87,6 +87,16 @@ public class RowExchange {
 
   public ObjectNode resolve(PrincipalContext p,String ref) { return resolve(p,ref,READ,false); }
 
+  /** Check the runtime reader without issuing a new MAPPING_READ for a retired bundle. */
+  public void authorizeWithdrawal(PrincipalContext actor,String source) {
+    authorize(actor,READ,source,false);
+    if(db.sql("""
+        select exists(select from ouf_authorization.row_iam_revocation
+          where tenant_id=:t and source_id=:s and principal=:reader)
+        """).param("t",tenant).param("s",source).param("reader",actor.servicePrincipalId())
+        .query(Boolean.class).single()) throw new SecurityException();
+  }
+
   private ObjectNode resolve(PrincipalContext p,String ref,String cap,boolean human) {
     require(!ref.isBlank() && ref.length()<=2048,"ROW_REF");
     var rows=db.sql("""

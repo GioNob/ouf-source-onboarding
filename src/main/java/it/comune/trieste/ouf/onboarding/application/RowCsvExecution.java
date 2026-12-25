@@ -105,7 +105,18 @@ final class RowCsvExecution {
       "OUTCOME_ROWS","Il conteggio delle righe del lotto non è coerente.",
       "OUTCOME_INVALID","La ricevuta del lotto non corrisponde alle regole approvate.");
 
-  private static String stopped(String reason,boolean published) {
+  static final Map<String,String> LIMITS=Map.of(
+      "ING_CODELIST_MEMORY_LIMIT","Gli elenchi ufficiali usati dal file sono troppo grandi per la memoria disponibile. "
+          +"Non è stato pubblicato nulla da questo file. Usa meno elenchi ufficiali o rivolgiti a chi amministra ouf.",
+      "ING_FILE_TOO_LARGE","Il file supera il limite di dimensione consentito. Non è stato pubblicato nulla da questo file. "
+          +"Dividi il file in file più piccoli o rivolgiti a chi amministra ouf.");
+
+  static void warnLimit(String phase,String code) {
+    LOG.warn("CSV_RUN_HELD phase={} reason={} message={}",phase,code,LIMITS.get(code));
+  }
+
+  static String stopped(String reason,boolean published) {
+    if(LIMITS.containsKey(reason)) return LIMITS.get(reason);
     if(OUTCOME_ERRORS.containsKey(reason)) return OUTCOME_ERRORS.get(reason);
     return switch(reason) {
       case "REVOKED" -> "Caricamento fermato: l’autorizzazione è stata revocata o la fonte è stata disattivata. "
@@ -485,7 +496,8 @@ final class RowCsvExecution {
     } catch(RuntimeException failure) {
       String closed=closure(w.id);
       if(closed==null && RowRetry.closes(failure)) {
-        closed=Set.of("CONTENT_CHANGED","VETO_CONFIRMED","VOCABULARY","SUPERSEDED","DUPLICATE","CSV_INCOMPATIBLE")
+        closed=LIMITS.containsKey(failure.getMessage()) ||
+            Set.of("CONTENT_CHANGED","VETO_CONFIRMED","VOCABULARY","SUPERSEDED","DUPLICATE","CSV_INCOMPATIBLE")
             .contains(failure.getMessage())?failure.getMessage():"INVALID";
         if (failure instanceof SourceApiFetchPort.Failure && CodelistProfiles.joint(doc(w.row,"facts")))
           closed="CSV_INCOMPATIBLE";
@@ -508,7 +520,9 @@ final class RowCsvExecution {
       }
       if(settled.isPresent() && closed==null && RowRetry.malformed(failure))
         LOG.error("CSV_RUN_REQUEST_REFUSED phase={} action=CHECK_SERVICE_CONTRACTS",w.phase);
-      if(settled.isPresent() && closed!=null)
+      if(settled.isPresent() && closed!=null && LIMITS.containsKey(closed))
+        warnLimit(w.phase,closed);
+      else if(settled.isPresent() && closed!=null)
         LOG.warn("CSV_RUN_HELD phase={} reason={} action=THS_CONFIRMATION",w.phase,closed);
     }
     return true;

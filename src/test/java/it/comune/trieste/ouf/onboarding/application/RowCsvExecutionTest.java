@@ -8,7 +8,28 @@ import java.util.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 class RowCsvExecutionTest {
-  @Test void jointWaitNeverBecomesAVetoOnRereadOrRouteChange() {
+  @Test void onlyKnownIngestionLimitsStopTheRun() throws Exception {
+    for(var entry:Map.of("ING_CODELIST_MEMORY_LIMIT","elenchi ufficiali",
+        "ING_FILE_TOO_LARGE","dividi il file").entrySet()) {
+      var failure=refusal(entry.getKey());
+      assertThat(RowRetry.closes(failure)).isTrue();
+      assertThat(failure.getMessage()).isEqualTo(entry.getKey());
+      assertThat(CsvPracticeState.of("CHECKING",failure.getMessage(),true)).isEqualTo(CsvPracticeState.STOPPED);
+      assertThat(RowCsvExecution.stopped(failure.getMessage(),false).toLowerCase(Locale.ROOT))
+          .contains(entry.getValue(),"nulla","amministra ouf").doesNotContain("verifica");
+    }
+    var unknown=refusal("UNEXPECTED");
+    assertThat(RowRetry.closes(unknown)).isFalse();
+    assertThat(RowRetry.reason(unknown)).isEqualTo("CONFIGURATION");
+    assertThat(RowRetry.closes(new RowDelivery.Transient(5,503))).isFalse();
+  }
+
+  private static RuntimeException refusal(String code) throws Exception {
+    var bytes=JSON.writeValueAsBytes(Map.of("code",code));
+    return RowControlGateway.ingestionRefusal(new java.io.ByteArrayInputStream(bytes));
+  }
+
+  @Test void jointWaitNeverBecomesAVetoOnRereadOrRouteChange() throws Exception {
     var db=org.mockito.Mockito.mock(org.springframework.jdbc.core.simple.JdbcClient.class);
     var stmt=org.mockito.Mockito.mock(org.springframework.jdbc.core.simple.JdbcClient.StatementSpec.class,
         org.mockito.Mockito.RETURNS_SELF);
@@ -31,12 +52,15 @@ class RowCsvExecutionTest {
         new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null),
         // ouf wrote this request from approved content: only the services can agree on it again (D-155).
         new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null),
-        new RowRetry.Definitive("CSV_INCOMPATIBLE")).when(practice).approved("t",(UUID)row.get("practice_id"),"s",false);
+        new RowRetry.Definitive("CSV_INCOMPATIBLE"),refusal("ING_FILE_TOO_LARGE"),refusal("ING_CODELIST_MEMORY_LIMIT"))
+        .when(practice).approved("t",(UUID)row.get("practice_id"),"s",false);
     var worker=new RowCsvExecution(db,null,Optional.of(org.mockito.Mockito.mock(RowControlGateway.class)),null,null,null,
         org.mockito.Mockito.mock(it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry.class),null,null);
     org.springframework.test.util.ReflectionTestUtils.setField(worker,"tenant","t");
     org.springframework.test.util.ReflectionTestUtils.setField(worker,"practice",practice);
-    for(int i=0;i<5;i++) worker.resume();
+    for(int i=0;i<7;i++) worker.resume();
+    org.mockito.Mockito.verify(stmt).param("closed","ING_FILE_TOO_LARGE",java.sql.Types.VARCHAR);
+    org.mockito.Mockito.verify(stmt).param("closed","ING_CODELIST_MEMORY_LIMIT",java.sql.Types.VARCHAR);
     org.mockito.Mockito.verify(stmt,org.mockito.Mockito.times(3)).param("closed",null,java.sql.Types.VARCHAR);
     org.mockito.Mockito.verify(stmt,org.mockito.Mockito.times(2)).param("closed","CSV_INCOMPATIBLE",java.sql.Types.VARCHAR);
   }

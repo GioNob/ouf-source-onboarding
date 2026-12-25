@@ -758,6 +758,9 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         var retry=response.headers().allValues("Retry-After");
         boolean noStore=periodic && response.headers().allValues("Cache-Control").stream()
             .flatMap(v->Arrays.stream(v.split(","))).anyMatch(v->"no-store".equalsIgnoreCase(v.strip()));
+        if (dynamic && status==422 && "INGESTION_RUNTIME".equals(route.key.recipient)
+            && Set.of("PREFLIGHT","CHECK").contains(route.key.operation))
+          throw ingestionRefusal(in);
         if (dynamic && (CodelistProfiles.joint(payload) || CodelistProfiles.joint(payload.get("publication"))
             || CodelistProfiles.joint(payload.at("/candidate/publication")))) {
           if (status==410 || status==422) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
@@ -797,6 +800,23 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       }
       throw new IllegalStateException("ROW_UNVERIFIED");
     }
+  }
+
+  static RuntimeException ingestionRefusal(InputStream body) throws InterruptedException {
+    var read=CompletableFuture.supplyAsync(()->{
+      try { return body.readNBytes(4097); }
+      catch(IOException e) { throw new UncheckedIOException(e); }
+    });
+    try {
+      var raw=read.get(8,TimeUnit.SECONDS);
+      if(raw.length>0 && raw.length<=4096) {
+        String code=parse(raw).path("code").asText("");
+        if(RowCsvExecution.LIMITS.containsKey(code)) return new RowRetry.Definitive(code);
+      }
+    } catch(ExecutionException | TimeoutException | RuntimeException unreadable) {
+      // An incomplete or unknown response is no evidence of a file limit.
+    }
+    return new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
   }
 
   static void refused(int status,InputStream body) throws IOException {

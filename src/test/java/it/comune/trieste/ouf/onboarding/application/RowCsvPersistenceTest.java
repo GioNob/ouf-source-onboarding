@@ -6140,6 +6140,8 @@ class RowCsvPersistenceTest {
       "CHECKING,CONTENT_CHANGED,HELD,APPROVED,READINESS_BLOCKED,NONE",
       "CHECKING,VETO_CONFIRMED,HELD,APPROVED,READINESS_BLOCKED,NONE",
       "CHECKING,CSV_INCOMPATIBLE,HELD,APPROVED,READINESS_BLOCKED,NONE",
+      "CHECKING,ING_CODELIST_MEMORY_LIMIT,BLOCKED,APPROVED,READINESS_BLOCKED,NONE",
+      "PREFLIGHT,ING_FILE_TOO_LARGE,BLOCKED,APPROVED,READINESS_BLOCKED,NONE",
       "CHECKING,INVALID,HELD,APPROVED,READINESS_BLOCKED,NONE",
       "EXECUTING,OUTCOME_HASH,HELD,APPROVED,READINESS_BLOCKED,NONE",
       "CHECKING,VOCABULARY,BLOCKED,APPROVED,READINESS_BLOCKED,NONE",
@@ -6157,6 +6159,10 @@ class RowCsvPersistenceTest {
     else if (stop!=null) db.sql("update ouf_onboarding.csv_execution set incident=:i where practice_id=:p")
         .param("i",stop).param("p",scope.practiceRef()).update();
     var read=readings(state,workflow,reason,actions);
+    if(stop!=null && RowCsvExecution.LIMITS.containsKey(stop)) {
+      assertThat(read.get("message")).isEqualTo(RowCsvExecution.LIMITS.get(stop));
+      assertThat(((Map<?,?>)read.get("next")).get("userMessage")).isEqualTo(read.get("message"));
+    }
     assertThat(read).doesNotContainKeys("reviewUrl","publishedDataUrl");
     assertThat((String)read.get("message")).isNotBlank();
     if (reason.equals("READINESS_IN_PROGRESS")) {

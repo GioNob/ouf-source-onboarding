@@ -282,8 +282,25 @@ public class CsvExecutionAccess {
     var first=transactions.execute(status->review(actor,body));
     if(first.denial!=null) return first.denial;
     var e=first.evidence;
-    var checked=channel.orElseThrow(SecurityException::new).csvCall(actor.tenantId(),e.source,
-        "ONBOARDING","INGESTION_RUNTIME","CHECK",RowCsvFrozen.whole(db,e.text),()->first.deadline>System.currentTimeMillis());
+    final ObjectNode checked;
+    try {
+      checked=channel.orElseThrow(SecurityException::new).csvCall(actor.tenantId(),e.source,
+          "ONBOARDING","INGESTION_RUNTIME","CHECK",RowCsvFrozen.whole(db,e.text),()->first.deadline>System.currentTimeMillis());
+    } catch(RowRetry.Definitive refusal) {
+      String code=refusal.getMessage();
+      if(!RowCsvExecution.LIMITS.containsKey(code)) throw refusal;
+      return transactions.execute(status->{
+        var last=review(actor,body);
+        if(last.denial!=null) return last.denial;
+        if(!e.equals(last.evidence) || db.sql("""
+            update ouf_onboarding.csv_execution set incident=:code,fence=null,lease_until=null
+            where publication_id=:p and phase=:phase and incident is null and reissue is null
+            """).param("code",code).param("p",e.publication).param("phase",e.phase).update()!=1)
+          throw RowCsvExecution.pending();
+        RowCsvExecution.warnLimit(e.phase,code);
+        return denied(body,"VETO").denial;
+      });
+    }
     // The answer takes longer for a larger file. What follows verifies everything again, so its time starts here.
     return transactions.execute(status->{
       var last=review(actor,body);
