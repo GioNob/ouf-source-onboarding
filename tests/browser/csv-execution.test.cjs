@@ -2145,21 +2145,22 @@ const noticeOf=(ui,ordinal)=>{
   return found.map(n=>n.hidden?'':n.textContent).join('|');
 };
 test('a public column that stays out says why beside it, at every choice',async()=>{
-  const data=linkedData(['titolo',start,end],[{fields:[start,end],missing:['codice'],local:false}]);
+  const data=linkedData([start,end],[{fields:[start,end],missing:[],local:true}]);
   const ui=await page(path=>path.endsWith('/confirm')?response(200,{state:'APPROVED'}):response(200,data));
-  const why='Resta fuori finché codice è riservata. Per mostrarla rendi pubblica anche codice.';
+  // The code that tells the rows apart may stay reserved, if something public describes the row.
+  const why='Resta fuori finché nessuna colonna che descrive la riga è pubblica. Per mostrarla rendi pubblica almeno una colonna che descrive la riga.';
   assert.deepEqual([0,1,2,3].map(i=>noticeOf(ui,i)),['','',why,why]);
-  assert.match(sentence(ui),/data di inizio, data di fine restano fuori finché codice è riservata\.$/);
+  assert.match(sentence(ui),/data di inizio, data di fine restano fuori finché nessuna colonna che descrive la riga è pubblica\.$/);
   assert.equal(ui.fields.outside.hidden,false);
   assert.equal(ui.fields.outside.textContent,'Se approvi così, chi legge non vedrà data di inizio, data di fine, anche se le hai rese pubbliche. '+
     'Il motivo è scritto accanto a ciascuna colonna.');
   assert.equal(ui.fields.approve['aria-describedby'],'outside');
   assert.equal(ui.fields.approve.disabled,false);
-  setOpen(ui,0,true);
+  setOpen(ui,1,true);
   assert.deepEqual([2,3].map(i=>noticeOf(ui,i)),['','']);
   assert.ok(ui.fields.outside.hidden && !ui.fields.outside.textContent);
-  setOpen(ui,0,false); setOpen(ui,2,false);
-  assert.deepEqual([2,3].map(i=>noticeOf(ui,i)),['','Resta fuori finché codice, data di inizio sono riservate. Per mostrarla rendi pubbliche anche codice, data di inizio.']);
+  setOpen(ui,2,false);
+  assert.deepEqual([2,3].map(i=>noticeOf(ui,i)),['','Resta fuori finché data di inizio è riservata. Per mostrarla rendi pubblica anche data di inizio.']);
   const same=await page(path=>path.endsWith('/confirm')?response(200,{state:'APPROVED'}):response(200,data));
   await same.fields.approve.onclick();
   assert.equal(posts(same).length,1,'no further confirmation');
@@ -2185,13 +2186,14 @@ test('the same notice follows the meanings while they are chosen',async()=>{
   data.card.rowModel.plan.leaves[0].target.role='IDENTITY';
   const ui=await page(()=>response(200,data));
   for (const i of [2,3]) { choose(ui,'meaning-'+i+'-0'); choose(ui,'public-'+i); }
-  assert.match(noticeOf(ui,2),/^Resta fuori finché codice è riservata\. Per mostrarla rendi pubblica anche codice\.$/);
+  assert.match(noticeOf(ui,2),/^Resta fuori finché nessuna colonna che descrive la riga è pubblica\./);
   assert.match(ui.fields.outside.textContent,/^Se approvi così, chi legge non vedrà data di inizio, data di fine,/);
   choose(ui,'meaning-0-0'); choose(ui,'public-0');
   assert.equal(noticeOf(ui,2),'');
   assert.ok(ui.fields.outside.hidden && !ui.fields.outside.textContent,'the notice beside the approval follows every choice');
-  key.openable=false;
+  data.card.meaningReview.columns[3].options[0].openable=false;
   const fixed=await page(()=>response(200,data));
-  for (const i of [2,3]) { choose(fixed,'meaning-'+i+'-0'); choose(fixed,'public-'+i); }
-  assert.match(noticeOf(fixed,2),/codice non si può rendere pubblica in questa scheda.*chiedi modifiche all’agente/);
+  for (const i of [1,2,3]) choose(fixed,'meaning-'+i+'-0');
+  for (const i of [1,2]) choose(fixed,'public-'+i);
+  assert.match(noticeOf(fixed,2),/data di fine non si può rendere pubblica in questa scheda.*chiedi modifiche all’agente/);
 });
