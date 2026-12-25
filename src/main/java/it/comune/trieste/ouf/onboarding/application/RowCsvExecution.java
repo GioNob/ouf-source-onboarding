@@ -265,11 +265,6 @@ final class RowCsvExecution {
     return value==null?null:parse(value.getBytes(StandardCharsets.UTF_8));
   }
 
-  private static ObjectNode candidate(Map<String,Object> row) {
-    var value=(String)row.get("candidate");
-    return value==null?null:parseFile(value);
-  }
-
   // All but the candidate, which grows with the file.
   private static final String STATE="""
       x.practice_id,x.publication_id,x.phase,x.started_at,x.next_at,x.incident,x.facts,x.proofs,x.pair,x.technical,x.request_body,
@@ -435,8 +430,8 @@ final class RowCsvExecution {
           ) then gen_random_uuid() else x.reader_claim end,
           lease_until=clock_timestamp()+interval '90 seconds'
         from pending k,ouf_onboarding.csv_practice p where k.practice_id=x.practice_id and p.practice_id=k.practice_id
-        returning x.*,p.source_id,p.staging_ref,p.tenant_id
-        """).param("t",tenant).param("typed",practice!=null && practice.typedEnabled()).param("joint",jointEnabled).param("third",thirdEnabled)
+        returning %s,p.source_id,p.staging_ref,p.tenant_id
+        """.formatted(RowCsvFrozen.COLUMNS)).param("t",tenant).param("typed",practice!=null && practice.typedEnabled()).param("joint",jointEnabled).param("third",thirdEnabled)
         .param("renewable",RENEWABLE).param("workers",RowCsvFlow.workers()).query().listOfRows();
     if(rows.isEmpty()) return false;
     var r=rows.getFirst();
@@ -906,6 +901,8 @@ final class RowCsvExecution {
     }
   }
 
+  private ObjectNode whole(Work w) { return RowCsvFrozen.whole(db,RowCsvFrozen.key(w.row)); }
+
   private void process(Work w) {
     require(current(w),"CSV_AUTHORITY");
     if(RENEWABLE.contains(w.phase)) requireFirst(w);
@@ -988,20 +985,22 @@ final class RowCsvExecution {
       readings.close(w.id);
       return;
     }
-    ObjectNode candidate=candidate(w.row);
+    // Without the digests of the rows. Only the steps that send or verify them read the whole candidate.
+    var frozen=RowCsvFrozen.view(db,readings,w.row);
+    var candidate=frozen.document();
     var p=doc(w.row,"facts");
     if (CodelistProfiles.joint(p) || CodelistProfiles.jointProfile(CodelistProfiles.profile(candidate.get("mapping"))))
-      verifyPreflight(candidate,p);
+      verified(frozen,p);
     if (RENEWABLE.contains(w.phase))
       enabled(candidate.get("mapping"));
-    RowRetry.same(hash(candidate).equals(text(p,"candidateHash")),"CSV_DRIFT");
+    RowRetry.same(frozen.hash().equals(text(p,"candidateHash")),"CSV_DRIFT");
     if (candidate.required("mapping").has(RowCsvLinks.FIELD) || candidate.at("/evidence/thsApproval").has(RowCsvLinks.FIELD)) {
       RowCsvLinks.verify(candidate.required("mapping"),candidate.required("evidence"));
       RowPublication.executionPins(candidate.required("publication"),candidate.required("mapping"),
           candidate.at("/evidence/manifest"),localKeyEnabled());
     }
     if(!RENEWABLE.contains(w.phase) && (w.row.get("reissue")!=null || !"PROMOTING".equals(w.phase) && expired(w.row))) {
-      reissue(w,candidate,p,route.profile());
+      reissue(w,whole(w),p,route.profile());
       return;
     }
     switch(w.phase) {
@@ -1010,8 +1009,9 @@ final class RowCsvExecution {
         transition(w,RowCsvFlow.PREFLIGHT_ACK,"",Map.of());
       }
       case "CHECKING" -> {
-        var proofs=checks(w,candidate,p);
-        tx.executeWithoutResult(status->publish(w,candidate,p,proofs));
+        var whole=whole(w);
+        var proofs=checks(w,whole,p);
+        tx.executeWithoutResult(status->publish(w,whole,p,proofs));
       }
       case "PUBLISHED" -> {
         readers(w,p);
@@ -1033,7 +1033,7 @@ final class RowCsvExecution {
             RowCsvGrant.headQuery(outcome.get("lot")),()->current(w));
         if(head.equals(doc(w.row,"request_body").get("base"))) {
           if(expired(w.row)) {
-            reissue(w,candidate,p,route.profile());
+            reissue(w,whole(w),p,route.profile());
             return;
           }
           throw pending();
@@ -1313,8 +1313,9 @@ final class RowCsvExecution {
       if(renewal!=null) require(current(renewal),"CSV_FENCE");
       if(!Objects.equals(current.get("routes_binding"),row.get("routes_binding"))
           || !Objects.equals(current.get("facts"),row.get("facts"))
-          || !Objects.equals(current.get("proofs"),row.get("proofs"))
-          || !Objects.equals(RowCsvFrozen.digest(current),RowCsvFrozen.digest(row))) throw new SecurityException();
+          || !Objects.equals(current.get("proofs"),row.get("proofs"))) throw new SecurityException();
+      // Stored again in the meantime. The next attempt reads that text and verifies it.
+      if(!RowCsvFrozen.key(current).equals(RowCsvFrozen.key(row))) throw pending();
       if(current.get("pair")!=null && !canonical(request).equals(current.get("request_body")))
         throw new DomainFailure(HttpStatus.CONFLICT,"CSV_CONFLICT","È già stato richiesto un altro caricamento.");
       requireActive(source);

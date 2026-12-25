@@ -59,6 +59,17 @@ public class CsvExecutionAccess {
                           ObjectNode pair,String staging,ObjectNode outcome,Instant until,Instant consent,
                           JsonNode proofs,Object generation,boolean refreshing) {}
 
+  // Every table of the query is reached by a key of the one before it, so the written order is already the good one.
+  // Looking for a better one among so many tables took the database far longer than the query itself.
+  private <T> T joinedAsWritten(java.util.function.Supplier<T> query) {
+    String usual=db.sql("select current_setting('join_collapse_limit'),set_config('join_collapse_limit','1',true)")
+        .query((r,i)->r.getString(1)).single();
+    var found=query.get();
+    // Only for that query. A failure ends the transaction, and this choice with it.
+    db.sql("select set_config('join_collapse_limit',:usual,true)").param("usual",usual).query(String.class).single();
+    return found;
+  }
+
   private static ObjectNode document(Map<String,Object> row,String column) {
     return parse(((String)row.get(column)).getBytes(StandardCharsets.UTF_8));
   }
@@ -88,7 +99,7 @@ public class CsvExecutionAccess {
         where p.tenant_id=:t and p.source_id=:s
         """+(writing?"for update of v":"for share of v"))
         .param("t",tenant).param("s",source).query(UUID.class).optional().orElseThrow(SecurityException::new);
-    var rows=db.sql("""
+    var query=db.sql("""
         select %s,o.artifact,o.outcome_hash,p.staging_ref,p.profile_id,a.content_hash,c.configuration_hash,d.decision_id,d.consent_until,
                pub.bundle::text live_bundle,
                (x.reissue is not null or x.proof_generation=0 and x.started_at+interval '24 hours'<=clock_timestamp()
@@ -135,7 +146,8 @@ public class CsvExecutionAccess {
         """.formatted(RowCsvFrozen.COLUMNS)+selector.column+"=:key "+(writing
              ? "for update of x for share of c,a,d" : "for share of x,c,a,d"))
         .param("s",source).param("t",tenant).param("b",binding)
-        .param("published",published).param("key",key).query().listOfRows();
+        .param("published",published).param("key",key);
+    var rows=joinedAsWritten(()->query.query().listOfRows());
     allow(rows.size()==1);
     var row=rows.getFirst();
     var frozen=RowCsvFrozen.view(db,readings,row);
@@ -172,7 +184,7 @@ public class CsvExecutionAccess {
     var until=pair==null?instant(facts,"expiresAt"):RowCsvExecution.validity(row);
     if(consent!=null && consent.toInstant().isBefore(until)) until=consent.toInstant();
     return new Evidence(source,(UUID)row.get("publication_id"),phase,facts,
-        new RowCsvFrozen.Key((UUID)row.get("practice_id"),RowCsvFrozen.digest(row)),check,pair,staging,outcome,until,
+        RowCsvFrozen.key(row),check,pair,staging,outcome,until,
         consent==null?null:consent.toInstant(),row.get("proofs")==null?null:document(row,"proofs").required("items"),
         row.get("proof_generation"),row.get("reissue")!=null);
   }

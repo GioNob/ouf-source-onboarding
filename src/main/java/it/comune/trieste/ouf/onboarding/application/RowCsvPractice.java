@@ -2178,8 +2178,8 @@ public class RowCsvPractice {
     if(h.phase()!=Phase.APPROVED || !"CONFIRMED".equals(h.challengeStatus()) || !source.equals(h.sourceId())
         || h.batch()==null || !h.source().equals(h.model().get("source"))) throw new SecurityException();
     var decisions=db.sql("""
-          select x.practice_id,'sha256:'||encode(sha256(convert_to(x.candidate,'UTF8')),'hex') candidate_digest,
-            d.csv_open_links_v1 links,d.config_revision revision,d.target_hash target,d.challenge_id challenge,d.decision_id decision
+          select x.practice_id,d.csv_open_links_v1 links,d.config_revision revision,d.target_hash target,
+            d.challenge_id challenge,d.decision_id decision,%s
           from ouf_onboarding.csv_execution x
           join ouf_onboarding.approval_decision d using(challenge_id)
           join ouf_onboarding.onboarding_version v on v.onboarding_version_id=x.practice_id
@@ -2187,7 +2187,7 @@ public class RowCsvPractice {
             and (d.consent_until is null or d.consent_until>clock_timestamp())
             and d.onboarding_version_id=x.practice_id and d.actor_subject=:owner
             and d.config_revision=:rev and d.target_hash=:hash and v.state in ('DRAFT','ACTIVE')
-          """).param("p",id).param("c",h.challenge()).param("owner",h.subject()).param("rev",h.version()-1)
+          """.formatted(RowCsvFrozen.VERSION)).param("p",id).param("c",h.challenge()).param("owner",h.subject()).param("rev",h.version()-1)
         .param("hash",configuration(h)).query().listOfRows();
     if(decisions.stream().noneMatch(this::decided)) throw new SecurityException();
   }
@@ -2196,7 +2196,7 @@ public class RowCsvPractice {
   private boolean decided(Map<String,Object> decision) {
     var links=(Boolean)decision.get("links");
     if(links!=null && !linksEnabled()) return false;
-    if(decision.get("candidate_digest")==null) return true;
+    if(decision.get("candidate_version")==null) return true;
     var candidate=RowCsvFrozen.view(db,readings,decision).document();
     return candidate.at("/mapping/authorityPolicyRef").isTextual() && candidate.at("/mapping/authorityPolicyRef").textValue().equals(policy)
         && chosen(candidate.at("/mapping/openLinksV1"),links) && chosen(candidate.at("/evidence/thsApproval/openLinksV1"),links)

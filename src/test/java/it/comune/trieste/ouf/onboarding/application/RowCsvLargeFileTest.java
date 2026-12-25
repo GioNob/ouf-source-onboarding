@@ -58,10 +58,26 @@ class RowCsvLargeFileTest extends RowCsvPracticeFixture {
   /** Asked many times during a lot, so its cost must not follow the size of the file. */
   private void light(String name,RowCsvOneReadingTest.Step step) throws Exception {
     long bytes=THREADS.getCurrentThreadAllocatedBytes(),start=System.nanoTime();
-    step.run();
+    long blocks=tx.execute(status->{
+      long before=blocks();
+      try { step.run(); }
+      catch (RuntimeException failed) { throw failed; }
+      catch (Exception failed) { throw new IllegalStateException(failed); }
+      assertThat(db.sql("show join_collapse_limit").query(String.class).single()).isEqualTo("8");
+      return blocks()-before;
+    });
     long used=THREADS.getCurrentThreadAllocatedBytes()-bytes;
-    report.add("%s: %d ms, %d kB allocati".formatted(name,(System.nanoTime()-start)/1_000_000,used>>10));
+    report.add("%s: %d ms, %d kB allocati, %d blocchi letti".formatted(name,(System.nanoTime()-start)/1_000_000,used>>10,blocks));
     assertThat(used).as(name).isLessThan(6<<20);
+    assertThat(blocks).as(name+": the database does not read the candidate either").isLessThan(64);
+  }
+
+  /** The blocks of the large texts of the executions that this transaction has read. The candidate has thousands. */
+  private long blocks() {
+    return db.sql("""
+        select coalesce(pg_stat_get_xact_blocks_fetched(reltoastrelid),0) from pg_class
+        where oid='ouf_onboarding.csv_execution'::regclass
+        """).query(Long.class).single();
   }
 
   @Test void everyColumnOfTheExecutionIsReadExceptTheCandidate() {
@@ -261,8 +277,8 @@ class RowCsvLargeFileTest extends RowCsvPracticeFixture {
       step("verifiche dei consumatori e pubblicazione",()->next("PUBLISHED"));
       readers();
       step("consegna dell'installazione",this::deliver);
-      next("INSTALLING");
-      next("INSTALLED");
+      step("lettori autorizzati",()->next("INSTALLING"));
+      step("installazione confermata",()->next("INSTALLED"));
       var request=request();
       var lot=request.get("lot");
       step("permesso di caricamento",()->p.execution().issue(service("worker-i","ouf.onboarding.lot-grant.request"),p.id,request));
@@ -285,6 +301,12 @@ class RowCsvLargeFileTest extends RowCsvPracticeFixture {
       var exchange=new RowExchange(db,grants,new RuntimePublicationEnvelope(JSON,p.tenant,2097152),"worker-i","worker-u");
       ReflectionTestUtils.setField(exchange,"csv",p.execution());
       ReflectionTestUtils.setField(exchange,"access",owner);
+      ReflectionTestUtils.setField(exchange,"gateway",new RowGateway(Optional.of(p.transport)));
+      when(p.transport.check(eq(p.tenant),eq(p.id),anyString(),eq("CHECK"),any()))
+          .thenAnswer(call->answer(call.getArgument(2),"CHECK",call.getArgument(4)));
+      light("modello",()->assertThat(exchange.resolve(service("worker-i",RowExchange.READ),bundle).get("scope")).isEqualTo(lot.get("scope")));
+      step("prove del modello",()->assertThat(exchange.evidence(service("worker-i",RowExchange.EVIDENCE),bundle)
+          .get("attestations")).hasSize(2));
       var outcome=outcome(lot);
       step("esito",()->assertThat(tx.<RowExchange.Receipt>execute(status->
           exchange.receive(service("worker-i",RowExchange.WRITE),outcome)).duplicate()).isFalse());
