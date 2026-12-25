@@ -3657,8 +3657,9 @@ class RowCsvPersistenceTest {
         .isInstanceOf(SecurityException.class);
     assertThatThrownBy(()->owner.candidate(ingestion,query.deepCopy().put("extra",1)))
         .isInstanceOf(IllegalArgumentException.class);
-    var calls=new ArrayList<String>();
-    var checkFailures=new HashSet<String>();
+    var calls=Collections.synchronizedList(new ArrayList<String>());
+    // The two checks are asked together: at the first turn both fail, at the second only UDP.
+    var checks=new java.util.concurrent.ConcurrentHashMap<String,Integer>();
     var udpRef=UUID.randomUUID().toString();
     when(channel.csvCall(eq(tenant),eq(id),eq("ONBOARDING"),anyString(),anyString(),any(),any()))
         .thenAnswer(call->{
@@ -3672,7 +3673,7 @@ class RowCsvPersistenceTest {
             return JSON.createObjectNode().put("preflightHash",hash(body));
           }
           assertThat(body.has("asset")).isTrue();
-          if(checkFailures.add(recipient)) {
+          if(checks.merge(recipient,1,Integer::sum)<=("UDP".equals(recipient)?2:1)) {
             if("UDP".equals(recipient)) throw new org.springframework.transaction.CannotCreateTransactionException(
                 "test",new java.sql.SQLTransientConnectionException());
             throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(60));
@@ -3707,8 +3708,9 @@ class RowCsvPersistenceTest {
     execution(channel).resume();
     assertThat(db.sql("select failures from ouf_onboarding.csv_execution where practice_id=:p")
         .param("p",scope.practiceRef()).query(Integer.class).single()).isZero();
-    assertThat(calls).containsExactly("PREFLIGHT-INGESTION_RUNTIME","PREFLIGHT-INGESTION_RUNTIME",
-        "CHECK-INGESTION_RUNTIME","CHECK-INGESTION_RUNTIME","CHECK-UDP","CHECK-INGESTION_RUNTIME","CHECK-UDP");
+    assertThat(calls).startsWith("PREFLIGHT-INGESTION_RUNTIME","PREFLIGHT-INGESTION_RUNTIME");
+    assertThat(calls.subList(2,calls.size())).containsExactlyInAnyOrder("CHECK-INGESTION_RUNTIME","CHECK-UDP",
+        "CHECK-INGESTION_RUNTIME","CHECK-UDP","CHECK-INGESTION_RUNTIME","CHECK-UDP");
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","PUBLISHED")
         .containsKeys("publicationRef","canonicalType").doesNotContainKey("represented");
     assertThat(db.sql("""

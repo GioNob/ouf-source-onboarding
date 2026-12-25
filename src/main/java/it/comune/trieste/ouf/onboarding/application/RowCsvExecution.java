@@ -832,11 +832,44 @@ final class RowCsvExecution {
         "INSTALL",ref+":"+w.row.get("proof_generation"),until,(UUID)prior.get("event_id"));
   }
 
+  private JsonNode check(Work w,String to,ObjectNode candidate) {
+    return transport.csvCall(tenant,w.source,"ONBOARDING",to,"CHECK",candidate,()->current(w));
+  }
+  private static JsonNode answer(java.util.concurrent.FutureTask<JsonNode> asked) {
+    try {
+      return asked.get();
+    } catch(java.util.concurrent.ExecutionException failed) {
+      if(failed.getCause() instanceof RuntimeException same) throw same;
+      if(failed.getCause() instanceof Error fatal) throw fatal;
+      throw new IllegalStateException("CSV_CHECK",failed.getCause());
+    } catch(InterruptedException stopped) {
+      Thread.currentThread().interrupt();
+      asked.cancel(true);
+      throw pending();
+    }
+  }
+
   private JsonNode checks(Work w,ObjectNode candidate,ObjectNode p) {
     verifyPreflight(candidate,p);
     var proofs=JSON.createArrayNode();
+    // Each of them reads the whole file, on its own: they are asked together.
+    var udp=new java.util.concurrent.FutureTask<>(()->check(w,"UDP",candidate));
+    Thread.ofVirtual().name("csv-check-udp").start(udp);
+    JsonNode ingestion;
+    try {
+      ingestion=check(w,"INGESTION_RUNTIME",candidate);
+    } catch(RuntimeException refused) {
+      // No call of this step outlives it.
+      try {
+        answer(udp);
+      } catch(RuntimeException second) {
+        refused.addSuppressed(second);
+      }
+      throw refused;
+    }
+    var answers=Map.of("INGESTION_RUNTIME",ingestion,"UDP",answer(udp));
     for(String to:List.of("INGESTION_RUNTIME","UDP")) {
-      var proof=transport.csvCall(tenant,w.source,"ONBOARDING",to,"CHECK",candidate,()->current(w));
+      var proof=answers.get(to);
       CodelistProfiles.expect(proof,CodelistProfiles.selected(p));
       require(to.equals(text(proof,"consumer")) && proof.path("compatible").isBoolean(),"CSV_CHECK");
       boolean joint=CodelistProfiles.joint(p);
