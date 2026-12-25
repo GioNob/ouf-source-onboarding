@@ -30,15 +30,18 @@ final class UploadedFileExpiryWorker {
   private final UploadedFileExpiry expiry;
   private final ObjectProvider<ManagedFileStagingStore> storage;
   private final RowCsvReadings readings;
+  private final ManagedOnboardingReviewService reviews;
   private final AtomicBoolean working=new AtomicBoolean();
 
   UploadedFileExpiryWorker(JdbcClient db,TransactionTemplate tx,UploadedFileExpiry expiry,
-      ObjectProvider<ManagedFileStagingStore> storage,RowCsvReadings readings) {
+      ObjectProvider<ManagedFileStagingStore> storage,RowCsvReadings readings,
+      ManagedOnboardingReviewService reviews) {
     this.db=db;
     this.tx=tx;
     this.expiry=expiry;
     this.storage=storage;
     this.readings=readings;
+    this.reviews=reviews;
   }
 
   @Scheduled(fixedDelay=60000,initialDelayString="${ouf.onboarding.row-model.csv-resume-initial-ms:5000}")
@@ -79,14 +82,20 @@ final class UploadedFileExpiryWorker {
         || NestedExceptionUtils.getMostSpecificCause(failure) instanceof SQLException sql && "55P03".equals(sql.getSQLState());
   }
 
+  /**
+   * Every file is examined at least once a day. One left behind for longer than that means that ouf was stopped, that the
+   * clock jumped or that an older database came back: its notice did not run with ouf in service, and starts again.
+   */
   private Optional<Work> claim() {
     return db.sql("""
         with due as (
-          select asset_id from ouf_onboarding.uploaded_file_expiry
+          select asset_id,state='NOTIFIED' and next_at<=clock_timestamp()-interval '1 day' as interrupted
+          from ouf_onboarding.uploaded_file_expiry
           where state<>'EXPIRED' and next_at<=clock_timestamp() and (lease_until is null or lease_until<=clock_timestamp())
           order by next_at,asset_id limit 1 for update skip locked
         )
-        update ouf_onboarding.uploaded_file_expiry e set fence=gen_random_uuid(),lease_until=clock_timestamp()+interval '90 seconds'
+        update ouf_onboarding.uploaded_file_expiry e set fence=gen_random_uuid(),lease_until=clock_timestamp()+interval '90 seconds',
+          state=case when due.interrupted then 'WAITING' else e.state end,notice_at=case when not due.interrupted then e.notice_at end
         from due join ouf_onboarding.managed_file_asset a using(asset_id) where e.asset_id=due.asset_id
         returning e.asset_id,e.fence,e.state,e.failures,a.staging_ref
         """).query((r,i)->new Work(r.getObject(1,UUID.class),r.getObject(2,UUID.class),r.getString(3),r.getInt(4),r.getString(5))).optional();
@@ -160,6 +169,7 @@ final class UploadedFileExpiryWorker {
           where v.onboarding_version_id in (:versions) and v.state='DRAFT'
             and exists(select from ouf_onboarding.csv_practice p where p.practice_id=v.onboarding_version_id)
           """).param("versions",versions).update();
+      reviews.closeExpired(versions);
     }
     db.sql("""
         delete from ouf_onboarding.codelist_profile_values

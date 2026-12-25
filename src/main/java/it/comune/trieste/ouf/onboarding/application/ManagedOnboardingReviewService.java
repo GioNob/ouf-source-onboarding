@@ -406,6 +406,28 @@ public class ManagedOnboardingReviewService {
         .ifPresent(id->files.requireTenantOwner(id,p.tenantId(),p.subjectId()));
   }
 
+  private void closeCandidate(UUID version,String hash){
+    db.sql("update ouf_onboarding.onboarding_version set state='REJECTED',configuration_hash=:h,frozen_at=coalesce(frozen_at,clock_timestamp()),lock_version=lock_version+1,updated_at=clock_timestamp() where onboarding_version_id=:v")
+        .param("v",version).param("h",hash).update();
+    valueMaps.cancel(version);
+    db.sql("update ouf_onboarding.approval_challenge set status='INVALIDATED' where onboarding_version_id=:v and status='CREATED'")
+        .param("v",version).update();
+    db.sql("update ouf_onboarding.managed_onboarding_review set readiness_generation=readiness_generation+1,readiness_lease_until=null where onboarding_version_id=:v")
+        .param("v",version).update();
+  }
+
+  /** The file of these open candidates has expired. Their source is free again for a new upload. The caller holds their locks. */
+  void closeExpired(Collection<UUID> versions){
+    db.sql("""
+        select onboarding_version_id,source_id from ouf_onboarding.onboarding_version v
+        where onboarding_version_id in (:versions) and state in ('DRAFT','IN_REVIEW')
+          and not exists(select from ouf_onboarding.csv_practice p where p.practice_id=v.onboarding_version_id)
+        """).param("versions",versions).query().listOfRows().forEach(row->{
+          var version=(UUID)row.get("onboarding_version_id");
+          closeCandidate(version,hashes.of(onboarding.version((String)row.get("source_id"),version).get("configuration")));
+        });
+  }
+
   private Map<String,Object> recoverCandidate(PrincipalContext p,Prepare request,String fingerprint,
       Map<String,Object> review,String correlation){
     String source=request.sourceId();
@@ -454,13 +476,7 @@ public class ManagedOnboardingReviewService {
           var envelope=onboarding.previewPublication(current);
           if(envelope.exceedsLimit())onboarding.auditEnvelopeWithdrawal(source,version,actor,correlation,envelope);
         }
-        db.sql("update ouf_onboarding.onboarding_version set state='REJECTED',configuration_hash=:h,frozen_at=coalesce(frozen_at,clock_timestamp()),lock_version=lock_version+1,updated_at=clock_timestamp() where onboarding_version_id=:v")
-            .param("v",version).param("h",hash).update();
-        valueMaps.cancel(version);
-        db.sql("update ouf_onboarding.approval_challenge set status='INVALIDATED' where onboarding_version_id=:v and status='CREATED'")
-            .param("v",version).update();
-        db.sql("update ouf_onboarding.managed_onboarding_review set readiness_generation=readiness_generation+1,readiness_lease_until=null where onboarding_version_id=:v")
-            .param("v",version).update();
+        closeCandidate(version,hash);
       }
       case "RESTART_DRAFT" -> {
         // Only the latest never-published lineage can restart. Active parents use revision.prepare.
@@ -737,6 +753,10 @@ public class ManagedOnboardingReviewService {
     result.put("humanApprovalRequired",!Set.of("APPROVED","ACTIVE","SUPERSEDED").contains(current.get("state")));
     UploadedFileExpiry.file(db,(UUID)current.get("onboarding_version_id")).ifPresent(file->files.expiry(List.of(file)).values().stream()
         .filter(expiry->!"SCHEDULED".equals(expiry.get("phase"))).forEach(expiry->result.put("fileExpiry",expiry)));
+    // Closed by the expiry of its file: nobody refused it.
+    if("REJECTED".equals(current.get("state"))&&result.get("fileExpiry") instanceof Map<?,?> expiry&&"EXPIRED".equals(expiry.get("phase"))
+        &&!db.sql("select exists(select from ouf_onboarding.approval_decision where onboarding_version_id=:v)")
+            .param("v",current.get("onboarding_version_id")).query(Boolean.class).single())result.put("candidateDisposition","WITHDRAWN");
     if(review!=null){
       if(!Objects.equals(review.get("configuration_hash"),current.get("configuration_hash")))
         throw fail(HttpStatus.CONFLICT,"ONB_REVIEW_CONFIGURATION_DRIFT");

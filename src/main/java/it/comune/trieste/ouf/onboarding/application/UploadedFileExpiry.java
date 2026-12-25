@@ -172,7 +172,7 @@ public class UploadedFileExpiry {
             """).param("t",tenant).param("v",expected+1).param("from",now.get("days")).param("to",days).param("by",subject)
             .param("issuer",issuer).param("auth",authentication).param("k",command).update();
         db.sql("""
-            update ouf_onboarding.uploaded_file_expiry e set next_at=clock_timestamp() from ouf_onboarding.managed_file_asset a
+            update ouf_onboarding.uploaded_file_expiry e set next_at=least(next_at,clock_timestamp()) from ouf_onboarding.managed_file_asset a
             where a.asset_id=e.asset_id and a.tenant_id=:t and e.state in ('WAITING','NOTIFIED')
             """).param("t",tenant).update();
       });

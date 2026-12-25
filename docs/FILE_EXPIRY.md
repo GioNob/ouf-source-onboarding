@@ -19,14 +19,19 @@ l'installazione. I file già presenti ricevono il termine intero dal giorno dell
 5. **Se il deposito non risponde** non serve fare nulla. Il file è già rifiutato ovunque e la cancellazione riparte da sola.
 
 Non scadono mai i file approvati, in lavorazione, citati da un'altra pratica o con un vincolo di conservazione diverso da quello
-ordinario. Quando una protezione finisce il file riceve comunque un preavviso intero.
+ordinario. Quando una protezione finisce il file riceve un preavviso intero. Se la protezione è durata meno di un giorno può restare la
+data già comunicata.
+
+**Fermare le scadenze.** Non c'è un interruttore. Impostare `ouf.onboarding.file-expiry.standard-retention-ref` a un valore che nessun
+caricamento usa, per esempio `retention://managed-files/suspended`, rende ogni file vincolato dal riavvio: nessun'altra scadenza
+comincia. Quelle già cominciate finiscono. Rimettendo il valore precedente ogni file riceve un preavviso intero.
 
 ## Stati
 
 | Stato | Significato | Passaggi |
 |---|---|---|
 | WAITING | Il file è lontano dalla scadenza oppure è protetto | NOTIFIED quando mancano i giorni del preavviso |
-| NOTIFIED | Preavviso in corso | EXPIRING a data passata. WAITING se il termine si allunga o il file diventa protetto |
+| NOTIFIED | Preavviso in corso | EXPIRING a data passata. WAITING se il termine si allunga, il file diventa protetto o il controllo è in ritardo di oltre un giorno |
 | EXPIRING | Il file è rifiutato ovunque e le sue pratiche aperte sono chiuse. Manca la cancellazione | EXPIRED. Dopo un arresto o un errore si ripete lo stesso passo |
 | EXPIRED | Contenuto cancellato, resta la traccia | Nessuno |
 
@@ -34,6 +39,12 @@ Gli stati sono nella migrazione V102, che rifiuta ogni altro passaggio e un prea
 `UploadedFileExpiryWorker`. Approvazione e scadenza bloccano prima la pratica e poi il file: se arriva prima l'approvazione il file
 resta, se arriva prima la scadenza l'approvazione riceve `410 ONB_FILE_EXPIRED`. Il contenuto si tocca solo dopo il commit che
 rifiuta il file. Ogni file ha un turno a tempo, perciò due processi non lavorano insieme sullo stesso.
+
+Ogni file è riesaminato almeno una volta al giorno. Un ritardo di oltre un giorno indica un fermo, un salto dell'orologio o il ripristino
+di una copia del database: il preavviso riparte intero, perché le persone non hanno potuto vederlo. Un fermo più breve non lo allunga.
+
+Alla scadenza le pratiche CSV aperte passano a `REVOKED`, le altre bozze e revisioni aperte a `REJECTED`. La fonte attiva resta
+com'era e accetta subito un nuovo caricamento.
 
 Il conteggio riguarda i file nel deposito dei caricamenti (`object://managed-files/`). Il nome del file, l'impronta, le dimensioni e i
 nomi delle colonne restano nella traccia. In un deposito con le versioni attive una cancellazione nasconde il file ma ne conserva la

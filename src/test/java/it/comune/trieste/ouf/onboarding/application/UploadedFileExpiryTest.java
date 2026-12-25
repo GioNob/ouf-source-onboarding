@@ -23,9 +23,10 @@ class UploadedFileExpiryTest extends RowCsvPracticeFixture {
   private static final String STANDARD="retention://managed-files/30d";
   @Autowired UploadedFileExpiry expiry;
   @Autowired OnboardingService onboarding;
+  @Autowired ManagedOnboardingReviewService reviews;
 
   private UploadedFileExpiryWorker worker() {
-    return new UploadedFileExpiryWorker(db,tx,expiry,storage,(RowCsvReadings)ReflectionTestUtils.getField(csv,"readings"));
+    return new UploadedFileExpiryWorker(db,tx,expiry,storage,(RowCsvReadings)ReflectionTestUtils.getField(csv,"readings"),reviews);
   }
 
   /** Every file that is due, also of the other tests of this database. */
@@ -166,8 +167,15 @@ class UploadedFileExpiryTest extends RowCsvPracticeFixture {
 
   @Test void afterTheExpiryNoTableKeepsAValueOfTheFile() throws Exception {
     byte[] bytes="sigla;titolo\nM0;Zanzibar segreta\nM1;Quokka riservato\n".getBytes(StandardCharsets.UTF_8);
-    for (boolean codelists:new boolean[]{false,true}) {
+    for (int n=0;n<3;n++) {
+      boolean codelists=n==1;
       var p=plain(new Practice(2,false,List.of("sigla","titolo"),bytes));
+      if (n==2) { // Also the revisions, the receipts and the card.
+        p.propose();
+        p.pages();
+        p.attest();
+        p.prepare();
+      }
       tx.executeWithoutResult(status->{
         db.sql("set local session_replication_role=replica").update();
         db.sql("""
@@ -232,6 +240,51 @@ class UploadedFileExpiryTest extends RowCsvPracticeFixture {
     assertThat(row(p)).containsEntry("state","NOTIFIED");
     assertThat(daysLeft(p)).isEqualTo(7);
     kept(p);
+  }
+
+  @Test void aNoticeInterruptedByAStopStartsAgainInFull() throws Exception {
+    for (boolean renewed:new boolean[]{false,true}) {
+      var p=uploaded();
+      pass(p,23);
+      work();
+      assertThat(row(p)).containsEntry("state","NOTIFIED");
+      pass(p,8);
+      stopped(p,"2 days");
+      if (renewed) term(p,0,20); // The first thing that somebody does after the restart.
+      work();
+      kept(p);
+      assertThat(row(p)).containsEntry("state","NOTIFIED");
+      assertThat(daysLeft(p)).isEqualTo(7);
+      pass(p,6);
+      work();
+      kept(p);
+      pass(p,1);
+      stopped(p,"23 hours"); // An ordinary pause.
+      work();
+      assertThat(row(p)).containsEntry("state","EXPIRED");
+    }
+  }
+
+  @Test void aStopIsNotForgottenWhileSomebodyUsesThePractice() throws Exception {
+    var p=due();
+    stopped(p,"2 days");
+    tx.executeWithoutResult(status->{
+      db.sql("select onboarding_version_id from ouf_onboarding.onboarding_version where onboarding_version_id=:p for update")
+          .param("p",p.scope.practiceRef()).query(UUID.class).single();
+      try (var pool=Executors.newSingleThreadExecutor()) {
+        pool.submit(()->{ work(); return null; }).get(60,TimeUnit.SECONDS);
+      } catch (Exception failure) { throw new IllegalStateException(failure); }
+    });
+    soon(p);
+    work();
+    kept(p);
+    assertThat(daysLeft(p)).isEqualTo(7);
+  }
+
+  /** ouf did not look at this file for so long. */
+  private void stopped(Practice p,String time) {
+    db.sql("update ouf_onboarding.uploaded_file_expiry set next_at=clock_timestamp()-cast(:t as interval) where asset_id=:a")
+        .param("t",time).param("a",p.asset).update();
   }
 
   private Map<String,Object> term(Practice p,int version,int days) {
@@ -382,6 +435,7 @@ class UploadedFileExpiryTest extends RowCsvPracticeFixture {
     gone(()->onboarding.confirm(source,version,challenge,actor,"c","acr"));
     assertThat(db.sql("select status from ouf_onboarding.approval_challenge where challenge_id=:c").param("c",challenge)
         .query(String.class).single()).isEqualTo("INVALIDATED");
+    assertThat(onboarding.version(source,version)).containsEntry("state","REJECTED");
   }
 
   @Test void anUnreachableStorageIsAWaitThatEndsByItself() throws Exception {
