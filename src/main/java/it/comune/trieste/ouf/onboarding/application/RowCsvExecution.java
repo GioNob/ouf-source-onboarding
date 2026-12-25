@@ -855,38 +855,45 @@ final class RowCsvExecution {
     // Each of them reads the whole file, on its own: they are asked together.
     var udp=new java.util.concurrent.FutureTask<>(()->check(w,"UDP",candidate));
     Thread.ofVirtual().name("csv-check-udp").start(udp);
-    JsonNode ingestion;
     try {
-      ingestion=check(w,"INGESTION_RUNTIME",candidate);
+      proofs.add(compatible("INGESTION_RUNTIME",check(w,"INGESTION_RUNTIME",candidate),candidate,p));
     } catch(RuntimeException refused) {
       // No call of this step outlives it.
       try {
         answer(udp);
       } catch(RuntimeException second) {
-        refused.addSuppressed(second);
+        throw both(refused,second);
       }
       throw refused;
     }
-    var answers=Map.of("INGESTION_RUNTIME",ingestion,"UDP",answer(udp));
-    for(String to:List.of("INGESTION_RUNTIME","UDP")) {
-      var proof=answers.get(to);
-      CodelistProfiles.expect(proof,CodelistProfiles.selected(p));
-      require(to.equals(text(proof,"consumer")) && proof.path("compatible").isBoolean(),"CSV_CHECK");
-      boolean joint=CodelistProfiles.joint(p);
-      if (!joint) RowRetry.same(proof.get("compatible").booleanValue(),"CSV_INCOMPATIBLE");
-      if (joint) {
-        require(proof.size()==8 && instant(proof,"expiresAt").isAfter(Instant.now()),"CSV_CHECK");
-        for (String key:List.of("configurationHash","configRevision","bundleHash"))
-          require(candidate.required("mapping").required(key).equals(proof.get(key)),"CSV_CHECK");
-      }
-      if("INGESTION_RUNTIME".equals(to)) require(("ingestion:"+hash(candidate).substring(7)).equals(text(proof,"attestationRef"))
-          && p.get("attestationExpiresAt").equals(proof.get("expiresAt")),"CSV_CHECK");
-      else uuid(text(proof,"attestationRef"));
-      if (joint) RowRetry.same(proof.get("compatible").booleanValue(),"CSV_INCOMPATIBLE");
-      proofs.add(proof);
-    }
+    proofs.add(compatible("UDP",answer(udp),candidate,p));
     RowGateway.verify(proofs,candidate.get("mapping"));
     return proofs;
+  }
+  /** The first decides, unless both only ask to wait: then the longer wait does. */
+  static RuntimeException both(RuntimeException first,RuntimeException second) {
+    var wait=RowCsvPractice.dependencyDelay(first);
+    var other=RowCsvPractice.dependencyDelay(second);
+    boolean longer=wait!=null && other!=null && other.compareTo(wait)>0;
+    var thrown=longer?second:first;
+    if(first!=second) thrown.addSuppressed(longer?first:second);
+    return thrown;
+  }
+  private static JsonNode compatible(String from,JsonNode proof,ObjectNode candidate,ObjectNode p) {
+    CodelistProfiles.expect(proof,CodelistProfiles.selected(p));
+    require(from.equals(text(proof,"consumer")) && proof.path("compatible").isBoolean(),"CSV_CHECK");
+    boolean joint=CodelistProfiles.joint(p);
+    if (!joint) RowRetry.same(proof.get("compatible").booleanValue(),"CSV_INCOMPATIBLE");
+    if (joint) {
+      require(proof.size()==8 && instant(proof,"expiresAt").isAfter(Instant.now()),"CSV_CHECK");
+      for (String key:List.of("configurationHash","configRevision","bundleHash"))
+        require(candidate.required("mapping").required(key).equals(proof.get(key)),"CSV_CHECK");
+    }
+    if("INGESTION_RUNTIME".equals(from)) require(("ingestion:"+hash(candidate).substring(7)).equals(text(proof,"attestationRef"))
+        && p.get("attestationExpiresAt").equals(proof.get("expiresAt")),"CSV_CHECK");
+    else uuid(text(proof,"attestationRef"));
+    if (joint) RowRetry.same(proof.get("compatible").booleanValue(),"CSV_INCOMPATIBLE");
+    return proof;
   }
 
   private void readers(Work w,ObjectNode p) {

@@ -1372,7 +1372,7 @@ public class RowCsvPractice {
     };
   }
 
-  private static Duration dependencyDelay(RuntimeException failure) {
+  static Duration dependencyDelay(RuntimeException failure) {
     if (failure instanceof RowDelivery.Transient pending) return Duration.ofSeconds(pending.retryAfter);
     if (failure instanceof SourceApiFetchPort.Failure f && (f.transientFailure() || f.retryAfter()!=null))
       return Objects.requireNonNullElse(f.retryAfter(),Duration.ZERO);

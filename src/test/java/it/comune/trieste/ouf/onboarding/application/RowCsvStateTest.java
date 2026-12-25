@@ -33,6 +33,16 @@ class RowCsvStateTest {
         unavailable,"ONB_API_SOURCE_UNAVAILABLE","wait",java.util.Map.of("retryable",true,"retryAfter",500L)))).isEqualTo(wait);
   }
 
+  @Test void ofTwoFailuresTheLongerWaitWinsAndARefusalIsNeverHidden() {
+    var brief=new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
+    var asked=new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",java.time.Duration.ofSeconds(300));
+    var refused=new SecurityException();
+    assertThat(RowCsvExecution.both(brief,asked)).isSameAs(asked).hasSuppressedException(brief);
+    assertThat(RowCsvExecution.both(asked,brief)).isSameAs(asked);
+    assertThat(RowCsvExecution.both(refused,asked)).isSameAs(refused);
+    assertThat(RowCsvExecution.both(brief,refused)).isSameAs(brief);
+  }
+
   @Test void unexecutableReviewCanBeCorrected() {
     PASS.check(STALE);
     IN_REVIEW.check(STALE);
