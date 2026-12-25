@@ -279,7 +279,7 @@ class RowCsvAccessTest {
     ((ObjectNode)basis.at("/plan/leaves/1")).put("dataAccessLabel","OPEN");
     assertThat(RowCsvLinks.labels(basis,confirmed)).containsOnly(entry("urn:link",expected));
     assertThat(RowCsvLinks.choices(basis)).containsExactly(new RowCsvLinks.Choice(
-        Set.of("titolo"),mixed && !nameOpen?Set.of("sigla"):Set.of(),!nameOpen));
+        Set.of("titolo"),Set.of(),!nameOpen));
     key.removeAll();
     assertThat(RowCsvLinks.labels(basis,true)).containsValue("RESTRICTED");
     basis.withArray("/plan/groups").removeAll();
@@ -302,6 +302,8 @@ class RowCsvAccessTest {
     ((ObjectNode)model.at("/plan/leaves/0")).put("dataAccessLabel","RESTRICTED");
     var name=first.deepCopy().put("field","nome").put("dataAccessLabel","OPEN");
     model.withArray("/plan/leaves").add(name);
+    assertThat(RowCsvLinks.labels(model,true)).containsValue("OPEN");
+    name.put("dataAccessLabel","RESTRICTED");
     assertThat(RowCsvLinks.labels(model,true)).containsValue("RESTRICTED");
     ((ObjectNode)model.at("/plan/leaves/0")).put("dataAccessLabel","OPEN");
     model.withArray("/plan/groups/0/key").remove(1);

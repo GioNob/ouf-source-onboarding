@@ -216,6 +216,8 @@ class CsvAgreementV3Test {
       key.put("dataAccessLabel","RESTRICTED").put("accessReason",RowV2.RESTRICTED_REASON);
       ((ObjectNode)key.get("target")).put("role","LOCAL_KEY").remove("propertyIri");
     }
+    if (options.contains("reserved"))
+      key.put("dataAccessLabel","RESTRICTED").put("accessReason",RowV2.RESTRICTED_REASON);
     if (options.contains("linked")) {
       var node=((ArrayNode)plan.get("nodes")).addObject().put("id","luogo").put("parent","record").put("portion","")
           .put("reason","Oggetto collegato.");
@@ -434,6 +436,7 @@ class CsvAgreementV3Test {
       "dated-dmy,italian",
       "dated-partial,linked alone partial",
       "open-linked,open linked",
+      "open-linked-reserved,open linked reserved",
       "remote,local linked remote",
       "keyed,linked keyed",
       "shared-text,local linked same",

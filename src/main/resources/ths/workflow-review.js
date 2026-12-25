@@ -1579,16 +1579,18 @@
     const included=new Map(leaves.map(leaf=>[leaf.field,leaf])), byId=new Map(nodes.map(node=>[node.id,node]));
     const keys=groups.filter(g=>g.action!=='EXCLUDE').map(g=>g.key);
     if (!keys.length || keys.some(key=>!key.length || key.some(field=>!included.has(field)))) return [];
-    const key=keys.flat(), technical=field=>!!included.get(field)?.technical;
-    const local=key.some(technical) && !leaves.some(leaf=>leaf.open && leaf.node==='record');
+    const technical=field=>!!included.get(field)?.technical;
+    const local=!leaves.some(leaf=>leaf.open && leaf.node==='record');
     const fields=id=>leaves.filter(leaf=>leaf.node===id).map(leaf=>leaf.field);
     const paths=[...new Set(leaves.map(leaf=>leaf.node))].filter(id=>byId.has(id)).map(id=>{
-      const required=new Set(key.filter(field=>!technical(field))), relations=[];
+      const required=new Set(), relations=[];
       for (let node=byId.get(id);node;node=byId.get(node.parent)) {
         for (const field of fields(node.id)) required.add(field);
         for (const step of node.path) {
           relations.push(step.propertyIri);
           for (const field of step.key || []) required.add(field);
+          // A link to another row of the file tells the key of that row.
+          for (const field of groups.find(g=>g.id===step.recordGroup)?.key || []) required.add(field);
         }
       }
       // A set also visits what is added while it is read.

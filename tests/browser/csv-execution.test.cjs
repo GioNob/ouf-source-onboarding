@@ -1210,9 +1210,10 @@ test('CSV links say at once what stays out and why',async()=>{
   assert.equal(posts(ui).length,0);
   assert.equal(sentence(ui),'Chi legge vedrà insieme: codice, titolo, data di inizio, data di fine.');
   setOpen(ui,0,false);
-  assert.equal(sentence(ui),'Chi legge vedrà: titolo. data di inizio, data di fine restano fuori finché codice è riservata.');
+  // The code that tells the rows apart may stay reserved.
+  assert.equal(sentence(ui),'Chi legge vedrà insieme: titolo, data di inizio, data di fine.');
   setOpen(ui,1,false);
-  assert.equal(sentence(ui),'Nessuna colonna che descrive la riga è pubblica. data di inizio, data di fine restano fuori finché codice è riservata.');
+  assert.equal(sentence(ui),'data di inizio, data di fine restano fuori finché nessuna colonna che descrive la riga è pubblica.');
   setOpen(ui,3,false);
   setOpen(ui,2,false);
   assert.equal(sentence(ui),'Nessuna colonna è pubblica.');

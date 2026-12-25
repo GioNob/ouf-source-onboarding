@@ -67,8 +67,9 @@ final class RowCsvLinks {
       if (nodes.containsKey(id)) paths.computeIfAbsent(id,k->new Path(
           new LinkedHashSet<>(),new LinkedHashSet<>(),new LinkedHashSet<>())).fields.add(field);
     }
-    var key=new LinkedHashSet<String>();
-    boolean grouped=false, incomplete=false, local=false;
+    // The columns that tell the rows apart may stay reserved, and are never shown: a public description of the row is enough.
+    var keys=new HashMap<String,Set<String>>();
+    boolean grouped=false, incomplete=false;
     for (var group:plan.required("groups")) if ("INCLUDE".equals(group.path("action").asText())) {
       grouped=true;
       incomplete |= group.required("key").isEmpty();
@@ -76,16 +77,14 @@ final class RowCsvLinks {
         var leaf=included.get(part.asText());
         if (leaf==null) { incomplete=true; continue; }
         require("record".equals(leaf.at("/target/node").asText()),INVALID);
-        if (RowLocalKey.technical(leaf)) local=true;
-        else key.add(part.asText());
+        keys.computeIfAbsent(group.required("id").asText(),k->new LinkedHashSet<>()).add(part.asText());
       }
     }
     validKey=grouped && !incomplete;
-    missingRowProperty=local && open.stream().noneMatch(field->
+    missingRowProperty=open.stream().noneMatch(field->
         "record".equals(included.get(field).at("/target/node").asText()));
     for (var entry:paths.entrySet()) {
       var path=entry.getValue();
-      path.required.addAll(key);
       var seen=new HashSet<String>();
       String id=entry.getKey();
       while (!"record".equals(id)) {
@@ -95,6 +94,8 @@ final class RowCsvLinks {
         for (var edge:node.required("path")) {
           path.relations.add(edge.required("propertyIri").asText());
           for (var input:edge.required("key")) path.required.add(input.asText());
+          // A link to another row of the file tells the key of that row.
+          if (edge.has("recordGroup")) path.required.addAll(keys.getOrDefault(edge.get("recordGroup").asText(),Set.of()));
         }
         id=node.required("parent").asText();
       }
