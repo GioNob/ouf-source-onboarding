@@ -2017,13 +2017,13 @@ class RowCsvPersistenceTest {
     return executionDocument("candidate");
   }
 
-  @Test @Tag("columnAccess") void aLinkWithAReservedColumnStaysReserved() {
+  @Test @Tag("columnAccess") void aLinkToARowWithoutAPublicColumnStaysReserved() {
     linksSwitch(true);
     var current=linkedCard(List.of(1));
     var challenge=(UUID)current.get("challengeId");
     var practice=scope.practiceRef();
     assertThat(csv.card(human,challenge,practice)).containsEntry("linksChoice",
-        List.of(new RowCsvLinks.Choice(Set.of("titolo"),Set.of("sigla"),false)));
+        List.of(new RowCsvLinks.Choice(Set.of("titolo"),Set.of(),true)));
     linksChanged(human,current,1);
     assertThat(csv.decide(human,challenge,practice,"confirm",approval(current),"test")).containsEntry("state","APPROVED");
     assertThat(csv.card(human,challenge,practice)).containsKey("linksChoice");
@@ -2054,7 +2054,7 @@ class RowCsvPersistenceTest {
         db.sql("alter table ouf_onboarding.csv_execution drop constraint csv_execution_check2").update();
         db.sql("update ouf_onboarding.csv_execution set phase='VISIBLE' where practice_id=:p").param("p",scope.practiceRef()).update();
         assertThat(csv.published(human,scope.practiceRef()).outside()).containsExactly(new RowCsvPractice.Outside("detail",
-            List.of("titolo"),RowCsvPractice.Reason.RESERVED,List.of("sigla"),false));
+            List.of("titolo"),RowCsvPractice.Reason.RESERVED,List.of(),true));
         linksSwitch(false);
         assertThat(csv.published(human,scope.practiceRef()).outside()).isEmpty();
         tx.setRollbackOnly();

@@ -294,7 +294,11 @@ class RowCsvAccessTest {
     titolo.put("dataAccessLabel","OPEN");
     for (boolean confirmed:new boolean[]{false,true})
       assertThat(RowCsvLinks.outside(basis,confirmed)).containsExactly(new RowCsvPractice.Outside("detail",List.of("titolo"),
-          RowCsvPractice.Reason.RESERVED,List.of("sigla"),false));
+          RowCsvPractice.Reason.RESERVED,List.of(),true));
+    // The code that tells the rows apart may stay reserved: another public column of the row is enough.
+    basis.withArray("/plan/leaves").add(first.deepCopy().put("field","nome").put("dataAccessLabel","OPEN"));
+    assertThat(RowCsvLinks.outside(basis,true)).isEmpty();
+    basis.withArray("/plan/leaves").remove(basis.at("/plan/leaves").size()-1);
     first.put("dataAccessLabel","OPEN");
     assertThat(RowCsvLinks.outside(basis,true)).isEmpty();
     assertThat(RowCsvLinks.outside(basis,false)).containsExactly(new RowCsvPractice.Outside("detail",List.of("titolo"),

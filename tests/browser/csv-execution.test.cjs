@@ -462,7 +462,7 @@ if (process.env.CSV_PERSISTED_RESPONSES) test('PostgreSQL responses update the r
     [data.initial.lockVersion,data.saved.version,data.same.lockVersion]);
   choose(ui,'public-1');
   assert.equal(ui.nodes.findLast(n=>n.id==='csv-links').textContent,
-    'Nessuna colonna che descrive la riga è pubblica. titolo resta fuori finché sigla è riservata.');
+    'titolo resta fuori finché nessuna colonna che descrive la riga è pubblica.');
 });
 if (process.env.CSV_CONTROLLER_RESPONSES) test('Java controller replies drive meaning actions without remapping fields',async()=>{
   const replies=JSON.parse(process.env.CSV_CONTROLLER_RESPONSES);
