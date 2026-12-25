@@ -270,8 +270,16 @@ class RowModelPostgresTest {
           """).param("id",id).param("low",base-3).param("high",Math.min(900,base+base/5)).update()).isOne();
       work=thirdWorker().nextAssessment(tenant);
     }
-    worker.blockRead(work.lease());
-    db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),deadline=clock_timestamp() where incident_id=:id")
+    // Closed by the previous version, which took an unusable answer as final.
+    db.sql("""
+        insert into ouf_onboarding.api_fetch_incident(incident_id,tenant_id,binding_ref,resource_key)
+        select incident_id,tenant_id,binding_ref,resource_key from ouf_onboarding.api_fetch_recovery where incident_id=:id
+        on conflict(incident_id) do nothing
+        """).param("id",id).update();
+    db.sql("""
+        update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),deadline=clock_timestamp(),
+          last_code='SOURCE_RESPONSE_INVALID',fence=null,paused=true where incident_id=:id
+        """)
         .param("id",id).update();
     var resumed=thirdWorker().nextAssessment(tenant);
     assertThat(resumed.lease().id()).isEqualTo(id);
@@ -507,6 +515,30 @@ class RowModelPostgresTest {
     assertThat(db.sql("""
         select count(*) from ouf_onboarding.api_fetch_incident where tenant_id=:t and resolved_at is not null
         """).param("t",t).query(Integer.class).single()).isOne();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"codelist-v1:","codelist-v2:"})
+  void aRefusedOrUnusableCodelistAnswerNeverClosesTheSource(String profile) {
+    String t=UUID.randomUUID().toString(), binding=profile+t;
+    // The owner refuses one proposal. The next one, already corrected, is read at once.
+    assertThatThrownBy(()->recovery.fetch(t,binding,"verify",()->{
+      throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
+    })).isInstanceOfSatisfying(SourceApiFetchPort.Failure.class,f->assertThat(f.code()).isEqualTo("SOURCE_REQUEST_REJECTED"));
+    assertThat(recovery.fetch(t,binding,"verify",()->"corrected")).isEqualTo("corrected");
+    for (RuntimeException fault:List.of(new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null),
+        new SecurityException("no token"),new IllegalStateException("unreadable"))) {
+      assertThatThrownBy(()->recovery.fetch(t,binding,"verify",()->{ throw fault; }))
+          .isInstanceOfSatisfying(DomainFailure.class,f->assertThat(f.properties()).containsEntry("retryable",true));
+      // Another instance, as after a restart: it waits for the hour written here, then reads again.
+      var restarted=new SourceApiRecovery(db,transactions,grants);
+      assertThatThrownBy(()->restarted.fetch(t,binding,"verify",()->"early")).isInstanceOf(DomainFailure.class);
+      assertThat(db.sql("""
+          update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp()
+          where tenant_id=:t and not paused and last_code='SOURCE_UNAVAILABLE' and retry_at>clock_timestamp()
+          """).param("t",t).update()).isOne();
+      assertThat(restarted.fetch(t,binding,"verify",()->"ok")).isEqualTo("ok");
+    }
   }
 
   @Test void abandonedReservationAfterTwoDaysNeedsItsOwnProbe() {

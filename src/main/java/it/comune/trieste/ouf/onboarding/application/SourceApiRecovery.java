@@ -317,18 +317,6 @@ public class SourceApiRecovery {
     this.db=db; this.tx=tx; this.policy=policy;
   }
 
-  void blockRead(Lease lease) {
-    tx.executeWithoutResult(status->{
-      if (db.sql("update "+TABLE+" set last_code='SOURCE_RESPONSE_INVALID',fence=null"+ID+
-          " and fence=:f and generation=:g")
-          .param("id",lease.id()).param("g",lease.generation()).param("f",lease.fence()).update()==1) {
-        signal(lease.id());
-        archive(lease.id(),"PERMANENT_FAILURE");
-        db.sql("update "+TABLE+" set paused=true"+ID).param("id",lease.id()).update();
-      }
-    });
-  }
-
   /** A read whose answer depends only on this text. The copy keeps callers independent. */
   record Question<T>(String text,UnaryOperator<T> copy) {}
 
@@ -418,16 +406,13 @@ public class SourceApiRecovery {
     try { result=call.get(); }
     catch (SourceApiFetchPort.Failure failure) {
       // A refused verification ends this request, not the shared dependency for every future pin.
-      if ((binding.startsWith("codelist-v2:") || unattended(binding)) && RowRetry.definitive(failure)) {
+      if (probed(binding) && RowRetry.definitive(failure)) {
         tx.executeWithoutResult(status->finish(lease,null,null,false));
         throw failure;
       }
       if (unattended(binding)) throw interrupted(lease,failure.code(),failure);
       // An answer that cannot be used is a wait too. Its probe asks for the availability of the owner.
-      if (probed(binding) && !failure.transientFailure()) {
-        blockRead(lease);
-        throw failure;
-      }
+      if (probed(binding) && !failure.transientFailure()) throw interrupted(lease,"SOURCE_UNAVAILABLE",failure);
       Duration retryAfter = failure.transientFailure() ? Objects.requireNonNullElse(failure.retryAfter(), Duration.ZERO) : null;
       var state=tx.execute(status -> finish(lease,failure.code(),retryAfter,false));
       if (state!=null) throw state;
@@ -437,9 +422,8 @@ public class SourceApiRecovery {
       if (state!=null) throw state;
       throw failure;
     } catch (RuntimeException failure) {
-      if (unattended(binding))
-        throw interrupted(lease,failure instanceof SecurityException?"SOURCE_ADMISSION_DENIED":"SOURCE_UNAVAILABLE",failure);
-      if (probed(binding)) blockRead(lease);
+      if (probed(binding)) throw interrupted(lease,failure instanceof SecurityException && unattended(binding)
+          ?"SOURCE_ADMISSION_DENIED":"SOURCE_UNAVAILABLE",failure);
       throw failure;
     }
     var state=tx.execute(status -> finish(lease,null,null,false));

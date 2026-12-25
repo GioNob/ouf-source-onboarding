@@ -5573,7 +5573,6 @@ class RowCsvPersistenceTest {
     assertThat(next.lease().id()).isEqualTo(old.lease().id());
     assertThat(next.lease().fence()).isNotEqualTo(old.lease().fence());
     assertThatThrownBy(()->recovery.requireCurrent(old.lease())).isInstanceOf(DomainFailure.class);
-    recovery.blockRead(old.lease());
     recovery.settle(old,true);
     recovery.beforeDispatch(next.lease());
     assertThat(db.sql("select count(*) from ouf_onboarding.csv_reconcile where practice_id=:p")
