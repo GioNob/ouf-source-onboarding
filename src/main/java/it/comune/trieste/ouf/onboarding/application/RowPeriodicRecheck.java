@@ -61,8 +61,7 @@ final class RowPeriodicRecheck {
       var expected=archive.at("/evidence/attestations/0");
       var bare=archive.deepCopy();
       ((ObjectNode)bare.required("evidence")).remove("attestations");
-      var checked=gateway.check(key.tenant(),key.source(),"INGESTION_RUNTIME","CHECK",bare,
-          ()->first.held().until().isAfter(Instant.now()));
+      var checked=repeated(key,bare,first.held());
       // Everything may have changed while Ingestion was answering.
       var last=review(key,x,scope,body);
       if (last.closed()!=null) return denied(body,last.closed());
@@ -74,7 +73,7 @@ final class RowPeriodicRecheck {
       if (checked==null || !same(checked,expected)
           || !archive.equals(last.held().approved().archive())) throw new RowPeriodicStanding.Waiting(false);
       long end=Math.min(System.currentTimeMillis()+30000,
-          Math.min(last.held().until().toEpochMilli(),instant(checked,"expiresAt").toEpochMilli()));
+          Math.min(last.held().until().toEpochMilli(),expiry(checked).toEpochMilli()));
       if (end<=System.currentTimeMillis()) throw new RowPeriodicStanding.Waiting(false);
       var consent=last.held().publication().consent();
       return JSON.createObjectNode().put("state","APPROVED").put("proofRef",UUID.randomUUID().toString())
@@ -103,6 +102,16 @@ final class RowPeriodicRecheck {
         return RowIngestionDecision.renewed(grant,producer.name(),held.get().until(),now.consent(),Instant.now());
       });
     });
+  }
+
+  /** A failure of the question refuses nothing: only an answer about what was approved does. */
+  private ObjectNode repeated(Key key,ObjectNode bare,RowPeriodicStanding.Held held) {
+    try {
+      return gateway.check(key.tenant(),key.source(),"INGESTION_RUNTIME","CHECK",bare,()->held.until().isAfter(Instant.now()));
+    } catch (SourceApiFetchPort.Failure failure) {
+      if (failure.transientFailure()) throw failure; // It says itself how long to wait.
+      throw new RowPeriodicStanding.Waiting(false);
+    }
   }
 
   private record Review(String closed,RowPeriodicStanding.Held held) {}
@@ -139,10 +148,16 @@ final class RowPeriodicRecheck {
     });
   }
 
+  /** Until when a new check is valid. One that does not say it readably is not valid. */
+  private static Instant expiry(ObjectNode fresh) {
+    try { return Instant.parse(fresh.path("expiresAt").asText()); }
+    catch (java.time.DateTimeException unreadable) { return Instant.MIN; }
+  }
+
   /** The same check of Ingestion, repeated: only its validity is new. */
   private static boolean same(ObjectNode fresh,JsonNode stored) {
     var expected=((ObjectNode)stored).deepCopy();
-    if (!fresh.path("expiresAt").isTextual() || !instant(fresh,"expiresAt").isAfter(Instant.now())) return false;
+    if (!expiry(fresh).isAfter(Instant.now())) return false;
     expected.set("expiresAt",fresh.get("expiresAt"));
     return expected.equals(fresh);
   }

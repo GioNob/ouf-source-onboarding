@@ -476,10 +476,16 @@ class RowPeriodicRecheckTest {
       assertThat(site.ask().get("state").textValue()).isEqualTo("APPROVED");
       // An answer about something else, or already expired, proves nothing and closes nothing.
       for (UnaryAnswer wrong:List.<UnaryAnswer>of(answer->null,answer->answer.put("attestationRef","ingestion:"+"0".repeat(64)),
-          answer->answer.put("expiresAt",Instant.now().minusSeconds(1).toString()))) {
+          answer->answer.put("expiresAt",Instant.now().minusSeconds(1).toString()),answer->answer.put("expiresAt","domani"),
+          answer->answer.put("compatible",false).put("expiresAt","domani"),
+          answer->{ throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); })) {
         site.check=wrong;
         assertThatThrownBy(site::ask).isInstanceOfSatisfying(DomainFailure.class,f->assertThat(f.status().value()).isEqualTo(503));
       }
+      // A clock finer than the one of Onboarding is still a clock.
+      site.check=answer->answer.put("expiresAt",Instant.now().plus(1,ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS)
+          .plusNanos(123456789).toString());
+      assertThat(site.ask().get("state").textValue()).isEqualTo("APPROVED");
       site.check=answer->answer;
       assertThat(site.ask().get("state").textValue()).isEqualTo("APPROVED");
       // UDP asks about something that was not approved.
