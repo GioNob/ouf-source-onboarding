@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -99,7 +100,9 @@ final class RowPeriodicRecheck {
         for (String field:List.of("scope","bundleHash","candidateHash","evidenceHash","onboardingClient","gatewayCertificateSha256"))
           check(grant.required(field).equals(held.get().facts().get(field)));
         check(now.id().toString().equals(text(grant,"publicationId")));
-        return RowIngestionDecision.renewed(grant,producer.name(),held.get().until(),now.consent(),Instant.now());
+        // Microseconds, as every other instant of a periodic grant: the clock may be finer.
+        return RowIngestionDecision.renewed(grant,producer.name(),held.get().until().truncatedTo(ChronoUnit.MICROS),
+            now.consent(),Instant.now().truncatedTo(ChronoUnit.MICROS));
       });
     });
   }
