@@ -224,7 +224,10 @@ public class AuthorizationPolicyRegistry {
   @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
   public boolean renewCsvRead(UUID prior,String source,String ref,String reader,java.time.Duration closing,
                               java.time.Duration skew) {
-    var read=csvRead(source,ref,reader);
+    return renew(prior,source,csvRead(source,ref,reader),closing,skew);
+  }
+
+  private boolean renew(UUID prior,String source,Examined read,java.time.Duration closing,java.time.Duration skew) {
     boolean allowed=read.proof().isPresent();
     db.sql("""
         insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,stream,
@@ -380,6 +383,61 @@ public class AuthorizationPolicyRegistry {
         (String)row.get("grant_ref"),((Number)row.get("grant_revision")).longValue());
   }
 
+  /**
+   * Until when a periodic reader keeps the permission already recorded for it, at this instant. Empty: the policy has
+   * removed it, which is recorded for the consumers. Anything that proves neither is a wait. The caller holds the
+   * active-policy and source locks.
+   */
+  @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+  public Optional<Instant> periodicReadUntil(CurrentRead read,String tenant,String source,String ref,String reader) {
+    return periodicRead(read,tenant,source,ref,reader).flatMap(Examined::proof).map(RowAuthority.ReadProof::expiresAt);
+  }
+
+  /** Writes the decision that follows {@code prior}. False: the permission has been removed, and the refusal recorded. */
+  @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+  public boolean renewPeriodicRead(UUID prior,CurrentRead read,String tenant,String source,String ref,String reader,
+                                   java.time.Duration skew) {
+    return periodicRead(read,tenant,source,ref,reader)
+        .map(now->renew(prior,source,now,java.time.Duration.ZERO,skew)).orElse(false);
+  }
+
+  private Optional<Examined> periodicRead(CurrentRead read,String tenant,String source,String ref,String reader) {
+    var recorded=db.sql("""
+        select e.grant_ref,e.grant_revision,a.subject_id from ouf_onboarding.row_control_event e
+        join ouf_authorization.authorization_decision_audit a on a.decision_id=e.event_id
+        where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref and e.allowed
+          and e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:reader as text))::text
+        order by e.sequence desc limit 1
+        """).param("t",tenant).param("s",source).param("ref",ref).param("reader",reader)
+        .query((r,n)->new ReaderAudit(null,r.getString(3),reader,r.getString(1),r.getLong(2)))
+        .optional().orElseThrow(SecurityException::new);
+    var actor=read.principal();
+    var proof=read.proof();
+    if (!tenant.equals(actor.tenantId()) || !reader.equals(actor.servicePrincipalId())
+        || !recorded.subject().equals(actor.subjectId())) throw new SecurityException();
+    boolean csv=recorded.grant().startsWith(CsvExecutionRule.ID+":");
+    var pointer=active().orElseThrow(SecurityException::new);
+    var bundle=load(pointer.bundleId(),pointer.version());
+    if (csv) bundle=executionRule.scoped(bundle,tenant);
+    var resource=periodicResource(csv,tenant,source);
+    var now=Instant.now();
+    var decision=AuthorizationPolicy.evaluate(bundle,actor,resource,CsvExecutionRule.READ,"READ",now);
+    if (!decision.allowed()) {
+      if (csv) throw new SecurityException(); // The closed rule may come back with the next policy: a wait.
+      deny(audit(actor,CsvExecutionRule.READ,"READ",now,decision),ref,reader,source);
+      return Optional.empty();
+    }
+    if (proof==null || !recorded.grant().equals(proof.grant()) || proof.revision()<recorded.revision()
+        || proof.expiresAt()==null || !proof.expiresAt().isAfter(now)
+        || !proves(bundle,proof,actor,resource,CsvExecutionRule.READ,"READ",now)) throw new SecurityException();
+    return Optional.of(new Examined(actor,now,decision,Optional.of(proof)));
+  }
+
+  private static ResourceContext periodicResource(boolean csv,String tenant,String source) {
+    return csv?CsvExecutionRule.resource(tenant,source,CsvExecutionRule.READ):
+        new ResourceContext("published-configuration",source,tenant,null,Map.of("module","ONBOARDING","sourceRef",source));
+  }
+
   // Caller holds the active-policy and source locks. Return a refusal so a genuine DENY and
   // its V62 fanout commit before the caller rejects the request. Drift alone is not a DENY.
   public boolean refused(CurrentRead read,ReaderAudit audit,String tenant,String source,String ref,
@@ -389,8 +447,7 @@ public class AuthorizationPolicyRegistry {
         || !audit.subject().equals(actor.subjectId())) return true;
     boolean csv=audit.grant().startsWith(CsvExecutionRule.ID+":");
     if(csv) bundle=executionRule.scoped(bundle,tenant);
-    var resource=csv?CsvExecutionRule.resource(tenant,source,CsvExecutionRule.READ):
-        new ResourceContext("published-configuration",source,tenant,null,Map.of("module","ONBOARDING","sourceRef",source));
+    var resource=periodicResource(csv,tenant,source);
     var capability="ouf.onboarding.configuration.read";
     var now=Instant.now();
     var decision=AuthorizationPolicy.evaluate(bundle,actor,resource,capability,"READ",now);

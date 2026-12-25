@@ -143,11 +143,72 @@ final class RowPeriodicEvidence {
           where j.operation='INSTALL' and j.scope_hash=:h and d.state in ('READY','PAUSED','SENDING'))
           or exists(select from ouf_onboarding.row_live_decision e
             join ouf_onboarding.row_control_delivery d using(event_id)
-            where e.bundle_ref=:ref and d.state in ('READY','PAUSED','SENDING')
+            where e.bundle_ref=:ref and not e.renewal and d.state in ('READY','PAUSED','SENDING')
               and (e.operation='PUBLISH' or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:i as text))::text
                 or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:u as text))::text))
         """).param("h",key.scopeHash()).param("ref",ref).param("i",reader).param("u",udp)
         .query(Boolean.class).single()) throw SourceApiConversation.unavailable("ROW_CONTROLS_PENDING");
+    var approved=approved(key,facts.get("scope"),basis.slot().publicationId(),basis.slot().receiptId(),true);
+    if (Set.of("READY","SENDING","PAUSED").contains(approved.install()))
+      throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_INSTALL_PENDING","INSTALL in corso");
+    if (!"ACK".equals(approved.install())) throw new SecurityException();
+    var mapping=approved.archive().required("mapping");
+    var evidence=approved.archive().required("evidence");
+
+    // P remains immutable. Shorter actual CHECK or live stream deadlines only shorten the grant.
+    for (var proof:evidence.required("attestations")) {
+      if (instant(proof,"expiresAt").isBefore(instant(facts,"attestationExpiresAt"))) {
+        facts.set("attestationExpiresAt",proof.get("expiresAt"));
+        facts.set("expiresAt",proof.get("expiresAt"));
+      }
+    }
+    var deadlines=db.sql("""
+        select fresh_until from ouf_onboarding.row_live_decision e
+        where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref and not e.renewal and
+          (e.operation='PUBLISH' or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:i as text))::text
+            or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:u as text))::text)
+        """).param("t",key.tenant()).param("s",key.source()).param("ref",ref).param("i",reader).param("u",udp)
+        .query((r,n)->r.getTimestamp(1).toInstant()).list();
+    if (deadlines.size()!=3) throw new SecurityException();
+    for (var deadline:deadlines) if (deadline.isBefore(instant(facts,"expiresAt")))
+      facts.put("expiresAt",deadline.toString());
+    var until=instant(facts,"expiresAt");
+    var i=registry.periodicReader(key.tenant(),key.source(),ref,reader,until);
+    var u=registry.periodicReader(key.tenant(),key.source(),ref,udp,until);
+    var events=db.sql("""
+        select e.*,l.event_id is not null and
+          (select count(*)=2 from ouf_onboarding.row_control_delivery x where x.event_id=e.event_id and x.state='ACK') live
+        from ouf_onboarding.row_control_event e left join ouf_onboarding.row_live_decision l using(event_id)
+        where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref and not e.renewal
+          and (e.stream='PUBLISH:'||e.bundle_ref or
+               e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:reader as text))::text)
+        order by e.producer,e.sequence
+        """).param("t",key.tenant()).param("s",key.source()).param("ref",ref).param("reader",reader)
+        .query((r,n)->new RowPeriodicControl.Event(RowDelivery.control(r),r.getBoolean("live"))).list();
+    var oEvents=new ArrayList<RowPeriodicControl.Event>();
+    var aEvents=new ArrayList<RowPeriodicControl.Event>();
+    for (var event:events) {
+      if (!event.wire().path("allowed").booleanValue()) throw new SecurityException();
+      if ("ONBOARDING".equals(text(event.wire(),"producer"))) oEvents.add(event);
+      else aEvents.add(event);
+    }
+    check(!oEvents.isEmpty() && !aEvents.isEmpty() && !i.id().equals(u.id())
+        && i.id().toString().equals(text(aEvents.getLast().wire(),"eventId"))
+        && approved.decision().equals(text(oEvents.getLast().wire(),"decisionRef")));
+    var history=new RowPeriodicControl.History(approved.withdrawal(),false,oEvents,aEvents);
+    RowPeriodicControl.events(facts,mapping,reader,history,Instant.now());
+    return new Local(approved.archive(),history,i,u,registry.active().orElseThrow(SecurityException::new));
+  }
+
+  /** What the person approved and Onboarding published, with the attestations it was installed with. */
+  record Approved(ObjectNode archive,String decision,Long withdrawal,String install) {}
+
+  /**
+   * The approved publication, verified again piece by piece against its archive. {@code fresh}: also within the day of
+   * its attestations. Without it nothing new may start from here, but what was approved can still be recognised.
+   */
+  Approved approved(Key key,JsonNode scope,UUID publication,UUID receipt,boolean fresh) {
+    String ref=text(scope,"bundleRef");
     var rows=db.sql("""
         select j.payload,j.event_id,jd.state,jd.body_hash,p.bundle::text publication,b.artifact,b.manifest,b.approved_model,
                c.archive,c.candidate_hash,d.decision_id,d.challenge_id,d.config_revision,m.material,m.material_hash,
@@ -177,7 +238,7 @@ final class RowPeriodicEvidence {
         join ouf_onboarding.approval_challenge a on a.challenge_id=d.challenge_id and a.status='CONFIRMED'
           and a.config_revision=d.config_revision and a.configuration_hash=d.target_hash
         where j.operation='INSTALL' and j.scope_hash=:h and j.tenant_id=:t and j.source_id=:s and j.bundle_ref=:ref
-          and j.fresh_until>clock_timestamp() and p.publication_id=:pub and p.active and v.state='ACTIVE'
+          and (not :fresh or j.fresh_until>clock_timestamp()) and p.publication_id=:pub and p.active and v.state='ACTIVE'
           and p.effective_from<=clock_timestamp()
           and exists(select from ouf_onboarding.source s where s.source_id=p.source_id and s.status<>'DISABLED'
             and s.source_kind='EXTERNAL_API' and s.acquisition_mode='PULL')
@@ -188,13 +249,10 @@ final class RowPeriodicEvidence {
           and not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=b.bundle_ref)
         for share of p,v,k,r,a,o
         """).param("t",key.tenant()).param("s",key.source()).param("h",key.scopeHash()).param("ref",ref)
-        .param("pub",basis.slot().publicationId()).param("receipt",basis.slot().receiptId())
-        .param("type",text(facts.get("scope"),"typeCode")).query().listOfRows();
+        .param("pub",publication).param("receipt",receipt).param("fresh",fresh)
+        .param("type",text(scope,"typeCode")).query().listOfRows();
     if (rows.size()!=1) throw new SecurityException();
     var row=rows.getFirst();
-    if (Set.of("READY","SENDING","PAUSED").contains(row.get("state")))
-      throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_INSTALL_PENDING","INSTALL in corso");
-    if (!"ACK".equals(row.get("state"))) throw new SecurityException();
     var mapping=document(row,"artifact");
     var evidence=document(row,"archive");
     var material=document(row,"material");
@@ -204,63 +262,21 @@ final class RowPeriodicEvidence {
         && material.at("/decision/configurationHash").equals(evidence.at("/thsApproval/configurationHash"))
         && "confirm".equals(material.at("/decision/action").textValue())
         && "THS".equals(material.at("/decision/channel").textValue()));
-    var publication=document(row,"publication");
+    var published=document(row,"publication");
     var install=document(row,"payload");
-    var archive=RowExchange.checkedCandidate(publication,mapping,evidence,(String)row.get("candidate_hash"));
-    RowPublication.executionPins(publication,mapping,document(row,"manifest"));
+    var archive=RowExchange.checkedCandidate(published,mapping,evidence,(String)row.get("candidate_hash"),null,fresh);
+    RowPublication.executionPins(published,mapping,document(row,"manifest"));
     archive.set("evidence",evidence);
     check(install.size()==5 && row.get("event_id").toString().equals(text(install,"eventId"))
         && key.tenant().equals(text(install,"tenant")) && key.source().equals(text(install,"sourceId"))
-        && ref.equals(text(install,"bundleRef")) && hash(install).equals(row.get("body_hash"))
+        && ref.equals(text(install,"bundleRef")) && (hash(install).equals(row.get("body_hash"))
+            || row.get("body_hash")==null && !"ACK".equals(row.get("state"))) // Not sent yet.
         && archive.equals(install.get("candidate")) && evidence.get("model").equals(document(row,"approved_model"))
         && evidence.get("manifest").equals(document(row,"manifest"))
         && row.get("decision_id").toString().equals(evidence.at("/nativeDecision/decisionId").textValue())
         && row.get("challenge_id").toString().equals(evidence.at("/nativeDecision/challengeId").textValue())
         && ((Number)row.get("config_revision")).longValue()==counter(mapping,"configRevision",1));
-
-    // P remains immutable. Shorter actual CHECK or live stream deadlines only shorten the grant.
-    for (var proof:evidence.required("attestations")) {
-      if (instant(proof,"expiresAt").isBefore(instant(facts,"attestationExpiresAt"))) {
-        facts.set("attestationExpiresAt",proof.get("expiresAt"));
-        facts.set("expiresAt",proof.get("expiresAt"));
-      }
-    }
-    var deadlines=db.sql("""
-        select fresh_until from ouf_onboarding.row_live_decision e
-        where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref and
-          (e.operation='PUBLISH' or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:i as text))::text
-            or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:u as text))::text)
-        """).param("t",key.tenant()).param("s",key.source()).param("ref",ref).param("i",reader).param("u",udp)
-        .query((r,n)->r.getTimestamp(1).toInstant()).list();
-    if (deadlines.size()!=3) throw new SecurityException();
-    for (var deadline:deadlines) if (deadline.isBefore(instant(facts,"expiresAt")))
-      facts.put("expiresAt",deadline.toString());
-    var until=instant(facts,"expiresAt");
-    var i=registry.periodicReader(key.tenant(),key.source(),ref,reader,until);
-    var u=registry.periodicReader(key.tenant(),key.source(),ref,udp,until);
-    var events=db.sql("""
-        select e.*,l.event_id is not null and
-          (select count(*)=2 from ouf_onboarding.row_control_delivery x where x.event_id=e.event_id and x.state='ACK') live
-        from ouf_onboarding.row_control_event e left join ouf_onboarding.row_live_decision l using(event_id)
-        where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref
-          and (e.stream='PUBLISH:'||e.bundle_ref or
-               e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:reader as text))::text)
-        order by e.producer,e.sequence
-        """).param("t",key.tenant()).param("s",key.source()).param("ref",ref).param("reader",reader)
-        .query((r,n)->new RowPeriodicControl.Event(RowDelivery.control(r),r.getBoolean("live"))).list();
-    var oEvents=new ArrayList<RowPeriodicControl.Event>();
-    var aEvents=new ArrayList<RowPeriodicControl.Event>();
-    for (var event:events) {
-      if (!event.wire().path("allowed").booleanValue()) throw new SecurityException();
-      if ("ONBOARDING".equals(text(event.wire(),"producer"))) oEvents.add(event);
-      else aEvents.add(event);
-    }
-    check(!oEvents.isEmpty() && !aEvents.isEmpty() && !i.id().equals(u.id())
-        && i.id().toString().equals(text(aEvents.getLast().wire(),"eventId"))
-        && row.get("decision_id").toString().equals(text(oEvents.getLast().wire(),"decisionRef")));
-    var history=new RowPeriodicControl.History((Long)row.get("withdrawal"),false,oEvents,aEvents);
-    RowPeriodicControl.events(facts,mapping,reader,history,Instant.now());
-    return new Local(archive,history,i,u,registry.active().orElseThrow(SecurityException::new));
+    return new Approved(archive,row.get("decision_id").toString(),(Long)row.get("withdrawal"),(String)row.get("state"));
   }
 
   // Read a verified veto even when an earlier V62 event is absent or the live view is empty.

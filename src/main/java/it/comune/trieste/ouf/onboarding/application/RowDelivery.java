@@ -255,6 +255,10 @@ final class RowDelivery {
                 update ouf_onboarding.csv_execution set renew_at=clock_timestamp() where phase='VISIBLE' and publication_id=
                   (select publication_id from ouf_onboarding.row_mapping_bundle where bundle_ref=:r)
                 """).param("r",c.body.required("bundleRef").asText()).update(); // Write a new one now.
+            if(renewal) db.sql("""
+                update ouf_onboarding.row_periodic_renewal set renew_at=clock_timestamp() where publication_id=
+                  (select publication_id from ouf_onboarding.row_mapping_bundle where bundle_ref=:r)
+                """).param("r",c.body.required("bundleRef").asText()).update();
             return true;
           }
         } else {

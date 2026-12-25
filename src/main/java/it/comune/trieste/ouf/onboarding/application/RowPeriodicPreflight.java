@@ -89,20 +89,46 @@ final class RowPeriodicPreflight {
   // Concurrent issuers compete for the same next sequence, or for the same digest
   // when their facts are equal, then read the winner.
   Frozen deliver(String tenant,UUID publication,ObjectNode bare,ManagedOnboardingReviewService.ActivationClaim claim) {
+    return deliver(tenant,claim.source(),publication,bare,()->active(tenant,publication,bare,claim));
+  }
+
+  /**
+   * A new reservation for the lot that is still waiting when the previous one has expired: same candidate, same source,
+   * same identities. {@code standing} gives the withdrawal position, or fails if the approval no longer holds.
+   */
+  Frozen renew(String tenant,String source,UUID publication,java.util.function.LongSupplier standing) {
+    var bare=db.sql("""
+        select candidate from ouf_onboarding.row_periodic_preflight where publication_id=:p and tenant_id=:t and source_id=:s
+        """).param("p",publication).param("t",tenant).param("s",source).query(String.class).optional()
+        .map(text->parse(text.getBytes(StandardCharsets.UTF_8))).orElseThrow(SecurityException::new);
+    return deliver(tenant,source,publication,bare,standing);
+  }
+
+  /** The last reservation has expired, or Ingestion has not confirmed it yet. */
+  boolean due(UUID publication) {
+    return db.sql("""
+        select (i.facts::jsonb->>'expiresAt')::timestamptz<=clock_timestamp() or a.preflight_hash is null
+        from ouf_onboarding.row_periodic_preflight_issue i left join ouf_onboarding.row_periodic_ack a using(preflight_hash)
+        where i.publication_id=:p order by i.sequence_no desc limit 1
+        """).param("p",publication).query(Boolean.class).optional().orElse(true);
+  }
+
+  boolean enabled() { return enabled; }
+
+  private Frozen deliver(String tenant,String source,UUID publication,ObjectNode bare,java.util.function.LongSupplier active) {
     if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("ROW_PREFLIGHT_TX");
-    String source=claim.source();
     var route=route(tenant,source);
-    var p=facts(bare,route.profile(),active(tenant,publication,bare,claim),Instant.now());
+    var p=facts(bare,route.profile(),active.getAsLong(),Instant.now());
     reserve(tenant,source,publication,bare,p,binding(route));
     var frozen=read(tenant,source,publication);
     check(canonical(bare).equals(canonical(frozen.candidate())));
     if (!frozen.acknowledged()) {
-      control.deliverPreflight(tenant,source,frozen.facts().deepCopy(),()->valid(tenant,publication,frozen,claim));
-      check(valid(tenant,publication,frozen,claim));
+      control.deliverPreflight(tenant,source,frozen.facts().deepCopy(),()->valid(tenant,source,publication,frozen,active));
+      check(valid(tenant,source,publication,frozen,active));
       db.sql("insert into ouf_onboarding.row_periodic_ack(preflight_hash) values(:h) on conflict do nothing")
           .param("h",hash(frozen.facts())).update();
     }
-    check(valid(tenant,publication,frozen,claim));
+    check(valid(tenant,source,publication,frozen,active));
     return new Frozen(frozen.candidate(),frozen.facts(),frozen.profile(),true);
   }
 
@@ -135,9 +161,13 @@ final class RowPeriodicPreflight {
   }
 
   boolean valid(String tenant,UUID publication,Frozen frozen,ManagedOnboardingReviewService.ActivationClaim claim) {
+    return valid(tenant,claim.source(),publication,frozen,()->active(tenant,publication,frozen.candidate(),claim));
+  }
+
+  private boolean valid(String tenant,String source,UUID publication,Frozen frozen,java.util.function.LongSupplier active) {
     return instant(frozen.facts(),"expiresAt").isAfter(Instant.now())
-        && frozen.facts().equals(read(tenant,claim.source(),publication).facts())
-        && active(tenant,publication,frozen.candidate(),claim)==counter(frozen.facts(),"withdrawalSequence",0);
+        && frozen.facts().equals(read(tenant,source,publication).facts())
+        && active.getAsLong()==counter(frozen.facts(),"withdrawalSequence",0);
   }
 
   long active(String tenant,UUID publication,ObjectNode bare,ManagedOnboardingReviewService.ActivationClaim claim) {

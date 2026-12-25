@@ -68,7 +68,10 @@ class RowGateway implements RowDistinctEvidence {
     return proofs;
   }
 
-  static void verify(JsonNode proofs,JsonNode mapping) {
+  static void verify(JsonNode proofs,JsonNode mapping) { verify(proofs,mapping,true); }
+
+  /** Without {@code fresh} the proofs only identify what was approved: they no longer allow anything by themselves. */
+  static void verify(JsonNode proofs,JsonNode mapping,boolean fresh) {
     require(proofs!=null && proofs.isArray() && proofs.size()==2
         && "INGESTION_RUNTIME".equals(proofs.at("/0/consumer").textValue())
         && "UDP".equals(proofs.at("/1/consumer").textValue()),"ROW_COMPATIBILITY");
@@ -84,7 +87,8 @@ class RowGateway implements RowDistinctEvidence {
       for (String key:List.of("configurationHash","configRevision","bundleHash"))
         require(mapping.required(key).equals(proof.get(key)),"ROW_COMPATIBILITY");
       try {
-        require(java.time.Instant.parse(proof.path("expiresAt").asText()).isAfter(java.time.Instant.now()),"ROW_COMPATIBILITY");
+        var expiry=java.time.Instant.parse(proof.path("expiresAt").asText());
+        require(!fresh || expiry.isAfter(java.time.Instant.now()),"ROW_COMPATIBILITY");
       } catch (java.time.DateTimeException invalid) { throw new IllegalArgumentException("ROW_COMPATIBILITY"); }
     }
   }

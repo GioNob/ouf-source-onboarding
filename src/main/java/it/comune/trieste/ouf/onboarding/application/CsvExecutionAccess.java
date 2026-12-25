@@ -267,6 +267,8 @@ public class CsvExecutionAccess {
   @org.springframework.beans.factory.annotation.Autowired
   org.springframework.transaction.support.TransactionTemplate transactions;
 
+  @org.springframework.beans.factory.annotation.Autowired(required=false) RowPeriodicRecheck periodic;
+
   private static final String RECHECK="ouf.lot-recheck.v1";
   private record Review(Evidence evidence,ObjectNode denial,long deadline) {}
 
@@ -279,6 +281,10 @@ public class CsvExecutionAccess {
     uuid(text(body,"attestationRef"));
     String effect=text(body,"effect");
     allow("INSTALL".equals(effect) || effect.matches("PROMOTE:sha256:[a-f0-9]{64}"));
+    String source=text(body.get("scope"),"sourceId");
+    allow(actor.tenantId().equals(text(body.get("scope"),"tenant")));
+    // The same question for a source that is not a file. Its approval has its own archive.
+    if(periodic!=null && !practice(source)) return periodic.recheck(actor,body);
     var first=transactions.execute(status->review(actor,body));
     if(first.denial!=null) return first.denial;
     var e=first.evidence;

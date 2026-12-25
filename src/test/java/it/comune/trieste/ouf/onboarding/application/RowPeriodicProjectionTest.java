@@ -27,11 +27,16 @@ import org.springframework.transaction.support.*;
 class RowPeriodicProjectionTest {
   private static final String I="client-test-i", U="client-test-u";
   private static final Instant NOW=Instant.parse("2026-01-15T09:03:00Z");
-  private ObjectNode vectors,first,second;
+  private ObjectNode vectors,second;
+  ObjectNode first;
   private RowPeriodicSlot.Cadence cadence;
-  private Key key;
-  private Input compiled;
+  Key key;
+  Input compiled;
   private String collection;
+  // The fixture of RowPeriodicRecheckTest gives each reader its own permission and a policy that contains it.
+  java.util.function.UnaryOperator<String> grants=reader->"test";
+  it.comune.trieste.ouf.authorization.AuthorizationPolicy.PolicyBundle policy=
+      new it.comune.trieste.ouf.authorization.AuthorizationPolicy.PolicyBundle("test",1,NOW,List.of(),List.of());
 
   @BeforeEach void fixture() throws Exception {
     try (var in=getClass().getResourceAsStream("/row-periodic-c8.json")) {
@@ -677,7 +682,7 @@ class RowPeriodicProjectionTest {
     return journal;
   }
 
-  private ObjectNode bound(ObjectNode original,RowPeriodicPreflight.Frozen frozen) {
+  ObjectNode bound(ObjectNode original,RowPeriodicPreflight.Frozen frozen) {
     var request=original.deepCopy();
     ((ObjectNode)request.get("base")).set("scope",frozen.facts().get("scope"));
     var lot=(ObjectNode)request.get("lot");
@@ -775,11 +780,10 @@ class RowPeriodicProjectionTest {
     assertEquals(normalizedQuota(refused),normalizedQuota(replay));
   }
 
-  private Map<String,Object> seed(JdbcClient db) {
+  Map<String,Object> seed(JdbcClient db) {
     var mapper=new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules();
     var registry=new AuthorizationPolicyRegistry(db,mapper,new CanonicalHash(mapper));
-    registry.publishAndActivate(new it.comune.trieste.ouf.authorization.AuthorizationPolicy.PolicyBundle(
-        "test",1,NOW,List.of(),List.of()),"test");
+    registry.publishAndActivate(policy,"test");
     var mapping=compiled.archive().get("mapping");
     var scope=mapping.get("scope");
     var evidence=compiled.archive().get("evidence");
@@ -824,7 +828,7 @@ class RowPeriodicProjectionTest {
     return params;
   }
 
-  private void confirmCadence(JdbcClient db,Map<String,Object> params) {
+  void confirmCadence(JdbcClient db,Map<String,Object> params) {
     db.sql("""
         insert into ouf_onboarding.api_conversation_cadence(practice_id,collection,source_id,version_id,publication_id,
           publication_ref,publication_time,canonical_type,configuration_hash,lock_version,poll_seconds,pages_per_poll,
@@ -848,7 +852,7 @@ class RowPeriodicProjectionTest {
         """).params(params).update();
   }
 
-  private void seedAuthorities(JdbcClient db,Map<String,Object> params,RowPeriodicPreflight.Frozen frozen,
+  void seedAuthorities(JdbcClient db,Map<String,Object> params,RowPeriodicPreflight.Frozen frozen,
                                AuthorizationPolicyRegistry registry,RowControlGateway control) {
     var archive=frozen.candidate().deepCopy();
     var evidence=(ObjectNode)archive.get("evidence");
@@ -906,11 +910,12 @@ class RowPeriodicProjectionTest {
           insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,
             stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until,grant_ref,grant_revision)
           select decision_id,:t,:s,:ref,'AUTHORIZATION','MAPPING_READ',
-            jsonb_build_array('MAPPING_READ',cast(:ref as text),service_principal_id)::text,1,:v,11,'read',true,decided_at,:until,'test',1
+            jsonb_build_array('MAPPING_READ',cast(:ref as text),service_principal_id)::text,1,:v,11,'read',true,decided_at,:until,:grant,1
           from ouf_authorization.authorization_decision_audit where decision_id=:id
-          """).params(params).param("id",id).param("until",java.sql.Timestamp.from(expiry)).update();
+          """).params(params).param("id",id).param("until",java.sql.Timestamp.from(expiry))
+          .param("grant",grants.apply(reader)).update();
       when(registry.periodicReader(eq(key.tenant()),eq(key.source()),eq((String)params.get("ref")),eq(reader),any()))
-          .thenReturn(new AuthorizationPolicyRegistry.ReaderAudit(id,"service",reader,"test",1));
+          .thenReturn(new AuthorizationPolicyRegistry.ReaderAudit(id,"service",reader,grants.apply(reader),1));
     }
     db.sql("""
         update ouf_onboarding.row_control_delivery set state='ACK',ack_at=now(),receipt_ref='test',duplicate=false,body_hash='test'
