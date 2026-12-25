@@ -2717,7 +2717,7 @@ class RowCsvPersistenceTest {
       // The replaced client has already read: its own decisions exist.
       assertThat(before.registry.csvMapping(before.registry.csvRead(tenant,id,ref,"worker-before").principal(),id,ref).allowed()).isTrue();
       after.activate(52,after.members);
-      var event=before.event(before.grant("worker-before"),"worker-before",51);
+      var event=before.event(before.grant("worker-before"),"worker-before",51,clock());
       after.send(event);
       after.send(event); // The same event can be repeated.
       assertThat(after.revoked()).containsExactly("worker-before");
@@ -2778,9 +2778,8 @@ class RowCsvPersistenceTest {
     int version=changeFirst?61:63;
     try {
       before.activate(version,before.members);
-      var event=before.event(before.grant("worker-before"),"worker-before",version);
       Runnable change=()->after.activate(version+1,after.members);
-      Runnable revoke=()->before.send(event);
+      Runnable revoke=()->before.send(before.event(before.grant("worker-before"),"worker-before",version,clock()));
       var waiting=new CompletableFuture<Integer>();
       try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
         Future<?> second=transactions.<Future<?>>execute(status->{
@@ -2812,6 +2811,52 @@ class RowCsvPersistenceTest {
     } finally { before.restore(); }
   }
 
+  /** Compromised, replaced and only then revoked: what counts is whether it was still reading when the revocation begins. */
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"before","equal","after","unknown"})
+  void aReplacedReaderRevokedFromWhenItWasReadingEndsTheSource(String when) throws Exception {
+    publishCsv();
+    String ref=executionDocument("facts").at("/scope/bundleRef").asText();
+    var before=new Permissions("worker-before");
+    var after=new Permissions();
+    int version=75+3*List.of("before","equal","after","unknown").indexOf(when);
+    try {
+      before.activate(version,before.members);
+      after.activate(version+1,after.members);
+      var replaced=db.sql("select activated_at from ouf_authorization.policy_activation where bundle_id=:b and version=:v")
+          .param("b",after.bundle).param("v",version+1).query(java.sql.Timestamp.class).single().toInstant();
+      // Only the change of client counts, not the policies that follow it.
+      after.activate(version+2,after.members);
+      if("unknown".equals(when)) transactions.executeWithoutResult(status->{
+        db.sql("set local session_replication_role=replica").update(); // As if the changes came before the record of them.
+        db.sql("delete from ouf_authorization.policy_activation where activation<(select max(activation) from ouf_authorization.policy_activation)")
+            .update();
+      });
+      after.send(before.event(before.grant("worker-before"),"worker-before",version,switch(when) {
+        case "before" -> replaced.minusNanos(1000);
+        case "equal" -> replaced;
+        case "after" -> replaced.plusNanos(1000);
+        default -> clock();
+      }));
+      assertThat(after.revoked()).containsExactly("worker-before");
+      var channel=mock(RowControlGateway.class);
+      healthy(channel);
+      dueNow();
+      process(after.registry,"worker-i",channel).resume();
+      if("after".equals(when)) {
+        assertThat(after.registry.csvRead(tenant,id,ref,"worker-i").proof()).isNotNull();
+        phase("INSTALLING");
+      } else {
+        assertThatThrownBy(()->after.registry.csvRead(tenant,id,ref,"worker-i")).isInstanceOf(SecurityException.class);
+        assertThat(incident()).isEqualTo("REVOKED");
+      }
+    } finally { before.restore(); }
+  }
+
+  private java.time.Instant clock() {
+    return db.sql("select clock_timestamp()").query(java.sql.Timestamp.class).single().toInstant();
+  }
+
   @Test void withThePermissionWithdrawnOnlyTheLastReaderEndsTheSource() throws Exception {
     publishCsv();
     String ref=executionDocument("facts").at("/scope/bundleRef").asText();
@@ -2821,7 +2866,7 @@ class RowCsvPersistenceTest {
       before.activate(65,before.members);
       after.activate(66,after.members);
       after.activate(67,List.of(after.unrelated));
-      after.send(before.event(before.grant("worker-before"),"worker-before",65));
+      after.send(before.event(before.grant("worker-before"),"worker-before",65,clock()));
       after.activate(68,after.members);
       assertThat(after.registry.csvRead(tenant,id,ref,"worker-i").proof()).isNotNull();
       after.activate(69,List.of(after.unrelated));
@@ -2842,7 +2887,7 @@ class RowCsvPersistenceTest {
     try {
       before.activate(71,before.members);
       after.activate(72,after.members);
-      var event=before.event(before.grant("worker-before"),"worker-before",71);
+      var event=before.event(before.grant("worker-before"),"worker-before",71,clock());
       String readable=after.damage(72);
       assertThatThrownBy(()->after.send(event)).isInstanceOfSatisfying(DomainFailure.class,f->{
         assertThat(f.status().value()).isEqualTo(503);
@@ -2861,7 +2906,7 @@ class RowCsvPersistenceTest {
     var before=new Permissions("worker-before");
     before.activate(73,before.members);
     permissions.activate(74,permissions.members);
-    permissions.send(before.event(before.grant("worker-before"),"worker-before",73));
+    permissions.send(before.event(before.grant("worker-before"),"worker-before",73,clock()));
     for(int n=0;n<2;n++) {
       travel(java.time.Duration.ofHours(13));
       pass();
@@ -2957,8 +3002,13 @@ class RowCsvPersistenceTest {
     }
 
     it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation event(String grant,String reader,int version) {
+      return event(grant,reader,version,now.minusSeconds(45));
+    }
+
+    it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation event(String grant,String reader,int version,
+        java.time.Instant effective) {
       return new it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation(UUID.randomUUID(),grant,tenant,id,reader,
-          version,now.minusSeconds(45));
+          version,effective);
     }
 
     void send(it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation event) {

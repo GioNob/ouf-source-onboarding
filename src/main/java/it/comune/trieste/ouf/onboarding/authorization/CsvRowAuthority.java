@@ -122,7 +122,9 @@ final class CsvRowAuthority implements RowAuthority {
    *   revoked client                                     effect of the event, fixed when it is recorded
    *   named by the active policy-----------------------> the source ends, a new approval is needed
    *   its permission is of nobody, configured here-----> the same: it is still the last reader
-   *   replaced by another client-----------------------> only that client is out, the source goes on
+   *   replaced, revoked from a later moment------------> only that client is out, the source goes on
+   *   replaced, revoked from that moment or before-----> the source ends: it was reading when already revoked
+   *   replaced, nobody knows when----------------------> the source ends
    * </pre>
    * The caller holds the active policy and the source. The policy decides before the configuration of this process:
    * while the reader changes, two processes may have two.
@@ -139,9 +141,28 @@ final class CsvRowAuthority implements RowAuthority {
           pointer.version(),pointer.bundleId());
       throw unverified();
     }
-    var readers=today.stream().filter(g->CsvExecutionRule.READ.equals(g.capabilityId())).toList();
-    return readers.stream().anyMatch(g->event.principal().equals(g.servicePrincipalId()))
-        || current(event) && readers.stream().noneMatch(g->g.grantId().equals(event.grant()));
+    if(reads(today,event.principal())) return true;
+    if(current(event) && today.stream().noneMatch(g->g.grantId().equals(event.grant()))) return true;
+    return replacedAt(event).map(at->!event.effectiveAt().isAfter(at)).orElse(true);
+  }
+
+  private static boolean reads(List<Grant> grants,String client) {
+    return grants.stream().anyMatch(g->CsvExecutionRule.READ.equals(g.capabilityId()) && client.equals(g.servicePrincipalId()));
+  }
+
+  /** When the policies in force stopped naming the client, by the clock of the database. Empty: not known. */
+  private Optional<Instant> replacedAt(Revocation event) {
+    record Activation(String bundle,long version,Instant at) {}
+    Instant since=null;
+    for(var each:db.sql("select bundle_id,version,activated_at from ouf_authorization.policy_activation order by activation desc")
+        .query((r,i)->new Activation(r.getString(1),r.getLong(2),r.getTimestamp(3).toInstant())).list()) {
+      boolean reader;
+      try { reader=reads(rule.view(event.tenant(),registry.getObject().load(each.bundle(),each.version())),event.principal()); }
+      catch(IllegalStateException damaged) { reader=true; } // It may have been the reader.
+      if(reader) return Optional.ofNullable(since);
+      since=each.at();
+    }
+    return Optional.empty();
   }
 
   private static DomainFailure unverified() {
