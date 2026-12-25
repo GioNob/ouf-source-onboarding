@@ -4877,40 +4877,30 @@ class RowCsvPersistenceTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
-  void readerPressureFollowsTheEndpointAcrossRestart(boolean catalog) {
+  void aLimitWithAnHourIsKeptAcrossRestartsAndNeedsNoPerson(boolean catalog) {
     markReaderPractice();
     var work=recovery.enqueue(tenant,scope.practiceRef(),1);
     var id=work.lease().id();
     if (!catalog) recovery.beforeDispatch(work.lease());
-    recovery.settle(work,java.time.Duration.ZERO,"SOURCE_RATE_LIMITED",false);
+    recovery.settle(work,java.time.Duration.ofHours(48),"SOURCE_RATE_LIMITED",false);
     var restarted=new SourceApiRecovery(db,transactions,grants);
     org.springframework.test.util.ReflectionTestUtils.setField(restarted,"typedEnabled",true);
     var actor=new PrincipalContext("operator",tenant,PrincipalContext.ActorType.HUMAN,null,
         "acr","issuer","audience",Set.of("ouf.onboarding.quarantine.release"));
     var decision=new SourceApiRecovery.Budget(1,UUID.randomUUID(),"Capacity checked",2,600);
-    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null where incident_id=:i";
-    db.sql(due).param("i",id).update();
     assertThatThrownBy(()->restarted.renew(actor,id,decision)).isInstanceOfSatisfying(DomainFailure.class,
-        e->assertThat(e.code()).isEqualTo("ONB_API_BUDGET_CHANGED"));
-    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,route)->{
-      assertThat(route).isEqualTo(catalog);
-      assertThat(cause).isEqualTo("SOURCE_RATE_LIMITED");
-      throw new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",java.time.Duration.ofHours(48));
-    });
-    assertThat(db.sql("select paused and last_code='SOURCE_RATE_LIMITED' and retry_at>clock_timestamp()+interval '47 hours' "+
+        e->assertThat(e.code()).isEqualTo("ONB_API_AUTHORIZATION_DENIED"));
+    assertThat(db.sql("select last_code='SOURCE_RATE_LIMITED' and retry_at>clock_timestamp()+interval '47 hours' "+
         "from ouf_onboarding.api_fetch_recovery where incident_id=:i").param("i",id).query(Boolean.class).single()).isTrue();
-    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,route)->{throw new AssertionError("early");});
     assertThat(restarted.nextAssessment(tenant)).isNull();
-    db.sql(due).param("i",id).update();
-    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,route)->
-        route==catalog && "SOURCE_RATE_LIMITED".equals(cause)?1:0);
+    db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where incident_id=:i").param("i",id).update();
     var next=restarted.nextAssessment(tenant);
     assertThat(next.lease().generation()).isEqualTo(2);
     assertThat(next.lease().id()).isEqualTo(id);
     restarted.received(tenant,scope.practiceRef(),1);
   }
 
-  @Test void interruptedReaderResumesAfterAnExpiredLeaseAndPositiveProbe() {
+  @Test void interruptedReaderResumesAfterAnExpiredLease() {
     markReaderPractice();
     var first=recovery.enqueue(tenant,scope.practiceRef(),1);
     var id=first.lease().id();
@@ -4921,33 +4911,6 @@ class RowCsvPersistenceTest {
         """+match).param("i",id).update();
     var restarted=new SourceApiRecovery(db,transactions,grants);
     org.springframework.test.util.ReflectionTestUtils.setField(restarted,"typedEnabled",true);
-    assertThat(restarted.nextAssessment(tenant)).isNull();
-    assertThat(db.sql("select paused and last_code='SOURCE_OUTCOME_UNKNOWN' and retry_at<=clock_timestamp() from ouf_onboarding.api_fetch_recovery"+match)
-        .param("i",id).query(Boolean.class).single()).isTrue();
-    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null"+match;
-    db.sql(due).param("i",id).update();
-    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->{
-      assertThat(cause).isEqualTo("SOURCE_OUTCOME_UNKNOWN");
-      assertThat(catalog).isTrue();
-      assertThat(db.sql("select retry_at>clock_timestamp()+interval '59 minutes' from ouf_onboarding.api_fetch_recovery"+match)
-          .param("i",id).query(Boolean.class).single()).isTrue();
-      recovery.probe(tenant,SourceApiRecovery.TYPED,(other,code,route)->{ throw new AssertionError("second probe"); });
-      return 0;
-    });
-    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->1);
-    assertThat(restarted.nextAssessment(tenant)).isNull();
-    db.sql(due).param("i",id).update();
-    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->{
-      db.sql("update ouf_onboarding.api_fetch_recovery set last_code='CATALOG_UNAVAILABLE'"+match)
-          .param("i",id).update();
-      return 1;
-    });
-    assertThat(restarted.nextAssessment(tenant)).isNull();
-    db.sql(due).param("i",id).update();
-    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->{
-      assertThat(cause).isEqualTo("CATALOG_UNAVAILABLE");
-      return 1;
-    });
     var next=restarted.nextAssessment(tenant);
     assertThat(next.lease().id()).isEqualTo(id);
     assertThat(next.lease().generation()).isEqualTo(2);
@@ -4958,67 +4921,6 @@ class RowCsvPersistenceTest {
     restarted.settle(first,false);
     restarted.beforeDispatch(next.lease());
     restarted.received(tenant,scope.practiceRef(),1);
-  }
-
-  @Test @Tag("beforePin") void typedBudgetRequiresPositiveProbeOfTheSameDependency() {
-    var binding=SourceApiRecovery.CATALOG;
-    assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->{
-      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(26));
-    })).isInstanceOf(DomainFailure.class);
-    String match=" where tenant_id=:t and binding_ref='csv-reader-catalog-v1'";
-    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null"+match;
-    String state="select paused from ouf_onboarding.api_fetch_recovery"+match;
-    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isTrue();
-    db.sql(due).param("t",tenant).update();
-    recovery.probe(tenant,binding,(key,cause,catalog)->0);
-    recovery.probe(tenant,binding,(key,cause,catalog)->1);
-    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isTrue();
-    db.sql(due).param("t",tenant).update();
-    recovery.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->1);
-    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isTrue();
-    recovery.probe(tenant,binding,(key,cause,catalog)->1);
-    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isFalse();
-    var incident=db.sql("select incident_id from ouf_onboarding.api_fetch_recovery"+match)
-        .param("t",tenant).query(UUID.class).single();
-    var operator=new PrincipalContext("operator",tenant,PrincipalContext.ActorType.HUMAN,null,
-        "acr","issuer","audience",Set.of("ouf.onboarding.quarantine.release"));
-    var decision=new SourceApiRecovery.Budget(1,UUID.randomUUID(),"Catalog checked",2,600);
-    org.springframework.test.util.ReflectionTestUtils.setField(recovery,"typedEnabled",true);
-    try {
-      assertThat(recovery.renew(operator,incident,decision)).containsEntry("generation",2L);
-      assertThat(recovery.renew(operator,incident,decision)).containsEntry("generation",2L);
-      assertThatThrownBy(()->recovery.renew(operator,incident,new SourceApiRecovery.Budget(
-          1,UUID.randomUUID(),"Other decision",2,600))).isInstanceOf(DomainFailure.class);
-    } finally { org.springframework.test.util.ReflectionTestUtils.setField(recovery,"typedEnabled",false); }
-    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isFalse();
-    assertThat(recovery.fetch(tenant,binding,"read",()->"ok")).isEqualTo("ok");
-    assertThat(db.sql("select sum(attempts) from ouf_onboarding.api_fetch_session join ouf_onboarding.api_fetch_incident using(incident_id)"+match)
-        .param("t",tenant).query(Long.class).single()).isEqualTo(2);
-  }
-
-  @Test @Tag("beforePin") void lateCatalogProbeCannotReplaceANewerWindow() {
-    var binding=SourceApiRecovery.CATALOG;
-    var restarted=new SourceApiRecovery(db,transactions,grants);
-    assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->{
-      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(26));
-    })).isInstanceOf(DomainFailure.class);
-    String match=" where tenant_id=:t and binding_ref='csv-reader-catalog-v1'";
-    String advance="update ouf_onboarding.api_fetch_recovery set retry_at=retry_at-interval '48 hours',next_probe_at=next_probe_at-interval '48 hours'"+match;
-    db.sql(advance).param("t",tenant).update();
-    recovery.probe(tenant,binding,(key,cause,catalog)->{
-      db.sql(advance).param("t",tenant).update();
-      restarted.probe(tenant,binding,(resource,code,route)->7);
-      return 8;
-    });
-    assertThat(db.sql("select generation=2 and ready_epoch=7 and maximum_attempts=1 and not paused "+
-        "from ouf_onboarding.api_fetch_recovery"+match).param("t",tenant).query(Boolean.class).single()).isTrue();
-    assertThatThrownBy(()->restarted.fetch(tenant,binding,"read",()->{
-      throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
-    })).isInstanceOf(SourceApiFetchPort.Failure.class);
-    db.sql(advance).param("t",tenant).update();
-    recovery.probe(tenant,binding,(key,cause,catalog)->{ throw new AssertionError("denied"); });
-    assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->"unexpected"))
-        .isInstanceOf(SourceApiFetchPort.Failure.class);
   }
 
   @Test @Tag("beforePin") void notificationDuringFirstPin() throws Exception {

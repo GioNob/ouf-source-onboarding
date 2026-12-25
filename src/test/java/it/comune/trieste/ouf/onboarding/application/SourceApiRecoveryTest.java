@@ -72,20 +72,16 @@ class SourceApiRecoveryTest {
     verify(statement).update();
   }
 
-  @Test void schedulersFollowIndependentSwitches() {
+  @Test void theProbeFollowsItsSwitch() {
     var recovery=mock(SourceApiRecovery.class);
     var gateway=new RowSemantic(recovery,"catalog","assess","","tenant");
     org.springframework.test.util.ReflectionTestUtils.setField(gateway,"v2",true);
     org.springframework.test.util.ReflectionTestUtils.setField(gateway,"codelistUrl","codes");
     org.springframework.test.util.ReflectionTestUtils.setField(gateway,"firstLotUrl","");
-    for (boolean readers:List.of(false,true)) for (boolean codes:List.of(false,true)) {
+    for (boolean codes:List.of(false,true)) {
       clearInvocations(recovery);
-      org.springframework.test.util.ReflectionTestUtils.setField(gateway,"typed",readers);
       org.springframework.test.util.ReflectionTestUtils.setField(gateway,"codes",codes);
-      gateway.checkReaderDependencies();
       gateway.checkCodelistDependencies();
-      verify(recovery,times(readers?1:0)).probe(eq("tenant"),eq(SourceApiRecovery.TYPED),any());
-      verify(recovery,times(readers?1:0)).probe(eq("tenant"),eq(SourceApiRecovery.CATALOG),any());
       verify(recovery,times(codes?1:0)).probe(eq("tenant"),startsWith("codelist-v1:"),any());
     }
   }
@@ -112,9 +108,8 @@ class SourceApiRecoveryTest {
     verify(statement).update();
   }
 
-  @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={SourceApiRecovery.TYPED,SourceApiRecovery.CATALOG,"codelist-v1:semantic:test"})
-  void positiveProbeOpensOneFencedWindowAfterHourlyReservation(String binding) {
+  @Test void positiveProbeOpensOneFencedWindowAfterHourlyReservation() {
+    String binding="codelist-v1:semantic:test";
     var db=mock(JdbcClient.class);
     var statement=mock(JdbcClient.StatementSpec.class,RETURNS_SELF);
     var result=mock(JdbcClient.ResultQuerySpec.class);
@@ -122,7 +117,7 @@ class SourceApiRecoveryTest {
     when(statement.query()).thenReturn(result);
     when(result.listOfRows()).thenReturn(List.of(Map.of("resource_key","read","last_code","SOURCE_UNAVAILABLE",
         "generation",1L,"ready_epoch",0L,"incident_id",UUID.randomUUID(),"fence",UUID.randomUUID())));
-    new SourceApiRecovery(db,mock(org.springframework.transaction.support.TransactionTemplate.class),null).probe("tenant",binding,(key,cause,catalog)->{
+    new SourceApiRecovery(db,mock(org.springframework.transaction.support.TransactionTemplate.class),null).probe("tenant",binding,(key,cause)->{
       verify(statement).query();
       assertThat(cause).isEqualTo("SOURCE_UNAVAILABLE");
       return 7;

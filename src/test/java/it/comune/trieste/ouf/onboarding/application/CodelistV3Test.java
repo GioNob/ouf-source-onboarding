@@ -166,7 +166,7 @@ class CodelistV3Test {
     java.util.function.LongFunction<SourceApiRecovery.Lease> restart=seconds->{
       when(clock.single()).thenReturn(java.sql.Timestamp.from(start.plusSeconds(seconds)));
       var service=new SourceApiRecovery(db,null,null);
-      service.probe("tenant","csv-assessment-v3",(key,cause,catalog)->fail("exhausted"));
+      service.probe("tenant","csv-assessment-v3",(key,cause)->fail("exhausted"));
       return org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,"reserve",row);
     };
     assertEquals(3600L,restart.apply(3600).failure().properties().get("retryAfter"));

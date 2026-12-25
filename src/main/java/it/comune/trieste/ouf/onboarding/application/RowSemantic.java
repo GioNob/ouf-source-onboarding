@@ -56,20 +56,13 @@ class RowSemantic {
   void checkCodelistDependencies() {
     if (workloadTenant.isBlank()) return;
     if (jointEnabled() && !codelistUrl.isBlank())
-      recovery.probe(workloadTenant,jointDependency(codelistUrl),(key,cause,catalog)->ready(codelistUrl,key,cause,CodelistPractice.PROFILE,true));
+      recovery.probe(workloadTenant,jointDependency(codelistUrl),(key,cause)->ready(codelistUrl,key,cause,CodelistPractice.PROFILE,true));
     if (!codesEnabled()) return;
-    if (!firstLotUrl.isBlank()) recovery.probe(workloadTenant,dependency("ingestion",firstLotUrl),(key,cause,catalog)->ready(firstLotUrl,key,cause));
-    if (!codelistUrl.isBlank()) recovery.probe(workloadTenant,dependency("semantic",codelistUrl),(key,cause,catalog)->ready(codelistUrl,key,cause));
+    if (!firstLotUrl.isBlank()) recovery.probe(workloadTenant,dependency("ingestion",firstLotUrl),(key,cause)->ready(firstLotUrl,key,cause));
+    if (!codelistUrl.isBlank()) recovery.probe(workloadTenant,dependency("semantic",codelistUrl),(key,cause)->ready(codelistUrl,key,cause));
   }
 
   @Value("${ouf.onboarding.row-model.csv-reader-proofs-v1:false}") private boolean typed;
-
-  @org.springframework.scheduling.annotation.Scheduled(fixedDelay=60000)
-  void checkReaderDependencies() {
-    if (!typed || !v2 || workloadTenant.isBlank()) return;
-    recovery.probe(workloadTenant,SourceApiRecovery.CATALOG,(key,cause,catalog)->readerReady(key,false,cause));
-    recovery.probe(workloadTenant,SourceApiRecovery.TYPED,(key,cause,catalog)->readerReady(key,!catalog,cause));
-  }
 
   long readerReady(String key,boolean review,String cause) {
     if (!typed || !v2 || workloadTenant.isBlank()
