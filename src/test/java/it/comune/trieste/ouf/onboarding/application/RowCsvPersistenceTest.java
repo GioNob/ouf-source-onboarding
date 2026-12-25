@@ -5227,6 +5227,40 @@ class RowCsvPersistenceTest {
         failure->assertThat(failure.code()).isEqualTo("THS_REVIEW_STALE_CARD"));
   }
 
+  // A draft whose rules no longer exist, before the others in the order of the notice.
+  private void unreadablePractice() {
+    var practice=new UUID(new Random().nextInt(Integer.MAX_VALUE),UUID.randomUUID().getLeastSignificantBits());
+    var file=UUID.randomUUID();
+    var table=UUID.randomUUID();
+    String old=UUID.randomUUID().toString();
+    copy("managed_file_asset","asset_id",asset,Map.of("asset_id",file,"staging_ref","object://staging/"+file));
+    copy("file_profile","profile_id",profile,Map.of("profile_id",table,"asset_id",file));
+    db.sql("""
+        insert into ouf_onboarding.source select (jsonb_populate_record(t,jsonb_build_object('source_id',cast(:n as text),'name',cast(:n as text)))).*
+        from ouf_onboarding.source t where source_id=:s
+        """).param("n",old).param("s",id).update();
+    copy("onboarding_version","onboarding_version_id",scope.practiceRef(),Map.of("onboarding_version_id",practice,"source_id",old));
+    copy("csv_practice","practice_id",scope.practiceRef(),Map.of("practice_id",practice,"source_id",old,"asset_id",file,
+        "profile_id",table,"command_key",UUID.randomUUID(),"policy_hash",hash(JSON.createObjectNode().put("rules","before"))));
+  }
+
+  @Test void anUnreadablePracticeDoesNotStopTheNoticeToTheOthers() {
+    var review=openReviewForTermChecks();
+    var challenge=(UUID)review.get("challengeId");
+    unreadablePractice();
+    var newer=release.catalog().<ObjectNode>deepCopy().put("publicationSetId",UUID.randomUUID().toString());
+    var published=new RowSemantic.Release(newer,JSON.getNodeFactory().textNode("new-generation"));
+    var terms=vector.get("terms").<ObjectNode>deepCopy();
+    terms.setAll(Map.of("catalog",newer,"generation",published.generation()));
+    terms.path("terms").forEach(term->((ObjectNode)term).put("publicationSetId",newer.path("publicationSetId").asText()));
+    ((ObjectNode)terms.at("/terms/0")).put("revisionId",UUID.randomUUID().toString());
+    doReturn(terms).when(semantic).terms(eq(tenant),any());
+    doReturn(published).when(semantic).catalog(tenant);
+    csv.invalidate(worker(RowModelService.INVALIDATE),published);
+    assertThat(db.sql("select status from ouf_onboarding.approval_challenge where challenge_id=:c").param("c",challenge)
+        .query(String.class).single()).isEqualTo("INVALIDATED");
+  }
+
   @Test void aTermChangedDuringRehearsalPreventsConfirmationBeforeAnyNotification() {
     var review=openReviewForTermChecks();
     var challenge=(UUID)review.get("challengeId");

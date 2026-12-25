@@ -1916,6 +1916,7 @@ public class RowCsvPractice {
         on conflict(tenant_id) do update set epoch=e.epoch+1 returning epoch
         """).param("t",actor.tenantId()).query(Long.class).single();
     UUID cursor=null;
+    RuntimeException delayed=null;
     do {
       var page=db.sql("""
           select practice_id from ouf_onboarding.csv_practice p join ouf_onboarding.onboarding_version v
@@ -1927,36 +1928,51 @@ public class RowCsvPractice {
           """).param("typed",typedEnabled()).param("joint",semantic.jointEnabled()).param("third",semantic.thirdEnabled()).param("t",actor.tenantId()).param("cursor",cursor,java.sql.Types.OTHER).query(UUID.class).list();
       for (UUID id:page) {
         cursor=id;
-        var h=head(actor.tenantId(),id,false);
-        if (h.pin()==null || h.phase().closed() || release.matches(h.pin())) continue;
-        if (h.meaning()!=null && Set.of(Phase.VERIFYING,Phase.IN_REVIEW,Phase.PASS).contains(h.phase())) {
-          tx.executeWithoutResult(status->{
-            var current=lock(h);
-            authorize(actor,RowModelService.INVALIDATE,current.sourceId(),"COMMAND");
-            if (catalogEpoch(h.tenant(),true)!=epoch) throw stale();
-            requestRefresh(current);
-          });
+        Head h;
+        try { h=head(actor.tenantId(),id,false); }
+        catch (DomainFailure | SecurityException | IllegalArgumentException unreadable) {
+          // Nobody can read or confirm it, so the change has nothing to tell it.
+          LOG.warn("CSV_CATALOG_NOTICE_SKIPPED practice={} cause={}",id,unreadable.getClass().getSimpleName());
           continue;
         }
-        if (!release.equals(catalog(h))) throw stale();
-        if (h.phase()==Phase.IN_REVIEW && reviewBindingsMatch(h,release)) continue;
-        tx.executeWithoutResult(status->{
-          var current=lock(h);
-          if (catalogEpoch(current.tenant(),true)!=epoch) throw stale();
-          authorize(actor,RowModelService.INVALIDATE,current.sourceId(),"COMMAND");
-          var pin=current.pin().deepCopy().put("version",current.pinVersion()+1);
-          savePin(id,pin,release);
-          String correction=null;
-          if (current.phase()==Phase.IN_REVIEW) {
-            db.sql("update ouf_onboarding.approval_challenge set status='INVALIDATED' where challenge_id=:c and status='CREATED'")
-                .param("c",current.challenge()).update();
-            correction=termCorrection(Map.of());
-          }
-          advance(current.id(),current,Phase.STALE,correction,true);
-        });
+        try { invalidate(actor,release,epoch,h); }
+        catch (DomainFailure | SecurityException | IllegalArgumentException refused) {
+          // The others are told now. The sender repeats the notice for this one.
+          if (delayed==null) delayed=refused;
+        }
       }
-      if (page.size()<100) return;
+      if (page.size()<100) break;
     } while (true);
+    if (delayed!=null) throw delayed;
+  }
+
+  private void invalidate(PrincipalContext actor,RowSemantic.Release release,long epoch,Head h) {
+    if (h.pin()==null || h.phase().closed() || release.matches(h.pin())) return;
+    if (h.meaning()!=null && Set.of(Phase.VERIFYING,Phase.IN_REVIEW,Phase.PASS).contains(h.phase())) {
+      tx.executeWithoutResult(status->{
+        var current=lock(h);
+        authorize(actor,RowModelService.INVALIDATE,current.sourceId(),"COMMAND");
+        if (catalogEpoch(h.tenant(),true)!=epoch) throw stale();
+        requestRefresh(current);
+      });
+      return;
+    }
+    if (!release.equals(catalog(h))) throw stale();
+    if (h.phase()==Phase.IN_REVIEW && reviewBindingsMatch(h,release)) return;
+    tx.executeWithoutResult(status->{
+      var current=lock(h);
+      if (catalogEpoch(current.tenant(),true)!=epoch) throw stale();
+      authorize(actor,RowModelService.INVALIDATE,current.sourceId(),"COMMAND");
+      var pin=current.pin().deepCopy().put("version",current.pinVersion()+1);
+      savePin(h.id(),pin,release);
+      String correction=null;
+      if (current.phase()==Phase.IN_REVIEW) {
+        db.sql("update ouf_onboarding.approval_challenge set status='INVALIDATED' where challenge_id=:c and status='CREATED'")
+            .param("c",current.challenge()).update();
+        correction=termCorrection(Map.of());
+      }
+      advance(current.id(),current,Phase.STALE,correction,true);
+    });
   }
 
   private JsonNode feedback(UUID challenge) {
