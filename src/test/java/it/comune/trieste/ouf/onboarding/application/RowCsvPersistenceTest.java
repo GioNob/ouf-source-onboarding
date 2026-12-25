@@ -3421,6 +3421,51 @@ class RowCsvPersistenceTest {
     assertThat(candidate.at("/evidence/model/catalog")).as("What the person approved").isEqualTo(release.catalog());
   }
 
+  /** The conflict of the real client, which reads the 409 of Semantic on this path. */
+  private RuntimeException conflict() throws Exception {
+    var real=new RowSemantic(recovery,"https://semantic.invalid/catalog","https://semantic.invalid/assess","",tenant);
+    org.springframework.test.util.ReflectionTestUtils.setField(real,"termsUrl","https://semantic.invalid/terms");
+    var client=mock(java.net.http.HttpClient.class);
+    var answer=mock(java.net.http.HttpResponse.class);
+    when(answer.statusCode()).thenReturn(409);
+    when(answer.body()).thenReturn(java.io.InputStream.nullInputStream());
+    when(answer.headers()).thenReturn(java.net.http.HttpHeaders.of(Map.of(),(k,v)->true));
+    when(client.send(any(),any())).thenReturn(answer);
+    org.springframework.test.util.ReflectionTestUtils.setField(real,"http",client);
+    var credential=Files.createTempFile("terms",".txt");
+    try {
+      Files.writeString(credential,"fixture");
+      return (RuntimeException)catchThrowable(()->real.post(tenant,RowSemantic.READ,"https://semantic.invalid/terms",
+          JSON.createObjectNode(),credential.toString(),"semantic",false));
+    } finally {
+      verify(client).send(any(),any());
+      Files.delete(credential);
+    }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"client","terms","catalog"})
+  void aPublicationBetweenTheTwoReadingsIsAWait(String where) throws Exception {
+    duplicateTimeoutTwoRevisionsAndLateCallback();
+    var channel=mock(RowControlGateway.class);
+    healthy(channel);
+    published(false);
+    // The client turns the conflict of some paths into an outage and lets that of the others through.
+    var conflict="client".equals(where)?conflict():new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
+    if("catalog".equals(where)) doThrow(conflict).when(semantic).catalog(tenant);
+    else doThrow(conflict).when(semantic).terms(eq(tenant),any());
+    for(int i=0;i<3;i++) {
+      execution(channel).resume();
+      phase("APPROVED");
+      assertThat(incident()).as(where).isEmpty();
+      dueNow();
+    }
+    assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).doesNotContain("contenuto non corrisponde");
+    published(false);
+    execution(channel).resume();
+    phase("PREFLIGHT");
+  }
+
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
   @Tag("beforePin") @Tag("columnAccess") @Tag("meanings")
