@@ -2615,6 +2615,95 @@ class RowCsvPersistenceTest {
     } finally { permissions.restore(); }
   }
 
+  @Test void aRevocationHoldsWhateverPolicyIsActiveWhenItArrives() throws Exception {
+    publishCsv();
+    String ref=executionDocument("facts").at("/scope/bundleRef").asText();
+    var permissions=new Permissions();
+    try {
+      permissions.activate(21,permissions.members);
+      var sender=new PrincipalContext("revoker",tenant,PrincipalContext.ActorType.SERVICE,"revoker","acr","issuer","audience",Set.of("revoke"));
+      var effective=permissions.now.minusSeconds(45);
+      record Named(String reader,String grant) {}
+      var readers=new ArrayList<Named>();
+      for(String reader:List.of("worker-i","worker-u"))
+        readers.add(new Named(reader,permissions.registry.csvRead(tenant,id,ref,reader).proof().grant()));
+      java.util.function.BiFunction<Named,Integer,it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation> event=
+          (named,revision)->new it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation(UUID.randomUUID(),
+              named.grant,tenant,id,named.reader,revision,effective);
+      java.util.function.Consumer<it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation> send=
+          value->permissions.registry.revokeMapping(sender,value,true);
+      // The permission has been renewed since: the revocation still names the one it was written for.
+      permissions.activate(22,permissions.compile(permissions.now.minusSeconds(30)));
+      var first=event.apply(readers.getFirst(),21);
+      send.accept(first);
+      // Then it disappears from the policy. The other reader is revoked too, and the same event can be repeated.
+      permissions.activate(23,List.of(permissions.unrelated));
+      send.accept(first);
+      send.accept(event.apply(readers.getLast(),21));
+      assertThat(db.sql("select principal from ouf_authorization.row_iam_revocation where source_id=:s order by principal")
+          .param("s",id).query(String.class).list()).containsExactly("worker-i","worker-u");
+      // What was never granted is still refused: a revision, a grant or a moment that does not exist.
+      assertThatThrownBy(()->send.accept(event.apply(readers.getFirst(),24))).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->send.accept(event.apply(readers.getFirst(),23))).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->send.accept(event.apply(new Named("worker-i",readers.getLast().grant),21))).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->send.accept(event.apply(readers.getFirst(),22))).isInstanceOf(SecurityException.class);
+      // The permission comes back, the revoked reader does not.
+      permissions.activate(24,permissions.members);
+      dueNow();
+      execution(channel).resume();
+      assertThat(incident()).isEqualTo("REVOKED");
+    } finally { permissions.restore(); }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={true,false})
+  void aRevocationHoldsWhenItsPolicyCannotBeRead(boolean active) throws Exception {
+    publishCsv();
+    String ref=executionDocument("facts").at("/scope/bundleRef").asText();
+    var permissions=new Permissions();
+    try {
+      permissions.activate(31,permissions.members);
+      String grant=permissions.registry.csvRead(tenant,id,ref,"worker-i").proof().grant();
+      if(!active) permissions.activate(32,permissions.compile(permissions.now.minusSeconds(30)));
+      permissions.damage(31);
+      if(!active) assertThat(permissions.registry.csvRead(tenant,id,ref,"worker-i").proof()).isNotNull();
+      var event=permissions.event(grant,"worker-i",31);
+      permissions.send(event);
+      permissions.send(event); // The same event can be repeated.
+      assertThat(permissions.revoked()).containsExactly("worker-i");
+      // Neither a readable policy nor a new permission lets the reader back in.
+      permissions.activate(33,permissions.members);
+      dueNow();
+      execution(channel).resume();
+      assertThat(incident()).isEqualTo("REVOKED");
+    } finally { permissions.restore(); }
+  }
+
+  @Test void aRevocationThatCannotBeVerifiedIsAWaitAndGoesThroughLater() throws Exception {
+    publishCsv();
+    var permissions=new Permissions();
+    try {
+      // A reader that has since been replaced: only the policy knows it.
+      var reader=permissions.members.stream().filter(g->g.capabilityId().equals("ouf.onboarding.configuration.read")
+          && "worker-i".equals(g.servicePrincipalId())).findFirst().orElseThrow();
+      permissions.activate(41,List.of(new Grant(reader.grantId(),reader.capabilityId(),tenant,null,"worker-before",null,
+          reader.validFrom(),reader.validUntil(),reader.constraints())));
+      permissions.activate(42,permissions.members);
+      var event=permissions.event(reader.grantId(),"worker-before",41);
+      var never=permissions.event(reader.grantId(),"worker-never",41);
+      String readable=permissions.damage(41);
+      for(var each:List.of(event,never)) assertThatThrownBy(()->permissions.send(each)).isInstanceOfSatisfying(DomainFailure.class,f->{
+        assertThat(f.status().value()).isEqualTo(503);
+        assertThat(f.properties()).containsEntry("retryable",true).containsKey("retryAfter");
+      });
+      assertThat(permissions.revoked()).isEmpty();
+      permissions.payload(41,readable);
+      assertThatThrownBy(()->permissions.send(never)).isInstanceOf(SecurityException.class);
+      permissions.send(event);
+      assertThat(permissions.revoked()).containsExactly("worker-before");
+    } finally { permissions.restore(); }
+  }
+
   /** The real registry, rule and local authority. Only the identity of the clients is fixed here. */
   private final class Permissions {
     final Map<String,Object> previous=db.sql("""
@@ -2624,6 +2713,7 @@ class RowCsvPersistenceTest {
     final String bundle="csv-resume-"+tenant;
     final AuthorizationPolicyRegistry registry;
     final List<Grant> members;
+    private final Object compiler;
     final Grant unrelated=new Grant("unrelated","other",tenant,"someone",null,null,now.minusSeconds(60),now.plusSeconds(600));
     private final List<it.comune.trieste.ouf.authorization.AuthorizationPolicy.CapabilityDescriptor> capabilities;
 
@@ -2651,12 +2741,16 @@ class RowCsvPersistenceTest {
       org.springframework.test.util.ReflectionTestUtils.setField(plain,"executionRule",rule);
       org.springframework.test.util.ReflectionTestUtils.setField(plain,"csvOwner",
           ownerType.newInstance(db,registries,rule,"issuer","audience","revoker","revoke"));
-      members=org.springframework.test.util.ReflectionTestUtils
-          .invokeMethod(rule,"compile",tenant,now.minusSeconds(60),now.plusSeconds(90000));
+      compiler=rule;
+      members=compile(now.minusSeconds(60));
       capabilities=java.util.stream.Stream.concat(members.stream().map(g->g.capabilityId()),java.util.stream.Stream.of("other"))
           .distinct().map(c->new it.comune.trieste.ouf.authorization.AuthorizationPolicy.CapabilityDescriptor(c,
               c.endsWith(".read")?"READ":"COMMAND",c.equals(RowCsvGrant.CONTENT)?"ouf.internal.object-storage.read":c,
               Set.of(PrincipalContext.ActorType.SERVICE))).toList();
+    }
+
+    List<Grant> compile(java.time.Instant from) {
+      return org.springframework.test.util.ReflectionTestUtils.invokeMethod(compiler,"compile",tenant,from,now.plusSeconds(90000));
     }
 
     void activate(int version,List<Grant> list) {
@@ -2669,6 +2763,36 @@ class RowCsvPersistenceTest {
       String ref=executionDocument("facts").at("/scope/bundleRef").asText();
       registry.revokeMapping(sender,new it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation(UUID.randomUUID(),
           registry.csvRead(tenant,id,ref,reader).proof().grant(),tenant,id,reader,version,java.time.Instant.now()),true);
+    }
+
+    it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation event(String grant,String reader,int version) {
+      return new it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation(UUID.randomUUID(),grant,tenant,id,reader,
+          version,now.minusSeconds(45));
+    }
+
+    void send(it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation event) {
+      registry.revokeMapping(new PrincipalContext("revoker",tenant,PrincipalContext.ActorType.SERVICE,"revoker","acr","issuer",
+          "audience",Set.of("revoke")),event,true);
+    }
+
+    List<String> revoked() {
+      return db.sql("select principal from ouf_authorization.row_iam_revocation where source_id=:s order by principal")
+          .param("s",id).query(String.class).list();
+    }
+
+    String damage(int version) {
+      String before=db.sql("select bundle_payload::text from ouf_authorization.policy_bundle where bundle_id=:b and version=:v")
+          .param("b",bundle).param("v",version).query(String.class).single();
+      payload(version,"{\"grants\":\"damaged\"}");
+      return before;
+    }
+
+    void payload(int version,String document) {
+      transactions.executeWithoutResult(status->{
+        db.sql("set local session_replication_role=replica").update(); // A stored policy cannot be changed otherwise.
+        db.sql("update ouf_authorization.policy_bundle set bundle_payload=cast(:d as jsonb) where bundle_id=:b and version=:v")
+            .param("d",document).param("b",bundle).param("v",version).update();
+      });
     }
 
     void restore() {
@@ -3342,13 +3466,133 @@ class RowCsvPersistenceTest {
     });
   }
 
+  /** Semantic publishes another set. It names again the terms of the approved table, the first one with a new revision or not. */
+  private void published(boolean changed) {
+    var catalog=release.catalog().<ObjectNode>deepCopy().put("publicationSetId",UUID.randomUUID().toString());
+    var next=new RowSemantic.Release(catalog,JSON.getNodeFactory().textNode("urn:fixture:next"));
+    var reply=vector.get("terms").<ObjectNode>deepCopy();
+    reply.setAll(Map.of("catalog",catalog,"generation",next.generation()));
+    reply.path("terms").forEach(term->((ObjectNode)term).put("publicationSetId",catalog.path("publicationSetId").asText()));
+    if(changed) ((ObjectNode)reply.at("/terms/0")).put("revisionId",UUID.randomUUID().toString());
+    doReturn(next).when(semantic).catalog(tenant);
+    doReturn(reply).when(semantic).terms(eq(tenant),any());
+  }
+
+  @Test void anUnrelatedPublicationDoesNotCloseAnApprovedTable() {
+    duplicateTimeoutTwoRevisionsAndLateCallback();
+    var channel=mock(RowControlGateway.class);
+    healthy(channel);
+    published(false);
+    execution(channel).resume();
+    phase("PREFLIGHT");
+    // The same after a restart, when the day of the first compilation has passed and Semantic does not answer at once.
+    db.sql("update ouf_onboarding.csv_execution set started_at=clock_timestamp()-interval '25 hours' where practice_id=:p")
+        .param("p",scope.practiceRef()).update();
+    doThrow(transientFailure()).when(semantic).terms(eq(tenant),any());
+    execution(channel).resume();
+    phase("APPROVED");
+    published(false);
+    dueNow();
+    execution(channel).resume();
+    phase("PREFLIGHT");
+    var candidate=parse(db.sql("select candidate from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query(String.class).single().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    assertThat(candidate.at("/evidence/model/catalog")).as("What the person approved").isEqualTo(release.catalog());
+  }
+
+  /** The conflict of the real client, which reads the 409 of Semantic on this path. */
+  private RuntimeException conflict() throws Exception {
+    var real=new RowSemantic(recovery,"https://semantic.invalid/catalog","https://semantic.invalid/assess","",tenant);
+    org.springframework.test.util.ReflectionTestUtils.setField(real,"termsUrl","https://semantic.invalid/terms");
+    var client=mock(java.net.http.HttpClient.class);
+    var answer=mock(java.net.http.HttpResponse.class);
+    when(answer.statusCode()).thenReturn(409);
+    when(answer.body()).thenReturn(java.io.InputStream.nullInputStream());
+    when(answer.headers()).thenReturn(java.net.http.HttpHeaders.of(Map.of(),(k,v)->true));
+    when(client.send(any(),any())).thenReturn(answer);
+    org.springframework.test.util.ReflectionTestUtils.setField(real,"http",client);
+    var credential=Files.createTempFile("terms",".txt");
+    try {
+      Files.writeString(credential,"fixture");
+      return (RuntimeException)catchThrowable(()->real.post(tenant,RowSemantic.READ,"https://semantic.invalid/terms",
+          JSON.createObjectNode(),credential.toString(),"semantic",false));
+    } finally {
+      verify(client).send(any(),any());
+      Files.delete(credential);
+    }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"client","terms","catalog"})
+  void aPublicationBetweenTheTwoReadingsIsAWait(String where) throws Exception {
+    duplicateTimeoutTwoRevisionsAndLateCallback();
+    var channel=mock(RowControlGateway.class);
+    healthy(channel);
+    published(false);
+    // The client turns the conflict of some paths into an outage and lets that of the others through.
+    var conflict="client".equals(where)?conflict():new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
+    if("catalog".equals(where)) doThrow(conflict).when(semantic).catalog(tenant);
+    else doThrow(conflict).when(semantic).terms(eq(tenant),any());
+    for(int i=0;i<3;i++) {
+      execution(channel).resume();
+      phase("APPROVED");
+      assertThat(incident()).as(where).isEmpty();
+      dueNow();
+    }
+    assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).doesNotContain("contenuto non corrisponde");
+    published(false);
+    execution(channel).resume();
+    phase("PREFLIGHT");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  @Tag("beforePin") @Tag("columnAccess") @Tag("meanings")
+  void anApprovedListCountsAsUnchangedOnlyWithItsRevision(boolean third) throws Exception {
+    jointReview(third);
+    var row=db.sql("""
+        select c.model,k.document,v.term_configuration from ouf_onboarding.csv_review v
+        join ouf_onboarding.csv_receipt c using(practice_id,revision) join ouf_onboarding.csv_revision r using(practice_id,revision)
+        join ouf_onboarding.csv_pin k on k.practice_id=r.practice_id and k.version=r.pin_version where r.practice_id=:p
+        """).param("p",scope.practiceRef()).query((r,i)->List.of(read(r.getString(1)),read(r.getString(2)),read(r.getString(3)))).single();
+    var rule=row.get(0).at("/plan/leaves/1/codelist/rule");
+    var catalog=release.catalog().<ObjectNode>deepCopy().put("publicationSetId",UUID.randomUUID().toString());
+    var next=new RowSemantic.Release(catalog,JSON.getNodeFactory().textNode("urn:fixture:next"));
+    for (String list:List.of("same","changed","removed")) {
+      var asked=new ArrayList<JsonNode>();
+      boolean unchanged=RowCsvTerms.unchanged(row.get(0),row.get(1),row.get(2),next,false,request->{
+        asked.add(request.get("terms"));
+        assertThat(request.get("generation")).isEqualTo(next.generation());
+        ObjectNode reply;
+        if (asked.size()==1) reply=(ObjectNode)semantic.terms(tenant,new RowCsvTerms(row.get(0),row.get(1)).request()).deepCopy();
+        else {
+          assertThat(request.get("terms")).isEqualTo(JSON.createArrayNode().add(rule.at("/target/schemeIri")));
+          if ("removed".equals(list)) return JSON.createObjectNode().put("code",RowSemantic.TERM_NOT_IN_RELEASE);
+          reply=JSON.createObjectNode();
+          var term=reply.putArray("terms").addObject().put("artifactType","VOCABULARY").put("semanticVersion","2");
+          term.set("semanticId",rule.at("/target/schemeIri"));
+          term.put("revisionId","same".equals(list)?rule.get("revisionId").asText():UUID.randomUUID().toString());
+        }
+        reply.setAll(Map.of("catalog",catalog,"generation",next.generation()));
+        reply.path("terms").forEach(term->((ObjectNode)term).set("publicationSetId",catalog.get("publicationSetId")));
+        return reply;
+      });
+      assertThat(asked).hasSize(2);
+      assertThat(unchanged).as(list).isEqualTo("same".equals(list));
+    }
+  }
+
+  private static ObjectNode read(String document) {
+    return parse(document.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+  }
+
   @Test void changedVocabularyIsToldToThePerson() {
     duplicateTimeoutTwoRevisionsAndLateCallback();
     var channel=mock(RowControlGateway.class);
     healthy(channel);
     execution(channel).resume();
     phase("PREFLIGHT");
-    doReturn(new RowSemantic.Release(vector.at("/pin/catalog"),JSON.getNodeFactory().textNode("next"))).when(semantic).catalog(tenant);
+    published(true);
     db.sql("update ouf_onboarding.csv_execution set started_at=clock_timestamp()-interval '25 hours' where practice_id=:p")
         .param("p",scope.practiceRef()).update();
     execution(channel).resume();
@@ -3836,6 +4080,55 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->owner.file(ingestion,"object://staging/"+asset)).isInstanceOf(SecurityException.class);
   }
 
+  // The administrator renews a certificate or the deadline of the routes. 0: the routes of the fixture.
+  private void renewRoutes(RowControlGateway channel,int number) {
+    if(number>0) doReturn(new RowControlGateway.PreflightRoute(new RowPeriodicGrant.Profile("test-onboarding",hash(source),
+        RowCsvGrant.CONTENT,java.time.Instant.now().plusSeconds(7200)),routesHash(number))).when(channel).csvProfile(tenant,id);
+  }
+
+  // Another instance, as after the restart that loads them.
+  private void followRoutes(RowControlGateway channel,int number) {
+    renewRoutes(channel,number);
+    execution(channel).resume();
+    assertThat(db.sql("select routes_binding from ouf_onboarding.csv_execution where practice_id=:p and incident is null")
+        .param("p",scope.practiceRef()).query(String.class).single()).isEqualTo(channel.csvProfile(tenant,id).binding());
+  }
+
+  private static String routesHash(int number) { return hash(JSON.createObjectNode().put("routes",number)); }
+
+  @Test void aShorterDeadlineOrAnotherGatewayCertificateIsAWaitForAPublishedTable() {
+    publishCsv();
+    var fixture=channel.csvProfile(tenant,id);
+    java.util.function.Supplier<String> followed=()->db.sql(
+        "select routes_binding from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query(String.class).single();
+    var before=followed.get();
+    var expiry=java.time.Instant.parse(executionDocument("facts").required("expiresAt").asText());
+    // The proofs already given would outlive the new deadline.
+    doReturn(new RowControlGateway.PreflightRoute(new RowPeriodicGrant.Profile("test-onboarding",hash(source),
+        RowCsvGrant.CONTENT,expiry.minusSeconds(60)),routesHash(1))).when(channel).csvProfile(tenant,id);
+    execution(channel).resume();
+    phase("PUBLISHED");
+    assertThat(followed.get()).isEqualTo(before);
+    // They end. The gateway certificate has changed too, and Ingestion still holds the previous one.
+    db.sql("update ouf_onboarding.csv_execution set facts=:f,next_at=clock_timestamp() where practice_id=:p")
+        .param("f",canonical(executionDocument("facts").put("expiresAt",java.time.Instant.now().minusSeconds(30)
+            .truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()))).param("p",scope.practiceRef()).update();
+    doReturn(new RowControlGateway.PreflightRoute(new RowPeriodicGrant.Profile("test-onboarding",hash(pin),
+        RowCsvGrant.CONTENT,expiry.plusSeconds(3600)),routesHash(2))).when(channel).csvProfile(tenant,id);
+    execution(channel).resume();
+    phase("PUBLISHED");
+    assertThat(followed.get()).isEqualTo(routesHash(2));
+    assertThat(db.sql("select reissue is null and waiting_reason is not null from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query(Boolean.class).single()).isTrue();
+    // The identity is the expected one again: the proofs are asked once more, by another instance.
+    doReturn(new RowControlGateway.PreflightRoute(fixture.profile(),routesHash(3))).when(channel).csvProfile(tenant,id);
+    execution(channel).resume();
+    phase("PUBLISHED");
+    assertThat(db.sql("select reissue from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query(String.class).single()).isEqualTo("PREFLIGHT");
+  }
+
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings={"CONTENT_CHANGED","CONSENT_EXPIRED","REVOKED","VETO_CONFIRMED"})
   void noTechnicalRenewalAfterDefinitiveStop(String reason) {
@@ -4058,7 +4351,7 @@ class RowCsvPersistenceTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"COMPLETE","BLOCKED","EARLY","LATE","REPLACED","OUTAGE","REJECT","STOPPED"})
+  @org.junit.jupiter.params.provider.ValueSource(strings={"COMPLETE","BLOCKED","EARLY","LATE","REPLACED","OUTAGE","REJECT","STOPPED","ROUTES"})
   void grantReceiptAndPromotionSurviveRestart(String order) throws Exception {
     deliverInstall(false);
     var x=db.sql("select * from ouf_onboarding.csv_execution where practice_id=:p").param("p",scope.practiceRef()).query().singleRow();
@@ -4093,8 +4386,11 @@ class RowCsvPersistenceTest {
     worker.resume();
     advanceRetry("INSTALLING");
     unavailable.set(false);
+    var rotated="ROUTES".equals(order);
+    if(rotated) renewRoutes(channel,1);
     execution(channel).resume();
     phase("INSTALLED");
+    if(rotated) followRoutes(channel,2);
     var client=ingestion("ouf.onboarding.lot-grant.request");
     // A16-A18: both workers have read the unissued grant. Lose the response after commit.
     racing.set(true);
@@ -4118,11 +4414,17 @@ class RowCsvPersistenceTest {
     java.util.function.Function<String,ObjectNode> resolve=op->transactions.execute(status->
         owner.run(udp,JSON.createObjectNode().put("sourceId",id).put("ingestionRunId",lot.get("ingestionRunId").asText())
             .put("operation",op)));
+    if(rotated) {
+      renewRoutes(channel,3);
+      assertThatThrownBy(()->resolve.apply("RAW")).isInstanceOf(SecurityException.class);
+      followRoutes(channel,3);
+    }
     assertThat(resolve.apply("RAW").get("grantHash").asText()).isEqualTo(hash(pair.get("grant")));
     // A reader without permission at this instant stops every step, although its decisions are still recorded.
     doThrow(new SecurityException()).when(grants).csvRead(eq(tenant),eq(id),anyString(),eq("worker-u"));
     assertThatThrownBy(()->resolve.apply("RAW")).isInstanceOf(SecurityException.class);
     healthy(channel);
+    if(rotated) followRoutes(channel,0);
     assertThat(owner.file(ingestion(RowCsvGrant.CONTENT),"object://staging/"+asset)).isEqualTo(pin.get("fileHash").asText());
     var digest=hash(lot.get("scope")).substring(7);
     var decision=ingestion("ouf.onboarding.ingestion-decision.read");
@@ -4382,6 +4684,7 @@ class RowCsvPersistenceTest {
             .param("r",bundleRef).query(Integer.class).single()).isOne();
       }
       promote.run();
+      if(rotated) renewRoutes(channel,4);
       // UDP has promoted. A day later the result must still be read, without any new permission to write.
       if("LATE".equals(order)) {
         var expired=executionDocument("facts").put("expiresAt",
@@ -4877,40 +5180,93 @@ class RowCsvPersistenceTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
-  void readerPressureFollowsTheEndpointAcrossRestart(boolean catalog) {
+  void aLimitWithAnHourIsKeptAcrossRestartsAndNeedsNoPerson(boolean catalog) {
     markReaderPractice();
     var work=recovery.enqueue(tenant,scope.practiceRef(),1);
     var id=work.lease().id();
     if (!catalog) recovery.beforeDispatch(work.lease());
-    recovery.settle(work,java.time.Duration.ZERO,"SOURCE_RATE_LIMITED",false);
+    recovery.settle(work,java.time.Duration.ofHours(48),"SOURCE_RATE_LIMITED",false);
     var restarted=new SourceApiRecovery(db,transactions,grants);
     org.springframework.test.util.ReflectionTestUtils.setField(restarted,"typedEnabled",true);
     var actor=new PrincipalContext("operator",tenant,PrincipalContext.ActorType.HUMAN,null,
         "acr","issuer","audience",Set.of("ouf.onboarding.quarantine.release"));
     var decision=new SourceApiRecovery.Budget(1,UUID.randomUUID(),"Capacity checked",2,600);
-    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null where incident_id=:i";
-    db.sql(due).param("i",id).update();
     assertThatThrownBy(()->restarted.renew(actor,id,decision)).isInstanceOfSatisfying(DomainFailure.class,
-        e->assertThat(e.code()).isEqualTo("ONB_API_BUDGET_CHANGED"));
-    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,route)->{
-      assertThat(route).isEqualTo(catalog);
-      assertThat(cause).isEqualTo("SOURCE_RATE_LIMITED");
-      throw new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",java.time.Duration.ofHours(48));
-    });
-    assertThat(db.sql("select paused and last_code='SOURCE_RATE_LIMITED' and retry_at>clock_timestamp()+interval '47 hours' "+
+        e->assertThat(e.code()).isEqualTo("ONB_API_AUTHORIZATION_DENIED"));
+    assertThat(db.sql("select last_code='SOURCE_RATE_LIMITED' and retry_at>clock_timestamp()+interval '47 hours' "+
         "from ouf_onboarding.api_fetch_recovery where incident_id=:i").param("i",id).query(Boolean.class).single()).isTrue();
-    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,route)->{throw new AssertionError("early");});
     assertThat(restarted.nextAssessment(tenant)).isNull();
-    db.sql(due).param("i",id).update();
-    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,route)->
-        route==catalog && "SOURCE_RATE_LIMITED".equals(cause)?1:0);
+    db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where incident_id=:i").param("i",id).update();
     var next=restarted.nextAssessment(tenant);
     assertThat(next.lease().generation()).isEqualTo(2);
     assertThat(next.lease().id()).isEqualTo(id);
     restarted.received(tenant,scope.practiceRef(),1);
   }
 
-  @Test void interruptedReaderResumesAfterAnExpiredLeaseAndPositiveProbe() {
+  @Tag("beforePin")
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void aTypedVerificationOutlastsPassingFaultsAndRestarts(boolean catalog) throws Exception {
+    var opened=typedPractice();
+    var before=org.springframework.test.util.ReflectionTestUtils.getField(csv,"recovery");
+    var restarted=new SourceApiRecovery(db,transactions,grants);
+    org.springframework.test.util.ReflectionTestUtils.setField(restarted,"typedEnabled",true);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"recovery",restarted);
+    var faults=new ArrayDeque<RuntimeException>(List.of(new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",null),
+        new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null),new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null),
+        new SecurityException(),SourceApiService.failure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_SEMANTIC_UNAVAILABLE",false)));
+    try {
+      String row=" from ouf_onboarding.api_fetch_recovery where tenant_id=:t and binding_ref='csv-reader-assessment-v1'";
+      String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where tenant_id=:t";
+      if (catalog) doThrow(faults.peek()).when(semantic).readerCatalog(tenant,true);
+      else doThrow(faults.peek()).when(semantic).assessCsv(eq(tenant),any(),any());
+      assertThat(csv.propose(()->user,scope,1,proposal(0).put("expectedRevision",17))).containsEntry("state","VERIFYING");
+      for (faults.remove();!faults.isEmpty();faults.remove()) {
+        if (catalog) doThrow(faults.peek()).when(semantic).readerCatalog(tenant,true);
+        else doThrow(faults.peek()).when(semantic).assessCsv(eq(tenant),any(),any());
+        db.sql(due).param("t",tenant).update();
+        csv.resumeOne(tenant);
+        assertThat(db.sql("select not paused and fence is null and retry_at>clock_timestamp()"+row).param("t",tenant)
+            .query(Boolean.class).single()).as(faults.peek().toString()).isTrue();
+        assertThat(csv.read(user,opened,scope.practiceRef())).containsEntry("state","VERIFYING");
+      }
+      // The previous version stopped here. The row it left must resume without a person.
+      db.sql("update ouf_onboarding.api_fetch_recovery set paused=true,last_code='SOURCE_RESPONSE_INVALID' where tenant_id=:t")
+          .param("t",tenant).update();
+      doReturn(release).when(semantic).readerCatalog(tenant,true);
+      doReturn(null).when(semantic).assessCsv(eq(tenant),any(),any());
+      int sent=(int)calls(semantic,"assessCsv");
+      csv.resumeOne(tenant);
+      assertThat(calls(semantic,"assessCsv")).as("Retry before its time").isEqualTo(sent);
+      db.sql(due).param("t",tenant).update();
+      csv.resumeOne(tenant);
+      assertThat(calls(semantic,"assessCsv")).isEqualTo(sent+1);
+    } finally {
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"recovery",before);
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",false);
+    }
+  }
+
+  /** A practice opened with typed columns. Returns its source. */
+  private String typedPractice() throws Exception {
+    var analysis=UUID.randomUUID();
+    open.put("readerProofsContract",RowCsvReaderProofs.V3).put("analysisId",analysis.toString()).put("expectedRevision",17)
+        .put("batchId",vector.at("/rounds/0/proposal/batchId").asText());
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",true);
+    doReturn(release).when(semantic).readerCatalog(eq(tenant),anyBoolean());
+    var opened=csv.open(user,open,"typed");
+    scope=new RowModelArchive.Scope((UUID)opened.get("onboardingVersionId"),analysis);
+    source=csv.source(mcp(),()->user,profile,1).get("source").deepCopy();
+    pin=csv.pin(mcp(),()->user,profile,1,JSON.createObjectNode().put("practiceRef",scope.practiceRef().toString())
+        .put("batchId",open.get("batchId").asText()).put("analysisId",analysis.toString()).put("expectedRevision",17));
+    var evidence=(com.fasterxml.jackson.databind.node.ArrayNode)vector.at("/rounds/0/proposal/basis/evidence");
+    ((ObjectNode)evidence.get(0)).set("detail",pin.get("fileHash"));
+    evidence.addObject().put("id","csv-typed-v1").put("kind","DECLARED").put("ref",RowCsvReaderProofs.V3)
+        .set("detail",pin.at("/typedColumns/proofHash"));
+    return (String)opened.get("sourceId");
+  }
+
+  @Test void interruptedReaderResumesAfterAnExpiredLease() {
     markReaderPractice();
     var first=recovery.enqueue(tenant,scope.practiceRef(),1);
     var id=first.lease().id();
@@ -4921,33 +5277,6 @@ class RowCsvPersistenceTest {
         """+match).param("i",id).update();
     var restarted=new SourceApiRecovery(db,transactions,grants);
     org.springframework.test.util.ReflectionTestUtils.setField(restarted,"typedEnabled",true);
-    assertThat(restarted.nextAssessment(tenant)).isNull();
-    assertThat(db.sql("select paused and last_code='SOURCE_OUTCOME_UNKNOWN' and retry_at<=clock_timestamp() from ouf_onboarding.api_fetch_recovery"+match)
-        .param("i",id).query(Boolean.class).single()).isTrue();
-    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null"+match;
-    db.sql(due).param("i",id).update();
-    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->{
-      assertThat(cause).isEqualTo("SOURCE_OUTCOME_UNKNOWN");
-      assertThat(catalog).isTrue();
-      assertThat(db.sql("select retry_at>clock_timestamp()+interval '59 minutes' from ouf_onboarding.api_fetch_recovery"+match)
-          .param("i",id).query(Boolean.class).single()).isTrue();
-      recovery.probe(tenant,SourceApiRecovery.TYPED,(other,code,route)->{ throw new AssertionError("second probe"); });
-      return 0;
-    });
-    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->1);
-    assertThat(restarted.nextAssessment(tenant)).isNull();
-    db.sql(due).param("i",id).update();
-    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->{
-      db.sql("update ouf_onboarding.api_fetch_recovery set last_code='CATALOG_UNAVAILABLE'"+match)
-          .param("i",id).update();
-      return 1;
-    });
-    assertThat(restarted.nextAssessment(tenant)).isNull();
-    db.sql(due).param("i",id).update();
-    restarted.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->{
-      assertThat(cause).isEqualTo("CATALOG_UNAVAILABLE");
-      return 1;
-    });
     var next=restarted.nextAssessment(tenant);
     assertThat(next.lease().id()).isEqualTo(id);
     assertThat(next.lease().generation()).isEqualTo(2);
@@ -4958,67 +5287,6 @@ class RowCsvPersistenceTest {
     restarted.settle(first,false);
     restarted.beforeDispatch(next.lease());
     restarted.received(tenant,scope.practiceRef(),1);
-  }
-
-  @Test @Tag("beforePin") void typedBudgetRequiresPositiveProbeOfTheSameDependency() {
-    var binding=SourceApiRecovery.CATALOG;
-    assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->{
-      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(26));
-    })).isInstanceOf(DomainFailure.class);
-    String match=" where tenant_id=:t and binding_ref='csv-reader-catalog-v1'";
-    String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null"+match;
-    String state="select paused from ouf_onboarding.api_fetch_recovery"+match;
-    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isTrue();
-    db.sql(due).param("t",tenant).update();
-    recovery.probe(tenant,binding,(key,cause,catalog)->0);
-    recovery.probe(tenant,binding,(key,cause,catalog)->1);
-    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isTrue();
-    db.sql(due).param("t",tenant).update();
-    recovery.probe(tenant,SourceApiRecovery.TYPED,(key,cause,catalog)->1);
-    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isTrue();
-    recovery.probe(tenant,binding,(key,cause,catalog)->1);
-    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isFalse();
-    var incident=db.sql("select incident_id from ouf_onboarding.api_fetch_recovery"+match)
-        .param("t",tenant).query(UUID.class).single();
-    var operator=new PrincipalContext("operator",tenant,PrincipalContext.ActorType.HUMAN,null,
-        "acr","issuer","audience",Set.of("ouf.onboarding.quarantine.release"));
-    var decision=new SourceApiRecovery.Budget(1,UUID.randomUUID(),"Catalog checked",2,600);
-    org.springframework.test.util.ReflectionTestUtils.setField(recovery,"typedEnabled",true);
-    try {
-      assertThat(recovery.renew(operator,incident,decision)).containsEntry("generation",2L);
-      assertThat(recovery.renew(operator,incident,decision)).containsEntry("generation",2L);
-      assertThatThrownBy(()->recovery.renew(operator,incident,new SourceApiRecovery.Budget(
-          1,UUID.randomUUID(),"Other decision",2,600))).isInstanceOf(DomainFailure.class);
-    } finally { org.springframework.test.util.ReflectionTestUtils.setField(recovery,"typedEnabled",false); }
-    assertThat(db.sql(state).param("t",tenant).query(Boolean.class).single()).isFalse();
-    assertThat(recovery.fetch(tenant,binding,"read",()->"ok")).isEqualTo("ok");
-    assertThat(db.sql("select sum(attempts) from ouf_onboarding.api_fetch_session join ouf_onboarding.api_fetch_incident using(incident_id)"+match)
-        .param("t",tenant).query(Long.class).single()).isEqualTo(2);
-  }
-
-  @Test @Tag("beforePin") void lateCatalogProbeCannotReplaceANewerWindow() {
-    var binding=SourceApiRecovery.CATALOG;
-    var restarted=new SourceApiRecovery(db,transactions,grants);
-    assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->{
-      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(26));
-    })).isInstanceOf(DomainFailure.class);
-    String match=" where tenant_id=:t and binding_ref='csv-reader-catalog-v1'";
-    String advance="update ouf_onboarding.api_fetch_recovery set retry_at=retry_at-interval '48 hours',next_probe_at=next_probe_at-interval '48 hours'"+match;
-    db.sql(advance).param("t",tenant).update();
-    recovery.probe(tenant,binding,(key,cause,catalog)->{
-      db.sql(advance).param("t",tenant).update();
-      restarted.probe(tenant,binding,(resource,code,route)->7);
-      return 8;
-    });
-    assertThat(db.sql("select generation=2 and ready_epoch=7 and maximum_attempts=1 and not paused "+
-        "from ouf_onboarding.api_fetch_recovery"+match).param("t",tenant).query(Boolean.class).single()).isTrue();
-    assertThatThrownBy(()->restarted.fetch(tenant,binding,"read",()->{
-      throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
-    })).isInstanceOf(SourceApiFetchPort.Failure.class);
-    db.sql(advance).param("t",tenant).update();
-    recovery.probe(tenant,binding,(key,cause,catalog)->{ throw new AssertionError("denied"); });
-    assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->"unexpected"))
-        .isInstanceOf(SourceApiFetchPort.Failure.class);
   }
 
   @Test @Tag("beforePin") void notificationDuringFirstPin() throws Exception {
@@ -5081,6 +5349,40 @@ class RowCsvPersistenceTest {
     csv.invalidate(notifier,published);
     assertThatThrownBy(()->csv.card(user,challenge,scope.practiceRef())).isInstanceOfSatisfying(DomainFailure.class,
         failure->assertThat(failure.code()).isEqualTo("THS_REVIEW_STALE_CARD"));
+  }
+
+  // A draft whose rules no longer exist, before the others in the order of the notice.
+  private void unreadablePractice() {
+    var practice=new UUID(new Random().nextInt(Integer.MAX_VALUE),UUID.randomUUID().getLeastSignificantBits());
+    var file=UUID.randomUUID();
+    var table=UUID.randomUUID();
+    String old=UUID.randomUUID().toString();
+    copy("managed_file_asset","asset_id",asset,Map.of("asset_id",file,"staging_ref","object://staging/"+file));
+    copy("file_profile","profile_id",profile,Map.of("profile_id",table,"asset_id",file));
+    db.sql("""
+        insert into ouf_onboarding.source select (jsonb_populate_record(t,jsonb_build_object('source_id',cast(:n as text),'name',cast(:n as text)))).*
+        from ouf_onboarding.source t where source_id=:s
+        """).param("n",old).param("s",id).update();
+    copy("onboarding_version","onboarding_version_id",scope.practiceRef(),Map.of("onboarding_version_id",practice,"source_id",old));
+    copy("csv_practice","practice_id",scope.practiceRef(),Map.of("practice_id",practice,"source_id",old,"asset_id",file,
+        "profile_id",table,"command_key",UUID.randomUUID(),"policy_hash",hash(JSON.createObjectNode().put("rules","before"))));
+  }
+
+  @Test void anUnreadablePracticeDoesNotStopTheNoticeToTheOthers() {
+    var review=openReviewForTermChecks();
+    var challenge=(UUID)review.get("challengeId");
+    unreadablePractice();
+    var newer=release.catalog().<ObjectNode>deepCopy().put("publicationSetId",UUID.randomUUID().toString());
+    var published=new RowSemantic.Release(newer,JSON.getNodeFactory().textNode("new-generation"));
+    var terms=vector.get("terms").<ObjectNode>deepCopy();
+    terms.setAll(Map.of("catalog",newer,"generation",published.generation()));
+    terms.path("terms").forEach(term->((ObjectNode)term).put("publicationSetId",newer.path("publicationSetId").asText()));
+    ((ObjectNode)terms.at("/terms/0")).put("revisionId",UUID.randomUUID().toString());
+    doReturn(terms).when(semantic).terms(eq(tenant),any());
+    doReturn(published).when(semantic).catalog(tenant);
+    csv.invalidate(worker(RowModelService.INVALIDATE),published);
+    assertThat(db.sql("select status from ouf_onboarding.approval_challenge where challenge_id=:c").param("c",challenge)
+        .query(String.class).single()).isEqualTo("INVALIDATED");
   }
 
   @Test void aTermChangedDuringRehearsalPreventsConfirmationBeforeAnyNotification() {
@@ -5395,7 +5697,6 @@ class RowCsvPersistenceTest {
     assertThat(next.lease().id()).isEqualTo(old.lease().id());
     assertThat(next.lease().fence()).isNotEqualTo(old.lease().fence());
     assertThatThrownBy(()->recovery.requireCurrent(old.lease())).isInstanceOf(DomainFailure.class);
-    recovery.blockRead(old.lease());
     recovery.settle(old,true);
     recovery.beforeDispatch(next.lease());
     assertThat(db.sql("select count(*) from ouf_onboarding.csv_reconcile where practice_id=:p")

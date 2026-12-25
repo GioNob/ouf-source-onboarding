@@ -447,11 +447,7 @@ final class CodelistCsvV2 {
     var checkpoint=semantic.checkpoint(key,p,false,pin.get("observedDate").asText());
     require(checkpoint.offset()<=evidence.get("observations").size(),"CODELIST_PAGE");
     checkpoint.advance(evidence,digest,checkpoint.offset(),"VERIFYING");
-    request.set("evidence",evidence);
-    if (canonical(request).getBytes(StandardCharsets.UTF_8).length>MAX_BYTES)
-      CodelistEvidence.transfer(tenant,request,evidence,digest,checkpoint,semantic,authority);
-    authority.run();
-    var reply=semantic.codelistCsv(tenant,request,authority);
+    var reply=CodelistEvidence.exchange(tenant,request,evidence,digest,checkpoint,semantic,authority);
     authority.run();
     try { response(p,evidence,reply); }
     catch (CodelistPractice.Abstention refusal) {

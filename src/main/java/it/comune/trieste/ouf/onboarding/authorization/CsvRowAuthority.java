@@ -2,10 +2,12 @@ package it.comune.trieste.ouf.onboarding.authorization;
 
 import it.comune.trieste.ouf.authorization.*;
 import it.comune.trieste.ouf.authorization.AuthorizationPolicy.*;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.time.Instant;
 import java.util.*;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
@@ -13,6 +15,7 @@ import org.springframework.stereotype.Component;
 @Component
 @org.springframework.context.annotation.Fallback
 final class CsvRowAuthority implements RowAuthority {
+  private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(CsvRowAuthority.class);
   private final JdbcClient db;
   private final ObjectProvider<AuthorizationPolicyRegistry> registry;
   private final CsvExecutionRule rule;
@@ -81,14 +84,48 @@ final class CsvRowAuthority implements RowAuthority {
   @Override public boolean revoked(PrincipalContext sender,Revocation event) {
     if(!revoker.equals(sender.servicePrincipalId()) || !sender.scopes().equals(Set.of(revokeScope))
         || !sender.tenantId().equals(event.tenant()) || revoker.equals(event.principal())) return false;
-    var policy=active(event.tenant());
-    var grant=member(policy,event.principal());
-    return grant.grantId().equals(event.grant()) && policy.version()==event.revision()
-        && !event.effectiveAt().isBefore(grant.validFrom()) && event.effectiveAt().isBefore(grant.validUntil())
-        && db.sql("""
+    if(!db.sql("""
           select exists(select from ouf_onboarding.csv_practice p join ouf_onboarding.csv_execution x using(practice_id)
             where p.tenant_id=:t and p.source_id=:s)
-          """).param("t",event.tenant()).param("s",event.sourceId()).query(Boolean.class).single();
+          """).param("t",event.tenant()).param("s",event.sourceId()).query(Boolean.class).single()) return false;
+    // The grant is the one of the revision named by the event. Policies are immutable, so a policy activated in the
+    // meantime, even without this grant, can neither refuse the revocation nor its repetition.
+    boolean named=false;
+    var unreadable=new ArrayList<String>();
+    for(String bundle:db.sql("select bundle_id from ouf_authorization.policy_bundle where version=:v order by bundle_id")
+        .param("v",event.revision()).query(String.class).list()) {
+      List<Grant> grants;
+      try { grants=rule.view(event.tenant(),registry.getObject().load(bundle,event.revision())); }
+      catch(IllegalStateException damaged) {
+        unreadable.add(bundle);
+        continue;
+      }
+      for(var g:grants) if(names(g,event)) {
+        if(!event.effectiveAt().isBefore(g.validFrom()) && event.effectiveAt().isBefore(g.validUntil())) return true;
+        named=true;
+      }
+    }
+    if(named || unreadable.isEmpty()) return false;
+    // A policy that cannot be read is not a reason to leave a reader in. The rule alone says which permission a reader
+    // of today has: its revocation only takes access away, and needs nothing else from the policy.
+    boolean reader=current(event);
+    LOG.warn("CSV_REVOCATION_POLICY_UNREADABLE version={} bundles={} outcome={} action=RESTORE_POLICY_BUNDLE",
+        event.revision(),unreadable,reader?"REVOKED":"WAITING");
+    if(reader) return true;
+    // Not a reader of today: nobody reads with it. The sender repeats the event until the policy can be read.
+    throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"CSV_REVOCATION_UNVERIFIED","La revoca non è ancora verificabile",
+        Map.of("retryable",true,"retryAfter",60));
+  }
+
+  private static boolean names(Grant g,Revocation event) {
+    return g.grantId().equals(event.grant()) && CsvExecutionRule.READ.equals(g.capabilityId())
+        && event.principal().equals(g.servicePrincipalId());
+  }
+
+  private boolean current(Revocation event) {
+    try {
+      return rule.compile(event.tenant(),event.effectiveAt(),event.effectiveAt().plusSeconds(1)).stream().anyMatch(g->names(g,event));
+    } catch(SecurityException off) { return false; }
   }
 
   @Override public boolean recovery(PrincipalContext actor,String source,UUID event,String recipient,

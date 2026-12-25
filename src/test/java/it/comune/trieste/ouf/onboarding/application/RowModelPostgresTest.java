@@ -270,8 +270,16 @@ class RowModelPostgresTest {
           """).param("id",id).param("low",base-3).param("high",Math.min(900,base+base/5)).update()).isOne();
       work=thirdWorker().nextAssessment(tenant);
     }
-    worker.blockRead(work.lease());
-    db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),deadline=clock_timestamp() where incident_id=:id")
+    // Closed by the previous version, which took an unusable answer as final.
+    db.sql("""
+        insert into ouf_onboarding.api_fetch_incident(incident_id,tenant_id,binding_ref,resource_key)
+        select incident_id,tenant_id,binding_ref,resource_key from ouf_onboarding.api_fetch_recovery where incident_id=:id
+        on conflict(incident_id) do nothing
+        """).param("id",id).update();
+    db.sql("""
+        update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),deadline=clock_timestamp(),
+          last_code='SOURCE_RESPONSE_INVALID',fence=null,paused=true where incident_id=:id
+        """)
         .param("id",id).update();
     var resumed=thirdWorker().nextAssessment(tenant);
     assertThat(resumed.lease().id()).isEqualTo(id);
@@ -284,14 +292,19 @@ class RowModelPostgresTest {
         """).param("id",id).query(Boolean.class).single()).isTrue();
   }
 
-  @Test void sharedThirdReadOutlastsPassingFaultsAndABlockedRowReopens() {
-    String t=UUID.randomUUID().toString(), binding="codelist-v3:"+t;
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"codelist-v3:shared",SourceApiRecovery.CATALOG})
+  void sharedReadOutlastsPassingFaultsAndABlockedRowReopens(String binding) {
+    String t=UUID.randomUUID().toString();
     String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where tenant_id=:t";
     var empty=java.net.http.HttpHeaders.of(Map.of(),(k,v)->true);
     var unreadable=java.net.http.HttpHeaders.of(Map.of("Retry-After",List.of("soon")),(k,v)->true);
     var faults=new ArrayList<Runnable>();
     for (int status:List.of(401,403,404,500,599)) faults.add(()->RowSemantic.thirdStatus(status,empty));
     faults.add(()->RowSemantic.thirdStatus(503,unreadable));
+    // The older transport of the reader catalog names an unexpected status or an unreadable hint in this way.
+    faults.add(()->{ throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); });
+    faults.add(()->{ throw new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",null); });
     faults.add(()->{ throw new SecurityException(); });
     faults.add(()->{ throw new IllegalArgumentException("ROW_RELEASE"); });
     faults.add(()->{ throw SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"ROW_SEMANTIC_UNAVAILABLE",false); });
@@ -478,13 +491,13 @@ class RowModelPostgresTest {
     assertThatThrownBy(()->recovery.fetch(t,binding,"verify",()->{
       throw new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",java.time.Duration.ofDays(2));
     })).isInstanceOf(DomainFailure.class);
-    recovery.probe(t,binding,(key,cause,catalog)->fail("early probe"));
+    recovery.probe(t,binding,(key,cause)->fail("early probe"));
     for (long epoch=1;epoch<=2;epoch++) {
       db.sql("""
           update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null where tenant_id=:t
           """).param("t",t).update();
       long ready=epoch;
-      recovery.probe(t,binding,(key,cause,catalog)->ready);
+      recovery.probe(t,binding,(key,cause)->ready);
       assertThat(db.sql("""
           select count(*) from ouf_onboarding.api_fetch_incident where tenant_id=:t and resolved_at is null
           """).param("t",t).query(Integer.class).single()).isOne();
@@ -504,6 +517,138 @@ class RowModelPostgresTest {
         """).param("t",t).query(Integer.class).single()).isOne();
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"codelist-v1:","codelist-v2:"})
+  void aRefusedOrUnusableCodelistAnswerNeverClosesTheSource(String profile) {
+    String t=UUID.randomUUID().toString(), binding=profile+t;
+    // The owner refuses one proposal. The next one, already corrected, is read at once.
+    assertThatThrownBy(()->recovery.fetch(t,binding,"verify",()->{
+      throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
+    })).isInstanceOfSatisfying(SourceApiFetchPort.Failure.class,f->assertThat(f.code()).isEqualTo("SOURCE_REQUEST_REJECTED"));
+    assertThat(recovery.fetch(t,binding,"verify",()->"corrected")).isEqualTo("corrected");
+    for (RuntimeException fault:List.of(new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null),
+        new SecurityException("no token"),new IllegalStateException("unreadable"))) {
+      assertThatThrownBy(()->recovery.fetch(t,binding,"verify",()->{ throw fault; }))
+          .isInstanceOfSatisfying(DomainFailure.class,f->assertThat(f.properties()).containsEntry("retryable",true));
+      // Another instance, as after a restart: it waits for the hour written here, then reads again.
+      var restarted=new SourceApiRecovery(db,transactions,grants);
+      assertThatThrownBy(()->restarted.fetch(t,binding,"verify",()->"early")).isInstanceOf(DomainFailure.class);
+      assertThat(db.sql("""
+          update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp()
+          where tenant_id=:t and not paused and last_code='SOURCE_UNAVAILABLE' and retry_at>clock_timestamp()
+          """).param("t",t).update()).isOne();
+      assertThat(restarted.fetch(t,binding,"verify",()->"ok")).isEqualTo("ok");
+    }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"READY","DOWN"})
+  void aLateProbeCannotReplaceANewerWindow(String answer) {
+    String t=UUID.randomUUID().toString(), binding="codelist-v1:"+t;
+    var restarted=new SourceApiRecovery(db,transactions,grants);
+    assertThatThrownBy(()->recovery.fetch(t,binding,"read",()->{
+      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(26));
+    })).isInstanceOf(DomainFailure.class);
+    Runnable twoDays=()->assertThat(db.sql("""
+        update ouf_onboarding.api_fetch_recovery set retry_at=retry_at-interval '48 hours',
+          next_probe_at=next_probe_at-interval '48 hours' where tenant_id=:t and paused
+        """).param("t",t).update()).isOne();
+    twoDays.run();
+    recovery.probe(t,binding,(key,cause)->{
+      // This probe is slow. Meanwhile another instance has asked again and opened the window.
+      twoDays.run();
+      restarted.probe(t,binding,(other,reason)->7);
+      if ("DOWN".equals(answer)) throw new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",java.time.Duration.ofHours(1));
+      return 8;
+    });
+    assertThat(db.sql("""
+        select generation=2 and ready_epoch=7 and maximum_attempts=1 and not paused and last_code='SOURCE_UNAVAILABLE'
+          and retry_at<=clock_timestamp() from ouf_onboarding.api_fetch_recovery where tenant_id=:t
+        """).param("t",t).query(Boolean.class).single()).isTrue();
+    assertThat(restarted.fetch(t,binding,"read",()->"ok")).isEqualTo("ok");
+  }
+
+  /** The pages of one evidence at Semantic, which keeps them for a limited time and answers 409 to what follows a missing one. */
+  private static final class Pages {
+    final RowSemantic service=mock(RowSemantic.class);
+    final List<Integer> offsets=new ArrayList<>();
+    int stored,down=-1;
+    String reason;
+    boolean refused;
+
+    Pages() {
+      when(service.codelistCsv(anyString(),any(),any())).thenAnswer(call->{
+        ObjectNode request=call.getArgument(1);
+        int count=request.get("observationCount").asInt(), offset=request.path("offset").asInt(count);
+        offsets.add(offset);
+        if (down==offset) throw SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"ROW_SEMANTIC_UNAVAILABLE",true);
+        if (refused || offset>stored) {
+          var conflict=SourceApiService.failure(org.springframework.http.HttpStatus.CONFLICT,"CODELIST_EXCHANGE_REJECTED",false);
+          conflict.initCause(new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null,reason,null,null,409));
+          throw conflict;
+        }
+        if (!request.has("offset")) return JSON.createObjectNode().put("verified",true);
+        stored=Math.max(stored,offset+request.get("observations").size());
+        var ack=JSON.createObjectNode().put("nextOffset",offset+request.get("observations").size());
+        ack.set("extensions",request.get("extensions"));
+        ack.set("pageHash",request.get("pageHash"));
+        return ack;
+      });
+    }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void pagesThatHaveExpiredAreSentAgain(boolean complete) {
+    var context=JSON.createObjectNode().put("tenant",UUID.randomUUID().toString()).put("practiceRef",UUID.randomUUID().toString())
+        .put("analysisId",UUID.randomUUID().toString()).put("revision",1).put("pinVersion",1).put("field","CODE")
+        .put("evidenceRef","urn:ouf:csv:fixture");
+    var proposal=JSON.createObjectNode().put("node","record").put("field","CODE");
+    proposal.putArray("dependsOn");
+    proposal.putObject("validity");
+    var evidence=context.deepCopy();
+    var items=evidence.putArray("observations");
+    for (int i=0;i<1500;i++) items.addObject().put("original",i+"x".repeat(1500)).put("frequency",1);
+    String tenant=context.get("tenant").asText(), digest=hash(evidence);
+    var semantic=new Pages();
+    // A new checkpoint for each attempt, as after a restart.
+    java.util.function.Supplier<ObjectNode> attempt=()->{
+      var checkpoint=new CodelistCheckpoint(db,context,proposal,false,"2026-03-01");
+      checkpoint.advance(evidence,digest,checkpoint.offset(),"VERIFYING");
+      var request=JSON.createObjectNode();
+      request.putArray("extensions").add(CodelistPractice.PROFILE);
+      return CodelistEvidence.exchange(tenant,request,evidence,digest,checkpoint,semantic.service,()->{});
+    };
+    java.util.function.IntSupplier saved=()->db.sql("select next_offset from ouf_onboarding.codelist_preliminary where tenant_id=:t")
+        .param("t",tenant).query(Integer.class).single();
+    semantic.down=complete?1500:1024;
+    assertThatThrownBy(attempt::get).isInstanceOf(DomainFailure.class);
+    assertThat(saved.getAsInt()).isEqualTo(semantic.down);
+    // The pages are still there: the next attempt goes on from where it was.
+    semantic.offsets.clear();
+    assertThatThrownBy(attempt::get).isInstanceOf(DomainFailure.class);
+    assertThat(semantic.offsets).containsExactly(semantic.down);
+    int reached=semantic.down;
+    semantic.down=-1;
+    semantic.stored=0;
+    semantic.offsets.clear();
+    assertThat(attempt.get().path("verified").asBoolean()).isTrue();
+    assertThat(semantic.offsets).containsExactly(reached,0,512,1024,1500);
+    assertThat(saved.getAsInt()).isEqualTo(1500);
+    // A reason that concerns the proof is not about the pages.
+    semantic.refused=true;
+    semantic.reason="SEM_ASSESS_BINDING_STALE";
+    semantic.offsets.clear();
+    assertThatThrownBy(attempt::get).isInstanceOf(DomainFailure.class);
+    assertThat(semantic.offsets).containsExactly(1500);
+    // Refused from the first page: one attempt never goes round in circles, and the refusal reaches the practice.
+    semantic.reason=null;
+    semantic.offsets.clear();
+    assertThatThrownBy(attempt::get).isInstanceOfSatisfying(DomainFailure.class,
+        f->assertThat(f.code()).isEqualTo("CODELIST_EXCHANGE_REJECTED"));
+    assertThat(semantic.offsets).containsExactly(1500,0);
+  }
+
   @Test void abandonedReservationAfterTwoDaysNeedsItsOwnProbe() {
     String t=UUID.randomUUID().toString(), binding="codelist-v1:"+t;
     for (String prior:List.of("first","pressure")) {
@@ -521,7 +666,7 @@ class RowModelPostgresTest {
             deadline=deadline-interval '48 hours',retry_at=retry_at-interval '48 hours' where tenant_id=:t
           """).param("t",t).update();
       if ("first".equals(prior))
-        recovery.probe(t,binding,(key,cause,catalog)->"SOURCE_OUTCOME_UNKNOWN".equals(cause)?0L:fail("wrong cause"));
+        recovery.probe(t,binding,(key,cause)->"SOURCE_OUTCOME_UNKNOWN".equals(cause)?0L:fail("wrong cause"));
       else
         assertThatThrownBy(()->recovery.fetch(t,binding,prior,()->"unexpected")).isInstanceOf(DomainFailure.class);
       assertThat(db.sql("select last_code from ouf_onboarding.api_fetch_recovery where paused and tenant_id=:t")
@@ -529,7 +674,7 @@ class RowModelPostgresTest {
       if ("first".equals(prior))
         db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null where tenant_id=:t")
             .param("t",t).update();
-      recovery.probe(t,binding,(key,cause,catalog)->"SOURCE_OUTCOME_UNKNOWN".equals(cause)?1L:0L);
+      recovery.probe(t,binding,(key,cause)->"SOURCE_OUTCOME_UNKNOWN".equals(cause)?1L:0L);
       assertThat(recovery.fetch(t,binding,prior,()->"ok")).isEqualTo("ok");
     }
   }
@@ -543,7 +688,7 @@ class RowModelPostgresTest {
       assertThat(f.code()).isEqualTo("SOURCE_RATE_LIMITED");
       assertThat(f.properties()).containsEntry("retryAfter",172800L);
     });
-    recovery.probe(t,binding,(key,cause,catalog)->{throw new AssertionError("early probe");});
+    recovery.probe(t,binding,(key,cause)->{throw new AssertionError("early probe");});
     assertThatThrownBy(()->recovery.fetch(t,binding,"verify",()->"early")).isInstanceOf(DomainFailure.class);
     assertThat(db.sql("""
         select last_code from ouf_onboarding.api_fetch_recovery where tenant_id=:t and paused
@@ -565,7 +710,7 @@ class RowModelPostgresTest {
     var decision=new SourceApiRecovery.Budget(1,UUID.randomUUID(),"retry",1,120);
     assertThatThrownBy(()->recovery.renew(actor,id,decision)).isInstanceOfSatisfying(DomainFailure.class,
         e->assertThat(e.code()).isEqualTo("ONB_API_BUDGET_CHANGED"));
-    recovery.probe(t,binding,(key,cause,catalog)->"SOURCE_RATE_LIMITED".equals(cause)?1L:0L);
+    recovery.probe(t,binding,(key,cause)->"SOURCE_RATE_LIMITED".equals(cause)?1L:0L);
     assertThat(recovery.fetch(t,binding,"verify",()->"ok")).isEqualTo("ok");
   }
 
@@ -578,7 +723,7 @@ class RowModelPostgresTest {
         from (values ('one'),('two')) sources(k)
         """).param("t",tenant).param("b",binding).update();
     var generic=java.net.http.HttpHeaders.of(Map.of("OUF-Ready-Profile",List.of(CodelistPractice.PROFILE)),(k,v)->true);
-    recovery.probe(tenant,binding,(resource,cause,catalog)->RowSemantic.readyEpoch(generic,resource,cause));
+    recovery.probe(tenant,binding,(resource,cause)->RowSemantic.readyEpoch(generic,resource,cause));
     assertThat(db.sql("select count(*) from ouf_onboarding.api_fetch_recovery where tenant_id=:t and paused and attempts=128")
         .param("t",tenant).query(Integer.class).single()).isEqualTo(2);
     db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null where tenant_id=:t").param("t",tenant).update();
@@ -586,7 +731,7 @@ class RowModelPostgresTest {
         "OUF-Ready-Scope",List.of("one"),"OUF-Ready-Cause",List.of("SOURCE_RATE_LIMITED"),
         "OUF-Ready-Epoch",List.of("1")),(k,v)->true);
     assertThat(RowSemantic.readyEpoch(scoped,"one","SOURCE_UNAVAILABLE")).isZero();
-    recovery.probe(tenant,binding,(resource,cause,catalog)->RowSemantic.readyEpoch(scoped,resource,cause));
+    recovery.probe(tenant,binding,(resource,cause)->RowSemantic.readyEpoch(scoped,resource,cause));
     assertThat(db.sql("select resource_key from ouf_onboarding.api_fetch_recovery where tenant_id=:t and not paused")
         .param("t",tenant).query(String.class).list()).containsExactly("one");
   }
@@ -606,23 +751,23 @@ class RowModelPostgresTest {
     assertThat(db.sql("select paused and retry_at>clock_timestamp()+interval '119 minutes' from ouf_onboarding.api_fetch_recovery where incident_id=:i")
         .param("i",incident).query(Boolean.class).single()).isTrue();
     db.sql(due).param("i",incident).update();
-    recovery.probe(tenant,binding,(resource,cause,catalog)->0L);
+    recovery.probe(tenant,binding,(resource,cause)->0L);
     assertThat(db.sql("select retry_at>clock_timestamp()+interval '59 minutes' from ouf_onboarding.api_fetch_recovery where incident_id=:i")
         .param("i",incident).query(Boolean.class).single()).isTrue();
     assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->"unexpected")).isInstanceOf(DomainFailure.class);
     db.sql(due).param("i",incident).update();
-    recovery.probe(tenant,binding,(resource,cause,catalog)->"read".equals(resource) && "SOURCE_UNAVAILABLE".equals(cause)?1L:0L);
+    recovery.probe(tenant,binding,(resource,cause)->"read".equals(resource) && "SOURCE_UNAVAILABLE".equals(cause)?1L:0L);
     assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->{
       throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(1));
     })).isInstanceOf(DomainFailure.class);
     db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where incident_id=:i")
         .param("i",incident).update();
-    recovery.probe(tenant,binding,(resource,cause,catalog)->{throw new AssertionError("second probe within one hour");});
+    recovery.probe(tenant,binding,(resource,cause)->{throw new AssertionError("second probe within one hour");});
     db.sql(due).param("i",incident).update();
-    recovery.probe(tenant,binding,(resource,cause,catalog)->1L);
+    recovery.probe(tenant,binding,(resource,cause)->1L);
     assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->"unexpected")).isInstanceOf(DomainFailure.class);
     db.sql(due).param("i",incident).update();
-    recovery.probe(tenant,binding,(resource,cause,catalog)->2L);
+    recovery.probe(tenant,binding,(resource,cause)->2L);
     assertThat(recovery.fetch(tenant,binding,"read",()->"recovered")).isEqualTo("recovered");
     assertThat(db.sql("select attempts from ouf_onboarding.api_fetch_session where incident_id=:i order by generation")
         .param("i",incident).query(Integer.class).list()).containsExactly(128,1,1);

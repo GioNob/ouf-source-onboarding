@@ -171,12 +171,10 @@ final class RowPeriodicPreflight {
         .query(Long.class).optional().orElseThrow(SecurityException::new);
   }
 
+  // The policy is not part of it: every step is authorized against the active one, and a permission that has nothing
+  // to do with this source must not hide what is already recorded.
   private String binding(RowControlGateway.PreflightRoute route) {
-    var policy=db.sql("""
-        select bundle_id,version,activated_at from ouf_authorization.active_policy_bundle where singleton_key
-        """).query((r,n)->JSON.createArrayNode().add(r.getString(1)).add(r.getLong(2))
-            .add(r.getTimestamp(3).toInstant().toString())).optional().orElseThrow(SecurityException::new);
-    return hash(policy.add(route.binding()).add(reader).add(udp).add(peer));
+    return hash(JSON.createArrayNode().add(route.binding()).add(reader).add(udp).add(peer));
   }
 
   Frozen read(String tenant,String source,UUID publication) {

@@ -131,7 +131,7 @@ class CodelistCsvV2Test {
     gateway.checkCodelistDependencies();
     var callback=org.mockito.ArgumentCaptor.forClass(SourceApiRecovery.Readiness.class);
     verify(recovery).probe(eq("test"),startsWith("codelist-v2:"),callback.capture());
-    assertEquals(3,callback.getValue().check("resource","SOURCE_UNAVAILABLE",false));
+    assertEquals(3,callback.getValue().check("resource","SOURCE_UNAVAILABLE"));
   }
 
   @Test void closedProposalAndEveryRouteMustDescendFromOfferedFields() throws Exception {

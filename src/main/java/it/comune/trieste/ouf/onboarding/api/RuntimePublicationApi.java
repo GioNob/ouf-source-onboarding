@@ -19,13 +19,22 @@ public class RuntimePublicationApi {
   @org.springframework.beans.factory.annotation.Autowired private CsvBinding binding;
   @org.springframework.beans.factory.annotation.Autowired private it.comune.trieste.ouf.onboarding.application.CsvExecutionAccess access;
   private static final String READ="ouf.onboarding.configuration.read";
+  private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RuntimePublicationApi.class);
   private final JdbcClient db;private final RuntimePublicationEnvelope envelopes;private final String tenant;
   public RuntimePublicationApi(JdbcClient db,RuntimePublicationEnvelope envelopes){this.db=db;this.envelopes=envelopes;this.tenant=envelopes.tenant();}
   @GetMapping(produces=MediaType.APPLICATION_JSON_VALUE) public byte[] page(@RequestParam(defaultValue="") String after,@RequestParam(defaultValue="20") int limit,HttpServletRequest request){
     if(request.getHeader(CsvBinding.HEADER)!=null) throw denied();
     OwnerAuthorization owner=authorize(request,null);if(limit<1||limit>20||after.length()>160)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"ONB_PUBLICATION_PAGE_INVALID");
     var rows=db.sql("select p.publication_id,p.source_id,p.onboarding_version_id,p.bundle_version,p.checksum,p.bundle::text bundle,s.status source_status,(select b.bundle_ref from ouf_onboarding.row_mapping_bundle b where b.publication_id=p.publication_id) mapping_ref from ouf_onboarding.published_configuration p join ouf_onboarding.source s using(source_id) where p.active=true and not exists(select from ouf_onboarding.csv_practice c where c.source_id=p.source_id) and p.source_id>:after order by p.source_id limit :limit").param("after",after).param("limit",limit).query().listOfRows();
-    var items=new ArrayList<Map<String,Object>>();for(var row:rows){require(owner,String.valueOf(row.get("source_id")));items.add(envelope(row,owner));}
+    var items=new ArrayList<Map<String,Object>>();
+    // One source denied, disabled or with its row model switched off is left out. The others keep running, and it
+    // comes back by itself: Ingestion reads this list again at every turn.
+    for(var row:rows) {
+      try { require(owner,String.valueOf(row.get("source_id")));items.add(envelope(row,owner)); }
+      catch(ResponseStatusException | IllegalArgumentException refused) {
+        LOG.warn("ONB_PUBLICATION_LEFT_OUT source={} cause={}",row.get("source_id"),refused.getClass().getSimpleName());
+      }
+    }
     return envelopes.encodePage(items,rows.size()==limit?String.valueOf(rows.getLast().get("source_id")):"");
   }
   @GetMapping(value="/{sourceId}/active",produces=MediaType.APPLICATION_JSON_VALUE) public byte[] active(@PathVariable String sourceId,HttpServletRequest request){

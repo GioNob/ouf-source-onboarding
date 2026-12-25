@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.application;
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.*;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.util.*;
 
 /** Only service-to-service material. The original, description and date form one observation. */
@@ -41,6 +42,28 @@ final class CodelistEvidence {
     var items=e.putArray("observations");
     observations.forEach((item,n)->items.add(((ObjectNode)item).deepCopy().put("frequency",n)));
     return e.put("evidenceRef","urn:ouf:csv:"+hash(e).substring(7));
+  }
+
+  /** The whole exchange of one column. Evidence that does not fit in a request goes ahead in pages. */
+  static ObjectNode exchange(String tenant,ObjectNode request,ObjectNode evidence,String digest,
+                             CodelistCheckpoint checkpoint,RowSemantic semantic,Runnable authority) {
+    request.set("evidence",evidence);
+    boolean paged=canonical(request).getBytes(java.nio.charset.StandardCharsets.UTF_8).length>MAX_BYTES;
+    while (true) {
+      try {
+        if (paged) transfer(tenant,request,evidence,digest,checkpoint,semantic,authority);
+        authority.run();
+        return semantic.codelistCsv(tenant,request,authority);
+      } catch (DomainFailure refused) {
+        if (!paged || !conflict(refused) || !checkpoint.again()) throw refused;
+      }
+    }
+  }
+
+  // Whatever code names it. A reason that the agent or a new proof must answer is not about the pages.
+  private static boolean conflict(DomainFailure refused) {
+    return refused.getCause() instanceof SourceApiFetchPort.Failure f && "SOURCE_REQUEST_REJECTED".equals(f.code())
+        && RowRefusal.of(refused,false).outcome()==RowRefusal.Outcome.WAIT;
   }
 
   // Page transport for oversized evidence. Only the complete evidence is hashed and assessed.

@@ -96,15 +96,19 @@ public final class RowCsvTerms {
   }
 
   ObjectNode request(JsonNode catalog,JsonNode generation) {
+    return request(catalog,generation,kinds.keySet());
+  }
+
+  private static ObjectNode request(JsonNode catalog,JsonNode generation,Set<String> terms) {
     var out=JSON.createObjectNode();
     out.set("catalog",catalog);
     out.set("generation",generation);
-    out.set("terms",JSON.valueToTree(kinds.keySet()));
+    out.set("terms",JSON.valueToTree(terms));
     return out;
   }
 
   public ObjectNode configuration(ObjectNode reply) {
-    checkRelease(reply,pin.get("catalog"),pin.get("generation"));
+    checkRelease(reply,pin.get("catalog"),pin.get("generation"),kinds.size());
     var config=JSON.createObjectNode();
     var mapping=config.putObject("semanticMapping");
     var classes=mapping.putArray("targetClasses");
@@ -132,15 +136,51 @@ public final class RowCsvTerms {
     return config;
   }
 
-  private void checkRelease(ObjectNode reply,JsonNode catalog,JsonNode generation) {
+  /**
+   * An approval stands while the terms and the lists it names are published as the person read them. Anything else that
+   * Semantic publishes does not touch it. The approved release stays the one of the pin.
+   */
+  static boolean unchanged(JsonNode model,ObjectNode pin,ObjectNode frozen,RowSemantic.Release release,boolean localKey,
+                           java.util.function.UnaryOperator<ObjectNode> read) {
+    if (release.matches(pin)) return true;
+    var lists=new TreeMap<String,JsonNode>();
+    for (var leaf:model.at("/plan/leaves")) if (CodelistPractice.verified(leaf)) {
+      // The first contract does not name one list whose revision could be compared.
+      if (!CodelistCsvV2.published(leaf.at("/codelist/contract").textValue())) return false;
+      var rule=leaf.at("/codelist/rule");
+      lists.put(rule.requiredAt("/target/schemeIri").textValue(),rule.required("revisionId"));
+    }
+    var terms=new RowCsvTerms(model,pin,localKey);
+    if (!terms.sameBindings(frozen,read.apply(terms.request(release.catalog(),release.generation())),
+        release.catalog(),release.generation())) return false;
+    if (lists.isEmpty()) return true;
+    var reply=read.apply(request(release.catalog(),release.generation(),lists.keySet()));
+    if (missing(reply)) return false;
+    checkRelease(reply,release.catalog(),release.generation(),lists.size());
+    int index=0;
+    for (var list:lists.entrySet()) {
+      var term=reply.get("terms").get(index++);
+      require(term.size()==5 && list.getKey().equals(term.path("semanticId").textValue())
+          && "VOCABULARY".equals(term.path("artifactType").textValue()) && term.path("revisionId").isTextual()
+          && release.catalog().get("publicationSetId").equals(term.get("publicationSetId")),"ROW_TERM");
+      if (!list.getValue().equals(term.get("revisionId"))) return false;
+    }
+    return true;
+  }
+
+  private static boolean missing(ObjectNode reply) {
+    return reply!=null && reply.size()==1 && RowSemantic.TERM_NOT_IN_RELEASE.equals(reply.path("code").textValue());
+  }
+
+  private static void checkRelease(ObjectNode reply,JsonNode catalog,JsonNode generation,int size) {
     require(reply!=null && reply.size()==3 && catalog.equals(reply.get("catalog"))
         && generation.equals(reply.get("generation")) && reply.path("terms").isArray()
-        && reply.get("terms").size()==kinds.size(),"ROW_TERMS_RELEASE");
+        && reply.get("terms").size()==size,"ROW_TERMS_RELEASE");
   }
 
   boolean sameBindings(ObjectNode frozen,ObjectNode reply,JsonNode catalog,JsonNode generation) {
-    if (reply!=null && reply.size()==1 && RowSemantic.TERM_NOT_IN_RELEASE.equals(reply.path("code").textValue())) return false;
-    checkRelease(reply,catalog,generation);
+    if (missing(reply)) return false;
+    checkRelease(reply,catalog,generation,kinds.size());
     var before=frozen.path("semanticReferenceBindings");
     if (!before.isArray() || before.size()!=kinds.size()) return false;
     var originalSet=pin.at("/catalog/publicationSetId").textValue();
