@@ -7,7 +7,11 @@ source-key ordered page of current immutable published bundles. `nextAfter=""`
 ends a sweep; Ingestion restarts a fresh sweep to discover changes behind the old
 cursor. A source disabled after publication remains visible with sourceStatus
 DISABLED so the consumer can stop new admission. Draft/review/approved-only
-versions are not emitted. An ACTIVE lookup is available at
+versions are not emitted. A row-model source that cannot be resolved now (denied,
+disabled, or with the row model switched off) is left out of the page and does not
+stop the others. It returns by itself on a later sweep. Every run still reads the
+active publication of its own source, so an omitted source starts nothing new.
+An ACTIVE lookup is available at
 `GET /api/onboarding/v1/runtime/publications/{sourceId}/active`.
 
 Both routes require a trusted SERVICE principal and

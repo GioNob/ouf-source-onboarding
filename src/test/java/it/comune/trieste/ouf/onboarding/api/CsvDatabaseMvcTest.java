@@ -293,20 +293,33 @@ class CsvDatabaseMvcTest {
   }
 
   @ParameterizedTest @MethodSource("nestedCauses")
-  void historicalPageDeniesAtMappingWithoutExposingTheCause(RuntimeException cause) throws Exception {
+  void aDeniedSourceIsLeftOutOfThePageWithoutExposingTheCause(RuntimeException cause) throws Exception {
     var feed=mock(JdbcClient.class,RETURNS_DEEP_STUBS);
     var api=new RuntimePublicationApi(feed,new RuntimePublicationEnvelope(JSON,"tenant-a",2097152));
     org.springframework.test.util.ReflectionTestUtils.setField(api,"rowExchange",exchange);
     var http=MockMvcBuilders.standaloneSetup(api).setControllerAdvice(new ProblemHandler()).build();
-    when(feed.sql(contains("p.source_id>:after")).param("after","").param("limit",20).query().listOfRows())
-        .thenReturn(List.of(Map.of("source_id","source","mapping_ref","ref")));
+    var other=Map.<String,Object>of("source_id","source-2","publication_id",UUID.randomUUID(),"bundle_version",1,
+        "onboarding_version_id",UUID.randomUUID(),"checksum","sha256:fixture","source_status","REGISTERED","bundle","{}");
+    when(feed.sql(contains("p.source_id>:after")).param("after","").param("limit",2).query().listOfRows())
+        .thenReturn(List.of(Map.of("source_id","source","mapping_ref","ref"),other));
     when(exchange.resolve(any(),eq("ref"))).thenThrow(new SecurityException("private",cause));
-    http.perform(get("/api/onboarding/v1/runtime/publications").with(request->{
+    http.perform(get("/api/onboarding/v1/runtime/publications").param("limit","2").with(request->{
       it.comune.trieste.ouf.authorization.TestAuthorization.bind(request,"runtime","SERVICE",Set.of(READ));
       return request;
-    })).andExpect(status().isForbidden()).andExpect(header().doesNotExist("Retry-After"))
-        .andExpect(result->assertThat(result.getResolvedException()).hasNoCause());
-    verify(exchange).resolve(any(),eq("ref"));
+    })).andExpect(status().isOk()).andExpect(result->{
+      var body=JSON.readTree(result.getResponse().getContentAsByteArray());
+      assertThat(body.path("items")).hasSize(1);
+      assertThat(body.at("/items/0/sourceId").asText()).isEqualTo("source-2");
+      assertThat(body.path("nextAfter").asText()).isEqualTo("source-2");
+      assertThat(body.toString()).doesNotContain("private");
+    });
+    // The row model switched off, as after a restart: the same source is left out, not the page.
+    org.springframework.test.util.ReflectionTestUtils.setField(api,"rowExchange",null);
+    http.perform(get("/api/onboarding/v1/runtime/publications").param("limit","2").with(request->{
+      it.comune.trieste.ouf.authorization.TestAuthorization.bind(request,"runtime","SERVICE",Set.of(READ));
+      return request;
+    })).andExpect(status().isOk())
+        .andExpect(result->assertThat(JSON.readTree(result.getResponse().getContentAsByteArray()).path("items")).hasSize(1));
   }
 
   @Test void exchangeHandlersCannotMaskJdbcOrChangeRealDenials() throws Exception {
