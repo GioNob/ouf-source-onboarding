@@ -74,6 +74,16 @@ final class RowRetry {
   }
 
   /**
+   * How long a neighbour that has only said "not ready yet" wants to be left alone: the rest of the wait is a choice of
+   * ouf, and news may end it. Null for any other failure, whose wait is never shortened.
+   */
+  static Duration asked(RuntimeException failure) {
+    if(!soon(failure) && !"PENDING".equals(reason(failure))) return null;
+    var asked=RowCsvPractice.retryDelay(failure);
+    return asked==null || asked.toSeconds()<1?Duration.ofSeconds(1):asked;
+  }
+
+  /**
    * The next attempt of an operation that has failed this many times, and has waited for so long, since its last progress.
    * Work still running elsewhere is not a failure: look again after a quarter of the time already waited, so that a
    * short job is seen at once and a long one costs few reads. A neighbour that is not ready yet has three short

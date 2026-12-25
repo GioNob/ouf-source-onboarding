@@ -407,6 +407,49 @@ final class RowCsvExecution {
     step();
   }
 
+  /** A wait chosen here, and the moment before which the service asked not to be called again. Database time. */
+  private record Wait(Instant until,Instant from) {}
+
+  // Only in this process. After a restart, or on another replica, a wait is simply not shortened.
+  private final Map<UUID,Wait> waits=Collections.synchronizedMap(new LinkedHashMap<>() {
+    @Override protected boolean removeEldestEntry(Map.Entry<UUID,Wait> eldest) { return size()>1024; }
+  });
+  private final java.util.concurrent.Semaphore askers=new java.util.concurrent.Semaphore(8);
+  private static final Duration PATIENCE=Duration.ofSeconds(2);
+
+  /**
+   * Ingestion asks for its permission because it has received the publication, so UDP is installing it, or has just
+   * done it: look now, once for each wait and never before UDP wants, and give the answer to this request if it comes
+   * at once. The failures stay counted. No transaction is open and at most eight requests wait, each for two seconds.
+   */
+  private void awaitInstallation(UUID practice) {
+    if(!askers.tryAcquire()) return;
+    try {
+      var wait=waits.remove(practice);
+      if(wait!=null) db.sql("""
+          update ouf_onboarding.csv_execution set next_at=greatest(clock_timestamp(),:from)
+          where practice_id=:p and phase='INSTALLING' and incident is null and fence is null and next_at=:until
+            and next_at>greatest(clock_timestamp(),:from)
+          """).param("p",practice).param("until",java.sql.Timestamp.from(wait.until))
+          .param("from",java.sql.Timestamp.from(wait.from)).update();
+      long end=System.nanoTime()+PATIENCE.toNanos();
+      for(long left=PATIENCE.toMillis();left>0;left=(end-System.nanoTime())/1_000_000) {
+        // Negative while a reading is running.
+        var due=db.sql("""
+            select case when fence is not null then -1
+              else greatest(0,ceil(extract(epoch from next_at-clock_timestamp())*1000)) end::bigint
+            from ouf_onboarding.csv_execution where practice_id=:p and phase='INSTALLING' and incident is null
+            """).param("p",practice).query(Long.class).optional();
+        if(due.isEmpty() || due.get()>left) return;
+        if(due.get()==0) poll();
+        Thread.sleep(Math.max(50,due.get()));
+      }
+    } catch(InterruptedException stopped) {
+      Thread.currentThread().interrupt();
+      throw pending();
+    } finally { askers.release(); }
+  }
+
   /** One step of the practice that has been due for the longest time. False when none is due. */
   private boolean step() {
     var rows=db.sql("""
@@ -450,17 +493,22 @@ final class RowCsvExecution {
       // Only failures of this phase: the total of past passes would turn a first wait into the longest one.
       var since=w.row.get("waiting_since") instanceof java.sql.Timestamp at?at.toInstant():Instant.now();
       long wait=RowRetry.seconds((int)w.row.get("failures"),failure,Duration.between(since,Instant.now()));
-      int settled=db.sql("""
+      var settled=db.sql("""
           update ouf_onboarding.csv_execution set fence=null,lease_until=null,incident=:closed,
             failures=failures+case when cast(:reason as text)='PENDING' then 0 else 1 end,
             waiting_reason=:reason,waiting_since=coalesce(waiting_since,clock_timestamp()),
             next_at=clock_timestamp()+make_interval(secs=>:wait)
-          where practice_id=:p and fence=:f and lease_until>clock_timestamp() and incident is null
+          where practice_id=:p and fence=:f and lease_until>clock_timestamp() and incident is null returning next_at
           """).param("wait",wait).param("closed",closed,java.sql.Types.VARCHAR).param("reason",RowRetry.reason(failure))
-          .param("p",w.id).param("f",w.fence).update();
-      if(settled==1 && closed==null && RowRetry.malformed(failure))
+          .param("p",w.id).param("f",w.fence).query(java.sql.Timestamp.class).optional();
+      var asked=RowRetry.asked(failure);
+      if(settled.isPresent() && closed==null && "INSTALLING".equals(w.phase) && asked!=null) {
+        var until=settled.get().toInstant();
+        waits.put(w.id,new Wait(until,until.minusSeconds(Math.max(0,wait-asked.toSeconds()))));
+      }
+      if(settled.isPresent() && closed==null && RowRetry.malformed(failure))
         LOG.error("CSV_RUN_REQUEST_REFUSED phase={} action=CHECK_SERVICE_CONTRACTS",w.phase);
-      if(settled==1 && closed!=null)
+      if(settled.isPresent() && closed!=null)
         LOG.warn("CSV_RUN_HELD phase={} reason={} action=THS_CONFIRMATION",w.phase,closed);
     }
     return true;
@@ -1161,8 +1209,13 @@ final class RowCsvExecution {
   ObjectNode issue(PrincipalContext actor,String source,ObjectNode request) {
     RowCsvGrant.validate(request);
     authorize(actor,source,"ouf.onboarding.lot-grant.request");
-    var row=find(source,hash(request.at("/lot/scope")).substring(7)).orElseThrow(SecurityException::new);
+    String digest=hash(request.at("/lot/scope")).substring(7);
+    var row=find(source,digest).orElseThrow(SecurityException::new);
     if(!row.get("publication_id").toString().equals(text(request,"publicationId"))) throw new SecurityException();
+    if("INSTALLING".equals(row.get("phase")) && row.get("incident")==null && row.get("reissue")==null) {
+      awaitInstallation((UUID)row.get("practice_id"));
+      row=find(source,digest).orElseThrow(SecurityException::new); // Everything is verified on what is true now.
+    }
     return verify(source,row,request,List.of("ONBOARDING","AUTHORIZATION"));
   }
 

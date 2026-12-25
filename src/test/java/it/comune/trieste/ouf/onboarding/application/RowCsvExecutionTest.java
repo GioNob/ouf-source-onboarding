@@ -23,6 +23,9 @@ class RowCsvExecutionTest {
     var closed=org.mockito.Mockito.mock(org.springframework.jdbc.core.simple.JdbcClient.MappedQuerySpec.class);
     org.mockito.Mockito.doReturn(closed).when(stmt).query(org.mockito.Mockito.any(org.springframework.jdbc.core.RowMapper.class));
     org.mockito.Mockito.when(closed.optional()).thenReturn(Optional.of(Optional.empty()));
+    var next=org.mockito.Mockito.mock(org.springframework.jdbc.core.simple.JdbcClient.MappedQuerySpec.class);
+    org.mockito.Mockito.doReturn(next).when(stmt).query(java.sql.Timestamp.class);
+    org.mockito.Mockito.when(next.optional()).thenReturn(Optional.of(java.sql.Timestamp.from(java.time.Instant.now())));
     var practice=org.mockito.Mockito.mock(RowCsvPractice.class);
     org.mockito.Mockito.doThrow(new IllegalArgumentException("CSV_ROUTES"),new IllegalArgumentException("CSV_CHECK"),
         new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null),

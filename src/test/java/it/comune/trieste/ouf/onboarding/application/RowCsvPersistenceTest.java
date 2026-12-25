@@ -3229,6 +3229,86 @@ class RowCsvPersistenceTest {
         .param("p",scope.practiceRef()).query(Boolean.class).single()).isTrue();
   }
 
+  // Ingestion asks for its permission as soon as it knows the publication, often while UDP is still installing it.
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"1,503","60,503","1,429","0,0"})
+  void theRequestForThePermissionBringsTheReadingOfTheInstallationForward(int asked,int status) {
+    deliverInstall(false);
+    when(grants.active()).thenReturn(Optional.of(new AuthorizationPolicyRegistry.ActiveBundle("csv-test",1,java.time.Instant.now())));
+    var facts=executionDocument("facts");
+    var lot=JSON.createObjectNode().put("revision",2).put("partitionKey","part-0").put("lotId",UUID.randomUUID().toString())
+        .put("ingestionRunId",UUID.randomUUID().toString()).put("sequenceNo",1).putNull("baseVisibleHash");
+    for(String k:List.of("scope","bundleHash")) lot.set(k,facts.get(k));
+    var request=JSON.createObjectNode().put("commandHash",hash(RowPeriodicGrant.command(lot)))
+        .put("publicationId",db.sql("select publication_id from ouf_onboarding.csv_execution where practice_id=:p")
+            .param("p",scope.practiceRef()).query(UUID.class).single().toString());
+    request.set("lot",lot);
+    var head=RowCsvGrant.headQuery(lot).put("sequenceNo",0);
+    for(String k:List.of("lotId","ingestionRunId","outcomeHash","visibleHash")) head.putNull(k);
+    request.set("base",head.deepCopy());
+    var installed=new java.util.concurrent.atomic.AtomicBoolean();
+    var reads=new java.util.concurrent.atomic.AtomicInteger();
+    var channel=mock(RowControlGateway.class);
+    healthy(channel);
+    doAnswer(call->{
+      if("HEAD".equals(call.getArgument(4))) return head.deepCopy();
+      reads.incrementAndGet();
+      if(!installed.get()) throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",
+          java.time.Duration.ofSeconds(asked),null,null,null,status);
+      return call.getArgument(5,ObjectNode.class).deepCopy().put("state","INSTALLED");
+    }).when(channel).csvCall(eq(tenant),eq(id),anyString(),eq("UDP"),anyString(),any(),any());
+    var worker=execution(channel);
+    dueNow();
+    worker.resume();
+    phase("INSTALLING");
+    for(int n=0;n<4;n++) {
+      worker.resume();
+      if(n<3) advanceRetry("INSTALLING");
+    }
+    var client=ingestion("ouf.onboarding.lot-grant.request");
+    java.util.function.Supplier<Map<String,Object>> kept=()->db.sql("""
+        select failures,next_at,waiting_since,waiting_reason from ouf_onboarding.csv_execution where practice_id=:p
+        """).param("p",scope.practiceRef()).query().singleRow();
+    var before=kept.get();
+    assertThat(before).containsEntry("failures",4);
+    assertThat(nextIn("3 seconds")).isEqualTo("LATER");
+    assertThat(reads).hasValue(4);
+    // Who has not made that wait does not know whether a service asked for it: it stays.
+    assertPending(()->execution(channel).issue(client,id,request));
+    assertThat(kept.get()).isEqualTo(before);
+    if(asked!=1 || status!=503) {
+      // Too many requests, or no answer: the whole wait stays. Otherwise what the service asked for, and no less.
+      long start=System.nanoTime();
+      assertPending(()->worker.issue(client,id,request));
+      assertThat(java.time.Duration.ofNanos(System.nanoTime()-start)).isLessThan(java.time.Duration.ofMillis(1500));
+      if(asked==60) assertThat(nextIn("50 seconds")).isEqualTo("LATER");
+      else assertThat(kept.get()).isEqualTo(before);
+      assertThat(kept.get()).containsEntry("failures",4);
+      assertThat(reads).hasValue(4);
+      return;
+    }
+    // Still not ready. The failures go on being counted, and asking again and again gives one reading a second at most.
+    long start=System.nanoTime();
+    for(int n=0;n<3;n++) assertPending(()->worker.issue(client,id,request));
+    long seconds=java.time.Duration.ofNanos(System.nanoTime()-start).toSeconds();
+    assertThat(reads.get()).isBetween(5,5+(int)seconds);
+    assertThat(kept.get()).containsEntry("failures",reads.get()).containsEntry("waiting_since",before.get("waiting_since"));
+    phase("INSTALLING");
+    installed.set(true);
+    start=System.nanoTime();
+    var pair=worker.issue(client,id,request);
+    assertThat(java.time.Duration.ofNanos(System.nanoTime()-start)).isLessThan(java.time.Duration.ofSeconds(4));
+    assertThat(pair.at("/grant/lot")).isEqualTo(lot);
+    phase("EXECUTING");
+  }
+
+  private static void assertPending(org.assertj.core.api.ThrowableAssert.ThrowingCallable request) {
+    assertThatThrownBy(request).isInstanceOfSatisfying(DomainFailure.class,failure->{
+      assertThat(failure.code()).isEqualTo("CSV_PENDING");
+      assertThat(failure.status().value()).isEqualTo(503);
+    });
+  }
+
   @Test void changedVocabularyIsToldToThePerson() {
     duplicateTimeoutTwoRevisionsAndLateCallback();
     var channel=mock(RowControlGateway.class);
