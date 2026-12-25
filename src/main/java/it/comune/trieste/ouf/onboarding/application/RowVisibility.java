@@ -1,0 +1,332 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import static it.comune.trieste.ouf.onboarding.application.VisibilityWire.*;
+import static it.comune.trieste.ouf.onboarding.application.VisibilityStore.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import it.comune.trieste.ouf.authorization.*;
+import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
+import java.time.*;
+import java.util.*;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@Service
+@ConditionalOnProperty(name="ouf.onboarding.row-model.visibility-enabled",havingValue="true")
+public final class RowVisibility {
+  static final String OTHERS="ouf.onboarding.visibility.close-others";
+  private final JdbcClient db;
+  private final VisibilityStore store;
+  private final TransactionTemplate tx;
+  private final AuthorizationPolicyRegistry grants;
+  private final long seconds;
+  @Value(ReviewCardLifetime.PROPERTY) private Duration lifetime=Duration.ofHours(8);
+  @Value("${ouf.onboarding.row-model.permits-not-before:1970-01-01T00:00:00Z}") private String cutoff=Instant.EPOCH.toString();
+
+  RowVisibility(JdbcClient db,TransactionTemplate tx,AuthorizationPolicyRegistry grants,
+                @Value("${ouf.onboarding.row-model.visibility-close-seconds:60}") long seconds) {
+    require(seconds>0,INVALID);
+    this.db=db;
+    store=new VisibilityStore(db);
+    this.tx=tx;
+    this.grants=grants;
+    this.seconds=seconds;
+  }
+
+  private static DomainFailure problem(int code,String reason) {
+    return new DomainFailure(HttpStatus.valueOf(code),reason,reason);
+  }
+  private static DomainFailure stale() { return problem(409,"VISIBILITY_CARD_STALE"); }
+  private static DomainFailure missing() { return problem(404,"VISIBILITY_NOT_FOUND"); }
+
+  private record Publication(UUID practice,String source,String ref,String issuer,String subject,String name,
+                             boolean withdrawn,boolean active) {
+    boolean owner(PrincipalContext actor) { return issuer.equals(actor.issuer()) && subject.equals(actor.subjectId()); }
+  }
+
+  private boolean allowed(PrincipalContext actor,String capability,String source,String operation,boolean write) {
+    if(actor.actorType()!=PrincipalContext.ActorType.HUMAN || !actor.scopes().contains(capability)) return false;
+    var resource=new ResourceContext("source",source,actor.tenantId(),null,Map.of("sourceRef",source));
+    if(write) return grants.authorizeActive(actor,resource,capability,operation,Instant.now()).allowed();
+    return grants.permitted(actor,resource,capability,operation);
+  }
+
+  private List<Publication> available(PrincipalContext actor,UUID id,boolean lock) {
+    if(actor.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
+    return db.sql("""
+        select p.practice_id,p.source_id,b.bundle_ref,p.issuer,p.subject_id,a.display_name,
+          exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=b.bundle_ref) withdrawn,
+          (true
+        """+ACTIVE+") eligible "+PUBLICATION+"""
+        left join ouf_onboarding.managed_file_asset a on a.asset_id=p.asset_id
+        where p.tenant_id=:t and x.phase='VISIBLE' and p.column_access_enabled
+          and (cast(:id as uuid) is null or p.practice_id=:id)
+          and ((p.issuer=:i and p.subject_id=:u) or :others)
+        order by p.practice_id
+        """+(lock?" for update of s":"")).param("t",actor.tenantId()).param("id",id,java.sql.Types.OTHER)
+        .param("i",actor.issuer()).param("u",actor.subjectId()).param("others",actor.scopes().contains(OTHERS))
+        .query((r,i)->new Publication(r.getObject(1,UUID.class),r.getString(2),r.getString(3),r.getString(4),
+            r.getString(5),Objects.toString(r.getString(6),"Pubblicazione"),r.getBoolean(7),r.getBoolean(8)))
+        .list().stream().filter(p->p.owner(actor)?(p.active || p.withdrawn) &&
+            allowed(actor,ManagedOnboardingReviewService.READ,p.source,"READ",lock):
+            p.active && allowed(actor,OTHERS,p.source,"COMMAND",lock)).toList();
+  }
+
+  public JsonNode publications(PrincipalContext actor) {
+    var result=JSON.createArrayNode();
+    for(var p:available(actor,null,false)) result.addObject().put("practice",p.practice.toString()).put("name",p.name)
+        .put("owner",p.owner(actor)).put("withdrawn",p.withdrawn);
+    return result;
+  }
+
+  private VisibilityPlan plan(Publication p) {
+    return db.sql("""
+        select c.model,r.personal_warnings from ouf_onboarding.onboarding_version v
+        join ouf_onboarding.csv_transition t on t.practice_id=v.onboarding_version_id and t.version=v.lock_version
+        join ouf_onboarding.csv_receipt c on c.practice_id=t.practice_id and c.revision=t.revision
+        join ouf_onboarding.csv_revision r on r.practice_id=t.practice_id and r.revision=t.revision
+        where t.practice_id=:p and t.phase='APPROVED'
+        """).param("p",p.practice).query((r,i)->new VisibilityPlan(parseFile(r.getString(1)),
+            r.getString(2)==null?null:parseFile(r.getString(2)))).single();
+  }
+
+  private static boolean baseMatches(JsonNode request,JsonNode state) {
+    return request.path("baseNumber").asLong()==state.path("number").asLong()
+        && request.path("baseHash").equals(state.get("stateHash"));
+  }
+
+  private ObjectNode card(Publication p,VisibilityMachine m,VisibilityPlan plan,boolean confirm,Instant now) {
+    var seed=m.log.path(confirm?"confirm":"card");
+    if(seed.isMissingNode()) return null;
+    var state=m.current();
+    var target=confirm?state.required("open"):seed.required("open");
+    var out=plan.description().put("practice",p.practice.toString()).put("name",p.name).put("confirm",confirm);
+    out.set("state",state);
+    out.set("open",target);
+    out.set("opened",minus(target,state.required("open")));
+    if(confirm) {
+      // Read-only, deterministic eight-hour windows anchored at restore.
+      var start=Instant.parse(seed.asText());
+      var span=ReviewCardLifetime.checked(lifetime);
+      long slot=Duration.between(start,now).dividedBy(span);
+      out.put("expiresAt",start.plus(span.multipliedBy(slot+1)).toString());
+      out.put("cardId",UUID.nameUUIDFromBytes(hash(out).getBytes(java.nio.charset.StandardCharsets.US_ASCII)).toString());
+    } else {
+      out.set("expiresAt",seed.required("expiresAt"));
+      out.set("cardId",seed.required("cardId"));
+      if(!now.isBefore(Instant.parse(out.get("expiresAt").asText()))) return null;
+    }
+    return out.put("cardHash",hash(out));
+  }
+
+  public ObjectNode page(PrincipalContext actor,UUID practice) {
+    var p=available(actor,practice,false).stream().findFirst().orElseThrow(RowVisibility::missing);
+    var out=JSON.createObjectNode().put("practice",practice.toString()).put("name",p.name)
+        .put("owner",p.owner(actor)).put("withdrawn",p.withdrawn);
+    var history=out.putArray("history");
+    db.sql("""
+        select actor,recorded_at,kind,before_state,after_state from ouf_onboarding.csv_visibility_history
+        where tenant_id=:t and source_id=:s order by id desc
+        """).param("t",actor.tenantId()).param("s",p.source).query((r,i)->{
+          var item=JSON.createObjectNode().put("actor",r.getString(1)).put("at",r.getTimestamp(2).toInstant().toString())
+              .put("kind",r.getString(3));
+          if(!"null".equals(r.getString(4))) item.set("before",parseFile(r.getString(4)));
+          item.set("after",parseFile(r.getString(5)));
+          return item;
+        }).list().forEach(history::add);
+    if(p.withdrawn) {
+      db.sql("""
+          select w.effective_at,k.actor,k.reason,not exists(
+            select from ouf_onboarding.row_mapping_withdrawal_outbox o
+            join ouf_onboarding.row_control_delivery d on d.event_id=o.event_id
+            left join ouf_onboarding.csv_withdrawal_check chk on chk.event_id=o.event_id
+            where o.source_id=w.source_id and o.tenant_id=w.tenant_id
+              and (d.state<>'ACK' or chk.epoch is distinct from :epoch)) done
+          from ouf_onboarding.row_mapping_withdrawal_outbox w left join ouf_onboarding.csv_withdrawal_check k using(event_id)
+          where w.scope=:ref
+          """).param("ref",p.ref).param("epoch",java.sql.Timestamp.from(Instant.parse(cutoff)))
+          .query((r,i)->out.put("at",r.getTimestamp(1).toInstant().toString())
+              .put("actor",r.getString(2)).put("reason",r.getString(3)).put("done",r.getBoolean(4))).single();
+      return out;
+    }
+    var m=store.read(actor.tenantId(),p.source,false).orElse(null);
+    if(m==null || m.current()==null || !p.ref.equals(m.current().path("bundleRef").asText())) return out;
+    var plan=plan(p);
+    var now=Instant.now();
+    out.setAll(plan.description());
+    out.set("state",m.current());
+    out.set("selected",JSON.valueToTree(m.selected()));
+    out.put("busy",m.busy()).put("closing",m.log.has("closingSince")).put("hidden",m.hidden(now,seconds))
+        .put("confirmation",m.log.has("confirm"));
+    out.put("blocked",db.sql("select blocked is not null from ouf_onboarding.csv_visibility where tenant_id=:t and source_id=:s")
+        .param("t",actor.tenantId()).param("s",p.source).query(Boolean.class).single());
+    if(!p.owner(actor)) out.remove("warnings");
+    var projection=VisibilityPlan.projected(plan.model,iris(m.current().at("/open/columns")));
+    var reasons=RowCsvLinks.outside(projection,false,iris(m.current().at("/open/links")));
+    var outside=out.putArray("outside");
+    for(var reason:reasons) {
+      var cause=outside.addObject().put("reason",reason.reason().name()).put("local",reason.local());
+      cause.set("columns",JSON.valueToTree(reason.fields()));
+      cause.set("missing",JSON.valueToTree(reason.missing()));
+    }
+    if(p.owner(actor)) {
+      if(m.log.has("notice")) out.set("notice",m.log.get("notice"));
+      if(m.log.has("review")) out.set("review",m.log.get("review"));
+      if(!m.busy() && !m.log.has("hidden")) out.set("card",card(p,m,plan,m.log.has("confirm"),now));
+      if(m.log.has("card") && !out.hasNonNull("card")) out.set("review",m.log.at("/card/open/columns"));
+    }
+    return out;
+  }
+
+  static ObjectNode command(String action,byte[] bytes) {
+    try {
+      require(bytes.length<=LIMIT,INVALID);
+      var body=parse(bytes);
+      uuid(body.path("practice"));
+      uuid(body.path("commandId"));
+      base(body,"baseNumber","baseHash");
+      switch(action) {
+        case "visibility" -> {
+          require(body.size()==5,INVALID);
+          iris(body.path("openColumns"));
+        }
+        case "confirm","decide" -> {
+          uuid(body.path("cardId"));
+          require(body.path("cardHash").asText("").matches("sha256:[0-9a-f]{64}"),INVALID);
+          if(action.equals("decide")) require(body.size()==7 &&
+              Set.of("APPROVE","REJECT").contains(body.path("decision").asText("")),INVALID);
+          else require(body.size()==6,INVALID);
+        }
+        default -> throw new IllegalArgumentException();
+      }
+      return body;
+    } catch(IllegalArgumentException ex) { throw problem(400,INVALID); }
+  }
+
+  public ObjectNode post(PrincipalContext actor,String action,byte[] bytes) {
+    var body=command(action,bytes);
+    UUID practice=uuid(body.get("practice")),key=uuid(body.get("commandId"));
+    return tx.execute(status->{
+      var epoch=Instant.parse(cutoff);
+      if(!epoch.equals(Instant.EPOCH) && !db.sql("""
+          select exists(select from ouf_onboarding.csv_visibility_import where tenant_id=:t and epoch=:epoch)
+          """).param("t",actor.tenantId()).param("epoch",java.sql.Timestamp.from(epoch)).query(Boolean.class).single())
+        throw problem(409,"VISIBILITY_CHANGE_IN_PROGRESS");
+      db.sql("select bundle_id from ouf_authorization.active_policy_bundle where singleton_key for share")
+          .query(String.class).optional().orElseThrow(SecurityException::new);
+      var p=available(actor,practice,true).stream().findFirst().orElseThrow(RowVisibility::missing);
+      if(p.owner(actor) && !allowed(actor,RowModelService.REVIEW,p.source,"COMMAND",true)) throw new SecurityException();
+      if(!p.owner(actor) && !action.equals("visibility")) throw new SecurityException();
+      var digest=hash(body);
+      var intent=body.deepCopy();
+      intent.remove("commandId");
+      UUID card=body.has("cardId")?uuid(body.get("cardId")):null;
+      int inserted=db.sql("""
+          insert into ouf_onboarding.csv_visibility_command(tenant_id,issuer,subject_id,command_id,digest,practice_id,card_id,intent)
+          values(:t,:i,:s,:k,:d,:p,:c,:intent) on conflict do nothing
+          """).param("t",actor.tenantId()).param("i",actor.issuer()).param("s",actor.subjectId())
+          .param("k",key).param("d",digest).param("p",practice).param("c",card,java.sql.Types.OTHER)
+          .param("intent",hash(intent)).update();
+      if(inserted==0) return db.sql("""
+          select digest,response from ouf_onboarding.csv_visibility_command
+          where tenant_id=:t and issuer=:i and subject_id=:s and command_id=:k
+          """).param("t",actor.tenantId()).param("i",actor.issuer()).param("s",actor.subjectId()).param("k",key)
+          .query((r,i)->{
+            if(!digest.equals(r.getString(1))) throw problem(409,"VISIBILITY_COMMAND_REUSED");
+            return parseFile(r.getString(2));
+          }).single();
+      if(!p.active) throw stale();
+      var response=JSON.createObjectNode().put("commandId",key.toString()).putNull("cardId").putNull("cardHash");
+      var prior=card==null?Optional.<String>empty():db.sql("""
+          select response->>'result' from ouf_onboarding.csv_visibility_command where practice_id=:p and card_id=:c
+          and intent=:h and response is not null and tenant_id=:t and subject_id=:s and issuer=:i limit 1
+          """).param("p",practice).param("c",card).param("h",hash(intent)).param("t",actor.tenantId())
+          .param("s",actor.subjectId()).param("i",actor.issuer()).query(String.class).optional();
+      if(prior.isPresent()) response.put("result",prior.get());
+      else {
+        var m=store.read(actor.tenantId(),p.source,true).orElseThrow(RowVisibility::stale);
+        if(m.current()==null || !p.ref.equals(m.current().path("bundleRef").asText())) throw stale();
+        var before=m.log.deepCopy();
+        var plan=plan(p);
+        String result=action.equals("visibility")?change(actor,p,m,plan,body,response):decide(actor,p,m,plan,body);
+        response.put("result",result);
+        if(!before.equals(m.log)) store.save(m);
+      }
+      db.sql("""
+          update ouf_onboarding.csv_visibility_command set response=cast(:r as jsonb)
+          where tenant_id=:t and issuer=:i and subject_id=:s and command_id=:k
+          """).param("t",actor.tenantId()).param("i",actor.issuer()).param("s",actor.subjectId())
+          .param("k",key).param("r",canonical(response)).update();
+      return response;
+    });
+  }
+
+  private String change(PrincipalContext actor,Publication p,VisibilityMachine m,VisibilityPlan plan,
+                        ObjectNode body,ObjectNode response) {
+    var now=Instant.now();
+    UUID key=uuid(body.get("commandId"));
+    var requested=iris(body.get("openColumns"));
+    if(!plan.fields.keySet().containsAll(requested)) throw problem(400,INVALID);
+    var target=plan.target(requested);
+    var state=m.current();
+    var current=state.required("open");
+    var closing=m.selected();
+    closing.removeAll(iris(target.get("columns")));
+    var opened=minus(target,current);
+    boolean owner=p.owner(actor),fresh=baseMatches(body,state);
+    boolean opening=owner && !empty(opened) && !m.log.has("confirm");
+    if(m.busy() && !closing.isEmpty()) opening=false;
+    if(!owner && closing.isEmpty() && !iris(opened.get("columns")).isEmpty()) throw new SecurityException();
+    if(!closing.isEmpty()) {
+      // Never restore another person's closure, even when the submitted base is old.
+      var kept=m.selected();
+      kept.removeAll(closing);
+      var closed=plan.target(kept);
+      var removed=iris(minus(current,closed).get("links"));
+      if(m.flight()!=null) removed.addAll(iris(minus(m.flight().get("open"),closed).get("links")));
+      m.close(closing,removed,key,now);
+      m.launch();
+      store.history(m,actor.subjectId(),"CLOSE",current,intersect(current,closed),key);
+      if(!owner) m.log.set("notice",JSON.createObjectNode().put("actor",actor.subjectId()).put("at",now.toString()));
+      if(!opening) return "CLOSING";
+      m.log.set("review",target.get("columns"));
+      if(!fresh) return "CLOSING_REVIEW";
+    } else {
+      if(!opening) return "UNCHANGED";
+      if(!fresh) throw stale();
+      if(m.busy()) throw problem(409,"VISIBILITY_CHANGE_IN_PROGRESS");
+    }
+    var seed=JSON.createObjectNode().put("cardId",UUID.randomUUID().toString())
+        .put("expiresAt",now.plus(ReviewCardLifetime.checked(lifetime)).toString());
+    seed.set("open",target);
+    m.log.set("card",seed);
+    if(closing.isEmpty()) m.log.remove("review");
+    var made=card(p,m,plan,false,now);
+    response.set("cardId",made.get("cardId"));
+    response.set("cardHash",made.get("cardHash"));
+    return closing.isEmpty()?"CARD":"CLOSING_CARD";
+  }
+
+  private String decide(PrincipalContext actor,Publication p,VisibilityMachine m,VisibilityPlan plan,ObjectNode body) {
+    var now=Instant.now();
+    boolean confirm=!body.has("decision");
+    if(m.busy() || m.log.has("hidden") || confirm!=m.log.has("confirm") || !baseMatches(body,m.current())) throw stale();
+    var expected=card(p,m,plan,confirm,now);
+    if(expected==null || !body.get("cardId").equals(expected.get("cardId"))
+        || !body.get("cardHash").equals(expected.get("cardHash"))) throw stale();
+    UUID key=uuid(body.get("commandId"));
+    String result=confirm?"CONFIRMED":body.get("decision").asText().equals("APPROVE")?"APPROVED":"REJECTED";
+    var before=m.current().get("open");
+    var after="APPROVED".equals(result)?expected.get("open"):before;
+    if("APPROVED".equals(result)) m.send(after,key,now,m.current().get("number").asLong()+1);
+    m.log.remove(List.of("card","review","confirm"));
+    store.history(m,actor.subjectId(),result,before,after,key);
+    return result;
+  }
+}

@@ -37,6 +37,20 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
    * part of the binding of the loads: adding it never stops one that is running.
    */
   static final String CUSTODY="CUSTODY";
+  static final String VISIBILITY="VISIBILITY";
+  @Value("${ouf.onboarding.row-model.visibility-enabled:false}") private boolean visibilityEnabled;
+  @Value("${ouf.onboarding.row-model.permits-not-before:1970-01-01T00:00:00Z}") private String permitsNotBefore="1970-01-01T00:00:00Z";
+
+  String visibilityRoute(String tenant,String source) {
+    return resolve(new Key(tenant,source,"ONBOARDING","UDP",VISIBILITY)).fingerprint;
+  }
+
+  ObjectNode visibility(ObjectNode body,boolean lookup,java.util.function.BooleanSupplier valid) {
+    var route=resolve(new Key(body.required("tenant").textValue(),body.required("sourceId").textValue(),
+        "ONBOARDING","UDP",VISIBILITY));
+    return send(route,lookup?route.lookup:route.post,body.required("eventId").textValue(),body,
+        lookup?4096:VisibilityWire.LIMIT,VisibilityWire.LIMIT,valid);
+  }
   private static final String CUSTODY_PATH="/api/internal/v1/lake/original-custody",CUSTODY_SCOPE="ouf.udp.original-custody.read";
   static Key csvKey(Key k) { return new Key(k.tenant,"$CSV",k.producer,k.recipient,k.operation); }
   record Route(URI post,URI exchange,URI lookup,Path credential,String fingerprint,HttpClient http,Key key,String client,String scope,boolean template) {
@@ -103,7 +117,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     return rehearsalProfile(tenant,source);
   }
 
-  private static boolean load(Key k) { return "$CSV".equals(k.source) && !CUSTODY.equals(k.operation); }
+  private static boolean load(Key k) { return "$CSV".equals(k.source) && !CUSTODY.equals(k.operation) && !VISIBILITY.equals(k.operation); }
 
   // Local sizing and configuration binding only. Dispatch always rechecks approval in begin().
   PreflightRoute rehearsalProfile(String tenant,String source) {
@@ -163,14 +177,14 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     // Start the HTTP request while the same policy and source rows as revocation are fenced.
     // The response future is awaited only after transaction commit.
     return transactions.getObject().execute(status->{
-      database.sql("select bundle_id from ouf_authorization.active_policy_bundle where singleton_key for share")
-          .query(String.class).single();
+      if(database.sql("select bundle_id from ouf_authorization.active_policy_bundle where singleton_key for share")
+          .query(String.class).optional().isEmpty()) throw new RowDelivery.Transient(0);
       database.sql("select source_id from ouf_onboarding.source where source_id=:s for share")
           .param("s",route.key.source).query(String.class).single();
       authorize(route,jwt);
       boolean removal="WITHDRAW".equals(route.key.operation) ||
           "MAPPING_READ".equals(route.key.operation) && payload.path("allowed").isBoolean() && !payload.path("allowed").booleanValue();
-      if(!removal && !CUSTODY.equals(route.key.operation) && !request.uri().equals(route.lookup) && !lockRenewal(database,route.key,payload)) {
+      if(!removal && !VISIBILITY.equals(route.key.operation) && !CUSTODY.equals(route.key.operation) && !request.uri().equals(route.lookup) && !lockRenewal(database,route.key,payload)) {
         var binding=csvProfile(route.key.tenant,route.key.source).binding();
         lockDispatch(database,practices.getObject(),route.key,binding,payload,digest);
       }
@@ -462,6 +476,11 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         base+=check?"mapping-compatibility":"lot-distinct/resolve";
         expected=check?(to.equals("udp")?RowGateway.CHECK_U:RowGateway.CHECK_I):RowGateway.DISTINCT;
       }
+      case VISIBILITY -> {
+        require("$CSV".equals(key.source) && to.equals("udp") && lookup!=null,"ROW_ROUTE");
+        base+="row-model/onboarding/visibility";
+        expected="ouf.udp.onboarding.visibility.write";
+      }
       case CUSTODY -> {
         require(to.equals("udp") && lookup==null,"ROW_ROUTE");
         base=CUSTODY_PATH;
@@ -628,6 +647,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
 
   @Scheduled(fixedDelayString="${ouf.onboarding.row-control.poll-ms:1000}")
   void poll() {
+    delivery.visibility(visibilityEnabled,java.time.Instant.parse(permitsNotBefore));
     for (String recipient:List.of("INGESTION_RUNTIME","UDP")) {
       if (busy.add(recipient)) Thread.startVirtualThread(()->{
         // One at a time, for at most 50: ten thousand renewals must not keep the installations waiting.
@@ -734,7 +754,16 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         token=new String(raw,StandardCharsets.US_ASCII).strip();
         require(raw.length<=16384 && token.matches("[A-Za-z0-9._~+/-]+=*"),"ROW_CREDENTIAL");
       }
-      var jwt=decoder().decode(token);
+      Jwt jwt;
+      try { jwt=decoder().decode(token); }
+      catch(JwtValidationException invalid) {
+        // An expired workload token can be replaced during an IAM outage. Never retry bad signatures or identity drift.
+        if((VISIBILITY.equals(route.key.operation) || "WITHDRAW".equals(route.key.operation)) &&
+            !invalid.getErrors().isEmpty() && invalid.getErrors().stream().allMatch(e->
+              "invalid_token".equals(e.getErrorCode()) && e.getDescription()!=null && e.getDescription().startsWith("Jwt expired at ")))
+          throw new RowDelivery.Transient(0);
+        throw invalid;
+      }
       verifyToken(jwt,route,issuer,audience);
       var builder=HttpRequest.newBuilder(url).timeout(Duration.ofSeconds(12+patience))
           .header("Accept","application/json").header("Content-Type","application/json")
@@ -770,7 +799,9 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         // A 403 always vetoes the proof. Only a compliant HEAD can release a reservation.
         if ("PREFLIGHT".equals(route.key.operation) && status==429) periodicError(status,retry);
         if (id==null && status!=200) periodicError(status,retry,noStore && "HEAD".equals(route.key.operation));
-        if (TRANSIENT_STATUSES.contains(status)) throw new RowDelivery.Transient(retrySeconds(retry),status);
+        if (TRANSIENT_STATUSES.contains(status) || (VISIBILITY.equals(route.key.operation)
+            || "WITHDRAW".equals(route.key.operation)) && status>=500 && status<600)
+          throw new RowDelivery.Transient(retrySeconds(retry),status);
         if (periodic) require(noStore,"ROW_RESPONSE");
         if (status==403) throw new SecurityException();
         if (status==400 || status==409) refused(status,in);

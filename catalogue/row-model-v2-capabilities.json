@@ -1,5 +1,23 @@
 [
   {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "ouf.udp.onboarding.visibility.write",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.udp.onboarding.visibility.write",
+      "allowedActors": ["SERVICE"]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.onboarding.visibility.close-others",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.onboarding.visibility.close-others",
+      "allowedActors": ["HUMAN"]
+    }
+  },
+  {
     "ownerRef": "semantic",
     "descriptor": {
       "capabilityId": "ouf.semantic.row-model.assess",

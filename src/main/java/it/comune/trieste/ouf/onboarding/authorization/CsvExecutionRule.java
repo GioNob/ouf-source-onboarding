@@ -25,6 +25,7 @@ public final class CsvExecutionRule extends CsvRule {
       "ouf.udp.mapping.check",
       "ouf.udp.onboarding.decisions.write",
       "ouf.udp.onboarding.withdrawals.write",
+      "ouf.udp.onboarding.visibility.write",
       "ouf.udp.lot.onboarding.install",
       "ouf.udp.lot.onboarding.installed.read",
       "ouf.udp.lot.onboarding.head.read",

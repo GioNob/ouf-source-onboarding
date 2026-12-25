@@ -117,9 +117,8 @@ final class RowCsvExecution {
           +"Il file e le tue scelte non sono stati modificati. Ricarica il file per approvare un piano con il vocabolario aggiornato.";
       case "SUPERSEDED" -> "Questa pratica è stata sostituita: hai approvato di nuovo lo stesso file in una pratica più recente. "
           +(published?"":"Da qui non sarà pubblicato nulla. ")+"Segui la pratica più recente.";
-      case "DUPLICATE" -> "I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida. "
-          +"Da qui non sarà pubblicato nulla. Se i dati pubblicati vanno bene, segui la pratica precedente. Se volevi correggere "
-          +"il modello, la pubblicazione precedente va prima ritirata: chiedilo a un amministratore, poi ricarica il file.";
+      case "DUPLICATE" -> "I dati di questo file sono già pubblicati da una tua pratica precedente. "
+          +"Per cambiare che cosa è pubblico, apri quella pubblicazione. Non serve ricaricare il file.";
       default -> "Caricamento fermato: il contenuto non corrisponde a quello approvato o è stato respinto. "
           +"Ricarica il file per aprire una nuova pratica.";
     };
@@ -368,13 +367,17 @@ final class RowCsvExecution {
   }
 
   // The last decision received by UDP is no longer valid.
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.permits-not-before:1970-01-01T00:00:00Z}")
+  private String permitsNotBefore="1970-01-01T00:00:00Z";
+
   private boolean hidden(JsonNode scope,String source) {
     return db.sql("""
-        select not coalesce((select e.fresh_until>clock_timestamp() from ouf_onboarding.row_control_event e
+        select not coalesce((select e.effective_at>=:cutoff and e.fresh_until>clock_timestamp() from ouf_onboarding.row_control_event e
           join ouf_onboarding.row_control_delivery d on d.event_id=e.event_id and d.recipient='UDP' and d.state='ACK'
           where e.tenant_id=:t and e.source_id=:s and e.stream=jsonb_build_array('MAPPING_READ',cast(:r as text),cast(:u as text))::text
           order by e.sequence desc limit 1),false)
-        """).param("t",tenant).param("s",source).param("r",text(scope,"bundleRef")).param("u",udp).query(Boolean.class).single();
+        """).param("cutoff",java.sql.Timestamp.from(java.time.Instant.parse(permitsNotBefore)))
+        .param("t",tenant).param("s",source).param("r",text(scope,"bundleRef")).param("u",udp).query(Boolean.class).single();
   }
 
   private record Work(UUID id,UUID publication,UUID fence,String source,String phase,int attempt,Map<String,Object> row) {}
@@ -573,7 +576,11 @@ final class RowCsvExecution {
    * does not count. The practices of other people are never considered, nor mentioned.
    */
   boolean alreadyPublished(UUID practice) {
-    return earlier(practice).stream().anyMatch(other->inPhase(other,"VISIBLE"));
+    return previousPublication(practice).isPresent();
+  }
+
+  Optional<UUID> previousPublication(UUID practice) {
+    return earlier(practice).stream().filter(other->inPhase(other,"VISIBLE")).findFirst();
   }
 
   static Map<String,Object> duplicate() {

@@ -224,8 +224,14 @@ public class AuthorizationPolicyRegistry {
   @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
   public boolean renewCsvRead(UUID prior,String source,String ref,String reader,java.time.Duration closing,
                               java.time.Duration skew) {
+    return renewCsvRead(prior,source,ref,reader,closing,skew,false);
+  }
+
+  @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+  public boolean renewCsvRead(UUID prior,String source,String ref,String reader,java.time.Duration closing,
+                              java.time.Duration skew,boolean hide) {
     var read=csvRead(source,ref,reader);
-    boolean allowed=read.proof().isPresent();
+    boolean allowed=!hide && read.proof().isPresent();
     db.sql("""
         insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,stream,
           sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until,grant_ref,grant_revision,
@@ -240,6 +246,13 @@ public class AuthorizationPolicyRegistry {
         .param("revision",read.proof().map(RowAuthority.ReadProof::revision).orElse(null),java.sql.Types.BIGINT)
         .param("closing",!allowed).param("prior",prior).param("s",source).update();
     return allowed;
+  }
+
+  /** Read-only visibility preview. The actual command evaluates and audits again under the policy lock. */
+  public boolean permitted(PrincipalContext actor,ResourceContext resource,String capability,String operation) {
+    var policy=active().orElseThrow(SecurityException::new);
+    return AuthorizationPolicy.evaluate(load(policy.bundleId(),policy.version()),actor,resource,
+        capability,operation,Instant.now()).allowed();
   }
 
   public Optional<ActiveBundle> active() {

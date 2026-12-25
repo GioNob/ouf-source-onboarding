@@ -319,3 +319,29 @@ Il link THS usa `/trusted-human/table-review/?tableReviewId=…`. Il JSON MCP ag
 Le modifiche puntuali usano `{action:"SELECT_ROW_CLASS",classRef}`, `{action:"SELECT_ALTERNATIVE",ordinal,assessRef}`, `{action:"EXCLUDE",ordinal,reason}` o `{action:"REOPEN",ordinal,reason?}`. Le richieste di modifica alla mappatura riaprono la voce con il motivo per l’agente. Semantic riceve una richiesta di modifiche mediante la decisione per voce `CHANGES_REQUESTED`.
 
 La superficie riusa l’identità HUMAN della sessione e il filtro CSRF esistente. Onboarding limita e inoltra ogni richiesta più l’eventuale rilettura di riconciliazione nella pagina. MCP e Semantic conservano le bozze, le ricevute, il lavoro durevole e le decisioni di ripresa.
+
+## Visibilità delle pubblicazioni CSV
+
+La migrazione V105 registra lo stato comunicato da UDP per ente e fonte. Abilitare Onboarding per ultimo, dopo UDP, Gateway e MCP. Occorrono il modello CSV v2, il controllo delle singole colonne, la pagina dei dati pubblicati, la sessione THS e le rotte di servizio.
+
+| Proprietà sotto `ouf.onboarding.row-model` | Variabile | Valore iniziale ed effetto |
+|---|---|---|
+| `visibility-enabled` | `OUF_ONB_ROW_MODEL_VISIBILITY_ENABLED` | `false`. Abilita pagina e comandi di visibilità. Mantieni la rotta per confrontare e consegnare le modifiche già salvate anche dopo lo spegnimento. |
+| `visibility-close-seconds` | `OUF_ONB_ROW_MODEL_VISIBILITY_CLOSE_SECONDS` | `60`, positivo. Dalla prima chiusura senza conferma fino alla richiesta di un permesso breve. Se anche il canale di controllo è interrotto, resta valido il termine del permesso già ricevuto da UDP. |
+| `permits-not-before` | `OUF_ONB_ROW_MODEL_PERMITS_NOT_BEFORE` | `1970-01-01T00:00:00Z`. Dopo un ripristino usa la stessa data UTC in UDP, nel comando di importazione e nel processo ordinario. La configurazione è esterna al database. |
+
+La voce aggiuntiva in `OUF_ONB_ROW_CONTROL_ROUTES_FILE` usa il modello `$CSV`, produttore `ONBOARDING`, destinatario `UDP`, operazione `VISIBILITY` e scope `ouf.udp.onboarding.visibility.write`. La URL termina con `/api/internal/v1/udp/row-model/onboarding/visibility` e la lookup aggiunge `/lookup`. Usa un token per lo scope e la stessa identità TLS del produttore. Le due POST usano `Idempotency-Key` uguale a `eventId`. Massimi di 262144 byte per evento e risposte e 4096 per la richiesta di confronto. Il vettore condiviso è `contracts/row-qualification/visibility.json`.
+
+La regola di esecuzione CSV concede il nuovo scope solo al servizio Onboarding. La capacità HUMAN `ouf.onboarding.visibility.close-others` permette di chiudere colonne pubblicate da altri e non ha assegnazioni iniziali. Le schede seguono `ouf.onboarding.review-card-ttl`, fino a otto ore. Le GET non consumano la scheda. I comandi conservano la risposta nella transazione della decisione.
+
+Il profilo v1 di consegna applica attese di 5, 15, 60, 300 e 900 secondi con variazione fino al 20% e rispetta `Retry-After`. Dopo 128 tentativi o 24 ore la richiesta resta salvata per intervento. La vista `ouf_onboarding.csv_visibility_pauses` mostra tentativi, inizio, prossima scadenza e blocchi per fonte o ritiro. Un blocco non si azzera al riavvio.
+
+### Comandi una tantum dell’immagine
+
+Con i servizi fermi e V105 applicata usa l’ambiente del database dell’immagine e `OUF_ONB_ROW_MODEL_WORKLOAD_TENANT`. Il percorso è un parametro su un volume riservato. L’esportazione contiene solo metadati, IRI, richieste di chiusura e messaggi di ritiro, senza righe. Proteggi anche il motivo del ritiro.
+
+1. Prima del ripristino esegui `esporta <percorso>`. Il file viene scritto con permessi 0600 e sostituzione atomica.
+2. Ripristina la copia e imposta la nuova data minima. Prima di riattivare le letture esegui `importa <percorso>` oppure, se la copia esterna è perduta, `importa --senza-elenco`. Nel secondo caso chi aveva approvato deve confermare le colonne nella THS. Ripetere lo stesso comando con la stessa data e lo stesso contenuto non produce altri effetti. Una copia diversa alla stessa data è rifiutata. L’impronta controlla l’integrità del documento, la custodia del volume spetta a chi opera il ripristino.
+3. Riavvia i servizi con la stessa data minima. Verifica il confronto in `csv_visibility` e la conclusione delle due consegne in `row_control_delivery` con `csv_withdrawal_check` aggiornato alla data scelta. Il rinnovo richiede un confronto recente e consumabile una sola volta.
+
+Il comando conserva autore e motivo quando sono disponibili in `csv_withdrawal_check`. L’outbox originaria non li registra. Il comando THS di ritiro è separato. Il contratto attuale non specifica una scrittura per segnare come letto l’avviso di chiusura da parte di un collega.

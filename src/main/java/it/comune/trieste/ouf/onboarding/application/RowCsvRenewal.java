@@ -37,6 +37,8 @@ final class RowCsvRenewal {
   private final TransactionTemplate tx;
   private final boolean connected;
   private final AuthorizationPolicyRegistry registry;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private VisibilityDelivery visibility;
   @Value("${ouf.onboarding.row-model.udp-client:}") private String udp;
   @Value("${ouf.onboarding.row-model.workload-tenant:}") private String tenant;
 
@@ -115,6 +117,7 @@ final class RowCsvRenewal {
             r.getInt(4),r.getString(5),r.getObject(6,Long.class))).optional();
     if(found.isEmpty()) return; // Another instance is examining it, or has just done.
     var x=found.get();
+    var gate=visibility==null?VisibilityDelivery.Gate.ALIGNED:visibility.gate(x.source,x.ref);
     boolean changed=!policy.bundleId().equals(x.bundle) || !Objects.equals(policy.version(),x.version);
     var publish=last(x,"PUBLISH");
     var read=last(x,"MAPPING_READ");
@@ -123,18 +126,29 @@ final class RowCsvRenewal {
     if(changed) wake(x);
     int failures=changed?0:x.failures;
     Instant next=null; // NULL: wait for an answer, longer and longer.
-    if(until.isEmpty()) {
-      if(!read.shown.isAfter(now)) next=now.plusSeconds(900); // Hidden. A permission may also begin without a new policy.
-      else if(read.closing && read.received) next=read.until;
+    boolean expired=visibility!=null && (read.from.isBefore(visibility.epoch) || publish.from.isBefore(visibility.epoch));
+    if(until.isEmpty() || gate==VisibilityDelivery.Gate.HIDE) {
+      if(!read.shown.isAfter(now) || read.shown.isBefore(visibility==null?Instant.EPOCH:visibility.epoch)) {
+        next=now.plusSeconds(900);
+        if(gate==VisibilityDelivery.Gate.HIDE) visibility.closing(x.source);
+      } else if(read.closing && read.received) {
+        next=read.until;
+        if(gate==VisibilityDelivery.Gate.HIDE) visibility.closing(x.source);
+      }
       else if(read.settled()) {
         if(queued()) next=now.plusSeconds(1);
-        else registry.renewCsvRead(read.event,x.source,x.ref,udp,CLOSING,SKEW);
+        else if(gate==VisibilityDelivery.Gate.HIDE) {
+          registry.renewCsvRead(read.event,x.source,x.ref,udp,CLOSING,SKEW,true);
+          visibility.closing(x.source);
+        } else registry.renewCsvRead(read.event,x.source,x.ref,udp,CLOSING,SKEW);
       }
+    } else if(gate==VisibilityDelivery.Gate.WAIT) {
+      next=now.plusSeconds(2);
     } else if(read.settled() && publish.settled()) {
       // Nothing to gain when the permission itself ends with the decision.
       boolean longer=until.get().isAfter(read.until.plusSeconds(1));
       var planned=x.next==null || changed || x.failures>0?read.due(0.375):x.next;
-      if(read.closing || read.lost || publish.lost || longer && !planned.isAfter(now)) {
+      if(expired || read.closing || read.lost || publish.lost || longer && !planned.isAfter(now)) {
         if(registry.renewCsvRead(read.event,x.source,x.ref,udp,CLOSING,SKEW)) publish(publish.event);
       } else {
         // Spread: publications approved or recovered together do not stay together.
@@ -142,7 +156,7 @@ final class RowCsvRenewal {
         if(!next.isAfter(now)) next=now.plusSeconds(60);
       }
     }
-    if(next!=null) failures=0;
+    if(next!=null) failures=gate==VisibilityDelivery.Gate.WAIT?Math.max(1,failures):0;
     else next=now.plusSeconds(RowRetry.seconds(failures++));
     db.sql("""
         update ouf_onboarding.csv_execution set renew_at=:next,renew_failures=least(1000,:n),renew_bundle=:b,renew_version=:v
