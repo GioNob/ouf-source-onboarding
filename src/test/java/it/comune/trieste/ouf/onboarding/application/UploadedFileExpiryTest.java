@@ -11,6 +11,7 @@ import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.*;
@@ -31,6 +32,11 @@ class UploadedFileExpiryTest extends RowCsvPracticeFixture {
   private void work() {
     var worker=worker();
     for (int n=0;n<500 && worker.step();n++);
+  }
+
+  /** The tests share a database where a worker takes the first job of any file. */
+  @AfterEach void noJobIsLeft() {
+    db.sql("update ouf_onboarding.file_profile_job set state='CANCELLED',completed_at=clock_timestamp() where idempotency_key='k' and state='READY'").update();
   }
 
   private Practice uploaded() throws Exception { return plain(new Practice(5)); }

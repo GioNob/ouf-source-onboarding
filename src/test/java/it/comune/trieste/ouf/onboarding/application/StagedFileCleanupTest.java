@@ -364,7 +364,7 @@ class StagedFileCleanupTest extends RowCsvPracticeFixture {
     state(p,"WAITING","NEEDED");
     verify(channel,never()).csvCall(any(),any(),any(),any(),any(),any(),any());
     kept(p);
-    db.sql("delete from ouf_onboarding.managed_file_asset where asset_id=:a").param("a",other).update();
+    db.sql("update ouf_onboarding.managed_file_asset set staging_ref=staging_ref||'-other' where asset_id=:a").param("a",other).update();
     later(p);
     worker(p).step();
     state(p,"CONFIRMED",null);
@@ -374,7 +374,7 @@ class StagedFileCleanupTest extends RowCsvPracticeFixture {
           insert into ouf_onboarding.managed_file_asset
             (asset_id,staging_ref,content_hash,media_type,size_bytes,uploaded_by,retention_ref,tenant_id,status)
           values (:a,:ref,:h,'text/csv',1,'author','retention://fixture',:t,'PROFILED')
-          """).param("a",other).param("ref",p.ref).param("h","sha256:"+"1".repeat(64)).param("t",p.tenant).update();
+          """).param("a",UUID.randomUUID()).param("ref",p.ref).param("h","sha256:"+"1".repeat(64)).param("t",p.tenant).update();
       return safe(p,call.getArgument(5));
     }).when(channel).csvCall(eq(p.tenant),any(),any(),any(),any(),any(),any());
     later(p);

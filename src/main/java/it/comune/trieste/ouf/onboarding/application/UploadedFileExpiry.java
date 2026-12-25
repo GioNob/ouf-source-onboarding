@@ -94,19 +94,15 @@ public class UploadedFileExpiry {
   static void requireAvailable(JdbcClient db,UUID asset) { available(db,asset,""); }
 
   /** The caller starts to use the file in this transaction: from here on the expiry waits for it, and then sees it. */
-  static void lockAvailable(JdbcClient db,UUID asset) { available(db,asset," for share of a"); }
+  static void lockAvailable(JdbcClient db,UUID asset) { available(db,asset," for share"); }
 
   private static void available(JdbcClient db,UUID asset,String lock) {
-    db.sql("""
-        select a.status,e.expired_at from ouf_onboarding.managed_file_asset a
-          left join ouf_onboarding.uploaded_file_expiry e using(asset_id) where a.asset_id=:a
-        """+lock).param("a",asset).query((r,i)->{
-          if ("EXPIRED".equals(r.getString(1))) {
-            var at=r.getTimestamp(2).toInstant();
-            throw new DomainFailure(HttpStatus.GONE,"ONB_FILE_EXPIRED",note("EXPIRED",at),Map.of("expiredAt",at.toString()));
-          }
-          return true;
-        }).list();
+    var status=db.sql("select status from ouf_onboarding.managed_file_asset where asset_id=:a"+lock).param("a",asset)
+        .query(String.class).optional();
+    if (!status.equals(Optional.of("EXPIRED"))) return;
+    var at=db.sql("select expired_at from ouf_onboarding.uploaded_file_expiry where asset_id=:a").param("a",asset)
+        .query((r,i)->r.getTimestamp(1).toInstant()).single();
+    throw new DomainFailure(HttpStatus.GONE,"ONB_FILE_EXPIRED",note("EXPIRED",at),Map.of("expiredAt",at.toString()));
   }
 
   /** The file of a version, if it has one. */
