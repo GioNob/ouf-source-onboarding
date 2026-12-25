@@ -541,6 +541,33 @@ class RowModelPostgresTest {
     }
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"READY","DOWN"})
+  void aLateProbeCannotReplaceANewerWindow(String answer) {
+    String t=UUID.randomUUID().toString(), binding="codelist-v1:"+t;
+    var restarted=new SourceApiRecovery(db,transactions,grants);
+    assertThatThrownBy(()->recovery.fetch(t,binding,"read",()->{
+      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(26));
+    })).isInstanceOf(DomainFailure.class);
+    Runnable twoDays=()->assertThat(db.sql("""
+        update ouf_onboarding.api_fetch_recovery set retry_at=retry_at-interval '48 hours',
+          next_probe_at=next_probe_at-interval '48 hours' where tenant_id=:t and paused
+        """).param("t",t).update()).isOne();
+    twoDays.run();
+    recovery.probe(t,binding,(key,cause)->{
+      // This probe is slow. Meanwhile another instance has asked again and opened the window.
+      twoDays.run();
+      restarted.probe(t,binding,(other,reason)->7);
+      if ("DOWN".equals(answer)) throw new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",java.time.Duration.ofHours(1));
+      return 8;
+    });
+    assertThat(db.sql("""
+        select generation=2 and ready_epoch=7 and maximum_attempts=1 and not paused and last_code='SOURCE_UNAVAILABLE'
+          and retry_at<=clock_timestamp() from ouf_onboarding.api_fetch_recovery where tenant_id=:t
+        """).param("t",t).query(Boolean.class).single()).isTrue();
+    assertThat(restarted.fetch(t,binding,"read",()->"ok")).isEqualTo("ok");
+  }
+
   @Test void abandonedReservationAfterTwoDaysNeedsItsOwnProbe() {
     String t=UUID.randomUUID().toString(), binding="codelist-v1:"+t;
     for (String prior:List.of("first","pressure")) {
