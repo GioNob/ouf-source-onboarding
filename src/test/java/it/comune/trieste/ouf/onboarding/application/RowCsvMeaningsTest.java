@@ -234,6 +234,21 @@ class RowCsvMeaningsTest {
     assertThat(RowCsvMeanings.carry(updated,command(offers).get("columns"),offers).size()).isOne();
   }
 
+  @Test void theCardSaysWhichLinksLeadToAnotherRow() throws Exception {
+    var basis=new RowCsvAccessTest().basis;
+    var offers=offers(basis);
+    var part=addPath(offers.withObject("/columns/1/options/0"),basis);
+    for (boolean row:List.of(false,true)) {
+      if (row) part.withObject("/nodes/0/path/0").put("recordGroup","all");
+      var review=RowCsvMeanings.review(basis,offers,JSON.createArrayNode(),false,JSON.createObjectNode());
+      RowCsvMeanings.places(review,offers);
+      var step=JSON.createObjectNode().put("propertyIri","urn:link");
+      step.putArray("key");
+      if (row) step.put("recordGroup","all");
+      assertThat(review.at("/nodes/0/path")).isEqualTo(JSON.createArrayNode().add(step));
+    }
+  }
+
   @Test void onlyTheProposalAlreadyComparedCarriesItsCounts() throws Exception {
     var basis=new RowCsvAccessTest().basis;
     var field=basis.at("/plan/leaves/1/field").asText();

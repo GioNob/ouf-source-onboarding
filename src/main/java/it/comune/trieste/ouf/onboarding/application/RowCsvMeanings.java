@@ -472,7 +472,8 @@ public final class RowCsvMeanings {
         for (var node:parts.get(j).get("nodes")) nodes.computeIfAbsent(node.get("id").asText(),id->{
           var place=JSON.createObjectNode().put("id",id).put("parent",node.get("parent").asText());
           var path=place.putArray("path");
-          for (var step:node.get("path")) path.addObject().<ObjectNode>set("propertyIri",step.get("propertyIri")).set("key",step.get("key"));
+          // recordGroup: a link to another row of the file also needs the key of that row.
+          for (var step:node.get("path")) path.add(((ObjectNode)step).deepCopy().retain("propertyIri","key","recordGroup"));
           return place;
         });
       }

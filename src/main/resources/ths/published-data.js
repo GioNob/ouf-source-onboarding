@@ -117,7 +117,7 @@
   // Public columns that are not here, with the reason known since the approval. A missing permission is another matter.
   function linksText(outside) {
     if (!outside) return 'Per vedere alcuni collegamenti con le righe serve un permesso specifico.';
-    const names=(list,more)=>more ? list.join(', ')+' e altre '+more :
+    const names=(list,more)=>more ? list.join(', ')+(more>1 ? ' e altre '+more : ' e un’altra') :
       list.length>1 ? list.slice(0,-1).join(', ')+' e '+list.at(-1) : list.join('');
     const sentences=outside.causes.map(cause=>{
       const one=cause.columns.length===1 && !cause.columnsMore, single=cause.missing.length===1 && !cause.missingMore;

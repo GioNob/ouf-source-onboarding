@@ -218,6 +218,8 @@ for (const [name,outside,expected] of [
     'c e altre 4 sono pubbliche, ma qui non si vedono: non si possono collegare alla riga. '+
     'd è pubblica, ma qui non si vede: con la tua approvazione il collegamento con la riga è rimasto riservato. '+
     'Lo stesso vale per altre colonne pubbliche. Per vedere altri collegamenti con le righe può servire un permesso specifico.'],
+  ['una sola colonna oltre il massimo',{permission:false,more:0,causes:[{reason:'UNLINKED',local:false,columns:['c'],columnsMore:1,missing:[],missingMore:0}]},
+    'c e un’altra sono pubbliche, ma qui non si vedono: non si possono collegare alla riga.'],
   ['manca davvero un permesso',undefined,'Per vedere alcuni collegamenti con le righe serve un permesso specifico.'],
   ['i collegamenti si vedono già',{permission:false,more:0,causes:[]},'']
 ]) test('colonne pubbliche che non si vedono: '+name, async () => {
