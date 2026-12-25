@@ -19,7 +19,11 @@ class RowGateway implements RowDistinctEvidence {
   RowGateway(Optional<RowControlGateway> transport) { this.transport=transport.orElse(null); }
 
   ArrayNode attest(String tenant,ObjectNode candidate) {
-    return attest(tenant,candidate,()->true,null);
+    String source=source(tenant,candidate);
+    var proofs=RowBothChecks.ask(()->compatible(candidate,transport.check(tenant,source,"INGESTION_RUNTIME","CHECK",candidate)),
+        ()->transport.check(tenant,source,"UDP","CHECK",candidate));
+    verify(proofs,candidate.required("mapping"));
+    return proofs;
   }
 
   ArrayNode attestPeriodic(String tenant,RowPeriodicPreflight.Frozen frozen,java.util.function.BooleanSupplier valid) {
@@ -30,28 +34,35 @@ class RowGateway implements RowDistinctEvidence {
     return proofs;
   }
 
-  private ArrayNode attest(String tenant,ObjectNode candidate,java.util.function.BooleanSupplier valid,JsonNode facts) {
+  private String source(String tenant,ObjectNode candidate) {
     CodelistProfiles.checkCandidate(candidate,false);
     var source=candidate.at("/mapping/scope/sourceId").asText();
     require(transport!=null && !source.isBlank() && tenant.equals(candidate.at("/mapping/scope/tenant").asText())
         && !candidate.path("evidence").has("attestations"),"ROW_COMPATIBILITY");
+    return source;
+  }
+
+  private static ObjectNode compatible(ObjectNode candidate,ObjectNode proof) {
+    CodelistProfiles.expect(proof,CodelistProfiles.profile(candidate.get("mapping")));
+    require("INGESTION_RUNTIME".equals(proof.path("consumer").asText())
+        && proof.path("compatible").isBoolean() && proof.path("compatible").booleanValue(),"ROW_COMPATIBILITY");
+    return proof;
+  }
+
+  // One after the other: UDP is asked only once Ingestion has confirmed exactly the frozen facts, and while they are
+  // still valid. The candidate of an API has no rows, so there is little to gain.
+  private ArrayNode attest(String tenant,ObjectNode candidate,java.util.function.BooleanSupplier valid,JsonNode facts) {
+    var source=source(tenant,candidate);
     var proofs=JSON.createArrayNode();
-    proofs.add(facts==null?transport.check(tenant,source,"INGESTION_RUNTIME","CHECK",candidate)
-        :transport.check(tenant,source,"INGESTION_RUNTIME","CHECK",candidate,valid));
-    CodelistProfiles.expect(proofs.get(0),CodelistProfiles.profile(candidate.get("mapping")));
-    require("INGESTION_RUNTIME".equals(proofs.at("/0/consumer").asText())
-        && proofs.at("/0/compatible").isBoolean() && proofs.at("/0/compatible").booleanValue(),"ROW_COMPATIBILITY");
-    if (facts!=null) {
-      var ingestion=proofs.get(0);
-      require(ingestion.size()==(CodelistPractice.present(candidate.get("mapping"))?8:7) && ("ingestion:"+hash(candidate).substring(7)).equals(ingestion.path("attestationRef").textValue())
-          && hash(candidate).equals(facts.path("candidateHash").textValue())
-          && RowPeriodicGrant.instant(ingestion,"expiresAt").isAfter(java.time.Instant.now()),"ROW_COMPATIBILITY");
-      for (String field:List.of("configurationHash","configRevision","bundleHash"))
-        require(candidate.required("mapping").required(field).equals(ingestion.get(field)),"ROW_COMPATIBILITY");
-    }
+    var ingestion=compatible(candidate,transport.check(tenant,source,"INGESTION_RUNTIME","CHECK",candidate,valid));
+    proofs.add(ingestion);
+    require(ingestion.size()==(CodelistPractice.present(candidate.get("mapping"))?8:7) && ("ingestion:"+hash(candidate).substring(7)).equals(ingestion.path("attestationRef").textValue())
+        && hash(candidate).equals(facts.path("candidateHash").textValue())
+        && RowPeriodicGrant.instant(ingestion,"expiresAt").isAfter(java.time.Instant.now()),"ROW_COMPATIBILITY");
+    for (String field:List.of("configurationHash","configRevision","bundleHash"))
+      require(candidate.required("mapping").required(field).equals(ingestion.get(field)),"ROW_COMPATIBILITY");
     require(valid.getAsBoolean(),"ROW_PREFLIGHT_REQUIRED");
-    proofs.add(facts==null?transport.check(tenant,source,"UDP","CHECK",candidate)
-        :transport.check(tenant,source,"UDP","CHECK",candidate,valid));
+    proofs.add(transport.check(tenant,source,"UDP","CHECK",candidate,valid));
     require("UDP".equals(proofs.at("/1/consumer").asText()),"ROW_COMPATIBILITY");
     verify(proofs,candidate.required("mapping"));
     return proofs;

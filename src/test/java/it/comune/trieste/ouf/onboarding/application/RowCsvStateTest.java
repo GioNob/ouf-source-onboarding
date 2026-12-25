@@ -37,10 +37,10 @@ class RowCsvStateTest {
     var brief=new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
     var asked=new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",java.time.Duration.ofSeconds(300));
     var refused=new SecurityException();
-    assertThat(RowCsvExecution.both(brief,asked)).isSameAs(asked).hasSuppressedException(brief);
-    assertThat(RowCsvExecution.both(asked,brief)).isSameAs(asked);
-    assertThat(RowCsvExecution.both(refused,asked)).isSameAs(refused);
-    assertThat(RowCsvExecution.both(brief,refused)).isSameAs(brief);
+    assertThat(RowBothChecks.both(brief,asked)).isSameAs(asked).hasSuppressedException(brief);
+    assertThat(RowBothChecks.both(asked,brief)).isSameAs(asked);
+    assertThat(RowBothChecks.both(refused,asked)).isSameAs(refused);
+    assertThat(RowBothChecks.both(brief,refused)).isSameAs(brief);
   }
 
   @Test void unexecutableReviewCanBeCorrected() {

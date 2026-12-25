@@ -830,50 +830,15 @@ final class RowCsvExecution {
   private JsonNode check(Work w,String to,ObjectNode candidate) {
     return transport.csvCall(tenant,w.source,"ONBOARDING",to,"CHECK",candidate,()->current(w));
   }
-  private static JsonNode answer(java.util.concurrent.FutureTask<JsonNode> asked) {
-    try {
-      return asked.get();
-    } catch(java.util.concurrent.ExecutionException failed) {
-      if(failed.getCause() instanceof RuntimeException same) throw same;
-      if(failed.getCause() instanceof Error fatal) throw fatal;
-      throw new IllegalStateException("CSV_CHECK",failed.getCause());
-    } catch(InterruptedException stopped) {
-      Thread.currentThread().interrupt();
-      asked.cancel(true);
-      throw pending();
-    }
-  }
 
   private JsonNode checks(Work w,ObjectNode candidate,ObjectNode p) {
     verifyPreflight(candidate,p);
-    var proofs=JSON.createArrayNode();
-    // Each of them reads the whole file, on its own: they are asked together.
-    var udp=new java.util.concurrent.FutureTask<>(()->check(w,"UDP",candidate));
-    Thread.ofVirtual().name("csv-check-udp").start(udp);
-    try {
-      proofs.add(compatible("INGESTION_RUNTIME",check(w,"INGESTION_RUNTIME",candidate),candidate,p));
-    } catch(RuntimeException refused) {
-      // No call of this step outlives it.
-      try {
-        answer(udp);
-      } catch(RuntimeException second) {
-        throw both(refused,second);
-      }
-      throw refused;
-    }
-    proofs.add(compatible("UDP",answer(udp),candidate,p));
+    var proofs=RowBothChecks.ask(()->compatible("INGESTION_RUNTIME",check(w,"INGESTION_RUNTIME",candidate),candidate,p),
+        ()->compatible("UDP",check(w,"UDP",candidate),candidate,p));
     RowGateway.verify(proofs,candidate.get("mapping"));
     return proofs;
   }
-  /** The first decides, unless both only ask to wait: then the longer wait does. */
-  static RuntimeException both(RuntimeException first,RuntimeException second) {
-    var wait=RowCsvPractice.dependencyDelay(first);
-    var other=RowCsvPractice.dependencyDelay(second);
-    boolean longer=wait!=null && other!=null && other.compareTo(wait)>0;
-    var thrown=longer?second:first;
-    if(first!=second) thrown.addSuppressed(longer?first:second);
-    return thrown;
-  }
+
   private static JsonNode compatible(String from,JsonNode proof,ObjectNode candidate,ObjectNode p) {
     CodelistProfiles.expect(proof,CodelistProfiles.selected(p));
     require(from.equals(text(proof,"consumer")) && proof.path("compatible").isBoolean(),"CSV_CHECK");

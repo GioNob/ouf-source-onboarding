@@ -67,6 +67,25 @@ class RowV2ContractTest {
         .thenReturn((ObjectNode)proofs.get(1));
     var gateway=new RowGateway(Optional.of(transport));
     assertThat(gateway.attest(tenant,candidate)).isEqualTo(proofs);
+    var together=new java.util.concurrent.CyclicBarrier(2);
+    var ended=new java.util.concurrent.atomic.AtomicBoolean();
+    var refused=new IllegalArgumentException("refused");
+    var ingestion=mock(RowControlGateway.class);
+    when(ingestion.check(tenant,source,"INGESTION_RUNTIME","CHECK",candidate)).thenAnswer(call->{
+      together.await(20,java.util.concurrent.TimeUnit.SECONDS);
+      if (ended.get()) return proofs.get(0);
+      throw refused;
+    });
+    when(ingestion.check(tenant,source,"UDP","CHECK",candidate)).thenAnswer(call->{
+      together.await(20,java.util.concurrent.TimeUnit.SECONDS);
+      Thread.sleep(200);
+      ended.set(true);
+      return proofs.get(1);
+    });
+    // Each check meets the other one: asked one after the other they would never end. None outlives the request.
+    assertThatThrownBy(()->new RowGateway(Optional.of(ingestion)).attest(tenant,candidate)).isSameAs(refused);
+    assertThat(ended).isTrue();
+    assertThat(new RowGateway(Optional.of(ingestion)).attest(tenant,candidate)).isEqualTo(proofs);
     for (String k:List.of("consumer","bundleHash","configurationHash","configRevision","compatible","attestationRef","expiresAt")) {
       var changed=proofs.deepCopy();
       var udp=(ObjectNode)changed.get(1);
