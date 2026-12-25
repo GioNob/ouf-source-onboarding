@@ -100,6 +100,22 @@ Dopo INSTALL la testa descrive l’ultima promozione. La base vergine ha sequenz
 
 `csv_transition` registra le versioni di revisione. Nel caso con rettifica si hanno 1 DRAFT, 2 VERIFYING, 3 PASS, 4 IN_REVIEW, 5 CHANGES_REQUESTED, 6 VERIFYING, 7 PASS, 8 IN_REVIEW e 9 APPROVED. La conferma usa la revisione di configurazione 8 e porta il contatore a 9. Il callback identico restituisce la ricevuta già registrata. La continuazione univoca in `csv_execution` avanza con fase attesa e identificativo del tentativo, mantenendo il riferimento alla decisione umana.
 
+## Visibilità delle colonne e ritiri
+
+Vale con `visibility-enabled` acceso, oppure dopo un ripristino. Il limite di 128 tentativi e 24 ore descritto sotto non riguarda queste consegne.
+
+| Stato | Evento | Passaggio |
+|---|---|---|
+| Da inviare | Turno del worker, 60 secondi (90 per un ritiro) | `lookup`, poi invio solo se UDP non conosce l’evento |
+| In invio | Ricevuta applicata | Concluso. Una chiusura arrivata nel frattempo parte subito dopo |
+| In invio | Ricevuta non applicata | Nuovo evento dallo stato ricevuto. Le chiusure restano, l’apertura si chiede di nuovo |
+| In invio | Attesa: guasto passeggero, risposta persa, turno passato | Da inviare, stesso evento, dopo un tempo crescente fino a 15 minuti |
+| In invio | Rifiuto | Da inviare entro 15 minuti, con segnalazione. Dopo 400 o 422, se UDP non conosce l’evento, come una ricevuta non applicata |
+| Qualsiasi | Riavvio, servizio spento, 128 tentativi o 24 ore | Nessun cambiamento. Dopo il limite solo una segnalazione |
+| Qualsiasi | Importazione dopo un ripristino | Da inviare subito, con tentativi azzerati. Le aperture in corso si scartano, le chiusure restano |
+
+Non esiste uno stato fermo in attesa di una persona. Le segnalazioni e i parametri sono nel registro della configurazione, «Visibilità delle pubblicazioni CSV».
+
 ## Ripresa e autorità
 
 Durante un’attesa transitoria la pratica conserva l’ultimo stato verificato e il passo POLL. Il worker prenota una pratica alla volta per tenant con lease di 90 secondi. Il limite complessivo è di 128 prenotazioni e 24 ore dalla conferma, comprese le fasi riuscite. Le attese usano 5, 15, 60, 300 e 900 secondi più fino al 20% e rispettano Retry-After. In EXECUTING e PROMOTING la scheda indica `next.pollAfterSeconds` di al più 60 secondi, perché la persona veda l'avanzamento senza attendere il worker. In PROMOTING la conferma PROMOTE chiesta da UDP anticipa il controllo successivo a 5 secondi, anche durante un’attesa già prevista: prova che il servizio ha ripreso a rispondere. Le consegne degli eventi mantengono le code V62–V63, i loro identificativi, il lookup e le ricevute. Il trasporto avvia le richieste CSV sotto controllo della fonte e della politica e attende la risposta dopo il rilascio dei blocchi. Un veto, una deriva o un errore sconosciuto impedisce la ripresa automatica. Il riavvio conserva l'incidente e il budget. Il rinnovo HUMAN delle code esistenti non rinnova il budget di csv_execution.
