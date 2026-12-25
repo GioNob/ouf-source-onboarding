@@ -36,6 +36,7 @@ ouf:
       links-choice: ${OUF_ONB_ROW_MODEL_LINKS_CHOICE:false}
       visibility-enabled: ${OUF_ONB_ROW_MODEL_VISIBILITY_ENABLED:false}
       visibility-close-seconds: ${OUF_ONB_ROW_MODEL_VISIBILITY_CLOSE_SECONDS:60}
+      visibility-name-claims: ${OUF_ONB_ROW_MODEL_VISIBILITY_NAME_CLAIMS:name,preferred_username}
       permits-not-before: ${OUF_ONB_ROW_MODEL_PERMITS_NOT_BEFORE:1970-01-01T00:00:00Z}
       v2-enabled: ${OUF_ONB_ROW_MODEL_V2_ENABLED:false}
       csv-max-rows: ${OUF_ONB_ROW_MODEL_CSV_MAX_ROWS:10000}

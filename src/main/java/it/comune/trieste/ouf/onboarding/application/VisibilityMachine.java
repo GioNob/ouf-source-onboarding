@@ -77,7 +77,9 @@ final class VisibilityMachine {
     boolean same=before!=null && before.get("number").asLong()==remote.get("number").asLong()
         && before.get("stateHash").equals(remote.get("stateHash"));
     if(log.has("restoreLimit")) {
-      var limited=intersect(remote.get("open"),log.remove("restoreLimit"));
+      // UDP behind: the approvals kept here still hold. Otherwise the most closed of all copies.
+      boolean behind=before!=null && remote.get("number").asLong()<before.get("number").asLong();
+      var limited=intersect(behind?before.get("open"):remote.get("open"),log.remove("restoreLimit"));
       if(before!=null) limited=intersect(limited,before.get("open"));
       var removed=minus(remote.get("open"),limited);
       if(!empty(removed)) close(iris(removed.get("columns")),iris(removed.get("links")),UUID.randomUUID(),now);
@@ -91,14 +93,18 @@ final class VisibilityMachine {
         && (version || empty(minus(remote.get("open"),sent.get("open"))));
     if(!settled && log.has("sending")) log.withObject("/pending").setAll((ObjectNode)log.remove("sending"));
     log.remove("sending");
-    if(before!=null && !version && !settled && (sent!=null || !same)) {
+    if(sent!=null && !settled && !version && "OPEN".equals(sent.path("action").asText()))
+      log.set("review",restrict(sent.get("open")).get("columns")); // Lost, not approved again: the person is asked.
+    // Nothing to send for a lost opening when both sides already agree on the state before it.
+    if(before!=null && !version && !settled && (!same || sent!=null && (log.has("pending") || log.has("ceiling")))) {
       // A refused opening is not an approval to open again. Retain the last confirmed ceiling.
       log.put("hidden",true);
       long old=before.get("number").asLong(), peer=remote.get("number").asLong();
       var ceiling=log.has("ceiling")?log.get("ceiling"):before.get("open");
       var target=restrict(peer<old && !log.has("confirm")?ceiling:intersect(ceiling,remote.get("open")));
       log.set("ceiling",target);
-      UUID decision=log.has("pending")?UUID.fromString(log.get("pending").fieldNames().next()):approval;
+      boolean closes=empty(minus(target,remote.get("open"))); // What opens again always cites its approval.
+      UUID decision=closes && log.has("pending")?UUID.fromString(log.get("pending").fieldNames().next()):approval;
       send(target,decision,now,Math.max(old,peer)+1);
       return;
     }

@@ -41,10 +41,6 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   @Value("${ouf.onboarding.row-model.visibility-enabled:false}") private boolean visibilityEnabled;
   @Value("${ouf.onboarding.row-model.permits-not-before:1970-01-01T00:00:00Z}") private String permitsNotBefore="1970-01-01T00:00:00Z";
 
-  String visibilityRoute(String tenant,String source) {
-    return resolve(new Key(tenant,source,"ONBOARDING","UDP",VISIBILITY)).fingerprint;
-  }
-
   ObjectNode visibility(ObjectNode body,boolean lookup,java.util.function.BooleanSupplier valid) {
     var route=resolve(new Key(body.required("tenant").textValue(),body.required("sourceId").textValue(),
         "ONBOARDING","UDP",VISIBILITY));
@@ -793,6 +789,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
           if (Set.of(401,403,404,408,425,429).contains(status) || status>=500 && status<600)
             throw new RowDelivery.Transient(retrySeconds(retry),status);
         }
+        if (status==422 && VISIBILITY.equals(route.key.operation))
+          throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
         // The owner has read the candidate and rejects its content.
         if (status==422 && "CHECK".equals(route.key.operation))
           throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
@@ -823,7 +821,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       // The peer may have committed before a disconnect. Only a lookup can settle that attempt.
       for (Throwable cause=invalid;cause!=null;cause=cause.getCause()) {
         if (cause instanceof javax.net.ssl.SSLException) break;
-        if (cause instanceof HttpTimeoutException || cause instanceof EOFException || cause instanceof SocketException)
+        if (cause instanceof HttpTimeoutException || cause instanceof EOFException || cause instanceof SocketException
+            || cause instanceof IOException && cause.getCause()==null && VISIBILITY.equals(route.key.operation))
           throw new RowDelivery.Transient(0);
       }
       throw new IllegalStateException("ROW_UNVERIFIED");

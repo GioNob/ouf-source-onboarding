@@ -7,7 +7,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.sql.Timestamp;
 import java.time.*;
 import java.util.*;
-import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -53,7 +52,7 @@ final class VisibilityDelivery {
   void closing(String source) {
     db.sql("""
         update ouf_onboarding.csv_visibility set journal=journal-'awaitClosing',due_at=clock_timestamp()
-        where tenant_id=:t and source_id=:s and journal->>'awaitClosing'='true' and blocked is null
+        where tenant_id=:t and source_id=:s and journal->>'awaitClosing'='true'
         """).param("t",tenant).param("s",source).update();
   }
 
@@ -76,13 +75,13 @@ final class VisibilityDelivery {
     if(m.busy()) return Gate.WAIT;
     int checked=db.sql("""
         update ouf_onboarding.csv_visibility set checked_at=null
-        where tenant_id=:t and source_id=:s and epoch=:epoch and blocked is null and fence is null
+        where tenant_id=:t and source_id=:s and epoch=:epoch and fence is null
           and checked_at>clock_timestamp()-interval '30 seconds' and journal->'state'->>'bundleRef'=:ref
         """).param("t",tenant).param("s",source).param("epoch",Timestamp.from(epoch)).param("ref",ref).update();
     if(checked==1) return Gate.ALIGNED;
     db.sql("""
         update ouf_onboarding.csv_visibility set due_at=coalesce(due_at,clock_timestamp())
-        where tenant_id=:t and source_id=:s and blocked is null
+        where tenant_id=:t and source_id=:s
         """).param("t",tenant).param("s",source).update();
     return Gate.WAIT;
   }
@@ -106,7 +105,7 @@ final class VisibilityDelivery {
         // A new cutoff invalidates previous comparisons, even for streams that no longer renew.
         db.sql("""
             update ouf_onboarding.csv_visibility set checked_at=null,due_at=clock_timestamp()
-            where tenant_id=:t and epoch is distinct from :epoch and due_at is null and blocked is null
+            where tenant_id=:t and epoch is distinct from :epoch and due_at is null
             """).param("t",tenant).param("epoch",Timestamp.from(epoch)).update();
         var withdrawals=new VisibilityWithdrawals(db,tx,channel,tenant,epoch);
         for(int i=0;i<20;i++) {
@@ -120,24 +119,23 @@ final class VisibilityDelivery {
     });
   }
 
-  record Claim(String source,String ref,UUID approval,UUID fence,int attempt,Instant first,String route,ObjectNode event) {}
+  record Claim(String source,String ref,UUID approval,UUID fence,int attempt,boolean invalid,ObjectNode event) {}
 
   private Claim claim() {
     var claim=db.sql("""
-        select p.source_id,b.bundle_ref,d.decision_id,j.journal,j.attempts,j.first_at,j.route_hash
+        select p.source_id,b.bundle_ref,d.decision_id,j.journal,j.attempts,j.waiting
         """+PUBLICATION+"""
         join ouf_onboarding.csv_visibility j on j.tenant_id=p.tenant_id and j.source_id=p.source_id
-        where p.tenant_id=:t and j.due_at<=clock_timestamp() and j.blocked is null
+        where p.tenant_id=:t and j.due_at<=clock_timestamp()
           and j.journal->>'awaitClosing' is distinct from 'true'
         """+ACTIVE+"""
         order by j.due_at,p.source_id limit 1 for update of j skip locked
         """).param("t",tenant).query((r,i)->{
           var m=new VisibilityMachine(tenant,r.getString(1),parseFile(r.getString(4)));
           m.launch();
-          var first=r.getTimestamp(6);
           return new AbstractMap.SimpleEntry<>(m,new Claim(m.source,r.getString(2),
               m.log.has("approval")?uuid(m.log.get("approval")):r.getObject(3,UUID.class),UUID.randomUUID(),
-              r.getInt(5)+1,first==null?Instant.now():first.toInstant(),r.getString(7),m.flight()));
+              r.getInt(5)+1,INVALID_REQUEST.equals(r.getString(6)),m.flight()));
         }).optional();
     if(claim.isEmpty()) return null;
     var c=claim.get().getValue();
@@ -156,29 +154,32 @@ final class VisibilityDelivery {
         """+PUBLICATION+"""
         join ouf_onboarding.csv_visibility j on j.tenant_id=p.tenant_id and j.source_id=p.source_id
         where p.tenant_id=:t and p.source_id=:s and b.bundle_ref=:ref and j.fence=:f
-          and j.due_at>clock_timestamp() and j.first_at+interval '24 hours'>clock_timestamp()
+          and j.due_at>clock_timestamp()
         """+ACTIVE+")").param("t",tenant).param("s",c.source).param("ref",c.ref).param("f",c.fence)
         .query(Boolean.class).single();
+  }
+
+  /** The turn of this worker is over, or the publication has changed: nothing was refused. */
+  private boolean turn(Claim c) {
+    if(!current(c)) throw new RowDelivery.Transient(0);
+    return true;
   }
 
   boolean step() {
     var c=tx.execute(status->claim());
     if(c==null) return false;
+    boolean sent=false;
     try {
-      if(exhausted(c.attempt,c.first)) throw new IllegalStateException();
-      String route=channel.visibilityRoute(tenant,c.source);
-      require(c.route==null || c.route.equals(route),"ROW_ROUTE");
-      if(db.sql("""
-          update ouf_onboarding.csv_visibility set route_hash=:r where tenant_id=:t and source_id=:s and fence=:f
-          """).param("t",tenant).param("s",c.source).param("f",c.fence).param("r",route).update()!=1) return true;
       var query=lookup(tenant,c.source,c.ref,UUID.randomUUID(),c.event);
-      var reply=channel.visibility(query,true,()->current(c));
+      var reply=channel.visibility(query,true,()->turn(c));
       var peer=verify(reply,query,true);
       require(c.event!=null || reply.has("status"),"ROW_DRIFT");
       if(peer!=null) require(c.ref.equals(peer.get("bundleRef").asText()),"ROW_DRIFT");
-      if(c.event!=null && reply.has("status") && peer!=null && !peer.path("withdrawn").asBoolean()) {
+      // Refused as malformed and never recorded: discard it. The machine derives a new one from the state received.
+      if(c.event!=null && !c.invalid && reply.has("status") && peer!=null && !peer.path("withdrawn").asBoolean()) {
         // A lost ACK is reconciled first. UDP fences old bases on OPEN and intersects CLOSE.
-        reply=channel.visibility(c.event,false,()->current(c));
+        sent=true;
+        reply=channel.visibility(c.event,false,()->turn(c));
         peer=verify(reply,query,false);
       }
       if(peer==null) {
@@ -194,30 +195,35 @@ final class VisibilityDelivery {
       var evidence=reply;
       tx.executeWithoutResult(status->settle(c,remote,applied,evidence));
     } catch(RuntimeException failure) {
-      var pause=pause(c.attempt,c.first,failure);
+      String reason=RowRetry.malformed(failure) && !sent?"CONFIGURATION":reason(failure); // The lookup says nothing about the event.
       db.sql("""
-          update ouf_onboarding.csv_visibility set fence=null,blocked=:reason,
+          update ouf_onboarding.csv_visibility set fence=null,waiting=:reason,
             due_at=clock_timestamp()+make_interval(secs=>:seconds)
           where tenant_id=:t and source_id=:s and fence=:f
           """).param("t",tenant).param("s",c.source).param("f",c.fence)
-          .param("reason",pause.reason,java.sql.Types.VARCHAR).param("seconds",pause.seconds).update();
+          .param("reason",reason).param("seconds",pause(c.attempt,failure)).update();
+      if(db.sql("select exists(select from ouf_onboarding.csv_visibility_pauses where alert and withdrawal is null "
+          +"and tenant_id=:t and source_id=:s)").param("t",tenant).param("s",c.source).query(Boolean.class).single())
+        LOG.warn("VISIBILITY_DELIVERY_DELAYED operation=VISIBILITY reason={} attempts={}",reason,c.attempt);
     }
     return true;
   }
 
-  static boolean exhausted(int attempt,Instant first) {
-    return attempt>128 || !Instant.now().isBefore(first.plusSeconds(86400));
+  static final String INVALID_REQUEST="REQUEST_INVALID";
+
+  /** Diagnostics only: no value ends a delivery. Everything except SERVICE and DATABASE is a refusal. */
+  static String reason(RuntimeException failure) {
+    return RowRetry.malformed(failure)?INVALID_REQUEST:RowRetry.definitive(failure)?"REQUEST_REJECTED":RowRetry.reason(failure);
   }
 
-  record Pause(String reason,long seconds) {}
-  static Pause pause(int attempt,Instant first,RuntimeException failure) {
-    if(attempt>=128 || exhausted(attempt,first)) return new Pause("EXHAUSTED",0);
-    if(!(failure instanceof RowDelivery.Transient) && !(failure instanceof org.springframework.dao.TransientDataAccessException))
-      return new Pause("BLOCKED",0);
-    long base=new long[]{5,15,60,300,900}[Math.clamp(attempt-1,0,4)];
-    long wait=base+ThreadLocalRandom.current().nextLong(base/5+1);
-    if(failure instanceof RowDelivery.Transient t) wait=Math.max(wait,t.retryAfter);
-    return new Pause(null,Math.min(wait,Math.max(1,Duration.between(Instant.now(),first.plusSeconds(86400)).toSeconds()+1)));
+  /**
+   * WAITING, REFUSED -> the same delivery again, until UDP answers. A failure that may pass waits from 5 seconds to
+   * 15 minutes. A refusal can only be repaired elsewhere (policy, route, credential): look every 15 minutes.
+   * Neither the attempts nor the time spent stop it. They only raise the alert of csv_visibility_pauses.
+   */
+  static long pause(int attempt,RuntimeException failure) {
+    boolean waiting=Set.of("SERVICE","DATABASE").contains(reason(failure));
+    return RowRetry.seconds(waiting?attempt-1:Integer.MAX_VALUE,failure);
   }
 
   private void settle(Claim c,ObjectNode remote,boolean applied,ObjectNode evidence) {
@@ -237,13 +243,13 @@ final class VisibilityDelivery {
     var before=m.current();
     m.receive(remote,applied,c.approval,Instant.now());
     if(m.busy() && m.log.has("ceiling") && !m.log.has("confirm")) m.log.put("awaitClosing",true);
-    if(c.event!=null) db.sql("""
+    if(c.event!=null && !evidence.has("status")) db.sql("""
         insert into ouf_onboarding.csv_visibility_receipt(event_id,tenant_id,source_id,body,receipt)
         values(:id,:t,:s,cast(:body as jsonb),cast(:receipt as jsonb))
         """).param("id",uuid(c.event.get("eventId"))).param("t",tenant).param("s",c.source)
         .param("body",canonical(c.event)).param("receipt",canonical(evidence)).update();
     if(!remote.equals(before) || c.event!=null)
-      store.history(m,"UDP",c.event!=null && !applied?"REFUSED":"STATE",before,remote,
+      store.history(m,"UDP",null,c.event!=null && !applied?"REFUSED":"STATE",before,remote,
           c.event==null?null:uuid(c.event.get("decisionRef")));
     if(remote.get("withdrawn").asBoolean()) {
       // The remote withdrawal has no event identity in this protocol. The local trigger creates one for Ingestion.
@@ -257,11 +263,11 @@ final class VisibilityDelivery {
           due_at=case when :pending then clock_timestamp()+make_interval(secs=>:delay) end,
           checked_at=case when not :pending and :idle then clock_timestamp() end,
           attempts=case when :retry then attempts else 0 end,
-          first_at=case when :retry then first_at end,route_hash=case when :retry then route_hash end
+          first_at=case when :retry then first_at end,waiting=null
         where tenant_id=:t and source_id=:s and fence=:f
         """).param("j",canonical(m.log)).param("epoch",Timestamp.from(epoch)).param("pending",pending)
         .param("retry",pending && c.event!=null && !applied)
-        .param("delay",pending && c.event!=null && !applied?pause(c.attempt,c.first,new RowDelivery.Transient(0)).seconds:0)
+        .param("delay",pending && c.event!=null && !applied?pause(c.attempt,new RowDelivery.Transient(0)):0)
         .param("idle",c.event==null).param("t",tenant).param("s",c.source).param("f",c.fence).update();
   }
 }

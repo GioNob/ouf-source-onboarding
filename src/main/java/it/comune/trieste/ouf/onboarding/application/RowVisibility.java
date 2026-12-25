@@ -131,10 +131,10 @@ public final class RowVisibility {
         .put("owner",p.owner(actor)).put("withdrawn",p.withdrawn);
     var history=out.putArray("history");
     db.sql("""
-        select actor,recorded_at,kind,before_state,after_state from ouf_onboarding.csv_visibility_history
+        select actor,recorded_at,kind,before_state,after_state,actor_name from ouf_onboarding.csv_visibility_history
         where tenant_id=:t and source_id=:s order by id desc
         """).param("t",actor.tenantId()).param("s",p.source).query((r,i)->{
-          var item=JSON.createObjectNode().put("actor",r.getString(1)).put("at",r.getTimestamp(2).toInstant().toString())
+          var item=JSON.createObjectNode().put("actor",r.getString(1)).put("name",r.getString(6)).put("at",r.getTimestamp(2).toInstant().toString())
               .put("kind",r.getString(3));
           if(!"null".equals(r.getString(4))) item.set("before",parseFile(r.getString(4)));
           item.set("after",parseFile(r.getString(5)));
@@ -142,7 +142,7 @@ public final class RowVisibility {
         }).list().forEach(history::add);
     if(p.withdrawn) {
       db.sql("""
-          select w.effective_at,k.actor,k.reason,not exists(
+          select w.effective_at,k.actor,k.reason,k.actor_name,not exists(
             select from ouf_onboarding.row_mapping_withdrawal_outbox o
             join ouf_onboarding.row_control_delivery d on d.event_id=o.event_id
             left join ouf_onboarding.csv_withdrawal_check chk on chk.event_id=o.event_id
@@ -152,7 +152,7 @@ public final class RowVisibility {
           where w.scope=:ref
           """).param("ref",p.ref).param("epoch",java.sql.Timestamp.from(Instant.parse(cutoff)))
           .query((r,i)->out.put("at",r.getTimestamp(1).toInstant().toString())
-              .put("actor",r.getString(2)).put("reason",r.getString(3)).put("done",r.getBoolean(4))).single();
+              .put("actor",r.getString(2)).put("reason",r.getString(3)).put("actorName",r.getString(4)).put("done",r.getBoolean(5))).single();
       return out;
     }
     var m=store.read(actor.tenantId(),p.source,false).orElse(null);
@@ -161,10 +161,13 @@ public final class RowVisibility {
     var now=Instant.now();
     out.setAll(plan.description());
     out.set("state",m.current());
-    out.set("selected",JSON.valueToTree(m.selected()));
+    var selected=m.selected();
+    for(String section:List.of("sending","pending")) for(var item:m.log.path(section)) selected.removeAll(iris(item.get("columns")));
+    out.set("selected",JSON.valueToTree(selected)); // As it will be: what is being closed is no longer chosen.
     out.put("busy",m.busy()).put("closing",m.log.has("closingSince")).put("hidden",m.hidden(now,seconds))
         .put("confirmation",m.log.has("confirm"));
-    out.put("blocked",db.sql("select blocked is not null from ouf_onboarding.csv_visibility where tenant_id=:t and source_id=:s")
+    out.put("delayed",db.sql("select exists(select from ouf_onboarding.csv_visibility_pauses "
+        +"where alert and withdrawal is null and tenant_id=:t and source_id=:s)")
         .param("t",actor.tenantId()).param("s",p.source).query(Boolean.class).single());
     if(!p.owner(actor)) out.remove("warnings");
     var projection=VisibilityPlan.projected(plan.model,iris(m.current().at("/open/columns")));
@@ -192,6 +195,11 @@ public final class RowVisibility {
       uuid(body.path("commandId"));
       base(body,"baseNumber","baseHash");
       switch(action) {
+        case "seen" -> {
+          require(body.size()==5,INVALID);
+          var at=body.path("closedAt").asText("");
+          require(Instant.parse(at).toString().equals(at),INVALID);
+        }
         case "visibility" -> {
           require(body.size()==5,INVALID);
           iris(body.path("openColumns"));
@@ -206,10 +214,11 @@ public final class RowVisibility {
         default -> throw new IllegalArgumentException();
       }
       return body;
-    } catch(IllegalArgumentException ex) { throw problem(400,INVALID); }
+    } catch(IllegalArgumentException | java.time.format.DateTimeParseException ex) { throw problem(400,INVALID); }
   }
 
-  public ObjectNode post(PrincipalContext actor,String action,byte[] bytes) {
+  /** The name is only shown, next to the identifier: it grants nothing and can be missing. */
+  public ObjectNode post(PrincipalContext actor,String name,String action,byte[] bytes) {
     var body=command(action,bytes);
     UUID practice=uuid(body.get("practice")),key=uuid(body.get("commandId"));
     return tx.execute(status->{
@@ -248,13 +257,20 @@ public final class RowVisibility {
           and intent=:h and response is not null and tenant_id=:t and subject_id=:s and issuer=:i limit 1
           """).param("p",practice).param("c",card).param("h",hash(intent)).param("t",actor.tenantId())
           .param("s",actor.subjectId()).param("i",actor.issuer()).query(String.class).optional();
-      if(prior.isPresent()) response.put("result",prior.get());
+      if(action.equals("seen")) {
+        // It neither opens nor closes: no base, no card, and a delivery in progress goes on. A newer notice stays.
+        db.sql("""
+            update ouf_onboarding.csv_visibility set journal=journal-'notice'
+            where tenant_id=:t and source_id=:s and journal->'notice'->>'at'=:at
+            """).param("t",actor.tenantId()).param("s",p.source).param("at",body.get("closedAt").asText()).update();
+        response.put("result","SEEN");
+      } else if(prior.isPresent()) response.put("result",prior.get());
       else {
         var m=store.read(actor.tenantId(),p.source,true).orElseThrow(RowVisibility::stale);
         if(m.current()==null || !p.ref.equals(m.current().path("bundleRef").asText())) throw stale();
         var before=m.log.deepCopy();
         var plan=plan(p);
-        String result=action.equals("visibility")?change(actor,p,m,plan,body,response):decide(actor,p,m,plan,body);
+        String result=action.equals("visibility")?change(actor,name,p,m,plan,body,response):decide(actor,name,p,m,plan,body);
         response.put("result",result);
         if(!before.equals(m.log)) store.save(m);
       }
@@ -267,7 +283,7 @@ public final class RowVisibility {
     });
   }
 
-  private String change(PrincipalContext actor,Publication p,VisibilityMachine m,VisibilityPlan plan,
+  private String change(PrincipalContext actor,String name,Publication p,VisibilityMachine m,VisibilityPlan plan,
                         ObjectNode body,ObjectNode response) {
     var now=Instant.now();
     UUID key=uuid(body.get("commandId"));
@@ -277,6 +293,8 @@ public final class RowVisibility {
     var state=m.current();
     var current=state.required("open");
     var closing=m.selected();
+    var wanted=iris(target.get("columns"));
+    wanted.removeAll(closing); // Neither public nor being opened: a new request.
     closing.removeAll(iris(target.get("columns")));
     var opened=minus(target,current);
     boolean owner=p.owner(actor),fresh=baseMatches(body,state);
@@ -292,9 +310,14 @@ public final class RowVisibility {
       if(m.flight()!=null) removed.addAll(iris(minus(m.flight().get("open"),closed).get("links")));
       m.close(closing,removed,key,now);
       m.launch();
-      store.history(m,actor.subjectId(),"CLOSE",current,intersect(current,closed),key);
-      if(!owner) m.log.set("notice",JSON.createObjectNode().put("actor",actor.subjectId()).put("at",now.toString()));
-      if(!opening) return "CLOSING";
+      store.history(m,actor.subjectId(),name,"CLOSE",current,intersect(current,closed),key);
+      if(!owner) m.log.set("notice",JSON.createObjectNode().put("actor",actor.subjectId()).put("name",name).put("at",now.toString()));
+      if(!opening) {
+        // No card during a delivery or before a confirmation. Never drop the request in silence.
+        if(!owner || wanted.isEmpty()) return "CLOSING";
+        m.log.set("review",target.get("columns"));
+        return "CLOSING_REVIEW";
+      }
       m.log.set("review",target.get("columns"));
       if(!fresh) return "CLOSING_REVIEW";
     } else {
@@ -313,7 +336,7 @@ public final class RowVisibility {
     return closing.isEmpty()?"CARD":"CLOSING_CARD";
   }
 
-  private String decide(PrincipalContext actor,Publication p,VisibilityMachine m,VisibilityPlan plan,ObjectNode body) {
+  private String decide(PrincipalContext actor,String name,Publication p,VisibilityMachine m,VisibilityPlan plan,ObjectNode body) {
     var now=Instant.now();
     boolean confirm=!body.has("decision");
     if(m.busy() || m.log.has("hidden") || confirm!=m.log.has("confirm") || !baseMatches(body,m.current())) throw stale();
@@ -326,7 +349,7 @@ public final class RowVisibility {
     var after="APPROVED".equals(result)?expected.get("open"):before;
     if("APPROVED".equals(result)) m.send(after,key,now,m.current().get("number").asLong()+1);
     m.log.remove(List.of("card","review","confirm"));
-    store.history(m,actor.subjectId(),result,before,after,key);
+    store.history(m,actor.subjectId(),name,result,before,after,key);
     return result;
   }
 }

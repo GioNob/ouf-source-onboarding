@@ -117,7 +117,10 @@ final class RowCsvExecution {
           +"Il file e le tue scelte non sono stati modificati. Ricarica il file per approvare un piano con il vocabolario aggiornato.";
       case "SUPERSEDED" -> "Questa pratica è stata sostituita: hai approvato di nuovo lo stesso file in una pratica più recente. "
           +(published?"":"Da qui non sarà pubblicato nulla. ")+"Segui la pratica più recente.";
-      case "DUPLICATE" -> "I dati di questo file sono già pubblicati da una tua pratica precedente. "
+      case "DUPLICATE" -> "I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida. "
+          +"Da qui non sarà pubblicato nulla. Se i dati pubblicati vanno bene, segui la pratica precedente. Se volevi correggere "
+          +"il modello, la pubblicazione precedente va prima ritirata: chiedilo a un amministratore, poi ricarica il file.";
+      case "DUPLICATE_LINKED" -> "I dati di questo file sono già pubblicati da una tua pratica precedente. "
           +"Per cambiare che cosa è pubblico, apri quella pubblicazione. Non serve ricaricare il file.";
       default -> "Caricamento fermato: il contenuto non corrisponde a quello approvato o è stato respinto. "
           +"Ricarica il file per aprire una nuova pratica.";
@@ -243,6 +246,8 @@ final class RowCsvExecution {
   @org.springframework.beans.factory.annotation.Autowired @org.springframework.context.annotation.Lazy
   private RowCsvPractice practice;
   @Value("${ouf.onboarding.row-model.workload-tenant:}") private String tenant;
+  @Value("${ouf.onboarding.published-data.enabled:false}") private boolean publishedData;
+  @Value("${ouf.onboarding.row-model.visibility-enabled:false}") private boolean visibilityEnabled;
 
   RowCsvExecution(JdbcClient db,TransactionTemplate tx,Optional<RowControlGateway> channel,
                   org.springframework.beans.factory.ObjectProvider<RowPublication> publication,
@@ -583,8 +588,9 @@ final class RowCsvExecution {
     return earlier(practice).stream().filter(other->inPhase(other,"VISIBLE")).findFirst();
   }
 
-  static Map<String,Object> duplicate() {
-    return SourceApiNext.blocked("CSV_DUPLICATE","OPERATOR",List.of(),stopped("DUPLICATE",false));
+  /** The page of the previous publication exists only when both functions are on. */
+  Map<String,Object> duplicate() {
+    return SourceApiNext.blocked("CSV_DUPLICATE","OPERATOR",List.of(),stopped(linked()?"DUPLICATE_LINKED":"DUPLICATE",false));
   }
 
   // As seen by a later one that has not published anything yet. This is the check that counts when two run together.
@@ -611,8 +617,10 @@ final class RowCsvExecution {
     if("DUPLICATE".equals(reason) && !alreadyPublished(practice))
       return "Da questa pratica non è stato pubblicato nulla, perché i dati erano già pubblicati da una tua pratica precedente. "
           +"Quella pubblicazione è stata ritirata: ora puoi ricaricare il file per aprire una nuova pratica.";
-    return stopped(reason,published);
+    return stopped("DUPLICATE".equals(reason) && linked()?"DUPLICATE_LINKED":reason,published);
   }
+
+  private boolean linked() { return publishedData && visibilityEnabled; }
 
   // Time alone never closes a run that can still be completed.
   private void maintain() {

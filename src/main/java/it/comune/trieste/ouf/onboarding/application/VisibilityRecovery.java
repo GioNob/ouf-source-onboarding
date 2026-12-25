@@ -80,13 +80,14 @@ public final class VisibilityRecovery {
         }).list().forEach(items::add);
     var withdrawals=snapshot.putArray("withdrawals");
     db.sql("""
-        select e.*,k.actor,k.reason from ouf_onboarding.row_control_event e
+        select e.*,k.actor,k.actor_name,k.reason from ouf_onboarding.row_control_event e
         left join ouf_onboarding.csv_withdrawal_check k using(event_id)
         where e.tenant_id=:t and e.operation='WITHDRAW' and exists(
           select from ouf_onboarding.csv_practice p where p.source_id=e.source_id and p.tenant_id=e.tenant_id)
         order by e.source_id,e.sequence
         """).param("t",tenant).query((r,i)->{
-          var item=JSON.createObjectNode().put("actor",r.getString("actor")).put("reason",r.getString("reason"))
+          var item=JSON.createObjectNode().put("actor",r.getString("actor"))
+              .put("name",r.getString("actor_name")).put("reason",r.getString("reason"))
               .put("at",r.getTimestamp("effective_at").toInstant().toString());
           item.set("message",RowDelivery.control(r));
           return item;
@@ -155,7 +156,8 @@ public final class VisibilityRecovery {
       }
       store.save(m);
       db.sql("""
-          update ouf_onboarding.csv_visibility set fence=null,checked_at=null,epoch=null
+          update ouf_onboarding.csv_visibility set fence=null,checked_at=null,epoch=null,
+            attempts=0,first_at=null,waiting=null,due_at=clock_timestamp()
           where tenant_id=:t and source_id=:s
           """).param("t",tenant).param("s",source).update();
     }
@@ -188,14 +190,16 @@ public final class VisibilityRecovery {
         .param("id",id).query((r,i)->RowDelivery.control(r)).single();
     require(canonical(body).equals(canonical(frozen)),INVALID);
     db.sql("""
-        insert into ouf_onboarding.csv_withdrawal_check(event_id,actor,reason) values(:id,:a,:r)
-        on conflict(event_id) do update set epoch=null,udp_withdrawn=false,fence=null,
-          actor=excluded.actor,reason=excluded.reason,due_at=coalesce(ouf_onboarding.csv_withdrawal_check.due_at,clock_timestamp())
+        insert into ouf_onboarding.csv_withdrawal_check(event_id,actor,actor_name,reason) values(:id,:a,:name,:r)
+        on conflict(event_id) do update set epoch=null,udp_withdrawn=false,fence=null,actor=excluded.actor,
+          actor_name=excluded.actor_name,reason=excluded.reason,
+          attempts=0,first_at=null,waiting=null,due_at=clock_timestamp()
         """).param("id",id).param("a",item.required("actor").textValue(),java.sql.Types.VARCHAR)
+        .param("name",item.required("name").textValue(),java.sql.Types.VARCHAR)
         .param("r",item.required("reason").textValue(),java.sql.Types.VARCHAR).update();
     db.sql("""
         update ouf_onboarding.row_control_delivery set state='READY',fence=null,receipt_ref=null,ack_at=null,
-          duplicate=null,reason=null,due_at=clock_timestamp() where event_id=:id and state not in ('BLOCKED','EXHAUSTED')
+          duplicate=null,reason=null,due_at=clock_timestamp() where event_id=:id
         """).param("id",id).update();
     disabled.add(source);
   }

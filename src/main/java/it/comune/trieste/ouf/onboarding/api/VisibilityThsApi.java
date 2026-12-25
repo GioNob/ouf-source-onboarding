@@ -5,8 +5,11 @@ import it.comune.trieste.ouf.onboarding.application.RowVisibility;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.*;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.*;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -15,7 +18,22 @@ import org.springframework.web.bind.annotation.*;
     "ouf.authorization.ths.enabled"},havingValue="true")
 final class VisibilityThsApi {
   private final RowVisibility service;
-  VisibilityThsApi(RowVisibility service) { this.service=service; }
+  private final List<String> claims;
+  VisibilityThsApi(RowVisibility service,
+      @Value("${ouf.onboarding.row-model.visibility-name-claims:name,preferred_username}") List<String> claims) {
+    this.service=service;
+    this.claims=claims;
+  }
+
+  /** From the login of the verified session, never from the request. The identity stays the subject of the token. */
+  private String name() {
+    var user=((OAuth2AuthenticationToken)SecurityContextHolder.getContext().getAuthentication()).getPrincipal();
+    if(user!=null) for(String claim:claims) if(user.getAttributes().get(claim) instanceof String raw) {
+      String name=raw.replaceAll("\\p{C}","").strip();
+      if(!name.isEmpty()) return name.substring(0,Math.min(200,name.length()));
+    }
+    return null;
+  }
 
   @GetMapping("/publications")
   ResponseEntity<?> publications(HttpServletRequest request) {
@@ -35,12 +53,12 @@ final class VisibilityThsApi {
     return ok(service.page(actor,UUID.fromString(id)).put("csrfHeader",token.getHeaderName()).put("csrfToken",token.getToken()));
   }
 
-  @PostMapping(value={"/visibility","/visibility/decide","/visibility/confirm"},consumes=MediaType.APPLICATION_JSON_VALUE)
+  @PostMapping(value={"/visibility","/visibility/decide","/visibility/confirm","/visibility/seen"},consumes=MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<?> post(HttpServletRequest request,@RequestBody byte[] body) {
     var actor=principal(request);
     if(request.getQueryString()!=null) return error(400,"VISIBILITY_INVALID");
     var path=request.getRequestURI();
-    return ok(service.post(actor,path.substring(path.lastIndexOf('/')+1),body));
+    return ok(service.post(actor,name(),path.substring(path.lastIndexOf('/')+1),body));
   }
 
   private static ResponseEntity<?> ok(Object data) {

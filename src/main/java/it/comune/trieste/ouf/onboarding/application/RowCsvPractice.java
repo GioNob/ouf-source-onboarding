@@ -2120,7 +2120,7 @@ public class RowCsvPractice {
     if (duplicate(h)) {
       // No card and no link to one. The earlier practice can still be withdrawn: nothing is recorded here.
       if (h.phase().awaitsPerson()) out.put("state","HELD");
-      var next=RowCsvExecution.duplicate();
+      var next=execution.duplicate();
       if(publishedData && visibilityEnabled) execution.previousPublication(h.id()).ifPresent(id->{
         var previous=head(h.tenant(),id,false);
         out.putAll(visibility(previous));

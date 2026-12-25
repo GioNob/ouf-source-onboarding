@@ -3186,7 +3186,6 @@ class RowCsvPersistenceTest {
     var initial=JSON.createObjectNode().put("bundleRef",ref).put("number",0).put("stateHash",hash(model)).put("withdrawn",false);
     var columns=new VisibilityPlan(model,null).fields.keySet();
     initial.set("open",VisibilityWire.open(columns,List.of()));
-    when(channel.visibilityRoute(tenant,id)).thenReturn(hash(pin));
     when(channel.visibility(any(),eq(true),any())).thenAnswer(call->{
       ObjectNode q=call.getArgument(0);
       var reply=q.deepCopy().retain("eventId","bodyHash").put("status","ABSENT");
@@ -3199,30 +3198,30 @@ class RowCsvPersistenceTest {
     var command=JSON.createObjectNode().put("practice",practice.toString()).put("commandId",UUID.randomUUID().toString())
         .put("baseNumber",0).put("baseHash",hash(model));
     command.set("openColumns",initial.at("/open/columns"));
-    var card=service.post(user,"visibility",VisibilityTest.bytes(command));
+    var card=service.post(user,null,"visibility",VisibilityTest.bytes(command));
     assertThat(card.path("result").textValue()).isEqualTo("CARD");
     assertThat(service.page(user,practice).at("/card/opened/links/0").asText()).isEqualTo("urn:link");
     var decide=command.deepCopy().put("commandId",UUID.randomUUID().toString()).put("decision","APPROVE");
     decide.remove("openColumns");
     decide.set("cardId",card.get("cardId"));
     decide.set("cardHash",card.get("cardHash"));
-    assertThatThrownBy(()->service.post(colleague,"decide",VisibilityTest.bytes(decide))).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->service.post(colleague,null,"decide",VisibilityTest.bytes(decide))).isInstanceOf(SecurityException.class);
     var close=command.deepCopy().put("commandId",UUID.randomUUID().toString()).put("baseHash",VisibilityWire.EMPTY);
     close.putArray("openColumns");
     var barrier=new CyclicBarrier(2);
     try(var pool=Executors.newFixedThreadPool(2)) {
       Callable<ObjectNode> action=()->{
         barrier.await(10,TimeUnit.SECONDS);
-        return service.post(colleague,"visibility",VisibilityTest.bytes(close));
+        return service.post(colleague,null,"visibility",VisibilityTest.bytes(close));
       };
       var one=pool.submit(action);
       var two=pool.submit(action);
       assertThat(one.get(15,TimeUnit.SECONDS)).isEqualTo(two.get(15,TimeUnit.SECONDS));
       assertThat(one.get().path("result").textValue()).isEqualTo("CLOSING");
     }
-    assertThatThrownBy(()->service.post(user,"decide",VisibilityTest.bytes(decide))).isInstanceOfSatisfying(
+    assertThatThrownBy(()->service.post(user,null,"decide",VisibilityTest.bytes(decide))).isInstanceOfSatisfying(
         DomainFailure.class,e->assertThat(e.code()).isEqualTo("VISIBILITY_CARD_STALE"));
-    assertThatThrownBy(()->service.post(colleague,"visibility",VisibilityTest.bytes(close.deepCopy().put("baseNumber",3))))
+    assertThatThrownBy(()->service.post(colleague,null,"visibility",VisibilityTest.bytes(close.deepCopy().put("baseNumber",3))))
         .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.code()).isEqualTo("VISIBILITY_COMMAND_REUSED"));
     var view=service.page(user,practice);
     assertThat(view.at("/notice/actor").asText()).isEqualTo("other");
@@ -3270,10 +3269,10 @@ class RowCsvPersistenceTest {
         .put("baseNumber",1).put("baseHash",hash(pending));
     confirm.set("cardId",proof.get("cardId"));
     confirm.set("cardHash",proof.get("cardHash"));
-    assertThatThrownBy(()->service.post(colleague,"confirm",VisibilityTest.bytes(confirm))).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->service.post(colleague,null,"confirm",VisibilityTest.bytes(confirm))).isInstanceOf(SecurityException.class);
     for(int i=0;i<2;i++) {
       confirm.put("commandId",UUID.randomUUID().toString());
-      assertThat(service.post(user,"confirm",VisibilityTest.bytes(confirm)).path("result").textValue()).isEqualTo("CONFIRMED");
+      assertThat(service.post(user,null,"confirm",VisibilityTest.bytes(confirm)).path("result").textValue()).isEqualTo("CONFIRMED");
     }
     verifyNoInteractions(store);
   }
@@ -3290,7 +3289,6 @@ class RowCsvPersistenceTest {
     journal.save(m);
     var remote=base.deepCopy().put("stateHash",hash(source));
     remote.set("open",VisibilityWire.open(List.of("urn:example:property"),List.of()));
-    when(channel.visibilityRoute(tenant,id)).thenReturn(hash(pin));
     when(channel.visibility(any(),eq(true),any())).thenAnswer(call->{
       ObjectNode q=call.getArgument(0);
       var reply=q.deepCopy().retain("eventId","bodyHash").put("status","ABSENT");
@@ -3349,6 +3347,389 @@ class RowCsvPersistenceTest {
     verify(channel,times(2)).dispatch(eq(body),eq("INGESTION_RUNTIME"),any());
     assertThat(db.sql("select count(*) from ouf_onboarding.row_control_delivery where event_id=:id and state='ACK'")
         .param("id",VisibilityWire.uuid(body.get("eventId"))).query(Integer.class).single()).isEqualTo(2);
+  }
+
+  private VisibilityPeer peer;
+  private RowVisibility pageOf;
+  private String first,second;
+
+  /** The columns of the publication, all public, and a UDP that keeps its own state. */
+  private VisibilityDelivery visible(java.time.Instant epoch) throws Exception {
+    promoted();
+    var model=new RowCsvAccessTest().basis;
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      db.sql("update ouf_onboarding.csv_practice set column_access_enabled=true where practice_id=:p")
+          .param("p",scope.practiceRef()).update();
+      db.sql("update ouf_onboarding.csv_receipt set model=:m where practice_id=:p")
+          .param("p",scope.practiceRef()).param("m",canonical(model)).update();
+    });
+    when(grants.permitted(any(),any(),anyString(),anyString())).thenReturn(true);
+    var columns=new ArrayList<>(new VisibilityPlan(model,null).fields.keySet());
+    assertThat(columns).hasSize(2);
+    first=columns.get(0);
+    second=columns.get(1);
+    peer=new VisibilityPeer(ref,columns);
+    when(channel.visibility(any(),anyBoolean(),any())).thenAnswer(call->{
+      java.util.function.BooleanSupplier turn=call.getArgument(2);
+      if(!turn.getAsBoolean()) throw new SecurityException();
+      return peer.visibility(call.getArgument(0),call.getArgument(1));
+    });
+    when(channel.dispatch(any(),anyString(),any())).thenAnswer(call->{
+      ObjectNode body=call.getArgument(0);
+      return "UDP".equals(call.getArgument(1))?peer.withdraw(body):JSON.createObjectNode()
+          .put("eventId",body.get("eventId").asText()).put("bodyHash",hash(body))
+          .put("receiptRef",UUID.randomUUID().toString()).put("duplicate",false);
+    });
+    pageOf=new RowVisibility(db,transactions,grants,60);
+    org.springframework.test.util.ReflectionTestUtils.setField(pageOf,"cutoff",epoch.toString());
+    new VisibilityStore(db).ensure(tenant,id);
+    return worker(epoch);
+  }
+
+  private VisibilityDelivery worker(java.time.Instant epoch) {
+    return new VisibilityDelivery(db,transactions,Optional.of(channel),tenant,true,epoch.toString(),60);
+  }
+
+  private int visibilityDue() {
+    return db.sql("update ouf_onboarding.csv_visibility set due_at=clock_timestamp() where tenant_id=:t and due_at is not null")
+        .param("t",tenant).update();
+  }
+
+  private long visibilityWait() {
+    return db.sql("select extract(epoch from due_at-clock_timestamp())::bigint from ouf_onboarding.csv_visibility where tenant_id=:t")
+        .param("t",tenant).query(Long.class).single();
+  }
+
+  private boolean visibilityAlert() {
+    return db.sql("select exists(select from ouf_onboarding.csv_visibility_pauses where tenant_id=:t and alert)")
+        .param("t",tenant).query(Boolean.class).single();
+  }
+
+  private VisibilityMachine journal() { return new VisibilityStore(db).read(tenant,id,false).orElseThrow(); }
+
+  /** Time passes, without any new failure and without any person. */
+  private void settleVisibility(VisibilityDelivery worker) {
+    for(int i=0;i<10;i++) {
+      visibilityDue();
+      worker.closing(id); // The shorter permit has been queued.
+      if(!worker.step() && !journal().busy()) return;
+    }
+  }
+
+  private VisibilityDelivery.Gate gateNow(VisibilityDelivery worker) {
+    return transactions.execute(status->worker.gate(id,ref));
+  }
+
+  private VisibilityDelivery.Gate gate(VisibilityDelivery worker) {
+    for(int i=0;i<3;i++) {
+      var gate=gateNow(worker);
+      if(gate!=VisibilityDelivery.Gate.WAIT) return gate;
+      settleVisibility(worker);
+    }
+    return VisibilityDelivery.Gate.WAIT;
+  }
+
+  private final PrincipalContext colleague=new PrincipalContext("other",tenant,PrincipalContext.ActorType.HUMAN,null,"acr",
+      "issuer","audience",Set.of(RowVisibility.OTHERS));
+
+  private ObjectNode ask(PrincipalContext actor,String action,java.util.function.Consumer<ObjectNode> fill) {
+    var state=journal().current();
+    var body=JSON.createObjectNode().put("practice",scope.practiceRef().toString()).put("commandId",UUID.randomUUID().toString())
+        .put("baseNumber",state.get("number").asLong()).put("baseHash",state.get("stateHash").asText());
+    fill.accept(body);
+    return pageOf.post(actor,"Nome "+actor.subjectId(),action,VisibilityTest.bytes(body));
+  }
+
+  private String choose(PrincipalContext actor,String... columns) {
+    return ask(actor,"visibility",body->body.set("openColumns",JSON.valueToTree(new TreeSet<>(List.of(columns)))))
+        .get("result").textValue();
+  }
+
+  private void openWithCard(String... columns) {
+    assertThat(choose(user,columns)).isEqualTo("CARD");
+    var card=pageOf.page(user,scope.practiceRef()).required("card");
+    assertThat(ask(user,"decide",body->{
+      body.put("decision","APPROVE").set("cardId",card.get("cardId"));
+      body.set("cardHash",card.get("cardHash"));
+    }).get("result").textValue()).isEqualTo("APPROVED");
+  }
+
+  // UDP or IAM stopped for more than a day, the service itself stopped, many attempts: only a signal.
+  @Test void visibilityDeliveryNeverStops() throws Exception {
+    var worker=visible(java.time.Instant.EPOCH);
+    settleVisibility(worker);
+    assertThat(choose(user,second)).isEqualTo("CLOSING");
+    peer.down=new RowDelivery.Transient(0,503);
+    assertThat(worker.step()).isTrue();
+    assertThat(visibilityWait()).isBetween(3L,6L);
+    assertThat(visibilityAlert()).isFalse();
+    db.sql("update ouf_onboarding.csv_visibility set attempts=400,first_at=clock_timestamp()-interval '30 hours' where tenant_id=:t")
+        .param("t",tenant).update();
+    visibilityDue();
+    assertThat(worker(java.time.Instant.EPOCH).step()).isTrue();
+    assertThat(visibilityWait()).isBetween(700L,900L);
+    assertThat(visibilityAlert()).isTrue();
+    assertThat(pageOf.page(user,scope.practiceRef()).path("closing").asBoolean()).isTrue();
+    peer.down=null;
+    visibilityDue();
+    assertThat(worker(java.time.Instant.EPOCH).step()).isTrue();
+    assertThat(peer.columns()).containsExactly(second);
+    assertThat(journal().busy()).isFalse();
+    assertThat(visibilityAlert()).isFalse();
+    // Stopped during a simple comparison. At the restart it is not already over.
+    db.sql("""
+        update ouf_onboarding.csv_visibility set first_at=clock_timestamp()-interval '3 days',attempts=1,fence=gen_random_uuid(),
+          due_at=clock_timestamp()-interval '3 days' where tenant_id=:t
+        """).param("t",tenant).update();
+    assertThat(gate(worker(java.time.Instant.EPOCH))).isEqualTo(VisibilityDelivery.Gate.ALIGNED);
+  }
+
+  // A 403 while a policy changes, a turn that ends while waiting for the source: the same event goes on.
+  @Test void visibilityRefusalIsReportedAndTriedAgain() throws Exception {
+    var worker=visible(java.time.Instant.EPOCH);
+    settleVisibility(worker);
+    choose(user,second);
+    peer.refusals.add(new SecurityException());
+    assertThat(worker.step()).isTrue();
+    var event=journal().flight();
+    assertThat(visibilityWait()).isBetween(700L,900L);
+    assertThat(visibilityAlert()).isTrue();
+    visibilityDue();
+    assertThat(worker.step()).isTrue();
+    assertThat(peer.wire).containsExactly(event);
+    assertThat(visibilityAlert()).isFalse();
+
+    openWithCard(first,second);
+    var opening=journal().flight();
+    doAnswer(call->{ // The turn of 60 seconds has passed in the meantime.
+      db.sql("update ouf_onboarding.csv_visibility set due_at=clock_timestamp() where tenant_id=:t").param("t",tenant).update();
+      java.util.function.BooleanSupplier turn=call.getArgument(2);
+      if(!turn.getAsBoolean()) throw new SecurityException();
+      return peer.visibility(call.getArgument(0),call.getArgument(1));
+    }).doAnswer(call->peer.visibility(call.getArgument(0),call.getArgument(1))).when(channel).visibility(any(),anyBoolean(),any());
+    assertThat(worker.step()).isTrue();
+    assertThat(visibilityWait()).isLessThan(10);
+    assertThat(visibilityAlert()).isFalse();
+    visibilityDue();
+    assertThat(worker.step()).isTrue();
+    assertThat(peer.wire).containsExactly(event,opening);
+    assertThat(peer.columns()).containsExactly(first,second);
+  }
+
+  @Test void malformedVisibilityEventIsReplacedAndAnOpeningIsAskedAgain() throws Exception {
+    var worker=visible(java.time.Instant.EPOCH);
+    settleVisibility(worker);
+    choose(user,second);
+    var invalid=new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
+    peer.refusals.add(invalid);
+    assertThat(worker.step()).isTrue();
+    var refused=journal().flight();
+    visibilityDue();
+    assertThat(worker.step()).isTrue();
+    var next=journal().flight();
+    assertThat(next.get("eventId")).isNotEqualTo(refused.get("eventId"));
+    assertThat(next.get("open")).isEqualTo(refused.get("open"));
+    settleVisibility(worker);
+    assertThat(peer.columns()).containsExactly(second);
+    assertThat(peer.wire).hasSize(1);
+
+    openWithCard(first,second);
+    peer.refusals.add(invalid);
+    assertThat(worker.step()).isTrue();
+    visibilityDue();
+    assertThat(worker.step()).isTrue();
+    settleVisibility(worker);
+    assertThat(peer.columns()).containsExactly(second); // The approval was for that event only.
+    assertThat(journal().busy()).isFalse();
+    var page=pageOf.page(user,scope.practiceRef());
+    assertThat(page.path("hidden").asBoolean()).isFalse();
+    assertThat(page.get("review")).isEqualTo(JSON.valueToTree(List.of(first,second)));
+    openWithCard(first,second);
+    settleVisibility(worker);
+    assertThat(peer.columns()).containsExactly(first,second);
+  }
+
+  // The client already replaced is no longer able to read: its revocation closes nothing.
+  @Test void revocationOfAReplacedClientKeepsThePublicationVisible() throws Exception {
+    var worker=visible(java.time.Instant.EPOCH);
+    settleVisibility(worker);
+    String insert="""
+        insert into ouf_authorization.row_iam_revocation
+          (event_id,grant_ref,tenant_id,source_id,principal,revision,effective_at,owner_id,closes)
+        values(gen_random_uuid(),'fixture',:t,:s,'worker-old',:n,clock_timestamp(),'revoker',:closes)
+        """;
+    db.sql(insert).param("t",tenant).param("s",id).param("n",1).param("closes",false).update();
+    assertThat(pageOf.publications(user)).hasSize(1);
+    assertThat(choose(user,second)).isEqualTo("CLOSING");
+    settleVisibility(worker);
+    assertThat(peer.columns()).containsExactly(second);
+    db.sql(insert).param("t",tenant).param("s",id).param("n",2).param("closes",true).update();
+    assertThat(pageOf.publications(user)).isEmpty();
+  }
+
+  @Test void closingDuringADeliveryDoesNotLoseTheOpeningInSilence() throws Exception {
+    var worker=visible(java.time.Instant.EPOCH);
+    settleVisibility(worker);
+    assertThat(choose(user,second)).isEqualTo("CLOSING");
+    assertThat(pageOf.page(user,scope.practiceRef()).get("selected")).isEqualTo(JSON.valueToTree(List.of(second)));
+    settleVisibility(worker);
+    assertThat(choose(colleague)).isEqualTo("CLOSING");
+    // The second is being closed by a colleague. The person, on an older page, closes it too and asks for the first.
+    assertThat(choose(user,first)).isEqualTo("CLOSING_REVIEW");
+    settleVisibility(worker);
+    assertThat(peer.columns()).isEmpty();
+    var page=pageOf.page(user,scope.practiceRef());
+    assertThat(page.get("review")).isEqualTo(JSON.valueToTree(List.of(first)));
+    openWithCard(first);
+    // An opening already approved is not a new one.
+    assertThat(choose(user)).isEqualTo("CLOSING");
+    settleVisibility(worker);
+    assertThat(peer.columns()).isEmpty();
+  }
+
+  @Test void noticeOfAColleagueIsReadOnceAndCarriesTheName() throws Exception {
+    var worker=visible(java.time.Instant.EPOCH);
+    settleVisibility(worker);
+    assertThat(choose(colleague,second)).isEqualTo("CLOSING");
+    var page=pageOf.page(user,scope.practiceRef());
+    var notice=page.required("notice");
+    assertThat(notice.get("actor").asText()).isEqualTo("other");
+    assertThat(notice.get("name").asText()).isEqualTo("Nome other");
+    assertThat(page.at("/history/0/name").asText()).isEqualTo("Nome other");
+    java.util.function.Function<String,ObjectNode> seen=at->ask(user,"seen",body->body.put("closedAt",at).put("baseNumber",99));
+    var flight=journal().flight();
+    assertThat(seen.apply("2026-01-01T00:00:00Z").get("result").asText()).isEqualTo("SEEN"); // Replaced by a newer one.
+    assertThat(pageOf.page(user,scope.practiceRef()).get("notice")).isEqualTo(notice);
+    assertThatThrownBy(()->ask(colleague,"seen",body->body.set("closedAt",notice.get("at")))).isInstanceOf(SecurityException.class);
+    for(int i=0;i<2;i++) assertThat(seen.apply(notice.get("at").asText()).get("result").asText()).isEqualTo("SEEN");
+    assertThat(pageOf.page(user,scope.practiceRef()).has("notice")).isFalse();
+    assertThat(journal().flight()).isEqualTo(flight);
+    for(String wrong:List.of("","ieri","2026-01-01T00:00:00.000Z"))
+      assertThatThrownBy(()->seen.apply(wrong)).isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.status().value()).isEqualTo(400));
+    settleVisibility(worker);
+    assertThat(peer.columns()).containsExactly(second);
+  }
+
+  /** What a restore brings back in the database of Onboarding, with the attempts of that moment. */
+  private Map<String,Object> visibilityCopy() {
+    db.sql("update ouf_onboarding.csv_visibility set attempts=130,first_at=clock_timestamp()-interval '3 days' where tenant_id=:t")
+        .param("t",tenant).update();
+    return db.sql("select journal::text journal,attempts,first_at,s.status from ouf_onboarding.csv_visibility "
+        +"join ouf_onboarding.source s using(source_id) where tenant_id=:t")
+        .param("t",tenant).query().singleRow();
+  }
+
+  private void restoreVisibility(Map<String,Object> copy) {
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      for(String table:List.of("receipt","history","command","import"))
+        db.sql("delete from ouf_onboarding.csv_visibility_"+table+" where tenant_id=:t").param("t",tenant).update();
+      db.sql("""
+          update ouf_onboarding.csv_visibility set journal=cast(:j as jsonb),attempts=:n,first_at=:at,fence=null,
+            checked_at=null,epoch=null,due_at=clock_timestamp() where tenant_id=:t
+          """).param("j",copy.get("journal")).param("n",copy.get("attempts")).param("at",copy.get("first_at"))
+          .param("t",tenant).update();
+      for(String table:List.of("csv_withdrawal_check","row_control_delivery","row_control_event","row_delivery_identity"))
+        db.sql("delete from ouf_onboarding."+table+" where event_id in (select event_id from "
+            +"ouf_onboarding.row_mapping_withdrawal_outbox where tenant_id=:t)").param("t",tenant).update();
+      db.sql("delete from ouf_onboarding.row_mapping_withdrawal_outbox where tenant_id=:t").param("t",tenant).update();
+      db.sql("update ouf_onboarding.source set status=:was where source_id=:s").param("s",id)
+          .param("was",copy.get("status")).update();
+    });
+  }
+
+  private void importVisibility(java.time.Instant epoch,ObjectNode list) {
+    transactions.executeWithoutResult(status->new VisibilityRecovery(db,tenant,epoch).restore(list));
+  }
+
+  /**
+   * The copy has the first column closed and the second public. After it the second was closed too, and the first
+   * was opened again with an approval. No old copy may show again the column closed last.
+   */
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"UDP","ONBOARDING","BOTH","ONBOARDING_NO_LIST","BOTH_NO_LIST"})
+  void restoredVisibilityRealignsAlone(String restored) throws Exception {
+    var worker=visible(java.time.Instant.EPOCH);
+    settleVisibility(worker);
+    choose(user,second);
+    settleVisibility(worker);
+    var there=peer.copy();
+    var here=visibilityCopy();
+    db.sql("update ouf_onboarding.csv_visibility set attempts=0,first_at=null where tenant_id=:t").param("t",tenant).update();
+    choose(user);
+    settleVisibility(worker);
+    openWithCard(first);
+    settleVisibility(worker);
+    assertThat(peer.columns()).containsExactly(first);
+    var list=new VisibilityRecovery(db,tenant,java.time.Instant.EPOCH).snapshot();
+    boolean onboarding=!restored.equals("UDP"),listed=!restored.endsWith("NO_LIST");
+    if(!restored.startsWith("ONBOARDING")) peer.restore(there);
+    if(onboarding) restoreVisibility(here);
+    var epoch=java.time.Instant.now().minusMillis(1);
+    var after=worker(epoch);
+    org.springframework.test.util.ReflectionTestUtils.setField(pageOf,"cutoff",epoch.toString());
+    assertThat(gateNow(after)).isEqualTo(VisibilityDelivery.Gate.HIDE);
+    importVisibility(epoch,listed?list:null);
+    assertThat(gateNow(after)).isEqualTo(VisibilityDelivery.Gate.HIDE);
+    peer.down=new RowDelivery.Transient(0,503); // UDP comes back later.
+    assertThat(after.step()).isTrue();
+    peer.down=null;
+    settleVisibility(after);
+    assertThat(journal().busy()).isFalse();
+    assertThat(canonical(journal().current())).isEqualTo(canonical(peer.current()));
+    if(!listed) {
+      // Without the list nobody knows the latest closures: nothing is readable until the owner confirms.
+      assertThat(gate(after)).isEqualTo(VisibilityDelivery.Gate.HIDE);
+      if(restored.startsWith("ONBOARDING")) assertThat(peer.columns()).isEmpty();
+      var card=pageOf.page(user,scope.practiceRef()).required("card");
+      assertThat(ask(user,"confirm",body->{
+        body.set("cardId",card.get("cardId"));
+        body.set("cardHash",card.get("cardHash"));
+      }).get("result").textValue()).isEqualTo("CONFIRMED");
+    } else assertThat(peer.columns()).doesNotContain(second);
+    if(restored.equals("UDP")) assertThat(peer.columns()).containsExactly(first); // The approval was never lost.
+    settleVisibility(after);
+    assertThat(gate(after)).isEqualTo(VisibilityDelivery.Gate.ALIGNED);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"UDP","ONBOARDING","BOTH"})
+  void restoredWithdrawalIsDeliveredAgain(String restored) throws Exception {
+    var worker=visible(java.time.Instant.EPOCH);
+    settleVisibility(worker);
+    var there=peer.copy();
+    var here=visibilityCopy();
+    db.sql("update ouf_onboarding.source set status='DISABLED' where source_id=:s").param("s",id).update();
+    var before=new VisibilityWithdrawals(db,transactions,channel,tenant,java.time.Instant.EPOCH);
+    assertThat(before.step()).isTrue();
+    assertThat(peer.withdrawn()).isTrue();
+    var list=new VisibilityRecovery(db,tenant,java.time.Instant.EPOCH).snapshot();
+    if(!restored.equals("ONBOARDING")) peer.restore(there);
+    if(!restored.equals("UDP")) restoreVisibility(here);
+    else db.sql("update ouf_onboarding.csv_withdrawal_check set attempts=130,first_at=clock_timestamp()-interval '3 days'").update();
+    var epoch=java.time.Instant.now().minusMillis(1);
+    importVisibility(epoch,list);
+    var after=new VisibilityWithdrawals(db,transactions,channel,tenant,epoch);
+    for(RuntimeException failure:List.of(new RowDelivery.Transient(0,503),new SecurityException())) {
+      peer.down=failure;
+      assertThat(after.step()).isTrue();
+      assertThat(visibilityAlert()).isEqualTo(failure instanceof SecurityException);
+      db.sql("update ouf_onboarding.csv_withdrawal_check set due_at=clock_timestamp() where due_at is not null").update();
+    }
+    db.sql("update ouf_onboarding.csv_withdrawal_check set attempts=400,first_at=clock_timestamp()-interval '30 hours' where due_at is not null").update();
+    peer.down=null;
+    assertThat(after.step()).isTrue();
+    assertThat(after.step()).isFalse();
+    assertThat(peer.withdrawn()).isTrue();
+    assertThat(visibilityAlert()).isFalse();
+    assertThat(db.sql("""
+        select count(*) from ouf_onboarding.row_control_delivery d join ouf_onboarding.row_control_event e using(event_id)
+        where e.source_id=:s and e.operation='WITHDRAW' and d.state='ACK'
+        """).param("s",id).query(Integer.class).single()).isEqualTo(2);
+    assertThat(db.sql("select count(*) from ouf_onboarding.row_delivery_incident i join ouf_onboarding.row_control_event e using(event_id) "
+        +"where e.source_id=:s and i.resolved_at is null").param("s",id).query(Integer.class).single()).isZero();
+    assertThat(pageOf.publications(user).at("/0/withdrawn").asBoolean()).isTrue();
   }
 
   /** One pass of the job and of the deliveries, as they run every few seconds. */
@@ -4164,8 +4545,14 @@ class RowCsvPersistenceTest {
     assertThat(incident(other)).isEmpty();
     var read=csv.read(user,id,scope.practiceRef());
     assertThat(read).containsEntry("state","BLOCKED");
-    assertThat((String)read.get("message")).contains("già pubblicati","precedente","cambiare che cosa è pubblico")
+    assertThat((String)read.get("message")).contains("già pubblicati","precedente","correggere il modello","amministratore");
+    var linked=execution(channel);
+    for(String on:List.of("publishedData","visibilityEnabled"))
+      org.springframework.test.util.ReflectionTestUtils.setField(linked,on,true);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"execution",linked);
+    assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("già pubblicati","cambiare che cosa è pubblico")
         .doesNotContain("amministratore");
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"execution",configured);
     withdraw(other);
     assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("è stata ritirata","ora puoi ricaricare il file")
         .doesNotContain("amministratore");

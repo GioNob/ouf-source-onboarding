@@ -102,15 +102,29 @@ class VisibilityTest {
     assertFalse(m.busy());
   }
 
-  @Test void compareBothPinsAndNeverReopenFromAnImport() {
+  @Test void compareBothPinsAndNeverReopenWithoutAnApproval() {
     var m=machine(closed);
     m.receive(start,false,decision,now);
     assertEquals(closed.get("open"),m.flight().get("open"));
     assertEquals(2,m.flight().path("number").asInt());
-    var restored=machine(opened);
+    // Onboarding behind: the list does not open what this copy does not know as approved.
+    var restored=machine(closed);
     restored.log.set("restoreLimit",opened.get("open"));
-    restored.receive(closed,false,decision,now);
+    restored.receive(opened,false,decision,now);
     assertEquals("CLOSE",restored.flight().get("action").textValue());
+    assertEquals(closed.get("open"),restored.flight().get("open"));
+    // UDP behind: the approval was never lost here, and the event cites it.
+    var ahead=machine(opened);
+    ahead.log.set("restoreLimit",opened.get("open"));
+    ahead.receive(closed,false,decision,now);
+    assertEquals("OPEN",ahead.flight().get("action").textValue());
+    assertEquals(decision.toString(),ahead.flight().get("decisionRef").textValue());
+    // Unless the list says that it was closed later.
+    var later=machine(opened);
+    later.log.set("restoreLimit",closed.get("open"));
+    later.receive(closed,false,decision,now);
+    assertEquals(closed.get("open"),later.flight().get("open"));
+    assertEquals("CLOSE",later.flight().get("action").textValue());
     var drift=machine(start);
     drift.receive(closed.deepCopy().put("number",0),false,decision,now);
     assertTrue(drift.hidden(now,60));
@@ -121,7 +135,7 @@ class VisibilityTest {
     assertEquals(opened.get("open"),next.current().get("open"));
   }
 
-  @Test void strictCommandsAndFiniteBackoff() {
+  @Test void strictCommands() {
     var body=JSON.createObjectNode().put("commandId",decision.toString()).put("practice",decision.toString())
         .put("baseNumber",0).put("baseHash",EMPTY);
     body.putArray("openColumns").add("urn:a");
@@ -129,10 +143,22 @@ class VisibilityTest {
     assertThrows(DomainFailure.class,()->RowVisibility.command("visibility",bytes(body.deepCopy().put("extra",true))));
     body.withArray("openColumns").add("urn:a");
     assertThrows(DomainFailure.class,()->RowVisibility.command("visibility",bytes(body)));
+    body.remove("openColumns");
+    assertEquals(body,RowVisibility.command("seen",bytes(body.put("closedAt","2026-12-25T10:00:00Z"))));
+    assertThrows(DomainFailure.class,()->RowVisibility.command("seen",bytes(body.deepCopy().put("extra",true))));
+    assertThrows(DomainFailure.class,()->RowVisibility.command("seen",bytes(body.deepCopy().put("closedAt","ieri"))));
+  }
+
+  @Test void waitsGrowToAQuarterOfAnHourAndNeverEnd() {
     var busy=new RowDelivery.Transient(400,429);
-    assertEquals(400,VisibilityDelivery.pause(1,now,busy).seconds());
-    assertEquals("EXHAUSTED",VisibilityDelivery.pause(128,now,busy).reason());
-    assertEquals("EXHAUSTED",VisibilityDelivery.pause(4,now.minusSeconds(86401),busy).reason());
-    assertEquals("BLOCKED",VisibilityDelivery.pause(1,now,new SecurityException()).reason());
+    assertEquals(400,VisibilityDelivery.pause(1,busy));
+    assertEquals(86400,VisibilityDelivery.pause(1,new RowDelivery.Transient(200000,503)));
+    for(int attempt:new int[]{5,128,10000}) {
+      long wait=VisibilityDelivery.pause(attempt,new RowDelivery.Transient(0));
+      assertTrue(wait>=750 && wait<=900);
+    }
+    for(var refused:List.of(new SecurityException(),new IllegalArgumentException(),
+        new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null),new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null)))
+      assertTrue(VisibilityDelivery.pause(1,refused)>=750);
   }
 }

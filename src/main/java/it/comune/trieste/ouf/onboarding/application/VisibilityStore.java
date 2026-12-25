@@ -39,11 +39,11 @@ final class VisibilityStore {
         """).param("t",m.tenant).param("s",m.source).update();
   }
 
-  void history(VisibilityMachine m,String actor,String kind,JsonNode before,JsonNode after,UUID request) {
+  void history(VisibilityMachine m,String actor,String name,String kind,JsonNode before,JsonNode after,UUID request) {
     db.sql("""
-        insert into ouf_onboarding.csv_visibility_history(tenant_id,source_id,actor,kind,before_state,after_state,request_id)
-        values(:t,:s,:a,:k,cast(:b as jsonb),cast(:n as jsonb),:r)
-        """).param("t",m.tenant).param("s",m.source).param("a",actor).param("k",kind)
+        insert into ouf_onboarding.csv_visibility_history(tenant_id,source_id,actor,actor_name,kind,before_state,after_state,request_id)
+        values(:t,:s,:a,:name,:k,cast(:b as jsonb),cast(:n as jsonb),:r)
+        """).param("t",m.tenant).param("s",m.source).param("a",actor).param("name",name,java.sql.Types.VARCHAR).param("k",kind)
         .param("b",canonical(before==null?JSON.nullNode():before)).param("n",canonical(after))
         .param("r",request,java.sql.Types.OTHER).update();
   }
@@ -62,7 +62,8 @@ final class VisibilityStore {
   static final String ACTIVE="""
       and x.phase='VISIBLE' and x.incident is null and s.status<>'DISABLED' and c.active and v.state='ACTIVE'
       and not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=b.bundle_ref)
-      and not exists(select from ouf_authorization.row_iam_revocation r where r.tenant_id=p.tenant_id and r.source_id=p.source_id)
+      and not exists(select from ouf_authorization.row_iam_revocation r where r.tenant_id=p.tenant_id and r.source_id=p.source_id
+        and r.closes)
       and not exists(select from ouf_onboarding.row_control_event e where e.tenant_id=p.tenant_id
         and e.source_id=p.source_id and e.bundle_ref=b.bundle_ref and not e.allowed)
       """;

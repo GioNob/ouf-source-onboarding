@@ -11,7 +11,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /** Recheck even completed withdrawals at a new recovery epoch. Never infer absence from a local ACK. */
 record VisibilityWithdrawals(JdbcClient db,TransactionTemplate tx,RowControlGateway channel,String tenant,Instant epoch) {
-  private record Work(UUID id,UUID fence,ObjectNode body,int attempt,Instant first) {}
+  private record Work(UUID id,UUID fence,ObjectNode body,int attempt) {}
+  private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(VisibilityWithdrawals.class);
 
   private Work claim() {
     db.sql("""
@@ -24,7 +25,7 @@ record VisibilityWithdrawals(JdbcClient db,TransactionTemplate tx,RowControlGate
     return db.sql("""
         with head as (
           select k.event_id from ouf_onboarding.csv_withdrawal_check k join ouf_onboarding.row_control_event e using(event_id)
-          where e.tenant_id=:t and k.blocked is null
+          where e.tenant_id=:t
             and (k.due_at<=clock_timestamp() or k.due_at is null and k.epoch is distinct from :epoch)
             and not exists(select from ouf_onboarding.row_control_event prior
               join ouf_onboarding.row_control_delivery d using(event_id)
@@ -37,27 +38,31 @@ record VisibilityWithdrawals(JdbcClient db,TransactionTemplate tx,RowControlGate
             first_at=coalesce(first_at,clock_timestamp()),attempts=attempts+1
           from head where head.event_id=k.event_id returning k.*
         )
-        select e.*,k.fence,k.attempts,k.first_at from sending k join ouf_onboarding.row_control_event e using(event_id)
+        select e.*,k.fence,k.attempts from sending k join ouf_onboarding.row_control_event e using(event_id)
         """).param("t",tenant).param("epoch",Timestamp.from(epoch))
         .query((r,i)->new Work(r.getObject("event_id",UUID.class),r.getObject("fence",UUID.class),
-            RowDelivery.control(r),r.getInt("attempts"),r.getTimestamp("first_at").toInstant())).optional().orElse(null);
+            RowDelivery.control(r),r.getInt("attempts"))).optional().orElse(null);
   }
 
   private boolean current(Work w) {
     return db.sql("""
         select exists(select from ouf_onboarding.csv_withdrawal_check where event_id=:id and fence=:f
-          and due_at>clock_timestamp() and first_at+interval '24 hours'>clock_timestamp())
+          and due_at>clock_timestamp())
         """).param("id",w.id).param("f",w.fence).query(Boolean.class).single();
+  }
+
+  private boolean turn(Work w) {
+    if(!current(w)) throw new RowDelivery.Transient(0);
+    return true;
   }
 
   boolean step() {
     var w=tx.execute(status->claim());
     if(w==null) return false;
     try {
-      if(VisibilityDelivery.exhausted(w.attempt,w.first)) throw new IllegalStateException();
       String source=w.body.get("sourceId").asText(),ref=w.body.get("bundleRef").asText();
       var q=lookup(tenant,source,ref,UUID.randomUUID(),null);
-      var reply=channel.visibility(q,true,()->current(w));
+      var reply=channel.visibility(q,true,()->turn(w));
       require(reply.has("status"),"ROW_DRIFT");
       var peer=verify(reply,q,true);
       boolean known=withdrawn(peer,ref);
@@ -67,7 +72,7 @@ record VisibilityWithdrawals(JdbcClient db,TransactionTemplate tx,RowControlGate
       catch(SourceApiFetchPort.Failure conflict) {
         if(!"SOURCE_REQUEST_REJECTED".equals(conflict.code())) throw conflict;
         // The first lookup can predate our own UDP dispatch. Require fresh proof before accepting a conflict.
-        if(!known && !withdrawn(verify(channel.visibility(q,true,()->current(w)),q,true),ref)) throw conflict;
+        if(!known && !withdrawn(verify(channel.visibility(q,true,()->turn(w)),q,true),ref)) throw conflict;
         ingestion=null;
       }
       boolean withdrawn=known || ingestion==null;
@@ -75,8 +80,8 @@ record VisibilityWithdrawals(JdbcClient db,TransactionTemplate tx,RowControlGate
       tx.executeWithoutResult(status->{
         if(db.sql("""
             update ouf_onboarding.csv_withdrawal_check set epoch=:epoch,udp_withdrawn=:withdrawn,
-              fence=null,due_at=null,attempts=0,first_at=null
-            where event_id=:id and fence=:f and due_at>clock_timestamp() and first_at+interval '24 hours'>clock_timestamp()
+              fence=null,due_at=null,attempts=0,first_at=null,waiting=null
+            where event_id=:id and fence=:f and due_at>clock_timestamp()
             """).param("epoch",Timestamp.from(epoch)).param("withdrawn",withdrawn).param("id",w.id)
             .param("f",w.fence).update()!=1) return;
         settle(w,"UDP",udp);
@@ -89,12 +94,22 @@ record VisibilityWithdrawals(JdbcClient db,TransactionTemplate tx,RowControlGate
             """).param("s",source).param("ref",ref).update();
       });
     } catch(RuntimeException failure) {
-      var delay=VisibilityDelivery.pause(w.attempt,w.first,failure);
+      String reason=VisibilityDelivery.reason(failure);
       db.sql("""
-          update ouf_onboarding.csv_withdrawal_check set fence=null,blocked=:reason,
+          update ouf_onboarding.csv_withdrawal_check set fence=null,waiting=:reason,
             due_at=clock_timestamp()+make_interval(secs=>:seconds) where event_id=:id and fence=:f
-          """).param("id",w.id).param("f",w.fence).param("reason",delay.reason(),java.sql.Types.VARCHAR)
-          .param("seconds",delay.seconds()).update();
+          """).param("id",w.id).param("f",w.fence).param("reason",reason)
+          .param("seconds",VisibilityDelivery.pause(w.attempt,failure)).update();
+      // The same incident as every other withdrawal. The ACK closes it.
+      db.sql("""
+          insert into ouf_onboarding.row_delivery_incident(event_id,recipient)
+          select d.event_id,d.recipient from ouf_onboarding.row_control_delivery d
+          join ouf_onboarding.csv_visibility_pauses p on p.withdrawal=d.event_id
+          where d.event_id=:id and d.state<>'ACK' and p.alert on conflict do nothing
+          """).param("id",w.id).update();
+      if(db.sql("select exists(select from ouf_onboarding.csv_visibility_pauses where alert and withdrawal=:id)")
+          .param("id",w.id).query(Boolean.class).single())
+        LOG.warn("VISIBILITY_DELIVERY_DELAYED operation=WITHDRAW reason={} attempts={}",reason,w.attempt);
     }
     return true;
   }
@@ -105,7 +120,7 @@ record VisibilityWithdrawals(JdbcClient db,TransactionTemplate tx,RowControlGate
 
   private ObjectNode send(Work w,String recipient) {
     // The immutable seven fields and the event id are the owner's deduplication key.
-    var reply=channel.dispatch(w.body,recipient,()->current(w));
+    var reply=channel.dispatch(w.body,recipient,()->turn(w));
     RowDelivery.verifyAck(reply,w.id,hash(w.body));
     return reply;
   }
