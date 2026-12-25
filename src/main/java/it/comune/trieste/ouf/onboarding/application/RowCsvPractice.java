@@ -2726,6 +2726,7 @@ public class RowCsvPractice {
     var h=reviewer(actor,id);
     if (!challenge.equals(h.challenge())) {
       if (challenge(h.tenant(),challenge).filter(id::equals).isEmpty()) throw staleCard();
+      if (h.phase()==Phase.VERIFYING && h.meaning()==null) throw refreshing();
       if (h.phase().decided() && !"INVALIDATED".equals(h.challengeStatus())) throw replaced(h);
       if (h.phase().decided() || h.meaning()==null) throw closed(h,challenge);
       mandate(h,h.batch());
@@ -2736,6 +2737,7 @@ public class RowCsvPractice {
 
   Map<String,Object> card(PrincipalContext actor,UUID challenge,UUID id) {
     var h=reviewing(actor,challenge,id);
+    if (h.phase()==Phase.VERIFYING) throw refreshing();
     if (renewable(h)) throw replaced(replaceExpired(h));
     if (h.phase()==Phase.STALE || "INVALIDATED".equals(h.challengeStatus()))
       throw h.meaning()==null || h.refusal()==null ? closed(h,challenge) : staleCard(h);
@@ -2759,6 +2761,7 @@ public class RowCsvPractice {
     }
     return tx.execute(status->{
       var current=head(h.tenant(),id,true);
+      if (current.phase()==Phase.VERIFYING) throw refreshing();
       if (current.version()!=h.version() || catalogEpoch(h.tenant(),true)!=epoch) throw staleCard();
       authorize(actor,RowModelService.REVIEW,current.sourceId(),"COMMAND");
       var card=new LinkedHashMap<>(db.sql("""
@@ -2843,6 +2846,7 @@ public class RowCsvPractice {
       if (challenge(h.tenant(),challenge).filter(id::equals).isEmpty()) throw staleCard();
       throw replaced(h);
     }
+    if (h.phase()==Phase.VERIFYING) throw refreshing();
     if (renewable(h) || h.phase()==Phase.STALE || "INVALIDATED".equals(h.challengeStatus())) throw staleCard();
     if (h.phase()==Phase.IN_REVIEW) mandate(h,h.batch());
     return h;

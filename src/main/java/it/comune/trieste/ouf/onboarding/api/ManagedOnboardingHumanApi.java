@@ -52,8 +52,22 @@ public class ManagedOnboardingHumanApi {
       }
       return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(json.convertValue(card,JSON_OBJECT));
     } catch (ManagedOnboardingReviewService.CsvCardFailure failure) {
+      if (failure.getCause() instanceof DomainFailure domain && checking(domain)) return verifying();
       return reviewFailure(failure.getCause());
+    } catch (DomainFailure failure) {
+      if (checking(failure)) return verifying();
+      throw failure;
     }
+  }
+
+  private static boolean checking(DomainFailure domain) {
+    return domain.status()==HttpStatus.PRECONDITION_FAILED && "THS_REVIEW_STALE_CARD".equals(domain.code())
+        && "VERIFYING".equals(domain.properties().get("state"));
+  }
+
+  private static ResponseEntity<?> verifying() {
+    return ResponseEntity.status(412).cacheControl(CacheControl.noStore())
+        .body(Map.of("code","THS_REVIEW_STALE_CARD","state","VERIFYING"));
   }
   @PostMapping("/{id}/review/resume") public Map<String,Object> resume(@PathVariable UUID id,
       @RequestBody ManagedOnboardingReviewService.Resume body,HttpServletRequest request){

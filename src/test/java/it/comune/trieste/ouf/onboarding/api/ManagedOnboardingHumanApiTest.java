@@ -20,6 +20,18 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 class ManagedOnboardingHumanApiTest {
+  @Test void checkingReturnsOnlyTheStaleCodeAndState() {
+    var review=mock(ManagedOnboardingReviewService.class);
+    var id=UUID.randomUUID();
+    when(review.humanCard(any(),eq(id))).thenThrow(new DomainFailure(
+        org.springframework.http.HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_STALE_CARD","private",
+        Map.of("state","VERIFYING","card","obsolete")));
+    var api=new ManagedOnboardingHumanApi(review,mock(TrustedActorResolver.class),null,null,new ObjectMapper());
+    var reply=api.card(id,request("owner"));
+    assertThat(reply.getStatusCode().value()).isEqualTo(412);
+    assertThat(reply.getBody()).isEqualTo(Map.of("code","THS_REVIEW_STALE_CARD","state","VERIFYING"));
+  }
+
   @ParameterizedTest
   @ValueSource(strings={"NOT_PUBLISHED","VERSION_MISMATCH","REGISTRY_UNAVAILABLE"})
   void incompleteCsvProjectionUpdatesTheOwnersReviewStatus(String reason) {

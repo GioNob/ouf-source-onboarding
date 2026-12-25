@@ -27,14 +27,19 @@ class RowPublicationStatusTest {
     ReflectionTestUtils.setField(api,"binding",binding);
     ReflectionTestUtils.setField(api,"access",mock(CsvExecutionAccess.class));
     ReflectionTestUtils.setField(api,"rowExchange",exchange);
-    when(db.sql(contains("left join ouf_onboarding.row_mapping_bundle")).param("value",source).query().listOfRows())
+    when(db.sql(contains("p.source_id=:value")).param("value",source).query().listOfRows())
         .thenReturn(List.of(Map.of("source_id",source,"bundle_ref",ref)));
     var rows=List.of(Map.<String,Object>of("source_id",source,"mapping_ref",ref,"source_status",status,
         "withdrawn",withdrawn,"mapping_tenant","tenant-a","publication_id",UUID.randomUUID(),"onboarding_version_id",UUID.randomUUID(),
         "bundle_version",1,"checksum","digest","bundle","{}"));
     when(db.sql(contains("p.source_id=:source")).param("source",source).query().listOfRows()).thenReturn(rows);
-    when(db.sql(contains("p.source_id>:after")).param("after","").param("limit",20).query().listOfRows()).thenReturn(rows);
-    when(db.sql(contains("p.source_id>:after")).param("after","").param("limit",1).query().listOfRows()).thenReturn(rows);
+    // Repeating sql(contains(...)) on a deep stub can shadow the first page setup.
+    var page=mock(JdbcClient.StatementSpec.class,RETURNS_DEEP_STUBS);
+    when(db.sql(contains("p.source_id>:after"))).thenReturn(page);
+    var first=page.param("after","");
+    when(first.param("limit",20).query().listOfRows()).thenReturn(rows);
+    when(first.param("limit",1).query().listOfRows()).thenReturn(rows);
+    when(page.param("after",source).param("limit",1).query().listOfRows()).thenReturn(List.of());
     when(exchange.resolve(any(),eq(ref))).thenThrow(new SecurityException());
   }
 
@@ -52,7 +57,9 @@ class RowPublicationStatusTest {
     prepare("DISABLED",true);
     doThrow(new SecurityException()).when(exchange).authorizeWithdrawal(any(),eq(source));
     forbidden();
+    clearInvocations(exchange);
     var page=json.readTree(api.page("",1,request));
+    verify(exchange).authorizeWithdrawal(any(),eq(source));
     assertThat(page.path("items").size()).isZero();
     assertThat(page.path("nextAfter").asText()).isEmpty();
   }

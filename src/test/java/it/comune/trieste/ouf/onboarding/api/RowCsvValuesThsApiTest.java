@@ -91,7 +91,10 @@ class RowCsvValuesThsApiTest {
     }
     doThrow(new DomainFailure(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_STALE_CARD","x",Map.of("state","VERIFYING")))
         .when(reviews).humanValues(actor,id,0);
-    assertThat(json.readTree(ask("?from=0").getContentAsString()).path("state").asText()).isEqualTo("VERIFYING");
+    var checking=ask("?from=0");
+    assertThat(checking.getStatus()).isEqualTo(412);
+    assertThat(json.readTree(checking.getContentAsString()))
+        .isEqualTo(json.createObjectNode().put("code","THS_REVIEW_STALE_CARD").put("state","VERIFYING"));
   }
 
   @Test void noRouteWithoutThePageAndTheTables() {

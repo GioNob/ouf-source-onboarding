@@ -992,6 +992,7 @@ class RowCsvPersistenceTest {
     var practice=scope.practiceRef();
     var edit=selection(review,List.of(1));
     csv.access(human,first,practice,edit);
+    assertThat(stale(first)).isEqualTo(Map.of("state","VERIFYING"));
     csv.resumeOne(tenant);
     var result=csv.access(human,first,practice,edit);
     var at=db.sql("select min(recorded_at) from ouf_onboarding.csv_transition where practice_id=:p and version>:v")
@@ -1065,7 +1066,13 @@ class RowCsvPersistenceTest {
     var verifying=submit(challenge,cmd);
     assertThat(verifying).containsEntry("state","VERIFYING").containsEntry("version",5);
     assertThat(submit(challenge,cmd)).isEqualTo(verifying);
-    assertThatThrownBy(()->csv.card(human,challenge,practice)).isInstanceOf(DomainFailure.class);
+    assertThatThrownBy(()->csv.card(human,challenge,practice)).isInstanceOfSatisfying(DomainFailure.class,error->{
+      assertThat(error.status().value()).isEqualTo(412);
+      assertThat(error.code()).isEqualTo("THS_REVIEW_STALE_CARD");
+      assertThat(error.properties()).isEqualTo(Map.of("state","VERIFYING"));
+    });
+    assertThatThrownBy(()->csv.values(human,challenge,practice,0)).isInstanceOfSatisfying(DomainFailure.class,
+        error->assertThat(error.properties()).isEqualTo(Map.of("state","VERIFYING")));
     var change=(JsonNode)csv.read(user,id,practice).get("meaningChange");
     assertThat(change.get("basisHash").asText()).isEqualTo(hash(change.get("basis")));
     assertThat(change.path("originBasisHash").asText()).isEqualTo(hash(proposal(0).get("basis")));

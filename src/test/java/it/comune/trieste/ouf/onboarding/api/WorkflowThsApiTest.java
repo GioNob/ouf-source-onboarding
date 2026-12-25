@@ -36,6 +36,16 @@ import org.springframework.security.web.csrf.*;
 import org.springframework.web.server.ResponseStatusException;
 
 class WorkflowThsApiTest {
+  @Test void verifyingDoesNotForwardObsoleteCardOrOutcome() {
+    var mapper=new ObjectMapper();
+    var failure=mapper.createObjectNode().put("state","VERIFYING").put("card","obsolete")
+        .put("replacementChallengeId",UUID.randomUUID().toString());
+    var reply=WorkflowThsApi.staleCard(failure,new DefaultCsrfToken("X-CSRF","csrf","fixture"));
+    assertThat(reply.getStatusCode().value()).isEqualTo(412);
+    assertThat(reply.getBody()).isEqualTo(Map.of("code","THS_REVIEW_STALE_CARD","state","VERIFYING",
+        "csrfHeader","X-CSRF","csrfToken","fixture"));
+  }
+
   private static final String CORRELATION="10000000-0000-4000-8000-000000000123";
 
   private WorkflowThsApi adapter(ReviewCardFixture fixture,OAuth2AuthorizedClientService clients,
@@ -121,6 +131,8 @@ class WorkflowThsApiTest {
     var clients=mock(OAuth2AuthorizedClientService.class);
     var api=adapter(fixture,clients,new AtomicReference<>());
     fixture.csvCard()
+        .thenThrow(new DomainFailure(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_STALE_CARD","private",
+            Map.of("state","VERIFYING","card","obsolete")))
         .thenThrow(new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_SOURCE_UNAVAILABLE","waiting",
             Map.of("retryable",true,"retryAfter",180L)))
         .thenThrow(new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_SOURCE_UNAVAILABLE","waiting",
@@ -131,6 +143,10 @@ class WorkflowThsApiTest {
             Map.of("retryable",false)));
     try {
       var request=session(clients);
+      var checking=api.card("onboarding",id,request);
+      assertThat(checking.getStatusCode().value()).isEqualTo(412);
+      assertThat(checking.getBody()).isEqualTo(Map.of("code","THS_REVIEW_STALE_CARD","state","VERIFYING",
+          "csrfHeader","X-CSRF-TOKEN","csrfToken","csrf-test"));
       for (String delay:List.of("180","5")) {
         var waiting=api.card("onboarding",id,request);
         assertThat(waiting.getStatusCode().value()).isEqualTo(503);

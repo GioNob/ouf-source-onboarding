@@ -82,8 +82,9 @@ public class WorkflowThsApi {
     if ("onboarding".equals(flow) && response.statusCode()==412) {
       var failure=json.readTree(response.body());
       var csrf=(CsrfToken)request.getAttribute(CsrfToken.class.getName());
-      if (csrf!=null && "THS_REVIEW_STALE_CARD".equals(failure.path("code").asText(failure.path("detail").asText())))
-        return staleCard(failure,csrf);
+      if ("THS_REVIEW_STALE_CARD".equals(failure.path("code").asText(failure.path("detail").asText()))
+          && (csrf!=null || "VERIFYING".equals(failure.path("state").textValue())))
+        return staleCard(failure,csrf,response.retryAfter());
     }
     if(response.statusCode()!=200)return upstream(response);
     CsrfToken csrf=(CsrfToken)request.getAttribute(CsrfToken.class.getName());
@@ -97,13 +98,24 @@ public class WorkflowThsApi {
   }
 
   static ResponseEntity<?> staleCard(JsonNode failure,CsrfToken csrf) {
+    return staleCard(failure,csrf,"");
+  }
+
+  private static ResponseEntity<?> staleCard(JsonNode failure,CsrfToken csrf,String retryAfter) {
+    var response=ResponseEntity.status(412).cacheControl(CacheControl.noStore());
+    if (retryAfter.matches("[0-9]{1,10}")) response.header("Retry-After",retryAfter);
     var reply=new LinkedHashMap<String,Object>();
     reply.put("code","THS_REVIEW_STALE_CARD");
-    reply.put("csrfHeader",csrf.getHeaderName());
-    reply.put("csrfToken",csrf.getToken());
+    if (csrf!=null) {
+      reply.put("csrfHeader",csrf.getHeaderName());
+      reply.put("csrfToken",csrf.getToken());
+    }
+    if ("VERIFYING".equals(failure.path("state").textValue())) {
+      reply.put("state","VERIFYING");
+      return response.body(reply);
+    }
     var replacement=failure.path("replacementChallengeId").asText();
     if (replacement.matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")) reply.put("replacementChallengeId",replacement);
-    if ("VERIFYING".equals(failure.path("state").textValue())) reply.put("state","VERIFYING");
     var message=failure.path("message").textValue();
     if ("STALE".equals(failure.path("state").textValue()) && message!=null) {
       reply.put("state","STALE");
@@ -118,7 +130,7 @@ public class WorkflowThsApi {
       catch (java.time.DateTimeException unknown) { /* The page still says what happened. */ }
       reply.put("closed",shown);
     }
-    return ResponseEntity.status(412).cacheControl(CacheControl.noStore()).body(reply);
+    return response.body(reply);
   }
 
   @PostMapping("/api/{id}/{action}") public ResponseEntity<String> action(@PathVariable String flow,@PathVariable UUID id,
@@ -293,7 +305,9 @@ public class WorkflowThsApi {
   private static ResponseEntity<String> upstream(OwnerResponse response){
     int status=response.statusCode();if(status<200||status>=500||status>=300&&status<400)
       throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"THS_WORKFLOW_OWNER_UNAVAILABLE");
-    return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore()).body(response.body());
+    var reply=ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore());
+    if (response.retryAfter().matches("[0-9]{1,10}")) reply.header("Retry-After",response.retryAfter());
+    return reply.body(response.body());
   }
   static ResponseEntity<byte[]> asset(String name,MediaType type)throws IOException{
     return ResponseEntity.ok().contentType(type).cacheControl(CacheControl.noStore())

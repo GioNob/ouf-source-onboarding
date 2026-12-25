@@ -526,12 +526,22 @@
     persistMeaning(job);
     meaningTimer=setTimeout(()=>runMeaning(item,job),Math.min(2147483647,Math.max(0,due-Date.now())));
   }
-  function waitMeaning(item,job,response,stopped) {
+  function waitMeaning(item,job,response,stopped,checking=false) {
     const after=response?.headers?.get('Retry-After');
     const retry=/^\d+$/.test(after) ? Number(after)*1000 : (Date.parse(after)-Date.now() || 0);
-    const delay=[5,15,60,300,900][Math.min(4,Math.max(0,job.attempts-1))]*1000;
-    meaningStatus(item,stopped || (response?.status===202?'Sto controllando le tue scelte':'Controllo in attesa. Riprenderò automaticamente.'));
-    scheduleMeaning(item,job,Date.now()+Math.max(retry,Math.min(900000,Math.ceil(delay*(1+Math.random()*.2)))));
+    if (stopped) delete job.polls;
+    let delay;
+    if (checking) {
+      job.polls=(job.polls || 0)+1;
+      job.failures=0;
+      delay=Math.min(15,3*job.polls);
+    } else {
+      job.failures=(job.failures || 0)+1;
+      delay=[5,15,60,300,900][Math.min(4,job.failures-1)];
+    }
+    meaningStatus(item,stopped || (checking?'Sto controllando le tue scelte':'Controllo in attesa. Riprenderò automaticamente.'));
+    const pause=Math.min(checking?15000:900000,Math.ceil(delay*1000*(1+Math.random()*.2)));
+    scheduleMeaning(item,job,Date.now()+Math.max(retry,pause));
   }
   const stoppedMeaning = data => data?.state==='STALE' && typeof data.message==='string' ? data.message : null;
   // A missing or unreadable reply cannot establish the outcome of a command.
@@ -697,7 +707,7 @@
       if (job.stale || job.receipt) {
         const retry=meaningJob(current);
         retry.attempts=job.attempts;
-        if (job.stale===card.lockVersion || job.receipt) return waitMeaning(current,retry);
+        if (job.stale===card.lockVersion || job.receipt && !changed) return waitMeaning(current,retry);
       }
       queueMeanings(current);
     }
@@ -734,13 +744,15 @@
             job.read=data.replacementChallengeId;
             job.body=null;
             delete job.receipt;
-            if (job.read!==id && !job.redirected) {
+            if (job.read!==id && !job.redirected && !response.headers?.get('Retry-After')) {
               job.redirected=true;
               return runMeaning(item,job);
             }
           }
-          // Nothing is being checked now. The page keeps looking for the card of the next proposal.
-          return waitMeaning(item,job,response,stoppedMeaning(data));
+          // A replacement may take another read even after VERIFYING disappears.
+          const checking=response.status===412 && (data.code || data.detail)==='THS_REVIEW_STALE_CARD' &&
+            (data.state==='VERIFYING' || !data.state && !data.closed && !!job.polls);
+          return waitMeaning(item,job,response,stoppedMeaning(data),checking);
         } else {
           if (response.status!==200 || fresh.challenge_id!==id) throw new Error();
           if (!canApprove({card:fresh}) || termVerificationWaiting(fresh)) {
@@ -748,7 +760,7 @@
               job.read=data.replacementChallengeId;
               job.body=null;
             }
-            return waitMeaning(item,job,response);
+            return waitMeaning(item,job,response,null,!!job.polls);
           }
           if (!fresh.meaningReview) throw new Error();
           if (job.read) {
@@ -769,14 +781,14 @@
       if (!reply) return;
       const {response,data:result}=reply;
       lastResponse=response;
-      if (response.status===202 && result.state==='VERIFYING' && command.complete) return waitMeaning(item,job,response);
+      if (response.status===202 && result.state==='VERIFYING' && command.complete) return waitMeaning(item,job,response,null,true);
       const code=result.code || result.detail;
       if ([409,412].includes(response.status) && (staleError({code}) || ['CSV_REVIEW_STALE','CSV_STALE_VERSION'].includes(code))) {
         job.stale=command.expectedVersion;
         job.body=null;
         job.read=uuid.test(result.replacementChallengeId)?result.replacementChallengeId:job.id;
         meaningStatus(item,'La scheda è cambiata. Sto ricontrollando le tue scelte.');
-        return waitMeaning(item,job,response);
+        return waitMeaning(item,job,response,null,response.status===412 && result.state==='VERIFYING');
       }
       if (meaningInvalid(response)) {
         const groups=Array.isArray(result.conflicts)?[...result.conflicts]:[result.ordinals || result.positions || []];
@@ -813,6 +825,7 @@
         else edit.base=base;
       }
       if (verified) {
+        job.polls ||= 1;
         job.receipt={version:result.version,configurationHash:result.configurationHash,revision:result.revision};
         job.read=result.challengeId;
       } else {
@@ -2583,7 +2596,7 @@
         const job={id,actor:actorOf(response),attempts:1,due:0,edits:{},read:error.replacementChallengeId || id};
         busy=false;
         restoringMeanings=true;
-        if (error.verifying || error.stopped) waitMeaning(null,job,response,error.stopped);
+        if (error.verifying || error.stopped) waitMeaning(null,job,response,error.stopped,error.verifying);
         else await runMeaning(null,job);
         return false;
       }
@@ -2614,7 +2627,7 @@
           busy=false;
           restoringMeanings=true;
           $('refresh').disabled=true;
-          meaningStatus(null,'Riprendo il controllo delle tue scelte.');
+          meaningStatus(null,job.polls && !job.failures?'Sto controllando le tue scelte':'Riprendo il controllo delle tue scelte.');
           return runMeaning(null,job);
         } catch { forgetMeaning(ids[0]); }
       }

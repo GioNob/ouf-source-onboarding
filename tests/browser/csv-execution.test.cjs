@@ -607,6 +607,65 @@ test('meanings batch changes once, serialize edits during save and keep an order
   assert.equal(ui.storage.size,0);
   assert.ok(ui.fields.approve.disabled);
 });
+test('opening a card during verification keeps polling until the new card is visible',async()=>{
+  let reads=0;
+  const ui=await page(path=>{
+    if (path.endsWith(nextId)) return response(200,settledData());
+    return response(412,{code:'THS_REVIEW_STALE_CARD',...(++reads===1?{state:'VERIFYING'}:
+      reads===3?{replacementChallengeId:nextId}:{})});
+  });
+  for (let i=0;i<2;i++) {
+    assert.equal(ui.fields.status.textContent,'Sto controllando le tue scelte');
+    await ui.tick();
+  }
+  assert.equal(ui.context.location.searchParams.get('challenge'),nextId);
+  assert.equal(posts(ui).length,0);
+});
+test('meanings show the replacement within 15 seconds of a 90 second check',async()=>{
+  let end;
+  const ui=await page((path,options)=>{
+    if (options.method) {
+      end=ui.time()+90000;
+      return response(202,{state:'VERIFYING'});
+    }
+    if (!end) return response(200,meaningData(2));
+    if (path.endsWith(nextId)) return response(200,settledData());
+    return response(412,{code:'THS_REVIEW_STALE_CARD',...(ui.time()>=end?
+      {replacementChallengeId:nextId}:ui.time()<end-30000?{state:'VERIFYING'}:{})});
+  });
+  choose(ui,'meaning-0-0');choose(ui,'exclude-1');
+  await ui.tick();
+  while (ui.time()<end) {
+    assert.equal(ui.fields.status.textContent,'Sto controllando le tue scelte');
+    const delay=[...ui.timers.values()][0];
+    assert.ok(delay>=2000 && delay<=15000,String(delay));
+    await ui.tick();
+  }
+  assert.ok(ui.time()<=end+15000);
+  assert.equal(ui.context.location.searchParams.get('challenge'),nextId);
+  assert.equal(posts(ui).length,1);
+});
+test('meanings count faults separately from verification polls and respect Retry-After',async()=>{
+  const replies=[response(412,{code:'THS_REVIEW_STALE_CARD',state:'VERIFYING'},'40'),
+    response(408),response(429),response(503),null,response(502)];
+  let sent=false;
+  const ui=await page((path,options)=>{
+    if (options.method) {sent=true;return response(202,{state:'VERIFYING'});}
+    if (!sent) return response(200,meaningData(2));
+    const reply=replies.shift();
+    if (!reply) throw new TypeError('offline');
+    return reply;
+  });
+  choose(ui,'meaning-0-0');choose(ui,'exclude-1');
+  await ui.tick();await ui.tick();
+  assert.deepEqual([...ui.timers.values()],[40000]);
+  for (const seconds of [5,15,60,300,900]) {
+    await ui.tick();
+    const delay=[...ui.timers.values()][0];
+    assert.ok(delay>=seconds*1000 && delay<=Math.min(900000,seconds*1200),String(delay));
+    assert.match(ui.fields.status.textContent,/Controllo in attesa/);
+  }
+});
 for (const id of [firstId,nextId]) test('meanings settle only after reading the attested card '+(id===firstId?'in place':'after verification'),async()=>{
   const ready=settledData(id);
   let count=0;
