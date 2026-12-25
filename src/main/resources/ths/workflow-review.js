@@ -850,7 +850,7 @@
     ABBREVIATION:'Il titolo sembra abbreviato.'
   };
   function meaningText(value) {
-    return typeof value==='string' && !/(?:\b[a-z][\w+.-]*:\S|[A-Z]{2,}_[A-Z_0-9]+|\b[a-f0-9]{32,}\b)/u.test(value) ? value : '';
+    return typeof value==='string' && !/(?:\b[A-Za-z][\w+.-]*:\S|[A-Z]{2,}_[A-Z_0-9]+|\b[a-f0-9]{32,}\b)/u.test(value) ? value : '';
   }
   // Only counts reach this page, never cell values. An absent field means that no comparison is foreseen.
   function comparisonLines({counts}) {
@@ -873,11 +873,19 @@
       ' comparire anche in altri elenchi. Verifica che l’elenco sia quello giusto.');
     return lines;
   }
+  function optionView(option,key,technical) {
+    const label=meaningText(option?.label).trim();
+    const role='Serve a distinguere le righe';
+    if (technical) return {title:role,lines:['Nessun altro significato. Il valore non sarà pubblicato.']};
+    const lines=[];
+    if (key && label) lines.push('Serve anche a distinguere le righe.');
+    const path=(option?.path || []).map(meaningText).filter(Boolean);
+    if (path.length) lines.push(path.join(' → '));
+    const definition=meaningText(option?.definition);
+    if (definition) lines.push(definition);
+    return {title:label || (key?role:''),lines};
+  }
   function explainOption(option,parent,titles,proof) {
-    const path=(option.path || []).map(meaningText).filter(Boolean);
-    if (path.length) element('span',path.join(' → '),parent);
-    const definition=meaningText(option.definition);
-    if (definition) element('span',definition,parent);
     const reasons=(option.reasons || []).map(code=>Object.hasOwn(meaningReasons,code) ? meaningReasons[code] : '').filter(Boolean);
     if (reasons.length) element('span',reasons.join(' '),parent);
     const reader=option.reader?.id || option.reader;
@@ -903,11 +911,16 @@
     if (reason==='RULE') return names+' usano la stessa definizione con letture diverse. Scegli per tutte la stessa lettura, un altro significato per una di loro, oppure escludine una.';
     return names+' hanno scelte che non possono stare insieme. Cambiane almeno una.';
   }
-  function refusedChoice({refused,options}) {
+  function choiceTitle(choice,options,keyView) {
+    if (choice.action==='EXCLUDE') return 'Escludi questa colonna';
+    if (choice.action==='KEEP') return keyView?.title;
+    return meaningText(options.find(o=>o.optionId===choice.optionId)?.label);
+  }
+  function refusedChoice({refused,options},keyView) {
     const {reason,choice}=refused;
-    const title=choice.action==='EXCLUDE'?'Escludi questa colonna':choice.action==='KEEP'?'Serve a distinguere le righe':
-      meaningText(options.find(o=>o.optionId===choice.optionId)?.label);
+    const title=choiceTitle(choice,options,keyView);
     return (title?'La scelta «'+title+'»'+(choice.open?' con lettura pubblica':''):'La tua scelta')+' non è riuscita. '+
+      (keyView?keyView.lines.join(' · ')+' ':'')+
       (reason==='ABSTAINED'?'La verifica non ha trovato corrispondenze abbastanza sicure fra i dati e l’elenco ufficiale. ':
         reason==='REFUSED'?'Il servizio di verifica non ha accettato la proposta. ':
         reason==='BLOCKED'?'La verifica ha trovato un problema nei dati o nel significato. ':'')+
@@ -959,8 +972,17 @@
     element('p','Gli avvisi sono indicativi. Anche senza avvisi il file può contenere dati personali o sensibili. In quel caso fermati e usa un file idoneo o il percorso dedicato.',article).className='warnings';
     if (editable) element('p','Se nessuna proposta è adatta, indica cosa contiene la colonna e premi «Chiedi modifiche all’agente».',article);
     const list=element('div','',article);
+    const recap=element('section','',article);
+    recap.setAttribute('aria-label','Riepilogo delle colonne chiave');
+    element('h3','Colonne che distinguono le righe',recap);
+    const localKeys=new Set(plan.leaves.filter(l=>l.target?.role==='LOCAL_KEY').map(l=>l.field));
     const rows=columns.map(column=>{
       const {ordinal}=column, field=source.projection.header[ordinal];
+      const keyView=column.use==='KEY' && optionView(column.options[0],true,localKeys.has(field));
+      if (keyView) {
+        const name=meaningText(column.title) || 'Colonna '+(ordinal+1);
+        element('p',[name,keyView.title,...keyView.lines].join(' · '),recap);
+      }
       const warning=Object.hasOwn(card.personalWarnings || {},field) && card.personalWarnings[field];
       const base=meaningChoice(column,column.choice,warning);
       const box=element('section','',list);
@@ -969,7 +991,7 @@
       const side=element('div','',box);
       const note=element('div','',box);
       flag('FIELD',field,note);
-      return {column,field,warning,base,choice:base,box,body,side};
+      return {column,field,keyView,warning,base,choice:base,box,body,side};
     });
     let cursor=-1;
     const view=article.meanings={rows,build,message,update,showConflicts,ready:()=>rows.length===total && rows.every(r=>decided(r.choice) && !r.problem && !r.notice)};
@@ -988,7 +1010,9 @@
     function update() {
       const count=rows.filter(r=>decided(r.choice) && !r.notice).length;
       progress.textContent='Hai confermato '+count+(count===1?' colonna':' colonne')+' su '+total+'.';
-      next.disabled=view.ready();
+      const ready=view.ready();
+      next.disabled=ready;
+      recap.hidden=!ready || !rows.some(row=>row.keyView);
       showLinks?.();
     }
     function showConflicts(groups,reasons=[]) {
@@ -1028,7 +1052,7 @@
       const key=use==='KEY';
       if (column.catalogChanged) element('p','Il catalogo è cambiato. Alcune proposte non sono più disponibili.'+
         (column.choice?' La tua scelta è conservata.':' Controlla questa colonna.'),group).className='warnings';
-      if (column.refused) element('p',refusedChoice(column),group).className='warnings';
+      if (column.refused) element('p',refusedChoice(column,row.keyView),group).className='warnings';
       if (column.complete===false) element('p','La ricerca non ha potuto esaminare tutti i percorsi disponibili.',group);
       else if (!options.length) element('p','Non ho trovato un significato verificato per questa colonna.',group);
       const proof=readerProof(card,ordinal), partial=key?[]:partialDates(proof);
@@ -1036,11 +1060,12 @@
         dateRule(card.readerProofs.partialRule,proof),group);
       const integers=key?'':partialIntegers(card.readerProofs?.partialRule,proof);
       if (integers) element('p',integers,group);
-      function radio(parent,name,id,text,select,option) {
+      function radio(parent,name,id,text,select,option,lines=[]) {
         const label=element('label','',parent);
         const input=element('input','',label);
         input.type='radio'; input.id=id; input.name=name+'-'+ordinal; input.autocomplete='off';
         element('strong',text,label);
+        for (const line of lines) element('span',line,label);
         if (option) explainOption(option,label,card.meaningReview.vocabularyTitles,proof);
         input.onchange=()=>{ if (input.checked) select(); };
         return input;
@@ -1054,9 +1079,11 @@
         update();
         queueMeanings(item,row);
       }
-      const buttons=options.map((option,i)=>radio(group,'meaning','meaning-'+ordinal+'-'+i,
-        key?'Serve a distinguere le righe':meaningText(option.label) || 'Proposta '+(i+1),
-        ()=>change({action:key?'KEEP':'SELECT',optionId:option.optionId,open:false}),option));
+      const buttons=options.map((option,i)=>{
+        const {title,lines}=row.keyView || optionView(option,false,false);
+        return radio(group,'meaning','meaning-'+ordinal+'-'+i,title || 'Proposta '+(i+1),
+          ()=>change({action:key?'KEEP':'SELECT',optionId:option.optionId,open:false}),option,lines);
+      });
       const exclude=!key && radio(group,'meaning','exclude-'+ordinal,'Escludi questa colonna',()=>change({action:'EXCLUDE'}));
       if (warning) element('p',meaningText(warning) || 'Possibili dati personali.',body).className='warnings';
       const privacy=element('fieldset','',body);
@@ -1092,8 +1119,7 @@
           keep.onclick=()=>change(row.base);
           if (row.pending) {
             const local=row.pending.choice;
-            const option=options.find(o=>o.optionId===local.optionId);
-            const title=local.action==='EXCLUDE'?'Escludi questa colonna':local.action==='KEEP'?'Serve a distinguere le righe':meaningText(option?.label);
+            const title=choiceTitle(local,options,row.keyView);
             const restore=element('button','Ripristina la mia scelta · '+title+(local.open?' · Pubblica':''),resolve);
             restore.type='button';
             restore.onclick=()=>change(local);

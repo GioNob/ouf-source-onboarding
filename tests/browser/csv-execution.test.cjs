@@ -307,7 +307,7 @@ test('meanings require explicit choices including sole proposals, keys and publi
   assert.ok(!ui.nodes.some(n=>n.checked));
   assert.ok(!ui.box());
   const text=ui.nodes.map(n=>n.textContent).join(' ');
-  for(const s of ['0 colonne su 5','Serve a distinguere le righe','Opera → Ingombro','Dimensione rilevata.',
+  for(const s of ['0 colonne su 5','Serve anche a distinguere le righe.','Opera → Ingombro','Dimensione rilevata.',
     'testo','numero intero','data di calendario','elenco ufficiale','Il titolo','Possibili dati personali.',
     'Mantieni riservata','Rendi pubblica','Non ho trovato','La ricerca non ha potuto']) assert.ok(text.includes(s),s);
   assert.doesNotMatch(text,/sha256:|urn:|PROPERTY_LABEL|TYPE_COMPATIBLE|INTEGER_V1|DATE_ISO_V1/);
@@ -322,6 +322,67 @@ test('meanings require explicit choices including sole proposals, keys and publi
   assert.equal(posts(ui).length,0);
 });
 
+function keyData() {
+  const data=meaningData(2);
+  data.card.rowModel.plan.leaves[0].target={role:'PROPERTY'};
+  Object.assign(data.card.meaningReview.columns[0].options[0],{label:'Numero assegnato',definition:'Numero progressivo.'});
+  return data;
+}
+const keyLabel=(ui,i)=>ui.nodes.filter(n=>n.parent===meaningNode(ui,'meaning-'+i+'-0').parent && n.textContent)
+  .map(n=>n.textContent);
+const keyLines=['Numero assegnato','Serve anche a distinguere le righe.','Opera → Ingombro','Numero progressivo.'];
+test('a restricted key keeps its meaning and role',async()=>{
+  const ui=await page(()=>response(200,keyData()));
+  assert.deepEqual(keyLabel(ui,0).slice(0,4),keyLines);
+  assert.ok(ui.nodes.find(n=>n['aria-label']==='Riepilogo delle colonne chiave').hidden);
+  assert.ok(!ui.nodes.some(n=>/Nessun altro significato/.test(n.textContent)));
+});
+test('a filtered key label does not imply a local key',async()=>{
+  const data=keyData();
+  Object.assign(data.card.meaningReview.columns[0].options[0],{
+    label:'HTTPS://example.invalid/item',path:['urn:example:item'],definition:'https://example.invalid/detail'
+  });
+  const ui=await page(()=>response(200,data));
+  assert.equal(keyLabel(ui,0)[0],'Serve a distinguere le righe');
+  assert.doesNotMatch(ui.nodes.map(n=>n.textContent).join(' '),/example\.invalid|urn:example|Nessun altro significato/);
+});
+test('only a local key promises no publication',async()=>{
+  const data=keyData();
+  data.card.rowModel.plan.leaves[0].target.role='LOCAL_KEY';
+  const ui=await page(()=>response(200,data));
+  assert.deepEqual(keyLabel(ui,0).slice(0,2),['Serve a distinguere le righe','Nessun altro significato. Il valore non sarà pubblicato.']);
+  assert.ok(!keyLabel(ui,0).includes('Numero progressivo.'));
+});
+test('each part of a composite key has its own meaning',async()=>{
+  const data=keyData(), {plan}=data.card.rowModel;
+  plan.groups[0].key.push(plan.leaves[1].field);
+  plan.leaves[1].target={role:'PROPERTY'};
+  plan.leaves.reverse();
+  const second=data.card.meaningReview.columns[1];
+  second.use='KEY';
+  second.options.length=1;
+  const ui=await page(()=>response(200,data));
+  assert.deepEqual(keyLabel(ui,0).slice(0,4),keyLines);
+  assert.deepEqual(keyLabel(ui,1).slice(0,2),['Misura 0',keyLines[1]]);
+});
+test('refused KEEP without an option id describes the key',async()=>{
+  const data=keyData();
+  data.card.meaningReview.columns[0].refused={choice:kept,reason:'REFUSED'};
+  const ui=await page(()=>response(200,data));
+  const warning=ui.nodes.find(n=>/non è riuscita/.test(n.textContent));
+  for(const line of keyLines) assert.ok(warning.textContent.includes(line),line);
+});
+test('the summary before approval repeats the key meaning',async()=>{
+  const data=keyData(), review=data.card.meaningReview;
+  Object.assign(review,{confirmed:2,settled:true});
+  review.columns[0].choice=kept;
+  review.columns[1].choice=excluded;
+  const ui=await page(()=>response(200,data));
+  const summary=ui.nodes.find(n=>n['aria-label']==='Riepilogo delle colonne chiave');
+  assert.ok(summary && !summary.hidden);
+  const text=ui.nodes.filter(n=>summary.contains(n)).map(n=>n.textContent).join(' ');
+  for(const line of keyLines) assert.ok(text.includes(line),line);
+});
 const third=(positive,doubt,negative,missing)=>({total:positive+doubt+negative+missing,positive,doubt,negative,missing});
 const few=n=>'Sono stati riconosciuti solo '+n+' valori diversi, che potrebbero comparire anche in altri elenchi. Verifica che l’elenco sia quello giusto.';
 const later='Le righe da verificare non fermano il caricamento: il valore resta in attesa di una decisione.';
