@@ -951,7 +951,6 @@ final class RowCsvExecution {
       var terms=doc(row,"term_configuration");
       var release=CodelistProfiles.joint(pin)?CodelistProfiles.catalog(semantic,pin,tenant,pin.has("typedColumns"),false)
           :pin.has("typedColumns")?semantic.readerCatalog(tenant,false):semantic.catalog(tenant);
-      RowRetry.same(release.matches(pin),"VOCABULARY");
       RowRetry.same(tenant.equals(text(model,"tenant"))
           && w.source.equals(model.at("/source/sourceId").asText()),"CSV_DRIFT");
       var cfg=JSON.createObjectNode().put("batchId",row.get("batch_id").toString()).put("receiptRef",row.get("receipt_id").toString());
@@ -959,6 +958,8 @@ final class RowCsvExecution {
       cfg.set("pin",pin);
       cfg.set("configuration",terms);
       RowRetry.same(hash(cfg).equals(row.get("target_hash")),"CSV_CONFIGURATION");
+      RowRetry.same(RowCsvTerms.unchanged(model,pin,terms,release,localKeyEnabled(),request->semantic.terms(tenant,request)),
+          "VOCABULARY");
       var approved=new RowCsvCompiler.Approval(w.id,(UUID)w.row.get("challenge_id"),(UUID)row.get("decision_id"),
           hash(cfg),((Number)row.get("config_revision")).intValue(),model,doc(row,"manifest"),terms,
           text(pin,"generation"),(String)w.row.get("staging_ref"),((java.sql.Timestamp)row.get("started_at")).toInstant(),

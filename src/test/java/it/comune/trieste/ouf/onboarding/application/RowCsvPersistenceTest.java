@@ -3342,13 +3342,88 @@ class RowCsvPersistenceTest {
     });
   }
 
+  /** Semantic publishes another set. It names again the terms of the approved table, the first one with a new revision or not. */
+  private void published(boolean changed) {
+    var catalog=release.catalog().<ObjectNode>deepCopy().put("publicationSetId",UUID.randomUUID().toString());
+    var next=new RowSemantic.Release(catalog,JSON.getNodeFactory().textNode("urn:fixture:next"));
+    var reply=vector.get("terms").<ObjectNode>deepCopy();
+    reply.setAll(Map.of("catalog",catalog,"generation",next.generation()));
+    reply.path("terms").forEach(term->((ObjectNode)term).put("publicationSetId",catalog.path("publicationSetId").asText()));
+    if(changed) ((ObjectNode)reply.at("/terms/0")).put("revisionId",UUID.randomUUID().toString());
+    doReturn(next).when(semantic).catalog(tenant);
+    doReturn(reply).when(semantic).terms(eq(tenant),any());
+  }
+
+  @Test void anUnrelatedPublicationDoesNotCloseAnApprovedTable() {
+    duplicateTimeoutTwoRevisionsAndLateCallback();
+    var channel=mock(RowControlGateway.class);
+    healthy(channel);
+    published(false);
+    execution(channel).resume();
+    phase("PREFLIGHT");
+    // The same after a restart, when the day of the first compilation has passed and Semantic does not answer at once.
+    db.sql("update ouf_onboarding.csv_execution set started_at=clock_timestamp()-interval '25 hours' where practice_id=:p")
+        .param("p",scope.practiceRef()).update();
+    doThrow(transientFailure()).when(semantic).terms(eq(tenant),any());
+    execution(channel).resume();
+    phase("APPROVED");
+    published(false);
+    dueNow();
+    execution(channel).resume();
+    phase("PREFLIGHT");
+    var candidate=parse(db.sql("select candidate from ouf_onboarding.csv_execution where practice_id=:p")
+        .param("p",scope.practiceRef()).query(String.class).single().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    assertThat(candidate.at("/evidence/model/catalog")).as("What the person approved").isEqualTo(release.catalog());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  @Tag("beforePin") @Tag("columnAccess") @Tag("meanings")
+  void anApprovedListCountsAsUnchangedOnlyWithItsRevision(boolean third) throws Exception {
+    jointReview(third);
+    var row=db.sql("""
+        select c.model,k.document,v.term_configuration from ouf_onboarding.csv_review v
+        join ouf_onboarding.csv_receipt c using(practice_id,revision) join ouf_onboarding.csv_revision r using(practice_id,revision)
+        join ouf_onboarding.csv_pin k on k.practice_id=r.practice_id and k.version=r.pin_version where r.practice_id=:p
+        """).param("p",scope.practiceRef()).query((r,i)->List.of(read(r.getString(1)),read(r.getString(2)),read(r.getString(3)))).single();
+    var rule=row.get(0).at("/plan/leaves/1/codelist/rule");
+    var catalog=release.catalog().<ObjectNode>deepCopy().put("publicationSetId",UUID.randomUUID().toString());
+    var next=new RowSemantic.Release(catalog,JSON.getNodeFactory().textNode("urn:fixture:next"));
+    for (String list:List.of("same","changed","removed")) {
+      var asked=new ArrayList<JsonNode>();
+      boolean unchanged=RowCsvTerms.unchanged(row.get(0),row.get(1),row.get(2),next,false,request->{
+        asked.add(request.get("terms"));
+        assertThat(request.get("generation")).isEqualTo(next.generation());
+        ObjectNode reply;
+        if (asked.size()==1) reply=(ObjectNode)semantic.terms(tenant,new RowCsvTerms(row.get(0),row.get(1)).request()).deepCopy();
+        else {
+          assertThat(request.get("terms")).isEqualTo(JSON.createArrayNode().add(rule.at("/target/schemeIri")));
+          if ("removed".equals(list)) return JSON.createObjectNode().put("code",RowSemantic.TERM_NOT_IN_RELEASE);
+          reply=JSON.createObjectNode();
+          var term=reply.putArray("terms").addObject().put("artifactType","VOCABULARY").put("semanticVersion","2");
+          term.set("semanticId",rule.at("/target/schemeIri"));
+          term.put("revisionId","same".equals(list)?rule.get("revisionId").asText():UUID.randomUUID().toString());
+        }
+        reply.setAll(Map.of("catalog",catalog,"generation",next.generation()));
+        reply.path("terms").forEach(term->((ObjectNode)term).set("publicationSetId",catalog.get("publicationSetId")));
+        return reply;
+      });
+      assertThat(asked).hasSize(2);
+      assertThat(unchanged).as(list).isEqualTo("same".equals(list));
+    }
+  }
+
+  private static ObjectNode read(String document) {
+    return parse(document.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+  }
+
   @Test void changedVocabularyIsToldToThePerson() {
     duplicateTimeoutTwoRevisionsAndLateCallback();
     var channel=mock(RowControlGateway.class);
     healthy(channel);
     execution(channel).resume();
     phase("PREFLIGHT");
-    doReturn(new RowSemantic.Release(vector.at("/pin/catalog"),JSON.getNodeFactory().textNode("next"))).when(semantic).catalog(tenant);
+    published(true);
     db.sql("update ouf_onboarding.csv_execution set started_at=clock_timestamp()-interval '25 hours' where practice_id=:p")
         .param("p",scope.practiceRef()).update();
     execution(channel).resume();
