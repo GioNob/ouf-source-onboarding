@@ -4717,6 +4717,8 @@ class RowCsvPersistenceTest {
     assertThat(replay).containsEntry("jobId",first.get("jobId")).doesNotContainKey("csv_v2");
     assertThat(db.sql("select csv_v2 from ouf_onboarding.file_profile_job where asset_id=:id")
         .param("id",asset).query(Boolean.class).single()).isEqualTo(v2);
+    // Nobody works this file: left in the shared queue it would be handed to the next class that takes one.
+    assertThat(db.sql("delete from ouf_onboarding.file_profile_job where asset_id=:id").param("id",asset).update()).isOne();
   }
 
   @Tag("beforePin")
