@@ -2032,6 +2032,39 @@ class RowCsvPersistenceTest {
     assertThat(candidate.at("/evidence/thsApproval").has("openLinksV1")).isFalse();
   }
 
+  /** The page of the published data says why a public column is not there, from what was approved. */
+  @Test @Tag("columnAccess") void publishedDataNamesThePublicColumnsLeftOut() {
+    linksSwitch(true);
+    var current=linkedCard(List.of(1));
+    csv.decide(human,(UUID)current.get("challengeId"),scope.practiceRef(),"confirm",approval(current),"test");
+    compiled();
+    var visible=mock(RowCsvExecution.class);
+    doAnswer(call->{
+      Map<String,Object> status=call.getArgument(1);
+      status.putAll(Map.of("state","VISIBLE","canonicalType","type","publicationRef","pub"));
+      return null;
+    }).when(visible).progress(any(),any());
+    var field=org.springframework.test.util.ReflectionTestUtils.getField(csv,"execution");
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"execution",visible);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"publishedData",true);
+    try {
+      transactions.executeWithoutResult(tx->{
+        // The delivery to the other modules has its own tests: here only its end counts, and it is undone.
+        db.sql("set local session_replication_role=replica").update();
+        db.sql("alter table ouf_onboarding.csv_execution drop constraint csv_execution_check2").update();
+        db.sql("update ouf_onboarding.csv_execution set phase='VISIBLE' where practice_id=:p").param("p",scope.practiceRef()).update();
+        assertThat(csv.published(human,scope.practiceRef()).outside()).containsExactly(new RowCsvPractice.Outside("detail",
+            List.of("titolo"),RowCsvPractice.Reason.RESERVED,List.of("sigla"),false));
+        linksSwitch(false);
+        assertThat(csv.published(human,scope.practiceRef()).outside()).isEmpty();
+        tx.setRollbackOnly();
+      });
+    } finally {
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"execution",field);
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"publishedData",false);
+    }
+  }
+
   @Test @Tag("columnAccess") void anEarlierApprovalWithoutLinksKeepsThemReserved() {
     var current=linkedCard(List.of(0,1));
     var challenge=(UUID)current.get("challengeId");

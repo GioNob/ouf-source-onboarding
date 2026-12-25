@@ -137,6 +137,27 @@ final class RowCsvLinks {
     return choices;
   }
 
+  /** The public columns that are not read with their row, for the same reasons as the card. */
+  static List<RowCsvPractice.Outside> outside(JsonNode model,boolean confirmed) {
+    var links=new RowCsvLinks(model);
+    var choices=choices(model);
+    var header=new ArrayList<String>();
+    model.at("/source/projection/header").forEach(field->header.add(field.asText()));
+    var outside=new ArrayList<RowCsvPractice.Outside>();
+    for (var entry:links.paths.entrySet()) {
+      var fields=header.stream().filter(entry.getValue().fields::contains).filter(links.open::contains).toList();
+      if (fields.isEmpty()) continue;
+      // A column belongs to one object only.
+      var choice=choices.stream().filter(c->c.fields().containsAll(fields)).findFirst().orElse(null);
+      boolean reserved=choice!=null && (!choice.missing().isEmpty() || choice.local());
+      if (choice!=null && !reserved && confirmed) continue;
+      outside.add(new RowCsvPractice.Outside(entry.getKey(),fields,
+          choice==null?RowCsvPractice.Reason.UNLINKED:reserved?RowCsvPractice.Reason.RESERVED:RowCsvPractice.Reason.APPROVED,
+          reserved?header.stream().filter(choice.missing()::contains).toList():List.of(),reserved && choice.local()));
+    }
+    return List.copyOf(outside);
+  }
+
   /** The columns of the file that are read together with their row: the page shows them and the approval opens them. */
   static Set<Integer> shown(JsonNode model,List<Choice> choices) {
     var fields=new HashSet<String>();

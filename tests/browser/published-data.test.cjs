@@ -205,3 +205,23 @@ test('nomi anche negli elementi collegati e nella continuazione', async () => {
   assert.deepEqual(texts(nodes.rows,'small'), ['Riferimento: urn:a','Riferimento: urn:b']);
   assert.equal(flat(nodes.rows).filter(n => n.tag==='dd')[1].textContent, 'libera');
 });
+
+for (const [name,outside,expected] of [
+  ['la chiave della riga è riservata',{permission:false,more:0,causes:[{reason:'RESERVED',local:false,columns:['comune','data_apertura'],columnsMore:0,
+    missing:['codice_struttura'],missingMore:0}]},
+    'comune e data_apertura sono pubbliche, ma qui non si vedono: il collegamento con la riga resta riservato perché codice_struttura è riservata.'],
+  ['più motivi, nomi oltre il massimo e un permesso',{permission:true,more:2,causes:[
+    {reason:'RESERVED',local:true,columns:['a, b'],columnsMore:0,missing:['x','y'],missingMore:3},
+    {reason:'UNLINKED',local:false,columns:['c'],columnsMore:4,missing:[],missingMore:0},
+    {reason:'APPROVED',local:false,columns:['d'],columnsMore:0,missing:[],missingMore:0}]},
+    'a, b è pubblica, ma qui non si vede: il collegamento con la riga resta riservato perché x, y e altre 3 sono riservate e nessuna colonna che descrive la riga è pubblica. '+
+    'c e altre 4 sono pubbliche, ma qui non si vedono: non si possono collegare alla riga. '+
+    'd è pubblica, ma qui non si vede: con la tua approvazione il collegamento con la riga è rimasto riservato. '+
+    'Lo stesso vale per altre colonne pubbliche. Per vedere altri collegamenti con le righe può servire un permesso specifico.'],
+  ['manca davvero un permesso',undefined,'Per vedere alcuni collegamenti con le righe serve un permesso specifico.'],
+  ['i collegamenti si vedono già',{permission:false,more:0,causes:[]},'']
+]) test('colonne pubbliche che non si vedono: '+name, async () => {
+  const {nodes} = page({...first, linksRestricted:true, groups:[[]], outside});
+  await ready();
+  assert.equal(nodes.linked.textContent, expected);
+});

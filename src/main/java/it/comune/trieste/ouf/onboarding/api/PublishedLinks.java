@@ -10,6 +10,7 @@ import java.util.*;
 
 /** Closed v2 projection. No object identifiers or semantic addresses leave this adapter. */
 final class PublishedLinks {
+  private static final int OUTSIDE=10;
   private final ObjectMapper json;
   private final RowCsvPractice.Published saved;
   private final JsonNode terms;
@@ -154,6 +155,37 @@ final class PublishedLinks {
     return result;
   }
 
+  // Which public columns this page does not show, and why. The names are those of the person's own file.
+  private ObjectNode outside(JsonNode items) {
+    var visible=new HashSet<String>();
+    for (var row:items) for (var group:row.path("groups")) visible.add(group.path("path").asText());
+    // Only the cause that several objects have in common, once.
+    var causes=new LinkedHashMap<List<Object>,List<String>>();
+    var explained=new HashSet<String>();
+    for (var out:saved.outside()) if (!visible.contains(out.node())) {
+      explained.add(out.node());
+      causes.computeIfAbsent(List.of(out.reason(),out.missing(),out.local()),k->new ArrayList<>()).addAll(out.fields());
+    }
+    var result=json.createObjectNode();
+    // Other links that this person does not see: here a permission is what is missing.
+    result.put("permission",saved.byNode().keySet().stream()
+        .anyMatch(node->!"record".equals(node) && !visible.contains(node) && !explained.contains(node)));
+    var list=result.putArray("causes");
+    causes.entrySet().stream().limit(OUTSIDE).forEach(entry->{
+      var cause=list.addObject().put("reason",entry.getKey().get(0).toString()).put("local",(boolean)entry.getKey().get(2));
+      names(cause,"columns",entry.getValue());
+      names(cause,"missing",(List<?>)entry.getKey().get(1));
+    });
+    result.put("more",Math.max(0,causes.size()-OUTSIDE));
+    return result;
+  }
+
+  private static void names(ObjectNode cause,String key,List<?> names) {
+    var list=cause.putArray(key);
+    names.stream().limit(OUTSIDE).forEach(name->list.add(shorten(name.toString(),120)));
+    cause.put(key+"More",Math.max(0,names.size()-OUTSIDE));
+  }
+
   byte[] project(JsonNode data,boolean continuation,int limit) throws IOException {
     var items=data.required("items");
     var count=data.required("count");
@@ -186,6 +218,7 @@ final class PublishedLinks {
         rows.add(values);
         groups.add(groups(row,root,false));
       }
+      if (restricted.booleanValue() && !saved.outside().isEmpty()) out.set("outside",outside(items));
       // People compare this page with their own file: keep its column order.
       for (var iri:saved.byNode().getOrDefault("record",Map.of()).keySet())
         if (rows.stream().anyMatch(values->values.containsKey(iri))) labels.put(iri,label("record",iri));
