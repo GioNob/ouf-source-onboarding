@@ -466,6 +466,11 @@ class RowPeriodicProjectionTest {
         assertEquals(current.facts(),both.getLast().get().facts());
         assertNotEquals(old,current.facts());
         assertEquals(canonical(bare),canonical(current.candidate()));
+        // Someone approves an unrelated permission, then the service restarts.
+        assertEquals(1,db.sql("update ouf_authorization.active_policy_bundle set activated_at=activated_at+interval '1 minute' where singleton_key").update());
+        var again=new RowPeriodicPreflight(db,gateway,true,true,true,I,U,profile.gatewayCertificateSha256());
+        assertEquals(current.facts(),again.read(key.tenant(),key.source(),pub).facts());
+        assertEquals(current.facts(),again.deliver(key.tenant(),pub,bare,claim).facts());
         assertEquals(List.of(hash(old),hash(current.facts())),db.sql("""
             select preflight_hash from ouf_onboarding.row_periodic_preflight_issue
             join ouf_onboarding.row_periodic_ack using(preflight_hash) where publication_id=:p order by sequence_no
