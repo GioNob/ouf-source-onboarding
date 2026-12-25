@@ -20,8 +20,10 @@ la fonte e l'etichetta di accesso della colonna, con permessi distinti per legge
   resta al suo posto come `WITHDRAWN` e porta solo `doubtId` e `state`: UDP non ha più un valore da mostrare.
 * Un dubbio è un valore distinto con il suo contesto e le sue voci proposte, mai una riga. Se cambiano le voci è un altro
   dubbio, con un altro `doubtId`. La data usata per la validità non separa i dubbi.
-* `options` non è in ordine di probabilità. `complete` è falso se il motore ha raggiunto il limite di cinque voci,
-  quindi quella giusta può mancare. `detail` distingue voci con la stessa etichetta e in quel caso è obbligatorio.
+* `options` parte dalla voce più plausibile. L'ordine aiuta a leggere, non è una probabilità. `complete` è falso se il motore
+  ha raggiunto il limite di cinque voci o se la regola è di un motore precedente, che ne offriva meno: quella giusta può mancare.
+* `detail` distingue voci con la stessa etichetta e in quel caso è obbligatorio. Se oggi la voce è cessata inizia con
+  «non più in vigore dal gg/mm/aaaa».
 * I dubbi aperti non hanno un numero massimo e non fermano né rallentano mai un caricamento (D-185). Questa regola vale al
   posto del limite indicato in `capacity` dal vettore `18-capacity` di `ouf.codelist.v1`, che resta immutato perché congelato.
 * I testi oltre 512 caratteri si accorciano con «…». Valori e voci non arrivano mai alla chat.

@@ -94,7 +94,8 @@ function convert(x) {
   }
   if (out.routes && out.ruleId) {
     out.unmatchedPolicy='CONTINUE';
-    for (const key of ['engineHash','listsHash']) out[key]=defs.rule.properties[key].const;
+    out.engineHash=defs.rule.properties.engineHash.enum[0];
+    out.listsHash=defs.rule.properties.listsHash.const;
     for (const route of out.routes) {
       route.comparison=route.criterion==='LABEL'?'G14':'EXACT';
       if (route.comparison==='G14') route.normalization.algorithm='G14';
