@@ -346,7 +346,7 @@ class RowPeriodicRecheckTest {
         assertThat(until).isAfter(Instant.now().plus(23,ChronoUnit.HOURS)).isBeforeOrEqualTo(from.plus(24,ChronoUnit.HOURS));
         assertThat(decision.remove("consentExpiresAt").isNull()).isTrue();
         for (var k:List.of("effectiveAt","expiresAt")) decision.set(k,original.get(k));
-        assertThat(decision).isEqualTo(original);
+        assertThat(canonical(decision)).isEqualTo(canonical(original)); // What travels: a number has no Java type there.
       }
       System.out.println("MESSAGGIO grant "+canonical(site.grant));
       assertThat(site.stored("select archive from ouf_onboarding.row_mapping_check")).isEqualTo(archive);

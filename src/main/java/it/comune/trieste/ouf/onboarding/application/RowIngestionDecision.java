@@ -225,6 +225,9 @@ public class RowIngestionDecision {
   }
 
   static ObjectNode renewed(ObjectNode grant,String role,Instant until,Instant consent,Instant now) {
+    // Microseconds, as every other instant of a decision: the clock may be finer.
+    now=now.truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+    until=until.truncatedTo(java.time.temporal.ChronoUnit.MICROS);
     if(consent!=null && !consent.isAfter(now)) return response(grant,role,false);
     if(now.isBefore(Instant.parse(grant.required("expiresAt").asText())) || !until.isAfter(now))
       throw RowCsvExecution.pending();
