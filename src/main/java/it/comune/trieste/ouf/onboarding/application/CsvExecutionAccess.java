@@ -138,14 +138,14 @@ public class CsvExecutionAccess {
               and b.bundle_hash=x.facts::jsonb->>'bundleHash')))
           and ouf_onboarding.row_withdrawal_head(:t,:s)=0
           and not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=x.facts::jsonb#>>'{scope,bundleRef}')
-          and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s)
+          and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s and (closes or principal=:client))
           and not exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=:s and not allowed)
           and not exists(select from ouf_onboarding.row_lot_conflict k join ouf_onboarding.row_lot_outcome o using(lot_key)
                          where o.receipt_id=x.receipt_id)
           and
         """.formatted(RowCsvFrozen.COLUMNS)+selector.column+"=:key "+(writing
              ? "for update of x for share of c,a,d" : "for share of x,c,a,d"))
-        .param("s",source).param("t",tenant).param("b",binding)
+        .param("s",source).param("t",tenant).param("b",binding).param("client",client)
         .param("published",published).param("key",key);
     var rows=joinedAsWritten(()->query.query().listOfRows());
     allow(rows.size()==1);

@@ -62,7 +62,7 @@ final class RowCsvRenewal {
         and (x.renew_at is null or x.renew_at<=clock_timestamp()
           or (x.renew_bundle,x.renew_version) is distinct from (a.bundle_id,a.version))
         and not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where tenant_id=:t and source_id=p.source_id)
-        and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=p.source_id)
+        and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=p.source_id and closes)
         and not exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=p.source_id and not allowed)
       """;
 

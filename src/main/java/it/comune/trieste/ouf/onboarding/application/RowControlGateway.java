@@ -212,7 +212,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         join ouf_onboarding.row_control_event e on e.bundle_ref=b.bundle_ref and e.event_id=:e and e.operation=:op
         where x.phase='VISIBLE' and x.incident is null and b.tenant_id=:t and b.source_id=:s and b.bundle_ref=:ref
           and not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where tenant_id=:t and source_id=:s)
-          and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s)
+          and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s and closes)
           and not exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=:s and not allowed)
         for share of x
         """).param("e",event).param("op",key.operation).param("t",key.tenant).param("s",key.source)
@@ -240,7 +240,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
             or (x.pair is null or coalesce(x.technical::jsonb->>'expiresAt',x.pair::jsonb->'grant'->>'expiresAt')::timestamptz>clock_timestamp())
               and (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp())
           and ouf_onboarding.row_withdrawal_head(:t,:s)=0
-          and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s)
+          and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s and closes)
           and not exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=:s and not allowed)
         for share of x
         """).param("t",key.tenant).param("s",key.source).param("b",binding)

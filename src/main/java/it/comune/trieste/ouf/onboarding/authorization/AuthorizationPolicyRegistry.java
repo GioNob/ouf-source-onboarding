@@ -212,6 +212,9 @@ public class AuthorizationPolicyRegistry {
         .filter(g->g.constraints()!=null && "DENY".equals(g.constraints().effect()))).distinct().toList();
     var decision=AuthorizationPolicy.evaluate(new PolicyBundle(bundle.bundleId(),bundle.version(),bundle.publishedAt(),
         bundle.capabilities(),own),actor,resource,CsvExecutionRule.READ,"READ",now);
+    // A replaced client that was revoked and is named again has no permission here: what it still shows is hidden.
+    var revoked=revocation(tenant,source,reader).filter(r->!r.closes());
+    if(revoked.isPresent()) decision=revoked.get().decision(pointer);
     if(!decision.allowed()) return new Examined(actor,now,decision,Optional.empty());
     var scoped=executionRule.scoped(bundle,tenant);
     var proof=csvOwner.read(actor,source,ref);
@@ -435,13 +438,14 @@ public class AuthorizationPolicyRegistry {
         || e.effectiveAt().isAfter(Instant.now())) throw new SecurityException();
     lockReader(e.sourceId());
     if(!authority.revoked(sender,e)) throw new SecurityException();
+    boolean closes=!csv || csvOwner.closes(e);
     int added=db.sql("""
         insert into ouf_authorization.row_iam_revocation
-          (event_id,grant_ref,tenant_id,source_id,principal,revision,effective_at,owner_id)
-        values(:id,:g,:t,:s,:p,:v,:at,:owner) on conflict do nothing
+          (event_id,grant_ref,tenant_id,source_id,principal,revision,effective_at,owner_id,closes)
+        values(:id,:g,:t,:s,:p,:v,:at,:owner,:closes) on conflict do nothing
         """).param("id",e.eventId()).param("g",e.grant()).param("t",e.tenant()).param("s",e.sourceId())
         .param("p",e.principal()).param("v",e.revision()).param("at",Timestamp.from(e.effectiveAt()))
-        .param("owner",sender.servicePrincipalId()).update();
+        .param("owner",sender.servicePrincipalId()).param("closes",closes).update();
     if (added==0) {
       if (!db.sql("""
           select exists(select from ouf_authorization.row_iam_revocation where event_id=:id and grant_ref=:g
@@ -451,6 +455,8 @@ public class AuthorizationPolicyRegistry {
           .param("owner",sender.servicePrincipalId()).query(Boolean.class).single()) throw new SecurityException();
       return;
     }
+    // A client already replaced is only kept out. A denial for the consumers would end the source of the others.
+    if (!closes) return;
     // Work from the recorded service identity, never from a recipient alias or a cached request.
     var streams=db.sql("""
         select distinct c.bundle_ref from ouf_onboarding.row_control_event c
@@ -477,6 +483,20 @@ public class AuthorizationPolicyRegistry {
         .param("id",audit).param("reader",reader).param("ref",ref).param("source",source).query().singleRow();
   }
 
+  private record IamRevocation(UUID event,boolean closes) {
+    AuthorizationDecision decision(ActiveBundle policy) {
+      return new AuthorizationDecision(false,"IAM_REVOKED","iam:"+event,policy.bundleId(),policy.version());
+    }
+  }
+
+  private Optional<IamRevocation> revocation(String tenant,String source,String client) {
+    return db.sql("""
+        select event_id,closes from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s
+          and principal=:p order by closes desc,revision desc,event_id limit 1
+        """).param("t",tenant).param("s",source).param("p",client)
+        .query((r,i)->new IamRevocation(r.getObject(1,UUID.class),r.getBoolean(2))).optional();
+  }
+
   private AuthorizationDecision evaluate(PrincipalContext principal, ResourceContext resource,
       String capabilityId, String operation, Instant now, String ref) {
     return evaluate(principal,resource,capabilityId,operation,now,ref,false,false);
@@ -491,14 +511,10 @@ public class AuthorizationPolicyRegistry {
     AuthorizationDecision decision = AuthorizationPolicy.evaluate(bundle, principal, resource, capabilityId, operation, now);
     String source=resource.attributes().get("sourceRef");
     RowAuthority.ReadProof proof=null;
+    Optional<IamRevocation> revoked=Optional.empty();
     if (ref!=null) {
-      var revoked=db.sql("""
-          select event_id from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s
-            and principal=:p order by revision desc,event_id limit 1
-          """).param("t",principal.tenantId()).param("s",source).param("p",principal.servicePrincipalId())
-          .query(UUID.class).optional();
-      if (revoked.isPresent()) decision=new AuthorizationDecision(false,"IAM_REVOKED","iam:"+revoked.get(),
-          pointer.bundleId(),pointer.version());
+      revoked=revocation(principal.tenantId(),source,principal.servicePrincipalId());
+      if (revoked.isPresent()) decision=revoked.get().decision(pointer);
       else if (decision.allowed()) {
         proof=execution?csvOwner.read(principal,source,ref):rowOwner==null?null:rowOwner.read(principal,source,ref);
         if (proof==null || proof.grant().isBlank() || proof.revision()<1 || !proof.expiresAt().isAfter(now)
@@ -510,8 +526,8 @@ public class AuthorizationPolicyRegistry {
     if (ref!=null) {
       if (!decision.allowed()) {
         // A permission missing from the policy may come back: the CSV reading is refused and audited, and the
-        // run waits. Only the revocation of the identity is recorded for the consumers and closes it.
-        if (!execution || "IAM_REVOKED".equals(decision.decisionCode()))
+        // run waits. Only the revocation of a reader in force is recorded for the consumers and closes it.
+        if (!execution || revoked.isPresent() && revoked.get().closes())
           deny(auditId,ref,principal.servicePrincipalId(),source);
       }
       else {
