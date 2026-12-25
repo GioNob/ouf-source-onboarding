@@ -15,6 +15,7 @@ const card={...view,cardId:practice,cardHash:'sha256:'+'2'.repeat(64),
 const ready=()=>new Promise(resolve=>setImmediate(resolve));
 function start(data,answers=[],storage=new Map()) {
   const nodes={},posts=[],timers=[];
+  const next=value=>{data=value;};
   const element=tag=>({tag,children:[],dataset:{enabled:'true'},append(...items){this.children.push(...items);},
     replaceChildren(...items){this.children=items;},setAttribute(){},focus(){this.focused=true;}});
   const document={createElement:element,getElementById:id=>nodes[id]??=element(id)};
@@ -35,9 +36,9 @@ function start(data,answers=[],storage=new Map()) {
   };
   vm.runInNewContext(asset('published-data.js').toString('utf8'),{
     document,location:{search:'?practice='+practice},URLSearchParams,fetch,sessionStorage,AbortSignal,
-    crypto:require('node:crypto'),confirm:()=>true,setTimeout:fn=>timers.push(fn)});
+    crypto:require('node:crypto'),confirm:()=>true,setTimeout:(fn,ms)=>timers.push(Object.assign(fn,{ms})),clearTimeout:()=>{}});
   const all=node=>[node,...node.children.flatMap(all)];
-  return {nodes,posts,timers,items:()=>all(nodes['visibility-body']),click:text=>all(nodes['visibility-body']).find(n=>n.textContent===text).onclick()};
+  return {nodes,posts,timers,next,text:()=>all(nodes['visibility-body']).map(n=>n.textContent).filter(Boolean).join(' '),items:()=>all(nodes['visibility-body']),click:text=>all(nodes['visibility-body']).find(n=>n.textContent===text).onclick()};
 }
 test('anche senza righe, stesse spunte e collegamento solo con decisione THS',async()=>{
   const p=start(view,['CARD','APPROVED']);
@@ -48,7 +49,8 @@ test('anche senza righe, stesse spunte e collegamento solo con decisione THS',as
   assert.deepEqual(p.posts[0].sent.openColumns,columns);
   assert.equal(p.posts[0].headers['X-CSRF-TOKEN'],'test');
   assert.equal(p.posts.length,1);
-  assert.ok(p.items().some(n=>n.textContent?.includes(link)));
+  assert.doesNotMatch(p.text(),/urn:/);
+  assert.match(p.text(),/Si aprono i collegamenti di queste colonne · Comune/);
   assert.ok(p.items().some(n=>n.textContent?.includes('Verifica le date')));
   p.click('Approva l’apertura');
   await ready();
@@ -73,6 +75,7 @@ test('il collega non può spuntare le riservate, doppio clic e ricarica conserva
   const job=JSON.parse(stored);
   assert.equal(job.id,p.posts[0].sent.commandId);
   assert.ok(job.due>Date.now());
+  assert.match(p.nodes['visibility-status'].textContent,/Non ancora salvata\. Lascia aperta questa pagina/);
   storage.set(key,JSON.stringify({...job,due:0}));
   const again=start(data,['CLOSING'],storage);
   await ready();
@@ -85,4 +88,72 @@ test('una ricevuta negativa non conferma la chiusura',async()=>{
   const text=p.items().map(n=>n.textContent).join(' ');
   assert.match(text,/Non ancora chiusa/);
   assert.doesNotMatch(text,/\bChiusa\b/);
+});
+test('l’invio non salvato continua senza limite di tentativi o di durata',async()=>{
+  const storage=new Map();
+  const p=start(view,[503],storage);
+  await ready();
+  p.items().find(n=>n.tag==='input').checked=false;
+  p.click('Controlla le modifiche');
+  await ready();
+  const [key,stored]=[...storage.entries()][0];
+  storage.set(key,JSON.stringify({...JSON.parse(stored),attempts:500,started:0,due:0}));
+  const again=start(view,[503,'CLOSING'],storage);
+  await ready();
+  assert.equal(again.posts.length,1);
+  assert.match(again.nodes['visibility-status'].textContent,/Non ancora salvata/);
+  assert.doesNotMatch(again.nodes['visibility-status'].textContent,/assistenza|sospeso/);
+  const job=JSON.parse(storage.get(key));
+  assert.ok(job.due-Date.now()<=1080000);
+  storage.set(key,JSON.stringify({...job,due:0}));
+  const last=start(view,['CLOSING'],storage);
+  await ready();
+  assert.deepEqual(last.posts[0].sent,p.posts[0].sent);
+  assert.equal(storage.size,0);
+});
+test('durante una consegna la pagina si rilegge da sola e conserva le scelte',async()=>{
+  const busy={...view,closing:true,busy:true,delayed:true,hidden:true,selected:['urn:b']};
+  const p=start(busy);
+  await ready();
+  assert.match(p.text(),/Non ancora chiusa/);
+  assert.match(p.text(),/Comune · chiusura in corso/);
+  assert.match(p.text(),/continuo a riprovare/);
+  assert.doesNotMatch(p.text(),/assistenza|rinnovo|permesso di lettura/);
+  assert.equal(p.timers.length,1);
+  assert.ok(p.timers[0].ms>=1000 && p.timers[0].ms<=10000);
+  const form=p.items().find(n=>n.tag==='fieldset'), box=p.items().filter(n=>n.tag==='input')[1];
+  box.checked=false;
+  form.onchange();
+  p.next({...busy,csrfToken:'altro'});
+  p.timers.pop()();
+  await ready();
+  assert.equal(p.items().find(n=>n.tag==='fieldset'),form); // Nothing changed: nothing is drawn again.
+  p.next({...view,selected:['urn:b']});
+  p.timers.pop()();
+  await ready();
+  assert.equal(p.timers.length,0);
+  assert.doesNotMatch(p.text(),/Non ancora chiusa/);
+  assert.equal(p.items().filter(n=>n.tag==='input')[1].checked,false);
+  assert.match(p.nodes['visibility-status'].textContent,/confermato/);
+});
+test('l’avviso letto parte una volta, solo quando la persona lo apre, e mostra il nome',async()=>{
+  const notice={actor:'u-7',name:'Ada Rossi',at:'2026-12-25T10:00:00Z'};
+  const p=start({...view,notice,history:[{kind:'CLOSE',actor:'u-7',name:'Ada Rossi',at:notice.at,after:{columns:['urn:vecchia'],links:['urn:l']}},
+    {kind:'CLOSE',actor:'u-8',name:null,at:notice.at,after:{columns,links:[]}}]},[503]);
+  await ready();
+  assert.match(p.text(),/Ada Rossi \(utenza u-7\)/);
+  assert.match(p.text(),/· utenza u-8 ·/);
+  assert.doesNotMatch(p.text(),/urn:/);
+  assert.equal(p.posts.length,0);
+  const warning=p.items().find(n=>n.tag==='details');
+  warning.open=true;
+  warning.ontoggle();
+  warning.ontoggle();
+  await ready();
+  assert.equal(p.posts.length,1);
+  assert.equal(p.posts[0].url,'api/visibility/seen');
+  assert.equal(p.posts[0].sent.closedAt,notice.at);
+  assert.deepEqual(Object.keys(p.posts[0].sent).sort(),['baseHash','baseNumber','closedAt','commandId','practice']);
+  assert.match(p.text(),/Ada Rossi/);
+  assert.equal(p.nodes['visibility-status'].textContent,undefined);
 });
