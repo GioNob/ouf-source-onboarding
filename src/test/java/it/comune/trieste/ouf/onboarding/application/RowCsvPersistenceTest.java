@@ -2615,6 +2615,46 @@ class RowCsvPersistenceTest {
     } finally { permissions.restore(); }
   }
 
+  @Test void aRevocationHoldsWhateverPolicyIsActiveWhenItArrives() throws Exception {
+    publishCsv();
+    String ref=executionDocument("facts").at("/scope/bundleRef").asText();
+    var permissions=new Permissions();
+    try {
+      permissions.activate(1,permissions.members);
+      var sender=new PrincipalContext("revoker",tenant,PrincipalContext.ActorType.SERVICE,"revoker","acr","issuer","audience",Set.of("revoke"));
+      var effective=permissions.now.minusSeconds(45);
+      record Named(String reader,String grant) {}
+      var readers=new ArrayList<Named>();
+      for(String reader:List.of("worker-i","worker-u"))
+        readers.add(new Named(reader,permissions.registry.csvRead(tenant,id,ref,reader).proof().grant()));
+      java.util.function.BiFunction<Named,Integer,it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation> event=
+          (named,revision)->new it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation(UUID.randomUUID(),
+              named.grant,tenant,id,named.reader,revision,effective);
+      java.util.function.Consumer<it.comune.trieste.ouf.onboarding.authorization.RowAuthority.Revocation> send=
+          value->permissions.registry.revokeMapping(sender,value,true);
+      // The permission has been renewed since: the revocation still names the one it was written for.
+      permissions.activate(2,permissions.compile(permissions.now.minusSeconds(30)));
+      var first=event.apply(readers.getFirst(),1);
+      send.accept(first);
+      // Then it disappears from the policy. The other reader is revoked too, and the same event can be repeated.
+      permissions.activate(3,List.of(permissions.unrelated));
+      send.accept(first);
+      send.accept(event.apply(readers.getLast(),1));
+      assertThat(db.sql("select principal from ouf_authorization.row_iam_revocation where source_id=:s order by principal")
+          .param("s",id).query(String.class).list()).containsExactly("worker-i","worker-u");
+      // What was never granted is still refused: a revision, a grant or a moment that does not exist.
+      assertThatThrownBy(()->send.accept(event.apply(readers.getFirst(),4))).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->send.accept(event.apply(readers.getFirst(),3))).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->send.accept(event.apply(new Named("worker-i",readers.getLast().grant),1))).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->send.accept(event.apply(readers.getFirst(),2))).isInstanceOf(SecurityException.class);
+      // The permission comes back, the revoked reader does not.
+      permissions.activate(4,permissions.members);
+      dueNow();
+      execution(channel).resume();
+      assertThat(incident()).isEqualTo("REVOKED");
+    } finally { permissions.restore(); }
+  }
+
   /** The real registry, rule and local authority. Only the identity of the clients is fixed here. */
   private final class Permissions {
     final Map<String,Object> previous=db.sql("""
@@ -2624,6 +2664,7 @@ class RowCsvPersistenceTest {
     final String bundle="csv-resume-"+tenant;
     final AuthorizationPolicyRegistry registry;
     final List<Grant> members;
+    private final Object compiler;
     final Grant unrelated=new Grant("unrelated","other",tenant,"someone",null,null,now.minusSeconds(60),now.plusSeconds(600));
     private final List<it.comune.trieste.ouf.authorization.AuthorizationPolicy.CapabilityDescriptor> capabilities;
 
@@ -2651,12 +2692,16 @@ class RowCsvPersistenceTest {
       org.springframework.test.util.ReflectionTestUtils.setField(plain,"executionRule",rule);
       org.springframework.test.util.ReflectionTestUtils.setField(plain,"csvOwner",
           ownerType.newInstance(db,registries,rule,"issuer","audience","revoker","revoke"));
-      members=org.springframework.test.util.ReflectionTestUtils
-          .invokeMethod(rule,"compile",tenant,now.minusSeconds(60),now.plusSeconds(90000));
+      compiler=rule;
+      members=compile(now.minusSeconds(60));
       capabilities=java.util.stream.Stream.concat(members.stream().map(g->g.capabilityId()),java.util.stream.Stream.of("other"))
           .distinct().map(c->new it.comune.trieste.ouf.authorization.AuthorizationPolicy.CapabilityDescriptor(c,
               c.endsWith(".read")?"READ":"COMMAND",c.equals(RowCsvGrant.CONTENT)?"ouf.internal.object-storage.read":c,
               Set.of(PrincipalContext.ActorType.SERVICE))).toList();
+    }
+
+    List<Grant> compile(java.time.Instant from) {
+      return org.springframework.test.util.ReflectionTestUtils.invokeMethod(compiler,"compile",tenant,from,now.plusSeconds(90000));
     }
 
     void activate(int version,List<Grant> list) {

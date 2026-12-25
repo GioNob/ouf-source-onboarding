@@ -81,14 +81,24 @@ final class CsvRowAuthority implements RowAuthority {
   @Override public boolean revoked(PrincipalContext sender,Revocation event) {
     if(!revoker.equals(sender.servicePrincipalId()) || !sender.scopes().equals(Set.of(revokeScope))
         || !sender.tenantId().equals(event.tenant()) || revoker.equals(event.principal())) return false;
-    var policy=active(event.tenant());
-    var grant=member(policy,event.principal());
-    return grant.grantId().equals(event.grant()) && policy.version()==event.revision()
-        && !event.effectiveAt().isBefore(grant.validFrom()) && event.effectiveAt().isBefore(grant.validUntil())
-        && db.sql("""
+    // The grant is the one of the revision named by the event. Policies are immutable, so a policy activated in the
+    // meantime, even without this grant, can neither refuse the revocation nor its repetition.
+    boolean issued=db.sql("select bundle_id from ouf_authorization.policy_bundle where version=:v")
+        .param("v",event.revision()).query(String.class).list().stream()
+        .flatMap(id->stored(event.tenant(),id,event.revision()))
+        .anyMatch(g->g.grantId().equals(event.grant()) && CsvExecutionRule.READ.equals(g.capabilityId())
+            && event.principal().equals(g.servicePrincipalId())
+            && !event.effectiveAt().isBefore(g.validFrom()) && event.effectiveAt().isBefore(g.validUntil()));
+    return issued && db.sql("""
           select exists(select from ouf_onboarding.csv_practice p join ouf_onboarding.csv_execution x using(practice_id)
             where p.tenant_id=:t and p.source_id=:s)
           """).param("t",event.tenant()).param("s",event.sourceId()).query(Boolean.class).single();
+  }
+
+  /** The grants of one stored policy. One that cannot be read proves nothing, and does not hide the others. */
+  private java.util.stream.Stream<Grant> stored(String tenant,String bundle,long version) {
+    try { return rule.view(tenant,registry.getObject().load(bundle,version)).stream(); }
+    catch(IllegalStateException unreadable) { return java.util.stream.Stream.empty(); }
   }
 
   @Override public boolean recovery(PrincipalContext actor,String source,UUID event,String recipient,
