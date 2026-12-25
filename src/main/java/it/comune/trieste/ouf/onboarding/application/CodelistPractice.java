@@ -285,11 +285,12 @@ final class CodelistPractice {
       String tenant=basis.required("tenant").asText();
       String digest=hash(evidence);
       checkpoint.advance(evidence,digest,checkpoint.offset(),"VERIFYING");
-      request.set("evidence",evidence);
-      if (columns!=null && canonical(request).getBytes(java.nio.charset.StandardCharsets.UTF_8).length>MAX_BYTES)
-        CodelistEvidence.transfer(tenant,request,evidence,digest,checkpoint,semantic,authority);
-      authority.run();
-      var reply=columns==null?semantic.codelist(tenant,request):semantic.codelistCsv(tenant,request,authority);
+      ObjectNode reply;
+      if (columns==null) {
+        request.set("evidence",evidence);
+        authority.run();
+        reply=semantic.codelist(tenant,request);
+      } else reply=CodelistEvidence.exchange(tenant,request,evidence,digest,checkpoint,semantic,authority);
       authority.run();
       if (reply.has("extensions")) requireProfile(reply);
       for (String part:List.of("summary","receipt","candidate")) requireLegacy(reply.path(part));
