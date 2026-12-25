@@ -14,6 +14,12 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
 
 class MinioManagedFileStagingStoreTest {
+  /** With the conversions that the application itself installs: durations are written as text. */
+  private static ApplicationContextRunner runner() {
+    return new ApplicationContextRunner().withInitializer(ctx->ctx.getBeanFactory().setConversionService(
+        org.springframework.boot.convert.ApplicationConversionService.getSharedInstance()));
+  }
+
   @Test void startsFromTheDeploymentEnvironment(@TempDir Path directory) throws Exception {
     Path access=directory.resolve("access");
     Path secret=directory.resolve("secret");
@@ -24,7 +30,7 @@ class MinioManagedFileStagingStoreTest {
         "OUF_ONBOARDING_STAGING_BUCKET","ouf-managed-files",
         "OUF_ONBOARDING_STAGING_ACCESS_KEY_FILE",access.toString(),
         "OUF_ONBOARDING_STAGING_SECRET_KEY_FILE",secret.toString());
-    new ApplicationContextRunner()
+    runner()
         .withInitializer(ctx->ctx.getEnvironment().getPropertySources().addFirst(
             new SystemEnvironmentPropertySource("deployment",variables)))
         .withUserConfiguration(MinioManagedFileStagingStore.class,ManagedFileContentInspector.class)
@@ -57,7 +63,7 @@ class MinioManagedFileStagingStoreTest {
   void aStoreThatNeverAnswersGivesTheReadingPlaceBack(boolean trickle,@TempDir Path directory) throws Exception {
     Path key=Files.writeString(directory.resolve("key"),"fake-test-secret-only");
     try (var server=stuck(trickle)) {
-      new ApplicationContextRunner().withPropertyValues(
+      runner().withPropertyValues(
           "ouf.onboarding.staging.endpoint=http://127.0.0.1:"+server.getLocalPort(),
           "ouf.onboarding.staging.bucket=ouf-managed-files",
           "ouf.onboarding.staging.access-key-file="+key,"ouf.onboarding.staging.secret-key-file="+key,
@@ -79,11 +85,11 @@ class MinioManagedFileStagingStoreTest {
   @Test void aTimeoutWithoutAnEndIsRefused(@TempDir Path directory) throws Exception {
     Path key=Files.writeString(directory.resolve("key"),"fake-test-secret-only");
     for (String name:java.util.List.of("connect-timeout","idle-timeout","call-timeout"))
-      new ApplicationContextRunner().withPropertyValues("ouf.onboarding.staging.endpoint=http://127.0.0.1:9000",
+      runner().withPropertyValues("ouf.onboarding.staging.endpoint=http://127.0.0.1:9000",
           "ouf.onboarding.staging.bucket=ouf-managed-files","ouf.onboarding.staging.access-key-file="+key,
           "ouf.onboarding.staging.secret-key-file="+key,"ouf.onboarding.staging."+name+"=PT0S")
           .withUserConfiguration(MinioManagedFileStagingStore.class,ManagedFileContentInspector.class)
-          .run(ctx->assertThat(ctx).as(name).hasFailed());
+          .run(ctx->assertThat(ctx).as(name).getFailure().rootCause().hasMessageContaining("must be positive"));
   }
 
   @Test void rejectsNonManagedReferencesBeforeMinioAccess(){
