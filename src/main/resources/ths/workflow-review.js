@@ -2211,6 +2211,7 @@
     const reason = typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,159}$/.test(code) ? ' · ' + code : '';
     const error = new Error(`${message} (HTTP ${response.status}${reason}).`);
     error.code = code;
+    if (code === 'ONB_FILE_EXPIRED' && typeof failure.detail === 'string') error.message = failure.detail;
     if (code === 'THS_REVIEW_TERMS_UNVERIFIED') error.termVerification = failure;
     error.replacementChallengeId = failure?.replacementChallengeId;
     error.closed = failure?.closed;
@@ -2338,6 +2339,7 @@
       }
       return;
     }
+    if (card.fileExpiry) element('p',card.fileExpiry.note,article).className = card.fileExpiry.phase === 'NOTICE' ? 'warnings' : '';
     if (card.csvPractice) csvOutcome(card,article);
     if (semantic) semanticSummary(card, article);
     else if (card.reviewSnapshot) reviewCard(card,article,flags);
