@@ -29,6 +29,14 @@ class RowRetryTest {
     assertThat(RowRetry.closes(new RowRetry.Definitive("CSV_INCOMPATIBLE"))).isTrue();
   }
 
+  @Test void aFileTooLargeForAServiceIsNeverSentAgain() {
+    var refused=new SourceApiFetchPort.Failure("SOURCE_RESPONSE_TOO_LARGE",null,null,null,null,413);
+    assertThat(RowRetry.closes(refused)).isTrue();
+    assertThat(RowRetry.definitive(refused)).isTrue();
+    // An answer that is too long says nothing about the file.
+    assertThat(RowRetry.closes(new SourceApiFetchPort.Failure("SOURCE_RESPONSE_TOO_LARGE",null))).isFalse();
+  }
+
   @Test void waitsGrowToFifteenMinutesAndRespectTheOwner() {
     long previous=0;
     for(int failures=0;failures<200;failures++) {

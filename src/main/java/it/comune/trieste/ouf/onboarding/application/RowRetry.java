@@ -24,7 +24,13 @@ final class RowRetry {
   static boolean definitive(RuntimeException failure) {
     return failure instanceof Definitive
         || failure instanceof SourceApiFetchPort.Failure f
-            && Set.of("SOURCE_REQUEST_INVALID","SOURCE_REQUEST_REJECTED").contains(f.code());
+            && Set.of("SOURCE_REQUEST_INVALID","SOURCE_REQUEST_REJECTED").contains(f.code())
+        || tooLarge(failure);
+  }
+
+  /** The file is larger than a service of the chain admits. The same file would be refused at every attempt. */
+  static boolean tooLarge(RuntimeException failure) {
+    return failure instanceof SourceApiFetchPort.Failure f && f.httpStatus()==413;
   }
 
   /**

@@ -3254,6 +3254,61 @@ class RowCsvPersistenceTest {
     }
   }
 
+  private static SourceApiFetchPort.Failure tooLarge() {
+    return new SourceApiFetchPort.Failure("SOURCE_RESPONSE_TOO_LARGE",null,null,null,null,413);
+  }
+
+  private void closedForItsSize() {
+    assertThat(incident()).isEqualTo("TOO_LARGE");
+    var read=csv.read(user,id,scope.practiceRef());
+    assertThat(read).containsEntry("state","HELD");
+    long rows=db.sql("select (source_document::jsonb#>>'{observed,rowCount}')::bigint from ouf_onboarding.csv_practice where practice_id=:p")
+        .param("p",scope.practiceRef()).query(Long.class).single();
+    assertThat((String)read.get("message")).contains("il file è troppo grande","Ha "+rows+(rows==1?" riga":" righe"),
+        "Dividilo in file più piccoli").doesNotContain("temporaneamente","riprenderà");
+  }
+
+  @Test void aFileTooLargeForACheckClosesTheRunAndIsNotAskedAgain() {
+    var channel=approvedForPublication(()->{ throw tooLarge(); });
+    for(int i=0;i<6;i++) {
+      dueNow();
+      execution(channel).resume();
+    }
+    closedForItsSize();
+    verify(channel,times(1)).csvCall(eq(tenant),eq(id),eq("ONBOARDING"),eq("UDP"),eq("CHECK"),any(),any());
+  }
+
+  @Test void aFileTooLargeForTheInstallationClosesTheRunAndIsNotSentAgain() {
+    publishCsv();
+    phaseOf(scope.practiceRef(),"INSTALLING");
+    var sent=new java.util.concurrent.atomic.AtomicInteger();
+    var peer=new RowDelivery.Channel() {
+      public String fingerprint(ObjectNode event,String recipient) { return hash(pin); }
+      public ObjectNode exchange(ObjectNode event,String recipient,boolean lookup) {
+        if(event.has("operation")) return JSON.createObjectNode().put("eventId",event.get("eventId").asText())
+            .put("duplicate",lookup).put("bodyHash",hash(event)).put("receiptRef","receipt-"+recipient);
+        sent.incrementAndGet();
+        throw tooLarge();
+      }
+    };
+    var ref=executionDocument("facts").at("/scope/bundleRef").asText();
+    readerDecisions(ref);
+    when(grants.csvMapping(any(),eq(id),eq(ref))).thenReturn(new AuthorizationDecision(true,"ALLOW","test","test",1));
+    alone(()->{
+      var control=new RowDelivery(db);
+      for(int n=0;n<20 && control.step("UDP",peer);n++);
+      var jobs=new RowDelivery(db,"worker-u");
+      assertThat(jobs.step("UDP",peer)).isTrue();
+      db.sql("""
+          update ouf_onboarding.row_lot_delivery set due_at=clock_timestamp() where event_id in
+            (select event_id from ouf_onboarding.row_lot_command where bundle_ref=:r)
+          """).param("r",ref).update();
+      assertThat(jobs.step("UDP",peer)).isFalse();
+    });
+    assertThat(sent).hasValue(1);
+    closedForItsSize();
+  }
+
   private String nextIn(String interval) {
     return db.sql("select case when next_at<=clock_timestamp()+cast(:i as interval) then 'SOON' else 'LATER' end "
         +"from ouf_onboarding.csv_execution where practice_id=:p").param("i",interval).param("p",scope.practiceRef())
@@ -4075,6 +4130,19 @@ class RowCsvPersistenceTest {
     deliver(withdraw);
   }
 
+  /** Older fixtures are invisible to SKIP LOCKED, without consuming their deliveries. */
+  private void alone(Runnable work) {
+    transactions.executeWithoutResult(status->{
+      for(String queue:List.of("control","lot")) {
+        String events=queue.equals("control")?"row_control_event":"row_lot_command";
+        db.sql("select d.event_id from ouf_onboarding.row_"+queue+"_delivery d join ouf_onboarding."+events+
+            " e using(event_id) where e.source_id<>:id and d.state in ('READY','PAUSED','SENDING') for update of d")
+            .param("id",id).query(UUID.class).list();
+      }
+      CompletableFuture.runAsync(work).orTimeout(15,TimeUnit.SECONDS).join();
+    });
+  }
+
   private void deliver(boolean withdraw) {
     String ref=executionDocument("facts").at("/scope/bundleRef").asText();
     readerDecisions(ref);
@@ -4101,15 +4169,7 @@ class RowCsvPersistenceTest {
     };
     var control=new RowDelivery(db);
     var jobs=new RowDelivery(db,"worker-u");
-    // Make older fixtures invisible to SKIP LOCKED without consuming their deliveries.
-    transactions.executeWithoutResult(status->{
-      for(String queue:List.of("control","lot")) {
-        String events=queue.equals("control")?"row_control_event":"row_lot_command";
-        db.sql("select d.event_id from ouf_onboarding.row_"+queue+"_delivery d join ouf_onboarding."+events+
-            " e using(event_id) where e.source_id<>:id and d.state in ('READY','PAUSED','SENDING') for update of d")
-            .param("id",id).query(UUID.class).list();
-      }
-      CompletableFuture.runAsync(()->{
+    alone(()->{
         for(int i=0;i<2;i++) assertThat(control.step("INGESTION_RUNTIME",peer)).isTrue();
         assertThat(control.step("INGESTION_RUNTIME",peer)).isFalse();
         assertThat(sent).containsExactly("MAPPING_READ-INGESTION_RUNTIME","MAPPING_READ-INGESTION_RUNTIME");
@@ -4125,7 +4185,6 @@ class RowCsvPersistenceTest {
         assertThat(new RowDelivery(db,"worker-u").step("UDP",peer)).isTrue();
         assertThat(control.step("INGESTION_RUNTIME",peer)).isTrue();
         assertThat(sent.subList(5,7)).containsExactly("INSTALL-UDP","PUBLISH-INGESTION_RUNTIME");
-      }).orTimeout(15,TimeUnit.SECONDS).join();
     });
     var delivery=db.sql("""
         select d.* from ouf_onboarding.row_control_delivery d join ouf_onboarding.csv_execution x
@@ -6019,6 +6078,7 @@ class RowCsvPersistenceTest {
       "CHECKING,VETO_CONFIRMED,HELD,APPROVED,READINESS_BLOCKED,NONE",
       "CHECKING,CSV_INCOMPATIBLE,HELD,APPROVED,READINESS_BLOCKED,NONE",
       "CHECKING,INVALID,HELD,APPROVED,READINESS_BLOCKED,NONE",
+      "CHECKING,TOO_LARGE,HELD,APPROVED,READINESS_BLOCKED,NONE",
       "EXECUTING,OUTCOME_HASH,HELD,APPROVED,READINESS_BLOCKED,NONE",
       "CHECKING,VOCABULARY,BLOCKED,APPROVED,READINESS_BLOCKED,NONE",
       "CHECKING,SUPERSEDED,HELD,SUPERSEDED,PUBLICATION_SUPERSEDED,NONE",
