@@ -37,7 +37,7 @@ final class RowDelivery {
               and n.sequence>e.sequence))
         and e.fresh_until>clock_timestamp()+case when e.renewal then interval '%d seconds' else interval '0' end
         and not exists(select from ouf_onboarding.csv_practice p where (p.tenant_id,p.source_id)=(e.tenant_id,e.source_id) and (
-          exists(select from ouf_authorization.row_iam_revocation r where (r.tenant_id,r.source_id)=(e.tenant_id,e.source_id))
+          exists(select from ouf_authorization.row_iam_revocation r where (r.tenant_id,r.source_id)=(e.tenant_id,e.source_id) and r.closes)
           or exists(select from ouf_onboarding.row_control_event n
             where (n.tenant_id,n.source_id)=(e.tenant_id,e.source_id) and not n.allowed)))
       """.formatted(MARGIN_SECONDS);

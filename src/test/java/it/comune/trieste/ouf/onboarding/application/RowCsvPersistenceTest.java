@@ -2704,6 +2704,190 @@ class RowCsvPersistenceTest {
     } finally { permissions.restore(); }
   }
 
+  /** Every way in which a client that no longer reads is revoked. Only that client is out. */
+  @Test void theRevocationOfAReplacedReaderConcernsOnlyThatClient() throws Exception {
+    publishCsv();
+    String ref=executionDocument("facts").at("/scope/bundleRef").asText();
+    var before=new Permissions("worker-before");
+    var after=new Permissions();
+    var channel=mock(RowControlGateway.class);
+    healthy(channel);
+    try {
+      before.activate(51,before.members);
+      // The replaced client has already read: its own decisions exist.
+      assertThat(before.registry.csvMapping(before.registry.csvRead(tenant,id,ref,"worker-before").principal(),id,ref).allowed()).isTrue();
+      after.activate(52,after.members);
+      var event=before.event(before.grant("worker-before"),"worker-before",51);
+      after.send(event);
+      after.send(event); // The same event can be repeated.
+      assertThat(after.revoked()).containsExactly("worker-before");
+      assertThat(refusals()).isZero();
+      for(String reader:List.of("worker-i","worker-u"))
+        assertThat(after.registry.csvRead(tenant,id,ref,reader).proof()).isNotNull();
+      dueNow();
+      process(after.registry,"worker-i",channel).resume();
+      assertThat(incident()).isEmpty();
+      phase("INSTALLING");
+      assertThat(liveReadings()).isEqualTo(2);
+
+      // Named again by a policy and by the configuration, the revoked client does not read. The run waits.
+      before.activate(53,before.members);
+      assertThatThrownBy(()->before.registry.csvRead(tenant,id,ref,"worker-before")).isInstanceOf(SecurityException.class);
+      var returned=new PrincipalContext("worker-before",tenant,PrincipalContext.ActorType.SERVICE,"worker-before","acr","issuer",
+          "audience",Set.of("ouf.onboarding.configuration.read"));
+      assertThat(before.registry.csvMapping(returned,id,ref).allowed()).isFalse();
+      dueNow();
+      process(before.registry,"worker-before",channel).resume();
+      assertThat(incident()).isEmpty();
+      assertThat(refusals()).isZero();
+
+      after.activate(54,after.members);
+      dueNow();
+      process(after.registry,"worker-i",channel).resume();
+      assertThat(incident()).isEmpty();
+      assertThat(liveReadings()).isEqualTo(2);
+    } finally { before.restore(); }
+  }
+
+  @Test void theRevocationOfTheReaderInForceStaysAfterAChangeOfReader() throws Exception {
+    publishCsv();
+    String ref=executionDocument("facts").at("/scope/bundleRef").asText();
+    var before=new Permissions("worker-before");
+    var after=new Permissions();
+    try {
+      before.activate(55,before.members);
+      assertThat(before.registry.csvMapping(before.registry.csvRead(tenant,id,ref,"worker-before").principal(),id,ref).allowed()).isTrue();
+      before.send(before.event(before.grant("worker-before"),"worker-before",55));
+      assertThat(refusals()).isEqualTo(1);
+      after.activate(56,after.members);
+      assertThatThrownBy(()->after.registry.csvRead(tenant,id,ref,"worker-i")).isInstanceOf(SecurityException.class);
+      dueNow();
+      execution(channel).resume();
+      assertThat(incident()).isEqualTo("REVOKED");
+    } finally { before.restore(); }
+  }
+
+  /** One process still has the client of before. It records the revocation while the other activates the new reader. */
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={true,false})
+  void aRevocationDuringTheChangeOfReaderComesBeforeOrAfterIt(boolean changeFirst) throws Exception {
+    publishCsv();
+    String ref=executionDocument("facts").at("/scope/bundleRef").asText();
+    var before=new Permissions("worker-before");
+    var after=new Permissions();
+    int version=changeFirst?61:63;
+    try {
+      before.activate(version,before.members);
+      var event=before.event(before.grant("worker-before"),"worker-before",version);
+      Runnable change=()->after.activate(version+1,after.members);
+      Runnable revoke=()->before.send(event);
+      var waiting=new CompletableFuture<Integer>();
+      try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+        Future<?> second=transactions.<Future<?>>execute(status->{
+          (changeFirst?change:revoke).run();
+          Future<?> other=pool.submit(()->transactions.executeWithoutResult(inner->{
+            waiting.complete(db.sql("select pg_backend_pid()").query(Integer.class).single());
+            (changeFirst?revoke:change).run();
+          }));
+          int pid=waiting.orTimeout(20,TimeUnit.SECONDS).join();
+          long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(20);
+          while(!db.sql("select pg_backend_pid()=any(pg_blocking_pids(:pid))").param("pid",pid).query(Boolean.class).single()) {
+            assertThat(other.isDone()).as("the second did not wait for the first").isFalse();
+            assertThat(System.nanoTime()).isLessThan(end);
+            java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
+          }
+          return other;
+        });
+        second.get(30,TimeUnit.SECONDS);
+      }
+      assertThat(after.revoked()).containsExactly("worker-before");
+      if(changeFirst) assertThat(after.registry.csvRead(tenant,id,ref,"worker-i").proof()).isNotNull();
+      else assertThatThrownBy(()->after.registry.csvRead(tenant,id,ref,"worker-i")).isInstanceOf(SecurityException.class);
+      var channel=mock(RowControlGateway.class);
+      healthy(channel);
+      dueNow();
+      process(after.registry,"worker-i",channel).resume();
+      if(changeFirst) phase("INSTALLING");
+      else assertThat(incident()).isEqualTo("REVOKED");
+    } finally { before.restore(); }
+  }
+
+  @Test void withThePermissionWithdrawnOnlyTheLastReaderEndsTheSource() throws Exception {
+    publishCsv();
+    String ref=executionDocument("facts").at("/scope/bundleRef").asText();
+    var before=new Permissions("worker-before");
+    var after=new Permissions();
+    try {
+      before.activate(65,before.members);
+      after.activate(66,after.members);
+      after.activate(67,List.of(after.unrelated));
+      after.send(before.event(before.grant("worker-before"),"worker-before",65));
+      after.activate(68,after.members);
+      assertThat(after.registry.csvRead(tenant,id,ref,"worker-i").proof()).isNotNull();
+      after.activate(69,List.of(after.unrelated));
+      after.send(after.event(after.grant("worker-i"),"worker-i",66));
+      after.activate(70,after.members);
+      assertThatThrownBy(()->after.registry.csvRead(tenant,id,ref,"worker-i")).isInstanceOf(SecurityException.class);
+      dueNow();
+      execution(channel).resume();
+      assertThat(incident()).isEqualTo("REVOKED");
+    } finally { before.restore(); }
+  }
+
+  @Test void whoReadsTodayMustBeReadableBeforeAReplacedClientIsRevoked() throws Exception {
+    publishCsv();
+    String ref=executionDocument("facts").at("/scope/bundleRef").asText();
+    var before=new Permissions("worker-before");
+    var after=new Permissions();
+    try {
+      before.activate(71,before.members);
+      after.activate(72,after.members);
+      var event=before.event(before.grant("worker-before"),"worker-before",71);
+      String readable=after.damage(72);
+      assertThatThrownBy(()->after.send(event)).isInstanceOfSatisfying(DomainFailure.class,f->{
+        assertThat(f.status().value()).isEqualTo(503);
+        assertThat(f.properties()).containsEntry("retryable",true).containsKey("retryAfter");
+      });
+      assertThat(after.revoked()).isEmpty();
+      after.payload(72,readable);
+      after.send(event);
+      assertThat(after.revoked()).containsExactly("worker-before");
+      assertThat(after.registry.csvRead(tenant,id,ref,"worker-i").proof()).isNotNull();
+    } finally { before.restore(); }
+  }
+
+  @Test void visibleDataAreRenewedAfterTheRevocationOfAReplacedReader() throws Exception {
+    promoted();
+    var before=new Permissions("worker-before");
+    before.activate(73,before.members);
+    permissions.activate(74,permissions.members);
+    permissions.send(before.event(before.grant("worker-before"),"worker-before",73));
+    for(int n=0;n<2;n++) {
+      travel(java.time.Duration.ofHours(13));
+      pass();
+      assertThat(udp.readable(ref)).isTrue();
+    }
+    assertThat(refusals()).isZero();
+  }
+
+  private RowCsvExecution process(AuthorizationPolicyRegistry registry,String reader,RowControlGateway channel) {
+    var worker=new RowCsvExecution(db,transactions,Optional.of(channel),publications,compiler,
+        new RuntimePublicationEnvelope(JSON,tenant,2097152),registry,semantic,storage);
+    Map.of("reader",reader,"udp","worker-u","tenant",tenant,"practice",csv)
+        .forEach((name,value)->org.springframework.test.util.ReflectionTestUtils.setField(worker,name,value));
+    return worker;
+  }
+
+  private int refusals() {
+    return db.sql("select count(*) from ouf_onboarding.row_control_event where source_id=:s and not allowed")
+        .param("s",id).query(Integer.class).single();
+  }
+
+  private int liveReadings() {
+    return db.sql("select count(*) from ouf_onboarding.row_live_decision where source_id=:s and operation='MAPPING_READ'")
+        .param("s",id).query(Integer.class).single();
+  }
+
   /** The real registry, rule and local authority. Only the identity of the clients is fixed here. */
   private final class Permissions {
     final Map<String,Object> previous=db.sql("""
@@ -2717,7 +2901,9 @@ class RowCsvPersistenceTest {
     final Grant unrelated=new Grant("unrelated","other",tenant,"someone",null,null,now.minusSeconds(60),now.plusSeconds(600));
     private final List<it.comune.trieste.ouf.authorization.AuthorizationPolicy.CapabilityDescriptor> capabilities;
 
-    Permissions() throws Exception {
+    Permissions() throws Exception { this("worker-i"); }
+
+    Permissions(String ingestion) throws Exception {
       String pkg="it.comune.trieste.ouf.onboarding.authorization.";
       var mapper=new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules();
       var plain=new AuthorizationPolicyRegistry(db,mapper,new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(mapper));
@@ -2735,7 +2921,7 @@ class RowCsvPersistenceTest {
           (t,producer)->producer.equals("ONBOARDING")?"onboarding-w":"authorization-w");
       var ruleType=Class.forName(pkg+"CsvExecutionRule").getDeclaredConstructors()[0];
       ruleType.setAccessible(true);
-      var rule=ruleType.newInstance(true,true,tenant,"onboarding-w","worker-i","worker-u",clients);
+      var rule=ruleType.newInstance(true,true,tenant,"onboarding-w",ingestion,"worker-u",clients);
       var ownerType=Class.forName(pkg+"CsvRowAuthority").getDeclaredConstructors()[0];
       ownerType.setAccessible(true);
       org.springframework.test.util.ReflectionTestUtils.setField(plain,"executionRule",rule);
@@ -2751,6 +2937,11 @@ class RowCsvPersistenceTest {
 
     List<Grant> compile(java.time.Instant from) {
       return org.springframework.test.util.ReflectionTestUtils.invokeMethod(compiler,"compile",tenant,from,now.plusSeconds(90000));
+    }
+
+    String grant(String reader) {
+      return members.stream().filter(g->g.capabilityId().equals("ouf.onboarding.configuration.read")
+          && reader.equals(g.servicePrincipalId())).findFirst().orElseThrow().grantId();
     }
 
     void activate(int version,List<Grant> list) {

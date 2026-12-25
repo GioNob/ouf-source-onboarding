@@ -69,9 +69,10 @@ final class CsvRowAuthority implements RowAuthority {
             where p.tenant_id=:t and p.source_id=:s and x.incident is null
               and (x.phase='APPROVED' and x.facts is null or x.facts::jsonb#>>'{scope,bundleRef}'=:ref)
               and ouf_onboarding.row_withdrawal_head(:t,:s)=0
-              and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s)
+              and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s
+                and (closes or principal=:p))
               and not exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=:s and not allowed))
-          """).param("t",tenant).param("s",source).param("ref",ref).query(Boolean.class).single())
+          """).param("t",tenant).param("s",source).param("p",actor.servicePrincipalId()).param("ref",ref).query(Boolean.class).single())
       throw new SecurityException();
     var policy=active(tenant);
     var grant=member(policy,actor.servicePrincipalId());
@@ -112,8 +113,39 @@ final class CsvRowAuthority implements RowAuthority {
     LOG.warn("CSV_REVOCATION_POLICY_UNREADABLE version={} bundles={} outcome={} action=RESTORE_POLICY_BUNDLE",
         event.revision(),unreadable,reader?"REVOKED":"WAITING");
     if(reader) return true;
-    // Not a reader of today: nobody reads with it. The sender repeats the event until the policy can be read.
-    throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"CSV_REVOCATION_UNVERIFIED","La revoca non è ancora verificabile",
+    // Not a reader of today, but it must not come back. The sender repeats the event until the policy can be read.
+    throw unverified();
+  }
+
+  /**
+   * <pre>
+   *   revoked client                                     effect of the event, fixed when it is recorded
+   *   named by the active policy-----------------------> the source ends, a new approval is needed
+   *   its permission is of nobody, configured here-----> the same: it is still the last reader
+   *   replaced by another client-----------------------> only that client is out, the source goes on
+   * </pre>
+   * The caller holds the active policy and the source. The policy decides before the configuration of this process:
+   * while the reader changes, two processes may have two.
+   */
+  boolean closes(Revocation event) {
+    var policies=registry.getObject();
+    var pointer=policies.active().orElseThrow(SecurityException::new);
+    List<Grant> today;
+    try { today=rule.view(event.tenant(),policies.load(pointer.bundleId(),pointer.version())); }
+    catch(IllegalStateException damaged) {
+      if(current(event)) return true;
+      // Nobody can begin to read under this policy: the sender repeats the event.
+      LOG.warn("CSV_REVOCATION_POLICY_UNREADABLE version={} bundles=[{}] outcome=WAITING action=RESTORE_POLICY_BUNDLE",
+          pointer.version(),pointer.bundleId());
+      throw unverified();
+    }
+    var readers=today.stream().filter(g->CsvExecutionRule.READ.equals(g.capabilityId())).toList();
+    return readers.stream().anyMatch(g->event.principal().equals(g.servicePrincipalId()))
+        || current(event) && readers.stream().noneMatch(g->g.grantId().equals(event.grant()));
+  }
+
+  private static DomainFailure unverified() {
+    return new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"CSV_REVOCATION_UNVERIFIED","La revoca non è ancora verificabile",
         Map.of("retryable",true,"retryAfter",60));
   }
 

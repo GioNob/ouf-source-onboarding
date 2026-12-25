@@ -201,7 +201,7 @@ final class RowCsvExecution {
               or ouf_onboarding.row_withdrawal_head(p.tenant_id,p.source_id)<>0)
             or exists(select from ouf_onboarding.row_mapping_bundle b join ouf_onboarding.row_mapping_withdrawal_outbox w
               on w.scope=b.bundle_ref where b.publication_id=x.publication_id)
-            or exists(select from ouf_authorization.row_iam_revocation where tenant_id=p.tenant_id and source_id=p.source_id)
+            or exists(select from ouf_authorization.row_iam_revocation where tenant_id=p.tenant_id and source_id=p.source_id and closes)
             or exists(select from ouf_onboarding.row_control_event where tenant_id=p.tenant_id and source_id=p.source_id and not allowed)
             then 'REVOKED'
           when exists(select from ouf_onboarding.row_lot_outcome o join ouf_onboarding.row_lot_conflict k using(lot_key)
@@ -747,7 +747,7 @@ final class RowCsvExecution {
             and not exists(select from ouf_onboarding.row_lot_outcome o join ouf_onboarding.row_lot_conflict k using(lot_key)
               where o.receipt_id=x.receipt_id)
             and ouf_onboarding.row_withdrawal_head(:t,s.source_id)=0
-            and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=s.source_id)
+            and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=s.source_id and closes)
             and not exists(select from ouf_onboarding.row_control_event where source_id=s.source_id and not allowed))
         """).param("t",tenant).param("p",w.id).param("f",w.fence).param("phase",w.phase).query(Boolean.class).single();
   }
@@ -1274,7 +1274,7 @@ final class RowCsvExecution {
   private void requireActive(String source) {
     if(db.sql("""
         select not exists(select from ouf_onboarding.source where source_id=:s and status<>'DISABLED')
-          or exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s)
+          or exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s and closes)
           or exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=:s and not allowed)
           or ouf_onboarding.row_withdrawal_head(:t,:s) is distinct from 0
         """).param("s",source).param("t",tenant).query(Boolean.class).single()) throw new SecurityException();
