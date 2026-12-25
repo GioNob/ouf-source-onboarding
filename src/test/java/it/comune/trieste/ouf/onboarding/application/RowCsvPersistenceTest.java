@@ -4975,6 +4975,69 @@ class RowCsvPersistenceTest {
     restarted.received(tenant,scope.practiceRef(),1);
   }
 
+  @Tag("beforePin")
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void aTypedVerificationOutlastsPassingFaultsAndRestarts(boolean catalog) throws Exception {
+    var opened=typedPractice();
+    var before=org.springframework.test.util.ReflectionTestUtils.getField(csv,"recovery");
+    var restarted=new SourceApiRecovery(db,transactions,grants);
+    org.springframework.test.util.ReflectionTestUtils.setField(restarted,"typedEnabled",true);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"recovery",restarted);
+    var faults=new ArrayDeque<RuntimeException>(List.of(new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",null),
+        new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null),new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null),
+        new SecurityException(),SourceApiService.failure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_SEMANTIC_UNAVAILABLE",false)));
+    try {
+      String row=" from ouf_onboarding.api_fetch_recovery where tenant_id=:t and binding_ref='csv-reader-assessment-v1'";
+      String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where tenant_id=:t";
+      if (catalog) doThrow(faults.peek()).when(semantic).readerCatalog(tenant,true);
+      else doThrow(faults.peek()).when(semantic).assessCsv(eq(tenant),any(),any());
+      assertThat(csv.propose(()->user,scope,1,proposal(0).put("expectedRevision",17))).containsEntry("state","VERIFYING");
+      for (faults.remove();!faults.isEmpty();faults.remove()) {
+        if (catalog) doThrow(faults.peek()).when(semantic).readerCatalog(tenant,true);
+        else doThrow(faults.peek()).when(semantic).assessCsv(eq(tenant),any(),any());
+        db.sql(due).param("t",tenant).update();
+        csv.resumeOne(tenant);
+        assertThat(db.sql("select not paused and fence is null and retry_at>clock_timestamp()"+row).param("t",tenant)
+            .query(Boolean.class).single()).as(faults.peek().toString()).isTrue();
+        assertThat(csv.read(user,opened,scope.practiceRef())).containsEntry("state","VERIFYING");
+      }
+      // The previous version stopped here. The row it left must resume without a person.
+      db.sql("update ouf_onboarding.api_fetch_recovery set paused=true,last_code='SOURCE_RESPONSE_INVALID' where tenant_id=:t")
+          .param("t",tenant).update();
+      doReturn(release).when(semantic).readerCatalog(tenant,true);
+      doReturn(null).when(semantic).assessCsv(eq(tenant),any(),any());
+      int sent=(int)calls(semantic,"assessCsv");
+      csv.resumeOne(tenant);
+      assertThat(calls(semantic,"assessCsv")).as("Retry before its time").isEqualTo(sent);
+      db.sql(due).param("t",tenant).update();
+      csv.resumeOne(tenant);
+      assertThat(calls(semantic,"assessCsv")).isEqualTo(sent+1);
+    } finally {
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"recovery",before);
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",false);
+    }
+  }
+
+  /** A practice opened with typed columns. Returns its source. */
+  private String typedPractice() throws Exception {
+    var analysis=UUID.randomUUID();
+    open.put("readerProofsContract",RowCsvReaderProofs.V3).put("analysisId",analysis.toString()).put("expectedRevision",17)
+        .put("batchId",vector.at("/rounds/0/proposal/batchId").asText());
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",true);
+    doReturn(release).when(semantic).readerCatalog(eq(tenant),anyBoolean());
+    var opened=csv.open(user,open,"typed");
+    scope=new RowModelArchive.Scope((UUID)opened.get("onboardingVersionId"),analysis);
+    source=csv.source(mcp(),()->user,profile,1).get("source").deepCopy();
+    pin=csv.pin(mcp(),()->user,profile,1,JSON.createObjectNode().put("practiceRef",scope.practiceRef().toString())
+        .put("batchId",open.get("batchId").asText()).put("analysisId",analysis.toString()).put("expectedRevision",17));
+    var evidence=(com.fasterxml.jackson.databind.node.ArrayNode)vector.at("/rounds/0/proposal/basis/evidence");
+    ((ObjectNode)evidence.get(0)).set("detail",pin.get("fileHash"));
+    evidence.addObject().put("id","csv-typed-v1").put("kind","DECLARED").put("ref",RowCsvReaderProofs.V3)
+        .set("detail",pin.at("/typedColumns/proofHash"));
+    return (String)opened.get("sourceId");
+  }
+
   @Test void interruptedReaderResumesAfterAnExpiredLease() {
     markReaderPractice();
     var first=recovery.enqueue(tenant,scope.practiceRef(),1);

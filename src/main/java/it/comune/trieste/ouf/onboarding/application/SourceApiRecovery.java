@@ -239,7 +239,7 @@ public class SourceApiRecovery {
         "(p.tenant_id,:b,p.practice_id||':'||t.revision)) on conflict do nothing").param("b",CSV).param("t",tenant).update();
     return tx.execute(status->{
       var rows=db.sql("select *,"+POLICY+" from "+TABLE+" where ((binding_ref=:b and (not paused or last_code is distinct from 'SOURCE_RESPONSE_INVALID' or "+COMMITTED+
-          ")) or (:enabled and binding_ref=:typed and (not paused or "+COMMITTED+")) "+
+          ")) or (:enabled and binding_ref=:typed) "+
           "or (:third and binding_ref=:v3 and (:enabled or not exists "+
           "(select from ouf_onboarding.csv_reader_proofs rp where rp.practice_id::text=split_part(resource_key,':',1))))) "+
           "and tenant_id=:t and retry_at<=clock_timestamp() "+
