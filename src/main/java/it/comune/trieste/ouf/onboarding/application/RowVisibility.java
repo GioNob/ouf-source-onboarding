@@ -183,8 +183,10 @@ public final class RowVisibility {
         """).param("s",p.source).param("epoch",java.sql.Timestamp.from(Instant.parse(cutoff))).query((r,i)->{
           var j=parseFile(r.getString(1));
           var state=j.path("state");
-          if(p.withdrawn && state.path("withdrawn").asBoolean() && r.getBoolean(2)) return state.hasNonNull("rule")?"OUT":"";
-          return (j.has("leaving")?j.get("leaving").asBoolean():OpenDataDelivery.exposed(j))?p.withdrawn?"LEAVING":"PUBLIC":"";
+          boolean exposed=j.has("leaving")?j.get("leaving").asBoolean():OpenDataDelivery.exposed(j);
+          if(p.withdrawn && (state.path("withdrawn").asBoolean() || j.has("absent")) && r.getBoolean(2))
+            return exposed || state.hasNonNull("rule")?"OUT":"";
+          return exposed?p.withdrawn?"LEAVING":"PUBLIC":"";
         }).optional().filter(s->!s.isEmpty()).orElse(null);
   }
 

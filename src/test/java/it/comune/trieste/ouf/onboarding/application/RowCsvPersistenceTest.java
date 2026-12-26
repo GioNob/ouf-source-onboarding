@@ -5196,6 +5196,238 @@ class RowCsvPersistenceTest {
     finally { org.springframework.test.util.ReflectionTestUtils.setField(execution,"permitsNotBefore","1970-01-01T00:00:00Z"); }
   }
 
+  /** Other publications of the same person that were withdrawn, with both receipts, as the tables hold them. */
+  private void othersWithdrawn(int n) {
+    var copies=new LinkedHashMap<String,String>();
+    copies.put("source where t.source_id=:s","'source_id',SOURCE,'name',SOURCE,'status','DISABLED'");
+    copies.put("onboarding_version where t.source_id=:s","'onboarding_version_id',#v,'source_id',SOURCE");
+    copies.put("csv_practice where t.source_id=:s","'practice_id',#v,'source_id',SOURCE,'asset_id',#a,'profile_id',#f,'command_key',#k");
+    copies.put("approval_decision where t.challenge_id=(select e.challenge_id from ouf_onboarding.csv_execution e where e.practice_id=:p)","'decision_id',#d,'challenge_id',#c,'onboarding_version_id',#v");
+    copies.put("published_configuration where t.source_id=:s","'publication_id',#u,'source_id',SOURCE,'onboarding_version_id',#v");
+    copies.put("row_mapping_bundle where t.source_id=:s","'bundle_ref',#b,'publication_id',#u,'source_id',SOURCE,'bundle_hash','sha256:'||#b||#b");
+    copies.put("row_lot_outcome where t.bundle_ref=:ref","'lot_key','sha256:'||#b||#b,'bundle_ref',#b,'receipt_id',#r");
+    copies.put("csv_execution where t.practice_id=:p","'practice_id',#v,'challenge_id',#c,'publication_id',#u,'receipt_id',#r,'scope_hash',#b||#b");
+    var rows=List.of(
+        "row_mapping_withdrawal_outbox(event_id,tenant_id,source_id,scope,sequence,version) select #w::uuid,:t,SOURCE,#b,1,#v::uuid",
+        "row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,stream,sequence,version_id,allowed,effective_at) "
+            +"select #w::uuid,:t,SOURCE,#b,'ONBOARDING','WITHDRAW','WITHDRAW',1,#v::uuid,false,clock_timestamp()",
+        "row_control_delivery(event_id,recipient,state,body_hash,receipt_ref,duplicate,ack_at) select #w::uuid,'UDP','ACK','h','r',false,clock_timestamp()",
+        "row_control_delivery(event_id,recipient,state,body_hash,receipt_ref,duplicate,ack_at) select #w::uuid,'INGESTION_RUNTIME','ACK','h','r',false,clock_timestamp()",
+        "csv_withdrawal_check(event_id,epoch,due_at) select #w::uuid,to_timestamp(0),null",
+        "csv_open_data(tenant_id,source_id) select :t,SOURCE");
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      java.util.function.Consumer<String> run=text->{
+        var statement=db.sql("insert into ouf_onboarding."+text.replace("SOURCE",":s||'-'||i").replaceAll("#(\\w)","md5(:s||'$1'||i)")).param("s",id);
+        for(var one:Map.of("p",scope.practiceRef(),"ref",ref,"t",tenant).entrySet())
+          if(java.util.regex.Pattern.compile("(?<!:):"+one.getKey()+"\\b").matcher(text).find()) statement=statement.param(one.getKey(),one.getValue());
+        assertThat(statement.update()).isEqualTo(n);
+      };
+      copies.forEach((from,changes)->{
+        String table=from.split(" ")[0];
+        String columns=db.sql("""
+            select string_agg(column_name,',') from information_schema.columns
+            where table_schema='ouf_onboarding' and table_name=:t and is_generated='NEVER'
+            """).param("t",table).query(String.class).single();
+        run.accept(table+"("+columns+") select "+columns.replaceAll("(\\w+)","(c).$1")+" from (select jsonb_populate_record(t,jsonb_build_object("
+            +changes+")) c from ouf_onboarding."+table+" t cross join generate_series(1,"+n+") i "+from.substring(table.length())+") x");
+      });
+      rows.forEach(row->run.accept(row+" from generate_series(1,"+n+") i"));
+    });
+  }
+
+  private void internetJournal(ObjectNode journal) {
+    db.sql("update ouf_onboarding.csv_open_data set journal=cast(:j as jsonb),due_at=clock_timestamp() where source_id=:s")
+        .param("s",id).param("j",canonical(journal)).update();
+  }
+
+  private void internetAnswers(java.util.function.Supplier<ObjectNode> state) {
+    doAnswer(call->{
+      ObjectNode query=call.getArgument(0);
+      assertThat((boolean)call.getArgument(1)).as("only reads").isTrue();
+      var reply=query.deepCopy().retain("eventId","bodyHash").put("status","ABSENT");
+      reply.set("state",state.get());
+      return reply;
+    }).when(channel).openData(any(),anyBoolean(),any());
+  }
+
+  // Reading a withdrawal again only confirms it. Taking a file off the internet cannot wait behind thousands of them.
+  @Test void theRemovalFromTheInternetDoesNotQueueBehindTheWithdrawnPublications() throws Exception {
+    settleVisibility(visible(java.time.Instant.EPOCH));
+    othersWithdrawn(20);
+    internet().ensure(id);
+    var state=internetState().put("number",3).put("status","ACTIVE");
+    state.putObject("rule").put("name","prova");
+    var journal=JSON.createObjectNode();
+    journal.set("state",state);
+    OpenDataDelivery.stop(journal,tenant,id,UUID.randomUUID(),java.time.Instant.now());
+    internetJournal(journal);
+    var asked=new ArrayList<String>();
+    doAnswer(call->{
+      ObjectNode body=call.getArgument(0);
+      asked.add(body.get("sourceId").asText());
+      throw new RowDelivery.Transient(0,503);
+    }).when(channel).openData(any(),anyBoolean(),any());
+    assertThat(internet().step(true)).isTrue();
+    assertThat(asked).containsExactly(id);
+    // The others follow, each one before any of them has a second turn.
+    for(int i=0;i<20;i++) {
+      assertThat(internet().step(i%2==0)).isTrue();
+      db.sql("update ouf_onboarding.csv_open_data set due_at=clock_timestamp()-interval '1 second' where source_id like :s||'-%' and due_at is not null and journal ?? 'leaving'")
+          .param("s",id).update();
+    }
+    assertThat(asked.stream().filter(source->!source.equals(id)).toList()).hasSize(20).doesNotHaveDuplicates();
+  }
+
+  // UDP was brought back to a copy older than the publication. It accepts the withdrawal, and has no data set to describe.
+  @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(strings={"NEVER","PUBLIC","UNSETTLED"})
+  void aWithdrawalEndsAlsoWhenUdpNoLongerHasTheData(String moment) throws Exception {
+    settleVisibility(visible(java.time.Instant.EPOCH));
+    internet().ensure(id);
+    org.springframework.test.util.ReflectionTestUtils.setField(pageOf,"openData",true);
+    boolean ever=!moment.equals("NEVER");
+    var journal=JSON.createObjectNode();
+    journal.set("state",internetState());
+    if(moment.equals("PUBLIC")) ((ObjectNode)journal.get("state")).put("number",3).put("status","ACTIVE").putObject("rule").put("name","prova");
+    if(moment.equals("UNSETTLED")) journal.put("unsettled",true);
+    internetJournal(journal);
+    retire(user,retirement(pageOf.page(user,scope.practiceRef()).required("withdrawal"),"motivo"));
+    assertThat(withdrawals(java.time.Instant.EPOCH).step()).isTrue();
+    var answer=new java.util.concurrent.atomic.AtomicReference<ObjectNode>();
+    internetAnswers(answer::get);
+    assertThat(internet().step(false)).isTrue();
+    db.sql("update ouf_onboarding.csv_open_data set due_at=clock_timestamp() where source_id=:s and due_at is not null").param("s",id).update();
+    assertThat(internet().step(false)).as("nothing left to ask").isFalse();
+    assertThat(pageOf.page(user,scope.practiceRef()).path("internet").asText("")).isEqualTo(ever?"OUT":"");
+    // A new recovery asks again, and then the ordinary answer counts.
+    var epoch=java.time.Instant.now().plusMillis(1).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+    db.sql("insert into ouf_onboarding.csv_visibility_import(tenant_id,epoch,digest) values(:t,:e,'x')").param("t",tenant)
+        .param("e",java.sql.Timestamp.from(epoch)).update();
+    db.sql("update ouf_onboarding.csv_withdrawal_check set epoch=:e").param("e",java.sql.Timestamp.from(epoch)).update();
+    db.sql("update ouf_onboarding.csv_open_data set last_read=:e::timestamptz-interval '1 second' where source_id=:s").param("s",id)
+        .param("e",java.sql.Timestamp.from(epoch)).update();
+    org.springframework.test.util.ReflectionTestUtils.setField(pageOf,"cutoff",epoch.toString());
+    assertThat(pageOf.page(user,scope.practiceRef()).path("internet").asText("")).isEqualTo(ever?"LEAVING":"");
+    answer.set(internetState().put("status","STOPPED").put("withdrawn",true));
+    var after=new OpenDataDelivery(db,transactions,OpenDataRuleTest.SETTINGS,pageOf,channel,semantic,tenant,epoch.toString());
+    Thread.sleep(50);
+    assertThat(after.step(false)).isTrue();
+    assertThat(after.step(false)).isFalse();
+    assertThat(pageOf.page(user,scope.practiceRef()).path("internet").asText("")).isEqualTo(ever?"OUT":"");
+  }
+
+  /** The renewal of the permission and the withdrawal at the same instant, whoever comes first. */
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"QUEUED","ON_THE_WIRE","TOGETHER"})
+  void aRenewalNeverOutlivesTheWithdrawal(String moment) throws Exception {
+    settleVisibility(visible(java.time.Instant.EPOCH));
+    travel(java.time.Duration.ofHours(13));
+    var body=retirement(pageOf.page(user,scope.practiceRef()).required("withdrawal"),"motivo");
+    int before=udp.wire.size();
+    if(moment.equals("TOGETHER")) {
+      var barrier=new CyclicBarrier(3);
+      try(var pool=Executors.newFixedThreadPool(3)) {
+        var work=new ArrayList<Future<?>>();
+        for(Runnable one:List.<Runnable>of(()->renewal().renew(),()->retire(user,body),()->{ for(int i=0;i<20;i++) deliver(); }))
+          work.add(pool.submit(()->{
+            barrier.await(10,TimeUnit.SECONDS);
+            one.run();
+            return null;
+          }));
+        for(var one:work) one.get(30,TimeUnit.SECONDS);
+      }
+    } else {
+      renewal().renew();
+      assertThat(renewals()).isEqualTo(2);
+      if(moment.equals("QUEUED")) {
+        retire(user,body);
+        deliver();
+        assertThat(udp.wire).as("nothing written before the withdrawal leaves after it").hasSize(before);
+      } else {
+        deliver(new RowDelivery.Channel() {
+          boolean done;
+          public String fingerprint(ObjectNode event,String to) { return udp.fingerprint(event,to); }
+          public ObjectNode exchange(ObjectNode event,String to,boolean lookup) {
+            if(!done && !lookup) {
+              done=true;
+              retire(user,body);
+            }
+            return udp.exchange(event,to,lookup);
+          }
+        });
+        assertThat(udp.wire).as("only the one already on its way").hasSize(before+1);
+      }
+    }
+    int written=renewals(),sent=udp.wire.size();
+    assertThat(withdrawals(java.time.Instant.EPOCH).step()).isTrue();
+    assertThat(pageOf.page(user,scope.practiceRef()).get("done").asBoolean()).isTrue();
+    for(int hours:new int[]{1,13,24}) {
+      travel(java.time.Duration.ofHours(hours));
+      pass();
+    }
+    assertThat(renewals()).isEqualTo(written);
+    assertThat(udp.wire).hasSize(sent);
+    assertThat(udp.readable(ref)).isFalse();
+    assertThat(peer.withdrawn()).isTrue();
+  }
+
+  /** The person withdraws while UDP is applying an opening, of a column or towards the internet. Its answer opens nothing. */
+  @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(strings={"COLUMN","INTERNET"})
+  void anOpeningOnTheWireLosesAgainstTheWithdrawal(String what) throws Exception {
+    var worker=visible(java.time.Instant.EPOCH);
+    settleVisibility(worker);
+    internet().ensure(id);
+    org.springframework.test.util.ReflectionTestUtils.setField(pageOf,"openData",true);
+    assertThat(choose(user,second)).isEqualTo("CLOSING");
+    settleVisibility(worker);
+    var state=internetState().put("number",4).put("status","ACTIVE");
+    state.putObject("rule").put("name","prova");
+    if(what.equals("COLUMN")) openWithCard(first,second);
+    else {
+      var journal=JSON.createObjectNode();
+      journal.set("state",internetState());
+      journal.set("flight",OpenDataWire.event(UUID.randomUUID(),tenant,id,internetState(),4,"APPROVE",null,hash(state),UUID.randomUUID(),java.time.Instant.now()));
+      internetJournal(journal);
+    }
+    var body=retirement(pageOf.page(user,scope.practiceRef()).required("withdrawal"),"motivo");
+    if(what.equals("COLUMN")) {
+      doAnswer(call->{
+        boolean lookup=call.getArgument(1);
+        var answer=peer.visibility(call.getArgument(0),lookup);
+        if(!lookup) retire(user,body);
+        return answer;
+      }).when(channel).visibility(any(),anyBoolean(),any());
+      assertThat(worker.step()).isTrue();
+      assertThat(peer.columns()).hasSize(2);
+      assertThat(journal().log.has("hidden")).isTrue();
+    } else {
+      doAnswer(call->{
+        ObjectNode query=call.getArgument(0);
+        retire(user,body);
+        var reply=query.deepCopy().retain("eventId","bodyHash").put("duplicate",true).put("applied",true).put("receiptRef",UUID.randomUUID().toString());
+        reply.set("state",state);
+        return reply;
+      }).when(channel).openData(any(),anyBoolean(),any());
+      assertThat(internet().step(false)).isTrue();
+      assertThat(pageOf.page(user,scope.practiceRef()).path("internet").asText()).isEqualTo("LEAVING");
+      // UDP stopped for more than a day: the approval is dropped, what it may have opened is not forgotten.
+      db.sql("update ouf_onboarding.csv_open_data set attempts=130,first_at=clock_timestamp()-interval '30 hours',due_at=clock_timestamp() where source_id=:s")
+          .param("s",id).update();
+      assertThat(internet().step(false)).isFalse();
+      assertThat(pageOf.page(user,scope.practiceRef()).path("internet").asText()).isEqualTo("LEAVING");
+    }
+    assertThat(withdrawals(java.time.Instant.EPOCH).step()).isTrue();
+    assertThat(peer.withdrawn()).isTrue();
+    visibilityDue();
+    assertThat(worker.step()).isFalse();
+    internetAnswers(()->state.deepCopy().put("status","STOPPED").put("withdrawn",true));
+    assertThat(internet().step(true)).isTrue();
+    assertThat(internet().step(false)).isFalse();
+    var page=pageOf.page(user,scope.practiceRef());
+    assertThat(page.get("done").asBoolean()).isTrue();
+    assertThat(page.path("internet").asText()).isEqualTo("OUT");
+  }
+
   /** One pass of the job and of the deliveries, as they run every few seconds. */
   private void pass() {
     renewal().renew();

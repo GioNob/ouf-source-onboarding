@@ -107,7 +107,8 @@ function internetNotice(parent,kind,count) {
     return box;
   }
   function problem(error) {
-    return error===409?'La bozza è cambiata o è scaduta. Rileggi le risposte salvate prima di preparare una nuova bozza.':
+    return error===409?'La bozza è cambiata, è scaduta, oppure l’indirizzo internet è già di un’altra pubblicazione, anche ritirata. '+
+        'Rileggi le risposte salvate, o scegli un altro nome nell’indirizzo, prima di preparare una nuova bozza.':
       error===422?'Controlla la risposta sulle persone, il motivo, i segnali e i nomi delle colonne.':
       error===403?'Non puoi modificare questa pubblicazione.':
       error===413?'La scelta è troppo grande. Riduci il numero di righe da decidere.':
