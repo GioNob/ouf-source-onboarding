@@ -51,7 +51,7 @@ test('C01 C02 C12 C13 C14 – CSV to a second independent callback',()=>{
     let cursor=0;
     for(const {request,response} of pages){
       shape(request,'practiceRef analysisId expectedVersion profileHash offset limit');
-      shape(response,'profileHash offset columns nextOffset');
+      shape(response,'profileHash offset columns nextOffset notRecords');
       assert.equal(request.offset,cursor);
       assert.equal(response.offset,cursor);
       assert.deepEqual(Object.keys(response.columns).sort(),basis.plan.leaves.filter(l=>l.action==='INCLUDE').map(l=>l.field).sort());
