@@ -47,8 +47,9 @@ class RowAuthorityApi {
     var actor=principal(request).context();
     String capability="ouf.onboarding.lot-grant.request";
     if (request.getQueryString()!=null) return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).build();
-    verifyWriter(request,actor,reader,capability,peer);
     String source=binding.source(request,capability);
+    if(source==null) verifyService(request,actor,capability,peer); // access.grant checks the active CSV role.
+    else verifyWriter(request,actor,reader,capability,peer);
     var raw=request.getInputStream().readNBytes(65537);
     if (raw.length>65536) return ResponseEntity.status(413).cacheControl(CacheControl.noStore()).build();
     com.fasterxml.jackson.databind.node.ObjectNode body;
@@ -160,9 +161,15 @@ class RowAuthorityApi {
 
   static void verifyWriter(HttpServletRequest request,it.comune.trieste.ouf.authorization.PrincipalContext actor,
                            String client,String scope,String fingerprint) {
-    if (request.getQueryString()!=null || client.isBlank() || scope.isBlank() || scope.matches(".*\\s.*")
+    if (client.isBlank() || !client.equals(actor.servicePrincipalId())) throw new SecurityException();
+    verifyService(request,actor,scope,fingerprint);
+  }
+
+  private static void verifyService(HttpServletRequest request,it.comune.trieste.ouf.authorization.PrincipalContext actor,
+                                    String scope,String fingerprint) {
+    if (request.getQueryString()!=null || scope.isBlank() || scope.matches(".*\\s.*")
         || actor.actorType()!=it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.SERVICE
-        || !client.equals(actor.servicePrincipalId()) || !actor.scopes().equals(java.util.Set.of(scope))
+        || !actor.scopes().equals(java.util.Set.of(scope))
         || !trustedPeer(request,fingerprint)) throw new SecurityException();
   }
 

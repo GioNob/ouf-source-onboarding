@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding.application;
 
+import it.comune.trieste.ouf.onboarding.authorization.MappingReader;
+
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import static it.comune.trieste.ouf.onboarding.application.RowPeriodicControl.Producer.*;
 import static it.comune.trieste.ouf.onboarding.application.RowPeriodicOwners.*;
@@ -67,7 +69,7 @@ class RowPeriodicOwnersTest {
   }
 
   private static AuthorizationPolicyRegistry.ReaderAudit readerAudit(UUID id,String reader) {
-    return new AuthorizationPolicyRegistry.ReaderAudit(id,"service",reader,"grant-"+reader,1);
+    return new AuthorizationPolicyRegistry.ReaderAudit(id,"service",reader.equals(I)?MappingReader.INGESTION_RUNTIME:MappingReader.UDP,"grant-"+reader,1);
   }
 
   private PrincipalContext actor(String client,String... scopes) {
@@ -140,7 +142,7 @@ class RowPeriodicOwnersTest {
   @Test void identityDriftRefusesWithoutRollingBackOrCreatingADenial() {
     var registry=new AuthorizationPolicyRegistry(null,null,null);
     var drift=new AuthorizationPolicyRegistry.CurrentRead(actor(U,RowExchange.READ),null);
-    var audit=new AuthorizationPolicyRegistry.ReaderAudit(UUID.randomUUID(),"prior-subject",U,"grant-"+U,1);
+    var audit=new AuthorizationPolicyRegistry.ReaderAudit(UUID.randomUUID(),"prior-subject",MappingReader.UDP,"grant-"+U,1);
     assertTrue(registry.refused(drift,audit,key.tenant(),key.source(),"ref",CLOCK.instant(),null));
   }
 
@@ -302,6 +304,8 @@ class RowPeriodicOwnersTest {
         var registry=new AuthorizationPolicyRegistry(db,json,new CanonicalHash(json));
         var owner=mock(RowAuthority.class);
         org.springframework.test.util.ReflectionTestUtils.setField(registry,"rowOwner",owner);
+        org.springframework.test.util.ReflectionTestUtils.setField(registry,"ingestionClient",I);
+        org.springframework.test.util.ReflectionTestUtils.setField(registry,"udpClient",U);
         test.run(db,transactions,registry,owner);
       } finally { sql.execute("drop database "+name+" with (force)"); }
     }
@@ -319,7 +323,7 @@ class RowPeriodicOwnersTest {
         // Exercise V64 idempotence and the binding fence separately from the V62 veto.
         var input=new RowPeriodicGrant.Input(basis.facts(),local.archive(),basis.request(),basis.slot(),
             job,job.deepCopy(),local.history(),basis.profile(),basis.listChanges());
-        var draft=RowPeriodicGrant.prepare(input,I,CLOCK.instant());
+        var draft=RowPeriodicGrant.prepare(input,CLOCK.instant());
         var approval=new Approval(AUTHORIZATION,hash(basis.request()),hash(job),job,
             (ObjectNode)basis.request().get("base"),draft,1,1);
         archive.retain(approval,true);
@@ -502,7 +506,7 @@ class RowPeriodicOwnersTest {
       var caller=actor(I,POST);
       assertEquals(503,assertThrows(DomainFailure.class,()->first.issue(caller,key.source(),request)).status().value());
       verify(gateway,never()).periodicExchange(anyString(),anyString(),anyString(),anyString(),any());
-      assertTrue(new RowDelivery(db,U).step("UDP",peer));
+      assertTrue(new RowDelivery(db,true).step("UDP",peer));
       assertEquals("ACK",db.sql("select state from ouf_onboarding.row_lot_delivery").query(String.class).single());
       if ("success".equals(scenario)) {
         var pair=first.issue(caller,key.source(),request);
@@ -783,6 +787,7 @@ class RowPeriodicOwnersTest {
     for (String id:List.of(I,U)) {
       params.put("audit",UUID.randomUUID());
       params.put("reader",id);
+      params.put("role",id.equals(I)?"INGESTION_RUNTIME":"UDP");
       params.put("verdict","test:1:"+RowExchange.READ);
       db.sql("""
           insert into ouf_authorization.authorization_decision_audit values(:audit,:verdict,'test',1,:t,'service',:reader,
@@ -792,7 +797,7 @@ class RowPeriodicOwnersTest {
           insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,
             stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until,grant_ref,grant_revision)
           values(:audit,:t,:s,:ref,'AUTHORIZATION','MAPPING_READ',
-            jsonb_build_array('MAPPING_READ',cast(:ref as text),cast(:reader as text))::text,
+            ouf_onboarding.row_read_stream(:ref,:role),
             1,:v,1,:verdict,true,:at,:until,:grant,1)
           """).params(params).param("grant","grant-"+id).update();
     }
@@ -831,7 +836,7 @@ class RowPeriodicOwnersTest {
         insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,
           stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at)
         values(:audit,:t,:s,:ref,'AUTHORIZATION','MAPPING_READ',
-          jsonb_build_array('MAPPING_READ',cast(:ref as text),cast(:reader as text))::text,
+          ouf_onboarding.row_read_stream(:ref,'INGESTION_RUNTIME'),
           1,:v,11,'read',true,'2026-01-15T08:55:00Z')
         """).params(params).update();
   }

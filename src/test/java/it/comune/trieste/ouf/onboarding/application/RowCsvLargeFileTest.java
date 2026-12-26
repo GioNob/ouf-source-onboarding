@@ -198,10 +198,10 @@ class RowCsvLargeFileTest extends RowCsvPracticeFixture {
             insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,
               stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until,grant_ref,grant_revision)
             select decision_id,:t,:s,:ref,'AUTHORIZATION','MAPPING_READ',
-              jsonb_build_array('MAPPING_READ',cast(:ref as text),service_principal_id)::text,1,:v,11,'read',true,
+              ouf_onboarding.row_read_stream(:ref,:role),1,:v,11,'read',true,
               decided_at,decided_at+interval '2 hours','fixture',1
             from ouf_authorization.authorization_decision_audit where decision_id=:e
-            """).param("t",p.tenant).param("s",p.id).param("ref",bundle).param("v",p.scope.practiceRef()).param("e",event).update();
+            """).param("role",reader.equals("worker-i")?"INGESTION_RUNTIME":"UDP").param("t",p.tenant).param("s",p.id).param("ref",bundle).param("v",p.scope.practiceRef()).param("e",event).update();
       }
     }
 
@@ -233,7 +233,7 @@ class RowCsvLargeFileTest extends RowCsvPracticeFixture {
           var control=new RowDelivery(db);
           for (int n=0;n<2;n++) assertThat(control.step("INGESTION_RUNTIME",peer)).isTrue();
           for (int n=0;n<3;n++) assertThat(control.step("UDP",peer)).isTrue();
-          assertThat(new RowDelivery(db,"worker-u").step("UDP",peer)).isTrue();
+          assertThat(new RowDelivery(db,true).step("UDP",peer)).isTrue();
           assertThat(control.step("INGESTION_RUNTIME",peer)).isTrue();
         }).orTimeout(120,TimeUnit.SECONDS).join();
       });

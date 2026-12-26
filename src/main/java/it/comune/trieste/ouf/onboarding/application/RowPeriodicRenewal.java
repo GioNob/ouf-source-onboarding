@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding.application;
 
+import it.comune.trieste.ouf.onboarding.authorization.MappingReader;
+
 import static it.comune.trieste.ouf.onboarding.application.RowPeriodicOwners.*;
 
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
@@ -126,8 +128,8 @@ final class RowPeriodicRenewal {
       var x=standing.publication(due.key).orElseThrow(SecurityException::new);
       if (x.closed()!=null && ENDED.contains(x.closed())) next=now.plusSeconds(86400);
       else {
-        var until=registry.periodicReadUntil(read,due.key.tenant(),due.key.source(),x.ref(),udp);
-        var held=new RowRenewals(db,due.key.tenant(),due.key.source(),x.ref(),udp);
+        var until=registry.periodicReadUntil(read,due.key.tenant(),due.key.source(),x.ref(),MappingReader.UDP);
+        var held=new RowRenewals(db,due.key.tenant(),due.key.source(),x.ref());
         if (changed) held.wake();
         var publish=held.last("PUBLISH");
         var mapping=held.last("MAPPING_READ");
@@ -137,7 +139,7 @@ final class RowPeriodicRenewal {
           boolean longer=until.get().isAfter(mapping.until().plusSeconds(1));
           var start=planned==null || changed || failures>0?mapping.due(0.375):planned;
           if (mapping.lost() || publish.lost() || longer && !start.isAfter(now)) {
-            if (registry.renewPeriodicRead(mapping.event(),read,due.key.tenant(),due.key.source(),x.ref(),udp,RowRenewals.SKEW))
+            if (registry.renewPeriodicRead(mapping.event(),read,due.key.tenant(),due.key.source(),x.ref(),MappingReader.UDP,RowRenewals.SKEW))
               held.publish(publish.event());
           } else {
             // Spread: publications approved or recovered together do not stay together.

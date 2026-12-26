@@ -52,10 +52,10 @@ final class RowPeriodicPreflight {
           and r.readiness_generation=c.generation and r.onboarding_version_id=p.onboarding_version_id
         where j.event_id=:id and j.tenant_id=:t and j.source_id=:s and j.operation='INSTALL'
           and j.payload=:payload and j.fresh_until>clock_timestamp() and p.active and r.readiness_phase='ACTIVE'
-          and c.archive=:archive and b.bundle_ref=:ref and ouf_onboarding.row_lot_ready(b.bundle_ref,:udp)
+          and c.archive=:archive and b.bundle_ref=:ref and ouf_onboarding.row_lot_ready(b.bundle_ref,'UDP')
         """).param("id",uuid(text(command,"eventId"))).param("t",tenant).param("s",source)
         .param("payload",canonical(command)).param("archive",canonical(command.at("/candidate/evidence")))
-        .param("ref",text(command,"bundleRef")).param("udp",udp).query(UUID.class).optional();
+        .param("ref",text(command,"bundleRef")).query(UUID.class).optional();
     if (publication.isEmpty()) return false;
     var frozen=read(tenant,source,publication.get());
     var bare=(ObjectNode)command.required("candidate").deepCopy();
@@ -189,12 +189,12 @@ final class RowPeriodicPreflight {
           and r.readiness_phase='CHECKING_IDENTITY' and r.readiness_lease_until>clock_timestamp()
           and exists(select from ouf_authorization.active_policy_bundle where singleton_key)
           and not exists(select from ouf_authorization.row_iam_revocation
-              where tenant_id=:t and source_id=:s and principal in (:i,:u))
+              where tenant_id=:t and source_id=:s)
           and not exists(select from ouf_onboarding.published_configuration where source_id=:s)
           and not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=:ref)
         """).param("p",publication).param("t",tenant).param("s",claim.source()).param("v",claim.version())
         .param("cfg",claim.hash()).param("challenge",claim.challenge()).param("g",claim.generation())
-        .param("ref",text(bare.at("/mapping/scope"),"bundleRef")).param("i",reader).param("u",udp)
+        .param("ref",text(bare.at("/mapping/scope"),"bundleRef"))
         .param("binding",text(bare.get("publication"),"bindingRef"))
         .param("collection",text(bare.at("/publication/extractionProfile/selection"),"collection"))
         .param("profile",uuid(text(bare.at("/mapping/source/unitProfileRef"),"profileId")))
@@ -204,7 +204,7 @@ final class RowPeriodicPreflight {
   // The policy is not part of it: every step is authorized against the active one, and a permission that has nothing
   // to do with this source must not hide what is already recorded.
   private String binding(RowControlGateway.PreflightRoute route) {
-    return hash(JSON.createArrayNode().add(route.binding()).add(reader).add(udp).add(peer));
+    return hash(JSON.createArrayNode().add(route.binding()).add("INGESTION_RUNTIME").add("UDP").add(peer));
   }
 
   Frozen read(String tenant,String source,UUID publication) {
@@ -217,10 +217,10 @@ final class RowPeriodicPreflight {
         left join ouf_onboarding.row_periodic_ack a using(preflight_hash)
         where f.publication_id=:p and f.tenant_id=:t and f.source_id=:s and f.binding_hash=:binding
           and not exists(select from ouf_authorization.row_iam_revocation
-              where tenant_id=:t and source_id=:s and principal in (:i,:u))
+              where tenant_id=:t and source_id=:s)
         order by i.sequence_no desc limit 1
         """).param("p",publication).param("t",tenant).param("s",source).param("binding",binding(route))
-        .param("i",reader).param("u",udp).query((r,n)->{
+        .query((r,n)->{
           var candidate=parse(r.getString("candidate").getBytes(StandardCharsets.UTF_8));
           var p=parse(r.getString("facts").getBytes(StandardCharsets.UTF_8));
           check(hash(p).equals(r.getString("preflight_hash")) && hash(p.get("scope")).substring(7).equals(r.getString("scope_hash"))

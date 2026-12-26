@@ -38,13 +38,30 @@
   const date=/^\d{4}-\d\d-\d\dT/.test(value)?new Date(value):null;
   return date&&Number.isFinite(date.valueOf())?date.toLocaleString('it-IT',{timeZoneName:'short'}):value;
  }
+ function rotation({before,after},parent){
+  if(!before.length||!after.length)return;
+  for(const [role,label] of [['udp','UDP'],['ingestion','Ingestion']]){
+   const readers=list=>list.filter(g=>g.grantId.split(':')[2]===role&&g.capabilityId==='ouf.onboarding.configuration.read')
+      .map(g=>g.servicePrincipalId);
+   const old=readers(before),next=readers(after);
+   const entering=next.filter(id=>!old.includes(id)),leaving=old.filter(id=>!next.includes(id));
+   if(!entering.length&&!leaving.length)continue;
+   const changes=[...entering.map(id=>'entra '+id),...leaving.map(id=>'esce '+id),
+    ...next.filter(id=>old.includes(id)).map(id=>'resta '+id)];
+   text('p',label+' · '+changes.join(', ')+'.',parent);
+   if(entering.length)text('p','Chi entra riceve tutti i permessi del ruolo sui CSV approvati, compresi quelli in corso.',parent);
+   if(leaving.length)text('p','Chi esce perde subito questi permessi. I lavori continuano con chi resta autorizzato.',parent);
+  }
+  if(before[0].validFrom!==after[0].validFrom||before[0].validUntil!==after[0].validUntil)
+   text('p','Cambia anche il periodo di validità di tutta la regola.',parent);
+ }
  function executionRule(grants,parent,title){
   parent.replaceChildren();
   text('h3',title+' · Elaborazione dei CSV approvati',parent);
   if(!grants.length){text('p','Nessuna autorizzazione a elaborare automaticamente i CSV approvati.',parent);return;}
   text('p','Per questo ente, dopo la conferma di ciascuna revisione, Onboarding pubblica la configurazione e Authorization verifica i permessi. Ingestion legge il file e invia le righe a UDP, che controlla il lotto e lo rende disponibile.',parent);
   text('p','Vale anche per i prossimi CSV. I servizi usano credenziali per operazione condivise tra i file. Il sistema controlla la fonte e il lotto a ogni passaggio. I dinieghi prevalgono.',parent);
-  text('p','Non autorizza la consultazione dei dati, le bozze o le fonti API. La revoca ferma le nuove operazioni anche sui lotti in corso.',parent);
+  text('p','Non autorizza la consultazione dei dati, le bozze o le fonti API. La revoca dell’intera regola ferma le nuove operazioni anche sui lotti in corso.',parent);
   text('p','Validità dal '+when(grants[0].validFrom)+' al '+when(grants[0].validUntil)+'.',parent);
   for(const client of new Set(grants.map(g=>g.servicePrincipalId))){
    const details=document.createElement('details');
@@ -122,7 +139,8 @@
   constraintWarnings();
   $('reason').textContent=`Motivo: ${card.reason}`;if(card.csvExecution){
    executionRule(card.csvExecution.before,$('before'),'Regola attuale');
-   executionRule(card.csvExecution.after,$('after'),card.csvExecution.after.length?'Concessione':'Revoca');
+   executionRule(card.csvExecution.after,$('after'),card.csvExecution.after.length?'Regola proposta':'Revoca');
+   rotation(card.csvExecution,$('after'));
   }else if(card.csvDraft){
    csvRule(card.csvDraft.before,$('before'),'Regola attuale');
    csvRule(card.csvDraft.after,$('after'),card.csvDraft.after.length?'Concessione':'Revoca');

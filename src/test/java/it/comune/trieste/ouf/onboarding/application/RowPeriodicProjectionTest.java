@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding.application;
 
+import it.comune.trieste.ouf.onboarding.authorization.MappingReader;
+
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import static it.comune.trieste.ouf.onboarding.application.RowPeriodicGrant.*;
 import static it.comune.trieste.ouf.onboarding.application.RowPeriodicOwners.*;
@@ -307,8 +309,8 @@ class RowPeriodicProjectionTest {
   private RowPeriodicEvidence.Local snapshot(Input fixture) {
     var audit=uuid(text(fixture.history().authorization().getLast().wire(),"eventId"));
     return new RowPeriodicEvidence.Local(fixture.archive(),fixture.history(),
-        new AuthorizationPolicyRegistry.ReaderAudit(audit,"service",I,"test",1),
-        new AuthorizationPolicyRegistry.ReaderAudit(UUID.randomUUID(),"service",U,"test",1),
+        new AuthorizationPolicyRegistry.ReaderAudit(audit,"service",MappingReader.INGESTION_RUNTIME,"test",1),
+        new AuthorizationPolicyRegistry.ReaderAudit(UUID.randomUUID(),"service",MappingReader.UDP,"test",1),
         new AuthorizationPolicyRegistry.ActiveBundle("test",1,NOW));
   }
 
@@ -667,7 +669,7 @@ class RowPeriodicProjectionTest {
     var pub=input.slot().publicationId();
     RowPeriodicPreflight journal=null;
     for (int i=0;i<2;i++) {
-      var replica=new RowPeriodicPreflight(db,control,true,true,true,I,U,profile.gatewayCertificateSha256());
+      var replica=new RowPeriodicPreflight(db,control,true,true,true,i==0?I:"next-i",i==0?U:"next-u",profile.gatewayCertificateSha256());
       if (i==0) {
         assertThrows(DomainFailure.class,()->replica.deliver(key.tenant(),pub,bare,claim));
         assertFalse(replica.read(key.tenant(),key.source(),pub).acknowledged());
@@ -910,12 +912,12 @@ class RowPeriodicProjectionTest {
           insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,
             stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until,grant_ref,grant_revision)
           select decision_id,:t,:s,:ref,'AUTHORIZATION','MAPPING_READ',
-            jsonb_build_array('MAPPING_READ',cast(:ref as text),service_principal_id)::text,1,:v,11,'read',true,decided_at,:until,:grant,1
+            ouf_onboarding.row_read_stream(:ref,:role),1,:v,11,'read',true,decided_at,:until,:grant,1
           from ouf_authorization.authorization_decision_audit where decision_id=:id
-          """).params(params).param("id",id).param("until",java.sql.Timestamp.from(expiry))
+          """).param("role",reader.equals(I)?"INGESTION_RUNTIME":"UDP").params(params).param("id",id).param("until",java.sql.Timestamp.from(expiry))
           .param("grant",grants.apply(reader)).update();
-      when(registry.periodicReader(eq(key.tenant()),eq(key.source()),eq((String)params.get("ref")),eq(reader),any()))
-          .thenReturn(new AuthorizationPolicyRegistry.ReaderAudit(id,"service",reader,grants.apply(reader),1));
+      when(registry.periodicReader(eq(key.tenant()),eq(key.source()),eq((String)params.get("ref")),eq(reader.equals(I)?MappingReader.INGESTION_RUNTIME:MappingReader.UDP),any()))
+          .thenReturn(new AuthorizationPolicyRegistry.ReaderAudit(id,"service",reader.equals(I)?MappingReader.INGESTION_RUNTIME:MappingReader.UDP,grants.apply(reader),1));
     }
     db.sql("""
         update ouf_onboarding.row_control_delivery set state='ACK',ack_at=now(),receipt_ref='test',duplicate=false,body_hash='test'

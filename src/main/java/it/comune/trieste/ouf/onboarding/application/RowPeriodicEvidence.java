@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding.application;
 
+import it.comune.trieste.ouf.onboarding.authorization.MappingReader;
+
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import static it.comune.trieste.ouf.onboarding.application.RowPeriodicGrant.*;
 import static it.comune.trieste.ouf.onboarding.application.RowPeriodicOwners.*;
@@ -117,8 +119,25 @@ final class RowPeriodicEvidence {
 
   record Readers(CurrentRead ingestion,CurrentRead udp) {}
 
+  // A grant can be requested before the next renewal or UDP check has examined the new policy.
+  void refresh(Key key,String ref,org.springframework.transaction.support.TransactionTemplate tx) {
+    if(!db.sql("""
+        select exists(select from ouf_onboarding.row_pending_read_confirmation
+          where tenant_id=:t and source_id=:s and bundle_ref=:ref and not renewal)
+        """).param("t",key.tenant()).param("s",key.source()).param("ref",ref).query(Boolean.class).single()) return;
+    var current=current(key,ref);
+    tx.executeWithoutResult(status->{
+      lock(key);
+      registry.periodicReadUntil(current.ingestion(),key.tenant(),key.source(),ref,MappingReader.INGESTION_RUNTIME);
+      registry.periodicReadUntil(current.udp(),key.tenant(),key.source(),ref,MappingReader.UDP);
+    });
+  }
+
   Readers current(Key key,Basis basis) {
-    String ref=text(basis.facts().get("scope"),"bundleRef");
+    return current(key,text(basis.facts().get("scope"),"bundleRef"));
+  }
+
+  private Readers current(Key key,String ref) {
     return new Readers(registry.currentRead(key.tenant(),key.source(),ref,reader),
         registry.currentRead(key.tenant(),key.source(),ref,udp));
   }
@@ -144,9 +163,9 @@ final class RowPeriodicEvidence {
           or exists(select from ouf_onboarding.row_live_decision e
             join ouf_onboarding.row_control_delivery d using(event_id)
             where e.bundle_ref=:ref and not e.renewal and d.state in ('READY','PAUSED','SENDING')
-              and (e.operation='PUBLISH' or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:i as text))::text
-                or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:u as text))::text))
-        """).param("h",key.scopeHash()).param("ref",ref).param("i",reader).param("u",udp)
+              and (e.operation='PUBLISH' or e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'INGESTION_RUNTIME')
+                or e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'UDP')))
+        """).param("h",key.scopeHash()).param("ref",ref)
         .query(Boolean.class).single()) throw SourceApiConversation.unavailable("ROW_CONTROLS_PENDING");
     var approved=approved(key,facts.get("scope"),basis.slot().publicationId(),basis.slot().receiptId(),true);
     if (Set.of("READY","SENDING","PAUSED").contains(approved.install()))
@@ -165,25 +184,25 @@ final class RowPeriodicEvidence {
     var deadlines=db.sql("""
         select fresh_until from ouf_onboarding.row_live_decision e
         where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref and not e.renewal and
-          (e.operation='PUBLISH' or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:i as text))::text
-            or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:u as text))::text)
-        """).param("t",key.tenant()).param("s",key.source()).param("ref",ref).param("i",reader).param("u",udp)
+          (e.operation='PUBLISH' or e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'INGESTION_RUNTIME')
+            or e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'UDP'))
+        """).param("t",key.tenant()).param("s",key.source()).param("ref",ref)
         .query((r,n)->r.getTimestamp(1).toInstant()).list();
     if (deadlines.size()!=3) throw new SecurityException();
     for (var deadline:deadlines) if (deadline.isBefore(instant(facts,"expiresAt")))
       facts.put("expiresAt",deadline.toString());
     var until=instant(facts,"expiresAt");
-    var i=registry.periodicReader(key.tenant(),key.source(),ref,reader,until);
-    var u=registry.periodicReader(key.tenant(),key.source(),ref,udp,until);
+    var i=registry.periodicReader(key.tenant(),key.source(),ref,MappingReader.INGESTION_RUNTIME,until);
+    var u=registry.periodicReader(key.tenant(),key.source(),ref,MappingReader.UDP,until);
     var events=db.sql("""
         select e.*,l.event_id is not null and
           (select count(*)=2 from ouf_onboarding.row_control_delivery x where x.event_id=e.event_id and x.state='ACK') live
         from ouf_onboarding.row_control_event e left join ouf_onboarding.row_live_decision l using(event_id)
         where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref and not e.renewal
           and (e.stream='PUBLISH:'||e.bundle_ref or
-               e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:reader as text))::text)
+               e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'INGESTION_RUNTIME'))
         order by e.producer,e.sequence
-        """).param("t",key.tenant()).param("s",key.source()).param("ref",ref).param("reader",reader)
+        """).param("t",key.tenant()).param("s",key.source()).param("ref",ref)
         .query((r,n)->new RowPeriodicControl.Event(RowDelivery.control(r),r.getBoolean("live"))).list();
     var oEvents=new ArrayList<RowPeriodicControl.Event>();
     var aEvents=new ArrayList<RowPeriodicControl.Event>();
@@ -196,7 +215,7 @@ final class RowPeriodicEvidence {
         && i.id().toString().equals(text(aEvents.getLast().wire(),"eventId"))
         && approved.decision().equals(text(oEvents.getLast().wire(),"decisionRef")));
     var history=new RowPeriodicControl.History(approved.withdrawal(),false,oEvents,aEvents);
-    RowPeriodicControl.events(facts,mapping,reader,history,Instant.now());
+    RowPeriodicControl.events(facts,mapping,history,Instant.now());
     return new Local(approved.archive(),history,i,u,registry.active().orElseThrow(SecurityException::new));
   }
 
@@ -285,16 +304,16 @@ final class RowPeriodicEvidence {
     var veto=db.sql("""
         select e.*,p.onboarding_version_id from ouf_onboarding.row_control_event e
         join ouf_authorization.authorization_decision_audit a on a.decision_id=e.event_id and not a.allowed
-          and a.decision_ref=e.decision_ref and a.tenant_id=e.tenant_id and a.service_principal_id=:reader
+          and a.decision_ref=e.decision_ref and a.tenant_id=e.tenant_id and a.service_principal_id is not null
           and a.operation='READ' and a.capability_id='ouf.onboarding.configuration.read'
         join ouf_onboarding.published_configuration p on p.publication_id=:pub and p.onboarding_version_id=e.version_id
           and p.source_id=e.source_id
         where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref and e.operation='MAPPING_READ' and not e.allowed
-          and e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:reader as text))::text
+          and e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'INGESTION_RUNTIME')
         order by e.sequence desc limit 1
-        """).param("reader",reader).param("t",key.tenant()).param("s",key.source())
+        """).param("t",key.tenant()).param("s",key.source())
         .param("ref",text(grant.get("scope"),"bundleRef")).param("pub",uuid(text(grant,"publicationId")))
-        .query((r,n)->RowPeriodicControl.denial(grant,producer,RowDelivery.control(r),reader,
+        .query((r,n)->RowPeriodicControl.denial(grant,producer,RowDelivery.control(r),
             r.getString("onboarding_version_id"),Instant.now())).optional();
     return veto;
   }

@@ -32,18 +32,18 @@ final class RowPeriodicControl {
 
   private RowPeriodicControl() {}
 
-  static ObjectNode events(JsonNode facts,JsonNode mapping,String reader,History history,Instant now) {
+  static ObjectNode events(JsonNode facts,JsonNode mapping,History history,Instant now) {
     check(history.withdrawalSequence()!=null && !history.withdrawn()
         && history.withdrawalSequence()==counter(facts,"withdrawalSequence",0));
     var events=JSON.createObjectNode();
     var eventIds=new HashSet<String>();
-    stream(events,Producer.ONBOARDING,history.onboarding(),facts,mapping,reader,now,eventIds);
-    stream(events,Producer.AUTHORIZATION,history.authorization(),facts,mapping,reader,now,eventIds);
+    stream(events,Producer.ONBOARDING,history.onboarding(),facts,mapping,now,eventIds);
+    stream(events,Producer.AUTHORIZATION,history.authorization(),facts,mapping,now,eventIds);
     return events;
   }
 
   private static void stream(ObjectNode events,Producer producer,List<Event> history,JsonNode facts,JsonNode mapping,
-                             String reader,Instant now,Set<String> ids) {
+                             Instant now,Set<String> ids) {
     check(history!=null && !history.isEmpty());
     var stream=events.putArray(producer.name());
     var scope=facts.get("scope");
@@ -53,7 +53,7 @@ final class RowPeriodicControl {
     long version=0;
     for (var event:history) {
       var wire=event.wire().deepCopy();
-      var entry=project(wire,producer,scope,reader,versionId);
+      var entry=project(wire,producer,scope,versionId);
       long next=counter(entry,"version",1);
       check(ids.add(text(entry,"eventId")) && counter(entry,"sequence",1)==stream.size()+1L && next>version
           && counter(wire,"configRevision",1)==configRevision && counter(wire,"withdrawalHead",0)<=withdrawal
@@ -69,7 +69,7 @@ final class RowPeriodicControl {
     }
   }
 
-  private static ObjectNode project(JsonNode wire,Producer producer,JsonNode scope,String reader,String versionId) {
+  private static ObjectNode project(JsonNode wire,Producer producer,JsonNode scope,String versionId) {
     fields(wire,V62);
     check(producer.name().equals(text(wire,"producer")) && versionId.equals(text(wire,"version"))
         && wire.get("allowed").isBoolean());
@@ -84,11 +84,11 @@ final class RowPeriodicControl {
     if (producer==Producer.ONBOARDING) {
       check("PUBLISH".equals(text(wire,"operation")) && ("PUBLISH:"+ref).equals(nativeScope));
     } else {
-      check("MAPPING_READ".equals(text(wire,"operation")) && reader!=null && !reader.isBlank());
+      check("MAPPING_READ".equals(text(wire,"operation")));
       // V62 stores the MAPPING_READ stream as a PostgreSQL jsonb string representation.
       var parsed=parse(("{\"stream\":"+nativeScope+"}").getBytes(java.nio.charset.StandardCharsets.UTF_8));
       fields(parsed,Set.of("stream"));
-      check(JSON.createArrayNode().add("MAPPING_READ").add(ref).add(reader).equals(parsed.get("stream")));
+      check(JSON.createArrayNode().add("MAPPING_READ").add(ref).add("INGESTION_RUNTIME").equals(parsed.get("stream")));
     }
     var entry=JSON.createObjectNode().put("eventId",text(wire,"eventId")).put("tenant",text(wire,"tenant"))
         .put("sourceId",text(wire,"sourceId")).put("sequence",counter(wire,"sequence",1))
@@ -123,8 +123,8 @@ final class RowPeriodicControl {
   }
 
   // Only for a known original grant and a new authenticated negative head. A gap does not suppress a veto.
-  static ObjectNode denial(JsonNode grant,Producer producer,ObjectNode veto,String reader,String versionId,Instant now) {
-    var entry=project(veto,producer,grant.required("scope"),reader,versionId);
+  static ObjectNode denial(JsonNode grant,Producer producer,ObjectNode veto,String versionId,Instant now) {
+    var entry=project(veto,producer,grant.required("scope"),versionId);
     var prior=head(grant,producer);
     check(entry.get("revoked").booleanValue() && !instant(entry,"effectiveAt").isAfter(now)
         && counter(entry,"sequence",1)>counter(prior,"sequence",1) && counter(entry,"version",1)>counter(prior,"version",1));

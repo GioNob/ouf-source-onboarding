@@ -54,7 +54,7 @@ class RowPeriodicGrantTest {
 
       var expected=obj(vector,"grant");
       var mapping=mappingPins(p.get("scope"));
-      var events=RowPeriodicControl.events(p,mapping,READER,history(expected,mapping),NOW);
+      var events=RowPeriodicControl.events(p,mapping,history(expected,mapping),NOW);
       var grant=RowPeriodicGrant.body(p,built,obj(expected,"attestationRefs"),events,expected.get("sourceCapability").textValue(),
           obj(expected,"listChanges"));
       assertEquals(29,grant.size());
@@ -72,14 +72,14 @@ class RowPeriodicGrantTest {
     var deny=obj(c8,"deny");
     var veto=wire(deny,AUTHORIZATION,mappingPins(deny.get("scope"))).put("eventId","10000000-0000-4000-8000-000000000009")
         .put("allowed",false).put("freshUntil",deny.get("effectiveAt").textValue());
-    assertEquals(canonical(deny),canonical(RowPeriodicControl.denial(grant,AUTHORIZATION,veto,READER,VERSION,NOW)));
+    assertEquals(canonical(deny),canonical(RowPeriodicControl.denial(grant,AUTHORIZATION,veto,VERSION,NOW)));
     var skipped=veto.deepCopy().put("sequence",3);
-    var gap=RowPeriodicControl.denial(grant,AUTHORIZATION,skipped,READER,VERSION,NOW);
+    var gap=RowPeriodicControl.denial(grant,AUTHORIZATION,skipped,VERSION,NOW);
     assertFalse(gap.get("allowed").booleanValue());
     assertEquals(3L,gap.get("sequence").longValue());
     assertEquals(deny.get("grantHash"),gap.get("grantHash"));
     assertThrows(IllegalArgumentException.class,() ->
-        RowPeriodicControl.denial(grant,ONBOARDING,veto,READER,VERSION,NOW));
+        RowPeriodicControl.denial(grant,ONBOARDING,veto,VERSION,NOW));
   }
 
   @Test void preflightRequiresFourTrueFlagsExactFieldsAndCommonExpiryBeforeInstall() {
@@ -101,7 +101,7 @@ class RowPeriodicGrantTest {
 
   @Test void onlyTwoIndependentYesRepliesToFullGrantExposeThePair() {
     var input=input();
-    var draft=RowPeriodicGrant.prepare(input,READER,NOW);
+    var draft=RowPeriodicGrant.prepare(input,NOW);
     var grant=draft.grant();
     String digest=draft.grantHash();
     var onb=RowPeriodicControl.yes(grant,ONBOARDING);
@@ -145,16 +145,16 @@ class RowPeriodicGrantTest {
     var u=(ObjectNode)evidence.at("/attestations/1");
     var iRef=i.get("attestationRef");
     i.put("attestationRef","ingestion:"+"a".repeat(64));
-    assertThrows(IllegalArgumentException.class,() -> RowPeriodicGrant.prepare(input,READER,NOW));
+    assertThrows(IllegalArgumentException.class,() -> RowPeriodicGrant.prepare(input,NOW));
     i.set("attestationRef",iRef);
     u.put("expiresAt","2026-01-15T09:59:00Z");
-    assertThrows(IllegalArgumentException.class,() -> RowPeriodicGrant.prepare(input,READER,NOW));
+    assertThrows(IllegalArgumentException.class,() -> RowPeriodicGrant.prepare(input,NOW));
     u.set("expiresAt",input.facts().get("attestationExpiresAt"));
     input.facts().put("candidateHash",hash(input.facts()));
-    assertThrows(IllegalArgumentException.class,() -> RowPeriodicGrant.prepare(input,READER,NOW));
+    assertThrows(IllegalArgumentException.class,() -> RowPeriodicGrant.prepare(input,NOW));
     var evidenceDrift=input();
     obj(evidenceDrift.archive(),"evidence").put("generation","unknown");
-    assertThrows(IllegalArgumentException.class,() -> RowPeriodicGrant.prepare(evidenceDrift,READER,NOW));
+    assertThrows(IllegalArgumentException.class,() -> RowPeriodicGrant.prepare(evidenceDrift,NOW));
   }
 
   @Test void rejectsUnprovenV61AndV62OperationsCountersAndFreshness() {
@@ -167,6 +167,11 @@ class RowPeriodicGrantTest {
       assertThrows(IllegalArgumentException.class,() -> events(input,bad));
     }
     var a=v.authorization().getFirst().wire();
+    for(String invalid:List.of(READER,"UDP")) {
+      var wrong=a.deepCopy().put("scope",a.get("scope").asText().replace("INGESTION_RUNTIME",invalid));
+      assertThrows(IllegalArgumentException.class,()->events(input,new RowPeriodicControl.History(0L,false,v.onboarding(),
+          List.of(new RowPeriodicControl.Event(wrong,true)))));
+    }
     for (var bad:List.of(a.deepCopy().put("operation","WITHDRAW"),a.deepCopy().put("version",11),
         a.deepCopy().put("authorityVersion",VERSION),a.deepCopy().put("sequence",2),a.deepCopy().put("allowed",false),
         a.deepCopy().put("withdrawalHead",1),a.deepCopy().put("freshUntil","2026-01-15T09:59:00Z"),
@@ -207,7 +212,7 @@ class RowPeriodicGrantTest {
     obj(bare,"evidence").remove("attestations");
     assertAll(field,
         () -> assertThrows(IllegalArgumentException.class,() -> RowPeriodicGrant.preflight(input.facts(),bare,input.profile(),NOW)),
-        () -> assertThrows(IllegalArgumentException.class,() -> RowPeriodicGrant.prepare(input,READER,NOW)));
+        () -> assertThrows(IllegalArgumentException.class,() -> RowPeriodicGrant.prepare(input,NOW)));
   }
 
   @Test void rejectsMidnightWrittenAsHour24EvenOnTheReservedSlot() {
@@ -235,7 +240,7 @@ class RowPeriodicGrantTest {
         }
         default -> obj(request,"lot").put("generation",1);
       }
-      assertThrows(IllegalArgumentException.class,() -> RowPeriodicGrant.prepare(input,READER,NOW),key);
+      assertThrows(IllegalArgumentException.class,() -> RowPeriodicGrant.prepare(input,NOW),key);
     }
     var first=obj(obj(c8,"first"),"request");
     var second=obj(obj(c8,"second"),"request");
@@ -266,7 +271,7 @@ class RowPeriodicGrantTest {
     var incomplete=new RowPeriodicGrant.Input(input.facts(),input.archive(),input.request(),input.slot(),input.onboardingJob(),
         input.authorizationJob(),input.history(),profile,input.listChanges());
     assertThrows(IllegalArgumentException.class,() -> service.periodicDraft(actor,source,incomplete,NOW));
-    assertEquals(RowPeriodicGrant.prepare(input,READER,NOW).grantHash(),service.periodicDraft(actor,source,input,NOW).grantHash());
+    assertEquals(RowPeriodicGrant.prepare(input,NOW).grantHash(),service.periodicDraft(actor,source,input,NOW).grantHash());
   }
 
   RowPeriodicGrant.Input input() { return input(archive -> {}); }
@@ -330,7 +335,7 @@ class RowPeriodicGrantTest {
     for (String key:List.of("sequence","effectiveAt","eventId")) if (entry.has(key)) wire.set(key,entry.get(key));
     for (String key:List.of("tenant","sourceId","bundleRef")) wire.set(key,scope.get(key));
     if (producer==ONBOARDING) return wire.put("operation","PUBLISH").put("scope","PUBLISH:"+ref);
-    return wire.put("operation","MAPPING_READ").put("scope",canonical(JSON.createArrayNode().add("MAPPING_READ").add(ref).add(READER)));
+    return wire.put("operation","MAPPING_READ").put("scope",canonical(JSON.createArrayNode().add("MAPPING_READ").add(ref).add("INGESTION_RUNTIME")));
   }
 
   private static ObjectNode mappingPins(JsonNode scope) {
@@ -339,11 +344,11 @@ class RowPeriodicGrantTest {
 
   private static void prepareWithJobs(RowPeriodicGrant.Input input,JsonNode onb,JsonNode auth) {
     RowPeriodicGrant.prepare(new RowPeriodicGrant.Input(input.facts(),input.archive(),input.request(),input.slot(),onb,auth,
-        input.history(),input.profile(),input.listChanges()),READER,NOW);
+        input.history(),input.profile(),input.listChanges()),NOW);
   }
 
   private static ObjectNode events(RowPeriodicGrant.Input input,RowPeriodicControl.History history) {
-    return RowPeriodicControl.events(input.facts(),obj(input.archive(),"mapping"),READER,history,NOW);
+    return RowPeriodicControl.events(input.facts(),obj(input.archive(),"mapping"),history,NOW);
   }
 
   private static ObjectNode obj(JsonNode node,String key) { return (ObjectNode)node.required(key); }

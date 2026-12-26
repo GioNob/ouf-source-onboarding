@@ -160,14 +160,14 @@ class RowCsvExecutionTest {
       boolean o=owner.equals("ONBOARDING");
       var wire=JSON.createObjectNode().put("eventId",identifier.apply(o?124:127)).put("producer",owner)
           .put("version",approved.practice().toString()).put("operation",o?"PUBLISH":"MAPPING_READ")
-          .put("scope",o?"PUBLISH:"+ref:canonical(JSON.createArrayNode().add("MAPPING_READ").add(ref).add("client-i")))
+          .put("scope",o?"PUBLISH:"+ref:canonical(JSON.createArrayNode().add("MAPPING_READ").add(ref).add("INGESTION_RUNTIME")))
           .put("sequence",1).put("authorityVersion",8).put("decisionRef",identifier.apply(o?121:128)).put("allowed",true)
           .put("configRevision",8).put("withdrawalHead",0).put("effectiveAt",now.toString()).put("freshUntil",now.plusSeconds(3600).toString());
       for(String k:List.of("tenant","sourceId","bundleRef")) wire.set(k,p.get("scope").get(k));
       history.add(new RowPeriodicControl.Event(wire,true));
       out.putObject(owner).set("event",wire);
     }
-    var events=RowPeriodicControl.events(p,check.get("mapping"),"client-i",
+    var events=RowPeriodicControl.events(p,check.get("mapping"),
         new RowPeriodicControl.History(0L,false,List.of(history.getFirst()),List.of(history.getLast())),now);
     var pair=RowCsvGrant.pair(p,request,check,proofs,events,now.plusSeconds(3600),now);
     out.set("pair",pair);

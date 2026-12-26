@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding.application;
 
+import it.comune.trieste.ouf.onboarding.authorization.MappingReader;
+
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import static it.comune.trieste.ouf.onboarding.application.RowPeriodicGrant.*;
 import static it.comune.trieste.ouf.onboarding.application.RowPeriodicOwners.*;
@@ -57,7 +59,7 @@ final class RowPeriodicStanding {
           when s.status='DISABLED' or v.state='REVOKED' or k.decision<>'CONFIRMED' or a.status<>'CONFIRMED'
             or exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=b.bundle_ref)
             or exists(select from ouf_authorization.row_iam_revocation
-              where tenant_id=f.tenant_id and source_id=f.source_id and principal in (:i,:u))
+              where tenant_id=f.tenant_id and source_id=f.source_id)
             or exists(select from ouf_onboarding.row_control_event
               where tenant_id=f.tenant_id and source_id=f.source_id and bundle_ref=b.bundle_ref and not allowed)
             then 'REVOKED'
@@ -86,7 +88,7 @@ final class RowPeriodicStanding {
       """;
 
   Optional<Publication> publication(Key key) {
-    return db.sql(PUBLICATION).param("i",reader).param("u",udp).param("t",key.tenant()).param("s",key.source())
+    return db.sql(PUBLICATION).param("t",key.tenant()).param("s",key.source())
         .param("h",key.scopeHash()).query((r,n)->new Publication(r.getObject(1,UUID.class),r.getObject(2,UUID.class),
             r.getString(3),r.getString(6),r.getTimestamp(4)==null?null:r.getTimestamp(4).toInstant(),r.getLong(5))).optional();
   }
@@ -115,9 +117,9 @@ final class RowPeriodicStanding {
         select distinct on (e.stream) e.fresh_until from ouf_onboarding.row_live_decision e
         join ouf_onboarding.row_control_delivery d on d.event_id=e.event_id and d.recipient='UDP' and d.state='ACK'
         where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:r
-          and (e.operation='PUBLISH' or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:u as text))::text)
+          and (e.operation='PUBLISH' or e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'UDP'))
         order by e.stream,e.sequence desc
-        """).param("t",key.tenant()).param("s",key.source()).param("r",x.ref()).param("u",udp)
+        """).param("t",key.tenant()).param("s",key.source()).param("r",x.ref())
         .query((r,n)->r.getTimestamp(1).toInstant()).list();
     if (limits.size()!=2) throw new Waiting(false); // The renewal of what UDP holds is on its way.
     var held=reserved.get();
@@ -140,7 +142,7 @@ final class RowPeriodicStanding {
     RowPeriodicEvidence.Approved approved;
     try {
       approved=evidence.approved(key,scope,x.id(),x.receipt(),false);
-      for (var entry:Map.of(reader,readers.ingestion(),udp,readers.udp()).entrySet()) {
+      for (var entry:Map.of(MappingReader.INGESTION_RUNTIME,readers.ingestion(),MappingReader.UDP,readers.udp()).entrySet()) {
         var end=registry.periodicReadUntil(entry.getValue(),key.tenant(),key.source(),x.ref(),entry.getKey());
         removed|=end.isEmpty();
         if (end.isPresent() && (until==null || end.get().isBefore(until))) until=end.get();

@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding.application;
 
+import it.comune.trieste.ouf.onboarding.authorization.MappingReader;
+
 import static it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService.*;
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import static org.assertj.core.api.Assertions.*;
@@ -203,7 +205,7 @@ abstract class RowCsvPracticeFixture {
           Instant.now().plusSeconds(3600)),hash(source));
       when(transport.rehearsalProfile(tenant,id)).thenReturn(route);
       when(transport.csvProfile(tenant,id)).thenReturn(route);
-      when(grants.csvRead(eq(tenant),eq(id),anyString(),anyString())).thenAnswer(call->
+      when(grants.csvRoleRead(eq(tenant),eq(id),anyString(),any(MappingReader.class))).thenAnswer(call->
           new AuthorizationPolicyRegistry.CurrentRead(worker("ouf.onboarding.configuration.read"),
               new it.comune.trieste.ouf.onboarding.authorization.RowAuthority.ReadProof("fixture",1,Instant.now().plusSeconds(7200))));
       var out=new RowCsvExecution(db,tx,Optional.of(transport),publications,compiler,

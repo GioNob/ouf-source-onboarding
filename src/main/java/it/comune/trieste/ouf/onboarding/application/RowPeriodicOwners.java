@@ -167,6 +167,7 @@ final class RowPeriodicOwners {
     var o=new PublicationOwner();
     var a=new AuthorizationOwner();
     if (get==null) evidence.authorizeRequest(actor,key);
+    evidence.refresh(key,text(request.at("/lot/scope"),"bundleRef"),tx);
     var beforeO=o.snapshotBeforeRead(key,request);
     var beforeA=a.snapshotBeforeRead(key,request);
     check(beforeO.basis().equals(beforeA.basis()) && beforeO.local().equals(beforeA.local())
@@ -264,7 +265,7 @@ final class RowPeriodicOwners {
     verifyJob(proof,facts,snapshot.installed().get("attestationRef"),facts.has("extensions"));
     var input=new Input(facts,local.archive(),basis.request(),basis.slot(),producer==ONBOARDING?proof:null,
         producer==AUTHORIZATION?proof:null,local.history(),basis.profile(),basis.listChanges());
-    var draft=prepareOwner(input,reader,clock.instant(),producer);
+    var draft=prepareOwner(input,clock.instant(),producer);
     var headProbe=probe(key,producer,"HEAD",snapshot.head(),get==null?basis:null,until);
     var head=headProbe.response();
     if (get==null && !canonical(basis.request().get("base")).equals(canonical(head))) {

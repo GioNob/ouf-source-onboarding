@@ -52,11 +52,11 @@ final class RowPeriodicRecheck {
   ObjectNode recheck(PrincipalContext actor,ObjectNode body) {
     var scope=body.required("scope");
     var key=new Key(actor.tenantId(),text(scope,"sourceId"),hash(scope).substring(7));
-    tx.executeWithoutResult(status->registry.requireExecution(actor,key.source(),CANDIDATE));
+    tx.executeWithoutResult(status->registry.requireUdpCandidate(actor,key.source(),CANDIDATE));
     var x=standing.publication(key).orElseThrow(SecurityException::new);
     if (x.closed()!=null) return denied(body,x.closed());
     return waiting(x.id(),()->{
-      var checked=checked(key,x.id(),()->review(key,x,scope,body));
+      var checked=checked(key,x.id(),()->review(actor,key,x,scope,body));
       if (checked.closed()!=null) return denied(body,checked.closed());
       long end=Math.min(System.currentTimeMillis()+30000,checked.held().until().toEpochMilli());
       if (end<=System.currentTimeMillis()) throw new RowPeriodicStanding.Waiting(false);
@@ -148,11 +148,12 @@ final class RowPeriodicRecheck {
 
   private record Review(String closed,RowPeriodicStanding.Held held) {}
 
-  private Review review(Key key,RowPeriodicStanding.Publication seen,JsonNode scope,ObjectNode body) {
+  private Review review(PrincipalContext actor,Key key,RowPeriodicStanding.Publication seen,JsonNode scope,ObjectNode body) {
     if (!enabled) throw new RowPeriodicStanding.Waiting(false); // Switched off, not refused.
     var readers=standing.readers(key,seen.ref());
     return tx.execute(status->{
       standing.lock(key);
+      registry.requireUdpCandidate(actor,key.source(),CANDIDATE);
       var x=standing.publication(key).orElseThrow(SecurityException::new);
       if (x.closed()!=null) return new Review(x.closed(),null);
       var held=standing.held(key,x,scope,readers);

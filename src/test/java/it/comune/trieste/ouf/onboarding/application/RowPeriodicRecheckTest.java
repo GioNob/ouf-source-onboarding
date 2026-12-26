@@ -144,13 +144,13 @@ class RowPeriodicRecheckTest {
     var events=new EnumMap<RowPeriodicControl.Producer,List<RowPeriodicControl.Event>>(RowPeriodicControl.Producer.class);
     for (var producer:RowPeriodicControl.Producer.values()) events.put(producer,db.sql("""
         select * from ouf_onboarding.row_control_event where producer=:p and (operation='PUBLISH'
-          or stream=jsonb_build_array('MAPPING_READ',bundle_ref,cast(:i as text))::text)
-        """).param("p",producer.name()).param("i",I)
+          or stream=ouf_onboarding.row_read_stream(bundle_ref,'INGESTION_RUNTIME'))
+        """).param("p",producer.name())
         .query((r,n)->new RowPeriodicControl.Event(RowDelivery.control(r),true)).list());
     var history=new RowPeriodicControl.History(0L,false,events.get(RowPeriodicControl.Producer.ONBOARDING),
         events.get(RowPeriodicControl.Producer.AUTHORIZATION));
     var at=then.plusSeconds(120);
-    var draft=RowPeriodicGrant.prepare(new Input(facts,archive,issued,slot,job,job,history,profile(),JSON.createObjectNode()),I,at);
+    var draft=RowPeriodicGrant.prepare(new Input(facts,archive,issued,slot,job,job,history,profile(),JSON.createObjectNode()),at);
     var pair=draft.confirmed(RowPeriodicControl.yes(draft.grant(),RowPeriodicControl.Producer.ONBOARDING),
         RowPeriodicControl.yes(draft.grant(),RowPeriodicControl.Producer.AUTHORIZATION),at);
     db.sql("""
@@ -198,13 +198,19 @@ class RowPeriodicRecheckTest {
     volatile UnaryAnswer check=answer->answer;
     volatile boolean iam=true;
 
-    Site(DriverManagerDataSource ds) {
+    final String ingestion,udp; // The current replica only.
+
+    Site(DriverManagerDataSource ds) { this(ds,I,U); }
+
+    Site(DriverManagerDataSource ds,String ingestion,String udp) {
+      this.ingestion=ingestion;
+      this.udp=udp;
       this.ds=ds;
       db=JdbcClient.create(ds);
       tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
       var mapper=new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules();
       registry=spy(new AuthorizationPolicyRegistry(db,mapper,new CanonicalHash(mapper)));
-      doNothing().when(registry).requireExecution(any(),any(),any());
+      doNothing().when(registry).requireUdpCandidate(any(),any(),any());
       var owner=mock(RowAuthority.class);
       when(owner.periodicPrincipal(anyString(),anyString(),anyString(),anyString())).thenAnswer(call->{
         assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
@@ -215,6 +221,8 @@ class RowPeriodicRecheckTest {
           "grant-"+call.<PrincipalContext>getArgument(0).servicePrincipalId(),registry.active().orElseThrow().version(),
           Instant.now().plus(30,ChronoUnit.DAYS)));
       ReflectionTestUtils.setField(registry,"rowOwner",owner);
+      ReflectionTestUtils.setField(registry,"ingestionClient",ingestion);
+      ReflectionTestUtils.setField(registry,"udpClient",udp);
       when(gateway.preflightRoute(anyString(),anyString())).thenReturn(new RowControlGateway.PreflightRoute(profile(),"fixture"));
       doAnswer(call->{
         reservations.add(call.<ObjectNode>getArgument(2).deepCopy());
@@ -227,17 +235,17 @@ class RowPeriodicRecheckTest {
         return check.of(((ObjectNode)archive.at("/attestations/0")).put("expiresAt",
             Instant.now().plus(24,ChronoUnit.HOURS).truncatedTo(ChronoUnit.MICROS).toString()));
       });
-      journal=journal(db,gateway);
+      journal=new RowPeriodicPreflight(db,gateway,true,true,true,ingestion,udp,base.compiled.profile().gatewayCertificateSha256());
       var store=new RowPeriodicProjection(db,journal);
-      var recheck=new RowPeriodicRecheck(db,registry,gateway,tx,store,journal,I,U);
-      access=new CsvExecutionAccess(db,registry,Optional.of(gateway),I,U);
+      var recheck=new RowPeriodicRecheck(db,registry,gateway,tx,store,journal,ingestion,udp);
+      access=new CsvExecutionAccess(db,registry,Optional.of(gateway),ingestion,udp);
       access.transactions=tx;
       access.periodic=recheck;
-      var owners=new RowPeriodicOwners(new RowPeriodicEvidence(db,registry,I,U),gateway,tx,Optional.of(store),I,U,"test-semantic",
+      var owners=new RowPeriodicOwners(new RowPeriodicEvidence(db,registry,ingestion,udp),gateway,tx,Optional.of(store),ingestion,udp,"test-semantic",
           true,Clock.systemUTC(),"iam","test.revoke",base.compiled.profile().gatewayCertificateSha256()).with(recheck);
-      decisions=new RowIngestionDecision(db,I,Optional.empty(),Optional.empty(),true,true);
+      decisions=new RowIngestionDecision(db,ingestion,Optional.empty(),Optional.empty(),true,true);
       ReflectionTestUtils.setField(decisions,"periodic",owners);
-      job=new RowPeriodicRenewal(db,tx,registry,journal,recheck,I,U);
+      job=new RowPeriodicRenewal(db,tx,registry,journal,recheck,ingestion,udp);
       grant=store.current(base.key).orElseThrow();
       var archive=stored("select archive from ouf_onboarding.row_mapping_check");
       var mapping=stored("select artifact from ouf_onboarding.row_mapping_bundle");
@@ -258,10 +266,10 @@ class RowPeriodicRecheckTest {
           "audience",Set.of(scope));
     }
 
-    ObjectNode ask() { return access.recheck(actor(U,"ouf.onboarding.lot-candidate.read"),question.deepCopy()); }
+    ObjectNode ask() { return access.recheck(actor(udp,"ouf.onboarding.lot-candidate.read"),question.deepCopy()); }
 
     ObjectNode decision(String producer) {
-      return decisions.answer(actor(I,"ouf."+producer.toLowerCase(Locale.ROOT)+".ingestion-decision.read"),producer,
+      return decisions.answer(actor(ingestion,"ouf."+producer.toLowerCase(Locale.ROOT)+".ingestion-decision.read"),producer,
           base.key.scopeHash(),base.key.source(),true);
     }
 
@@ -317,6 +325,32 @@ class RowPeriodicRecheckTest {
       JdbcClient.create(ds).sql("update testclock.shift set distance=interval '0'").update();
       scenario.run(new Site(ds));
     } finally { admin("drop database "+name+" with (force)"); }
+  }
+
+  @Test void aChangeOfPeriodicClientsDoesNotRequireAnEarlyRenewal() throws Exception {
+    after(1,site->{
+      var rotated=new Site(site.ds,"next-i","next-u");
+      rotated.registry.publishAndActivate(policy(2,rotated.ingestion,rotated.udp),"test");
+      assertThat(rotated.ask().path("state").asText()).isEqualTo("APPROVED");
+      assertThat(rotated.grant).isEqualTo(site.grant);
+      assertThat(rotated.count("ouf_onboarding.row_control_event where sequence>1")).isZero();
+      assertThat(rotated.received()).isZero();
+    });
+  }
+
+  @Test void rotationKeepsThePeriodicReservationAndTheNextDecision() throws Exception {
+    after(25,site->{
+      var rotated=new Site(site.ds,"next-i","next-u");
+      site.registry.publishAndActivate(policy(2,I,U,rotated.ingestion,rotated.udp),"test");
+      rotated.registry.publishAndActivate(policy(3,rotated.ingestion,rotated.udp),"test");
+      rotated.recover();
+      assertThat(rotated.ask().path("state").asText()).isEqualTo("APPROVED");
+      assertThat(rotated.grant).isEqualTo(site.grant);
+      assertThat(rotated.decision("AUTHORIZATION").path("allowed").asBoolean()).isTrue();
+      assertThat(rotated.count("ouf_onboarding.row_control_event where not allowed")).isZero();
+      assertThat(rotated.count("ouf_onboarding.row_control_event where operation='MAPPING_READ' and sequence=2 "
+          +"and stream=ouf_onboarding.row_read_stream(bundle_ref,'UDP')")).isOne();
+    });
   }
 
   @Test void aLotStillWaitingAfterTwentyFiveHoursStartsAgainByItself() throws Exception {

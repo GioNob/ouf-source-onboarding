@@ -40,6 +40,33 @@ class RowDeliveryTest {
     }
   }
 
+  // Rebuild every exchange42 MAPPING_READ with the production SQL and wire serializer.
+  private static void exchange42(JdbcClient db) throws Exception {
+    var vectors=parse(java.nio.file.Files.readAllBytes(java.nio.file.Path.of("contracts/row-qualification/withdrawals.json")));
+    int checked=0;
+    for(var vector:vectors.required("decisions")) {
+      var expected=vector.required("body");
+      if(!"MAPPING_READ".equals(expected.path("operation").asText())) continue;
+      var role=JSON.readTree(expected.get("scope").asText()).required(2).asText();
+      assertThat(role).isIn(I,U);
+      var body=db.sql("""
+          select e->>'eventId' event_id,e->>'tenant' tenant_id,e->>'sourceId' source_id,e->>'bundleRef' bundle_ref,
+            null::bigint wire_sequence,e->>'sequence' sequence,e->>'version' version_id,
+            (e->>'effectiveAt')::timestamptz effective_at,'AUTHORIZATION' producer,'MAPPING_READ' operation,
+            ouf_onboarding.row_read_stream(e->>'bundleRef',:role) stream,e->>'authorityVersion' authority_version,
+            e->>'decisionRef' decision_ref,(e->>'allowed')::boolean allowed,e->>'configRevision' config_revision,
+            e->>'withdrawalHead' withdrawal_head,(e->>'freshUntil')::timestamptz fresh_until
+          from (select cast(:body as jsonb) e) input
+          """).param("role",role).param("body",canonical(expected)).query((r,i)->RowDelivery.control(r)).single();
+      assertThat(canonical(body)).isEqualTo(canonical(expected));
+      assertThat(hash(body)).isEqualTo(vector.required("bodyHash").asText());
+      checked++;
+    }
+    assertThat(checked).isEqualTo(3);
+    assertThatThrownBy(()->db.sql("select ouf_onboarding.row_read_stream('ref','client')")
+        .query(String.class).single()).hasMessageContaining("ROW_READER_ROLE");
+  }
+
   @Test void ackMustBindOriginalBytesAndIdentity() {
     var id=UUID.randomUUID();
     var body=JSON.createObjectNode().put("sequence",1);
@@ -146,6 +173,7 @@ class RowDeliveryTest {
         Flyway.configure().dataSource(isolated,user,password).schemas("ouf_onboarding")
             .defaultSchema("ouf_onboarding").load().migrate();
         var db=JdbcClient.create(new DriverManagerDataSource(isolated,user,password));
+        exchange42(db);
         var peer=new Peer();
         var queue=new RowDelivery(db);
         insert(db,2);
@@ -310,6 +338,8 @@ class RowDeliveryTest {
     var policyJson=new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules();
     var registry=new AuthorizationPolicyRegistry(db,policyJson,new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(policyJson));
     org.springframework.test.util.ReflectionTestUtils.setField(registry,"rowOwner",owner);
+    org.springframework.test.util.ReflectionTestUtils.setField(registry,"ingestionClient","reader-i");
+    org.springframework.test.util.ReflectionTestUtils.setField(registry,"udpClient","reader-u");
     registry.publishAndActivate(new it.comune.trieste.ouf.authorization.AuthorizationPolicy.PolicyBundle(
         "test",1,Instant.now(),List.of(),List.of()),"test");
     db.sql("""
@@ -364,15 +394,15 @@ class RowDeliveryTest {
             insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,
               stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until,grant_ref,grant_revision)
             values(:id,'fixture','two',:ref,'AUTHORIZATION','MAPPING_READ',
-              jsonb_build_array('MAPPING_READ',cast(:ref as text),cast(:r as text))::text,
+              ouf_onboarding.row_read_stream(:ref,:role),
               1,:v,1,'read',true,clock_timestamp(),clock_timestamp()+interval '2 hours','grant',1)
-            """).param("id",id).param("ref",ref).param("v",version).param("r",principal).update();
+            """).param("id",id).param("ref",ref).param("v",version).param("role",principal.equals("reader-i")?I:U).update();
       }
     }
     db.sql("""
         update ouf_onboarding.row_control_delivery d set due_at=clock_timestamp()+interval '3 hours'
         from ouf_onboarding.row_control_event e where d.event_id=e.event_id and e.source_id='two' and d.recipient='UDP'
-          and (e.bundle_ref<>'bundle-two-2' or e.stream not like '%reader-i%')
+          and (e.bundle_ref<>'bundle-two-2' or e.stream<>ouf_onboarding.row_read_stream(e.bundle_ref,'INGESTION_RUNTIME'))
         """).update();
     var uncertain=new Peer() {
       @Override public ObjectNode exchange(ObjectNode body,String recipient,boolean lookup) {
@@ -415,7 +445,7 @@ class RowDeliveryTest {
           return JSON.createObjectNode().put("status","ABSENT").put("eventId",body.get("eventId").asText()).put("bodyHash",hash(body));
         }
         if (sends<2) assertThat(body.get("allowed").booleanValue()).isFalse();
-        if (body.get("allowed").booleanValue()) assertThat(body.get("scope").asText()).contains("reader-u");
+        if (body.get("allowed").booleanValue()) assertThat(body.get("scope").asText()).contains("UDP");
         return super.exchange(body,recipient,false);
       }
     };
