@@ -68,6 +68,7 @@ class OpenDataWireTest {
     restored.remove("stop");
     restored.set("state",fixture.at("/cases/1/ack/state"));
     restored.set("flight",fixture.at("/cases/1/body"));
+    f.input.putArray("rows");
     restored.set("rule",f.build());
     restored.putArray("removed").add(id);
     OpenDataPhase.APPROVE.receive(restored,(ObjectNode)restored.get("state"),false,"tenant","source",Instant.now());
