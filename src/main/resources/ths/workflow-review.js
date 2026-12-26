@@ -697,6 +697,7 @@
       else window.scrollTo(0,position);
     } else window.scrollTo(0,position);
     finishMeaning(current,job,!canApprove(current)?'Scheda aggiornata. Controlla lo stato della pratica.':
+      view.recordProblem?'Controlla l’avviso accanto ad «Approva».':
       job.rejected?'Controlla le colonne indicate e correggi la scelta.':
       job.rowsRefused?job.rowsRefused:
       job.rows && !job.receipt?'Scheda aggiornata. Controlla quali righe entrano prima di approvare.':
@@ -824,7 +825,9 @@
         const sent=new Map(command.columns.map(({ordinal,...choice})=>[ordinal,choice]));
         const newer=view.rows.some(r=>decided(r.choice) && !sameChoice(r.choice,sent.get(r.column.ordinal)));
         view.showConflicts(groups,job.reasons);
-        finishMeaning(item,job,groups.flat().length?'Controlla le colonne indicate e correggi la scelta.':
+        if (newer) view.recordProblem='';
+        finishMeaning(item,job,view.recordProblem?'Controlla l’avviso accanto ad «Approva».':
+          groups.flat().length?'Controlla le colonne indicate e correggi la scelta.':
           'Il salvataggio non è riuscito. Controlla e correggi le scelte.');
         if (expired(item.card)) return readMeaning(item);
         if (newer) {
@@ -1031,7 +1034,8 @@
       return {column,field,keyView,warning,base,choice:base,box,body,side};
     });
     let cursor=-1;
-    const view=article.meanings={rows,build,message,update,showConflicts,ready:()=>rows.length===total && rows.every(r=>decided(r.choice) && !r.problem && !r.notice)};
+    const view=article.meanings={rows,build,message,update,showConflicts,ready:()=>!view.recordProblem &&
+      rows.length===total && rows.every(r=>decided(r.choice) && !r.problem && !r.notice)};
     article.matchesAccess=()=>card.meaningReview.settled===true && card.rowModel.result.status==='PASS' && view.ready() && rows.every(r=>sameChoice(r.choice,r.base)) &&
       !(fileRows && pendingRows(rowBook(card)));
     if (fileRows) rowsView(rowBook(card),fileRows,{source:'api/'+card.challenge_id+'/rows',counts:card.rowCounts,card});
@@ -1056,7 +1060,18 @@
     }
     function showConflicts(groups,reasons=[]) {
       const involved=new Map();
+      view.recordProblem='';
       for (const [i,group] of groups.entries()) {
+        if (reasons?.[i]==='CSV_RECORD_PROPERTY_REQUIRED') {
+          const direct=columns.filter(c=>c.options.some(o=>o.describesRecord))
+            .map(c=>(c.ordinal+1)+' ('+(meaningText(c.title) || 'Senza titolo')+')');
+          const suggestion=direct.length
+            ? 'Scegli un significato che riguarda la riga stessa per almeno una di queste colonne: '+direct.join(', ')+'. Oppure segna'
+            : 'Per proporre un significato che riguarda la riga stessa, segna';
+          view.recordProblem='Nessuna colonna scelta descrive direttamente la riga. '+suggestion+
+            ' «Nessuna di queste» per una colonna che descrive la riga, scrivi che cosa contiene e premi «Chiedi modifiche all’agente».';
+          continue;
+        }
         const positions=Array.isArray(group)?group:[group];
         const problem=meaningProblem(positions,reasons?.[i]);
         for (const ordinal of positions) {
@@ -1114,6 +1129,7 @@
         if (!item || item.stale || item.card!==card || busy || !canApprove({card})) return;
         row.notice=row.pending=null;
         row.choice=meaningChoice(column,choice,warning);
+        view.recordProblem='';
         row.sync();
         update();
         queueMeanings(item,row);
@@ -2744,16 +2760,45 @@
       !card.rowModel.plan.leaves.some(leaf=>leaf.action!=='EXCLUDE' && leaf.target?.role!=='LOCAL_KEY' && leaf.dataAccessLabel==='OPEN');
   }
 
-  // Beside the approval, also while the last choice is still being saved.
+  function approvalReason(items,flagged) {
+    if (busy) return 'Attendi la fine dell’operazione in corso.';
+    if (!items.length) return 'Seleziona una proposta da approvare.';
+    if (flagged) return 'Hai segnalato modifiche. Chiedi modifiche all’agente oppure togli le segnalazioni.';
+    for (const item of items) {
+      const {card,article}=item, view=article?.meanings;
+      if (item.stale) return 'La scheda è cambiata. Aggiorna lo stato.';
+      if (expired(card)) return 'La richiesta è scaduta.';
+      if (item.editing) return 'Le tue scelte sono in corso di verifica.';
+      if (!canApprove(item)) return 'La proposta non è più in attesa di approvazione.';
+      if (view?.recordProblem) return view.recordProblem;
+      if (view && !view.ready()) return view.rows.some(r=>r.problem || r.notice)
+        ? 'Correggi le scelte nelle colonne indicate.' : 'Conferma una scelta per ogni colonna.';
+      if (item.termsNeedRefresh) return 'Aggiorna lo stato per verificare i significati.';
+      if (item.replacement?.checked===false) return 'Conferma nella scheda che sostituisci l’elenco con uno completamente diverso.';
+      if (approvalBlocked(card)) {
+        if (semantic || missingFileSnapshot(card)) return 'Mancano i dettagli della proposta. Aggiorna lo stato.';
+        if (card.capacity) return tooLarge;
+        if (envelopeBlock(card)) return 'La pubblicazione è bloccata. Controlla l’avviso nella scheda.';
+        return 'La verifica dei significati non è completa. Controlla lo stato nella scheda.';
+      }
+      if (article?.matchesAccess?.()===false) {
+        const book=rowBooks.get(card.onboarding_version_id || card.challenge_id);
+        if (book && pendingRows(book)) return 'Applica le scelte sulle righe prima di approvare.';
+        return 'Le scelte non sono ancora verificate. Controlla gli avvisi nella scheda.';
+      }
+    }
+    return '';
+  }
+
   function describeApproval(items) {
     const outside=items.filter(item=>canApprove({...item,editing:false})).flatMap(item=>item.article?.outside || []);
-    const message=outside.length ? 'Se approvi così, chi legge non vedrà '+outside.join(', ')+
+    const message=!$('approve').disabled && outside.length ? 'Se approvi così, chi legge non vedrà '+outside.join(', ')+
       (outside.length===1?', anche se l’hai resa pubblica. Il motivo è scritto accanto alla colonna.':
         ', anche se le hai rese pubbliche. Il motivo è scritto accanto a ciascuna colonna.') : '';
     $('outside').className=message ? 'warnings' : '';
     $('outside').hidden=!message;
     if (($('outside').textContent || '')!==message) $('outside').textContent=message;
-    const described=['zeroPublic','outside'].filter(id=>$(id).className).join(' ');
+    const described=['zeroPublic','outside','approvalReason'].filter(id=>$(id).className).join(' ');
     if (described) $('approve').setAttribute('aria-describedby',described);
     else $('approve').removeAttribute?.('aria-describedby');
   }
@@ -2774,7 +2819,11 @@
         for (const field of item.article.querySelectorAll?.('input, button, textarea') || []) field.disabled = true;
     }
     const flagged = items.some(item => item.flags.some(flag => flag.box.checked));
-    $('approve').disabled = busy || flagged || !items.length || !items.every(canApprove) || items.some(item => item.termsNeedRefresh || item.replacement?.checked===false || approvalBlocked(item.card) || item.article?.matchesAccess?.()===false);
+    const reason=approvalReason(items,flagged);
+    $('approve').disabled=!!reason;
+    $('approvalReason').textContent=reason;
+    $('approvalReason').hidden=!reason;
+    $('approvalReason').className=reason?'warnings':'';
     $('changes').disabled = !flagged || !items.every(canApprove);
     $('reject').disabled = flagged || !items.length || !items.every(canApprove);
     const csv=items.some(item=>item.card.csvPractice);

@@ -497,6 +497,7 @@ test('the changes of the published list are said in words, and a completely diff
   await open(version(true,{new:292,recognized:0,returned:0,ceased:300,kept:0}),async(page,posts)=>{
     await total(page,'301 righe');
     assert.equal(await approve(page).isEnabled(),false);
+    await page.locator('#approvalReason').getByText('Conferma nella scheda che sostituisci l’elenco').waitFor();
     const box=page.getByRole('checkbox',{name:'Sì, sto sostituendo l’elenco con uno completamente diverso.'});
     await box.focus();
     await page.keyboard.press('Space');

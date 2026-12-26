@@ -475,6 +475,29 @@ test('each impossible combination names every column and says how to correct it'
     }
   }
 });
+test('a missing row property is explained once beside approval, including alternatives',async()=>{
+  for (const direct of [true,false]) {
+    const data=meaningData(), columns=data.card.meaningReview.columns;
+    columns[1].options[3].describesRecord=direct;
+    const ui=await page((path,o)=>o.method?response(422,{code:'CSV_MEANING_SELECTION_INVALID',
+      conflicts:[[]],conflictReasons:['CSV_RECORD_PROPERTY_REQUIRED']}):response(200,data));
+    assert.match(ui.fields.approvalReason.textContent,/colonn/i);
+    for (const id of ['meaning-0-0','exclude-1','meaning-2-0','exclude-3','exclude-4']) choose(ui,id);
+    await ui.tick();
+    assert.ok(ui.fields.approve.disabled);
+    assert.match(ui.fields.approve['aria-describedby'],/approvalReason/);
+    const reason=ui.fields.approvalReason.textContent;
+    assert.match(reason,/Nessuna colonna scelta descrive direttamente la riga.*Nessuna di queste.*Chiedi modifiche all.agente/);
+    assert.equal(reason.includes('2 (Altezza)'),direct);
+    for (const c of columns) assert.equal(meaningNode(ui,'conflict-'+c.ordinal).textContent,'');
+    choose(ui,'flag-1');
+    assert.match(ui.fields.approvalReason.textContent,/Chiedi modifiche/);
+    choose(ui,'flag-1',false);
+    assert.equal(ui.fields.approvalReason.textContent,reason);
+    choose(ui,'meaning-1-3');
+    assert.doesNotMatch(ui.fields.approvalReason.textContent,/Nessuna colonna scelta/);
+  }
+});
 test('a refused choice is explained on its column and never sent again by the page',async()=>{
   for (const [reason,expected] of [['ABSTAINED',/corrispondenze abbastanza sicure/],['REFUSED',/non ha accettato/],
     ['BLOCKED',/ha trovato un problema/],['NEW_CODE',/non è riuscita/]]) {
@@ -2373,7 +2396,9 @@ test('the same notice follows the meanings while they are chosen',async()=>{
   const ui=await page(()=>response(200,data));
   for (const i of [2,3]) { choose(ui,'meaning-'+i+'-0'); choose(ui,'public-'+i); }
   assert.match(noticeOf(ui,2),/^Resta fuori finché nessuna colonna che descrive la riga è pubblica\./);
-  assert.match(ui.fields.outside.textContent,/^Se approvi così, chi legge non vedrà data di inizio, data di fine,/);
+  assert.ok(ui.fields.approve.disabled);
+  assert.ok(ui.fields.outside.hidden && !ui.fields.outside.textContent);
+  assert.ok(ui.fields.approvalReason.textContent);
   choose(ui,'meaning-0-0'); choose(ui,'public-0');
   assert.equal(noticeOf(ui,2),'');
   assert.ok(ui.fields.outside.hidden && !ui.fields.outside.textContent,'the notice beside the approval follows every choice');

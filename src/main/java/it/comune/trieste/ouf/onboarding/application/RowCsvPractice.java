@@ -3184,7 +3184,9 @@ public class RowCsvPractice {
           }
           new RowCsvTerms(next,before.pin(),localKeyEnabled());
           if (before.proofs()!=null) RowDraft.readers(next,before.proofs());
-        } catch (IllegalArgumentException invalid) { throw RowCsvMeanings.rejected(plan.basis(),composed); }
+        } catch (IllegalArgumentException invalid) {
+          throw RowCsvMeanings.rejected(plan.basis(),composed,invalid.getMessage());
+        }
         evidence=hash(RowCsv.freeze(next,storage.getObject().get(before.staging()),before.choices(),warnings).columns());
       }
     }
