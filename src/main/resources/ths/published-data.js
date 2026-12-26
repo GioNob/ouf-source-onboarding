@@ -458,7 +458,10 @@
             return refresh(feedback[answer.result]);
           }
           if (response.status!==429 && response.status<500) {
-            if (response.status===401) return;
+            if (response.status===401) {
+              note.textContent='Non ancora salvata. Accedi di nuovo da questa scheda del browser: poi la invio da solo.';
+              return;
+            }
             sessionStorage.removeItem(slot);
             return refresh(response.status===409?'Lo stato è cambiato o c’è una modifica in corso. Controlla di nuovo la scheda.':
               'Non ho potuto salvare la modifica. Verifica i tuoi permessi e le colonne scelte.');
@@ -507,7 +510,10 @@
       if (again && content===shown) return;
       shown=content;
       show();
-      if (again && !timer) note.textContent='Lo stato è aggiornato e confermato.';
+      // The delivery is over, but that is not always what the person had asked for.
+      if (again && !timer) note.textContent=page.owner && page.confirmation?'I dati sono ancora nascosti. Controlla la scheda e conferma le colonne.':
+        page.review?'Lo stato è aggiornato, ma ci sono aperture non applicate. Controllale e, se servono, chiedile di nuovo.':
+        'Lo stato è aggiornato e confermato.';
       submitting=false;
       panel.inert=false;
       if (feedback) message(feedback);

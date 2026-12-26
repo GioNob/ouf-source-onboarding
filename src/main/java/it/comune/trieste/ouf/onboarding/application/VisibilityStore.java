@@ -31,9 +31,10 @@ final class VisibilityStore {
     wake(m);
   }
 
+  /** First in the queue: a comparison counts for 30 seconds, and hundreds of publications can be waiting for theirs. */
   void wake(VisibilityMachine m) {
     db.sql("""
-        update ouf_onboarding.csv_execution x set renew_at=clock_timestamp(),renew_failures=greatest(1,renew_failures)
+        update ouf_onboarding.csv_execution x set renew_at=null,renew_failures=greatest(1,renew_failures)
         from ouf_onboarding.csv_practice p where p.practice_id=x.practice_id and p.source_id=:s
           and p.tenant_id=:t and x.phase='VISIBLE'
         """).param("t",m.tenant).param("s",m.source).update();
