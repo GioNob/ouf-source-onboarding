@@ -291,6 +291,26 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
         .param("p",p.scope.practiceRef()).update();
   }
 
+  /** The first analysis said "a new list" and ended. The next one, on the same file, says "that list". */
+  @Test void aDraftTakenOverMayGoToAnotherList() throws Exception {
+    var first=published("M1;Uno","M2;Due");
+    destination=JSON.createObjectNode().put("mode","NEW");
+    var draft=file("M1;Uno","M3;Tre");
+    assertThat(draft.id).isNotEqualTo(first.id);
+    update(first.id);
+    var again=draft.open.deepCopy().put("commandKey",UUID.randomUUID().toString());
+    again.set("destination",destination);
+    var opened=csv.open(draft.user,again,"again");
+    assertThat(opened).containsEntry("sourceId",first.id);
+    assertThatThrownBy(draft::propose).isInstanceOf(RuntimeException.class);
+    // And back: a new list needs its own source.
+    destination=JSON.createObjectNode().put("mode","NEW");
+    var back=again.deepCopy().put("commandKey",UUID.randomUUID().toString());
+    back.set("destination",destination);
+    assertThat((String)csv.open(draft.user,back,"back").get("sourceId")).isNotIn(first.id,draft.id);
+    assertThat(visible(first.id)).isEqualTo(first.scope.practiceRef()+" ACTIVE");
+  }
+
   @Test void theListIsChosenBeforeTheFile() {
     destination=null;
     assertThatThrownBy(()->file("M1;Uno")).hasMessage("ROW_ARGUMENTS");

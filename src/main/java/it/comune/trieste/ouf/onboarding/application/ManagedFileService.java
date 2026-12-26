@@ -1256,6 +1256,22 @@ public class ManagedFileService {
   private Map<String,Object> jsonRow(Map<String,Object> row,String...fields){try{Map<String,Object> out=new LinkedHashMap<>(row);for(String f:fields)if(out.get(f) instanceof String s)out.put(f,json.readValue(s,Object.class));return out;}catch(Exception e){throw new IllegalStateException(e);}}
   private static DomainFailure invalid(String code,String message){return new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,code,message);}
   private static DomainFailure conflict(String code,String message){return new DomainFailure(HttpStatus.CONFLICT,code,message);}
+  /** The refusal of whoever asks for a unit that is already in use. */
+  DomainFailure fileInUse(UUID asset,String ref,PrincipalContext principal) {
+    try { scopedAsset(asset(asset),ref,"",principal); }
+    catch(DomainFailure used) { return used; }
+    return conflict("ONB_UNIT_ALREADY_BOUND","Unit already bound");
+  }
+
+  /** Only for a draft that nobody has seen, with the lock of the file. */
+  void moveUnit(UUID asset,String ref,String from,String to) {
+    int moved=db.sql("update ouf_onboarding.managed_file_unit_binding set source_id=:to where asset_id=:a and unit_ref=:u and source_id=:from")
+        .param("a",asset).param("u",ref).param("from",from).param("to",to).update();
+    if(moved!=1) throw conflict("ONB_UNIT_ALREADY_BOUND","Unit already bound");
+    db.sql("update ouf_onboarding.managed_file_asset set source_id=:to where asset_id=:a and source_id=:from")
+        .param("a",asset).param("from",from).param("to",to).update();
+  }
+
   private DomainFailure boundAssetConflict(PrincipalContext principal,String bound){
     return new DomainFailure(HttpStatus.CONFLICT,"ONB_REVISION_ASSET_SOURCE_CONFLICT","Managed file is bound to another source",
         reviews.assetConflictProperties(principal,bound));

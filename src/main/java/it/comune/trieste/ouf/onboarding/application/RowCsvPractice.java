@@ -567,7 +567,46 @@ public class RowCsvPractice {
         .query((r,i)->{
           if (!digest.equals(r.getString(2))) throw SourceApiConversation.conflict("IDEMPOTENCY_KEY_REUSE");
           return r.getObject(1,UUID.class);
-        }).optional().map(id->head(p.tenantId(),id,false)).orElse(null);
+        }).optional().map(id->{
+          // The command of an analysis that has lost its draft must not take it back.
+          if (resumed(id)) throw files.fileInUse(db.sql("select asset_id from ouf_onboarding.csv_practice where practice_id=:p")
+              .param("p",id).query(UUID.class).single(),"table:0",p);
+          return head(p.tenantId(),id,false);
+        }).orElse(null);
+  }
+
+  private boolean resumed(UUID practice) {
+    return db.sql("select exists(select from ouf_onboarding.csv_practice where predecessor=:p)").param("p",practice)
+        .query(Boolean.class).single();
+  }
+
+  private record Unshown(UUID practice,String source) {}
+
+  /**
+   * A draft on this file that no card has ever shown. Its analysis may have lost the mandate, and nobody can go on with
+   * it: the next analysis of the same person takes its place.
+   */
+  private Optional<Unshown> unshown(UUID asset,PrincipalContext p) {
+    return db.sql("""
+        select p.practice_id,p.source_id from ouf_onboarding.csv_practice p
+        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id and v.state='DRAFT'
+        where p.asset_id=:a and (p.tenant_id,p.issuer,p.subject_id)=(:t,:i,:s)
+          and not exists(select from ouf_onboarding.csv_practice n where n.predecessor=p.practice_id)
+          and not exists(select from ouf_onboarding.csv_review r where r.practice_id=p.practice_id)
+        """).param("a",asset).param("t",p.tenantId()).param("i",p.issuer()).param("s",p.subjectId())
+        .query((r,i)->new Unshown(r.getObject(1,UUID.class),r.getString(2))).optional();
+  }
+
+  /** Under the lock of the draft and of its file: from here on the earlier analysis cannot write any more. */
+  private void takeOver(Unshown draft,UUID asset,String source,PrincipalContext p) {
+    // Another analysis was faster, or a card has been prepared meanwhile.
+    if (unshown(asset,p).filter(draft::equals).isEmpty()) throw files.fileInUse(asset,"table:0",p);
+    db.sql("""
+        update ouf_onboarding.onboarding_version set state='REVOKED',frozen_at=clock_timestamp(),updated_at=clock_timestamp(),
+          configuration_hash='sha256:'||encode(sha256(convert_to(configuration::text,'UTF8')),'hex')
+        where onboarding_version_id=:p
+        """).param("p",draft.practice()).update();
+    if (!source.equals(draft.source())) files.moveUnit(asset,"table:0",draft.source(),source);
   }
 
   // The profile may have just counted these rows. The stored file is read and its digest verified in any case.
@@ -619,10 +658,15 @@ public class RowCsvPractice {
     var destination=args.path("destination");
     var owner=new CsvVersions.Owner(tenant,p.issuer(),subject);
     if (replaces) versions.base(owner,destination);
-    String staging=(String)file.get("staging_ref"),sourceId=replaces?destination.get("sourceId").asText():"csv-"+UUID.randomUUID();
+    var idle=unshown(asset,p).orElse(null);
+    // A new list keeps the source of the draft, unless that was the update of a published one.
+    boolean kept=!replaces && idle!=null && db.sql("select base_practice is null from ouf_onboarding.csv_practice where practice_id=:p")
+        .param("p",idle.practice()).query(Boolean.class).single();
+    String staging=(String)file.get("staging_ref"),sourceId=replaces?destination.get("sourceId").asText()
+        :kept?idle.source():"csv-"+UUID.randomUUID();
     var metadata=ManagedReviewSnapshot.object(profile.get("metadata"));
     // Before the file: the one of a finished practice may be gone, and the answer must stay the same.
-    files.scopedAsset(file,"table:0",sourceId,p);
+    if (idle==null) files.scopedAsset(file,"table:0",sourceId,p);
     var bytes=storage.getObject().get(staging);
     var headers=JSON.createArrayNode();
     for (var field:ManagedReviewSnapshot.list(profile.get("inferred_schema")))
@@ -643,19 +687,23 @@ public class RowCsvPractice {
       db.sql("select pg_advisory_xact_lock(hashtextextended(:k,107))").param("k",key.toString()).query((r,i)->true).single();
       var past=replay(p,key,digest);
       if (past!=null) return past;
+      // The draft before its file, as in every other step of a practice.
+      if (idle!=null) db.sql("select onboarding_version_id from ouf_onboarding.onboarding_version where onboarding_version_id=:p for update")
+          .param("p",idle.practice()).query(UUID.class).single();
       db.sql("select asset_id from ouf_onboarding.managed_file_asset where asset_id=:a for update")
           .param("a",asset).query(UUID.class).single();
       UploadedFileExpiry.requireAvailable(db,asset);
       authorize(p,CREATE,null,"COMMAND");
       files.resolve(asset,null,null,ref,tenant,subject);
-      files.scopedAsset(files.asset(asset),"table:0",sourceId,p);
+      if (idle==null) files.scopedAsset(files.asset(asset),"table:0",sourceId,p);
       var actor=new OnboardingService.Actor(subject,"HUMAN_USER",Set.of(CREATE));
       if (replaces) {
         // Two files for the same version may be prepared together: the first one that UDP promotes wins.
         db.sql("select source_id from ouf_onboarding.source where source_id=:s for update").param("s",sourceId).query(String.class).single();
         versions.base(owner,destination);
-      } else onboarding.createSource(sourceId,sourceId,"INTERNAL_MANAGED","MANAGED",subject,
+      } else if (!kept) onboarding.createSource(sourceId,sourceId,"INTERNAL_MANAGED","MANAGED",subject,
           ManagedFileService.managedMetadata(asset,ref.profileId(),file.get("content_hash"),tenant),actor,correlation);
+      if (idle!=null) takeOver(idle,asset,sourceId,p);
       files.bindUnit(asset,"table:0",sourceId);
       var config=Map.<String,Object>of("extractionProfile",Map.of("selection",Map.of("assetId",asset.toString(),
           "fileProfileId",ref.profileId().toString(),"unitProfileRef",ref.asMap()),
@@ -664,13 +712,14 @@ public class RowCsvPractice {
       db.sql("""
           insert into ouf_onboarding.csv_practice(practice_id,tenant_id,issuer,subject_id,source_id,asset_id,
               profile_id,staging_ref,source_document,policy_hash,command_key,request_hash,column_access_enabled,codelist_selection,meaning_enabled,
-              opening,base_practice,list_version)
+              opening,base_practice,predecessor,list_version)
           values(:p,:t,:i,:s,:source,:a,:profile,:staging,:doc,:policy,:key,:hash,:eligible,:selection,:meaning,
-              :opening,:base,(select coalesce(max(list_version),0)+1 from ouf_onboarding.csv_practice where source_id=:source))
+              :opening,:base,:predecessor,(select coalesce(max(list_version),0)+1 from ouf_onboarding.csv_practice where source_id=:source))
           """).param("p",practice).param("t",tenant).param("i",p.issuer()).param("s",subject).param("source",sourceId)
           .param("a",asset).param("profile",ref.profileId()).param("staging",staging).param("doc",canonical(source))
           .param("policy",policyHash).param("key",key).param("hash",digest).param("eligible",columnAccess)
           .param("meaning",meaningEnabled).param("opening",versions==null?null:canonical(args),java.sql.Types.VARCHAR)
+          .param("predecessor",idle==null?null:idle.practice(),java.sql.Types.OTHER)
           .param("base",replaces?uuid(destination.get("basePracticeRef")):null,java.sql.Types.OTHER)
           .param("selection",selection==null?null:canonical(selection),java.sql.Types.VARCHAR).update();
       if (typed) db.sql("""
@@ -2500,6 +2549,13 @@ public class RowCsvPractice {
     }
     if (h.withdrawn()) {
       // The mandate is not asked here: nothing of the analysis is told.
+      if (resumed(h.id())) {
+        String message="Un’analisi più recente dello stesso file ha preso il posto di questa. Continua da quella.";
+        out.put("state","HELD");
+        out.put("message",message);
+        out.put("next",SourceApiNext.blocked("CSV_PRACTICE_RESUMED","AGENT",List.of(),message));
+        return CsvPracticeState.REVOKED;
+      }
       if (h.receipt()!=null && h.phase()!=Phase.STALE) out.put("receiptRef",h.receipt());
       if (h.phase()==Phase.REJECTED) {
         out.put("next",recorded());
