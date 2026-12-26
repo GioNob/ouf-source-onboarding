@@ -131,6 +131,8 @@ final class RowCsvExecution {
       case "DUPLICATE" -> "I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida. "
           +"Da qui non sarà pubblicato nulla. Se i dati pubblicati vanno bene, segui la pratica precedente. Se volevi correggere "
           +"il modello, la pubblicazione precedente va prima ritirata: chiedilo a un amministratore, poi ricarica il file.";
+      case "DUPLICATE_LINKED" -> "I dati di questo file sono già pubblicati da una tua pratica precedente. "
+          +"Per cambiare che cosa è pubblico, apri quella pubblicazione. Non serve ricaricare il file.";
       default -> "Caricamento fermato: il contenuto non corrisponde a quello approvato o è stato respinto. "
           +"Ricarica il file per aprire una nuova pratica.";
     };
@@ -212,7 +214,7 @@ final class RowCsvExecution {
               or ouf_onboarding.row_withdrawal_head(p.tenant_id,p.source_id)<>0)
             or exists(select from ouf_onboarding.row_mapping_bundle b join ouf_onboarding.row_mapping_withdrawal_outbox w
               on w.scope=b.bundle_ref where b.publication_id=x.publication_id)
-            or exists(select from ouf_authorization.row_iam_revocation where tenant_id=p.tenant_id and source_id=p.source_id)
+            or exists(select from ouf_authorization.row_iam_revocation where tenant_id=p.tenant_id and source_id=p.source_id and closes)
             or exists(select from ouf_onboarding.row_control_event where tenant_id=p.tenant_id and source_id=p.source_id and not allowed)
             then 'REVOKED'
           when exists(select from ouf_onboarding.row_lot_outcome o join ouf_onboarding.row_lot_conflict k using(lot_key)
@@ -255,6 +257,8 @@ final class RowCsvExecution {
   @org.springframework.beans.factory.annotation.Autowired @org.springframework.context.annotation.Lazy
   private RowCsvPractice practice;
   @Value("${ouf.onboarding.row-model.workload-tenant:}") private String tenant;
+  @Value("${ouf.onboarding.published-data.enabled:false}") private boolean publishedData;
+  @Value("${ouf.onboarding.row-model.visibility-enabled:false}") private boolean visibilityEnabled;
 
   RowCsvExecution(JdbcClient db,TransactionTemplate tx,Optional<RowControlGateway> channel,
                   org.springframework.beans.factory.ObjectProvider<RowPublication> publication,
@@ -379,13 +383,17 @@ final class RowCsvExecution {
   }
 
   // The last decision received by UDP is no longer valid.
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.permits-not-before:1970-01-01T00:00:00Z}")
+  private String permitsNotBefore="1970-01-01T00:00:00Z";
+
   private boolean hidden(JsonNode scope,String source) {
     return db.sql("""
-        select not coalesce((select e.fresh_until>clock_timestamp() from ouf_onboarding.row_control_event e
+        select not coalesce((select e.effective_at>=:cutoff and e.fresh_until>clock_timestamp() from ouf_onboarding.row_control_event e
           join ouf_onboarding.row_control_delivery d on d.event_id=e.event_id and d.recipient='UDP' and d.state='ACK'
           where e.tenant_id=:t and e.source_id=:s and e.stream=jsonb_build_array('MAPPING_READ',cast(:r as text),cast(:u as text))::text
           order by e.sequence desc limit 1),false)
-        """).param("t",tenant).param("s",source).param("r",text(scope,"bundleRef")).param("u",udp).query(Boolean.class).single();
+        """).param("cutoff",java.sql.Timestamp.from(java.time.Instant.parse(permitsNotBefore)))
+        .param("t",tenant).param("s",source).param("r",text(scope,"bundleRef")).param("u",udp).query(Boolean.class).single();
   }
 
   private record Work(UUID id,UUID publication,UUID fence,String source,String phase,int attempt,Map<String,Object> row) {}
@@ -587,11 +595,16 @@ final class RowCsvExecution {
    * does not count. The practices of other people are never considered, nor mentioned.
    */
   boolean alreadyPublished(UUID practice) {
-    return earlier(practice).stream().anyMatch(other->inPhase(other,"VISIBLE"));
+    return previousPublication(practice).isPresent();
   }
 
-  static Map<String,Object> duplicate() {
-    return SourceApiNext.blocked("CSV_DUPLICATE","OPERATOR",List.of(),stopped("DUPLICATE",false));
+  Optional<UUID> previousPublication(UUID practice) {
+    return earlier(practice).stream().filter(other->inPhase(other,"VISIBLE")).findFirst();
+  }
+
+  /** The page of the previous publication exists only when both functions are on. */
+  Map<String,Object> duplicate() {
+    return SourceApiNext.blocked("CSV_DUPLICATE","OPERATOR",List.of(),stopped(linked()?"DUPLICATE_LINKED":"DUPLICATE",false));
   }
 
   // As seen by a later one that has not published anything yet. This is the check that counts when two run together.
@@ -618,8 +631,10 @@ final class RowCsvExecution {
     if("DUPLICATE".equals(reason) && !alreadyPublished(practice))
       return "Da questa pratica non è stato pubblicato nulla, perché i dati erano già pubblicati da una tua pratica precedente. "
           +"Quella pubblicazione è stata ritirata: ora puoi ricaricare il file per aprire una nuova pratica.";
-    return stopped(reason,published);
+    return stopped("DUPLICATE".equals(reason) && linked()?"DUPLICATE_LINKED":reason,published);
   }
+
+  private boolean linked() { return publishedData && visibilityEnabled; }
 
   // Time alone never closes a run that can still be completed.
   private void maintain() {
@@ -761,7 +776,7 @@ final class RowCsvExecution {
             and not exists(select from ouf_onboarding.row_lot_outcome o join ouf_onboarding.row_lot_conflict k using(lot_key)
               where o.receipt_id=x.receipt_id)
             and ouf_onboarding.row_withdrawal_head(:t,s.source_id)=0
-            and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=s.source_id)
+            and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=s.source_id and closes)
             and not exists(select from ouf_onboarding.row_control_event where source_id=s.source_id and not allowed))
         """).param("t",tenant).param("p",w.id).param("f",w.fence).param("phase",w.phase).query(Boolean.class).single();
   }
@@ -1288,7 +1303,7 @@ final class RowCsvExecution {
   private void requireActive(String source) {
     if(db.sql("""
         select not exists(select from ouf_onboarding.source where source_id=:s and status<>'DISABLED')
-          or exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s)
+          or exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s and closes)
           or exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=:s and not allowed)
           or ouf_onboarding.row_withdrawal_head(:t,:s) is distinct from 0
         """).param("s",source).param("t",tenant).query(Boolean.class).single()) throw new SecurityException();

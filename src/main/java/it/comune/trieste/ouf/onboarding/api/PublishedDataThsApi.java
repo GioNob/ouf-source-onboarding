@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.*;
 public class PublishedDataThsApi {
   private static final int PAGE_SIZE=50, MAX_CURSOR=4096, MAX_BYTES=4*1024*1024;
   @Value("${ouf.onboarding.row-model.links-choice:false}") private boolean linksChoice;
+  @Value("${ouf.onboarding.row-model.visibility-enabled:false}") private boolean visibility;
   private static final String V2="ouf.published-data.v2";
   private static final String ROW_TOO_LARGE="PUBLISHED_DATA_ROW_TOO_LARGE";
   private final RowCsvPractice csv;
@@ -45,7 +46,11 @@ public class PublishedDataThsApi {
 
   @GetMapping("/") ResponseEntity<byte[]> page(HttpServletRequest request) throws IOException {
     SourceApiThs.principal(request);
-    return ResolutionThsApi.asset("published-data.html",MediaType.TEXT_HTML);
+    var asset=ResolutionThsApi.asset("published-data.html",MediaType.TEXT_HTML);
+    if(!visibility) return asset;
+    var html=new String(asset.getBody(),java.nio.charset.StandardCharsets.UTF_8);
+    return ResponseEntity.ok().headers(asset.getHeaders()).body(html.replace("data-enabled=\"false\"","data-enabled=\"true\"")
+        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
   }
   @GetMapping("/review.js") ResponseEntity<byte[]> script(HttpServletRequest request) throws IOException {
     SourceApiThs.principal(request);

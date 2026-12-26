@@ -140,6 +140,10 @@ final class RowCsvLinks {
 
   /** The public columns that are not read with their row, for the same reasons as the card. */
   static List<RowCsvPractice.Outside> outside(JsonNode model,boolean confirmed) {
+    return outside(model,confirmed,null);
+  }
+
+  static List<RowCsvPractice.Outside> outside(JsonNode model,boolean confirmed,Set<String> current) {
     var links=new RowCsvLinks(model);
     var choices=choices(model);
     var header=new ArrayList<String>();
@@ -151,7 +155,7 @@ final class RowCsvLinks {
       // A column belongs to one object only.
       var choice=choices.stream().filter(c->c.fields().containsAll(fields)).findFirst().orElse(null);
       boolean reserved=choice!=null && (!choice.missing().isEmpty() || choice.local());
-      if (choice!=null && !reserved && confirmed) continue;
+      if (choice!=null && !reserved && (current==null?confirmed:current.containsAll(entry.getValue().relations))) continue;
       outside.add(new RowCsvPractice.Outside(entry.getKey(),fields,
           choice==null?RowCsvPractice.Reason.UNLINKED:reserved?RowCsvPractice.Reason.RESERVED:RowCsvPractice.Reason.APPROVED,
           reserved?header.stream().filter(choice.missing()::contains).toList():List.of(),reserved && choice.local()));
@@ -162,6 +166,10 @@ final class RowCsvLinks {
   /** The linked objects whose public columns are read with their row, and the rights that UDP asks to show them:
    * a point needs one more, on the object itself or on any column that leads to it. */
   static Map<String,Set<String>> readWithRow(JsonNode model,boolean confirmed) {
+    return readWithRow(model,confirmed,null);
+  }
+
+  static Map<String,Set<String>> readWithRow(JsonNode model,boolean confirmed,Set<String> current) {
     var links=new RowCsvLinks(model);
     var nodes=new HashMap<String,Set<String>>();
     links.paths.forEach((id,path)->{
@@ -171,7 +179,7 @@ final class RowCsvLinks {
           links.included.get(field).at("/constructor/constructorId").asText()))) rights.add("urban.geometry.read");
       nodes.put(id,Set.copyOf(rights));
     });
-    outside(model,confirmed).forEach(out->nodes.remove(out.node()));
+    outside(model,confirmed,current).forEach(out->nodes.remove(out.node()));
     return Map.copyOf(nodes);
   }
 

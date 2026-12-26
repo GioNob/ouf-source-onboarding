@@ -37,12 +37,18 @@ final class RowDelivery {
               and n.sequence>e.sequence))
         and e.fresh_until>clock_timestamp()+case when e.renewal then interval '%d seconds' else interval '0' end
         and not exists(select from ouf_onboarding.csv_practice p where (p.tenant_id,p.source_id)=(e.tenant_id,e.source_id) and (
-          exists(select from ouf_authorization.row_iam_revocation r where (r.tenant_id,r.source_id)=(e.tenant_id,e.source_id))
+          exists(select from ouf_authorization.row_iam_revocation r where (r.tenant_id,r.source_id)=(e.tenant_id,e.source_id) and r.closes)
           or exists(select from ouf_onboarding.row_control_event n
             where (n.tenant_id,n.source_id)=(e.tenant_id,e.source_id) and not n.allowed)))
       """.formatted(MARGIN_SECONDS);
 
   private final boolean lot;
+  private volatile boolean visibility;
+  private volatile java.time.Instant cutoff=java.time.Instant.EPOCH;
+  void visibility(boolean enabled,java.time.Instant epoch) {
+    visibility=enabled || !epoch.equals(java.time.Instant.EPOCH);
+    cutoff=epoch;
+  }
   private final String reader;
   RowDelivery(JdbcClient db) { this(db,null); }
   RowDelivery(JdbcClient db,String reader) { this.db=db; this.reader=reader; this.lot=reader!=null; }
@@ -172,6 +178,10 @@ final class RowDelivery {
                       where b.bundle_ref=e.bundle_ref and x.proof_generation>0 and x.incident is null)))))
           order by (e.operation='WITHDRAW') desc,e.allowed,e.closing desc,
         """;
+    if(!lot && visibility) filter="""
+        and (e.operation<>'WITHDRAW' or not exists(select from ouf_onboarding.csv_practice v
+          where v.source_id=e.source_id and v.tenant_id=e.tenant_id))
+        """+filter;
     String source=lot?"ouf_onboarding.row_lot_command":"ouf_onboarding.row_control_event";
     var statement=sql("""
         with head as (
@@ -325,6 +335,8 @@ final class RowDelivery {
   }
 
   private boolean current(Claim c) {
+    if(!lot && c.csv && c.body.path("allowed").asBoolean() && !cutoff.equals(java.time.Instant.EPOCH)
+        && java.time.Instant.parse(c.body.required("effectiveAt").asText()).isBefore(cutoff)) return false;
     String condition=lot?"""
         and exists (select from ouf_onboarding.row_lot_command j
           where j.event_id=:id and j.fresh_until>clock_timestamp()

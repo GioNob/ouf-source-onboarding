@@ -112,6 +112,7 @@ public class RowCsvPractice {
   @Value(ReviewCardLifetime.PROPERTY) private Duration ttl;
   @Value("${ouf.authorization.ths.public-origin:}") private String origin;
   @Value("${ouf.onboarding.published-data.enabled:false}") private boolean publishedData;
+  @Value("${ouf.onboarding.row-model.visibility-enabled:false}") private boolean visibilityEnabled;
 
   RowCsvPractice(JdbcClient db,TransactionTemplate tx,ManagedFileService files,OnboardingService onboarding,
                  RowSemantic semantic,RowModelArchive archive,AuthorizationPolicyRegistry grants,SourceApiRecovery recovery,
@@ -834,14 +835,27 @@ public class RowCsvPractice {
         if (controlled) out.set("codelists",CodelistReview.summaries(db,current.id(),current.model()));
       }
       out.set("verifiedCatalog",current.pin().get("catalog"));
-      if (publishedData && visible(current)!=null)
+      if (publishedData && visible(current)!=null) {
         out.put("publishedDataUrl",publishedDataUrl(current));
+        visibility(current).forEach((key,value)->out.set(key,JSON.valueToTree(value)));
+      }
       return out;
     });
   }
 
   private String publishedDataUrl(Head h) {
     return ThsPublicOrigin.base(origin)+"/trusted-human/published-data/?practice="+h.id();
+  }
+
+  private Map<String,Object> visibility(Head h) {
+    var out=new LinkedHashMap<String,Object>();
+    if(!visibilityEnabled || !h.eligible()) return out;
+    out.put("visibilityUrl",publishedDataUrl(h));
+    new VisibilityStore(db).read(h.tenant(),h.sourceId(),false).ifPresent(m->{
+      if(m.current()!=null) out.put("publicColumns",m.current().at("/open/columns").size());
+      if(m.log.has("notice")) out.put("closedByOther",m.log.at("/notice/at").asText());
+    });
+    return out;
   }
 
   private Map<String,Object> visible(Head h) {
@@ -923,9 +937,18 @@ public class RowCsvPractice {
     var name=Objects.toString(files.asset(h.asset()).get("display_name"),"File CSV");
     ManagedFileService.validateFileName(name);
     boolean links=linksChoice && RowV2.columnPolicy(h.model()), confirmed=links && approvedLinks(h);
+    var model=h.model();
+    Set<String> publicLinks=null;
+    if(h.eligible()) {
+      var m=new VisibilityStore(db).read(h.tenant(),h.sourceId(),false).orElse(null);
+      if(m!=null && m.current()!=null) {
+        model=VisibilityPlan.projected(model,VisibilityWire.iris(m.current().at("/open/columns")));
+        publicLinks=VisibilityWire.iris(m.current().at("/open/links"));
+      }
+    }
     return new Published(h.sourceId(),(String)status.get("canonicalType"),(String)status.get("publicationRef"),
-        name,Map.copyOf(fields),h.terms(),linkedColumns(h.model()),byNode,routes(h.model()),
-        links?RowCsvLinks.outside(h.model(),confirmed):List.of(),links?RowCsvLinks.readWithRow(h.model(),confirmed):Map.of());
+        name,Map.copyOf(fields),h.terms(),linkedColumns(model),byNode,routes(model),
+        links?RowCsvLinks.outside(model,confirmed,publicLinks):List.of(),links?RowCsvLinks.readWithRow(model,confirmed,publicLinks):Map.of());
   }
 
   // The properties that lead from the row to each linked object, in order.
@@ -2101,7 +2124,11 @@ public class RowCsvPractice {
     if (duplicate(h)) {
       // No card and no link to one. The earlier practice can still be withdrawn: nothing is recorded here.
       if (h.phase().awaitsPerson()) out.put("state","HELD");
-      var next=RowCsvExecution.duplicate();
+      var next=execution.duplicate();
+      if(publishedData && visibilityEnabled) execution.previousPublication(h.id()).ifPresent(id->{
+        var previous=head(h.tenant(),id,false);
+        out.putAll(visibility(previous));
+      });
       out.put("message",next.get("userMessage"));
       out.put("next",next);
       return CsvPracticeState.REPLACED;
@@ -2180,7 +2207,14 @@ public class RowCsvPractice {
     }
     if (h.phase()!=Phase.APPROVED) return CsvPracticeState.of(h.phase());
     var state=execution.progress(h.id(),out);
-    if (publishedData && state==CsvPracticeState.PUBLISHED) out.put("publishedDataUrl",publishedDataUrl(h));
+    if(publishedData && visibilityEnabled && state==CsvPracticeState.REPLACED && "DUPLICATE".equals(
+        db.sql("select coalesce(incident,'') from ouf_onboarding.csv_execution where practice_id=:p")
+            .param("p",h.id()).query(String.class).optional().orElse("")))
+      execution.previousPublication(h.id()).ifPresent(id->out.putAll(visibility(head(h.tenant(),id,false))));
+    if (publishedData && state==CsvPracticeState.PUBLISHED) {
+      out.put("publishedDataUrl",publishedDataUrl(h));
+      out.putAll(visibility(h));
+    }
     return state;
   }
 

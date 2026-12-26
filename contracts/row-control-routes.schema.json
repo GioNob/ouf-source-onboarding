@@ -48,6 +48,7 @@
               "CHECK",
               "PUBLISH",
               "WITHDRAW",
+              "VISIBILITY",
               "INSTALL",
               "INSTALLED",
               "HEAD",
@@ -136,6 +137,7 @@
                   "PUBLISH",
                   "MAPPING_READ",
                   "WITHDRAW",
+                  "VISIBILITY",
                   "INSTALL",
                   "DECISION"
                 ]
@@ -462,6 +464,19 @@
                 "url": {
                   "pattern": "/api/internal/v1/udp/lot-head/AUTHORIZATION$"
                 }
+              }
+            },
+            {
+              "properties": {
+                "operation": {
+                  "const": "VISIBILITY"
+                },
+                "sourceId": {"const": "$CSV"},
+                "recipient": {"const": "UDP"},
+                "producer": {"const": "ONBOARDING"},
+                "scope": {"const": "ouf.udp.onboarding.visibility.write"},
+                "url": {"pattern": "/api/internal/v1/udp/row-model/onboarding/visibility$"},
+                "lookupUrl": {"pattern": "/api/internal/v1/udp/row-model/onboarding/visibility/lookup$"}
               }
             },
             {
