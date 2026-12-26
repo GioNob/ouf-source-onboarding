@@ -101,8 +101,11 @@ final class RowCsvSheet implements RowCsvReadings.Held {
     // First what waits, then what is out for good: this is the order of the page.
     for (boolean held:List.of(true,false)) for (var code:Code.values()) if (code.held==held && present.contains(code.id)) {
       position.put(code.id,reasons.size());
-      reasons.add(new Reason(code,numbered && code==Code.KEY_REPEATED
-          ?"Stesso elemento collegato di altre righe, ma con valori diversi":code.text));
+      reasons.add(new Reason(code,!numbered?code.text:switch (code) {
+        case KEY_REPEATED -> "Stesso elemento collegato di altre righe, ma con valori diversi";
+        case NODE_KEY_MISSING -> "Il codice di un elemento collegato manca o non si può leggere";
+        default -> code.text;
+      }));
     }
     for (var group:plan.path("groups")) {
       String id=group.required("id").textValue();
