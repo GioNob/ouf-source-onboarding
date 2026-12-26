@@ -129,7 +129,7 @@ class RowCsvOneReadingTest extends RowCsvPracticeFixture {
           join ouf_onboarding.csv_reader_proofs r using(practice_id) where practice_id=:p
           """).param("p",opened.get("onboardingVersionId")).query().singleRow();
       var alone=RowCsv.prove((String)opened.get("sourceId"),open.get("unitProfileRef"),"projection-1",";",bytes,
-          RowCsvReaderProofs.V3,new RowCsvReaderProofs.PartialRule(990,100));
+          RowCsvReaderProofs.V3,new RowCsvReaderProofs.PartialRule(950,20));
       assertThat(saved).containsEntry("source_document",canonical(alone.source()))
           .containsEntry("full_document",canonical(alone.full())).containsEntry("transport",canonical(alone.transport()));
       assertThat(alone.source()).isEqualTo(RowCsv.source((String)opened.get("sourceId"),open.get("unitProfileRef"),"projection-1",";",bytes));

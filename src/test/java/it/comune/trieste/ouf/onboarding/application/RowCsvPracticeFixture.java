@@ -155,7 +155,7 @@ abstract class RowCsvPracticeFixture {
       basis.put("tenant",tenant).put("analysisId",scope.analysisId().toString()).set("source",source);
       if (typed) {
         var proofs=RowCsv.prove(id,open.get("unitProfileRef"),"projection-1",";",bytes,RowCsvReaderProofs.V3,
-            new RowCsvReaderProofs.PartialRule(990,100));
+            new RowCsvReaderProofs.PartialRule(950,20));
         ((ObjectNode)basis.at("/evidence/0")).set("detail",source.at("/observed/fileHash"));
         basis.withArray("evidence").addObject().put("id",RowCsvReaderBinding.MARKER).put("kind","DECLARED")
             .put("ref",RowCsvReaderProofs.V3).put("detail",hash(proofs.transport()));
