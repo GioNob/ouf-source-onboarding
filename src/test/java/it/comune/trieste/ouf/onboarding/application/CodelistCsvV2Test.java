@@ -406,7 +406,7 @@ class CodelistCsvV2Test {
       for (String key:List.of("publicationSetId","revisionId")) term.set(key,rule.get(key));
       return expected;
     });
-    var columns=RowCsv.snapshot(basis,raw);
+    var columns=RowCsvFiles.columns(basis,raw);
     var mixed=basis.deepCopy();
     ((ObjectNode)mixed.at("/plan/leaves/2")).putObject("codelist").put("contract",CodelistPractice.PROPOSAL);
     assertThrows(IllegalArgumentException.class,()->CodelistPractice.verifyCsv(mixed,pin,columns,semantic,()->{},null));

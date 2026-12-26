@@ -523,10 +523,14 @@ if (process.env.CSV_PERSISTED_RESPONSES) test('PostgreSQL responses update the r
   const writes=[response(200,data.saved),response(200,data.confirmed),response(202,data.verifying)];
   const ui=await page((path,o)=>{
     if (o.method) return writes.shift();
+    if (path.endsWith('/rows')) return response(200,path.includes(next)?data.updatedRows:data.initialRows);
     if (path==='api/'+next) return card(data.updated);
     if (!writes.length) return response(412,data.replacement);
     return card(writes.length===1?data.same:data.initial);
   },new Map(),1000,first);
+  // The numbers of the card and the rows read from the file are the same reading.
+  assert.deepEqual(Object.fromEntries(Object.keys(data.initial.rowCounts).map(key=>[key,data.initialRows[key]])),data.initial.rowCounts);
+  assert.ok(ui.nodes.some(node=>/^2 righe: 2 entrano, 0 in quarantena/.test(node.textContent)));
   choose(ui,'meaning-0-0');
   await ui.tick();
   assert.match(ui.fields.status.textContent,/salvate/);

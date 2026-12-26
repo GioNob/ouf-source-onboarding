@@ -691,13 +691,15 @@
     else view.update();
     if (focus?.id) {
       if (focusedRow>=0 && view.rows[focusedRow]) view.build(view.rows[focusedRow]);
-      const target=$(focus.id) || $('column-'+focusedRow);
+      const target=$(focus.id) || $(focus.id.startsWith('row-')?'rows-title':'column-'+focusedRow);
       target?.focus({preventScroll:true});
       if (target && offset!=null) window.scrollBy(0,target.getBoundingClientRect().top-offset);
       else window.scrollTo(0,position);
     } else window.scrollTo(0,position);
     finishMeaning(current,job,!canApprove(current)?'Scheda aggiornata. Controlla lo stato della pratica.':
       job.rejected?'Controlla le colonne indicate e correggi la scelta.':
+      job.rowsRefused?job.rowsRefused:
+      job.rows && !job.receipt?'Scheda aggiornata. Controlla quali righe entrano prima di approvare.':
       job.linksChanged?linksChanged:
       job.tooLarge?tooLarge:
       conflict?'Alcune colonne sono cambiate. Controlla le scelte indicate.':
@@ -731,6 +733,8 @@
       job.attempts++;
       persistMeaning(job);
       const command=job.body && JSON.parse(job.body);
+      // The choices on the rows are always the complete ones, and always verified.
+      const whole=job.rows || command?.complete;
       const signal=AbortSignal.timeout(60000);
       let auth=item;
       if (!item || job.read || job.attempts>1) {
@@ -778,13 +782,13 @@
         auth=data;
       }
       if (!auth.csrfHeader || !auth.csrfToken) throw new Error();
-      meaningStatus(item,command.complete?'Sto controllando le tue scelte':'Sto salvando le tue scelte.');
-      const reply=await meaningRequest(item,job,'api/'+job.id+'/meanings',{method:'POST',signal,
+      meaningStatus(item,job.rows?'Sto ricontando le righe.':whole?'Sto controllando le tue scelte':'Sto salvando le tue scelte.');
+      const reply=await meaningRequest(item,job,'api/'+job.id+(job.rows?'/rows':'/meanings'),{method:'POST',signal,
         headers:{'Content-Type':'application/json',[auth.csrfHeader]:auth.csrfToken},body:job.body});
       if (!reply) return;
       const {response,data:result}=reply;
       lastResponse=response;
-      if (response.status===202 && result.state==='VERIFYING' && command.complete) return waitMeaning(item,job,response,null,true);
+      if (response.status===202 && result.state==='VERIFYING' && whole) return waitMeaning(item,job,response,null,true);
       const code=result.code || result.detail;
       if ([409,412].includes(response.status) && (staleError({code}) || ['CSV_REVIEW_STALE','CSV_STALE_VERSION'].includes(code))) {
         job.stale=command.expectedVersion;
@@ -792,6 +796,12 @@
         job.read=uuid.test(result.replacementChallengeId)?result.replacementChallengeId:job.id;
         meaningStatus(item,'La scheda è cambiata. Sto ricontrollando le tue scelte.');
         return waitMeaning(item,job,response,null,response.status===412 && result.state==='VERIFYING');
+      }
+      if (job.rows && meaningInvalid(response)) {
+        job.rowsRefused=rowRefusals[code] || 'Le scelte sulle righe non sono state accettate. Controllale e riprova.';
+        if (item) return finishMeaning(item,job,job.rowsRefused);
+        if (!auth.card) throw new Error();
+        return replaceMeaning(null,job,auth);
       }
       if (meaningInvalid(response)) {
         const groups=Array.isArray(result.conflicts)?[...result.conflicts]:[result.ordinals || result.positions || []];
@@ -816,13 +826,14 @@
         return;
       }
       if (response.status!==200 || !Number.isInteger(result.version) || result.version<command.expectedVersion) throw new Error();
-      const sent=new Map(command.columns.map(({ordinal,...choice})=>[ordinal,choice]));
-      const verified=result.state==='IN_REVIEW' && command.complete && uuid.test(result.challengeId) &&
+      const sent=new Map((command.columns || []).map(({ordinal,...choice})=>[ordinal,choice]));
+      const verified=result.state==='IN_REVIEW' && whole && uuid.test(result.challengeId) &&
         Number.isInteger(result.revision) && typeof result.configurationHash==='string';
-      const saved=result.state==='SAVED' && !command.complete && result.confirmed===sent.size &&
+      const saved=result.state==='SAVED' && !whole && result.confirmed===sent.size &&
         Array.isArray(result.conflicts) && result.total===auth.card.meaningReview.total;
       if (!verified && !saved) throw new Error();
-      for (const [ordinal,edit] of Object.entries(job.edits)) {
+      if (job.rows) settledRows(auth.card,command);
+      else for (const [ordinal,edit] of Object.entries(job.edits)) {
         const base=sent.get(Number(ordinal)) || null;
         if (sameChoice(edit.choice,base)) delete job.edits[ordinal];
         else edit.base=base;
@@ -977,6 +988,7 @@
     const message=element('p','',summary);
     element('p','Il file originale resta riservato.',article);
     element('p','Il file contiene '+source.observed.rowCount+' righe e '+total+' colonne.',article);
+    const fileRows=card.rowCounts && element('section','',article);
     element('h3','Che cosa rappresenta una riga?',article);
     element('p',meaningText(plan.grain) || meaningText(termFor(card,plan.roots.record)?.labelIt),article);
     flag('SEMANTIC','grain',article);
@@ -1011,7 +1023,9 @@
     });
     let cursor=-1;
     const view=article.meanings={rows,build,message,update,showConflicts,ready:()=>rows.length===total && rows.every(r=>decided(r.choice) && !r.problem && !r.notice)};
-    article.matchesAccess=()=>card.meaningReview.settled===true && card.rowModel.result.status==='PASS' && view.ready() && rows.every(r=>sameChoice(r.choice,r.base));
+    article.matchesAccess=()=>card.meaningReview.settled===true && card.rowModel.result.status==='PASS' && view.ready() && rows.every(r=>sameChoice(r.choice,r.base)) &&
+      !(fileRows && pendingRows(rowBook(card)));
+    if (fileRows) rowsView(rowBook(card),fileRows,{source:'api/'+card.challenge_id+'/rows',counts:card.rowCounts,card});
     // The key keeps its place. Any other column goes where the chosen proposal says.
     const showLinks=linksView(card,article,()=>rows.flatMap(({field,column,choice})=>{
       if (column.use==='KEY') return linkLeaf(plan.leaves.find(l=>l.field===field),choice?.open===true,!!column.options[0]?.openable);
@@ -1424,6 +1438,7 @@
           old.get(id),current.get(id),describe);
       }
     }
+    if (card.rowCounts) rowsView(rowBook(card),element('section','',article),{source:'api/'+card.challenge_id+'/rows',counts:card.rowCounts,card});
     element('p',result.status==='PASS'?'Le regole proposte per leggere il file e distinguere le righe hanno superato i controlli.':'La verifica richiede un intervento.',article);
     if(card.onboardingState==='IN_REVIEW') {
       element('p','Se approvi, OUF preparerà il caricamento con queste regole ed esclusioni. I dati saranno consultabili solo dopo i controlli e l’elaborazione.',article);
@@ -1764,6 +1779,320 @@
       readValues(card,book);
     },delay*1000);
     showValues(book);
+  }
+
+  // The rows of the file: which ones enter, which ones stay out and why. RowCsvRows decides: here the person reads and answers.
+  // What the person has chosen and not yet sent stays in the memory of this page, beside the last answer of the server.
+  const rowBooks=new Map();
+  function rowBook(card) {
+    const key=card.onboarding_version_id || card.challenge_id;
+    if (!rowBooks.has(key)) rowBooks.set(key,{attempts:0,local:null});
+    return rowBooks.get(key);
+  }
+  const keyOf=columns=>JSON.stringify(columns);
+  function savedRows({choices}) {
+    const notRecords=new Set();
+    for (const [first,last] of choices.notRecords) for (let i=first;i<=last;i++) notRecords.add(i);
+    return {notRecords,guaranteed:new Set(choices.guaranteed.map(keyOf))};
+  }
+  const sameSet=(a,b)=>a.size===b.size && [...a].every(value=>b.has(value));
+  const sameRows=(a,b)=>sameSet(a.notRecords,b.notRecords) && sameSet(a.guaranteed,b.guaranteed);
+  const pendingRows=book=>!!book.local && !(book.data && sameRows(book.local,savedRows(book.data)));
+  const rowCount=n=>n===1?'1 riga':number(n)+' righe';
+  // Every row of the file is in one of these numbers.
+  function rowSentence({rows,entered,held,excluded,codes}) {
+    const copies=codes['!IDENTICAL_COPY'] || 0, removed=codes['!NOT_A_RECORD'] || 0;
+    return rowCount(rows)+': '+[number(entered)+(entered===1?' entra':' entrano'),number(held)+' in quarantena',
+      number(copies)+(copies===1?' copia identica':' copie identiche'),
+      number(removed)+(removed===1?' che hai indicato come non dato':' che hai indicato come non dati'),
+      number(excluded)+(excluded===1?' esclusa da regola':' escluse da regola')].join(', ')+'.';
+  }
+  function rowCells({cells,width},parent) {
+    const text=cells.map(cell=>cell.trim() ? visibleText(cell) : '(vuota)').join(' | ');
+    const more=width-cells.length;
+    element('bdi',text+(more>0 ? ' | … e '+(more===1?'un’altra cella':'altre '+more+' celle') : ''),parent).className='csv-row-cells';
+  }
+  // source: where the rows are read. card: only when there is one, and with it the choices.
+  function rowsView(book,section,{source,counts,card}) {
+    section.className='csv-rows';
+    const title=element('h3','Quali righe entrano?',section);
+    title.id='rows-title';
+    title.tabIndex=-1;
+    section.setAttribute('aria-labelledby',title.id);
+    const total=element('p','',section), body=element('div','',section), note=element('p','',section);
+    total.className='csv-rows-total';
+    note.setAttribute('role','status');
+    const view=book.view={source,show};
+    book.data=null;
+    book.message='';
+    clearTimeout(book.timer);
+    const showTotal=counts=>{ if (counts) total.textContent=rowSentence(counts); };
+    showTotal(counts);
+    function show() {
+      note.textContent=book.message || (book.data ? '' : 'Leggo le righe del file…');
+      note.hidden=!note.textContent;
+      if (book.again && !view.retry) {
+        view.retry=element('button','Riprova',section);
+        view.retry.type='button';
+        view.retry.className='secondary';
+        view.retry.onclick=()=>{ view.retry.remove(); view.retry=null; Object.assign(book,{again:false,message:'',attempts:0}); show(); readRows(book,view); };
+      }
+      if (book.data && !view.drawn) {
+        view.drawn=true;
+        showTotal(book.data);
+        drawRows(book,view,body,card);
+      }
+    }
+    show();
+    readRows(book,view);
+  }
+  const rowProblems={401:'Accedi di nuovo per vedere le righe.',404:'Non puoi vedere le righe di questa scheda.',
+    409:'Il file nel deposito non è più quello della pratica: le righe non si possono mostrare.',
+    410:'Il file non è più nel deposito: le righe non si possono mostrare.',
+    412:'La scheda è cambiata. Aggiorna lo stato per rivedere le righe.'};
+  // One reading of the owner. Waits are for these data only: the rest of the page goes on.
+  async function askRows(path) {
+    let response, data;
+    try {
+      response=await ThsSession.fetch(path,{credentials:'same-origin',cache:'no-store',redirect:'error',headers:{Accept:'application/json, text/csv'}});
+      data=response.ok && path.endsWith('/list') ? await response.blob() : await response.json();
+    } catch { /* A lost reply is only a delay. */ }
+    const code=response?.status;
+    if (response?.ok && data) return {data};
+    const checking=code===412 && data?.state==='VERIFYING';
+    const wait=checking || !response || response.ok || meaningTemporary(response) && code!==500;
+    return {wait,checking,after:Number(response?.headers?.get('Retry-After')) || 0,replacement:data?.replacementChallengeId,
+      message:rowProblems[code] || 'Non riesco a leggere le righe del file.',again:code===500};
+  }
+  async function readRows(book,view) {
+    const answer=await askRows(view.source);
+    if (book.view!==view) return; // Another card has taken the place of this one.
+    if (answer.data) {
+      Object.assign(book,{data:answer.data,message:'',again:false,attempts:0});
+      if (book.local && sameRows(book.local,savedRows(book.data))) book.local=null;
+      view.show();
+      return controls();
+    }
+    if (view.moved?.(answer)) return;
+    if (!answer.wait || ++book.attempts>8) {
+      Object.assign(book,{message:answer.wait?'Per ora non riesco a leggere le righe del file.':answer.message,again:answer.wait || answer.again});
+      return view.show();
+    }
+    book.message=answer.checking ? 'Le righe tornano al termine del controllo.' : 'Le righe per ora non si possono leggere. Riprovo da solo.';
+    const delay=Math.max(answer.after,[5,15,60,300][Math.min(3,book.attempts-1)]*(1+Math.random()*.2));
+    book.timer=setTimeout(()=>readRows(book,view),delay*1000);
+    view.show();
+  }
+  function drawRows(book,view,body,card) {
+    const data=book.data, saved=savedRows(data), boxes=new Map(), groups=[];
+    const editable=!!card && data.editable===true && canApprove({card,editing:false});
+    const chosen=()=>book.local || saved;
+    const outside=data.rows-data.entered;
+    let bar;
+    function edit(change) {
+      const now=chosen();
+      const next={notRecords:new Set(now.notRecords),guaranteed:new Set(now.guaranteed)};
+      change(next);
+      book.local=sameRows(next,saved) ? null : next;
+      sync();
+      controls();
+    }
+    function sync() {
+      const {notRecords,guaranteed}=chosen();
+      for (const [row,list] of boxes) for (const box of list) box.checked=notRecords.has(row);
+      for (const {box,ranges,count} of groups) {
+        let n=0;
+        for (const [first,last] of ranges) for (let i=first;i<=last;i++) if (notRecords.has(i)) n++;
+        box.checked=n===count;
+        box.indeterminate=n>0 && n<count;
+      }
+      for (const question of data.questions) if (question.yes) question.yes.checked=guaranteed.has(keyOf(question.key));
+      if (!bar) return;
+      const waiting=pendingRows(book);
+      bar.text.textContent=waiting ? 'Hai cambiato le scelte sulle righe. Applicale per ricontare le righe e ricontrollare i valori: l’approvazione si riattiva dopo.' :
+        'Le scelte sulle righe sono quelle già contate qui sopra.';
+      bar.box.className=waiting ? 'warnings csv-rows-bar' : 'csv-rows-bar';
+      bar.apply.disabled=bar.undo.disabled=!waiting;
+    }
+    function rowItem(item,list,why=true) {
+      const line=element('li','',list), name='Riga '+number(item.line);
+      if (editable && item.removable) {
+        const label=element('label','',line), box=element('input','',label);
+        box.type='checkbox';
+        box.autocomplete='off';
+        box.id='row-'+(boxes.get(item.row)?.length || 0)+'-'+item.row;
+        box.setAttribute('aria-label',name+': non è un dato');
+        element('span','Non è un dato',label);
+        box.onchange=()=>edit(next=>{ if (box.checked) next.notRecords.add(item.row); else next.notRecords.delete(item.row); });
+        boxes.set(item.row,[...boxes.get(item.row) || [],box]);
+      }
+      element('strong',name,line);
+      if (why && item.reason) element('span',' · '+item.reason+'. ',line);
+      else element('span',' ',line);
+      rowCells(item,line);
+    }
+    function rowList(items,parent,why) {
+      const list=element('ul','',parent);
+      for (const item of items) rowItem(item,list,why);
+      return list;
+    }
+    if (outside) element('p',!data.entered ? 'Finché il file e le regole restano così, non entra nessuna riga.' : data.held ? 'Le righe in quarantena restano ferme finché non sono corrette. Le altre entrano lo stesso.' :
+      'Le righe che non entrano sono elencate qui sotto con il motivo.',body);
+    for (const {key,column,rows} of data.spread) element('p','Le righe si distinguono con '+key.map(name=>'«'+name+'»').join(' e ')+
+      ' insieme. Con la sola colonna «'+column+'», '+(rows?rowCount(rows)+' avrebbero lo stesso valore di altre.':'nessuna riga avrebbe lo stesso valore di un’altra.'),body);
+    for (const [i,question] of data.questions.entries()) {
+      const names=question.key.map(name=>'«'+name+'»').join(' e ');
+      if (!editable) {
+        if (question.guaranteed) element('p','Hai indicato che '+names+(question.key.length===1?' è assegnato':' insieme sono assegnati')+
+          ' dalla fonte: di ogni gruppo di righe uguali ne entra una.',body);
+        continue;
+      }
+      const group=element('fieldset','',body);
+      const lines=question.examples[0], last=lines.length>1 ? lines.slice(0,-1).map(number).join(', ')+' e '+number(lines.at(-1)) : number(lines[0]);
+      element('legend',(question.sets===1 ? 'Le righe '+last+' sono uguali.' :
+        rowCount(question.rows)+' sono copie di altre: per esempio le righe '+last+' sono uguali.')+' '+names+
+        (question.key.length===1 ? ' è assegnato' : ' insieme sono assegnati')+' dalla fonte, uno diverso per ogni cosa?',group);
+      const answer=(id,text,yes)=>{
+        const label=element('label','',group), input=element('input','',label);
+        input.type='radio'; input.name='rows-key-'+i; input.id=id+i; input.autocomplete='off';
+        element('span',text,label);
+        input.onchange=()=>{ if (input.checked) edit(next=>{ if (yes) next.guaranteed.add(keyOf(question.key)); else next.guaranteed.delete(keyOf(question.key)); }); };
+        return input;
+      };
+      question.yes=answer('row-yes-','Sì: ne entra una per ogni gruppo di righe uguali.',true);
+      question.no=answer('row-no-','No, oppure non lo so: restano ferme tutte.',false);
+      element('p','Se non rispondi puoi approvare lo stesso: restano ferme tutte.',group);
+    }
+    for (const [i,group] of data.groups.entries()) {
+      const box=element('details','',body);
+      box.open=group.held;
+      element('summary',(group.held?'In quarantena · ':'')+group.text+' · '+rowCount(group.count),box);
+      if (editable && group.removable && group.count>1) {
+        const label=element('label','',box), all=element('input','',label);
+        all.type='checkbox'; all.id='row-all-'+i; all.autocomplete='off';
+        element('span','Nessuna di queste '+rowCount(group.count)+' è un dato',label);
+        all.onchange=()=>edit(next=>{
+          for (const [first,last] of group.ranges) for (let row=first;row<=last;row++) if (all.checked) next.notRecords.add(row); else next.notRecords.delete(row);
+        });
+        groups.push({box:all,ranges:group.ranges,count:group.count});
+      }
+      rowList(group.shown,box);
+      if (group.count>group.shown.length) element('p','Qui vedi le prime '+group.shown.length+'. Le altre sono nell’elenco da scaricare.',box);
+    }
+    const {first,last}=data.entering;
+    if (first.length) {
+      const box=element('details','',body);
+      box.open=editable;
+      element('summary',last.length ? 'Controlla le prime e le ultime righe che entrano' : 'Controlla le righe che entrano',box);
+      if (editable) element('p','Un titolo, una nota o un totale non sono dati: se ne trovi, indicali.',box);
+      rowList(first,box,false);
+      if (last.length) {
+        if (data.entered>first.length+last.length) element('p','… '+(data.entered-first.length-last.length===1?'un’altra riga':'altre '+rowCount(data.entered-first.length-last.length))+' …',box);
+        rowList(last,box,false);
+      }
+    }
+    if (editable) {
+      const search=element('div','',body), label=element('label','Cerca una riga per numero',search);
+      search.className='csv-rows-search';
+      const input=element('input','',label), go=element('button','Mostra la riga',search);
+      input.type='text'; input.inputMode='numeric'; input.id='row-number'; input.autocomplete='off'; input.maxLength=9;
+      go.type='button'; go.className='secondary'; go.id='row-find';
+      element('p','È il numero che vedi aprendo il file in un foglio di calcolo: la riga 1 è l’intestazione.',search);
+      const result=element('p','',search), found=element('ul','',search);
+      result.setAttribute('role','status');
+      const find=async()=>{
+        const value=input.value.trim().replace(/\./g,'');
+        if (!/^[1-9][0-9]{0,8}$/.test(value)) { result.textContent='Scrivi il numero di una riga.'; return; }
+        go.disabled=true;
+        result.textContent='Cerco la riga…';
+        const answer=await askRows(view.source+'?line='+value);
+        go.disabled=false;
+        if (book.view!==view) return;
+        const item=answer.data?.item;
+        result.textContent=item ? (item.reason ? '' : 'Questa riga entra.') : answer.data ? 'Nel file non c’è una riga di dati con questo numero.' :
+          answer.wait ? 'Per ora non riesco a leggere la riga. Riprova fra poco.' : answer.message;
+        if (!item) return;
+        if (![...boxes.get(item.row) || []].some(box=>found.contains(box))) rowItem(item,found);
+        sync();
+      };
+      go.onclick=find;
+      input.onkeydown=event=>{ if (event.key==='Enter') { event.preventDefault(); if (!go.disabled) find(); } };
+      const box=element('div','',body);
+      bar={box,text:element('p','',box),apply:element('button','Applica le scelte sulle righe',box),undo:element('button','Annulla le modifiche',box)};
+      for (const button of [bar.apply,bar.undo]) button.type='button';
+      bar.apply.id='row-apply'; bar.undo.id='row-undo'; bar.undo.className='secondary';
+      bar.apply.onclick=()=>applyRows(card,book);
+      bar.undo.onclick=()=>{ book.local=null; for (const {no} of data.questions) no.checked=false; sync(); controls(); $('rows-title')?.focus(); };
+    }
+    if (outside) {
+      const box=element('div','',body), button=element('button','Scarica l’elenco delle righe che non entrano',box), told=element('p','',box);
+      button.type='button'; button.className='secondary'; button.id='row-list';
+      element('p','Il file contiene per ogni riga il numero, il motivo e le celle originali. Conservalo come il file di partenza.',box).className='note';
+      told.setAttribute('role','status');
+      button.onclick=async()=>{
+        button.disabled=true;
+        told.textContent='Preparo l’elenco…';
+        const answer=await askRows(view.source+'/list');
+        button.disabled=false;
+        told.textContent=answer.data ? 'Elenco scaricato.' : answer.wait ? 'Per ora non riesco a preparare l’elenco. Riprova fra poco.' : answer.message;
+        if (!answer.data) return;
+        const link=document.createElement('a'), url=URL.createObjectURL(answer.data);
+        link.href=url; link.download='righe-non-caricate.csv';
+        link.click();
+        setTimeout(()=>URL.revokeObjectURL(url),60000);
+      };
+    }
+    sync();
+  }
+  // The same journal of the choices on the columns: one command at a time, and the same bytes until its answer is known.
+  function applyRows(card,book) {
+    const item=cards.get(card.challenge_id);
+    if (!item || item.card!==card || busy || !canApprove(item) || !pendingRows(book)) return;
+    const job=meaningJob(item);
+    // The new card starts from what the server has saved: what this page shows comes back on it.
+    for (const row of item.article.meanings.rows) if (decided(row.choice)) rememberMeaning(job,row);
+    job.rows=true;
+    job.body=JSON.stringify({configurationHash:card.configuration_hash,expectedVersion:card.lockVersion,commandKey:crypto.randomUUID(),
+      notRecords:[...book.local.notRecords].sort((a,b)=>a-b),guaranteed:[...book.local.guaranteed].sort().map(key=>JSON.parse(key))});
+    meaningStatus(item,'Sto ricontando le righe.');
+    scheduleMeaning(item,job,Date.now());
+  }
+  const rowRefusals={CSV_ALL_ROWS_QUARANTINED:'Con queste scelte non entrerebbe nessuna riga. Cambiale e riprova.',
+    CSV_ROW_CHOICE_INVALID:'Una delle scelte sulle righe non è possibile. Controllale e riprova.'};
+  function settledRows(card,command) {
+    const book=rowBook(card), sent={notRecords:new Set(command.notRecords),guaranteed:new Set(command.guaranteed.map(keyOf))};
+    if (book.local && sameRows(book.local,sent)) book.local=null;
+  }
+
+  // The link of the refusal in the chat: no row can enter, so there is no card to approve yet.
+  function refusedRows(id) {
+    $('title').textContent='Nessuna riga può entrare';
+    $('intro').textContent='In questa tabella nessuna riga può essere caricata. Qui trovi il motivo di ognuna. Non devi approvare nulla.';
+    $('actions').hidden=$('refresh').hidden=true;
+    document.querySelector('.note').hidden=true;
+    status('Correggi il file e caricalo di nuovo. Se invece il file è giusto, torna alla chat e chiedi di rivedere che cosa distingue una riga dall’altra.');
+    const article=element('article','',$('cards'));
+    article.className='card';
+    const name=element('h2','Righe del file',article), book={attempts:0,local:null};
+    rowsView(book,element('section','',article),{source:'api/practices/'+id+'/rows'});
+    const show=book.view.show;
+    book.view.show=()=>{
+      if (book.data) name.textContent=meaningText(book.data.fileName) || 'Righe del file';
+      show();
+    };
+    // The practice has gone on, and its card tells the rest.
+    book.view.moved=({replacement,checking,wait})=>{
+      if (uuid.test(replacement)) {
+        const url=new URL(location.href);
+        url.search='';
+        url.searchParams.set('challenge',replacement);
+        location.replace(url);
+        return true;
+      }
+      if (!wait) status('Qui non c’è nulla da vedere. Torna alla chat per lo stato della pratica.',true);
+      else if (checking) status('La proposta è cambiata ed è in controllo. Aprirò la scheda appena è pronta.');
+      return false;
+    };
   }
 
   // What is read together with the row. RowCsvLinks decides: these are its rules, for the choices it has not checked yet.
@@ -2819,7 +3148,8 @@
     return decide('approve');
   };
   $('complete').onclick = () => decide('complete'); $('reject').onclick = () => decide('reject'); $('refresh').onclick = refresh;
-  if (!semantic && !params.has('challenge') && !params.has('challenges')) {
+  if (flow==='onboarding' && params.size===1 && uuid.test(params.get('practice'))) refusedRows(params.get('practice').toLowerCase());
+  else if (!semantic && !params.has('challenge') && !params.has('challenges')) {
     $('title').textContent = 'Accesso effettuato';
     status('Accesso effettuato: apri il link della richiesta da approvare');
     for (const id of ['intro','refresh','actions']) $(id).hidden = true;

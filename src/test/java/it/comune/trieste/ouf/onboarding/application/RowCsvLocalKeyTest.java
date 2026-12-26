@@ -115,11 +115,11 @@ class RowCsvLocalKeyTest {
       assertThat(RowCsvAccess.revise(prior,command,JSON.createObjectNode())).isEqualTo(basis);
     }
     var raw=v.path("csv").asText().getBytes(StandardCharsets.UTF_8);
-    var frozen=RowCsv.freeze(model,raw);
+    var frozen=RowCsvFiles.freeze(model,raw);
     assertThat(frozen.asset()).isEqualTo(r.get("asset"));
     var page=RowCsv.page(model,frozen.columns(),hash(model.get("source")),0,512);
     assertThat(page.get("columns")).isEqualTo(frozen.columns());
-    RowCsv.keys(model,frozen.columns(),true);
+    RowCsvFiles.keys(model,frozen.columns(),true);
     var terms=new RowCsvTerms(model,pin,true);
     var reply=terms.request();
     assertThat(reply.path("terms").toString()).doesNotContain(RowV2.DATASET);
@@ -356,17 +356,17 @@ class RowCsvLocalKeyTest {
   @Test void groupLocalUniquenessAndCompleteness() throws Exception {
     var v=vector("V1");
     var model=RowDraft.basis(v.at("/revision1/model"));
-    var columns=RowCsv.snapshot(model,v.path("csv").asText().getBytes(StandardCharsets.UTF_8));
+    var columns=RowCsvFiles.columns(model,v.path("csv").asText().getBytes(StandardCharsets.UTF_8));
     ((ArrayNode)columns.get("id_sede")).set(1,TextNode.valueOf("007"));
     var groups=(ArrayNode)model.at("/plan/groups");
     var second=((ObjectNode)groups.get(0)).deepCopy().put("id","second");
     second.withArray("when").addObject().put("field","titolo").putArray("in").add("Due");
     groups.add(second);
-    RowCsv.keys(model,columns,true);
+    RowCsvFiles.keys(model,columns,true);
     ((ArrayNode)columns.get("id_sede")).set(1,NullNode.instance);
-    assertThatThrownBy(()->RowCsv.keys(model,columns,true)).hasMessage("KEY_INCOMPLETE");
+    assertThat(RowCsvFiles.outcome(RowCsvFiles.judged(model,columns)).get(1)).isEqualTo("!KEY_MISSING");
     second.put("action","EXCLUDE").remove(List.of("key","classIri","scope"));
-    RowCsv.keys(model,columns,true);
+    RowCsvFiles.keys(model,columns,true);
   }
 
   static ObjectNode patched(JsonNode mutation) throws Exception {
@@ -406,9 +406,9 @@ class RowCsvLocalKeyTest {
           // The shared codes belong to Semantic. Onboarding has its own local rechecks (§7.2).
           var columns=JSON.createObjectNode();
           for(var row:v.path("rawRows")) row.fields().forEachRemaining(e->columns.withArray(e.getKey()).add(e.getValue()));
-          assertThatThrownBy(()->RowCsv.keys(model,columns,true)).hasMessage(
-              "KEY_NOT_MINIMAL".equals(code) || m.path("id").asText().equals("trim-duplicate")?
-              "KEY_UNIQUENESS_OR_MINIMALITY":"KEY_INCOMPLETE");
+          if ("KEY_NOT_MINIMAL".equals(code)) assertThatThrownBy(()->RowCsvFiles.keys(model,columns,true)).hasMessage("KEY_UNIQUENESS_OR_MINIMALITY");
+          else assertThat(RowCsvFiles.outcome(RowCsvFiles.judged(model,columns)))
+              .contains(m.path("id").asText().equals("trim-duplicate")?"!KEY_REPEATED":"!KEY_MISSING");
           return;
         }
         var failure=catchThrowable(()->{

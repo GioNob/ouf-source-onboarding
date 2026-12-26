@@ -315,7 +315,7 @@ class CsvAgreementV3Test {
     if (proved) prove(proofs,header);
 
     model.remove("result");
-    CodelistPractice.verifyCsv(model,pin,RowCsv.snapshot(model,raw),semantic(shape),()->{},null);
+    CodelistPractice.verifyCsv(model,pin,RowCsvFiles.columns(model,raw),semantic(shape),()->{},null);
     RowDraft.first(UUID.fromString(model.get("analysisId").asText()),pin,source,restricted(model),null,true);
     RowSchema.csvPlan(model,local);
     var result=model.putObject("result").put("status","PASS");
@@ -342,7 +342,7 @@ class CsvAgreementV3Test {
     var approval=new RowCsvCompiler.Approval(UUID.fromString(pin.get("practiceRef").asText()),UUID.fromString(id(1)),
         UUID.fromString(id(2)),hash(model),2,model,manifest,terms.configuration(reply),pin.get("generation").asText(),
         "object://fixture/approved",NOW,"test","policy:fixture",
-        proved?hash(proofs.transport()):null,partial?RULE:null,options.contains("open") && options.contains("linked"));
+        proved?hash(proofs.transport()):null,partial?RULE:null,options.contains("open") && options.contains("linked"),RowCsvChoices.NONE,null);
     var check=RowCsvCompiler.compile(new PublishedBundleCompiler(new CanonicalHash(JSON)),approval,raw,true);
 
     var out=JSON.createObjectNode().put("csv",csv.toString());
@@ -469,12 +469,12 @@ class CsvAgreementV3Test {
   @org.junit.jupiter.api.Test void aThresholdChangedAfterTheOpeningDoesNotReachTheCompilation() throws Exception {
     // build() compiles with the rule of the practice. Any other rule gives another proof.
     var raw=build("linked alone partial").get("csv").asText().getBytes(StandardCharsets.UTF_8);
-    RowCsv.freeze(model,raw,null,true,RULE);
+    RowCsv.freeze(model,raw,RowCsvChoices.NONE,null,true,RULE);
     for (var other:List.of(new RowCsvReaderProofs.PartialRule(980,100),new RowCsvReaderProofs.PartialRule(990,101)))
       assertEquals(RowCsvReaderProofs.MISMATCH,assertThrows(IllegalArgumentException.class,
-          ()->RowCsv.freeze(model,raw,null,true,other)).getMessage());
+          ()->RowCsv.freeze(model,raw,RowCsvChoices.NONE,null,true,other)).getMessage());
     assertEquals(RowCsvReaderProofs.INVALID,assertThrows(IllegalArgumentException.class,
-        ()->RowCsv.freeze(model,raw,null,true,null)).getMessage());
+        ()->RowCsv.freeze(model,raw,RowCsvChoices.NONE,null,true,null)).getMessage());
   }
 
   @ParameterizedTest @ValueSource(strings={"/target/schemeIri","/target/level","/indexHash","/unmatchedPolicy"})

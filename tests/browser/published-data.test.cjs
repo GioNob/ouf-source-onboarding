@@ -227,3 +227,15 @@ for (const [name,outside,expected] of [
   await ready();
   assert.equal(nodes.linked.textContent, expected);
 });
+test('the page says how many rows wait and where their reasons are, and nothing when none does', async () => {
+  for (const [heldRows,text] of [[8,'8 righe del file sono ferme in quarantena e qui non compaiono. '],
+      [1,'Una riga del file è ferma in quarantena e qui non compare. '],[0,undefined]]) {
+    const {nodes} = page({...first, linksRestricted:false, groups:[[]], heldRows, nextCursor:null});
+    await ready();
+    assert.equal(nodes.held?.textContent,text);
+    if (text) {
+      assert.equal(nodes.held.hidden,false);
+      assert.equal(nodes.held.children[0].href,'../onboarding/?practice='+practice);
+    }
+  }
+});

@@ -12,12 +12,13 @@ final class RowCsvCompiler {
   record Approval(UUID practice,UUID challenge,UUID decision,String configurationHash,int revision,
                   ObjectNode model,ObjectNode manifest,ObjectNode terms,String generation,
                   String staging,Instant time,String environment,String policy,String proofHash,
-                  RowCsvReaderProofs.PartialRule partialRule,boolean links) {
+                  RowCsvReaderProofs.PartialRule partialRule,boolean links,
+                  RowCsvChoices choices,String outcomeHash) {
     Approval(UUID practice,UUID challenge,UUID decision,String configurationHash,int revision,
              ObjectNode model,ObjectNode manifest,ObjectNode terms,String generation,
              String staging,Instant time,String environment,String policy,String proofHash) {
       this(practice,challenge,decision,configurationHash,revision,model,manifest,terms,generation,
-          staging,time,environment,policy,proofHash,null,false);
+          staging,time,environment,policy,proofHash,null,false,RowCsvChoices.NONE,null);
     }
     Approval(UUID practice,UUID challenge,UUID decision,String configurationHash,int revision,
              ObjectNode model,ObjectNode manifest,ObjectNode terms,String generation,
@@ -45,8 +46,8 @@ final class RowCsvCompiler {
   /** The only part of the compilation that reads the rows. It does not depend on the decision. */
   static RowCsvChecked check(Approval a,byte[] raw,boolean enabled) {
     marker(a);
-    var frozen=RowCsv.freeze(a.model,raw,null,a.proofHash()!=null,a.partialRule());
-    RowCsv.keys(a.model,frozen.columns(),enabled);
+    var frozen=RowCsv.freeze(a.model,raw,a.choices(),null,a.proofHash()!=null,a.partialRule());
+    RowCsv.keys(a.model,frozen,enabled);
     return new RowCsvChecked(frozen.asset(),raw.length);
   }
 
@@ -58,6 +59,8 @@ final class RowCsvCompiler {
     var id=src.required("sourceId").asText();
     var plan=model.required("plan");
     var asset=file.asset();
+    // The rows that enter are those of the approved card.
+    require(a.outcomeHash()==null || a.outcomeHash().equals(hash(asset.get("rowGroups"))),"VALUE_EVIDENCE_MISSING");
     String receipt="ths:row-model:"+a.decision;
     ((ObjectNode)model.required("result")).putObject("approval").put("channel","THS").put("receiptRef",receipt)
         .put("basisHash",RowModel.binding(model).path("basisHash").asText()).put("rulesHash",hash(model.at("/result/rules")));

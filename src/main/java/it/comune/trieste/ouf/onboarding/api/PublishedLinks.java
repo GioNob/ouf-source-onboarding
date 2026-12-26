@@ -194,13 +194,15 @@ final class PublishedLinks {
   byte[] project(JsonNode data,boolean continuation,int limit) throws IOException {
     var items=data.required("items");
     var count=data.required("count");
+    var held=data.required("heldRows");
     var restricted=data.required("linksRestricted");
     var generation=data.required("visibleHash");
     var next=data.required("nextCursor");
     cursor(next);
-    check(data.size()==7 && saved.publicationRef().equals(data.path("publicationRef").textValue())
+    check(data.size()==8 && saved.publicationRef().equals(data.path("publicationRef").textValue())
         && generation.isTextual() && !generation.asText().isBlank() && restricted.isBoolean()
         && count.isIntegralNumber() && count.canConvertToInt() && count.intValue()<=it.comune.trieste.ouf.onboarding.application.CsvLimits.ROWS
+        && held.isIntegralNumber() && held.canConvertToInt() && held.intValue()>=0 && held.intValue()<=it.comune.trieste.ouf.onboarding.application.CsvLimits.ROWS
         && items.isArray() && items.size()<=50 && count.intValue()>=items.size()
         && (!continuation || items.size()==1 && next.isNull()));
     var out=json.createObjectNode().put("identity",identity(saved.publicationRef(),generation,count,restricted));
@@ -210,6 +212,7 @@ final class PublishedLinks {
       out.set("group",groups(row,id(row),true).get(0));
     } else {
       out.put("name",saved.name()).set("count",count);
+      out.set("heldRows",held);
       out.set("linksRestricted",restricted);
       out.set("nextCursor",next);
       var groups=out.putArray("groups");

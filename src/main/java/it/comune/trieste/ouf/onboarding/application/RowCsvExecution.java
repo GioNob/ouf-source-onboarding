@@ -880,7 +880,7 @@ final class RowCsvExecution {
     var raw=storage.getObject().get((String)w.row.get("staging_ref"));
     try {
       CsvExecutionAccess.verifyCandidate(candidate,p,(String)w.row.get("staging_ref"));
-      RowRetry.same(RowCsv.freeze(candidate.at("/evidence/model"),raw).asset().equals(candidate.get("asset")),"CONTENT_CHANGED");
+      RowRetry.same(RowCsv.freeze(candidate.at("/evidence/model"),raw,RowCsvChoices.load(db,w.id)).asset().equals(candidate.get("asset")),"CONTENT_CHANGED");
     } catch(IllegalArgumentException | SecurityException invalid) {
       if (invalid instanceof IllegalArgumentException && CodelistProfiles.joint(p)) throw invalid;
       throw new RowRetry.Definitive("CONTENT_CHANGED");
@@ -1042,13 +1042,14 @@ final class RowCsvExecution {
     if("APPROVED".equals(w.phase)) {
       var row=db.sql("""
           select d.decision_id,d.config_revision,d.target_hash,d.consent_until,d.csv_open_links_v1,r.term_configuration,c.model,c.manifest,c.receipt_id,
-            b.batch_id,k.document,x.started_at,rp.transport reader_transport
+            b.batch_id,k.document,x.started_at,rp.transport reader_transport,o.outcome_hash
           from ouf_onboarding.csv_execution x
           join ouf_onboarding.csv_review r using(practice_id,challenge_id)
           join ouf_onboarding.csv_receipt c using(practice_id,revision)
           join ouf_onboarding.csv_revision v using(practice_id,revision)
           join ouf_onboarding.row_csv_binding b using(practice_id)
           join ouf_onboarding.csv_pin k on k.practice_id=x.practice_id and k.version=v.pin_version
+          left join ouf_onboarding.csv_row_outcome o on o.practice_id=x.practice_id and o.revision=r.revision
           left join ouf_onboarding.csv_reader_proofs rp on rp.practice_id=x.practice_id
           join ouf_onboarding.approval_decision d on d.challenge_id=x.challenge_id and d.decision='APPROVE'
             and d.onboarding_version_id=x.practice_id and (d.config_revision=r.review_version or exists(
@@ -1070,6 +1071,8 @@ final class RowCsvExecution {
       cfg.set("model",model);
       cfg.set("pin",pin);
       cfg.set("configuration",terms);
+      var choices=RowCsvChoices.load(db,w.id);
+      RowCsvRows.bind(cfg,choices,(String)row.get("outcome_hash"));
       RowRetry.same(hash(cfg).equals(row.get("target_hash")),"CSV_CONFIGURATION");
       RowRetry.same(RowCsvTerms.unchanged(model,pin,terms,release,localKeyEnabled(),
           request->published(()->semantic.terms(tenant,request))),
@@ -1078,7 +1081,8 @@ final class RowCsvExecution {
           hash(cfg),((Number)row.get("config_revision")).intValue(),model,doc(row,"manifest"),terms,
           text(pin,"generation"),(String)w.row.get("staging_ref"),((java.sql.Timestamp)row.get("started_at")).toInstant(),
           practice.environment(),practice.policy(),pin.at("/typedColumns/proofHash").textValue(),
-          row.get("reader_transport")==null?null:RowCsvReaderProofs.PartialRule.of(doc(row,"reader_transport")),Boolean.TRUE.equals(row.get("csv_open_links_v1")));
+          row.get("reader_transport")==null?null:RowCsvReaderProofs.PartialRule.of(doc(row,"reader_transport")),Boolean.TRUE.equals(row.get("csv_open_links_v1")),
+          choices,(String)row.get("outcome_hash"));
       require(current(w) && route.binding().equals(transport.csvProfile(tenant,w.source).binding()),"CSV_FENCE");
       transport.requirePreparation(tenant,w.source);
       var raw=storage.getObject().get(approved.staging());

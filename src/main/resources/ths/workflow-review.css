@@ -85,3 +85,20 @@ button.danger { background: #972b27; color: white; }
   .csv-column > * { grid-column: 1; }
   .csv-column > .csv-values { grid-column: 2; grid-row: 1 / span 2; margin: 0; position: sticky; top: 5.5rem; }
 }
+
+/* The rows of the file: the numbers first, then one line for each row. */
+.csv-rows { margin: 1rem 0; padding: 1rem; border: 1px solid #b6cbbd; border-radius: .6rem; }
+.csv-rows h3 { margin-top: 0; }
+.csv-rows-total { font-size: 1.12rem; font-weight: 600; }
+.csv-rows ul { margin: .5rem 0; padding: 0; list-style: none; }
+.csv-rows li { padding: .55rem 0; border-top: 1px solid #e1e8e3; }
+.csv-rows li label { display: inline-block; margin: 0 1rem 0 0; padding: .35rem .6rem .35rem 0; cursor: pointer; }
+.csv-rows details > label, .csv-rows fieldset label { display: block; margin: .4rem 0; padding: .4rem; cursor: pointer; }
+.csv-rows input:is([type=checkbox], [type=radio]) { width: 1.15rem; height: 1.15rem; vertical-align: middle; accent-color: #176b50; }
+.csv-rows fieldset { min-width: 0; margin: 1rem 0; }
+.csv-rows legend, .csv-rows summary { font-weight: 600; }
+.csv-row-cells { display: block; margin-top: .2rem; padding: .35rem .6rem; background: #f5f7f6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.csv-rows-search input { font: inherit; width: 8rem; margin: 0 .6rem; padding: .4rem; }
+.csv-rows-search label { display: inline-block; }
+.csv-rows-bar { margin: 1rem 0; padding: .6rem 1rem; }
+.csv-rows :is(input, button, summary, h3):focus-visible { outline: 3px solid #163e61; outline-offset: 2px; }

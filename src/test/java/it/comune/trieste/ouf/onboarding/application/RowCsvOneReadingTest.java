@@ -43,7 +43,7 @@ class RowCsvOneReadingTest extends RowCsvPracticeFixture {
     try (var counted=mockStatic(RowCsv.class,CALLS_REAL_METHODS)) {
       step.run();
       return (int)mockingDetails(RowCsv.class).getInvocations().stream()
-          .filter(i->i.getMethod().getName().equals("freeze") && i.getArguments().length==5).count();
+          .filter(i->i.getMethod().getName().equals("freeze") && i.getArguments().length==6).count();
     }
   }
 
@@ -99,16 +99,12 @@ class RowCsvOneReadingTest extends RowCsvPracticeFixture {
           values (:a,:ref,:h,'text/csv',:n,'author','retention://fixture',:t)
           """).param("a",asset).param("ref",ref).param("h",new CanonicalHash(JSON).ofBytes(bytes)).param("n",bytes.length)
           .param("t",tenant).update();
-      // The queue belongs to the whole database, which other classes share: their waiting files must not come first.
-      db.sql("""
-          update ouf_onboarding.file_profile_job set next_attempt_at=clock_timestamp()+interval '1 day'
-          where state in ('READY','RETRY_WAIT')
-          """).update();
       var requested=(UUID)files.requestMcpProfile(asset,"key",null).get("job_id");
-      // The queue is shared: jobs left by other classes come first and stay leased.
+      // The database is shared, and one job runs at a time: those that other tests left are not of this one.
+      db.sql("update ouf_onboarding.file_profile_job set state='CANCELLED',completed_at=clock_timestamp() where job_id<>:j and state in ('READY','RUNNING','RETRY_WAIT')")
+          .param("j",requested).update();
       var job=files.claimProfile("worker",Duration.ofMinutes(2),Instant.now()).orElseThrow();
-      while (!requested.equals(job.get("job_id")))
-        job=files.claimProfile("worker",Duration.ofMinutes(2),Instant.now()).orElseThrow();
+      assertThat(job.get("job_id")).isEqualTo(requested);
       files.completeProfile(requested,"worker",((Number)job.get("generation")).longValue(),bytes,"object://sample/fixture");
       var profile=db.sql("select profile_id from ouf_onboarding.file_profile where asset_id=:a").param("a",asset).query(UUID.class).single();
       assertThat(readings.keys(RowCsvTally.Key.class)).hasSize(counting?1:0);

@@ -1,0 +1,341 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import static org.assertj.core.api.Assertions.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.stream.*;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.*;
+
+class RowCsvRowsTest {
+  // Shared with Ingestion, which reads the same bytes: a change here is a change there.
+  static final String CASES="d159eabe61234eb1ef3e7d17229549ac2a5333cee127d3bba4cf44b5433a6dda";
+
+  private final JsonNode vector;
+
+  RowCsvRowsTest() throws Exception {
+    vector=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+  }
+
+  /** One group for every row. The key columns are text unless a test changes their reader. */
+  private ObjectNode basis(String csv,String sep,String... key) {
+    ObjectNode basis=vector.at("/rounds/0/proposal/basis").deepCopy();
+    basis.set("source",RowCsv.source("fixture",vector.at("/pin/unitProfileRef"),"projection-1",sep,bytes(csv)));
+    var leaves=((ObjectNode)basis.get("plan")).putArray("leaves");
+    for (var name:basis.at("/source/projection/header")) {
+      ObjectNode leaf=vector.at("/rounds/0/proposal/basis/plan/leaves/0").deepCopy();
+      leaf.set("field",name);
+      leaves.add(leaf);
+    }
+    var group=group(basis);
+    group.remove("key");
+    if (key.length>0) for (var name:key) group.withArray("key").add(name);
+    return basis;
+  }
+
+  private static ObjectNode group(JsonNode basis) { return (ObjectNode)basis.at("/plan/groups/0"); }
+  private static byte[] bytes(String csv) { return csv.getBytes(StandardCharsets.UTF_8); }
+
+  private static ObjectNode step(ObjectNode basis,String... key) {
+    var node=((ObjectNode)basis.get("plan")).withArray("nodes").addObject().put("id","linked").put("parent","record");
+    var step=node.putArray("path").addObject();
+    for (var name:key) step.withArray("key").add(name);
+    return step;
+  }
+
+  private static List<String> rows(ObjectNode basis,String csv,RowCsvChoices choices) {
+    return RowCsvFiles.outcome(RowCsv.freeze(basis,bytes(csv),choices));
+  }
+  private static List<String> rows(ObjectNode basis,String csv) { return rows(basis,csv,RowCsvChoices.NONE); }
+
+  private static RowCsvChoices without(Integer... rows) { return new RowCsvChoices(new TreeSet<>(List.of(rows)),Set.of()); }
+  private static RowCsvChoices guaranteed(String... key) { return new RowCsvChoices(new TreeSet<>(),Set.of(List.of(key))); }
+
+  @Test void sameBytesSameRowsAsIngestion() throws Exception {
+    var raw=Files.readAllBytes(Path.of("src/test/resources/csv-row-cases/cases.json"));
+    assertThat(RowCsv.digest(raw)).isEqualTo("sha256:"+CASES);
+    int n=0;
+    for (var item:JSON.readTree(raw).get("cases")) {
+      String csv=item.get("csv").asText(),sep=item.get("delimiter").asText();
+      var basis=basis(csv,sep);
+      var frozen=RowCsvFiles.freeze(basis,bytes(csv));
+      var expected=item.get("rows");
+      assertThat(basis.at("/source/observed/rowCount").asInt()).as(csv).isEqualTo(expected.size());
+      for (int i=0;i<expected.size();i++) {
+        var cells=JSON.createArrayNode();
+        for (var column:frozen.columns()) cells.add(column.get(i));
+        assertThat(cells).as(csv+" "+i).isEqualTo(expected.get(i).get("cells"));
+        assertThat(frozen.asset().at("/rowGroups/"+i).asText()).as(csv+" "+i).isEqualTo(expected.get(i).path("code").asText("all"));
+      }
+      // The profile that opens the practice counts the same rows, with the same separator when the header can tell it.
+      var tally=new RowCsvTally(RowCsvReaderProofs.contract(RowCsvReaderProofs.V3),raw.length);
+      var profile=new CsvFormatAdapter().profile(bytes(csv),true,tally);
+      assertThat(profile.metadata()).containsEntry("rows",expected.size());
+      var counted=RowCsv.count(sep,bytes(csv),RowCsvReaderProofs.contract(RowCsvReaderProofs.V3));
+      assertThat(counted.rows()).isEqualTo(expected.size());
+      assertThat(RowCsv.describe("fixture",vector.at("/pin/unitProfileRef"),"projection-1",sep,counted.fileHash(),counted.header(),
+          counted.rows(),counted.stats())).isEqualTo(basis.get("source"));
+      if (sep.equals(profile.metadata().get("delimiter"))) {
+        n++;
+        assertThat(tally.result(counted.fileHash()).orElseThrow().stats()).isEqualTo(counted.stats());
+      }
+    }
+    assertThat(n).isGreaterThan(1);
+  }
+
+  /** 293 good rows and eight that are not: the shape of a real register with a few defects. */
+  static String register(boolean defects) {
+    var csv=new StringBuilder("codice;nome;quartiere\n");
+    for (int i=1;i<=293;i++) {
+      csv.append("P").append(i).append(";Nome ").append(i%100).append(";Q").append(i%7).append('\n');
+      if (defects) csv.append(switch (i) {
+        case 10 -> "P900;Corta\n";
+        case 20 -> "P901;Lunga;Q1;resto\n";
+        case 30 -> "codice;nome;quartiere\n";
+        case 40 -> ";Senza codice;Q2\n";
+        case 50 -> " ;Senza codice;Q2\n";
+        case 60 -> "P902;Prima;Q1\n";
+        case 70 -> "P902 ;Seconda;Q3\n";
+        case 80 -> ";;Q2\n";
+        default -> "";
+      });
+    }
+    return csv.toString();
+  }
+
+  @Test void everyDefectHasItsReasonAndTheOtherRowsEnter() {
+    var csv=register(true);
+    var basis=basis(csv,";","codice");
+    var plan=basis.get("plan").deepCopy();
+    var frozen=RowCsvFiles.freeze(basis,bytes(csv));
+    var out=RowCsvFiles.outcome(frozen);
+    assertThat(out).hasSize(301);
+    var held=new TreeMap<Integer,String>();
+    for (int i=0;i<out.size();i++) if (!out.get(i).equals("all")) held.put(i,out.get(i));
+    assertThat(held).isEqualTo(new TreeMap<>(Map.of(10,"!COLUMN_COUNT",21,"!COLUMN_COUNT",32,"!HEADER_REPEATED",
+        43,"!KEY_MISSING",54,"!KEY_MISSING",65,"!KEY_REPEATED",76,"!KEY_REPEATED",87,"!KEY_MISSING")));
+    assertThat(basis.get("plan")).isEqualTo(plan);
+    assertThat(frozen.rows().related().get(65)).containsExactly(65,76);
+    assertThat(RowCsvRows.counts(plan,frozen.asset().get("rowGroups")).json()).isEqualTo(parse("""
+        {"rows":301,"entered":293,"held":8,"excluded":0,"codes":
+          {"!COLUMN_COUNT":2,"!HEADER_REPEATED":1,"!KEY_MISSING":3,"!KEY_REPEATED":2}}
+        """.getBytes(StandardCharsets.UTF_8)));
+    RowCsv.keys(basis,frozen,false);
+    // The rows that wait leave no trace in what is counted for the vocabularies.
+    var entering=RowCsvRows.entering(plan,frozen.columns(),frozen.asset().get("rowGroups"));
+    assertThat(entering.get("quartiere")).hasSize(301);
+    assertThat(entering.at("/nome/65").isNull()).isTrue();
+    assertThat(StreamSupport.stream(entering.get("nome").spliterator(),false).filter(JsonNode::isTextual).count()).isEqualTo(293);
+    assertThat(RowCsvFiles.outcome(RowCsvFiles.freeze(basis(register(false),";","codice"),bytes(register(false))))).containsOnly("all");
+  }
+
+  @Test void aRuleOfThePlanIsNotAQuarantine() {
+    String csv="codice;stato\n1;a\n2;b\n;b\n3;c\n4\n";
+    var basis=basis(csv,";","codice");
+    var plan=(ObjectNode)basis.get("plan");
+    group(basis).putArray("when").addObject().put("field","stato").putArray("in").add("a");
+    var out=plan.withArray("groups").addObject().put("id","chiusi").put("action","EXCLUDE").put("reason","Chiusi");
+    out.putArray("when").addObject().put("field","stato").putArray("in").add("b");
+    assertThat(rows(basis,csv)).containsExactly("all","chiusi","chiusi","!NO_GROUP","!COLUMN_COUNT");
+    for (String field:List.of("id","reason")) {
+      var forged=basis.deepCopy();
+      ((ObjectNode)forged.at("/plan/groups/1")).put(field,"!NOT_A_RECORD");
+      assertThatThrownBy(()->rows(forged,csv)).hasMessage("GROUP_REASON");
+    }
+  }
+
+  @Test void uselessColumnsOfAKeyAreJudgedOnlyWhenNoRowWaits() {
+    for (var file:Map.of("sede;piano\nA;1\nA;2\nA;2\nB;1\n",List.of("all","!KEY_REPEATED","!KEY_REPEATED","all"),
+        "sede;piano\nA;1\nB;1\nA;\n",List.of("all","all","!KEY_MISSING")).entrySet()) {
+      var basis=basis(file.getKey(),";","sede","piano");
+      var frozen=RowCsvFiles.freeze(basis,bytes(file.getKey()));
+      assertThat(RowCsvFiles.outcome(frozen)).isEqualTo(file.getValue());
+      RowCsv.keys(basis,frozen,false);
+    }
+    String good="sede;piano\nA;1\nB;1\n";
+    var basis=basis(good,";","sede","piano");
+    assertThatThrownBy(()->RowCsv.keys(basis,RowCsvFiles.freeze(basis,bytes(good)),false)).hasMessage("KEY_UNIQUENESS_OR_MINIMALITY");
+  }
+
+  @ParameterizedTest @CsvSource({"INTEGER_V1,!KEY_REPEATED","IDENTITY,all","TEXT_NFC_TRIM_V1,all"})
+  void twoKeysAreComparedAfterTheirReading(String reader,String expected) {
+    String csv="codice;altro;riga\n7;x;1\n07;y;2\n8;z;3\n";
+    var basis=basis(csv,";","codice");
+    ((ObjectNode)basis.at("/plan/leaves/0")).put("reader",reader);
+    assertThat(rows(basis,csv)).containsExactly(expected,expected,"all");
+    // Never a copy: the spelling is not the same.
+    assertThat(rows(basis,csv,guaranteed("codice"))).containsExactly(expected,expected,"all");
+  }
+
+  @Test void aLinkedObjectWithoutItsKeyHoldsItsRow() {
+    String csv="codice;via;civico\n1;a;1\n2;;\n3;b;\n4;c;2\n";
+    var basis=basis(csv,";","codice");
+    var step=step(basis,"via","civico");
+    assertThat(rows(basis,csv)).containsExactly("all","!NODE_KEY_MISSING","!NODE_KEY_MISSING","all");
+    step.put("optionalKey",true);
+    assertThat(rows(basis,csv)).containsExactly("all","all","!NODE_KEY_MISSING","all");
+    step.put("recordGroup","all");
+    assertThat(rows(basis,csv)).containsExactly("all","!NODE_KEY_MISSING","!NODE_KEY_MISSING","all");
+  }
+
+  private static final String THREE="codice;nome;nota\n1;a;x\n1;a;x\n1;a;x\n2;b;x\n";
+
+  @Test void identicalRowsEnterOnceOnlyIfTheSourceGuaranteesTheKey() {
+    for (int copies:List.of(2,3)) {
+      String csv=copies==3?THREE:THREE.replaceFirst("1;a;x\n","");
+      var basis=basis(csv,";","codice");
+      var wait=new ArrayList<>(Collections.nCopies(copies,"!KEY_REPEATED"));
+      wait.add("all");
+      assertThat(rows(basis,csv)).isEqualTo(wait);
+      assertThat(rows(basis,csv,guaranteed("nome"))).isEqualTo(wait);
+      var once=new ArrayList<>(Collections.nCopies(copies,"!IDENTICAL_COPY"));
+      once.set(0,"all");
+      once.add("all");
+      var frozen=RowCsv.freeze(basis,bytes(csv),guaranteed("codice"));
+      assertThat(RowCsvFiles.outcome(frozen)).isEqualTo(once);
+      assertThat(frozen.rows().related()).containsEntry(1,List.of(0)).doesNotContainKey(0);
+      assertThat(frozen.rows().twins()).containsExactly(new RowCsvRows.Twins(List.of("codice"),IntStream.range(0,copies).boxed().toList()));
+    }
+  }
+
+  @ParameterizedTest @ValueSource(strings={
+      "codice;nome;nota\n1;a;x\n1;a;x\n1;b;x\n","codice;nome;nota\n1;a;x\n1;a ;x\n1;a;x\n","codice;nome;nota\n1;a;x\n1;a;X\n1 ;a;x\n"})
+  void rowsThatDifferInAnyCellAllWait(String csv) {
+    var basis=basis(csv,";","codice");
+    // The column that differs is not even published.
+    for (int column=1;column<3;column++) ((ObjectNode)basis.at("/plan/leaves/"+column)).put("action","EXCLUDE");
+    var frozen=RowCsv.freeze(basis,bytes(csv),guaranteed("codice"));
+    assertThat(RowCsvFiles.outcome(frozen)).containsOnly("!KEY_REPEATED");
+    assertThat(frozen.rows().twins()).isEmpty();
+  }
+
+  @Test void copiesShareTheFateOfTheFirst() {
+    String csv="codice;via\n1;\n1;\n2;a\n";
+    var basis=basis(csv,";","codice");
+    step(basis,"via");
+    assertThat(rows(basis,csv,guaranteed("codice"))).containsExactly("!NODE_KEY_MISSING","!NODE_KEY_MISSING","all");
+    // Two copies of a record whose linked object is also of another record.
+    String shared="codice;via\n1;a\n1;a\n2;a\n3;b\n";
+    var linked=basis(shared,";","codice");
+    step(linked,"via");
+    assertThat(rows(linked,shared,guaranteed("codice"))).containsExactly("!KEY_REPEATED","!KEY_REPEATED","!KEY_REPEATED","all");
+  }
+
+  @Test void aRowLetInByAChoiceIsCheckedForItsLinkedObject() {
+    String csv="codice;via\n1;a\n1;b\n2;b\n3;c\nTOTALE;\n";
+    var basis=basis(csv,";","codice");
+    step(basis,"via");
+    // Semantic has read the linked object of the first row only.
+    assertThat(rows(basis,csv)).containsExactly("!KEY_REPEATED","!KEY_REPEATED","all","all","!NODE_KEY_MISSING");
+    var choice=without(0,4);
+    assertThat(rows(basis,csv,choice)).containsExactly("!NOT_A_RECORD","!KEY_REPEATED","!KEY_REPEATED","all","!NOT_A_RECORD");
+    assertThat(rows(basis,csv,choice)).isEqualTo(rows(basis,csv,choice));
+    // The other way round the row enters.
+    assertThat(rows(basis,csv,without(1,4))).containsExactly("all","!NOT_A_RECORD","all","all","!NOT_A_RECORD");
+    for (var wrong:List.of(5,99)) assertThatThrownBy(()->rows(basis,csv,without(wrong))).hasMessage(RowCsvChoices.INVALID);
+  }
+
+  @Test void aBetterKeyOrAnOptionalLinkIsCountedOnTheWholeFile() {
+    var csv=register(true);
+    var good=RowCsvFiles.freeze(basis(csv,";","codice"),bytes(csv));
+    assertThat(good.rows().better()).isEmpty();
+    var wrong=RowCsvFiles.freeze(basis(csv,";","quartiere"),bytes(csv));
+    assertThat(wrong.rows().better()).singleElement().satisfies(better->{
+      assertThat(better.code()).isEqualTo("KEY_UNIQUENESS_OR_MINIMALITY");
+      assertThat(better.message()).contains("«quartiere» entrano 0 righe su 301","«codice» ne entrerebbero 293");
+    });
+    // Three good rows and four that wait, and no other column would do better.
+    String few="codice;nome\n1;a\n2;a\n3;b\n4;b\n4;c\n5;d\n5;d\n";
+    assertThat(RowCsvFiles.freeze(basis(few,";","codice"),bytes(few)).rows().better()).isEmpty();
+
+    String links="codice;via;civico\n1;a;1\n2;;\n3;;\n4;b;\n";
+    var basis=basis(links,";","codice");
+    var step=step(basis,"via","civico");
+    assertThat(RowCsvFiles.freeze(basis,bytes(links)).rows().better()).singleElement().satisfies(better->{
+      assertThat(better.code()).isEqualTo("KEY_INCOMPLETE");
+      assertThat(better.message()).startsWith("In 2 righe");
+    });
+    step.put("optionalKey",true);
+    assertThat(RowCsvFiles.freeze(basis,bytes(links)).rows().better()).isEmpty();
+  }
+
+  @Test void onlyAQuoteOutOfPlaceRefusesTheFile() {
+    for (var broken:Map.of("a;b\n1;x\n2;\"y\n3;z\n",3,"a;b\r\n1;\"x\r\ny\"\r\n2;\"y\"z\r\n",4).entrySet()) {
+      var failure=catchThrowableOfType(IllegalArgumentException.class,()->new ManagedFileProfiler().csvV2(bytes(broken.getKey())));
+      assertThat(failure).hasMessage("CSV con virgolette non chiuse alla riga "+broken.getValue());
+      assertThat(ManagedProfileFailurePolicy.classify(failure,java.time.Duration.ZERO).retainedDetail()).isEqualTo(failure.getMessage());
+    }
+  }
+
+  @ParameterizedTest @ValueSource(strings={"en-US","it-IT","fr-FR"})
+  void theLineOfAQuoteIsWholeInALongFile(String locale) {
+    var before=Locale.getDefault();
+    try {
+      Locale.setDefault(Locale.forLanguageTag(locale));
+      var good=IntStream.rangeClosed(2,1501).mapToObj(i->i+";x").collect(Collectors.joining("\n","a;b\n","\n"));
+      for (var row:List.of("9;\"y\n3;z\n","9;\"y\"z\n3;z\n"))
+        assertThatThrownBy(()->new ManagedFileProfiler().csvV2(bytes(good+row))).hasMessage(CsvFormatAdapter.QUOTES+1502);
+    } finally { Locale.setDefault(before); }
+  }
+
+  @Test void oneShortRowDoesNotChangeTheSeparator() {
+    // Every other row has as many commas as the header: with the comma all of them would seem right.
+    String csv="codice;cognome, nome;via\n1;Rossi, Mario;Roma\n2;Bianchi, Anna;Udine\n3;Verdi, Ugo\n4;Neri, Ida;Muggia\n";
+    assertThat(new ManagedFileProfiler().csvV2(bytes(csv)).metadata()).containsEntry("delimiter",";").containsEntry("columns",3)
+        .containsEntry("rows",4);
+    // Nor does a quote out of place: read with the comma it would be a letter, and nobody would know of it.
+    assertThatThrownBy(()->new ManagedFileProfiler().csvV2(bytes(csv.replace("Verdi, Ugo","\"Verdi\", Ugo;Gorizia"))))
+        .hasMessage(CsvFormatAdapter.QUOTES+4);
+  }
+
+  @Test void theSeparatorIsTheOneThatReadsMoreRows() {
+    // The header has as many of both. Every data row has one of the two, and one row is short.
+    var rows=IntStream.range(0,20).mapToObj(i->i+",v"+i).collect(Collectors.joining("\n","a,b;c\n","\nsolo\n"));
+    assertThat(new ManagedFileProfiler().csvV2(bytes(rows)).metadata()).containsEntry("delimiter",",").containsEntry("rows",21);
+    var other=IntStream.range(0,20).mapToObj(i->i+";v"+i).collect(Collectors.joining("\n","a,b;c\n","\nsolo\n"));
+    assertThat(new ManagedFileProfiler().csvV2(bytes(other)).metadata()).containsEntry("delimiter",";").containsEntry("rows",21);
+  }
+
+  @Test void choicesKeepOneFormAndForgetTheAnswerOfAnotherKey() {
+    var choices=new RowCsvChoices(new TreeSet<>(List.of(5,2)),Set.of(List.of("b","a"),List.of("codice")));
+    assertThat(canonical(choices.json())).isEqualTo("{\"guaranteed\":[[\"b\",\"a\"],[\"codice\"]],\"notRecords\":[2,5]}");
+    assertThat(RowCsvChoices.parse(choices.json())).isEqualTo(choices);
+    String csv="codice;nome\n1;a\n";
+    assertThat(choices.of(basis(csv,";","codice"))).isEqualTo(new RowCsvChoices(new TreeSet<>(List.of(2,5)),Set.of(List.of("codice"))));
+    assertThat(choices.of(basis(csv,";","nome")).guaranteed()).isEmpty();
+  }
+
+  @Test void aLargeFileWithAThousandRowsOutIsNotSlower() {
+    for (String key:List.of("codice","sempre")) {
+      long good=time(large(false),key),bad=time(large(true),key);
+      System.out.printf("ROWS_TIMING key=%s good=%d ms held=%d ms%n",key,good/1_000_000,bad/1_000_000);
+      assertThat(bad).isLessThan(good*3+2_000_000_000L);
+    }
+  }
+
+  private static String large(boolean defects) {
+    var csv=new StringBuilder("codice;nome;note;quartiere;sempre\n");
+    for (int i=0;i<100_000;i++) {
+      if (defects && i%100==0) csv.append(i%200==0?";Vuota;x;Q1;s\n":"C1;Ripetuta "+i+";x;Q1;s\n");
+      else csv.append('C').append(i).append(";Nome ").append(i).append(";Nota ").append(i%5000).append(";Q").append(i%40).append(";s\n");
+    }
+    return csv.toString();
+  }
+
+  private long time(String csv,String key) {
+    var basis=basis(csv,";",key);
+    long best=Long.MAX_VALUE;
+    for (int i=0;i<4;i++) {
+      long start=System.nanoTime();
+      var frozen=RowCsvFiles.freeze(basis,bytes(csv));
+      best=Math.min(best,System.nanoTime()-start);
+      assertThat(frozen.asset().get("rowGroups")).hasSize(100_000);
+    }
+    return best;
+  }
+}

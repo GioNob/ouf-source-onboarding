@@ -293,7 +293,7 @@ class RowCsvExecutionTest {
     var terms=new RowCsvTerms(model,pin).configuration((ObjectNode)v.get("terms"));
     var approval=new RowCsvCompiler.Approval(UUID.fromString(pin.get("practiceRef").asText()),UUID.fromString(id(120)),
         UUID.fromString(id(121)),hash(model),8,model,(ObjectNode)v.at("/rounds/1/callback/manifest"),terms,
-        pin.get("generation").asText(),"staging://fixture/approved",java.time.Instant.now(),"test","policy:fixture",null,null,links);
+        pin.get("generation").asText(),"staging://fixture/approved",java.time.Instant.now(),"test","policy:fixture",null,null,links,RowCsvChoices.NONE,null);
     return RowCsvCompiler.compile(new PublishedBundleCompiler(new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(JSON)),
         approval,raw);
   }

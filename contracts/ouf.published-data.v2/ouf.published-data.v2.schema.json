@@ -60,6 +60,7 @@
         "publicationRef",
         "visibleHash",
         "count",
+        "heldRows",
         "linksRestricted",
         "items",
         "nextCursor"
@@ -79,6 +80,12 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 10000
+        },
+        "heldRows": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Righe del file ferme in quarantena. Non sono fra gli elementi pubblicati."
         },
         "linksRestricted": {
           "type": "boolean",
@@ -112,6 +119,7 @@
         "publicationRef",
         "visibleHash",
         "count",
+        "heldRows",
         "linksRestricted",
         "items",
         "nextCursor"
@@ -131,6 +139,12 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 10000
+        },
+        "heldRows": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Righe del file ferme in quarantena. Non sono fra gli elementi pubblicati."
         },
         "linksRestricted": {
           "type": "boolean",
@@ -411,6 +425,7 @@
       "publicationRef": "10000000-0000-4000-8000-000000000001:1:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "visibleHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "count": 2,
+      "heldRows": 0,
       "linksRestricted": true,
       "nextCursor": null,
       "items": [
@@ -508,6 +523,7 @@
       "publicationRef": "10000000-0000-4000-8000-000000000001:1:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "visibleHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "count": 2,
+      "heldRows": 0,
       "linksRestricted": true,
       "nextCursor": null,
       "items": [

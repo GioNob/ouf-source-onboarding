@@ -41,35 +41,41 @@ public class RowCsvValuesThsApi {
       return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore())
           .body(json.writeValueAsBytes(reviews.humanValues(actor,UUID.fromString(id),Integer.parseInt(from[0]))));
     } catch (JsonProcessingException impossible) {
-      return failed(impossible);
-    } catch (SecurityException denied) {
-      return error(404,"CSV_VALUES_NOT_VISIBLE");
+      return failed(impossible,"CSV_VALUES");
     } catch (RuntimeException failure) {
-      var delay=RowCsvPractice.classify(failure).retryDelay();
-      if (delay!=null) return ResponseEntity.status(503).cacheControl(CacheControl.noStore())
-          .header("Retry-After",Long.toString(Math.max(5,delay.toSeconds()))).body(Map.of("code","CSV_VALUES_WAIT"));
-      if (failure instanceof DomainFailure known) switch (known.status()) {
-        // The same answer for who may not read and for a card that does not exist.
-        case FORBIDDEN,NOT_FOUND: return error(404,"CSV_VALUES_NOT_VISIBLE");
-        case BAD_REQUEST: return error(400,"THS_REVIEW_INVALID");
-        case GONE: return error(410,"CSV_FILE_GONE");
-        case CONFLICT: if ("CSV_FILE_CHANGED".equals(known.code())) return error(409,known.code());
-        case PRECONDITION_FAILED:
-          if ("VERIFYING".equals(known.properties().get("state"))) return ResponseEntity.status(412).cacheControl(CacheControl.noStore())
-              .body(Map.of("code","THS_REVIEW_STALE_CARD","state","VERIFYING"));
-          return error(412,"THS_REVIEW_STALE_CARD");
-        default:
-      }
-      return failed(failure);
+      return refused(failure,"CSV_VALUES");
     }
   }
 
-  private static ResponseEntity<?> failed(Exception failure) {
-    LOG.warn("CSV_VALUES_FAILED {}",failure.getClass().getSimpleName());
-    return error(500,"CSV_VALUES_FAILED");
+  /** The closed outcomes of a page that reads the file: neither the answer nor the log quotes it. */
+  static ResponseEntity<?> refused(RuntimeException failure,String kind) {
+    if (failure instanceof SecurityException) return error(404,kind+"_NOT_VISIBLE");
+    var delay=RowCsvPractice.classify(failure).retryDelay();
+    if (delay!=null) return ResponseEntity.status(503).cacheControl(CacheControl.noStore())
+        .header("Retry-After",Long.toString(Math.max(5,delay.toSeconds()))).body(Map.of("code",kind+"_WAIT"));
+    if (failure instanceof DomainFailure known) switch (known.status()) {
+      // The same answer for who may not read and for a card that does not exist.
+      case FORBIDDEN,NOT_FOUND: return error(404,kind+"_NOT_VISIBLE");
+      case BAD_REQUEST: return error(400,"THS_REVIEW_INVALID");
+      case GONE: return error(410,"CSV_FILE_GONE");
+      case CONFLICT: if ("CSV_FILE_CHANGED".equals(known.code())) return error(409,known.code());
+      case PRECONDITION_FAILED:
+        var stale=new LinkedHashMap<String,Object>(Map.of("code","THS_REVIEW_STALE_CARD"));
+        if ("VERIFYING".equals(known.properties().get("state"))) stale.put("state","VERIFYING");
+        // The page follows the card that took the place of this one.
+        if (known.properties().get("replacementChallengeId") instanceof UUID next) stale.put("replacementChallengeId",next);
+        return ResponseEntity.status(412).cacheControl(CacheControl.noStore()).body(stale);
+      default:
+    }
+    return failed(failure,kind);
   }
 
-  private static ResponseEntity<?> error(int status,String code) {
+  static ResponseEntity<?> failed(Exception failure,String kind) {
+    LOG.warn("{}_FAILED {}",kind,failure.getClass().getSimpleName());
+    return error(500,kind+"_FAILED");
+  }
+
+  static ResponseEntity<?> error(int status,String code) {
     return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(Map.of("code",code));
   }
 }

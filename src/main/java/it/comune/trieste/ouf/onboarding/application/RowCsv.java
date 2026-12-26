@@ -26,6 +26,7 @@ final class RowCsv {
         for (var row:parser) {
           if (empty(row,header.size(),text)) continue;
           require(CsvLimits.readable(++rows,header.size()),"CSV_COUNTS");
+          if (RowCsvRows.unreadable(row,header)!=null) continue;
           for (var field:header) {
             var value=row.get(field);
             if (!value.isEmpty()) {
@@ -60,7 +61,8 @@ final class RowCsv {
       try (var parser=CsvFormatAdapter.format(delimiter,'"').parse(new StringReader(text))) {
         var tally=new RowCsvTally(contract,bytes.length);
         tally.header(parser.getHeaderNames(),delimiter);
-        for (var row:parser) if (!empty(row,parser.getHeaderNames().size(),text)) tally.accept(row);
+        var header=parser.getHeaderNames();
+        for (var row:parser) if (!empty(row,header.size(),text)) tally.accept(row,RowCsvRows.unreadable(row,header)==null);
         return tally.finish(digest(bytes));
       }
     } catch (IOException|UncheckedIOException invalid) {
@@ -110,119 +112,48 @@ final class RowCsv {
     return CsvFormatAdapter.format(projection.required("delimiter").asText(),projection.required("quote").asText().charAt(0));
   }
 
+  /** A line without any value is not a row. A row that does not fit the table is one: {@link RowCsvRows#unreadable}. */
   static boolean empty(org.apache.commons.csv.CSVRecord row,int width,String text) {
     int pos=Math.toIntExact(row.getCharacterPosition());
-    if(width==1) {
-      if(pos<text.length() && (text.charAt(pos)=='\r' || text.charAt(pos)=='\n')) return true;
-    } else if(row.stream().allMatch(cell->CellWhitespace.trim(cell).isEmpty())) return true;
-    if(row.size()<width || CsvFormatAdapter.overflow(row,width)) {
-      int line=1;
-      for(int i=0;i<pos;i++) {
-        char c=text.charAt(i);
-        if(c=='\r' || c=='\n' && (i==0 || text.charAt(i-1)!='\r')) line++;
-      }
-      throw new IllegalArgumentException((row.size()<width?"CSV incompleto alla riga ":"CSV con dati oltre le colonne alla riga ")+line);
-    }
-    return false;
+    if(width==1) return pos<text.length() && (text.charAt(pos)=='\r' || text.charAt(pos)=='\n');
+    return row.stream().allMatch(cell->CellWhitespace.trim(cell).isEmpty());
   }
 
-  static void keys(JsonNode basis,JsonNode columns) {
-    keys(basis,columns,false);
-  }
-
-  static void keys(JsonNode basis,JsonNode columns,boolean enabled) {
+  /** What the plan says about its keys, once the rows are known. Which rows a key lets in is decided by {@link RowCsvRows}. */
+  static void keys(JsonNode basis,Frozen frozen,boolean enabled) {
     boolean local=enabled && RowLocalKey.present(basis);
     if (local) RowLocalKey.plan(basis);
-    classify(basis,columns,true,local);
-  }
-
-  private static ArrayNode classify(JsonNode basis,JsonNode columns,boolean verifyKeys,boolean local) {
-    var ordered=JSON.createArrayNode();
     var leaves=RowModel.index(basis.at("/plan/leaves"),"field");
-    var groups=RowModel.index(basis.at("/plan/groups"),"id");
-    int count=basis.at("/source/observed/rowCount").intValue();
-    var assigned=new IdentityHashMap<JsonNode,List<Integer>>();
-    var conditions=new IdentityHashMap<JsonNode,Set<String>>();
-    JsonNode fallback=null;
-    for (var group:groups.values()) {
-      require(!group.path("reason").asText().isBlank(),"GROUP_REASON");
-      if (group.path("when").isEmpty()) {
-        require(fallback==null,"DUPLICATE_DEFAULT");
-        fallback=group;
-      }
-      for (var condition:group.path("when")) conditions.put(condition,RowModel.strings(condition.get("in")));
-    }
-    for (int i=0;i<count;i++) {
-      JsonNode match=null;
-      for (var group:groups.values()) {
-        if (group==fallback) continue;
-        boolean matches=true;
-        for (var condition:group.get("when")) {
-          var value=columns.required(condition.get("field").asText()).required(i);
-          if (!value.isTextual() || !conditions.get(condition).contains(value.textValue())) matches=false;
-        }
-        if (matches) {
-          require(match==null,"GROUP_OVERLAP");
-          match=group;
-        }
-      }
-      if (match==null) match=fallback;
-      require(match!=null,"GROUP_MISSING");
-      ordered.add(match.required("id"));
-      if ("INCLUDE".equals(match.path("action").asText()))
-        assigned.computeIfAbsent(match,k->new ArrayList<>()).add(i);
-    }
-    require(!assigned.isEmpty(),"NO_RECORD_GROUP");
-    if (!verifyKeys) return ordered;
-    for (var group:groups.values()) if (group.has("key")) {
+    for (var group:basis.at("/plan/groups")) if (group.has("key")) {
       var key=group.get("key");
       require(!key.isEmpty() && key.size()<=3 && RowModel.strings(key).size()==key.size(),"RECORD_KEY");
       for (var field:key) {
         var leaf=leaves.get(field.asText());
-        require(leaf!=null && columns.has(field.asText()) && "record".equals(leaf.at("/target/node").asText())
+        require(leaf!=null && frozen.columns().has(field.asText()) && "record".equals(leaf.at("/target/node").asText())
             && (local && RowLocalKey.technical(leaf)
                 || "IDENTITY".equals(leaf.at("/target/role").asText()) && !leaf.at("/target/propertyIri").asText().isBlank()),"RECORD_KEY");
       }
-      var rows=assigned.getOrDefault(group,List.of());
-      // Test the full ordered tuple and every maximal proper non-empty subset.
-      for (int skip=-1;skip<(key.size()==1?0:key.size());skip++) {
-        var tuples=new HashSet<List<String>>();
-        for (int i:rows) {
-          var tuple=new ArrayList<String>();
-          for (int j=0;j<key.size();j++) if (j!=skip) {
-            var cell=columns.required(key.get(j).asText()).required(i);
-            String value=cell.isTextual()?CellWhitespace.trim(cell.textValue()):"";
-            require(!value.isEmpty(),"KEY_INCOMPLETE");
-            tuple.add(value);
-          }
-          tuples.add(tuple);
-        }
-        require(skip<0 ? tuples.size()==rows.size() : tuples.size()<rows.size(),"KEY_UNIQUENESS_OR_MINIMALITY");
-      }
     }
-    return ordered;
+    require(frozen.minimal(),RowCsvRows.REDUNDANT);
+    require(RowCsvRows.counts(basis.path("plan"),frozen.asset().get("rowGroups")).entered()>0,"NO_RECORD_GROUP");
   }
 
-  static ObjectNode snapshot(JsonNode basis,byte[] bytes) {
-    return freeze(basis,bytes).columns();
+  /** @param rows how the rows were judged, only for who has just read the file */
+  record Frozen(ObjectNode columns,ObjectNode asset,boolean minimal,RowCsvRows rows) {
+    Frozen(ObjectNode columns,ObjectNode asset,boolean minimal) { this(columns,asset,minimal,null); }
   }
 
-  record Frozen(ObjectNode columns,ObjectNode asset) {}
-
-  static Frozen freeze(JsonNode basis,byte[] bytes) {
-    return freeze(basis,bytes,null);
+  /** The choices are those saved with the practice: without them the same file would give other rows. */
+  static Frozen freeze(JsonNode basis,byte[] bytes,RowCsvChoices choices) {
+    return freeze(basis,bytes,choices,null);
   }
 
-  static Frozen freeze(JsonNode basis,byte[] bytes,ObjectNode warnings) {
-    return freeze(basis,bytes,warnings,false);
-  }
-
-  static Frozen freeze(JsonNode basis,byte[] bytes,ObjectNode warnings,boolean verifyReaders) {
-    return freeze(basis,bytes,warnings,verifyReaders,null);
+  static Frozen freeze(JsonNode basis,byte[] bytes,RowCsvChoices choices,ObjectNode warnings) {
+    return freeze(basis,bytes,choices,warnings,false,null);
   }
 
   /** The rule is the one saved with the practice, never the current one: the proof must come out identical. */
-  static Frozen freeze(JsonNode basis,byte[] bytes,ObjectNode warnings,boolean verifyReaders,
+  static Frozen freeze(JsonNode basis,byte[] bytes,RowCsvChoices choices,ObjectNode warnings,boolean verifyReaders,
                        RowCsvReaderProofs.PartialRule rule) {
     var src=basis.required("source");
     require(RowV2.is(basis) && "CSV".equals(src.path("mode").asText())
@@ -263,14 +194,18 @@ final class RowCsv {
           require(cells.size()<=512,"CSV_READER_LIMIT");
           for (var field:parser.getHeaderNames()) readers.put(field,new RowCsvReaderProofs.Column(contract));
         }
+        var header=parser.getHeaderNames();
+        var unreadable=new ArrayList<RowCsvRows.Code>();
         int rows=0;
         long expectedRows=observed.required("rowCount").asLong();
         for (var row:parser) {
           if (empty(row,cells.size(),text)) continue;
           require(++rows<=expectedRows && CsvLimits.readable(rows,cells.size()),"CSV_COUNTS");
+          var reason=RowCsvRows.unreadable(row,header);
+          unreadable.add(reason);
           var included=JSON.createObjectNode();
           for (var column:cells.entrySet()) {
-            var value=row.get(column.getKey());
+            var value=reason==null?row.get(column.getKey()):"";
             if (verifyReaders) readers.get(column.getKey()).accept(value);
             JsonNode cell=value.isEmpty()?NullNode.instance:TextNode.valueOf(value);
             column.getValue().add(cell);
@@ -296,9 +231,10 @@ final class RowCsv {
           require(expected.required("nullCount").asLong()==missing && expected.required("distinctCount").asLong()==freq.size()
               && hash(freq).equals(expected.required("frequenciesHash").asText()),"CSV_FREQUENCIES");
         }
+        var judged=RowCsvRows.classify(basis,cells,unreadable,choices);
+        asset.set("rowGroups",judged.outcome());
+        return new Frozen(columns,asset,judged.minimal(),judged);
       }
-      asset.set("rowGroups",classify(basis,columns,false,false));
-      return new Frozen(columns,asset);
     } catch (IOException|UncheckedIOException|java.security.NoSuchAlgorithmException e) {
       throw new IllegalArgumentException("VALUE_EVIDENCE_MISSING");
     }

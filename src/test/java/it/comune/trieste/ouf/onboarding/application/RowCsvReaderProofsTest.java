@@ -298,9 +298,9 @@ class RowCsvReaderProofsTest {
         .set("detail",p.transport().at("/columns/1/columnHash"));
     var draft=RowDraft.first(java.util.UUID.fromString(basis.path("analysisId").asText()),pin,p.source(),basis,null);
     RowDraft.readers(draft,p);
-    RowCsv.freeze(draft,bytes,null,true);
+    RowCsv.freeze(draft,bytes,RowCsvChoices.NONE,null,true,null);
     bytes[bytes.length-2]='3';
-    assertThatThrownBy(()->RowCsv.freeze(draft,bytes,null,true)).hasMessage("CSV_HASH");
+    assertThatThrownBy(()->RowCsv.freeze(draft,bytes,RowCsvChoices.NONE,null,true,null)).hasMessage("CSV_HASH");
   }
 
   @Test void typedColumnsAndVerifiedVocabularyShareOneDraft() throws Exception {
@@ -335,7 +335,7 @@ class RowCsvReaderProofsTest {
     var draft=RowDraft.first(java.util.UUID.fromString(basis.path("analysisId").asText()),pin,proofs.source(),basis,null);
     assertThat(CodelistPractice.present(draft)).isTrue();
     RowDraft.readers(draft,proofs);
-    RowCsv.freeze(draft,bytes,null,true);
+    RowCsv.freeze(draft,bytes,RowCsvChoices.NONE,null,true,null);
   }
 
   @Test void exactAndBounded() {
