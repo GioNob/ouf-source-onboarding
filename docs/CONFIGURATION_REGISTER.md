@@ -1,5 +1,18 @@
 # Registro della configurazione di Source Onboarding
 
+## Scadenza dei file mai approvati (D-201, V102)
+
+| Proprietà | Tipo e default | Segreti | Attivazione e ripristino |
+|---|---|---|---|
+| `ouf.onboarding.file-expiry.default-days` · `OUF_ONB_FILE_EXPIRY_DEFAULT_DAYS` | Intero fra minimo e massimo, `30`. Termine di un ente che non ne ha scelto uno nella pagina. | Nessuno | Vale al riavvio anche per i file già caricati. Il preavviso resta intero. |
+| `ouf.onboarding.file-expiry.notice-days` · `OUF_ONB_FILE_EXPIRY_NOTICE_DAYS` | Intero da 7 al minimo, `7`. Giorni di preavviso. | Nessuno | V102 rifiuta una scadenza con meno di 7 giorni di preavviso. |
+| `ouf.onboarding.file-expiry.min-days` · `OUF_ONB_FILE_EXPIRY_MIN_DAYS` | Intero, `7`. Minimo ammesso nella pagina. | Nessuno | Un termine già scelto non cambia. |
+| `ouf.onboarding.file-expiry.max-days` · `OUF_ONB_FILE_EXPIRY_MAX_DAYS` | Intero fino a 3650, `365`. Massimo ammesso nella pagina. | Nessuno | Come sopra. |
+| `ouf.onboarding.file-expiry.standard-retention-ref` · `OUF_ONB_FILE_EXPIRY_STANDARD_RETENTION_REF` | Testo, `retention://managed-files/30d`. Conservazione dichiarata da un caricamento ordinario. Ogni altra è un vincolo e il file non scade. | Nessuno | Deve coincidere con quella usata dal caricamento, altrimenti nessun file scade. |
+| `ouf_onboarding.uploaded_file_expiry`, `uploaded_file_term` (V102) | Stato e traccia per file. Registro delle modifiche del termine per ente. | No, contengono il codice utente | Conservare negli snapshot insieme a `managed_file_asset`. |
+
+Il processo riusa `ouf.onboarding.row-model.csv-resume-initial-ms` per il primo avvio. [Istruzioni e stati](FILE_EXPIRY.md)
+
 ## Valori da decidere (ouf.codelist-doubts.v1)
 
 | Proprietà | Tipo e default | Segreti | Attivazione e ripristino |

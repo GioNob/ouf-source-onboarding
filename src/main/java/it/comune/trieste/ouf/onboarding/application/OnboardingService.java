@@ -194,6 +194,7 @@ public class OnboardingService {
       String correlation,String authenticationContextRef,String fingerprint,boolean managed){
     if(!"HUMAN_USER".equals(actor.type()))throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_HUMAN_APPROVAL_REQUIRED","Approval requires a HUMAN_USER identity");
     Map<String,Object> v=lockChallengeVersion(sourceId,versionId);
+    UploadedFileExpiry.file(db,versionId).ifPresent(file->UploadedFileExpiry.lockAvailable(db,file));
     if (!managed && db.sql("""
         select exists(select from ouf_onboarding.managed_onboarding_review where onboarding_version_id=:v
           union all select from ouf_onboarding.csv_review where practice_id=:v)
