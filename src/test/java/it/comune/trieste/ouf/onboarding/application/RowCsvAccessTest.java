@@ -78,7 +78,7 @@ class RowCsvAccessTest {
   }
   @Test void restrictedProposalAndEvidence() {
     assertThat(propose()).isEqualTo(basis);
-    assertThat(RowCsv.snapshot(basis,vector.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8))).isNotEmpty();
+    assertThat(RowCsvFiles.columns(basis,vector.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8))).isNotEmpty();
   }
   @Test void datasetIsNotAPublishedTerm() {
     assertThat(new RowCsvTerms(basis,vector.get("pin")).request().get("terms").toString()).doesNotContain(DATASET);

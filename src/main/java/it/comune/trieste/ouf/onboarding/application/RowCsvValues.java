@@ -46,8 +46,9 @@ final class RowCsvValues implements RowCsvReadings.Held {
       for (var row:parser) {
         if (RowCsv.empty(row,width,text)) continue;
         require(CsvLimits.readable(++count,width),"CSV_COUNTS");
+        boolean readable=RowCsvRows.unreadable(row,header)==null;
         for (int i=0;i<width;i++) {
-          var cell=row.get(i);
+          var cell=readable?row.get(i):"";
           if (cell.isEmpty()) {
             empty[i]++;
             continue;

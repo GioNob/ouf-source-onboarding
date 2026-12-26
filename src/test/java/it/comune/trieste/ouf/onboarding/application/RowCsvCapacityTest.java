@@ -20,7 +20,7 @@ class RowCsvCapacityTest {
 
   /** The same rows again and again, as in a longer file. */
   private static Size size(ObjectNode model,String csv,int times) {
-    var once=RowCsv.freeze(model,csv.getBytes(StandardCharsets.UTF_8));
+    var once=RowCsvFiles.freeze(model,csv.getBytes(StandardCharsets.UTF_8));
     var columns=JSON.createObjectNode();
     var asset=JSON.createObjectNode();
     var groups=asset.putArray("rowGroups");
@@ -28,7 +28,7 @@ class RowCsvCapacityTest {
       for (var column:once.columns().properties()) columns.withArray(column.getKey()).addAll((ArrayNode)column.getValue());
       groups.addAll((ArrayNode)once.asset().get("rowGroups"));
     }
-    return RowCsvCapacity.measure(model,new RowCsv.Frozen(columns,asset));
+    return RowCsvCapacity.measure(model,new RowCsv.Frozen(columns,asset,true));
   }
 
   // Deliveries that Ingestion really made for these ten rows, then the bytes of a complete lot of a hundred.

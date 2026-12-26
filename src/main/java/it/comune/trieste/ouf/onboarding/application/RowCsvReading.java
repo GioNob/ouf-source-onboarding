@@ -9,7 +9,7 @@ import java.util.*;
 
 /** The verified columns of one revision, in the compact form that serves every page. Immutable. */
 final class RowCsvReading implements RowCsvReadings.Held, RowCsv.Cells {
-  /** Everything a page depends on. The basis has the source, with the digest of the file. */
+  /** Everything a page depends on. The basis has the source, with the digest of the file. The revision has its choices. */
   record Key(String tenant,String issuer,String subject,UUID practice,int revision,int version,
              UUID asset,String staging,String basis,String digest) implements RowCsvReadings.Key {
     @Override public UUID owner() { return practice; }
@@ -24,25 +24,37 @@ final class RowCsvReading implements RowCsvReadings.Held, RowCsv.Cells {
   private final String digest;
   private final int size;
   private final boolean proven;
+  private final boolean minimal;
 
   /**
    * One scan for the pages, the attestation and the compiler. With reader proofs, it also counts them again.
    * If they do not match, the values are still those of the file: the compiler repeats the check and tells the reason.
    */
-  static RowCsvReading of(JsonNode basis,byte[] bytes,ObjectNode warnings,RowCsvReaderProofs proofs) {
+  static RowCsvReading of(JsonNode basis,byte[] bytes,RowCsvChoices choices,ObjectNode warnings,RowCsvReaderProofs proofs) {
+    return of(basis,bytes,choices,warnings,proofs,rows->{});
+  }
+
+  /** The judgement on the rows needs every cell of the file: who wants it takes it now, because the reading does not keep it. */
+  static RowCsvReading of(JsonNode basis,byte[] bytes,RowCsvChoices choices,ObjectNode warnings,RowCsvReaderProofs proofs,
+                          java.util.function.Consumer<RowCsvRows> judged) {
     if (proofs!=null) {
       try {
-        return new RowCsvReading(RowCsv.freeze(basis,bytes,warnings,true,proofs.rule()),bytes.length,true);
+        var frozen=RowCsv.freeze(basis,bytes,choices,warnings,true,proofs.rule());
+        judged.accept(frozen.rows());
+        return new RowCsvReading(frozen,bytes.length,true);
       } catch (IllegalArgumentException unproven) {
         if (warnings!=null) warnings.removeAll();
       }
     }
-    return new RowCsvReading(RowCsv.freeze(basis,bytes,warnings),bytes.length,proofs==null);
+    var frozen=RowCsv.freeze(basis,bytes,choices,warnings);
+    judged.accept(frozen.rows());
+    return new RowCsvReading(frozen,bytes.length,proofs==null);
   }
 
   RowCsvReading(RowCsv.Frozen frozen,int size,boolean proven) {
     this.size=size;
     this.proven=proven;
+    minimal=frozen.minimal();
     digest=hash(frozen.columns());
     asset=canonical(frozen.asset()).getBytes(StandardCharsets.UTF_8);
     rows=frozen.asset().required("rowHashes").size();
@@ -81,7 +93,7 @@ final class RowCsvReading implements RowCsvReadings.Held, RowCsv.Cells {
       for (int i=0;i<rows;i++) column.add(at(field,i));
     }
     try {
-      return new RowCsv.Frozen(columns,(ObjectNode)JSON.readTree(asset));
+      return new RowCsv.Frozen(columns,(ObjectNode)JSON.readTree(asset),minimal);
     } catch (IOException impossible) { throw new UncheckedIOException(impossible); }
   }
 

@@ -51,13 +51,13 @@ class RowVectorTest {
     }
     var lists=fixture("casi-riferimento/liste");
     var bytes=l.required("csvUtf8").asText().getBytes(StandardCharsets.UTF_8);
-    var qualified=RowCsv.freeze(lists.get("model"),bytes).asset();
+    var qualified=RowCsvFiles.freeze(lists.get("model"),bytes).asset();
     var groups=qualified.remove("rowGroups");
     assertThat(groups.size()).isEqualTo(qualified.get("rowHashes").size());
     for (var group:groups) assertThat(group).isEqualTo(lists.at("/model/plan/groups/0/id"));
     assertThat(qualified).isEqualTo(l.get("asset"));
     bytes[bytes.length-2]++;
-    assertThatThrownBy(()->RowCsv.freeze(lists.get("model"),bytes)).hasMessage("CSV_HASH");
+    assertThatThrownBy(()->RowCsvFiles.freeze(lists.get("model"),bytes)).hasMessage("CSV_HASH");
     var proof=(ObjectNode)t.get("evidence");
     proof.remove("attestations");
     assertThat(hash(t)).isEqualTo(g.at("/preflight/candidateHash").asText());
@@ -110,7 +110,7 @@ class RowVectorTest {
         if (!field.equals("lista")) counts.put(field.equals("sigla")?"M01":"X",rows);
         stats.put("nullCount",counts.isEmpty()?rows:0).put("distinctCount",counts.size()).put("frequenciesHash",hash(counts));
       }
-      var frozen=RowCsv.freeze(basis,bytes);
+      var frozen=RowCsvFiles.freeze(basis,bytes);
       var digest=hash(JSON.createObjectNode().put("sigla","M01").putNull("lista").put("voce","X"));
       assertThat(frozen.asset().path("rowHashes").size()).isEqualTo(rows);
       assertThat(frozen.asset().path("rowHashes").get(rows-1).asText()).isEqualTo(digest);
@@ -181,7 +181,7 @@ class RowVectorTest {
       RowDelivery.verifyAck((ObjectNode)ack,UUID.fromString(body.required("eventId").asText()),hash(body));
     var csv=fixture("casi-riferimento/esclusione");
     var file=vector("pins").required("file");
-    var columns=RowCsv.snapshot(csv.get("model"),csv.at("/input/csv").asText().getBytes(StandardCharsets.UTF_8));
+    var columns=RowCsvFiles.columns(csv.get("model"),csv.at("/input/csv").asText().getBytes(StandardCharsets.UTF_8));
     assertThat(file.required("fileHash")).isEqualTo(csv.at("/model/source/observed/fileHash"));
     assertThat(file.required("unitProfileRef")).isEqualTo(csv.at("/model/source/unitProfileRef"));
     assertThat(columns.required("titolo").size()).isEqualTo(file.get("lastOrdinal").asInt()+1);
@@ -276,7 +276,7 @@ class RowVectorTest {
       var projected=SourceApiSchemaV2.project(source.get("schemaVersion").asText(),raw,version==2);
       require(source.get("projection").equals(projected.projection())
           && source.get("schemaHash").asText().equals(projected.schemaHash()),"API_PROJECTION");
-    } else if (version==2) RowCsv.snapshot(m,doc.at("/input/csv").asText().getBytes(StandardCharsets.UTF_8));
+    } else if (version==2) RowCsvFiles.columns(m,doc.at("/input/csv").asText().getBytes(StandardCharsets.UTF_8));
     RowModel.validate(m,manifest);
     require(hash(source).equals(m.at("/result/binding/profileHash").asText()),"PROFILE_HASH");
     var errors=JSON.createArrayNode();

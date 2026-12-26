@@ -57,10 +57,11 @@ final class RowCsvTally {
     packed=new FrequencyBuffer(size,header.size());
   }
 
-  void accept(CSVRecord row) {
+  /** A row that does not fit the table is counted, with no value in any column. */
+  void accept(CSVRecord row,boolean readable) {
     require(CsvLimits.readable(++rows,header.size()),"CSV_COUNTS");
     for (int i=0;i<header.size();i++) {
-      var value=row.get(i);
+      var value=readable?row.get(i):"";
       readers.get(i).accept(value);
       packed.add(value);
     }

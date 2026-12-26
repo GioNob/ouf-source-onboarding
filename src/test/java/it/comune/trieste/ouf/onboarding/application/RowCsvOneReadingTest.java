@@ -43,7 +43,7 @@ class RowCsvOneReadingTest extends RowCsvPracticeFixture {
     try (var counted=mockStatic(RowCsv.class,CALLS_REAL_METHODS)) {
       step.run();
       return (int)mockingDetails(RowCsv.class).getInvocations().stream()
-          .filter(i->i.getMethod().getName().equals("freeze") && i.getArguments().length==5).count();
+          .filter(i->i.getMethod().getName().equals("freeze") && i.getArguments().length==6).count();
     }
   }
 
@@ -100,6 +100,9 @@ class RowCsvOneReadingTest extends RowCsvPracticeFixture {
           """).param("a",asset).param("ref",ref).param("h",new CanonicalHash(JSON).ofBytes(bytes)).param("n",bytes.length)
           .param("t",tenant).update();
       var requested=(UUID)files.requestMcpProfile(asset,"key",null).get("job_id");
+      // The database is shared, and one job runs at a time: those that other tests left are not of this one.
+      db.sql("update ouf_onboarding.file_profile_job set state='CANCELLED',completed_at=clock_timestamp() where job_id<>:j and state in ('READY','RUNNING','RETRY_WAIT')")
+          .param("j",requested).update();
       var job=files.claimProfile("worker",Duration.ofMinutes(2),Instant.now()).orElseThrow();
       assertThat(job.get("job_id")).isEqualTo(requested);
       files.completeProfile(requested,"worker",((Number)job.get("generation")).longValue(),bytes,"object://sample/fixture");

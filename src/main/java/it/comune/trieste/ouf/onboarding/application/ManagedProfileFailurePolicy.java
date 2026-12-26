@@ -16,7 +16,7 @@ public final class ManagedProfileFailurePolicy {
       "file size outside profiling limits","unsupported media type");
   /** Texts for the person: positions and limits, never content. */
   public static boolean csvDiagnostic(String detail) {
-    return detail!=null && detail.matches("CSV (incompleto|con dati oltre le colonne) alla riga [1-9][0-9]{0,7}") || CsvLimits.refused(detail);
+    return detail!=null && detail.matches(CsvFormatAdapter.QUOTES+"[1-9][0-9]{0,7}") || CsvLimits.refused(detail);
   }
   public static Decision classify(Exception failure,Duration legacyDelay){
     if(legacyDelay==null||legacyDelay.isNegative())throw new IllegalArgumentException("ONB_RETRY_DELAY_INVALID");

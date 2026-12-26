@@ -13,7 +13,8 @@ import java.util.UUID;
  */
 final class RowCsvChecked implements RowCsvReadings.Held {
   /** The model has the source, with the digest of the file, and every rule applied to the rows. */
-  record Key(UUID practice,String staging,String model,String proofs,RowCsvReaderProofs.PartialRule rule,boolean local)
+  record Key(UUID practice,String staging,String model,String proofs,RowCsvReaderProofs.PartialRule rule,boolean local,
+             RowCsvChoices choices)
       implements RowCsvReadings.Key {
     @Override public UUID owner() { return practice; }
   }
@@ -27,7 +28,7 @@ final class RowCsvChecked implements RowCsvReadings.Held {
   }
 
   static Key key(RowCsvCompiler.Approval a,boolean local) {
-    return new Key(a.practice(),a.staging(),hash(a.model()),a.proofHash(),a.partialRule(),local);
+    return new Key(a.practice(),a.staging(),hash(a.model()),a.proofHash(),a.partialRule(),local,a.choices());
   }
 
   /** Whether these bytes are still the ones the model was verified on. */

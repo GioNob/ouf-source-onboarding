@@ -14,3 +14,4 @@ contracts/ouf.codelist.v3/** text eol=lf
 src/main/java/ouf/codelist/v3/*.java text eol=lf
 src/main/java/ouf/codelist/bounds/*.java text eol=lf
 src/main/resources/contracts/*codelist*.json text eol=lf
+src/test/resources/csv-row-cases/** text eol=lf

@@ -80,7 +80,9 @@ class RowFileReview {
     material.set("generation",release.generation());
     material.set("source",src);
     material.set("pending",RowDraft.first(analysis,material,rule));
-    var frozen=RowCsv.freeze(material.get("pending"),storage.getObject().get((String)asset.get("staging_ref")));
+    var frozen=RowCsv.freeze(material.get("pending"),storage.getObject().get((String)asset.get("staging_ref")),RowCsvChoices.NONE);
+    // This review cannot show a row that waits.
+    require(RowCsvRows.counts(material.at("/pending/plan"),frozen.asset().get("rowGroups")).held()==0,"GROUP_MISSING");
     var columns=frozen.columns();
     material.set("asset",frozen.asset());
     require(SourceApiSchemaV2.fingerprint(src.get("schemaVersion").asText(),src.get("projection")).equals(src.get("schemaHash").asText()),
@@ -157,7 +159,7 @@ class RowFileReview {
     var snapshot=authorized(p,scope,version,EVIDENCE);
     var basis=snapshot.material().get("pending");
     require(snapshot.id()==null && hash(basis.get("source")).equals(digest),"VALUE_EVIDENCE_MISSING");
-    var columns=RowCsv.snapshot(basis,storage.getObject().get(snapshot.staging()));
+    var columns=RowCsv.freeze(basis,storage.getObject().get(snapshot.staging()),RowCsvChoices.NONE).columns();
     require(hash(columns).equals(snapshot.digest()),"VALUE_EVIDENCE_MISSING");
     var page=RowCsv.page(basis,columns,digest,offset,limit);
     if (authorized(p,scope,version,EVIDENCE).id()!=null) throw stale();

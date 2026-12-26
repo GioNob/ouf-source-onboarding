@@ -246,7 +246,7 @@ abstract class RowCsvPracticeFixture {
           doc.apply("model"),doc.apply("manifest"),doc.apply("term_configuration"),doc.apply("document").get("generation").asText(),
           ref,((java.sql.Timestamp)row.get("started_at")).toInstant(),"test","1",
           doc.apply("document").at("/typedColumns/proofHash").textValue(),
-          typed?RowCsvReaderProofs.PartialRule.of(doc.apply("transport")):null,false),bytes,false);
+          typed?RowCsvReaderProofs.PartialRule.of(doc.apply("transport")):null,false,RowCsvChoices.NONE,null),bytes,false);
     }
 
     Map<String,Object> prepare() {
@@ -259,7 +259,7 @@ abstract class RowCsvPracticeFixture {
 
     /** The page as the complete file gives it, without any reuse. */
     JsonNode expected(int offset) {
-      return RowCsv.page(basis,RowCsv.snapshot(basis,bytes),hash(source),offset,PAGE);
+      return RowCsv.page(basis,RowCsvFiles.columns(basis,bytes),hash(source),offset,PAGE);
     }
 
     void same(List<ObjectNode> pages) {

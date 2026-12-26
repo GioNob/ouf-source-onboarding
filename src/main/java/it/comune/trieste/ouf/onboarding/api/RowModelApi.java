@@ -399,9 +399,12 @@ public class RowModelApi {
     var body = new LinkedHashMap<>(e.properties());
     body.put("code",e.code());
     // Nobody is called for this wait: the same command goes on when the service answers.
-    body.put("next","CSV_SERVICE_WAIT".equals(e.code())
-        ?SourceApiNext.step("POLL",e.code(),"In attesa di un servizio. La proposta è conservata e riprende da sola.")
-        :SourceApiNext.blocked(e.code(),"OPERATOR",List.of(),"Controlla lo stato prima di proseguire."));
+    body.put("next",switch (e.code()) {
+      case "CSV_SERVICE_WAIT" -> SourceApiNext.step("POLL",e.code(),"In attesa di un servizio. La proposta è conservata e riprende da sola.");
+      case "CSV_ALL_ROWS_QUARANTINED" -> SourceApiNext.blocked(e.code(),"HUMAN",List.of(),
+          "Nessuna riga di questo file può entrare così com'è. La pagina mostra le righe e il motivo di ciascuna.");
+      default -> SourceApiNext.blocked(e.code(),"OPERATOR",List.of(),"Controlla lo stato prima di proseguire.");
+    });
     var response = ResponseEntity.status(e.status()).cacheControl(CacheControl.noStore());
     if (Boolean.TRUE.equals(body.get("retryable")) && body.get("retryAfter") instanceof Number delay)
       response.header(HttpHeaders.RETRY_AFTER,Long.toString(delay.longValue()));
@@ -413,20 +416,20 @@ public class RowModelApi {
 
   @ExceptionHandler(IllegalArgumentException.class)
   ResponseEntity<?> invalid(IllegalArgumentException e) {
-    String code = e.getMessage();
+    final String code = e.getMessage();
     // Codes only: other messages may carry request content.
     LOG.warn("ROW_REQUEST_INVALID cause={}",code!=null && code.matches(CODE)?code:"ROW_INVALID");
     if (RowCsvPractice.readerError(code))
       return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())
           .body(Map.of("code",code,"next",SourceApiNext.blocked(code,"AGENT",List.of(),
               "Verifica la versione delle prove, la copertura e la lettura scelta prima di ripresentare il piano.")));
-    if (e instanceof RowCsvPractice.InvalidPlan) {
-      String message=switch(code) {
+    if (e instanceof RowCsvPractice.InvalidPlan plan) {
+      String message=plan.instruction().orElseGet(()->switch(code) {
         case "CSV_RECORD_PROPERTY_REQUIRED" -> "Occorre ancora verificare che cosa rappresentano le righe e quali informazioni possono essere pubblicate.";
         case "CSV_LOCAL_KEY_USAGE" -> "Verifica quali colonne distinguono le righe. Non usare il codice locale per calcoli o collegamenti.";
         case "CSV_LOCAL_KEY_INVALID" -> "Correggi la chiave locale e mantienila riservata, senza assegnarle una proprietà.";
         default -> RowCsvPractice.refused(code);
-      };
+      });
       return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())
           .body(Map.of("code",code,"next",SourceApiNext.blocked(code,"AGENT",List.of(),message)));
     }
@@ -443,7 +446,7 @@ public class RowModelApi {
       return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).cacheControl(CacheControl.noStore())
           .body(Map.of("code","CSV_VOCABULARY_UNVERIFIED","next",
               SourceApiNext.blocked("CSV_VOCABULARY_UNVERIFIED","AGENT",List.of(),code)));
-    if (code == null || !code.matches(CODE)) code = "ROW_INVALID";
-    return failure(new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,code,code));
+    String known = code == null || !code.matches(CODE)?"ROW_INVALID":code;
+    return failure(new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,known,known));
   }
 }

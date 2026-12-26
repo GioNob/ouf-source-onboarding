@@ -119,7 +119,7 @@ class RowV2ContractTest {
 
   @Test void pageShrinksWithoutSkippingRows() throws Exception {
     var csv=model("esclusione");
-    var columns=RowCsv.snapshot(csv,fixture("casi-riferimento/esclusione").at("/input/csv").asText().getBytes(StandardCharsets.UTF_8));
+    var columns=RowCsvFiles.columns(csv,fixture("casi-riferimento/esclusione").at("/input/csv").asText().getBytes(StandardCharsets.UTF_8));
     var title=(ArrayNode)columns.get("titolo");
     title.set(0,TextNode.valueOf("a".repeat(MAX_BYTES/2)));
     title.set(1,TextNode.valueOf("b".repeat(MAX_BYTES/2)));
@@ -298,7 +298,7 @@ class RowV2ContractTest {
   @Test void fileEvidenceIsAlignedAndExcludesRejectedFields() throws Exception {
     var m=model("esclusione");
     var bytes=fixture("casi-riferimento/esclusione").at("/input/csv").asText().getBytes(StandardCharsets.UTF_8);
-    var columns=RowCsv.snapshot(m,bytes);
+    var columns=RowCsvFiles.columns(m,bytes);
     assertThat(columns.has("collaudo")).isFalse();
     String h=hash(m.get("source"));
     var first=RowCsv.page(m,columns,h,0,1);
@@ -307,9 +307,9 @@ class RowV2ContractTest {
     var last=RowCsv.page(m,columns,h,1,1);
     assertThat(last.at("/columns/titolo/0").asText()).isEqualTo("Ombra");
     assertThat(last.get("nextOffset").isNull()).isTrue();
-    assertThatThrownBy(() -> RowCsv.snapshot(model("prima"),bytes)).hasMessage("VALUE_EVIDENCE_MISSING");
+    assertThatThrownBy(() -> RowCsvFiles.columns(model("prima"),bytes)).hasMessage("VALUE_EVIDENCE_MISSING");
     bytes[0]++;
-    assertThatThrownBy(() -> RowCsv.snapshot(m,bytes)).hasMessage("CSV_HASH");
+    assertThatThrownBy(() -> RowCsvFiles.columns(m,bytes)).hasMessage("CSV_HASH");
   }
 
   @Test void sharedIntentUnknownAndExactNumbers() throws Exception {

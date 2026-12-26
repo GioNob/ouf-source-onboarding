@@ -1,0 +1,87 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import java.math.*;
+import java.text.Normalizer;
+import java.time.*;
+import java.time.format.*;
+import java.util.*;
+import java.util.regex.Pattern;
+
+/**
+ * The value that a cell gives to a key. Two cells are the same part of a key when the reader of their column
+ * gives the same value, as in UDP (LotGraph.parts, LotValues.lotScalar) and in Semantic (RowModelValues.keyPart).
+ */
+final class RowKeyPart {
+  private RowKeyPart() {}
+
+  private static final Pattern WHOLE=Pattern.compile("[+-]?[0-9]+");
+  private static final Pattern GROUPED=Pattern.compile("[+-]?[0-9]{1,3}(?:\\.[0-9]{3})*+");
+  private static final Map<String,Pattern> DECIMALS=Map.of(
+      "DECIMAL_DOT_V1",Pattern.compile("[+-]?[0-9]+(?:\\.[0-9]+)?"),
+      "DECIMAL_COMMA_V1",Pattern.compile("[+-]?[0-9]+(?:,[0-9]+)?"),
+      "DECIMAL_GROUP_DOT_COMMA_V1",Pattern.compile(GROUPED+"(?:,[0-9]+)?"),
+      "DECIMAL_GROUP_COMMA_DOT_V1",Pattern.compile("[+-]?[0-9]{1,3}(?:,[0-9]{3})*+(?:\\.[0-9]+)?"));
+  private static final String MINUTES="[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}";
+  private static final Pattern LOCAL=Pattern.compile(MINUTES+"(?::[0-9]{2})?");
+  private static final Pattern OFFSET=Pattern.compile(MINUTES.replace("[T ]","T")
+      +"(?::[0-9]{2}(?:\\.[0-9]{1,9})?)?(?:Z|[+-][0-9]{2}:[0-9]{2})");
+  private static final DateTimeFormatter DMY=strict("dd/MM/uuuu"), DMY_DASH=strict("dd-MM-uuuu");
+  private static final ZoneId ROME=ZoneId.of("Europe/Rome");
+
+  private static DateTimeFormatter strict(String pattern) {
+    return DateTimeFormatter.ofPattern(pattern,Locale.ROOT).withResolverStyle(ResolverStyle.STRICT);
+  }
+
+  static boolean blank(JsonNode cell) {
+    return cell==null || !cell.isTextual() || CellWhitespace.trim(cell.textValue()).isEmpty();
+  }
+
+  /** Never null for a cell with a value. A cell that the reader refuses keeps its spelling: the check of the values reports it. */
+  static Object of(JsonNode cell,String reader) {
+    String text=CellWhitespace.trim(cell.textValue());
+    Object value=null;
+    try { value=read(text,reader); }
+    catch (DateTimeException | NumberFormatException unreadable) { }
+    return value==null?text:value;
+  }
+
+  private static Object read(String text,String reader) {
+    return switch (reader) {
+      case "TEXT_NFC_TRIM_V1" -> CellWhitespace.trim(Normalizer.normalize(text,Normalizer.Form.NFC));
+      case "INTEGER_V1" -> WHOLE.matcher(text).matches()?new BigInteger(text):null;
+      case "INTEGER_GROUP_DOT_V1" -> GROUPED.matcher(text).matches()?new BigInteger(text.replace(".","")):null;
+      case "DECIMAL_DOT_V1","DECIMAL_COMMA_V1","DECIMAL_GROUP_DOT_COMMA_V1","DECIMAL_GROUP_COMMA_DOT_V1" -> decimal(text,reader);
+      case "BOOLEAN_IT_V1" -> switch (text.toLowerCase(Locale.ROOT)) {
+        case "sì","si","s","vero","v","true","1" -> true;
+        case "no","n","falso","f","false","0" -> false;
+        default -> null;
+      };
+      case "DATE_ISO_V1","DATE_DMY_V1","DATE_DMY_DASH_V1" -> {
+        if (text.length()!=10) yield null;
+        var date=LocalDate.parse(text,switch (reader) {
+          case "DATE_DMY_V1" -> DMY;
+          case "DATE_DMY_DASH_V1" -> DMY_DASH;
+          default -> DateTimeFormatter.ISO_LOCAL_DATE;
+        });
+        yield date.getYear()<1 && !"DATE_DMY_DASH_V1".equals(reader)?null:date;
+      }
+      case "DATETIME_ISO_OFFSET_V1" -> OFFSET.matcher(text).matches()?OffsetDateTime.parse(text).toInstant():null;
+      case "DATETIME_LOCAL_ROME_V1" -> {
+        if (!LOCAL.matcher(text).matches()) yield null;
+        var local=LocalDateTime.parse(text.replace(' ','T'));
+        var offsets=ROME.getRules().getValidOffsets(local);
+        yield offsets.size()==1?local.toInstant(offsets.getFirst()):null;
+      }
+      default -> null; // IDENTITY, and the value maps: the code of the source is the key.
+    };
+  }
+
+  private static BigDecimal decimal(String text,String reader) {
+    boolean grouped=reader.startsWith("DECIMAL_GROUP_");
+    if (!grouped && text.length()>256 || !DECIMALS.get(reader).matcher(text).matches()) return null;
+    if (grouped) text=text.replace("DECIMAL_GROUP_DOT_COMMA_V1".equals(reader)?".":",","");
+    var number=new BigDecimal(text.replace(',','.')).stripTrailingZeros();
+    return number.scale()>18 || number.precision()+Math.max(0,-number.scale())>38?null:number;
+  }
+}

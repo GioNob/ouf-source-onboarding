@@ -46,15 +46,17 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
       List<Set<String>> distinct=new ArrayList<>(headers.size());
       for(int c=0;c<headers.size();c++)distinct.add(new HashSet<>());
       String[] types=new String[headers.size()];boolean[] nullable=new boolean[headers.size()];
-      List<Map<String,String>> sample=new ArrayList<>(5);int rows=0,maxCellChars=0;
+      List<Map<String,String>> sample=new ArrayList<>(5);int rows=0,out=0,maxCellChars=0;
       for(CSVRecord record:parser) {
         if(v2 && RowCsv.empty(record,headers.size(),text))continue;
         if(rows>=limits.maxRows()){rows++;continue;} // Only counted, to tell how many they are.
-        if(tally!=null)tally.attempt(()->tally.accept(record));
+        boolean readable=!v2 || RowCsvRows.unreadable(record,headers)==null;
+        if(tally!=null)tally.attempt(()->tally.accept(record,readable));
+        if(!readable) {out++;rows++;continue;}
         if(!v2 && !record.isConsistent())
           throw new IllegalArgumentException(record.size()>headers.size()
               ?"CSV row exceeds declared headers":"CSV row shorter than declared headers");
-        Map<String,String> example=rows<5?new LinkedHashMap<>():null;
+        Map<String,String> example=sample.size()<5?new LinkedHashMap<>():null;
         for(int c=0;c<headers.size();c++) {
           String raw=record.get(c);
           maxCellChars=Math.max(maxCellChars,raw.length());
@@ -74,15 +76,25 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
       Map<String,List<String>> values=new LinkedHashMap<>();
       for(int c=0;c<headers.size();c++) {
         columns.add(new ColumnProfile(headers.get(c),types[c]==null?"STRING":types[c],nullable[c],distinct.get(c).size()));
-        if(!nullable[c]&&rows>0&&distinct.get(c).size()==rows)keys.add(headers.get(c));
+        if(!nullable[c]&&rows>out&&distinct.get(c).size()==rows-out)keys.add(headers.get(c));
         retainDistinct(values,headers.get(c),distinct.get(c));
         distinct.set(c,null);
       }
       return new Profile("CSV",Map.of("encoding","UTF-8","delimiter",String.valueOf(separator),
           "headerRow",1,"rows",rows,"columns",headers.size(),"maxCellChars",maxCellChars),List.copyOf(columns),List.copyOf(keys),List.copyOf(sample),
           Map.of(FLAT_PROFILE,values));
-    } catch(IOException e) {throw new IllegalArgumentException("invalid CSV",e);}
+    } catch(IOException e) {throw new IllegalArgumentException("invalid CSV",e);
+    } catch(UncheckedIOException e) {throw broken(e);}
   }
+
+  private static final java.util.regex.Pattern LINE=java.util.regex.Pattern.compile("(?:startline |at line: )([0-9]{1,8})");
+
+  /** After a quote out of place no row can be told from the next one: the file is refused, with the line to look at. */
+  static IllegalArgumentException broken(UncheckedIOException failure) {
+    var line=LINE.matcher(String.valueOf(failure.getMessage()));
+    return new IllegalArgumentException(line.find()?QUOTES+line.group(1):"invalid CSV",failure);
+  }
+  static final String QUOTES="CSV con virgolette non chiuse alla riga ";
 
   /** Refuses a file with too many rows when it arrives. Rows are never more than line ends: only then they are counted. */
   void admit(byte[] bytes) {
@@ -119,23 +131,39 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
       }
     }
     char preferred=semicolon>comma?';':',';
-    // Preserve the usual tie break. Only a second real candidate can replace
-    // an inconsistent one. The profile loop validates every selected record.
-    if(comma>0 && semicolon>0 && !consistent(text,preferred,v2)) {
+    // Preserve the usual tie break. Only a second real candidate can replace the first, when it reads the rows better.
+    if(comma>0 && semicolon>0) {
       char other=preferred==','?';':',';
-      if(!v2 || consistent(text,other,true))return other;
+      if(v2) {
+        long misread=misread(text,preferred,Long.MAX_VALUE);
+        if(misread>0 && misread(text,other,misread)<misread)return other;
+      } else if(!consistent(text,preferred))return other;
     }
     return preferred;
   }
 
-  private boolean consistent(String text,char delimiter,boolean v2) {
+  /** How many rows do not fit the table with this separator. It stops at the limit. */
+  private long misread(String text,char delimiter,long limit) {
+    try(var parser=CSVParser.parse(text,format(String.valueOf(delimiter),'"'))) {
+      var header=parser.getHeaderNames();
+      long misread=0;int rows=0;
+      for(var row:parser) {
+        if(RowCsv.empty(row,header.size(),text))continue;
+        // Enough to choose it: the profile then tells that the file has too many rows.
+        if(++rows>limits.maxRows())return misread;
+        if(RowCsvRows.unreadable(row,header)!=null && ++misread>=limit)return misread;
+      }
+      return misread;
+    } catch(IOException|UncheckedIOException|IllegalArgumentException malformed) {return Long.MAX_VALUE;}
+  }
+
+  private boolean consistent(String text,char delimiter) {
     try(var parser=CSVParser.parse(text,format(String.valueOf(delimiter),'"'))) {
       int count=0;
       for(var row:parser) {
-        if(v2 && RowCsv.empty(row,parser.getHeaderNames().size(),text))continue;
         // Enough to choose it: the profile then tells that the file has too many rows.
         if(++count>limits.maxRows())return true;
-        if(!v2 && !row.isConsistent())return false;
+        if(!row.isConsistent())return false;
       }
       return true;
     } catch(IOException|UncheckedIOException|IllegalArgumentException malformed) {return false;}

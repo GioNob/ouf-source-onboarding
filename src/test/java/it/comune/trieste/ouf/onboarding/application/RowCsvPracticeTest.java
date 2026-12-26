@@ -200,8 +200,9 @@ class RowCsvPracticeTest {
       ObjectNode leaf = vector.at("/rounds/0/proposal/basis/plan/leaves/0").deepCopy();
       leaves.add(leaf.put("field",field));
     }
+    ((ObjectNode)basis.at("/plan/groups/0")).remove("key");
     var warnings = JSON.createObjectNode();
-    RowCsv.freeze(basis,bytes,warnings);
+    RowCsv.freeze(basis,bytes,RowCsvChoices.NONE,warnings);
     assertThat(warnings).isEqualTo(JSON.createObjectNode().put("field_a","Possibile nome e cognome. Valori diversi con questa forma: 1 su 1.")
         .put("field_c","Verifica che le date non siano dati personali."));
   }
@@ -215,13 +216,10 @@ class RowCsvPracticeTest {
       var sep=csv.contains(";")?";":",";
 
       if(csv.endsWith("2\n") || csv.endsWith("lost\r")) {
-        int line=csv.endsWith("2\n")?5:3;
-        assertThatThrownBy(()->RowCsv.source("fixture",vector.at("/pin/unitProfileRef"),"projection-1",sep,bytes))
-            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("riga "+line);
-        var failure=catchThrowableOfType(IllegalArgumentException.class,()->v2(bytes));
-        assertThat(failure).hasMessage((line==5?"CSV incompleto":"CSV con dati oltre le colonne")+" alla riga "+line);
-        assertThat(ManagedProfileFailurePolicy.classify(failure,java.time.Duration.ZERO).retainedDetail()).isEqualTo(failure.getMessage());
-        item.put("errorLine",line);
+        // The shared vector is the one of the readers that still refuse the file: here the row waits and the other enters.
+        assertThat(RowCsv.source("fixture",vector.at("/pin/unitProfileRef"),"projection-1",sep,bytes).at("/observed/rowCount").intValue()).isEqualTo(2);
+        assertThat(v2(bytes).metadata()).containsEntry("rows",2);
+        item.put("errorLine",csv.endsWith("2\n")?5:3);
         continue;
       }
       var profile=v2(bytes);
@@ -241,7 +239,8 @@ class RowCsvPracticeTest {
         leaf.set("field",name);
         leaves.add(leaf);
       }
-      var frozen=RowCsv.freeze(basis,bytes);
+      ((ObjectNode)basis.at("/plan/groups/0")).remove("key");
+      var frozen=RowCsvFiles.freeze(basis,bytes);
       item.set("observed",src.get("observed"));
       item.set("columns",frozen.columns());
       item.set("asset",frozen.asset());
@@ -270,8 +269,8 @@ class RowCsvPracticeTest {
     }
     var shortRow=("id"+sep+"label\n1"+sep+"ok\n2").getBytes(java.nio.charset.StandardCharsets.UTF_8);
     assertThatThrownBy(()->new CsvFormatAdapter().profile(shortRow)).hasMessage("CSV row shorter than declared headers");
-    assertThatThrownBy(()->RowCsv.source("fixture",vector.at("/pin/unitProfileRef"),"projection-1",sep,shortRow))
-        .hasMessageContaining("riga 3");
+    assertThat(RowCsv.source("fixture",vector.at("/pin/unitProfileRef"),"projection-1",sep,shortRow)
+        .at("/observed/columns/id/nullCount").intValue()).isEqualTo(1);
   }
 
   @org.junit.jupiter.params.ParameterizedTest
@@ -295,7 +294,7 @@ class RowCsvPracticeTest {
     basis.set("source",RowCsv.source(src.path("sourceId").asText(),src.path("unitProfileRef"),
         src.path("schemaVersion").asText(),src.at("/projection/delimiter").asText(),bytes));
     assertThat(basis.at("/source/observed/rowCount").asInt()).isEqualTo(2);
-    var asset=RowCsv.freeze(basis,bytes).asset();
+    var asset=RowCsvFiles.freeze(basis,bytes).asset();
     assertThat(asset.size()).isEqualTo(4);
     assertThat(asset.get("rowGroups")).isEqualTo(JSON.createArrayNode().add("all").add("all"));
     assertThat(asset.path("rowHashes").size()).isEqualTo(2);
@@ -303,7 +302,7 @@ class RowCsvPracticeTest {
 
   @Test void originalWithoutVocabularyProceedsButAnUnclassifiedMatchNeverLeavesTheOwner() {
     ObjectNode basis=vector.at("/rounds/1/proposal/basis").deepCopy();
-    var columns=RowCsv.snapshot(basis,vector.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    var columns=RowCsvFiles.columns(basis,vector.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
     var pin=vector.get("pin");
     var semantic=org.mockito.Mockito.mock(RowSemantic.class);
     RowCodelist.verifyDraft(basis,pin,null,columns,semantic);
@@ -325,18 +324,18 @@ class RowCsvPracticeTest {
     var a=columns.putArray(first).add("A").add(" A ").add("B");
     var b=columns.putArray(second).add("1").add("2").add("2");
     var original=hash(columns);
-    RowCsv.keys(basis,columns);
+    RowCsvFiles.keys(basis,columns,false);
     assertThat(hash(columns)).isEqualTo(original);
     b.set(1,"1\u00a0");
-    assertThatThrownBy(()->RowCsv.keys(basis,columns)).hasMessage("KEY_UNIQUENESS_OR_MINIMALITY");
+    assertThat(RowCsvFiles.outcome(RowCsvFiles.judged(basis,columns))).containsExactly("!KEY_REPEATED","!KEY_REPEATED","all");
     a.set(1,"\u0085\u202f");
-    assertThatThrownBy(()->RowCsv.keys(basis,columns)).hasMessage("KEY_INCOMPLETE");
+    assertThat(RowCsvFiles.outcome(RowCsvFiles.judged(basis,columns))).containsExactly("all","!KEY_MISSING","all");
     a.set(1," A ");
     group.putArray("key").add(first);
     group.putArray("when").addObject().put("field",first).putArray("in").add(" A ");
     ((ObjectNode)basis.get("plan")).withArray("groups").addObject().put("id","rest").put("action","EXCLUDE")
         .put("reason","Other").putArray("when");
-    RowCsv.keys(basis,columns);
+    RowCsvFiles.keys(basis,columns,false);
   }
 
   @Test void vectorChangesBindThePublishedConfiguration() {
@@ -369,8 +368,8 @@ class RowCsvPracticeTest {
       assertThat(source.at("/observed/fileHash").asText()).isEqualTo("sha256:"+HexFormat.of().formatHex(
           java.security.MessageDigest.getInstance("SHA-256").digest(raw)));
       basis.set("source",source);
-      var frozen=RowCsv.freeze(basis,raw);
-      RowCsv.keys(basis,frozen.columns());
+      var frozen=RowCsvFiles.freeze(basis,raw);
+      RowCsvFiles.keys(basis,frozen.columns(),false);
       assertThat(frozen.columns().at("/url/0").asText()).isEqualTo("Città è"+sep+"😀\nqui");
       assertThat(frozen.columns().at("/url/1").isNull()).isTrue();
       if (reference==null) reference=frozen.columns();
@@ -424,8 +423,8 @@ class RowCsvPracticeTest {
           source.get("schemaVersion").asText(),source.at("/projection/delimiter").asText(),bytes)).isEqualTo(source);
       var actual=RowDraft.first(UUID.fromString(proposal.get("analysisId").asText()),pin,source,basis,prior);
       assertThat(actual).isEqualTo(basis);
-      var columns=RowCsv.snapshot(actual,bytes);
-      RowCsv.keys(actual,columns);
+      var columns=RowCsvFiles.columns(actual,bytes);
+      RowCsvFiles.keys(actual,columns,false);
       assertThatThrownBy(()->RowCsv.page(actual,columns,hash(source),0,1,1)).hasMessage("ROW_SIZE");
       for (var page:round.path("pages")) {
         var request=page.get("request");
@@ -453,17 +452,19 @@ class RowCsvPracticeTest {
         .isInstanceOf(IllegalArgumentException.class);
   }
 
-  @Test void duplicateMissingOrUnmappedKeyAndSilentExclusionFail() {
+  @Test void duplicateOrMissingKeyWaitsAndUnmappedKeyOrSilentExclusionFail() {
     var basis=vector.at("/rounds/0/proposal/basis");
     var columns=vector.at("/rounds/0/pages/0/response/columns");
     var key=basis.at("/plan/groups/0/key/0").asText();
     var values=(com.fasterxml.jackson.databind.node.ArrayNode)columns.get(key);
-    values.add(values.get(0));
-    assertThatThrownBy(()->RowCsv.keys(basis,columns)).isInstanceOf(IllegalArgumentException.class);
-    values.set(1,JSON.nullNode());
-    assertThatThrownBy(()->RowCsv.keys(basis,columns)).isInstanceOf(IllegalArgumentException.class);
+    for (var column:columns) ((com.fasterxml.jackson.databind.node.ArrayNode)column).add(column.get(0));
+    int last=values.size()-1;
+    assertThat(RowCsvFiles.outcome(RowCsvFiles.judged(basis,columns)).subList(0,1)).containsExactly("!KEY_REPEATED");
+    assertThat(RowCsvFiles.outcome(RowCsvFiles.judged(basis,columns)).get(last)).isEqualTo("!KEY_REPEATED");
+    values.set(last,JSON.nullNode());
+    assertThat(RowCsvFiles.outcome(RowCsvFiles.judged(basis,columns)).get(last)).isEqualTo("!KEY_MISSING");
     ((ObjectNode)basis.at("/plan/leaves/0")).remove("target");
-    assertThatThrownBy(()->RowCsv.keys(basis,columns)).hasMessage("RECORD_KEY");
+    assertThatThrownBy(()->RowCsvFiles.keys(basis,columns,false)).hasMessage("RECORD_KEY");
     ((ObjectNode)basis.at("/plan/groups/0")).put("action","EXCLUDE").remove(List.of("key","scope","classIri","reason"));
     assertThatThrownBy(()->RowSchema.V2.part("plan",basis.get("plan"))).isInstanceOf(IllegalArgumentException.class);
   }
