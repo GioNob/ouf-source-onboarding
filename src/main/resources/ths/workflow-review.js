@@ -687,6 +687,20 @@
       }
       row.sync?.();
     }
+    // Keep unsent checks in the live view only, after reconciling saved choices.
+    if (item && item.card.challenge_id===card.challenge_id &&
+        item.card.onboarding_version_id===card.onboarding_version_id &&
+        item.card.configuration_hash===card.configuration_hash && item.card.rowModel.revision===card.rowModel.revision) {
+      for (const row of view.rows) {
+        const old=item.article.meanings.rows[row.column.ordinal];
+        if (old?.pendingCheck && old.field===row.field && old.warning===row.warning &&
+            !row.notice && !row.column.refused && sameChoice(old.choice,row.choice) &&
+            (row.column.use!=='KEY' || old.column.options[0]?.optionId===row.column.options[0]?.optionId)) {
+          row.pendingCheck=true;
+          row.sync?.();
+        }
+      }
+    }
     if (job.rejected) view.showConflicts(job.rejected,job.reasons);
     else view.update();
     if (focus?.id) {
@@ -1128,7 +1142,9 @@
         const item=cards.get(card.challenge_id);
         if (!item || item.stale || item.card!==card || busy || !canApprove({card})) return;
         row.notice=row.pending=null;
-        row.choice=meaningChoice(column,choice,warning);
+        const nextChoice=meaningChoice(column,choice,warning);
+        if (!sameChoice(row.choice,nextChoice)) row.pendingCheck=false;
+        row.choice=nextChoice;
         view.recordProblem='';
         row.sync();
         update();
@@ -1151,6 +1167,7 @@
         checked.type='checkbox'; checked.id='checked-'+ordinal; checked.autocomplete='off';
         element('span','Ho verificato: non contiene dati personali',label);
         checked.onchange=()=>{
+          row.pendingCheck=checked.checked && !row.choice?.open;
           if (!checked.checked && row.choice?.open) return change({...row.choice,open:false});
           opened.disabled=!checked.checked;
           help.hidden=checked.checked;
@@ -1188,7 +1205,7 @@
         fixed.hidden=index<0 || !!options[index]?.openable;
         closed.checked=!privacy.hidden && choice?.open===false;
         opened.checked=choice?.open===true;
-        if (checked) checked.checked=!!choice?.checked;
+        if (checked) checked.checked=!!choice?.checked || !!row.pendingCheck;
         opened.disabled=!!warning && !checked.checked;
         help.hidden=!opened.disabled;
       };

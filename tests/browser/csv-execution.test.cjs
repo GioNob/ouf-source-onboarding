@@ -299,6 +299,49 @@ function choose(ui,id,checked=true) {
   field.onchange();
 }
 const posts=ui=>ui.calls.filter(c=>c.options.method==='POST');
+test('pending privacy check survives another column but follows the selected meaning',async()=>{
+  const data=meaningData();
+  const ui=await page((path,o)=>o.method?response(412,{code:'THS_REVIEW_STALE_CARD'}):response(200,data));
+  choose(ui,'meaning-1-0');
+  choose(ui,'checked-1');
+  choose(ui,'meaning-2-0');
+  await ui.tick();
+  await ui.tick();
+  assert.equal(JSON.parse(posts(ui)[0].options.body).columns.find(c=>c.ordinal===1).checked,false);
+  assert.ok(meaningNode(ui,'checked-1').checked);
+  assert.ok(!meaningNode(ui,'public-1').disabled);
+  assert.ok(!meaningNode(ui,'public-1').checked);
+  choose(ui,'meaning-1-1');
+  assert.ok(!meaningNode(ui,'checked-1').checked);
+  choose(ui,'checked-1');
+  choose(ui,'exclude-1');
+  choose(ui,'meaning-1-1');
+  assert.ok(meaningNode(ui,'public-1').disabled);
+});
+for (const remote of ['replacement','published'])
+test('pending privacy check respects '+remote,async()=>{
+  const fresh=meaningData(5,remote==='replacement'?nextId:firstId);
+  const column=fresh.card.meaningReview.columns[1];
+  const open=remote==='published';
+  column.choice={action:'SELECT',optionId:column.options[0].optionId,open,checked:open};
+  let sent=false;
+  const ui=await page((path,o)=>{
+    if (!o.method) return response(200,sent?fresh:meaningData());
+    sent=true;
+    return response(412,{code:'THS_REVIEW_STALE_CARD',replacementChallengeId:fresh.card.challenge_id});
+  });
+  choose(ui,'meaning-1-0');
+  choose(ui,'checked-1');
+  await ui.tick();
+  await ui.tick();
+  assert.equal(meaningNode(ui,'checked-1').checked,open);
+  assert.equal(meaningNode(ui,'public-1').checked,open);
+  assert.equal(meaningNode(ui,'public-1').disabled,!open);
+  if (open) {
+    choose(ui,'checked-1',false);
+    assert.ok(meaningNode(ui,'private-1').checked);
+  }
+});
 test('meanings require explicit choices including sole proposals, keys and publication',async()=>{
   const data=meaningData();
   const ui=await page(()=>response(200,data));
