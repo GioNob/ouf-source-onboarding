@@ -3663,7 +3663,7 @@ class RowCsvPersistenceTest {
   }
 
   /** A visible publication always has the outcome of its load: the card of the withdrawal reads the rows there. */
-  private void outcome() {
+  private void loadedRows() {
     transactions.executeWithoutResult(status->{
       db.sql("set local session_replication_role=replica").update();
       db.sql("""
@@ -4195,7 +4195,7 @@ class RowCsvPersistenceTest {
 
   @Test void visibilityCommandsRaceAndRecoverWithoutTheOriginalFile() throws Exception {
     promoted();
-    outcome();
+    loadedRows();
     var practice=scope.practiceRef();
     var model=new RowCsvAccessTest().basis;
     RowCsvAccessTest.link(model);
@@ -4386,7 +4386,7 @@ class RowCsvPersistenceTest {
   /** The columns of the publication, all public, and a UDP that keeps its own state. */
   private VisibilityDelivery visible(java.time.Instant epoch) throws Exception {
     promoted();
-    outcome();
+    loadedRows();
     var model=new RowCsvAccessTest().basis;
     transactions.executeWithoutResult(status->{
       db.sql("set local session_replication_role=replica").update();
