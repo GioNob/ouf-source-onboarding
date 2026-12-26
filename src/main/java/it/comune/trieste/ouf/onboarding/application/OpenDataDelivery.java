@@ -242,15 +242,16 @@ final class OpenDataDelivery {
     var w=db.sql("select p.source_id,b.bundle_ref,p.practice_id,j.attempts,j.journal "+PUBLICATION+"""
         join ouf_onboarding.csv_open_data j on j.tenant_id=p.tenant_id and j.source_id=p.source_id
         where p.tenant_id=:t and (j.journal->'leaving' is null or j.due_at is null or j.due_at<=clock_timestamp())
-          and not (coalesce(j.journal->'state'->>'withdrawn'='true',false) and coalesce(j.last_read>=:epoch,false))
-        """+WITHDRAWN+" order by p.source_id limit 1 for update of j skip locked")
+          and not (coalesce(j.journal->'state'->>'withdrawn'='true' or j.journal->>'absent'='true',false)
+            and coalesce(j.last_read>=:epoch,false))
+        """+WITHDRAWN+" order by j.journal->'leaving' is not null,j.due_at,p.source_id limit 1 for update of j skip locked")
         .param("t",tenant).param("epoch",java.sql.Timestamp.from(epoch)).query((r,i)->{
           var j=parseFile(r.getString(5));
           boolean started=j.has("leaving");
           if(!started) j.put("leaving",exposed(j));
           OpenDataRows.remember(j,j.path("rule"));
           forget(j);
-          j.remove("stop");
+          j.remove(List.of("stop","absent"));
           return new Work(r.getString(1),r.getString(2),r.getObject(3,UUID.class),UUID.randomUUID(),started?r.getLong(4)+1:1,j,
               OpenDataPhase.WITHDRAWING);
         }).optional().orElse(null);
@@ -269,8 +270,6 @@ final class OpenDataDelivery {
   }
 
   private Work claim(boolean urgent) {
-    var leaving=withdrawing();
-    if(leaving!=null) return leaving;
     // The warning survives a later successful receipt. A long Retry-After does not defer the warning.
     db.sql("""
         insert into ouf_onboarding.csv_open_data_history(tenant_id,source_id,practice_id,actor,kind,decision_id)
@@ -307,7 +306,8 @@ final class OpenDataDelivery {
           first_at=coalesce(first_at,clock_timestamp()),due_at=clock_timestamp()+interval '90 seconds'
         where tenant_id=:t and source_id=:s
         """).param("t",tenant).param("s",w.source).param("f",w.fence).update();
-    return w;
+    // Last: it only confirms what UDP has already closed, and a removal never waits behind it.
+    return w!=null?w:withdrawing();
   }
 
   private boolean current(Work w) {
@@ -353,7 +353,7 @@ final class OpenDataDelivery {
         reply=gateway.openData(query,true,()->current(w));
         peer=verify(reply,query,true);
         require(event!=null || reply.has("status"),"OPEN_DATA_DRIFT");
-        if(peer==null) throw new RowDelivery.Transient(0);
+        if(peer==null && w.phase!=OpenDataPhase.WITHDRAWING) throw new RowDelivery.Transient(0);
       }
       if(event!=null && (reply==null || reply.has("status") && !peer.path("withdrawn").asBoolean())) {
         boolean valid=stop || same(j.required("state"),peer) && w.ref.equals(peer.path("bundleRef").asText())
@@ -375,12 +375,12 @@ final class OpenDataDelivery {
           peer=verify(reply,query,false);
         }
       }
-      if(peer.hasNonNull("published")) {
+      if(peer!=null && peer.hasNonNull("published")) {
         var name=peer.at("/rule/name").asText();
         require(name.matches("[a-z0-9]+(-[a-z0-9]+)*") && name.length()<=80
             && (config.publicBaseUrl()+"/"+name).equals(peer.at("/published/url").asText()),"OPEN_DATA_DRIFT");
       }
-      if(!w.ref.equals(peer.path("bundleRef").asText())) require(db.sql("""
+      if(peer!=null && !w.ref.equals(peer.path("bundleRef").asText())) require(db.sql("""
           select exists(select from ouf_onboarding.row_mapping_bundle where tenant_id=:t and source_id=:s and bundle_ref=:r)
           """).param("t",tenant).param("s",w.source).param("r",peer.required("bundleRef").asText()).query(Boolean.class).single(),
           "OPEN_DATA_DRIFT");
@@ -430,7 +430,7 @@ final class OpenDataDelivery {
           .param("id",VisibilityWire.uuid(event.get("decisionRef"))).param("event",canonical(event)).param("receipt",canonical(reply)).update();
     }
     var next=w.phase.receive(j,peer,applied,tenant,w.source,Instant.now());
-    if(peer.path("withdrawn").asBoolean())
+    if(peer!=null && peer.path("withdrawn").asBoolean())
       db.sql("update ouf_onboarding.source set status='DISABLED' where source_id=:s").param("s",w.source).update();
     boolean retry=next==OpenDataPhase.Next.RETRY_STOP;
     boolean continuing=retry || next==OpenDataPhase.Next.SEND_STOP && w.phase.removing();

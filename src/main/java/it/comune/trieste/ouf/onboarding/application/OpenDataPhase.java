@@ -10,7 +10,10 @@ import java.util.UUID;
 /** V111 derives the phase from the durable journal, including after an offline restore. */
 enum OpenDataPhase {
   READ, PREPARE, COMPUTING, APPROVE, STOP_BASE, STOP,
-  /** Not in the journal: the disabled source says it, and it wins over every other phase. It ends when UDP says withdrawn. */
+  /**
+   * Not in the journal: the disabled source says it, and it wins over every other phase. It ends when UDP says withdrawn,
+   * or that it has no such data set: UDP has the withdrawal already, so an older copy of it cannot bring them back.
+   */
   WITHDRAWING;
 
   boolean removing() { return this==STOP_BASE || this==STOP || this==WITHDRAWING; }
@@ -32,6 +35,10 @@ enum OpenDataPhase {
 
   // An absent receipt is not a refusal. Only an authenticated negative receipt consumes a STOP.
   Next receive(ObjectNode j,ObjectNode peer,boolean applied,String tenant,String source,Instant now) {
+    if(peer==null) { // Only WITHDRAWING.
+      j.put("absent",true);
+      return Next.IDLE;
+    }
     var before=j.path("state");
     var event=j.get("flight");
     OpenDataRows.remember(j,before.path("rule"));
