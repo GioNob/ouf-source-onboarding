@@ -13,7 +13,13 @@ import java.util.concurrent.ThreadLocalRandom;
 final class RowRetry {
   private RowRetry() {}
 
-  // A bad hint cannot turn an outage into a refusal. Same horizon as the third codelist exchange.
+  static boolean serverError(int status) { return status>=500 && status<600; }
+
+  static boolean temporary(int status) {
+    return status==408 || status==425 || status==429 || serverError(status);
+  }
+
+  // A bad hint cannot turn an outage into a refusal: the normal backoff applies. Same horizon as the third codelist exchange.
   static int hint(List<String> values) {
     if(values.size()!=1) return 0;
     try {
@@ -23,8 +29,7 @@ final class RowRetry {
   }
 
   static RowDelivery.Transient unavailable(int status,List<String> values) {
-    return status==408 || status==429 || status>=500 && status<600
-        ?new RowDelivery.Transient(hint(values),status):null;
+    return temporary(status)?new RowDelivery.Transient(hint(values),status):null;
   }
 
   static boolean expired(org.springframework.security.oauth2.jwt.JwtValidationException invalid) {
@@ -95,7 +100,7 @@ final class RowRetry {
       case SourceApiFetchPort.Failure f -> f.httpStatus();
       default -> 0;
     };
-    return status==425 || status>=500 && status<600 && status!=504;
+    return status==425 || serverError(status) && status!=504;
   }
 
   /**

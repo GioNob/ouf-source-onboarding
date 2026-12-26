@@ -26,7 +26,6 @@ class RowAuthorityApi {
   private final RowIngestionDecision decisions;
   private final AuthorizationPolicyRegistry registry;
   @Value("${ouf.onboarding.row-control.periodic-gateway-sha256:}") private String peer="";
-  @Value("${ouf.onboarding.row-model.ingestion-client:}") private String reader="";
   @Value("${ouf.authorization.row-control.revocation-client:}") private String revoker="";
   @Value("${ouf.authorization.row-control.revocation-scope:}") private String revokeScope="";
   @Value("${ouf.authorization.row-control.revocation-gateway-sha256:}") private String revokeGateway="";
@@ -48,8 +47,7 @@ class RowAuthorityApi {
     String capability="ouf.onboarding.lot-grant.request";
     if (request.getQueryString()!=null) return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).build();
     String source=binding.source(request,capability);
-    if(source==null) verifyService(request,actor,capability,peer); // access.grant checks the active CSV role.
-    else verifyWriter(request,actor,reader,capability,peer);
+    verifyService(request,actor,capability,peer);
     var raw=request.getInputStream().readNBytes(65537);
     if (raw.length>65536) return ResponseEntity.status(413).cacheControl(CacheControl.noStore()).build();
     com.fasterxml.jackson.databind.node.ObjectNode body;
@@ -87,8 +85,10 @@ class RowAuthorityApi {
       return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(decisions.csvAnswer(actor,producer,scopeHash,source));
     }
     if(access.practice(source)) throw new SecurityException();
+    boolean trusted=trustedPeer(request,peer);
+    if (trusted) CsvBinding.markVerified(request);
     return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-        .body(decisions.answer(actor,producer,scopeHash,source,trustedPeer(request,peer)));
+        .body(decisions.answer(actor,producer,scopeHash,source,trusted));
   }
 
   @PostMapping("/api/internal/v1/onboarding/lot-candidates/resolve")
@@ -165,12 +165,13 @@ class RowAuthorityApi {
     verifyService(request,actor,scope,fingerprint);
   }
 
-  private static void verifyService(HttpServletRequest request,it.comune.trieste.ouf.authorization.PrincipalContext actor,
+  static void verifyService(HttpServletRequest request,it.comune.trieste.ouf.authorization.PrincipalContext actor,
                                     String scope,String fingerprint) {
     if (request.getQueryString()!=null || scope.isBlank() || scope.matches(".*\\s.*")
         || actor.actorType()!=it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.SERVICE
         || !actor.scopes().equals(java.util.Set.of(scope))
         || !trustedPeer(request,fingerprint)) throw new SecurityException();
+    CsvBinding.markVerified(request);
   }
 
   static boolean trustedPeer(HttpServletRequest request,String fingerprint) {

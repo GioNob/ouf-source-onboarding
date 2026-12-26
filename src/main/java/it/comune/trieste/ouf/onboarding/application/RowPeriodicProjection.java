@@ -41,12 +41,31 @@ final class RowPeriodicProjection implements Slots {
         select pair,grant_hash,request_hash from ouf_onboarding.row_periodic_current
         where scope_hash=:h and tenant_id=:t and source_id=:s
         """).param("h",key.scopeHash()).param("t",key.tenant()).param("s",key.source()).query((r,n)->{
-          var pair=document(r.getString("pair"));
-          var grant=(ObjectNode)pair.required("grant");
-          check(completeHash(grant).equals(r.getString("grant_hash"))
-              && hash(requestOf(grant)).equals(r.getString("request_hash"))
-              && command(grant.get("lot")).equals(pair.get("command")));
-          return grant;
+          return (ObjectNode)verified(r).required("grant");
+        }).optional();
+  }
+
+  private static ObjectNode verified(java.sql.ResultSet row) throws java.sql.SQLException {
+    var pair=document(row.getString("pair"));
+    var grant=pair.required("grant");
+    check(completeHash(grant).equals(row.getString("grant_hash"))
+        && hash(requestOf(grant)).equals(row.getString("request_hash"))
+        && command(grant.get("lot")).equals(pair.get("command")));
+    return pair;
+  }
+
+  // Replay can read an older immutable pair. It never advances or rewinds the GET pointer.
+  @Override public Optional<ObjectNode> issued(Key key,ObjectNode request) {
+    return db.sql("""
+        select p.pair,p.grant_hash,s.request_hash,s.request_body from ouf_onboarding.row_periodic_slot s
+        join ouf_onboarding.row_periodic_projection p using(request_hash)
+        where s.scope_hash=:h and s.tenant_id=:t and s.source_id=:s and s.generation=:g
+        """).param("h",key.scopeHash()).param("t",key.tenant()).param("s",key.source())
+        .param("g",counter(request,"snapshotGeneration",1)).query((r,n)->{
+          var pair=verified(r);
+          check(canonical(requestOf(pair.get("grant"))).equals(r.getString("request_body")));
+          compatible(canonical(request).equals(r.getString("request_body")));
+          return pair;
         }).optional();
   }
 
@@ -182,11 +201,11 @@ final class RowPeriodicProjection implements Slots {
           returning *
         )
         insert into ouf_onboarding.row_periodic_slot(publication_id,tenant_id,source_id,due_at,scope_hash,
-          partition_hash,generation,sequence_no,lot_id,run_id,request_hash,request_body,skipped,reserved_at)
+          partition_hash,generation,sequence_no,lot_id,run_id,request_hash,request_body,skipped,reserved_at,head_query_hash)
         select publication_id,tenant_id,source_id,due_at,scope_hash,partition_hash,generation,sequence_no,
-          lot_id,run_id,request_hash,request_body,skipped,reserved_at from accepted
+          lot_id,run_id,request_hash,request_body,skipped,reserved_at,:head from accepted
         """).param("h",key.scopeHash()).param("g",expectedVersion).param("hash",hash(request))
-        .param("body",canonical(request)).update();
+        .param("body",canonical(request)).param("head",hash(headQuery(request.get("lot")))).update();
     int added=db.sql("""
         insert into ouf_onboarding.row_periodic_projection(request_hash,grant_hash,pair)
         select s.request_hash,:digest,:pair from ouf_onboarding.row_periodic_slot s

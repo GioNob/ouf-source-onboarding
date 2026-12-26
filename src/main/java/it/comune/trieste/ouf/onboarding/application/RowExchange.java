@@ -55,6 +55,9 @@ public class RowExchange {
       access.publication(actor,source,ref,capability);
       if(READ.equals(capability) && !grants.csvMapping(actor,source,ref).allowed()) throw new SecurityException();
       return;
+    } else if (grants.periodicSource(tenant,source)) {
+      grants.requirePeriodicReader(actor,source,READ.equals(capability)?null:
+          it.comune.trieste.ouf.onboarding.authorization.MappingReader.INGESTION_RUNTIME);
     } else if (ingestion.isBlank() || udp.isBlank() || ingestion.equals(udp)
         || ingestion.equals(verifier) || udp.equals(verifier)
         || !(ingestion.equals(actor.servicePrincipalId()) || READ.equals(capability) && udp.equals(actor.servicePrincipalId())))

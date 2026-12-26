@@ -3761,6 +3761,41 @@ class RowCsvPersistenceTest {
     process(permissions.registry,"worker-i",channel).resume();
   }
 
+  // Sent and lost, then the rule is missing for a while: UDP says that the decision is absent, and the rule comes back.
+  @Test void aDecisionThatUdpMissedLeavesAgainWhenTheNextPolicyConfirmsIt() throws Exception {
+    publishCsv();
+    ref=executionDocument("facts").at("/scope/bundleRef").asText();
+    permissions=new Permissions();
+    permissions.activate(1,permissions.members);
+    var readers=List.of("worker-i","worker-u");
+    for(String reader:readers)
+      assertThat(permissions.registry.csvMapping(permissions.registry.csvRead(tenant,id,ref,reader).principal(),id,ref).allowed()).isTrue();
+    udp=new Udp();
+    aside();
+    udp.down=true;
+    deliver();
+    permissions.activate(2,List.of(permissions.unrelated));
+    udp.down=false;
+    pausedNow();
+    deliver();
+    String absent="select count(*) from ouf_onboarding.row_control_delivery d join ouf_onboarding.row_control_event e using(event_id) "
+        +"where e.source_id=:s and d.recipient='UDP' and d.absent_at is not null";
+    assertThat(db.sql(absent).param("s",id).query(Integer.class).single()).isEqualTo(2);
+    assertThat(udp.readable(ref)).isFalse();
+    permissions.activate(3,permissions.members);
+    deliver(); // Opened again, it keeps the minute of its last attempt.
+    pausedNow();
+    deliver();
+    assertThat(udp.wire).hasSize(3);
+    assertThat(udp.readable(ref)).isTrue();
+    assertThat(db.sql(absent).param("s",id).query(Integer.class).single()).isZero();
+  }
+
+  private void pausedNow() {
+    db.sql("update ouf_onboarding.row_control_delivery set due_at=clock_timestamp() where state='PAUSED' and event_id in "
+        +"(select event_id from ouf_onboarding.row_control_event where source_id=:s)").param("s",id).update();
+  }
+
   private void nextDay(Consumers peers) { later(peers,25); }
 
   private void later(Consumers peers,int hours) {
@@ -3930,7 +3965,7 @@ class RowCsvPersistenceTest {
         assertThat(body.get("eventId")).isEqualTo(event.get("eventId"));
         calls.add(lookup?"read":"send");
         if(calls.size()==1) {
-          RowControlGateway.checkAvailability(RowControlGateway.OPEN_DATA,status,List.of("invalid"));
+          RowControlGateway.checkAvailability(status,List.of("invalid"));
           fail("Mancata classificazione del guasto");
         }
         var reply=JSON.createObjectNode().put("bodyHash",hash(event));
@@ -5732,7 +5767,7 @@ class RowCsvPersistenceTest {
     when(gateway.attest(eq(tenant),any())).thenReturn((com.fasterxml.jackson.databind.node.ArrayNode)archive.get("attestations"));
     var envelopes=new RuntimePublicationEnvelope(JSON,tenant,2097152);
     var exchange=new RowExchange(db,permissions.registry,envelopes,"worker-i","worker-u");
-    var access=new CsvExecutionAccess(db,permissions.registry,Optional.of(channel),"worker-i","worker-u");
+    var access=new CsvExecutionAccess(db,permissions.registry,Optional.of(channel));
     org.springframework.test.util.ReflectionTestUtils.setField(exchange,"csv",execution(channel));
     org.springframework.test.util.ReflectionTestUtils.setField(exchange,"access",access);
     org.springframework.test.util.ReflectionTestUtils.setField(exchange,"gateway",gateway);
@@ -6658,7 +6693,7 @@ class RowCsvPersistenceTest {
     var worker=execution(channel);
     worker.resume();
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","CANDIDATE_FROZEN").doesNotContainKey("publicationRef");
-    var owner=new CsvExecutionAccess(db,grants,Optional.of(channel),"worker-i","worker-u");
+    var owner=new CsvExecutionAccess(db,grants,Optional.of(channel));
     var ingestion=new PrincipalContext("i",tenant,PrincipalContext.ActorType.SERVICE,"worker-i","acr","issuer","audience",
         Set.of(CsvExecutionAccess.CANDIDATE));
     var facts=db.sql("select facts from ouf_onboarding.csv_execution where practice_id=:p")
@@ -6816,7 +6851,7 @@ class RowCsvPersistenceTest {
 
   @Test void confirmedCsvRestartsAtPreflightAndPublishesOnce() {
     publishCsv();
-    var owner=new CsvExecutionAccess(db,grants,Optional.of(channel),"worker-i","worker-u");
+    var owner=new CsvExecutionAccess(db,grants,Optional.of(channel));
     var ingestion=ingestion(CsvExecutionAccess.CANDIDATE);
     var query=executionDocument("facts").retain("scope","candidateHash","evidenceHash");
     assertThat(owner.candidate(ingestion,query).path("state").asText()).isEqualTo("APPROVED");
@@ -6826,7 +6861,7 @@ class RowCsvPersistenceTest {
         values(gen_random_uuid(),'fixture',:t,:s,'worker-i',1,clock_timestamp(),'revoker')
         """).param("t",tenant).param("s",id).update();
     assertThatThrownBy(()->owner.candidate(ingestion,query)).isInstanceOf(SecurityException.class);
-    var restarted=new CsvExecutionAccess(db,grants,Optional.of(channel),"worker-i","worker-u");
+    var restarted=new CsvExecutionAccess(db,grants,Optional.of(channel));
     assertThatThrownBy(()->restarted.candidate(ingestion,query)).isInstanceOf(SecurityException.class);
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","HELD");
   }
@@ -6932,7 +6967,7 @@ class RowCsvPersistenceTest {
   }
 
   private ObjectNode recheck(RowControlGateway transport,String effect) {
-    var owner=new CsvExecutionAccess(db,grants,Optional.of(transport),"worker-i","worker-u");
+    var owner=new CsvExecutionAccess(db,grants,Optional.of(transport));
     owner.transactions=transactions;
     var actor=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"worker-u","acr","issuer","audience",
         Set.of(CsvExecutionAccess.CANDIDATE));
@@ -7082,7 +7117,7 @@ class RowCsvPersistenceTest {
     assertThat(RowIngestionDecision.wire(pair)).isEqualTo(RowIngestionDecision.wire(executionDocument("pair")));
     assertThat(db.sql("select count(*) from ouf_onboarding.csv_assent where practice_id=:p")
         .param("p",scope.practiceRef()).query(Integer.class).single()).isEqualTo(2);
-    var owner=new CsvExecutionAccess(db,grants,Optional.of(channel),"worker-i","worker-u");
+    var owner=new CsvExecutionAccess(db,grants,Optional.of(channel));
     var udp=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"worker-u","acr","issuer","audience",
         Set.of(CsvExecutionAccess.RUN));
     java.util.function.Function<String,ObjectNode> resolve=op->transactions.execute(status->
@@ -7150,7 +7185,7 @@ class RowCsvPersistenceTest {
       for(var each:List.of(permissions,next)) {
         String served=each==next?"second-i":"worker-i";
         each.activate(each==next?2:1,each.members);
-        var real=new CsvExecutionAccess(db,each.registry,Optional.of(channel),"worker-i","worker-u");
+        var real=new CsvExecutionAccess(db,each.registry,Optional.of(channel));
         for(String role:List.of("ONBOARDING","AUTHORIZATION")) for(String who:List.of("worker-i","worker-u","second-i","second-u")) {
           var asks=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,who,"acr","issuer","audience",
               Set.of("ouf."+role.toLowerCase(Locale.ROOT)+".ingestion-decision.read"));
@@ -8648,7 +8683,7 @@ class RowCsvPersistenceTest {
           List.of("403","120","SOURCE_ADMISSION_DENIED","120"),List.of("403","","SOURCE_ADMISSION_DENIED",""),
           List.of("409","","SOURCE_REQUEST_REJECTED",""),List.of("503","30","SOURCE_UNAVAILABLE","30"),List.of("400","","SOURCE_REQUEST_INVALID",""),
           List.of("422","","SOURCE_REQUEST_INVALID",""),List.of("413","","SOURCE_REQUEST_INVALID",""),
-          List.of("500","","SOURCE_UNAVAILABLE","0"))) {
+          List.of("500","","SOURCE_UNAVAILABLE","0"))) { // A wait, without a hint.
         status[0]=Integer.parseInt(c.get(0));
         retry[0]=c.get(1).isEmpty()?null:c.get(1);
         assertThatThrownBy(()->org.springframework.test.util.ReflectionTestUtils.invokeMethod(real,"send",request,false,false))

@@ -28,7 +28,8 @@ final class RowDelivery {
   // UDP refuses for good a decision that arrives expired: the rest of its validity must cover the call.
   static final int MARGIN_SECONDS=20;
   private static final String RENEWAL=
-      "exists(select from ouf_onboarding.row_control_event r where r.event_id=d.event_id and r.renewal)";
+      "exists(select from ouf_onboarding.row_control_event r where r.event_id=d.event_id and r.renewal "
+      +"and not exists(select from ouf_onboarding.row_periodic_stopped z where z.bundle_ref=r.bundle_ref))";
   // After a revocation of the source nothing positive leaves, not even what was written before it: the decision of
   // the other producer is still live here. It is only looked up.
   // Closing is sent although nothing is readable here: the data are still visible at UDP.
@@ -38,6 +39,7 @@ final class RowDelivery {
             where (n.tenant_id,n.source_id,n.producer,n.stream)=(e.tenant_id,e.source_id,e.producer,e.stream)
               and n.sequence>e.sequence))
         and e.fresh_until>clock_timestamp()+case when e.renewal then interval '%d seconds' else interval '0' end
+        and not exists(select from ouf_onboarding.row_periodic_stopped z where z.bundle_ref=e.bundle_ref)
         and not exists(select from ouf_onboarding.csv_practice p where (p.tenant_id,p.source_id)=(e.tenant_id,e.source_id) and (
           exists(select from ouf_authorization.row_iam_revocation r where (r.tenant_id,r.source_id)=(e.tenant_id,e.source_id) and r.closes)
           or exists(select from ouf_onboarding.row_control_event n
@@ -113,17 +115,25 @@ final class RowDelivery {
           && r.getString("tenant_id").equals(body.path("tenant").textValue())
           && r.getString("source_id").equals(body.path("sourceId").textValue())
           && r.getString("bundle_ref").equals(body.path("bundleRef").textValue()),"ROW_DRIFT");
-    } else {
-      body=control(r);
-      if("UDP".equals(r.getString("recipient")) && r.getObject("wire_sequence")!=null)
-        body.put("sequence",r.getLong("wire_sequence"));
-    }
+    } else body="INGESTION_RUNTIME".equals(r.getString("recipient"))?ingestionControl(r):udpControl(r);
     return new Claim(id,r.getString("recipient"),r.getObject("fence",UUID.class),
         r.getInt("attempts"),r.getInt("attempts")>1 || r.getLong("session_no")>0,r.getBoolean("csv"),body,r.getString("body_hash"),r.getString("route_hash"),
         r.getTimestamp("first_at").toInstant());
   }
 
-  /** With the number of the owner, the one Ingestion receives. Only UDP can have another one: see wire_sequence. */
+  /** Only a decision that UDP never received has another number there: see wire_sequence. */
+  static ObjectNode udpControl(ResultSet r) throws SQLException { return numbered(r,"wire_sequence"); }
+
+  /** Only a periodic renewal that Ingestion never received has another number there. */
+  static ObjectNode ingestionControl(ResultSet r) throws SQLException { return numbered(r,"ingestion_sequence"); }
+
+  private static ObjectNode numbered(ResultSet r,String recipient) throws SQLException {
+    var body=control(r);
+    long sequence=r.getLong(recipient);
+    return r.wasNull()?body:body.put("sequence",sequence);
+  }
+
+  /** With the number of the owner. */
   static ObjectNode control(ResultSet r) throws SQLException {
       var body=JSON.createObjectNode().put("eventId",r.getString("event_id")).put("tenant",r.getString("tenant_id"))
           .put("sourceId",r.getString("source_id")).put("bundleRef",r.getString("bundle_ref"))
@@ -143,6 +153,7 @@ final class RowDelivery {
   private String valid() {
     return lot?"""
         exists(select from ouf_onboarding.row_lot_command e where e.event_id=d.event_id
+          and not exists(select from ouf_onboarding.row_periodic_stopped z where z.bundle_ref=e.bundle_ref)
           and e.fresh_until>clock_timestamp() and ouf_onboarding.row_lot_ready(e.bundle_ref,'UDP'))
         """:"""
         exists(select from ouf_onboarding.row_control_event e where e.event_id=d.event_id
@@ -166,20 +177,42 @@ final class RowDelivery {
         """.formatted(events,lot?"j.operation='INSTALL'":"j.allowed and not j.renewal");
   }
 
+  // A missing periodic receipt must be looked up even after the original day. Only ABSENT permits a successor.
+  private String periodic() {
+    return """
+        exists(select from ouf_onboarding.%s j join ouf_onboarding.row_mapping_bundle b using(bundle_ref)
+          join ouf_onboarding.row_periodic_preflight f using(publication_id)
+          where j.event_id=d.event_id and %s
+            and not exists(select from ouf_onboarding.row_periodic_stopped z where z.publication_id=f.publication_id))
+        """.formatted(lot?"row_lot_command":"row_control_event",lot?"j.operation='INSTALL'":"j.allowed");
+  }
+
   private void reopen() {
     var last=reopened.get();
     long now=System.nanoTime();
     if (last!=null && now-last<REOPEN_NANOS || !reopened.compareAndSet(last,now)) return;
+    // A number that UDP has seen on the next decision never comes back, while Ingestion still waits for its own.
+    // Otherwise a decision that is live again leaves again. A periodic one never does: its number goes to the next.
+    String free=lot?"true":"""
+        (d.absent_at is null or not exists(select from ouf_onboarding.row_control_event e
+          where e.event_id=d.event_id and (d.recipient='UDP' and exists(select from ouf_onboarding.row_control_event n
+              where (n.tenant_id,n.source_id,n.producer,n.stream)=(e.tenant_id,e.source_id,e.producer,e.stream)
+                and n.sequence>e.sequence)
+            or exists(select from ouf_onboarding.row_mapping_bundle b join ouf_onboarding.row_periodic_preflight f
+              using(publication_id) where b.bundle_ref=e.bundle_ref))))
+        """;
     var statement=sql("""
         update {queue} d set state='PAUSED',reason='LOOKUP_REQUIRED',first_at=clock_timestamp(),absent_at=null,
           due_at=greatest(due_at,clock_timestamp())
-        where state in ('BLOCKED','EXHAUSTED') and (%s (reason is distinct from 'INVALID' or %s) and %s)
-        """.formatted(unresolvedCsv()+" or "+(lot?"":"d.absent_at is null and "+RENEWAL+" or"),REVOCATION,valid()));
+        where state in ('BLOCKED','EXHAUSTED') and %s and (%s (reason is distinct from 'INVALID' or %s) and %s)
+        """.formatted(free,"(d.absent_at is null and "+periodic()+") or "+unresolvedCsv()+" or "
+            +(lot?"":"d.absent_at is null and "+RENEWAL+" or"),REVOCATION,valid()));
     statement.update();
   }
 
   private Optional<Claim> acquire(String recipient) {
     String filter=lot?"""
+            and not exists(select from ouf_onboarding.row_periodic_stopped z where z.bundle_ref=e.bundle_ref)
             and (d.attempts>0 or e.fresh_until<=clock_timestamp()
               or exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=e.bundle_ref)
               or exists(select from ouf_onboarding.row_control_event n where n.bundle_ref=e.bundle_ref and not n.allowed
@@ -187,6 +220,16 @@ final class RowDelivery {
               or ouf_onboarding.row_lot_ready(e.bundle_ref,'UDP'))
           order by
         """:"""
+            -- Ingestion requires exact history even when confirming an older lot. Leave its positive
+            -- renewals queued until COMPLETE. Expired events can still be reconciled by lookup.
+            and (d.recipient<>'INGESTION_RUNTIME' or not e.renewal or e.fresh_until<=clock_timestamp()
+              or not exists(select from ouf_onboarding.row_periodic_current c
+                join ouf_onboarding.row_mapping_bundle b using(publication_id,tenant_id,source_id)
+                where b.bundle_ref=e.bundle_ref and not exists(
+                  select from ouf_onboarding.row_lot_outcome o where o.bundle_ref=b.bundle_ref and o.lot_id=c.lot_id
+                    and o.artifact::jsonb->>'status'='COMPLETE'
+                    and o.artifact::jsonb->'lot'=c.request_body::jsonb->'lot'
+                    and not exists(select from ouf_onboarding.row_lot_conflict where lot_key=o.lot_key))))
             and (d.recipient<>'INGESTION_RUNTIME' or e.operation<>'PUBLISH' or not exists(
               select from ouf_onboarding.csv_publish_wait w join ouf_onboarding.row_mapping_bundle b using(publication_id)
               where b.bundle_ref=e.bundle_ref and (e.fresh_until>clock_timestamp() or %1$s)))
@@ -199,9 +242,12 @@ final class RowDelivery {
                 join ouf_onboarding.row_control_delivery a using(event_id)
                 where (p.tenant_id,p.source_id,p.producer,p.stream,p.sequence)=
                       (e.tenant_id,e.source_id,e.producer,e.stream,e.sequence-1)
-                  and a.recipient=d.recipient and (a.state='ACK' or a.recipient='UDP' and a.absent_at is not null and (p.renewal
+                  and a.recipient=d.recipient and (a.state='ACK' or a.absent_at is not null and (
+                    exists(select from ouf_onboarding.row_periodic_preflight f join ouf_onboarding.row_mapping_bundle b
+                      using(publication_id) where b.bundle_ref=e.bundle_ref)
+                    or a.recipient='UDP' and (p.renewal
                     or exists(select from ouf_onboarding.csv_execution x join ouf_onboarding.row_mapping_bundle b using(publication_id)
-                      where b.bundle_ref=e.bundle_ref and x.proof_generation>0 and x.incident is null)))))
+                      where b.bundle_ref=e.bundle_ref and x.proof_generation>0 and x.incident is null))))))
           order by (e.operation='WITHDRAW') desc,e.allowed,e.closing desc,
         """.formatted(LATE);
     if(!lot && visibility) filter="""
@@ -240,7 +286,7 @@ final class RowDelivery {
         where recipient=:recipient and state in ('READY','SENDING','PAUSED')
           and (state<>'SENDING' or due_at<=clock_timestamp())
           and (attempts>=128 or first_at+interval '24 hours'<=clock_timestamp()) and not\s"""+valid()
-        +" and not "+unresolvedCsv()+(lot?"":" and not "+RENEWAL))
+        +" and not "+periodic()+" and not "+unresolvedCsv()+(lot?"":" and not "+RENEWAL))
         .param("recipient",recipient);
     expired.update();
     var next=acquire(recipient);
@@ -265,7 +311,9 @@ final class RowDelivery {
       // A renewed route can always carry a revocation, and the decisions on data already promoted.
       // So can what is no longer live: it is looked up, or it is late. Anything else waits for the route it was bound to.
       require(route!=null && route.matches("sha256:[0-9a-f]{64}")
-          && (c.route==null || revocation || renewal || !live || route.equals(c.route)),"ROW_ROUTE");
+          && (c.route==null || revocation || renewal || !live || route.equals(c.route)
+              || !c.csv && sql("select exists(select from {queue} d where d.event_id=:id and "+periodic()+")")
+                  .param("id",c.event).query(Boolean.class).single()),"ROW_ROUTE");
       if (fenced(c,"update {queue} set body_hash=:digest,route_hash=:route")
           .param("digest",digest).param("route",route).update()!=1) return true;
       // A crash between recording the fact and settling the lease needs no remote replay.
@@ -370,6 +418,7 @@ final class RowDelivery {
     String condition=lot?"""
         and exists (select from ouf_onboarding.row_lot_command j
           where j.event_id=:id and j.fresh_until>clock_timestamp()
+            and not exists(select from ouf_onboarding.row_periodic_stopped z where z.bundle_ref=j.bundle_ref)
             and ouf_onboarding.row_lot_ready(j.bundle_ref,'UDP'))
         """:"""
         and exists (select from ouf_onboarding.row_control_event e where e.event_id=:id and (not e.allowed or %s))
@@ -399,7 +448,7 @@ final class RowDelivery {
         update {queue} d set fence=null,state=case when :invalid and not (%s) then 'BLOCKED' else 'PAUSED' end,
           reason=case when :invalid then 'INVALID' else :reason end,
           due_at=clock_timestamp()+make_interval(secs=>:delay)
-        """.formatted(lot?REVOCATION:REVOCATION+" or "+RENEWAL)).param("invalid",invalid).param("reason",RowRetry.reason(failure))
+        """.formatted(periodic()+" or "+(lot?REVOCATION:REVOCATION+" or "+RENEWAL))).param("invalid",invalid).param("reason",RowRetry.reason(failure))
         .param("delay",seconds).update();
     // The practice that waits for this installation would wait for ever: it ends, and says why.
     if(lot && c.csv && RowRetry.tooLarge(failure)) db.sql("""

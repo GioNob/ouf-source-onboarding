@@ -20,19 +20,17 @@ final class RowPeriodicPreflight {
   private final JdbcClient db;
   private final RowControlGateway control;
   private final boolean enabled;
-  private final String reader,udp,peer;
+  private final String peer;
+  @Value("${ouf.onboarding.row-control.periodic-installation-generation:1}")
+  private long installation=1;
 
   RowPeriodicPreflight(JdbcClient db,RowControlGateway control,
       @Value("${ouf.onboarding.row-control.periodic-enabled:false}") boolean onboarding,
       @Value("${ouf.authorization.row-control.periodic-enabled:false}") boolean authorization,
       @Value("${ouf.onboarding.source-api.time-zero-publication-enabled:false}") boolean timeZero,
-      @Value("${ouf.onboarding.row-model.ingestion-client:}") String reader,
-      @Value("${ouf.onboarding.row-model.udp-client:}") String udp,
       @Value("${ouf.onboarding.row-control.periodic-gateway-sha256:}") String peer) {
     this.db=db;
     this.control=control;
-    this.reader=reader;
-    this.udp=udp;
     this.peer=peer;
     enabled=onboarding && authorization && timeZero;
   }
@@ -52,7 +50,14 @@ final class RowPeriodicPreflight {
           and r.readiness_generation=c.generation and r.onboarding_version_id=p.onboarding_version_id
         where j.event_id=:id and j.tenant_id=:t and j.source_id=:s and j.operation='INSTALL'
           and j.payload=:payload and j.fresh_until>clock_timestamp() and p.active and r.readiness_phase='ACTIVE'
-          and c.archive=:archive and b.bundle_ref=:ref and ouf_onboarding.row_lot_ready(b.bundle_ref,'UDP')
+          and (c.archive::jsonb-'attestations')=(cast(:archive as jsonb)-'attestations')
+          and (j.replaces is null and c.archive=:archive or exists(
+            select from ouf_onboarding.row_periodic_attestation a where a.id=j.event_id and a.valid_until>clock_timestamp()
+              and a.preflight_hash=(select preflight_hash from ouf_onboarding.row_periodic_preflight_issue
+                where publication_id=b.publication_id order by sequence_no desc limit 1)))
+          and not exists(select from ouf_onboarding.row_periodic_stopped z where z.publication_id=b.publication_id)
+          and not exists(select from ouf_onboarding.approval_decision d where d.challenge_id=c.challenge_id and d.consent_until<=clock_timestamp())
+          and b.bundle_ref=:ref and ouf_onboarding.row_lot_ready(b.bundle_ref,'UDP')
         """).param("id",uuid(text(command,"eventId"))).param("t",tenant).param("s",source)
         .param("payload",canonical(command)).param("archive",canonical(command.at("/candidate/evidence")))
         .param("ref",text(command,"bundleRef")).query(UUID.class).optional();
@@ -66,9 +71,12 @@ final class RowPeriodicPreflight {
   }
 
   private RowControlGateway.PreflightRoute route(String tenant,String source) {
-    if (!enabled || reader.isBlank() || udp.isBlank() || reader.equals(udp)
+    if (!enabled || installation<1
         || !peer.matches("sha256:[a-f0-9]{64}")) throw new SecurityException();
-    return control.preflightRoute(tenant,source);
+    var installed=control.preflightRoute(tenant,source);
+    if (installed==null || installed.profile()==null || installed.binding()==null || installed.binding().isBlank()
+        || !peer.equals(installed.profile().gatewayCertificateSha256())) throw new SecurityException();
+    return installed;
   }
 
   static ObjectNode facts(ObjectNode bare,Profile profile,long head,Instant now) {
@@ -89,37 +97,81 @@ final class RowPeriodicPreflight {
   // Concurrent issuers compete for the same next sequence, or for the same digest
   // when their facts are equal, then read the winner.
   Frozen deliver(String tenant,UUID publication,ObjectNode bare,ManagedOnboardingReviewService.ActivationClaim claim) {
-    return deliver(tenant,claim.source(),publication,bare,()->active(tenant,publication,bare,claim));
+    return deliver(tenant,claim.source(),publication,bare,()->active(tenant,publication,bare,claim),null);
   }
 
   /**
    * A new reservation for the lot that is still waiting when the previous one has expired: same candidate, same source,
    * same identities. {@code standing} gives the withdrawal position, or fails if the approval no longer holds.
    */
-  Frozen renew(String tenant,String source,UUID publication,java.util.function.LongSupplier standing) {
+  Frozen renew(String tenant,String source,UUID publication,java.sql.Timestamp lease,java.util.function.LongSupplier standing) {
     var bare=db.sql("""
         select candidate from ouf_onboarding.row_periodic_preflight where publication_id=:p and tenant_id=:t and source_id=:s
         """).param("p",publication).param("t",tenant).param("s",source).query(String.class).optional()
         .map(text->parse(text.getBytes(StandardCharsets.UTF_8))).orElseThrow(SecurityException::new);
-    return deliver(tenant,source,publication,bare,standing);
+    return deliver(tenant,source,publication,bare,standing,lease);
   }
 
-  /** The last reservation has expired, or Ingestion has not confirmed it yet. */
+  /** Compare the current installation with the latest immutable generation, even before expiry. */
+  boolean changed(UUID publication) {
+    return db.sql("""
+        select f.tenant_id,f.source_id,coalesce(i.binding_hash,f.binding_hash) binding,i.installation
+        from ouf_onboarding.row_periodic_preflight f join ouf_onboarding.row_periodic_preflight_issue i using(publication_id)
+        where f.publication_id=:p order by i.sequence_no desc limit 1
+        """).param("p",publication).query((r,n)->{
+          if (installation<r.getLong(4)) throw new SecurityException();
+          return installation>r.getLong(4) || !binding(route(r.getString(1),r.getString(2))).equals(r.getString(3));
+        })
+        .optional().orElse(false);
+  }
+
   boolean due(UUID publication) {
     return db.sql("""
         select (i.facts::jsonb->>'expiresAt')::timestamptz<=clock_timestamp() or a.preflight_hash is null
         from ouf_onboarding.row_periodic_preflight_issue i left join ouf_onboarding.row_periodic_ack a using(preflight_hash)
         where i.publication_id=:p order by i.sequence_no desc limit 1
-        """).param("p",publication).query(Boolean.class).optional().orElse(true);
+        """).param("p",publication).query(Boolean.class).optional().orElse(true) || changed(publication);
   }
 
   boolean enabled() { return enabled; }
+  long installation() { return installation; }
 
-  private Frozen deliver(String tenant,String source,UUID publication,ObjectNode bare,java.util.function.LongSupplier active) {
+  boolean currentRoute(String tenant,String source,String ref) {
+    return db.sql("""
+        select f.publication_id from ouf_onboarding.row_periodic_preflight f
+        join ouf_onboarding.row_mapping_bundle b using(publication_id,tenant_id,source_id)
+        where f.tenant_id=:t and f.source_id=:s and b.bundle_ref=:ref
+        """).param("t",tenant).param("s",source).param("ref",ref).query(UUID.class).optional()
+        .map(id->!changed(id)).orElse(true);
+  }
+
+  private Frozen deliver(String tenant,String source,UUID publication,ObjectNode bare,java.util.function.LongSupplier active,java.sql.Timestamp lease) {
     if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("ROW_PREFLIGHT_TX");
     var route=route(tenant,source);
     var p=facts(bare,route.profile(),active.getAsLong(),Instant.now());
-    reserve(tenant,source,publication,bare,p,binding(route));
+    db.sql("""
+        select d.consent_until from ouf_onboarding.api_conversation_cadence k
+        join ouf_onboarding.managed_onboarding_review r on r.onboarding_version_id=k.version_id
+        join ouf_onboarding.approval_decision d on d.challenge_id=r.challenge_id and d.decision='APPROVE'
+        where k.publication_id=:p and d.consent_until is not null
+        """).param("p",publication).query(java.sql.Timestamp.class).optional().map(java.sql.Timestamp::toInstant)
+        .filter(end->end.isBefore(instant(p,"expiresAt"))).ifPresent(end->p.put("expiresAt",end.toString())
+            .put("attestationExpiresAt",end.toString()));
+    // A ceiling shared by several routes can make P byte-identical. An ACK belongs to one route
+    // only. Shorten the new reservation within the ceiling, never extend the old one.
+    if (lease!=null) {
+      db.sql("""
+          select max(sequence_no) from ouf_onboarding.row_periodic_preflight_issue i
+          join ouf_onboarding.row_periodic_preflight f using(publication_id)
+          where publication_id=:p having bool_or(preflight_hash=:digest) and (max(installation)<:generation
+            or (array_agg(coalesce(i.binding_hash,f.binding_hash) order by sequence_no desc))[1]<>:binding)
+          """).param("p",publication).param("generation",installation).param("digest",hash(p)).param("binding",binding(route))
+          .query(Long.class).optional().ifPresent(sequence->{
+            var end=instant(p,"expiresAt").minus(sequence,ChronoUnit.MICROS);
+            p.put("expiresAt",end.toString()).put("attestationExpiresAt",end.toString());
+          });
+    }
+    reserve(tenant,source,publication,bare,p,binding(route),route.profile().fetchScope(),lease);
     var frozen=read(tenant,source,publication);
     check(canonical(bare).equals(canonical(frozen.candidate())));
     if (!frozen.acknowledged()) {
@@ -132,7 +184,7 @@ final class RowPeriodicPreflight {
     return new Frozen(frozen.candidate(),frozen.facts(),frozen.profile(),true);
   }
 
-  private void reserve(String tenant,String source,UUID publication,ObjectNode bare,ObjectNode facts,String binding) {
+  private void reserve(String tenant,String source,UUID publication,ObjectNode bare,ObjectNode facts,String binding,String fetch,java.sql.Timestamp lease) {
     var scope=hash(facts.get("scope")).substring(7);
     db.sql("""
         insert into ouf_onboarding.row_periodic_preflight
@@ -141,23 +193,35 @@ final class RowPeriodicPreflight {
         """).param("id",publication).param("t",tenant).param("s",source).param("scope",scope)
         .param("binding",binding).param("candidate",canonical(bare)).update();
     db.sql("""
-        insert into ouf_onboarding.row_periodic_preflight_issue(publication_id,sequence_no,facts,preflight_hash)
-        select f.publication_id,coalesce(last.sequence_no,0)+1,:facts,:digest
+        insert into ouf_onboarding.row_periodic_preflight_issue(publication_id,sequence_no,facts,preflight_hash,binding_hash,fetch_scope,installation)
+        select f.publication_id,coalesce(last.sequence_no,0)+1,:facts,:digest,:binding,:fetch,:installation
         from ouf_onboarding.row_periodic_preflight f
         left join lateral (
-          select sequence_no,facts::jsonb as prior from ouf_onboarding.row_periodic_preflight_issue
+          select sequence_no,installation,fetch_scope,facts::jsonb as prior,coalesce(binding_hash,f.binding_hash) binding from ouf_onboarding.row_periodic_preflight_issue
           where publication_id=f.publication_id order by sequence_no desc limit 1
         ) last on true
         where f.publication_id=:id and f.tenant_id=:t and f.source_id=:s and f.scope_hash=:scope
-          and f.binding_hash=:binding and f.candidate=:candidate
+          and (f.binding_hash=:binding or :renewal) and f.candidate=:candidate
+          and (last.fetch_scope is null or last.fetch_scope=:fetch)
+          and (not :renewal or exists(
+            select from ouf_onboarding.row_periodic_renewal w
+            where w.publication_id=f.publication_id and w.preflight_at=:lease
+              and w.preflight_at>clock_timestamp() and w.vetoed_at is null for update))
           and cast(cast(:facts as jsonb)->>'expiresAt' as timestamptz)>clock_timestamp()
           and (last.sequence_no is null or (
-            cast(last.prior->>'expiresAt' as timestamptz)<=clock_timestamp()
-            and last.prior-'expiresAt'-'attestationExpiresAt'=cast(:facts as jsonb)-'expiresAt'-'attestationExpiresAt'))
+            ((last.installation=:installation and last.binding=:binding
+              and cast(last.prior->>'expiresAt' as timestamptz)<=clock_timestamp())
+              -- A route never seen in this generation goes on by itself. Going back to one needs the next generation.
+              or :renewal and (last.installation<:installation or last.installation=:installation and not exists(
+                select from ouf_onboarding.row_periodic_preflight_issue old where old.publication_id=f.publication_id
+                  and old.installation=:installation and coalesce(old.binding_hash,f.binding_hash)=:binding)))
+            and last.prior-'expiresAt'-'attestationExpiresAt'-'gatewayCertificateSha256'
+                =cast(:facts as jsonb)-'expiresAt'-'attestationExpiresAt'-'gatewayCertificateSha256'))
         on conflict do nothing
         """).param("id",publication).param("t",tenant).param("s",source).param("scope",scope)
         .param("binding",binding).param("candidate",canonical(bare)).param("facts",canonical(facts))
-        .param("digest",hash(facts)).update();
+        .param("installation",installation).param("digest",hash(facts)).param("fetch",fetch).param("renewal",lease!=null)
+        .param("lease",lease,java.sql.Types.TIMESTAMP).update();
   }
 
   boolean valid(String tenant,UUID publication,Frozen frozen,ManagedOnboardingReviewService.ActivationClaim claim) {
@@ -215,12 +279,15 @@ final class RowPeriodicPreflight {
         from ouf_onboarding.row_periodic_preflight f
         join ouf_onboarding.row_periodic_preflight_issue i using(publication_id)
         left join ouf_onboarding.row_periodic_ack a using(preflight_hash)
-        where f.publication_id=:p and f.tenant_id=:t and f.source_id=:s and f.binding_hash=:binding
+        where f.publication_id=:p and f.tenant_id=:t and f.source_id=:s
+          and i.installation=:installation and coalesce(i.binding_hash,f.binding_hash)=:binding and (i.fetch_scope is null or i.fetch_scope=:fetch)
+          and not exists(select from ouf_onboarding.row_periodic_preflight_issue newer
+              where newer.publication_id=f.publication_id and newer.sequence_no>i.sequence_no)
           and not exists(select from ouf_authorization.row_iam_revocation
               where tenant_id=:t and source_id=:s and closes)
         order by i.sequence_no desc limit 1
         """).param("p",publication).param("t",tenant).param("s",source).param("binding",binding(route))
-        .query((r,n)->{
+        .param("installation",installation).param("fetch",route.profile().fetchScope()).query((r,n)->{
           var candidate=parse(r.getString("candidate").getBytes(StandardCharsets.UTF_8));
           var p=parse(r.getString("facts").getBytes(StandardCharsets.UTF_8));
           check(hash(p).equals(r.getString("preflight_hash")) && hash(p.get("scope")).substring(7).equals(r.getString("scope_hash"))

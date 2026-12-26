@@ -37,7 +37,7 @@ public class AuthorizationPolicyRegistry {
     return MappingReader.configured(client,ingestionClient,udpClient);
   }
 
-  private static it.comune.trieste.ouf.onboarding.domain.DomainFailure unavailable() {
+  static it.comune.trieste.ouf.onboarding.domain.DomainFailure unavailable() {
     return new it.comune.trieste.ouf.onboarding.domain.DomainFailure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
         "CSV_POLICY_UNAVAILABLE","Verifica dei permessi in attesa",Map.of("retryable",true,"retryAfter",5));
   }
@@ -77,6 +77,16 @@ public class AuthorizationPolicyRegistry {
     var prefix=executionRule.prefix(actor.tenantId());
     if(MappingReader.UDP.readers(prefix,executionPolicy(pointer).grants()).stream()
         .noneMatch(g->actor.servicePrincipalId().equals(g.servicePrincipalId()))) throw new SecurityException();
+  }
+
+  @Transactional(noRollbackFor=SecurityException.class)
+  public void requirePeriodicCandidate(PrincipalContext actor,String source,String capability) {
+    if(!actor.scopes().equals(java.util.Set.of(capability))) throw new SecurityException();
+    db.sql("select version from ouf_authorization.active_policy_bundle where singleton_key for share")
+        .query(Long.class).optional().orElseThrow(AuthorizationPolicyRegistry::unavailable);
+    requirePeriodicReader(actor,source,MappingReader.UDP);
+    var resource=new ResourceContext("source",source,actor.tenantId(),null,Map.of("module","ONBOARDING","sourceRef",source));
+    if (!evaluate(actor,resource,capability,"READ",Instant.now(),null).allowed()) throw new SecurityException();
   }
 
   public CurrentRead csvRoleRead(String tenant,String source,String ref,MappingReader role) {
@@ -268,10 +278,10 @@ public class AuthorizationPolicyRegistry {
   @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
   public boolean renewCsvRead(UUID prior,String source,String ref,java.time.Duration closing,
                               java.time.Duration skew,boolean hide) {
-    return renew(prior,source,udpRead(source,ref),closing,skew,hide);
+    return renew(prior,source,udpRead(source,ref),closing,skew,hide,MappingReader.UDP);
   }
 
-  private boolean renew(UUID prior,String source,Examined read,java.time.Duration closing,java.time.Duration skew,boolean hide) {
+  private boolean renew(UUID prior,String source,Examined read,java.time.Duration closing,java.time.Duration skew,boolean hide,MappingReader role) {
     boolean allowed=!hide && read.proof().isPresent();
     int inserted=db.sql("""
         insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,stream,
@@ -280,8 +290,8 @@ public class AuthorizationPolicyRegistry {
         select :id,tenant_id,source_id,bundle_ref,producer,operation,stream,sequence+1,version_id,authority_version+1,
           :decision,true,:at,:until,:grant,:revision,true,:closing
         from ouf_onboarding.row_control_event where event_id=:prior and source_id=:s and operation='MAPPING_READ'
-          and stream=ouf_onboarding.row_read_stream(bundle_ref,'UDP')
-        """).param("id",audit(read.actor(),CsvExecutionRule.READ,"READ",read.at(),read.decision()))
+          and stream=ouf_onboarding.row_read_stream(bundle_ref,:role)
+        """).param("role",role.name()).param("id",audit(read.actor(),CsvExecutionRule.READ,"READ",read.at(),read.decision()))
         .param("decision",read.decision().decisionRef()).param("at",Timestamp.from(read.at().minus(skew)))
         .param("until",Timestamp.from(allowed?read.proof().get().expiresAt():read.at().plus(closing)))
         .param("grant",read.proof().map(RowAuthority.ReadProof::grant).orElse(null),java.sql.Types.VARCHAR)
@@ -398,7 +408,7 @@ public class AuthorizationPolicyRegistry {
 
   private void lockReader(String source) {
     db.sql("select bundle_id from ouf_authorization.active_policy_bundle where singleton_key for share")
-        .query(String.class).single();
+        .query(String.class).optional().orElseThrow(AuthorizationPolicyRegistry::unavailable);
     db.sql("select source_id from ouf_onboarding.source where source_id=:s for update")
         .param("s",source).query(String.class).single();
   }
@@ -407,8 +417,39 @@ public class AuthorizationPolicyRegistry {
   public record ReaderAudit(UUID id,String subject,MappingReader role,String grant,long revision) {}
   public record CurrentRead(PrincipalContext principal,RowAuthority.ReadProof proof) {}
 
+  PolicyBundle periodicPolicy() {
+    try { return executionPolicy(active().orElseThrow(AuthorizationPolicyRegistry::unavailable)); }
+    catch (org.springframework.dao.DataAccessException unavailable) { throw unavailable(); }
+  }
+
+  public boolean periodicSource(String tenant,String source) {
+    return db.sql("select exists(select from ouf_onboarding.row_periodic_preflight where tenant_id=:t and source_id=:s)")
+        .param("t",tenant).param("s",source).query(Boolean.class).single();
+  }
+
+  /** Role membership is distinct from permission to perform the requested operation. */
+  public void requirePeriodicReader(PrincipalContext actor,String source,MappingReader expected) {
+    if(actor.actorType()!=PrincipalContext.ActorType.SERVICE) throw new SecurityException();
+    var role=PeriodicRowAuthority.role(actor.tenantId(),periodicPolicy(),actor.servicePrincipalId());
+    if (expected!=null && role!=expected || revocation(actor.tenantId(),source,actor.servicePrincipalId()).isPresent())
+      throw new SecurityException();
+  }
+
+  public CurrentRead periodicRoleRead(String tenant,String source,String ref,MappingReader role) {
+    var policy=periodicPolicy();
+    for(var grant:PeriodicRowAuthority.members(tenant,policy,role)) {
+      var client=grant.servicePrincipalId();
+      if (revocation(tenant,source,client).isPresent()) continue;
+      try {
+        if (PeriodicRowAuthority.role(tenant,policy,client)==role) return currentRead(tenant,source,ref,client);
+      } catch(SecurityException absent) { /* Another authorized slot can serve during overlap. */ }
+    }
+    throw unavailable();
+  }
+
   public CurrentRead currentRead(String tenant,String source,String ref,String reader) {
-    if (rowOwner==null || org.springframework.transaction.support.TransactionSynchronizationManager
+    if (rowOwner==null || rowOwner instanceof CsvRowAuthority) throw unavailable();
+    if (org.springframework.transaction.support.TransactionSynchronizationManager
         .isActualTransactionActive()) throw new SecurityException();
     var actor=rowOwner.periodicPrincipal(tenant,source,ref,reader);
     if (actor==null || actor.actorType()!=PrincipalContext.ActorType.SERVICE || !tenant.equals(actor.tenantId())
@@ -417,22 +458,30 @@ public class AuthorizationPolicyRegistry {
   }
 
   public ReaderAudit periodicReader(String tenant,String source,String ref,MappingReader role,Instant until) {
+    return periodicReader(tenant,source,ref,role,until,null);
+  }
+
+  public ReaderAudit periodicReader(String tenant,String source,String ref,MappingReader role,Instant until,UUID pinned) {
     if (rowOwner==null || role==null) throw new SecurityException();
     var rows=db.sql("""
-        select e.event_id,e.grant_ref,e.grant_revision,a.subject_id
+        select e.event_id,e.grant_ref,e.grant_revision,a.subject_id,a.service_principal_id
         from ouf_onboarding.row_live_decision e
         join ouf_authorization.authorization_decision_audit a on a.decision_id=e.event_id
         where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref and e.operation='MAPPING_READ'
-          and not e.renewal and e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,:role) and a.decided_at=e.effective_at and e.fresh_until>=:until
+          and (cast(:pin as uuid) is null and not e.renewal or e.event_id=:pin)
+          and e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,:role) and e.fresh_until>=:until
+          and (a.decided_at=e.effective_at or e.renewal and a.decided_at=e.effective_at+interval '5 seconds')
           and not exists(select from ouf_onboarding.row_control_event v where v.tenant_id=e.tenant_id
             and v.source_id=e.source_id and v.stream=e.stream and not v.allowed)
           and exists(select from ouf_onboarding.row_control_delivery d where d.event_id=e.event_id
             and d.recipient='UDP' and d.state='ACK')
         """).param("t",tenant).param("s",source).param("ref",ref).param("role",role.name())
-        .param("until",Timestamp.from(until)).query().listOfRows();
+        .param("pin",pinned,java.sql.Types.OTHER).param("until",Timestamp.from(until)).query().listOfRows();
     if (rows.size()!=1) throw new SecurityException();
     var row=rows.getFirst();
-    return new ReaderAudit((UUID)row.get("event_id"),(String)row.get("subject_id"),role,
+    // The local policy attests the service id, while a bearer may have a different token subject.
+    var identity=rowOwner instanceof PeriodicRowAuthority?"service_principal_id":"subject_id";
+    return new ReaderAudit((UUID)row.get("event_id"),(String)row.get(identity),role,
         (String)row.get("grant_ref"),((Number)row.get("grant_revision")).longValue());
   }
 
@@ -446,12 +495,64 @@ public class AuthorizationPolicyRegistry {
     return periodicRead(read,tenant,source,ref,role).flatMap(Examined::proof).map(RowAuthority.ReadProof::expiresAt);
   }
 
+  public record PeriodicLimits(Instant ingestion,Instant udp) {}
+
+  // Evaluate both roles inside one transaction boundary. Drift for one reader must not mark the
+  // transaction rollback-only before a verified denial for the other reader can be committed.
+  @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+  public Optional<PeriodicLimits> periodicLimits(CurrentRead ingestion,CurrentRead udp,String tenant,String source,String ref) {
+    Instant i=null,u=null;
+    if (ingestion!=null) {
+      try {
+        var end=periodicReadUntil(ingestion,tenant,source,ref,MappingReader.INGESTION_RUNTIME);
+        if (end.isEmpty()) return Optional.empty();
+        i=end.get();
+      } catch (SecurityException | IllegalArgumentException drift) {
+        // UDP may still give a definitive answer.
+      }
+    }
+    if (udp!=null) {
+      var end=periodicReadUntil(udp,tenant,source,ref,MappingReader.UDP);
+      if (end.isEmpty()) return Optional.empty();
+      u=end.get();
+    }
+    if (i==null || u==null) throw new SecurityException();
+    return Optional.of(new PeriodicLimits(i,u));
+  }
+
   /** Writes the decision that follows {@code prior}. False: the permission has been removed, and the refusal recorded. */
   @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
   public boolean renewPeriodicRead(UUID prior,CurrentRead read,String tenant,String source,String ref,MappingReader role,
                                    java.time.Duration skew) {
     return periodicRead(read,tenant,source,ref,role)
-        .map(now->renew(prior,source,now,java.time.Duration.ZERO,skew,false)).orElse(false);
+        .map(now->renew(prior,source,now,java.time.Duration.ZERO,skew,false,role)).orElse(false);
+  }
+
+  /** The caller has locked the source and retained a verified, current CHECK pair under its reservation. */
+  @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+  public void firstPeriodicReads(CurrentRead ingestion,CurrentRead udp,String tenant,String source,String ref) {
+    for(var role:MappingReader.values()) {
+      var checked=periodicRead(role==MappingReader.UDP?udp:ingestion,tenant,source,ref,role);
+      if (checked.isEmpty()) return;
+      var read=checked.get();
+      var proof=read.proof().orElseThrow(SecurityException::new);
+      if (db.sql("select exists(select from ouf_onboarding.row_control_event where bundle_ref=:r "
+          +"and stream=ouf_onboarding.row_read_stream(:r,:role))")
+          .param("r",ref).param("role",role.name()).query(Boolean.class).single()) continue;
+      UUID id=audit(read.actor(),CsvExecutionRule.READ,"READ",read.at(),read.decision());
+      if (db.sql("""
+          insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,
+            operation,stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at,
+            fresh_until,grant_ref,grant_revision)
+          select :id,tenant_id,source_id,bundle_ref,'AUTHORIZATION','MAPPING_READ',
+            ouf_onboarding.row_read_stream(bundle_ref,:role),1,onboarding_version_id,1,:decision,true,:at,:expiry,:grant,:revision
+          from ouf_onboarding.row_periodic_lifecycle
+          where tenant_id=:t and source_id=:s and bundle_ref=:ref and closed is null
+          """).param("id",id).param("role",role.name()).param("decision",read.decision().decisionRef())
+          .param("at",Timestamp.from(read.at())).param("expiry",Timestamp.from(proof.expiresAt()))
+          .param("grant",proof.grant()).param("revision",proof.revision()).param("ref",ref)
+          .param("s",source).param("t",tenant).update()!=1) throw new SecurityException();
+    }
   }
 
   private Optional<Examined> periodicRead(CurrentRead read,String tenant,String source,String ref,MappingReader role) {
@@ -463,25 +564,26 @@ public class AuthorizationPolicyRegistry {
         order by e.sequence desc limit 1
         """).param("t",tenant).param("s",source).param("ref",ref).param("role",role.name())
         .query((r,n)->new ReaderAudit(null,r.getString(3),role,r.getString(1),r.getLong(2)))
-        .optional().orElseThrow(SecurityException::new);
+        .optional().orElse(null);
     var actor=read.principal();
     var proof=read.proof();
-    boolean csv=recorded.grant().startsWith(CsvExecutionRule.ID+":");
-    if(!tenant.equals(actor.tenantId()) || !csv && configured(actor.servicePrincipalId())!=role)
-      throw new SecurityException();
-    var pointer=active().orElseThrow(SecurityException::new);
+    boolean csv=recorded!=null && recorded.grant().startsWith(CsvExecutionRule.ID+":");
+    if (!tenant.equals(actor.tenantId()) || recorded==null && !periodicSource(tenant,source)) throw new SecurityException();
+    var pointer=active().orElseThrow(AuthorizationPolicyRegistry::unavailable);
     var bundle=executionPolicy(pointer);
     if (csv) bundle=executionRule.scoped(bundle,tenant);
+    else if (PeriodicRowAuthority.role(tenant,bundle,actor.servicePrincipalId())!=role
+        || revocation(tenant,source,actor.servicePrincipalId()).isPresent()) throw new SecurityException();
     var resource=periodicResource(csv,tenant,source);
     var now=Instant.now();
     var decision=AuthorizationPolicy.evaluate(bundle,actor,resource,CsvExecutionRule.READ,"READ",now);
     if (!decision.allowed()) {
-      if (csv || replaced(bundle,tenant,role,actor.servicePrincipalId())) throw new SecurityException();
+      if (csv) throw new SecurityException();
       deny(audit(actor,CsvExecutionRule.READ,"READ",now,decision),ref,actor.servicePrincipalId(),source,role);
       return Optional.empty();
     }
-    if (proof==null || csv && MappingReader.ofGrant(executionRule.prefix(tenant),proof.grant())!=role
-        || recorded.grant().equals(proof.grant()) && proof.revision()<recorded.revision()
+    if (proof==null || MappingReader.ofGrant(csv?executionRule.prefix(tenant):PeriodicRowAuthority.namespace(tenant),proof.grant())!=role
+        || recorded!=null && recorded.grant().equals(proof.grant()) && proof.revision()<recorded.revision()
         || proof.expiresAt()==null || !proof.expiresAt().isAfter(now)
         || !proves(bundle,proof,actor,resource,CsvExecutionRule.READ,"READ",now)) throw new SecurityException();
     var checked=new Examined(actor,now,decision,Optional.of(proof));
@@ -500,13 +602,6 @@ public class AuthorizationPolicyRegistry {
     for(var event:pending) confirm(event,pointer,checked);
   }
 
-  // A replica with an old configuration cannot turn its own loss of access into a veto of the new reader.
-  private boolean replaced(PolicyBundle bundle,String tenant,MappingReader role,String client) {
-    if(executionRule==null) return false;
-    var current=role.readers(executionRule.prefix(tenant),bundle.grants());
-    return !current.isEmpty() && current.stream().noneMatch(g->client.equals(g.servicePrincipalId()));
-  }
-
   private static ResourceContext periodicResource(boolean csv,String tenant,String source) {
     return csv?CsvExecutionRule.resource(tenant,source,CsvExecutionRule.READ):
         new ResourceContext("published-configuration",source,tenant,null,Map.of("module","ONBOARDING","sourceRef",source));
@@ -519,7 +614,8 @@ public class AuthorizationPolicyRegistry {
     var actor=read.principal();
     boolean csv=audit.grant().startsWith(CsvExecutionRule.ID+":");
     if (!tenant.equals(actor.tenantId()) || read.proof()==null
-        || !csv && configured(actor.servicePrincipalId())!=audit.role()) return true;
+        || !csv && (PeriodicRowAuthority.role(tenant,bundle,actor.servicePrincipalId())!=audit.role()
+            || revocation(tenant,source,actor.servicePrincipalId()).isPresent())) return true;
     if(csv) bundle=executionRule.scoped(bundle,tenant);
     var resource=periodicResource(csv,tenant,source);
     var capability="ouf.onboarding.configuration.read";
@@ -527,7 +623,7 @@ public class AuthorizationPolicyRegistry {
     var decision=AuthorizationPolicy.evaluate(bundle,actor,resource,capability,"READ",now);
     if (!decision.allowed()) {
       UUID id=audit(actor,capability,"READ",now,decision);
-      if (!csv && !replaced(bundle,tenant,audit.role(),actor.servicePrincipalId()))
+      if (!csv)
         deny(id,ref,actor.servicePrincipalId(),source,audit.role());
       return true;
     }
@@ -535,8 +631,10 @@ public class AuthorizationPolicyRegistry {
     // A CSV decision confirmed under a later policy keeps its original revision.
     return csv && (MappingReader.ofGrant(executionRule.prefix(tenant),proof.grant())!=audit.role()
             || revocation(tenant,source,actor.servicePrincipalId()).isPresent())
-        || !csv && audit.grant().equals(proof.grant()) && (audit.revision()!=proof.revision()
-            || !audit.subject().equals(actor.subjectId()))
+        || !csv && (MappingReader.ofGrant(PeriodicRowAuthority.namespace(tenant),proof.grant())!=audit.role()
+            || audit.grant().equals(proof.grant()) && (proof.revision()<audit.revision()
+              || proof.revision()==audit.revision() && !audit.subject().equals(actor.subjectId())
+              || proof.revision()>audit.revision() && proof.revision()!=bundle.version()))
         || proof.expiresAt()==null || proof.expiresAt().isBefore(until) || !until.isAfter(now)
         || bundle.grants().stream().noneMatch(g->proof.grant().equals(g.grantId())
             && actor.servicePrincipalId().equals(g.servicePrincipalId()))
@@ -557,9 +655,10 @@ public class AuthorizationPolicyRegistry {
         || e.effectiveAt().isAfter(Instant.now())) throw new SecurityException();
     lockReader(e.sourceId());
     if(!authority.revoked(sender,e)) throw new SecurityException();
-    boolean closes=!csv || csvOwner.closes(e);
+    boolean closes=!(authority instanceof PolicyRowAuthority policyOwner) || policyOwner.closes(e);
     // The verified grant carries its role even after the slot has been reassigned.
-    var role=csv?MappingReader.ofGrant(executionRule.prefix(e.tenant()),e.grant()):revokedRole(e);
+    var role=authority instanceof PolicyRowAuthority policy
+        ?MappingReader.ofGrant(policy.prefix(e.tenant()),e.grant()):revokedRole(e);
     int added=db.sql("""
         insert into ouf_authorization.row_iam_revocation
           (event_id,grant_ref,tenant_id,source_id,principal,revision,effective_at,owner_id,closes,reader_role)
@@ -607,6 +706,8 @@ public class AuthorizationPolicyRegistry {
           and e.grant_ref=:grant and a.service_principal_id=:client
         """).param("t",event.tenant()).param("s",event.sourceId()).param("grant",event.grant())
         .param("client",event.principal()).query(String.class).list();
+    if(roles.isEmpty() && periodicSource(event.tenant(),event.sourceId()))
+      return MappingReader.ofGrant(PeriodicRowAuthority.namespace(event.tenant()),event.grant());
     if(roles.isEmpty()) return configured(event.principal());
     if(roles.size()!=1) throw new SecurityException();
     return MappingReader.valueOf(roles.getFirst());
@@ -639,23 +740,40 @@ public class AuthorizationPolicyRegistry {
   private AuthorizationDecision evaluate(PrincipalContext principal, ResourceContext resource,
       String capabilityId, String operation, Instant now, String ref,boolean csv,boolean execution) {
     ActiveBundle pointer = active().orElseThrow(() -> new IllegalStateException("no active policy bundle"));
-    PolicyBundle bundle = execution?executionPolicy(pointer):load(pointer.bundleId(), pointer.version());
+    PolicyBundle bundle = execution || ref!=null?executionPolicy(pointer):load(pointer.bundleId(), pointer.version());
     if(execution) bundle=executionRule.scoped(bundle,principal.tenantId());
     if (csv) bundle=csvRule.scoped(bundle,principal.tenantId());
     AuthorizationDecision decision = AuthorizationPolicy.evaluate(bundle, principal, resource, capabilityId, operation, now);
     String source=resource.attributes().get("sourceRef");
+    boolean periodic=ref!=null && !execution && periodicSource(principal.tenantId(),source);
+    var periodicRole=periodic?PeriodicRowAuthority.role(principal.tenantId(),bundle,principal.servicePrincipalId()):null;
     RowAuthority.ReadProof proof=null;
     Optional<IamRevocation> revoked=Optional.empty();
     if(execution && ref==null && revocation(principal.tenantId(),source,principal.servicePrincipalId()).isPresent())
       throw new SecurityException();
+    if (periodic && decision.allowed()) {
+      // Only a new CHECK pair can reopen the initial read after the original proofs have expired.
+      var state=db.sql("""
+          select state in ('WITHDRAWING','WITHDRAWN') ended,least((archive::jsonb#>>'{attestations,0,expiresAt}')::timestamptz,
+            (archive::jsonb#>>'{attestations,1,expiresAt}')::timestamptz)<=clock_timestamp()
+            and not exists(select from ouf_onboarding.row_control_event where bundle_ref=:r
+              and stream=ouf_onboarding.row_read_stream(:r,:role)) awaiting
+          from ouf_onboarding.row_periodic_lifecycle where bundle_ref=:r
+          """).param("r",ref).param("role",periodicRole.name()).query().singleRow();
+      if (Boolean.TRUE.equals(state.get("ended"))) throw new SecurityException();
+      if (Boolean.TRUE.equals(state.get("awaiting"))) throw unavailable();
+    }
     if (ref!=null) {
       revoked=revocation(principal.tenantId(),source,principal.servicePrincipalId());
       if (revoked.isPresent()) decision=revoked.get().decision(pointer);
       else if (decision.allowed()) {
+        if (periodic && (rowOwner==null || rowOwner instanceof CsvRowAuthority)) throw unavailable();
         proof=execution?csvOwner.read(principal,source,ref):rowOwner==null?null:rowOwner.read(principal,source,ref);
         if (proof==null || proof.grant().isBlank() || proof.revision()<1 || !proof.expiresAt().isAfter(now)
-            || !proves(bundle,proof,principal,resource,capabilityId,operation,now))
+            || !proves(bundle,proof,principal,resource,capabilityId,operation,now)) {
+          if (periodic) throw unavailable();
           decision=new AuthorizationDecision(false,"UNPROVEN_GRANT",decision.decisionRef(),pointer.bundleId(),pointer.version());
+        }
       }
     }
     UUID auditId=audit(principal,capabilityId,operation,now,decision);
@@ -664,16 +782,15 @@ public class AuthorizationPolicyRegistry {
         // A permission missing from the policy may come back: the CSV reading is refused and audited, and the
         // run waits. Only the revocation of a reader in force is recorded for the consumers and closes it.
         // revokeMapping already sent any CSV refusal under the source lock.
-        if (!execution) {
-          var role=configured(principal.servicePrincipalId());
-          if(!replaced(bundle,principal.tenantId(),role,principal.servicePrincipalId()))
-            deny(auditId,ref,principal.servicePrincipalId(),source,role);
+        if (!execution && revoked.isEmpty()) {
+          var role=periodic?periodicRole:configured(principal.servicePrincipalId());
+          deny(auditId,ref,principal.servicePrincipalId(),source,role);
         }
       }
       else {
         // A new event would replace the decision already bound to the run.
         var role=execution?MappingReader.ofGrant(executionRule.prefix(principal.tenantId()),proof.grant())
-            :configured(principal.servicePrincipalId());
+            :periodic?periodicRole:configured(principal.servicePrincipalId());
         confirmRole(principal.tenantId(),source,ref,role,pointer,new Examined(principal,now,decision,Optional.of(proof)));
         db.sql("""
             insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,
@@ -688,7 +805,7 @@ public class AuthorizationPolicyRegistry {
                 and c.stream=ouf_onboarding.row_read_stream(b.bundle_ref,:role)
                 order by c.sequence desc limit 1) prev on true
             where b.bundle_ref=:ref and b.source_id=:s and b.tenant_id=:t
-              and (prev.event_id is null or prev.allowed and not prev.renewal
+              and (prev.event_id is null or not :periodic and prev.allowed and not prev.renewal
                 and (prev.grant_ref<>:grant or prev.grant_revision<:revision or (:csv and prev.grant_revision=:revision
                   and prev.fresh_until<=clock_timestamp() and exists(select from ouf_onboarding.csv_execution x
                     where x.publication_id=b.publication_id and x.reissue='READERS' and x.incident is null)))
@@ -697,14 +814,17 @@ public class AuthorizationPolicyRegistry {
             """).param("id",auditId).param("role",role.name()).param("decision",decision.decisionRef())
             .param("at",Timestamp.from(now)).param("expiry",Timestamp.from(proof.expiresAt()))
             .param("grant",proof.grant()).param("revision",proof.revision()).param("ref",ref).param("s",source)
-            .param("csv",execution).param("t",principal.tenantId()).update();
+            .param("periodic",periodic).param("csv",execution).param("t",principal.tenantId()).update();
         if (!db.sql("""
             select exists(select from ouf_onboarding.row_live_decision where bundle_ref=:ref and tenant_id=:t
               and source_id=:s and stream=ouf_onboarding.row_read_stream(:ref,:role)
-              and (:csv or grant_ref<>:g or grant_revision=:v) and fresh_until<=:expiry)
+              and (:reconfirmed or grant_ref<>:g or grant_revision=:v) and fresh_until<=:expiry)
             """).param("ref",ref).param("t",principal.tenantId()).param("s",source).param("role",role.name())
-            .param("csv",execution).param("g",proof.grant()).param("v",proof.revision()).param("expiry",Timestamp.from(proof.expiresAt()))
-            .query(Boolean.class).single()) throw new SecurityException();
+            .param("reconfirmed",execution || periodic).param("g",proof.grant()).param("v",proof.revision()).param("expiry",Timestamp.from(proof.expiresAt()))
+            .query(Boolean.class).single()) {
+          if (periodic) throw unavailable();
+          throw new SecurityException();
+        }
       }
     }
     return decision;

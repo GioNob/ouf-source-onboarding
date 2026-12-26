@@ -117,7 +117,7 @@ class OpenDataWireTest {
       for(var hints:List.of(List.<String>of(),List.of("30","60"),List.of("?"),List.of("999999999999"),List.of("3000000"))) {
         int code=status;
         var error=assertThrows(RowDelivery.Transient.class,
-            ()->RowControlGateway.checkAvailability(RowControlGateway.OPEN_DATA,code,hints));
+            ()->RowControlGateway.checkAvailability(code,hints));
         assertEquals(status,error.status);
         assertEquals(0,error.retryAfter);
         assertTrue(OpenDataPhase.PREPARE.delay(error,1)>=5);

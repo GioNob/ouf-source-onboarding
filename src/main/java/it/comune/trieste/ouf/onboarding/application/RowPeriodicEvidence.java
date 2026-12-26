@@ -22,13 +22,10 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 final class RowPeriodicEvidence {
   private final JdbcClient db;
   private final AuthorizationPolicyRegistry registry;
-  private final String reader,udp;
 
-  RowPeriodicEvidence(JdbcClient db,AuthorizationPolicyRegistry registry,String reader,String udp) {
+  RowPeriodicEvidence(JdbcClient db,AuthorizationPolicyRegistry registry) {
     this.db=db;
     this.registry=registry;
-    this.reader=reader;
-    this.udp=udp;
   }
 
   void lock(Key key) {
@@ -36,16 +33,20 @@ final class RowPeriodicEvidence {
         select pg_advisory_xact_lock(hashtextextended('api-conversation:practice:'||k.practice_id::text,0))
         from ouf_onboarding.row_lot_command j
         join ouf_onboarding.api_conversation_cadence k on k.publication_ref=j.bundle_ref and k.source_id=j.source_id
-        where j.operation='INSTALL' and j.scope_hash=:h and j.tenant_id=:t and j.source_id=:s
+        where j.operation='INSTALL' and j.replaces is null and j.scope_hash=:h and j.tenant_id=:t and j.source_id=:s
         """).param("h",key.scopeHash()).param("t",key.tenant()).param("s",key.source()).query().singleRow();
     db.sql("select bundle_id from ouf_authorization.active_policy_bundle where singleton_key for share")
-        .query(String.class).optional().orElseThrow(SecurityException::new);
+        .query(String.class).optional().orElseThrow(RowCsvExecution::pending);
     lockSource(key);
   }
 
   private void lockSource(Key key) {
     db.sql("select source_id from ouf_onboarding.source where source_id=:s for update")
         .param("s",key.source()).query(String.class).optional().orElseThrow(SecurityException::new);
+  }
+
+  void caller(it.comune.trieste.ouf.authorization.PrincipalContext actor,Key key) {
+    registry.requirePeriodicReader(actor,key.source(),MappingReader.INGESTION_RUNTIME);
   }
 
   void authorizeRequest(it.comune.trieste.ouf.authorization.PrincipalContext actor,Key key) {
@@ -138,12 +139,12 @@ final class RowPeriodicEvidence {
   }
 
   private Readers current(Key key,String ref) {
-    return new Readers(registry.currentRead(key.tenant(),key.source(),ref,reader),
-        registry.currentRead(key.tenant(),key.source(),ref,udp));
+    return new Readers(registry.periodicRoleRead(key.tenant(),key.source(),ref,MappingReader.INGESTION_RUNTIME),
+        registry.periodicRoleRead(key.tenant(),key.source(),ref,MappingReader.UDP));
   }
 
   boolean refused(Key key,Basis basis,Local local,Readers readers) {
-    if (!registry.active().orElseThrow(SecurityException::new).equals(local.policy())) throw new SecurityException();
+    if (!registry.active().orElseThrow(RowCsvExecution::pending).equals(local.policy())) throw new SecurityException();
     var bundle=registry.load(local.policy().bundleId(),local.policy().version());
     String ref=text(basis.facts().get("scope"),"bundleRef");
     var until=instant(basis.facts(),"expiresAt");
@@ -153,7 +154,19 @@ final class RowPeriodicEvidence {
     return i || u;
   }
 
+  // Neither live decisions nor an available IAM reader are required to recognise a durable no.
+  boolean denied(Key key,JsonNode lot) {
+    return db.sql("""
+        select exists(select from ouf_onboarding.row_periodic_stopped where bundle_ref=:ref)
+          or ouf_onboarding.row_periodic_refusal(:t,:s,:ref,:h) is not null
+          or exists(select from ouf_onboarding.row_periodic_veto where tenant_id=:t and source_id=:s
+            and scope_hash=:h and operation='HEAD' and query_hash=:q)
+        """).param("t",key.tenant()).param("s",key.source()).param("ref",text(lot.get("scope"),"bundleRef"))
+        .param("h",key.scopeHash()).param("q",hash(headQuery(lot))).query(Boolean.class).single();
+  }
+
   Local load(Key key,Basis basis) {
+    if (denied(key,basis.request().required("lot"))) throw new SecurityException();
     var facts=basis.facts();
     String ref=text(facts.get("scope"),"bundleRef");
     if (db.sql("""
@@ -167,43 +180,69 @@ final class RowPeriodicEvidence {
                 or e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'UDP')))
         """).param("h",key.scopeHash()).param("ref",ref)
         .query(Boolean.class).single()) throw SourceApiConversation.unavailable("ROW_CONTROLS_PENDING");
-    var approved=approved(key,facts.get("scope"),basis.slot().publicationId(),basis.slot().receiptId(),true);
+    var pinned=RowPeriodicAttestations.find(db,basis.slot().publicationId(),hash(basis.request()),hash(facts));
+    // A changed generation between CHECK and commit requires another CHECK. Never issue from
+    // the initial decisions just because they still overlap the renewal.
+    if (pinned.isEmpty() && db.sql("""
+        select exists(select from ouf_onboarding.row_periodic_attestation a
+          where a.publication_id=:p and a.request_hash=:r)
+        """).param("p",basis.slot().publicationId()).param("r",hash(basis.request()))
+        .query(Boolean.class).single()) throw RowCsvExecution.pending();
+    var approved=approved(key,facts.get("scope"),basis.slot().publicationId(),basis.slot().receiptId(),pinned.isEmpty());
     if (Set.of("READY","SENDING","PAUSED").contains(approved.install()))
       throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_INSTALL_PENDING","INSTALL in corso");
     if (!"ACK".equals(approved.install())) throw new SecurityException();
     var mapping=approved.archive().required("mapping");
     var evidence=approved.archive().required("evidence");
 
+    if (pinned.isPresent()) {
+      var fresh=pinned.get();
+      ((ObjectNode)evidence).set("attestations",fresh.items());
+      facts.put("expiresAt",fresh.until().toString());
+    }
     // P remains immutable. Shorter actual CHECK or live stream deadlines only shorten the grant.
     for (var proof:evidence.required("attestations")) {
       if (instant(proof,"expiresAt").isBefore(instant(facts,"attestationExpiresAt"))) {
         facts.set("attestationExpiresAt",proof.get("expiresAt"));
-        facts.set("expiresAt",proof.get("expiresAt"));
+        if (instant(proof,"expiresAt").isBefore(instant(facts,"expiresAt"))) facts.set("expiresAt",proof.get("expiresAt"));
       }
     }
     var deadlines=db.sql("""
         select fresh_until from ouf_onboarding.row_live_decision e
-        where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref and not e.renewal and
+        where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref
+          and (cast(:publish as uuid) is null and not e.renewal or e.event_id in (:publish,:ingestion,:udp)) and
           (e.operation='PUBLISH' or e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'INGESTION_RUNTIME')
             or e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'UDP'))
         """).param("t",key.tenant()).param("s",key.source()).param("ref",ref)
+        .param("publish",pinned.map(RowPeriodicAttestations.Proof::publish).orElse(null),java.sql.Types.OTHER)
+        .param("ingestion",pinned.map(RowPeriodicAttestations.Proof::ingestion).orElse(null),java.sql.Types.OTHER)
+        .param("udp",pinned.map(RowPeriodicAttestations.Proof::udp).orElse(null),java.sql.Types.OTHER)
         .query((r,n)->r.getTimestamp(1).toInstant()).list();
-    if (deadlines.size()!=3) throw new SecurityException();
+    if (deadlines.size()!=3) throw RowCsvExecution.pending();
     for (var deadline:deadlines) if (deadline.isBefore(instant(facts,"expiresAt")))
       facts.put("expiresAt",deadline.toString());
     var until=instant(facts,"expiresAt");
-    var i=registry.periodicReader(key.tenant(),key.source(),ref,MappingReader.INGESTION_RUNTIME,until);
-    var u=registry.periodicReader(key.tenant(),key.source(),ref,MappingReader.UDP,until);
+    var i=pinned.isPresent()?registry.periodicReader(key.tenant(),key.source(),ref,MappingReader.INGESTION_RUNTIME,until,pinned.get().ingestion())
+        :registry.periodicReader(key.tenant(),key.source(),ref,MappingReader.INGESTION_RUNTIME,until);
+    var u=pinned.isPresent()?registry.periodicReader(key.tenant(),key.source(),ref,MappingReader.UDP,until,pinned.get().udp())
+        :registry.periodicReader(key.tenant(),key.source(),ref,MappingReader.UDP,until);
     var events=db.sql("""
         select e.*,l.event_id is not null and
           (select count(*)=2 from ouf_onboarding.row_control_delivery x where x.event_id=e.event_id and x.state='ACK') live
         from ouf_onboarding.row_control_event e left join ouf_onboarding.row_live_decision l using(event_id)
-        where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref and not e.renewal
+        where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref
+          and (cast(:publish as uuid) is null and not e.renewal or exists(
+            select from ouf_onboarding.row_control_event last where last.event_id in (:publish,:ingestion)
+              and last.stream=e.stream and last.sequence>=e.sequence)
+            and exists(select from ouf_onboarding.row_control_delivery d where d.event_id=e.event_id
+              and d.recipient='INGESTION_RUNTIME' and d.state='ACK'))
           and (e.stream='PUBLISH:'||e.bundle_ref or
                e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'INGESTION_RUNTIME'))
         order by e.producer,e.sequence
         """).param("t",key.tenant()).param("s",key.source()).param("ref",ref)
-        .query((r,n)->new RowPeriodicControl.Event(RowDelivery.control(r),r.getBoolean("live"))).list();
+        .param("publish",pinned.map(RowPeriodicAttestations.Proof::publish).orElse(null),java.sql.Types.OTHER)
+        .param("ingestion",pinned.map(RowPeriodicAttestations.Proof::ingestion).orElse(null),java.sql.Types.OTHER)
+        .query((r,n)->new RowPeriodicControl.Event(RowDelivery.ingestionControl(r),r.getBoolean("live"))).list();
     var oEvents=new ArrayList<RowPeriodicControl.Event>();
     var aEvents=new ArrayList<RowPeriodicControl.Event>();
     for (var event:events) {
@@ -216,7 +255,7 @@ final class RowPeriodicEvidence {
         && approved.decision().equals(text(oEvents.getLast().wire(),"decisionRef")));
     var history=new RowPeriodicControl.History(approved.withdrawal(),false,oEvents,aEvents);
     RowPeriodicControl.events(facts,mapping,history,Instant.now());
-    return new Local(approved.archive(),history,i,u,registry.active().orElseThrow(SecurityException::new));
+    return new Local(approved.archive(),history,i,u,registry.active().orElseThrow(RowCsvExecution::pending));
   }
 
   /** What the person approved and Onboarding published, with the attestations it was installed with. */
@@ -229,7 +268,7 @@ final class RowPeriodicEvidence {
   Approved approved(Key key,JsonNode scope,UUID publication,UUID receipt,boolean fresh) {
     String ref=text(scope,"bundleRef");
     var rows=db.sql("""
-        select j.payload,j.event_id,jd.state,jd.body_hash,p.bundle::text publication,b.artifact,b.manifest,b.approved_model,
+        select j.payload,j.event_id,j.replaces,jd.state,jd.body_hash,p.bundle::text publication,b.artifact,b.manifest,b.approved_model,
                c.archive,c.candidate_hash,d.decision_id,d.challenge_id,d.config_revision,m.material,m.material_hash,
                ouf_onboarding.row_withdrawal_head(b.tenant_id,b.source_id) withdrawal
         from ouf_onboarding.row_lot_command j
@@ -257,8 +296,13 @@ final class RowPeriodicEvidence {
         join ouf_onboarding.approval_challenge a on a.challenge_id=d.challenge_id and a.status='CONFIRMED'
           and a.config_revision=d.config_revision and a.configuration_hash=d.target_hash
         where j.operation='INSTALL' and j.scope_hash=:h and j.tenant_id=:t and j.source_id=:s and j.bundle_ref=:ref
+          and not exists(select from ouf_onboarding.row_lot_command next where next.replaces=j.event_id)
           and (not :fresh or j.fresh_until>clock_timestamp()) and p.publication_id=:pub and p.active and v.state='ACTIVE'
-          and p.effective_from<=clock_timestamp()
+          and p.effective_from<=clock_timestamp() and (d.consent_until is null or d.consent_until>clock_timestamp())
+          and not exists(select from ouf_onboarding.row_periodic_renewal w
+            where w.publication_id=p.publication_id and w.vetoed_at is not null)
+          and not exists(select from ouf_onboarding.row_lot_outcome o join ouf_onboarding.row_lot_conflict using(lot_key)
+            where o.bundle_ref=b.bundle_ref)
           and exists(select from ouf_onboarding.source s where s.source_id=p.source_id and s.status<>'DISABLED'
             and s.source_kind='EXTERNAL_API' and s.acquisition_mode='PULL')
           and p.checksum=p.bundle->>'checksum' and v.configuration_hash=p.bundle->>'configurationHash'
@@ -283,12 +327,21 @@ final class RowPeriodicEvidence {
         && "THS".equals(material.at("/decision/channel").textValue()));
     var published=document(row,"publication");
     var install=document(row,"payload");
+    var installHash=hash(install);
     var archive=RowExchange.checkedCandidate(published,mapping,evidence,(String)row.get("candidate_hash"),null,fresh);
     RowPublication.executionPins(published,mapping,document(row,"manifest"));
     archive.set("evidence",evidence);
+    if (row.get("replaces")!=null) {
+      // The immutable approval still contains the original pair. Verify the successor against its own record.
+      var proof=db.sql("""
+          select proofs from ouf_onboarding.row_periodic_attestation where id=:id and publication_id=:p and ingestion_id is null
+          """).param("id",row.get("event_id")).param("p",publication).query(String.class).single();
+      check(canonical(install.at("/candidate/evidence/attestations")).equals(proof));
+      ((ObjectNode)install.at("/candidate/evidence")).set("attestations",evidence.required("attestations"));
+    }
     check(install.size()==5 && row.get("event_id").toString().equals(text(install,"eventId"))
         && key.tenant().equals(text(install,"tenant")) && key.source().equals(text(install,"sourceId"))
-        && ref.equals(text(install,"bundleRef")) && (hash(install).equals(row.get("body_hash"))
+        && ref.equals(text(install,"bundleRef")) && (installHash.equals(row.get("body_hash"))
             || row.get("body_hash")==null && !"ACK".equals(row.get("state"))) // Not sent yet.
         && archive.equals(install.get("candidate")) && evidence.get("model").equals(document(row,"approved_model"))
         && evidence.get("manifest").equals(document(row,"manifest"))
@@ -313,7 +366,7 @@ final class RowPeriodicEvidence {
         order by e.sequence desc limit 1
         """).param("t",key.tenant()).param("s",key.source())
         .param("ref",text(grant.get("scope"),"bundleRef")).param("pub",uuid(text(grant,"publicationId")))
-        .query((r,n)->RowPeriodicControl.denial(grant,producer,RowDelivery.control(r),
+        .query((r,n)->RowPeriodicControl.denial(grant,producer,RowDelivery.ingestionControl(r),
             r.getString("onboarding_version_id"),Instant.now())).optional();
     return veto;
   }

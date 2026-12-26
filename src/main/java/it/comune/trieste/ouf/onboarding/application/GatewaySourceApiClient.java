@@ -29,6 +29,9 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
     executor.setRemoveOnCancelPolicy(true);
     return executor;
   }
+  // What the source itself has answered. The Gateway reports it with 502, and repeating the request changes nothing.
+  private static final java.util.Set<String> ANSWERED = java.util.Set.of("SOURCE_CREDENTIAL_REJECTED",
+      "SOURCE_RESPONSE_TOO_LARGE", "SOURCE_RESPONSE_INVALID");
   private final ObjectMapper json;
   private final URI endpoint;
   private final Path tokenFile;
@@ -98,7 +101,11 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
       try { response.body().close(); } catch(IOException ignored) { /* the reading thread classifies the failure */ }
     }, Math.max(0,deadline-System.nanoTime()), java.util.concurrent.TimeUnit.NANOSECONDS);
     try (InputStream stream = response.body()) {
-      bytes = bounded(stream, response.statusCode() == 200 ? maxBytes : 65_536, deadline);
+      try { bytes = bounded(stream, response.statusCode() == 200 ? maxBytes : 65_536, deadline); }
+      catch (Failure oversized) {
+        if (!RowRetry.serverError(response.statusCode())) throw oversized;
+        bytes = new byte[0];
+      }
     } catch (IOException interruptedBody) {
       throw new Failure("SOURCE_UNAVAILABLE", null);
     } finally {
@@ -112,7 +119,7 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
     }
     String code = null;
     String reason = null, schemaVersion = null, epoch = null;
-    Duration retryAfter = seconds(response.headers().firstValue("Retry-After").orElse(null));
+    Duration retryAfter = Duration.ofSeconds(RowRetry.hint(response.headers().allValues("Retry-After")));
     try {
       JsonNode error = json.readTree(bytes);
       if (error != null && error.path("code").isTextual()) code = error.get("code").textValue();
@@ -126,10 +133,11 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
     } catch (IOException | RuntimeException unreadable) {
       // An untyped error uses the HTTP fallback from contract §2.2.
     }
+    if (RowRetry.serverError(response.statusCode()) && !(response.statusCode()==502 && code!=null && ANSWERED.contains(code)))
+      code="SOURCE_UNAVAILABLE";
     if (code == null || !Failure.CODES.contains(code)) {
       code = switch (response.statusCode()) {
         case 429 -> "SOURCE_RATE_LIMITED";
-        case 502, 503, 504 -> "SOURCE_UNAVAILABLE";
         default -> "SOURCE_RESPONSE_INVALID";
       };
     }
@@ -146,16 +154,6 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
     }
   }
 
-  private static Duration seconds(String value) {
-    if (value==null) return null;
-    try {
-      if(value.matches("[0-9]+")) return Duration.ofSeconds(Long.parseLong(value));
-      var instant=java.time.ZonedDateTime.parse(value,java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
-      return Duration.ofSeconds(Math.max(0,instant.getEpochSecond()-java.time.Instant.now().getEpochSecond()+1));
-    } catch(java.time.DateTimeException | NumberFormatException invalid) {
-      throw new Failure("SOURCE_RESPONSE_INVALID",null);
-    }
-  }
 
   /** Counts actual bytes, chunked or not, against the limit and the overall deadline. */
   private static byte[] bounded(InputStream stream, int limit, long deadline) throws IOException {

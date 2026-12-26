@@ -34,6 +34,23 @@ class RowAuthorityApiTest {
     assertEquals("5",told.apply("SOURCE_RATE_LIMITED",null));
   }
 
+  @Test void aVerifiedPeriodicPeerAlsoGetsServiceUnavailable() throws Exception {
+    var api=new RowAuthorityApi(null,null);
+    var request=new MockHttpServletRequest();
+    var failure=new it.comune.trieste.ouf.onboarding.application.SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
+    assertEquals(403,api.dependency(failure,request).getStatusCode().value());
+    var actor=new it.comune.trieste.ouf.authorization.PrincipalContext("service","tenant",
+        it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.SERVICE,"worker","test","issuer","audience",
+        java.util.Set.of("test.read"));
+    var certificate=org.mockito.Mockito.mock(java.security.cert.X509Certificate.class);
+    byte[] der={1,2,3};
+    org.mockito.Mockito.when(certificate.getEncoded()).thenReturn(der);
+    var pin="sha256:"+java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(der));
+    request.setAttribute("jakarta.servlet.request.X509Certificate",new java.security.cert.X509Certificate[]{certificate});
+    RowAuthorityApi.verifyWriter(request,actor,"worker","test.read",pin);
+    assertEquals(503,api.dependency(failure,request).getStatusCode().value());
+  }
+
   @Test void revocationRequiresDedicatedClientScopeAndAuthenticatedPeerEvenWithoutPeriodicAdmission() throws Exception {
     var request=new MockHttpServletRequest();
     var actor=new it.comune.trieste.ouf.authorization.PrincipalContext("service","tenant",

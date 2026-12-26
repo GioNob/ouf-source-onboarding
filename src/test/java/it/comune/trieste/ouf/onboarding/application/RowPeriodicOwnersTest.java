@@ -58,6 +58,7 @@ class RowPeriodicOwnersTest {
     doAnswer(call->call.<Supplier<?>>getArgument(3).get()).when(recovery).fetch(anyString(),anyString(),anyString(),any());
     useRecovery(recovery);
     when(slots.reserved(key,input.request())).thenReturn(basis);
+    doThrow(new SecurityException()).when(evidence).caller(eq(actor(U,POST)),any());
     when(slots.publish(eq(key),eq(1L),any())).thenReturn(true);
     when(evidence.load(key,basis)).thenReturn(local);
     for (String p:List.of("ONBOARDING","AUTHORIZATION")) {
@@ -66,6 +67,10 @@ class RowPeriodicOwnersTest {
       when(gateway.periodicExchange(eq(key.tenant()),eq(key.source()),eq(p),eq("HEAD"),any()))
           .thenReturn((ObjectNode)input.request().get("base"));
     }
+  }
+
+  private String grantId(String id) {
+    return "periodic-v1:"+key.tenant()+":"+(id.equals(U)?"udp":"ingestion")+":"+RowExchange.READ;
   }
 
   private static AuthorizationPolicyRegistry.ReaderAudit readerAudit(UUID id,String reader) {
@@ -78,7 +83,7 @@ class RowPeriodicOwnersTest {
   }
 
   private RowPeriodicOwners replica(boolean enabled) {
-    return new RowPeriodicOwners(evidence,gateway,tx,Optional.of(slots),I,U,"test-semantic",enabled,CLOCK,
+    return new RowPeriodicOwners(evidence,gateway,tx,Optional.of(slots),"test-semantic",enabled,CLOCK,
         "iam","test.revoke",hash(job));
   }
 
@@ -108,7 +113,7 @@ class RowPeriodicOwnersTest {
     var pin=hash(job);
     for (var profile:List.of(List.of("","test.revoke",pin),List.of("iam","",pin),List.of("iam","test.revoke",""),
         List.of("bad client","test.revoke",pin),List.of("iam","two scopes",pin),List.of("iam","test.revoke","sha256:1"))) {
-      var service=new RowPeriodicOwners(evidence,gateway,tx,Optional.of(slots),I,U,"test-semantic",true,CLOCK,
+      var service=new RowPeriodicOwners(evidence,gateway,tx,Optional.of(slots),"test-semantic",true,CLOCK,
           profile.get(0),profile.get(1),profile.get(2));
       assertThrows(SecurityException.class,()->service.issue(actor(I,POST),key.source(),basis.request()));
       var grant=(ObjectNode)c8.at("/first/grant").deepCopy();
@@ -129,7 +134,7 @@ class RowPeriodicOwnersTest {
     }
     assertEquals("SOURCE_ADMISSION_DENIED",assertThrows(SourceApiFetchPort.Failure.class,
         ()->RowControlGateway.periodicError(403,List.of())).code());
-    for (int status:List.of(408,429,502,503,504)) {
+    for (int status:List.of(408,425,429,500,501,502,503,504,599)) {
       var failure=assertThrows(SourceApiFetchPort.Failure.class,()->RowControlGateway.periodicError(status,List.of("120")));
       assertTrue(failure.transientFailure(),"HTTP "+status);
       assertEquals(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",failure.code());
@@ -137,6 +142,23 @@ class RowPeriodicOwnersTest {
     }
     assertFalse(assertThrows(SourceApiFetchPort.Failure.class,
         ()->RowControlGateway.periodicError(202,List.of())).transientFailure());
+  }
+
+  @Test void aDenialThreeSecondsBeforeExpiryLeavesTheSameRequestPending() {
+    var denied=assertThrows(SourceApiFetchPort.Failure.class,()->RowControlGateway.periodicError(403,List.of(),true));
+    doThrow(denied).doReturn(basis.request().get("base")).when(gateway)
+        .periodicExchange(anyString(),anyString(),eq("ONBOARDING"),eq("HEAD"),any());
+    var fresh=basis.facts().deepCopy();
+    var end=CLOCK.instant().plusSeconds(3).toString();
+    basis.facts().put("attestationExpiresAt",end).put("expiresAt",end);
+    var failure=assertThrows(SourceApiFetchPort.Failure.class,this::issue);
+    assertTrue(failure.transientFailure());
+    verify(slots,never()).reject(any(),any(),any());
+    verify(evidence,never()).invalidate(any(),any(),any(),any());
+    basis.facts().setAll(fresh);
+    var restarted=new RowPeriodicOwners(evidence,gateway,tx,Optional.of(slots),"test-semantic",true,
+        Clock.offset(CLOCK,Duration.ofSeconds(6)),"iam","test.revoke",hash(job));
+    assertNotNull(restarted.issue(actor(I,POST),key.source(),basis.request()).get("grant"));
   }
 
   @Test void identityDriftRefusesWithoutRollingBackOrCreatingADenial() {
@@ -193,7 +215,7 @@ class RowPeriodicOwnersTest {
     assertThrows(SecurityException.class,()->replica(true).issue(actor(U,POST),key.source(),basis.request()));
     assertThrows(SecurityException.class,()->replica(true).issue(actor(I,POST,"other"),key.source(),basis.request()));
     assertThrows(SecurityException.class,()->replica(true).issue(actor(I,POST),"other",basis.request()));
-    var missing=new RowPeriodicOwners(evidence,gateway,tx,Optional.empty(),I,U,"semantic",true,CLOCK,
+    var missing=new RowPeriodicOwners(evidence,gateway,tx,Optional.empty(),"semantic",true,CLOCK,
         "iam","test.revoke",hash(job));
     assertThrows(SecurityException.class,()->missing.issue(actor(I,POST),key.source(),basis.request()));
     verifyNoInteractions(gateway);
@@ -319,7 +341,7 @@ class RowPeriodicOwnersTest {
         transactions.executeWithoutResult(status->registry.publishAndActivate(
             new PolicyBundle("test",1,CLOCK.instant(),List.of(),List.of()),"test"));
         seed(db);
-        var archive=new RowPeriodicEvidence(db,registry,I,U);
+        var archive=new RowPeriodicEvidence(db,registry);
         // Exercise V64 idempotence and the binding fence separately from the V62 veto.
         var input=new RowPeriodicGrant.Input(basis.facts(),local.archive(),basis.request(),basis.slot(),
             job,job.deepCopy(),local.history(),basis.profile(),basis.listChanges());
@@ -378,10 +400,11 @@ class RowPeriodicOwnersTest {
             .query(Integer.class).single());
         var grant=(ObjectNode)c8.at("/third/grant");
         when(slots.current(key)).thenReturn(Optional.of(grant));
-        var disabled=new RowPeriodicOwners(new RowPeriodicEvidence(db,registry,I,U),gateway,transactions,
-            Optional.of(slots),I,U,"test-semantic",false,CLOCK,"","","");
-        var answer=disabled.answer(actor(I,"ouf.authorization.ingestion-decision.read"),key.source(),key.scopeHash(),
-            AUTHORIZATION).orElseThrow();
+        var disabled=new RowPeriodicOwners(new RowPeriodicEvidence(db,registry),gateway,transactions,
+            Optional.of(slots),"test-semantic",false,CLOCK,"","","");
+        assertThrows(SecurityException.class,()->disabled.answer(actor(I,"ouf.authorization.ingestion-decision.read"),
+            key.source(),key.scopeHash(),AUTHORIZATION));
+        var answer=archive.denial(key,grant,AUTHORIZATION).orElseThrow();
         assertEquals(canonical(c8.get("deny")),canonical(answer));
         assertEquals(c8.at("/pins/deny").textValue(),hash(answer));
         verifyNoInteractions(gateway);
@@ -465,7 +488,7 @@ class RowPeriodicOwnersTest {
       var revision=new java.util.concurrent.atomic.AtomicLong(1);
       boolean deny=Set.of("deny","denyWithUdpDrift").contains(scenario);
       for (String id:List.of(I,U)) {
-        grants.add(new Grant("grant-"+id,capability,key.tenant(),null,id,null,from,expiry,null));
+        grants.add(new Grant(grantId(id),capability,key.tenant(),null,id,null,from,expiry,null));
         var principal=id.equals(U) && "denyWithUdpDrift".equals(scenario)
             ?new PrincipalContext("changed-subject",key.tenant(),PrincipalContext.ActorType.SERVICE,U,
                 "test","issuer","audience",Set.of(capability))
@@ -474,7 +497,7 @@ class RowPeriodicOwnersTest {
             .thenReturn(principal);
         when(owner.read(eq(principal),eq(key.source()),anyString())).thenAnswer(call->{
           assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
-          return new RowAuthority.ReadProof("grant-"+id,id.equals(U)?revision.get():1,expiry);
+          return new RowAuthority.ReadProof(grantId(id),id.equals(U)?revision.get():1,expiry);
         });
       }
       if (deny) {
@@ -563,7 +586,7 @@ class RowPeriodicOwnersTest {
             read.countDown();
             assertTrue(resume.await(20,TimeUnit.SECONDS));
           }
-          return new RowAuthority.ReadProof("grant-"+I,1,expiry);
+          return new RowAuthority.ReadProof(grantId(I),1,expiry);
         }).when(owner).read(eq(actor(I,capability)),eq(key.source()),anyString());
         try (var pool=Executors.newVirtualThreadPerTaskExecutor()) {
           var late=pool.submit(()->first.issue(caller,key.source(),request));
@@ -611,7 +634,7 @@ class RowPeriodicOwnersTest {
               case "revision" -> revision.incrementAndGet();
               case "revocation" -> {
                 var sender=actor("iam","test.revoke");
-                var revoke=new RowAuthority.Revocation(UUID.randomUUID(),"grant-"+I,key.tenant(),key.source(),I,2,Instant.now());
+                var revoke=new RowAuthority.Revocation(UUID.randomUUID(),grantId(I),key.tenant(),key.source(),I,2,Instant.now());
                 when(owner.revoked(sender,revoke)).thenReturn(true);
                 transactions.executeWithoutResult(status->registry.revokeMapping(sender,revoke));
               }
@@ -675,7 +698,7 @@ class RowPeriodicOwnersTest {
           """).param("id",incident).update());
       var query=job.deepCopy();
       query.remove("state");
-      var archive=new RowPeriodicEvidence(db,registry,I,U);
+      var archive=new RowPeriodicEvidence(db,registry);
       var recovered=gateway.periodicRead(key.tenant(),key.source(),"ONBOARDING","INSTALLED",query,
           ()->transactions.execute(status->archive.beginProbe(key,"ONBOARDING","INSTALLED")),
           failure->fail("unexpected veto"));
@@ -691,8 +714,8 @@ class RowPeriodicOwnersTest {
   }
 
   private RowPeriodicOwners replica(JdbcClient db,AuthorizationPolicyRegistry registry,TransactionTemplate transactions) {
-    return new RowPeriodicOwners(new RowPeriodicEvidence(db,registry,I,U),gateway,transactions,Optional.of(slots),
-        I,U,"test-semantic",true,Clock.systemUTC(),"iam","test.revoke",hash(job));
+    return new RowPeriodicOwners(new RowPeriodicEvidence(db,registry),gateway,transactions,Optional.of(slots),
+        "test-semantic",true,Clock.systemUTC(),"iam","test.revoke",hash(job));
   }
 
   private void publication(JdbcClient db,ObjectNode archive,Instant from,Instant expiry) {
@@ -799,7 +822,7 @@ class RowPeriodicOwnersTest {
           values(:audit,:t,:s,:ref,'AUTHORIZATION','MAPPING_READ',
             ouf_onboarding.row_read_stream(:ref,:role),
             1,:v,1,:verdict,true,:at,:until,:grant,1)
-          """).params(params).param("grant","grant-"+id).update();
+          """).params(params).param("grant",grantId(id)).update();
     }
     var install=RowLotCommands.install(UUID.randomUUID(),archive,archive.path("asset"));
     RowLotCommands.enqueue(db,install,"INSTALL",params.get("ref").toString(),expiry);
