@@ -24,6 +24,7 @@ public class ReleaseCapabilityRegistration implements ApplicationRunner {
             "catalogue/chatbot-source-review-capabilities.json",
             "catalogue/r4a-semantic-human-capabilities.json",
             "catalogue/semantic-table-discovery-capabilities.json",
+            "catalogue/file-expiry-capabilities.json",
             "catalogue/source-api-capabilities.json");
     static final String CODELIST_DOUBTS = "catalogue/codelist-doubts-capabilities.json";
     static final String ORIGINAL_CUSTODY = "catalogue/original-custody-capabilities.json";

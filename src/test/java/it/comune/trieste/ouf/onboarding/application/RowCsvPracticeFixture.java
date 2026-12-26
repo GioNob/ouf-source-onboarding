@@ -62,7 +62,7 @@ abstract class RowCsvPracticeFixture {
   /** One practice with its own file and tenant. */
   final class Practice {
     final UUID asset=UUID.randomUUID(),profile=UUID.randomUUID();
-    final String tenant=UUID.randomUUID().toString(),ref="object://staging/"+asset;
+    final String tenant=UUID.randomUUID().toString(),ref="object://managed-files/"+asset;
     final PrincipalContext user=new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,"mcp",
         "acr","issuer","audience",Set.of(PREPARE,READ,RowModelService.REVIEW,"ouf.managed-source.onboarding.create"));
     final ObjectNode vector=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
