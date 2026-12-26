@@ -404,7 +404,7 @@ public class RowModelApi {
       case "CSV_ALL_ROWS_QUARANTINED" -> SourceApiNext.blocked(e.code(),"HUMAN",List.of(),
           "Nessuna riga di questo file può entrare così com'è. La pagina mostra le righe e il motivo di ciascuna."
               +(body.get("rowOutcome") instanceof com.fasterxml.jackson.databind.JsonNode rows && !rows.path("questions").isEmpty()
-                  ?" C'è anche una domanda: con la risposta una parte può entrare.":""));
+                  ?" La pagina mostra anche una domanda per ogni chiave con copie che possono entrare.":""));
       default -> SourceApiNext.blocked(e.code(),"OPERATOR",List.of(),"Controlla lo stato prima di proseguire.");
     });
     var response = ResponseEntity.status(e.status()).cacheControl(CacheControl.noStore());

@@ -76,8 +76,9 @@ public record RowCsvChoices(SortedSet<Integer> notRecords,Set<List<String>> guar
     return saved==null?NONE:parse(RowJson.parse(saved.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
   }
 
-  /** The complete choices, as the page shows them: they replace the previous ones. */
-  public record Command(String configurationHash,int expectedVersion,UUID key,RowCsvChoices choices) implements RowCsvAccess.ReviewCommand {}
+  /** Cards replace all choices. On a refusal only the keys in versions are being answered. */
+  public record Command(String configurationHash,int expectedVersion,UUID key,RowCsvChoices choices,
+                        Map<List<String>,Integer> versions) implements RowCsvAccess.ReviewCommand {}
 
   /** @param limits those of this installation: a person may take away almost every row of the longest file */
   public static Command parseCommand(byte[] bytes,CsvLimits limits) {
@@ -87,7 +88,7 @@ public record RowCsvChoices(SortedSet<Integer> notRecords,Set<List<String>> guar
       var hash=body.path("configurationHash").asText("");
       var key=body.path("commandKey").asText("");
       var version=body.path("expectedVersion");
-      require(body.size()==5 && hash.matches("sha256:[a-f0-9]{64}") && version.isInt() && version.intValue()>0
+      require(body.size()==(body.has("versions")?6:5) && hash.matches("sha256:[a-f0-9]{64}") && version.isInt() && version.intValue()>0
           && key.matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
           && body.path("notRecords").isArray() && body.path("guaranteed").isArray() && body.get("guaranteed").size()<=128,INVALID);
       var rows=new TreeSet<Integer>();
@@ -98,7 +99,21 @@ public record RowCsvChoices(SortedSet<Integer> notRecords,Set<List<String>> guar
         for (var name:item) require(name.isTextual(),INVALID);
         require(keys.add(names(item)),INVALID);
       }
-      return new Command(hash,version.intValue(),UUID.fromString(key),new RowCsvChoices(rows,keys));
+      var versions=new LinkedHashMap<List<String>,Integer>();
+      if (body.has("versions")) {
+        var changes=body.get("versions");
+        require(changes.isArray() && !changes.isEmpty() && changes.size()<=128,INVALID);
+        for (var change:changes) {
+          var fields=change.path("key");
+          var expected=change.path("version");
+          require(change.size()==2 && fields.isArray() && !fields.isEmpty() && fields.size()<=3
+              && expected.isInt() && expected.intValue()>=0,INVALID);
+          for (var field:fields) require(field.isTextual(),INVALID);
+          require(versions.put(names(fields),expected.intValue())==null,INVALID);
+        }
+        require(rows.isEmpty() && versions.keySet().containsAll(keys),INVALID);
+      }
+      return new Command(hash,version.intValue(),UUID.fromString(key),new RowCsvChoices(rows,keys),Map.copyOf(versions));
     } catch (IllegalArgumentException invalid) {
       throw new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,INVALID,INVALID);
     }

@@ -73,7 +73,7 @@ async function visit(answer,run,start='?challenge='+first) {
       const request=route.request(), url=new URL(request.url()), name=url.pathname.split('/api/')[1]+url.search;
       if (request.method()==='POST') posts.push({name,body:request.postDataJSON(),csrf:request.headers()['x-csrf-token']});
       if (name.includes('/values')) return route.fulfill({status:410,json:{code:'CSV_FILE_GONE'}});
-      const [status,json,headers]=answer(name,request.method(),posts);
+      const [status,json,headers]=await answer(name,request.method(),posts);
       if (typeof json==='string') return route.fulfill({status,contentType:'text/csv',body:json});
       return route.fulfill({status,json,headers:{'X-OUF-Review-Actor':actor,...headers}});
     });
@@ -237,15 +237,15 @@ test('a file made of copies only has its question on the same page, and the answ
     const groups=answered?[group('!IDENTICAL_COPY','Copia identica di una riga già inclusa',[{...twins[1],reason:'Copia identica della riga 2, già inclusa'}],1,false)]:
       [group('!KEY_REPEATED','Stesso codice di altre righe',twins)];
     return {rows:2,entered:answered?1:0,held:answered?0:2,excluded:0,codes:Object.fromEntries(groups.map(g=>[g.code,g.count])),header,groups,
-      entering:{first:answered?[item(0,twins[0].cells)]:[],last:[]},questions:[{key:['codice'],sets:1,rows:2,guaranteed:answered,examples:[[2,3]]}],spread:[],
+      entering:{first:answered?[item(0,twins[0].cells)]:[],last:[]},questions:[{key:['codice'],version:Math.max(0,replies-1),sets:1,rows:2,guaranteed:answered,examples:[[2,3]]}],spread:[],
       choices:{notRecords:[],guaranteed:answered?[['codice']]:[]},editable:false,answerable:true,basisHash:hash(first),version:1,
       csrfHeader:'X-CSRF-TOKEN',csrfToken:'fixture-csrf',fileName:'fontane.csv'};
   };
   let replies=0;
   await visit((name,method,posts)=>{
     assert.equal(name,'practices/'+practice+'/rows');
-    if (method==='POST') return ++replies===1 ? [503,{code:'CSV_ROWS_WAIT'}] : [200,{state:'ANSWERED',entered:1}];
-    return [200,data(replies>1)];
+    if (method==='POST') return ++replies===1 ? [503,{code:'CSV_ROWS_WAIT'}] : [200,{state:'ANSWERED',entered:replies===2?1:0}];
+    return [200,data(replies===2)];
   },async(page,posts)=>{
     const rows=page.getByRole('region',{name:'Quali righe entrano?'}), send=rows.getByRole('button',{name:'Registra la risposta'});
     await page.locator('#status').filter({hasText:'Rispondi alla domanda qui sotto'}).waitFor();
@@ -265,11 +265,73 @@ test('a file made of copies only has its question on the same page, and the answ
     for (const {csrf,body:{commandKey,...body}} of posts) {
       assert.equal(csrf,'fixture-csrf');
       assert.match(commandKey,/^[0-9a-f-]{36}$/);
-      assert.deepEqual(body,{configurationHash:hash(first),expectedVersion:1,notRecords:[],guaranteed:[['codice']]});
+      assert.deepEqual(body,{configurationHash:hash(first),expectedVersion:1,notRecords:[],guaranteed:[['codice']],versions:[{key:['codice'],version:0}]});
     }
+    assert.equal(posts[0].body.commandKey,posts[1].body.commandKey);
+    await page.locator('#row-no-0').check();
+    await send.click();
+    await total(page,'2 righe: 0 entrano, 2 in quarantena');
+    await page.getByRole('heading',{name:'Nessuna riga può entrare'}).waitFor();
+    assert.deepEqual(posts[2].body.versions,[{key:['codice'],version:1}]);
+    assert.deepEqual(posts[2].body.guaranteed,[]);
+    assert.equal(await page.locator('#row-no-0').isChecked(),true);
     assert.equal(await rows.getByRole('checkbox').count(),0);
     assert.equal(await approve(page).isVisible(),false);
   },'?practice='+practice);
+});
+
+test('a late conflict keeps the unsent No and reloads the version before resubmission',async()=>{
+  let release,started;
+  const delayed=new Promise(resolve=>{ release=resolve; });
+  const sending=new Promise(resolve=>{ started=resolve; });
+  await visit(async(name,method,posts)=>{
+    if (method==='POST') {
+      if (posts.length===1) {
+        started();
+        await delayed;
+        return [412,{code:'THS_REVIEW_STALE_CARD'}];
+      }
+      return [200,{state:'ANSWERED',entered:0}];
+    }
+    const data=sheet(posts.length===1);
+    data.questions[0].version=posts.length;
+    return [200,{...data,editable:false,answerable:true,basisHash:hash(first),version:1,
+      csrfHeader:'X-CSRF-TOKEN',csrfToken:'fixture-csrf'}];
+  },async(page,posts)=>{
+    const no=page.locator('#row-no-0'), yes=page.locator('#row-yes-0'), send=page.locator('#row-apply');
+    await no.check();
+    await send.click();
+    await sending;
+    try {
+      assert.equal(await yes.isDisabled(),true);
+      assert.equal(await no.isDisabled(),true);
+      assert.equal(await page.locator('#row-undo').isDisabled(),true);
+      await yes.evaluate(input=>input.click());
+      assert.equal(await no.isChecked(),true);
+    } finally { release(); }
+    await page.locator('#status').filter({hasText:'conservato le tue scelte non inviate'}).waitFor();
+    assert.equal(await no.isChecked(),true);
+    await send.click();
+    await page.locator('#status').filter({hasText:'Torna alla chat e chiedi di continuare'}).waitFor();
+    assert.deepEqual(posts.map(p=>p.body.versions[0].version),[0,1]);
+    assert.deepEqual(posts[1].body.guaranteed,[]);
+    assert.notEqual(posts[0].body.commandKey,posts[1].body.commandKey);
+  },'?practice='+practice);
+});
+
+test('withdrawing the last guaranteed key leaves the card for the refusal',async()=>{
+  const card=sheet(true), back=sheet(false);
+  Object.assign(back,{entered:0,editable:false,answerable:true,version:5,basisHash:hash(first),entering:{first:[],last:[]}});
+  back.questions[0].version=1;
+  await visit((name,method)=>method==='POST' ? [200,{state:'REFUSED',entered:0}] :
+    name.startsWith('practices/') ? [200,back] : name.endsWith('/rows') ? [200,card] : [200,review(first,card)],async page=>{
+    await page.locator('#row-no-0').check();
+    await page.locator('#row-apply').click();
+    await page.waitForURL('**/?practice='+practice);
+    await page.getByRole('heading',{name:'Nessuna riga può entrare'}).waitFor();
+    await page.locator('#row-no-0').waitFor();
+    assert.equal(await approve(page).isVisible(),false);
+  });
 });
 
 test('the same link goes to the card when the practice has gone on',async()=>{

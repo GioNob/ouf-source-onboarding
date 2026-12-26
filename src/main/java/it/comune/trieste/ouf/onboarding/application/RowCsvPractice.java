@@ -136,7 +136,7 @@ public class RowCsvPractice {
         case DRAFT, BLOCKED, STALE, CHANGES_REQUESTED -> next==VERIFYING;
         case VERIFYING -> next==PASS || next==BLOCKED;
         case PASS -> next==IN_REVIEW;
-        case IN_REVIEW -> next==VERIFYING || next==IN_REVIEW || next==CHANGES_REQUESTED || next==REJECTED || next==APPROVED;
+        case IN_REVIEW -> next==DRAFT || next==VERIFYING || next==IN_REVIEW || next==CHANGES_REQUESTED || next==REJECTED || next==APPROVED;
         case REJECTED, APPROVED -> false;
       };
       if (!legal && !(next==STALE && !closed())) throw stale();
@@ -1241,16 +1241,21 @@ public class RowCsvPractice {
     var told=RowCsvRowOutcome.of(basis.get("plan"),rows);
     tx.executeWithoutResult(status->{
       if (lock(h).version()!=h.version() || !choices(h,basis).equals(choices)) throw stale();
-      // The answer of the person is about a key: it stays while the draft does, also if the plan changes elsewhere.
-      db.sql("""
-          insert into ouf_onboarding.csv_row_refusal as r(practice_id,draft_version,request_hash,basis,outcome) values(:p,:v,:h,:basis,:outcome)
-          on conflict(practice_id) do update set draft_version=excluded.draft_version,request_hash=excluded.request_hash,
-            basis=excluded.basis,outcome=excluded.outcome,recorded_at=clock_timestamp(),
-            answer=case when r.draft_version=excluded.draft_version then r.answer end
-          """).param("p",h.id()).param("v",h.version()).param("h",request).param("basis",canonical(basis))
-          .param("outcome",canonical(told)).update();
+      saveRowRefusal(h,h.version(),request,basis,told,choices,JSON.createObjectNode());
     });
     throw allHeld(ThsPublicOrigin.base(origin)+"/trusted-human/onboarding/?practice="+h.id(),told);
+  }
+
+  private void saveRowRefusal(Head h,int version,String request,JsonNode basis,JsonNode told,RowCsvChoices choices,ObjectNode versions) {
+    db.sql("""
+        insert into ouf_onboarding.csv_row_refusal as r(practice_id,draft_version,request_hash,basis,outcome,answer,versions)
+        values(:p,:v,:h,:basis,:outcome,:answer,:versions)
+        on conflict(practice_id) do update set draft_version=excluded.draft_version,request_hash=excluded.request_hash,
+          basis=excluded.basis,outcome=excluded.outcome,recorded_at=clock_timestamp(),
+          versions=case when r.draft_version=excluded.draft_version then r.versions else excluded.versions end,
+          answer=excluded.answer
+        """).param("p",h.id()).param("v",version).param("h",request).param("basis",canonical(basis))
+        .param("answer",canonical(choices.json())).param("versions",canonical(versions)).param("outcome",canonical(told)).update();
   }
 
   private static DomainFailure allHeld(String url,ObjectNode rowOutcome) {
@@ -1259,13 +1264,13 @@ public class RowCsvPractice {
     return new DomainFailure(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,RowCsvRows.ALL,RowCsvRows.ALL,known);
   }
 
-  private record Refused(ObjectNode basis,RowCsvChoices answer,ObjectNode outcome) {}
+  private record Refused(ObjectNode basis,RowCsvChoices answer,ObjectNode outcome,ObjectNode versions) {}
 
   /** The last proposal without any row that can enter, as long as the practice has not gone on. */
   private Optional<Refused> refusedRows(Head h) {
-    return db.sql("select basis,answer,outcome from ouf_onboarding.csv_row_refusal where practice_id=:p and draft_version=:v")
+    return db.sql("select basis,answer,outcome,versions from ouf_onboarding.csv_row_refusal where practice_id=:p and draft_version=:v")
         .param("p",h.id()).param("v",h.version()).query((r,i)->new Refused(document(r.getString(1)),
-            r.getString(2)==null?null:RowCsvChoices.document(r.getString(2)),document(r.getString(3)))).optional();
+            RowCsvChoices.document(r.getString(2)),document(r.getString(3)),document(r.getString(4)))).optional();
   }
 
   /** Those in force for this plan, with what the person has answered since the last revision. */
@@ -1273,29 +1278,79 @@ public class RowCsvPractice {
     return refusedRows(h).map(Refused::answer).orElse(h.choices()).of(basis);
   }
 
-  /**
-   * The answer about the keys of a file that has no card, because every row waits. DRAFT stays DRAFT: the agent presents
-   * its proposal again, and the choices are saved with that revision. The last answer replaces the previous one.
-   */
+  private Map<String,Object> replayAnswer(Head h,UUID key,String digest) {
+    return db.sql("""
+        select request_hash,state,entered from ouf_onboarding.csv_row_answer_command
+        where practice_id=:p and command_key=:k
+        """).param("p",h.id()).param("k",key).query((r,i)->{
+          RowCsvAccess.sameIntent(digest,r.getString(1));
+          return Map.<String,Object>of("state",r.getString(2),"entered",r.getInt(3));
+        }).optional().orElse(null);
+  }
+
+  private Map<String,Object> recordAnswer(Head h,UUID key,String digest,String state,int entered) {
+    db.sql("""
+        insert into ouf_onboarding.csv_row_answer_command(practice_id,command_key,request_hash,state,entered)
+        values(:p,:k,:d,:s,:n)
+        """).param("p",h.id()).param("k",key).param("d",digest).param("s",state).param("n",entered).update();
+    return Map.of("state",state,"entered",entered);
+  }
+
+  private static RowCsvChoices mergeAnswer(Refused refused,RowCsvChoices.Command cmd) {
+    var keys=new HashSet<>(refused.answer().guaranteed());
+    keys.removeAll(cmd.versions().keySet());
+    keys.addAll(cmd.choices().guaranteed());
+    return new RowCsvChoices(refused.answer().notRecords(),keys);
+  }
+
+  /** Read the file outside the transaction. Merge only the questions sent, under the same lock as a proposal. */
   Map<String,Object> answerRows(PrincipalContext actor,UUID id,RowCsvChoices.Command cmd) {
-    var rows=rowsOwner(actor,null,id);
-    var h=rows.h();
-    if (cmd.expectedVersion()!=h.version() || !cmd.configurationHash().equals(hash(rows.basis()))) throw staleCard();
-    if (!cmd.choices().notRecords().isEmpty() || !cmd.choices().of(rows.basis()).equals(cmd.choices()))
+    if (!mcp.isBlank() && mcp.equals(actor.servicePrincipalId())) throw new SecurityException();
+    var h=reviewer(actor,id);
+    var expected=JSON.createObjectNode();
+    cmd.versions().forEach((key,v)->expected.put(hash(JSON.valueToTree(key)),v));
+    var digest=hash(JSON.createArrayNode().add(id.toString()).add(cmd.configurationHash()).add(cmd.expectedVersion())
+        .add(cmd.choices().json()).add(expected));
+    var prior=replayAnswer(h,cmd.key(),digest);
+    if (prior!=null) return prior;
+    var initial=refusedRows(h).orElseThrow(RowCsvPractice::staleCard);
+    if (cmd.expectedVersion()!=h.version() || !cmd.configurationHash().equals(hash(initial.basis()))) throw staleCard();
+    if (expected.isEmpty() || !cmd.choices().notRecords().isEmpty() || !RowCsvChoices.keys(initial.basis()).containsAll(cmd.versions().keySet())
+        || !cmd.versions().keySet().containsAll(cmd.choices().guaranteed()))
       throw new DomainFailure(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,RowCsvChoices.INVALID,RowCsvChoices.INVALID);
-    var choices=new RowCsvChoices(h.choices().notRecords(),cmd.choices().guaranteed()); // This page asks about the keys only.
-    var told=readFile(h,bytes->RowCsvRowOutcome.of(rows.basis().get("plan"),RowCsv.freeze(rows.basis(),bytes,choices).rows()));
-    tx.executeWithoutResult(status->{
-      var now=head(h.tenant(),h.id(),true);
-      now.owner(actor);
-      // Another proposal may have taken the place of the one that the person was reading.
-      if (now.version()!=h.version() || db.sql("""
-          update ouf_onboarding.csv_row_refusal set answer=:answer,outcome=:outcome
-          where practice_id=:p and draft_version=:v and basis=:basis
-          """).param("answer",canonical(choices.json())).param("outcome",canonical(told)).param("p",h.id())
-          .param("v",h.version()).param("basis",canonical(rows.basis())).update()!=1) throw staleCard();
+    return readFile(h,bytes->{
+      var proposed=mergeAnswer(initial,cmd);
+      var counted=RowCsvRowOutcome.of(initial.basis().get("plan"),RowCsv.freeze(initial.basis(),bytes,proposed).rows());
+      return tx.execute(status->saveAnswer(actor,h,cmd,digest,expected,proposed,counted,bytes));
     });
-    return Map.of("state","ANSWERED","entered",told.get("entered"));
+  }
+
+  private Map<String,Object> saveAnswer(PrincipalContext actor,Head h,RowCsvChoices.Command cmd,String digest,
+      ObjectNode expected,RowCsvChoices proposed,ObjectNode counted,byte[] bytes) {
+    var now=head(h.tenant(),h.id(),true);
+    now.owner(actor);
+    var replay=replayAnswer(now,cmd.key(),digest);
+    if (replay!=null) return replay;
+    var refused=refusedRows(now).orElseThrow(RowCsvPractice::staleCard);
+    var basis=refused.basis();
+    if (now.version()!=h.version() || !cmd.configurationHash().equals(hash(basis))) throw staleCard();
+    var versions=refused.versions();
+    var previous=canonical(versions);
+    expected.properties().forEach(entry->{
+      int v=entry.getValue().intValue();
+      if (versions.path(entry.getKey()).asInt()!=v) throw staleCard();
+      versions.put(entry.getKey(),Math.incrementExact(v));
+    });
+    var choices=mergeAnswer(refused,cmd);
+    // Only a concurrent answer on another key can require a second count.
+    var told=choices.equals(proposed)?counted:RowCsvRowOutcome.of(basis.get("plan"),RowCsv.freeze(basis,bytes,choices).rows());
+    if (db.sql("""
+        update ouf_onboarding.csv_row_refusal set answer=:answer,outcome=:outcome,versions=:next
+        where practice_id=:p and draft_version=:v and basis=:basis and versions=:previous
+        """).param("answer",canonical(choices.json())).param("outcome",canonical(told)).param("p",h.id())
+        .param("next",canonical(versions)).param("previous",previous)
+        .param("v",h.version()).param("basis",canonical(basis)).update()!=1) throw staleCard();
+    return recordAnswer(now,cmd.key(),digest,"ANSWERED",told.get("entered").intValue());
   }
 
   /**
@@ -1316,6 +1371,7 @@ public class RowCsvPractice {
    * rows that enter, and a new card shows the new doubts. After the approval there is no way back to this state.
    */
   Map<String,Object> rows(PrincipalContext actor,UUID challenge,UUID id,RowCsvChoices.Command cmd) {
+    if (!cmd.versions().isEmpty()) throw staleCard();
     var before=reviewOwner(actor,id);
     if (before.meaning()==null) throw stale();
     var digest=hash(JSON.createArrayNode().add(id.toString()).add(challenge.toString()).add(cmd.configurationHash())
@@ -1341,7 +1397,18 @@ public class RowCsvPractice {
       if (!RowCsvChoices.INVALID.equals(invalid.getMessage())) throw invalid;
       throw new DomainFailure(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,RowCsvChoices.INVALID,RowCsvChoices.INVALID);
     }
-    if (RowCsvRows.counts(next.get("plan"),frozen.asset().get("rowGroups")).entered()==0) throw allHeld(reviewUrl(before),null);
+    if (RowCsvRows.counts(next.get("plan"),frozen.asset().get("rowGroups")).entered()==0) {
+      if (cmd.choices().guaranteed().containsAll(before.choices().guaranteed())) throw allHeld(reviewUrl(before),null);
+      var told=RowCsvRowOutcome.of(next.get("plan"),frozen.rows());
+      var versions=JSON.createObjectNode();
+      for (var key:before.choices().guaranteed()) versions.put(hash(JSON.valueToTree(key)),1);
+      return selection(actor,challenge,before,cmd,digest,h->{
+        invalidateSelection(h,cmd,epoch);
+        advance(h,Phase.DRAFT);
+        saveRowRefusal(h,h.version()+1,digest,next,told,cmd.choices(),versions);
+        return recordAnswer(h,cmd.key(),digest,"REFUSED",0);
+      });
+    }
     var evidence=hash(frozen.columns());
     return selection(actor,challenge,before,cmd,digest,h->{
       invalidateSelection(h,cmd,epoch);
@@ -2321,7 +2388,7 @@ public class RowCsvPractice {
       out.put("vocabularyRefusal",known);
     });
     boolean summary=codes(h) || CodelistPractice.present(h.model());
-    if (h.receipt()!=null && h.phase()!=Phase.STALE) {
+    if (h.receipt()!=null && h.phase()!=Phase.STALE && h.phase()!=Phase.DRAFT) {
       if (!summary && h.phase()==Phase.BLOCKED) out.put("rules",h.model().at("/result/rules"));
       out.put("receiptRef",h.receipt());
       out.put("configurationHash",configuration(h));
@@ -2757,6 +2824,8 @@ public class RowCsvPractice {
 
   private Map<String,Object> replaySelection(Head h,RowCsvAccess.ReviewCommand cmd,String digest) {
     if (cmd instanceof RowCsvChoices.Command) {
+      var answer=replayAnswer(h,cmd.key(),digest);
+      if (answer!=null) return answer;
       var past=db.sql("""
           select practice_id,revision,request_hash from ouf_onboarding.csv_row_choice
             where tenant_id=:t and issuer=:i and subject_id=:s and command_key=:k
@@ -3130,20 +3199,20 @@ public class RowCsvPractice {
   private RowCsvValues readValues(Head h) { return readFile(h,bytes->new RowCsvValues(h.source(),bytes)); }
 
   /** The rows of a card, or those of the last proposal without any row that can enter. */
-  private record Rows(Head h,ObjectNode basis,RowCsvChoices choices,String outcome,boolean editable) {}
+  private record Rows(Head h,ObjectNode basis,RowCsvChoices choices,String outcome,boolean editable,ObjectNode versions) {}
 
   private Rows rowsOwner(PrincipalContext actor,UUID challenge,UUID id) {
     if (challenge!=null) {
       var h=valuesOwner(actor,challenge,id);
       if (h.model()==null || h.rowsHash()==null) throw staleCard();
-      return new Rows(h,h.model(),h.choices(),h.rowsHash(),h.meaning()!=null && h.phase()==Phase.IN_REVIEW);
+      return new Rows(h,h.model(),h.choices(),h.rowsHash(),h.meaning()!=null && h.phase()==Phase.IN_REVIEW,null);
     }
     if (!mcp.isBlank() && mcp.equals(actor.servicePrincipalId())) throw new SecurityException();
     var h=reviewer(actor,id);
     var refused=refusedRows(h);
     if (refused.isPresent()) {
       var basis=refused.get().basis();
-      return new Rows(h,basis,choices(h,basis),null,false);
+      return new Rows(h,basis,refused.get().answer(),null,false,refused.get().versions());
     }
     // The practice has gone on. Its card, if there is one, tells the rest.
     throw h.challenge()==null && h.phase()!=Phase.VERIFYING?staleCard():replaced(h);
@@ -3175,7 +3244,11 @@ public class RowCsvPractice {
       var file=Objects.toString(files.asset(rows.h().asset()).get("display_name"),"File CSV");
       ManagedFileService.validateFileName(file);
       out.put("fileName",file);
-      if (challenge==null) out.put("answerable",!out.get("questions").isEmpty()).put("basisHash",hash(rows.basis())).put("version",rows.h().version());
+      if (challenge==null) {
+        out.put("answerable",!out.get("questions").isEmpty()).put("basisHash",hash(rows.basis())).put("version",rows.h().version());
+        for (var question:out.get("questions"))
+          ((ObjectNode)question).put("version",rows.versions().path(hash(question.get("key"))).asInt());
+      }
     } else {
       out=readFile(rows.h(),bytes->JSON.createObjectNode().<ObjectNode>set("item",sheet.at(line,rows.basis().get("source"),bytes)));
     }

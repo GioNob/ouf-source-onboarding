@@ -2287,8 +2287,27 @@ class RowCsvPersistenceTest {
         stale->assertThat(stale.code()).isEqualTo("THS_REVIEW_STALE_CARD"));
   }
 
+  private void restartRows() {
+    restart();
+    readings.close(scope.practiceRef());
+  }
+
+  @Autowired private RowCsvReadings readings;
+
   private RowCsvChoices.Command answer(JsonNode sheet,boolean guaranteed) {
-    return rows(Map.of("configurationHash",sheet.get("basisHash").asText(),"version",sheet.get("version").asInt()),List.of(),guaranteed);
+    return answer(sheet,"sigla",guaranteed);
+  }
+
+  private RowCsvChoices.Command answer(JsonNode sheet,String field,boolean yes) {
+    var body=JSON.createObjectNode().put("configurationHash",sheet.get("basisHash").asText())
+        .put("commandKey",UUID.randomUUID().toString()).put("expectedVersion",sheet.get("version").asInt());
+    body.putArray("notRecords");
+    var keys=body.putArray("guaranteed");
+    if (yes) keys.addArray().add(field);
+    var versions=body.putArray("versions");
+    for (var q:sheet.get("questions")) if (field.equals(q.at("/key/0").asText()))
+      versions.addObject().put("version",q.required("version").intValue()).set("key",q.get("key"));
+    return RowCsvChoices.parseCommand(canonical(body).getBytes(java.nio.charset.StandardCharsets.UTF_8),CsvLimits.DEFAULT);
   }
 
   private DomainFailure allHeld(JsonNode proposal) {
@@ -2322,12 +2341,26 @@ class RowCsvPersistenceTest {
     assertThat(told()).isEqualTo(refusal);
 
     // Yes, twice; then no; then yes again. Nothing starts, and a proposal follows the last answer.
-    for (int i=0;i<2;i++) assertThat(csv.answerRows(human,practice,answer(sheet,true)).toString()).contains("ANSWERED","entered=2");
+    var yes=answer(sheet,true);
+    for (int i=0;i<2;i++) assertThat(csv.answerRows(human,practice,yes).toString()).contains("ANSWERED","entered=2");
     assertThat(List.of(told().get("entered").asInt(),told().get("identicalCopies").asInt(),told().get("held").asInt())).isEqualTo(List.of(2,2,0));
     assertThat(told().at("/questions/0/confirmed").asBoolean()).isTrue();
-    assertThat(csv.answerRows(human,practice,answer(sheet,false)).toString()).contains("entered=0");
+    assertThatThrownBy(()->csv.answerRows(human,practice,answer(sheet,false))).isInstanceOfSatisfying(DomainFailure.class,
+        stale->assertThat(stale.code()).isEqualTo("THS_REVIEW_STALE_CARD"));
+    var fresh=csv.rowSheet(human,null,practice,null);
+    assertThat(fresh.at("/questions/0/version").asInt()).isOne();
+    assertThat(csv.answerRows(human,practice,answer(fresh,false)).toString()).contains("entered=0");
+    restartRows();
+    assertThat(count("csv_row_answer_command")).isEqualTo(2);
+    assertThat(csv.answerRows(human,practice,yes)).containsEntry("entered",2);
+    var changed=new RowCsvChoices.Command(yes.configurationHash(),yes.expectedVersion(),yes.key(),RowCsvChoices.NONE,yes.versions());
+    assertThatThrownBy(()->csv.answerRows(human,practice,changed)).isInstanceOfSatisfying(DomainFailure.class,
+        conflict->assertThat(conflict.code()).isEqualTo("IDEMPOTENCY_KEY_REUSE"));
+    assertThat(count("csv_row_answer_command")).isEqualTo(2);
+    assertThat(told().get("entered").asInt()).isZero();
+    assertThat(csv.rowSheet(human,null,practice,null).at("/questions/0/version").asInt()).isEqualTo(2);
     assertThat(allHeld(proposal).properties().get("rowOutcome")).isEqualTo(refusal);
-    csv.answerRows(human,practice,answer(sheet,true));
+    csv.answerRows(human,practice,answer(csv.rowSheet(human,null,practice,null),true));
     assertThat(csv.rowSheet(human,null,practice,null).get("entered").asInt()).isEqualTo(2);
     assertThat(csv.read(user,id,practice)).containsEntry("state","PINNED").containsEntry("version",1);
     assertThat(count("csv_row_choice")).isZero();
@@ -2347,6 +2380,44 @@ class RowCsvPersistenceTest {
     assertThat(card.at("/questions/0/guaranteed").asBoolean()).isTrue();
     assertThat(card.get("editable").asBoolean()).isTrue();
     assertThat(told().at("/questions/0/confirmed").asBoolean()).isTrue();
+    var challenge=(UUID)review.get("challengeId");
+    var no=rows(review,List.of(),false);
+    assertThat(csv.rows(human,challenge,practice,no)).containsEntry("state","REFUSED");
+    restartRows();
+    assertThat(csv.rows(human,challenge,practice,no)).containsEntry("state","REFUSED");
+    assertThat(csv.read(user,id,practice)).containsEntry("state","PINNED").doesNotContainKey("challengeId");
+    assertThat(db.sql("select status from ouf_onboarding.approval_challenge where challenge_id=:c")
+        .param("c",challenge).query(String.class).single()).isEqualTo("INVALIDATED");
+    assertThatThrownBy(()->csv.rowSheet(human,challenge,practice,null)).isInstanceOf(DomainFailure.class);
+    var back=csv.rowSheet(human,null,practice,null);
+    assertThat(back.get("entered").asInt()).isZero();
+    assertThat(back.get("held").asInt()).isEqualTo(4);
+    assertThat(back.at("/questions/0/guaranteed").isBoolean()).isTrue();
+    assertThat(back.at("/questions/0/guaranteed").asBoolean()).isFalse();
+    assertThat(told()).isEqualTo(refusal);
+    assertThat(csv.answerRows(human,practice,answer(back,true))).containsEntry("entered",2);
+  }
+
+  @Test @Tag("columnAccess") @Tag("meanings") @Tag("onlyCopies") void independentWindowsMergeOnlyTheirOwnAnswers() {
+    var practice=scope.practiceRef();
+    allHeld(firstMeaning());
+    // Split the refused fixture into two independent keys.
+    var basis=parse(db.sql("select basis from ouf_onboarding.csv_row_refusal where practice_id=:p")
+        .param("p",practice).query(String.class).single().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    var groups=(com.fasterxml.jackson.databind.node.ArrayNode)basis.at("/plan/groups");
+    ObjectNode second=groups.get(0).deepCopy();
+    second.put("id","second").putArray("key").add("titolo");
+    second.putArray("when").addObject().put("field","sigla").putArray("in").add("M02");
+    groups.add(second);
+    db.sql("update ouf_onboarding.csv_row_refusal set basis=:b where practice_id=:p")
+        .param("b",canonical(basis)).param("p",practice).update();
+    var a=csv.rowSheet(human,null,practice,null);
+    var b=csv.rowSheet(human,null,practice,null);
+    assertThat(csv.answerRows(human,practice,answer(a,"sigla",true))).containsEntry("entered",1);
+    assertThat(csv.answerRows(human,practice,answer(b,"titolo",true))).containsEntry("entered",2);
+    restartRows();
+    assertThat(csv.rowSheet(human,null,practice,null).at("/choices/guaranteed")).hasSize(2);
+    assertThat(told().get("entered").asInt()).isEqualTo(2);
   }
 
   /** The person changes the answer while the agent presents the proposal: the old answer is not the one saved. */
@@ -2356,10 +2427,11 @@ class RowCsvPersistenceTest {
     allHeld(proposal);
     var sheet=csv.rowSheet(human,null,practice,null);
     csv.answerRows(human,practice,answer(sheet,true));
+    var updated=csv.rowSheet(human,null,practice,null);
     var bytes=store.get("object://staging/"+asset);
     var late=new java.util.concurrent.atomic.AtomicBoolean();
     when(store.get("object://staging/"+asset)).thenAnswer(call->{
-      if (late.compareAndSet(false,true)) csv.answerRows(human,practice,answer(sheet,false));
+      if (late.compareAndSet(false,true)) csv.answerRows(human,practice,answer(updated,false));
       return bytes;
     });
     assertThatThrownBy(()->csv.propose(()->user,scope,1,proposal)).isInstanceOf(RuntimeException.class);
