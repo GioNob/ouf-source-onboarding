@@ -296,6 +296,66 @@ class RowV2PersistenceTest {
     }
   }
 
+  /** Real commits on a database of its own: the receipts are immutable and nobody could remove them. */
+  @Test void aRestartAndTwoDeliveriesTogetherLeaveOneReceipt() throws Exception {
+    verifyInventory();
+    var b=fixture("esempi/bundle-attesa");
+    var m=model("attesa");
+    var tenant=b.at("/scope/tenant").asText();
+    var catalog=fixture("catalogo");
+    var access=mock(AuthorizationPolicyRegistry.class);
+    when(access.authorizeMappingRead(any(),any(),anyString())).thenReturn(new AuthorizationDecision(true,"ALLOW","test","test",1));
+    when(access.authorizeActive(any(),any(),anyString(),anyString(),any()))
+        .thenReturn(new AuthorizationDecision(true,"ALLOW","test","test",1));
+    String url=System.getenv("OUF_ONB_DB_URL"),user=System.getenv("OUF_ONB_DB_USER"),password=System.getenv("OUF_ONB_DB_PASSWORD");
+    String name="ouf_receipts_"+UUID.randomUUID().toString().replace("-","");
+    var base=java.net.URI.create(url.substring(5));
+    var isolated="jdbc:"+new java.net.URI(base.getScheme(),base.getUserInfo(),base.getHost(),base.getPort(),"/"+name,base.getQuery(),null);
+    try (var conn=java.sql.DriverManager.getConnection(url,user,password);var sql=conn.createStatement();
+        var workers=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      sql.execute("create database "+name);
+      try {
+        var ds=new org.springframework.jdbc.datasource.DriverManagerDataSource(isolated,user,password);
+        org.flywaydb.core.Flyway.configure().dataSource(ds).schemas("ouf_onboarding").defaultSchema("ouf_onboarding").load().migrate();
+        var own=new RowV2PersistenceTest();
+        own.db=JdbcClient.create(ds);
+        own.tx=new TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(ds));
+        own.tx.executeWithoutResult(status->own.historicalApiMapping(b,m,catalog,UUID.randomUUID()));
+        // A new object for every delivery: nothing is remembered in the process.
+        java.util.function.Function<ObjectNode,RowExchange.Receipt> deliver=event->
+            new RowExchange(own.db,access,new RuntimePublicationEnvelope(JSON,tenant,MAX_BYTES),"i","u")
+                .receive(worker(tenant,"i",RowExchange.WRITE),event);
+        var first=own.tx.execute(status->deliver.apply(HeldRowsTest.outcome("C1")));
+        var after=own.tx.execute(status->deliver.apply(HeldRowsTest.outcome("C1")));
+        assertThat(first.duplicate()).isFalse();
+        assertThat(after.duplicate()).isTrue();
+        assertThat(after.receiptRef()).isEqualTo(first.receiptRef());
+
+        var entered=new java.util.concurrent.CountDownLatch(1);
+        var second=new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.Future<RowExchange.Receipt>>();
+        var winner=own.tx.execute(status->{
+          var receipt=deliver.apply(HeldRowsTest.outcome("C5"));
+          second.set(workers.submit(()->own.tx.execute(other->{
+            entered.countDown();
+            return deliver.apply(HeldRowsTest.outcome("C5"));
+          })));
+          try {
+            assertThat(entered.await(20,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(()->second.get().get(500,java.util.concurrent.TimeUnit.MILLISECONDS))
+                .as("it waits for the first").isInstanceOf(java.util.concurrent.TimeoutException.class);
+          } catch (InterruptedException stopped) { throw new IllegalStateException(stopped); }
+          return receipt;
+        });
+        var late=second.get().get(20,java.util.concurrent.TimeUnit.SECONDS);
+        assertThat(winner.duplicate()).isFalse();
+        assertThat(late.duplicate()).isTrue();
+        assertThat(late.receiptRef()).isEqualTo(winner.receiptRef());
+        assertThat(own.stored()).isEqualTo(2);
+        assertThat(own.db.sql("select count(*) from ouf_onboarding.row_lot_conflict").query(Integer.class).single()).isZero();
+      } finally { sql.execute("drop database "+name+" with (force)"); }
+    }
+  }
+
   private int stored() {
     return db.sql("select count(*) from ouf_onboarding.row_lot_outcome where bundle_ref=:r")
         .param("r",HeldRowsTest.REF).query(Integer.class).single();

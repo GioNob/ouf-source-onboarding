@@ -79,12 +79,13 @@ class RowExchangeApi {
     if (rows==0) return "";
     long withoutId=counts.path("withoutId").asLong();
     String message=rows==1
-        ? "1 riga è in quarantena perché contiene errori. Se quell’oggetto era già pubblicato, resta visibile la sua ultima versione valida. Quando la fonte la manderà corretta entrerà da sola."
-        : rows+" righe sono in quarantena perché contengono errori. Se quegli oggetti erano già pubblicati, resta visibile la loro ultima versione valida. Quando la fonte le manderà corrette entreranno da sole.";
+        ? "1 riga è in quarantena perché contiene errori. Se quell’oggetto era già pubblicato e nessuno lo ha ritirato, resta visibile la sua ultima versione valida. Quando la fonte la manderà corretta entrerà da sola."
+        : rows+" righe sono in quarantena perché contengono errori. Se quegli oggetti erano già pubblicati e nessuno li ha ritirati, resta visibile la loro ultima versione valida. Quando la fonte le manderà corrette entreranno da sole.";
     if (withoutId==1) message+=" Di 1 riga non si capisce a quale oggetto si riferisce.";
     if (withoutId>1) message+=" Di "+withoutId+" righe non si capisce a quali oggetti si riferiscono.";
     if (withoutId>0 || !counts.path("complete").asBoolean())
-      message+=" Per prudenza restano visibili anche gli oggetti che oggi non sono arrivati: alcuni potrebbero non esistere più.";
+      message+=" Per prudenza restano visibili anche gli oggetti pubblicati che oggi non sono arrivati, "
+          +"salvo quelli esclusi da una regola, ritirati o cancellati: alcuni potrebbero non esistere più.";
     return "<p>"+("COMPLETE".equals(report.path("status").asText())?"Aggiornamento concluso. ":"")+message+"</p>";
   }
 

@@ -16,13 +16,13 @@ class HeldRowsTest {
   record Invalid(ObjectNode event,String code) {}
 
   private static final String ONE="<p>Aggiornamento concluso. 1 riga è in quarantena perché contiene errori. "
-      +"Se quell’oggetto era già pubblicato, resta visibile la sua ultima versione valida. "
+      +"Se quell’oggetto era già pubblicato e nessuno lo ha ritirato, resta visibile la sua ultima versione valida. "
       +"Quando la fonte la manderà corretta entrerà da sola.";
-  private static final String PRUDENCE=" Per prudenza restano visibili anche gli oggetti che oggi non sono arrivati: "
-      +"alcuni potrebbero non esistere più.</p>";
+  private static final String PRUDENCE=" Per prudenza restano visibili anche gli oggetti pubblicati che oggi non sono arrivati, "
+      +"salvo quelli esclusi da una regola, ritirati o cancellati: alcuni potrebbero non esistere più.</p>";
   private static String many(int rows) {
     return "<p>Aggiornamento concluso. "+rows+" righe sono in quarantena perché contengono errori. "
-        +"Se quegli oggetti erano già pubblicati, resta visibile la loro ultima versione valida. "
+        +"Se quegli oggetti erano già pubblicati e nessuno li ha ritirati, resta visibile la loro ultima versione valida. "
         +"Quando la fonte le manderà corrette entreranno da sole.";
   }
 
