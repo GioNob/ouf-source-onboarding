@@ -402,6 +402,21 @@ class RowPeriodicRecheckTest {
     });
   }
 
+  // The client had been replaced before: its revocation is recorded, but it does not close the source.
+  @Test void theRevocationOfAReplacedClientDoesNotStopTheReservations() throws Exception {
+    after(25,site->{
+      site.db.sql("""
+          insert into ouf_authorization.row_iam_revocation(event_id,grant_ref,tenant_id,source_id,principal,revision,effective_at,owner_id,closes)
+          values(gen_random_uuid(),'grant',:t,:s,'client-before',1,now(),'iam',false)
+          """).param("t",base.key.tenant()).param("s",base.key.source()).update();
+      site.recover();
+      assertThat(site.reservations).hasSize(1);
+      assertThat(site.ask().path("state").asText()).isEqualTo("APPROVED");
+      for (var producer:RowPeriodicControl.Producer.values())
+        assertThat(site.decision(producer.name()).path("allowed").asBoolean()).isTrue();
+    });
+  }
+
   @Test void twoRequestsTogetherGetTheSameAnswerFromOneReservation() throws Exception {
     after(25,site->{
       try (var pool=Executors.newVirtualThreadPerTaskExecutor()) {

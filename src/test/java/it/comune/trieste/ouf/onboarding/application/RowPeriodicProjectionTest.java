@@ -450,7 +450,7 @@ class RowPeriodicProjectionTest {
           values(:id,1,now()-interval '2 days',now()-interval '1 day',128,86400,12,null,null,null,'EXHAUSTED')
           """).params(recovery).update();
       db.sql("insert into ouf_onboarding.row_periodic_ack(preflight_hash) values(:digest)").param("digest",hash(old)).update();
-      Flyway.configure().dataSource(ds).schemas("ouf_onboarding").target("87").load().migrate();
+      Flyway.configure().dataSource(ds).schemas("ouf_onboarding").target("104").load().migrate();
       var restarted=new SourceApiRecovery(db,tx,null);
       assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,()->
           restarted.fetch(key.tenant(),"row-periodic:ONBOARDING","PREFLIGHT:"+hash(bare),()->fail("early probe")));

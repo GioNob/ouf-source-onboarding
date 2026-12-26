@@ -189,7 +189,7 @@ final class RowPeriodicPreflight {
           and r.readiness_phase='CHECKING_IDENTITY' and r.readiness_lease_until>clock_timestamp()
           and exists(select from ouf_authorization.active_policy_bundle where singleton_key)
           and not exists(select from ouf_authorization.row_iam_revocation
-              where tenant_id=:t and source_id=:s)
+              where tenant_id=:t and source_id=:s and closes)
           and not exists(select from ouf_onboarding.published_configuration where source_id=:s)
           and not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=:ref)
         """).param("p",publication).param("t",tenant).param("s",claim.source()).param("v",claim.version())
@@ -217,7 +217,7 @@ final class RowPeriodicPreflight {
         left join ouf_onboarding.row_periodic_ack a using(preflight_hash)
         where f.publication_id=:p and f.tenant_id=:t and f.source_id=:s and f.binding_hash=:binding
           and not exists(select from ouf_authorization.row_iam_revocation
-              where tenant_id=:t and source_id=:s)
+              where tenant_id=:t and source_id=:s and closes)
         order by i.sequence_no desc limit 1
         """).param("p",publication).param("t",tenant).param("s",source).param("binding",binding(route))
         .query((r,n)->{
