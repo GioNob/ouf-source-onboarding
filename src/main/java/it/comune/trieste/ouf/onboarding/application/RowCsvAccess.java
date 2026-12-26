@@ -147,9 +147,6 @@ public final class RowCsvAccess {
   private static final Pattern HEADER=Pattern.compile(
       "(?iu)(?:^|[^\\p{L}])(?:e[ _-]?mail|posta elettronica|telefono|tel|cellulare|fax|recapito|phone|mobile|"
       +"codice[ _-]?fiscale|cf|iban|nome|cognome|nominativo|name|surname|first[ _-]?name|last[ _-]?name)(?:$|[^\\p{L}])");
-  private static final Pattern FISCAL=Pattern.compile("(?i)[a-z]{6}[0-9lmnpqrstuv]{2}[a-z][0-9lmnpqrstuv]{2}[a-z][0-9lmnpqrstuv]{3}[a-z]");
-  private static final Pattern IBAN=Pattern.compile("(?i)[a-z]{2}\\d{2}(?: ?[a-z0-9]){11,30}");
-  private static final Pattern PHONE=Pattern.compile("(?=.{7,28}$)(?=(?:\\D*\\d){7,15}\\D*$)\\+?[\\d ()./-]+");
   private static final Pattern NAME=Pattern.compile("\\p{Lu}[\\p{L}’'-]+(?: +\\p{Lu}[\\p{L}’'-]+){1,4}");
 
   private static final Pattern DATE=Pattern.compile("([0-9]{4}|[0-9]{1,2})([-./])([0-9]{1,2})\\2([0-9]{4}|[0-9]{1,2})");
@@ -205,16 +202,16 @@ public final class RowCsvAccess {
       if (value.contains("@") && value.contains(".")) return "Possibile indirizzo di posta elettronica.";
       if (value.isEmpty()) continue;
       total++;
-      if (value.length()>128) { otherValue=true; continue; }
-      if (FISCAL.matcher(value).matches()) return "Possibile codice fiscale.";
-      if (IBAN.matcher(value).matches()) return "Possibile IBAN.";
-      if (PHONE.matcher(value).matches()) {
-        if (!calendarDate(value)) return "Possibile numero di telefono.";
+      String plain=RowCsvSignals.plain(value);
+      if (plain.length()>=16 && RowCsvSignals.tax(plain)) return "Possibile codice fiscale.";
+      if (plain.length()>=15 && RowCsvSignals.iban(plain)) return "Possibile IBAN.";
+      if (plain.length()>=8 && plain.length()<=10 && Character.isDigit(plain.charAt(0)) && calendarDate(plain)) {
         dateSignal=true;
         continue;
       }
+      if (plain.length()>=7 && RowCsvSignals.PHONE.matcher(plain).find()) return "Possibile numero di telefono.";
       otherValue=true;
-      if (NAME.matcher(value).matches()) names++;
+      if (value.length()<=128 && NAME.matcher(value).matches()) names++;
     }
     if (names>0) return NAMES+". Valori diversi con questa forma: "+names+" su "+total+".";
     // Keep the personal review gate even when the number pattern only matched dates.

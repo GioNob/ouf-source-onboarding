@@ -115,6 +115,7 @@ const draft={...view,rule:{title:'Titolo',person:{reason:'Motivo'},columns:[]},i
 test('anteprima reale, avviso e approvazione della sola scheda vista',async()=>{
   const p=start(draft,{FILE:[{id:practice,values:['=1+1']}]});
   await wait();
+  assert.equal(p.find('Togli da internet'),undefined);
   assert.ok(p.find('=1+1'));
   assert.match(p.text(),/ma non dalle copie già scaricate/);
   await p.click('Pubblica su internet');
@@ -191,7 +192,7 @@ test('un guasto non propone una risposta e non impedisce di togliere il file',as
   assert.ok(p.timers.length);
 });
 test('la rimozione resta disponibile durante la consegna',async()=>{
-  const p=start({...view,pending:true});
+  const p=start({...view,pending:true,publishing:true});
   await wait();
   await p.click('Togli da internet');
   assert.equal(p.calls[0].url,'api/open-data/stop');
@@ -241,7 +242,7 @@ for (const lost of ['prima','dopo']) test('ricarica '+lost+' del salvataggio, st
 test('la pagina limita gli invii anche ricaricando e conserva la richiesta senza conferma',async()=>{
   let now=1000, attempts=0;
   const io={saved:new Map(),clock:{now:()=>now},stop:async()=>{attempts++;throw new Error();}};
-  const data={...view,pending:true};
+  const data={...view,pending:true,publishing:true};
   const p=start(data,{},io);
   await wait();
   await p.click('Togli da internet');
@@ -322,7 +323,7 @@ test('la consegna al server rispetta Retry-After anche dopo una ricarica',async(
     if(++calls===1) return {ok:false,status:503,headers:{get:()=>'300'}};
     return {ok:true,json:async()=>({commandId:sent.commandId})};
   }};
-  const data={...view,pending:true};
+  const data={...view,pending:true,publishing:true};
   const p=start(data,{},io);
   await wait();
   await p.click('Togli da internet');

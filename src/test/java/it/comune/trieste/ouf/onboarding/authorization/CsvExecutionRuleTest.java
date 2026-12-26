@@ -55,7 +55,9 @@ class CsvExecutionRuleTest {
     var grants=new ArrayList<>(rule.compile("t",start,end));
     var seed=grants.getFirst();
     var request=new Grant(CsvExecutionRule.ID,seed.capabilityId(),"t",null,"o",null,start,end,seed.constraints());
-    java.util.function.Supplier<List<Grant>> usable=()->rule.scoped(new PolicyBundle("p",1,start,List.of(),grants),"t").grants();
+    var catalogue=java.util.stream.Stream.concat(grants.stream().map(Grant::capabilityId),java.util.stream.Stream.of(scope)).distinct()
+        .map(id->new CapabilityDescriptor(id,"EXECUTE",id,Set.of(PrincipalContext.ActorType.SERVICE))).toList();
+    java.util.function.Supplier<List<Grant>> usable=()->rule.scoped(new PolicyBundle("p",1,start,catalogue,grants),"t").grants();
     var before=List.copyOf(grants);
 
     org.springframework.test.util.ReflectionTestUtils.setField(rule,"openData",true);

@@ -45,6 +45,7 @@ test('con Tab e Invio controllo le esclusioni e annullo solo la scelta manuale',
       }
       assert.fail('Comando non raggiungibile con Tab');
     };
+    assert.equal(await page.getByRole('button',{name:'Togli da internet'}).count(),0);
     await page.getByText('Apri «Righe escluse» prima di approvare.').waitFor();
     assert.equal(await page.getByRole('button',{name:'Pubblica su internet'}).count(),0);
     await enter('Righe escluse');
@@ -62,5 +63,51 @@ test('con Tab e Invio controllo le esclusioni e annullo solo la scelta manuale',
     assert.deepEqual(body.input.out,['a']);
     assert.equal(body.draftVersion,'v1');
     assert.deepEqual(errors,[]);
+  } finally { await browser.close(); }
+});
+
+test('proposte, nomi accessibili e rimozione prima della pubblicazione',async t=>{
+  const browser=await chromium.launch({headless:true});
+  try {
+    const page=await browser.newPage();
+    const columns=['Códice panchina','Codice-panchina','ID','Tipo URI','Tipo fino al','Zona','Note']
+      .map((field,i)=>({field,node:'record',iri:'urn:example:'+i,open:true,warning:i>=5}));
+    const view={name:'Archivio',history:[],state:{status:'OFF'},input:{answer:'THINGS'},
+      form:{columns,themes:{},offices:{},frequencies:{},categories:{}}};
+    await page.route('**/*',route=>{
+      const path=new URL(route.request().url()).pathname;
+      if(path==='/') return route.fulfill({contentType:'text/html',body:asset('open-data.html')});
+      if(path==='/api/open-data') return route.fulfill({json:view,headers:{'X-OUF-Review-Actor':'a'.repeat(64)}});
+      return route.abort();
+    });
+    async function load() {
+      await page.goto('https://ths.test/?practice=00000000-0000-4000-8000-000000000001');
+      await page.addScriptTag({content:asset('session.js').toString()+'\n;\n'+asset('open-data.js').toString()});
+      await page.getByRole('button',{name:'Aggiorna lo stato'}).waitFor({timeout:3000});
+    }
+    await load();
+    await t.test('nomi nel file',async()=>{
+      assert.deepEqual(await page.locator('.column input[type=text]').evaluateAll(xs=>xs.slice(0,5).map(x=>x.value)),
+        ['codice_panchina','codice_panchina_2','id_2','tipo_uri_2','tipo_fino_al_2']);
+    });
+    await t.test('etichette per colonna',async()=>{
+      for(const field of ['Zona','Note']) {
+        const accept=page.getByRole('checkbox',{name:new RegExp('Ho guardato.*'+field)});
+        assert.equal(await accept.count(),1);
+        await accept.check();
+        await page.getByRole('checkbox',{name:field,exact:true}).check();
+        assert.equal(await page.getByRole('textbox',{name:new RegExp('Nome nel file.*'+field)}).count(),1);
+      }
+    });
+    await t.test('sola bozza',async()=>{
+      view.pending=true;
+      view.publishing=false;
+      await load();
+      const stop=page.getByRole('button',{name:'Togli da internet'});
+      assert.equal(await stop.count(),0);
+      view.publishing=true;
+      await load();
+      assert.equal(await stop.count(),1);
+    });
   } finally { await browser.close(); }
 });

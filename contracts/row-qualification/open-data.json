@@ -861,5 +861,14 @@
       "code": "TOO_MANY_HELD",
       "rows": 30
     }
+  },
+  "openData": {
+    "status": "ACTIVE",
+    "reviewUrl": "review",
+    "url": "https://dati.ente.example/opendata/esempio",
+    "rows": 40,
+    "toDecide": 0,
+    "excludedByPerson": 1,
+    "excludedByRule": 1
   }
 }
