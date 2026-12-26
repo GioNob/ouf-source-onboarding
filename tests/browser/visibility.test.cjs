@@ -32,7 +32,7 @@ function start(data,answers=[],storage=new Map()) {
         data={...data,card:answer==='CARD'?card:null};
       }
     }
-    return {ok:status===200,status,headers:new Map([['X-OUF-Review-Actor','a'.repeat(64)]]),json:async()=>body};
+    return {ok:status===200,status,headers:new Map([['X-OUF-Review-Actor','a'.repeat(64)]]),json:async()=>body,clone(){return this;}};
   };
   vm.runInNewContext(asset('published-data.js').toString('utf8'),{
     document,location:{search:'?practice='+practice},URLSearchParams,fetch,sessionStorage,AbortSignal,
@@ -156,4 +156,31 @@ test('l’avviso letto parte una volta, solo quando la persona lo apre, e mostra
   assert.deepEqual(Object.keys(p.posts[0].sent).sort(),['baseHash','baseNumber','closedAt','commandId','practice']);
   assert.match(p.text(),/Ada Rossi/);
   assert.equal(p.nodes['visibility-status'].textContent,undefined);
+});
+test('la fine di una consegna non dice confermato se resta qualcosa da fare',async()=>{
+  const busy={...view,busy:true,hidden:true};
+  for (const [end,said] of [[{...view,review:columns},/aperture non applicate/],
+      [{...view,hidden:true,confirmation:true,card:{...card,confirm:true}},/ancora nascosti.*conferma/]]) {
+    const p=start(busy);
+    await ready();
+    p.next(end);
+    p.timers.pop()();
+    await ready();
+    assert.equal(p.timers.length,0);
+    assert.match(p.nodes['visibility-status'].textContent,said);
+    assert.doesNotMatch(p.nodes['visibility-status'].textContent,/confermato/);
+  }
+});
+test('con la sessione scaduta la richiesta non è salvata e riparte dopo l’accesso',async()=>{
+  const storage=new Map();
+  const p=start(view,[401],storage);
+  await ready();
+  p.items().find(n=>n.tag==='input').checked=false;
+  p.click('Controlla le modifiche');
+  await ready();
+  assert.match(p.nodes['visibility-status'].textContent,/Non ancora salvata\. Accedi di nuovo/);
+  const again=start(view,['CLOSING'],storage);
+  await ready();
+  assert.deepEqual(again.posts[0].sent,p.posts[0].sent);
+  assert.equal(storage.size,0);
 });

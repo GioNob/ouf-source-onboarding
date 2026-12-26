@@ -3797,6 +3797,45 @@ class RowCsvPersistenceTest {
     assertThat(journal().busy()).isFalse();
   }
 
+  /** Publications of other sources whose renewal is already due, as after a long interruption of UDP. */
+  private void othersDue(int count) {
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      db.sql("create temp table others on commit drop as select 'other-'||n source,gen_random_uuid() practice,gen_random_uuid() publication,"
+          +"gen_random_uuid() fresh,n from generate_series(1,:n) n").param("n",count).update();
+      var changes=new LinkedHashMap<String,String>();
+      changes.put("source","'source_id',o.source");
+      changes.put("onboarding_version","'source_id',o.source,'onboarding_version_id',o.practice");
+      changes.put("published_configuration","'source_id',o.source,'onboarding_version_id',o.practice,'publication_id',o.publication");
+      changes.put("row_mapping_bundle","'source_id',o.source,'publication_id',o.publication,'bundle_ref',o.fresh,"
+          +"'bundle_hash','sha256:'||lpad(o.n::text,64,'0')");
+      changes.put("csv_practice","'source_id',o.source,'practice_id',o.practice,'asset_id',o.fresh,'profile_id',o.fresh,'command_key',o.fresh");
+      changes.put("csv_execution","'practice_id',o.practice,'publication_id',o.publication,'challenge_id',o.fresh,'scope_hash',null,"
+          +"'renew_at',clock_timestamp()-interval '1 minute'");
+      changes.forEach((table,change)->{
+        String key=table.equals("csv_execution")?"practice_id=:p":"source_id=:s";
+        String columns=db.sql("select string_agg(quote_ident(column_name),',' order by ordinal_position) from information_schema.columns "
+            +"where table_schema='ouf_onboarding' and table_name=:t and is_generated='NEVER'").param("t",table).query(String.class).single();
+        var insert=db.sql("insert into ouf_onboarding."+table+"("+columns+") select "+columns+" from (select "
+            +"(jsonb_populate_record(t,jsonb_build_object("+change+"))).* from ouf_onboarding."+table+" t cross join others o where t."+key+") copies");
+        (table.equals("csv_execution")?insert.param("p",scope.practiceRef()):insert.param("s",id)).update();
+      });
+    });
+  }
+
+  // Behind hundreds of others the comparison would expire before its turn, every time, and the data would stay hidden.
+  @Test void aFreshComparisonIsUsedBeforeTheOthersWaiting() throws Exception {
+    var worker=visible(java.time.Instant.EPOCH);
+    othersDue(60);
+    assertThat(worker.step()).isTrue();
+    String fresh="select checked_at is not null from ouf_onboarding.csv_visibility where source_id=:s";
+    assertThat(db.sql(fresh).param("s",id).query(Boolean.class).single()).isTrue();
+    var job=renewal();
+    org.springframework.test.util.ReflectionTestUtils.setField(job,"visibility",worker);
+    job.renew();
+    assertThat(db.sql(fresh).param("s",id).query(Boolean.class).single()).isFalse();
+  }
+
   // The client already replaced is no longer able to read: its revocation closes nothing.
   @Test void revocationOfAReplacedClientKeepsThePublicationVisible() throws Exception {
     var worker=visible(java.time.Instant.EPOCH);
