@@ -188,13 +188,18 @@ class RowCsvAccessTest {
   }
 
   @Test void datesKeepReviewWithoutFalsePhoneLabels() {
-    assertThat(RowCsvAccess.warning("campo",List.of("2024-02-29","n.d.").iterator(),true)).doesNotContain("telefono");
-    assertThat(RowCsvAccess.warning("campo",List.of("2024-02-29","3331234567").iterator(),true)).contains("telefono");
+    assertThat(RowCsvAccess.warning("campo",List.of("2024-02-29","n.d.").iterator())).doesNotContain("telefono");
+    assertThat(RowCsvAccess.warning("campo",List.of("2024-02-29","3331234567").iterator())).contains("telefono");
     var dates=List.of("2024-02-29","31/12/2025","01-01-2026");
     assertThat(RowCsvAccess.warning("campo",dates.iterator())).isNotBlank().doesNotContain("telefono");
     assertThat(RowCsvAccess.warning("telefono",dates.iterator())).contains("intestazione");
-    for (String other:List.of("2025-02-29","3331234567","testo"))
+    for (String other:List.of("2025-02-29","3331234567"))
       assertThat(RowCsvAccess.warning("data_apertura",List.of("2024-02-29",other).iterator())).contains("telefono");
+    // Dates with their time, or next to a text, are not phones. They still ask for a review.
+    for (String other:List.of("testo","01/03/2026 10:15+01:00","01-03-2026 10:15:30","2026-03-12T10:15:30.123Z"))
+      assertThat(RowCsvAccess.warning("data_installazione",List.of("2024-02-29",other,"").iterator()))
+          .isEqualTo("Verifica che le date non siano dati personali.");
+    assertThat(RowCsvAccess.warning("campo",List.of("01-03-2026 10:15:30").iterator())).startsWith("Verifica che le date");
     assertThat(RowCsvAccess.warning("campo",List.of("2024-02-29","a@b.it").iterator())).contains("posta");
   }
 
@@ -203,10 +208,13 @@ class RowCsvAccessTest {
     var labels=Map.of("TAX_CODE","Possibile codice fiscale.","IBAN","Possibile IBAN.",
         "PHONE","Possibile numero di telefono.");
     var digest=java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file));
-    assertThat(HexFormat.of().formatHex(digest)).isEqualTo("f4d69ec4467b5b620dab970519357e08a9552861d077b5d7b8d744a0253e2feb");
+    assertThat(HexFormat.of().formatHex(digest)).isEqualTo("9928244bb96aaba59a48765767203da082370a304a8083e36c3bc53679e14727");
     for(String line:Files.readAllLines(file).stream().skip(1).toList()) {
       var pair=line.split("\t",2);
-      assertThat(RowCsvAccess.warning("campo",List.of(pair[1]).iterator())).isEqualTo(labels.get(pair[0]));
+      var warning=RowCsvAccess.warning("campo",List.of(pair[1]).iterator());
+      // Not a signal for UDP. Here a date still asks for a review, without calling it a phone.
+      if(pair[0].equals("NONE")) assertThat(warning).isIn(null,"Verifica che le date non siano dati personali.");
+      else assertThat(warning).as(pair[1]).isEqualTo(labels.get(pair[0]));
     }
     var values=java.util.stream.IntStream.range(0,100000)
         .mapToObj(i->i==99999?"nota: ZZZXXX00A00Z000Q":"oggetto "+i);
@@ -226,7 +234,7 @@ class RowCsvAccessTest {
     // A stronger signal is never hidden by the first name found.
     assertThat(RowCsvAccess.warning("campo",List.of("Mario Rossi","utente@example.invalid").iterator())).contains("posta");
     assertThat(RowCsvAccess.warning("campo",List.of("Mario Rossi","3331234567").iterator())).contains("telefono");
-    assertThat(RowCsvAccess.warning("campo",List.of("2024-02-29","Mario Rossi").iterator(),true)).contains("nome e cognome");
+    assertThat(RowCsvAccess.warning("campo",List.of("2024-02-29","Mario Rossi").iterator())).contains("nome e cognome");
   }
 
   // Only a closed official list can tell that a value is not a person, and only for the values it recognizes.

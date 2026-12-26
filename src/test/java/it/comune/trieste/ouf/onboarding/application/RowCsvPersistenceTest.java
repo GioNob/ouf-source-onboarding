@@ -2409,6 +2409,8 @@ class RowCsvPersistenceTest {
     second.put("id","second").putArray("key").add("titolo");
     second.putArray("when").addObject().put("field","sigla").putArray("in").add("M02");
     groups.add(second);
+    // A key is made of identities: no question is asked about a plan that could never be approved.
+    ((ObjectNode)basis.at("/plan/leaves/1/target")).put("role","IDENTITY");
     db.sql("update ouf_onboarding.csv_row_refusal set basis=:b where practice_id=:p")
         .param("b",canonical(basis)).param("p",practice).update();
     var a=csv.rowSheet(human,null,practice,null);
@@ -5000,7 +5002,7 @@ class RowCsvPersistenceTest {
     // A colleague who may close the columns cannot withdraw.
     assertThat(pageOf.page(colleague,practice).has("withdrawal")).isFalse();
     assertThatThrownBy(()->retire(colleague,retirement(card,"motivo"))).isInstanceOf(SecurityException.class);
-    for(String wrong:List.of(""," \n","x".repeat(501),"a\u0000b"))
+    for(String wrong:List.of(""," \n","x".repeat(501),"\u0000\u0002"))
       refusedRetirement(user,retirement(card,wrong),400,"VISIBILITY_INVALID");
     refusedRetirement(user,retirement(card,"motivo").put("extra",true),400,"VISIBILITY_INVALID");
     refusedRetirement(user,(ObjectNode)retirement(card,"motivo").without("reason"),400,"VISIBILITY_INVALID");
@@ -5012,7 +5014,8 @@ class RowCsvPersistenceTest {
     var fresh=pageOf.page(user,practice).required("withdrawal");
     assertThat(fresh.at("/open/columns")).hasSize(1);
     // Two windows, then the same command again as after a lost answer.
-    var one=retirement(fresh,"Il significato era sbagliato");
+    // The first one was pasted from a document: the control characters go away, the withdrawal does not.
+    var one=retirement(fresh,"Il\u0002significato\u0000era\fsbagliato");
     var two=retirement(fresh,"Il significato era sbagliato");
     var barrier=new CyclicBarrier(4);
     try(var pool=Executors.newFixedThreadPool(4)) {
@@ -7122,6 +7125,8 @@ class RowCsvPersistenceTest {
     assertThat(lotWaiting).containsEntry("state","AUTHORIZED");
     assertThat((String)lotWaiting.get("message")).contains("permesso","In attesa dal 01/01 alle 01:00","01/01 alle 01:15");
     assertThat(RowSchema.next((Map<?,?>)lotWaiting.get("next")).get("userMessage")).isEqualTo(lotWaiting.get("message"));
+    owner.notice(decision,digest,"{\"nextAttemptAt\":\"2030-01-01T00:15:00Z\",\"reason\":\"CSV_APPROVAL_MISMATCH\",\"since\":\"2026-01-01T00:00:00Z\",\"state\":\"WAITING\"}");
+    assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("Il collegamento tra i servizi è in verifica.","01/01 alle 01:15");
     owner.notice(decision,digest,"{\"state\":\"CLOSED\",\"reason\":\"INVALID\",\"since\":\"2026-01-01T00:00:00Z\"}");
     assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("si è fermato");
     phase("EXECUTING"); // Only told: nothing is closed or authorized by it.
@@ -7725,8 +7730,8 @@ class RowCsvPersistenceTest {
       var challenge=(UUID)csv.prepare(user,prepare,hash(JSON.valueToTree(prepare))).get("challengeId");
       var card=csv.card(user,challenge,scope.practiceRef());
       var proofs=(JsonNode)card.get("readerProofs");
-      assertThat(proofs.at("/partialRule/minReadablePerMille").asInt()).isEqualTo(second?0:990);
-      assertThat(proofs.at("/partialRule/minValues").asInt()).isEqualTo(second?0:100);
+      assertThat(proofs.at("/partialRule/minReadablePerMille").asInt()).isEqualTo(second?0:950);
+      assertThat(proofs.at("/partialRule/minValues").asInt()).isEqualTo(second?0:20);
       assertThat(csv.decide(user,challenge,scope.practiceRef(),"confirm",
           new Decision((String)card.get("configuration_hash"),4,null),"test")).containsEntry("state","APPROVED");
       var evidenceOf=RowModel.index(compiled().at("/evidence/model/evidence"),"id");
@@ -7734,8 +7739,8 @@ class RowCsvPersistenceTest {
       assertThat(evidenceOf.get("csv-typed-v1").get("detail")).isEqualTo(pin.at("/typedColumns/proofHash"));
     } finally {
       org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",false);
-      org.springframework.test.util.ReflectionTestUtils.setField(csv,"partialPerMille",990);
-      org.springframework.test.util.ReflectionTestUtils.setField(csv,"partialValues",100);
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"partialPerMille",950);
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"partialValues",20);
     }
   }
 
@@ -7751,7 +7756,7 @@ class RowCsvPersistenceTest {
       });
     } finally {
       org.springframework.test.util.ReflectionTestUtils.setField(csv,"readerProofs",false);
-      org.springframework.test.util.ReflectionTestUtils.setField(csv,"partialPerMille",990);
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"partialPerMille",950);
     }
   }
 

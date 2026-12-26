@@ -1296,6 +1296,13 @@ test('a column that is almost all numbers shows its counts, a code does not',asy
   const total=v.transportColumn.nonNullCount, counts={validCount:total-5,invalidCount:5}, told=(total-5)+' valori su '+total+' sono numeri interi, 5 no. ';
   assert.equal(await shown(counts),told+'Per leggere la colonna come numero intero, i valori devono essere numeri interi: tutti, oppure almeno il 99% quando sono almeno '+
     v.partialRule.minValues+'.');
+  // The numbers come from the practice, never from the page.
+  const lower=structuredClone(v);
+  Object.assign(lower.partialRule,{minReadablePerMille:950,minValues:20});
+  lower.reader=null;
+  const ui=await page(()=>response(200,choiceOf(lower,{...v.transportColumn,partial:false,
+    INTEGER_V1:{...v.transportColumn.INTEGER_V1,leadingZeroCount:0,overLimitCount:0,...counts}})));
+  assert.ok(ui.nodes.some(n=>n.textContent?.endsWith('tutti, oppure almeno il 95% quando sono almeno 20.')));
   assert.equal(await shown(counts,1000),told+'Per leggere la colonna come numero intero, ogni valore deve essere un numero intero.');
   for (const other of [{leadingZeroCount:1},{overLimitCount:1},{validCount:total/2,invalidCount:total/2},{validCount:total,invalidCount:0}])
     assert.equal(await shown({...counts,...other}),undefined);

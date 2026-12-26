@@ -61,8 +61,8 @@ ouf:
       csv-reading-max-bytes: ${OUF_ONB_ROW_MODEL_CSV_READING_MAX_BYTES:268435456}
       csv-reading-idle: ${OUF_ONB_ROW_MODEL_CSV_READING_IDLE:PT5M}
       csv-reading-max-age: ${OUF_ONB_ROW_MODEL_CSV_READING_MAX_AGE:PT30M}
-      csv-partial-min-readable-per-mille: ${OUF_ONB_ROW_MODEL_CSV_PARTIAL_MIN_READABLE_PER_MILLE:990}
-      csv-partial-min-values: ${OUF_ONB_ROW_MODEL_CSV_PARTIAL_MIN_VALUES:100}
+      csv-partial-min-readable-per-mille: ${OUF_ONB_ROW_MODEL_CSV_PARTIAL_MIN_READABLE_PER_MILLE:950}
+      csv-partial-min-values: ${OUF_ONB_ROW_MODEL_CSV_PARTIAL_MIN_VALUES:20}
       csv-staging-cleanup-enabled: ${OUF_ONB_ROW_MODEL_CSV_STAGING_CLEANUP_ENABLED:false}
       csv-staging-cleanup-after: ${OUF_ONB_ROW_MODEL_CSV_STAGING_CLEANUP_AFTER:PT24H}
       csv-schema-version: ${OUF_ONB_ROW_MODEL_CSV_SCHEMA_VERSION:}

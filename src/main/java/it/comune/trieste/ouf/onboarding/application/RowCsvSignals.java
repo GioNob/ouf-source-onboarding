@@ -29,6 +29,32 @@ final class RowCsvSignals {
     return false;
   }
 
+  // Only a whole date can override the phone profile. Keep impossible dates visible.
+  static boolean isPhone(String s){
+    class CalendarText {
+      static final Pattern DATE=Pattern.compile(
+          "(\\d{4}-\\d{2}-\\d{2}|\\d{2}([./-])\\d{2}\\2\\d{4})"
+          +"(?:[T ](\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?) ?(Z|[+-]\\d{2}:?\\d{2})?)?");
+    }
+    if(s.length()>=10 && s.length()<=36 && Character.isDigit(s.charAt(0))){
+      var date=CalendarText.DATE.matcher(s);
+      if(date.matches()){
+        try{
+          boolean iso=s.charAt(4)=='-';
+          int year=Integer.parseInt(s,iso?0:6,iso?4:10,10);
+          int month=Integer.parseInt(s,iso?5:3,iso?7:5,10);
+          int day=Integer.parseInt(s,iso?8:0,iso?10:2,10);
+          if(year==0)return true;
+          java.time.LocalDate.of(year,month,day);
+          if(date.group(3)!=null)java.time.LocalTime.parse(date.group(3));
+          if(date.group(4)!=null)java.time.ZoneOffset.of(date.group(4));
+          return false;
+        }catch(java.time.DateTimeException invalid){return true;}
+      }
+    }
+    return PHONE.matcher(s).find();
+  }
+
   private static boolean validTax(String text){
     String code=text.replace(" ","").toUpperCase(Locale.ROOT);
     if(code.length()!=16)return false;

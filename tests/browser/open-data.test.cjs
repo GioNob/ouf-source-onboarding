@@ -212,8 +212,8 @@ test('byte delle risorse della pagina di base (con il ritiro) nel checkout LF o 
   const same=(bytes,lf,crlf)=>assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'),windows?crlf:lf);
   same(asset('published-data.html'),'1b1ff0b7dab905c78aa409e1f43ac413ee7c9495257bc40205de2479c046b55a',
     '3cca16d8f86513907bbfd4cef1e095fc3cfa63984b9a2ee78f8b0aeacc96450e');
-  same(asset('published-data.js'),'545cf5d94f8ffbb8bba106221fd6f5786c62252769ce0b86a6ec467f8e32d12a',
-    '24faf6d92cca1af5c83e7a13747cc4f58a194b436aaa21357d7e017811991380');
+  same(asset('published-data.js'),'99536277f6b62f5a78235acf2f7ab74f383d4ee0f78f0e1e2f8288003c6c06e0',
+    '9cbd6cb20b5071f05fa9fa7048e8ba904e3c14ce4c8d76817a6a0041f495a28d');
   same(asset('published-data.css'),'759cd6fb0d3d659ae33caaaa4028d020c67f782d74e3de7239ad31f9b8db6dab',
     '266bb64f8d7bc1bc6f215507100587a9d2069a18c0f14783f4eebead7d2962f9');
   same(require('node:fs').readFileSync(require.resolve('../../catalogue/row-model-v2-capabilities.json')),

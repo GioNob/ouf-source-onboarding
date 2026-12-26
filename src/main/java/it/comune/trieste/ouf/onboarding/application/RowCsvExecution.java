@@ -212,7 +212,7 @@ final class RowCsvExecution {
       case "TOKEN","ACCESS" -> "ACCESS";
       case "DATABASE" -> "DATABASE";
       case "PENDING" -> "PENDING";
-      case "CONFIGURATION","TLS" -> "CONFIGURATION";
+      case "CONFIGURATION","TLS","CSV_APPROVAL_MISMATCH" -> "CONFIGURATION";
       default -> "SERVICE";
     },instant(notice,"since"),instant(notice,"nextAttemptAt"));
   }

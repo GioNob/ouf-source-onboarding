@@ -276,11 +276,11 @@ public final class RowVisibility {
         }
         case "withdraw" -> {
           uuid(body.path("cardId"));
-          String reason=body.path("reason").asText("");
+          // Text pasted from a document can carry control characters, or half of a pair cut at the limit.
+          String reason=body.path("reason").asText("").replaceAll("(?![\\t\\n\\r])[\\p{Cc}\\p{Cs}]"," ");
           require(body.size()==7 && body.path("cardHash").asText("").matches("sha256:[0-9a-f]{64}")
-              && body.path("reason").isTextual() && !reason.isBlank() && reason.length()<=500
-              && !java.util.regex.Pattern.compile("[\\p{Cntrl}&&[^\r\n\t]]").matcher(reason).find()
-              && java.nio.charset.StandardCharsets.UTF_8.newEncoder().canEncode(reason),INVALID);
+              && body.path("reason").isTextual() && !reason.isBlank() && reason.length()<=500,INVALID);
+          body.put("reason",reason);
         }
         default -> throw new IllegalArgumentException();
       }

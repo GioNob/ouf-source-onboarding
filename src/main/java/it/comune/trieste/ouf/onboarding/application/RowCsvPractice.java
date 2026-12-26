@@ -55,8 +55,8 @@ public class RowCsvPractice {
   @Value("${ouf.onboarding.row-model.csv-local-key-enabled:false}") private boolean localKey;
   @Value("${ouf.onboarding.row-model.csv-reader-proofs-v1:false}") private boolean readerProofs;
 
-  @Value("${ouf.onboarding.row-model.csv-partial-min-readable-per-mille:990}") private int partialPerMille;
-  @Value("${ouf.onboarding.row-model.csv-partial-min-values:100}") private int partialValues;
+  @Value("${ouf.onboarding.row-model.csv-partial-min-readable-per-mille:950}") private int partialPerMille;
+  @Value("${ouf.onboarding.row-model.csv-partial-min-values:20}") private int partialValues;
 
   boolean typedEnabled() { return readerProofs; }
 
