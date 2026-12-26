@@ -47,6 +47,12 @@ class CodelistMixedTest {
 
     when(db.sql(anyString())).thenReturn(sql);
     when(sql.update()).thenReturn(1);
+    // The practice was never refused for its rows.
+    var never=mock(JdbcClient.StatementSpec.class,RETURNS_SELF);
+    var nothing=mock(JdbcClient.MappedQuerySpec.class);
+    when(nothing.optional()).thenReturn(Optional.empty());
+    doReturn(nothing).when(never).query(org.mockito.ArgumentMatchers.<RowMapper<Object>>any());
+    when(db.sql(contains("csv_row_refusal"))).thenReturn(never);
     var strings=mock(JdbcClient.MappedQuerySpec.class);
     when(sql.query(String.class)).thenReturn(strings);
     when(strings.list()).thenReturn(List.of(pin.at("/evidenceHashes/0").asText()));

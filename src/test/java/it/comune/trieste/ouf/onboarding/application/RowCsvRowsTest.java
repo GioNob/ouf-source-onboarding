@@ -264,6 +264,95 @@ class RowCsvRowsTest {
     assertThat(RowCsvFiles.freeze(basis,bytes(links)).rows().better()).isEmpty();
   }
 
+  private static JsonNode told(JsonNode basis,String csv,RowCsvChoices choices) {
+    var rows=RowCsv.freeze(basis,bytes(csv),choices).rows();
+    return RowCsvRowOutcome.of(basis.get("plan"),rows);
+  }
+
+  private static JsonNode refused(JsonNode basis,String csv) {
+    var rows=RowCsv.freeze(basis,bytes(csv),RowCsvChoices.NONE).rows();
+    var better=rows.better().stream().map(RowCsvRows.Better::question).toList();
+    return RowCsvRowOutcome.of(RowCsvRows.counts(basis.get("plan"),rows.outcome()),better,better.size());
+  }
+
+  /** The examples are what this code answers: MCP copies them in its own tests. */
+  @Test void theExamplesOfTheContractAreTheAnswersOfThisCode() throws Exception {
+    var out=JSON.createObjectNode();
+    String districts="codice;nome;quartiere\nF1;Fontana;Centro\nF2;Fontana;Centro\nF3;Fontana;Porto\nF4;Fontana;Porto\nF5;Pozzo;Colle\n";
+    out.set("otherKey",refused(basis(districts,";","quartiere"),districts));
+    String links="codice;via\nF1;a\nF2;\nF3;\nF4;b\n";
+    var linked=basis(links,";","codice");
+    var step=step(linked,"via");
+    out.set("optionalLink",refused(linked,links));
+    String twins="codice;nome\nF1;Fontana\nF1;Fontana\nF2;Pozzo\nF2;Pozzo\n";
+    var copies=basis(twins,";","codice");
+    out.set("allIdentical",told(copies,twins,RowCsvChoices.NONE));
+    out.set("allIdenticalAnswered",told(copies,twins,guaranteed("codice")));
+    String mixed="codice;nome;quartiere\nF1;Grande;Centro\nF2;Piccola;Centro\nF3;Nuova;Porto\nF3;Nuova;Porto\nF4;Vecchia;Porto\n"
+        +"F4;Antica;Porto\nF5\n;Senza codice;Porto\nTOTALE;5;\n";
+    var basis=basis(mixed,";","codice");
+    out.set("inReview",told(basis,mixed,RowCsvChoices.NONE));
+    out.set("inReviewAnswered",told(basis,mixed,new RowCsvChoices(new TreeSet<>(List.of(8)),Set.of(List.of("codice")))));
+    out.set("approved",RowCsvRowOutcome.of(RowCsvRows.counts(basis.get("plan"),RowCsv.freeze(basis,bytes(mixed),RowCsvChoices.NONE).rows().outcome()),List.of(),0));
+    assertThat(out.toPrettyString()).isEqualTo(JSON.readTree(Files.readAllBytes(Path.of("contracts/ouf.csv-row-outcome.v1/examples.json"))).toPrettyString());
+
+    // Nothing of the file but the names of the columns, and each sum closes.
+    for (var one:out) {
+      assertThat(one.toString()).doesNotContain("F1","F3","F5","Fontana","Nuova","TOTALE");
+      int sum=0;
+      for (var part:List.of("entered","held","identicalCopies","notRecords","excluded")) sum+=one.get(part).asInt();
+      assertThat(sum).isEqualTo(one.get("rows").asInt());
+      int held=0;
+      for (var reason:one.get("reasons")) held+=reason.get("count").asInt();
+      assertThat(held).isEqualTo(one.get("held").asInt());
+    }
+    // What a question promises is what happens after the answer.
+    assertThat(out.at("/otherKey/questions/0/no/entered").asInt()).isEqualTo(told(basis(districts,";","codice"),districts,RowCsvChoices.NONE).get("entered").asInt());
+    step.put("optionalKey",true);
+    assertThat(out.at("/optionalLink/questions/0/yes/entered").asInt()).isEqualTo(told(linked,links,RowCsvChoices.NONE).get("entered").asInt());
+    assertThat(out.at("/allIdentical/questions/0/yes/entered")).isEqualTo(out.at("/allIdenticalAnswered/entered"));
+    assertThat(out.at("/inReview/questions/0/no/entered")).isEqualTo(out.at("/inReview/entered"));
+  }
+
+  @Test void theContractIsClosedAndSaysTheSameCodes() throws Exception {
+    var schema=JSON.readTree(Files.readAllBytes(Path.of("contracts/ouf.csv-row-outcome.v1/ouf.csv-row-outcome.v1.schema.json")));
+    var one=JSON.readTree(Files.readAllBytes(Path.of("contracts/ouf.csv-row-outcome.v1/examples.json"))).get("inReview");
+    for (var pair:List.of(List.of(schema,one),List.of(schema.at("/$defs/question"),one.at("/questions/0")),
+        List.of(schema.at("/$defs/question/properties/yes"),one.at("/questions/0/yes")),
+        List.of(schema.at("/properties/reasons/items"),one.at("/reasons/0")))) {
+      assertThat(pair.getFirst().get("additionalProperties").asBoolean(true)).isFalse();
+      assertThat(RowModel.strings(pair.getFirst().get("required"))).containsExactlyInAnyOrderElementsOf(
+          pair.getLast().properties().stream().map(Map.Entry::getKey).toList());
+      assertThat(pair.getFirst().get("properties").size()).isEqualTo(pair.getLast().size());
+    }
+    assertThat(schema.at("/properties/reasons/items/properties/code/enum")).isEqualTo(JSON.valueToTree(
+        Arrays.stream(RowCsvRows.Code.values()).filter(code->code.held).map(Enum::name).toList()));
+    assertThat(schema.at("/properties/questions/maxItems").asInt()).isEqualTo(RowCsvRowOutcome.QUESTIONS);
+  }
+
+  @Test void thePageAndTheContractCountAndAskTheSame() {
+    String csv=THREE+"3;c;x\n3;c;y\n4\n;d;x\n";
+    var basis=basis(csv,";","codice");
+    for (var choices:List.of(RowCsvChoices.NONE,guaranteed("codice"),new RowCsvChoices(new TreeSet<>(List.of(1)),Set.of(List.of("codice"))))) {
+      var page=new RowCsvSheet(basis,bytes(csv),choices).view();
+      var told=told(basis,csv,choices);
+      for (var part:List.of("rows","entered","held","excluded")) assertThat(told.get(part)).as(part).isEqualTo(page.get(part));
+      for (var reason:told.get("reasons")) assertThat(page.at("/codes/!"+reason.get("code").asText())).isEqualTo(reason.get("count"));
+      assertThat(told.get("questionCount").asInt()).isEqualTo(page.get("questions").size()).isOne();
+      assertThat(told.at("/questions/0/rows")).isEqualTo(page.at("/questions/0/rows"));
+      assertThat(told.at("/questions/0/groups")).isEqualTo(page.at("/questions/0/sets"));
+      assertThat(told.at("/questions/0/confirmed")).isEqualTo(page.at("/questions/0/guaranteed"));
+    }
+  }
+
+  @Test void theQuestionsAreLimitedAndTheirNumberIsNot() {
+    var one=new RowCsvRows.Question("IDENTICAL_ROWS",List.of("codice"),null,2,1,false,true,new RowCsvRows.Answer("ONE_ROW_PER_GROUP",2),new RowCsvRows.Answer("ALL_HELD",1));
+    var told=RowCsvRowOutcome.of(new RowCsvRows.Counts(1,1,0,Map.of()),Collections.nCopies(11,one),11);
+    assertThat(told.get("questions")).hasSize(8);
+    assertThat(told.get("questionCount").asInt()).isEqualTo(11);
+    assertThat(told.get("reasons")).isEmpty();
+  }
+
   @Test void onlyAQuoteOutOfPlaceRefusesTheFile() {
     for (var broken:Map.of("a;b\n1;x\n2;\"y\n3;z\n",3,"a;b\r\n1;\"x\r\ny\"\r\n2;\"y\"z\r\n",4).entrySet()) {
       var failure=catchThrowableOfType(IllegalArgumentException.class,()->new ManagedFileProfiler().csvV2(bytes(broken.getKey())));

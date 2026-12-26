@@ -40,7 +40,12 @@ public class RowCsvRowsThsApi {
 
   /** The practice whose file has no row that can enter. It has no card: the refusal in the chat gives this address. */
   @GetMapping("/practices/{id}/rows") ResponseEntity<?> refused(@PathVariable String id,HttpServletRequest request) {
-    return read(id,request,(actor,practice,line)->reviews.humanRefusedRows(actor,practice,line));
+    return read(id,request,(actor,practice,line)->{
+      var rows=reviews.humanRefusedRows(actor,practice,line);
+      if (!rows.path("answerable").asBoolean()) return rows;
+      var csrf=SourceApiThs.csrf(request); // There is no card to bring it.
+      return rows.put("csrfHeader",csrf.getHeaderName()).put("csrfToken",csrf.getToken());
+    });
   }
 
   @GetMapping("/{id}/rows/list") ResponseEntity<?> list(@PathVariable String id,HttpServletRequest request) {
@@ -54,10 +59,22 @@ public class RowCsvRowsThsApi {
   /** The complete choices of the person: the rows that are not data and the keys that the source guarantees. */
   @PostMapping(value="/{id}/rows",consumes=MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<?> choose(@PathVariable String id,@RequestBody byte[] body,HttpServletRequest request) {
+    return choose(id,body,request,reviews::humanRowChoice);
+  }
+
+  /** What the person says about the keys when there is no card. Nothing starts: the agent presents the proposal again. */
+  @PostMapping(value="/practices/{id}/rows",consumes=MediaType.APPLICATION_JSON_VALUE)
+  ResponseEntity<?> answer(@PathVariable String id,@RequestBody byte[] body,HttpServletRequest request) {
+    return choose(id,body,request,reviews::humanRefusedRowAnswer);
+  }
+
+  private interface Choosing { Map<String,Object> of(PrincipalContext actor,UUID id,RowCsvChoices.Command command); }
+
+  private ResponseEntity<?> choose(String id,byte[] body,HttpServletRequest request,Choosing choosing) {
     try {
       var actor=SourceApiThs.principal(request);
       if (!uuid(id)) return error(400,"THS_REVIEW_INVALID");
-      var result=reviews.humanRowChoice(actor,UUID.fromString(id),RowCsvChoices.parseCommand(body,limits));
+      var result=choosing.of(actor,UUID.fromString(id),RowCsvChoices.parseCommand(body,limits));
       return ResponseEntity.status("VERIFYING".equals(result.get("state"))?202:200).cacheControl(CacheControl.noStore()).body(result);
     } catch (RuntimeException failure) {
       // The page stops at a refusal, and does not take it for an answer still to come.

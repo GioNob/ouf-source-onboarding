@@ -444,6 +444,26 @@ class RowCsvBoundaryTest {
     }
   }
 
+  @Test void theCountsOfTheRowsTravelNextToTheSentence() {
+    var rows=json.createObjectNode().put("rows",4);
+    rows.putArray("questions");
+    var plan=new RowCsvPractice.InvalidPlan("KEY_INCOMPLETE","Rispondi.",rows);
+    assertThat(plan.instruction()).contains("Rispondi.");
+    var body=(java.util.Map<?,?>)api.invalid(plan).getBody();
+    assertThat(body.get("rowOutcome")).isEqualTo(rows);
+    assertThat(body.keySet()).hasSize(3);
+    assertThat(String.valueOf(body.get("next"))).contains("Rispondi.");
+    assertThat(((java.util.Map<?,?>)api.invalid(new RowCsvPractice.InvalidPlan("KEY_INCOMPLETE")).getBody()).get("rowOutcome")).isNull();
+    for (boolean question:new boolean[]{false,true}) {
+      if (question) rows.withArray("questions").addObject();
+      body=(java.util.Map<?,?>)api.failure(new it.comune.trieste.ouf.onboarding.domain.DomainFailure(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+          "CSV_ALL_ROWS_QUARANTINED","x",java.util.Map.of("reviewUrl","https://example.invalid/","rowOutcome",rows))).getBody();
+      assertThat(body.get("rowOutcome")).isEqualTo(rows);
+      assertThat(body.get("reviewUrl")).isEqualTo("https://example.invalid/");
+      assertThat(String.valueOf(body.get("next")).contains("una domanda")).isEqualTo(question);
+    }
+  }
+
   @Test void rejectedVocabularyIsExplainedToTheHuman() {
     var body=api.invalid(new IllegalArgumentException("Il vocabolario non è ancora verificato. Mantieni il valore originale della colonna.")).getBody();
     org.assertj.core.api.Assertions.assertThat(String.valueOf(body)).contains("vocabolario");

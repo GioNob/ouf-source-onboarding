@@ -77,7 +77,7 @@ final class RowCsvSheet implements RowCsvReadings.Held {
       if (places.containsKey(i)) items.put(i,cells(row));
     });
     places.forEach((i,place)->place.add(item(i,items.get(i))));
-    questions(frozen.rows().twins(),choices);
+    questions(frozen.rows().identical());
     spread(basis,frozen.columns(),outcome);
     var chosen=view.putObject("choices");
     chosen.set("notRecords",ranges(choices.notRecords()));
@@ -188,24 +188,17 @@ final class RowCsvSheet implements RowCsvReadings.Held {
   }
 
   /** One question for each key, and only if rows that differ in nothing are waiting for it or have followed its answer. */
-  private void questions(List<RowCsvRows.Twins> twins,RowCsvChoices choices) {
-    var byKey=new LinkedHashMap<List<String>,List<List<Integer>>>();
-    for (var same:twins) {
-      int why=reason[same.rows().getFirst()];
-      if (why<0 || reasons.get(why).code()==Code.KEY_REPEATED)
-        byKey.computeIfAbsent(same.key(),x->new ArrayList<>()).add(same.rows());
-    }
+  private void questions(List<RowCsvRows.Identical> identical) {
     var out=view.putArray("questions");
-    byKey.forEach((key,sets)->{
-      var question=out.addObject().put("sets",sets.size()).put("rows",sets.stream().mapToInt(List::size).sum())
-          .put("guaranteed",choices.guaranteed().contains(key));
-      question.set("key",JSON.valueToTree(key));
+    for (var one:identical) {
+      var question=out.addObject().put("sets",one.sets().size()).put("rows",one.rows()).put("guaranteed",one.confirmed());
+      question.set("key",JSON.valueToTree(one.key()));
       var examples=question.putArray("examples");
-      sets.stream().limit(3).forEach(set->{
+      one.sets().stream().limit(3).forEach(set->{
         var example=examples.addArray();
         set.stream().limit(RELATED).forEach(i->example.add(lines[i]));
       });
-    });
+    }
   }
 
   /** What a key of more columns avoids: the rows that its most distinct column alone would not tell apart. */

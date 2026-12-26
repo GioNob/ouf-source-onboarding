@@ -402,7 +402,9 @@ public class RowModelApi {
     body.put("next",switch (e.code()) {
       case "CSV_SERVICE_WAIT" -> SourceApiNext.step("POLL",e.code(),"In attesa di un servizio. La proposta è conservata e riprende da sola.");
       case "CSV_ALL_ROWS_QUARANTINED" -> SourceApiNext.blocked(e.code(),"HUMAN",List.of(),
-          "Nessuna riga di questo file può entrare così com'è. La pagina mostra le righe e il motivo di ciascuna.");
+          "Nessuna riga di questo file può entrare così com'è. La pagina mostra le righe e il motivo di ciascuna."
+              +(body.get("rowOutcome") instanceof com.fasterxml.jackson.databind.JsonNode rows && !rows.path("questions").isEmpty()
+                  ?" C'è anche una domanda: con la risposta una parte può entrare.":""));
       default -> SourceApiNext.blocked(e.code(),"OPERATOR",List.of(),"Controlla lo stato prima di proseguire.");
     });
     var response = ResponseEntity.status(e.status()).cacheControl(CacheControl.noStore());
@@ -430,8 +432,9 @@ public class RowModelApi {
         case "CSV_LOCAL_KEY_INVALID" -> "Correggi la chiave locale e mantienila riservata, senza assegnarle una proprietà.";
         default -> RowCsvPractice.refused(code);
       });
-      return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())
-          .body(Map.of("code",code,"next",SourceApiNext.blocked(code,"AGENT",List.of(),message)));
+      var body=new LinkedHashMap<String,Object>(Map.of("code",code,"next",SourceApiNext.blocked(code,"AGENT",List.of(),message)));
+      plan.rowOutcome().ifPresent(rows->body.put("rowOutcome",rows));
+      return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore()).body(body);
     }
     var abstention=RowModelService.abstention(e);
     if (abstention.isPresent())

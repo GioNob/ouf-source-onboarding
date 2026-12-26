@@ -11,7 +11,8 @@ import org.apache.commons.csv.CSVRecord;
  * and the others go on. Only this class decides. The other modules read the outcome in the rowGroups of the asset.
  */
 final class RowCsvRows {
-  static final String ALL="CSV_ALL_ROWS_QUARANTINED", REDUNDANT="KEY_UNIQUENESS_OR_MINIMALITY";
+  static final String ALL="CSV_ALL_ROWS_QUARANTINED", REDUNDANT="KEY_UNIQUENESS_OR_MINIMALITY",
+      INCOMPLETE="KEY_INCOMPLETE";
 
   private final Reading reading;
   private final ArrayNode outcome;
@@ -29,6 +30,19 @@ final class RowCsvRows {
   List<Twins> twins() { return List.copyOf(reading.twins); }
   /** False when the file, with no row waiting, does not need every column of a key. */
   boolean minimal() { return reading.minimal; }
+  /** The same rows in one entry for each key that the person may confirm. The page and the agent ask the same. */
+  List<Identical> identical() {
+    var byKey=new LinkedHashMap<List<String>,List<List<Integer>>>();
+    for (var same:reading.twins) {
+      var code=Code.of(outcome.get(same.rows().getFirst()).textValue());
+      if (code==null || code==Code.KEY_REPEATED) byKey.computeIfAbsent(same.key(),x->new ArrayList<>()).add(same.rows());
+    }
+    var out=new ArrayList<Identical>();
+    byKey.forEach((key,sets)->out.add(new Identical(key,sets,reading.choices.guaranteed().contains(key))));
+    return out;
+  }
+  /** What changes with each answer, judging the same rows again with the other one. */
+  List<Question> questions(int limit) { return identical().stream().limit(limit).map(reading::question).toList(); }
   /** What the agent should read once, because another choice would let more rows in. Counted on the whole file. */
   List<Better> better() { return reading.better(); }
 
@@ -57,6 +71,26 @@ final class RowCsvRows {
 
   /** Rows with the same key and the same spelling in every column of the file, published or not. */
   record Twins(List<String> key,List<Integer> rows) {}
+
+  /** @param confirmed whether the person has said that the source assigns this key */
+  record Identical(List<String> key,List<List<Integer>> sets,boolean confirmed) {
+    int rows() { return sets.stream().mapToInt(List::size).sum(); }
+  }
+
+  /** @param entered the rows of the whole file that enter with this answer */
+  record Answer(String effect,int entered) {}
+
+  /**
+   * One question about a key, without the sentence that asks it.
+   *
+   * @param alternative the column that would let more rows in, or null
+   * @param rows the rows it is about
+   * @param groups the groups of rows with the same key among them
+   * @param confirmed what the person has already answered, or null if nothing is kept
+   * @param page whether only the person can answer, on the trusted page
+   */
+  record Question(String code,List<String> key,String alternative,int rows,int groups,Boolean confirmed,boolean page,
+                  Answer yes,Answer no) {}
 
   /** Why the text of a row does not fit the table, or null. No cell of such a row is used: its columns are unknown. */
   static Code unreadable(CSVRecord row,List<String> header) {
@@ -95,6 +129,12 @@ final class RowCsvRows {
       else excluded++;
     }
     return new Counts(outcome.size(),entered,excluded,codes);
+  }
+
+  /** Whether there may be a question about identical rows. */
+  static boolean repeated(JsonNode outcome) {
+    for (var id:outcome) if (Code.KEY_REPEATED.id.equals(id.textValue()) || Code.IDENTICAL_COPY.id.equals(id.textValue())) return true;
+    return false;
   }
 
   static Set<String> included(JsonNode plan) {
@@ -143,7 +183,8 @@ final class RowCsvRows {
   }
 
   private static final class Reading {
-    private final JsonNode plan;
+    private final JsonNode basis,plan;
+    private final List<Code> unreadable;
     private final Map<String,JsonNode> leaves,groups;
     private final Map<String,ArrayNode> cells;
     private final RowCsvChoices choices;
@@ -157,6 +198,8 @@ final class RowCsvRows {
     private boolean minimal=true;
 
     Reading(JsonNode basis,Map<String,ArrayNode> cells,List<Code> unreadable,RowCsvChoices choices) {
+      this.basis=basis;
+      this.unreadable=unreadable;
       plan=basis.path("plan");
       leaves=RowModel.index(plan.path("leaves"),"field");
       groups=RowModel.index(plan.path("groups"),"id");
@@ -250,16 +293,34 @@ final class RowCsvRows {
         if (unlinked(i)) codes[i]=Code.NODE_KEY_MISSING;
       }
       for (var same:repeated.values()) {
-        if (identical(same)) twins.add(new Twins(List.copyOf(key),List.copyOf(same)));
-        if (oneEnters(key,same)) copies.add(same);
+        boolean one=oneEnters(same);
+        if (one) twins.add(new Twins(List.copyOf(key),List.copyOf(same)));
+        if (one && choices.guaranteed().contains(key)) copies.add(same);
         else hold(same);
       }
       if (key.size()>1) needed.add(new Needed(key.size(),first.keySet()));
     }
 
-    /** The only rule about rows with the same key. If it never applies, all of them wait. */
-    private boolean oneEnters(List<String> key,List<Integer> same) {
-      return choices.guaranteed().contains(key) && identical(same);
+    /**
+     * The only rule about rows with the same key: one of them enters, once the person says that the source assigns it.
+     * If it never applies, all of them wait and nobody is asked, neither on the page nor in the chat.
+     */
+    private boolean oneEnters(List<Integer> same) { return identical(same); }
+
+    private Question question(Identical one) {
+      var other=new HashSet<>(choices.guaranteed());
+      if (one.confirmed()) other.remove(one.key());
+      else other.add(one.key());
+      int now=entered(codes,member);
+      int then=counts(plan,classify(basis,cells,unreadable,new RowCsvChoices(choices.notRecords(),other)).outcome()).entered();
+      return new Question("IDENTICAL_ROWS",one.key(),null,one.rows(),one.sets().size(),one.confirmed(),true,
+          new Answer("ONE_ROW_PER_GROUP",one.confirmed()?now:then),new Answer("ALL_HELD",one.confirmed()?then:now));
+    }
+
+    private static int entered(Code[] codes,JsonNode[] member) {
+      int n=0;
+      for (int i=0;i<codes.length;i++) if (codes[i]==null && "INCLUDE".equals(member[i].path("action").asText())) n++;
+      return n;
     }
 
     private boolean identical(List<Integer> same) {
@@ -345,6 +406,7 @@ final class RowCsvRows {
 
     List<Better> better() {
       var out=new ArrayList<Better>();
+      int inside=entered(codes,member);
       for (var group:groups.values()) if ("INCLUDE".equals(group.path("action").asText()) && !group.path("key").isEmpty()) {
         var rows=new ArrayList<Integer>();
         int entered=0,waiting=0;
@@ -366,16 +428,32 @@ final class RowCsvRows {
             most=n;
           }
         }
-        if (best!=null) out.add(new Better(REDUNDANT,"Con la chiave «"+String.join("» e «",key)+"» entrano "+entered+" righe su "
+        if (best!=null) out.add(new Better(new Question(REDUNDANT,List.copyOf(key),best,waiting,repeated(group,key),null,false,
+            new Answer("SAME_PROPOSAL",inside),new Answer("ALTERNATIVE_KEY",inside-entered+most)),"Con la chiave «"+String.join("» e «",key)+"» entrano "+entered+" righe su "
             +codes.length+". Con «"+best+"» ne entrerebbero "+most+". Chiedi alla persona quale delle due è assegnata a ogni riga "
             +"dalla fonte. Se la chiave è giusta, presenta di nuovo la stessa proposta: le altre righe restano in quarantena."));
       }
-      int absent=0;
-      for (int i=0;i<codes.length;i++) if (codes[i]==Code.NODE_KEY_MISSING && absent(i)) absent++;
-      if (absent>0) out.add(new Better("KEY_INCOMPLETE",(absent==1?"In 1 riga manca":"In "+absent+" righe manca")
+      int absent=0,entering=0;
+      var again=new HashSet<Integer>();
+      for (var same:copies) again.addAll(same.subList(1,same.size()));
+      var optional=new LinkedHashSet<String>();
+      for (int i=0;i<codes.length;i++) if (codes[i]==Code.NODE_KEY_MISSING && absent(i)) {
+        absent++;
+        if (!again.contains(i)) entering++;
+        for (var node:plan.path("nodes")) for (var step:node.path("path")) if (missing(step,i))
+          for (var field:step.get("key")) optional.add(field.asText());
+      }
+      if (absent>0) out.add(new Better(new Question(INCOMPLETE,List.copyOf(optional),null,absent,0,null,false,
+          new Answer("OPTIONAL_KEY",inside+entering),new Answer("SAME_PROPOSAL",inside)),(absent==1?"In 1 riga manca":"In "+absent+" righe manca")
           +" il codice di un elemento collegato. Se quell’elemento può mancare davvero, rendi facoltativa la sua chiave: "
           +"così entrano anche quelle righe. Se è obbligatorio, presenta di nuovo la stessa proposta: restano in quarantena."));
       return out;
+    }
+
+    private int repeated(JsonNode group,List<String> key) {
+      var seen=new HashSet<List<Object>>();
+      for (int i=0;i<codes.length;i++) if (member[i]==group && codes[i]==Code.KEY_REPEATED) seen.add(tuple(key,i));
+      return seen.size();
     }
 
     /** How many of these rows the column alone would identify. */
@@ -399,6 +477,8 @@ final class RowCsvRows {
     }
   }
 
-  /** @param code one of those the agent can already correct */
-  record Better(String code,String message) {}
+  /** The code of the question is one of those the agent can already correct. */
+  record Better(Question question,String message) {
+    String code() { return question.code(); }
+  }
 }

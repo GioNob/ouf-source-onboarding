@@ -231,6 +231,47 @@ test('no row can enter: the link of the chat opens the reasons, and nothing can 
   },'?practice='+practice);
 });
 
+test('a file made of copies only has its question on the same page, and the answer goes back to the chat',async()=>{
+  const twins=[item(0,['F10','Fontana gemella','Porto'],'Stesso codice della riga 3'),item(1,['F10','Fontana gemella','Porto'],'Stesso codice della riga 2')];
+  const data=answered=>{
+    const groups=answered?[group('!IDENTICAL_COPY','Copia identica di una riga già inclusa',[{...twins[1],reason:'Copia identica della riga 2, già inclusa'}],1,false)]:
+      [group('!KEY_REPEATED','Stesso codice di altre righe',twins)];
+    return {rows:2,entered:answered?1:0,held:answered?0:2,excluded:0,codes:Object.fromEntries(groups.map(g=>[g.code,g.count])),header,groups,
+      entering:{first:answered?[item(0,twins[0].cells)]:[],last:[]},questions:[{key:['codice'],sets:1,rows:2,guaranteed:answered,examples:[[2,3]]}],spread:[],
+      choices:{notRecords:[],guaranteed:answered?[['codice']]:[]},editable:false,answerable:true,basisHash:hash(first),version:1,
+      csrfHeader:'X-CSRF-TOKEN',csrfToken:'fixture-csrf',fileName:'fontane.csv'};
+  };
+  let replies=0;
+  await visit((name,method,posts)=>{
+    assert.equal(name,'practices/'+practice+'/rows');
+    if (method==='POST') return ++replies===1 ? [503,{code:'CSV_ROWS_WAIT'}] : [200,{state:'ANSWERED',entered:1}];
+    return [200,data(replies>1)];
+  },async(page,posts)=>{
+    const rows=page.getByRole('region',{name:'Quali righe entrano?'}), send=rows.getByRole('button',{name:'Registra la risposta'});
+    await page.locator('#status').filter({hasText:'Rispondi alla domanda qui sotto'}).waitFor();
+    assert.equal(await send.isDisabled(),true);
+    await rows.getByRole('radio',{name:/^Sì: ne entra una/}).focus();
+    await page.keyboard.press('Space');
+    await picture(page,'5-tutte-copie-identiche');
+    await send.focus();
+    await page.keyboard.press('Enter');
+    await page.locator('#status').filter({hasText:'Premi di nuovo'}).waitFor();
+    await send.click();
+    await total(page,'2 righe: 1 entra, 0 in quarantena, 1 copia identica');
+    await page.getByRole('heading',{name:'Una parte delle righe può entrare'}).waitFor();
+    await page.locator('#status').filter({hasText:'Torna alla chat e chiedi di continuare.'}).waitFor();
+    await picture(page,'6-risposta-registrata');
+    assert.equal(posts.length,2);
+    for (const {csrf,body:{commandKey,...body}} of posts) {
+      assert.equal(csrf,'fixture-csrf');
+      assert.match(commandKey,/^[0-9a-f-]{36}$/);
+      assert.deepEqual(body,{configurationHash:hash(first),expectedVersion:1,notRecords:[],guaranteed:[['codice']]});
+    }
+    assert.equal(await rows.getByRole('checkbox').count(),0);
+    assert.equal(await approve(page).isVisible(),false);
+  },'?practice='+practice);
+});
+
 test('the same link goes to the card when the practice has gone on',async()=>{
   const data=sheet(false);
   await visit(name=>name.startsWith('practices/') ? [412,{code:'THS_REVIEW_STALE_CARD',replacementChallengeId:first}] :

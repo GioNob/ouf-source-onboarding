@@ -42,14 +42,15 @@ The stored version of a CSV practice stays `DRAFT` until its publication. Every 
 | Refused | `REJECTED` | `REVIEW_REJECTED` | `NONE` |
 | Withdrawn, or source disabled | `REVOKED` | `PUBLICATION_REVOKED` | `NONE` |
 
-A CSV practice also returns `heldRows` and `rowCount`, from its card to the publication: how many rows of the file wait in quarantine, and how many it has. The rows themselves, with their reasons and cells, are only on the trusted page:
+A CSV practice also returns `heldRows` and `rowCount`, from its card to the publication: how many rows of the file wait in quarantine, and how many it has. `rowOutcome` has all the counts, the reasons and the questions about a key, also when a proposal is refused: see the [contract](../contracts/ouf.csv-row-outcome.v1/CONTRATTO.md). The rows themselves, with their reasons and cells, are only on the trusted page:
 
 | Address under `/trusted-human/onboarding/api` | What it gives |
 |---|---|
 | `GET /{challenge}/rows` | The counts, the first and last rows that enter, the first 20 rows for each reason, the open questions. With `?line=N`, one row by its number in the file |
 | `GET /{challenge}/rows/list` | Every row that does not enter, as a CSV file. The same before and after the approval |
 | `POST /{challenge}/rows` | The complete choices: `configurationHash`, `commandKey`, `expectedVersion`, `notRecords` (positions from zero), `guaranteed` (keys assigned by the source). 202 while the vocabularies count again, then a new card |
-| `GET /practices/{practice}/rows`, `…/rows/list` | The same for a file without any row that can enter: `CSV_ALL_ROWS_QUARANTINED` returns `reviewUrl` with `?practice=`, and there is no card. 412 with `replacementChallengeId` when the practice has gone on |
+| `GET /practices/{practice}/rows`, `…/rows/list` | The same for a file without any row that can enter: `CSV_ALL_ROWS_QUARANTINED` returns `reviewUrl` with `?practice=`, and there is no card. 412 with `replacementChallengeId` when the practice has gone on. `answerable` is true when the only thing missing may be an answer about a key |
+| `POST /practices/{practice}/rows` | That answer, with the same body: `configurationHash` is `basisHash`, `expectedVersion` is `version`, `notRecords` is empty. It starts nothing: the agent presents the proposal again |
 
 They need the browser session of the owner of the file: there is no Gateway route, and a token of the chatbot gets no answer.
 

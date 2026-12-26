@@ -929,6 +929,11 @@ public class ManagedOnboardingReviewService {
     return csv.rowSheet(p,null,practice,line);
   }
 
+  public Map<String,Object> humanRefusedRowAnswer(PrincipalContext p,UUID practice,RowCsvChoices.Command command) {
+    if (csv==null || !csv.contains(practice)) throw new SecurityException();
+    return csv.answerRows(p,practice,command);
+  }
+
   public byte[] humanRefusedRowList(PrincipalContext p,UUID practice) {
     if (csv==null || !csv.contains(practice)) throw new SecurityException();
     return csv.rowList(p,null,practice);
