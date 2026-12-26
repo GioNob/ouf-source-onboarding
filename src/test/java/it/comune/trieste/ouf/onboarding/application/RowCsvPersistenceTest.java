@@ -7821,7 +7821,7 @@ class RowCsvPersistenceTest {
           List.of("403","120","SOURCE_ADMISSION_DENIED","120"),List.of("403","","SOURCE_ADMISSION_DENIED",""),
           List.of("409","","SOURCE_REQUEST_REJECTED",""),List.of("503","30","SOURCE_UNAVAILABLE","30"),List.of("400","","SOURCE_REQUEST_INVALID",""),
           List.of("422","","SOURCE_REQUEST_INVALID",""),List.of("413","","SOURCE_REQUEST_INVALID",""),
-          List.of("500","","SOURCE_RESPONSE_INVALID",""))) {
+          List.of("500","","SOURCE_UNAVAILABLE",""))) {
         status[0]=Integer.parseInt(c.get(0));
         retry[0]=c.get(1).isEmpty()?null:c.get(1);
         assertThatThrownBy(()->org.springframework.test.util.ReflectionTestUtils.invokeMethod(real,"send",request,false,false))
