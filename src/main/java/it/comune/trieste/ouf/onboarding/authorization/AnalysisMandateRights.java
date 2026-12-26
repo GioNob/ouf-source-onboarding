@@ -7,6 +7,7 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import it.comune.trieste.ouf.onboarding.application.Configured;
 import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
 import java.io.ByteArrayOutputStream;
 import java.net.http.HttpClient;
@@ -26,17 +27,18 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import javax.net.ssl.SSLParameters;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.ssl.SslBundle;
 import org.springframework.boot.ssl.SslBundles;
 import org.springframework.stereotype.Component;
 
 @Component
 @ConditionalOnProperty(name = "ouf.authorization.analysis-mandate.enabled", havingValue = "true")
 @ConditionalOnProperty(name = "ouf.authorization.analysis-mandate.mode", havingValue = "EXTERNAL", matchIfMissing = true)
-class AnalysisMandateRights implements MandateAuthority {
+class AnalysisMandateRights implements MandateAuthority, Configured.Owner {
   private final AnalysisMandateSettings settings;
   private final ObjectMapper json;
   private final CanonicalHash hashes;
-  private final HttpClient client;
+  private final Configured<HttpClient> client;
 
   AnalysisMandateRights(AnalysisMandateSettings settings, ObjectMapper json, CanonicalHash hashes,
                         SslBundles ssl) {
@@ -49,13 +51,22 @@ class AnalysisMandateRights implements MandateAuthority {
         || settings.rightsSslBundle() == null || settings.rightsSslBundle().isBlank()) {
       throw new IllegalStateException("Invalid analysis mandate rights configuration");
     }
+    // The bundle must be declared. The files it names are read at the first use.
     var bundle = ssl.getBundle(settings.rightsSslBundle());
+    this.client = Configured.once("CURRENT_RIGHTS", () -> client(bundle));
+  }
+
+  @Override public List<Configured<?>> configured() {
+    return List.of(client);
+  }
+
+  private HttpClient client(SslBundle bundle) {
     if (bundle.getStores().getKeyStore() == null || bundle.getStores().getTrustStore() == null) {
       throw new IllegalStateException("Analysis mandate rights require client key material and trust anchors");
     }
     var tls = new SSLParameters();
     tls.setEndpointIdentificationAlgorithm("HTTPS");
-    this.client = HttpClient.newBuilder().sslContext(bundle.createSslContext()).sslParameters(tls)
+    return HttpClient.newBuilder().sslContext(bundle.createSslContext()).sslParameters(tls)
         .followRedirects(HttpClient.Redirect.NEVER)
         .connectTimeout(Duration.ofMillis(settings.clockSkewMs())).build();
   }
@@ -117,7 +128,7 @@ class AnalysisMandateRights implements MandateAuthority {
 
     long started = System.nanoTime();
     var responseBody = new ByteArrayOutputStream();
-    var pending = client.sendAsync(request.build(), response -> HttpResponse.BodySubscribers.ofByteArrayConsumer(
+    var pending = KeycloakMandateIam.needed(client).sendAsync(request.build(), response -> HttpResponse.BodySubscribers.ofByteArrayConsumer(
         chunk -> chunk.ifPresent(bytes -> {
           require(responseBody.size() + bytes.length <= 16_384, RIGHTS_EVIDENCE_INVALID);
           responseBody.writeBytes(bytes);

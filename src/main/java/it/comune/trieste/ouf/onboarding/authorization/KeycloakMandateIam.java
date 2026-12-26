@@ -8,6 +8,8 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
+import it.comune.trieste.ouf.onboarding.application.Configured;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
@@ -16,7 +18,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.time.Duration;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -29,13 +30,15 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.UnaryOperator;
+import org.springframework.boot.ssl.SslBundle;
 import org.springframework.boot.ssl.SslBundles;
 
-final class KeycloakMandateIam implements MandateIam {
+final class KeycloakMandateIam implements MandateIam, Configured.Owner {
   private final AnalysisMandateSettings settings;
   private final AnalysisMandateSettings.Keycloak config;
   private final ObjectReader reader;
-  private final HttpClient http;
+  private final Configured<HttpClient> http;
+  private final Configured<String> basic;
   private final UnaryOperator<URI> endpoint;
   private final Semaphore lookups = new Semaphore(8);
   private final Semaphore revocations = new Semaphore(2);
@@ -44,8 +47,13 @@ final class KeycloakMandateIam implements MandateIam {
     this(settings, json, client(settings.local().keycloak(), bundles), UnaryOperator.identity());
   }
 
-  private static HttpClient client(AnalysisMandateSettings.Keycloak config, SslBundles bundles) {
+  // The bundle must be declared. The files it names are read at the first use.
+  private static Configured<HttpClient> client(AnalysisMandateSettings.Keycloak config, SslBundles bundles) {
     var bundle = bundles.getBundle(config.sslBundle());
+    return Configured.once("CURRENT_RIGHTS", () -> client(config, bundle));
+  }
+
+  private static HttpClient client(AnalysisMandateSettings.Keycloak config, SslBundle bundle) {
     if (bundle.getStores().getTrustStore() == null) {
       throw new IllegalStateException("Mandate IAM requires explicit TLS trust anchors");
     }
@@ -54,16 +62,33 @@ final class KeycloakMandateIam implements MandateIam {
   }
 
   KeycloakMandateIam(AnalysisMandateSettings settings, ObjectMapper json, HttpClient http, UnaryOperator<URI> endpoint) {
+    this(settings, json, Configured.once("CURRENT_RIGHTS", () -> http), endpoint);
+  }
+
+  private KeycloakMandateIam(AnalysisMandateSettings settings, ObjectMapper json, Configured<HttpClient> http,
+                             UnaryOperator<URI> endpoint) {
     this.settings = settings;
     this.config = settings.local().keycloak();
     this.reader = json.reader().with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
         .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     this.http = http;
     this.endpoint = endpoint;
+    this.basic = Configured.each("CURRENT_RIGHTS", this::basic);
+  }
+
+  @Override public List<Configured<?>> configured() {
+    return List.of(basic, http);
+  }
+
+  /** Never a right granted without them: either a wait, or an error of the installation. */
+  static <T> T needed(Configured<T> value) {
     try {
-      basic();
-    } catch (Failure invalid) {
-      throw new IllegalStateException("Missing or invalid mandate IAM client credential file");
+      return value.get();
+    } catch (DomainFailure missing) {
+      if (missing.properties().get("retryAfter") instanceof Number seconds) {
+        throw new Failure(CURRENT_RIGHTS_UNAVAILABLE, seconds.toString());
+      }
+      throw new Failure(RIGHTS_EVIDENCE_INVALID);
     }
   }
 
@@ -160,20 +185,14 @@ final class KeycloakMandateIam implements MandateIam {
   private static String form(String value) { return URLEncoder.encode(value, StandardCharsets.UTF_8); }
 
   private String basic() {
-    require(Files.isRegularFile(config.secretFile()), RIGHTS_EVIDENCE_INVALID);
-    try (var file = Files.newInputStream(config.secretFile())) {
-      byte[] bytes = file.readNBytes(4097);
-      String secret = new String(bytes, StandardCharsets.UTF_8).replaceFirst("\\r?\\n\\z", "");
-      require(bytes.length <= 4096 && secret.matches("[!-~]+"), RIGHTS_EVIDENCE_INVALID);
-      String pair = form(config.clientId()) + ":" + form(secret);
-      return "Basic " + Base64.getEncoder().encodeToString(pair.getBytes(StandardCharsets.US_ASCII));
-    } catch (IOException e) {
-      throw new Failure(RIGHTS_EVIDENCE_INVALID);
-    }
+    String secret = new String(Configured.bytes(config.secretFile(), 4096), StandardCharsets.UTF_8).replaceFirst("\\r?\\n\\z", "");
+    if (!secret.matches("[!-~]+")) throw new IllegalArgumentException("Invalid mandate IAM client credential");
+    String pair = form(config.clientId()) + ":" + form(secret);
+    return "Basic " + Base64.getEncoder().encodeToString(pair.getBytes(StandardCharsets.US_ASCII));
   }
 
   private JsonNode post(URI uri, String body) {
-    return send(HttpRequest.newBuilder(endpoint.apply(uri)).header("Authorization", basic())
+    return send(HttpRequest.newBuilder(endpoint.apply(uri)).header("Authorization", needed(basic))
         .header("Content-Type", "application/x-www-form-urlencoded")
         .POST(HttpRequest.BodyPublishers.ofString(body)), false);
   }
@@ -188,7 +207,7 @@ final class KeycloakMandateIam implements MandateIam {
     var message = request.header("Accept","application/json").header("Cache-Control","no-cache, no-store")
         .timeout(Duration.ofMillis(config.timeoutMs())).build();
     long before = System.currentTimeMillis();
-    var pending = http.sendAsync(message, info -> HttpResponse.BodySubscribers.ofByteArrayConsumer(
+    var pending = needed(http).sendAsync(message, info -> HttpResponse.BodySubscribers.ofByteArrayConsumer(
         chunk -> chunk.ifPresent(bytes -> {
           require(bytes.length <= config.maxBytes() - body.size(), RIGHTS_EVIDENCE_INVALID);
           body.writeBytes(bytes);

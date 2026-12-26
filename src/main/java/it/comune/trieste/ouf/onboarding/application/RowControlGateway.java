@@ -29,7 +29,7 @@ import org.springframework.security.oauth2.jwt.*;
 /** Private outbound only. May drain withdrawals even after admission has closed. */
 @Component
 @ConditionalOnProperty(name="ouf.onboarding.row-control.enabled",havingValue="true")
-final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.Clients {
+final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.Clients, Configured.Owner {
   record Key(String tenant,String source,String producer,String recipient,String operation) {}
   /**
    * Asks UDP whether it keeps the original of a run. The practice may have ended long ago, so the question needs an
@@ -72,10 +72,9 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   private org.springframework.beans.factory.ObjectProvider<AuthorizationPolicyRegistry> policies;
   @org.springframework.beans.factory.annotation.Autowired
   private org.springframework.beans.factory.ObjectProvider<RowCsvPractice> practices;
-  private final Map<List<String>,String> csvClients=new HashMap<>();
 
   @Override public String client(String tenant,String producer) {
-    String value=csvClients.get(List.of(tenant,producer));
+    String value=installed.get().clients.get(List.of(tenant,producer));
     if(value==null) throw new SecurityException();
     return value;
   }
@@ -106,8 +105,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
 
   private Route resolve(Key key) {
     if("$CSV".equals(key.source)) throw new SecurityException();
-    if (!csv(key)) return Objects.requireNonNull(routes.get(key));
-    var route=routes.get(csvKey(key));
+    if (!csv(key)) return Objects.requireNonNull(routes().get(key));
+    var route=routes().get(csvKey(key));
     if(route==null) throw new SecurityException();
     return new Route(route.post,route.exchange,route.lookup,route.credential,route.fingerprint,
         route.http,key,route.client,route.scope,true);
@@ -128,23 +127,23 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   // Local sizing and configuration binding only. Dispatch always rechecks approval in begin().
   PreflightRoute rehearsalProfile(String tenant,String source) {
     var key=new Key(tenant,source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT");
-    require(csv(key) && profiles.containsKey(csvKey(key)),"ROW_ROUTE");
+    require(csv(key) && installed.get().profiles.containsKey(csvKey(key)),"ROW_ROUTE");
     for(String to:List.of("INGESTION_RUNTIME","UDP")) {
       for(String op:List.of("CHECK","PUBLISH","WITHDRAW","MAPPING_READ"))
-        require(routes.containsKey(csvKey(new Key(tenant,source,"MAPPING_READ".equals(op)?"AUTHORIZATION":"ONBOARDING",to,op))),"ROW_ROUTE");
+        require(routes().containsKey(csvKey(new Key(tenant,source,"MAPPING_READ".equals(op)?"AUTHORIZATION":"ONBOARDING",to,op))),"ROW_ROUTE");
     }
     for(String role:List.of("ONBOARDING","AUTHORIZATION"))
       for(String op:List.of("INSTALLED","HEAD"))
-        require(routes.containsKey(csvKey(new Key(tenant,source,role,"UDP",op))),"ROW_ROUTE");
-    require(routes.containsKey(csvKey(new Key(tenant,source,"ONBOARDING","UDP","INSTALL"))),"ROW_ROUTE");
-    var pins=routes.values().stream().filter(r->tenant.equals(r.key.tenant) && load(r.key))
+        require(routes().containsKey(csvKey(new Key(tenant,source,role,"UDP",op))),"ROW_ROUTE");
+    require(routes().containsKey(csvKey(new Key(tenant,source,"ONBOARDING","UDP","INSTALL"))),"ROW_ROUTE");
+    var pins=routes().values().stream().filter(r->tenant.equals(r.key.tenant) && load(r.key))
         .map(Route::fingerprint).sorted().toList();
     var active=database.sql("""
         select jsonb_build_array(bundle_id,version,extract(epoch from activated_at))::text
           from ouf_authorization.active_policy_bundle where singleton_key
         """).query(String.class).single();
     // The policy is not part of the binding: every step authorizes its own call against the active one.
-    return new PreflightRoute(profiles.get(csvKey(key)),hash(JSON.valueToTree(pins)),
+    return new PreflightRoute(installed.get().profiles.get(csvKey(key)),hash(JSON.valueToTree(pins)),
         hash(JSON.valueToTree(List.of(active,pins))));
   }
 
@@ -195,7 +194,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         lockDispatch(database,practices.getObject(),route.key,binding,payload,digest);
       }
       verifyToken(jwt,route,issuer,audience);
-      verifyCertificate(jwt,periodicCertificates.get(csvKey(route.key)));
+      verifyCertificate(jwt,installed.get().certificates.get(csvKey(route.key)));
       if(!valid.getAsBoolean()) throw new SecurityException();
       return route.http.sendAsync(request,HttpResponse.BodyHandlers.ofInputStream());
     });
@@ -337,9 +336,13 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   }
 
   private final String issuer,audience;
-  private final Map<Key,Route> routes=new HashMap<>();
-  private final Map<Key,RowPeriodicGrant.Profile> profiles=new HashMap<>();
-  private final Map<Key,java.security.cert.X509Certificate> periodicCertificates=new HashMap<>();
+  /** The routes of the installation with their identities: all of them, or none. */
+  private record Installed(Map<Key,Route> routes,Map<Key,RowPeriodicGrant.Profile> profiles,
+      Map<Key,java.security.cert.X509Certificate> certificates,Map<List<String>,String> clients) {}
+  private final Configured<Installed> installed;
+
+  private Map<Key,Route> routes() { return installed.get().routes; }
+  @Override public List<Configured<?>> configured() { return List.of(installed); }
   private final RowDelivery delivery,lots;
   @org.springframework.beans.factory.annotation.Autowired(required=false) private RowLotCommands.Owner owner;
   @org.springframework.beans.factory.annotation.Autowired
@@ -348,7 +351,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   private final Set<String> busy=ConcurrentHashMap.newKeySet();
   private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowControlGateway.class);
 
-  RowControlGateway(JdbcClient db,SslBundles ssl,String issuer,String audience,String publicKeyFile,String file) throws IOException {
+  RowControlGateway(JdbcClient db,SslBundles ssl,String issuer,String audience,String publicKeyFile,String file) {
     this(db,ssl,issuer,audience,publicKeyFile,file,false);
   }
 
@@ -358,7 +361,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       @Value("${ouf.onboarding.row-control.audience}") String audience,
       @Value("${ouf.onboarding.row-control.issuer-public-key}") String publicKeyFile,
       @Value("${ouf.onboarding.row-control.routes-file}") String file,
-      @Value("${ouf.onboarding.open-data.enabled:false}") boolean openData) throws IOException {
+      @Value("${ouf.onboarding.open-data.enabled:false}") boolean openData) {
     this.database=db;
     this.issuer=issuer;
     this.audience=audience;
@@ -366,9 +369,20 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     issuerKey=Path.of(publicKeyFile);
     delivery=new RowDelivery(db);
     lots=new RowDelivery(db,true);
-    ObjectNode profile;
-    try (var in=Files.newInputStream(Path.of(file))) { profile=parse(in.readNBytes(MAX_BYTES+1)); }
-    require(profile.size()==1 && profile.path("routes").isArray() && !profile.path("routes").isEmpty(),
+    installed=Configured.once("ROW_CHANNEL",()->install(ssl,Path.of(file),openData));
+  }
+
+  private static void need(boolean valid,String message) {
+    if(!valid) throw new Configured.Invalid(message);
+  }
+
+  private Installed install(SslBundles ssl,Path file,boolean openData) {
+    var routes=new HashMap<Key,Route>();
+    var profiles=new HashMap<Key,RowPeriodicGrant.Profile>();
+    var periodicCertificates=new HashMap<Key,java.security.cert.X509Certificate>();
+    var csvClients=new HashMap<List<String>,String>();
+    var profile=parse(Configured.bytes(file,MAX_BYTES));
+    need(profile.size()==1 && profile.path("routes").isArray() && !profile.path("routes").isEmpty(),
         "OUF_ONB_ROW_CONTROL_ROUTES_FILE richiede un oggetto con il solo elenco routes non vuoto");
     var owners=new HashMap<String,String>();
     var clients=new HashMap<String,HttpClient>();
@@ -387,10 +401,9 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         String operation=item.get("operation").asText(),bundle=item.get("sslBundle").asText();
         Key key=new Key(item.get("tenant").asText(),item.get("sourceId").asText(),producer,recipient,operation);
         Path filePath=Path.of(item.get("tokenFile").asText());
-        // The identity provider writes the token, perhaps after this service has started.
-        var token=Files.exists(filePath)?filePath.toRealPath():filePath.toAbsolutePath().normalize();
+        var token=location(filePath);
         if("$CSV".equals(key.source)) {
-          require((Files.isRegularFile(token) || Files.notExists(token)) && filePath.isAbsolute(),"tokenFile deve indicare un file assoluto per scope");
+          require(!Files.isDirectory(token) && filePath.isAbsolute(),"tokenFile deve indicare un file assoluto per scope");
           require(!Set.of("DECISION","DISTINCT").contains(operation),"operazione non autorizzata per CSV");
           var role=List.of(key.tenant,producer);
           String workload=item.get("clientId").textValue();
@@ -449,17 +462,25 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
           return HttpClient.newBuilder().sslContext(tls.createSslContext()).followRedirects(HttpClient.Redirect.NEVER)
               .connectTimeout(Duration.ofSeconds(4)).build();
         });
-        require(routes.putIfAbsent(key,new Route(post,exchange,lookup,"$CSV".equals(key.source)?filePath:token,hash(fingerprint),http,key,
+        require(routes.putIfAbsent(key,new Route(post,exchange,lookup,filePath,hash(fingerprint),http,key,
             item.get("clientId").asText(),item.get("scope").asText()))==null,"ROW_ROUTE");
-      } catch(IOException | RuntimeException bad) {
-        throw new IllegalArgumentException("OUF_ONB_ROW_CONTROL_ROUTES_FILE, voce "+index+
+      } catch(RuntimeException bad) {
+        if(Configured.missing(bad)) throw bad;
+        throw new Configured.Invalid("OUF_ONB_ROW_CONTROL_ROUTES_FILE, voce "+index+
             " non valida. Verificare campi, rotta, scope, file del token e identità TLS distinte.");
       }
     }
     for(var role:csvClients.keySet()) {
       long count=routes.keySet().stream().filter(k->load(k) && role.getFirst().equals(k.tenant)).count();
-      require(count==14,"OUF_ONB_ROW_CONTROL_ROUTES_FILE richiede 14 rotte $CSV per ente, oltre a quella facoltativa CUSTODY");
+      need(count==14,"OUF_ONB_ROW_CONTROL_ROUTES_FILE richiede 14 rotte $CSV per ente, oltre a quella facoltativa CUSTODY");
     }
+    return new Installed(routes,profiles,periodicCertificates,csvClients);
+  }
+
+  // The identity provider writes the token, perhaps after this service has started, and replaces it at any moment.
+  private static Path location(Path token) {
+    try { return token.toRealPath(); }
+    catch(IOException absent) { return token.toAbsolutePath().normalize(); }
   }
 
   static void validate(Key key,URI post,URI lookup,String scope) {
@@ -524,11 +545,11 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   }
 
   void requireRoutes(String tenant,String source) {
-    require(routes.containsKey(new Key(tenant,source,"ONBOARDING","UDP","INSTALL")),"ROW_ROUTE");
+    require(routes().containsKey(new Key(tenant,source,"ONBOARDING","UDP","INSTALL")),"ROW_ROUTE");
     for (String recipient:List.of("INGESTION_RUNTIME","UDP")) {
       for (String operation:List.of("WITHDRAW","PUBLISH","MAPPING_READ","CHECK")) {
         String owner="MAPPING_READ".equals(operation)?"AUTHORIZATION":"ONBOARDING";
-        require(routes.containsKey(new Key(tenant,source,owner,recipient,operation)),"ROW_ROUTE");
+        require(routes().containsKey(new Key(tenant,source,owner,recipient,operation)),"ROW_ROUTE");
       }
     }
   }
@@ -541,11 +562,11 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
 
   PreflightRoute preflightRoute(String tenant,String source) {
     var key=new Key(tenant,source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT");
-    var profile=profiles.get(key);
+    var profile=installed.get().profiles.get(key);
     if (profile==null || !profile.policyUntil().isAfter(java.time.Instant.now())) throw new SecurityException();
     var pins=JSON.createArrayNode();
     for (String producer:List.of("ONBOARDING","AUTHORIZATION")) pins.add(periodicBinding(tenant,source,producer));
-    routes.values().stream().filter(r->tenant.equals(r.key.tenant) && source.equals(r.key.source))
+    routes().values().stream().filter(r->tenant.equals(r.key.tenant) && source.equals(r.key.source))
         .map(Route::fingerprint).sorted().forEach(pins::add);
     return new PreflightRoute(profile,hash(pins));
   }
@@ -553,7 +574,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   void deliverPreflight(String tenant,String source,ObjectNode facts,java.util.function.BooleanSupplier valid) {
     if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
       throw new IllegalStateException("ROW_PREFLIGHT_TX");
-    var route=Objects.requireNonNull(routes.get(new Key(tenant,source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT")));
+    var route=Objects.requireNonNull(routes().get(new Key(tenant,source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT")));
     var digest=hash(facts);
     recovery.fetch(tenant,"row-periodic:ONBOARDING","PREFLIGHT:"+facts.required("candidateHash").asText(),()->{
       try {
@@ -574,7 +595,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     requireRoutes(tenant,source);
     var pins=JSON.createArrayNode();
     for (String op:List.of("INSTALLED","HEAD")) {
-      var route=routes.get(new Key(tenant,source,producer,"UDP",op));
+      var route=routes().get(new Key(tenant,source,producer,"UDP",op));
       require(route!=null,"ROW_ROUTE");
       pins.add(route.fingerprint);
     }
@@ -614,7 +635,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   }
 
   ObjectNode periodicExchange(String tenant,String source,String producer,String operation,ObjectNode query) {
-    var route=Objects.requireNonNull(routes.get(new Key(tenant,source,producer,"UDP",operation)));
+    var route=Objects.requireNonNull(routes().get(new Key(tenant,source,producer,"UDP",operation)));
     return send(route,route.post,null,query,4096,4096,()->true);
   }
 
@@ -665,6 +686,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
 
   @Scheduled(fixedDelayString="${ouf.onboarding.row-control.poll-ms:1000}")
   void poll() {
+    // Without its routes nothing leaves: a delivery must not use up its attempts while a file is missing.
+    if(installed.state()!=Configured.State.READY) return;
     delivery.visibility(visibilityEnabled,java.time.Instant.parse(permitsNotBefore));
     for (String recipient:List.of("INGESTION_RUNTIME","UDP")) {
       if (busy.add(recipient)) Thread.startVirtualThread(()->{
@@ -801,10 +824,10 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
           .header("Accept","application/json").header("Content-Type","application/json")
           .header("Authorization","Bearer "+token);
       if (id!=null) builder.header("Idempotency-Key",id);
-      var cert=periodicCertificates.get(route.key);
+      var cert=installed.get().certificates.get(route.key);
       boolean periodic=cert!=null;
       boolean dynamic=route.template;
-      if(dynamic) cert=periodicCertificates.get(csvKey(route.key));
+      if(dynamic) cert=installed.get().certificates.get(csvKey(route.key));
       if (periodic) builder.header("Cache-Control","no-store");
       var request=builder.POST(HttpRequest.BodyPublishers.ofByteArray(bytesOut)).build();
       if (!valid.getAsBoolean()) throw new SecurityException();

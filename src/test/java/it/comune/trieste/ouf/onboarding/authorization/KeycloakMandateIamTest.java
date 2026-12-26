@@ -23,6 +23,7 @@ class KeycloakMandateIamTest {
     final KeycloakMandateIam iam;
     final AnalysisMandateSettings settings;
     final AtomicInteger users = new AtomicInteger();
+    private final String root;
     volatile String tenant = "city", subject = "alice", scopes = "\"ouf.semantic.search\",\"ouf.semantic.discovery\"";
     volatile String roles = "[{\"name\":\"staff\"},{\"name\":\"reader\"}]";
     volatile boolean enabled = true, active = true;
@@ -82,7 +83,12 @@ class KeycloakMandateIamTest {
         }
       });
       server.start();
-      iam = new KeycloakMandateIam(settings,new ObjectMapper(),HttpClient.newHttpClient(),
+      this.root = root;
+      iam = start();
+    }
+
+    KeycloakMandateIam start() {
+      return new KeycloakMandateIam(settings,new ObjectMapper(),HttpClient.newHttpClient(),
           uri -> URI.create(root+uri.getRawPath()));
     }
 
@@ -121,6 +127,27 @@ class KeycloakMandateIamTest {
         assertThatThrownBy(f::current).hasMessage("RIGHTS_EVIDENCE_INVALID");
         assertThat(f.users.get()).isGreaterThanOrEqualTo(6);
       }
+    }
+  }
+
+  @Test void theClientSecretMayArriveLater(@TempDir Path temp) throws Exception {
+    try (var f = new Fixture(temp,"ouf")) {
+      var secret = temp.resolve("synthetic");
+      Files.delete(secret);
+      var iam = f.start();
+      for (int i = 0; i < 2; i++) {
+        assertThatThrownBy(() -> iam.current("alice","city",SCOPES)).isInstanceOfSatisfying(Failure.class, e -> {
+          assertThat(e.error).isEqualTo(CURRENT_RIGHTS_UNAVAILABLE);
+          assertThat(e.retryAfter).isEqualTo("60");
+        });
+        assertThat(f.users).hasValue(i);
+        Files.writeString(secret,"fixture");
+        assertThat(iam.current("alice","city",SCOPES).roles()).containsExactly("reader","staff");
+        Files.delete(secret);
+      }
+      Files.writeString(secret,"two words");
+      assertThatThrownBy(() -> iam.current("alice","city",SCOPES)).hasMessage("RIGHTS_EVIDENCE_INVALID");
+      assertThat(f.users).hasValue(2);
     }
   }
 

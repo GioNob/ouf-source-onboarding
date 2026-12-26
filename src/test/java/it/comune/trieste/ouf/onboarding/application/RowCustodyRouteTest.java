@@ -10,6 +10,7 @@ import com.nimbusds.jose.*;
 import com.nimbusds.jose.crypto.RSASSASigner;
 import com.nimbusds.jwt.*;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.KeyPair;
@@ -31,6 +32,8 @@ class RowCustodyRouteTest {
   @TempDir Path dir;
   private final AuthorizationPolicyRegistry policies=mock(AuthorizationPolicyRegistry.class);
   private final RowCsvPractice practice=mock(RowCsvPractice.class);
+  private final JdbcClient database=mock(JdbcClient.class,RETURNS_DEEP_STUBS);
+  private Consumer<String> withoutRoutes=content->{};
   private KeyPair keys;
 
   @BeforeEach void identity() throws Exception {
@@ -39,6 +42,8 @@ class RowCustodyRouteTest {
   }
 
   private Runnable beforeStart=()->{};
+  /** What happens at the first uses of the key store, as when its file is not there. */
+  private final Deque<RuntimeException> keyStore=new ArrayDeque<>();
 
   private RowControlGateway gateway(Consumer<ArrayNode> change) throws Exception {
     var profile=parse(Files.readAllBytes(Path.of("contracts/row-control-routes.example.json")));
@@ -54,7 +59,9 @@ class RowCustodyRouteTest {
     for(String name:List.of("onboarding-mtls","authorization-mtls")) {
       var tls=mock(SslBundle.class,RETURNS_DEEP_STUBS);
       when(ssl.getBundle(name)).thenReturn(tls);
-      var store=tls.getStores().getKeyStore();
+      var stores=tls.getStores();
+      var store=stores.getKeyStore();
+      doAnswer(call->{ if(!keyStore.isEmpty()) throw keyStore.pop(); return store; }).when(stores).getKeyStore();
       when(store.aliases()).thenAnswer(call->Collections.enumeration(List.of(name)));
       when(store.isKeyEntry(name)).thenReturn(true);
       var certificate=mock(java.security.cert.X509Certificate.class,RETURNS_DEEP_STUBS);
@@ -63,7 +70,7 @@ class RowCustodyRouteTest {
       when(store.getCertificate(name)).thenReturn(certificate);
       when(tls.createSslContext()).thenReturn(javax.net.ssl.SSLContext.getDefault());
     }
-    var db=mock(JdbcClient.class,RETURNS_DEEP_STUBS);
+    var db=database;
     var query=mock(JdbcClient.StatementSpec.class,RETURNS_DEEP_STUBS);
     when(db.sql(anyString())).thenReturn(query);
     when(query.param(anyString(),any())).thenReturn(query);
@@ -71,8 +78,10 @@ class RowCustodyRouteTest {
     when(query.query(String.class).single()).thenReturn("policy");
     when(query.query(String.class).optional()).thenReturn(Optional.of("policy"));
     beforeStart.run();
+    Files.writeString(dir.resolve("routes"),canonical(profile));
+    withoutRoutes.accept(canonical(profile));
     var out=new RowControlGateway(db,ssl,"https://issuer.invalid","test",dir.resolve("issuer").toString(),
-        Files.writeString(dir.resolve("routes"),canonical(profile)).toString());
+        dir.resolve("routes").toString());
     var tx=mock(TransactionTemplate.class);
     when(tx.execute(any())).thenAnswer(call->call.<TransactionCallback<?>>getArgument(0).doInTransaction(null));
     Map.of("transactions",provider(tx),"policies",provider(policies),"practices",provider(practice))
@@ -105,6 +114,11 @@ class RowCustodyRouteTest {
     return out;
   }
 
+  private static Map<?,?> installed(RowControlGateway gateway,String part) {
+    var all=((Configured<?>)Objects.requireNonNull(ReflectionTestUtils.getField(gateway,"installed"))).get();
+    return ReflectionTestUtils.invokeMethod(all,part);
+  }
+
   private static void remove(ArrayNode routes,String operation) {
     for(int n=routes.size()-1;n>=0;n--) if(operation.equals(routes.get(n).get("operation").asText())) {
       routes.remove(n);
@@ -117,7 +131,7 @@ class RowCustodyRouteTest {
     var with=gateway(routes->{}).rehearsalProfile(TENANT,"csv-1");
     assertThat(with.binding()).isEqualTo(without.binding());
     // It never stands in for one of the fourteen.
-    assertThatThrownBy(()->gateway(routes->remove(routes,"HEAD"))).hasMessageContaining("14 rotte");
+    assertThatThrownBy(()->gateway(routes->remove(routes,"HEAD")).rehearsalProfile(TENANT,"csv-1")).hasMessageContaining("14 rotte");
   }
 
   @Test void itGoesOnlyFromOnboardingToUdpOnItsOwnPath() {
@@ -131,7 +145,8 @@ class RowCustodyRouteTest {
     assertThatThrownBy(()->RowControlGateway.validate(key,java.net.URI.create(url.toString().replace("/lake/","/udp/lake/")),null,scope))
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(()->gateway(routes->((com.fasterxml.jackson.databind.node.ObjectNode)routes.get(routes.size()-1))
-        .put("sourceId","api-1"))).isInstanceOf(IllegalArgumentException.class);
+        .put("sourceId","api-1")).rehearsalProfile(TENANT,"csv-1")).isInstanceOfSatisfying(DomainFailure.class,
+        f->assertThat(f.code()).isEqualTo("ONB_CONFIGURATION_INVALID"));
   }
 
   /** The practice may be finished or revoked: the question needs its own permission, not a load that is still approved. */
@@ -151,7 +166,7 @@ class RowCustodyRouteTest {
 
   @Test void periodicHttpRetriesTheIdenticalRequestEvenWithBadHints() throws Exception {
     var gateway=gateway(routes->{});
-    var routes=(Map<?,?>)ReflectionTestUtils.getField(gateway,"routes");
+    var routes=installed(gateway,"routes");
     var template=new RowControlGateway.Key(TENANT,"$CSV","ONBOARDING","UDP","CHECK");
     var route=(RowControlGateway.Route)routes.get(template);
     var client=mock(java.net.http.HttpClient.class);
@@ -188,7 +203,7 @@ class RowCustodyRouteTest {
       for(var file:dir.toFile().listFiles()) assertThat(file.delete()).isTrue();
     };
     var gateway=gateway(routes->{});
-    var routes=(Map<?,?>)ReflectionTestUtils.getField(gateway,"routes");
+    var routes=installed(gateway,"routes");
     var key=new RowControlGateway.Key(TENANT,"$CSV","ONBOARDING","UDP","CHECK");
     var route=(RowControlGateway.Route)routes.get(key);
     var client=mock(java.net.http.HttpClient.class);
@@ -211,15 +226,91 @@ class RowCustodyRouteTest {
     }
   }
 
+  /** Without its routes the service starts. What needs them waits, and nothing is taken from the queues. */
+  @Test void theRoutesMayArriveAfterTheService() throws Exception {
+    var file=dir.resolve("routes");
+    var kept=new String[1];
+    withoutRoutes=content->{
+      kept[0]=content;
+      try { Files.delete(file); } catch(java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+    };
+    var gateway=gateway(routes->{});
+    var body=JSON.createObjectNode().put("tenant",TENANT).put("sourceId","csv-1");
+    for(org.assertj.core.api.ThrowableAssert.ThrowingCallable use:List.<org.assertj.core.api.ThrowableAssert.ThrowingCallable>of(
+        ()->gateway.rehearsalProfile(TENANT,"csv-1"),()->gateway.client(TENANT,"ONBOARDING"),()->ask(gateway),
+        ()->gateway.fingerprint(body,"UDP")))
+      assertThatThrownBy(use).isInstanceOfSatisfying(DomainFailure.class,RowCustodyRouteTest::waits);
+    clearInvocations(database);
+    gateway.poll();
+    verifyNoInteractions(database);
+    for(String wrong:List.of("{","{\"routes\":[]}",kept[0].replace("\"scope\"","\"SENTINEL\""))) {
+      Files.writeString(file,wrong);
+      assertThatThrownBy(()->gateway.rehearsalProfile(TENANT,"csv-1")).isInstanceOfSatisfying(DomainFailure.class,f->{
+        assertThat(f.code()).isEqualTo("ONB_CONFIGURATION_INVALID");
+        assertThat(f.status().value()).isEqualTo(500);
+        assertThat(f.toString()).doesNotContain("SENTINEL",dir.toString());
+      });
+    }
+    Files.writeString(file,kept[0]);
+    assertThat(gateway.rehearsalProfile(TENANT,"csv-1").binding()).isNotNull();
+    assertThat(gateway.client(TENANT,"ONBOARDING")).isEqualTo("onboarding-example");
+  }
+
+  @Test void aMissingClientCertificateIsAWaitAndAWrongOneIsAnError() throws Exception {
+    keyStore.add(new IllegalStateException("SENTINEL",new java.io.UncheckedIOException(new java.io.FileNotFoundException("SENTINEL"))));
+    keyStore.add(new IllegalStateException("SENTINEL"));
+    var gateway=gateway(routes->{});
+    assertThatThrownBy(()->gateway.rehearsalProfile(TENANT,"csv-1")).isInstanceOfSatisfying(DomainFailure.class,RowCustodyRouteTest::waits);
+    assertThatThrownBy(()->gateway.rehearsalProfile(TENANT,"csv-1")).isInstanceOfSatisfying(DomainFailure.class,f->{
+      assertThat(f.code()).isEqualTo("ONB_CONFIGURATION_INVALID");
+      assertThat(f.toString()).doesNotContain("SENTINEL");
+    });
+    assertThat(gateway.rehearsalProfile(TENANT,"csv-1").binding()).isNotNull();
+  }
+
+  private static void waits(DomainFailure failure) {
+    assertThat(failure.status().value()).isEqualTo(503);
+    assertThat(failure.code()).isEqualTo("ONB_CONFIGURATION_WAIT");
+    assertThat(failure.properties()).containsEntry("retryable",true).containsEntry("retryAfter",60);
+    assertThat(RowRetry.definitive(failure)).isFalse();
+    assertThat(RowRetry.reason(failure)).isEqualTo("SERVICE");
+  }
+
+  /** The identity provider replaces the tokens while this service reads its routes. */
+  @Test void aRotationDuringTheStartIsNotAWrongConfiguration() throws Exception {
+    var going=new java.util.concurrent.atomic.AtomicBoolean(true);
+    var rotation=new Thread[3];
+    for(int n=0;n<rotation.length;n++) {
+      var away=dir.resolve("away-"+n);
+      rotation[n]=new Thread(()->{
+        while(going.get()) for(var file:Objects.requireNonNull(dir.toFile().listFiles((d,name)->name.startsWith("ouf."))))
+          try {
+            Files.move(file.toPath(),away,StandardCopyOption.REPLACE_EXISTING);
+            Files.move(away,file.toPath(),StandardCopyOption.REPLACE_EXISTING);
+          } catch(java.io.IOException other) { /* another rotation holds it */ }
+      });
+    }
+    beforeStart=()->{ if(!rotation[0].isAlive()) for(var thread:rotation) thread.start(); };
+    try {
+      for(int start=0;start<60;start++) {
+        var gateway=gateway(routes->{});
+        assertThat(gateway.rehearsalProfile(TENANT,"csv-1").binding()).as("start "+start).isNotNull();
+      }
+    } finally {
+      going.set(false);
+      for(var thread:rotation) thread.join();
+    }
+  }
+
   /** Only the refusal of a document that carries the rows of the file concerns its size. */
   @Test void aRefusalForSizeIsDefinitiveOnlyForADocumentWithTheRows() throws Exception {
     var gateway=gateway(routes->{});
-    var routes=(Map<?,?>)ReflectionTestUtils.getField(gateway,"routes");
+    var routes=installed(gateway,"routes");
     var key=new RowControlGateway.Key(TENANT,"$CSV","ONBOARDING","UDP","CHECK");
     var route=(RowControlGateway.Route)routes.get(key);
     var client=mock(java.net.http.HttpClient.class);
     var answer=mock(java.net.http.HttpResponse.class,RETURNS_DEEP_STUBS);
-    var certificates=(Map<?,?>)ReflectionTestUtils.getField(gateway,"periodicCertificates");
+    var certificates=installed(gateway,"certificates");
     var session=mock(javax.net.ssl.SSLSession.class);
     when(session.getLocalCertificates()).thenReturn(new java.security.cert.Certificate[]{(java.security.cert.Certificate)certificates.get(key)});
     when(answer.sslSession()).thenReturn(Optional.of(session));

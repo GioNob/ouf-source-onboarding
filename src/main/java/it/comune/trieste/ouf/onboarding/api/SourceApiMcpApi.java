@@ -264,6 +264,8 @@ public class SourceApiMcpApi {
       String tool = capability != null && capability.startsWith("ouf.source.api.") ? capability.substring(4) : SourceApiNext.COLLECTIONS;
       properties.put("next",SourceApiNext.poll(tool,args,failure.code(),properties.get("deadline"),delay.longValue()));
     }
+    if ("ONB_CONFIGURATION_WAIT".equals(failure.code()))
+      properties.put("next",SourceApiNext.step("POLL",failure.code(),failure.getMessage()));
     return error(failure.status().value(),failure.code(),properties);
   }
 
@@ -274,7 +276,10 @@ public class SourceApiMcpApi {
     body.put("reasonCode",code);
     body.putIfAbsent("retryable",false);
     body.putIfAbsent("next",SourceApiNext.blocked(code,"OPERATOR",java.util.List.of(),"La richiesta richiede una verifica prima di proseguire."));
-    return ResponseEntity.status(status).body(body);
+    var reply = ResponseEntity.status(status);
+    if (Boolean.TRUE.equals(body.get("retryable")) && body.get("retryAfter") instanceof Number seconds)
+      reply.header(org.springframework.http.HttpHeaders.RETRY_AFTER,Long.toString(seconds.longValue()));
+    return reply.body(body);
   }
 
   @ExceptionHandler(SecurityException.class) ResponseEntity<?> denied() {
