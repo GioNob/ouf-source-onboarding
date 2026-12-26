@@ -296,7 +296,7 @@ class RowVectorTest {
     if (base.startsWith("bundle-")) {
       var b=fixture("esempi/"+base);
       MappingBundleCompiler.verify(doc,model(base.substring(7)),manifest,pins(b));
-    } else if (base.startsWith("esito")) LotOutcome.validate(doc,fixture("esempi/bundle-attesa"));
+    } else if (base.startsWith("esito")) LotOutcome.validate(withHeldRows(doc),fixture("esempi/bundle-attesa"));
     else RowModel.validate(doc,manifest);
   }
 }

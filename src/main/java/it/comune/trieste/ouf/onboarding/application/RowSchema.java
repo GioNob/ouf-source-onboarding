@@ -12,6 +12,7 @@ final class RowSchema {
   static final RowSchema V2 = new RowSchema("ouf.row-model.v2");
   static final RowSchema BUNDLE = new RowSchema("ouf.mapping-bundle.v1");
   static final RowSchema OUTCOME = new RowSchema("ouf.lot-outcome.v1");
+  private static final RowSchema HELD = new RowSchema("ouf.held-rows.v1");
   private static final RowSchema NEXT = new RowSchema("contract-next-step-v1.json");
   // The two grammars share logical IDs. Load the extension only on the enabled path.
   private static final class Local {
@@ -45,6 +46,11 @@ final class RowSchema {
   }
 
   static void outcome(JsonNode event) {
+    if (event.has("heldRows")) {
+      var base=event.<com.fasterxml.jackson.databind.node.ObjectNode>deepCopy();
+      HELD.verify(base.remove("heldRows"));
+      event=base;
+    }
     if (event.has("pendingSummary")) Codes.OUTCOME.verify(LotOutcome.withoutClasses(event));
     else OUTCOME.verify(event);
   }

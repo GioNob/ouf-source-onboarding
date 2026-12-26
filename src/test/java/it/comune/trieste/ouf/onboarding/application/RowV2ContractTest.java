@@ -19,6 +19,19 @@ class RowV2ContractTest {
   static ObjectNode fixture(String name) throws Exception {
     return parse(Files.readAllBytes(ROOT.resolve(name+".json")));
   }
+  /** The frozen examples come before the held rows. An API lot always declares them, even when there are none. */
+  static ObjectNode withHeldRows(ObjectNode event) {
+    boolean signed=event.path("outcomeHash").asText().equals(hash(event.deepCopy().without("outcomeHash")));
+    var held=event.putObject("heldRows").put("contract","ouf.held-rows.v1").put("rows",0).put("withoutId",0).put("complete",true);
+    held.putArray("ids");
+    held.putArray("excludedIds");
+    if (signed) sign(event);
+    return event;
+  }
+  static void sign(ObjectNode event) {
+    event.remove("outcomeHash");
+    event.put("outcomeHash",hash(event));
+  }
   static ObjectNode model(String name) throws Exception { return (ObjectNode)fixture("casi-riferimento/"+name).required("model"); }
 
   @BeforeAll static void verifyInventory() throws Exception {
@@ -264,7 +277,7 @@ class RowV2ContractTest {
       assertThatThrownBy(() -> {
         if (base.startsWith("bundle-")) MappingBundleCompiler.verify(invalid,model(base.substring(7)),catalog,
             pins(fixture("esempi/"+base)));
-        else if (base.startsWith("esito")) LotOutcome.validate(invalid,fixture("esempi/bundle-attesa"));
+        else if (base.startsWith("esito")) LotOutcome.validate(withHeldRows(invalid),fixture("esempi/bundle-attesa"));
         else RowModel.validate(invalid,catalog);
       }).as(file).isInstanceOf(IllegalArgumentException.class);
     }
@@ -284,7 +297,7 @@ class RowV2ContractTest {
 
   @ParameterizedTest @ValueSource(strings={"esito","esito-bloccato","esito-list_changed","esito-list_missing"})
   void lot(String name) throws Exception {
-    var event=fixture("esempi/"+name);
+    var event=withHeldRows(fixture("esempi/"+name));
     var b=fixture("esempi/bundle-attesa");
     LotOutcome.validate(event,b);
     String key=LotOutcome.key(event.get("lot"));

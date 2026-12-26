@@ -1,6 +1,7 @@
 package it.comune.trieste.ouf.onboarding.api;
 
 import static it.comune.trieste.ouf.onboarding.api.SourceApiThs.*;
+import com.fasterxml.jackson.databind.JsonNode;
 import it.comune.trieste.ouf.authorization.ServletAuthorization;
 import it.comune.trieste.ouf.onboarding.application.RowExchange;
 import it.comune.trieste.ouf.onboarding.application.RowModelService;
@@ -65,10 +66,26 @@ class RowExchangeApi {
     var report=exchange.report(principal(request),analysisId,lotId);
     return page("Rapporto del lotto","<h2>Esito di Ingestion · "+esc(report.path("status").asText())+"</h2>"
         +(report.path("conflict").asBoolean()?"<p>Consegne discordanti. È necessario un riesame.</p>":"")
+        +heldRows(report)
         +"<p>La visibilità è decisa da UDP e non è attestata da questo rapporto.</p>"
         +(report.path("assessmentUnavailable").asBoolean() || report.path("reviews").size()>report.path("proposals").size()?"<p>Valutazione dei distinti incompleta. Occorre la prova autorizzata.</p>":"")
         +"<p>Le misure si riferiscono alla revisione indicata. I codici irrisolti richiedono un riesame umano. "
         +"Nessuna mappa è stata aggiornata automaticamente.</p><pre>"+esc(report.toPrettyString())+"</pre>");
+  }
+
+  private static String heldRows(JsonNode report) {
+    var counts=report.path("heldRows");
+    long rows=counts.path("rows").asLong();
+    if (rows==0) return "";
+    long withoutId=counts.path("withoutId").asLong();
+    String message=rows==1
+        ? "1 riga è in quarantena perché contiene errori. Se quell’oggetto era già pubblicato, resta visibile la sua ultima versione valida. Quando la fonte la manderà corretta entrerà da sola."
+        : rows+" righe sono in quarantena perché contengono errori. Se quegli oggetti erano già pubblicati, resta visibile la loro ultima versione valida. Quando la fonte le manderà corrette entreranno da sole.";
+    if (withoutId==1) message+=" Di 1 riga non si capisce a quale oggetto si riferisce.";
+    if (withoutId>1) message+=" Di "+withoutId+" righe non si capisce a quali oggetti si riferiscono.";
+    if (withoutId>0 || !counts.path("complete").asBoolean())
+      message+=" Per prudenza restano visibili anche gli oggetti che oggi non sono arrivati: alcuni potrebbero non esistere più.";
+    return "<p>"+("COMPLETE".equals(report.path("status").asText())?"Aggiornamento concluso. ":"")+message+"</p>";
   }
 
   @ExceptionHandler(SecurityException.class)

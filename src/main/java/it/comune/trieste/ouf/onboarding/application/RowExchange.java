@@ -261,8 +261,11 @@ public class RowExchange {
         .param("s",lot.at("/scope/sourceId").asText()).query(String.class).optional().orElseThrow(SecurityException::new);
     var mapping=resolve(p,ref,WRITE,false);
     if (!mapping.required("scope").equals(lot.get("scope"))) throw new SecurityException();
-    try { RowSchema.outcome(event); }
-    catch(IllegalArgumentException invalid) { throw reject(managed,lot,"OUTCOME_SCHEMA"); }
+    try { LotOutcome.envelope(event,mapping); }
+    catch(ArithmeticException overflow) { throw reject(managed,lot,"OUTCOME_ROWS"); }
+    catch(IllegalArgumentException invalid) {
+      throw reject(managed,lot,"ROW_BALANCE".equals(invalid.getMessage())?"OUTCOME_ROWS":"OUTCOME_SCHEMA");
+    }
     var key=LotOutcome.key(lot);
     String digest=event.required("outcomeHash").asText();
     var unsigned=event.deepCopy();
@@ -338,6 +341,10 @@ public class RowExchange {
     boolean full=allowed.size()==bundle.get("include").size();
     if (full) {
       for (String k:List.of("rows","represented","duplicateRows","excluded","blocks","results")) report.set(k,event.get(k));
+      if (event.has("heldRows")) {
+        var counts=report.putObject("heldRows");
+        for (String k:List.of("rows","withoutId","complete")) counts.set(k,event.get("heldRows").get(k));
+      }
     } else report.put("assessmentUnavailable",true);
     for (String key:List.of("anomalies","measures","reviews")) {
       var array=report.putArray(key);
