@@ -46,6 +46,7 @@ class RowCsvPersistenceTest {
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"columnAccess",false);
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"localKey",false);
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"linksChoice",false);
+    rowNumbers(false);
     lotLimits(10_000,33_554_432,67_108_864);
   }
   @Autowired SourceApiRecovery recovery;
@@ -79,6 +80,7 @@ class RowCsvPersistenceTest {
         +";Vuota\nM03;Luce\nM04;Ombra\nM03;Ombra\nM05\nsigla;titolo\nTOTALE;3\nM06;Luce;in più\nM07;Tre\nM07;Tre\nM08;Luce\n");
     else if (info.getTags().contains("noRowEnters")) vector.put("csv","sigla;titolo\nM01\nM02;Luce;x\n");
     else if (info.getTags().contains("otherKey")) vector.put("csv","sigla;titolo\nM01;Uno\nM01;Due\nM01;Tre\nM02;Quattro\n");
+    else if (info.getTags().contains("noCode")) vector.put("csv","sigla;titolo\nA;Uno\nA;Uno\nB;Due\nA;Uno\nC;Uno\nD\n");
     else if (info.getTags().contains("onlyCopies")) vector.put("csv","sigla;titolo\nM01;Luce\nM01;Luce\nM02;Ombra\nM02;Ombra\n");
     else waiting=false;
     if (info.getTags().contains("names")) vector.put("csv",vector.get("csv").asText().replace("Luce","Mario Rossi").replace("Ombra","Anna Verdi"));
@@ -2084,6 +2086,93 @@ class RowCsvPersistenceTest {
     assertThat(csv.rowList(human,challenge,practice)).isEqualTo(list);
     assertThat(csv.read(user,id,practice)).containsEntry("heldRows",8).containsEntry("rowCount",13);
     assertThat(told()).isEqualTo(told);
+  }
+
+  private void rowNumbers(boolean enabled) {
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"rowNumbers",enabled);
+  }
+
+  private ObjectNode withoutKey() {
+    var basis=(ObjectNode)vector.at("/rounds/0/proposal/basis");
+    ((ObjectNode)basis.at("/plan/groups/0")).putArray("key");
+    ((ObjectNode)basis.at("/plan/leaves/0/target")).put("role","PROPERTY");
+    return basis;
+  }
+
+  /** From the proposal to the candidate, with a restart at each step and the switch off for what is already approved. */
+  @Test @Tag("columnAccess") @Tag("noCode") void aFileWithoutACodeIsExplainedApprovedAndCompiledOnce() {
+    var basis=withoutKey();
+    rowNumbers(true);
+    // What the agent has to correct leaves the draft as it was.
+    var target=(ObjectNode)basis.at("/plan/leaves/0/target");
+    target.put("role","IDENTITY");
+    assertThatThrownBy(()->csv.propose(()->user,scope,1,firstProposal())).isInstanceOf(RowCsvPractice.InvalidPlan.class)
+        .hasMessage(RowCsvNumbers.USAGE);
+    target.put("role","PROPERTY");
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("version",1);
+
+    var command=new Prepare(id,scope.practiceRef(),3,UUID.randomUUID().toString(),null,null,
+        SourceUnitProfiles.Reference.parse(pin.get("unitProfileRef")),
+        new RowModelBinding(RowV2.CONTRACT,proposal(0).get("batchId").asText(),scope.analysisId().toString()));
+    csv.propose(()->user,scope,1,proposal(0));
+    var review=csv.prepare(user,command,hash(JSON.valueToTree(command)));
+    var practice=scope.practiceRef();
+    var challenge=(UUID)review.get("challengeId");
+    assertThat(outcome().path("entered_rows").asInt()).isEqualTo(5);
+    var told=told();
+    assertThat(List.of(told.get("entered").asInt(),told.get("held").asInt(),told.get("identicalCopies").asInt(),
+        told.get("questionCount").asInt())).containsExactly(5,1,0,0);
+    assertThat(told.has("rowNumbers")).isFalse();
+    var counts=(JsonNode)csv.card(human,challenge,practice).get("rowCounts");
+    assertThat(counts.get("rowNumbers")).isEqualTo(parse("""
+        {"equalRows":3,"equalGroups":1,"nearest":{"column":"sigla","distinct":3}}
+        """.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+
+    restartRows();
+    assertThat(csv.card(human,challenge,practice).get("rowCounts")).isEqualTo(counts);
+    // Switched off before the approval: it waits, and nothing is decided.
+    rowNumbers(false);
+    assertThatThrownBy(()->csv.decide(human,challenge,practice,"confirm",approval(review),"test"))
+        .isInstanceOfSatisfying(DomainFailure.class,wait->{
+          assertThat(wait.status().value()).isEqualTo(503);
+          assertThat(wait.properties()).containsEntry("retryable",true);
+        });
+    rowNumbers(true);
+    assertThat(csv.decide(human,challenge,practice,"confirm",approval(review),"test")).containsEntry("state","APPROVED");
+    rowNumbers(false);
+    restartRows();
+    var candidate=compiled();
+    assertThat(candidate.at("/asset/rowGroups")).isEqualTo(JSON.valueToTree(List.of("all","all","all","all","all",CC)));
+    assertThat(candidate.at("/mapping/groups/0/key")).isEmpty();
+    assertThat(candidate.at("/publication/extractionProfile/runtime/udp/resolution").size()).isEqualTo(4);
+    assertThat(count("csv_execution")).isOne();
+    assertThat(csv.card(human,challenge,practice).get("rowCounts")).isEqualTo(counts);
+  }
+
+  /** The person may leave out columns, but one must still describe the row: no key does it for them. */
+  @Test @Tag("columnAccess") @Tag("meanings") @Tag("noCode") void theLastColumnOfARowWithoutACodeCannotBeLeftOut() {
+    withoutKey();
+    rowNumbers(true);
+    var review=meaningCard();
+    var challenge=(UUID)review.get("challengeId");
+    var card=csv.card(human,challenge,scope.practiceRef());
+    assertThat(((JsonNode)card.get("rowCounts")).at("/rowNumbers/equalRows").asInt()).isEqualTo(3);
+    var body=choice(review,true);
+    assertThat(offerSet.at("/columns/0/use").asText()).isEqualTo("VALUE");
+    body.withObject("/columns/0").put("action","EXCLUDE").remove("optionId");
+    assertThatThrownBy(()->submit(challenge,body)).isInstanceOfSatisfying(DomainFailure.class,refused->
+        assertThat(refused.properties().toString()).contains("COMBINATION"));
+  }
+
+  @Test @Tag("columnAccess") @Tag("noCode") void withoutTheSwitchAFileWithoutACodeStaysRefused() {
+    withoutKey();
+    var proposal=firstProposal();
+    doThrow(transientFailure()).when(semantic).assess(eq(tenant),any());
+    csv.propose(()->user,scope,1,proposal);
+    var body=callback(0).put("expectedVersion",2);
+    csv.evidence(()->worker(RowFileReview.EVIDENCE),scope,2,evidencePage(2,0,6),0,6);
+    assertThatThrownBy(()->csv.attest(()->worker(RowModelService.ATTEST),scope,2,body)).hasMessage("RECORD_KEY");
+    assertThat(count("csv_receipt")).isZero();
   }
 
   /** Eight rows of thirteen wait, and the agent never hears of them as values that are missing. */

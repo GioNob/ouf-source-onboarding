@@ -36,6 +36,7 @@ final class RowRefusal {
         "GROUP_REASON","GROUP_MISSING","GROUP_OVERLAP","GROUP_CONDITION","NO_RECORD_GROUP","DUPLICATE_DEFAULT","RECORD_KEY",
         "RECORD_GROUP_REF","RECORD_REFERENCE_UNRESOLVED","KEY_INCOMPLETE","KEY_SCOPE",RowCsvRows.REDUNDANT,
         RowLocalKey.INVALID,RowLocalKey.USAGE,"CSV_RECORD_PROPERTY_REQUIRED");
+    put(all,"Occorre rivedere come si distinguono le righe: o ognuna ha un codice, o le numera ouf.",RowCsvNumbers.MIXED,RowCsvNumbers.USAGE);
     put(all,"Occorre rivedere gli oggetti collegati alla riga.",
         "NODE_KEY","NODE_KEY_REPEATED","NODE_SCOPE","NODE_PORTION","NODE_CYCLE","UNKNOWN_PARENT","ROOT_SHADOW");
     put(all,"Occorre rivedere il significato o la trasformazione di alcune colonne.",
@@ -63,6 +64,11 @@ final class RowRefusal {
 
   /** What the agent has to do. */
   static String instruction(String code) {
+    if (RowCsvNumbers.MIXED.equals(code)) return "Alcuni gruppi che entrano hanno una chiave e altri no. Indica la chiave "
+        +"in ogni gruppo. Se l’elenco non ha un codice, lascia key vuota in tutti: le righe le numera ouf.";
+    if (RowCsvNumbers.USAGE.equals(code)) return "Con key vuota le righe le numera ouf. Usa scope LOT, togli i ruoli IDENTITY "
+        +"e LOCAL_KEY dalle colonne della riga e togli recordGroup dai collegamenti. Se una colonna è il codice della fonte, "
+        +"indicala come chiave.";
     return PROOF_STALE.equals(code)?"La prova che lega i significati alle colonne è superata. Ripeti la verifica delle colonne "
         +"con semantic.discovery.assess sul pin corrente, poi presenta la stessa proposta in una nuova revisione. "
         +"Non attendere e non cambiare le scelte della persona.":message(code);

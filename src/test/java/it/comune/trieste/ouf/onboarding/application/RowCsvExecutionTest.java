@@ -540,6 +540,29 @@ class RowCsvExecutionTest {
     assertThat(check.at("/mapping/projections/1/classIri")).isEqualTo(check.at("/mapping/roots/dataset"));
   }
 
+  /** Five rows without a code, three of them equal: all are published, and nobody looks for the property that names them. */
+  @Test void rowsWithoutACodeAreCompiledWithoutAKeyProperty() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var model=(ObjectNode)v.at("/rounds/1/callback/model");
+    RowCsvAccessTest.restrict(model);
+    ((ObjectNode)model.at("/plan/leaves/0/target")).put("role","PROPERTY");
+    ((ObjectNode)model.at("/plan/groups/0")).putArray("key");
+    var check=compilePlan(v,"sigla;titolo\nA;Uno\nA;Uno\nB;Due\nA;Uno\nC;Uno\n");
+    assertThat(check.at("/asset/rowGroups")).isEqualTo(JSON.valueToTree(List.of("all","all","all","all","all")));
+    var mapping=check.get("mapping");
+    assertThat(mapping.at("/groups/0/key")).isEmpty();
+    assertThat(mapping.at("/groups/0/scope").asText()).isEqualTo("LOT");
+    var resolution=check.at("/publication/extractionProfile/runtime/udp/resolution");
+    var fields=new ArrayList<String>();
+    resolution.fieldNames().forEachRemaining(fields::add);
+    assertThat(fields).containsExactlyInAnyOrder("strategyId","strategyVersion","policyRef","canonicalType");
+    // Ingestion and UDP refuse a key property here, so the archive must not hold it either.
+    var wrong=check.get("publication").deepCopy();
+    ((ObjectNode)wrong.at("/extractionProfile/runtime/udp/resolution")).put("matchProperty","urn:x");
+    RowPublication.executionPins(check.get("publication"),mapping,check.at("/evidence/manifest"));
+    assertThatThrownBy(()->RowPublication.executionPins(wrong,mapping,check.at("/evidence/manifest"))).hasMessage("ROW_EXECUTION_PINS");
+  }
+
   @Test void groupKeyMustBelongToRecord() throws Exception {
     var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
     ((ObjectNode)v.at("/rounds/1/callback/model/plan/leaves/0/target")).put("node","dataset");

@@ -55,6 +55,8 @@ final class RowCsvCompiler {
     marker(a);
     var model=a.model.deepCopy();
     boolean local=enabled && RowLocalKey.present(model);
+    // Without a published key the identity comes from the acquisition, not from a property of the row.
+    boolean keyless=local || RowCsvNumbers.numbered(model);
     var src=model.required("source");
     var id=src.required("sourceId").asText();
     var plan=model.required("plan");
@@ -134,10 +136,10 @@ final class RowCsvCompiler {
       rules.addObject().put("sourceField",iri).put("propertyIri",iri).put("accessLabel",label)
           .put("datatype",datatype).putArray("authorityOrder").add(id);
     }
-    require((local || key!=null) && !a.environment.isBlank() && !a.policy.isBlank(),"CSV_NATIVE_POLICY");
+    require((keyless || key!=null) && !a.environment.isBlank() && !a.policy.isBlank(),"CSV_NATIVE_POLICY");
     var resolution=udp.putObject("resolution").put("strategyId","SOURCE").put("strategyVersion","1").put("policyRef",a.policy)
         .put("canonicalType",root);
-    if(!local) resolution.put("canonicalKeyProperty",key).put("matchProperty",key);
+    if(!keyless) resolution.put("canonicalKeyProperty",key).put("matchProperty",key);
     RowPublication.projection(model,names);
     var projections=JSON.createArrayNode();
     boolean controlled=RowV2.columnPolicy(model);

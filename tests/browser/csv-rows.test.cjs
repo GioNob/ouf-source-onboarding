@@ -407,6 +407,53 @@ test('while the choices on the columns are being checked, those on the rows say 
   });
 });
 
+test('a list without a code says before the approval what a number is and what it cannot do',async()=>{
+  const evil='<img src=x onerror=alert(1)>\u202egnp l’età';
+  const shown=async(facts,plain=false)=>{
+    const data=sheet(true), card=review(first,data);
+    if (plain) {
+      const model=structuredClone(require('../../contracts/row-qualification/csv-practice.json').rounds[0].callback.model);
+      model.source.observed.rowCount=301;
+      model.plan.leaves[0].target.role='PROPERTY';
+      card.card.rowModel=model;
+    }
+    Object.assign(card.card.rowModel.plan.groups[0],{key:[],scope:'LOT'});
+    card.card.rowCounts.rowNumbers=facts;
+    for (const column of card.card.meaningReview.columns) {
+      column.use='VALUE';
+      column.choice={action:'SELECT',optionId:column.options[0].optionId,open:false,checked:false};
+    }
+    if (plain) delete card.card.meaningReview;
+    let text;
+    await visit(name=>name.endsWith('/rows') ? [200,data] : [200,card],async page=>{
+      const box=page.getByRole('region',{name:'Elenco senza un codice'});
+      await box.waitFor();
+      text=await box.innerText();
+      assert.equal(await box.locator('img').count(),0);
+      assert.equal(await box.evaluate(node=>!!node.closest('details')),false);
+      // The person meets it before the buttons.
+      assert.equal(await box.evaluate(node=>[...document.querySelectorAll('button')].filter(b=>b.textContent.startsWith('Approva'))
+        .every(b=>!!(node.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING))),true);
+      assert.equal((await page.locator('main').innerText()).includes('in base a .'),false);
+      await picture(page,'8-senza-codice'+(plain?'-semplice':''));
+    });
+    return text.split(/\n+/);
+  };
+  const number='Questo elenco non ha un codice. ouf numera le righe. Il numero serve solo a ouf: non è un codice e non si vede nei dati pubblicati.';
+  const later='Se in futuro correggi una riga, per ouf sarà una riga nuova. Quella vecchia non si vedrà più e i link verso di lei non funzioneranno. Per evitarlo serve una colonna con un codice.';
+  const nearest={column:'nome',distinct:298};
+  for (const plain of [false,true]) assert.deepEqual(await shown({equalRows:3,equalGroups:1,nearest},plain),[number,
+    'La colonna più vicina a un codice è «nome»: ha 298 valori diversi su 301 righe. Se è un codice assegnato dalla fonte, chiedi modifiche.',
+    'Nelle colonne caricate 3 righe sono uguali fra loro. Entrano tutte.',later]);
+  assert.equal((await shown({equalRows:12000,equalGroups:40,nearest}))[2],
+    'Nelle colonne caricate 12.000 righe sono uguali fra loro, in 40 gruppi. Entrano tutte.');
+  assert.deepEqual(await shown({equalRows:0,equalGroups:0}),[number,later]);
+  const hostile=await shown({equalRows:0,equalGroups:0,nearest:{column:evil,distinct:301}});
+  assert.equal(hostile.length,3);
+  assert.ok(hostile[1].startsWith('«<img src=x onerror=alert(1)>') && hostile[1].includes('l’età» è diversa in ogni riga. È un codice della fonte?'));
+  assert.equal(hostile[1].includes('\u202e'),false);
+});
+
 test('hostile text stays text, and twenty thousand rows out of a hundred thousand answer at once',async()=>{
   const evil='<img src=x onerror=alert(1)>\u202egnp', data=sheet(false);
   data.header=[evil,'nome','quartiere'];

@@ -303,7 +303,10 @@ class RowCsvAccessTest {
     assertThat(RowCsvLinks.labels(basis,confirmed)).containsOnly(entry("urn:link",expected));
     assertThat(RowCsvLinks.choices(basis)).containsExactly(new RowCsvLinks.Choice(
         Set.of("titolo"),Set.of(),!nameOpen));
-    key.removeAll();
+    // With and without a key in the same file nothing is open.
+    ObjectNode other=basis.at("/plan/groups/0").deepCopy();
+    other.put("id","other").putArray("key");
+    basis.withArray("/plan/groups").add(other);
     assertThat(RowCsvLinks.labels(basis,true)).containsValue("RESTRICTED");
     basis.withArray("/plan/groups").removeAll();
     assertThat(RowCsvLinks.labels(basis,true)).containsValue("RESTRICTED");
@@ -329,7 +332,10 @@ class RowCsvAccessTest {
     assertThat(RowCsvLinks.readWithRow(basis,false)).isEmpty();
     assertThat(RowCsvLinks.outside(basis,false)).containsExactly(new RowCsvPractice.Outside("detail",List.of("titolo"),
         RowCsvPractice.Reason.APPROVED,List.of(),false));
-    basis.withArray("/plan/groups/0/key").removeAll();
+    // Rows without a code are told apart by ouf: their links follow the same public columns.
+    var key=basis.withArray("/plan/groups/0/key").removeAll();
+    assertThat(RowCsvLinks.outside(basis,true)).isEmpty();
+    key.add("absent");
     assertThat(RowCsvLinks.outside(basis,true)).containsExactly(new RowCsvPractice.Outside("detail",List.of("titolo"),
         RowCsvPractice.Reason.UNLINKED,List.of(),false));
   }
