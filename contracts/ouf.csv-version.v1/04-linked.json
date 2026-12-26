@@ -1,0 +1,1872 @@
+{
+  "input": {"csv":"code;title;note\nK4;D;delta\nK3;C;gamma\nK2;B;beta\nK1;A;alpha\n","assigned":[]},
+  "create": {
+    "contract": "ouf.row-model.v2",
+    "commandKey": "10000000-0000-4000-8000-000000000404",
+    "assetId": "10000000-0000-4000-8000-000000000402",
+    "unitProfileRef": {
+      "profileId": "10000000-0000-4000-8000-000000000405",
+      "profileVersion": 1,
+      "unitRef": "table:0",
+      "schemaHash": "sha256:dbd83ff9a6528bf99e1964c597fd79a5ea6f23a93d63c68465ba4065b9783aa2"
+    },
+    "destination": {
+      "mode": "REPLACE",
+      "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+      "basePracticeRef": "10000000-0000-4000-8000-000000000301",
+      "basePublicationRef": "10000000-0000-4000-8000-000000000301:3:sha256:963767857d5badb7cf511f83b9034c230a4f8b8a4094eccce895534aeb4f2f65"
+    }
+  },
+  "start": {
+    "contract": "ouf.csv-version.v1",
+    "tenant": "test",
+    "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+    "typeCode": "CSV_4A79628837761CB6",
+    "partitionKey": "part-0",
+    "practiceRef": "10000000-0000-4000-8000-000000000401",
+    "revision": 1,
+    "requestHash": "sha256:3b931b7800a9b9ef7c868d163909c54760f8977dae89c1a0910451aaccf7f44b",
+    "destination": {
+      "mode": "REPLACE",
+      "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+      "basePracticeRef": "10000000-0000-4000-8000-000000000301",
+      "basePublicationRef": "10000000-0000-4000-8000-000000000301:3:sha256:963767857d5badb7cf511f83b9034c230a4f8b8a4094eccce895534aeb4f2f65"
+    },
+    "baseSequenceNo": 3,
+    "baseOutcomeHash": "sha256:21e1f241b798660835cdf6f32043aa554cc2419cb6a18b7493870322c2e8a80e",
+    "continuity": {
+      "tenant": "test",
+      "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+      "basePracticeRef": "10000000-0000-4000-8000-000000000301",
+      "basePublicationRef": "10000000-0000-4000-8000-000000000301:3:sha256:963767857d5badb7cf511f83b9034c230a4f8b8a4094eccce895534aeb4f2f65",
+      "baseOutcomeHash": "sha256:21e1f241b798660835cdf6f32043aa554cc2419cb6a18b7493870322c2e8a80e",
+      "planHash": "sha256:89d49b6ced1596079c1d81e7e22ee5f8feb9bff69d8925672099bd17266e0528",
+      "identityPlanHash": "sha256:07822d8135c1cb9093595c81ee145a89e1c5841c0ab21a73dbe06be4c016f4de",
+      "decisionId": "10000000-0000-4000-8000-000000000308"
+    },
+    "fileHash": "sha256:81ef4fe59b741e1de5b833c9b813fdea478eaf720c5f0a151128d284ada284d4",
+    "unitProfileRef": {
+      "profileId": "10000000-0000-4000-8000-000000000405",
+      "profileVersion": 1,
+      "unitRef": "table:0",
+      "schemaHash": "sha256:dbd83ff9a6528bf99e1964c597fd79a5ea6f23a93d63c68465ba4065b9783aa2"
+    },
+    "basisHash": "sha256:a81f4bbb35024526a8255e186d154de1793b1d5c69613abec0e5820e955d6843",
+    "profileHash": "sha256:def4e2323095c5f122be662dcd33f1c4a712ef839fcd289f73326e51acc487e9",
+    "planHash": "sha256:89d49b6ced1596079c1d81e7e22ee5f8feb9bff69d8925672099bd17266e0528",
+    "rows": 4,
+    "choicesHash": "sha256:4ded8f73fba39d59b6f442ae3f16bc6eaa91db81d05287b567017e53e8b833cc",
+    "rowHashesHash": "sha256:e604aec32142a720816c7300afe6ff7a04a7bd3c60c30542364c8117bb6dc19e",
+    "rowGroupsHash": "sha256:c5dbcc5ce98ae4eb519d38e33888e7ba9553d4131d52fb8b8a8ae5d8fe9ac34d",
+    "identityPlan": {
+      "groups": [
+        {
+          "group": "all",
+          "roleRef": "10000000-0000-4000-8000-000000000002",
+          "scope": "LOT",
+          "key": [{"field":"code","reader":"IDENTITY"}]
+        }
+      ],
+      "nodes": [
+        {
+          "node": "detail",
+          "step": 1,
+          "roleRef": "10000000-0000-4000-8000-000000000003",
+          "parentRoleRef": "10000000-0000-4000-8000-000000000002",
+          "propertyIri": "urn:test:detail",
+          "direction": "FORWARD",
+          "resolutionStrategy": "OCCURRENCE",
+          "singlePerParent": true
+        }
+      ]
+    },
+    "identityPlanHash": "sha256:07822d8135c1cb9093595c81ee145a89e1c5841c0ab21a73dbe06be4c016f4de",
+    "keyVersion": 1,
+    "confirmUncertainCessations": false
+  },
+  "opened": {
+    "comparisonRef": "10000000-0000-4000-8000-000000000403",
+    "state": "RECEIVING",
+    "version": 1,
+    "received": [],
+    "more": false
+  },
+  "groups": [
+    {
+      "comparisonRef": "10000000-0000-4000-8000-000000000403",
+      "groupNo": 1,
+      "firstRow": 0,
+      "lastRow": 3,
+      "items": [
+        {
+          "ordinal": 0,
+          "group": "all",
+          "identity": {
+            "roleRef": "10000000-0000-4000-8000-000000000002",
+            "keyHash": "sha256:02361a2e31abd98118bb527d51620592fcf303391ffe6a70a16b7256426fbd2a",
+            "checkHash": "sha256:ba927a4f692249476f63be59dffcacc6b09a1e8e5ce7c898567872c3e62265ac"
+          },
+          "nodes": [{"node":"detail","step":1,"roleRef":"10000000-0000-4000-8000-000000000003","identity":null}]
+        },
+        {
+          "ordinal": 1,
+          "group": "all",
+          "identity": {
+            "roleRef": "10000000-0000-4000-8000-000000000002",
+            "keyHash": "sha256:7936521d37eb07f6829de966764db5b8ff62563c7e2bd7aa9e0a3042dcc455ca",
+            "checkHash": "sha256:dc0e8e39c868944e959fd41ac6e4c031c2c3da4741bbacd5adfa3c0ec27e4ffa"
+          },
+          "nodes": [{"node":"detail","step":1,"roleRef":"10000000-0000-4000-8000-000000000003","identity":null}]
+        },
+        {
+          "ordinal": 2,
+          "group": "all",
+          "identity": {
+            "roleRef": "10000000-0000-4000-8000-000000000002",
+            "keyHash": "sha256:b48df136dc85359423b2209632870d7f78c67c08811420bf8382bffd27740193",
+            "checkHash": "sha256:efbd01eb8124bc7361955c7ca5d7685da56dc024e6a036acded2b5e667e515b2"
+          },
+          "nodes": [{"node":"detail","step":1,"roleRef":"10000000-0000-4000-8000-000000000003","identity":null}]
+        },
+        {
+          "ordinal": 3,
+          "group": "all",
+          "identity": {
+            "roleRef": "10000000-0000-4000-8000-000000000002",
+            "keyHash": "sha256:379521665c537a75ac122b4950c1f4b6c42a1ed4f8c6f80be123a31c90ea8763",
+            "checkHash": "sha256:f267ce6cc04f1c8d2a82188b63c94417c5bc83ec78dc5039b151ef8f63ccf3f0"
+          },
+          "nodes": [{"node":"detail","step":1,"roleRef":"10000000-0000-4000-8000-000000000003","identity":null}]
+        }
+      ],
+      "itemsHash": "sha256:7951bf681526de0a42076636d55d4e60b8fe7122e5b4477e0336075f7d505d61"
+    }
+  ],
+  "resume": {"comparisonRef":"10000000-0000-4000-8000-000000000403","after":0},
+  "progress": {
+    "comparisonRef": "10000000-0000-4000-8000-000000000403",
+    "state": "RECEIVING",
+    "version": 2,
+    "received": [{"groupNo":1,"itemsHash":"sha256:7951bf681526de0a42076636d55d4e60b8fe7122e5b4477e0336075f7d505d61"}],
+    "more": false
+  },
+  "finish": {
+    "comparisonRef": "10000000-0000-4000-8000-000000000403",
+    "expectedVersion": 2,
+    "groupCount": 1,
+    "groupsHash": "sha256:e624dc9be14034f6e43f217c3e911605fdec80e3b75747e17ac56b1ebc0ade4f"
+  },
+  "lookup": {"comparisonRef":"10000000-0000-4000-8000-000000000403"},
+  "effects": [
+    {
+      "keyHash": "sha256:02361a2e31abd98118bb527d51620592fcf303391ffe6a70a16b7256426fbd2a",
+      "action": "RETURNED",
+      "ordinal": 0,
+      "previous": {
+        "id": "d7959083-bd23-4e24-a109-9aaad0228ad2",
+        "linkedId": "0e9157af-163d-412b-88c8-42529a98ece7",
+        "sequenceNo": 2,
+        "ordinal": 3,
+        "active": false
+      }
+    },
+    {
+      "keyHash": "sha256:379521665c537a75ac122b4950c1f4b6c42a1ed4f8c6f80be123a31c90ea8763",
+      "action": "RECOGNIZED",
+      "ordinal": 3,
+      "previous": {
+        "id": "21c5249d-dc1c-4b68-a68b-592fe28ec21a",
+        "linkedId": "a2338410-b16e-4022-a3e5-4f6457225076",
+        "sequenceNo": 3,
+        "ordinal": 1,
+        "active": true
+      }
+    },
+    {
+      "keyHash": "sha256:7936521d37eb07f6829de966764db5b8ff62563c7e2bd7aa9e0a3042dcc455ca",
+      "action": "RECOGNIZED",
+      "ordinal": 1,
+      "previous": {
+        "id": "3bd2db8d-24f8-4043-b5b6-834caf066003",
+        "linkedId": "2d0089ed-e456-4d8a-9156-fc918bd7569c",
+        "sequenceNo": 3,
+        "ordinal": 0,
+        "active": true
+      }
+    },
+    {
+      "keyHash": "sha256:b48df136dc85359423b2209632870d7f78c67c08811420bf8382bffd27740193",
+      "action": "RECOGNIZED",
+      "ordinal": 2,
+      "previous": {
+        "id": "85d5ccec-f40e-46c6-aaa1-b2113fd9982a",
+        "linkedId": "a2ced7b9-290c-42ea-95e5-3c4ef612b415",
+        "sequenceNo": 2,
+        "ordinal": 1,
+        "active": true
+      }
+    }
+  ],
+  "result": {
+    "comparisonRef": "10000000-0000-4000-8000-000000000403",
+    "state": "READY",
+    "version": 3,
+    "counts": {
+      "rows": 4,
+      "represented": 4,
+      "heldRows": 0,
+      "excluded": 0,
+      "identicalCopies": 0,
+      "notRecords": 0,
+      "new": 0,
+      "recognized": 4,
+      "returned": 1,
+      "kept": 0,
+      "ceased": 0
+    },
+    "effectsHash": "sha256:9c0dc92565dfb277cc1eafdbeeb6c1f316ad32450b0bdc39534dc131e5b1c27d",
+    "visibilityBase": {"number":2,"stateHash":"sha256:f386dfa2755510a95b93333c4e9bf3edc432a479304152b5a8871f7436bcc4ac"},
+    "uncertain": 0,
+    "comparisonHash": "sha256:d59509332205608528b62800557f21a9b41a1eb48cd8114181d4599126ea4c78"
+  },
+  "review": {
+    "batchId": "16166b7c6ed669c9249666ad7ae700a9ee73bb76846623a8df3adcdd7b228088",
+    "receiptRef": "10000000-0000-4000-8000-000000000407",
+    "pin": {
+      "tenant": "test",
+      "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+      "practiceRef": "10000000-0000-4000-8000-000000000401",
+      "assetId": "10000000-0000-4000-8000-000000000402",
+      "unitProfileRef": {
+        "profileId": "10000000-0000-4000-8000-000000000405",
+        "profileVersion": 1,
+        "unitRef": "table:0",
+        "schemaHash": "sha256:dbd83ff9a6528bf99e1964c597fd79a5ea6f23a93d63c68465ba4065b9783aa2"
+      },
+      "fileHash": "sha256:81ef4fe59b741e1de5b833c9b813fdea478eaf720c5f0a151128d284ada284d4",
+      "profileHash": "sha256:def4e2323095c5f122be662dcd33f1c4a712ef839fcd289f73326e51acc487e9",
+      "catalog": {
+        "publicationSetId": "10000000-0000-4000-8000-000000000004",
+        "version": "test-1",
+        "hash": "sha256:e7504117e5a078466be591021b1e97fe0ff867046390d326e6455f2538345937"
+      },
+      "generation": "synthetic:release",
+      "contracts": ["ouf.row-model.v2","ouf.mapping-bundle.v1","ouf.lot-outcome.v1"],
+      "version": 1,
+      "state": "ACTIVE",
+      "eligibleFrom": "2026-01-01T00:00:00Z",
+      "sharedLists": [],
+      "points": [],
+      "classifications": []
+    },
+    "model": {
+      "contract": "ouf.row-model.v2",
+      "tenant": "test",
+      "analysisId": "10000000-0000-4000-8000-000000000406",
+      "revision": 1,
+      "source": {
+        "mode": "CSV",
+        "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+        "schemaVersion": "prisma-projection-1",
+        "projection": {
+          "encoding": "UTF-8",
+          "delimiter": ";",
+          "quote": "\"",
+          "header": ["code","title","note"],
+          "columns": {
+            "code": {"type":"string","description":"code","nullable":false},
+            "title": {"type":"string","description":"title","nullable":false},
+            "note": {"type":"string","description":"note","nullable":false}
+          }
+        },
+        "schemaHash": "sha256:dbd83ff9a6528bf99e1964c597fd79a5ea6f23a93d63c68465ba4065b9783aa2",
+        "unitProfileRef": {
+          "profileId": "10000000-0000-4000-8000-000000000405",
+          "profileVersion": 1,
+          "unitRef": "table:0",
+          "schemaHash": "sha256:dbd83ff9a6528bf99e1964c597fd79a5ea6f23a93d63c68465ba4065b9783aa2"
+        },
+        "observed": {
+          "fileHash": "sha256:81ef4fe59b741e1de5b833c9b813fdea478eaf720c5f0a151128d284ada284d4",
+          "rowCount": 4,
+          "columns": {
+            "code": {
+              "nullCount": 0,
+              "distinctCount": 4,
+              "frequenciesHash": "sha256:c94c2c9570d75d289d853713114425eed46cb4f192571b9a8d212fa286b48013"
+            },
+            "title": {
+              "nullCount": 0,
+              "distinctCount": 4,
+              "frequenciesHash": "sha256:dccc758fb7ca4df73bad4ad0532533f8063cff495265fe9c5b070aa908b120f2"
+            },
+            "note": {
+              "nullCount": 0,
+              "distinctCount": 4,
+              "frequenciesHash": "sha256:6c5066dec7b5065e24bf644ae8699f2ae1d100d2c7a5ece47cfa2eb5abecdeb8"
+            }
+          }
+        }
+      },
+      "catalog": {
+        "publicationSetId": "10000000-0000-4000-8000-000000000004",
+        "version": "test-1",
+        "hash": "sha256:e7504117e5a078466be591021b1e97fe0ff867046390d326e6455f2538345937"
+      },
+      "plan": {
+        "grain": "Un oggetto per riga.",
+        "roots": {"record":"urn:test:Record","dataset":"urn:test:Dataset"},
+        "valueMaps": [],
+        "groups": [
+          {
+            "id": "all",
+            "when": [],
+            "action": "INCLUDE",
+            "key": ["code"],
+            "scope": "LOT",
+            "classIri": "urn:test:Record",
+            "reason": "Codice della riga."
+          }
+        ],
+        "nodes": [
+          {
+            "id": "detail",
+            "parent": "record",
+            "portion": "",
+            "reason": "Dettaglio singolo.",
+            "evidenceRefs": ["file"],
+            "path": [
+              {
+                "propertyIri": "urn:test:detail",
+                "direction": "FORWARD",
+                "classIri": "urn:test:Detail",
+                "key": [],
+                "optionalKey": false
+              }
+            ]
+          }
+        ],
+        "leaves": [
+          {
+            "field": "code",
+            "action": "INCLUDE",
+            "reader": "IDENTITY",
+            "dependsOn": [],
+            "alternatives": [],
+            "verdict": "FIT",
+            "evidenceRefs": ["file"],
+            "policyRef": "urn:ouf:csv:access:v1",
+            "reason": "Campo code",
+            "dataAccessLabel": "RESTRICTED",
+            "accessReason": "Riservata per difetto.",
+            "target": {"direction":"FORWARD","node":"record","role":"LOCAL_KEY"}
+          },
+          {
+            "field": "title",
+            "action": "INCLUDE",
+            "reader": "IDENTITY",
+            "dependsOn": [],
+            "alternatives": [],
+            "verdict": "FIT",
+            "evidenceRefs": ["file"],
+            "policyRef": "urn:ouf:csv:access:v1",
+            "reason": "Campo title",
+            "dataAccessLabel": "OPEN",
+            "accessReason": "Apertura esplicita in THS.",
+            "target": {"direction":"FORWARD","node":"record","propertyIri":"urn:test:title","role":"PROPERTY"}
+          },
+          {
+            "field": "note",
+            "action": "INCLUDE",
+            "reader": "IDENTITY",
+            "dependsOn": [],
+            "alternatives": [],
+            "verdict": "FIT",
+            "evidenceRefs": ["file"],
+            "policyRef": "urn:ouf:csv:access:v1",
+            "reason": "Campo note",
+            "dataAccessLabel": "OPEN",
+            "accessReason": "Apertura esplicita in THS.",
+            "target": {"direction":"FORWARD","node":"detail","propertyIri":"urn:test:note","role":"PROPERTY"}
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "id": "file",
+          "ref": "table:0",
+          "kind": "OBSERVED",
+          "detail": "sha256:81ef4fe59b741e1de5b833c9b813fdea478eaf720c5f0a151128d284ada284d4"
+        }
+      ],
+      "result": {
+        "binding": {
+          "basisHash": "sha256:a81f4bbb35024526a8255e186d154de1793b1d5c69613abec0e5820e955d6843",
+          "profileHash": "sha256:def4e2323095c5f122be662dcd33f1c4a712ef839fcd289f73326e51acc487e9",
+          "planHash": "sha256:89d49b6ced1596079c1d81e7e22ee5f8feb9bff69d8925672099bd17266e0528"
+        },
+        "status": "PASS",
+        "rules": [
+          {
+            "code": "GROUP_PARTITION",
+            "fields": [],
+            "owner": "SEMANTIC",
+            "phase": "ROW",
+            "severity": "INFO",
+            "status": "PASS",
+            "proof": ["file"]
+          },
+          {
+            "code": "RECORD_CLASS",
+            "fields": [],
+            "owner": "SEMANTIC",
+            "phase": "ROW",
+            "severity": "INFO",
+            "status": "PASS",
+            "proof": ["file"]
+          },
+          {
+            "code": "TARGET_OWNER",
+            "fields": ["code"],
+            "owner": "SEMANTIC",
+            "phase": "FIELDS",
+            "severity": "INFO",
+            "status": "PASS",
+            "proof": ["file"]
+          },
+          {
+            "code": "TARGET_OWNER",
+            "fields": ["title"],
+            "owner": "SEMANTIC",
+            "phase": "FIELDS",
+            "severity": "INFO",
+            "status": "PASS",
+            "proof": ["file"]
+          },
+          {
+            "code": "TARGET_OWNER",
+            "fields": ["note"],
+            "owner": "SEMANTIC",
+            "phase": "FIELDS",
+            "severity": "INFO",
+            "status": "PASS",
+            "proof": ["file"]
+          }
+        ]
+      }
+    },
+    "configuration": {
+      "semanticMapping": {
+        "propertyMappings": [{"targetPropertyIri":"urn:test:title"},{"targetPropertyIri":"urn:test:note"}],
+        "targetClasses": [{"classIri":"urn:test:Record"},{"classIri":"urn:test:Detail"}]
+      },
+      "semanticReferenceBindings": [
+        {
+          "artifactType": "CLASS",
+          "semanticId": "urn:test:Record",
+          "semanticVersion": "1",
+          "publicationSetId": "10000000-0000-4000-8000-000000000004",
+          "revisionId": "10000000-0000-4000-8000-000000000010"
+        },
+        {
+          "artifactType": "CLASS",
+          "semanticId": "urn:test:Detail",
+          "semanticVersion": "1",
+          "publicationSetId": "10000000-0000-4000-8000-000000000004",
+          "revisionId": "10000000-0000-4000-8000-000000000011"
+        },
+        {
+          "artifactType": "PROPERTY",
+          "semanticId": "urn:test:title",
+          "semanticVersion": "1",
+          "publicationSetId": "10000000-0000-4000-8000-000000000004",
+          "revisionId": "10000000-0000-4000-8000-000000000012"
+        },
+        {
+          "artifactType": "PROPERTY",
+          "semanticId": "urn:test:note",
+          "semanticVersion": "1",
+          "publicationSetId": "10000000-0000-4000-8000-000000000004",
+          "revisionId": "10000000-0000-4000-8000-000000000013"
+        },
+        {
+          "artifactType": "PROPERTY",
+          "semanticId": "urn:test:detail",
+          "semanticVersion": "1",
+          "publicationSetId": "10000000-0000-4000-8000-000000000004",
+          "revisionId": "10000000-0000-4000-8000-000000000014"
+        }
+      ]
+    },
+    "rows": {
+      "choices": {"notRecords":[],"guaranteed":[]},
+      "outcome": "sha256:c5dbcc5ce98ae4eb519d38e33888e7ba9553d4131d52fb8b8a8ae5d8fe9ac34d"
+    },
+    "version": {
+      "mode": "REPLACE",
+      "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+      "basePracticeRef": "10000000-0000-4000-8000-000000000301",
+      "basePublicationRef": "10000000-0000-4000-8000-000000000301:3:sha256:963767857d5badb7cf511f83b9034c230a4f8b8a4094eccce895534aeb4f2f65",
+      "baseSequenceNo": 3,
+      "baseOutcomeHash": "sha256:21e1f241b798660835cdf6f32043aa554cc2419cb6a18b7493870322c2e8a80e",
+      "visibilityBase": {"number":2,"stateHash":"sha256:f386dfa2755510a95b93333c4e9bf3edc432a479304152b5a8871f7436bcc4ac"},
+      "identityPlan": {
+        "groups": [
+          {
+            "group": "all",
+            "roleRef": "10000000-0000-4000-8000-000000000002",
+            "scope": "LOT",
+            "key": [{"field":"code","reader":"IDENTITY"}]
+          }
+        ],
+        "nodes": [
+          {
+            "node": "detail",
+            "step": 1,
+            "roleRef": "10000000-0000-4000-8000-000000000003",
+            "parentRoleRef": "10000000-0000-4000-8000-000000000002",
+            "propertyIri": "urn:test:detail",
+            "direction": "FORWARD",
+            "resolutionStrategy": "OCCURRENCE",
+            "singlePerParent": true
+          }
+        ]
+      },
+      "identityPlanHash": "sha256:07822d8135c1cb9093595c81ee145a89e1c5841c0ab21a73dbe06be4c016f4de",
+      "comparisonRef": "10000000-0000-4000-8000-000000000403",
+      "comparisonHash": "sha256:d59509332205608528b62800557f21a9b41a1eb48cd8114181d4599126ea4c78",
+      "confirmedCounts": {"new":0,"recognized":4,"returned":1,"kept":0,"ceased":0,"heldRows":0},
+      "confirmUncertainCessations": false
+    },
+    "open": {"columns":["urn:test:note","urn:test:title"],"links":["urn:test:detail"]}
+  },
+  "candidate": {
+    "publication": {
+      "bundleId": "10000000-0000-4000-8000-000000000401",
+      "bundleVersion": "4",
+      "createdFromOnboardingVersion": "10000000-0000-4000-8000-000000000401",
+      "environment": "test",
+      "source": {
+        "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+        "sourceKind": "INTERNAL_MANAGED",
+        "acquisitionMode": "MANAGED"
+      },
+      "configurationHash": "sha256:1f1648634081d6f44b9e24cb55f9d16df7264bb185f6bd534e294dd3a436bcaf",
+      "effectiveFrom": "2026-01-04T00:00:00.000000000Z",
+      "activatedAt": "2026-01-04T00:00:00.000000000Z",
+      "status": "ACTIVE",
+      "semanticRefs": ["urn:test:Record@1","urn:test:Detail@1","urn:test:title@1","urn:test:note@1","urn:test:detail@1"],
+      "semanticReferenceBindings": [
+        {
+          "semanticId": "urn:test:Record",
+          "semanticVersion": "1",
+          "publicationSetId": "10000000-0000-4000-8000-000000000004",
+          "revisionId": "10000000-0000-4000-8000-000000000010"
+        },
+        {
+          "semanticId": "urn:test:Detail",
+          "semanticVersion": "1",
+          "publicationSetId": "10000000-0000-4000-8000-000000000004",
+          "revisionId": "10000000-0000-4000-8000-000000000011"
+        },
+        {
+          "semanticId": "urn:test:title",
+          "semanticVersion": "1",
+          "publicationSetId": "10000000-0000-4000-8000-000000000004",
+          "revisionId": "10000000-0000-4000-8000-000000000012"
+        },
+        {
+          "semanticId": "urn:test:note",
+          "semanticVersion": "1",
+          "publicationSetId": "10000000-0000-4000-8000-000000000004",
+          "revisionId": "10000000-0000-4000-8000-000000000013"
+        },
+        {
+          "semanticId": "urn:test:detail",
+          "semanticVersion": "1",
+          "publicationSetId": "10000000-0000-4000-8000-000000000004",
+          "revisionId": "10000000-0000-4000-8000-000000000014"
+        }
+      ],
+      "semanticMapping": {
+        "mappingId": "10000000-0000-4000-8000-000000000401",
+        "semanticRefs": ["urn:test:Record@1","urn:test:Detail@1","urn:test:title@1","urn:test:note@1","urn:test:detail@1"],
+        "sourceType": {"sourceId":"csv-10000000-0000-4000-8000-000000000001","typeCode":"CSV_4A79628837761CB6"},
+        "targetClasses": [{"classIri":"urn:test:Record"},{"classIri":"urn:test:Detail"}],
+        "propertyMappings": [
+          {"sourceField":"title","targetPropertyIri":"urn:test:title","transform":"IDENTITY"},
+          {"sourceField":"note","targetPropertyIri":"urn:test:note","transform":"IDENTITY"}
+        ]
+      },
+      "objectTypes": [
+        {
+          "typeCode": "CSV_4A79628837761CB6",
+          "schemaRef": "onboarding://sources/csv-10000000-0000-4000-8000-000000000001/schemas/CSV_4A79628837761CB6",
+          "semanticMappingRef": "onboarding://semantic-mappings/10000000-0000-4000-8000-000000000401"
+        }
+      ],
+      "sourceObjectIdentityPolicy": {"sourceFields":["$managedRowOrdinal"]},
+      "syncProfile": {},
+      "changeRepresentationProfile": {"mode":"FULL_SNAPSHOT"},
+      "dataAccessPolicies": [
+        {"scope":"PROPERTY","target":"urn:test:title","label":"OPEN"},
+        {"scope":"PROPERTY","target":"urn:test:note","label":"OPEN"},
+        {"scope":"RELATIONSHIP","target":"urn:test:detail","label":"OPEN"}
+      ],
+      "extractionProfileRef": "onboarding://extraction-profiles/10000000-0000-4000-8000-000000000401/versions/1",
+      "extractionProfile": {
+        "profileId": "10000000-0000-4000-8000-000000000401",
+        "version": "1",
+        "selection": {
+          "unitProfileRef": {
+            "profileId": "10000000-0000-4000-8000-000000000405",
+            "profileVersion": 1,
+            "unitRef": "table:0",
+            "schemaHash": "sha256:dbd83ff9a6528bf99e1964c597fd79a5ea6f23a93d63c68465ba4065b9783aa2"
+          }
+        },
+        "projection": {"CSV_4A79628837761CB6":["code","title","note"]},
+        "runtime": {
+          "stagingRef": "synthetic:staging:10000000-0000-4000-8000-000000000402",
+          "contentHash": "sha256:81ef4fe59b741e1de5b833c9b813fdea478eaf720c5f0a151128d284ada284d4",
+          "csvDelimiter": ";",
+          "execution": {
+            "adapterProfileRef": "adapter://managed-tabular/1",
+            "adapterId": "managed-tabular-v1",
+            "adapterRuntimeVersion": "1.0.0",
+            "acquisitionMode": "INTERNAL_MANAGED_CSV",
+            "sourceSchemaId": "csv-10000000-0000-4000-8000-000000000001",
+            "sourceSchemaRef": "onboarding://sources/csv-10000000-0000-4000-8000-000000000001/schemas/CSV_4A79628837761CB6",
+            "sourceSchemaVersion": "prisma-projection-1",
+            "semanticPublicationSetRef": "10000000-0000-4000-8000-000000000004",
+            "observationPolicy": "ACQUISITION_TIME",
+            "authorityPolicyRef": "synthetic:policy",
+            "expectedSize": 59,
+            "maxRows": 10000,
+            "maxColumns": 1024,
+            "maxCellChars": 1000000,
+            "mappingRefs": ["10000000-0000-4000-8000-000000000401"]
+          },
+          "udp": {
+            "resolution": {
+              "strategyId": "SOURCE",
+              "strategyVersion": "1",
+              "policyRef": "synthetic:policy",
+              "canonicalType": "urn:test:Record"
+            },
+            "materialization": {
+              "policyRef": "synthetic:policy",
+              "checkpointInterval": 100,
+              "bitemporalProperties": [],
+              "properties": [
+                {
+                  "sourceField": "urn:test:title",
+                  "propertyIri": "urn:test:title",
+                  "authorityOrder": ["csv-10000000-0000-4000-8000-000000000001"],
+                  "datatype": "http://www.w3.org/2001/XMLSchema#string",
+                  "accessLabel": "OPEN"
+                },
+                {
+                  "sourceField": "urn:test:note",
+                  "propertyIri": "urn:test:note",
+                  "authorityOrder": ["csv-10000000-0000-4000-8000-000000000001"],
+                  "datatype": "http://www.w3.org/2001/XMLSchema#string",
+                  "accessLabel": "OPEN"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "checksum": "sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413"
+    },
+    "mapping": {
+      "contract": "ouf.mapping-bundle.v1",
+      "onboardingVersionId": "10000000-0000-4000-8000-000000000401",
+      "configurationHash": "sha256:1f1648634081d6f44b9e24cb55f9d16df7264bb185f6bd534e294dd3a436bcaf",
+      "configRevision": 2,
+      "scope": {
+        "tenant": "test",
+        "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+        "typeCode": "CSV_4A79628837761CB6",
+        "bundleVersion": "4",
+        "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413"
+      },
+      "generation": "synthetic:release",
+      "authorityPolicyRef": "synthetic:policy",
+      "changeRepresentationProfile": "FULL_SNAPSHOT",
+      "openLinksV1": true,
+      "model": {
+        "contract": "ouf.row-model.v2",
+        "analysisId": "10000000-0000-4000-8000-000000000406",
+        "revision": 1,
+        "catalog": {
+          "publicationSetId": "10000000-0000-4000-8000-000000000004",
+          "version": "test-1",
+          "hash": "sha256:e7504117e5a078466be591021b1e97fe0ff867046390d326e6455f2538345937"
+        },
+        "binding": {
+          "basisHash": "sha256:a81f4bbb35024526a8255e186d154de1793b1d5c69613abec0e5820e955d6843",
+          "profileHash": "sha256:def4e2323095c5f122be662dcd33f1c4a712ef839fcd289f73326e51acc487e9",
+          "planHash": "sha256:89d49b6ced1596079c1d81e7e22ee5f8feb9bff69d8925672099bd17266e0528"
+        },
+        "status": "PASS",
+        "approval": {
+          "channel": "THS",
+          "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000408",
+          "basisHash": "sha256:a81f4bbb35024526a8255e186d154de1793b1d5c69613abec0e5820e955d6843",
+          "rulesHash": "sha256:291db439f71ae5aac26be20eb1c0781ca2bd0fdab75b5989911bd7309d896dbc"
+        }
+      },
+      "source": {
+        "mode": "CSV",
+        "schemaHash": "sha256:dbd83ff9a6528bf99e1964c597fd79a5ea6f23a93d63c68465ba4065b9783aa2",
+        "schemaVersion": "prisma-projection-1",
+        "unitProfileRef": {
+          "profileId": "10000000-0000-4000-8000-000000000405",
+          "profileVersion": 1,
+          "unitRef": "table:0",
+          "schemaHash": "sha256:dbd83ff9a6528bf99e1964c597fd79a5ea6f23a93d63c68465ba4065b9783aa2"
+        },
+        "sourceSchemaRef": "onboarding://sources/csv-10000000-0000-4000-8000-000000000001/schemas/CSV_4A79628837761CB6"
+      },
+      "include": [
+        {
+          "field": "code",
+          "action": "INCLUDE",
+          "reader": "IDENTITY",
+          "dependsOn": [],
+          "alternatives": [],
+          "verdict": "FIT",
+          "evidenceRefs": ["file"],
+          "policyRef": "urn:ouf:csv:access:v1",
+          "reason": "Campo code",
+          "dataAccessLabel": "RESTRICTED",
+          "accessReason": "Riservata per difetto.",
+          "target": {"direction":"FORWARD","node":"record","role":"LOCAL_KEY"}
+        },
+        {
+          "field": "title",
+          "action": "INCLUDE",
+          "reader": "IDENTITY",
+          "dependsOn": [],
+          "alternatives": [],
+          "verdict": "FIT",
+          "evidenceRefs": ["file"],
+          "policyRef": "urn:ouf:csv:access:v1",
+          "reason": "Campo title",
+          "dataAccessLabel": "OPEN",
+          "accessReason": "Apertura esplicita in THS.",
+          "target": {"direction":"FORWARD","node":"record","propertyIri":"urn:test:title","role":"PROPERTY"}
+        },
+        {
+          "field": "note",
+          "action": "INCLUDE",
+          "reader": "IDENTITY",
+          "dependsOn": [],
+          "alternatives": [],
+          "verdict": "FIT",
+          "evidenceRefs": ["file"],
+          "policyRef": "urn:ouf:csv:access:v1",
+          "reason": "Campo note",
+          "dataAccessLabel": "OPEN",
+          "accessReason": "Apertura esplicita in THS.",
+          "target": {"direction":"FORWARD","node":"detail","propertyIri":"urn:test:note","role":"PROPERTY"}
+        }
+      ],
+      "groups": [
+        {
+          "id": "all",
+          "when": [],
+          "action": "INCLUDE",
+          "key": ["code"],
+          "scope": "LOT",
+          "classIri": "urn:test:Record",
+          "reason": "Codice della riga."
+        }
+      ],
+      "nodes": [
+        {
+          "id": "detail",
+          "parent": "record",
+          "portion": "",
+          "reason": "Dettaglio singolo.",
+          "evidenceRefs": ["file"],
+          "path": [
+            {
+              "propertyIri": "urn:test:detail",
+              "direction": "FORWARD",
+              "classIri": "urn:test:Detail",
+              "key": [],
+              "optionalKey": false
+            }
+          ]
+        }
+      ],
+      "roots": {"record":"urn:test:Record","dataset":"urn:test:Dataset"},
+      "valueMaps": [],
+      "obligations": [],
+      "projections": [
+        {
+          "node": "record",
+          "step": 0,
+          "typeCode": "CSV_4A79628837761CB6",
+          "classIri": "urn:test:Record",
+          "resolutionStrategy": "SOURCE",
+          "onNoMatch": "NONE"
+        },
+        {
+          "node": "detail",
+          "step": 1,
+          "typeCode": "CSV_4A79628837761CB6_1",
+          "classIri": "urn:test:Detail",
+          "resolutionStrategy": "OCCURRENCE",
+          "onNoMatch": "NONE"
+        }
+      ],
+      "verification": {
+        "preRun": "CHECK_BINDINGS_V1",
+        "blockScope": ["INCOMPATIBLE_DRIFT","UNUSABLE_IDENTITY"],
+        "warn": ["REQUIRED","TYPE","FORMAT","ENUM","UNRESOLVED_CODE"]
+      },
+      "bundleHash": "sha256:f9264b79f6ddaf8aa450e2e83c8f52db084475c50b143577044be148ce1d2e5d"
+    },
+    "evidence": {
+      "contracts": ["ouf.row-model.v2","ouf.mapping-bundle.v1","ouf.lot-outcome.v1"],
+      "onboardingVersionId": "10000000-0000-4000-8000-000000000401",
+      "configurationHash": "sha256:1f1648634081d6f44b9e24cb55f9d16df7264bb185f6bd534e294dd3a436bcaf",
+      "configRevision": 2,
+      "scope": {
+        "tenant": "test",
+        "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+        "typeCode": "CSV_4A79628837761CB6",
+        "bundleVersion": "4",
+        "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413"
+      },
+      "generation": "synthetic:release",
+      "authorityPolicyRef": "synthetic:policy",
+      "changeRepresentationProfile": "FULL_SNAPSHOT",
+      "bundleHash": "sha256:f9264b79f6ddaf8aa450e2e83c8f52db084475c50b143577044be148ce1d2e5d",
+      "sourceSchemaRef": "onboarding://sources/csv-10000000-0000-4000-8000-000000000001/schemas/CSV_4A79628837761CB6",
+      "manifest": {
+        "publicationSetId": "10000000-0000-4000-8000-000000000004",
+        "version": "test-1",
+        "valueMaps": [],
+        "turtle": "@prefix : <urn:test:> . @prefix owl: <urn:ns:owl:> . @prefix rdfs: <urn:ns:rdfs:> . @prefix xsd: <urn:ns:xsd:> .\n:Record a owl:Class . :Detail a owl:Class .\n:title a owl:DatatypeProperty ; rdfs:domain :Record ; rdfs:range xsd:string .\n:detail a owl:ObjectProperty ; rdfs:domain :Record ; rdfs:range :Detail .\n:note a owl:DatatypeProperty ; rdfs:domain :Detail ; rdfs:range xsd:string ."
+      },
+      "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000408",
+      "model": {
+        "contract": "ouf.row-model.v2",
+        "tenant": "test",
+        "analysisId": "10000000-0000-4000-8000-000000000406",
+        "revision": 1,
+        "source": {
+          "mode": "CSV",
+          "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+          "schemaVersion": "prisma-projection-1",
+          "projection": {
+            "encoding": "UTF-8",
+            "delimiter": ";",
+            "quote": "\"",
+            "header": ["code","title","note"],
+            "columns": {
+              "code": {"type":"string","description":"code","nullable":false},
+              "title": {"type":"string","description":"title","nullable":false},
+              "note": {"type":"string","description":"note","nullable":false}
+            }
+          },
+          "schemaHash": "sha256:dbd83ff9a6528bf99e1964c597fd79a5ea6f23a93d63c68465ba4065b9783aa2",
+          "unitProfileRef": {
+            "profileId": "10000000-0000-4000-8000-000000000405",
+            "profileVersion": 1,
+            "unitRef": "table:0",
+            "schemaHash": "sha256:dbd83ff9a6528bf99e1964c597fd79a5ea6f23a93d63c68465ba4065b9783aa2"
+          },
+          "observed": {
+            "fileHash": "sha256:81ef4fe59b741e1de5b833c9b813fdea478eaf720c5f0a151128d284ada284d4",
+            "rowCount": 4,
+            "columns": {
+              "code": {
+                "nullCount": 0,
+                "distinctCount": 4,
+                "frequenciesHash": "sha256:c94c2c9570d75d289d853713114425eed46cb4f192571b9a8d212fa286b48013"
+              },
+              "title": {
+                "nullCount": 0,
+                "distinctCount": 4,
+                "frequenciesHash": "sha256:dccc758fb7ca4df73bad4ad0532533f8063cff495265fe9c5b070aa908b120f2"
+              },
+              "note": {
+                "nullCount": 0,
+                "distinctCount": 4,
+                "frequenciesHash": "sha256:6c5066dec7b5065e24bf644ae8699f2ae1d100d2c7a5ece47cfa2eb5abecdeb8"
+              }
+            }
+          }
+        },
+        "catalog": {
+          "publicationSetId": "10000000-0000-4000-8000-000000000004",
+          "version": "test-1",
+          "hash": "sha256:e7504117e5a078466be591021b1e97fe0ff867046390d326e6455f2538345937"
+        },
+        "plan": {
+          "grain": "Un oggetto per riga.",
+          "roots": {"record":"urn:test:Record","dataset":"urn:test:Dataset"},
+          "valueMaps": [],
+          "groups": [
+            {
+              "id": "all",
+              "when": [],
+              "action": "INCLUDE",
+              "key": ["code"],
+              "scope": "LOT",
+              "classIri": "urn:test:Record",
+              "reason": "Codice della riga."
+            }
+          ],
+          "nodes": [
+            {
+              "id": "detail",
+              "parent": "record",
+              "portion": "",
+              "reason": "Dettaglio singolo.",
+              "evidenceRefs": ["file"],
+              "path": [
+                {
+                  "propertyIri": "urn:test:detail",
+                  "direction": "FORWARD",
+                  "classIri": "urn:test:Detail",
+                  "key": [],
+                  "optionalKey": false
+                }
+              ]
+            }
+          ],
+          "leaves": [
+            {
+              "field": "code",
+              "action": "INCLUDE",
+              "reader": "IDENTITY",
+              "dependsOn": [],
+              "alternatives": [],
+              "verdict": "FIT",
+              "evidenceRefs": ["file"],
+              "policyRef": "urn:ouf:csv:access:v1",
+              "reason": "Campo code",
+              "dataAccessLabel": "RESTRICTED",
+              "accessReason": "Riservata per difetto.",
+              "target": {"direction":"FORWARD","node":"record","role":"LOCAL_KEY"}
+            },
+            {
+              "field": "title",
+              "action": "INCLUDE",
+              "reader": "IDENTITY",
+              "dependsOn": [],
+              "alternatives": [],
+              "verdict": "FIT",
+              "evidenceRefs": ["file"],
+              "policyRef": "urn:ouf:csv:access:v1",
+              "reason": "Campo title",
+              "dataAccessLabel": "OPEN",
+              "accessReason": "Apertura esplicita in THS.",
+              "target": {"direction":"FORWARD","node":"record","propertyIri":"urn:test:title","role":"PROPERTY"}
+            },
+            {
+              "field": "note",
+              "action": "INCLUDE",
+              "reader": "IDENTITY",
+              "dependsOn": [],
+              "alternatives": [],
+              "verdict": "FIT",
+              "evidenceRefs": ["file"],
+              "policyRef": "urn:ouf:csv:access:v1",
+              "reason": "Campo note",
+              "dataAccessLabel": "OPEN",
+              "accessReason": "Apertura esplicita in THS.",
+              "target": {"direction":"FORWARD","node":"detail","propertyIri":"urn:test:note","role":"PROPERTY"}
+            }
+          ]
+        },
+        "evidence": [
+          {
+            "id": "file",
+            "ref": "table:0",
+            "kind": "OBSERVED",
+            "detail": "sha256:81ef4fe59b741e1de5b833c9b813fdea478eaf720c5f0a151128d284ada284d4"
+          }
+        ],
+        "result": {
+          "binding": {
+            "basisHash": "sha256:a81f4bbb35024526a8255e186d154de1793b1d5c69613abec0e5820e955d6843",
+            "profileHash": "sha256:def4e2323095c5f122be662dcd33f1c4a712ef839fcd289f73326e51acc487e9",
+            "planHash": "sha256:89d49b6ced1596079c1d81e7e22ee5f8feb9bff69d8925672099bd17266e0528"
+          },
+          "status": "PASS",
+          "rules": [
+            {
+              "code": "GROUP_PARTITION",
+              "fields": [],
+              "owner": "SEMANTIC",
+              "phase": "ROW",
+              "severity": "INFO",
+              "status": "PASS",
+              "proof": ["file"]
+            },
+            {
+              "code": "RECORD_CLASS",
+              "fields": [],
+              "owner": "SEMANTIC",
+              "phase": "ROW",
+              "severity": "INFO",
+              "status": "PASS",
+              "proof": ["file"]
+            },
+            {
+              "code": "TARGET_OWNER",
+              "fields": ["code"],
+              "owner": "SEMANTIC",
+              "phase": "FIELDS",
+              "severity": "INFO",
+              "status": "PASS",
+              "proof": ["file"]
+            },
+            {
+              "code": "TARGET_OWNER",
+              "fields": ["title"],
+              "owner": "SEMANTIC",
+              "phase": "FIELDS",
+              "severity": "INFO",
+              "status": "PASS",
+              "proof": ["file"]
+            },
+            {
+              "code": "TARGET_OWNER",
+              "fields": ["note"],
+              "owner": "SEMANTIC",
+              "phase": "FIELDS",
+              "severity": "INFO",
+              "status": "PASS",
+              "proof": ["file"]
+            }
+          ],
+          "approval": {
+            "channel": "THS",
+            "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000408",
+            "basisHash": "sha256:a81f4bbb35024526a8255e186d154de1793b1d5c69613abec0e5820e955d6843",
+            "rulesHash": "sha256:291db439f71ae5aac26be20eb1c0781ca2bd0fdab75b5989911bd7309d896dbc"
+          }
+        }
+      },
+      "nativeDecision": {
+        "onboardingVersionId": "10000000-0000-4000-8000-000000000401",
+        "configurationHash": "sha256:1f1648634081d6f44b9e24cb55f9d16df7264bb185f6bd534e294dd3a436bcaf",
+        "configRevision": 2,
+        "decisionId": "10000000-0000-4000-8000-000000000408",
+        "challengeId": "10000000-0000-4000-8000-000000000409",
+        "decision": "APPROVE"
+      },
+      "thsApproval": {
+        "channel": "THS",
+        "configurationHash": "sha256:1f1648634081d6f44b9e24cb55f9d16df7264bb185f6bd534e294dd3a436bcaf",
+        "decisionId": "10000000-0000-4000-8000-000000000408",
+        "receiptRef": "ths:row-model:10000000-0000-4000-8000-000000000408",
+        "openLinksV1": true
+      }
+    },
+    "asset": {
+      "unitProfileRef": {
+        "profileId": "10000000-0000-4000-8000-000000000405",
+        "profileVersion": 1,
+        "unitRef": "table:0",
+        "schemaHash": "sha256:dbd83ff9a6528bf99e1964c597fd79a5ea6f23a93d63c68465ba4065b9783aa2"
+      },
+      "fileHash": "sha256:81ef4fe59b741e1de5b833c9b813fdea478eaf720c5f0a151128d284ada284d4",
+      "rowHashes": [
+        "sha256:82b95d13a95fd79f2b0c8dec498e880d0b46108ab5ebd5d4230e6814b8d450b5",
+        "sha256:a6ba87ce658dfb97a0e8ae1fdba1d2dea267c8b642dc09cf2288aa5e6ffb17db",
+        "sha256:ed45589bacac17f0eea898b194b122d2ab56ede9bcb8c2c1649fa59170c2ad53",
+        "sha256:b5bca9f5cb2a255c60a87356e6d3c442ad5023a6c18adb515bf27093db76a7f4"
+      ],
+      "rowGroups": ["all","all","all","all"],
+      "version": {
+        "mode": "REPLACE",
+        "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+        "basePracticeRef": "10000000-0000-4000-8000-000000000301",
+        "basePublicationRef": "10000000-0000-4000-8000-000000000301:3:sha256:963767857d5badb7cf511f83b9034c230a4f8b8a4094eccce895534aeb4f2f65",
+        "baseSequenceNo": 3,
+        "baseOutcomeHash": "sha256:21e1f241b798660835cdf6f32043aa554cc2419cb6a18b7493870322c2e8a80e",
+        "visibilityBase": {"number":2,"stateHash":"sha256:f386dfa2755510a95b93333c4e9bf3edc432a479304152b5a8871f7436bcc4ac"},
+        "identityPlan": {
+          "groups": [
+            {
+              "group": "all",
+              "roleRef": "10000000-0000-4000-8000-000000000002",
+              "scope": "LOT",
+              "key": [{"field":"code","reader":"IDENTITY"}]
+            }
+          ],
+          "nodes": [
+            {
+              "node": "detail",
+              "step": 1,
+              "roleRef": "10000000-0000-4000-8000-000000000003",
+              "parentRoleRef": "10000000-0000-4000-8000-000000000002",
+              "propertyIri": "urn:test:detail",
+              "direction": "FORWARD",
+              "resolutionStrategy": "OCCURRENCE",
+              "singlePerParent": true
+            }
+          ]
+        },
+        "identityPlanHash": "sha256:07822d8135c1cb9093595c81ee145a89e1c5841c0ab21a73dbe06be4c016f4de",
+        "comparisonRef": "10000000-0000-4000-8000-000000000403",
+        "comparisonHash": "sha256:d59509332205608528b62800557f21a9b41a1eb48cd8114181d4599126ea4c78",
+        "confirmedCounts": {"new":0,"recognized":4,"returned":1,"kept":0,"ceased":0,"heldRows":0},
+        "confirmUncertainCessations": false
+      }
+    }
+  },
+  "candidateHash": "sha256:75d168bdb1f3ea06f712312e95c3b06ef624e38152ecdd2e3c5427ee5b958eba",
+  "evidenceHash": "sha256:43c50a23f2d6ae24905eb1e8adefbd9bdce943de7c65318b89ca637f5b69ca97",
+  "installAsset": {
+    "unitProfileRef": {
+      "profileId": "10000000-0000-4000-8000-000000000405",
+      "profileVersion": 1,
+      "unitRef": "table:0",
+      "schemaHash": "sha256:dbd83ff9a6528bf99e1964c597fd79a5ea6f23a93d63c68465ba4065b9783aa2"
+    },
+    "fileHash": "sha256:81ef4fe59b741e1de5b833c9b813fdea478eaf720c5f0a151128d284ada284d4",
+    "rowHashes": [
+      "sha256:82b95d13a95fd79f2b0c8dec498e880d0b46108ab5ebd5d4230e6814b8d450b5",
+      "sha256:a6ba87ce658dfb97a0e8ae1fdba1d2dea267c8b642dc09cf2288aa5e6ffb17db",
+      "sha256:ed45589bacac17f0eea898b194b122d2ab56ede9bcb8c2c1649fa59170c2ad53",
+      "sha256:b5bca9f5cb2a255c60a87356e6d3c442ad5023a6c18adb515bf27093db76a7f4"
+    ],
+    "rowGroups": ["all","all","all","all"],
+    "version": {
+      "mode": "REPLACE",
+      "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+      "basePracticeRef": "10000000-0000-4000-8000-000000000301",
+      "basePublicationRef": "10000000-0000-4000-8000-000000000301:3:sha256:963767857d5badb7cf511f83b9034c230a4f8b8a4094eccce895534aeb4f2f65",
+      "baseSequenceNo": 3,
+      "baseOutcomeHash": "sha256:21e1f241b798660835cdf6f32043aa554cc2419cb6a18b7493870322c2e8a80e",
+      "visibilityBase": {"number":2,"stateHash":"sha256:f386dfa2755510a95b93333c4e9bf3edc432a479304152b5a8871f7436bcc4ac"},
+      "identityPlan": {
+        "groups": [
+          {
+            "group": "all",
+            "roleRef": "10000000-0000-4000-8000-000000000002",
+            "scope": "LOT",
+            "key": [{"field":"code","reader":"IDENTITY"}]
+          }
+        ],
+        "nodes": [
+          {
+            "node": "detail",
+            "step": 1,
+            "roleRef": "10000000-0000-4000-8000-000000000003",
+            "parentRoleRef": "10000000-0000-4000-8000-000000000002",
+            "propertyIri": "urn:test:detail",
+            "direction": "FORWARD",
+            "resolutionStrategy": "OCCURRENCE",
+            "singlePerParent": true
+          }
+        ]
+      },
+      "identityPlanHash": "sha256:07822d8135c1cb9093595c81ee145a89e1c5841c0ab21a73dbe06be4c016f4de",
+      "comparisonRef": "10000000-0000-4000-8000-000000000403",
+      "comparisonHash": "sha256:d59509332205608528b62800557f21a9b41a1eb48cd8114181d4599126ea4c78",
+      "confirmedCounts": {"new":0,"recognized":4,"returned":1,"kept":0,"ceased":0,"heldRows":0},
+      "confirmUncertainCessations": false
+    }
+  },
+  "bound": {
+    "comparisonRef": "10000000-0000-4000-8000-000000000403",
+    "state": "BOUND",
+    "version": 4,
+    "counts": {
+      "rows": 4,
+      "represented": 4,
+      "heldRows": 0,
+      "excluded": 0,
+      "identicalCopies": 0,
+      "notRecords": 0,
+      "new": 0,
+      "recognized": 4,
+      "returned": 1,
+      "kept": 0,
+      "ceased": 0
+    },
+    "effectsHash": "sha256:9c0dc92565dfb277cc1eafdbeeb6c1f316ad32450b0bdc39534dc131e5b1c27d",
+    "visibilityBase": {"number":2,"stateHash":"sha256:f386dfa2755510a95b93333c4e9bf3edc432a479304152b5a8871f7436bcc4ac"},
+    "uncertain": 0,
+    "comparisonHash": "sha256:d59509332205608528b62800557f21a9b41a1eb48cd8114181d4599126ea4c78",
+    "candidateHash": "sha256:75d168bdb1f3ea06f712312e95c3b06ef624e38152ecdd2e3c5427ee5b958eba"
+  },
+  "request": {
+    "publicationId": "10000000-0000-4000-8000-000000000412",
+    "lot": {
+      "scope": {
+        "tenant": "test",
+        "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+        "typeCode": "CSV_4A79628837761CB6",
+        "bundleVersion": "4",
+        "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413"
+      },
+      "partitionKey": "part-0",
+      "bundleHash": "sha256:f9264b79f6ddaf8aa450e2e83c8f52db084475c50b143577044be148ce1d2e5d",
+      "revision": 1,
+      "lotId": "10000000-0000-4000-8000-000000000410",
+      "ingestionRunId": "10000000-0000-4000-8000-000000000411",
+      "sequenceNo": 4,
+      "baseVisibleHash": "sha256:fda078fd382142daf552aeaf92d5dca9653044a3267cc2de283fb4830d0977ec"
+    },
+    "commandHash": "sha256:8a9496a590ac8a2a331f9646502b2bde3a2ab2fe5eb0aa440b83f57a7c0497a5",
+    "base": {
+      "scope": {
+        "tenant": "test",
+        "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+        "typeCode": "CSV_4A79628837761CB6",
+        "bundleVersion": "4",
+        "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413"
+      },
+      "partitionKey": "part-0",
+      "sequenceNo": 3,
+      "lotId": "10000000-0000-4000-8000-000000000310",
+      "ingestionRunId": "10000000-0000-4000-8000-000000000311",
+      "outcomeHash": "sha256:21e1f241b798660835cdf6f32043aa554cc2419cb6a18b7493870322c2e8a80e",
+      "visibleHash": "sha256:fda078fd382142daf552aeaf92d5dca9653044a3267cc2de283fb4830d0977ec"
+    }
+  },
+  "handoffs": [
+    {
+      "contract": "ouf.lot-handoff.v1",
+      "lot": {
+        "scope": {
+          "tenant": "test",
+          "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+          "typeCode": "CSV_4A79628837761CB6",
+          "bundleVersion": "4",
+          "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413"
+        },
+        "partitionKey": "part-0",
+        "bundleHash": "sha256:f9264b79f6ddaf8aa450e2e83c8f52db084475c50b143577044be148ce1d2e5d",
+        "revision": 1,
+        "lotId": "10000000-0000-4000-8000-000000000410",
+        "ingestionRunId": "10000000-0000-4000-8000-000000000411",
+        "sequenceNo": 4,
+        "baseVisibleHash": "sha256:fda078fd382142daf552aeaf92d5dca9653044a3267cc2de283fb4830d0977ec"
+      },
+      "payload": {
+        "ingestionRunId": "10000000-0000-4000-8000-000000000411",
+        "publicationRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413",
+        "operation": "UPSERT",
+        "acquiredAt": "2026-01-04T00:01:00Z",
+        "rawObjectRef": "lake://10000000-0000-4000-8000-000000040000",
+        "handoffId": "10000000-0000-4000-8000-000000040001",
+        "lineageId": "10000000-0000-4000-8000-000000040002",
+        "ingestionId": "10000000-0000-4000-8000-000000040003",
+        "sourceIdentity": {
+          "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+          "typeCode": "CSV_4A79628837761CB6",
+          "sourceObjectId": "sha256:9b0bd04a1b993983a4e09e21caffa17baf97617a52d324926bb635bf7d8615c7"
+        },
+        "lotOccurrence": {"ordinal":0,"group":"all","node":"record","step":0,"indices":[]},
+        "dataAccessLabels": [{"labelId":"OPEN"},{"labelId":"RESTRICTED"}],
+        "contractRefs": {
+          "adapterProfileRef": "adapter://managed-tabular/1",
+          "authorityPolicyRef": "synthetic:policy",
+          "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413",
+          "mappingRefs": ["10000000-0000-4000-8000-000000000401"],
+          "semanticPublicationSetRef": "10000000-0000-4000-8000-000000000004",
+          "sourceSchemaRef": "onboarding://sources/csv-10000000-0000-4000-8000-000000000001/schemas/CSV_4A79628837761CB6"
+        },
+        "canonicalPayload": {"urn:test:title":"D"},
+        "contentHash": "sha256:9ca0db892c57a9503575f76e086550d932a3a51e984e5552f9671c84029d6b89",
+        "changeRepresentation": {
+          "mode": "FULL_SNAPSHOT",
+          "canonicalContentHash": "sha256:9ca0db892c57a9503575f76e086550d932a3a51e984e5552f9671c84029d6b89"
+        }
+      },
+      "item": {
+        "handoffId": "10000000-0000-4000-8000-000000040001",
+        "lineageId": "10000000-0000-4000-8000-000000040002",
+        "typeCode": "CSV_4A79628837761CB6",
+        "sourceObjectId": "sha256:9b0bd04a1b993983a4e09e21caffa17baf97617a52d324926bb635bf7d8615c7",
+        "payloadHash": "sha256:8d62aa5583048a1d85aa24e84ec0dfa01da1c138bbf45ff7028debff2a3bf557"
+      }
+    },
+    {
+      "contract": "ouf.lot-handoff.v1",
+      "lot": {
+        "scope": {
+          "tenant": "test",
+          "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+          "typeCode": "CSV_4A79628837761CB6",
+          "bundleVersion": "4",
+          "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413"
+        },
+        "partitionKey": "part-0",
+        "bundleHash": "sha256:f9264b79f6ddaf8aa450e2e83c8f52db084475c50b143577044be148ce1d2e5d",
+        "revision": 1,
+        "lotId": "10000000-0000-4000-8000-000000000410",
+        "ingestionRunId": "10000000-0000-4000-8000-000000000411",
+        "sequenceNo": 4,
+        "baseVisibleHash": "sha256:fda078fd382142daf552aeaf92d5dca9653044a3267cc2de283fb4830d0977ec"
+      },
+      "payload": {
+        "ingestionRunId": "10000000-0000-4000-8000-000000000411",
+        "publicationRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413",
+        "operation": "UPSERT",
+        "acquiredAt": "2026-01-04T00:01:00Z",
+        "rawObjectRef": "lake://10000000-0000-4000-8000-000000040000",
+        "handoffId": "10000000-0000-4000-8000-000000040005",
+        "lineageId": "10000000-0000-4000-8000-000000040006",
+        "ingestionId": "10000000-0000-4000-8000-000000040007",
+        "sourceIdentity": {
+          "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+          "typeCode": "CSV_4A79628837761CB6_1",
+          "sourceObjectId": "sha256:402086fa033a39d6a7440f0714571526e3ea1088f942113c2f9cf47e01b90437"
+        },
+        "lotOccurrence": {"ordinal":0,"group":"all","node":"detail","step":1,"indices":[]},
+        "dataAccessLabels": [{"labelId":"OPEN"},{"labelId":"RESTRICTED"}],
+        "contractRefs": {
+          "adapterProfileRef": "adapter://managed-tabular/1",
+          "authorityPolicyRef": "synthetic:policy",
+          "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413",
+          "mappingRefs": ["10000000-0000-4000-8000-000000000401"],
+          "semanticPublicationSetRef": "10000000-0000-4000-8000-000000000004",
+          "sourceSchemaRef": "onboarding://sources/csv-10000000-0000-4000-8000-000000000001/schemas/CSV_4A79628837761CB6"
+        },
+        "canonicalPayload": {"urn:test:note":"delta"},
+        "contentHash": "sha256:0a1b86e2bca94e459ed04c2c7c4791bd0bed554814684c167f547fd4e9203f50",
+        "changeRepresentation": {
+          "mode": "FULL_SNAPSHOT",
+          "canonicalContentHash": "sha256:0a1b86e2bca94e459ed04c2c7c4791bd0bed554814684c167f547fd4e9203f50"
+        }
+      },
+      "item": {
+        "handoffId": "10000000-0000-4000-8000-000000040005",
+        "lineageId": "10000000-0000-4000-8000-000000040006",
+        "typeCode": "CSV_4A79628837761CB6_1",
+        "sourceObjectId": "sha256:402086fa033a39d6a7440f0714571526e3ea1088f942113c2f9cf47e01b90437",
+        "payloadHash": "sha256:e7a8abd8f3184e283b6353a5305d76c4b696cdedd9bb0e54d099d72718c8db6f"
+      }
+    },
+    {
+      "contract": "ouf.lot-handoff.v1",
+      "lot": {
+        "scope": {
+          "tenant": "test",
+          "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+          "typeCode": "CSV_4A79628837761CB6",
+          "bundleVersion": "4",
+          "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413"
+        },
+        "partitionKey": "part-0",
+        "bundleHash": "sha256:f9264b79f6ddaf8aa450e2e83c8f52db084475c50b143577044be148ce1d2e5d",
+        "revision": 1,
+        "lotId": "10000000-0000-4000-8000-000000000410",
+        "ingestionRunId": "10000000-0000-4000-8000-000000000411",
+        "sequenceNo": 4,
+        "baseVisibleHash": "sha256:fda078fd382142daf552aeaf92d5dca9653044a3267cc2de283fb4830d0977ec"
+      },
+      "payload": {
+        "ingestionRunId": "10000000-0000-4000-8000-000000000411",
+        "publicationRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413",
+        "operation": "UPSERT",
+        "acquiredAt": "2026-01-04T00:01:00Z",
+        "rawObjectRef": "lake://10000000-0000-4000-8000-000000040010",
+        "handoffId": "10000000-0000-4000-8000-000000040011",
+        "lineageId": "10000000-0000-4000-8000-000000040012",
+        "ingestionId": "10000000-0000-4000-8000-000000040013",
+        "sourceIdentity": {
+          "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+          "typeCode": "CSV_4A79628837761CB6",
+          "sourceObjectId": "sha256:a13310d4c0da7bc1fc1243cc17caf15c0fdb265d6f1157aeec74c0737d1248ab"
+        },
+        "lotOccurrence": {"ordinal":1,"group":"all","node":"record","step":0,"indices":[]},
+        "dataAccessLabels": [{"labelId":"OPEN"},{"labelId":"RESTRICTED"}],
+        "contractRefs": {
+          "adapterProfileRef": "adapter://managed-tabular/1",
+          "authorityPolicyRef": "synthetic:policy",
+          "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413",
+          "mappingRefs": ["10000000-0000-4000-8000-000000000401"],
+          "semanticPublicationSetRef": "10000000-0000-4000-8000-000000000004",
+          "sourceSchemaRef": "onboarding://sources/csv-10000000-0000-4000-8000-000000000001/schemas/CSV_4A79628837761CB6"
+        },
+        "canonicalPayload": {"urn:test:title":"C"},
+        "contentHash": "sha256:29f2a8ecb322d66a736dcfaaa858a0c138f4556768ea52fcabd27001f7a92ab7",
+        "changeRepresentation": {
+          "mode": "FULL_SNAPSHOT",
+          "canonicalContentHash": "sha256:29f2a8ecb322d66a736dcfaaa858a0c138f4556768ea52fcabd27001f7a92ab7"
+        }
+      },
+      "item": {
+        "handoffId": "10000000-0000-4000-8000-000000040011",
+        "lineageId": "10000000-0000-4000-8000-000000040012",
+        "typeCode": "CSV_4A79628837761CB6",
+        "sourceObjectId": "sha256:a13310d4c0da7bc1fc1243cc17caf15c0fdb265d6f1157aeec74c0737d1248ab",
+        "payloadHash": "sha256:9cd2eca938bc7c67bb9b49bfd54a32911bdf0e69cbbcc33f12eebcf7b5d2d66d"
+      }
+    },
+    {
+      "contract": "ouf.lot-handoff.v1",
+      "lot": {
+        "scope": {
+          "tenant": "test",
+          "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+          "typeCode": "CSV_4A79628837761CB6",
+          "bundleVersion": "4",
+          "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413"
+        },
+        "partitionKey": "part-0",
+        "bundleHash": "sha256:f9264b79f6ddaf8aa450e2e83c8f52db084475c50b143577044be148ce1d2e5d",
+        "revision": 1,
+        "lotId": "10000000-0000-4000-8000-000000000410",
+        "ingestionRunId": "10000000-0000-4000-8000-000000000411",
+        "sequenceNo": 4,
+        "baseVisibleHash": "sha256:fda078fd382142daf552aeaf92d5dca9653044a3267cc2de283fb4830d0977ec"
+      },
+      "payload": {
+        "ingestionRunId": "10000000-0000-4000-8000-000000000411",
+        "publicationRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413",
+        "operation": "UPSERT",
+        "acquiredAt": "2026-01-04T00:01:00Z",
+        "rawObjectRef": "lake://10000000-0000-4000-8000-000000040010",
+        "handoffId": "10000000-0000-4000-8000-000000040015",
+        "lineageId": "10000000-0000-4000-8000-000000040016",
+        "ingestionId": "10000000-0000-4000-8000-000000040017",
+        "sourceIdentity": {
+          "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+          "typeCode": "CSV_4A79628837761CB6_1",
+          "sourceObjectId": "sha256:7717883e41910726f1e6471ccd2881dc26f0ecebbf4deae3a84f04a9ad2e2706"
+        },
+        "lotOccurrence": {"ordinal":1,"group":"all","node":"detail","step":1,"indices":[]},
+        "dataAccessLabels": [{"labelId":"OPEN"},{"labelId":"RESTRICTED"}],
+        "contractRefs": {
+          "adapterProfileRef": "adapter://managed-tabular/1",
+          "authorityPolicyRef": "synthetic:policy",
+          "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413",
+          "mappingRefs": ["10000000-0000-4000-8000-000000000401"],
+          "semanticPublicationSetRef": "10000000-0000-4000-8000-000000000004",
+          "sourceSchemaRef": "onboarding://sources/csv-10000000-0000-4000-8000-000000000001/schemas/CSV_4A79628837761CB6"
+        },
+        "canonicalPayload": {"urn:test:note":"gamma"},
+        "contentHash": "sha256:0671eba204c3b9f773f04239a25c4a3b517503a94acb829271ede785c665fbbd",
+        "changeRepresentation": {
+          "mode": "FULL_SNAPSHOT",
+          "canonicalContentHash": "sha256:0671eba204c3b9f773f04239a25c4a3b517503a94acb829271ede785c665fbbd"
+        }
+      },
+      "item": {
+        "handoffId": "10000000-0000-4000-8000-000000040015",
+        "lineageId": "10000000-0000-4000-8000-000000040016",
+        "typeCode": "CSV_4A79628837761CB6_1",
+        "sourceObjectId": "sha256:7717883e41910726f1e6471ccd2881dc26f0ecebbf4deae3a84f04a9ad2e2706",
+        "payloadHash": "sha256:41d7d7934ede4bc5fabd54e21ad265953a63d39cc734950491c089ffc1b72481"
+      }
+    },
+    {
+      "contract": "ouf.lot-handoff.v1",
+      "lot": {
+        "scope": {
+          "tenant": "test",
+          "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+          "typeCode": "CSV_4A79628837761CB6",
+          "bundleVersion": "4",
+          "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413"
+        },
+        "partitionKey": "part-0",
+        "bundleHash": "sha256:f9264b79f6ddaf8aa450e2e83c8f52db084475c50b143577044be148ce1d2e5d",
+        "revision": 1,
+        "lotId": "10000000-0000-4000-8000-000000000410",
+        "ingestionRunId": "10000000-0000-4000-8000-000000000411",
+        "sequenceNo": 4,
+        "baseVisibleHash": "sha256:fda078fd382142daf552aeaf92d5dca9653044a3267cc2de283fb4830d0977ec"
+      },
+      "payload": {
+        "ingestionRunId": "10000000-0000-4000-8000-000000000411",
+        "publicationRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413",
+        "operation": "UPSERT",
+        "acquiredAt": "2026-01-04T00:01:00Z",
+        "rawObjectRef": "lake://10000000-0000-4000-8000-000000040020",
+        "handoffId": "10000000-0000-4000-8000-000000040021",
+        "lineageId": "10000000-0000-4000-8000-000000040022",
+        "ingestionId": "10000000-0000-4000-8000-000000040023",
+        "sourceIdentity": {
+          "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+          "typeCode": "CSV_4A79628837761CB6",
+          "sourceObjectId": "sha256:6bcf573e0ceb72069f773b8498527a6a5c512e2ef664d7c9779daaecf23e55a9"
+        },
+        "lotOccurrence": {"ordinal":2,"group":"all","node":"record","step":0,"indices":[]},
+        "dataAccessLabels": [{"labelId":"OPEN"},{"labelId":"RESTRICTED"}],
+        "contractRefs": {
+          "adapterProfileRef": "adapter://managed-tabular/1",
+          "authorityPolicyRef": "synthetic:policy",
+          "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413",
+          "mappingRefs": ["10000000-0000-4000-8000-000000000401"],
+          "semanticPublicationSetRef": "10000000-0000-4000-8000-000000000004",
+          "sourceSchemaRef": "onboarding://sources/csv-10000000-0000-4000-8000-000000000001/schemas/CSV_4A79628837761CB6"
+        },
+        "canonicalPayload": {"urn:test:title":"B"},
+        "contentHash": "sha256:48d9481945e5045f885cc44f039eeabf434f1fd57d7acda8d54446f79d09e887",
+        "changeRepresentation": {
+          "mode": "FULL_SNAPSHOT",
+          "canonicalContentHash": "sha256:48d9481945e5045f885cc44f039eeabf434f1fd57d7acda8d54446f79d09e887"
+        }
+      },
+      "item": {
+        "handoffId": "10000000-0000-4000-8000-000000040021",
+        "lineageId": "10000000-0000-4000-8000-000000040022",
+        "typeCode": "CSV_4A79628837761CB6",
+        "sourceObjectId": "sha256:6bcf573e0ceb72069f773b8498527a6a5c512e2ef664d7c9779daaecf23e55a9",
+        "payloadHash": "sha256:7fad786894a3a674c9a3e5f065b9a663193b3f438321385b3645501233be5c8c"
+      }
+    },
+    {
+      "contract": "ouf.lot-handoff.v1",
+      "lot": {
+        "scope": {
+          "tenant": "test",
+          "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+          "typeCode": "CSV_4A79628837761CB6",
+          "bundleVersion": "4",
+          "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413"
+        },
+        "partitionKey": "part-0",
+        "bundleHash": "sha256:f9264b79f6ddaf8aa450e2e83c8f52db084475c50b143577044be148ce1d2e5d",
+        "revision": 1,
+        "lotId": "10000000-0000-4000-8000-000000000410",
+        "ingestionRunId": "10000000-0000-4000-8000-000000000411",
+        "sequenceNo": 4,
+        "baseVisibleHash": "sha256:fda078fd382142daf552aeaf92d5dca9653044a3267cc2de283fb4830d0977ec"
+      },
+      "payload": {
+        "ingestionRunId": "10000000-0000-4000-8000-000000000411",
+        "publicationRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413",
+        "operation": "UPSERT",
+        "acquiredAt": "2026-01-04T00:01:00Z",
+        "rawObjectRef": "lake://10000000-0000-4000-8000-000000040020",
+        "handoffId": "10000000-0000-4000-8000-000000040025",
+        "lineageId": "10000000-0000-4000-8000-000000040026",
+        "ingestionId": "10000000-0000-4000-8000-000000040027",
+        "sourceIdentity": {
+          "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+          "typeCode": "CSV_4A79628837761CB6_1",
+          "sourceObjectId": "sha256:ff1eb7a8ed20ed317f1b6b827844fc0e26c98a18ee36d0662b1ca1de7a692ecd"
+        },
+        "lotOccurrence": {"ordinal":2,"group":"all","node":"detail","step":1,"indices":[]},
+        "dataAccessLabels": [{"labelId":"OPEN"},{"labelId":"RESTRICTED"}],
+        "contractRefs": {
+          "adapterProfileRef": "adapter://managed-tabular/1",
+          "authorityPolicyRef": "synthetic:policy",
+          "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413",
+          "mappingRefs": ["10000000-0000-4000-8000-000000000401"],
+          "semanticPublicationSetRef": "10000000-0000-4000-8000-000000000004",
+          "sourceSchemaRef": "onboarding://sources/csv-10000000-0000-4000-8000-000000000001/schemas/CSV_4A79628837761CB6"
+        },
+        "canonicalPayload": {"urn:test:note":"beta"},
+        "contentHash": "sha256:29c7b22df6fa89aa9ac7dc2dcb68257eee405eba9b24f3bdbfceb13e06a1fb89",
+        "changeRepresentation": {
+          "mode": "FULL_SNAPSHOT",
+          "canonicalContentHash": "sha256:29c7b22df6fa89aa9ac7dc2dcb68257eee405eba9b24f3bdbfceb13e06a1fb89"
+        }
+      },
+      "item": {
+        "handoffId": "10000000-0000-4000-8000-000000040025",
+        "lineageId": "10000000-0000-4000-8000-000000040026",
+        "typeCode": "CSV_4A79628837761CB6_1",
+        "sourceObjectId": "sha256:ff1eb7a8ed20ed317f1b6b827844fc0e26c98a18ee36d0662b1ca1de7a692ecd",
+        "payloadHash": "sha256:2dfd2e567b24b050947859bc665cf13090aacfc44bae706cd285b49023acf976"
+      }
+    },
+    {
+      "contract": "ouf.lot-handoff.v1",
+      "lot": {
+        "scope": {
+          "tenant": "test",
+          "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+          "typeCode": "CSV_4A79628837761CB6",
+          "bundleVersion": "4",
+          "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413"
+        },
+        "partitionKey": "part-0",
+        "bundleHash": "sha256:f9264b79f6ddaf8aa450e2e83c8f52db084475c50b143577044be148ce1d2e5d",
+        "revision": 1,
+        "lotId": "10000000-0000-4000-8000-000000000410",
+        "ingestionRunId": "10000000-0000-4000-8000-000000000411",
+        "sequenceNo": 4,
+        "baseVisibleHash": "sha256:fda078fd382142daf552aeaf92d5dca9653044a3267cc2de283fb4830d0977ec"
+      },
+      "payload": {
+        "ingestionRunId": "10000000-0000-4000-8000-000000000411",
+        "publicationRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413",
+        "operation": "UPSERT",
+        "acquiredAt": "2026-01-04T00:01:00Z",
+        "rawObjectRef": "lake://10000000-0000-4000-8000-000000040030",
+        "handoffId": "10000000-0000-4000-8000-000000040031",
+        "lineageId": "10000000-0000-4000-8000-000000040032",
+        "ingestionId": "10000000-0000-4000-8000-000000040033",
+        "sourceIdentity": {
+          "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+          "typeCode": "CSV_4A79628837761CB6",
+          "sourceObjectId": "sha256:4e233d8c85ff81c6ecdae4fac6b4513e21b8d0a67b1afb3294fc19045824c5c7"
+        },
+        "lotOccurrence": {"ordinal":3,"group":"all","node":"record","step":0,"indices":[]},
+        "dataAccessLabels": [{"labelId":"OPEN"},{"labelId":"RESTRICTED"}],
+        "contractRefs": {
+          "adapterProfileRef": "adapter://managed-tabular/1",
+          "authorityPolicyRef": "synthetic:policy",
+          "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413",
+          "mappingRefs": ["10000000-0000-4000-8000-000000000401"],
+          "semanticPublicationSetRef": "10000000-0000-4000-8000-000000000004",
+          "sourceSchemaRef": "onboarding://sources/csv-10000000-0000-4000-8000-000000000001/schemas/CSV_4A79628837761CB6"
+        },
+        "canonicalPayload": {"urn:test:title":"A"},
+        "contentHash": "sha256:f4136e268c48e80f5b513e3b47b7e4971f6622d1f33b48af9da4aa97cb9ef6fe",
+        "changeRepresentation": {
+          "mode": "FULL_SNAPSHOT",
+          "canonicalContentHash": "sha256:f4136e268c48e80f5b513e3b47b7e4971f6622d1f33b48af9da4aa97cb9ef6fe"
+        }
+      },
+      "item": {
+        "handoffId": "10000000-0000-4000-8000-000000040031",
+        "lineageId": "10000000-0000-4000-8000-000000040032",
+        "typeCode": "CSV_4A79628837761CB6",
+        "sourceObjectId": "sha256:4e233d8c85ff81c6ecdae4fac6b4513e21b8d0a67b1afb3294fc19045824c5c7",
+        "payloadHash": "sha256:8e56d6fc4b4ffae555201c1193363482f8ff8e856ed89049e8cc1545f7b77b84"
+      }
+    },
+    {
+      "contract": "ouf.lot-handoff.v1",
+      "lot": {
+        "scope": {
+          "tenant": "test",
+          "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+          "typeCode": "CSV_4A79628837761CB6",
+          "bundleVersion": "4",
+          "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413"
+        },
+        "partitionKey": "part-0",
+        "bundleHash": "sha256:f9264b79f6ddaf8aa450e2e83c8f52db084475c50b143577044be148ce1d2e5d",
+        "revision": 1,
+        "lotId": "10000000-0000-4000-8000-000000000410",
+        "ingestionRunId": "10000000-0000-4000-8000-000000000411",
+        "sequenceNo": 4,
+        "baseVisibleHash": "sha256:fda078fd382142daf552aeaf92d5dca9653044a3267cc2de283fb4830d0977ec"
+      },
+      "payload": {
+        "ingestionRunId": "10000000-0000-4000-8000-000000000411",
+        "publicationRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413",
+        "operation": "UPSERT",
+        "acquiredAt": "2026-01-04T00:01:00Z",
+        "rawObjectRef": "lake://10000000-0000-4000-8000-000000040030",
+        "handoffId": "10000000-0000-4000-8000-000000040035",
+        "lineageId": "10000000-0000-4000-8000-000000040036",
+        "ingestionId": "10000000-0000-4000-8000-000000040037",
+        "sourceIdentity": {
+          "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+          "typeCode": "CSV_4A79628837761CB6_1",
+          "sourceObjectId": "sha256:5f6ac059a0781d4236027a4b9908323408989a4179d69a09fde26a6ff5778995"
+        },
+        "lotOccurrence": {"ordinal":3,"group":"all","node":"detail","step":1,"indices":[]},
+        "dataAccessLabels": [{"labelId":"OPEN"},{"labelId":"RESTRICTED"}],
+        "contractRefs": {
+          "adapterProfileRef": "adapter://managed-tabular/1",
+          "authorityPolicyRef": "synthetic:policy",
+          "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413",
+          "mappingRefs": ["10000000-0000-4000-8000-000000000401"],
+          "semanticPublicationSetRef": "10000000-0000-4000-8000-000000000004",
+          "sourceSchemaRef": "onboarding://sources/csv-10000000-0000-4000-8000-000000000001/schemas/CSV_4A79628837761CB6"
+        },
+        "canonicalPayload": {"urn:test:note":"alpha"},
+        "contentHash": "sha256:4d7960597106797a73ae05a00d2e9a9a89f9437785d4dfe984a57d7c35e5fb09",
+        "changeRepresentation": {
+          "mode": "FULL_SNAPSHOT",
+          "canonicalContentHash": "sha256:4d7960597106797a73ae05a00d2e9a9a89f9437785d4dfe984a57d7c35e5fb09"
+        }
+      },
+      "item": {
+        "handoffId": "10000000-0000-4000-8000-000000040035",
+        "lineageId": "10000000-0000-4000-8000-000000040036",
+        "typeCode": "CSV_4A79628837761CB6_1",
+        "sourceObjectId": "sha256:5f6ac059a0781d4236027a4b9908323408989a4179d69a09fde26a6ff5778995",
+        "payloadHash": "sha256:03bd9190e7c33af90ba7f6f6498c1033ead28a7bb6869de8c3ce29a807554eff"
+      }
+    }
+  ],
+  "outcome": {
+    "contract": "ouf.lot-outcome.v1",
+    "lot": {
+      "scope": {
+        "tenant": "test",
+        "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+        "typeCode": "CSV_4A79628837761CB6",
+        "bundleVersion": "4",
+        "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413"
+      },
+      "partitionKey": "part-0",
+      "bundleHash": "sha256:f9264b79f6ddaf8aa450e2e83c8f52db084475c50b143577044be148ce1d2e5d",
+      "revision": 1,
+      "lotId": "10000000-0000-4000-8000-000000000410",
+      "ingestionRunId": "10000000-0000-4000-8000-000000000411",
+      "sequenceNo": 4,
+      "baseVisibleHash": "sha256:fda078fd382142daf552aeaf92d5dca9653044a3267cc2de283fb4830d0977ec"
+    },
+    "status": "COMPLETE",
+    "rows": 4,
+    "represented": 4,
+    "excluded": [],
+    "duplicateRows": 0,
+    "handoffCount": 8,
+    "handoffsHash": "sha256:56f74f2308bc5a3227fa0839a908e391c4c3511af0edb2160f8d6fa9f913590c",
+    "measures": [
+      {
+        "field": "code",
+        "observations": 4,
+        "missing": 0,
+        "distinct": 4,
+        "distribution": [
+          {"bucketHash":"sha256:53495a9baf183264f4de0543255b68e5030a3a45b1892a209a0053a96c098ecf","count":1},
+          {"bucketHash":"sha256:de7a4f8d2e761fa219c25a42a71552ace8afa36050bc87efc5db129c7b175233","count":1},
+          {"bucketHash":"sha256:f09f3f5ececcf270a2caab26419620723c6b58458baf050b21a4f8fc42d529fe","count":1},
+          {"bucketHash":"sha256:ff8a012cf2cad1ff340eef8ae3fc56f0d62e4fc0fb9f72986749ff6d209e4ef2","count":1}
+        ],
+        "coverage": {"matched":4,"matchedRows":4,"unmatched":0,"unmatchedRows":0,"ambiguous":0,"ambiguousRows":0}
+      },
+      {
+        "field": "title",
+        "observations": 4,
+        "missing": 0,
+        "distinct": 4,
+        "distribution": [
+          {"bucketHash":"sha256:798640599597df7a8daa32b1132f07850a68b5e71bd295650399a38074f52804","count":1},
+          {"bucketHash":"sha256:8f097023401b3d58704c1f3abea8ec2eba57c387f09d10125cd66076afd13b1e","count":1},
+          {"bucketHash":"sha256:955cca1ceba45052d85984d3a2565f4ce25b7488602c60a165598bf80b26e472","count":1},
+          {"bucketHash":"sha256:c2e8c0cc2e73b9bd1ba9ef1979e73169b471e25b0e9909efe98fde462c0bf55f","count":1}
+        ],
+        "coverage": {"matched":4,"matchedRows":4,"unmatched":0,"unmatchedRows":0,"ambiguous":0,"ambiguousRows":0}
+      },
+      {
+        "field": "note",
+        "observations": 4,
+        "missing": 0,
+        "distinct": 4,
+        "distribution": [
+          {"bucketHash":"sha256:66dc2f9fdeb9def9081182abe08fb65b2c4a9f090f32acc90f7326431090690b","count":1},
+          {"bucketHash":"sha256:902cf2b465fb076229183b408aad4014266eb9eb72d448754227adc1eeac49b9","count":1},
+          {"bucketHash":"sha256:aca89214f1220d4eb23801b3f99abf16be00cd91cfcf5ca4f9ea84cd201ea9d8","count":1},
+          {"bucketHash":"sha256:ca44c452eb826c7bfd518fa436b4f73082548bd50cc5eb370e5acb75afb84554","count":1}
+        ],
+        "coverage": {"matched":4,"matchedRows":4,"unmatched":0,"unmatchedRows":0,"ambiguous":0,"ambiguousRows":0}
+      }
+    ],
+    "anomalies": [],
+    "blocks": [],
+    "reviews": [],
+    "results": [],
+    "outcomeHash": "sha256:d5eb44341dd5a89823d5375346efc660a995e2b8ef7cec785b44ffff1dd4ba06"
+  },
+  "close": {
+    "eventId": "10000000-0000-4000-8000-000000000413",
+    "tenant": "test",
+    "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+    "bundleRef": "10000000-0000-4000-8000-000000000301:3:sha256:963767857d5badb7cf511f83b9034c230a4f8b8a4094eccce895534aeb4f2f65",
+    "action": "CLOSE",
+    "baseNumber": 2,
+    "baseHash": "sha256:f386dfa2755510a95b93333c4e9bf3edc432a479304152b5a8871f7436bcc4ac",
+    "number": 3,
+    "open": {"columns":["urn:test:title"],"links":[]},
+    "opened": {"columns":[],"links":[]},
+    "decisionRef": "10000000-0000-4000-8000-000000000414",
+    "effectiveAt": "2026-01-04T00:00:30Z"
+  },
+  "inheritance": {
+    "base": {
+      "bundleRef": "10000000-0000-4000-8000-000000000301:3:sha256:963767857d5badb7cf511f83b9034c230a4f8b8a4094eccce895534aeb4f2f65",
+      "number": 2,
+      "open": {"columns":["urn:test:note","urn:test:title"],"links":["urn:test:detail"]},
+      "withdrawn": false,
+      "stateHash": "sha256:f386dfa2755510a95b93333c4e9bf3edc432a479304152b5a8871f7436bcc4ac"
+    },
+    "current": {
+      "bundleRef": "10000000-0000-4000-8000-000000000301:3:sha256:963767857d5badb7cf511f83b9034c230a4f8b8a4094eccce895534aeb4f2f65",
+      "number": 3,
+      "open": {"columns":["urn:test:title"],"links":[]},
+      "withdrawn": false,
+      "stateHash": "sha256:e7e75c25a8c78c521bd6a1dc1bbeeec1282dd160d377de83f5ae7cee2fbc884e"
+    },
+    "asked": {"columns":["urn:test:note","urn:test:title"],"links":["urn:test:detail"]},
+    "effective": {
+      "bundleRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413",
+      "number": 4,
+      "open": {"columns":["urn:test:title"],"links":[]},
+      "withdrawn": false,
+      "stateHash": "sha256:e7e75c25a8c78c521bd6a1dc1bbeeec1282dd160d377de83f5ae7cee2fbc884e"
+    }
+  },
+  "objects": [
+    {
+      "id": "d7959083-bd23-4e24-a109-9aaad0228ad2",
+      "linkedId": "0e9157af-163d-412b-88c8-42529a98ece7",
+      "sequenceNo": 4,
+      "ordinal": 0,
+      "active": true
+    },
+    {
+      "id": "3bd2db8d-24f8-4043-b5b6-834caf066003",
+      "linkedId": "2d0089ed-e456-4d8a-9156-fc918bd7569c",
+      "sequenceNo": 4,
+      "ordinal": 1,
+      "active": true
+    },
+    {
+      "id": "85d5ccec-f40e-46c6-aaa1-b2113fd9982a",
+      "linkedId": "a2ced7b9-290c-42ea-95e5-3c4ef612b415",
+      "sequenceNo": 4,
+      "ordinal": 2,
+      "active": true
+    },
+    {
+      "id": "21c5249d-dc1c-4b68-a68b-592fe28ec21a",
+      "linkedId": "a2338410-b16e-4022-a3e5-4f6457225076",
+      "sequenceNo": 4,
+      "ordinal": 3,
+      "active": true
+    }
+  ],
+  "readNumber": 8,
+  "applied": {
+    "comparisonRef": "10000000-0000-4000-8000-000000000403",
+    "state": "APPLIED",
+    "version": 5,
+    "counts": {
+      "rows": 4,
+      "represented": 4,
+      "heldRows": 0,
+      "excluded": 0,
+      "identicalCopies": 0,
+      "notRecords": 0,
+      "new": 0,
+      "recognized": 4,
+      "returned": 1,
+      "kept": 0,
+      "ceased": 0
+    },
+    "effectsHash": "sha256:9c0dc92565dfb277cc1eafdbeeb6c1f316ad32450b0bdc39534dc131e5b1c27d",
+    "visibilityBase": {"number":2,"stateHash":"sha256:f386dfa2755510a95b93333c4e9bf3edc432a479304152b5a8871f7436bcc4ac"},
+    "uncertain": 0,
+    "comparisonHash": "sha256:d59509332205608528b62800557f21a9b41a1eb48cd8114181d4599126ea4c78",
+    "candidateHash": "sha256:75d168bdb1f3ea06f712312e95c3b06ef624e38152ecdd2e3c5427ee5b958eba"
+  },
+  "receipt": {
+    "publicationRef": "10000000-0000-4000-8000-000000000401:4:sha256:5b57ccd5c2e6c02d549ee10b752d03cc5a6dd3cda2bbb2f7737590d6ccd9d413",
+    "lotId": "10000000-0000-4000-8000-000000000410",
+    "sequenceNo": 4,
+    "state": "VISIBLE",
+    "visibleHash": "sha256:8e7517a4e2403e3fa525989f8d1ef96ea5dd95abfedb442ac0595c9ebbb54b4a",
+    "count": 4,
+    "heldRows": 0
+  }
+}

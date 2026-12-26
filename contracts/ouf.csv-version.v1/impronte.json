@@ -1,0 +1,11 @@
+{
+  "CONTRATTO.md": "sha256:4e64697c4f3e32033308cdcc3c96f0f749b05cd3cfdbf83bc996f49f0deaf737",
+  "ouf.csv-version.v1.schema.json": "sha256:9764803206cd0a8c684d8416d5e99c414d5f42702b4854f620a376fd53c68e16",
+  "vectors.mjs": "sha256:9a1adc7a3ee31e38c957be481679f022c51a531e81b894106eed76d7091f4431",
+  "verify.mjs": "sha256:f7f8f2be57418c1324b8cc3eb14e42017118c5b83aa4767fe52b8778f116dcdf",
+  "01-new.json": "sha256:c0cffceb377bf7b5c10f84147af5c3df0b8e39a2da0b25895671391db1812544",
+  "02-corrected.json": "sha256:bfccb4afcd8d03b14609de8895eaf0d18461c6b1cb8ab106640526fc682aa0ee",
+  "03-kept.json": "sha256:01aed6de0abde2440392d790962cc9320550cc87d9495233c57a03c62a72e619",
+  "04-linked.json": "sha256:6e76e4ba0366dacd498cc7acf7864810aa753401ff5df3998f73bc2b078fcec5",
+  "negativi.json": "sha256:c7e7a8aeec2427194fa4953bf4b757a82b09fca53beff4a5a5bfad863c4672f2"
+}
