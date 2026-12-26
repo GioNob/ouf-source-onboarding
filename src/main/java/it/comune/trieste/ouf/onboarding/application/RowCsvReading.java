@@ -17,6 +17,7 @@ final class RowCsvReading implements RowCsvReadings.Held, RowCsv.Cells {
 
   private final Map<String,Integer> fields=new LinkedHashMap<>();
   private final int rows;
+  private final BitSet notRecords=new BitSet();
   // One column after the other. An empty cell is the null of the frozen columns: it never holds an empty text.
   private final byte[] data;
   private final int[] ends;
@@ -60,6 +61,9 @@ final class RowCsvReading implements RowCsvReadings.Held, RowCsv.Cells {
     digest=hash(frozen.columns());
     asset=canonical(frozen.asset()).getBytes(StandardCharsets.UTF_8);
     rows=frozen.asset().required("rowHashes").size();
+    var outcome=frozen.asset().path("rowGroups");
+    for (int i=0;i<outcome.size();i++)
+      if (RowCsvRows.Code.NOT_A_RECORD.id.equals(outcome.get(i).textValue())) notRecords.set(i);
     ends=new int[Math.addExact(1,Math.multiplyExact(rows,frozen.columns().size()))];
     var out=new ByteArrayOutputStream();
     int cell=0;
@@ -80,6 +84,8 @@ final class RowCsvReading implements RowCsvReadings.Held, RowCsv.Cells {
   RowCsvChecked checked(RowCsv.Frozen frozen) { return proven?new RowCsvChecked(frozen.asset(),size):null; }
 
   @Override public boolean covers(String field,long count) { return rows==count && fields.containsKey(field); }
+
+  @Override public boolean notRecord(int row) { return notRecords.get(row); }
 
   @Override public JsonNode at(String field,int row) {
     int cell=fields.get(field)*rows+Objects.checkIndex(row,rows);
@@ -102,7 +108,7 @@ final class RowCsvReading implements RowCsvReadings.Held, RowCsv.Cells {
   @Override public long bytes() {
     long names=0;
     for (var field:fields.keySet()) names+=64+2L*field.length();
-    return data.length+4L*ends.length+asset.length+names;
+    return data.length+4L*ends.length+asset.length+names+notRecords.size()/8;
   }
 
   @Override public boolean values() { return true; }

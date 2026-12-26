@@ -1330,9 +1330,24 @@ public class RowCsvPractice {
       throw new DomainFailure(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,RowCsvChoices.INVALID,RowCsvChoices.INVALID);
     return readFile(h,bytes->{
       var proposed=mergeAnswer(initial,cmd);
-      var counted=RowCsvRowOutcome.of(initial.basis().get("plan"),RowCsv.freeze(initial.basis(),bytes,proposed).rows());
+      var counted=answerOutcome(initial.basis(),bytes,proposed);
       return tx.execute(status->saveAnswer(actor,h,cmd,digest,expected,proposed,counted,bytes));
     });
+  }
+
+  private void checkAnswer(JsonNode basis,RowCsv.Frozen frozen) {
+    try {
+      RowCsv.keys(basis,frozen,localKeyEnabled());
+    } catch (IllegalArgumentException refused) {
+      throw new DomainFailure(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,RowCsvChoices.INVALID,refused.getMessage());
+    }
+  }
+
+  private ObjectNode answerOutcome(JsonNode basis,byte[] bytes,RowCsvChoices choices) {
+    var frozen=RowCsv.freeze(basis,bytes,choices);
+    var outcome=RowCsvRowOutcome.of(basis.get("plan"),frozen.rows());
+    if (outcome.get("entered").intValue()>0) checkAnswer(basis,frozen);
+    return outcome;
   }
 
   private Map<String,Object> saveAnswer(PrincipalContext actor,Head h,RowCsvChoices.Command cmd,String digest,
@@ -1353,7 +1368,7 @@ public class RowCsvPractice {
     });
     var choices=mergeAnswer(refused,cmd);
     // Only a concurrent answer on another key can require a second count.
-    var told=choices.equals(proposed)?counted:RowCsvRowOutcome.of(basis.get("plan"),RowCsv.freeze(basis,bytes,choices).rows());
+    var told=choices.equals(proposed)?counted:answerOutcome(basis,bytes,choices);
     if (db.sql("""
         update ouf_onboarding.csv_row_refusal set answer=:answer,outcome=:outcome,versions=:next
         where practice_id=:p and draft_version=:v and basis=:basis and versions=:previous
@@ -1419,6 +1434,7 @@ public class RowCsvPractice {
         return recordAnswer(h,cmd.key(),digest,"REFUSED",0);
       });
     }
+    checkAnswer(next,frozen);
     var evidence=hash(frozen.columns());
     return selection(actor,challenge,before,cmd,digest,h->{
       invalidateSelection(h,cmd,epoch);

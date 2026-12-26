@@ -89,7 +89,6 @@ final class RowV2 {
     for (var node:plan.get("nodes")) for (var step:node.get("path")) if (step.has("recordGroup")) {
       var group=groups.get(step.get("recordGroup").asText());
       require(group!=null && step.get("classIri").equals(group.get("classIri"))
-          && (!"CSV".equals(model.at("/source/mode").asText()) || !step.path("optionalKey").asBoolean())
           && ("CSV".equals(model.at("/source/mode").asText()) && !step.has("identityScope")
               || group.path("scope").equals(step.path("identityScope"))),"RECORD_GROUP_REF");
       for (int i=0;i<step.get("key").size();i++) {

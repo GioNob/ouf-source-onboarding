@@ -49,7 +49,7 @@ final class RowCsvKeyPlan {
   private static String destination(JsonNode step,JsonNode group,Map<String,JsonNode> leaves) {
     var key=step.path("key");
     require(group!=null && "INCLUDE".equals(group.path("action").textValue())
-        && !step.path("optionalKey").asBoolean() && step.path("classIri").equals(group.path("classIri"))
+        && step.path("classIri").equals(group.path("classIri"))
         && (!step.has("identityScope") || step.get("identityScope").equals(group.path("scope"))),"RECORD_GROUP_REF");
     var remote=group.path("key");
     require(key.size()==remote.size() && (key.equals(remote)

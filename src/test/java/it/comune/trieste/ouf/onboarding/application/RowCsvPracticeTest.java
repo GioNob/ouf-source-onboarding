@@ -408,7 +408,7 @@ class RowCsvPracticeTest {
   RowCsvPracticeTest() throws Exception {
     var root=Path.of(Objects.requireNonNullElse(System.getenv("ROW_VECTOR_DIR"),"contracts/row-qualification"));
     vector=parse(Files.readAllBytes(root.resolve("csv-practice.json")));
-    assertThat(hash(vector)).isEqualTo("sha256:a361b6bf811986bc7ebd7eedf35e23600f1c17a06a4572c10ff1cb7ead5f7649");
+    assertThat(hash(vector)).isEqualTo("sha256:6b1c1c81649f156e7446c4a4cd6418b5cf76ed8dc7eefc0faf596f8d2b7a96f3");
   }
 
   @Test void actualProducerAndConsumerAcrossChanges() {

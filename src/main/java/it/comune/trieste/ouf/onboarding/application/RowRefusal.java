@@ -34,7 +34,7 @@ final class RowRefusal {
     var all=new HashMap<String,String>();
     put(all,"Occorre rivedere come si raggruppano e si distinguono le righe.",
         "GROUP_REASON","GROUP_MISSING","GROUP_OVERLAP","GROUP_CONDITION","NO_RECORD_GROUP","DUPLICATE_DEFAULT","RECORD_KEY",
-        "RECORD_GROUP_REF","KEY_INCOMPLETE","KEY_SCOPE",RowCsvRows.REDUNDANT,
+        "RECORD_GROUP_REF","RECORD_REFERENCE_UNRESOLVED","KEY_INCOMPLETE","KEY_SCOPE",RowCsvRows.REDUNDANT,
         RowLocalKey.INVALID,RowLocalKey.USAGE,"CSV_RECORD_PROPERTY_REQUIRED");
     put(all,"Occorre rivedere gli oggetti collegati alla riga.",
         "NODE_KEY","NODE_KEY_REPEATED","NODE_SCOPE","NODE_PORTION","NODE_CYCLE","UNKNOWN_PARENT","ROOT_SHADOW");

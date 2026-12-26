@@ -121,6 +121,11 @@ final class RowCsv {
 
   /** What the plan says about its keys, once the rows are known. Which rows a key lets in is decided by {@link RowCsvRows}. */
   static void keys(JsonNode basis,Frozen frozen,boolean enabled) {
+    keys(basis,frozen.columns()::has,
+        enabled,frozen.issues(),frozen.minimal(),RowCsvRows.counts(basis.path("plan"),frozen.asset().get("rowGroups")).entered());
+  }
+
+  static void keys(JsonNode basis,java.util.function.Predicate<String> fields,boolean enabled,List<String> issues,boolean minimal,int entered) {
     boolean local=enabled && RowLocalKey.present(basis);
     if (local) RowLocalKey.plan(basis);
     var leaves=RowModel.index(basis.at("/plan/leaves"),"field");
@@ -130,14 +135,14 @@ final class RowCsv {
       require(!key.isEmpty() && key.size()<=3 && RowModel.strings(key).size()==key.size(),"RECORD_KEY");
       for (var field:key) {
         var leaf=leaves.get(field.asText());
-        require(leaf!=null && frozen.columns().has(field.asText()) && "record".equals(leaf.at("/target/node").asText())
+        require(leaf!=null && fields.test(field.asText()) && "record".equals(leaf.at("/target/node").asText())
             && (local && RowLocalKey.technical(leaf)
                 || "IDENTITY".equals(leaf.at("/target/role").asText()) && !leaf.at("/target/propertyIri").asText().isBlank()),"RECORD_KEY");
       }
     }
-    if (!frozen.issues().isEmpty()) throw new IllegalArgumentException(frozen.issues().getFirst());
-    require(frozen.minimal(),RowCsvRows.REDUNDANT);
-    require(RowCsvRows.counts(basis.path("plan"),frozen.asset().get("rowGroups")).entered()>0,"NO_RECORD_GROUP");
+    if (!issues.isEmpty()) throw new IllegalArgumentException(issues.getFirst());
+    require(minimal,RowCsvRows.REDUNDANT);
+    require(entered>0,"NO_RECORD_GROUP");
   }
 
   /** @param rows how the rows were judged, only for who has just read the file */
@@ -257,6 +262,7 @@ final class RowCsv {
     /** Whether the field is present with exactly this number of rows. */
     boolean covers(String field,long rows);
     JsonNode at(String field,int row);
+    default boolean notRecord(int row) { return false; }
   }
 
   static ObjectNode page(JsonNode basis,JsonNode columns,String digest,int offset,int limit,int pageBytes) {
@@ -275,6 +281,9 @@ final class RowCsv {
     require(offset<count || count==0 && offset==0,"ROW_PAGE");
     int end=(int)Math.min(count,offset+(long)Math.min(limit,PAGE_ROWS));
     var page=JSON.createObjectNode().put("profileHash",digest).put("offset",offset);
+    // Global ordinals within this page. The source, cells and their hashes stay intact.
+    var excluded=page.putArray("notRecords");
+    for (int i=offset;i<end;i++) if (cells.notRecord(i)) excluded.add(i);
     var slice=page.putObject("columns");
     boolean controlled=RowV2.columnPolicy(basis);
     if (controlled) RowV2.csvAccess(basis,false);

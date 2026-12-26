@@ -598,7 +598,7 @@ class RowCsvExecutionTest {
     assertThat(check.at("/mapping/projections/1/resolutionStrategy").textValue()).isEqualTo("CANONICAL_KEY");
     assertThat(check.at("/publication/dataAccessPolicies/2/target")).isEqualTo(edge.get("propertyIri"));
     edge.put("optionalKey",true);
-    assertThatThrownBy(()->compilePlan(v,csv)).hasMessage("RECORD_GROUP_REF");
+    compilePlan(v,csv);
   }
 
   private static ObjectNode constructor(ObjectNode leaf,String kind) {
