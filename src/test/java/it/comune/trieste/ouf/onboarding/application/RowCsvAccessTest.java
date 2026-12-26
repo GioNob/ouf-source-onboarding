@@ -207,7 +207,7 @@ class RowCsvAccessTest {
     var labels=Map.of("TAX_CODE","Possibile codice fiscale.","IBAN","Possibile IBAN.",
         "PHONE","Possibile numero di telefono.");
     var digest=java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file));
-    assertThat(HexFormat.of().formatHex(digest)).isEqualTo("eb7879ed6e2daa6f4c0c9b909bb28c1cbf331a7211196a4c63f07dd22a329737");
+    assertThat(HexFormat.of().formatHex(digest)).isEqualTo("90c4a76ddca81cfbad4f107aaa636348dd8ba64376334338d72f5b821e8ee373");
     for(String line:Files.readAllLines(file).stream().skip(1).toList()) {
       var pair=line.split("\t",2);
       var warning=RowCsvAccess.warning("campo",List.of(pair[1]).iterator());
@@ -302,7 +302,10 @@ class RowCsvAccessTest {
     assertThat(RowCsvLinks.labels(basis,confirmed)).containsOnly(entry("urn:link",expected));
     assertThat(RowCsvLinks.choices(basis)).containsExactly(new RowCsvLinks.Choice(
         Set.of("titolo"),Set.of(),!nameOpen));
-    key.removeAll();
+    // With and without a key in the same file nothing is open.
+    ObjectNode other=basis.at("/plan/groups/0").deepCopy();
+    other.put("id","other").putArray("key");
+    basis.withArray("/plan/groups").add(other);
     assertThat(RowCsvLinks.labels(basis,true)).containsValue("RESTRICTED");
     basis.withArray("/plan/groups").removeAll();
     assertThat(RowCsvLinks.labels(basis,true)).containsValue("RESTRICTED");
@@ -328,7 +331,10 @@ class RowCsvAccessTest {
     assertThat(RowCsvLinks.readWithRow(basis,false)).isEmpty();
     assertThat(RowCsvLinks.outside(basis,false)).containsExactly(new RowCsvPractice.Outside("detail",List.of("titolo"),
         RowCsvPractice.Reason.APPROVED,List.of(),false));
-    basis.withArray("/plan/groups/0/key").removeAll();
+    // Rows without a code are told apart by ouf: their links follow the same public columns.
+    var key=basis.withArray("/plan/groups/0/key").removeAll();
+    assertThat(RowCsvLinks.outside(basis,true)).isEmpty();
+    key.add("absent");
     assertThat(RowCsvLinks.outside(basis,true)).containsExactly(new RowCsvPractice.Outside("detail",List.of("titolo"),
         RowCsvPractice.Reason.UNLINKED,List.of(),false));
   }

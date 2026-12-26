@@ -241,6 +241,7 @@ final class RowCsvRows {
     private final Map<JsonNode,List<Integer>> members=new IdentityHashMap<>();
     private final Map<Integer,List<Integer>> repeated=new LinkedHashMap<>();
     private final BitSet complete=new BitSet();
+    private final boolean numbered;
     private final BitSet needsRecordKey=new BitSet();
     private final BitSet optionalLinks=new BitSet();
     private boolean optionalConflict;
@@ -250,6 +251,7 @@ final class RowCsvRows {
 
     Reading(JsonNode basis,Map<String,ArrayNode> cells,List<Code> unreadable,RowCsvChoices choices) {
       this.basis=basis;
+      numbered=RowCsvNumbers.numbered(basis);
       plan=basis.path("plan");
       leaves=RowModel.index(plan.path("leaves"),"field");
       groups=RowModel.index(plan.path("groups"),"id");
@@ -374,7 +376,7 @@ final class RowCsvRows {
             }
           }
         }
-        if (unlinked(i)) {
+        if (unlinked(i) || numbered && unreadableLink(i)) {
           held.set(i);
           codes[i]=Code.NODE_KEY_MISSING;
         } else complete.set(i);
@@ -397,7 +399,8 @@ final class RowCsvRows {
       duplicates.and(complete);
       var invalid=invalidFields(complete,duplicates,keys.values());
       references(invalid,held);
-      for (int i=0;i<codes.length;i++) if (codes[i]==Code.NODE_KEY_MISSING && absent(i)) optionalLinks.set(i);
+      for (int i=0;i<codes.length;i++) if (codes[i]==Code.NODE_KEY_MISSING && absent(i)
+          && !(numbered && unreadableLink(i))) optionalLinks.set(i);
       linked(owners,invalid);
       if (!unattributed) {
         for (int i=0;i<codes.length;i++) if (codes[i]!=null && codes[i].held) byGroup.get(member[i]).pending++;
@@ -529,6 +532,15 @@ final class RowCsvRows {
       return new Tuple(parts);
     }
 
+    /** Rows without a code are judged one by one: a linked code that cannot be read holds its row and no other. */
+    private boolean unreadableLink(int row) {
+      for (var node:plan.path("nodes")) for (var step:node.path("path")) {
+        var key=names(step.path("key"));
+        if (!missing(key,row) && tuple(key,row)==null) return true;
+      }
+      return false;
+    }
+
     private boolean unlinked(int row) {
       for (var node:plan.path("nodes")) for (var step:node.path("path")) if (missing(step,row)) return true;
       return false;
@@ -593,6 +605,11 @@ final class RowCsvRows {
         if (step.has("recordGroup") || step.path("key").isEmpty()) continue;
         var key=names(step.get("key"));
         if (!Collections.disjoint(key,invalid)) continue;
+        if (numbered) {
+          // Only the last step has values of its own. The others are the same object whatever the row says.
+          if (step==node.get("path").get(node.get("path").size()-1)) contradictions(node.get("id").asText(),key,held);
+          continue;
+        }
         var owner=new HashMap<Tuple,Integer>();
         var shared=new HashMap<Integer,List<Integer>>();
         var entering=new HashMap<Tuple,Integer>();
@@ -635,6 +652,51 @@ final class RowCsvRows {
         }
       }
       held.stream().forEach(i->codes[i]=Code.KEY_REPEATED);
+    }
+
+    /**
+     * Rows without a code share the object that they name with the same key, as in UDP (LotGraph.properties). It is one
+     * object only if they all say the same of it: otherwise nobody knows which row is right, and all of them wait.
+     */
+    private void contradictions(String node,List<String> key,BitSet held) {
+      var own=new ArrayList<JsonNode>();
+      for (var leaf:leaves.values())
+        if ("INCLUDE".equals(leaf.path("action").asText()) && node.equals(leaf.at("/target/node").asText())) own.add(leaf);
+      var said=new HashMap<Tuple,List<Object>>();
+      var doubtful=new LinkedHashMap<Tuple,List<Integer>>();
+      for (int i=complete.nextSetBit(0);i>=0;i=complete.nextSetBit(i+1)) {
+        var tuple=tuple(key,i);
+        if (tuple==null) continue;
+        var now=content(own,i);
+        var before=said.putIfAbsent(tuple,now);
+        if (before!=null && !before.equals(now)) doubtful.putIfAbsent(tuple,new ArrayList<>());
+      }
+      if (doubtful.isEmpty()) return;
+      for (int i=complete.nextSetBit(0);i>=0;i=complete.nextSetBit(i+1)) {
+        var rows=doubtful.get(tuple(key,i));
+        if (rows!=null) rows.add(i);
+      }
+      for (var rows:doubtful.values()) {
+        rows.forEach(held::set);
+        relate(rows);
+      }
+    }
+
+    /** What these columns publish. A value that comes from a list also depends on the columns that the list reads. */
+    private List<Object> content(List<JsonNode> own,int row) {
+      var values=new ArrayList<>();
+      for (var leaf:own) {
+        String field=leaf.get("field").asText();
+        if (leaf.has("constructor")) {
+          for (var input:leaf.at("/constructor/inputs"))
+            values.add(RowKeyPart.published(cells.get(input.get("fieldName").asText()).get(row),input.get("reader").asText(),null));
+        } else if (leaf.has("codelist") || leaf.has("valueMapRef") || leaf.has("nativeList")
+            || leaf.get("reader").asText().startsWith("VALUE_MAP_")) {
+          values.add(cells.get(field).get(row).textValue());
+          for (var other:leaf.path("dependsOn")) values.add(cells.get(other.asText()).get(row).textValue());
+        } else values.add(RowKeyPart.published(cells.get(field).get(row),leaf.get("reader").asText(),leaf.get("transformations")));
+      }
+      return values;
     }
 
     // Removing one group can release records in another group only for a collision

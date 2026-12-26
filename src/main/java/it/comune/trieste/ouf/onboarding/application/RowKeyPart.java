@@ -1,6 +1,7 @@
 package it.comune.trieste.ouf.onboarding.application;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.TextNode;
 import java.math.*;
 import java.text.Normalizer;
 import java.time.*;
@@ -42,6 +43,43 @@ final class RowKeyPart {
     String text=CellWhitespace.trim(cell.textValue());
     try { return read(text,reader); }
     catch (DateTimeException | NumberFormatException unreadable) { return null; }
+  }
+
+  /**
+   * What UDP keeps of a cell that is not part of a key (LotValues.lotScalar), or null when it keeps nothing. Unlike a
+   * key, plain text stays as it is written, spaces included.
+   */
+  static Object published(JsonNode cell,String reader,JsonNode transformations) {
+    if (blank(cell)) return null;
+    String text=cell.textValue();
+    if (transformations!=null) {
+      text=CellWhitespace.trim(text);
+      for (var step:transformations) text=transform(text,step.asText());
+    }
+    return "IDENTITY".equals(reader)?text:of(TextNode.valueOf(text),reader);
+  }
+
+  private static String transform(String text,String step) {
+    var out=new StringBuilder(text.length());
+    boolean space=false;
+    for (int i=0;i<text.length();i++) {
+      char c=text.charAt(i);
+      switch (step) {
+        case "SPACES_V1" -> {
+          if (CellWhitespace.contains(c)) {
+            space=!out.isEmpty();
+            continue;
+          }
+          if (space) out.append(' ');
+          space=false;
+        }
+        case "UPPER_ASCII_V1" -> { if (c>='a' && c<='z') c-=32; }
+        case "LOWER_ASCII_V1" -> { if (c>='A' && c<='Z') c+=32; }
+        default -> throw new IllegalArgumentException("TRANSFORM_TYPE");
+      }
+      out.append(c);
+    }
+    return out.toString();
   }
 
   // One type gives one comparable class of values. Decimals are normalized before comparison.

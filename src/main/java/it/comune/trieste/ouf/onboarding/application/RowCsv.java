@@ -126,11 +126,12 @@ final class RowCsv {
   }
 
   static void keys(JsonNode basis,java.util.function.Predicate<String> fields,boolean enabled,List<String> issues,boolean minimal,int entered) {
+    boolean numbered=RowCsvNumbers.check(basis);
     boolean local=enabled && RowLocalKey.present(basis);
     if (local) RowLocalKey.plan(basis);
     var leaves=RowModel.index(basis.at("/plan/leaves"),"field");
     RowCsvKeyPlan.check(basis.path("plan"),leaves);
-    for (var group:basis.at("/plan/groups")) if (group.has("key")) {
+    if (!numbered) for (var group:basis.at("/plan/groups")) if (group.has("key")) {
       var key=group.get("key");
       require(!key.isEmpty() && key.size()<=3 && RowModel.strings(key).size()==key.size(),"RECORD_KEY");
       for (var field:key) {

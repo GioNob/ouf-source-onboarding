@@ -53,6 +53,7 @@ public class RowCsvPractice {
   @Value("${ouf.onboarding.row-model.csv-page-rows:8192}") private int pageRows;
   @Value("${ouf.onboarding.row-model.csv-page-bytes:2097152}") private int pageBytes;
   @Value("${ouf.onboarding.row-model.csv-local-key-enabled:false}") private boolean localKey;
+  @Value("${ouf.onboarding.row-model.csv-row-number-enabled:false}") private boolean rowNumbers;
   @Value("${ouf.onboarding.row-model.csv-reader-proofs-v1:false}") private boolean readerProofs;
 
   @Value("${ouf.onboarding.row-model.csv-partial-min-readable-per-mille:950}") private int partialPerMille;
@@ -180,6 +181,15 @@ public class RowCsvPractice {
   @Value("${ouf.onboarding.row-model.links-choice:false}") private boolean linksChoice;
   boolean linksEnabled() { return linksChoice && columnAccess; }
   boolean localKeyEnabled() { return localKey && columnAccess; }
+  /** Whether new plans may leave the rows without a key. */
+  private boolean rowNumbersEnabled(Head h) { return rowNumbers && columnAccess && h.eligible(); }
+  /** Switching off stops new plans only: a practice that has already had its card takes answers and goes on. */
+  private void requireKeys(Head h,JsonNode basis) {
+    if (!RowCsvNumbers.keyless(basis) || rowNumbersEnabled(h)) return;
+    require(db.sql("""
+        select exists(select from ouf_onboarding.csv_row_outcome where practice_id=:p and counts::jsonb->'rowNumbers' is not null)
+        """).param("p",h.id()).query(Boolean.class).single(),"RECORD_KEY");
+  }
   @Value("${ouf.onboarding.row-model.csv-column-access-v1:false}") private boolean columnAccess;
   @Value("${ouf.onboarding.csv-meaning-review-enabled:false}") private boolean meaningEnabled;
   private final CsvMeaningHistory meanings;
@@ -1244,6 +1254,8 @@ public class RowCsvPractice {
     if (h.selection()==null) require(!CodelistPractice.present(proposed),"CODELIST_PIN");
     if (h.meaning()!=null) CodelistPractice.previousHash(proposed,prior,hash(h.meaning().basis()));
     else if (prior!=null) CodelistPractice.previousBasis(proposed,prior,proposalHash(h));
+    if (rowNumbersEnabled(h)) try { RowCsvNumbers.check(proposed); }
+    catch (IllegalArgumentException invalid) { throw new InvalidPlan(invalid.getMessage()); }
     var receipts=JSON.createArrayNode();
     boolean joint=h.selection()!=null;
     var saved=joint?CodelistCsvV2.proposals(proposed):null;
@@ -1482,23 +1494,24 @@ public class RowCsvPractice {
       throw new DomainFailure(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,RowCsvChoices.INVALID,RowCsvChoices.INVALID);
     return readFile(h,bytes->{
       var proposed=mergeAnswer(initial,cmd);
-      var counted=answerOutcome(initial.basis(),bytes,proposed);
+      var counted=answerOutcome(h,initial.basis(),bytes,proposed);
       return tx.execute(status->saveAnswer(actor,h,cmd,digest,expected,proposed,counted,bytes));
     });
   }
 
-  private void checkAnswer(JsonNode basis,RowCsv.Frozen frozen) {
+  private void checkAnswer(Head h,JsonNode basis,RowCsv.Frozen frozen) {
     try {
+      requireKeys(h,basis);
       RowCsv.keys(basis,frozen,localKeyEnabled());
     } catch (IllegalArgumentException refused) {
       throw new DomainFailure(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,RowCsvChoices.INVALID,refused.getMessage());
     }
   }
 
-  private ObjectNode answerOutcome(JsonNode basis,byte[] bytes,RowCsvChoices choices) {
+  private ObjectNode answerOutcome(Head h,JsonNode basis,byte[] bytes,RowCsvChoices choices) {
     var frozen=RowCsv.freeze(basis,bytes,choices);
     var outcome=RowCsvRowOutcome.of(basis.get("plan"),frozen.rows());
-    if (outcome.get("entered").intValue()>0) checkAnswer(basis,frozen);
+    if (outcome.get("entered").intValue()>0) checkAnswer(h,basis,frozen);
     return outcome;
   }
 
@@ -1520,7 +1533,7 @@ public class RowCsvPractice {
     });
     var choices=mergeAnswer(refused,cmd);
     // Only a concurrent answer on another key can require a second count.
-    var told=choices.equals(proposed)?counted:answerOutcome(basis,bytes,choices);
+    var told=choices.equals(proposed)?counted:answerOutcome(now,basis,bytes,choices);
     if (db.sql("""
         update ouf_onboarding.csv_row_refusal set answer=:answer,outcome=:outcome,versions=:next
         where practice_id=:p and draft_version=:v and basis=:basis and versions=:previous
@@ -1586,7 +1599,7 @@ public class RowCsvPractice {
         return recordAnswer(h,cmd.key(),digest,"REFUSED",0);
       });
     }
-    checkAnswer(next,frozen);
+    checkAnswer(before,next,frozen);
     var evidence=hash(frozen.columns());
     return selection(actor,challenge,before,cmd,digest,h->{
       invalidateSelection(h,cmd,epoch);
@@ -2224,6 +2237,7 @@ public class RowCsvPractice {
     RowCsvCapacity.Size size=null;
     RowCsvChecked checked=null;
     com.fasterxml.jackson.databind.JsonNode rowOutcome=null;
+    ObjectNode numbers=null;
     RowCsvRows judged=null;
     if (pass) {
       boolean semanticPass=false;
@@ -2234,7 +2248,9 @@ public class RowCsvPractice {
       var reading=reading(h);
       require(reading.digest().equals(h.digest()),"VALUE_EVIDENCE_MISSING");
       var frozen=reading.frozen();
+      requireKeys(h,model);
       RowCsv.keys(model,frozen,localKeyEnabled());
+      if (RowCsvNumbers.numbered(model)) numbers=RowCsvNumbers.facts(model,frozen.asset());
       rowOutcome=frozen.asset().get("rowGroups");
       // The question needs every column of the file, also those that the reading does not keep.
       if (h.meaning()!=null && RowCsvRows.repeated(rowOutcome))
@@ -2247,6 +2263,7 @@ public class RowCsvPractice {
     var counts=rowOutcome==null?null:RowCsvRows.counts(h.basis().get("plan"),rowOutcome).json();
     if (counts!=null) counts.put("questionCount",judged==null?0:judged.identical().size())
         .set("questions",RowCsvRowOutcome.json(judged==null?List.of():judged.questions(RowCsvRowOutcome.QUESTIONS)));
+    if (numbers!=null) counts.set("rowNumbers",numbers);
     var rows=rowOutcome;
     long epoch=h.meaning()==null?0:catalogEpoch(h.tenant(),false);
     live(h);
@@ -3160,6 +3177,7 @@ public class RowCsvPractice {
         next.set("source",before.source());
         RowCsvAccess.useCatalog(next,before.pin().get("catalog"));
         try {
+          RowCsvNumbers.check(next);
           if (CodelistCsvV2.proposals(next).isEmpty()) {
             RowDraft.human(before.analysis(),before.pin(),before.source(),next,before.basis(),localKeyEnabled());
             RowCodelist.requireClassification(next,before.pin());

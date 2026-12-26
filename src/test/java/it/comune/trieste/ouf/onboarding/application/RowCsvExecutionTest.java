@@ -540,6 +540,51 @@ class RowCsvExecutionTest {
     assertThat(check.at("/mapping/projections/1/classIri")).isEqualTo(check.at("/mapping/roots/dataset"));
   }
 
+  /** Five rows without a code, three of them equal: all are published, and nobody looks for the property that names them. */
+  @Test void rowsWithoutACodeAreCompiledWithoutAKeyProperty() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var model=(ObjectNode)v.at("/rounds/1/callback/model");
+    RowCsvAccessTest.restrict(model);
+    ((ObjectNode)model.at("/plan/leaves/0/target")).put("role","PROPERTY");
+    ((ObjectNode)model.at("/plan/groups/0")).putArray("key");
+    var check=compilePlan(v,"sigla;titolo\nA;Uno\nA;Uno\nB;Due\nA;Uno\nC;Uno\n");
+    assertThat(check.at("/asset/rowGroups")).isEqualTo(JSON.valueToTree(List.of("all","all","all","all","all")));
+    var mapping=check.get("mapping");
+    assertThat(mapping.at("/groups/0/key")).isEmpty();
+    assertThat(mapping.at("/groups/0/scope").asText()).isEqualTo("LOT");
+    var resolution=check.at("/publication/extractionProfile/runtime/udp/resolution");
+    var fields=new ArrayList<String>();
+    resolution.fieldNames().forEachRemaining(fields::add);
+    assertThat(fields).containsExactlyInAnyOrder("strategyId","strategyVersion","policyRef","canonicalType");
+    // Ingestion and UDP refuse a key property here, so the archive must not hold it either.
+    var wrong=check.get("publication").deepCopy();
+    ((ObjectNode)wrong.at("/extractionProfile/runtime/udp/resolution")).put("matchProperty","urn:x");
+    RowPublication.executionPins(check.get("publication"),mapping,check.at("/evidence/manifest"));
+    assertThatThrownBy(()->RowPublication.executionPins(wrong,mapping,check.at("/evidence/manifest"))).hasMessage("ROW_EXECUTION_PINS");
+  }
+
+  /** The object linked by its own key is one for the rows that agree. Rows that contradict each other stay out. */
+  @Test void rowsWithoutACodeShareTheirLinkedObjects() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var model=(ObjectNode)v.at("/rounds/1/callback/model");
+    RowCsvAccessTest.restrict(model);
+    RowCsvAccessTest.link(model);
+    ((ObjectNode)model.at("/plan/leaves/0/target")).put("role","PROPERTY");
+    ((ObjectNode)model.at("/plan/groups/0")).putArray("key");
+    ((ObjectNode)model.at("/plan/nodes/0/path/0")).putArray("key").add("titolo");
+    ObjectNode note=model.at("/plan/leaves/1").deepCopy();
+    ((ObjectNode)note.put("field","nota").get("target")).put("propertyIri","urn:nota");
+    model.withArray("/plan/leaves").add(note);
+    var check=compilePlan(v,"sigla;titolo;nota\nA;Uno;x\nA;Uno;x\nB;Due;y\nC;Tre;p\nD;Tre;q\n");
+    assertThat(check.at("/asset/rowGroups")).isEqualTo(JSON.valueToTree(
+        List.of("all","all","all","!KEY_REPEATED","!KEY_REPEATED")));
+    var linked=java.util.stream.StreamSupport.stream(check.at("/mapping/projections").spliterator(),false)
+        .filter(p->"detail".equals(p.path("node").asText())).toList();
+    assertThat(linked).singleElement().satisfies(p->
+        assertThat(p.get("resolutionStrategy").asText()).isEqualTo("CANONICAL_KEY"));
+    assertThat(check.at("/publication/extractionProfile/runtime/udp/resolution").size()).isEqualTo(4);
+  }
+
   @Test void groupKeyMustBelongToRecord() throws Exception {
     var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
     ((ObjectNode)v.at("/rounds/1/callback/model/plan/leaves/0/target")).put("node","dataset");

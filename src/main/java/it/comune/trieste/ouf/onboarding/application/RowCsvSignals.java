@@ -30,8 +30,9 @@ final class RowCsvSignals {
   }
 
   // A whole cell written as a date is not a phone, even when that day does not exist in the calendar.
+  // Either part may be the month: some sources write it first.
   private static final Pattern DATE_SHAPE=Pattern.compile(
-      "(?:[12]\\d{3}([.-])\\d{2}\\1\\d{2}|(?:0?[1-9]|[12]\\d|3[01])([./-])(?:0?[1-9]|1[0-2])\\2[12]\\d{3})"
+      "(?:[12]\\d{3}([.-])\\d{2}\\1\\d{2}|(?:0?[1-9]|[12]\\d|3[01])([./-])(?:0?[1-9]|[12]\\d|3[01])\\2[12]\\d{3})"
       +"(?:[T ]\\d{2}:\\d{2}(?::\\d{2}(?:[.,]\\d{1,9})?)? ?(?:Z|[+-]\\d{2}:?\\d{2})?)?");
 
   static boolean isPhone(String s){

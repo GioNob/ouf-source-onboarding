@@ -1000,9 +1000,10 @@
     element('h3','Che cosa rappresenta una riga?',article);
     element('p',meaningText(plan.grain) || meaningText(termFor(card,plan.roots.record)?.labelIt),article);
     flag('SEMANTIC','grain',article);
+    rowNumbers(card,article);
     for (const [i,group] of plan.groups.entries()) {
       const prefix=plan.groups.length>1 ? 'Gruppo '+(i+1)+' · ' : '';
-      element('p',prefix+(group.action==='EXCLUDE'?'Righe escluse':'Le righe si distinguono in base a '+group.key.map(meaningText).join(' e ')+'.'),article);
+      element('p',prefix+(group.action==='EXCLUDE'?'Righe escluse':group.key.length?'Le righe si distinguono in base a '+group.key.map(meaningText).join(' e ')+'.':'ouf numera le righe.'),article);
       flag('IDENTITY',group.id,article);
     }
     element('p','Gli avvisi sono indicativi. Anche senza avvisi il file può contenere dati personali o sensibili. In quel caso fermati e usa un file idoneo o il percorso dedicato.',article).className='warnings';
@@ -1278,7 +1279,7 @@
       if (iri && !plain) termIdentifier(card,iri,parent);
     }
     const identity = group => group.action === 'EXCLUDE' ? 'Righe escluse' :
-      'Due righe si distinguono in base a ' + group.key.join(' e ') +
+      !group.key.length ? 'ouf numera le righe.' : 'Due righe si distinguono in base a ' + group.key.join(' e ') +
       (group.scope === 'LOT' ? ' nel file corrente.' : ' anche tra caricamenti.');
     function condition({field,in:values}) {
       const filled=values.filter(Boolean).map(v=>'«'+v+'»').join(' o ');
@@ -1368,10 +1369,11 @@
     element('p',plan.grain,article);
     classTerm(plan.roots.record,article);
     flag('SEMANTIC','grain',article);
+    rowNumbers(card,article);
     for (const [index,group] of plan.groups.entries()) {
       const row = element('section','',article);
       element('h4',(plan.groups.length>1?'Gruppo '+(index+1)+' di '+plan.groups.length+' · ':'')+conditions(group,plan.groups),row);
-      if (card.localKeyEnabled && group.action==='INCLUDE') {
+      if (card.localKeyEnabled && group.action==='INCLUDE' && group.key.length) {
         const components=group.key.map(k=>plan.leaves.find(l=>l.field===k));
         const count=plan.groups.length===1 ? source.observed.rowCount : null;
         if (count!=null) element('p',count+' righe interessate nel file corrente.',row);
@@ -1828,6 +1830,26 @@
     book.base=saved;
     book.local=!book.changed?.size && sameRows(next,saved) ? null : next;
   }
+  // Before the approval, never among the details: a file without a code cannot follow a row that changes.
+  function rowNumbers(card,parent) {
+    const facts=card.rowCounts?.rowNumbers;
+    if (!facts) return;
+    const {nearest,equalRows,equalGroups}=facts, rows=card.rowCounts.rows;
+    const box=element('section','',parent);
+    box.className='warnings';
+    box.setAttribute('aria-label','Elenco senza un codice');
+    const say=(strong,text)=>{ const line=element('p','',box); element('strong',strong,line); element('span',' '+text,line); };
+    say('Questo elenco non ha un codice.','ouf numera le righe. Il numero serve solo a ouf: non è un codice e non si vede nei dati pubblicati.');
+    if (nearest) {
+      const name='«'+visibleText(nearest.column)+'»';
+      element('p',nearest.distinct===rows ? name+' è diversa in ogni riga. È un codice della fonte? Se lo è, chiedi modifiche.' :
+        'La colonna più vicina a un codice è '+name+': ha '+number(nearest.distinct)+' valori diversi su '+rowCount(rows)+
+        '. Se è un codice assegnato dalla fonte, chiedi modifiche.',box);
+    }
+    if (equalRows) element('p','Nelle colonne caricate '+rowCount(equalRows)+' sono uguali fra loro'+
+      (equalGroups>1?', in '+number(equalGroups)+' gruppi':'')+'. Entrano tutte.',box);
+    say('Se in futuro correggi una riga, per ouf sarà una riga nuova.','Quella vecchia non si vedrà più e i link verso di lei non funzioneranno. Per evitarlo serve una colonna con un codice.');
+  }
   const rowCount=n=>n===1?'1 riga':number(n)+' righe';
   // Every row of the file is in one of these numbers.
   function rowSentence({rows,entered,held,excluded,codes}) {
@@ -2220,7 +2242,8 @@
   function linkChoices(groups,nodes,leaves) {
     const included=new Map(leaves.map(leaf=>[leaf.field,leaf])), byId=new Map(nodes.map(node=>[node.id,node]));
     const keys=groups.filter(g=>g.action!=='EXCLUDE').map(g=>g.key);
-    if (!keys.length || keys.some(key=>!key.length || key.some(field=>!included.has(field)))) return [];
+    // Without a key in any group ouf itself tells the rows apart. Some groups with and some without is not a plan.
+    if (!keys.length || keys.some(key=>(key.length===0)!==(keys[0].length===0) || key.some(field=>!included.has(field)))) return [];
     const technical=field=>!!included.get(field)?.technical;
     const local=!leaves.some(leaf=>leaf.open && leaf.node==='record');
     const fields=id=>leaves.filter(leaf=>leaf.node===id).map(leaf=>leaf.field);

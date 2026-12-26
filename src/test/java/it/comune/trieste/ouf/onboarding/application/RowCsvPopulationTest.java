@@ -27,7 +27,7 @@ class RowCsvPopulationTest {
         .map(c->Arguments.of(c.required("id").asText(),doc.path("plans").required(c.required("plan").asText()),doc.at("/conventions/header"),c));
   }
 
-  private static ObjectNode basis(JsonNode plan,byte[] bytes) {
+  static ObjectNode basis(JsonNode plan,byte[] bytes) {
     var pin=JSON.createObjectNode().put("profileId",UUID.randomUUID().toString()).put("profileVersion",1)
         .put("unitRef","table:0").put("schemaHash","sha256:"+"a".repeat(64));
     var basis=JSON.createObjectNode().put("contract",RowV2.CONTRACT).put("revision",plan.has("change")?2:1);

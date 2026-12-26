@@ -41,6 +41,8 @@ final class RowCsvSheet implements RowCsvReadings.Held {
   /** The number that the row has in a spreadsheet: the header is 1, and empty lines count. */
   private final int[] lines;
   private final Map<Integer,List<Integer>> related;
+  /** Without a code of their own, rows can only disagree about an object that they share. */
+  private final boolean numbered;
   private final ObjectNode view;
   private long size;
 
@@ -50,6 +52,7 @@ final class RowCsvSheet implements RowCsvReadings.Held {
     var outcome=frozen.asset().required("rowGroups");
     outcomeHash=hash(outcome);
     related=frozen.rows().related();
+    numbered=RowCsvNumbers.numbered(basis);
     lines=new int[outcome.size()];
     reason=reasons(plan,outcome);
     view=RowCsvRows.counts(plan,outcome).json();
@@ -98,7 +101,11 @@ final class RowCsvSheet implements RowCsvReadings.Held {
     // First what waits, then what is out for good: this is the order of the page.
     for (boolean held:List.of(true,false)) for (var code:Code.values()) if (code.held==held && present.contains(code.id)) {
       position.put(code.id,reasons.size());
-      reasons.add(new Reason(code,code.text));
+      reasons.add(new Reason(code,!numbered?code.text:switch (code) {
+        case KEY_REPEATED -> "Stesso elemento collegato di altre righe, ma con valori diversi";
+        case NODE_KEY_MISSING -> "Il codice di un elemento collegato manca o non si può leggere";
+        default -> code.text;
+      }));
     }
     for (var group:plan.path("groups")) {
       String id=group.required("id").textValue();
@@ -165,8 +172,8 @@ final class RowCsvSheet implements RowCsvReadings.Held {
     if (why.code()!=Code.KEY_REPEATED) return why.text();
     var shown=others.stream().limit(RELATED).map(String::valueOf).collect(java.util.stream.Collectors.joining(", "));
     int more=related.get(i).size()-1-RELATED;
-    return (others.size()==1?"Stesso codice della riga ":"Stesso codice delle righe ")+shown
-        +(more<=0?"":more==1?" e di un’altra":" e di altre "+more);
+    return (numbered?"Stesso elemento collegato":"Stesso codice")+(others.size()==1?" della riga ":" delle righe ")+shown
+        +(more<=0?"":more==1?" e di un’altra":" e di altre "+more)+(numbered?", ma con valori diversi":"");
   }
 
   // Only what the text or the list needs: a wrong key may relate every row to all the others.
