@@ -334,10 +334,9 @@ function internetNotice(parent,kind,count) {
       const updateBox=()=>{
         box.disabled=needed.some(a=>!a.checked);
         if (box.disabled) box.checked=false;
+        else if (previous && !flags.has('TAX_CODE') && !flags.has('NEW_VALUE')) box.checked=true;
       };
-      for (const a of needed) a.onchange=updateBox;
       updateBox();
-      if (previous && !box.disabled && !flags.has('TAX_CODE') && !flags.has('NEW_VALUE')) box.checked=true;
       const header=edit(row,'Nome nel file',previous?.header || suggestHeader(c.field,headers),63);
       header.setAttribute('aria-label','Nome nel file \u00b7 '+title);
       header.pattern='[a-z][a-z0-9_]{0,62}';
@@ -434,6 +433,16 @@ function internetNotice(parent,kind,count) {
   }
   function report() {
     const f=page.form, r=page.rule, d=page.state.draft, input=page.input;
+    const blocker=d.status==='REFUSED'?'Bozza rifiutata. Premi «Cambia» per rivedere le scelte.':
+      d.status==='COMPUTING'?'Bozza in preparazione. Premi «Aggiorna lo stato».':
+      !Array.isArray(d.signals)?'Bozza incompleta, mancano gli avvisi. Premi «Aggiorna lo stato».':
+      !Number.isInteger(d.rows) || d.rows<0?'Non conosco il numero di righe. Premi «Aggiorna lo stato».':
+      !page.ready && d.rows>0?'Bozza non pronta. Premi «Aggiorna lo stato».':'';
+    if (blocker) {
+      message(blocker);
+      if (d.status==='REFUSED') button(body,'Cambia',()=>choices());
+      return;
+    }
     const label=s=>{const c=f.columns.find(c=>same(c,s)); return c?.label || c?.field || 'Colonna riservata';};
     const emptyHeld=d.rows===0 && d.toDecide>0;
     if (emptyHeld) button(body,'Righe da decidere',()=>preview('HELD'));
@@ -454,7 +463,6 @@ function internetNotice(parent,kind,count) {
     for (const c of d.unique) add(summary,'p',label(c)+' · Righe con un valore unico · '+c.rows);
     add(summary,'p','Celle non riconosciute che escono vuote · '+d.unread.reduce((n,c)=>n+c.rows,0));
     for (const c of d.unread) add(summary,'p',label(c)+' · '+c.rows);
-    if (!page.ready) add(summary,'p','Controlla i segnali prima di approvare. Cambia la scelta e prepara di nuovo la bozza.','notice');
     const seen=new Map();
     const decisions=new Map((input.rows || []).map(x=>[x.id,x]));
     if (page.removed?.length) add(summary,'p','Esclusioni tolte nella bozza · '+page.removed.length+'. Queste righe potranno uscire su internet.','notice');
@@ -475,23 +483,17 @@ function internetNotice(parent,kind,count) {
     const accepted=[...(input.accepted || [])];
     function confirmFile() {
       confirmArea.replaceChildren();
-      if (!page.state.published) {
-        const next=dirty?'Aggiorna la bozza.':
-          !d.rows && d.toDecide?'La bozza è vuota perché tutte le righe attendono una decisione.':
-          !d.rows?'La bozza è vuota. Cambia le scelte per includere almeno una riga.':'';
-        message('Il file non è ancora su internet. '+[next,
-          !dirty && d.toDecide?d.toDecide+(d.toDecide===1?' riga da decidere.':' righe da decidere.'):'',
-          !dirty && !viewedOut?'Apri «Righe escluse».':'',
-          !dirty && d.rows && !viewed?'Controlla «Vedi il file».':'',
-          !dirty && d.rows && viewed && viewedOut && page.ready?'Per approvare premi «Pubblica su internet».':'',
-          !dirty && !page.ready?'Controlla gli avvisi.':''].filter(Boolean).join(' '));
-      }
+      const next=dirty?'Premi «Aggiorna la bozza».':
+        emptyHeld?'La bozza è vuota. Apri «Righe da decidere» e scegli almeno un sì.':
+        !d.rows?'La bozza è vuota. Cambia le scelte per includere almeno una riga.':
+        !viewedOut?'Apri «Righe escluse» prima di approvare.':
+        !viewed?'Controlla «Vedi il file».':'Per approvare premi «Pubblica su internet».';
+      const held=!dirty && d.toDecide?d.toDecide+(d.toDecide===1?' riga da decidere.':' righe da decidere.'):'';
+      message([page.state.published?'Il file è su internet.':'Il file non è ancora su internet.',next,held].filter(Boolean).join(' '));
       if (dirty) {
         add(confirmArea,'p','Prepara una nuova bozza per vedere le righe scelte.');
         button(confirmArea,'Aggiorna la bozza',()=>sendRule({...input,accepted,rows:[...decisions.values()]}));
-      } else if (!viewedOut) {
-        add(confirmArea,'p','Apri «Righe escluse» prima di approvare.');
-      } else if (d.rows>0 && viewed && page.ready) {
+      } else if (d.rows>0 && viewed && viewedOut && page.ready) {
         add(confirmArea,'p','Puoi approvare fino al '+date(page.expires)+'.');
         add(confirmArea,'p',notice,'notice');
         button(confirmArea,'Pubblica su internet',()=>command('decide',{cardHash:page.cardHash,decision:'APPROVE'}));

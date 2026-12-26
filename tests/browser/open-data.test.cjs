@@ -168,6 +168,64 @@ test('bozza vuota porta alle 60 decisioni e non si approva',async()=>{
   p.click('Cambia');
   assert.ok(!p.find('Righe da decidere'));
 });
+const nome=col('nome'), nameSignal={...nome,signal:'NAME_SHAPE',rows:60};
+const names={...draft,form:{...view.form,columns:[nome]},signals:[nameSignal],
+  rule:{...draft.rule,columns:[{...nome,header:'nome'}]},input:{columns:[{...nome,header:'nome'}],rows:[],accepted:[]},
+  ready:false,state:{...draft.state,draft:{...draft.state.draft,status:'READY',rows:0,toDecide:60,signals:[nameSignal]}}};
+test('60 nomi, Tutte sì e Aggiorna la bozza senza accettare la colonna',async()=>{
+  const rows=Array.from({length:60},(_,i)=>({id:require('node:crypto').randomUUID(),values:['Parco Verde'],
+    valueHash:'sha256:'+i.toString(16).padStart(64,'0'),signals:[nameSignal]}));
+  let current=names;
+  const p=start(names,{HELD:rows,FILE:rows},{read:()=>current});
+  await wait();
+  await p.click('Righe da decidere');
+  p.click('Tutte sì');
+  const choices=rows.map(({id,valueHash})=>({id,valueHash,publish:true}));
+  current={...names,cardHash:'updated',ready:true,input:{...names.input,rows:choices},
+    state:{...names.state,draft:{...names.state.draft,rows:60,toDecide:0}}};
+  await p.click('Aggiorna la bozza');
+  await wait();
+  const input=p.calls.find(c=>c.sent.input).sent.input;
+  assert.deepEqual(input.rows,choices);
+  assert.deepEqual(input.accepted,[]);
+  assert.match(p.text(),/Scelte manuali · Sì 60 · No 0/);
+  await p.click('Pubblica su internet');
+  assert.ok(p.calls.some(c=>c.sent.decision==='APPROVE' && c.sent.cardHash==='updated'));
+});
+test('il sì precedente non preseleziona un valore cambiato o una riga nuova',async()=>{
+  const previous={id:practice,valueHash:'old',publish:true};
+  const p=start({...names,input:{...names.input,rows:[previous]}},{HELD:
+    [practice,'new'].map(id=>({id,valueHash:'now',values:['Parco Verde'],signals:[nameSignal]}))});
+  await wait();
+  assert.deepEqual(p.items().filter(i=>i.tag==='select').map(i=>i.value),['','']);
+});
+test('Cambia ripristina la colonna scelta e il nome nel file dopo Ho guardato',async()=>{
+  const p=start(names);
+  await wait();
+  p.click('Cambia');
+  const accept=p.items().find(i=>i.textContent?.startsWith('Ho guardato')).parentNode.children[0];
+  accept.checked=true; accept.onchange();
+  assert.ok(p.box('nome').checked);
+  assert.ok(p.items().some(i=>i.value==='nome' && !i.disabled && !i.parentNode.hidden));
+});
+for(const [change,reason,action] of [
+  [{status:'COMPUTING'},/in preparazione/, 'Aggiorna lo stato'],
+  [{status:'REFUSED'},/rifiutata/, 'Cambia'],
+  [{status:'UNKNOWN'},/Bozza non pronta/, 'Aggiorna lo stato'],
+  [{signals:null},/mancano gli avvisi/, 'Aggiorna lo stato'],
+  [{rows:undefined},/numero di righe/, 'Aggiorna lo stato'],
+  [{rows:1.5},/numero di righe/, 'Aggiorna lo stato'],
+  [{rows:-1},/numero di righe/, 'Aggiorna lo stato'],
+  [{rows:0,toDecide:60},/Apri «Righe da decidere»/, 'Righe da decidere'],
+  [{rows:0,toDecide:0},/Cambia le scelte/, 'Cambia']
+]) for(const active of [false,true]) test('bozza non approvabile '+JSON.stringify(change)+' attiva='+active,async()=>{
+  const state=active?{...draft.state,status:'ACTIVE',published:{url:'https://public.example/test',rows:1}}:draft.state;
+  const p=start({...draft,ready:false,state:{...state,draft:{...draft.state.draft,status:'READY',...change}}});
+  await wait();
+  assert.equal(p.find('Pubblica su internet'),undefined);
+  assert.match(p.text(),reason);
+  assert.ok(p.find(action)?.onclick && !p.find(action).disabled);
+});
 test('nomi di cose solo con scelta esplicita per colonna',async()=>{
   const signal={...columns[0],signal:'NAME_SHAPE'};
   const p=start({...draft,input:{rows:[],reason:'Luoghi'},signals:[signal]},
