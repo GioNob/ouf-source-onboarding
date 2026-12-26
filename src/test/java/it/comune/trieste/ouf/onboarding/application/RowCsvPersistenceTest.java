@@ -5025,9 +5025,9 @@ class RowCsvPersistenceTest {
       int n=asked.incrementAndGet();
       if(n==1) throw new RowDelivery.Transient(0,503);
       if(n>2) state.put("status","STOPPED").put("withdrawn",true);
-      var reply=JSON.createObjectNode().put("bodyHash",hash(query)).put("status","ABSENT");
-      reply.set("eventId",query.get("eventId"));
-      return reply.set("state",state);
+      var reply=query.deepCopy().retain("eventId","bodyHash").put("status","ABSENT");
+      reply.set("state",state.deepCopy());
+      return reply;
     }).when(channel).openData(any(),anyBoolean(),any());
     for(int i=1;i<=3;i++) {
       assertThat(internet().step(i%2==0)).as("after a restart").isTrue();
@@ -5069,9 +5069,10 @@ class RowCsvPersistenceTest {
     assertThat(read.toString()).doesNotContain("motivo riservato");
     assertThat(read).doesNotContainKeys("publicColumns","publishedDataUrl","visibilityUrl");
     // A recovery asks for the receipt again: until it comes, the withdrawal is in progress.
-    org.springframework.test.util.ReflectionTestUtils.setField(configured,"permitsNotBefore","2026-01-01T00:00:00Z");
+    var execution=org.springframework.test.util.ReflectionTestUtils.getField(csv,"execution");
+    org.springframework.test.util.ReflectionTestUtils.setField(execution,"permitsNotBefore","2026-01-01T00:00:00Z");
     try { readings("HELD","APPROVED","READINESS_BACKOFF","READ_AGAIN"); }
-    finally { org.springframework.test.util.ReflectionTestUtils.setField(configured,"permitsNotBefore","1970-01-01T00:00:00Z"); }
+    finally { org.springframework.test.util.ReflectionTestUtils.setField(execution,"permitsNotBefore","1970-01-01T00:00:00Z"); }
   }
 
   /** One pass of the job and of the deliveries, as they run every few seconds. */
