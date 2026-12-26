@@ -188,8 +188,8 @@ class AnalysisMandatePostgresTest {
           revoke?null:seed,"Elaborazione dei CSV approvati");
       var proposal=proposals.propose(human,change,random());
       var card=proposals.card(human,proposal.proposalId());
-      assertThat(card.csvExecution().before()).hasSize(revoke?25:0);
-      assertThat(card.csvExecution().after()).hasSize(revoke?0:25);
+      assertThat(card.csvExecution().before()).hasSize(revoke?26:0);
+      assertThat(card.csvExecution().after()).hasSize(revoke?0:26);
       if (revoke) policies.requireExecution(actor,first,cap);
       else assertThatThrownBy(()->policies.requireExecution(actor,first,cap)).isInstanceOf(SecurityException.class);
       var confirmation=new PermissionProposalService.Confirmation(card.proposedHash());

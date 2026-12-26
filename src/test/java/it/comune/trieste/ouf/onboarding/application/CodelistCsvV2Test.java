@@ -536,7 +536,7 @@ class CodelistCsvV2Test {
     var row=Map.<String,Object>of("practice_id",UUID.randomUUID(),"phase","INSTALLED","routes_binding","binding",
         "facts",canonical(facts),"candidate",canonical(check),"proofs",canonical(JSON.createObjectNode().set("items",proofs)));
     var wait=assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,()->
-        org.springframework.test.util.ReflectionTestUtils.invokeMethod(worker,"observeAll",source,row,request,List.of("ONBOARDING"),null));
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(worker,"observeAll",source,row,request,List.of("ONBOARDING"),null,null));
     assertEquals("CSV_PENDING",wait.code());
     verify(channel).csvCall(eq(tenant),eq(source),eq("ONBOARDING"),eq("UDP"),eq("INSTALLED"),eq(query),any());
     verify(stmt,never()).update();
