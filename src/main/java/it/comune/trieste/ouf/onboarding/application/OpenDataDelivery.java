@@ -1,0 +1,381 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import static it.comune.trieste.ouf.onboarding.application.VisibilityStore.*;
+import static it.comune.trieste.ouf.onboarding.application.OpenDataWire.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.time.*;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@Component
+@ConditionalOnProperty(name="ouf.onboarding.open-data.enabled",havingValue="true")
+final class OpenDataDelivery {
+  final JdbcClient db;
+  final TransactionTemplate tx;
+  final String tenant;
+  final OpenDataSettings config;
+  final RowVisibility visibility;
+  private final RowControlGateway gateway;
+  private final RowSemantic semantic;
+  private final Instant epoch;
+  private final AtomicBoolean working=new AtomicBoolean();
+
+  OpenDataDelivery(JdbcClient db,TransactionTemplate tx,OpenDataSettings config,RowVisibility visibility,
+      RowControlGateway gateway,RowSemantic semantic,@Value("${ouf.onboarding.row-model.workload-tenant}") String tenant,
+      @Value("${ouf.onboarding.row-model.permits-not-before:1970-01-01T00:00:00Z}") String cutoff) {
+    this.db=db;
+    this.tx=tx;
+    this.tenant=tenant;
+    this.config=config;
+    this.visibility=visibility;
+    this.gateway=gateway;
+    this.semantic=semantic;
+    epoch=Instant.parse(cutoff);
+  }
+
+  OpenDataFamilies families(JsonNode model) {
+    return new OpenDataFamilies(model,config,semantic.catalog(tenant),q->semantic.families(tenant,q,false));
+  }
+
+  private OpenDataFamilies queuedFamilies(JsonNode model) {
+    return new OpenDataFamilies(model,config,semantic.readerCatalog(tenant,true),q->semantic.families(tenant,q,true));
+  }
+
+  boolean imported() {
+    return epoch.equals(Instant.EPOCH) || db.sql("""
+        select exists(select from ouf_onboarding.csv_visibility_import where tenant_id=:t and epoch=:epoch)
+        """).param("t",tenant).param("epoch",java.sql.Timestamp.from(epoch)).query(Boolean.class).single();
+  }
+
+  void ensure(String source) {
+    db.sql("insert into ouf_onboarding.csv_open_data(tenant_id,source_id) values(:t,:s) on conflict do nothing")
+        .param("t",tenant).param("s",source).update();
+  }
+
+  void refresh(String source) {
+    db.sql("""
+        update ouf_onboarding.csv_open_data set due_at=clock_timestamp()
+        where tenant_id=:t and source_id=:s and not blocked and due_at is null and fence is null
+          and (last_read is null or last_read<clock_timestamp()-interval '30 seconds')
+        """).param("t",tenant).param("s",source).update();
+  }
+
+  String policy() {
+    return db.sql("""
+        select jsonb_build_array(bundle_id,version,extract(epoch from activated_at))::text
+          from ouf_authorization.active_policy_bundle where singleton_key
+        """).query(String.class).single();
+  }
+
+  ObjectNode read(String source,boolean lock) {
+    return db.sql("select journal,blocked,waiting from ouf_onboarding.csv_open_data where tenant_id=:t and source_id=:s"
+        +(lock?" for update":"")).param("t",tenant).param("s",source).query((r,i)->{
+          var j=parseFile(r.getString(1));
+          if(r.getBoolean(2)) j.put("blocked",true);
+          if(r.getString(3)!=null) j.put("paused",true);
+          return j;
+        }).optional().orElseGet(JSON::createObjectNode);
+  }
+
+  // Serialised with the source lock of the THS command, publication and renewal.
+  void launch(String source,ObjectNode j) {
+    j.remove(List.of("blocked","paused"));
+    db.sql("""
+        update ouf_onboarding.csv_open_data set journal=cast(:j as jsonb),fence=null,checked_at=null,
+          attempts=0,first_at=null,waiting=null,blocked=false,due_at=clock_timestamp()
+        where tenant_id=:t and source_id=:s
+        """).param("t",tenant).param("s",source).param("j",canonical(j)).update();
+    wake(source);
+  }
+
+  private void wake(String source) {
+    db.sql("""
+        update ouf_onboarding.csv_execution x set renew_at=null,renew_failures=greatest(1,renew_failures)
+        from ouf_onboarding.csv_practice p where p.practice_id=x.practice_id and p.source_id=:s
+          and p.tenant_id=:t and x.phase='VISIBLE'
+        """).param("t",tenant).param("s",source).update();
+  }
+
+  static void forget(ObjectNode j) {
+    j.remove(List.of("prepareId","expires","seen","draftHash","flight","prepared"));
+  }
+
+  static boolean stopping(JsonNode j) {
+    return j.has("stop") || "STOP".equals(j.at("/flight/action").asText());
+  }
+
+  static void stop(ObjectNode j,String tenant,String source,UUID decision,Instant at) {
+    if(stopping(j)) return;
+    forget(j);
+    j.remove(List.of("result","evidence","rule","input","signals"));
+    if(!j.has("state")) j.put("stop",decision.toString());
+    else {
+      long number=Math.max(Math.addExact(j.at("/state/number").asLong(),1),j.path("minimum").asLong());
+      j.remove("minimum");
+      j.set("flight",event(UUID.randomUUID(),tenant,source,j.get("state"),number,"STOP",null,null,decision,at));
+    }
+  }
+
+  VisibilityDelivery.Gate gate(String source,String ref,boolean consume) {
+    ensure(source);
+    var j=read(source,true);
+    if(stopping(j) || j.has("blocked") || !imported()) return VisibilityDelivery.Gate.HIDE;
+    if(j.has("flight")) return VisibilityDelivery.Gate.WAIT;
+    var ready=db.sql("""
+        select exists(select from ouf_onboarding.csv_open_data where tenant_id=:t and source_id=:s
+          and checked_at>greatest(clock_timestamp()-interval '30 seconds',:epoch)
+          and journal->'state'->>'bundleRef'=:ref and fence is null)
+        """).param("t",tenant).param("s",source).param("ref",ref).param("epoch",java.sql.Timestamp.from(epoch))
+        .query(Boolean.class).single();
+    if(!ready || consume) db.sql("""
+        update ouf_onboarding.csv_open_data set checked_at=null,
+          due_at=case when :ready then due_at else coalesce(due_at,clock_timestamp()) end
+        where tenant_id=:t and source_id=:s
+        """).param("t",tenant).param("s",source).param("ready",ready).update();
+    return ready?VisibilityDelivery.Gate.ALIGNED:VisibilityDelivery.Gate.WAIT;
+  }
+
+  // Compute outside locks. The transaction that publishes subsequently checks this exact journal again.
+  String beforeVersion(String source,JsonNode model) {
+    if(!imported()) return null;
+    var prior=read(source,false);
+    if(stopping(prior) || prior.has("blocked") || prior.has("paused")) return null;
+    var check=new OpenDataVersion(db,tenant,source);
+    var matches=check.read(()->queuedFamilies(model));
+    return tx.execute(status->{
+      lock(source);
+      var j=read(source,true);
+      if(stopping(j) || j.has("blocked") || j.has("paused") || !imported()) return null;
+      if(publicRule(j.path("state")) && matches.unsafe(j.at("/state/rule"))
+          || j.has("flight") && matches.unsafe(j.path("rule"))) {
+        stop(j,tenant,source,UUID.randomUUID(),Instant.now());
+        launch(source,j);
+        return null;
+      }
+      return j.has("flight")?null:hash(j);
+    });
+  }
+
+  void checkVersion(String source,String check) {
+    if(!hash(read(source,true)).equals(check)) throw RowCsvExecution.pending();
+  }
+
+  private void lock(String source) {
+    db.sql("select source_id from ouf_onboarding.source where source_id=:s for update")
+        .param("s",source).query(String.class).single();
+  }
+
+  record Work(String source,String ref,UUID practice,UUID fence,int attempt,ObjectNode journal) {}
+
+  @Scheduled(fixedDelay=1000,initialDelayString="${ouf.onboarding.row-model.csv-resume-initial-ms:5000}")
+  void poll() {
+    if(!working.compareAndSet(false,true)) return;
+    Thread.startVirtualThread(()->{
+      try {
+        if(!imported()) return;
+        for(int i=0;i<16;i++) {
+          if(!step(false)) return;
+        }
+      } catch(RuntimeException failure) {
+        org.slf4j.LoggerFactory.getLogger(OpenDataDelivery.class).warn("OPEN_DATA_PAUSED cause={}",failure.getClass().getSimpleName());
+      } finally { working.set(false); }
+    });
+  }
+
+  // Reserve independent control capacity for removal even if another source is slow.
+  private final AtomicBoolean removing=new AtomicBoolean();
+  @Scheduled(fixedDelay=500)
+  void urgent() {
+    if(!removing.compareAndSet(false,true)) return;
+    Thread.startVirtualThread(()->{
+      try {
+        if(imported()) step(true);
+      } catch(RuntimeException failure) {
+        org.slf4j.LoggerFactory.getLogger(OpenDataDelivery.class).warn("OPEN_DATA_STOP_PAUSED cause={}",failure.getClass().getSimpleName());
+      } finally { removing.set(false); }
+    });
+  }
+
+  boolean step(boolean urgent) {
+    var w=tx.execute(status->claim(urgent));
+    if(w==null) return false;
+    deliver(w);
+    return true;
+  }
+
+  private Work claim(boolean urgent) {
+    db.sql("""
+        update ouf_onboarding.csv_open_data set blocked=true,waiting='EXHAUSTED',fence=null,due_at=null
+        where tenant_id=:t and not blocked and (attempts>=128 and due_at<=clock_timestamp()
+          or first_at+interval '24 hours'<=clock_timestamp())
+        """).param("t",tenant).update();
+    var w=db.sql("select p.source_id,b.bundle_ref,p.practice_id,j.attempts,j.journal "+PUBLICATION+"""
+        join ouf_onboarding.csv_open_data j on j.tenant_id=p.tenant_id and j.source_id=p.source_id
+        where p.tenant_id=:t and not j.blocked and j.due_at<=clock_timestamp() and j.attempts<128
+          and (j.first_at is null or j.first_at+interval '24 hours'>clock_timestamp())
+          and (:any or j.journal->'flight'->>'action'='STOP' or j.journal->>'stop' is not null)
+        """+ACTIVE+"""
+        order by (j.journal->'flight'->>'action'='STOP') desc nulls last,j.due_at,p.source_id
+        limit 1 for update of j skip locked
+        """).param("t",tenant).param("any",!urgent).query((r,i)->new Work(r.getString(1),r.getString(2),
+            r.getObject(3,UUID.class),UUID.randomUUID(),r.getInt(4)+1,parseFile(r.getString(5)))).optional().orElse(null);
+    if(w!=null) db.sql("""
+        update ouf_onboarding.csv_open_data set attempts=attempts+1,fence=:f,checked_at=null,
+          first_at=coalesce(first_at,clock_timestamp()),due_at=clock_timestamp()+interval '90 seconds'
+        where tenant_id=:t and source_id=:s
+        """).param("t",tenant).param("s",w.source).param("f",w.fence).update();
+    return w;
+  }
+
+  private boolean current(Work w) {
+    return db.sql("select exists(select 1 "+PUBLICATION+"""
+        join ouf_onboarding.csv_open_data j on j.tenant_id=p.tenant_id and j.source_id=p.source_id
+        where p.tenant_id=:t and p.source_id=:s and b.bundle_ref=:ref and j.fence=:f
+          and j.due_at>clock_timestamp() and j.first_at+interval '24 hours'>clock_timestamp()
+        """+ACTIVE+")").param("t",tenant).param("s",w.source).param("ref",w.ref).param("f",w.fence)
+        .query(Boolean.class).single();
+  }
+
+  // A positive command may be reconciled after a policy change, but cannot be sent on the old authority.
+  private boolean authorized(Work w) {
+    var j=w.journal;
+    return current(w) && w.practice.toString().equals(j.path("practice").asText())
+        && policy().equals(j.path("policy").asText())
+        && Instant.now().isBefore(Instant.parse(j.required("expires").asText()))
+        && db.sql("""
+            select exists(select from ouf_onboarding.csv_visibility v
+              join ouf_onboarding.csv_execution x on x.practice_id=:p
+              join ouf_onboarding.approval_decision d on d.challenge_id=x.challenge_id
+              where v.tenant_id=:t and v.source_id=:s and v.journal->'state'->>'stateHash'=:h
+                and v.journal->'flight' is null and v.journal->'pending' is null and v.journal->'hidden' is null
+                and v.journal->'confirm' is null and (d.consent_until is null or d.consent_until>clock_timestamp()))
+            """).param("t",tenant).param("s",w.source).param("p",w.practice)
+            .param("h",j.required("visibilityHash").asText()).query(Boolean.class).single();
+  }
+
+  private void deliver(Work w) {
+    try {
+      var j=w.journal;
+      var event=(ObjectNode)j.get("flight");
+      var query=VisibilityWire.lookup(tenant,w.source,w.ref,UUID.randomUUID(),event);
+      boolean stop=event!=null && stopping(j);
+      ObjectNode reply=null,peer=null;
+      if(!stop || w.attempt>1) {
+        reply=gateway.openData(query,true,()->current(w));
+        peer=verify(reply,query,true);
+        require(event!=null || reply.has("status"),"OPEN_DATA_DRIFT");
+        if(peer==null) throw new RowDelivery.Transient(0);
+      }
+      if(event!=null && (reply==null || reply.has("status") && !peer.path("withdrawn").asBoolean())) {
+        boolean valid=stop || same(j.required("state"),peer) && w.ref.equals(peer.path("bundleRef").asText())
+            && w.ref.equals(event.path("bundleRef").asText()) && Instant.now().isBefore(Instant.parse(j.required("expires").asText()))
+            && (!"APPROVE".equals(event.path("action").asText()) || event.get("draftHash").equals(peer.at("/draft/draftHash")));
+        if(valid && !stop) {
+          valid=authorized(w);
+          if(valid) {
+            var model=db.sql("""
+                select c.model from ouf_onboarding.csv_execution x
+                join ouf_onboarding.csv_review r using(practice_id,challenge_id)
+                join ouf_onboarding.csv_receipt c using(practice_id,revision) where x.practice_id=:p
+                """).param("p",w.practice).query(String.class).single();
+            valid=queuedFamilies(parseFile(model)).generation.equals(j.path("generation").asText());
+          }
+        }
+        if(valid) {
+          reply=gateway.openData(event,false,()->stop?current(w):authorized(w));
+          peer=verify(reply,query,false);
+        }
+      }
+      if(peer.hasNonNull("published")) {
+        var name=peer.at("/rule/name").asText();
+        require(name.matches("[a-z0-9]+(-[a-z0-9]+)*") && name.length()<=80
+            && (config.publicBaseUrl()+"/"+name).equals(peer.at("/published/url").asText()),"OPEN_DATA_DRIFT");
+      }
+      if(!w.ref.equals(peer.path("bundleRef").asText())) require(db.sql("""
+          select exists(select from ouf_onboarding.row_mapping_bundle where tenant_id=:t and source_id=:s and bundle_ref=:r)
+          """).param("t",tenant).param("s",w.source).param("r",peer.required("bundleRef").asText()).query(Boolean.class).single(),
+          "OPEN_DATA_DRIFT");
+      var received=peer;
+      var evidence=reply;
+      tx.executeWithoutResult(status->settle(w,received,event,evidence));
+    } catch(RuntimeException failure) {
+      long delay=OpenDataVersion.delay(failure,w.attempt);
+      boolean block=delay<0;
+      db.sql("""
+          update ouf_onboarding.csv_open_data set fence=null,blocked=:block,waiting=:reason,
+            due_at=case when not :block then clock_timestamp()+make_interval(secs=>:wait) end
+          where tenant_id=:t and source_id=:s and fence=:f
+          """).param("t",tenant).param("s",w.source).param("f",w.fence).param("wait",delay)
+          .param("block",block).param("reason",w.attempt>=128?"EXHAUSTED":RowRetry.reason(failure)).update();
+    }
+  }
+
+  private void settle(Work w,ObjectNode peer,ObjectNode event,ObjectNode reply) {
+    lock(w.source);
+    var j=read(w.source,true);
+    if(!current(w)) return;
+    j.remove(List.of("blocked","paused"));
+    var before=j.path("state");
+    boolean applied=reply.path("applied").asBoolean();
+    String action=event==null?"":event.required("action").asText();
+    if(event!=null) {
+      if("STOP".equals(action)) require(peer.path("withdrawn").asBoolean()
+          || applied && "STOPPED".equals(peer.path("status").asText()),"OPEN_DATA_STOP");
+      db.sql("""
+          insert into ouf_onboarding.csv_open_data_history(tenant_id,source_id,practice_id,actor,kind,decision_id,event,receipt)
+          values(:t,:s,:p,'UDP',:kind,:id,cast(:event as jsonb),cast(:receipt as jsonb))
+          """).param("t",tenant).param("s",w.source).param("p",w.practice).param("kind",applied?action+"_DONE":"REFUSED")
+          .param("id",VisibilityWire.uuid(event.get("decisionRef"))).param("event",canonical(event)).param("receipt",canonical(reply)).update();
+      j.remove("flight");
+      j.put("result",applied?action:"REFUSED");
+      if("PREPARE".equals(action) && applied && same(before,peer)) j.put("prepared",true);
+      else forget(j);
+    }
+    j.set("state",peer);
+    if(peer.path("withdrawn").asBoolean()) {
+      forget(j);
+      db.sql("update ouf_onboarding.source set status='DISABLED' where source_id=:s").param("s",w.source).update();
+    } else if(j.has("stop")) {
+      var decision=VisibilityWire.uuid(j.remove("stop"));
+      stop(j,tenant,w.source,decision,Instant.now());
+    } else if(requiresStop(before,peer) && !("APPROVE".equals(action) && applied
+        && peer.path("number").asLong()==event.path("number").asLong() && peer.path("rule").equals(j.get("rule")))) {
+      j.put("minimum",Math.addExact(before.path("number").asLong(),1));
+      stop(j,tenant,w.source,UUID.randomUUID(),Instant.now());
+    }
+    boolean computing=false;
+    if(j.has("prepared")) {
+      var draft=peer.path("draft");
+      if(!same(before,peer) || !draft.isObject() || draft.path("number").asLong()!=peer.path("number").asLong()+1
+          || !before.path("bundleRef").equals(peer.get("bundleRef"))
+          || !Instant.now().isBefore(Instant.parse(j.get("expires").asText()))
+          || j.has("draftHash") && !j.get("draftHash").equals(draft.get("draftHash"))) {
+        forget(j);
+        j.put("result","REFUSED");
+      } else {
+        computing="COMPUTING".equals(draft.path("status").asText());
+        if(!computing) {
+          j.set("signals",draft.required("signals"));
+          if(draft.hasNonNull("draftHash")) j.set("draftHash",draft.get("draftHash"));
+        }
+      }
+    }
+    boolean pending=stopping(j);
+    db.sql("""
+        update ouf_onboarding.csv_open_data set journal=cast(:j as jsonb),attempts=0,first_at=null,waiting=null,
+          fence=null,last_read=clock_timestamp(),checked_at=case when not :pending then clock_timestamp() end,
+          due_at=case when :pending then clock_timestamp() when :computing then clock_timestamp()+interval '5 seconds' end
+        where tenant_id=:t and source_id=:s and fence=:f
+        """).param("t",tenant).param("s",w.source).param("f",w.fence).param("j",canonical(j))
+        .param("pending",pending).param("computing",computing).update();
+    if(!computing || event!=null) wake(w.source);
+  }
+}

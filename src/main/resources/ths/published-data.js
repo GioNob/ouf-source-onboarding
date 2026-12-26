@@ -287,6 +287,7 @@
     if (card.confirm) child(block,'p','I dati restano nascosti finché confermi queste colonne e questi collegamenti.');
     else {
       child(block,'p','Si aprono queste colonne · '+names(card.opened.columns));
+      if (byId('open-data')) child(block,'p','Non entra nel file su internet finché non lo approvi.');
       child(block,'p','Si aprono i collegamenti di queste colonne · '+links(card.opened.links));
       child(block,'p','Diventano riservate · '+names(card.state.open.columns.filter(id=>!card.open.columns.includes(id))));
     }
@@ -345,6 +346,7 @@
       const closing=[...selected].filter(id=>!wanted.has(id));
       details.replaceChildren();
       if (closing.length) {
+        if (byId('open-data')) child(details,'p','Sparisce anche dal file su internet.');
         child(details,'p','Diventeranno riservate queste colonne, comprese quelle calcolate a partire dalle altre · '+names(closing));
         child(details,'p','Le leggerà solo chi ha il permesso sui dati riservati. Ciò che qualcuno ha già letto o scaricato non si può ritirare.');
         child(details,'p','Chiudi le colonne solo in questa pubblicazione. Se le stesse righe sono anche in un altro file, tuo o di un collega, lì restano com’erano.');
@@ -368,6 +370,7 @@
     panel.replaceChildren();
     child(panel,'h3',page.name);
     if (page.withdrawn) {
+      if (byId('open-data')) child(panel,'p','Sparisce anche da internet.');
       child(panel,'p',(page.done?'Pubblicazione ritirata':'Ritiro in corso')+' · '+[person(page.actorName,page.actor),when(page.at),page.reason].filter(Boolean).join(' · '));
       if (!page.actor || !page.reason) child(panel,'p','Non sono disponibili il nome di chi ha chiesto il ritiro e il motivo.');
     } else if (page.state) {
@@ -505,6 +508,7 @@
         for (const item of result) {
           const line=child(panel,'p');
           child(line,'a',item.name+(item.owner?'':' · pubblicata da un collega')).href='?'+new URLSearchParams({practice:item.practice});
+          if (item.toDecide) child(line,'span',' · Righe da decidere per internet · '+item.toDecide);
         }
         return;
       }

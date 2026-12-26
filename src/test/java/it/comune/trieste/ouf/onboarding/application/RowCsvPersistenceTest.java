@@ -3697,6 +3697,65 @@ class RowCsvPersistenceTest {
     return job;
   }
 
+  @Test void openDataLostStopReceiptIsLookedUpAfterRestartAndExhaustionSurvivesCommands() throws Exception {
+    promoted();
+    var practice=scope.practiceRef();
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      db.sql("update ouf_onboarding.csv_practice set column_access_enabled=true where practice_id=:p")
+          .param("p",practice).update();
+    });
+    when(grants.permitted(any(),any(),anyString(),anyString())).thenReturn(true);
+    var visibility=new RowVisibility(db,transactions,grants,60);
+    java.util.function.Supplier<OpenDataDelivery> restart=()->new OpenDataDelivery(db,transactions,
+        OpenDataRuleTest.SETTINGS,visibility,channel,semantic,tenant,java.time.Instant.EPOCH.toString());
+    var worker=restart.get();
+    worker.ensure(id);
+    var initial=JSON.createObjectNode().put("bundleRef",ref).put("number",0).put("stateHash",VisibilityWire.EMPTY)
+        .put("status","OFF").put("withdrawn",false).putNull("rule").putNull("draft").putNull("published").putNull("waiting");
+    var stopped=initial.deepCopy().put("number",1).put("status","STOPPED").put("stateHash",hash(initial));
+    var sent=new ArrayList<ObjectNode>();
+    when(channel.openData(any(),eq(true),any())).thenAnswer(call->{
+      ObjectNode q=call.getArgument(0);
+      var reply=q.deepCopy().retain("eventId","bodyHash");
+      if(sent.isEmpty()) {
+        reply.put("status","ABSENT").set("state",initial);
+      } else {
+        assertThat(q.path("eventId")).isEqualTo(sent.getFirst().get("eventId"));
+        assertThat(q.path("bodyHash").asText()).isEqualTo(hash(sent.getFirst()));
+        reply.put("applied",true).put("duplicate",true).put("receiptRef",UUID.randomUUID().toString()).set("state",stopped);
+      }
+      return reply;
+    });
+    when(channel.openData(any(),eq(false),any())).thenAnswer(call->{
+      sent.add(call.getArgument(0));
+      throw new RowDelivery.Transient(30,503);
+    });
+    assertThat(worker.step(false)).isTrue();
+    var commands=new OpenData(worker,csv);
+    var command=JSON.createObjectNode().put("practice",practice.toString()).put("commandId",UUID.randomUUID().toString());
+    var colleague=new PrincipalContext("other",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
+        Set.of(RowVisibility.OTHERS));
+    assertThatThrownBy(()->commands.post(colleague,"stop",VisibilityTest.bytes(command))).isInstanceOf(SecurityException.class);
+    commands.post(user,"stop",VisibilityTest.bytes(command));
+    assertThat(worker.step(true)).isTrue();
+    assertThat(worker.step(true)).isFalse();
+    assertThat(worker.read(id,false).at("/flight/action").asText()).isEqualTo("STOP");
+    var due="update ouf_onboarding.csv_open_data set due_at=clock_timestamp() where source_id=:s";
+    db.sql(due).param("s",id).update();
+    assertThat(restart.get().step(true)).isTrue();
+    assertThat(worker.read(id,false).at("/state/status").asText()).isEqualTo("STOPPED");
+    assertThat(sent).hasSize(1);
+    commands.post(user,"stop",VisibilityTest.bytes(command));
+    assertThat(worker.step(true)).isFalse();
+    commands.post(user,"stop",VisibilityTest.bytes(command.put("commandId",UUID.randomUUID().toString())));
+    db.sql("update ouf_onboarding.csv_open_data set attempts=128 where source_id=:s").param("s",id).update();
+    assertThat(worker.step(true)).isFalse();
+    commands.post(user,"stop",VisibilityTest.bytes(command.put("commandId",UUID.randomUUID().toString())));
+    assertThat(restart.get().step(true)).isFalse();
+    assertThat(worker.read(id,false).has("blocked")).isTrue();
+  }
+
   @Test void visibilityCommandsRaceAndRecoverWithoutTheOriginalFile() throws Exception {
     promoted();
     var practice=scope.practiceRef();

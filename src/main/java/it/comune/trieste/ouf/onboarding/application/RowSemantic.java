@@ -232,6 +232,11 @@ class RowSemantic {
     return exchange(tenant,READ,termsUrl,request);
   }
 
+  ObjectNode families(String tenant,ObjectNode request,boolean queued) {
+    if(!v2 || !termsUrl.endsWith("/api/internal/v1/semantic/row-model/terms")) throw new SecurityException();
+    return exchange(tenant,READ,termsUrl.substring(0,termsUrl.lastIndexOf('/')+1)+"families",request,queued?()->{}:null);
+  }
+
   ObjectNode codelistCsv(String tenant,ObjectNode request,Runnable beforeDispatch) {
     if (CodelistProfiles.joint(request)) {
       require(CodelistProfiles.enabled(this,request),"CODELIST_VERSION_UNSUPPORTED");
@@ -353,8 +358,11 @@ class RowSemantic {
       return send(request,mtls,false,CodelistProfiles.joint(body),CodelistProfiles.third(body));
     }
     try {
-      boolean terms="semantic".equals(owner) && READ.equals(capability) && url.equals(termsUrl);
-      String resource=terms?capability+"/terms":url.equals(codelistUrl)?capability+"/codelist":capability;
+      boolean families="semantic".equals(owner) && READ.equals(capability) && body!=null && body.has("roots")
+          && url.endsWith("/row-model/families");
+      if(families && beforeDispatch!=null) return send(request,mtls,true);
+      boolean terms=families || "semantic".equals(owner) && READ.equals(capability) && url.equals(termsUrl);
+      String resource=families?capability+"/families":terms?capability+"/terms":url.equals(codelistUrl)?capability+"/codelist":capability;
       if (body!=null && mtls && !terms && !url.equals(catalogUrl)) {
         // Keep the incident on the dependency and source across job IDs and retries.
         var source=body.path("sourceId");
@@ -373,6 +381,7 @@ class RowSemantic {
       return recovery.fetch(tenant,binding,resource,plain?question(url,body,ObjectNode::deepCopy):null,
           () -> send(request,mtls,terms,CodelistProfiles.joint(body),CodelistProfiles.third(body)));
     } catch (SourceApiFetchPort.Failure failure) {
+      if(beforeDispatch!=null && url.endsWith("/row-model/families")) throw failure;
       if ((codesEnabled() || jointEnabled() || thirdEnabled()) && body!=null && body.has("extensions") && (url.equals(firstLotUrl) || url.equals(codelistUrl))
           && !failure.transientFailure()) {
         var rejected=SourceApiService.failure(HttpStatus.CONFLICT,"CODELIST_EXCHANGE_REJECTED",false);

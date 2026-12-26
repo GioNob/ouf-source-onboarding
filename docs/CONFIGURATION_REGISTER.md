@@ -402,3 +402,53 @@ Con i servizi fermi e V105 applicata usa l’ambiente del database dell’immagi
 3. Riavvia i servizi con la stessa data minima. Verifica il confronto in `csv_visibility` e la conclusione delle due consegne in `row_control_delivery` con `csv_withdrawal_check` aggiornato alla data scelta. Il rinnovo richiede un confronto recente e consumabile una sola volta.
 
 Il comando conserva autore e motivo quando sono disponibili in `csv_withdrawal_check`. L’outbox originaria non li registra. Il comando THS di ritiro è separato. L’avviso di chiusura da parte di un collega si segna come letto con `POST api/visibility/seen`, che la pagina invia quando chi aveva approvato lo apre. Il Gateway deve ammettere anche questo indirizzo.
+
+## Pubblica su internet · V111
+
+`ouf.onboarding.open-data.enabled` vale `false` salvo attivazione esplicita (`OUF_ONB_OPEN_DATA_ENABLED`). L'attivazione richiede la pubblicazione CSV v2, la visibilità per colonne, il controllo delle consegne, la pagina dei dati pubblicati e la sessione umana. Attivare Onboarding per ultimo. Le funzioni della pagina sono in `ths/open-data.*` e viaggiano con la pagina, lo script e lo stile già ammessi dal Gateway. Spegnere l'interruttore ferma anche il lavoratore locale. Per rimuovere i dati chiedere prima «Togli da internet» e verificare la ricevuta, oppure disabilitare la lettura pubblica al Gateway in caso di emergenza.
+
+Esempio sintetico di proprietà Spring per la prova. Le radici sono identificativi assoluti di classi del catalogo attivo, al massimo 32 distinti fra i tre insiemi. La configurazione incompleta impedisce l'avvio con la funzione accesa.
+
+```yaml
+ouf:
+  authorization:
+    ths:
+      enabled: true
+  onboarding:
+    published-data:
+      enabled: true
+    row-control:
+      enabled: true
+    row-model:
+      enabled: true
+      v2-enabled: true
+      csv-column-access-v1: true
+      visibility-enabled: true
+      links-choice: true
+    open-data:
+      enabled: true
+      person-roots: ["urn:example:person"]
+      organization-roots: ["urn:example:organization"]
+      address-roots: ["urn:example:address"]
+      public-base-url: https://public.example/opendata
+      themes: { ECON: Economia }
+      frequencies: { IRREG: Irregolare }
+      offices: { dati: Ufficio dati }
+      review-office: dati
+      hvd-categories: { c_6c2bb82d: Dati geospaziali }
+      license: Attribuzione 4.0
+```
+
+Allineare base pubblica, licenza, chiavi degli uffici, codici dei temi, frequenze e categorie con UDP. Il codice della frequenza iniziale è `IRREG`. Per gli elenchi con voci incluse si leggono le associazioni già approvate. Per un indice esterno la proprietà facoltativa `ouf.onboarding.open-data.indexed-choices` collega la specifica `definitionSha256` della mappa a un dizionario di identificativi ufficiali e nomi italiani. Conservare i caratteri degli identificativi con chiavi YAML come `"[urn:example:concept]"`. Senza voci l'indice non è offerto come criterio. UDP verifica ogni voce. I valori sconosciuti richiedono una decisione sulla riga. Le risposte «Non so» del catalogo valgono «No» e producono una voce per l'ufficio configurato in `ouf_onboarding.csv_open_data_office_review`. L'inoltro all'ufficio resta da integrare.
+
+### Collegamenti e autorizzazioni
+
+Aggiungere al file delle rotte `row-control` la voce `$CSV` con operazione `OPEN_DATA`, produttore `ONBOARDING`, destinatario `UDP`, URL sul Gateway privato con percorso `/api/internal/v1/udp/row-model/onboarding/open-data` e `lookupUrl` uguale con suffisso `/lookup`. Riutilizzare identità e certificato del produttore con un file di credenziale distinto per `ouf.udp.onboarding.open-data.write`. Registrare il catalogo v2 e aggiornare la regola di esecuzione CSV nell'ambiente attivato. La rotta è separata dalle 14 rotte del caricamento. Semantic usa la stessa origine privata, lo stesso permesso `ouf.semantic.row-model.read` e la stessa credenziale di `row-model.terms-url`, sostituendo il segmento finale `terms` con `families`. Per l'anteprima serve la sessione con `urban.object.search` via `ouf.workflow.ths.gateway-base-url`. Il collegamento per la chat rimane la pagina dei dati pubblicati della pratica. Il rinnovo richiede un confronto recente di entrambi gli stati.
+
+### Operazioni e limiti di integrazione
+
+* `csv_open_data` conserva la consegna e lo stato restituito da UDP per fonte. `csv_open_data_history` registra richieste e ricevute. La pagina mostra le ultime 100 voci. L'anteprima conserva solo gli identificativi e le impronte delle righe esaminate, fino a 1.000 scelte per regola. La durata della scheda usa `ouf.onboarding.review-card-ttl` (massimo 8 ore). Il server richiede la prima pagina del file prima di accettare la conferma.
+* `csv_open_data_attention` e `csv_open_data_family_wait` permettono di verificare le attese. Per i guasti transitori le pause sono 5, 15, 60, 300 e 900 secondi più una variazione fino al 20%, rispettando Retry-After. Il limite è 128 tentativi o 24 ore, compreso il tempo delle chiamate. Una rimozione dispone di capacità separata e sostituisce le richieste di apertura. Dopo un esito incerto si cerca la ricevuta con lo stesso identificativo e la stessa impronta. Un blocco richiede intervento. Il rinnovo umano del budget, la gestione aggregata delle anomalie fra fonti e la notifica esterna restano da qualificare.
+* Per entrambi i comandi offline del 512 impostare `OUF_ONB_OPEN_DATA_ENABLED=true`. Proteggere anche la regola esportata, che contiene motivazione, identificativi e impronte. L'importazione elimina le approvazioni in coda, mantiene le rimozioni in corso e richiede una rimozione se manca la prova o la regola è diversa. Prima di riattivare la lettura pubblica verificare le ricevute, l'assenza di blocchi e la nuova data minima dei permessi su entrambi i servizi.
+* In questa versione di UDP, `OpenDataSelection.select` applica anche un'esclusione manuale solo a parità di `valueHash`. Una riga modificata può quindi riapparire. `OpenDataPreview.page` non aggiunge a `OUT` le righe storiche scomparse. La garanzia sulle esclusioni permanenti richiede l'aggiornamento del produttore. La base di Onboarding esclude ancora una seconda configurazione sulla stessa fonte nel passaggio `APPROVED`. Il controllo delle famiglie precede la consegna nel passaggio `CHECKING`. Qualificare la sostituzione sulla stessa fonte prima di attivare gli aggiornamenti reali.
+* Prove locali della pagina con `node --test tests/browser/open-data.test.cjs tests/browser/visibility.test.cjs tests/browser/published-data.test.cjs`. Al coordinatore restano Maven (`OpenData*Test,PublishedData*Test,RowCsvAccess*Test,RowCsvRenewal*Test,CsvExecutionRuleTest,RowCsvPersistenceTest` e suite completa), migrazione, ripristino incrociato, guasti prolungati, concorrenza, tastiera, immagini e prova viva dei due caricamenti.

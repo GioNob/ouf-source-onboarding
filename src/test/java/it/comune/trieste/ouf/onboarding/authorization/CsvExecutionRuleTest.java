@@ -8,6 +8,18 @@ import java.time.Instant;
 import org.junit.jupiter.api.Test;
 
 class CsvExecutionRuleTest {
+  @Test void openDataScopeRequiresOptInAndBelongsOnlyToOnboarding() {
+    var beans=new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+    beans.registerSingleton("routes",(CsvExecutionRule.Clients)(t,p)->p.equals("ONBOARDING")?"o":"a");
+    var rule=new CsvExecutionRule(true,true,"t","o","i","u",beans.getBeanProvider(CsvExecutionRule.Clients.class));
+    var start=Instant.now();
+    String scope="ouf.udp.onboarding.open-data.write";
+    assertFalse(rule.compile("t",start,start.plusSeconds(60)).stream().anyMatch(g->scope.equals(g.capabilityId())));
+    org.springframework.test.util.ReflectionTestUtils.setField(rule,"openData",true);
+    assertEquals(List.of("o"),rule.compile("t",start,start.plusSeconds(60)).stream()
+        .filter(g->scope.equals(g.capabilityId())).map(Grant::servicePrincipalId).toList());
+  }
+
   @Test void rotationPreservesSlotsAcrossReplicasAndRequiresEveryPermission() {
     var beans=new org.springframework.beans.factory.support.DefaultListableBeanFactory();
     beans.registerSingleton("routes",(CsvExecutionRule.Clients)(t,p)->p.equals("ONBOARDING")?"o":"a");

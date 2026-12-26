@@ -20,6 +20,13 @@ import org.springframework.security.oauth2.client.authentication.OAuth2Authentic
 import org.springframework.security.oauth2.core.OAuth2AccessToken;
 
 class PublishedDataThsApiTest {
+  @Test void noInternetCommandsWithJustPublishedDataAndVisibility() {
+    new ApplicationContextRunner().withUserConfiguration(OpenDataThsApi.class)
+        .withPropertyValues("ouf.authorization.ths.enabled=true","ouf.onboarding.published-data.enabled=true",
+            "ouf.onboarding.row-model.visibility-enabled=true")
+        .run(c->assertThat(c).doesNotHaveBean(OpenDataThsApi.class));
+  }
+
   @Test void noControllerWithoutExplicitOptIn() {
     var context=new ApplicationContextRunner().withUserConfiguration(PublishedDataThsApi.class)
         .withPropertyValues("ouf.authorization.ths.enabled=true");

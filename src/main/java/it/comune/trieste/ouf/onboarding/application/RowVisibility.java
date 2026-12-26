@@ -26,6 +26,7 @@ public final class RowVisibility {
   private final TransactionTemplate tx;
   private final AuthorizationPolicyRegistry grants;
   private final long seconds;
+  @Value("${ouf.onboarding.open-data.enabled:false}") private boolean openData;
   @Value(ReviewCardLifetime.PROPERTY) private Duration lifetime=Duration.ofHours(8);
   @Value("${ouf.onboarding.row-model.permits-not-before:1970-01-01T00:00:00Z}") private String cutoff=Instant.EPOCH.toString();
 
@@ -45,7 +46,7 @@ public final class RowVisibility {
   private static DomainFailure stale() { return problem(409,"VISIBILITY_CARD_STALE"); }
   private static DomainFailure missing() { return problem(404,"VISIBILITY_NOT_FOUND"); }
 
-  private record Publication(UUID practice,String source,String ref,String issuer,String subject,String name,
+  record Publication(UUID practice,String source,String ref,String issuer,String subject,String name,
                              boolean withdrawn,boolean active) {
     boolean owner(PrincipalContext actor) { return issuer.equals(actor.issuer()) && subject.equals(actor.subjectId()); }
   }
@@ -80,12 +81,32 @@ public final class RowVisibility {
 
   public JsonNode publications(PrincipalContext actor) {
     var result=JSON.createArrayNode();
-    for(var p:available(actor,null,false)) result.addObject().put("practice",p.practice.toString()).put("name",p.name)
-        .put("owner",p.owner(actor)).put("withdrawn",p.withdrawn);
+    var counts=new HashMap<String,Long>();
+    if(openData) db.sql("""
+        select p.source_id,(j.journal->'state'->'waiting'->>'rows')::bigint
+        from ouf_onboarding.csv_practice p join ouf_onboarding.csv_open_data j using(tenant_id,source_id)
+        where p.tenant_id=:t and p.issuer=:i and p.subject_id=:u
+          and j.journal->'state'->'waiting'->>'code' in ('ROWS_TO_DECIDE','TOO_MANY_HELD')
+        """).param("t",actor.tenantId()).param("i",actor.issuer()).param("u",actor.subjectId())
+        .query((r,i)->Map.entry(r.getString(1),r.getLong(2))).list().forEach(e->counts.put(e.getKey(),e.getValue()));
+    for(var p:available(actor,null,false)) {
+      var item=result.addObject().put("practice",p.practice.toString()).put("name",p.name)
+          .put("owner",p.owner(actor)).put("withdrawn",p.withdrawn);
+      if(p.owner(actor) && p.active && counts.containsKey(p.source)) item.put("toDecide",counts.get(p.source));
+    }
     return result;
   }
 
-  private VisibilityPlan plan(Publication p) {
+  Publication publisher(PrincipalContext actor,UUID practice,boolean lock) {
+    if(lock) db.sql("select bundle_id from ouf_authorization.active_policy_bundle where singleton_key for share")
+        .query(String.class).optional().orElseThrow(SecurityException::new);
+    var p=available(actor,practice,lock).stream().findFirst().orElseThrow(RowVisibility::missing);
+    if(!p.active || !p.owner(actor) || !allowed(actor,RowModelService.REVIEW,p.source,"COMMAND",lock))
+      throw new SecurityException();
+    return p;
+  }
+
+  VisibilityPlan plan(Publication p) {
     return db.sql("""
         select c.model,r.personal_warnings from ouf_onboarding.onboarding_version v
         join ouf_onboarding.csv_transition t on t.practice_id=v.onboarding_version_id and t.version=v.lock_version

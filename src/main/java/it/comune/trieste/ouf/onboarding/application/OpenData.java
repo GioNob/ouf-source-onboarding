@@ -1,0 +1,244 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import static it.comune.trieste.ouf.onboarding.application.OpenDataWire.*;
+import static it.comune.trieste.ouf.onboarding.application.OpenDataDelivery.*;
+import static it.comune.trieste.ouf.onboarding.application.VisibilityWire.uuid;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import it.comune.trieste.ouf.authorization.PrincipalContext;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
+import java.time.*;
+import java.util.*;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+
+@Service
+@ConditionalOnProperty(name="ouf.onboarding.open-data.enabled",havingValue="true")
+public final class OpenData {
+  private final OpenDataDelivery delivery;
+  private final RowVisibility visibility;
+  private final RowCsvPractice csv;
+  @org.springframework.beans.factory.annotation.Value(ReviewCardLifetime.PROPERTY)
+  private Duration lifetime=Duration.ofHours(8);
+  OpenData(OpenDataDelivery delivery,RowCsvPractice csv) {
+    this.delivery=delivery;
+    this.csv=csv;
+    visibility=delivery.visibility;
+  }
+
+  private static void fresh(boolean ok) {
+    if(!ok) throw new DomainFailure(HttpStatus.CONFLICT,"OPEN_DATA_DRAFT_CHANGED","OPEN_DATA_DRAFT_CHANGED");
+  }
+
+  private RowVisibility.Publication owner(PrincipalContext actor,UUID practice,boolean lock) {
+    if(!delivery.tenant.equals(actor.tenantId())) throw new SecurityException();
+    return visibility.publisher(actor,practice,lock);
+  }
+
+  private JsonNode visible(RowVisibility.Publication p,boolean lock) {
+    var m=new VisibilityStore(delivery.db).read(delivery.tenant,p.source(),lock).orElse(null);
+    fresh(m!=null && m.current()!=null && !m.busy() && !m.log.has("hidden") && !m.log.has("confirm")
+        && !m.current().path("withdrawn").asBoolean() && p.ref().equals(m.current().path("bundleRef").asText()));
+    return m.current();
+  }
+
+  static boolean prepared(JsonNode j) {
+    return j.has("prepared") && j.has("draftHash") && !j.has("flight") && !j.has("blocked")
+        && "READY".equals(j.at("/state/draft/status").asText())
+        && j.get("draftHash").equals(j.at("/state/draft/draftHash"))
+        && Instant.now().isBefore(Instant.parse(j.required("expires").asText()));
+  }
+
+  public ObjectNode page(PrincipalContext actor,UUID practice) {
+    var p=owner(actor,practice,false);
+    delivery.ensure(p.source());
+    delivery.refresh(p.source());
+    var j=delivery.read(p.source(),false);
+    var out=JSON.createObjectNode().put("name",p.name()).put("pending",j.has("flight") || j.has("stop"))
+        .put("stopping",stopping(j)).put("blocked",j.has("blocked")).put("result",j.path("result").asText());
+    var history=out.putArray("history");
+    delivery.db.sql("""
+        select actor,kind,recorded_at,review_office from ouf_onboarding.csv_open_data_history
+        where tenant_id=:t and source_id=:s order by id desc limit 100
+        """).param("t",delivery.tenant).param("s",p.source()).query((r,i)->JSON.createObjectNode()
+            .put("actor",r.getString(1)).put("kind",r.getString(2)).put("at",r.getTimestamp(3).toInstant().toString())
+            .put("reviewOffice",r.getString(4))).list().forEach(history::add);
+    if(!j.has("state") || !p.ref().equals(j.at("/state/bundleRef").asText()) || !delivery.imported())
+      return out.put("waiting",true);
+    out.set("state",j.get("state"));
+    out.set("signals",j.path("signals").isArray()?j.get("signals"):JSON.createArrayNode());
+    if(j.has("input")) out.set("input",j.get("input"));
+    if(j.has("rule")) out.set("rule",j.get("rule"));
+    if(j.has("paused")) out.put("waiting",true);
+    if(j.has("blocked") || j.has("paused") || out.path("pending").asBoolean()) return out;
+    if(j.has("prepared") && "COMPUTING".equals(j.at("/state/draft/status").asText())) return out.put("pending",true);
+    // Keep removal available during a Semantic outage or a visibility change.
+    try {
+      var plan=visibility.plan(p);
+      OpenDataFamilies model;
+      try { model=delivery.families(plan.model); }
+      catch(SecurityException unavailable) { return out.put("waiting",true); }
+      var state=visible(p,false);
+      var choices=new OpenDataRule(plan,state,model,j.path("signals"));
+      out.set("form",choices.form);
+      out.put("visibilityHash",state.required("stateHash").asText());
+      if(prepared(j) && model.generation.equals(j.path("generation").asText()) && !model.unsafe(j.get("rule")) && state.get("stateHash").equals(j.get("visibilityHash"))) {
+        out.put("cardHash",card(j)).put("expires",j.get("expires").asText())
+            .put("ready",OpenDataRule.ready(j.get("rule"),j.at("/state/draft")));
+      } else if(j.has("prepared") && !"REFUSED".equals(j.at("/state/draft/status").asText()))
+        out.put("result","REFUSED");
+      owner(actor,practice,false);
+    } catch(DomainFailure unavailable) {
+      if(!unavailable.status().is5xxServerError() && !"OPEN_DATA_DRAFT_CHANGED".equals(unavailable.code())) throw unavailable;
+      out.put("waiting",true);
+    } catch(IllegalArgumentException invalid) { out.put("waiting",true); }
+    return out;
+  }
+
+  private static ObjectNode parseBody(byte[] bytes) {
+    require(bytes.length<=VisibilityWire.LIMIT,OpenDataRule.INVALID);
+    var body=parse(bytes);
+    uuid(body.path("practice"));
+    return body;
+  }
+
+  public ObjectNode post(PrincipalContext actor,String action,byte[] bytes) {
+    var body=parseBody(bytes);
+    var practice=uuid(body.get("practice"));
+    var id=uuid(body.path("commandId"));
+    var initial=owner(actor,practice,false);
+    var digest=hash(JSON.createArrayNode().add(action).add(body));
+    boolean stop=action.equals("stop");
+    boolean prepare=action.equals("prepare");
+    boolean approve=action.equals("decide") && "APPROVE".equals(body.path("decision").asText());
+    require(stop && body.size()==2 || prepare && body.size()==6 || action.equals("decide") && body.size()==4
+        && (approve || "REJECT".equals(body.path("decision").asText())),OpenDataRule.INVALID);
+    var plan=prepare || approve?visibility.plan(initial):null;
+    var families=plan==null?null:delivery.families(plan.model);
+    return delivery.tx.execute(status->{
+      var p=owner(actor,practice,true);
+      fresh(delivery.imported() && p.ref().equals(initial.ref()));
+      delivery.ensure(p.source());
+      var result=JSON.createObjectNode().put("commandId",id.toString());
+      var existing=delivery.db.sql("""
+          select digest from ouf_onboarding.csv_open_data_history
+          where tenant_id=:t and decision_id=:id and digest is not null and actor=:actor and practice_id=:p
+          """).param("t",delivery.tenant).param("id",id).param("p",practice).param("actor",actor.subjectId())
+          .query(String.class).optional();
+      if(existing.isPresent()) {
+        fresh(digest.equals(existing.get()));
+        return result;
+      }
+      var visible=plan==null?null:visible(p,true);
+      var j=delivery.read(p.source(),true);
+      var now=Instant.now();
+      String review=null;
+      if(stop) {
+        if(!stopping(j)) {
+          stop(j,delivery.tenant,p.source(),id,now);
+          delivery.launch(p.source(),j);
+        }
+      } else {
+        fresh(!stopping(j) && !j.has("flight") && !j.has("blocked") && !j.has("paused")
+            && p.ref().equals(j.at("/state/bundleRef").asText()));
+        var state=j.get("state");
+        if(prepare) {
+          VisibilityWire.base(body,"baseNumber","baseHash");
+          fresh(body.get("baseNumber").asLong()==state.path("number").asLong()
+              && body.get("baseHash").equals(state.get("stateHash")) && visible.get("stateHash").equals(body.get("visibilityHash")));
+          var form=new OpenDataRule(plan,visible,families,j.path("signals"));
+          var input=body.required("input");
+          var rule=form.build(input,j.path("signals"),j.path("evidence"));
+          if("UNKNOWN".equals(input.path("territorial").asText()) || "UNKNOWN".equals(input.path("hvd").asText()))
+            review=delivery.config.reviewOffice();
+          forget(j);
+          var evidence=j.putObject("evidence");
+          for(var row:rule.get("rows")) evidence.set(row.get("id").asText(),row.get("valueHash"));
+          j.set("input",input);
+          j.set("rule",rule);
+          j.set("visibilityHash",visible.get("stateHash"));
+          j.put("generation",families.generation);
+          j.put("prepareId",id.toString()).put("expires",now.plus(ReviewCardLifetime.checked(lifetime)).toString());
+          j.set("flight",event(UUID.randomUUID(),delivery.tenant,p.source(),state,Math.addExact(state.path("number").asLong(),1),
+              "PREPARE",rule,null,id,now));
+        } else {
+          fresh(prepared(j) && card(j).equals(body.path("cardHash").asText()));
+          if(approve) {
+            fresh(card(j).equals(j.path("seen").asText()) && visible.get("stateHash").equals(j.get("visibilityHash"))
+                && families.generation.equals(j.path("generation").asText()));
+            var rebuilt=new OpenDataRule(plan,visible,families,j.path("signals"))
+                .build(j.required("input"),j.path("signals"),j.path("evidence"));
+            fresh(rebuilt.equals(j.get("rule")) && OpenDataRule.ready(rebuilt,state.path("draft")));
+            j.set("flight",event(UUID.randomUUID(),delivery.tenant,p.source(),state,state.at("/draft/number").asLong(),
+                "APPROVE",null,j.get("draftHash").asText(),id,now));
+          } else forget(j);
+        }
+        if(prepare || approve) j.put("policy",delivery.policy()).put("practice",practice.toString());
+        j.put("result",!prepare && !approve?"REJECT":"");
+        delivery.launch(p.source(),j);
+      }
+      delivery.db.sql("""
+          insert into ouf_onboarding.csv_open_data_history(tenant_id,source_id,practice_id,actor,kind,decision_id,digest,review_office)
+          values(:t,:s,:p,:actor,:kind,:id,:digest,:review)
+          """).param("t",delivery.tenant).param("s",p.source()).param("p",practice).param("actor",actor.subjectId())
+          .param("kind",stop?"STOP":prepare?"PREPARE":approve?"APPROVE":"REJECT").param("id",id)
+          .param("digest",digest).param("review",review,java.sql.Types.VARCHAR).update();
+      return result;
+    });
+  }
+
+  public ObjectNode preview(PrincipalContext actor,byte[] bytes,java.util.function.Function<ObjectNode,ObjectNode> fetch) {
+    var body=parseBody(bytes);
+    var practice=uuid(body.get("practice"));
+    var p=owner(actor,practice,false);
+    var part=body.path("part").asText();
+    var cursor=body.required("cursor");
+    require(body.size()==4 && Set.of("FILE","HELD","OUT").contains(part)
+        && (cursor.isNull() || cursor.isTextual() && cursor.asText().length()<=4096),OpenDataRule.INVALID);
+    var j=delivery.read(p.source(),false);
+    fresh(prepared(j) && body.path("draftHash").equals(j.get("draftHash")) && p.ref().equals(j.at("/state/bundleRef").asText()));
+    var saved=csv.published(actor,practice);
+    fresh(p.ref().equals(saved.publicationRef()) && p.source().equals(saved.sourceId()));
+    var query=JSON.createObjectNode().put("contract",CONTRACT).put("practiceRef",practice.toString())
+        .put("publicationRef",p.ref()).put("sourceId",p.source()).put("canonicalType",saved.canonicalType()).put("part",part);
+    query.set("cursor",cursor);
+    query.set("draftHash",j.get("draftHash"));
+    require(size(query)<=4096,OpenDataRule.INVALID);
+    var page=fetch.apply(query);
+    var headers=JSON.createArrayNode().add("id");
+    for(var column:j.at("/rule/columns")) {
+      String name=column.required("header").asText();
+      headers.add(name);
+      // A controlled column is always represented by three consecutive fields.
+      if(page.path("header").path(headers.size()).asText().equals(name+"_uri")
+          && page.path("header").path(headers.size()+1).asText().equals(name+"_fino_al")) {
+        headers.add(name+"_uri").add(name+"_fino_al");
+      }
+    }
+    fresh(headers.equals(page.get("header")) && CONTRACT.equals(page.path("contract").asText()) && query.get("draftHash").equals(page.get("draftHash"))
+        && page.size()==5 && page.path("header").isArray() && page.path("items").isArray() && page.get("items").size()<=50
+        && page.has("nextCursor"));
+    for(var row:page.get("items")) {
+      uuid(row.path("id"));
+      fresh(row.size()==4 && row.path("values").isArray() && row.path("signals").isArray()
+          && row.get("values").size()+1==page.get("header").size()
+          && (row.path("valueHash").asText().matches("sha256:[a-f0-9]{64}") || part.equals("OUT") && row.path("valueHash").isNull()));
+    }
+    delivery.tx.executeWithoutResult(status->{
+      var current=owner(actor,practice,true);
+      var journal=delivery.read(p.source(),true);
+      fresh(current.ref().equals(p.ref()) && prepared(journal) && card(journal).equals(card(j)));
+      if("FILE".equals(part) && cursor.isNull()) journal.put("seen",card(j));
+      if("HELD".equals(part)) {
+        var proof=journal.withObject("/evidence");
+        for(var row:page.get("items")) if(proof.size()<1000 || proof.has(row.get("id").asText()))
+          proof.set(row.get("id").asText(),row.get("valueHash"));
+      }
+      delivery.db.sql("update ouf_onboarding.csv_open_data set journal=cast(:j as jsonb) where tenant_id=:t and source_id=:s")
+          .param("j",canonical(journal)).param("t",delivery.tenant).param("s",p.source()).update();
+    });
+    return page;
+  }
+}

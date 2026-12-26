@@ -37,6 +37,8 @@ final class RowCsvRenewal {
   private final AuthorizationPolicyRegistry registry;
   @org.springframework.beans.factory.annotation.Autowired(required=false)
   private VisibilityDelivery visibility;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private OpenDataDelivery internet;
   @Value("${ouf.onboarding.row-model.workload-tenant:}") private String tenant;
 
   RowCsvRenewal(JdbcClient db,TransactionTemplate tx,Optional<RowControlGateway> channel,AuthorizationPolicyRegistry registry) {
@@ -108,7 +110,13 @@ final class RowCsvRenewal {
             r.getInt(4),r.getString(5),r.getObject(6,Long.class))).optional();
     if(found.isEmpty()) return; // Another instance is examining it, or has just done.
     var x=found.get();
-    var gate=visibility==null?VisibilityDelivery.Gate.ALIGNED:visibility.gate(x.source,x.ref);
+    var gate=visibility==null?VisibilityDelivery.Gate.ALIGNED:internet==null?visibility.gate(x.source,x.ref)
+        :visibility.gate(x.source,x.ref,false);
+    if(internet!=null && gate!=VisibilityDelivery.Gate.HIDE) {
+      var second=internet.gate(x.source,x.ref,gate==VisibilityDelivery.Gate.ALIGNED);
+      if(second!=VisibilityDelivery.Gate.ALIGNED) gate=second;
+      else if(gate==VisibilityDelivery.Gate.ALIGNED) gate=visibility.gate(x.source,x.ref);
+    }
     boolean changed=!policy.bundleId().equals(x.bundle) || !Objects.equals(policy.version(),x.version);
     var decisions=new RowRenewals(db,tenant,x.source,x.ref);
     var publish=decisions.last("PUBLISH");
