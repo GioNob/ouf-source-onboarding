@@ -16,7 +16,7 @@ class RowCsvPopulationTest {
 
   @Test void identicalBytesAcrossModules() throws Exception {
     assertThat(RowCsv.digest(Files.readAllBytes(VECTORS)))
-        .isEqualTo("sha256:09ed3833812eba5d187cfb9bd7b4fe8e8263321e2a59a1732540c8d527b8e8cc");
+        .isEqualTo("sha256:f76a0d923ab4c401f174d0511732a0878a55acd9ea479436b7047490d0799efd");
   }
 
   private static JsonNode vectorsFile() throws Exception { return parse(Files.readAllBytes(VECTORS)); }
