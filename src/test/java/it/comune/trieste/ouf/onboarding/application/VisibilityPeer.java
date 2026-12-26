@@ -31,6 +31,10 @@ final class VisibilityPeer {
     receipts=new HashMap<>(copy.receipts);
   }
   SortedSet<String> columns() { return iris(state.at("/open/columns")); }
+  /** A version of the same data becomes the visible one, or another revision is recorded. */
+  void enter(String ref,Collection<String> columns) {
+    state=state(ref,state.get("number").asLong()+1,open(columns,List.of()),false);
+  }
   boolean withdrawn() { return state.get("withdrawn").asBoolean(); }
   ObjectNode current() { return state; }
 

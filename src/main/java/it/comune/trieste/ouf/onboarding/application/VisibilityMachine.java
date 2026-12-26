@@ -93,7 +93,7 @@ final class VisibilityMachine {
         && (version || empty(minus(remote.get("open"),sent.get("open"))));
     if(!settled && log.has("sending")) log.withObject("/pending").setAll((ObjectNode)log.remove("sending"));
     log.remove("sending");
-    if(sent!=null && !settled && !version && "OPEN".equals(sent.path("action").asText()))
+    if(sent!=null && !settled && "OPEN".equals(sent.path("action").asText()))
       log.set("review",restrict(sent.get("open")).get("columns")); // Lost, not approved again: the person is asked.
     // Nothing to send for a lost opening when both sides already agree on the state before it.
     if(before!=null && !version && !settled && (!same || sent!=null && (log.has("pending") || log.has("ceiling")))) {

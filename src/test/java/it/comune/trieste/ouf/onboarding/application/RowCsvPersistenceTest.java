@@ -3550,6 +3550,42 @@ class RowCsvPersistenceTest {
     assertThat(peer.columns()).containsExactly(first,second);
   }
 
+  // Refused with the new state. The column stays public until the closure leaves again: at once, with nobody's help.
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"VERSION","REVISION","UNKNOWN"})
+  void closureOvertakenByANewVersionLeavesAgainAtOnce(String entered) throws Exception {
+    var worker=visible(java.time.Instant.EPOCH);
+    settleVisibility(worker);
+    assertThat(choose(user,second)).isEqualTo("CLOSING");
+    // The attempts of an earlier interruption do not slow it down.
+    db.sql("update ouf_onboarding.csv_visibility set attempts=50,first_at=clock_timestamp() where tenant_id=:t").param("t",tenant).update();
+    String next=entered.equals("REVISION")?ref:UUID.randomUUID().toString();
+    if(entered.equals("VERSION")) transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      db.sql("""
+          insert into ouf_onboarding.row_mapping_bundle(bundle_ref,publication_id,tenant_id,source_id,analysis_id,bundle_hash,
+            receipt_ref,artifact,approved_model,manifest)
+          select :next,gen_random_uuid(),tenant_id,source_id,analysis_id,:h,receipt_ref,artifact,approved_model,manifest
+          from ouf_onboarding.row_mapping_bundle where bundle_ref=:ref
+          """).param("next",next).param("ref",ref).param("h",hash(JSON.getNodeFactory().textNode(next))).update();
+    });
+    peer.enter(next,List.of(first,second));
+    assertThat(worker.step()).isTrue();
+    if(entered.equals("UNKNOWN")) { // Not a publication of this source: report it, adopt nothing.
+      assertThat(journal().current().get("bundleRef").asText()).isEqualTo(ref);
+      assertThat(visibilityAlert()).isTrue();
+      return;
+    }
+    assertThat(peer.wire).isEmpty();
+    assertThat(peer.columns()).containsExactly(first,second);
+    assertThat(visibilityWait()).isLessThanOrEqualTo(0);
+    assertThat(worker.step()).isTrue();
+    assertThat(peer.wire).hasSize(1);
+    assertThat(peer.columns()).containsExactly(second);
+    assertThat(peer.current().get("bundleRef").asText()).isEqualTo(next);
+    assertThat(journal().busy()).isFalse();
+  }
+
   // The client already replaced is no longer able to read: its revocation closes nothing.
   @Test void revocationOfAReplacedClientKeepsThePublicationVisible() throws Exception {
     var worker=visible(java.time.Instant.EPOCH);

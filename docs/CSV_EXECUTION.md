@@ -108,7 +108,7 @@ Vale con `visibility-enabled` acceso, oppure dopo un ripristino. Il limite di 12
 |---|---|---|
 | Da inviare | Turno del worker, 60 secondi (90 per un ritiro) | `lookup`, poi invio solo se UDP non conosce l’evento |
 | In invio | Ricevuta applicata | Concluso. Una chiusura arrivata nel frattempo parte subito dopo |
-| In invio | Ricevuta non applicata | Nuovo evento dallo stato ricevuto. Le chiusure restano, l’apertura si chiede di nuovo |
+| In invio | Ricevuta non applicata, per esempio perché intanto è entrata una versione | Nuovo evento subito, dallo stato ricevuto. Se lo stato è lo stesso di prima, dopo un tempo crescente. Le chiusure restano, l’apertura si chiede di nuovo |
 | In invio | Attesa: guasto passeggero, risposta persa, turno passato | Da inviare, stesso evento, dopo un tempo crescente fino a 15 minuti |
 | In invio | Rifiuto | Da inviare entro 15 minuti, con segnalazione. Dopo 400 o 422, se UDP non conosce l’evento, come una ricevuta non applicata |
 | Qualsiasi | Riavvio, servizio spento, 128 tentativi o 24 ore | Nessun cambiamento. Dopo il limite solo una segnalazione |

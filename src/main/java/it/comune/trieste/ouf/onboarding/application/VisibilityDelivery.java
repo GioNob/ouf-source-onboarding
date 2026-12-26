@@ -165,6 +165,14 @@ final class VisibilityDelivery {
     return true;
   }
 
+  /** UDP shows a new version before its receipt is recorded here. The state belongs to the data, not to one version. */
+  private boolean known(Claim c,ObjectNode peer) {
+    String ref=peer.get("bundleRef").asText();
+    return c.ref.equals(ref) || db.sql("""
+        select exists(select from ouf_onboarding.row_mapping_bundle where tenant_id=:t and source_id=:s and bundle_ref=:ref)
+        """).param("t",tenant).param("s",c.source).param("ref",ref).query(Boolean.class).single();
+  }
+
   boolean step() {
     var c=tx.execute(status->claim());
     if(c==null) return false;
@@ -174,7 +182,7 @@ final class VisibilityDelivery {
       var reply=channel.visibility(query,true,()->turn(c));
       var peer=verify(reply,query,true);
       require(c.event!=null || reply.has("status"),"ROW_DRIFT");
-      if(peer!=null) require(c.ref.equals(peer.get("bundleRef").asText()),"ROW_DRIFT");
+      if(peer!=null) require(known(c,peer),"ROW_DRIFT");
       // Refused as malformed and never recorded: discard it. The machine derives a new one from the state received.
       if(c.event!=null && !c.invalid && reply.has("status") && peer!=null && !peer.path("withdrawn").asBoolean()) {
         // A lost ACK is reconciled first. UDP fences old bases on OPEN and intersects CLOSE.
@@ -189,7 +197,7 @@ final class VisibilityDelivery {
             """).param("t",tenant).param("s",c.source).param("f",c.fence).update();
         throw new RowDelivery.Transient(0);
       }
-      require(c.ref.equals(peer.get("bundleRef").asText()),"ROW_DRIFT");
+      require(known(c,peer),"ROW_DRIFT");
       var remote=peer;
       boolean applied=reply.path("applied").asBoolean();
       var evidence=reply;
@@ -242,7 +250,13 @@ final class VisibilityDelivery {
     if(c.event!=null) require(m.flight()!=null && hash(c.event).equals(hash(m.flight())),"ROW_DRIFT");
     var before=m.current();
     m.receive(remote,applied,c.approval,Instant.now());
-    if(m.busy() && m.log.has("ceiling") && !m.log.has("confirm")) m.log.put("awaitClosing",true);
+    // Hide before an opening, or before a realignment that nobody asked for. A refused closure never waits.
+    if(m.busy() && m.log.has("ceiling") && !m.log.has("confirm") && (c.event==null
+        || "OPEN".equals(m.flight().path("action").asText()))) m.log.put("awaitClosing",true);
+    // The state of UDP has changed, so the new event has a reason to pass: it leaves at once and with new attempts.
+    // Refused again on the same state it waits, longer and longer.
+    boolean retry=m.busy() && c.event!=null && !applied && before!=null
+        && before.get("number").asLong()==remote.get("number").asLong() && before.get("stateHash").equals(remote.get("stateHash"));
     if(c.event!=null && !evidence.has("status")) db.sql("""
         insert into ouf_onboarding.csv_visibility_receipt(event_id,tenant_id,source_id,body,receipt)
         values(:id,:t,:s,cast(:body as jsonb),cast(:receipt as jsonb))
@@ -266,8 +280,8 @@ final class VisibilityDelivery {
           first_at=case when :retry then first_at end,waiting=null
         where tenant_id=:t and source_id=:s and fence=:f
         """).param("j",canonical(m.log)).param("epoch",Timestamp.from(epoch)).param("pending",pending)
-        .param("retry",pending && c.event!=null && !applied)
-        .param("delay",pending && c.event!=null && !applied?pause(c.attempt,new RowDelivery.Transient(0)):0)
+        .param("retry",retry)
+        .param("delay",retry?pause(c.attempt,new RowDelivery.Transient(0)):0)
         .param("idle",c.event==null).param("t",tenant).param("s",c.source).param("f",c.fence).update();
   }
 }
