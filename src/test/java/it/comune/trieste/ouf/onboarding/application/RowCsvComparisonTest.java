@@ -224,6 +224,52 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     assertEquals(1,sends.get());
   }
 
+  @Test void theStatusOfAnAnswerComesBeforeItsCode() throws Exception {
+    var comparison=fixture(2);
+    var key=CsvComparisons.Key.of(comparison.start);
+    var failure=new AtomicReference<RuntimeException>();
+    var a=worker((op,request)->{ throw failure.get(); });
+    a.save(comparison);
+    checkpoint=db.sql("select checkpoint from ouf_onboarding.csv_comparison where practice_id=:p").param("p",key.practice())
+        .query(String.class).single();
+    var later=Map.<String,Object>of("retryAfter",7200);
+    for(int status:List.of(500,502,503,504,429,425,408)) for(String code:List.of("CSV_KEY_CHANGE","CSV_BASE_CHANGED","UNKNOWN"))
+      for(var asked:List.of(Map.<String,Object>of(),later)) {
+        failure.set(new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+            org.springframework.http.HttpStatus.valueOf(status),code,"no",asked));
+        waits(a,key,status==429?"RATE_LIMITED":"SERVICE_UNAVAILABLE",asked.isEmpty()?5:7200);
+      }
+    failure.set(new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",Duration.ofHours(2),null,null,null,503));
+    waits(a,key,"SERVICE_UNAVAILABLE",7200);
+    failure.set(new RowDelivery.Transient(7200,429));
+    waits(a,key,"RATE_LIMITED",7200);
+    for(var cause:List.of(new java.net.http.HttpTimeoutException("lost"),new java.net.ConnectException(),
+        new java.io.IOException("reset"))) {
+      failure.set(new org.springframework.web.client.ResourceAccessException("lost",cause));
+      waits(a,key,"SERVICE_UNAVAILABLE",5);
+    }
+    failure.set(new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+        org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,"CSV_KEY_CHANGE","no",later));
+    now.updateAndGet(t->t.plusSeconds(7200));
+    assertTrue(a.step(key));
+    assertEquals("BLOCKED",a.status(key).get("state").asText());
+    assertEquals("CSV_KEY_CHANGE",a.status(key).get("code").asText());
+  }
+
+  private String checkpoint;
+  private void waits(CsvComparisons a,CsvComparisons.Key key,String code,long seconds) {
+    now.updateAndGet(t->t.plusSeconds(7201));
+    // Each failure is alone: the finite budget has its own proof.
+    db.sql("update ouf_onboarding.csv_comparison set checkpoint=:log,due_at=:now where practice_id=:p")
+        .param("log",checkpoint).param("now",java.sql.Timestamp.from(now.get())).param("p",key.practice()).update();
+    assertTrue(a.step(key));
+    var status=a.status(key);
+    assertEquals("WAITING",status.get("state").asText());
+    assertEquals(code,status.get("code").asText());
+    long wait=Duration.between(now.get(),Instant.parse(status.get("retryAt").asText())).toSeconds();
+    assertTrue(wait>=seconds && wait<=seconds+2,"wait "+wait);
+  }
+
   @Test void finiteAttemptsAndOneHumanRenewalWithHistory() throws Exception {
     var comparison=fixture(2);
     var key=CsvComparisons.Key.of(comparison.start);

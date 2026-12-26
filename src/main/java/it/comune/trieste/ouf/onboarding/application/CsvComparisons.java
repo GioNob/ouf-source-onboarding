@@ -262,17 +262,37 @@ final class CsvComparisons {
     return true;
   }
 
+  /** The status decides before the body: an outage may carry any code, also one of the contract. */
   private static RuntimeException classified(RuntimeException failure) {
-    if(failure instanceof Wait || failure instanceof SecurityException || RowRetry.definitive(failure)) return failure;
-    if(failure instanceof DomainFailure d && !Set.of("CSV_SERVICE_WAIT","SERVICE_UNAVAILABLE","RATE_LIMITED",
-        "SOURCE_ADMISSION_DENIED").contains(d.code())) return failure;
-    if(failure instanceof SourceApiFetchPort.Failure f && !f.transientFailure()) return failure;
-    Duration delay=RowCsvPractice.retryDelay(failure);
-    if(delay==null) return failure;
-    boolean limited=failure instanceof SourceApiFetchPort.Failure f && (f.httpStatus()==429 || "SOURCE_RATE_LIMITED".equals(f.code()))
-        || failure instanceof DomainFailure d && d.status().value()==429
-        || failure instanceof RowDelivery.Transient t && t.status==429;
-    return new Wait(limited?"RATE_LIMITED":"SERVICE_UNAVAILABLE",delay);
+    if(failure instanceof Wait) return failure;
+    int status=switch(failure) {
+      case DomainFailure d -> d.status().value();
+      case SourceApiFetchPort.Failure f -> f.httpStatus();
+      case RowDelivery.Transient t -> t.status;
+      default -> 0;
+    };
+    boolean limited=status==429 || failure instanceof SourceApiFetchPort.Failure f && "SOURCE_RATE_LIMITED".equals(f.code());
+    boolean passing=status==408 || status==425 || status==429 || status>=500;
+    if(!passing && !lost(failure)) {
+      if(failure instanceof SecurityException || RowRetry.definitive(failure)) return failure;
+      if(failure instanceof DomainFailure d && !"SOURCE_ADMISSION_DENIED".equals(d.code())) return failure;
+      if(failure instanceof SourceApiFetchPort.Failure f && !f.transientFailure()) return failure;
+      if(RowCsvPractice.retryDelay(failure)==null) return failure;
+    }
+    return new Wait(limited?"RATE_LIMITED":"SERVICE_UNAVAILABLE",delay(failure));
+  }
+
+  private static boolean lost(Throwable failure) {
+    for(var cause=failure;cause!=null;cause=cause.getCause()) if(cause instanceof java.io.IOException) return true;
+    return false;
+  }
+
+  /** The time that the neighbour asked for, whatever else it said. Without one the scale of ouf is enough. */
+  private static Duration delay(RuntimeException failure) {
+    if(failure instanceof SourceApiFetchPort.Failure f && f.retryAfter()!=null) return f.retryAfter();
+    if(failure instanceof DomainFailure d && d.properties().get("retryAfter") instanceof Number n && n.longValue()>=0)
+      return Duration.ofSeconds(n.longValue());
+    return Objects.requireNonNullElse(RowCsvPractice.retryDelay(failure),Duration.ZERO);
   }
 
   private void complete(Claim claim,JsonNode response,RuntimeException failure) {

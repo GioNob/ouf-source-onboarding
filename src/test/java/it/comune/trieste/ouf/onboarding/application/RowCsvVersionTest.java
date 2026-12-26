@@ -162,7 +162,7 @@ class RowCsvVersionTest {
     ((ObjectNode)model.at("/plan/nodes/0/path/0")).put("identityScope","urn:test").putArray("key").add("note");
     var refused=assertThrows(DomainFailure.class,()->inherit(b,model,changes,(base,c)->true));
     assertEquals("CSV_KEY_CHANGE",refused.code());
-    assertEquals("Ripristina la chiave e i ruoli precedenti. Se hai un altro elenco, crealo come elenco distinto",refused.getMessage());
+    assertTrue(refused.getMessage().startsWith("La chiave era assente, ora è «note». Ripristina la chiave di prima."));
   }
 
   @Test void sameFileAndSameIntentIgnoreTransportIdsOnly() throws Exception {
@@ -358,6 +358,107 @@ class RowCsvVersionTest {
         comparison(model,"3;A;5\n4;B;1\n",base,none)).code());
   }
 
+  /** The next version of the same list, as published. */
+  static CsvIdentityPlan.Base next(CsvIdentityPlan.Base base,ObjectNode model,String body) throws Exception {
+    return base(model,comparison(model,body,base,JSON.createArrayNode()));
+  }
+
+  static ObjectNode linked(String key,String reader) throws Exception {
+    var model=only("all");
+    ((ObjectNode)model.at("/plan/nodes/0/path/0")).put("identityScope","LOT").put("optionalKey",true).putArray("key").add(key);
+    ((ObjectNode)model.at("/plan/leaves/2")).put("reader",reader);
+    return model;
+  }
+  static ObjectNode unlinked() throws Exception {
+    var model=only("all");
+    ((ArrayNode)model.at("/plan/nodes")).removeAll();
+    ((ObjectNode)model.at("/plan/leaves/2/target")).put("node","record");
+    return model;
+  }
+
+  static String keyChange(CsvIdentityPlan.Base base,ObjectNode model,JsonNode changes) {
+    var refused=assertThrows(DomainFailure.class,()->inherit(base,model,changes,(b,c)->true));
+    assertEquals("CSV_KEY_CHANGE",refused.code());
+    return refused.getMessage();
+  }
+
+  @Test void anAbsentVersionDoesNotHideAnotherKey() throws Exception {
+    var none=JSON.createArrayNode();
+    String body="1;A;7\n2;B;8\n";
+    var both=split(false,"IDENTITY");
+    ((ObjectNode)both.at("/plan/groups/1")).putArray("key").add("note");
+    ((ObjectNode)both.at("/plan/leaves/2")).put("reader","INTEGER_V1").putObject("target").setAll(
+        (ObjectNode)both.at("/plan/leaves/0/target"));
+    ((ObjectNode)both.at("/plan/leaves/2/target")).put("propertyIri","urn:test:number");
+    ((ArrayNode)both.at("/plan/nodes")).removeAll();
+    var one=base(both,comparison(both,body,null,none));
+    var two=next(one,unlinked(),body);
+    var three=both.deepCopy();
+    assertEquals(one.start().at("/identityPlan/groups"),inherit(two,three,none,(b,c)->true).get("groups"));
+    ((ObjectNode)three.at("/plan/leaves/2")).put("reader","IDENTITY");
+    for(String name:List.of("other","renamed")) {
+      ((ObjectNode)three.at("/plan/groups/1")).put("id",name);
+      assertTrue(keyChange(two,three,none).startsWith("La colonna «note» fa parte della chiave: prima era letta come numero, ora come testo."));
+    }
+    // The same for a linked object.
+    var link=linked("note","IDENTITY");
+    one=base(link,comparison(link,body,null,none));
+    two=next(one,unlinked(),body);
+    assertEquals(one.start().at("/identityPlan/nodes"),inherit(two,link,none,(b,c)->true).get("nodes"));
+    assertTrue(keyChange(two,linked("note","INTEGER_V1"),none).startsWith("La colonna «note»"));
+    assertTrue(keyChange(two,linked("title","IDENTITY"),none).startsWith("La chiave era «note», ora è «title»."));
+    assertTrue(keyChange(two,only("all"),none).startsWith("La chiave era «note», ora è assente."));
+  }
+
+  @Test void theNameOfARetiredKeyDoesNotPassToAnotherColumn() throws Exception {
+    var none=JSON.createArrayNode();
+    String body="1;A;7\n2;B;8\n";
+    var link=linked("note","IDENTITY");
+    var two=next(base(link,comparison(link,body,null,none)),unlinked(),body);
+    var renamed=(ObjectNode)JSON.readTree(unlinked().toString().replace("\"title\"","\"label\"").replace("\"note\"","\"title\"")
+        .replace("\"label\"","\"note\""));
+    var changes=JSON.createArrayNode();
+    changes.addObject().put("kind","RENAME").put("from","title").put("to","note").put("decisionRef",UUID.randomUUID().toString());
+    changes.addObject().put("kind","RENAME").put("from","note").put("to","title").put("decisionRef",UUID.randomUUID().toString());
+    // An exchange of names is clear: each key follows its own column.
+    assertEquals("title",inherit(two,renamed,changes,(b,c)->true).at("/retired/nodes/0/key/0/field").asText());
+    // The column of the retired key leaves the file. Its name cannot come back on another column.
+    var one=base(link,comparison(link,body,null,none));
+    var without=columns(unlinked(),"title","other");
+    var later=base(without,CsvComparison.freeze(create(without,one),without,whole(without,"code;title;other\n"+body),
+        RowCsvChoices.NONE,inherit(one,without,none,(b,c)->true),one,UUID.randomUUID(),"CSV_TEST","part-0",false));
+    changes.remove(1);
+    assertTrue(keyChange(later,columns(unlinked(),"note","other"),changes)
+        .startsWith("Il nome «note» apparteneva a un’altra colonna della chiave"));
+  }
+
+  private static ObjectNode columns(ObjectNode model,String second,String third) {
+    int i=0;
+    for(String name:List.of("code",second,third)) {
+      ((ObjectNode)model.at("/plan/leaves/"+i)).put("field",name);
+      ((ArrayNode)model.at("/source/projection/header")).set(i++,name);
+    }
+    return model;
+  }
+
+  @Test void theNumberOfLinkedObjectsIsProvedForEachVersion() throws Exception {
+    var none=JSON.createArrayNode();
+    String body="1;A;7\n2;B;8\n";
+    var model=only("all");
+    var one=base(model,comparison(model,body,null,none));
+    var two=next(one,unlinked(),body);
+    for(var base:List.of(one,two)) {
+      var plan=CsvIdentityPlan.inherit(base,model,none,(b,c)->true,new CsvIdentityPlan.Source(null,UUID::randomUUID,(n,i)->false));
+      assertEquals(one.start().at("/identityPlan/nodes/0/roleRef"),plan.at("/nodes/0/roleRef"));
+      assertFalse(plan.at("/nodes/0/singlePerParent").asBoolean());
+      var held=new CsvVersionRows(model,RowCsv.freeze(model,file(model,body),RowCsvChoices.NONE),plan,base.start().get("identityPlan"));
+      assertEquals("!NODE_IDENTITY_AMBIGUOUS",held.item(0).get("group").asText());
+      // The same revision keeps its first answer.
+      assertEquals(plan,CsvIdentityPlan.inherit(base,model,none,(b,c)->true,
+          new CsvIdentityPlan.Source(plan,UUID::randomUUID,(n,i)->true)));
+    }
+  }
+
   @Test void aNewCompositeKeyMustProveItself() throws Exception {
     var none=JSON.createArrayNode();
     var before=only("all");
@@ -382,8 +483,10 @@ class RowCsvVersionTest {
     assertThrows(IllegalArgumentException.class,()->comparison(split(true,"IDENTITY"),"1;A;a\n2;B;b\n",null,none));
   }
 
-  static byte[] file(ObjectNode model,String body) {
-    var file=("code;title;note\n"+body).getBytes(UTF_8);
+  static byte[] file(ObjectNode model,String body) { return whole(model,"code;title;note\n"+body); }
+
+  static byte[] whole(ObjectNode model,String text) {
+    var file=text.getBytes(UTF_8);
     var src=model.get("source");
     model.set("source",RowCsv.source(src.get("sourceId").asText(),src.get("unitProfileRef"),"projection-1",";",file));
     ((ObjectNode)model.get("result")).put("status","PASS").set("binding",RowModel.binding(model));

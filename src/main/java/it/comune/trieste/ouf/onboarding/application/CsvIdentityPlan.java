@@ -97,9 +97,11 @@ final class CsvIdentityPlan {
     for(String to:targets) confirmed(!before.containsKey(to) || names.containsKey(to));
     ObjectNode known=old.deepCopy();
     known.set("correspondences",changes.deepCopy());
-    // The new name belongs to the column, also where a retired entry reads it.
+    // The new name belongs to the column, also where a retired entry reads it. It cannot fall on another known column.
     for(var part:known.findParents("componentRef")) {
       String field=part.get("field").asText();
+      if(targets.contains(field) && !names.containsKey(field)) throw changed(("Il nome «%s» apparteneva a un’altra "
+          +"colonna della chiave: con questa rinomina oggetti diversi potrebbero confondersi.").formatted(field));
       ((ObjectNode)part).put("field",names.getOrDefault(field,field));
     }
     var plan=build(model,known,source);
@@ -207,6 +209,16 @@ final class CsvIdentityPlan {
     return null;
   }
 
+  /** The one known entry in the same place, also when it had left the model. Two would leave the choice to chance. */
+  private static JsonNode known(JsonNode live,JsonNode retired,Predicate<JsonNode> place) {
+    JsonNode found=null;
+    for(var entries:List.of(live,retired)) for(var entry:entries) if(place.test(entry)) {
+      same(found==null);
+      found=entry;
+    }
+    return found;
+  }
+
   private static String reference(JsonNode prior,Source source) {
     if(prior!=null) return prior.asText();
     same(source!=null);
@@ -228,18 +240,22 @@ final class CsvIdentityPlan {
 
   /** Same column with another type is another key, whatever entry reads it. Said before any other difference. */
   private static void sameTypes(ObjectNode entry,JsonNode known) {
-    for(var part:entry.get("key")) for(var other:known.path("key"))
+    for(var part:entry.path("key")) for(var other:known.path("key"))
       if(part.get("field").equals(other.get("field")) && !part.get("type").equals(other.get("type")))
         throw changed("La colonna «%s» fa parte della chiave: prima era letta come %s, ora come %s. Riporta il tipo di prima."
             .formatted(part.get("field").asText(),TYPES.get(other.get("type").asText()),TYPES.get(part.get("type").asText())));
   }
 
   /** A key that disappeared together with its column asks for the new name first. */
-  private static void sameKey(ObjectNode entry,JsonNode known,Set<String> header) {
+  private static void sameKey(ObjectNode entry,JsonNode known,JsonNode live,Set<String> header) {
     sameTypes(entry,known);
     if(alike(entry,known)) return;
-    confirmed(header.containsAll(columns(known)));
-    same(false);
+    for(var other:live) if(other==known) confirmed(header.containsAll(columns(known)));
+    throw changed("La chiave era %s, ora è %s. Ripristina la chiave di prima.".formatted(named(known),named(entry)));
+  }
+
+  private static String named(JsonNode entry) {
+    return entry.path("key").isEmpty()?"assente":"«"+String.join("» e «",columns(entry))+"»";
   }
 
   private static void references(ObjectNode entry,JsonNode prior,Source source) {
@@ -287,13 +303,10 @@ final class CsvIdentityPlan {
       String id=g.required("id").asText();
       var entry=groups.addObject().put("group",id).put("roleRef",root).put("scope","LOT");
       key(entry,g,leaves);
-      for(var other:live) sameTypes(entry,other);
-      var prior=find(live,x->id.equals(x.get("group").asText()));
-      if(prior!=null) sameKey(entry,prior,leaves.keySet());
-      else {
-        prior=find(gone,x->id.equals(x.get("group").asText()) && alike(entry,x));
-        if(prior==null) added(entry,live,gone,leaves.keySet());
-      }
+      for(var entries:List.of(live,gone)) for(var other:entries) sameTypes(entry,other);
+      var prior=known(live,gone,x->id.equals(x.get("group").asText()));
+      if(prior!=null) sameKey(entry,prior,live,leaves.keySet());
+      else added(entry,live,gone,leaves.keySet());
       if(prior!=null) kept.add(prior);
       else prior=find(reserved.path("groups"),x->id.equals(x.get("group").asText()) && alike(entry,x));
       references(entry,prior,source);
@@ -356,18 +369,21 @@ final class CsvIdentityPlan {
             }
           }
           var definition=definition(entry);
-          var prior=find(paths,x->place.equals(path(x)));
+          var prior=known(paths,left,x->place.equals(path(x)));
           if(prior!=null) {
-            if(keyed) sameKey(entry,prior,leaves.keySet());
+            sameKey(entry,prior,paths,leaves.keySet());
             same(definition.equals(definition(prior)));
-          } else prior=find(left,x->definition.equals(definition(x)));
-          if(prior!=null) kept.add(prior);
-          else prior=find(reserved.path("nodes"),x->definition.equals(definition(x)));
+            kept.add(prior);
+          }
+          var saved=find(reserved.path("nodes"),x->definition.equals(definition(x)));
+          if(prior==null) prior=saved;
           String role=reference(prior==null?null:prior.get("roleRef"),source);
           same(roles.add(role));
           entry.put("roleRef",role);
           if(keyed) references(entry,prior,source);
-          else entry.put("singlePerParent",prior!=null?prior.get("singlePerParent").asBoolean():source.single().test(id,step));
+          // Proved again for each revision: a second object may have appeared since the last one.
+          else entry.put("singlePerParent",source==null?prior.get("singlePerParent").asBoolean()
+              :saved!=null?saved.get("singlePerParent").asBoolean():source.single().test(id,step));
           parent=role;
         }
         same(step>0);

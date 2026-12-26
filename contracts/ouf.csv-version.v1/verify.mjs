@@ -397,12 +397,41 @@ for(const bad of [
   {...basePlan,retired:{...none,groups:[addedGroup([component(1,'code')])]}}, // voce mai esistita
   {...basePlan,groups:[rootKey,addedGroup([component(1,'title')])]},      // stesso tipo, altra colonna
   {...basePlan,groups:[addedGroup([component(1,'code','NUMBER')])],retired:{...none,groups:[rootKey]}},
-  {...basePlan,nodes:[{...detailRole,roleRef:component(4).componentRef}],retired:{...none,nodes:[detailRole]}},
+  {...basePlan,nodes:[{...detailRole,roleRef:component(4).componentRef}]},
   {...basePlan,groups:[addedGroup([component(1,'code'),component(3,'title')])],retired:{...none,groups:[rootKey]}} // nessuna chiave prosegue
 ]) reject(()=>continuity(bad,basePlan),'CSV_KEY_CHANGE');
 reject(()=>continuity({...grown,nodes:[detailRole,{...grown.nodes[1],roleRef:component(5).componentRef}]},
   {...basePlan,retired:{...none,nodes:[grown.nodes[1]]}}),'CSV_KEY_CHANGE');
 reject(()=>continuity({...basePlan,retired:{...none,nodes:[detailRole]}},basePlan),'CSV_ROLE');
+reject(()=>continuity({...basePlan,nodes:[{...detailRole,roleRef:component(4).componentRef}],
+  retired:{...none,nodes:[detailRole]}},basePlan),'CSV_ROLE');
+// Un'assenza non cancella la chiave: vale per il gruppo, per il collegato e per una colonna di un altro gruppo.
+const numeric=addedGroup([component(6,'number','NUMBER')],'numeric');
+const wide={...basePlan,groups:[rootKey,numeric]};
+continuity(wide,basePlan);
+const parted={...basePlan,retired:{groups:[numeric],nodes:[]}};
+continuity(parted,wide);
+continuity(wide,parted);
+for(const name of ['numeric','another']) reject(()=>continuity({...basePlan,
+  groups:[rootKey,addedGroup([component(6,'number'),component(7,'code')],name)],
+  retired:name==='numeric'?none:parted.retired},parted),'CSV_KEY_CHANGE');
+const keyedNode=(field,type='TEXT')=>{
+  const {singlePerParent,...n}=addedNode(2,'urn:test:other');
+  return {...n,resolutionStrategy:'CANONICAL_KEY',identityScope:'LOT',optionalKey:false,key:[component(8,field,type)]};
+};
+const linked={...basePlan,nodes:[detailRole,keyedNode('note')]};
+shape('identityPlan',linked);
+const unlinked={...basePlan,retired:{groups:[],nodes:[keyedNode('note')]}};
+continuity(linked,basePlan);
+continuity(unlinked,linked);
+continuity(linked,unlinked);
+for(const changed of [keyedNode('note','NUMBER'),keyedNode('title'),addedNode(2,'urn:test:other'),addedNode(9,'urn:test:other')])
+  reject(()=>continuity({...basePlan,nodes:[detailRole,changed]},unlinked),'CSV_KEY_CHANGE');
+// Il nome di una chiave ritirata non passa a un'altra colonna.
+const taken=[{kind:'RENAME',from:'title',to:'note',decisionRef:second.generationRef}];
+reject(()=>continuity({...unlinked,correspondences:taken},unlinked,taken),'CSV_KEY_CHANGE');
+// La cardinalità è una prova del file di oggi.
+continuity({...basePlan,nodes:[{...detailRole,singlePerParent:false}]},basePlan);
 for(const kind of ['COMPONENT','ROLE']) {
   const proposed=structuredClone(basePlan);
   proposed.correspondences=[{kind,from:roleRef,to:first.generationRef,decisionRef:first.start.practiceRef}];
@@ -663,12 +692,12 @@ const sizes=volume();
 function fault(status,cause) {
   if(cause==='AMBIGUOUS')return 'RECONCILE';
   if(status===429)return 'RATE_LIMITED';
-  if(status===null || status===408 || status>=500)return 'CSV_SERVICE_WAIT';
+  if(status===null || status===408 || status===425 || status>=500)return 'CSV_SERVICE_WAIT';
   throw new Error('CSV_BLOCKED');
 }
 for (const [status,cause,code] of [[null,null,'CSV_SERVICE_WAIT'],[503,'ABSENT','CSV_SERVICE_WAIT'],
     [502,'AMBIGUOUS','RECONCILE'],[429,null,'RATE_LIMITED'],
-    [503,'PERMANENT','CSV_SERVICE_WAIT'],[500,'UNKNOWN','CSV_SERVICE_WAIT'],[429,'PERMANENT','RATE_LIMITED']]) {
+    [503,'PERMANENT','CSV_SERVICE_WAIT'],[500,'UNKNOWN','CSV_SERVICE_WAIT'],[429,'PERMANENT','RATE_LIMITED'],[425,'UNKNOWN','CSV_SERVICE_WAIT']]) {
   const actual=fault(status,cause);
   assert.equal(actual,code);
   shape('failure',{status:'WAITING',code:actual});
