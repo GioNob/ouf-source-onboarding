@@ -34,7 +34,7 @@ final class CsvComparisonStore {
     var key=Key.of(c.start);
     tx.executeWithoutResult(status->{
       var log=JSON.createObjectNode().put("op","start").put("state","PENDING");
-      log.putObject("budget").put("attempts",0).put("maxAttempts",128).put("seconds",86400).put("session",0);
+      CsvComparisons.budget(log,0,0);
       // The reservation and all frozen groups become visible together.
       int inserted=sql(key,"""
           insert into ouf_onboarding.csv_comparison(practice_id,revision,tenant_id,source_id,opening,opening_hash,

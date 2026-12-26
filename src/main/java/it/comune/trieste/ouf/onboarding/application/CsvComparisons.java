@@ -176,6 +176,23 @@ final class CsvComparisons {
     if(exhausted(b,now)) job.stop("EXHAUSTED","BUDGET_EXHAUSTED");
   }
 
+  /**
+   * An answer closes the incident when the work has moved on. The search for what arrived is not progress: the exchange
+   * that follows it may still fail. After exhaustion any answer is the probe that opens a new finite session.
+   */
+  private static void answered(ObjectNode log,boolean progress,Instant now) {
+    var previous=log.get("budget");
+    boolean spent=exhausted((ObjectNode)previous,now);
+    if(!previous.has("since") || !spent && !progress) return;
+    budget(log,previous.path("session").asInt()+(spent?1:0),
+        previous.path("priorAttempts").asLong()+previous.get("attempts").asLong());
+  }
+
+  static void budget(ObjectNode log,int session,long prior) {
+    log.putObject("budget").put("attempts",0).put("maxAttempts",128).put("seconds",86400).put("session",session)
+        .put("priorAttempts",prior);
+  }
+
   private void persist(Entry e,Instant now) {
     var job=e.job();
     Instant due=switch(job.log.get("state").asText()) {
@@ -186,6 +203,12 @@ final class CsvComparisons {
         yield retry.isBefore(deadline)?retry:deadline;
       }
       case "PENDING" -> now;
+      // Nobody has to restart it: one probe an hour, until UDP expires the comparison.
+      case "EXHAUSTED" -> {
+        var probe=now.plusSeconds(3600+java.util.concurrent.ThreadLocalRandom.current().nextLong(600));
+        var retry=job.log.has("retryAt")?Instant.parse(job.log.get("retryAt").asText()):probe;
+        yield retry.isAfter(probe)?retry:probe;
+      }
       default -> null;
     };
     store.write(e,due,null,null);
@@ -200,7 +223,8 @@ final class CsvComparisons {
     var job=e.job();
     var log=job.log;
     if(job.expired(now)) job.stop("EXPIRED","CSV_EXPIRED");
-    else if(exhausted((ObjectNode)log.get("budget"),now)) job.stop("EXHAUSTED","BUDGET_EXHAUSTED");
+    else if(!"EXHAUSTED".equals(log.get("state").asText()) && exhausted((ObjectNode)log.get("budget"),now))
+      job.stop("EXHAUSTED","BUDGET_EXHAUSTED");
     else if(e.fence()!=null) {
       // The former worker may have died before or after a remote effect.
       pause(job,Instant.parse(log.get("began").asText()),now,new Wait("RECONCILE",Duration.ZERO));
@@ -258,8 +282,7 @@ final class CsvComparisons {
       if(!claim.token().equals(e.fence()) || !e.busy(now)) return;
       var job=e.job();
       var log=job.log;
-      if(exhausted((ObjectNode)log.get("budget"),now)) job.stop("EXHAUSTED","BUDGET_EXHAUSTED");
-      else if(failure instanceof Wait wait) pause(job,claim.began(),now,wait);
+      if(failure instanceof Wait wait) pause(job,claim.began(),now,wait);
       else if(failure!=null) {
         if(failure instanceof DomainFailure d && "CSV_INCOMPLETE".equals(d.code()) && "finish".equals(job.op())) {
           store.resetReceipts(e.key());
@@ -277,8 +300,10 @@ final class CsvComparisons {
       } else {
         log.remove(List.of("retryAt","code"));
         try {
-          boolean reconcile="lookup".equals(job.op()) && !log.has("result");
+          String op=job.op();
+          boolean reconcile="lookup".equals(op) && !log.has("result");
           var pairs=job.accept(response,now);
+          answered(log,pairs==null || Set.of("start","group").contains(op),now);
           if(reconcile && pairs!=null) {
             log.remove("number");
             store.resetReceipts(e.key());
@@ -296,7 +321,8 @@ final class CsvComparisons {
     if(failure instanceof SecurityException) return "CSV_AUTHORITY";
     String code=failure instanceof DomainFailure d?d.code():failure.getMessage();
     if(code!=null && Set.of("CSV_AUTHORITY","CSV_REF","CSV_EXPIRED","CSV_DRIFT","CSV_COMPARISON","CSV_BASE_CHANGED",
-        "CSV_COUNTS","CSV_WITHDRAWN","CSV_GROUP_CONFLICT","UDP_LOT_TOO_LARGE","CSV_CANCELLED").contains(code)) return code;
+        "CSV_COUNTS","CSV_WITHDRAWN","CSV_GROUP_CONFLICT","UDP_LOT_TOO_LARGE","CSV_CANCELLED","CSV_KEY_CHANGE","CSV_RENAME",
+        "CSV_ROLE","CSV_HASH","CSV_VISIBILITY","CSV_INCOMPLETE","ROW_ARGUMENTS").contains(code)) return code;
     return "CSV_BLOCKED";
   }
 

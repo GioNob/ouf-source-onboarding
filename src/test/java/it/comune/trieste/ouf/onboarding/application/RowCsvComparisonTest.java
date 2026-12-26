@@ -227,6 +227,106 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     assertFalse(a.step(key));
   }
 
+  private record Peer(ObjectNode opened,ObjectNode result,JsonNode page) {
+    JsonNode answer(String op,JsonNode request) {
+      if(op.equals("group")) opened.withArray("received").addObject().put("groupNo",request.get("groupNo").intValue())
+          .set("itemsHash",request.get("itemsHash"));
+      return switch(op) {
+        case "start","group","resume" -> opened;
+        case "differences" -> page;
+        default -> result;
+      };
+    }
+  }
+
+  private static Peer peer(CsvComparison comparison) throws Exception {
+    var x=RowCsvVersionTest.example("01-new");
+    var result=(ObjectNode)x.get("result");
+    var manifest=comparison.groups((n,g)->{});
+    result.withObject("/counts").put("new",manifest.counts().get("represented").intValue()).setAll((ObjectNode)manifest.counts());
+    var pin=result.deepCopy();
+    pin.remove(List.of("state","comparisonHash"));
+    pin.put("groupsHash",manifest.hash()).set("start",comparison.start);
+    result.put("comparisonHash",hash(pin));
+    var page=((ObjectNode)x.at("/pages/0")).putNull("nextOffset");
+    page.set("comparisonHash",result.get("comparisonHash"));
+    return new Peer((ObjectNode)x.get("opened"),result,page);
+  }
+
+  @Test void aNeighbourAbsentForDaysNeedsNobody() throws Exception {
+    var comparison=fixture(2);
+    var key=CsvComparisons.Key.of(comparison.start);
+    var present=peer(comparison);
+    var up=new AtomicBoolean();
+    CsvComparisons.Udp udp=(op,request)->{
+      sends.incrementAndGet();
+      if(!up.get()) throw new CsvComparisons.Wait("SERVICE_UNAVAILABLE",Duration.ZERO);
+      return present.answer(op,request);
+    };
+    var a=worker(udp);
+    a.save(comparison);
+    a.step(key);
+    now.updateAndGet(t->t.plus(Duration.ofHours(24)));
+    a.step(key);
+    assertEquals("EXHAUSTED",a.status(key).get("state").asText());
+    int before=sends.get();
+    now.updateAndGet(t->t.plus(Duration.ofMinutes(59)));
+    assertFalse(worker(udp).step(key));
+    now.updateAndGet(t->t.plus(Duration.ofMinutes(15)));
+    assertTrue(worker(udp).step(key));
+    assertEquals(before+1,sends.get());
+    assertEquals("EXHAUSTED",a.status(key).get("state").asText()); // the incident stays visible
+    assertFalse(a.step(key));
+    up.set(true);
+    now.updateAndGet(t->t.plus(Duration.ofMinutes(75)));
+    for(int i=0;i<3;i++) assertTrue(worker(udp).step(key));
+    var status=a.status(key);
+    assertEquals("READY",status.get("state").asText());
+    assertEquals(1,status.at("/budget/session").asInt());
+    assertEquals(2,status.at("/budget/priorAttempts").asInt());
+  }
+
+  @Test void aClosedIncidentDoesNotStopTheReviewDaysLater() throws Exception {
+    var comparison=fixture(2);
+    var key=CsvComparisons.Key.of(comparison.start);
+    var present=peer(comparison);
+    var lost=new AtomicBoolean();
+    var a=worker((op,request)->{
+      if(op.equals("group") && !lost.getAndSet(true)) throw new CsvComparisons.Wait("SERVICE_UNAVAILABLE",Duration.ZERO);
+      return present.answer(op,request);
+    });
+    a.save(comparison);
+    a.step(key);
+    a.step(key);
+    now.updateAndGet(t->t.plusSeconds(60));
+    for(int i=0;i<3;i++) assertTrue(a.step(key));
+    assertEquals("READY",a.status(key).get("state").asText());
+    now.updateAndGet(t->t.plus(Duration.ofDays(3)));
+    String digest=a.status(key).at("/result/comparisonHash").asText();
+    assertTrue(a.differences(key,digest,0,2).isEmpty());
+    assertTrue(a.step(key));
+    assertTrue(a.differences(key,digest,0,2).isPresent());
+    assertEquals("READY",a.status(key).get("state").asText());
+  }
+
+  @Test void aRepeatedFailureAfterReconciliationKeepsItsBudget() throws Exception {
+    var comparison=fixture(2);
+    var key=CsvComparisons.Key.of(comparison.start);
+    var present=peer(comparison);
+    var a=worker((op,request)->{
+      if(op.equals("group")) throw new CsvComparisons.Wait("SERVICE_UNAVAILABLE",Duration.ZERO);
+      return present.answer(op,request);
+    });
+    a.save(comparison);
+    a.step(key);
+    for(int i=0;i<3;i++) {
+      assertTrue(a.step(key)); // group
+      now.updateAndGet(t->t.plusSeconds(1000));
+      assertTrue(a.step(key)); // resume
+    }
+    assertEquals(3,a.status(key).at("/budget/attempts").asInt());
+  }
+
   @Test void conflictingAcknowledgementBlocksWithoutDisclosure() throws Exception {
     var comparison=fixture(2);
     var key=CsvComparisons.Key.of(comparison.start);

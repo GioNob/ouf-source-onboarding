@@ -237,6 +237,39 @@ class RowCsvVersionTest {
     assertEquals(0,rows(model,body,RowCsvChoices.NONE).counts.path("heldRows").asInt());
   }
 
+  @Test void anInheritedKeyNeedsNoNewProof() throws Exception {
+    var none=JSON.createArrayNode();
+    var before=split(true,"IDENTITY");
+    var first=split(true,"IDENTITY");
+    var one=comparison(first,"1;A;a\n1;B;b\n2;A;c\n",null,none);
+    var outcome=JSON.createObjectNode().put("status","COMPLETE");
+    var lot=outcome.putObject("lot").put("partitionKey","part-0").put("sequenceNo",1);
+    lot.set("revision",one.start.get("revision"));
+    var scope=lot.putObject("scope").put("typeCode","CSV_TEST").put("bundleRef","publication-1");
+    for(String k:List.of("tenant","sourceId")) scope.set(k,one.start.get(k));
+    outcome.put("outcomeHash",hash(outcome));
+    var base=new CsvIdentityPlan.Base(first,one.start,outcome,UUID.randomUUID().toString(),UUID.randomUUID().toString());
+    // In this file the code alone would be enough. The list keeps the key that it was published with.
+    var two=comparison(before,"1;A;a\n2;B;b\n",base,none);
+    assertEquals(one.start.get("identityPlan"),two.start.get("identityPlan"));
+    assertEquals(2,two.rows.counts.get("represented").asInt());
+    assertThrows(IllegalArgumentException.class,()->comparison(split(true,"IDENTITY"),"1;A;a\n2;B;b\n",null,none));
+  }
+
+  private static CsvComparison comparison(ObjectNode model,String body,CsvIdentityPlan.Base base,JsonNode changes) throws Exception {
+    var file=("code;title;note\n"+body).getBytes(UTF_8);
+    var src=model.get("source");
+    model.set("source",RowCsv.source(src.get("sourceId").asText(),src.get("unitProfileRef"),"projection-1",";",file));
+    ((ObjectNode)model.get("result")).put("status","PASS").set("binding",RowModel.binding(model));
+    var create=(ObjectNode)example("01-new").get("create");
+    create.set("unitProfileRef",src.get("unitProfileRef"));
+    if(base!=null) create.putObject("destination").put("mode","REPLACE").put("sourceId",src.get("sourceId").asText())
+        .put("basePracticeRef",base.start().get("practiceRef").asText())
+        .put("basePublicationRef",base.outcome().at("/lot/scope/bundleRef").asText());
+    var plan=base==null?CsvIdentityPlan.first(model,UUID::randomUUID):CsvIdentityPlan.inherit(base,model,changes,(b,c)->true);
+    return CsvComparison.freeze(create,model,file,RowCsvChoices.NONE,plan,base,UUID.randomUUID(),"CSV_TEST","part-0",false);
+  }
+
   @Test void invalidConversionsCannotBecomeTextIdentities() throws Exception {
     var bad=rows(split(false,"INTEGER_V1"),"x;A;a\nx;B;b\n",RowCsvChoices.NONE);
     assertEquals("!KEY_MISSING",bad.item(0).path("group").asText());

@@ -14,7 +14,7 @@ L’interruttore `ouf.onboarding.row-model.csv-version-enabled` è spento per im
 - `CsvComparisons.Udp` richiede un trasporto privato con scadenza inferiore alla concessione di 60 secondi, decodifica JSON rigorosa e classificazione esplicita degli errori. In sua assenza il confronto attende.
 - `cancel` invalida il lavoratore. `renew` assegna un nuovo budget finito con versione attesa e conserva la sessione precedente.
 
-La ripresa usa gli intervalli di `RowRetry`, rispetta Retry-After e conserva il limite di 128 tentativi e 24 ore. La scadenza del confronto rimane quella di UDP. Ogni replica esegue un solo ciclo alla volta. Il limite complessivo è otto scambi, due per tenant e uno per fonte.
+La ripresa usa gli intervalli di `RowRetry`, rispetta Retry-After e conserva il limite di 128 tentativi e 24 ore per guasto. Un avanzamento chiude il guasto. A limite esaurito lo stato resta `EXHAUSTED` e parte una sonda all'ora: la prima risposta apre da sola una nuova sessione finita, con i tentativi già fatti (D-155, D-174). `renew` serve solo per anticiparla. La scadenza del confronto rimane quella di UDP. Ogni replica esegue un solo ciclo alla volta. Il limite complessivo è otto scambi, due per tenant e uno per fonte.
 
 ## Qualifica
 
