@@ -84,6 +84,8 @@ public final class CsvExecutionRule extends CsvRule {
     return proposal(target,start,end,List.of());
   }
 
+  private static final String INTERNET="ouf.udp.onboarding.open-data.write";
+
   private record Slot(MappingReader role,int number,String client) {}
 
   @Override List<Grant> proposal(String target,Instant start,Instant end,List<Grant> prior) {
@@ -102,7 +104,7 @@ public final class CsvExecutionRule extends CsvRule {
         else if(!free.isEmpty()) slots.add(new Slot(role,n,free.removeFirst()));
       }
     }
-    return compile(target,start,end,slots);
+    return compile(target,start,end,slots,openData);
   }
 
   // A running replica validates the approved slots, never its local rotation candidates.
@@ -115,11 +117,13 @@ public final class CsvExecutionRule extends CsvRule {
       for(var grant:reads) slots.add(new Slot(role,grant.grantId().endsWith(":2")?2:1,grant.servicePrincipalId()));
     }
     var first=actual.getFirst();
-    var expected=compile(target,first.validFrom(),first.validUntil(),slots);
+    // Turning publication on or off must not stop the ordinary files until someone approves the rule again.
+    boolean internet=actual.stream().anyMatch(g->INTERNET.equals(g.capabilityId()));
+    var expected=compile(target,first.validFrom(),first.validUntil(),slots,internet);
     return actual.size()==expected.size() && new HashSet<>(actual).equals(new HashSet<>(expected));
   }
 
-  private List<Grant> compile(String target,Instant start,Instant end,List<Slot> slots) {
+  private List<Grant> compile(String target,Instant start,Instant end,List<Slot> slots,boolean internet) {
     if(!enabled || tenant.isBlank() || !tenant.equals(target)) throw new SecurityException();
     var routes=clients.getIfAvailable();
     if(routes==null) throw new SecurityException();
@@ -128,10 +132,6 @@ public final class CsvExecutionRule extends CsvRule {
         || auth.isBlank() || onboarding.equals(auth)) throw new SecurityException();
     var ids=new HashSet<>(List.of(onboarding,auth,semantic,revoker));
     var grants=new ArrayList<Grant>();
-    if(openData) {
-      String cap="ouf.udp.onboarding.open-data.write";
-      grants.add(member(prefix(tenant)+"onboarding:"+cap,onboarding,cap,start,end));
-    }
     for(String cap:OUTBOUND) {
       boolean a=cap.contains(".authorization.");
       grants.add(member(prefix(tenant)+(a?"authorization":"onboarding")+":"+cap,a?auth:onboarding,cap,start,end));
@@ -143,6 +143,8 @@ public final class CsvExecutionRule extends CsvRule {
       for(String cap:slot.role()==MappingReader.UDP?UDP:INGESTION)
         grants.add(member(slot.role().grant(prefix(target),cap,slot.number()),client,cap,start,end));
     }
+    // Last: the first grant is the template of the request, which must not depend on an optional function.
+    if(internet) grants.add(member(prefix(tenant)+"onboarding:"+INTERNET,onboarding,INTERNET,start,end));
     return List.copyOf(grants);
   }
 
