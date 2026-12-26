@@ -2715,9 +2715,19 @@ class RowCsvPersistenceTest {
       permissions.activate(31,permissions.members);
       String grant=permissions.registry.csvRead(tenant,id,ref,"worker-i").proof().grant();
       if(!active) permissions.activate(32,permissions.compile(permissions.now.minusSeconds(30)));
-      permissions.damage(31);
+      String readable=permissions.damage(31);
       if(!active) assertThat(permissions.registry.csvRead(tenant,id,ref,"worker-i").proof()).isNotNull();
       var event=permissions.event(grant,"worker-i",31);
+      if(active) {
+        // Nobody can say who reads today, not even the configuration of this process: it is a wait.
+        assertThatThrownBy(()->permissions.send(event)).isInstanceOfSatisfying(DomainFailure.class,f->{
+          assertThat(f.status().value()).isEqualTo(503);
+          assertThat(f.properties()).containsEntry("retryable",true).containsKey("retryAfter");
+        });
+        assertThat(permissions.revoked()).isEmpty();
+        assertThat(refusals()).isZero();
+        permissions.payload(31,readable);
+      }
       permissions.send(event);
       permissions.send(event); // The same event can be repeated.
       assertThat(permissions.revoked()).containsExactly("worker-i");
@@ -2907,7 +2917,38 @@ class RowCsvPersistenceTest {
     return db.sql("select clock_timestamp()").query(java.sql.Timestamp.class).single().toInstant();
   }
 
-  @Test void withThePermissionWithdrawnOnlyTheLastReaderEndsTheSource() throws Exception {
+  /** The process that records the revocation may still have the old client in its configuration. */
+  @Test void aStaleProcessDoesNotEndTheSourceOfTheReaderInTheSecondSlot() throws Exception {
+    publishCsv();
+    String ref=executionDocument("facts").at("/scope/bundleRef").asText();
+    var before=new Permissions("worker-before");
+    var after=new Permissions();
+    try {
+      before.activate(81,before.members);
+      var entering=before.members.stream().filter(g->"worker-before".equals(g.servicePrincipalId())).map(g->
+          new Grant(g.grantId()+":2",g.capabilityId(),tenant,null,"worker-i",null,g.validFrom(),g.validUntil(),g.constraints())).toList();
+      var both=new ArrayList<>(before.members);
+      both.addAll(entering);
+      before.activate(82,both);
+      both.removeIf(g->"worker-before".equals(g.servicePrincipalId()));
+      after.activate(83,both);
+      before.send(before.event(before.grant("worker-before"),"worker-before",81,clock()));
+      assertThat(refusals()).isZero();
+      for(var each:List.of(before,after)) assertThat(each.registry.csvRead(tenant,id,ref,"worker-i").proof()).isNotNull();
+      // With the whole rule withdrawn, the reader of the second slot is the last one.
+      after.activate(84,List.of(after.unrelated));
+      after.send(after.event(after.grant("worker-i")+":2","worker-i",83,clock()));
+      after.activate(85,both);
+      assertThatThrownBy(()->after.registry.csvRead(tenant,id,ref,"worker-u")).isInstanceOf(SecurityException.class);
+      dueNow();
+      execution(channel).resume();
+      assertThat(incident()).isEqualTo("REVOKED");
+    } finally { before.restore(); }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={true,false})
+  void withThePermissionWithdrawnOnlyTheLastReaderEndsTheSource(boolean stale) throws Exception {
     publishCsv();
     String ref=executionDocument("facts").at("/scope/bundleRef").asText();
     var before=new Permissions("worker-before");
@@ -2916,7 +2957,12 @@ class RowCsvPersistenceTest {
       before.activate(65,before.members);
       after.activate(66,after.members);
       after.activate(67,List.of(after.unrelated));
-      after.send(before.event(before.grant("worker-before"),"worker-before",65,clock()));
+      var event=before.event(before.grant("worker-before"),"worker-before",65,clock());
+      String readable=after.damage(66);
+      assertThatThrownBy(()->(stale?before:after).send(event)).isInstanceOfSatisfying(DomainFailure.class,f->
+          assertThat(f.status().value()).isEqualTo(503)); // Who was the last reader is not known.
+      after.payload(66,readable);
+      (stale?before:after).send(event);
       after.activate(68,after.members);
       assertThat(after.registry.csvRead(tenant,id,ref,"worker-i").proof()).isNotNull();
       after.activate(69,List.of(after.unrelated));
@@ -3912,12 +3958,16 @@ class RowCsvPersistenceTest {
   @Test void unreadablePolicyDefersRenewalWithoutClosingAndRecovers() throws Exception {
     promoted();
     String readable=permissions.damage(1);
-    travel(java.time.Duration.ofHours(13));
-    pass();
-    assertThat(renewals()).isZero();
-    assertThat(refusals()).isZero();
-    assertThat(incident()).isEmpty();
-    assertThat(udp.readable(ref)).isTrue();
+    // The first decisions of this fixture last one hour. While they do, the data stay readable; then they are only
+    // hidden, and nothing is closed.
+    for(int minutes:new int[]{30,780}) {
+      travel(java.time.Duration.ofMinutes(minutes));
+      pass();
+      assertThat(renewals()).isZero();
+      assertThat(refusals()).isZero();
+      assertThat(incident()).isEmpty();
+      assertThat(udp.readable(ref)).isEqualTo(minutes==30);
+    }
     permissions.payload(1,readable);
     travel(java.time.Duration.ofHours(2));
     pass();
@@ -5522,8 +5572,22 @@ class RowCsvPersistenceTest {
       for(String op:List.of("RAW","HANDOFF","OUTCOME","PROMOTE"))
         assertThatThrownBy(()->resolve.apply(op)).isInstanceOf(SecurityException.class);
       assertThatThrownBy(()->worker.issue(client,id,request)).isInstanceOf(SecurityException.class);
-      assertThatThrownBy(()->transactions.execute(status->owner.decision(udp,"ONBOARDING",digest))).isInstanceOf(SecurityException.class);
       assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("sostituita","più recente");
+      // Who may ask is decided by the policy: here the real one, not the stub used above.
+      permissions=new Permissions();
+      var next=new Permissions("second-i","second-u");
+      for(var each:List.of(permissions,next)) {
+        String served=each==next?"second-i":"worker-i";
+        each.activate(each==next?2:1,each.members);
+        var real=new CsvExecutionAccess(db,each.registry,Optional.of(channel),"worker-i","worker-u");
+        for(String role:List.of("ONBOARDING","AUTHORIZATION")) for(String who:List.of("worker-i","worker-u","second-i","second-u")) {
+          var asks=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,who,"acr","issuer","audience",
+              Set.of("ouf."+role.toLowerCase(Locale.ROOT)+".ingestion-decision.read"));
+          java.util.function.Supplier<String> answer=()->transactions.execute(status->real.decision(asks,role,digest));
+          if(who.equals(served)) assertThat(answer.get()).isEqualTo(id);
+          else assertThatThrownBy(answer::get).as(who).isInstanceOf(SecurityException.class);
+        }
+      }
       return;
     }
     var blocked="BLOCKED".equals(order);

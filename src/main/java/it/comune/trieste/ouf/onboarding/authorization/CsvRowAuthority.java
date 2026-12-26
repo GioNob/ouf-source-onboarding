@@ -107,9 +107,11 @@ final class CsvRowAuthority implements RowAuthority {
       }
     }
     if(named || unreadable.isEmpty()) return false;
-    // A policy that cannot be read is not a reason to leave a reader in. The rule alone says which permission a reader
-    // of today has: its revocation only takes access away, and needs nothing else from the policy.
-    boolean reader=current(event);
+    // The policy in force can name the same permission: its revocation needs nothing else. The configuration of this
+    // process proves nothing, because during a rotation two processes may have two.
+    boolean reader=false;
+    try { reader=today(event.tenant()).stream().anyMatch(g->names(g,event)); }
+    catch(IllegalStateException damaged) { reader=false; } // Neither can be read: it is a wait.
     LOG.warn("CSV_REVOCATION_POLICY_UNREADABLE version={} bundles={} outcome={} action=RESTORE_POLICY_BUNDLE",
         event.revision(),unreadable,reader?"REVOKED":"WAITING");
     if(reader) return true;
@@ -121,45 +123,60 @@ final class CsvRowAuthority implements RowAuthority {
    * <pre>
    *   revoked client                                     effect of the event, fixed when it is recorded
    *   named by the active policy-----------------------> the source ends, a new approval is needed
-   *   its permission is of nobody, configured here-----> the same: it is still the last reader
+   *   nobody has read in its role after it-------------> the same: it is still the last reader
    *   replaced, revoked from a later moment------------> only that client is out, the source goes on
    *   replaced, revoked from that moment or before-----> the source ends: it was reading when already revoked
    *   replaced, nobody knows when----------------------> the source ends
+   *   the active policy cannot be read-----------------> none yet: the sender repeats the event
    * </pre>
-   * The caller holds the active policy and the source. The policy decides before the configuration of this process:
-   * while the reader changes, two processes may have two.
+   * The caller holds the active policy and the source. Only the policies decide, never the configuration of this
+   * process: while the reader changes, two processes may have two.
    */
   boolean closes(Revocation event) {
-    var policies=registry.getObject();
-    var pointer=policies.active().orElseThrow(SecurityException::new);
     List<Grant> today;
-    try { today=rule.view(event.tenant(),policies.load(pointer.bundleId(),pointer.version())); }
+    try { today=today(event.tenant()); }
     catch(IllegalStateException damaged) {
-      if(current(event)) return true;
-      // Nobody can begin to read under this policy: the sender repeats the event.
-      LOG.warn("CSV_REVOCATION_POLICY_UNREADABLE version={} bundles=[{}] outcome=WAITING action=RESTORE_POLICY_BUNDLE",
-          pointer.version(),pointer.bundleId());
+      // Nobody can read under this policy: the sender repeats the event.
+      LOG.warn("CSV_REVOCATION_POLICY_UNREADABLE outcome=WAITING action=RESTORE_POLICY_BUNDLE");
       throw unverified();
     }
     if(reads(today,event.principal())) return true;
-    if(current(event) && today.stream().noneMatch(g->g.grantId().equals(event.grant()))) return true;
     return replacedAt(event).map(at->!event.effectiveAt().isAfter(at)).orElse(true);
+  }
+
+  private List<Grant> today(String tenant) {
+    var policies=registry.getObject();
+    var pointer=policies.active().orElseThrow(SecurityException::new);
+    return rule.view(tenant,policies.load(pointer.bundleId(),pointer.version()));
   }
 
   private static boolean reads(List<Grant> grants,String client) {
     return grants.stream().anyMatch(g->CsvExecutionRule.READ.equals(g.capabilityId()) && client.equals(g.servicePrincipalId()));
   }
 
-  /** When the policies in force stopped naming the client, by the clock of the database. Empty: not known. */
+  /**
+   * When the policies in force stopped naming the client, by the clock of the database.
+   * Empty: not known, or nobody has taken its place, whatever the slot.
+   */
   private Optional<Instant> replacedAt(Revocation event) {
     record Activation(String bundle,long version,Instant at) {}
+    String prefix=rule.prefix(event.tenant());
+    var role=MappingReader.ofGrant(prefix,event.grant());
     Instant since=null;
+    boolean successor=false;
     for(var each:db.sql("select bundle_id,version,activated_at from ouf_authorization.policy_activation order by activation desc")
         .query((r,i)->new Activation(r.getString(1),r.getLong(2),r.getTimestamp(3).toInstant())).list()) {
-      boolean reader;
-      try { reader=reads(rule.view(event.tenant(),registry.getObject().load(each.bundle(),each.version())),event.principal()); }
-      catch(IllegalStateException damaged) { reader=true; } // It may have been the reader.
-      if(reader) return Optional.ofNullable(since);
+      List<Grant> grants;
+      try { grants=rule.view(event.tenant(),registry.getObject().load(each.bundle(),each.version())); }
+      catch(IllegalStateException damaged) {
+        if(successor) return Optional.of(since); // It may have been the reader.
+        // Either this client or another was the last reader. The rule is withdrawn: nobody reads while the sender waits.
+        LOG.warn("CSV_REVOCATION_POLICY_UNREADABLE version={} bundles=[{}] outcome=WAITING action=RESTORE_POLICY_BUNDLE",
+            each.version(),each.bundle());
+        throw unverified();
+      }
+      if(reads(grants,event.principal())) return successor?Optional.of(since):Optional.empty();
+      successor|=!role.readers(prefix,grants).isEmpty();
       since=each.at();
     }
     return Optional.empty();
@@ -173,12 +190,6 @@ final class CsvRowAuthority implements RowAuthority {
   private static boolean names(Grant g,Revocation event) {
     return g.grantId().equals(event.grant()) && CsvExecutionRule.READ.equals(g.capabilityId())
         && event.principal().equals(g.servicePrincipalId());
-  }
-
-  private boolean current(Revocation event) {
-    try {
-      return rule.compile(event.tenant(),event.effectiveAt(),event.effectiveAt().plusSeconds(1)).stream().anyMatch(g->names(g,event));
-    } catch(SecurityException off) { return false; }
   }
 
   @Override public boolean recovery(PrincipalContext actor,String source,UUID event,String recipient,

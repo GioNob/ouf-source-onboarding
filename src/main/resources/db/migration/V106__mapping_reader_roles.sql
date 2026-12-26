@@ -1,4 +1,5 @@
--- Empty laboratory, coordinated format change. The existing unique stream index serializes both clients.
+-- Coordinated format change. The existing unique stream index serializes both clients.
+-- Decisions already recorded under a client name stay as history, unchanged: nothing reads or renews them.
 create function ouf_onboarding.row_read_stream(ref text, reader_role text)
 returns text language plpgsql immutable strict as $$
 begin
@@ -17,7 +18,7 @@ returns text language sql immutable strict as $$
 $$;
 
 alter table ouf_onboarding.row_control_event add constraint row_read_role_required
-  check (operation<>'MAPPING_READ' or ouf_onboarding.row_read_role(bundle_ref,stream) is not null);
+  check (operation<>'MAPPING_READ' or ouf_onboarding.row_read_role(bundle_ref,stream) is not null) not valid;
 
 -- Keep the scope of a verified veto even when its client no longer serves this role.
 alter table ouf_authorization.row_iam_revocation add column reader_role text
@@ -63,6 +64,7 @@ from ouf_onboarding.row_control_event e
 join ouf_authorization.authorization_decision_audit a on a.decision_id=e.event_id and a.allowed
 join ouf_authorization.active_policy_bundle p on p.singleton_key
 where e.operation='MAPPING_READ' and e.allowed and not e.closing and e.fresh_until>clock_timestamp()
+  and ouf_onboarding.row_read_role(e.bundle_ref,e.stream) is not null
   and (a.bundle_id,a.bundle_version)<>(p.bundle_id,p.version)
   and not exists(select from ouf_onboarding.csv_read_confirmation c where c.event_id=e.event_id
     and (c.bundle_id,c.bundle_version)=(p.bundle_id,p.version))

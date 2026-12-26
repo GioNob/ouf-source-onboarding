@@ -67,6 +67,7 @@ class RowCustodyRouteTest {
     when(query.param(anyString(),any())).thenReturn(query);
     when(query.query(Boolean.class).single()).thenReturn(true);
     when(query.query(String.class).single()).thenReturn("policy");
+    when(query.query(String.class).optional()).thenReturn(Optional.of("policy"));
     var out=new RowControlGateway(db,ssl,"https://issuer.invalid","test",dir.resolve("issuer").toString(),
         Files.writeString(dir.resolve("routes"),canonical(profile)).toString());
     var tx=mock(TransactionTemplate.class);
