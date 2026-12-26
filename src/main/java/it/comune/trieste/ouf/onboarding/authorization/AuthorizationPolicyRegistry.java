@@ -28,6 +28,25 @@ public class AuthorizationPolicyRegistry {
   @org.springframework.beans.factory.annotation.Autowired
   private CsvRowAuthority csvOwner;
 
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.ingestion-client:}")
+  private String ingestionClient;
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.udp-client:}")
+  private String udpClient;
+
+  private MappingReader configured(String client) {
+    return MappingReader.configured(client,ingestionClient,udpClient);
+  }
+
+  private static it.comune.trieste.ouf.onboarding.domain.DomainFailure unavailable() {
+    return new it.comune.trieste.ouf.onboarding.domain.DomainFailure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+        "CSV_POLICY_UNAVAILABLE","Verifica dei permessi in attesa",Map.of("retryable",true,"retryAfter",5));
+  }
+
+  private PolicyBundle executionPolicy(ActiveBundle pointer) {
+    try { return load(pointer.bundleId(),pointer.version()); }
+    catch(IllegalStateException | org.springframework.dao.DataAccessException unreadable) { throw unavailable(); }
+  }
+
   @Transactional(noRollbackFor=SecurityException.class)
   public void requireExecution(PrincipalContext actor,String source,String capability) {
     if(actor.actorType()!=PrincipalContext.ActorType.SERVICE ||
@@ -48,6 +67,22 @@ public class AuthorizationPolicyRegistry {
         .query(Long.class).optional().orElseThrow(SecurityException::new);
     var resource=new ResourceContext("source",source,actor.tenantId(),null,Map.of("module","UDP","sourceRef",source));
     if(!evaluate(actor,resource,capability,"READ",Instant.now(),null).allowed()) throw new SecurityException();
+  }
+
+  /** Both consumers may ask for the candidate. Only UDP may authorize an installation or promotion. */
+  @Transactional(noRollbackFor=SecurityException.class)
+  public void requireUdpCandidate(PrincipalContext actor,String source,String capability) {
+    requireExecution(actor,source,capability);
+    var pointer=active().orElseThrow(AuthorizationPolicyRegistry::unavailable);
+    var prefix=executionRule.prefix(actor.tenantId());
+    if(MappingReader.UDP.readers(prefix,executionPolicy(pointer).grants()).stream()
+        .noneMatch(g->actor.servicePrincipalId().equals(g.servicePrincipalId()))) throw new SecurityException();
+  }
+
+  public CurrentRead csvRoleRead(String tenant,String source,String ref,MappingReader role) {
+    var pointer=active().orElseThrow(AuthorizationPolicyRegistry::unavailable);
+    var examined=examine(tenant,source,ref,role,pointer,executionPolicy(pointer));
+    return new CurrentRead(examined.actor(),examined.proof().orElseThrow(SecurityException::new));
   }
 
   public CurrentRead csvRead(String tenant,String source,String ref,String reader) {
@@ -126,13 +161,13 @@ public class AuthorizationPolicyRegistry {
     return activate(bundle.bundleId(), bundle.version());
   }
 
-  private record Read(UUID event,String source,String ref,String grant,Instant until,String reader) {}
+  private record Read(UUID event,String source,String ref,String grant,Instant until,MappingReader role) {}
 
   /**
    * Evaluates again, under the active policy, the latest reading decisions of the CSV runs. Where the same
-   * grant still allows the reading for the whole period, the original decision stays valid. Otherwise
-   * nothing is written: the run finds no valid decision and stops having effects. Renewals are not confirmed
-   * here: {@link #renewCsvRead} examines them one publication at a time.
+   * role permits the reading for the whole period, the original decision stays valid. Otherwise
+   * nothing is written: the run finds no valid decision and stops having effects. Confirm a pending renewal too, so it can
+   * still be delivered with its original number, bytes and deadline.
    */
   @Transactional
   public int confirmCsvReads() {
@@ -142,47 +177,33 @@ public class AuthorizationPolicyRegistry {
     String tenant=executionRule.tenant;
     var pointer=active().orElseThrow();
     var pending=db.sql("""
-        select e.event_id,e.source_id,e.bundle_ref,e.grant_ref,e.fresh_until,a.service_principal_id
-        from ouf_onboarding.row_control_event e
-        join ouf_authorization.authorization_decision_audit a on a.decision_id=e.event_id and a.allowed
-        where e.tenant_id=:t and e.operation='MAPPING_READ' and e.allowed and not e.renewal and e.fresh_until>clock_timestamp()
-          and starts_with(e.grant_ref,:rule) and (a.bundle_id,a.bundle_version)<>(:b,:v)
-          and not exists(select from ouf_onboarding.csv_read_confirmation c
-            where c.event_id=e.event_id and c.bundle_id=:b and c.bundle_version=:v)
-          and not exists(select from ouf_onboarding.row_control_event n where n.stream=e.stream
-            and n.tenant_id=e.tenant_id and n.source_id=e.source_id and n.producer=e.producer and n.sequence>e.sequence
-            and not n.renewal)
-          and not exists(select from ouf_authorization.row_iam_revocation r where r.tenant_id=e.tenant_id
-            and r.source_id=e.source_id and r.principal=a.service_principal_id)
-        order by e.event_id
-        """).param("t",tenant).param("rule",executionRule.prefix(tenant)).param("b",pointer.bundleId()).param("v",pointer.version())
+        select event_id,source_id,bundle_ref,grant_ref,fresh_until,reader_role
+        from ouf_onboarding.row_pending_read_confirmation
+        where tenant_id=:t and starts_with(grant_ref,:rule) order by event_id
+        """).param("t",tenant).param("rule",executionRule.prefix(tenant))
         .query((r,i)->new Read(r.getObject(1,UUID.class),r.getString(2),r.getString(3),r.getString(4),
-            r.getTimestamp(5).toInstant(),r.getString(6))).list();
+            r.getTimestamp(5).toInstant(),MappingReader.valueOf(r.getString(6)))).list();
     if (pending.isEmpty()) return 0;
-    PolicyBundle bundle;
-    try { bundle=executionRule.scoped(load(pointer.bundleId(),pointer.version()),tenant); }
-    catch (SecurityException unavailable) { return 0; } // Routes not configured here. No run can advance either.
+    var bundle=executionPolicy(pointer);
     int confirmed=0;
     for (var read:pending) {
-      var now=Instant.now();
-      AuthorizationDecision decision;
-      PrincipalContext actor;
+      Examined checked;
       try {
-        actor=csvOwner.periodicPrincipal(tenant,read.source(),read.ref(),read.reader());
-        var proof=csvOwner.read(actor,read.source(),read.ref());
-        var resource=CsvExecutionRule.resource(tenant,read.source(),CsvExecutionRule.READ);
-        decision=AuthorizationPolicy.evaluate(bundle,actor,resource,CsvExecutionRule.READ,"READ",now);
-        if (!decision.allowed() || !proof.grant().equals(read.grant()) || proof.expiresAt().isBefore(read.until())
-            || !proves(bundle,proof,actor,resource,CsvExecutionRule.READ,"READ",now)) continue;
-      } catch (SecurityException | IllegalArgumentException | IllegalStateException denied) { continue; } // Others go on.
-      db.sql("""
-          insert into ouf_onboarding.csv_read_confirmation(event_id,bundle_id,bundle_version,decision_id)
-          values(:e,:b,:v,:d) on conflict(event_id,bundle_id,bundle_version) do nothing
-          """).param("e",read.event()).param("b",pointer.bundleId()).param("v",pointer.version())
-          .param("d",audit(actor,CsvExecutionRule.READ,"READ",now,decision)).update();
-      confirmed++;
+        checked=examine(tenant,read.source(),read.ref(),read.role(),pointer,bundle);
+        if(checked.proof().isEmpty() || checked.proof().get().expiresAt().isBefore(read.until())
+            || MappingReader.ofGrant(executionRule.prefix(tenant),read.grant())!=read.role()) continue;
+      } catch(SecurityException | IllegalArgumentException denied) { continue; }
+      confirmed+=confirm(read.event(),pointer,checked);
     }
     return confirmed;
+  }
+
+  private int confirm(UUID event,ActiveBundle pointer,Examined checked) {
+    return db.sql("""
+          insert into ouf_onboarding.csv_read_confirmation(event_id,bundle_id,bundle_version,decision_id)
+          values(:e,:b,:v,:d) on conflict(event_id,bundle_id,bundle_version) do nothing
+          """).param("e",event).param("b",pointer.bundleId()).param("v",pointer.version())
+          .param("d",audit(checked.actor(),CsvExecutionRule.READ,"READ",checked.at(),checked.decision())).update();
   }
 
   // The caller writes the next decision of an installed mapping before anything else can change the permission.
@@ -193,64 +214,80 @@ public class AuthorizationPolicyRegistry {
   }
 
   /** Validity of the permission at this instant, or empty if it has been removed. Unverifiable is neither. */
-  public Optional<Instant> csvReadUntil(String source,String ref,String reader) {
-    return csvRead(source,ref,reader).proof().map(RowAuthority.ReadProof::expiresAt);
+  public Optional<Instant> csvReadUntil(String source,String ref) {
+    return udpRead(source,ref).proof().map(RowAuthority.ReadProof::expiresAt);
   }
 
   private record Examined(PrincipalContext actor,Instant at,AuthorizationDecision decision,Optional<RowAuthority.ReadProof> proof) {}
 
-  private Examined csvRead(String source,String ref,String reader) {
+  private Examined udpRead(String source,String ref) {
     String tenant=executionRule.tenant;
-    var pointer=active().orElseThrow(SecurityException::new);
-    var bundle=load(pointer.bundleId(),pointer.version());
-    var actor=csvOwner.reader(tenant,reader);
+    var pointer=active().orElseThrow(AuthorizationPolicyRegistry::unavailable);
+    var bundle=executionPolicy(pointer);
+    if(!executionRule.view(tenant,bundle).isEmpty())
+      return examine(tenant,source,ref,MappingReader.UDP,pointer,bundle);
+    // Explicit removal of the entire rule. No current slot exists to name in the refusal audit.
+    var actor=csvOwner.reader(tenant,executionRule.configuredUdp());
+    var now=Instant.now();
+    var decision=AuthorizationPolicy.evaluate(executionRule.scoped(bundle,tenant),actor,
+        CsvExecutionRule.resource(tenant,source,CsvExecutionRule.READ),CsvExecutionRule.READ,"READ",now);
+    return new Examined(actor,now,decision,Optional.empty());
+  }
+
+  private Examined examine(String tenant,String source,String ref,MappingReader role,ActiveBundle pointer,PolicyBundle bundle) {
+    var scoped=executionRule.scoped(bundle,tenant);
     var resource=CsvExecutionRule.resource(tenant,source,CsvExecutionRule.READ);
     var now=Instant.now();
-    // Only what the policy says about this reading. A rule of another release, or routes not configured
-    // here, prevent the renewal but do not prove that somebody removed the permission.
-    var own=java.util.stream.Stream.concat(executionRule.view(tenant,bundle).stream(),bundle.grants().stream()
-        .filter(g->g.constraints()!=null && "DENY".equals(g.constraints().effect()))).distinct().toList();
-    var decision=AuthorizationPolicy.evaluate(new PolicyBundle(bundle.bundleId(),bundle.version(),bundle.publishedAt(),
-        bundle.capabilities(),own),actor,resource,CsvExecutionRule.READ,"READ",now);
-    // A replaced client that was revoked and is named again has no permission here: what it still shows is hidden.
-    var revoked=revocation(tenant,source,reader).filter(r->!r.closes());
-    if(revoked.isPresent()) decision=revoked.get().decision(pointer);
-    if(!decision.allowed()) return new Examined(actor,now,decision,Optional.empty());
-    var scoped=executionRule.scoped(bundle,tenant);
-    var proof=csvOwner.read(actor,source,ref);
-    if(!proof.expiresAt().isAfter(now) || !proves(scoped,proof,actor,resource,CsvExecutionRule.READ,"READ",now))
-      throw new SecurityException();
-    return new Examined(actor,now,decision,Optional.of(proof));
+    Examined denied=null;
+    for(var grant:role.readers(executionRule.prefix(tenant),scoped.grants())) {
+      var client=grant.servicePrincipalId();
+      var actor=csvOwner.reader(tenant,client);
+      var decision=AuthorizationPolicy.evaluate(scoped,actor,resource,CsvExecutionRule.READ,"READ",now);
+      var revoked=revocation(tenant,source,client);
+      if(revoked.isPresent()) decision=revoked.get().decision(pointer);
+      if(!decision.allowed()) {
+        denied=new Examined(actor,now,decision,Optional.empty());
+        continue;
+      }
+      var proof=csvOwner.read(actor,source,ref);
+      if(!grant.grantId().equals(proof.grant()) || !proof.expiresAt().isAfter(now)
+          || !proves(scoped,proof,actor,resource,CsvExecutionRule.READ,"READ",now)) throw new SecurityException();
+      return new Examined(actor,now,decision,Optional.of(proof));
+    }
+    if(denied==null) throw new SecurityException(); // Incomplete template is not proof of withdrawal.
+    return denied;
   }
 
   /** Writes the decision that follows {@code prior}. False: the permission is missing and the data will be hidden. */
   @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
-  public boolean renewCsvRead(UUID prior,String source,String ref,String reader,java.time.Duration closing,
+  public boolean renewCsvRead(UUID prior,String source,String ref,java.time.Duration closing,
                               java.time.Duration skew) {
-    return renewCsvRead(prior,source,ref,reader,closing,skew,false);
+    return renewCsvRead(prior,source,ref,closing,skew,false);
   }
 
   @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
-  public boolean renewCsvRead(UUID prior,String source,String ref,String reader,java.time.Duration closing,
+  public boolean renewCsvRead(UUID prior,String source,String ref,java.time.Duration closing,
                               java.time.Duration skew,boolean hide) {
-    return renew(prior,source,csvRead(source,ref,reader),closing,skew,hide);
+    return renew(prior,source,udpRead(source,ref),closing,skew,hide);
   }
 
   private boolean renew(UUID prior,String source,Examined read,java.time.Duration closing,java.time.Duration skew,boolean hide) {
     boolean allowed=!hide && read.proof().isPresent();
-    db.sql("""
+    int inserted=db.sql("""
         insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,stream,
           sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until,grant_ref,grant_revision,
           renewal,closing)
         select :id,tenant_id,source_id,bundle_ref,producer,operation,stream,sequence+1,version_id,authority_version+1,
           :decision,true,:at,:until,:grant,:revision,true,:closing
         from ouf_onboarding.row_control_event where event_id=:prior and source_id=:s and operation='MAPPING_READ'
+          and stream=ouf_onboarding.row_read_stream(bundle_ref,'UDP')
         """).param("id",audit(read.actor(),CsvExecutionRule.READ,"READ",read.at(),read.decision()))
         .param("decision",read.decision().decisionRef()).param("at",Timestamp.from(read.at().minus(skew)))
         .param("until",Timestamp.from(allowed?read.proof().get().expiresAt():read.at().plus(closing)))
         .param("grant",read.proof().map(RowAuthority.ReadProof::grant).orElse(null),java.sql.Types.VARCHAR)
         .param("revision",read.proof().map(RowAuthority.ReadProof::revision).orElse(null),java.sql.Types.BIGINT)
         .param("closing",!allowed).param("prior",prior).param("s",source).update();
+    if(inserted!=1) throw new SecurityException();
     return allowed;
   }
 
@@ -367,7 +404,7 @@ public class AuthorizationPolicyRegistry {
   }
 
   /** Read an actual MAPPING_READ verdict, never evaluate with the C1 transport scope as a data grant. */
-  public record ReaderAudit(UUID id,String subject,String reader,String grant,long revision) {}
+  public record ReaderAudit(UUID id,String subject,MappingReader role,String grant,long revision) {}
   public record CurrentRead(PrincipalContext principal,RowAuthority.ReadProof proof) {}
 
   public CurrentRead currentRead(String tenant,String source,String ref,String reader) {
@@ -379,23 +416,23 @@ public class AuthorizationPolicyRegistry {
     return new CurrentRead(actor,rowOwner.read(actor,source,ref));
   }
 
-  public ReaderAudit periodicReader(String tenant,String source,String ref,String reader,Instant until) {
-    if (rowOwner==null || reader==null || reader.isBlank()) throw new SecurityException();
+  public ReaderAudit periodicReader(String tenant,String source,String ref,MappingReader role,Instant until) {
+    if (rowOwner==null || role==null) throw new SecurityException();
     var rows=db.sql("""
         select e.event_id,e.grant_ref,e.grant_revision,a.subject_id
         from ouf_onboarding.row_live_decision e
         join ouf_authorization.authorization_decision_audit a on a.decision_id=e.event_id
         where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref and e.operation='MAPPING_READ'
-          and not e.renewal and a.service_principal_id=:reader and a.decided_at=e.effective_at and e.fresh_until>=:until
+          and not e.renewal and e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,:role) and a.decided_at=e.effective_at and e.fresh_until>=:until
           and not exists(select from ouf_onboarding.row_control_event v where v.tenant_id=e.tenant_id
             and v.source_id=e.source_id and v.stream=e.stream and not v.allowed)
           and exists(select from ouf_onboarding.row_control_delivery d where d.event_id=e.event_id
             and d.recipient='UDP' and d.state='ACK')
-        """).param("t",tenant).param("s",source).param("ref",ref).param("reader",reader)
+        """).param("t",tenant).param("s",source).param("ref",ref).param("role",role.name())
         .param("until",Timestamp.from(until)).query().listOfRows();
     if (rows.size()!=1) throw new SecurityException();
     var row=rows.getFirst();
-    return new ReaderAudit((UUID)row.get("event_id"),(String)row.get("subject_id"),reader,
+    return new ReaderAudit((UUID)row.get("event_id"),(String)row.get("subject_id"),role,
         (String)row.get("grant_ref"),((Number)row.get("grant_revision")).longValue());
   }
 
@@ -405,48 +442,69 @@ public class AuthorizationPolicyRegistry {
    * active-policy and source locks.
    */
   @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
-  public Optional<Instant> periodicReadUntil(CurrentRead read,String tenant,String source,String ref,String reader) {
-    return periodicRead(read,tenant,source,ref,reader).flatMap(Examined::proof).map(RowAuthority.ReadProof::expiresAt);
+  public Optional<Instant> periodicReadUntil(CurrentRead read,String tenant,String source,String ref,MappingReader role) {
+    return periodicRead(read,tenant,source,ref,role).flatMap(Examined::proof).map(RowAuthority.ReadProof::expiresAt);
   }
 
   /** Writes the decision that follows {@code prior}. False: the permission has been removed, and the refusal recorded. */
   @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
-  public boolean renewPeriodicRead(UUID prior,CurrentRead read,String tenant,String source,String ref,String reader,
+  public boolean renewPeriodicRead(UUID prior,CurrentRead read,String tenant,String source,String ref,MappingReader role,
                                    java.time.Duration skew) {
-    return periodicRead(read,tenant,source,ref,reader)
+    return periodicRead(read,tenant,source,ref,role)
         .map(now->renew(prior,source,now,java.time.Duration.ZERO,skew,false)).orElse(false);
   }
 
-  private Optional<Examined> periodicRead(CurrentRead read,String tenant,String source,String ref,String reader) {
+  private Optional<Examined> periodicRead(CurrentRead read,String tenant,String source,String ref,MappingReader role) {
     var recorded=db.sql("""
         select e.grant_ref,e.grant_revision,a.subject_id from ouf_onboarding.row_control_event e
         join ouf_authorization.authorization_decision_audit a on a.decision_id=e.event_id
         where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref and e.allowed
-          and e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:reader as text))::text
+          and e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,:role)
         order by e.sequence desc limit 1
-        """).param("t",tenant).param("s",source).param("ref",ref).param("reader",reader)
-        .query((r,n)->new ReaderAudit(null,r.getString(3),reader,r.getString(1),r.getLong(2)))
+        """).param("t",tenant).param("s",source).param("ref",ref).param("role",role.name())
+        .query((r,n)->new ReaderAudit(null,r.getString(3),role,r.getString(1),r.getLong(2)))
         .optional().orElseThrow(SecurityException::new);
     var actor=read.principal();
     var proof=read.proof();
-    if (!tenant.equals(actor.tenantId()) || !reader.equals(actor.servicePrincipalId())
-        || !recorded.subject().equals(actor.subjectId())) throw new SecurityException();
     boolean csv=recorded.grant().startsWith(CsvExecutionRule.ID+":");
+    if(!tenant.equals(actor.tenantId()) || !csv && configured(actor.servicePrincipalId())!=role)
+      throw new SecurityException();
     var pointer=active().orElseThrow(SecurityException::new);
-    var bundle=load(pointer.bundleId(),pointer.version());
+    var bundle=executionPolicy(pointer);
     if (csv) bundle=executionRule.scoped(bundle,tenant);
     var resource=periodicResource(csv,tenant,source);
     var now=Instant.now();
     var decision=AuthorizationPolicy.evaluate(bundle,actor,resource,CsvExecutionRule.READ,"READ",now);
     if (!decision.allowed()) {
-      if (csv) throw new SecurityException(); // The closed rule may come back with the next policy: a wait.
-      deny(audit(actor,CsvExecutionRule.READ,"READ",now,decision),ref,reader,source);
+      if (csv || replaced(bundle,tenant,role,actor.servicePrincipalId())) throw new SecurityException();
+      deny(audit(actor,CsvExecutionRule.READ,"READ",now,decision),ref,actor.servicePrincipalId(),source,role);
       return Optional.empty();
     }
-    if (proof==null || !recorded.grant().equals(proof.grant()) || proof.revision()<recorded.revision()
+    if (proof==null || csv && MappingReader.ofGrant(executionRule.prefix(tenant),proof.grant())!=role
+        || recorded.grant().equals(proof.grant()) && proof.revision()<recorded.revision()
         || proof.expiresAt()==null || !proof.expiresAt().isAfter(now)
         || !proves(bundle,proof,actor,resource,CsvExecutionRule.READ,"READ",now)) throw new SecurityException();
-    return Optional.of(new Examined(actor,now,decision,Optional.of(proof)));
+    var checked=new Examined(actor,now,decision,Optional.of(proof));
+    if(!csv) confirmRole(tenant,source,ref,role,pointer,checked);
+    return Optional.of(checked);
+  }
+
+  // A grant refers to the original decision even while its renewal is in flight.
+  // The caller has verified the current proof and holds the policy and source locks.
+  private void confirmRole(String tenant,String source,String ref,MappingReader role,ActiveBundle pointer,Examined checked) {
+    var pending=db.sql("""
+        select event_id from ouf_onboarding.row_pending_read_confirmation
+        where tenant_id=:t and source_id=:s and bundle_ref=:ref and reader_role=:role and fresh_until<=:until
+        """).param("t",tenant).param("s",source).param("ref",ref).param("role",role.name())
+        .param("until",Timestamp.from(checked.proof().orElseThrow().expiresAt())).query(UUID.class).list();
+    for(var event:pending) confirm(event,pointer,checked);
+  }
+
+  // A replica with an old configuration cannot turn its own loss of access into a veto of the new reader.
+  private boolean replaced(PolicyBundle bundle,String tenant,MappingReader role,String client) {
+    if(executionRule==null) return false;
+    var current=role.readers(executionRule.prefix(tenant),bundle.grants());
+    return !current.isEmpty() && current.stream().noneMatch(g->client.equals(g.servicePrincipalId()));
   }
 
   private static ResourceContext periodicResource(boolean csv,String tenant,String source) {
@@ -459,9 +517,9 @@ public class AuthorizationPolicyRegistry {
   public boolean refused(CurrentRead read,ReaderAudit audit,String tenant,String source,String ref,
                          Instant until,PolicyBundle bundle) {
     var actor=read.principal();
-    if (!tenant.equals(actor.tenantId()) || !audit.reader().equals(actor.servicePrincipalId())
-        || !audit.subject().equals(actor.subjectId())) return true;
     boolean csv=audit.grant().startsWith(CsvExecutionRule.ID+":");
+    if (!tenant.equals(actor.tenantId()) || read.proof()==null
+        || !csv && configured(actor.servicePrincipalId())!=audit.role()) return true;
     if(csv) bundle=executionRule.scoped(bundle,tenant);
     var resource=periodicResource(csv,tenant,source);
     var capability="ouf.onboarding.configuration.read";
@@ -469,15 +527,19 @@ public class AuthorizationPolicyRegistry {
     var decision=AuthorizationPolicy.evaluate(bundle,actor,resource,capability,"READ",now);
     if (!decision.allowed()) {
       UUID id=audit(actor,capability,"READ",now,decision);
-      if (!csv) deny(id,ref,audit.reader(),source); // A CSV run waits for the permission.
+      if (!csv && !replaced(bundle,tenant,audit.role(),actor.servicePrincipalId()))
+        deny(id,ref,actor.servicePrincipalId(),source,audit.role());
       return true;
     }
     var proof=read.proof();
     // A CSV decision confirmed under a later policy keeps its original revision.
-    return proof==null || !audit.grant().equals(proof.grant()) || !csv && audit.revision()!=proof.revision()
+    return csv && (MappingReader.ofGrant(executionRule.prefix(tenant),proof.grant())!=audit.role()
+            || revocation(tenant,source,actor.servicePrincipalId()).isPresent())
+        || !csv && audit.grant().equals(proof.grant()) && (audit.revision()!=proof.revision()
+            || !audit.subject().equals(actor.subjectId()))
         || proof.expiresAt()==null || proof.expiresAt().isBefore(until) || !until.isAfter(now)
         || bundle.grants().stream().noneMatch(g->proof.grant().equals(g.grantId())
-            && audit.reader().equals(g.servicePrincipalId()))
+            && actor.servicePrincipalId().equals(g.servicePrincipalId()))
         || !proves(bundle,proof,actor,resource,capability,"READ",now);
   }
 
@@ -496,13 +558,15 @@ public class AuthorizationPolicyRegistry {
     lockReader(e.sourceId());
     if(!authority.revoked(sender,e)) throw new SecurityException();
     boolean closes=!csv || csvOwner.closes(e);
+    // The verified grant carries its role even after the slot has been reassigned.
+    var role=csv?MappingReader.ofGrant(executionRule.prefix(e.tenant()),e.grant()):revokedRole(e);
     int added=db.sql("""
         insert into ouf_authorization.row_iam_revocation
-          (event_id,grant_ref,tenant_id,source_id,principal,revision,effective_at,owner_id,closes)
-        values(:id,:g,:t,:s,:p,:v,:at,:owner,:closes) on conflict do nothing
+          (event_id,grant_ref,tenant_id,source_id,principal,revision,effective_at,owner_id,closes,reader_role)
+        values(:id,:g,:t,:s,:p,:v,:at,:owner,:closes,:role) on conflict do nothing
         """).param("id",e.eventId()).param("g",e.grant()).param("t",e.tenant()).param("s",e.sourceId())
         .param("p",e.principal()).param("v",e.revision()).param("at",Timestamp.from(e.effectiveAt()))
-        .param("owner",sender.servicePrincipalId()).param("closes",closes).update();
+        .param("owner",sender.servicePrincipalId()).param("closes",closes).param("role",role.name()).update();
     if (added==0) {
       if (!db.sql("""
           select exists(select from ouf_authorization.row_iam_revocation where event_id=:id and grant_ref=:g
@@ -514,13 +578,12 @@ public class AuthorizationPolicyRegistry {
     }
     // A client already replaced is only kept out. A denial for the consumers would end the source of the others.
     if (!closes) return;
-    // Work from the recorded service identity, never from a recipient alias or a cached request.
     var streams=db.sql("""
         select distinct c.bundle_ref from ouf_onboarding.row_control_event c
         where c.operation='MAPPING_READ' and c.tenant_id=:t and c.source_id=:s
-          and c.stream=jsonb_build_array('MAPPING_READ',c.bundle_ref,cast(:p as text))::text
+          and c.stream=ouf_onboarding.row_read_stream(c.bundle_ref,:role)
         order by c.bundle_ref
-        """).param("t",e.tenant()).param("s",e.sourceId()).param("p",e.principal()).query(String.class).list();
+        """).param("t",e.tenant()).param("s",e.sourceId()).param("role",role.name()).query(String.class).list();
     for (String ref:streams) {
       UUID id=UUID.randomUUID();
       db.sql("""
@@ -531,12 +594,26 @@ public class AuthorizationPolicyRegistry {
             'IAM_REVOKED',:auth,:at from ouf_authorization.active_policy_bundle where singleton_key
           """).param("id",id).param("ref","iam:"+e.eventId()).param("t",e.tenant()).param("p",e.principal())
           .param("auth",sender.authenticationContextRef()).param("at",Timestamp.from(e.effectiveAt())).update();
-      deny(id,ref,e.principal(),e.sourceId());
+      deny(id,ref,e.principal(),e.sourceId(),role);
     }
   }
 
-  private void deny(UUID audit,String ref,String reader,String source) {
-    db.sql("select ouf_onboarding.row_read_decision(:id,:ref,:reader,:source)")
+  private MappingReader revokedRole(RowAuthority.Revocation event) {
+    var roles=db.sql("""
+        select distinct ouf_onboarding.row_read_role(e.bundle_ref,e.stream)
+        from ouf_onboarding.row_control_event e
+        join ouf_authorization.authorization_decision_audit a on a.decision_id=e.event_id
+        where e.tenant_id=:t and e.source_id=:s and e.operation='MAPPING_READ'
+          and e.grant_ref=:grant and a.service_principal_id=:client
+        """).param("t",event.tenant()).param("s",event.sourceId()).param("grant",event.grant())
+        .param("client",event.principal()).query(String.class).list();
+    if(roles.isEmpty()) return configured(event.principal());
+    if(roles.size()!=1) throw new SecurityException();
+    return MappingReader.valueOf(roles.getFirst());
+  }
+
+  private void deny(UUID audit,String ref,String reader,String source,MappingReader role) {
+    db.sql("select ouf_onboarding.row_read_decision(:id,:ref,:reader,:source,:role)").param("role",role.name())
         .param("id",audit).param("reader",reader).param("ref",ref).param("source",source).query().singleRow();
   }
 
@@ -562,13 +639,15 @@ public class AuthorizationPolicyRegistry {
   private AuthorizationDecision evaluate(PrincipalContext principal, ResourceContext resource,
       String capabilityId, String operation, Instant now, String ref,boolean csv,boolean execution) {
     ActiveBundle pointer = active().orElseThrow(() -> new IllegalStateException("no active policy bundle"));
-    PolicyBundle bundle = load(pointer.bundleId(), pointer.version());
+    PolicyBundle bundle = execution?executionPolicy(pointer):load(pointer.bundleId(), pointer.version());
     if(execution) bundle=executionRule.scoped(bundle,principal.tenantId());
     if (csv) bundle=csvRule.scoped(bundle,principal.tenantId());
     AuthorizationDecision decision = AuthorizationPolicy.evaluate(bundle, principal, resource, capabilityId, operation, now);
     String source=resource.attributes().get("sourceRef");
     RowAuthority.ReadProof proof=null;
     Optional<IamRevocation> revoked=Optional.empty();
+    if(execution && ref==null && revocation(principal.tenantId(),source,principal.servicePrincipalId()).isPresent())
+      throw new SecurityException();
     if (ref!=null) {
       revoked=revocation(principal.tenantId(),source,principal.servicePrincipalId());
       if (revoked.isPresent()) decision=revoked.get().decision(pointer);
@@ -584,39 +663,46 @@ public class AuthorizationPolicyRegistry {
       if (!decision.allowed()) {
         // A permission missing from the policy may come back: the CSV reading is refused and audited, and the
         // run waits. Only the revocation of a reader in force is recorded for the consumers and closes it.
-        if (!execution || revoked.isPresent() && revoked.get().closes())
-          deny(auditId,ref,principal.servicePrincipalId(),source);
+        // revokeMapping already sent any CSV refusal under the source lock.
+        if (!execution) {
+          var role=configured(principal.servicePrincipalId());
+          if(!replaced(bundle,principal.tenantId(),role,principal.servicePrincipalId()))
+            deny(auditId,ref,principal.servicePrincipalId(),source,role);
+        }
       }
       else {
         // A new event would replace the decision already bound to the run.
-        if(execution) confirmCsvReads();
+        var role=execution?MappingReader.ofGrant(executionRule.prefix(principal.tenantId()),proof.grant())
+            :configured(principal.servicePrincipalId());
+        confirmRole(principal.tenantId(),source,ref,role,pointer,new Examined(principal,now,decision,Optional.of(proof)));
         db.sql("""
             insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,
               operation,stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at,
               fresh_until,grant_ref,grant_revision)
             select :id,b.tenant_id,b.source_id,b.bundle_ref,'AUTHORIZATION','MAPPING_READ',
-              jsonb_build_array('MAPPING_READ',b.bundle_ref,cast(:reader as text))::text,
+              ouf_onboarding.row_read_stream(b.bundle_ref,:role),
               coalesce(prev.sequence,0)+1,p.onboarding_version_id,coalesce(prev.authority_version,0)+1,
               :decision,true,:at,:expiry,:grant,:revision
             from ouf_onboarding.row_mapping_bundle b join ouf_onboarding.published_configuration p using(publication_id)
             left join lateral (select * from ouf_onboarding.row_control_event c where c.bundle_ref=b.bundle_ref
-                and c.stream=jsonb_build_array('MAPPING_READ',b.bundle_ref,cast(:reader as text))::text
+                and c.stream=ouf_onboarding.row_read_stream(b.bundle_ref,:role)
                 order by c.sequence desc limit 1) prev on true
             where b.bundle_ref=:ref and b.source_id=:s and b.tenant_id=:t
-              and (prev.event_id is null or prev.allowed and not prev.renewal and prev.grant_ref=:grant
-                and (prev.grant_revision<:revision or (:csv and prev.grant_revision=:revision
+              and (prev.event_id is null or prev.allowed and not prev.renewal
+                and (prev.grant_ref<>:grant or prev.grant_revision<:revision or (:csv and prev.grant_revision=:revision
                   and prev.fresh_until<=clock_timestamp() and exists(select from ouf_onboarding.csv_execution x
                     where x.publication_id=b.publication_id and x.reissue='READERS' and x.incident is null)))
-                and not (:csv and exists(select from ouf_onboarding.row_live_decision l where l.event_id=prev.event_id)))
-            """).param("id",auditId).param("reader",principal.servicePrincipalId()).param("decision",decision.decisionRef())
+                and not ((:csv or prev.grant_ref<>:grant)
+                  and exists(select from ouf_onboarding.row_live_decision l where l.event_id=prev.event_id)))
+            """).param("id",auditId).param("role",role.name()).param("decision",decision.decisionRef())
             .param("at",Timestamp.from(now)).param("expiry",Timestamp.from(proof.expiresAt()))
             .param("grant",proof.grant()).param("revision",proof.revision()).param("ref",ref).param("s",source)
             .param("csv",execution).param("t",principal.tenantId()).update();
         if (!db.sql("""
             select exists(select from ouf_onboarding.row_live_decision where bundle_ref=:ref and tenant_id=:t
-              and source_id=:s and stream=jsonb_build_array('MAPPING_READ',cast(:ref as text),cast(:r as text))::text
-              and grant_ref=:g and (:csv or grant_revision=:v) and fresh_until<=:expiry)
-            """).param("ref",ref).param("t",principal.tenantId()).param("s",source).param("r",principal.servicePrincipalId())
+              and source_id=:s and stream=ouf_onboarding.row_read_stream(:ref,:role)
+              and (:csv or grant_ref<>:g or grant_revision=:v) and fresh_until<=:expiry)
+            """).param("ref",ref).param("t",principal.tenantId()).param("s",source).param("role",role.name())
             .param("csv",execution).param("g",proof.grant()).param("v",proof.revision()).param("expiry",Timestamp.from(proof.expiresAt()))
             .query(Boolean.class).single()) throw new SecurityException();
       }

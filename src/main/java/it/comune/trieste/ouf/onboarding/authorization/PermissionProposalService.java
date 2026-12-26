@@ -176,7 +176,7 @@ public class PermissionProposalService {
    template(change).replace(p.tenantId(),grants,change.grant());
    var selected=new LinkedHashMap<String,CapabilityDescriptor>();
    for(var descriptor:capabilities)selected.put(descriptor.capabilityId(),descriptor);
-   if(change.grant()!=null)for(var grant:template(change).compile(p.tenantId(),change.grant().validFrom(),change.grant().validUntil())){
+   if(change.grant()!=null)for(var grant:template(change).members(p.tenantId(),grants)){
     String cap=grant.capabilityId();
     var d=selected.computeIfAbsent(cap,key->descriptors.require(key,1));
     if(!d.allowedActors().equals(Set.of(PrincipalContext.ActorType.SERVICE)) || !CsvExecutionRule.scope(cap).equals(d.requiredScope())

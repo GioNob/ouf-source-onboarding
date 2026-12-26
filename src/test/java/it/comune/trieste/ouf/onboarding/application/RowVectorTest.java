@@ -18,9 +18,9 @@ class RowVectorTest {
   @BeforeAll static void inventory() throws Exception { verifyInventory(); }
 
   private static ObjectNode vector(String name) throws Exception {
-    var pins=Map.of("withdrawals","1763b960c939ae2fc01bcea5a45b1cde2422a2d0e189a84b3f1e053ab3a12aa6",
+    var pins=Map.of("withdrawals","2d1b3d08e8be7723e24301f7aedde01ac3909989ce89cac43eef3be0cad9c38b",
         "lot-control","edae37df0bc824bedebcb1478cc7983f3d3c16e5093015903e6abeee8178e9e1",
-        "row-model-exchange","f440f6ce332e1e01ef1e725a4210518ddba0c3c17d5b1df54456fe500666267d",
+        "row-model-exchange","a2ecf2a3d124feec44e5a82a93064c2d65d825c3d8e460c7bc690584175c38ba",
         "ths-api","7fd05c34cdbbe375b432066819929259581ceee7ad6c3368e6691ddde58acbe6");
     Path root=Path.of("contracts","row-qualification");
     if (pins.containsKey(name) && System.getenv("ROW_VECTOR_DIR")!=null) root=Path.of(System.getenv("ROW_VECTOR_DIR"));

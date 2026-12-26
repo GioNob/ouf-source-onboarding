@@ -8,6 +8,44 @@ import java.time.Instant;
 import org.junit.jupiter.api.Test;
 
 class CsvExecutionRuleTest {
+  @Test void rotationPreservesSlotsAcrossReplicasAndRequiresEveryPermission() {
+    var beans=new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+    beans.registerSingleton("routes",(CsvExecutionRule.Clients)(t,p)->p.equals("ONBOARDING")?"o":"a");
+    var routes=beans.getBeanProvider(CsvExecutionRule.Clients.class);
+    var old=new CsvExecutionRule(true,true,"t","o","i","u",routes);
+    var next=new CsvExecutionRule(true,true,"t","o","j","v",routes);
+    Instant start=Instant.now(),end=start.plusSeconds(600);
+    var grants=new ArrayList<>(old.compile("t",start,end));
+    var seed=grants.getFirst();
+    var request=new Grant(CsvExecutionRule.ID,seed.capabilityId(),"t",null,"o",null,start,end,seed.constraints());
+    var caps=grants.stream().map(Grant::capabilityId).distinct().map(id->new CapabilityDescriptor(id,
+        id.endsWith(".read")?"READ":"COMMAND",CsvExecutionRule.scope(id),Set.of(PrincipalContext.ActorType.SERVICE))).toList();
+    java.util.function.Supplier<PolicyBundle> policy=()->new PolicyBundle("p",1,start,caps,grants);
+    old.overlap("j","v");
+    old.replace("t",grants,request);
+    assertEquals(26+11,grants.size());
+    assertEquals(grants,next.scoped(policy.get(),"t").grants());
+    var udp=grants.stream().filter(g->"u".equals(g.servicePrincipalId())).toList();
+    for(var g:udp) grants.add(new Grant(g.grantId()+":3",g.capabilityId(),"t",null,"third",null,start,end,g.constraints()));
+    assertTrue(next.scoped(policy.get(),"t").grants().isEmpty());
+    grants.removeIf(g->g.grantId().endsWith(":3"));
+    var missing=grants.removeLast();
+    assertTrue(next.scoped(policy.get(),"t").grants().isEmpty());
+    grants.add(missing);
+    var second=grants.stream().filter(g->g.grantId().endsWith(":2")).toList();
+    assertEquals(11,second.size());
+    next.replace("t",grants,request);
+    assertTrue(grants.containsAll(second));
+    assertEquals(grants,old.scoped(policy.get(),"t").grants());
+    next.overlap("i","u");
+    next.replace("t",grants,request);
+    assertTrue(grants.containsAll(second));
+    next.overlap("i","i");
+    assertThrows(SecurityException.class,()->next.compile("t",start,end));
+    next.overlap("v","");
+    assertThrows(SecurityException.class,()->next.compile("t",start,end));
+  }
+
   @Test void onePreparationTwoNewSourcesIndependentDenialThenRevoke() {
     var factory=new org.springframework.beans.factory.support.DefaultListableBeanFactory();
     factory.registerSingleton("routes",(CsvExecutionRule.Clients)(tenant,producer)->

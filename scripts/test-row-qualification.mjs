@@ -212,9 +212,9 @@ check('withdrawal',{withdrawal,acks:Object.fromEntries(['INGESTION_RUNTIME','UDP
   eventId:withdrawal.eventId,bodyHash:H(withdrawal),receiptRef:'synthetic:ack:'+r,duplicate:false}]))});
 
 const pins={
-  withdrawals:'1763b960c939ae2fc01bcea5a45b1cde2422a2d0e189a84b3f1e053ab3a12aa6',
+  withdrawals:'2d1b3d08e8be7723e24301f7aedde01ac3909989ce89cac43eef3be0cad9c38b',
   'lot-control':'edae37df0bc824bedebcb1478cc7983f3d3c16e5093015903e6abeee8178e9e1',
-  'row-model-exchange':'f440f6ce332e1e01ef1e725a4210518ddba0c3c17d5b1df54456fe500666267d',
+  'row-model-exchange':'a2ecf2a3d124feec44e5a82a93064c2d65d825c3d8e460c7bc690584175c38ba',
   'ths-api':'7fd05c34cdbbe375b432066819929259581ceee7ad6c3368e6691ddde58acbe6'
 };
 const inputs=process.env.ROW_VECTOR_DIR || out;
@@ -246,9 +246,9 @@ for(const {body,bodyHash,acks,lookup,absent,replay} of [...W.withdrawals,...W.de
     assert.deepEqual(replay[recipient],{...acks[recipient],duplicate:true});
   }
   if(body.operation==='MAPPING_READ') {
-    const [,ref,reader]=JSON.parse(body.scope);
-    assert.equal(ref,body.bundleRef);
-    assert(Object.values(W.readerByRecipient).includes(reader));
+    const [,,role]=JSON.parse(body.scope);
+    assert.deepEqual(JSON.parse(body.scope),['MAPPING_READ',body.bundleRef,role]);
+    assert(['INGESTION_RUNTIME','UDP'].includes(role));
     assert.notEqual(H({...body,scope:canonical(JSON.parse(body.scope))}),bodyHash);
   }
 }

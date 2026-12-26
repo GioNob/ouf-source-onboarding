@@ -9,14 +9,13 @@ final class RowRenewals {
   // UDP refuses for good a decision that starts in its future: room for the difference between clocks.
   static final Duration SKEW=Duration.ofSeconds(5);
   private final JdbcClient db;
-  private final String tenant,source,ref,udp;
+  private final String tenant,source,ref;
 
-  RowRenewals(JdbcClient db,String tenant,String source,String ref,String udp) {
+  RowRenewals(JdbcClient db,String tenant,String source,String ref) {
     this.db=db;
     this.tenant=tenant;
     this.source=source;
     this.ref=ref;
-    this.udp=udp;
   }
 
   /** The last decision of a stream, and until when the last one received by UDP is valid. */
@@ -56,9 +55,9 @@ final class RowRenewals {
         from ouf_onboarding.row_control_event e
         join ouf_onboarding.row_control_delivery d on d.event_id=e.event_id and d.recipient='UDP'
         where e.tenant_id=:t and e.source_id=:s and e.operation=:op
-          and (e.operation='PUBLISH' or e.stream=jsonb_build_array('MAPPING_READ',cast(:r as text),cast(:u as text))::text)
+          and (e.operation='PUBLISH' or e.stream=ouf_onboarding.row_read_stream(:r,'UDP'))
           and e.bundle_ref=:r order by e.sequence desc limit 1
-        """).param("t",tenant).param("s",source).param("op",operation).param("r",ref).param("u",udp)
+        """).param("t",tenant).param("s",source).param("op",operation).param("r",ref)
         .query((r,i)->new Last(r.getObject(1,UUID.class),r.getBoolean(2),r.getTimestamp(3).toInstant(),r.getTimestamp(4).toInstant(),
             r.getBoolean(5),r.getBoolean(6),r.getTimestamp(7).toInstant()))
         .optional().orElseThrow(SecurityException::new);

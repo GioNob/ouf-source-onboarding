@@ -85,13 +85,13 @@ final class RowPeriodicGrant {
     return p;
   }
 
-  static Draft prepare(Input input,String reader,Instant now) {
-    var draft=prepareOwner(input,reader,now,RowPeriodicControl.Producer.ONBOARDING);
+  static Draft prepare(Input input,Instant now) {
+    var draft=prepareOwner(input,now,RowPeriodicControl.Producer.ONBOARDING);
     verifyJob(input.authorizationJob(),input.facts(),draft.grant.at("/attestationRefs/UDP"),draft.grant.has("extensions"));
     return draft;
   }
 
-  static Draft prepareOwner(Input input,String reader,Instant now,RowPeriodicControl.Producer producer) {
+  static Draft prepareOwner(Input input,Instant now,RowPeriodicControl.Producer producer) {
     check(input.facts()!=null && input.archive()!=null && input.request()!=null && input.slot()!=null
         && input.history()!=null && input.profile()!=null && input.listChanges()!=null);
     var facts=input.facts().deepCopy();
@@ -108,7 +108,7 @@ final class RowPeriodicGrant {
     var expected=request(input.slot(),facts.get("scope"),facts.get("bundleHash"),
         candidate.mapping().at("/model/revision"));
     check(canonical(expected).equals(canonical(request)));
-    var events=RowPeriodicControl.events(facts,candidate.mapping(),reader,input.history(),now);
+    var events=RowPeriodicControl.events(facts,candidate.mapping(),input.history(),now);
     var grant=body(facts,request,refs,events,input.profile().fetchScope(),input.listChanges());
     if (CodelistPractice.present(candidate.mapping())) CodelistPractice.negotiate(grant);
     return new Draft(grant);

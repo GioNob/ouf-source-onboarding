@@ -115,6 +115,8 @@ Il controllo del mandato riusa installation, issuer e mcp-workload di Authorizat
 | `ouf.onboarding.row-model.csv-staging-cleanup-enabled` | `OUF_ONB_ROW_MODEL_CSV_STAGING_CLEANUP_ENABLED` | `false` | Booleano. Cancella dal deposito il file di una pratica CSV conclusa quando UDP prova di custodirlo. Ordine di attivazione in [CSV_EXECUTION](CSV_EXECUTION.md#cancellazione-del-file-caricato). Spento, non cancella e non registra il permesso. |
 | `ouf.onboarding.row-model.csv-staging-cleanup-after` | `OUF_ONB_ROW_MODEL_CSV_STAGING_CLEANUP_AFTER` | `PT24H` | Durata ISO non negativa. Attesa fra la prima conferma di UDP e la cancellazione, preceduta da una seconda conferma. |
 | `ouf.onboarding.row-model.ingestion-client` | `OUF_ONB_ROW_MODEL_INGESTION_CLIENT` | vuoto | Client IAM Ingestion. |
+| `ouf.onboarding.row-model.ingestion-next-client` | `OUF_ONB_ROW_MODEL_INGESTION_NEXT_CLIENT` | vuoto | Secondo candidato Ingestion per la proposta CSV. |
+| `ouf.onboarding.row-model.udp-next-client` | `OUF_ONB_ROW_MODEL_UDP_NEXT_CLIENT` | vuoto | Secondo candidato UDP per la proposta CSV. |
 | `ouf.onboarding.row-model.udp-client` | `OUF_ONB_ROW_MODEL_UDP_CLIENT` | vuoto | Client IAM UDP distinto da Ingestion e Semantic. |
 | `ouf.onboarding.row-model.codelist-url` | `OUF_ONB_ROW_MODEL_CODELIST_URL` | vuoto | URL HTTPS privato di Semantic per le prove CODELIST. |
 | `ouf.onboarding.row-model.ingestion-check-url`, `udp-check-url`, `distinct-url` | Binding precedenti | dismessi da RowGateway | Catturare solo per ritorno. In V63 predisporre CHECK per I e U e DISTINCT per I nello stesso routes-file, senza fallback al bearer Semantic. |
@@ -334,6 +336,36 @@ Il link THS usa `/trusted-human/table-review/?tableReviewId=…`. Il JSON MCP ag
 Le modifiche puntuali usano `{action:"SELECT_ROW_CLASS",classRef}`, `{action:"SELECT_ALTERNATIVE",ordinal,assessRef}`, `{action:"EXCLUDE",ordinal,reason}` o `{action:"REOPEN",ordinal,reason?}`. Le richieste di modifica alla mappatura riaprono la voce con il motivo per l’agente. Semantic riceve una richiesta di modifiche mediante la decisione per voce `CHANGES_REQUESTED`.
 
 La superficie riusa l’identità HUMAN della sessione e il filtro CSRF esistente. Onboarding limita e inoltra ogni richiesta più l’eventuale rilettura di riconciliazione nella pagina. MCP e Semantic conservano le bozze, le ricevute, il lavoro durevole e le decisioni di ripresa.
+
+## Rotazione dei client di UDP e Ingestion
+
+Avviare UDP, Ingestion e Onboarding insieme nel laboratorio vuoto, con V106 in Onboarding. Il terzo campo di
+`MAPPING_READ` è `UDP` o `INGESTION_RUNTIME`. Ogni ruolo continua la propria sequenza per la pubblicazione.
+Conservare le ricevute e il client effettivo nell'audit. Non occorre elencare i vecchi client in configurazione.
+
+1. Preparare il nuovo client dello stesso ruolo. Impostare `udp-next-client` o `ingestion-next-client` accanto al
+   client attuale, con gli stessi valori sulle repliche che preparano e approvano la proposta. Proporre un
+   `UPSERT` della regola `csv-execution-v2` del tenant mantenendo la validità. In THS verificare chi entra,
+   chi resta e le operazioni, quindi approvare. Solo l'attivazione concede l'accesso. Mantenere anche i permessi
+   ordinari per le singole operazioni, incluse le scritture di Ingestion. Verificare che ogni replica abbia ricevuto la policy.
+2. Aggiornare le credenziali e la configurazione dei servizi interessati. Verificare issuer, audience, certificati e
+   token di tutti gli scope. Lasciare invariati il preflight originale e il grant già emesso.
+3. Leggere con il nuovo client dati già pubblicati e controllare una consegna. Spostare il traffico sulle nuove repliche.
+   Impostare il nuovo client come `udp-client` o `ingestion-client`, svuotare il corrispondente `-next-client` e
+   proporre un secondo `UPSERT`. Controllare in THS chi esce e approvare. Rimuovere anche i permessi ordinari
+   del vecchio client. Verificare che abbia perso l'accesso e che le righe siano ancora leggibili.
+4. Se manca una risposta, cercare prima la ricevuta con lo stesso identificativo e la stessa impronta. Per le decisioni
+   usare `/lookup`. Riutilizzare il numero solo dopo conferma dell'assenza. Ripetere la richiesta del grant con la
+   stessa chiave. Con HTTP 503 rispettare `Retry-After`. Un 403 di servizio lascia la consegna in attesa.
+
+Ogni ruolo ammette uno o due client distinti, ciascuno con tutti i permessi CSV del ruolo. Il primo identificativo è
+`csv-execution-v2:<UUID del tenant>:<ruolo>:<capacità>`, il secondo aggiunge `:2`. Chi resta conserva il suo
+identificativo anche se rimane solo `:2`. Chi entra prende quello libero. La revoca dell'intera regola sospende
+l'elaborazione di tutti i CSV approvati.
+
+Se un client è compromesso, revocarlo subito indicando da quando. Bloccarne il traffico anche al Gateway durante la
+propagazione della policy. La decorrenza rispetto all'ultima sostituzione decide se si chiude la fonte. Una fonte
+chiusa richiede una nuova approvazione. Quando la verifica ordinaria dei permessi è indisponibile, il lavoro attende e riprende.
 
 ## Visibilità delle pubblicazioni CSV
 

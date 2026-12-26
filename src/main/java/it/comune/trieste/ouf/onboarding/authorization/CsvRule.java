@@ -19,11 +19,20 @@ abstract class CsvRule {
 
   abstract List<Grant> compile(String target,Instant start,Instant end);
 
+  List<Grant> proposal(String target,Instant start,Instant end,List<Grant> prior) {
+    return compile(target,start,end);
+  }
+
+  boolean complete(String target,List<Grant> actual) {
+    var first=actual.getFirst();
+    return new HashSet<>(actual).equals(new HashSet<>(compile(target,first.validFrom(),first.validUntil())));
+  }
+
   final String prefix(String tenant) {
     return id+":"+UUID.nameUUIDFromBytes(tenant.getBytes(java.nio.charset.StandardCharsets.UTF_8))+":";
   }
 
-  private List<Grant> members(String target,List<Grant> grants) {
+  final List<Grant> members(String target,List<Grant> grants) {
     String prefix=prefix(target);
     return grants.stream().filter(g->g.grantId().startsWith(prefix)).toList();
   }
@@ -38,7 +47,7 @@ abstract class CsvRule {
     if (request==null && prior.isEmpty()) throw new IllegalArgumentException("AUTH_GRANT_NOT_FOUND");
     List<Grant> next=List.of();
     if (request!=null) {
-      next=compile(target,request.validFrom(),request.validUntil());
+      next=proposal(target,request.validFrom(),request.validUntil(),prior);
       var template=next.getFirst();
       if (!request.equals(new Grant(id,template.capabilityId(),target,null,template.servicePrincipalId(),null,request.validFrom(),request.validUntil(),
           template.constraints()))) throw new IllegalArgumentException("AUTH_CSV_TEMPLATE_INVALID");
@@ -54,11 +63,7 @@ abstract class CsvRule {
 
   PolicyBundle scoped(PolicyBundle active,String target) {
     var actual=view(target,active);
-    boolean complete=false;
-    if (!actual.isEmpty()) {
-      var first=actual.getFirst();
-      complete=new HashSet<>(actual).equals(new HashSet<>(compile(target,first.validFrom(),first.validUntil())));
-    }
+    boolean complete=!actual.isEmpty() && complete(target,actual);
     var selected=new ArrayList<Grant>();
     if (complete) selected.addAll(actual);
     for (var g:active.grants())

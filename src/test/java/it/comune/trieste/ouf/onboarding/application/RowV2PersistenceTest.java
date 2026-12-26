@@ -151,6 +151,8 @@ class RowV2PersistenceTest {
       assertThat(exchange.resolve(udp,ref)).isEqualTo(b);
       // Exercise the real evaluation/audit and SQL producer on this uncommitted fixture.
       var registry=new AuthorizationPolicyRegistry(db,mapper,canonicalHash);
+      org.springframework.test.util.ReflectionTestUtils.setField(registry,"ingestionClient","i");
+      org.springframework.test.util.ReflectionTestUtils.setField(registry,"udpClient","u");
       var policy=registry.publish(new it.comune.trieste.ouf.authorization.AuthorizationPolicy.PolicyBundle(
           "deny-"+publication,1,java.time.Instant.now(),List.of(),List.of()),"test");
       registry.activate(policy.bundleId(),policy.version());

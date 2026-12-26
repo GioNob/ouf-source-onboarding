@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding.application;
 
+import it.comune.trieste.ouf.onboarding.authorization.MappingReader;
+
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import static it.comune.trieste.ouf.onboarding.application.RowPeriodicGrant.*;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -77,9 +79,7 @@ public class CsvExecutionAccess {
   private Evidence resolve(PrincipalContext actor,String capability,Selector selector,Object key,boolean published) {
     String tenant=actor.tenantId();
     String client=actor.servicePrincipalId();
-    allow(!reader.isBlank() && !udp.isBlank() && !reader.equals(udp)
-        && (reader.equals(client) && !RUN.equals(capability)
-           || udp.equals(client) && Set.of(CANDIDATE,RUN,RowExchange.READ).contains(capability)));
+    allow(actor.actorType()==PrincipalContext.ActorType.SERVICE && client!=null && !client.isBlank());
     var route=channel.orElseThrow(SecurityException::new);
     var sources=db.sql("""
         select p.source_id from ouf_onboarding.csv_practice p join ouf_onboarding.csv_execution x using(practice_id)
@@ -236,15 +236,15 @@ public class CsvExecutionAccess {
     String ref=text(facts.get("scope"),"bundleRef");
     var live=db.sql("""
         select event_id from ouf_onboarding.row_live_decision e where e.bundle_ref=:ref and not e.renewal and e.fresh_until>=:until
-          and (e.operation='PUBLISH' or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:i as text))::text
-              or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:u as text))::text)
+          and (e.operation='PUBLISH' or e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'INGESTION_RUNTIME')
+              or e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'UDP'))
           and exists(select from ouf_onboarding.row_control_delivery d where d.event_id=e.event_id and recipient='UDP' and state='ACK')
-        """).param("ref",ref).param("until",java.sql.Timestamp.from(until)).param("i",reader).param("u",udp)
+        """).param("ref",ref).param("until",java.sql.Timestamp.from(until))
         .query(UUID.class).list();
     allow(live.size()==3);
     // Also without a new policy a grant may end, or a denial begin: both readers must be allowed at this instant.
     String tenant=text(facts.get("scope"),"tenant"),source=text(facts.get("scope"),"sourceId");
-    for(String client:List.of(reader,udp)) policies.csvRead(tenant,source,ref,client);
+    for(var readerRole:MappingReader.values()) policies.csvRoleRead(tenant,source,ref,readerRole);
     var votes=db.sql("select producer,decision from ouf_onboarding.csv_assent where practice_id=:p and proof_generation=:generation")
         .param("generation",row.get("proof_generation"))
         .param("p",row.get("practice_id")).query().listOfRows();
@@ -276,7 +276,7 @@ public class CsvExecutionAccess {
   public ObjectNode recheck(PrincipalContext actor,ObjectNode body) {
     fields(body,Set.of("contract","effect","attestationRef","candidateHash","publicationHash","scope",
         "onboardingVersionId","configurationHash","configRevision","bundleHash"));
-    allow(RECHECK.equals(text(body,"contract")) && !udp.isBlank() && udp.equals(actor.servicePrincipalId())
+    allow(RECHECK.equals(text(body,"contract"))
         && actor.actorType()==PrincipalContext.ActorType.SERVICE && actor.scopes().contains(CANDIDATE));
     uuid(text(body,"attestationRef"));
     String effect=text(body,"effect");
@@ -284,7 +284,10 @@ public class CsvExecutionAccess {
     String source=text(body.get("scope"),"sourceId");
     allow(actor.tenantId().equals(text(body.get("scope"),"tenant")));
     // The same question for a source that is not a file. Its approval has its own archive.
-    if(periodic!=null && !practice(source)) return periodic.recheck(actor,body);
+    if(periodic!=null && !practice(source)) {
+      allow(!udp.isBlank() && !reader.equals(udp) && udp.equals(actor.servicePrincipalId()));
+      return periodic.recheck(actor,body);
+    }
     var first=transactions.execute(status->review(actor,body));
     if(first.denial!=null) return first.denial;
     var e=first.evidence;
@@ -338,8 +341,8 @@ public class CsvExecutionAccess {
   private Review review(PrincipalContext actor,ObjectNode body) {
     String digest=hash(body.required("scope")).substring(7);
     String source=text(body.get("scope"),"sourceId");
-    allow(actor.tenantId().equals(text(body.get("scope"),"tenant")) && !reader.isBlank() && !reader.equals(udp));
-    policies.requireExecution(actor,source,CANDIDATE);
+    allow(actor.tenantId().equals(text(body.get("scope"),"tenant")));
+    policies.requireUdpCandidate(actor,source,CANDIDATE);
     var state=db.sql("""
         select (%s) as reason from ouf_onboarding.csv_execution run join ouf_onboarding.csv_practice p using(practice_id)
         where p.tenant_id=:t and p.source_id=:s and run.scope_hash=:h
@@ -366,8 +369,8 @@ public class CsvExecutionAccess {
     long end=deadline(e);
     for(var proof:e.proofs) end=Math.min(end,instant(proof,"expiresAt").toEpochMilli());
     String ref=text(mapping.required("scope"),"bundleRef");
-    for(String client:List.of(reader,udp)) {
-      var proof=policies.csvRead(actor.tenantId(),source,ref,client).proof();
+    for(var readerRole:MappingReader.values()) {
+      var proof=policies.csvRoleRead(actor.tenantId(),source,ref,readerRole).proof();
       allow(proof!=null && proof.revision()>0 && !proof.grant().isBlank());
       end=Math.min(end,proof.expiresAt().toEpochMilli());
     }
@@ -378,8 +381,8 @@ public class CsvExecutionAccess {
           join ouf_onboarding.row_control_delivery d using(event_id)
           where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:r and not e.renewal
             and d.recipient='UDP' and d.state='ACK' and (e.operation='PUBLISH'
-              or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:u as text))::text)
-          """).param("t",actor.tenantId()).param("s",source).param("r",ref).param("u",udp)
+              or e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'UDP'))
+          """).param("t",actor.tenantId()).param("s",source).param("r",ref)
           .query(java.sql.Timestamp.class).list();
       if(decisions.size()!=2) throw RowCsvExecution.pending();
       for(var expiry:decisions) end=Math.min(end,expiry.getTime());
@@ -449,7 +452,6 @@ public class CsvExecutionAccess {
           and (%s) is not null
         """.formatted(RowCsvExecution.CLOSURE.formatted("run.practice_id"))).param("t",actor.tenantId()).param("h",digest).param("passing",RowCsvExecution.PASSING).query(String.class).optional();
     if(closed.isPresent()) {
-      allow(!reader.isBlank() && reader.equals(actor.servicePrincipalId()));
       policies.requireExecution(actor,closed.get(),"ouf."+role.toLowerCase(Locale.ROOT)+".ingestion-decision.read");
       return closed.get();
     }
@@ -466,18 +468,20 @@ public class CsvExecutionAccess {
    */
   public void notice(PrincipalContext actor,String digest,String header) {
     var notice=RowCsvExecution.notice(header);
-    if(notice==null || reader.isBlank() || !reader.equals(actor.servicePrincipalId())) return;
+    if(notice==null) return;
     try {
       var told=db.sql("""
           select x.practice_id,p.source_id from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
           where p.tenant_id=:t and x.scope_hash=:h and x.lot_notice is distinct from :n
           """).param("n",canonical(notice)).param("t",actor.tenantId()).param("h",digest).query().listOfRows();
       if(told.size()!=1) return;
-      policies.requireExecution(actor,(String)told.getFirst().get("source_id"),"ouf.onboarding.ingestion-decision.read");
-      db.sql("""
-          update ouf_onboarding.csv_execution set lot_notice=:n where practice_id in (
-            select practice_id from ouf_onboarding.csv_execution where practice_id=:p and scope_hash=:h for update skip locked)
-          """).param("n",canonical(notice)).param("p",told.getFirst().get("practice_id")).param("h",digest).update();
+      transactions.executeWithoutResult(status->{
+        policies.requireExecution(actor,(String)told.getFirst().get("source_id"),"ouf.onboarding.ingestion-decision.read");
+        db.sql("""
+            update ouf_onboarding.csv_execution set lot_notice=:n where practice_id in (
+              select practice_id from ouf_onboarding.csv_execution where practice_id=:p and scope_hash=:h for update skip locked)
+            """).param("n",canonical(notice)).param("p",told.getFirst().get("practice_id")).param("h",digest).update();
+      });
     } catch(SecurityException denied) { /* Nothing is kept from a caller without permission. */
     } catch(org.springframework.dao.DataAccessException later) { /* It comes again with the next request. */ }
   }

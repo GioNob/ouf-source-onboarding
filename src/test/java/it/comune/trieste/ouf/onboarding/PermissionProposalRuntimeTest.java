@@ -25,6 +25,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.*;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.security.oauth2.jwt.*;
 import org.springframework.security.oauth2.client.*;
@@ -702,6 +703,51 @@ class PermissionProposalRuntimeTest {
   }
   admin.register("owner",new CapabilityDescriptor("workload","READ","workload",Set.of(PrincipalContext.ActorType.SERVICE)),actor(root));
   assertThatThrownBy(()->proposals.propose(proposer,adminRole(List.of("workload")),"workload")).hasMessage("AUTH_ROLE_CAPABILITY_INVALID");
+ }
+ @Test void bothChangesOfCsvReadersRequireTheExactProposalAndThsConfirmation() throws Exception {
+  var routes=new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+  routes.registerSingleton("routes",(CsvExecutionRule.Clients)(tenant,producer)->producer.equals("ONBOARDING")?"o":"a");
+  var constructor=CsvExecutionRule.class.getDeclaredConstructors()[0];
+  constructor.setAccessible(true);
+  var clients=routes.getBeanProvider(CsvExecutionRule.Clients.class);
+  var initial=constructor.newInstance(true,true,root.tenantId(),"o","i","u",clients);
+  var rotated=constructor.newInstance(true,true,root.tenantId(),"o","i","v",clients);
+  var from=now.minusSeconds(30);
+  var until=now.plusSeconds(3600);
+  List<Grant> grants=ReflectionTestUtils.invokeMethod(initial,"compile",root.tenantId(),from,until);
+  for(String cap:grants.stream().map(Grant::capabilityId).distinct().toList()) {
+   String scope=cap.equals("ouf.object-storage.content.read")?"ouf.internal.object-storage.read":cap;
+   admin.register("fixture",new CapabilityDescriptor(cap,cap.endsWith(".read")?"READ":"COMMAND",scope,
+       Set.of(PrincipalContext.ActorType.SERVICE)),actor(root));
+  }
+  var seed=grants.getFirst();
+  var grant=new Grant("csv-execution-v2",seed.capabilityId(),root.tenantId(),null,"o",null,from,until,seed.constraints());
+  var change=new PermissionProposalService.Change("UPSERT",grant.grantId(),grant,"Aggiornare i lettori UDP");
+  var saved=ReflectionTestUtils.getField(proposals,"execution");
+  try {
+   for(int step=1;step<=3;step++) {
+    if(step==2) ReflectionTestUtils.invokeMethod(initial,"overlap","","v");
+    ReflectionTestUtils.setField(proposals,"execution",step==3?rotated:initial);
+    var id=proposals.propose(proposer,change,"rotation-"+step).proposalId();
+    var card=proposals.card(root,id);
+    var delta=card.csvExecution();
+    assertThat(delta.before()).hasSize(step==1?0:step==2?26:29);
+    assertThat(delta.after()).hasSize(step==2?29:26);
+    if(step==3) assertThat(delta.after()).filteredOn(g->"v".equals(g.servicePrincipalId()))
+        .hasSize(3).allMatch(g->g.grantId().endsWith(":2"));
+    var confirmation=new PermissionProposalService.Confirmation(card.proposedHash());
+    if(step==2) {
+     ReflectionTestUtils.invokeMethod(initial,"overlap","","other");
+     assertThatThrownBy(()->proposals.decide(root,id,0,confirmation,true)).hasMessage("AUTH_CSV_WORKLOAD_CHANGED");
+     ReflectionTestUtils.invokeMethod(initial,"overlap","","v");
+    }
+    assertThat(registry.active().orElseThrow().version()).isEqualTo(step);
+    http.perform(post(THS+id+"/confirm").with(oauth2Login().clientRegistration(registration)).with(csrf())
+        .header("If-Match","\"0\"").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(confirmation)))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("PUBLISHED"));
+    assertThat(registry.active().orElseThrow().version()).isEqualTo(step+1);
+   }
+  } finally { ReflectionTestUtils.setField(proposals,"execution",saved); }
  }
  @Test void roleCatalogueIsPublishedWithItsGrantsOnlyAfterThsConfirmation()throws Exception{
   var change=new PermissionProposalService.Change("REPLACE_ROLES",null,null,"Assegnare operatore a persona e ruolo IAM",catalogue(true));

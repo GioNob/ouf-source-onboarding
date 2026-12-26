@@ -46,6 +46,17 @@ test('permission review binds explicit human confirmation to hash, revision and 
  broken=true;await page.goto(url);await page.locator('#review:not([hidden])').waitFor();await page.locator('#checked').check();const beforePosts=posts;await page.locator('#confirm').click();await page.locator('#decision-status').filter({hasText:'esito non verificato'}).waitFor();assert.equal(posts,beforePosts+1);assert.equal(await page.locator('#confirm').isDisabled(),true);assert.doesNotMatch(await page.locator('#decision-status').textContent(),/non registrata/);
  broken=false;card.state='PUBLISHED';card.finalPolicyRef='policy:2';await page.goto(url);await page.locator('#decision-status').filter({hasText:'Modifica pubblicata'}).waitFor();assert.equal(await page.locator('#confirm').isDisabled(),true);
  card.state='PENDING';delete card.finalPolicyRef;
+ const read=(name,slot='')=>({grantId:'csv-execution-v2:tenant:udp:ouf.onboarding.configuration.read'+slot,
+  servicePrincipalId:name,capabilityId:'ouf.onboarding.configuration.read',validFrom:'2026-09-20',validUntil:'2026-09-21'});
+ const first=read('first'),second=read('second',':2');
+ card.csvExecution={before:[first],after:[first,second]};
+ await page.goto(url);await page.locator('#review:not([hidden])').waitFor();
+ assert.match(await page.locator('#after').textContent(),/UDP.*entra second.*resta first/);
+ assert.equal(await page.locator('#confirm').isDisabled(),true);
+ card.csvExecution={before:[first,second],after:[second]};
+ await page.goto(url);await page.locator('#review:not([hidden])').waitFor();
+ assert.match(await page.locator('#after').textContent(),/UDP.*esce first.*resta second/);
+ delete card.csvExecution;
  card.constraintViolations=[{role:null,grantId:'direct',capabilityId:'ouf.semantic.search',field:'allowedDataLabels',missingResourceAttribute:'dataAccessLabel'}];
  await page.goto(url);await page.locator('#correction').waitFor();await page.locator('#checked').check();
  assert.equal(await page.locator('#confirm').isDisabled(),true);

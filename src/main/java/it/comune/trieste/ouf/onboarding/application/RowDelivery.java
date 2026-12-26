@@ -77,9 +77,8 @@ final class RowDelivery {
     visibility=enabled || !epoch.equals(java.time.Instant.EPOCH);
     cutoff=epoch;
   }
-  private final String reader;
-  RowDelivery(JdbcClient db) { this(db,null); }
-  RowDelivery(JdbcClient db,String reader) { this.db=db; this.reader=reader; this.lot=reader!=null; }
+  RowDelivery(JdbcClient db) { this(db,false); }
+  RowDelivery(JdbcClient db,boolean lot) { this.db=db; this.lot=lot; }
 
   private JdbcClient.StatementSpec sql(String text) {
     return db.sql(text.replace("{queue}",lot?"ouf_onboarding.row_lot_delivery":"ouf_onboarding.row_control_delivery"));
@@ -144,7 +143,7 @@ final class RowDelivery {
   private String valid() {
     return lot?"""
         exists(select from ouf_onboarding.row_lot_command e where e.event_id=d.event_id
-          and e.fresh_until>clock_timestamp() and ouf_onboarding.row_lot_ready(e.bundle_ref,:reader))
+          and e.fresh_until>clock_timestamp() and ouf_onboarding.row_lot_ready(e.bundle_ref,'UDP'))
         """:"""
         exists(select from ouf_onboarding.row_control_event e where e.event_id=d.event_id
           and (not e.allowed or %s or %s))
@@ -176,7 +175,6 @@ final class RowDelivery {
           due_at=greatest(due_at,clock_timestamp())
         where state in ('BLOCKED','EXHAUSTED') and (%s (reason is distinct from 'INVALID' or %s) and %s)
         """.formatted(unresolvedCsv()+" or "+(lot?"":"d.absent_at is null and "+RENEWAL+" or"),REVOCATION,valid()));
-    if (lot) statement.param("reader",reader);
     statement.update();
   }
 
@@ -185,8 +183,8 @@ final class RowDelivery {
             and (d.attempts>0 or e.fresh_until<=clock_timestamp()
               or exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=e.bundle_ref)
               or exists(select from ouf_onboarding.row_control_event n where n.bundle_ref=e.bundle_ref and not n.allowed
-                and n.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:reader as text))::text)
-              or ouf_onboarding.row_lot_ready(e.bundle_ref,:reader))
+                and n.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'UDP'))
+              or ouf_onboarding.row_lot_ready(e.bundle_ref,'UDP'))
           order by
         """:"""
             and (d.recipient<>'INGESTION_RUNTIME' or e.operation<>'PUBLISH' or not exists(
@@ -230,7 +228,6 @@ final class RowDelivery {
           where p.source_id=e.source_id and p.tenant_id=e.tenant_id) csv
         from sending s join %s e using(event_id)
         """.formatted(source,filter,lot?"":", null::text payload",source)).param("recipient",recipient);
-    if (lot) statement.param("reader",reader);
     return statement.query(RowDelivery::claim).optional();
   }
 
@@ -245,7 +242,6 @@ final class RowDelivery {
           and (attempts>=128 or first_at+interval '24 hours'<=clock_timestamp()) and not\s"""+valid()
         +" and not "+unresolvedCsv()+(lot?"":" and not "+RENEWAL))
         .param("recipient",recipient);
-    if (lot) expired.param("reader",reader);
     expired.update();
     var next=acquire(recipient);
     if (next.isEmpty()) return false;
@@ -374,12 +370,11 @@ final class RowDelivery {
     String condition=lot?"""
         and exists (select from ouf_onboarding.row_lot_command j
           where j.event_id=:id and j.fresh_until>clock_timestamp()
-            and ouf_onboarding.row_lot_ready(j.bundle_ref,:reader))
+            and ouf_onboarding.row_lot_ready(j.bundle_ref,'UDP'))
         """:"""
         and exists (select from ouf_onboarding.row_control_event e where e.event_id=:id and (not e.allowed or %s))
         """.formatted(SENDABLE);
     var check=fenced(c,"select count(*) from {queue}",condition);
-    if (lot) check.param("reader",reader);
     return check.query(Integer.class).single()==1;
   }
 

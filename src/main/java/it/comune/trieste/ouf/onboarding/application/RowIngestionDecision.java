@@ -65,7 +65,7 @@ public class RowIngestionDecision {
     var scope=input.facts().path("scope");
     if (!actor.tenantId().equals(scope.path("tenant").textValue())
         || boundSource==null || !boundSource.equals(scope.path("sourceId").textValue())) throw new SecurityException();
-    return RowPeriodicGrant.prepare(input,reader,now);
+    return RowPeriodicGrant.prepare(input,now);
   }
 
   @Transactional(propagation=Propagation.NEVER)
@@ -187,9 +187,9 @@ public class RowIngestionDecision {
         left join ouf_onboarding.row_live_decision live on live.event_id=c.event_id
         where c.bundle_ref=:ref and c.tenant_id=:t and c.source_id=:s
           and (c.stream='PUBLISH:'||c.bundle_ref or
-               c.stream=jsonb_build_array('MAPPING_READ',c.bundle_ref,cast(:reader as text))::text)
+               c.stream=ouf_onboarding.row_read_stream(c.bundle_ref,'INGESTION_RUNTIME'))
         order by c.producer,c.sequence
-        """).param("t",tenant).param("s",source).param("ref",ref).param("reader",reader)
+        """).param("t",tenant).param("s",source).param("ref",ref)
         .query().listOfRows();
     var events=grant.putObject("events");
     var expiry=Instant.parse(grant.required("expiresAt").asText());

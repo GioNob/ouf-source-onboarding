@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding.application;
 
+import it.comune.trieste.ouf.onboarding.authorization.MappingReader;
+
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import static it.comune.trieste.ouf.onboarding.application.RowPeriodicGrant.*;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -402,10 +404,10 @@ final class RowCsvExecution {
     return db.sql("""
         select not coalesce((select e.effective_at>=:cutoff and e.fresh_until>clock_timestamp() from ouf_onboarding.row_control_event e
           join ouf_onboarding.row_control_delivery d on d.event_id=e.event_id and d.recipient='UDP' and d.state='ACK'
-          where e.tenant_id=:t and e.source_id=:s and e.stream=jsonb_build_array('MAPPING_READ',cast(:r as text),cast(:u as text))::text
+          where e.tenant_id=:t and e.source_id=:s and e.stream=ouf_onboarding.row_read_stream(:r,'UDP')
           order by e.sequence desc limit 1),false)
         """).param("cutoff",java.sql.Timestamp.from(java.time.Instant.parse(permitsNotBefore)))
-        .param("t",tenant).param("s",source).param("r",text(scope,"bundleRef")).param("u",udp).query(Boolean.class).single();
+        .param("t",tenant).param("s",source).param("r",text(scope,"bundleRef")).query(Boolean.class).single();
   }
 
   private record Work(UUID id,UUID publication,UUID fence,String source,String phase,int attempt,Map<String,Object> row) {}
@@ -885,8 +887,8 @@ final class RowCsvExecution {
     }
     if(expired(w.row)) {
       var until=profile.policyUntil();
-      for(String client:List.of(reader,udp)) {
-        var proof=registry.csvRead(tenant,w.source,ref,client).proof();
+      for(var readerRole:MappingReader.values()) {
+        var proof=registry.csvRoleRead(tenant,w.source,ref,readerRole).proof();
         if(proof==null || proof.grant().isBlank() || proof.revision()<1) throw new SecurityException();
         if(proof.expiresAt().isBefore(until)) until=proof.expiresAt();
       }
@@ -953,7 +955,7 @@ final class RowCsvExecution {
         readers(w,p);
         advance(w,w.row.get("pair")==null?null:Reissue.GRANT,"",Map.of());
       }
-      case GRANT -> observeAll(w.source,w.row,doc(w.row,"request_body"),List.of("ONBOARDING","AUTHORIZATION"),w);
+      case GRANT -> observeAll(w.source,w.row,doc(w.row,"request_body"),List.of("ONBOARDING","AUTHORIZATION"),w,null);
     }
   }
 
@@ -1004,10 +1006,10 @@ final class RowCsvExecution {
   }
 
   private void readers(Work w,ObjectNode p) {
-    for(String client:List.of(reader,udp)) {
+    for(var readerRole:MappingReader.values()) {
       var ref=p.at("/scope/bundleRef").asText();
       require(current(w),"CSV_FENCE");
-      var current=registry.csvRead(tenant,w.source,ref,client);
+      var current=registry.csvRoleRead(tenant,w.source,ref,readerRole);
       require(current(w),"CSV_FENCE");
       if(!registry.csvMapping(current.principal(),w.source,ref).allowed()) throw new SecurityException();
     }
@@ -1095,9 +1097,9 @@ final class RowCsvExecution {
       if(row.get("consent_until") instanceof java.sql.Timestamp consent && consent.toInstant().isBefore(until))
         until=consent.toInstant();
       String ref=candidate.at("/mapping/scope/bundleRef").asText();
-      for(String client:List.of(reader,udp)) {
+      for(var readerRole:MappingReader.values()) {
         require(current(w),"CSV_FENCE");
-        var current=registry.csvRead(tenant,w.source,ref,client);
+        var current=registry.csvRoleRead(tenant,w.source,ref,readerRole);
         var proof=current.proof();
         if(proof==null || proof.grant().isBlank() || proof.revision()<1 || !proof.expiresAt().isAfter(Instant.now()))
           throw new SecurityException();
@@ -1265,7 +1267,7 @@ final class RowCsvExecution {
   }
 
   private void authorize(PrincipalContext actor,String source,String capability) {
-    if(transport==null || reader.isBlank() || reader.equals(udp) || !reader.equals(actor.servicePrincipalId())
+    if(transport==null
         || !actor.tenantId().equals(tenant) || actor.actorType()!=PrincipalContext.ActorType.SERVICE
         || !actor.scopes().equals(Set.of(capability)) || source==null || source.isBlank()) throw new SecurityException();
     registry.requireExecution(actor,source,capability);
@@ -1303,7 +1305,7 @@ final class RowCsvExecution {
     }
     ObjectNode grant=stored.required("grant").deepCopy();
     try {
-      verify(source,row,doc(row,"request_body"),List.of(role));
+      verify(source,row,doc(row,"request_body"),List.of(role),actor);
       if(row.get("technical")!=null) {
         var current=find(source,digest).orElseThrow(SecurityException::new);
         if(closure((UUID)current.get("practice_id"))!=null) throw new SecurityException();
@@ -1315,6 +1317,7 @@ final class RowCsvExecution {
       }
       return Optional.of(RowIngestionDecision.response(grant,role,true));
     } catch(SecurityException denied) {
+      authorize(actor,source,"ouf."+role.toLowerCase(Locale.ROOT)+".ingestion-decision.read");
       return Optional.of(RowIngestionDecision.response(grant,role,false));
     }
   }
@@ -1329,7 +1332,7 @@ final class RowCsvExecution {
       awaitInstallation((UUID)row.get("practice_id"));
       row=find(source,digest).orElseThrow(SecurityException::new); // Everything is verified on what is true now.
     }
-    return verify(source,row,request,List.of("ONBOARDING","AUTHORIZATION"));
+    return verify(source,row,request,List.of("ONBOARDING","AUTHORIZATION"),actor);
   }
 
   private void requireActive(String source) {
@@ -1366,22 +1369,31 @@ final class RowCsvExecution {
 
   // Only a recorded refusal is a negative vote. A permission or a service missing now is a wait,
   // so the consumer neither proceeds nor gives up.
-  private ObjectNode verify(String source,Map<String,Object> row,ObjectNode request,List<String> roles) {
+  private ObjectNode verify(String source,Map<String,Object> row,ObjectNode request,List<String> roles,PrincipalContext actor) {
     var practice=(UUID)row.get("practice_id");
-    supersede(practice);
+    tx.executeWithoutResult(status->{
+      lock(source);
+      authorize(actor,source,requestCapability(roles));
+      supersede(practice);
+    });
     if(closure(practice)!=null) throw new SecurityException();
     if(row.get("reissue")!=null || Set.of("PUBLISHED","INSTALLING","INSTALLED","EXECUTING","PROMOTING").contains(row.get("phase"))
         && expired(row)) throw pending();
-    try { return observeAll(source,row,request,roles,null); }
+    try { return observeAll(source,row,request,roles,null,actor); }
     catch(RowRetry.Definitive conflict) {
       boolean refused=CodelistProfiles.joint(doc(row,"facts"))
           && Set.of("SOURCE_REQUEST_REJECTED","CSV_INCOMPATIBLE").contains(conflict.getMessage());
-      veto(practice,refused?"CSV_INCOMPATIBLE":"INVALID");
+      tx.executeWithoutResult(status->{
+        lock(source);
+        authorize(actor,source,requestCapability(roles));
+        veto(practice,refused?"CSV_INCOMPATIBLE":"INVALID");
+      });
       throw new SecurityException();
     } catch(IllegalArgumentException unusable) {
       if (!CodelistProfiles.joint(doc(row,"facts"))) throw unusable;
       throw pending(60);
     } catch(SecurityException denied) {
+      authorize(actor,source,requestCapability(roles));
       var until=validity(row);
       requireActive(source);
       if(closure(practice)!=null || !until.isAfter(Instant.now())) throw denied;
@@ -1389,7 +1401,13 @@ final class RowCsvExecution {
     }
   }
 
-  private ObjectNode observeAll(String source,Map<String,Object> row,ObjectNode request,List<String> roles,Work renewal) {
+  private static String requestCapability(List<String> roles) {
+    return roles.size()==2?"ouf.onboarding.lot-grant.request":
+        "ouf."+roles.getFirst().toLowerCase(Locale.ROOT)+".ingestion-decision.read";
+  }
+
+  private ObjectNode observeAll(String source,Map<String,Object> row,ObjectNode request,List<String> roles,Work renewal,
+                                PrincipalContext actor) {
     ObjectNode p=doc(row,"facts");
     var approved=RowCsvFrozen.view(db,readings,row);
     verified(approved,p);
@@ -1421,10 +1439,11 @@ final class RowCsvExecution {
     } catch(IllegalArgumentException unusable) {
       throw pending(60);
     }
-    var ingestion=registry.csvRead(tenant,source,ref,reader);
-    var resolver=registry.csvRead(tenant,source,ref,udp);
+    var ingestion=registry.csvRoleRead(tenant,source,ref,MappingReader.INGESTION_RUNTIME);
+    var resolver=registry.csvRoleRead(tenant,source,ref,MappingReader.UDP);
     var pair=tx.execute(status->{
       lock(source);
+      if(renewal==null) authorize(actor,source,requestCapability(roles));
       practice.approved(tenant,practiceId,source,true);
       authorizeCurrent(source,row);
       if(!instant(p,"expiresAt").isAfter(Instant.now())) throw new SecurityException();
@@ -1457,9 +1476,9 @@ final class RowCsvExecution {
           select fresh_until,exists(select from ouf_onboarding.row_control_delivery d
               where d.event_id=e.event_id and d.recipient='UDP' and d.state='ACK')
           from ouf_onboarding.row_live_decision e where e.bundle_ref=:r and not e.renewal and
-            (operation='PUBLISH' or stream=jsonb_build_array('MAPPING_READ',bundle_ref,cast(:i as text))::text
-              or stream=jsonb_build_array('MAPPING_READ',bundle_ref,cast(:u as text))::text)
-          """).param("r",ref).param("i",reader).param("u",udp).query((r,i)->
+            (operation='PUBLISH' or stream=ouf_onboarding.row_read_stream(bundle_ref,'INGESTION_RUNTIME')
+              or stream=ouf_onboarding.row_read_stream(bundle_ref,'UDP'))
+          """).param("r",ref).query((r,i)->
               new Decision(r.getTimestamp(1).toInstant(),r.getBoolean(2))).list();
       if(decisions.size()!=3) throw new SecurityException();
       if(!decisions.stream().allMatch(Decision::acknowledged)) throw pending();
@@ -1470,17 +1489,17 @@ final class RowCsvExecution {
         if(frozen.isAfter(until) || !frozen.isAfter(Instant.now())) throw new SecurityException();
         until=frozen;
       }
-      if(registry.refused(ingestion,registry.periodicReader(tenant,source,ref,reader,until),tenant,source,ref,until,policyBundle)
-          || registry.refused(resolver,registry.periodicReader(tenant,source,ref,udp,until),tenant,source,ref,until,policyBundle))
+      if(registry.refused(ingestion,registry.periodicReader(tenant,source,ref,MappingReader.INGESTION_RUNTIME,until),tenant,source,ref,until,policyBundle)
+          || registry.refused(resolver,registry.periodicReader(tenant,source,ref,MappingReader.UDP,until),tenant,source,ref,until,policyBundle))
         return null;
       var history=db.sql("""
           select e.*,l.event_id is not null and
             (select count(*)=2 from ouf_onboarding.row_control_delivery d where d.event_id=e.event_id and d.state='ACK') live
           from ouf_onboarding.row_control_event e left join ouf_onboarding.row_live_decision l using(event_id)
           where e.bundle_ref=:ref and not e.renewal and (e.operation='PUBLISH' or
-            e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:reader as text))::text)
+            e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'INGESTION_RUNTIME'))
           order by e.sequence
-          """).param("ref",ref).param("reader",reader)
+          """).param("ref",ref)
           .query((r,n)->new RowPeriodicControl.Event(RowDelivery.control(r),r.getBoolean("live"))).list();
       var o=new ArrayList<RowPeriodicControl.Event>();
       var a=new ArrayList<RowPeriodicControl.Event>();
@@ -1490,7 +1509,7 @@ final class RowCsvExecution {
       }
       if(o.isEmpty() || a.isEmpty() || !o.getLast().live() || !a.getLast().live()) throw pending();
       var facts=p.deepCopy().put("expiresAt",until.toString());
-      var events=RowPeriodicControl.events(facts,check.required("mapping"),reader,
+      var events=RowPeriodicControl.events(facts,check.required("mapping"),
           new RowPeriodicControl.History(0L,false,o,a),Instant.now());
       var result=renewal==null && current.get("technical")==null?RowCsvGrant.pair(p,request,approved,proofs,events,until,Instant.now())
           :doc(current,"pair");

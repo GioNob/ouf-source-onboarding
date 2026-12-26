@@ -48,16 +48,17 @@ public class RowExchange {
     if (tenant.isBlank() || !tenant.equals(actor.tenantId()) || !actor.scopes().contains(capability)) throw new SecurityException();
     if (human) {
       if (actor.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
-    } else if (actor.actorType()!=PrincipalContext.ActorType.SERVICE || ingestion.isBlank() || udp.isBlank() || ingestion.equals(udp)
-        || ingestion.equals(verifier) || udp.equals(verifier)
-        || !(ingestion.equals(actor.servicePrincipalId()) || READ.equals(capability) && udp.equals(actor.servicePrincipalId())))
+    } else if (actor.actorType()!=PrincipalContext.ActorType.SERVICE || verifier.equals(actor.servicePrincipalId())) {
       throw new SecurityException();
-    if(!human && access!=null && access.practice(source)) {
+    } else if(access!=null && access.practice(source)) {
       if(ref==null) throw new SecurityException();
       access.publication(actor,source,ref,capability);
       if(READ.equals(capability) && !grants.csvMapping(actor,source,ref).allowed()) throw new SecurityException();
       return;
-    }
+    } else if (ingestion.isBlank() || udp.isBlank() || ingestion.equals(udp)
+        || ingestion.equals(verifier) || udp.equals(verifier)
+        || !(ingestion.equals(actor.servicePrincipalId()) || READ.equals(capability) && udp.equals(actor.servicePrincipalId())))
+      throw new SecurityException();
     var resource=new ResourceContext("published-configuration",source,tenant,null,Map.of("module","ONBOARDING","sourceRef",source));
     var verdict=ref!=null && !human && READ.equals(capability)
         ? grants.authorizeMappingRead(actor,resource,ref)

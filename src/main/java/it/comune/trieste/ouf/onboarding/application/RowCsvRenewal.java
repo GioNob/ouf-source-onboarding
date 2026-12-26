@@ -37,7 +37,6 @@ final class RowCsvRenewal {
   private final AuthorizationPolicyRegistry registry;
   @org.springframework.beans.factory.annotation.Autowired(required=false)
   private VisibilityDelivery visibility;
-  @Value("${ouf.onboarding.row-model.udp-client:}") private String udp;
   @Value("${ouf.onboarding.row-model.workload-tenant:}") private String tenant;
 
   RowCsvRenewal(JdbcClient db,TransactionTemplate tx,Optional<RowControlGateway> channel,AuthorizationPolicyRegistry registry) {
@@ -66,7 +65,7 @@ final class RowCsvRenewal {
 
   @Scheduled(fixedDelay=2000,initialDelayString="${ouf.onboarding.row-model.csv-resume-initial-ms:5000}")
   void renew() {
-    if(!connected || tenant.isBlank() || udp.isBlank()) return;
+    if(!connected || tenant.isBlank()) return;
     List<UUID> due;
     try {
       due=db.sql("select x.practice_id "+DUE+"order by x.renew_at nulls first,x.practice_id limit "+BATCH)
@@ -111,10 +110,10 @@ final class RowCsvRenewal {
     var x=found.get();
     var gate=visibility==null?VisibilityDelivery.Gate.ALIGNED:visibility.gate(x.source,x.ref);
     boolean changed=!policy.bundleId().equals(x.bundle) || !Objects.equals(policy.version(),x.version);
-    var decisions=new RowRenewals(db,tenant,x.source,x.ref,udp);
+    var decisions=new RowRenewals(db,tenant,x.source,x.ref);
     var publish=decisions.last("PUBLISH");
     var read=decisions.last("MAPPING_READ");
-    var until=registry.csvReadUntil(x.source,x.ref,udp);
+    var until=registry.csvReadUntil(x.source,x.ref);
     var now=Instant.now();
     if(changed) decisions.wake();
     int failures=changed?0:x.failures;
@@ -131,9 +130,9 @@ final class RowCsvRenewal {
       else if(read.settled()) {
         if(queued()) next=now.plusSeconds(1);
         else if(gate==VisibilityDelivery.Gate.HIDE) {
-          registry.renewCsvRead(read.event(),x.source,x.ref,udp,CLOSING,RowRenewals.SKEW,true);
+          registry.renewCsvRead(read.event(),x.source,x.ref,CLOSING,RowRenewals.SKEW,true);
           visibility.closing(x.source);
-        } else registry.renewCsvRead(read.event(),x.source,x.ref,udp,CLOSING,RowRenewals.SKEW);
+        } else registry.renewCsvRead(read.event(),x.source,x.ref,CLOSING,RowRenewals.SKEW);
       }
     } else if(gate==VisibilityDelivery.Gate.WAIT) {
       next=now.plusSeconds(2);
@@ -142,7 +141,7 @@ final class RowCsvRenewal {
       boolean longer=until.get().isAfter(read.until().plusSeconds(1));
       var planned=x.next==null || changed || x.failures>0?read.due(0.375):x.next;
       if(expired || read.closing() || read.lost() || publish.lost() || longer && !planned.isAfter(now)) {
-        if(registry.renewCsvRead(read.event(),x.source,x.ref,udp,CLOSING,RowRenewals.SKEW)) decisions.publish(publish.event());
+        if(registry.renewCsvRead(read.event(),x.source,x.ref,CLOSING,RowRenewals.SKEW)) decisions.publish(publish.event());
       } else {
         // Spread: publications approved or recovered together do not stay together.
         next=longer?read.due(0.375+ThreadLocalRandom.current().nextDouble(0.125)):read.until();

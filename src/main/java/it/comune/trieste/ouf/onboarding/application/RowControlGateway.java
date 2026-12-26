@@ -341,7 +341,6 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       @Value("${ouf.onboarding.row-control.issuer}") String issuer,
       @Value("${ouf.onboarding.row-control.audience}") String audience,
       @Value("${ouf.onboarding.row-control.issuer-public-key}") String publicKeyFile,
-      @Value("${ouf.onboarding.row-model.udp-client:}") String udpReader,
       @Value("${ouf.onboarding.row-control.routes-file}") String file) throws IOException {
     this.database=db;
     this.issuer=issuer;
@@ -350,7 +349,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     issuerKey=Path.of(publicKeyFile);
     decoder();
     delivery=new RowDelivery(db);
-    lots=new RowDelivery(db,udpReader);
+    lots=new RowDelivery(db,true);
     ObjectNode profile;
     try (var in=Files.newInputStream(Path.of(file))) { profile=parse(in.readNBytes(MAX_BYTES+1)); }
     require(profile.size()==1 && profile.path("routes").isArray() && !profile.path("routes").isEmpty(),

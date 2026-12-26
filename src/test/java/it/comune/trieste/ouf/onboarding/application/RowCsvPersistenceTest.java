@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding.application;
 
+import it.comune.trieste.ouf.onboarding.authorization.MappingReader;
+
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import static it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService.*;
 import static org.assertj.core.api.Assertions.*;
@@ -2396,7 +2398,7 @@ class RowCsvPersistenceTest {
   private void healthy(RowControlGateway channel) {
     doReturn(new RowControlGateway.PreflightRoute(new RowPeriodicGrant.Profile("test-onboarding",hash(source),
         RowCsvGrant.CONTENT,java.time.Instant.now().plusSeconds(3600)),hash(pin))).when(channel).csvProfile(tenant,id);
-    when(grants.csvRead(eq(tenant),eq(id),anyString(),anyString())).thenAnswer(call->
+    when(grants.csvRoleRead(eq(tenant),eq(id),anyString(),any(MappingReader.class))).thenAnswer(call->
         new AuthorizationPolicyRegistry.CurrentRead(worker("ouf.onboarding.configuration.read"),
           new it.comune.trieste.ouf.onboarding.authorization.RowAuthority.ReadProof("fixture",1,java.time.Instant.now().plusSeconds(7200))));
   }
@@ -2521,6 +2523,47 @@ class RowCsvPersistenceTest {
 
 
   // The real registry, rule and authority. Only the network is replaced.
+  @Test void rotationDuringInstallationKeepsBothDecisionsAndRejectsRemovedAndWrongClients() throws Exception {
+    publishCsv();
+    permissions=new Permissions();
+    permissions.activate(1,permissions.members);
+    var route=mock(RowControlGateway.class);
+    healthy(route);
+    dueNow();
+    process(permissions.registry,"worker-i",route).resume();
+    phase("INSTALLING");
+    var next=new Permissions("second-i","second-u");
+    var both=new ArrayList<>(permissions.members);
+    for(var g:permissions.members) if(g.servicePrincipalId().startsWith("worker-"))
+      both.add(new Grant(g.grantId()+":2",g.capabilityId(),tenant,null,g.servicePrincipalId().replace("worker-","second-"),
+          null,g.validFrom(),g.validUntil(),g.constraints()));
+    next.activate(2,both);
+    String request="ouf.onboarding.lot-grant.request";
+    java.util.function.Function<String,PrincipalContext> actor=client->new PrincipalContext(client,tenant,
+        PrincipalContext.ActorType.SERVICE,client,"acr","issuer","audience",Set.of(request));
+    for(String client:List.of("worker-i","second-i")) permissions.registry.requireExecution(actor.apply(client),id,request);
+    String candidate=CsvExecutionAccess.CANDIDATE;
+    for(String client:List.of("worker-i","second-i","worker-u","second-u")) {
+      var caller=new PrincipalContext(client,tenant,PrincipalContext.ActorType.SERVICE,client,"acr","issuer","audience",Set.of(candidate));
+      if(client.endsWith("-u")) permissions.registry.requireUdpCandidate(caller,id,candidate);
+      else assertThatThrownBy(()->permissions.registry.requireUdpCandidate(caller,id,candidate)).isInstanceOf(SecurityException.class);
+    }
+    next.activate(3,both.stream().filter(g->!g.servicePrincipalId().startsWith("worker-")).toList());
+    for(String client:List.of("worker-i","second-u","worker-u"))
+      assertThatThrownBy(()->permissions.registry.requireExecution(actor.apply(client),id,request)).isInstanceOf(SecurityException.class);
+    permissions.registry.requireExecution(actor.apply("second-i"),id,request);
+    assertThat(liveReadings()).isEqualTo(2);
+    assertThat(renewals()).isZero();
+    assertThat(incident()).isEmpty();
+    var event=permissions.event(permissions.grant("worker-i"),"worker-i",1);
+    next.send(event);
+    next.send(event);
+    assertThat(db.sql("""
+        select recipient from ouf_onboarding.row_control_event join ouf_onboarding.row_control_delivery using(event_id)
+        where source_id=:s and not allowed and stream=ouf_onboarding.row_read_stream(bundle_ref,'INGESTION_RUNTIME')
+        """).param("s",id).query(String.class).list()).containsExactlyInAnyOrder("UDP","INGESTION_RUNTIME");
+  }
+
   @Test void unrelatedPermissionKeepsTheRunAndAWithdrawnOneSuspendsIt() throws Exception {
     publishCsv();
     var permissions=new Permissions();
@@ -2561,7 +2604,7 @@ class RowCsvPersistenceTest {
       var reader=registry.csvRead(tenant,id,ref,"worker-i");
       var until=java.time.Instant.now().plusSeconds(600);
       // The decision was recorded under revision 1 of the policy.
-      var decided=new AuthorizationPolicyRegistry.ReaderAudit(original.getFirst(),"worker-i","worker-i",reader.proof().grant(),1);
+      var decided=new AuthorizationPolicyRegistry.ReaderAudit(original.getFirst(),"worker-i",MappingReader.INGESTION_RUNTIME,reader.proof().grant(),1);
       assertThat(registry.refused(reader,decided,tenant,id,ref,until,
           registry.load(bundle,2))).isFalse();
       assertThat(events.get()).isEqualTo(original);
@@ -2581,7 +2624,7 @@ class RowCsvPersistenceTest {
             Set.of("ouf.onboarding.configuration.read"));
         assertThat(registry.csvMapping(actor,id,ref).allowed()).isFalse();
         boolean refused=transactions.execute(status->registry.refused(new AuthorizationPolicyRegistry.CurrentRead(actor,reader.proof()),
-            new AuthorizationPolicyRegistry.ReaderAudit(original.getFirst(),client,client,reader.proof().grant(),1),
+            new AuthorizationPolicyRegistry.ReaderAudit(original.getFirst(),client,MappingReader.INGESTION_RUNTIME,reader.proof().grant(),1),
             tenant,id,ref,until,registry.load(bundle,3)));
         assertThat(refused).isTrue();
       }
@@ -2617,7 +2660,7 @@ class RowCsvPersistenceTest {
       dueNow();
       worker.resume();
       assertThat(incident()).isEqualTo("REVOKED");
-      assertThat(db.sql("select count(*) from ouf_onboarding.row_live_decision where source_id=:s and stream like '%worker-i%'")
+      assertThat(db.sql("select count(*) from ouf_onboarding.row_live_decision where source_id=:s and stream=ouf_onboarding.row_read_stream(bundle_ref,'INGESTION_RUNTIME')")
           .param("s",id).query(Integer.class).single()).isZero();
     } finally { permissions.restore(); }
   }
@@ -2672,9 +2715,19 @@ class RowCsvPersistenceTest {
       permissions.activate(31,permissions.members);
       String grant=permissions.registry.csvRead(tenant,id,ref,"worker-i").proof().grant();
       if(!active) permissions.activate(32,permissions.compile(permissions.now.minusSeconds(30)));
-      permissions.damage(31);
+      String readable=permissions.damage(31);
       if(!active) assertThat(permissions.registry.csvRead(tenant,id,ref,"worker-i").proof()).isNotNull();
       var event=permissions.event(grant,"worker-i",31);
+      if(active) {
+        // Nobody can say who reads today, not even the configuration of this process: it is a wait.
+        assertThatThrownBy(()->permissions.send(event)).isInstanceOfSatisfying(DomainFailure.class,f->{
+          assertThat(f.status().value()).isEqualTo(503);
+          assertThat(f.properties()).containsEntry("retryable",true).containsKey("retryAfter");
+        });
+        assertThat(permissions.revoked()).isEmpty();
+        assertThat(refusals()).isZero();
+        permissions.payload(31,readable);
+      }
       permissions.send(event);
       permissions.send(event); // The same event can be repeated.
       assertThat(permissions.revoked()).containsExactly("worker-i");
@@ -2864,7 +2917,38 @@ class RowCsvPersistenceTest {
     return db.sql("select clock_timestamp()").query(java.sql.Timestamp.class).single().toInstant();
   }
 
-  @Test void withThePermissionWithdrawnOnlyTheLastReaderEndsTheSource() throws Exception {
+  /** The process that records the revocation may still have the old client in its configuration. */
+  @Test void aStaleProcessDoesNotEndTheSourceOfTheReaderInTheSecondSlot() throws Exception {
+    publishCsv();
+    String ref=executionDocument("facts").at("/scope/bundleRef").asText();
+    var before=new Permissions("worker-before");
+    var after=new Permissions();
+    try {
+      before.activate(81,before.members);
+      var entering=before.members.stream().filter(g->"worker-before".equals(g.servicePrincipalId())).map(g->
+          new Grant(g.grantId()+":2",g.capabilityId(),tenant,null,"worker-i",null,g.validFrom(),g.validUntil(),g.constraints())).toList();
+      var both=new ArrayList<>(before.members);
+      both.addAll(entering);
+      before.activate(82,both);
+      both.removeIf(g->"worker-before".equals(g.servicePrincipalId()));
+      after.activate(83,both);
+      before.send(before.event(before.grant("worker-before"),"worker-before",81,clock()));
+      assertThat(refusals()).isZero();
+      for(var each:List.of(before,after)) assertThat(each.registry.csvRead(tenant,id,ref,"worker-i").proof()).isNotNull();
+      // With the whole rule withdrawn, the reader of the second slot is the last one.
+      after.activate(84,List.of(after.unrelated));
+      after.send(after.event(after.grant("worker-i")+":2","worker-i",83,clock()));
+      after.activate(85,both);
+      assertThatThrownBy(()->after.registry.csvRead(tenant,id,ref,"worker-u")).isInstanceOf(SecurityException.class);
+      dueNow();
+      execution(channel).resume();
+      assertThat(incident()).isEqualTo("REVOKED");
+    } finally { before.restore(); }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={true,false})
+  void withThePermissionWithdrawnOnlyTheLastReaderEndsTheSource(boolean stale) throws Exception {
     publishCsv();
     String ref=executionDocument("facts").at("/scope/bundleRef").asText();
     var before=new Permissions("worker-before");
@@ -2873,7 +2957,12 @@ class RowCsvPersistenceTest {
       before.activate(65,before.members);
       after.activate(66,after.members);
       after.activate(67,List.of(after.unrelated));
-      after.send(before.event(before.grant("worker-before"),"worker-before",65,clock()));
+      var event=before.event(before.grant("worker-before"),"worker-before",65,clock());
+      String readable=after.damage(66);
+      assertThatThrownBy(()->(stale?before:after).send(event)).isInstanceOfSatisfying(DomainFailure.class,f->
+          assertThat(f.status().value()).isEqualTo(503)); // Who was the last reader is not known.
+      after.payload(66,readable);
+      (stale?before:after).send(event);
       after.activate(68,after.members);
       assertThat(after.registry.csvRead(tenant,id,ref,"worker-i").proof()).isNotNull();
       after.activate(69,List.of(after.unrelated));
@@ -2955,7 +3044,9 @@ class RowCsvPersistenceTest {
 
     Permissions() throws Exception { this("worker-i"); }
 
-    Permissions(String ingestion) throws Exception {
+    Permissions(String ingestion) throws Exception { this(ingestion,"worker-u"); }
+
+    Permissions(String ingestion,String udp) throws Exception {
       String pkg="it.comune.trieste.ouf.onboarding.authorization.";
       var mapper=new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules();
       var plain=new AuthorizationPolicyRegistry(db,mapper,new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(mapper));
@@ -2973,7 +3064,7 @@ class RowCsvPersistenceTest {
           (t,producer)->producer.equals("ONBOARDING")?"onboarding-w":"authorization-w");
       var ruleType=Class.forName(pkg+"CsvExecutionRule").getDeclaredConstructors()[0];
       ruleType.setAccessible(true);
-      var rule=ruleType.newInstance(true,true,tenant,"onboarding-w",ingestion,"worker-u",clients);
+      var rule=ruleType.newInstance(true,true,tenant,"onboarding-w",ingestion,udp,clients);
       var ownerType=Class.forName(pkg+"CsvRowAuthority").getDeclaredConstructors()[0];
       ownerType.setAccessible(true);
       org.springframework.test.util.ReflectionTestUtils.setField(plain,"executionRule",rule);
@@ -3101,7 +3192,7 @@ class RowCsvPersistenceTest {
     boolean readable(String ref) {
       var now=java.time.Instant.now();
       return faults==0 && revoked.isEmpty() && java.util.stream.Stream.of("PUBLISH:"+ref,
-          "[\"MAPPING_READ\", \""+ref+"\", \"worker-u\"]").allMatch(k->{
+          "[\"MAPPING_READ\", \""+ref+"\", \"UDP\"]").allMatch(k->{
             var all=streams.getOrDefault(k,List.of());
             return !all.isEmpty() && all.getLast().body.get("sequence").asLong()==all.size() && all.getLast().until.isAfter(now);
           });
@@ -3148,7 +3239,7 @@ class RowCsvPersistenceTest {
         deliver();
       }
     }
-    assertThat(new RowDelivery(db,"worker-u").step("UDP",udp)).isTrue();
+    assertThat(new RowDelivery(db,true).step("UDP",udp)).isTrue();
     deliver();
     phaseVisible();
     assertThat(udp.readable(ref)).isTrue();
@@ -3375,7 +3466,7 @@ class RowCsvPersistenceTest {
 
   private RowCsvRenewal renewal() {
     var job=new RowCsvRenewal(db,transactions,Optional.of(channel),permissions.registry);
-    Map.of("udp","worker-u","tenant",tenant).forEach((k,v)->org.springframework.test.util.ReflectionTestUtils.setField(job,k,v));
+    org.springframework.test.util.ReflectionTestUtils.setField(job,"tenant",tenant);
     return job;
   }
 
@@ -4050,6 +4141,87 @@ class RowCsvPersistenceTest {
         .param("s",id).query(Integer.class).single();
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={true,false})
+  void rotationAcrossReplicasPreservesDecisionsAndRenewals(boolean back) throws Exception {
+    promoted();
+    var replica=new Permissions("second-i","second-u");
+    var original=permissions.members;
+    var both=new ArrayList<>(original);
+    for(var grant:original) {
+      String client=grant.servicePrincipalId();
+      if(client.equals("worker-u") || client.equals("worker-i"))
+        both.add(new Grant(grant.grantId()+":2",grant.capabilityId(),tenant,null,client.replace("worker","second"),
+            null,grant.validFrom(),grant.validUntil(),grant.constraints()));
+    }
+    permissions.activate(2,both);
+    try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var calls=new ArrayList<java.util.concurrent.Future<?>>();
+      for(var registry:List.of(permissions.registry,replica.registry))
+        for(String client:List.of("worker-i","second-i","worker-u","second-u"))
+          calls.add(pool.submit(()->{
+            var actor=registry.csvRead(tenant,id,ref,client).principal();
+            assertThat(registry.csvMapping(actor,id,ref).allowed()).isTrue();
+          }));
+      for(var call:calls) call.get(30,TimeUnit.SECONDS);
+    }
+    assertThat(liveReadings()).isEqualTo(2);
+    assertThat(renewals()).isZero();
+    var onlySecond=both.stream().filter(g->!g.servicePrincipalId().startsWith("worker-")).toList();
+    var old=permissions.registry.csvRead(tenant,id,ref,"worker-i").principal();
+    replica.activate(3,onlySecond);
+    assertThat(permissions.registry.csvMapping(old,id,ref).allowed()).isFalse();
+    assertThat(liveReadings()).isEqualTo(2);
+    assertThat(refusals()).isZero();
+    travel(java.time.Duration.ofHours(13));
+    renewal().renew();
+    assertThat(renewals()).isEqualTo(2);
+    var next=original.stream().map(g->new Grant(g.grantId(),g.capabilityId(),tenant,null,
+        g.servicePrincipalId().replace("worker-",back?"worker-":"third-"),null,
+        g.validFrom(),g.validUntil(),g.constraints())).toList();
+    var overlap=new ArrayList<>(next);
+    overlap.addAll(both.stream().filter(g->g.grantId().endsWith(":2")).toList());
+    replica.activate(4,overlap);
+    permissions.activate(5,next);
+    deliver();
+    assertThat(renewals()).isEqualTo(2);
+    assertThat(udp.readable(ref)).isTrue();
+    for(int h=0;h<48;h++) {
+      travel(java.time.Duration.ofHours(1));
+      pass();
+      assertThat(udp.readable(ref)).isTrue();
+    }
+    assertThat(udp.streams).hasSize(3);
+    assertThat(udp.faults).isZero();
+    assertThat(renewals()).isGreaterThan(4);
+    var client=back?"worker-u":"third-u";
+    permissions.revoke(5,client);
+    assertThat(db.sql("""
+        select recipient from ouf_onboarding.row_control_event join ouf_onboarding.row_control_delivery using(event_id)
+        where source_id=:s and not allowed and stream=ouf_onboarding.row_read_stream(bundle_ref,'UDP')
+        """).param("s",id).query(String.class).list()).containsExactlyInAnyOrder("UDP","INGESTION_RUNTIME");
+  }
+
+  @Test void unreadablePolicyDefersRenewalWithoutClosingAndRecovers() throws Exception {
+    promoted();
+    String readable=permissions.damage(1);
+    // The first decisions of this fixture last one hour. While they do, the data stay readable; then they are only
+    // hidden, and nothing is closed.
+    for(int minutes:new int[]{30,780}) {
+      travel(java.time.Duration.ofMinutes(minutes));
+      pass();
+      assertThat(renewals()).isZero();
+      assertThat(refusals()).isZero();
+      assertThat(incident()).isEmpty();
+      assertThat(udp.readable(ref)).isEqualTo(minutes==30);
+    }
+    permissions.payload(1,readable);
+    travel(java.time.Duration.ofHours(2));
+    pass();
+    assertThat(renewals()).isEqualTo(2);
+    assertThat(udp.readable(ref)).isTrue();
+  }
+
   @Test void promotedDataStayReadableForDaysWithFewDecisions() throws Exception {
     promoted();
     for(int hours=0;hours<8*24;hours++) {
@@ -4140,7 +4312,7 @@ class RowCsvPersistenceTest {
     // No local reading passes while UDP still has to hide the data.
     assertThatThrownBy(()->permissions.registry.csvRead(tenant,id,ref,"worker-u").proof().expiresAt())
         .satisfies(e->{ if(!denied) assertThat(e).isInstanceOf(SecurityException.class); });
-    assertThat(db.sql("select count(*) from ouf_onboarding.row_live_decision where source_id=:s and stream like '%worker-u%'")
+    assertThat(db.sql("select count(*) from ouf_onboarding.row_live_decision where source_id=:s and stream=ouf_onboarding.row_read_stream(bundle_ref,'UDP')")
         .param("s",id).query(Integer.class).single()).isZero();
     pass();
     var last=udp.wire.getLast();
@@ -4361,9 +4533,9 @@ class RowCsvPersistenceTest {
     permissions.activate(2,List.of(permissions.unrelated));
     pass();
     assertThat(renewals()).isZero();
-    var prior=db.sql("select event_id from ouf_onboarding.row_control_event where source_id=:s and stream like '%worker-u%'")
+    var prior=db.sql("select event_id from ouf_onboarding.row_control_event where source_id=:s and stream=ouf_onboarding.row_read_stream(bundle_ref,'UDP')")
         .param("s",id).query(UUID.class).single();
-    assertThatThrownBy(()->transactions.executeWithoutResult(status->permissions.registry.renewCsvRead(prior,id,ref,"worker-u",
+    assertThatThrownBy(()->transactions.executeWithoutResult(status->permissions.registry.renewCsvRead(prior,id,ref,
         RowCsvRenewal.CLOSING,java.time.Duration.ZERO))).hasMessageContaining("ROW_PROOF_REQUIRED");
   }
 
@@ -4475,7 +4647,7 @@ class RowCsvPersistenceTest {
     alone(()->{
       var control=new RowDelivery(db);
       for(int n=0;n<20 && control.step("UDP",peer);n++);
-      var jobs=new RowDelivery(db,"worker-u");
+      var jobs=new RowDelivery(db,true);
       assertThat(jobs.step("UDP",peer)).isTrue();
       db.sql("""
           update ouf_onboarding.row_lot_delivery set due_at=clock_timestamp() where event_id in
@@ -5152,7 +5324,7 @@ class RowCsvPersistenceTest {
         insert into ouf_authorization.active_policy_bundle(singleton_key,bundle_id,version)
         values(true,'csv-test',1) on conflict do nothing
         """).update();
-    when(grants.csvRead(eq(tenant),eq(id),anyString(),anyString())).thenAnswer(call->
+    when(grants.csvRoleRead(eq(tenant),eq(id),anyString(),any(MappingReader.class))).thenAnswer(call->
         new AuthorizationPolicyRegistry.CurrentRead(worker("ouf.onboarding.configuration.read"),
           new it.comune.trieste.ouf.onboarding.authorization.RowAuthority.ReadProof("fixture",1,java.time.Instant.now().plusSeconds(7200))));
 
@@ -5398,7 +5570,7 @@ class RowCsvPersistenceTest {
       }
     };
     var control=new RowDelivery(db);
-    var jobs=new RowDelivery(db,"worker-u");
+    var jobs=new RowDelivery(db,true);
     alone(()->{
         for(int i=0;i<2;i++) assertThat(control.step("INGESTION_RUNTIME",peer)).isTrue();
         assertThat(control.step("INGESTION_RUNTIME",peer)).isFalse();
@@ -5412,7 +5584,7 @@ class RowCsvPersistenceTest {
             update ouf_onboarding.row_lot_delivery set due_at=clock_timestamp()
             where event_id=:e and state='PAUSED' and attempts=1 and due_at>clock_timestamp()
             """).param("e",UUID.fromString(accepted.iterator().next())).update()).isOne();
-        assertThat(new RowDelivery(db,"worker-u").step("UDP",peer)).isTrue();
+        assertThat(new RowDelivery(db,true).step("UDP",peer)).isTrue();
         assertThat(control.step("INGESTION_RUNTIME",peer)).isTrue();
         assertThat(sent.subList(5,7)).containsExactly("INSTALL-UDP","PUBLISH-INGESTION_RUNTIME");
     });
@@ -5507,10 +5679,10 @@ class RowCsvPersistenceTest {
           insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,
             stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until,grant_ref,grant_revision)
           select decision_id,:t,:s,:ref,'AUTHORIZATION','MAPPING_READ',
-            jsonb_build_array('MAPPING_READ',cast(:ref as text),service_principal_id)::text,:sequence,:v,10+:sequence,'read',true,
+            ouf_onboarding.row_read_stream(:ref,:role),:sequence,:v,10+:sequence,'read',true,
             decided_at,decided_at+interval '2 hours','fixture',1
           from ouf_authorization.authorization_decision_audit where decision_id=:e
-          """).param("sequence",sequence).param("t",tenant).param("s",id).param("ref",ref)
+          """).param("role",reader.equals("worker-i")?"INGESTION_RUNTIME":"UDP").param("sequence",sequence).param("t",tenant).param("s",id).param("ref",ref)
           .param("v",scope.practiceRef()).param("e",event).update();
     }
   }
@@ -5537,10 +5709,13 @@ class RowCsvPersistenceTest {
     var unavailable=new java.util.concurrent.atomic.AtomicBoolean(true);
     var refused=new java.util.concurrent.atomic.AtomicBoolean();
     var racing=new java.util.concurrent.atomic.AtomicBoolean();
+    var removed=new java.util.concurrent.atomic.AtomicBoolean();
     var barrier=new CyclicBarrier(2);
     when(channel.csvCall(eq(tenant),eq(id),anyString(),eq("UDP"),anyString(),any(),any())).thenAnswer(call->{
       if(unavailable.get()) throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(60));
       if("INSTALLED".equals(call.getArgument(4))) return call.getArgument(5,ObjectNode.class).deepCopy().put("state","INSTALLED");
+      if(removed.getAndSet(false))
+        doThrow(new SecurityException()).when(grants).requireExecution(any(),eq(id),eq("ouf.onboarding.lot-grant.request"));
       if(racing.get() && "AUTHORIZATION".equals(call.getArgument(2))) barrier.await(10,TimeUnit.SECONDS);
       if(refused.get()) throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null); // What a 403 becomes.
       return head.deepCopy();
@@ -5557,6 +5732,16 @@ class RowCsvPersistenceTest {
     phase("INSTALLED");
     if(rotated) followRoutes(channel,2);
     var client=ingestion("ouf.onboarding.lot-grant.request");
+    if("COMPLETE".equals(order)) {
+      // The client leaves while HEAD is being answered. Nothing can be committed on its behalf.
+      removed.set(true);
+      assertThatThrownBy(()->worker.issue(client,id,request.deepCopy())).isInstanceOf(SecurityException.class);
+      assertThat(removed.get()).isFalse();
+      phase("INSTALLED");
+      assertThat(db.sql("select count(*) from ouf_onboarding.csv_assent where practice_id=:p")
+          .param("p",scope.practiceRef()).query(Integer.class).single()).isZero();
+      doNothing().when(grants).requireExecution(any(),eq(id),eq("ouf.onboarding.lot-grant.request"));
+    }
     // A16-A18: both workers have read the unissued grant. Lose the response after commit.
     racing.set(true);
     try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
@@ -5586,7 +5771,7 @@ class RowCsvPersistenceTest {
     }
     assertThat(resolve.apply("RAW").get("grantHash").asText()).isEqualTo(hash(pair.get("grant")));
     // A reader without permission at this instant stops every step, although its decisions are still recorded.
-    doThrow(new SecurityException()).when(grants).csvRead(eq(tenant),eq(id),anyString(),eq("worker-u"));
+    doThrow(new SecurityException()).when(grants).csvRoleRead(eq(tenant),eq(id),anyString(),eq(MappingReader.UDP));
     assertThatThrownBy(()->resolve.apply("RAW")).isInstanceOf(SecurityException.class);
     healthy(channel);
     if(rotated) followRoutes(channel,0);
@@ -5600,6 +5785,7 @@ class RowCsvPersistenceTest {
     unavailable.set(false);
     assertThat(execution(channel).answer(decision,id,digest,"ONBOARDING").orElseThrow().get("allowed").booleanValue()).isTrue();
     assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("Attendo la ricevuta");
+    owner.transactions=transactions;
     if("STOPPED".equals(order)) {
       refused.set(true);
       aStoppedLotReachesThePerson(worker,owner,digest);
@@ -5633,8 +5819,22 @@ class RowCsvPersistenceTest {
       for(String op:List.of("RAW","HANDOFF","OUTCOME","PROMOTE"))
         assertThatThrownBy(()->resolve.apply(op)).isInstanceOf(SecurityException.class);
       assertThatThrownBy(()->worker.issue(client,id,request)).isInstanceOf(SecurityException.class);
-      assertThatThrownBy(()->transactions.execute(status->owner.decision(udp,"ONBOARDING",digest))).isInstanceOf(SecurityException.class);
       assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("sostituita","più recente");
+      // Who may ask is decided by the policy: here the real one, not the stub used above.
+      permissions=new Permissions();
+      var next=new Permissions("second-i","second-u");
+      for(var each:List.of(permissions,next)) {
+        String served=each==next?"second-i":"worker-i";
+        each.activate(each==next?2:1,each.members);
+        var real=new CsvExecutionAccess(db,each.registry,Optional.of(channel),"worker-i","worker-u");
+        for(String role:List.of("ONBOARDING","AUTHORIZATION")) for(String who:List.of("worker-i","worker-u","second-i","second-u")) {
+          var asks=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,who,"acr","issuer","audience",
+              Set.of("ouf."+role.toLowerCase(Locale.ROOT)+".ingestion-decision.read"));
+          java.util.function.Supplier<String> answer=()->transactions.execute(status->real.decision(asks,role,digest));
+          if(who.equals(served)) assertThat(answer.get()).isEqualTo(id);
+          else assertThatThrownBy(answer::get).as(who).isInstanceOf(SecurityException.class);
+        }
+      }
       return;
     }
     var blocked="BLOCKED".equals(order);
@@ -5890,6 +6090,8 @@ class RowCsvPersistenceTest {
     proxy.addAdvice(new org.springframework.transaction.interceptor.TransactionInterceptor(
         (org.springframework.transaction.TransactionManager)transactions.getTransactionManager(),
         new org.springframework.transaction.annotation.AnnotationTransactionAttributeSource()));
+    doThrow(new SecurityException()).when(grants).requireExecution(
+        argThat(a->a!=null && "worker-u".equals(a.servicePrincipalId())),eq(id),eq("ouf.onboarding.ingestion-decision.read"));
     var http=new it.comune.trieste.ouf.onboarding.api.LotStateCall((CsvExecutionAccess)proxy.getProxy(),decisions,tenant);
     java.util.function.Function<String,String> closed=reason->"{\"lotId\":\""+UUID.randomUUID()+"\",\"reason\":\""+reason
         +"\",\"since\":\"2026-01-01T00:00:00Z\",\"state\":\"CLOSED\"}";
@@ -5961,7 +6163,7 @@ class RowCsvPersistenceTest {
         select case when operation='PUBLISH' then gen_random_uuid() else :e end,tenant_id,source_id,bundle_ref,producer,operation,
           stream,2,version_id,authority_version+1,decision_ref,true,clock_timestamp(),clock_timestamp()+interval '24 hours',
           grant_ref,grant_revision,true
-        from ouf_onboarding.row_control_event where bundle_ref=:r and (operation='PUBLISH' or stream like '%worker-u%')
+        from ouf_onboarding.row_control_event where bundle_ref=:r and (operation='PUBLISH' or stream=ouf_onboarding.row_read_stream(bundle_ref,'UDP'))
         """).param("e",audit).param("r",ref).update()).isEqualTo(2);
   }
 
