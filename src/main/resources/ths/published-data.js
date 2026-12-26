@@ -125,7 +125,7 @@
         cause.local && 'nessuna colonna che descrive la riga è pubblica'].filter(Boolean).join(' e ');
       return names(cause.columns,cause.columnsMore)+(one?' è pubblica':' sono pubbliche')+', ma qui non si '+(one?'vede: ':'vedono: ')+
         ({UNLINKED:'non si '+(one?'può':'possono')+' collegare alla riga.',
-          APPROVED:'con la tua approvazione il collegamento con la riga è rimasto riservato.'}[cause.reason] ||
+          APPROVED:'il collegamento con la riga è riservato.'}[cause.reason] ||
           'il collegamento con la riga resta riservato perché '+why+'.');
     });
     if (outside.more) sentences.push('Lo stesso vale per altre colonne pubbliche.');
@@ -242,5 +242,283 @@
     finally { loading=false; more.disabled = more.hidden; }
   }
   more.onclick = load;
-  load();
+  const visibility=byId('visibility');
+  if (visibility?.dataset?.enabled!=='true') {
+    load();
+    return;
+  }
+  const panel=byId('visibility-body'), note=byId('visibility-status');
+  const endpoint='api/visibility';
+  let page, slot, submitting=false, shown, timer, polls=0, read;
+  const draft=new Map();
+  const when=stamp=>new Date(stamp).toLocaleString('it-IT');
+  // The history can name a column of an earlier version. A person never reads a technical address.
+  const listed=(ids,known,other)=>[...new Set(ids.flatMap(id=>known?.[id]?.length ? known[id] : [other]))].join(', ');
+  const names=ids=>listed(ids,page.fields,'una colonna di una versione precedente') || 'nessuna';
+  const links=ids=>listed(ids,page.links,'un collegamento di una versione precedente') || 'nessuno';
+  const person=(name,id)=>name ? name+' (utenza '+id+')' : id ? 'utenza '+id : '';
+  function button(parent,text,action) {
+    const b=child(parent,'button',text);
+    b.type='button';
+    b.onclick=action;
+    return b;
+  }
+  function message(text) {
+    note.textContent=text;
+    note.focus();
+  }
+  function summary(parent,open) {
+    child(parent,'p','Colonne pubbliche · '+names(open.columns));
+    child(parent,'p','Collegamenti pubblici delle colonne · '+links(open.links));
+  }
+  function decisions() {
+    const card=page.card;
+    if (!card) return;
+    const block=child(panel,'section');
+    child(block,'h3',card.confirm?'Conferma dopo il ripristino':'Controlla prima di aprire');
+    if (card.confirm) child(block,'p','I dati restano nascosti finché confermi queste colonne e questi collegamenti.');
+    else {
+      child(block,'p','Si aprono queste colonne · '+names(card.opened.columns));
+      child(block,'p','Si aprono i collegamenti di queste colonne · '+links(card.opened.links));
+      child(block,'p','Diventano riservate · '+names(card.state.open.columns.filter(id=>!card.open.columns.includes(id))));
+    }
+    summary(block,card.open);
+    const warnings=card.open.columns.flatMap(id=>card.fields[id] || []).filter(field=>Object.hasOwn(card.warnings,field));
+    if (warnings.length) {
+      child(block,'strong','Verifica che tu possa rendere pubblici questi dati personali.');
+      for (const field of warnings) child(block,'p',field+' · '+card.warnings[field]);
+    }
+    child(block,'p','Puoi decidere fino al '+when(card.expiresAt)+'.');
+    const proof={cardId:card.cardId,cardHash:card.cardHash};
+    if (card.confirm) button(block,'Conferma le colonne pubbliche',()=>send('/confirm',proof));
+    else {
+      button(block,'Approva l’apertura',()=>send('/decide',{...proof,decision:'APPROVE'}));
+      button(block,'Rifiuta',()=>send('/decide',{...proof,decision:'REJECT'}));
+    }
+  }
+  function choices() {
+    const form=child(panel,'fieldset');
+    child(form,'legend','Quali colonne vuoi lasciare pubbliche?');
+    child(form,'p',page.owner?'Togli la spunta per chiudere. Per aprire, controlla la scheda e approvala. Anche con le stesse spunte puoi chiedere di aprire i collegamenti.':
+      'Puoi chiudere le colonne di questa pubblicazione. Solo chi aveva approvato i dati può riaprirle.');
+    const checks=new Map();
+    const selected=new Set(page.selected);
+    for (const [id,fields] of Object.entries(page.fields)) {
+      const row=child(form,'label');
+      const box=child(row,'input');
+      box.type='checkbox';
+      box.checked=selected.has(id);
+      box.disabled=!box.checked && (!page.owner || page.confirmation || page.busy);
+      if (draft.has(id) && !box.disabled) box.checked=draft.get(id);
+      checks.set(id,box);
+      const current=page.state.open.columns.includes(id);
+      const since=page.history.find(item=>item.after.withdrawn===false && item.before?.open?.columns.includes(id)
+          && !item.after.open.columns.includes(id));
+      const status=current?(selected.has(id)?'pubblica':'chiusura in corso'):selected.has(id)?'apertura in corso':since?'riservata dal '+when(since.at):'riservata';
+      child(row,'span',fields.join(', ')+' · '+status);
+      if (fields.length>1) child(row,'small','Queste colonne descrivono la stessa proprietà e cambiano insieme.');
+    }
+    if (page.review) button(form,'Riprendi le aperture da controllare',()=>{
+      for (const [id,box] of checks) if (!box.disabled && page.review.includes(id)) box.checked=true;
+      form.onchange();
+    });
+    const details=child(form,'div');
+    details.setAttribute('role','status');
+    function effect() {
+      const wanted=new Set([...checks].filter(([,box])=>box.checked).map(([id])=>id));
+      let removed;
+      do {
+        removed=false;
+        for (const id of wanted) if (page.dependencies[id].some(dep=>!wanted.has(dep))) {
+          wanted.delete(id);
+          removed=true;
+        }
+      } while (removed);
+      const closing=[...selected].filter(id=>!wanted.has(id));
+      details.replaceChildren();
+      if (closing.length) {
+        child(details,'p','Diventeranno riservate queste colonne, comprese quelle calcolate a partire dalle altre · '+names(closing));
+        child(details,'p','Le leggerà solo chi ha il permesso sui dati riservati. Ciò che qualcuno ha già letto o scaricato non si può ritirare.');
+        child(details,'p','Chiudi le colonne solo in questa pubblicazione. Se le stesse righe sono anche in un altro file, tuo o di un collega, lì restano com’erano.');
+      }
+      return {closing,openColumns:[...wanted].sort()};
+    }
+    form.onchange=()=>{
+      // The page reads itself again during a delivery. The choices of the person are not lost.
+      draft.clear();
+      for (const [id,box] of checks) if (box.checked!==selected.has(id)) draft.set(id,box.checked);
+      effect();
+    };
+    if (draft.size) effect();
+    button(form,'Controlla le modifiche',()=>{
+      const {closing,openColumns}=effect();
+      if (closing.length && !confirm('Vuoi rendere riservate queste colonne? '+names(closing))) return;
+      send('',{openColumns});
+    });
+  }
+  function show() {
+    panel.replaceChildren();
+    child(panel,'h3',page.name);
+    if (page.withdrawn) {
+      child(panel,'p',(page.done?'Pubblicazione ritirata':'Ritiro in corso')+' · '+[person(page.actorName,page.actor),when(page.at),page.reason].filter(Boolean).join(' · '));
+      if (!page.actor || !page.reason) child(panel,'p','Non sono disponibili il nome di chi ha chiesto il ritiro e il motivo.');
+    } else if (page.state) {
+      const notice=page.notice || read;
+      if (notice) {
+        const warning=child(panel,'details');
+        child(warning,'summary','Un collega ha chiesto di chiudere alcune colonne');
+        child(warning,'p',person(notice.name,notice.actor)+' · '+when(notice.at)+'. Solo tu puoi riaprirle, con una nuova scheda.');
+        warning.open=read?.at===notice.at;
+        warning.ontoggle=()=>{ if (warning.open) seen(notice); };
+      }
+      if (page.closing) child(panel,'strong','Non ancora chiusa. Sto riprovando da solo.');
+      else if (page.busy) child(panel,'strong','C’è una modifica in corso. Sto aspettando la conferma.');
+      if (page.delayed) child(panel,'p','Ci vuole più tempo del previsto, ma continuo a riprovare. Non devi fare nulla.');
+      if (page.hidden && !page.confirmation) child(panel,'p','Per sicurezza nascondo tutti i dati finché la modifica non è confermata. '+
+        'Per un tempo limitato qualcuno potrebbe ancora leggerli. Poi tornano visibili da soli, senza le colonne chiuse.');
+      child(panel,'h3','Che cosa è pubblico adesso');
+      summary(panel,page.state.open);
+      if (page.outside?.length) child(panel,'p',linksText({causes:page.outside}));
+      for (const [id,fields] of Object.entries(page.links)) if (!page.state.open.links.includes(id))
+        child(panel,'p','Collegamento riservato per '+fields.join(', ')+'. Per renderlo pubblico serve una scheda di apertura.');
+      decisions();
+      choices();
+    } else child(panel,'p','Sto verificando quali colonne sono pubbliche.');
+    button(panel,'Aggiorna lo stato',()=>location.reload());
+    if (page.history.length) {
+      const history=child(panel,'details');
+      child(history,'summary','Storia delle modifiche');
+      for (const h of page.history) {
+        const kind={CLOSE:'Chiusura richiesta',APPROVED:'Apertura approvata',REJECTED:'Apertura rifiutata',
+          CONFIRMED:'Colonne confermate',REFUSED:'Modifica non applicata',STATE:'Stato verificato'}[h.kind];
+        child(history,'h3',kind+' · '+(h.actor==='UDP'?'servizio dati':person(h.name,h.actor))+' · '+when(h.at));
+        for (const [title,value] of [['Prima',h.before],['Dopo',h.after]]) if (value) {
+          child(history,'strong',title);
+          summary(history,value.open || value);
+        }
+      }
+    }
+  }
+  // Sent once, when the person opens the notice. A failure is not worth a message: it will be shown again.
+  function seen(notice) {
+    if (read?.at===notice.at) return;
+    read=notice;
+    ThsSession.fetch(endpoint+'/seen',{method:'POST',cache:'no-store',redirect:'error',
+      headers:{'Content-Type':'application/json',[page.csrfHeader]:page.csrfToken},
+      body:JSON.stringify({practice,commandId:crypto.randomUUID(),baseNumber:page.state.number,baseHash:page.state.stateHash,
+        closedAt:notice.at})}).catch(()=>{});
+  }
+  // Every few seconds during a delivery, less often if it lasts.
+  function watch() {
+    clearTimeout(timer);
+    timer=null;
+    const waiting=page && (page.withdrawn ? !page.done : !page.state || page.busy || page.closing ||
+      page.hidden && !page.card && (page.owner || !page.confirmation));
+    if (!waiting) polls=0;
+    else timer=setTimeout(()=>submitting ? watch() : refresh(null,true),Math.min(60,3+polls++)*1000);
+  }
+  function pending() {
+    try { return JSON.parse(sessionStorage.getItem(slot)); } catch { return null; }
+  }
+  async function send(path,extra,saved) {
+    if (submitting) return;
+    submitting=true;
+    panel.inert=true;
+    try {
+      const body=saved?.body || {practice,baseNumber:page.state.number,baseHash:page.state.stateHash,...extra};
+      const key=JSON.stringify([path,body]);
+      const old=pending();
+      const job=old?.key===key?old:{key,path,body,id:crypto.randomUUID(),attempts:0};
+      if (!slot) throw Error();
+      const attempt=async()=>{
+        // Until an answer comes the request exists only in this browser. It never gives up.
+        if (job.due>Date.now()) {
+          message('Non ancora salvata. Lascia aperta questa pagina. Riprovo da solo alle '+when(job.due)+'.');
+          setTimeout(attempt,Math.min(job.due-Date.now(),86400000));
+          return;
+        }
+        job.attempts++;
+        note.textContent='Sto salvando. Lascia aperta questa pagina.';
+        sessionStorage.setItem(slot,JSON.stringify(job));
+        let response;
+        try {
+          response=await ThsSession.fetch(endpoint+path,{method:'POST',cache:'no-store',redirect:'error',
+            headers:{'Content-Type':'application/json',[page.csrfHeader]:page.csrfToken},
+            body:JSON.stringify({...job.body,commandId:job.id}),signal:AbortSignal.timeout(30000)});
+          if (response.ok) {
+            const answer=await response.json();
+            if (answer.commandId!==job.id) throw Error();
+            sessionStorage.removeItem(slot);
+            draft.clear();
+            const feedback={UNCHANGED:'Non ci sono modifiche.',CLOSING:'Chiusura salvata. Attendi la conferma.',
+              CLOSING_CARD:'Chiusura salvata. Ricontrolla le aperture dopo la consegna.',
+              CLOSING_REVIEW:'Chiusura salvata. Le colonne da aprire non sono state inviate, perché nel frattempo lo stato è cambiato. Dopo la conferma puoi riprenderle.',
+              CARD:'Controlla la scheda di apertura.',APPROVED:'Hai approvato. Attendi la consegna.',
+              REJECTED:'Hai rifiutato l’apertura.',CONFIRMED:'Hai confermato le colonne.'};
+            return refresh(feedback[answer.result]);
+          }
+          if (response.status!==429 && response.status<500) {
+            if (response.status===401) return;
+            sessionStorage.removeItem(slot);
+            return refresh(response.status===409?'Lo stato è cambiato o c’è una modifica in corso. Controlla di nuovo la scheda.':
+              'Non ho potuto salvare la modifica. Verifica i tuoi permessi e le colonne scelte.');
+          }
+        } catch { /* A missing answer can follow a committed command. */ }
+        const wait=[5,15,60,300,900][Math.min(4,job.attempts-1)]*(1+Math.random()/5);
+        job.due=Math.max(Date.now()+Math.ceil(wait*1000),response?waitUntil(response):0);
+        sessionStorage.setItem(slot,JSON.stringify(job));
+        return attempt();
+      };
+      await attempt();
+    } catch {
+      panel.inert=false;
+      submitting=false;
+      message('Non salvata. Questo browser non riesce a conservare la richiesta. Controlla lo stato prima di riprovare.');
+    }
+  }
+  async function refresh(feedback,again) {
+    try {
+      const response=await ThsSession.fetch(practice?endpoint+'?'+new URLSearchParams({practice}):'api/publications',
+        {cache:'no-store',redirect:'error'});
+      if (!response.ok) {
+        if (again && response.status!==403 && response.status!==404) return watch();
+        visibility.hidden=response.status===403 || response.status===404;
+        if (!visibility.hidden) message('Non riesco a verificare la visibilità. Aggiorna la pagina tra poco.');
+        return;
+      }
+      const result=await response.json();
+      if (again && submitting) return watch(); // The person has decided in the meantime.
+      if (!practice) {
+        byId('status').textContent='';
+        visibility.hidden=!result.length;
+        for (const item of result) {
+          const line=child(panel,'p');
+          child(line,'a',item.name+(item.owner?'':' · pubblicata da un collega')).href='?'+new URLSearchParams({practice:item.practice});
+        }
+        return;
+      }
+      visibility.hidden=false;
+      page=result;
+      const actor=response.headers.get('X-OUF-Review-Actor');
+      slot=actor && 'ouf-visibility:'+actor+':'+practice;
+      watch();
+      // Drawing again would move the reader: only if something has changed. The CSRF token changes every time.
+      const content=JSON.stringify({...result,csrfToken:null});
+      if (again && content===shown) return;
+      shown=content;
+      show();
+      if (again && !timer) note.textContent='Lo stato è aggiornato e confermato.';
+      submitting=false;
+      panel.inert=false;
+      if (feedback) message(feedback);
+      const job=pending();
+      if (job && job.body.practice===practice && ['','/confirm','/decide'].includes(job.path)) send(job.path,null,job);
+    } catch {
+      if (again) return watch();
+      visibility.hidden=false;
+      message('Non riesco a leggere lo stato. Aggiorna la pagina tra poco.');
+    }
+  }
+  if (practice) load();
+  refresh();
 })();

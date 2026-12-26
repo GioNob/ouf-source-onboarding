@@ -17,6 +17,9 @@ class CsvExecutionRuleTest {
     var start=now.minusSeconds(1);
     var end=now.plusSeconds(600);
     var compiled=rule.compile("town",start,end);
+    assertEquals(List.of("onb"),compiled.stream().filter(g->g.capabilityId().equals("ouf.udp.onboarding.visibility.write"))
+        .map(Grant::servicePrincipalId).toList());
+    assertFalse(compiled.stream().anyMatch(g->g.capabilityId().equals("ouf.onboarding.visibility.close-others")));
     var caps=compiled.stream().map(Grant::capabilityId).distinct().map(id->new CapabilityDescriptor(id,
         id.endsWith(".read")?"READ":"COMMAND",CsvExecutionRule.scope(id),Set.of(PrincipalContext.ActorType.SERVICE))).toList();
     var grants=new ArrayList<Grant>();

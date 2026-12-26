@@ -86,7 +86,7 @@ V66 segue V65 e usa `row_periodic_preflight` e `row_periodic_slot`. Durante migr
 | `ouf_onboarding.row_control_delivery` | PostgreSQL, stato per destinatario, H, tentativi, lease, prima data, prossima data, motivo e ricevuta. | No, riferimenti riservati | Stesso snapshot. Conservare ACK, blocchi, budget e scadenze. Isolare i vecchi worker, riconciliare le operazioni incerte con chiave e H originali. |
 | `ouf_onboarding.row_control_status` | Vista derivata, completamento e millisecondi per evento. | No, riservata | Ricostruita da V62. Ricontare le due righe per evento e confrontare con le ricevute dei consumatori. |
 | V63, estensioni row_control_event e row_control_delivery | PostgreSQL, revisione, testa, termine, grant, sessione, cumulativo, ACK recuperato e istante ABSENT associato a chiave, H e rotta. | No, riservato | Cattura atomica dei due schemi con WAL e Flyway. Preservare NULL storici, fence, scadenze e ID. Riconciliare via lookup prima di ritentare. |
-| `ouf_authorization.row_iam_revocation` e authorization_decision_audit | PostgreSQL, ID IAM, grant, principal, revisione, fonte, decorrenza, titolare e audit dei dinieghi. | No, identificativi riservati | Stesso snapshot. Riconciliare con IAM prima di riprendere letture e drenaggio. Non eliminare revoche. |
+| `ouf_authorization.row_iam_revocation`, policy_activation e authorization_decision_audit | PostgreSQL, ID IAM, grant, principal, revisione, fonte, decorrenza, effetto sulla fonte, titolare, momento di entrata in vigore delle policy e audit dei dinieghi. | No, identificativi riservati | Stesso snapshot. Riconciliare con IAM prima di riprendere letture e drenaggio. Non eliminare revoche. |
 | `ouf_onboarding.row_control_limits` | PostgreSQL per tenant e fonte, interi capacity, reserve e retention_hours. Nessun default. La soglia di età ferma le ammissioni. | No | Salvare righe e versione di installazione. Ripristinare prima di ammettere, verificare spazio di controllo e anzianità. Nessuna cancellazione automatica. |
 | `row_delivery_incident`, `row_delivery_session` | PostgreSQL Onboarding, apertura e risoluzione per evento e destinatario, decisionRef univoco, attore, motivo, versione, tentativi e limiti. | No, dati operatore riservati. Vietati segreti nel motivo | Snapshot coerente con le code. Ripristinare storia integrale e cumulativi. Verificare versione attesa e unicità del riarmo. |
 | `row_lot_command`, `row_lot_delivery` | PostgreSQL Onboarding, corpo canonico immutabile install/decision, H scope, chiave intento, termine, stato consegna U, budget e ricevuta. | No, dati e prove riservati | Snapshot cifrato con mapping, review e outbox. Confrontare H candidato senza attestazioni, entrambe le ricevute e stato del job presso U. |
@@ -332,3 +332,39 @@ Il link THS usa `/trusted-human/table-review/?tableReviewId=…`. Il JSON MCP ag
 Le modifiche puntuali usano `{action:"SELECT_ROW_CLASS",classRef}`, `{action:"SELECT_ALTERNATIVE",ordinal,assessRef}`, `{action:"EXCLUDE",ordinal,reason}` o `{action:"REOPEN",ordinal,reason?}`. Le richieste di modifica alla mappatura riaprono la voce con il motivo per l’agente. Semantic riceve una richiesta di modifiche mediante la decisione per voce `CHANGES_REQUESTED`.
 
 La superficie riusa l’identità HUMAN della sessione e il filtro CSRF esistente. Onboarding limita e inoltra ogni richiesta più l’eventuale rilettura di riconciliazione nella pagina. MCP e Semantic conservano le bozze, le ricevute, il lavoro durevole e le decisioni di ripresa.
+
+## Visibilità delle pubblicazioni CSV
+
+La migrazione V105 registra lo stato comunicato da UDP per ente e fonte. Abilitare Onboarding per ultimo, dopo UDP, Gateway e MCP. Occorrono il modello CSV v2, il controllo delle singole colonne, la pagina dei dati pubblicati, la sessione THS e le rotte di servizio.
+
+| Proprietà sotto `ouf.onboarding.row-model` | Variabile | Valore iniziale ed effetto |
+|---|---|---|
+| `visibility-enabled` | `OUF_ONB_ROW_MODEL_VISIBILITY_ENABLED` | `false`. Abilita pagina e comandi di visibilità. Mantieni la rotta per confrontare e consegnare le modifiche già salvate anche dopo lo spegnimento. |
+| `visibility-close-seconds` | `OUF_ONB_ROW_MODEL_VISIBILITY_CLOSE_SECONDS` | `60`, positivo. Dalla prima chiusura senza conferma fino alla richiesta di un permesso breve. Se anche il canale di controllo è interrotto, resta valido il termine del permesso già ricevuto da UDP. |
+| `visibility-name-claims` | `OUF_ONB_ROW_MODEL_VISIBILITY_NAME_CLAIMS` | `name,preferred_username`, in ordine. Attributi della sessione THS da cui si prende il nome salvato accanto all’identificativo di chi chiude o approva. Con Keycloak serve lo scope `profile` in `spring.security.oauth2.client.registration.ouf-ths.scope`. Se il nome manca, la pagina mostra solo l’identificativo. |
+| `permits-not-before` | `OUF_ONB_ROW_MODEL_PERMITS_NOT_BEFORE` | `1970-01-01T00:00:00Z`. Dopo un ripristino usa la stessa data UTC in UDP, nel comando di importazione e nel processo ordinario. La configurazione è esterna al database. |
+
+La voce aggiuntiva in `OUF_ONB_ROW_CONTROL_ROUTES_FILE` usa il modello `$CSV`, produttore `ONBOARDING`, destinatario `UDP`, operazione `VISIBILITY` e scope `ouf.udp.onboarding.visibility.write`. La URL termina con `/api/internal/v1/udp/row-model/onboarding/visibility` e la lookup aggiunge `/lookup`. Usa un token per lo scope e la stessa identità TLS del produttore. Le due POST usano `Idempotency-Key` uguale a `eventId`. Massimi di 262144 byte per evento e risposte e 4096 per la richiesta di confronto. Il vettore condiviso è `contracts/row-qualification/visibility.json`.
+
+La regola di esecuzione CSV concede il nuovo scope solo al servizio Onboarding. La capacità HUMAN `ouf.onboarding.visibility.close-others` permette di chiudere colonne pubblicate da altri e non ha assegnazioni iniziali. Le schede seguono `ouf.onboarding.review-card-ttl`, fino a otto ore. Le GET non consumano la scheda. I comandi conservano la risposta nella transazione della decisione.
+
+**Attese senza fine.** Chiusure, aperture approvate, confronti e ritiri CSV continuano finché UDP e Ingestion non hanno risposto. È un’eccezione motivata al limite generale di 128 tentativi e 24 ore: fermarsi lascerebbe pubblica una colonna che una persona ha chiuso, oppure nascosti dati che possono essere letti, finché qualcuno non corregge il database.
+
+| Che cosa succede | Che cosa fa Onboarding |
+|---|---|
+| Attesa (429, 5xx, rete, risposta persa, token scaduto, turno di 60 secondi passato, `state: null`, database) | Stesso evento dopo 5, 15, 60, 300 e 750 secondi, con variazione fino al 20%, poi al massimo ogni 15 minuti. Un `Retry-After` più lungo vince, fino a 24 ore |
+| Rifiuto (400, 401, 403, 409, 422, risposta non valida) | Segnalazione subito e nuova prova entro 15 minuti, con la rotta e la politica di quel momento |
+| Evento non valido (400 o 422) che UDP non conosce | L’evento si scarta. Le chiusure ripartono con un evento nuovo, l’apertura si chiede di nuovo alla persona |
+| 128 tentativi o 24 ore | Solo una segnalazione. La consegna continua |
+
+La vista `ouf_onboarding.csv_visibility_pauses` mostra il lavoro da concludere per fonte o ritiro: inizio, tentativi, prossima prova e motivo (`waiting`). `alert` è la segnalazione e finisce da sola con la ricevuta. Per i ritiri si apre anche `row_delivery_incident`, chiuso dall’ACK. Nessuno stato richiede di correggere una riga a mano. Il tempo passato a servizio spento o in una copia di sicurezza non ferma nulla, e l’importazione dopo un ripristino azzera tentativi e inizio.
+
+### Comandi una tantum dell’immagine
+
+Con i servizi fermi e V105 applicata usa l’ambiente del database dell’immagine e `OUF_ONB_ROW_MODEL_WORKLOAD_TENANT`. Il percorso è un parametro su un volume riservato. L’esportazione contiene solo metadati, IRI, richieste di chiusura e messaggi di ritiro, senza righe. Proteggi anche il motivo del ritiro.
+
+1. Prima del ripristino esegui `esporta <percorso>`. Il file viene scritto con permessi 0600 e sostituzione atomica.
+2. Ripristina la copia e imposta la nuova data minima. Prima di riattivare le letture esegui `importa <percorso>` oppure, se la copia esterna è perduta, `importa --senza-elenco`. Nel secondo caso chi aveva approvato deve confermare le colonne nella THS. Ripetere lo stesso comando con la stessa data e lo stesso contenuto non produce altri effetti. Una copia diversa alla stessa data è rifiutata. L’impronta controlla l’integrità del documento, la custodia del volume spetta a chi opera il ripristino.
+3. Riavvia i servizi con la stessa data minima. Verifica il confronto in `csv_visibility` e la conclusione delle due consegne in `row_control_delivery` con `csv_withdrawal_check` aggiornato alla data scelta. Il rinnovo richiede un confronto recente e consumabile una sola volta.
+
+Il comando conserva autore e motivo quando sono disponibili in `csv_withdrawal_check`. L’outbox originaria non li registra. Il comando THS di ritiro è separato. L’avviso di chiusura da parte di un collega si segna come letto con `POST api/visibility/seen`, che la pagina invia quando chi aveva approvato lo apre. Il Gateway deve ammettere anche questo indirizzo.

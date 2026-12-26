@@ -216,7 +216,7 @@ for (const [name,outside,expected] of [
     {reason:'APPROVED',local:false,columns:['d'],columnsMore:0,missing:[],missingMore:0}]},
     'a, b è pubblica, ma qui non si vede: il collegamento con la riga resta riservato perché x, y e altre 3 sono riservate e nessuna colonna che descrive la riga è pubblica. '+
     'c e altre 4 sono pubbliche, ma qui non si vedono: non si possono collegare alla riga. '+
-    'd è pubblica, ma qui non si vede: con la tua approvazione il collegamento con la riga è rimasto riservato. '+
+    'd è pubblica, ma qui non si vede: il collegamento con la riga è riservato. '+
     'Lo stesso vale per altre colonne pubbliche. Per vedere altri collegamenti con le righe può servire un permesso specifico.'],
   ['una sola colonna oltre il massimo',{permission:false,more:0,causes:[{reason:'UNLINKED',local:false,columns:['c'],columnsMore:1,missing:[],missingMore:0}]},
     'c e un’altra sono pubbliche, ma qui non si vedono: non si possono collegare alla riga.'],
