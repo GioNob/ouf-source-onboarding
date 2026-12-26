@@ -198,6 +198,21 @@ class RowCsvAccessTest {
     assertThat(RowCsvAccess.warning("campo",List.of("2024-02-29","a@b.it").iterator())).contains("posta");
   }
 
+  @Test void udpSignalsInText() throws Exception {
+    var file=Path.of("contracts/row-qualification/open-data-signals.tsv");
+    var labels=Map.of("TAX_CODE","Possibile codice fiscale.","IBAN","Possibile IBAN.",
+        "PHONE","Possibile numero di telefono.");
+    var digest=java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file));
+    assertThat(HexFormat.of().formatHex(digest)).isEqualTo("f4d69ec4467b5b620dab970519357e08a9552861d077b5d7b8d744a0253e2feb");
+    for(String line:Files.readAllLines(file).stream().skip(1).toList()) {
+      var pair=line.split("\t",2);
+      assertThat(RowCsvAccess.warning("campo",List.of(pair[1]).iterator())).isEqualTo(labels.get(pair[0]));
+    }
+    var values=java.util.stream.IntStream.range(0,100000)
+        .mapToObj(i->i==99999?"nota: ZZZXXX00A00Z000Q":"oggetto "+i);
+    assertThat(RowCsvAccess.warning("campo",values.iterator())).isEqualTo(labels.get("TAX_CODE"));
+  }
+
   @Test void signalsNeverReturnValues() {
     for (String value:List.of("utente@example.invalid","RSSMRA80A01H501U","IT60X0542811101000000123456","Mario Rossi","+39 333 1234567"))
       assertThat(RowCsvAccess.warning("campo",List.of(value).iterator())).isNotBlank().doesNotContain(value);

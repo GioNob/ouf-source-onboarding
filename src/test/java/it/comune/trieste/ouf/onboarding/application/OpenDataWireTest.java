@@ -18,6 +18,24 @@ class OpenDataWireTest {
 
   static byte[] bytes(JsonNode node) { return canonical(node).getBytes(StandardCharsets.UTF_8); }
 
+  @Test void onlyKnownCountsOfTheSameEdition() {
+    ObjectNode state=fixture.at("/cases/1/ack/state").deepCopy();
+    var summary=OpenDataWire.summary(state,"review");
+    assertEquals(1,summary.path("excludedByPerson").asInt(-1));
+    assertEquals(1,summary.path("excludedByRule").asInt(-1));
+    assertArrayEquals(bytes(fixture.required("openData")),bytes(summary));
+    state.putObject("waiting").put("code","ROWS_TO_DECIDE").put("rows",1);
+    assertEquals(0,OpenDataWire.summary(state,"review").path("excludedByRule").asInt(-1));
+    state.putObject("waiting").put("code","ROWS_TO_DECIDE");
+    assertFalse(OpenDataWire.summary(state,"review").has("toDecide"));
+    assertFalse(OpenDataWire.summary(state,"review").has("excludedByRule"));
+    state.putNull("waiting");
+    ((ObjectNode)state.get("published")).remove("notIncluded");
+    assertFalse(OpenDataWire.summary(state,"review").has("excludedByRule"));
+    ((ObjectNode)state.get("rule")).remove("rows");
+    assertFalse(OpenDataWire.summary(state,"review").has("excludedByPerson"));
+  }
+
   @Test void unknownExclusionsNeedBothFirstPagesOfThisCardAndKeepChatShape() {
     var j=JSON.createObjectNode().put("expires","later").put("prepareId","first");
     ObjectNode state=fixture.at("/cases/2/ack/state").deepCopy();
@@ -143,7 +161,7 @@ class OpenDataWireTest {
   }
 
   @Test void allGatewayExamples() {
-    assertEquals("sha256:45869aeb15c8f0a10316111693a0c29bc137b66d836653664f00ef9f2c9ecde3",hash(fixture));
+    assertEquals("sha256:232f5979800cea0eae60c03e1847582c2de94af7f7f32ade826504b8636c6e17",hash(fixture));
     for(var example:fixture.required("cases")) {
       var body=example.required("body");
       var id=uuid(body.get("eventId"));

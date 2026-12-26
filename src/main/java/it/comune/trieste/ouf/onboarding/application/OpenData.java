@@ -61,6 +61,8 @@ public final class OpenData {
     delivery.refresh(p.source(),force);
     var j=delivery.read(p.source(),false,true);
     var out=JSON.createObjectNode().put("name",p.name()).put("pending",j.has("flight") || j.has("stop"))
+        .put("publishing","APPROVE".equals(j.at("/flight/action").asText())
+            || "ACTIVE".equals(j.at("/state/status").asText()) || j.path("state").hasNonNull("published"))
         .put("verifying",j.has("verifying")).put("stopping",stopping(j)).put("result",j.path("result").asText());
     var history=out.putArray("history");
     delivery.db.sql("""

@@ -83,9 +83,35 @@ final class OpenDataWire {
   static ObjectNode summary(JsonNode state,String review) {
     var published=state.path("published");
     var waiting=state.path("waiting");
-    return JSON.createObjectNode().put("status",state.required("status").asText()).put("reviewUrl",review)
-        .put("url",publicRule(state)?published.path("url").textValue():null)
-        .put("rows",published.path("rows").asLong()).put("toDecide",
-            Set.of("ROWS_TO_DECIDE","TOO_MANY_HELD","EXCLUDED_ROWS_UNKNOWN").contains(waiting.path("code").asText())?waiting.path("rows").asLong():0);
+    var out=JSON.createObjectNode().put("status",state.required("status").asText()).put("reviewUrl",review)
+        .put("url",publicRule(state)?published.path("url").textValue():null);
+    if(published.isNull()) out.put("rows",0);
+    else if(count(published.path("rows"))) out.put("rows",published.get("rows").longValue());
+    var code=waiting.path("code").asText();
+    if(Set.of("ROWS_TO_DECIDE","TOO_MANY_HELD","EXCLUDED_ROWS_UNKNOWN").contains(code)) {
+      if(count(waiting.path("rows"))) out.put("toDecide",waiting.get("rows").longValue());
+    } else if(waiting.isNull() && "ACTIVE".equals(state.path("status").asText())) out.put("toDecide",0);
+
+    // HELD may serve the previous edition while waiting refers to the next load.
+    var choices=state.at("/rule/rows");
+    if(!"ACTIVE".equals(state.path("status").asText()) || !published.isObject() || !choices.isArray()
+        || !(waiting.isNull() || "ROWS_TO_DECIDE".equals(code))) return out;
+    long manual=0;
+    for(var choice:choices) {
+      if(!choice.path("publish").isBoolean()) return out;
+      if(!choice.get("publish").booleanValue()) manual++;
+    }
+    var outside=published.path("notIncluded");
+    if(count(outside) && manual>outside.longValue()) return out;
+    out.put("excludedByPerson",manual);
+    if(count(outside) && out.has("toDecide")) {
+      long remaining=outside.longValue()-manual-out.get("toDecide").longValue();
+      if(remaining>=0) out.put("excludedByRule",remaining);
+    }
+    return out;
+  }
+
+  private static boolean count(JsonNode n) {
+    return n.isIntegralNumber() && n.canConvertToLong() && n.longValue()>=0;
   }
 }
