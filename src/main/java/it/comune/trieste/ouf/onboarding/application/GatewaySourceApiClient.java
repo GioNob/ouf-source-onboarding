@@ -72,6 +72,10 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
     }
   }
 
+  // An error body is short, but a number in it may be as long as the whole body: too long is a delay too.
+  private static final ObjectMapper ERRORS = new ObjectMapper(com.fasterxml.jackson.core.JsonFactory.builder()
+      .streamReadConstraints(com.fasterxml.jackson.core.StreamReadConstraints.builder().maxNumberLength(65_536).build()).build());
+
   private Response post(URI destination, Map<String,Object> body) {
     long deadline = System.nanoTime() + timeout.toNanos();
     String bearer = token();
@@ -121,15 +125,14 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
     String reason = null, schemaVersion = null, epoch = null;
     Duration retryAfter = Duration.ofSeconds(RowRetry.hint(response.headers().allValues("Retry-After")));
     try {
-      JsonNode error = json.readTree(bytes);
+      JsonNode error = ERRORS.readTree(bytes);
       if (error != null && error.path("code").isTextual()) code = error.get("code").textValue();
       if (error!=null) {
         reason=SourceApiSchema.text(error,"reason");
         schemaVersion=SourceApiSchema.text(error,"schemaVersion");
         epoch=SourceApiSchema.text(error,"epoch");
       }
-      if (error != null && error.path("retryAfter").canConvertToLong() && error.get("retryAfter").asLong() > 0)
-        retryAfter = Duration.ofSeconds(Math.max(retryAfter.toSeconds(),RowRetry.credible(error.get("retryAfter").asLong())));
+      if (error != null) retryAfter = Duration.ofSeconds(Math.max(retryAfter.toSeconds(),RowRetry.hint(error.path("retryAfter"))));
     } catch (IOException | RuntimeException unreadable) {
       // An untyped error uses the HTTP fallback from contract §2.2.
     }

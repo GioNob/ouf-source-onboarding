@@ -33,8 +33,12 @@ class GatewayManagedFileObjectStoreTest {
     Instant now=Instant.parse("2026-10-27T00:00:00Z");
     for(int status:new int[]{429,502,503,504})assertThat(ManagedFileObjectReadFailure.http(status,"120",now).retryAfter()).isEqualTo(Duration.ofSeconds(120));
     assertThat(ManagedFileObjectReadFailure.http(503,"Tue, 27 Oct 2026 00:03:00 GMT",now).retryAfter()).isEqualTo(Duration.ofMinutes(3));
-    for(String header:new String[]{"PRIVATE_TOKEN_CANARY","999999"}){
-      var failure=ManagedFileObjectReadFailure.http(503,header,now);assertThat(failure.retryable()).isFalse();assertThat(failure.getMessage()).doesNotContain(header);
+    for(var asked:java.util.Map.of("PRIVATE_TOKEN_CANARY",0,"999999",999999,"2678401",86400,"99999999999999999999",86400,"-5",0,
+        "Mon, 26 Oct 2026 00:00:00 GMT",0).entrySet()){
+      var failure=ManagedFileObjectReadFailure.http(503,asked.getKey(),now);
+      assertThat(failure.retryable()).as(asked.getKey()).isTrue();
+      assertThat(failure.retryAfter()).as(asked.getKey()).isEqualTo(Duration.ofSeconds(asked.getValue()));
+      assertThat(failure.getMessage()).doesNotContain(asked.getKey());
     }
     for(int status:new int[]{400,401,403,404,409,422,500})assertThat(ManagedFileObjectReadFailure.http(status,null,now).retryable()).isFalse();
   }

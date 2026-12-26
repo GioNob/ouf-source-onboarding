@@ -58,9 +58,13 @@ class RowRetryTest {
     assertThat(RowRetry.hint(List.of(" 7200 "))).isEqualTo(7200);
     assertThat(RowRetry.hint(List.of("172800"))).isEqualTo(172800);
     assertThat(RowRetry.hint(List.of("2678400"))).isEqualTo(2678400);
-    // The queues look again at least once a day, whatever the service has asked.
-    assertThat(RowRetry.seconds(0,new RowDelivery.Transient(172800,503))).isEqualTo(day);
-    assertThat(RowRetry.seconds(0,new RowDelivery.Transient(172800,503),Duration.ZERO)).isEqualTo(day);
+    // The queues of every service follow the same rule.
+    for(int asked:List.of(172800,2678400)) {
+      assertThat(RowRetry.seconds(0,new RowDelivery.Transient(asked,425))).isEqualTo(asked);
+      assertThat(RowRetry.seconds(0,new RowDelivery.Transient(asked,425),Duration.ZERO)).isEqualTo(asked);
+    }
+    assertThat(RowRetry.seconds(0,new RowDelivery.Transient(2678401,503))).isEqualTo(day);
+    assertThat(RowRetry.seconds(0,new RowDelivery.Transient(2678401,503),Duration.ZERO)).isEqualTo(day);
     assertThat(RowRetry.hint(List.of(date.format(java.time.Instant.now().plusSeconds(100))))).isBetween(95,100);
     for(String none:List.of("","later","-5","1.5",date.format(java.time.Instant.now().minusSeconds(100))))
       assertThat(RowRetry.hint(List.of(none))).as(none).isZero();

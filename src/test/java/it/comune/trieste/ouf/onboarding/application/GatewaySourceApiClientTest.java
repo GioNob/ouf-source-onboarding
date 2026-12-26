@@ -145,14 +145,17 @@ class GatewaySourceApiClientTest {
     }
   }
 
-  @Test void noDelayInTheBodyFreezesAPractice() throws Exception {
+  @Test void aDelayInTheBodyFollowsTheRuleOfTheHeader() throws Exception {
     status = 503;
-    for (String later : java.util.List.of("2678401", "9000000000", "99999999999999999999")) {
-      response = ("{\"code\":\"SOURCE_UNAVAILABLE\",\"retryAfter\":" + later + "}").getBytes(StandardCharsets.UTF_8);
+    int day = 86400;
+    var expected = Map.of("172800", 172800, "2678400", 2678400, "2678401", day, "9000000000", day, "99999999999999999999", day,
+        "9".repeat(5000), day, "1e400", day, "-5", 0, "-99999999999999999999", 0, "\"later\"", 0);
+    expected.forEach((asked, seconds) -> {
+      response = ("{\"code\":\"SOURCE_UNAVAILABLE\",\"retryAfter\":" + asked + "}").getBytes(StandardCharsets.UTF_8);
       assertThatThrownBy(() -> client(1000).fetch("gateway://sources/test", Map.of("resource","COLLECTIONS"), "c"))
           .isInstanceOfSatisfying(SourceApiFetchPort.Failure.class,
-              f -> assertThat(f.retryAfter()).isBetween(Duration.ZERO, Duration.ofDays(1)));
-    }
+              f -> assertThat(f.retryAfter()).as(asked.substring(0, Math.min(30, asked.length()))).isEqualTo(Duration.ofSeconds(seconds)));
+    });
   }
 
   @Test void aTokenFileThatIsMissingIsAWait() throws Exception {
