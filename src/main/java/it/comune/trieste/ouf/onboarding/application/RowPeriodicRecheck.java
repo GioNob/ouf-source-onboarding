@@ -85,10 +85,11 @@ final class RowPeriodicRecheck {
 
   /** The decision on a grant whose day is over. The caller has verified who asks, and that the grant is the current one. */
   ObjectNode decision(Key key,ObjectNode grant,RowPeriodicControl.Producer producer) {
-    if (!enabled || TransactionSynchronizationManager.isActualTransactionActive()) throw new SecurityException();
+    if (TransactionSynchronizationManager.isActualTransactionActive()) throw new SecurityException();
     var x=standing.publication(key).orElseThrow(SecurityException::new);
     if (x.closed()!=null) return RowIngestionDecision.response(grant,producer.name(),false);
     return waiting(x.id(),()->{
+      if (!enabled) throw new RowPeriodicStanding.Waiting(false); // Switched off, not refused.
       var readers=standing.readers(key,x.ref());
       return tx.execute(status->{
         standing.lock(key);
