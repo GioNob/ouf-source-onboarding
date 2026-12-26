@@ -124,6 +124,7 @@ final class RowCsv {
     boolean local=enabled && RowLocalKey.present(basis);
     if (local) RowLocalKey.plan(basis);
     var leaves=RowModel.index(basis.at("/plan/leaves"),"field");
+    RowCsvKeyPlan.check(basis.path("plan"),leaves);
     for (var group:basis.at("/plan/groups")) if (group.has("key")) {
       var key=group.get("key");
       require(!key.isEmpty() && key.size()<=3 && RowModel.strings(key).size()==key.size(),"RECORD_KEY");
@@ -134,13 +135,17 @@ final class RowCsv {
                 || "IDENTITY".equals(leaf.at("/target/role").asText()) && !leaf.at("/target/propertyIri").asText().isBlank()),"RECORD_KEY");
       }
     }
+    if (!frozen.issues().isEmpty()) throw new IllegalArgumentException(frozen.issues().getFirst());
     require(frozen.minimal(),RowCsvRows.REDUNDANT);
     require(RowCsvRows.counts(basis.path("plan"),frozen.asset().get("rowGroups")).entered()>0,"NO_RECORD_GROUP");
   }
 
   /** @param rows how the rows were judged, only for who has just read the file */
-  record Frozen(ObjectNode columns,ObjectNode asset,boolean minimal,RowCsvRows rows) {
-    Frozen(ObjectNode columns,ObjectNode asset,boolean minimal) { this(columns,asset,minimal,null); }
+  record Frozen(ObjectNode columns,ObjectNode asset,boolean minimal,List<String> issues,RowCsvRows rows) {
+    Frozen(ObjectNode columns,ObjectNode asset,boolean minimal) { this(columns,asset,minimal,List.of(),null); }
+    Frozen(ObjectNode columns,ObjectNode asset,boolean minimal,RowCsvRows rows) {
+      this(columns,asset,minimal,rows.issues(),rows);
+    }
   }
 
   /** The choices are those saved with the practice: without them the same file would give other rows. */

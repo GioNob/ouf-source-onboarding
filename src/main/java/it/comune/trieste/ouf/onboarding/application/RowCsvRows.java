@@ -3,6 +3,8 @@ package it.comune.trieste.ouf.onboarding.application;
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.*;
+import it.comune.trieste.ouf.onboarding.application.RowKeyPart.Part;
+import it.comune.trieste.ouf.onboarding.application.RowKeyPart.Tuple;
 import java.util.*;
 import org.apache.commons.csv.CSVRecord;
 
@@ -28,7 +30,9 @@ final class RowCsvRows {
   Map<Integer,List<Integer>> related() { return Collections.unmodifiableMap(reading.related); }
   /** The rows that differ in nothing, by key: the only question about a key for the person. */
   List<Twins> twins() { return List.copyOf(reading.twins); }
-  /** False when the file, with no row waiting, does not need every column of a key. */
+  /** One conversion error per field and one ownership conflict per linked step. */
+  List<String> issues() { return List.copyOf(reading.issues); }
+  /** False when a population without pending rows does not need every column of a key. */
   boolean minimal() { return reading.minimal; }
   private volatile List<Identical> questions;
   /** The same rows in one entry for each key that the person may confirm. The page and the agent ask the same. */
@@ -205,8 +209,33 @@ final class RowCsvRows {
     private final Map<Integer,List<Integer>> related=new HashMap<>();
     private final List<Twins> twins=new ArrayList<>();
     private final List<List<Integer>> copies=new ArrayList<>();
-    private record Needed(int size,Set<List<Object>> tuples) {}
-    private final List<Needed> needed=new ArrayList<>();
+    private final List<String> issues=new ArrayList<>();
+
+    private record Origin(int row,List<String> fields) {}
+
+    /** A scope contains every included group of records, irrespective of class or column names. */
+    private static final class Population {
+      final Map<Tuple,Origin> first=new HashMap<>();
+      final Set<String> candidates=new LinkedHashSet<>();
+      boolean pending;
+
+      boolean minimal() {
+        if (pending) return true;
+        for (String field:candidates) if (removable(field)) return false;
+        return true;
+      }
+
+      private boolean removable(String field) {
+        var reduced=new HashSet<Tuple>();
+        for (var entry:first.entrySet()) {
+          var fields=entry.getValue().fields();
+          int position=fields.size()>1?fields.indexOf(field):-1;
+          var tuple=entry.getKey();
+          if (!reduced.add(position<0?tuple:tuple.without(position))) return false;
+        }
+        return true;
+      }
+    }
     private boolean minimal=true;
 
     Reading(JsonNode basis,Map<String,ArrayNode> cells,List<Code> unreadable,RowCsvChoices choices) {
@@ -225,12 +254,7 @@ final class RowCsvRows {
       for (int i:choices.notRecords()) require(i<codes.length && codes[i]==null,RowCsvChoices.INVALID);
       for (int i:choices.notRecords()) codes[i]=Code.NOT_A_RECORD;
       partition();
-      for (var group:groups.values()) if ("INCLUDE".equals(group.path("action").asText())) records(group);
-      // Before any choice, as Semantic does. A row that waits may be the one that needs every column.
-      if (choices.isEmpty() && Arrays.stream(codes).noneMatch(code->code!=null && code.held)) needed.forEach(this::minimal);
-      needed.clear();
-      // Semantic has read only the first row of each repeated key. Without choices, it has judged every row that enters.
-      if (!choices.isEmpty()) linked();
+      records();
       for (var same:copies) {
         var first=codes[same.getFirst()];
         for (int i:same.subList(1,same.size())) {
@@ -285,32 +309,117 @@ final class RowCsvRows {
       return cells.containsKey(field) && "INCLUDE".equals(leaves.get(field).path("action").asText());
     }
 
-    private void records(JsonNode group) {
-      var key=new ArrayList<String>();
-      for (var field:group.path("key")) key.add(field.asText());
-      for (var field:key) require(included(field),"RECORD_KEY");
-      var first=new HashMap<List<Object>,Integer>();
+    private void records() {
+      var populations=new LinkedHashMap<String,Population>();
+      var byGroup=new IdentityHashMap<JsonNode,Population>();
+      var keys=new IdentityHashMap<JsonNode,List<String>>();
+      for (var group:groups.values()) if ("INCLUDE".equals(group.path("action").asText())) {
+        var key=names(group.path("key"));
+        for (var field:key) require(included(field),"RECORD_KEY");
+        keys.put(group,key);
+        byGroup.put(group,populations.computeIfAbsent(group.path("scope").asText(),s->new Population()));
+      }
+      var owners=new int[codes.length];
+      var complete=new BitSet();
       var repeated=new LinkedHashMap<Integer,List<Integer>>();
+      boolean unattributed=false;
       for (int i=0;i<codes.length;i++) {
-        if (codes[i]!=null || member[i]!=group) continue;
+        if (codes[i]==Code.NOT_A_RECORD) continue;
+        var group=member[i];
+        if (group==null || empty(i)) unattributed=true;
+        var population=byGroup.get(group);
+        if (population==null) continue;
+        var key=keys.get(group);
+        owners[i]=i;
         if (!key.isEmpty()) {
-          var tuple=tuple(key,i);
-          if (tuple.contains(null)) {
+          if (missing(key,i)) {
             codes[i]=Code.KEY_MISSING;
             continue;
           }
-          var before=first.putIfAbsent(tuple,i);
-          if (before!=null) repeated.computeIfAbsent(before,x->new ArrayList<>(List.of(before))).add(i);
+          var tuple=tuple(key,i);
+          if (tuple!=null) {
+            if (key.size()>1) population.candidates.addAll(key);
+            var first=population.first.putIfAbsent(tuple,new Origin(i,key));
+            if (first!=null) {
+              owners[i]=first.row();
+              repeated.computeIfAbsent(first.row(),x->new ArrayList<>(List.of(x))).add(i);
+            }
+          }
         }
         if (unlinked(i)) codes[i]=Code.NODE_KEY_MISSING;
+        else complete.set(i);
       }
+      var questions=new IdentityHashMap<JsonNode,List<Twins>>();
+      var duplicates=new BitSet();
       for (var same:repeated.values()) {
+        same.forEach(duplicates::set);
+        var group=member[same.getFirst()];
+        var key=keys.get(group);
         boolean one=identical(same);
-        if (one) twins.add(new Twins(List.copyOf(key),List.copyOf(same)));
+        if (one) questions.computeIfAbsent(group,g->new ArrayList<>()).add(new Twins(key,List.copyOf(same)));
         if (one && choices.guaranteed().contains(key)) copies.add(same);
         else hold(same);
       }
-      if (key.size()>1) needed.add(new Needed(key.size(),first.keySet()));
+      // The order of the questions on the card is the order of the plan.
+      for (var group:groups.values()) twins.addAll(questions.getOrDefault(group,List.of()));
+      // Complete repetitions are still evidence for conversions and linked ownership.
+      duplicates.and(complete);
+      var invalid=invalidFields(complete,duplicates,keys.values());
+      linked(complete,owners,invalid);
+      if (!unattributed) {
+        for (int i=0;i<codes.length;i++) if (codes[i]!=null && codes[i].held) byGroup.get(member[i]).pending=true;
+        keys.forEach((group,key)->{
+          if (!Collections.disjoint(key,invalid)) byGroup.get(group).pending=true;
+        });
+        minimal=populations.values().stream().allMatch(Population::minimal);
+      }
+    }
+
+    private boolean empty(int row) {
+      for (var field:cells.keySet()) if (included(field) && !RowKeyPart.blank(cells.get(field).get(row))) return false;
+      return true;
+    }
+
+    private boolean missing(List<String> key,int row) {
+      for (var field:key) if (RowKeyPart.blank(cells.get(field).get(row))) return true;
+      return false;
+    }
+
+    private static List<String> names(JsonNode key) {
+      var fields=new ArrayList<String>();
+      for (var field:key) fields.add(field.asText());
+      return List.copyOf(fields);
+    }
+
+    private Set<String> invalidFields(BitSet complete,BitSet duplicates,Collection<List<String>> keys) {
+      var components=new HashSet<String>();
+      keys.forEach(components::addAll);
+      for (var node:plan.path("nodes")) for (var step:node.path("path"))
+        components.addAll(names(step.path("key")));
+      var invalid=new HashSet<String>();
+      boolean typed=RowCsvReaderBinding.present(basis);
+      for (var field:cells.keySet()) {
+        if (!included(field)) continue;
+        var leaf=leaves.get(field);
+        String reader=leaf.path("reader").asText();
+        if (reader.equals("IDENTITY") || reader.equals("TEXT_NFC_TRIM_V1")) continue;
+        // Ordinary properties are checked by Semantic. Repetitions must not hide a bad value.
+        // Typed properties with partial coverage have their own proof and cannot serve as keys.
+        boolean component=components.contains(field);
+        if (!component && (typed && RowCsvReaderProofs.Reader.named(reader)!=null
+            || leaf.has("constructor") || leaf.has("valueMapRef") || leaf.has("nativeList"))) continue;
+        var rows=component?complete:duplicates;
+        var column=cells.get(field);
+        for (int i=rows.nextSetBit(0);i>=0;i=rows.nextSetBit(i+1)) {
+          var cell=column.get(i);
+          if (!RowKeyPart.blank(cell) && RowKeyPart.of(cell,reader)==null) {
+            invalid.add(field);
+            issues.add("TARGET_VALUES_INVALID");
+            break;
+          }
+        }
+      }
+      return invalid;
     }
 
     private RowCsvRows withAnswer(List<String> key,boolean yes) {
@@ -341,25 +450,17 @@ final class RowCsvRows {
       for (int i:same) related.putIfAbsent(i,same);
     }
 
-    private void minimal(Needed key) {
-      for (int skip=0;skip<key.size();skip++) {
-        var reduced=new HashSet<List<Object>>();
-        for (var tuple:key.tuples()) {
-          var rest=new ArrayList<>(tuple);
-          rest.remove(skip);
-          reduced.add(rest);
-        }
-        if (reduced.size()==key.tuples().size()) minimal=false;
-      }
-    }
-
-    private List<Object> tuple(List<String> key,int row) {
-      var tuple=new ArrayList<Object>(key.size());
+    private Tuple tuple(List<String> key,int row) {
+      var parts=new ArrayList<Part>(key.size());
       for (var field:key) {
         var cell=cells.get(field).get(row);
-        tuple.add(RowKeyPart.blank(cell)?null:RowKeyPart.of(cell,leaves.get(field).path("reader").asText()));
+        if (RowKeyPart.blank(cell)) return null;
+        String reader=leaves.get(field).path("reader").asText();
+        var value=RowKeyPart.of(cell,reader);
+        if (value==null) return null;
+        parts.add(new Part(reader,value));
       }
-      return tuple;
+      return new Tuple(parts);
     }
 
     private boolean unlinked(int row) {
@@ -377,33 +478,36 @@ final class RowCsvRows {
       return missing>0 && !(missing==step.get("key").size() && step.path("optionalKey").asBoolean() && !step.has("recordGroup"));
     }
 
-    /**
-     * Two rows that enter cannot be the same linked object. All the steps look at the same rows, those that entered
-     * before this check: holding a row never lets another in and never creates a new collision, so one pass is enough.
-     */
-    private void linked() {
-      var held=new TreeSet<Integer>();
-      var out=new HashSet<Integer>();
-      for (var same:copies) out.addAll(same.subList(1,same.size()));
+    /** One owner index per step. A repeated record can provide a different linked key on each row. */
+    private void linked(BitSet complete,int[] owners,Set<String> invalid) {
+      var held=new BitSet();
+      var out=new BitSet();
+      for (var same:copies) for (int i:same.subList(1,same.size())) out.set(i);
       for (var node:plan.path("nodes")) for (var step:node.path("path")) {
         if (step.has("recordGroup") || step.path("key").isEmpty()) continue;
-        var key=new ArrayList<String>();
-        for (var field:step.get("key")) key.add(field.asText());
-        var first=new HashMap<List<Object>,Integer>();
+        var key=names(step.get("key"));
+        if (!Collections.disjoint(key,invalid)) continue;
+        var owner=new HashMap<Tuple,Integer>();
+        var entering=new HashMap<Tuple,Integer>();
         var repeated=new LinkedHashMap<Integer,List<Integer>>();
-        for (int i=0;i<codes.length;i++) {
-          if (codes[i]!=null || out.contains(i) || !"INCLUDE".equals(member[i].path("action").asText())) continue;
+        boolean conflict=false;
+        for (int i=complete.nextSetBit(0);i>=0;i=complete.nextSetBit(i+1)) {
           var tuple=tuple(key,i);
-          if (tuple.contains(null)) continue;
-          var before=first.putIfAbsent(tuple,i);
-          if (before!=null) repeated.computeIfAbsent(before,x->new ArrayList<>(List.of(before))).add(i);
+          if (tuple==null) continue;
+          var first=owner.putIfAbsent(tuple,owners[i]);
+          if (first!=null && first!=owners[i]) conflict=true;
+          // Preserve the review of choices: quarantine only collisions between rows actually let in.
+          if (choices.isEmpty() || codes[i]!=null || out.get(i)) continue;
+          var before=entering.putIfAbsent(tuple,i);
+          if (before!=null) repeated.computeIfAbsent(before,x->new ArrayList<>(List.of(x))).add(i);
         }
+        if (conflict) issues.add("NODE_KEY_REPEATED");
         for (var same:repeated.values()) {
-          held.addAll(same);
+          same.forEach(held::set);
           relate(same);
         }
       }
-      for (int i:held) codes[i]=Code.KEY_REPEATED;
+      held.stream().forEach(i->codes[i]=Code.KEY_REPEATED);
     }
 
     List<Better> better(int inside) {
@@ -455,7 +559,7 @@ final class RowCsvRows {
     }
 
     private int repeated(JsonNode group,List<String> key) {
-      var seen=new HashSet<List<Object>>();
+      var seen=new HashSet<Tuple>();
       for (int i=0;i<codes.length;i++) if (member[i]==group && codes[i]==Code.KEY_REPEATED) seen.add(tuple(key,i));
       return seen.size();
     }

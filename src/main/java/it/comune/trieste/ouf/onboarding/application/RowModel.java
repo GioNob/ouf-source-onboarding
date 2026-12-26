@@ -72,7 +72,9 @@ final class RowModel {
     var maps = maps(plan,manifest,schema);
     Set<String> included = new HashSet<>();
     leaves.forEach((f,l) -> { if ("INCLUDE".equals(l.get("action").asText())) included.add(f); });
-    groups(groups.values(),projection,layout,included);
+    boolean csvV2=!schema && RowV2.is(model);
+    groups(groups.values(),projection,layout,included,csvV2);
+    if (csvV2) RowCsvKeyPlan.check(plan,leaves);
     for (var entry : nodes.entrySet()) {
       var n = entry.getValue();
       proof(n,evidence);
@@ -143,7 +145,8 @@ final class RowModel {
     require(!schema || pending.containsAll(OBLIGATIONS),"LOT_OBLIGATIONS");
   }
 
-  private static void groups(Collection<JsonNode> groups, JsonNode projection, SourceApiSchemaV2.Layout layout, Set<String> included) {
+  private static void groups(Collection<JsonNode> groups, JsonNode projection, SourceApiSchemaV2.Layout layout,
+                             Set<String> included,boolean csvV2) {
     var keys = new HashSet<String>();
     int defaults = 0;
     boolean any = false;
@@ -160,7 +163,7 @@ final class RowModel {
     require(layout.mandatory.containsAll(keys) && included.containsAll(keys),"RECORD_KEY");
     for (var g : groups) for (var condition : g.get("when")) {
       String f = condition.get("field").asText();
-      require(layout.columns.containsKey(f) && !keys.contains(f),"GROUP_CONDITION");
+      require(layout.columns.containsKey(f) && (csvV2 || !keys.contains(f)),"GROUP_CONDITION");
     }
   }
 

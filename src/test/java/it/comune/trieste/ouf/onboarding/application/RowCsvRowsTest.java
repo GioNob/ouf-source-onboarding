@@ -281,17 +281,35 @@ class RowCsvRowsTest {
     assertThat(rows(linked,shared,guaranteed("codice"))).containsExactly("!KEY_REPEATED","!KEY_REPEATED","!KEY_REPEATED","all");
   }
 
+  @Test void identicalQuestionsKeepPlanOrderEvenWhenTheSecondGroupAppearsFirst() {
+    String csv="codice;altro;tipo\n1;x;b\n1;x;b\n2;y;a\n2;y;a\n3;z;a\n";
+    var plan=basis(csv,";","codice");
+    var second=group(plan).deepCopy().put("id","second");
+    second.putArray("when").addObject().put("field","tipo").putArray("in").add("b");
+    second.putArray("key").add("altro");
+    ((ArrayNode)plan.at("/plan/groups")).add(second);
+    var questions=RowCsvFiles.freeze(plan,bytes(csv)).rows().questions(8);
+    assertThat(questions).extracting(RowCsvRows.Question::key).containsExactly(List.of("codice"),List.of("altro"));
+  }
+
   @Test void aRowLetInByAChoiceIsCheckedForItsLinkedObject() {
     String csv="codice;via\n1;a\n1;b\n2;b\n3;c\nTOTALE;\n";
     var basis=basis(csv,";","codice");
     step(basis,"via");
-    // Semantic has read the linked object of the first row only.
-    assertThat(rows(basis,csv)).containsExactly("!KEY_REPEATED","!KEY_REPEATED","all","all","!NODE_KEY_MISSING");
+    // The conflict belongs to the step, independently of the reason assigned to each row.
+    var frozen=RowCsvFiles.freeze(basis,bytes(csv));
+    assertThat(RowCsvFiles.outcome(frozen)).containsExactly("!KEY_REPEATED","!KEY_REPEATED","all","all","!NODE_KEY_MISSING");
+    var cached=new RowCsvReading(frozen,bytes(csv).length,true).frozen();
+    for (var read:List.of(frozen,cached)) {
+      assertThat(read.issues()).containsExactly("NODE_KEY_REPEATED");
+      assertThatThrownBy(()->RowCsv.keys(basis,read,false)).hasMessage("NODE_KEY_REPEATED");
+    }
     var choice=without(0,4);
     assertThat(rows(basis,csv,choice)).containsExactly("!NOT_A_RECORD","!KEY_REPEATED","!KEY_REPEATED","all","!NOT_A_RECORD");
     assertThat(rows(basis,csv,choice)).isEqualTo(rows(basis,csv,choice));
     // The other way round the row enters.
     assertThat(rows(basis,csv,without(1,4))).containsExactly("all","!NOT_A_RECORD","all","all","!NOT_A_RECORD");
+    assertThat(RowCsv.freeze(basis,bytes(csv),without(1,4)).issues()).isEmpty();
     for (var wrong:List.of(5,99)) assertThatThrownBy(()->rows(basis,csv,without(wrong))).hasMessage(RowCsvChoices.INVALID);
   }
 
