@@ -66,14 +66,15 @@ class RowExchangeApi {
     var report=exchange.report(principal(request),analysisId,lotId);
     return page("Rapporto del lotto","<h2>Esito di Ingestion · "+esc(report.path("status").asText())+"</h2>"
         +(report.path("conflict").asBoolean()?"<p>Consegne discordanti. È necessario un riesame.</p>":"")
-        +heldRows(report.path("heldRows"))
+        +heldRows(report)
         +"<p>La visibilità è decisa da UDP e non è attestata da questo rapporto.</p>"
         +(report.path("assessmentUnavailable").asBoolean() || report.path("reviews").size()>report.path("proposals").size()?"<p>Valutazione dei distinti incompleta. Occorre la prova autorizzata.</p>":"")
         +"<p>Le misure si riferiscono alla revisione indicata. I codici irrisolti richiedono un riesame umano. "
         +"Nessuna mappa è stata aggiornata automaticamente.</p><pre>"+esc(report.toPrettyString())+"</pre>");
   }
 
-  private static String heldRows(JsonNode counts) {
+  private static String heldRows(JsonNode report) {
+    var counts=report.path("heldRows");
     long rows=counts.path("rows").asLong();
     if (rows==0) return "";
     long withoutId=counts.path("withoutId").asLong();
@@ -84,7 +85,7 @@ class RowExchangeApi {
     if (withoutId>1) message+=" Di "+withoutId+" righe non si capisce a quali oggetti si riferiscono.";
     if (withoutId>0 || !counts.path("complete").asBoolean())
       message+=" Per prudenza restano visibili anche gli oggetti che oggi non sono arrivati: alcuni potrebbero non esistere più.";
-    return "<p>Aggiornamento concluso. "+message+"</p>";
+    return "<p>"+("COMPLETE".equals(report.path("status").asText())?"Aggiornamento concluso. ":"")+message+"</p>";
   }
 
   @ExceptionHandler(SecurityException.class)

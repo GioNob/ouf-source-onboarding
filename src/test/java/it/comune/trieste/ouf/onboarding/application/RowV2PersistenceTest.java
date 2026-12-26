@@ -114,10 +114,31 @@ class RowV2PersistenceTest {
     });
   }
 
+  private void historicalApiMapping(ObjectNode b,ObjectNode m,ObjectNode catalog,UUID publication) {
+    var tenant=b.at("/scope/tenant").asText();
+    var source=b.at("/scope/sourceId").asText();
+    var ref=b.at("/scope/bundleRef").asText();
+    var insert=prepareHistoricalApiPublication(b,publication);
+    assertThat(db.sql("""
+        update ouf_onboarding.api_conversation_cadence
+        set decision='CONFIRMED',receipt_id=gen_random_uuid(),decided_at=clock_timestamp(),decided_by='author',
+            quota_expires_at=clock_timestamp()+interval '2 minutes'
+        where publication_id=:p and decision is null and expires_at>clock_timestamp()
+        """).param("p",publication).update()).isOne();
+    insert.update();
+    db.sql("""
+        insert into ouf_onboarding.row_mapping_bundle(bundle_ref,publication_id,tenant_id,source_id,analysis_id,
+          bundle_hash,receipt_ref,artifact,approved_model,manifest) values(:ref,:id,:t,:s,:a,:h,:r,:b,:m,:manifest)
+        """).param("ref",ref).param("id",publication).param("t",tenant).param("s",source)
+        .param("a",UUID.fromString(m.path("analysisId").asText())).param("h",b.path("bundleHash").asText())
+        .param("r",m.at("/result/approval/receiptRef").asText()).param("b",canonical(b))
+        .param("m",canonical(m)).param("manifest",canonical(catalog)).update();
+  }
+
   @Test void exactHistoricalPairCommitReplayAndDivergentPins() throws Exception {
     verifyInventory();
     var b=fixture("esempi/bundle-attesa");
-    var event=fixture("esempi/esito");
+    var event=withHeldRows(fixture("esempi/esito"));
     var m=model("attesa");
     var tenant=b.at("/scope/tenant").asText();
     var source=b.at("/scope/sourceId").asText();
@@ -133,21 +154,7 @@ class RowV2PersistenceTest {
     var udp=worker(tenant,"u",RowExchange.READ);
     var catalog=fixture("catalogo");
     tx.executeWithoutResult(status -> {
-      var insert=prepareHistoricalApiPublication(b,publication);
-      assertThat(db.sql("""
-          update ouf_onboarding.api_conversation_cadence
-          set decision='CONFIRMED',receipt_id=gen_random_uuid(),decided_at=clock_timestamp(),decided_by='author',
-              quota_expires_at=clock_timestamp()+interval '2 minutes'
-          where publication_id=:p and decision is null and expires_at>clock_timestamp()
-          """).param("p",publication).update()).isOne();
-      insert.update();
-      db.sql("""
-          insert into ouf_onboarding.row_mapping_bundle(bundle_ref,publication_id,tenant_id,source_id,analysis_id,
-            bundle_hash,receipt_ref,artifact,approved_model,manifest) values(:ref,:id,:t,:s,:a,:h,:r,:b,:m,:manifest)
-          """).param("ref",ref).param("id",publication).param("t",tenant).param("s",source)
-          .param("a",UUID.fromString(m.path("analysisId").asText())).param("h",b.path("bundleHash").asText())
-          .param("r",m.at("/result/approval/receiptRef").asText()).param("b",canonical(b))
-          .param("m",canonical(m)).param("manifest",canonical(catalog)).update();
+      historicalApiMapping(b,m,catalog,publication);
       assertThat(exchange.resolve(udp,ref)).isEqualTo(b);
       // Exercise the real evaluation/audit and SQL producer on this uncommitted fixture.
       var registry=new AuthorizationPolicyRegistry(db,mapper,canonicalHash);
@@ -216,5 +223,122 @@ class RowV2PersistenceTest {
           """).param("ref",ref).query(String.class).list()).containsExactlyInAnyOrder("INGESTION_RUNTIME","UDP");
       status.setRollbackOnly();
     });
+  }
+
+  /** One source, one lot after the other: the same cases of the shared contract, from the message to the page. */
+  @Test void heldRowsTravelFromTheLotToTheReport() throws Exception {
+    verifyInventory();
+    var b=fixture("esempi/bundle-attesa");
+    var m=model("attesa");
+    var tenant=b.at("/scope/tenant").asText();
+    var access=mock(AuthorizationPolicyRegistry.class);
+    when(access.authorizeMappingRead(any(),any(),anyString())).thenReturn(new AuthorizationDecision(true,"ALLOW","test","test",1));
+    var hidden=new java.util.concurrent.atomic.AtomicBoolean();
+    when(access.authorizeActive(any(),any(),anyString(),anyString(),any())).thenAnswer(call->{
+      it.comune.trieste.ouf.authorization.ResourceContext target=call.getArgument(1);
+      boolean allowed=!hidden.get() || !"/tono".equals(target.attributes().get("field"));
+      return new AuthorizationDecision(allowed,allowed?"ALLOW":"DENY","test","test",1);
+    });
+    var exchange=new RowExchange(db,access,new RuntimePublicationEnvelope(JSON,tenant,MAX_BYTES),"i","u");
+    var http=new Http(exchange,tenant,b.at("/scope/sourceId").asText(),m.path("analysisId").asText());
+    var catalog=fixture("catalogo");
+    try {
+      tx.executeWithoutResult(status->{
+        status.setRollbackOnly();
+        historicalApiMapping(b,m,catalog,UUID.randomUUID());
+        try {
+          for (var wrong:HeldRowsTest.invalid().entrySet()) {
+            var reply=http.send(wrong.getValue().event());
+            assertThat(reply.getStatus()).as(wrong.getKey()).isEqualTo(422);
+            assertThat(reply.getContentAsString()).as(wrong.getKey())
+                .isEqualTo("{\"code\":\""+wrong.getValue().code()+"\"}").doesNotContain("sha256:");
+          }
+          assertThat(stored()).isZero();
+          for (var name:HeldRowsTest.CASES.keySet()) {
+            var event=HeldRowsTest.outcome(name);
+            var first=http.send(event);
+            assertThat(first.getStatus()).as(name).isEqualTo(200);
+            assertThat(parse(first.getContentAsByteArray()).path("duplicate").asBoolean()).isFalse();
+            var again=http.send(event);
+            assertThat(again.getStatus()).isEqualTo(200);
+            assertThat(parse(again.getContentAsByteArray()).path("duplicate").asBoolean()).isTrue();
+            assertThat(parse(again.getContentAsByteArray()).get("receiptRef"))
+                .isEqualTo(parse(first.getContentAsByteArray()).get("receiptRef"));
+
+            var held=event.get("heldRows");
+            String all=http.page(event);
+            assertThat(all).as(name).contains("&quot;heldRows&quot;","&quot;withoutId&quot; : "+held.get("withoutId"))
+                .contains(HeldRowsTest.CASES.get(name).sentence());
+            for (String list:List.of("ids","excludedIds")) {
+              assertThat(all).doesNotContain("&quot;"+list+"&quot;");
+              for (var id:held.get(list)) if (all.contains(id.textValue())) fail(name+" shows a fingerprint");
+            }
+            hidden.set(true);
+            String some=http.page(event);
+            assertThat(some).as(name).contains("Rapporto del lotto").doesNotContain("quarantena","heldRows","withoutId");
+            for (var id:held.get("ids")) if (some.contains(id.textValue())) fail(name+" shows a fingerprint");
+            hidden.set(false);
+          }
+          assertThat(stored()).isEqualTo(HeldRowsTest.CASES.size());
+
+          // The same lot that tells another story is an incident, never a second receipt.
+          var changed=HeldRowsTest.outcome("C1");
+          ((ObjectNode)changed.get("heldRows")).put("complete",false);
+          sign(changed);
+          assertThat(http.send(changed).getStatus()).isEqualTo(409);
+          assertThat(stored()).isEqualTo(HeldRowsTest.CASES.size());
+        } catch (Exception failure) {
+          throw new IllegalStateException(failure);
+        }
+      });
+    } finally {
+      org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
+  }
+
+  private int stored() {
+    return db.sql("select count(*) from ouf_onboarding.row_lot_outcome where bundle_ref=:r")
+        .param("r",HeldRowsTest.REF).query(Integer.class).single();
+  }
+
+  /** The real endpoint. Only the identity, which Gateway and IAM would have checked, is prepared here. */
+  private static final class Http {
+    final org.springframework.test.web.servlet.MockMvc mvc;
+    final String tenant,analysis;
+
+    Http(RowExchange exchange,String tenant,String source,String analysis) throws Exception {
+      this.tenant=tenant;
+      this.analysis=analysis;
+      var type=Class.forName("it.comune.trieste.ouf.onboarding.api.RowExchangeApi");
+      var constructor=type.getDeclaredConstructor(RowExchange.class);
+      constructor.setAccessible(true);
+      var endpoint=constructor.newInstance(exchange);
+      org.springframework.test.util.ReflectionTestUtils.setField(endpoint,"binding",
+          mock(Class.forName("it.comune.trieste.ouf.onboarding.api.CsvBinding"),
+              call->"source".equals(call.getMethod().getName())?source:null));
+      mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(endpoint).build();
+      org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(
+          mock(org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken.class));
+    }
+
+    private static final String PRINCIPAL=it.comune.trieste.ouf.authorization.ServletAuthorization.TRUSTED_PRINCIPAL;
+
+    org.springframework.mock.web.MockHttpServletResponse send(ObjectNode event) throws Exception {
+      return mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+          .post("/api/internal/v1/onboarding/lot-outcomes").contentType("application/json").content(JSON.writeValueAsBytes(event))
+          .requestAttr(PRINCIPAL,new it.comune.trieste.ouf.authorization.TrustedPrincipal(worker(tenant,"i",RowExchange.WRITE))))
+          .andReturn().getResponse();
+    }
+
+    String page(ObjectNode event) throws Exception {
+      var reader=new PrincipalContext("reader",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
+          Set.of(RowExchange.READ));
+      var reply=mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+          .get("/trusted-human/onboarding/row-model/"+analysis+"/lots/"+event.at("/lot/lotId").asText())
+          .requestAttr("ouf.permissionThsSession",true)
+          .requestAttr(PRINCIPAL,new it.comune.trieste.ouf.authorization.TrustedPrincipal(reader))).andReturn().getResponse();
+      assertThat(reply.getStatus()).isEqualTo(200);
+      return reply.getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+    }
   }
 }
