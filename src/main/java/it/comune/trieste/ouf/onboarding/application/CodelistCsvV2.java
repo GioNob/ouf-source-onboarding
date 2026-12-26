@@ -75,7 +75,7 @@ final class CodelistCsvV2 {
   }
 
   // The transport adds prose to the closed profile. Never forward the peer's text.
-  private static void describe(ObjectNode out) {
+  static void describe(ObjectNode out) {
     boolean third=out.path("contract").asText().endsWith(".v3");
     for (String group:List.of("rows","distinct")) if (!out.has(group)) {
       var counts=out.putObject(group);

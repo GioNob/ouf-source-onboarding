@@ -119,6 +119,20 @@ final class RowCsvRows {
   }
 
   /**
+   * The counts of a vocabulary, and the sentences made of them, over the rows that enter only.
+   * The rows out were sent without cells: they are among the missing.
+   */
+  static void onlyEntering(ObjectNode summary,int out) {
+    var rows=(ObjectNode)summary.get("rows");
+    var distinct=(ObjectNode)summary.get("distinct");
+    long missing=rows.path("missing").asLong()-out;
+    if (out==0 || missing<0) return;
+    rows.put("total",rows.get("total").asLong()-out).put("missing",missing);
+    if (missing==0) distinct.put("total",distinct.get("total").asLong()-distinct.path("missing").asLong()).put("missing",0);
+    if (summary.has("explanation")) CodelistCsvV2.describe(summary);
+  }
+
+  /**
    * One pass in the order of the codes: the first case that applies to a row is its reason.
    *
    * @param cells every column of the file, also those the plan leaves out
