@@ -61,10 +61,16 @@ abstract class RowCsvPracticeFixture {
     return text.toString().getBytes(StandardCharsets.UTF_8);
   }
 
+  /** Who owns the practices. Another file of the same list needs the same owner. */
+  String tenant() { return UUID.randomUUID().toString(); }
+
+  /** What the person chose before the opening. */
+  void opening(ObjectNode open) {}
+
   /** One practice with its own file and tenant. */
   final class Practice {
     final UUID asset=UUID.randomUUID(),profile=UUID.randomUUID();
-    final String tenant=UUID.randomUUID().toString(),ref="object://managed-files/"+asset;
+    final String tenant=tenant(),ref="object://managed-files/"+asset;
     final PrincipalContext user=new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,"mcp",
         "acr","issuer","audience",Set.of(PREPARE,READ,RowModelService.REVIEW,"ouf.managed-source.onboarding.create"));
     final ObjectNode vector=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
@@ -112,6 +118,7 @@ abstract class RowCsvPracticeFixture {
       if (typed) open.put("readerProofsContract",RowCsvReaderProofs.V3).put("batchId",batch()).put("analysisId",analysis.toString())
           .put("expectedRevision",17);
       when(semantic.readerCatalog(eq(tenant),anyBoolean())).thenReturn(release);
+      opening(open);
       var opened=csv.open(user,open,"open");
       id=(String)opened.get("sourceId");
       scope=new RowModelArchive.Scope((UUID)opened.get("onboardingVersionId"),analysis);

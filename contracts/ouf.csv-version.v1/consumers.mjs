@@ -37,13 +37,13 @@ const unique = (items,key,code='CSV_ROLE') =>
 
 // Riferimenti permanenti. Le decisioni sono prove esterne alla proposta.
 export function continuity(plan,old,proofs=[],before=[],after=[]) {
-  unique(plan.groups,g=>g.group);
   unique(plan.nodes,n=>canonical([n.node,n.step]));
-  unique(plan.nodes,n=>canonical([n.parentRoleRef,n.direction,n.propertyIri]));
   const root = plan.groups[0].roleRef;
   for (const group of plan.groups) same(group.roleRef,root,'CSV_ROLE');
   const everywhere = [...plan.nodes,...plan.retired.nodes];
   unique([...everywhere,{roleRef:root}],n=>n.roleRef);
+  unique(everywhere,n=>canonical([n.parentRoleRef,n.direction,n.propertyIri]));
+  unique([...plan.groups,...plan.retired.groups],g=>g.group);
   for (const entry of [...plan.groups,...everywhere,...plan.retired.groups]) if (entry.key) {
     unique(entry.key,k=>k.field);
     unique(entry.key,k=>k.componentRef);
@@ -65,30 +65,31 @@ export function continuity(plan,old,proofs=[],before=[],after=[]) {
   const renamed = list => list.map(e=>e.key?{...e,key:e.key.map(name)}:e);
   const [groups,nodes] = [renamed(old.groups),renamed(old.nodes)];
   const [goneGroups,goneNodes] = [renamed(old.retired.groups),renamed(old.retired.nodes)];
+  // Due colonne diverse non prendono lo stesso nome dentro le chiavi note.
+  for (const entry of [...old.groups,...old.nodes,...old.retired.groups,...old.retired.nodes]) for (const {field} of entry.key??[])
+    requireThat(!changes.some(c=>c.to===field) || changes.some(c=>c.from===field),'CSV_KEY_CHANGE');
   const columns = e => e.key.map(k=>k.field), types = e => e.key.map(k=>k.type);
 
-  // Gruppi. Stesso nome, stessa voce. Uno nuovo non legge da altre colonne una chiave dello stesso tipo.
+  // Gruppi. Stesso nome, stessa voce, anche se era stato tolto. Uno nuovo non legge da altre colonne una chiave dello stesso tipo.
+  const everyGroup = [...groups,...goneGroups];
   for (const group of plan.groups) {
-    const live = groups.find(g=>g.group===group.group);
-    if (live) same(group,live,'CSV_KEY_CHANGE');
+    for (const part of group.key) for (const k of everyGroup.flatMap(g=>g.key))
+      requireThat(k.field!==part.field || k.type===part.type,'CSV_KEY_CHANGE');
+    const known = everyGroup.find(g=>g.group===group.group);
+    if (known) same(group,known,'CSV_KEY_CHANGE');
     else {
-      const alike = [...groups,...goneGroups].filter(g=>equal(types(g),types(group)));
+      const alike = everyGroup.filter(g=>equal(types(g),types(group)));
       requireThat(!alike.length || alike.some(g=>equal(columns(g),columns(group))),'CSV_KEY_CHANGE');
     }
   }
   requireThat(plan.groups.some(p=>groups.some(g=>equal([columns(g),types(g)],[columns(p),types(p)]))),'CSV_KEY_CHANGE');
-  same(plan.retired.groups,[...goneGroups.filter(g=>!plan.groups.some(p=>equal(p,g))),
-    ...groups.filter(g=>!plan.groups.some(p=>p.group===g.group))],'CSV_KEY_CHANGE');
+  same(plan.retired.groups,[...goneGroups,...groups].filter(g=>!plan.groups.some(p=>p.group===g.group)),'CSV_KEY_CHANGE');
 
-  // Collegati. Il percorso trova il ruolo vivo, la definizione intera quello ritirato.
+  // Collegati. Il percorso trova il ruolo, vivo o ritirato. La cardinalità si prova di nuovo a ogni versione.
   const path = n => [n.parentRoleRef,n.propertyIri,n.direction];
-  const role = ({node,step,recordGroup,...n}) => ({...n,reference:recordGroup!==undefined});
-  const definition = n => {
-    const {roleRef,singlePerParent,...rest} = role(n);
-    return {...rest,key:n.key?.map(({field,type})=>({field,type}))};
-  };
+  const role = ({node,step,recordGroup,singlePerParent,...n}) => ({...n,reference:recordGroup!==undefined});
   for (const node of plan.nodes) {
-    const known = nodes.find(n=>equal(path(n),path(node)))??goneNodes.find(n=>equal(definition(n),definition(node)));
+    const known = [...nodes,...goneNodes].find(n=>equal(path(n),path(node)));
     if (known) same(role(node),role(known),'CSV_KEY_CHANGE');
     else requireThat(![...nodes,...goneNodes].some(n=>n.roleRef===node.roleRef),'CSV_KEY_CHANGE');
   }

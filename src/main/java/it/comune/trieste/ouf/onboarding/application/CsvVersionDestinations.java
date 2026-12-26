@@ -66,15 +66,24 @@ final class CsvVersionDestinations {
     CsvComparison.SCHEMA.part("destination",destination);
     String source=destination.required("sourceId").asText();
     if(!allowed(actor,source)) throw new SecurityException();
+    return base(new CsvVersions.Owner(actor.tenantId(),actor.issuer(),actor.subjectId()),destination)
+        .map(b->new CsvIdentityPlan.Base(b.model(),b.start(),b.outcome(),verifiedGeneration.toString(),b.decisionId()))
+        .orElseThrow(()->SourceApiConversation.conflict("CSV_BASE_CHANGED"));
+  }
+
+  /** The current version of a list of this owner, without its generation. The caller authorizes the operation. */
+  Optional<CsvIdentityPlan.Base> base(CsvVersions.Owner owner,JsonNode destination) {
+    CsvComparison.SCHEMA.part("destination",destination);
+    String source=destination.required("sourceId").asText();
     var base=db.sql("select b.approved_model,j.opening,o.artifact,d.decision_id "+OWNED+"""
          and p.source_id=:s and p.practice_id=:p and b.bundle_ref=:b
-        """).param("t",actor.tenantId()).param("i",actor.issuer()).param("u",actor.subjectId())
+        """).param("t",owner.tenant()).param("i",owner.issuer()).param("u",owner.subject())
         .param("s",source).param("p",UUID.fromString(destination.required("basePracticeRef").asText()))
         .param("b",destination.required("basePublicationRef").asText())
         .query((r,i)->new CsvIdentityPlan.Base(parseFile(r.getString(1)),parseFile(r.getString(2)),
-            parseFile(r.getString(3)),verifiedGeneration.toString(),r.getString(4)))
-        .optional().orElseThrow(()->SourceApiConversation.conflict("CSV_BASE_CHANGED"));
-    base.continuity(destination);
+            parseFile(r.getString(3)),null,r.getString(4)))
+        .optional();
+    base.ifPresent(b->b.continuity(destination));
     return base;
   }
 }

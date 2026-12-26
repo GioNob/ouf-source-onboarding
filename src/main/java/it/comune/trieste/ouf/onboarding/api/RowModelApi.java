@@ -274,6 +274,21 @@ public class RowModelApi {
         args.path("view").asText("FIELDS"),version != null));
   }
 
+  /** The published lists that the person may update with a new file. */
+  @PostMapping(value="/destinations", consumes=MediaType.APPLICATION_JSON_VALUE)
+  ResponseEntity<?> destinations(HttpServletRequest request) throws IOException {
+    var raw=read(request,65536);
+    var actor=verify(request,raw,ManagedOnboardingReviewService.READ);
+    fields(RowModelService.request(raw).required("Arguments"));
+    if (csv==null) return ResponseEntity.notFound().build();
+    var lists=csv.destinations(actor);
+    if (lists.isEmpty()) return ResponseEntity.notFound().build();
+    byte[] bytes=lists.get().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    if (bytes.length>65536) throw new DomainFailure(HttpStatus.PAYLOAD_TOO_LARGE,"ROW_SIZE","ROW_SIZE");
+    verify(request,raw,ManagedOnboardingReviewService.READ);
+    return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore()).body(bytes);
+  }
+
   @PostMapping(value="/propose", consumes=MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<?> propose(HttpServletRequest request) throws IOException {
     var raw=read(request,csv==null?65536:2*1024*1024);

@@ -13,7 +13,14 @@ final class RowCsvCompiler {
                   ObjectNode model,ObjectNode manifest,ObjectNode terms,String generation,
                   String staging,Instant time,String environment,String policy,String proofHash,
                   RowCsvReaderProofs.PartialRule partialRule,boolean links,
-                  RowCsvChoices choices,String outcomeHash) {
+                  RowCsvChoices choices,String outcomeHash,int number,CsvVersions.Version version) {
+    Approval(UUID practice,UUID challenge,UUID decision,String configurationHash,int revision,
+             ObjectNode model,ObjectNode manifest,ObjectNode terms,String generation,
+             String staging,Instant time,String environment,String policy,String proofHash,
+             RowCsvReaderProofs.PartialRule partialRule,boolean links,RowCsvChoices choices,String outcomeHash) {
+      this(practice,challenge,decision,configurationHash,revision,model,manifest,terms,generation,
+          staging,time,environment,policy,proofHash,partialRule,links,choices,outcomeHash,1,null);
+    }
     Approval(UUID practice,UUID challenge,UUID decision,String configurationHash,int revision,
              ObjectNode model,ObjectNode manifest,ObjectNode terms,String generation,
              String staging,Instant time,String environment,String policy,String proofHash) {
@@ -61,6 +68,7 @@ final class RowCsvCompiler {
     var asset=file.asset();
     // The rows that enter are those of the approved card.
     require(a.outcomeHash()==null || a.outcomeHash().equals(hash(asset.get("rowGroups"))),"VALUE_EVIDENCE_MISSING");
+    require(a.version()==null || CsvComparison.sameFile(a.version().asset(),asset),"CSV_DRIFT");
     String receipt="ths:row-model:"+a.decision;
     ((ObjectNode)model.required("result")).putObject("approval").put("channel","THS").put("receiptRef",receipt)
         .put("basisHash",RowModel.binding(model).path("basisHash").asText()).put("rulesHash",hash(model.at("/result/rules")));
@@ -68,7 +76,8 @@ final class RowCsvCompiler {
         .put("configurationHash",a.configurationHash);
     if (a.links) ths.put(RowCsvLinks.FIELD,true);
     var root=plan.at("/roots/record").asText();
-    var type="CSV_"+hash(plan.at("/roots/record")).substring(7,23).toUpperCase(Locale.ROOT);
+    // The versions of a list keep the technical type of the first one, also when the class of the object changes.
+    var type=a.version()!=null?a.version().type():"CSV_"+hash(plan.at("/roots/record")).substring(7,23).toUpperCase(Locale.ROOT);
     String schema="onboarding://sources/"+id+"/schemas/"+type;
     var c=a.terms.deepCopy();
     var semantic=(ObjectNode)c.required("semanticMapping");
@@ -162,16 +171,16 @@ final class RowCsvCompiler {
       }
     }
     Map<String,Object> config=JSON.convertValue(c,new com.fasterxml.jackson.core.type.TypeReference<>(){});
-    var nativeBundle=compiler.compile(id,a.practice,1,a.configurationHash,config,a.time,CodelistProfiles.profile(model));
+    var nativeBundle=compiler.compile(id,a.practice,a.number,a.configurationHash,config,a.time,CodelistProfiles.profile(model));
     var publication=JSON.<ObjectNode>valueToTree(nativeBundle);
     var scope=JSON.createObjectNode().put("tenant",model.required("tenant").asText()).put("sourceId",id)
-        .put("typeCode",type).put("bundleRef",SourceApiCadence.publicationRef(nativeBundle)).put("bundleVersion","1");
+        .put("typeCode",type).put("bundleRef",SourceApiCadence.publicationRef(nativeBundle)).put("bundleVersion",Integer.toString(a.number));
     var pins=new MappingBundleCompiler.Publication(scope,mappingId,a.configurationHash,a.revision,a.generation,
         schema,a.policy,"FULL_SNAPSHOT",projections);
     var mapping=MappingBundleCompiler.compile(model,a.manifest,pins,local,a.links);
     RowPublication.executionPins(publication,mapping,a.manifest,local);
     var check=RowPublication.envelope(publication,mapping,model,a.manifest,ths,a.decision.toString(),a.challenge.toString());
-    check.set("asset",asset);
+    check.set("asset",a.version()==null?asset:a.version().asset());
     measure(check);
     return check;
   }

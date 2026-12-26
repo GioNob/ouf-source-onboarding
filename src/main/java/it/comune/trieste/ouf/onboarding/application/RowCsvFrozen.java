@@ -39,7 +39,7 @@ final class RowCsvFrozen implements RowCsvReadings.Held {
   record View(String hash,String evidenceHash,int rows,ObjectNode document) {
     static View of(ObjectNode candidate) {
       return new View(RowJson.hash(candidate),RowJson.hash(candidate.required("evidence")),
-          candidate.at("/asset/rowGroups").size(),candidate);
+          candidate.at("/asset/rows").asInt(candidate.at("/asset/rowGroups").size()),candidate);
     }
   }
 

@@ -41,6 +41,43 @@ class RowModelApiTest {
     assertThat(((java.util.Map<?,?>)reply.getBody()).get("reason")).isEqualTo("CATALOG_READ_DENIED");
   }
 
+  /** The lists of the person who asks, or nothing at all while the choice is off. */
+  @Test void theListsToUpdateAreThoseOfTheDelegatedPerson() throws Exception {
+    var receipts=mock(PermissionDelegationVerifier.class);
+    var csv=mock(it.comune.trieste.ouf.onboarding.application.RowCsvPractice.class);
+    var api=new RowModelApi(receipts,mock(RowModelService.class));
+    org.springframework.test.util.ReflectionTestUtils.setField(api,"csv",csv);
+    var json=new com.fasterxml.jackson.databind.ObjectMapper();
+    var read=it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService.READ;
+    var actor=new it.comune.trieste.ouf.authorization.PrincipalContext("reader","synthetic",
+        it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",java.util.Set.of(read));
+    var body=json.createObjectNode().put("CapabilityID",read).put("GatewayBindingRef","capability://"+read);
+    var args=body.putObject("Arguments");
+    var request=new MockHttpServletRequest("POST",RowModelApi.PATH+"/destinations");
+    request.setContent(json.writeValueAsBytes(body));
+    request.addHeader(SourceApiMcpApi.HEADER,"delegation");
+    when(receipts.verifySourceApi(eq("delegation"),eq(request.getRequestURI()),eq(read),any()))
+        .thenReturn(new PermissionDelegationVerifier.Delegated(actor,"key"));
+    when(csv.destinations(actor)).thenReturn(java.util.Optional.empty());
+    assertThat(api.destinations(request).getStatusCode().value()).isEqualTo(404);
+    var lists=json.createArrayNode();
+    lists.addObject().put("name","Fontane");
+    when(csv.destinations(actor)).thenReturn(java.util.Optional.of(lists));
+    request.setContent(json.writeValueAsBytes(body));
+    var reply=api.destinations(request);
+    assertThat(json.readTree((byte[])reply.getBody())).isEqualTo(lists);
+    assertThat(reply.getHeaders().getCacheControl()).contains("no-store");
+    args.put("tenant","another");
+    request.setContent(json.writeValueAsBytes(body));
+    assertThatThrownBy(()->api.destinations(request)).isInstanceOf(IllegalArgumentException.class);
+    doThrow(new SecurityException()).when(receipts).verifySourceApi(any(),any(),any(),any());
+    args.remove("tenant");
+    request.setContent(json.writeValueAsBytes(body));
+    clearInvocations(csv);
+    assertThatThrownBy(()->api.destinations(request)).isInstanceOf(SecurityException.class);
+    verifyNoInteractions(csv);
+  }
+
   @Test void sourceSharesThePrivatePinBoundary() throws Exception {
     var api=new RowModelApi(mock(PermissionDelegationVerifier.class),mock(RowModelService.class));
     var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(api).build();

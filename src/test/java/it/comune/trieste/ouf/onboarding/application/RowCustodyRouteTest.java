@@ -243,6 +243,53 @@ class RowCustodyRouteTest {
     verifyNoInteractions(client);
   }
 
+  /** The comparison of a version: the same permission as the check of a candidate, no approval yet, outside the binding. */
+  @Test void theComparisonOfAVersionHasItsOwnOptionalRoute() throws Exception {
+    Consumer<ArrayNode> added=routes->{
+      for(var item:routes) if("CHECK".equals(item.path("operation").asText()) && "UDP".equals(item.path("recipient").asText())) {
+        var route=((com.fasterxml.jackson.databind.node.ObjectNode)item).deepCopy();
+        route.remove("exchangeUrl");
+        routes.add(route.put("operation","CSV_VERSION").put("tokenFile","/run/tokens/csv-version") // Every operation has its own.
+            .put("url",route.get("url").asText().replaceFirst("/udp/.*","/udp/csv-version")));
+        return;
+      }
+    };
+    var gateway=gateway(added);
+    assertThat(gateway.rehearsalProfile(TENANT,"csv-1").binding())
+        .isEqualTo(gateway(routes->{}).rehearsalProfile(TENANT,"csv-1").binding());
+    var request=JSON.createObjectNode().put("comparisonRef",UUID.randomUUID().toString());
+    // The host does not exist: the request passed every check and was sent.
+    assertThatThrownBy(()->gateway.version(TENANT,"csv-1","lookup",request)).isInstanceOf(RowDelivery.Transient.class);
+    verify(policies).requireExecution(any(),eq("csv-1"),eq("ouf.udp.mapping.check"));
+    verifyNoInteractions(practice);
+    assertThatThrownBy(()->gateway(routes->{}).version(TENANT,"csv-1","lookup",request)).isInstanceOf(SecurityException.class);
+    var key=new RowControlGateway.Key(TENANT,"$CSV","ONBOARDING","UDP","CSV_VERSION");
+    String base="https://gateway.invalid/api/internal/v1/udp/";
+    for(String path:List.of("csv-version/","csv-versions","row-model/check"))
+      assertThatThrownBy(()->RowControlGateway.validate(key,java.net.URI.create(base+path),null,"ouf.udp.mapping.check"))
+          .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  /** The status first, then the code of the contract. Any other refusal is a disagreement between services: it waits. */
+  @Test void onlyARefusalOfTheContractClosesAComparison() throws Exception {
+    java.util.function.BiFunction<Integer,String,Object> answer=(status,body)->{
+      try {
+        return RowControlGateway.versionReply(status,List.of("7"),new java.io.ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+      } catch(RuntimeException told) { return told; }
+      catch(InterruptedException stopped) { throw new AssertionError(stopped); }
+    };
+    String refused="{\"code\":\"CSV_KEY_CHANGE\",\"instruction\":\"Ripristina la chiave.\"}";
+    for(int status:List.of(408,425,429,500,503))
+      assertThat(answer.apply(status,refused)).isInstanceOfSatisfying(RowDelivery.Transient.class,
+          t->assertThat(RowCsvPractice.retryDelay(t)).hasSeconds(7));
+    assertThat(answer.apply(422,refused)).isInstanceOfSatisfying(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,
+        f->assertThat(f.code()).isEqualTo("CSV_KEY_CHANGE"));
+    assertThat(answer.apply(409,"{\"state\":\"STALE\",\"code\":\"CSV_BASE_CHANGED\"}"))
+        .isEqualTo(JSON.createObjectNode().put("state","STALE").put("code","CSV_BASE_CHANGED"));
+    for(String body:List.of("","[]","{}","{\"code\":\"ANOTHER\"}","<html>")) for(int status:List.of(400,403,404,409,422))
+      assertThat(answer.apply(status,body)).isInstanceOf(RowDelivery.Transient.class);
+  }
+
   @Test void withoutItsRouteTheQuestionIsRefusedHere() throws Exception {
     var gateway=gateway(routes->remove(routes,"CUSTODY"));
     assertThatThrownBy(()->ask(gateway)).isInstanceOf(SecurityException.class);

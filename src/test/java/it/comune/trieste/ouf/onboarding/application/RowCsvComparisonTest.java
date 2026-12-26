@@ -60,7 +60,7 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
         .put("basePracticeRef",base.start().get("practiceRef").asText())
         .put("basePublicationRef",base.outcome().at("/lot/scope/bundleRef").asText());
     var practice=p.scope.practiceRef();
-    java.util.concurrent.Callable<CsvComparisons.Key> prepare=()->worker((op,request)->{throw new AssertionError(op);})
+    java.util.concurrent.Callable<CsvComparisons.Key> prepare=()->worker((opening,op,request)->{throw new AssertionError(op);})
         .prepare(create,model,p.bytes,RowCsvChoices.NONE,base,none,practice,"CSV_TEST","part-0",false);
     try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
       var both=pool.invokeAll(List.of(prepare,prepare));
@@ -93,7 +93,7 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     pin.put("groupsHash",manifest.hash()).set("start",comparison.start);
     result.put("comparisonHash",hash(pin));
     var lost=new AtomicBoolean();
-    CsvComparisons.Udp peer=(op,request)->{
+    CsvComparisons.Udp peer=(opening,op,request)->{
       sends.incrementAndGet();
       switch(op) {
         case "start": return progress;
@@ -152,16 +152,16 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     first.putArray("received").add(pairs.get(0));
     var last=opened.deepCopy();
     last.putArray("received").add(pairs.get(2));
-    var a=worker((op,request)->first);
+    var a=worker((opening,op,request)->first);
     a.save(comparison);
     assertTrue(a.step(key));
-    var b=worker((op,request)->{
+    var b=worker((opening,op,request)->{
       assertEquals("resume",op);
       assertEquals(1,request.get("after").intValue());
       return last;
     });
     assertTrue(b.step(key));
-    var c=worker((op,request)->{
+    var c=worker((opening,op,request)->{
       assertEquals("group",op);
       assertEquals(2,request.get("groupNo").intValue());
       var progress=opened.deepCopy();
@@ -169,7 +169,7 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
       return progress;
     });
     assertTrue(c.step(key));
-    var finalWorker=worker((op,request)->{
+    var finalWorker=worker((opening,op,request)->{
       assertEquals("finish",op);
       assertEquals(hash(pairs),request.get("groupsHash").asText());
       throw new SecurityException();
@@ -184,14 +184,14 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     var opened=RowCsvVersionTest.example("01-new").get("opened");
     var started=new CountDownLatch(1);
     var release=new CountDownLatch(1);
-    var a=worker((op,request)->{
+    var a=worker((opening,op,request)->{
       started.countDown();
       try { assertTrue(release.await(10,TimeUnit.SECONDS)); }
       catch(InterruptedException e) { throw new AssertionError(e); }
       return opened;
     });
     a.save(comparison);
-    var b=worker((op,request)->{ throw new AssertionError(); });
+    var b=worker((opening,op,request)->{ throw new AssertionError(); });
     try(var pool=Executors.newSingleThreadExecutor()) {
       var pending=pool.submit(()->a.step(key));
       try {
@@ -208,7 +208,7 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
   @Test void pauseSurvivesRestartAndAuthorityIsCheckedAgain() throws Exception {
     var comparison=fixture(2);
     var key=CsvComparisons.Key.of(comparison.start);
-    CsvComparisons.Udp absent=(op,request)->{
+    CsvComparisons.Udp absent=(opening,op,request)->{
       sends.incrementAndGet();
       throw new CsvComparisons.Wait("RATE_LIMITED",Duration.ofHours(3));
     };
@@ -224,6 +224,52 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     assertEquals(1,sends.get());
   }
 
+  @Test void theStatusOfAnAnswerComesBeforeItsCode() throws Exception {
+    var comparison=fixture(2);
+    var key=CsvComparisons.Key.of(comparison.start);
+    var failure=new AtomicReference<RuntimeException>();
+    var a=worker((opening,op,request)->{ throw failure.get(); });
+    a.save(comparison);
+    checkpoint=db.sql("select checkpoint from ouf_onboarding.csv_comparison where practice_id=:p").param("p",key.practice())
+        .query(String.class).single();
+    var later=Map.<String,Object>of("retryAfter",7200);
+    for(int status:List.of(500,502,503,504,429,425,408)) for(String code:List.of("CSV_KEY_CHANGE","CSV_BASE_CHANGED","UNKNOWN"))
+      for(var asked:List.of(Map.<String,Object>of(),later)) {
+        failure.set(new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+            org.springframework.http.HttpStatus.valueOf(status),code,"no",asked));
+        waits(a,key,status==429?"RATE_LIMITED":"SERVICE_UNAVAILABLE",asked.isEmpty()?5:7200);
+      }
+    failure.set(new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",Duration.ofHours(2),null,null,null,503));
+    waits(a,key,"SERVICE_UNAVAILABLE",7200);
+    failure.set(new RowDelivery.Transient(7200,429));
+    waits(a,key,"RATE_LIMITED",7200);
+    for(var cause:List.of(new java.net.http.HttpTimeoutException("lost"),new java.net.ConnectException(),
+        new java.io.IOException("reset"))) {
+      failure.set(new org.springframework.web.client.ResourceAccessException("lost",cause));
+      waits(a,key,"SERVICE_UNAVAILABLE",5);
+    }
+    failure.set(new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+        org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,"CSV_KEY_CHANGE","no",later));
+    now.updateAndGet(t->t.plusSeconds(7200));
+    assertTrue(a.step(key));
+    assertEquals("BLOCKED",a.status(key).get("state").asText());
+    assertEquals("CSV_KEY_CHANGE",a.status(key).get("code").asText());
+  }
+
+  private String checkpoint;
+  private void waits(CsvComparisons a,CsvComparisons.Key key,String code,long seconds) {
+    now.updateAndGet(t->t.plusSeconds(7201));
+    // Each failure is alone: the finite budget has its own proof.
+    db.sql("update ouf_onboarding.csv_comparison set checkpoint=:log,due_at=:now where practice_id=:p")
+        .param("log",checkpoint).param("now",java.sql.Timestamp.from(now.get())).param("p",key.practice()).update();
+    assertTrue(a.step(key));
+    var status=a.status(key);
+    assertEquals("WAITING",status.get("state").asText());
+    assertEquals(code,status.get("code").asText());
+    long wait=Duration.between(now.get(),Instant.parse(status.get("retryAt").asText())).toSeconds();
+    assertTrue(wait>=seconds && wait<=seconds+2,"wait "+wait);
+  }
+
   @Test void finiteAttemptsAndOneHumanRenewalWithHistory() throws Exception {
     var comparison=fixture(2);
     var key=CsvComparisons.Key.of(comparison.start);
@@ -235,7 +281,7 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
         return actor.equals(principal) && key.equals(scope);
       }
     };
-    CsvComparisons.Udp absent=(op,request)->{ throw new CsvComparisons.Wait("SERVICE_UNAVAILABLE",Duration.ZERO); };
+    CsvComparisons.Udp absent=(opening,op,request)->{ throw new CsvComparisons.Wait("SERVICE_UNAVAILABLE",Duration.ZERO); };
     var a=new CsvComparisons(db,tx,absent,decisions,now::get);
     a.save(comparison);
     a.step(key);
@@ -284,7 +330,7 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     var key=CsvComparisons.Key.of(comparison.start);
     var present=peer(comparison);
     var up=new AtomicBoolean();
-    CsvComparisons.Udp udp=(op,request)->{
+    CsvComparisons.Udp udp=(opening,op,request)->{
       sends.incrementAndGet();
       if(!up.get()) throw new CsvComparisons.Wait("SERVICE_UNAVAILABLE",Duration.ZERO);
       return present.answer(op,request);
@@ -317,7 +363,7 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     var key=CsvComparisons.Key.of(comparison.start);
     var present=peer(comparison);
     var lost=new AtomicBoolean();
-    var a=worker((op,request)->{
+    var a=worker((opening,op,request)->{
       if(op.equals("group") && !lost.getAndSet(true)) throw new CsvComparisons.Wait("SERVICE_UNAVAILABLE",Duration.ZERO);
       return present.answer(op,request);
     });
@@ -339,7 +385,7 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     var comparison=fixture(2);
     var key=CsvComparisons.Key.of(comparison.start);
     var present=peer(comparison);
-    var a=worker((op,request)->{
+    var a=worker((opening,op,request)->{
       if(op.equals("group")) throw new CsvComparisons.Wait("SERVICE_UNAVAILABLE",Duration.ZERO);
       return present.answer(op,request);
     });
@@ -358,7 +404,7 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     var key=CsvComparisons.Key.of(comparison.start);
     var x=RowCsvVersionTest.example("01-new");
     var progress=x.get("progress");
-    var a=worker((op,request)->progress);
+    var a=worker((opening,op,request)->progress);
     a.save(comparison);
     assertTrue(a.step(key));
     assertEquals("CSV_GROUP_CONFLICT",a.status(key).get("code").asText());
@@ -369,7 +415,7 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
   @Test void restartCannotExtendTheBudget() throws Exception {
     var comparison=fixture(2);
     var key=CsvComparisons.Key.of(comparison.start);
-    CsvComparisons.Udp absent=(op,request)->{ throw new CsvComparisons.Wait("SERVICE_UNAVAILABLE",Duration.ZERO); };
+    CsvComparisons.Udp absent=(opening,op,request)->{ throw new CsvComparisons.Wait("SERVICE_UNAVAILABLE",Duration.ZERO); };
     var a=worker(absent);
     a.save(comparison);
     a.step(key);

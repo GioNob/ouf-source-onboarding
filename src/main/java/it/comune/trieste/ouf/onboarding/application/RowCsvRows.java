@@ -521,9 +521,10 @@ final class RowCsvRows {
         var cell=cells.get(field).get(row);
         if (RowKeyPart.blank(cell)) return null;
         String reader=leaves.get(field).path("reader").asText();
-        var value=RowKeyPart.of(cell,reader);
+        // As in the permanent identity: the type and the value, never the spelling.
+        var value=RowKeyPart.strict(cell,reader);
         if (value==null) return null;
-        parts.add(new Part(reader,value));
+        parts.add(new Part(RowKeyPart.type(reader),value));
       }
       return new Tuple(parts);
     }

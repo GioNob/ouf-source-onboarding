@@ -1,0 +1,497 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.NullNode;
+import it.comune.trieste.ouf.authorization.AuthorizationPolicy.AuthorizationDecision;
+import it.comune.trieste.ouf.authorization.PrincipalContext;
+import it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService.Decision;
+import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
+import it.comune.trieste.ouf.onboarding.domain.*;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.*;
+import java.util.concurrent.*;
+import org.junit.jupiter.api.*;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.util.ReflectionTestUtils;
+
+/** From the published list to its next version. UDP, Ingestion and Semantic only answer. */
+@TestPropertySource(properties="ouf.onboarding.row-model.csv-version-enabled=true")
+class RowCsvUpdateTest extends RowCsvPracticeFixture {
+  @Autowired CsvComparisons comparisons;
+  @Autowired CsvVersionDestinations destinations;
+  private static final List<String> HEADER=List.of("sigla","titolo");
+  private final String owner=UUID.randomUUID().toString();
+  private final Udp udp=new Udp();
+  private ObjectNode destination=JSON.createObjectNode().put("mode","NEW");
+
+  @Override String tenant() { return owner; }
+  @Override void opening(ObjectNode open) { if(destination!=null) open.set("destination",destination.deepCopy()); }
+
+  @BeforeEach void peers() {
+    when(channel.version(eq(owner),anyString(),anyString(),any()))
+        .thenAnswer(call->udp.exchange(call.getArgument(2),call.getArgument(3)));
+  }
+
+  @AfterEach void restore() {
+    ReflectionTestUtils.setField(csv,"execution",configured);
+    db.sql("delete from ouf_authorization.active_policy_bundle where bundle_id='csv-test'").update();
+  }
+
+  /** What UDP says of a comparison. The keys of the promoted lists are its only state. */
+  private static final class Udp {
+    private record Entry(ObjectNode start,String ref,Instant opened,Map<Integer,JsonNode> groups,ObjectNode result) {}
+    private final Map<String,Entry> known=new HashMap<>();
+    final Map<String,Set<String>> active=new HashMap<>();
+    boolean down,changed;
+
+    synchronized ObjectNode exchange(String operation,ObjectNode request) {
+      if(down) throw new RowDelivery.Transient(0,503);
+      if(changed) throw new DomainFailure(org.springframework.http.HttpStatus.CONFLICT,"CSV_BASE_CHANGED","CSV_BASE_CHANGED");
+      if("start".equals(operation)) {
+        var key=request.get("practiceRef").asText()+request.get("revision");
+        var entry=known.computeIfAbsent(key,k->new Entry(request.deepCopy(),UUID.randomUUID().toString(),
+            Instant.now().truncatedTo(ChronoUnit.SECONDS),new TreeMap<>(),JSON.createObjectNode()));
+        assertThat(request).isEqualTo(entry.start);
+        return progress(entry);
+      }
+      var entry=known.values().stream().filter(e->e.ref.equals(request.get("comparisonRef").asText())).findFirst().orElseThrow();
+      return switch(operation) {
+        case "group" -> {
+          entry.groups.put(request.get("groupNo").asInt(),request.deepCopy());
+          yield progress(entry);
+        }
+        case "finish" -> finish(entry,request);
+        case "lookup" -> entry.result.isEmpty()?progress(entry):entry.result.deepCopy();
+        default -> throw new AssertionError(operation);
+      };
+    }
+
+    private static ObjectNode progress(Entry entry) {
+      var out=JSON.createObjectNode().put("comparisonRef",entry.ref).put("state","RECEIVING")
+          .put("openedAt",entry.opened.toString()).put("expiresAt",entry.opened.plus(7,ChronoUnit.DAYS).toString()).put("more",false);
+      var received=out.putArray("received");
+      entry.groups.forEach((number,group)->received.addObject().put("groupNo",number).set("itemsHash",group.get("itemsHash")));
+      return out;
+    }
+
+    private Set<String> keys(Entry entry,boolean held) {
+      var out=new HashSet<String>();
+      for(var group:entry.groups.values()) for(var item:group.get("items"))
+        if(item.hasNonNull("identity") && item.get("group").asText().startsWith("!")==held) out.add(canonical(item.at("/identity/parts")));
+      return out;
+    }
+
+    private ObjectNode finish(Entry entry,ObjectNode request) {
+      Set<String> entering=keys(entry,false),held=keys(entry,true);
+      var before=active.getOrDefault(entry.start.get("sourceId").asText(),Set.of());
+      int rows=entry.start.get("rows").asInt(),recognized=(int)entering.stream().filter(before::contains).count();
+      var absent=new HashSet<>(before);
+      absent.removeAll(entering);
+      int kept=(int)absent.stream().filter(held::contains).count();
+      boolean replace=entry.start.has("continuity");
+      var out=entry.result.put("comparisonRef",entry.ref).put("state","READY").put("openedAt",entry.opened.toString())
+          .put("expiresAt",entry.opened.plus(7,ChronoUnit.DAYS).toString()).put("effectsHash",hash(request)).put("uncertain",0);
+      out.putObject("counts").put("rows",rows).put("represented",entering.size()).put("heldRows",rows-entering.size()).put("excluded",0)
+          .put("identicalCopies",0).put("notRecords",0).put("new",entering.size()-recognized).put("recognized",recognized)
+          .put("returned",0).put("kept",kept).put("ceased",absent.size()-kept);
+      if(replace) out.putObject("visibilityBase").put("number",0).put("stateHash",hash(entry.start));
+      else out.putNull("visibilityBase");
+      var pin=out.deepCopy();
+      pin.remove("state");
+      pin.set("groupsHash",request.get("groupsHash"));
+      pin.set("start",entry.start);
+      return out.put("comparisonHash",hash(pin)).deepCopy();
+    }
+
+    /** UDP has promoted the lot of this practice. */
+    synchronized void promoted(Practice practice) {
+      var entry=known.values().stream().filter(e->e.start.get("practiceRef").asText().equals(practice.scope.practiceRef().toString()))
+          .max(Comparator.comparing(e->e.start.get("revision").asInt())).orElseThrow();
+      var now=keys(entry,false);
+      active.getOrDefault(practice.id,Set.of()).stream().filter(keys(entry,true)::contains).forEach(now::add);
+      active.put(practice.id,now);
+      entry.result.put("state","APPLIED").put("candidateHash",hash(practice.candidate)).put("generationRef",UUID.randomUUID().toString());
+    }
+  }
+
+  private Practice file(String... rows) throws Exception {
+    return new Practice(rows.length,false,HEADER,("sigla;titolo\n"+String.join("\n",rows)+"\n").getBytes(StandardCharsets.UTF_8));
+  }
+
+  /** The comparison runs on its own: what the person sees is only when it is ready. */
+  private Map<String,Object> compared(Practice p) {
+    p.propose();
+    p.pages();
+    p.attest();
+    var out=p.prepare();
+    for(int n=0;n<40 && !"IN_REVIEW".equals(out.get("state"));n++) {
+      var next=(Map<?,?>)out.get("next");
+      if(!"POLL".equals(next.get("action"))) return out;
+      assertThat(next.get("tool")).isEqualTo("source.onboarding.read");
+      comparisons.resume();
+      out=p.prepare();
+    }
+    return out;
+  }
+
+  private void approve(Practice p,Boolean replacement) {
+    ReflectionTestUtils.setField(csv,"execution",p.execution());
+    assertThat(csv.decide(p.user,(UUID)p.review.get("challengeId"),p.scope.practiceRef(),"confirm",
+        new Decision((String)p.review.get("configurationHash"),(int)p.review.get("version"),null,null,null,
+            NullNode.instance,null,replacement),"test")).containsEntry("state","APPROVED");
+  }
+
+  private JsonNode card(Practice p) {
+    return JSON.valueToTree(csv.card(p.user,(UUID)p.review.get("challengeId"),p.scope.practiceRef()));
+  }
+
+  private String visible(String source) {
+    return db.sql("""
+        select string_agg(c.onboarding_version_id||' '||v.state,',') from ouf_onboarding.published_configuration c
+        join ouf_onboarding.onboarding_version v using(onboarding_version_id) where c.source_id=:s and c.active
+        """).param("s",source).query(String.class).single();
+  }
+
+  private String state(Practice p) {
+    return db.sql("select state from ouf_onboarding.onboarding_version where onboarding_version_id=:p")
+        .param("p",p.scope.practiceRef()).query(String.class).single();
+  }
+
+  /** The published list, chosen by the person among those of the page. */
+  private void update(String source) {
+    var lists=destinations.list(new PrincipalContext("author",owner,PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",
+        Set.of(ManagedOnboardingReviewService.PREPARE,ManagedOnboardingReviewService.READ)));
+    for(var list:lists) if(source.equals(list.at("/destination/sourceId").asText())) {
+      destination=list.get("destination").deepCopy();
+      return;
+    }
+    throw new AssertionError("not in the list: "+lists);
+  }
+
+  @Test void aFileReplacesThePublishedListOnlyWhenItsOwnRowsAreVisible() throws Exception {
+    var first=file("M1;Uno","M2;Due","M3;Tre");
+    assertThat(compared(first)).containsEntry("state","IN_REVIEW");
+    assertThat(card(first).at("/listVersion/mode").asText()).isEqualTo("NEW");
+    approve(first,null);
+    first.publish();
+    var before=new Load(first,1,null);
+    before.run();
+    assertThat(visible(first.id)).isEqualTo(first.scope.practiceRef()+" ACTIVE");
+
+    update(first.id);
+    var second=file("M1;Uno","M2;Due bis","M4;Quattro","M5;Cinque");
+    assertThat(second.id).isEqualTo(first.id);
+    assertThat(second.scope.practiceRef()).isNotEqualTo(first.scope.practiceRef());
+    assertThat(compared(second)).containsEntry("state","IN_REVIEW");
+    var changes=card(second).get("listVersion");
+    assertThat(changes.get("mode").asText()).isEqualTo("REPLACE");
+    assertThat(changes.get("confirmReplacement").asBoolean()).isFalse();
+    assertThat(changes.get("counts")).isEqualTo(parse("""
+        {"rows":4,"represented":4,"heldRows":0,"excluded":0,"identicalCopies":0,"notRecords":0,
+         "new":2,"recognized":2,"returned":0,"kept":0,"ceased":1}""".getBytes(StandardCharsets.UTF_8)));
+    approve(second,null);
+    second.publish();
+    var next=new Load(second,2,before);
+    next.untilOutcome();
+    // Until UDP has promoted the new rows everybody reads the old list.
+    assertThat(visible(first.id)).isEqualTo(first.scope.practiceRef()+" ACTIVE");
+    assertThat(csv.read(first.user,first.id,first.scope.practiceRef())).containsEntry("state","VISIBLE");
+    next.promote();
+    assertThat(visible(first.id)).isEqualTo(second.scope.practiceRef()+" ACTIVE");
+    assertThat(state(first)).isEqualTo("SUPERSEDED");
+    assertThat(csv.read(second.user,second.id,second.scope.practiceRef())).containsEntry("state","VISIBLE");
+    assertThat(csv.read(first.user,first.id,first.scope.practiceRef()).get("next").toString()).contains("CSV_VERSION_REPLACED");
+    var old=destination;
+    update(first.id);
+    assertThat(destination.get("basePracticeRef").asText()).isEqualTo(second.scope.practiceRef().toString());
+    destination=old;
+    assertThatThrownBy(()->file("M1;Uno")).isInstanceOfSatisfying(DomainFailure.class,f->assertThat(f.code()).isEqualTo("CSV_BASE_CHANGED"));
+  }
+
+  @Test void aCompletelyDifferentListNeedsItsOwnAnswer() throws Exception {
+    var first=published("M1;Uno","M2;Due");
+    update(first.id);
+    var second=file("X1;Uno","X2;Due");
+    assertThat(compared(second)).containsEntry("state","IN_REVIEW");
+    assertThat(card(second).at("/listVersion/confirmReplacement").asBoolean()).isTrue();
+    for(var answer:Arrays.asList(null,false)) assertThatThrownBy(()->approve(second,answer))
+        .isInstanceOfSatisfying(DomainFailure.class,f->assertThat(f.code()).isEqualTo("CSV_REPLACEMENT_CONFIRMATION"));
+    approve(second,true);
+  }
+
+  @Test void theFirstOfTwoFilesForTheSameVersionWins() throws Exception {
+    var first=published("M1;Uno","M2;Due");
+    update(first.id);
+    var slow=file("M1;Uno","M2;Due","M3;Tre");
+    var quick=file("M1;Uno","M2;Due","M4;Quattro");
+    var late=file("M1;Uno","M2;Due","M5;Cinque");
+    assertThat(compared(slow)).containsEntry("state","IN_REVIEW");
+    approve(slow,null);
+    db.sql("update ouf_onboarding.csv_execution set next_at=clock_timestamp()+interval '1 hour' where practice_id=:p")
+        .param("p",slow.scope.practiceRef()).update();
+    assertThat(compared(late)).containsEntry("state","IN_REVIEW");
+    assertThat(compared(quick)).containsEntry("state","IN_REVIEW");
+    approve(quick,null);
+    quick.publish();
+    new Load(quick,2,loads.get(first)).run();
+    assertThat(visible(first.id)).isEqualTo(quick.scope.practiceRef()+" ACTIVE");
+    slow.execution().resume();
+    assertThat(csv.read(slow.user,slow.id,slow.scope.practiceRef()).toString()).contains("L’elenco è cambiato nel frattempo");
+    assertThat(visible(first.id)).isEqualTo(quick.scope.practiceRef()+" ACTIVE");
+    assertThatThrownBy(()->approve(late,null)).isInstanceOf(DomainFailure.class);
+  }
+
+  @Test void anOutageOfUdpIsAWaitAndItsRefusalIsSaid() throws Exception {
+    var first=published("M1;Uno","M2;Due");
+    update(first.id);
+    udp.down=true;
+    var second=file("M1;Uno","M3;Tre");
+    second.propose();
+    second.pages();
+    second.attest();
+    second.prepare();
+    comparisons.resume();
+    var waiting=second.prepare();
+    assertThat(JSON.valueToTree(waiting.get("next")).at("/reasonCode").asText()).isEqualTo("CSV_SERVICE_WAIT");
+    assertThat(waiting.get("message").toString()).contains("riprenderà automaticamente");
+    udp.down=false;
+    due(second);
+    for(int n=0;n<9 && !"IN_REVIEW".equals(waiting.get("state"));n++) {
+      comparisons.resume();
+      waiting=second.prepare();
+    }
+    assertThat(waiting).containsEntry("state","IN_REVIEW");
+
+    var third=file("M1;Uno","M4;Quattro");
+    udp.changed=true;
+    assertThat(JSON.valueToTree(compared(third).get("next")).toString()).contains("CSV_COMPARISON_ENDED").contains("L’elenco è cambiato");
+    assertThat(csv.read(third.user,third.id,third.scope.practiceRef()).get("next").toString()).contains("CSV_COMPARISON_ENDED");
+  }
+
+  private void due(Practice p) {
+    db.sql("update ouf_onboarding.csv_comparison set due_at=clock_timestamp()-interval '1 second' where practice_id=:p and due_at is not null")
+        .param("p",p.scope.practiceRef()).update();
+  }
+
+  @Test void theListIsChosenBeforeTheFile() {
+    destination=null;
+    assertThatThrownBy(()->file("M1;Uno")).hasMessage("ROW_ARGUMENTS");
+  }
+
+  private final Map<Practice,Load> loads=new HashMap<>();
+
+  private Practice published(String... rows) throws Exception {
+    var p=file(rows);
+    assertThat(compared(p)).containsEntry("state","IN_REVIEW");
+    approve(p,null);
+    p.publish();
+    var load=new Load(p,1,null);
+    load.run();
+    loads.put(p,load);
+    return p;
+  }
+
+  /** From the checks of the consumers to the promotion. */
+  private final class Load {
+    private final Practice p;
+    private final int number;
+    private final ObjectNode candidate,facts,head=JSON.createObjectNode(),previous;
+    private final String udpRef=UUID.randomUUID().toString(),bundle;
+    private ObjectNode lot,outcome;
+
+    Load(Practice p,int number,Load base) {
+      this.p=p;
+      this.number=number;
+      candidate=p.candidate;
+      facts=document("facts");
+      bundle=facts.at("/scope/bundleRef").asText();
+      previous=base==null?null:base.head.deepCopy();
+      when(grants.active()).thenReturn(Optional.of(new AuthorizationPolicyRegistry.ActiveBundle("csv-test",1,Instant.now())));
+      when(grants.csvMapping(any(),eq(p.id),eq(bundle))).thenReturn(new AuthorizationDecision(true,"ALLOW","test","test",1));
+      doAnswer(call->answer(call.getArgument(3),call.getArgument(4),call.getArgument(5)))
+          .when(p.transport).csvCall(eq(p.tenant),eq(p.id),anyString(),anyString(),anyString(),any(),any());
+    }
+
+    private ObjectNode document(String column) {
+      return parse(db.sql("select "+column+" from ouf_onboarding.csv_execution where practice_id=:p").param("p",p.scope.practiceRef())
+          .query(String.class).single().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private ObjectNode answer(String to,String operation,ObjectNode body) {
+      return switch(operation) {
+        case "PREFLIGHT" -> JSON.createObjectNode().put("preflightHash",hash(body));
+        case "CHECK" -> {
+          assertThat(body.at("/asset/version/mode").asText()).isEqualTo(number==1?"NEW":"REPLACE");
+          var proof=JSON.createObjectNode().put("consumer",to).put("compatible",true)
+              .put("attestationRef",to.equals("UDP")?udpRef:"ingestion:"+hash(body).substring(7))
+              .put("expiresAt",facts.required("attestationExpiresAt").asText());
+          for (String key:List.of("configurationHash","configRevision","bundleHash")) proof.set(key,body.at("/mapping/"+key));
+          yield proof;
+        }
+        case "INSTALLED" -> body.deepCopy().put("state","INSTALLED");
+        case "HEAD" -> head.deepCopy();
+        default -> throw new IllegalStateException(operation);
+      };
+    }
+
+    private void next(String phase) {
+      p.execution().resume();
+      phase(phase);
+    }
+
+    private void phase(String phase) {
+      assertThat(db.sql("select phase,incident,failures,waiting_reason from ouf_onboarding.csv_execution where practice_id=:p")
+          .param("p",p.scope.practiceRef()).query().singleRow()).isEqualTo(new HashMap<>() {{
+            put("phase",phase); put("incident",null); put("failures",0); put("waiting_reason",null); }});
+    }
+
+    private PrincipalContext service(String client,String capability) {
+      return new PrincipalContext("service",p.tenant,PrincipalContext.ActorType.SERVICE,client,"acr","issuer","audience",Set.of(capability));
+    }
+
+    private void policy() {
+      db.sql("""
+          insert into ouf_authorization.policy_bundle(bundle_id,version,published_at,published_by,content_hash,bundle_payload)
+          values('csv-test',1,clock_timestamp(),'fixture','csv-test','{}') on conflict do nothing""").update();
+      db.sql("""
+          insert into ouf_authorization.active_policy_bundle(singleton_key,bundle_id,version)
+          values(true,'csv-test',1) on conflict do nothing""").update();
+    }
+
+    private void readers() {
+      for (String reader:List.of("worker-i","worker-u")) {
+        var event=UUID.randomUUID();
+        db.sql("""
+            insert into ouf_authorization.authorization_decision_audit(decision_id,decision_ref,bundle_id,bundle_version,
+              tenant_id,subject_id,service_principal_id,capability_id,operation,allowed,decision_code,authentication_context_ref)
+            select :e,'read',bundle_id,version,:t,'service',:reader,'ouf.onboarding.configuration.read','READ',true,'ALLOW','test'
+            from ouf_authorization.active_policy_bundle where singleton_key
+            """).param("e",event).param("t",p.tenant).param("reader",reader).update();
+        db.sql("""
+            insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,
+              stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until,grant_ref,grant_revision)
+            select decision_id,:t,:s,:ref,'AUTHORIZATION','MAPPING_READ',
+              ouf_onboarding.row_read_stream(:ref,:role),1,:v,11,'read',true,
+              decided_at,decided_at+interval '2 hours','fixture',1
+            from ouf_authorization.authorization_decision_audit where decision_id=:e
+            """).param("role",reader.equals("worker-i")?"INGESTION_RUNTIME":"UDP").param("t",p.tenant).param("s",p.id)
+            .param("ref",bundle).param("v",p.scope.practiceRef()).param("e",event).update();
+      }
+    }
+
+    /** Only the deliveries of this list: the others are locked meanwhile, and the worker skips them. */
+    private void deliver() {
+      var peer=new RowDelivery.Channel() {
+        @Override public String fingerprint(ObjectNode body,String recipient) { return hash(p.source); }
+        @Override public ObjectNode exchange(ObjectNode body,String recipient,boolean lookup) {
+          return JSON.createObjectNode().put("eventId",body.get("eventId").asText()).put("duplicate",lookup)
+              .put("bodyHash",hash(body)).put("receiptRef","receipt-"+recipient);
+        }
+      };
+      tx.executeWithoutResult(status->{
+        for (String queue:List.of("control","lot"))
+          db.sql("select d.event_id from ouf_onboarding.row_"+queue+"_delivery d join ouf_onboarding."
+              +(queue.equals("lot")?"row_lot_command":"row_control_event")
+              +" e using(event_id) where e.source_id<>:s and d.state in ('READY','PAUSED','SENDING') for update of d")
+              .param("s",p.id).query(UUID.class).list();
+        CompletableFuture.runAsync(()->{
+          var control=new RowDelivery(db);
+          for (int n=0;n<2;n++) assertThat(control.step("INGESTION_RUNTIME",peer)).isTrue();
+          for (int n=0;n<3;n++) assertThat(control.step("UDP",peer)).isTrue();
+          assertThat(new RowDelivery(db,true).step("UDP",peer)).isTrue();
+          assertThat(control.step("INGESTION_RUNTIME",peer)).isTrue();
+        }).orTimeout(120,TimeUnit.SECONDS).join();
+      });
+    }
+
+    private ObjectNode request() {
+      lot=JSON.createObjectNode().put("partitionKey","part-0").put("lotId",UUID.randomUUID().toString())
+          .put("ingestionRunId",UUID.randomUUID().toString()).put("sequenceNo",number);
+      lot.set("baseVisibleHash",previous==null?NullNode.instance:previous.get("visibleHash"));
+      lot.set("revision",candidate.at("/mapping/model/revision"));
+      for (String key:List.of("scope","bundleHash")) lot.set(key,facts.get(key));
+      var request=JSON.createObjectNode().put("commandHash",hash(RowPeriodicGrant.command(lot)))
+          .put("publicationId",db.sql("select publication_id from ouf_onboarding.csv_execution where practice_id=:p")
+              .param("p",p.scope.practiceRef()).query(UUID.class).single().toString());
+      request.set("lot",lot);
+      head.setAll(RowCsvGrant.headQuery(lot).put("sequenceNo",number-1));
+      for (String key:List.of("lotId","ingestionRunId","outcomeHash","visibleHash"))
+        head.set(key,previous==null?NullNode.instance:previous.get(key));
+      request.set("base",head.deepCopy());
+      return request;
+    }
+
+    private ObjectNode loaded() {
+      var out=JSON.createObjectNode().put("contract",RowV2.LOT).put("status","COMPLETE").put("rows",p.rows).put("represented",p.rows)
+          .put("duplicateRows",0).put("handoffCount",p.rows).put("handoffsHash",hash(lot));
+      out.set("lot",lot);
+      for (String key:List.of("excluded","blocks","anomalies","reviews","results","measures")) out.putArray(key);
+      for (var leaf:candidate.at("/mapping/include")) {
+        var column=p.source.at("/observed/columns").required(leaf.get("field").asText());
+        long filled=p.rows-column.get("nullCount").asLong(),distinct=column.get("distinctCount").asLong();
+        var measure=out.withArray("measures").addObject().put("field",leaf.get("field").asText())
+            .put("observations",filled).put("missing",p.rows-filled).put("distinct",distinct);
+        measure.putArray("distribution");
+        measure.putObject("coverage").put("matched",distinct).put("matchedRows",filled).put("ambiguous",0)
+            .put("unmatched",0).put("unmatchedRows",0).put("ambiguousRows",0);
+      }
+      return out.put("outcomeHash",hash(out));
+    }
+
+    void untilOutcome() {
+      policy();
+      next("CHECKING");
+      next("PUBLISHED");
+      readers();
+      deliver();
+      next("INSTALLING");
+      next("INSTALLED");
+      var request=request();
+      p.execution().issue(service("worker-i","ouf.onboarding.lot-grant.request"),p.id,request);
+      var access=new CsvExecutionAccess(db,grants,Optional.of(p.transport));
+      ReflectionTestUtils.setField(access,"readings",ReflectionTestUtils.getField(csv,"readings"));
+      tx.execute(status->access.run(service("worker-u",CsvExecutionAccess.RUN),JSON.createObjectNode().put("sourceId",p.id)
+          .put("ingestionRunId",lot.get("ingestionRunId").asText()).put("operation","RAW")));
+      var reader=service("worker-i","ouf.onboarding.ingestion-decision.read");
+      String scope=hash(lot.get("scope")).substring(7);
+      assertThat(tx.<String>execute(status->access.decision(reader,"ONBOARDING",scope))).isEqualTo(p.id);
+      assertThat(p.execution().answer(reader,p.id,scope,"ONBOARDING")).isPresent();
+      assertThat(tx.<String>execute(status->access.file(service("worker-i",RowCsvGrant.CONTENT),p.ref)))
+          .isEqualTo(p.source.at("/observed/fileHash").asText());
+      var exchange=new RowExchange(db,grants,new RuntimePublicationEnvelope(JSON,p.tenant,2097152),"worker-i","worker-u");
+      ReflectionTestUtils.setField(exchange,"csv",p.execution());
+      ReflectionTestUtils.setField(exchange,"access",access);
+      ReflectionTestUtils.setField(exchange,"gateway",new RowGateway(Optional.of(p.transport)));
+      when(p.transport.check(eq(p.tenant),eq(p.id),anyString(),eq("CHECK"),any()))
+          .thenAnswer(call->answer(call.getArgument(2),"CHECK",call.getArgument(4)));
+      assertThat(exchange.resolve(service("worker-i",RowExchange.READ),bundle).get("scope")).isEqualTo(lot.get("scope"));
+      assertThat(exchange.evidence(service("worker-i",RowExchange.EVIDENCE),bundle).get("attestations")).hasSize(2);
+      outcome=loaded();
+      assertThat(tx.<RowExchange.Receipt>execute(status->
+          exchange.receive(service("worker-i",RowExchange.WRITE),outcome)).duplicate()).isFalse();
+      phase("PROMOTING");
+    }
+
+    void promote() {
+      for (String key:List.of("sequenceNo","lotId","ingestionRunId")) head.set(key,lot.get(key));
+      head.set("outcomeHash",outcome.get("outcomeHash"));
+      head.put("visibleHash",hash(JSON.createArrayNode().add("visible").add(head.get("outcomeHash"))));
+      udp.promoted(p);
+      next("VISIBLE");
+      comparisons.resume(); // The published version learns its generation.
+    }
+
+    void run() {
+      untilOutcome();
+      promote();
+    }
+  }
+}

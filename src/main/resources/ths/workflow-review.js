@@ -2751,7 +2751,7 @@
         for (const field of item.article.querySelectorAll?.('input, button, textarea') || []) field.disabled = true;
     }
     const flagged = items.some(item => item.flags.some(flag => flag.box.checked));
-    $('approve').disabled = busy || flagged || !items.length || !items.every(canApprove) || items.some(item => item.termsNeedRefresh || approvalBlocked(item.card) || item.article?.matchesAccess?.()===false);
+    $('approve').disabled = busy || flagged || !items.length || !items.every(canApprove) || items.some(item => item.termsNeedRefresh || item.replacement?.checked===false || approvalBlocked(item.card) || item.article?.matchesAccess?.()===false);
     $('changes').disabled = !flagged || !items.every(canApprove);
     $('reject').disabled = flagged || !items.length || !items.every(canApprove);
     const csv=items.some(item=>item.card.csvPractice);
@@ -2815,6 +2815,34 @@
     if (comparison.retiredProperties.length) detail('Proprietà da ritirare', comparison.retiredProperties, article);
     if (comparison.provenanceMappings.mappings) detail('Colonne di provenienza', comparison.provenanceMappings.mappings, article);
   }
+  /** What a new file changes in the published list. Returns the box to tick when nothing of the old list is in it. */
+  function listVersion(card,article) {
+    const {mode,counts,uncertain,confirmReplacement}=card.listVersion;
+    if (mode!=='REPLACE') return null;
+    const section=element('section','',article), title=element('h3','Che cosa cambia nell’elenco pubblicato?',section);
+    title.id='list-version-title';
+    section.setAttribute('aria-labelledby',title.id);
+    const list=element('ul','',section), row=(count,one,many)=>{ if (count) element('li',count===1?'1 '+one:count+' '+many,list); };
+    row(counts.new,'oggetto nuovo','oggetti nuovi');
+    row(counts.recognized,'oggetto già presente, che resta con i dati di questo file','oggetti già presenti, che restano con i dati di questo file');
+    row(counts.returned,'di questi era cessato e torna attivo','di questi erano cessati e tornano attivi');
+    row(counts.ceased,'oggetto non c’è più in questo file e risulterà cessato. La sua storia resta','oggetti non ci sono più in questo file e risulteranno cessati. La loro storia resta');
+    row(counts.kept,'oggetto resta com’è, perché la sua riga è ferma o non si può escludere che ci sia','oggetti restano come sono, perché la loro riga è ferma o non si può escludere che ci siano');
+    row(counts.heldRows,'riga ferma, che non entra','righe ferme, che non entrano');
+    if (uncertain) element('p',uncertain===1
+      ? 'Per 1 oggetto una riga ferma potrebbe riguardarlo. Non viene cessato.'
+      : 'Per '+uncertain+' oggetti una riga ferma potrebbe riguardarli. Non vengono cessati.',section);
+    element('p','L’elenco di oggi resta consultabile finché quello nuovo non è pronto.',section);
+    if (!confirmReplacement) return null;
+    element('p','Nessun oggetto dell’elenco pubblicato è in questo file. Se è un altro elenco, non approvare e crealo come elenco distinto.',section).className='warnings';
+    if (!canApprove({card})) return null;
+    const label=element('label','',section), box=document.createElement('input');
+    box.type='checkbox';
+    box.id='confirm-replacement';
+    label.append(box);
+    element('span','Sì, sto sostituendo l’elenco con uno completamente diverso.',label);
+    return box;
+  }
   function render(id, response) {
     const card = response.card;
     let reason;
@@ -2837,6 +2865,7 @@
     }
     if (card.fileExpiry) element('p',card.fileExpiry.note,article).className = card.fileExpiry.phase === 'NOTICE' ? 'warnings' : '';
     if (card.csvPractice) csvOutcome(card,article);
+    const replacement=card.csvPractice && card.listVersion ? listVersion(card,article) : null;
     if (semantic) semanticSummary(card, article);
     else if (card.reviewSnapshot) reviewCard(card,article,flags);
     else {
@@ -2976,10 +3005,14 @@
       if (card.meaningReview) consent.id='meaning-consent';
       limit.append(consent);
     }
-    mountReview(id, { card, consent, csrfHeader: response.csrfHeader, csrfToken: response.csrfToken, checkbox, article, reason, intent, flags });
+    mountReview(id, { card, consent, replacement, csrfHeader: response.csrfHeader, csrfToken: response.csrfToken, checkbox, article, reason, intent, flags });
     checkbox.onchange = controls;
     const fields = [intent, ...flags.flatMap(flag => [flag.box,flag.comment])];
     if (consent) fields.push(consent);
+    if (replacement) {
+      replacement.onchange = controls;
+      fields.push(replacement);
+    }
     if (semantic) fields.push(checkbox);
     if (reason) fields.push(reason);
     ThsSession.bind(JSON.stringify([id, card.target_content_hash || card.configuration_hash, card.status, card.lifecycleStatus,
@@ -3114,7 +3147,7 @@
     const feedback = items.flatMap(item => item.flags.filter(flag => flag.box.checked)
       .map(flag => ({section:flag.section,target:flag.target,comment:flag.comment.value.trim()})));
     if (['approve','reject'].includes(action) && feedback.length && !personal) return;
-    if (action === 'approve' && items.some(item => item.termsNeedRefresh || approvalBlocked(item.card) || item.article?.matchesAccess?.()===false)) return;
+    if (action === 'approve' && items.some(item => item.termsNeedRefresh || item.replacement?.checked===false || approvalBlocked(item.card) || item.article?.matchesAccess?.()===false)) return;
     if (action === 'changes' && (!feedback.length || feedback.length > 128 || new Blob([JSON.stringify(feedback)]).size > 48*1024)) {
       status('Seleziona da 1 a 128 voci e mantieni il riscontro entro 48 KiB.',true); return;
     }
@@ -3135,6 +3168,7 @@
         if (operation === 'confirm' && card.csvPractice) {
           if (!item.consent || !item.consent.validity.valid) throw new Error('CONSENT_INVALID');
           if (item.article?.shownLinks) body.shownLinkOrdinals=item.article.shownLinks;
+          if (item.replacement) body.confirmReplacement=item.replacement.checked;
           body.consentExpiresAt = item.consent.value ? new Date(item.consent.value).toISOString() : null;
         }
         if (action === 'changes') body.reviewFeedback = feedback;

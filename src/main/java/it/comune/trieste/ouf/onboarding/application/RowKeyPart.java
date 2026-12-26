@@ -44,11 +44,11 @@ final class RowKeyPart {
     catch (DateTimeException | NumberFormatException unreadable) { return null; }
   }
 
-  // Each reader produces just one comparable type. Decimals are normalized before comparison.
-  record Part(String reader,Object value) implements Comparable<Part> {
+  // One type gives one comparable class of values. Decimals are normalized before comparison.
+  record Part(String type,Object value) implements Comparable<Part> {
     @SuppressWarnings("unchecked")
     public int compareTo(Part other) {
-      int tag=reader.compareTo(other.reader);
+      int tag=type.compareTo(other.type);
       return tag!=0?tag:((Comparable<Object>)value).compareTo(other.value);
     }
   }

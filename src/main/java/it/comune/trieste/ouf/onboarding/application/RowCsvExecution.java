@@ -129,6 +129,7 @@ final class RowCsvExecution {
       case TOO_LARGE -> tooLarge(0);
       case "VOCABULARY" -> "Caricamento fermato: dopo la tua approvazione il vocabolario condiviso è cambiato. "
           +"Il file e le tue scelte non sono stati modificati. Ricarica il file per approvare un piano con il vocabolario aggiornato.";
+      case BASE_CHANGED -> "L’elenco è cambiato nel frattempo. Ricarica il file, rifai il confronto e approva le differenze.";
       case "SUPERSEDED" -> "Questa pratica è stata sostituita: hai approvato di nuovo lo stesso file in una pratica più recente. "
           +(published?"":"Da qui non sarà pubblicato nulla. ")+"Segui la pratica più recente.";
       case "DUPLICATE" -> "I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida. "
@@ -142,7 +143,7 @@ final class RowCsvExecution {
     };
   }
 
-  static final String TOO_LARGE="TOO_LARGE";
+  static final String TOO_LARGE="TOO_LARGE", BASE_CHANGED="BASE_CHANGED";
 
   /** Asking again would not help: the text says what does. */
   static String tooLarge(long rows) {
@@ -377,6 +378,13 @@ final class RowCsvExecution {
     if(scope!=null) require(row.get("bundle_ref").equals(text(scope,"bundleRef")),"CSV_REF");
     if("VISIBLE".equals(state)) require(RowCsvGrant.promoted(outcome,doc(row,"visible_head")),"CSV_VISIBLE");
     describe(out,state,scope,outcome);
+    if("VISIBLE".equals(state) && db.sql("select state='SUPERSEDED' from ouf_onboarding.onboarding_version where onboarding_version_id=:p")
+        .param("p",practice).query(Boolean.class).single()) {
+      String message="Questa versione dell’elenco è stata sostituita da una più recente. I dati di oggi sono in quella.";
+      out.put("message",message);
+      out.put("next",SourceApiConversation.done("CSV_VERSION_REPLACED",message,"SUCCEEDED"));
+      return CsvPracticeState.REPLACED;
+    }
     if(closed!=null) {
       String message=stopped(practice,closed,!RENEWABLE.contains((String)row.get("phase")));
       if(OUTCOME_ERRORS.containsKey(closed)) {
@@ -549,7 +557,7 @@ final class RowCsvExecution {
           ) then gen_random_uuid() else x.reader_claim end,
           lease_until=clock_timestamp()+interval '90 seconds'
         from pending k,ouf_onboarding.csv_practice p where k.practice_id=x.practice_id and p.practice_id=k.practice_id
-        returning %s,p.source_id,p.staging_ref,p.tenant_id
+        returning %s,p.source_id,p.staging_ref,p.tenant_id,p.list_version,p.base_practice,p.opening
         """.formatted(RowCsvFrozen.COLUMNS)).param("t",tenant).param("typed",practice!=null && practice.typedEnabled()).param("joint",jointEnabled).param("third",thirdEnabled)
         .param("renewable",RENEWABLE).param("workers",RowCsvFlow.workers()).query().listOfRows();
     if(rows.isEmpty()) return false;
@@ -562,7 +570,7 @@ final class RowCsvExecution {
       String closed=closure(w.id);
       if(closed==null && RowRetry.closes(failure)) {
         closed=LIMITS.containsKey(failure.getMessage()) ||
-            Set.of("CONTENT_CHANGED","VETO_CONFIRMED","VOCABULARY","SUPERSEDED","DUPLICATE","CSV_INCOMPATIBLE")
+            Set.of("CONTENT_CHANGED","VETO_CONFIRMED","VOCABULARY","SUPERSEDED","DUPLICATE","CSV_INCOMPATIBLE",BASE_CHANGED)
             .contains(failure.getMessage())?failure.getMessage():"INVALID";
         if (failure instanceof SourceApiFetchPort.Failure && CodelistProfiles.joint(doc(w.row,"facts")))
           closed="CSV_INCOMPATIBLE";
@@ -602,6 +610,7 @@ final class RowCsvExecution {
             join ouf_onboarding.approval_challenge d on d.challenge_id=y.challenge_id and d.status='CONFIRMED'
             join ouf_onboarding.managed_file_asset b on b.asset_id=n.asset_id
             where (n.tenant_id,n.issuer,n.subject_id,b.content_hash)=(p.tenant_id,p.issuer,p.subject_id,a.content_hash)
+              and n.source_id<>p.source_id
               and n.practice_id<>p.practice_id and d.confirmed_at>c.confirmed_at
               and (y.receipt_id is not null or y.phase not in ('APPROVED','PREFLIGHT','CHECKING','BLOCKED') and (%s) is null))
       """.formatted(CLOSURE.formatted("n.practice_id"));
@@ -633,7 +642,7 @@ final class RowCsvExecution {
         left join ouf_onboarding.csv_execution x on x.practice_id=p.practice_id
         left join ouf_onboarding.approval_challenge c on c.challenge_id=x.challenge_id
         join ouf_onboarding.csv_practice o on (o.tenant_id,o.issuer,o.subject_id)=(p.tenant_id,p.issuer,p.subject_id)
-          and o.practice_id<>p.practice_id
+          and o.source_id<>p.source_id
         join ouf_onboarding.managed_file_asset f on f.asset_id=o.asset_id and f.content_hash=a.content_hash
         join ouf_onboarding.csv_execution y on y.practice_id=o.practice_id
         join ouf_onboarding.approval_challenge d on d.challenge_id=y.challenge_id and d.status='CONFIRMED'
@@ -642,9 +651,51 @@ final class RowCsvExecution {
         """).param("p",practice).query(UUID.class).list();
   }
 
+  // A version whose place has been taken by another one is no longer published.
   private boolean inPhase(UUID practice,String phase) {
-    return phase.equals(db.sql("select phase from ouf_onboarding.csv_execution where practice_id=:p").param("p",practice)
-        .query(String.class).single()) && closure(practice)==null;
+    return db.sql("""
+        select x.phase=:phase and v.state<>'SUPERSEDED' from ouf_onboarding.csv_execution x
+        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=x.practice_id where x.practice_id=:p
+        """).param("p",practice).param("phase",phase).query(Boolean.class).single() && closure(practice)==null;
+  }
+
+  /** A new version replaces exactly the one that the person has seen. Another promotion in between closes this run. */
+  private void requireBase(Work w) {
+    if(w.row.get("base_practice")==null) return;
+    RowRetry.same(db.sql("""
+        select exists(select from ouf_onboarding.published_configuration c
+          join ouf_onboarding.onboarding_version v using(onboarding_version_id)
+          join ouf_onboarding.row_mapping_bundle b on b.publication_id=c.publication_id
+          where c.source_id=:s and c.onboarding_version_id=:base and c.active and v.state='ACTIVE' and b.bundle_ref=:ref)
+        """).param("s",w.source).param("base",w.row.get("base_practice"))
+        .param("ref",doc(w.row,"opening").at("/destination/basePublicationRef").asText()).query(Boolean.class).single(),BASE_CHANGED);
+  }
+
+  /** In the transaction that sees the promotion: the source moves to this version and the ones prepared on its base stop. */
+  private void replace(Work w) {
+    if(w.row.get("base_practice")==null) return;
+    requireBase(w);
+    var ids=Map.<String,Object>of("s",w.source,"p",w.id,"base",w.row.get("base_practice"));
+    db.sql("update ouf_onboarding.published_configuration set active=false where source_id=:s and onboarding_version_id=:base")
+        .params(ids).update();
+    require(db.sql("""
+        update ouf_onboarding.published_configuration set active=true where source_id=:s and onboarding_version_id=:p and not active
+        """).params(ids).update()==1,"CSV_PROMOTION");
+    require(db.sql("""
+        update ouf_onboarding.onboarding_version set state='SUPERSEDED',updated_at=clock_timestamp()
+        where source_id=:s and onboarding_version_id=:base and state='ACTIVE'
+        """).params(ids).update()==1,"CSV_PROMOTION");
+    db.sql("""
+        update ouf_onboarding.csv_execution x set incident='BASE_CHANGED',fence=null,lease_until=null
+        from ouf_onboarding.csv_practice p where p.practice_id=x.practice_id and p.source_id=:s and p.base_practice=:base
+          and p.practice_id<>:p and x.phase not in ('VISIBLE','BLOCKED') and x.incident is null
+        """).params(ids).update();
+  }
+
+  private void promote(Work w,String extra,JsonNode head) {
+    replace(w);
+    transition(w,RowCsvFlow.PROMOTION,",visible_head=:h"+extra,Map.of("h",canonical(head)));
+    if(w.row.get("opening")!=null) practice.promoted(w.id);
   }
 
   /**
@@ -816,7 +867,7 @@ final class RowCsvExecution {
     require(!approval.links() || linksEnabled(),RowCsvLinks.INVALID);
     enabled(approval.model());
     var candidate=RowCsvCompiler.compile(compiler,approval,checked(approval,raw),localKeyEnabled());
-    envelopes.measure(approval.practice(),approval.model().at("/source/sourceId").asText(),approval.practice(),1,
+    envelopes.measure(approval.practice(),approval.model().at("/source/sourceId").asText(),approval.practice(),approval.number(),
         candidate.at("/publication/checksum").asText(),canonical(candidate.get("publication"))).requireFits();
     return candidate;
   }
@@ -911,7 +962,8 @@ final class RowCsvExecution {
         select exists(select from ouf_onboarding.csv_execution x
           join ouf_onboarding.csv_practice p using(practice_id)
           join ouf_onboarding.managed_file_asset a using(asset_id)
-          join ouf_onboarding.published_configuration pub on pub.publication_id=x.publication_id and pub.active
+          join ouf_onboarding.published_configuration pub on pub.publication_id=x.publication_id
+            and (pub.active or ouf_onboarding.csv_preparing(pub.publication_id))
           join ouf_onboarding.row_mapping_check c on c.publication_id=x.publication_id and c.challenge_id=x.challenge_id
           join ouf_onboarding.approval_decision d on d.challenge_id=x.challenge_id and d.decision='APPROVE'
           cross join lateral (select x.candidate::jsonb document offset 0) k
@@ -923,7 +975,8 @@ final class RowCsvExecution {
     var raw=storage.getObject().get((String)w.row.get("staging_ref"));
     try {
       CsvExecutionAccess.verifyCandidate(candidate,p,(String)w.row.get("staging_ref"));
-      RowRetry.same(RowCsv.freeze(candidate.at("/evidence/model"),raw,RowCsvChoices.load(db,w.id)).asset().equals(candidate.get("asset")),"CONTENT_CHANGED");
+      RowRetry.same(CsvComparison.sameFile(candidate.get("asset"),
+          RowCsv.freeze(candidate.at("/evidence/model"),raw,RowCsvChoices.load(db,w.id)).asset()),"CONTENT_CHANGED");
     } catch(IllegalArgumentException | SecurityException invalid) {
       if (invalid instanceof IllegalArgumentException && CodelistProfiles.joint(p)) throw invalid;
       throw new RowRetry.Definitive("CONTENT_CHANGED");
@@ -1074,7 +1127,10 @@ final class RowCsvExecution {
 
   private void process(Work w) {
     require(current(w),"CSV_AUTHORITY");
-    if(RENEWABLE.contains(w.phase)) requireFirst(w);
+    if(RENEWABLE.contains(w.phase)) {
+      requireFirst(w);
+      requireBase(w);
+    }
     transport.requirePreparation(tenant,w.source);
     var route=route(tenant,w.source,false);
     if(RENEWABLE.contains(w.phase) && !route.accepts(w.row.get("routes_binding"))) {
@@ -1099,8 +1155,8 @@ final class RowCsvExecution {
               select from ouf_onboarding.csv_meaning_command m where m.practice_id=r.practice_id
                 and m.challenge_id=r.challenge_id and m.revision=r.revision and m.version=d.config_revision
                 and m.outcome='CONFIRMED'))
-          where x.practice_id=:p and not exists(select from ouf_onboarding.published_configuration where source_id=:s)
-          """).param("p",w.id).param("s",w.source).query().singleRow();
+          where x.practice_id=:p and (:replaces or not exists(select from ouf_onboarding.published_configuration where source_id=:s))
+          """).param("p",w.id).param("s",w.source).param("replaces",w.row.get("base_practice")!=null).query().singleRow();
       var model=doc(row,"model");
       var pin=doc(row,"document");
       if (pin.has("typedColumns"))
@@ -1116,6 +1172,8 @@ final class RowCsvExecution {
       cfg.set("configuration",terms);
       var choices=RowCsvChoices.load(db,w.id);
       RowCsvRows.bind(cfg,choices,(String)row.get("outcome_hash"));
+      var opening=doc(w.row,"opening");
+      practice.bindVersion(cfg,w.id,model,opening);
       RowRetry.same(hash(cfg).equals(row.get("target_hash")),"CSV_CONFIGURATION");
       RowRetry.same(RowCsvTerms.unchanged(model,pin,terms,release,localKeyEnabled(),
           request->published(()->semantic.terms(tenant,request))),
@@ -1125,7 +1183,8 @@ final class RowCsvExecution {
           text(pin,"generation"),(String)w.row.get("staging_ref"),((java.sql.Timestamp)row.get("started_at")).toInstant(),
           practice.environment(),practice.policy(),pin.at("/typedColumns/proofHash").textValue(),
           row.get("reader_transport")==null?null:RowCsvReaderProofs.PartialRule.of(doc(row,"reader_transport")),Boolean.TRUE.equals(row.get("csv_open_links_v1")),
-          choices,(String)row.get("outcome_hash"));
+          choices,(String)row.get("outcome_hash"),(int)w.row.get("list_version"),
+          practice.version(w.id,model,opening));
       require(current(w) && route.binding().equals(transport.csvProfile(tenant,w.source).binding()),"CSV_FENCE");
       transport.requirePreparation(tenant,w.source);
       var raw=storage.getObject().get(approved.staging());
@@ -1228,7 +1287,7 @@ final class RowCsvExecution {
           require(current(w),"CSV_PROMOTION");
           authorizeCurrent(w.source,w.row);
           require(transport.csvProfile(tenant,w.source).accepts(w.row.get("routes_binding")),"CSV_PROMOTION");
-          transition(w,RowCsvFlow.PROMOTION,",visible_head=:h",Map.of("h",canonical(head)));
+          promote(w,"",head);
         });
       }
       default -> throw new IllegalStateException("CSV_STATE");
@@ -1250,6 +1309,7 @@ final class RowCsvExecution {
     require(current(w) && transport.csvProfile(tenant,w.source).accepts(w.row.get("routes_binding")),"CSV_FENCE");
     // Last moment without effects: the owner may have approved the same file again while this run was waiting.
     RowRetry.same(!superseded(w.id),"SUPERSEDED");
+    requireBase(w);
     // This run has passed its checks: it takes the place of the earlier ones together with its publication, or not at
     // all. One that gets its receipt at this moment is found by requireFirst.
     for(var other:earlier(w.id)) db.sql("""
@@ -1281,8 +1341,8 @@ final class RowCsvExecution {
         """).params(args).param("version",evidence.path("configRevision").longValue()+1).update()==1,"CSV_VERSION");
     db.sql("""
         insert into ouf_onboarding.published_configuration(publication_id,source_id,onboarding_version_id,bundle_version,
-          bundle,checksum,active,effective_from) values(:pub,:s,:p,1,cast(:body as jsonb),:checksum,true,clock_timestamp())
-        """).params(args).param("body",canonical(candidate.get("publication")))
+          bundle,checksum,active,effective_from) values(:pub,:s,:p,:number,cast(:body as jsonb),:checksum,:active,clock_timestamp())
+        """).params(args).param("number",w.row.get("list_version")).param("active",w.row.get("base_practice")==null).param("body",canonical(candidate.get("publication")))
         .param("checksum",candidate.at("/publication/checksum").asText()).update();
     db.sql("insert into ouf_onboarding.row_control_limits values(:tenant,:s,40,4,48) on conflict do nothing").params(args).update();
     publication.getObject().archivePublication(tenant,w.publication,candidate,proofs,Collections.min(List.of(instant(facts,"expiresAt"),
@@ -1595,7 +1655,7 @@ final class RowCsvExecution {
       if(renewal!=null) {
         if(pinned!=null) {
           require(current.get("artifact")!=null,"CSV_HEAD");
-          transition(renewal,RowCsvFlow.PROMOTION,",visible_head=:h,reissue=null",Map.of("h",canonical(pinned)));
+          promote(renewal,",reissue=null",pinned);
           return doc(current,"pair");
         }
         recordAssents(row,observations,result);
@@ -1638,7 +1698,8 @@ final class RowCsvExecution {
   private void authorizeCurrent(String source,Map<String,Object> row) {
     if(!db.sql("""
         select exists(select from ouf_onboarding.csv_execution x
-          join ouf_onboarding.published_configuration p on p.publication_id=x.publication_id and p.active
+          join ouf_onboarding.published_configuration p on p.publication_id=x.publication_id
+            and (p.active or ouf_onboarding.csv_preparing(p.publication_id))
           join ouf_onboarding.approval_challenge c on c.challenge_id=x.challenge_id and c.status='CONFIRMED'
           join ouf_onboarding.onboarding_version v on v.onboarding_version_id=x.practice_id and v.state='ACTIVE'
           where x.practice_id=:p and p.source_id=:s and p.onboarding_version_id=x.practice_id

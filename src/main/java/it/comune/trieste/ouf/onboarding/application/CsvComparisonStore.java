@@ -25,6 +25,10 @@ final class CsvComparisonStore {
     return db.sql(statement).param("p",k.practice()).param("r",k.revision());
   }
 
+  boolean exists(Key k) {
+    return sql(k,"select exists(select from ouf_onboarding.csv_comparison"+WHERE+")").query(Boolean.class).single();
+  }
+
   Optional<ObjectNode> opening(Key k) {
     return sql(k,"select opening from ouf_onboarding.csv_comparison"+WHERE)
         .query(String.class).optional().map(RowJson::parseFile);

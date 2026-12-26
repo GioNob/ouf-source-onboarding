@@ -172,6 +172,15 @@ class RowCsvRowsTest {
     assertThat(rows(basis,csv,guaranteed("codice"))).containsExactly(expected,expected,"all");
   }
 
+  /** UDP compares normalized text: two rows that it would call the same object cannot both enter. */
+  @ParameterizedTest @ValueSource(strings={"IDENTITY","TEXT_NFC_TRIM_V1"})
+  void theSameTextWrittenWithOtherCharactersIsTheSameKey(String reader) {
+    String csv="codice;altro\nCaff\u00e8;x\nCaffe\u0300;y\nT\u00e8;z\n";
+    var basis=basis(csv,";","codice");
+    ((ObjectNode)basis.at("/plan/leaves/0")).put("reader",reader);
+    assertThat(rows(basis,csv)).containsExactly("!KEY_REPEATED","!KEY_REPEATED","all");
+  }
+
   @Test void aLinkedObjectWithoutItsKeyHoldsItsRow() {
     String csv="codice;via;civico\n1;a;1\n2;;\n3;b;\n4;c;2\n";
     var basis=basis(csv,";","codice");

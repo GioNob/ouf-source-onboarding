@@ -101,6 +101,47 @@ final class CsvComparison {
         .add(start.required("confirmUncertainCessations")));
   }
 
+  /** What the person approves of this comparison. The confirmation of a completely different list is asked on the card. */
+  static ObjectNode version(JsonNode start,JsonNode result) {
+    var counts=result.required("counts");
+    boolean replace=start.has("continuity");
+    var out=JSON.createObjectNode().put("mode",replace?"REPLACE":"NEW");
+    for(String field:List.of("comparisonRef","comparisonHash")) out.set(field,result.required(field));
+    for(String field:List.of("identityPlan","identityPlanHash","confirmUncertainCessations")) out.set(field,start.required(field));
+    var confirmed=out.putObject("confirmedCounts");
+    for(String field:List.of("new","recognized","returned","ceased","kept","heldRows")) confirmed.set(field,counts.required(field));
+    if(replace) {
+      for(String field:List.of("sourceId","basePracticeRef","basePublicationRef")) out.set(field,start.get("destination").required(field));
+      for(String field:List.of("baseSequenceNo","baseOutcomeHash","baseGenerationRef")) out.set(field,start.required(field));
+      out.set("visibilityBase",result.required("visibilityBase"));
+      out.put("confirmReplacement",different(counts));
+    }
+    SCHEMA.part("version",out);
+    return out;
+  }
+
+  /** Nothing of the published list is in the new one. */
+  static boolean different(JsonNode counts) {
+    return counts.required("recognized").intValue()==0 && counts.required("ceased").intValue()>0;
+  }
+
+  /** The asset of a version names the lists of the rows by their digest: UDP already has them. */
+  static ObjectNode asset(JsonNode start,Manifest manifest,JsonNode version) {
+    var out=JSON.createObjectNode().put("groupCount",manifest.count()).put("groupsHash",manifest.hash());
+    for(String field:List.of("fileHash","unitProfileRef","rows","rowHashesHash","rowGroupsHash")) out.set(field,start.required(field));
+    out.set("version",version);
+    SCHEMA.part("asset",out);
+    return out;
+  }
+
+  /** Whether the file read now is the one of the asset. The rows held for their linked objects are only in the lists of UDP. */
+  static boolean sameFile(JsonNode asset,JsonNode frozen) {
+    return !asset.has("version")?asset.equals(frozen):asset.get("fileHash").equals(frozen.get("fileHash"))
+        && asset.get("unitProfileRef").equals(frozen.get("unitProfileRef"))
+        && asset.get("rows").intValue()==frozen.required("rowHashes").size()
+        && asset.get("rowHashesHash").asText().equals(hash(frozen.get("rowHashes")));
+  }
+
   static void check(String kind,JsonNode body,int max) {
     if(size(body)>max) throw tooLarge();
     SCHEMA.part(kind,body);

@@ -429,3 +429,42 @@ test('hostile text stays text, and twenty thousand rows out of a hundred thousan
     assert.equal(posts[0].body.notRecords.length,20000);
   });
 });
+
+test('the changes of the published list are said in words, and a completely different one needs its own answer',async()=>{
+  const data=sheet(true), counts={rows:301,represented:292,excluded:0,identicalCopies:0,notRecords:0,new:2,recognized:290,returned:1,ceased:5,kept:1,heldRows:9};
+  const version=(confirmReplacement,extra={})=>({mode:'REPLACE',uncertain:1,confirmReplacement,expiresAt:'2999-01-01T00:00:00Z',counts:{...counts,...extra}});
+  const open=async(listVersion,run)=>{
+    const card=review(first,data);
+    if (listVersion) card.card.listVersion=listVersion;
+    await visit((name,method)=>method==='POST' ? [200,{state:'APPROVED',version:5}] : name.endsWith('/rows') ? [200,data] : [200,card],run);
+  };
+  await open(version(false),async page=>{
+    const changes=page.getByRole('region',{name:'Che cosa cambia nell’elenco pubblicato?'});
+    for (const text of ['2 oggetti nuovi','290 oggetti già presenti','1 di questi era cessato e torna attivo','5 oggetti non ci sono più',
+      '1 oggetto resta com’è','9 righe ferme','Per 1 oggetto una riga ferma potrebbe riguardarlo','L’elenco di oggi resta consultabile'])
+      await changes.getByText(text).first().waitFor();
+    assert.equal(await changes.getByRole('checkbox').count(),0);
+    assert.equal(await approve(page).isEnabled(),true);
+    await picture(page,'elenco-aggiornato');
+  });
+  await open(version(true,{new:292,recognized:0,returned:0,ceased:300,kept:0}),async(page,posts)=>{
+    await total(page,'301 righe');
+    assert.equal(await approve(page).isEnabled(),false);
+    const box=page.getByRole('checkbox',{name:'Sì, sto sostituendo l’elenco con uno completamente diverso.'});
+    await box.focus();
+    await page.keyboard.press('Space');
+    assert.equal(await approve(page).isEnabled(),true);
+    await picture(page,'elenco-diverso');
+    page.once('dialog',dialog=>dialog.accept()); // No column is public: the page asks once more.
+    await approve(page).click();
+    for (let n=0;n<50 && !posts.length;n++) await page.waitForTimeout(100);
+    assert.equal(posts[0].name,first+'/confirm');
+    assert.equal(posts[0].body.confirmReplacement,true);
+  });
+  // A new list has nothing to compare, and the page of today has no such field.
+  for (const none of [null,{...version(false),mode:'NEW'}]) await open(none,async page=>{
+    await total(page,'301 righe');
+    assert.equal(await page.getByText('Che cosa cambia nell’elenco pubblicato?').count(),0);
+    assert.equal(await approve(page).isEnabled(),true);
+  });
+});

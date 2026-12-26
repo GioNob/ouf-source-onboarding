@@ -1326,7 +1326,13 @@ public class ManagedOnboardingReviewService {
       @com.fasterxml.jackson.databind.annotation.JsonDeserialize(using=ConsentField.class)
       com.fasterxml.jackson.databind.JsonNode consentExpiresAt,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-      List<Integer> shownLinkOrdinals){
+      List<Integer> shownLinkOrdinals,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      Boolean confirmReplacement){
+    public Decision(String hash,long version,List<Feedback> feedback,String comparison,String terms,
+                    com.fasterxml.jackson.databind.JsonNode consent,List<Integer> links){
+      this(hash,version,feedback,comparison,terms,consent,links,null);
+    }
     public Decision(String hash,long version,List<Feedback> feedback,String comparison,String terms,
                     com.fasterxml.jackson.databind.JsonNode consent){
       this(hash,version,feedback,comparison,terms,consent,null);
@@ -1371,6 +1377,8 @@ public class ManagedOnboardingReviewService {
     UUID practice=csvReview(p,challenge);
     if (decision.shownLinkOrdinals()!=null && (practice==null || !"confirm".equals(action)))
       throw fail(HttpStatus.BAD_REQUEST,RowCsvLinks.INVALID);
+    if (decision.confirmReplacement()!=null && (practice==null || !"confirm".equals(action)))
+      throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_ACTION_INVALID");
     if (decision.consentExpiresAt()!=null && !decision.consentExpiresAt().isMissingNode()
         && !decision.consentExpiresAt().isNull() && (practice==null || !"confirm".equals(action)))
       throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_ACTION_INVALID");

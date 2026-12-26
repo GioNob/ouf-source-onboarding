@@ -39,6 +39,15 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   static final String CUSTODY="CUSTODY";
   static final String VISIBILITY="VISIBILITY";
   static final String OPEN_DATA="OPEN_DATA";
+  /** The comparison of a new version with what is published. Optional like CUSTODY: it comes before any approval. */
+  static final String VERSION="CSV_VERSION";
+
+  /** The answer of UDP, also when it closes the comparison. A refusal keeps the code of the contract. */
+  ObjectNode version(String tenant,String source,String operation,ObjectNode body) {
+    var route=resolve(new Key(tenant,source,"ONBOARDING","UDP",VERSION));
+    return send(route,URI.create(route.post+"/"+operation),null,body,"start".equals(operation)?MAX_BYTES:CsvComparison.PAGE,
+        MAX_BYTES,()->true);
+  }
 
   ObjectNode openData(ObjectNode body,boolean lookup,java.util.function.BooleanSupplier valid) {
     var route=resolve(new Key(body.required("tenant").textValue(),body.required("sourceId").textValue(),
@@ -122,7 +131,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   }
 
   private static boolean load(Key k) {
-    return "$CSV".equals(k.source) && !Set.of(CUSTODY,VISIBILITY,OPEN_DATA).contains(k.operation);
+    return "$CSV".equals(k.source) && !Set.of(CUSTODY,VISIBILITY,OPEN_DATA,VERSION).contains(k.operation);
   }
 
   // Local sizing and configuration binding only. Dispatch always rechecks approval in begin().
@@ -228,9 +237,12 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
 
   static void lockDispatch(JdbcClient database,RowCsvPractice csv,Key key,String binding,ObjectNode payload,String digest) {
     // Same order as receipt registration: the practice version before its execution.
+    // A source with one practice has no doubt. With more versions the message says which one it belongs to.
     var practice=database.sql("""
-        select practice_id from ouf_onboarding.csv_practice where tenant_id=:t and source_id=:s
-        """).param("t",key.tenant).param("s",key.source)
+        select p.practice_id from ouf_onboarding.csv_practice p left join ouf_onboarding.csv_execution x using(practice_id)
+        where p.tenant_id=:t and p.source_id=:s and (x.facts::jsonb#>>'{scope,bundleRef}'=:ref
+          or not exists(select from ouf_onboarding.csv_practice o where o.source_id=p.source_id and o.practice_id<>p.practice_id))
+        """).param("t",key.tenant).param("s",key.source).param("ref",publication(payload))
         .query(UUID.class).optional().orElseThrow(SecurityException::new);
     csv.approved(key.tenant,practice,key.source,true);
     String frozen=database.sql("""
@@ -238,7 +250,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         join ouf_onboarding.csv_practice p using(practice_id)
         join ouf_onboarding.source s on s.source_id=p.source_id and s.status<>'DISABLED'
         join ouf_onboarding.onboarding_version v on v.onboarding_version_id=x.practice_id
-        where p.tenant_id=:t and p.source_id=:s and x.incident is null and coalesce(x.routes_binding,:b)=:b
+        where p.tenant_id=:t and p.source_id=:s and x.practice_id=:p and x.incident is null and coalesce(x.routes_binding,:b)=:b
           and v.state in ('DRAFT','ACTIVE')
           and (x.phase<>'BLOCKED' or (x.receipt_id is not null and :closing))
           and (x.reissue is not null and :technical and (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp()
@@ -249,7 +261,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
           and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s and closes)
           and not exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=:s and not allowed)
         for share of x
-        """).param("t",key.tenant).param("s",key.source).param("b",binding)
+        """).param("t",key.tenant).param("s",key.source).param("p",practice).param("b",binding)
         .param("closing",Set.of("INSTALLED","HEAD").contains(key.operation))
         // After the receipt, reading the result stays possible beyond the authorized day.
         .param("technical",Set.of("PREFLIGHT","CHECK","PUBLISH","MAPPING_READ","INSTALLED","HEAD").contains(key.operation))
@@ -257,6 +269,12 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         .query(String.class).optional().orElseThrow(SecurityException::new);
     var facts=parse(frozen.getBytes(StandardCharsets.UTF_8));
     checkPayload(key,payload,facts,digest);
+  }
+
+  private static String publication(ObjectNode payload) {
+    for(String place:List.of("/bundleRef","/scope/bundleRef","/mapping/scope/bundleRef","/candidate/mapping/scope/bundleRef"))
+      if(payload.at(place).isTextual()) return payload.at(place).textValue();
+    return "";
   }
 
   /** The digest of the candidate in the payload, for the operations that carry one. */
@@ -399,7 +417,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         } else require(!key.source.startsWith("$") && !CUSTODY.equals(operation),"sourceId deve essere $CSV o una fonte API");
         var post=endpoint(item.get("url").asText());
         boolean preflight="PREFLIGHT".equals(operation);
-        boolean direct=preflight || Set.of("CHECK","DISTINCT","INSTALLED","HEAD",CUSTODY).contains(operation);
+        boolean direct=preflight || Set.of("CHECK","DISTINCT","INSTALLED","HEAD",CUSTODY,VERSION).contains(operation);
         var lookup=direct?null:endpoint(item.required("lookupUrl").asText());
         boolean negotiable=item.has("exchangeUrl");
         require(!negotiable || preflight || "CHECK".equals(operation),"ROW_ROUTE");
@@ -498,6 +516,11 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         require("$CSV".equals(key.source) && to.equals("udp") && lookup!=null,"ROW_ROUTE");
         base+="row-model/onboarding/visibility";
         expected="ouf.udp.onboarding.visibility.write";
+      }
+      case VERSION -> {
+        require("$CSV".equals(key.source) && to.equals("udp") && lookup==null,"ROW_ROUTE");
+        base+="csv-version";
+        expected=RowGateway.CHECK_U;
       }
       case CUSTODY -> {
         require(to.equals("udp") && lookup==null,"ROW_ROUTE");
@@ -819,6 +842,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         var retry=response.headers().allValues("Retry-After");
         boolean noStore=periodic && response.headers().allValues("Cache-Control").stream()
             .flatMap(v->Arrays.stream(v.split(","))).anyMatch(v->"no-store".equalsIgnoreCase(v.strip()));
+        if (VERSION.equals(route.key.operation) && status!=200) return versionReply(status,retry,in);
         if (dynamic && status==422 && "INGESTION_RUNTIME".equals(route.key.recipient)
             && Set.of("PREFLIGHT","CHECK").contains(route.key.operation))
           throw ingestionRefusal(in);
@@ -866,6 +890,26 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       }
       throw new IllegalStateException("ROW_UNVERIFIED");
     }
+  }
+
+  /**
+   * The status first: an outage may carry any body. Then the code of the contract, the only thing that closes a
+   * comparison: any other answer is a disagreement between services, which nobody can correct in the file.
+   */
+  static ObjectNode versionReply(int status,List<String> retry,InputStream in) throws InterruptedException {
+    checkAvailability(status,retry);
+    ObjectNode told;
+    try {
+      var raw=CompletableFuture.supplyAsync(()->{
+        try { return in.readNBytes(MAX_BYTES+1); }
+        catch(IOException e) { throw new UncheckedIOException(e); }
+      }).get(8,TimeUnit.SECONDS);
+      told=raw.length>MAX_BYTES?JSON.createObjectNode():parse(raw);
+    } catch(ExecutionException | TimeoutException | RuntimeException unreadable) { throw new RowDelivery.Transient(0,503); }
+    String code=told.path("code").asText("");
+    if(!CsvComparisons.REFUSALS.contains(code)) throw new RowDelivery.Transient(0,503);
+    if(told.path("state").isTextual()) return told; // The final state of the comparison: 409 or 410.
+    throw new DomainFailure(HttpStatus.valueOf(status),code,told.path("instruction").asText(code));
   }
 
   static RuntimeException ingestionRefusal(InputStream body) throws InterruptedException {

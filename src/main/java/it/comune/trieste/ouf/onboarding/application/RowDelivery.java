@@ -64,7 +64,7 @@ final class RowDelivery {
           join ouf_onboarding.source s on s.source_id=p.source_id
           where (b.tenant_id,b.source_id,b.bundle_ref)=(e.tenant_id,e.source_id,e.bundle_ref)
             and x.incident is null and x.phase not in ('VISIBLE','BLOCKED')
-            and p.active and v.state='ACTIVE' and s.status<>'DISABLED')
+            and (p.active or ouf_onboarding.csv_preparing(p.publication_id)) and v.state='ACTIVE' and s.status<>'DISABLED')
         and not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=e.bundle_ref)
         and not exists(select from ouf_authorization.row_iam_revocation r
           where (r.tenant_id,r.source_id)=(e.tenant_id,e.source_id) and r.closes)

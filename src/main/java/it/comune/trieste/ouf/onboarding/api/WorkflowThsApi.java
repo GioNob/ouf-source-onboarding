@@ -165,10 +165,13 @@ public class WorkflowThsApi {
       boolean links=proposed.has("shownLinkOrdinals");
       if (links && (!confirm || !columnOrdinals(proposed.get("shownLinkOrdinals"))))
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"CSV_LINKS_INVALID");
+      boolean replacement=proposed.has("confirmReplacement");
+      if (replacement && (!confirm || !proposed.get("confirmReplacement").isBoolean()))
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
       if(!Set.of("confirm","reject","changes","activate","resume","budget").contains(action)
           ||confirm && proposed.has("consentExpiresAt") && !proposed.get("consentExpiresAt").isNull()
               && !proposed.get("consentExpiresAt").isTextual()
-          ||proposed.size()-(links?1:0)-(confirm && proposed.has("consentExpiresAt")?1:0)!=(budget?7:"resume".equals(action)||comparison?4:"changes".equals(action)||confirm?3:2)
+          ||proposed.size()-(links?1:0)-(replacement?1:0)-(confirm && proposed.has("consentExpiresAt")?1:0)!=(budget?7:"resume".equals(action)||comparison?4:"changes".equals(action)||confirm?3:2)
           ||!proposed.hasNonNull("configurationHash")||!proposed.has("expectedVersion")
           ||confirm&&(!proposed.path("termReviewFingerprint").isTextual()
               ||!proposed.path("termReviewFingerprint").asText().matches("sha256:[a-f0-9]{64}"))

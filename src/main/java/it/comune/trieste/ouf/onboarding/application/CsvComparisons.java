@@ -23,7 +23,7 @@ final class CsvComparisons {
   }
 
   /** Authenticated owner transport. Parse strict JSON, bound time below the lease and never log payloads. */
-  interface Udp { JsonNode exchange(String operation,JsonNode request); }
+  interface Udp { JsonNode exchange(JsonNode opening,String operation,JsonNode request); }
 
   /** Revalidate owner, generation, withdrawal, custody, capacity and, for differences, reviewer and object access. */
   interface Authority {
@@ -52,7 +52,7 @@ final class CsvComparisons {
 
   @org.springframework.beans.factory.annotation.Autowired
   CsvComparisons(JdbcClient db,TransactionTemplate tx,Optional<Udp> udp,Authority authority) {
-    this(db,tx,udp.orElse((operation,request)->{ throw new Wait("SERVICE_UNAVAILABLE",Duration.ZERO); }),
+    this(db,tx,udp.orElse((opening,operation,request)->{ throw new Wait("SERVICE_UNAVAILABLE",Duration.ZERO); }),
         authority,Instant::now);
   }
 
@@ -90,6 +90,11 @@ final class CsvComparisons {
     authority.check(comparison.start,null);
     store.save(comparison,clock.get());
   }
+
+  boolean reserved(Key key) { return store.exists(key); }
+
+  /** The frozen request and what UDP has answered, for the owner of the approval. */
+  CsvComparisonProtocol job(Key key) { return store.read(key,false).job(); }
 
   /** Local status for the authorized practice. Never return the plan, groups or key fingerprints. */
   ObjectNode status(Key key) {
@@ -252,7 +257,7 @@ final class CsvComparisons {
       var request=job.request(group);
       CsvComparison.check(job.op(),request,"group".equals(job.op())?CsvComparison.PAGE:MAX_BYTES);
       if(!store.owned(key,claim.token(),clock.get())) return true;
-      response=udp.exchange(job.op(),request);
+      response=udp.exchange(job.start,job.op(),request);
       authority.check(job.start,job.log.get("query"));
     } catch(RuntimeException failure) {
       complete(claim,null,classified(failure));
@@ -262,17 +267,36 @@ final class CsvComparisons {
     return true;
   }
 
+  /** The status decides before the body: an outage may carry any code, also one of the contract. */
   private static RuntimeException classified(RuntimeException failure) {
-    if(failure instanceof Wait || failure instanceof SecurityException || RowRetry.definitive(failure)) return failure;
-    if(failure instanceof DomainFailure d && !Set.of("CSV_SERVICE_WAIT","SERVICE_UNAVAILABLE","RATE_LIMITED",
-        "SOURCE_ADMISSION_DENIED").contains(d.code())) return failure;
-    if(failure instanceof SourceApiFetchPort.Failure f && !f.transientFailure()) return failure;
-    Duration delay=RowCsvPractice.retryDelay(failure);
-    if(delay==null) return failure;
-    boolean limited=failure instanceof SourceApiFetchPort.Failure f && (f.httpStatus()==429 || "SOURCE_RATE_LIMITED".equals(f.code()))
-        || failure instanceof DomainFailure d && d.status().value()==429
-        || failure instanceof RowDelivery.Transient t && t.status==429;
-    return new Wait(limited?"RATE_LIMITED":"SERVICE_UNAVAILABLE",delay);
+    if(failure instanceof Wait) return failure;
+    int status=switch(failure) {
+      case DomainFailure d -> d.status().value();
+      case SourceApiFetchPort.Failure f -> f.httpStatus();
+      case RowDelivery.Transient t -> t.status;
+      default -> 0;
+    };
+    boolean limited=status==429 || failure instanceof SourceApiFetchPort.Failure f && "SOURCE_RATE_LIMITED".equals(f.code());
+    if(!RowRetry.temporary(status) && !lost(failure)) {
+      if(failure instanceof SecurityException || RowRetry.definitive(failure)) return failure;
+      if(failure instanceof DomainFailure d && !"SOURCE_ADMISSION_DENIED".equals(d.code())) return failure;
+      if(failure instanceof SourceApiFetchPort.Failure f && !f.transientFailure()) return failure;
+      if(RowCsvPractice.retryDelay(failure)==null) return failure;
+    }
+    return new Wait(limited?"RATE_LIMITED":"SERVICE_UNAVAILABLE",delay(failure));
+  }
+
+  private static boolean lost(Throwable failure) {
+    for(var cause=failure;cause!=null;cause=cause.getCause()) if(cause instanceof java.io.IOException) return true;
+    return false;
+  }
+
+  /** The time that the neighbour asked for, whatever else it said. Without one the scale of ouf is enough. */
+  private static Duration delay(RuntimeException failure) {
+    if(failure instanceof SourceApiFetchPort.Failure f && f.retryAfter()!=null) return f.retryAfter();
+    if(failure instanceof DomainFailure d && d.properties().get("retryAfter") instanceof Number n && n.longValue()>=0)
+      return Duration.ofSeconds(n.longValue());
+    return Objects.requireNonNullElse(RowCsvPractice.retryDelay(failure),Duration.ZERO);
   }
 
   private void complete(Claim claim,JsonNode response,RuntimeException failure) {
@@ -320,11 +344,13 @@ final class CsvComparisons {
   private static String reason(RuntimeException failure) {
     if(failure instanceof SecurityException) return "CSV_AUTHORITY";
     String code=failure instanceof DomainFailure d?d.code():failure.getMessage();
-    if(code!=null && Set.of("CSV_AUTHORITY","CSV_REF","CSV_EXPIRED","CSV_DRIFT","CSV_COMPARISON","CSV_BASE_CHANGED",
-        "CSV_COUNTS","CSV_WITHDRAWN","CSV_GROUP_CONFLICT","UDP_LOT_TOO_LARGE","CSV_CANCELLED","CSV_KEY_CHANGE","CSV_RENAME",
-        "CSV_ROLE","CSV_HASH","CSV_VISIBILITY","CSV_INCOMPLETE","ROW_ARGUMENTS").contains(code)) return code;
-    return "CSV_BLOCKED";
+    return code!=null && REFUSALS.contains(code)?code:"CSV_BLOCKED";
   }
+
+  /** The final refusals of the contract. */
+  static final Set<String> REFUSALS=Set.of("CSV_AUTHORITY","CSV_REF","CSV_EXPIRED","CSV_DRIFT","CSV_COMPARISON",
+      "CSV_BASE_CHANGED","CSV_COUNTS","CSV_WITHDRAWN","CSV_GROUP_CONFLICT","UDP_LOT_TOO_LARGE","CSV_CANCELLED",
+      "CSV_KEY_CHANGE","CSV_RENAME","CSV_ROLE","CSV_HASH","CSV_VISIBILITY","CSV_INCOMPLETE","ROW_ARGUMENTS");
 
   record Renewal(long version,String decisionRef,String reason,int attempts,int seconds) {}
   /** Trusted HUMAN recovery adapter only. The command cannot provide its own authorization. */

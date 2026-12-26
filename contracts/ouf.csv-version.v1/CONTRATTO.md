@@ -38,15 +38,15 @@ Il piano contiene una voce per `group` incluso e una per coppia (node, step) viv
 
 Ogni componente conserva il proprio `componentRef`. Fra le corrispondenze la v1 accetta solo rinomine biunivoche confermate dalla persona e verificate sulla coppia di modelli. Si sostituiscono simultaneamente i nomi, anche in `retired`, e si controllano ordine della chiave, riferimenti, tipi, ambiti, ruoli e percorsi. La decisione riguarda la fonte, la base e i due campi. Entra in `identityPlanHash=H(identityPlan)` e quindi nel confronto.
 
-Il modello può crescere o ridursi. Vale questa tabella.
+Il modello può crescere o ridursi. Le voci note sono quelle vive e quelle ritirate, dopo le rinomine. Una versione di assenza non cambia la regola: una colonna di chiave nota conserva il tipo, e una rinomina non può dare a una colonna il nome di un’altra colonna di chiave nota. Vale questa tabella.
 
 | Parte del modello | Regola |
 |---|---|
-| Gruppo con lo stesso nome | Conserva la voce, chiave compresa. |
+| Gruppo con lo stesso nome, anche se era stato tolto | Conserva la voce, chiave compresa. |
 | Gruppo nuovo | Riceve nuovi `componentRef` e lo stesso ruolo di radice. Una riga che vi passa con la stessa chiave conserva l’UUID. Se una chiave nota, anche ritirata, ha gli stessi tipi nello stesso ordine, il gruppo nuovo legge le stesse colonne di una di queste. Altrimenti due oggetti diversi potrebbero fondersi. |
 | Gruppo tolto | Passa in `retired`. Almeno un gruppo del nuovo piano usa una chiave della versione precedente. |
-| Collegato con lo stesso percorso (ruolo del padre, relazione, verso) | Conserva ruolo, strategia, ambito e chiave. Nome del nodo, passo e gruppo di destinazione possono cambiare. |
-| Collegato nuovo | Riceve un ruolo nuovo. Se la definizione completa coincide con una voce ritirata riprende quel ruolo, quindi gli UUID di prima. |
+| Collegato con lo stesso percorso (ruolo del padre, relazione, verso), anche se era stato tolto | Conserva ruolo, strategia, ambito e chiave, quindi gli UUID di prima. Nome del nodo, passo e gruppo di destinazione possono cambiare. `singlePerParent` si prova di nuovo a ogni versione. |
+| Collegato nuovo | Riceve un ruolo nuovo. |
 | Collegato tolto | Il ruolo passa in `retired`. I suoi oggetti seguono la regola degli assenti: restano con le radici tenute, cessano con quelle rappresentate. |
 
 Una rinomina senza prova dà `CSV_RENAME` con l’istruzione «Conferma quale colonna ha cambiato nome». Ogni altro cambio d’identità, anche con una corrispondenza, dà `CSV_KEY_CHANGE` con l’istruzione «Ripristina la chiave e i ruoli precedenti. Se hai un altro elenco, crealo come elenco distinto». Quando il motivo è il tipo di una colonna o la chiave di un gruppo nuovo, Onboarding lo dice nominando la colonna o il gruppo. Un piano ambiguo si ferma prima del confronto.
@@ -180,7 +180,7 @@ Restano i codici nativi, inclusi 422 `ROW_ARGUMENTS` e `CSV_ALL_ROWS_QUARANTINED
 
 Nelle nuove operazioni `CSV_AUTHORITY` dà 403, `CSV_EXPIRED` e `CSV_WITHDRAWN` danno 410, `UDP_LOT_TOO_LARGE` dà 413. Oltre ai conflitti già descritti, `CSV_REF`, `CSV_DRIFT`, `CSV_GROUP_CONFLICT` e `CSV_INCOMPLETE` danno 409. Gli altri rifiuti di contenuto danno 422.
 
-Un servizio assente mette in attesa il solo lavoro dipendente con ripresa automatica. Il chiamante conserva `Retry-After` e distingue `RATE_LIMITED` (429) da `SERVICE_UNAVAILABLE`. Gli stati 429 e 5xx sono sempre attese, qualunque causa indichi il corpo. Bloccano solo un rifiuto con un altro stato, una revoca o un’incoerenza accertata. Davanti a un effetto dubbio si riconciliano confronto, giornale e testa prima di ripetere. Non si riusano attivazioni consumate.
+Un servizio assente mette in attesa il solo lavoro dipendente con ripresa automatica. Il chiamante conserva `Retry-After` e distingue `RATE_LIMITED` (429) da `SERVICE_UNAVAILABLE`. Prima si guarda lo stato, poi il corpo. 408, 425, 429, 5xx e la connessione persa sono sempre attese, qualunque codice indichi il corpo. Bloccano solo un rifiuto con un altro stato, una revoca o un’incoerenza accertata. Davanti a un effetto dubbio si riconciliano confronto, giornale e testa prima di ripetere. Non si riusano attivazioni consumate.
 
 Tentativi, intervalli e durata sono quelli del modulo che chiama e si definiscono lì, non in questo contratto. Il chiamante conserva incidente, checkpoint, tentativi e chiave idempotente anche al riavvio. Attende senza lock, con intervalli crescenti, jitter e rispetto del termine indicato dal servizio. Ripete solo letture e operazioni idempotenti o deduplicate. Rivalida sempre permessi, generazioni e capacità.
 

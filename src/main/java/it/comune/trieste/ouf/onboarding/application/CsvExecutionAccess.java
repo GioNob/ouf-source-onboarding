@@ -75,12 +75,14 @@ public class CsvExecutionAccess {
     String client=actor.servicePrincipalId();
     allow(actor.actorType()==PrincipalContext.ActorType.SERVICE && client!=null && !client.isBlank());
     var route=channel.orElseThrow(SecurityException::new);
-    var sources=db.sql("""
-        select p.source_id from ouf_onboarding.csv_practice p join ouf_onboarding.csv_execution x using(practice_id)
+    record Found(String source,UUID practice) {}
+    var runs=db.sql("""
+        select p.source_id,p.practice_id from ouf_onboarding.csv_practice p join ouf_onboarding.csv_execution x using(practice_id)
         where p.tenant_id=:t and
-        """+selector.column+"=:key").param("t",tenant).param("key",key).query(String.class).list();
-    allow(sources.size()==1);
-    String source=sources.getFirst();
+        """+selector.column+"=:key").param("t",tenant).param("key",key)
+        .query((r,i)->new Found(r.getString(1),r.getObject(2,UUID.class))).list();
+    allow(runs.size()==1);
+    String source=runs.getFirst().source();
     policies.requireExecution(actor,source,capability);
     db.sql("select source_id from ouf_onboarding.source where source_id=:s for share")
         .param("s",source).query(String.class).optional().orElseThrow(SecurityException::new);
@@ -90,9 +92,9 @@ public class CsvExecutionAccess {
     db.sql("""
         select v.onboarding_version_id from ouf_onboarding.csv_practice p
         join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id
-        where p.tenant_id=:t and p.source_id=:s
+        where p.tenant_id=:t and p.practice_id=:p
         """+(writing?"for update of v":"for share of v"))
-        .param("t",tenant).param("s",source).query(UUID.class).optional().orElseThrow(SecurityException::new);
+        .param("t",tenant).param("p",runs.getFirst().practice()).query(UUID.class).optional().orElseThrow(SecurityException::new);
     var query=db.sql("""
         select %s,o.artifact,o.outcome_hash,p.staging_ref,p.profile_id,a.content_hash,c.configuration_hash,d.decision_id,d.consent_until,
                pub.bundle::text live_bundle,
@@ -103,11 +105,10 @@ public class CsvExecutionAccess {
                  or coalesce(x.technical::jsonb->>'expiresAt',x.pair::jsonb#>>'{grant,expiresAt}')::timestamptz<=clock_timestamp()) refreshing
         from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
         join ouf_onboarding.source s on s.source_id=p.source_id and s.status<>'DISABLED'
-          and s.owner_ref=p.subject_id and s.metadata->>'managedTenantId'=p.tenant_id
-          and s.metadata->>'managedFileAssetId'=p.asset_id::text and s.metadata->>'fileProfileId'=p.profile_id::text
+          and s.owner_ref=p.subject_id and ouf_onboarding.csv_source_file(p.practice_id,s.metadata)
         join ouf_onboarding.managed_file_asset a on a.asset_id=p.asset_id and a.status='PROFILED'
           and a.staging_ref=p.staging_ref and a.tenant_id=p.tenant_id and a.uploaded_by=p.subject_id
-          and a.content_hash=p.source_document::jsonb#>>'{observed,fileHash}' and a.content_hash=s.metadata->>'contentHash'
+          and a.content_hash=p.source_document::jsonb#>>'{observed,fileHash}'
         join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id and v.source_id=p.source_id
         join ouf_onboarding.csv_transition t on t.practice_id=p.practice_id and t.version=v.lock_version and t.phase='APPROVED'
         join ouf_onboarding.csv_review r on r.practice_id=p.practice_id and r.challenge_id=x.challenge_id and r.revision=t.revision
@@ -119,14 +120,15 @@ public class CsvExecutionAccess {
                 and m.outcome='CONFIRMED'))
         left join ouf_onboarding.row_lot_outcome o on o.receipt_id=x.receipt_id
         left join ouf_onboarding.published_configuration pub on pub.publication_id=x.publication_id
-          and pub.source_id=p.source_id and pub.onboarding_version_id=x.practice_id and pub.active
+          and pub.source_id=p.source_id and pub.onboarding_version_id=x.practice_id
+          and (pub.active or ouf_onboarding.csv_preparing(pub.publication_id))
         where p.source_id=:s and p.tenant_id=:t and coalesce(x.routes_binding,:b)=:b and x.incident is null
           and (d.consent_until is null or d.consent_until>clock_timestamp())
           and (x.phase in ('PUBLISHED','INSTALLING','INSTALLED','EXECUTING','PROMOTING')
             or (x.facts::jsonb->>'expiresAt')::timestamptz>clock_timestamp()
               and (x.pair is null or coalesce(x.technical::jsonb->>'expiresAt',x.pair::jsonb#>>'{grant,expiresAt}')::timestamptz>clock_timestamp()))
           and ((not :published and v.state='DRAFT' and x.phase in ('PREFLIGHT','CHECKING'))
-            or (v.state='ACTIVE' and v.configuration_hash=d.target_hash and pub.active and exists(
+            or (v.state='ACTIVE' and v.configuration_hash=d.target_hash and pub.publication_id is not null and exists(
               select from ouf_onboarding.row_mapping_bundle b where b.publication_id=x.publication_id
               and b.tenant_id=:t and b.source_id=:s and b.bundle_ref=x.facts::jsonb#>>'{scope,bundleRef}'
               and b.bundle_hash=x.facts::jsonb->>'bundleHash')))
