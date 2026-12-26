@@ -47,6 +47,17 @@ function internetNotice(parent,kind,count) {
   const date = t => new Date(t).toLocaleString('it-IT');
   const slug = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
     .replace(/[^a-z0-9]+/g,'-').slice(0,80).replace(/^-|-$/g,'');
+  function suggestHeader(field,used) {
+    const slugged=slug(field).replaceAll('-','_');
+    const base=(/^[0-9]/.test(slugged)?'campo_'+slugged:slugged || 'campo').slice(0,63);
+    let name=base;
+    for (let n=2;used.has(name) || /(_uri|_fino_al)$/.test(name);n++) {
+      const suffix='_'+n;
+      name=base.slice(0,63-suffix.length)+suffix;
+    }
+    used.add(name);
+    return name;
+  }
   let page, timer, polls=0, generation=0, sending=false, removing=false;
   const message = (s,focus=false) => {
     const status=get('internet-status');
@@ -265,7 +276,8 @@ function internetNotice(parent,kind,count) {
     const columns=group(rest,'Quali colonne vuoi far uscire?');
     add(columns,'p','Le colonne riservate non escono. Anche un segnale in una colonna riservata può fermare una riga.');
     const checks=[], accepts=[];
-    f.columns.forEach((c,i)=>{
+    const headers=new Set(['id',...(saved.columns || []).map(c=>c.header)]);
+    f.columns.forEach(c=>{
       const row=add(columns,'div',undefined,'column');
       const available=c.open && !c.personal;
       const local=c.iri==='urn:ouf:csv:local-key:v1';
@@ -288,7 +300,9 @@ function internetNotice(parent,kind,count) {
         }
         const accepted=saved.accepted?.some(a=>same(a,c) && a.signal===signal);
         const prompt=local?'È un numero di pratica o di inventario, non un dato di una persona?':'Ho guardato: non è un dato di una persona.';
-        const accept=check(row,prompt+' Anche i valori nuovi di questa colonna '+(available?'usciranno':'non fermeranno le righe')+' senza che te lo chieda.',!!accepted);
+        const label=prompt+' Anche i valori nuovi di questa colonna '+(available?'usciranno':'non fermeranno le righe')+' senza che te lo chieda.';
+        const accept=check(row,label,!!accepted);
+        accept.setAttribute('aria-label',label+' '+title+' \u00b7 '+(reasons[signal] || signal));
         accepts.push({c,signal,accept});
         needed.push(accept);
       }
@@ -300,7 +314,8 @@ function internetNotice(parent,kind,count) {
       for (const a of needed) a.onchange=updateBox;
       updateBox();
       if (previous && !box.disabled && !flags.has('TAX_CODE') && !flags.has('NEW_VALUE')) box.checked=true;
-      const header=edit(row,'Nome nel file',previous?.header || ('c'+(i+1)+'_'+slug(c.field).replaceAll('-','_')).slice(0,63),63);
+      const header=edit(row,'Nome nel file',previous?.header || suggestHeader(c.field,headers),63);
+      header.setAttribute('aria-label','Nome nel file \u00b7 '+title);
       header.pattern='[a-z][a-z0-9_]{0,62}';
       const toggle=()=>{header.disabled=!box.checked; header.parentNode.hidden=!box.checked;};
       box.onchange=toggle;
@@ -564,7 +579,7 @@ function internetNotice(parent,kind,count) {
     area.hidden=false;
     const publicFile=state?.published;
     const active=['ACTIVE','HELD'].includes(state?.status);
-    if (!page.stopping && (active || page.pending || page.verifying || page.cardHash || page.waiting))
+    if (!page.stopping && (publicFile || state?.status==='ACTIVE' || page.publishing))
       button(actions,'Togli da internet',stop,'danger');
     button(actions,'Aggiorna lo stato',()=>{polls=0;return refresh(false,true);});
     if (page.history.length) {
