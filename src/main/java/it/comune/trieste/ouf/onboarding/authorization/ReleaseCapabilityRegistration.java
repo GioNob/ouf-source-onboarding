@@ -34,6 +34,8 @@ public class ReleaseCapabilityRegistration implements ApplicationRunner {
     private boolean rowModel;
     @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.v2-enabled:false}")
     private boolean v2;
+    @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.open-data.enabled:false}")
+    private boolean openData;
     @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.codelist-doubts.enabled:false}")
     private boolean codelistDoubts;
     @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.csv-staging-cleanup-enabled:false}")
@@ -51,6 +53,7 @@ public class ReleaseCapabilityRegistration implements ApplicationRunner {
         var catalogues = new java.util.ArrayList<>(CATALOGUES);
         if (rowModel) catalogues.add("catalogue/row-model-capabilities.json");
         if (rowModel && v2) catalogues.add("catalogue/row-model-v2-capabilities.json");
+        if (rowModel && v2 && openData) catalogues.add("catalogue/open-data-capabilities.json");
         if (codelistDoubts) catalogues.add(CODELIST_DOUBTS);
         if (stagingCleanup) catalogues.add(ORIGINAL_CUSTODY);
         for (String catalogue : catalogues) {

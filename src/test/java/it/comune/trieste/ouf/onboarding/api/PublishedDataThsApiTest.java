@@ -20,6 +20,35 @@ import org.springframework.security.oauth2.client.authentication.OAuth2Authentic
 import org.springframework.security.oauth2.core.OAuth2AccessToken;
 
 class PublishedDataThsApiTest {
+  @Test void absentAndFalseServeOnlyTheOriginalRoutesAndBytes() {
+    var context=new ApplicationContextRunner().withUserConfiguration(PublishedDataThsApi.class,OpenDataThsApi.class)
+        .withBean(RowCsvPractice.class,()->mock(RowCsvPractice.class))
+        .withBean(ReviewTermsReader.class,()->mock(ReviewTermsReader.class))
+        .withBean(ObjectMapper.class,()->new ObjectMapper())
+        .withPropertyValues("ouf.authorization.ths.enabled=true","ouf.onboarding.published-data.enabled=true",
+            "ouf.workflow.ths.gateway-base-url=https://gateway.example","ouf.onboarding.row-model.visibility-enabled=true",
+            "ouf.onboarding.row-model.enabled=true","ouf.onboarding.row-model.v2-enabled=true");
+    for(var runner:List.of(context,context.withPropertyValues("ouf.onboarding.open-data.enabled=false"))) runner.run(c->{
+      assertThat(c).doesNotHaveBean(OpenDataThsApi.class);
+      var api=c.getBean(PublishedDataThsApi.class);
+      var request=new MockHttpServletRequest("GET","/trusted-human/published-data/");
+      var actor=new PrincipalContext("author","tenant",PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",Set.of());
+      request.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL,new TrustedPrincipal(actor));
+      request.setAttribute("ouf.permissionThsSession",true);
+      var html=new String(ThsAssets.read("published-data.html"),StandardCharsets.UTF_8)
+          .replace("data-enabled=\"false\"","data-enabled=\"true\"").getBytes(StandardCharsets.UTF_8);
+      SecurityContextHolder.getContext().setAuthentication(mock(OAuth2AuthenticationToken.class));
+      try {
+        assertThat(api.page(request).getBody()).isEqualTo(html);
+        assertThat(api.script(request).getBody()).isEqualTo(ThsAssets.read("published-data.js"));
+        assertThat(api.css(request).getBody()).isEqualTo(ThsAssets.read("published-data.css"));
+        org.springframework.test.util.ReflectionTestUtils.setField(api,"internet",true);
+        assertThat(new String(api.script(request).getBody(),StandardCharsets.UTF_8))
+            .contains("internetNotice(block","internetNotice(details","internetNotice(panel","internetNotice(line");
+      } finally { SecurityContextHolder.clearContext(); }
+    });
+  }
+
   @Test void noControllerWithoutExplicitOptIn() {
     var context=new ApplicationContextRunner().withUserConfiguration(PublishedDataThsApi.class)
         .withPropertyValues("ouf.authorization.ths.enabled=true");

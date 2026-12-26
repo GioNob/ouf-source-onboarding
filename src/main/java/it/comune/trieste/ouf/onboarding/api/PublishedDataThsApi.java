@@ -27,6 +27,7 @@ public class PublishedDataThsApi {
   private static final int PAGE_SIZE=50, MAX_CURSOR=4096, MAX_BYTES=4*1024*1024;
   @Value("${ouf.onboarding.row-model.links-choice:false}") private boolean linksChoice;
   @Value("${ouf.onboarding.row-model.visibility-enabled:false}") private boolean visibility;
+  @Value("${ouf.onboarding.open-data.enabled:false}") private boolean internet;
   private static final String V2="ouf.published-data.v2";
   private static final String ROW_TOO_LARGE="PUBLISHED_DATA_ROW_TOO_LARGE";
   private final RowCsvPractice csv;
@@ -49,16 +50,36 @@ public class PublishedDataThsApi {
     var asset=ResolutionThsApi.asset("published-data.html",MediaType.TEXT_HTML);
     if(!visibility) return asset;
     var html=new String(asset.getBody(),java.nio.charset.StandardCharsets.UTF_8);
+    if(internet) html=html.replace("<section id=\"visibility\"",new String(ThsAssets.read("open-data.html"),
+        java.nio.charset.StandardCharsets.UTF_8)+"<section id=\"visibility\"");
     return ResponseEntity.ok().headers(asset.getHeaders()).body(html.replace("data-enabled=\"false\"","data-enabled=\"true\"")
         .getBytes(java.nio.charset.StandardCharsets.UTF_8));
   }
   @GetMapping("/review.js") ResponseEntity<byte[]> script(HttpServletRequest request) throws IOException {
     SourceApiThs.principal(request);
-    return ResolutionThsApi.asset("published-data.js",MediaType.valueOf("text/javascript"));
+    return asset("js",MediaType.valueOf("text/javascript"));
   }
   @GetMapping("/review.css") ResponseEntity<byte[]> css(HttpServletRequest request) throws IOException {
     SourceApiThs.principal(request);
-    return ResolutionThsApi.asset("published-data.css",MediaType.valueOf("text/css"));
+    return asset("css",MediaType.valueOf("text/css"));
+  }
+  private ResponseEntity<byte[]> asset(String extension,MediaType type) throws IOException {
+    var base=ResolutionThsApi.asset("published-data."+extension,type);
+    if(!internet || !visibility) return base;
+    var bytes=new ByteArrayOutputStream();
+    if(extension.equals("js")) {
+      // Only the opted-in response has hooks into the visibility controls. Keep the shared asset intact.
+      var script=new String(base.getBody(),java.nio.charset.StandardCharsets.UTF_8)
+          .replace("const block=child(panel,'section');","const block=child(panel,'section'); if(!card.confirm) internetNotice(block,'open');")
+          .replace("if (closing.length) {","if (closing.length) { internetNotice(details,'close');")
+          .replace("if (page.withdrawn) {","if (page.withdrawn) { internetNotice(panel,'withdraw');")
+          .replace("const line=child(panel,'p');","const line=child(panel,'p'); if(item.toDecide) internetNotice(line,'rows',item.toDecide);");
+      bytes.write(script.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    } else bytes.write(base.getBody());
+    bytes.write('\n');
+    if(extension.equals("js")) bytes.write(';');
+    bytes.write(ThsAssets.read("open-data."+extension));
+    return ResponseEntity.ok().headers(base.getHeaders()).body(bytes.toByteArray());
   }
 
   @GetMapping("/api/rows") ResponseEntity<?> rows(HttpServletRequest request) {

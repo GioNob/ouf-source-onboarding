@@ -261,6 +261,8 @@ final class RowCsvExecution {
   private final RuntimePublicationEnvelope envelopes;
   private final AuthorizationPolicyRegistry registry;
   private final RowSemantic semantic;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private OpenDataDelivery internet;
   private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowCsvExecution.class);
   private final org.springframework.beans.factory.ObjectProvider<ManagedFileStagingStore> storage;
   @org.springframework.beans.factory.annotation.Autowired private RowCsvReadings readings=RowCsvReadings.none();
@@ -1142,8 +1144,16 @@ final class RowCsvExecution {
       }
       case "CHECKING" -> {
         var whole=whole(w);
+        var guard=internet==null?null:internet.beforeVersion(w.source,whole.requiredAt("/evidence/model"));
+        if(internet!=null && guard==null) throw pending();
         var proofs=checks(w,whole,p);
-        tx.executeWithoutResult(status->publish(w,whole,p,proofs));
+        tx.executeWithoutResult(status->{
+          if(internet!=null) {
+            lock(w.source);
+            internet.checkVersion(w.source,guard);
+          }
+          publish(w,whole,p,proofs);
+        });
       }
       case "PUBLISHED" -> {
         readers(w,p);

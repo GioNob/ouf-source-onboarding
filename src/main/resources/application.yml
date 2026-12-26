@@ -26,6 +26,8 @@ ouf:
       max-days: ${OUF_ONB_FILE_EXPIRY_MAX_DAYS:365}
       standard-retention-ref: ${OUF_ONB_FILE_EXPIRY_STANDARD_RETENTION_REF:retention://managed-files/30d}
     codelist-doubts.enabled: ${OUF_ONB_CODELIST_DOUBTS_ENABLED:false}
+    open-data:
+      enabled: ${OUF_ONB_OPEN_DATA_ENABLED:false}
     row-control:
       csv-gateway-cert-sha256: ${OUF_ONB_ROW_CONTROL_CSV_GATEWAY_CERT_SHA256:}
       enabled: ${OUF_ONB_ROW_CONTROL_ENABLED:false}

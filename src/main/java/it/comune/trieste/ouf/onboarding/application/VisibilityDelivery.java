@@ -63,7 +63,9 @@ final class VisibilityDelivery {
   }
 
   // Invoked with the source and execution already locked. checked_at is single-use.
-  Gate gate(String source,String ref) {
+  Gate gate(String source,String ref) { return gate(source,ref,true); }
+
+  Gate gate(String source,String ref,boolean consume) {
     var m=store.read(tenant,source,true).orElse(null);
     if(m==null) {
       if(!enabled && epoch.equals(Instant.EPOCH)) return Gate.ALIGNED;
@@ -74,10 +76,10 @@ final class VisibilityDelivery {
     if(!imported()) return Gate.HIDE;
     if(m.busy()) return Gate.WAIT;
     int checked=db.sql("""
-        update ouf_onboarding.csv_visibility set checked_at=null
+        update ouf_onboarding.csv_visibility set checked_at=case when not :consume then checked_at end
         where tenant_id=:t and source_id=:s and epoch=:epoch and fence is null
           and checked_at>clock_timestamp()-interval '30 seconds' and journal->'state'->>'bundleRef'=:ref
-        """).param("t",tenant).param("s",source).param("epoch",Timestamp.from(epoch)).param("ref",ref).update();
+        """).param("t",tenant).param("s",source).param("epoch",Timestamp.from(epoch)).param("ref",ref).param("consume",consume).update();
     if(checked==1) return Gate.ALIGNED;
     db.sql("""
         update ouf_onboarding.csv_visibility set due_at=coalesce(due_at,clock_timestamp())

@@ -852,10 +852,20 @@ public class RowCsvPractice {
     return ThsPublicOrigin.base(origin)+"/trusted-human/published-data/?practice="+h.id();
   }
 
+  @Value("${ouf.onboarding.open-data.enabled:false}") private boolean openData;
+
   private Map<String,Object> visibility(Head h) {
     var out=new LinkedHashMap<String,Object>();
     if(!visibilityEnabled || !h.eligible()) return out;
     out.put("visibilityUrl",publishedDataUrl(h));
+    if(openData) db.sql("""
+        select j.journal->'state' from ouf_onboarding.csv_open_data j
+        join ouf_onboarding.row_mapping_bundle b on b.bundle_ref=j.journal->'state'->>'bundleRef'
+        join ouf_onboarding.csv_execution x on x.publication_id=b.publication_id
+        where j.tenant_id=:t and j.source_id=:s and x.practice_id=:p
+        """).param("t",h.tenant()).param("s",h.sourceId()).param("p",h.id())
+        .query((r,i)->OpenDataWire.summary(parseFile(r.getString(1)),publishedDataUrl(h)))
+        .optional().ifPresent(summary->out.put("openData",summary));
     new VisibilityStore(db).read(h.tenant(),h.sourceId(),false).ifPresent(m->{
       if(m.current()!=null) out.put("publicColumns",m.current().at("/open/columns").size());
       if(m.log.has("notice")) out.put("closedByOther",m.log.at("/notice/at").asText());

@@ -38,6 +38,14 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
    */
   static final String CUSTODY="CUSTODY";
   static final String VISIBILITY="VISIBILITY";
+  static final String OPEN_DATA="OPEN_DATA";
+
+  ObjectNode openData(ObjectNode body,boolean lookup,java.util.function.BooleanSupplier valid) {
+    var route=resolve(new Key(body.required("tenant").textValue(),body.required("sourceId").textValue(),
+        "ONBOARDING","UDP",OPEN_DATA));
+    return send(route,lookup?route.lookup:route.post,body.required("eventId").textValue(),body,
+        lookup?4096:VisibilityWire.LIMIT,VisibilityWire.LIMIT,valid);
+  }
   @Value("${ouf.onboarding.row-model.visibility-enabled:false}") private boolean visibilityEnabled;
   @Value("${ouf.onboarding.row-model.permits-not-before:1970-01-01T00:00:00Z}") private String permitsNotBefore="1970-01-01T00:00:00Z";
 
@@ -113,7 +121,9 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     return rehearsalProfile(tenant,source);
   }
 
-  private static boolean load(Key k) { return "$CSV".equals(k.source) && !CUSTODY.equals(k.operation) && !VISIBILITY.equals(k.operation); }
+  private static boolean load(Key k) {
+    return "$CSV".equals(k.source) && !Set.of(CUSTODY,VISIBILITY,OPEN_DATA).contains(k.operation);
+  }
 
   // Local sizing and configuration binding only. Dispatch always rechecks approval in begin().
   PreflightRoute rehearsalProfile(String tenant,String source) {
@@ -180,7 +190,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       authorize(route,jwt);
       boolean removal="WITHDRAW".equals(route.key.operation) ||
           "MAPPING_READ".equals(route.key.operation) && payload.path("allowed").isBoolean() && !payload.path("allowed").booleanValue();
-      if(!removal && !VISIBILITY.equals(route.key.operation) && !CUSTODY.equals(route.key.operation) && !request.uri().equals(route.lookup) && !lockRenewal(database,route.key,payload)) {
+      if(!removal && load(csvKey(route.key)) && !request.uri().equals(route.lookup) && !lockRenewal(database,route.key,payload)) {
         var binding=csvProfile(route.key.tenant,route.key.source).binding();
         lockDispatch(database,practices.getObject(),route.key,binding,payload,digest);
       }
@@ -319,6 +329,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       current=new Verifier(pem,NimbusJwtDecoder.withPublicKey(rsa).build());
       verifier=current;
       return current.decoder;
+    } catch(NoSuchFileException absent) {
+      throw new RowDelivery.Transient(0);
     } catch(IOException | java.security.GeneralSecurityException | IllegalArgumentException invalid) {
       throw new IllegalStateException("ROW_IDENTITY");
     }
@@ -337,11 +349,17 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   private static final Set<Integer> TRANSIENT_STATUSES=Set.of(408,429,502,503,504);
   private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowControlGateway.class);
 
+  RowControlGateway(JdbcClient db,SslBundles ssl,String issuer,String audience,String publicKeyFile,String file) throws IOException {
+    this(db,ssl,issuer,audience,publicKeyFile,file,false);
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
   RowControlGateway(JdbcClient db,SslBundles ssl,
       @Value("${ouf.onboarding.row-control.issuer}") String issuer,
       @Value("${ouf.onboarding.row-control.audience}") String audience,
       @Value("${ouf.onboarding.row-control.issuer-public-key}") String publicKeyFile,
-      @Value("${ouf.onboarding.row-control.routes-file}") String file) throws IOException {
+      @Value("${ouf.onboarding.row-control.routes-file}") String file,
+      @Value("${ouf.onboarding.open-data.enabled:false}") boolean openData) throws IOException {
     this.database=db;
     this.issuer=issuer;
     this.audience=audience;
@@ -363,6 +381,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       index++;
       try {
         require(item.isObject(),"ROW_ROUTE");
+        if(!openData && OPEN_DATA.equals(item.path("operation").asText())) continue;
         for (String field:List.of("tenant","sourceId","producer","recipient","operation","url","clientId",
             "sslBundle","tokenFile","scope"))
           require(item.path(field).isTextual() && !item.path(field).asText().isBlank(),"ROW_ROUTE");
@@ -470,6 +489,11 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         require(lookup==null && (check || to.equals("ingestion")),"ROW_ROUTE");
         base+=check?"mapping-compatibility":"lot-distinct/resolve";
         expected=check?(to.equals("udp")?RowGateway.CHECK_U:RowGateway.CHECK_I):RowGateway.DISTINCT;
+      }
+      case OPEN_DATA -> {
+        require("$CSV".equals(key.source) && to.equals("udp") && lookup!=null,"ROW_ROUTE");
+        base+="row-model/onboarding/open-data";
+        expected="ouf.udp.onboarding.open-data.write";
       }
       case VISIBILITY -> {
         require("$CSV".equals(key.source) && to.equals("udp") && lookup!=null,"ROW_ROUTE");
@@ -599,9 +623,11 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     return new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter),null,null,null,e.status);
   }
 
-  private static int retrySeconds(List<String> retryAfter) {
-    require(retryAfter.size()<=1,"ROW_RETRY");
-    return ManagedActivationCoordinator.retryAfter(retryAfter.isEmpty()?"":retryAfter.getFirst());
+  static void checkAvailability(String operation,int status,List<String> hints) {
+    if(Set.of(VISIBILITY,OPEN_DATA,"WITHDRAW").contains(operation)) {
+      var outage=RowRetry.unavailable(status,hints);
+      if(outage!=null) throw outage;
+    } else if(TRANSIENT_STATUSES.contains(status)) throw new RowDelivery.Transient(RowRetry.hint(hints),status);
   }
 
   // Classify before settlement so transient statuses keep the existing finite budget.
@@ -612,7 +638,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   static void periodicError(int status,List<String> retryAfter,boolean confirmedHead) {
     if (TRANSIENT_STATUSES.contains(status))
       throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",
-          Duration.ofSeconds(retrySeconds(retryAfter)),null,null,null,status);
+          Duration.ofSeconds(RowRetry.hint(retryAfter)),null,null,null,status);
     switch (status) {
       case 400 -> throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
       case 403 -> throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null,
@@ -762,9 +788,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       try { jwt=decoder().decode(token); }
       catch(JwtValidationException invalid) {
         // An expired workload token can be replaced during an IAM outage. Never retry bad signatures or identity drift.
-        if((VISIBILITY.equals(route.key.operation) || "WITHDRAW".equals(route.key.operation)) &&
-            !invalid.getErrors().isEmpty() && invalid.getErrors().stream().allMatch(e->
-              "invalid_token".equals(e.getErrorCode()) && e.getDescription()!=null && e.getDescription().startsWith("Jwt expired at ")))
+        if(Set.of(VISIBILITY,OPEN_DATA,"WITHDRAW").contains(route.key.operation) && RowRetry.expired(invalid))
           throw new RowDelivery.Transient(0);
         throw invalid;
       }
@@ -798,9 +822,9 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
             || CodelistProfiles.joint(payload.at("/candidate/publication")))) {
           if (status==410 || status==422) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
           if (Set.of(401,403,404,408,425,429).contains(status) || status>=500 && status<600)
-            throw new RowDelivery.Transient(retrySeconds(retry),status);
+            throw new RowDelivery.Transient(RowRetry.hint(retry),status);
         }
-        if (status==422 && VISIBILITY.equals(route.key.operation))
+        if (status==422 && Set.of(VISIBILITY,OPEN_DATA).contains(route.key.operation))
           throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
         // Only a document that grows with the file: the same refusal of a small request is a defect of a service.
         if (status==413 && carriesRows(payload)) throw tooLarge();
@@ -810,9 +834,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         // A 403 always vetoes the proof. Only a compliant HEAD can release a reservation.
         if ("PREFLIGHT".equals(route.key.operation) && status==429) periodicError(status,retry);
         if (id==null && status!=200) periodicError(status,retry,noStore && "HEAD".equals(route.key.operation));
-        if (TRANSIENT_STATUSES.contains(status) || (VISIBILITY.equals(route.key.operation)
-            || "WITHDRAW".equals(route.key.operation)) && status>=500 && status<600)
-          throw new RowDelivery.Transient(retrySeconds(retry),status);
+        checkAvailability(route.key.operation,status,retry);
         if (periodic) require(noStore,"ROW_RESPONSE");
         if (status==403) throw new SecurityException();
         if (status==400 || status==409) refused(status,in);
@@ -835,7 +857,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       for (Throwable cause=invalid;cause!=null;cause=cause.getCause()) {
         if (cause instanceof javax.net.ssl.SSLException) break;
         if (cause instanceof HttpTimeoutException || cause instanceof EOFException || cause instanceof SocketException
-            || cause instanceof IOException && cause.getCause()==null && VISIBILITY.equals(route.key.operation))
+            || cause instanceof IOException && cause.getCause()==null && Set.of(VISIBILITY,OPEN_DATA).contains(route.key.operation))
           throw new RowDelivery.Transient(0);
       }
       throw new IllegalStateException("ROW_UNVERIFIED");
@@ -874,11 +896,15 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   static void verifyToken(Jwt jwt,Route route,String issuer,String audience) {
     var claims=jwt.getClaims();
     require(issuer.equals(jwt.getClaimAsString("iss")) && jwt.getAudience().contains(audience)
-        && jwt.getExpiresAt()!=null && jwt.getExpiresAt().isAfter(java.time.Instant.now())
+        && jwt.getExpiresAt()!=null
         && (jwt.getNotBefore()==null || !jwt.getNotBefore().isAfter(java.time.Instant.now()))
         && "SERVICE".equals(claims.get("ouf_actor_type")) && route.key.tenant.equals(claims.get("tenant_id"))
         && (route.template?!claims.containsKey("source_id"):route.key.source.equals(claims.get("source_id"))) && route.scope.equals(claims.get("scope"))
         && route.client.equals(claims.getOrDefault("azp",claims.get("client_id")))
         && route.client.equals(claims.getOrDefault("client_id",claims.get("azp"))),"ROW_IDENTITY");
+    if(!jwt.getExpiresAt().isAfter(java.time.Instant.now())) {
+      if(Set.of(VISIBILITY,OPEN_DATA,"WITHDRAW").contains(route.key.operation)) throw new RowDelivery.Transient(0);
+      throw new IllegalArgumentException("ROW_IDENTITY");
+    }
   }
 }

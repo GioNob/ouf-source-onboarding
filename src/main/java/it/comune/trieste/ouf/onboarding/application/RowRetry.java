@@ -13,6 +13,25 @@ import java.util.concurrent.ThreadLocalRandom;
 final class RowRetry {
   private RowRetry() {}
 
+  // A bad hint cannot turn an outage into a refusal. Same horizon as the third codelist exchange.
+  static int hint(List<String> values) {
+    if(values.size()!=1) return 0;
+    try {
+      int seconds=ManagedActivationCoordinator.retryAfter(values.getFirst().strip());
+      return seconds>Duration.ofDays(31).toSeconds()?0:seconds;
+    } catch(DomainFailure malformed) { return 0; }
+  }
+
+  static RowDelivery.Transient unavailable(int status,List<String> values) {
+    return status==408 || status==429 || status>=500 && status<600
+        ?new RowDelivery.Transient(hint(values),status):null;
+  }
+
+  static boolean expired(org.springframework.security.oauth2.jwt.JwtValidationException invalid) {
+    return !invalid.getErrors().isEmpty() && invalid.getErrors().stream().allMatch(e->
+        "invalid_token".equals(e.getErrorCode()) && e.getDescription()!=null && e.getDescription().startsWith("Jwt expired at "));
+  }
+
   static final class Definitive extends RuntimeException {
     Definitive(String code) { super(code); }
   }
