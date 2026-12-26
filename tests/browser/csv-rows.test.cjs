@@ -242,3 +242,87 @@ test('the same link goes to the card when the practice has gone on',async()=>{
     await page.locator('#status').filter({hasText:'Torna alla chat per lo stato della pratica.'}).waitFor();
   },'?practice='+practice);
 });
+
+// The same person with two windows: the other one has said that row 302 is not data.
+test('what another window has saved in the meantime is kept beside the choices made here',async()=>{
+  const before=sheet(false), other={...sheet(false),choices:{notRecords:[[300,300]],guaranteed:[]}};
+  await visit((name,method,posts)=>{
+    if (method==='POST') return name.startsWith(first) ? [412,{code:'THS_REVIEW_STALE_CARD',replacementChallengeId:next}] : [202,{state:'VERIFYING',revision:3,version:8}];
+    if (name===first+'/rows') return [200,before];
+    if (name===next+'/rows') return [200,other];
+    if (name===first) return [200,review(first,before)];
+    return posts.length>1 ? [412,{code:'THS_REVIEW_STALE_CARD',state:'VERIFYING'}] : [200,review(next,other)];
+  },async(page,posts)=>{
+    const rows=page.getByRole('region',{name:'Quali righe entrano?'}), apply=rows.getByRole('button',{name:'Applica le scelte sulle righe'});
+    await rows.getByRole('checkbox',{name:'Riga 101: non è un dato'}).check();
+    await apply.click();
+    await page.waitForURL('**challenge='+next,{timeout:20000});
+    await rows.getByText(/Hai cambiato le scelte sulle righe/).waitFor();
+    assert.equal(await rows.getByRole('checkbox',{name:'Riga 101: non è un dato'}).first().isChecked(),true);
+    assert.equal(await rows.getByRole('checkbox',{name:'Riga 302: non è un dato'}).first().isChecked(),true);
+    assert.equal(await approve(page).isDisabled(),true);
+    await apply.dblclick();
+    await page.waitForTimeout(500);
+    assert.equal(posts.length,2);
+    assert.deepEqual(posts[1].body.notRecords,[99,300]);
+  });
+});
+
+test('an answer about a key that the plan no longer has does not block the other choices',async()=>{
+  const before=sheet(false), other={...sheet(false),questions:[]};
+  await visit((name,method,posts)=>{
+    if (method==='POST') return name.startsWith(first) ? [412,{code:'THS_REVIEW_STALE_CARD',replacementChallengeId:next}] : [202,{state:'VERIFYING',revision:3,version:8}];
+    if (name===first+'/rows') return [200,before];
+    if (name===next+'/rows') return [200,other];
+    if (name===first) return [200,review(first,before)];
+    return posts.length>1 ? [412,{code:'THS_REVIEW_STALE_CARD',state:'VERIFYING'}] : [200,review(next,other)];
+  },async(page,posts)=>{
+    const rows=page.getByRole('region',{name:'Quali righe entrano?'}), apply=rows.getByRole('button',{name:'Applica le scelte sulle righe'});
+    await rows.getByRole('radio',{name:/^Sì: ne entra una/}).check();
+    await rows.getByRole('checkbox',{name:'Riga 101: non è un dato'}).check();
+    await apply.click();
+    await page.waitForURL('**challenge='+next,{timeout:20000});
+    await rows.getByText(/Hai cambiato le scelte sulle righe/).waitFor();
+    await apply.click();
+    await page.waitForTimeout(500);
+    assert.deepEqual([posts[1].body.notRecords,posts[1].body.guaranteed],[[99],[]]);
+  });
+});
+
+test('while the choices on the columns are being checked, those on the rows say that they wait',async()=>{
+  const data=sheet(false);
+  await visit((name,method,posts)=>method==='POST' ? [202,{state:'VERIFYING',revision:2,version:5}] :
+    name.endsWith('/rows') ? [200,data] : posts.length ? [412,{code:'THS_REVIEW_STALE_CARD',state:'VERIFYING'}] : [200,review(first,data)],async(page,posts)=>{
+    const rows=page.getByRole('region',{name:'Quali righe entrano?'});
+    await rows.getByRole('checkbox',{name:'Riga 101: non è un dato'}).check();
+    const apply=rows.getByRole('button',{name:'Applica le scelte sulle righe'});
+    assert.equal(await apply.isEnabled(),true);
+    await page.locator('input[id^="exclude-"]').first().evaluate(input=>{ input.checked=true; input.onchange(); });
+    await page.waitForFunction(()=>document.getElementById('row-apply').disabled);
+    await rows.getByText(/Controllo in corso/).waitFor();
+    assert.equal(await rows.getByRole('checkbox',{name:'Riga 101: non è un dato'}).isChecked(),true);
+  });
+});
+
+test('hostile text stays text, and twenty thousand rows out of a hundred thousand answer at once',async()=>{
+  const evil='<img src=x onerror=alert(1)>\u202egnp', data=sheet(false);
+  data.header=[evil,'nome','quartiere'];
+  data.questions[0].key=[evil];
+  data.spread=[{key:[evil,'nome'],column:evil,rows:2}];
+  const ranges=Array.from({length:20000},(_,i)=>[i*5,i*5]);
+  data.groups=[group('!KEY_REPEATED','Stesso codice di altre righe',Array.from({length:20},(_,i)=>item(i*5,[evil,'x'.repeat(80)+'…'],'Stesso codice')),20000)];
+  data.groups[0].ranges=ranges;
+  Object.assign(data,{rows:100000,entered:80000,held:20000,codes:{'!KEY_REPEATED':20000}});
+  await visit((name,method)=>method==='POST' ? [422,{code:'CSV_ROW_CHOICE_INVALID'}] : name.endsWith('/rows') ? [200,data] : [200,review(first,data)],async(page,posts)=>{
+    await total(page,'100.000 righe: 80.000 entrano, 20.000 in quarantena');
+    const rows=page.getByRole('region',{name:'Quali righe entrano?'}), all=rows.getByRole('checkbox',{name:'Nessuna di queste 20.000 righe è un dato'});
+    await all.waitFor();
+    assert.equal(await rows.locator('img').count(),0);
+    assert.equal((await rows.textContent()).includes('\u202e'),false);
+    const took=await page.evaluate(()=>{ const box=document.getElementById('row-all-0'), at=performance.now(); box.click(); return performance.now()-at; });
+    assert.ok(took<1000);
+    await rows.getByRole('button',{name:'Applica le scelte sulle righe'}).click();
+    await page.locator('#status').filter({hasText:'non è possibile'}).waitFor();
+    assert.equal(posts[0].body.notRecords.length,20000);
+  });
+});

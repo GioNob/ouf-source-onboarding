@@ -192,7 +192,7 @@
         if (data.heldRows) {
           const held=byId('held');
           held.textContent=data.heldRows===1 ? 'Una riga del file è ferma in quarantena e qui non compare. ' :
-            data.heldRows+' righe del file sono ferme in quarantena e qui non compaiono. ';
+            data.heldRows.toLocaleString('it-IT')+' righe del file sono ferme in quarantena e qui non compaiono. ';
           child(held,'a',data.heldRows===1 ? 'Leggi il motivo nella scheda' : 'Leggi i motivi nella scheda')
             .href='../onboarding/?'+new URLSearchParams({practice});
           held.hidden=false;
