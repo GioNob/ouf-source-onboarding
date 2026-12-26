@@ -86,6 +86,6 @@ final class OpenDataWire {
     return JSON.createObjectNode().put("status",state.required("status").asText()).put("reviewUrl",review)
         .put("url",publicRule(state)?published.path("url").textValue():null)
         .put("rows",published.path("rows").asLong()).put("toDecide",
-            Set.of("ROWS_TO_DECIDE","TOO_MANY_HELD").contains(waiting.path("code").asText())?waiting.path("rows").asLong():0);
+            Set.of("ROWS_TO_DECIDE","TOO_MANY_HELD","EXCLUDED_ROWS_UNKNOWN").contains(waiting.path("code").asText())?waiting.path("rows").asLong():0);
   }
 }

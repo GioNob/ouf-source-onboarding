@@ -3819,17 +3819,56 @@ class RowCsvPersistenceTest {
     body.set("input",f.input);
     api.post(user,"prepare",VisibilityTest.bytes(body));
     assertThat(worker.step(false)).isTrue();
-    assertThat(api.page(user,practice).has("cardHash")).isTrue();
+    state.putObject("waiting").put("code","EXCLUDED_ROWS_UNKNOWN").put("rows",7);
+    db.sql("""
+        update ouf_onboarding.csv_open_data set journal=jsonb_set(journal,'{state,waiting}',
+          cast(:waiting as jsonb)) where source_id=:s
+        """).param("s",id).param("waiting",canonical(state.get("waiting"))).update();
+    org.springframework.test.util.ReflectionTestUtils.setField(worker.visibility,"openData",true);
+    assertThat(worker.visibility.publications(user).at("/0/toDecide").asInt()).isEqualTo(7);
+    var ready=api.page(user,practice);
+    var reader=mock(RowCsvPractice.class);
+    when(reader.published(user,practice)).thenReturn(new RowCsvPractice.Published(id,"type",ref,"",Map.of(),f.empty,List.of()));
+    var preview=new OpenData(worker,reader);
+    var request=JSON.createObjectNode().put("practice",practice.toString()).put("part","FILE").putNull("cursor");
+    request.set("cardHash",ready.required("cardHash"));
+    request.set("draftHash",ready.requiredAt("/state/draft/draftHash"));
+    var row=JSON.createObjectNode().put("id",UUID.randomUUID().toString()).put("valueHash",hash(f.model));
+    preview.preview(user,VisibilityTest.bytes(request),query->{
+      var reply=JSON.createObjectNode().put("contract",OpenDataWire.CONTRACT).putNull("nextCursor");
+      reply.set("draftHash",query.get("draftHash"));
+      reply.putArray("header").add("id").add("a");
+      var item=reply.putArray("items").addObject();
+      item.setAll(row);
+      item.putArray("signals");
+      item.putArray("values").add("Prova");
+      return reply;
+    });
+    var approve=JSON.createObjectNode().put("practice",practice.toString()).put("commandId",UUID.randomUUID().toString())
+        .put("decision","APPROVE");
+    approve.set("cardHash",ready.get("cardHash"));
+    assertThatThrownBy(()->api.post(user,"decide",VisibilityTest.bytes(approve))).isInstanceOfSatisfying(
+        DomainFailure.class,e->assertThat(e.code()).isEqualTo("OPEN_DATA_DRAFT_CHANGED"));
     body.put("commandId",UUID.randomUUID().toString());
     f.input.put("title","Altra proposta");
     assertThatThrownBy(()->api.post(user,"prepare",VisibilityTest.bytes(body))).isInstanceOfSatisfying(
         DomainFailure.class,e->assertThat(e.code()).isEqualTo("OPEN_DATA_DRAFT_CHANGED"));
+    body.set("draftVersion",ready.required("draftVersion"));
+    f.input.putArray("rows").add(row.put("publish",false));
+    var restarted=new OpenData(internet(),csv);
+    var saved=restarted.post(user,"prepare",VisibilityTest.bytes(body));
+    assertThat(restarted.post(user,"prepare",VisibilityTest.bytes(body))).isEqualTo(saved);
+    assertThat(worker.read(id,false).at("/flight/rule/rows/0")).isEqualTo(row);
+    assertThat(worker.step(false)).isTrue();
+    assertThatThrownBy(()->preview.preview(user,VisibilityTest.bytes(request),q->{throw new AssertionError();}))
+        .isInstanceOf(DomainFailure.class);
     state.put("status","STOPPED").put("number",1);
     assertThat(api.page(user,practice,true).path("verifying").asBoolean()).isTrue();
     assertThat(worker.step(false)).isTrue();
     var updated=api.page(user,practice);
     assertThat(updated.path("verifying").asBoolean()).isFalse();
     assertThat(updated.at("/state/status").asText()).isEqualTo("STOPPED");
+    assertThat(updated.at("/input/rows/0")).isEqualTo(row);
   }
 
   @Test void openDataLostStopSurvivesThreeDaysRestartAndRestoreOfAnOlderCopy() throws Exception {
@@ -3870,6 +3909,11 @@ class RowCsvPersistenceTest {
     var colleague=new PrincipalContext("other",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
         Set.of(RowVisibility.OTHERS));
     assertThatThrownBy(()->commands.post(colleague,"stop",VisibilityTest.bytes(command))).isInstanceOf(SecurityException.class);
+    String excluded=UUID.randomUUID().toString();
+    db.sql("""
+        update ouf_onboarding.csv_open_data set journal=jsonb_set(journal,'{exclusions}',
+          cast(:proof as jsonb)) where source_id=:s
+        """).param("s",id).param("proof",canonical(JSON.createObjectNode().put(excluded,hash(initial)))).update();
     commands.post(user,"stop",VisibilityTest.bytes(command));
     assertThat(worker.step(true)).isTrue();
     assertThat(worker.step(true)).isFalse();
@@ -3894,6 +3938,7 @@ class RowCsvPersistenceTest {
         """).param("s",id).update();
     transactions.executeWithoutResult(status->recovery.restore(exported));
     assertThat(hash(backup.snapshot(id))).isEqualTo(hash(snapshot));
+    assertThat(internet().read(id,false).path("exclusions").path(excluded).asText()).isEqualTo(hash(initial));
     commands.post(user,"stop",VisibilityTest.bytes(command.put("commandId",UUID.randomUUID().toString())));
     assertThat(internet().step(true)).isFalse();
     assertThat(db.sql("select attempts from ouf_onboarding.csv_open_data where source_id=:s and not blocked")

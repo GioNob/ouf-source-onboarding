@@ -18,7 +18,8 @@ function internetNotice(parent,kind,count) {
   if (!practice || !area) return;
   const endpoint = 'api/open-data';
   const notice = 'Dopo la conferma chiunque potrà scaricare questi dati. Potrai toglierli da internet, ma non dalle copie già scaricate.';
-  const validity = 'Sia il sì sia il no valgono per i valori mostrati. Se cambiano, la riga viene valutata di nuovo e può riapparire anche dopo un no.';
+  const validity = 'Il sì vale per i valori mostrati. Il no vale per la riga, finché non lo togli tu.';
+  const warning = 'Questa riga potrà uscire su internet.';
   const reasons = {
     TAX_CODE:'Possibile codice fiscale', IBAN:'Possibile conto bancario', EMAIL:'Possibile indirizzo di posta elettronica',
     PHONE:'Possibile numero di telefono', PLATE:'Possibile targa', NAME_SHAPE:'Possibile nome e cognome',
@@ -330,18 +331,19 @@ function internetNotice(parent,kind,count) {
     fields.hvd.onchange=()=>{fields.category.parentNode.hidden=fields.category.disabled=fields.hvd.value!=='YES';};
     fields.hvd.onchange();
     const retained=new Map();
-    let clearRows;
     if (rows.length) {
       const revising=group(rest,'Scelte sulle singole righe · '+rows.length);
       add(revising,'p',validity);
       for (const row of rows) {
         const name=seen.get(row.id);
-        if (name) retained.set(row.id,check(revising,(row.publish?'Includi':'Escludi')+' · '+name,true));
+        if (name) {
+          retained.set(row.id,check(revising,(row.publish?'Includi':'Escludi')+' · '+name,true));
+          if (!row.publish) add(revising,'small','Se togli la spunta a «Escludi» la scelta cambia. '+warning);
+        }
       }
       if (retained.size) add(revising,'p','Togli la spunta per annullare una scelta. La riga sarà valutata di nuovo nella prossima bozza.');
       if (retained.size<rows.length) {
         add(revising,'p','Per le altre scelte, apri le pagine del file e delle righe escluse nella bozza.');
-        clearRows=check(revising,'Annulla tutte le scelte manuali. Ogni riga sarà valutata di nuovo nella prossima bozza.');
       }
     }
     const prepare=add(rest,'button','Prepara la bozza');
@@ -370,13 +372,16 @@ function internetNotice(parent,kind,count) {
       input.accepted=accepts.filter(x=>x.accept.checked &&
         (x.signal!=='FORMULA' || input.columns.some(col=>same(col,x.c))))
         .map(x=>({...key(x.c),signal:x.signal}));
-      input.rows=clearRows?.checked?[]:rows.filter(row=>retained.get(row.id)?.checked!==false);
+      input.rows=rows.filter(row=>retained.get(row.id)?.checked!==false);
       if (!input.columns.length) return message('Scegli almeno una colonna.',true);
       sendRule(input);
     };
   }
   function sendRule(input) {
-    return command('prepare',{input,draftVersion:page.draftVersion,baseHash:page.state.stateHash,baseNumber:page.state.number,visibilityHash:page.visibilityHash});
+    const kept=new Set(input.rows.map(row=>row.id));
+    const previous=(page.input?.rows || []).filter(row=>!row.publish).map(row=>row.id);
+    const removed=[...(page.removed || []),...previous].filter(id=>!kept.has(id));
+    return command('prepare',{input,removed,draftVersion:page.draftVersion,baseHash:page.state.stateHash,baseNumber:page.state.number,visibilityHash:page.visibilityHash});
   }
 
   function report() {
@@ -402,6 +407,7 @@ function internetNotice(parent,kind,count) {
     if (!page.ready) add(summary,'p','Controlla i segnali prima di approvare. Cambia la scelta e prepara di nuovo la bozza.','notice');
     const seen=new Map();
     const decisions=new Map((input.rows || []).map(x=>[x.id,x]));
+    if (page.removed?.length) add(summary,'p','Esclusioni tolte nella bozza · '+page.removed.length+'. Queste righe potranno uscire su internet.','notice');
     button(summary,'Cambia',()=>choices(seen,[...decisions.values()]));
     button(summary,'Rifiuta la bozza',()=>command('decide',{cardHash:page.cardHash,decision:'REJECT'}));
     if (input.rows?.length) {
@@ -412,12 +418,14 @@ function internetNotice(parent,kind,count) {
     const stage=add(body,'div');
     stage.setAttribute('aria-live','polite');
     const confirmArea=add(body,'div');
-    let viewed=false,dirty=false,version=0;
+    let viewed=false,viewedOut=page.state.waiting?.code!=='EXCLUDED_ROWS_UNKNOWN',dirty=false,version=0;
     function confirmFile() {
       confirmArea.replaceChildren();
       if (dirty) {
         add(confirmArea,'p','Prepara una nuova bozza per vedere le righe scelte.');
         button(confirmArea,'Aggiorna la bozza',()=>sendRule({...input,rows:[...decisions.values()]}));
+      } else if (!viewedOut) {
+        add(confirmArea,'p','Apri «Righe escluse» prima di approvare.');
       } else if (viewed && page.ready) {
         add(confirmArea,'p','Puoi approvare fino al '+date(page.expires)+'.');
         add(confirmArea,'p',notice,'notice');
@@ -440,24 +448,41 @@ function internetNotice(parent,kind,count) {
         const cell=add(tr,'td');
         const name=row.values.filter(x=>x!=null && x!=='').join(' · ').slice(0,160) || 'senza valori visibili';
         const choice=decisions.get(row.id);
-        const manual=choice && row.valueHash && choice.valueHash===row.valueHash;
+        const manual=choice && (!choice.publish || choice.valueHash===row.valueHash);
         if (!held) {
           const out=part==='OUT';
           if (manual && choice.publish!==out) {
             seen.set(row.id,name);
             add(cell,'p',out?'Esclusa per scelta manuale (no).':'Inclusa per scelta manuale (sì).');
-            add(cell,'small','Se annulli la scelta, la riga sarà valutata di nuovo nella prossima bozza.');
+            add(cell,'small',out?'Se togli «Escludi» la scelta cambia. '+warning:'Se annulli la scelta, la riga sarà valutata di nuovo nella prossima bozza.');
             const reset=button(cell,'Riesamina la riga',()=>{
               decisions.delete(row.id);
               dirty=true;
               reset.disabled=true;
-              add(cell,'p','Scelta annullata. La riga sarà valutata di nuovo.');
+              add(cell,'p',out?warning:'Scelta annullata. La riga sarà valutata di nuovo.');
               confirmFile();
             });
             reset.setAttribute('aria-label','Riesamina la riga · '+name);
+          } else if (out && row.valueHash===null) {
+            add(cell,'p','Riga non trovata in questo caricamento.');
           } else if (out && input.criterion) {
             add(cell,'p','Esclusa dal criterio sull’elenco ufficiale. Per modificare il criterio scegli «Cambia».');
           } else add(cell,'p',out?'Esclusa dalla regola della bozza.':'Inclusa dalla regola della bozza.');
+          if (!out) {
+            const exclude=button(cell,'Lascia fuori',()=>{
+              seen.set(row.id,name);
+              decisions.set(row.id,{id:row.id,valueHash:row.valueHash,publish:false});
+              dirty=true;
+              cell.replaceChildren();
+              add(cell,'p','Riga da lasciare fuori nella prossima bozza.');
+              confirmFile();
+            });
+            exclude.setAttribute('aria-label','Lascia fuori · '+name);
+            if (choice?.publish===false) {
+              exclude.disabled=true;
+              add(cell,'p','Riga da lasciare fuori nella prossima bozza.');
+            }
+          }
           continue;
         }
         for (const s of row.signals) add(cell,'small',label(s)+' · '+(reasons[s.signal] || 'Da verificare'));
@@ -482,7 +507,7 @@ function internetNotice(parent,kind,count) {
       stage.replaceChildren();
       add(stage,'p','Sto leggendo la bozza…');
       try {
-        const data=await request('preview',{draftHash:d.draftHash,part,cursor});
+        const data=await request('preview',{cardHash:page.cardHash,draftHash:d.draftHash,part,cursor});
         if (v!==version || turn!==generation) return;
         stage.replaceChildren();
         if (data.draftHash!==d.draftHash) throw 409;
@@ -500,10 +525,22 @@ function internetNotice(parent,kind,count) {
             add(stage,'h4',name);
             table(stage,data,rows,part);
           }
+        } else if (part==='OUT') {
+          const missing=data.items.filter(row=>row.valueHash===null);
+          const current=data.items.filter(row=>row.valueHash!==null);
+          if (missing.length) {
+            add(stage,'h4','Escluse prima, non trovate in questo caricamento');
+            table(stage,data,missing,part);
+          }
+          if (current.length) {
+            if (missing.length) add(stage,'h4','Escluse in questo caricamento');
+            table(stage,data,current,part);
+          }
         } else table(stage,data,data.items,part);
         if (part==='OUT' && !input.rows?.length) add(stage,'p',validity);
         if (data.nextCursor) button(stage,'Pagina successiva',()=>preview(part,data.nextCursor));
         if (part==='FILE' && !cursor) viewed=true;
+        if (part==='OUT' && cursor===null) viewedOut=true;
         confirmFile();
       } catch (e) {
         if (v!==version || turn!==generation) return;
@@ -511,7 +548,7 @@ function internetNotice(parent,kind,count) {
         confirmArea.replaceChildren();
         viewed=false;
         add(stage,'p',problem(e),'notice');
-        if (e===409) button(stage,'Rivedi le risposte',()=>choices());
+        if (e===409) button(stage,'Rivedi le risposte',()=>choices(seen,[...decisions.values()]));
         else button(stage,'Riprova',()=>preview(part,cursor));
       }
     }

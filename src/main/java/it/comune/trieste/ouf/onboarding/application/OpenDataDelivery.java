@@ -110,7 +110,7 @@ final class OpenDataDelivery {
   }
 
   static void forget(ObjectNode j) {
-    j.remove(List.of("prepareId","expires","seen","draftHash","flight","prepared"));
+    j.remove(List.of("prepareId","expires","seen","seenOut","FILE","HELD","removed","draftHash","flight","prepared"));
   }
 
   static boolean stopping(JsonNode j) {
@@ -119,6 +119,8 @@ final class OpenDataDelivery {
 
   static void stop(ObjectNode j,String tenant,String source,UUID decision,Instant at) {
     if(stopping(j)) return;
+    OpenDataRows.remember(j,j.at("/state/rule"));
+    OpenDataRows.remember(j,j.path("rule"));
     forget(j);
     j.remove(List.of("result","evidence","rule","input","signals"));
     j.put("revision",decision.toString());

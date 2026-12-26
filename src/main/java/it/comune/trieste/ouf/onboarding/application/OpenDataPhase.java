@@ -31,6 +31,8 @@ enum OpenDataPhase {
   Next receive(ObjectNode j,ObjectNode peer,boolean applied,String tenant,String source,Instant now) {
     var before=j.path("state");
     var event=j.get("flight");
+    OpenDataRows.remember(j,before.path("rule"));
+    OpenDataRows.remember(j,peer.path("rule"));
     j.set("state",peer);
     if(peer.path("withdrawn").asBoolean()) {
       j.remove("stop");
@@ -58,10 +60,14 @@ enum OpenDataPhase {
         return Next.IDLE;
       }
       case APPROVE -> {
+        var removed=j.path("removed");
         forget(j);
         j.put("result",applied?"APPROVE":"REFUSED");
         if(applied && peer.path("number").asLong()==event.path("number").asLong()
-            && peer.path("rule").equals(j.get("rule"))) return Next.IDLE;
+            && peer.path("rule").equals(j.get("rule"))) {
+          for(var id:removed) j.withObject("/exclusions").remove(id.asText());
+          return Next.IDLE;
+        }
       }
       case PREPARE -> {
         j.remove("flight");

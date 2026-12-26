@@ -123,6 +123,36 @@ test('anteprima reale, avviso e approvazione della sola scheda vista',async()=>{
   assert.equal(p.calls[1].sent.cardHash,'card');
   assert.equal(p.calls[1].sent.decision,'APPROVE');
 });
+test('prima pagina delle escluse, no storico e nuova esclusione dal file',async()=>{
+  const no={id:practice,valueHash:'old',publish:false};
+  const p=start({...draft,state:{...draft.state,waiting:{code:'EXCLUDED_ROWS_UNKNOWN',rows:1}},input:{rows:[no]}},
+    {FILE:[{id:'new',values:['Nuova'],valueHash:'now'}],
+     OUT:[{id:practice,values:['Prima'],valueHash:null},{id:'other',values:['Oggi'],valueHash:'other'}]});
+  await wait();
+  assert.equal(p.find('Pubblica su internet'),undefined);
+  await p.click('Righe escluse');
+  assert.ok(p.find('Escluse prima, non trovate in questo caricamento'));
+  assert.ok(p.find('Riesamina la riga'));
+  assert.ok(p.find('Pubblica su internet'));
+  await p.click('Vedi il file');
+  p.click('Lascia fuori');
+  assert.equal(p.find('Pubblica su internet'),undefined);
+  const update=p.find('Aggiorna la bozza');
+  await Promise.all([update.onclick(),update.onclick()]);
+  const commands=p.calls.filter(c=>c.url.endsWith('prepare'));
+  assert.equal(commands.length,1);
+  assert.deepEqual(commands[0].sent.input.rows,[no,{id:'new',valueHash:'now',publish:false}]);
+});
+test('un no resta riconoscibile se cambiano i valori',async()=>{
+  const no={id:practice,valueHash:'old',publish:false};
+  const p=start({...draft,input:{rows:[no]}},{OUT:[{id:practice,valueHash:'new',values:['Diversa']}]});
+  await wait();
+  await p.click('Righe escluse');
+  assert.match(p.text(),/Esclusa per scelta manuale/);
+  p.click('Cambia');
+  assert.ok(p.box('Escludi · Diversa').checked);
+  assert.match(p.text(),/Questa riga potrà uscire su internet/);
+});
 test('una bozza cambiata non si approva, le risposte restano disponibili',async()=>{
   const p=start(draft,409);
   await wait();
@@ -135,6 +165,7 @@ test('nessuna scelta collettiva sui codici fiscali, anche con segnali multipli',
   const p=start(draft,{HELD:[{id:practice,values:[''],signals:[{...columns[0],signal:'TAX_CODE'},{...columns[0],signal:'FORMULA'}]}]});
   await wait();
   await p.click('Righe da decidere');
+  assert.match(p.text(),/Il sì vale per i valori mostrati\. Il no vale per la riga, finché non lo togli tu\./);
   assert.match(p.text(),/foglio elettronico/);
   assert.ok(p.items().some(i=>i.tag==='select' && i.parentNode.textContent?.startsWith('Riga ')));
   assert.equal(p.find('Tutte sì'),undefined);
@@ -243,7 +274,7 @@ test('anteprima da tastiera, motivo per ogni esclusione e riesame per valori',as
   const manual={id:practice,valueHash:'hash',publish:false};
   const p=start({...draft,input:{rows:[manual],answer:'THINGS',out:['a'],criterion:columns[0]},
     form:{...view.form,columns:[{...columns[0],entries:{a:'Fuori',b:'Dentro'}}]}},
-    {OUT:[{...manual,values:['Prima']},{id:'other',valueHash:null,values:['Seconda']}]});
+    {OUT:[{...manual,values:['Prima']},{id:'other',valueHash:'other',values:['Seconda']}]});
   await wait();
   assert.doesNotMatch(p.text(),/A ogni caricamento|inoltr|inviata all’ufficio/i);
   const control=p.find('Righe escluse');
@@ -255,15 +286,17 @@ test('anteprima da tastiera, motivo per ogni esclusione e riesame per valori',as
   assert.match(content(rows[0]),/Prima.*[Ss]celta manuale/);
   assert.match(content(rows[1]),/Seconda.*elenco ufficiale/);
   assert.ok(p.items().some(i=>i.role==='region' && i.tabIndex===0));
-  assert.match(p.text(),/può riapparire/);
+  assert.match(p.text(),/Il sì vale per i valori mostrati. Il no vale per la riga, finché non lo togli tu/);
   const change=p.items().find(i=>i.tag==='button' && i.textContent.includes('Riesamina'));
   assert.match(change['aria-label'],/Prima/);
   for(let n=0;p.focus()!==change && n<p.items().length;n++) p.keydown('Tab');
   assert.equal(p.focus(),change);
   p.keydown('Enter');
-  assert.match(p.text(),/valutata di nuovo/);
+  assert.match(p.text(),/Questa riga potrà uscire su internet/);
   await p.click('Aggiorna la bozza');
-  assert.deepEqual(p.calls.find(c=>c.url.endsWith('prepare')).sent.input.rows,[]);
+  const sent=p.calls.find(c=>c.url.endsWith('prepare')).sent;
+  assert.deepEqual(sent.input.rows,[]);
+  assert.deepEqual(sent.removed,[practice]);
   p.click('Cambia');
   assert.doesNotMatch(p.text(),new RegExp(practice));
 });

@@ -17,6 +17,7 @@ record OpenDataRecovery(JdbcClient db,String tenant) {
         .put("status",state.path("status").asText("OFF")).put("stop",OpenDataDelivery.stopping(j))
         .put("unsettled","APPROVE".equals(j.at("/flight/action").asText()));
     out.set("rule",state.get("rule"));
+    if(j.has("exclusions")) out.set("exclusions",j.get("exclusions"));
     if(OpenDataDelivery.stopping(j)) {
       if(j.has("flight")) out.set("removal",j.get("flight"));
       else {
@@ -68,7 +69,24 @@ record OpenDataRecovery(JdbcClient db,String tenant) {
     return pending;
   }
 
+  private static void retain(ObjectNode j,JsonNode saved) {
+    OpenDataRows.remember(j,j.at("/state/rule"));
+    OpenDataRows.remember(j,j.path("rule"));
+    if(saved==null) return;
+    OpenDataRows.remember(j,saved.path("rule"));
+    if(saved.has("exclusions")) {
+      var rows=saved.get("exclusions");
+      require(rows.isObject(),INVALID);
+      rows.fields().forEachRemaining(e->{
+        VisibilityWire.uuid(JSON.getNodeFactory().textNode(e.getKey()));
+        require(e.getValue().asText().matches("sha256:[a-f0-9]{64}"),INVALID);
+        j.withObject("/exclusions").set(e.getKey(),e.getValue());
+      });
+    }
+  }
+
   static void reconcile(ObjectNode j,JsonNode saved,String tenant,String source,Instant epoch) {
+    retain(j,saved);
     // An existing removal keeps its identity and budget, including after a lost response.
     if(OpenDataDelivery.stopping(j)) return;
     var state=j.path("state");
@@ -96,6 +114,7 @@ record OpenDataRecovery(JdbcClient db,String tenant) {
     boolean resume=saved!=null && saved.path("stop").asBoolean() && (saved.has("removal") || saved.has("decision"));
     var progress=local.progress;
     if(resume) {
+      retain(j,saved);
       require(source.equals(item.required("sourceId").asText()),INVALID);
       var pending=removal(item,source,saved);
       var incoming=saved.path("progress");

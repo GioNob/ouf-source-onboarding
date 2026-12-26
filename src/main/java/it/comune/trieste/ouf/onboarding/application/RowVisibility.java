@@ -86,7 +86,7 @@ public final class RowVisibility {
         select p.source_id,(j.journal->'state'->'waiting'->>'rows')::bigint
         from ouf_onboarding.csv_practice p join ouf_onboarding.csv_open_data j using(tenant_id,source_id)
         where p.tenant_id=:t and p.issuer=:i and p.subject_id=:u
-          and j.journal->'state'->'waiting'->>'code' in ('ROWS_TO_DECIDE','TOO_MANY_HELD')
+          and j.journal->'state'->'waiting'->>'code' in ('ROWS_TO_DECIDE','TOO_MANY_HELD','EXCLUDED_ROWS_UNKNOWN')
         """).param("t",actor.tenantId()).param("i",actor.issuer()).param("u",actor.subjectId())
         .query((r,i)->Map.entry(r.getString(1),r.getLong(2))).list().forEach(e->counts.put(e.getKey(),e.getValue()));
     for(var p:available(actor,null,false)) {

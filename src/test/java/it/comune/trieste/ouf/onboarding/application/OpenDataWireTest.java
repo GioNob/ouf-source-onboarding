@@ -18,6 +18,68 @@ class OpenDataWireTest {
 
   static byte[] bytes(JsonNode node) { return canonical(node).getBytes(StandardCharsets.UTF_8); }
 
+  @Test void unknownExclusionsNeedBothFirstPagesOfThisCardAndKeepChatShape() {
+    var j=JSON.createObjectNode().put("expires","later").put("prepareId","first");
+    ObjectNode state=fixture.at("/cases/2/ack/state").deepCopy();
+    state.putObject("waiting").put("code","EXCLUDED_ROWS_UNKNOWN").put("rows",3);
+    j.set("state",state);
+    j.set("rule",fixture.at("/cases/0/body/rule"));
+    var summary=OpenDataWire.summary(state,"review");
+    assertEquals(3,summary.path("toDecide").asInt());
+    assertEquals(5,summary.size());
+    for(String field:List.of("status","reviewUrl","url","rows","toDecide")) assertTrue(summary.has(field));
+    var items=JSON.createArrayNode();
+    OpenDataRows.view(j,"FILE",true,items);
+    OpenDataRows.view(j,"OUT",false,items);
+    assertFalse(OpenDataRows.reviewed(j));
+    OpenDataRows.view(j,"OUT",true,items);
+    assertTrue(OpenDataRows.reviewed(parse(bytes(j))));
+    j.put("prepareId","next");
+    OpenDataRows.view(j,"FILE",true,items);
+    assertFalse(OpenDataRows.reviewed(j));
+  }
+
+  @Test void fileProofCannotAuthorizeYesAndNoSurvivesStopRestoreAndFailedApproval() throws Exception {
+    var f=new OpenDataRuleTest();
+    var j=JSON.createObjectNode().put("expires","later").put("prepareId","first");
+    j.set("state",fixture.at("/cases/2/ack/state"));
+    j.set("rule",f.build());
+    var id=UUID.randomUUID().toString();
+    var row=JSON.createObjectNode().put("id",id).put("valueHash",hash(f.model));
+    OpenDataRows.view(j,"FILE",true,JSON.createArrayNode().add(row));
+    f.input.putArray("rows").add(row.put("publish",true));
+    var none=JSON.createArrayNode();
+    assertThrows(IllegalArgumentException.class,()->OpenDataRows.proof(j,f.input,none));
+    row.put("publish",false);
+    var rule=f.form().build(f.input,f.empty,OpenDataRows.proof(j,f.input,none));
+    OpenDataRows.remember(j,rule);
+    var saved=JSON.createObjectNode();
+    saved.set("exclusions",j.required("exclusions"));
+    OpenDataDelivery.stop(j,"tenant","source",UUID.randomUUID(),Instant.now());
+    assertTrue(j.path("exclusions").has(id));
+    var restored=JSON.createObjectNode();
+    OpenDataRecovery.reconcile(restored,parse(bytes(saved)),"tenant","source",Instant.now());
+    var input=OpenDataRows.answers(restored);
+    assertEquals(rule.get("rows"),input.get("rows"));
+    input.putArray("rows");
+    assertThrows(IllegalArgumentException.class,()->OpenDataRows.proof(restored,input,none));
+    OpenDataRows.proof(restored,input,JSON.createArrayNode().add(id));
+    assertTrue(restored.path("exclusions").has(id));
+    restored.remove("stop");
+    restored.set("state",fixture.at("/cases/1/ack/state"));
+    restored.set("flight",fixture.at("/cases/1/body"));
+    restored.set("rule",f.build());
+    restored.putArray("removed").add(id);
+    OpenDataPhase.APPROVE.receive(restored,(ObjectNode)restored.get("state"),false,"tenant","source",Instant.now());
+    assertTrue(restored.path("exclusions").has(id));
+    restored.set("flight",fixture.at("/cases/1/body"));
+    restored.set("rule",fixture.at("/cases/1/ack/state/rule"));
+    restored.putArray("removed").add(id);
+    OpenDataPhase.APPROVE.receive(restored,(ObjectNode)restored.get("state"),true,"tenant","source",Instant.now());
+    assertFalse(restored.path("exclusions").has(id));
+    assertEquals(1,restored.path("exclusions").size());
+  }
+
   @Test void transientBackoffRespectsPeerAndStopsAtTheBudget() {
     var temporary=new RowDelivery.Transient(0,503);
     long[] steps={5,15,60,300,900};

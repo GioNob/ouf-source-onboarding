@@ -73,7 +73,7 @@ public final class OpenData {
       return out.put("waiting",true);
     out.set("state",j.get("state"));
     out.set("signals",j.path("signals").isArray()?j.get("signals"):JSON.createArrayNode());
-    if(j.has("input")) out.set("input",j.get("input"));
+    if(j.has("input") || j.has("exclusions")) out.set("input",OpenDataRows.answers(j));
     if(j.has("rule")) out.set("rule",j.get("rule"));
     if(j.has("paused")) out.put("waiting",true);
     if(j.has("verifying") || j.has("blocked") || j.has("paused") || out.path("pending").asBoolean()) return out;
@@ -90,6 +90,8 @@ public final class OpenData {
       out.put("draftVersion",draftVersion(j));
       out.put("visibilityHash",state.required("stateHash").asText());
       if(prepared(j) && model.generation.equals(j.path("generation").asText()) && !model.unsafe(j.get("rule")) && state.get("stateHash").equals(j.get("visibilityHash"))) {
+        out.set("input",j.required("input"));
+        if(j.has("removed")) out.set("removed",j.get("removed"));
         out.put("cardHash",card(j)).put("expires",j.get("expires").asText())
             .put("ready",OpenDataRule.ready(j.get("rule"),j.at("/state/draft")));
       } else if(j.has("prepared") && !"REFUSED".equals(j.at("/state/draft/status").asText()))
@@ -118,7 +120,7 @@ public final class OpenData {
     boolean stop=action.equals("stop");
     boolean prepare=action.equals("prepare");
     boolean approve=action.equals("decide") && "APPROVE".equals(body.path("decision").asText());
-    require(stop && body.size()==2 || prepare && body.size()==7 || action.equals("decide") && body.size()==4
+    require(stop && body.size()==2 || prepare && body.size()==(body.has("removed")?8:7) || action.equals("decide") && body.size()==4
         && (approve || "REJECT".equals(body.path("decision").asText())),OpenDataRule.INVALID);
     var plan=prepare || approve?visibility.plan(initial):null;
     var families=plan==null?null:delivery.families(plan.model);
@@ -161,10 +163,13 @@ public final class OpenData {
               && body.get("baseHash").equals(state.get("stateHash")) && visible.get("stateHash").equals(body.get("visibilityHash")));
           var form=new OpenDataRule(plan,visible,families,j.path("signals"));
           var input=body.required("input");
-          var rule=form.build(input,j.path("signals"),j.path("evidence"));
+          var removed=body.has("removed")?body.get("removed"):JSON.createArrayNode();
+          var rule=form.build(input,j.path("signals"),OpenDataRows.proof(j,input,removed));
+          OpenDataRows.remember(j,rule);
           if("UNKNOWN".equals(input.path("territorial").asText()) || "UNKNOWN".equals(input.path("hvd").asText()))
             review=delivery.config.reviewOffice();
           forget(j);
+          j.set("removed",removed);
           var evidence=j.putObject("evidence");
           for(var row:rule.get("rows")) evidence.set(row.get("id").asText(),row.get("valueHash"));
           j.set("input",input);
@@ -177,10 +182,12 @@ public final class OpenData {
         } else {
           fresh(prepared(j) && card(j).equals(body.path("cardHash").asText()));
           if(approve) {
-            fresh(card(j).equals(j.path("seen").asText()) && visible.get("stateHash").equals(j.get("visibilityHash"))
+            fresh(OpenDataRows.reviewed(j) && visible.get("stateHash").equals(j.get("visibilityHash"))
                 && families.generation.equals(j.path("generation").asText()));
+            var input=j.required("input");
+            var proof=OpenDataRows.proof(j,input,j.required("removed"));
             var rebuilt=new OpenDataRule(plan,visible,families,j.path("signals"))
-                .build(j.required("input"),j.path("signals"),j.path("evidence"));
+                .build(input,j.path("signals"),proof);
             fresh(rebuilt.equals(j.get("rule")) && OpenDataRule.ready(rebuilt,state.path("draft")));
             j.set("flight",event(UUID.randomUUID(),delivery.tenant,p.source(),state,state.at("/draft/number").asLong(),
                 "APPROVE",null,j.get("draftHash").asText(),id,now));
@@ -207,10 +214,11 @@ public final class OpenData {
     var p=owner(actor,practice,false);
     var part=body.path("part").asText();
     var cursor=body.required("cursor");
-    require(body.size()==4 && Set.of("FILE","HELD","OUT").contains(part)
+    require(body.size()==5 && Set.of("FILE","HELD","OUT").contains(part)
         && (cursor.isNull() || cursor.isTextual() && cursor.asText().length()<=4096),OpenDataRule.INVALID);
     var j=delivery.read(p.source(),false);
-    fresh(prepared(j) && body.path("draftHash").equals(j.get("draftHash")) && p.ref().equals(j.at("/state/bundleRef").asText()));
+    fresh(prepared(j) && card(j).equals(body.path("cardHash").textValue())
+        && body.path("draftHash").equals(j.get("draftHash")) && p.ref().equals(j.at("/state/bundleRef").asText()));
     var saved=csv.published(actor,practice);
     fresh(p.ref().equals(saved.publicationRef()) && p.source().equals(saved.sourceId()));
     var query=JSON.createObjectNode().put("contract",CONTRACT).put("practiceRef",practice.toString())
@@ -242,12 +250,7 @@ public final class OpenData {
       var current=owner(actor,practice,true);
       var journal=delivery.read(p.source(),true);
       fresh(current.ref().equals(p.ref()) && prepared(journal) && card(journal).equals(card(j)));
-      if("FILE".equals(part) && cursor.isNull()) journal.put("seen",card(j));
-      if("HELD".equals(part)) {
-        var proof=journal.withObject("/evidence");
-        for(var row:page.get("items")) if(proof.size()<1000 || proof.has(row.get("id").asText()))
-          proof.set(row.get("id").asText(),row.get("valueHash"));
-      }
+      OpenDataRows.view(journal,part,cursor.isNull(),page.get("items"));
       delivery.db.sql("update ouf_onboarding.csv_open_data set journal=cast(:j as jsonb) where tenant_id=:t and source_id=:s")
           .param("j",canonical(journal)).param("t",delivery.tenant).param("s",p.source()).update();
     });
