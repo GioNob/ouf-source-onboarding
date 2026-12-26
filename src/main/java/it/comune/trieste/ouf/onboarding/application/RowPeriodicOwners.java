@@ -52,6 +52,7 @@ final class RowPeriodicOwners {
   private final String reader,udp,semantic;
   private final boolean enabled;
   private final java.time.Clock clock;
+  private RowPeriodicRecheck again;
 
   @org.springframework.beans.factory.annotation.Autowired
   RowPeriodicOwners(JdbcClient db,AuthorizationPolicyRegistry registry,RowControlGateway gateway,TransactionTemplate tx,
@@ -66,9 +67,11 @@ final class RowPeriodicOwners {
       @Value("${ouf.onboarding.row-model.v2-enabled:false}") boolean v2,
       @Value("${ouf.authorization.row-control.revocation-client:}") String revoker,
       @Value("${ouf.authorization.row-control.revocation-scope:}") String revokeScope,
-      @Value("${ouf.authorization.row-control.revocation-gateway-sha256:}") String revokeGateway) {
+      @Value("${ouf.authorization.row-control.revocation-gateway-sha256:}") String revokeGateway,
+      RowPeriodicRecheck again) {
     this(new RowPeriodicEvidence(db,registry,reader,udp),gateway,tx,slots,reader,udp,semantic,
         onboarding && authorization && timeZero && model && v2,java.time.Clock.systemUTC(),revoker,revokeScope,revokeGateway);
+    this.again=again;
   }
 
   RowPeriodicOwners(RowPeriodicEvidence evidence,RowControlGateway gateway,TransactionTemplate tx,
@@ -84,6 +87,11 @@ final class RowPeriodicOwners {
         && !revoker.equals(reader) && !revoker.equals(udp) && !revoker.equals(semantic);
     this.evidence=evidence;
     this.clock=clock;
+  }
+
+  RowPeriodicOwners with(RowPeriodicRecheck again) {
+    this.again=again;
+    return this;
   }
 
   private static void caller(PrincipalContext actor,Key key,String client,String scope) {
@@ -119,6 +127,9 @@ final class RowPeriodicOwners {
     bound(key,grant.required("scope"));
     var veto=evidence.denial(key,grant,producer);
     if (veto.isPresent()) return veto;
+    // The day of the grant is over and its lot is still waiting: the approval is verified again, never the expired proofs.
+    if (again!=null && !clock.instant().isBefore(instant(grant,"expiresAt")))
+      return Optional.of(again.decision(key,grant,producer));
     var request=JSON.createObjectNode();
     for (String field:List.of("publicationId","receiptId","dueAt","scopeId","snapshotGeneration","lot","base","commandHash"))
       request.set(field,grant.required(field));
@@ -247,13 +258,14 @@ final class RowPeriodicOwners {
     var basis=snapshot.basis();
     var facts=basis.facts();
     var local=snapshot.local();
-    var installed=probe(key,producer,"INSTALLED",snapshot.installed(),null);
+    var until=instant(facts,"attestationExpiresAt");
+    var installed=probe(key,producer,"INSTALLED",snapshot.installed(),null,until);
     var proof=installed.response();
     verifyJob(proof,facts,snapshot.installed().get("attestationRef"),facts.has("extensions"));
     var input=new Input(facts,local.archive(),basis.request(),basis.slot(),producer==ONBOARDING?proof:null,
         producer==AUTHORIZATION?proof:null,local.history(),basis.profile(),basis.listChanges());
     var draft=prepareOwner(input,reader,clock.instant(),producer);
-    var headProbe=probe(key,producer,"HEAD",snapshot.head(),get==null?basis:null);
+    var headProbe=probe(key,producer,"HEAD",snapshot.head(),get==null?basis:null,until);
     var head=headProbe.response();
     if (get==null && !canonical(basis.request().get("base")).equals(canonical(head))) {
       // Unknown/malformed responses and identity drift are not evidence of a definitive rejection.
@@ -267,11 +279,13 @@ final class RowPeriodicOwners {
         installed.generation(),headProbe.generation());
   }
 
-  private RowControlGateway.Probe probe(Key key,Producer producer,String operation,ObjectNode query,Basis pending) {
+  private RowControlGateway.Probe probe(Key key,Producer producer,String operation,ObjectNode query,Basis pending,
+                                         Instant until) {
     return gateway.periodicRead(key.tenant(),key.source(),producer.name(),operation,query.deepCopy(),
         ()->tx.execute(status->evidence.beginProbe(key,producer.name(),operation)),
         failure->tx.executeWithoutResult(status->{
-          if ("SOURCE_ADMISSION_DENIED".equals(failure.code()))
+          // U also refuses once the attestation has expired. That is the end of a day, not a veto to remember for ever.
+          if ("SOURCE_ADMISSION_DENIED".equals(failure.code()) && clock.instant().isBefore(until))
             evidence.invalidate(key,producer.name(),operation,hash(query));
           if (pending!=null && failure.reason()!=null)
             slots.orElseThrow().reject(key,pending,failure.reason());

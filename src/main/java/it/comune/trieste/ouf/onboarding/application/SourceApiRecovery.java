@@ -59,7 +59,8 @@ public class SourceApiRecovery {
   private static boolean automatic(Map<String,Object> row) {
     String binding=(String)row.get("binding_ref");
     return CSV.equals(binding) || Boolean.TRUE.equals(row.get("continuous")) || binding.startsWith("row-model:") ||
-        unattended(binding);
+        // Reservations and readings between services: nobody can answer for them, and the lot waits by itself.
+        binding.startsWith("row-periodic:") || unattended(binding);
   }
 
   private static boolean codelist(String binding) {

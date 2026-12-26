@@ -44,14 +44,9 @@ class RowCustodyRouteTest {
     change.accept(routes);
     for(var item:routes) {
       var route=(com.fasterxml.jackson.databind.node.ObjectNode)item;
-      var claims=new JWTClaimsSet.Builder().issuer("https://issuer.invalid").audience("test").expirationTime(Date.from(Instant.now().plusSeconds(300)))
-          .issueTime(new Date()).subject("service").jwtID(UUID.randomUUID().toString())
-          .claim("acr","1").claim("ouf_actor_type","SERVICE").claim("tenant_id",TENANT).claim("scope",route.get("scope").asText())
-          .claim("azp",route.get("clientId").asText()).build();
-      var token=new SignedJWT(new JWSHeader(JWSAlgorithm.RS256),claims);
-      token.sign(new RSASSASigner(keys.getPrivate()));
+      var token=token(route.get("clientId").asText(),route.get("scope").asText(),null);
       var name=route.get("tokenFile").asText();
-      route.put("tokenFile",Files.writeString(dir.resolve(name.substring(name.lastIndexOf('/')+1)),token.serialize()).toString());
+      route.put("tokenFile",Files.writeString(dir.resolve(name.substring(name.lastIndexOf('/')+1)),token).toString());
     }
     var ssl=mock(SslBundles.class);
     for(String name:List.of("onboarding-mtls","authorization-mtls")) {
@@ -79,6 +74,16 @@ class RowCustodyRouteTest {
     Map.of("transactions",provider(tx),"policies",provider(policies),"practices",provider(practice))
         .forEach((name,value)->ReflectionTestUtils.setField(out,name,value));
     return out;
+  }
+
+  private String token(String client,String scope,String source) throws Exception {
+    var claims=new JWTClaimsSet.Builder().issuer("https://issuer.invalid").audience("test").expirationTime(Date.from(Instant.now().plusSeconds(300)))
+        .issueTime(new Date()).subject("service").jwtID(UUID.randomUUID().toString())
+        .claim("acr","1").claim("ouf_actor_type","SERVICE").claim("tenant_id",TENANT).claim("scope",scope)
+        .claim("azp",client).claim("source_id",source).build();
+    var token=new SignedJWT(new JWSHeader(JWSAlgorithm.RS256),claims);
+    token.sign(new RSASSASigner(keys.getPrivate()));
+    return token.serialize();
   }
 
   @SuppressWarnings("unchecked") private static <T> ObjectProvider<T> provider(T value) {
@@ -130,6 +135,38 @@ class RowCustodyRouteTest {
     doThrow(new SecurityException()).when(policies).requireUdpRead(any(),any(),any());
     assertThatThrownBy(()->ask(gateway)).isInstanceOfSatisfying(SourceApiFetchPort.Failure.class,
         f->assertThat(f.code()).isEqualTo("SOURCE_ADMISSION_DENIED"));
+  }
+
+  /** Only the refusal of a document that carries the rows of the file concerns its size. */
+  @Test void aRefusalForSizeIsDefinitiveOnlyForADocumentWithTheRows() throws Exception {
+    var gateway=gateway(routes->{});
+    var routes=(Map<?,?>)ReflectionTestUtils.getField(gateway,"routes");
+    var key=new RowControlGateway.Key(TENANT,"$CSV","ONBOARDING","UDP","CHECK");
+    var route=(RowControlGateway.Route)routes.get(key);
+    var client=mock(java.net.http.HttpClient.class);
+    var answer=mock(java.net.http.HttpResponse.class,RETURNS_DEEP_STUBS);
+    var certificates=(Map<?,?>)ReflectionTestUtils.getField(gateway,"periodicCertificates");
+    var session=mock(javax.net.ssl.SSLSession.class);
+    when(session.getLocalCertificates()).thenReturn(new java.security.cert.Certificate[]{(java.security.cert.Certificate)certificates.get(key)});
+    when(answer.sslSession()).thenReturn(Optional.of(session));
+    when(answer.headers()).thenReturn(java.net.http.HttpHeaders.of(Map.of(),(name,value)->true));
+    when(answer.statusCode()).thenReturn(413);
+    when(answer.body()).thenAnswer(call->new java.io.ByteArrayInputStream(new byte[0]));
+    doReturn(answer).when(client).send(any(),any());
+    var credential=Files.writeString(dir.resolve("direct"),token(route.client(),route.scope(),key.source()));
+    var direct=new RowControlGateway.Route(route.post(),route.exchange(),route.lookup(),credential,route.fingerprint(),
+        client,key,route.client(),route.scope(),false);
+    var rows=JSON.createObjectNode();
+    rows.putObject("asset").putArray("rowHashes").add("sha256:0");
+    java.util.function.BiFunction<com.fasterxml.jackson.databind.node.ObjectNode,Integer,Throwable> sent=(body,limit)->catchThrowable(()->
+        ReflectionTestUtils.invokeMethod(gateway,"send",direct,direct.post(),null,body,limit,4096,(java.util.function.BooleanSupplier)()->true));
+    assertThat(sent.apply(rows,65536)).isInstanceOfSatisfying(RuntimeException.class,f->assertThat(RowRetry.closes(f)).isTrue());
+    assertThat(sent.apply(JSON.createObjectNode().put("sourceId","csv-1"),65536))
+        .isInstanceOfSatisfying(SourceApiFetchPort.Failure.class,f->assertThat(RowRetry.closes(f)).isFalse());
+    // Our own limit, before any request.
+    clearInvocations(client);
+    assertThat(sent.apply(rows,8)).isInstanceOfSatisfying(RuntimeException.class,f->assertThat(RowRetry.closes(f)).isTrue());
+    verifyNoInteractions(client);
   }
 
   @Test void withoutItsRouteTheQuestionIsRefusedHere() throws Exception {

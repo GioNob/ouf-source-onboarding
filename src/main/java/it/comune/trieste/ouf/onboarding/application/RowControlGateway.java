@@ -734,12 +734,21 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     return send(route,route.post,body.required("eventId").asText(),body,body.has("candidate")?fileBytes(body):65536,4096,valid);
   }
 
+  private static boolean carriesRows(ObjectNode payload) {
+    return payload.at("/asset/rowHashes").isArray() || payload.at("/candidate/asset/rowHashes").isArray();
+  }
+
+  private static SourceApiFetchPort.Failure tooLarge() {
+    return new SourceApiFetchPort.Failure("SOURCE_RESPONSE_TOO_LARGE",null,null,null,null,413);
+  }
+
   /** One more second for each MiB after the first two: the peer reads and verifies all of it before it answers. */
   static int patience(int bytes) { return Math.min(20,Math.max(0,bytes-MAX_BYTES)+(1<<20)-1>>20); }
 
   private ObjectNode send(Route route,URI url,String id,ObjectNode payload,int requestLimit,int responseLimit,
                           java.util.function.BooleanSupplier valid) {
     var bytesOut=canonical(payload).getBytes(StandardCharsets.UTF_8);
+    if (bytesOut.length>requestLimit && carriesRows(payload)) throw tooLarge();
     if (id==null && bytesOut.length>requestLimit) periodicError(413,List.of());
     require(bytesOut.length<=requestLimit,"ROW_SIZE");
     int patience=patience(bytesOut.length);
@@ -794,6 +803,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         }
         if (status==422 && VISIBILITY.equals(route.key.operation))
           throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
+        // Only a document that grows with the file: the same refusal of a small request is a defect of a service.
+        if (status==413 && carriesRows(payload)) throw tooLarge();
         // The owner has read the candidate and rejects its content.
         if (status==422 && "CHECK".equals(route.key.operation))
           throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);

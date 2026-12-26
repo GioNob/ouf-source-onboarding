@@ -201,6 +201,11 @@ public class RowExchange {
   }
 
   static ObjectNode checkedCandidate(JsonNode publication,JsonNode mapping,ObjectNode evidence,String digest,JsonNode asset) {
+    return checkedCandidate(publication,mapping,evidence,digest,asset,true);
+  }
+
+  static ObjectNode checkedCandidate(JsonNode publication,JsonNode mapping,ObjectNode evidence,String digest,JsonNode asset,
+                                     boolean fresh) {
     var original=evidence.deepCopy();
     var proofs=original.remove("attestations");
     RowCsvLinks.verify(mapping,original);
@@ -222,7 +227,7 @@ public class RowExchange {
         (ObjectNode)ths.deepCopy(),decision.get("decisionId").asText(),decision.get("challengeId").asText());
     if (asset!=null) candidate.set("asset",asset);
     require(original.equals(candidate.get("evidence")) && digest.equals(hash(candidate)),"ROW_INTEGRITY");
-    RowGateway.verify(proofs,mapping);
+    RowGateway.verify(proofs,mapping,fresh);
     return candidate;
   }
 

@@ -20,7 +20,7 @@ public record CsvLimits(int maxRows,int maxBytes,int maxCells) {
   static final CsvLimits DEFAULT=new CsvLimits(10_000,10<<20,2_000_000);
 
   @Autowired public CsvLimits(Environment env) {
-    this(env.getProperty("ouf.onboarding.row-model.csv-max-rows",Integer.class,DEFAULT.maxRows),
+    this(CsvChainRows.of(env).effective(),
         env.getProperty("ouf.onboarding.files.csv.max-bytes",Integer.class,DEFAULT.maxBytes),
         env.getProperty("ouf.onboarding.row-model.csv-max-cells",Integer.class,DEFAULT.maxCells));
   }

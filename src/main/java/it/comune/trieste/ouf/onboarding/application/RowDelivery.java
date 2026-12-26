@@ -265,6 +265,10 @@ final class RowDelivery {
                 update ouf_onboarding.csv_execution set renew_at=clock_timestamp() where phase='VISIBLE' and publication_id=
                   (select publication_id from ouf_onboarding.row_mapping_bundle where bundle_ref=:r)
                 """).param("r",c.body.required("bundleRef").asText()).update(); // Write a new one now.
+            if(renewal) db.sql("""
+                update ouf_onboarding.row_periodic_renewal set renew_at=clock_timestamp() where publication_id=
+                  (select publication_id from ouf_onboarding.row_mapping_bundle where bundle_ref=:r)
+                """).param("r",c.body.required("bundleRef").asText()).update();
             return true;
           }
         } else {
@@ -366,6 +370,12 @@ final class RowDelivery {
           due_at=clock_timestamp()+make_interval(secs=>:delay)
         """.formatted(lot?REVOCATION:REVOCATION+" or "+RENEWAL)).param("invalid",invalid).param("reason",RowRetry.reason(failure))
         .param("delay",seconds).update();
+    // The practice that waits for this installation would wait for ever: it ends, and says why.
+    if(lot && c.csv && RowRetry.tooLarge(failure)) db.sql("""
+        update ouf_onboarding.csv_execution set incident=:closed,fence=null,lease_until=null
+        where phase in ('PUBLISHED','INSTALLING') and incident is null and publication_id=
+          (select publication_id from ouf_onboarding.row_mapping_bundle where bundle_ref=:r)
+        """).param("closed",RowCsvExecution.TOO_LARGE).param("r",c.body.required("bundleRef").asText()).update();
     // The delivery goes on. The incident tells that it has been waiting for a day, and the ACK closes it.
     sql("""
         insert into ouf_onboarding.row_delivery_incident(event_id,recipient)

@@ -99,6 +99,11 @@ class RowCsvOneReadingTest extends RowCsvPracticeFixture {
           values (:a,:ref,:h,'text/csv',:n,'author','retention://fixture',:t)
           """).param("a",asset).param("ref",ref).param("h",new CanonicalHash(JSON).ofBytes(bytes)).param("n",bytes.length)
           .param("t",tenant).update();
+      // The queue belongs to the whole database, which other classes share: their waiting files must not come first.
+      db.sql("""
+          update ouf_onboarding.file_profile_job set next_attempt_at=clock_timestamp()+interval '1 day'
+          where state in ('READY','RETRY_WAIT')
+          """).update();
       var requested=(UUID)files.requestMcpProfile(asset,"key",null).get("job_id");
       // The queue is shared: jobs left by other classes come first and stay leased.
       var job=files.claimProfile("worker",Duration.ofMinutes(2),Instant.now()).orElseThrow();

@@ -45,7 +45,10 @@ ouf:
       visibility-name-claims: ${OUF_ONB_ROW_MODEL_VISIBILITY_NAME_CLAIMS:name,preferred_username}
       permits-not-before: ${OUF_ONB_ROW_MODEL_PERMITS_NOT_BEFORE:1970-01-01T00:00:00Z}
       v2-enabled: ${OUF_ONB_ROW_MODEL_V2_ENABLED:false}
-      csv-max-rows: ${OUF_ONB_ROW_MODEL_CSV_MAX_ROWS:10000}
+      # One number for the whole installation: OUF_CSV_MAX_ROWS. The own name of the module still wins.
+      csv-max-rows: ${OUF_ONB_ROW_MODEL_CSV_MAX_ROWS:${OUF_CSV_MAX_ROWS:10000}}
+      # What the other modules were installed with, as gateway=N,ingestion=N,udp=N. The lowest number is the one in force.
+      csv-module-max-rows: ${OUF_ONB_ROW_MODEL_CSV_MODULE_MAX_ROWS:}
       csv-max-cells: ${OUF_ONB_ROW_MODEL_CSV_MAX_CELLS:2000000}
       csv-lot-bulk-enabled: ${OUF_ONB_ROW_MODEL_CSV_LOT_BULK_ENABLED:false}
       csv-lot-max-elements: ${OUF_ONB_ROW_MODEL_CSV_LOT_MAX_ELEMENTS:10000}

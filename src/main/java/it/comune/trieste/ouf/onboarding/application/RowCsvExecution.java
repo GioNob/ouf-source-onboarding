@@ -124,6 +124,7 @@ final class RowCsvExecution {
       case "CONSENT_EXPIRED" -> "Il consenso della persona è scaduto.";
       case "VETO_CONFIRMED","CSV_INCOMPATIBLE" -> "Il destinatario ha rifiutato il caricamento.";
       case "CONTENT_CHANGED" -> "Il contenuto è diverso da quello approvato.";
+      case TOO_LARGE -> tooLarge(0);
       case "VOCABULARY" -> "Caricamento fermato: dopo la tua approvazione il vocabolario condiviso è cambiato. "
           +"Il file e le tue scelte non sono stati modificati. Ricarica il file per approvare un piano con il vocabolario aggiornato.";
       case "SUPERSEDED" -> "Questa pratica è stata sostituita: hai approvato di nuovo lo stesso file in una pratica più recente. "
@@ -136,6 +137,16 @@ final class RowCsvExecution {
       default -> "Caricamento fermato: il contenuto non corrisponde a quello approvato o è stato respinto. "
           +"Ricarica il file per aprire una nuova pratica.";
     };
+  }
+
+  static final String TOO_LARGE="TOO_LARGE";
+
+  /** Asking again would not help: the text says what does. */
+  static String tooLarge(long rows) {
+    return "Caricamento fermato: il file è troppo grande per uno dei servizi collegati"
+        +(rows>0?String.format(Locale.ITALY,". Ha %,d %s",rows,rows==1?"riga":"righe"):"")
+        +". Non sarà riprovato e nessun dato è stato caricato. Dividilo in file più piccoli e caricali uno alla volta. "
+        +"L’amministratore può controllare il massimo di righe configurato nei servizi.";
   }
 
   private static final java.time.format.DateTimeFormatter CLOCK=java.time.format.DateTimeFormatter
@@ -327,7 +338,8 @@ final class RowCsvExecution {
       if(OUTCOME_ERRORS.containsKey(closed)) {
         out.put("state","HELD");
         message+=" Chiedi all’amministratore di verificare la ricevuta di Ingestion.";
-      } else if(Set.of("SUPERSEDED","CONSENT_EXPIRED","REVOKED","CONTENT_CHANGED","VETO_CONFIRMED","CSV_INCOMPATIBLE","INVALID","CONFLICT").contains(closed)) {
+      } else if(Set.of("SUPERSEDED","CONSENT_EXPIRED","REVOKED","CONTENT_CHANGED","VETO_CONFIRMED","CSV_INCOMPATIBLE","INVALID","CONFLICT").contains(closed)
+          || TOO_LARGE.equals(closed)) {
         out.put("state","HELD");
         message+=NOTICE;
       }
@@ -509,6 +521,7 @@ final class RowCsvExecution {
             .contains(failure.getMessage())?failure.getMessage():"INVALID";
         if (failure instanceof SourceApiFetchPort.Failure && CodelistProfiles.joint(doc(w.row,"facts")))
           closed="CSV_INCOMPATIBLE";
+        if(RowRetry.tooLarge(failure)) closed=TOO_LARGE;
       }
       // Only failures of this phase: the total of past passes would turn a first wait into the longest one.
       var since=w.row.get("waiting_since") instanceof java.sql.Timestamp at?at.toInstant():Instant.now();
@@ -631,6 +644,10 @@ final class RowCsvExecution {
     if("DUPLICATE".equals(reason) && !alreadyPublished(practice))
       return "Da questa pratica non è stato pubblicato nulla, perché i dati erano già pubblicati da una tua pratica precedente. "
           +"Quella pubblicazione è stata ritirata: ora puoi ricaricare il file per aprire una nuova pratica.";
+    if(TOO_LARGE.equals(reason))
+      return tooLarge(db.sql("""
+          select (source_document::jsonb#>>'{observed,rowCount}')::bigint from ouf_onboarding.csv_practice where practice_id=:p
+          """).param("p",practice).query(Long.class).optional().orElse(0L));
     return stopped("DUPLICATE".equals(reason) && linked()?"DUPLICATE_LINKED":reason,published);
   }
 

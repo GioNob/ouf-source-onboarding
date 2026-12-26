@@ -28,8 +28,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 final class RowCsvRenewal {
   // Long enough to be delivered before its expiry, see RowDelivery.MARGIN_SECONDS.
   static final Duration CLOSING=Duration.ofSeconds(RowDelivery.MARGIN_SECONDS+10);
-  // UDP refuses for good a decision that starts in its future: room for the difference between clocks.
-  private static final Duration SKEW=Duration.ofSeconds(5);
   private static final int BATCH=50,QUEUE=20;
   private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowCsvRenewal.class);
 
@@ -101,12 +99,6 @@ final class RowCsvRenewal {
 
   private record Publication(String source,String ref,Instant next,int failures,String bundle,Long version) {}
 
-  /** The last decision of a stream, and until when the last one received by UDP is valid. */
-  private record Last(UUID event,boolean closing,Instant from,Instant until,boolean received,boolean lost,Instant shown) {
-    boolean settled() { return received || lost; }
-    Instant due(double part) { return from.plusMillis((long)(Duration.between(from,until).toMillis()*part)); }
-  }
-
   private void examine(UUID practice) {
     // The same order as dispatch and revocation: policy, source, then the execution.
     var policy=registry.lockCsvSource(db.sql("select source_id from ouf_onboarding.csv_practice where practice_id=:p")
@@ -119,40 +111,41 @@ final class RowCsvRenewal {
     var x=found.get();
     var gate=visibility==null?VisibilityDelivery.Gate.ALIGNED:visibility.gate(x.source,x.ref);
     boolean changed=!policy.bundleId().equals(x.bundle) || !Objects.equals(policy.version(),x.version);
-    var publish=last(x,"PUBLISH");
-    var read=last(x,"MAPPING_READ");
+    var decisions=new RowRenewals(db,tenant,x.source,x.ref,udp);
+    var publish=decisions.last("PUBLISH");
+    var read=decisions.last("MAPPING_READ");
     var until=registry.csvReadUntil(x.source,x.ref,udp);
     var now=Instant.now();
-    if(changed) wake(x);
+    if(changed) decisions.wake();
     int failures=changed?0:x.failures;
     Instant next=null; // NULL: wait for an answer, longer and longer.
-    boolean expired=visibility!=null && (read.from.isBefore(visibility.epoch) || publish.from.isBefore(visibility.epoch));
+    boolean expired=visibility!=null && (read.from().isBefore(visibility.epoch) || publish.from().isBefore(visibility.epoch));
     if(until.isEmpty() || gate==VisibilityDelivery.Gate.HIDE) {
-      if(!read.shown.isAfter(now) || read.shown.isBefore(visibility==null?Instant.EPOCH:visibility.epoch)) {
+      if(!read.shown().isAfter(now) || read.shown().isBefore(visibility==null?Instant.EPOCH:visibility.epoch)) {
         next=now.plusSeconds(900);
         if(gate==VisibilityDelivery.Gate.HIDE) visibility.closing(x.source);
-      } else if(read.closing && read.received) {
-        next=read.until;
+      } else if(read.closing() && read.received()) {
+        next=read.until();
         if(gate==VisibilityDelivery.Gate.HIDE) visibility.closing(x.source);
       }
       else if(read.settled()) {
         if(queued()) next=now.plusSeconds(1);
         else if(gate==VisibilityDelivery.Gate.HIDE) {
-          registry.renewCsvRead(read.event,x.source,x.ref,udp,CLOSING,SKEW,true);
+          registry.renewCsvRead(read.event(),x.source,x.ref,udp,CLOSING,RowRenewals.SKEW,true);
           visibility.closing(x.source);
-        } else registry.renewCsvRead(read.event,x.source,x.ref,udp,CLOSING,SKEW);
+        } else registry.renewCsvRead(read.event(),x.source,x.ref,udp,CLOSING,RowRenewals.SKEW);
       }
     } else if(gate==VisibilityDelivery.Gate.WAIT) {
       next=now.plusSeconds(2);
     } else if(read.settled() && publish.settled()) {
       // Nothing to gain when the permission itself ends with the decision.
-      boolean longer=until.get().isAfter(read.until.plusSeconds(1));
+      boolean longer=until.get().isAfter(read.until().plusSeconds(1));
       var planned=x.next==null || changed || x.failures>0?read.due(0.375):x.next;
-      if(expired || read.closing || read.lost || publish.lost || longer && !planned.isAfter(now)) {
-        if(registry.renewCsvRead(read.event,x.source,x.ref,udp,CLOSING,SKEW)) publish(publish.event);
+      if(expired || read.closing() || read.lost() || publish.lost() || longer && !planned.isAfter(now)) {
+        if(registry.renewCsvRead(read.event(),x.source,x.ref,udp,CLOSING,RowRenewals.SKEW)) decisions.publish(publish.event());
       } else {
         // Spread: publications approved or recovered together do not stay together.
-        next=longer?read.due(0.375+ThreadLocalRandom.current().nextDouble(0.125)):read.until;
+        next=longer?read.due(0.375+ThreadLocalRandom.current().nextDouble(0.125)):read.until();
         if(!next.isAfter(now)) next=now.plusSeconds(60);
       }
     }
@@ -171,44 +164,5 @@ final class RowCsvRenewal {
         select count(*)>=:n from ouf_onboarding.row_control_delivery d join ouf_onboarding.row_control_event e using(event_id)
         where d.recipient='UDP' and d.state='READY' and e.closing
         """).param("n",QUEUE).query(Boolean.class).single();
-  }
-
-  // The lookup of a waiting decision depends on the permission that has just changed.
-  private void wake(Publication x) {
-    db.sql("""
-        update ouf_onboarding.row_control_delivery d set due_at=clock_timestamp()
-        from ouf_onboarding.row_control_event e where e.event_id=d.event_id and e.renewal and e.bundle_ref=:r
-          and d.recipient='UDP' and d.state='PAUSED' and d.due_at>clock_timestamp()
-        """).param("r",x.ref).update();
-  }
-
-  // Same approval and same installed mapping: only the validity is new.
-  private void publish(UUID prior) {
-    db.sql("""
-        insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,stream,
-          sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until,renewal)
-        select gen_random_uuid(),tenant_id,source_id,bundle_ref,producer,operation,stream,sequence+1,version_id,
-          authority_version+1,decision_ref,true,clock_timestamp()-make_interval(secs=>:skew),
-          clock_timestamp()+interval '24 hours',true
-        from ouf_onboarding.row_control_event where event_id=:prior and operation='PUBLISH'
-        """).param("prior",prior).param("skew",SKEW.toSeconds()).update();
-  }
-
-  private Last last(Publication x,String operation) {
-    return db.sql("""
-        select e.event_id,e.closing,e.effective_at,e.fresh_until,d.state='ACK',d.state<>'ACK' and d.absent_at is not null,
-          coalesce((select r.fresh_until from ouf_onboarding.row_control_event r
-            join ouf_onboarding.row_control_delivery k on k.event_id=r.event_id and k.recipient='UDP' and k.state='ACK'
-            where (r.tenant_id,r.source_id,r.producer,r.stream)=(e.tenant_id,e.source_id,e.producer,e.stream)
-            order by r.sequence desc limit 1),to_timestamp(0))
-        from ouf_onboarding.row_control_event e
-        join ouf_onboarding.row_control_delivery d on d.event_id=e.event_id and d.recipient='UDP'
-        where e.tenant_id=:t and e.source_id=:s and e.operation=:op
-          and (e.operation='PUBLISH' or e.stream=jsonb_build_array('MAPPING_READ',cast(:r as text),cast(:u as text))::text)
-          and e.bundle_ref=:r order by e.sequence desc limit 1
-        """).param("t",tenant).param("s",x.source).param("op",operation).param("r",x.ref).param("u",udp)
-        .query((r,i)->new Last(r.getObject(1,UUID.class),r.getBoolean(2),r.getTimestamp(3).toInstant(),r.getTimestamp(4).toInstant(),
-            r.getBoolean(5),r.getBoolean(6),r.getTimestamp(7).toInstant()))
-        .optional().orElseThrow(SecurityException::new);
   }
 }
