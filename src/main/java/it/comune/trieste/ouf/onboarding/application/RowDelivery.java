@@ -191,11 +191,22 @@ final class RowDelivery {
     var last=reopened.get();
     long now=System.nanoTime();
     if (last!=null && now-last<REOPEN_NANOS || !reopened.compareAndSet(last,now)) return;
+    // A number that UDP has seen on the next decision never comes back, while Ingestion still waits for its own.
+    // Otherwise a decision that is live again leaves again. A periodic one never does: its number goes to the next.
+    String free=lot?"true":"""
+        (d.absent_at is null or not exists(select from ouf_onboarding.row_control_event e
+          where e.event_id=d.event_id and (d.recipient='UDP' and exists(select from ouf_onboarding.row_control_event n
+              where (n.tenant_id,n.source_id,n.producer,n.stream)=(e.tenant_id,e.source_id,e.producer,e.stream)
+                and n.sequence>e.sequence)
+            or exists(select from ouf_onboarding.row_mapping_bundle b join ouf_onboarding.row_periodic_preflight f
+              using(publication_id) where b.bundle_ref=e.bundle_ref))))
+        """;
     var statement=sql("""
         update {queue} d set state='PAUSED',reason='LOOKUP_REQUIRED',first_at=clock_timestamp(),absent_at=null,
           due_at=greatest(due_at,clock_timestamp())
-        where state in ('BLOCKED','EXHAUSTED') and d.absent_at is null and (%s (reason is distinct from 'INVALID' or %s) and %s)
-        """.formatted(periodic()+" or "+unresolvedCsv()+" or "+(lot?"":RENEWAL+" or"),REVOCATION,valid()));
+        where state in ('BLOCKED','EXHAUSTED') and %s and (%s (reason is distinct from 'INVALID' or %s) and %s)
+        """.formatted(free,"(d.absent_at is null and "+periodic()+") or "+unresolvedCsv()+" or "
+            +(lot?"":"d.absent_at is null and "+RENEWAL+" or"),REVOCATION,valid()));
     statement.update();
   }
 

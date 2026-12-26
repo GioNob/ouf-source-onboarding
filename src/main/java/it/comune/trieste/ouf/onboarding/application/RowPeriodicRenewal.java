@@ -165,7 +165,7 @@ final class RowPeriodicRenewal {
 
   private void examine(Due due) {
     var seen=standing.publication(due.key).orElse(null);
-    if (seen==null || seen.closed()!=null) return;
+    if (seen==null || seen.ended()) return;
     var readers=standing.readers(due.key,seen.ref());
     tx.executeWithoutResult(status->{
       // The same order as grants and revocation: practice, policy, source, then the row of this cycle.
@@ -184,7 +184,7 @@ final class RowPeriodicRenewal {
       int failures=changed?0:((Number)row.get("renew_failures")).intValue();
       Instant next=null; // NULL: wait for an answer, longer and longer.
       var x=standing.publication(due.key).orElseThrow(SecurityException::new);
-      if (x.closed()!=null) return;
+      if (x.ended()) return;
       var until=registry.periodicLimits(readers.ingestion(),readers.udp(),due.key.tenant(),due.key.source(),x.ref())
           .map(AuthorizationPolicyRegistry.PeriodicLimits::udp);
       if (until.isEmpty()) return; // Commit the denial before examining delivery or generations.
@@ -256,7 +256,7 @@ final class RowPeriodicRenewal {
           from ouf_onboarding.row_periodic_preflight_issue where publication_id=f.publication_id
           order by sequence_no desc limit 1) i on true
         left join ouf_onboarding.row_periodic_renewal r on r.publication_id=f.publication_id
-        where f.state in ('ACTIVE','WAITING') and (i.expiry<=clock_timestamp()
+        where f.state in ('ACTIVE','WAITING') and f.closed is null and (i.expiry<=clock_timestamp()
             or (least((f.archive::jsonb#>>'{attestations,0,expiresAt}')::timestamptz,
                       (f.archive::jsonb#>>'{attestations,1,expiresAt}')::timestamptz)<=clock_timestamp()
               and ouf_onboarding.row_periodic_missing_reader(f.bundle_ref)))

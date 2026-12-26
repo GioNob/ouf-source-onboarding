@@ -31,7 +31,10 @@ final class RowPeriodicStanding {
     }
   }
 
-  record Publication(UUID id,UUID receipt,String ref,String closed,Instant consent,long withdrawal) {}
+  record Publication(UUID id,UUID receipt,String ref,String closed,Instant consent,long withdrawal) {
+    /** A conflict between two receipts closes the source to new lots only: the data already shown keep their decisions. */
+    boolean ended() { return closed!=null && !"CONFLICT".equals(closed); }
+  }
   record Readers(CurrentRead ingestion,CurrentRead udp) {}
   record Held(Publication publication,RowPeriodicEvidence.Approved approved,ObjectNode facts,Instant until) {}
 

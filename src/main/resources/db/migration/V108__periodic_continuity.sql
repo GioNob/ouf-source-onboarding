@@ -59,8 +59,9 @@ create view ouf_onboarding.row_periodic_lifecycle as
 select facts.*,case
   when withdrawal_id is not null and (select count(*)=2 from ouf_onboarding.row_control_delivery d
       where d.event_id=withdrawal_id and d.state='ACK') then 'WITHDRAWN'
-  when closed is not null then 'WITHDRAWING'
-  when waiting then 'WAITING'
+  -- Two receipts of one lot disagree: no further lot, and a person has to look. What was approved stays visible.
+  when closed<>'CONFLICT' then 'WITHDRAWING'
+  when closed is not null or waiting then 'WAITING'
   else 'ACTIVE' end state
 from (
   select f.publication_id,f.tenant_id,f.source_id,f.scope_hash,b.bundle_ref,k.receipt_id,p.onboarding_version_id,
@@ -80,9 +81,10 @@ from (
         join ouf_onboarding.row_model_history newer using(tenant_id,analysis_id)
         where m.tenant_id=b.tenant_id and m.analysis_id=b.analysis_id
           and m.event_id::text=c.archive::jsonb#>>'{thsApproval,decisionId}' and newer.version>m.version) then 'SUPERSEDED'
-      when exists(select from ouf_onboarding.row_lot_outcome o join ouf_onboarding.row_lot_conflict using(lot_key)
-        where o.bundle_ref=b.bundle_ref) then 'CONFLICT'
-      else ouf_onboarding.row_periodic_refusal(f.tenant_id,f.source_id,b.bundle_ref,f.scope_hash)
+      -- A refusal comes first: a conflict must not hide it.
+      else coalesce(ouf_onboarding.row_periodic_refusal(f.tenant_id,f.source_id,b.bundle_ref,f.scope_hash),
+        case when exists(select from ouf_onboarding.row_lot_outcome o join ouf_onboarding.row_lot_conflict using(lot_key)
+          where o.bundle_ref=b.bundle_ref) then 'CONFLICT' end)
     end closed
   from ouf_onboarding.row_periodic_preflight f
   join ouf_onboarding.row_mapping_bundle b using(publication_id,tenant_id,source_id)

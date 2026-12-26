@@ -29,6 +29,9 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
     executor.setRemoveOnCancelPolicy(true);
     return executor;
   }
+  // What the source itself has answered. The Gateway reports it with 502, and repeating the request changes nothing.
+  private static final java.util.Set<String> ANSWERED = java.util.Set.of("SOURCE_CREDENTIAL_REJECTED",
+      "SOURCE_RESPONSE_TOO_LARGE", "SOURCE_RESPONSE_INVALID");
   private final ObjectMapper json;
   private final URI endpoint;
   private final Path tokenFile;
@@ -98,9 +101,11 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
       try { response.body().close(); } catch(IOException ignored) { /* the reading thread classifies the failure */ }
     }, Math.max(0,deadline-System.nanoTime()), java.util.concurrent.TimeUnit.NANOSECONDS);
     try (InputStream stream = response.body()) {
-      if (RowRetry.serverError(response.statusCode()))
-        throw new Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(RowRetry.hint(response.headers().allValues("Retry-After"))));
-      bytes = bounded(stream, response.statusCode() == 200 ? maxBytes : 65_536, deadline);
+      try { bytes = bounded(stream, response.statusCode() == 200 ? maxBytes : 65_536, deadline); }
+      catch (Failure oversized) {
+        if (!RowRetry.serverError(response.statusCode())) throw oversized;
+        bytes = new byte[0];
+      }
     } catch (IOException interruptedBody) {
       throw new Failure("SOURCE_UNAVAILABLE", null);
     } finally {
@@ -128,6 +133,8 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
     } catch (IOException | RuntimeException unreadable) {
       // An untyped error uses the HTTP fallback from contract §2.2.
     }
+    if (RowRetry.serverError(response.statusCode()) && !(response.statusCode()==502 && code!=null && ANSWERED.contains(code)))
+      code="SOURCE_UNAVAILABLE";
     if (code == null || !Failure.CODES.contains(code)) {
       code = switch (response.statusCode()) {
         case 429 -> "SOURCE_RATE_LIMITED";

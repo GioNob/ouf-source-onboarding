@@ -754,13 +754,13 @@ public class AuthorizationPolicyRegistry {
     if (periodic && decision.allowed()) {
       // Only a new CHECK pair can reopen the initial read after the original proofs have expired.
       var state=db.sql("""
-          select closed,least((archive::jsonb#>>'{attestations,0,expiresAt}')::timestamptz,
+          select state in ('WITHDRAWING','WITHDRAWN') ended,least((archive::jsonb#>>'{attestations,0,expiresAt}')::timestamptz,
             (archive::jsonb#>>'{attestations,1,expiresAt}')::timestamptz)<=clock_timestamp()
             and not exists(select from ouf_onboarding.row_control_event where bundle_ref=:r
               and stream=ouf_onboarding.row_read_stream(:r,:role)) awaiting
           from ouf_onboarding.row_periodic_lifecycle where bundle_ref=:r
           """).param("r",ref).param("role",periodicRole.name()).query().singleRow();
-      if (state.get("closed")!=null) throw new SecurityException();
+      if (Boolean.TRUE.equals(state.get("ended"))) throw new SecurityException();
       if (Boolean.TRUE.equals(state.get("awaiting"))) throw unavailable();
     }
     if (ref!=null) {

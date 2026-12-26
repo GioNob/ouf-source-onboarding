@@ -421,7 +421,7 @@ class RowPeriodicRecheckTest {
       // Scale the lifecycle projection only. Exercise the same selection, ordering and limit as the worker.
       site.db.sql("alter view ouf_onboarding.row_periodic_lifecycle rename to original_cycle").update();
       site.db.sql("""
-          create view ouf_onboarding.row_periodic_lifecycle as
+          create table ouf_onboarding.row_periodic_lifecycle as
           select ('00000000-0000-0000-0000-'||lpad(n::text,12,'0'))::uuid publication_id,
             tenant_id,source_id,scope_hash,installation,case when n<=50 then state else 'ACTIVE' end state,
             case when n<=50 then closed end closed
@@ -691,7 +691,18 @@ class RowPeriodicRecheckTest {
       site.closed(reason);
       site.job.run();
       assertThat(site.reservations).as("no new reservation").isEmpty();
-      assertThat(site.count("ouf_onboarding.row_control_event where renewal")).as("no new decision").isZero();
+      if ("CONFLICT".equals(cause)) {
+        // Two receipts of one lot disagree: no further lot, but what the person approved stays visible.
+        assertThat(site.count("ouf_onboarding.row_control_event where renewal")).isEqualTo(2);
+        assertThat(site.count("ouf_onboarding.row_periodic_stopped")).isZero();
+        assertThat(site.count("ouf_onboarding.row_mapping_withdrawal_outbox")).isZero();
+        close(site,"IAM_REPLACED");
+        site.closed("REVOKED");
+        site.job.run();
+        assertThat(site.count("ouf_onboarding.row_periodic_lifecycle where state='WITHDRAWING'")).isOne();
+        assertThat(site.count("ouf_onboarding.row_mapping_withdrawal_outbox")).isOne();
+        assertThat(site.reservations).isEmpty();
+      } else assertThat(site.count("ouf_onboarding.row_control_event where renewal")).as("no new decision").isZero();
       verify(site.gateway,never()).check(anyString(),anyString(),anyString(),anyString(),any(),any());
       if ("POLICY".equals(cause)) {
         // The permission comes back in a later policy. The refusal that consumers received stays.
@@ -1266,6 +1277,32 @@ class RowPeriodicRecheckTest {
       assertThat(site.reservations).isEmpty();
       assertThat(site.count("ouf_onboarding.row_periodic_preflight_issue")).isEqualTo(3);
       assertThat(restored.decision("AUTHORIZATION").path("allowed").asBoolean()).isTrue();
+    });
+  }
+
+  // A certificate is renewed every few months by nobody in particular: only the return to an earlier route is a choice.
+  @ParameterizedTest @ValueSource(booleans={false,true})
+  void aNewRouteNeedsNoNewGenerationAndTheOldReplicaStaysOut(boolean certificate) throws Exception {
+    after(1,site->{
+      var original=profile();
+      bypass(site,"update ouf_onboarding.approval_decision set consent_until=now()+interval '23 hours 30 minutes'");
+      var changed=new Profile(original.onboardingClient(),certificate?hash(site.grant):original.gatewayCertificateSha256(),
+          original.fetchScope(),original.policyUntil());
+      var renewed=new Site(site.ds,I,U,changed,"new-routes");
+      ReflectionTestUtils.setField(renewed.journal,"installation",1L);
+      renewed.waits();
+      renewed.job.run();
+      assertThat(renewed.reservations).hasSize(1);
+      assertThat(renewed.decision("AUTHORIZATION").path("allowed").asBoolean()).isTrue();
+      site.waits();
+      site.job.run();
+      assertThat(site.reservations).isEmpty();
+      // While both replicas live, the old one can only ask again: the next turn of the new one answers.
+      renewed.now("preflight_at");
+      renewed.job.run();
+      assertThat(renewed.reservations).hasSize(1);
+      assertThat(site.count("ouf_onboarding.row_periodic_preflight_issue")).isEqualTo(2);
+      assertThat(renewed.decision("AUTHORIZATION").path("allowed").asBoolean()).isTrue();
     });
   }
 

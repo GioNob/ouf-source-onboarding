@@ -157,13 +157,15 @@ final class RowPeriodicPreflight {
         """).param("p",publication).query(java.sql.Timestamp.class).optional().map(java.sql.Timestamp::toInstant)
         .filter(end->end.isBefore(instant(p,"expiresAt"))).ifPresent(end->p.put("expiresAt",end.toString())
             .put("attestationExpiresAt",end.toString()));
-    // A ceiling shared by several installations can make P byte-identical. An ACK belongs to one
-    // installation only. Shorten the new reservation within the ceiling, never extend the old one.
+    // A ceiling shared by several routes can make P byte-identical. An ACK belongs to one route
+    // only. Shorten the new reservation within the ceiling, never extend the old one.
     if (lease!=null) {
       db.sql("""
-          select max(sequence_no) from ouf_onboarding.row_periodic_preflight_issue
-          where publication_id=:p having max(installation)<:generation and bool_or(preflight_hash=:digest)
-          """).param("p",publication).param("generation",installation).param("digest",hash(p))
+          select max(sequence_no) from ouf_onboarding.row_periodic_preflight_issue i
+          join ouf_onboarding.row_periodic_preflight f using(publication_id)
+          where publication_id=:p having bool_or(preflight_hash=:digest) and (max(installation)<:generation
+            or (array_agg(coalesce(i.binding_hash,f.binding_hash) order by sequence_no desc))[1]<>:binding)
+          """).param("p",publication).param("generation",installation).param("digest",hash(p)).param("binding",binding(route))
           .query(Long.class).optional().ifPresent(sequence->{
             var end=instant(p,"expiresAt").minus(sequence,ChronoUnit.MICROS);
             p.put("expiresAt",end.toString()).put("attestationExpiresAt",end.toString());
@@ -209,7 +211,10 @@ final class RowPeriodicPreflight {
           and (last.sequence_no is null or (
             ((last.installation=:installation and last.binding=:binding
               and cast(last.prior->>'expiresAt' as timestamptz)<=clock_timestamp())
-              or :renewal and last.installation<:installation)
+              -- A route never seen in this generation goes on by itself. Going back to one needs the next generation.
+              or :renewal and (last.installation<:installation or last.installation=:installation and not exists(
+                select from ouf_onboarding.row_periodic_preflight_issue old where old.publication_id=f.publication_id
+                  and old.installation=:installation and coalesce(old.binding_hash,f.binding_hash)=:binding)))
             and last.prior-'expiresAt'-'attestationExpiresAt'-'gatewayCertificateSha256'
                 =cast(:facts as jsonb)-'expiresAt'-'attestationExpiresAt'-'gatewayCertificateSha256'))
         on conflict do nothing

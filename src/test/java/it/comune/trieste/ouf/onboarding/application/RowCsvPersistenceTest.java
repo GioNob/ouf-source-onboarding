@@ -3561,6 +3561,41 @@ class RowCsvPersistenceTest {
     process(permissions.registry,"worker-i",channel).resume();
   }
 
+  // Sent and lost, then the rule is missing for a while: UDP says that the decision is absent, and the rule comes back.
+  @Test void aDecisionThatUdpMissedLeavesAgainWhenTheNextPolicyConfirmsIt() throws Exception {
+    publishCsv();
+    ref=executionDocument("facts").at("/scope/bundleRef").asText();
+    permissions=new Permissions();
+    permissions.activate(1,permissions.members);
+    var readers=List.of("worker-i","worker-u");
+    for(String reader:readers)
+      assertThat(permissions.registry.csvMapping(permissions.registry.csvRead(tenant,id,ref,reader).principal(),id,ref).allowed()).isTrue();
+    udp=new Udp();
+    aside();
+    udp.down=true;
+    deliver();
+    permissions.activate(2,List.of(permissions.unrelated));
+    udp.down=false;
+    pausedNow();
+    deliver();
+    String absent="select count(*) from ouf_onboarding.row_control_delivery d join ouf_onboarding.row_control_event e using(event_id) "
+        +"where e.source_id=:s and d.recipient='UDP' and d.absent_at is not null";
+    assertThat(db.sql(absent).param("s",id).query(Integer.class).single()).isEqualTo(2);
+    assertThat(udp.readable(ref)).isFalse();
+    permissions.activate(3,permissions.members);
+    deliver(); // Opened again, it keeps the minute of its last attempt.
+    pausedNow();
+    deliver();
+    assertThat(udp.wire).hasSize(3);
+    assertThat(udp.readable(ref)).isTrue();
+    assertThat(db.sql(absent).param("s",id).query(Integer.class).single()).isZero();
+  }
+
+  private void pausedNow() {
+    db.sql("update ouf_onboarding.row_control_delivery set due_at=clock_timestamp() where state='PAUSED' and event_id in "
+        +"(select event_id from ouf_onboarding.row_control_event where source_id=:s)").param("s",id).update();
+  }
+
   private void nextDay(Consumers peers) { later(peers,25); }
 
   private void later(Consumers peers,int hours) {
@@ -7555,7 +7590,7 @@ class RowCsvPersistenceTest {
           List.of("403","120","SOURCE_ADMISSION_DENIED","120"),List.of("403","","SOURCE_ADMISSION_DENIED",""),
           List.of("409","","SOURCE_REQUEST_REJECTED",""),List.of("503","30","SOURCE_UNAVAILABLE","30"),List.of("400","","SOURCE_REQUEST_INVALID",""),
           List.of("422","","SOURCE_REQUEST_INVALID",""),List.of("413","","SOURCE_REQUEST_INVALID",""),
-          List.of("500","","SOURCE_RESPONSE_INVALID",""))) {
+          List.of("500","","SOURCE_UNAVAILABLE","0"))) { // A wait, without a hint.
         status[0]=Integer.parseInt(c.get(0));
         retry[0]=c.get(1).isEmpty()?null:c.get(1);
         assertThatThrownBy(()->org.springframework.test.util.ReflectionTestUtils.invokeMethod(real,"send",request,false,false))

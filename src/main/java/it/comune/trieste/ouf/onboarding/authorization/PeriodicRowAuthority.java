@@ -74,7 +74,7 @@ final class PeriodicRowAuthority extends PolicyRowAuthority {
     if (actor.actorType()!=PrincipalContext.ActorType.SERVICE || !actor.scopes().equals(Set.of(CsvExecutionRule.READ))
         || revoker.equals(client) || !db.sql("""
             select exists(select from ouf_onboarding.row_periodic_lifecycle
-              where tenant_id=:t and source_id=:s and bundle_ref=:r and closed is null
+              where tenant_id=:t and source_id=:s and bundle_ref=:r and state in ('ACTIVE','WAITING')
                 and not exists(select from ouf_authorization.row_iam_revocation
                   where tenant_id=:t and source_id=:s and (closes or principal=:client)))
             """).param("t",tenant).param("s",source).param("r",ref).param("client",client).query(Boolean.class).single())

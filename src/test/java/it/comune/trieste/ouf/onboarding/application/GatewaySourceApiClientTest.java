@@ -123,7 +123,9 @@ class GatewaySourceApiClientTest {
   }
 
   @Test void gatewayPermanentFailuresRemainTyped() throws Exception {
-    for (var entry : Map.of("SOURCE_RESPONSE_INVALID",422, "SOURCE_REQUEST_REJECTED",422,
+    // The Gateway answers 502 also when the source itself has given a definitive answer.
+    for (var entry : Map.of("SOURCE_RESPONSE_INVALID",502, "SOURCE_CREDENTIAL_REJECTED",502,
+        "SOURCE_RESPONSE_TOO_LARGE",502, "SOURCE_REQUEST_REJECTED",422,
         "SOURCE_ADMISSION_DENIED",403, "SOURCE_REQUEST_INVALID",400).entrySet()) {
       status = entry.getValue();
       response = ("{\"code\":\"" + entry.getKey() + "\"}").getBytes(StandardCharsets.UTF_8);
