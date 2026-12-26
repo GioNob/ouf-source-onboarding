@@ -22,7 +22,7 @@ import org.springframework.security.oauth2.core.OAuth2AccessToken;
 class PublishedDataThsApiTest {
   @Test void absentAndFalseServeOnlyTheOriginalRoutesAndBytes() {
     var context=new ApplicationContextRunner().withUserConfiguration(PublishedDataThsApi.class,OpenDataThsApi.class)
-        .withBean(RowCsvPractice.class,()->mock(RowCsvPractice.class))
+        .withInitializer(c->c.getBeanFactory().registerSingleton("rowCsvPractice",mock(RowCsvPractice.class)))
         .withBean(ReviewTermsReader.class,()->mock(ReviewTermsReader.class))
         .withBean(ObjectMapper.class,()->new ObjectMapper())
         .withPropertyValues("ouf.authorization.ths.enabled=true","ouf.onboarding.published-data.enabled=true",

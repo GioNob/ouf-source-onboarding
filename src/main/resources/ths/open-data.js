@@ -572,7 +572,7 @@ function internetNotice(parent,kind,count) {
     area.hidden=false;
     const publicFile=state?.published;
     const active=['ACTIVE','HELD'].includes(state?.status);
-    if (!page.stopping && (active || page.pending || page.verifying || page.cardHash || page.blocked || page.waiting))
+    if (!page.stopping && (active || page.pending || page.verifying || page.cardHash || page.waiting))
       button(actions,'Togli da internet',stop,'danger');
     button(actions,'Aggiorna lo stato',()=>{polls=0;return refresh(false,true);});
     if (page.history.length) {
@@ -581,7 +581,6 @@ function internetNotice(parent,kind,count) {
       for (const item of page.history) add(history,'p',[date(item.at),item.actor==='UDP'?'Servizio dati':item.actor,
         labels[item.kind] || 'Modifica',item.reviewOffice?'Dubbio registrato nella pratica':''].filter(Boolean).join(' · '));
     }
-    if (page.blocked) return message('La verifica è sospesa. Chiedi assistenza. Non ho ricevuto conferma.');
     if (page.verifying) {
       message(page.stopping?'Rimozione in corso. Attendo la conferma.':'Verifica in corso. Attendo la risposta del servizio dati.');
       timer=setTimeout(()=>refresh(),Math.min(30000,2000+polls++*1000));

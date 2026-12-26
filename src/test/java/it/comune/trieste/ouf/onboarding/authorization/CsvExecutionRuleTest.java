@@ -46,6 +46,32 @@ class CsvExecutionRuleTest {
         .filter(g->scope.equals(g.capabilityId())).map(Grant::servicePrincipalId).toList());
   }
 
+  @Test void turningPublicationOnOrOffKeepsTheApprovedRuleAndTheSameRequestAddsIt() {
+    var beans=new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+    beans.registerSingleton("routes",(CsvExecutionRule.Clients)(t,p)->p.equals("ONBOARDING")?"o":"a");
+    var rule=new CsvExecutionRule(true,true,"t","o","i","u",beans.getBeanProvider(CsvExecutionRule.Clients.class));
+    Instant start=Instant.now(),end=start.plusSeconds(600);
+    String scope="ouf.udp.onboarding.open-data.write";
+    var grants=new ArrayList<>(rule.compile("t",start,end));
+    var seed=grants.getFirst();
+    var request=new Grant(CsvExecutionRule.ID,seed.capabilityId(),"t",null,"o",null,start,end,seed.constraints());
+    java.util.function.Supplier<List<Grant>> usable=()->rule.scoped(new PolicyBundle("p",1,start,List.of(),grants),"t").grants();
+    var before=List.copyOf(grants);
+
+    org.springframework.test.util.ReflectionTestUtils.setField(rule,"openData",true);
+    assertEquals(before,usable.get());
+    assertFalse(usable.get().stream().anyMatch(g->scope.equals(g.capabilityId())));
+    rule.replace("t",grants,request);
+    assertEquals(before.size()+1,grants.size());
+    assertTrue(grants.containsAll(before));
+    assertEquals(grants,usable.get());
+
+    org.springframework.test.util.ReflectionTestUtils.setField(rule,"openData",false);
+    assertEquals(grants,usable.get());
+    grants.removeFirst();
+    assertTrue(usable.get().isEmpty());
+  }
+
   @Test void rotationPreservesSlotsAcrossReplicasAndRequiresEveryPermission() {
     var beans=new org.springframework.beans.factory.support.DefaultListableBeanFactory();
     beans.registerSingleton("routes",(CsvExecutionRule.Clients)(t,p)->p.equals("ONBOARDING")?"o":"a");

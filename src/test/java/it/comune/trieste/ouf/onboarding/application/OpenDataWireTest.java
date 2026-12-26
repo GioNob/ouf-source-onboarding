@@ -68,6 +68,7 @@ class OpenDataWireTest {
     restored.remove("stop");
     restored.set("state",fixture.at("/cases/1/ack/state"));
     restored.set("flight",fixture.at("/cases/1/body"));
+    f.input.putArray("rows");
     restored.set("rule",f.build());
     restored.putArray("removed").add(id);
     OpenDataPhase.APPROVE.receive(restored,(ObjectNode)restored.get("state"),false,"tenant","source",Instant.now());
@@ -105,6 +106,7 @@ class OpenDataWireTest {
         assertTrue(OpenDataPhase.APPROVE.delay(error,1)>=5);
         assertEquals(-1,OpenDataPhase.APPROVE.delay(error,128));
         assertTrue(OpenDataPhase.STOP_BASE.delay(error,129)>=750);
+        assertTrue(OpenDataPhase.READ.delay(error,129)>=750);
         assertTrue(OpenDataPhase.STOP.delay(error,129)>=750);
         assertTrue(RowSemantic.serviceFailure(status,hints).transientFailure());
       }
