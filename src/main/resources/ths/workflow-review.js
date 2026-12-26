@@ -1798,6 +1798,19 @@
   const sameSet=(a,b)=>a.size===b.size && [...a].every(value=>b.has(value));
   const sameRows=(a,b)=>sameSet(a.notRecords,b.notRecords) && sameSet(a.guaranteed,b.guaranteed);
   const pendingRows=book=>!!book.local && !(book.data && sameRows(book.local,savedRows(book.data)));
+  // Another window may have saved other choices in the meantime: the changes made here go on top of those.
+  function moveRows(book) {
+    const saved=savedRows(book.data), local=book.local, base=book.sent && sameRows(saved,book.sent) ? book.sent : book.base;
+    const move=(mine,from,now)=>new Set([...now].filter(value=>mine.has(value) || !from.has(value)).concat([...mine].filter(value=>!from.has(value))));
+    book.sent=null;
+    if (!local) return;
+    // A key that the plan no longer has would make the server refuse every other choice.
+    const keys=new Set([...saved.guaranteed,...book.data.questions.map(question=>keyOf(question.key))]);
+    const next={notRecords:move(local.notRecords,base.notRecords,saved.notRecords),
+      guaranteed:new Set([...move(local.guaranteed,base.guaranteed,saved.guaranteed)].filter(key=>keys.has(key)))};
+    book.base=saved;
+    book.local=sameRows(next,saved) ? null : next;
+  }
   const rowCount=n=>n===1?'1 riga':number(n)+' righe';
   // Every row of the file is in one of these numbers.
   function rowSentence({rows,entered,held,excluded,codes}) {
@@ -1869,7 +1882,7 @@
     if (book.view!==view) return; // Another card has taken the place of this one.
     if (answer.data) {
       Object.assign(book,{data:answer.data,message:'',again:false,attempts:0});
-      if (book.local && sameRows(book.local,savedRows(book.data))) book.local=null;
+      moveRows(book);
       view.show();
       return controls();
     }
@@ -1887,13 +1900,15 @@
     const data=book.data, saved=savedRows(data), boxes=new Map(), groups=[];
     const editable=!!card && data.editable===true && canApprove({card,editing:false});
     const chosen=()=>book.local || saved;
-    const outside=data.rows-data.entered;
+    const outside=data.rows-data.entered, quoted=name=>'«'+visibleText(name)+'»';
     let bar;
+    view.sync=sync;
     function edit(change) {
       const now=chosen();
       const next={notRecords:new Set(now.notRecords),guaranteed:new Set(now.guaranteed)};
       change(next);
-      book.local=sameRows(next,saved) ? null : next;
+      book.local=next;
+      book.base=saved;
       sync();
       controls();
     }
@@ -1908,11 +1923,14 @@
       }
       for (const question of data.questions) if (question.yes) question.yes.checked=guaranteed.has(keyOf(question.key));
       if (!bar) return;
-      const waiting=pendingRows(book);
-      bar.text.textContent=waiting ? 'Hai cambiato le scelte sulle righe. Applicale per ricontare le righe e ricontrollare i valori: l’approvazione si riattiva dopo.' :
+      const waiting=pendingRows(book), item=cards.get(card.challenge_id);
+      // The button that has started the count stays reachable: the focus is on it.
+      const busyElsewhere=waiting && !!item?.editing && !item.job?.rows;
+      bar.text.textContent=busyElsewhere ? 'Controllo in corso. Potrai applicare le scelte sulle righe quando finisce.' : waiting ? 'Hai cambiato le scelte sulle righe. Applicale per ricontare le righe e ricontrollare i valori: l’approvazione si riattiva dopo.' :
         'Le scelte sulle righe sono quelle già contate qui sopra.';
       bar.box.className=waiting ? 'warnings csv-rows-bar' : 'csv-rows-bar';
-      bar.apply.disabled=bar.undo.disabled=!waiting;
+      bar.apply.disabled=!waiting || busyElsewhere;
+      bar.undo.disabled=!waiting;
     }
     function rowItem(item,list,why=true) {
       const line=element('li','',list), name='Riga '+number(item.line);
@@ -1938,10 +1956,10 @@
     }
     if (outside) element('p',!data.entered ? 'Finché il file e le regole restano così, non entra nessuna riga.' : data.held ? 'Le righe in quarantena restano ferme finché non sono corrette. Le altre entrano lo stesso.' :
       'Le righe che non entrano sono elencate qui sotto con il motivo.',body);
-    for (const {key,column,rows} of data.spread) element('p','Le righe si distinguono con '+key.map(name=>'«'+name+'»').join(' e ')+
-      ' insieme. Con la sola colonna «'+column+'», '+(rows?rowCount(rows)+' avrebbero lo stesso valore di altre.':'nessuna riga avrebbe lo stesso valore di un’altra.'),body);
+    for (const {key,column,rows} of data.spread) element('p','Le righe si distinguono con '+key.map(quoted).join(' e ')+
+      ' insieme. Con la sola colonna '+quoted(column)+', '+(rows?rowCount(rows)+' avrebbero lo stesso valore di altre.':'nessuna riga avrebbe lo stesso valore di un’altra.'),body);
     for (const [i,question] of data.questions.entries()) {
-      const names=question.key.map(name=>'«'+name+'»').join(' e ');
+      const names=question.key.map(quoted).join(' e ');
       if (!editable) {
         if (question.guaranteed) element('p','Hai indicato che '+names+(question.key.length===1?' è assegnato':' insieme sono assegnati')+
           ' dalla fonte: di ogni gruppo di righe uguali ne entra una.',body);
@@ -2052,6 +2070,7 @@
     // The new card starts from what the server has saved: what this page shows comes back on it.
     for (const row of item.article.meanings.rows) if (decided(row.choice)) rememberMeaning(job,row);
     job.rows=true;
+    book.sent=book.local;
     job.body=JSON.stringify({configurationHash:card.configuration_hash,expectedVersion:card.lockVersion,commandKey:crypto.randomUUID(),
       notRecords:[...book.local.notRecords].sort((a,b)=>a-b),guaranteed:[...book.local.guaranteed].sort().map(key=>JSON.parse(key))});
     meaningStatus(item,'Sto ricontando le righe.');
@@ -2627,6 +2646,7 @@
     if (items.some(item=>item.card.personalWarnings || item.card.meaningReview)) $('refresh').disabled=busy || items.some(item=>item.card.meaningReview && item.editing);
     for (const item of items) if (item.card.personalWarnings || item.card.meaningReview) {
       item.article.inert=busy || !!item.pendingDecision;
+      rowBooks.get(item.card.onboarding_version_id || item.card.challenge_id)?.view?.sync?.();
       if (item.stale || item.card.status==='CREATED' && expired(item.card))
         for (const field of item.article.querySelectorAll?.('input, button, textarea') || []) field.disabled = true;
     }

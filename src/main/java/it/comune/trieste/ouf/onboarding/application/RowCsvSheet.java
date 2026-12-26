@@ -263,9 +263,9 @@ final class RowCsvSheet implements RowCsvReadings.Held {
     return out.toByteArray();
   }
 
-  /** A spreadsheet runs a cell that begins like a formula. A number or a telephone with its sign is not one. */
+  /** A spreadsheet runs a cell that begins like a formula, also with full-width signs. A number or a telephone with its sign is not one. */
   static String harmless(String cell) {
-    if (cell.isEmpty() || "=@+-\t\r".indexOf(cell.charAt(0))<0 || cell.matches("[+-][0-9][0-9 .,/()-]*")) return cell;
+    if (cell.isEmpty() || "=@+-\t\r\n\uFF1D\uFF20\uFF0B\uFF0D".indexOf(cell.charAt(0))<0 || cell.matches("[+-][0-9][0-9 .,/()-]*")) return cell;
     return "'"+cell;
   }
 

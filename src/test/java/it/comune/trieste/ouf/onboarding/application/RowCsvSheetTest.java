@@ -172,8 +172,30 @@ class RowCsvSheetTest {
   }
 
   @Test void aSpreadsheetNeverRunsACell() {
-    for (var cell:List.of("=1+1","@x","+a","-2+cmd","\t=1")) assertThat(RowCsvSheet.harmless(cell)).isEqualTo("'"+cell);
+    for (var cell:List.of("=1+1","@x","+a","-2+cmd","\t=1","\n=1","\uFF1D1+1","\uFF20x","\uFF0Ba","\uFF0Da")) assertThat(RowCsvSheet.harmless(cell)).isEqualTo("'"+cell);
     for (var cell:List.of("","-5,20","+39 040 123","testo","a=b")) assertThat(RowCsvSheet.harmless(cell)).isEqualTo(cell);
+  }
+
+  /** The numbers of the page, of the approval and of the list are the same, also when one row in five stays out. */
+  @Test void aHundredThousandRowsWithTwentyThousandOutHaveTheSameNumbersEverywhere() {
+    var csv=new StringBuilder("codice;nome;tipo\n");
+    for (int i=0;i<100_000;i++) csv.append(i%5==0?"A"+i/10:"B"+i).append(";=HYPERLINK(").append(i%10).append(");x\n");
+    var text=csv.toString();
+    var bytes=text.getBytes(StandardCharsets.UTF_8);
+    var basis=basis(text,"codice");
+    long from=System.nanoTime();
+    var sheet=sheet(basis,text,RowCsvChoices.NONE);
+    var list=new String(sheet.list(basis.get("source"),bytes),StandardCharsets.UTF_8);
+    long took=(System.nanoTime()-from)/1_000_000;
+    var view=sheet.view();
+    var counts=RowCsvRows.counts(basis.get("plan"),RowCsv.freeze(basis,bytes,RowCsvChoices.NONE).asset().get("rowGroups"));
+    assertThat(List.of(counts.rows(),counts.entered(),counts.held())).isEqualTo(List.of(100_000,80_000,20_000));
+    assertThat(List.of(view.get("rows").asInt(),view.get("entered").asInt(),view.get("held").asInt(),view.at("/groups/0/count").asInt()))
+        .isEqualTo(List.of(100_000,80_000,20_000,20_000));
+    assertThat(list.lines().count()).isEqualTo(20_001);
+    assertThat(list).contains(";'=HYPERLINK(").doesNotContain(";=HYPERLINK(");
+    assertThat(took).as("ms, page of "+view.toString().length()+" characters").isLessThan(20_000);
+    System.out.println("ROWS_100K ms="+took+" page="+view.toString().length()+" list="+list.length()+" kept="+sheet.bytes());
   }
 
   /** Semantic counts the rows out among the empty cells: they are nobody's missing value. */
