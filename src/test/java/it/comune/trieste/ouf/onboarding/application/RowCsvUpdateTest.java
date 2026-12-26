@@ -256,7 +256,8 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
     slow.execution().resume();
     assertThat(csv.read(slow.user,slow.id,slow.scope.practiceRef()).toString()).contains("L’elenco è cambiato nel frattempo");
     assertThat(visible(first.id)).isEqualTo(quick.scope.practiceRef()+" ACTIVE");
-    assertThatThrownBy(()->approve(late,null)).isInstanceOf(DomainFailure.class);
+    assertThatThrownBy(()->approve(late,null))
+        .isInstanceOfSatisfying(DomainFailure.class,f->assertThat(f.code()).isEqualTo("CSV_BASE_CHANGED"));
   }
 
   @Test void anOutageOfUdpIsAWaitAndItsRefusalIsSaid() throws Exception {

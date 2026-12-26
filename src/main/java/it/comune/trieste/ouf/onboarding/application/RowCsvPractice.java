@@ -3701,6 +3701,8 @@ public class RowCsvPractice {
       throw new DomainFailure(org.springframework.http.HttpStatus.PRECONDITION_FAILED,
           "THS_REVIEW_STALE_CARD","THS_REVIEW_STALE_CARD",Map.of("linksChanged",true));
     if (confirm && h.opening()!=null && versions!=null && !duplicate(h)) {
+      // The published version may have been replaced while the card was open.
+      if (CsvVersions.replaces(h.opening())) versions.base(owner(h),h.opening().get("destination"));
       var version=versions.ready(h.id(),h.revision());
       // A distinct answer: nothing of the published list is in this file.
       if (version.pin().path("confirmReplacement").asBoolean() && !Boolean.TRUE.equals(decision.confirmReplacement()))
