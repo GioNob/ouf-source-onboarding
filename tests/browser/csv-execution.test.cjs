@@ -645,6 +645,40 @@ test('meanings show the replacement within 15 seconds of a 90 second check',asyn
   assert.equal(ui.context.location.searchParams.get('challenge'),nextId);
   assert.equal(posts(ui).length,1);
 });
+test('a card replaced during its check says so and stops waiting',async()=>{
+  let reads=0;
+  const ui=await page(()=>response(412,{code:'THS_REVIEW_STALE_CARD',
+    ...(++reads===1?{state:'VERIFYING'}:{closed:{reason:'REPLACED',at:'2026-01-02T10:00:00Z'}})}));
+  await ui.tick();
+  assert.match(ui.fields.status.textContent,/sostituita.*Torna alla chat/);
+  assert.equal(ui.timers.size,0);
+});
+test('a check that ended with the registry unavailable is a fault, not a check',async()=>{
+  let reads=0;
+  const ui=await page(()=>{
+    if (++reads===1) return response(412,{code:'THS_REVIEW_STALE_CARD',state:'VERIFYING'});
+    const data=meaningData(2);
+    Object.assign(data.card,{termVerification:'INCOMPLETE',
+      termVerificationIssues:{'urn:fixture:class':'REGISTRY_UNAVAILABLE'}});
+    return response(200,data);
+  });
+  for (const seconds of [5,15,60,300,900]) {
+    await ui.tick();
+    const delay=[...ui.timers.values()][0];
+    assert.ok(delay>=seconds*1000 && delay<=Math.min(900000,seconds*1200),String(delay));
+    assert.match(ui.fields.status.textContent,/Controllo in attesa/);
+  }
+});
+test('choices refused as old on an unchanged card wait longer each time',async()=>{
+  const ui=await page((path,options)=>options.method?response(412,{code:'THS_REVIEW_STALE_CARD'}):response(200,meaningData(2)));
+  choose(ui,'meaning-0-0');choose(ui,'exclude-1');
+  let longest=0;
+  for (let i=0;i<12;i++) {
+    await ui.tick();
+    longest=Math.max(longest,[...ui.timers.values()][0] ?? 0);
+  }
+  assert.ok(longest>=300000,String(longest));
+});
 test('meanings count faults separately from verification polls and respect Retry-After',async()=>{
   const replies=[response(412,{code:'THS_REVIEW_STALE_CARD',state:'VERIFYING'},'40'),
     response(408),response(429),response(503),null,response(502)];

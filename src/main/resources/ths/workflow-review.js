@@ -707,6 +707,7 @@
       if (job.stale || job.receipt) {
         const retry=meaningJob(current);
         retry.attempts=job.attempts;
+        retry.failures=job.failures;
         if (job.stale===card.lockVersion || job.receipt && !changed) return waitMeaning(current,retry);
       }
       queueMeanings(current);
@@ -740,6 +741,7 @@
         const {response,data}=read, fresh=data.card;
         lastResponse=response;
         if ([409,412].includes(response.status)) {
+          if (data.closed) return stopMeaning(item,job,closedReview(data));
           if (uuid.test(data.replacementChallengeId)) {
             job.read=data.replacementChallengeId;
             job.body=null;
@@ -751,7 +753,7 @@
           }
           // A replacement may take another read even after VERIFYING disappears.
           const checking=response.status===412 && (data.code || data.detail)==='THS_REVIEW_STALE_CARD' &&
-            (data.state==='VERIFYING' || !data.state && !data.closed && !!job.polls);
+            (data.state==='VERIFYING' || !data.state && !!job.polls);
           return waitMeaning(item,job,response,stoppedMeaning(data),checking);
         } else {
           if (response.status!==200 || fresh.challenge_id!==id) throw new Error();
@@ -760,7 +762,8 @@
               job.read=data.replacementChallengeId;
               job.body=null;
             }
-            return waitMeaning(item,job,response,null,!!job.polls);
+            // The check is over: what is missing now is a fault, with its longer waits.
+            return waitMeaning(item,job,response);
           }
           if (!fresh.meaningReview) throw new Error();
           if (job.read) {
