@@ -36,6 +36,17 @@ final class RowModel {
   }
 
   static void validate(JsonNode model,JsonNode manifest,boolean enabled) {
+    validate(model,manifest,enabled,false);
+  }
+
+  /** CSV version comparison only, after the identity plan has checked the approved discriminators. */
+  static void validateVersion(JsonNode model,JsonNode manifest,JsonNode identityPlan) {
+    require(RowV2.is(model) && "CSV".equals(model.at("/source/mode").asText()),"CSV_PROFILE");
+    CsvIdentityPlan.check(model,identityPlan);
+    validate(model,manifest,true,true);
+  }
+
+  private static void validate(JsonNode model,JsonNode manifest,boolean enabled,boolean csvVersion) {
     canonical(model);
     boolean local=enabled && RowLocalKey.present(model);
     RowSchema.csvModel(model,local);
@@ -72,7 +83,7 @@ final class RowModel {
     var maps = maps(plan,manifest,schema);
     Set<String> included = new HashSet<>();
     leaves.forEach((f,l) -> { if ("INCLUDE".equals(l.get("action").asText())) included.add(f); });
-    groups(groups.values(),projection,layout,included);
+    groups(groups.values(),projection,layout,included,csvVersion);
     for (var entry : nodes.entrySet()) {
       var n = entry.getValue();
       proof(n,evidence);
@@ -143,7 +154,8 @@ final class RowModel {
     require(!schema || pending.containsAll(OBLIGATIONS),"LOT_OBLIGATIONS");
   }
 
-  private static void groups(Collection<JsonNode> groups, JsonNode projection, SourceApiSchemaV2.Layout layout, Set<String> included) {
+  private static void groups(Collection<JsonNode> groups, JsonNode projection, SourceApiSchemaV2.Layout layout, Set<String> included,
+                             boolean csvVersion) {
     var keys = new HashSet<String>();
     int defaults = 0;
     boolean any = false;
@@ -160,7 +172,7 @@ final class RowModel {
     require(layout.mandatory.containsAll(keys) && included.containsAll(keys),"RECORD_KEY");
     for (var g : groups) for (var condition : g.get("when")) {
       String f = condition.get("field").asText();
-      require(layout.columns.containsKey(f) && !keys.contains(f),"GROUP_CONDITION");
+      require(layout.columns.containsKey(f) && (csvVersion || !keys.contains(f)),"GROUP_CONDITION");
     }
   }
 
