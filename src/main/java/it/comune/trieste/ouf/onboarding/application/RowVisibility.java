@@ -83,17 +83,21 @@ public final class RowVisibility {
   public JsonNode publications(PrincipalContext actor) {
     var result=JSON.createArrayNode();
     var counts=new HashMap<String,Long>();
+    var stopped=new HashSet<String>();
     if(openData) db.sql("""
-        select p.source_id,(j.journal->'state'->'waiting'->>'rows')::bigint
+        select p.source_id,(j.journal->'state'->'waiting'->>'rows')::bigint,
+          j.journal->'state'->'waiting'->>'code' in ('ROWS_TO_DECIDE','TOO_MANY_HELD','EXCLUDED_ROWS_UNKNOWN')
         from ouf_onboarding.csv_practice p join ouf_onboarding.csv_open_data j using(tenant_id,source_id)
         where p.tenant_id=:t and p.issuer=:i and p.subject_id=:u
-          and j.journal->'state'->'waiting'->>'code' in ('ROWS_TO_DECIDE','TOO_MANY_HELD','EXCLUDED_ROWS_UNKNOWN')
+          and (j.journal->'state'->'waiting'->>'code' in ('ROWS_TO_DECIDE','TOO_MANY_HELD','EXCLUDED_ROWS_UNKNOWN')
+            or j.journal->'state'->'waiting'->>'code' is not null and j.journal->'state'->>'status' in ('ACTIVE','HELD'))
         """).param("t",actor.tenantId()).param("i",actor.issuer()).param("u",actor.subjectId())
-        .query((r,i)->Map.entry(r.getString(1),r.getLong(2))).list().forEach(e->counts.put(e.getKey(),e.getValue()));
+        .query((r,i)->r.getBoolean(3)?counts.put(r.getString(1),r.getLong(2)):stopped.add(r.getString(1))).list();
     for(var p:available(actor,null,false)) {
       var item=result.addObject().put("practice",p.practice.toString()).put("name",p.name)
           .put("owner",p.owner(actor)).put("withdrawn",p.withdrawn).put("done",p.done);
       if(p.owner(actor) && p.active && counts.containsKey(p.source)) item.put("toDecide",counts.get(p.source));
+      if(p.owner(actor) && p.active && stopped.contains(p.source)) item.put("internetStopped",true);
     }
     return result;
   }

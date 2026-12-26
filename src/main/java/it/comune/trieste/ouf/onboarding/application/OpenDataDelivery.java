@@ -85,6 +85,7 @@ final class OpenDataDelivery {
           var j=parseFile(r.getString(1));
           if(page && r.getBoolean(3)) j.put("verifying",true);
           if(r.getString(2)!=null) j.put("paused",true);
+          if(page && r.getString(2)!=null) j.put("reason",r.getString(2));
           return j;
         }).optional().orElseGet(JSON::createObjectNode);
   }
@@ -131,10 +132,17 @@ final class OpenDataDelivery {
     }
   }
 
+  // Only an approval opens to the internet, and nothing else sent since the last answer of UDP can.
+  // An answer that does not arrive holds the ordinary data only when something may be public.
+  static boolean offline(JsonNode j) {
+    return !exposed(j);
+  }
+
   VisibilityDelivery.Gate gate(String source,String ref,boolean consume) {
     ensure(source);
     var j=read(source,true);
     if(stopping(j) || !imported()) return VisibilityDelivery.Gate.HIDE;
+    if(j.has("paused") && offline(j)) return VisibilityDelivery.Gate.ALIGNED;
     if(j.has("flight")) return VisibilityDelivery.Gate.WAIT;
     var ready=db.sql("""
         select exists(select from ouf_onboarding.csv_open_data where tenant_id=:t and source_id=:s
@@ -154,7 +162,10 @@ final class OpenDataDelivery {
   String beforeVersion(String source,JsonNode model) {
     if(!imported()) return null;
     var prior=read(source,false);
-    if(stopping(prior) || prior.has("paused")) return null;
+    if(stopping(prior)) return null;
+    // Nothing public to protect: an ordinary file does not depend on Semantic families nor on the reading of UDP.
+    if(offline(prior) && !prior.has("flight")) return hash(prior);
+    if(prior.has("paused")) return null;
     var check=new OpenDataVersion(db,tenant,source);
     var matches=check.read(()->queuedFamilies(model));
     return tx.execute(status->{
@@ -254,7 +265,7 @@ final class OpenDataDelivery {
 
   /** Something is, or could still be, on the internet. */
   static boolean exposed(JsonNode j) {
-    return publicRule(j.path("state")) || "APPROVE".equals(j.at("/flight/action").asText()) || stopping(j);
+    return publicRule(j.path("state")) || j.has("unsettled") || "APPROVE".equals(j.at("/flight/action").asText()) || stopping(j);
   }
 
   private Work claim(boolean urgent) {
@@ -273,11 +284,12 @@ final class OpenDataDelivery {
         on conflict do nothing
         """).param("t",tenant).update();
     db.sql("""
-        select source_id from ouf_onboarding.csv_open_data
-        where tenant_id=:t and phase in ('PREPARE','APPROVE','COMPUTING')
-          and (attempts>=128 and due_at<=clock_timestamp()
-          or first_at+interval '24 hours'<=clock_timestamp())
-        order by source_id limit 50 for update skip locked
+        select j.source_id from ouf_onboarding.csv_open_data j join ouf_onboarding.source s using(source_id)
+        where j.tenant_id=:t and j.phase in ('PREPARE','APPROVE','COMPUTING')
+          and (j.fence is null or j.due_at<=clock_timestamp())
+          and (j.attempts>=128 and j.due_at<=clock_timestamp()
+          or j.first_at+interval '24 hours'<=clock_timestamp())
+        order by j.source_id limit 50 for update of s,j skip locked
         """).param("t",tenant).query(String.class).list().forEach(this::abandon);
     var w=db.sql("select p.source_id,b.bundle_ref,p.practice_id,j.attempts,j.journal,j.phase "+PUBLICATION+"""
         join ouf_onboarding.csv_open_data j on j.tenant_id=p.tenant_id and j.source_id=p.source_id
@@ -378,6 +390,7 @@ final class OpenDataDelivery {
     } catch(RuntimeException failure) {
       long delay=w.phase.delay(failure,w.attempt);
       if(delay<0) tx.executeWithoutResult(status->{
+        lock(w.source);
         if(db.sql("select 1 from ouf_onboarding.csv_open_data where tenant_id=:t and source_id=:s and fence=:f for update")
             .param("t",tenant).param("s",w.source).param("f",w.fence).query(Integer.class).optional().isPresent()) abandon(w.source);
       });
@@ -392,8 +405,10 @@ final class OpenDataDelivery {
 
   // A draft or an approval that cannot succeed is dropped and the person can ask again. The next reading takes the
   // true state from UDP: if the lost command was applied after all, requiresStop removes it from the internet.
+  // The source is already locked, as for the renewal: launch also writes its execution.
   private void abandon(String source) {
     var j=read(source,true);
+    if("APPROVE".equals(j.at("/flight/action").asText())) j.put("unsettled",true);
     j.remove("paused");
     forget(j);
     j.put("result","REFUSED");

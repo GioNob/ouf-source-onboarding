@@ -61,7 +61,7 @@ public final class OpenData {
     delivery.refresh(p.source(),force);
     var j=delivery.read(p.source(),false,true);
     var out=JSON.createObjectNode().put("name",p.name()).put("pending",j.has("flight") || j.has("stop"))
-        .put("publishing","APPROVE".equals(j.at("/flight/action").asText())
+        .put("publishing","APPROVE".equals(j.at("/flight/action").asText()) || j.has("unsettled")
             || "ACTIVE".equals(j.at("/state/status").asText()) || j.path("state").hasNonNull("published"))
         .put("verifying",j.has("verifying")).put("stopping",stopping(j)).put("result",j.path("result").asText());
     var history=out.putArray("history");
@@ -78,6 +78,7 @@ public final class OpenData {
     if(j.has("input") || j.has("exclusions")) out.set("input",OpenDataRows.answers(j));
     if(j.has("rule")) out.set("rule",j.get("rule"));
     if(j.has("paused")) out.put("waiting",true);
+    if(j.has("reason")) out.set("reason",j.get("reason"));
     if(j.has("verifying") || j.has("paused") || out.path("pending").asBoolean()) return out;
     if(j.has("prepared") && "COMPUTING".equals(j.at("/state/draft/status").asText())) return out.put("pending",true);
     // Keep removal available during a Semantic outage or a visibility change.

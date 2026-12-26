@@ -72,7 +72,7 @@ public class PublishedDataThsApi {
       var script=new String(base.getBody(),java.nio.charset.StandardCharsets.UTF_8)
           .replace("const block=child(panel,'section');","const block=child(panel,'section'); if(!card.confirm) internetNotice(block,'open');")
           .replace("if (closing.length) {","if (closing.length) { internetNotice(details,'close');")
-          .replace("const line=child(panel,'p');","const line=child(panel,'p'); if(item.toDecide) internetNotice(line,'rows',item.toDecide);");
+          .replace("const line=child(panel,'p');","const line=child(panel,'p'); if(item.toDecide) internetNotice(line,'rows',item.toDecide); if(item.internetStopped) internetNotice(line,'stopped');");
       bytes.write(script.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     } else bytes.write(base.getBody());
     bytes.write('\n');

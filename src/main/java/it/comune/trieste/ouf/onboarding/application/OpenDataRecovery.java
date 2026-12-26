@@ -15,7 +15,7 @@ record OpenDataRecovery(JdbcClient db,String tenant) {
     var state=j.path("state");
     var out=JSON.createObjectNode().put("number",state.path("number").asLong())
         .put("status",state.path("status").asText("OFF")).put("stop",OpenDataDelivery.stopping(j))
-        .put("unsettled","APPROVE".equals(j.at("/flight/action").asText()));
+        .put("unsettled",j.has("unsettled") || "APPROVE".equals(j.at("/flight/action").asText()));
     out.set("rule",state.get("rule"));
     if(j.has("exclusions")) out.set("exclusions",j.get("exclusions"));
     if(OpenDataDelivery.stopping(j)) {
@@ -93,7 +93,7 @@ record OpenDataRecovery(JdbcClient db,String tenant) {
     boolean unproven=saved==null || !saved.isObject() || !saved.path("number").isIntegralNumber()
         || saved.path("stop").asBoolean() || saved.path("unsettled").asBoolean()
         || "STOPPED".equals(saved.path("status").asText()) || "STOPPED".equals(state.path("status").asText())
-        || "APPROVE".equals(j.at("/flight/action").asText())
+        || "APPROVE".equals(j.at("/flight/action").asText()) || j.has("unsettled")
         || saved.path("number").asLong()!=state.path("number").asLong()
         || !saved.path("rule").equals(state.path("rule"));
     OpenDataDelivery.forget(j);

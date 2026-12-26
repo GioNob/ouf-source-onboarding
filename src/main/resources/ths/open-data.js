@@ -1,11 +1,12 @@
 'use strict';
 // Called only by the enabled visibility page. The shared script also serves the list without a practice.
 function internetNotice(parent,kind,count) {
-  const hint=document.createElement(kind==='rows'?'span':'p');
+  const hint=document.createElement(['rows','stopped'].includes(kind)?'span':'p');
   hint.textContent={
     open:'Le colonne aperte entreranno nel file su internet solo dopo la tua approvazione.',
     close:'Le colonne che rendi riservate spariranno anche dal file su internet.',
-    rows:'Righe da decidere per internet · '+count+' · '
+    rows:'Righe da decidere per internet · '+count+' · ',
+    stopped:'Il file su internet non si aggiorna. Apri per vedere il motivo · '
   }[kind];
   parent.append(hint);
 }
@@ -597,7 +598,10 @@ function internetNotice(parent,kind,count) {
         labels[item.kind] || 'Modifica',item.reviewOffice?'Dubbio registrato nella pratica':''].filter(Boolean).join(' · '));
     }
     if (page.verifying) {
-      message(page.stopping?'Rimozione in corso. Attendo la conferma.':'Verifica in corso. Attendo la risposta del servizio dati.');
+      message(page.stopping?'Rimozione in corso. Attendo la conferma.':
+        page.reason && !['SERVICE','DATABASE'].includes(page.reason)?
+          'Il servizio dati non accetta la richiesta. Riprovo da solo ogni 15 minuti. Se continua, chiedi assistenza.':
+          'Verifica in corso. Attendo la risposta del servizio dati.');
       timer=setTimeout(()=>refresh(),Math.min(30000,2000+polls++*1000));
       return;
     }
