@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
+import java.util.stream.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.*;
@@ -165,6 +166,42 @@ class RowCsvNumbersTest {
     String csv="luogo;via;cap\nParco;A;"+one+"\nViale;A;"+two+"\n";
     assertThat(RowCsvFiles.outcome(RowCsvFiles.freeze(linked(csv,reader),csv.getBytes(StandardCharsets.UTF_8))))
         .containsOnly(same?"all":"!KEY_REPEATED");
+  }
+
+  private static final Path LINKED=Path.of("contracts/ouf.csv-linked-rows.v1/vectors.json");
+
+  /** Shared with Ingestion: a row that gets another label there stops the whole list. */
+  static Stream<Arguments> linkedRows() throws Exception {
+    byte[] bytes=Files.readAllBytes(LINKED);
+    assertThat(RowCsv.digest(bytes)).isEqualTo("sha256:3f5a5e4407df672d7d3f0450279b6b72c713b0e78045e4dc2e2b68fee70da89c");
+    var doc=parse(bytes);
+    return StreamSupport.stream(doc.required("cases").spliterator(),false).map(c->Arguments.of(c.get("id").asText(),
+        doc.get("plans").required(c.get("plan").asText()),doc.at("/conventions/header"),c));
+  }
+
+  @ParameterizedTest(name="{0}") @MethodSource("linkedRows")
+  void linkedRowsOfTheSharedTable(String id,JsonNode plan,JsonNode header,JsonNode input) {
+    var csv=new StringJoiner("\n","","\n");
+    csv.add(StreamSupport.stream(header.spliterator(),false).map(JsonNode::asText).collect(Collectors.joining(";")));
+    var broken=input.path("unreadable");
+    int row=0;
+    for (var cells:input.get("rows")) {
+      int width=has(broken,row++)?cells.size():header.size();
+      csv.add(IntStream.range(0,width).mapToObj(i->cells.path(i).asText("")).collect(Collectors.joining(";")));
+    }
+    var bytes=csv.toString().getBytes(StandardCharsets.UTF_8);
+    var basis=RowCsvPopulationTest.basis(plan,bytes);
+    RowV2.csvAccess(basis,false);
+    var removed=new TreeSet<Integer>();
+    input.path("notRecords").forEach(i->removed.add(i.intValue()));
+    var frozen=RowCsv.freeze(basis,bytes,new RowCsvChoices(removed,Set.of()));
+    assertThat(JSON.<JsonNode>valueToTree(RowCsvFiles.outcome(frozen))).isEqualTo(input.at("/expect/labels"));
+    assertThat(JSON.<JsonNode>valueToTree(frozen.issues())).isEqualTo(input.at("/expect/issues"));
+  }
+
+  private static boolean has(JsonNode indexes,int row) {
+    for (var i:indexes) if (i.intValue()==row) return true;
+    return false;
   }
 
   @Test void transformationsAndInputsAreComparedAsTheyArePublished() {
