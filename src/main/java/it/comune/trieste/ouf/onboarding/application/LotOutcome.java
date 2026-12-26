@@ -56,8 +56,37 @@ final class LotOutcome {
     return CodelistPractice.verified(leaf) && CodelistCsvV2.third(leaf.get("codelist"));
   }
 
-  static void validate(ObjectNode event,JsonNode bundle) {
+  static void envelope(ObjectNode event,JsonNode bundle) {
+    require("SCHEMA".equals(bundle.at("/source/mode").asText())==event.has("heldRows"),"OUTCOME_SCHEMA");
     RowSchema.outcome(event);
+    var held=event.get("heldRows");
+    if (held==null) return;
+
+    long rows=0;
+    for (var entry:event.get("excluded")) {
+      String reason=entry.get("reason").asText();
+      if (reason.startsWith("QUARANTINE_") && !reason.equals("QUARANTINE_DUPLICATE_OBJECT")
+          && !reason.equals("QUARANTINE_OLDER_OBJECT")) rows=Math.addExact(rows,entry.get("count").longValue());
+    }
+    long withoutId=held.get("withoutId").longValue();
+    var ids=held.get("ids");
+    var excluded=held.get("excludedIds");
+    require(rows==held.get("rows").longValue() && withoutId<=rows && ids.size()<=rows-withoutId
+        && ids.size()+excluded.size()<=10_000
+        && (withoutId>0 || !held.get("complete").booleanValue() || excluded.isEmpty()),"ROW_BALANCE");
+    var seen=new HashSet<String>();
+    for (var list:List.of(ids,excluded)) {
+      String previous="";
+      for (var item:list) {
+        String id=item.textValue();
+        require(previous.compareTo(id)<0 && seen.add(id),"OUTCOME_SCHEMA");
+        previous=id;
+      }
+    }
+  }
+
+  static void validate(ObjectNode event,JsonNode bundle) {
+    envelope(event,bundle);
     boolean codes=CodelistPractice.present(bundle);
     require(codes==event.has("pendingSummary"),"PENDING_SUMMARY");
     var body=event.deepCopy();
