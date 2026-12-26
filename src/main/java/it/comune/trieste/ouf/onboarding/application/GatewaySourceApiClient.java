@@ -129,7 +129,7 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
         epoch=SourceApiSchema.text(error,"epoch");
       }
       if (error != null && error.path("retryAfter").canConvertToLong() && error.get("retryAfter").asLong() > 0)
-        retryAfter = Duration.ofSeconds(Math.clamp(error.get("retryAfter").asLong(),retryAfter.toSeconds(),RowRetry.DAY));
+        retryAfter = Duration.ofSeconds(Math.max(retryAfter.toSeconds(),RowRetry.credible(error.get("retryAfter").asLong())));
     } catch (IOException | RuntimeException unreadable) {
       // An untyped error uses the HTTP fallback from contract §2.2.
     }

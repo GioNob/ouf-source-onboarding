@@ -147,7 +147,7 @@ class GatewaySourceApiClientTest {
 
   @Test void noDelayInTheBodyFreezesAPractice() throws Exception {
     status = 503;
-    for (String later : java.util.List.of("86401", "9000000000", "99999999999999999999")) {
+    for (String later : java.util.List.of("2678401", "9000000000", "99999999999999999999")) {
       response = ("{\"code\":\"SOURCE_UNAVAILABLE\",\"retryAfter\":" + later + "}").getBytes(StandardCharsets.UTF_8);
       assertThatThrownBy(() -> client(1000).fetch("gateway://sources/test", Map.of("resource","COLLECTIONS"), "c"))
           .isInstanceOfSatisfying(SourceApiFetchPort.Failure.class,

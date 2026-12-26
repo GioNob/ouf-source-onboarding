@@ -119,7 +119,8 @@ class OpenDataWireTest {
         var error=assertThrows(RowDelivery.Transient.class,
             ()->RowControlGateway.checkAvailability(code,hints));
         assertEquals(status,error.status);
-        assertEquals(0,error.retryAfter);
+        // A delay beyond a month is a mistake: look again in a day.
+        assertEquals(hints.size()==1 && hints.getFirst().length()>5?86400:0,error.retryAfter);
         assertTrue(OpenDataPhase.PREPARE.delay(error,1)>=5);
         assertTrue(OpenDataPhase.APPROVE.delay(error,1)>=5);
         assertEquals(-1,OpenDataPhase.APPROVE.delay(error,128));
