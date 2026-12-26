@@ -184,6 +184,7 @@ class RowPeriodicRecheckTest {
 
   /** The services of one instance on the database of the test. */
   private final class Site {
+    final DriverManagerDataSource ds;
     final JdbcClient db;
     final TransactionTemplate tx;
     final AuthorizationPolicyRegistry registry;
@@ -198,6 +199,7 @@ class RowPeriodicRecheckTest {
     volatile boolean iam=true;
 
     Site(DriverManagerDataSource ds) {
+      this.ds=ds;
       db=JdbcClient.create(ds);
       tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
       var mapper=new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules();
@@ -235,7 +237,7 @@ class RowPeriodicRecheckTest {
           true,Clock.systemUTC(),"iam","test.revoke",base.compiled.profile().gatewayCertificateSha256()).with(recheck);
       decisions=new RowIngestionDecision(db,I,Optional.empty(),Optional.empty(),true,true);
       ReflectionTestUtils.setField(decisions,"periodic",owners);
-      job=new RowPeriodicRenewal(db,tx,registry,journal,I,U);
+      job=new RowPeriodicRenewal(db,tx,registry,journal,recheck,I,U);
       grant=store.current(base.key).orElseThrow();
       var archive=stored("select archive from ouf_onboarding.row_mapping_check");
       var mapping=stored("select artifact from ouf_onboarding.row_mapping_bundle");
@@ -292,6 +294,12 @@ class RowPeriodicRecheckTest {
       waits();
       job.run();
       assertThat(received()).isEqualTo(2);
+    }
+
+    void checks(int times) { verify(gateway,times(times)).check(anyString(),anyString(),anyString(),anyString(),any(),any()); }
+
+    void now(String cycle) {
+      db.sql("update ouf_onboarding.row_periodic_renewal set "+cycle+"=clock_timestamp()-interval '1 second'").update();
     }
 
     int count(String from) { return db.sql("select count(*) from "+from).query(Integer.class).single(); }
@@ -463,6 +471,110 @@ class RowPeriodicRecheckTest {
       assertThat(site.ask().get("state").textValue()).isEqualTo("VETO");
       site.check=answer->answer;
       site.closed("VETO");
+    });
+  }
+
+  // A lot stopped before its last row: UDP has nothing to ask, only Ingestion does, and once.
+  @Test void theQuestionOfIngestionAloneBringsReservationAndCheck() throws Exception {
+    after(25,site->{
+      assertThatThrownBy(()->site.decision("ONBOARDING")).isInstanceOf(DomainFailure.class);
+      site.job.run();
+      var order=inOrder(site.gateway);
+      order.verify(site.gateway).deliverPreflight(anyString(),anyString(),any(),any());
+      order.verify(site.gateway).check(anyString(),anyString(),eq("INGESTION_RUNTIME"),eq("CHECK"),any(),any());
+      assertThat(site.received()).isEqualTo(2);
+      for (var producer:List.of("ONBOARDING","AUTHORIZATION"))
+        assertThat(site.decision(producer).get("allowed").booleanValue()).as(producer).isTrue();
+      site.job.run();
+      assertThat(site.reservations).hasSize(1);
+      site.checks(1);
+      assertThat(site.count("ouf_onboarding.row_periodic_veto")).isZero();
+    });
+  }
+
+  @Test void aStopAfterTheReservationDoesNotLoseTheCheck() throws Exception {
+    after(25,site->{
+      assertThatThrownBy(()->site.decision("ONBOARDING")).isInstanceOf(DomainFailure.class);
+      site.check=answer->{ throw new AssertionError("stopped"); };
+      assertThatThrownBy(site.job::run).isInstanceOf(AssertionError.class).hasMessage("stopped");
+      assertThat(site.reservations).hasSize(1);
+
+      var restarted=new Site(site.ds);
+      restarted.job.run();
+      restarted.checks(0); // The instance that stopped may still be at work.
+      restarted.now("check_at");
+      restarted.job.run();
+      restarted.checks(1);
+      assertThat(restarted.reservations).as("already confirmed").isEmpty();
+
+      // Stopped between the confirmation of Ingestion and its record here.
+      restarted.now("preflight_at");
+      restarted.job.run();
+      restarted.checks(2);
+      assertThat(restarted.reservations).isEmpty();
+      restarted.job.run();
+      restarted.checks(2);
+    });
+  }
+
+  @Test void theCheckIsRepeatedUntilIngestionAnswersAboutWhatWasApproved() throws Exception {
+    after(25,site->{
+      assertThatThrownBy(()->site.decision("ONBOARDING")).isInstanceOf(DomainFailure.class);
+      int asked=0;
+      for (UnaryAnswer wrong:List.<UnaryAnswer>of(answer->null,answer->answer.put("attestationRef","ingestion:"+"0".repeat(64)),
+          answer->answer.put("compatible",false).put("attestationRef","ingestion:"+"0".repeat(64)),
+          answer->answer.put("expiresAt",Instant.now().minusSeconds(1).toString()),
+          answer->{ throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); },
+          answer->{ throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null); })) {
+        site.check=wrong;
+        if (asked>0) site.now("check_at");
+        site.job.run();
+        site.checks(++asked);
+        assertThat(site.count("ouf_onboarding.row_periodic_renewal where check_at>clock_timestamp() and vetoed_at is null"
+            +" and check_failures="+asked)).isOne();
+      }
+      assertThat(site.reservations).hasSize(1);
+      site.check=answer->answer.put("compatible",false);
+      site.now("check_at");
+      site.job.run();
+      assertThat(site.count("ouf_onboarding.row_periodic_renewal where check_at is null and vetoed_at is not null")).isOne();
+      site.closed("VETO");
+    });
+  }
+
+  @Test void aClosedApprovalIsNotCheckedAndAnExpiredReservationComesFirst() throws Exception {
+    after(25,site->{
+      assertThatThrownBy(()->site.decision("ONBOARDING")).isInstanceOf(DomainFailure.class);
+      site.check=answer->null;
+      site.job.run();
+      site.checks(1);
+      close(site,"IAM");
+      site.now("check_at");
+      site.job.run();
+      site.checks(1);
+      assertThat(site.count("ouf_onboarding.row_periodic_renewal where check_at is null and preflight_at is null")).isOne();
+    });
+    after(25,site->{
+      site.waits();
+      site.db.sql("update ouf_onboarding.row_periodic_renewal set preflight_at=null").update();
+      site.now("check_at");
+      site.job.run();
+      site.checks(0);
+      site.job.run();
+      assertThat(site.reservations).hasSize(1);
+      site.checks(1);
+    });
+  }
+
+  @Test void switchedOffIsAWaitAndNotARefusal() throws Exception {
+    after(25,site->{
+      var off=new RowPeriodicPreflight(site.db,site.gateway,false,true,true,I,U,base.compiled.profile().gatewayCertificateSha256());
+      var recheck=new RowPeriodicRecheck(site.db,site.registry,site.gateway,site.tx,new RowPeriodicProjection(site.db,off),off,I,U);
+      for (var producer:RowPeriodicControl.Producer.values())
+        assertThatThrownBy(()->recheck.decision(base.key,site.grant,producer))
+            .isInstanceOfSatisfying(DomainFailure.class,f->assertThat(f.status().value()).isEqualTo(503));
+      close(site,"IAM");
+      assertThat(recheck.decision(base.key,site.grant,RowPeriodicControl.Producer.ONBOARDING).get("allowed").booleanValue()).isFalse();
     });
   }
 

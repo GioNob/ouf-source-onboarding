@@ -56,31 +56,59 @@ final class RowPeriodicRecheck {
     var x=standing.publication(key).orElseThrow(SecurityException::new);
     if (x.closed()!=null) return denied(body,x.closed());
     return waiting(x.id(),()->{
-      var first=review(key,x,scope,body);
-      if (first.closed()!=null) return denied(body,first.closed());
-      var archive=first.held().approved().archive();
-      var expected=archive.at("/evidence/attestations/0");
-      var bare=archive.deepCopy();
-      ((ObjectNode)bare.required("evidence")).remove("attestations");
-      var checked=repeated(key,bare,first.held());
-      // Everything may have changed while Ingestion was answering.
-      var last=review(key,x,scope,body);
-      if (last.closed()!=null) return denied(body,last.closed());
-      if (checked!=null && checked.path("compatible").isBoolean() && !checked.path("compatible").booleanValue()
-          && same(checked.deepCopy().put("compatible",true),expected)) {
-        tx.executeWithoutResult(status->standing.veto(x.id()));
-        return denied(body,"VETO");
-      }
-      if (checked==null || !same(checked,expected)
-          || !archive.equals(last.held().approved().archive())) throw new RowPeriodicStanding.Waiting(false);
-      long end=Math.min(System.currentTimeMillis()+30000,
-          Math.min(last.held().until().toEpochMilli(),expiry(checked).toEpochMilli()));
+      var checked=checked(key,x.id(),()->review(key,x,scope,body));
+      if (checked.closed()!=null) return denied(body,checked.closed());
+      long end=Math.min(System.currentTimeMillis()+30000,checked.held().until().toEpochMilli());
       if (end<=System.currentTimeMillis()) throw new RowPeriodicStanding.Waiting(false);
-      var consent=last.held().publication().consent();
+      var consent=checked.held().publication().consent();
       return JSON.createObjectNode().put("state","APPROVED").put("proofRef",UUID.randomUUID().toString())
           .put("validUntil",end).put("consentExpiresAt",consent==null?null:consent.toString())
           .<ObjectNode>set("request",body.deepCopy());
     });
+  }
+
+  /**
+   * Ingestion checks the mapping again under its new reservation, also when nobody but itself is waiting: without this
+   * check a lot stopped before its last row would never go on. Nothing to do once the approval is closed; otherwise it
+   * returns only when Ingestion has answered about what was approved.
+   */
+  void confirm(Key key) {
+    var x=standing.publication(key).orElse(null);
+    if (x==null || x.closed()!=null) return;
+    checked(key,x.id(),()->{
+      var readers=standing.readers(key,x.ref());
+      return tx.execute(status->{
+        standing.lock(key);
+        var now=standing.publication(key).orElseThrow(SecurityException::new);
+        if (now.closed()!=null) return new Review(now.closed(),null);
+        return standing.reserved(key,now,standing.scope(now.id()),readers).map(held->new Review(null,held))
+            .orElseGet(()->new Review("REVOKED",null));
+      });
+    });
+  }
+
+  /** The check of Ingestion between two reviews: everything may change while it answers. */
+  private Review checked(Key key,UUID publication,java.util.function.Supplier<Review> review) {
+    var first=review.get();
+    if (first.closed()!=null) return first;
+    var archive=first.held().approved().archive();
+    var expected=archive.at("/evidence/attestations/0");
+    var bare=archive.deepCopy();
+    ((ObjectNode)bare.required("evidence")).remove("attestations");
+    var answer=repeated(key,bare,first.held());
+    var last=review.get();
+    if (last.closed()!=null) return last;
+    if (answer!=null && answer.path("compatible").isBoolean() && !answer.path("compatible").booleanValue()
+        && same(answer.deepCopy().put("compatible",true),expected)) {
+      tx.executeWithoutResult(status->standing.veto(publication));
+      return new Review("VETO",null);
+    }
+    var held=last.held();
+    if (answer==null || !same(answer,expected) || !archive.equals(held.approved().archive()))
+      throw new RowPeriodicStanding.Waiting(false);
+    var until=expiry(answer);
+    return until.isBefore(held.until())
+        ?new Review(null,new RowPeriodicStanding.Held(held.publication(),held.approved(),held.facts(),until)):last;
   }
 
   /** The decision on a grant whose day is over. The caller has verified who asks, and that the grant is the current one. */

@@ -91,6 +91,12 @@ final class RowPeriodicStanding {
             r.getString(3),r.getString(6),r.getTimestamp(4)==null?null:r.getTimestamp(4).toInstant(),r.getLong(5))).optional();
   }
 
+  ObjectNode scope(UUID publication) {
+    return (ObjectNode)parse(db.sql("select candidate from ouf_onboarding.row_periodic_preflight where publication_id=:p")
+        .param("p",publication).query(String.class).single().getBytes(java.nio.charset.StandardCharsets.UTF_8))
+        .at("/mapping/scope");
+  }
+
   void lock(Key key) { evidence.lock(key); }
 
   /** The identities that read, with the permission each has now. Outside transactions: it may ask another service. */
@@ -101,8 +107,34 @@ final class RowPeriodicStanding {
 
   CurrentRead read(Key key,String ref,String client) { return registry.currentRead(key.tenant(),key.source(),ref,client); }
 
-  /** The caller holds {@link #lock}. A permission removed by the policy is recorded here, so the caller must commit. */
+  /** As {@link #reserved}, and UDP too holds the decisions of now. */
   Optional<Held> held(Key key,Publication x,com.fasterxml.jackson.databind.JsonNode scope,Readers readers) {
+    var reserved=reserved(key,x,scope,readers);
+    if (reserved.isEmpty()) return reserved;
+    var limits=db.sql("""
+        select distinct on (e.stream) e.fresh_until from ouf_onboarding.row_live_decision e
+        join ouf_onboarding.row_control_delivery d on d.event_id=e.event_id and d.recipient='UDP' and d.state='ACK'
+        where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:r
+          and (e.operation='PUBLISH' or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:u as text))::text)
+        order by e.stream,e.sequence desc
+        """).param("t",key.tenant()).param("s",key.source()).param("r",x.ref()).param("u",udp)
+        .query((r,n)->r.getTimestamp(1).toInstant()).list();
+    if (limits.size()!=2) throw new Waiting(false); // The renewal of what UDP holds is on its way.
+    var held=reserved.get();
+    return Optional.of(new Held(x,held.approved(),held.facts(),earliest(held.until(),limits)));
+  }
+
+  private static Instant earliest(Instant until,List<Instant> limits) {
+    for (var limit:limits) if (limit.isBefore(until)) until=limit;
+    if (!until.isAfter(Instant.now())) throw new Waiting(false);
+    return until;
+  }
+
+  /**
+   * Approval, permissions and reservation of Ingestion. The caller holds {@link #lock}. A permission removed by the
+   * policy is recorded here, so the caller must commit.
+   */
+  Optional<Held> reserved(Key key,Publication x,com.fasterxml.jackson.databind.JsonNode scope,Readers readers) {
     Instant until=null;
     boolean removed=false;
     RowPeriodicEvidence.Approved approved;
@@ -124,20 +156,9 @@ final class RowPeriodicStanding {
       check(canonical(frozen.candidate()).equals(canonical(bare)));
       facts=frozen.facts();
     } catch (SecurityException | IllegalArgumentException unproven) { throw new Waiting(false); }
-    var limits=new ArrayList<>(db.sql("""
-        select distinct on (e.stream) e.fresh_until from ouf_onboarding.row_live_decision e
-        join ouf_onboarding.row_control_delivery d on d.event_id=e.event_id and d.recipient='UDP' and d.state='ACK'
-        where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:r
-          and (e.operation='PUBLISH' or e.stream=jsonb_build_array('MAPPING_READ',e.bundle_ref,cast(:u as text))::text)
-        order by e.stream,e.sequence desc
-        """).param("t",key.tenant()).param("s",key.source()).param("r",x.ref()).param("u",udp)
-        .query((r,n)->r.getTimestamp(1).toInstant()).list());
-    if (limits.size()!=2) throw new Waiting(false); // The renewal of what UDP holds is on its way.
-    limits.add(instant(facts,"expiresAt"));
+    var limits=new ArrayList<>(List.of(instant(facts,"expiresAt")));
     if (x.consent()!=null) limits.add(x.consent());
-    for (var limit:limits) if (limit.isBefore(until)) until=limit;
-    if (!until.isAfter(Instant.now())) throw new Waiting(false);
-    return Optional.of(new Held(x,approved,facts,until));
+    return Optional.of(new Held(x,approved,facts,earliest(until,limits)));
   }
 
   private void row(UUID publication) {

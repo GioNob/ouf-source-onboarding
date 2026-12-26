@@ -15,7 +15,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Keeps an installed periodic source able to go on after the day of its attestations, while its approval holds.
- * Two independent cycles for each publication. The decisions held by UDP, as in {@link RowCsvRenewal}:
+ * Three cycles for each publication. The decisions held by UDP, as in {@link RowCsvRenewal}:
  * <ul>
  * <li>VALID: before half of the validity nothing is written; later, the next decisions;
  * <li>IN FLIGHT: the last decision has no answer yet, and nothing follows it;
@@ -23,7 +23,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <li>UNPROVEN: the permission cannot be verified now. Nothing is written, and the question is repeated.
  * </ul>
  * The reservation of Ingestion: NOT NEEDED until a lot asks for it, then DUE until Ingestion confirms the new one.
- * A closed approval leaves both cycles.
+ * The check that Ingestion repeats under it: MISSING from that confirmation until Ingestion answers it. If the
+ * reservation expires first, a new one is DUE and the check follows it.
+ * A closed approval leaves all of them.
  */
 @Component
 @ConditionalOnProperty(name="ouf.onboarding.row-control.enabled",havingValue="true")
@@ -37,16 +39,18 @@ final class RowPeriodicRenewal {
   private final AuthorizationPolicyRegistry registry;
   private final RowPeriodicPreflight reservations;
   private final RowPeriodicStanding standing;
+  private final RowPeriodicRecheck recheck;
   private final String udp;
   private final boolean enabled;
 
   RowPeriodicRenewal(JdbcClient db,TransactionTemplate tx,AuthorizationPolicyRegistry registry,RowPeriodicPreflight reservations,
-      @Value("${ouf.onboarding.row-model.ingestion-client:}") String reader,
+      RowPeriodicRecheck recheck,@Value("${ouf.onboarding.row-model.ingestion-client:}") String reader,
       @Value("${ouf.onboarding.row-model.udp-client:}") String udp) {
     this.db=db;
     this.tx=tx;
     this.registry=registry;
     this.reservations=reservations;
+    this.recheck=recheck;
     this.standing=new RowPeriodicStanding(db,registry,reservations,reader,udp);
     this.udp=udp;
     this.enabled=reservations.enabled() && !reader.isBlank() && !udp.isBlank() && !reader.equals(udp);
@@ -60,6 +64,7 @@ final class RowPeriodicRenewal {
     try {
       for (var due:decisions()) attempt(due,"renew",()->examine(due));
       for (var due:wanted()) attempt(due,"preflight",()->reserve(due));
+      for (var due:unchecked()) attempt(due,"check",()->check(due));
     } catch (RuntimeException unavailable) {
       LOG.warn("PERIODIC_RENEWAL_DELAYED cause={}",unavailable.getClass().getSimpleName());
     }
@@ -166,11 +171,39 @@ final class RowPeriodicRenewal {
         where publication_id=:p and preflight_at<=clock_timestamp()
         """).param("p",due.publication).update()==0) return;
     var x=standing.publication(due.key).orElse(null);
-    if (x!=null && x.closed()==null && reservations.due(due.publication))
+    boolean open=x!=null && x.closed()==null;
+    if (open && reservations.due(due.publication))
       reservations.renew(due.key.tenant(),due.key.source(),due.publication,()->
           standing.publication(due.key).filter(now->now.closed()==null).orElseThrow(SecurityException::new).withdrawal());
-    db.sql("update ouf_onboarding.row_periodic_renewal set preflight_at=null,preflight_failures=0 where publication_id=:p")
-        .param("p",due.publication).update();
+    // Together: a stop before this repeats the step, and the reservation already confirmed is not sent again.
+    db.sql("""
+        update ouf_onboarding.row_periodic_renewal set preflight_at=null,preflight_failures=0,
+          check_at=case when :open then clock_timestamp() end,check_failures=0 where publication_id=:p
+        """).param("open",open).param("p",due.publication).update();
+  }
+
+  private List<Due> unchecked() {
+    return due("""
+        select f.publication_id,f.tenant_id,f.source_id,f.scope_hash from ouf_onboarding.row_periodic_renewal r
+        join ouf_onboarding.row_periodic_preflight f using(publication_id)
+        where r.check_at<=clock_timestamp() order by r.check_at,f.publication_id limit :n
+        """);
+  }
+
+  private void check(Due due) {
+    var mine=db.sql("""
+        update ouf_onboarding.row_periodic_renewal set check_at=clock_timestamp()+interval '2 minutes'
+        where publication_id=:p and check_at<=clock_timestamp() returning check_at
+        """).param("p",due.publication).query(java.sql.Timestamp.class).optional();
+    if (mine.isEmpty()) return;
+    boolean expired=reservations.due(due.publication);
+    if (!expired) recheck.confirm(due.key);
+    // Only this check: another reservation may have asked for its own in the meantime.
+    db.sql("""
+        update ouf_onboarding.row_periodic_renewal set check_at=null,check_failures=0,
+          preflight_at=case when :expired then coalesce(preflight_at,clock_timestamp()) else preflight_at end
+        where publication_id=:p and check_at=:mine
+        """).param("expired",expired).param("p",due.publication).param("mine",mine.get()).update();
   }
 
   private void postpone(UUID publication,String cycle,RuntimeException failure) {

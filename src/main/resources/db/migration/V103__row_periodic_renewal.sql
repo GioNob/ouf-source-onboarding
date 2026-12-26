@@ -7,9 +7,12 @@ create table ouf_onboarding.row_periodic_renewal (
   renew_bundle text, renew_version bigint, -- active policy of the last examination
   preflight_at timestamptz, -- next delivery of a new reservation to Ingestion. NULL: nobody is waiting for it
   preflight_failures integer not null default 0,
+  check_at timestamptz, -- next check by Ingestion of the mapping under its new reservation. NULL: none is missing
+  check_failures integer not null default 0,
   vetoed_at timestamptz -- Ingestion has answered that it can no longer read this mapping. Definitive
 );
 create index row_periodic_renewal_wanted on ouf_onboarding.row_periodic_renewal(preflight_at) where preflight_at is not null;
+create index row_periodic_renewal_unchecked on ouf_onboarding.row_periodic_renewal(check_at) where check_at is not null;
 
 -- As V83. A decision can also be renewed for the installed mapping of a periodic source.
 create or replace function ouf_onboarding.row_freeze_control() returns trigger language plpgsql as $$
