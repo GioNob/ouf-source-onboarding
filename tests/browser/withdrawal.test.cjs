@@ -62,7 +62,7 @@ async function open(owner,run,size) {
       req.on('data',part=>raw+=part).on('end',()=>{
         assert.equal(req.headers['x-csrf-token'],'t');
         const failure=owner.fail.shift();
-        if (failure===503) return json(503,{});
+        if (failure>=400) return json(failure,{});
         const [status,body]=owner.post(JSON.parse(raw));
         if (failure==='LOST') return req.socket.destroy();
         json(status,body);
@@ -224,6 +224,32 @@ test('scheda cambiata nel frattempo: si ripropone aggiornata e il motivo resta',
     await page.getByText('Ritiro in corso. Sto riprovando da solo.').waitFor();
     assert.equal(owner.effects,1);
   },{width:390,height:800});
+});
+
+test('un motivo incollato da un documento si ripulisce, e un errore non dà la colpa alla persona',async()=>{
+  const owner=service();
+  await open(owner,async visit=>{
+    const page=await visit();
+    await start(page).click();
+    const paste=text=>motive(page).evaluate((box,value)=>{
+      box.value=value;
+      box.dispatchEvent(new Event('input',{bubbles:true}));
+    },text);
+    await paste('\u0002\f\ud83d');
+    await confirm(page).click();
+    assert.match(await page.locator('#withdrawal-status').innerText(),/Scrivi il motivo/);
+    assert.equal(owner.posts.length,0);
+    await paste('Il\u0002significato\fera sbagliato\nriga 2 \ud83d');
+    owner.fail=[400,403];
+    await confirm(page).click();
+    await page.getByText('Il motivo è conservato: riprova.').waitFor();
+    assert.doesNotMatch(await page.locator('main').innerText(),/Può farlo solo/);
+    await confirm(page).click();
+    await page.getByText('Può farlo solo chi l’ha approvata.').waitFor();
+    await confirm(page).click();
+    await page.getByText('Ritiro in corso. Sto riprovando da solo.').waitFor();
+    assert.equal(owner.posts.at(-1).reason,'Il significato era sbagliato\nriga 2  ');
+  });
 });
 
 test('si può annullare, e chi non ha approvato non vede la scheda',async()=>{

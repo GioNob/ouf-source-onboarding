@@ -178,6 +178,24 @@ class RowCsvReaderProofsTest {
     }
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"19,1,true","18,1,false","94,1,true","95,5,true","94,6,false"})
+  void theDefaultThresholdAtItsEdges(int valid,int invalid,boolean typed) throws Exception {
+    var defaults=new java.util.HashMap<String,Integer>();
+    for(String name:java.util.List.of("partialPerMille","partialValues")) {
+      var text=RowCsvPractice.class.getDeclaredField(name).getAnnotation(org.springframework.beans.factory.annotation.Value.class).value();
+      defaults.put(name,Integer.valueOf(text.replaceAll(".*:(\\d+)}","$1")));
+      // The same number in the settings of the installation.
+      assertThat(Files.readString(Path.of("src/main/resources/application.yml")))
+          .containsPattern(java.util.regex.Pattern.quote(text.replaceAll(".*row-model\\.(.*):\\d+}","$1"))+": \\$\\{[A-Z_]+:"+defaults.get(name)+"}");
+    }
+    var column=new RowCsvReaderProofs.Column(RowCsvReaderProofs.contract(RowCsvReaderProofs.V3));
+    for(int i=0;i<valid;i++) column.accept("2019-03-"+(13+i%15));
+    for(int i=0;i<invalid;i++) column.accept("2019-13-45");
+    assertThat(column.result(0,new RowCsvReaderProofs.PartialRule(defaults.get("partialPerMille"),defaults.get("partialValues")))
+        .get("partial").asBoolean()).isEqualTo(typed);
+  }
+
   @Test void aProofChangedAfterwardsIsNeverRestored() throws Exception {
     var v=third("01.json");
     var second=third("vectors/v2-01.json");

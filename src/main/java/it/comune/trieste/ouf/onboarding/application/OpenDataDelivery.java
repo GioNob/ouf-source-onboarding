@@ -229,6 +229,12 @@ final class OpenDataDelivery {
     return true;
   }
 
+  /** Withdrawn, and UDP has not yet said again that nothing of it is on the internet. */
+  private static final String UNCONFIRMED="""
+      j.tenant_id=:t and s.status='DISABLED' and (j.journal->'leaving' is null or j.due_at is null or j.due_at<=clock_timestamp())
+        and not (coalesce(j.journal->'state'->>'withdrawn'='true' or j.journal->>'absent'='true',false)
+          and coalesce(j.last_read>=:epoch,false))
+      """;
   /** The publication was withdrawn, and UDP and Ingestion have confirmed it. Nothing else is ever sent for it. */
   private static final String WITHDRAWN="""
       and s.status='DISABLED' and exists(select from ouf_onboarding.row_mapping_withdrawal_outbox w where w.scope=b.bundle_ref and
@@ -239,12 +245,13 @@ final class OpenDataDelivery {
    * a recovery. A request still on its way loses its turn, whatever its pause or its attempts were.
    */
   private Work withdrawing() {
+    // This runs at every idle step. Two tables tell that nothing waits, whatever the number of the past withdrawals.
+    if(!db.sql("select exists(select from ouf_onboarding.csv_open_data j join ouf_onboarding.source s using(source_id) where "+UNCONFIRMED+")")
+        .param("t",tenant).param("epoch",java.sql.Timestamp.from(epoch)).query(Boolean.class).single()) return null;
     var w=db.sql("select p.source_id,b.bundle_ref,p.practice_id,j.attempts,j.journal "+PUBLICATION+"""
         join ouf_onboarding.csv_open_data j on j.tenant_id=p.tenant_id and j.source_id=p.source_id
-        where p.tenant_id=:t and (j.journal->'leaving' is null or j.due_at is null or j.due_at<=clock_timestamp())
-          and not (coalesce(j.journal->'state'->>'withdrawn'='true' or j.journal->>'absent'='true',false)
-            and coalesce(j.last_read>=:epoch,false))
-        """+WITHDRAWN+" order by j.journal->'leaving' is not null,j.due_at,p.source_id limit 1 for update of j skip locked")
+        where
+        """+UNCONFIRMED+WITHDRAWN+" order by j.journal->'leaving' is not null,j.due_at,p.source_id limit 1 for update of j skip locked")
         .param("t",tenant).param("epoch",java.sql.Timestamp.from(epoch)).query((r,i)->{
           var j=parseFile(r.getString(5));
           boolean started=j.has("leaving");

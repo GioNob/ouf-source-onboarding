@@ -416,6 +416,8 @@
       box.setAttribute('aria-invalid','false');
     };
     button(block,'Ritira per tutti',()=>{
+      // Pasted text can carry invisible control characters, or half of a character cut at the limit.
+      box.value=reason=reason.replace(/(?![\t\n\r])[\p{Cc}\p{Cs}]/gu,' ');
       if (!reason.trim()) {
         leavingNote.textContent='Scrivi il motivo del ritiro. Resterà in questa pagina.';
         box.setAttribute('aria-invalid','true');
@@ -556,7 +558,8 @@
             sessionStorage.removeItem(slot);
             if (path===WITHDRAW) return refresh(()=>page.withdrawn ? 'Il ritiro era già stato chiesto. Qui sotto trovi quando, da chi e perché.' :
               response.status===409 ? 'Nel frattempo qualcosa è cambiato. La scheda è aggiornata e il motivo è conservato. Controllala e conferma di nuovo.' :
-              'Non ho potuto ritirare la pubblicazione. Può farlo solo chi l’ha approvata.');
+              [403,404].includes(response.status) ? 'Non ho potuto ritirare la pubblicazione. Può farlo solo chi l’ha approvata.' :
+              'Non ho potuto ritirare la pubblicazione. Il motivo è conservato: riprova. Se succede ancora, chiedi assistenza.');
             return refresh(response.status===409?'Lo stato è cambiato o c’è una modifica in corso. Controlla di nuovo la scheda.':
               'Non ho potuto salvare la modifica. Verifica i tuoi permessi e le colonne scelte.');
           }

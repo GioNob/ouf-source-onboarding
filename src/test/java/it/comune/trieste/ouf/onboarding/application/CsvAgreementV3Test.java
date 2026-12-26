@@ -298,7 +298,10 @@ class CsvAgreementV3Test {
     boolean partial=options.contains("partial");
     for (int n=0;n<(partial?many:KEYS.length);n++) {
       var line=new ArrayList<String>();
-      for (String name:header) line.add(partial?partial(name,n):"id_sede".equals(name)?KEYS[n]
+      // Two records never own the same linked object: its key names one record only.
+      for (String name:header) line.add(options.contains("nested") && "voce".equals(name) && n==9?"L'isola"
+          :options.contains("keyed") && "sede".equals(name) && !CELLS.get(name)[n].isBlank()?CELLS.get(name)[n]+" "+n
+          :partial?partial(name,n):"id_sede".equals(name)?KEYS[n]
           :n==1 && options.contains("dirty") && Set.of("posti","importo","giorno","avvio").contains(name)?"n.d.":(ITALIAN.containsKey(name)?ITALIAN:CELLS).get(name)[n]);
       csv.append(String.join(";",line)).append('\n');
     }

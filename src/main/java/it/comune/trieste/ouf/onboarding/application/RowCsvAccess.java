@@ -189,13 +189,9 @@ public final class RowCsvAccess {
   }
 
   static String warning(String field,Iterator<String> values) {
-    return warning(field,values,false);
-  }
-
-  static String warning(String field,Iterator<String> values,boolean dateReader) {
     if (HEADER.matcher(field.replaceAll("(\\p{Ll})(\\p{Lu})","$1 $2")).find())
       return "L’intestazione suggerisce un dato personale.";
-    boolean dateSignal=false, otherValue=false;
+    boolean dateSignal=false;
     int names=0, total=0;
     while (values.hasNext()) {
       String value=values.next().strip();
@@ -209,14 +205,16 @@ public final class RowCsvAccess {
         dateSignal=true;
         continue;
       }
-      if (plain.length()>=7 && RowCsvSignals.PHONE.matcher(plain).find()) return "Possibile numero di telefono.";
-      otherValue=true;
+      if (plain.length()>=7 && RowCsvSignals.isPhone(plain)) return "Possibile numero di telefono.";
+      // A date with its time can have the digits of a phone: it asks for the same review as a date.
+      if (plain.length()>=7 && RowCsvSignals.PHONE.matcher(plain).find()) {
+        dateSignal=true;
+        continue;
+      }
       if (value.length()<=128 && NAME.matcher(value).matches()) names++;
     }
     if (names>0) return NAMES+". Valori diversi con questa forma: "+names+" su "+total+".";
-    // Keep the personal review gate even when the number pattern only matched dates.
-    if (!dateSignal) return null;
-    return dateReader || !otherValue ? "Verifica che le date non siano dati personali."
-        : "Possibile numero di telefono.";
+    // Keep the personal review gate for dates, whatever the other values are.
+    return dateSignal ? "Verifica che le date non siano dati personali." : null;
   }
 }
