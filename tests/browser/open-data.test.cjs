@@ -27,6 +27,7 @@ function start(data,preview={},io={}) {
     calls.push({url,sent,headers:request.headers});
     if (url.endsWith('stop') && io.stop) return io.stop(sent);
     if (url.endsWith('preview')) {
+      if (io.previewError) return {ok:false,status:io.previewError};
       if (preview===409) return {ok:false,status:409};
       return {ok:true,json:async()=>({draftHash:'draft',header:['id','a'],items:preview[sent.part] || []})};
     }
@@ -112,6 +113,93 @@ test('la conferma della formula segue la scelta della colonna',async()=>{
 });
 const draft={...view,rule:{title:'Titolo',person:{reason:'Motivo'},columns:[]},input:{},cardHash:'card',ready:true,
   state:{...view.state,draft:{draftHash:'draft',rows:1,notIncluded:1,toDecide:1,signals:[],unique:[],unread:[]}}};
+test('dieci errori e recupero',async()=>{
+  let failed=false;
+  const p=start(draft,{}, {read:()=>{if(failed) throw 503; return draft;}});
+  await wait();
+  failed=true;
+  for(let i=0;i<10;i++) await p.click('Aggiorna lo stato');
+  assert.equal(p.items().filter(x=>x.textContent==='Riprova').length,1);
+  failed=false;
+  await p.click('Riprova');
+  assert.ok(!p.find('Riprova'));
+});
+test('errore di stato e anteprima condividono un solo pulsante fino al successo',async()=>{
+  let failed=false;
+  const io={read:()=>{if(failed) throw 503; return draft;}};
+  const p=start(draft,{},io);
+  await wait();
+  failed=true;
+  await p.click('Aggiorna lo stato');
+  io.previewError=503;
+  await p.click('Vedi il file');
+  assert.equal(p.items().filter(x=>x.textContent==='Riprova').length,1);
+  io.previewError=null;
+  await p.click('Riprova');
+  assert.ok(!p.find('Riprova'));
+});
+test('rifiuto e servizio occupato conservano le scelte',async()=>{
+  let error;
+  const p=start(draft,{FILE:[{id:'a',values:['Carso']}]},{read:()=>{if(error) throw error; return draft;}});
+  await wait();
+  p.click('Lascia fuori');
+  for(error of [400,503]){
+    await p.click('Aggiorna lo stato');
+    assert.match(p.text(),error===400?/rifiutata.*[Rr]icarica.*salvi/:/occupato.*[Rr]iprova fra poco/);
+    assert.ok(p.find('Carso') && p.find('Aggiorna la bozza'));
+  }
+});
+test('destinazione prima e dopo',async()=>{
+  for(const data of [{...draft,rule:{...draft.rule,name:'carso'}},
+    {...view,state:{status:'ACTIVE',published:{url:'https://public.example/carso',rows:1}}}]){
+    const p=start(data);
+    await wait();
+    assert.match(p.text(),/https:\/\/public.example\/carso/);
+    assert.match(p.text(),/CSV, JSON-LD e Turtle/);
+    assert.match(p.text(),/«Togli da internet»/);
+  }
+});
+test('bozza vuota porta alle 60 decisioni e non si approva',async()=>{
+  const p=start({...draft,state:{...draft.state,draft:{...draft.state.draft,rows:0,toDecide:60}}});
+  await wait();
+  assert.ok(!p.find('Pubblica su internet'));
+  assert.match(p.text(),/Il file non è ancora su internet\. .*60 righe/);
+  assert.equal(p.calls[0].sent.part,'HELD');
+  p.click('Cambia');
+  assert.ok(!p.find('Righe da decidere'));
+});
+test('nomi di cose solo con scelta esplicita per colonna',async()=>{
+  const signal={...columns[0],signal:'NAME_SHAPE'};
+  const p=start({...draft,input:{rows:[],reason:'Luoghi'},signals:[signal]},
+    {HELD:[{id:practice,values:['Campeggio Carso Azzurra'],signals:[signal]}]});
+  await wait();
+  await p.click('Righe da decidere');
+  const box=p.box('Questa colonna contiene nomi di luoghi o di cose, non di persone');
+  assert.ok(!box.checked);
+  box.checked=true; box.onchange();
+  await p.click('Aggiorna la bozza');
+  const input=p.calls.find(c=>c.sent.input).sent.input;
+  assert.deepEqual(input.accepted,[{node:'record',iri:'urn:colonna',signal:'NAME_SHAPE'}]);
+  assert.equal(input.reason,'Luoghi');
+});
+test('il motivo e la spunta della colonna restano in Cambia',async()=>{
+  const signal={...columns[0],signal:'NAME_SHAPE'};
+  const p=start({...draft,input:{reason:'Campeggi'},signals:[signal]},
+    {HELD:[{id:practice,values:['Carso'],signals:[signal]}]});
+  await wait();
+  await p.click('Righe da decidere');
+  const box=p.box('Questa colonna contiene nomi di luoghi o di cose, non di persone');
+  box.checked=true; box.onchange();
+  p.click('Cambia');
+  assert.ok(p.items().some(i=>i.value==='Campeggi'));
+  assert.ok(p.items().find(i=>i.textContent?.startsWith('Ho guardato')).parentNode.children[0].checked);
+});
+test('temi europei e descrizione disponibile',async()=>{
+  const p=start({...view,form:{...view.form,themeDescriptions:{A:'Descrizione del tema'}}});
+  await wait();
+  assert.match(p.text(),/13 temi europei/);
+  assert.match(p.text(),/Tema · Descrizione del tema/);
+});
 test('anteprima reale, avviso e approvazione della sola scheda vista',async()=>{
   const p=start(draft,{FILE:[{id:practice,values:['=1+1']}]});
   await wait();
