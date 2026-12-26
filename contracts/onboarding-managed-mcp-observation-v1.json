@@ -157,6 +157,7 @@
         "SUPERSEDED",
         "REJECTED",
         "REVOKED",
+        "WITHDRAWN",
         "CHANGES_REQUESTED"
       ],
       "x-ouf-semantics": {
@@ -183,6 +184,7 @@
         "SUPERSEDED": "Versione sostituita.",
         "REJECTED": "Versione rifiutata o ritirata.",
         "REVOKED": "Versione revocata.",
+        "WITHDRAWN": "Pubblicazione CSV ritirata da una persona e confermata da tutti i destinatari.",
         "CHANGES_REQUESTED": "Versione rifiutata con richiesta di modifiche registrata."
       }
     },
@@ -215,6 +217,7 @@
         "PUBLICATION_ACTIVE",
         "PUBLICATION_SUPERSEDED",
         "PUBLICATION_REVOKED",
+        "PUBLICATION_WITHDRAWN",
         "REVIEW_REJECTED",
         "REVIEW_CHANGES_REQUESTED",
         "CANDIDATE_WITHDRAWN",
@@ -251,6 +254,7 @@
         "PUBLICATION_ACTIVE": "Versione attiva.",
         "PUBLICATION_SUPERSEDED": "Versione sostituita.",
         "PUBLICATION_REVOKED": "Versione revocata.",
+        "PUBLICATION_WITHDRAWN": "Ritiro concluso. I dati non sono più pubblicati e questa pubblicazione non si ripristina.",
         "REVIEW_REJECTED": "Rifiuto della versione.",
         "REVIEW_CHANGES_REQUESTED": "Richiesta di modifiche con feedback registrato.",
         "CANDIDATE_WITHDRAWN": "Ritiro registrato.",

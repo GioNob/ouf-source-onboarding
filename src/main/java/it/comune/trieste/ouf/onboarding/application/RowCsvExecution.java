@@ -133,9 +133,10 @@ final class RowCsvExecution {
           +(published?"":"Da qui non sarà pubblicato nulla. ")+"Segui la pratica più recente.";
       case "DUPLICATE" -> "I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida. "
           +"Da qui non sarà pubblicato nulla. Se i dati pubblicati vanno bene, segui la pratica precedente. Se volevi correggere "
-          +"il modello, la pubblicazione precedente va prima ritirata: chiedilo a un amministratore, poi ricarica il file.";
+          +"il modello, la pubblicazione precedente va prima ritirata. Poi ricarica il file.";
       case "DUPLICATE_LINKED" -> "I dati di questo file sono già pubblicati da una tua pratica precedente. "
-          +"Per cambiare che cosa è pubblico, apri quella pubblicazione. Non serve ricaricare il file.";
+          +"Per cambiare che cosa è pubblico, apri quella pubblicazione. Non serve ricaricare il file. Se invece il significato "
+          +"era sbagliato, dalla stessa pagina puoi ritirarla e poi ricaricare il file.";
       default -> "Caricamento fermato: il contenuto non corrisponde a quello approvato o è stato respinto. "
           +"Ricarica il file per aprire una nuova pratica.";
     };
@@ -223,7 +224,7 @@ final class RowCsvExecution {
   static final String CLOSURE="""
         select case
           when v.state='REVOKED'
-            or x.phase<>'VISIBLE' and (s.status='DISABLED' or v.state not in ('DRAFT','ACTIVE') or c.status<>'CONFIRMED'
+            or s.status='DISABLED' or x.phase<>'VISIBLE' and (v.state not in ('DRAFT','ACTIVE') or c.status<>'CONFIRMED'
               or ouf_onboarding.row_withdrawal_head(p.tenant_id,p.source_id)<>0)
             or exists(select from ouf_onboarding.row_mapping_bundle b join ouf_onboarding.row_mapping_withdrawal_outbox w
               on w.scope=b.bundle_ref where b.publication_id=x.publication_id)
@@ -304,6 +305,45 @@ final class RowCsvExecution {
     return SourceApiNext.blocked("CSV_REVOKED","OPERATOR",List.of(),stopped("REVOKED",false)+NOTICE);
   }
 
+  /**
+   * Empty when the practice is not a withdrawn publication. False while a receipt is missing, or has to be asked again
+   * after a recovery. An authorization revoked before the withdrawal is another matter: nobody asked to withdraw then.
+   */
+  Optional<Boolean> withdrawal(UUID practice) {
+    return db.sql("select "+VisibilityStore.RECEIVED+"""
+        from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
+        join ouf_onboarding.source s on s.source_id=p.source_id and s.status='DISABLED'
+        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id and v.state='ACTIVE'
+        join ouf_onboarding.row_mapping_bundle b on b.publication_id=x.publication_id
+        join ouf_onboarding.row_mapping_withdrawal_outbox w on w.scope=b.bundle_ref
+        left join ouf_onboarding.csv_withdrawal_check k on k.event_id=w.event_id
+        where x.practice_id=:p and x.phase='VISIBLE' and (k.actor is not null
+          or not exists(select from ouf_authorization.row_iam_revocation where tenant_id=p.tenant_id and source_id=p.source_id and closes))
+        """).param("p",practice).param("epoch",java.sql.Timestamp.from(Instant.parse(permitsNotBefore)))
+        .query(Boolean.class).optional();
+  }
+
+  /** The chat knows only that it happened: who and why are on the page. */
+  static CsvPracticeState withdrawn(boolean done,Map<String,Object> out) {
+    String message=done?"La pubblicazione di questo file è stata ritirata. I dati non sono più consultabili e questa pubblicazione "
+            +"non si può ripristinare. Per pubblicarli di nuovo, ricarica il file."
+        :"Ritiro in corso. Sto riprovando da solo. I dati non sono già più mostrati nella pagina.";
+    Map<String,Object> next;
+    if(done) next=SourceApiNext.blocked("CSV_WITHDRAWN","HUMAN_THS",List.of(),message);
+    else {
+      next=SourceApiNext.step("POLL","CSV_SERVICE_WAIT",message);
+      next.put("tool","source.onboarding.read");
+      next.put("arguments",Map.of("sourceId",out.get("sourceId").toString(),"onboardingVersionId",out.get("onboardingVersionId").toString()));
+      next.put("terminalStates",List.of("BLOCKED"));
+      next.put("pollAfterSeconds",15);
+      next.put("deadline",Instant.now().plusSeconds(900).toString());
+    }
+    out.put("state","HELD");
+    out.put("message",message);
+    out.put("next",next);
+    return done?CsvPracticeState.WITHDRAWN:CsvPracticeState.WAITING;
+  }
+
   private static final String NOTICE=" Avviso per l’amministratore. Verifica il motivo e chiedi una nuova conferma in THS.";
 
   CsvPracticeState progress(UUID practice,Map<String,Object> out) {
@@ -346,7 +386,8 @@ final class RowCsvExecution {
         message+=NOTICE;
       }
       out.put("message",message);
-      out.put("next",SourceApiNext.blocked("HELD".equals(out.get("state"))?"CSV_"+closed:"CSV_BLOCKED","OPERATOR",List.of(),message));
+      out.put("next",SourceApiNext.blocked("HELD".equals(out.get("state"))?"CSV_"+closed
+          :"DUPLICATE".equals(closed) && !alreadyPublished(practice)?"CSV_DUPLICATE_WITHDRAWN":"CSV_BLOCKED","OPERATOR",List.of(),message));
     }
     // Only told, so the run stays open: a later notice, a receipt or a recorded closure still replaces this answer.
     String ended=Set.of("PUBLISHED","INSTALLING","INSTALLED","EXECUTING").contains(state)?ended(doc(row,"lot_notice")):null;

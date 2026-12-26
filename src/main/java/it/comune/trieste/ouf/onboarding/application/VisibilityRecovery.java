@@ -80,7 +80,7 @@ public final class VisibilityRecovery {
         }).list().forEach(items::add);
     var withdrawals=snapshot.putArray("withdrawals");
     db.sql("""
-        select e.*,k.actor,k.actor_name,k.reason from ouf_onboarding.row_control_event e
+        select e.*,k.actor,k.actor_name,k.reason,k.card_hash from ouf_onboarding.row_control_event e
         left join ouf_onboarding.csv_withdrawal_check k using(event_id)
         where e.tenant_id=:t and e.operation='WITHDRAW' and exists(
           select from ouf_onboarding.csv_practice p where p.source_id=e.source_id and p.tenant_id=e.tenant_id)
@@ -88,6 +88,7 @@ public final class VisibilityRecovery {
         """).param("t",tenant).query((r,i)->{
           var item=JSON.createObjectNode().put("actor",r.getString("actor"))
               .put("name",r.getString("actor_name")).put("reason",r.getString("reason"))
+              .put("cardHash",r.getString("card_hash"))
               .put("at",r.getTimestamp("effective_at").toInstant().toString());
           item.set("message",RowDelivery.control(r));
           return item;
@@ -190,13 +191,14 @@ public final class VisibilityRecovery {
         .param("id",id).query((r,i)->RowDelivery.control(r)).single();
     require(canonical(body).equals(canonical(frozen)),INVALID);
     db.sql("""
-        insert into ouf_onboarding.csv_withdrawal_check(event_id,actor,actor_name,reason) values(:id,:a,:name,:r)
+        insert into ouf_onboarding.csv_withdrawal_check(event_id,actor,actor_name,reason,card_hash) values(:id,:a,:name,:r,:card)
         on conflict(event_id) do update set epoch=null,udp_withdrawn=false,fence=null,actor=excluded.actor,
-          actor_name=excluded.actor_name,reason=excluded.reason,
+          actor_name=excluded.actor_name,reason=excluded.reason,card_hash=excluded.card_hash,
           attempts=0,first_at=null,waiting=null,due_at=clock_timestamp()
         """).param("id",id).param("a",item.required("actor").textValue(),java.sql.Types.VARCHAR)
         .param("name",item.required("name").textValue(),java.sql.Types.VARCHAR)
-        .param("r",item.required("reason").textValue(),java.sql.Types.VARCHAR).update();
+        .param("r",item.required("reason").textValue(),java.sql.Types.VARCHAR)
+        .param("card",item.path("cardHash").textValue(),java.sql.Types.VARCHAR).update();
     db.sql("""
         update ouf_onboarding.row_control_delivery set state='READY',fence=null,receipt_ref=null,ack_at=null,
           duplicate=null,reason=null,due_at=clock_timestamp() where event_id=:id

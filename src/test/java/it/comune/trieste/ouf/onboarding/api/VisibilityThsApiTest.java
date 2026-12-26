@@ -21,7 +21,7 @@ class VisibilityThsApiTest {
   @AfterEach void clear() { SecurityContextHolder.clearContext(); }
 
   @ParameterizedTest
-  @ValueSource(strings={"visibility","visibility/decide","visibility/confirm","visibility/seen"})
+  @ValueSource(strings={"visibility","visibility/decide","visibility/confirm","visibility/seen","withdraw"})
   void requiresSessionHumanAndCsrf(String path) throws Exception {
     var service=mock(RowVisibility.class);
     var api=new VisibilityThsApi(service,List.of("name","preferred_username"));

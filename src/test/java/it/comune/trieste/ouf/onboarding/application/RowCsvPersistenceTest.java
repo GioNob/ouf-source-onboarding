@@ -4457,6 +4457,180 @@ class RowCsvPersistenceTest {
     assertThat(pageOf.publications(user).at("/0/withdrawn").asBoolean()).isTrue();
   }
 
+  /** What the page sends: the card as it was shown, and the reason. */
+  private ObjectNode retirement(JsonNode card,String reason) {
+    var body=JSON.createObjectNode().put("practice",scope.practiceRef().toString())
+        .put("commandId",UUID.randomUUID().toString()).put("reason",reason);
+    for(String proof:List.of("baseNumber","baseHash","cardId","cardHash")) body.set(proof,card.required(proof));
+    return body;
+  }
+
+  private ObjectNode retire(PrincipalContext actor,ObjectNode body) {
+    return pageOf.post(actor,"Nome "+actor.subjectId(),"withdraw",VisibilityTest.bytes(body));
+  }
+
+  private void refusedRetirement(PrincipalContext actor,ObjectNode body,int status,String code) {
+    assertThatThrownBy(()->retire(actor,body)).isInstanceOfSatisfying(DomainFailure.class,e->{
+      assertThat(e.status().value()).isEqualTo(status);
+      assertThat(e.code()).isEqualTo(code);
+    });
+  }
+
+  private VisibilityWithdrawals withdrawals(java.time.Instant epoch) {
+    return new VisibilityWithdrawals(db,transactions,channel,tenant,epoch);
+  }
+
+  private int withdrawalEvents() {
+    return db.sql("select count(*) from ouf_onboarding.row_mapping_withdrawal_outbox where source_id=:s").param("s",id)
+        .query(Integer.class).single();
+  }
+
+  @Test void thePersonWithdrawsOnceWhateverHappensToTheAnswer() throws Exception {
+    var worker=visible(java.time.Instant.EPOCH);
+    settleVisibility(worker);
+    var practice=scope.practiceRef();
+    var card=pageOf.page(user,practice).required("withdrawal");
+    assertThat(card.get("rows").asLong()).isPositive();
+    assertThat(card.at("/open/columns")).hasSize(2);
+    assertThat(card.get("approver").asText()).isEqualTo("author");
+    assertThat(java.time.Instant.parse(card.get("approvedAt").asText())).isBeforeOrEqualTo(java.time.Instant.now());
+    assertThat(pageOf.page(user,practice).get("withdrawal")).as("reading changes nothing").isEqualTo(card);
+    // A colleague who may close the columns cannot withdraw.
+    assertThat(pageOf.page(colleague,practice).has("withdrawal")).isFalse();
+    assertThatThrownBy(()->retire(colleague,retirement(card,"motivo"))).isInstanceOf(SecurityException.class);
+    for(String wrong:List.of(""," \n","x".repeat(501),"a\u0000b"))
+      refusedRetirement(user,retirement(card,wrong),400,"VISIBILITY_INVALID");
+    refusedRetirement(user,retirement(card,"motivo").put("extra",true),400,"VISIBILITY_INVALID");
+    refusedRetirement(user,(ObjectNode)retirement(card,"motivo").without("reason"),400,"VISIBILITY_INVALID");
+    // The card is older than what is public now.
+    assertThat(choose(user,second)).isEqualTo("CLOSING");
+    settleVisibility(worker);
+    refusedRetirement(user,retirement(card,"motivo"),409,"VISIBILITY_CARD_STALE");
+    assertThat(withdrawalEvents()).isZero();
+    var fresh=pageOf.page(user,practice).required("withdrawal");
+    assertThat(fresh.at("/open/columns")).hasSize(1);
+    // Two windows, then the same command again as after a lost answer.
+    var one=retirement(fresh,"Il significato era sbagliato");
+    var two=retirement(fresh,"Il significato era sbagliato");
+    var barrier=new CyclicBarrier(4);
+    try(var pool=Executors.newFixedThreadPool(4)) {
+      var answers=new ArrayList<Future<ObjectNode>>();
+      for(var body:List.of(one,two,one,two)) answers.add(pool.submit(()->{
+        barrier.await(10,TimeUnit.SECONDS);
+        return retire(user,body);
+      }));
+      for(var answer:answers) assertThat(answer.get(20,TimeUnit.SECONDS).get("result").asText()).isEqualTo("WITHDRAWING");
+    }
+    var again=retire(user,one);
+    assertThat(again).isEqualTo(JSON.createObjectNode().put("commandId",one.get("commandId").asText())
+        .put("result","WITHDRAWING").putNull("cardId").putNull("cardHash"));
+    refusedRetirement(user,one.deepCopy().put("reason","altro"),409,"VISIBILITY_COMMAND_REUSED");
+    refusedRetirement(user,retirement(fresh,"altro"),409,"VISIBILITY_CARD_STALE");
+    assertThat(withdrawalEvents()).isEqualTo(1);
+    assertThat(db.sql("select count(*) from ouf_onboarding.csv_visibility_history where source_id=:s and kind='WITHDRAW'")
+        .param("s",id).query(Integer.class).single()).isEqualTo(1);
+    assertThat(db.sql("select actor,actor_name,reason,card_hash from ouf_onboarding.csv_withdrawal_check").query().listOfRows())
+        .contains(Map.of("actor","author","actor_name","Nome author","reason","Il significato era sbagliato",
+            "card_hash",fresh.get("cardHash").asText()));
+    // The data are gone at once, before UDP answers.
+    var human=new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",user.scopes());
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"publishedData",true);
+    try { assertThatThrownBy(()->csv.published(human,practice)).isInstanceOfAny(DomainFailure.class,SecurityException.class); }
+    finally { org.springframework.test.util.ReflectionTestUtils.setField(csv,"publishedData",false); }
+    var page=pageOf.page(user,practice);
+    assertThat(page.has("withdrawal")).isFalse();
+    assertThat(page.get("withdrawn").asBoolean()).isTrue();
+    assertThat(page.get("done").asBoolean()).isFalse();
+    assertThat(page.get("reason").asText()).isEqualTo("Il significato era sbagliato");
+    assertThat(page.get("actorName").asText()).isEqualTo("Nome author");
+    assertThat(pageOf.publications(user).at("/0/done").asBoolean()).isFalse();
+    assertThatThrownBy(()->pageOf.page(colleague,practice)).isInstanceOfSatisfying(DomainFailure.class,
+        e->assertThat(e.status().value()).isEqualTo(404));
+    assertThat(withdrawals(java.time.Instant.EPOCH).step()).isTrue();
+    assertThat(pageOf.page(user,practice).get("done").asBoolean()).isTrue();
+    assertThat(pageOf.publications(user).at("/0/done").asBoolean()).isTrue();
+    assertThat(pageOf.page(user,practice).get("history")).hasSizeGreaterThan(1);
+    var saved=new VisibilityRecovery(db,tenant,java.time.Instant.EPOCH).snapshot().at("/withdrawals/0");
+    assertThat(saved.get("reason").asText()).isEqualTo("Il significato era sbagliato");
+    assertThat(saved.get("cardHash")).isEqualTo(fresh.get("cardHash"));
+  }
+
+  // Whatever is going on, and whoever does not answer, the end is always the same and nobody has to do anything.
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"UNKNOWN","CARD","CLOSING","OPENING","UDP_DOWN","RECEIPT_LOST","REFUSED"})
+  void aWithdrawalAlwaysReachesItsEnd(String moment) throws Exception {
+    var worker=visible(java.time.Instant.EPOCH);
+    if(!moment.equals("UNKNOWN")) settleVisibility(worker);
+    if(Set.of("CARD","OPENING").contains(moment)) {
+      assertThat(choose(user,second)).isEqualTo("CLOSING");
+      settleVisibility(worker);
+      if(moment.equals("CARD")) assertThat(choose(user,first,second)).isEqualTo("CARD");
+      else openWithCard(first,second);
+    }
+    if(moment.equals("CLOSING")) assertThat(choose(user,second)).isEqualTo("CLOSING");
+    var card=pageOf.page(user,scope.practiceRef()).required("withdrawal");
+    assertThat(retire(user,retirement(card,"motivo")).get("result").asText()).isEqualTo("WITHDRAWING");
+    var log=journal().log;
+    for(String request:List.of("card","review","pending","sending","confirm","closingSince")) assertThat(log.has(request)).as(request).isFalse();
+    visibilityDue();
+    assertThat(worker.step()).as("nothing else is sent").isFalse();
+    var job=withdrawals(java.time.Instant.EPOCH);
+    switch(moment) {
+      case "UDP_DOWN" -> peer.down=new RowDelivery.Transient(0,503);
+      case "REFUSED" -> peer.refusals.add(new SecurityException());
+      case "RECEIPT_LOST" -> doAnswer(call->{
+        peer.withdraw(call.getArgument(0));
+        throw new RowDelivery.Transient(0);
+      }).doAnswer(call->{
+        ObjectNode body=call.getArgument(0);
+        return "UDP".equals(call.getArgument(1))?peer.withdraw(body):JSON.createObjectNode().put("eventId",body.get("eventId").asText())
+            .put("bodyHash",hash(body)).put("receiptRef",UUID.randomUUID().toString()).put("duplicate",false);
+      }).when(channel).dispatch(any(),anyString(),any());
+      default -> { }
+    }
+    assertThat(job.step()).isTrue();
+    if(Set.of("UDP_DOWN","RECEIPT_LOST","REFUSED").contains(moment)) {
+      assertThat(pageOf.page(user,scope.practiceRef()).get("done").asBoolean()).isFalse();
+      peer.down=null;
+      db.sql("""
+          update ouf_onboarding.csv_withdrawal_check set attempts=400,first_at=clock_timestamp()-interval '30 hours',
+            due_at=clock_timestamp() where due_at is not null
+          """).update();
+      job=withdrawals(java.time.Instant.EPOCH); // After a restart.
+      assertThat(job.step()).isTrue();
+    }
+    assertThat(job.step()).isFalse();
+    assertThat(peer.withdrawn()).isTrue();
+    var page=pageOf.page(user,scope.practiceRef());
+    assertThat(page.get("done").asBoolean()).isTrue();
+    assertThat(page.get("reason").asText()).isEqualTo("motivo");
+  }
+
+  @Test void theChatFollowsTheWithdrawalUpToItsReceipt() throws Exception {
+    var worker=visible(java.time.Instant.EPOCH);
+    settleVisibility(worker);
+    var card=pageOf.page(user,scope.practiceRef()).required("withdrawal");
+    retire(user,retirement(card,"motivo riservato"));
+    var read=readings("HELD","APPROVED","READINESS_BACKOFF","READ_AGAIN");
+    assertThat(((Map<?,?>)read.get("next")).get("action")).isEqualTo("POLL");
+    assertThat((String)read.get("message")).startsWith("Ritiro in corso.");
+    assertThat(read).doesNotContainKeys("publicColumns","publishedDataUrl","visibilityUrl");
+    assertThat(withdrawals(java.time.Instant.EPOCH).step()).isTrue();
+    // The file can expire later: the answer stays the same.
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      db.sql("update ouf_onboarding.managed_file_asset set status='EXPIRED' where asset_id=:a").param("a",asset).update();
+    });
+    read=readings("HELD","WITHDRAWN","PUBLICATION_WITHDRAWN","NONE");
+    assertThat((Map<?,?>)read.get("next")).extracting("action","reasonCode").containsExactly("BLOCKED","CSV_WITHDRAWN");
+    assertThat(read.toString()).doesNotContain("motivo riservato");
+    assertThat(read).doesNotContainKeys("publicColumns","publishedDataUrl","visibilityUrl");
+    // A recovery asks for the receipt again: until it comes, the withdrawal is in progress.
+    org.springframework.test.util.ReflectionTestUtils.setField(configured,"permitsNotBefore","2026-01-01T00:00:00Z");
+    try { readings("HELD","APPROVED","READINESS_BACKOFF","READ_AGAIN"); }
+    finally { org.springframework.test.util.ReflectionTestUtils.setField(configured,"permitsNotBefore","1970-01-01T00:00:00Z"); }
+  }
+
   /** One pass of the job and of the deliveries, as they run every few seconds. */
   private void pass() {
     renewal().renew();
@@ -5406,17 +5580,22 @@ class RowCsvPersistenceTest {
     assertThat(incident(other)).isEmpty();
     var read=csv.read(user,id,scope.practiceRef());
     assertThat(read).containsEntry("state","BLOCKED");
-    assertThat((String)read.get("message")).contains("già pubblicati","precedente","correggere il modello","amministratore");
+    assertThat((String)read.get("message")).contains("già pubblicati","precedente","correggere il modello","va prima ritirata")
+        .doesNotContain("amministratore");
     var linked=execution(channel);
     for(String on:List.of("publishedData","visibilityEnabled"))
       org.springframework.test.util.ReflectionTestUtils.setField(linked,on,true);
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"execution",linked);
-    assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("già pubblicati","cambiare che cosa è pubblico")
+    assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("già pubblicati","cambiare che cosa è pubblico","ritirarla")
         .doesNotContain("amministratore");
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"execution",configured);
-    withdraw(other);
-    assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("è stata ritirata","ora puoi ricaricare il file")
-        .doesNotContain("amministratore");
+    // Withdrawn on its page, that is with its source disabled.
+    db.sql("update ouf_onboarding.source set status='DISABLED' where source_id=(select source_id from ouf_onboarding.csv_practice where practice_id=:p)")
+        .param("p",other).update();
+    read=csv.read(user,id,scope.practiceRef());
+    assertThat((String)read.get("message")).contains("è stata ritirata","ora puoi ricaricare il file").doesNotContain("amministratore");
+    assertThat(read).containsEntry("state","BLOCKED");
+    assertThat(((Map<?,?>)read.get("next")).get("reasonCode")).isEqualTo("CSV_DUPLICATE_WITHDRAWN");
   }
 
   private static final String PUBLISHED_BEFORE="I dati di questo file sono già pubblicati da una tua pratica precedente";

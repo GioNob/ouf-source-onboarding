@@ -62,6 +62,12 @@ final class VisibilityMachine {
     log.remove("card");
   }
 
+  /** No card and no closure outlives the publication. A delivery already in flight loses its turn. */
+  void withdraw() {
+    log.remove(List.of("pending","sending","card","confirm","closingSince","review"));
+    log.put("hidden",true);
+  }
+
   /** Reconcile an idle lookup, or settle exactly the event looked up by the worker. */
   void receive(ObjectNode remote,boolean applied,UUID approval,Instant now) {
     var before=current();
@@ -69,8 +75,7 @@ final class VisibilityMachine {
     log.set("state",remote);
     log.remove("flight");
     if(remote.path("withdrawn").asBoolean()) {
-      log.remove(List.of("pending","sending","card","confirm","closingSince","review"));
-      log.put("hidden",true);
+      withdraw();
       return;
     }
     boolean version=before!=null && !remote.get("bundleRef").equals(before.get("bundleRef"));

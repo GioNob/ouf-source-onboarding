@@ -46,7 +46,7 @@ public final class RowVisibility {
   private static DomainFailure missing() { return problem(404,"VISIBILITY_NOT_FOUND"); }
 
   private record Publication(UUID practice,String source,String ref,String issuer,String subject,String name,
-                             boolean withdrawn,boolean active) {
+                             boolean withdrawn,boolean active,boolean done) {
     boolean owner(PrincipalContext actor) { return issuer.equals(actor.issuer()) && subject.equals(actor.subjectId()); }
   }
 
@@ -61,9 +61,9 @@ public final class RowVisibility {
     if(actor.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
     return db.sql("""
         select p.practice_id,p.source_id,b.bundle_ref,p.issuer,p.subject_id,a.display_name,
-          exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=b.bundle_ref) withdrawn,
-          (true
-        """+ACTIVE+") eligible "+PUBLICATION+"""
+          w.event_id is not null withdrawn,(true
+        """+ACTIVE+") eligible,w.event_id is not null and "+RECEIVED+" done "+PUBLICATION+"""
+        left join ouf_onboarding.row_mapping_withdrawal_outbox w on w.scope=b.bundle_ref
         left join ouf_onboarding.managed_file_asset a on a.asset_id=p.asset_id
         where p.tenant_id=:t and x.phase='VISIBLE' and p.column_access_enabled
           and (cast(:id as uuid) is null or p.practice_id=:id)
@@ -71,8 +71,9 @@ public final class RowVisibility {
         order by p.practice_id
         """+(lock?" for update of s":"")).param("t",actor.tenantId()).param("id",id,java.sql.Types.OTHER)
         .param("i",actor.issuer()).param("u",actor.subjectId()).param("others",actor.scopes().contains(OTHERS))
+        .param("epoch",java.sql.Timestamp.from(Instant.parse(cutoff)))
         .query((r,i)->new Publication(r.getObject(1,UUID.class),r.getString(2),r.getString(3),r.getString(4),
-            r.getString(5),Objects.toString(r.getString(6),"Pubblicazione"),r.getBoolean(7),r.getBoolean(8)))
+            r.getString(5),Objects.toString(r.getString(6),"Pubblicazione"),r.getBoolean(7),r.getBoolean(8),r.getBoolean(9)))
         .list().stream().filter(p->p.owner(actor)?(p.active || p.withdrawn) &&
             allowed(actor,ManagedOnboardingReviewService.READ,p.source,"READ",lock):
             p.active && allowed(actor,OTHERS,p.source,"COMMAND",lock)).toList();
@@ -81,11 +82,15 @@ public final class RowVisibility {
   public JsonNode publications(PrincipalContext actor) {
     var result=JSON.createArrayNode();
     for(var p:available(actor,null,false)) result.addObject().put("practice",p.practice.toString()).put("name",p.name)
-        .put("owner",p.owner(actor)).put("withdrawn",p.withdrawn);
+        .put("owner",p.owner(actor)).put("withdrawn",p.withdrawn).put("done",p.done);
     return result;
   }
 
   private VisibilityPlan plan(Publication p) {
+    return approved(p).orElseThrow(RowVisibility::stale);
+  }
+
+  private Optional<VisibilityPlan> approved(Publication p) {
     return db.sql("""
         select c.model,r.personal_warnings from ouf_onboarding.onboarding_version v
         join ouf_onboarding.csv_transition t on t.practice_id=v.onboarding_version_id and t.version=v.lock_version
@@ -93,7 +98,7 @@ public final class RowVisibility {
         join ouf_onboarding.csv_revision r on r.practice_id=t.practice_id and r.revision=t.revision
         where t.practice_id=:p and t.phase='APPROVED'
         """).param("p",p.practice).query((r,i)->new VisibilityPlan(parseFile(r.getString(1)),
-            r.getString(2)==null?null:parseFile(r.getString(2)))).single();
+            r.getString(2)==null?null:parseFile(r.getString(2)))).optional();
   }
 
   private static boolean baseMatches(JsonNode request,JsonNode state) {
@@ -125,10 +130,29 @@ public final class RowVisibility {
     return out.put("cardHash",hash(out));
   }
 
+  /**
+   * The card to withdraw the publication: nothing is saved until the person confirms it. Its hash covers all that it
+   * shows and the state it starts from. Before the first answer of UDP that state is unknown, and the card says so.
+   */
+  private ObjectNode withdrawal(Publication p,VisibilityMachine m) {
+    var state=m==null || m.current()==null || !p.ref.equals(m.current().path("bundleRef").asText())?null:m.current();
+    var out=db.sql("""
+        select d.decided_at,o.artifact from ouf_onboarding.csv_execution x
+        join ouf_onboarding.approval_decision d on d.challenge_id=x.challenge_id
+        join ouf_onboarding.row_lot_outcome o on o.receipt_id=x.receipt_id where x.practice_id=:p
+        """).param("p",p.practice).query((r,i)->JSON.createObjectNode().put("approvedAt",r.getTimestamp(1).toInstant().toString())
+            .put("rows",parseFile(r.getString(2)).required("represented").asLong())).single();
+    out.put("practice",p.practice.toString()).put("name",p.name).put("bundleRef",p.ref).put("approver",p.subject)
+        .put("baseNumber",state==null?0:state.get("number").asLong()).put("baseHash",state==null?EMPTY:state.get("stateHash").asText());
+    out.set("open",state==null?null:state.get("open"));
+    out.put("cardId",UUID.nameUUIDFromBytes(hash(out).getBytes(java.nio.charset.StandardCharsets.US_ASCII)).toString());
+    return out.put("cardHash",hash(out));
+  }
+
   public ObjectNode page(PrincipalContext actor,UUID practice) {
     var p=available(actor,practice,false).stream().findFirst().orElseThrow(RowVisibility::missing);
     var out=JSON.createObjectNode().put("practice",practice.toString()).put("name",p.name)
-        .put("owner",p.owner(actor)).put("withdrawn",p.withdrawn);
+        .put("owner",p.owner(actor)).put("withdrawn",p.withdrawn).put("done",p.done);
     var history=out.putArray("history");
     db.sql("""
         select actor,recorded_at,kind,before_state,after_state,actor_name from ouf_onboarding.csv_visibility_history
@@ -141,21 +165,19 @@ public final class RowVisibility {
           return item;
         }).list().forEach(history::add);
     if(p.withdrawn) {
+      // Only the names that the history needs.
+      approved(p).map(VisibilityPlan::description).ifPresent(names->out.setAll(names.retain("fields","links")));
       db.sql("""
-          select w.effective_at,k.actor,k.reason,k.actor_name,not exists(
-            select from ouf_onboarding.row_mapping_withdrawal_outbox o
-            join ouf_onboarding.row_control_delivery d on d.event_id=o.event_id
-            left join ouf_onboarding.csv_withdrawal_check chk on chk.event_id=o.event_id
-            where o.source_id=w.source_id and o.tenant_id=w.tenant_id
-              and (d.state<>'ACK' or chk.epoch is distinct from :epoch)) done
+          select w.effective_at,k.actor,k.reason,k.actor_name
           from ouf_onboarding.row_mapping_withdrawal_outbox w left join ouf_onboarding.csv_withdrawal_check k using(event_id)
           where w.scope=:ref
-          """).param("ref",p.ref).param("epoch",java.sql.Timestamp.from(Instant.parse(cutoff)))
+          """).param("ref",p.ref)
           .query((r,i)->out.put("at",r.getTimestamp(1).toInstant().toString())
-              .put("actor",r.getString(2)).put("reason",r.getString(3)).put("actorName",r.getString(4)).put("done",r.getBoolean(5))).single();
+              .put("actor",r.getString(2)).put("reason",r.getString(3)).put("actorName",r.getString(4))).single();
       return out;
     }
     var m=store.read(actor.tenantId(),p.source,false).orElse(null);
+    if(p.owner(actor)) out.set("withdrawal",withdrawal(p,m));
     if(m==null || m.current()==null || !p.ref.equals(m.current().path("bundleRef").asText())) return out;
     var plan=plan(p);
     var now=Instant.now();
@@ -211,6 +233,14 @@ public final class RowVisibility {
               Set.of("APPROVE","REJECT").contains(body.path("decision").asText("")),INVALID);
           else require(body.size()==6,INVALID);
         }
+        case "withdraw" -> {
+          uuid(body.path("cardId"));
+          String reason=body.path("reason").asText("");
+          require(body.size()==7 && body.path("cardHash").asText("").matches("sha256:[0-9a-f]{64}")
+              && body.path("reason").isTextual() && !reason.isBlank() && reason.length()<=500
+              && !java.util.regex.Pattern.compile("[\\p{Cntrl}&&[^\r\n\t]]").matcher(reason).find()
+              && java.nio.charset.StandardCharsets.UTF_8.newEncoder().canEncode(reason),INVALID);
+        }
         default -> throw new IllegalArgumentException();
       }
       return body;
@@ -229,6 +259,11 @@ public final class RowVisibility {
         throw problem(409,"VISIBILITY_CHANGE_IN_PROGRESS");
       db.sql("select bundle_id from ouf_authorization.active_policy_bundle where singleton_key for share")
           .query(String.class).optional().orElseThrow(SecurityException::new);
+      // A second window waits here, and only then reads: it finds the withdrawal of the first one.
+      db.sql("""
+          select s.source_id from ouf_onboarding.source s join ouf_onboarding.csv_practice p using(source_id)
+          where p.practice_id=:p and p.tenant_id=:t for update of s
+          """).param("p",practice).param("t",actor.tenantId()).query(String.class).optional();
       var p=available(actor,practice,true).stream().findFirst().orElseThrow(RowVisibility::missing);
       if(p.owner(actor) && !allowed(actor,RowModelService.REVIEW,p.source,"COMMAND",true)) throw new SecurityException();
       if(!p.owner(actor) && !action.equals("visibility")) throw new SecurityException();
@@ -250,7 +285,7 @@ public final class RowVisibility {
             if(!digest.equals(r.getString(1))) throw problem(409,"VISIBILITY_COMMAND_REUSED");
             return parseFile(r.getString(2));
           }).single();
-      if(!p.active) throw stale();
+      if(!p.active && !action.equals("withdraw")) throw stale();
       var response=JSON.createObjectNode().put("commandId",key.toString()).putNull("cardId").putNull("cardHash");
       var prior=card==null?Optional.<String>empty():db.sql("""
           select response->>'result' from ouf_onboarding.csv_visibility_command where practice_id=:p and card_id=:c
@@ -265,7 +300,11 @@ public final class RowVisibility {
             """).param("t",actor.tenantId()).param("s",p.source).param("at",body.get("closedAt").asText()).update();
         response.put("result","SEEN");
       } else if(prior.isPresent()) response.put("result",prior.get());
-      else {
+      else if(action.equals("withdraw")) {
+        if(!p.active) throw stale();
+        withdraw(actor,name,p,body);
+        response.put("result","WITHDRAWING");
+      } else {
         var m=store.read(actor.tenantId(),p.source,true).orElseThrow(RowVisibility::stale);
         if(m.current()==null || !p.ref.equals(m.current().path("bundleRef").asText())) throw stale();
         var before=m.log.deepCopy();
@@ -281,6 +320,30 @@ public final class RowVisibility {
           .param("k",key).param("r",canonical(response)).update();
       return response;
     });
+  }
+
+  /**
+   * PUBLISHED -> WITHDRAWING: the disabled source, as for every other withdrawal. From there the deliveries go on by
+   * themselves. WITHDRAWING -> WITHDRAWN: the receipts of every version. There is no way back.
+   */
+  private void withdraw(PrincipalContext actor,String name,Publication p,ObjectNode body) {
+    store.ensure(actor.tenantId(),p.source);
+    var m=store.read(actor.tenantId(),p.source,true).orElseThrow();
+    var card=withdrawal(p,m);
+    for(String field:List.of("baseNumber","baseHash","cardId","cardHash"))
+      if(!body.get(field).asText().equals(card.get(field).asText())) throw stale();
+    m.withdraw();
+    store.save(m);
+    store.history(m,actor.subjectId(),name,"WITHDRAW",card.get("open"),open(List.of(),List.of()),uuid(body.get("commandId")));
+    long before=db.sql("select coalesce(max(sequence),0) from ouf_onboarding.row_mapping_withdrawal_outbox where tenant_id=:t and source_id=:s")
+        .param("t",actor.tenantId()).param("s",p.source).query(Long.class).single();
+    db.sql("update ouf_onboarding.source set status='DISABLED' where source_id=:s").param("s",p.source).update();
+    require(db.sql("""
+        insert into ouf_onboarding.csv_withdrawal_check(event_id,actor,actor_name,reason,card_hash)
+        select event_id,:a,:name,:r,:h from ouf_onboarding.row_mapping_withdrawal_outbox
+        where tenant_id=:t and source_id=:s and sequence>:n
+        """).param("a",actor.subjectId()).param("name",name,java.sql.Types.VARCHAR).param("r",body.get("reason").asText())
+        .param("h",card.get("cardHash").asText()).param("t",actor.tenantId()).param("s",p.source).param("n",before).update()>0,INVALID);
   }
 
   private String change(PrincipalContext actor,String name,Publication p,VisibilityMachine m,VisibilityPlan plan,

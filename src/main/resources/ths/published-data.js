@@ -12,7 +12,7 @@
     422: 'Questa riga è troppo grande per la pagina. Riprovare non serve. I dati restano pubblicati.',
     503: 'Il servizio non è disponibile. Riprova più tardi.'
   };
-  let cursor, identity, verified, loading=false, linkedPage=false;
+  let cursor, identity, verified, loading=false, linkedPage=false, withdrawn=false;
   function child(parent, tag, text) {
     const node=document.createElement(tag);
     if (text!==undefined) node.textContent=text;
@@ -142,6 +142,7 @@
     }
   }
   function retry() {
+    if (withdrawn) return stop();
     byId('status').textContent = 'Non è stato possibile caricare la pagina completa. Riprova tra poco.';
     more.textContent = 'Riprova';
     more.hidden = false;
@@ -152,7 +153,7 @@
     head.replaceChildren();
     byId('grid').hidden = more.hidden = true;
     document.title = byId('title').textContent = 'I tuoi dati pubblicati';
-    byId('status').textContent = messages[status] || messages[503];
+    byId('status').textContent = withdrawn ? '' : messages[status] || messages[503];
   }
   async function load() {
     if (more.disabled || loading || waiting()) return;
@@ -174,6 +175,7 @@
         return response.status >= 500 ? retry() : stop(response.status);
       }
       const data = await response.json();
+      if (withdrawn) return stop(); // The answer left before the withdrawal.
       if ((!data.groups && !data.columns.length) || !data.count) return stop(404);
       if (cursor && linkedPage!==!!data.groups) return stop(409);
       if (!data.identity || data.verified.length !== data.columns.length) return retry();
@@ -256,7 +258,10 @@
     return;
   }
   const panel=byId('visibility-body'), note=byId('visibility-status');
-  const endpoint='api/visibility';
+  const endpoint='api/visibility', WITHDRAW='/withdraw';
+  const address=path=>path===WITHDRAW ? 'api/withdraw' : endpoint+path;
+  const leaving=byId('withdrawal'), leavingBody=byId('withdrawal-body'), leavingNote=byId('withdrawal-status');
+  let spot=note, leavingOpen=false, reason='', leavingShown;
   let page, slot, submitting=false, shown, timer, polls=0, read;
   const draft=new Map();
   const when=stamp=>new Date(stamp).toLocaleString('it-IT');
@@ -272,8 +277,8 @@
     return b;
   }
   function message(text) {
-    note.textContent=text;
-    note.focus();
+    spot.textContent=text;
+    spot.focus();
   }
   function summary(parent,open) {
     child(parent,'p','Colonne pubbliche · '+names(open.columns));
@@ -364,12 +369,81 @@
       send('',{openColumns});
     });
   }
+  // The card is built only from what the server sent with its proof. Reading it changes nothing.
+  function withdrawal() {
+    const card=page.withdrawal;
+    leaving.hidden=!card;
+    const content=JSON.stringify([card,leavingOpen]);
+    if (content===leavingShown) return; // Whoever is writing the reason is not interrupted.
+    leavingShown=content;
+    leavingBody.replaceChildren();
+    if (!card) return;
+    const toggle=open=>{
+      leavingOpen=open;
+      leavingNote.textContent='';
+      withdrawal();
+      leavingBody.querySelector(open?'h3':'button').focus();
+    };
+    if (!leavingOpen) {
+      child(leavingBody,'p','Togli i dati a tutti, anche se erano già pubblici. Prima di confermare vedi una scheda con che cosa succede.');
+      button(leavingBody,'Apri la scheda del ritiro',()=>toggle(true));
+      return;
+    }
+    const block=child(leavingBody,'section');
+    child(block,'h3','Controlla prima di ritirare').tabIndex=-1;
+    const facts=child(block,'dl');
+    const known=card.open;
+    for (const [label,value] of [['File',card.name],['Righe',card.rows.toLocaleString('it-IT')],
+      ['Colonne pubbliche adesso',known ? names(known.columns) : 'Lo sto ancora verificando'],
+      ['Approvata il',when(card.approvedAt)+' da '+person(card.approverName,card.approver)]]) {
+      child(facts,'dt',label);
+      child(facts,'dd',value);
+    }
+    const effects=child(block,'ul');
+    for (const text of ['I dati spariscono per tutti. Questa pubblicazione non si può ripristinare.',
+      'Il file originale resta conservato. Le copie già scaricate restano a chi le ha.',
+      'Se il file era giusto ma il significato sbagliato, dopo il ritiro puoi ripubblicarlo.']) child(effects,'li',text);
+    const label=child(block,'label','Perché la ritiri? (obbligatorio, al massimo 500 caratteri)');
+    const box=child(block,'textarea');
+    label.htmlFor=box.id='withdrawal-reason';
+    box.required=true;
+    box.maxLength=500;
+    box.value=reason;
+    box.setAttribute('aria-describedby','withdrawal-status');
+    box.oninput=()=>{
+      reason=box.value;
+      box.setAttribute('aria-invalid','false');
+    };
+    button(block,'Ritira per tutti',()=>{
+      if (!reason.trim()) {
+        leavingNote.textContent='Scrivi il motivo del ritiro. Resterà in questa pagina.';
+        box.setAttribute('aria-invalid','true');
+        box.focus();
+        return;
+      }
+      send(WITHDRAW,{baseNumber:card.baseNumber,baseHash:card.baseHash,cardId:card.cardId,cardHash:card.cardHash,reason});
+    });
+    button(block,'Annulla',()=>toggle(false)).className='quiet';
+  }
   function show() {
     panel.replaceChildren();
     child(panel,'h3',page.name);
+    byId('visibility-title').textContent=!page.withdrawn ? 'Cambia che cosa è pubblico' :
+      page.done ? 'Pubblicazione ritirata' : 'Ritiro in corso';
+    withdrawal();
     if (page.withdrawn) {
-      child(panel,'p',(page.done?'Pubblicazione ritirata':'Ritiro in corso')+' · '+[person(page.actorName,page.actor),when(page.at),page.reason].filter(Boolean).join(' · '));
-      if (!page.actor || !page.reason) child(panel,'p','Non sono disponibili il nome di chi ha chiesto il ritiro e il motivo.');
+      withdrawn=true;
+      byId('held').hidden=true;
+      stop();
+      const who=person(page.actorName,page.actor);
+      if (page.done) child(panel,'strong','Ritirata il '+when(page.at)+(who?' da '+who:'')+'.');
+      else {
+        child(panel,'strong','Ritiro in corso. Sto riprovando da solo.');
+        child(panel,'p','Chiesto il '+when(page.at)+(who?' da '+who:'')+'. I dati non sono già più in questa pagina. Non devi fare nulla.');
+      }
+      if (page.reason) child(panel,'p','Motivo: '+page.reason);
+      if (!page.actor || !page.reason) child(panel,'p','Chi e perché non sono disponibili. Succede dopo un ripristino, o se il ritiro non è partito da questa pagina.');
+      child(panel,'p','Il file originale è conservato. Per pubblicarlo di nuovo, anche con un altro significato, ricaricalo dalla chat. Questa pubblicazione resta ritirata.');
     } else if (page.state) {
       const notice=page.notice || read;
       if (notice) {
@@ -398,7 +472,7 @@
       child(history,'summary','Storia delle modifiche');
       for (const h of page.history) {
         const kind={CLOSE:'Chiusura richiesta',APPROVED:'Apertura approvata',REJECTED:'Apertura rifiutata',
-          CONFIRMED:'Colonne confermate',REFUSED:'Modifica non applicata',STATE:'Stato verificato'}[h.kind];
+          CONFIRMED:'Colonne confermate',WITHDRAW:'Ritiro richiesto',REFUSED:'Modifica non applicata',STATE:'Stato verificato'}[h.kind];
         child(history,'h3',kind+' · '+(h.actor==='UDP'?'servizio dati':person(h.name,h.actor))+' · '+when(h.at));
         for (const [title,value] of [['Prima',h.before],['Dopo',h.after]]) if (value) {
           child(history,'strong',title);
@@ -431,9 +505,10 @@
   async function send(path,extra,saved) {
     if (submitting) return;
     submitting=true;
-    panel.inert=true;
+    panel.inert=leaving.inert=true;
+    spot=path===WITHDRAW ? leavingNote : note;
     try {
-      const body=saved?.body || {practice,baseNumber:page.state.number,baseHash:page.state.stateHash,...extra};
+      const body=saved?.body || {practice,baseNumber:page.state?.number,baseHash:page.state?.stateHash,...extra};
       const key=JSON.stringify([path,body]);
       const old=pending();
       const job=old?.key===key?old:{key,path,body,id:crypto.randomUUID(),attempts:0};
@@ -446,11 +521,11 @@
           return;
         }
         job.attempts++;
-        note.textContent='Sto salvando. Lascia aperta questa pagina.';
+        spot.textContent='Sto salvando. Lascia aperta questa pagina.';
         sessionStorage.setItem(slot,JSON.stringify(job));
         let response;
         try {
-          response=await ThsSession.fetch(endpoint+path,{method:'POST',cache:'no-store',redirect:'error',
+          response=await ThsSession.fetch(address(path),{method:'POST',cache:'no-store',redirect:'error',
             headers:{'Content-Type':'application/json',[page.csrfHeader]:page.csrfToken},
             body:JSON.stringify({...job.body,commandId:job.id}),signal:AbortSignal.timeout(30000)});
           if (response.ok) {
@@ -458,7 +533,11 @@
             if (answer.commandId!==job.id) throw Error();
             sessionStorage.removeItem(slot);
             draft.clear();
-            const feedback={UNCHANGED:'Non ci sono modifiche.',CLOSING:'Chiusura salvata. Attendi la conferma.',
+            if (path===WITHDRAW) {
+              reason='';
+              leavingOpen=false;
+            }
+            const feedback={WITHDRAWING:'Ritiro salvato. I dati non sono più in questa pagina.',UNCHANGED:'Non ci sono modifiche.',CLOSING:'Chiusura salvata. Attendi la conferma.',
               CLOSING_CARD:'Chiusura salvata. Ricontrolla le aperture dopo la consegna.',
               CLOSING_REVIEW:'Chiusura salvata. Le colonne da aprire non sono state inviate, perché nel frattempo lo stato è cambiato. Dopo la conferma puoi riprenderle.',
               CARD:'Controlla la scheda di apertura.',APPROVED:'Hai approvato. Attendi la consegna.',
@@ -467,10 +546,13 @@
           }
           if (response.status!==429 && response.status<500) {
             if (response.status===401) {
-              note.textContent='Non ancora salvata. Accedi di nuovo da questa scheda del browser: poi la invio da solo.';
+              spot.textContent='Non ancora salvata. Accedi di nuovo da questa scheda del browser: poi la invio da solo.';
               return;
             }
             sessionStorage.removeItem(slot);
+            if (path===WITHDRAW) return refresh(()=>page.withdrawn ? 'Il ritiro era già stato chiesto. Qui sotto trovi quando, da chi e perché.' :
+              response.status===409 ? 'Nel frattempo qualcosa è cambiato. La scheda è aggiornata e il motivo è conservato. Controllala e conferma di nuovo.' :
+              'Non ho potuto ritirare la pubblicazione. Può farlo solo chi l’ha approvata.');
             return refresh(response.status===409?'Lo stato è cambiato o c’è una modifica in corso. Controlla di nuovo la scheda.':
               'Non ho potuto salvare la modifica. Verifica i tuoi permessi e le colonne scelte.');
           }
@@ -482,7 +564,7 @@
       };
       await attempt();
     } catch {
-      panel.inert=false;
+      panel.inert=leaving.inert=false;
       submitting=false;
       message('Non salvata. Questo browser non riesce a conservare la richiesta. Controlla lo stato prima di riprovare.');
     }
@@ -494,6 +576,7 @@
       if (!response.ok) {
         if (again && response.status!==403 && response.status!==404) return watch();
         visibility.hidden=response.status===403 || response.status===404;
+        if (visibility.hidden) leaving.hidden=true;
         if (!visibility.hidden) message('Non riesco a verificare la visibilità. Aggiorna la pagina tra poco.');
         return;
       }
@@ -505,6 +588,7 @@
         for (const item of result) {
           const line=child(panel,'p');
           child(line,'a',item.name+(item.owner?'':' · pubblicata da un collega')).href='?'+new URLSearchParams({practice:item.practice});
+          if (item.withdrawn) child(line,'span',item.done?' · ritirata':' · ritiro in corso');
         }
         return;
       }
@@ -519,14 +603,15 @@
       shown=content;
       show();
       // The delivery is over, but that is not always what the person had asked for.
-      if (again && !timer) note.textContent=page.owner && page.confirmation?'I dati sono ancora nascosti. Controlla la scheda e conferma le colonne.':
+      if (again && !timer) note.textContent=page.withdrawn?'Ritiro confermato. I dati non sono più pubblicati.':page.owner && page.confirmation?'I dati sono ancora nascosti. Controlla la scheda e conferma le colonne.':
         page.review?'Lo stato è aggiornato, ma ci sono aperture non applicate. Controllale e, se servono, chiedile di nuovo.':
         'Lo stato è aggiornato e confermato.';
       submitting=false;
-      panel.inert=false;
-      if (feedback) message(feedback);
+      panel.inert=leaving.inert=false;
+      if (page.withdrawn) spot=note;
+      if (feedback) message(typeof feedback==='function' ? feedback() : feedback);
       const job=pending();
-      if (job && job.body.practice===practice && ['','/confirm','/decide'].includes(job.path)) send(job.path,null,job);
+      if (job && job.body.practice===practice && ['','/confirm','/decide',WITHDRAW].includes(job.path)) send(job.path,null,job);
     } catch {
       if (again) return watch();
       visibility.hidden=false;

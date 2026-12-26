@@ -30,3 +30,17 @@ button:disabled { cursor: wait; }
 #visibility button { margin-right: .75rem; }
 #visibility button + button { color: #004880; background: white; box-shadow: inset 0 0 0 1px currentColor; }
 #visibility-status { font-weight: 600; }
+#withdrawal { margin-top: 1.5rem; background: white; border-inline-start: .35rem solid #a3231f; padding: 1rem clamp(1rem,3vw,2rem); overflow-wrap: anywhere; }
+#withdrawal h2 { margin-top: 0; }
+#withdrawal section { margin-top: 1rem; padding: 1rem; background: #fbeeed; }
+#withdrawal dl { display: grid; grid-template-columns: minmax(8rem,auto) 1fr; gap: .4rem 1.25rem; margin: 0 0 1rem; }
+#withdrawal dt { font-weight: 650; }
+#withdrawal dd { margin: 0; }
+#withdrawal li { margin-block: .35rem; }
+#withdrawal label { display: block; margin-top: 1rem; font-weight: 650; }
+#withdrawal textarea { box-sizing: border-box; width: 100%; min-height: 6rem; padding: .6rem; font: inherit; color: inherit; border: 1px solid #5b7083; }
+#withdrawal textarea[aria-invalid=true] { border: 2px solid #a3231f; }
+#withdrawal button { margin-right: .75rem; background: #a3231f; }
+#withdrawal button.quiet { color: #004880; background: white; box-shadow: inset 0 0 0 1px currentColor; }
+#withdrawal-status { font-weight: 600; }
+@media (max-width: 36rem) { #withdrawal dl { grid-template-columns: 1fr; gap: 0; } #withdrawal dd { margin-bottom: .6rem; } }

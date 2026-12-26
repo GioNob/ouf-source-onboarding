@@ -813,13 +813,15 @@ public class RowCsvPractice {
 
   public ObjectNode row(PrincipalContext actor,Scope scope,JsonNode args) {
     require("ROW_MODEL".equals(args.path("view").textValue()) && RowV2.is(args),"ROW_CONTRACT");
-    var h=head(actor.tenantId(),scope.practiceRef(),false);
+    // A withdrawn publication keeps its verified model for its owner, without the link to the data and with nothing to lock.
+    boolean withdrawn=execution!=null && execution.withdrawal(scope.practiceRef()).isPresent();
+    var h=head(actor.tenantId(),scope.practiceRef(),false,withdrawn);
     if (!scope.analysisId().equals(h.analysis()) || !Objects.equals(h.batch(),args.path("batchId").textValue())
         || !h.unit().equals(SourceUnitProfiles.Reference.parse(args.path("unitProfileRef")))) throw stale();
     readAuthority(actor,h);
-    live(h);
+    if (!withdrawn) live(h);
     return tx.execute(status->{
-      var current=lock(h);
+      var current=withdrawn?h:lock(h);
       readAuthority(actor,current);
       if (current.phase()==Phase.STALE || current.phase()==Phase.REJECTED) throw stale();
       var out=JSON.createObjectNode().put("analysisId",current.batch()).put("practiceRef",current.id().toString())
@@ -2307,13 +2309,15 @@ public class RowCsvPractice {
         out.put("next",recorded());
         return CsvPracticeState.REJECTED;
       }
+      var withdrawal=h.phase()==Phase.APPROVED?execution.withdrawal(h.id()):Optional.<Boolean>empty();
+      if (withdrawal.isPresent()) return RowCsvExecution.withdrawn(withdrawal.get(),out);
       var expiry=files.expiry(List.of(h.asset())).getOrDefault(h.asset(),Map.of());
       var next="EXPIRED".equals(expiry.get("phase"))
           ?SourceApiNext.blocked("CSV_FILE_EXPIRED","AGENT",List.of(),(String)expiry.get("note")):RowCsvExecution.revoked();
       out.put("state","HELD");
       out.put("message",next.get("userMessage"));
       out.put("next",next);
-      return CsvPracticeState.WITHDRAWN;
+      return CsvPracticeState.REVOKED;
     }
     vocabularyRefusal(h).ifPresent(refusal->{
       var known=JSON.createObjectNode().put("revision",refusal.revision()).put("basisHash",refusal.basis());

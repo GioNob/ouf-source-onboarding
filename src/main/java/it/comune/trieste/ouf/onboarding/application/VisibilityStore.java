@@ -49,6 +49,14 @@ final class VisibilityStore {
         .param("r",request,java.sql.Types.OTHER).update();
   }
 
+  /** Of the withdrawal w. Every version has the receipt of both recipients, checked again after a recovery. */
+  static final String RECEIVED="""
+      not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox o
+        join ouf_onboarding.row_control_delivery r on r.event_id=o.event_id
+        left join ouf_onboarding.csv_withdrawal_check t on t.event_id=o.event_id
+        where o.source_id=w.source_id and o.tenant_id=w.tenant_id
+          and (r.state<>'ACK' or t.event_id is not null and t.epoch is distinct from :epoch))
+      """;
   static final String PUBLICATION="""
       from ouf_onboarding.csv_practice p
       join ouf_onboarding.csv_execution x on x.practice_id=p.practice_id

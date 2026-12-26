@@ -28,7 +28,10 @@ enum CsvPracticeState {
   PUBLISHED(State.ACTIVE,Reason.PUBLICATION_ACTIVE,Action.NONE),
   /** Another practice of the same person publishes the same content. */
   REPLACED(State.SUPERSEDED,Reason.PUBLICATION_SUPERSEDED,Action.NONE),
-  WITHDRAWN(State.REVOKED,Reason.PUBLICATION_REVOKED,Action.NONE);
+  /** The authorization was withdrawn, or the source disabled before the publication. */
+  REVOKED(State.REVOKED,Reason.PUBLICATION_REVOKED,Action.NONE),
+  /** A person withdrew the publication, and every recipient has confirmed. Until then it is WAITING. */
+  WITHDRAWN(State.WITHDRAWN,Reason.PUBLICATION_WITHDRAWN,Action.NONE);
 
   private final State state;
   private final Reason reason;
@@ -55,7 +58,7 @@ enum CsvPracticeState {
   /** From the approval on. A closure counts more than the phase it interrupted. */
   static CsvPracticeState of(String phase,String closure,boolean waiting) {
     if (closure!=null) return switch (closure) {
-      case "REVOKED" -> WITHDRAWN;
+      case "REVOKED" -> REVOKED;
       case "SUPERSEDED", "DUPLICATE" -> REPLACED;
       default -> STOPPED;
     };

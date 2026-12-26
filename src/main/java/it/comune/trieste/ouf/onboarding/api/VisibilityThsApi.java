@@ -50,10 +50,13 @@ final class VisibilityThsApi {
         || request.getParameterMap().size()!=1 || request.getParameterValues("practice").length!=1)
       return error(400,"VISIBILITY_INVALID");
     var token=csrf(request);
-    return ok(service.page(actor,UUID.fromString(id)).put("csrfHeader",token.getHeaderName()).put("csrfToken",token.getToken()));
+    var page=service.page(actor,UUID.fromString(id));
+    // Only the person who approved gets this card, so the name is the one of this session.
+    if(page.path("withdrawal") instanceof com.fasterxml.jackson.databind.node.ObjectNode card) card.put("approverName",name());
+    return ok(page.put("csrfHeader",token.getHeaderName()).put("csrfToken",token.getToken()));
   }
 
-  @PostMapping(value={"/visibility","/visibility/decide","/visibility/confirm","/visibility/seen"},consumes=MediaType.APPLICATION_JSON_VALUE)
+  @PostMapping(value={"/visibility","/visibility/decide","/visibility/confirm","/visibility/seen","/withdraw"},consumes=MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<?> post(HttpServletRequest request,@RequestBody byte[] body) {
     var actor=principal(request);
     if(request.getQueryString()!=null) return error(400,"VISIBILITY_INVALID");

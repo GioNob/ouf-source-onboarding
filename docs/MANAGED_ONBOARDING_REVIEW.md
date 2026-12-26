@@ -40,7 +40,9 @@ The stored version of a CSV practice stays `DRAFT` until its publication. Every 
 | Published, with `publishedDataUrl` when the data page is enabled | `ACTIVE` | `PUBLICATION_ACTIVE` | `NONE` |
 | Same content published by another practice of the same person | `SUPERSEDED` | `PUBLICATION_SUPERSEDED` | `NONE` |
 | Refused | `REJECTED` | `REVIEW_REJECTED` | `NONE` |
-| Withdrawn, or source disabled | `REVOKED` | `PUBLICATION_REVOKED` | `NONE` |
+| Withdrawal of a publication in progress, `next` `POLL` | `APPROVED` | `READINESS_BACKOFF` | `READ_AGAIN` |
+| Publication withdrawn, with the receipts of UDP and Ingestion: `CSV_WITHDRAWN` | `WITHDRAWN` | `PUBLICATION_WITHDRAWN` | `NONE` |
+| Authorization revoked, or source disabled before the publication | `REVOKED` | `PUBLICATION_REVOKED` | `NONE` |
 
 A CSV practice also returns `heldRows` and `rowCount`, from its card to the publication: how many rows of the file wait in quarantine, and how many it has. `rowOutcome` has all the counts, the reasons and the questions about a key, also when a proposal is refused: see the [contract](../contracts/ouf.csv-row-outcome.v1/CONTRATTO.md). The rows themselves, with their reasons and cells, are only on the trusted page:
 
