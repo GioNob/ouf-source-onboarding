@@ -43,6 +43,32 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
         null,p.scope.practiceRef(),"CSV_TEST","part-0",false);
   }
 
+  @Test void newReferencesAreDrawnOnceForEachRevision() throws Exception {
+    var none=JSON.createArrayNode();
+    var p=new Practice(2);
+    p.proposal();
+    var model=(ObjectNode)p.callback().get("model");
+    // The published version called its group another name, so the new one needs new references.
+    var before=model.deepCopy();
+    ((ObjectNode)before.at("/plan/groups/0")).put("id","before");
+    ((ObjectNode)before.get("result")).set("binding",RowModel.binding(before));
+    var create=p.open.deepCopy();
+    create.putObject("destination").put("mode","NEW");
+    var base=RowCsvVersionTest.base(before,CsvComparison.freeze(create,before,p.bytes,RowCsvChoices.NONE,
+        CsvIdentityPlan.first(before,UUID::randomUUID),null,UUID.randomUUID(),"CSV_TEST","part-0",false));
+    create.putObject("destination").put("mode","REPLACE").put("sourceId",p.id)
+        .put("basePracticeRef",base.start().get("practiceRef").asText())
+        .put("basePublicationRef",base.outcome().at("/lot/scope/bundleRef").asText());
+    var practice=p.scope.practiceRef();
+    java.util.concurrent.Callable<CsvComparisons.Key> prepare=()->worker((op,request)->{throw new AssertionError(op);})
+        .prepare(create,model,p.bytes,RowCsvChoices.NONE,base,none,practice,"CSV_TEST","part-0",false);
+    try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var both=pool.invokeAll(List.of(prepare,prepare));
+      assertEquals(both.get(0).get(),both.get(1).get());
+    }
+    prepare.call();
+  }
+
   @Test void closeOthersAloneDoesNotAllowReplacement() throws Exception {
     var p=new Practice(2);
     var actor=new PrincipalContext("author",p.tenant,PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",

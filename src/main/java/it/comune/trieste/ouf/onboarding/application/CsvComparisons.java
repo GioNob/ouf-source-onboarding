@@ -5,7 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.*;
 import java.util.*;
 import java.time.*;
-import java.util.function.Supplier;
+import java.util.function.*;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.*;
@@ -68,20 +68,20 @@ final class CsvComparisons {
               JsonNode changes,
               UUID practice,String type,String partition,boolean confirm) {
     var key=new Key(practice,model.required("revision").asInt());
+    require(base!=null || changes.isArray() && changes.isEmpty(),"CSV_RENAME");
+    // The references are drawn once for each revision. A repetition, or a replica that lost the race, takes the saved ones.
+    Function<JsonNode,CsvComparison> freeze=saved->{
+      var source=new CsvIdentityPlan.Source(saved==null?null:saved.required("identityPlan"),UUID::randomUUID,
+          (node,step)->authority.single(model,node,step));
+      var plan=base==null?CsvIdentityPlan.first(model,source)
+          :CsvIdentityPlan.inherit(base,model,changes,authority::rename,source);
+      return CsvComparison.freeze(create,model,file,choices,plan,base,practice,type,partition,confirm);
+    };
     var existing=store.opening(key);
-    JsonNode plan;
-    if(base==null) {
-      require(changes.isArray() && changes.isEmpty(),"CSV_RENAME");
-      plan=existing.map(s->s.required("identityPlan")).orElseGet(()->CsvIdentityPlan.first(model,UUID::randomUUID,
-          (node,step)->authority.single(model,node,step)));
-    } else plan=CsvIdentityPlan.inherit(base,model,changes,authority::rename);
-    var comparison=CsvComparison.freeze(create,model,file,choices,plan,base,practice,type,partition,confirm);
-    try { save(comparison); }
+    try { save(freeze.apply(existing.orElse(null))); }
     catch(IllegalArgumentException conflict) {
-      if(base!=null || existing.isPresent() || !"CSV_DRIFT".equals(conflict.getMessage())) throw conflict;
-      var winner=store.opening(key).orElseThrow(()->conflict);
-      var retry=CsvComparison.freeze(create,model,file,choices,winner.get("identityPlan"),null,practice,type,partition,confirm);
-      save(retry);
+      if(existing.isPresent() || !"CSV_DRIFT".equals(conflict.getMessage())) throw conflict;
+      save(freeze.apply(store.opening(key).orElseThrow(()->conflict)));
     }
     return key;
   }

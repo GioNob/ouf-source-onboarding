@@ -42,7 +42,7 @@ class RowCsvVersionTest {
       var x=example(name);
       var model=x.at("/review/model");
       var changes=x.at("/start/identityPlan/correspondences");
-      var plan=prior==null?initial(model):CsvIdentityPlan.inherit(prior,model,changes,(b,c)->changes.get(0).equals(c));
+      var plan=prior==null?initial(model):inherit(prior,model,changes,(b,c)->changes.get(0).equals(c));
       var comparison=prepare(x,model,plan,prior,x.at("/input/csv").asText().getBytes(UTF_8));
       same(x.get("start"),comparison.start);
       String ref=x.at("/opened/comparisonRef").asText();
@@ -119,7 +119,7 @@ class RowCsvVersionTest {
     var leaves=(ArrayNode)model.at("/plan/leaves");
     ((ArrayNode)model.at("/source/projection/header")).removeAll().add("title").add("note").add("code");
     leaves.add(leaves.remove(0));
-    var inherited=CsvIdentityPlan.inherit(prior,model,JSON.createArrayNode(),(b,c)->false);
+    var inherited=inherit(prior,model,JSON.createArrayNode(),(b,c)->false);
     same(prior.start().get("identityPlan"),inherited);
     var draft=CsvIdentityPlan.draft(prior,model.get("source"),x.at("/inheritance/effective"),
         leaf->!leaf.path("field").asText().equals("note"));
@@ -129,17 +129,18 @@ class RowCsvVersionTest {
     assertFalse(draft.leaves().get(0).has("evidenceRefs"));
   }
 
-  @Test void changingReaderOrComponentIsNeverARename() throws Exception {
+  static ObjectNode inherit(CsvIdentityPlan.Base base,JsonNode model,JsonNode changes,
+                            java.util.function.BiPredicate<CsvIdentityPlan.Base,JsonNode> proof) {
+    return CsvIdentityPlan.inherit(base,model,changes,proof,new CsvIdentityPlan.Source(null,UUID::randomUUID,(n,i)->true));
+  }
+
+  @Test void changingComponentIsNeverARename() throws Exception {
     var x=example("01-new");
     var prior=base(x);
     var changes=JSON.createArrayNode();
     changes.addObject().put("kind","COMPONENT");
     assertEquals("CSV_KEY_CHANGE",assertThrows(DomainFailure.class,()->
-        CsvIdentityPlan.inherit(prior,prior.model(),changes,(b,c)->true)).code());
-    ObjectNode next=prior.model().deepCopy();
-    ((ObjectNode)next.at("/plan/leaves/0")).put("reader","TEXT_NFC_TRIM_V1");
-    assertEquals("CSV_KEY_CHANGE",assertThrows(DomainFailure.class,()->
-        CsvIdentityPlan.inherit(prior,next,JSON.createArrayNode(),(b,c)->true)).code());
+        inherit(prior,prior.model(),changes,(b,c)->true)).code());
   }
 
   @Test void noSilentReplacementOrChangeOfRole() throws Exception {
@@ -147,13 +148,19 @@ class RowCsvVersionTest {
     var x=example("05-renamed");
     var model=x.at("/review/model");
     var changes=x.at("/start/identityPlan/correspondences");
-    var denied=assertThrows(DomainFailure.class,()->CsvIdentityPlan.inherit(b,model,changes,(base,c)->false));
+    var denied=assertThrows(DomainFailure.class,()->inherit(b,model,changes,(base,c)->false));
     assertEquals("CSV_RENAME",denied.code());
     assertEquals("Conferma quale colonna ha cambiato nome",denied.getMessage());
-    assertEquals("CSV_RENAME",assertThrows(DomainFailure.class,()->CsvIdentityPlan.inherit(b,model,
+    assertEquals("CSV_RENAME",assertThrows(DomainFailure.class,()->inherit(b,model,
         JSON.createArrayNode(),(base,c)->true)).code());
-    ((ObjectNode)model.at("/plan/nodes/0/path/0")).put("direction","INVERSE");
-    var refused=assertThrows(DomainFailure.class,()->CsvIdentityPlan.inherit(b,model,changes,(base,c)->true));
+    // Another way to reach the same column is another link: the previous one waits for its return.
+    ObjectNode turned=model.deepCopy();
+    ((ObjectNode)turned.at("/plan/nodes/0/path/0")).put("direction","INVERSE");
+    var plan=inherit(b,turned,changes,(base,c)->true);
+    assertNotEquals(b.start().at("/identityPlan/nodes/0/roleRef"),plan.at("/nodes/0/roleRef"));
+    assertEquals(b.start().at("/identityPlan/nodes"),plan.at("/retired/nodes"));
+    ((ObjectNode)model.at("/plan/nodes/0/path/0")).put("identityScope","urn:test").putArray("key").add("note");
+    var refused=assertThrows(DomainFailure.class,()->inherit(b,model,changes,(base,c)->true));
     assertEquals("CSV_KEY_CHANGE",refused.code());
     assertEquals("Ripristina la chiave e i ruoli precedenti. Se hai un altro elenco, crealo come elenco distinto",refused.getMessage());
   }
@@ -226,15 +233,140 @@ class RowCsvVersionTest {
     assertEquals("!KEY_MISSING",rows.item(3).get("group").asText());
   }
 
-  @Test void conflictAcrossDifferentFieldNamesAndReaderTags() throws Exception {
+  @Test void conflictAcrossDifferentFieldNamesAndReaders() throws Exception {
     var model=split(false,"IDENTITY");
     ((ObjectNode)model.at("/plan/groups/1")).putArray("key").add("note");
     var leaf=(ObjectNode)model.at("/plan/leaves/2");
     ((ObjectNode)leaf.get("target")).put("node","record").put("role","IDENTITY");
     String body="7;A;a\n8;B;7\n";
-    assertEquals(2,rows(model,body,RowCsvChoices.NONE).counts.path("heldRows").asInt());
-    leaf.put("reader","TEXT_NFC_TRIM_V1");
+    for(String reader:List.of("IDENTITY","TEXT_NFC_TRIM_V1")) {
+      leaf.put("reader",reader);
+      assertEquals(2,rows(model,body,RowCsvChoices.NONE).counts.path("heldRows").asInt());
+    }
+    // The text 7 and the number 7 are two things.
+    leaf.put("reader","INTEGER_V1");
     assertEquals(0,rows(model,body,RowCsvChoices.NONE).counts.path("heldRows").asInt());
+  }
+
+  static JsonNode identity(String reader,String cell) throws Exception {
+    return rows(split(false,reader),cell+";A;a\n",RowCsvChoices.NONE).item(0).at("/identity/parts/0");
+  }
+
+  @Test void theTypeOfAValueIdentifiesNotItsFormat() throws Exception {
+    for(var same:List.of(
+        List.of("DATE","2026-02-01","DATE_ISO_V1","2026-02-01","DATE_DMY_V1","01/02/2026","DATE_DMY_DASH_V1","01-02-2026"),
+        List.of("INSTANT","2026-02-01T09:00:00Z","DATETIME_LOCAL_ROME_V1","2026-02-01 10:00",
+            "DATETIME_ISO_OFFSET_V1","2026-02-01T10:00:00+01:00"),
+        List.of("NUMBER","1234.5","DECIMAL_DOT_V1","01234.50","DECIMAL_COMMA_V1","1234,5",
+            "DECIMAL_GROUP_DOT_COMMA_V1","1.234,5","DECIMAL_GROUP_COMMA_DOT_V1","1,234.5"),
+        List.of("NUMBER","7","INTEGER_V1","007","INTEGER_GROUP_DOT_V1","7","DECIMAL_COMMA_V1","7,0"),
+        List.of("TEXT","007","IDENTITY","007","TEXT_NFC_TRIM_V1"," 007\u0085"),
+        List.of("TEXT","\u00e8","IDENTITY","e\u0300","TEXT_NFC_TRIM_V1","\u00e8")))
+      for(int i=2;i<same.size();i+=2)
+        assertEquals(JSON.createObjectNode().put("type",same.get(0)).put("value",same.get(1)),
+            identity(same.get(i),same.get(i+1)),same.get(i));
+    var all=RowModel.strings(RowJson.parseFile(Files.readString(Path.of("contracts","ouf.row-model.v2",
+        "ouf.row-model.v2.schema.json"))).at("/$defs/reader/enum"));
+    assertEquals(18,all.size());
+    for(String reader:all) assertEquals(Set.of("GEOJSON_V1","WKT_V1").contains(reader),RowKeyPart.type(reader)==null,reader);
+  }
+
+  static ObjectNode outcome(CsvComparison one) {
+    var outcome=JSON.createObjectNode().put("status","COMPLETE");
+    var lot=outcome.putObject("lot").put("partitionKey","part-0").put("sequenceNo",1);
+    lot.set("revision",one.start.get("revision"));
+    var scope=lot.putObject("scope").put("typeCode","CSV_TEST").put("bundleRef","publication-1");
+    for(String k:List.of("tenant","sourceId")) scope.set(k,one.start.get(k));
+    return outcome.put("outcomeHash",hash(outcome));
+  }
+  static CsvIdentityPlan.Base base(ObjectNode model,CsvComparison one) {
+    return new CsvIdentityPlan.Base(model,one.start,outcome(one),UUID.randomUUID().toString(),UUID.randomUUID().toString());
+  }
+
+  @Test void anotherFormatIsTheSameKeyAnotherTypeIsNot() throws Exception {
+    var none=JSON.createArrayNode();
+    var before=split(false,"DATE_DMY_V1");
+    var one=comparison(before,"01/02/2026;A;a\n02/02/2026;B;b\n",null,none);
+    var base=base(before,one);
+    var two=comparison(split(false,"DATE_ISO_V1"),"2026-02-01;A;a\n2026-02-02;B;b\n",base,none);
+    assertEquals(one.start.get("identityPlan"),two.start.get("identityPlan"));
+    for(int i=0;i<2;i++) assertEquals(one.rows.item(i).get("identity"),two.rows.item(i).get("identity"));
+    var refused=assertThrows(DomainFailure.class,()->
+        comparison(split(false,"DATETIME_LOCAL_ROME_V1"),"2026-02-01 00:00;A;a\n",base,none));
+    assertEquals("CSV_KEY_CHANGE",refused.code());
+    assertEquals("La colonna «code» fa parte della chiave: prima era letta come data, ora come data con ora. "
+        +"Riporta il tipo di prima. Se hai un altro elenco, crealo come elenco distinto",refused.getMessage());
+    // Nor through a group with a new name.
+    var renamed=split(false,"IDENTITY");
+    for(var g:renamed.at("/plan/groups")) ((ObjectNode)g).put("id",g.get("id").asText()+"2");
+    assertTrue(assertThrows(DomainFailure.class,()->comparison(renamed,"2026-02-01;A;a\n",base,none))
+        .getMessage().contains("ora come testo"));
+  }
+
+  static ObjectNode only(String kept) throws Exception {
+    var model=split(false,"IDENTITY");
+    var groups=(ArrayNode)model.at("/plan/groups");
+    for(int i=groups.size()-1;i>=0;i--) if(!groups.get(i).get("id").asText().equals(kept)) groups.remove(i);
+    return model;
+  }
+
+  @Test void groupsAndLinksComeAndGo() throws Exception {
+    var none=JSON.createArrayNode();
+    var before=only("all");
+    var one=comparison(before,"1;A;a\n2;B;b\n",null,none);
+    var first=one.start.get("identityPlan");
+    // A row that moves to the new group is the same object.
+    var grown=split(false,"IDENTITY");
+    var two=comparison(grown,"1;A;a\n2;B;b\n",base(before,one),none);
+    assertEquals("other",two.rows.item(1).get("group").asText());
+    assertEquals(one.rows.item(1).get("identity"),two.rows.item(1).get("identity"));
+    var wide=two.start.get("identityPlan");
+    assertEquals(first.at("/groups/0"),wide.at("/groups/0"));
+    assertEquals(first.get("nodes"),wide.get("nodes"));
+    assertNotEquals(first.at("/groups/0/key/0/componentRef"),wide.at("/groups/1/key/0/componentRef"));
+    // The first group and the link leave the model, and come back with their references.
+    var less=only("other");
+    ((ArrayNode)less.at("/plan/nodes")).removeAll();
+    ((ObjectNode)less.at("/plan/leaves/2/target")).put("node","record");
+    var three=comparison(less,"1;A;a\n2;B;b\n",base(grown,two),none);
+    var left=three.start.get("identityPlan");
+    assertEquals(List.of(wide.at("/groups/0")),List.copyOf(((ArrayNode)left.at("/retired/groups")).findParents("group")));
+    assertEquals(wide.get("nodes"),left.at("/retired/nodes"));
+    assertTrue(three.rows.item(1).get("nodes").isEmpty());
+    var four=comparison(split(false,"IDENTITY"),"1;A;a\n2;B;b\n",base(less,three),none);
+    assertEquals(wide,four.start.get("identityPlan"));
+  }
+
+  @Test void aNewGroupCannotTakeItsKeyFromAnotherColumn() throws Exception {
+    var none=JSON.createArrayNode();
+    var before=only("all");
+    var base=base(before,comparison(before,"1;A;a\n2;B;b\n",null,none));
+    var model=split(false,"IDENTITY");
+    ((ObjectNode)model.at("/plan/groups/1")).putArray("key").add("note");
+    var leaf=(ObjectNode)model.at("/plan/leaves/2");
+    ((ObjectNode)leaf.get("target")).put("node","record").put("role","IDENTITY");
+    ((ArrayNode)model.at("/plan/nodes")).removeAll();
+    var refused=assertThrows(DomainFailure.class,()->comparison(model.deepCopy(),"3;A;a\n4;B;1\n",base,none));
+    assertEquals("CSV_KEY_CHANGE",refused.code());
+    assertTrue(refused.getMessage().startsWith("Il gruppo «other» riconosce le righe con altre colonne"),refused.getMessage());
+    // Another type cannot be mistaken for the first one.
+    leaf.put("reader","INTEGER_V1");
+    assertEquals(2,comparison(model,"3;A;a\n4;B;1\n",base,none).rows.counts.get("represented").asInt());
+    // At least one key goes on.
+    ((ArrayNode)model.at("/plan/groups")).remove(0);
+    assertEquals("CSV_KEY_CHANGE",assertThrows(DomainFailure.class,()->
+        comparison(model,"3;A;5\n4;B;1\n",base,none)).code());
+  }
+
+  @Test void aNewCompositeKeyMustProveItself() throws Exception {
+    var none=JSON.createArrayNode();
+    var before=only("all");
+    var base=base(before,comparison(before,"1;A;a\n2;B;b\n",null,none));
+    var model=split(false,"IDENTITY");
+    ((ObjectNode)model.at("/plan/groups/1")).putArray("key").add("title").add("code");
+    ((ObjectNode)model.at("/plan/leaves/1/target")).put("role","IDENTITY");
+    var refused=assertThrows(IllegalArgumentException.class,()->comparison(model.deepCopy(),"1;A;a\n2;B;b\n",base,none));
+    assertEquals(RowCsvRows.REDUNDANT,refused.getMessage());
   }
 
   @Test void anInheritedKeyNeedsNoNewProof() throws Exception {
@@ -242,13 +374,7 @@ class RowCsvVersionTest {
     var before=split(true,"IDENTITY");
     var first=split(true,"IDENTITY");
     var one=comparison(first,"1;A;a\n1;B;b\n2;A;c\n",null,none);
-    var outcome=JSON.createObjectNode().put("status","COMPLETE");
-    var lot=outcome.putObject("lot").put("partitionKey","part-0").put("sequenceNo",1);
-    lot.set("revision",one.start.get("revision"));
-    var scope=lot.putObject("scope").put("typeCode","CSV_TEST").put("bundleRef","publication-1");
-    for(String k:List.of("tenant","sourceId")) scope.set(k,one.start.get(k));
-    outcome.put("outcomeHash",hash(outcome));
-    var base=new CsvIdentityPlan.Base(first,one.start,outcome,UUID.randomUUID().toString(),UUID.randomUUID().toString());
+    var base=base(first,one);
     // In this file the code alone would be enough. The list keeps the key that it was published with.
     var two=comparison(before,"1;A;a\n2;B;b\n",base,none);
     assertEquals(one.start.get("identityPlan"),two.start.get("identityPlan"));
@@ -256,18 +382,28 @@ class RowCsvVersionTest {
     assertThrows(IllegalArgumentException.class,()->comparison(split(true,"IDENTITY"),"1;A;a\n2;B;b\n",null,none));
   }
 
-  private static CsvComparison comparison(ObjectNode model,String body,CsvIdentityPlan.Base base,JsonNode changes) throws Exception {
+  static byte[] file(ObjectNode model,String body) {
     var file=("code;title;note\n"+body).getBytes(UTF_8);
     var src=model.get("source");
     model.set("source",RowCsv.source(src.get("sourceId").asText(),src.get("unitProfileRef"),"projection-1",";",file));
     ((ObjectNode)model.get("result")).put("status","PASS").set("binding",RowModel.binding(model));
+    return file;
+  }
+
+  static ObjectNode create(JsonNode model,CsvIdentityPlan.Base base) throws Exception {
     var create=(ObjectNode)example("01-new").get("create");
+    var src=model.get("source");
     create.set("unitProfileRef",src.get("unitProfileRef"));
     if(base!=null) create.putObject("destination").put("mode","REPLACE").put("sourceId",src.get("sourceId").asText())
         .put("basePracticeRef",base.start().get("practiceRef").asText())
         .put("basePublicationRef",base.outcome().at("/lot/scope/bundleRef").asText());
-    var plan=base==null?CsvIdentityPlan.first(model,UUID::randomUUID):CsvIdentityPlan.inherit(base,model,changes,(b,c)->true);
-    return CsvComparison.freeze(create,model,file,RowCsvChoices.NONE,plan,base,UUID.randomUUID(),"CSV_TEST","part-0",false);
+    return create;
+  }
+
+  static CsvComparison comparison(ObjectNode model,String body,CsvIdentityPlan.Base base,JsonNode changes) throws Exception {
+    var file=file(model,body);
+    var plan=base==null?CsvIdentityPlan.first(model,UUID::randomUUID):inherit(base,model,changes,(b,c)->true);
+    return CsvComparison.freeze(create(model,base),model,file,RowCsvChoices.NONE,plan,base,UUID.randomUUID(),"CSV_TEST","part-0",false);
   }
 
   @Test void invalidConversionsCannotBecomeTextIdentities() throws Exception {

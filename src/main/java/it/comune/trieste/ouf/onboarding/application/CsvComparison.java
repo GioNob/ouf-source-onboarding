@@ -37,10 +37,9 @@ final class CsvComparison {
         && SourceApiSchemaV2.fingerprint(source.required("schemaVersion").asText(),source.required("projection"))
             .equals(source.required("schemaHash").asText()),"ROW_EXECUTION_PINS");
     var frozen=RowCsv.freeze(model,file,choices);
-    var rows=new CsvVersionRows(model,frozen,plan);
+    var rows=new CsvVersionRows(model,frozen,plan,base==null?null:base.start().required("identityPlan"));
     require(rows.counts.get("represented").intValue()>0,"CSV_ALL_ROWS_QUARANTINED");
-    // An inherited key keeps its proof: a file that needs fewer columns must not close the list.
-    require(base!=null || rows.minimal,RowCsvRows.REDUNDANT);
+    require(rows.minimal,RowCsvRows.REDUNDANT);
     var start=JSON.createObjectNode().put("contract","ouf.csv-version.v1")
         .put("tenant",model.required("tenant").asText()).put("sourceId",source.required("sourceId").asText())
         .put("practiceRef",practice.toString()).put("typeCode",type).put("partitionKey",partition)

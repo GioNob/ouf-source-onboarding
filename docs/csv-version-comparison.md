@@ -8,6 +8,8 @@ L’interruttore `ouf.onboarding.row-model.csv-version-enabled` è spento per im
 - `CsvVersionDestinations.current` verifica la selezione con la generazione appena attestata da UDP.
 - `CsvIdentityPlan.draft` riprende le scelte ancora valide nell’ordine della nuova intestazione. Le prove sul file vanno raccolte di nuovo.
 - `CsvIdentityPlan.first` e `inherit` assegnano e conservano i riferimenti. `RowModel.validateVersion` verifica il modello con il discriminante CSV.
+- Nell’identità conta il tipo del valore, non il lettore. Un altro formato della stessa data, dello stesso istante o dello stesso numero dà lo stesso oggetto. Un altro tipo è un cambio di chiave: `CSV_KEY_CHANGE` nomina la colonna.
+- `inherit` ammette gruppi e collegati nuovi o tolti. Le voci tolte restano in `identityPlan.retired` e riprendono i loro riferimenti se tornano. I riferimenti nuovi si estraggono una volta per revisione: una ripetizione di `prepare` usa quelli salvati.
 - `CsvComparison.freeze` prepara i dati privati. Prima di salvarli, `unchanged` permette di rispondere CURRENT a intenzione invariata sulla base verificata.
 - `CsvComparisons.prepare` prepara e salva una revisione da confrontare. `status`, `lookup` e `differences` servono la consultazione autorizzata.
 - `CsvComparisons.Authority` richiede un adattatore del proprietario per la verifica corrente, inclusa l’autorizzazione sulle differenze. Le conferme di rinomina e di ripresa richiedono decisioni HUMAN verificabili.

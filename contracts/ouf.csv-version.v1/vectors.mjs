@@ -30,9 +30,10 @@ const terms = {
 
 const initial = {
   correspondences:[],
-  groups:[{group:'all',roleRef,scope:'LOT',key:[{componentRef:uid(5),field:'code',reader:'IDENTITY'}]}],
+  groups:[{group:'all',roleRef,scope:'LOT',key:[{componentRef:uid(5),field:'code',type:'TEXT'}]}],
   nodes:[{node:'detail',step:1,roleRef:child,parentRoleRef:roleRef,propertyIri:relation,
-    direction:'FORWARD',resolutionStrategy:'OCCURRENCE',singlePerParent:true}]
+    direction:'FORWARD',resolutionStrategy:'OCCURRENCE',singlePerParent:true}],
+  retired:{groups:[],nodes:[]}
 };
 const leaf = (field,node,propertyIri) => ({
   field,action:'INCLUDE',reader:'IDENTITY',dependsOn:[],alternatives:[],verdict:'FIT',evidenceRefs:['file'],
@@ -91,12 +92,12 @@ function profile(csv,profileId) {
 const registryKey = i => canonical(['ouf.csv-version.v1',tenant,sourceId,i.roleRef,i.scope,i.parts]);
 
 function classify(rows,field) {
-  const keys = rows.map(row => row[field]?.replace(/^\p{White_Space}+|\p{White_Space}+$/gu,'') || null);
+  const keys = rows.map(row => row[field]?.normalize('NFC').replace(/^\p{White_Space}+|\p{White_Space}+$/gu,'') || null);
   const freq = histogram(keys);
   return keys.map((value,ordinal) => {
     const group = !value?'!KEY_MISSING':freq[value]>1?'!KEY_REPEATED':'all';
     return {ordinal,group,rowHash:hash(rows[ordinal]),
-      identity:value?{roleRef,scope:'LOT',parts:[{reader:'IDENTITY',value}]}:null,
+      identity:value?{roleRef,scope:'LOT',parts:[{type:'TEXT',value}]}:null,
       nodes:group==='all'?[{node:'detail',step:1,roleRef:child,identity:null}]:[]};
   });
 }
