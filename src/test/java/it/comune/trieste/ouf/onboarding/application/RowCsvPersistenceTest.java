@@ -3959,7 +3959,7 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->internet().beforeVersion(id,f.model)).isInstanceOf(DomainFailure.class);
     assertThat(db.sql("""
         update ouf_onboarding.csv_open_data_family_wait set first_at=first_at-interval '72 hours',attempts=200,due_at=clock_timestamp()
-        where source_id=:s and reason='ACCESS' and due_at>=clock_timestamp()+interval '14 minutes'
+        where source_id=:s and reason='ACCESS' and due_at>=clock_timestamp()+interval '12 minutes'
         """).param("s",id).update()).isOne();
     assertThat(internet().beforeVersion(id,f.model)).isNotNull();
   }
@@ -3973,7 +3973,7 @@ class RowCsvPersistenceTest {
     dueInternet();
     assertThat(worker.step(false)).isTrue();
     assertThat(db.sql("""
-        select waiting='ACCESS' and due_at between clock_timestamp()+interval '14 minutes' and clock_timestamp()+interval '19 minutes'
+        select waiting='ACCESS' and due_at between clock_timestamp()+interval '12 minutes' and clock_timestamp()+interval '16 minutes'
         from ouf_onboarding.csv_open_data where source_id=:s
         """).param("s",id).query(Boolean.class).single()).isTrue();
     assertThat(worker.gate(id,ref,true)).isEqualTo(VisibilityDelivery.Gate.WAIT);
