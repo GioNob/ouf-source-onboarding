@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.*;
+import java.util.stream.StreamSupport;
 import org.junit.jupiter.api.Test;
 
 class RowCsvMeaningsTest {
@@ -97,7 +98,8 @@ class RowCsvMeaningsTest {
     var columns=result.putArray("columns");
     for (var leaf:basis.at("/plan/leaves")) {
       int i=columns.size();
-      columns.addObject().put("ordinal",i).put("use",i==0?"KEY":"VALUE").put("state","READY")
+      columns.addObject().put("ordinal",i).put("use",
+          StreamSupport.stream(basis.at("/plan/groups/0/key").spliterator(),false).anyMatch(leaf.get("field")::equals)?"KEY":"VALUE").put("state","READY")
           .put("complete",true).putArray("options").add(option(leaf));
     }
     return result;

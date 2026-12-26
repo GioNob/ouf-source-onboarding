@@ -69,10 +69,11 @@ final class RowCsvLinks {
     }
     // The columns that tell the rows apart may stay reserved, and are never shown: a public description of the row is enough.
     var keys=new HashMap<String,Set<String>>();
-    boolean grouped=false, incomplete=false;
+    // Without such columns in any group ouf itself tells the rows apart.
+    boolean keyed=false, keyless=false, incomplete=false;
     for (var group:plan.required("groups")) if ("INCLUDE".equals(group.path("action").asText())) {
-      grouped=true;
-      incomplete |= group.required("key").isEmpty();
+      if (group.required("key").isEmpty()) keyless=true;
+      else keyed=true;
       for (var part:group.get("key")) {
         var leaf=included.get(part.asText());
         if (leaf==null) { incomplete=true; continue; }
@@ -80,7 +81,7 @@ final class RowCsvLinks {
         keys.computeIfAbsent(group.required("id").asText(),k->new LinkedHashSet<>()).add(part.asText());
       }
     }
-    validKey=grouped && !incomplete;
+    validKey=keyed!=keyless && !incomplete;
     missingRowProperty=open.stream().noneMatch(field->
         "record".equals(included.get(field).at("/target/node").asText()));
     for (var entry:paths.entrySet()) {

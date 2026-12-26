@@ -387,6 +387,7 @@ class RowPublication {
     if (RowV2.columnPolicy(mapping)) {
       boolean local=enabled && RowLocalKey.present(mapping);
       if(local) validateExtraction(publication,mapping,runtime.path("udp"));
+      else if(RowCsvNumbers.numbered(mapping)) require(sourceResolution(mapping,runtime.path("udp")),"ROW_EXECUTION_PINS");
       try { accessPins(publication,mapping,runtime.path("udp"),local); }
       catch (IllegalArgumentException invalid) { throw new IllegalArgumentException("ROW_EXECUTION_PINS"); }
       return;
@@ -415,14 +416,19 @@ class RowPublication {
     }
   }
 
+  /** The identity comes from the acquisition: no property of the row is looked up. */
+  private static boolean sourceResolution(JsonNode mapping,JsonNode udp) {
+    var resolution=udp.path("resolution");
+    return resolution.size()==4 && "SOURCE".equals(resolution.path("strategyId").textValue())
+        && "1".equals(resolution.path("strategyVersion").textValue())
+        && mapping.required("authorityPolicyRef").equals(resolution.get("policyRef"))
+        && mapping.at("/roots/record").equals(resolution.get("canonicalType"));
+  }
+
   // CHECK from the managed CSV compiler. Generic publication keeps its own projection contract.
   private static void validateExtraction(JsonNode publication,JsonNode mapping,JsonNode udp) {
     final String error="ROW_EXECUTION_PINS";
-    var resolution=udp.path("resolution");
-    require(resolution.size()==4 && "SOURCE".equals(resolution.path("strategyId").textValue())
-        && "1".equals(resolution.path("strategyVersion").textValue())
-        && mapping.required("authorityPolicyRef").equals(resolution.get("policyRef"))
-        && mapping.at("/roots/record").equals(resolution.get("canonicalType")),RowLocalKey.RESOLUTION);
+    require(sourceResolution(mapping,udp),RowLocalKey.RESOLUTION);
     require("FULL_SNAPSHOT".equals(mapping.path("changeRepresentationProfile").textValue())
         && "FULL_SNAPSHOT".equals(publication.at("/changeRepresentationProfile/mode").textValue())
         && "CSV".equals(mapping.at("/source/mode").textValue())
