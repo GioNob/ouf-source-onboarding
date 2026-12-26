@@ -277,8 +277,8 @@ test('workflow HUMAN UI makes no automatic decisions and resumes exact approval 
     await page.getByRole('heading',{name:'Stai approvando l’adozione della classe «Luogo di spettacolo» (Performance venue)'}).waitFor();
     assert.match(await page.locator('article dl').innerText(),/Agenzia per l’Italia Digitale \(AgID\)/);
     assert.match(await page.locator('article dl').innerText(),/Descrizione non disponibile nella fonte/);
-    assert.match(await page.locator('.warnings').innerText(),/Licenza mancante/);
-    assert.match(await page.locator('.warnings').innerText(),/Controllare la copertura/);
+    assert.match(await page.locator('section.warnings').innerText(),/Licenza mancante/);
+    assert.match(await page.locator('section.warnings').innerText(),/Controllare la copertura/);
     assert.equal(await page.getByRole('link',{name:'Consulta la fonte'}).getAttribute('href'),'https://example.org/venues.ttl');
     await page.locator('article input').check();sessionExpired=true;await page.locator('#approve').click();
     await page.getByRole('heading',{name:'Sessione scaduta: accedi di nuovo'}).waitFor();
@@ -318,8 +318,8 @@ test('workflow HUMAN UI makes no automatic decisions and resumes exact approval 
       assert.deepEqual(await table.locator('thead th').allTextContents(), ['Nome','Tipo','Cardinalità','Obbligatorio','Vincoli']);
       assert.deepEqual(await table.locator('tbody tr > *').allTextContents(), ['strade · Strade <img>','Testo','Più valori','Sì','Lunghezza massima 80']);
       assert.equal(await table.locator('img').count(), 0);
-      assert.match(await page.locator('.warnings').innerText(), /Il componente «strade»/);
-      assert.doesNotMatch(await page.locator('.warnings').innerText(), /Licenza/);
+      assert.match(await page.locator('section.warnings').innerText(), /Il componente «strade»/);
+      assert.doesNotMatch(await page.locator('section.warnings').innerText(), /Licenza/);
       await page.getByText('Prima pubblicazione', {exact:true}).waitFor();
       review.versionePrecedente = '1.0';
       const old = {name:'strade',type:'string',cardinality:'MANY',required:false};
