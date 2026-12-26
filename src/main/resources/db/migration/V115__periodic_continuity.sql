@@ -21,6 +21,9 @@ create index periodic_renew_due on ouf_onboarding.row_periodic_renewal(renew_at 
   where vetoed_at is null;
 create index periodic_denials on ouf_onboarding.row_control_event(tenant_id,source_id,bundle_ref) where not allowed;
 create index periodic_revoked on ouf_authorization.row_iam_revocation(tenant_id,source_id) where closes;
+-- The archive never changes, and it is long: its decision is read once, not at every look at a publication.
+alter table ouf_onboarding.row_mapping_check add column decision_id text
+  generated always as (archive::jsonb#>>'{thsApproval,decisionId}') stored;
 create index periodic_check_generation on ouf_onboarding.row_mapping_check(publication_id,challenge_id,generation);
 
 -- A fresh pair can precede both MAPPING_READ streams. It does not assert an earlier decision.
@@ -80,7 +83,7 @@ from (
       when not p.active or v.state not in ('APPROVED','ACTIVE') or exists(select from ouf_onboarding.row_model_history m
         join ouf_onboarding.row_model_history newer using(tenant_id,analysis_id)
         where m.tenant_id=b.tenant_id and m.analysis_id=b.analysis_id
-          and m.event_id::text=c.archive::jsonb#>>'{thsApproval,decisionId}' and newer.version>m.version) then 'SUPERSEDED'
+          and m.event_id::text=c.decision_id and newer.version>m.version) then 'SUPERSEDED'
       -- A refusal comes first: a conflict must not hide it.
       else coalesce(ouf_onboarding.row_periodic_refusal(f.tenant_id,f.source_id,b.bundle_ref,f.scope_hash),
         case when exists(select from ouf_onboarding.row_lot_outcome o join ouf_onboarding.row_lot_conflict using(lot_key)
