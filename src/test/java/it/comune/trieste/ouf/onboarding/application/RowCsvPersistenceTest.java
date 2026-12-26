@@ -3243,8 +3243,10 @@ class RowCsvPersistenceTest {
     process(permissions.registry,"worker-i",channel).resume();
   }
 
-  private void nextDay(Consumers peers) {
-    travel(java.time.Duration.ofHours(25));
+  private void nextDay(Consumers peers) { later(peers,25); }
+
+  private void later(Consumers peers,int hours) {
+    travel(java.time.Duration.ofHours(hours));
     db.sql("update ouf_onboarding.csv_execution set facts=:f where practice_id=:p").param("p",scope.practiceRef())
         .param("f",canonical(executionDocument("facts").put("expiresAt",java.time.Instant.now().minusSeconds(60)
             .truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()))).update();
@@ -3271,15 +3273,17 @@ class RowCsvPersistenceTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(ints={1,2,3})
-  void ingestionReceivesTheDecisionsThatEndedWhileItRefusedThem(int days) throws Exception {
+  @org.junit.jupiter.params.provider.CsvSource({"1,25","2,25","3,11"}) // The second one goes beyond the 48 hours of row_admit.
+  void ingestionReceivesTheDecisionsThatEndedWhileItRefusedThem(int lost,int hours) throws Exception {
     var peers=running();
     peers.refused=true;
-    for(int n=0;n<days;n++) nextDay(peers);
+    for(int n=0;n<=lost;n++) later(peers,hours); // The last one is still valid when Ingestion answers again.
+    assertThat(db.sql("select count(*) from ouf_onboarding.row_control_event where source_id=:s and sequence>1 and "
+        +"fresh_until<=clock_timestamp()").param("s",id).query(Integer.class).single()).isEqualTo(3*lost);
     peers.refused=false;
     for(int n=0;n<8;n++) turn(peers);
     complete(peers,Collections.max(written()));
-    assertThat(Collections.max(written())).isEqualTo(days+1);
+    assertThat(Collections.max(written())).isEqualTo(lost+2);
   }
 
   // The previous version had already given up the decisions in the middle. Then it waited, or it sent the last one.
