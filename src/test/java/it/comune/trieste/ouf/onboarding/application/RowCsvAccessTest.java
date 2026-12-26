@@ -193,10 +193,9 @@ class RowCsvAccessTest {
     var dates=List.of("2024-02-29","31/12/2025","01-01-2026");
     assertThat(RowCsvAccess.warning("campo",dates.iterator())).isNotBlank().doesNotContain("telefono");
     assertThat(RowCsvAccess.warning("telefono",dates.iterator())).contains("intestazione");
-    for (String other:List.of("2025-02-29","3331234567"))
-      assertThat(RowCsvAccess.warning("data_apertura",List.of("2024-02-29",other).iterator())).contains("telefono");
-    // Dates with their time, or next to a text, are not phones. They still ask for a review.
-    for (String other:List.of("testo","01/03/2026 10:15+01:00","01-03-2026 10:15:30","2026-03-12T10:15:30.123Z"))
+    assertThat(RowCsvAccess.warning("data_apertura",List.of("2024-02-29","3331234567").iterator())).contains("telefono");
+    // Dates that do not exist, dates with their time, or next to a text, are not phones. They still ask for a review.
+    for (String other:List.of("testo","2025-02-29","31/02/2021","01/03/2026 10:15+01:00","01-03-2026 10:15:30","2026-03-12T10:15:30.123Z"))
       assertThat(RowCsvAccess.warning("data_installazione",List.of("2024-02-29",other,"").iterator()))
           .isEqualTo("Verifica che le date non siano dati personali.");
     assertThat(RowCsvAccess.warning("campo",List.of("01-03-2026 10:15:30").iterator())).startsWith("Verifica che le date");
@@ -208,7 +207,7 @@ class RowCsvAccessTest {
     var labels=Map.of("TAX_CODE","Possibile codice fiscale.","IBAN","Possibile IBAN.",
         "PHONE","Possibile numero di telefono.");
     var digest=java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file));
-    assertThat(HexFormat.of().formatHex(digest)).isEqualTo("9928244bb96aaba59a48765767203da082370a304a8083e36c3bc53679e14727");
+    assertThat(HexFormat.of().formatHex(digest)).isEqualTo("eb7879ed6e2daa6f4c0c9b909bb28c1cbf331a7211196a4c63f07dd22a329737");
     for(String line:Files.readAllLines(file).stream().skip(1).toList()) {
       var pair=line.split("\t",2);
       var warning=RowCsvAccess.warning("campo",List.of(pair[1]).iterator());
