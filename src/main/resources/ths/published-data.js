@@ -189,6 +189,14 @@
           (data.linkedColumns || []).map(field =>
           field + ' è pubblica, ma appartiene a un elemento collegato alla riga. Qui non è ancora mostrata.'
         ).join(' ');
+        if (data.heldRows) {
+          const held=byId('held');
+          held.textContent=data.heldRows===1 ? 'Una riga del file è ferma in quarantena e qui non compare. ' :
+            data.heldRows+' righe del file sono ferme in quarantena e qui non compaiono. ';
+          child(held,'a',data.heldRows===1 ? 'Leggi il motivo nella scheda' : 'Leggi i motivi nella scheda')
+            .href='../onboarding/?'+new URLSearchParams({practice});
+          held.hidden=false;
+        }
         for (const i of data.columns.keys()) {
           const th = document.createElement('th');
           th.scope = 'col';

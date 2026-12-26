@@ -27,12 +27,24 @@ class PublishedLinksTest {
 
   private ObjectNode page(ObjectNode root,ObjectNode linked) {
     var page=json.createObjectNode().put("contract","ouf.published-data.v2").put("publicationRef","pub")
-        .put("visibleHash","hash").put("count",1).put("linksRestricted",false).putNull("nextCursor");
+        .put("visibleHash","hash").put("count",1).put("heldRows",0).put("linksRestricted",false).putNull("nextCursor");
     var row=page.putArray("items").addObject().put("id",new UUID(0,1).toString());
     row.putArray("properties").add(root);
     var group=row.putArray("groups").addObject().put("path","detail").putNull("nextCursor");
     group.putArray("objects").addObject().put("id",new UUID(0,2).toString()).putArray("properties").add(linked);
     return page;
+  }
+
+  @Test void theRowsThatWaitAreCountedAndNothingElseOfThem() throws Exception {
+    var page=page(property("record","p","1"),property("detail","p","x"));
+    for (int held:new int[]{0,8}) assertThat(project(page.put("heldRows",held)).path("heldRows").intValue()).isEqualTo(held);
+    for (var wrong:List.of(json.getNodeFactory().numberNode(-1),json.getNodeFactory().textNode("8"),json.getNodeFactory().numberNode(1.5),
+        json.getNodeFactory().numberNode(1_000_001),json.nullNode())) {
+      page.set("heldRows",wrong);
+      assertThatThrownBy(()->project(page)).isInstanceOf(IllegalArgumentException.class);
+    }
+    page.remove("heldRows");
+    assertThatThrownBy(()->project(page)).isInstanceOf(IllegalArgumentException.class);
   }
 
   private byte[] project(JsonNode page,int limit) throws Exception {

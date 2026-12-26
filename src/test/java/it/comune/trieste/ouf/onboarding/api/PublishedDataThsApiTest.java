@@ -198,7 +198,7 @@ class PublishedDataThsApiTest {
       assertThat(projected.path("nextCursor").asText()).isEqualTo("more");
       request.removeParameter("cursor");
       var linked="""
-          {"contract":"ouf.published-data.v2","publicationRef":"pub","visibleHash":"hash","count":1,
+          {"contract":"ouf.published-data.v2","publicationRef":"pub","visibleHash":"hash","count":1,"heldRows":8,
            "items":[{"id":"00000000-0000-4000-8000-000000000001",
            "properties":[{"node":"record","propertyIri":"a","value":"Riga"}],
            "groups":[{"path":"detail","objects":[{"id":"00000000-0000-4000-8000-000000000002",
@@ -217,6 +217,7 @@ class PublishedDataThsApiTest {
       assertThat(v2.at("/groups/0/0/objects/0/0/0").asText()).isEqualTo("B");
       assertThat(v2.at("/groups/0/0/objects/0/0/1/1").asText()).isEqualTo("999999999999999999");
       assertThat(v2.path("linksRestricted").booleanValue()).isTrue();
+      assertThat(v2.path("heldRows").intValue()).isEqualTo(8);
       assertThat(v2.toString()).doesNotContain("00000000-","propertyIri","detail","linkedColumns");
       var continuation=(ObjectNode)json.readTree(linked);
       ((ObjectNode)continuation.at("/items/0")).remove("properties");

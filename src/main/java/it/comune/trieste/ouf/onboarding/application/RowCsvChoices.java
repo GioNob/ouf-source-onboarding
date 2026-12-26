@@ -14,11 +14,11 @@ import org.springframework.http.HttpStatus;
  * @param notRecords positions among the rows of the file, from zero
  * @param guaranteed the columns of each key, in the order of the plan. A plan with another key has no answer yet.
  */
-record RowCsvChoices(SortedSet<Integer> notRecords,Set<List<String>> guaranteed) {
+public record RowCsvChoices(SortedSet<Integer> notRecords,Set<List<String>> guaranteed) {
   static final RowCsvChoices NONE=new RowCsvChoices(new TreeSet<>(),Set.of());
   static final String INVALID="CSV_ROW_CHOICE_INVALID";
 
-  RowCsvChoices {
+  public RowCsvChoices {
     notRecords=Collections.unmodifiableSortedSet(new TreeSet<>(notRecords));
     guaranteed=Set.copyOf(guaranteed);
   }
@@ -77,10 +77,11 @@ record RowCsvChoices(SortedSet<Integer> notRecords,Set<List<String>> guaranteed)
   }
 
   /** The complete choices, as the page shows them: they replace the previous ones. */
-  record Command(String configurationHash,int expectedVersion,UUID key,RowCsvChoices choices) implements RowCsvAccess.ReviewCommand {}
+  public record Command(String configurationHash,int expectedVersion,UUID key,RowCsvChoices choices) implements RowCsvAccess.ReviewCommand {}
 
-  static Command parseCommand(byte[] bytes) {
-    if (bytes.length>CsvLimits.DEFAULT.maxRows()*9L+65536) throw new DomainFailure(HttpStatus.PAYLOAD_TOO_LARGE,INVALID,INVALID);
+  /** @param limits those of this installation: a person may take away almost every row of the longest file */
+  public static Command parseCommand(byte[] bytes,CsvLimits limits) {
+    if (bytes.length>limits.maxRows()*9L+65536) throw new DomainFailure(HttpStatus.PAYLOAD_TOO_LARGE,INVALID,INVALID);
     try {
       var body=RowJson.parse(bytes);
       var hash=body.path("configurationHash").asText("");

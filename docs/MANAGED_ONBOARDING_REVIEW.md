@@ -42,6 +42,17 @@ The stored version of a CSV practice stays `DRAFT` until its publication. Every 
 | Refused | `REJECTED` | `REVIEW_REJECTED` | `NONE` |
 | Withdrawn, or source disabled | `REVOKED` | `PUBLICATION_REVOKED` | `NONE` |
 
+A CSV practice also returns `heldRows` and `rowCount`, from its card to the publication: how many rows of the file wait in quarantine, and how many it has. The rows themselves, with their reasons and cells, are only on the trusted page:
+
+| Address under `/trusted-human/onboarding/api` | What it gives |
+|---|---|
+| `GET /{challenge}/rows` | The counts, the first and last rows that enter, the first 20 rows for each reason, the open questions. With `?line=N`, one row by its number in the file |
+| `GET /{challenge}/rows/list` | Every row that does not enter, as a CSV file. The same before and after the approval |
+| `POST /{challenge}/rows` | The complete choices: `configurationHash`, `commandKey`, `expectedVersion`, `notRecords` (positions from zero), `guaranteed` (keys assigned by the source). 202 while the vocabularies count again, then a new card |
+| `GET /practices/{practice}/rows`, `…/rows/list` | The same for a file without any row that can enter: `CSV_ALL_ROWS_QUARANTINED` returns `reviewUrl` with `?practice=`, and there is no card. 412 with `replacementChallengeId` when the practice has gone on |
+
+They need the browser session of the owner of the file: there is no Gateway route, and a token of the chatbot gets no answer.
+
 These readings always return the full view, also with a validator. `LATEST` without a valid analysis mandate returns the state alone. `source.onboarding.revision.read` returns the same `workflowState` with `CURRENT_REVIEW_REQUIRED` and `READ_AGAIN`, without `propertyRules`: a CSV practice has none to revise and its details belong to `review-read`.
 
 A HUMAN may mark fields, identity rules, semantic references or acquisition limits on the card and choose **Chiedi modifiche all’agente**. The owner consumes the challenge and returns `CHANGES_REQUESTED`. The structured `reviewFeedback` contains up to 128 distinct targets, 500 characters per comment and 48 KiB in total. A plain rejection carries an empty list. The decision records its actor, challenge, authentication context and frozen hash. Older readers see the closed version as rejected.

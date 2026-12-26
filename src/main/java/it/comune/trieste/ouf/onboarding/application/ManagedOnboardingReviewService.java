@@ -912,6 +912,34 @@ public class ManagedOnboardingReviewService {
     return csv.values(p,challenge,id,from);
   }
 
+  /** The rows of a card, for the trusted page only: no other route may call these. */
+  public com.fasterxml.jackson.databind.node.ObjectNode humanRows(PrincipalContext p,UUID challenge,Integer line) {
+    return csv.rowSheet(p,challenge,rowReview(p,challenge),line);
+  }
+
+  public byte[] humanRowList(PrincipalContext p,UUID challenge) { return csv.rowList(p,challenge,rowReview(p,challenge)); }
+
+  public Map<String,Object> humanRowChoice(PrincipalContext p,UUID challenge,RowCsvChoices.Command command) {
+    return csv.rows(p,challenge,rowReview(p,challenge),command);
+  }
+
+  /** The practice whose file has no row that can enter: there is no card yet. */
+  public com.fasterxml.jackson.databind.node.ObjectNode humanRefusedRows(PrincipalContext p,UUID practice,Integer line) {
+    if (csv==null || !csv.contains(practice)) throw new SecurityException();
+    return csv.rowSheet(p,null,practice,line);
+  }
+
+  public byte[] humanRefusedRowList(PrincipalContext p,UUID practice) {
+    if (csv==null || !csv.contains(practice)) throw new SecurityException();
+    return csv.rowList(p,null,practice);
+  }
+
+  private UUID rowReview(PrincipalContext p,UUID challenge) {
+    UUID id=csvReview(p,challenge);
+    if (id==null) throw new SecurityException();
+    return id;
+  }
+
   /** Only the card read after CSV resolution and authorization uses CSV error handling. */
   public static final class CsvCardFailure extends RuntimeException {
     private CsvCardFailure(RuntimeException cause) { super("CSV card read failed",cause); }
