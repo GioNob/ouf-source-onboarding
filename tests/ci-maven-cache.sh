@@ -4,13 +4,16 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 test_retry_after_360_seconds() {
-  local workflow limit
+  local workflow limit limits
   for workflow in .github/workflows/{module-ci,predecessor-return}.yml; do
-    limit=$(sed -n 's/^[[:space:]]*-Daether\.connector\.http\.retryHandler\.intervalMax=\([0-9][0-9]*\)$/\1/p' "$workflow")
-    if [[ ! $limit =~ ^[0-9]+$ ]] || (( limit < 360000 )); then
-      printf '%s does not allow Resolver 1.9.24 to honor Retry-After: 360\n' "$workflow" >&2
-      return 1
-    fi
+    # Every job that sets Maven options must keep the limit.
+    limits=$(sed -n 's/^[[:space:]]*-Daether\.connector\.http\.retryHandler\.intervalMax=\([^[:space:]]*\)$/\1/p' "$workflow")
+    for limit in ${limits:-missing}; do
+      if [[ ! $limit =~ ^[0-9]+$ ]] || (( limit < 360000 )); then
+        printf '%s does not allow Resolver 1.9.24 to honor Retry-After: 360\n' "$workflow" >&2
+        return 1
+      fi
+    done
   done
 }
 
