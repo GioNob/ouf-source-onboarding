@@ -100,8 +100,10 @@ class RowCsvOneReadingTest extends RowCsvPracticeFixture {
           """).param("a",asset).param("ref",ref).param("h",new CanonicalHash(JSON).ofBytes(bytes)).param("n",bytes.length)
           .param("t",tenant).update();
       var requested=(UUID)files.requestMcpProfile(asset,"key",null).get("job_id");
+      // The queue is shared: jobs left by other classes come first and stay leased.
       var job=files.claimProfile("worker",Duration.ofMinutes(2),Instant.now()).orElseThrow();
-      assertThat(job.get("job_id")).isEqualTo(requested);
+      while (!requested.equals(job.get("job_id")))
+        job=files.claimProfile("worker",Duration.ofMinutes(2),Instant.now()).orElseThrow();
       files.completeProfile(requested,"worker",((Number)job.get("generation")).longValue(),bytes,"object://sample/fixture");
       var profile=db.sql("select profile_id from ouf_onboarding.file_profile where asset_id=:a").param("a",asset).query(UUID.class).single();
       assertThat(readings.keys(RowCsvTally.Key.class)).hasSize(counting?1:0);
