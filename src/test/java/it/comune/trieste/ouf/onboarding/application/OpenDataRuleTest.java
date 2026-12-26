@@ -63,6 +63,24 @@ class OpenDataRuleTest {
   }
   OpenDataRule form() { return new OpenDataRule(new VisibilityPlan(model,empty),visible,families(),empty); }
   ObjectNode build() { return form().build(input,empty,empty); }
+  @Test void headerStaysInAnswersForTheSameColumnOnlyAndNeverGoesToUdp() {
+    var column=key.deepCopy().put("iri","urn:cognome");
+    input.putArray("columns").add(column.deepCopy().put("header","a"));
+    rejects();
+    var header=column.deepCopy().put("signal","HEADER");
+    input.putArray("accepted").add(header.deepCopy().put("node","linked"));
+    rejects();
+    input.putArray("accepted").add(header);
+    var rule=build();
+    assertTrue(rule.required("accepted").isEmpty());
+    var journal=JSON.createObjectNode();
+    journal.set("input",input);
+    journal.set("rule",rule);
+    var saved=OpenDataRows.answers(journal);
+    assertTrue(OpenDataRule.accepted(saved,column,"HEADER"));
+    assertFalse(OpenDataRule.accepted(saved,key,"HEADER"));
+    assertEquals(rule,form().build(saved,empty,empty));
+  }
   void rejects() { assertThrows(IllegalArgumentException.class,this::build); }
 
   @Test void completeProofRequiredIncludingLinkedClass() {

@@ -115,7 +115,19 @@ function internetNotice(parent,kind,count) {
       error===400?'Richiesta rifiutata. Ricarica la pagina. I dati già registrati sono salvi. Prima di ricaricare, annota le modifiche non salvate.':
       'Il servizio è occupato o non risponde. Riprova fra poco.';
   }
-  let errors;
+  let errors, editor, reviewActor;
+  function changed(text,blocked=false) {
+    const {banner,prepare}=editor;
+    banner.replaceChildren();
+    add(banner,'p',text+' Se lasci il modulo perderai le modifiche non salvate.','notice')
+      .setAttribute('role','alert');
+    if (blocked) prepare.disabled=true;
+    button(banner,closed?'Chiudi il modulo':'Mostra lo stato aggiornato',()=>{
+      if (!confirm('Lasciare il modulo e perdere le modifiche non salvate?')) return;
+      if (closed) area.hidden=true;
+      else return refresh(false,true,editor);
+    });
+  }
   function failure(error,retry,review) {
     errors ??= add(actions,'div');
     errors.replaceChildren();
@@ -170,7 +182,10 @@ function internetNotice(parent,kind,count) {
     closed=true;
     clearTimeout(timer);
     ++generation;
-    area.hidden=true;
+    if (editor) {
+      actions.replaceChildren();
+      changed('La pubblicazione è stata ritirata.',true);
+    } else area.hidden=true;
     try { if (slot) sessionStorage.removeItem(slot); } catch { /* Nothing was saved. */ }
   });
   function resumeStop() {
@@ -223,14 +238,15 @@ function internetNotice(parent,kind,count) {
     await refresh();
   }
   function stop() {
-    if (removing || !confirm('Vuoi togliere il file da internet? Chi lo ha scaricato conserva la copia.')) return;
+    if (closed || removing || !confirm('Vuoi togliere il file da internet? Chi lo ha scaricato conserva la copia.')) return;
+    editor=null;
     removal ??= {id:crypto.randomUUID(),attempts:0,due:0};
     return sendStop();
   }
 
   const unsent=new Map();
   async function command(action,data={}) {
-    if (removal || sending) return;
+    if (closed || removal || sending) return;
     sending=true;
     body.inert=true;
     clearTimeout(timer);
@@ -245,17 +261,19 @@ function internetNotice(parent,kind,count) {
       unsent.delete(action);
       if (turn===generation) {
         polls=0;
-        await refresh();
+        await refresh(false,false,editor);
       }
     } catch (e) {
       if (turn===generation) {
         message('Salvataggio non confermato.',true);
-        failure(e,null,()=>refresh(true));
+        if (editor && e===409) changed(problem(e));
+        else failure(e,null,()=>refresh(true));
       }
     } finally { if (!removing) { sending=false; body.inert=false; } }
   }
 
   function choices(seen=new Map(),rows=page.input?.rows || [],acceptedSignals=page.input?.accepted || []) {
+    clearTimeout(timer);
     errors?.replaceChildren();
     if (page.cardHash && !page.state.published && !page.publishing)
       message('Il file non è ancora su internet. Prepara la bozza, poi approvala con «Pubblica su internet».');
@@ -265,6 +283,7 @@ function internetNotice(parent,kind,count) {
       add(body,'p','Questa tabella riguarda persone. La pubblicazione su internet di queste tabelle è disattivata.');
       return;
     }
+    const banner=add(body,'div');
     const form=add(body,'form');
     const question=group(form,'Che cosa descrive una riga?');
     if (f.organization) add(question,'p','Fra queste righe può esserci una ditta individuale. Scegli la colonna ufficiale che la distingue.','notice');
@@ -315,24 +334,30 @@ function internetNotice(parent,kind,count) {
         add(row,'small','Al caricamento alcuni valori hanno richiesto una verifica. Controlla la colonna prima di sceglierla.');
       box.disabled=!available;
       if (!available && !local) add(row,'small',c.personal?'Riguarda una persona. Non può uscire.':'Riservata. Non esce.');
-      const needed=[];
+      const overridable=[];
       for (const signal of flags) {
         add(row,'small',reasons[signal] || 'Segnale da verificare');
         if (signal==='TAX_CODE' || signal==='NEW_VALUE') {
           add(row,'small','Decidi una riga alla volta nell’anteprima. Le altre restano fuori.');
           continue;
         }
-        const accepted=acceptedSignals.some(a=>same(a,c) && a.signal===signal);
+        overridable.push(signal);
+      }
+      let accept;
+      if (overridable.length) {
+        const confirmed=overridable.filter(signal=>acceptedSignals.some(a=>same(a,c) && a.signal===signal));
+        const accepted=confirmed.length===overridable.length;
+        if (confirmed.length && !accepted)
+          add(row,'small','Ci sono altri avvisi da controllare. Conferma insieme tutti i motivi indicati.');
         const prompt=local?'È un numero di pratica o di inventario, non un dato di una persona?':'Ho guardato: non è un dato di una persona.';
         const label=prompt+' Anche i valori nuovi di questa colonna '+(available?'usciranno':'non fermeranno le righe')+' senza che te lo chieda.';
-        const accept=check(row,label,!!accepted);
-        accept.setAttribute('aria-label',label+' '+title+' \u00b7 '+(reasons[signal] || signal));
-        accepts.push({c,signal,accept});
-        needed.push(accept);
+        accept=check(row,label,accepted);
+        accept.setAttribute('aria-label',label+' '+title+' · '+overridable.map(s=>reasons[s] || s).join(' · '));
+        for (const signal of overridable) accepts.push({c,signal,accept});
       }
       if (!available) return;
       const updateBox=()=>{
-        box.disabled=needed.some(a=>!a.checked);
+        box.disabled=!!accept && !accept.checked;
         if (box.disabled) box.checked=false;
         else if (previous && !flags.has('TAX_CODE') && !flags.has('NEW_VALUE')) box.checked=true;
       };
@@ -342,7 +367,7 @@ function internetNotice(parent,kind,count) {
       header.pattern='[a-z][a-z0-9_]{0,62}';
       const toggle=()=>{header.disabled=!box.checked; header.parentNode.hidden=!box.checked;};
       box.onchange=toggle;
-      for (const a of needed) a.onchange=()=>{updateBox(); toggle();};
+      if (accept) accept.onchange=()=>{updateBox(); toggle();};
       toggle();
       checks.push({c,box,header});
     });
@@ -389,6 +414,7 @@ function internetNotice(parent,kind,count) {
       }
     }
     const prepare=add(rest,'button','Prepara la bozza');
+    editor={banner,prepare};
     prepare.type='submit';
     function update() {
       const some=answer==='SOME_ROWS';
@@ -401,7 +427,7 @@ function internetNotice(parent,kind,count) {
     update();
     form.onsubmit=e=>{
       e.preventDefault();
-      if (rest.hidden) return;
+      if (rest.hidden || prepare.disabled || closed) return;
       const input=Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.value]));
       input.answer=answer;
       input.reason=reason.value;
@@ -692,13 +718,27 @@ function internetNotice(parent,kind,count) {
     if (active) button(body,'Cambia',()=>choices());
     else choices();
   }
-  async function refresh(editing=false,force=false) {
+  // Only a confirmed navigation or a successful command may replace that exact form.
+  async function refresh(editing=false,force=false,replace=null) {
     if (removing || closed) return;
     clearTimeout(timer);
     const turn=++generation;
     try {
       const {data,actor}=await request(null,null,force);
       if (turn!==generation) return;
+      if (editor && editor!==replace) {
+        errors?.replaceChildren();
+        if (actor!==reviewActor) changed('È cambiato l’accesso alla pratica.',true);
+        else if (data.draftVersion!==page.draftVersion || data.visibilityHash!==page.visibilityHash ||
+            data.state?.stateHash!==page.state?.stateHash || data.cardHash!==page.cardHash ||
+            data.state?.number!==page.state?.number || data.state?.status!==page.state?.status ||
+            JSON.stringify(data.signals)!==JSON.stringify(page.signals) ||
+            data.waiting || data.verifying || data.pending || !data.form)
+          changed('Lo stato della pubblicazione è cambiato.');
+        return;
+      }
+      editor=null;
+      reviewActor=actor;
       bindRemoval(actor);
       page=data;
       if (removal) return resumeStop();
@@ -706,6 +746,7 @@ function internetNotice(parent,kind,count) {
     } catch (e) {
       if (turn!==generation) return;
       if ([401,403,404].includes(e)) {
+        if (editor) return changed('Non hai più accesso alla pratica.',true);
         area.hidden=true;
         body.replaceChildren();
         actions.replaceChildren();

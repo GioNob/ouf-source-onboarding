@@ -20,7 +20,8 @@ function start(data,preview={},io={}) {
   let focused;
   const element=tag=>({tag,children:[],append(child){child.parentNode=this;this.children.push(child);},
     replaceChildren(){this.children=[];},setAttribute(k,v){this[k]=v;},focus(){focused=this;}});
-  const document={createElement:element,getElementById:id=>nodes[id]??=element(id),addEventListener(){}};
+  const document={createElement:element,getElementById:id=>nodes[id]??=element(id),
+    addEventListener(name,fn){if(io.events) io.events[name]=fn;}};
   const fetch=async(url,request)=>{
     if (request.method==='GET') return {ok:true,headers:{get:()=>io.actor || 'a'.repeat(64)},json:async()=>io.read?io.read(url):data};
     const sent=JSON.parse(request.body);
@@ -34,7 +35,8 @@ function start(data,preview={},io={}) {
     return {ok:true,json:async()=>({})};
   };
   vm.runInNewContext(asset('open-data.js').toString('utf8'),{ThsSession:{fetch},document,location:{search:'?practice='+practice},
-    Date:io.clock || Date,sessionStorage,URLSearchParams,AbortSignal,crypto:require('node:crypto'),confirm:()=>true,setTimeout:fn=>timers.push(fn),clearTimeout:()=>{}});
+    Date:io.clock || Date,sessionStorage,URLSearchParams,AbortSignal,crypto:require('node:crypto'),confirm:()=>true,
+    setTimeout:io.setTimeout || (fn=>timers.push(fn)),clearTimeout:io.clearTimeout || (()=>{})});
   const all=n=>[n,...n.children.flatMap(all)];
   const items=()=>Object.values(nodes).flatMap(all);
   const find=s=>items().find(n=>n.textContent===s);
@@ -169,6 +171,88 @@ test('bozza vuota porta alle 60 decisioni e non si approva',async()=>{
   assert.ok(!p.find('Righe da decidere'));
 });
 const nome=col('nome'), nameSignal={...nome,signal:'NAME_SHAPE',rows:60};
+const ready60={...draft,input:{answer:'THINGS',reason:'Luoghi'},state:{...draft.state,
+  draft:{...draft.state.draft,status:'READY',rows:60,toDecide:0}}};
+test('dopo una attesa, Cambia resta visibile per dieci minuti senza altre richieste',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout']});
+  let reads=0;
+  const p=start(ready60,{}, {setTimeout,clearTimeout,read:()=>++reads===1?{...view,verifying:true}:ready60});
+  await wait();
+  await p.click('Aggiorna lo stato');
+  await wait();
+  p.click('Cambia');
+  const field=p.items().find(i=>i.value==='Luoghi');
+  field.value='Modifica';
+  const button=p.find('Prepara la bozza');
+  t.mock.timers.tick(600000);
+  await wait();
+  assert.equal(reads,2);
+  assert.equal(p.calls.length,1);
+  assert.ok(p.find('Prepara la bozza')===button && !button.parentNode.hidden);
+  assert.ok(p.items().includes(field) && field.value==='Modifica');
+});
+test('risposta tardiva e ritiro non cancellano le modifiche',async()=>{
+  let finish, reads=0;
+  const events={};
+  const p=start(ready60,{}, {events,read:()=>++reads===1?ready60:new Promise(resolve=>finish=resolve)});
+  await wait();
+  const reading=p.click('Aggiorna lo stato');
+  await wait();
+  p.click('Cambia');
+  const field=p.items().find(i=>i.value==='Luoghi');
+  field.value='Modifica';
+  finish({...ready60,draftVersion:'second'});
+  await reading;
+  assert.ok(p.items().includes(field) && field.value==='Modifica');
+  assert.ok(p.find('Mostra lo stato aggiornato'));
+  events['ouf-withdrawn']();
+  assert.ok(!p.items().find(i=>i.tag==='open-data').hidden);
+  assert.ok(p.items().includes(field) && p.find('Prepara la bozza').disabled);
+  p.items().find(i=>i.tag==='form').onsubmit({preventDefault(){}});
+  assert.equal(p.calls.length,1);
+});
+test('solo la scelta esplicita sostituisce il modulo, anche dopo un errore di accesso',async()=>{
+  let state=ready60;
+  const p=start(state,{}, {read:()=>{if (!state) throw 403; return state;}});
+  await wait();
+  p.click('Cambia');
+  const button=p.find('Prepara la bozza');
+  await p.click('Aggiorna lo stato');
+  assert.ok(p.find('Prepara la bozza')===button);
+  assert.ok(!p.find('Mostra lo stato aggiornato'));
+  state=null;
+  await p.click('Aggiorna lo stato');
+  assert.ok(p.find('Prepara la bozza')===button && button.disabled);
+  state={...view,pending:true};
+  await p.click('Mostra lo stato aggiornato');
+  assert.ok(!p.find('Prepara la bozza'));
+  assert.match(p.text(),/Attendo la conferma/);
+});
+test('una conferma per nome, con tutti i motivi ma senza deroghe per riga',async()=>{
+  const column=col('nome',{warning:true});
+  const data={...ready60,form:{...view.form,columns:[column,columns[0]]},
+    signals:[nameSignal,...['TAX_CODE','NEW_VALUE'].map(signal=>({...nome,signal}))]};
+  const p=start(data);
+  await wait();
+  p.click('Cambia');
+  const prompts=p.items().filter(i=>i.textContent?.startsWith('Ho guardato'));
+  assert.equal(prompts.length,1);
+  assert.match(p.text(),/Possibile nome e cognome.*Il nome della colonna suggerisce.*Ho guardato/);
+  const accept=prompts[0].parentNode.children[0];
+  accept.checked=true; accept.onchange();
+  p.box('nome').checked=true;
+  p.items().find(i=>i.tag==='form').onsubmit({preventDefault(){}});
+  await wait();
+  const input=p.calls[1].sent.input;
+  assert.deepEqual(input.accepted.map(a=>a.signal),['NAME_SHAPE','HEADER']);
+  for(const accepted of [input.accepted,input.accepted.slice(1)]) {
+    const q=start({...data,input:{...input,accepted}});
+    await wait();
+    q.click('Cambia');
+    assert.equal(q.items().find(i=>i.textContent?.startsWith('Ho guardato')).parentNode.children[0].checked,accepted.length===2);
+    assert.equal(q.box('nome').checked,false);
+  }
+});
 const names={...draft,form:{...view.form,columns:[nome]},signals:[nameSignal],
   rule:{...draft.rule,columns:[{...nome,header:'nome'}]},input:{columns:[{...nome,header:'nome'}],rows:[],accepted:[]},
   ready:false,state:{...draft.state,draft:{...draft.state.draft,status:'READY',rows:0,toDecide:60,signals:[nameSignal]}}};
