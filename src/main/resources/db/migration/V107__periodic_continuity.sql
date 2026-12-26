@@ -14,6 +14,67 @@ alter table ouf_onboarding.row_periodic_renewal
   add column proof_failures integer not null default 0,
   add column proof_reason text;
 
+-- The first published slot fixes the partition for all successors (RowPeriodicSlot.advance).
+-- Until then a refused HEAD blocks only that exact query. INSTALLED identifies the immutable candidate.
+alter table ouf_onboarding.row_periodic_slot add column head_query_hash text not null
+  check (head_query_hash ~ '^sha256:[0-9a-f]{64}$');
+
+-- Unlike freshness, a recorded refusal survives the end of the day.
+create function ouf_onboarding.row_periodic_refusal(t text,s text,ref text,h text)
+returns text language sql stable as $$
+  select case
+    when exists(select from ouf_authorization.row_iam_revocation where tenant_id=t and source_id=s)
+      or exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=ref)
+      or exists(select from ouf_onboarding.row_control_event
+          where tenant_id=t and source_id=s and bundle_ref=ref and not allowed) then 'REVOKED'
+    when exists(select from ouf_onboarding.row_periodic_veto v
+          where v.tenant_id=t and v.source_id=s and v.scope_hash=h
+            and (v.operation='INSTALLED' or exists(select from ouf_onboarding.row_periodic_slot k
+              where k.scope_hash=h and k.generation=1 and k.head_query_hash=v.query_hash)))
+      or exists(select from ouf_onboarding.row_periodic_renewal r
+          join ouf_onboarding.row_mapping_bundle b using(publication_id)
+          where b.bundle_ref=ref and r.vetoed_at is not null) then 'VETO'
+  end
+$$;
+
+create view ouf_onboarding.row_periodic_stopped as
+select b.bundle_ref,f.publication_id
+from ouf_onboarding.row_periodic_preflight f
+join ouf_onboarding.row_mapping_bundle b using(publication_id,tenant_id,source_id)
+join ouf_onboarding.published_configuration p using(publication_id,source_id)
+join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.onboarding_version_id
+join ouf_onboarding.source s on s.source_id=f.source_id
+where not p.active or s.status='DISABLED' or v.state<>'ACTIVE'
+  or ouf_onboarding.row_periodic_refusal(f.tenant_id,f.source_id,b.bundle_ref,f.scope_hash) is not null;
+
+-- Only the two periodic streams projected into a grant are mirrored. CSV renewals stay UDP-only.
+create or replace function ouf_onboarding.row_control_fanout() returns trigger language plpgsql as $$
+begin
+  insert into ouf_onboarding.row_control_delivery(event_id,recipient) values (new.event_id,'UDP');
+  if not new.renewal or (
+      (new.operation='PUBLISH' or new.stream=ouf_onboarding.row_read_stream(new.bundle_ref,'INGESTION_RUNTIME'))
+      and exists(select from ouf_onboarding.row_mapping_bundle b
+        join ouf_onboarding.row_periodic_preflight f using(publication_id,tenant_id,source_id)
+        where b.bundle_ref=new.bundle_ref)) then
+    insert into ouf_onboarding.row_control_delivery(event_id,recipient) values (new.event_id,'INGESTION_RUNTIME');
+  end if;
+  return new;
+end $$;
+
+-- ABSENT is a statement by one recipient only. Freeze each recipient's next number independently.
+alter table ouf_onboarding.row_control_event add column ingestion_sequence bigint;
+
+-- Never fall back to yesterday's still-live initial event while its successor is in flight.
+create view ouf_onboarding.row_periodic_confirmed as
+select e.* from ouf_onboarding.row_live_decision e
+join ouf_onboarding.row_control_delivery u on u.event_id=e.event_id and u.recipient='UDP' and u.state='ACK'
+where (e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'UDP') or exists(
+    select from ouf_onboarding.row_control_delivery i where i.event_id=e.event_id
+      and i.recipient='INGESTION_RUNTIME' and i.state='ACK'))
+  and not exists(select from ouf_onboarding.row_control_event n
+    where (n.tenant_id,n.source_id,n.producer,n.stream)=(e.tenant_id,e.source_id,e.producer,e.stream)
+      and n.sequence>e.sequence);
+
 -- A new observation for one request (or one replacement INSTALL), pinned to an acknowledged reservation.
 create table ouf_onboarding.row_periodic_attestation (
   id uuid primary key default gen_random_uuid(),
@@ -55,10 +116,8 @@ cross join lateral (values
     join ouf_onboarding.row_control_delivery d using(event_id)
     where b.publication_id=f.publication_id and e.allowed and d.absent_at is null and d.state<>'ACK'
 ) w(operation,first_at,attempts,due_at,reason)
-where w.first_at is not null and w.due_at is not null and p.active and s.status<>'DISABLED' and r.vetoed_at is null
-  and not exists(select from ouf_authorization.row_iam_revocation i where i.tenant_id=f.tenant_id and i.source_id=f.source_id)
-  and not exists(select from ouf_onboarding.row_control_event e join ouf_onboarding.row_mapping_bundle b using(bundle_ref)
-    where b.publication_id=f.publication_id and not e.allowed);
+where w.first_at is not null and w.due_at is not null and p.active and s.status<>'DISABLED'
+  and not exists(select from ouf_onboarding.row_periodic_stopped z where z.publication_id=f.publication_id);
 
 -- V83: preserve the CSV branch. A periodic successor also requires a negative lookup, a fresh pair and the same approval.
 create or replace function ouf_onboarding.csv_install_successor() returns trigger language plpgsql as $$
@@ -99,6 +158,16 @@ begin
     where (p.tenant_id,p.source_id,p.producer,p.stream,p.sequence)=
           (new.tenant_id,new.source_id,new.producer,new.stream,new.sequence-1);
   if new.wire_sequence=new.sequence then new.wire_sequence:=null; end if;
+  if new.sequence>1 and (new.operation='PUBLISH' or new.stream=ouf_onboarding.row_read_stream(new.bundle_ref,'INGESTION_RUNTIME'))
+      and exists(select from ouf_onboarding.row_mapping_bundle b join ouf_onboarding.row_periodic_preflight f
+        using(publication_id) where b.bundle_ref=new.bundle_ref) then
+    select coalesce(p.ingestion_sequence,p.sequence)+case when d.absent_at is null then 1 else 0 end
+      into new.ingestion_sequence
+      from ouf_onboarding.row_control_event p
+      join ouf_onboarding.row_control_delivery d on d.event_id=p.event_id and d.recipient='INGESTION_RUNTIME'
+      where (p.tenant_id,p.source_id,p.producer,p.stream,p.sequence)=
+            (new.tenant_id,new.source_id,new.producer,new.stream,new.sequence-1);
+  end if;
   -- A V62 writer has no proof deadline. Preserve its write as unproven.
   if new.allowed and new.fresh_until is null then return new; end if;
   perform 1 from ouf_onboarding.source where source_id=new.source_id for update;

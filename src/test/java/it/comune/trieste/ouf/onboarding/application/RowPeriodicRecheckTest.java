@@ -155,12 +155,12 @@ class RowPeriodicRecheckTest {
         RowPeriodicControl.yes(draft.grant(),RowPeriodicControl.Producer.AUTHORIZATION),at);
     db.sql("""
         insert into ouf_onboarding.row_periodic_slot(publication_id,tenant_id,source_id,due_at,scope_hash,partition_hash,generation,
-          sequence_no,lot_id,run_id,request_hash,request_body,skipped)
-        values(:p,:t,:s,cast(:due as timestamptz),:h,:k,1,:n,:lot,:run,:rh,:r,0)
+          sequence_no,lot_id,run_id,request_hash,request_body,skipped,head_query_hash)
+        values(:p,:t,:s,cast(:due as timestamptz),:h,:k,1,:n,:lot,:run,:rh,:r,0,:head)
         """).param("p",pub).param("t",base.key.tenant()).param("s",base.key.source()).param("due",text(issued,"dueAt"))
         .param("h",base.key.scopeHash()).param("k",RowPeriodicSlot.partition(issued.get("lot")))
         .param("n",counter(issued.get("lot"),"sequenceNo",1)).param("lot",slot.lotId()).param("run",slot.ingestionRunId())
-        .param("rh",hash(issued)).param("r",canonical(issued)).update();
+        .param("rh",hash(issued)).param("r",canonical(issued)).param("head",hash(headQuery(issued.get("lot")))).update();
     db.sql("insert into ouf_onboarding.row_periodic_projection(request_hash,grant_hash,pair) values(:r,:g,:p)")
         .param("r",hash(issued)).param("g",draft.grantHash()).param("p",canonical(pair)).update();
     var event=JSON.createObjectNode().put("status","COMPLETE");
@@ -310,7 +310,7 @@ class RowPeriodicRecheckTest {
     void recover() {
       waits();
       job.run();
-      assertThat(received()).isEqualTo(2);
+      assertThat(received()).isEqualTo(3);
     }
 
     void checks(int times) { verify(gateway,times(times)).check(anyString(),anyString(),eq("INGESTION_RUNTIME"),eq("CHECK"),any(),any()); }
@@ -417,7 +417,7 @@ class RowPeriodicRecheckTest {
         for (var asked:pool.invokeAll(Collections.nCopies(4,(Callable<ObjectNode>)site::ask)))
           assertThatThrownBy(asked::get).hasCauseInstanceOf(DomainFailure.class);
         for (var round:pool.invokeAll(Collections.nCopies(4,Executors.callable(site.job::run)))) round.get();
-        assertThat(site.received()).as("one decision for each stream").isEqualTo(2);
+        assertThat(site.received()).as("PUBLISH twice, UDP read once").isEqualTo(3);
         assertThat(site.count("ouf_onboarding.row_control_event where renewal")).isEqualTo(2);
         assertThat(site.count("ouf_onboarding.row_periodic_preflight_issue")).isEqualTo(2);
         assertThat(site.reservations).hasSize(1);
@@ -525,7 +525,7 @@ class RowPeriodicRecheckTest {
       var order=inOrder(site.gateway);
       order.verify(site.gateway).deliverPreflight(anyString(),anyString(),any(),any());
       order.verify(site.gateway).check(anyString(),anyString(),eq("INGESTION_RUNTIME"),eq("CHECK"),any(),any());
-      assertThat(site.received()).isEqualTo(2);
+      assertThat(site.received()).isEqualTo(3);
       for (var producer:List.of("ONBOARDING","AUTHORIZATION"))
         assertThat(site.decision(producer).get("allowed").booleanValue()).as(producer).isTrue();
       site.job.run();
@@ -632,6 +632,153 @@ class RowPeriodicRecheckTest {
     nextRequest(site,site.grant,2);
   }
 
+  @ParameterizedTest @ValueSource(strings={"IAM","POLICY","VETO","INSTALLED","HEAD"})
+  void replayReturnsOnlyTheOriginalAndRefusalSurvivesRestart(String cause) throws Exception {
+    for (boolean renewed:List.of(false,true)) after(25,site->{
+      if (renewed) site.recover();
+      var issued=site.stored("select pair from ouf_onboarding.row_periodic_projection");
+      var original=site.stored("select request_body from ouf_onboarding.row_periodic_slot");
+      consumers(site);
+      request=original;
+      assertThat(instant(site.grant,"expiresAt")).isBefore(Instant.now());
+      assertThat(canonical(issue(site))).isEqualTo(canonical(issued));
+      String reason;
+      if ("VETO".equals(cause)) {
+        new RowPeriodicStanding(site.db,site.registry,site.journal,I,U).veto(uuid(text(site.grant,"publicationId")));
+        reason="VETO";
+      } else if (Set.of("INSTALLED","HEAD").contains(cause)) {
+        var query=JSON.createObjectNode();
+        if ("HEAD".equals(cause)) {
+          query.set("scope",site.grant.get("scope"));
+          query.set("partitionKey",site.grant.at("/lot/partitionKey"));
+        } else {
+          for (String k:List.of("tenant","sourceId","bundleRef")) query.set(k,site.grant.at("/scope/"+k));
+          query.set("candidateHash",site.grant.get("candidateHash"));
+          query.set("attestationRef",site.grant.at("/attestationRefs/UDP"));
+        }
+        site.tx.executeWithoutResult(status->new RowPeriodicEvidence(site.db,site.registry,I,U)
+            .invalidate(base.key,"ONBOARDING",cause,hash(query)));
+        reason="VETO";
+      } else reason=close(site,cause);
+      site.closed(reason);
+      var restarted=new Site(site.ds);
+      consumers(restarted);
+      restarted.iam=false;
+      restarted.job.run();
+      restarted.closed(reason);
+      assertThat(canonical(issue(restarted))).isEqualTo(canonical(issued));
+      request=original.deepCopy().put("scopeId",UUID.randomUUID().toString());
+      assertThatThrownBy(()->issue(restarted)).isInstanceOfSatisfying(DomainFailure.class,
+          f->assertThat(f.status().value()).isEqualTo(409));
+      successor(restarted);
+      assertThatThrownBy(()->issue(restarted)).isInstanceOf(SecurityException.class);
+      assertThat(site.count("ouf_onboarding.row_periodic_projection")).isOne();
+      restarted.checks(0);
+    });
+  }
+
+  @Test void refusalOnALiveGrantIsReturnedByTheFirstGetAndNotByReplay() throws Exception {
+    after(1,site->{
+      consumers(site);
+      request=site.stored("select request_body from ouf_onboarding.row_periodic_slot");
+      var original=site.stored("select pair from ouf_onboarding.row_periodic_projection");
+      assertThat(instant(site.grant,"expiresAt")).isAfter(Instant.now());
+      site.registry.publishAndActivate(policy(2,U),"test");
+      assertThat(site.decision("ONBOARDING").path("allowed").booleanValue()).isFalse();
+      assertThat(canonical(issue(site))).isEqualTo(canonical(original));
+      var restarted=new Site(site.ds);
+      restarted.closed("REVOKED");
+      assertThat(site.count("ouf_onboarding.row_control_event where not allowed")).isOne();
+    });
+  }
+
+  @ParameterizedTest @ValueSource(strings={"UDP","INGESTION_RUNTIME"})
+  void absentReusesTheNumberOnlyForTheMissingRecipient(String missing) throws Exception {
+    after(25,site->{
+      site.job.run();
+      assertThat(site.db.sql("""
+          update ouf_onboarding.row_control_delivery d set state='BLOCKED',absent_at=now(),reason='SUPERSEDED_ABSENT'
+          from ouf_onboarding.row_control_event e where e.event_id=d.event_id and e.renewal
+            and e.operation='PUBLISH' and d.recipient=:recipient
+          """).param("recipient",missing).update()).isOne();
+      assertThat(site.received()).isEqualTo(2);
+      site.now("renew_at");
+      new Site(site.ds).job.run();
+      for (String recipient:List.of("UDP","INGESTION_RUNTIME")) {
+        var sent=site.db.sql("""
+            select * from ouf_onboarding.row_control_event where operation='PUBLISH' and sequence=3
+            """).query((r,n)->"UDP".equals(recipient)?RowDelivery.control(r):RowDelivery.ingestionControl(r)).single();
+        assertThat(sent.get("sequence").intValue()).isEqualTo(recipient.equals(missing)?2:3);
+      }
+    });
+  }
+
+  @ParameterizedTest @ValueSource(strings={"PUBLISH","MAPPING_READ"})
+  void everyRenewalNeedsItsIngestionReceipt(String lost) throws Exception {
+    after(25,site->{
+      successor(site);
+      consumers(site);
+      site.job.run();
+      var wire=new HashMap<String,ObjectNode>();
+      var peer=new RowDeliveryTest.Peer() {
+        @Override public ObjectNode exchange(ObjectNode body,String recipient,boolean lookup) {
+          var receipt=super.exchange(body,recipient,lookup);
+          if (!lookup && "INGESTION_RUNTIME".equals(recipient)) {
+            assertThat(wire.put(text(body,"producer"),body.deepCopy())).isNull();
+            if (lost.equals(text(body,"operation"))) throw new RowDelivery.Transient(120);
+          }
+          return receipt;
+        }
+      };
+      var queue=new RowDelivery(site.db);
+      for (int n=0;n<2;n++) assertThat(queue.step("UDP",peer)).isTrue();
+      assertThatThrownBy(()->issue(site)).isInstanceOf(DomainFailure.class);
+      assertThat(queue.step("UDP",peer)).isTrue();
+      for (int n=0;n<2;n++) assertThat(queue.step("INGESTION_RUNTIME",peer)).isTrue();
+      assertThat(queue.step("INGESTION_RUNTIME",peer)).isFalse();
+      var restarted=new Site(site.ds);
+      consumers(restarted);
+      assertThatThrownBy(()->issue(restarted)).isInstanceOfSatisfying(DomainFailure.class,
+          f->assertThat(f.status().value()).isEqualTo(503));
+      assertThat(site.count("ouf_onboarding.row_periodic_projection")).isOne();
+      assertThat(site.db.sql("""
+          update ouf_onboarding.row_control_delivery set due_at=now()
+          where recipient='INGESTION_RUNTIME' and state='PAUSED'
+          """).update()).isOne();
+      assertThat(new RowDelivery(site.db).step("INGESTION_RUNTIME",peer)).isTrue();
+      assertThat(peer.lookups).isOne();
+      var grant=issue(restarted).required("grant");
+      for (String producer:List.of("ONBOARDING","AUTHORIZATION")) {
+        var history=grant.at("/events/"+producer);
+        assertThat(history.size()).isEqualTo(2);
+        assertThat(canonical(history.get(0))).isEqualTo(canonical(site.grant.at("/events/"+producer+"/0")));
+        var sent=wire.get(producer);
+        for (String field:List.of("eventId","sequence","tenant","sourceId","effectiveAt"))
+          assertThat(canonical(history.get(1).required(field))).isEqualTo(canonical(sent.required(field)));
+        assertThat(history.get(1).required("version").longValue()).isEqualTo(sent.required("authorityVersion").longValue());
+        assertThat(history.get(1).required("scope")).isEqualTo(grant.required("scope"));
+        assertThat(history.get(1).required("revoked").booleanValue()).isFalse();
+      }
+    });
+  }
+
+  @ParameterizedTest @ValueSource(strings={"IAM","WITHDRAWAL","VETO"})
+  void aStoppedInstallationStaysBlocked(String cause) throws Exception {
+    after(1,site->{
+      site.db.sql("""
+          update ouf_onboarding.row_lot_delivery set state='BLOCKED',ack_at=null,receipt_ref=null,duplicate=null,
+            reason='INVALID',due_at=now()
+          """).update();
+      if ("VETO".equals(cause))
+        new RowPeriodicStanding(site.db,site.registry,site.journal,I,U).veto(uuid(text(site.grant,"publicationId")));
+      else close(site,cause);
+      var peer=new RowDeliveryTest.Peer();
+      assertThat(new RowDelivery(site.db,true).step("UDP",peer)).isFalse();
+      assertThat(site.count("ouf_onboarding.row_lot_delivery where state='BLOCKED'")).isOne();
+      assertThat(peer.sends+peer.lookups).isZero();
+    });
+  }
+
   private void nextRequest(Site site,ObjectNode grant,long generation) {
     var prior=grant.required("lot");
     var head=JSON.createObjectNode();
@@ -706,9 +853,41 @@ class RowPeriodicRecheckTest {
       assertThatThrownBy(()->issue(site)).isInstanceOf(DomainFailure.class);
       close(site,cause);
       site.job.run();
-      assertThatThrownBy(()->issue(site)).isInstanceOfAny(SecurityException.class,DomainFailure.class);
+      assertThatThrownBy(()->issue(site)).isInstanceOf(SecurityException.class);
       site.checks(0);
       assertThat(site.count("ouf_onboarding.row_periodic_projection")).isOne();
+    });
+  }
+
+  @Test void negativeCheckAtIssueCommitsEvenIfIamBecomesUnavailable() throws Exception {
+    after(25,site->{
+      successor(site);
+      consumers(site);
+      site.job.run();
+      site.received();
+      assertThatThrownBy(()->issue(site)).isInstanceOf(DomainFailure.class);
+      site.received();
+      site.check=answer->{ site.iam=false; return answer.put("compatible",false); };
+      assertThatThrownBy(()->issue(site)).isInstanceOf(SecurityException.class);
+      var restarted=new Site(site.ds);
+      consumers(restarted);
+      restarted.closed("VETO");
+      assertThatThrownBy(()->issue(restarted)).isInstanceOf(SecurityException.class);
+      assertThat(site.count("ouf_onboarding.row_periodic_attestation")).isZero();
+    });
+  }
+
+  @Test void renewalsCannotOvertakeAnUnfinishedGrant() throws Exception {
+    after(25,site->{
+      bypass(site,"delete from ouf_onboarding.row_lot_outcome");
+      site.job.run();
+      var peer=new RowDeliveryTest.Peer();
+      var delivery=new RowDelivery(site.db);
+      assertThat(delivery.step("INGESTION_RUNTIME",peer)).isFalse();
+      assertThat(delivery.step("UDP",peer)).isTrue();
+      assertThat(delivery.step("UDP",peer)).isTrue();
+      assertThat(site.decision("ONBOARDING").path("allowed").booleanValue()).isTrue();
+      assertThat(site.count("ouf_onboarding.row_control_delivery where state='READY' and recipient='INGESTION_RUNTIME'")).isOne();
     });
   }
 
@@ -751,7 +930,7 @@ class RowPeriodicRecheckTest {
       assertThat(next.count("ouf_onboarding.row_periodic_pauses where operation='INSTALL'")).isZero();
       successor(next);
       assertThatThrownBy(()->issue(next)).isInstanceOf(DomainFailure.class);
-      assertThat(next.received()).isOne();
+      assertThat(next.received()).isEqualTo(2);
       assertThat(issue(next).at("/grant/udpInstalled").asBoolean()).isTrue();
       assertThat(next.count("ouf_onboarding.published_configuration")).isOne();
     });
@@ -801,7 +980,7 @@ class RowPeriodicRecheckTest {
       assertThat(site.reservations).hasSize(1);
       site.checks(1);
       verify(site.gateway).check(anyString(),anyString(),eq("UDP"),eq("CHECK"),any(),any());
-      assertThat(site.received()).isEqualTo(2);
+      assertThat(site.received()).isEqualTo(3);
       new Site(site.ds).job.run();
       assertThat(site.count("ouf_onboarding.row_periodic_preflight_issue")).isEqualTo(2);
     });
@@ -939,7 +1118,7 @@ class RowPeriodicRecheckTest {
       site.job.run();
       assertThat(site.count("ouf_onboarding.row_control_event where renewal")).isEqualTo(2);
       assertThat(load.call()).as("on its way").isEqualTo(before);
-      assertThat(site.received()).isEqualTo(2);
+      assertThat(site.received()).isEqualTo(3);
       assertThat(load.call()).as("received").isEqualTo(before);
       assertThat(site.reservations).isEmpty();
     });

@@ -76,11 +76,23 @@ class RowPeriodicProjectionTest {
         var at=instant(request,"dueAt");
         validateRequest(request,at);
         assertTrue(at.isAfter(instant(previous,"expiresAt")));
+        assertEquals(hash(day.required("renewals")),text(days.get("pins"),name+".renewals"));
+        assertEquals(2,day.required("renewals").size());
         for(var producer:RowPeriodicControl.Producer.values()) {
           var history=grant.get("events").get(producer.name());
           var earlier=previous.get("events").get(producer.name());
           assertEquals(earlier.size()+1,history.size());
           for(int i=0;i<earlier.size();i++) assertEquals(earlier.get(i),history.get(i));
+          var delivery=day.required("renewals").required(producer.ordinal());
+          var wire=delivery.required("body");
+          var last=history.required(history.size()-1);
+          assertEquals(producer.name(),text(wire,"producer"));
+          for (String field:List.of("eventId","sequence","tenant","sourceId","effectiveAt"))
+            assertEquals(last.required(field),wire.required(field));
+          assertEquals(last.required("version"),wire.required("authorityVersion"));
+          assertEquals(hash(wire),text(delivery.required("lookup"),"bodyHash"));
+          for (String ack:List.of("receipt","recovered"))
+            RowDelivery.verifyAck((ObjectNode)delivery.required(ack),uuid(text(wire,"eventId")),hash(wire));
           RowPeriodicControl.verifyYes(grant,producer,day.required(producer==RowPeriodicControl.Producer.ONBOARDING?"O":"A"),at);
         }
         previous=grant;
@@ -633,9 +645,7 @@ class RowPeriodicProjectionTest {
         clearInvocations(control);
         var pair=replica.periodicGrant(actor,key.source(),request.deepCopy());
         assertEquals(original,canonical(pair));
-        for (String producer:List.of("ONBOARDING","AUTHORIZATION"))
-          for (String operation:List.of("HEAD","INSTALLED"))
-            verify(control).periodicExchange(eq(key.tenant()),eq(key.source()),eq(producer),eq(operation),any());
+        verify(control,never()).periodicExchange(anyString(),anyString(),anyString(),anyString(),any());
         tx.executeWithoutResult(status->restarted.reject(key,restarted.reserved(key,request),"HEAD_DENIED"));
         assertEquals("VALIDATED",db.sql("select state from ouf_onboarding.row_periodic_attempt where request_hash=:hash")
             .param("hash",hash(request)).query(String.class).single());
@@ -674,6 +684,7 @@ class RowPeriodicProjectionTest {
         var successor=bound(next,frozen);
         head.set((ObjectNode)successor.get("base"));
         replica.periodicGrant(actor,key.source(),successor);
+        assertEquals(original,canonical(replica.periodicGrant(actor,key.source(),request)));
         boundResume(db,api,human,profile);
         assertThrows(DomainFailure.class,()->tx.execute(status->restarted.reserved(key,request)));
         assertEquals(2,restarted.current(key).orElseThrow().get("snapshotGeneration").intValue());

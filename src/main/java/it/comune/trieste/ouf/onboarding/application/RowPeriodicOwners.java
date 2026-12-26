@@ -37,6 +37,7 @@ final class RowPeriodicOwners {
   // current must remain readable for denials even when new admissions are disabled.
   interface Slots {
     Optional<ObjectNode> current(Key key);
+    Optional<ObjectNode> issued(Key key,ObjectNode request);
     Basis reserved(Key key,ObjectNode request);
     void reject(Key key,Basis basis,String reason);
     boolean publish(Key key,long expectedVersion,ObjectNode pair);
@@ -115,7 +116,6 @@ final class RowPeriodicOwners {
     caller(actor,key,reader,"ouf.onboarding.lot-grant.request");
     bound(key,scope);
     validateRequest(frozen,Instant.MAX);
-    if (instant(frozen,"dueAt").isAfter(clock.instant())) throw SourceApiConversation.conflict("ROW_SLOT_FUTURE");
     return verify(actor,key,frozen,null,null);
   }
 
@@ -129,8 +129,9 @@ final class RowPeriodicOwners {
     bound(key,grant.required("scope"));
     var veto=evidence.denial(key,grant,producer);
     if (veto.isPresent()) return veto;
+    if (evidence.denied(key,grant.required("lot")) || again!=null && again.closed(key))
+      return Optional.of(RowIngestionDecision.response(grant,producer.name(),false));
     if (switchedOff) {
-      if (again!=null && again.closed(key)) return Optional.of(RowIngestionDecision.response(grant,producer.name(),false));
       throw RowCsvExecution.pending();
     }
     if (!enabled) throw new SecurityException();
@@ -140,7 +141,20 @@ final class RowPeriodicOwners {
     var request=JSON.createObjectNode();
     for (String field:List.of("publicationId","receiptId","dueAt","scopeId","snapshotGeneration","lot","base","commandHash"))
       request.set(field,grant.required(field));
-    return Optional.of(verify(actor,key,request,producer,completeHash(grant)));
+    try {
+      return Optional.of(verify(actor,key,request,producer,completeHash(grant)));
+    } catch (RuntimeException failure) {
+      // The verification itself can have committed a refusal, or raced a revocation.
+      if (evidence.denied(key,grant.required("lot")) || again!=null && again.closed(key))
+        return Optional.of(RowIngestionDecision.response(grant,producer.name(),false));
+      throw failure;
+    }
+  }
+
+  static ObjectNode headQuery(JsonNode lot) {
+    var head=JSON.createObjectNode();
+    head.set("scope",lot.required("scope"));
+    return head.set("partitionKey",lot.required("partitionKey"));
   }
 
   private Snapshot snapshot(Key key,ObjectNode request,Producer owner) {
@@ -160,9 +174,7 @@ final class RowPeriodicOwners {
       CodelistPractice.requireProfile(local.archive().at("/evidence/attestations/1"));
       CodelistPractice.negotiate(installed);
     }
-    var head=JSON.createObjectNode();
-    head.set("scope",basis.facts().get("scope"));
-    head.set("partitionKey",basis.request().at("/lot/partitionKey"));
+    var head=headQuery(basis.request().required("lot"));
     if (evidence.generation(key,owner.name(),installed,head)!=0) throw new SecurityException();
     return new Snapshot(basis,local,gateway.periodicBinding(key.tenant(),key.source(),owner.name()),installed,head);
   }
@@ -173,29 +185,17 @@ final class RowPeriodicOwners {
       throw new SecurityException();
     var o=new PublicationOwner();
     var a=new AuthorizationOwner();
-    if (get==null) evidence.authorizeRequest(actor,key);
-    evidence.refresh(key,text(request.at("/lot/scope"),"bundleRef"),tx);
-    if (again!=null) {
-      if (get==null) {
-        var current=slots.orElseThrow().current(key);
-        if (current.isPresent() && current.get().get("snapshotGeneration").asLong()==request.get("snapshotGeneration").asLong()) {
-          var prior=current.get();
-          request.properties().forEach(field->{
-            if (!canonical(field.getValue()).equals(canonical(prior.required(field.getKey()))))
-              throw SourceApiConversation.conflict("ROW_SLOT_CONFLICT");
-          });
-          if (again.revalidate(key,prior) || !instant(prior,"expiresAt").isAfter(clock.instant())) {
-            for (var owner:Producer.values())
-              if (!again.decision(key,prior,owner).path("allowed").asBoolean()) throw new SecurityException();
-            var pair=JSON.createObjectNode();
-            pair.set("grant",prior);
-            return pair.set("command",command(prior.get("lot")));
-          }
-        }
-        again.beforeLot(key,request);
-      }
-      else again.beforeDecision(key,request);
+    if (get==null) {
+      evidence.authorizeRequest(actor,key);
+      var issued=slots.orElseThrow().issued(key,request);
+      if (issued.isPresent()) return issued.get();
     }
+    if (evidence.denied(key,request.required("lot"))) throw new SecurityException();
+    if (instant(request,"dueAt").isAfter(clock.instant())) throw RowCsvExecution.pending();
+    if (again!=null) {
+      if (get==null) again.beforeLot(key,request);
+      else again.beforeDecision(key,request);
+    } else evidence.refresh(key,text(request.at("/lot/scope"),"bundleRef"),tx);
     var beforeO=o.snapshotBeforeRead(key,request);
     var beforeA=a.snapshotBeforeRead(key,request);
     check(beforeO.basis().equals(beforeA.basis()) && beforeO.local().equals(beforeA.local())
@@ -212,6 +212,8 @@ final class RowPeriodicOwners {
     ObjectNode result=tx.execute(status->{
       evidence.lock(key);
       if (get==null) evidence.authorizeRequest(actor,key);
+      if (evidence.denied(key,request.required("lot"))) return null;
+      if (evidence.refused(key,beforeO.basis(),beforeO.local(),readers)) return null;
       o.recheck(key,request,beforeO,first);
       a.recheck(key,request,beforeA,second);
       var store=slots.orElseThrow(SecurityException::new);
@@ -223,7 +225,6 @@ final class RowPeriodicOwners {
       verifyHead(request,first.head(),get!=null,outcome);
       verifyHead(request,second.head(),get!=null,outcome);
       var pair=confirm(first,second,clock.instant());
-      if (evidence.refused(key,beforeO.basis(),beforeO.local(),readers)) return null;
       evidence.requireSettled(key);
       evidence.requireCurrent(key,first);
       evidence.requireCurrent(key,second);

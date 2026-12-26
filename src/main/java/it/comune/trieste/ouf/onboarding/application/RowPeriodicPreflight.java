@@ -57,9 +57,8 @@ final class RowPeriodicPreflight {
             select from ouf_onboarding.row_periodic_attestation a where a.id=j.event_id and a.valid_until>clock_timestamp()
               and a.preflight_hash=(select preflight_hash from ouf_onboarding.row_periodic_preflight_issue
                 where publication_id=b.publication_id order by sequence_no desc limit 1)))
-          and not exists(select from ouf_onboarding.row_periodic_renewal w where w.publication_id=b.publication_id and w.vetoed_at is not null)
+          and not exists(select from ouf_onboarding.row_periodic_stopped z where z.publication_id=b.publication_id)
           and not exists(select from ouf_onboarding.approval_decision d where d.challenge_id=c.challenge_id and d.consent_until<=clock_timestamp())
-          and not exists(select from ouf_onboarding.row_control_event v where v.bundle_ref=b.bundle_ref and not v.allowed)
           and b.bundle_ref=:ref and ouf_onboarding.row_lot_ready(b.bundle_ref,'UDP')
         """).param("id",uuid(text(command,"eventId"))).param("t",tenant).param("s",source)
         .param("payload",canonical(command)).param("archive",canonical(command.at("/candidate/evidence")))

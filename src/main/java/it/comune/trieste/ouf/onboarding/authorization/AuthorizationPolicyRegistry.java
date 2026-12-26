@@ -452,6 +452,31 @@ public class AuthorizationPolicyRegistry {
     return periodicRead(read,tenant,source,ref,role).flatMap(Examined::proof).map(RowAuthority.ReadProof::expiresAt);
   }
 
+  public record PeriodicLimits(Instant ingestion,Instant udp) {}
+
+  // Evaluate both roles inside one transaction boundary. Drift for one reader must not mark the
+  // transaction rollback-only before a verified denial for the other reader can be committed.
+  @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+  public Optional<PeriodicLimits> periodicLimits(CurrentRead ingestion,CurrentRead udp,String tenant,String source,String ref) {
+    Instant i=null,u=null;
+    if (ingestion!=null) {
+      try {
+        var end=periodicReadUntil(ingestion,tenant,source,ref,MappingReader.INGESTION_RUNTIME);
+        if (end.isEmpty()) return Optional.empty();
+        i=end.get();
+      } catch (SecurityException | IllegalArgumentException drift) {
+        // UDP may still give a definitive answer.
+      }
+    }
+    if (udp!=null) {
+      var end=periodicReadUntil(udp,tenant,source,ref,MappingReader.UDP);
+      if (end.isEmpty()) return Optional.empty();
+      u=end.get();
+    }
+    if (i==null || u==null) throw new SecurityException();
+    return Optional.of(new PeriodicLimits(i,u));
+  }
+
   /** Writes the decision that follows {@code prior}. False: the permission has been removed, and the refusal recorded. */
   @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
   public boolean renewPeriodicRead(UUID prior,CurrentRead read,String tenant,String source,String ref,MappingReader role,

@@ -39,7 +39,7 @@ final class RowPeriodicAttestations {
   // A crash between CHECK and grant publication can outlast an event head. A new pair then pins the new heads.
   private static final String LIVE="""
       a.publication_id=:p and a.request_hash=:r and a.preflight_hash=:h and a.valid_until>clock_timestamp()
-      and (a.ingestion_id is null or (select count(*) from ouf_onboarding.row_live_decision e
+      and (a.ingestion_id is null or (select count(*) from ouf_onboarding.row_periodic_confirmed e
         where e.event_id in (a.publish_id,a.ingestion_id,a.udp_id))=3)
       """;
 
@@ -88,14 +88,18 @@ final class RowPeriodicAttestations {
         var held=standing.held(key,now,standing.scope(now.id()),readers);
         if (held.isPresent() && request!=null) {
           var prior=db.sql("""
-              select e.event_id,d.absent_at is not null or d.state='ACK' and e.fresh_until<=clock_timestamp() due
-              from ouf_onboarding.row_control_event e join ouf_onboarding.row_control_delivery d using(event_id)
+              select e.event_id,(d.state='ACK' or d.absent_at is not null)
+                and (i.state='ACK' or i.absent_at is not null)
+                and (d.absent_at is not null or i.absent_at is not null or e.fresh_until<=clock_timestamp()) due
+              from ouf_onboarding.row_control_event e
+              join ouf_onboarding.row_control_delivery d on d.event_id=e.event_id and d.recipient='UDP'
+              join ouf_onboarding.row_control_delivery i on i.event_id=e.event_id and i.recipient='INGESTION_RUNTIME'
               where e.bundle_ref=:r and e.stream=ouf_onboarding.row_read_stream(:r,'INGESTION_RUNTIME')
-                and d.recipient='UDP' order by e.sequence desc limit 1
+              order by e.sequence desc limit 1
               """).param("r",x.ref()).query().singleRow();
-          if (Boolean.TRUE.equals(prior.get("due")))
-            registry.renewPeriodicRead((UUID)prior.get("event_id"),readers.ingestion(),key.tenant(),key.source(),x.ref(),
-                MappingReader.INGESTION_RUNTIME,RowRenewals.SKEW);
+          if (Boolean.TRUE.equals(prior.get("due")) &&
+              !registry.renewPeriodicRead((UUID)prior.get("event_id"),readers.ingestion(),key.tenant(),key.source(),x.ref(),
+                  MappingReader.INGESTION_RUNTIME,RowRenewals.SKEW)) return Optional.<RowPeriodicStanding.Held>empty();
         }
         return held;
       }).orElseThrow(SecurityException::new);
@@ -107,8 +111,8 @@ final class RowPeriodicAttestations {
 
   private UUID head(String ref,String stream) {
     return db.sql("""
-        select e.event_id from ouf_onboarding.row_live_decision e join ouf_onboarding.row_control_delivery d using(event_id)
-        where e.bundle_ref=:r and d.recipient='UDP' and d.state='ACK' and
+        select e.event_id from ouf_onboarding.row_periodic_confirmed e
+        where e.bundle_ref=:r and
           (e.operation='PUBLISH' and :role='PUBLISH' or ouf_onboarding.row_read_role(:r,e.stream)=:role)
         order by e.sequence desc limit 1
         """).param("r",ref).param("role",stream).query(UUID.class).optional().orElseThrow(RowCsvExecution::pending);
@@ -118,6 +122,8 @@ final class RowPeriodicAttestations {
     var x=first.publication();
     var p=hash(first.facts());
     var ingestion=prior==null?head(x.ref(),"INGESTION_RUNTIME"):null;
+    var publish=head(x.ref(),"PUBLISH");
+    var udp=head(x.ref(),"UDP");
     standing.open(x.id());
     record Lease(Timestamp at,int failures) {}
     var lease=db.sql("""
@@ -140,18 +146,19 @@ final class RowPeriodicAttestations {
             select exists(select from ouf_onboarding.row_periodic_renewal
               where publication_id=:p and proof_at=:mine and proof_at>clock_timestamp())
             """).param("p",x.id()).param("mine",mine).query(Boolean.class).single()) throw RowCsvExecution.pending();
-        var reviewed=current(key,null);
-        if (!p.equals(hash(reviewed.facts())) || !first.approved().equals(reviewed.approved())) throw RowCsvExecution.pending();
         var original=expected.get(items.size());
         if (answer!=null && answer.path("compatible").isBoolean() && !answer.path("compatible").booleanValue()
             && RowPeriodicRecheck.same(answer.deepCopy().put("compatible",true),original)) {
           tx.executeWithoutResult(status->{
             standing.lock(key);
             release(x.id(),mine);
+            standing.requireReservation(x.id(),p);
             standing.veto(x.id());
           });
           throw new SecurityException();
         }
+        var reviewed=current(key,null);
+        if (!p.equals(hash(reviewed.facts())) || !first.approved().equals(reviewed.approved())) throw RowCsvExecution.pending();
         if (answer==null || !RowPeriodicRecheck.same(answer,original)) throw RowCsvExecution.pending();
         items.add(answer);
       }
@@ -169,15 +176,16 @@ final class RowPeriodicAttestations {
         var end=Collections.min(List.of(first.until(),last.until(),instant(items.get(0),"expiresAt"),
             instant(items.get(1),"expiresAt"))).truncatedTo(ChronoUnit.MICROS);
         if (!end.isAfter(Instant.now())) throw RowCsvExecution.pending();
-        if (ingestion!=null && !ingestion.equals(head(x.ref(),"INGESTION_RUNTIME"))) throw RowCsvExecution.pending();
+        if (!publish.equals(head(x.ref(),"PUBLISH")) || !udp.equals(head(x.ref(),"UDP"))
+            || ingestion!=null && !ingestion.equals(head(x.ref(),"INGESTION_RUNTIME"))) throw RowCsvExecution.pending();
         var id=UUID.randomUUID();
         db.sql("""
             insert into ouf_onboarding.row_periodic_attestation
               (id,publication_id,request_hash,preflight_hash,proofs,publish_id,ingestion_id,udp_id,valid_until)
             values(:id,:p,:r,:h,:items,:publish,:i,:udp,:end)
             """).param("p",x.id()).param("id",id).param("r",request).param("h",p).param("items",canonical(items))
-            .param("publish",head(x.ref(),"PUBLISH")).param("i",ingestion,java.sql.Types.OTHER)
-            .param("udp",head(x.ref(),"UDP")).param("end",Timestamp.from(end)).update();
+            .param("publish",publish).param("i",ingestion,java.sql.Types.OTHER)
+            .param("udp",udp).param("end",Timestamp.from(end)).update();
         if (prior!=null) {
           ((ObjectNode)bare.required("evidence")).set("attestations",items);
           var command=RowLotCommands.install(id,bare,JSON.getNodeFactory().missingNode());
@@ -186,6 +194,7 @@ final class RowPeriodicAttestations {
       });
       if (prior==null && find(db,x.id(),request,p).isEmpty()) throw new SecurityException();
     } catch (RuntimeException failure) {
+      if (standing.publication(key).filter(n->n.closed()!=null).isPresent()) throw new SecurityException();
       int failures=lease.get().failures();
       db.sql("""
           update ouf_onboarding.row_periodic_renewal set proof_at=clock_timestamp()+make_interval(secs=>:delay),

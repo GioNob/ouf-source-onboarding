@@ -78,7 +78,7 @@ final class RowPeriodicRecheck {
           or exists(select from ouf_onboarding.row_periodic_current c
             join ouf_onboarding.row_periodic_attestation a using(request_hash)
             where c.scope_hash=:h and c.publication_id=:p and a.valid_until>clock_timestamp()
-              and (select count(*) from ouf_onboarding.row_live_decision e
+              and (select count(*) from ouf_onboarding.row_periodic_confirmed e
                 where e.event_id in (a.publish_id,a.ingestion_id,a.udp_id))<>3)
         """).param("h",key.scopeHash()).param("p",publication).query(Boolean.class).single();
   }
@@ -138,9 +138,6 @@ final class RowPeriodicRecheck {
     var bare=archive.deepCopy();
     ((ObjectNode)bare.required("evidence")).remove("attestations");
     var answer=repeated(key,bare,first.held(),consumer);
-    var last=review.get();
-    if (last.closed()!=null) return last;
-    if (!first.held().facts().equals(last.held().facts())) throw new RowPeriodicStanding.Waiting(false);
     if (answer!=null && answer.path("compatible").isBoolean() && !answer.path("compatible").booleanValue()
         && same(answer.deepCopy().put("compatible",true),expected)) {
       tx.executeWithoutResult(status->{
@@ -148,12 +145,14 @@ final class RowPeriodicRecheck {
         if (lease!=null && !db.sql("select exists(select from ouf_onboarding.row_periodic_renewal where "
             +"publication_id=:p and "+(udp?"udp_at":"check_at")+"=:mine and clock_timestamp()<:mine for update)")
             .param("p",publication).param("mine",lease).query(Boolean.class).single()) throw new RowPeriodicStanding.Waiting(false);
-        if (!reservations.read(key.tenant(),key.source(),publication).facts().equals(first.held().facts()))
-          throw new RowPeriodicStanding.Waiting(false);
+        standing.requireReservation(publication,hash(first.held().facts()));
         standing.veto(publication);
       });
       return new Review("VETO",null);
     }
+    var last=review.get();
+    if (last.closed()!=null) return last;
+    if (!first.held().facts().equals(last.held().facts())) throw new RowPeriodicStanding.Waiting(false);
     var held=last.held();
     if (answer==null || !same(answer,expected) || !archive.equals(held.approved().archive()))
       throw new RowPeriodicStanding.Waiting(false);

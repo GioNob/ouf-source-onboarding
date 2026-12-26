@@ -26,7 +26,8 @@ final class RowDelivery {
   // UDP refuses for good a decision that arrives expired: the rest of its validity must cover the call.
   static final int MARGIN_SECONDS=20;
   private static final String RENEWAL=
-      "exists(select from ouf_onboarding.row_control_event r where r.event_id=d.event_id and r.renewal)";
+      "exists(select from ouf_onboarding.row_control_event r where r.event_id=d.event_id and r.renewal "
+      +"and not exists(select from ouf_onboarding.row_periodic_stopped z where z.bundle_ref=r.bundle_ref))";
   // After a revocation of the source nothing positive leaves, not even what was written before it: the decision of
   // the other producer is still live here. It is only looked up.
   // Closing is sent although nothing is readable here: the data are still visible at UDP.
@@ -36,6 +37,7 @@ final class RowDelivery {
             where (n.tenant_id,n.source_id,n.producer,n.stream)=(e.tenant_id,e.source_id,e.producer,e.stream)
               and n.sequence>e.sequence))
         and e.fresh_until>clock_timestamp()+case when e.renewal then interval '%d seconds' else interval '0' end
+        and not exists(select from ouf_onboarding.row_periodic_stopped z where z.bundle_ref=e.bundle_ref)
         and not exists(select from ouf_onboarding.csv_practice p where (p.tenant_id,p.source_id)=(e.tenant_id,e.source_id) and (
           exists(select from ouf_authorization.row_iam_revocation r where (r.tenant_id,r.source_id)=(e.tenant_id,e.source_id) and r.closes)
           or exists(select from ouf_onboarding.row_control_event n
@@ -85,7 +87,7 @@ final class RowDelivery {
           && r.getString("tenant_id").equals(body.path("tenant").textValue())
           && r.getString("source_id").equals(body.path("sourceId").textValue())
           && r.getString("bundle_ref").equals(body.path("bundleRef").textValue()),"ROW_DRIFT");
-    } else body=control(r);
+    } else body="INGESTION_RUNTIME".equals(r.getString("recipient"))?ingestionControl(r):control(r);
     return new Claim(id,r.getString("recipient"),r.getObject("fence",UUID.class),
         r.getInt("attempts"),r.getInt("attempts")>1 || r.getLong("session_no")>0,r.getBoolean("csv"),body,r.getString("body_hash"),r.getString("route_hash"),
         r.getTimestamp("first_at").toInstant());
@@ -94,6 +96,13 @@ final class RowDelivery {
   private static long sequence(ResultSet r) throws SQLException {
     long sent=r.getLong("wire_sequence");
     return r.wasNull()?r.getLong("sequence"):sent;
+  }
+
+  static ObjectNode ingestionControl(ResultSet r) throws SQLException {
+    var body=control(r);
+    long sequence=r.getLong("ingestion_sequence");
+    if (!r.wasNull()) body.put("sequence",sequence);
+    return body;
   }
 
   static ObjectNode control(ResultSet r) throws SQLException {
@@ -115,6 +124,7 @@ final class RowDelivery {
   private String valid() {
     return lot?"""
         exists(select from ouf_onboarding.row_lot_command e where e.event_id=d.event_id
+          and not exists(select from ouf_onboarding.row_periodic_stopped z where z.bundle_ref=e.bundle_ref)
           and e.fresh_until>clock_timestamp() and ouf_onboarding.row_lot_ready(e.bundle_ref,'UDP'))
         """:"""
         exists(select from ouf_onboarding.row_control_event e where e.event_id=d.event_id
@@ -143,7 +153,8 @@ final class RowDelivery {
     return """
         exists(select from ouf_onboarding.%s j join ouf_onboarding.row_mapping_bundle b using(bundle_ref)
           join ouf_onboarding.row_periodic_preflight f using(publication_id)
-          where j.event_id=d.event_id and %s)
+          where j.event_id=d.event_id and %s
+            and not exists(select from ouf_onboarding.row_periodic_stopped z where z.publication_id=f.publication_id))
         """.formatted(lot?"row_lot_command":"row_control_event",lot?"j.operation='INSTALL'":"j.allowed");
   }
 
@@ -161,6 +172,7 @@ final class RowDelivery {
 
   private Optional<Claim> acquire(String recipient) {
     String filter=lot?"""
+            and not exists(select from ouf_onboarding.row_periodic_stopped z where z.bundle_ref=e.bundle_ref)
             and (d.attempts>0 or e.fresh_until<=clock_timestamp()
               or exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=e.bundle_ref)
               or exists(select from ouf_onboarding.row_control_event n where n.bundle_ref=e.bundle_ref and not n.allowed
@@ -168,6 +180,16 @@ final class RowDelivery {
               or ouf_onboarding.row_lot_ready(e.bundle_ref,'UDP'))
           order by
         """:"""
+            -- Ingestion requires exact history even when confirming an older lot. Leave its positive
+            -- renewals queued until COMPLETE. Expired events can still be reconciled by lookup.
+            and (d.recipient<>'INGESTION_RUNTIME' or not e.renewal or e.fresh_until<=clock_timestamp()
+              or not exists(select from ouf_onboarding.row_periodic_current c
+                join ouf_onboarding.row_mapping_bundle b using(publication_id,tenant_id,source_id)
+                where b.bundle_ref=e.bundle_ref and not exists(
+                  select from ouf_onboarding.row_lot_outcome o where o.bundle_ref=b.bundle_ref and o.lot_id=c.lot_id
+                    and o.artifact::jsonb->>'status'='COMPLETE'
+                    and o.artifact::jsonb->'lot'=c.request_body::jsonb->'lot'
+                    and not exists(select from ouf_onboarding.row_lot_conflict where lot_key=o.lot_key))))
             and (d.recipient<>'INGESTION_RUNTIME' or e.operation<>'PUBLISH' or not exists(
               select from ouf_onboarding.csv_publish_wait w join ouf_onboarding.row_mapping_bundle b using(publication_id)
               where b.bundle_ref=e.bundle_ref and e.fresh_until>clock_timestamp()))
@@ -353,6 +375,7 @@ final class RowDelivery {
     String condition=lot?"""
         and exists (select from ouf_onboarding.row_lot_command j
           where j.event_id=:id and j.fresh_until>clock_timestamp()
+            and not exists(select from ouf_onboarding.row_periodic_stopped z where z.bundle_ref=j.bundle_ref)
             and ouf_onboarding.row_lot_ready(j.bundle_ref,'UDP'))
         """:"""
         and exists (select from ouf_onboarding.row_control_event e where e.event_id=:id and (not e.allowed or %s))

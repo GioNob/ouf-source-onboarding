@@ -153,7 +153,18 @@ final class RowPeriodicEvidence {
     return i || u;
   }
 
+  // Neither live decisions nor an available IAM reader are required to recognise a durable no.
+  boolean denied(Key key,JsonNode lot) {
+    return db.sql("""
+        select ouf_onboarding.row_periodic_refusal(:t,:s,:ref,:h) is not null
+          or exists(select from ouf_onboarding.row_periodic_veto where tenant_id=:t and source_id=:s
+            and scope_hash=:h and operation='HEAD' and query_hash=:q)
+        """).param("t",key.tenant()).param("s",key.source()).param("ref",text(lot.get("scope"),"bundleRef"))
+        .param("h",key.scopeHash()).param("q",hash(headQuery(lot))).query(Boolean.class).single();
+  }
+
   Local load(Key key,Basis basis) {
+    if (denied(key,basis.request().required("lot"))) throw new SecurityException();
     var facts=basis.facts();
     String ref=text(facts.get("scope"),"bundleRef");
     if (db.sql("""
@@ -168,6 +179,13 @@ final class RowPeriodicEvidence {
         """).param("h",key.scopeHash()).param("ref",ref)
         .query(Boolean.class).single()) throw SourceApiConversation.unavailable("ROW_CONTROLS_PENDING");
     var pinned=RowPeriodicAttestations.find(db,basis.slot().publicationId(),hash(basis.request()),hash(facts));
+    // A changed generation between CHECK and commit requires another CHECK. Never issue from
+    // the initial decisions just because they still overlap the renewal.
+    if (pinned.isEmpty() && db.sql("""
+        select exists(select from ouf_onboarding.row_periodic_attestation a
+          where a.publication_id=:p and a.request_hash=:r)
+        """).param("p",basis.slot().publicationId()).param("r",hash(basis.request()))
+        .query(Boolean.class).single()) throw RowCsvExecution.pending();
     var approved=approved(key,facts.get("scope"),basis.slot().publicationId(),basis.slot().receiptId(),pinned.isEmpty());
     if (Set.of("READY","SENDING","PAUSED").contains(approved.install()))
       throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_INSTALL_PENDING","INSTALL in corso");
@@ -208,20 +226,21 @@ final class RowPeriodicEvidence {
         :registry.periodicReader(key.tenant(),key.source(),ref,MappingReader.UDP,until);
     var events=db.sql("""
         select e.*,l.event_id is not null and
-          (select count(*)=case when e.renewal then 1 else 2 end from ouf_onboarding.row_control_delivery x where x.event_id=e.event_id and x.state='ACK') live
+          (select count(*)=2 from ouf_onboarding.row_control_delivery x where x.event_id=e.event_id and x.state='ACK') live
         from ouf_onboarding.row_control_event e left join ouf_onboarding.row_live_decision l using(event_id)
         where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref
           and (cast(:publish as uuid) is null and not e.renewal or exists(
             select from ouf_onboarding.row_control_event last where last.event_id in (:publish,:ingestion)
               and last.stream=e.stream and last.sequence>=e.sequence)
-            and exists(select from ouf_onboarding.row_control_delivery d where d.event_id=e.event_id and d.recipient='UDP' and d.state='ACK'))
+            and exists(select from ouf_onboarding.row_control_delivery d where d.event_id=e.event_id
+              and d.recipient='INGESTION_RUNTIME' and d.state='ACK'))
           and (e.stream='PUBLISH:'||e.bundle_ref or
                e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'INGESTION_RUNTIME'))
         order by e.producer,e.sequence
         """).param("t",key.tenant()).param("s",key.source()).param("ref",ref)
         .param("publish",pinned.map(RowPeriodicAttestations.Proof::publish).orElse(null),java.sql.Types.OTHER)
         .param("ingestion",pinned.map(RowPeriodicAttestations.Proof::ingestion).orElse(null),java.sql.Types.OTHER)
-        .query((r,n)->new RowPeriodicControl.Event(RowDelivery.control(r),r.getBoolean("live"))).list();
+        .query((r,n)->new RowPeriodicControl.Event(RowDelivery.ingestionControl(r),r.getBoolean("live"))).list();
     var oEvents=new ArrayList<RowPeriodicControl.Event>();
     var aEvents=new ArrayList<RowPeriodicControl.Event>();
     for (var event:events) {
@@ -345,7 +364,7 @@ final class RowPeriodicEvidence {
         order by e.sequence desc limit 1
         """).param("t",key.tenant()).param("s",key.source())
         .param("ref",text(grant.get("scope"),"bundleRef")).param("pub",uuid(text(grant,"publicationId")))
-        .query((r,n)->RowPeriodicControl.denial(grant,producer,RowDelivery.control(r),
+        .query((r,n)->RowPeriodicControl.denial(grant,producer,RowDelivery.ingestionControl(r),
             r.getString("onboarding_version_id"),Instant.now())).optional();
     return veto;
   }
