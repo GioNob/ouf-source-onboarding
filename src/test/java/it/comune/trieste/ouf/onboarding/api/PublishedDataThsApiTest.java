@@ -26,7 +26,8 @@ class PublishedDataThsApiTest {
         .withBean(ReviewTermsReader.class,()->mock(ReviewTermsReader.class))
         .withBean(ObjectMapper.class,()->new ObjectMapper())
         .withPropertyValues("ouf.authorization.ths.enabled=true","ouf.onboarding.published-data.enabled=true",
-            "ouf.workflow.ths.gateway-base-url=https://gateway.example","ouf.onboarding.row-model.visibility-enabled=true");
+            "ouf.workflow.ths.gateway-base-url=https://gateway.example","ouf.onboarding.row-model.visibility-enabled=true",
+            "ouf.onboarding.row-model.enabled=true","ouf.onboarding.row-model.v2-enabled=true");
     for(var runner:List.of(context,context.withPropertyValues("ouf.onboarding.open-data.enabled=false"))) runner.run(c->{
       assertThat(c).doesNotHaveBean(OpenDataThsApi.class);
       var api=c.getBean(PublishedDataThsApi.class);
