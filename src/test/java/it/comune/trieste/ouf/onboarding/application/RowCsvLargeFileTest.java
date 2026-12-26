@@ -282,7 +282,7 @@ class RowCsvLargeFileTest extends RowCsvPracticeFixture {
       var request=request();
       var lot=request.get("lot");
       step("permesso di caricamento",()->p.execution().issue(service("worker-i","ouf.onboarding.lot-grant.request"),p.id,request));
-      var owner=new CsvExecutionAccess(db,grants,Optional.of(p.transport),"worker-i","worker-u");
+      var owner=new CsvExecutionAccess(db,grants,Optional.of(p.transport));
       java.util.function.Function<String,ObjectNode> resolve=operation->tx.execute(status->owner.run(
           service("worker-u",CsvExecutionAccess.RUN),JSON.createObjectNode().put("sourceId",p.id)
               .put("ingestionRunId",lot.get("ingestionRunId").asText()).put("operation",operation)));

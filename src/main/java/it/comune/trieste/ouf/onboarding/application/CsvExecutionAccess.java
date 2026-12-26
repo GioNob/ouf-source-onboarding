@@ -11,7 +11,6 @@ import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistr
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,17 +22,12 @@ public class CsvExecutionAccess {
   private final JdbcClient db;
   private final AuthorizationPolicyRegistry policies;
   private final Optional<RowControlGateway> channel;
-  private final String reader,udp;
   @org.springframework.beans.factory.annotation.Autowired private RowCsvReadings readings=RowCsvReadings.none();
 
-  CsvExecutionAccess(JdbcClient db,AuthorizationPolicyRegistry policies,Optional<RowControlGateway> channel,
-      @Value("${ouf.onboarding.row-model.ingestion-client:}") String reader,
-      @Value("${ouf.onboarding.row-model.udp-client:}") String udp) {
+  CsvExecutionAccess(JdbcClient db,AuthorizationPolicyRegistry policies,Optional<RowControlGateway> channel) {
     this.db=db;
     this.policies=policies;
     this.channel=channel;
-    this.reader=reader;
-    this.udp=udp;
   }
 
   public boolean practice(String source) {
@@ -285,7 +279,6 @@ public class CsvExecutionAccess {
     allow(actor.tenantId().equals(text(body.get("scope"),"tenant")));
     // The same question for a source that is not a file. Its approval has its own archive.
     if(periodic!=null && !practice(source)) {
-      allow(!udp.isBlank() && !reader.equals(udp) && udp.equals(actor.servicePrincipalId()));
       return periodic.recheck(actor,body);
     }
     var first=transactions.execute(status->review(actor,body));

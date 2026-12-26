@@ -96,7 +96,7 @@ final class RowPeriodicAttestations {
               join ouf_onboarding.row_control_delivery i on i.event_id=e.event_id and i.recipient='INGESTION_RUNTIME'
               where e.bundle_ref=:r and e.stream=ouf_onboarding.row_read_stream(:r,'INGESTION_RUNTIME')
               order by e.sequence desc limit 1
-              """).param("r",x.ref()).query().singleRow();
+              """).param("r",x.ref()).query().listOfRows().stream().findFirst().orElseThrow(()->new RowPeriodicStanding.Waiting(false));
           if (Boolean.TRUE.equals(prior.get("due")) &&
               !registry.renewPeriodicRead((UUID)prior.get("event_id"),readers.ingestion(),key.tenant(),key.source(),x.ref(),
                   MappingReader.INGESTION_RUNTIME,RowRenewals.SKEW)) return Optional.<RowPeriodicStanding.Held>empty();

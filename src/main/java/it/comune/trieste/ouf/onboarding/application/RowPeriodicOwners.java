@@ -50,7 +50,7 @@ final class RowPeriodicOwners {
   private final RowPeriodicEvidence evidence;
   private final RowControlGateway gateway;
   private final Optional<Slots> slots;
-  private final String reader,udp,semantic;
+  private final String revoker,semantic;
   private final boolean switchedOff;
   private final boolean enabled;
   private final java.time.Clock clock;
@@ -59,8 +59,6 @@ final class RowPeriodicOwners {
   @org.springframework.beans.factory.annotation.Autowired
   RowPeriodicOwners(JdbcClient db,AuthorizationPolicyRegistry registry,RowControlGateway gateway,TransactionTemplate tx,
       Optional<Slots> slots,
-      @Value("${ouf.onboarding.row-model.ingestion-client:}") String reader,
-      @Value("${ouf.onboarding.row-model.udp-client:}") String udp,
       @Value("${ouf.onboarding.row-model.semantic-client:}") String semantic,
       @Value("${ouf.onboarding.row-control.periodic-enabled:false}") boolean onboarding,
       @Value("${ouf.authorization.row-control.periodic-enabled:false}") boolean authorization,
@@ -71,23 +69,22 @@ final class RowPeriodicOwners {
       @Value("${ouf.authorization.row-control.revocation-scope:}") String revokeScope,
       @Value("${ouf.authorization.row-control.revocation-gateway-sha256:}") String revokeGateway,
       RowPeriodicRecheck again) {
-    this(new RowPeriodicEvidence(db,registry,reader,udp),gateway,tx,slots,reader,udp,semantic,
+    this(new RowPeriodicEvidence(db,registry),gateway,tx,slots,semantic,
         onboarding && authorization && timeZero && model && v2,java.time.Clock.systemUTC(),revoker,revokeScope,revokeGateway);
     this.again=again;
   }
 
   RowPeriodicOwners(RowPeriodicEvidence evidence,RowControlGateway gateway,TransactionTemplate tx,
-      Optional<Slots> slots,String reader,String udp,String semantic,boolean enabled,java.time.Clock clock,
+      Optional<Slots> slots,String semantic,boolean enabled,java.time.Clock clock,
       String revoker,String revokeScope,String revokeGateway) {
     this.tx=tx;
     this.gateway=gateway;
     this.slots=slots;
-    this.reader=reader;
-    this.udp=udp;
+    this.revoker=revoker;
     this.semantic=semantic;
     this.switchedOff=!enabled;
     this.enabled=enabled && RowAuthority.validRevoker(revoker,revokeScope,revokeGateway)
-        && !revoker.equals(reader) && !revoker.equals(udp) && !revoker.equals(semantic);
+        && !revoker.equals(semantic);
     this.evidence=evidence;
     this.clock=clock;
   }
@@ -97,11 +94,13 @@ final class RowPeriodicOwners {
     return this;
   }
 
-  private static void caller(PrincipalContext actor,Key key,String client,String scope) {
-    if (client.isBlank() || actor.actorType()!=PrincipalContext.ActorType.SERVICE
-        || !actor.tenantId().equals(key.tenant()) || !client.equals(actor.servicePrincipalId())
+  private void caller(PrincipalContext actor,Key key,String scope) {
+    if (actor.actorType()!=PrincipalContext.ActorType.SERVICE || actor.servicePrincipalId()==null
+        || !actor.tenantId().equals(key.tenant()) || revoker.equals(actor.servicePrincipalId())
+        || semantic.equals(actor.servicePrincipalId())
         || !actor.scopes().equals(Set.of(scope)) || key.source()==null || key.source().isBlank()
         || !key.scopeHash().matches("[a-f0-9]{64}")) throw new SecurityException();
+    evidence.caller(actor,key);
   }
 
   private static void bound(Key key,JsonNode scope) {
@@ -113,7 +112,7 @@ final class RowPeriodicOwners {
     var frozen=request.deepCopy();
     var scope=frozen.at("/lot/scope");
     var key=new Key(actor.tenantId(),source,hash(scope).substring(7));
-    caller(actor,key,reader,"ouf.onboarding.lot-grant.request");
+    caller(actor,key,"ouf.onboarding.lot-grant.request");
     bound(key,scope);
     validateRequest(frozen,Instant.MAX);
     return verify(actor,key,frozen,null,null);
@@ -121,7 +120,7 @@ final class RowPeriodicOwners {
 
   Optional<ObjectNode> answer(PrincipalContext actor,String source,String scopeHash,Producer producer) {
     var key=new Key(actor.tenantId(),source,scopeHash);
-    caller(actor,key,reader,"ouf."+producer.name().toLowerCase(Locale.ROOT)+".ingestion-decision.read");
+    caller(actor,key,"ouf."+producer.name().toLowerCase(Locale.ROOT)+".ingestion-decision.read");
     if (slots.isEmpty()) return Optional.empty();
     var current=slots.get().current(key);
     if (current.isEmpty()) return Optional.empty();
@@ -137,7 +136,7 @@ final class RowPeriodicOwners {
     if (!enabled) throw new SecurityException();
     // The day of the grant is over and its lot is still waiting: the approval is verified again, never the expired proofs.
     if (again!=null && (!clock.instant().isBefore(instant(grant,"expiresAt")) || again.revalidate(key,grant)))
-      return Optional.of(again.decision(key,grant,producer));
+      return Optional.of(again.decision(key,grant,producer,actor));
     var request=JSON.createObjectNode();
     for (String field:List.of("publicationId","receiptId","dueAt","scopeId","snapshotGeneration","lot","base","commandHash"))
       request.set(field,grant.required(field));
@@ -180,8 +179,7 @@ final class RowPeriodicOwners {
   }
 
   private ObjectNode verify(PrincipalContext actor,Key key,ObjectNode request,Producer get,String currentHash) {
-    if (!enabled || slots.isEmpty() || udp.isBlank() || semantic.isBlank() || reader.equals(udp)
-        || semantic.equals(reader) || semantic.equals(udp) || TransactionSynchronizationManager.isActualTransactionActive())
+    if (!enabled || slots.isEmpty() || semantic.isBlank() || TransactionSynchronizationManager.isActualTransactionActive())
       throw new SecurityException();
     var o=new PublicationOwner();
     var a=new AuthorizationOwner();
@@ -211,6 +209,7 @@ final class RowPeriodicOwners {
     var readers=evidence.current(key,beforeO.basis());
     ObjectNode result=tx.execute(status->{
       evidence.lock(key);
+      evidence.caller(actor,key);
       if (get==null) evidence.authorizeRequest(actor,key);
       if (evidence.denied(key,request.required("lot"))) return null;
       if (evidence.refused(key,beforeO.basis(),beforeO.local(),readers)) return null;
@@ -283,7 +282,7 @@ final class RowPeriodicOwners {
   }
 
   private Approval read(Producer producer,PrincipalContext actor,Key key,Snapshot snapshot,Producer get) {
-    caller(actor,key,reader,get==null?"ouf.onboarding.lot-grant.request":
+    caller(actor,key,get==null?"ouf.onboarding.lot-grant.request":
         "ouf."+get.name().toLowerCase(Locale.ROOT)+".ingestion-decision.read");
     var basis=snapshot.basis();
     var facts=basis.facts();
@@ -316,8 +315,11 @@ final class RowPeriodicOwners {
         failure->tx.executeWithoutResult(status->{
           // U also refuses once the attestation has expired. That is the end of a day, not a veto to remember for ever.
           // Near that moment the two clocks may disagree: it is asked again.
-          if ("SOURCE_ADMISSION_DENIED".equals(failure.code()) && clock.instant().plus(RowRenewals.SKEW).isBefore(until))
+          if ("SOURCE_ADMISSION_DENIED".equals(failure.code())) {
+            if (!clock.instant().plus(RowRenewals.SKEW).isBefore(until))
+              throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
             evidence.invalidate(key,producer.name(),operation,hash(query));
+          }
           if (pending!=null && failure.reason()!=null)
             slots.orElseThrow().reject(key,pending,failure.reason());
         }));

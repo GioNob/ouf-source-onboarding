@@ -98,6 +98,8 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
       try { response.body().close(); } catch(IOException ignored) { /* the reading thread classifies the failure */ }
     }, Math.max(0,deadline-System.nanoTime()), java.util.concurrent.TimeUnit.NANOSECONDS);
     try (InputStream stream = response.body()) {
+      if (RowRetry.serverError(response.statusCode()))
+        throw new Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(RowRetry.hint(response.headers().allValues("Retry-After"))));
       bytes = bounded(stream, response.statusCode() == 200 ? maxBytes : 65_536, deadline);
     } catch (IOException interruptedBody) {
       throw new Failure("SOURCE_UNAVAILABLE", null);
@@ -112,7 +114,7 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
     }
     String code = null;
     String reason = null, schemaVersion = null, epoch = null;
-    Duration retryAfter = seconds(response.headers().firstValue("Retry-After").orElse(null));
+    Duration retryAfter = Duration.ofSeconds(RowRetry.hint(response.headers().allValues("Retry-After")));
     try {
       JsonNode error = json.readTree(bytes);
       if (error != null && error.path("code").isTextual()) code = error.get("code").textValue();
@@ -129,7 +131,6 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
     if (code == null || !Failure.CODES.contains(code)) {
       code = switch (response.statusCode()) {
         case 429 -> "SOURCE_RATE_LIMITED";
-        case 502, 503, 504 -> "SOURCE_UNAVAILABLE";
         default -> "SOURCE_RESPONSE_INVALID";
       };
     }
@@ -146,16 +147,6 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
     }
   }
 
-  private static Duration seconds(String value) {
-    if (value==null) return null;
-    try {
-      if(value.matches("[0-9]+")) return Duration.ofSeconds(Long.parseLong(value));
-      var instant=java.time.ZonedDateTime.parse(value,java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
-      return Duration.ofSeconds(Math.max(0,instant.getEpochSecond()-java.time.Instant.now().getEpochSecond()+1));
-    } catch(java.time.DateTimeException | NumberFormatException invalid) {
-      throw new Failure("SOURCE_RESPONSE_INVALID",null);
-    }
-  }
 
   /** Counts actual bytes, chunked or not, against the limit and the overall deadline. */
   private static byte[] bounded(InputStream stream, int limit, long deadline) throws IOException {

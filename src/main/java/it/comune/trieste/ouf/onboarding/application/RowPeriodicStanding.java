@@ -6,6 +6,7 @@ import static it.comune.trieste.ouf.onboarding.application.RowPeriodicOwners.*;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
+import it.comune.trieste.ouf.onboarding.authorization.MappingReader;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry.CurrentRead;
 import java.time.Instant;
 import java.util.*;
@@ -38,43 +39,19 @@ final class RowPeriodicStanding {
   private final AuthorizationPolicyRegistry registry;
   private final RowPeriodicEvidence evidence;
   private final RowPeriodicPreflight reservations;
-  private final String reader,udp;
 
-  RowPeriodicStanding(JdbcClient db,AuthorizationPolicyRegistry registry,RowPeriodicPreflight reservations,String reader,String udp) {
+  RowPeriodicStanding(JdbcClient db,AuthorizationPolicyRegistry registry,RowPeriodicPreflight reservations) {
     this.db=db;
     this.registry=registry;
     this.reservations=reservations;
-    this.reader=reader;
-    this.udp=udp;
-    this.evidence=new RowPeriodicEvidence(db,registry,reader,udp);
+    this.evidence=new RowPeriodicEvidence(db,registry);
   }
 
   // Recorded facts only. A missing answer, an expired proof or a permission that cannot be read now is not one of them.
   private static final String PUBLICATION="""
-      select f.publication_id,k.receipt_id,b.bundle_ref,d.consent_until,
-        coalesce(ouf_onboarding.row_withdrawal_head(f.tenant_id,f.source_id),-1) withdrawal,
-        coalesce(ouf_onboarding.row_periodic_refusal(f.tenant_id,f.source_id,b.bundle_ref,f.scope_hash),case
-          when s.status='DISABLED' or v.state='REVOKED' or k.decision<>'CONFIRMED' or a.status<>'CONFIRMED'
-            then 'REVOKED'
-          when not p.active or v.state<>'ACTIVE'
-            or exists(select from ouf_onboarding.row_model_history m join ouf_onboarding.row_model_history newer
-              using(tenant_id,analysis_id) where m.tenant_id=b.tenant_id and m.analysis_id=b.analysis_id
-                and m.event_id::text=c.archive::jsonb#>>'{thsApproval,decisionId}' and newer.version>m.version)
-            then 'SUPERSEDED'
-          when exists(select from ouf_onboarding.row_lot_outcome o join ouf_onboarding.row_lot_conflict using(lot_key)
-            where o.bundle_ref=b.bundle_ref) then 'CONFLICT'
-          when d.consent_until<=clock_timestamp() then 'CONSENT_EXPIRED'
-        end) closed
-      from ouf_onboarding.row_periodic_preflight f
-      join ouf_onboarding.api_conversation_cadence k using(publication_id)
-      join ouf_onboarding.source s on s.source_id=f.source_id
-      join ouf_onboarding.published_configuration p on p.publication_id=f.publication_id and p.source_id=f.source_id
-      join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.onboarding_version_id
-      join ouf_onboarding.row_mapping_bundle b on (b.publication_id,b.tenant_id,b.source_id)=(f.publication_id,f.tenant_id,f.source_id)
-      join ouf_onboarding.row_mapping_check c on c.publication_id=f.publication_id
-      join ouf_onboarding.managed_onboarding_review q on q.challenge_id=c.challenge_id and q.readiness_generation=c.generation
-      join ouf_onboarding.approval_challenge a on a.challenge_id=c.challenge_id
-      join ouf_onboarding.approval_decision d on d.challenge_id=a.challenge_id and d.decision='APPROVE'
+      select f.publication_id,f.receipt_id,f.bundle_ref,f.consent_until,
+        coalesce(ouf_onboarding.row_withdrawal_head(f.tenant_id,f.source_id),-1),f.closed
+      from ouf_onboarding.row_periodic_lifecycle f
       where f.tenant_id=:t and f.source_id=:s and f.scope_hash=:h
       """;
 
@@ -94,12 +71,12 @@ final class RowPeriodicStanding {
 
   /** The identities that read, with the permission each has now. Outside transactions: it may ask another service. */
   Readers readers(Key key,String ref) {
-    return new Readers(read(key,ref,reader),read(key,ref,udp));
+    return new Readers(read(key,ref,MappingReader.INGESTION_RUNTIME),read(key,ref,MappingReader.UDP));
   }
 
-  private CurrentRead read(Key key,String ref,String client) {
-    try { return registry.currentRead(key.tenant(),key.source(),ref,client); }
-    catch (SecurityException unproven) { return null; }
+  private CurrentRead read(Key key,String ref,MappingReader role) {
+    try { return registry.periodicRoleRead(key.tenant(),key.source(),ref,role); }
+    catch (SecurityException | it.comune.trieste.ouf.onboarding.domain.DomainFailure unproven) { return null; }
   }
 
   /** As {@link #reserved}, and UDP too holds the decisions of now. */
@@ -172,7 +149,9 @@ final class RowPeriodicStanding {
     db.sql("""
         update ouf_onboarding.row_periodic_renewal set preflight_at=clock_timestamp(),preflight_failures=0
         where publication_id=:p and preflight_at is null
-        """).param("p",publication).update();
+          and exists(select from ouf_onboarding.row_periodic_lifecycle
+            where publication_id=:p and installation<=:installation and closed is null)
+        """).param("p",publication).param("installation",reservations.installation()).update();
   }
 
   // Fence late CHECK replies without making a refusal depend on fresh proofs or route availability.

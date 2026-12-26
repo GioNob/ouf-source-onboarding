@@ -319,7 +319,9 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       current=new Verifier(pem,NimbusJwtDecoder.withPublicKey(rsa).build());
       verifier=current;
       return current.decoder;
-    } catch(IOException | java.security.GeneralSecurityException | IllegalArgumentException invalid) {
+    } catch(IOException unavailable) {
+      throw new RowDelivery.Transient(0);
+    } catch(java.security.GeneralSecurityException | IllegalArgumentException invalid) {
       throw new IllegalStateException("ROW_IDENTITY");
     }
   }
@@ -334,7 +336,6 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   private org.springframework.beans.factory.ObjectProvider<RowPeriodicPreflight> periodic;
   @org.springframework.beans.factory.annotation.Autowired private SourceApiRecovery recovery;
   private final Set<String> busy=ConcurrentHashMap.newKeySet();
-  private static final Set<Integer> TRANSIENT_STATUSES=Set.of(408,429,502,503,504);
   private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowControlGateway.class);
 
   RowControlGateway(JdbcClient db,SslBundles ssl,
@@ -599,10 +600,6 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     return new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(e.retryAfter),null,null,null,e.status);
   }
 
-  private static int retrySeconds(List<String> retryAfter) {
-    require(retryAfter.size()<=1,"ROW_RETRY");
-    return ManagedActivationCoordinator.retryAfter(retryAfter.isEmpty()?"":retryAfter.getFirst());
-  }
 
   // Classify before settlement so transient statuses keep the existing finite budget.
   static void periodicError(int status,List<String> retryAfter) {
@@ -610,9 +607,9 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   }
 
   static void periodicError(int status,List<String> retryAfter,boolean confirmedHead) {
-    if (TRANSIENT_STATUSES.contains(status))
+    if (RowRetry.temporary(status))
       throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",
-          Duration.ofSeconds(retrySeconds(retryAfter)),null,null,null,status);
+          Duration.ofSeconds(RowRetry.hint(retryAfter)),null,null,null,status);
     switch (status) {
       case 400 -> throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
       case 403 -> throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null,
@@ -726,12 +723,18 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     String id=body.required("eventId").asText();
     var payload=JSON.createObjectNode().put("eventId",id).put("bodyHash",hash(body))
         .put("tenant",body.required("tenant").asText()).put("sourceId",body.required("sourceId").asText());
-    return send(route,route.lookup,id,payload,4096,4096,()->true);
+    return send(route,route.lookup,id,payload,4096,4096,()->currentRoute(route,body));
+  }
+
+  private boolean currentRoute(Route route,ObjectNode body) {
+    return route.template || !body.path("allowed").asBoolean()
+        || periodic.getObject().currentRoute(route.key.tenant,route.key.source,body.required("bundleRef").asText());
   }
 
   @Override public ObjectNode dispatch(ObjectNode body,String recipient,java.util.function.BooleanSupplier valid) {
     var route=route(body,recipient);
-    return send(route,route.post,body.required("eventId").asText(),body,body.has("candidate")?fileBytes(body):65536,4096,valid);
+    return send(route,route.post,body.required("eventId").asText(),body,body.has("candidate")?fileBytes(body):65536,4096,
+        ()->valid.getAsBoolean() && currentRoute(route,body));
   }
 
   private static boolean carriesRows(ObjectNode payload) {
@@ -763,8 +766,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       try { jwt=decoder().decode(token); }
       catch(JwtValidationException invalid) {
         // An expired workload token can be replaced during an IAM outage. Never retry bad signatures or identity drift.
-        if((VISIBILITY.equals(route.key.operation) || "WITHDRAW".equals(route.key.operation)) &&
-            !invalid.getErrors().isEmpty() && invalid.getErrors().stream().allMatch(e->
+        if(!invalid.getErrors().isEmpty() && invalid.getErrors().stream().allMatch(e->
               "invalid_token".equals(e.getErrorCode()) && e.getDescription()!=null && e.getDescription().startsWith("Jwt expired at ")))
           throw new RowDelivery.Transient(0);
         throw invalid;
@@ -798,8 +800,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         if (dynamic && (CodelistProfiles.joint(payload) || CodelistProfiles.joint(payload.get("publication"))
             || CodelistProfiles.joint(payload.at("/candidate/publication")))) {
           if (status==410 || status==422) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
-          if (Set.of(401,403,404,408,425,429).contains(status) || status>=500 && status<600)
-            throw new RowDelivery.Transient(retrySeconds(retry),status);
+          if (Set.of(401,403,404).contains(status) || RowRetry.temporary(status))
+            throw new RowDelivery.Transient(RowRetry.hint(retry),status);
         }
         if (status==422 && VISIBILITY.equals(route.key.operation))
           throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
@@ -811,9 +813,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         // A 403 always vetoes the proof. Only a compliant HEAD can release a reservation.
         if ("PREFLIGHT".equals(route.key.operation) && status==429) periodicError(status,retry);
         if (id==null && status!=200) periodicError(status,retry,noStore && "HEAD".equals(route.key.operation));
-        if (TRANSIENT_STATUSES.contains(status) || (VISIBILITY.equals(route.key.operation)
-            || "WITHDRAW".equals(route.key.operation)) && status>=500 && status<600)
-          throw new RowDelivery.Transient(retrySeconds(retry),status);
+        if (RowRetry.temporary(status))
+          throw new RowDelivery.Transient(RowRetry.hint(retry),status);
         if (periodic) require(noStore,"ROW_RESPONSE");
         if (status==403) throw new SecurityException();
         if (status==400 || status==409) refused(status,in);
@@ -836,7 +837,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       for (Throwable cause=invalid;cause!=null;cause=cause.getCause()) {
         if (cause instanceof javax.net.ssl.SSLException) break;
         if (cause instanceof HttpTimeoutException || cause instanceof EOFException || cause instanceof SocketException
-            || cause instanceof IOException && cause.getCause()==null && VISIBILITY.equals(route.key.operation))
+            || cause instanceof IOException && cause.getCause()==null && (id==null || VISIBILITY.equals(route.key.operation)))
           throw new RowDelivery.Transient(0);
       }
       throw new IllegalStateException("ROW_UNVERIFIED");

@@ -58,9 +58,9 @@ public class ManagedActivationCoordinator {
       var request=HttpRequest.newBuilder(gateway.resolve(path)).timeout(Duration.ofSeconds(seconds)).header("Authorization",bearer).header("Content-Type","application/json").header("Accept","application/json").header("X-Correlation-ID",UUID.randomUUID().toString()).POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body))).build();
       var response=http.send(request,ignored->new BoundedResponse());
       if(response.statusCode()<200||response.statusCode()>=300){
-        boolean transientFailure=Set.of(408,429,502,503,504).contains(response.statusCode());
+        boolean transientFailure=RowRetry.temporary(response.statusCode());
         String code="ONB_READINESS_DEPENDENCY_"+response.statusCode();
-        throw new Failure(code,transientFailure,transientFailure?retryAfter(response.headers().firstValue("Retry-After").orElse("")):0);
+        throw new Failure(code,transientFailure,transientFailure?RowRetry.hint(response.headers().allValues("Retry-After")):0);
       }
       return json.readValue(response.body(),Map.class);
     }catch(InterruptedException error){Thread.currentThread().interrupt();throw new Failure("ONB_READINESS_INTERRUPTED",true);}

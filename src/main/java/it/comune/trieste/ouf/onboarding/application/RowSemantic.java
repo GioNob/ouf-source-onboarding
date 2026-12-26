@@ -90,7 +90,7 @@ class RowSemantic {
           .header("Cache-Control","no-cache").method("HEAD",HttpRequest.BodyPublishers.noBody()).build();
       var answer=http.send(probe,HttpResponse.BodyHandlers.discarding());
       if (jointProbe && answer.statusCode()!=204) jointStatus(answer.statusCode(),answer.headers());
-      if (Set.of(408,429,500,502,503,504).contains(answer.statusCode())) exchangeStatus(answer.statusCode(),answer.headers());
+      if (RowRetry.temporary(answer.statusCode())) exchangeStatus(answer.statusCode(),answer.headers());
       if (answer.statusCode()==401 || answer.statusCode()==403)
         throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null);
       if (answer.statusCode()!=204 || answer.sslSession().map(s->s.getLocalCertificates())
@@ -402,9 +402,11 @@ class RowSemantic {
 
   static void exchangeStatus(int status,HttpHeaders headers) {
     if (status==200) return;
-    if (!Set.of(202,408,429,500,502,503,504).contains(status))
+    if (status!=202 && !RowRetry.temporary(status))
       throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
     var values=headers.allValues("Retry-After");
+    if (status!=202) throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",
+        Duration.ofSeconds(RowRetry.hint(values)),null,null,null,status);
     if (values.size()>1 || status==202 && values.isEmpty()
         || !values.isEmpty() && !values.getFirst().matches("[1-9][0-9]*")) throw invalid();
     int after;
@@ -435,20 +437,11 @@ class RowSemantic {
   }
 
   static void thirdStatus(int status,HttpHeaders headers) {
-    var delay=status==200?Duration.ZERO:hint(headers);
+    var delay=status==200?Duration.ZERO:Duration.ofSeconds(RowRetry.hint(headers.allValues("Retry-After")));
     if (status==401 || status==403) throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",delay);
     jointStatus(status,HttpHeaders.of(Map.of("Retry-After",List.of(Long.toString(delay.toSeconds()))),(k,v)->true));
   }
 
-  // A hint that cannot be read, or that asks for more than a month, is not a hint. The ordinary wait applies.
-  private static Duration hint(HttpHeaders headers) {
-    var values=headers.allValues("Retry-After");
-    if (values.size()!=1) return Duration.ZERO;
-    try {
-      var asked=Duration.ofSeconds(ManagedActivationCoordinator.retryAfter(values.getFirst().strip()));
-      return asked.compareTo(Duration.ofDays(31))>0?Duration.ZERO:asked;
-    } catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure malformed) { return Duration.ZERO; }
-  }
 
   private ObjectNode send(HttpRequest request,boolean mtls,boolean terms,boolean jointRequest,boolean thirdRequest) {
     try {
@@ -468,12 +461,7 @@ class RowSemantic {
           if (!preliminary && status==202) throw invalid();
           exchangeStatus(status,response.headers());
         }
-        else if (Set.of(408,429,502,503,504).contains(status)) {
-          int after;
-          try { after=ManagedActivationCoordinator.retryAfter(response.headers().firstValue("Retry-After").orElse("")); }
-          catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure malformed) { throw invalid(); }
-          throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",Duration.ofSeconds(after));
-        }
+        else if (RowRetry.temporary(status)) exchangeStatus(status,response.headers());
         // Semantic names the next check when it knows it. None of these codes proves that a person has refused.
         if (status==401 || status==403) throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",asked(response),
             denialReason(in),null,null,status);
@@ -536,10 +524,8 @@ class RowSemantic {
   }
 
   static Duration asked(HttpResponse<?> response) {
-    var header=response.headers().firstValue("Retry-After");
-    if (header.isEmpty()) return null;
-    try { return Duration.ofSeconds(Math.max(0,ManagedActivationCoordinator.retryAfter(header.get()))); }
-    catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure malformed) { return null; }
+    int seconds=RowRetry.hint(response.headers().allValues("Retry-After"));
+    return seconds>0?Duration.ofSeconds(seconds):null;
   }
 
   private static SourceApiFetchPort.Failure invalid() {

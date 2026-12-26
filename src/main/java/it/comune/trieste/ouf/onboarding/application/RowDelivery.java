@@ -194,8 +194,8 @@ final class RowDelivery {
     var statement=sql("""
         update {queue} d set state='PAUSED',reason='LOOKUP_REQUIRED',first_at=clock_timestamp(),absent_at=null,
           due_at=greatest(due_at,clock_timestamp())
-        where state in ('BLOCKED','EXHAUSTED') and (%s (reason is distinct from 'INVALID' or %s) and %s)
-        """.formatted("(d.absent_at is null and "+periodic()+") or "+unresolvedCsv()+" or "+(lot?"":"d.absent_at is null and "+RENEWAL+" or"),REVOCATION,valid()));
+        where state in ('BLOCKED','EXHAUSTED') and d.absent_at is null and (%s (reason is distinct from 'INVALID' or %s) and %s)
+        """.formatted(periodic()+" or "+unresolvedCsv()+" or "+(lot?"":RENEWAL+" or"),REVOCATION,valid()));
     statement.update();
   }
 

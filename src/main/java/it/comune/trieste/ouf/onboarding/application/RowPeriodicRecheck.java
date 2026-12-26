@@ -11,7 +11,6 @@ import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistr
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
@@ -38,18 +37,16 @@ final class RowPeriodicRecheck {
   private final RowPeriodicPreflight reservations;
 
   RowPeriodicRecheck(JdbcClient db,AuthorizationPolicyRegistry registry,RowControlGateway gateway,TransactionTemplate tx,
-      Slots slots,RowPeriodicPreflight reservations,
-      @Value("${ouf.onboarding.row-model.ingestion-client:}") String reader,
-      @Value("${ouf.onboarding.row-model.udp-client:}") String udp) {
+      Slots slots,RowPeriodicPreflight reservations) {
     this.db=db;
     this.registry=registry;
     this.gateway=gateway;
     this.tx=tx;
     this.slots=slots;
-    this.standing=new RowPeriodicStanding(db,registry,reservations,reader,udp);
+    this.standing=new RowPeriodicStanding(db,registry,reservations);
     this.reservations=reservations;
     this.attestations=new RowPeriodicAttestations(db,tx,standing,gateway,registry,slots);
-    this.enabled=reservations.enabled() && !reader.isBlank() && !udp.isBlank() && !reader.equals(udp);
+    this.enabled=reservations.enabled();
   }
 
   boolean closed(Key key) {
@@ -91,7 +88,7 @@ final class RowPeriodicRecheck {
   ObjectNode recheck(PrincipalContext actor,ObjectNode body) {
     var scope=body.required("scope");
     var key=new Key(actor.tenantId(),text(scope,"sourceId"),hash(scope).substring(7));
-    tx.executeWithoutResult(status->registry.requireUdpCandidate(actor,key.source(),CANDIDATE));
+    tx.executeWithoutResult(status->registry.requirePeriodicCandidate(actor,key.source(),CANDIDATE));
     var x=standing.publication(key).orElseThrow(SecurityException::new);
     if (x.closed()!=null) return denied(body,x.closed());
     return waiting(x.id(),()->{
@@ -114,7 +111,7 @@ final class RowPeriodicRecheck {
   Instant confirm(Key key,String consumer,java.sql.Timestamp lease) {
     var x=standing.publication(key).orElse(null);
     if (x==null || x.closed()!=null) return null;
-    var result=checked(key,x.id(),consumer,lease,()->{
+    java.util.function.Supplier<Review> review=()->{
       var readers=standing.readers(key,x.ref());
       return tx.execute(status->{
         standing.lock(key);
@@ -123,13 +120,51 @@ final class RowPeriodicRecheck {
         return standing.reserved(key,now,standing.scope(now.id()),readers).map(held->new Review(null,held))
             .orElseGet(()->new Review("REVOKED",null));
       });
-    });
-    return result.closed()==null?result.held().until():null;
+    };
+    var result=checked(key,x.id(),consumer,lease,review);
+    if(result.closed()!=null) return null;
+    if ("INGESTION_RUNTIME".equals(consumer) && db.sql("select ouf_onboarding.row_periodic_missing_reader(:r)")
+        .param("r",x.ref()).query(Boolean.class).single()) {
+      // Neither consumer has to invent a grant to ask for a new check. Both replies belong to this lease.
+      var udp=checked(key,x.id(),"UDP",lease,review,"check_at");
+      if (udp.closed()!=null) return null;
+      var pair=JSON.createArrayNode().add(result.answer()).add(udp.answer());
+      var readers=standing.readers(key,x.ref());
+      tx.executeWithoutResult(status->{
+        standing.lock(key);
+        requireLease(x.id(),"check_at",lease);
+        var now=standing.publication(key).orElseThrow(SecurityException::new);
+        if (now.closed()!=null) return;
+        var held=standing.reserved(key,now,standing.scope(x.id()),readers);
+        if (held.isEmpty()) return;
+        var last=held.get();
+        for (var reply:List.of(result,udp))
+          if (!last.facts().equals(reply.held().facts()) || !last.approved().equals(reply.held().approved()))
+            throw new RowPeriodicStanding.Waiting(false);
+        var end=Collections.min(List.of(last.until(),result.held().until(),udp.held().until()));
+        if (!end.isAfter(Instant.now())) throw new RowPeriodicStanding.Waiting(false);
+        db.sql("insert into ouf_onboarding.row_periodic_initial(preflight_hash,proofs,valid_until) values(:h,:proof,:end)")
+            .param("h",hash(last.facts())).param("proof",canonical(pair)).param("end",java.sql.Timestamp.from(end)).update();
+        registry.firstPeriodicReads(readers.ingestion(),readers.udp(),key.tenant(),key.source(),x.ref());
+      });
+    }
+    return result.held().until();
   }
 
   /** The consumer check between two reviews: everything may change while it answers. */
   private Review checked(Key key,UUID publication,String consumer,java.sql.Timestamp lease,
                          java.util.function.Supplier<Review> review) {
+    return checked(key,publication,consumer,lease,review,"UDP".equals(consumer)?"udp_at":"check_at");
+  }
+
+  private void requireLease(UUID publication,String column,java.sql.Timestamp lease) {
+    if (lease!=null && !db.sql("select exists(select from ouf_onboarding.row_periodic_renewal where "
+        +"publication_id=:p and "+column+"=:mine and clock_timestamp()<:mine for update)")
+        .param("p",publication).param("mine",lease).query(Boolean.class).single()) throw new RowPeriodicStanding.Waiting(false);
+  }
+
+  private Review checked(Key key,UUID publication,String consumer,java.sql.Timestamp lease,
+                         java.util.function.Supplier<Review> review,String column) {
     var first=review.get();
     if (first.closed()!=null) return first;
     var archive=first.held().approved().archive();
@@ -142,9 +177,7 @@ final class RowPeriodicRecheck {
         && same(answer.deepCopy().put("compatible",true),expected)) {
       tx.executeWithoutResult(status->{
         standing.lock(key);
-        if (lease!=null && !db.sql("select exists(select from ouf_onboarding.row_periodic_renewal where "
-            +"publication_id=:p and "+(udp?"udp_at":"check_at")+"=:mine and clock_timestamp()<:mine for update)")
-            .param("p",publication).param("mine",lease).query(Boolean.class).single()) throw new RowPeriodicStanding.Waiting(false);
+        requireLease(publication,column,lease);
         standing.requireReservation(publication,hash(first.held().facts()));
         standing.veto(publication);
       });
@@ -157,12 +190,12 @@ final class RowPeriodicRecheck {
     if (answer==null || !same(answer,expected) || !archive.equals(held.approved().archive()))
       throw new RowPeriodicStanding.Waiting(false);
     var until=expiry(answer);
-    return until.isBefore(held.until())
-        ?new Review(null,new RowPeriodicStanding.Held(held.publication(),held.approved(),held.facts(),until)):last;
+    return new Review(null,until.isBefore(held.until())
+        ?new RowPeriodicStanding.Held(held.publication(),held.approved(),held.facts(),until):held,answer);
   }
 
   /** The decision on a grant whose day is over. The caller has verified who asks, and that the grant is the current one. */
-  ObjectNode decision(Key key,ObjectNode grant,RowPeriodicControl.Producer producer) {
+  ObjectNode decision(Key key,ObjectNode grant,RowPeriodicControl.Producer producer,PrincipalContext actor) {
     if (TransactionSynchronizationManager.isActualTransactionActive()) throw new SecurityException();
     var x=standing.publication(key).orElseThrow(SecurityException::new);
     if (x.closed()!=null) return RowIngestionDecision.response(grant,producer.name(),false);
@@ -172,6 +205,7 @@ final class RowPeriodicRecheck {
       return tx.execute(status->{
         standing.lock(key);
         var now=standing.publication(key).orElseThrow(SecurityException::new);
+        registry.requirePeriodicReader(actor,key.source(),it.comune.trieste.ouf.onboarding.authorization.MappingReader.INGESTION_RUNTIME);
         if (now.closed()!=null) return RowIngestionDecision.response(grant,producer.name(),false);
         var held=standing.held(key,now,grant.required("scope"),readers);
         if (held.isEmpty()) return RowIngestionDecision.response(grant,producer.name(),false);
@@ -211,14 +245,16 @@ final class RowPeriodicRecheck {
     }
   }
 
-  private record Review(String closed,RowPeriodicStanding.Held held) {}
+  private record Review(String closed,RowPeriodicStanding.Held held,ObjectNode answer) {
+    Review(String closed,RowPeriodicStanding.Held held) { this(closed,held,null); }
+  }
 
   private Review review(PrincipalContext actor,Key key,RowPeriodicStanding.Publication seen,JsonNode scope,ObjectNode body) {
     if (!enabled) throw new RowPeriodicStanding.Waiting(false); // Switched off, not refused.
     var readers=standing.readers(key,seen.ref());
     return tx.execute(status->{
       standing.lock(key);
-      registry.requireUdpCandidate(actor,key.source(),CANDIDATE);
+      registry.requirePeriodicCandidate(actor,key.source(),CANDIDATE);
       var x=standing.publication(key).orElseThrow(SecurityException::new);
       if (x.closed()!=null) return new Review(x.closed(),null);
       var held=standing.held(key,x,scope,readers);

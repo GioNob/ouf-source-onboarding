@@ -12,6 +12,8 @@ import org.springframework.stereotype.Component;
 class CsvBinding {
   private static final String VERIFIED=CsvBinding.class.getName()+".verified";
 
+  static void markVerified(HttpServletRequest request) { request.setAttribute(VERIFIED,Boolean.TRUE); }
+
   static boolean verified(HttpServletRequest request) {
     return Boolean.TRUE.equals(request.getAttribute(VERIFIED));
   }
@@ -68,7 +70,7 @@ class CsvBinding {
         || !client.equals(claims.getOrDefault("azp",claims.get("client_id")))
         || jwt.getExpiresAt()==null || !now.isBefore(jwt.getExpiresAt())
         || jwt.getNotBefore()!=null && now.isBefore(jwt.getNotBefore())) throw new SecurityException();
-    request.setAttribute(VERIFIED,Boolean.TRUE);
+    markVerified(request);
     return null;
   }
 

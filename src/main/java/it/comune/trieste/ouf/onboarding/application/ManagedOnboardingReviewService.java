@@ -1015,7 +1015,10 @@ public class ManagedOnboardingReviewService {
   public record BudgetDecision(String configurationHash,long expectedVersion,long expectedGeneration,
       String commandKey,String reason,int maximumAttempts,int maximumElapsedSeconds){}
   private static boolean transientReadinessCode(Object code){
-    return code instanceof String value && value.matches("ONB_READINESS_(DEPENDENCY_(408|429|502|503|504|UNAVAILABLE)|CAPACITY_PAUSED|INTERRUPTED)");
+    if (!(code instanceof String value)) return false;
+    if (value.matches("ONB_READINESS_DEPENDENCY_[0-9]{3}"))
+      return RowRetry.temporary(Integer.parseInt(value.substring(value.length()-3)));
+    return value.matches("ONB_READINESS_(DEPENDENCY_UNAVAILABLE|CAPACITY_PAUSED|INTERRUPTED)");
   }
   private Map<String,Object> budgetState(UUID challenge){
     return db.sql("""

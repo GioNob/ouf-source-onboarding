@@ -138,6 +138,39 @@ class RowCustodyRouteTest {
         f->assertThat(f.code()).isEqualTo("SOURCE_ADMISSION_DENIED"));
   }
 
+  @Test void periodicHttpRetriesTheIdenticalRequestEvenWithBadHints() throws Exception {
+    var gateway=gateway(routes->{});
+    var routes=(Map<?,?>)ReflectionTestUtils.getField(gateway,"routes");
+    var template=new RowControlGateway.Key(TENANT,"$CSV","ONBOARDING","UDP","CHECK");
+    var route=(RowControlGateway.Route)routes.get(template);
+    var client=mock(java.net.http.HttpClient.class);
+    var session=mock(javax.net.ssl.SSLSession.class);
+    when(session.getLocalCertificates()).thenReturn(new java.security.cert.Certificate[]{mock(java.security.cert.X509Certificate.class)});
+    var file=Files.writeString(dir.resolve("periodic"),token(route.client(),route.scope(),"source"));
+    var query=JSON.createObjectNode().put("sourceId","source");
+    for(String operation:List.of("HEAD","INSTALLED")) {
+      var key=new RowControlGateway.Key(TENANT,"source","ONBOARDING","UDP",operation);
+      var direct=new RowControlGateway.Route(route.post(),route.exchange(),route.lookup(),file,route.fingerprint(),
+          client,key,route.client(),route.scope(),false);
+      var response=mock(java.net.http.HttpResponse.class);
+      doReturn(response).when(client).send(any(),any());
+      when(response.sslSession()).thenReturn(Optional.of(session));
+      when(response.body()).thenAnswer(call->new java.io.ByteArrayInputStream(canonical(query).getBytes(StandardCharsets.UTF_8)));
+      java.util.function.Supplier<Object> send=()->ReflectionTestUtils.invokeMethod(gateway,"send",direct,direct.post(),
+          null,query,4096,4096,(java.util.function.BooleanSupplier)()->true);
+      for(int code:List.of(500,501,503,599)) for(var hints:List.of(List.<String>of(),List.of("later"),List.of("2","6"))) {
+        when(response.statusCode()).thenReturn(code);
+        when(response.headers()).thenReturn(java.net.http.HttpHeaders.of(Map.of("Retry-After",hints),(k,v)->true));
+        assertThatThrownBy(send::get).isInstanceOfSatisfying(SourceApiFetchPort.Failure.class,f->{
+          assertThat(f.transientFailure()).isTrue();
+          assertThat(f.httpStatus()).isEqualTo(code);
+        });
+      }
+      when(response.statusCode()).thenReturn(200);
+      assertThat(send.get()).isEqualTo(query);
+    }
+  }
+
   /** Only the refusal of a document that carries the rows of the file concerns its size. */
   @Test void aRefusalForSizeIsDefinitiveOnlyForADocumentWithTheRows() throws Exception {
     var gateway=gateway(routes->{});

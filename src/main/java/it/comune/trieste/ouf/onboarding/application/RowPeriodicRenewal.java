@@ -8,7 +8,6 @@ import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistr
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ThreadLocalRandom;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -34,8 +33,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 final class RowPeriodicRenewal {
   private static final int BATCH=50;
   private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowPeriodicRenewal.class);
-  // What has ended for good. The other closures concern the effects still to be produced, not the data already shown.
-  private static final Set<String> ENDED=Set.of("REVOKED","SUPERSEDED","VETO");
   private final JdbcClient db;
   private final TransactionTemplate tx;
   private final AuthorizationPolicyRegistry registry;
@@ -45,23 +42,24 @@ final class RowPeriodicRenewal {
   private final boolean enabled;
 
   RowPeriodicRenewal(JdbcClient db,TransactionTemplate tx,AuthorizationPolicyRegistry registry,RowPeriodicPreflight reservations,
-      RowPeriodicRecheck recheck,@Value("${ouf.onboarding.row-model.ingestion-client:}") String reader,
-      @Value("${ouf.onboarding.row-model.udp-client:}") String udp) {
+      RowPeriodicRecheck recheck) {
     this.db=db;
     this.tx=tx;
     this.registry=registry;
     this.reservations=reservations;
     this.recheck=recheck;
-    this.standing=new RowPeriodicStanding(db,registry,reservations,reader,udp);
-    this.enabled=reservations.enabled() && !reader.isBlank() && !udp.isBlank() && !reader.equals(udp);
+    this.standing=new RowPeriodicStanding(db,registry,reservations);
+    this.enabled=reservations.enabled();
   }
 
   private record Due(UUID publication,Key key) {}
 
   @Scheduled(fixedDelay=2000,initialDelayString="${ouf.onboarding.row-control.periodic-renewal-initial-ms:5000}")
   void run() {
-    if (!enabled) return;
     try {
+      // Retirement is independent of IAM, positive admission and the renewal calendar.
+      retire();
+      if (!enabled) return;
       for (var due:decisions()) attempt(due,"renew",()->examine(due));
       requestExpired();
       for (var due:wanted()) leased(due,"preflight");
@@ -88,6 +86,31 @@ final class RowPeriodicRenewal {
     }
   }
 
+  private void retire() {
+    var retiring=due("""
+        select publication_id,tenant_id,source_id,scope_hash from ouf_onboarding.row_periodic_lifecycle
+        where state='WITHDRAWING' and withdrawal_id is null
+        order by consent_until nulls last,publication_id limit :n
+        """);
+    for(var due:retiring) {
+      try {
+        tx.executeWithoutResult(status->{
+          db.sql("select source_id from ouf_onboarding.source where source_id=:s for update")
+              .param("s",due.key.source()).query(String.class).single();
+          db.sql("""
+              insert into ouf_onboarding.row_mapping_withdrawal_outbox(tenant_id,source_id,scope,sequence,version)
+              select tenant_id,source_id,bundle_ref,ouf_onboarding.row_withdrawal_head(tenant_id,source_id)+1,onboarding_version_id
+              from ouf_onboarding.row_periodic_lifecycle
+              where publication_id=:p and state='WITHDRAWING' and withdrawal_id is null
+              on conflict(scope) do nothing
+              """).param("p",due.publication).update();
+        });
+      } catch(RuntimeException failure) {
+        LOG.warn("PERIODIC_WITHDRAWAL_DELAYED publication={} cause={}",due.publication,failure.getClass().getSimpleName());
+      }
+    }
+  }
+
   private void attempt(Due due,String cycle,Runnable step) {
     try { step.run(); }
     catch (RuntimeException failure) { // The others go on.
@@ -108,45 +131,41 @@ final class RowPeriodicRenewal {
         join ouf_onboarding.row_periodic_renewal r on r.publication_id=f.publication_id
         join ouf_onboarding.source s on s.source_id=f.source_id and s.status<>'DISABLED'
         where not exists(select from ouf_onboarding.row_periodic_stopped z where z.publication_id=f.publication_id)
+          and exists(select from ouf_onboarding.row_periodic_lifecycle l where l.publication_id=f.publication_id
+            and l.installation=:installation)
           and d.state='BLOCKED' and d.absent_at is not null and j.fresh_until<=clock_timestamp()
           and not exists(select from ouf_onboarding.row_lot_command n where n.replaces=j.event_id)
-          and not exists(select from ouf_onboarding.row_mapping_check c join ouf_onboarding.approval_decision a using(challenge_id)
-            where c.publication_id=f.publication_id and a.consent_until<=clock_timestamp())
           and r.vetoed_at is null and r.preflight_at is null and r.check_at is null and r.udp_since is null
           and (r.proof_at is null or r.proof_at<=clock_timestamp())
           and ouf_onboarding.row_lot_ready(j.bundle_ref,'UDP')
         order by d.absent_at,j.event_id limit :n
-        """).param("n",BATCH).query((r,i)->new Missing(new Key(r.getString(1),r.getString(2),r.getString(3)),
+        """).param("n",BATCH).param("installation",reservations.installation()).query((r,i)->new Missing(new Key(r.getString(1),r.getString(2),r.getString(3)),
             r.getObject(4,UUID.class),r.getObject(5,UUID.class),r.getTimestamp(6),r.getInt(7))).list();
   }
 
   private List<Due> due(String sql) {
-    return db.sql(sql).param("n",BATCH).query((r,i)->new Due(r.getObject(1,UUID.class),
+    var query=db.sql(sql).param("n",BATCH);
+    if(sql.contains(":installation")) query=query.param("installation",reservations.installation());
+    return query.query((r,i)->new Due(r.getObject(1,UUID.class),
         new Key(r.getString(2),r.getString(3),r.getString(4)))).list();
   }
 
   // A permission changed since the last examination comes first.
   private List<Due> decisions() {
     return due("""
-        select f.publication_id,f.tenant_id,f.source_id,f.scope_hash from ouf_onboarding.row_periodic_preflight f
-        join ouf_onboarding.published_configuration p on p.publication_id=f.publication_id and p.active
-        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.onboarding_version_id and v.state='ACTIVE'
-        join ouf_onboarding.source s on s.source_id=f.source_id and s.status<>'DISABLED'
-        join ouf_onboarding.row_lot_command j on j.scope_hash=f.scope_hash and j.operation='INSTALL'
-          and j.replaces is null
-        join ouf_authorization.active_policy_bundle a on a.singleton_key
+        select f.publication_id,f.tenant_id,f.source_id,f.scope_hash from ouf_onboarding.row_periodic_lifecycle f
+        left join ouf_authorization.active_policy_bundle a on a.singleton_key
         left join ouf_onboarding.row_periodic_renewal r on r.publication_id=f.publication_id
-        where r.vetoed_at is null and (r.renew_at is null or r.renew_at<=clock_timestamp()
+        where f.state in ('ACTIVE','WAITING') and f.installation<=:installation and r.vetoed_at is null
+          and (r.renew_at is null or r.renew_at<=clock_timestamp()
             or (r.renew_bundle,r.renew_version) is distinct from (a.bundle_id,a.version))
-          and not exists(select from ouf_onboarding.row_periodic_stopped z where z.publication_id=f.publication_id)
         order by r.renew_at nulls first,f.publication_id limit :n
         """);
   }
 
   private void examine(Due due) {
     var seen=standing.publication(due.key).orElse(null);
-    if (seen==null) return;
-    if (seen.closed()!=null && ENDED.contains(seen.closed())) return;
+    if (seen==null || seen.closed()!=null) return;
     var readers=standing.readers(due.key,seen.ref());
     tx.executeWithoutResult(status->{
       // The same order as grants and revocation: practice, policy, source, then the row of this cycle.
@@ -165,39 +184,39 @@ final class RowPeriodicRenewal {
       int failures=changed?0:((Number)row.get("renew_failures")).intValue();
       Instant next=null; // NULL: wait for an answer, longer and longer.
       var x=standing.publication(due.key).orElseThrow(SecurityException::new);
-      if (x.closed()!=null && ENDED.contains(x.closed())) next=now.plusSeconds(86400);
-      else {
-        var until=registry.periodicLimits(readers.ingestion(),readers.udp(),due.key.tenant(),due.key.source(),x.ref())
-            .map(AuthorizationPolicyRegistry.PeriodicLimits::udp);
-        if (until.isEmpty()) return; // Commit the denial before examining delivery or generations.
-        if (x.closed()==null) {
-          boolean drift;
-          try { drift=reservations.changed(x.id()); }
-          catch (SecurityException | IllegalArgumentException unproven) { drift=true; }
-          if (drift) standing.want(x.id());
-        }
-        var held=new RowRenewals(db,due.key.tenant(),due.key.source(),x.ref());
-        if (changed) held.wake();
-        var publish=held.last("PUBLISH");
-        var mapping=held.last("MAPPING_READ");
-        var mirrored=db.sql("""
-            select absent_at is not null from ouf_onboarding.row_control_delivery where event_id=:e
-              and recipient='INGESTION_RUNTIME' and (state='ACK' or absent_at is not null)
-            """).param("e",publish.event()).query(Boolean.class).optional();
-        // Kept in the queue by the lot at work (RowDelivery), whatever its length: UDP must not wait with it.
-        boolean queued=mirrored.isEmpty() && unsent(publish.event());
-        if (publish.settled() && mapping.settled() && (mirrored.isPresent() || queued)) {
-          // Nothing to gain when the permission itself ends with the decision.
-          boolean longer=until.get().isAfter(mapping.until().plusSeconds(1));
-          var start=planned==null || changed || failures>0?mapping.due(0.375):planned;
-          if (mapping.lost() || publish.lost() || mirrored.orElse(false) || longer && !start.isAfter(now)) {
-            if ((!queued || replaced(publish.event())) && registry.renewPeriodicRead(mapping.event(),readers.udp(),due.key.tenant(),due.key.source(),x.ref(),MappingReader.UDP,RowRenewals.SKEW))
-              held.publish(publish.event());
-          } else {
-            // Spread: publications approved or recovered together do not stay together.
-            next=longer?mapping.due(0.375+ThreadLocalRandom.current().nextDouble(0.125)):mapping.until();
-            if (!next.isAfter(now)) next=now.plusSeconds(60);
-          }
+      if (x.closed()!=null) return;
+      var until=registry.periodicLimits(readers.ingestion(),readers.udp(),due.key.tenant(),due.key.source(),x.ref())
+          .map(AuthorizationPolicyRegistry.PeriodicLimits::udp);
+      if (until.isEmpty()) return; // Commit the denial before examining delivery or generations.
+      boolean drift;
+      try { drift=reservations.changed(x.id()); }
+      catch (SecurityException | IllegalArgumentException unproven) { drift=true; }
+      if (drift) standing.want(x.id());
+      if (x.consent()!=null) until=until.map(end->end.isAfter(x.consent())?x.consent():end);
+      var held=new RowRenewals(db,due.key.tenant(),due.key.source(),x.ref());
+      if (changed) held.wake();
+      var publish=held.last("PUBLISH");
+      var mapping=held.find("MAPPING_READ").orElse(null);
+      var mirrored=db.sql("""
+          select absent_at is not null from ouf_onboarding.row_control_delivery where event_id=:e
+            and recipient='INGESTION_RUNTIME' and (state='ACK' or absent_at is not null)
+          """).param("e",publish.event()).query(Boolean.class).optional();
+      // Kept in the queue by the lot at work (RowDelivery), whatever its length: UDP must not wait with it.
+      boolean queued=mirrored.isEmpty() && unsent(publish.event());
+      if (mapping==null) {
+        if (publish.settled() && mirrored.isPresent() && (publish.lost() || mirrored.get() || !publish.until().isAfter(now)))
+          held.publish(publish.event());
+      } else if (publish.settled() && mapping.settled() && (mirrored.isPresent() || queued)) {
+        // Nothing to gain when the permission itself ends with the decision.
+        boolean longer=until.get().isAfter(mapping.until().plusSeconds(1));
+        var start=planned==null || changed || failures>0?mapping.due(0.375):planned;
+        if (mapping.lost() || publish.lost() || mirrored.orElse(false) || longer && !start.isAfter(now)) {
+          if ((!queued || replaced(publish.event())) && registry.renewPeriodicRead(mapping.event(),readers.udp(),due.key.tenant(),due.key.source(),x.ref(),MappingReader.UDP,RowRenewals.SKEW))
+            held.publish(publish.event());
+        } else {
+          // Spread: publications approved or recovered together do not stay together.
+          next=longer?mapping.due(0.375+ThreadLocalRandom.current().nextDouble(0.125)):mapping.until();
+          if (!next.isAfter(now)) next=now.plusSeconds(60);
         }
       }
       if (next!=null) failures=0;
@@ -206,7 +225,7 @@ final class RowPeriodicRenewal {
           update ouf_onboarding.row_periodic_renewal set renew_at=:next,renew_failures=least(1000,:n),
             renew_since=case when :n>0 then coalesce(renew_since,clock_timestamp()) end,renew_bundle=:b,renew_version=:v,
             udp_at=coalesce(udp_at,(select (c.archive::jsonb#>>'{attestations,1,expiresAt}')::timestamptz
-              from ouf_onboarding.row_mapping_check c where c.publication_id=:p))
+              from ouf_onboarding.row_periodic_lifecycle c where c.publication_id=:p))
           where publication_id=:p
           """).param("next",java.sql.Timestamp.from(next)).param("n",failures).param("b",policy.bundleId())
           .param("v",policy.version()).param("p",due.publication).update();
@@ -232,24 +251,16 @@ final class RowPeriodicRenewal {
     db.sql("""
         insert into ouf_onboarding.row_periodic_renewal as current_cycle(publication_id,preflight_at)
         select f.publication_id,clock_timestamp()
-        from ouf_onboarding.row_periodic_preflight f
-        join ouf_onboarding.published_configuration p using(publication_id,source_id)
-        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.onboarding_version_id and v.state='ACTIVE'
-        join ouf_onboarding.source s on s.source_id=f.source_id and s.status<>'DISABLED'
-        join ouf_onboarding.row_mapping_bundle b on b.publication_id=f.publication_id
-        join ouf_onboarding.row_mapping_check c on c.publication_id=f.publication_id
-        join ouf_onboarding.approval_decision d on d.challenge_id=c.challenge_id and d.decision='APPROVE'
+        from ouf_onboarding.row_periodic_lifecycle f
         join lateral (select (facts::jsonb->>'expiresAt')::timestamptz expiry
           from ouf_onboarding.row_periodic_preflight_issue where publication_id=f.publication_id
           order by sequence_no desc limit 1) i on true
         left join ouf_onboarding.row_periodic_renewal r on r.publication_id=f.publication_id
-        where p.active and i.expiry<=clock_timestamp() and (d.consent_until is null or d.consent_until>clock_timestamp())
+        where f.state in ('ACTIVE','WAITING') and (i.expiry<=clock_timestamp()
+            or (least((f.archive::jsonb#>>'{attestations,0,expiresAt}')::timestamptz,
+                      (f.archive::jsonb#>>'{attestations,1,expiresAt}')::timestamptz)<=clock_timestamp()
+              and ouf_onboarding.row_periodic_missing_reader(f.bundle_ref)))
           and r.vetoed_at is null and r.check_at is null and r.preflight_at is null
-          and not exists(select from ouf_onboarding.row_periodic_stopped z where z.publication_id=f.publication_id)
-          and not exists(select from ouf_onboarding.row_model_history m where m.tenant_id=f.tenant_id and m.analysis_id=b.analysis_id
-            and m.version>(c.archive::jsonb#>>'{thsApproval,version}')::bigint)
-          and not exists(select from ouf_onboarding.row_lot_outcome o join ouf_onboarding.row_lot_conflict using(lot_key)
-            where o.bundle_ref=b.bundle_ref)
         order by i.expiry,f.publication_id limit :n
         on conflict(publication_id) do update set preflight_at=excluded.preflight_at
           where current_cycle.preflight_at is null and current_cycle.check_at is null and current_cycle.vetoed_at is null
@@ -259,8 +270,8 @@ final class RowPeriodicRenewal {
   private List<Due> wanted() {
     return due("""
         select f.publication_id,f.tenant_id,f.source_id,f.scope_hash from ouf_onboarding.row_periodic_renewal r
-        join ouf_onboarding.row_periodic_preflight f using(publication_id)
-        where r.preflight_at<=clock_timestamp() order by r.preflight_at,f.publication_id limit :n
+        join ouf_onboarding.row_periodic_lifecycle f using(publication_id)
+        where f.installation<=:installation and r.preflight_at<=clock_timestamp() order by r.preflight_at,f.publication_id limit :n
         """);
   }
 
@@ -319,8 +330,8 @@ final class RowPeriodicRenewal {
   private List<Due> unchecked() {
     return due("""
         select f.publication_id,f.tenant_id,f.source_id,f.scope_hash from ouf_onboarding.row_periodic_renewal r
-        join ouf_onboarding.row_periodic_preflight f using(publication_id)
-        where r.check_at<=clock_timestamp() order by r.check_at,f.publication_id limit :n
+        join ouf_onboarding.row_periodic_lifecycle f using(publication_id)
+        where f.installation<=:installation and r.check_at<=clock_timestamp() order by r.check_at,f.publication_id limit :n
         """);
   }
 
@@ -341,8 +352,8 @@ final class RowPeriodicRenewal {
   private List<Due> udpChecks() {
     return due("""
         select f.publication_id,f.tenant_id,f.source_id,f.scope_hash from ouf_onboarding.row_periodic_renewal r
-        join ouf_onboarding.row_periodic_preflight f using(publication_id)
-        where r.udp_at<=clock_timestamp() and r.check_at is null and r.preflight_at is null and r.vetoed_at is null
+        join ouf_onboarding.row_periodic_lifecycle f using(publication_id)
+        where f.installation<=:installation and r.udp_at<=clock_timestamp() and r.check_at is null and r.preflight_at is null and r.vetoed_at is null
         order by r.udp_at,f.publication_id limit :n
         """);
   }

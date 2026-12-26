@@ -191,7 +191,7 @@ class RowPeriodicProjectionTest {
     var bare=input.archive().deepCopy();
     ((ObjectNode)bare.get("evidence")).remove("attestations");
     for (boolean o:List.of(false,true)) for (boolean a:List.of(false,true)) {
-      var journal=new RowPeriodicPreflight(null,control,o,a,true,I,U,o&&a?"":input.profile().gatewayCertificateSha256());
+      var journal=new RowPeriodicPreflight(null,control,o,a,true,o&&a?"":input.profile().gatewayCertificateSha256());
       assertThrows(SecurityException.class,()->journal.deliver(key.tenant(),input.slot().publicationId(),bare,claim));
     }
     var gateway=new RowGateway(Optional.of(control));
@@ -348,7 +348,7 @@ class RowPeriodicProjectionTest {
     when(gateway.periodicBinding(anyString(),anyString(),anyString())).thenAnswer(c->c.getArgument(2));
     when(gateway.periodicExchange(anyString(),anyString(),anyString(),eq("INSTALLED"),any()))
         .thenReturn((ObjectNode)fixture.onboardingJob());
-    return new RowPeriodicOwners(local,gateway,tx,Optional.of(slots),I,U,"test-semantic",true,Clock.fixed(NOW,ZoneOffset.UTC),
+    return new RowPeriodicOwners(local,gateway,tx,Optional.of(slots),"test-semantic",true,Clock.fixed(NOW,ZoneOffset.UTC),
         "iam","test.revoke",hash(fixture.facts()));
   }
 
@@ -464,7 +464,7 @@ class RowPeriodicProjectionTest {
       var profile=new Profile("test-o",compiled.profile().gatewayCertificateSha256(),"test.fetch",Instant.now().plusSeconds(3600));
       var route=new RowControlGateway.PreflightRoute(profile,"fixture");
       when(gateway.preflightRoute(key.tenant(),key.source())).thenReturn(route);
-      var journal=new RowPeriodicPreflight(db,gateway,true,true,true,I,U,profile.gatewayCertificateSha256());
+      var journal=new RowPeriodicPreflight(db,gateway,true,true,true,profile.gatewayCertificateSha256());
       var claim=mock(ManagedOnboardingReviewService.ActivationClaim.class);
       when(claim.source()).thenReturn(key.source());
       when(claim.version()).thenReturn((UUID)params.get("v"));
@@ -523,7 +523,7 @@ class RowPeriodicProjectionTest {
         assertEquals(canonical(bare),canonical(current.candidate()));
         // Someone approves an unrelated permission, then the service restarts.
         assertEquals(1,db.sql("update ouf_authorization.active_policy_bundle set activated_at=activated_at+interval '1 minute' where singleton_key").update());
-        var again=new RowPeriodicPreflight(db,gateway,true,true,true,I,U,profile.gatewayCertificateSha256());
+        var again=new RowPeriodicPreflight(db,gateway,true,true,true,profile.gatewayCertificateSha256());
         assertEquals(current.facts(),again.read(key.tenant(),key.source(),pub).facts());
         assertEquals(current.facts(),again.deliver(key.tenant(),pub,bare,claim).facts());
         assertEquals(List.of(hash(old),hash(current.facts())),db.sql("""
@@ -716,7 +716,7 @@ class RowPeriodicProjectionTest {
     var pub=input.slot().publicationId();
     RowPeriodicPreflight journal=null;
     for (int i=0;i<2;i++) {
-      var replica=new RowPeriodicPreflight(db,control,true,true,true,i==0?I:"next-i",i==0?U:"next-u",profile.gatewayCertificateSha256());
+      var replica=new RowPeriodicPreflight(db,control,true,true,true,profile.gatewayCertificateSha256());
       if (i==0) {
         assertThrows(DomainFailure.class,()->replica.deliver(key.tenant(),pub,bare,claim));
         assertFalse(replica.read(key.tenant(),key.source(),pub).acknowledged());
@@ -747,8 +747,8 @@ class RowPeriodicProjectionTest {
 
   private RowIngestionDecision service(JdbcClient db,TransactionTemplate tx,Slots store,RowControlGateway control,
                                        AuthorizationPolicyRegistry registry) {
-    var owners=new RowPeriodicOwners(new RowPeriodicEvidence(db,registry,I,U),control,tx,Optional.of(store),
-        I,U,"test-semantic",true,Clock.systemUTC(),"iam","test.revoke",hash(compiled.facts()));
+    var owners=new RowPeriodicOwners(new RowPeriodicEvidence(db,registry),control,tx,Optional.of(store),
+        "test-semantic",true,Clock.systemUTC(),"iam","test.revoke",hash(compiled.facts()));
     var service=new RowIngestionDecision(db,I,Optional.empty(),Optional.empty(),true,true);
     org.springframework.test.util.ReflectionTestUtils.setField(service,"periodic",owners);
     return service;
@@ -858,7 +858,7 @@ class RowPeriodicProjectionTest {
         """).params(params).update();
     db.sql("""
         insert into ouf_onboarding.onboarding_version(onboarding_version_id,source_id,version,state,configuration_hash,frozen_at)
-        values(:v,:s,1,'ACTIVE',:hash,clock_timestamp())
+        values(:v,:s,1,'APPROVED',:hash,clock_timestamp())
         """).params(params).update();
     db.sql("""
         insert into ouf_onboarding.api_unit_snapshot(profile_id,tenant_id,binding_ref,collection,source_id,profile_version,
@@ -903,6 +903,11 @@ class RowPeriodicProjectionTest {
 
   void seedAuthorities(JdbcClient db,Map<String,Object> params,RowPeriodicPreflight.Frozen frozen,
                                AuthorizationPolicyRegistry registry,RowControlGateway control) {
+    seedAuthorities(db,params,frozen,registry,control,true);
+  }
+
+  void seedAuthorities(JdbcClient db,Map<String,Object> params,RowPeriodicPreflight.Frozen frozen,
+                       AuthorizationPolicyRegistry registry,RowControlGateway control,boolean read) {
     var archive=frozen.candidate().deepCopy();
     var evidence=(ObjectNode)archive.get("evidence");
     var mapping=archive.get("mapping");
@@ -948,7 +953,9 @@ class RowPeriodicProjectionTest {
           stream,sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until)
         values(gen_random_uuid(),:t,:s,:ref,'ONBOARDING','PUBLISH','PUBLISH:'||:ref,1,:v,7,cast(:decision as text),true,now(),:until)
         """).params(params).param("until",java.sql.Timestamp.from(expiry)).update();
-    for (String reader:List.of(I,U)) {
+    db.sql("update ouf_onboarding.onboarding_version set state='ACTIVE' where onboarding_version_id=:v")
+        .params(params).update();
+    for (String reader:read?List.of(I,U):List.<String>of()) {
       var id=UUID.randomUUID();
       db.sql("""
           insert into ouf_authorization.authorization_decision_audit(decision_id,decision_ref,bundle_id,bundle_version,

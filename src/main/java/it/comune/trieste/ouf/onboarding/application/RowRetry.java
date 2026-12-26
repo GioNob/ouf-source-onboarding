@@ -13,6 +13,21 @@ import java.util.concurrent.ThreadLocalRandom;
 final class RowRetry {
   private RowRetry() {}
 
+  static boolean serverError(int status) { return status>=500 && status<600; }
+
+  static boolean temporary(int status) {
+    return status==408 || status==425 || status==429 || serverError(status);
+  }
+
+  // A missing, ambiguous or unreadable hint leaves the normal backoff in force.
+  static int hint(List<String> values) {
+    if (values.size()!=1) return 0;
+    try {
+      int seconds=ManagedActivationCoordinator.retryAfter(values.getFirst().strip());
+      return seconds>Duration.ofDays(31).toSeconds()?0:seconds;
+    } catch (DomainFailure invalid) { return 0; }
+  }
+
   static final class Definitive extends RuntimeException {
     Definitive(String code) { super(code); }
   }
@@ -76,7 +91,7 @@ final class RowRetry {
       case SourceApiFetchPort.Failure f -> f.httpStatus();
       default -> 0;
     };
-    return status==425 || status>=500 && status<600 && status!=504;
+    return status==425 || serverError(status) && status!=504;
   }
 
   /**

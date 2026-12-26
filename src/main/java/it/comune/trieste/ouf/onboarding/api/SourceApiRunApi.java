@@ -21,7 +21,8 @@ public class SourceApiRunApi {
   public static final String REPORT = "ouf.source.api.run-receipt.report";
   private final SourceApiCadence cadence;
   @Value("${ouf.onboarding.row-control.periodic-gateway-sha256:}") private String peer="";
-  @Value("${ouf.onboarding.row-model.ingestion-client:}") private String reader="";
+  @org.springframework.beans.factory.annotation.Autowired
+  private it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry policies;
 
   SourceApiRunApi(SourceApiCadence cadence) { this.cadence = cadence; }
 
@@ -38,7 +39,8 @@ public class SourceApiRunApi {
         id(body,"receiptId"),id(body,"runId"),body.path("confirmedCheckpointRef").textValue(),
         body.path("positionConfirmed").booleanValue(),body.path("udpHandoffConfirmed").booleanValue());
     var result=cadence.observeRun(principal.tenantId(),sourceId,receipt,()->{
-      RowAuthorityApi.verifyWriter(request,principal,reader,REPORT,peer);
+      RowAuthorityApi.verifyService(request,principal,REPORT,peer);
+      policies.requirePeriodicReader(principal,sourceId,it.comune.trieste.ouf.onboarding.authorization.MappingReader.INGESTION_RUNTIME);
       if (!sourceId.equals(RowAuthorityApi.source())) throw new SecurityException();
       RowAuthorityApi.write(request,raw);
       if (body.size()!=7 || !body.path("confirmedCheckpointRef").isTextual()

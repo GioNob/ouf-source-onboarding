@@ -59,8 +59,8 @@ public class RowIngestionDecision {
 
   // Pure construction only. It never publishes or answers a GET.
   RowPeriodicGrant.Draft periodicDraft(PrincipalContext actor,String boundSource,RowPeriodicGrant.Input input,Instant now) {
-    if (!periodicOnboarding || !periodicAuthorization || reader.isBlank() || input==null || input.facts()==null
-        || actor.actorType()!=PrincipalContext.ActorType.SERVICE || !reader.equals(actor.servicePrincipalId())
+    if (!periodicOnboarding || !periodicAuthorization || input==null || input.facts()==null
+        || actor.actorType()!=PrincipalContext.ActorType.SERVICE || actor.servicePrincipalId()==null || actor.servicePrincipalId().isBlank()
         || !actor.scopes().equals(Set.of("ouf.onboarding.lot-grant.request"))) throw new SecurityException();
     var scope=input.facts().path("scope");
     if (!actor.tenantId().equals(scope.path("tenant").textValue())

@@ -22,13 +22,10 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 final class RowPeriodicEvidence {
   private final JdbcClient db;
   private final AuthorizationPolicyRegistry registry;
-  private final String reader,udp;
 
-  RowPeriodicEvidence(JdbcClient db,AuthorizationPolicyRegistry registry,String reader,String udp) {
+  RowPeriodicEvidence(JdbcClient db,AuthorizationPolicyRegistry registry) {
     this.db=db;
     this.registry=registry;
-    this.reader=reader;
-    this.udp=udp;
   }
 
   void lock(Key key) {
@@ -39,13 +36,17 @@ final class RowPeriodicEvidence {
         where j.operation='INSTALL' and j.replaces is null and j.scope_hash=:h and j.tenant_id=:t and j.source_id=:s
         """).param("h",key.scopeHash()).param("t",key.tenant()).param("s",key.source()).query().singleRow();
     db.sql("select bundle_id from ouf_authorization.active_policy_bundle where singleton_key for share")
-        .query(String.class).optional().orElseThrow(SecurityException::new);
+        .query(String.class).optional().orElseThrow(RowCsvExecution::pending);
     lockSource(key);
   }
 
   private void lockSource(Key key) {
     db.sql("select source_id from ouf_onboarding.source where source_id=:s for update")
         .param("s",key.source()).query(String.class).optional().orElseThrow(SecurityException::new);
+  }
+
+  void caller(it.comune.trieste.ouf.authorization.PrincipalContext actor,Key key) {
+    registry.requirePeriodicReader(actor,key.source(),MappingReader.INGESTION_RUNTIME);
   }
 
   void authorizeRequest(it.comune.trieste.ouf.authorization.PrincipalContext actor,Key key) {
@@ -138,12 +139,12 @@ final class RowPeriodicEvidence {
   }
 
   private Readers current(Key key,String ref) {
-    return new Readers(registry.currentRead(key.tenant(),key.source(),ref,reader),
-        registry.currentRead(key.tenant(),key.source(),ref,udp));
+    return new Readers(registry.periodicRoleRead(key.tenant(),key.source(),ref,MappingReader.INGESTION_RUNTIME),
+        registry.periodicRoleRead(key.tenant(),key.source(),ref,MappingReader.UDP));
   }
 
   boolean refused(Key key,Basis basis,Local local,Readers readers) {
-    if (!registry.active().orElseThrow(SecurityException::new).equals(local.policy())) throw new SecurityException();
+    if (!registry.active().orElseThrow(RowCsvExecution::pending).equals(local.policy())) throw new SecurityException();
     var bundle=registry.load(local.policy().bundleId(),local.policy().version());
     String ref=text(basis.facts().get("scope"),"bundleRef");
     var until=instant(basis.facts(),"expiresAt");
@@ -156,7 +157,8 @@ final class RowPeriodicEvidence {
   // Neither live decisions nor an available IAM reader are required to recognise a durable no.
   boolean denied(Key key,JsonNode lot) {
     return db.sql("""
-        select ouf_onboarding.row_periodic_refusal(:t,:s,:ref,:h) is not null
+        select exists(select from ouf_onboarding.row_periodic_stopped where bundle_ref=:ref)
+          or ouf_onboarding.row_periodic_refusal(:t,:s,:ref,:h) is not null
           or exists(select from ouf_onboarding.row_periodic_veto where tenant_id=:t and source_id=:s
             and scope_hash=:h and operation='HEAD' and query_hash=:q)
         """).param("t",key.tenant()).param("s",key.source()).param("ref",text(lot.get("scope"),"bundleRef"))
@@ -253,7 +255,7 @@ final class RowPeriodicEvidence {
         && approved.decision().equals(text(oEvents.getLast().wire(),"decisionRef")));
     var history=new RowPeriodicControl.History(approved.withdrawal(),false,oEvents,aEvents);
     RowPeriodicControl.events(facts,mapping,history,Instant.now());
-    return new Local(approved.archive(),history,i,u,registry.active().orElseThrow(SecurityException::new));
+    return new Local(approved.archive(),history,i,u,registry.active().orElseThrow(RowCsvExecution::pending));
   }
 
   /** What the person approved and Onboarding published, with the attestations it was installed with. */

@@ -1,5 +1,6 @@
 -- Each issue keeps the installed route that authorized it. The original candidate never changes.
-alter table ouf_onboarding.row_periodic_preflight_issue add column binding_hash text, add column fetch_scope text;
+alter table ouf_onboarding.row_periodic_preflight_issue add column binding_hash text, add column fetch_scope text,
+  add column installation bigint not null default 1 check(installation>0);
 
 alter table ouf_onboarding.row_periodic_renewal
   add column renew_since timestamptz,
@@ -14,6 +15,22 @@ alter table ouf_onboarding.row_periodic_renewal
   add column proof_failures integer not null default 0,
   add column proof_reason text;
 
+create index periodic_udp_due on ouf_onboarding.row_periodic_renewal(udp_at,publication_id)
+  where check_at is null and preflight_at is null and vetoed_at is null;
+create index periodic_renew_due on ouf_onboarding.row_periodic_renewal(renew_at nulls first,publication_id)
+  where vetoed_at is null;
+create index periodic_denials on ouf_onboarding.row_control_event(tenant_id,source_id,bundle_ref) where not allowed;
+create index periodic_revoked on ouf_authorization.row_iam_revocation(tenant_id,source_id) where closes;
+create index periodic_check_generation on ouf_onboarding.row_mapping_check(publication_id,challenge_id,generation);
+
+-- A fresh pair can precede both MAPPING_READ streams. It does not assert an earlier decision.
+create table ouf_onboarding.row_periodic_initial (
+  preflight_hash text primary key references ouf_onboarding.row_periodic_ack,
+  proofs text not null, valid_until timestamptz not null
+);
+create trigger row_periodic_initial_immutable before update or delete on ouf_onboarding.row_periodic_initial
+  for each row execute function ouf_onboarding.reject_api_unit_mutation();
+
 -- The first published slot fixes the partition for all successors (RowPeriodicSlot.advance).
 -- Until then a refused HEAD blocks only that exact query. INSTALLED identifies the immutable candidate.
 alter table ouf_onboarding.row_periodic_slot add column head_query_hash text not null
@@ -24,9 +41,8 @@ create function ouf_onboarding.row_periodic_refusal(t text,s text,ref text,h tex
 returns text language sql stable as $$
   select case
     when exists(select from ouf_authorization.row_iam_revocation where tenant_id=t and source_id=s and closes)
-      or exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=ref)
       or exists(select from ouf_onboarding.row_control_event
-          where tenant_id=t and source_id=s and bundle_ref=ref and not allowed) then 'REVOKED'
+          where tenant_id=t and source_id=s and bundle_ref=ref and not allowed and operation<>'WITHDRAW') then 'REVOKED'
     when exists(select from ouf_onboarding.row_periodic_veto v
           where v.tenant_id=t and v.source_id=s and v.scope_hash=h
             and (v.operation='INSTALLED' or exists(select from ouf_onboarding.row_periodic_slot k
@@ -34,18 +50,76 @@ returns text language sql stable as $$
       or exists(select from ouf_onboarding.row_periodic_renewal r
           join ouf_onboarding.row_mapping_bundle b using(publication_id)
           where b.bundle_ref=ref and r.vetoed_at is not null) then 'VETO'
+    when exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=ref) then 'REVOKED'
   end
 $$;
 
+-- One source of truth for the worker, admission and delivery. A clock transition cannot wait for IAM.
+create view ouf_onboarding.row_periodic_lifecycle as
+select facts.*,case
+  when withdrawal_id is not null and (select count(*)=2 from ouf_onboarding.row_control_delivery d
+      where d.event_id=withdrawal_id and d.state='ACK') then 'WITHDRAWN'
+  when closed is not null then 'WITHDRAWING'
+  when waiting then 'WAITING'
+  else 'ACTIVE' end state
+from (
+  select f.publication_id,f.tenant_id,f.source_id,f.scope_hash,b.bundle_ref,k.receipt_id,p.onboarding_version_id,
+    d.consent_until,c.archive,w.event_id withdrawal_id,v.state='ACTIVE' activated,
+    (select i.installation from ouf_onboarding.row_periodic_preflight_issue i
+      where i.publication_id=f.publication_id order by i.sequence_no desc limit 1) installation,
+    (v.state='APPROVED' or r.renew_since is not null or r.preflight_at is not null or r.check_at is not null
+      or not exists(select from ouf_authorization.active_policy_bundle where singleton_key)
+      or exists(select from ouf_onboarding.row_control_event e join ouf_onboarding.row_control_delivery d using(event_id)
+        where e.bundle_ref=b.bundle_ref and d.state='PAUSED' and d.absent_at is null)
+      or r.udp_since is not null or r.proof_since is not null) waiting,
+    case
+      when d.consent_until<=clock_timestamp() then 'CONSENT_EXPIRED'
+      when s.status='DISABLED' or v.state='REVOKED' or k.decision is distinct from 'CONFIRMED'
+        or a.status<>'CONFIRMED' then 'REVOKED'
+      when not p.active or v.state not in ('APPROVED','ACTIVE') or exists(select from ouf_onboarding.row_model_history m
+        join ouf_onboarding.row_model_history newer using(tenant_id,analysis_id)
+        where m.tenant_id=b.tenant_id and m.analysis_id=b.analysis_id
+          and m.event_id::text=c.archive::jsonb#>>'{thsApproval,decisionId}' and newer.version>m.version) then 'SUPERSEDED'
+      when exists(select from ouf_onboarding.row_lot_outcome o join ouf_onboarding.row_lot_conflict using(lot_key)
+        where o.bundle_ref=b.bundle_ref) then 'CONFLICT'
+      else ouf_onboarding.row_periodic_refusal(f.tenant_id,f.source_id,b.bundle_ref,f.scope_hash)
+    end closed
+  from ouf_onboarding.row_periodic_preflight f
+  join ouf_onboarding.row_mapping_bundle b using(publication_id,tenant_id,source_id)
+  join ouf_onboarding.published_configuration p using(publication_id,source_id)
+  join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.onboarding_version_id
+  join ouf_onboarding.api_conversation_cadence k on k.publication_id=f.publication_id
+  join ouf_onboarding.source s on s.source_id=f.source_id
+  join ouf_onboarding.row_mapping_check c on c.publication_id=f.publication_id
+  join ouf_onboarding.managed_onboarding_review q on q.challenge_id=c.challenge_id
+    and q.readiness_generation=c.generation and q.onboarding_version_id=p.onboarding_version_id
+  join ouf_onboarding.approval_challenge a on a.challenge_id=c.challenge_id
+  join ouf_onboarding.approval_decision d on d.challenge_id=a.challenge_id and d.decision='APPROVE'
+  left join ouf_onboarding.row_periodic_renewal r on r.publication_id=f.publication_id
+  left join ouf_onboarding.row_mapping_withdrawal_outbox w on w.scope=b.bundle_ref
+) facts;
+
 create view ouf_onboarding.row_periodic_stopped as
-select b.bundle_ref,f.publication_id
-from ouf_onboarding.row_periodic_preflight f
-join ouf_onboarding.row_mapping_bundle b using(publication_id,tenant_id,source_id)
-join ouf_onboarding.published_configuration p using(publication_id,source_id)
-join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.onboarding_version_id
-join ouf_onboarding.source s on s.source_id=f.source_id
-where not p.active or s.status='DISABLED' or v.state<>'ACTIVE'
-  or ouf_onboarding.row_periodic_refusal(f.tenant_id,f.source_id,b.bundle_ref,f.scope_hash) is not null;
+select bundle_ref,publication_id from ouf_onboarding.row_periodic_lifecycle where state in ('WITHDRAWING','WITHDRAWN');
+
+create function ouf_onboarding.row_periodic_missing_reader(ref text) returns boolean language sql stable as $$
+  select exists(select from (values ('INGESTION_RUNTIME'),('UDP')) roles(role)
+    where not exists(select from ouf_onboarding.row_control_event e
+      where e.bundle_ref=ref and e.stream=ouf_onboarding.row_read_stream(ref,roles.role)))
+$$;
+
+-- ABSENT is terminal per recipient. Even a policy confirmation cannot make the delivery eligible again.
+create function ouf_onboarding.row_periodic_keep_absence() returns trigger language plpgsql as $tag$
+begin
+  if exists(select from ouf_onboarding.row_control_event e
+      join ouf_onboarding.row_mapping_bundle b using(bundle_ref)
+      join ouf_onboarding.row_periodic_preflight f using(publication_id)
+      where e.event_id=old.event_id) then raise exception 'ROW_NUMBER_RELEASED'; end if;
+  return new;
+end $tag$;
+create trigger row_periodic_keep_absence before update on ouf_onboarding.row_control_delivery
+  for each row when (old.absent_at is not null and (new.absent_at is distinct from old.absent_at or new.state<>'BLOCKED'))
+  execute function ouf_onboarding.row_periodic_keep_absence();
 
 -- Only the two periodic streams projected into a grant are mirrored. CSV renewals stay UDP-only.
 create or replace function ouf_onboarding.row_control_fanout() returns trigger language plpgsql as $$
@@ -148,6 +222,8 @@ end $$;
 -- V107, plus: a separate number for Ingestion, and periodic publications may renew before the INSTALL receipt.
 create or replace function ouf_onboarding.row_freeze_control() returns trigger language plpgsql as $$
 declare expiry timestamptz;
+        consent timestamptz;
+        initial_until timestamptz;
 begin
   if new.operation='WITHDRAW' then return new; end if;
   select coalesce(p.wire_sequence,p.sequence)+case when d.absent_at is not null then 0 else 1 end
@@ -193,6 +269,21 @@ begin
           when x.incident is null and x.candidate::jsonb->'mapping'=b.artifact::jsonb
             and x.facts::jsonb->>'candidateHash'=c.candidate_hash then x.proofs::jsonb->'items' end) proof
         where b.bundle_ref=new.bundle_ref having count(*)=2 and count(distinct proof->>'consumer')=2;
+    end if;
+    if exists(select from ouf_onboarding.row_mapping_bundle b join ouf_onboarding.row_periodic_preflight f
+        using(publication_id) where b.bundle_ref=new.bundle_ref) then
+      select l.consent_until into strict consent from ouf_onboarding.row_periodic_lifecycle l
+        where l.bundle_ref=new.bundle_ref and l.state in ('ACTIVE','WAITING')
+          -- Activation writes PUBLISH just before APPROVED becomes ACTIVE in the same transaction.
+          and (l.activated or new.operation='PUBLISH' and new.sequence=1 and not new.renewal);
+      if new.operation='MAPPING_READ' and new.sequence=1 then
+        select a.valid_until into initial_until from ouf_onboarding.row_periodic_lifecycle l
+          join ouf_onboarding.row_periodic_preflight_issue i using(publication_id)
+          left join ouf_onboarding.row_periodic_initial a using(preflight_hash)
+          where l.bundle_ref=new.bundle_ref order by i.sequence_no desc limit 1;
+        if initial_until is not null then expiry:=initial_until; end if;
+      end if;
+      new.fresh_until:=least(new.fresh_until,consent);
     end if;
     if new.fresh_until is null or expiry is null or new.withdrawal_head is null or new.config_revision is null
        or exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=new.bundle_ref)

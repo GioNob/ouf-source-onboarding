@@ -4644,7 +4644,7 @@ class RowCsvPersistenceTest {
     when(gateway.attest(eq(tenant),any())).thenReturn((com.fasterxml.jackson.databind.node.ArrayNode)archive.get("attestations"));
     var envelopes=new RuntimePublicationEnvelope(JSON,tenant,2097152);
     var exchange=new RowExchange(db,permissions.registry,envelopes,"worker-i","worker-u");
-    var access=new CsvExecutionAccess(db,permissions.registry,Optional.of(channel),"worker-i","worker-u");
+    var access=new CsvExecutionAccess(db,permissions.registry,Optional.of(channel));
     org.springframework.test.util.ReflectionTestUtils.setField(exchange,"csv",execution(channel));
     org.springframework.test.util.ReflectionTestUtils.setField(exchange,"access",access);
     org.springframework.test.util.ReflectionTestUtils.setField(exchange,"gateway",gateway);
@@ -5565,7 +5565,7 @@ class RowCsvPersistenceTest {
     var worker=execution(channel);
     worker.resume();
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","CANDIDATE_FROZEN").doesNotContainKey("publicationRef");
-    var owner=new CsvExecutionAccess(db,grants,Optional.of(channel),"worker-i","worker-u");
+    var owner=new CsvExecutionAccess(db,grants,Optional.of(channel));
     var ingestion=new PrincipalContext("i",tenant,PrincipalContext.ActorType.SERVICE,"worker-i","acr","issuer","audience",
         Set.of(CsvExecutionAccess.CANDIDATE));
     var facts=db.sql("select facts from ouf_onboarding.csv_execution where practice_id=:p")
@@ -5723,7 +5723,7 @@ class RowCsvPersistenceTest {
 
   @Test void confirmedCsvRestartsAtPreflightAndPublishesOnce() {
     publishCsv();
-    var owner=new CsvExecutionAccess(db,grants,Optional.of(channel),"worker-i","worker-u");
+    var owner=new CsvExecutionAccess(db,grants,Optional.of(channel));
     var ingestion=ingestion(CsvExecutionAccess.CANDIDATE);
     var query=executionDocument("facts").retain("scope","candidateHash","evidenceHash");
     assertThat(owner.candidate(ingestion,query).path("state").asText()).isEqualTo("APPROVED");
@@ -5733,7 +5733,7 @@ class RowCsvPersistenceTest {
         values(gen_random_uuid(),'fixture',:t,:s,'worker-i',1,clock_timestamp(),'revoker')
         """).param("t",tenant).param("s",id).update();
     assertThatThrownBy(()->owner.candidate(ingestion,query)).isInstanceOf(SecurityException.class);
-    var restarted=new CsvExecutionAccess(db,grants,Optional.of(channel),"worker-i","worker-u");
+    var restarted=new CsvExecutionAccess(db,grants,Optional.of(channel));
     assertThatThrownBy(()->restarted.candidate(ingestion,query)).isInstanceOf(SecurityException.class);
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","HELD");
   }
@@ -5839,7 +5839,7 @@ class RowCsvPersistenceTest {
   }
 
   private ObjectNode recheck(RowControlGateway transport,String effect) {
-    var owner=new CsvExecutionAccess(db,grants,Optional.of(transport),"worker-i","worker-u");
+    var owner=new CsvExecutionAccess(db,grants,Optional.of(transport));
     owner.transactions=transactions;
     var actor=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"worker-u","acr","issuer","audience",
         Set.of(CsvExecutionAccess.CANDIDATE));
@@ -5989,7 +5989,7 @@ class RowCsvPersistenceTest {
     assertThat(RowIngestionDecision.wire(pair)).isEqualTo(RowIngestionDecision.wire(executionDocument("pair")));
     assertThat(db.sql("select count(*) from ouf_onboarding.csv_assent where practice_id=:p")
         .param("p",scope.practiceRef()).query(Integer.class).single()).isEqualTo(2);
-    var owner=new CsvExecutionAccess(db,grants,Optional.of(channel),"worker-i","worker-u");
+    var owner=new CsvExecutionAccess(db,grants,Optional.of(channel));
     var udp=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"worker-u","acr","issuer","audience",
         Set.of(CsvExecutionAccess.RUN));
     java.util.function.Function<String,ObjectNode> resolve=op->transactions.execute(status->
@@ -6057,7 +6057,7 @@ class RowCsvPersistenceTest {
       for(var each:List.of(permissions,next)) {
         String served=each==next?"second-i":"worker-i";
         each.activate(each==next?2:1,each.members);
-        var real=new CsvExecutionAccess(db,each.registry,Optional.of(channel),"worker-i","worker-u");
+        var real=new CsvExecutionAccess(db,each.registry,Optional.of(channel));
         for(String role:List.of("ONBOARDING","AUTHORIZATION")) for(String who:List.of("worker-i","worker-u","second-i","second-u")) {
           var asks=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,who,"acr","issuer","audience",
               Set.of("ouf."+role.toLowerCase(Locale.ROOT)+".ingestion-decision.read"));

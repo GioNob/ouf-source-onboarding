@@ -45,7 +45,9 @@ final class RowRenewals {
         """).param("prior",prior).param("skew",SKEW.toSeconds()).update();
   }
 
-  Last last(String operation) {
+  Last last(String operation) { return find(operation).orElseThrow(SecurityException::new); }
+
+  java.util.Optional<Last> find(String operation) {
     return db.sql("""
         select e.event_id,e.closing,e.effective_at,e.fresh_until,d.state='ACK',d.state<>'ACK' and d.absent_at is not null,
           coalesce((select r.fresh_until from ouf_onboarding.row_control_event r
@@ -60,6 +62,6 @@ final class RowRenewals {
         """).param("t",tenant).param("s",source).param("op",operation).param("r",ref)
         .query((r,i)->new Last(r.getObject(1,UUID.class),r.getBoolean(2),r.getTimestamp(3).toInstant(),r.getTimestamp(4).toInstant(),
             r.getBoolean(5),r.getBoolean(6),r.getTimestamp(7).toInstant()))
-        .optional().orElseThrow(SecurityException::new);
+        .optional();
   }
 }
