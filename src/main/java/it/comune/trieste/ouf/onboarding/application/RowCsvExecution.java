@@ -845,6 +845,18 @@ final class RowCsvExecution {
         .param("phase",w.phase).param("f",w.fence).params(args).update()==1,"CSV_FENCE");
   }
 
+  /**
+   * UDP refuses a decision that arrives expired and its number stays free: the next one takes it. So the outcome of
+   * the previous ones must be known before another is written.
+   */
+  private void settledByUdp(String ref) {
+    if(db.sql("""
+        select exists(select from ouf_onboarding.row_control_event e join ouf_onboarding.row_control_delivery d using(event_id)
+          where e.bundle_ref=:r and e.allowed and d.recipient='UDP' and d.state<>'ACK' and d.absent_at is null
+            and not exists(select from ouf_onboarding.row_live_decision l where l.event_id=e.event_id))
+        """).param("r",ref).query(Boolean.class).single()) throw pending();
+  }
+
   private void reissue(Work w,ObjectNode candidate,ObjectNode p,Profile profile) {
     String ref=text(p.get("scope"),"bundleRef");
     requireActive(w.source);
@@ -910,6 +922,7 @@ final class RowCsvExecution {
         advance(w,Reissue.CHECKING,"",Map.of());
       }
       case CHECKING -> {
+        settledByUdp(ref);
         var proofs=checks(w,candidate,p);
         RowRetry.same(proofs.at("/1/attestationRef").equals(doc(w.row,"proofs").at("/items/1/attestationRef")),
             "CONTENT_CHANGED");
@@ -918,6 +931,7 @@ final class RowCsvExecution {
           require(current(w),"CSV_FENCE");
           authorizeCurrent(w.source,w.row);
           requireActive(w.source);
+          settledByUdp(ref);
           var until=Collections.min(List.of(instant(p,"expiresAt"),instant(proofs.get(1),"expiresAt")));
           db.sql("update ouf_onboarding.csv_execution set proofs=:proofs where practice_id=:p and fence=:f")
               .param("proofs",canonical(JSON.createObjectNode().set("items",proofs))).param("p",w.id).param("f",w.fence).update();
@@ -935,6 +949,7 @@ final class RowCsvExecution {
         });
       }
       case READERS -> {
+        settledByUdp(ref);
         readers(w,p);
         advance(w,w.row.get("pair")==null?null:Reissue.GRANT,"",Map.of());
       }

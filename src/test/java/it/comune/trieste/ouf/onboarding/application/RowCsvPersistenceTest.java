@@ -3119,6 +3119,13 @@ class RowCsvPersistenceTest {
   /** A promoted CSV, whose first decisions have reached both consumers. */
   private void promoted() throws Exception { promoted(0); }
 
+  private void aside() {
+    for(String queue:List.of("control","lot")) // Deliveries of other tests.
+      db.sql("update ouf_onboarding.row_"+queue+"_delivery d set due_at=clock_timestamp()+interval '10 years' from ouf_onboarding."+
+          (queue.equals("control")?"row_control_event":"row_lot_command")+" e where e.event_id=d.event_id and e.source_id<>:s "
+          +"and d.state in ('READY','PAUSED','SENDING')").param("s",id).update();
+  }
+
   private void promoted(int early) throws Exception {
     publishCsv();
     ref=executionDocument("facts").at("/scope/bundleRef").asText();
@@ -3127,10 +3134,7 @@ class RowCsvPersistenceTest {
     for(String reader:List.of("worker-i","worker-u"))
       assertThat(permissions.registry.csvMapping(permissions.registry.csvRead(tenant,id,ref,reader).principal(),id,ref).allowed()).isTrue();
     udp=new Udp();
-    for(String queue:List.of("control","lot")) // Deliveries of other tests.
-      db.sql("update ouf_onboarding.row_"+queue+"_delivery d set due_at=clock_timestamp()+interval '10 years' from ouf_onboarding."+
-          (queue.equals("control")?"row_control_event":"row_lot_command")+" e where e.event_id=d.event_id and e.source_id<>:s "
-          +"and d.state in ('READY','PAUSED','SENDING')").param("s",id).update();
+    aside();
     udp.early=early;
     deliver();
     if(early>0) {
@@ -3160,9 +3164,209 @@ class RowCsvPersistenceTest {
     });
   }
 
-  private void deliver() {
+  private void deliver() { deliver(udp); }
+
+  private void deliver(RowDelivery.Channel peers) {
     var control=new RowDelivery(db);
-    for(String to:List.of("UDP","INGESTION_RUNTIME")) for(int n=0;n<20 && control.step(to,udp);n++);
+    for(String to:List.of("UDP","INGESTION_RUNTIME")) for(int n=0;n<20 && control.step(to,peers);n++);
+  }
+
+  /**
+   * The rules of MappingControlApi and MappingWithdrawals at Ingestion: the same decision twice is one, a number is
+   * used once, "absent" is an answer only without missing numbers, and a file waits until every stream is whole.
+   * What is sent passes first through the check of the dispatch. UDP is the other fixture.
+   */
+  private final class Consumers implements RowDelivery.Channel {
+    final Map<String,TreeMap<Long,ObjectNode>> streams=new TreeMap<>();
+    final Map<String,List<Long>> arrivals=new TreeMap<>();
+    boolean refused,lost;
+    String route="";
+
+    public String fingerprint(ObjectNode event,String to) { return hash(JSON.getNodeFactory().textNode(to+route)); }
+
+    public synchronized ObjectNode exchange(ObjectNode event,String to,boolean lookup) {
+      if("UDP".equals(to)) return udp.exchange(event,to,lookup);
+      if(refused) throw new SecurityException(); // A 403.
+      boolean allowed=event.path("allowed").asBoolean();
+      if(!lookup && allowed) transactions.executeWithoutResult(status->RowControlGateway.lockDispatch(db,csv,
+          new RowControlGateway.Key(tenant,id,event.get("producer").asText(),to,event.get("operation").asText()),hash(pin),event,null));
+      String name=event.path("scope").asText("WITHDRAW"),digest=hash(event);
+      var stream=streams.computeIfAbsent(name,k->new TreeMap<>());
+      boolean seen=stream.values().stream().anyMatch(e->e.get("eventId").equals(event.get("eventId")));
+      if(lookup && !seen) {
+        if(!whole()) throw new SecurityException();
+        return JSON.createObjectNode().put("status","ABSENT").put("eventId",event.get("eventId").asText()).put("bodyHash",digest);
+      }
+      if(!seen) {
+        long number=event.get("sequence").asLong();
+        if(stream.containsKey(number)) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
+        stream.put(number,event.deepCopy());
+        arrivals.computeIfAbsent(name,k->new ArrayList<>()).add(number);
+        if(lost) throw new RowDelivery.Transient(0); // Committed, but the reply is lost.
+      }
+      return JSON.createObjectNode().put("eventId",event.get("eventId").asText()).put("duplicate",seen)
+          .put("bodyHash",digest).put("receiptRef","ingestion:"+event.get("eventId").asText());
+    }
+
+    boolean whole() { return streams.values().stream().allMatch(s->s.isEmpty() || s.lastKey()==s.size()); }
+
+    long permits() {
+      return streams.values().stream().flatMap(s->s.values().stream()).filter(e->e.path("allowed").asBoolean()).count();
+    }
+  }
+
+  /** A CSV run installed at UDP and not finished, whose first decisions have reached both consumers. */
+  private Consumers running() throws Exception {
+    publishCsv();
+    ref=executionDocument("facts").at("/scope/bundleRef").asText();
+    permissions=new Permissions();
+    permissions.activate(1,permissions.members);
+    for(String reader:List.of("worker-i","worker-u"))
+      assertThat(permissions.registry.csvMapping(permissions.registry.csvRead(tenant,id,ref,reader).principal(),id,ref).allowed()).isTrue();
+    udp=new Udp();
+    aside();
+    var peers=new Consumers();
+    deliver(peers);
+    assertThat(new RowDelivery(db,"worker-u").step("UDP",udp)).isTrue();
+    deliver(peers);
+    db.sql("update ouf_onboarding.csv_execution set phase='INSTALLED' where practice_id=:p").param("p",scope.practiceRef()).update();
+    assertThat(peers.arrivals).hasSize(3).allSatisfy((name,numbers)->assertThat(numbers).containsExactly(1L));
+    return peers;
+  }
+
+  /** The waits are over: the deliveries, then the worker, which asks for new proofs when the old ones have ended. */
+  private void turn(Consumers peers) {
+    db.sql("update ouf_onboarding.row_control_delivery set due_at=clock_timestamp() where state in ('PAUSED','SENDING') and event_id in "
+        +"(select event_id from ouf_onboarding.row_control_event where source_id=:s)").param("s",id).update();
+    deliver(peers);
+    db.sql("update ouf_onboarding.csv_execution set next_at=clock_timestamp() where practice_id=:p").param("p",scope.practiceRef()).update();
+    process(permissions.registry,"worker-i",channel).resume();
+  }
+
+  private void nextDay(Consumers peers) {
+    travel(java.time.Duration.ofHours(25));
+    db.sql("update ouf_onboarding.csv_execution set facts=:f where practice_id=:p").param("p",scope.practiceRef())
+        .param("f",canonical(executionDocument("facts").put("expiresAt",java.time.Instant.now().minusSeconds(60)
+            .truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()))).update();
+    for(int n=0;n<6;n++) turn(peers);
+  }
+
+  private List<Long> written() {
+    return db.sql("""
+        select max(sequence) from ouf_onboarding.row_control_event where source_id=:s and allowed group by producer,stream
+        """).param("s",id).query(Long.class).list();
+  }
+
+  /** Each consumer can go on: nothing missing, in order, once, and the last decision is the one in force. */
+  private void complete(Consumers peers,long last) {
+    assertThat(written()).containsExactly(last,last,last);
+    assertThat(peers.arrivals).hasSize(3).allSatisfy((name,numbers)->
+        assertThat(numbers).containsExactlyElementsOf(java.util.stream.LongStream.rangeClosed(1,last).boxed().toList()));
+    assertThat(liveReadings()).isEqualTo(2);
+    assertThat(udp.readable(ref)).isTrue();
+    assertThat(udp.faults).isZero();
+    assertThat(db.sql("select count(*) from ouf_onboarding.row_control_backlog where source_id=:s").param("s",id)
+        .query(Integer.class).single()).isZero();
+    assertThat(incident()).isEmpty();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints={1,2,3})
+  void ingestionReceivesTheDecisionsThatEndedWhileItRefusedThem(int days) throws Exception {
+    var peers=running();
+    peers.refused=true;
+    for(int n=0;n<days;n++) nextDay(peers);
+    peers.refused=false;
+    for(int n=0;n<8;n++) turn(peers);
+    complete(peers,Collections.max(written()));
+    assertThat(Collections.max(written())).isEqualTo(days+1);
+  }
+
+  // The previous version had already given up the decisions in the middle. Then it waited, or it sent the last one.
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void decisionsGivenUpByThePreviousVersionLeaveByThemselves(boolean lastReceived) throws Exception {
+    var peers=running();
+    peers.refused=true;
+    for(int n=0;n<2;n++) nextDay(peers);
+    peers.refused=false;
+    String newer="exists(select from ouf_onboarding.row_control_event n where n.source_id=e.source_id and n.stream=e.stream and n.sequence>e.sequence)";
+    assertThat(db.sql("update ouf_onboarding.row_control_delivery d set state='BLOCKED',reason='SUPERSEDED_ABSENT',fence=null,"
+        +"absent_at=clock_timestamp() from ouf_onboarding.row_control_event e where e.event_id=d.event_id and e.source_id=:s "
+        +"and d.recipient='INGESTION_RUNTIME' and d.state<>'ACK' and "+newer).param("s",id).update()).isEqualTo(3);
+    if(lastReceived) for(var last:db.sql("select e.* from ouf_onboarding.row_control_event e where e.source_id=:s and not "+newer)
+        .param("s",id).query((r,n)->RowDelivery.control(r)).list()) {
+      peers.streams.get(last.get("scope").asText()).put(3L,last);
+      db.sql("update ouf_onboarding.row_control_delivery set state='ACK',reason=null,fence=null,ack_at=clock_timestamp(),duplicate=false,"
+          +"receipt_ref='before',body_hash=:h where recipient='INGESTION_RUNTIME' and event_id=:e").param("h",hash(last)).param("e",UUID.fromString(last.get("eventId").asText())).update();
+    }
+    for(int n=0;n<3;n++) turn(peers);
+    assertThat(peers.whole()).isTrue();
+    assertThat(peers.streams.values()).hasSize(3).allSatisfy(s->assertThat(s.keySet()).containsExactly(1L,2L,3L));
+    if(!lastReceived) complete(peers,3);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"REVOKED","DISABLED","CLOSED"})
+  void aLateDecisionNeverReopensWhatWasClosedInTheMeantime(String cause) throws Exception {
+    var peers=running();
+    peers.refused=true;
+    for(int n=0;n<2;n++) nextDay(peers);
+    switch(cause) {
+      case "REVOKED" -> permissions.revoke(1,"worker-i");
+      case "DISABLED" -> db.sql("update ouf_onboarding.source set status='DISABLED' where source_id=:s").param("s",id).update();
+      default -> db.sql("update ouf_onboarding.csv_execution set incident='REVOKED',fence=null,lease_until=null where practice_id=:p")
+          .param("p",scope.practiceRef()).update();
+    }
+    peers.refused=false;
+    for(int n=0;n<8;n++) turn(peers);
+    assertThat(peers.permits()).isEqualTo(3);
+    if("REVOKED".equals(cause)) assertThat(peers.streams.values()).anySatisfy(s->
+        assertThat(s.lastEntry().getValue().path("allowed").asBoolean(true)).isFalse());
+  }
+
+  // The process stops after every exchange, and every reply is lost once.
+  @Test void aStopBetweenTwoDeliveriesNeitherSkipsNorRepeatsANumber() throws Exception {
+    var peers=running();
+    peers.refused=true;
+    for(int n=0;n<2;n++) nextDay(peers);
+    peers.refused=false;
+    peers.lost=true;
+    var sent=new ArrayList<List<Long>>();
+    for(int n=0;n<40;n++) {
+      db.sql("update ouf_onboarding.row_control_delivery set due_at=clock_timestamp() where state in ('PAUSED','SENDING') and event_id in "
+          +"(select event_id from ouf_onboarding.row_control_event where source_id=:s)").param("s",id).update();
+      if(!new RowDelivery(db).step("INGESTION_RUNTIME",peers)) break;
+      sent.add(peers.arrivals.values().stream().map(numbers->numbers.getLast()).toList());
+      assertThat(peers.whole()).isTrue();
+    }
+    assertThat(sent).hasSizeBetween(6,30);
+    complete(peers,3);
+  }
+
+  // UDP refuses an expired decision and keeps its number free. The two consumers then count differently.
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"1,false","2,false","3,false","2,true"})
+  void udpNeverMissesANumberEither(int days,boolean routes) throws Exception {
+    var peers=running();
+    udp.refused=true;
+    peers.refused=routes;
+    for(int n=0;n<days;n++) nextDay(peers);
+    if(routes) peers.route="renewed";
+    udp.refused=peers.refused=false;
+    for(int n=0;n<8;n++) turn(peers);
+    long last=Collections.max(written());
+    // One day alone is not enough: the second decision is still valid when UDP answers again.
+    assertThat(udp.streams.values()).hasSize(3).allSatisfy(s->assertThat(s).hasSize((int)last-(days>1?1:0)));
+    if(days>1) nextDay(peers);
+    for(int n=0;n<3;n++) turn(peers);
+    complete(peers,days>1?last+1:last);
+    // After the promotion only UDP is told, with its own numbers.
+    phaseVisible();
+    travel(java.time.Duration.ofHours(13));
+    for(int n=0;n<3;n++) pass();
+    assertThat(udp.readable(ref)).isTrue();
+    assertThat(udp.faults).isZero();
   }
 
   private RowCsvRenewal renewal() {

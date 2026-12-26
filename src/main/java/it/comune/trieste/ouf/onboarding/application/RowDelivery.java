@@ -15,6 +15,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * READY or PAUSED, then SENDING, then ACK or PAUSED again: a pause grows up to 15 minutes and has no end
  * while the event is valid. A revocation is always valid. BLOCKED: rejected content, or superseded and
  * never received. EXHAUSTED: no longer valid, with an unknown outcome. Both are opened again if the event is valid.
+ * A decision of a CSV run that ends before its recipient accepts it leaves no missing number: Ingestion receives it
+ * late, in its place (LATE), while UDP, which refuses it, gives its number to the next one (row_freeze_control).
  * A renewal is always settled: either ACK, or absent from UDP and then written again with a new validity.
  */
 final class RowDelivery {
@@ -41,6 +43,32 @@ final class RowDelivery {
           or exists(select from ouf_onboarding.row_control_event n
             where (n.tenant_id,n.source_id)=(e.tenant_id,e.source_id) and not n.allowed)))
       """.formatted(MARGIN_SECONDS);
+
+  /**
+   * No longer live, but still owed to Ingestion, which reads the stream as a whole and waits for a missing number.
+   * It has expired or has a successor, so it grants nothing. After a withdrawal, a revocation, a refusal or the end
+   * of the run it is not owed any more: it is only looked up, as any other.
+   */
+  private static final String LATE="""
+      (d.recipient='INGESTION_RUNTIME' and e.allowed and not e.renewal and not e.closing
+        and (e.fresh_until<=clock_timestamp() or exists(select from ouf_onboarding.row_control_event n
+          where (n.tenant_id,n.source_id,n.producer,n.stream)=(e.tenant_id,e.source_id,e.producer,e.stream)
+            and n.sequence>e.sequence))
+        and e.withdrawal_head=ouf_onboarding.row_withdrawal_head(e.tenant_id,e.source_id)
+        and exists(select from ouf_onboarding.row_mapping_bundle b
+          join ouf_onboarding.csv_execution x on x.publication_id=b.publication_id
+          join ouf_onboarding.published_configuration p on p.publication_id=b.publication_id
+          join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.onboarding_version_id
+          join ouf_onboarding.source s on s.source_id=p.source_id
+          where (b.tenant_id,b.source_id,b.bundle_ref)=(e.tenant_id,e.source_id,e.bundle_ref)
+            and x.incident is null and x.phase not in ('VISIBLE','BLOCKED')
+            and p.active and v.state='ACTIVE' and s.status<>'DISABLED')
+        and not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=e.bundle_ref)
+        and not exists(select from ouf_authorization.row_iam_revocation r
+          where (r.tenant_id,r.source_id)=(e.tenant_id,e.source_id) and r.closes)
+        and not exists(select from ouf_onboarding.row_control_event n
+          where (n.tenant_id,n.source_id)=(e.tenant_id,e.source_id) and not n.allowed))
+      """;
 
   private final boolean lot;
   private volatile boolean visibility;
@@ -86,21 +114,21 @@ final class RowDelivery {
           && r.getString("tenant_id").equals(body.path("tenant").textValue())
           && r.getString("source_id").equals(body.path("sourceId").textValue())
           && r.getString("bundle_ref").equals(body.path("bundleRef").textValue()),"ROW_DRIFT");
-    } else body=control(r);
+    } else {
+      body=control(r);
+      if("UDP".equals(r.getString("recipient")) && r.getObject("wire_sequence")!=null)
+        body.put("sequence",r.getLong("wire_sequence"));
+    }
     return new Claim(id,r.getString("recipient"),r.getObject("fence",UUID.class),
         r.getInt("attempts"),r.getInt("attempts")>1 || r.getLong("session_no")>0,r.getBoolean("csv"),body,r.getString("body_hash"),r.getString("route_hash"),
         r.getTimestamp("first_at").toInstant());
   }
 
-  private static long sequence(ResultSet r) throws SQLException {
-    long sent=r.getLong("wire_sequence");
-    return r.wasNull()?r.getLong("sequence"):sent;
-  }
-
+  /** With the number of the owner, the one Ingestion receives. Only UDP can have another one: see wire_sequence. */
   static ObjectNode control(ResultSet r) throws SQLException {
       var body=JSON.createObjectNode().put("eventId",r.getString("event_id")).put("tenant",r.getString("tenant_id"))
           .put("sourceId",r.getString("source_id")).put("bundleRef",r.getString("bundle_ref"))
-          .put("sequence",sequence(r)).put("version",r.getString("version_id"))
+          .put("sequence",r.getLong("sequence")).put("version",r.getString("version_id"))
           .put("effectiveAt",r.getTimestamp("effective_at").toInstant().toString());
       if (!"WITHDRAW".equals(r.getString("operation"))) {
         body.put("producer",r.getString("producer")).put("operation",r.getString("operation"))
@@ -119,8 +147,8 @@ final class RowDelivery {
           and e.fresh_until>clock_timestamp() and ouf_onboarding.row_lot_ready(e.bundle_ref,:reader))
         """:"""
         exists(select from ouf_onboarding.row_control_event e where e.event_id=d.event_id
-          and (not e.allowed or %s))
-        """.formatted(SENDABLE);
+          and (not e.allowed or %s or %s))
+        """.formatted(SENDABLE,LATE);
   }
 
   private static final String REVOCATION=
@@ -163,21 +191,21 @@ final class RowDelivery {
         """:"""
             and (d.recipient<>'INGESTION_RUNTIME' or e.operation<>'PUBLISH' or not exists(
               select from ouf_onboarding.csv_publish_wait w join ouf_onboarding.row_mapping_bundle b using(publication_id)
-              where b.bundle_ref=e.bundle_ref and e.fresh_until>clock_timestamp()))
+              where b.bundle_ref=e.bundle_ref and (e.fresh_until>clock_timestamp() or %1$s)))
             and (e.operation='WITHDRAW' or (e.config_revision is not null and e.withdrawal_head is not null
                  and e.fresh_until is not null))
             and (e.sequence=1 or (not e.allowed and e.operation<>'WITHDRAW')
-              or e.allowed and not exists(select from ouf_onboarding.row_live_decision where event_id=e.event_id)
+              or e.allowed and not exists(select from ouf_onboarding.row_live_decision where event_id=e.event_id) and not %1$s
               or exists (
                 select from ouf_onboarding.row_control_event p
                 join ouf_onboarding.row_control_delivery a using(event_id)
                 where (p.tenant_id,p.source_id,p.producer,p.stream,p.sequence)=
                       (e.tenant_id,e.source_id,e.producer,e.stream,e.sequence-1)
-                  and a.recipient=d.recipient and (a.state='ACK' or a.absent_at is not null and (p.renewal
+                  and a.recipient=d.recipient and (a.state='ACK' or a.recipient='UDP' and a.absent_at is not null and (p.renewal
                     or exists(select from ouf_onboarding.csv_execution x join ouf_onboarding.row_mapping_bundle b using(publication_id)
                       where b.bundle_ref=e.bundle_ref and x.proof_generation>0 and x.incident is null)))))
           order by (e.operation='WITHDRAW') desc,e.allowed,e.closing desc,
-        """;
+        """.formatted(LATE);
     if(!lot && visibility) filter="""
         and (e.operation<>'WITHDRAW' or not exists(select from ouf_onboarding.csv_practice v
           where v.source_id=e.source_id and v.tenant_id=e.tenant_id))
@@ -236,11 +264,12 @@ final class RowDelivery {
           from ouf_onboarding.row_control_event where event_id=:e
           """).param("e",c.event).query(String.class).single();
       boolean renewal=kind!=null && !kind.isEmpty();
+      boolean live=current(c),late=!live && late(c);
       RowRetry.same(c.digest==null || digest.equals(c.digest) || "RENUMBERED".equals(kind),"ROW_DRIFT");
       // A renewed route can always carry a revocation, and the decisions on data already promoted.
-      // Anything else waits for the route it was bound to.
+      // So can what is no longer live: it is looked up, or it is late. Anything else waits for the route it was bound to.
       require(route!=null && route.matches("sha256:[0-9a-f]{64}")
-          && (c.route==null || revocation || renewal || route.equals(c.route)),"ROW_ROUTE");
+          && (c.route==null || revocation || renewal || !live || route.equals(c.route)),"ROW_ROUTE");
       if (fenced(c,"update {queue} set body_hash=:digest,route_hash=:route")
           .param("digest",digest).param("route",route).update()!=1) return true;
       // A crash between recording the fact and settling the lease needs no remote replay.
@@ -252,7 +281,8 @@ final class RowDelivery {
         }
       }
       // A lookup is read-only even when the original authority is no longer live.
-      boolean lookup=c.replay || !current(c);
+      // Ingestion cannot say that a decision is absent once a later one has arrived. It accepts the same one twice.
+      boolean lookup=!late && (c.replay || !live);
       if (lookup) {
         ack=channel.exchange(c.body.deepCopy(),recipient,true);
         if (missing(ack,c.event,digest)) {
@@ -277,7 +307,7 @@ final class RowDelivery {
         }
       }
       if (!channel.authorized(c.body.deepCopy())) throw new SecurityException();
-      ack=channel.dispatch(c.body.deepCopy(),recipient,()->current(c));
+      ack=channel.dispatch(c.body.deepCopy(),recipient,()->late?late(c):current(c));
       acknowledge(c,ack,digest,false);
     } catch (RuntimeException invalid) {
       pause(c,invalid);
@@ -351,6 +381,12 @@ final class RowDelivery {
     var check=fenced(c,"select count(*) from {queue}",condition);
     if (lot) check.param("reader",reader);
     return check.query(Integer.class).single()==1;
+  }
+
+  private boolean late(Claim c) {
+    return !lot && fenced(c,"select count(*) from {queue}",
+        "and exists (select from ouf_onboarding.row_control_event e where e.event_id=:id and "+LATE.replace("d.recipient",":r")+")")
+        .query(Integer.class).single()==1;
   }
 
   private JdbcClient.StatementSpec fenced(Claim c,String sql) { return fenced(c,sql,""); }
