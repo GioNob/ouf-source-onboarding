@@ -112,7 +112,29 @@ function internetNotice(parent,kind,count) {
       error===422?'Controlla la risposta sulle persone, il motivo, i segnali e i nomi delle colonne.':
       error===403?'Non puoi modificare questa pubblicazione.':
       error===413?'La scelta è troppo grande. Riduci il numero di righe da decidere.':
-      'Non ho ricevuto conferma. Aggiorna lo stato prima di riprovare.';
+      error===400?'Richiesta rifiutata. Ricarica la pagina. I dati già registrati sono salvi. Prima di ricaricare, annota le modifiche non salvate.':
+      'Il servizio è occupato o non risponde. Riprova fra poco.';
+  }
+  let errors, editor, reviewActor;
+  function changed(text,blocked=false) {
+    const {banner,prepare}=editor;
+    banner.replaceChildren();
+    add(banner,'p',text+' Se lasci il modulo perderai le modifiche non salvate.','notice')
+      .setAttribute('role','alert');
+    if (blocked) prepare.disabled=true;
+    button(banner,closed?'Chiudi il modulo':'Mostra lo stato aggiornato',()=>{
+      if (!confirm('Lasciare il modulo e perdere le modifiche non salvate?')) return;
+      if (closed) area.hidden=true;
+      else return refresh(false,true,editor);
+    });
+  }
+  function failure(error,retry,review) {
+    errors ??= add(actions,'div');
+    errors.replaceChildren();
+    const note=add(errors,'p',problem(error),'notice');
+    note.setAttribute('role','alert');
+    if (error===409 && review) button(errors,'Rivedi le risposte',review);
+    else if (retry && error!==400) button(errors,'Riprova',retry);
   }
   let slot, removal, retryHint=0;
   async function request(action,data,force=false) {
@@ -160,12 +182,16 @@ function internetNotice(parent,kind,count) {
     closed=true;
     clearTimeout(timer);
     ++generation;
-    area.hidden=true;
+    if (editor) {
+      actions.replaceChildren();
+      changed('La pubblicazione è stata ritirata.',true);
+    } else area.hidden=true;
     try { if (slot) sessionStorage.removeItem(slot); } catch { /* Nothing was saved. */ }
   });
   function resumeStop() {
     if (closed) return;
     clearTimeout(timer);
+    errors=null;
     actions.replaceChildren();
     body.replaceChildren();
     area.hidden=false;
@@ -212,14 +238,15 @@ function internetNotice(parent,kind,count) {
     await refresh();
   }
   function stop() {
-    if (removing || !confirm('Vuoi togliere il file da internet? Chi lo ha scaricato conserva la copia.')) return;
+    if (closed || removing || !confirm('Vuoi togliere il file da internet? Chi lo ha scaricato conserva la copia.')) return;
+    editor=null;
     removal ??= {id:crypto.randomUUID(),attempts:0,due:0};
     return sendStop();
   }
 
   const unsent=new Map();
   async function command(action,data={}) {
-    if (removal || sending) return;
+    if (closed || removal || sending) return;
     sending=true;
     body.inert=true;
     clearTimeout(timer);
@@ -234,23 +261,29 @@ function internetNotice(parent,kind,count) {
       unsent.delete(action);
       if (turn===generation) {
         polls=0;
-        await refresh();
+        await refresh(false,false,editor);
       }
     } catch (e) {
       if (turn===generation) {
-        message(problem(e),true);
-        if (e===409) button(actions,'Rivedi le risposte',()=>refresh(true));
+        message('Salvataggio non confermato.',true);
+        if (editor && e===409) changed(problem(e));
+        else failure(e,null,()=>refresh(true));
       }
     } finally { if (!removing) { sending=false; body.inert=false; } }
   }
 
-  function choices(seen=new Map(),rows=page.input?.rows || []) {
+  function choices(seen=new Map(),rows=page.input?.rows || [],acceptedSignals=page.input?.accepted || []) {
+    clearTimeout(timer);
+    errors?.replaceChildren();
+    if (page.cardHash && !page.state.published && !page.publishing)
+      message('Il file non è ancora su internet. Prepara la bozza, poi approvala con «Pubblica su internet».');
     body.replaceChildren();
     const f=page.form, saved=page.input || {}, signals=page.signals || [];
     if (f.person) {
       add(body,'p','Questa tabella riguarda persone. La pubblicazione su internet di queste tabelle è disattivata.');
       return;
     }
+    const banner=add(body,'div');
     const form=add(body,'form');
     const question=group(form,'Che cosa descrive una riga?');
     if (f.organization) add(question,'p','Fra queste righe può esserci una ditta individuale. Scegli la colonna ufficiale che la distingue.','notice');
@@ -301,35 +334,40 @@ function internetNotice(parent,kind,count) {
         add(row,'small','Al caricamento alcuni valori hanno richiesto una verifica. Controlla la colonna prima di sceglierla.');
       box.disabled=!available;
       if (!available && !local) add(row,'small',c.personal?'Riguarda una persona. Non può uscire.':'Riservata. Non esce.');
-      const needed=[];
+      const overridable=[];
       for (const signal of flags) {
         add(row,'small',reasons[signal] || 'Segnale da verificare');
         if (signal==='TAX_CODE' || signal==='NEW_VALUE') {
           add(row,'small','Decidi una riga alla volta nell’anteprima. Le altre restano fuori.');
           continue;
         }
-        const accepted=saved.accepted?.some(a=>same(a,c) && a.signal===signal);
+        overridable.push(signal);
+      }
+      let accept;
+      if (overridable.length) {
+        const confirmed=overridable.filter(signal=>acceptedSignals.some(a=>same(a,c) && a.signal===signal));
+        const accepted=confirmed.length===overridable.length;
+        if (confirmed.length && !accepted)
+          add(row,'small','Ci sono altri avvisi da controllare. Conferma insieme tutti i motivi indicati.');
         const prompt=local?'È un numero di pratica o di inventario, non un dato di una persona?':'Ho guardato: non è un dato di una persona.';
         const label=prompt+' Anche i valori nuovi di questa colonna '+(available?'usciranno':'non fermeranno le righe')+' senza che te lo chieda.';
-        const accept=check(row,label,!!accepted);
-        accept.setAttribute('aria-label',label+' '+title+' \u00b7 '+(reasons[signal] || signal));
-        accepts.push({c,signal,accept});
-        needed.push(accept);
+        accept=check(row,label,accepted);
+        accept.setAttribute('aria-label',label+' '+title+' · '+overridable.map(s=>reasons[s] || s).join(' · '));
+        for (const signal of overridable) accepts.push({c,signal,accept});
       }
       if (!available) return;
       const updateBox=()=>{
-        box.disabled=needed.some(a=>!a.checked);
+        box.disabled=!!accept && !accept.checked;
         if (box.disabled) box.checked=false;
+        else if (previous && !flags.has('TAX_CODE') && !flags.has('NEW_VALUE')) box.checked=true;
       };
-      for (const a of needed) a.onchange=updateBox;
       updateBox();
-      if (previous && !box.disabled && !flags.has('TAX_CODE') && !flags.has('NEW_VALUE')) box.checked=true;
       const header=edit(row,'Nome nel file',previous?.header || suggestHeader(c.field,headers),63);
       header.setAttribute('aria-label','Nome nel file \u00b7 '+title);
       header.pattern='[a-z][a-z0-9_]{0,62}';
       const toggle=()=>{header.disabled=!box.checked; header.parentNode.hidden=!box.checked;};
       box.onchange=toggle;
-      for (const a of needed) a.onchange=()=>{updateBox(); toggle();};
+      if (accept) accept.onchange=()=>{updateBox(); toggle();};
       toggle();
       checks.push({c,box,header});
     });
@@ -339,14 +377,18 @@ function internetNotice(parent,kind,count) {
       title:edit(catalog,'Titolo',saved.title || title,200),
       description:edit(catalog,'Descrizione',saved.description || (f.meaning?title+' · '+f.meaning:title),4000,true),
       name:edit(catalog,'Nome nell’indirizzo internet',saved.name || slug(title),80),
-      theme:select(catalog,'Tema',f.themes,saved.theme),
+      theme:select(catalog,'Tema',Object.fromEntries(Object.entries(f.themes).map(([id,title])=>{
+        const description=f.themeDescriptions?.[id];
+        return [id,description?title+' · '+description:title];
+      })),saved.theme),
       office:select(catalog,'Ufficio',f.offices,saved.office),
       frequency:select(catalog,'Ogni quanto cambia?',f.frequencies,saved.frequency || 'IRREG')
     };
+    add(fields.theme.parentNode,'small','Scegli uno dei 13 temi europei per i dati aperti.');
     fields.name.pattern='[a-z0-9]+(-[a-z0-9]+)*';
     add(catalog,'small','Usa lettere minuscole, numeri e trattini.');
     const address=add(catalog,'p');
-    fields.name.oninput=()=>{address.textContent=f.base+'/'+fields.name.value;};
+    fields.name.oninput=()=>{address.textContent=destination(f.base,fields.name.value);};
     fields.name.oninput();
     const options={YES:'Sì',NO:'No',UNKNOWN:'Non so'};
     fields.territorial=select(catalog,'Descrive soprattutto dove si trovano le cose?',options,saved.territorial);
@@ -372,6 +414,7 @@ function internetNotice(parent,kind,count) {
       }
     }
     const prepare=add(rest,'button','Prepara la bozza');
+    editor={banner,prepare};
     prepare.type='submit';
     function update() {
       const some=answer==='SOME_ROWS';
@@ -384,7 +427,7 @@ function internetNotice(parent,kind,count) {
     update();
     form.onsubmit=e=>{
       e.preventDefault();
-      if (rest.hidden) return;
+      if (rest.hidden || prepare.disabled || closed) return;
       const input=Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.value]));
       input.answer=answer;
       input.reason=reason.value;
@@ -409,15 +452,32 @@ function internetNotice(parent,kind,count) {
     return command('prepare',{input,removed,draftVersion:page.draftVersion,baseHash:page.state.stateHash,baseNumber:page.state.number,visibilityHash:page.visibilityHash});
   }
 
+  const downloads='Chiunque può scaricare i dati in CSV, JSON-LD e Turtle (TTL). Con «Togli da internet» puoi ritirare il file. Le copie già scaricate restano a chi le ha.';
+  function destination(base,name) {
+    return 'Con «Pubblica su internet» chiedi di pubblicare il file. '+
+      (base && name?'Indirizzo previsto · '+base+'/'+name:'Indirizzo previsto non disponibile.')+' '+downloads;
+  }
   function report() {
     const f=page.form, r=page.rule, d=page.state.draft, input=page.input;
+    const blocker=d.status==='REFUSED'?'Bozza rifiutata. Premi «Cambia» per rivedere le scelte.':
+      d.status==='COMPUTING'?'Bozza in preparazione. Premi «Aggiorna lo stato».':
+      !Array.isArray(d.signals)?'Bozza incompleta, mancano gli avvisi. Premi «Aggiorna lo stato».':
+      !Number.isInteger(d.rows) || d.rows<0?'Non conosco il numero di righe. Premi «Aggiorna lo stato».':
+      !page.ready && d.rows>0?'Bozza non pronta. Premi «Aggiorna lo stato».':'';
+    if (blocker) {
+      message(blocker);
+      if (d.status==='REFUSED') button(body,'Cambia',()=>choices());
+      return;
+    }
     const label=s=>{const c=f.columns.find(c=>same(c,s)); return c?.label || c?.field || 'Colonna riservata';};
+    const emptyHeld=d.rows===0 && d.toDecide>0;
+    if (emptyHeld) button(body,'Righe da decidere',()=>preview('HELD'));
     const summary=add(body,'section');
     add(summary,'h3',r.title);
     add(summary,'p',r.description);
     add(summary,'p',[f.themes[input.theme],f.offices[input.office],f.frequencies[input.frequency],f.license].join(' · '));
     add(summary,'p','Descrive soprattutto luoghi · '+(r.territorial?'sì':'no')+' · Dati di elevato valore · '+(r.hvd?f.categories[input.category]:'no'));
-    add(summary,'p','Indirizzo finale · '+f.base+'/'+r.name);
+    add(summary,'p',destination(f.base,r.name));
     add(summary,'p',(input.answer==='THINGS'?'Una cosa o un luogo':'A volte una persona')+' · '+r.person.reason);
     if (input.criterion) {
       const entries=f.columns.find(c=>same(c,input.criterion))?.entries;
@@ -429,11 +489,13 @@ function internetNotice(parent,kind,count) {
     for (const c of d.unique) add(summary,'p',label(c)+' · Righe con un valore unico · '+c.rows);
     add(summary,'p','Celle non riconosciute che escono vuote · '+d.unread.reduce((n,c)=>n+c.rows,0));
     for (const c of d.unread) add(summary,'p',label(c)+' · '+c.rows);
-    if (!page.ready) add(summary,'p','Controlla i segnali prima di approvare. Cambia la scelta e prepara di nuovo la bozza.','notice');
     const seen=new Map();
     const decisions=new Map((input.rows || []).map(x=>[x.id,x]));
     if (page.removed?.length) add(summary,'p','Esclusioni tolte nella bozza · '+page.removed.length+'. Queste righe potranno uscire su internet.','notice');
-    button(summary,'Cambia',()=>choices(seen,[...decisions.values()]));
+    button(summary,'Cambia',()=>{
+      version++;
+      choices(seen,[...decisions.values()],accepted);
+    });
     button(summary,'Rifiuta la bozza',()=>command('decide',{cardHash:page.cardHash,decision:'REJECT'}));
     if (input.rows?.length) {
       const yes=input.rows.filter(r=>r.publish).length;
@@ -444,14 +506,20 @@ function internetNotice(parent,kind,count) {
     stage.setAttribute('aria-live','polite');
     const confirmArea=add(body,'div');
     let viewed=false,viewedOut=page.state.waiting?.code!=='EXCLUDED_ROWS_UNKNOWN',dirty=false,version=0;
+    const accepted=[...(input.accepted || [])];
     function confirmFile() {
       confirmArea.replaceChildren();
+      const next=dirty?'Premi «Aggiorna la bozza».':
+        emptyHeld?'La bozza è vuota. Apri «Righe da decidere» e scegli almeno un sì.':
+        !d.rows?'La bozza è vuota. Cambia le scelte per includere almeno una riga.':
+        !viewedOut?'Apri «Righe escluse» prima di approvare.':
+        !viewed?'Controlla «Vedi il file».':'Per approvare premi «Pubblica su internet».';
+      const held=!dirty && d.toDecide?d.toDecide+(d.toDecide===1?' riga da decidere.':' righe da decidere.'):'';
+      message([page.state.published?'Il file è su internet.':'Il file non è ancora su internet.',next,held].filter(Boolean).join(' '));
       if (dirty) {
         add(confirmArea,'p','Prepara una nuova bozza per vedere le righe scelte.');
-        button(confirmArea,'Aggiorna la bozza',()=>sendRule({...input,rows:[...decisions.values()]}));
-      } else if (!viewedOut) {
-        add(confirmArea,'p','Apri «Righe escluse» prima di approvare.');
-      } else if (viewed && page.ready) {
+        button(confirmArea,'Aggiorna la bozza',()=>sendRule({...input,accepted,rows:[...decisions.values()]}));
+      } else if (d.rows>0 && viewed && viewedOut && page.ready) {
         add(confirmArea,'p','Puoi approvare fino al '+date(page.expires)+'.');
         add(confirmArea,'p',notice,'notice');
         button(confirmArea,'Pubblica su internet',()=>command('decide',{cardHash:page.cardHash,decision:'APPROVE'}));
@@ -536,6 +604,7 @@ function internetNotice(parent,kind,count) {
         if (v!==version || turn!==generation) return;
         stage.replaceChildren();
         if (data.draftHash!==d.draftHash) throw 409;
+        errors?.replaceChildren();
         add(stage,'h3',({FILE:'Il file che uscirà',HELD:'Righe da decidere',OUT:'Righe escluse dalla regola o dalla tua scelta'})[part]);
         if (!data.items.length) add(stage,'p','Nessuna riga.');
         else if (part==='HELD') {
@@ -546,8 +615,26 @@ function internetNotice(parent,kind,count) {
             if (!groups.has(name)) groups.set(name,[]);
             groups.get(name).push(item);
           }
+          const shown=new Set();
           for (const [name,rows] of groups) {
             add(stage,'h4',name);
+            for (const s of rows.flatMap(row=>row.signals)) {
+              if (s.signal!=='NAME_SHAPE') continue;
+              const matches=a=>same(a,s) && a.signal===s.signal;
+              const column=f.columns.find(c=>same(c,s));
+              if (!column || shown.has(column) || !page.signals?.some(matches)) continue;
+              shown.add(column);
+              const box=group(stage,'Colonna «'+label(s)+'»');
+              const accept=check(box,'Questa colonna contiene nomi di luoghi o di cose, non di persone',accepted.some(matches));
+              add(box,'p','Vale per tutta la colonna, anche per i valori nuovi. Gli altri avvisi restano da controllare.');
+              accept.onchange=()=>{
+                const index=accepted.findIndex(matches);
+                if (accept.checked && index<0) accepted.push({...key(s),signal:s.signal});
+                if (!accept.checked && index>=0) accepted.splice(index,1);
+                dirty=true;
+                confirmFile();
+              };
+            }
             table(stage,data,rows,part);
           }
         } else if (part==='OUT') {
@@ -572,18 +659,21 @@ function internetNotice(parent,kind,count) {
         stage.replaceChildren();
         confirmArea.replaceChildren();
         viewed=false;
-        add(stage,'p',problem(e),'notice');
-        if (e===409) button(stage,'Rivedi le risposte',()=>choices(seen,[...decisions.values()]));
-        else button(stage,'Riprova',()=>preview(part,cursor));
+        confirmFile();
+        failure(e,()=>preview(part,cursor),()=>choices(seen,[...decisions.values()],accepted));
       }
     }
-    for (const [part,name] of [['FILE','Vedi il file'],['HELD','Righe da decidere'],['OUT','Righe escluse']])
+    for (const [part,name] of [['FILE','Vedi il file'],['HELD','Righe da decidere'],['OUT','Righe escluse']]) {
+      if (part==='HELD' && emptyHeld) continue;
       button(summary,name,()=>preview(part));
-    preview('FILE');
+    }
+    confirmFile();
+    preview(emptyHeld?'HELD':'FILE');
   }
 
   function show(editing) {
     const state=page.state;
+    errors=null;
     actions.replaceChildren();
     body.replaceChildren();
     area.hidden=false;
@@ -607,6 +697,7 @@ function internetNotice(parent,kind,count) {
       return;
     }
     if (active && publicFile) {
+      add(actions,'p',downloads);
       if (publicFile.url.startsWith('https://')) add(actions,'a',publicFile.url).href=publicFile.url;
       add(actions,'p','Ultima edizione · '+date(publicFile.publishedAt)+' · Righe pubblicate · '+publicFile.rows);
     }
@@ -618,7 +709,7 @@ function internetNotice(parent,kind,count) {
       return;
     }
     message(page.result==='REFUSED'?problem(409):active?(publicFile?'Il file è su internet.':'Il file è in aggiornamento.'):
-      state.status==='STOPPED'?'Il file è stato tolto da internet.':'Chi accede al servizio può leggere le colonne aperte. Su internet potrà scaricarle chiunque.');
+      state.status==='STOPPED'?'Il file è stato tolto da internet.':'Il file non è ancora su internet. Prepara la bozza, poi approvala con «Pubblica su internet».');
     if (!page.form) return;
     if (page.form.person || editing) return choices();
     if (page.cardHash) return report();
@@ -627,13 +718,27 @@ function internetNotice(parent,kind,count) {
     if (active) button(body,'Cambia',()=>choices());
     else choices();
   }
-  async function refresh(editing=false,force=false) {
+  // Only a confirmed navigation or a successful command may replace that exact form.
+  async function refresh(editing=false,force=false,replace=null) {
     if (removing || closed) return;
     clearTimeout(timer);
     const turn=++generation;
     try {
       const {data,actor}=await request(null,null,force);
       if (turn!==generation) return;
+      if (editor && editor!==replace) {
+        errors?.replaceChildren();
+        if (actor!==reviewActor) changed('È cambiato l’accesso alla pratica.',true);
+        else if (data.draftVersion!==page.draftVersion || data.visibilityHash!==page.visibilityHash ||
+            data.state?.stateHash!==page.state?.stateHash || data.cardHash!==page.cardHash ||
+            data.state?.number!==page.state?.number || data.state?.status!==page.state?.status ||
+            JSON.stringify(data.signals)!==JSON.stringify(page.signals) ||
+            data.waiting || data.verifying || data.pending || !data.form)
+          changed('Lo stato della pubblicazione è cambiato.');
+        return;
+      }
+      editor=null;
+      reviewActor=actor;
       bindRemoval(actor);
       page=data;
       if (removal) return resumeStop();
@@ -641,14 +746,15 @@ function internetNotice(parent,kind,count) {
     } catch (e) {
       if (turn!==generation) return;
       if ([401,403,404].includes(e)) {
+        if (editor) return changed('Non hai più accesso alla pratica.',true);
         area.hidden=true;
         body.replaceChildren();
         actions.replaceChildren();
       } else {
         area.hidden=false;
-        message(problem(e));
-        if ((!page || removal || page.verifying) && polls++<60) timer=setTimeout(()=>refresh(),Math.min(30000,2000+polls*1000));
-        button(actions,'Riprova',()=>refresh());
+        failure(e,()=>refresh(editing,force));
+        if ((e===408 || e===429 || e>=500) && (!page || removal || page.verifying) && polls++<60)
+          timer=setTimeout(()=>refresh(editing,force),Math.min(30000,2000+polls*1000));
       }
     }
   }

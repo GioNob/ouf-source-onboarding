@@ -183,13 +183,10 @@ final class OpenDataRule {
   }
 
   static boolean ready(JsonNode rule,JsonNode draft) {
-    if(!"READY".equals(draft.path("status").asText()) || !draft.path("signals").isArray()) return false;
-    for(var signal:draft.get("signals")) {
-      String code=signal.path("signal").asText();
-      // These two always require row decisions. UDP withholds unresolved rows from FILE.
-      if("TAX_CODE".equals(code) || "NEW_VALUE".equals(code)) continue;
-      for(var c:rule.required("columns")) if(new Key(c).equals(new Key(signal)) && !accepted(rule,c,code)) return false;
-    }
-    return true;
+    // UDP counts signals before filtering. Only FILE rows contribute to rows,
+    // including individual approvals whose valueHash still matches.
+    var rows=draft.path("rows");
+    return "READY".equals(draft.path("status").asText()) && draft.path("signals").isArray()
+        && rows.isIntegralNumber() && rows.canConvertToLong() && rows.longValue()>0;
   }
 }

@@ -3,6 +3,61 @@ const assert=require('node:assert/strict');
 const {chromium}=require('playwright');
 const asset=require('./ths-asset.cjs');
 
+test('Cambia su 60 righe con sessione, visibilità e orologio finto',async()=>{
+  const browser=await chromium.launch({headless:true});
+  try {
+    const page=await browser.newPage();
+    await page.clock.install();
+    const errors=[],requests=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    const column={node:'record',iri:'urn:nome',field:'nome',warning:true,open:true};
+    const draft={status:'READY',draftHash:'draft',rows:60,toDecide:0,notIncluded:0,signals:[],unique:[],unread:[]};
+    const view={name:'Luoghi',history:[],state:{status:'OFF',draft},cardHash:'card',ready:true,
+      form:{columns:[column],themes:{},offices:{},frequencies:{},categories:{}},
+      rule:{title:'Luoghi',columns:[],person:{reason:'Parchi'}},input:{answer:'THINGS',reason:'Parchi',
+        accepted:[{...column,signal:'HEADER'}],columns:[{...column,header:'nome'}]}};
+    const html=asset('published-data.html').toString().replace('data-enabled="false"','data-enabled="true"')
+      .replace('<section id="visibility"',asset('open-data.html')+'<section id="visibility"');
+    let fail=false;
+    await page.route('**/*',route=>{
+      const path=new URL(route.request().url()).pathname;
+      requests.push(path);
+      if(path==='/') return route.fulfill({contentType:'text/html',body:html});
+      if(path==='/review.js') return route.fulfill({contentType:'text/javascript',
+        body:asset('published-data.js')+'\n;'+asset('open-data.js')});
+      if(path==='/review.css') return route.fulfill({contentType:'text/css',
+        body:asset('published-data.css')+'\n'+asset('open-data.css')});
+      if(path==='/api/rows') return route.fulfill({status:404});
+      if(path==='/api/visibility') return route.fulfill({json:{history:[],fields:{},selected:[],links:{},state:{open:{links:[],columns:[]}}}});
+      if(path==='/api/open-data/preview') return route.fulfill({json:{draftHash:'draft',items:[]}});
+      if(path==='/api/open-data' && !fail) return route.fulfill({json:view,headers:{'X-OUF-Review-Actor':'a'.repeat(64)}});
+      return route.abort();
+    });
+    await page.goto('https://ths.test/?practice=00000000-0000-4000-8000-000000000001');
+    page.setDefaultTimeout(4000);
+    const area=page.locator('#open-data');
+    await area.getByText('Nessuna riga.').waitFor();
+    await page.locator('#visibility-body').getByText('Controlla le modifiche').waitFor();
+    await area.getByText('Cambia',{exact:true}).click();
+    const field=area.getByLabel('Perché puoi pubblicare queste righe?');
+    await field.fill('Solo parchi');
+    const prepare=area.getByRole('button',{name:'Prepara la bozza'});
+    const original=await prepare.elementHandle();
+    const count=requests.length;
+    await page.clock.runFor(254000);
+    assert.equal(requests.length,count);
+    assert.ok(await original.isVisible());
+    assert.ok(await area.getByRole('checkbox',{name:/Ho guardato/}).isChecked());
+    fail=true;
+    await area.getByText('Aggiorna lo stato').click();
+    await area.getByRole('button',{name:'Riprova'}).waitFor();
+    await page.clock.runFor(300000);
+    assert.ok(await original.isVisible());
+    assert.equal(await field.inputValue(),'Solo parchi');
+    assert.deepEqual(errors,[]);
+  } finally { await browser.close(); }
+});
+
 test('con Tab e Invio controllo le esclusioni e annullo solo la scelta manuale',async()=>{
   const browser=await chromium.launch({headless:true});
   try {

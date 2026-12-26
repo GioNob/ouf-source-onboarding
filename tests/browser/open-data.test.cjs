@@ -20,20 +20,23 @@ function start(data,preview={},io={}) {
   let focused;
   const element=tag=>({tag,children:[],append(child){child.parentNode=this;this.children.push(child);},
     replaceChildren(){this.children=[];},setAttribute(k,v){this[k]=v;},focus(){focused=this;}});
-  const document={createElement:element,getElementById:id=>nodes[id]??=element(id),addEventListener(){}};
+  const document={createElement:element,getElementById:id=>nodes[id]??=element(id),
+    addEventListener(name,fn){if(io.events) io.events[name]=fn;}};
   const fetch=async(url,request)=>{
     if (request.method==='GET') return {ok:true,headers:{get:()=>io.actor || 'a'.repeat(64)},json:async()=>io.read?io.read(url):data};
     const sent=JSON.parse(request.body);
     calls.push({url,sent,headers:request.headers});
     if (url.endsWith('stop') && io.stop) return io.stop(sent);
     if (url.endsWith('preview')) {
+      if (io.previewError) return {ok:false,status:io.previewError};
       if (preview===409) return {ok:false,status:409};
       return {ok:true,json:async()=>({draftHash:'draft',header:['id','a'],items:preview[sent.part] || []})};
     }
     return {ok:true,json:async()=>({})};
   };
   vm.runInNewContext(asset('open-data.js').toString('utf8'),{ThsSession:{fetch},document,location:{search:'?practice='+practice},
-    Date:io.clock || Date,sessionStorage,URLSearchParams,AbortSignal,crypto:require('node:crypto'),confirm:()=>true,setTimeout:fn=>timers.push(fn),clearTimeout:()=>{}});
+    Date:io.clock || Date,sessionStorage,URLSearchParams,AbortSignal,crypto:require('node:crypto'),confirm:()=>true,
+    setTimeout:io.setTimeout || (fn=>timers.push(fn)),clearTimeout:io.clearTimeout || (()=>{})});
   const all=n=>[n,...n.children.flatMap(all)];
   const items=()=>Object.values(nodes).flatMap(all);
   const find=s=>items().find(n=>n.textContent===s);
@@ -112,6 +115,233 @@ test('la conferma della formula segue la scelta della colonna',async()=>{
 });
 const draft={...view,rule:{title:'Titolo',person:{reason:'Motivo'},columns:[]},input:{},cardHash:'card',ready:true,
   state:{...view.state,draft:{draftHash:'draft',rows:1,notIncluded:1,toDecide:1,signals:[],unique:[],unread:[]}}};
+test('dieci errori e recupero',async()=>{
+  let failed=false;
+  const p=start(draft,{}, {read:()=>{if(failed) throw 503; return draft;}});
+  await wait();
+  failed=true;
+  for(let i=0;i<10;i++) await p.click('Aggiorna lo stato');
+  assert.equal(p.items().filter(x=>x.textContent==='Riprova').length,1);
+  failed=false;
+  await p.click('Riprova');
+  assert.ok(!p.find('Riprova'));
+});
+test('errore di stato e anteprima condividono un solo pulsante fino al successo',async()=>{
+  let failed=false;
+  const io={read:()=>{if(failed) throw 503; return draft;}};
+  const p=start(draft,{},io);
+  await wait();
+  failed=true;
+  await p.click('Aggiorna lo stato');
+  io.previewError=503;
+  await p.click('Vedi il file');
+  assert.equal(p.items().filter(x=>x.textContent==='Riprova').length,1);
+  io.previewError=null;
+  await p.click('Riprova');
+  assert.ok(!p.find('Riprova'));
+});
+test('rifiuto e servizio occupato conservano le scelte',async()=>{
+  let error;
+  const p=start(draft,{FILE:[{id:'a',values:['Carso']}]},{read:()=>{if(error) throw error; return draft;}});
+  await wait();
+  p.click('Lascia fuori');
+  for(error of [400,503]){
+    await p.click('Aggiorna lo stato');
+    assert.match(p.text(),error===400?/rifiutata.*[Rr]icarica.*salvi/:/occupato.*[Rr]iprova fra poco/);
+    assert.ok(p.find('Carso') && p.find('Aggiorna la bozza'));
+  }
+});
+test('destinazione prima e dopo',async()=>{
+  for(const data of [{...draft,rule:{...draft.rule,name:'carso'}},
+    {...view,state:{status:'ACTIVE',published:{url:'https://public.example/carso',rows:1}}}]){
+    const p=start(data);
+    await wait();
+    assert.match(p.text(),/https:\/\/public.example\/carso/);
+    assert.match(p.text(),/CSV, JSON-LD e Turtle/);
+    assert.match(p.text(),/«Togli da internet»/);
+  }
+});
+test('bozza vuota porta alle 60 decisioni e non si approva',async()=>{
+  const p=start({...draft,state:{...draft.state,draft:{...draft.state.draft,rows:0,toDecide:60}}});
+  await wait();
+  assert.ok(!p.find('Pubblica su internet'));
+  assert.match(p.text(),/Il file non è ancora su internet\. .*60 righe/);
+  assert.equal(p.calls[0].sent.part,'HELD');
+  p.click('Cambia');
+  assert.ok(!p.find('Righe da decidere'));
+});
+const nome=col('nome'), nameSignal={...nome,signal:'NAME_SHAPE',rows:60};
+const ready60={...draft,input:{answer:'THINGS',reason:'Luoghi'},state:{...draft.state,
+  draft:{...draft.state.draft,status:'READY',rows:60,toDecide:0}}};
+test('dopo una attesa, Cambia resta visibile per dieci minuti senza altre richieste',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout']});
+  let reads=0;
+  const p=start(ready60,{}, {setTimeout,clearTimeout,read:()=>++reads===1?{...view,verifying:true}:ready60});
+  await wait();
+  await p.click('Aggiorna lo stato');
+  await wait();
+  p.click('Cambia');
+  const field=p.items().find(i=>i.value==='Luoghi');
+  field.value='Modifica';
+  const button=p.find('Prepara la bozza');
+  t.mock.timers.tick(600000);
+  await wait();
+  assert.equal(reads,2);
+  assert.equal(p.calls.length,1);
+  assert.ok(p.find('Prepara la bozza')===button && !button.parentNode.hidden);
+  assert.ok(p.items().includes(field) && field.value==='Modifica');
+});
+test('risposta tardiva e ritiro non cancellano le modifiche',async()=>{
+  let finish, reads=0;
+  const events={};
+  const p=start(ready60,{}, {events,read:()=>++reads===1?ready60:new Promise(resolve=>finish=resolve)});
+  await wait();
+  const reading=p.click('Aggiorna lo stato');
+  await wait();
+  p.click('Cambia');
+  const field=p.items().find(i=>i.value==='Luoghi');
+  field.value='Modifica';
+  finish({...ready60,draftVersion:'second'});
+  await reading;
+  assert.ok(p.items().includes(field) && field.value==='Modifica');
+  assert.ok(p.find('Mostra lo stato aggiornato'));
+  events['ouf-withdrawn']();
+  assert.ok(!p.items().find(i=>i.tag==='open-data').hidden);
+  assert.ok(p.items().includes(field) && p.find('Prepara la bozza').disabled);
+  p.items().find(i=>i.tag==='form').onsubmit({preventDefault(){}});
+  assert.equal(p.calls.length,1);
+});
+test('solo la scelta esplicita sostituisce il modulo, anche dopo un errore di accesso',async()=>{
+  let state=ready60;
+  const p=start(state,{}, {read:()=>{if (!state) throw 403; return state;}});
+  await wait();
+  p.click('Cambia');
+  const button=p.find('Prepara la bozza');
+  await p.click('Aggiorna lo stato');
+  assert.ok(p.find('Prepara la bozza')===button);
+  assert.ok(!p.find('Mostra lo stato aggiornato'));
+  state=null;
+  await p.click('Aggiorna lo stato');
+  assert.ok(p.find('Prepara la bozza')===button && button.disabled);
+  state={...view,pending:true};
+  await p.click('Mostra lo stato aggiornato');
+  assert.ok(!p.find('Prepara la bozza'));
+  assert.match(p.text(),/Attendo la conferma/);
+});
+test('una conferma per nome, con tutti i motivi ma senza deroghe per riga',async()=>{
+  const column=col('nome',{warning:true});
+  const data={...ready60,form:{...view.form,columns:[column,columns[0]]},
+    signals:[nameSignal,...['TAX_CODE','NEW_VALUE'].map(signal=>({...nome,signal}))]};
+  const p=start(data);
+  await wait();
+  p.click('Cambia');
+  const prompts=p.items().filter(i=>i.textContent?.startsWith('Ho guardato'));
+  assert.equal(prompts.length,1);
+  assert.match(p.text(),/Possibile nome e cognome.*Il nome della colonna suggerisce.*Ho guardato/);
+  const accept=prompts[0].parentNode.children[0];
+  accept.checked=true; accept.onchange();
+  p.box('nome').checked=true;
+  p.items().find(i=>i.tag==='form').onsubmit({preventDefault(){}});
+  await wait();
+  const input=p.calls[1].sent.input;
+  assert.deepEqual(input.accepted.map(a=>a.signal),['NAME_SHAPE','HEADER']);
+  for(const accepted of [input.accepted,input.accepted.slice(1)]) {
+    const q=start({...data,input:{...input,accepted}});
+    await wait();
+    q.click('Cambia');
+    assert.equal(q.items().find(i=>i.textContent?.startsWith('Ho guardato')).parentNode.children[0].checked,accepted.length===2);
+    assert.equal(q.box('nome').checked,false);
+  }
+});
+const names={...draft,form:{...view.form,columns:[nome]},signals:[nameSignal],
+  rule:{...draft.rule,columns:[{...nome,header:'nome'}]},input:{columns:[{...nome,header:'nome'}],rows:[],accepted:[]},
+  ready:false,state:{...draft.state,draft:{...draft.state.draft,status:'READY',rows:0,toDecide:60,signals:[nameSignal]}}};
+test('60 nomi, Tutte sì e Aggiorna la bozza senza accettare la colonna',async()=>{
+  const rows=Array.from({length:60},(_,i)=>({id:require('node:crypto').randomUUID(),values:['Parco Verde'],
+    valueHash:'sha256:'+i.toString(16).padStart(64,'0'),signals:[nameSignal]}));
+  let current=names;
+  const p=start(names,{HELD:rows,FILE:rows},{read:()=>current});
+  await wait();
+  await p.click('Righe da decidere');
+  p.click('Tutte sì');
+  const choices=rows.map(({id,valueHash})=>({id,valueHash,publish:true}));
+  current={...names,cardHash:'updated',ready:true,input:{...names.input,rows:choices},
+    state:{...names.state,draft:{...names.state.draft,rows:60,toDecide:0}}};
+  await p.click('Aggiorna la bozza');
+  await wait();
+  const input=p.calls.find(c=>c.sent.input).sent.input;
+  assert.deepEqual(input.rows,choices);
+  assert.deepEqual(input.accepted,[]);
+  assert.match(p.text(),/Scelte manuali · Sì 60 · No 0/);
+  await p.click('Pubblica su internet');
+  assert.ok(p.calls.some(c=>c.sent.decision==='APPROVE' && c.sent.cardHash==='updated'));
+});
+test('il sì precedente non preseleziona un valore cambiato o una riga nuova',async()=>{
+  const previous={id:practice,valueHash:'old',publish:true};
+  const p=start({...names,input:{...names.input,rows:[previous]}},{HELD:
+    [practice,'new'].map(id=>({id,valueHash:'now',values:['Parco Verde'],signals:[nameSignal]}))});
+  await wait();
+  assert.deepEqual(p.items().filter(i=>i.tag==='select').map(i=>i.value),['','']);
+});
+test('Cambia ripristina la colonna scelta e il nome nel file dopo Ho guardato',async()=>{
+  const p=start(names);
+  await wait();
+  p.click('Cambia');
+  const accept=p.items().find(i=>i.textContent?.startsWith('Ho guardato')).parentNode.children[0];
+  accept.checked=true; accept.onchange();
+  assert.ok(p.box('nome').checked);
+  assert.ok(p.items().some(i=>i.value==='nome' && !i.disabled && !i.parentNode.hidden));
+});
+for(const [change,reason,action] of [
+  [{status:'COMPUTING'},/in preparazione/, 'Aggiorna lo stato'],
+  [{status:'REFUSED'},/rifiutata/, 'Cambia'],
+  [{status:'UNKNOWN'},/Bozza non pronta/, 'Aggiorna lo stato'],
+  [{signals:null},/mancano gli avvisi/, 'Aggiorna lo stato'],
+  [{rows:undefined},/numero di righe/, 'Aggiorna lo stato'],
+  [{rows:1.5},/numero di righe/, 'Aggiorna lo stato'],
+  [{rows:-1},/numero di righe/, 'Aggiorna lo stato'],
+  [{rows:0,toDecide:60},/Apri «Righe da decidere»/, 'Righe da decidere'],
+  [{rows:0,toDecide:0},/Cambia le scelte/, 'Cambia']
+]) for(const active of [false,true]) test('bozza non approvabile '+JSON.stringify(change)+' attiva='+active,async()=>{
+  const state=active?{...draft.state,status:'ACTIVE',published:{url:'https://public.example/test',rows:1}}:draft.state;
+  const p=start({...draft,ready:false,state:{...state,draft:{...draft.state.draft,status:'READY',...change}}});
+  await wait();
+  assert.equal(p.find('Pubblica su internet'),undefined);
+  assert.match(p.text(),reason);
+  assert.ok(p.find(action)?.onclick && !p.find(action).disabled);
+});
+test('nomi di cose solo con scelta esplicita per colonna',async()=>{
+  const signal={...columns[0],signal:'NAME_SHAPE'};
+  const p=start({...draft,input:{rows:[],reason:'Luoghi'},signals:[signal]},
+    {HELD:[{id:practice,values:['Campeggio Carso Azzurra'],signals:[signal]}]});
+  await wait();
+  await p.click('Righe da decidere');
+  const box=p.box('Questa colonna contiene nomi di luoghi o di cose, non di persone');
+  assert.ok(!box.checked);
+  box.checked=true; box.onchange();
+  await p.click('Aggiorna la bozza');
+  const input=p.calls.find(c=>c.sent.input).sent.input;
+  assert.deepEqual(input.accepted,[{node:'record',iri:'urn:colonna',signal:'NAME_SHAPE'}]);
+  assert.equal(input.reason,'Luoghi');
+});
+test('il motivo e la spunta della colonna restano in Cambia',async()=>{
+  const signal={...columns[0],signal:'NAME_SHAPE'};
+  const p=start({...draft,input:{reason:'Campeggi'},signals:[signal]},
+    {HELD:[{id:practice,values:['Carso'],signals:[signal]}]});
+  await wait();
+  await p.click('Righe da decidere');
+  const box=p.box('Questa colonna contiene nomi di luoghi o di cose, non di persone');
+  box.checked=true; box.onchange();
+  p.click('Cambia');
+  assert.ok(p.items().some(i=>i.value==='Campeggi'));
+  assert.ok(p.items().find(i=>i.textContent?.startsWith('Ho guardato')).parentNode.children[0].checked);
+});
+test('temi europei e descrizione disponibile',async()=>{
+  const p=start({...view,form:{...view.form,themeDescriptions:{A:'Descrizione del tema'}}});
+  await wait();
+  assert.match(p.text(),/13 temi europei/);
+  assert.match(p.text(),/Tema · Descrizione del tema/);
+});
 test('anteprima reale, avviso e approvazione della sola scheda vista',async()=>{
   const p=start(draft,{FILE:[{id:practice,values:['=1+1']}]});
   await wait();
