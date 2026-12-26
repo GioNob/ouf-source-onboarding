@@ -268,10 +268,10 @@ public class AuthorizationPolicyRegistry {
   @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
   public boolean renewCsvRead(UUID prior,String source,String ref,java.time.Duration closing,
                               java.time.Duration skew,boolean hide) {
-    return renew(prior,source,udpRead(source,ref),closing,skew,hide);
+    return renew(prior,source,udpRead(source,ref),closing,skew,hide,MappingReader.UDP);
   }
 
-  private boolean renew(UUID prior,String source,Examined read,java.time.Duration closing,java.time.Duration skew,boolean hide) {
+  private boolean renew(UUID prior,String source,Examined read,java.time.Duration closing,java.time.Duration skew,boolean hide,MappingReader role) {
     boolean allowed=!hide && read.proof().isPresent();
     int inserted=db.sql("""
         insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,stream,
@@ -280,8 +280,8 @@ public class AuthorizationPolicyRegistry {
         select :id,tenant_id,source_id,bundle_ref,producer,operation,stream,sequence+1,version_id,authority_version+1,
           :decision,true,:at,:until,:grant,:revision,true,:closing
         from ouf_onboarding.row_control_event where event_id=:prior and source_id=:s and operation='MAPPING_READ'
-          and stream=ouf_onboarding.row_read_stream(bundle_ref,'UDP')
-        """).param("id",audit(read.actor(),CsvExecutionRule.READ,"READ",read.at(),read.decision()))
+          and stream=ouf_onboarding.row_read_stream(bundle_ref,:role)
+        """).param("role",role.name()).param("id",audit(read.actor(),CsvExecutionRule.READ,"READ",read.at(),read.decision()))
         .param("decision",read.decision().decisionRef()).param("at",Timestamp.from(read.at().minus(skew)))
         .param("until",Timestamp.from(allowed?read.proof().get().expiresAt():read.at().plus(closing)))
         .param("grant",read.proof().map(RowAuthority.ReadProof::grant).orElse(null),java.sql.Types.VARCHAR)
@@ -417,19 +417,25 @@ public class AuthorizationPolicyRegistry {
   }
 
   public ReaderAudit periodicReader(String tenant,String source,String ref,MappingReader role,Instant until) {
+    return periodicReader(tenant,source,ref,role,until,null);
+  }
+
+  public ReaderAudit periodicReader(String tenant,String source,String ref,MappingReader role,Instant until,UUID pinned) {
     if (rowOwner==null || role==null) throw new SecurityException();
     var rows=db.sql("""
         select e.event_id,e.grant_ref,e.grant_revision,a.subject_id
         from ouf_onboarding.row_live_decision e
         join ouf_authorization.authorization_decision_audit a on a.decision_id=e.event_id
         where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref and e.operation='MAPPING_READ'
-          and not e.renewal and e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,:role) and a.decided_at=e.effective_at and e.fresh_until>=:until
+          and (cast(:pin as uuid) is null and not e.renewal or e.event_id=:pin)
+          and e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,:role) and e.fresh_until>=:until
+          and (a.decided_at=e.effective_at or e.renewal and a.decided_at=e.effective_at+interval '5 seconds')
           and not exists(select from ouf_onboarding.row_control_event v where v.tenant_id=e.tenant_id
             and v.source_id=e.source_id and v.stream=e.stream and not v.allowed)
           and exists(select from ouf_onboarding.row_control_delivery d where d.event_id=e.event_id
             and d.recipient='UDP' and d.state='ACK')
         """).param("t",tenant).param("s",source).param("ref",ref).param("role",role.name())
-        .param("until",Timestamp.from(until)).query().listOfRows();
+        .param("pin",pinned,java.sql.Types.OTHER).param("until",Timestamp.from(until)).query().listOfRows();
     if (rows.size()!=1) throw new SecurityException();
     var row=rows.getFirst();
     return new ReaderAudit((UUID)row.get("event_id"),(String)row.get("subject_id"),role,
@@ -446,12 +452,37 @@ public class AuthorizationPolicyRegistry {
     return periodicRead(read,tenant,source,ref,role).flatMap(Examined::proof).map(RowAuthority.ReadProof::expiresAt);
   }
 
+  public record PeriodicLimits(Instant ingestion,Instant udp) {}
+
+  // Evaluate both roles inside one transaction boundary. Drift for one reader must not mark the
+  // transaction rollback-only before a verified denial for the other reader can be committed.
+  @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+  public Optional<PeriodicLimits> periodicLimits(CurrentRead ingestion,CurrentRead udp,String tenant,String source,String ref) {
+    Instant i=null,u=null;
+    if (ingestion!=null) {
+      try {
+        var end=periodicReadUntil(ingestion,tenant,source,ref,MappingReader.INGESTION_RUNTIME);
+        if (end.isEmpty()) return Optional.empty();
+        i=end.get();
+      } catch (SecurityException | IllegalArgumentException drift) {
+        // UDP may still give a definitive answer.
+      }
+    }
+    if (udp!=null) {
+      var end=periodicReadUntil(udp,tenant,source,ref,MappingReader.UDP);
+      if (end.isEmpty()) return Optional.empty();
+      u=end.get();
+    }
+    if (i==null || u==null) throw new SecurityException();
+    return Optional.of(new PeriodicLimits(i,u));
+  }
+
   /** Writes the decision that follows {@code prior}. False: the permission has been removed, and the refusal recorded. */
   @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
   public boolean renewPeriodicRead(UUID prior,CurrentRead read,String tenant,String source,String ref,MappingReader role,
                                    java.time.Duration skew) {
     return periodicRead(read,tenant,source,ref,role)
-        .map(now->renew(prior,source,now,java.time.Duration.ZERO,skew,false)).orElse(false);
+        .map(now->renew(prior,source,now,java.time.Duration.ZERO,skew,false,role)).orElse(false);
   }
 
   private Optional<Examined> periodicRead(CurrentRead read,String tenant,String source,String ref,MappingReader role) {

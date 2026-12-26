@@ -54,7 +54,7 @@ public class SourceApiRecovery {
       """;
 
   private static final String POLICY="case when binding_ref in ('"+CSV+"','"+TYPED+"','"+THIRD+"') then "+
-      COMMITTED+" else false end as continuous";
+      COMMITTED+" else starts_with(binding_ref,'row-periodic:') end as continuous";
 
   private static boolean automatic(Map<String,Object> row) {
     String binding=(String)row.get("binding_ref");
@@ -538,7 +538,8 @@ public class SourceApiRecovery {
     long base=(binding.startsWith("codelist-v2:") || unattended(binding)) && lease.generation()>1
         ?900:backoff[Math.min(attempt,backoff.length)-1];
     long ordinary=base+ThreadLocalRandom.current().nextLong(base/5+1);
-    if (continuous) signal(lease.id());
+    if (continuous && (!binding.startsWith("row-periodic:") || attempt>=128
+        || !time(row,"started_at").plusSeconds(86400).isAfter(now))) signal(lease.id());
     boolean capped=unattended(binding) || continuous;
     long delay=Math.max(capped?Math.min(900,ordinary):ordinary,retryAfter.toSeconds());
     // A delay beyond the representable scheduling horizon must never wrap to an earlier retry.

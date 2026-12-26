@@ -72,8 +72,9 @@ class MappingReaderMigrationTest {
         """).param("id",id).param("stream",stream).param("n",sequence).update();
   }
 
+  // A column added later is empty here: what was recorded is the same.
   private static String row(JdbcClient db,UUID id) {
-    return db.sql("select to_jsonb(e)::text from ouf_onboarding.row_control_event e where event_id=:id")
+    return db.sql("select jsonb_strip_nulls(to_jsonb(e))::text from ouf_onboarding.row_control_event e where event_id=:id")
         .param("id",id).query(String.class).single();
   }
 }
