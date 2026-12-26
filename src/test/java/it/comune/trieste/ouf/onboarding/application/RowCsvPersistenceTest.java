@@ -3941,6 +3941,11 @@ class RowCsvPersistenceTest {
   @Test void openDataFamilyWaitSurvivesHoursAndARefusalResumesWithThePermission() throws Exception {
     promoted();
     var f=new OpenDataRuleTest();
+    internet().ensure(id);
+    var current=internetState().put("number",1).put("status","ACTIVE");
+    current.putObject("rule").putArray("columns");
+    db.sql("update ouf_onboarding.csv_open_data set journal=jsonb_build_object('state',cast(:j as jsonb)) where source_id=:s")
+        .param("s",id).param("j",canonical(current)).update();
     doThrow(RowSemantic.readerUnavailable()).doReturn(f.release).when(semantic).readerCatalog(tenant,true);
     doThrow(RowSemantic.serviceFailure(500,List.of("bad"))).doAnswer(c->f.familyReply(c.getArgument(1)))
         .when(semantic).families(eq(tenant),any(),eq(true));
@@ -3976,19 +3981,122 @@ class RowCsvPersistenceTest {
         select waiting='ACCESS' and due_at between clock_timestamp()+interval '12 minutes' and clock_timestamp()+interval '16 minutes'
         from ouf_onboarding.csv_open_data where source_id=:s
         """).param("s",id).query(Boolean.class).single()).isTrue();
-    assertThat(worker.gate(id,ref,true)).isEqualTo(VisibilityDelivery.Gate.WAIT);
+    assertThat(worker.gate(id,ref,true)).isEqualTo(VisibilityDelivery.Gate.ALIGNED);
 
     db.sql("""
         update ouf_onboarding.csv_open_data set journal=jsonb_build_object('flight',jsonb_build_object('action','PREPARE')),
           attempts=128,first_at=clock_timestamp()-interval '25 hours',due_at=clock_timestamp()-interval '1 second' where source_id=:s
         """).param("s",id).update();
-    assertThat(worker.gate(id,ref,true)).isEqualTo(VisibilityDelivery.Gate.WAIT);
+    assertThat(worker.gate(id,ref,true)).isEqualTo(VisibilityDelivery.Gate.ALIGNED);
     worker.step(false);
     var left=worker.read(id,false);
     assertThat(left.has("flight")).isFalse();
     assertThat(left.path("result").asText()).isEqualTo("REFUSED");
     assertThat(db.sql("select phase='READ' and due_at is not null from ouf_onboarding.csv_open_data where source_id=:s")
         .param("s",id).query(Boolean.class).single()).isTrue();
+  }
+
+  // Semantic without families, or UDP without the permission: a file that nobody published must not notice.
+  @Test void neverPublishedDataNeedNoAnswerFromSemantic() throws Exception {
+    promoted();
+    var f=new OpenDataRuleTest();
+    doThrow(new SecurityException()).when(semantic).readerCatalog(tenant,true);
+    var check=internet().beforeVersion(id,f.model);
+    assertThat(check).isNotNull();
+    transactions.executeWithoutResult(status->internet().checkVersion(id,check));
+  }
+
+  @Test void neverPublishedDataAreRenewedWithoutTheReadingOfUdp() throws Exception {
+    promoted();
+    doThrow(new SecurityException()).when(channel).openData(any(),anyBoolean(),any());
+    var worker=internet();
+    var visibility=mock(VisibilityDelivery.class);
+    when(visibility.gate(any(),any())).thenReturn(VisibilityDelivery.Gate.ALIGNED);
+    when(visibility.gate(any(),any(),anyBoolean())).thenReturn(VisibilityDelivery.Gate.ALIGNED);
+    org.springframework.test.util.ReflectionTestUtils.setField(visibility,"epoch",java.time.Instant.EPOCH);
+    var job=renewal();
+    org.springframework.test.util.ReflectionTestUtils.setField(job,"visibility",visibility);
+    org.springframework.test.util.ReflectionTestUtils.setField(job,"internet",worker);
+    travel(java.time.Duration.ofHours(13));
+    for(int n=0;n<4;n++) {
+      job.renew();
+      worker.step(false);
+      deliver();
+      travel(java.time.Duration.ofSeconds(3));
+    }
+    travel(java.time.Duration.ofHours(12));
+    assertThat(udp.readable(ref)).isTrue();
+  }
+
+  @Test void anUnconfirmedApprovalStaysClosedUntilUdpAnswersAndIsThenRemoved() throws Exception {
+    promoted();
+    var worker=internet();
+    worker.ensure(id);
+    var journal=JSON.createObjectNode();
+    var state=internetState();
+    journal.set("state",state);
+    journal.set("flight",OpenDataWire.event(UUID.randomUUID(),tenant,id,state,1,"APPROVE",null,hash(state),UUID.randomUUID(),java.time.Instant.now()));
+    doThrow(new SecurityException()).when(channel).openData(any(),anyBoolean(),any());
+    db.sql("update ouf_onboarding.csv_open_data set journal=cast(:j as jsonb),due_at=clock_timestamp() where source_id=:s")
+        .param("s",id).param("j",canonical(journal)).update();
+    assertThat(worker.step(false)).isTrue();
+    assertThat(worker.read(id,false).path("result").asText()).isEqualTo("REFUSED");
+    assertThat(worker.step(false)).isTrue();
+    assertThat(worker.read(id,false).has("paused")).isTrue();
+    assertThat(worker.gate(id,ref,true)).isEqualTo(VisibilityDelivery.Gate.WAIT);
+    assertThat(worker.beforeVersion(id,JSON.createObjectNode())).isNull();
+    var backup=new OpenDataRecovery(db,tenant);
+    assertThat(backup.snapshot(id).path("unsettled").asBoolean()).isTrue();
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      db.sql("update ouf_onboarding.csv_practice set column_access_enabled=true where practice_id=:p")
+          .param("p",scope.practiceRef()).update();
+    });
+    when(grants.permitted(any(),any(),anyString(),anyString())).thenReturn(true);
+    var page=new OpenData(worker,csv).page(user,scope.practiceRef());
+    assertThat(page.path("publishing").asBoolean()).isTrue();
+    assertThat(page.path("reason").asText()).isEqualTo("ACCESS");
+
+    var applied=state.deepCopy().put("number",1).put("status","ACTIVE").put("stateHash",hash(journal));
+    applied.putObject("rule").putArray("columns");
+    doAnswer(c->{
+      ObjectNode q=c.getArgument(0);
+      var reply=q.deepCopy().retain("eventId","bodyHash").put("status","ABSENT");
+      reply.set("state",applied);
+      return reply;
+    }).when(channel).openData(any(),eq(true),any());
+    dueInternet();
+    assertThat(worker.step(false)).isTrue();
+    var closing=worker.read(id,false);
+    assertThat(closing.at("/flight/action").asText()).isEqualTo("STOP");
+    assertThat(closing.at("/flight/number").asLong()).isEqualTo(2);
+    assertThat(closing.has("unsettled")).isFalse();
+    assertThat(worker.gate(id,ref,true)).isEqualTo(VisibilityDelivery.Gate.HIDE);
+  }
+
+  // The renewal holds the source, then the execution, then this row.
+  @Test void aFailedDraftNeverDeadlocksWithTheRenewal() throws Exception {
+    promoted();
+    var worker=internet();
+    worker.ensure(id);
+    db.sql("""
+        update ouf_onboarding.csv_open_data set journal=jsonb_build_object('flight',jsonb_build_object('action','PREPARE')),
+          attempts=128,first_at=clock_timestamp()-interval '25 hours',due_at=clock_timestamp()-interval '1 second' where source_id=:s
+        """).param("s",id).update();
+    try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+      var other=new java.util.concurrent.atomic.AtomicReference<Future<Boolean>>();
+      transactions.executeWithoutResult(status->{
+        db.sql("select source_id from ouf_onboarding.source where source_id=:s for update").param("s",id).query(String.class).single();
+        db.sql("select practice_id from ouf_onboarding.csv_execution where practice_id=:p for update")
+            .param("p",scope.practiceRef()).query(UUID.class).single();
+        other.set(pool.submit(()->worker.step(false)));
+        try { Thread.sleep(500); } catch(InterruptedException e) { throw new IllegalStateException(e); }
+        assertThat(worker.gate(id,ref,true)).isEqualTo(VisibilityDelivery.Gate.WAIT);
+      });
+      other.get().get(20,TimeUnit.SECONDS);
+    }
+    worker.step(false);
+    assertThat(worker.read(id,false).path("result").asText()).isEqualTo("REFUSED");
   }
 
   @Test void openDataSecondWindowCannotReplaceACompletedPreparation() throws Exception {
@@ -4045,6 +4153,19 @@ class RowCsvPersistenceTest {
         """).param("s",id).param("waiting",canonical(state.get("waiting"))).update();
     org.springframework.test.util.ReflectionTestUtils.setField(worker.visibility,"openData",true);
     assertThat(worker.visibility.publications(user).at("/0/toDecide").asInt()).isEqualTo(7);
+    for(String code:List.of("EDITION_FAILED","COLUMNS_CHANGED","EMPTY")) {
+      db.sql("""
+          update ouf_onboarding.csv_open_data set journal=jsonb_set(jsonb_set(journal,'{state,waiting,code}',to_jsonb(:code::text)),
+            '{state,status}','"HELD"') where source_id=:s
+          """).param("s",id).param("code",code).update();
+      var item=worker.visibility.publications(user).get(0);
+      assertThat(item.has("toDecide")).isFalse();
+      assertThat(item.path("internetStopped").asBoolean()).isTrue();
+    }
+    db.sql("""
+        update ouf_onboarding.csv_open_data set journal=jsonb_set(jsonb_set(journal,'{state,waiting}',cast(:waiting as jsonb)),
+          '{state,status}','"OFF"') where source_id=:s
+        """).param("s",id).param("waiting",canonical(state.get("waiting"))).update();
     var ready=api.page(user,practice);
     var reader=mock(RowCsvPractice.class);
     when(reader.published(user,practice)).thenReturn(new RowCsvPractice.Published(id,"type",ref,"",Map.of(),f.empty,List.of()));

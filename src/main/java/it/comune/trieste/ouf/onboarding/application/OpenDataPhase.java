@@ -35,6 +35,7 @@ enum OpenDataPhase {
     OpenDataRows.remember(j,before.path("rule"));
     OpenDataRows.remember(j,peer.path("rule"));
     j.set("state",peer);
+    j.remove("unsettled");
     if(peer.path("withdrawn").asBoolean()) {
       j.remove("stop");
       forget(j);

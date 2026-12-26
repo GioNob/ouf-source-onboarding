@@ -191,6 +191,14 @@ test('un guasto non propone una risposta e non impedisce di togliere il file',as
   assert.ok(p.find('Togli da internet'));
   assert.ok(p.timers.length);
 });
+test('un rifiuto del servizio dati è spiegato e la lettura riprende da sola',async()=>{
+  for (const [reason,expected] of [['ACCESS',/non accetta la richiesta/],['SERVICE',/Verifica in corso/]]) {
+    const p=start({...view,verifying:true,waiting:true,reason});
+    await wait();
+    assert.match(p.text(),expected);
+    assert.ok(p.timers.length);
+  }
+});
 test('la rimozione resta disponibile durante la consegna',async()=>{
   const p=start({...view,pending:true,publishing:true});
   await wait();

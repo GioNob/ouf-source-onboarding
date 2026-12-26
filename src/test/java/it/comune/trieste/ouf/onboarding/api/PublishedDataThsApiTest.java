@@ -44,7 +44,7 @@ class PublishedDataThsApiTest {
         assertThat(api.css(request).getBody()).isEqualTo(ThsAssets.read("published-data.css"));
         org.springframework.test.util.ReflectionTestUtils.setField(api,"internet",true);
         assertThat(new String(api.script(request).getBody(),StandardCharsets.UTF_8))
-            .contains("internetNotice(block","internetNotice(details","internetNotice(panel","internetNotice(line");
+            .contains("internetNotice(block","internetNotice(details","internetNotice(panel","internetNotice(line","item.internetStopped");
       } finally { SecurityContextHolder.clearContext(); }
     });
   }
