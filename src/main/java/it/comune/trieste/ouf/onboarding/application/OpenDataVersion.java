@@ -27,34 +27,27 @@ record OpenDataVersion(JdbcClient db,String tenant,String source) {
         insert into ouf_onboarding.csv_open_data_family_wait as w(tenant_id,source_id,attempts,due_at,fence)
         values(:t,:s,1,clock_timestamp()+interval '90 seconds',:f)
         on conflict(tenant_id,source_id) do update set attempts=w.attempts+1,due_at=excluded.due_at,fence=:f
-          where not w.blocked and w.attempts<128 and w.first_at+interval '24 hours'>clock_timestamp()
-            and w.due_at<=clock_timestamp()
+          where w.due_at<=clock_timestamp()
         returning attempts
         """).param("t",tenant).param("s",source).param("f",fence).query(Integer.class).optional();
-    if(attempt.isEmpty()) {
-      db.sql("""
-          update ouf_onboarding.csv_open_data_family_wait set blocked=true,reason='EXHAUSTED',fence=null
-          where tenant_id=:t and source_id=:s and not blocked and
-            (first_at+interval '24 hours'<=clock_timestamp() or attempts>=128 and due_at<=clock_timestamp())
-          """).param("t",tenant).param("s",source).update();
-      throw RowCsvExecution.pending();
-    }
+    if(attempt.isEmpty()) throw RowCsvExecution.pending();
     OpenDataFamilies families;
     try {
       families=request.get();
     } catch(RuntimeException failure) {
-      long delay=delay(failure,attempt.get());
+      // Never final: an ordinary version is waiting for this answer. A refusal is asked again every 15 minutes.
+      long delay=VisibilityDelivery.pause(attempt.get(),failure);
       db.sql("""
-          update ouf_onboarding.csv_open_data_family_wait set blocked=:block,fence=null,reason=:reason,
-            due_at=case when not :block then clock_timestamp()+make_interval(secs=>:delay) end
+          update ouf_onboarding.csv_open_data_family_wait set fence=null,reason=:reason,
+            due_at=clock_timestamp()+make_interval(secs=>:delay)
           where tenant_id=:t and source_id=:s and fence=:f
-          """).param("block",delay<0).param("reason",attempt.get()>=128?"EXHAUSTED":RowRetry.reason(failure))
+          """).param("reason",RowRetry.reason(failure))
           .param("delay",delay).param("t",tenant).param("s",source).param("f",fence).update();
       throw RowCsvExecution.pending();
     }
     if(db.sql("""
         delete from ouf_onboarding.csv_open_data_family_wait where tenant_id=:t and source_id=:s and fence=:f
-          and first_at+interval '24 hours'>clock_timestamp() and due_at>clock_timestamp()
+          and due_at>clock_timestamp()
         """).param("t",tenant).param("s",source).param("f",fence).update()!=1) throw RowCsvExecution.pending();
     return families;
   }

@@ -63,7 +63,7 @@ final class OpenDataDelivery {
   void refresh(String source,boolean forced) {
     db.sql("""
         update ouf_onboarding.csv_open_data set due_at=clock_timestamp()
-        where tenant_id=:t and source_id=:s and not blocked and due_at is null and fence is null
+        where tenant_id=:t and source_id=:s and due_at is null and fence is null
           and (:forced or last_read is null or last_read<clock_timestamp()-interval '30 seconds')
         """).param("t",tenant).param("s",source).param("forced",forced).update();
   }
@@ -80,22 +80,21 @@ final class OpenDataDelivery {
   }
 
   ObjectNode read(String source,boolean lock,boolean page) {
-    return db.sql("select journal,blocked,waiting,due_at is not null from ouf_onboarding.csv_open_data where tenant_id=:t and source_id=:s"
+    return db.sql("select journal,waiting,due_at is not null from ouf_onboarding.csv_open_data where tenant_id=:t and source_id=:s"
         +(lock?" for update":"")).param("t",tenant).param("s",source).query((r,i)->{
           var j=parseFile(r.getString(1));
-          if(page && r.getBoolean(4)) j.put("verifying",true);
-          if(r.getBoolean(2)) j.put("blocked",true);
-          if(r.getString(3)!=null) j.put("paused",true);
+          if(page && r.getBoolean(3)) j.put("verifying",true);
+          if(r.getString(2)!=null) j.put("paused",true);
           return j;
         }).optional().orElseGet(JSON::createObjectNode);
   }
 
   // Serialised with the source lock of the THS command, publication and renewal.
   void launch(String source,ObjectNode j) {
-    j.remove(List.of("blocked","paused"));
+    j.remove("paused");
     db.sql("""
         update ouf_onboarding.csv_open_data set journal=cast(:j as jsonb),fence=null,checked_at=null,
-          attempts=0,first_at=null,waiting=null,blocked=false,due_at=clock_timestamp()
+          attempts=0,first_at=null,waiting=null,due_at=clock_timestamp()
         where tenant_id=:t and source_id=:s
         """).param("t",tenant).param("s",source).param("j",canonical(j)).update();
     wake(source);
@@ -135,7 +134,7 @@ final class OpenDataDelivery {
   VisibilityDelivery.Gate gate(String source,String ref,boolean consume) {
     ensure(source);
     var j=read(source,true);
-    if(stopping(j) || j.has("blocked") || !imported()) return VisibilityDelivery.Gate.HIDE;
+    if(stopping(j) || !imported()) return VisibilityDelivery.Gate.HIDE;
     if(j.has("flight")) return VisibilityDelivery.Gate.WAIT;
     var ready=db.sql("""
         select exists(select from ouf_onboarding.csv_open_data where tenant_id=:t and source_id=:s
@@ -155,13 +154,13 @@ final class OpenDataDelivery {
   String beforeVersion(String source,JsonNode model) {
     if(!imported()) return null;
     var prior=read(source,false);
-    if(stopping(prior) || prior.has("blocked") || prior.has("paused")) return null;
+    if(stopping(prior) || prior.has("paused")) return null;
     var check=new OpenDataVersion(db,tenant,source);
     var matches=check.read(()->queuedFamilies(model));
     return tx.execute(status->{
       lock(source);
       var j=read(source,true);
-      if(stopping(j) || j.has("blocked") || j.has("paused") || !imported()) return null;
+      if(stopping(j) || j.has("paused") || !imported()) return null;
       if(publicRule(j.path("state")) && matches.unsafe(j.at("/state/rule"))
           || j.has("flight") && matches.unsafe(j.path("rule"))) {
         stop(j,tenant,source,UUID.randomUUID(),Instant.now());
@@ -233,14 +232,15 @@ final class OpenDataDelivery {
         on conflict do nothing
         """).param("t",tenant).update();
     db.sql("""
-        update ouf_onboarding.csv_open_data set blocked=true,waiting='EXHAUSTED',fence=null,due_at=null
-        where tenant_id=:t and not blocked and phase in ('PREPARE','APPROVE','COMPUTING')
+        select source_id from ouf_onboarding.csv_open_data
+        where tenant_id=:t and phase in ('PREPARE','APPROVE','COMPUTING')
           and (attempts>=128 and due_at<=clock_timestamp()
           or first_at+interval '24 hours'<=clock_timestamp())
-        """).param("t",tenant).update();
+        order by source_id limit 50 for update skip locked
+        """).param("t",tenant).query(String.class).list().forEach(this::abandon);
     var w=db.sql("select p.source_id,b.bundle_ref,p.practice_id,j.attempts,j.journal,j.phase "+PUBLICATION+"""
         join ouf_onboarding.csv_open_data j on j.tenant_id=p.tenant_id and j.source_id=p.source_id
-        where p.tenant_id=:t and not j.blocked and j.due_at<=clock_timestamp()
+        where p.tenant_id=:t and j.due_at<=clock_timestamp()
           and (j.phase in ('STOP_BASE','STOP','READ') or j.attempts<128
             and (j.first_at is null or j.first_at+interval '24 hours'>clock_timestamp()))
           and (:any or j.phase in ('STOP_BASE','STOP'))
@@ -331,21 +331,34 @@ final class OpenDataDelivery {
       tx.executeWithoutResult(status->settle(w,received,event,evidence));
     } catch(RuntimeException failure) {
       long delay=w.phase.delay(failure,w.attempt);
-      boolean block=delay<0;
-      db.sql("""
-          update ouf_onboarding.csv_open_data set fence=null,blocked=:block,waiting=:reason,
-            due_at=case when not :block then clock_timestamp()+make_interval(secs=>:wait) end
+      if(delay<0) tx.executeWithoutResult(status->{
+        if(db.sql("select 1 from ouf_onboarding.csv_open_data where tenant_id=:t and source_id=:s and fence=:f for update")
+            .param("t",tenant).param("s",w.source).param("f",w.fence).query(Integer.class).optional().isPresent()) abandon(w.source);
+      });
+      else db.sql("""
+          update ouf_onboarding.csv_open_data set fence=null,waiting=:reason,
+            due_at=clock_timestamp()+make_interval(secs=>:wait)
           where tenant_id=:t and source_id=:s and fence=:f
           """).param("t",tenant).param("s",w.source).param("f",w.fence).param("wait",delay)
-          .param("block",block).param("reason",block && w.attempt>=128?"EXHAUSTED":VisibilityDelivery.reason(failure)).update();
+          .param("reason",VisibilityDelivery.reason(failure)).update();
     }
+  }
+
+  // A draft or an approval that cannot succeed is dropped and the person can ask again. The next reading takes the
+  // true state from UDP: if the lost command was applied after all, requiresStop removes it from the internet.
+  private void abandon(String source) {
+    var j=read(source,true);
+    j.remove("paused");
+    forget(j);
+    j.put("result","REFUSED");
+    launch(source,j);
   }
 
   private void settle(Work w,ObjectNode peer,ObjectNode event,ObjectNode reply) {
     lock(w.source);
     var j=read(w.source,true);
     if(!current(w)) return;
-    j.remove(List.of("blocked","paused"));
+    j.remove("paused");
     boolean applied=reply.path("applied").asBoolean();
     String action=event==null?"":event.required("action").asText();
     if(event!=null) {

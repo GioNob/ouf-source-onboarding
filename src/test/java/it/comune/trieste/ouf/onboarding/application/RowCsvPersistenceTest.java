@@ -3938,7 +3938,7 @@ class RowCsvPersistenceTest {
     }
   }
 
-  @Test void openDataFamilyWaitSurvivesHoursButRevocationStaysEffective() throws Exception {
+  @Test void openDataFamilyWaitSurvivesHoursAndARefusalResumesWithThePermission() throws Exception {
     promoted();
     var f=new OpenDataRuleTest();
     doThrow(RowSemantic.readerUnavailable()).doReturn(f.release).when(semantic).readerCatalog(tenant,true);
@@ -3948,7 +3948,7 @@ class RowCsvPersistenceTest {
       assertThatThrownBy(()->internet().beforeVersion(id,f.model)).isInstanceOf(DomainFailure.class);
       assertThat(db.sql("""
           update ouf_onboarding.csv_open_data_family_wait set first_at=first_at-interval '4 hours',due_at=clock_timestamp()
-          where source_id=:s and not blocked and due_at>clock_timestamp() and attempts=:n
+          where source_id=:s and due_at>clock_timestamp() and attempts=:n
           """).param("s",id).param("n",attempt).update()).isOne();
     }
     assertThat(internet().beforeVersion(id,f.model)).isNotNull();
@@ -3957,7 +3957,37 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->internet().beforeVersion(id,f.model)).isInstanceOf(DomainFailure.class);
     doReturn(f.release).when(semantic).readerCatalog(tenant,true);
     assertThatThrownBy(()->internet().beforeVersion(id,f.model)).isInstanceOf(DomainFailure.class);
-    assertThat(db.sql("select blocked from ouf_onboarding.csv_open_data_family_wait where source_id=:s")
+    assertThat(db.sql("""
+        update ouf_onboarding.csv_open_data_family_wait set first_at=first_at-interval '72 hours',attempts=200,due_at=clock_timestamp()
+        where source_id=:s and reason='ACCESS' and due_at>=clock_timestamp()+interval '14 minutes'
+        """).param("s",id).update()).isOne();
+    assertThat(internet().beforeVersion(id,f.model)).isNotNull();
+  }
+
+  // Turning the function on before its permission is approved left every ordinary file waiting to be hidden.
+  @Test void anOrdinaryFileSurvivesARefusedReadingAndAFailedDraft() throws Exception {
+    promoted();
+    var worker=internet();
+    worker.ensure(id);
+    doThrow(new SecurityException()).when(channel).openData(any(),anyBoolean(),any());
+    dueInternet();
+    assertThat(worker.step(false)).isTrue();
+    assertThat(db.sql("""
+        select waiting='ACCESS' and due_at between clock_timestamp()+interval '14 minutes' and clock_timestamp()+interval '19 minutes'
+        from ouf_onboarding.csv_open_data where source_id=:s
+        """).param("s",id).query(Boolean.class).single()).isTrue();
+    assertThat(worker.gate(id,ref,true)).isEqualTo(VisibilityDelivery.Gate.WAIT);
+
+    db.sql("""
+        update ouf_onboarding.csv_open_data set journal=jsonb_build_object('flight',jsonb_build_object('action','PREPARE')),
+          attempts=128,first_at=clock_timestamp()-interval '25 hours',due_at=clock_timestamp()-interval '1 second' where source_id=:s
+        """).param("s",id).update();
+    assertThat(worker.gate(id,ref,true)).isEqualTo(VisibilityDelivery.Gate.WAIT);
+    worker.step(false);
+    var left=worker.read(id,false);
+    assertThat(left.has("flight")).isFalse();
+    assertThat(left.path("result").asText()).isEqualTo("REFUSED");
+    assertThat(db.sql("select phase='READ' and due_at is not null from ouf_onboarding.csv_open_data where source_id=:s")
         .param("s",id).query(Boolean.class).single()).isTrue();
   }
 
@@ -4130,7 +4160,7 @@ class RowCsvPersistenceTest {
     assertThat(internet().read(id,false).path("exclusions").path(excluded).asText()).isEqualTo(hash(initial));
     commands.post(user,"stop",VisibilityTest.bytes(command.put("commandId",UUID.randomUUID().toString())));
     assertThat(internet().step(true)).isFalse();
-    assertThat(db.sql("select attempts from ouf_onboarding.csv_open_data where source_id=:s and not blocked")
+    assertThat(db.sql("select attempts from ouf_onboarding.csv_open_data where source_id=:s")
         .param("s",id).query(Integer.class).single()).isEqualTo(150);
     assertThat(db.sql("select alert from ouf_onboarding.csv_open_data_attention where source_id=:s")
         .param("s",id).query(Boolean.class).single()).isTrue();

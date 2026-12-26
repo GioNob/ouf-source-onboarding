@@ -106,6 +106,7 @@ class OpenDataWireTest {
         assertTrue(OpenDataPhase.APPROVE.delay(error,1)>=5);
         assertEquals(-1,OpenDataPhase.APPROVE.delay(error,128));
         assertTrue(OpenDataPhase.STOP_BASE.delay(error,129)>=750);
+        assertTrue(OpenDataPhase.READ.delay(error,129)>=750);
         assertTrue(OpenDataPhase.STOP.delay(error,129)>=750);
         assertTrue(RowSemantic.serviceFailure(status,hints).transientFailure());
       }

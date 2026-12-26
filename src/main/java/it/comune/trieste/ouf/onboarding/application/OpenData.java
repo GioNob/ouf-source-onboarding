@@ -45,7 +45,7 @@ public final class OpenData {
   }
 
   static boolean prepared(JsonNode j) {
-    return j.has("prepared") && j.has("draftHash") && !j.has("flight") && !j.has("blocked")
+    return j.has("prepared") && j.has("draftHash") && !j.has("flight")
         && "READY".equals(j.at("/state/draft/status").asText())
         && j.get("draftHash").equals(j.at("/state/draft/draftHash"))
         && Instant.now().isBefore(Instant.parse(j.required("expires").asText()));
@@ -61,7 +61,7 @@ public final class OpenData {
     delivery.refresh(p.source(),force);
     var j=delivery.read(p.source(),false,true);
     var out=JSON.createObjectNode().put("name",p.name()).put("pending",j.has("flight") || j.has("stop"))
-        .put("verifying",j.has("verifying")).put("stopping",stopping(j)).put("blocked",j.has("blocked")).put("result",j.path("result").asText());
+        .put("verifying",j.has("verifying")).put("stopping",stopping(j)).put("result",j.path("result").asText());
     var history=out.putArray("history");
     delivery.db.sql("""
         select actor,kind,recorded_at,review_office from ouf_onboarding.csv_open_data_history
@@ -76,7 +76,7 @@ public final class OpenData {
     if(j.has("input") || j.has("exclusions")) out.set("input",OpenDataRows.answers(j));
     if(j.has("rule")) out.set("rule",j.get("rule"));
     if(j.has("paused")) out.put("waiting",true);
-    if(j.has("verifying") || j.has("blocked") || j.has("paused") || out.path("pending").asBoolean()) return out;
+    if(j.has("verifying") || j.has("paused") || out.path("pending").asBoolean()) return out;
     if(j.has("prepared") && "COMPUTING".equals(j.at("/state/draft/status").asText())) return out.put("pending",true);
     // Keep removal available during a Semantic outage or a visibility change.
     try {
@@ -153,7 +153,7 @@ public final class OpenData {
           delivery.launch(p.source(),j);
         }
       } else {
-        fresh(!stopping(j) && !j.has("flight") && !j.has("blocked") && !j.has("paused")
+        fresh(!stopping(j) && !j.has("flight") && !j.has("paused")
             && p.ref().equals(j.at("/state/bundleRef").asText()));
         var state=j.get("state");
         if(prepare) {

@@ -17,12 +17,13 @@ enum OpenDataPhase {
 
   long delay(RuntimeException failure,long attempt) {
     int step=(int)Math.min(attempt,Integer.MAX_VALUE);
-    if(removing()) {
+    // Reading never gives up: a source that stays blocked would be hidden at its next renewal, even if never published.
+    if(removing() || this==READ) {
       // The shared closure scheduler caps a single sleep at a day. Keep a longer valid UDP hint.
       var hint=RowCsvPractice.retryDelay(failure);
       return Math.max(VisibilityDelivery.pause(step,failure),hint==null?0:hint.toSeconds());
     }
-    return this==READ?OpenDataVersion.pause(failure,step):OpenDataVersion.delay(failure,step);
+    return OpenDataVersion.delay(failure,step);
   }
 
   enum Next { IDLE, POLL_DRAFT, SEND_STOP, RETRY_STOP }

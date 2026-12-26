@@ -136,14 +136,13 @@ record OpenDataRecovery(JdbcClient db,String tenant) {
       reconcile(j,saved,tenant,source,epoch);
       if(!stopping && OpenDataDelivery.stopping(j)) progress=JSON.createObjectNode();
     }
-    boolean closing=OpenDataDelivery.stopping(j);
     db.sql("""
-        insert into ouf_onboarding.csv_open_data as d(tenant_id,source_id,journal,attempts,first_at,due_at,waiting)
+        insert into ouf_onboarding.csv_open_data(tenant_id,source_id,journal,attempts,first_at,due_at,waiting)
         values(:t,:s,cast(:j as jsonb),:attempts,:first,coalesce(:due,clock_timestamp()),:waiting)
         on conflict(tenant_id,source_id) do update set journal=excluded.journal,checked_at=null,fence=null,
           attempts=excluded.attempts,first_at=excluded.first_at,waiting=excluded.waiting,
-          blocked=d.blocked and not :closing,due_at=excluded.due_at
-        """).param("t",tenant).param("s",source).param("j",canonical(j)).param("closing",closing)
+          due_at=excluded.due_at
+        """).param("t",tenant).param("s",source).param("j",canonical(j))
         .param("attempts",progress.path("attempts").asLong())
         .param("first",time(progress,"firstAt"),java.sql.Types.TIMESTAMP)
         .param("due",time(progress,"dueAt"),java.sql.Types.TIMESTAMP)
