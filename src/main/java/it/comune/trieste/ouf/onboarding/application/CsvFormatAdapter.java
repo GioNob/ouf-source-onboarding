@@ -87,12 +87,13 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
     } catch(UncheckedIOException e) {throw broken(e);}
   }
 
-  private static final java.util.regex.Pattern LINE=java.util.regex.Pattern.compile("(?:startline |at line: )([0-9]{1,8})");
+  private static final java.util.regex.Pattern LINE=java.util.regex.Pattern.compile("(?:startline |at line: )([0-9]+(?:[^0-9][0-9]{2,3})*)");
 
   /** After a quote out of place no row can be told from the next one: the file is refused, with the line to look at. */
   static IllegalArgumentException broken(UncheckedIOException failure) {
     var line=LINE.matcher(String.valueOf(failure.getMessage()));
-    return new IllegalArgumentException(line.find()?QUOTES+line.group(1):"invalid CSV",failure);
+    // The parser groups the digits as the locale of this machine does: 1,502 or 1.502 is line 1502.
+    return new IllegalArgumentException(line.find()?QUOTES+line.group(1).replaceAll("[^0-9]",""):"invalid CSV",failure);
   }
   static final String QUOTES="CSV con virgolette non chiuse alla riga ";
 
@@ -132,29 +133,41 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
     }
     char preferred=semicolon>comma?';':',';
     // Preserve the usual tie break. Only a second real candidate can replace the first, when it reads the rows better.
+    // A wrong separator misreads most rows. A few of them are defects of those rows, not of the separator.
     if(comma>0 && semicolon>0) {
       char other=preferred==','?';':',';
       if(v2) {
-        long misread=misread(text,preferred,Long.MAX_VALUE);
-        if(misread>0 && misread(text,other,misread)<misread)return other;
+        var first=misread(text,preferred,Long.MAX_VALUE);
+        if(first.wrong()) {
+          var second=misread(text,other,first.broken()?Long.MAX_VALUE:first.misread());
+          if(!second.broken() && (first.broken() || second.misread()<first.misread()))return other;
+        }
       } else if(!consistent(text,preferred))return other;
     }
     return preferred;
   }
 
+  /**
+   * @param misread how many of the rows do not fit the table
+   * @param broken whether the reading stopped after these rows
+   */
+  private record Fit(long misread,long rows,boolean broken) {
+    boolean wrong() { return 2*misread>rows || broken && rows==0; }
+  }
+
   /** How many rows do not fit the table with this separator. It stops at the limit. */
-  private long misread(String text,char delimiter,long limit) {
+  private Fit misread(String text,char delimiter,long limit) {
+    long misread=0,rows=0;
     try(var parser=CSVParser.parse(text,format(String.valueOf(delimiter),'"'))) {
       var header=parser.getHeaderNames();
-      long misread=0;int rows=0;
       for(var row:parser) {
         if(RowCsv.empty(row,header.size(),text))continue;
         // Enough to choose it: the profile then tells that the file has too many rows.
-        if(++rows>limits.maxRows())return misread;
-        if(RowCsvRows.unreadable(row,header)!=null && ++misread>=limit)return misread;
+        if(++rows>limits.maxRows())break;
+        if(RowCsvRows.unreadable(row,header)!=null && ++misread>=limit)break;
       }
-      return misread;
-    } catch(IOException|UncheckedIOException|IllegalArgumentException malformed) {return Long.MAX_VALUE;}
+      return new Fit(misread,rows,false);
+    } catch(IOException|UncheckedIOException|IllegalArgumentException malformed) {return new Fit(misread,rows,true);}
   }
 
   private boolean consistent(String text,char delimiter) {

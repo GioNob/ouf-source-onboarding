@@ -272,6 +272,27 @@ class RowCsvRowsTest {
     }
   }
 
+  @ParameterizedTest @ValueSource(strings={"en-US","it-IT","fr-FR"})
+  void theLineOfAQuoteIsWholeInALongFile(String locale) {
+    var before=Locale.getDefault();
+    try {
+      Locale.setDefault(Locale.forLanguageTag(locale));
+      var good=IntStream.rangeClosed(2,1501).mapToObj(i->i+";x").collect(Collectors.joining("\n","a;b\n","\n"));
+      for (var row:List.of("9;\"y\n3;z\n","9;\"y\"z\n3;z\n"))
+        assertThatThrownBy(()->new ManagedFileProfiler().csvV2(bytes(good+row))).hasMessage(CsvFormatAdapter.QUOTES+1502);
+    } finally { Locale.setDefault(before); }
+  }
+
+  @Test void oneShortRowDoesNotChangeTheSeparator() {
+    // Every other row has as many commas as the header: with the comma all of them would seem right.
+    String csv="codice;cognome, nome;via\n1;Rossi, Mario;Roma\n2;Bianchi, Anna;Udine\n3;Verdi, Ugo\n4;Neri, Ida;Muggia\n";
+    assertThat(new ManagedFileProfiler().csvV2(bytes(csv)).metadata()).containsEntry("delimiter",";").containsEntry("columns",3)
+        .containsEntry("rows",4);
+    // Nor does a quote out of place: read with the comma it would be a letter, and nobody would know of it.
+    assertThatThrownBy(()->new ManagedFileProfiler().csvV2(bytes(csv.replace("Verdi, Ugo","\"Verdi\", Ugo;Gorizia"))))
+        .hasMessage(CsvFormatAdapter.QUOTES+4);
+  }
+
   @Test void theSeparatorIsTheOneThatReadsMoreRows() {
     // The header has as many of both. Every data row has one of the two, and one row is short.
     var rows=IntStream.range(0,20).mapToObj(i->i+",v"+i).collect(Collectors.joining("\n","a,b;c\n","\nsolo\n"));
