@@ -238,6 +238,11 @@ final class CsvIdentityPlan {
     same(!key.isEmpty());
   }
 
+  /** A column keeps its type in every key, of a group or of a linked object, also when the entry has left the model. */
+  private static void sameTypes(ObjectNode entry,List<JsonNode> known) {
+    for(var entries:known) for(var other:entries) sameTypes(entry,other);
+  }
+
   /** Same column with another type is another key, whatever entry reads it. Said before any other difference. */
   private static void sameTypes(ObjectNode entry,JsonNode known) {
     for(var part:entry.path("key")) for(var other:known.path("key"))
@@ -303,7 +308,7 @@ final class CsvIdentityPlan {
       String id=g.required("id").asText();
       var entry=groups.addObject().put("group",id).put("roleRef",root).put("scope","LOT");
       key(entry,g,leaves);
-      for(var entries:List.of(live,gone)) for(var other:entries) sameTypes(entry,other);
+      sameTypes(entry,List.of(live,gone,paths,left));
       var prior=known(live,gone,x->id.equals(x.get("group").asText()));
       if(prior!=null) sameKey(entry,prior,live,leaves.keySet());
       else added(entry,live,gone,leaves.keySet());
@@ -368,6 +373,7 @@ final class CsvIdentityPlan {
                   .put("optionalKey",edge.path("optionalKey").asBoolean());
             }
           }
+          sameTypes(entry,List.of(live,gone,paths,left));
           var definition=definition(entry);
           var prior=known(paths,left,x->place.equals(path(x)));
           if(prior!=null) {

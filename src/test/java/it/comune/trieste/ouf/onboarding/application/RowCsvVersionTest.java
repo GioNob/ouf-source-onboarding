@@ -410,6 +410,30 @@ class RowCsvVersionTest {
     assertTrue(keyChange(two,only("all"),none).startsWith("La chiave era «note», ora è assente."));
   }
 
+  /** Ingestion refuses a plan where one column has two types, whatever entries read it. */
+  @Test void aColumnKeepsItsTypeInEveryKey() throws Exception {
+    var none=JSON.createArrayNode();
+    String body="1;A;7\n2;B;8\n";
+    var number=linked("note","INTEGER_V1");
+    var one=base(number,comparison(number,body,null,none));
+    var two=next(one,unlinked(),body);
+    var moved=linked("note","IDENTITY");
+    ((ObjectNode)moved.at("/plan/nodes/0/path/0")).put("propertyIri","urn:test:another-link");
+    String said="La colonna «note» fa parte della chiave: prima era letta come numero, ora come testo. Riporta il tipo di prima.";
+    for(var known:List.of(one,two)) assertTrue(keyChange(known,moved,none).startsWith(said));
+    // Also when the column passes from a linked object to a group.
+    var both=split(false,"IDENTITY");
+    ((ObjectNode)both.at("/plan/groups/1")).putArray("key").add("code").add("note");
+    ((ObjectNode)both.at("/plan/leaves/2")).putObject("target").setAll((ObjectNode)both.at("/plan/leaves/0/target"));
+    ((ObjectNode)both.at("/plan/leaves/2/target")).put("propertyIri","urn:test:number");
+    ((ArrayNode)both.at("/plan/nodes")).removeAll();
+    assertTrue(keyChange(two,both,none).startsWith(said));
+    // With its own type the column may move.
+    var same=linked("note","INTEGER_V1");
+    ((ObjectNode)same.at("/plan/nodes/0/path/0")).put("propertyIri","urn:test:another-link");
+    assertEquals(one.start().at("/identityPlan/nodes"),inherit(two,same,none,(b,c)->true).at("/retired/nodes"));
+  }
+
   @Test void theNameOfARetiredKeyDoesNotPassToAnotherColumn() throws Exception {
     var none=JSON.createArrayNode();
     String body="1;A;7\n2;B;8\n";
