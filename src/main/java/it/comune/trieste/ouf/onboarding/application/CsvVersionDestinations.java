@@ -45,16 +45,24 @@ final class CsvVersionDestinations {
           and z.source_id=p.source_id and (z.journal->'state'->>'withdrawn')='true')
       """+VisibilityStore.ACTIVE;
 
-  /** MCP and THS receive only the display name and the exact REPLACE selector. */
+  /**
+   * MCP and THS receive the display name, the exact REPLACE selector and what tells two lists with the same name apart:
+   * since when the current version is visible, and how many of its rows are. The kept ones are visible too.
+   */
   ArrayNode list(PrincipalContext actor) {
     var out=JSON.createArrayNode();
     if(actor.actorType()!=PrincipalContext.ActorType.HUMAN || !actor.scopes().contains(PREPARE)) return out;
-    var entries=db.sql("select p.source_id,p.practice_id,b.bundle_ref,a.display_name "+OWNED+" order by p.source_id")
+    var entries=db.sql("""
+        select p.source_id,p.practice_id,b.bundle_ref,a.display_name,coalesce(x.visible_at,o.created_at),
+          (o.artifact::jsonb->>'represented')::bigint+(j.checkpoint::jsonb#>>'{result,counts,kept}')::bigint
+        """+OWNED+" order by p.source_id")
         .param("t",actor.tenantId()).param("i",actor.issuer()).param("u",actor.subjectId())
         .query((r,i)->{
           var item=JSON.createObjectNode().put("name",Objects.toString(r.getString(4),"Pubblicazione"));
           item.putObject("destination").put("mode","REPLACE").put("sourceId",r.getString(1))
               .put("basePracticeRef",r.getString(2)).put("basePublicationRef",r.getString(3));
+          item.put("visibleSince",r.getTimestamp(5).toInstant().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString())
+              .put("visibleRows",r.getLong(6));
           return item;
         }).list();
     for(var entry:entries) if(allowed(actor,entry.at("/destination/sourceId").asText())) out.add(entry);

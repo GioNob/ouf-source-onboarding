@@ -28,7 +28,7 @@ final class RowCsvFrozen implements RowCsvReadings.Held {
       x.practice_id,x.challenge_id,x.publication_id,x.phase,x.started_at,x.next_at,x.attempts,x.fence,x.lease_until,x.incident,
       x.facts,x.binding,x.proofs,x.scope_hash,x.request_body,x.pair,x.receipt_id,x.observed_head,x.visible_head,
       x.ingestion_run_id,x.failures,x.routes_binding,x.waiting_since,x.waiting_reason,x.renew_at,x.renew_failures,
-      x.renew_bundle,x.renew_version,x.lot_notice,x.proof_generation,x.reissue,x.technical,x.reader_claim,
+      x.renew_bundle,x.renew_version,x.lot_notice,x.proof_generation,x.reissue,x.technical,x.reader_claim,x.visible_at,
       """+VERSION;
 
   record Key(UUID practice,String version) implements RowCsvReadings.Key {

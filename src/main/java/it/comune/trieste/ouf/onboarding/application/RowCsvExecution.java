@@ -694,7 +694,7 @@ final class RowCsvExecution {
 
   private void promote(Work w,String extra,JsonNode head) {
     replace(w);
-    transition(w,RowCsvFlow.PROMOTION,",visible_head=:h"+extra,Map.of("h",canonical(head)));
+    transition(w,RowCsvFlow.PROMOTION,",visible_head=:h,visible_at=clock_timestamp()"+extra,Map.of("h",canonical(head)));
     if(w.row.get("opening")!=null) practice.promoted(w.id);
   }
 

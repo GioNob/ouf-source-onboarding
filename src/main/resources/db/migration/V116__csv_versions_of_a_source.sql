@@ -8,6 +8,9 @@ alter table ouf_onboarding.csv_practice
   add unique (source_id,list_version),
   add check ((base_practice is not null)=coalesce(opening::jsonb#>>'{destination,mode}'='REPLACE',false));
 
+-- Since when everybody reads this version.
+alter table ouf_onboarding.csv_execution add column visible_at timestamptz;
+
 -- The metadata of a source describe the file of its first version. The file of a later one is proved by its own practice.
 create function ouf_onboarding.csv_source_file(practice uuid,metadata jsonb) returns boolean language sql stable as $$
   select exists(select from ouf_onboarding.csv_practice p join ouf_onboarding.csv_practice o

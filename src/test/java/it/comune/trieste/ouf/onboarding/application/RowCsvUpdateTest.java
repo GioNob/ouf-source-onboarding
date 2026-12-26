@@ -165,12 +165,17 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
         .param("p",p.scope.practiceRef()).query(String.class).single();
   }
 
+  private JsonNode chosen;
+
   /** The published list, chosen by the person among those of the page. */
   private void update(String source) {
     var lists=destinations.list(new PrincipalContext("author",owner,PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",
         Set.of(ManagedOnboardingReviewService.PREPARE,ManagedOnboardingReviewService.READ)));
+    for(var list:lists) assertThat(List.copyOf(list.properties().stream().map(Map.Entry::getKey).toList()))
+        .containsExactlyInAnyOrder("name","destination","visibleSince","visibleRows");
     for(var list:lists) if(source.equals(list.at("/destination/sourceId").asText())) {
       destination=list.get("destination").deepCopy();
+      chosen=list;
       return;
     }
     throw new AssertionError("not in the list: "+lists);
@@ -187,6 +192,9 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
     assertThat(visible(first.id)).isEqualTo(first.scope.practiceRef()+" ACTIVE");
 
     update(first.id);
+    assertThat(chosen.get("visibleRows")).isEqualTo(JSON.getNodeFactory().numberNode(3L));
+    var since=Instant.parse(chosen.get("visibleSince").asText());
+    assertThat(since).isBetween(Instant.now().minusSeconds(600),Instant.now()).isEqualTo(since.truncatedTo(ChronoUnit.SECONDS));
     var second=file("M1;Uno","M2;Due bis","M4;Quattro","M5;Cinque");
     assertThat(second.id).isEqualTo(first.id);
     assertThat(second.scope.practiceRef()).isNotEqualTo(first.scope.practiceRef());
@@ -211,6 +219,8 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
     assertThat(csv.read(first.user,first.id,first.scope.practiceRef()).get("next").toString()).contains("CSV_VERSION_REPLACED");
     var old=destination;
     update(first.id);
+    assertThat(chosen.get("visibleRows").asInt()).isEqualTo(4);
+    assertThat(Instant.parse(chosen.get("visibleSince").asText())).isAfterOrEqualTo(since);
     assertThat(destination.get("basePracticeRef").asText()).isEqualTo(second.scope.practiceRef().toString());
     destination=old;
     assertThatThrownBy(()->file("M1;Uno")).isInstanceOfSatisfying(DomainFailure.class,f->assertThat(f.code()).isEqualTo("CSV_BASE_CHANGED"));
