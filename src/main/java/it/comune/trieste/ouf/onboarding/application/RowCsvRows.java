@@ -30,21 +30,33 @@ final class RowCsvRows {
   List<Twins> twins() { return List.copyOf(reading.twins); }
   /** False when the file, with no row waiting, does not need every column of a key. */
   boolean minimal() { return reading.minimal; }
+  private volatile List<Identical> questions;
   /** The same rows in one entry for each key that the person may confirm. The page and the agent ask the same. */
   List<Identical> identical() {
+    if (questions!=null) return questions;
     var byKey=new LinkedHashMap<List<String>,List<List<Integer>>>();
-    for (var same:reading.twins) {
-      var code=Code.of(outcome.get(same.rows().getFirst()).textValue());
-      if (code==null || code==Code.KEY_REPEATED) byKey.computeIfAbsent(same.key(),x->new ArrayList<>()).add(same.rows());
-    }
+    for (var same:reading.twins) byKey.computeIfAbsent(same.key(),x->new ArrayList<>()).add(same.rows());
     var out=new ArrayList<Identical>();
-    byKey.forEach((key,sets)->out.add(new Identical(key,sets,reading.choices.guaranteed().contains(key))));
-    return out;
+    byKey.forEach((key,sets)->{
+      boolean confirmed=reading.choices.guaranteed().contains(key);
+      var yes=confirmed?this:reading.withAnswer(key,true);
+      // A linked key may still be missing or collide after collapsing the copies.
+      sets.removeIf(set->Code.of(yes.outcome.get(set.getFirst()).textValue())!=null);
+      if (!sets.isEmpty()) out.add(new Identical(key,List.copyOf(sets),confirmed,counts(reading.plan,yes.outcome).entered()));
+    });
+    return questions=List.copyOf(out);
   }
   /** What changes with each answer, judging the same rows again with the other one. */
-  List<Question> questions(int limit) { return identical().stream().limit(limit).map(reading::question).toList(); }
+  List<Question> questions(int limit) {
+    return identical().stream().limit(limit).map(one->{
+      var no=one.confirmed()?reading.withAnswer(one.key(),false):this;
+      return new Question("IDENTICAL_ROWS",one.key(),null,one.rows(),one.sets().size(),one.confirmed(),true,
+          new Answer("ONE_ROW_PER_GROUP",one.yesEntered()),
+          new Answer("ALL_HELD",counts(reading.plan,no.outcome).entered()));
+    }).toList();
+  }
   /** What the agent should read once, because another choice would let more rows in. Counted on the whole file. */
-  List<Better> better() { return reading.better(); }
+  List<Better> better() { return reading.better(counts(reading.plan,outcome).entered()); }
 
   enum Code {
     COLUMN_COUNT(true,"Numero di celle diverso dall’intestazione"),
@@ -73,7 +85,7 @@ final class RowCsvRows {
   record Twins(List<String> key,List<Integer> rows) {}
 
   /** @param confirmed whether the person has said that the source assigns this key */
-  record Identical(List<String> key,List<List<Integer>> sets,boolean confirmed) {
+  record Identical(List<String> key,List<List<Integer>> sets,boolean confirmed,int yesEntered) {
     int rows() { return sets.stream().mapToInt(List::size).sum(); }
   }
 
@@ -293,7 +305,7 @@ final class RowCsvRows {
         if (unlinked(i)) codes[i]=Code.NODE_KEY_MISSING;
       }
       for (var same:repeated.values()) {
-        boolean one=oneEnters(same);
+        boolean one=identical(same);
         if (one) twins.add(new Twins(List.copyOf(key),List.copyOf(same)));
         if (one && choices.guaranteed().contains(key)) copies.add(same);
         else hold(same);
@@ -301,26 +313,16 @@ final class RowCsvRows {
       if (key.size()>1) needed.add(new Needed(key.size(),first.keySet()));
     }
 
-    /**
-     * The only rule about rows with the same key: one of them enters, once the person says that the source assigns it.
-     * If it never applies, all of them wait and nobody is asked, neither on the page nor in the chat.
-     */
-    private boolean oneEnters(List<Integer> same) { return identical(same); }
-
-    private Question question(Identical one) {
+    private RowCsvRows withAnswer(List<String> key,boolean yes) {
       var other=new HashSet<>(choices.guaranteed());
-      if (one.confirmed()) other.remove(one.key());
-      else other.add(one.key());
-      int now=entered(codes,member);
-      int then=counts(plan,classify(basis,cells,unreadable,new RowCsvChoices(choices.notRecords(),other)).outcome()).entered();
-      return new Question("IDENTICAL_ROWS",one.key(),null,one.rows(),one.sets().size(),one.confirmed(),true,
-          new Answer("ONE_ROW_PER_GROUP",one.confirmed()?now:then),new Answer("ALL_HELD",one.confirmed()?then:now));
+      if (yes) other.add(key);
+      else other.remove(key);
+      return classify(basis,cells,unreadable,new RowCsvChoices(choices.notRecords(),other));
     }
 
-    private static int entered(Code[] codes,JsonNode[] member) {
-      int n=0;
-      for (int i=0;i<codes.length;i++) if (codes[i]==null && "INCLUDE".equals(member[i].path("action").asText())) n++;
-      return n;
+    private int forecast(JsonNode changed) {
+      var rows=classify(changed,cells,unreadable,choices.of(changed));
+      return counts(changed.get("plan"),rows.outcome()).entered();
     }
 
     private boolean identical(List<Integer> same) {
@@ -404,49 +406,51 @@ final class RowCsvRows {
       for (int i:held) codes[i]=Code.KEY_REPEATED;
     }
 
-    List<Better> better() {
+    List<Better> better(int inside) {
       var out=new ArrayList<Better>();
-      int inside=entered(codes,member);
       for (var group:groups.values()) if ("INCLUDE".equals(group.path("action").asText()) && !group.path("key").isEmpty()) {
-        var rows=new ArrayList<Integer>();
-        int entered=0,waiting=0;
-        for (int i=0;i<codes.length;i++) if (member[i]==group) {
-          rows.add(i);
-          if (codes[i]==null) entered++;
-          if (codes[i]==Code.KEY_MISSING || codes[i]==Code.KEY_REPEATED) waiting++;
-        }
+        int waiting=0;
+        for (int i=0;i<codes.length;i++) if (member[i]==group &&
+            (codes[i]==Code.KEY_MISSING || codes[i]==Code.KEY_REPEATED)) waiting++;
         if (waiting==0) continue;
         var key=new ArrayList<String>();
         for (var field:group.get("key")) key.add(field.asText());
-        rows.removeIf(this::unlinked);
         String best=null;
-        int most=entered;
+        int most=inside;
+        var changed=basis.deepCopy();
+        var target=(ObjectNode)RowModel.index(changed.at("/plan/groups"),"id").get(group.get("id").asText());
         for (var field:cells.keySet()) {
-          int n=key.contains(field)?0:distinguished(field,rows);
+          if (key.contains(field) || !included(field)) continue;
+          target.putArray("key").add(field);
+          int n=forecast(changed);
           if (n>most) {
             best=field;
             most=n;
           }
         }
         if (best!=null) out.add(new Better(new Question(REDUNDANT,List.copyOf(key),best,waiting,repeated(group,key),null,false,
-            new Answer("SAME_PROPOSAL",inside),new Answer("ALTERNATIVE_KEY",inside-entered+most)),"Con la chiave «"+String.join("» e «",key)+"» entrano "+entered+" righe su "
+            new Answer("SAME_PROPOSAL",inside),new Answer("ALTERNATIVE_KEY",most)),
+            "Per il gruppo «"+group.get("id").asText()+"» verifica la chiave. Nell’intero file con la chiave «"+String.join("» e «",key)+"» entrano "+inside+" righe su "
             +codes.length+". Con «"+best+"» ne entrerebbero "+most+". Chiedi alla persona quale delle due è assegnata a ogni riga "
-            +"dalla fonte. Se la chiave è giusta, presenta di nuovo la stessa proposta: le altre righe restano in quarantena."));
+            +"dalla fonte. Se la chiave è giusta, presenta di nuovo la stessa proposta. Le altre righe restano in quarantena."));
       }
-      int absent=0,entering=0;
-      var again=new HashSet<Integer>();
-      for (var same:copies) again.addAll(same.subList(1,same.size()));
+      int absent=0;
       var optional=new LinkedHashSet<String>();
+      var changed=basis.deepCopy();
       for (int i=0;i<codes.length;i++) if (codes[i]==Code.NODE_KEY_MISSING && absent(i)) {
         absent++;
-        if (!again.contains(i)) entering++;
-        for (var node:plan.path("nodes")) for (var step:node.path("path")) if (missing(step,i))
+        for (var node:changed.at("/plan/nodes")) for (var step:node.path("path")) if (missing(step,i)) {
           for (var field:step.get("key")) optional.add(field.asText());
+          ((ObjectNode)step).put("optionalKey",true);
+        }
       }
-      if (absent>0) out.add(new Better(new Question(INCOMPLETE,List.copyOf(optional),null,absent,0,null,false,
-          new Answer("OPTIONAL_KEY",inside+entering),new Answer("SAME_PROPOSAL",inside)),(absent==1?"In 1 riga manca":"In "+absent+" righe manca")
-          +" il codice di un elemento collegato. Se quell’elemento può mancare davvero, rendi facoltativa la sua chiave: "
-          +"così entrano anche quelle righe. Se è obbligatorio, presenta di nuovo la stessa proposta: restano in quarantena."));
+      if (absent>0) {
+        int possible=forecast(changed);
+        if (possible>inside) out.add(new Better(new Question(INCOMPLETE,List.copyOf(optional),null,absent,0,null,false,
+            new Answer("OPTIONAL_KEY",possible),new Answer("SAME_PROPOSAL",inside)),(absent==1?"In 1 riga manca":"In "+absent+" righe manca")
+            +" il codice di un elemento collegato. Se può mancare, rendi facoltativa la sua chiave. Nel file entrerebbero "
+            +possible+" righe. Se è obbligatorio, presenta di nuovo la stessa proposta. Entrano "+inside+" righe."));
+      }
       return out;
     }
 
@@ -454,17 +458,6 @@ final class RowCsvRows {
       var seen=new HashSet<List<Object>>();
       for (int i=0;i<codes.length;i++) if (member[i]==group && codes[i]==Code.KEY_REPEATED) seen.add(tuple(key,i));
       return seen.size();
-    }
-
-    /** How many of these rows the column alone would identify. */
-    private int distinguished(String field,List<Integer> rows) {
-      var seen=new HashMap<Object,Integer>();
-      String reader=leaves.get(field).path("reader").asText();
-      for (int i:rows) {
-        var cell=cells.get(field).get(i);
-        if (!RowKeyPart.blank(cell)) seen.merge(RowKeyPart.of(cell,reader),1,Integer::sum);
-      }
-      return (int)seen.values().stream().filter(n->n==1).count();
     }
 
     /** Every linked object that this row lacks could be optional, and is absent as a whole. */

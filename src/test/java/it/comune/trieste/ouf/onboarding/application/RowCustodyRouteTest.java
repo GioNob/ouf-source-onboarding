@@ -77,6 +77,14 @@ class RowCustodyRouteTest {
     return out;
   }
 
+  @Test void disabledRouteIsIgnoredEvenIfTheOptionalProfileRemains() throws Exception {
+    var before=gateway(routes->{}).rehearsalProfile(TENANT,"csv-1");
+    var off=gateway(routes->routes.add(((com.fasterxml.jackson.databind.node.ObjectNode)routes.get(0)).deepCopy().put("operation","OPEN_DATA")));
+    assertThat(off.rehearsalProfile(TENANT,"csv-1").binding()).isEqualTo(before.binding());
+    assertThatThrownBy(()->off.openData(JSON.createObjectNode().put("tenant",TENANT).put("sourceId","csv-1"),
+        true,()->true)).isInstanceOf(SecurityException.class);
+  }
+
   private String token(String client,String scope,String source) throws Exception {
     var claims=new JWTClaimsSet.Builder().issuer("https://issuer.invalid").audience("test").expirationTime(Date.from(Instant.now().plusSeconds(300)))
         .issueTime(new Date()).subject("service").jwtID(UUID.randomUUID().toString())

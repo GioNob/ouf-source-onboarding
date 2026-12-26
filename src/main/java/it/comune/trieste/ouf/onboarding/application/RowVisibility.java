@@ -26,6 +26,7 @@ public final class RowVisibility {
   private final TransactionTemplate tx;
   private final AuthorizationPolicyRegistry grants;
   private final long seconds;
+  @Value("${ouf.onboarding.open-data.enabled:false}") private boolean openData;
   @Value(ReviewCardLifetime.PROPERTY) private Duration lifetime=Duration.ofHours(8);
   @Value("${ouf.onboarding.row-model.permits-not-before:1970-01-01T00:00:00Z}") private String cutoff=Instant.EPOCH.toString();
 
@@ -45,7 +46,7 @@ public final class RowVisibility {
   private static DomainFailure stale() { return problem(409,"VISIBILITY_CARD_STALE"); }
   private static DomainFailure missing() { return problem(404,"VISIBILITY_NOT_FOUND"); }
 
-  private record Publication(UUID practice,String source,String ref,String issuer,String subject,String name,
+  record Publication(UUID practice,String source,String ref,String issuer,String subject,String name,
                              boolean withdrawn,boolean active,boolean done) {
     boolean owner(PrincipalContext actor) { return issuer.equals(actor.issuer()) && subject.equals(actor.subjectId()); }
   }
@@ -81,12 +82,32 @@ public final class RowVisibility {
 
   public JsonNode publications(PrincipalContext actor) {
     var result=JSON.createArrayNode();
-    for(var p:available(actor,null,false)) result.addObject().put("practice",p.practice.toString()).put("name",p.name)
-        .put("owner",p.owner(actor)).put("withdrawn",p.withdrawn).put("done",p.done);
+    var counts=new HashMap<String,Long>();
+    if(openData) db.sql("""
+        select p.source_id,(j.journal->'state'->'waiting'->>'rows')::bigint
+        from ouf_onboarding.csv_practice p join ouf_onboarding.csv_open_data j using(tenant_id,source_id)
+        where p.tenant_id=:t and p.issuer=:i and p.subject_id=:u
+          and j.journal->'state'->'waiting'->>'code' in ('ROWS_TO_DECIDE','TOO_MANY_HELD','EXCLUDED_ROWS_UNKNOWN')
+        """).param("t",actor.tenantId()).param("i",actor.issuer()).param("u",actor.subjectId())
+        .query((r,i)->Map.entry(r.getString(1),r.getLong(2))).list().forEach(e->counts.put(e.getKey(),e.getValue()));
+    for(var p:available(actor,null,false)) {
+      var item=result.addObject().put("practice",p.practice.toString()).put("name",p.name)
+          .put("owner",p.owner(actor)).put("withdrawn",p.withdrawn).put("done",p.done);
+      if(p.owner(actor) && p.active && counts.containsKey(p.source)) item.put("toDecide",counts.get(p.source));
+    }
     return result;
   }
 
-  private VisibilityPlan plan(Publication p) {
+  Publication publisher(PrincipalContext actor,UUID practice,boolean lock) {
+    if(lock) db.sql("select bundle_id from ouf_authorization.active_policy_bundle where singleton_key for share")
+        .query(String.class).optional().orElseThrow(SecurityException::new);
+    var p=available(actor,practice,lock).stream().findFirst().orElseThrow(RowVisibility::missing);
+    if(!p.active || !p.owner(actor) || !allowed(actor,RowModelService.REVIEW,p.source,"COMMAND",lock))
+      throw new SecurityException();
+    return p;
+  }
+
+  VisibilityPlan plan(Publication p) {
     return approved(p).orElseThrow(RowVisibility::stale);
   }
 
@@ -145,8 +166,22 @@ public final class RowVisibility {
     out.put("practice",p.practice.toString()).put("name",p.name).put("bundleRef",p.ref).put("approver",p.subject)
         .put("baseNumber",state==null?0:state.get("number").asLong()).put("baseHash",state==null?EMPTY:state.get("stateHash").asText());
     out.set("open",state==null?null:state.get("open"));
+    if("PUBLIC".equals(internet(p))) out.put("internet","PUBLIC");
     out.put("cardId",UUID.nameUUIDFromBytes(hash(out).getBytes(java.nio.charset.StandardCharsets.US_ASCII)).toString());
     return out.put("cardHash",hash(out));
+  }
+
+  /** Null if nothing ever left for the internet. OUT only after UDP has confirmed it, also after a recovery. */
+  private String internet(Publication p) {
+    if(!openData) return null;
+    return db.sql("""
+        select journal,coalesce(last_read>=:epoch,false) from ouf_onboarding.csv_open_data where source_id=:s
+        """).param("s",p.source).param("epoch",java.sql.Timestamp.from(Instant.parse(cutoff))).query((r,i)->{
+          var j=parseFile(r.getString(1));
+          var state=j.path("state");
+          if(p.withdrawn && state.path("withdrawn").asBoolean() && r.getBoolean(2)) return state.hasNonNull("rule")?"OUT":"";
+          return (j.has("leaving")?j.get("leaving").asBoolean():OpenDataDelivery.exposed(j))?p.withdrawn?"LEAVING":"PUBLIC":"";
+        }).optional().filter(s->!s.isEmpty()).orElse(null);
   }
 
   public ObjectNode page(PrincipalContext actor,UUID practice) {
@@ -174,7 +209,7 @@ public final class RowVisibility {
           """).param("ref",p.ref)
           .query((r,i)->out.put("at",r.getTimestamp(1).toInstant().toString())
               .put("actor",r.getString(2)).put("reason",r.getString(3)).put("actorName",r.getString(4))).single();
-      return out;
+      return out.put("internet",internet(p));
     }
     var m=store.read(actor.tenantId(),p.source,false).orElse(null);
     if(p.owner(actor)) out.set("withdrawal",withdrawal(p,m));

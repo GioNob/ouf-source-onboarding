@@ -2287,8 +2287,27 @@ class RowCsvPersistenceTest {
         stale->assertThat(stale.code()).isEqualTo("THS_REVIEW_STALE_CARD"));
   }
 
+  private void restartRows() {
+    restart();
+    readings.close(scope.practiceRef());
+  }
+
+  @Autowired private RowCsvReadings readings;
+
   private RowCsvChoices.Command answer(JsonNode sheet,boolean guaranteed) {
-    return rows(Map.of("configurationHash",sheet.get("basisHash").asText(),"version",sheet.get("version").asInt()),List.of(),guaranteed);
+    return answer(sheet,"sigla",guaranteed);
+  }
+
+  private RowCsvChoices.Command answer(JsonNode sheet,String field,boolean yes) {
+    var body=JSON.createObjectNode().put("configurationHash",sheet.get("basisHash").asText())
+        .put("commandKey",UUID.randomUUID().toString()).put("expectedVersion",sheet.get("version").asInt());
+    body.putArray("notRecords");
+    var keys=body.putArray("guaranteed");
+    if (yes) keys.addArray().add(field);
+    var versions=body.putArray("versions");
+    for (var q:sheet.get("questions")) if (field.equals(q.at("/key/0").asText()))
+      versions.addObject().put("version",q.required("version").intValue()).set("key",q.get("key"));
+    return RowCsvChoices.parseCommand(canonical(body).getBytes(java.nio.charset.StandardCharsets.UTF_8),CsvLimits.DEFAULT);
   }
 
   private DomainFailure allHeld(JsonNode proposal) {
@@ -2322,12 +2341,26 @@ class RowCsvPersistenceTest {
     assertThat(told()).isEqualTo(refusal);
 
     // Yes, twice; then no; then yes again. Nothing starts, and a proposal follows the last answer.
-    for (int i=0;i<2;i++) assertThat(csv.answerRows(human,practice,answer(sheet,true)).toString()).contains("ANSWERED","entered=2");
+    var yes=answer(sheet,true);
+    for (int i=0;i<2;i++) assertThat(csv.answerRows(human,practice,yes).toString()).contains("ANSWERED","entered=2");
     assertThat(List.of(told().get("entered").asInt(),told().get("identicalCopies").asInt(),told().get("held").asInt())).isEqualTo(List.of(2,2,0));
     assertThat(told().at("/questions/0/confirmed").asBoolean()).isTrue();
-    assertThat(csv.answerRows(human,practice,answer(sheet,false)).toString()).contains("entered=0");
+    assertThatThrownBy(()->csv.answerRows(human,practice,answer(sheet,false))).isInstanceOfSatisfying(DomainFailure.class,
+        stale->assertThat(stale.code()).isEqualTo("THS_REVIEW_STALE_CARD"));
+    var fresh=csv.rowSheet(human,null,practice,null);
+    assertThat(fresh.at("/questions/0/version").asInt()).isOne();
+    assertThat(csv.answerRows(human,practice,answer(fresh,false)).toString()).contains("entered=0");
+    restartRows();
+    assertThat(count("csv_row_answer_command")).isEqualTo(2);
+    assertThat(csv.answerRows(human,practice,yes)).containsEntry("entered",2);
+    var changed=new RowCsvChoices.Command(yes.configurationHash(),yes.expectedVersion(),yes.key(),RowCsvChoices.NONE,yes.versions());
+    assertThatThrownBy(()->csv.answerRows(human,practice,changed)).isInstanceOfSatisfying(DomainFailure.class,
+        conflict->assertThat(conflict.code()).isEqualTo("IDEMPOTENCY_KEY_REUSE"));
+    assertThat(count("csv_row_answer_command")).isEqualTo(2);
+    assertThat(told().get("entered").asInt()).isZero();
+    assertThat(csv.rowSheet(human,null,practice,null).at("/questions/0/version").asInt()).isEqualTo(2);
     assertThat(allHeld(proposal).properties().get("rowOutcome")).isEqualTo(refusal);
-    csv.answerRows(human,practice,answer(sheet,true));
+    csv.answerRows(human,practice,answer(csv.rowSheet(human,null,practice,null),true));
     assertThat(csv.rowSheet(human,null,practice,null).get("entered").asInt()).isEqualTo(2);
     assertThat(csv.read(user,id,practice)).containsEntry("state","PINNED").containsEntry("version",1);
     assertThat(count("csv_row_choice")).isZero();
@@ -2347,6 +2380,44 @@ class RowCsvPersistenceTest {
     assertThat(card.at("/questions/0/guaranteed").asBoolean()).isTrue();
     assertThat(card.get("editable").asBoolean()).isTrue();
     assertThat(told().at("/questions/0/confirmed").asBoolean()).isTrue();
+    var challenge=(UUID)review.get("challengeId");
+    var no=rows(review,List.of(),false);
+    assertThat(csv.rows(human,challenge,practice,no)).containsEntry("state","REFUSED");
+    restartRows();
+    assertThat(csv.rows(human,challenge,practice,no)).containsEntry("state","REFUSED");
+    assertThat(csv.read(user,id,practice)).containsEntry("state","PINNED").doesNotContainKey("challengeId");
+    assertThat(db.sql("select status from ouf_onboarding.approval_challenge where challenge_id=:c")
+        .param("c",challenge).query(String.class).single()).isEqualTo("INVALIDATED");
+    assertThatThrownBy(()->csv.rowSheet(human,challenge,practice,null)).isInstanceOf(DomainFailure.class);
+    var back=csv.rowSheet(human,null,practice,null);
+    assertThat(back.get("entered").asInt()).isZero();
+    assertThat(back.get("held").asInt()).isEqualTo(4);
+    assertThat(back.at("/questions/0/guaranteed").isBoolean()).isTrue();
+    assertThat(back.at("/questions/0/guaranteed").asBoolean()).isFalse();
+    assertThat(told()).isEqualTo(refusal);
+    assertThat(csv.answerRows(human,practice,answer(back,true))).containsEntry("entered",2);
+  }
+
+  @Test @Tag("columnAccess") @Tag("meanings") @Tag("onlyCopies") void independentWindowsMergeOnlyTheirOwnAnswers() {
+    var practice=scope.practiceRef();
+    allHeld(firstMeaning());
+    // Split the refused fixture into two independent keys.
+    var basis=parse(db.sql("select basis from ouf_onboarding.csv_row_refusal where practice_id=:p")
+        .param("p",practice).query(String.class).single().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    var groups=(com.fasterxml.jackson.databind.node.ArrayNode)basis.at("/plan/groups");
+    ObjectNode second=groups.get(0).deepCopy();
+    second.put("id","second").putArray("key").add("titolo");
+    second.putArray("when").addObject().put("field","sigla").putArray("in").add("M02");
+    groups.add(second);
+    db.sql("update ouf_onboarding.csv_row_refusal set basis=:b where practice_id=:p")
+        .param("b",canonical(basis)).param("p",practice).update();
+    var a=csv.rowSheet(human,null,practice,null);
+    var b=csv.rowSheet(human,null,practice,null);
+    assertThat(csv.answerRows(human,practice,answer(a,"sigla",true))).containsEntry("entered",1);
+    assertThat(csv.answerRows(human,practice,answer(b,"titolo",true))).containsEntry("entered",2);
+    restartRows();
+    assertThat(csv.rowSheet(human,null,practice,null).at("/choices/guaranteed")).hasSize(2);
+    assertThat(told().get("entered").asInt()).isEqualTo(2);
   }
 
   /** The person changes the answer while the agent presents the proposal: the old answer is not the one saved. */
@@ -2356,10 +2427,11 @@ class RowCsvPersistenceTest {
     allHeld(proposal);
     var sheet=csv.rowSheet(human,null,practice,null);
     csv.answerRows(human,practice,answer(sheet,true));
+    var updated=csv.rowSheet(human,null,practice,null);
     var bytes=store.get("object://staging/"+asset);
     var late=new java.util.concurrent.atomic.AtomicBoolean();
     when(store.get("object://staging/"+asset)).thenAnswer(call->{
-      if (late.compareAndSet(false,true)) csv.answerRows(human,practice,answer(sheet,false));
+      if (late.compareAndSet(false,true)) csv.answerRows(human,practice,answer(updated,false));
       return bytes;
     });
     assertThatThrownBy(()->csv.propose(()->user,scope,1,proposal)).isInstanceOf(RuntimeException.class);
@@ -3590,6 +3662,17 @@ class RowCsvPersistenceTest {
     assertThat(udp.wire).hasSize(3);
   }
 
+  /** A visible publication always has the outcome of its load: the card of the withdrawal reads the rows there. */
+  private void outcome() {
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      db.sql("""
+          insert into ouf_onboarding.row_lot_outcome(lot_key,bundle_ref,lot_id,outcome_hash,receipt_id,artifact)
+          select :key,:ref,gen_random_uuid(),:key,receipt_id,'{"represented":2}' from ouf_onboarding.csv_execution where practice_id=:p
+          """).param("key",hash(JSON.getNodeFactory().textNode(ref))).param("ref",ref).param("p",scope.practiceRef()).update();
+    });
+  }
+
   private void phaseVisible() {
     transactions.executeWithoutResult(status->{
       db.sql("set local session_replication_role=replica").update(); // No outcome is needed here.
@@ -3814,8 +3897,275 @@ class RowCsvPersistenceTest {
     return job;
   }
 
+  private OpenDataDelivery internet() {
+    return new OpenDataDelivery(db,transactions,OpenDataRuleTest.SETTINGS,new RowVisibility(db,transactions,grants,60),
+        channel,semantic,tenant,java.time.Instant.EPOCH.toString());
+  }
+
+  private ObjectNode internetState() {
+    return JSON.createObjectNode().put("bundleRef",ref).put("number",0).put("stateHash",VisibilityWire.EMPTY)
+        .put("status","OFF").put("withdrawn",false).putNull("rule").putNull("draft").putNull("published").putNull("waiting");
+  }
+
+  private void dueInternet() {
+    db.sql("update ouf_onboarding.csv_open_data set due_at=clock_timestamp() where source_id=:s").param("s",id).update();
+  }
+
+  @Test void openDataEveryServerErrorLooksUpTheSameEventAfterRestart() throws Exception {
+    promoted();
+    var worker=internet();
+    worker.ensure(id);
+    var initial=internetState();
+    var stopped=initial.deepCopy().put("number",1).put("status","STOPPED").put("stateHash",hash(initial));
+    for(int code=500;code<600;code++) {
+      var journal=JSON.createObjectNode();
+      journal.set("state",initial);
+      OpenDataDelivery.stop(journal,tenant,id,UUID.randomUUID(),java.time.Instant.now());
+      var event=journal.required("flight");
+      var calls=new ArrayList<String>();
+      int status=code;
+      doAnswer(call->{
+        ObjectNode body=call.getArgument(0);
+        boolean lookup=call.getArgument(1);
+        assertThat(body.get("eventId")).isEqualTo(event.get("eventId"));
+        calls.add(lookup?"read":"send");
+        if(calls.size()==1) {
+          RowControlGateway.checkAvailability(RowControlGateway.OPEN_DATA,status,List.of("invalid"));
+          fail("Mancata classificazione del guasto");
+        }
+        var reply=JSON.createObjectNode().put("bodyHash",hash(event));
+        reply.set("eventId",event.get("eventId"));
+        if(lookup) reply.put("status","ABSENT").set("state",initial);
+        else reply.put("duplicate",false).put("applied",true).put("receiptRef",UUID.randomUUID().toString()).set("state",stopped);
+        return reply;
+      }).when(channel).openData(any(),anyBoolean(),any());
+      worker.launch(id,journal);
+      assertThat(worker.step(true)).isTrue();
+      assertThat(hash(worker.read(id,false).get("flight"))).isEqualTo(hash(event));
+      dueInternet();
+      assertThat(internet().step(true)).isTrue();
+      assertThat(calls).containsExactly("send","read","send");
+      assertThat(worker.read(id,false).path("result").asText()).isEqualTo("STOP");
+    }
+  }
+
+  @Test void openDataFamilyWaitSurvivesHoursButRevocationStaysEffective() throws Exception {
+    promoted();
+    var f=new OpenDataRuleTest();
+    doThrow(RowSemantic.readerUnavailable()).doReturn(f.release).when(semantic).readerCatalog(tenant,true);
+    doThrow(RowSemantic.serviceFailure(500,List.of("bad"))).doAnswer(c->f.familyReply(c.getArgument(1)))
+        .when(semantic).families(eq(tenant),any(),eq(true));
+    for(int attempt=1;attempt<=2;attempt++) {
+      assertThatThrownBy(()->internet().beforeVersion(id,f.model)).isInstanceOf(DomainFailure.class);
+      assertThat(db.sql("""
+          update ouf_onboarding.csv_open_data_family_wait set first_at=first_at-interval '4 hours',due_at=clock_timestamp()
+          where source_id=:s and not blocked and due_at>clock_timestamp() and attempts=:n
+          """).param("s",id).param("n",attempt).update()).isOne();
+    }
+    assertThat(internet().beforeVersion(id,f.model)).isNotNull();
+    var denied=new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",java.time.Duration.ofSeconds(1),"REVOKED",null,null,403);
+    doThrow(denied).when(semantic).readerCatalog(tenant,true);
+    assertThatThrownBy(()->internet().beforeVersion(id,f.model)).isInstanceOf(DomainFailure.class);
+    doReturn(f.release).when(semantic).readerCatalog(tenant,true);
+    assertThatThrownBy(()->internet().beforeVersion(id,f.model)).isInstanceOf(DomainFailure.class);
+    assertThat(db.sql("select blocked from ouf_onboarding.csv_open_data_family_wait where source_id=:s")
+        .param("s",id).query(Boolean.class).single()).isTrue();
+  }
+
+  @Test void openDataSecondWindowCannotReplaceACompletedPreparation() throws Exception {
+    promoted();
+    var f=new OpenDataRuleTest();
+    var worker=internet();
+    var practice=scope.practiceRef();
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      db.sql("update ouf_onboarding.csv_practice set column_access_enabled=true where practice_id=:p").param("p",practice).update();
+      db.sql("update ouf_onboarding.csv_receipt set model=:m where practice_id=:p")
+          .param("p",practice).param("m",canonical(f.model)).update();
+    });
+    when(grants.permitted(any(),any(),anyString(),anyString())).thenReturn(true);
+    doReturn(f.release).when(semantic).catalog(tenant);
+    doReturn(f.release).when(semantic).readerCatalog(tenant,true);
+    doAnswer(c->f.familyReply(c.getArgument(1))).when(semantic).families(eq(tenant),any(),anyBoolean());
+    var visible=new VisibilityStore(db);
+    visible.ensure(tenant,id);
+    var m=visible.read(tenant,id,false).orElseThrow();
+    m.log.set("state",f.visible.put("bundleRef",ref).put("stateHash",hash(f.model)).put("withdrawn",false));
+    visible.save(m);
+    var state=internetState();
+    when(channel.openData(any(),eq(true),any())).thenAnswer(c->{
+      ObjectNode q=c.getArgument(0);
+      var reply=q.deepCopy().retain("eventId","bodyHash").put("status","ABSENT");
+      reply.set("state",state.deepCopy());
+      return reply;
+    });
+    when(channel.openData(any(),eq(false),any())).thenAnswer(c->{
+      ObjectNode event=c.getArgument(0);
+      var reply=JSON.createObjectNode().put("bodyHash",hash(event)).put("applied",true).put("duplicate",false)
+          .put("receiptRef",UUID.randomUUID().toString());
+      reply.set("eventId",event.get("eventId"));
+      state.putObject("draft").put("number",1).put("status","READY").put("draftHash",hash(event)).putArray("signals");
+      reply.set("state",state);
+      return reply;
+    });
+    worker.ensure(id);
+    assertThat(worker.step(false)).isTrue();
+    var api=new OpenData(worker,csv);
+    var page=api.page(user,practice);
+    var body=JSON.createObjectNode().put("practice",practice.toString()).put("commandId",UUID.randomUUID().toString())
+        .put("baseNumber",0).put("baseHash",VisibilityWire.EMPTY);
+    body.set("visibilityHash",page.required("visibilityHash"));
+    body.set("draftVersion",page.required("draftVersion"));
+    body.set("input",f.input);
+    api.post(user,"prepare",VisibilityTest.bytes(body));
+    assertThat(worker.step(false)).isTrue();
+    state.putObject("waiting").put("code","EXCLUDED_ROWS_UNKNOWN").put("rows",7);
+    db.sql("""
+        update ouf_onboarding.csv_open_data set journal=jsonb_set(journal,'{state,waiting}',
+          cast(:waiting as jsonb)) where source_id=:s
+        """).param("s",id).param("waiting",canonical(state.get("waiting"))).update();
+    org.springframework.test.util.ReflectionTestUtils.setField(worker.visibility,"openData",true);
+    assertThat(worker.visibility.publications(user).at("/0/toDecide").asInt()).isEqualTo(7);
+    var ready=api.page(user,practice);
+    var reader=mock(RowCsvPractice.class);
+    when(reader.published(user,practice)).thenReturn(new RowCsvPractice.Published(id,"type",ref,"",Map.of(),f.empty,List.of()));
+    var preview=new OpenData(worker,reader);
+    var request=JSON.createObjectNode().put("practice",practice.toString()).put("part","FILE").putNull("cursor");
+    request.set("cardHash",ready.required("cardHash"));
+    request.set("draftHash",ready.requiredAt("/state/draft/draftHash"));
+    var row=JSON.createObjectNode().put("id",UUID.randomUUID().toString()).put("valueHash",hash(f.model));
+    preview.preview(user,VisibilityTest.bytes(request),query->{
+      var reply=JSON.createObjectNode().put("contract",OpenDataWire.CONTRACT).putNull("nextCursor");
+      reply.set("draftHash",query.get("draftHash"));
+      reply.putArray("header").add("id").add("a");
+      var item=reply.putArray("items").addObject();
+      item.setAll(row);
+      item.putArray("signals");
+      item.putArray("values").add("Prova");
+      return reply;
+    });
+    var approve=JSON.createObjectNode().put("practice",practice.toString()).put("commandId",UUID.randomUUID().toString())
+        .put("decision","APPROVE");
+    approve.set("cardHash",ready.get("cardHash"));
+    assertThatThrownBy(()->api.post(user,"decide",VisibilityTest.bytes(approve))).isInstanceOfSatisfying(
+        DomainFailure.class,e->assertThat(e.code()).isEqualTo("OPEN_DATA_DRAFT_CHANGED"));
+    body.put("commandId",UUID.randomUUID().toString());
+    f.input.put("title","Altra proposta");
+    assertThatThrownBy(()->api.post(user,"prepare",VisibilityTest.bytes(body))).isInstanceOfSatisfying(
+        DomainFailure.class,e->assertThat(e.code()).isEqualTo("OPEN_DATA_DRAFT_CHANGED"));
+    body.set("draftVersion",ready.required("draftVersion"));
+    f.input.putArray("rows").add(row.put("publish",false));
+    var restarted=new OpenData(internet(),csv);
+    var saved=restarted.post(user,"prepare",VisibilityTest.bytes(body));
+    assertThat(restarted.post(user,"prepare",VisibilityTest.bytes(body))).isEqualTo(saved);
+    assertThat(worker.read(id,false).at("/flight/rule/rows/0")).isEqualTo(row);
+    assertThat(worker.step(false)).isTrue();
+    assertThatThrownBy(()->preview.preview(user,VisibilityTest.bytes(request),q->{throw new AssertionError();}))
+        .isInstanceOf(DomainFailure.class);
+    state.put("status","STOPPED").put("number",1);
+    assertThat(api.page(user,practice,true).path("verifying").asBoolean()).isTrue();
+    assertThat(worker.step(false)).isTrue();
+    var updated=api.page(user,practice);
+    assertThat(updated.path("verifying").asBoolean()).isFalse();
+    assertThat(updated.at("/state/status").asText()).isEqualTo("STOPPED");
+    assertThat(updated.at("/input/rows/0")).isEqualTo(row);
+  }
+
+  @Test void openDataLostStopSurvivesThreeDaysRestartAndRestoreOfAnOlderCopy() throws Exception {
+    promoted();
+    var practice=scope.practiceRef();
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      db.sql("update ouf_onboarding.csv_practice set column_access_enabled=true where practice_id=:p")
+          .param("p",practice).update();
+    });
+    when(grants.permitted(any(),any(),anyString(),anyString())).thenReturn(true);
+    var worker=internet();
+    worker.ensure(id);
+    var initial=internetState();
+    var stopped=initial.deepCopy().put("number",1).put("status","STOPPED").put("stateHash",hash(initial));
+    var sent=new ArrayList<ObjectNode>();
+    var offline=new java.util.concurrent.atomic.AtomicBoolean(true);
+    when(channel.openData(any(),eq(true),any())).thenAnswer(call->{
+      ObjectNode q=call.getArgument(0);
+      var reply=q.deepCopy().retain("eventId","bodyHash");
+      if(sent.isEmpty()) {
+        reply.put("status","ABSENT").set("state",initial);
+      } else {
+        if(offline.getAndSet(false)) throw RowRetry.unavailable(507,List.of("bad"));
+        assertThat(q.path("eventId")).isEqualTo(sent.getFirst().get("eventId"));
+        assertThat(q.path("bodyHash").asText()).isEqualTo(hash(sent.getFirst()));
+        reply.put("applied",true).put("duplicate",true).put("receiptRef",UUID.randomUUID().toString()).set("state",stopped);
+      }
+      return reply;
+    });
+    when(channel.openData(any(),eq(false),any())).thenAnswer(call->{
+      sent.add(call.getArgument(0));
+      throw new RowDelivery.Transient(30,503);
+    });
+    assertThat(worker.step(false)).isTrue();
+    var commands=new OpenData(worker,csv);
+    var command=JSON.createObjectNode().put("practice",practice.toString()).put("commandId",UUID.randomUUID().toString());
+    var colleague=new PrincipalContext("other",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
+        Set.of(RowVisibility.OTHERS));
+    assertThatThrownBy(()->commands.post(colleague,"stop",VisibilityTest.bytes(command))).isInstanceOf(SecurityException.class);
+    String excluded=UUID.randomUUID().toString();
+    db.sql("""
+        update ouf_onboarding.csv_open_data set journal=jsonb_set(journal,'{exclusions}',
+          cast(:proof as jsonb)) where source_id=:s
+        """).param("s",id).param("proof",canonical(JSON.createObjectNode().put(excluded,hash(initial)))).update();
+    commands.post(user,"stop",VisibilityTest.bytes(command));
+    assertThat(worker.step(true)).isTrue();
+    assertThat(worker.step(true)).isFalse();
+    assertThat(worker.read(id,false).at("/flight/action").asText()).isEqualTo("STOP");
+    assertThat(worker.gate(id,ref,true)).isEqualTo(VisibilityDelivery.Gate.HIDE);
+    travel(java.time.Duration.ofHours(72));
+    assertThat(udp.readable(ref)).isFalse();
+    db.sql("""
+        update ouf_onboarding.csv_open_data set first_at=first_at-interval '72 hours',attempts=150
+        where source_id=:s
+        """).param("s",id).update();
+    var backup=new OpenDataRecovery(db,tenant);
+    var epoch=java.time.Instant.now().minusSeconds(1);
+    var recovery=new VisibilityRecovery(db,tenant,epoch);
+    org.springframework.test.util.ReflectionTestUtils.setField(recovery,"internet",backup);
+    var exported=parseFile(canonical(transactions.execute(status->recovery.snapshot())));
+    var item=exported.requiredAt("/publications/0");
+    var snapshot=item.required("openData");
+    db.sql("""
+        update ouf_onboarding.csv_open_data set journal='{}',attempts=0,first_at=null,waiting=null,due_at=null
+        where source_id=:s
+        """).param("s",id).update();
+    transactions.executeWithoutResult(status->recovery.restore(exported));
+    assertThat(hash(backup.snapshot(id))).isEqualTo(hash(snapshot));
+    assertThat(internet().read(id,false).path("exclusions").path(excluded).asText()).isEqualTo(hash(initial));
+    commands.post(user,"stop",VisibilityTest.bytes(command.put("commandId",UUID.randomUUID().toString())));
+    assertThat(internet().step(true)).isFalse();
+    assertThat(db.sql("select attempts from ouf_onboarding.csv_open_data where source_id=:s and not blocked")
+        .param("s",id).query(Integer.class).single()).isEqualTo(150);
+    assertThat(db.sql("select alert from ouf_onboarding.csv_open_data_attention where source_id=:s")
+        .param("s",id).query(Boolean.class).single()).isTrue();
+    dueInternet();
+    assertThat(internet().step(true)).isTrue();
+    var later=backup.snapshot(id);
+    assertThat(later.at("/progress/attempts").asLong()).isEqualTo(151);
+    assertThat(later.at("/progress/firstAt")).isEqualTo(snapshot.at("/progress/firstAt"));
+    transactions.executeWithoutResult(status->backup.restore(id,item,java.time.Instant.now()));
+    assertThat(backup.snapshot(id)).isEqualTo(later);
+    dueInternet();
+    assertThat(internet().step(true)).isTrue();
+    assertThat(worker.read(id,false).at("/state/status").asText()).isEqualTo("STOPPED");
+    assertThat(sent).hasSize(1);
+    commands.post(user,"stop",VisibilityTest.bytes(command));
+    assertThat(worker.step(true)).isFalse();
+    assertThat(db.sql("select count(*) from ouf_onboarding.csv_open_data_history where source_id=:s and kind='STOP_DELAYED'")
+        .param("s",id).query(Integer.class).single()).isOne();
+    assertThat(worker.read(id,false).has("blocked")).isFalse();
+  }
+
   @Test void visibilityCommandsRaceAndRecoverWithoutTheOriginalFile() throws Exception {
     promoted();
+    outcome();
     var practice=scope.practiceRef();
     var model=new RowCsvAccessTest().basis;
     RowCsvAccessTest.link(model);
@@ -4006,6 +4356,7 @@ class RowCsvPersistenceTest {
   /** The columns of the publication, all public, and a UDP that keeps its own state. */
   private VisibilityDelivery visible(java.time.Instant epoch) throws Exception {
     promoted();
+    outcome();
     var model=new RowCsvAccessTest().basis;
     transactions.executeWithoutResult(status->{
       db.sql("set local session_replication_role=replica").update();
@@ -4604,6 +4955,68 @@ class RowCsvPersistenceTest {
     var page=pageOf.page(user,scope.practiceRef());
     assertThat(page.get("done").asBoolean()).isTrue();
     assertThat(page.get("reason").asText()).isEqualTo("motivo");
+  }
+
+  /** Whatever the file on the internet was waiting for, the withdrawal wins, and nothing more is sent. */
+  @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(strings={"NEVER","PUBLIC","BLOCKED","PREPARE","APPROVE","STOP_BASE","STOP"})
+  void aWithdrawalAlsoClosesTheInternet(String moment) throws Exception {
+    settleVisibility(visible(java.time.Instant.EPOCH));
+    var internet=internet();
+    internet.ensure(id);
+    org.springframework.test.util.ReflectionTestUtils.setField(pageOf,"openData",true);
+    boolean ever=!moment.equals("NEVER");
+    var state=internetState();
+    if(ever) {
+      state.put("number",3).put("status","ACTIVE").put("stateHash",hash(state)).putObject("rule").put("name","prova");
+      var journal=JSON.createObjectNode();
+      journal.set("state",state);
+      if(moment.equals("STOP")) OpenDataDelivery.stop(journal,tenant,id,UUID.randomUUID(),java.time.Instant.now());
+      if(moment.equals("STOP_BASE")) journal.put("stop",UUID.randomUUID().toString());
+      if(Set.of("PREPARE","APPROVE").contains(moment)) journal.set("flight",OpenDataWire.event(UUID.randomUUID(),tenant,id,state,4,moment,
+          moment.equals("PREPARE")?JSON.createObjectNode():null,moment.equals("PREPARE")?null:hash(state),UUID.randomUUID(),java.time.Instant.now()));
+      // A long pause, or a check that had given up.
+      db.sql("""
+          update ouf_onboarding.csv_open_data set journal=cast(:j as jsonb),attempts=130,first_at=clock_timestamp()-interval '30 hours',
+            blocked=:b,due_at=case when not :b then clock_timestamp()+interval '20 days' end where source_id=:s
+          """).param("j",canonical(journal)).param("b",moment.equals("BLOCKED")).param("s",id).update();
+    }
+    var card=pageOf.page(user,scope.practiceRef()).required("withdrawal");
+    assertThat(card.path("internet").asText()).isEqualTo(ever?"PUBLIC":"");
+    retire(user,retirement(card,"motivo"));
+    // Not before the receipt of the withdrawal: until then the page says that it is waiting.
+    internet.step(true);
+    verify(channel,never()).openData(any(),anyBoolean(),any());
+    assertThat(pageOf.page(user,scope.practiceRef()).path("internet").asText("")).isEqualTo(ever?"LEAVING":"");
+    assertThat(withdrawals(java.time.Instant.EPOCH).step()).isTrue();
+    var asked=new java.util.concurrent.atomic.AtomicInteger();
+    doAnswer(call->{
+      ObjectNode query=call.getArgument(0);
+      assertThat((boolean)call.getArgument(1)).as("only reads").isTrue();
+      int n=asked.incrementAndGet();
+      if(n==1) throw new RowDelivery.Transient(0,503);
+      if(n>2) state.put("status","STOPPED").put("withdrawn",true);
+      var reply=JSON.createObjectNode().put("bodyHash",hash(query)).put("status","ABSENT");
+      reply.set("eventId",query.get("eventId"));
+      return reply.set("state",state);
+    }).when(channel).openData(any(),anyBoolean(),any());
+    for(int i=1;i<=3;i++) {
+      assertThat(internet().step(i%2==0)).as("after a restart").isTrue();
+      if(i<3) {
+        assertThat(internet().step(false)).as("a pause between two attempts").isFalse();
+        assertThat(pageOf.page(user,scope.practiceRef()).path("internet").asText("")).isEqualTo(ever?"LEAVING":"");
+        dueInternet();
+      }
+    }
+    assertThat(internet().step(false)).isFalse();
+    assertThat(asked).hasValue(3);
+    assertThat(pageOf.page(user,scope.practiceRef()).path("internet").asText("")).isEqualTo(ever?"OUT":"");
+    assertThat(db.sql("select phase||' '||(due_at is null and first_at is null and waiting is null and not blocked) from ouf_onboarding.csv_open_data where source_id=:s")
+        .param("s",id).query(String.class).single()).isEqualTo("READ true");
+    assertThat(db.sql("select count(*) from ouf_onboarding.csv_open_data_attention where source_id=:s").param("s",id)
+        .query(Integer.class).single()).isZero();
+    // A recovery asks again.
+    org.springframework.test.util.ReflectionTestUtils.setField(pageOf,"cutoff",java.time.Instant.now().plusSeconds(60).toString());
+    assertThat(pageOf.page(user,scope.practiceRef()).path("internet").asText("")).isEqualTo(ever?"LEAVING":"");
   }
 
   @Test void theChatFollowsTheWithdrawalUpToItsReceipt() throws Exception {
@@ -7851,7 +8264,7 @@ class RowCsvPersistenceTest {
           List.of("403","120","SOURCE_ADMISSION_DENIED","120"),List.of("403","","SOURCE_ADMISSION_DENIED",""),
           List.of("409","","SOURCE_REQUEST_REJECTED",""),List.of("503","30","SOURCE_UNAVAILABLE","30"),List.of("400","","SOURCE_REQUEST_INVALID",""),
           List.of("422","","SOURCE_REQUEST_INVALID",""),List.of("413","","SOURCE_REQUEST_INVALID",""),
-          List.of("500","","SOURCE_RESPONSE_INVALID",""))) {
+          List.of("500","","SOURCE_UNAVAILABLE",""))) {
         status[0]=Integer.parseInt(c.get(0));
         retry[0]=c.get(1).isEmpty()?null:c.get(1);
         assertThatThrownBy(()->org.springframework.test.util.ReflectionTestUtils.invokeMethod(real,"send",request,false,false))

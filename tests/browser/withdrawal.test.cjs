@@ -16,15 +16,15 @@ const card=n=>({practice,name:'elenco.csv',bundleRef:'ref',rows:1234,approver:'p
 
 /** The service in memory: it decides once, whatever the page does. Every window shares it. */
 function service() {
-  return {number:0,done:false,effects:0,posts:[],answers:new Map(),fail:[],late:false,at:null,
+  return {number:0,internet:null,done:false,effects:0,posts:[],answers:new Map(),fail:[],late:false,at:null,
     page() {
-      const base={practice,name:'elenco.csv',owner:true,withdrawn:!!this.reason,done:this.done,csrfHeader:'X-CSRF-TOKEN',csrfToken:'t',
+      const base={practice,name:'elenco.csv',owner:true,withdrawn:!!this.reason,done:this.done,internet:this.reason?this.internet:null,csrfHeader:'X-CSRF-TOKEN',csrfToken:'t',
         fields,links:{},history:[]};
       if (this.reason) return {...base,at:'2026-12-26T10:00:00Z',actor:'persona-1',actorName:'Ada Rossi',reason:this.reason,
         history:[{kind:'WITHDRAW',actor:'persona-1',name:'Ada Rossi',at:'2026-12-26T10:00:00Z',before:{columns:['urn:a','urn:b'],links:[]},after:{columns:[],links:[]}}]};
       const open=card(this.number).open;
       return {...base,dependencies:{'urn:a':[],'urn:b':[]},warnings:{},selected:open.columns,outside:[],busy:false,closing:false,hidden:false,
-        confirmation:false,delayed:false,state:{number:this.number,stateHash:hash(this.number),bundleRef:'ref',withdrawn:false,open},withdrawal:card(this.number)};
+        confirmation:false,delayed:false,state:{number:this.number,stateHash:hash(this.number),bundleRef:'ref',withdrawn:false,open},withdrawal:{...card(this.number),...(this.internet?{internet:'PUBLIC'}:{})}};
     },
     post(body) {
       this.posts.push(body);
@@ -50,10 +50,12 @@ async function open(owner,run,size) {
     const asset={'review.js':['published-data.js','text/javascript'],'review.css':['published-data.css','text/css']}[url];
     if (asset) {
       res.writeHead(200,{'Content-Type':asset[1]});
-      return res.end(assets(asset[0]));
+      return res.end(owner.internet ? assets(asset[0])+'\n;'+assets(asset[0].replace('published-data','open-data')) : assets(asset[0]));
     }
     if (url.startsWith('api/rows')) return owner.reason ? json(404,{}) : json(200,{name:'elenco.csv',identity:'i',count:1,columns:['Indirizzo'],verified:[true],rows:[['Via Prova 1']],nextCursor:null});
     if (url.startsWith('api/visibility')) return json(200,owner.page());
+    if (url.startsWith('api/open-data')) return owner.reason ? json(404,{}) : json(200,{name:'elenco.csv',history:[],csrfHeader:'X',csrfToken:'t',
+      state:{status:'ACTIVE',number:1,stateHash:'h',published:{url:'https://public.test/elenco',publishedAt:'2026-12-21T10:00:00Z',rows:12}}});
     if (url==='api/publications') return json(200,[{practice,name:'elenco.csv',owner:true,withdrawn:!!owner.reason,done:owner.done}]);
     if (url==='api/withdraw' && req.method==='POST') {
       let raw='';
@@ -68,7 +70,8 @@ async function open(owner,run,size) {
       return;
     }
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
-    res.end(assets('published-data.html').toString('utf8').replace('data-enabled="false"','data-enabled="true"'));
+    res.end(assets('published-data.html').toString('utf8').replace('data-enabled="false"','data-enabled="true"')
+      .replace('<section id="visibility"',(owner.internet ? assets('open-data.html') : '')+'<section id="visibility"'));
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const browser=await chromium.launch();
@@ -139,6 +142,30 @@ test('scheda, avvisi, motivo obbligatorio, conferma da tastiera, ritirata solo c
     const list=await visit('');
     await list.getByText('elenco.csv · ritirata').waitFor();
     assert.deepEqual(Object.keys(owner.posts[0]).sort(),['baseHash','baseNumber','cardHash','cardId','commandId','practice','reason']);
+  });
+});
+
+test('il file su internet: avviso prima, attesa, poi conferma, senza comandi rimasti',async()=>{
+  const owner=service();
+  owner.internet='LEAVING';
+  await open(owner,async visit=>{
+    const page=await visit();
+    await page.getByText('Il file è su internet.').waitFor();
+    await start(page).click();
+    await page.getByText('Il ritiro toglie il file anche da internet.').waitFor();
+    await picture(page,'7-scheda-internet');
+    await motive(page).fill('motivo');
+    await confirm(page).click();
+    await page.getByText('anche da internet. Sto aspettando la conferma.').waitFor();
+    assert.equal(await page.locator('#open-data').isVisible(),false);
+    assert.equal(await page.getByRole('button',{name:'Togli da internet'}).count(),0);
+    owner.done=true;
+    await page.getByText(/Ritirata il/).waitFor({timeout:15000});
+    assert.equal(await page.getByText('Il file non è più su internet.').count(),0);
+    owner.internet='OUT'; // The page finds out by itself.
+    await page.getByText('Il file non è più su internet.').waitFor({timeout:15000});
+    assert.equal(await page.locator('#open-data').isVisible(),false);
+    await picture(page,'8-tolto-da-internet');
   });
 });
 

@@ -49,6 +49,7 @@
               "PUBLISH",
               "WITHDRAW",
               "VISIBILITY",
+              "OPEN_DATA",
               "INSTALL",
               "INSTALLED",
               "HEAD",
@@ -138,6 +139,7 @@
                   "MAPPING_READ",
                   "WITHDRAW",
                   "VISIBILITY",
+                  "OPEN_DATA",
                   "INSTALL",
                   "DECISION"
                 ]
@@ -477,6 +479,17 @@
                 "scope": {"const": "ouf.udp.onboarding.visibility.write"},
                 "url": {"pattern": "/api/internal/v1/udp/row-model/onboarding/visibility$"},
                 "lookupUrl": {"pattern": "/api/internal/v1/udp/row-model/onboarding/visibility/lookup$"}
+              }
+            },
+            {
+              "properties": {
+                "operation": {"const": "OPEN_DATA"},
+                "sourceId": {"const": "$CSV"},
+                "recipient": {"const": "UDP"},
+                "producer": {"const": "ONBOARDING"},
+                "scope": {"const": "ouf.udp.onboarding.open-data.write"},
+                "url": {"pattern": "/api/internal/v1/udp/row-model/onboarding/open-data$"},
+                "lookupUrl": {"pattern": "/api/internal/v1/udp/row-model/onboarding/open-data/lookup$"}
               }
             },
             {

@@ -214,6 +214,61 @@ class RowCsvRowsTest {
     assertThat(frozen.rows().twins()).isEmpty();
   }
 
+  @Test void theAnswerBelongsToTheKeyColumn() {
+    String csv="codice;alternativa\nA;X\nA;X\n";
+    var plan=basis(csv,";","codice");
+    var yes=guaranteed("codice");
+    group(plan).put("reason","Altra regola");
+    assertThat(yes.of(plan)).isEqualTo(yes);
+    group(plan).putArray("key").add("alternativa");
+    assertThat(yes.of(plan)).isEqualTo(RowCsvChoices.NONE);
+    assertThat(rows(plan,csv,yes.of(plan))).containsOnly("!KEY_REPEATED");
+  }
+
+  @Test void aMissingLinkedKeyCannotBeFixedByConfirmingCopies() {
+    String csv="codice;via\n1;\n1;\n";
+    var plan=basis(csv,";","codice");
+    step(plan,"via");
+    for (var choice:List.of(RowCsvChoices.NONE,guaranteed("codice"))) {
+      var result=told(plan,csv,choice);
+      assertThat(result.get("entered").asInt()).isZero();
+      assertThat(result.get("held").asInt()).isEqualTo(2);
+      assertThat(result.get("questions")).isEmpty();
+      assertThat(new RowCsvSheet(plan,bytes(csv),choice).view().get("questions")).isEmpty();
+    }
+  }
+
+  @Test void rowsWithoutLinksStillCollideOnTheAlternativeKey() {
+    String csv="codice;alternativa;via\nA;X;u\nA;Y;v\nB;X;\nC;Y;\n";
+    var plan=basis(csv,";","codice");
+    step(plan,"via");
+    var questions=RowCsvFiles.freeze(plan,bytes(csv)).rows().better();
+    group(plan).putArray("key").add("alternativa");
+    var actual=told(plan,csv,RowCsvChoices.NONE).get("entered").asInt();
+    assertThat(actual).isZero();
+    assertThat(questions).noneMatch(q->"alternativa".equals(q.question().alternative()));
+    for (var q:questions) if (q.code().equals(RowCsvRows.REDUNDANT)) {
+      group(plan).putArray("key").add(q.question().alternative());
+      assertThat(q.question().no().entered()).isEqualTo(told(plan,csv,RowCsvChoices.NONE).get("entered").asInt());
+    }
+  }
+
+  @Test void alternativeAndSentenceCountBothGroups() {
+    String csv="codice;alternativa;tipo\nA;X;a\nB;Y;a\nC;Z;a\nD;X;b\nD;Y;b\n";
+    var plan=basis(csv,";","codice");
+    var other=group(plan).deepCopy().put("id","second");
+    other.putArray("when").addObject().put("field","tipo").putArray("in").add("b");
+    ((ArrayNode)plan.at("/plan/groups")).add(other);
+    var suggestion=RowCsvFiles.freeze(plan,bytes(csv)).rows().better().getFirst();
+    var question=suggestion.question();
+    assertThat(question.yes().entered()).isEqualTo(3);
+    assertThat(question.no().entered()).isEqualTo(5);
+    assertThat(suggestion.message()).contains("«second»","entrano "+question.yes().entered()+" righe su 5",
+        "«alternativa» ne entrerebbero "+question.no().entered());
+    other.putArray("key").add(question.alternative());
+    assertThat(told(plan,csv,RowCsvChoices.NONE).get("entered").asInt()).isEqualTo(question.no().entered());
+  }
+
   @Test void copiesShareTheFateOfTheFirst() {
     String csv="codice;via\n1;\n1;\n2;a\n";
     var basis=basis(csv,";","codice");

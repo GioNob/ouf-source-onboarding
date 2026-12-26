@@ -788,6 +788,14 @@
       if (!reply) return;
       const {response,data:result}=reply;
       lastResponse=response;
+      if (job.rows && response.status===200 && result.state==='REFUSED' && uuid.test(auth.card.onboarding_version_id)) {
+        forgetMeaning(job.id);
+        const url=new URL(location.href);
+        url.search='';
+        url.searchParams.set('practice',auth.card.onboarding_version_id);
+        location.replace(url);
+        return;
+      }
       if (response.status===202 && result.state==='VERIFYING' && whole) return waitMeaning(item,job,response,null,true);
       const code=result.code || result.detail;
       if ([409,412].includes(response.status) && (staleError({code}) || ['CSV_REVIEW_STALE','CSV_STALE_VERSION'].includes(code))) {
@@ -1797,7 +1805,7 @@
   }
   const sameSet=(a,b)=>a.size===b.size && [...a].every(value=>b.has(value));
   const sameRows=(a,b)=>sameSet(a.notRecords,b.notRecords) && sameSet(a.guaranteed,b.guaranteed);
-  const pendingRows=book=>!!book.local && !(book.data && sameRows(book.local,savedRows(book.data)));
+  const pendingRows=book=>!!book.local && (!!book.changed?.size || !(book.data && sameRows(book.local,savedRows(book.data))));
   // Another window may have saved other choices in the meantime: the changes made here go on top of those.
   function moveRows(book) {
     const saved=savedRows(book.data), local=book.local, base=book.sent && sameRows(saved,book.sent) ? book.sent : book.base;
@@ -1808,8 +1816,17 @@
     const keys=new Set([...saved.guaranteed,...book.data.questions.map(question=>keyOf(question.key))]);
     const next={notRecords:move(local.notRecords,base.notRecords,saved.notRecords),
       guaranteed:new Set([...move(local.guaranteed,base.guaranteed,saved.guaranteed)].filter(key=>keys.has(key)))};
+    // An explicit No also counts when the original question was unanswered.
+    if (book.changed) {
+      const available=new Set(book.data.questions.map(q=>keyOf(q.key)));
+      for (const key of book.changed) {
+        if (!available.has(key)) book.changed.delete(key);
+        else if (local.guaranteed.has(key)) next.guaranteed.add(key);
+        else next.guaranteed.delete(key);
+      }
+    }
     book.base=saved;
-    book.local=sameRows(next,saved) ? null : next;
+    book.local=!book.changed?.size && sameRows(next,saved) ? null : next;
   }
   const rowCount=n=>n===1?'1 riga':number(n)+' righe';
   // Every row of the file is in one of these numbers.
@@ -1923,7 +1940,14 @@
         box.checked=n===count;
         box.indeterminate=n>0 && n<count;
       }
-      for (const question of data.questions) if (question.yes) question.yes.checked=guaranteed.has(keyOf(question.key));
+      for (const question of data.questions) if (question.yes) {
+        const key=keyOf(question.key);
+        question.yes.checked=guaranteed.has(key);
+        if (asking) {
+          question.no.checked=!question.yes.checked && (question.version>0 || book.changed.has(key));
+          question.yes.disabled=question.no.disabled=!!book.sending;
+        }
+      }
       if (!bar) return;
       const waiting=pendingRows(book), item=card && cards.get(card.challenge_id);
       // The button that has started the count stays reachable: the focus is on it.
@@ -1931,8 +1955,8 @@
       bar.text.textContent=asking ? waiting ? 'Registra la risposta, poi torna alla chat.' : 'La risposta è quella già contata qui sopra.' : busyElsewhere ? 'Controllo in corso. Potrai applicare le scelte sulle righe quando finisce.' : waiting ? 'Hai cambiato le scelte sulle righe. Applicale per ricontare le righe e ricontrollare i valori: l’approvazione si riattiva dopo.' :
         'Le scelte sulle righe sono quelle già contate qui sopra.';
       bar.box.className=waiting ? 'warnings csv-rows-bar' : 'csv-rows-bar';
-      bar.apply.disabled=!waiting || busyElsewhere;
-      bar.undo.disabled=!waiting;
+      bar.apply.disabled=!waiting || busyElsewhere || !!book.sending;
+      bar.undo.disabled=!waiting || !!book.sending;
     }
     function rowItem(item,list,why=true) {
       const line=element('li','',list), name='Riga '+number(item.line);
@@ -1976,7 +2000,14 @@
         const label=element('label','',group), input=element('input','',label);
         input.type='radio'; input.name='rows-key-'+i; input.id=id+i; input.autocomplete='off';
         element('span',text,label);
-        input.onchange=()=>{ if (input.checked) edit(next=>{ if (yes) next.guaranteed.add(keyOf(question.key)); else next.guaranteed.delete(keyOf(question.key)); }); };
+        input.onchange=()=>{ if (input.checked && !book.sending) edit(next=>{
+          const key=keyOf(question.key);
+          if (asking) {
+            if (yes===question.guaranteed && (yes || question.version>0)) book.changed.delete(key);
+            else book.changed.add(key);
+          }
+          if (yes) next.guaranteed.add(key); else next.guaranteed.delete(key);
+        }); };
         return input;
       };
       question.yes=answer('row-yes-','Sì: ne entra una per ogni gruppo di righe uguali.',true);
@@ -1989,7 +2020,7 @@
       for (const button of [bar.apply,bar.undo]) button.type='button';
       bar.apply.id='row-apply'; bar.undo.id='row-undo'; bar.undo.className='secondary';
       bar.apply.onclick=apply;
-      bar.undo.onclick=()=>{ book.local=null; for (const {no} of data.questions) no.checked=false; sync(); controls(); $('rows-title')?.focus(); };
+      bar.undo.onclick=()=>{ book.local=null; book.changed?.clear(); for (const {no} of data.questions) no.checked=false; sync(); controls(); $('rows-title')?.focus(); };
     };
     if (asking) addBar('Registra la risposta',()=>view.answer(bar.apply));
     for (const [i,group] of data.groups.entries()) {
@@ -2098,14 +2129,20 @@
     status('Correggi il file e caricalo di nuovo. Se invece il file è giusto, torna alla chat e chiedi di rivedere che cosa distingue una riga dall’altra.');
     const article=element('article','',$('cards'));
     article.className='card';
-    const name=element('h2','Righe del file',article), section=element('section','',article), book={attempts:0,local:null};
+    const name=element('h2','Righe del file',article), section=element('section','',article), book={attempts:0,local:null,changed:new Set()};
     const source='api/practices/'+id+'/rows';
     function mount() {
       section.replaceChildren();
       rowsView(book,section,{source,answer:send});
       const show=book.view.show;
       book.view.show=()=>{
-        if (book.data) told(book.data);
+        if (book.data) {
+          told(book.data);
+          if (book.conflict) status(book.changed.size ?
+            'Le risposte sono cambiate in un’altra finestra. Ho ricaricato i conteggi e conservato le tue scelte non inviate. Controllale e registrale.' :
+            'La proposta è cambiata. Ho ricaricato le domande disponibili.',true);
+          book.conflict=false;
+        }
         show();
       };
       book.view.moved=moved;
@@ -2116,29 +2153,48 @@
         $('title').textContent='Una parte delle righe può entrare';
         $('intro').textContent='Hai risposto alla domanda sulle righe uguali. Il caricamento non è iniziato.';
         status('Torna alla chat e chiedi di continuare. Prima del caricamento vedrai la scheda da approvare.');
-      } else if (answerable) {
+      } else {
+        $('title').textContent='Nessuna riga può entrare';
+        if (!answerable) {
+          $('intro').textContent='Nessuna riga può essere caricata. Qui trovi i motivi.';
+          return status('Correggi il file oppure torna alla chat per rivedere la proposta.');
+        }
         $('intro').textContent='In questa tabella nessuna riga può essere caricata così com’è. Qui trovi il motivo di ognuna e una domanda.';
         status('Rispondi alla domanda qui sotto: se la risposta è sì, una parte delle righe può entrare. Se è no, correggi il file e caricalo di nuovo.');
       }
     }
     // The same answer sent twice has the same effect, so a lost reply only asks to press again.
-    async function send(button) {
-      const {basisHash,version,csrfHeader,csrfToken}=book.data, guaranteed=[...book.local.guaranteed].sort().map(key=>JSON.parse(key));
-      button.disabled=true;
+    async function send() {
+      if (book.sending || !book.changed.size) return;
+      const {basisHash,version,csrfHeader,csrfToken,questions}=book.data;
+      const versions=questions.filter(q=>book.changed.has(keyOf(q.key))).map(({key,version})=>({key,version}));
+      const guaranteed=versions.map(q=>q.key).filter(key=>book.local.guaranteed.has(keyOf(key)));
+      const intent={configurationHash:basisHash,expectedVersion:version,notRecords:[],guaranteed,versions};
+      const fingerprint=JSON.stringify(intent);
+      if (book.request?.fingerprint!==fingerprint)
+        book.request={fingerprint,body:JSON.stringify({...intent,commandKey:crypto.randomUUID()})};
+      book.sending=true;
+      book.view.sync();
       status('Sto registrando la risposta.');
       let response;
       try {
         response=await ThsSession.fetch(source,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
           headers:{'Content-Type':'application/json',[csrfHeader]:csrfToken},
-          body:JSON.stringify({configurationHash:basisHash,expectedVersion:version,commandKey:crypto.randomUUID(),notRecords:[],guaranteed})});
+          body:book.request.body});
       } catch { /* The answer may have arrived: pressing again is safe. */ }
+      book.sending=false;
       if (response?.ok || response?.status===412) {
-        book.local=null;
+        book.request=null;
+        book.conflict=!response.ok;
+        if (response.ok) {
+          book.local=null;
+          book.changed.clear();
+        }
         mount();
         $('rows-title').focus();
         return;
       }
-      button.disabled=false;
+      book.view.sync();
       status(response && response.status<500 && response.status!==429 ? response.status===403 || response.status===404 ? 'Non puoi rispondere per questa tabella.' :
         'La risposta non è stata accettata. Ricarica la pagina e riprova.' : 'Non so se la risposta è stata registrata. Premi di nuovo «Registra la risposta».',true);
     }

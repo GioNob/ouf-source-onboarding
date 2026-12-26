@@ -402,7 +402,8 @@
     const effects=child(block,'ul');
     for (const text of ['I dati spariscono per tutti. Questa pubblicazione non si può ripristinare.',
       'Il file originale resta conservato. Le copie già scaricate restano a chi le ha.',
-      'Se il file era giusto ma il significato sbagliato, dopo il ritiro puoi ripubblicarlo.']) child(effects,'li',text);
+      'Se il file era giusto ma il significato sbagliato, dopo il ritiro puoi ripubblicarlo.',
+      ...(card.internet ? ['Il ritiro toglie il file anche da internet.'] : [])]) child(effects,'li',text);
     const label=child(block,'label','Perché la ritiri? (obbligatorio, al massimo 500 caratteri)');
     const box=child(block,'textarea');
     label.htmlFor=box.id='withdrawal-reason';
@@ -433,6 +434,7 @@
     withdrawal();
     if (page.withdrawn) {
       withdrawn=true;
+      document.dispatchEvent(new Event('ouf-withdrawn')); // The section about the internet has nothing left to do.
       byId('held').hidden=true;
       stop();
       const who=person(page.actorName,page.actor);
@@ -441,6 +443,8 @@
         child(panel,'strong','Ritiro in corso. Sto riprovando da solo.');
         child(panel,'p','Chiesto il '+when(page.at)+(who?' da '+who:'')+'. I dati non sono già più in questa pagina. Non devi fare nulla.');
       }
+      if (page.internet) child(panel,'p',page.internet==='OUT' ? 'Il file non è più su internet.' :
+        'Il ritiro toglie il file anche da internet. Sto aspettando la conferma.');
       if (page.reason) child(panel,'p','Motivo: '+page.reason);
       if (!page.actor || !page.reason) child(panel,'p','Chi e perché non sono disponibili. Succede dopo un ripristino, o se il ritiro non è partito da questa pagina.');
       child(panel,'p','Il file originale è conservato. Per pubblicarlo di nuovo, anche con un altro significato, ricaricalo dalla chat. Questa pubblicazione resta ritirata.');
@@ -494,7 +498,7 @@
   function watch() {
     clearTimeout(timer);
     timer=null;
-    const waiting=page && (page.withdrawn ? !page.done : !page.state || page.busy || page.closing ||
+    const waiting=page && (page.withdrawn ? !page.done || page.internet==='LEAVING' : !page.state || page.busy || page.closing ||
       page.hidden && !page.card && (page.owner || !page.confirmation));
     if (!waiting) polls=0;
     else timer=setTimeout(()=>submitting ? watch() : refresh(null,true),Math.min(60,3+polls++)*1000);

@@ -19,6 +19,7 @@ public final class VisibilityRecovery {
   private final VisibilityStore store;
   private final String tenant;
   private final Instant epoch;
+  private OpenDataRecovery internet;
 
   VisibilityRecovery(JdbcClient db,String tenant,Instant epoch) {
     this.db=db;
@@ -42,6 +43,8 @@ public final class VisibilityRecovery {
       boolean exporting=args[0].equals("esporta");
       var command=new VisibilityRecovery(JdbcClient.create(ds),env("OUF_ONB_ROW_MODEL_WORKLOAD_TENANT"),
           exporting?Instant.EPOCH:Instant.parse(env("OUF_ONB_ROW_MODEL_PERMITS_NOT_BEFORE")));
+      if(Boolean.parseBoolean(System.getenv("OUF_ONB_OPEN_DATA_ENABLED")))
+        command.internet=new OpenDataRecovery(command.db,command.tenant);
       if(exporting) {
         var file=Path.of(args[1]);
         var snapshot=tx.execute(status->command.snapshot());
@@ -76,6 +79,7 @@ public final class VisibilityRecovery {
           var pending=item.putObject("pending");
           for(String section:List.of("sending","pending")) if(journal.has(section)) pending.setAll((ObjectNode)journal.get(section));
           if(journal.has("ceiling")) item.set("ceiling",journal.get("ceiling"));
+          if(internet!=null) item.set("openData",internet.snapshot(r.getString(1)));
           return item;
         }).list().forEach(items::add);
     var withdrawals=snapshot.putArray("withdrawals");
@@ -128,6 +132,7 @@ public final class VisibilityRecovery {
     for(var entry:active) {
       String source=entry.getKey(),ref=entry.getValue();
       var item=exported.remove(ref);
+      if(internet!=null) internet.restore(source,item,epoch);
       store.ensure(tenant,source);
       var m=store.read(tenant,source,true).orElseThrow();
       // A stale opening must not leave the restored queue. Fold every unresolved restriction back in.

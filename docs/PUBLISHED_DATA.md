@@ -57,6 +57,8 @@ Con `visibility-enabled` acceso, chi ha approvato trova nella pagina la voce «R
 
 Il ritiro usa la stessa strada di una fonte disattivata: non ce n’è una seconda. Dalla conferma le righe danno 404 e i permessi non si rinnovano. Se la strada verso UDP è interrotta, le letture dirette finiscono alla scadenza del permesso già consegnato, al massimo 24 ore. La pagina resta allo stesso indirizzo e nell’elenco, senza dati, con stato, data, autore, motivo e storia. Nulla si cancella e il file originale resta conservato. Per ripubblicare si ricarica il file: è una pratica nuova.
 
+Se il file è anche su internet, lo toglie UDP nella stessa transazione della ricevuta del ritiro. Onboarding non manda un altro comando: dopo le ricevute rilegge lo stato da UDP (`OpenDataPhase.WITHDRAWING`), senza limite di tentativi, e annulla bozze, approvazioni e rimozioni in attesa. La scheda lo dice prima della conferma. Dopo, la pagina mostra «Sto aspettando la conferma» e poi «Il file non è più su internet» solo quando UDP lo ha confermato, anche dopo un ripristino.
+
 La chat legge `APPROVED`/`READINESS_BACKOFF` con `next` `POLL` durante il ritiro, poi `WITHDRAWN`/`PUBLICATION_WITHDRAWN` con `CSV_WITHDRAWN`. Non riceve motivo, autore, numero di colonne o link ai dati.
 
 ## Verifica

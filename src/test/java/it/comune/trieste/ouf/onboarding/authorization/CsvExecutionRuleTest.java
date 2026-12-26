@@ -8,6 +8,44 @@ import java.time.Instant;
 import org.junit.jupiter.api.Test;
 
 class CsvExecutionRuleTest {
+  @Test void optionalCatalogueIsRegisteredOnlyWithExplicitOptIn() {
+    var context=new org.springframework.boot.test.context.runner.ApplicationContextRunner()
+        .withUserConfiguration(ReleaseCapabilityRegistration.class)
+        .withBean(CapabilityRevisionRegistry.class,()->org.mockito.Mockito.mock(CapabilityRevisionRegistry.class))
+        .withBean(com.fasterxml.jackson.databind.ObjectMapper.class,()->new com.fasterxml.jackson.databind.ObjectMapper())
+        .withPropertyValues("ouf.onboarding.row-model.enabled=true","ouf.onboarding.row-model.v2-enabled=true");
+    for(String flag:List.of("","false","true")) {
+      var configured=flag.isEmpty()?context:context.withPropertyValues("ouf.onboarding.open-data.enabled="+flag);
+      configured.run(c->{
+        c.getBean(ReleaseCapabilityRegistration.class).run(null);
+        var registry=c.getBean(CapabilityRevisionRegistry.class);
+        var calls=org.mockito.Mockito.mockingDetails(registry).getInvocations().stream()
+            .filter(call->call.getMethod().getName().equals("register")).toList();
+        assertTrue(calls.stream().anyMatch(call->call.getArgument(2).equals("release:catalogue/row-model-v2-capabilities.json")));
+        var origins=calls.stream().filter(call->call.<CapabilityDescriptor>getArgument(1).capabilityId()
+            .equals("ouf.udp.onboarding.open-data.write")).map(call->call.<String>getArgument(2)).toList();
+        assertEquals(flag.equals("true")?List.of("release:catalogue/open-data-capabilities.json"):List.of(),origins);
+      });
+    }
+  }
+
+  @Test void openDataScopeRequiresOptInAndBelongsOnlyToOnboarding() {
+    var beans=new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+    beans.registerSingleton("routes",(CsvExecutionRule.Clients)(t,p)->p.equals("ONBOARDING")?"o":"a");
+    var rule=new CsvExecutionRule(true,true,"t","o","i","u",beans.getBeanProvider(CsvExecutionRule.Clients.class));
+    var start=Instant.now();
+    String scope="ouf.udp.onboarding.open-data.write";
+    assertFalse(rule.compile("t",start,start.plusSeconds(60)).stream().anyMatch(g->scope.equals(g.capabilityId())));
+    var baseline=rule.compile("t",start,start.plusSeconds(60));
+    org.springframework.test.util.ReflectionTestUtils.setField(rule,"openData",false);
+    assertEquals(baseline,rule.compile("t",start,start.plusSeconds(60)));
+    org.springframework.test.util.ReflectionTestUtils.setField(rule,"openData",true);
+    assertEquals(baseline,rule.compile("t",start,start.plusSeconds(60)).stream()
+        .filter(g->!scope.equals(g.capabilityId())).toList());
+    assertEquals(List.of("o"),rule.compile("t",start,start.plusSeconds(60)).stream()
+        .filter(g->scope.equals(g.capabilityId())).map(Grant::servicePrincipalId).toList());
+  }
+
   @Test void rotationPreservesSlotsAcrossReplicasAndRequiresEveryPermission() {
     var beans=new org.springframework.beans.factory.support.DefaultListableBeanFactory();
     beans.registerSingleton("routes",(CsvExecutionRule.Clients)(t,p)->p.equals("ONBOARDING")?"o":"a");

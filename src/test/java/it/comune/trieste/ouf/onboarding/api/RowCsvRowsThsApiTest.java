@@ -91,10 +91,14 @@ class RowCsvRowsThsApiTest {
     when(reviews.humanRefusedRows(actor,id,null)).thenReturn(json.createObjectNode().put("answerable",true));
     var page=ask(get(base+"practices/"+id+"/rows").requestAttr(org.springframework.security.web.csrf.CsrfToken.class.getName(),token));
     assertThat(page.getContentAsString()).isEqualTo("{\"answerable\":true,\"csrfHeader\":\"X-CSRF-TOKEN\",\"csrfToken\":\"fixture\"}");
-    var send=post(base+"practices/"+id+"/rows").contentType(MediaType.APPLICATION_JSON).content(BODY);
+    var answer=BODY.replace("[3]","[],\"versions\":[{\"key\":[\"codice\"],\"version\":2}]");
+    var send=post(base+"practices/"+id+"/rows").contentType(MediaType.APPLICATION_JSON).content(answer);
     when(reviews.humanRefusedRowAnswer(eq(actor),eq(id),any())).thenReturn(Map.of("state","ANSWERED"));
     assertThat(ask(send).getStatus()).isEqualTo(200);
-    verify(reviews).humanRefusedRowAnswer(actor,id,RowCsvChoices.parseCommand(BODY.getBytes(StandardCharsets.UTF_8),limits(1)));
+    verify(reviews).humanRefusedRowAnswer(actor,id,RowCsvChoices.parseCommand(answer.getBytes(StandardCharsets.UTF_8),limits(1)));
+    when(reviews.humanRefusedRowAnswer(eq(actor),eq(id),any())).thenThrow(
+        new DomainFailure(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_STALE_CARD","stale"));
+    assertThat(ask(send).getStatus()).isEqualTo(412);
     verify(reviews,never()).humanRowChoice(any(),any(),any());
     assertThat(mvc.perform(send.requestAttr("ouf.permissionThsSession",false)).andReturn().getResponse().getStatus()).isIn(403,404);
   }

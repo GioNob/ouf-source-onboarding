@@ -17,6 +17,7 @@ public final class CsvExecutionRule extends CsvRule {
   public interface Clients { String client(String tenant,String producer); }
   private final String onboarding,ingestion,udp;
   private final ObjectProvider<Clients> clients;
+  @Value("${ouf.onboarding.open-data.enabled:false}") private boolean openData;
   private static final List<String> OUTBOUND=List.of(
       "ouf.ingestion.lot-preflight.write",
       "ouf.ingestion.mapping.check",
@@ -127,6 +128,10 @@ public final class CsvExecutionRule extends CsvRule {
         || auth.isBlank() || onboarding.equals(auth)) throw new SecurityException();
     var ids=new HashSet<>(List.of(onboarding,auth,semantic,revoker));
     var grants=new ArrayList<Grant>();
+    if(openData) {
+      String cap="ouf.udp.onboarding.open-data.write";
+      grants.add(member(prefix(tenant)+"onboarding:"+cap,onboarding,cap,start,end));
+    }
     for(String cap:OUTBOUND) {
       boolean a=cap.contains(".authorization.");
       grants.add(member(prefix(tenant)+(a?"authorization":"onboarding")+":"+cap,a?auth:onboarding,cap,start,end));
