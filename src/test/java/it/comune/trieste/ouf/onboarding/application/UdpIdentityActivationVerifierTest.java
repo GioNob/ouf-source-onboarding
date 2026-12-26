@@ -23,7 +23,7 @@ class UdpIdentityActivationVerifierTest {
     try{
       var token=Files.writeString(temp.resolve("fixture"),"test-workload");
       var verifier=new UdpIdentityActivationVerifier(new ObjectMapper(),"http://127.0.0.1:"+server.getAddress().getPort(),token.toString());
-      for(int code:List.of(408,429,502,503,504)){
+      for(int code:List.of(408,425,429,500,502,503,504)){
         status.set(code);
         assertThatThrownBy(()->verifier.requireCurrent("s","sha256:"+"1".repeat(64),Map.of()))
             .isInstanceOfSatisfying(UdpIdentityActivationVerifier.TransientFailure.class,e->{
@@ -31,7 +31,7 @@ class UdpIdentityActivationVerifierTest {
               assertThat(e.retryAfterSeconds).isEqualTo(90);
             });
       }
-      for(int code:List.of(401,403,404,500)){
+      for(int code:List.of(401,403,404)){
         status.set(code);
         assertThatThrownBy(()->verifier.requireCurrent("s","sha256:"+"1".repeat(64),Map.of()))
             .isInstanceOfSatisfying(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,
