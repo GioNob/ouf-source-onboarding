@@ -75,14 +75,12 @@ public class CsvExecutionAccess {
     String client=actor.servicePrincipalId();
     allow(actor.actorType()==PrincipalContext.ActorType.SERVICE && client!=null && !client.isBlank());
     var route=channel.orElseThrow(SecurityException::new);
-    record Found(String source,UUID practice) {}
     var runs=db.sql("""
         select p.source_id,p.practice_id from ouf_onboarding.csv_practice p join ouf_onboarding.csv_execution x using(practice_id)
         where p.tenant_id=:t and
-        """+selector.column+"=:key").param("t",tenant).param("key",key)
-        .query((r,i)->new Found(r.getString(1),r.getObject(2,UUID.class))).list();
+        """+selector.column+"=:key").param("t",tenant).param("key",key).query().listOfRows();
     allow(runs.size()==1);
-    String source=runs.getFirst().source();
+    var source=(String)runs.getFirst().get("source_id");
     policies.requireExecution(actor,source,capability);
     db.sql("select source_id from ouf_onboarding.source where source_id=:s for share")
         .param("s",source).query(String.class).optional().orElseThrow(SecurityException::new);
@@ -94,7 +92,7 @@ public class CsvExecutionAccess {
         join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id
         where p.tenant_id=:t and p.practice_id=:p
         """+(writing?"for update of v":"for share of v"))
-        .param("t",tenant).param("p",runs.getFirst().practice()).query(UUID.class).optional().orElseThrow(SecurityException::new);
+        .param("t",tenant).param("p",runs.getFirst().get("practice_id")).query(UUID.class).optional().orElseThrow(SecurityException::new);
     var query=db.sql("""
         select %s,o.artifact,o.outcome_hash,p.staging_ref,p.profile_id,a.content_hash,c.configuration_hash,d.decision_id,d.consent_until,
                pub.bundle::text live_bundle,

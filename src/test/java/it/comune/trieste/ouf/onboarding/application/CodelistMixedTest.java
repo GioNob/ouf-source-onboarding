@@ -113,6 +113,9 @@ class CodelistMixedTest {
     pin.set("practiceRef",query.required("practiceRef"));
     draft(args);
     when(row.getBoolean("column_access_enabled")).thenReturn(true);
+    var taken=mock(JdbcClient.MappedQuerySpec.class);
+    when(taken.single()).thenReturn(false);
+    when(sql.query(Boolean.class)).thenReturn(taken); // No later analysis has taken this draft.
     // The first lookup replays the persisted intent. Subsequent GETs resolve the source by profile.
     when(row.getString(2)).thenReturn(hash(args),pin.required("sourceId").asText());
     var output=JSON.createObjectNode();

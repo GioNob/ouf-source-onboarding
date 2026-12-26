@@ -69,11 +69,11 @@ class CsvConfirmationTest {
       live.add(UUID.fromString(grant.at("/events/"+owner+"/0/eventId").asText()));
     }
     live.add(UUID.randomUUID());
-    when(db.sql(contains("select p.source_id from")).param("t",tenant).param(eq("key"),any(Object.class))
-        .query(String.class).list()).thenReturn(List.of(source));
+    when(db.sql(contains("select p.source_id,p.practice_id from")).param("t",tenant).param(eq("key"),any(Object.class))
+        .query().listOfRows()).thenReturn(List.of(Map.of("source_id",source,"practice_id",row.get("practice_id"))));
     when(db.sql(contains("for share")).param("s",source).query(String.class).optional()).thenReturn(Optional.of(source));
-    when(db.sql(contains("select v.onboarding_version_id from")).param("t",tenant).param("s",source)
-        .query(UUID.class).optional()).thenReturn(Optional.of((UUID)row.get("practice_id")));
+    when(db.sql(contains("select v.onboarding_version_id from")).param("t",tenant)
+        .param("p",row.get("practice_id")).query(UUID.class).optional()).thenReturn(Optional.of((UUID)row.get("practice_id")));
     when(db.sql(contains("o.outcome_hash")).param("s",source).param("t",tenant).param("b",binding).param(eq("client"),any(Object.class))
         .param(eq("published"),anyBoolean()).param(eq("key"),any(Object.class)).query().listOfRows()).thenReturn(List.of(row));
     when(db.sql(contains("row_live_decision")).param("ref",facts.at("/scope/bundleRef").asText())
