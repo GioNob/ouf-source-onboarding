@@ -222,8 +222,10 @@ public final class RowCsvMeanings {
     }
   }
 
-  /** The composed plan did not pass the common rules: the choices that changed it cannot stand together. */
-  static DomainFailure rejected(JsonNode before,JsonNode after) {
+  static DomainFailure rejected(JsonNode before,JsonNode after,String reason) {
+    // A missing property concerns the whole record, including when every value was excluded.
+    if ("CSV_RECORD_PROPERTY_REQUIRED".equals(reason))
+      return Conflict.failure(SELECTION,new Conflict(reason,List.of()));
     var prior=RowModel.index(before.at("/plan/leaves"),"field");
     var next=RowModel.index(after.at("/plan/leaves"),"field");
     var changed=new ArrayList<Integer>();
@@ -514,6 +516,9 @@ public final class RowCsvMeanings {
         var leaf=part.get("leaf");
         out.set("reader",leaf.get("reader"));
         out.put("openable",RowV2.openable(leaf));
+        out.put("describesRecord","VALUE".equals(col.path("use").asText())
+            && "record".equals(leaf.at("/target/node").asText())
+            && !"METADATA".equals(leaf.at("/target/role").asText()));
         out.put("vocabulary",leaf.at("/codelist/target/schemeIri").asText(
             leaf.at("/codelist/schemeIri").asText(leaf.path("valueMapRef").asText(null))));
         if (leaf.has("codelist")) {

@@ -2164,7 +2164,8 @@ class RowCsvPersistenceTest {
     assertThat(offerSet.at("/columns/0/use").asText()).isEqualTo("VALUE");
     body.withObject("/columns/0").put("action","EXCLUDE").remove("optionId");
     assertThatThrownBy(()->submit(challenge,body)).isInstanceOfSatisfying(DomainFailure.class,refused->
-        assertThat(refused.properties().toString()).contains("COMBINATION"));
+        assertThat(refused.properties()).containsEntry("conflicts",List.of(List.of()))
+            .containsEntry("conflictReasons",List.of("CSV_RECORD_PROPERTY_REQUIRED")));
   }
 
   @Test @Tag("columnAccess") @Tag("noCode") void withoutTheSwitchAFileWithoutACodeStaysRefused() {

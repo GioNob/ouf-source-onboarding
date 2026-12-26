@@ -9,6 +9,18 @@ import java.util.stream.StreamSupport;
 import org.junit.jupiter.api.Test;
 
 class RowCsvMeaningsTest {
+  @Test void missingRecordPropertyIsNotAConflictBetweenColumns() throws Exception {
+    var basis=new RowCsvAccessTest().basis;
+    var reason="CSV_RECORD_PROPERTY_REQUIRED";
+    assertThat(RowCsvMeanings.rejected(basis,basis,reason).properties())
+        .containsEntry("conflicts",List.of(List.of())).containsEntry("conflictReasons",List.of(reason));
+    var offers=offers(basis);
+    offers.withArray("/columns/1/options").add(addPath(option(basis.at("/plan/leaves/1")),basis));
+    var review=RowCsvMeanings.review(basis,offers,JSON.createArrayNode(),false,JSON.createObjectNode());
+    assertThat(review.at("/columns/1/options/0/describesRecord").asBoolean()).isTrue();
+    assertThat(review.at("/columns/1/options/1/describesRecord").asBoolean()).isFalse();
+  }
+
   @Test void noKeyCanBeConfirmedWhenItsOnlyOptionDisappeared() throws Exception {
     var offers=offers(new RowCsvAccessTest().basis);
     var choices=command(offers).get("columns");
