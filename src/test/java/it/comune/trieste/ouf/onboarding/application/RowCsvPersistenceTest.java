@@ -3318,7 +3318,7 @@ class RowCsvPersistenceTest {
     aside();
     var peers=new Consumers();
     deliver(peers);
-    assertThat(new RowDelivery(db,"worker-u").step("UDP",udp)).isTrue();
+    assertThat(new RowDelivery(db,true).step("UDP",udp)).isTrue();
     deliver(peers);
     db.sql("update ouf_onboarding.csv_execution set phase='INSTALLED' where practice_id=:p").param("p",scope.practiceRef()).update();
     assertThat(peers.arrivals).hasSize(3).allSatisfy((name,numbers)->assertThat(numbers).containsExactly(1L));
