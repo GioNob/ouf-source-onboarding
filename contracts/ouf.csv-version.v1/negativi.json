@@ -68,9 +68,9 @@
   },
   {
     "example": 2,
-    "name": "collisione simulata",
-    "path": "groups.0.items.0.identity.checkHash",
-    "value": "@groups.0.items.1.identity.checkHash",
+    "name": "componente canonico sostituito",
+    "path": "groups.0.items.0.identity.parts.0.value",
+    "value": "K2",
     "code": "CSV_COMPARISON",
     "recompute": "group"
   },
@@ -79,7 +79,7 @@
     "name": "ruolo del collegato riassegnato",
     "path": "start.identityPlan.nodes.0.roleRef",
     "value": "@start.practiceRef",
-    "code": "CSV_ROLE"
+    "code": "CSV_KEY_CHANGE"
   },
   {
     "example": 4,
@@ -93,7 +93,7 @@
     "name": "lettore diverso",
     "path": "start.identityPlan.groups.0.key.0.reader",
     "value": "INTEGER_V1",
-    "code": "CSV_ROLE"
+    "code": "CSV_KEY_CHANGE"
   },
   {
     "example": 2,
@@ -105,8 +105,8 @@
   {
     "example": 4,
     "name": "identità scambiata",
-    "path": "objects.0.linkedId",
-    "value": "@objects.1.linkedId",
+    "path": "objects.0.linkedIds",
+    "value": "@objects.1.linkedIds",
     "code": "CSV_ROLE"
   },
   {
@@ -118,13 +118,7 @@
   },
   {"example":2,"name":"riuso UUID assegnato","path":"input.assigned.0","value":"@objects.0.id","code":"CSV_ROLE"},
   {"example":1,"name":"file alterato","path":"input.csv","value":"code;title;note\nK9;X;y\n","code":"CSV_HASH"},
-  {
-    "example": 3,
-    "name": "motivo cambiato",
-    "path": "candidate.asset.rowGroups.2",
-    "value": "!KEY_MISSING",
-    "code": "CSV_HASH"
-  },
+  {"example":3,"name":"motivo cambiato","path":"listGroup.items.2.group","value":"!KEY_MISSING","code":"CSV_HASH"},
   {
     "example": 2,
     "name": "ordine cambiato",
@@ -135,7 +129,7 @@
   },
   {"example":2,"name":"gruppo mancante","path":"groups","value":[],"code":"CSV_INCOMPLETE"},
   {"example":3,"name":"fine anticipata","path":"finish.groupCount","value":2,"code":"CSV_INCOMPLETE"},
-  {"example":3,"name":"versione superata","path":"finish.expectedVersion","value":1,"code":"CSV_DRIFT"},
+  {"example":3,"name":"contatore non ammesso","path":"finish.expectedVersion","value":1,"code":"ROW_ARGUMENTS"},
   {
     "example": 2,
     "name": "altra preparazione",
@@ -188,7 +182,13 @@
   },
   {"example":3,"name":"due ferme contate due volte","path":"result.counts.kept","value":2,"code":"CSV_COUNTS"},
   {"example":3,"name":"oggetto tenuto consegnato","path":"outcome.represented","value":3,"code":"CSV_COUNTS"},
-  {"example":3,"name":"conteggio privo dei tenuti","path":"receipt.count","value":2,"code":"CSV_COUNTS"},
+  {
+    "example": 3,
+    "name": "conteggio errato per il lettore autorizzato a tutto",
+    "path": "receipt.count",
+    "value": 2,
+    "code": "CSV_COUNTS"
+  },
   {
     "example": 4,
     "name": "base visibilità sostituita",
@@ -296,9 +296,131 @@
   },
   {
     "example": 1,
-    "name": "chiave in chiaro nel gruppo",
+    "name": "valore fuori dai componenti",
     "path": "groups.0.items.0.identity.value",
     "value": "K1",
+    "code": "ROW_ARGUMENTS"
+  },
+  {
+    "example": 1,
+    "name": "radice del dataset",
+    "path": "review.model.plan.roots.dataset",
+    "value": "urn:test:Dataset",
+    "code": "ROW_EXECUTION_PINS"
+  },
+  {
+    "example": 1,
+    "name": "ordine delle colonne",
+    "path": "review.model.plan.leaves.1.field",
+    "value": "note",
+    "code": "CSV_LOCAL_KEY_USAGE"
+  },
+  {
+    "example": 1,
+    "name": "chiave tecnica aperta",
+    "path": "review.model.plan.leaves.0.dataAccessLabel",
+    "value": "OPEN",
+    "code": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "example": 1,
+    "name": "profilo nativo scambiato",
+    "path": "create.unitProfileRef.schemaHash",
+    "value": "@review.model.source.schemaHash",
+    "code": "IDEMPOTENCY_KEY_REUSE"
+  },
+  {
+    "example": 1,
+    "name": "materializzazione della chiave",
+    "path": "candidate.publication.semanticMapping.propertyMappings.0.sourceField",
+    "value": "code",
+    "code": "CSV_LOCAL_KEY_MATERIALIZED"
+  },
+  {
+    "example": 1,
+    "name": "profilo frequenze",
+    "path": "review.model.source.observed.columns.code.nullCount",
+    "value": 0,
+    "code": "CSV_PROFILE"
+  },
+  {
+    "example": 1,
+    "name": "vecchio campo di identità",
+    "path": "groups.0.items.0.identity.digest",
+    "value": "@start.fileHash",
+    "code": "ROW_ARGUMENTS"
+  },
+  {"example":1,"name":"contatore nel progresso","path":"opened.version","value":1,"code":"ROW_ARGUMENTS"},
+  {
+    "example": 5,
+    "name": "rinomina non provata",
+    "path": "start.identityPlan.correspondences",
+    "value": [],
+    "code": "CSV_RENAME"
+  },
+  {
+    "example": 5,
+    "name": "decisione estranea",
+    "path": "start.identityPlan.correspondences.0.decisionRef",
+    "value": "@start.practiceRef",
+    "code": "CSV_RENAME"
+  },
+  {
+    "example": 3,
+    "name": "cessazioni diverse nella pagina",
+    "path": "pages.0.items.0.previous.id",
+    "value": "@start.practiceRef",
+    "code": "CSV_COMPARISON"
+  },
+  {
+    "example": 3,
+    "name": "pagina di altro confronto",
+    "path": "pages.1.comparisonHash",
+    "value": "@start.fileHash",
+    "code": "CSV_COMPARISON"
+  },
+  {
+    "example": 3,
+    "name": "conferma superflua",
+    "path": "candidate.asset.version.confirmReplacement",
+    "value": true,
+    "code": "CSV_REPLACEMENT_CONFIRMATION"
+  },
+  {"example":3,"name":"contatore di lettura","path":"readNumber","value":4,"code":"CSV_VISIBILITY"},
+  {
+    "example": 3,
+    "name": "generazione diversa",
+    "path": "start.baseGenerationRef",
+    "value": "@start.practiceRef",
+    "code": "CSV_BASE_CHANGED"
+  },
+  {"example":3,"name":"lista fuori gruppo","path":"candidate.asset.rowHashes","value":[],"code":"ROW_ARGUMENTS"},
+  {
+    "example": 3,
+    "name": "liste di altro confronto",
+    "path": "listGroup.comparisonRef",
+    "value": "@start.practiceRef",
+    "code": "CSV_HASH"
+  },
+  {
+    "example": 3,
+    "name": "scadenza rinnovata sul replay",
+    "path": "result.expiresAt",
+    "value": "2026-01-11T00:00:00Z",
+    "code": "CSV_EXPIRED"
+  },
+  {
+    "example": 3,
+    "name": "lettori incompleti",
+    "path": "create.readerProofsContract",
+    "value": "ouf.csv-reader-proofs.v3",
+    "code": "ROW_ARGUMENTS"
+  },
+  {
+    "example": 3,
+    "name": "vocabolario incompleto",
+    "path": "create.extensions",
+    "value": ["ouf.codelist.v2"],
     "code": "ROW_ARGUMENTS"
   }
 ]

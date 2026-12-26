@@ -1,64 +1,176 @@
-# Versione di un elenco CSV completo · ouf.csv-version.v1
+# Versione di un elenco completo · ouf.csv-version.v1
 
-Validare la voce specifica di `$defs` in `ouf.csv-version.v1.schema.json`. Vietati duplicati, campi ignoti e forme precedenti. Numerazioni indipendenti per pratica, revisione, pacchetto, lotto, decisione per ruolo, visibilità e lettura.
+Una fonte identifica l’elenco. Ogni versione ha un proprio file, una pratica, una decisione, un pacchetto e un lotto. UDP conserva il registro delle identità e pubblica una generazione alla volta. Fino alla promozione resta leggibile la generazione precedente nei limiti dei permessi correnti. I caricamenti parziali sono esclusi.
 
-## Chi decide e in quale ordine
+Si valida ogni messaggio contro la voce omonima di `$defs` in `ouf.csv-version.v1.schema.json`. Si rifiutano nomi duplicati, campi ignoti e valori fuori limite.
 
-1. **MCP o pagina → Onboarding**. La persona conferma `destination` nel comando CSV (`create` base, stessa aggiunta nei profili con lettori e vocabolari). Somiglianza e nome sono indizi. Verificare tenant, titolare, custodia, permessi e ritiro. NEW crea la fonte. REPLACE verifica i tre riferimenti correnti e conserva fonte, tipo tecnico e partizione. Nuova pratica per versione. Riservare atomicamente (tenant, issuer, subject, commandKey) con `requestHash=H(create)`. Ripetizione identica ritrova la pratica, destinazione diversa dà conflitto.
-2. **Onboarding ↔ Semantic**. Verificare `continuity` presso Onboarding sul precedente modello approvato. Solo per componenti e lettori invariati si eredita la prova di necessità. Semantic verifica unicità e minimalità fra tutti i gruppi di pari ruolo e ambito. Onboarding attesta file, profilo, scelte ed esiti delle righe.
-3. **Onboarding ↔ UDP** tramite Gateway privato. UDP confronta anche le ferme con la generazione leggibile, correzioni comprese, senza pubblicare o assegnare UUID definitivi.
-4. **HUMAN in THS** approva differenze, aperture e cessazioni. `configurationHash=H(review)` lega modello prima dell'approvazione, pin, scelte, esiti, `version` e `open`. Fanno prova decisione THS valida, attestazioni attuali e riscontro UDP. Conteggi, impronte isolate e ricevuta non autorizzano.
-5. **Onboarding → Ingestion e UDP**. Piano integrale in `start` e in `asset.version` dell'unico candidato CHECK. Cresce col modello, si verifica al riavvio senza recupero separato. Dettaglio del confronto solo in UDP. Ricalcolare il candidato originale, verificare entrambe le copie dell'asset all'installazione. Permessi e `fileProof` invariati.
-6. **Ingestion → UDP e Onboarding**. Verificare testa, giornale e ricevute. `request` segue CsvPublication, sequenza precedente + 1. Consegnare solo entrate e inviare `ouf.lot-outcome.v1`. UDP verifica posizioni, identità, completezza ed effetti anche a gruppi. In un'unica transazione ricontrolla base, autorità, ritiro, visibilità e lavoratore, registra UUID e generazione e sposta il puntatore. Onboarding riconcilia la testa prima del passaggio di configurazione o del riuso di un posto liberato.
-7. **UDP → lettura MCP**. Solo `receipt` di sette campi. `count` conta le radici leggibili dal richiedente. Pagina superata → 409.
+Le operazioni usano canali privati cifrati e autenticati. Il Gateway controlla forma, dimensione e autorizzazione della rotta. Il proprietario verifica ogni volta tenant, soggetto, scopo, custodia, permessi, prove e ritiro.
 
-## Identità riservata
+`H(x)` indica SHA-256 del JSON canonico UTF-8 di RowJson, con prefisso `sha256:` ed esadecimale minuscolo. Le proprietà sono in ordine UTF-16, gli array conservano l’ordine e non ci sono spazi di formattazione. Per il file si usano i byte originali. Un’impronta serve al confronto di uguaglianza. Non offre riservatezza né attesta la provenienza.
 
-Coprire ogni gruppo incluso e passo vivo, con ruoli permanenti e cammino univoco dal padre per relazione e verso. Classe, gruppo, posizione e lotto non identificano l'oggetto. Cambio di nome con corrispondenza confermata. Cambio di chiave o ruolo solo con riconciliazione uno a uno e nuova approvazione. Ambiguità del modello blocca il piano.
+## 1. Scegliere l’elenco
 
-Onboarding e UDP calcolano HMAC-SHA-256 sul JSON canonico
-`["ouf.csv-version.v1",dominio,tenant,sourceId,roleRef,ambito,coppie]`.
-
-- Coppie `[reader,valore]` nell'ordine della chiave dopo lettura, prima della presentazione. Trim Unicode, NFC solo se previsto, numeri in stringa decimale esatta senza zeri superflui, booleani JSON, date ISO, istanti UTC. Per le mappe vale la grafia ripulita prima della mappa. Lettura fallita o chiave obbligatoria incompleta ferma la riga. `identityScope` o `LOT` stabile fra versioni. `recordGroup` usa il ruolo e l'ambito della destinazione.
-- Domini `key` e `check` danno `keyHash` e `checkHash` in formato OUF. Discordanza del secondo a parità del primo blocca. Chiave per pubblicazione fuori da database e registri, `keyVersion` fissa fino a riconciliazione. Chi legge il confronto vede ricorrenze nello stesso ambito. Verificare ipotesi richiede il segreto. Accesso separato a originali e prove di riga, canale autenticato e cifrato. Nessun valore di chiave, impronta di identità o indizio su destinazioni riservate in MCP, pagina pubblica o log.
-- UDP conserva anche dopo cessazione UUID v4 casuali indipendenti. Oggetto condiviso mantenuto finché sostenuto, prevale la rappresentazione valida corrente. Riferimento irrisolto aperto fino a corrispondenza certa.
-
-**Scelte ancora aperte**. Una conferma breve, se autorizzata per correzioni a regole invariate, produce la stessa decisione THS. Altrimenti vale la scheda ordinaria degli esempi. Senza chiave, `singlePerParent=true` consente continuità con UUID del padre e ruolo se autorizzata e univoca. Molteplicità ambigua → `!NODE_IDENTITY_AMBIGUOUS`. Con `false` occorre un discriminante per garantire continuità. I vettori esercitano il sì come ipotesi.
-
-## Confronto UDP
-
-| Operazione | Regola |
+| MCP o pagina → Onboarding | Regola di `create` |
 |---|---|
-| `start → progress` | Un confronto per tenant, fonte, pratica e revisione. La stessa apertura ritrova il progresso o l'esito. RECEIVING parte a versione 1. |
-| `group → progress` | Gruppi da 1, estremi inclusivi, ordinali da 0. Un esito per posizione, identità se leggibile anche per le ferme, nodi solo delle entrate in ordine di percorso. Identità nulla per passo senza chiave. Arrivo libero, replay identico per numero senza incremento. |
-| `resume → progress` | Dopo `after` fino a 1.000 coppie numero/impronta crescenti, con `more`. Ripartire da 0 se cambia versione durante la scansione. Reinviare solo i mancanti. |
-| `finish → result` | Con versione attesa esigere copertura contigua completa e impronte ordinate. READY congela effetti, conteggi e base di visibilità. |
-| `lookup → progress / result` | Lettura autorizzata per riferimento. Installazione approvata → BOUND sul candidateHash, promozione → APPLIED riutilizzabile. |
+| Base | Si inviano `contract=ouf.row-model.v2`, `commandKey`, `assetId`, `unitProfileRef` della tabella e `destination`. |
+| Con lettori | Alla base si aggiungono insieme `readerProofsContract` (v1, v2 o v3), `batchId` esadecimale minuscolo di 64 cifre, `analysisId` UUID ed `expectedRevision` positiva, inizialmente 1. |
+| Con vocabolario | Alla base si aggiungono `extensions` con il solo profilo v2 o v3 e `sourceCurrent` booleano. L’eventuale `confirmedDateField` deve appartenere all’intestazione. |
+| Con entrambi | Si aggiungono entrambe le serie complete. Ogni profilo deve essere abilitato e resta fissato sulla pratica. |
 
-Ogni modifica incrementa atomicamente la versione escludendo lavoratori superati. Riconoscere i replay prima di verificare la versione attesa. Prima di APPLIED, base dati cambiata → STALE, incoerenza definitiva, revoca o annullamento → BLOCKED, scadenza → EXPIRED. Stati terminali. Nuova scheda per cambi di intento, base o effetti, mai ripiego su NEW.
+La persona conferma la destinazione. `NEW` crea una fonte distinta. `REPLACE` indica `sourceId`, `basePracticeRef` e `basePublicationRef` della versione corrente. La somiglianza del nome o del contenuto permette solo di suggerire la scelta. Una sostituzione conserva fonte, tipo tecnico e partizione.
 
-409 per `IDEMPOTENCY_KEY_REUSE`, `CSV_GROUP_CONFLICT`, `CSV_BASE_CHANGED`, `CSV_DRIFT`, `CSV_REF`, `CSV_INCOMPLETE` (completare i gruppi). 403 `CSV_AUTHORITY`, 410 `CSV_EXPIRED` o `CSV_WITHDRAWN`, 413 `UDP_LOT_TOO_LARGE`, 400 `ROW_ARGUMENTS`. Altri rifiuti 422 secondo `refusalCode`.
+Dopo i controlli di autorità e ritiro, Onboarding riserva atomicamente (tenant, issuer, subject, commandKey) con `requestHash=H(create)`. Una richiesta diversa sulla stessa chiave dà 409 `IDEMPOTENCY_KEY_REUSE`. Una ripetizione identica ritrova la pratica o la risposta già registrata, anche se la base è poi cambiata.
 
-**Ogni 5xx o servizio assente** → WAITING / SERVICE_UNAVAILABLE, 429 → RATE_LIMITED. Effetto dubbio → RECONCILE tramite lookup e testa prima di ripetere. Mai riusare attivazioni consumate. Cause ignote o permanenti bloccano. Pausa solo del lavoro dipendente, senza lock. Persistono intento, checkpoint, tentativi e termine per incidente. Un solo ciclo 5/15/60/300/900 s poi 900 con jitter fino al 20%, rispettare Retry-After. Massimo 128 tentativi e 24 ore inclusa esecuzione e riavvii. BUDGET_EXHAUSTED resta in pausa con un incidente aperto. Solo HUMAN può accordare una nuova sessione finita con attore, motivo, decisionRef e limiti, mantenendo storia e chiavi. Rivalidare revoca, IAM, THS, custodia, capienza e generazioni.
+Con un nuovo comando REPLACE si verifica prima la base. A parità di intenzione Onboarding risponde `current` senza avviare un lotto, inviare consegne o incrementare numeri. Se l’intenzione cambia serve una nuova approvazione.
 
-## Prove e conteggi
+Si confrontano sulla stessa fonte i profili scelti, `fileHash`, `planHash`, il piano delle identità senza `correspondences`, `review.rows`, `review.open` e `confirmUncertainCessations`. Gli identificativi di comando, deposito e pratica non incidono.
 
-`H` è SHA-256 con prefisso `sha256:` ed esadecimale minuscolo sul JSON canonico UTF-8 di RowJson (chiavi ordinate UTF-16, array in ordine, nessuno spazio). File sui byte originali. `rowHashes` sulle proiezioni INCLUDE, celle vuote null. Ogni campo Hash di start vincola il corrispondente materiale, `basisHash` il modello senza result. `itemsHash=H(items)`, `groupsHash=H([{groupNo,itemsHash},…])` ordinato.
+## 2. Verificare chi rimane lo stesso
 
-`effectsHash=H(effects)` vincola l'elenco privato per keyHash crescente con azione, ordinale o null, appartenenza precedente e origine degli oggetti, collegati inclusi. `comparisonHash=H({start,groupsHash,comparisonRef,counts,effectsHash,visibilityBase,uncertain})`. UDP ricostruisce le stesse corrispondenze alla promozione. Stessi numeri non bastano.
+| Onboarding ↔ Semantic | Regola per il piano |
+|---|---|
+| Profilo | `unitProfileRef.schemaHash` identifica la struttura nativa di SourceUnitProfiles. `source.schemaHash=H({schemaVersion,projection})`. Le foglie devono seguire l’intestazione anche dopo un riordino. |
+| Chiave tecnica | Per `LOCAL_KEY`, `roots.dataset` vale `http://www.w3.org/ns/dcat#Dataset`. La foglia di tipo stringa appartiene a `record`, resta riservata e serve solo alla chiave di radice. Serve almeno una proprietà della radice. |
+| Continuità | Onboarding verifica `continuity` contro tenant, fonte, pratica, pacchetto, esito, piani e decisione precedenti. Semantic eredita la prova di necessità solo per chiavi e lettori invariati. Verifica unicità e minimalità su tutti i gruppi interessati. |
+| Corrispondenze | Ogni voce di `identityPlan.correspondences` contiene `kind`, `from`, `to` e `decisionRef`. Per `RENAME` si usano i nomi di colonna. Per `COMPONENT` e `ROLE` si usano gli UUID precedenti e proposti. Senza cambi la lista è vuota. |
 
-`rows = represented + heldRows + excluded + identicalCopies + notRecords` nel confronto. `represented = new + recognized`, di cui `returned` già cessati. In esito di lotto `excluded` resta l'istogramma dei motivi, incluse ferme, copie e non dati. `handoffCount` conta gli elementi consegnati. Radici finali = represented + kept. Ogni UUID tenuto conta una volta, con ultima versione valida e collegamenti consentiti. Copie identiche solo con garanzia approvata. Nessuna promozione con tutte le righe ferme o con file parziale.
+Il piano contiene una voce per `group` incluso e una per coppia (node, step) viva. Il ruolo del padre, la relazione e il verso individuano un solo percorso. Tutte le radici condividono lo stesso ruolo e ambito LOT. Gruppi diversi non separano chiavi uguali. Il numero di lotto non entra in LOT.
 
-Assenti cessano solo con THS sui numeri e sugli oggetti esatti. Se una ferma ha chiave illeggibile, `uncertain` conta gli assenti incerti, tenuti salvo conferma esplicita `confirmUncertainCessations` vincolata alla scheda. Cambiare scelta richiede nuova revisione e ricalcolo prima di approvare. Un guasto interno non giustifica mai cessazioni.
+Ogni componente conserva il proprio `componentRef`. La v1 accetta solo rinomine biunivoche confermate dalla persona e verificate sulla coppia di modelli. Si sostituiscono simultaneamente i nomi e si controllano ordine della chiave, riferimenti, lettori, ambiti, ruoli e percorsi. La decisione riguarda la fonte, la base e i due campi. Entra in `identityPlanHash=H(identityPlan)` e quindi nel confronto.
 
-`checksum`, `bundleHash` e `outcomeHash` escludono solo se stessi. `candidateHash=H(candidate)`, `commandHash=H({lot})`, `handoffsHash` sugli item per handoffId crescente. Testa tecnica `H(["visible",outcomeHash])`, nulla prima del primo lotto. La ricevuta usa SHA-256 del testo UTF-8 `ouf.read.v1|testa|readNumber|stateHash` con ultimo campo vuoto finché lo stato è implicito.
+Una rinomina senza prova dà `CSV_RENAME` con l’istruzione «Conferma quale colonna ha cambiato nome». Ogni altro cambio d’identità, anche con una corrispondenza, dà `CSV_KEY_CHANGE` con l’istruzione «Ripristina la chiave e i ruoli precedenti. Se hai un altro elenco, crealo come elenco distinto». Un piano ambiguo si ferma prima del confronto.
 
-## Visibilità e dimensioni
+UDP confronta il valore canonico completo di `["ouf.csv-version.v1",tenant,sourceId,roleRef,scope,parts]`. Ogni elemento di `parts` contiene `reader` e `value` nell’ordine della chiave. Il registro riservato resta in UDP anche dopo la cessazione. Componenti, impronte delle identità e righe non entrano nei log, in MCP o nelle pagine pubbliche.
 
-`stateHash=H({contract:"ouf.visibility.v1",columns,links,withdrawn})` con insiemi ordinati. Numero iniziale 0. Una sostituzione conserva solo aperture approvate ancora consentite dalla base e dallo stato corrente. Nuove colonne riservate salvo apertura THS esplicita ammessa. Propagare le chiusure a derivati, relazioni, tenuti, quarantena e file aperti. Riapertura solo con azione THS dedicata. CLOSE vale subito anche sul riferimento precedente. Ritiro definitivo. Incrementare il numero di lettura a ogni promozione e salvataggio della visibilità.
+Si eliminano alle estremità gli spazi Unicode di CellWhitespace, incluso U+0085. NFC vale solo per il lettore che lo prescrive. I numeri sono stringhe decimali esatte senza zeri superflui, i booleani valori JSON, le date ISO e gli istanti UTC. Per le mappe vale il codice ripulito prima della mappa. Una chiave mancante o illeggibile ferma la riga.
 
-Vale il tetto più basso della catena. CSV ordinario 10.000 righe, 10 MiB, 2 milioni di celle. Massimi configurabili 1 milione, 100 MiB, 20 milioni. Gateway per file grandi riserva 2 MiB più 100 byte/riga entro 16 MiB per copia, 32 MiB per installazione. Applicare anche RowJson.fileBytes e LotOccurrence.bodyLimit. Misurare i byte serializzati. Apertura entro 2 MiB, visibilità 262.144 byte, ricevuta 4.096. Gruppi fino a 1.000 righe e 1 MiB, chiusi al primo vincolo raggiunto, senza spezzare righe. Confini persistiti prima dell'invio. Per 100.000 righe semplici sono 100 invii, con concorrenza limitata e capacità riservata ai controlli.
+Una radice o un collegato riconosciuto recupera il suo UUID anche dopo una cessazione. Un collegato con chiave usa `identityScope`, oppure ruolo e ambito del gruppo indicato da `recordGroup`. Senza chiave, `singlePerParent=true` consente di usare UUID del padre e ruolo se l’occorrenza è unica. Con `false` o più occorrenze indistinguibili si ferma l’intera riga con `!NODE_IDENTITY_AMBIGUOUS`. Non si assegna un UUID per tentativi.
 
-## Esecuzione
+## 3. Preparare il confronto
 
-`node verify.mjs` verifica i quattro file in ordine, le mutazioni di `negativi.json` e `impronte.json` (SHA-256 dei file UTF-8 con LF). I contenitori di prova raccolgono messaggi distinti. `input`, `effects`, `objects` e `readNumber` sono riscontri locali. Solo nei vettori la chiave HMAC pubblica è di 32 ottetti nulli. Nei negativi `@` copia un campo, null lo elimina. Il verificatore richiede il rifiuto indicato per ciascun caso.
+| Onboarding → UDP | Apertura con `start` |
+|---|---|
+| Richiesta | Si fissano tenant, fonte, pratica, revisione, destinazione, numero di righe, piano e impronte. In sostituzione si aggiungono sequenza, esito, `baseGenerationRef` della generazione dati corrente e prova di continuità. |
+| Risposta | UDP riserva un solo `comparisonRef` per tenant, fonte, pratica e revisione. Risponde con `progress` in RECEIVING. Una nuova apertura con contenuto diverso per la stessa revisione dà `CSV_DRIFT`. |
+
+`basisHash` vincola il modello senza `result`, `profileHash` la sorgente, `planHash` il piano del modello e `choicesHash` le scelte sulle righe. `rowHashesHash` e `rowGroupsHash` sono H delle rispettive liste complete di impronte e classificazioni in ordine di file. Onboarding congela il file, le liste e i confini dei gruppi prima di inviarli.
+
+UDP fissa `openedAt` alla prima apertura e `expiresAt` sette giorni dopo, in UTC. Replay, riavvio e attesa non prolungano questo termine. Dalla scadenza inclusa una preparazione non applicata diventa EXPIRED. Si conservano prove e stato terminale, si riconciliano gli effetti dubbi e si richiedono un nuovo confronto e una nuova approvazione. Le autorizzazioni hanno scadenze autonome.
+
+| Onboarding → UDP | Invio con `group` |
+|---|---|
+| Richiesta | I numeri partono da 1. Gli ordinali partono da 0 e gli estremi sono inclusivi. `itemsHash=H(items)`. Ogni posizione porta `rowHash`, esito, identità se leggibile anche per una ferma e passi vivi solo per le entrate. |
+| Risposta | UDP salva atomicamente il gruppo immutabile e restituisce `progress` con la prima pagina. L’ordine di arrivo è libero. Stesso numero e stesso contenuto hanno lo stesso effetto. Un contenuto diverso dà `CSV_GROUP_CONFLICT`. |
+
+Si applicano CsvFormatAdapter, RowCsv e RowCsvRows. Una riga corta o con celle eccedenti non vuote dà `!COLUMN_COUNT`. L’intestazione ripetuta dà `!HEADER_REPEATED`. In entrambi i casi tutte le celle valgono null. Anche le posizioni escluse hanno `rowHash=H(proiezione INCLUDE)`. Le frequenze contano le grafie originali non vuote prima della lettura della chiave.
+
+| Onboarding → UDP | Ripresa con `resume` |
+|---|---|
+| Richiesta | `after` vale 0 all’inizio e poi l’ultimo numero ricevuto. |
+| Risposta | UDP restituisce fino a 1.000 coppie (groupNo, itemsHash) in ordine crescente, con numero maggiore di `after`. Se `more` è vero si chiede la pagina successiva. |
+
+Il mittente conserva il cursore e le coppie riscontrate, verifica le impronte e invia solo i gruppi mancanti. Un arrivo concorrente dietro il cursore produce al più un replay identico, senza ripetere la scansione.
+
+| Onboarding → UDP | Conclusione con `finish` |
+|---|---|
+| Richiesta | Si inviano `groupCount` e `groupsHash=H([{groupNo,itemsHash},…])` in ordine numerico. |
+| Risposta | UDP verifica atomicamente gruppi consecutivi, ordinali senza buchi o sovrapposizioni, entrambe le liste e impronte. Se mancano gruppi risponde `CSV_INCOMPLETE` e resta in ricezione. Altrimenti congela base, visibilità, effetti e conteggi in `result` READY. |
+
+| Chiamante autorizzato → UDP | Consultazione con `lookup` |
+|---|---|
+| Richiesta | Si invia `comparisonRef`. UDP verifica l’appartenenza alla pratica autorizzata. |
+| Risposta | In ricezione torna la prima pagina di `progress`. Poi torna `result` nello stato corrente. Dopo READY anche i replay identici di apertura, gruppi e conclusione e le riprese restituiscono questo risultato. |
+
+Prima si controllano autorizzazione, revoca e ritiro. Seguono stato terminale, scadenza e verifica di identità della richiesta. Solo un replay identico può recuperare l’esito. BLOCKED, STALE ed EXPIRED non ripartono. APPLIED resta consultabile senza rinnovare permessi né ripetere la promozione.
+
+## 4. Mostrare e approvare le differenze
+
+| THS tramite Onboarding → UDP | Lettura con `differences` |
+|---|---|
+| Richiesta | Per ogni pagina si controllano il diritto di revisione sulla fonte e l’accesso agli oggetti. Servono `comparisonRef`, `comparisonHash`, `offset` inizialmente 0 e `limit` da 1 a 1.000. |
+| Risposta | `page` restituisce le differenze congelate nell’ordine degli effetti, senza `keyHash`. Si usa `nextOffset` fino a null. Un riferimento discordante o la perdita di accesso interrompe la lettura e impedisce l’approvazione. |
+
+Per ogni radice UDP registra azione, ordinale nuovo oppure null, incertezza e `previous` oppure null. Il riferimento precedente identifica UUID, collegati, stato attivo, sequenza e ordinale dell’ultima rappresentazione valida. THS mostra gli oggetti che cessano con questi riferimenti e solo i dati ancora autorizzati. UDP congela anche la provenienza dei collegati nella generazione di base.
+
+`effectsHash=H(effects)` include per ogni differenza anche `keyHash`, H del valore canonico completo. L’ordine è crescente per impronta. Se valori diversi producono la stessa impronta il confronto si blocca. UDP non assegna UUID definitivi durante il confronto.
+
+`comparisonHash=H({start,groupsHash,comparisonRef,counts,effectsHash,visibilityBase,uncertain,openedAt,expiresAt})`. La visibilità di base contiene numero e impronta, oppure null alla creazione.
+
+| Persona in THS → Onboarding | Decisione sulla scheda `review` |
+|---|---|
+| Conteggi | `rows = represented + heldRows + excluded + identicalCopies + notRecords`. Vale `represented = new + recognized`. I ritorni sono inclusi in `recognized`. Con zero entrate si rifiuta la pubblicazione. |
+| Assenti | Una ferma leggibile conserva una volta l’oggetto precedente e i collegamenti validi. Se esiste una ferma senza chiave leggibile, gli altri assenti sono incerti. Esclusioni deliberate, copie garantite e non dati non generano incertezza. |
+| Scelta | `uncertain` conta gli assenti incerti prima della scelta. Restano tenuti salvo `confirmUncertainCessations=true`, che richiede una nuova revisione e un nuovo risultato. Gli altri assenti cessano solo con approvazione degli effetti esatti. |
+| Destinazione | Se `recognized=0` e `ceased>0`, THS chiede «Stai sostituendo un elenco con un altro completamente diverso?» e richiede una conferma distinta, `confirmReplacement=true`. Altrimenti il valore è falso in REPLACE e assente in NEW. |
+
+La decisione THS vincola `configurationHash=H(review)`. La scheda contiene batch, riferimento della ricevuta, pin, modello prima dell’approvazione, configurazione dei termini, scelte e impronta degli esiti in `rows`, `version` e aperture esplicite in `open`. La versione include confronto e conteggi confermati. Cambiare gli oggetti a parità di conteggi richiede una nuova decisione.
+
+## 5. Installare e pubblicare
+
+| Ingestion → UDP | Lettura delle liste con `lists` |
+|---|---|
+| Richiesta | Il consumatore autorizzato alla preparazione invia riferimento e impronta del confronto e numero di gruppo. |
+| Risposta | Da READY, `listGroup` restituisce gli stessi estremi e solo ordinale, impronta di riga e gruppo di ogni posizione. La sua `itemsHash` copre questa proiezione. |
+
+| Onboarding → Ingestion e UDP | CHECK |
+|---|---|
+| Candidato | `asset` contiene riferimento di unità, impronta del file, numero di righe e gruppi, impronte dei gruppi e delle due liste, più `version` con piano integrale. Le liste non si incorporano nel candidato. |
+| Controllo | Prima di attestare, ciascun consumatore verifica la copertura e ricalcola le due impronte complete. UDP confronta le identità con il registro e le righe disponibili. Alla consegna riscontra anche gli originali delle entrate. Ingestion conserva i gruppi verificati per la ripresa. |
+
+| Onboarding → UDP | Installazione |
+|---|---|
+| Richiesta | Si ricostruisce il CHECK originale senza le attestazioni aggiunte in archivio. Si verificano `candidateHash=H(candidate)`, prove attuali e uguaglianza delle due copie dell’asset. |
+| Risposta | UDP vincola il confronto a quel solo candidato in BOUND. |
+
+| Ingestion → UDP e Onboarding | Lotto |
+|---|---|
+| Avvio | Si segue CsvPublication. La base porta lo scope candidato e i dati tecnici del lotto precedente verificati nel giornale e nelle due ricevute. La sequenza cresce di uno. La testa tecnica vale `H(["visible",outcomeHash])`, inizialmente null. |
+| Consegna | Si inviano solo le entrate. `commandHash=H({lot})`. `handoffsHash` copre gli item per handoffId crescente. In `ouf.lot-outcome.v1`, `excluded` è l’istogramma di tutti i motivi di mancata consegna. `checksum`, `bundleHash` e `outcomeHash` escludono solo se stessi. |
+
+| UDP | Promozione |
+|---|---|
+| Controlli | UDP ricontrolla lavoratore, autorità, ritiro, generazione dati, esito, completezza, identità, effetti e visibilità. |
+| Scrittura | Registra UUID v4 casuali per i nuovi oggetti, generazione, puntatore e APPLIED con `generationRef` nella stessa transazione. |
+
+Due pratiche possono prepararsi sulla stessa base. La prima promozione valida vince il confronto atomico sulla testa. Una correzione dei dati cambia anch’essa la generazione. Chi perde riceve STALE e 409 `CSV_BASE_CHANGED` con «L’elenco è cambiato nel frattempo. Rifai il confronto e approva le differenze». Onboarding riconcilia la testa prima di passare alla nuova configurazione o liberare una prenotazione.
+
+Le radici finali sono `represented + kept`. Un collegato condiviso rimane finché una radice valida o tenuta lo sostiene. Prevale la rappresentazione valida corrente. Un riferimento irrisolto rimane aperto fino a corrispondenza certa.
+
+## 6. Conservare le chiusure e leggere
+
+| Onboarding → UDP | Visibilità e `close` |
+|---|---|
+| Eredità | Per colonne e relazioni già note si intersecano aperture di base, richiesta THS e stato corrente. La storia distingue le voci già chiuse dalle nuove. Quelle nuove sono riservate salvo apertura esplicita nella decisione. La riapertura richiede un’azione THS dedicata. |
+| Chiusura | UDP verifica `eventId`, pacchetto, `baseNumber`, `baseHash` e `number=baseNumber+1` sulla base storica, ricava ciò che era aperto e manca da `open`, poi lo sottrae allo stato corrente. Valgono anche numero superato e vecchio pacchetto. Non si applica al nuovo elenco l’intera fotografia passata. |
+| Concorrenza | Si registra durevolmente la chiusura prima di confermarne la presa in carico. Si impedisce nel frattempo l’accesso interessato. Si riconcilia sulla generazione corrente fino alla chiusura effettiva. Lo stesso `eventId` non produce un secondo salvataggio. |
+
+Ogni modifica ricalcola dipendenze, derivati e collegamenti anche per tenuti, quarantena e file aperti. Il ritiro è definitivo. `stateHash=H({contract:"ouf.visibility.v1",columns,links,withdrawn})` usa insiemi ordinati.
+
+La prima visibilità è implicita con numero 0. Ogni sostituzione salva una revisione per il nuovo pacchetto anche ad aperture uguali. Una chiusura salva solo se cambia le aperture. Ogni salvataggio aumenta di uno numero di visibilità e `readNumber`. Ogni promozione aumenta inoltre `readNumber` di uno.
+
+| UDP → MCP | Ricevuta `receipt` |
+|---|---|
+| Risposta | I sette campi sono `publicationRef`, `lotId`, `sequenceNo`, `state`, `visibleHash`, `count` e `heldRows`. Si contano solo radici leggibili dal richiedente. A zero si restituisce 404 `UDP_OBJECT_NOT_VISIBLE`. |
+| Pagine | L’impronta di lettura è SHA-256 del testo UTF-8 `ouf.read.v1|testa|readNumber|stateHash` in formato OUF. L’ultimo campo è vuoto per lo stato implicito. Una pagina superata dà 409 `PUBLISHED_DATA_CHANGED`. |
+
+## 7. Errori, attese e limiti
+
+Restano i codici nativi, inclusi 422 `ROW_ARGUMENTS` e `CSV_ALL_ROWS_QUARANTINED`, 503 `CSV_SERVICE_WAIT` e i codici di lettura.
+
+Nelle nuove operazioni `CSV_AUTHORITY` dà 403, `CSV_EXPIRED` e `CSV_WITHDRAWN` danno 410, `UDP_LOT_TOO_LARGE` dà 413. Oltre ai conflitti già descritti, `CSV_REF`, `CSV_DRIFT`, `CSV_GROUP_CONFLICT` e `CSV_INCOMPLETE` danno 409. Gli altri rifiuti di contenuto danno 422.
+
+Un servizio assente mette in attesa il solo lavoro dipendente con ripresa automatica. Il chiamante conserva `Retry-After` e distingue `RATE_LIMITED` (429) da `SERVICE_UNAVAILABLE`. Una causa permanente accertata prevale sullo stato HTTP. Causa ignota, revoca o incoerenza bloccano. Davanti a un effetto dubbio si riconciliano confronto, giornale e testa prima di ripetere. Non si riusano attivazioni consumate.
+
+Tentativi, intervalli e durata sono quelli del modulo che chiama e si definiscono lì, non in questo contratto. Il chiamante conserva incidente, checkpoint, tentativi e chiave idempotente anche al riavvio. Attende senza lock, con intervalli crescenti, jitter e rispetto del termine indicato dal servizio. Ripete solo letture e operazioni idempotenti o deduplicate. Rivalida sempre permessi, generazioni e capacità.
+
+Un servizio assente non chiude mai la pratica. Versioni interne e controlli atomici escludono i lavoratori superati.
+
+Vale il limite più basso della catena. CsvLimits ammette normalmente 10.000 righe, 10 MiB e 2 milioni di celle, configurabili fino a un milione di righe, 100 MiB e 20 milioni di celle. Il Gateway arriva a 146.800 righe configurate e con il profilo grande ammette 16 MiB per CHECK e 32 MiB per installazione. Si applicano anche RowJson.fileBytes e LotOccurrence.bodyLimit sul numero di righe dichiarato e verificato.
+
+Si misurano i byte UTF-8 serializzati. I limiti sono 2 MiB per apertura e confronto iniziale, 262.144 byte per la visibilità e 4.096 per la ricevuta. Ogni gruppo o pagina contiene al massimo 1.000 elementi ed è limitato a 1 MiB. Si chiude prima di oltrepassare il primo limite, senza spezzare un elemento. Un elemento che non entra da solo dà `UDP_LOT_TOO_LARGE`.
+
+## Riscontro locale
+
+`node verify.mjs` controlla cinque esempi sintetici, mutazioni, scenari e impronte dei file UTF-8 con LF. Ogni esempio raccoglie più messaggi. `input`, `effects`, `objects`, `inheritance`, `generationRef` e `readNumber` sono riscontri di prova. Il verificatore non importa il generatore. La lettura CSV di prova è limitata al dialetto testuale degli esempi.
+
+I moduli devono adottare insieme destinazione, continuità, confronto e pagine. Ingestion, UDP e Gateway devono riconoscere espressamente `asset.version`, liste a gruppi e `!NODE_IDENTITY_AMBIGUOUS`. Le prove locali esercitano le regole dei consumatori, senza attestare esecuzione dei servizi, persistenza o concorrenza reale.
