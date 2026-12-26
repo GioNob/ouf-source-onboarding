@@ -389,7 +389,7 @@ class RowPeriodicRecheckTest {
     });
   }
 
-  @ParameterizedTest @ValueSource(strings={"IAM","SOURCE","WITHDRAWAL","VERSION","PUBLICATION","MODEL","CONSENT","POLICY","CONFLICT"})
+  @ParameterizedTest @ValueSource(strings={"IAM","IAM_REPLACED","SOURCE","WITHDRAWAL","VERSION","PUBLICATION","MODEL","CONSENT","POLICY","CONFLICT"})
   void aClosureDuringTheWaitIsNeverReopened(String cause) throws Exception {
     after(25,site->{
       site.waits();
@@ -414,11 +414,13 @@ class RowPeriodicRecheckTest {
 
   private String close(Site site,String cause) {
     var db=site.db;
-    Map<String,Object> params=Map.of("s",base.key.source(),"t",base.key.tenant(),"ref",text(site.question.get("scope"),"bundleRef"));
+    Map<String,Object> params=Map.of("s",base.key.source(),"t",base.key.tenant(),"ref",text(site.question.get("scope"),"bundleRef"),
+        "client",cause.equals("IAM")?"client-test-u":"client-before");
     switch (cause) {
-      case "IAM" -> db.sql("""
+      // Of a reader of that moment: a later change of client does not open the source again.
+      case "IAM","IAM_REPLACED" -> db.sql("""
           insert into ouf_authorization.row_iam_revocation(event_id,grant_ref,tenant_id,source_id,principal,revision,effective_at,owner_id)
-          values(gen_random_uuid(),'grant',:t,:s,'client-test-u',1,now(),'iam')
+          values(gen_random_uuid(),'grant',:t,:s,:client,1,now(),'iam')
           """).params(params).update();
       case "SOURCE" -> db.sql("update ouf_onboarding.source set status='DISABLED'").update();
       case "VERSION" -> db.sql("update ouf_onboarding.onboarding_version set state='REVOKED'").update();
@@ -623,6 +625,11 @@ class RowPeriodicRecheckTest {
         request.set(k,site.grant.get(k));
       var store=new RowPeriodicProjection(site.db,site.journal);
       Callable<RowPeriodicEvidence.Local> load=()->site.tx.execute(status->evidence.load(base.key,store.reserved(base.key,request)));
+      // The revocation of a client replaced before it does not concern who reads today.
+      site.db.sql("""
+          insert into ouf_authorization.row_iam_revocation(event_id,grant_ref,tenant_id,source_id,principal,revision,effective_at,owner_id,closes)
+          values(gen_random_uuid(),'grant',:t,:s,'client-before',1,now(),'iam',false)
+          """).param("t",base.key.tenant()).param("s",base.key.source()).update();
       var before=load.call();
       site.job.run();
       assertThat(site.received()).as("before half of the day nothing is written").isZero();

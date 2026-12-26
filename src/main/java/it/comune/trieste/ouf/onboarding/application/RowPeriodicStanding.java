@@ -57,7 +57,7 @@ final class RowPeriodicStanding {
           when s.status='DISABLED' or v.state='REVOKED' or k.decision<>'CONFIRMED' or a.status<>'CONFIRMED'
             or exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=b.bundle_ref)
             or exists(select from ouf_authorization.row_iam_revocation
-              where tenant_id=f.tenant_id and source_id=f.source_id and principal in (:i,:u))
+              where tenant_id=f.tenant_id and source_id=f.source_id and (closes or principal in (:i,:u)))
             or exists(select from ouf_onboarding.row_control_event
               where tenant_id=f.tenant_id and source_id=f.source_id and bundle_ref=b.bundle_ref and not allowed)
             then 'REVOKED'

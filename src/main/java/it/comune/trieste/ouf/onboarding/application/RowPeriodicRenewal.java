@@ -40,7 +40,7 @@ final class RowPeriodicRenewal {
   private final RowPeriodicPreflight reservations;
   private final RowPeriodicStanding standing;
   private final RowPeriodicRecheck recheck;
-  private final String udp;
+  private final String reader,udp;
   private final boolean enabled;
 
   RowPeriodicRenewal(JdbcClient db,TransactionTemplate tx,AuthorizationPolicyRegistry registry,RowPeriodicPreflight reservations,
@@ -52,6 +52,7 @@ final class RowPeriodicRenewal {
     this.reservations=reservations;
     this.recheck=recheck;
     this.standing=new RowPeriodicStanding(db,registry,reservations,reader,udp);
+    this.reader=reader;
     this.udp=udp;
     this.enabled=reservations.enabled() && !reader.isBlank() && !udp.isBlank() && !reader.equals(udp);
   }
@@ -79,7 +80,7 @@ final class RowPeriodicRenewal {
   }
 
   private List<Due> due(String sql) {
-    return db.sql(sql).param("n",BATCH).query((r,i)->new Due(r.getObject(1,UUID.class),
+    return db.sql(sql).param("n",BATCH).param("i",reader).param("u",udp).query((r,i)->new Due(r.getObject(1,UUID.class),
         new Key(r.getString(2),r.getString(3),r.getString(4)))).list();
   }
 
@@ -98,7 +99,8 @@ final class RowPeriodicRenewal {
             or (r.renew_bundle,r.renew_version) is distinct from (a.bundle_id,a.version))
           and not exists(select from ouf_onboarding.row_control_event e where e.tenant_id=f.tenant_id and e.source_id=f.source_id
             and e.bundle_ref=j.bundle_ref and not e.allowed)
-          and not exists(select from ouf_authorization.row_iam_revocation i where i.tenant_id=f.tenant_id and i.source_id=f.source_id)
+          and not exists(select from ouf_authorization.row_iam_revocation i where i.tenant_id=f.tenant_id and i.source_id=f.source_id
+            and (i.closes or i.principal in (:i,:u)))
         order by r.renew_at nulls first,f.publication_id limit :n
         """);
   }
