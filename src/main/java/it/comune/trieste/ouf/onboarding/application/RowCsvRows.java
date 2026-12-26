@@ -26,6 +26,8 @@ final class RowCsvRows {
 
   /** For each row the group of the plan, or a code that begins with "!", which no group can have. */
   ArrayNode outcome() { return outcome; }
+  /** The original partition, including the group of a held row with a readable key. */
+  JsonNode member(int ordinal) { return reading.member[ordinal]; }
   /** The rows that explain KEY_REPEATED, this one included, and the one already inside for IDENTICAL_COPY. */
   Map<Integer,List<Integer>> related() { return Collections.unmodifiableMap(reading.related); }
   /** The rows that differ in nothing, by key: the only question about a key for the person. */

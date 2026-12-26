@@ -35,6 +35,13 @@ final class RowModel {
     validate(model,manifest,false);
   }
 
+  /** CSV version comparison only, after the identity plan has checked the approved discriminators. */
+  static void validateVersion(JsonNode model,JsonNode manifest,JsonNode identityPlan) {
+    require(RowV2.is(model) && "CSV".equals(model.at("/source/mode").asText()),"CSV_PROFILE");
+    CsvIdentityPlan.check(model,identityPlan);
+    validate(model,manifest,true);
+  }
+
   static void validate(JsonNode model,JsonNode manifest,boolean enabled) {
     canonical(model);
     boolean local=enabled && RowLocalKey.present(model);
@@ -145,8 +152,8 @@ final class RowModel {
     require(!schema || pending.containsAll(OBLIGATIONS),"LOT_OBLIGATIONS");
   }
 
-  private static void groups(Collection<JsonNode> groups, JsonNode projection, SourceApiSchemaV2.Layout layout,
-                             Set<String> included,boolean csvV2) {
+  private static void groups(Collection<JsonNode> groups, JsonNode projection, SourceApiSchemaV2.Layout layout, Set<String> included,
+                             boolean csvV2) {
     var keys = new HashSet<String>();
     int defaults = 0;
     boolean any = false;

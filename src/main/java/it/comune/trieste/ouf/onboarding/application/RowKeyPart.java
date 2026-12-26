@@ -72,6 +72,15 @@ final class RowKeyPart {
     }
   }
 
+  /** A rejected conversion cannot identify an object in a comparison. */
+  static Object strict(JsonNode cell,String reader) {
+    if (blank(cell)) return null;
+    String text=CellWhitespace.trim(cell.textValue());
+    if (Set.of("IDENTITY","VALUE_MAP_V1","VALUE_MAP_V2").contains(reader)) return text;
+    try { return read(text,reader); }
+    catch (DateTimeException | NumberFormatException unreadable) { return null; }
+  }
+
   private static Object read(String text,String reader) {
     return switch (reader) {
       case "IDENTITY","VALUE_MAP_V1","VALUE_MAP_V2" -> text;
