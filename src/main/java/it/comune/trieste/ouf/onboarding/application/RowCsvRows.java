@@ -241,6 +241,7 @@ final class RowCsvRows {
     private final Map<JsonNode,List<Integer>> members=new IdentityHashMap<>();
     private final Map<Integer,List<Integer>> repeated=new LinkedHashMap<>();
     private final BitSet complete=new BitSet();
+    private final boolean numbered;
     private final BitSet needsRecordKey=new BitSet();
     private final BitSet optionalLinks=new BitSet();
     private boolean optionalConflict;
@@ -250,6 +251,7 @@ final class RowCsvRows {
 
     Reading(JsonNode basis,Map<String,ArrayNode> cells,List<Code> unreadable,RowCsvChoices choices) {
       this.basis=basis;
+      numbered=RowCsvNumbers.numbered(basis);
       plan=basis.path("plan");
       leaves=RowModel.index(plan.path("leaves"),"field");
       groups=RowModel.index(plan.path("groups"),"id");
@@ -374,7 +376,7 @@ final class RowCsvRows {
             }
           }
         }
-        if (unlinked(i)) {
+        if (unlinked(i) || numbered && unreadableLink(i)) {
           held.set(i);
           codes[i]=Code.NODE_KEY_MISSING;
         } else complete.set(i);
@@ -397,7 +399,8 @@ final class RowCsvRows {
       duplicates.and(complete);
       var invalid=invalidFields(complete,duplicates,keys.values());
       references(invalid,held);
-      for (int i=0;i<codes.length;i++) if (codes[i]==Code.NODE_KEY_MISSING && absent(i)) optionalLinks.set(i);
+      for (int i=0;i<codes.length;i++) if (codes[i]==Code.NODE_KEY_MISSING && absent(i)
+          && !(numbered && unreadableLink(i))) optionalLinks.set(i);
       linked(owners,invalid);
       if (!unattributed) {
         for (int i=0;i<codes.length;i++) if (codes[i]!=null && codes[i].held) byGroup.get(member[i]).pending++;
@@ -528,6 +531,15 @@ final class RowCsvRows {
       return new Tuple(parts);
     }
 
+    /** Rows without a code are judged one by one: a linked code that cannot be read holds its row and no other. */
+    private boolean unreadableLink(int row) {
+      for (var node:plan.path("nodes")) for (var step:node.path("path")) {
+        var key=names(step.path("key"));
+        if (!missing(key,row) && tuple(key,row)==null) return true;
+      }
+      return false;
+    }
+
     private boolean unlinked(int row) {
       for (var node:plan.path("nodes")) for (var step:node.path("path")) if (missing(step,row)) return true;
       return false;
@@ -588,7 +600,6 @@ final class RowCsvRows {
       var held=new BitSet();
       var out=new BitSet();
       for (var same:copies) for (int i:same.subList(1,same.size())) out.set(i);
-      boolean numbered=RowCsvNumbers.numbered(basis);
       for (var node:plan.path("nodes")) for (var step:node.path("path")) {
         if (step.has("recordGroup") || step.path("key").isEmpty()) continue;
         var key=names(step.get("key"));

@@ -173,7 +173,7 @@ class RowCsvNumbersTest {
   /** Shared with Ingestion: a row that gets another label there stops the whole list. */
   static Stream<Arguments> linkedRows() throws Exception {
     byte[] bytes=Files.readAllBytes(LINKED);
-    assertThat(RowCsv.digest(bytes)).isEqualTo("sha256:3f5a5e4407df672d7d3f0450279b6b72c713b0e78045e4dc2e2b68fee70da89c");
+    assertThat(RowCsv.digest(bytes)).isEqualTo("sha256:4d9d2310db5371f2609a4bd758c6d48e8ebc59961ad4dd17a3dc51fee55b106c");
     var doc=parse(bytes);
     return StreamSupport.stream(doc.required("cases").spliterator(),false).map(c->Arguments.of(c.get("id").asText(),
         doc.get("plans").required(c.get("plan").asText()),doc.at("/conventions/header"),c));
@@ -197,11 +197,24 @@ class RowCsvNumbersTest {
     var frozen=RowCsv.freeze(basis,bytes,new RowCsvChoices(removed,Set.of()));
     assertThat(JSON.<JsonNode>valueToTree(RowCsvFiles.outcome(frozen))).isEqualTo(input.at("/expect/labels"));
     assertThat(JSON.<JsonNode>valueToTree(frozen.issues())).isEqualTo(input.at("/expect/issues"));
+    // Rows that wait do not stop the list, as long as one enters.
+    if (frozen.issues().isEmpty() && frozen.rows().outcome().toString().contains("\"all\"")) RowCsv.keys(basis,frozen,false);
   }
 
   private static boolean has(JsonNode indexes,int row) {
     for (var i:indexes) if (i.intValue()==row) return true;
     return false;
+  }
+
+  @Test void aLinkedCodeThatCannotBeReadIsNotOfferedAsAnOptionalLink() {
+    String csv="luogo;via;cap\nParco;1;A\nPiazza;bad;B\n";
+    var basis=linked(csv,"IDENTITY");
+    ((ObjectNode)basis.at("/plan/leaves/1")).put("reader","INTEGER_V1");
+    var frozen=read(basis,csv);
+    assertThat(RowCsvFiles.outcome(frozen)).containsExactly("all","!NODE_KEY_MISSING");
+    assertThat(frozen.rows().better()).isEmpty();
+    assertThat(new RowCsvSheet(basis,csv.getBytes(StandardCharsets.UTF_8),RowCsvChoices.NONE).view().at("/groups/0/text").asText())
+        .isEqualTo("Il codice di un elemento collegato manca o non si può leggere");
   }
 
   @Test void transformationsAndInputsAreComparedAsTheyArePublished() {
