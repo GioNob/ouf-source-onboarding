@@ -41,13 +41,10 @@ class RowCsvBoundaryTest {
   final String key="ab".repeat(32);
   RowModelApi api;
 
-  @BeforeEach void setup() throws Exception {
-    Path fixture=Files.createTempFile(Path.of("target"),"receipt-",".fixture");
-    try {
-      Files.writeString(fixture,key);
-      verifier=new PermissionDelegationVerifier(json,fixture.toString(),issuer,"gateway","mcp");
-      api=new RowModelApi(verifier,service);
-    } finally { Files.deleteIfExists(fixture); }
+  @BeforeEach void setup(@org.junit.jupiter.api.io.TempDir Path directory) throws Exception {
+    var fixture=Files.writeString(directory.resolve("fixture"),key);
+    verifier=new PermissionDelegationVerifier(json,fixture.toString(),issuer,"gateway","mcp");
+    api=new RowModelApi(verifier,service);
     ReflectionTestUtils.setField(api,"csv",csv);
     ReflectionTestUtils.setField(api,"gatewayCert",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(peer)));
     ReflectionTestUtils.setField(api,"mcp","mcp");

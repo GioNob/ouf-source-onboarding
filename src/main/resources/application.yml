@@ -15,7 +15,13 @@ spring:
     create-schemas: true
 management:
   endpoints.web.exposure.include: health,info,metrics,prometheus
-  endpoint.health.probes.enabled: true
+  endpoint.health:
+    probes.enabled: true
+    # The functions that wait for a file of the installation: names and states only. The rest of the health tells no detail.
+    group.functions:
+      include: configuration
+      show-details: always
+      status.order: INVALID,WAITING,UP
 ouf:
   onboarding:
     csv-meaning-review-enabled: ${OUF_ONBOARDING_CSV_MEANING_REVIEW_ENABLED:false}

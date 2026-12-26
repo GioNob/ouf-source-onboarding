@@ -3,9 +3,7 @@ package it.comune.trieste.ouf.onboarding.application;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
-import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -15,6 +13,7 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.UUID;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -24,7 +23,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
 @Component
-final class DistinctValuesCursors {
+final class DistinctValuesCursors implements Configured.Owner {
   private static final byte VERSION = 1;
   private static final int PAYLOAD_BYTES = 1 + 3 * Integer.BYTES + Long.BYTES;
   private static final int TOKEN_BYTES = PAYLOAD_BYTES + 32;
@@ -36,7 +35,7 @@ final class DistinctValuesCursors {
   record Position(int layer, int column, int offset, long expiresAt) {}
 
   private final ObjectMapper json;
-  private final SecretKeySpec key;
+  private final Configured<SecretKeySpec> key;
   private final Clock clock;
   private final Duration ttl;
 
@@ -44,15 +43,24 @@ final class DistinctValuesCursors {
   DistinctValuesCursors(ObjectMapper json,
       @Value("${ouf.onboarding.preview.cursor-key-file:}") String keyFile,
       @Value("${ouf.onboarding.preview.cursor-ttl:PT15M}") Duration ttl) {
-    this(json, loadKey(keyFile), Clock.systemUTC(), ttl);
+    this(json, keyFile.isBlank() ? fixed(randomKey())
+        : Configured.each("PREVIEW_PAGES", () -> loadKey(Path.of(keyFile))), Clock.systemUTC(), ttl);
   }
 
   DistinctValuesCursors(ObjectMapper json, byte[] key, Clock clock, Duration ttl) {
+    this(json, fixed(key), clock, ttl);
+  }
+
+  private DistinctValuesCursors(ObjectMapper json, Configured<SecretKeySpec> key, Clock clock, Duration ttl) {
     if (ttl.compareTo(Duration.ofSeconds(1)) < 0) throw new IllegalArgumentException("Preview cursor TTL must be at least one second");
     this.json = json;
-    this.key = new SecretKeySpec(key, "HmacSHA256");
+    this.key = key;
     this.clock = clock;
     this.ttl = ttl;
+  }
+
+  @Override public List<Configured<?>> configured() {
+    return List.of(key);
   }
 
   long deadline() {
@@ -92,7 +100,7 @@ final class DistinctValuesCursors {
   private byte[] signature(byte[] token, Scope scope) {
     try {
       Mac mac = Mac.getInstance("HmacSHA256");
-      mac.init(key);
+      mac.init(key.get());
       mac.update(token, 0, PAYLOAD_BYTES);
       return mac.doFinal(json.writeValueAsBytes(scope));
     } catch (GeneralSecurityException | JsonProcessingException failure) {
@@ -100,18 +108,20 @@ final class DistinctValuesCursors {
     }
   }
 
-  private static byte[] loadKey(String keyFile) {
-    if (keyFile.isBlank()) {
-      byte[] key = new byte[32];
-      new SecureRandom().nextBytes(key);
-      return key;
-    }
-    try {
-      String hex = Files.readString(Path.of(keyFile)).strip();
-      if (!hex.matches("[0-9a-fA-F]{64}")) throw new IllegalArgumentException();
-      return HexFormat.of().parseHex(hex);
-    } catch (IOException | IllegalArgumentException failure) {
-      throw new IllegalStateException("Invalid or unavailable distinct values cursor key file");
-    }
+  private static Configured<SecretKeySpec> fixed(byte[] key) {
+    var known = new SecretKeySpec(key, "HmacSHA256");
+    return Configured.once("PREVIEW_PAGES", () -> known);
+  }
+
+  private static byte[] randomKey() {
+    byte[] key = new byte[32];
+    new SecureRandom().nextBytes(key);
+    return key;
+  }
+
+  private static SecretKeySpec loadKey(Path file) {
+    String hex = Configured.text(file, 1024);
+    if (!hex.matches("[0-9a-fA-F]{64}")) throw new IllegalArgumentException();
+    return new SecretKeySpec(HexFormat.of().parseHex(hex), "HmacSHA256");
   }
 }

@@ -152,7 +152,7 @@ class VisibilityTest {
   @Test void waitsGrowToAQuarterOfAnHourAndNeverEnd() {
     var busy=new RowDelivery.Transient(400,429);
     assertEquals(400,VisibilityDelivery.pause(1,busy));
-    assertEquals(86400,VisibilityDelivery.pause(1,new RowDelivery.Transient(200000,503)));
+    assertEquals(200000,VisibilityDelivery.pause(1,new RowDelivery.Transient(200000,503)));
     for(int attempt:new int[]{5,128,10000}) {
       long wait=VisibilityDelivery.pause(attempt,new RowDelivery.Transient(0));
       assertTrue(wait>=750 && wait<=900);

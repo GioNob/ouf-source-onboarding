@@ -371,6 +371,10 @@ final class RowCsvExecution {
         transport.requirePreparation(tenant,source);
         suspended=!transport.csvProfile(tenant,source).accepts(row.get("routes_binding"));
       } catch(SecurityException | IllegalArgumentException denied) { suspended=true; }
+      catch(DomainFailure waiting) {
+        // The routes are not readable yet. The run says by itself that it is waiting.
+        if(!waiting.code().startsWith("ONB_CONFIGURATION_")) throw waiting;
+      }
     }
     var outcome=doc(row,"artifact");
     var facts=doc(row,"facts");

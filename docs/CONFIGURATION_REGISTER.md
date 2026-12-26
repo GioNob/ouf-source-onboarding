@@ -1,5 +1,21 @@
 # Registro della configurazione di Source Onboarding
 
+## File che possono arrivare dopo l'avvio
+
+Un file configurato che manca o non si può leggere non ferma il servizio. La sola funzione che ne ha bisogno risponde 503 `ONB_CONFIGURATION_WAIT` con `Retry-After` e riprende da sola quando il file torna. Intanto quella funzione resta chiusa. Un file presente ma non valido dà 500 `ONB_CONFIGURATION_INVALID`, solo a quella funzione, finché non viene corretto. Non serve un riavvio.
+
+`/actuator/health/functions` elenca le funzioni con lo stato `READY`, `WAITING` o `INVALID`, senza percorsi. Lo stato generale del servizio e le sonde non cambiano.
+
+| Funzione | Proprietà | Lettura |
+|---|---|---|
+| `AGENT_REQUESTS` | `ouf.authorization.delegation.key-file` | A ogni richiesta |
+| `FILE_STORAGE` | `ouf.onboarding.staging.access-key-file`, `ouf.onboarding.staging.secret-key-file` | A ogni operazione |
+| `PREVIEW_PAGES` | `ouf.onboarding.preview.cursor-key-file` | A ogni pagina |
+| `ROW_CHANNEL` | `ouf.onboarding.row-control.routes-file` e i certificati dei bundle TLS che nomina | Fino alla prima lettura valida. Per cambiare le rotte serve un riavvio |
+| `CURRENT_RIGHTS` | `ouf.authorization.analysis-mandate.local.keycloak.secret-file` e i certificati del bundle TLS dei diritti | Segreto a ogni richiesta, certificati fino alla prima lettura valida |
+
+Gettoni e chiave pubblica dell'emittente si rileggono a ogni invio.
+
 ## Scadenza dei file mai approvati (D-201, V102)
 
 | Proprietà | Tipo e default | Segreti | Attivazione e ripristino |

@@ -24,9 +24,7 @@ enum OpenDataPhase {
     int step=(int)Math.min(attempt,Integer.MAX_VALUE);
     // Reading never gives up: a source that stays blocked would be hidden at its next renewal, even if never published.
     if(removing() || this==READ) {
-      // The shared closure scheduler caps a single sleep at a day. Keep a longer valid UDP hint.
-      var hint=RowCsvPractice.retryDelay(failure);
-      return Math.max(VisibilityDelivery.pause(step,failure),hint==null?0:hint.toSeconds());
+      return VisibilityDelivery.pause(step,failure);
     }
     return OpenDataVersion.delay(failure,step);
   }

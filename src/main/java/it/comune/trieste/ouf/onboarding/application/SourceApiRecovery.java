@@ -290,11 +290,16 @@ public class SourceApiRecovery {
     if (!rows.isEmpty()) retire(rows.getFirst());
   }
 
-  // Neither the wait nor the refusal of the previous credential concerns the new one. A limit on the requests does.
+  // In the transaction that saves the new credential. The waits that the previous one caused end here, and no other.
+  // A read still in flight was sent with the previous one: it loses its lease, so its answer can no longer write.
   void credentialChanged(String tenant,String binding) {
-    db.sql("select incident_id,generation,paused from "+TABLE+" where tenant_id=:t and binding_ref=:b and fence is null"+
-        " and last_code is distinct from 'SOURCE_RATE_LIMITED' order by incident_id for update")
-        .param("t",tenant).param("b",binding).query().listOfRows().forEach(this::retire);
+    db.sql("select incident_id,generation,paused,credential_rejected from "+TABLE+" where tenant_id=:t and binding_ref=:b"+
+        " and (credential_rejected or fence is not null) order by incident_id for update")
+        .param("t",tenant).param("b",binding).query().listOfRows().forEach(row->{
+          if ((boolean)row.get("credential_rejected")) retire(row);
+          else db.sql("update "+TABLE+" set fence=null,retry_at=clock_timestamp(),attempts=greatest(attempts-1,0)"+ID)
+              .param("id",row.get("incident_id")).update();
+        });
   }
 
   private void retire(Map<String,Object> row) {
@@ -334,6 +339,14 @@ public class SourceApiRecovery {
   // neither a transaction nor a connection, and is then told to come back at once.
   private static final Duration TURN=Duration.ofSeconds(5);
   private static final Duration PEEK=Duration.ofSeconds(1);
+
+  /** Another read has taken the place of this one, or the credential it was sent with has been replaced. */
+  static final class Replaced extends DomainFailure {
+    Replaced() {
+      super(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_SOURCE_UNAVAILABLE","La lettura è stata superata e si ripete da sola",
+          Map.of("retryable",true,"deadline",Instant.now().plus(MAX_CALL).toString(),"retryAfter",1L));
+    }
+  }
 
   private static final class InFlight extends DomainFailure {
     InFlight(Instant deadline) {
@@ -424,7 +437,9 @@ public class SourceApiRecovery {
       // An answer that cannot be used is a wait too. Its probe asks for the availability of the owner.
       if (probed(binding) && !failure.transientFailure()) throw interrupted(lease,"SOURCE_UNAVAILABLE",failure);
       Duration retryAfter = failure.transientFailure() ? Objects.requireNonNullElse(failure.retryAfter(), Duration.ZERO) : null;
-      var state=tx.execute(status -> finish(lease,failure.code(),retryAfter,false));
+      boolean rejected=SourceApiFetchPort.Failure.CREDENTIAL_REJECTED.equals(failure.reason())
+          || SourceApiFetchPort.Failure.CREDENTIAL_REJECTED.equals(failure.code());
+      var state=tx.execute(status -> finish(lease,failure.code(),retryAfter,false,rejected));
       if (state!=null) throw state;
       throw failure;
     } catch (SourceApiSchema.Unreadable failure) {
@@ -513,9 +528,14 @@ public class SourceApiRecovery {
 
   // A retry delay is present only for transient errors, including zero when Retry-After was omitted.
   private DomainFailure finish(Lease lease,String failureCode,Duration retryAfter,boolean missedDispatch) {
+    return finish(lease,failureCode,retryAfter,missedDispatch,false);
+  }
+
+  private DomainFailure finish(Lease lease,String failureCode,Duration retryAfter,boolean missedDispatch,boolean rejected) {
     var rows=db.sql("select *,"+POLICY+",clock_timestamp() as now from "+TABLE+ID+" and fence=:f for update")
         .param("id",lease.id()).param("f",lease.fence()).query().listOfRows();
-    if (rows.isEmpty()) return exhausted(lease.id(),lease.generation());
+    if (rows.isEmpty()) return db.sql("select paused from "+TABLE+ID).param("id",lease.id()).query(Boolean.class).optional()
+        .orElse(false)?exhausted(lease.id(),lease.generation()):new Replaced();
     var row=rows.getFirst();
     var now=time(row,"now");
     var deadline=time(row,"deadline");
@@ -532,8 +552,8 @@ public class SourceApiRecovery {
         archive(lease.id(),failureCode==null?"RECOVERED":"PERMANENT_FAILURE");
         // A repeatable read has had its answer. The caller decides what to do with it.
         if (failureCode!=null && !automatic) {
-          db.sql("update "+TABLE+" set paused=true,fence=null,last_code=:code"+ID)
-              .param("id",lease.id()).param("code",failureCode).update();
+          db.sql("update "+TABLE+" set paused=true,fence=null,last_code=:code,credential_rejected=:rejected"+ID)
+              .param("id",lease.id()).param("code",failureCode).param("rejected",rejected).update();
           return null;
         }
         db.sql("update ouf_onboarding.api_fetch_incident set resolved_at=clock_timestamp()"+ID).param("id",lease.id()).update();
@@ -552,9 +572,9 @@ public class SourceApiRecovery {
     boolean capped=unattended(binding) || continuous;
     long delay=Math.max(capped?Math.min(900,ordinary):ordinary,retryAfter.toSeconds());
     // A delay beyond the representable scheduling horizon must never wrap to an earlier retry.
-    db.sql("update "+TABLE+" set last_code=:code,fence=null,retry_at=case when :delay>31536000000 "+
+    db.sql("update "+TABLE+" set last_code=:code,credential_rejected=:rejected,fence=null,retry_at=case when :delay>31536000000 "+
         "then 'infinity'::timestamptz else clock_timestamp()+ :delay * interval '1 second' end"+ID)
-        .param("code",failureCode).param("delay",delay).param("id",lease.id()).update();
+        .param("rejected",rejected).param("code",failureCode).param("delay",delay).param("id",lease.id()).update();
     boolean limited=probed(binding) && "SOURCE_RATE_LIMITED".equals(failureCode);
     boolean exhausted=attempt>=(int)row.get("maximum_attempts")
         || delay>=Duration.between(now,deadline).toSeconds()-allowance(binding).toSeconds();

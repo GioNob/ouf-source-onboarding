@@ -24,15 +24,22 @@ final class RowRetry {
   /** A month is the longest delay that a service can ask for. Further than that it is a mistake: look again in a day. */
   static long credible(long seconds) { return seconds>Duration.ofDays(31).toSeconds()?DAY:Math.max(0,seconds); }
 
+  static int hint(List<String> values) { return hint(values,java.time.Instant.now()); }
+
+  /** The same rule for a delay that is written in the body as a number, however long. */
+  static int hint(com.fasterxml.jackson.databind.JsonNode value) {
+    return value.isNumber() && value.doubleValue()>0?(int)credible((long)Math.ceil(value.doubleValue())):0;
+  }
+
   // A hint that cannot be read cannot turn an outage into a refusal: the normal backoff applies.
-  static int hint(List<String> values) {
+  static int hint(List<String> values,java.time.Instant now) {
     if(values.size()!=1) return 0;
     var value=values.getFirst().strip();
     if(value.matches("[0-9]+"))
       return (int)credible(new java.math.BigInteger(value).min(java.math.BigInteger.valueOf(Long.MAX_VALUE)).longValue());
     try {
       var until=java.time.ZonedDateTime.parse(value,java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
-      return (int)credible(Duration.between(java.time.Instant.now(),until).plusNanos(999_999_999).toSeconds());
+      return (int)credible(Duration.between(now,until).plusNanos(999_999_999).toSeconds());
     } catch(java.time.DateTimeException malformed) { return 0; }
   }
 
@@ -95,7 +102,7 @@ final class RowRetry {
   static long seconds(int failures,RuntimeException failure) {
     long wait=seconds(failures);
     var asked=RowCsvPractice.retryDelay(failure);
-    return asked==null?wait:Math.min(DAY,Math.max(wait,asked.toSeconds()));
+    return asked==null?wait:Math.max(wait,credible(asked.toSeconds()));
   }
 
   /**
@@ -142,7 +149,7 @@ final class RowRetry {
       wait=seconds(step);
     }
     var asked=RowCsvPractice.retryDelay(failure);
-    return asked==null?wait:Math.min(DAY,Math.max(wait,asked.toSeconds()));
+    return asked==null?wait:Math.max(wait,credible(asked.toSeconds()));
   }
 
   /** A closed list: no detail of the dependency reaches the person. */

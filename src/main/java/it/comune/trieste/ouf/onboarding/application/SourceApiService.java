@@ -410,7 +410,8 @@ public class SourceApiService {
     } catch (SourceApiSchema.Unreadable unreadable) {
       throw failure(HttpStatus.UNPROCESSABLE_ENTITY, SourceApiSchema.Unreadable.CODE, false);
     } catch (DomainFailure waiting) {
-      if (!rejected.get()) throw waiting;
+      // The refusal of a credential that has been replaced says nothing about the one in force.
+      if (!rejected.get() || waiting instanceof SourceApiRecovery.Replaced) throw waiting;
       var properties = new HashMap<>(waiting.properties());
       properties.put("reason", SourceApiFetchPort.Failure.CREDENTIAL_REJECTED);
       throw new DomainFailure(waiting.status(), waiting.code(), waiting.getMessage(), properties);

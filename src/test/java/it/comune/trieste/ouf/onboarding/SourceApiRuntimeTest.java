@@ -1042,6 +1042,86 @@ class SourceApiRuntimeTest {
     expect(()->reviews.readLatest(principal(BOB,ManagedOnboardingReviewService.READ),"s"),"ONB_REVIEW_AUTHORIZATION_DENIED");
   }
 
+  private <T> T read(String resource,java.util.function.Supplier<T> call) {
+    return org.springframework.test.util.ReflectionTestUtils.invokeMethod(recovery,"fetch",TENANT,BINDING,resource,call);
+  }
+
+  private static SourceApiFetchPort.Failure refusedCredential() {
+    return new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ZERO,"SOURCE_CREDENTIAL_REJECTED",null,null);
+  }
+
+  /** The person has already opened the form. What is returned saves a credential. */
+  private Runnable credentialForm() {
+    setGrants(true);
+    var p=principal(ALICE,SourceApiConversation.REGISTRATION,SourceApiConversation.READ);
+    var link=(String)conversation.register(p,"https://vertical.example",UUID.randomUUID()).get("reviewUrl");
+    var challenge=UUID.fromString(link.substring(link.lastIndexOf('/')+1));
+    return ()->assertThat(conversation.storeCredential(p,challenge,UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8)))
+        .containsEntry("state","BINDING_AVAILABLE");
+  }
+
+  @Test void aReadSentWithTheReplacedCredentialWritesNothingAfterTheNewOne() throws Exception {
+    // The second time the refusal of the old credential would also use up the budget.
+    for (int attempts:List.of(0,126)) {
+      db.sql("truncate ouf_onboarding.api_fetch_incident,ouf_onboarding.api_fetch_recovery,ouf_onboarding.api_conversation cascade").update();
+      var save=credentialForm();
+      if (attempts>0) {
+        db.sql("""
+            insert into ouf_onboarding.api_fetch_recovery(tenant_id,binding_ref,resource_key,deadline,retry_at,attempts,maximum_attempts)
+            values(:t,:b,'COLLECTIONS/',clock_timestamp()+interval '24 hours',clock_timestamp(),:a,127)
+            """).param("t",TENANT).param("b",BINDING).param("a",attempts).update();
+      }
+      var entered=new java.util.concurrent.CountDownLatch(1);
+      var release=new java.util.concurrent.CountDownLatch(1);
+      gateway.answer=request->{
+        entered.countDown();
+        try { assertThat(release.await(15,java.util.concurrent.TimeUnit.SECONDS)).isTrue(); }
+        catch (InterruptedException e) { throw new AssertionError(e); }
+        return refusedCredential();
+      };
+      try (var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+        var late=pool.submit(()->service.collections(TENANT,ALICE,BINDING,1,null,"late"));
+        try {
+          assertThat(entered.await(10,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+          save.run();
+          release.countDown();
+          assertThatThrownBy(()->late.get(10,java.util.concurrent.TimeUnit.SECONDS)).cause()
+              .isInstanceOfSatisfying(DomainFailure.class,f->{
+                assertThat(f.status().value()).isEqualTo(503);
+                // It says nothing about the credential that is in force now.
+                assertThat(f.properties()).containsEntry("retryable",true).doesNotContainKey("reason");
+              });
+        } finally { release.countDown(); }
+      }
+      assertThat(db.sql("select count(*) from ouf_onboarding.api_fetch_recovery where binding_ref=:b and last_code is not null")
+          .param("b",BINDING).query(Integer.class).single()).isZero();
+      assertThat(db.sql("select count(*) from ouf_onboarding.api_fetch_incident").query(Integer.class).single()).isZero();
+      gateway.answer=source(List.of("edicole"),"v1","v1");
+      assertThat(service.collections(TENANT,ALICE,BINDING,1,null,"new")).containsKey("collections");
+    }
+  }
+
+  @Test void aNewCredentialEndsOnlyTheWaitsOfTheOldOne() {
+    var save=credentialForm();
+    java.util.function.BiConsumer<String,SourceApiFetchPort.Failure> fails=(resource,failure)->
+        assertThatThrownBy(()->read(resource,()->{ throw failure; })).isInstanceOf(RuntimeException.class);
+    fails.accept("SCHEMA/busy",new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofHours(1)));
+    fails.accept("SCHEMA/limited",new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",Duration.ofHours(1)));
+    fails.accept("SCHEMA/refused",refusedCredential());
+    fails.accept("SCHEMA/then-busy",refusedCredential());
+    db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where resource_key='SCHEMA/then-busy'").update();
+    fails.accept("SCHEMA/then-busy",new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofHours(1)));
+    save.run();
+    assertThat(db.sql("""
+        select resource_key from ouf_onboarding.api_fetch_recovery
+        where binding_ref=:b and retry_at>clock_timestamp()+interval '50 minutes' order by 1
+        """).param("b",BINDING).query(String.class).list()).containsExactly("SCHEMA/busy","SCHEMA/limited","SCHEMA/then-busy");
+    var calls=new java.util.concurrent.atomic.AtomicInteger();
+    assertThat(this.<Integer>read("SCHEMA/refused",calls::incrementAndGet)).isEqualTo(1);
+    assertThatThrownBy(()->read("SCHEMA/busy",calls::incrementAndGet)).isInstanceOf(DomainFailure.class);
+    assertThat(calls).hasValue(1);
+  }
+
   @Test void durableBudgetHonoursRetryAfterAndDoesNotResetOnANewKey() throws Exception {
     gateway.answer=call->new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",Duration.ofMinutes(30));
     expect(()->service.collections(TENANT,ALICE,BINDING,50,null,"down"),"ONB_API_SOURCE_UNAVAILABLE");

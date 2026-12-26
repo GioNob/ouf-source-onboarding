@@ -117,7 +117,7 @@ public class ManagedProfileJobs {
         .param("s",new SqlParameterValue(Types.OTHER,j.get("recovery_session_id"))).update();event(job,"COMPLETED","ONB_PROFILE_SUCCEEDED");return profile;
   });}
   public void fail(UUID job,String worker,long generation,String detail,Duration retryAfter,boolean transientFailure,Quarantine quarantine){tx.executeWithoutResult(status->{
-    require(retryAfter!=null&&!retryAfter.isNegative()&&retryAfter.compareTo(Duration.ofHours(24))<=0,"ONB_RETRY_DELAY_INVALID");
+    require(retryAfter!=null&&!retryAfter.isNegative()&&retryAfter.compareTo(Duration.ofDays(31))<=0,"ONB_RETRY_DELAY_INVALID");
     var j=ownedClaim(job,worker,generation);var s=session(j);Instant n=now();long used=number(j,"attempts")-base(s);
     if(!transientFailure){
       String code=detail!=null && detail.matches("ONB_FILE_LIMIT_EXCEEDED:gpkg\\.[a-z-]+")

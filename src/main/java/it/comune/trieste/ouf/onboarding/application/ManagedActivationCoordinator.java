@@ -82,16 +82,5 @@ public class ManagedActivationCoordinator {
     public void onComplete(){if(!failed)delegate.onComplete();}
   }
   private static final class ResponseLimit extends IOException {}
-  static int retryAfter(String value){
-    if(value.isBlank())return 0;
-    try{
-      if(value.matches("[0-9]+"))return Integer.parseInt(value);
-      var until=java.time.ZonedDateTime.parse(value,java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
-      var duration=Duration.between(java.time.Instant.now(),until);
-      return duration.isNegative()?0:Math.toIntExact(duration.getSeconds()+(duration.getNano()==0?0:1));
-    }catch(RuntimeException invalid){
-      throw new DomainFailure(HttpStatus.CONFLICT,"ONB_READINESS_RETRY_AFTER_INVALID","Dependency retry interval requires reconciliation");
-    }
-  }
   private static final class Failure extends RuntimeException{final boolean transientFailure;final int retryAfterSeconds;Failure(String code,boolean transientFailure){this(code,transientFailure,0);}Failure(String code,boolean transientFailure,int retryAfterSeconds){super(code);this.transientFailure=transientFailure;this.retryAfterSeconds=retryAfterSeconds;}}
 }

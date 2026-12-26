@@ -149,6 +149,8 @@ public class RowModelThs {
   @ExceptionHandler({SecurityException.class,IllegalArgumentException.class,DomainFailure.class})
   ResponseEntity<?> failed(RuntimeException e) {
     int status = e instanceof DomainFailure d ? d.status().value() : e instanceof SecurityException ? 403 : 400;
-    return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body("Operazione non consentita. Riapri la scheda.");
+    var reply = ResponseEntity.status(status);
+    if (e instanceof DomainFailure wait) ProblemHandler.waiting(reply,wait);
+    return reply.cacheControl(CacheControl.noStore()).body("Operazione non consentita. Riapri la scheda.");
   }
 }

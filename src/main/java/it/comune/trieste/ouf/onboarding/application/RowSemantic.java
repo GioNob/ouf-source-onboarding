@@ -448,10 +448,8 @@ class RowSemantic {
     if (status!=202) throw serviceFailure(status,values);
     if (values.size()>1 || status==202 && values.isEmpty()
         || !values.isEmpty() && !values.getFirst().matches("[1-9][0-9]*")) throw invalid();
-    int after;
-    try { after=ManagedActivationCoordinator.retryAfter(values.isEmpty()?"":values.getFirst()); }
-    catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure malformed) { throw invalid(); }
-    throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",Duration.ofSeconds(after));
+    throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",
+        Duration.ofSeconds(RowRetry.hint(values)));
   }
 
   static void jointStatus(int status,HttpHeaders headers) {
