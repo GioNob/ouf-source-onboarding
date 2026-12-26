@@ -2130,16 +2130,9 @@ class RowCsvPersistenceTest {
 
     restartRows();
     assertThat(csv.card(human,challenge,practice).get("rowCounts")).isEqualTo(counts);
-    // Switched off before the approval: it waits, and nothing is decided.
+    // Switching off stops new plans only. A card that is ready is approved and goes on.
     rowNumbers(false);
-    assertThatThrownBy(()->csv.decide(human,challenge,practice,"confirm",approval(review),"test"))
-        .isInstanceOfSatisfying(DomainFailure.class,wait->{
-          assertThat(wait.status().value()).isEqualTo(503);
-          assertThat(wait.properties()).containsEntry("retryable",true);
-        });
-    rowNumbers(true);
     assertThat(csv.decide(human,challenge,practice,"confirm",approval(review),"test")).containsEntry("state","APPROVED");
-    rowNumbers(false);
     restartRows();
     var candidate=compiled();
     assertThat(candidate.at("/asset/rowGroups")).isEqualTo(JSON.valueToTree(List.of("all","all","all","all","all",CC)));
@@ -2147,6 +2140,16 @@ class RowCsvPersistenceTest {
     assertThat(candidate.at("/publication/extractionProfile/runtime/udp/resolution").size()).isEqualTo(4);
     assertThat(count("csv_execution")).isOne();
     assertThat(csv.card(human,challenge,practice).get("rowCounts")).isEqualTo(counts);
+  }
+
+  @Test @Tag("columnAccess") @Tag("meanings") @Tag("noCode") void aReadyCardStillTakesAnswersWithTheSwitchOff() {
+    withoutKey();
+    rowNumbers(true);
+    var review=meaningCard();
+    rowNumbers(false);
+    var card=chosen(review,rows(review,List.of(2),false));
+    assertThat(told().get("entered").asInt()).isEqualTo(4);
+    assertThat(((JsonNode)csv.card(human,(UUID)card.get("challengeId"),scope.practiceRef()).get("rowCounts")).has("rowNumbers")).isTrue();
   }
 
   /** The person may leave out columns, but one must still describe the row: no key does it for them. */

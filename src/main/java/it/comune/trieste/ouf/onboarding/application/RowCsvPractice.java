@@ -101,10 +101,14 @@ public class RowCsvPractice {
   @Value("${ouf.onboarding.row-model.links-choice:false}") private boolean linksChoice;
   boolean linksEnabled() { return linksChoice && columnAccess; }
   boolean localKeyEnabled() { return localKey && columnAccess; }
-  /** Whether new plans may leave the rows without a key. What is already approved goes on without asking. */
+  /** Whether new plans may leave the rows without a key. */
   private boolean rowNumbersEnabled(Head h) { return rowNumbers && columnAccess && h.eligible(); }
+  /** Switching off stops new plans only: a practice that has already had its card takes answers and goes on. */
   private void requireKeys(Head h,JsonNode basis) {
-    require(rowNumbersEnabled(h) || !RowCsvNumbers.keyless(basis),"RECORD_KEY");
+    if (!RowCsvNumbers.keyless(basis) || rowNumbersEnabled(h)) return;
+    require(db.sql("""
+        select exists(select from ouf_onboarding.csv_row_outcome where practice_id=:p and counts::jsonb->'rowNumbers' is not null)
+        """).param("p",h.id()).query(Boolean.class).single(),"RECORD_KEY");
   }
   @Value("${ouf.onboarding.row-model.csv-column-access-v1:false}") private boolean columnAccess;
   @Value("${ouf.onboarding.csv-meaning-review-enabled:false}") private boolean meaningEnabled;
@@ -3480,8 +3484,6 @@ public class RowCsvPractice {
     boolean changes="changes".equals(action);
     boolean confirm="confirm".equals(action);
     if (confirm && h.meaning()!=null && !snapshot(h).settled()) throw meaningRequired();
-    // Switched off after the card was prepared: nothing is lost, and the same approval goes through later.
-    if (confirm && RowCsvNumbers.numbered(h.model()) && !rowNumbersEnabled(h)) throw RowRefusal.waiting();
     if (confirm && !duplicate(h)) {
       ensureSize(h);
       excess(h).ifPresent(excess->{

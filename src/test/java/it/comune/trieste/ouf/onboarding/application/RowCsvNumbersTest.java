@@ -116,6 +116,73 @@ class RowCsvNumbersTest {
     assertThat(RowRefusal.instruction(code)).doesNotContain("La verifica ha respinto");
   }
 
+  /** Three columns: what the row says of itself, and the key and one value of the object linked to it. */
+  private ObjectNode linked(String csv,String reader) {
+    var basis=basis(csv);
+    RowCsvAccessTest.restrict(basis);
+    RowCsvAccessTest.link(basis);
+    ((ObjectNode)basis.at("/plan/nodes/0/path/0")).putArray("key").add("via");
+    var value=(ObjectNode)basis.at("/plan/leaves/2");
+    value.put("reader",reader);
+    ((ObjectNode)value.get("target")).put("node","detail");
+    return basis;
+  }
+
+  /** Equal rows name the same object. It is shared, and it says the same thing for both. */
+  @Test void rowsThatAgreeShareTheirLinkedObject() {
+    String csv="luogo;via;cap\nParco;A;1\nParco;A;1\nPiazza;B;2\nViale;A;1\n";
+    var basis=linked(csv,"IDENTITY");
+    assertThat(RowCsvFiles.outcome(read(basis,csv))).containsExactly("all","all","all","all");
+    // Rows with a key of their own keep the rule they had.
+    ((ObjectNode)basis.at("/plan/groups/0")).putArray("key").add("luogo");
+    assertThat(RowCsvFiles.freeze(basis,csv.getBytes(StandardCharsets.UTF_8)).issues()).containsExactly("NODE_KEY_REPEATED");
+  }
+
+  @Test void onlyTheRowsThatContradictEachOtherWait() {
+    String csv="luogo;via;cap\nParco;A;1\nPiazza;B;2\nViale;A;3\nPorto;B;2\nMolo;C;\nRiva;C;9\nFaro;A;1\n";
+    var basis=linked(csv,"IDENTITY");
+    var frozen=read(basis,csv);
+    assertThat(RowCsvFiles.outcome(frozen)).containsExactly("!KEY_REPEATED","all","!KEY_REPEATED","all",
+        "!KEY_REPEATED","!KEY_REPEATED","!KEY_REPEATED");
+    assertThat(frozen.issues()).isEmpty();
+    var sheet=new RowCsvSheet(basis,csv.getBytes(StandardCharsets.UTF_8),RowCsvChoices.NONE).view();
+    assertThat(sheet.at("/groups/0/text").asText()).isEqualTo("Stesso elemento collegato di altre righe, ma con valori diversi");
+    assertThat(sheet.at("/groups/0/shown/2/reason").asText())
+        .isEqualTo("Stesso elemento collegato della riga 7, ma con valori diversi");
+    assertThat(sheet.at("/groups/0/shown/0/reason").asText())
+        .isEqualTo("Stesso elemento collegato delle righe 4, 8, ma con valori diversi");
+    // A row that is not data contradicts nobody.
+    var choices=new RowCsvChoices(new TreeSet<>(List.of(2,4)),Set.of());
+    assertThat(RowCsvFiles.outcome(RowCsv.freeze(basis,csv.getBytes(StandardCharsets.UTF_8),choices)))
+        .containsExactly("all","all","!NOT_A_RECORD","all","!NOT_A_RECORD","all","all");
+  }
+
+  /** What counts is the value that UDP publishes, not how the source writes it. Plain text is published as it is. */
+  @ParameterizedTest
+  @CsvSource({"DECIMAL_COMMA_V1,'1,0','1',true","DECIMAL_COMMA_V1,'1,0','1,1',false","TEXT_NFC_TRIM_V1,'x ','x',true",
+      "IDENTITY,'x ','x',false","IDENTITY,x,x,true","VALUE_MAP_V1,B,B,true","VALUE_MAP_V1,B,R,false"})
+  void theSameValueCanBeWrittenInTwoWays(String reader,String one,String two,boolean same) {
+    String csv="luogo;via;cap\nParco;A;"+one+"\nViale;A;"+two+"\n";
+    assertThat(RowCsvFiles.outcome(RowCsvFiles.freeze(linked(csv,reader),csv.getBytes(StandardCharsets.UTF_8))))
+        .containsOnly(same?"all":"!KEY_REPEATED");
+  }
+
+  @Test void transformationsAndInputsAreComparedAsTheyArePublished() {
+    String csv="luogo;via;cap;altro\nParco;A;Uno  due;1\nViale;A;UNO DUE;1\nMolo;B;x;1\nRiva;B;x;2\n";
+    var basis=linked(csv,"IDENTITY");
+    var leaf=(ObjectNode)basis.at("/plan/leaves/2");
+    assertThat(RowCsvFiles.outcome(RowCsvFiles.freeze(basis,csv.getBytes(StandardCharsets.UTF_8))))
+        .containsExactly("!KEY_REPEATED","!KEY_REPEATED","all","all");
+    leaf.putArray("transformations").add("SPACES_V1").add("UPPER_ASCII_V1");
+    assertThat(RowCsvFiles.outcome(RowCsvFiles.freeze(basis,csv.getBytes(StandardCharsets.UTF_8)))).containsOnly("all");
+    leaf.remove("transformations");
+    // The other column decides what the object says, although it belongs to the row.
+    var inputs=leaf.putObject("constructor").put("constructorId","TEXT_JOIN_V1").putArray("inputs");
+    for (var field:List.of("cap","altro")) inputs.addObject().put("fieldName",field).put("role","part").put("reader","TEXT_NFC_TRIM_V1");
+    leaf.putArray("dependsOn").add("altro");
+    assertThat(RowCsvFiles.outcome(RowCsvFiles.freeze(basis,csv.getBytes(StandardCharsets.UTF_8)))).containsOnly("!KEY_REPEATED");
+  }
+
   @Test void aForgottenKeyAndAnotherSourceAreNotNumbered() {
     var basis=basis("luogo\nParco\n");
     assertThat(RowCsvNumbers.numbered(basis)).isTrue();
