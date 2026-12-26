@@ -23,7 +23,7 @@ alter table ouf_onboarding.row_periodic_slot add column head_query_hash text not
 create function ouf_onboarding.row_periodic_refusal(t text,s text,ref text,h text)
 returns text language sql stable as $$
   select case
-    when exists(select from ouf_authorization.row_iam_revocation where tenant_id=t and source_id=s)
+    when exists(select from ouf_authorization.row_iam_revocation where tenant_id=t and source_id=s and closes)
       or exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=ref)
       or exists(select from ouf_onboarding.row_control_event
           where tenant_id=t and source_id=s and bundle_ref=ref and not allowed) then 'REVOKED'

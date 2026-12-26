@@ -184,12 +184,14 @@ final class RowPeriodicRenewal {
             select absent_at is not null from ouf_onboarding.row_control_delivery where event_id=:e
               and recipient='INGESTION_RUNTIME' and (state='ACK' or absent_at is not null)
             """).param("e",publish.event()).query(Boolean.class).optional();
-        if (publish.settled() && mapping.settled() && mirrored.isPresent()) {
+        // Kept in the queue by the lot at work (RowDelivery), whatever its length: UDP must not wait with it.
+        boolean queued=mirrored.isEmpty() && unsent(publish.event());
+        if (publish.settled() && mapping.settled() && (mirrored.isPresent() || queued)) {
           // Nothing to gain when the permission itself ends with the decision.
           boolean longer=until.get().isAfter(mapping.until().plusSeconds(1));
           var start=planned==null || changed || failures>0?mapping.due(0.375):planned;
-          if (mapping.lost() || publish.lost() || mirrored.get() || longer && !start.isAfter(now)) {
-            if (registry.renewPeriodicRead(mapping.event(),readers.udp(),due.key.tenant(),due.key.source(),x.ref(),MappingReader.UDP,RowRenewals.SKEW))
+          if (mapping.lost() || publish.lost() || mirrored.orElse(false) || longer && !start.isAfter(now)) {
+            if ((!queued || replaced(publish.event())) && registry.renewPeriodicRead(mapping.event(),readers.udp(),due.key.tenant(),due.key.source(),x.ref(),MappingReader.UDP,RowRenewals.SKEW))
               held.publish(publish.event());
           } else {
             // Spread: publications approved or recovered together do not stay together.
@@ -209,6 +211,20 @@ final class RowPeriodicRenewal {
           """).param("next",java.sql.Timestamp.from(next)).param("n",failures).param("b",policy.bundleId())
           .param("v",policy.version()).param("p",due.publication).update();
     });
+  }
+
+  private static final String UNSENT="event_id=:e and recipient='INGESTION_RUNTIME' and state='READY' and attempts=0"
+      +" and exists(select from ouf_onboarding.row_control_event where event_id=:e and renewal)";
+
+  private boolean unsent(UUID event) {
+    return db.sql("select exists(select from ouf_onboarding.row_control_delivery where "+UNSENT+")")
+        .param("e",event).query(Boolean.class).single();
+  }
+
+  // Never sent, so certainly absent: its number goes to the next one. False when the queue has just taken it.
+  private boolean replaced(UUID event) {
+    return db.sql("update ouf_onboarding.row_control_delivery set state='BLOCKED',reason='SUPERSEDED_ABSENT',"
+        +"absent_at=clock_timestamp() where "+UNSENT).param("e",event).update()==1;
   }
 
   // Ingestion reads P before it can even form a new request. An idle publication has no overdue grant to ask about.

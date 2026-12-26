@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.authorization.AuthorizationPolicy.*;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
@@ -251,7 +252,7 @@ class RowPeriodicRecheckTest {
       access.transactions=tx;
       access.periodic=recheck;
       var owners=new RowPeriodicOwners(new RowPeriodicEvidence(db,registry,ingestion,udp),gateway,tx,Optional.of(store),ingestion,udp,"test-semantic",
-          true,Clock.systemUTC(),"iam","test.revoke",base.compiled.profile().gatewayCertificateSha256()).with(recheck);
+          true,LIVE,"iam","test.revoke",base.compiled.profile().gatewayCertificateSha256()).with(recheck);
       decisions=new RowIngestionDecision(db,ingestion,Optional.empty(),Optional.empty(),true,true);
       ReflectionTestUtils.setField(decisions,"periodic",owners);
       job=new RowPeriodicRenewal(db,tx,registry,journal,recheck,ingestion,udp);
@@ -259,7 +260,7 @@ class RowPeriodicRecheckTest {
       var archive=stored("select archive from ouf_onboarding.row_mapping_check");
       var mapping=stored("select artifact from ouf_onboarding.row_mapping_bundle");
       question=JSON.createObjectNode().put("contract","ouf.lot-recheck.v1").put("effect","PROMOTE:"
-          +db.sql("select outcome_hash from ouf_onboarding.row_lot_outcome").query(String.class).single())
+          +db.sql("select outcome_hash from ouf_onboarding.row_lot_outcome").query(String.class).optional().orElse("none"))
           .put("publicationHash",hash(stored("select bundle::text from ouf_onboarding.published_configuration")));
       question.set("attestationRef",archive.at("/attestations/1/attestationRef"));
       question.set("candidateHash",grant.get("candidateHash"));
@@ -321,6 +322,13 @@ class RowPeriodicRecheckTest {
 
     int count(String from) { return db.sql("select count(*) from "+from).query(Integer.class).single(); }
   }
+
+  // Instant.now() can be moved by a test, and the owners must live in the same day as the rest.
+  private static final Clock LIVE=new Clock() {
+    @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+    @Override public Clock withZone(ZoneId zone) { return this; }
+    @Override public Instant instant() { return Instant.now(); }
+  };
 
   private interface UnaryAnswer { ObjectNode of(ObjectNode answer) throws Exception; }
   private interface Scenario { void run(Site site) throws Exception; }
@@ -1121,6 +1129,188 @@ class RowPeriodicRecheckTest {
       assertThat(site.received()).isEqualTo(3);
       assertThat(load.call()).as("received").isEqualTo(before);
       assertThat(site.reservations).isEmpty();
+    });
+  }
+
+  /** The rule of the source passed to another client: the revocation of the first one is recorded and closes nothing. */
+  @Test void theRevocationOfAReplacedClientDoesNotStopTheSource() throws Exception {
+    after(25,site->{
+      site.db.sql("""
+          insert into ouf_authorization.row_iam_revocation(event_id,grant_ref,tenant_id,source_id,principal,revision,effective_at,owner_id,closes)
+          values(gen_random_uuid(),'grant',:t,:s,'client-before',1,now(),'iam',false)
+          """).param("t",base.key.tenant()).param("s",base.key.source()).update();
+      site.recover();
+      assertThat(site.reservations).hasSize(1);
+      assertThat(site.ask().path("state").asText()).isEqualTo("APPROVED");
+      assertThat(site.count("ouf_onboarding.row_periodic_stopped")).isZero();
+    });
+  }
+
+  /** The two real consumers, as far as numbers and lookups go. What they receive can be read again by their own code. */
+  private static final class Consumers implements RowDelivery.Channel {
+    final Map<String,List<ObjectNode>> received=new HashMap<>();
+    final com.fasterxml.jackson.databind.node.ArrayNode journal=JSON.createArrayNode();
+    boolean ingestionDown;
+    private List<ObjectNode> all(String recipient) { return received.computeIfAbsent(recipient,k->new ArrayList<>()); }
+    private static List<ObjectNode> stream(List<ObjectNode> all,JsonNode body) {
+      return all.stream().filter(e->e.get("producer").equals(body.get("producer")) && e.get("scope").equals(body.get("scope"))).toList();
+    }
+    void note(String kind,JsonNode body) {
+      journal.addObject().put("kind",kind).put("at",Instant.now().toString()).set("body",body.deepCopy());
+    }
+    @Override public String fingerprint(ObjectNode body,String recipient) { return hash(JSON.valueToTree(recipient)); }
+    @Override public ObjectNode exchange(ObjectNode body,String recipient,boolean lookup) {
+      if (ingestionDown && "INGESTION_RUNTIME".equals(recipient)) throw new RowDelivery.Transient(120);
+      var known=all(recipient).stream().filter(e->e.get("eventId").equals(body.get("eventId"))).findFirst();
+      var reply=JSON.createObjectNode().put("eventId",text(body,"eventId")).put("bodyHash",hash(body));
+      if (lookup && known.isEmpty()) return reply.put("status","ABSENT");
+      if (known.isEmpty()) {
+        var before=stream(all(recipient),body);
+        // Ingestion does not count the stream of the other reader, whose renewals it never receives.
+        if ("UDP".equals(recipient) || !text(body,"scope").endsWith("\"UDP\"]"))
+          assertThat(body.path("sequence").asLong()).as(recipient+" number").isEqualTo(before.size()+1L);
+        if (body.path("allowed").asBoolean()) assertThat(instant(body,"freshUntil")).isAfter(Instant.now());
+        all(recipient).add(body.deepCopy());
+        note(recipient,body);
+      } else assertThat(hash(known.get())).isEqualTo(hash(body));
+      return reply.put("receiptRef","receipt:"+recipient).put("duplicate",known.isPresent());
+    }
+    boolean readableAtUdp(String ref) {
+      return java.util.stream.Stream.of("PUBLISH:"+ref,"[\"MAPPING_READ\", \""+ref+"\", \"UDP\"]").allMatch(scope->{
+        var stream=all("UDP").stream().filter(e->scope.equals(text(e,"scope"))).toList();
+        return !stream.isEmpty() && stream.getLast().path("allowed").asBoolean()
+            && instant(stream.getLast(),"freshUntil").isAfter(Instant.now());
+      });
+    }
+  }
+
+  private interface Journey { void run(Site site,Consumers peer,java.util.function.LongConsumer hour) throws Exception; }
+
+  /** The database and this thread live together from the day of the publication, {@code hours} hours ago. */
+  private void journey(int hours,Journey journey) throws Exception {
+    var name="ouf_recheck_"+UUID.randomUUID().toString().replace("-","");
+    admin("create database "+name+" template "+template(hours));
+    var behind=new java.util.concurrent.atomic.AtomicLong(hours*3600L);
+    try (var clock=mockStatic(Instant.class,CALLS_REAL_METHODS)) {
+      clock.when(()->Instant.now()).thenAnswer(call->Instant.ofEpochMilli(System.currentTimeMillis()).minusSeconds(behind.get()));
+      var site=new Site(open(name));
+      bypass(site,"delete from ouf_onboarding.row_lot_outcome");
+      var peer=new Consumers();
+      for (var recipient:List.of("UDP","INGESTION_RUNTIME")) peer.received.put(recipient,new ArrayList<>(site.db.sql("""
+          select e.* from ouf_onboarding.row_control_event e join ouf_onboarding.row_control_delivery d using(event_id)
+          where d.recipient=:r and d.state='ACK' order by e.producer,e.stream,e.sequence
+          """).param("r",recipient).query((r,n)->RowDelivery.control(r)).list()));
+      journey.run(site,peer,hour->{
+        behind.set((hours-hour)*3600L);
+        site.db.sql("update testclock.shift set distance=make_interval(secs=>:s)").param("s",-behind.get()).update();
+      });
+    } finally { admin("drop database "+name+" with (force)"); }
+  }
+
+  private static void deliver(Site site,Consumers peer) {
+    for (int n=0;n<40;n++) {
+      boolean moved=new RowDelivery(site.db).step("UDP",peer);
+      if (!new RowDelivery(site.db).step("INGESTION_RUNTIME",peer) && !moved) return;
+    }
+    throw new AssertionError("the queue does not end");
+  }
+
+  private static void round(Site site,Consumers peer) {
+    int before=site.reservations.size();
+    site.job.run();
+    for (var p:site.reservations.subList(before,site.reservations.size())) peer.note("P",p);
+    deliver(site,peer);
+  }
+
+  private static void complete(Site site,Consumers peer,JsonNode lot) {
+    var event=JSON.createObjectNode().put("status","COMPLETE").put("handoffCount",0)
+        .put("handoffsHash",hash(JSON.createArrayNode()));
+    event.set("lot",lot);
+    event.put("outcomeHash",hash(event));
+    peer.note("OUTCOME",event);
+    site.db.sql("""
+        insert into ouf_onboarding.row_lot_outcome(lot_key,bundle_ref,lot_id,outcome_hash,receipt_id,artifact)
+        values(:key,:ref,:id,:hash,gen_random_uuid(),:body)
+        """).param("key",LotOutcome.key(lot)).param("ref",text(lot.get("scope"),"bundleRef"))
+        .param("id",uuid(text(lot,"lotId"))).param("hash",text(event,"outcomeHash")).param("body",canonical(event)).update();
+  }
+
+  private ObjectNode granted(Site site,Consumers peer) {
+    peer.note("REQUEST",request);
+    for (int n=0;n<8;n++) {
+      try {
+        var pair=parse(canonical(issue(site)).getBytes(StandardCharsets.UTF_8)); // As it arrives.
+        peer.note("PAIR",pair);
+        return pair;
+      } catch (DomainFailure wait) {
+        if (wait.status().value()!=503) throw wait;
+        round(site,peer);
+      }
+    }
+    throw new AssertionError("no grant");
+  }
+
+  /** What Ingestion asks when a lot goes on beyond its grant. */
+  private void confirmed(Site site,Consumers peer,ObjectNode grant) {
+    for (int n=0;;n++) {
+      try {
+        for (var producer:RowPeriodicControl.Producer.values()) {
+          var answer=site.decision(producer.name());
+          assertThat(answer.path("allowed").asBoolean()).isTrue();
+          assertThat(text(answer,"grantHash")).isEqualTo(completeHash(grant));
+          peer.note(producer.name(),answer);
+        }
+        return;
+      } catch (DomainFailure wait) {
+        assertThat(wait.status().value()).isEqualTo(503);
+        assertThat(n).isLessThan(8);
+        round(site,peer);
+      }
+    }
+  }
+
+  @Test void aLotOfTwoDaysNeverHidesTheDataAndTheNextLotsStart() throws Exception {
+    journey(100,(first,peer,hour)->{
+      String ref=text(first.grant.get("scope"),"bundleRef");
+      peer.note("P",first.stored("select facts from ouf_onboarding.row_periodic_preflight_issue"));
+      for (var recipient:List.of("INGESTION_RUNTIME","UDP")) for (var event:peer.received.get(recipient)) peer.note(recipient,event);
+      peer.note("REQUEST",first.stored("select request_body from ouf_onboarding.row_periodic_slot"));
+      peer.note("PAIR",first.stored("select pair from ouf_onboarding.row_periodic_projection"));
+      for (var producer:RowPeriodicControl.Producer.values()) peer.note(producer.name(),RowPeriodicControl.yes(first.grant,producer));
+      var profile=profile();
+      var changed=new Profile(profile.onboardingClient(),hash(first.grant),profile.fetchScope(),profile.policyUntil());
+      var grant=first.grant;
+      var hidden=new ArrayList<Long>();
+      var sites=List.of(first,new Site(first.ds));
+      for (long at=1;at<=98;at++) {
+        hour.accept(at);
+        // The certificate of the Gateway changes while the first lot is still running.
+        if (at==30) sites=List.of(new Site(first.ds,I,U,changed,"new-routes"),new Site(first.ds,I,U,changed,"new-routes"));
+        var site=sites.get((int)at%2);
+        if (!peer.readableAtUdp(ref)) hidden.add(at);
+        round(site,peer);
+        if (Set.of(26L,31L,49L,55L).contains(at)) confirmed(site,peer,grant);
+        if (at==56 || at==80) {
+          complete(site,peer,grant.get("lot"));
+          deliver(site,peer);
+          if (at==56) bypass(site,"update ouf_onboarding.api_conversation_cadence set run_id='"+grant.at("/lot/ingestionRunId").asText()
+              +"',confirmed_position_ref='api-position:"+grant.path("scopeId").asText()+"/2'");
+          nextRequest(site,grant,at==56?2:3);
+          if (at==56) consumers(site);
+          grant=(ObjectNode)granted(site,peer).required("grant");
+          assertThat(instant(grant,"expiresAt")).isAfter(Instant.now());
+          confirmed(site,peer,grant);
+        }
+      }
+      var last=sites.getFirst();
+      close(last,"POLICY");
+      assertThat(last.decision("ONBOARDING").path("allowed").asBoolean()).isFalse();
+      deliver(last,peer);
+      peer.note("REFUSED",last.decision("AUTHORIZATION"));
+      var file=java.nio.file.Files.createDirectories(java.nio.file.Path.of("target/periodici")).resolve("viaggio.json");
+      java.nio.file.Files.writeString(file,canonical(peer.journal));
+      assertThat(hidden).as("hours without a live decision at UDP").isEmpty();
+      assertThat(last.count("ouf_onboarding.row_periodic_projection")).isEqualTo(3);
     });
   }
 }

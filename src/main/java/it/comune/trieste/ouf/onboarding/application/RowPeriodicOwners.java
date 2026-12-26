@@ -315,7 +315,8 @@ final class RowPeriodicOwners {
         ()->tx.execute(status->evidence.beginProbe(key,producer.name(),operation)),
         failure->tx.executeWithoutResult(status->{
           // U also refuses once the attestation has expired. That is the end of a day, not a veto to remember for ever.
-          if ("SOURCE_ADMISSION_DENIED".equals(failure.code()) && clock.instant().isBefore(until))
+          // Near that moment the two clocks may disagree: it is asked again.
+          if ("SOURCE_ADMISSION_DENIED".equals(failure.code()) && clock.instant().plus(RowRenewals.SKEW).isBefore(until))
             evidence.invalidate(key,producer.name(),operation,hash(query));
           if (pending!=null && failure.reason()!=null)
             slots.orElseThrow().reject(key,pending,failure.reason());
