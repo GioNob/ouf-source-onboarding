@@ -90,6 +90,10 @@ class RowCsvLargeFileTest extends RowCsvPracticeFixture {
   @AfterEach void restore() {
     ReflectionTestUtils.setField(csv,"execution",configured);
     db.sql("delete from ouf_authorization.active_policy_bundle where bundle_id='csv-test'").update();
+    tx.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      db.sql("delete from ouf_onboarding.row_mapping_withdrawal_outbox where tenant_id='withdrawn-elsewhere'").update();
+    });
   }
 
   @ParameterizedTest @ValueSource(ints={10_000,100_000})
@@ -287,8 +291,22 @@ class RowCsvLargeFileTest extends RowCsvPracticeFixture {
           service("worker-u",CsvExecutionAccess.RUN),JSON.createObjectNode().put("sourceId",p.id)
               .put("ingestionRunId",lot.get("ingestionRunId").asText()).put("operation",operation)));
       ReflectionTestUtils.setField(owner,"readings",ReflectionTestUtils.getField(csv,"readings"));
+      // What other sources have withdrawn must not cost anything to this one.
+      tx.executeWithoutResult(status->{
+        db.sql("set local session_replication_role=replica").update();
+        db.sql("""
+            insert into ouf_onboarding.row_mapping_withdrawal_outbox(tenant_id,source_id,scope,sequence,version)
+            select 'withdrawn-elsewhere','source-'||i,'withdrawn-elsewhere-'||i,1,gen_random_uuid() from generate_series(1,70) i
+            """).update();
+        // As autovacuum does.
+        db.sql("analyze ouf_onboarding.row_mapping_withdrawal_outbox").update();
+      });
       step("conferma del permesso",()->resolve.apply("RAW"));
-      light("conferma ripetuta",()->resolve.apply("RAW"));
+      light("conferma ripetuta",()->{
+        // The plan that the database chooses by itself when the tables are full: it compares the rows one by one.
+        for (var join:List.of("hashjoin","mergejoin")) db.sql("set local enable_"+join+"=off").update();
+        resolve.apply("RAW");
+      });
       light("permesso ripetuto",()->p.execution().issue(service("worker-i","ouf.onboarding.lot-grant.request"),p.id,request));
       var reader=service("worker-i","ouf.onboarding.ingestion-decision.read");
       String scope=hash(lot.get("scope")).substring(7);

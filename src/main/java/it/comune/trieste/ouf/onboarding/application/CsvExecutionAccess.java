@@ -137,7 +137,9 @@ public class CsvExecutionAccess {
               and b.tenant_id=:t and b.source_id=:s and b.bundle_ref=x.facts::jsonb#>>'{scope,bundleRef}'
               and b.bundle_hash=x.facts::jsonb->>'bundleHash')))
           and ouf_onboarding.row_withdrawal_head(:t,:s)=0
-          and not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=x.facts::jsonb#>>'{scope,bundleRef}')
+          -- Without its source, every withdrawal in the database would be compared, reading the facts again for each.
+          and not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where tenant_id=:t and source_id=:s
+            and scope=x.facts::jsonb#>>'{scope,bundleRef}')
           and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s and (closes or principal=:client))
           and not exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=:s and not allowed)
           and not exists(select from ouf_onboarding.row_lot_conflict k join ouf_onboarding.row_lot_outcome o using(lot_key)
