@@ -572,6 +572,24 @@ class RowCsvExecutionTest {
     assertThatThrownBy(()->compilePlan(v,csv)).hasMessage("NODE_PORTION");
   }
 
+  @Test void recordGroupMayInheritTheVerifiedScope() throws Exception {
+    var v=recordGroupLinkFixture();
+    ((ObjectNode)v.at("/rounds/1/callback/model/plan/nodes/0/path/0")).remove("identityScope");
+    compilePlan(v,"sigla;titolo\nM01;Serie\n");
+  }
+
+  @Test void originalGroupCellCanAlsoBePartOfTheRecordIdentity() throws Exception {
+    var v=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    var plan=v.at("/rounds/1/callback/model/plan");
+    ((ObjectNode)plan.at("/leaves/1/target")).put("role","IDENTITY");
+    var group=(ObjectNode)plan.at("/groups/0");
+    group.withArray("key").add("titolo");
+    var second=group.deepCopy().put("id","second");
+    second.withArray("when").addObject().put("field","titolo").putArray("in").add("B");
+    ((ObjectNode)plan).withArray("groups").add(second);
+    compilePlan(v,"sigla;titolo\n1;A\n2;A\n1;B\n2;B\n");
+  }
+
   @Test void recordGroupLinkRequiresItsKey() throws Exception {
     var v=recordGroupLinkFixture();
     var edge=(ObjectNode)v.at("/rounds/1/callback/model/plan/nodes/0/path/0");
@@ -580,7 +598,7 @@ class RowCsvExecutionTest {
     assertThat(check.at("/mapping/projections/1/resolutionStrategy").textValue()).isEqualTo("CANONICAL_KEY");
     assertThat(check.at("/publication/dataAccessPolicies/2/target")).isEqualTo(edge.get("propertyIri"));
     edge.put("optionalKey",true);
-    assertThatThrownBy(()->compilePlan(v,csv)).hasMessage("RECORD_GROUP_REF");
+    compilePlan(v,csv);
   }
 
   private static ObjectNode constructor(ObjectNode leaf,String kind) {

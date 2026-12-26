@@ -353,7 +353,7 @@ class RowCsvLocalKeyTest {
         RowV2ContractTest.pins(restored.get("mapping")),true);
   }
 
-  @Test void groupLocalUniquenessAndCompleteness() throws Exception {
+  @Test void localKeyUniquenessSpansIncludedGroups() throws Exception {
     var v=vector("V1");
     var model=RowDraft.basis(v.at("/revision1/model"));
     var columns=RowCsvFiles.columns(model,v.path("csv").asText().getBytes(StandardCharsets.UTF_8));
@@ -362,7 +362,8 @@ class RowCsvLocalKeyTest {
     var second=((ObjectNode)groups.get(0)).deepCopy().put("id","second");
     second.withArray("when").addObject().put("field","titolo").putArray("in").add("Due");
     groups.add(second);
-    RowCsvFiles.keys(model,columns,true);
+    assertThat(RowCsvFiles.outcome(RowCsvFiles.judged(model,columns)))
+        .containsExactly("!KEY_REPEATED","!KEY_REPEATED");
     ((ArrayNode)columns.get("id_sede")).set(1,NullNode.instance);
     assertThat(RowCsvFiles.outcome(RowCsvFiles.judged(model,columns)).get(1)).isEqualTo("!KEY_MISSING");
     second.put("action","EXCLUDE").remove(List.of("key","classIri","scope"));

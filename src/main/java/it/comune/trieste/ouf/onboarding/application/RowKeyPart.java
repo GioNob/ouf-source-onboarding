@@ -37,17 +37,44 @@ final class RowKeyPart {
     return cell==null || !cell.isTextual() || CellWhitespace.trim(cell.textValue()).isEmpty();
   }
 
-  /** Never null for a cell with a value. A cell that the reader refuses keeps its spelling: the check of the values reports it. */
+  /** A failed conversion is not an identity. A value map uses the source code. */
   static Object of(JsonNode cell,String reader) {
     String text=CellWhitespace.trim(cell.textValue());
-    Object value=null;
-    try { value=read(text,reader); }
-    catch (DateTimeException | NumberFormatException unreadable) { }
-    return value==null?text:value;
+    try { return read(text,reader); }
+    catch (DateTimeException | NumberFormatException unreadable) { return null; }
+  }
+
+  // Each reader produces just one comparable type. Decimals are normalized before comparison.
+  record Part(String reader,Object value) implements Comparable<Part> {
+    @SuppressWarnings("unchecked")
+    public int compareTo(Part other) {
+      int tag=reader.compareTo(other.reader);
+      return tag!=0?tag:((Comparable<Object>)value).compareTo(other.value);
+    }
+  }
+
+  /** HashMap can order a collision bucket even when every key has the same hash. */
+  record Tuple(List<Part> parts) implements Comparable<Tuple> {
+    public int compareTo(Tuple other) {
+      int width=Integer.compare(parts.size(),other.parts.size());
+      if (width!=0) return width;
+      for (int i=0;i<parts.size();i++) {
+        int cmp=parts.get(i).compareTo(other.parts.get(i));
+        if (cmp!=0) return cmp;
+      }
+      return 0;
+    }
+
+    Tuple without(int position) {
+      var rest=new ArrayList<>(parts);
+      rest.remove(position);
+      return new Tuple(rest);
+    }
   }
 
   private static Object read(String text,String reader) {
     return switch (reader) {
+      case "IDENTITY","VALUE_MAP_V1","VALUE_MAP_V2" -> text;
       case "TEXT_NFC_TRIM_V1" -> CellWhitespace.trim(Normalizer.normalize(text,Normalizer.Form.NFC));
       case "INTEGER_V1" -> WHOLE.matcher(text).matches()?new BigInteger(text):null;
       case "INTEGER_GROUP_DOT_V1" -> GROUPED.matcher(text).matches()?new BigInteger(text.replace(".","")):null;
@@ -73,7 +100,7 @@ final class RowKeyPart {
         var offsets=ROME.getRules().getValidOffsets(local);
         yield offsets.size()==1?local.toInstant(offsets.getFirst()):null;
       }
-      default -> null; // IDENTITY, and the value maps: the code of the source is the key.
+      default -> null;
     };
   }
 

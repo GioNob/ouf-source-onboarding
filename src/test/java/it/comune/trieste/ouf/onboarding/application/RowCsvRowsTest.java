@@ -225,6 +225,32 @@ class RowCsvRowsTest {
     assertThat(rows(plan,csv,yes.of(plan))).containsOnly("!KEY_REPEATED");
   }
 
+  @Test void pagesKeepTheOriginalCellsButMarkOnlyDecisionsInTheirRange() {
+    String csv="X;Y\n1;a\n2;b\n3;c\n4;d\n";
+    var plan=basis(csv,";","X");
+    var read=RowCsvReading.of(plan,bytes(csv),without(1,3),null,null);
+    assertThat(read.digest()).isEqualTo(hash(RowCsvFiles.columns(plan,bytes(csv))));
+    String digest=hash(plan.get("source"));
+    var page=RowCsv.page(plan,read,digest,1,2,4096);
+    assertThat(page.at("/columns/X")).isEqualTo(JSON.valueToTree(List.of("2","3")));
+    assertThat(page.path("notRecords")).isEqualTo(JSON.valueToTree(List.of(1)));
+    assertThat(RowCsv.page(plan,read,digest,3,2,4096).path("notRecords")).isEqualTo(JSON.valueToTree(List.of(3)));
+    assertThat(RowCsv.page(plan,read,digest,0,1,4096).path("notRecords")).isEqualTo(JSON.createArrayNode());
+    int size=bytes(canonical(page)).length;
+    var smaller=RowCsv.page(plan,read,digest,1,3,size);
+    assertThat(smaller.path("nextOffset").intValue()).isEqualTo(2);
+    assertThat(smaller.path("notRecords")).isEqualTo(JSON.valueToTree(List.of(1)));
+  }
+
+  @Test void confirmationCannotLeaveARedundantKey() {
+    String csv="X;Y\n1;a\n1;a\n2;a\n";
+    var plan=basis(csv,";","X","Y");
+    var answer=RowCsv.freeze(plan,bytes(csv),guaranteed("X","Y"));
+    assertThatThrownBy(()->RowCsv.keys(plan,answer,false)).hasMessage(RowCsvRows.REDUNDANT);
+    assertThat(told(plan,csv,RowCsvChoices.NONE).path("questions")).isEmpty();
+    assertThat(new RowCsvSheet(plan,bytes(csv),RowCsvChoices.NONE).view().get("questions")).isEmpty();
+  }
+
   @Test void aMissingLinkedKeyCannotBeFixedByConfirmingCopies() {
     String csv="codice;via\n1;\n1;\n";
     var plan=basis(csv,";","codice");
@@ -269,6 +295,49 @@ class RowCsvRowsTest {
     assertThat(told(plan,csv,RowCsvChoices.NONE).get("entered").asInt()).isEqualTo(question.no().entered());
   }
 
+  @Test void alternativesCountSurvivorsAndCollisionsAcrossThreeGroups() {
+    String csv="G;X;Y\nA;1;2\nA;2;b\nA;3;c\nA;4;d\nB;1;e\nB;2;f\nB;3;g\nB;4;h\nC;3;i\nC;9;j\n";
+    var plan=basis(csv,";","X");
+    for (String id:List.of("B","C")) {
+      var extra=group(plan).deepCopy().put("id",id);
+      extra.putArray("when").addObject().put("field","G").putArray("in").add(id);
+      ((ArrayNode)plan.at("/plan/groups")).add(extra);
+    }
+    var suggestions=RowCsvFiles.freeze(plan,bytes(csv)).rows().better();
+    assertThat(suggestions).hasSize(3);
+    for (int i=0;i<3;i++) {
+      var changed=plan.deepCopy();
+      var q=suggestions.get(i).question();
+      assertThat(q.alternative()).isEqualTo("Y");
+      ((ObjectNode)changed.at("/plan/groups/"+i)).putArray("key").add("Y");
+      assertThat(q.no().entered()).isEqualTo(told(changed,csv,RowCsvChoices.NONE).path("entered").intValue());
+    }
+  }
+
+  @Test void anAlternativeCannotSplitAnOwnerAndPromiseBothRowsAfterAChoice() {
+    String csv="X;Y;Z\n1;a;link\n1;b;link\n2;c;other\n3;d;out\n";
+    var plan=basis(csv,";","X");
+    step(plan,"Z");
+    var choices=without(3);
+    var suggestions=RowCsv.freeze(plan,bytes(csv),choices).rows().better();
+    group(plan).putArray("key").add("Y");
+    assertThat(told(plan,csv,choices).path("entered").intValue()).isOne();
+    assertThat(suggestions).isEmpty();
+  }
+
+  @Test void restoringARowCannotReuseALinkOfAnotherOwner() {
+    String csv="X;Y;Z\n;a;link\n2;b;link\n3;c;out\n";
+    var plan=basis(csv,";","X");
+    step(plan,"Z");
+    var choices=without(2);
+    assertThat(RowCsv.freeze(plan,bytes(csv),choices).rows().better()).isEmpty();
+    String optional="X;Y;Z\n1;;link\n2;b;link\n3;c;out\n";
+    var linked=basis(optional,";","X");
+    step(linked,"Y");
+    step(linked,"Z");
+    assertThat(RowCsv.freeze(linked,bytes(optional),choices).rows().better()).isEmpty();
+  }
+
   @Test void copiesShareTheFateOfTheFirst() {
     String csv="codice;via\n1;\n1;\n2;a\n";
     var basis=basis(csv,";","codice");
@@ -281,17 +350,35 @@ class RowCsvRowsTest {
     assertThat(rows(linked,shared,guaranteed("codice"))).containsExactly("!KEY_REPEATED","!KEY_REPEATED","!KEY_REPEATED","all");
   }
 
+  @Test void identicalQuestionsKeepPlanOrderEvenWhenTheSecondGroupAppearsFirst() {
+    String csv="codice;altro;tipo\n1;x;b\n1;x;b\n2;y;a\n2;y;a\n3;z;a\n";
+    var plan=basis(csv,";","codice");
+    var second=group(plan).deepCopy().put("id","second");
+    second.putArray("when").addObject().put("field","tipo").putArray("in").add("b");
+    second.putArray("key").add("altro");
+    ((ArrayNode)plan.at("/plan/groups")).add(second);
+    var questions=RowCsvFiles.freeze(plan,bytes(csv)).rows().questions(8);
+    assertThat(questions).extracting(RowCsvRows.Question::key).containsExactly(List.of("codice"),List.of("altro"));
+  }
+
   @Test void aRowLetInByAChoiceIsCheckedForItsLinkedObject() {
     String csv="codice;via\n1;a\n1;b\n2;b\n3;c\nTOTALE;\n";
     var basis=basis(csv,";","codice");
     step(basis,"via");
-    // Semantic has read the linked object of the first row only.
-    assertThat(rows(basis,csv)).containsExactly("!KEY_REPEATED","!KEY_REPEATED","all","all","!NODE_KEY_MISSING");
+    // The conflict belongs to the step, independently of the reason assigned to each row.
+    var frozen=RowCsvFiles.freeze(basis,bytes(csv));
+    assertThat(RowCsvFiles.outcome(frozen)).containsExactly("!KEY_REPEATED","!KEY_REPEATED","all","all","!NODE_KEY_MISSING");
+    var cached=new RowCsvReading(frozen,bytes(csv).length,true).frozen();
+    for (var read:List.of(frozen,cached)) {
+      assertThat(read.issues()).containsExactly("NODE_KEY_REPEATED");
+      assertThatThrownBy(()->RowCsv.keys(basis,read,false)).hasMessage("NODE_KEY_REPEATED");
+    }
     var choice=without(0,4);
     assertThat(rows(basis,csv,choice)).containsExactly("!NOT_A_RECORD","!KEY_REPEATED","!KEY_REPEATED","all","!NOT_A_RECORD");
     assertThat(rows(basis,csv,choice)).isEqualTo(rows(basis,csv,choice));
     // The other way round the row enters.
     assertThat(rows(basis,csv,without(1,4))).containsExactly("all","!NOT_A_RECORD","all","all","!NOT_A_RECORD");
+    assertThat(RowCsv.freeze(basis,bytes(csv),without(1,4)).issues()).isEmpty();
     for (var wrong:List.of(5,99)) assertThatThrownBy(()->rows(basis,csv,without(wrong))).hasMessage(RowCsvChoices.INVALID);
   }
 

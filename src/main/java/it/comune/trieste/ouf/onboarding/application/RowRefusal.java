@@ -34,12 +34,12 @@ final class RowRefusal {
     var all=new HashMap<String,String>();
     put(all,"Occorre rivedere come si raggruppano e si distinguono le righe.",
         "GROUP_REASON","GROUP_MISSING","GROUP_OVERLAP","GROUP_CONDITION","NO_RECORD_GROUP","DUPLICATE_DEFAULT","RECORD_KEY",
-        "RECORD_GROUP_REF","KEY_INCOMPLETE","KEY_SCOPE",RowCsvRows.REDUNDANT,
+        "RECORD_GROUP_REF","RECORD_REFERENCE_UNRESOLVED","KEY_INCOMPLETE","KEY_SCOPE",RowCsvRows.REDUNDANT,
         RowLocalKey.INVALID,RowLocalKey.USAGE,"CSV_RECORD_PROPERTY_REQUIRED");
     put(all,"Occorre rivedere gli oggetti collegati alla riga.",
-        "NODE_KEY","NODE_SCOPE","NODE_PORTION","NODE_CYCLE","UNKNOWN_PARENT","ROOT_SHADOW");
+        "NODE_KEY","NODE_KEY_REPEATED","NODE_SCOPE","NODE_PORTION","NODE_CYCLE","UNKNOWN_PARENT","ROOT_SHADOW");
     put(all,"Occorre rivedere il significato o la trasformazione di alcune colonne.",
-        "LEAF_COVERAGE","INPUT_DEPENDENCY","EXCLUDED_DEPENDENCY","EXCLUDED_CONDITION","JOIN_TYPE","TRANSFORM_TYPE","LIST_TYPE",
+        "LEAF_COVERAGE","INPUT_DEPENDENCY","EXCLUDED_DEPENDENCY","EXCLUDED_CONDITION","TARGET_VALUES_INVALID","JOIN_TYPE","TRANSFORM_TYPE","LIST_TYPE",
         "LIST_TARGET","LIST_DEPENDENCY","DECIMAL_CONSTRAINT","PAIR_FIELD","CODELIST_COVERAGE","CODELIST_CODES","CODELIST_PERIOD",
         "CODELIST_ABSTAIN",RowSemantic.TERM_NOT_IN_RELEASE);
     put(all,"La proposta è troppo grande per essere verificata.","ROW_SIZE");
