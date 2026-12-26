@@ -60,12 +60,12 @@ final class OpenDataDelivery {
         .param("t",tenant).param("s",source).update();
   }
 
-  void refresh(String source) {
+  void refresh(String source,boolean forced) {
     db.sql("""
         update ouf_onboarding.csv_open_data set due_at=clock_timestamp()
         where tenant_id=:t and source_id=:s and not blocked and due_at is null and fence is null
-          and (last_read is null or last_read<clock_timestamp()-interval '30 seconds')
-        """).param("t",tenant).param("s",source).update();
+          and (:forced or last_read is null or last_read<clock_timestamp()-interval '30 seconds')
+        """).param("t",tenant).param("s",source).param("forced",forced).update();
   }
 
   String policy() {
@@ -76,9 +76,14 @@ final class OpenDataDelivery {
   }
 
   ObjectNode read(String source,boolean lock) {
-    return db.sql("select journal,blocked,waiting from ouf_onboarding.csv_open_data where tenant_id=:t and source_id=:s"
+    return read(source,lock,false);
+  }
+
+  ObjectNode read(String source,boolean lock,boolean page) {
+    return db.sql("select journal,blocked,waiting,due_at is not null from ouf_onboarding.csv_open_data where tenant_id=:t and source_id=:s"
         +(lock?" for update":"")).param("t",tenant).param("s",source).query((r,i)->{
           var j=parseFile(r.getString(1));
+          if(page && r.getBoolean(4)) j.put("verifying",true);
           if(r.getBoolean(2)) j.put("blocked",true);
           if(r.getString(3)!=null) j.put("paused",true);
           return j;
@@ -116,6 +121,7 @@ final class OpenDataDelivery {
     if(stopping(j)) return;
     forget(j);
     j.remove(List.of("result","evidence","rule","input","signals"));
+    j.put("revision",decision.toString());
     if(!j.has("state")) j.put("stop",decision.toString());
     else {
       long number=Math.max(Math.addExact(j.at("/state/number").asLong(),1),j.path("minimum").asLong());
@@ -173,7 +179,7 @@ final class OpenDataDelivery {
         .param("s",source).query(String.class).single();
   }
 
-  record Work(String source,String ref,UUID practice,UUID fence,int attempt,ObjectNode journal) {}
+  record Work(String source,String ref,UUID practice,UUID fence,long attempt,ObjectNode journal,OpenDataPhase phase) {}
 
   @Scheduled(fixedDelay=1000,initialDelayString="${ouf.onboarding.row-model.csv-resume-initial-ms:5000}")
   void poll() {
@@ -212,21 +218,35 @@ final class OpenDataDelivery {
   }
 
   private Work claim(boolean urgent) {
+    // The warning survives a later successful receipt. A long Retry-After does not defer the warning.
+    db.sql("""
+        insert into ouf_onboarding.csv_open_data_history(tenant_id,source_id,practice_id,actor,kind,decision_id)
+        select j.tenant_id,j.source_id,p.practice_id,'ONBOARDING','STOP_DELAYED',
+            cast(coalesce(j.journal->>'stop',j.journal->'flight'->>'decisionRef') as uuid)
+        from ouf_onboarding.csv_open_data j join ouf_onboarding.csv_practice p using(tenant_id,source_id)
+        where j.tenant_id=:t and j.phase in ('STOP_BASE','STOP') and j.first_at+interval '24 hours'<=clock_timestamp()
+          and not exists(select from ouf_onboarding.csv_open_data_history h
+            where h.tenant_id=j.tenant_id and h.source_id=j.source_id and h.kind='STOP_DELAYED'
+              and h.decision_id=cast(coalesce(j.journal->>'stop',j.journal->'flight'->>'decisionRef') as uuid))
+        on conflict do nothing
+        """).param("t",tenant).update();
     db.sql("""
         update ouf_onboarding.csv_open_data set blocked=true,waiting='EXHAUSTED',fence=null,due_at=null
-        where tenant_id=:t and not blocked and (attempts>=128 and due_at<=clock_timestamp()
+        where tenant_id=:t and not blocked and phase in ('PREPARE','APPROVE','COMPUTING')
+          and (attempts>=128 and due_at<=clock_timestamp()
           or first_at+interval '24 hours'<=clock_timestamp())
         """).param("t",tenant).update();
-    var w=db.sql("select p.source_id,b.bundle_ref,p.practice_id,j.attempts,j.journal "+PUBLICATION+"""
+    var w=db.sql("select p.source_id,b.bundle_ref,p.practice_id,j.attempts,j.journal,j.phase "+PUBLICATION+"""
         join ouf_onboarding.csv_open_data j on j.tenant_id=p.tenant_id and j.source_id=p.source_id
-        where p.tenant_id=:t and not j.blocked and j.due_at<=clock_timestamp() and j.attempts<128
-          and (j.first_at is null or j.first_at+interval '24 hours'>clock_timestamp())
-          and (:any or j.journal->'flight'->>'action'='STOP' or j.journal->>'stop' is not null)
+        where p.tenant_id=:t and not j.blocked and j.due_at<=clock_timestamp()
+          and (j.phase in ('STOP_BASE','STOP','READ') or j.attempts<128
+            and (j.first_at is null or j.first_at+interval '24 hours'>clock_timestamp()))
+          and (:any or j.phase in ('STOP_BASE','STOP'))
         """+ACTIVE+"""
-        order by (j.journal->'flight'->>'action'='STOP') desc nulls last,j.due_at,p.source_id
+        order by (j.phase in ('STOP_BASE','STOP')) desc,j.due_at,p.source_id
         limit 1 for update of j skip locked
         """).param("t",tenant).param("any",!urgent).query((r,i)->new Work(r.getString(1),r.getString(2),
-            r.getObject(3,UUID.class),UUID.randomUUID(),r.getInt(4)+1,parseFile(r.getString(5)))).optional().orElse(null);
+            r.getObject(3,UUID.class),UUID.randomUUID(),r.getLong(4)+1,parseFile(r.getString(5)),OpenDataPhase.valueOf(r.getString(6)))).optional().orElse(null);
     if(w!=null) db.sql("""
         update ouf_onboarding.csv_open_data set attempts=attempts+1,fence=:f,checked_at=null,
           first_at=coalesce(first_at,clock_timestamp()),due_at=clock_timestamp()+interval '90 seconds'
@@ -239,7 +259,8 @@ final class OpenDataDelivery {
     return db.sql("select exists(select 1 "+PUBLICATION+"""
         join ouf_onboarding.csv_open_data j on j.tenant_id=p.tenant_id and j.source_id=p.source_id
         where p.tenant_id=:t and p.source_id=:s and b.bundle_ref=:ref and j.fence=:f
-          and j.due_at>clock_timestamp() and j.first_at+interval '24 hours'>clock_timestamp()
+          and j.due_at>clock_timestamp() and (j.phase in ('STOP_BASE','STOP','READ')
+            or j.first_at+interval '24 hours'>clock_timestamp())
         """+ACTIVE+")").param("t",tenant).param("s",w.source).param("ref",w.ref).param("f",w.fence)
         .query(Boolean.class).single();
   }
@@ -266,9 +287,9 @@ final class OpenDataDelivery {
       var j=w.journal;
       var event=(ObjectNode)j.get("flight");
       var query=VisibilityWire.lookup(tenant,w.source,w.ref,UUID.randomUUID(),event);
-      boolean stop=event!=null && stopping(j);
+      boolean stop=w.phase==OpenDataPhase.STOP;
       ObjectNode reply=null,peer=null;
-      if(!stop || w.attempt>1) {
+      if(w.phase.lookup(w.attempt)) {
         reply=gateway.openData(query,true,()->current(w));
         peer=verify(reply,query,true);
         require(event!=null || reply.has("status"),"OPEN_DATA_DRIFT");
@@ -307,14 +328,14 @@ final class OpenDataDelivery {
       var evidence=reply;
       tx.executeWithoutResult(status->settle(w,received,event,evidence));
     } catch(RuntimeException failure) {
-      long delay=OpenDataVersion.delay(failure,w.attempt);
+      long delay=w.phase.delay(failure,w.attempt);
       boolean block=delay<0;
       db.sql("""
           update ouf_onboarding.csv_open_data set fence=null,blocked=:block,waiting=:reason,
             due_at=case when not :block then clock_timestamp()+make_interval(secs=>:wait) end
           where tenant_id=:t and source_id=:s and fence=:f
           """).param("t",tenant).param("s",w.source).param("f",w.fence).param("wait",delay)
-          .param("block",block).param("reason",w.attempt>=128?"EXHAUSTED":RowRetry.reason(failure)).update();
+          .param("block",block).param("reason",block && w.attempt>=128?"EXHAUSTED":VisibilityDelivery.reason(failure)).update();
     }
   }
 
@@ -323,59 +344,35 @@ final class OpenDataDelivery {
     var j=read(w.source,true);
     if(!current(w)) return;
     j.remove(List.of("blocked","paused"));
-    var before=j.path("state");
     boolean applied=reply.path("applied").asBoolean();
     String action=event==null?"":event.required("action").asText();
     if(event!=null) {
-      if("STOP".equals(action)) require(peer.path("withdrawn").asBoolean()
-          || applied && "STOPPED".equals(peer.path("status").asText()),"OPEN_DATA_STOP");
       db.sql("""
           insert into ouf_onboarding.csv_open_data_history(tenant_id,source_id,practice_id,actor,kind,decision_id,event,receipt)
           values(:t,:s,:p,'UDP',:kind,:id,cast(:event as jsonb),cast(:receipt as jsonb))
           """).param("t",tenant).param("s",w.source).param("p",w.practice).param("kind",applied?action+"_DONE":"REFUSED")
           .param("id",VisibilityWire.uuid(event.get("decisionRef"))).param("event",canonical(event)).param("receipt",canonical(reply)).update();
-      j.remove("flight");
-      j.put("result",applied?action:"REFUSED");
-      if("PREPARE".equals(action) && applied && same(before,peer)) j.put("prepared",true);
-      else forget(j);
     }
-    j.set("state",peer);
-    if(peer.path("withdrawn").asBoolean()) {
-      forget(j);
+    var next=w.phase.receive(j,peer,applied,tenant,w.source,Instant.now());
+    if(peer.path("withdrawn").asBoolean())
       db.sql("update ouf_onboarding.source set status='DISABLED' where source_id=:s").param("s",w.source).update();
-    } else if(j.has("stop")) {
-      var decision=VisibilityWire.uuid(j.remove("stop"));
-      stop(j,tenant,w.source,decision,Instant.now());
-    } else if(requiresStop(before,peer) && !("APPROVE".equals(action) && applied
-        && peer.path("number").asLong()==event.path("number").asLong() && peer.path("rule").equals(j.get("rule")))) {
-      j.put("minimum",Math.addExact(before.path("number").asLong(),1));
-      stop(j,tenant,w.source,UUID.randomUUID(),Instant.now());
-    }
-    boolean computing=false;
-    if(j.has("prepared")) {
-      var draft=peer.path("draft");
-      if(!same(before,peer) || !draft.isObject() || draft.path("number").asLong()!=peer.path("number").asLong()+1
-          || !before.path("bundleRef").equals(peer.get("bundleRef"))
-          || !Instant.now().isBefore(Instant.parse(j.get("expires").asText()))
-          || j.has("draftHash") && !j.get("draftHash").equals(draft.get("draftHash"))) {
-        forget(j);
-        j.put("result","REFUSED");
-      } else {
-        computing="COMPUTING".equals(draft.path("status").asText());
-        if(!computing) {
-          j.set("signals",draft.required("signals"));
-          if(draft.hasNonNull("draftHash")) j.set("draftHash",draft.get("draftHash"));
-        }
-      }
-    }
-    boolean pending=stopping(j);
+    boolean retry=next==OpenDataPhase.Next.RETRY_STOP;
+    boolean continuing=retry || next==OpenDataPhase.Next.SEND_STOP && w.phase.removing();
+    long delay=switch(next) {
+      case IDLE, SEND_STOP -> 0;
+      case POLL_DRAFT -> 5;
+      case RETRY_STOP -> w.phase.delay(new RowDelivery.Transient(0),w.attempt);
+    };
     db.sql("""
-        update ouf_onboarding.csv_open_data set journal=cast(:j as jsonb),attempts=0,first_at=null,waiting=null,
-          fence=null,last_read=clock_timestamp(),checked_at=case when not :pending then clock_timestamp() end,
-          due_at=case when :pending then clock_timestamp() when :computing then clock_timestamp()+interval '5 seconds' end
+        update ouf_onboarding.csv_open_data set journal=cast(:j as jsonb),
+          attempts=case when :continuing then attempts else 0 end,
+          first_at=case when :continuing then first_at end,waiting=case when :retry then 'REFUSED' end,
+          fence=null,last_read=clock_timestamp(),checked_at=case when :idle then clock_timestamp() end,
+          due_at=case when not :idle then clock_timestamp()+make_interval(secs=>:delay) end
         where tenant_id=:t and source_id=:s and fence=:f
         """).param("t",tenant).param("s",w.source).param("f",w.fence).param("j",canonical(j))
-        .param("pending",pending).param("computing",computing).update();
-    if(!computing || event!=null) wake(w.source);
+        .param("idle",next==OpenDataPhase.Next.IDLE).param("continuing",continuing)
+        .param("retry",retry).param("delay",delay).update();
+    if(next!=OpenDataPhase.Next.POLL_DRAFT || event!=null) wake(w.source);
   }
 }

@@ -31,6 +31,53 @@ class OpenDataWireTest {
     assertEquals(-1,OpenDataVersion.delay(new IllegalArgumentException(),1));
   }
 
+  @Test void everyServerErrorAndUnreadableHintKeepTheDefaultWait() {
+    for(int status=500;status<600;status++) {
+      for(var hints:List.of(List.<String>of(),List.of("30","60"),List.of("?"),List.of("999999999999"),List.of("3000000"))) {
+        int code=status;
+        var error=assertThrows(RowDelivery.Transient.class,
+            ()->RowControlGateway.checkAvailability(RowControlGateway.OPEN_DATA,code,hints));
+        assertEquals(status,error.status);
+        assertEquals(0,error.retryAfter);
+        assertTrue(OpenDataPhase.PREPARE.delay(error,1)>=5);
+        assertTrue(OpenDataPhase.APPROVE.delay(error,1)>=5);
+        assertEquals(-1,OpenDataPhase.APPROVE.delay(error,128));
+        assertTrue(OpenDataPhase.STOP_BASE.delay(error,129)>=750);
+        assertTrue(OpenDataPhase.STOP.delay(error,129)>=750);
+        assertTrue(RowSemantic.serviceFailure(status,hints).transientFailure());
+      }
+    }
+    var future=java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).plusHours(1)
+        .format(java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME);
+    assertTrue(RowRetry.unavailable(503,List.of(future)).retryAfter>=3590);
+    assertEquals(172800,OpenDataPhase.STOP.delay(RowRetry.unavailable(503,List.of("172800")),151));
+    assertNull(RowRetry.unavailable(403,List.of("30")));
+    assertEquals(-1,OpenDataVersion.delay(new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",
+        java.time.Duration.ofSeconds(30)),1));
+  }
+
+  @Test void expiredWorkloadCanRotateButIdentityDriftIsFinal() {
+    var jwt=org.springframework.security.oauth2.jwt.Jwt.withTokenValue("test").header("alg","test")
+        .issuer("https://issuer.example").audience(List.of("a")).expiresAt(Instant.now().minusSeconds(1))
+        .claim("ouf_actor_type","SERVICE").claim("tenant_id","t").claim("scope","read").claim("azp","c").build();
+    assertThrows(RowDelivery.Transient.class,()->RowSemantic.checkReader(jwt,"https://issuer.example","a","c","t","read"));
+    assertThrows(SecurityException.class,()->RowSemantic.checkReader(jwt,"https://issuer.example","a","c","other","read"));
+  }
+
+  @Test void refusedRemovalKeepsTheDecisionAndNeverReplaysTheConsumedEvent() {
+    var j=JSON.createObjectNode();
+    j.set("state",fixture.at("/cases/1/ack/state"));
+    var id=UUID.randomUUID();
+    OpenDataDelivery.stop(j,"tenant","source",id,Instant.now());
+    var old=j.at("/flight/eventId");
+    assertEquals(OpenDataPhase.Next.RETRY_STOP,OpenDataPhase.STOP.receive(j,(ObjectNode)j.get("state"),
+        false,"tenant","source",Instant.now()));
+    assertNotEquals(old,j.at("/flight/eventId"));
+    assertEquals(id.toString(),j.at("/flight/decisionRef").asText());
+    assertEquals("STOP",j.at("/flight/action").asText());
+    assertTrue(OpenDataPhase.STOP.lookup(130));
+  }
+
   @Test void allGatewayExamples() {
     assertEquals("sha256:45869aeb15c8f0a10316111693a0c29bc137b66d836653664f00ef9f2c9ecde3",hash(fixture));
     for(var example:fixture.required("cases")) {

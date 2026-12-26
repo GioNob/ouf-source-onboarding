@@ -53,6 +53,12 @@ final class OpenDataWire {
   static boolean same(JsonNode a,JsonNode b) {
     return a.path("number").asLong()==b.path("number").asLong() && a.path("stateHash").equals(b.get("stateHash"));
   }
+  static String draftVersion(JsonNode journal) {
+    // The local command changes even if UDP returns an identical draft for the same published base.
+    return hash(JSON.createArrayNode().add(journal.get("revision")).add(journal.get("prepareId"))
+        .add(journal.at("/state/draft")));
+  }
+
   static String card(JsonNode journal) {
     var state=journal.required("state");
     var data=JSON.createArrayNode().add(state.required("bundleRef")).add(state.required("number"))

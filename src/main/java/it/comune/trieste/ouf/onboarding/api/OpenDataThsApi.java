@@ -46,11 +46,13 @@ final class OpenDataThsApi {
   ResponseEntity<?> get(HttpServletRequest request) {
     var actor=principal(request);
     var id=request.getParameter("practice");
+    boolean force="true".equals(request.getParameter("refresh"));
     if(id==null || !id.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-        || request.getParameterMap().size()!=1 || request.getParameterValues("practice").length!=1) return error(400,"");
+        || request.getParameterMap().size()!=(force?2:1) || request.getParameterValues("practice").length!=1
+        || force && request.getParameterValues("refresh").length!=1) return error(400,"");
     var token=csrf(request);
     var practice=UUID.fromString(id);
-    var page=commands.page(actor,practice);
+    var page=commands.page(actor,practice,force);
     if(page.get("form") instanceof ObjectNode form &&
         request.getAttribute(PermissionThsSecurity.PUBLISHED_TOKEN) instanceof OAuth2AccessToken auth) {
       try {

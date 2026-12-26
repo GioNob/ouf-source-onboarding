@@ -52,12 +52,16 @@ public final class OpenData {
   }
 
   public ObjectNode page(PrincipalContext actor,UUID practice) {
+    return page(actor,practice,false);
+  }
+
+  public ObjectNode page(PrincipalContext actor,UUID practice,boolean force) {
     var p=owner(actor,practice,false);
     delivery.ensure(p.source());
-    delivery.refresh(p.source());
-    var j=delivery.read(p.source(),false);
+    delivery.refresh(p.source(),force);
+    var j=delivery.read(p.source(),false,true);
     var out=JSON.createObjectNode().put("name",p.name()).put("pending",j.has("flight") || j.has("stop"))
-        .put("stopping",stopping(j)).put("blocked",j.has("blocked")).put("result",j.path("result").asText());
+        .put("verifying",j.has("verifying")).put("stopping",stopping(j)).put("blocked",j.has("blocked")).put("result",j.path("result").asText());
     var history=out.putArray("history");
     delivery.db.sql("""
         select actor,kind,recorded_at,review_office from ouf_onboarding.csv_open_data_history
@@ -72,7 +76,7 @@ public final class OpenData {
     if(j.has("input")) out.set("input",j.get("input"));
     if(j.has("rule")) out.set("rule",j.get("rule"));
     if(j.has("paused")) out.put("waiting",true);
-    if(j.has("blocked") || j.has("paused") || out.path("pending").asBoolean()) return out;
+    if(j.has("verifying") || j.has("blocked") || j.has("paused") || out.path("pending").asBoolean()) return out;
     if(j.has("prepared") && "COMPUTING".equals(j.at("/state/draft/status").asText())) return out.put("pending",true);
     // Keep removal available during a Semantic outage or a visibility change.
     try {
@@ -83,6 +87,7 @@ public final class OpenData {
       var state=visible(p,false);
       var choices=new OpenDataRule(plan,state,model,j.path("signals"));
       out.set("form",choices.form);
+      out.put("draftVersion",draftVersion(j));
       out.put("visibilityHash",state.required("stateHash").asText());
       if(prepared(j) && model.generation.equals(j.path("generation").asText()) && !model.unsafe(j.get("rule")) && state.get("stateHash").equals(j.get("visibilityHash"))) {
         out.put("cardHash",card(j)).put("expires",j.get("expires").asText())
@@ -113,7 +118,7 @@ public final class OpenData {
     boolean stop=action.equals("stop");
     boolean prepare=action.equals("prepare");
     boolean approve=action.equals("decide") && "APPROVE".equals(body.path("decision").asText());
-    require(stop && body.size()==2 || prepare && body.size()==6 || action.equals("decide") && body.size()==4
+    require(stop && body.size()==2 || prepare && body.size()==7 || action.equals("decide") && body.size()==4
         && (approve || "REJECT".equals(body.path("decision").asText())),OpenDataRule.INVALID);
     var plan=prepare || approve?visibility.plan(initial):null;
     var families=plan==null?null:delivery.families(plan.model);
@@ -136,6 +141,11 @@ public final class OpenData {
       var now=Instant.now();
       String review=null;
       if(stop) {
+        // An offline restore can bring back the UDP receipt without the original browser request.
+        if(delivery.db.sql("""
+            select exists(select from ouf_onboarding.csv_open_data_history
+            where tenant_id=:t and source_id=:s and decision_id=:id and kind='STOP_DONE')
+            """).param("t",delivery.tenant).param("s",p.source()).param("id",id).query(Boolean.class).single()) return result;
         if(!stopping(j)) {
           stop(j,delivery.tenant,p.source(),id,now);
           delivery.launch(p.source(),j);
@@ -146,7 +156,8 @@ public final class OpenData {
         var state=j.get("state");
         if(prepare) {
           VisibilityWire.base(body,"baseNumber","baseHash");
-          fresh(body.get("baseNumber").asLong()==state.path("number").asLong()
+          fresh(draftVersion(j).equals(body.path("draftVersion").textValue())
+              && body.get("baseNumber").asLong()==state.path("number").asLong()
               && body.get("baseHash").equals(state.get("stateHash")) && visible.get("stateHash").equals(body.get("visibilityHash")));
           var form=new OpenDataRule(plan,visible,families,j.path("signals"));
           var input=body.required("input");
@@ -176,6 +187,7 @@ public final class OpenData {
           } else forget(j);
         }
         if(prepare || approve) j.put("policy",delivery.policy()).put("practice",practice.toString());
+        j.put("revision",id.toString());
         j.put("result",!prepare && !approve?"REJECT":"");
         delivery.launch(p.source(),j);
       }

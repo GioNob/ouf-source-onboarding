@@ -9,19 +9,23 @@ const columns=[col('colonna'),col('cognome',{warning:true}),col('posizione',{loc
   col('via',{location:true}),col('titolare',{personal:true}),col('nascosta',{open:false}),
   col('Codice interno della riga (non esce)',{open:false,iri:'urn:ouf:csv:local-key:v1'})];
 const view={name:'Archivio',state:{number:0,status:'OFF',stateHash:'base'},history:[],
-  csrfHeader:'X-CSRF-TOKEN',csrfToken:'test',visibilityHash:'visible',
+  csrfHeader:'X-CSRF-TOKEN',csrfToken:'test',draftVersion:'first',visibilityHash:'visible',
   form:{columns,base:'https://public.example',themes:{A:'Tema'},offices:{U:'Ufficio'},frequencies:{IRREG:'Irregolare'},
     categories:{B:'Categoria'},reviewOffice:'Ufficio',license:'Attribuzione'},
   signals:[{...columns[6],signal:'PHONE'}]};
-function start(data,preview={}) {
+function start(data,preview={},io={}) {
+  const saved=io.saved || new Map();
+  const sessionStorage={getItem:k=>saved.get(k)??null,setItem:(k,v)=>saved.set(k,v),removeItem:k=>saved.delete(k)};
   const calls=[],nodes={},timers=[];
+  let focused;
   const element=tag=>({tag,children:[],append(child){child.parentNode=this;this.children.push(child);},
-    replaceChildren(){this.children=[];},setAttribute(){},focus(){this.focused=true;}});
+    replaceChildren(){this.children=[];},setAttribute(k,v){this[k]=v;},focus(){focused=this;}});
   const document={createElement:element,getElementById:id=>nodes[id]??=element(id)};
   const fetch=async(url,request)=>{
-    if (request.method==='GET') return {ok:true,json:async()=>data};
+    if (request.method==='GET') return {ok:true,headers:{get:()=>io.actor || 'a'.repeat(64)},json:async()=>io.read?io.read(url):data};
     const sent=JSON.parse(request.body);
     calls.push({url,sent,headers:request.headers});
+    if (url.endsWith('stop') && io.stop) return io.stop(sent);
     if (url.endsWith('preview')) {
       if (preview===409) return {ok:false,status:409};
       return {ok:true,json:async()=>({draftHash:'draft',header:['id','a'],items:preview[sent.part] || []})};
@@ -29,12 +33,18 @@ function start(data,preview={}) {
     return {ok:true,json:async()=>({})};
   };
   vm.runInNewContext(asset('open-data.js').toString('utf8'),{ThsSession:{fetch},document,location:{search:'?practice='+practice},
-    URLSearchParams,AbortSignal,crypto:require('node:crypto'),confirm:()=>true,setTimeout:fn=>timers.push(fn),clearTimeout:()=>{}});
+    Date:io.clock || Date,sessionStorage,URLSearchParams,AbortSignal,crypto:require('node:crypto'),confirm:()=>true,setTimeout:fn=>timers.push(fn),clearTimeout:()=>{}});
   const all=n=>[n,...n.children.flatMap(all)];
   const items=()=>Object.values(nodes).flatMap(all);
   const find=s=>items().find(n=>n.textContent===s);
   const box=s=>find(s).parentNode.children[0];
-  return {calls,items,find,box,timers,text:()=>items().map(n=>n.textContent || '').join(' '),click:s=>find(s).onclick()};
+  function keydown(key) {
+    const order=items().filter(i=>!i.disabled && (i.tag==='button' || i.tabIndex===0));
+    if (key==='Tab') return order[(order.indexOf(focused)+1)%order.length].focus();
+    if (key==='Enter' && focused?.tag==='button' && !focused.disabled) return focused.onclick();
+    throw new Error('Comando da tastiera non disponibile');
+  }
+  return {calls,items,find,box,timers,keydown,focus:()=>focused,text:()=>items().map(n=>n.textContent || '').join(' '),click:s=>find(s).onclick()};
 }
 test('nessuna risposta iniziale, riservate, persone, intestazioni e posizioni',async()=>{
   const p=start(view);
@@ -75,6 +85,7 @@ test('un codice interno si accetta separatamente e non diventa una colonna',asyn
   const call=p.calls[0];
   assert.equal(call.headers['X-CSRF-TOKEN'],'test');
   assert.equal(call.url,'api/open-data/prepare');
+  assert.equal(call.sent.draftVersion,'first');
   assert.equal(call.sent.input.frequency,'IRREG');
   assert.deepEqual(call.sent.input.columns.map(c=>c.iri),['urn:colonna']);
   assert.deepEqual(call.sent.input.accepted,[{node:'record',iri:'urn:ouf:csv:local-key:v1',signal:'PHONE'}]);
@@ -125,7 +136,7 @@ test('nessuna scelta collettiva sui codici fiscali, anche con segnali multipli',
   await wait();
   await p.click('Righe da decidere');
   assert.match(p.text(),/foglio elettronico/);
-  assert.ok(p.find('Riga '+practice));
+  assert.ok(p.items().some(i=>i.tag==='select' && i.parentNode.textContent?.startsWith('Riga ')));
   assert.equal(p.find('Tutte sì'),undefined);
   assert.equal(p.find('Tutte no'),undefined);
 });
@@ -154,4 +165,140 @@ test('la rimozione resta disponibile durante la consegna',async()=>{
   await p.click('Togli da internet');
   assert.equal(p.calls[0].url,'api/open-data/stop');
   assert.doesNotMatch(p.text(),/è stato tolto/);
+});
+
+test('byte delle risorse della base 05828b6d nel checkout LF o CRLF',()=>{
+  const windows=asset('session.js').includes('\r\n');
+  const same=(bytes,lf,crlf)=>assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'),windows?crlf:lf);
+  same(asset('published-data.html'),'4790bd1119a4ba5c30e09d351d8e92872a1346fbe038a066d8ad5842f3336c3b',
+    '3e97011e7e88c377ac73150fe77baf1cac84b27dcbd6620c34eb74989896239a');
+  same(asset('published-data.js'),'2728bbdff34a74f8da45bef5c2209babb2a57c22d9a782b98a18f7aed0052e54',
+    '85d49238fbf81d2ad278c137cf357dc31155d75c7405b484640771c257ed4e9d');
+  same(asset('published-data.css'),'b44ea2e211da8bbf27aff028859ba637ffbf2aa8f776e86d5548361e4fd9359e',
+    'a5985486dd26c8d903df5662dd080cb30f8876f129561aaf7f71af910561a0d4');
+  same(require('node:fs').readFileSync(require.resolve('../../catalogue/row-model-v2-capabilities.json')),
+    '4c526be19b9430819f2d15e15562f817c3795bce91f68d6fda98b9c832051011',
+    '96b2402e88c3e15986c4dc5faf72d082d746694bcf2011264b163a53d7d1ee7d');
+});
+
+for (const lost of ['prima','dopo']) test('ricarica '+lost+' del salvataggio, stessa rimozione',async()=>{
+  let now=1000;
+  const records=new Set(), calls=[], saved=new Map();
+  const active={...view,state:{...view.state,status:'ACTIVE'}};
+  const io={saved,clock:{now:()=>now},stop:async sent=>{
+    calls.push(sent.commandId);
+    if (calls.length>1 || lost==='dopo') records.add(sent.commandId);
+    if (calls.length===1) throw new Error();
+    return {ok:true,json:async()=>({commandId:sent.commandId})};
+  }};
+  const one=start(active,{},io);
+  await wait();
+  await one.click('Togli da internet');
+  assert.equal(saved.size,1);
+  assert.doesNotMatch([...saved.values()].join(''),/csrf|test|values/);
+  now+=60000;
+  start(active,{},{...io,actor:'b'.repeat(64)});
+  await wait();
+  assert.equal(calls.length,1);
+  start(active,{},io);
+  await wait();
+  assert.deepEqual(calls,[calls[0],calls[0]]);
+  assert.equal(records.size,1);
+  assert.equal(saved.size,0);
+});
+
+test('la pagina limita gli invii anche ricaricando e conserva la richiesta senza conferma',async()=>{
+  let now=1000, attempts=0;
+  const io={saved:new Map(),clock:{now:()=>now},stop:async()=>{attempts++;throw new Error();}};
+  const data={...view,pending:true};
+  const p=start(data,{},io);
+  await wait();
+  await p.click('Togli da internet');
+  for(let i=0;i<10;i++) { now+=1200000; start(data,{},io); await wait(); }
+  assert.ok(attempts>1 && attempts<10);
+  assert.equal(io.saved.size,1);
+});
+
+test('una sola pressione attende la nuova lettura, anche subito dopo la precedente',async()=>{
+  let reads=0;
+  const p=start(view,{},{read:url=>{
+    if (!reads++) return {...view,state:{...view.state,status:'ACTIVE'}};
+    if (reads===2) {
+      assert.match(url,/refresh=true/);
+      return {...view,verifying:true,state:{...view.state,status:'ACTIVE'}};
+    }
+    assert.doesNotMatch(url,/refresh=true/);
+    return {...view,state:{...view.state,status:'STOPPED'}};
+  }});
+  await wait();
+  await p.click('Aggiorna lo stato');
+  await wait();
+  assert.match(p.text(),/Verifica in corso/);
+  assert.equal(p.timers.length,1);
+  await p.timers.shift()();
+  assert.match(p.text(),/tolto da internet/);
+});
+
+test('anteprima da tastiera, motivo per ogni esclusione e riesame per valori',async()=>{
+  const manual={id:practice,valueHash:'hash',publish:false};
+  const p=start({...draft,input:{rows:[manual],answer:'THINGS',out:['a'],criterion:columns[0]},
+    form:{...view.form,columns:[{...columns[0],entries:{a:'Fuori',b:'Dentro'}}]}},
+    {OUT:[{...manual,values:['Prima']},{id:'other',valueHash:null,values:['Seconda']}]});
+  await wait();
+  assert.doesNotMatch(p.text(),/A ogni caricamento|inoltr|inviata all’ufficio/i);
+  const control=p.find('Righe escluse');
+  assert.equal(control.tag,'button');
+  control.focus();
+  await p.keydown('Enter');
+  const rows=p.items().filter(i=>i.tag==='tr').slice(1);
+  const content=n=>[n.textContent,...n.children.map(content)].join(' ');
+  assert.match(content(rows[0]),/Prima.*[Ss]celta manuale/);
+  assert.match(content(rows[1]),/Seconda.*elenco ufficiale/);
+  assert.ok(p.items().some(i=>i.role==='region' && i.tabIndex===0));
+  assert.match(p.text(),/può riapparire/);
+  const change=p.items().find(i=>i.tag==='button' && i.textContent.includes('Riesamina'));
+  assert.match(change['aria-label'],/Prima/);
+  for(let n=0;p.focus()!==change && n<p.items().length;n++) p.keydown('Tab');
+  assert.equal(p.focus(),change);
+  p.keydown('Enter');
+  assert.match(p.text(),/valutata di nuovo/);
+  await p.click('Aggiorna la bozza');
+  assert.deepEqual(p.calls.find(c=>c.url.endsWith('prepare')).sent.input.rows,[]);
+  p.click('Cambia');
+  assert.doesNotMatch(p.text(),new RegExp(practice));
+});
+
+test('Cambia conserva le singole scelte viste e mostra la conseguenza di toglierne una',async()=>{
+  const row={id:practice,valueHash:'hash',publish:true};
+  const p=start({...draft,input:{answer:'THINGS',rows:[row]}},{FILE:[{...row,values:['Voce leggibile']}]});
+  await wait();
+  p.click('Cambia');
+  const label=p.items().find(i=>i.tag==='span' && i.textContent.includes('Voce leggibile'));
+  assert.match(label.textContent,/Includi/);
+  assert.match(p.text(),/Togli la spunta/);
+  label.parentNode.children[0].checked=false;
+  p.items().find(i=>i.tag==='form').onsubmit({preventDefault(){}});
+  await wait();
+  assert.deepEqual(p.calls.find(c=>c.url.endsWith('prepare')).sent.input.rows,[]);
+});
+
+test('la consegna al server rispetta Retry-After anche dopo una ricarica',async()=>{
+  let now=1000;
+  let calls=0;
+  const io={saved:new Map(),clock:{now:()=>now},stop:async sent=>{
+    if(++calls===1) return {ok:false,status:503,headers:{get:()=>'300'}};
+    return {ok:true,json:async()=>({commandId:sent.commandId})};
+  }};
+  const data={...view,pending:true};
+  const p=start(data,{},io);
+  await wait();
+  await p.click('Togli da internet');
+  now+=200000;
+  const next=start(data,{},io);
+  await wait();
+  assert.equal(calls,1);
+  now+=100000;
+  await next.timers.shift()();
+  assert.equal(calls,2);
+  assert.equal(io.saved.size,0);
 });

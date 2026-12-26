@@ -120,6 +120,7 @@ final class OpenDataRule {
         var known=new TreeSet<String>();
         c.path("entries").fieldNames().forEachRemaining(known::add);
         require(known.containsAll(out) && known.size()>out.size(),INVALID);
+        known.removeAll(out);
         var criterion=key.json();
         criterion.set("out",JSON.valueToTree(out));
         criterion.set("known",JSON.valueToTree(known));

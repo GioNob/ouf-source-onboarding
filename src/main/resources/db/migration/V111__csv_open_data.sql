@@ -3,7 +3,13 @@ create table ouf_onboarding.csv_open_data (
   tenant_id text not null, source_id text not null references ouf_onboarding.source(source_id),
   primary key(tenant_id,source_id), journal jsonb not null default '{}',
   checked_at timestamptz, last_read timestamptz, due_at timestamptz default clock_timestamp(), fence uuid,
-  attempts integer not null default 0, first_at timestamptz, waiting text, blocked boolean not null default false
+  -- Derived on every journal write, including import. A STOP may first need a base from UDP.
+  phase text generated always as (case
+    when journal->>'stop' is not null then 'STOP_BASE'
+    when journal->'flight'->>'action' is not null then journal->'flight'->>'action'
+    when journal->>'prepared'='true' and journal->'state'->'draft'->>'status'='COMPUTING' then 'COMPUTING'
+    else 'READ' end) stored,
+  attempts bigint not null default 0, first_at timestamptz, waiting text, blocked boolean not null default false
 );
 create index csv_open_data_due on ouf_onboarding.csv_open_data(tenant_id,due_at) where not blocked;
 
@@ -16,6 +22,8 @@ create table ouf_onboarding.csv_open_data_history (
 );
 create unique index csv_open_data_commands on ouf_onboarding.csv_open_data_history(tenant_id,decision_id)
   where digest is not null;
+create unique index csv_open_data_delayed on ouf_onboarding.csv_open_data_history(tenant_id,source_id,decision_id)
+  where kind='STOP_DELAYED';
 create index csv_open_data_changes on ouf_onboarding.csv_open_data_history(tenant_id,source_id,id);
 create trigger csv_open_data_history_immutable before update or delete on ouf_onboarding.csv_open_data_history
   for each row execute function ouf_onboarding.reject_api_unit_mutation();
@@ -30,10 +38,11 @@ create table ouf_onboarding.csv_open_data_family_wait (
 
 -- A single current issue per publication. No row ids, cell values or catalog text.
 create view ouf_onboarding.csv_open_data_attention as
-select tenant_id,source_id,first_at,attempts,waiting,blocked,
+select tenant_id,source_id,phase,first_at,attempts,waiting,blocked,
+       (blocked or first_at+interval '24 hours'<=clock_timestamp()) as alert,
        journal->'state'->'waiting' as impact
 from ouf_onboarding.csv_open_data
-where blocked or waiting is not null or journal->'state'->'waiting'->>'code' is not null;
+where blocked or waiting is not null or first_at+interval '24 hours'<=clock_timestamp() or journal->'state'->'waiting'->>'code' is not null;
 
 -- Latest unresolved catalog question, one entry per source, without form text.
 create view ouf_onboarding.csv_open_data_office_review as

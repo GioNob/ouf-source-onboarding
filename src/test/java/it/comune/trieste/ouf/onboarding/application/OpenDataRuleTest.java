@@ -46,19 +46,20 @@ class OpenDataRuleTest {
   }
 
   OpenDataFamilies families() {
-    return new OpenDataFamilies(model,SETTINGS,release,q->{
-      assertTrue(VisibilityWire.iris(q.required("terms")).contains("urn:holder"));
-      assertEquals(SETTINGS.roots(),VisibilityWire.iris(q.required("roots")));
-      var reply=JSON.createObjectNode();
-      reply.set("catalog",q.get("catalog"));
-      reply.set("generation",q.get("generation"));
-      var list=reply.putArray("families");
-      for(var id:q.get("terms")) {
-        var matches=list.addObject().put("iri",id.asText()).putArray("roots");
-        if(roots.containsKey(id.asText())) matches.add(roots.get(id.asText()));
-      }
-      return reply;
-    });
+    return new OpenDataFamilies(model,SETTINGS,release,this::familyReply);
+  }
+  ObjectNode familyReply(ObjectNode q) {
+    assertTrue(VisibilityWire.iris(q.required("terms")).contains("urn:holder"));
+    assertEquals(SETTINGS.roots(),VisibilityWire.iris(q.required("roots")));
+    var reply=JSON.createObjectNode();
+    reply.set("catalog",q.get("catalog"));
+    reply.set("generation",q.get("generation"));
+    var list=reply.putArray("families");
+    for(var id:q.get("terms")) {
+      var matches=list.addObject().put("iri",id.asText()).putArray("roots");
+      if(roots.containsKey(id.asText())) matches.add(roots.get(id.asText()));
+    }
+    return reply;
   }
   OpenDataRule form() { return new OpenDataRule(new VisibilityPlan(model,empty),visible,families(),empty); }
   ObjectNode build() { return form().build(input,empty,empty); }
@@ -107,7 +108,54 @@ class OpenDataRuleTest {
     input.putArray("out").add("urn:not-official");
     rejects();
     input.putArray("out").add("urn:b");
-    assertEquals(2,build().at("/person/rowCriteria/0/known").size());
+    assertEquals(JSON.createArrayNode().add("urn:a"),build().at("/person/rowCriteria/0/known"));
+    input.putArray("out").add("urn:a").add("urn:b");
+    rejects();
+  }
+
+  @Test void prepareFromModelAndAnswersMatchesTheWholeContract() throws Exception {
+    var example=parse(java.nio.file.Files.readAllBytes(java.nio.file.Path.of("contracts/row-qualification/open-data.json")))
+        .requiredAt("/cases/0");
+    var expected=example.required("body");
+    var answers=expected.required("rule");
+    var columns=answers.required("columns");
+    var criterion=answers.requiredAt("/person/rowCriteria/0");
+    var settings=new OpenDataSettings(SETTINGS.personRoots(),SETTINGS.organizationRoots(),SETTINGS.addressRoots(),
+        SETTINGS.publicBaseUrl(),Map.of("dati","Ufficio"),Map.of("ECON","Tema"),SETTINGS.frequencies(),
+        SETTINGS.hvdCategories(),"dati",SETTINGS.license(),Map.of());
+    roots.put("urn:place","urn:company");
+    var leaves=((ObjectNode)model.get("plan")).putArray("leaves");
+    var header=((ObjectNode)model.at("/source/projection")).putArray("header");
+    ((ObjectNode)model.at("/plan/nodes/0")).set("id",columns.get(2).get("node"));
+    var open=new TreeSet<String>();
+    for(var column:columns) {
+      String field="c"+header.size(),iri=column.get("iri").asText();
+      header.add(field);
+      open.add(iri);
+      var leaf=leaves.addObject().put("action","INCLUDE").put("field",field).put("reader","IDENTITY");
+      boolean controlled=iri.equals(criterion.get("iri").asText());
+      if(controlled) leaf.put("reader","VALUE_MAP_V1").put("valueMapRef","map");
+      leaf.putObject("target").put("node",column.get("node").asText()).put("propertyIri",iri)
+          .put("role",controlled?"CONCEPT":"PROPERTY");
+    }
+    var entries=((ObjectNode)model.at("/plan/valueMaps/0/definition")).putArray("entries");
+    for(String code:List.of("albergo","casa"))
+      entries.addObject().put("code",code).put("concept","https://voc.example/tipologie/"+code);
+    visible.set("open",VisibilityWire.open(open,List.of("urn:link")));
+    for(String field:List.of("name","title","description","office","columns","accepted","rows")) input.set(field,answers.get(field));
+    input.put("theme","ECON").put("answer","SOME_ROWS").put("reason",answers.at("/person/reason").asText());
+    input.set("criterion",new OpenDataRule.Key(criterion).json());
+    input.putArray("out").add("https://voc.example/tipologie/casa");
+    var proof=JSON.createObjectNode();
+    for(var row:input.get("rows")) proof.set(row.get("id").asText(),row.get("valueHash"));
+    var families=new OpenDataFamilies(model,settings,release,this::familyReply);
+    var signals=input.get("accepted");
+    var rule=new OpenDataRule(new VisibilityPlan(model,empty),visible,families,signals).build(input,signals,proof);
+    var event=OpenDataWire.event(VisibilityWire.uuid(expected.get("eventId")),expected.get("tenant").asText(),
+        expected.get("sourceId").asText(),example.at("/ack/state"),1,"PREPARE",rule,null,
+        VisibilityWire.uuid(expected.get("decisionRef")),java.time.Instant.parse(expected.get("effectiveAt").asText()));
+    assertArrayEquals(OpenDataWireTest.bytes(expected),OpenDataWireTest.bytes(event));
+    assertEquals(example.get("bodyHash").asText(),hash(event));
   }
 
   @Test void locationAndFormulaCannotBeSkippedAndTaxCannotBeAccepted() {

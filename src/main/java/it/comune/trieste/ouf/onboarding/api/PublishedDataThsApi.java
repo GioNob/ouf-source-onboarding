@@ -67,7 +67,15 @@ public class PublishedDataThsApi {
     var base=ResolutionThsApi.asset("published-data."+extension,type);
     if(!internet || !visibility) return base;
     var bytes=new ByteArrayOutputStream();
-    bytes.write(base.getBody());
+    if(extension.equals("js")) {
+      // Only the opted-in response has hooks into the visibility controls. Keep the shared asset intact.
+      var script=new String(base.getBody(),java.nio.charset.StandardCharsets.UTF_8)
+          .replace("const block=child(panel,'section');","const block=child(panel,'section'); if(!card.confirm) internetNotice(block,'open');")
+          .replace("if (closing.length) {","if (closing.length) { internetNotice(details,'close');")
+          .replace("if (page.withdrawn) {","if (page.withdrawn) { internetNotice(panel,'withdraw');")
+          .replace("const line=child(panel,'p');","const line=child(panel,'p'); if(item.toDecide) internetNotice(line,'rows',item.toDecide);");
+      bytes.write(script.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    } else bytes.write(base.getBody());
     bytes.write('\n');
     if(extension.equals("js")) bytes.write(';');
     bytes.write(ThsAssets.read("open-data."+extension));

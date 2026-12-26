@@ -287,9 +287,18 @@ class RowSemantic {
           new java.security.spec.X509EncodedKeySpec(Base64.getDecoder().decode(pem)));
       var jwt=org.springframework.security.oauth2.jwt.NimbusJwtDecoder.withPublicKey(
           (java.security.interfaces.RSAPublicKey)key).build().decode(token);
-      if (!matches(jwt,gatewayIssuer,gatewayAudience,workloadClient,tenant,scope,expectedSource))
+      if (READ.equals(scope) && expectedSource==null) checkReader(jwt,gatewayIssuer,gatewayAudience,workloadClient,tenant,scope);
+      else if (!matches(jwt,gatewayIssuer,gatewayAudience,workloadClient,tenant,scope,expectedSource))
         throw new SecurityException();
       return jwt;
+    } catch (org.springframework.security.oauth2.jwt.JwtValidationException invalid) {
+      if(READ.equals(scope) && RowRetry.expired(invalid)) throw readerUnavailable();
+      throw new SecurityException();
+    } catch (NoSuchFileException absent) {
+      if(READ.equals(scope)) throw readerUnavailable();
+      throw new SecurityException();
+    } catch (RowDelivery.Transient outage) {
+      throw outage;
     } catch (IOException|java.security.GeneralSecurityException|RuntimeException invalid) {
       throw new SecurityException();
     }
@@ -297,9 +306,22 @@ class RowSemantic {
 
   static boolean matches(org.springframework.security.oauth2.jwt.Jwt jwt,String issuer,String audience,String client,
                          String tenant,String scope,String source) {
+    return identity(jwt,issuer,audience,client,tenant,scope,source) && jwt.getExpiresAt().isAfter(Instant.now());
+  }
+
+  static RowDelivery.Transient readerUnavailable() { return new RowDelivery.Transient(0); }
+
+  static void checkReader(org.springframework.security.oauth2.jwt.Jwt jwt,String issuer,String audience,String client,
+                          String tenant,String scope) {
+    if(!identity(jwt,issuer,audience,client,tenant,scope,null)) throw new SecurityException();
+    if(!jwt.getExpiresAt().isAfter(Instant.now())) throw readerUnavailable();
+  }
+
+  private static boolean identity(org.springframework.security.oauth2.jwt.Jwt jwt,String issuer,String audience,String client,
+                                  String tenant,String scope,String source) {
     var claims=jwt.getClaims();
     return issuer.equals(jwt.getClaimAsString("iss")) && jwt.getAudience().contains(audience)
-        && jwt.getExpiresAt()!=null && jwt.getExpiresAt().isAfter(Instant.now())
+        && jwt.getExpiresAt()!=null
         && (jwt.getNotBefore()==null || !jwt.getNotBefore().isAfter(Instant.now()))
         && "SERVICE".equals(claims.get("ouf_actor_type")) && tenant.equals(claims.get("tenant_id"))
         && scope.equals(claims.get("scope")) && (source==null?!claims.containsKey("source_id"):source.equals(claims.get("source_id")))
@@ -340,11 +362,20 @@ class RowSemantic {
       if (bytes.length>16384) throw unavailable();
       token = new String(bytes,java.nio.charset.StandardCharsets.US_ASCII).strip();
       if (!token.matches("[A-Za-z0-9._~+/-]+=*")) throw unavailable();
+    } catch (NoSuchFileException absent) {
+      if (mtls && READ.equals(capability) && beforeDispatch!=null) throw readerUnavailable();
+      throw unavailable();
     } catch (IOException e) { throw unavailable(); }
     if (mtls && "ouf.ingestion.codelist.first-lot".equals(capability))
       verify(token,tenant,capability,source(body).asText());
     if (mtls && "semantic".equals(owner)) {
-      var jwt=verify(token,tenant,capability,beforeDispatch!=null || READ.equals(capability)?null:source(body).textValue());
+      org.springframework.security.oauth2.jwt.Jwt jwt;
+      try {
+        jwt=verify(token,tenant,capability,beforeDispatch!=null || READ.equals(capability)?null:source(body).textValue());
+      } catch(RowDelivery.Transient outage) {
+        if(beforeDispatch==null) throw unavailable();
+        throw outage;
+      }
       if (beforeDispatch!=null && !READ.equals(capability)) {
         var actor=it.comune.trieste.ouf.onboarding.api.IamSecurityConfiguration.verifiedPrincipal(
             jwt,gatewayAudience,"ouf_actor_type");
@@ -451,12 +482,13 @@ class RowSemantic {
 
   // A hint that cannot be read, or that asks for more than a month, is not a hint. The ordinary wait applies.
   private static Duration hint(HttpHeaders headers) {
-    var values=headers.allValues("Retry-After");
-    if (values.size()!=1) return Duration.ZERO;
-    try {
-      var asked=Duration.ofSeconds(ManagedActivationCoordinator.retryAfter(values.getFirst().strip()));
-      return asked.compareTo(Duration.ofDays(31))>0?Duration.ZERO:asked;
-    } catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure malformed) { return Duration.ZERO; }
+    return Duration.ofSeconds(RowRetry.hint(headers.allValues("Retry-After")));
+  }
+
+  static SourceApiFetchPort.Failure serviceFailure(int status,List<String> hints) {
+    var outage=RowRetry.unavailable(status,hints);
+    return outage==null?null:new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",
+        Duration.ofSeconds(outage.retryAfter),null,null,null,status);
   }
 
   private ObjectNode send(HttpRequest request,boolean mtls,boolean terms,boolean jointRequest,boolean thirdRequest) {
@@ -477,11 +509,9 @@ class RowSemantic {
           if (!preliminary && status==202) throw invalid();
           exchangeStatus(status,response.headers());
         }
-        else if (Set.of(408,429,502,503,504).contains(status)) {
-          int after;
-          try { after=ManagedActivationCoordinator.retryAfter(response.headers().firstValue("Retry-After").orElse("")); }
-          catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure malformed) { throw invalid(); }
-          throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",Duration.ofSeconds(after));
+        else {
+          var outage=serviceFailure(status,response.headers().allValues("Retry-After"));
+          if(outage!=null) throw outage;
         }
         // Semantic names the next check when it knows it. None of these codes proves that a person has refused.
         if (status==401 || status==403) throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",asked(response),

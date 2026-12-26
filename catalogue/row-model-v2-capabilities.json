@@ -2,15 +2,6 @@
   {
     "ownerRef": "udp",
     "descriptor": {
-      "capabilityId": "ouf.udp.onboarding.open-data.write",
-      "operation": "COMMAND",
-      "requiredScope": "ouf.udp.onboarding.open-data.write",
-      "allowedActors": ["SERVICE"]
-    }
-  },
-  {
-    "ownerRef": "udp",
-    "descriptor": {
       "capabilityId": "ouf.udp.onboarding.visibility.write",
       "operation": "COMMAND",
       "requiredScope": "ouf.udp.onboarding.visibility.write",

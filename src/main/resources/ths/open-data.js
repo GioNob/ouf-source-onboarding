@@ -1,11 +1,24 @@
 'use strict';
+// Called only by the enabled visibility page. The shared script also serves the list without a practice.
+function internetNotice(parent,kind,count) {
+  const hint=document.createElement(kind==='rows'?'span':'p');
+  hint.textContent={
+    open:'Le colonne aperte entreranno nel file su internet solo dopo la tua approvazione.',
+    close:'Le colonne che rendi riservate spariranno anche dal file su internet.',
+    withdraw:'Il ritiro toglie il file anche da internet.',
+    rows:'Righe da decidere per internet · '+count+' · '
+  }[kind];
+  parent.append(hint);
+}
+
 (() => {
   const practice = new URLSearchParams(location.search).get('practice');
   const get = id => document.getElementById(id);
   const area = get('open-data'), body = get('internet-body'), actions = get('internet-actions');
   if (!practice || !area) return;
   const endpoint = 'api/open-data';
-  const notice = 'Da questo momento chiunque può scaricare questi dati. Potrai toglierli da internet, ma non dalle copie già scaricate. A ogni caricamento il file si aggiorna da solo. Ti chiederò di nuovo se: compare una riga che sembra riguardare una persona, cambiano le colonne, o il caricamento è molto diverso dal solito.';
+  const notice = 'Dopo la conferma chiunque potrà scaricare questi dati. Potrai toglierli da internet, ma non dalle copie già scaricate.';
+  const validity = 'Sia il sì sia il no valgono per i valori mostrati. Se cambiano, la riga viene valutata di nuovo e può riapparire anche dopo un no.';
   const reasons = {
     TAX_CODE:'Possibile codice fiscale', IBAN:'Possibile conto bancario', EMAIL:'Possibile indirizzo di posta elettronica',
     PHONE:'Possibile numero di telefono', PLATE:'Possibile targa', NAME_SHAPE:'Possibile nome e cognome',
@@ -15,17 +28,17 @@
   };
   const labels = {PREPARE:'Bozza richiesta', PREPARE_DONE:'Richiesta ricevuta', APPROVE:'Pubblicazione richiesta',
     APPROVE_DONE:'Pubblicazione confermata', REJECT:'Bozza rifiutata', STOP:'Rimozione richiesta',
-    STOP_DONE:'Rimozione confermata', REFUSED:'Richiesta non applicata'};
+    STOP_DONE:'Rimozione confermata', STOP_DELAYED:'Rimozione ancora in attesa dopo 24 ore', REFUSED:'Richiesta non applicata'};
   function explanation(code, n) {
     return ({
-      EXCLUDED_ROWS_UNKNOWN:'Avevi lasciato fuori '+n+' righe che nel nuovo caricamento non riconosco. Controlla se ci sono ancora, prima che il file esca.',
+      EXCLUDED_ROWS_UNKNOWN:'Non riconosco '+n+' righe che avevi lasciato fuori. Controlla la bozza prima di pubblicare.',
       COLUMNS_CHANGED:'Le colonne sono cambiate. Rivedi la scelta.',
       INVALID_OPEN_DATA_RULE:'Una delle scelte approvate non è più valida. Rivedi la scheda.',
       COLUMN_NOT_OPEN:'Una colonna è riservata. Toglila dalla scelta.',
       LOCATION_NOT_ACCEPTED:'Controlla se le posizioni possono indicare la casa di qualcuno.',
-      EMPTY:'Il nuovo caricamento non contiene righe.',
+      EMPTY:'La tabella non contiene righe.',
       TOO_MANY_HELD:'Ci sono troppe righe da decidere ('+n+'). Il file precedente resta su internet.',
-      ROWS_TO_DECIDE:'Righe da decidere · '+n+'. Le altre sono state aggiornate.'
+      ROWS_TO_DECIDE:'Righe da decidere · '+n+'. Controllale nella bozza.'
     })[code] || 'Non sono riuscito a preparare il file. Le tue scelte vanno bene. Puoi riprovare.';
   }
   const key = c => ({node:c.node,iri:c.iri});
@@ -82,31 +95,114 @@
     return box;
   }
   function problem(error) {
-    return error===409?'La bozza è cambiata o è scaduta. Rivedi le risposte e prepara una nuova bozza.':
+    return error===409?'La bozza è cambiata o è scaduta. Rileggi le risposte salvate prima di preparare una nuova bozza.':
       error===422?'Controlla la risposta sulle persone, il motivo, i segnali e i nomi delle colonne.':
       error===403?'Non puoi modificare questa pubblicazione.':
       error===413?'La scelta è troppo grande. Riduci il numero di righe da decidere.':
       'Non ho ricevuto conferma. Aggiorna lo stato prima di riprovare.';
   }
-  async function request(action,data) {
-    const response=await ThsSession.fetch(endpoint+(action?'/'+action:'?'+new URLSearchParams({practice})),{
+  let slot, removal, retryHint=0;
+  async function request(action,data,force=false) {
+    const query=new URLSearchParams(force?{practice,refresh:'true'}:{practice});
+    const response=await ThsSession.fetch(endpoint+(action?'/'+action:'?'+query),{
       method:action?'POST':'GET',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000),
       ...(action?{headers:{'Content-Type':'application/json',[page.csrfHeader]:page.csrfToken},
         body:JSON.stringify({practice,...data})}:{})});
-    if (!response.ok) throw response.status;
+    if (!response.ok) {
+      if (action==='stop') {
+        const hint=response.headers?.get('Retry-After')?.trim() || '';
+        const delay=/^\d+$/.test(hint)?Number(hint)*1000:
+          /^[A-Za-z]{3}, .* GMT$/.test(hint)?Date.parse(hint)-Date.now():0;
+        if (delay>0 && delay<=31*86400000) retryHint=delay;
+      }
+      throw response.status;
+    }
+    if (!action) return {data:await response.json(),actor:response.headers.get('X-OUF-Review-Actor')};
     return response.json();
   }
+  function bindRemoval(actor) {
+    const key=/^[a-f0-9]{64}$/.test(actor)?'ouf-open-stop:'+actor+':'+practice:null;
+    if (key!==slot) {
+      slot=key;
+      removal=null;
+      try {
+        const saved=slot && JSON.parse(sessionStorage.getItem(slot));
+        if (saved && /^[a-f0-9-]{36}$/.test(saved.id) && Number.isSafeInteger(saved.attempts) &&
+            saved.attempts>=0 && Number.isFinite(saved.due)) removal=saved;
+      } catch { /* Storage may be disabled. Keep the current tab usable. */ }
+    }
+  }
+  // This budget covers only the handoff to THS. Once recorded, the server owns all UDP retries.
+  const waits=[5,15,60,300,900];
+  function persistStop() {
+    try {
+      if (!slot) return false;
+      if (removal) sessionStorage.setItem(slot,JSON.stringify(removal));
+      else sessionStorage.removeItem(slot);
+      return true;
+    } catch { return false; }
+  }
+  function resumeStop() {
+    clearTimeout(timer);
+    actions.replaceChildren();
+    body.replaceChildren();
+    area.hidden=false;
+    const saved=persistStop();
+    const warning=saved?'':' Tieni aperta questa scheda perché il browser non salva la richiesta.';
+    if (removal.halted || removal.attempts>waits.length) {
+      message('Non ho ricevuto conferma del salvataggio della rimozione.'+warning,true);
+      button(actions,'Verifica la richiesta',()=>sendStop());
+      return;
+    }
+    message('Rimozione da registrare. Riproverò con la stessa richiesta.'+warning);
+    const delay=removal.due-Date.now();
+    if (delay<=0) return sendStop();
+    timer=setTimeout(()=>refresh(),Math.min(delay,2147483647));
+  }
+  async function sendStop() {
+    if (removing) return;
+    removing=true;
+    clearTimeout(timer);
+    ++generation;
+    actions.replaceChildren();
+    body.replaceChildren();
+    const seconds=waits[Math.min(removal.attempts++,waits.length-1)];
+    const wait=Math.ceil(seconds*1000*(1+Math.random()/5));
+    removal.due=Date.now()+wait;
+    const saved=persistStop();
+    message('Sto chiedendo di togliere il file.'+(saved?'':' Tieni aperta questa scheda.'),true);
+    retryHint=0;
+    try {
+      const result=await request('stop',{commandId:removal.id});
+      if (result.commandId!==removal.id) throw new Error();
+      removal=null;
+      persistStop();
+    } catch (e) {
+      removal.halted=typeof e==='number' && e!==408 && e!==429 && e<500;
+      removal.due=Date.now()+Math.max(wait,retryHint);
+    } finally {
+      removing=false;
+      sending=false;
+      body.inert=false;
+    }
+    if (removal) return resumeStop();
+    polls=0;
+    await refresh();
+  }
+  function stop() {
+    if (removing || !confirm('Vuoi togliere il file da internet? Chi lo ha scaricato conserva la copia.')) return;
+    removal ??= {id:crypto.randomUUID(),attempts:0,due:0};
+    return sendStop();
+  }
+
   const unsent=new Map();
   async function command(action,data={}) {
-    const stop=action==='stop';
-    if (removing || sending && !stop) return;
-    if (stop && !confirm('Vuoi togliere il file da internet? Chi lo ha scaricato conserva la copia.')) return;
-    removing=stop;
+    if (removal || sending) return;
     sending=true;
     body.inert=true;
     clearTimeout(timer);
     const turn=++generation;
-    message(stop?'Sto chiedendo di togliere il file.':'Sto salvando le tue scelte.',true);
+    message('Sto salvando le tue scelte.',true);
     try {
       const intent=JSON.stringify(data);
       const old=unsent.get(action);
@@ -123,10 +219,10 @@
         message(problem(e),true);
         if (e===409) button(actions,'Rivedi le risposte',()=>refresh(true));
       }
-    } finally { if (stop || !removing) { sending=false; removing=false; body.inert=false; } }
+    } finally { if (!removing) { sending=false; body.inert=false; } }
   }
 
-  function choices() {
+  function choices(seen=new Map(),rows=page.input?.rows || []) {
     body.replaceChildren();
     const f=page.form, saved=page.input || {}, signals=page.signals || [];
     if (f.person) {
@@ -230,16 +326,23 @@
     fields.territorial=select(catalog,'Descrive soprattutto dove si trovano le cose?',options,saved.territorial);
     fields.hvd=select(catalog,'Rientra nei dati di elevato valore europei?',options,saved.hvd);
     fields.category=select(catalog,'Categoria europea',f.categories,saved.category);
-    add(catalog,'p','Se scegli «Non so», considero la risposta come «No» e registro una richiesta di verifica per '+f.reviewOffice+'.');
+    add(catalog,'p','Se scegli «Non so», la risposta vale «No». Registro il dubbio nella pratica senza inviarlo all’ufficio.');
     fields.hvd.onchange=()=>{fields.category.parentNode.hidden=fields.category.disabled=fields.hvd.value!=='YES';};
     fields.hvd.onchange();
     const retained=new Map();
-    if (saved.rows?.length) {
-      const revising=add(rest,'details');
-      add(revising,'summary','Scelte sulle singole righe · '+saved.rows.length);
-      add(revising,'p','Togli la spunta per riesaminare una riga nella prossima bozza.');
-      for (const r of saved.rows)
-        retained.set(r.id,check(revising,(r.publish?'Includi':'Escludi')+' · '+r.id,true));
+    let clearRows;
+    if (rows.length) {
+      const revising=group(rest,'Scelte sulle singole righe · '+rows.length);
+      add(revising,'p',validity);
+      for (const row of rows) {
+        const name=seen.get(row.id);
+        if (name) retained.set(row.id,check(revising,(row.publish?'Includi':'Escludi')+' · '+name,true));
+      }
+      if (retained.size) add(revising,'p','Togli la spunta per annullare una scelta. La riga sarà valutata di nuovo nella prossima bozza.');
+      if (retained.size<rows.length) {
+        add(revising,'p','Per le altre scelte, apri le pagine del file e delle righe escluse nella bozza.');
+        clearRows=check(revising,'Annulla tutte le scelte manuali. Ogni riga sarà valutata di nuovo nella prossima bozza.');
+      }
     }
     const prepare=add(rest,'button','Prepara la bozza');
     prepare.type='submit';
@@ -267,13 +370,13 @@
       input.accepted=accepts.filter(x=>x.accept.checked &&
         (x.signal!=='FORMULA' || input.columns.some(col=>same(col,x.c))))
         .map(x=>({...key(x.c),signal:x.signal}));
-      input.rows=(saved.rows || []).filter(r=>retained.get(r.id).checked);
+      input.rows=clearRows?.checked?[]:rows.filter(row=>retained.get(row.id)?.checked!==false);
       if (!input.columns.length) return message('Scegli almeno una colonna.',true);
       sendRule(input);
     };
   }
   function sendRule(input) {
-    return command('prepare',{input,baseHash:page.state.stateHash,baseNumber:page.state.number,visibilityHash:page.visibilityHash});
+    return command('prepare',{input,draftVersion:page.draftVersion,baseHash:page.state.stateHash,baseNumber:page.state.number,visibilityHash:page.visibilityHash});
   }
 
   function report() {
@@ -297,11 +400,17 @@
     add(summary,'p','Celle non riconosciute che escono vuote · '+d.unread.reduce((n,c)=>n+c.rows,0));
     for (const c of d.unread) add(summary,'p',label(c)+' · '+c.rows);
     if (!page.ready) add(summary,'p','Controlla i segnali prima di approvare. Cambia la scelta e prepara di nuovo la bozza.','notice');
-    button(summary,'Cambia',choices);
+    const seen=new Map();
+    const decisions=new Map((input.rows || []).map(x=>[x.id,x]));
+    button(summary,'Cambia',()=>choices(seen,[...decisions.values()]));
     button(summary,'Rifiuta la bozza',()=>command('decide',{cardHash:page.cardHash,decision:'REJECT'}));
+    if (input.rows?.length) {
+      const yes=input.rows.filter(r=>r.publish).length;
+      add(summary,'p','Scelte manuali · Sì '+yes+' · No '+(input.rows.length-yes)+'. Controllale nel file e fra le righe escluse.');
+      add(summary,'p',validity);
+    }
     const stage=add(body,'div');
     stage.setAttribute('aria-live','polite');
-    const decisions=new Map((input.rows || []).map(x=>[x.id,x]));
     const confirmArea=add(body,'div');
     let viewed=false,dirty=false,version=0;
     function confirmFile() {
@@ -315,23 +424,46 @@
         button(confirmArea,'Pubblica su internet',()=>command('decide',{cardHash:page.cardHash,decision:'APPROVE'}));
       }
     }
-    function table(parent,data,rows,held) {
+    function table(parent,data,rows,part) {
+      const held=part==='HELD';
       const box=add(parent,'div',undefined,'preview');
       box.tabIndex=0;
       box.setAttribute('role','region');
       box.setAttribute('aria-label',held?'Righe da decidere':'Anteprima delle righe');
       const grid=add(box,'table'), heading=add(add(grid,'thead'),'tr');
-      for (const h of data.header) add(heading,'th',h);
-      if (held) add(heading,'th','Pubblicare?');
+      for (const h of data.header.slice(1)) add(heading,'th',h);
+      add(heading,'th',held?'Pubblicare?':'Motivo e scelta');
       const lines=add(grid,'tbody'), controls=[];
       for (const row of rows) {
         const tr=add(lines,'tr');
-        for (const value of [row.id,...row.values]) add(tr,'td',value ?? '');
-        if (!held) continue;
+        for (const value of row.values) add(tr,'td',value ?? '');
         const cell=add(tr,'td');
+        const name=row.values.filter(x=>x!=null && x!=='').join(' · ').slice(0,160) || 'senza valori visibili';
+        const choice=decisions.get(row.id);
+        const manual=choice && row.valueHash && choice.valueHash===row.valueHash;
+        if (!held) {
+          const out=part==='OUT';
+          if (manual && choice.publish!==out) {
+            seen.set(row.id,name);
+            add(cell,'p',out?'Esclusa per scelta manuale (no).':'Inclusa per scelta manuale (sì).');
+            add(cell,'small','Se annulli la scelta, la riga sarà valutata di nuovo nella prossima bozza.');
+            const reset=button(cell,'Riesamina la riga',()=>{
+              decisions.delete(row.id);
+              dirty=true;
+              reset.disabled=true;
+              add(cell,'p','Scelta annullata. La riga sarà valutata di nuovo.');
+              confirmFile();
+            });
+            reset.setAttribute('aria-label','Riesamina la riga · '+name);
+          } else if (out && input.criterion) {
+            add(cell,'p','Esclusa dal criterio sull’elenco ufficiale. Per modificare il criterio scegli «Cambia».');
+          } else add(cell,'p',out?'Esclusa dalla regola della bozza.':'Inclusa dalla regola della bozza.');
+          continue;
+        }
         for (const s of row.signals) add(cell,'small',label(s)+' · '+(reasons[s.signal] || 'Da verificare'));
-        const pick=select(cell,'Riga '+row.id,{YES:'Sì',NO:'No'},decisions.has(row.id)?decisions.get(row.id).publish?'YES':'NO':'');
+        const pick=select(cell,'Riga '+name,{YES:'Sì',NO:'No'},manual?choice.publish?'YES':'NO':'');
         pick.onchange=()=>{
+          seen.set(row.id,name);
           if (!pick.value) decisions.delete(row.id);
           else decisions.set(row.id,{id:row.id,valueHash:row.valueHash,publish:pick.value==='YES'});
           dirty=true;
@@ -357,7 +489,7 @@
         add(stage,'h3',({FILE:'Il file che uscirà',HELD:'Righe da decidere',OUT:'Righe escluse dalla regola o dalla tua scelta'})[part]);
         if (!data.items.length) add(stage,'p','Nessuna riga.');
         else if (part==='HELD') {
-          add(stage,'p','La scelta vale per i valori mostrati. Se cambiano, la riga viene valutata di nuovo. I pulsanti di gruppo valgono per questa pagina.');
+          add(stage,'p',validity+' I pulsanti di gruppo valgono per questa pagina.');
           const groups=new Map();
           for (const item of data.items) {
             const name=item.signals.map(s=>reasons[s.signal]).sort().join(' · ');
@@ -366,9 +498,10 @@
           }
           for (const [name,rows] of groups) {
             add(stage,'h4',name);
-            table(stage,data,rows,true);
+            table(stage,data,rows,part);
           }
-        } else table(stage,data,data.items,false);
+        } else table(stage,data,data.items,part);
+        if (part==='OUT' && !input.rows?.length) add(stage,'p',validity);
         if (data.nextCursor) button(stage,'Pagina successiva',()=>preview(part,data.nextCursor));
         if (part==='FILE' && !cursor) viewed=true;
         confirmFile();
@@ -378,7 +511,7 @@
         confirmArea.replaceChildren();
         viewed=false;
         add(stage,'p',problem(e),'notice');
-        if (e===409) button(stage,'Rivedi le risposte',choices);
+        if (e===409) button(stage,'Rivedi le risposte',()=>choices());
         else button(stage,'Riprova',()=>preview(part,cursor));
       }
     }
@@ -394,21 +527,26 @@
     area.hidden=false;
     const publicFile=state?.published;
     const active=['ACTIVE','HELD'].includes(state?.status);
-    if (!page.stopping && (active || page.pending || page.cardHash || page.blocked || page.waiting))
-      button(actions,'Togli da internet',()=>command('stop'),'danger');
-    button(actions,'Aggiorna lo stato',()=>{polls=0;refresh();});
+    if (!page.stopping && (active || page.pending || page.verifying || page.cardHash || page.blocked || page.waiting))
+      button(actions,'Togli da internet',stop,'danger');
+    button(actions,'Aggiorna lo stato',()=>{polls=0;return refresh(false,true);});
     if (page.history.length) {
       const history=add(actions,'details');
       add(history,'summary','Storia delle modifiche');
       for (const item of page.history) add(history,'p',[date(item.at),item.actor==='UDP'?'Servizio dati':item.actor,
-        labels[item.kind] || 'Modifica',item.reviewOffice?'Verifica richiesta all’ufficio '+(page.form?.offices[item.reviewOffice] || 'competente'):''].filter(Boolean).join(' · '));
+        labels[item.kind] || 'Modifica',item.reviewOffice?'Dubbio registrato nella pratica':''].filter(Boolean).join(' · '));
+    }
+    if (page.blocked) return message('La verifica è sospesa. Chiedi assistenza. Non ho ricevuto conferma.');
+    if (page.verifying) {
+      message(page.stopping?'Rimozione in corso. Attendo la conferma.':'Verifica in corso. Attendo la risposta del servizio dati.');
+      timer=setTimeout(()=>refresh(),Math.min(30000,2000+polls++*1000));
+      return;
     }
     if (active && publicFile) {
       if (publicFile.url.startsWith('https://')) add(actions,'a',publicFile.url).href=publicFile.url;
       add(actions,'p','Ultima edizione · '+date(publicFile.publishedAt)+' · Righe pubblicate · '+publicFile.rows);
     }
     if (state?.waiting) add(actions,'p',explanation(state.waiting.code,state.waiting.rows),'notice');
-    if (page.blocked) return message('La verifica è sospesa. Chiedi assistenza. Non ho ricevuto conferma.');
     if (page.waiting || page.pending) {
       message(page.stopping?'Rimozione in corso. Attendo la conferma.':page.pending?
         'Attendo la conferma del servizio dati.':'Attendo la verifica dei significati e della visibilità.');
@@ -422,16 +560,19 @@
     if (page.cardHash) return report();
     if (state.draft?.status==='REFUSED') add(body,'p',explanation(state.draft.code,state.draft.notIncluded),'notice');
     if (active && state.waiting && page.input) button(body,'Rivedi le righe',()=>sendRule(page.input));
-    if (active) button(body,'Cambia',choices);
+    if (active) button(body,'Cambia',()=>choices());
     else choices();
   }
-  async function refresh(editing=false) {
+  async function refresh(editing=false,force=false) {
+    if (removing) return;
     clearTimeout(timer);
     const turn=++generation;
     try {
-      const data=await request();
+      const {data,actor}=await request(null,null,force);
       if (turn!==generation) return;
+      bindRemoval(actor);
       page=data;
+      if (removal) return resumeStop();
       show(editing);
     } catch (e) {
       if (turn!==generation) return;
@@ -442,6 +583,7 @@
       } else {
         area.hidden=false;
         message(problem(e));
+        if ((!page || removal || page.verifying) && polls++<60) timer=setTimeout(()=>refresh(),Math.min(30000,2000+polls*1000));
         button(actions,'Riprova',()=>refresh());
       }
     }
