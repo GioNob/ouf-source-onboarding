@@ -54,6 +54,40 @@ class RowPeriodicProjectionTest {
         uuid(text(first.get("lot"),"ingestionRunId")),"api-position:"+text(first,"scopeId")+"/2");
   }
 
+  @Test void threeDaysOfRequestsKeepTheHistoryAndTheInstalledIdentity() throws Exception {
+    try (var in=getClass().getResourceAsStream("/row-periodic-continuity.json")) {
+      var days=parse(Objects.requireNonNull(in).readAllBytes());
+      var previous=vectors.at("/first/grant");
+      for (String name:List.of("second","third")) {
+        var day=days.required(name);
+        var pair=day.required("pair");
+        var grant=pair.required("grant");
+        var p=day.required("P");
+        var request=day.required("request");
+        assertEquals(hash(p),text(day.get("ack"),"preflightHash"));
+        assertEquals(hash(request),text(days.get("pins"),name+".request"));
+        assertEquals(hash(pair),text(days.get("pins"),name+".pair"));
+        assertEquals(completeHash(grant),text(days.get("pins"),name+".grant"));
+        assertEquals(hash(pair.get("command")),text(request,"commandHash"));
+        assertEquals(command(request.get("lot")),pair.required("command"));
+        assertEquals(previous.get("publicationId"),grant.get("publicationId"));
+        assertEquals(previous.get("attestationRefs"),grant.get("attestationRefs"));
+        verifyJob(days.required("installedReply"),p,grant.at("/attestationRefs/UDP"));
+        var at=instant(request,"dueAt");
+        validateRequest(request,at);
+        assertTrue(at.isAfter(instant(previous,"expiresAt")));
+        for(var producer:RowPeriodicControl.Producer.values()) {
+          var history=grant.get("events").get(producer.name());
+          var earlier=previous.get("events").get(producer.name());
+          assertEquals(earlier.size()+1,history.size());
+          for(int i=0;i<earlier.size();i++) assertEquals(earlier.get(i),history.get(i));
+          RowPeriodicControl.verifyYes(grant,producer,day.required(producer==RowPeriodicControl.Producer.ONBOARDING?"O":"A"),at);
+        }
+        previous=grant;
+      }
+    }
+  }
+
   @Test void canonicalWireAndClock() {
     Offline.verify(vectors);
     var raw=RowIngestionDecision.wire(first);
@@ -464,6 +498,8 @@ class RowPeriodicProjectionTest {
             where incident_id=:id and r.resource_key=:newKey and r.attempts=7 and r.generation=2
               and s.generation=1 and s.attempts=12 and retry_at>now()+interval '47 hours')
           """).params(recovery).query(Boolean.class).single());
+      // The assertions above cover the V87 conversion. Exercise today's writer on today's schema.
+      Flyway.configure().dataSource(ds).schemas("ouf_onboarding").load().migrate();
       assertThrows(IllegalArgumentException.class,()->journal.read(key.tenant(),key.source(),pub));
       try (var pool=Executors.newFixedThreadPool(2)) {
         Callable<RowPeriodicPreflight.Frozen> renew=()->journal.deliver(key.tenant(),pub,bare,claim);

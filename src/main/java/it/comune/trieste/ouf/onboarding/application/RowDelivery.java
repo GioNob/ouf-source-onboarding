@@ -138,6 +138,15 @@ final class RowDelivery {
         """.formatted(events,lot?"j.operation='INSTALL'":"j.allowed and not j.renewal");
   }
 
+  // A missing periodic receipt must be looked up even after the original day. Only ABSENT permits a successor.
+  private String periodic() {
+    return """
+        exists(select from ouf_onboarding.%s j join ouf_onboarding.row_mapping_bundle b using(bundle_ref)
+          join ouf_onboarding.row_periodic_preflight f using(publication_id)
+          where j.event_id=d.event_id and %s)
+        """.formatted(lot?"row_lot_command":"row_control_event",lot?"j.operation='INSTALL'":"j.allowed");
+  }
+
   private void reopen() {
     var last=reopened.get();
     long now=System.nanoTime();
@@ -146,7 +155,7 @@ final class RowDelivery {
         update {queue} d set state='PAUSED',reason='LOOKUP_REQUIRED',first_at=clock_timestamp(),absent_at=null,
           due_at=greatest(due_at,clock_timestamp())
         where state in ('BLOCKED','EXHAUSTED') and (%s (reason is distinct from 'INVALID' or %s) and %s)
-        """.formatted(unresolvedCsv()+" or "+(lot?"":"d.absent_at is null and "+RENEWAL+" or"),REVOCATION,valid()));
+        """.formatted("(d.absent_at is null and "+periodic()+") or "+unresolvedCsv()+" or "+(lot?"":"d.absent_at is null and "+RENEWAL+" or"),REVOCATION,valid()));
     statement.update();
   }
 
@@ -172,6 +181,8 @@ final class RowDelivery {
                 where (p.tenant_id,p.source_id,p.producer,p.stream,p.sequence)=
                       (e.tenant_id,e.source_id,e.producer,e.stream,e.sequence-1)
                   and a.recipient=d.recipient and (a.state='ACK' or a.absent_at is not null and (p.renewal
+                    or exists(select from ouf_onboarding.row_periodic_preflight f join ouf_onboarding.row_mapping_bundle b
+                      using(publication_id) where b.bundle_ref=e.bundle_ref)
                     or exists(select from ouf_onboarding.csv_execution x join ouf_onboarding.row_mapping_bundle b using(publication_id)
                       where b.bundle_ref=e.bundle_ref and x.proof_generation>0 and x.incident is null)))))
           order by (e.operation='WITHDRAW') desc,e.allowed,e.closing desc,
@@ -212,7 +223,7 @@ final class RowDelivery {
         where recipient=:recipient and state in ('READY','SENDING','PAUSED')
           and (state<>'SENDING' or due_at<=clock_timestamp())
           and (attempts>=128 or first_at+interval '24 hours'<=clock_timestamp()) and not\s"""+valid()
-        +" and not "+unresolvedCsv()+(lot?"":" and not "+RENEWAL))
+        +" and not "+periodic()+" and not "+unresolvedCsv()+(lot?"":" and not "+RENEWAL))
         .param("recipient",recipient);
     expired.update();
     var next=acquire(recipient);
@@ -236,7 +247,9 @@ final class RowDelivery {
       // A renewed route can always carry a revocation, and the decisions on data already promoted.
       // Anything else waits for the route it was bound to.
       require(route!=null && route.matches("sha256:[0-9a-f]{64}")
-          && (c.route==null || revocation || renewal || route.equals(c.route)),"ROW_ROUTE");
+          && (c.route==null || revocation || renewal || route.equals(c.route)
+              || !c.csv && sql("select exists(select from {queue} d where d.event_id=:id and "+periodic()+")")
+                  .param("id",c.event).query(Boolean.class).single()),"ROW_ROUTE");
       if (fenced(c,"update {queue} set body_hash=:digest,route_hash=:route")
           .param("digest",digest).param("route",route).update()!=1) return true;
       // A crash between recording the fact and settling the lease needs no remote replay.
@@ -363,7 +376,7 @@ final class RowDelivery {
         update {queue} d set fence=null,state=case when :invalid and not (%s) then 'BLOCKED' else 'PAUSED' end,
           reason=case when :invalid then 'INVALID' else :reason end,
           due_at=clock_timestamp()+make_interval(secs=>:delay)
-        """.formatted(lot?REVOCATION:REVOCATION+" or "+RENEWAL)).param("invalid",invalid).param("reason",RowRetry.reason(failure))
+        """.formatted(periodic()+" or "+(lot?REVOCATION:REVOCATION+" or "+RENEWAL))).param("invalid",invalid).param("reason",RowRetry.reason(failure))
         .param("delay",seconds).update();
     // The practice that waits for this installation would wait for ever: it ends, and says why.
     if(lot && c.csv && RowRetry.tooLarge(failure)) db.sql("""

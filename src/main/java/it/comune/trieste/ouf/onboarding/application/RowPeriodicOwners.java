@@ -50,6 +50,7 @@ final class RowPeriodicOwners {
   private final RowControlGateway gateway;
   private final Optional<Slots> slots;
   private final String reader,udp,semantic;
+  private final boolean switchedOff;
   private final boolean enabled;
   private final java.time.Clock clock;
   private RowPeriodicRecheck again;
@@ -83,6 +84,7 @@ final class RowPeriodicOwners {
     this.reader=reader;
     this.udp=udp;
     this.semantic=semantic;
+    this.switchedOff=!enabled;
     this.enabled=enabled && RowAuthority.validRevoker(revoker,revokeScope,revokeGateway)
         && !revoker.equals(reader) && !revoker.equals(udp) && !revoker.equals(semantic);
     this.evidence=evidence;
@@ -127,8 +129,13 @@ final class RowPeriodicOwners {
     bound(key,grant.required("scope"));
     var veto=evidence.denial(key,grant,producer);
     if (veto.isPresent()) return veto;
+    if (switchedOff) {
+      if (again!=null && again.closed(key)) return Optional.of(RowIngestionDecision.response(grant,producer.name(),false));
+      throw RowCsvExecution.pending();
+    }
+    if (!enabled) throw new SecurityException();
     // The day of the grant is over and its lot is still waiting: the approval is verified again, never the expired proofs.
-    if (again!=null && !clock.instant().isBefore(instant(grant,"expiresAt")))
+    if (again!=null && (!clock.instant().isBefore(instant(grant,"expiresAt")) || again.revalidate(key,grant)))
       return Optional.of(again.decision(key,grant,producer));
     var request=JSON.createObjectNode();
     for (String field:List.of("publicationId","receiptId","dueAt","scopeId","snapshotGeneration","lot","base","commandHash"))
@@ -168,6 +175,27 @@ final class RowPeriodicOwners {
     var a=new AuthorizationOwner();
     if (get==null) evidence.authorizeRequest(actor,key);
     evidence.refresh(key,text(request.at("/lot/scope"),"bundleRef"),tx);
+    if (again!=null) {
+      if (get==null) {
+        var current=slots.orElseThrow().current(key);
+        if (current.isPresent() && current.get().get("snapshotGeneration").asLong()==request.get("snapshotGeneration").asLong()) {
+          var prior=current.get();
+          request.properties().forEach(field->{
+            if (!canonical(field.getValue()).equals(canonical(prior.required(field.getKey()))))
+              throw SourceApiConversation.conflict("ROW_SLOT_CONFLICT");
+          });
+          if (again.revalidate(key,prior) || !instant(prior,"expiresAt").isAfter(clock.instant())) {
+            for (var owner:Producer.values())
+              if (!again.decision(key,prior,owner).path("allowed").asBoolean()) throw new SecurityException();
+            var pair=JSON.createObjectNode();
+            pair.set("grant",prior);
+            return pair.set("command",command(prior.get("lot")));
+          }
+        }
+        again.beforeLot(key,request);
+      }
+      else again.beforeDecision(key,request);
+    }
     var beforeO=o.snapshotBeforeRead(key,request);
     var beforeA=a.snapshotBeforeRead(key,request);
     check(beforeO.basis().equals(beforeA.basis()) && beforeO.local().equals(beforeA.local())

@@ -707,7 +707,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     require(Set.of("CHECK","DISTINCT").contains(operation),"ROW_ROUTE");
     var key=new Key(tenant,source,"ONBOARDING",recipient,operation);
     var route=resolve(key);
-    return recovery.fetch(tenant,"row-model:"+recipient,operation+":"+hash(JSON.valueToTree(source)),()->{
+    boolean schema="CHECK".equals(operation) && "SCHEMA".equals(body.at("/mapping/source/mode").asText());
+    return recovery.fetch(tenant,(schema?"row-periodic:":"row-model:")+recipient,operation+":"+hash(JSON.valueToTree(source)),()->{
       try { return send(route,route.target(body),readKey(operation,body),body,fileBytes(body),MAX_BYTES,valid); }
       catch (RowDelivery.Transient e) {
         throw unavailable(e);

@@ -137,6 +137,29 @@ final class RowPeriodicStanding {
    * policy is recorded here, so the caller must commit.
    */
   Optional<Held> reserved(Key key,Publication x,com.fasterxml.jackson.databind.JsonNode scope,Readers readers) {
+    var approval=permitted(key,x,scope,readers);
+    if (approval.isEmpty()) return Optional.empty();
+    var until=approval.get().until();
+    var approved=approval.get().approved();
+    try {
+      if (reservations.due(x.id())) throw new Waiting(true);
+    } catch (SecurityException | IllegalArgumentException drift) { throw new Waiting(true); }
+    ObjectNode facts;
+    try {
+      var frozen=reservations.read(key.tenant(),key.source(),x.id());
+      var bare=approved.archive().deepCopy();
+      ((ObjectNode)bare.required("evidence")).remove("attestations");
+      check(frozen.acknowledged() && canonical(frozen.candidate()).equals(canonical(bare)));
+      facts=frozen.facts();
+    } catch (SecurityException | IllegalArgumentException unproven) { throw new Waiting(true); }
+    var limits=new ArrayList<>(List.of(instant(facts,"expiresAt")));
+    if (x.consent()!=null) limits.add(x.consent());
+    return Optional.of(new Held(x,approved,facts,earliest(until,limits)));
+  }
+
+  record Permission(RowPeriodicEvidence.Approved approved,Instant until) {}
+
+  Optional<Permission> permitted(Key key,Publication x,com.fasterxml.jackson.databind.JsonNode scope,Readers readers) {
     Instant until=null;
     boolean removed=false;
     RowPeriodicEvidence.Approved approved;
@@ -149,18 +172,7 @@ final class RowPeriodicStanding {
       }
     } catch (SecurityException | IllegalArgumentException unproven) { throw new Waiting(false); }
     if (removed) return Optional.empty();
-    if (reservations.due(x.id())) throw new Waiting(true);
-    ObjectNode facts;
-    try {
-      var frozen=reservations.read(key.tenant(),key.source(),x.id());
-      var bare=approved.archive().deepCopy();
-      ((ObjectNode)bare.required("evidence")).remove("attestations");
-      check(canonical(frozen.candidate()).equals(canonical(bare)));
-      facts=frozen.facts();
-    } catch (SecurityException | IllegalArgumentException unproven) { throw new Waiting(false); }
-    var limits=new ArrayList<>(List.of(instant(facts,"expiresAt")));
-    if (x.consent()!=null) limits.add(x.consent());
-    return Optional.of(new Held(x,approved,facts,earliest(until,limits)));
+    return Optional.of(new Permission(approved,until));
   }
 
   private void row(UUID publication) {

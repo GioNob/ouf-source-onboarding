@@ -34,6 +34,8 @@ final class RowPeriodicRecheck {
   private final Slots slots;
   private final RowPeriodicStanding standing;
   private final boolean enabled;
+  private final RowPeriodicAttestations attestations;
+  private final RowPeriodicPreflight reservations;
 
   RowPeriodicRecheck(JdbcClient db,AuthorizationPolicyRegistry registry,RowControlGateway gateway,TransactionTemplate tx,
       Slots slots,RowPeriodicPreflight reservations,
@@ -45,8 +47,45 @@ final class RowPeriodicRecheck {
     this.tx=tx;
     this.slots=slots;
     this.standing=new RowPeriodicStanding(db,registry,reservations,reader,udp);
+    this.reservations=reservations;
+    this.attestations=new RowPeriodicAttestations(db,tx,standing,gateway,registry,slots);
     this.enabled=reservations.enabled() && !reader.isBlank() && !udp.isBlank() && !reader.equals(udp);
   }
+
+  boolean closed(Key key) {
+    return standing.publication(key).filter(x->x.closed()!=null).isPresent();
+  }
+
+  void beforeLot(Key key,ObjectNode request) {
+    if (!enabled) throw RowCsvExecution.pending();
+    attestations.lot(key,request);
+  }
+
+  // A grant already issued cannot be reconstructed with different routes, a different P or newer event heads.
+  boolean revalidate(Key key,ObjectNode grant) {
+    var publication=uuid(text(grant,"publicationId"));
+    try {
+      if (reservations.due(publication)) return true;
+    } catch (IllegalArgumentException | SecurityException unavailable) { return true; }
+    return db.sql("""
+        select exists(select from ouf_onboarding.row_periodic_current c
+          join ouf_onboarding.row_periodic_preflight_issue i using(publication_id)
+          where c.scope_hash=:h and c.publication_id=:p and i.sequence_no>1
+            and not exists(select from ouf_onboarding.row_periodic_attestation a where a.request_hash=c.request_hash
+              and a.preflight_hash=i.preflight_hash)
+            and not exists(select from ouf_onboarding.row_periodic_preflight_issue n
+              where n.publication_id=i.publication_id and n.sequence_no>i.sequence_no))
+          or exists(select from ouf_onboarding.row_periodic_current c
+            join ouf_onboarding.row_periodic_attestation a using(request_hash)
+            where c.scope_hash=:h and c.publication_id=:p and a.valid_until>clock_timestamp()
+              and (select count(*) from ouf_onboarding.row_live_decision e
+                where e.event_id in (a.publish_id,a.ingestion_id,a.udp_id))<>3)
+        """).param("h",key.scopeHash()).param("p",publication).query(Boolean.class).single();
+  }
+
+  void beforeDecision(Key key,ObjectNode request) { attestations.current(key,request); }
+
+  void install(Key key,UUID prior) { attestations.install(key,prior); }
 
   /** The caller has verified the form of the request and that UDP is asking. */
   ObjectNode recheck(PrincipalContext actor,ObjectNode body) {
@@ -56,7 +95,7 @@ final class RowPeriodicRecheck {
     var x=standing.publication(key).orElseThrow(SecurityException::new);
     if (x.closed()!=null) return denied(body,x.closed());
     return waiting(x.id(),()->{
-      var checked=checked(key,x.id(),()->review(actor,key,x,scope,body));
+      var checked=checked(key,x.id(),"INGESTION_RUNTIME",null,()->review(actor,key,x,scope,body));
       if (checked.closed()!=null) return denied(body,checked.closed());
       long end=Math.min(System.currentTimeMillis()+30000,checked.held().until().toEpochMilli());
       if (end<=System.currentTimeMillis()) throw new RowPeriodicStanding.Waiting(false);
@@ -72,10 +111,10 @@ final class RowPeriodicRecheck {
    * check a lot stopped before its last row would never go on. Nothing to do once the approval is closed; otherwise it
    * returns only when Ingestion has answered about what was approved.
    */
-  void confirm(Key key) {
+  Instant confirm(Key key,String consumer,java.sql.Timestamp lease) {
     var x=standing.publication(key).orElse(null);
-    if (x==null || x.closed()!=null) return;
-    checked(key,x.id(),()->{
+    if (x==null || x.closed()!=null) return null;
+    var result=checked(key,x.id(),consumer,lease,()->{
       var readers=standing.readers(key,x.ref());
       return tx.execute(status->{
         standing.lock(key);
@@ -85,22 +124,34 @@ final class RowPeriodicRecheck {
             .orElseGet(()->new Review("REVOKED",null));
       });
     });
+    return result.closed()==null?result.held().until():null;
   }
 
-  /** The check of Ingestion between two reviews: everything may change while it answers. */
-  private Review checked(Key key,UUID publication,java.util.function.Supplier<Review> review) {
+  /** The consumer check between two reviews: everything may change while it answers. */
+  private Review checked(Key key,UUID publication,String consumer,java.sql.Timestamp lease,
+                         java.util.function.Supplier<Review> review) {
     var first=review.get();
     if (first.closed()!=null) return first;
     var archive=first.held().approved().archive();
-    var expected=archive.at("/evidence/attestations/0");
+    boolean udp="UDP".equals(consumer);
+    var expected=archive.at(udp?"/evidence/attestations/1":"/evidence/attestations/0");
     var bare=archive.deepCopy();
     ((ObjectNode)bare.required("evidence")).remove("attestations");
-    var answer=repeated(key,bare,first.held());
+    var answer=repeated(key,bare,first.held(),consumer);
     var last=review.get();
     if (last.closed()!=null) return last;
+    if (!first.held().facts().equals(last.held().facts())) throw new RowPeriodicStanding.Waiting(false);
     if (answer!=null && answer.path("compatible").isBoolean() && !answer.path("compatible").booleanValue()
         && same(answer.deepCopy().put("compatible",true),expected)) {
-      tx.executeWithoutResult(status->standing.veto(publication));
+      tx.executeWithoutResult(status->{
+        standing.lock(key);
+        if (lease!=null && !db.sql("select exists(select from ouf_onboarding.row_periodic_renewal where "
+            +"publication_id=:p and "+(udp?"udp_at":"check_at")+"=:mine and clock_timestamp()<:mine for update)")
+            .param("p",publication).param("mine",lease).query(Boolean.class).single()) throw new RowPeriodicStanding.Waiting(false);
+        if (!reservations.read(key.tenant(),key.source(),publication).facts().equals(first.held().facts()))
+          throw new RowPeriodicStanding.Waiting(false);
+        standing.veto(publication);
+      });
       return new Review("VETO",null);
     }
     var held=last.held();
@@ -126,9 +177,24 @@ final class RowPeriodicRecheck {
         var held=standing.held(key,now,grant.required("scope"),readers);
         if (held.isEmpty()) return RowIngestionDecision.response(grant,producer.name(),false);
         // The grant is the original one: identities and content must still be the ones it was issued for.
-        for (String field:List.of("scope","bundleHash","candidateHash","evidenceHash","onboardingClient","gatewayCertificateSha256"))
+        for (String field:List.of("scope","bundleHash","candidateHash","evidenceHash","onboardingClient","generation","withdrawalSequence"))
           check(grant.required(field).equals(held.get().facts().get(field)));
         check(now.id().toString().equals(text(grant,"publicationId")));
+        check(slots.current(key).map(current->completeHash(current).equals(completeHash(grant))).orElse(false));
+        // The presented peer was authenticated against the installed pin. The grant keeps the pin of its own P.
+        if (!db.sql("""
+            select exists(select from ouf_onboarding.row_periodic_preflight_issue i
+              join ouf_onboarding.row_periodic_ack a using(preflight_hash)
+              where i.publication_id=:p and i.facts::jsonb->>'gatewayCertificateSha256'=:pin)
+              and not exists(select from ouf_onboarding.row_periodic_renewal
+                where publication_id=:p and (preflight_at is not null or check_at is not null))
+            """).param("p",now.id()).param("pin",digest(grant,"gatewayCertificateSha256")).query(Boolean.class).single())
+          throw new RowPeriodicStanding.Waiting(false);
+        var original=instant(grant,"expiresAt");
+        if (original.isAfter(Instant.now())) {
+          if (original.isAfter(held.get().until())) throw new RowPeriodicStanding.Waiting(false);
+          return RowPeriodicControl.yes(grant,producer);
+        }
         // Microseconds, as every other instant of a periodic grant: the clock may be finer.
         return RowIngestionDecision.renewed(grant,producer.name(),held.get().until().truncatedTo(ChronoUnit.MICROS),
             now.consent(),Instant.now().truncatedTo(ChronoUnit.MICROS));
@@ -137,9 +203,9 @@ final class RowPeriodicRecheck {
   }
 
   /** A failure of the question refuses nothing: only an answer about what was approved does. */
-  private ObjectNode repeated(Key key,ObjectNode bare,RowPeriodicStanding.Held held) {
+  private ObjectNode repeated(Key key,ObjectNode bare,RowPeriodicStanding.Held held,String consumer) {
     try {
-      return gateway.check(key.tenant(),key.source(),"INGESTION_RUNTIME","CHECK",bare,()->held.until().isAfter(Instant.now()));
+      return gateway.check(key.tenant(),key.source(),consumer,"CHECK",bare,()->held.until().isAfter(Instant.now()));
     } catch (SourceApiFetchPort.Failure failure) {
       if (failure.transientFailure()) throw failure; // It says itself how long to wait.
       throw new RowPeriodicStanding.Waiting(false);
@@ -188,7 +254,7 @@ final class RowPeriodicRecheck {
   }
 
   /** The same check of Ingestion, repeated: only its validity is new. */
-  private static boolean same(ObjectNode fresh,JsonNode stored) {
+  static boolean same(ObjectNode fresh,JsonNode stored) {
     var expected=((ObjectNode)stored).deepCopy();
     if (!expiry(fresh).isAfter(Instant.now())) return false;
     expected.set("expiresAt",fresh.get("expiresAt"));
