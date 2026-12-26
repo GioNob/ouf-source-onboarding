@@ -21,15 +21,18 @@ final class RowRetry {
 
   static final int DAY=86400;
 
-  // A hint that cannot be read cannot turn an outage into a refusal: the normal backoff applies. One that is too far
-  // cannot freeze a practice: it is looked at again within a day.
+  /** A month is the longest delay that a service can ask for. Further than that it is a mistake: look again in a day. */
+  static long credible(long seconds) { return seconds>Duration.ofDays(31).toSeconds()?DAY:Math.max(0,seconds); }
+
+  // A hint that cannot be read cannot turn an outage into a refusal: the normal backoff applies.
   static int hint(List<String> values) {
     if(values.size()!=1) return 0;
     var value=values.getFirst().strip();
-    if(value.matches("[0-9]+")) return new java.math.BigInteger(value).min(java.math.BigInteger.valueOf(DAY)).intValue();
+    if(value.matches("[0-9]+"))
+      return (int)credible(new java.math.BigInteger(value).min(java.math.BigInteger.valueOf(Long.MAX_VALUE)).longValue());
     try {
       var until=java.time.ZonedDateTime.parse(value,java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
-      return (int)Math.clamp(Duration.between(java.time.Instant.now(),until).plusNanos(999_999_999).toSeconds(),0,DAY);
+      return (int)credible(Duration.between(java.time.Instant.now(),until).plusNanos(999_999_999).toSeconds());
     } catch(java.time.DateTimeException malformed) { return 0; }
   }
 
