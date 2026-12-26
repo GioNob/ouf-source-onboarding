@@ -90,9 +90,9 @@
   },
   {
     "example": 2,
-    "name": "lettore diverso",
-    "path": "start.identityPlan.groups.0.key.0.reader",
-    "value": "INTEGER_V1",
+    "name": "tipo della chiave diverso",
+    "path": "start.identityPlan.groups.0.key.0.type",
+    "value": "NUMBER",
     "code": "CSV_KEY_CHANGE"
   },
   {

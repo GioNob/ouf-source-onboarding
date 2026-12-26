@@ -324,12 +324,13 @@ const reject=(fn,message)=>assert.throws(fn,{message});
 const basePlan=first.start.identityPlan;
 const {roleRef,scope}=basePlan.groups[0];
 
-const partKey=(value,reader='IDENTITY',role=roleRef)=>identityKey(first.start,
-  {scope,roleRef:role,parts:[{reader,value:reader==='INTEGER_V1'?BigInt(value).toString():value}]});
-assert.equal(partKey('07','INTEGER_V1'),partKey('7','INTEGER_V1'));
+const partKey=(value,type='TEXT',role=roleRef)=>identityKey(first.start,
+  {scope,roleRef:role,parts:[{type,value:type==='NUMBER'?BigInt(value).toString():value}]});
+assert.equal(partKey('07','NUMBER'),partKey('7','NUMBER'));
 assert.notEqual(partKey('07'),partKey('7'));
-assert.notEqual(partKey('7'),partKey('7','INTEGER_V1'));
-assert.notEqual(partKey('7'),partKey('7','IDENTITY',basePlan.nodes[0].roleRef));
+assert.notEqual(partKey('7'),partKey('7','NUMBER'));
+assert.notEqual(partKey('2026-02-01','DATE'),partKey('2026-02-01'));
+assert.notEqual(partKey('7'),partKey('7','TEXT',basePlan.nodes[0].roleRef));
 
 for(const [last,groups] of [
   ['K4;D',['all','!COLUMN_COUNT']],
@@ -340,7 +341,8 @@ for(const [last,groups] of [
   ['\u2007K1\u3000;D;d',['!KEY_REPEATED','!KEY_REPEATED']],
   ['\u0085;D;d',['all','!KEY_MISSING']],
   ['K4;D;d;\u00a0',['all','all']],
-  ['\uFEFFK1;B;b',['all','all']]
+  ['\uFEFFK1;B;b',['all','all']],
+  ['K\u0301;D;d',['all','all']]
 ]) {
   const csv='code;title;note\nK1;A;a\n'+last+'\n';
   const {records}=parse(csv);
@@ -367,6 +369,40 @@ continuity({...basePlan,correspondences:titleChange},basePlan,titleChange,
   ['code','title','note'],['code','label','note']);
 reject(()=>continuity({...basePlan,correspondences:titleChange},basePlan,titleChange,
   ['code','title','note'],['code','title','note']),'CSV_RENAME');
+
+// Il modello cresce. I ruoli comuni restano fissi, quelli tolti si ritrovano al ritorno.
+const none={groups:[],nodes:[]};
+const [rootKey]=basePlan.groups, [detailRole]=basePlan.nodes;
+const component=(n,field,type='TEXT')=>({field,type,componentRef:'30000000-0000-4000-8000-'+String(n).padStart(12,'0')});
+const addedGroup=(key,group='added')=>({...rootKey,group,key});
+const addedNode=(n,propertyIri)=>({...detailRole,node:'added',propertyIri,roleRef:component(n).componentRef});
+const grown={...basePlan,groups:[rootKey,addedGroup([component(1,'code')])],
+  nodes:[detailRole,addedNode(2,'urn:test:other')]};
+shape('identityPlan',grown);
+continuity(grown,basePlan);
+const without1={...basePlan,groups:grown.groups.slice(1),nodes:grown.nodes.slice(1),
+  retired:{groups:[rootKey],nodes:[detailRole]}};
+shape('identityPlan',without1);
+continuity(without1,grown);
+continuity({...grown,groups:[...grown.groups].reverse()},without1);
+continuity(without1,without1);
+// Un nome confermato raggiunge anche le voci ritirate.
+const renameCode=[{kind:'RENAME',from:'code',to:'identifier',decisionRef:second.generationRef}];
+const named=g=>({...g,key:g.key.map(k=>({...k,field:'identifier'}))});
+continuity({...without1,correspondences:renameCode,groups:without1.groups.map(named),
+  retired:{groups:[named(rootKey)],nodes:[detailRole]}},without1,renameCode);
+continuity({...basePlan,groups:[rootKey,addedGroup([component(1,'code'),component(3,'title')])]},basePlan);
+for(const bad of [
+  {...without1,retired:none},                                             // memoria persa
+  {...basePlan,retired:{...none,groups:[addedGroup([component(1,'code')])]}}, // voce mai esistita
+  {...basePlan,groups:[rootKey,addedGroup([component(1,'title')])]},      // stesso tipo, altra colonna
+  {...basePlan,groups:[addedGroup([component(1,'code','NUMBER')])],retired:{...none,groups:[rootKey]}},
+  {...basePlan,nodes:[{...detailRole,roleRef:component(4).componentRef}],retired:{...none,nodes:[detailRole]}},
+  {...basePlan,groups:[addedGroup([component(1,'code'),component(3,'title')])],retired:{...none,groups:[rootKey]}} // nessuna chiave prosegue
+]) reject(()=>continuity(bad,basePlan),'CSV_KEY_CHANGE');
+reject(()=>continuity({...grown,nodes:[detailRole,{...grown.nodes[1],roleRef:component(5).componentRef}]},
+  {...basePlan,retired:{...none,nodes:[grown.nodes[1]]}}),'CSV_KEY_CHANGE');
+reject(()=>continuity({...basePlan,retired:{...none,nodes:[detailRole]}},basePlan),'CSV_ROLE');
 for(const kind of ['COMPONENT','ROLE']) {
   const proposed=structuredClone(basePlan);
   proposed.correspondences=[{kind,from:roleRef,to:first.generationRef,decisionRef:first.start.practiceRef}];
@@ -400,7 +436,7 @@ for(const reader of [null,'v1','v2','v3']) for(const vocabulary of [null,'v2','v
 
 // Cento posizioni, una correzione, riordino, assenza incerta e sostituzione completa.
 const item=(value,ordinal)=>({ordinal,group:value?'all':'!KEY_MISSING',
-  identity:value?{roleRef,scope,parts:[{reader:'IDENTITY',value}]}:null});
+  identity:value?{roleRef,scope,parts:[{type:'TEXT',value}]}:null});
 const hundred=Array.from({length:100},(_,i)=>item('K'+i,i));
 const ids=Array.from({length:400},(_,i)=>'20000000-0000-4000-8000-'+String(i).padStart(12,'0'));
 const gap=[...hundred.slice(0,99),item(null,99)];
@@ -529,7 +565,7 @@ function volume() {
       const rowHash=hash({code,title:'T',note:'N'});
       hashes.push(rowHash);
       names.push(name);
-      items.push({...one,ordinal,rowHash,group:name,identity:{roleRef,scope,parts:[{reader:'IDENTITY',value:code}]}});
+      items.push({...one,ordinal,rowHash,group:name,identity:{roleRef,scope,parts:[{type:'TEXT',value:code}]}});
     }
     const group={comparisonRef:ref,groupNo:groups.length+1,firstRow:i,lastRow:i+999,items,itemsHash:hash(items)};
     maxGroup=Math.max(maxGroup,size(group));
@@ -625,21 +661,20 @@ const sizes=volume();
 // Tracce a tempo virtuale. Una pausa conserva lo stato UDP e l'identità
 // dell'operazione. Le decisioni di recupero qui sono dati di prova.
 function fault(status,cause) {
-  if(cause==='PERMANENT') throw new Error('CSV_BLOCKED');
   if(cause==='AMBIGUOUS')return 'RECONCILE';
-  if(status===null || cause==='ABSENT') return 'CSV_SERVICE_WAIT';
   if(status===429)return 'RATE_LIMITED';
+  if(status===null || status===408 || status>=500)return 'CSV_SERVICE_WAIT';
   throw new Error('CSV_BLOCKED');
 }
 for (const [status,cause,code] of [[null,null,'CSV_SERVICE_WAIT'],[503,'ABSENT','CSV_SERVICE_WAIT'],
-    [502,'AMBIGUOUS','RECONCILE'],[429,null,'RATE_LIMITED']]) {
+    [502,'AMBIGUOUS','RECONCILE'],[429,null,'RATE_LIMITED'],
+    [503,'PERMANENT','CSV_SERVICE_WAIT'],[500,'UNKNOWN','CSV_SERVICE_WAIT'],[429,'PERMANENT','RATE_LIMITED']]) {
   const actual=fault(status,cause);
   assert.equal(actual,code);
   shape('failure',{status:'WAITING',code:actual});
 }
-reject(()=>fault(503,'PERMANENT'),'CSV_BLOCKED');
-reject(()=>fault(500,'UNKNOWN'),'CSV_BLOCKED');
-reject(()=>fault(429,'PERMANENT'),'CSV_BLOCKED');
+reject(()=>fault(422,'PERMANENT'),'CSV_BLOCKED');
+reject(()=>fault(400,'UNKNOWN'),'CSV_BLOCKED');
 for(const code of ['ROW_ARGUMENTS','CSV_ALL_ROWS_QUARANTINED','PUBLISHED_DATA_CHANGED','UDP_OBJECT_NOT_VISIBLE'])
   shape('failure',{status:'REJECTED',code});
 

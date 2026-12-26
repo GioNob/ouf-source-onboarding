@@ -23,7 +23,7 @@ export function parse(csv,field='code') {
     const invalid = cells.length<header.length || cells.slice(header.length).some(trim)?'!COLUMN_COUNT':
       header.length>1 && header.every((h,i)=>trim(h)===trim(cells[i]))?'!HEADER_REPEATED':null;
     const row = Object.fromEntries(header.map((h,i)=>[h,invalid?null:cells[i]||null]));
-    const key = trim(row[field]??'');
+    const key = trim((row[field]??'').normalize('NFC'));
     if (key) seen.set(key,(seen.get(key)??0)+1);
     records.push({row,key,invalid});
   }
@@ -42,7 +42,9 @@ export function continuity(plan,old,proofs=[],before=[],after=[]) {
   unique(plan.nodes,n=>canonical([n.parentRoleRef,n.direction,n.propertyIri]));
   const root = plan.groups[0].roleRef;
   for (const group of plan.groups) same(group.roleRef,root,'CSV_ROLE');
-  for (const entry of [...plan.groups,...plan.nodes]) if (entry.key) {
+  const everywhere = [...plan.nodes,...plan.retired.nodes];
+  unique([...everywhere,{roleRef:root}],n=>n.roleRef);
+  for (const entry of [...plan.groups,...everywhere,...plan.retired.groups]) if (entry.key) {
     unique(entry.key,k=>k.field);
     unique(entry.key,k=>k.componentRef);
   }
@@ -51,25 +53,47 @@ export function continuity(plan,old,proofs=[],before=[],after=[]) {
   unique(changes,c=>c.from,'CSV_RENAME');
   unique(changes,c=>c.to,'CSV_RENAME');
   same(changes,proofs,'CSV_RENAME');
-  if (!old) return same(changes,[],'CSV_RENAME');
-  const approved = structuredClone(old), used=new Set();
-  for (const owner of [...approved.groups,...approved.nodes]) for (const part of owner.key??[]) {
-    const change=changes.find(c=>c.from===part.field);
-    if (change) {
-      requireThat(change.from!==change.to,'CSV_RENAME');
-      used.add(change.from);
-      part.field=change.to;
+  if (!old) {
+    same(plan.retired,{groups:[],nodes:[]},'CSV_KEY_CHANGE');
+    return same(changes,[],'CSV_RENAME');
+  }
+  same(root,old.groups[0].roleRef,'CSV_KEY_CHANGE');
+  for (const {from,to} of changes) requireThat(from!==to &&
+    (!before.length && !after.length || before.includes(from) && after.includes(to)),'CSV_RENAME');
+  // Il nome confermato vale per la colonna, anche dove la usa una voce ritirata.
+  const name = k => ({...k,field:changes.find(c=>c.from===k.field)?.to??k.field});
+  const renamed = list => list.map(e=>e.key?{...e,key:e.key.map(name)}:e);
+  const [groups,nodes] = [renamed(old.groups),renamed(old.nodes)];
+  const [goneGroups,goneNodes] = [renamed(old.retired.groups),renamed(old.retired.nodes)];
+  const columns = e => e.key.map(k=>k.field), types = e => e.key.map(k=>k.type);
+
+  // Gruppi. Stesso nome, stessa voce. Uno nuovo non legge da altre colonne una chiave dello stesso tipo.
+  for (const group of plan.groups) {
+    const live = groups.find(g=>g.group===group.group);
+    if (live) same(group,live,'CSV_KEY_CHANGE');
+    else {
+      const alike = [...groups,...goneGroups].filter(g=>equal(types(g),types(group)));
+      requireThat(!alike.length || alike.some(g=>equal(columns(g),columns(group))),'CSV_KEY_CHANGE');
     }
   }
-  for (const {from,to} of changes) {
-    if (before.length || after.length) {
-      requireThat(before.includes(from) && after.includes(to) && from!==to,'CSV_RENAME');
-      used.add(from);
-    }
+  requireThat(plan.groups.some(p=>groups.some(g=>equal([columns(g),types(g)],[columns(p),types(p)]))),'CSV_KEY_CHANGE');
+  same(plan.retired.groups,[...goneGroups.filter(g=>!plan.groups.some(p=>equal(p,g))),
+    ...groups.filter(g=>!plan.groups.some(p=>p.group===g.group))],'CSV_KEY_CHANGE');
+
+  // Collegati. Il percorso trova il ruolo vivo, la definizione intera quello ritirato.
+  const path = n => [n.parentRoleRef,n.propertyIri,n.direction];
+  const role = ({node,step,recordGroup,...n}) => ({...n,reference:recordGroup!==undefined});
+  const definition = n => {
+    const {roleRef,singlePerParent,...rest} = role(n);
+    return {...rest,key:n.key?.map(({field,type})=>({field,type}))};
+  };
+  for (const node of plan.nodes) {
+    const known = nodes.find(n=>equal(path(n),path(node)))??goneNodes.find(n=>equal(definition(n),definition(node)));
+    if (known) same(role(node),role(known),'CSV_KEY_CHANGE');
+    else requireThat(![...nodes,...goneNodes].some(n=>n.roleRef===node.roleRef),'CSV_KEY_CHANGE');
   }
-  same(used.size,changes.length,'CSV_RENAME');
-  approved.correspondences=changes;
-  same(plan,approved,'CSV_KEY_CHANGE');
+  const gone = n => !plan.nodes.some(p=>p.roleRef===n.roleRef);
+  same(plan.retired.nodes,[...goneNodes.filter(gone),...nodes.filter(gone)],'CSV_KEY_CHANGE');
 }
 
 // RowLocalKey, CsvLocalKey, RowModelLocalKey, csv_access e technical_plan.
@@ -187,7 +211,7 @@ export function inspect(x,items) {
   const {roleRef,scope}=identityPlan.groups[0];
   for(const [i,{key,row,group}] of records.entries()) {
     same(items[i].rowHash,hash(row),'CSV_HASH');
-    same(items[i].identity,key?{roleRef,scope,parts:[{reader:'IDENTITY',value:key}]}:null,'CSV_COMPARISON');
+    same(items[i].identity,key?{roleRef,scope,parts:[{type:'TEXT',value:key}]}:null,'CSV_COMPARISON');
     same(items[i].nodes,group==='all'?[{...pick(identityPlan.nodes[0],'node step roleRef'),identity:null}]:[],'CSV_COMPARISON');
   }
   return records;

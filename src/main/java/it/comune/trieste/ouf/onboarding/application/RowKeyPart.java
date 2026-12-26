@@ -46,11 +46,24 @@ final class RowKeyPart {
     return value==null?text:value;
   }
 
-  /** A rejected conversion cannot identify an object in a comparison. */
+  /** What a permanent identity compares: a value written in another format is the same value. Null for a geometry. */
+  static String type(String reader) {
+    return switch (reader) {
+      case "IDENTITY","TEXT_NFC_TRIM_V1","VALUE_MAP_V1","VALUE_MAP_V2" -> "TEXT";
+      case "INTEGER_V1","INTEGER_GROUP_DOT_V1",
+          "DECIMAL_DOT_V1","DECIMAL_COMMA_V1","DECIMAL_GROUP_DOT_COMMA_V1","DECIMAL_GROUP_COMMA_DOT_V1" -> "NUMBER";
+      case "BOOLEAN_IT_V1" -> "BOOLEAN";
+      case "DATE_ISO_V1","DATE_DMY_V1","DATE_DMY_DASH_V1" -> "DATE";
+      case "DATETIME_ISO_OFFSET_V1","DATETIME_LOCAL_ROME_V1" -> "INSTANT";
+      default -> null;
+    };
+  }
+
+  /** The value of its type, equal for all the readers of that type. A rejected conversion cannot identify an object. */
   static Object strict(JsonNode cell,String reader) {
     if (blank(cell)) return null;
     String text=CellWhitespace.trim(cell.textValue());
-    if (Set.of("IDENTITY","VALUE_MAP_V1","VALUE_MAP_V2").contains(reader)) return text;
+    if ("TEXT".equals(type(reader))) return read(text,"TEXT_NFC_TRIM_V1");
     try { return read(text,reader); }
     catch (DateTimeException | NumberFormatException unreadable) { return null; }
   }

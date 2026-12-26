@@ -31,18 +31,39 @@ Si confrontano sulla stessa fonte i profili scelti, `fileHash`, `planHash`, il p
 |---|---|
 | Profilo | `unitProfileRef.schemaHash` identifica la struttura nativa di SourceUnitProfiles. `source.schemaHash=H({schemaVersion,projection})`. Le foglie devono seguire l’intestazione anche dopo un riordino. |
 | Chiave tecnica | Per `LOCAL_KEY`, `roots.dataset` vale `http://www.w3.org/ns/dcat#Dataset`. La foglia di tipo stringa appartiene a `record`, resta riservata e serve solo alla chiave di radice. Serve almeno una proprietà della radice. |
-| Continuità | Onboarding verifica `continuity` contro tenant, fonte, pratica, pacchetto, esito, piani e decisione precedenti. Semantic eredita la prova di necessità solo per chiavi e lettori invariati. Verifica unicità e minimalità su tutti i gruppi interessati. |
+| Continuità | Onboarding verifica `continuity` contro tenant, fonte, pratica, pacchetto, esito, piani e decisione precedenti. La prova di necessità si eredita per le chiavi con gli stessi tipi di prima, anche se cambia il lettore. Unicità e, per le chiavi nuove, minimalità si verificano su tutti i gruppi interessati. |
 | Corrispondenze | Ogni voce di `identityPlan.correspondences` contiene `kind`, `from`, `to` e `decisionRef`. Per `RENAME` si usano i nomi di colonna. Per `COMPONENT` e `ROLE` si usano gli UUID precedenti e proposti. Senza cambi la lista è vuota. |
 
-Il piano contiene una voce per `group` incluso e una per coppia (node, step) viva. Il ruolo del padre, la relazione e il verso individuano un solo percorso. Tutte le radici condividono lo stesso ruolo e ambito LOT. Gruppi diversi non separano chiavi uguali. Il numero di lotto non entra in LOT.
+Il piano contiene una voce per `group` incluso e una per coppia (node, step) viva. In `retired` conserva le voci di gruppi e collegati non più presenti nel modello, prima quelle già ritirate e poi le nuove. Il ruolo del padre, la relazione e il verso individuano un solo percorso. Tutte le radici condividono lo stesso ruolo e ambito LOT. Gruppi diversi non separano chiavi uguali. Il numero di lotto non entra in LOT.
 
-Ogni componente conserva il proprio `componentRef`. La v1 accetta solo rinomine biunivoche confermate dalla persona e verificate sulla coppia di modelli. Si sostituiscono simultaneamente i nomi e si controllano ordine della chiave, riferimenti, lettori, ambiti, ruoli e percorsi. La decisione riguarda la fonte, la base e i due campi. Entra in `identityPlanHash=H(identityPlan)` e quindi nel confronto.
+Ogni componente conserva il proprio `componentRef`. Fra le corrispondenze la v1 accetta solo rinomine biunivoche confermate dalla persona e verificate sulla coppia di modelli. Si sostituiscono simultaneamente i nomi, anche in `retired`, e si controllano ordine della chiave, riferimenti, tipi, ambiti, ruoli e percorsi. La decisione riguarda la fonte, la base e i due campi. Entra in `identityPlanHash=H(identityPlan)` e quindi nel confronto.
 
-Una rinomina senza prova dà `CSV_RENAME` con l’istruzione «Conferma quale colonna ha cambiato nome». Ogni altro cambio d’identità, anche con una corrispondenza, dà `CSV_KEY_CHANGE` con l’istruzione «Ripristina la chiave e i ruoli precedenti. Se hai un altro elenco, crealo come elenco distinto». Un piano ambiguo si ferma prima del confronto.
+Il modello può crescere o ridursi. Vale questa tabella.
 
-UDP confronta il valore canonico completo di `["ouf.csv-version.v1",tenant,sourceId,roleRef,scope,parts]`. Ogni elemento di `parts` contiene `reader` e `value` nell’ordine della chiave. Il registro riservato resta in UDP anche dopo la cessazione. Componenti, impronte delle identità e righe non entrano nei log, in MCP o nelle pagine pubbliche.
+| Parte del modello | Regola |
+|---|---|
+| Gruppo con lo stesso nome | Conserva la voce, chiave compresa. |
+| Gruppo nuovo | Riceve nuovi `componentRef` e lo stesso ruolo di radice. Una riga che vi passa con la stessa chiave conserva l’UUID. Se una chiave nota, anche ritirata, ha gli stessi tipi nello stesso ordine, il gruppo nuovo legge le stesse colonne di una di queste. Altrimenti due oggetti diversi potrebbero fondersi. |
+| Gruppo tolto | Passa in `retired`. Almeno un gruppo del nuovo piano usa una chiave della versione precedente. |
+| Collegato con lo stesso percorso (ruolo del padre, relazione, verso) | Conserva ruolo, strategia, ambito e chiave. Nome del nodo, passo e gruppo di destinazione possono cambiare. |
+| Collegato nuovo | Riceve un ruolo nuovo. Se la definizione completa coincide con una voce ritirata riprende quel ruolo, quindi gli UUID di prima. |
+| Collegato tolto | Il ruolo passa in `retired`. I suoi oggetti seguono la regola degli assenti: restano con le radici tenute, cessano con quelle rappresentate. |
 
-Si eliminano alle estremità gli spazi Unicode di CellWhitespace, incluso U+0085. NFC vale solo per il lettore che lo prescrive. I numeri sono stringhe decimali esatte senza zeri superflui, i booleani valori JSON, le date ISO e gli istanti UTC. Per le mappe vale il codice ripulito prima della mappa. Una chiave mancante o illeggibile ferma la riga.
+Una rinomina senza prova dà `CSV_RENAME` con l’istruzione «Conferma quale colonna ha cambiato nome». Ogni altro cambio d’identità, anche con una corrispondenza, dà `CSV_KEY_CHANGE` con l’istruzione «Ripristina la chiave e i ruoli precedenti. Se hai un altro elenco, crealo come elenco distinto». Quando il motivo è il tipo di una colonna o la chiave di un gruppo nuovo, Onboarding lo dice nominando la colonna o il gruppo. Un piano ambiguo si ferma prima del confronto.
+
+UDP confronta il valore canonico completo di `["ouf.csv-version.v1",tenant,sourceId,roleRef,scope,parts]`. Ogni elemento di `parts` contiene `type` e `value` nell’ordine della chiave. Il registro riservato resta in UDP anche dopo la cessazione. Componenti, impronte delle identità e righe non entrano nei log, in MCP o nelle pagine pubbliche.
+
+Nell’identità conta il tipo del valore, non il lettore. Lo stesso valore scritto in un altro formato è lo stesso oggetto. Un tipo diverso è un cambio di chiave.
+
+| Tipo | Lettori | Valore canonico |
+|---|---|---|
+| `TEXT` | IDENTITY, TEXT_NFC_TRIM_V1, VALUE_MAP_V1, VALUE_MAP_V2 | Testo in NFC. `007` e `7` sono diversi. Per le mappe vale il codice prima della mappa. |
+| `NUMBER` | INTEGER_*, DECIMAL_* | Stringa decimale esatta senza zeri superflui. `007`, `7` e `7,0` coincidono. |
+| `BOOLEAN` | BOOLEAN_IT_V1 | Valore JSON. |
+| `DATE` | DATE_* | Data ISO, senza ora né fuso. |
+| `INSTANT` | DATETIME_* | Istante UTC. L’ora locale si legge con il fuso di Roma. |
+
+Una data non è un istante: passare dall’una all’altro è un cambio di chiave. I lettori di geometrie non formano una chiave. Si eliminano alle estremità gli spazi Unicode di CellWhitespace, incluso U+0085. Una chiave mancante o illeggibile ferma la riga.
 
 Una radice o un collegato riconosciuto recupera il suo UUID anche dopo una cessazione. Un collegato con chiave usa `identityScope`, oppure ruolo e ambito del gruppo indicato da `recordGroup`. Senza chiave, `singlePerParent=true` consente di usare UUID del padre e ruolo se l’occorrenza è unica. Con `false` o più occorrenze indistinguibili si ferma l’intera riga con `!NODE_IDENTITY_AMBIGUOUS`. Non si assegna un UUID per tentativi.
 
@@ -159,7 +180,7 @@ Restano i codici nativi, inclusi 422 `ROW_ARGUMENTS` e `CSV_ALL_ROWS_QUARANTINED
 
 Nelle nuove operazioni `CSV_AUTHORITY` dà 403, `CSV_EXPIRED` e `CSV_WITHDRAWN` danno 410, `UDP_LOT_TOO_LARGE` dà 413. Oltre ai conflitti già descritti, `CSV_REF`, `CSV_DRIFT`, `CSV_GROUP_CONFLICT` e `CSV_INCOMPLETE` danno 409. Gli altri rifiuti di contenuto danno 422.
 
-Un servizio assente mette in attesa il solo lavoro dipendente con ripresa automatica. Il chiamante conserva `Retry-After` e distingue `RATE_LIMITED` (429) da `SERVICE_UNAVAILABLE`. Una causa permanente accertata prevale sullo stato HTTP. Causa ignota, revoca o incoerenza bloccano. Davanti a un effetto dubbio si riconciliano confronto, giornale e testa prima di ripetere. Non si riusano attivazioni consumate.
+Un servizio assente mette in attesa il solo lavoro dipendente con ripresa automatica. Il chiamante conserva `Retry-After` e distingue `RATE_LIMITED` (429) da `SERVICE_UNAVAILABLE`. Gli stati 429 e 5xx sono sempre attese, qualunque causa indichi il corpo. Bloccano solo un rifiuto con un altro stato, una revoca o un’incoerenza accertata. Davanti a un effetto dubbio si riconciliano confronto, giornale e testa prima di ripetere. Non si riusano attivazioni consumate.
 
 Tentativi, intervalli e durata sono quelli del modulo che chiama e si definiscono lì, non in questo contratto. Il chiamante conserva incidente, checkpoint, tentativi e chiave idempotente anche al riavvio. Attende senza lock, con intervalli crescenti, jitter e rispetto del termine indicato dal servizio. Ripete solo letture e operazioni idempotenti o deduplicate. Rivalida sempre permessi, generazioni e capacità.
 

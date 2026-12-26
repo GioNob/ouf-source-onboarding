@@ -16,12 +16,21 @@ final class CsvVersionRows {
   final ObjectNode counts=JSON.createObjectNode();
   final boolean minimal;
 
-  private record Part(String reader,Object value) {
+  private final Map<String,String> readers=new HashMap<>();
+  private final Set<List<String>> proved=new HashSet<>();
+
+  private record Part(String type,Object value) {
     @Override public String toString() { return "[private]"; }
   }
 
-  CsvVersionRows(JsonNode model,RowCsv.Frozen file,JsonNode plan) {
+  CsvVersionRows(JsonNode model,RowCsv.Frozen file,JsonNode plan) { this(model,file,plan,null); }
+
+  /** An inherited key keeps its proof: a file that needs fewer columns must not close the list. */
+  CsvVersionRows(JsonNode model,RowCsv.Frozen file,JsonNode plan,JsonNode basePlan) {
     this.file=file;
+    if(basePlan!=null) for(var entries:List.of(basePlan.get("groups"),basePlan.at("/retired/groups")))
+      for(var entry:entries) proved.add(CsvIdentityPlan.types(entry));
+    for(var leaf:model.at("/plan/leaves")) readers.put(leaf.get("field").asText(),leaf.path("reader").asText());
     groups=RowModel.index(plan.get("groups"),"group");
     nodes=plan.get("nodes");
     outcomes=file.rows().outcome().deepCopy();
@@ -44,13 +53,18 @@ final class CsvVersionRows {
   private List<Part> parts(JsonNode key,int row) {
     var parts=new ArrayList<Part>(key.size());
     for(var part:key) {
-      String reader=part.get("reader").asText();
-      var cell=file.columns().get(part.get("field").asText()).get(row);
-      Object value=RowKeyPart.strict(cell,reader);
+      String field=part.get("field").asText();
+      Object value=RowKeyPart.strict(file.columns().get(field).get(row),readers.get(field));
       if(value==null) return null;
-      parts.add(new Part(reader,value instanceof BigDecimal d?d.toPlainString():value));
+      parts.add(new Part(part.get("type").asText(),value instanceof BigDecimal d?d.toPlainString():
+          value instanceof java.math.BigInteger n?n.toString():value));
     }
     return parts;
+  }
+
+  /** A composite key whose need is still to be proved. */
+  private boolean fresh(List<Part> key) {
+    return key.size()>1 && (proved.isEmpty() || !proved.contains(key.stream().map(Part::type).toList()));
   }
 
   private void hold(int row,String reason) { outcomes.set(row,TextNode.valueOf(reason)); }
@@ -72,7 +86,7 @@ final class CsvVersionRows {
         copies.set(i);
         continue;
       }
-      if(key.size()>1) widths.add(key.size());
+      if(fresh(key)) widths.add(key.size());
       Integer previous=first.putIfAbsent(key,i);
       if(previous!=null) {
         hold(previous,"!KEY_REPEATED");
@@ -104,7 +118,7 @@ final class CsvVersionRows {
     for(int width:widths) for(int skip=0;skip<width;skip++) {
       var reduced=new HashSet<List<Part>>();
       boolean needed=false;
-      for(var key:first.keySet()) if(key.size()==width) {
+      for(var key:first.keySet()) if(key.size()==width && fresh(key)) {
         var rest=new ArrayList<>(key);
         rest.remove(skip);
         if(first.containsKey(rest) || !reduced.add(rest)) {
@@ -151,7 +165,7 @@ final class CsvVersionRows {
         .put("scope",role.has("scope")?role.get("scope").asText():role.required("identityScope").asText());
     var list=identity.putArray("parts");
     for(var part:parts) {
-      var entry=list.addObject().put("reader",part.reader());
+      var entry=list.addObject().put("type",part.type());
       if(part.value() instanceof Boolean b) entry.put("value",b.booleanValue());
       else entry.put("value",part.value().toString());
     }

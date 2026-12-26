@@ -8,7 +8,10 @@ import java.util.function.*;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import org.springframework.http.HttpStatus;
 
-/** Permanent roles belong to the publication. Only the first plan allocates references. */
+/**
+ * Permanent roles belong to the publication. What two versions share keeps its references, what is new receives fresh
+ * ones, and what leaves the model waits in "retired", so that an object finds its UUID again when it comes back.
+ */
 final class CsvIdentityPlan {
   private CsvIdentityPlan() {}
 
@@ -38,9 +41,16 @@ final class CsvIdentityPlan {
     }
   }
 
+  private static final String DISTINCT=" Se hai un altro elenco, crealo come elenco distinto";
+  private static final Map<String,String> TYPES=Map.of("TEXT","testo","NUMBER","numero","BOOLEAN","sì o no",
+      "DATE","data","INSTANT","data con ora");
+
+  private static DomainFailure changed(String reason) {
+    return new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,"CSV_KEY_CHANGE",reason+DISTINCT);
+  }
+
   private static void same(boolean valid) {
-    if(!valid) throw new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,"CSV_KEY_CHANGE",
-        "Ripristina la chiave e i ruoli precedenti. Se hai un altro elenco, crealo come elenco distinto");
+    if(!valid) throw changed("Ripristina la chiave e i ruoli precedenti.");
   }
 
   private static void confirmed(boolean valid) {
@@ -48,21 +58,23 @@ final class CsvIdentityPlan {
         "Conferma quale colonna ha cambiato nome");
   }
 
+  /** Where the entries without a past take their references. A plan already saved for this revision comes first. */
+  record Source(JsonNode reserved,Supplier<UUID> ids,BiPredicate<String,Integer> single) {}
+
   /** First publication, after model validation and before comparison. */
   static ObjectNode first(JsonNode model,Supplier<UUID> ids) {
-    return build(model,null,ids);
+    return first(model,ids,(node,step)->true);
   }
 
   /** Pin owner evidence of cardinality on the first plan, including known non-single occurrences. */
   static ObjectNode first(JsonNode model,Supplier<UUID> ids,BiPredicate<String,Integer> single) {
-    var plan=first(model,ids);
-    for(var step:plan.get("nodes")) if(step.has("singlePerParent"))
-      ((ObjectNode)step).put("singlePerParent",single.test(step.get("node").asText(),step.get("step").intValue()));
-    return plan;
+    return first(model,new Source(null,ids,single));
   }
 
+  static ObjectNode first(JsonNode model,Source source) { return build(model,null,source); }
+
   /** Rebuild from both models, consulting the HUMAN decision store for the exact base and field pair. */
-  static ObjectNode inherit(Base base,JsonNode model,JsonNode changes,BiPredicate<Base,JsonNode> proof) {
+  static ObjectNode inherit(Base base,JsonNode model,JsonNode changes,BiPredicate<Base,JsonNode> proof,Source source) {
     var old=base.start().required("identityPlan");
     check(base.model(),old);
     same(model.required("tenant").equals(base.start().get("tenant"))
@@ -83,18 +95,21 @@ final class CsvIdentityPlan {
     // A simultaneous permutation is possible, an alias of a surviving column is not.
     for(String from:names.keySet()) confirmed(!after.containsKey(from) || targets.contains(from));
     for(String to:targets) confirmed(!before.containsKey(to) || names.containsKey(to));
-    ObjectNode inherited=old.deepCopy();
-    inherited.set("correspondences",changes.deepCopy());
-    for(String section:List.of("groups","nodes")) for(var role:inherited.get(section)) {
-      for(var part:role.path("key")) {
-        String from=part.path("field").asText(),to=names.getOrDefault(from,from);
-        confirmed(after.containsKey(to));
-        same(before.get(from).at("/target/role").equals(after.get(to).at("/target/role")));
-        ((ObjectNode)part).put("field",to);
-      }
+    ObjectNode known=old.deepCopy();
+    known.set("correspondences",changes.deepCopy());
+    // The new name belongs to the column, also where a retired entry reads it.
+    for(var part:known.findParents("componentRef")) {
+      String field=part.get("field").asText();
+      ((ObjectNode)part).put("field",names.getOrDefault(field,field));
     }
-    check(model,inherited);
-    return inherited;
+    var plan=build(model,known,source);
+    for(String section:List.of("groups","nodes")) for(var entry:old.get(section)) {
+      String label="groups".equals(section)?"group":"roleRef";
+      if(find(plan.get(section),x->x.get(label).equals(entry.get(label)))!=null) for(String from:columns(entry))
+        same(before.get(from).at("/target/role").equals(after.get(names.getOrDefault(from,from)).at("/target/role")));
+    }
+    check(model,plan);
+    return plan;
   }
 
   record Draft(JsonNode groups,JsonNode nodes,ArrayNode leaves,Set<String> recheck,ObjectNode open) {}
@@ -160,49 +175,139 @@ final class CsvIdentityPlan {
     catch(IllegalArgumentException invalid) { same(false); }
   }
 
-  private static String reference(JsonNode prior,String name,Supplier<UUID> ids) {
-    if(ids!=null) return ids.get().toString();
-    same(prior.path(name).isTextual());
-    return prior.get(name).textValue();
+  private static List<String> parts(JsonNode entry,String name) {
+    var values=new ArrayList<String>();
+    for(var part:entry.path("key")) values.add(part.get(name).asText());
+    return values;
   }
 
-  private static void key(ObjectNode entry,JsonNode definition,Map<String,JsonNode> leaves,
-                          JsonNode prior,Supplier<UUID> ids) {
+  static List<String> columns(JsonNode entry) { return parts(entry,"field"); }
+  static List<String> types(JsonNode entry) { return parts(entry,"type"); }
+
+  private static boolean alike(JsonNode a,JsonNode b) {
+    return types(a).equals(types(b)) && columns(a).equals(columns(b));
+  }
+
+  /** The place of a role in the graph. A label of the model may change, this may not. */
+  private static List<String> path(JsonNode node) {
+    return List.of(node.get("parentRoleRef").asText(),node.get("propertyIri").asText(),node.get("direction").asText());
+  }
+
+  /** All that decides which objects a role recognizes, before its references. */
+  private static JsonNode definition(JsonNode node) {
+    ObjectNode role=node.deepCopy();
+    role.remove(List.of("node","step","roleRef","singlePerParent"));
+    if(role.has("recordGroup")) role.put("recordGroup","");
+    for(var part:role.path("key")) ((ObjectNode)part).remove("componentRef");
+    return role;
+  }
+
+  private static JsonNode find(JsonNode entries,Predicate<JsonNode> wanted) {
+    for(var entry:entries) if(wanted.test(entry)) return entry;
+    return null;
+  }
+
+  private static String reference(JsonNode prior,Source source) {
+    if(prior!=null) return prior.asText();
+    same(source!=null);
+    return source.ids().get().toString();
+  }
+
+  private static void key(ObjectNode entry,JsonNode definition,Map<String,JsonNode> leaves) {
     var key=entry.putArray("key");
     var used=new HashSet<String>();
     for(var field:definition.path("key")) {
       var leaf=leaves.get(field.asText());
       same(leaf!=null && "INCLUDE".equals(leaf.path("action").asText()) && used.add(field.asText()));
-      String ref=reference(prior.path("key").path(key.size()),"componentRef",ids);
-      key.addObject().put("componentRef",ref).put("field",field.asText()).put("reader",leaf.required("reader").asText());
+      String type=RowKeyPart.type(leaf.required("reader").asText());
+      same(type!=null);
+      key.addObject().put("field",field.asText()).put("type",type);
     }
-    same(!key.isEmpty() && RowModel.index(key,"componentRef").size()==key.size());
+    same(!key.isEmpty());
   }
 
-  private static ObjectNode build(JsonNode model,JsonNode previous,Supplier<UUID> ids) {
+  /** Same column with another type is another key, whatever entry reads it. Said before any other difference. */
+  private static void sameTypes(ObjectNode entry,JsonNode known) {
+    for(var part:entry.get("key")) for(var other:known.path("key"))
+      if(part.get("field").equals(other.get("field")) && !part.get("type").equals(other.get("type")))
+        throw changed("La colonna «%s» fa parte della chiave: prima era letta come %s, ora come %s. Riporta il tipo di prima."
+            .formatted(part.get("field").asText(),TYPES.get(other.get("type").asText()),TYPES.get(part.get("type").asText())));
+  }
+
+  /** A key that disappeared together with its column asks for the new name first. */
+  private static void sameKey(ObjectNode entry,JsonNode known,Set<String> header) {
+    sameTypes(entry,known);
+    if(alike(entry,known)) return;
+    confirmed(header.containsAll(columns(known)));
+    same(false);
+  }
+
+  private static void references(ObjectNode entry,JsonNode prior,Source source) {
+    for(int i=0;i<entry.get("key").size();i++)
+      ((ObjectNode)entry.get("key").get(i)).put("componentRef",reference(prior==null?null:prior.at("/key/"+i+"/componentRef"),source));
+    same(RowModel.index(entry.get("key"),"componentRef").size()==entry.get("key").size());
+  }
+
+  /** Two keys with the same types share their values: a new group must read them from the same columns. */
+  private static void added(ObjectNode entry,JsonNode live,JsonNode retired,Set<String> header) {
+    boolean clash=false;
+    for(var groups:List.of(live,retired)) for(var known:groups) if(types(known).equals(types(entry))) {
+      if(columns(known).equals(columns(entry))) return;
+      clash=true;
+    }
+    if(!clash) return;
+    for(var known:live) if(types(known).equals(types(entry))) confirmed(header.containsAll(columns(known)));
+    throw changed(("Il gruppo «%s» riconosce le righe con altre colonne dello stesso tipo: oggetti diversi potrebbero "
+        +"confondersi. Usa la chiave di un gruppo già pubblicato.").formatted(entry.get("group").asText()));
+  }
+
+  private static ObjectNode build(JsonNode model,JsonNode known,Source source) {
     var plan=model.required("plan");
     var leaves=RowModel.index(plan.required("leaves"),"field");
     var header=model.at("/source/projection/header");
     require(header.size()==leaves.size() && JSON.valueToTree(leaves.keySet()).equals(header),"CSV_PROFILE");
+    var none=JSON.createArrayNode();
+    var live=known==null?none:known.required("groups");
+    var paths=known==null?none:known.required("nodes");
+    var gone=known==null?none:known.required("retired").required("groups");
+    var left=known==null?none:known.required("retired").required("nodes");
+    JsonNode reserved=source==null || source.reserved()==null?JSON.createObjectNode():source.reserved();
     var out=JSON.createObjectNode();
-    if(previous==null) out.putArray("correspondences");
-    else out.set("correspondences",previous.required("correspondences"));
+    out.set("correspondences",known==null?none:known.required("correspondences"));
     var groups=out.putArray("groups");
     var nodes=out.putArray("nodes");
-    JsonNode template=previous==null?out:previous;
-    String root=reference(template.path("groups").path(0),"roleRef",ids);
+    var retired=out.putObject("retired");
+    var kept=new HashSet<JsonNode>(); // the known entries that this model still uses
+    var first=known==null?reserved.path("groups"):live;
+    String root=reference(first.isEmpty()?null:first.get(0).get("roleRef"),source);
     var fields=new HashSet<String>();
+    boolean continues=known==null;
     for(var g:plan.required("groups")) if("INCLUDE".equals(g.path("action").asText())) {
       same("LOT".equals(g.path("scope").asText()));
-      var prior=template.path("groups").path(groups.size());
-      var entry=groups.addObject().put("group",g.required("id").asText()).put("roleRef",root).put("scope","LOT");
-      key(entry,g,leaves,prior,ids);
+      String id=g.required("id").asText();
+      var entry=groups.addObject().put("group",id).put("roleRef",root).put("scope","LOT");
+      key(entry,g,leaves);
+      for(var other:live) sameTypes(entry,other);
+      var prior=find(live,x->id.equals(x.get("group").asText()));
+      if(prior!=null) sameKey(entry,prior,leaves.keySet());
+      else {
+        prior=find(gone,x->id.equals(x.get("group").asText()) && alike(entry,x));
+        if(prior==null) added(entry,live,gone,leaves.keySet());
+      }
+      if(prior!=null) kept.add(prior);
+      else prior=find(reserved.path("groups"),x->id.equals(x.get("group").asText()) && alike(entry,x));
+      references(entry,prior,source);
+      continues|=find(live,x->alike(entry,x))!=null;
       for(var name:g.get("key")) {
         var leaf=leaves.get(name.asText());
         same("record".equals(leaf.at("/target/node").asText()) && (RowLocalKey.technical(leaf)
             || "IDENTITY".equals(leaf.at("/target/role").asText()) && !leaf.at("/target/propertyIri").asText().isBlank()));
       }
       fields.addAll(RowModel.strings(g.get("key")));
+    }
+    if(!continues) {
+      for(var other:live) confirmed(leaves.keySet().containsAll(columns(other)));
+      same(false);
     }
     var records=RowModel.index(groups,"group");
     for(var g:plan.get("groups")) for(var condition:g.path("when")) {
@@ -212,12 +317,12 @@ final class CsvIdentityPlan {
         same("record".equals(target.path("node").asText()) && "IDENTITY".equals(target.path("role").asText()));
       }
     }
-    var live=RowCsvCapacity.live(plan,Set.of());
+    var used=RowCsvCapacity.live(plan,Set.of());
     var pending=RowModel.index(plan.required("nodes"),"id");
-    pending.keySet().retainAll(live);
+    pending.keySet().retainAll(used);
     var parents=new HashMap<String,String>();
     parents.put("record",root);
-    var paths=new HashSet<List<String>>();
+    var places=new HashSet<List<String>>();
     var roles=new HashSet<>(Set.of(root));
     while(!pending.isEmpty()) {
       int count=pending.size();
@@ -228,25 +333,21 @@ final class CsvIdentityPlan {
         String id=node.required("id").asText();
         int step=0;
         for(var edge:node.required("path")) {
-          var prior=template.path("nodes").path(nodes.size());
-          String role=reference(prior,"roleRef",ids);
-          String iri=edge.required("propertyIri").asText(), direction=edge.required("direction").asText();
-          same(roles.add(role) && paths.add(List.of(parent,iri,direction)));
           var entry=nodes.addObject().put("node",id).put("step",++step).put("parentRoleRef",parent)
-              .put("roleRef",role).put("propertyIri",iri).put("direction",direction);
-          if(edge.required("key").isEmpty()) {
+              .put("propertyIri",edge.required("propertyIri").asText()).put("direction",edge.required("direction").asText());
+          var place=path(entry);
+          same(places.add(place));
+          boolean keyed=!edge.required("key").isEmpty();
+          if(!keyed) {
             same(!edge.has("recordGroup") && !edge.has("identityScope"));
-            entry.put("resolutionStrategy","OCCURRENCE").put("singlePerParent",prior.path("singlePerParent").asBoolean(true));
+            entry.put("resolutionStrategy","OCCURRENCE");
           } else {
-            key(entry,edge,leaves,prior,ids);
+            key(entry,edge,leaves);
             if(edge.has("recordGroup")) {
               String group=edge.get("recordGroup").asText();
               var target=records.get(group);
               same(target!=null && !edge.path("optionalKey").asBoolean()
-                  && "LOT".equals(edge.path("identityScope").asText("LOT"))
-                  && target.get("key").size()==entry.get("key").size());
-              for(int i=0;i<entry.get("key").size();i++)
-                same(entry.get("key").get(i).get("reader").equals(target.get("key").get(i).get("reader")));
+                  && "LOT".equals(edge.path("identityScope").asText("LOT")) && types(target).equals(types(entry)));
               entry.put("recordGroup",group);
             } else {
               same(edge.hasNonNull("identityScope"));
@@ -254,6 +355,19 @@ final class CsvIdentityPlan {
                   .put("optionalKey",edge.path("optionalKey").asBoolean());
             }
           }
+          var definition=definition(entry);
+          var prior=find(paths,x->place.equals(path(x)));
+          if(prior!=null) {
+            if(keyed) sameKey(entry,prior,leaves.keySet());
+            same(definition.equals(definition(prior)));
+          } else prior=find(left,x->definition.equals(definition(x)));
+          if(prior!=null) kept.add(prior);
+          else prior=find(reserved.path("nodes"),x->definition.equals(definition(x)));
+          String role=reference(prior==null?null:prior.get("roleRef"),source);
+          same(roles.add(role));
+          entry.put("roleRef",role);
+          if(keyed) references(entry,prior,source);
+          else entry.put("singlePerParent",prior!=null?prior.get("singlePerParent").asBoolean():source.single().test(id,step));
           parent=role;
         }
         same(step>0);
@@ -262,8 +376,15 @@ final class CsvIdentityPlan {
       }
       same(pending.size()<count);
     }
+    retire(retired.putArray("groups"),gone,live,kept);
+    retire(retired.putArray("nodes"),left,paths,kept);
+    for(var entry:retired.get("nodes")) same(roles.add(entry.get("roleRef").asText()));
     if(RowLocalKey.present(model)) RowLocalKey.plan(model);
     RowSchema.CsvVersion.V1.part("identityPlan",out);
     return out;
+  }
+
+  private static void retire(ArrayNode out,JsonNode before,JsonNode live,Set<JsonNode> kept) {
+    for(var entries:List.of(before,live)) for(var entry:entries) if(!kept.contains(entry)) out.add(entry.deepCopy());
   }
 }
