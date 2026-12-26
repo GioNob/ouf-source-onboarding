@@ -161,7 +161,9 @@ public class SourceApiConversation {
     try {
       catalog = sources.collections(p.tenantId(), p.subjectId(), binding, limit, after, correlation);
     } catch (DomainFailure problem) {
-      if (!"ONB_API_SOURCE_CREDENTIAL_REJECTED".equals(problem.code())) throw problem;
+      // The read waits like any other. The person need not: only another credential can end this wait.
+      if (!"ONB_API_SOURCE_CREDENTIAL_REJECTED".equals(problem.code())
+          && !SourceApiFetchPort.Failure.CREDENTIAL_REJECTED.equals(problem.properties().get("reason"))) throw problem;
       rejectedCredential(row);
       return credentialView(owned(p, practice, "ouf.source.api.collections.read", "READ"));
     }
@@ -479,6 +481,7 @@ public class SourceApiConversation {
         throw conflict("SOURCE_API_CREDENTIAL_EXPIRED");
       db.sql("update " + PRACTICE + " set credential_ref=:ref,credential_state='BINDING_AVAILABLE',version=version+1 where practice_id=:id")
           .param("ref", reference).param("id", practice).update();
+      recovery.credentialChanged(p.tenantId(), binding);
       return credentialView(owned(p, practice, REGISTRATION, "COMMAND"));
     });
   }

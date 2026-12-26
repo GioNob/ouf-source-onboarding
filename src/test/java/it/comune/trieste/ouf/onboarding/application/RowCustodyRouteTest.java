@@ -38,6 +38,8 @@ class RowCustodyRouteTest {
     Files.write(dir.resolve("issuer"),Base64.getEncoder().encode(keys.getPublic().getEncoded()));
   }
 
+  private Runnable beforeStart=()->{};
+
   private RowControlGateway gateway(Consumer<ArrayNode> change) throws Exception {
     var profile=parse(Files.readAllBytes(Path.of("contracts/row-control-routes.example.json")));
     var routes=(ArrayNode)profile.get("routes");
@@ -68,6 +70,7 @@ class RowCustodyRouteTest {
     when(query.query(Boolean.class).single()).thenReturn(true);
     when(query.query(String.class).single()).thenReturn("policy");
     when(query.query(String.class).optional()).thenReturn(Optional.of("policy"));
+    beforeStart.run();
     var out=new RowControlGateway(db,ssl,"https://issuer.invalid","test",dir.resolve("issuer").toString(),
         Files.writeString(dir.resolve("routes"),canonical(profile)).toString());
     var tx=mock(TransactionTemplate.class);
@@ -176,6 +179,35 @@ class RowCustodyRouteTest {
       }
       when(response.statusCode()).thenReturn(200);
       assertThat(send.get()).isEqualTo(query);
+    }
+  }
+
+  /** The files of the identity provider may arrive after the service: what needs them waits and goes on by itself. */
+  @Test void theServiceStartsWithoutTheKeyAndTheTokens() throws Exception {
+    beforeStart=()->{
+      for(var file:dir.toFile().listFiles()) assertThat(file.delete()).isTrue();
+    };
+    var gateway=gateway(routes->{});
+    var routes=(Map<?,?>)ReflectionTestUtils.getField(gateway,"routes");
+    var key=new RowControlGateway.Key(TENANT,"$CSV","ONBOARDING","UDP","CHECK");
+    var route=(RowControlGateway.Route)routes.get(key);
+    var client=mock(java.net.http.HttpClient.class);
+    var direct=new RowControlGateway.Route(route.post(),route.exchange(),route.lookup(),route.credential(),route.fingerprint(),
+        client,key,route.client(),route.scope(),false);
+    for(String id:Arrays.asList(null,"an-id")) {
+      Files.deleteIfExists(dir.resolve("issuer"));
+      Files.deleteIfExists(route.credential());
+      org.assertj.core.api.ThrowableAssert.ThrowingCallable send=()->ReflectionTestUtils.invokeMethod(gateway,"send",direct,direct.post(),
+          id,JSON.createObjectNode(),4096,4096,(java.util.function.BooleanSupplier)()->true);
+      assertThatThrownBy(send).isInstanceOf(RowDelivery.Transient.class);
+      Files.writeString(route.credential(),token(route.client(),route.scope(),key.source()));
+      assertThatThrownBy(send).isInstanceOf(RowDelivery.Transient.class);
+      verifyNoInteractions(client);
+      Files.write(dir.resolve("issuer"),Base64.getEncoder().encode(keys.getPublic().getEncoded()));
+      doThrow(new java.net.ConnectException()).when(client).send(any(),any());
+      assertThatThrownBy(send).isInstanceOf(RowDelivery.Transient.class);
+      verify(client).send(any(),any());
+      reset(client);
     }
   }
 

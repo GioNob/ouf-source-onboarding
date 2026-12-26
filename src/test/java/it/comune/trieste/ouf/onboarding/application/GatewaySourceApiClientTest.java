@@ -122,10 +122,50 @@ class GatewaySourceApiClientTest {
     }
   }
 
+  @Test void aTemporaryStatusWaitsWhateverItsBodySays() throws Exception {
+    var bodies = new java.util.ArrayList<byte[]>();
+    bodies.add(new byte[0]);
+    bodies.add("{".getBytes(StandardCharsets.UTF_8));
+    bodies.add(new byte[65_537]);
+    for (String code : SourceApiFetchPort.Failure.CODES) bodies.add(("{\"code\":\"" + code + "\"}").getBytes(StandardCharsets.UTF_8));
+    headers = Map.of("Retry-After", "12");
+    for (int temporary : java.util.List.of(408, 425, 429, 500, 501, 502, 503, 504, 599)) for (var body : bodies) {
+      status = temporary;
+      response = body;
+      String told = new String(body, 0, Math.min(body.length, 60), StandardCharsets.UTF_8);
+      assertThatThrownBy(() -> client(1000).fetch("gateway://sources/test", Map.of("resource","COLLECTIONS"), "c"))
+          .isInstanceOfSatisfying(SourceApiFetchPort.Failure.class, f -> {
+            assertThat(f.transientFailure()).as(temporary + " " + told).isTrue();
+            assertThat(f.code()).isEqualTo(temporary == 429 ? "SOURCE_RATE_LIMITED" : "SOURCE_UNAVAILABLE");
+            assertThat(f.httpStatus()).isEqualTo(temporary);
+            assertThat(f.retryAfter()).isEqualTo(Duration.ofSeconds(12));
+            // The only answer that a person can act on.
+            assertThat(f.reason()).isEqualTo(told.contains("SOURCE_CREDENTIAL_REJECTED") ? "SOURCE_CREDENTIAL_REJECTED" : null);
+          });
+    }
+  }
+
+  @Test void noDelayInTheBodyFreezesAPractice() throws Exception {
+    status = 503;
+    for (String later : java.util.List.of("86401", "9000000000", "99999999999999999999")) {
+      response = ("{\"code\":\"SOURCE_UNAVAILABLE\",\"retryAfter\":" + later + "}").getBytes(StandardCharsets.UTF_8);
+      assertThatThrownBy(() -> client(1000).fetch("gateway://sources/test", Map.of("resource","COLLECTIONS"), "c"))
+          .isInstanceOfSatisfying(SourceApiFetchPort.Failure.class,
+              f -> assertThat(f.retryAfter()).isBetween(Duration.ZERO, Duration.ofDays(1)));
+    }
+  }
+
+  @Test void aTokenFileThatIsMissingIsAWait() throws Exception {
+    var gateway = client(1000);
+    Files.delete(dir.resolve("token"));
+    assertThatThrownBy(() -> gateway.fetch("gateway://sources/test", Map.of("resource","COLLECTIONS"), "c"))
+        .isInstanceOfSatisfying(SourceApiFetchPort.Failure.class, f -> assertThat(f.transientFailure()).isTrue());
+    Files.writeString(dir.resolve("token"), SENTINEL);
+    assertThat(gateway.fetch("gateway://sources/test", Map.of("resource","COLLECTIONS"), "c").body()).isEqualTo(response);
+  }
+
   @Test void gatewayPermanentFailuresRemainTyped() throws Exception {
-    // The Gateway answers 502 also when the source itself has given a definitive answer.
-    for (var entry : Map.of("SOURCE_RESPONSE_INVALID",502, "SOURCE_CREDENTIAL_REJECTED",502,
-        "SOURCE_RESPONSE_TOO_LARGE",502, "SOURCE_REQUEST_REJECTED",422,
+    for (var entry : Map.of("SOURCE_REQUEST_REJECTED",422,
         "SOURCE_ADMISSION_DENIED",403, "SOURCE_REQUEST_INVALID",400).entrySet()) {
       status = entry.getValue();
       response = ("{\"code\":\"" + entry.getKey() + "\"}").getBytes(StandardCharsets.UTF_8);

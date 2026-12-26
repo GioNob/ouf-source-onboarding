@@ -14,6 +14,8 @@ public interface SourceApiFetchPort {
 
   /** Typed Gateway error. {@code code} is one of {@link #CODES}; unknown responses are permanent protocol errors. */
   final class Failure extends RuntimeException {
+    /** The reason of a wait that a person can end, by giving another credential. */
+    static final String CREDENTIAL_REJECTED = "SOURCE_CREDENTIAL_REJECTED";
     public static final Set<String> CODES = Set.of("SOURCE_CURSOR_EXPIRED", "SOURCE_RATE_LIMITED", "SOURCE_UNAVAILABLE",
         "SOURCE_CREDENTIAL_REJECTED", "SOURCE_RESPONSE_TOO_LARGE", "SOURCE_BINDING_NOT_ALLOWED",
         "SOURCE_RESPONSE_INVALID", "SOURCE_REQUEST_REJECTED", "SOURCE_ADMISSION_DENIED", "SOURCE_REQUEST_INVALID");

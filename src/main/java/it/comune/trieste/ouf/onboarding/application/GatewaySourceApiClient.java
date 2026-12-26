@@ -29,9 +29,6 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
     executor.setRemoveOnCancelPolicy(true);
     return executor;
   }
-  // What the source itself has answered. The Gateway reports it with 502, and repeating the request changes nothing.
-  private static final java.util.Set<String> ANSWERED = java.util.Set.of("SOURCE_CREDENTIAL_REJECTED",
-      "SOURCE_RESPONSE_TOO_LARGE", "SOURCE_RESPONSE_INVALID");
   private final ObjectMapper json;
   private final URI endpoint;
   private final Path tokenFile;
@@ -96,22 +93,25 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
     } catch (IOException network) {
       throw new Failure("SOURCE_UNAVAILABLE", null);
     }
+    // Decided before the body: whatever it says, or fails to say, cannot turn a wait into a refusal.
+    int status = response.statusCode();
+    boolean waits = RowRetry.temporary(status);
     byte[] bytes;
     var closeAtDeadline = DEADLINES.schedule(() -> {
       try { response.body().close(); } catch(IOException ignored) { /* the reading thread classifies the failure */ }
     }, Math.max(0,deadline-System.nanoTime()), java.util.concurrent.TimeUnit.NANOSECONDS);
     try (InputStream stream = response.body()) {
-      try { bytes = bounded(stream, response.statusCode() == 200 ? maxBytes : 65_536, deadline); }
-      catch (Failure oversized) {
-        if (!RowRetry.serverError(response.statusCode())) throw oversized;
-        bytes = new byte[0];
-      }
+      bytes = bounded(stream, status == 200 ? maxBytes : 65_536, deadline);
+    } catch (Failure oversized) {
+      if (!waits) throw oversized;
+      bytes = new byte[0];
     } catch (IOException interruptedBody) {
-      throw new Failure("SOURCE_UNAVAILABLE", null);
+      if (!waits) throw new Failure("SOURCE_UNAVAILABLE", null);
+      bytes = new byte[0];
     } finally {
       closeAtDeadline.cancel(false);
     }
-    if (response.statusCode() == 200) {
+    if (status == 200) {
       var headers = response.headers();
       return new Response(bytes, headers.firstValue("X-Ouf-Source-Schema-Version").orElse(null),
           headers.firstValue("X-Ouf-Source-Epoch").orElse(null),
@@ -129,28 +129,25 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
         epoch=SourceApiSchema.text(error,"epoch");
       }
       if (error != null && error.path("retryAfter").canConvertToLong() && error.get("retryAfter").asLong() > 0)
-        retryAfter = Duration.ofSeconds(Math.max(retryAfter==null?0:retryAfter.toSeconds(),error.get("retryAfter").asLong()));
+        retryAfter = Duration.ofSeconds(Math.clamp(error.get("retryAfter").asLong(),retryAfter.toSeconds(),RowRetry.DAY));
     } catch (IOException | RuntimeException unreadable) {
       // An untyped error uses the HTTP fallback from contract §2.2.
     }
-    if (RowRetry.serverError(response.statusCode()) && !(response.statusCode()==502 && code!=null && ANSWERED.contains(code)))
-      code="SOURCE_UNAVAILABLE";
-    if (code == null || !Failure.CODES.contains(code)) {
-      code = switch (response.statusCode()) {
-        case 429 -> "SOURCE_RATE_LIMITED";
-        default -> "SOURCE_RESPONSE_INVALID";
-      };
-    }
+    // Of all the answers of the source that the Gateway reports with 502, a person can act only on this one, during the wait.
+    if (waits) throw new Failure(status == 429 ? "SOURCE_RATE_LIMITED" : "SOURCE_UNAVAILABLE", retryAfter,
+        Failure.CREDENTIAL_REJECTED.equals(code) ? code : null, schemaVersion, epoch, status);
+    if (code == null || !Failure.CODES.contains(code)) code = "SOURCE_RESPONSE_INVALID";
     throw new Failure(code, retryAfter, reason, schemaVersion, epoch);
   }
 
+  // The identity provider rotates the file: until it is there, whole, the reading waits.
   private String token() {
     try {
       String value = Files.readString(tokenFile).strip();
-      if (value.isEmpty() || value.contains("\n")) throw new Failure("SOURCE_ADMISSION_DENIED",null);
+      if (value.isEmpty() || value.contains("\n")) throw new Failure("SOURCE_UNAVAILABLE",null);
       return value;
     } catch (IOException unavailable) {
-      throw new Failure("SOURCE_ADMISSION_DENIED",null);
+      throw new Failure("SOURCE_UNAVAILABLE",null);
     }
   }
 

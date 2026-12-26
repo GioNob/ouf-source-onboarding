@@ -458,12 +458,7 @@ class RowSemantic {
     if (status==200) return;
     if (Set.of(400,409,410,422).contains(status))
       throw new SourceApiFetchPort.Failure(status==409?"SOURCE_REQUEST_REJECTED":"SOURCE_REQUEST_INVALID",null);
-    Duration delay=Duration.ZERO;
-    var values=headers.allValues("Retry-After");
-    if (values.size()==1 && values.getFirst().matches("[1-9][0-9]*")) {
-      try { delay=Duration.ofSeconds(Long.parseLong(values.getFirst())); }
-      catch (NumberFormatException overflow) { delay=Duration.ofSeconds(Long.MAX_VALUE); }
-    }
+    var delay=Duration.ofSeconds(RowRetry.hint(headers.allValues("Retry-After")));
     throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",delay);
   }
 

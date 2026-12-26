@@ -317,7 +317,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   private final Path issuerKey;
   private volatile Verifier verifier;
 
-  // Read again at every call: a rotated issuer key needs no restart.
+  // Read at every call, never at startup: a rotated issuer key needs no restart, and a missing one is a wait.
   private JwtDecoder decoder() {
     try {
       var pem=Files.readString(issuerKey,StandardCharsets.US_ASCII);
@@ -364,7 +364,6 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     this.audience=audience;
     require(!issuer.isBlank() && !audience.isBlank(),"ROW_IDENTITY");
     issuerKey=Path.of(publicKeyFile);
-    decoder();
     delivery=new RowDelivery(db);
     lots=new RowDelivery(db,true);
     ObjectNode profile;
@@ -388,9 +387,10 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         String operation=item.get("operation").asText(),bundle=item.get("sslBundle").asText();
         Key key=new Key(item.get("tenant").asText(),item.get("sourceId").asText(),producer,recipient,operation);
         Path filePath=Path.of(item.get("tokenFile").asText());
-        var token=filePath.toRealPath();
+        // The identity provider writes the token, perhaps after this service has started.
+        var token=Files.exists(filePath)?filePath.toRealPath():filePath.toAbsolutePath().normalize();
         if("$CSV".equals(key.source)) {
-          require(Files.isRegularFile(token) && filePath.isAbsolute(),"tokenFile deve indicare un file assoluto per scope");
+          require((Files.isRegularFile(token) || Files.notExists(token)) && filePath.isAbsolute(),"tokenFile deve indicare un file assoluto per scope");
           require(!Set.of("DECISION","DISTINCT").contains(operation),"operazione non autorizzata per CSV");
           var role=List.of(key.tenant,producer);
           String workload=item.get("clientId").textValue();
@@ -787,7 +787,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         byte[] raw=stream.readNBytes(16385);
         token=new String(raw,StandardCharsets.US_ASCII).strip();
         require(raw.length<=16384 && token.matches("[A-Za-z0-9._~+/-]+=*"),"ROW_CREDENTIAL");
-      }
+      } catch(IOException unavailable) { throw new RowDelivery.Transient(0); } // Nothing has been sent.
       Jwt jwt;
       try { jwt=decoder().decode(token); }
       catch(JwtValidationException invalid) {

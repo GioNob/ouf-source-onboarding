@@ -382,10 +382,16 @@ public class SourceApiService {
                      Function<JsonNode,T> parse,boolean exact) {
     var port = fetch.getIfAvailable();
     if (port == null) throw failure(HttpStatus.SERVICE_UNAVAILABLE, "ONB_API_FETCH_UNCONFIGURED", false);
+    var rejected = new java.util.concurrent.atomic.AtomicBoolean();
     try {
       port.requireTenant(tenant);
       return recovery.fetch(tenant,bindingRef,parameters.get("resource")+"/"+parameters.getOrDefault("collection",""), () -> {
-        var response = port.fetch(bindingRef, parameters, correlation);
+        SourceApiFetchPort.Response response;
+        try { response = port.fetch(bindingRef, parameters, correlation); }
+        catch (SourceApiFetchPort.Failure failure) {
+          rejected.set(SourceApiFetchPort.Failure.CREDENTIAL_REJECTED.equals(failure.reason()));
+          throw failure;
+        }
         try { return parse.apply(decode(response,exact)); }
         catch (java.io.IOException | IllegalArgumentException | ClassCastException unreadable) {
           throw new SourceApiSchema.Unreadable();
@@ -403,6 +409,11 @@ public class SourceApiService {
       };
     } catch (SourceApiSchema.Unreadable unreadable) {
       throw failure(HttpStatus.UNPROCESSABLE_ENTITY, SourceApiSchema.Unreadable.CODE, false);
+    } catch (DomainFailure waiting) {
+      if (!rejected.get()) throw waiting;
+      var properties = new HashMap<>(waiting.properties());
+      properties.put("reason", SourceApiFetchPort.Failure.CREDENTIAL_REJECTED);
+      throw new DomainFailure(waiting.status(), waiting.code(), waiting.getMessage(), properties);
     }
   }
 

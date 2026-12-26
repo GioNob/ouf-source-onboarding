@@ -48,6 +48,21 @@ class RowRetryTest {
     assertThat(RowRetry.seconds(0,new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",Duration.ofHours(2)))).isEqualTo(7200);
   }
 
+  @Test void aWrongHintNeverFreezesAPractice() {
+    int day=86400;
+    var date=java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME.withZone(java.time.ZoneOffset.UTC);
+    // Further than a day is a day: ignoring it would ask too often, obeying it would freeze the practice.
+    for(String later:List.of("86401","2678401","99999999999","99999999999999999999999",
+        date.format(java.time.Instant.now().plus(Duration.ofDays(40))),date.format(java.time.Instant.parse("2199-01-01T00:00:00Z"))))
+      assertThat(RowRetry.hint(List.of(later))).as(later).isEqualTo(day);
+    assertThat(RowRetry.hint(List.of(" 7200 "))).isEqualTo(7200);
+    assertThat(RowRetry.hint(List.of(date.format(java.time.Instant.now().plusSeconds(100))))).isBetween(95,100);
+    for(String none:List.of("","later","-5","1.5",date.format(java.time.Instant.now().minusSeconds(100))))
+      assertThat(RowRetry.hint(List.of(none))).as(none).isZero();
+    assertThat(RowRetry.hint(List.of())).isZero();
+    assertThat(RowRetry.hint(List.of("2","6"))).isZero();
+  }
+
   private static SourceApiFetchPort.Failure answered(int status) {
     return new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ZERO,null,null,null,status);
   }

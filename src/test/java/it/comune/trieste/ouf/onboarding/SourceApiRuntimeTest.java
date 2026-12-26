@@ -171,13 +171,20 @@ class SourceApiRuntimeTest {
     assertThat(saved).containsEntry("state","BINDING_AVAILABLE");
     assertThat(json.writeValueAsString(saved)).doesNotContain(synthetic,"credentialRef");
     var workingSource=gateway.answer;
-    gateway.answer=ignored->new SourceApiFetchPort.Failure("SOURCE_CREDENTIAL_REJECTED",null);
+    // The answer of the source arrives inside a 502: the read waits, and the person can already correct the credential.
+    gateway.answer=ignored->new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ZERO,"SOURCE_CREDENTIAL_REJECTED",null,null);
     var rejected=conversation.catalogue(p,practice,BINDING,1,null,"rejected");
     assertThat(rejected).containsEntry("state","CREDENTIAL_REJECTED");
     String newLink=(String)rejected.get("reviewUrl");
     var replacement=UUID.fromString(newLink.substring(newLink.lastIndexOf('/')+1));
     assertThat(replacement).isNotEqualTo(credentialChallenge);
     gateway.answer=workingSource;
+    // Neither the wait nor an old refusal concerns the new credential.
+    assertThat(db.sql("update ouf_onboarding.api_fetch_recovery set paused=true,generation=2,last_code='SOURCE_RESPONSE_INVALID' "
+        +"where binding_ref=:b").param("b",BINDING).update()).isOne();
+    db.sql("insert into ouf_onboarding.api_fetch_incident(incident_id,tenant_id,binding_ref,resource_key) "
+        +"select incident_id,tenant_id,binding_ref,resource_key from ouf_onboarding.api_fetch_recovery where binding_ref=:b")
+        .param("b",BINDING).update();
     conversation.storeCredential(p,replacement,UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8));
     var page=conversation.catalogue(p,practice,BINDING,1,null,"discover");
     assertThat(page).containsEntry("state","COLLECTION_SELECTION_REQUIRED").containsEntry("hasMore",true);
@@ -800,9 +807,14 @@ class SourceApiRuntimeTest {
       assertThat(map(next.get("arguments"))).containsEntry("commandKey",key.toString()).containsEntry("sourceId","api-lab-mock-edicole");
     });
     db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp()").update();
-    gateway.answer = call -> new SourceApiFetchPort.Failure("SOURCE_CREDENTIAL_REJECTED", null);
+    gateway.answer = call -> new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE", Duration.ZERO, "SOURCE_CREDENTIAL_REJECTED", null, null);
     assertThatThrownBy(() -> service.prepare(TENANT, ALICE, args("edicole", "api-lab-mock-edicole", null, UUID.randomUUID()), "c4"))
-        .isInstanceOfSatisfying(DomainFailure.class, f -> assertThat(f.code()).isEqualTo("ONB_API_SOURCE_CREDENTIAL_REJECTED"));
+        .isInstanceOfSatisfying(DomainFailure.class, f -> {
+          assertThat(f.code()).isEqualTo("ONB_API_SOURCE_UNAVAILABLE");
+          assertThat(f.properties()).containsEntry("retryable", true).containsEntry("reason", "SOURCE_CREDENTIAL_REJECTED")
+              .containsKey("retryAfter");
+        });
+    db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp()").update();
     gateway.answer = call -> "{\"collections\":[{\"collection\":\"Not Valid\"}]}";
     assertThatThrownBy(() -> service.prepare(TENANT, ALICE, args("edicole", "api-lab-mock-edicole", null, UUID.randomUUID()), "c5"))
         .isInstanceOfSatisfying(DomainFailure.class, f -> assertThat(f.code()).isEqualTo("ONB_API_SCHEMA_UNREADABLE"));

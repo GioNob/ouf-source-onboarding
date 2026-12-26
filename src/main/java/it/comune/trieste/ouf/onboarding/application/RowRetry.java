@@ -19,13 +19,18 @@ final class RowRetry {
     return status==408 || status==425 || status==429 || serverError(status);
   }
 
-  // A bad hint cannot turn an outage into a refusal: the normal backoff applies. Same horizon as the third codelist exchange.
+  static final int DAY=86400;
+
+  // A hint that cannot be read cannot turn an outage into a refusal: the normal backoff applies. One that is too far
+  // cannot freeze a practice: it is looked at again within a day.
   static int hint(List<String> values) {
     if(values.size()!=1) return 0;
+    var value=values.getFirst().strip();
+    if(value.matches("[0-9]+")) return new java.math.BigInteger(value).min(java.math.BigInteger.valueOf(DAY)).intValue();
     try {
-      int seconds=ManagedActivationCoordinator.retryAfter(values.getFirst().strip());
-      return seconds>Duration.ofDays(31).toSeconds()?0:seconds;
-    } catch(DomainFailure malformed) { return 0; }
+      var until=java.time.ZonedDateTime.parse(value,java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
+      return (int)Math.clamp(Duration.between(java.time.Instant.now(),until).plusNanos(999_999_999).toSeconds(),0,DAY);
+    } catch(java.time.DateTimeException malformed) { return 0; }
   }
 
   static RowDelivery.Transient unavailable(int status,List<String> values) {
@@ -87,7 +92,7 @@ final class RowRetry {
   static long seconds(int failures,RuntimeException failure) {
     long wait=seconds(failures);
     var asked=RowCsvPractice.retryDelay(failure);
-    return asked==null?wait:Math.min(86400,Math.max(wait,asked.toSeconds()));
+    return asked==null?wait:Math.min(DAY,Math.max(wait,asked.toSeconds()));
   }
 
   /**
@@ -134,7 +139,7 @@ final class RowRetry {
       wait=seconds(step);
     }
     var asked=RowCsvPractice.retryDelay(failure);
-    return asked==null?wait:Math.min(86400,Math.max(wait,asked.toSeconds()));
+    return asked==null?wait:Math.min(DAY,Math.max(wait,asked.toSeconds()));
   }
 
   /** A closed list: no detail of the dependency reaches the person. */

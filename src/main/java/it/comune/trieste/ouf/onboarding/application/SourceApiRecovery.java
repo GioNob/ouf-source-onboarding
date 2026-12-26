@@ -287,8 +287,17 @@ public class SourceApiRecovery {
     var rows=db.sql("select incident_id,generation,paused from "+TABLE+
         " where tenant_id=:t and binding_ref in (:b) and resource_key=:r for update")
         .param("t",tenant).param("b",List.of(CSV,TYPED,THIRD)).param("r",practice+":"+revision).query().listOfRows();
-    if (rows.isEmpty()) return;
-    var row=rows.getFirst();
+    if (!rows.isEmpty()) retire(rows.getFirst());
+  }
+
+  // Neither the wait nor the refusal of the previous credential concerns the new one. A limit on the requests does.
+  void credentialChanged(String tenant,String binding) {
+    db.sql("select incident_id,generation,paused from "+TABLE+" where tenant_id=:t and binding_ref=:b and fence is null"+
+        " and last_code is distinct from 'SOURCE_RATE_LIMITED' order by incident_id for update")
+        .param("t",tenant).param("b",binding).query().listOfRows().forEach(this::retire);
+  }
+
+  private void retire(Map<String,Object> row) {
     var id=(UUID)row.get("incident_id");
     if ((long)row.get("generation")>1 || (boolean)row.get("paused") || incidentOpen(id)) {
       archive(id,"RECOVERED");

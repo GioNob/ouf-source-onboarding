@@ -99,6 +99,9 @@ class CodelistCsvV2Test {
       assertFalse(RowRetry.definitive(failure));
       assertEquals(7200,failure.retryAfter().toSeconds());
     }
+    // A delay that nobody will live to see is a day, not for ever.
+    var absurd=java.net.http.HttpHeaders.of(Map.of("Retry-After",List.of("99999999999999999999")),(k,v)->true);
+    assertEquals(86400,assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.jointStatus(503,absurd)).retryAfter().toSeconds());
     for (int code:List.of(400,409,410,422))
       assertTrue(RowRetry.definitive(assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.jointStatus(code,headers))));
   }
