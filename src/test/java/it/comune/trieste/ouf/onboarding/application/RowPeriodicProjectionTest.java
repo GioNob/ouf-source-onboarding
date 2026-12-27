@@ -278,9 +278,12 @@ class RowPeriodicProjectionTest {
           when(store.aliases()).thenReturn(Collections.enumeration(List.of(name)));
           when(store.isKeyEntry(name)).thenReturn(true);
           var certificate=mock(java.security.cert.X509Certificate.class,RETURNS_DEEP_STUBS);
+          when(certificate.getSubjectAlternativeNames()).thenReturn(null);
+          when(certificate.getExtendedKeyUsage()).thenReturn(null);
           when(certificate.getPublicKey().getEncoded()).thenReturn(name.getBytes(java.nio.charset.StandardCharsets.UTF_8));
           when(certificate.getEncoded()).thenReturn(name.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-          when(store.getCertificate(name)).thenReturn(certificate);
+          when(store.getCertificateChain(name)).thenReturn(new java.security.cert.Certificate[]{certificate});
+          when(tls.getManagers().getTrustManagers()).thenReturn(new javax.net.ssl.TrustManager[]{mock(javax.net.ssl.X509TrustManager.class)});
           when(tls.createSslContext()).thenReturn(javax.net.ssl.SSLContext.getDefault());
         }
       }

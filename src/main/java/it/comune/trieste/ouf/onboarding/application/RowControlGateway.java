@@ -13,6 +13,7 @@ import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.time.Duration;
+import java.security.cert.X509Certificate;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
@@ -185,7 +186,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   }
 
   private CompletableFuture<HttpResponse<InputStream>> begin(Route route,HttpRequest request,
-        java.util.function.BooleanSupplier valid,Jwt jwt,ObjectNode payload) {
+        java.util.function.BooleanSupplier valid,Jwt jwt,ObjectNode payload,Installed snapshot) {
     // The digest of a large candidate is ready before the locks.
     String digest=digest(route.key,payload);
     // Start the HTTP request while the same policy and source rows as revocation are fenced.
@@ -203,7 +204,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         lockDispatch(database,practices.getObject(),route.key,binding,payload,digest);
       }
       verifyToken(jwt,route,issuer,audience);
-      verifyCertificate(jwt,installed.get().certificates.get(csvKey(route.key)));
+      if(!installed.current(snapshot)) throw new RowDelivery.Transient(0);
       if(!valid.getAsBoolean()) throw new SecurityException();
       return route.http.sendAsync(request,HttpResponse.BodyHandlers.ofInputStream());
     });
@@ -317,17 +318,62 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     }
   }
 
-  static void verifyCertificate(Jwt jwt,java.security.cert.X509Certificate certificate) {
+  // CSV and Semantic share the same Onboarding client and its single key entry.
+  HttpClient workloadHttp(String tenant,String client,Jwt jwt,HttpClient fallback) {
+    var snapshot=installed.get();
+    var key=new Key(tenant,"$CSV","ONBOARDING","INGESTION_RUNTIME","PREFLIGHT");
+    var route=snapshot.routes.get(key);
+    if(route==null) {
+      if(jwt!=null && jwt.hasClaim("cnf")) throw new SecurityException();
+      return fallback;
+    }
+    if(!route.client.equals(client)) throw new SecurityException();
+    if(jwt!=null) verifyLocal(snapshot,route,key,jwt);
+    return route.http;
+  }
+
+  private void verifyLocal(Installed snapshot,Route route,Key key,Jwt jwt) {
+    if(!installed.current(snapshot) || retired!=null && snapshot.routes.get(key).http!=route.http)
+      throw new RowDelivery.Transient(0);
+    var cert=snapshot.certificates.get(key);
+    if(cert==null) {
+      if(jwt.hasClaim("cnf")) throw new SecurityException();
+      return;
+    }
+    try { verifyCertificate(jwt,cert); }
+    catch(SecurityException mismatch) {
+      // Only a token bound to the predecessor is evidence of a rotation in progress.
+      var old=snapshot.predecessors.get(key);
+      if(old==null || !(jwt.getClaims().get("cnf") instanceof Map<?,?> proof)
+          || !old.equals(proof.get("x5t#S256"))) throw mismatch;
+      throw new RowDelivery.Transient(0);
+    }
+  }
+
+  private static String thumbprint(X509Certificate certificate) {
+    try {
+      var digest=java.security.MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded());
+      return Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+    } catch(java.security.GeneralSecurityException invalid) { throw new SecurityException(); }
+  }
+
+  static void verifyCertificate(Jwt jwt,X509Certificate certificate) {
     try {
       certificate.checkValidity();
-      // The gateway pins each workload leaf. Also enforce an OAuth certificate binding when issued.
+      // RFC 8705 binds the actual leaf, even when the service identity is unchanged.
       if(jwt.getClaims().containsKey("cnf")) {
-        var digest=java.security.MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded());
-        var thumbprint=Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
-        if(!(jwt.getClaims().get("cnf") instanceof Map<?,?> proof) || !thumbprint.equals(proof.get("x5t#S256")))
+        if(!(jwt.getClaims().get("cnf") instanceof Map<?,?> proof) || !thumbprint(certificate).equals(proof.get("x5t#S256")))
           throw new SecurityException();
       }
     } catch(java.security.GeneralSecurityException invalid) { throw new SecurityException(); }
+  }
+
+  // Spring defaults to the servlet caller. Outbound calls check cnf against their own TLS key entry.
+  static JwtDecoder outboundDecoder(java.security.interfaces.RSAPublicKey rsa) {
+    var decoder=NimbusJwtDecoder.withPublicKey(rsa).build();
+    decoder.setJwtValidator(new org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator<>(
+        JwtTypeValidator.jwt(),new JwtTimestampValidator()));
+    return decoder;
   }
 
   private record Verifier(String pem,JwtDecoder decoder) {}
@@ -343,7 +389,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       var spec=new java.security.spec.X509EncodedKeySpec(Base64.getDecoder().decode(
           pem.replace("-----BEGIN PUBLIC KEY-----","").replace("-----END PUBLIC KEY-----","").replaceAll("\\s","")));
       var rsa=(java.security.interfaces.RSAPublicKey)java.security.KeyFactory.getInstance("RSA").generatePublic(spec);
-      current=new Verifier(pem,NimbusJwtDecoder.withPublicKey(rsa).build());
+      current=new Verifier(pem,outboundDecoder(rsa));
       verifier=current;
       return current.decoder;
     } catch(IOException unavailable) {
@@ -356,8 +402,20 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   private final String issuer,audience;
   /** The routes of the installation with their identities: all of them, or none. */
   private record Installed(Map<Key,Route> routes,Map<Key,RowPeriodicGrant.Profile> profiles,
-      Map<Key,java.security.cert.X509Certificate> certificates,Map<List<String>,String> clients) {}
+      Map<Key,X509Certificate> certificates,Map<List<String>,String> clients,Map<Key,String> predecessors) {}
   private final Configured<Installed> installed;
+  private final Set<String> watched=new HashSet<>();
+  private volatile Installed retired;
+
+  private void reload() {
+    synchronized(installed) {
+      var old=installed.invalidate();
+      if(old!=null) {
+        retired=old;
+        old.routes.values().stream().map(Route::http).distinct().forEach(HttpClient::shutdown);
+      }
+    }
+  }
 
   private Map<Key,Route> routes() { return installed.get().routes; }
   @Override public List<Configured<?>> configured() { return List.of(installed); }
@@ -397,7 +455,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   private Installed install(SslBundles ssl,Path file,boolean openData) {
     var routes=new HashMap<Key,Route>();
     var profiles=new HashMap<Key,RowPeriodicGrant.Profile>();
-    var periodicCertificates=new HashMap<Key,java.security.cert.X509Certificate>();
+    var certificates=new HashMap<Key,X509Certificate>();
     var csvClients=new HashMap<List<String>,String>();
     var profile=parse(Configured.bytes(file,MAX_BYTES));
     need(profile.size()==1 && profile.path("routes").isArray() && !profile.path("routes").isEmpty(),
@@ -405,6 +463,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     var owners=new HashMap<String,String>();
     var clients=new HashMap<String,HttpClient>();
     var keysSeen=new HashSet<String>();
+    var identities=new HashSet<String>();
     var csvBundles=new HashMap<List<String>,String>();
     int index=0;
     for (var item:profile.get("routes")) {
@@ -453,6 +512,10 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
           }
         var fingerprint=item.deepCopy();
         ((ObjectNode)fingerprint).put("issuer",issuer).put("audience",audience);
+        if(!watched.contains(bundle)) {
+          ssl.addBundleUpdateHandler(bundle,updated->reload());
+          watched.add(bundle);
+        }
         var tls=ssl.getBundle(bundle);
         {
           boolean template="$CSV".equals(key.source);
@@ -461,15 +524,21 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
             var store=tls.getStores().getKeyStore();
             int keys=0;
             for (String alias:Collections.list(store.aliases())) if (store.isKeyEntry(alias)) {
-              var certificate=(java.security.cert.X509Certificate)store.getCertificate(alias);
-              certificate.checkValidity();
+              var chain=Arrays.stream(store.getCertificateChain(alias)).map(X509Certificate.class::cast)
+                  .toArray(X509Certificate[]::new);
+              var certificate=chain[0];
+              var trust=Arrays.stream(tls.getManagers().getTrustManagers()).filter(javax.net.ssl.X509TrustManager.class::isInstance)
+                  .map(javax.net.ssl.X509TrustManager.class::cast).findFirst().orElseThrow();
+              trust.checkClientTrusted(chain,certificate.getPublicKey().getAlgorithm());
+              String identity=TlsIdentity.of(certificate);
               String publicKey=Base64.getEncoder().encodeToString(certificate.getPublicKey().getEncoded());
               require(keysSeen.add(publicKey) || template && clients.containsKey(bundle),"ROW_IDENTITY");
-              ((ObjectNode)fingerprint).put("publicKey",publicKey);
+              require(identities.add(identity) || template && clients.containsKey(bundle),"ROW_IDENTITY");
+              // Keep key separation above, but never bind a saved route to the rotating key.
+              ((ObjectNode)fingerprint).put("publicKey",identity);
+              certificates.put(key,certificate);
               if (template || Set.of("PREFLIGHT","INSTALLED","HEAD").contains(operation)) {
-                periodicCertificates.put(key,certificate);
-                ((ObjectNode)fingerprint).put("certificateSha256",HexFormat.of().formatHex(
-                    java.security.MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded())));
+                ((ObjectNode)fingerprint).put("certificateSha256",identity);
               }
               keys++;
             }
@@ -492,7 +561,18 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       long count=routes.keySet().stream().filter(k->load(k) && role.getFirst().equals(k.tenant)).count();
       need(count==14,"OUF_ONB_ROW_CONTROL_ROUTES_FILE richiede 14 rotte $CSV per ente, oltre a quella facoltativa CUSTODY");
     }
-    return new Installed(routes,profiles,periodicCertificates,csvClients);
+    var predecessors=new HashMap<Key,String>();
+    if(retired!=null) {
+      require(retired.routes.keySet().equals(routes.keySet()),"ROW_IDENTITY");
+      // A separate trust-store update must not erase the evidence of a pending token rotation.
+      predecessors.putAll(retired.predecessors);
+      for(var key:routes.keySet()) {
+        require(retired.routes.get(key).fingerprint.equals(routes.get(key).fingerprint),"ROW_IDENTITY");
+        var old=retired.certificates.get(key);
+        if(!old.equals(certificates.get(key))) predecessors.put(key,thumbprint(old));
+      }
+    }
+    return new Installed(routes,profiles,certificates,csvClients,predecessors);
   }
 
   // The identity provider writes the token, perhaps after this service has started, and replaces it at any moment.
@@ -847,15 +927,18 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
           .header("Accept","application/json").header("Content-Type","application/json")
           .header("Authorization","Bearer "+token);
       if (id!=null) builder.header("Idempotency-Key",id);
-      var cert=installed.get().certificates.get(route.key);
-      boolean periodic=cert!=null;
       boolean dynamic=route.template;
-      if(dynamic) cert=installed.get().certificates.get(csvKey(route.key));
+      var key=dynamic?csvKey(route.key):route.key;
+      var snapshot=installed.get();
+      var cert=snapshot.certificates.get(key);
+      verifyLocal(snapshot,route,key,jwt);
+      boolean periodic=!dynamic && cert!=null && ("$CSV".equals(key.source)
+          || Set.of("PREFLIGHT","INSTALLED","HEAD").contains(key.operation));
       if (periodic) builder.header("Cache-Control","no-store");
       var request=builder.POST(HttpRequest.BodyPublishers.ofByteArray(bytesOut)).build();
       if (!valid.getAsBoolean()) throw new SecurityException();
       var response=dynamic
-          ?begin(route,request,valid,jwt,payload).get(13+patience,TimeUnit.SECONDS)
+          ?begin(route,request,valid,jwt,payload,snapshot).get(13+patience,TimeUnit.SECONDS)
           :route.http.send(request,HttpResponse.BodyHandlers.ofInputStream());
       try (var in=response.body()) {
         require(response.sslSession().map(s->s.getLocalCertificates()).filter(c->c.length>0).isPresent(),"ROW_TLS");
@@ -908,6 +991,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     } catch (IOException | ExecutionException invalid) {
       // The peer may have committed before a disconnect. Only a lookup can settle that attempt.
       for (Throwable cause=invalid;cause!=null;cause=cause.getCause()) {
+        if (cause instanceof javax.net.ssl.SSLHandshakeException) throw new RowDelivery.Transient(0);
         if (cause instanceof javax.net.ssl.SSLException) break;
         if (cause instanceof HttpTimeoutException || cause instanceof EOFException || cause instanceof SocketException
             || cause instanceof IOException && cause.getCause()==null && (id==null || Set.of(VISIBILITY,OPEN_DATA).contains(route.key.operation)))

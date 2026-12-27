@@ -6867,7 +6867,16 @@ class RowCsvPersistenceTest {
     publishApproved();
   }
 
-  private void publishApproved() {
+  @Test void renewedGatewayAfterReservationPublishesTheSameCsv() throws Exception {
+    duplicateTimeoutTwoRevisionsAndLateCallback();
+    var first=it.comune.trieste.ouf.onboarding.api.RowAuthorityApiTest.certificate("primo");
+    var renewed=it.comune.trieste.ouf.onboarding.api.RowAuthorityApiTest.certificate("rinnovato");
+    publishApproved("sha256:"+TlsIdentity.of(first),"sha256:"+TlsIdentity.of(renewed));
+  }
+
+  private void publishApproved() { publishApproved(hash(source),null); }
+
+  private void publishApproved(String gateway,String renewed) {
     db.sql("""
         insert into ouf_authorization.policy_bundle(bundle_id,version,published_at,published_by,content_hash,bundle_payload)
         values('csv-test',1,clock_timestamp(),'fixture','csv-test','{}') on conflict do nothing
@@ -6880,7 +6889,7 @@ class RowCsvPersistenceTest {
         new AuthorizationPolicyRegistry.CurrentRead(worker("ouf.onboarding.configuration.read"),
           new it.comune.trieste.ouf.onboarding.authorization.RowAuthority.ReadProof("fixture",1,java.time.Instant.now().plusSeconds(7200))));
 
-    var routes=new RowControlGateway.PreflightRoute(new RowPeriodicGrant.Profile("test-onboarding",hash(source),
+    var routes=new RowControlGateway.PreflightRoute(new RowPeriodicGrant.Profile("test-onboarding",gateway,
         RowCsvGrant.CONTENT,java.time.Instant.now().plusSeconds(3600)),hash(pin));
     when(channel.csvProfile(anyString(),eq(id))).thenReturn(routes);
     var worker=execution(channel);
@@ -6935,6 +6944,12 @@ class RowCsvPersistenceTest {
     advanceRetry("PREFLIGHT");
     worker.resume();
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","RESERVED");
+    if(renewed!=null) {
+      assertThat(executionDocument("facts").required("gatewayCertificateSha256").asText()).isEqualTo(renewed);
+      var next=new RowPeriodicGrant.Profile("test-onboarding",renewed,RowCsvGrant.CONTENT,routes.profile().policyUntil());
+      doReturn(new RowControlGateway.PreflightRoute(next,routes.binding())).when(channel).csvProfile(tenant,id);
+      worker=execution(channel);
+    }
     worker.resume();
     // The phase has advanced: its first failure waits what the owner asked, not the total of past passes.
     assertThat(db.sql("select next_at<=clock_timestamp()+interval '65 seconds' from ouf_onboarding.csv_execution where practice_id=:p")

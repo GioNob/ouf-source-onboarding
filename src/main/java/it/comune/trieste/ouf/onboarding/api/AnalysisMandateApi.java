@@ -14,10 +14,10 @@ import it.comune.trieste.ouf.onboarding.application.DatabaseFailure;
 import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate;
 import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateRegistry;
 import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateSettings;
-import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
+import it.comune.trieste.ouf.onboarding.application.TlsIdentity;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
-import java.security.cert.CertificateException;
+import java.security.GeneralSecurityException;
 import java.security.cert.X509Certificate;
 import java.util.Collections;
 import java.util.Map;
@@ -49,13 +49,10 @@ public class AnalysisMandateApi {
   private final AnalysisMandateSettings settings;
   private final AnalysisMandateRegistry registry;
   private final ObjectMapper json;
-  private final CanonicalHash hashes;
 
-  AnalysisMandateApi(AnalysisMandateSettings settings, AnalysisMandateRegistry registry, ObjectMapper json,
-                     CanonicalHash hashes) {
+  AnalysisMandateApi(AnalysisMandateSettings settings, AnalysisMandateRegistry registry, ObjectMapper json) {
     this.settings = settings;
     this.registry = registry;
-    this.hashes = hashes;
     this.json = json.copy().disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
         .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
         .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -109,10 +106,9 @@ public class AnalysisMandateApi {
       return GATEWAY_AUTHENTICATION_REQUIRED;
     }
     try {
-      chain[0].checkValidity();
-      String pin = hashes.ofBytes(chain[0].getEncoded()).substring(7);
+      String pin = TlsIdentity.of(chain[0]);
       return settings.gatewayCertSha256().equals(pin) ? null : GATEWAY_WORKLOAD_DENIED;
-    } catch (CertificateException e) {
+    } catch (GeneralSecurityException e) {
       return GATEWAY_WORKLOAD_DENIED;
     }
   }

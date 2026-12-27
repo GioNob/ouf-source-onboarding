@@ -88,7 +88,7 @@ class RowSemantic {
       var probe=HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10))
           .header("OUF-Ready-Scope",scope).header("OUF-Ready-Cause",cause)
           .header("Cache-Control","no-cache").method("HEAD",HttpRequest.BodyPublishers.noBody()).build();
-      var answer=http.send(probe,HttpResponse.BodyHandlers.discarding());
+      var answer=workload(null).send(probe,HttpResponse.BodyHandlers.discarding());
       if (jointProbe && answer.statusCode()!=204) jointStatus(answer.statusCode(),answer.headers());
       if (RowRetry.temporary(answer.statusCode())) exchangeStatus(answer.statusCode(),answer.headers());
       if (answer.statusCode()==401 || answer.statusCode()==403)
@@ -135,6 +135,15 @@ class RowSemantic {
   private it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry grants;
   private final SourceApiRecovery recovery;
   private final String catalogUrl, assessUrl, tokenFile, workloadTenant;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private RowControlGateway channel;
+
+  private HttpClient workload(org.springframework.security.oauth2.jwt.Jwt jwt) {
+    if(channel!=null) return channel.workloadHttp(workloadTenant,workloadClient,jwt,http);
+    if(jwt!=null && jwt.hasClaim("cnf")) throw new SecurityException();
+    return http;
+  }
+
   private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
       .followRedirects(HttpClient.Redirect.NEVER).build();
 
@@ -285,8 +294,8 @@ class RowSemantic {
           .replace("-----BEGIN PUBLIC KEY-----","").replace("-----END PUBLIC KEY-----","").replaceAll("\\s","");
       var key=java.security.KeyFactory.getInstance("RSA").generatePublic(
           new java.security.spec.X509EncodedKeySpec(Base64.getDecoder().decode(pem)));
-      var jwt=org.springframework.security.oauth2.jwt.NimbusJwtDecoder.withPublicKey(
-          (java.security.interfaces.RSAPublicKey)key).build().decode(token);
+      var jwt=RowControlGateway.outboundDecoder(
+          (java.security.interfaces.RSAPublicKey)key).decode(token);
       if (READ.equals(scope) && expectedSource==null) checkReader(jwt,gatewayIssuer,gatewayAudience,workloadClient,tenant,scope);
       else if (!matches(jwt,gatewayIssuer,gatewayAudience,workloadClient,tenant,scope,expectedSource))
         throw new SecurityException();
@@ -366,10 +375,10 @@ class RowSemantic {
       if (mtls && READ.equals(capability) && beforeDispatch!=null) throw readerUnavailable();
       throw unavailable();
     } catch (IOException e) { throw unavailable(); }
+    org.springframework.security.oauth2.jwt.Jwt jwt=null;
     if (mtls && "ouf.ingestion.codelist.first-lot".equals(capability))
-      verify(token,tenant,capability,source(body).asText());
+      jwt=verify(token,tenant,capability,source(body).asText());
     if (mtls && "semantic".equals(owner)) {
-      org.springframework.security.oauth2.jwt.Jwt jwt;
       try {
         jwt=verify(token,tenant,capability,beforeDispatch!=null || READ.equals(capability)?null:source(body).textValue());
       } catch(RowDelivery.Transient outage) {
@@ -382,16 +391,22 @@ class RowSemantic {
         grants.requireCsv(actor,source(body).textValue(),capability);
       }
     }
+    HttpClient transport;
+    try { transport=mtls?workload(jwt):http; }
+    catch(RowDelivery.Transient wait) {
+      if(beforeDispatch==null) throw unavailable();
+      throw wait;
+    }
     var request=request(destination,token,body,owner,mtls);
     if (beforeDispatch!=null && (url.equals(assessUrl) || url.equals(catalogUrl))) {
       // The persisted CSV attempt already owns the budget and Retry-After.
       beforeDispatch.run();
-      return send(request,mtls,false,CodelistProfiles.joint(body),CodelistProfiles.third(body));
+      return send(transport,request,mtls,false,CodelistProfiles.joint(body),CodelistProfiles.third(body));
     }
     try {
       boolean families="semantic".equals(owner) && READ.equals(capability) && body!=null && body.has("roots")
           && url.endsWith("/row-model/families");
-      if(families && beforeDispatch!=null) return send(request,mtls,true);
+      if(families && beforeDispatch!=null) return send(transport,request,mtls,true,false,false);
       boolean terms=families || "semantic".equals(owner) && READ.equals(capability) && url.equals(termsUrl);
       String resource=families?capability+"/families":terms?capability+"/terms":url.equals(codelistUrl)?capability+"/codelist":capability;
       if (body!=null && mtls && !terms && !url.equals(catalogUrl)) {
@@ -410,7 +425,7 @@ class RowSemantic {
       // Catalog and terms depend on the request alone. A verification always reaches its owner.
       boolean plain="semantic".equals(owner) && READ.equals(capability) && (terms || url.equals(catalogUrl));
       return recovery.fetch(tenant,binding,resource,plain?question(url,body,ObjectNode::deepCopy):null,
-          () -> send(request,mtls,terms,CodelistProfiles.joint(body),CodelistProfiles.third(body)));
+          () -> send(transport,request,mtls,terms,CodelistProfiles.joint(body),CodelistProfiles.third(body)));
     } catch (SourceApiFetchPort.Failure failure) {
       if(beforeDispatch!=null && url.endsWith("/row-model/families")) throw failure;
       if ((codesEnabled() || jointEnabled() || thirdEnabled()) && body!=null && body.has("extensions") && (url.equals(firstLotUrl) || url.equals(codelistUrl))
@@ -481,8 +496,12 @@ class RowSemantic {
   }
 
   private ObjectNode send(HttpRequest request,boolean mtls,boolean terms,boolean jointRequest,boolean thirdRequest) {
+    return send(http,request,mtls,terms,jointRequest,thirdRequest);
+  }
+
+  private ObjectNode send(HttpClient transport,HttpRequest request,boolean mtls,boolean terms,boolean jointRequest,boolean thirdRequest) {
     try {
-      var response = http.send(request,HttpResponse.BodyHandlers.ofInputStream());
+      var response = transport.send(request,HttpResponse.BodyHandlers.ofInputStream());
       try (var in = response.body()) {
         if (mtls && response.sslSession().map(session->session.getLocalCertificates())
             .filter(chain->chain.length>0).isEmpty()) throw invalid();
@@ -525,7 +544,7 @@ class RowSemantic {
           return reply;
         } finally { timer.cancel(false); }
       }
-    } catch (ConnectException | HttpTimeoutException transientFailure) {
+    } catch (ConnectException | HttpTimeoutException | javax.net.ssl.SSLHandshakeException transientFailure) {
       throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
     } catch (InterruptedException stopped) {
       Thread.currentThread().interrupt();

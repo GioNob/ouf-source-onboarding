@@ -2,6 +2,7 @@ package it.comune.trieste.ouf.onboarding.api;
 
 import static it.comune.trieste.ouf.authorization.ServletAuthorization.principal;
 import it.comune.trieste.ouf.onboarding.application.RowIngestionDecision;
+import it.comune.trieste.ouf.onboarding.application.TlsIdentity;
 import it.comune.trieste.ouf.onboarding.application.RowModelService;
 import it.comune.trieste.ouf.onboarding.application.SourceApiFetchPort;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
@@ -179,9 +180,7 @@ class RowAuthorityApi {
         || !(request.getAttribute("jakarta.servlet.request.X509Certificate") instanceof java.security.cert.X509Certificate[] chain)
         || chain.length==0) return false;
     try {
-      chain[0].checkValidity();
-      var digest=java.security.MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded());
-      return ("sha256:"+java.util.HexFormat.of().formatHex(digest)).equals(fingerprint);
+      return ("sha256:"+TlsIdentity.of(chain[0])).equals(fingerprint);
     } catch (java.security.GeneralSecurityException invalid) { return false; }
   }
 

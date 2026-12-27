@@ -52,8 +52,9 @@ class AnalysisMandateRights implements MandateAuthority, Configured.Owner {
       throw new IllegalStateException("Invalid analysis mandate rights configuration");
     }
     // The bundle must be declared. The files it names are read at the first use.
-    var bundle = ssl.getBundle(settings.rightsSslBundle());
-    this.client = Configured.once("CURRENT_RIGHTS", () -> client(bundle));
+    ssl.getBundle(settings.rightsSslBundle());
+    this.client = Configured.once("CURRENT_RIGHTS", () -> client(ssl.getBundle(settings.rightsSslBundle())));
+    ssl.addBundleUpdateHandler(settings.rightsSslBundle(), updated -> client.invalidate());
   }
 
   @Override public List<Configured<?>> configured() {
