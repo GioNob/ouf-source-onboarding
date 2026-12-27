@@ -729,6 +729,13 @@ class SourceApiRuntimeTest {
     var a = map(first.get("unitProfileRef")); var b = map(second.get("unitProfileRef"));
     assertThat(b.get("profileId")).isNotEqualTo(a.get("profileId"));
     assertThat(b).containsEntry("profileVersion", 2);
+    var registered=db.sql("""
+        select field from ouf_onboarding.source_column_version
+        where tenant_id=:t and kind='API' and version_ref in (:a,:b)
+        group by field having count(*)=2 and count(distinct source_column_ref)=1
+        """).param("t",TENANT).param("a",UUID.fromString((String)a.get("profileId")))
+        .param("b",UUID.fromString((String)b.get("profileId"))).query(String.class).list();
+    assertThat(registered).isNotEmpty();
     // pageSize enters readParameters.api, hence the structural hash.
     assertThat(b.get("schemaHash")).isNotEqualTo(a.get("schemaHash"));
     assertThat(map(second.get("extraction"))).containsEntry("pageSize", 250);
@@ -741,6 +748,10 @@ class SourceApiRuntimeTest {
   @Test void rejectedPrepareKeepsTheSnapshotButDoesNotReserveThePair() throws Exception {
     var rejected = service.prepare(TENANT, ALICE, args("edicole", "api-lab-mock-edicole", "{\"pageSize\":5000}", UUID.randomUUID()), "c1");
     assertThat(rejected).containsEntry("workflowState", "REJECTED").containsEntry("reasonCode", SourceApiService.REJECTED_EXTRACTION);
+    assertThat(db.sql("""
+        select count(*) from ouf_onboarding.source_column_version c
+        join ouf_onboarding.api_unit_snapshot p on p.profile_id=c.version_ref where p.status='REJECTED'
+        """).query(Integer.class).single()).isZero();
     var readiness = map(rejected.get("readiness"));
     assertThat(readiness).containsEntry("status", "REJECTED").containsEntry("rejectionScope", "EXTRACTION");
     assertThat(map(map(readiness.get("correctedArguments")).get("extraction"))).containsEntry("pageSize", 1000);

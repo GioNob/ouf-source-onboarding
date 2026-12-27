@@ -180,6 +180,7 @@ public class RowModelService {
       if ("INVALIDATED".equals(checked.state())) return checked;
       if (checked.material().has("expiresAt") && !expires(checked).isAfter(Instant.now()))
         return invalidate(receipt.get(),scope,checked);
+      sources.registerProjection(p.tenantId(),id,ref.profileId(),projection);
       return delegatedAssessment(receipt.get(),scope,checked);
     }
     if (previous!=null && previous.version()!=version) throw stale();
@@ -246,6 +247,7 @@ public class RowModelService {
       if (prior==null) archive.bind(p.tenantId(),scope,batch,Instant.parse(profile.required("eligibleFrom").asText()));
       if (v2 && !profile.equals(drafts.unit(p.tenantId(),id,args.get("unitProfileRef")).orElseThrow(RowModelArchive::stale))) throw stale();
       if (!receipts.isEmpty()) archive.saveCodes(basis,receipts,version+1);
+      sources.registerProjection(p.tenantId(),id,ref.profileId(),projection);
       return prepared;
     },intent);
     return delegatedAssessment(receipt.get(),scope,event);

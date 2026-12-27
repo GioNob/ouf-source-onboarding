@@ -52,6 +52,52 @@ class RowModelPostgresTest {
 
   @Autowired org.springframework.transaction.support.TransactionTemplate transactions;
 
+  @Test void legacyProfilesAndNestedPathsKeepIndependentHistories() {
+    var tenant=UUID.randomUUID().toString();
+    var source="api-"+UUID.randomUUID();
+    var ids=List.of(UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID());
+    for(int i=0;i<ids.size();i++) {
+      var unit=JSON.createObjectNode();
+      var fields=unit.putArray("columns");
+      fields.addObject().put("name","id");
+      if(i!=1) fields.addObject().put("name","/rows/*/v");
+      db.sql("""
+          insert into ouf_onboarding.api_unit_snapshot(profile_id,tenant_id,binding_ref,collection,source_id,
+            profile_version,prepared_by,schema_version,fields_sha256,source_schema,unit_profile,schema_hash,
+            extraction,readiness,status) values (:id,:t,'gateway://sources/test','unit',:s,:v,'author','v',:f,
+            '{}',cast(:unit as jsonb),:h,'{}','{}','READY')
+          """).param("id",ids.get(i)).param("t",tenant).param("s",source).param("v",i+1)
+          .param("f","f".repeat(64)).param("h","sha256:"+"a".repeat(64)).param("unit",unit.toString()).update();
+    }
+    var ledger=new SourceColumnIdentity(db,transactions);
+    ledger.api(tenant,source,ids.getLast());
+    for(int i=0;i<ids.size();i++) {
+      var api=JSON.createObjectNode().put("operation","list").put("version","2").put("typeName","Envelope");
+      var doc=api.putObject("document").put("type","object");
+      doc.putArray("required").add("id");
+      doc.putArray("x-primary-key").add("id");
+      var props=doc.putObject("properties");
+      props.putObject("id").put("type","integer");
+      if(i!=1) props.putObject("rows").put("type","array").putObject("items").put("type","object")
+          .putObject("properties").putObject("v").put("type","string");
+      var projection=SourceApiSchemaV2.project("2",api);
+      ledger.projection(tenant,source,ids.get(i),projection);
+      ledger.projection(tenant,source,ids.get(i),projection);
+    }
+    var rows=db.sql("""
+        select c.kind,c.source_column_ref,c.possible_ref from ouf_onboarding.source_column_version c
+        join ouf_onboarding.api_unit_snapshot p on p.profile_id=c.version_ref
+        where c.tenant_id=:t and c.field='/rows/*/v' order by c.kind,p.profile_version
+        """).param("t",tenant).query().listOfRows();
+    assertThat(rows).hasSize(4);
+    assertThat(rows).extracting(r->r.get("source_column_ref")).doesNotHaveDuplicates();
+    for(int i:List.of(0,2)) assertThat(rows.get(i+1).get("possible_ref")).isEqualTo(rows.get(i).get("source_column_ref"));
+    assertThat(db.sql("""
+        select count(distinct source_column_ref) from ouf_onboarding.source_column_version
+        where tenant_id=:t and ordinal=0
+        """).param("t",tenant).query(Integer.class).single()).isEqualTo(2);
+  }
+
   @Test void csvJointReceiptAndApprovedRuleRemainBoundToRevision() throws Exception {
     var v=CodelistCsvV2Test.vector("11-observed");
     var id=UUID.randomUUID();

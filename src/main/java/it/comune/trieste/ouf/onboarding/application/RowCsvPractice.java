@@ -31,6 +31,7 @@ public class RowCsvPractice {
   @org.springframework.beans.factory.annotation.Autowired private RowCsvReadings readings=RowCsvReadings.none();
   private final JdbcClient db;
   private final TransactionTemplate tx;
+  private final SourceColumnIdentity columns;
   private final ManagedFileService files;
   private final OnboardingService onboarding;
   private final RowSemantic semantic;
@@ -210,6 +211,7 @@ public class RowCsvPractice {
     this.db=db;
     this.meanings=new CsvMeaningHistory(db);
     this.tx=tx;
+    this.columns=new SourceColumnIdentity(db,tx);
     this.files=files;
     this.onboarding=onboarding;
     this.semantic=semantic;
@@ -395,6 +397,7 @@ public class RowCsvPractice {
         || !h.sourceId().equals(files.boundSource(h.asset(),"table:0"))
         || (h.pin()==null ? h.version()!=1 : !matchesPin(h.pin(),h.source(),tenant,practice,h.asset())))
       throw stale();
+    if (!h.withdrawn()) columns.csv(tenant,h.sourceId(),practice);
     return h;
   }
 

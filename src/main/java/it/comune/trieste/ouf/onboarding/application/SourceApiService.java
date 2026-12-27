@@ -44,6 +44,7 @@ public class SourceApiService {
   private final ObjectMapper json;
   private final CanonicalHash hashes;
   private final TransactionTemplate tx;
+  private final SourceColumnIdentity columns;
   private final ObjectProvider<SourceApiFetchPort> fetch;
   @org.springframework.beans.factory.annotation.Autowired private ManagedPreviewPaging paging;
   private final String defaultOwner;
@@ -75,6 +76,7 @@ public class SourceApiService {
   public SourceApiService(JdbcClient db, ObjectMapper json, CanonicalHash hashes, TransactionTemplate tx,
       ObjectProvider<SourceApiFetchPort> fetch, @Value("${ouf.onboarding.default-owner:}") String defaultOwner) {
     this.db = db; this.json = json; this.hashes = hashes; this.tx = tx; this.fetch = fetch;
+    this.columns=new SourceColumnIdentity(db,tx);
     this.defaultOwner = defaultOwner == null ? "" : defaultOwner.strip();
   }
 
@@ -257,6 +259,7 @@ public class SourceApiService {
           .param("f", fields).param("e", read.entry().epoch(), java.sql.Types.VARCHAR).param("raw", write(Map.of("entry", read.entry().raw(), "bindingTitle", installation.title(request.bindingRef()), "snapshotGuarantees", installation.guarantees(request.bindingRef()), "schema", read.schema().raw())))
           .param("unit", write(unit)).param("h", unit.get("schemaHash")).param("x", write(stored)).param("r", write(readinessView))
           .param("st", readiness.status()).update();
+      if (readiness.ready()) columns.api(tenant,request.sourceId(),profileId);
       if (readiness.ready() && registration.isEmpty()) {
         db.sql("insert into ouf_onboarding.api_unit_registration(tenant_id,binding_ref,collection,source_id,registered_by,first_profile_id) values(:t,:b,:c,:s,:u,:p)")
             .param("t", tenant).param("b", request.bindingRef()).param("c", request.collection()).param("s", request.sourceId())
@@ -266,6 +269,10 @@ public class SourceApiService {
           .param("t", tenant).param("u", subject).param("k", request.commandKey()).param("h", requestHash).param("p", profileId).update();
       return result(snapshot(profileId).orElseThrow());
     });
+  }
+
+  void registerProjection(String tenant,String source,UUID profile,SourceApiSchemaV2.Projection projection) {
+    columns.projection(tenant,source,profile,projection);
   }
 
   record PrepareRequest(String bindingRef, String collection, String sourceId, String name, String owner, JsonNode extraction,
@@ -598,7 +605,10 @@ public class SourceApiService {
 
   private Map<String,Object> replay(Map<String,Object> prior, String requestHash) {
     if (!requestHash.equals(prior.get("request_hash"))) throw failure(HttpStatus.CONFLICT, "ONB_COMMAND_KEY_CONFLICT", false);
-    return result(snapshot((UUID)prior.get("profile_id")).orElseThrow());
+    var row=snapshot((UUID)prior.get("profile_id")).orElseThrow();
+    if ("READY".equals(row.get("status")))
+      columns.api((String)row.get("tenant_id"),(String)row.get("source_id"),(UUID)row.get("profile_id"));
+    return result(row);
   }
 
   /** ouf.source-api-registration.v1 (§3.2), derived only from the immutable snapshot. */

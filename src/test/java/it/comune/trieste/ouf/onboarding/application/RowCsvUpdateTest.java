@@ -160,9 +160,62 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
         """).param("s",source).query(String.class).single();
   }
 
+  private List<UUID> columns(UUID practice) {
+    return db.sql("""
+        select source_column_ref from ouf_onboarding.source_column_version
+        where tenant_id=:t and kind='CSV' and version_ref=:p order by ordinal
+        """).param("t",owner).param("p",practice).query(UUID.class).list();
+  }
+
+  @Test void openingSurvivesReplayWithoutChangingTheLedger() throws Exception {
+    var p=file("M1;PrivateCell");
+    var original=columns(p.scope.practiceRef());
+    assertThat(original).hasSize(2).doesNotHaveDuplicates();
+    csv.open(p.user,p.open.deepCopy(),"restart");
+    assertThat(columns(p.scope.practiceRef())).isEqualTo(original);
+    assertThat(db.sql("select field from ouf_onboarding.source_column_version where version_ref=:p order by ordinal")
+        .param("p",p.scope.practiceRef()).query(String.class).list()).isEqualTo(HEADER);
+    assertThatThrownBy(()->db.sql("delete from ouf_onboarding.source_column_version where version_ref=:p")
+        .param("p",p.scope.practiceRef()).update()).hasMessageContaining("SOURCE_COLUMN_IMMUTABLE");
+  }
+
   private String state(Practice p) {
     return db.sql("select state from ouf_onboarding.onboarding_version where onboarding_version_id=:p")
         .param("p",p.scope.practiceRef()).query(String.class).single();
+  }
+
+  @Test void previousWriterThenRollbackAndConcurrentFirstUseNeedNoFile() throws Exception {
+    var ledger=(SourceColumnIdentity)ReflectionTestUtils.getField(csv,"columns");
+    Practice p;
+    ReflectionTestUtils.setField(csv,"columns",mock(SourceColumnIdentity.class));
+    try {
+      p=file("M1;PrivateCell");
+    } finally {
+      ReflectionTestUtils.setField(csv,"columns",ledger);
+    }
+    UUID id=p.scope.practiceRef();
+    assertThat(columns(id)).isEmpty();
+    clearInvocations(store);
+    tx.executeWithoutResult(status->{
+      ledger.csv(owner,p.id,id);
+      assertThat(columns(id)).hasSize(2);
+      status.setRollbackOnly();
+    });
+    assertThat(columns(id)).isEmpty();
+    var start=new CyclicBarrier(2);
+    Callable<List<UUID>> replay=()->{
+      start.await(10,TimeUnit.SECONDS);
+      new SourceColumnIdentity(db,tx).csv(owner,p.id,id);
+      return columns(id);
+    };
+    try(var pool=Executors.newFixedThreadPool(2)) {
+      var one=pool.submit(replay);
+      var two=pool.submit(replay);
+      assertThat(one.get(30,TimeUnit.SECONDS)).hasSize(2).isEqualTo(two.get(30,TimeUnit.SECONDS));
+    }
+    assertThat(db.sql("select count(*) from ouf_onboarding.source_column where tenant_id=:t and source_id=:s")
+        .param("t",owner).param("s",p.id).query(Integer.class).single()).isEqualTo(2);
+    verifyNoInteractions(store);
   }
 
   private JsonNode chosen;
@@ -243,6 +296,9 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
     var slow=file("M1;Uno","M2;Due","M3;Tre");
     var quick=file("M1;Uno","M2;Due","M4;Quattro");
     var late=file("M1;Uno","M2;Due","M5;Cinque");
+    var base=columns(first.scope.practiceRef());
+    assertThat(base).hasSize(2);
+    for(var branch:List.of(slow,quick,late)) assertThat(columns(branch.scope.practiceRef())).isEqualTo(base);
     assertThat(compared(slow)).containsEntry("state","IN_REVIEW");
     approve(slow,null);
     db.sql("update ouf_onboarding.csv_execution set next_at=clock_timestamp()+interval '1 hour' where practice_id=:p")
@@ -298,12 +354,19 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
     destination=JSON.createObjectNode().put("mode","NEW");
     var draft=file("M1;Uno","M3;Tre");
     assertThat(draft.id).isNotEqualTo(first.id);
+    var revokedColumns=columns(draft.scope.practiceRef());
+    assertThat(revokedColumns).hasSize(2);
     update(first.id);
     var again=draft.open.deepCopy().put("commandKey",UUID.randomUUID().toString());
     again.set("destination",destination);
     var opened=csv.open(draft.user,again,"again");
     assertThat(opened).containsEntry("sourceId",first.id);
+    var moved=columns((UUID)opened.get("onboardingVersionId"));
+    assertThat(moved).hasSize(2).isEqualTo(columns(first.scope.practiceRef()))
+        .doesNotContainAnyElementsOf(columns(draft.scope.practiceRef()));
     assertThatThrownBy(draft::propose).isInstanceOf(RuntimeException.class);
+    assertThat(state(draft)).isEqualTo("REVOKED");
+    assertThat(columns(draft.scope.practiceRef())).isEqualTo(revokedColumns);
     // And back: a new list needs its own source.
     destination=JSON.createObjectNode().put("mode","NEW");
     var back=again.deepCopy().put("commandKey",UUID.randomUUID().toString());

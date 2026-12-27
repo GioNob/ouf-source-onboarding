@@ -36,8 +36,13 @@ class NativeExchangeTest {
     output.set("nativeCsv",csv(check,terms));
     Files.writeString(Path.of("target/native-publications.json"),canonical(output));
     var vectors=JSON.readTree(Files.readAllBytes(Path.of("contracts/ouf.codelist-exchange.v1/native-vectors.json")));
-    for(String name:List.of("nativeApi","nativeCsv"))
-      org.junit.jupiter.api.Assertions.assertEquals(canonical(vectors.required(name).required("publication")),canonical(output.required(name)),name);
+    for(String name:List.of("nativeApi","nativeCsv")) {
+      var frozen=vectors.required(name).required("publication");
+      var actual=output.required(name);
+      org.junit.jupiter.api.Assertions.assertArrayEquals(canonical(frozen).getBytes(StandardCharsets.UTF_8),
+          canonical(actual).getBytes(StandardCharsets.UTF_8),name);
+      org.junit.jupiter.api.Assertions.assertEquals(hash(frozen),hash(actual),name);
+    }
   }
 
   private ObjectNode csv(ObjectNode check,ObjectNode terms) {
