@@ -52,6 +52,30 @@ class RowModelPostgresTest {
 
   @Autowired org.springframework.transaction.support.TransactionTemplate transactions;
 
+  @Test void concurrentCatalogScansAndRestartShareTheCommittedBarrier() throws Exception {
+    String tenant=UUID.randomUUID().toString();
+    var actor=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"verifier","acr","issuer","audience",
+        Set.of(RowModelService.INVALIDATE));
+    var catalog=JSON.createObjectNode().put("version","v2").put("publicationSetId",UUID.randomUUID().toString())
+        .put("hash","sha256:"+"a".repeat(64));
+    var release=new RowSemantic.Release(catalog,JSON.valueToTree(2));
+    var digest=hash(catalog);
+    assertThat(archive.notified(tenant,"event",digest)).isFalse();
+    Runnable resume=()->new RowCsvPractice(db,transactions,null,null,semantic,archive,grants,recovery,null)
+        .invalidate(actor,release,"event",digest);
+    try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+      var first=pool.submit(resume);
+      var second=pool.submit(resume);
+      first.get();
+      second.get();
+    }
+    resume.run();
+    archive.notifiedSuccessfully(tenant,"event",digest);
+    assertThat(archive.notified(tenant,"event",digest)).isTrue();
+    assertThat(db.sql("select epoch from ouf_onboarding.csv_catalog_epoch where tenant_id=:t")
+        .param("t",tenant).query(Long.class).single()).isEqualTo(1L);
+  }
+
   @Test void legacyProfilesAndNestedPathsKeepIndependentHistories() {
     var tenant=UUID.randomUUID().toString();
     var source="api-"+UUID.randomUUID();

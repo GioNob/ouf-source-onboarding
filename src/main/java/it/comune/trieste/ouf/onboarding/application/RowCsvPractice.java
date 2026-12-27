@@ -2421,13 +2421,37 @@ public class RowCsvPractice {
   }
 
   void invalidate(PrincipalContext actor,RowSemantic.Release release) {
+    invalidate(actor,release,null,null);
+  }
+
+  private long advanceCatalog(String tenant) {
+    return db.sql("""
+        insert into ouf_onboarding.csv_catalog_epoch as e(tenant_id,epoch) values(:t,1)
+        on conflict(tenant_id) do update set epoch=e.epoch+1 returning epoch
+        """).param("t",tenant).query(Long.class).single();
+  }
+
+  void invalidate(PrincipalContext actor,RowSemantic.Release release,String event,String digest) {
     if (!actor.scopes().equals(Set.of(RowModelService.INVALIDATE))) throw new SecurityException();
     // Commit the barrier before scanning. A concurrent first pin is either visible to the scan
     // or sees this change under the shared lock and must re-read the release.
-    long epoch=db.sql("""
-        insert into ouf_onboarding.csv_catalog_epoch as e(tenant_id,epoch) values(:t,1)
-        on conflict(tenant_id) do update set epoch=e.epoch+1 returning epoch
-        """).param("t",actor.tenantId()).query(Long.class).single();
+    String tenant=actor.tenantId();
+    Long barrier=tx.execute(status->{
+      if(event==null) return advanceCatalog(tenant);
+      var row=db.sql("""
+          select csv_epoch,completed from ouf_onboarding.row_model_catalog_event
+          where tenant_id=:t and event_id=:id and request_hash=:hash for update
+          """).param("t",tenant).param("id",event).param("hash",digest).query().singleRow();
+      if(Boolean.TRUE.equals(row.get("completed"))) return null;
+      if(row.get("csv_epoch")!=null) return (Long)row.get("csv_epoch");
+      long next=advanceCatalog(tenant);
+      db.sql("update ouf_onboarding.row_model_catalog_event set csv_epoch=:epoch where tenant_id=:t and event_id=:id")
+          .param("epoch",next).param("t",tenant).param("id",event).update();
+      return next;
+    });
+    if(barrier==null) return;
+    long epoch=catalogEpoch(tenant,false);
+    if(epoch!=barrier && !release.equals(semantic.catalog(tenant))) throw stale();
     UUID cursor=null;
     RuntimeException delayed=null;
     do {

@@ -450,6 +450,11 @@ public class SourceApiCadence {
           || proof.positionConfirmed() && current.get("confirmed_position_ref") != null
           && !proof.confirmedCheckpointRef().equals(current.get("confirmed_position_ref")))
         throw conflict("SOURCE_API_TIME_ZERO_RECEIPT_CONFLICT");
+      // Start and confirmation are separate legacy deliveries. A delayed start keeps its original ACK.
+      var ack=Map.<String,Object>of("runId",proof.runId().toString(),"publicationId",proof.publicationId().toString(),
+          "positionConfirmed",proof.positionConfirmed());
+      if (!periodic && proof.runId().equals(current.get("run_id"))
+          && (!proof.positionConfirmed() || current.get("confirmed_position_ref")!=null)) return ack;
       if (periodic) {
         var first=conversation.db.sql("""
             select s.request_body from ouf_onboarding.row_periodic_slot s
@@ -460,8 +465,7 @@ public class SourceApiCadence {
         var request=RowJson.parse(first.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         firstRun(proof,request);
         if (!proof.runId().equals(current.get("run_id"))) throw conflict("SOURCE_API_TIME_ZERO_RECEIPT_CONFLICT");
-        if (current.get("confirmed_position_ref")!=null)
-          return Map.of("runId",proof.runId().toString(),"publicationId",proof.publicationId().toString(),"positionConfirmed",true);
+        if (current.get("confirmed_position_ref")!=null) return ack;
         conversation.db.sql("select source_id from ouf_onboarding.source where source_id=:s for update")
             .param("s",source).query(String.class).single();
         if (RowPeriodicEvidence.outcome(conversation.db,request.required("lot")).isEmpty())
@@ -474,8 +478,7 @@ public class SourceApiCadence {
           update ouf_onboarding.api_conversation_selection set completed_at=clock_timestamp()
           where practice_id=:id and collection=:c and completed_at is null
           """).param("id", id(current)).param("c", current.get("collection")).update();
-      return Map.of("runId", proof.runId().toString(), "publicationId", proof.publicationId().toString(),
-          "positionConfirmed", proof.positionConfirmed() || current.get("confirmed_position_ref") != null);
+      return ack;
     });
   }
 

@@ -210,7 +210,12 @@ final class RowPeriodicOwners {
     ObjectNode result=tx.execute(status->{
       evidence.lock(key);
       evidence.caller(actor,key);
-      if (get==null) evidence.authorizeRequest(actor,key);
+      if (get==null) {
+        evidence.authorizeRequest(actor,key);
+        // A concurrent POST can commit while the two owners read their evidence.
+        var issued=slots.orElseThrow().issued(key,request);
+        if (issued.isPresent()) return issued.get();
+      }
       if (evidence.denied(key,request.required("lot"))) return null;
       if (evidence.refused(key,beforeO.basis(),beforeO.local(),readers)) return null;
       o.recheck(key,request,beforeO,first);

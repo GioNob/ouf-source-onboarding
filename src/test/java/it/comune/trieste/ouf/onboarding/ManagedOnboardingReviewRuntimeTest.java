@@ -1222,6 +1222,8 @@ class ManagedOnboardingReviewRuntimeTest {
     var workload=new OnboardingService.Actor("test-ingestion","SERVICE",Set.of("ouf.ingestion.configuration.attest","ouf.onboarding.configuration.read"));
     assertThat(onboarding.ingestionCompatibility("review-test",version,hash,workload)).containsEntry("status","ABSENT").containsEntry("compatible",false);
     var first=onboarding.attestIngestionCompatibilityBound("review-test",version,hash,true,"Real probe fixture",workload,"c");
+    assertThat(onboarding.attestIngestionCompatibilityBound("review-test",version,hash,true,"Real probe fixture",workload,"retry")).isEqualTo(first);
+    assertThat(onboarding.attestIngestionCompatibility("review-test",version,true,"Real probe fixture",workload,"legacy")).isEqualTo(first);
     assertThat(onboarding.attestIngestionCompatibilityBound("review-test",version,hash,true,"Ambiguous acknowledgment retry",workload,"c")).isEqualTo(first);
     assertThat(onboarding.ingestionCompatibility("review-test",version,hash,workload)).containsEntry("status","PRESENT").containsEntry("compatible",true);
     assertThatThrownBy(()->onboarding.attestIngestionCompatibilityBound("review-test",version,"sha256:"+"0".repeat(64),true,"drift",workload,"c")).hasMessageContaining("Frozen configuration identity changed");

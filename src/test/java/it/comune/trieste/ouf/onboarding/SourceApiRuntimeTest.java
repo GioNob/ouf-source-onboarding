@@ -91,6 +91,7 @@ class SourceApiRuntimeTest {
   @Autowired SourceApiConversation conversation;
   @Autowired SourceApiCadence cadence;
   @Autowired SourceApiSchemaNotices notices;
+  @Autowired SchemaSurveillanceService surveillance;
   @MockitoBean UdpIdentityActivationVerifier identityVerifier;
   @Autowired FakeGateway gateway;
   @Autowired JdbcClient db;
@@ -275,10 +276,12 @@ class SourceApiRuntimeTest {
       var receipt=db.sql("select receipt_id from ouf_onboarding.api_conversation_cadence where publication_id=:p")
           .param("p",publication).query(UUID.class).single();
       var run=UUID.randomUUID();
-      cadence.observeRun(TENANT,source,new SourceApiCadence.RunReceipt(publication,ref,receipt,run,null,false,false));
+      var started=new SourceApiCadence.RunReceipt(publication,ref,receipt,run,null,false,false);
+      var startAck=cadence.observeRun(TENANT,source,started);
       assertThat(conversation.open(p,practice,null)).containsEntry("state","TIME_ZERO_RUNNING").containsEntry("runId",run.toString());
       var proof=new SourceApiCadence.RunReceipt(publication,ref,receipt,run,"api-position:fixture/1",true,true);
       assertThat(cadence.observeRun(TENANT,source,proof)).isEqualTo(cadence.observeRun(TENANT,source,proof));
+      assertThat(cadence.observeRun(TENANT,source,started)).isEqualTo(startAck);
       publications.put(collection,Map.of("source",source,"version",version,"ref",ref,"unit",unitProfileRef));
       gateway.quotaMaximum = 4;
     }
@@ -348,6 +351,29 @@ class SourceApiRuntimeTest {
     notice.put("confirmedCheckpointRef","api-position:fixture/2");
     assertThat(notices.report(TENANT,source,observedRef,fields,notice)).containsEntry("state","RESOLVED");
     assertThat(notices.visible(p,20)).isEmpty();
+  }
+
+  @Test void deliveryCommitsWithIssueAndReplaysOriginalResponseAfterResolution() throws Exception {
+    v4Parent();
+    String key=UUID.randomUUID().toString();
+    java.util.function.Supplier<Map<String,Object>> create=()->
+        surveillance.report("s","schema","before","after","BREAKING",Map.of());
+    assertThatThrownBy(()->surveillance.deliver(key,"aborted",()->{
+      create.get();
+      throw new IllegalStateException("before commit");
+    })).hasMessage("before commit");
+    Map<String,Object> first;
+    try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var a=pool.submit(()->surveillance.deliver(key,"rebuilt",create));
+      var b=pool.submit(()->surveillance.deliver(key,"rebuilt",create));
+      first=a.get();
+      assertThat(b.get()).isEqualTo(first);
+    }
+    assertThat(surveillance.issues("s")).hasSize(1);
+    surveillance.resolve("s",UUID.fromString(first.get("issue_id").toString()));
+    assertThat(surveillance.deliver(key,"rebuilt",create)).isEqualTo(first);
+    expect(()->surveillance.deliver(key,"changed",create),"ONB_SCHEMA_DELIVERY_CONFLICT");
+    assertThat(surveillance.issues("s")).hasSize(1);
   }
 
   @Test void v4OpenReplayAndOutOfOrderUpdatesKeepOneReceiptAndIndependentMaxima() throws Exception {
