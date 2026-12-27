@@ -575,6 +575,7 @@
       rememberMeaning(job,row);
     }
     if (job.body || job.read) {
+      controls();
       persistMeaning(job);
       return;
     }
@@ -2785,6 +2786,12 @@
       const {card,article}=item, view=article?.meanings;
       if (item.stale) return 'La scheda è cambiata. Aggiorna lo stato.';
       if (expired(card)) return 'La richiesta è scaduta.';
+      if (item.editing && item.job?.failures) return 'Controllo in attesa. Riprenderò automaticamente.';
+      if (item.editing && view?.ready() && !item.job?.rows) return 'Sto preparando il riepilogo finale, pochi secondi.';
+      if (view && !view.recordProblem && !view.rows.some(r=>r.problem || r.notice)) {
+        const key=view.rows.find(r=>r.column.use==='KEY' && r.column.options.length===1 && !decided(r.choice));
+        if (key) return {text:'Conferma la colonna chiave «'+meaningText(key.column.title)+'» anche se ha una sola proposta.',ordinal:key.column.ordinal,build:()=>view.build(key)};
+      }
       if (item.editing) return 'Le tue scelte sono in corso di verifica.';
       if (!canApprove(item)) return 'La proposta non è più in attesa di approvazione.';
       if (view?.recordProblem) return view.recordProblem;
@@ -2838,7 +2845,12 @@
     const flagged = items.some(item => item.flags.some(flag => flag.box.checked));
     const reason=approvalReason(items,flagged);
     $('approve').disabled=!!reason;
-    $('approvalReason').textContent=reason;
+    $('approvalReason').textContent=reason.text || reason;
+    if (reason.text) {
+      const link=element('a',' Vai alla colonna chiave',$('approvalReason'));
+      link.href='#meaning-'+reason.ordinal+'-0';
+      link.onclick=reason.build;
+    }
     $('approvalReason').hidden=!reason;
     $('approvalReason').className=reason?'warnings':'';
     $('changes').disabled = !flagged || !items.every(canApprove);

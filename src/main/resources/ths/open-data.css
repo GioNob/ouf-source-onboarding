@@ -8,6 +8,9 @@
 #open-data input:is([type=checkbox],[type=radio]) { min-width: 1.25rem; height: 1.25rem; margin-right: .55rem; vertical-align: middle; }
 #open-data :is(input[type=text],textarea,select) { display: block; width: min(100%, 42rem); }
 #open-data button { margin-right: .6rem; }
+#open-data .primary { background: #007560; font-weight: bold; }
+#open-data .secondary { color: #004880; background: white; border: 1px solid currentColor; }
+#open-data small[hidden] { display: none; }
 #open-data .danger { background: #932516; }
 #open-data .notice { padding: .8rem 1rem; background: #fff3cd; border-left: .25rem solid #a34a00; max-width: 72ch; }
 #open-data .preview { overflow: auto; max-height: 55vh; margin-block: 1rem; }

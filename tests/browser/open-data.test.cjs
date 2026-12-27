@@ -13,6 +13,12 @@ const view={name:'Archivio',state:{number:0,status:'OFF',stateHash:'base'},histo
   form:{columns,base:'https://public.example',themes:{A:'Tema'},offices:{U:'Ufficio'},frequencies:{IRREG:'Irregolare'},
     categories:{B:'Categoria'},reviewOffice:'Ufficio',license:'Attribuzione'},
   signals:[{...columns[6],signal:'PHONE'}]};
+function completeCatalog(p) {
+  for (const field of p.items()) {
+    if (field.tag==='textarea' && !field.value) field.value='Luoghi pubblici';
+    if (field.tag==='select' && !field.disabled && !field.value) field.value=field.children[1].value;
+  }
+}
 function start(data,preview={},io={}) {
   const saved=io.saved || new Map();
   const sessionStorage={getItem:k=>saved.get(k)??null,setItem:(k,v)=>saved.set(k,v),removeItem:k=>saved.delete(k)};
@@ -35,7 +41,7 @@ function start(data,preview={},io={}) {
     return {ok:true,json:async()=>({})};
   };
   vm.runInNewContext(asset('open-data.js').toString('utf8'),{ThsSession:{fetch},document,location:{search:'?practice='+practice},
-    Date:io.clock || Date,sessionStorage,URLSearchParams,AbortSignal,crypto:require('node:crypto'),confirm:()=>true,
+    Date:io.clock || Date,sessionStorage,URLSearchParams,AbortSignal,crypto:require('node:crypto'),confirm:io.confirm || (()=>true),
     setTimeout:io.setTimeout || (fn=>timers.push(fn)),clearTimeout:io.clearTimeout || (()=>{})});
   const all=n=>[n,...n.children.flatMap(all)];
   const items=()=>Object.values(nodes).flatMap(all);
@@ -83,6 +89,7 @@ test('un codice interno si accetta separatamente e non diventa una colonna',asyn
   answer.checked=true; answer.onchange();
   const accept=p.items().find(i=>i.textContent?.startsWith('È un numero di pratica')).parentNode.children[0];
   accept.checked=true;
+  completeCatalog(p);
   p.items().find(i=>i.tag==='form').onsubmit({preventDefault(){}});
   await wait();
   const call=p.calls[0];
@@ -108,6 +115,7 @@ test('la conferma della formula segue la scelta della colonna',async()=>{
     accept.checked=true; accept.onchange();
     assert.equal(box.disabled,false);
     box.checked=include; box.onchange();
+    completeCatalog(p);
     p.items().find(i=>i.tag==='form').onsubmit({preventDefault(){}});
     await wait();
     assert.deepEqual(p.calls[0].sent.input.accepted.map(a=>a.signal),include?['FORMULA']:[]);
@@ -165,7 +173,7 @@ test('bozza vuota porta alle 60 decisioni e non si approva',async()=>{
   const p=start({...draft,state:{...draft.state,draft:{...draft.state.draft,rows:0,toDecide:60}}});
   await wait();
   assert.ok(!p.find('Pubblica su internet'));
-  assert.match(p.text(),/Il file non è ancora su internet\. .*60 righe/);
+  assert.match(p.text(),/60 righe su 60.*Il file non \u00e8 ancora su internet/);
   assert.equal(p.calls[0].sent.part,'HELD');
   p.click('Cambia');
   assert.ok(!p.find('Righe da decidere'));
@@ -241,6 +249,7 @@ test('una conferma per nome, con tutti i motivi ma senza deroghe per riga',async
   const accept=prompts[0].parentNode.children[0];
   accept.checked=true; accept.onchange();
   p.box('nome').checked=true;
+  completeCatalog(p);
   p.items().find(i=>i.tag==='form').onsubmit({preventDefault(){}});
   await wait();
   const input=p.calls[1].sent.input;
@@ -442,8 +451,8 @@ test('byte delle risorse della pagina di base (con il ritiro) nel checkout LF o 
   const same=(bytes,lf,crlf)=>assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'),windows?crlf:lf);
   same(asset('published-data.html'),'1b1ff0b7dab905c78aa409e1f43ac413ee7c9495257bc40205de2479c046b55a',
     '3cca16d8f86513907bbfd4cef1e095fc3cfa63984b9a2ee78f8b0aeacc96450e');
-  same(asset('published-data.js'),'99536277f6b62f5a78235acf2f7ab74f383d4ee0f78f0e1e2f8288003c6c06e0',
-    '9cbd6cb20b5071f05fa9fa7048e8ba904e3c14ce4c8d76817a6a0041f495a28d');
+  same(asset('published-data.js'),'6803567fee2321b9add461d37e537c37969d808d3cb5ed8511fb17be6f1cf1f4',
+    'fa65acf57802277e2937da2f20b785900733475f5a112c31f96b4628592be5fc');
   same(asset('published-data.css'),'759cd6fb0d3d659ae33caaaa4028d020c67f782d74e3de7239ad31f9b8db6dab',
     '266bb64f8d7bc1bc6f215507100587a9d2069a18c0f14783f4eebead7d2962f9');
   same(require('node:fs').readFileSync(require.resolve('../../catalogue/row-model-v2-capabilities.json')),
@@ -549,6 +558,7 @@ test('Cambia conserva le singole scelte viste e mostra la conseguenza di toglier
   assert.match(label.textContent,/Includi/);
   assert.match(p.text(),/Togli la spunta/);
   label.parentNode.children[0].checked=false;
+  completeCatalog(p);
   p.items().find(i=>i.tag==='form').onsubmit({preventDefault(){}});
   await wait();
   assert.deepEqual(p.calls.find(c=>c.url.endsWith('prepare')).sent.input.rows,[]);
@@ -573,4 +583,43 @@ test('la consegna al server rispetta Retry-After anche dopo una ricarica',async(
   await next.timers.shift()();
   assert.equal(calls,2);
   assert.equal(io.saved.size,0);
+});
+
+test('39 su 43 prima di pubblicare',async()=>{
+  let prompt;
+  const p=start({...draft,state:{...draft.state,draft:{...draft.state.draft,rows:4,toDecide:39,notIncluded:41}}},{},{confirm:s=>{prompt=s;return false;}});
+  await wait();
+  assert.match(p.items().find(i=>i.tag==='internet-status').textContent,/^39 righe su 43/);
+  assert.ok(p.items().indexOf(p.find('Righe da decidere'))<p.items().indexOf(p.find('Cambia')));
+  await p.click('Pubblica su internet');
+  assert.match(prompt,/39.*4/);
+  assert.ok(!p.calls.some(c=>c.url.endsWith('decide')));
+});
+test('prima conferma e rimozione manuale',async()=>{
+  const p=start(view); await wait();
+  const a=p.items().find(i=>i.textContent?.startsWith('Ho guardato')).parentNode.children[0];
+  a.checked=true; a.onchange();
+  const b=p.box('cognome');
+  assert.equal(b.checked,true);
+  b.checked=false; b.onchange(); a.checked=false; a.onchange(); a.checked=true; a.onchange();
+  assert.equal(b.checked,false);
+});
+test('sette errori insieme e fuoco sul motivo',async()=>{
+  const p=start(view); await wait();
+  p.box('Una cosa o un luogo').onchange();
+  p.box('colonna').checked=false;
+  p.items().filter(i=>i.tag==='select').forEach(i=>i.value='');
+  p.items().find(i=>i.tag==='form').onsubmit({preventDefault(){}});
+  assert.equal(p.focus()?.tag,'textarea');
+  assert.equal(p.items().filter(i=>i['aria-invalid']==='true').length,7);
+  completeCatalog(p);
+  p.items().find(i=>i.tag==='form').onsubmit({preventDefault(){}});
+  assert.equal(p.focus()?.tag,'fieldset');
+  assert.equal(p.find('Scegli almeno una colonna.').parentNode,p.focus());
+  assert.equal(p.calls.length,0);
+});
+test('aggiornamenti distinguibili',async()=>{
+  const p=start(view); await wait();
+  assert.match(p.find('Aggiorna lo stato')['aria-label'],/internet/);
+  assert.match(asset('published-data.js').toString(),/Aggiorna lo stato dei dati pubblicati/);
 });

@@ -2451,3 +2451,16 @@ test('the same notice follows the meanings while they are chosen',async()=>{
   for (const i of [1,2]) choose(fixed,'public-'+i);
   assert.match(noticeOf(fixed,2),/data di fine non si può rendere pubblica in questa scheda.*chiedi modifiche all’agente/);
 });
+
+test('chiave e riepilogo finale',async()=>{
+  const ui=await page((path,o)=>o.method?success():response(200,path.endsWith(nextId)?settledData():meaningData(2)));
+  choose(ui,'exclude-1');
+  assert.match(ui.fields.approvalReason.textContent,/chiave/);
+  assert.equal(ui.nodes.findLast(n=>n.parent===ui.fields.approvalReason).href,'#meaning-0-0');
+  choose(ui,'meaning-0-0');
+  assert.match(ui.fields.approvalReason.textContent,/Sto preparando il riepilogo finale/);
+  assert.ok(ui.fields.approve.disabled);
+  await ui.tick();
+  assert.equal(ui.fields.approve.disabled,false);
+  assert.equal(ui.fields.approvalReason.hidden,true);
+});
