@@ -299,6 +299,9 @@
    csvRule(card.csvDraft.before,$('before'),'Regola attuale');
    csvRule(card.csvDraft.after,$('after'),card.csvDraft.after.length?'Concessione':'Revoca');
   }else if(card.afterRoles){catalogue(card.beforeRoles,$('before'));catalogue(card.afterRoles,$('after'));}else{grant(card.before,$('before'),card.beforeCapabilityRevision);grant(card.after,$('after'),card.afterCapabilityRevision);}renderDetails();$('review').hidden=false;
+  if (card.state==='PENDING' && card.constraintViolations?.length)
+    ThsSession.turn('permissions','Controlla i vincoli non rispettati. Per rifiutare premi «Rifiuta proposta».',$('reject'));
+  else ThsSession.turn(card.state==='PENDING'?complete()?'permissions':'blocked':'done');
   controls(card.state==='PENDING');message(!complete()?'Scheda incompleta. Conferma disabilitata.':card.state==='PENDING'?'Verifica la modifica. Nessun permesso è ancora stato cambiato.':outcome());
  }
  // Reconcile an uncertain response before retrying the same idempotent decision.
@@ -358,7 +361,7 @@
   if(batch()&&action==='confirm')body.shownEntries=displayed.length;
   if(feedback)body.feedback=feedback;
   if(busy||card?.state!=='PENDING'||(action==='confirm'&&(!$('checked').checked||card.constraintViolations?.length)))return;
-  busy=true;controls(false);$('decision').setAttribute('aria-busy','true');
+  ThsSession.turn('saving');busy=true;controls(false);$('decision').setAttribute('aria-busy','true');
   message(action==='confirm'?'Pubblicazione in corso… Attendi l’esito.':feedback?'Invio della richiesta di modifiche…':'Rifiuto in corso… Attendi l’esito.');
   const slow=setTimeout(()=>message('La risposta sta richiedendo più tempo. Non ripetere la conferma; attendi l’esito oppure ricarica la pagina per verificarlo.'),8000);
   try{
@@ -366,8 +369,8 @@
    if(!r.ok||r.redirected){if([409,410,412].includes(r.status))throw new Error('La proposta è scaduta o il contesto è cambiato. Prepara una nuova proposta.');throw new Error('Esito non verificato. Ricarica la pagina per leggere lo stato della proposta; se necessario accedi nuovamente con IAM. Non ripetere la conferma senza verificarlo.');}
    const result=await r.json();
    if(!['PUBLISHED','REJECTED'].includes(result.state)||(result.state==='PUBLISHED'&&!result.finalPolicyRef))throw new Error('Esito non verificato. Ricarica la pagina per leggere lo stato della proposta.');
-   Object.assign(card,result);controls(false);context();constraintWarnings();renderDetails();message(outcome());
-  }catch(e){message(e instanceof TypeError?'Connessione interrotta: esito non verificato. Ricarica la pagina per leggere lo stato della proposta. Non ripetere la conferma senza verificarlo.':e.message);}
+   ThsSession.turn(action==='reject'?'rejected':feedback?'changes':'done');Object.assign(card,result);controls(false);context();constraintWarnings();renderDetails();message(outcome());
+  }catch(e){ThsSession.turn('unknown');message(e instanceof TypeError?'Connessione interrotta: esito non verificato. Ricarica la pagina per leggere lo stato della proposta. Non ripetere la conferma senza verificarlo.':e.message);}
   finally{clearTimeout(slow);$('decision').setAttribute('aria-busy','false');$('decision-status').focus();}
  }
  $('logout').onclick=async()=>{
@@ -390,6 +393,6 @@
   }
   decide('reject',{entry,comment});
  };
- load().catch(e=>{message(e.message);$('review').hidden=true;});
+ load().catch(e=>{ThsSession.turn('unknown');message(e.message);$('review').hidden=true;});
 })();
 

@@ -141,9 +141,18 @@
       th.setAttribute('aria-description', description);
     }
   }
+  let rowTimer, rowFailures=0;
+  ThsSession.foreground(()=>{ if (rowTimer && Date.now()>=resumeAt) load(); });
   function retry() {
     if (withdrawn) return stop();
-    byId('status').textContent = 'Non è stato possibile caricare la pagina completa. Riprova tra poco.';
+    if (rowFailures>=128) {
+      ThsSession.publication('rows','unknown');
+      byId('status').textContent='Lettura sospesa. Le righe già mostrate restano qui.';
+      return;
+    }
+    ThsSession.publication('rows','retry');
+    rowTimer=setTimeout(load,Math.max(resumeAt-Date.now(),ThsSession.backoff(rowFailures++)));
+    byId('status').textContent = 'Caricamento in pausa. La pagina riprova da sola.';
     more.textContent = 'Riprova';
     more.hidden = false;
   }
@@ -152,11 +161,16 @@
     rows.replaceChildren();
     head.replaceChildren();
     byId('grid').hidden = more.hidden = true;
-    document.title = byId('title').textContent = 'I tuoi dati pubblicati';
+    if (rowTimer) clearTimeout(rowTimer);
+    rowTimer=null;
+    ThsSession.publication('rows',withdrawn || visibility?.dataset?.enabled==='true'?null:'unknown');
+    byId('title').textContent = 'I tuoi dati pubblicati';
     byId('status').textContent = withdrawn ? '' : messages[status] || messages[503];
   }
   async function load() {
     if (more.disabled || loading || waiting()) return;
+    if (rowTimer) clearTimeout(rowTimer);
+    rowTimer=null;
     loading=more.disabled=true;
     byId('status').textContent = 'Caricamento in corso…';
     try {
@@ -167,12 +181,16 @@
       if (response.status === 422) {
         more.hidden = true;
         cursor = undefined;
+        ThsSession.publication('rows','published');
         byId('status').textContent = messages[422];
         return;
       }
       if (!response.ok) {
-        if (linkedPage && response.status>=500) resumeAt=waitUntil(response);
-        return response.status >= 500 ? retry() : stop(response.status);
+        if ([408,425,429,502,503,504].includes(response.status)) {
+          resumeAt=waitUntil(response);
+          return retry();
+        }
+        return stop(response.status);
       }
       const data = await response.json();
       if (withdrawn) return stop(); // The answer left before the withdrawal.
@@ -185,7 +203,7 @@
         linkedPage=!!data.groups;
         keys=data.keys?.slice();
         verified = [...data.verified];
-        document.title = byId('title').textContent = 'I tuoi dati pubblicati · ' + data.name;
+        byId('title').textContent = 'I tuoi dati pubblicati · ' + data.name;
         byId('linked').textContent = linkedPage ? (data.linksRestricted ?
           linksText(data.outside) : '') :
           (data.linkedColumns || []).map(field =>
@@ -243,6 +261,8 @@
         }
         rows.append(tr);
       }
+      rowFailures=0;
+      ThsSession.publication('rows','published');
       cursor = data.nextCursor;
       byId('grid').hidden = false;
       more.textContent = 'Mostra altre righe';
@@ -535,7 +555,14 @@
     timer=null;
     const waiting=page && (page.withdrawn ? !page.done || page.internet==='LEAVING' : !page.state || page.busy || page.closing ||
       page.hidden && !page.card && (page.owner || !page.confirmation));
+    if (waiting) ThsSession.publication?.('visibility','publishing',page.withdrawn?'Verifico il ritiro dei dati.':null);
+    else if (page.withdrawn) ThsSession.publication?.('visibility','done');
+    else if (page.card) ThsSession.publication?.('visibility','review',
+      'Controlla le colonne, poi premi «'+(page.card.confirm?'Conferma le colonne pubbliche':'Approva l’apertura')+'».',
+      ()=>panel.querySelector('section button'));
+    else ThsSession.publication?.('visibility','published');
     if (!waiting) polls=0;
+    else if (polls>=128) ThsSession.publication('visibility','unknown');
     else timer=setTimeout(()=>submitting ? watch() : refresh(null,true),Math.min(60,3+polls++)*1000);
   }
   function pending() {
@@ -545,6 +572,7 @@
     if (submitting) return;
     ++generation;
     submitting=true;
+    ThsSession.publication('visibility','saving');
     panel.inert=leaving.inert=true;
     spot=path===WITHDRAW ? leavingNote : note;
     try {
@@ -554,8 +582,15 @@
       const job=old?.key===key?old:{key,path,body,id:crypto.randomUUID(),attempts:0};
       if (!slot) throw Error();
       const attempt=async()=>{
-        // Until an answer comes the request exists only in this browser. It never gives up.
+        job.started ??= Date.now();
+        const end=job.started+86400000;
+        if (job.attempts>=128 || Math.max(Date.now(),job.due || 0)>=end) {
+          ThsSession.publication('visibility','unknown');
+          message('Invio sospeso. La richiesta è conservata. Verifica l’esito prima di proseguire.');
+          return;
+        }
         if (job.due>Date.now()) {
+          ThsSession.publication('visibility','retry');
           message('Non ancora salvata. Lascia aperta questa pagina. Riprovo da solo alle '+when(job.due)+'.');
           setTimeout(attempt,Math.min(job.due-Date.now(),86400000));
           return;
@@ -567,7 +602,7 @@
         try {
           response=await ThsSession.fetch(address(path),{method:'POST',cache:'no-store',redirect:'error',
             headers:{'Content-Type':'application/json',[page.csrfHeader]:page.csrfToken},
-            body:JSON.stringify({...job.body,commandId:job.id}),signal:AbortSignal.timeout(30000)});
+            body:JSON.stringify({...job.body,commandId:job.id}),signal:AbortSignal.timeout(Math.max(1,Math.min(30000,end-Date.now())))});
           if (response.ok) {
             const answer=await response.json();
             if (answer.commandId!==job.id) throw Error();
@@ -614,6 +649,7 @@
     } catch {
       panel.inert=leaving.inert=false;
       submitting=false;
+      ThsSession.publication('visibility','unknown');
       message('Non salvata. Questo browser non riesce a conservare la richiesta. Controlla lo stato prima di riprovare.');
     }
   }
@@ -627,7 +663,7 @@
       panel.inert=leaving.inert=false;
     }
     try {
-      const response=await ThsSession.fetch(practice?endpoint+'?'+new URLSearchParams({practice}):'api/publications',
+      const response=await (opening ? ThsSession.fetch : ThsSession.read)(practice?endpoint+'?'+new URLSearchParams({practice}):'api/publications',
         {cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000)});
       if (turn!==generation) return;
       if (!response.ok) {
@@ -645,16 +681,18 @@
             return;
           }
         }
-        if (again && response.status!==403 && response.status!==404) return watch();
+        if (again && [408,425,429,502,503,504].includes(response.status)) return watch();
         visibility.hidden=response.status===403 || response.status===404;
+        ThsSession.publication?.('visibility','unknown');
         if (visibility.hidden) leaving.hidden=true;
-        if (!visibility.hidden) message('Non riesco a verificare la visibilità. Aggiorna la pagina tra poco.');
+        if (!visibility.hidden) message('Non riesco a verificare la visibilità.');
         return;
       }
       const result=await response.json();
       if (turn!==generation) return;
       if (again && submitting) return watch(); // The person has decided in the meantime.
       if (!practice) {
+        ThsSession.publication?.('visibility','done');
         byId('status').textContent='';
         visibility.hidden=!result.length;
         for (const item of result) {
@@ -696,11 +734,12 @@
     } catch {
       if (turn!==generation) return;
       if (opening) return wait();
-      if (again) return watch();
       visibility.hidden=false;
-      message('Non riesco a leggere lo stato. Aggiorna la pagina tra poco.');
+      ThsSession.publication?.('visibility','unknown');
+      message('Non riesco a leggere lo stato della pubblicazione.');
     }
   }
+  ThsSession.foreground?.(()=>{ if (timer && !submitting) { clearTimeout(timer); timer=null; refresh(null,true); } });
   if (practice) load();
   refresh();
 })();

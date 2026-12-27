@@ -77,6 +77,7 @@
       child(byId('later'), 'a', 'Apri l’elenco aggiornato').href = location.pathname;
     }
     if (!current.items.length) {
+      ThsSession.turn('done');
       byId('status').textContent = 'Nessun valore da decidere.';
       return;
     }
@@ -88,24 +89,38 @@
     byId('status').textContent = count(current.values, 'valore', 'valori') + ' in questo elenco, prima quelli che toccano più righe.';
     byId('next').hidden = current.page >= pages;
     byId('actions').hidden = false;
+    ThsSession.turn('doubts',null,()=>choices.find(c=>!c.select.value)?.select || byId('stop'));
     busy(false);
   }
 
   // A temporary failure repeats the identical request. Only a definitive answer ends the attempt.
-  async function send(url, options, done) {
+  async function send(url, options, done, attempt=0, start=Date.now()) {
+    ThsSession.turn(attempt?'retry':options.method?'saving':'reading');
+    const remaining=start+86400000-Date.now();
+    if (remaining<=0) return ThsSession.turn('unknown');
     let after = 0;
     try {
-      const response = await ThsSession.fetch(url, {cache: 'no-store', redirect: 'error', ...options});
+      const response = await (options.method ? ThsSession.fetch : ThsSession.read)(url, {
+        cache:'no-store', redirect:'error', signal:AbortSignal.timeout(Math.min(30000,remaining)), ...options
+      });
       if (response.ok) return await done(await response.json());
       if (Object.hasOwn(messages, response.status)) {
         clear();
+        ThsSession.turn('unknown');
         byId('status').textContent = messages[response.status];
         return;
       }
-      after = Number(response.headers.get('Retry-After')) || 0;
-    } catch { /* The same command key makes the repetition safe. */ }
+      if (![408,425,429,502,503,504].includes(response.status)) return ThsSession.turn('unknown');
+      const hint=response.headers.get('Retry-After');
+      after=Number(hint) || (Date.parse(hint)-Date.now())/1000 || 0;
+    } catch (error) {
+      if (!options.method || error.name!=='TypeError' && error.name!=='TimeoutError') return ThsSession.turn('unknown');
+    }
+    const delay=ThsSession.backoff(attempt,after);
+    if (attempt>=127 || Date.now()+delay>=start+86400000) return ThsSession.turn('unknown');
+    ThsSession.turn('retry');
     byId('status').textContent = 'Il servizio non risponde. La pagina riprova da sola, le scelte restano qui.';
-    setTimeout(() => send(url, options, done), Math.max(5, after) * 1000);
+    setTimeout(() => send(url, options, done, attempt+1, start), delay);
   }
   const load = query => send('api/page' + query, {}, render);
 
@@ -126,6 +141,7 @@
         return;
       }
       clear();
+      ThsSession.turn('done');
       byId('status').textContent = receipt + 'Gli altri restano in attesa. Puoi chiudere la pagina e riprendere quando vuoi.';
     });
   }

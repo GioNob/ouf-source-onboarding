@@ -23,7 +23,7 @@ function page(...responses) {
   document.body = {prepend(notice) { nodes.notice=notice; }};
   document.querySelector = () => document.getElementById('main');
   vm.runInNewContext(asset('published-data.js').toString('utf8'),
-    {document, location: {search: '?practice=' + practice + '&sourceId=bad'}, URLSearchParams, fetch});
+    {document, setTimeout(){return 1;},clearTimeout(){}, location: {search: '?practice=' + practice + '&sourceId=bad'}, URLSearchParams, fetch});
   return {nodes, urls};
 }
 const ready = () => new Promise(resolve => setImmediate(resolve));

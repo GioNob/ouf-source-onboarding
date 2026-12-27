@@ -11,14 +11,14 @@ const gpkg = {mediaType: 'application/geopackage+sqlite3', maxBytes: 50};
 
 async function submit(name, formats, size = 3, search = "") {
   const calls = [];
-  let onSubmit;
+  let onSubmit, turn;
   const file = {name, size, arrayBuffer: async () => new ArrayBuffer(size)};
   const elements = {
     upload: {addEventListener: (_, fn) => { onSubmit = fn; }},
     file: {files: [file], dataset: {formats: JSON.stringify(formats)}},
     status: {}, send: {}, result: {}
   };
-  const session = {fetch: async (path, options) => {
+  const session = {turn:key=>{turn=key;},fetch: async (path, options) => {
     calls.push({path, options});
     return {ok: true, json: async () => path.endsWith('/session')
       ? {csrfToken: 'fixture', csrfHeader: 'X-CSRF'}
@@ -27,7 +27,7 @@ async function submit(name, formats, size = 3, search = "") {
   runInNewContext(script, {document: {getElementById: id => elements[id]}, URLSearchParams,
     window: {location: {search}}, crypto: webcrypto, ThsSession: session});
   await onSubmit({preventDefault() {}});
-  return {calls, file, status: elements.status.textContent};
+  return {calls, file, turn, status: elements.status.textContent};
 }
 
 for (const [name, formats, type] of [
@@ -57,7 +57,8 @@ test('disabled extension and per-format size are checked before upload', async (
 });
 
 test('dopo il caricamento dalla chat indica cosa scrivere', async () => {
-  const {status} = await submit('dati.csv', {csv}, 3, '?handoff=00000000-0000-4000-8000-000000000001');
-  assert.match(status, /Torna alla chat e scrivi «fatto»/);
+  const {status,turn} = await submit('dati.csv', {csv}, 3, '?handoff=00000000-0000-4000-8000-000000000001');
+  assert.equal(status,'File caricato.');
+  assert.equal(turn,'uploaded');
   assert.doesNotMatch(status, /automaticamente/);
 });

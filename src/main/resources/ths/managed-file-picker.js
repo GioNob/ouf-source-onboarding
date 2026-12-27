@@ -1,11 +1,13 @@
 'use strict';
 const form = document.getElementById('upload');
+ThsSession.turn?.('file');
 const status = document.getElementById('status');
 const result = document.getElementById('result');
 const handoff = new URLSearchParams(window.location.search).get('handoff');
 const handoffValid = handoff === null || /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(handoff);
 async function reportRejection(code) {
   if (!handoff || !handoffValid) return;
+  ThsSession.turn?.('blocked');
   try {
     const session = await ThsSession.fetch('/trusted-human/managed-files/session', {credentials: 'same-origin', cache: 'no-store'});
     if (!session.ok) return;
@@ -45,6 +47,7 @@ form.addEventListener('submit', async event => {
   let refused = false;
   button.disabled = true;
   result.hidden = true;
+  ThsSession.turn?.('uploading');
   status.textContent = 'Caricamento in corso…';
   try {
     const session = await ThsSession.fetch('/trusted-human/managed-files/session', { credentials: 'same-origin', cache: 'no-store' });
@@ -65,6 +68,7 @@ form.addEventListener('submit', async event => {
         status.textContent = problem.detail + (handoff ? ' Per riprovare, avvia un nuovo caricamento dalla chat.' : '');
         await reportRejection('SIZE_INVALID');
         refused = !!handoff;
+        ThsSession.turn?.(refused?'blocked':'file');
         return;
       }
     }
@@ -74,9 +78,10 @@ form.addEventListener('submit', async event => {
     if (!/^[0-9a-f-]{36}$/.test(assetId ?? '')) throw new Error('RESPONSE');
     result.textContent = handoff ? '' : 'File registrato. Asset ID: ' + assetId;
     result.hidden = !!handoff;
-    status.textContent = handoff ? 'File caricato. Torna alla chat e scrivi «fatto».' :
-      'Caricamento completato. Torna alla chat e comunica l’Asset ID per avviare il profilo.';
+    ThsSession.turn?.('uploaded',handoff ? null : 'Aggiungi anche l’Asset ID mostrato qui sotto. L’agente avvierà l’analisi.');
+    status.textContent = 'File caricato.';
   } catch (error) {
+    ThsSession.turn?.('unknown');
     status.textContent = handoff ? 'Non ho potuto confermare il caricamento. Controlla lo stato nella chat.' : 'Caricamento non riuscito: ' + (error.message ?? 'ERRORE');
   } finally {
     button.disabled = refused;

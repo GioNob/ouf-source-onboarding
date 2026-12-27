@@ -8,13 +8,13 @@ test('CSV approval has no manual activation and explains what follows',()=>{
 test('draft permission and picker explain their scope',()=>{
   assert.match(view('permissions'),/Verifica dei CSV in bozza/);
   assert.doesNotMatch(view('permissions'),/D-\d+/);
-  assert.match(view('managed-file-picker'),/File caricato. Torna alla chat/);
+  assert.match(view('managed-file-picker'),/turn.*'uploaded'/);
 });
 
 test('execution card distinguishes services, consultation and revocation',()=>{
   const script=view('permissions'), seen=[];
   const source=script.slice(script.indexOf('function when'),script.indexOf('function csvRule'));
-  const context={document:{createElement:()=>({})},parent:{replaceChildren:()=>{seen.length=0;},append:()=>{}},
+  const context={batch:()=>false,capabilityName:id=>id,document:{createElement:()=>({})},parent:{replaceChildren:()=>{seen.length=0;},append:()=>{}},
     text:(_,value)=>seen.push(value),
     grants:['onb','auth','ing','udp'].map(servicePrincipalId=>({
       servicePrincipalId,capabilityId:'scope.'+servicePrincipalId,validFrom:'start',validUntil:'end'
@@ -263,7 +263,7 @@ async function page(fetch,storage=new Map(),start=1000,initialId=firstId,browser
     Date:class extends Date {static now(){return time;}},crypto:{randomUUID:()=>require('node:crypto').randomUUID()},
     sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     setTimeout(fn,ms){timers.set(fn,ms);return fn;},clearTimeout(fn){timers.delete(fn);},
-    ThsSession:{bind(){},async fetch(path,options){calls.push({path,options});return fetch(path,options);}},...browser};
+    ThsSession:{bind(){},turn(...args){context.turn=args;},foreground(fn){context.foreground=fn;},async fetch(path,options){calls.push({path,options});return fetch(path,options);}},...browser};
   require('node:vm').runInNewContext(view('workflow-review'),context);
   await flush();
   return {fields,calls,nodes,storage,timers,frames,prompts,context,time:()=>time,box:()=>nodes.findLast(n=>n.id==='csv-open-1'),
@@ -483,6 +483,10 @@ test('meanings mark missing ordinals even with an empty conflict list',async()=>
   choose(ui,'exclude-1');
   await ui.tick();
   assert.match(meaningNode(ui,'conflict-1').textContent,/Controlla/);
+  assert.match(ui.fields.approvalReason.textContent,/Colonna 2/);
+  assert.equal(ui.context.turn[0],'choices');
+  assert.ok(ui.context.turn[1].includes(ui.fields.approvalReason.textContent));
+  assert.equal(ui.context.turn[2]().id,'column-1');
   assert.equal(meaningNode(ui,'conflict-0').textContent,'');
   assert.equal(ui.timers.size,0);
 });
@@ -812,6 +816,9 @@ test('meanings report every conflicting column and allow per-column feedback bef
   for(const i of [1,2]) {choose(ui,'meaning-'+i+'-0');choose(ui,'private-'+i);}
   await ui.tick();
   for(const i of [1,2]) assert.match(meaningNode(ui,'conflict-'+i).textContent,/stesso significato/);
+  assert.match(ui.fields.approvalReason.textContent,/2, 3 usano lo stesso significato/);
+  assert.ok(ui.context.turn[1].includes(ui.fields.approvalReason.textContent));
+  assert.equal(ui.context.turn[2]().id,'column-1');
   assert.equal(meaningNode(ui,'conflict-0').textContent,'');
   assert.equal(ui.timers.size,0);
   assert.ok(ui.fields.approve.disabled);
@@ -883,20 +890,35 @@ test('meanings explain refusal and never repeat a forbidden command',async()=>{
   const reload=await page(()=>response(200,meaningData()),ui.storage,ui.time());
   assert.equal(posts(reload).length,0);
 });
-test('meanings recover beyond 128 attempts and 24 hours with identical bytes and fresh reads',async()=>{
+test('meanings recover after eight hours with identical bytes and fresh reads',async()=>{
   let attempts=0,reads=0;
   const ui=await page((path,options)=>{
     if (!options.method) {reads++;return response(200,meaningData());}
-    return ++attempts<=130?response(599,{},attempts===1?'86400':undefined):savedDraft(5,1,5);
+    return ++attempts<=3?response(503,{},attempts===1?'28800':undefined):savedDraft(5,1,5);
   });
   choose(ui,'exclude-4');await ui.tick();
-  assert.deepEqual([...ui.timers.values()],[86400000]);
-  for(let i=0;i<130;i++)await ui.tick();
-  assert.ok(ui.time()>86401000 && reads>=131);
-  assert.equal(attempts,131);
+  assert.deepEqual([...ui.timers.values()],[28800000]);
+  for(let i=0;i<3;i++)await ui.tick();
+  assert.ok(ui.time()>28801000 && reads>=4);
+  assert.equal(attempts,4);
   assert.equal(new Set(posts(ui).map(p=>p.options.body)).size,1);
   assert.match(ui.fields.status.textContent,/salvate/);
   assert.equal(ui.timers.size,0);
+});
+for (const limit of ['time','attempts']) test('il limite '+limit+' resta dopo la riapertura',async()=>{
+  const ui=await page((path,o)=>o.method?response(503,{},limit==='time'?'86400':'5'):response(200,meaningData()));
+  choose(ui,'exclude-4');
+  await ui.tick();
+  if (limit==='attempts') {
+    const key='ouf-csv-meanings-v1:'+firstId, job=JSON.parse(ui.storage.get(key));
+    job.attempts=128;
+    ui.storage.set(key,JSON.stringify(job));
+  } else assert.equal(ui.timers.size,0);
+  const reopened=await page(()=>assert.fail('budget esaurito'),ui.storage,ui.time());
+  assert.equal(reopened.calls.length,0);
+  assert.equal(reopened.timers.size,0);
+  assert.match(reopened.fields.status.textContent,/sospesa/);
+  assert.ok(ui.storage.has('ouf-csv-meanings-v1:'+firstId));
 });
 for(const [name,bad] of [['non-JSON',{...response(200),async json(){throw new SyntaxError();}}],
   ['unexpected state',response(200,{state:'UNKNOWN',version:5})]])
@@ -1930,14 +1952,20 @@ test('CSV confirmation identifies the blocked terms and sends the reader back to
   assert.match(text,/torna alla chat.*agente.*corregg/i);
 });
 
-test('CSV registry outage sends the reader to refresh the same card',async()=>{
+test('CSV registry outage resumes automatically',async()=>{
   const data=reviewData();
   Object.assign(data.card,{termVerification:'UNAVAILABLE',
     termVerificationIssues:{'urn:fixture:class':'REGISTRY_UNAVAILABLE'}});
   const ui=await page(()=>response(200,data));
   assert.equal(ui.fields.approve.disabled,true);
   const text=ui.nodes.map(n=>n.textContent).join(' ');
-  assert.match(text,/registro semantico non disponibile.*aggiorna la scheda/i);
+  assert.match(text,/registro semantico non disponibile.*riprenderà da sola/i);
+  assert.equal(ui.context.turn[0],'checking');
+  data.card.termVerification='COMPLETE';
+  delete data.card.termVerificationIssues;
+  await ui.tick();
+  assert.equal(ui.context.turn[0],'review');
+  assert.equal(posts(ui).length,0);
 });
 
 test('CSV lists a verified blocker even when another registry lookup is unavailable',async()=>{
@@ -1993,7 +2021,7 @@ for (const [outcomeName,state,text] of [['APPROVED','VISIBLE','Hai approvato que
         response(412,{code:'THS_REVIEW_STALE_CARD',replacementChallengeId:nextId}):response(200,data));
       assert.ok(shown(ui).includes(text+' ('+when+').'),shown(ui));
       const links=ui.nodes.filter(n=>n.tag==='a' && inside(n,outcome(ui)) && !n.hidden);
-      assert.deepEqual(links.map(n=>[n.textContent,n.href]),state==='VISIBLE'?[['Apri i dati pubblicati',data.card.publishedDataUrl]]:[]);
+      assert.deepEqual(links.map(n=>[n.textContent,n.href]),state==='VISIBLE'?[['Apri i tuoi dati pubblicati',data.card.publishedDataUrl]]:[]);
       assert.doesNotMatch(ui.fields.status.textContent,/superata/);
       assert.ok(ui.fields.approve.disabled);
       assert.equal(posts(ui).length,0);
@@ -2005,12 +2033,21 @@ test('the link to the published data appears when the loading ends',async()=>{
   const ui=await page(()=>{
     const data=progressCard(meaningData(),reads++?'VISIBLE':'AUTHORIZED','Righe.',reads>1?0:15);
     data.card.decision={outcome:'APPROVED',at:decidedAt};
+    if (reads>1) data.card.rowCounts={entered:11,held:3,codes:{'!IDENTICAL_COPY':2}};
     if (reads>1) data.card.publishedDataUrl='https://example.invalid/trusted-human/published-data/?practice='+firstId;
     return response(200,data);
   });
   const link=()=>ui.nodes.find(n=>n.tag==='a' && inside(n,outcome(ui)));
   assert.equal(link().hidden,true);
-  await ui.tick();
+  assert.equal(ui.context.turn[0],'loading');
+  ui.context.foreground();
+  ui.context.foreground();
+  await flush();
+  assert.equal(reads,2);
+  assert.equal(ui.context.turn[0],'published');
+  assert.match(shown(ui),/Righe entrate: 11 · ferme: 3 · identiche: 2/);
+  assert.equal(ui.timers.size,0);
+  assert.equal(posts(ui).length,0);
   assert.equal(link().hidden,false);
   assert.match(link().href,/published-data/);
 });
@@ -2098,6 +2135,8 @@ for (const [state,label] of [['APPROVED','approvata'],['CANDIDATE_FROZEN','appro
   for (const [kind,make] of [['columns',meaningData],['table',reviewData]]) {
     test('the '+kind+' card in '+state+' says '+label+' and why',async()=>{
       const ui=await page(()=>response(200,progressCard(make(),state,'Motivo in parole semplici.')));
+      const expected={VISIBLE:'published',REJECTED:'rejected',CHANGES_REQUESTED:'changes'};
+      assert.equal(ui.context.turn[0],expected[state] || 'blocked');
       assert.equal(shown(ui),'Stato: '+label+' | Motivo in parole semplici.');
       assert.equal(outcome(ui).className==='warnings',label==='ferma');
       assert.ok(ui.nodes.every(n=>!String(n.textContent).includes('in revisione')));
@@ -2461,9 +2500,33 @@ test('chiave e riepilogo finale',async()=>{
   assert.match(ui.fields.approvalReason.textContent,/chiave/);
   assert.equal(ui.nodes.findLast(n=>n.parent===ui.fields.approvalReason).href,'#meaning-0-0');
   choose(ui,'meaning-0-0');
+  assert.equal(ui.context.turn[0],'checking');
   assert.match(ui.fields.approvalReason.textContent,/Sto preparando il riepilogo finale/);
   assert.ok(ui.fields.approve.disabled);
   await ui.tick();
   assert.equal(ui.fields.approve.disabled,false);
   assert.equal(ui.fields.approvalReason.hidden,true);
+  assert.equal(ui.context.turn[1],'Premi «Approva il caricamento».');
+});
+
+test('sette risposte con conflitto alle colonne 5 e 6: una sola indicazione e il punto esatto',async()=>{
+  const data=meaningData(7);
+  const columns=data.card.meaningReview.columns;
+  Object.assign(columns[4],{options:columns[5].options,state:'READY',complete:true});
+  const ui=await page((path,o)=>o.method ?
+    response(422,{code:'CSV_MEANING_CONFLICT',conflicts:[[4,5]]}) : response(200,data));
+  choose(ui,'meaning-0-0');
+  for(const i of [1,2,3,6]) choose(ui,'exclude-'+i);
+  for(const i of [4,5]) {choose(ui,'meaning-'+i+'-0');choose(ui,'private-'+i);}
+  assert.equal(ui.context.turn[0],'checking');
+  await ui.tick();
+  assert.ok(ui.fields.approve.disabled);
+  assert.match(ui.fields.approvalReason.textContent,/Le colonne 5, 6 usano lo stesso significato/);
+  assert.equal(ui.context.turn[0],'choices');
+  assert.ok(ui.context.turn[1].startsWith(ui.fields.approvalReason.textContent));
+  assert.equal(ui.context.turn[2]().id,'column-4');
+  assert.ok(!ui.nodes.some(n=>/Hai confermato 7 colonne su 7/.test(n.textContent)));
+  const link=ui.nodes.findLast(n=>n.parent===ui.fields.approvalReason);
+  link.onclick();
+  assert.equal(ui.context.document.activeElement.id,'column-4');
 });

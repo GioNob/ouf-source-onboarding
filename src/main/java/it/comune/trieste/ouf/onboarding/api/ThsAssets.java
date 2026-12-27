@@ -9,7 +9,7 @@ import org.springframework.core.io.ClassPathResource;
  * only page-owned paths, so a shared session.js under another surface is not reachable.
  */
 final class ThsAssets {
-  static final Set<String> PAGE_SCRIPTS = Set.of("workflow-review.js", "permissions.js",
+  static final Set<String> PAGE_SCRIPTS = Set.of("workflow-review.js","r2f.js", "permissions.js",
       "managed-file-picker.js", "profile-recovery.js", "resolution.js", "ingestion-run-recovery.js", "table-review.js",
       "published-data.js", "codelist-doubts.js", "file-expiry.js", "certificate-settings.js");
 

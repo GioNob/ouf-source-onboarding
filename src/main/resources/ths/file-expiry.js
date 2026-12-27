@@ -15,6 +15,7 @@
     for (const id of ['days', 'check', 'save', 'cancel']) byId(id).disabled = value;
   }
   function render(data) {
+    ThsSession.turn('expiry');
     ({term} = data);
     if (data.csrfHeader) csrf = {[data.csrfHeader]: data.csrfToken};
     pending = undefined;
@@ -49,6 +50,7 @@
     byId('effect').textContent = 'La conferma non cancella nulla subito: ogni file ha sempre almeno ' + days(term.noticeDays) + ' di preavviso. ' +
       (data.days > term.days ? 'Il termine più lungo vale anche per i file già caricati e non ancora scaduti.'
         : 'Chi ha caricato i file vede la nuova data nella scheda e può chiederla alla chat.');
+    ThsSession.turn('preview','Controlla la data e premi «Conferma il nuovo termine».');
     byId('confirm').hidden = false;
     byId('status').textContent = '';
     busy(false);
@@ -56,11 +58,16 @@
   }
 
   // A temporary failure repeats the identical request. Only a definitive answer ends the attempt.
-  async function send(url, options, done) {
+  async function send(url, options, done, attempt=0, start=Date.now()) {
+    ThsSession.turn(attempt?'retry':options.method?'saving':'reading');
+    const remaining=start+86400000-Date.now();
+    if (remaining<=0) return ThsSession.turn('unknown');
     let after = 0;
     busy(true);
     try {
-      const response = await ThsSession.fetch(url, {cache: 'no-store', redirect: 'error', ...options});
+      const response = await (options.method ? ThsSession.fetch : ThsSession.read)(url, {
+        cache:'no-store', redirect:'error', signal:AbortSignal.timeout(Math.min(30000,remaining)), ...options
+      });
       if (response.ok) return done(await response.json());
       if (response.status === 409) {
         await send('api/term', {}, render);
@@ -69,15 +76,23 @@
       }
       if (response.status === 422 || Object.hasOwn(messages, response.status)) {
         const problem = await response.json().catch(() => null);
+        ThsSession.turn([400,422].includes(response.status)?'expiry':'unknown');
         byId('status').textContent = response.status === 422 && problem?.detail || messages[response.status] || messages[400];
         if ([401, 403].includes(response.status)) for (const id of ['edit', 'confirm', 'history']) byId(id).hidden = true;
         busy(false);
         return;
       }
-      after = Number(response.headers.get('Retry-After')) || 0;
-    } catch { /* The same command key makes the repetition safe. */ }
+      if (![408,425,429,502,503,504].includes(response.status)) return ThsSession.turn('unknown');
+      const hint=response.headers.get('Retry-After');
+      after=Number(hint) || (Date.parse(hint)-Date.now())/1000 || 0;
+    } catch (error) {
+      if (!options.method || error.name!=='TypeError' && error.name!=='TimeoutError') return ThsSession.turn('unknown');
+    }
+    const delay=ThsSession.backoff(attempt,after);
+    if (attempt>=127 || Date.now()+delay>=start+86400000) return ThsSession.turn('unknown');
+    ThsSession.turn('retry');
     byId('status').textContent = 'Il servizio non risponde. La pagina riprova da sola.';
-    setTimeout(() => send(url, options, done), Math.max(5, after) * 1000);
+    setTimeout(() => send(url, options, done, attempt+1, start), delay);
   }
 
   byId('check').onclick = () => {
@@ -94,8 +109,9 @@
     }
     return send('api/preview?days=' + value, {}, review);
   };
-  byId('days').oninput = () => { byId('confirm').hidden = true; };
+  byId('days').oninput = () => { ThsSession.turn('expiry'); byId('confirm').hidden = true; };
   byId('cancel').onclick = () => {
+    ThsSession.turn('expiry');
     byId('confirm').hidden = true;
     byId('days').value = String(term.days);
     byId('days').focus();
@@ -103,6 +119,7 @@
   byId('save').onclick = () => send('api/term', {method: 'POST', headers: {'Content-Type': 'application/json', ...csrf},
     body: JSON.stringify(pending)}, data => {
     render(data);
+    ThsSession.turn('done');
     byId('status').textContent = 'Nuovo termine salvato: ' + days(term.days) + '.';
     byId('title').focus();
   });

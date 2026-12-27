@@ -44,14 +44,15 @@
   async function load() {
     if(!id && ['geometry','property'].includes(kind)){
       $('decision').hidden=true;
-      const response=await fetch(`/api/udp/v1/governance/${endpoint}`,{credentials:'same-origin',headers:{Accept:'application/json'},cache:'no-store'});
+      const response=await ThsSession.read(`/api/udp/v1/governance/${endpoint}`,{credentials:'same-origin',headers:{Accept:'application/json'},cache:'no-store'});
       if(!response.ok)throw new Error(`Coda non disponibile (${response.status}).`);
       const items=await response.json(),list=document.createElement('ul');$('context').replaceChildren(list);
       for(const item of items){const row=document.createElement('li');const link=text('a',`${item.propertyIri} · ${item.objectId}`,row);link.href=`/trusted-human/r2f?kind=${kind}&id=${encodeURIComponent(item.id)}`;list.append(row);}
+      ThsSession.turn(items.length?'contributions':'done',items.length?'Apri il collegamento al conflitto da esaminare.':null,()=>list.querySelector('a'));
       status(items.length?'Seleziona un conflitto da esaminare. La coda mostra fino a 100 conflitti autorizzati.':'Nessun conflitto aperto visibile in questa coda.');return;
     }
     if (!['geometry','property'].includes(kind) || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id||'')) throw new Error('Apri il collegamento di revisione associato al conflitto.');
-    const response=await fetch(url,{credentials:'same-origin',headers:{Accept:'application/json'},cache:'no-store'});
+    const response=await ThsSession.read(url,{credentials:'same-origin',headers:{Accept:'application/json'},cache:'no-store'});
     if(!response.ok)throw new Error(response.status===403?'Non hai i permessi necessari per questo confronto.':`Confronto non disponibile (${response.status}).`);
     review=await response.json();const dl=document.createElement('dl');$('context').replaceChildren(dl);
     for(const [label,value] of [['Oggetto',review.objectId],['Proprietà',review.propertyIri],['Policy',review.policyRef],['Stato',review.state]]){text('dt',label,dl);text('dd',value,dl);}
@@ -70,6 +71,7 @@
     }
     if(kind==='geometry'){draw(review.current.geometry,review.candidate.geometry);if(review.metrics){text('h2','Misure del confronto',$('context'));const metrics=document.createElement('dl');$('context').append(metrics);for(const [key,label] of [['minimum_distance_meters','Distanza minima (m)'],['current_area_m2','Area corrente (m²)'],['candidate_area_m2','Area candidata (m²)'],['topologically_equal','Equivalenza topologica']]){text('dt',label,metrics);text('dd',review.metrics[key],metrics);}}}
     $('submit').disabled=review.state!=='OPEN'||review.evidenceCurrent===false;$('choices').disabled=review.state!=='OPEN'||review.evidenceCurrent===false;$('reason').disabled=review.state!=='OPEN'||review.evidenceCurrent===false;
+    ThsSession.turn(review.evidenceCurrent===false?'stale':review.state==='OPEN'?'contributions':'done',null,()=>$('choices').querySelector('input'));
     status(review.evidenceCurrent===false?'I contributi sono cambiati. Apri la revisione aggiornata prima di decidere.':review.state==='OPEN'?'Confronta i contributi, scegli quale conservare e indica il motivo.':'La revisione è già conclusa.');
   }
   $('decision').addEventListener('submit',async event=>{
@@ -78,11 +80,12 @@
     $('submit').disabled=true;
     const body=kind==='geometry'?{expectedCurrentRevision:review.current.revisionId,chosenRevision:chosen,reason}:{expectedCurrentRevision:review.currentRevision,chosenContribution:chosen,reason};
     try{
+      ThsSession.turn('saving');
       const response=await fetch(url+'/decisions',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-OUF-CSRF':review.csrfToken},body:JSON.stringify(body)});
       if(!response.ok)throw new Error(response.status===409?'I contributi sono cambiati. Ricarica il confronto prima di decidere.':response.status===403?'Sessione o permessi non validi. Riapri la revisione.':`Decisione non registrata (${response.status}).`);
-      const result=await response.json();review.state='RESOLVED';$('choices').disabled=true;$('reason').disabled=true;status(`Decisione registrata. Riferimento: ${result.decisionId}`);
-    }catch(error){status(error.message);$('submit').disabled=false;}
+      const result=await response.json();ThsSession.turn('done');review.state='RESOLVED';$('choices').disabled=true;$('reason').disabled=true;status(`Decisione registrata. Riferimento: ${result.decisionId}`);
+    }catch(error){ThsSession.turn('unknown');status(error.message);$('submit').disabled=false;}
   });
-  load().catch(error=>{status(error.message);$('decision').hidden=true;});
+  load().catch(error=>{ThsSession.turn('unknown');status(error.message);$('decision').hidden=true;});
 })();
 

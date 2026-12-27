@@ -93,7 +93,7 @@ test('una ricevuta negativa non conferma la chiusura',async()=>{
   assert.match(text,/Non ancora chiusa/);
   assert.doesNotMatch(text,/\bChiusa\b/);
 });
-test('l’invio non salvato continua senza limite di tentativi o di durata',async()=>{
+test('il riavvio conserva la richiesta senza superare il limite di invio',async()=>{
   const storage=new Map();
   const p=start(view,[503],storage);
   await ready();
@@ -104,16 +104,11 @@ test('l’invio non salvato continua senza limite di tentativi o di durata',asyn
   storage.set(key,JSON.stringify({...JSON.parse(stored),attempts:500,started:0,due:0}));
   const again=start(view,[503,'CLOSING'],storage);
   await ready();
-  assert.equal(again.posts.length,1);
-  assert.match(again.nodes['visibility-status'].textContent,/Non ancora salvata/);
-  assert.doesNotMatch(again.nodes['visibility-status'].textContent,/assistenza|sospeso/);
+  assert.equal(again.posts.length,0);
+  assert.match(again.nodes['visibility-status'].textContent,/Invio sospeso/);
   const job=JSON.parse(storage.get(key));
-  assert.ok(job.due-Date.now()<=1080000);
-  storage.set(key,JSON.stringify({...job,due:0}));
-  const last=start(view,['CLOSING'],storage);
-  await ready();
-  assert.deepEqual(last.posts[0].sent,p.posts[0].sent);
-  assert.equal(storage.size,0);
+  assert.equal(job.id,p.posts[0].sent.commandId);
+  assert.equal(job.attempts,500);
 });
 test('durante una consegna la pagina si rilegge da sola e conserva le scelte',async()=>{
   const busy={...view,closing:true,busy:true,delayed:true,hidden:true,selected:['urn:b']};

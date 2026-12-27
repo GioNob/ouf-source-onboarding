@@ -25,7 +25,7 @@ function open(search, ...responses) {
       clone: () => ({json: async () => ({code: 'THS_SESSION_EXPIRED'})}), json: async () => structuredClone(body)};
   }
   let keys = 0;
-  vm.runInNewContext(asset('codelist-doubts.js').toString('utf8'), {document, URLSearchParams, fetch,
+  vm.runInNewContext(asset('codelist-doubts.js').toString('utf8'), {document, URLSearchParams, fetch, AbortSignal,
     location: {search, pathname: '/p/'}, history: {replaceState: (a, b, url) => history.push(url)},
     crypto: {randomUUID: () => 'key-' + ++keys}, setTimeout: (run, ms) => timers.push({run, ms})});
   const selects = () => {
@@ -121,7 +121,7 @@ test('nessun dubbio', async () => {
   assert.equal(nodes.actions.hidden, true);
 });
 test('guasto durante il salvataggio: conserva le scelte e ripete lo stesso comando', async () => {
-  const {nodes, calls, timers, selects} = open('', page(), 503, Error('rete'), saved, page({page: 2}));
+  const {nodes, calls, timers, selects} = open('', page(), 503, TypeError('rete'), saved, page({page: 2}));
   await ready();
   selects()[0].value = '0';
   await nodes.next.onclick();
@@ -130,7 +130,7 @@ test('guasto durante il salvataggio: conserva le scelte e ripete lo stesso coman
   assert.equal(nodes.next.disabled, true);
   assert.equal(selects()[0].disabled, true);
   await timers[0].run();
-  assert.ok(timers[1].ms >= 5000);
+  assert.ok(timers[1].ms >= 15000);
   await timers[1].run();
   assert.equal(new Set(calls.slice(1, 4).map(c => c.body)).size, 1);
   assert.equal(nodes.place.textContent, 'Pagina 2 di 3');

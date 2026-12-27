@@ -29,6 +29,7 @@
   }
 
   function status(message, error = false) {
+    if (error) ThsSession.turn('unknown');
     $('status').textContent = message;
     $('status').classList.toggle('error', error);
   }
@@ -336,7 +337,7 @@
   }
 
   async function request(url, options) {
-    const response = await ThsSession.fetch(url, {credentials: 'same-origin', cache: 'no-store', ...options});
+    const response = await (options?.method ? ThsSession.fetch : ThsSession.read)(url, {credentials: 'same-origin', cache: 'no-store', ...options});
     const data = await response.json().catch(() => null);
     if (response.ok && data) return data;
     const code = data?.code || data?.detail;
@@ -391,12 +392,25 @@
     }
     renderMapping();
     $('view').hidden = false;
+    const action=[$('confirm'),$('submit')].find(field=>!field.hidden && !field.disabled);
+    if (card.phase==='CONFIRMED') ThsSession.turn('approved');
+    else if (semantic?.card?.status==='OPEN' && $('semantic-content').querySelector('select'))
+      ThsSession.turn('terms','Decidi per ogni voce, poi premi «Invia le decisioni Semantic».',
+        ()=>[...$('semantic-content').querySelectorAll('select')].find(field=>!field.value) || $('semantic-content').querySelector('button'));
+    else if (action) ThsSession.turn('mapping','Controlla la mappatura, poi premi «'+action.textContent+'».',action);
+    else {
+      const field=$('view').querySelector('select:not([disabled]),input:not([disabled])');
+      const save=field?.closest('section,tr,fieldset')?.querySelector('button');
+      if (field && save) ThsSession.turn('mapping','Completa le scelte, poi premi «'+save.textContent+'».',field);
+      else ThsSession.turn('unknown');
+    }
     reloadRequired = false;
     status('Revisione della mappatura · ' + card.revision + '.');
   }
 
   async function run(task) {
     if (busy) return;
+    ThsSession.turn('reading');
     busy = $('view').disabled = $('refresh').disabled = true;
     status('Aggiornamento della scheda in corso…');
     try { await task(); }

@@ -40,7 +40,6 @@ button.danger { background: #972b27; color: white; }
 #actions button:focus-visible { outline: 3px solid #163e61; outline-offset: 3px; }
 
 .meaning-progress {
-  position: sticky; top: 0; z-index: 1;
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   padding: .6rem 1rem; background: #e7f1eb; border-bottom: 2px solid #55977a;
 }
@@ -102,3 +101,5 @@ button.danger { background: #972b27; color: white; }
 .csv-rows-search label { display: inline-block; }
 .csv-rows-bar { margin: 1rem 0; padding: .6rem 1rem; }
 .csv-rows :is(input, button, summary, h3):focus-visible { outline: 3px solid #163e61; outline-offset: 2px; }
+
+#csv-outcome a:not([hidden]) { display: inline-block; background: #123d60; color: white; padding: .65rem; }

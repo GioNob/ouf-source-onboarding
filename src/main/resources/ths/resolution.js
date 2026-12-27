@@ -27,6 +27,7 @@
     return key ? fields[key] : '';
   };
   function message(value, error = false) {
+    if (error) ThsSession.turn('unknown');
     status.textContent = value;
     status.classList.toggle('error', error);
   }
@@ -142,7 +143,7 @@
   }
   function render(pkg) {
     rows.replaceChildren();
-    if (!pkg.issues.length) { message('Non ci sono casi incerti aperti per questo tenant.'); confirm.disabled = true; return; }
+    if (!pkg.issues.length) { ThsSession.turn('done'); message('Non ci sono casi incerti aperti per questo tenant.'); confirm.disabled = true; return; }
     pkg.issues.forEach((issue, index) => {
       const row = node('article', 'case-card'); row.dataset.id = issue.issueId; row.dataset.version = issue.version; row.dataset.reviewHash = issue.reviewHash || ''; 
       const heading = node('header', 'case-heading');
@@ -193,6 +194,7 @@
       ThsSession.bind(JSON.stringify([issue.issueId,issue.version,issue.reviewHash,pkg.snapshotHash]), [defer,action,target,reason]);
       updateEffect();
     });
+    ThsSession.turn('cases',null,()=>rows.querySelector('select:enabled,input:enabled'));
     selectionSummary(); message(`${pkg.issues.length} casi aperti. Confronta i dati; lascia in quarantena quelli su cui vuoi decidere più tardi.`);
     confirm.disabled = !valid();
   }
@@ -200,7 +202,7 @@
     if (submitting) return;
     confirm.disabled = true; message('Caricamento dei casi…');
     try {
-      const response = await ThsSession.fetch('api/package', {credentials: 'same-origin', cache: 'no-store'});
+      const response = await ThsSession.read('api/package', {credentials: 'same-origin', cache: 'no-store'});
       if (!response.ok) throw new Error(`Lettura non disponibile (HTTP ${response.status}).`);
       const data = await response.json(); current = data.package; csrf = {[data.csrfHeader]: data.csrfToken}; render(current);
     } catch (error) { current = null; rows.replaceChildren(); message(error.message, true); }
@@ -208,6 +210,7 @@
   refresh.addEventListener('click', load);
   confirm.addEventListener('click', async () => {
     if (!valid()) return;
+    ThsSession.turn('saving');
     submitting = true; confirm.disabled = true; refresh.disabled = true;
     const fields = [...rows.querySelectorAll('input,select,textarea')].map(element => [element, element.disabled]);
     fields.forEach(([element]) => { element.disabled = true; });
@@ -230,6 +233,7 @@
         throw new Error(`Conferma respinta (HTTP ${response.status}${code}). Aggiorna e verifica di nuovo il pacchetto.`);
       }
       const result = await response.json(); submitting = false; await load();
+      ThsSession.turn('done');
       message(`Pacchetto confermato: ${result.issueCount} decisioni, riferimento ${result.packageId}.`);
     } catch (error) {
       current = null; message(`${error.message} Nessun invio viene ripetuto automaticamente.`, true);

@@ -91,12 +91,13 @@
     group('',null,value.defaults);
     for (const [id,spec] of Object.entries(page.inventory)) group(id,spec,value.rows[id]);
     hints();
-    el('edit').oninput = hints;
+    el('edit').oninput = () => { ThsSession.turn('certificates'); hints(); };
     el('confirm').hidden = true;
     el('edit').hidden = false;
   }
 
   function render(data) {
+    ThsSession.turn('certificates');
     page = data.page;
     csrf = {[data.csrfHeader]:data.csrfToken};
     current = page.changes[0]?.to || blank();
@@ -145,6 +146,7 @@
       pending = {expectedVersion:version,settings,commandKey:crypto.randomUUID(),confirmed:true};
       el('summary').replaceChildren(...changes);
       el('edit').hidden = true;
+      ThsSession.turn('preview','Controlla il riepilogo, poi premi «Conferma le modifiche».');
       el('confirm').hidden = false;
       el('heading').focus();
     },job);
@@ -152,10 +154,12 @@
 
   // Keep the command and its budget across reloads. Never store CSRF or replay under a different identity.
   async function send(path,body,done,job = {path,body,actor,version,start:Date.now(),attempt:0,next:0}) {
+    ThsSession.turn(job.attempt?'retry':body?'saving':'reading');
     const key = body ? slot : slot + '-read';
     el('content').inert = true;
     const remaining = job.start + 86400000 - Date.now();
     if (job.attempt >= 128 || remaining <= 0 || job.next >= job.start + 86400000) {
+      ThsSession.turn('unknown');
       say('Attesa sospesa. Limite dei tentativi raggiunto.');
       return;
     }
@@ -174,6 +178,7 @@
       if (response.ok && !body) data = await response.json();
     } catch (error) {
       if (!(error instanceof TypeError) && error.name !== 'TimeoutError') {
+        ThsSession.turn('unknown');
         say('Risposta non valida. Nessuna conferma ricevuta.');
         return;
       }
@@ -193,6 +198,7 @@
       if (!body) actor = response.headers.get('X-OUF-Review-Actor');
       return done(data);
     }
+    ThsSession.turn(response.status===422?'certificates':'unknown');
     if (response.status === 409) return load('Un altro amministratore ha salvato prima di te. Controlla le ultime modifiche.');
     if ([401,403].includes(response.status)) {
       el('content').hidden = true;
@@ -209,12 +215,13 @@
   function load(message,job) {
     return send('settings',null,data => {
       render(data);
+      if (message==='Modifiche salvate.') ThsSession.turn('done');
       say(message);
     },job);
   }
   el('review').onclick = () => review();
   el('reset').onclick = () => { edit(blank()); return review(); };
-  el('cancel').onclick = () => { el('confirm').hidden = true; el('edit').hidden = false; say(''); };
+  el('cancel').onclick = () => { ThsSession.turn('certificates'); el('confirm').hidden = true; el('edit').hidden = false; say(''); };
   el('save').onclick = () => save();
   const saved = readSlot(slot);
   const reading = readSlot(slot + '-read') || undefined;
