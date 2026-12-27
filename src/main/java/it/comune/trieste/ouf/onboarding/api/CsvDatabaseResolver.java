@@ -30,7 +30,9 @@ final class CsvDatabaseResolver implements HandlerExceptionResolver, Ordered {
                                                  Object handler,Exception failure) {
     boolean permissions=handler instanceof org.springframework.web.method.HandlerMethod method
         && (method.getBeanType()==PermissionThsApi.class||method.getBeanType()==PermissionProposalApi.class);
-    if ((!permissions&&!CsvBinding.verified(request)) || response.isCommitted()) return null;
+    boolean certificates=handler instanceof org.springframework.web.method.HandlerMethod endpoint
+        && (endpoint.getBeanType()==CertificateSettingsThsApi.class || endpoint.getBeanType()==CertificateSettingsInternalApi.class);
+    if ((!permissions&&!certificates&&!CsvBinding.verified(request)) || response.isCommitted()) return null;
     var original=failure instanceof Denied denied?denied.original:failure;
     if (original instanceof SecurityException) return null;
     var diagnosis=DatabaseFailure.classify(original);

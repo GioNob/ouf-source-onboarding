@@ -109,6 +109,7 @@ public class IamSecurityConfiguration {
     http.sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS));
     http.authorizeHttpRequests(auth -> auth
         .requestMatchers(
+            "/internal/certificate-settings/v1",
             "/api/trusted-human/v1/authorization/**",
             "/api/trusted-human/v1/installations/**",
             "/api/trusted-human/v1/approval-challenges/**",

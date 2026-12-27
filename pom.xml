@@ -63,7 +63,7 @@
       </resource>
       <resource>
         <directory>contracts</directory><targetPath>contracts</targetPath>
-        <includes><include>contract-next-step-v1.json</include><include>ouf-value-types-v1.json</include></includes>
+        <includes><include>contract-next-step-v1.json</include><include>ouf-value-types-v1.json</include><include>ouf.certificate-settings.v1.schema.json</include></includes>
       </resource>
       <resource>
         <directory>contracts/ouf.csv-version.v1</directory><targetPath>contracts</targetPath>
