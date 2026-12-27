@@ -12,14 +12,13 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import org.springframework.boot.ApplicationArguments;
-import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 /** Release input is bundled with the application. It has no publication authority. */
 @Component
-public class ReleaseCapabilityRegistration implements ApplicationRunner {
+public class ReleaseCapabilityRegistration {
     static final List<String> CATALOGUES = List.of(
             "catalogue/chatbot-source-review-capabilities.json",
             "catalogue/r4a-semantic-human-capabilities.json",
@@ -46,7 +45,6 @@ public class ReleaseCapabilityRegistration implements ApplicationRunner {
         this.json = json;
     }
 
-    @Override
     @Transactional
     public void run(ApplicationArguments arguments) {
         Set<RevisionKey> seen = new HashSet<>();

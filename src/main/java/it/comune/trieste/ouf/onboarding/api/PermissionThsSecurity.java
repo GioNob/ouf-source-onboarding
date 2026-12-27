@@ -28,6 +28,10 @@ import org.springframework.security.oauth2.client.*;
 import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
 import org.springframework.security.oauth2.client.endpoint.*;
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
+import org.springframework.security.oauth2.client.registration.ClientRegistration;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.security.oauth2.client.autoconfigure.OAuth2ClientProperties;
+import org.springframework.boot.security.oauth2.client.autoconfigure.OAuth2ClientPropertiesMapper;
 import org.springframework.security.oauth2.client.web.DefaultOAuth2AuthorizationRequestResolver;
 import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestCustomizers;
 import org.springframework.security.oauth2.core.*;
@@ -54,6 +58,39 @@ public class PermissionThsSecurity {
   static final String LOGIN = "/oauth2/authorization/" + CLIENT;
   static final String NOTICES_PAGE = "/trusted-human/onboarding/source-api/notices";
   private static final String RETURN_PAGE = PermissionThsSecurity.class.getName() + ".returnPage";
+
+  // Boot's default repository calls discovery while creating the security chain. Bind a private
+  // copy and feed it the same verified discovery document as the bearer decoder instead.
+  @Bean ClientRegistrationRepository thsRegistrations(org.springframework.core.env.Environment environment,
+      JwtDecoder decoder, @org.springframework.beans.factory.annotation.Value("${ouf.iam.issuer}") String issuer) {
+    var properties = Binder.get(environment).bind("spring.security.oauth2.client", OAuth2ClientProperties.class)
+        .orElseThrow(() -> new IllegalStateException("Missing THS client configuration"));
+    var client = properties.getRegistration().get(CLIENT);
+    if (client == null || client.getClientSecret() == null || client.getClientSecret().isBlank()
+        || client.getClientSecret().contains("${")) throw new IllegalStateException("THS client secret required");
+    if (client.getClientId() == null || client.getClientId().isBlank()) throw new IllegalStateException("THS client id required");
+    var provider = properties.getProvider().get(client.getProvider() == null ? CLIENT : client.getProvider());
+    if (provider == null) throw new IllegalStateException("Missing THS provider");
+    if (provider.getIssuerUri() == null) {
+      var configured = new OAuth2ClientPropertiesMapper(properties).asClientRegistrations();
+      return configured::get;
+    }
+    if (!issuer.equals(provider.getIssuerUri())) throw new IllegalStateException("THS issuer mismatch");
+    if (!(decoder instanceof IamKeys keys)) throw new IllegalStateException("THS requires IAM discovery");
+    provider.setIssuerUri(null);
+    var current = new java.util.concurrent.atomic.AtomicReference<ClientRegistration>();
+    keys.onDiscovery(document -> {
+      provider.setAuthorizationUri(keys.providerEndpoint(document.path("authorization_endpoint").asText()));
+      provider.setTokenUri(keys.providerEndpoint(document.path("token_endpoint").asText()));
+      provider.setJwkSetUri(keys.providerEndpoint(document.path("jwks_uri").asText()));
+      if (document.hasNonNull("userinfo_endpoint"))
+        provider.setUserInfoUri(keys.providerEndpoint(document.path("userinfo_endpoint").asText()));
+      if (provider.getUserNameAttribute() == null) provider.setUserNameAttribute("sub");
+      var mapped = new OAuth2ClientPropertiesMapper(properties).asClientRegistrations().get(CLIENT);
+      current.set(ClientRegistration.withClientRegistration(mapped).issuerUri(issuer).build());
+    });
+    return id -> CLIENT.equals(id) ? current.get() : null;
+  }
 
   @Bean OAuth2AccessTokenResponseClient<OAuth2RefreshTokenGrantRequest> thsRefreshClient() {
     var transport = new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))

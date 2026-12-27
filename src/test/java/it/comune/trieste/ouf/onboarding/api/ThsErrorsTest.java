@@ -21,7 +21,7 @@ class ThsErrorsTest {
     new ThsErrors().thsErrorPages().getFilter().doFilter(request, response, chain);
     assertThat(chain.getRequest()).isNull();
     assertThat(response.getStatus()).isEqualTo(status);
-    assertThat(response.getContentAsString()).contains("Errore " + status, guidance)
+    assertThat(response.getContentAsString()).contains(status == 503 ? "In attesa" : "Errore " + status, guidance)
         .doesNotContain("internal-fixture-detail","Whitelabel");
   }
 

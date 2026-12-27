@@ -10,12 +10,12 @@ import java.util.concurrent.ThreadLocalRandom;
  * marked here: content that differs from the approved one, or a request the owner rejects as invalid.
  * A person's refusal or revocation is never read from an error: it is a recorded fact.
  */
-final class RowRetry {
+public final class RowRetry {
   private RowRetry() {}
 
   static boolean serverError(int status) { return status>=500 && status<600; }
 
-  static boolean temporary(int status) {
+  public static boolean temporary(int status) {
     return status==408 || status==425 || status==429 || serverError(status);
   }
 
@@ -32,7 +32,7 @@ final class RowRetry {
   }
 
   // A hint that cannot be read cannot turn an outage into a refusal: the normal backoff applies.
-  static int hint(List<String> values,java.time.Instant now) {
+  public static int hint(List<String> values,java.time.Instant now) {
     if(values.size()!=1) return 0;
     var value=values.getFirst().strip();
     if(value.matches("[0-9]+"))
@@ -94,7 +94,7 @@ final class RowRetry {
   private static final long[] EARLY={1,2,4}, SCALE={5,15,60,300,750};
 
   // From 5 seconds to 15 minutes, spread. A longer Retry-After always wins.
-  static long seconds(int failures) {
+  public static long seconds(int failures) {
     long base=SCALE[Math.clamp(failures,0,SCALE.length-1)];
     return base+ThreadLocalRandom.current().nextLong(base/5+1);
   }

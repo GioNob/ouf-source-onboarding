@@ -63,8 +63,27 @@ const ThsSession = (() => {
     button.focus();
   }
 
+  let waiting;
   async function request(url, options) {
-    const response = await fetch(url, options);
+    let response = await fetch(url, options);
+    // Only the pre-dispatch barrier sets this header. Never resubmit a decision or an upload.
+    while (response.status === 503 && response.headers?.get?.('X-OUF-Startup') === 'waiting') {
+      if (!waiting) {
+        waiting = document.createElement('p');
+        waiting.setAttribute('role', 'status');
+        document.body.prepend(waiting);
+      }
+      if (options?.method && options.method !== 'GET') {
+        waiting.textContent = 'Servizio in attesa. La richiesta non è stata inviata. Verifica lo stato prima di confermare di nuovo.';
+        return response;
+      }
+      if (!waiting.textContent) waiting.textContent = 'In attesa del servizio. La lettura riprenderà automaticamente.';
+      await new Promise(resolve => setTimeout(resolve, 10000 + Math.random() * 5000));
+      options?.signal?.throwIfAborted();
+      response = await fetch(url, options);
+    }
+    waiting?.remove();
+    waiting = null;
     if (response.ok && (!options?.method || options.method === 'GET')) {
       const binding = response.headers.get('X-OUF-Review-Actor');
       actor = /^[a-f0-9]{64}$/.test(binding) ? binding : null;
