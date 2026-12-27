@@ -38,6 +38,7 @@ final class RowCsvSheet implements RowCsvReadings.Held {
   private final List<Reason> reasons=new ArrayList<>();
   /** For each row its reason, or -1. */
   private final int[] reason;
+  private final BitSet oversized;
   /** The number that the row has in a spreadsheet: the header is 1, and empty lines count. */
   private final int[] lines;
   private final Map<Integer,List<Integer>> related;
@@ -54,6 +55,7 @@ final class RowCsvSheet implements RowCsvReadings.Held {
     related=frozen.rows().related();
     numbered=RowCsvNumbers.numbered(basis);
     lines=new int[outcome.size()];
+    oversized=frozen.rows().oversized();
     reason=reasons(plan,outcome);
     view=RowCsvRows.counts(plan,outcome).json();
     view.set("header",basis.at("/source/projection/header").deepCopy());
@@ -85,7 +87,7 @@ final class RowCsvSheet implements RowCsvReadings.Held {
     var chosen=view.putObject("choices");
     chosen.set("notRecords",ranges(choices.notRecords()));
     chosen.set("guaranteed",choices.json().get("guaranteed"));
-    size=8L*lines.length+96L*related.size()+2L*view.toString().length();
+    size=oversized.size()/8L+8L*lines.length+96L*related.size()+2L*view.toString().length();
   }
 
   String outcomeHash() { return outcomeHash; }
@@ -165,6 +167,7 @@ final class RowCsvSheet implements RowCsvReadings.Held {
   }
 
   private String explain(int i) {
+    if (oversized.get(i)) return "La riga supera il limite di dimensione della pagina di verifica";
     var why=reasons.get(reason[i]);
     var others=others(i);
     if (others.isEmpty()) return why.text();

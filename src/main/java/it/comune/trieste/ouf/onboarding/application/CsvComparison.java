@@ -166,6 +166,10 @@ final class CsvComparison {
     return group;
   }
 
+  static boolean fits(int row,ObjectNode item) {
+    return size(envelope(row+1,row,row,JSON.createArrayNode().add(item),HASH))<=PAGE;
+  }
+
   /** Stream the canonical manifest. UUID and digest lengths are fixed, even before start. */
   static Manifest groups(CsvVersionRows rows,BiConsumer<Integer,ObjectNode> save) {
     MessageDigest digest;

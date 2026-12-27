@@ -26,6 +26,8 @@ final class RowCsvRows {
 
   /** For each row the group of the plan, or a code that begins with "!", which no group can have. */
   ArrayNode outcome() { return outcome; }
+  /** NO_GROUP before partition means that even one row could not be sent. */
+  BitSet oversized() { return (BitSet)reading.oversized.clone(); }
   /** The original partition, including the group of a held row with a readable key. */
   JsonNode member(int ordinal) { return reading.member[ordinal]; }
   /** The rows that explain KEY_REPEATED, this one included, and the one already inside for IDENTICAL_COPY. */
@@ -177,15 +179,34 @@ final class RowCsvRows {
 
   /**
    * The counts of a vocabulary, and the sentences made of them, over the rows that enter only.
-   * The rows out were sent without cells: they are among the missing.
+   * Only the all-null tuple changes frequency. Use the original proposal, including unused routes.
    */
-  static void onlyEntering(ObjectNode summary,int out) {
+  static ObjectNode nullTuple(JsonNode proposal,JsonNode columns,JsonNode plan,JsonNode outcome) {
+    var names=new HashSet<String>();
+    for (var field:proposal.path("fields")) names.add(field.required("field").asText());
+    boolean dated=proposal.at("/validity/field").isTextual();
+    if (dated) names.add(proposal.at("/validity/field").asText());
+    var groups=included(plan);
+    int admitted=0;
+    rows: for (int i=0;i<outcome.size();i++) if (groups.contains(outcome.get(i).asText())) {
+      for (var name:names) if (!columns.required(name).required(i).isNull()) continue rows;
+      admitted++;
+    }
+    return JSON.createObjectNode().put("frequency",admitted)
+        .put("category",dated?(CodelistCsvV2.third(proposal)?"negative":"unmatched"):"missing");
+  }
+
+  static void onlyEntering(ObjectNode summary,int out,JsonNode tuple) {
+    if (out==0) return;
     var rows=(ObjectNode)summary.get("rows");
     var distinct=(ObjectNode)summary.get("distinct");
-    long missing=rows.path("missing").asLong()-out;
-    if (out==0 || missing<0) return;
-    rows.put("total",rows.get("total").asLong()-out).put("missing",missing);
-    if (missing==0) distinct.put("total",distinct.get("total").asLong()-distinct.path("missing").asLong()).put("missing",0);
+    String category=tuple==null?"missing":tuple.required("category").asText();
+    if (rows.path(category).asLong()<out) return; // No coverage in an unverified response.
+    rows.put("total",rows.get("total").asLong()-out).put(category,rows.get(category).asLong()-out);
+    if (tuple==null?rows.get(category).asLong()==0:tuple.required("frequency").asInt()==0)
+      distinct.put("total",distinct.get("total").asLong()-1).put(category,distinct.get(category).asLong()-1);
+    if ("VERIFIED_PARTIAL".equals(summary.path("status").asText()) && rows.path("unmatched").asLong()==0
+        && rows.path("negative").asLong()==0 && rows.path("doubt").asLong()==0) summary.put("status","VERIFIED");
     if (summary.has("explanation")) CodelistCsvV2.describe(summary);
   }
 
@@ -240,7 +261,7 @@ final class RowCsvRows {
     private final Map<JsonNode,List<String>> keys=new IdentityHashMap<>();
     private final Map<JsonNode,List<Integer>> members=new IdentityHashMap<>();
     private final Map<Integer,List<Integer>> repeated=new LinkedHashMap<>();
-    private final BitSet complete=new BitSet();
+    private final BitSet complete=new BitSet(), oversized=new BitSet();
     private final boolean numbered;
     private final BitSet needsRecordKey=new BitSet();
     private final BitSet optionalLinks=new BitSet();
@@ -258,6 +279,7 @@ final class RowCsvRows {
       this.cells=cells;
       this.choices=choices;
       codes=unreadable.toArray(new Code[0]);
+      for (int i=0;i<codes.length;i++) if (codes[i]==Code.NO_GROUP) oversized.set(i);
       member=new JsonNode[codes.length];
       identities=new Tuple[codes.length];
     }

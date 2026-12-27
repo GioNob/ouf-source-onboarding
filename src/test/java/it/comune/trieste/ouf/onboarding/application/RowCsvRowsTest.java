@@ -13,6 +13,100 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.*;
 
 class RowCsvRowsTest {
+  @Test void onlyTheNullTupleOfExcludedRowsDisappears() {
+    var random=new Random(775);
+    for(int n=0;n<100;n++) {
+      int out=1+random.nextInt(6);
+      var csv=new StringBuilder("id,code,aux\n".repeat(1+out));
+      var missing=new HashSet<String>();
+      int count=0;
+      for(int i=1;i<=30;i++) {
+        String code=random.nextBoolean()?"":"ok";
+        String aux=random.nextBoolean() && n%2==0?"":"a"+random.nextInt(8);
+        csv.append(i+","+code+","+aux+"\n");
+        if(code.isEmpty()) { missing.add(aux); count++; }
+      }
+      var basis=basis(csv.toString(),",","id");
+      var file=RowCsv.freeze(basis,bytes(csv.toString()),RowCsvChoices.NONE);
+      var proposal=JSON.createObjectNode();
+      for(String field:List.of("code","aux")) proposal.withArray("fields").addObject().put("field",field);
+      var tuple=RowCsvRows.nullTuple(proposal,file.columns(),basis.get("plan"),file.asset().get("rowGroups"));
+      var summary=JSON.createObjectNode();
+      int distinct=missing.size()+(missing.contains("")?0:1);
+      summary.putObject("rows").put("total",30+out).put("matched",30-count).put("missing",count+out);
+      summary.putObject("distinct").put("total",distinct+1).put("matched",1).put("missing",distinct);
+      RowCsvRows.onlyEntering(summary,out,tuple);
+      assertThat(summary.at("/distinct/missing").intValue()).isEqualTo(missing.size());
+      for(var entry:summary.get("distinct").properties())
+        assertThat(summary.get("rows").get(entry.getKey()).intValue()).isGreaterThanOrEqualTo(entry.getValue().intValue());
+    }
+  }
+
+  @Test void onlyEnteringUsesTheOriginalInputsAndDateCategory() {
+    String csv="id,code,aux,day\nid,code,aux,day\n1,,X,2024-01-01\n2,ok,Y,2024-01-02\n";
+    var basis=basis(csv,",","id");
+    var file=RowCsv.freeze(basis,bytes(csv),RowCsvChoices.NONE);
+    var plan=basis.get("plan");
+    var outcome=file.asset().get("rowGroups");
+    var proposal=JSON.createObjectNode();
+    proposal.putArray("fields").addObject().put("field","code");
+    proposal.withArray("fields").addObject().put("field","aux");
+    for(String category:List.of("missing","unmatched","negative")) {
+      if (!"missing".equals(category)) proposal.putObject("validity").put("field","day");
+      if ("negative".equals(category)) proposal.put("contract",CodelistCsvV2.PROPOSAL3);
+      var tuple=RowCsvRows.nullTuple(proposal,file.columns(),plan,outcome);
+      assertThat(tuple.path("category").asText()).isEqualTo(category);
+      var summary=JSON.createObjectNode();
+      for(String key:List.of("rows","distinct"))
+        summary.putObject(key).put("total",3).put("missing",1).put(category,"missing".equals(category)?2:1);
+      RowCsvRows.onlyEntering(summary,1,tuple);
+      for(String key:List.of("rows","distinct")) assertThat(summary.get(key).get("missing").asInt()).isOne();
+    }
+  }
+
+  @Test void permanentColumnFailuresAreLocal() {
+    for(String reason:List.of("ORIGINAL_LIMIT","DISTINCT_LIMIT","EVIDENCE_LIMIT","DATE_NOT_RECOGNIZED","CODELIST_COVERAGE"))
+      assertThat(CodelistCsvV2.unrecognized(CodelistCsvV2.pending(JSON.createObjectNode().put("field","a"),reason).summary)).as(reason).isTrue();
+  }
+
+  @Test void attestedTitlesAreStructural() {
+    for(String title:List.of("Basic rate","Bearer bond","Password reset count","token")) {
+      var event=JSON.createObjectNode();
+      event.putArray("measures").addObject().put("field",title);
+      var mapping=JSON.createObjectNode();
+      mapping.putArray("include").addObject().put("field",title);
+      SourceApiService.checkOutcomeMetadata(event,mapping);
+      assertThatThrownBy(()->SourceApiService.checkOutcomeMetadata(event.put("note","Basic rate"),mapping))
+          .hasMessage("ONB_API_PLAINTEXT_FORBIDDEN");
+      event.remove("note");
+      mapping.putArray("include");
+      assertThatThrownBy(()->SourceApiService.checkOutcomeMetadata(event,mapping)).hasMessage("REPORT_FIELD");
+    }
+  }
+
+  @Test void oversizedRowsStayLocal() {
+    String value="x".repeat(750000);
+    String csv="id,a,b,c\n1,"+String.join(",",Collections.nCopies(3,value))+"\n2,a,b,c\n";
+    var basis=basis(csv,",","id");
+    var result=rows(basis,csv);
+    var sheet=new RowCsvSheet(basis,bytes(csv),RowCsvChoices.NONE);
+    assertThat(sheet.at(2,basis.get("source"),bytes(csv)).path("reason").asText()).contains("dimensione");
+    var frozen=RowCsv.freeze(basis,bytes(csv),RowCsvChoices.NONE);
+    assertThat(RowCsv.page(basis,frozen.columns(),hash(basis.get("source")),0,2).at("/columns/a/1").asText()).isEqualTo("a");
+    assertThat(result.getFirst()).startsWith("!");
+    assertThat(result.getLast()).doesNotStartWith("!");
+  }
+
+  @Test void oversizedCellsStayLocal() {
+    String huge="x".repeat(1000001);
+    String csv="id,a\n1,"+huge+"\n"+huge+",x\n3,z\n";
+    var frozen=RowCsv.freeze(basis(csv,",","id"),bytes(csv),RowCsvChoices.NONE);
+    assertThat(frozen.columns().at("/a/0").isNull()).isTrue();
+    assertThat(RowCsvFiles.outcome(frozen)).containsExactly("all","!KEY_MISSING","all");
+    var excluded=basis(csv,",","id");
+    excluded.withObject("/plan/leaves/1").put("action","EXCLUDE");
+    assertThat(rows(excluded,csv)).containsExactly("all","!KEY_MISSING","all");
+  }
   // Shared with Ingestion, which reads the same bytes: a change here is a change there.
   static final String CASES="d159eabe61234eb1ef3e7d17229549ac2a5333cee127d3bba4cf44b5433a6dda";
 

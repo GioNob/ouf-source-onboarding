@@ -1321,7 +1321,12 @@ public class RowCsvPractice {
             }),h.readers()));
       } catch (CodelistPractice.Abstention refusal) {
         var counts=RowCsvRows.counts(proposed.get("plan"),read.asset().get("rowGroups"));
-        for (var one:refusal.all) RowCsvRows.onlyEntering(one,counts.rows()-counts.entered());
+        if (!joint) for (var one:refusal.all) RowCsvRows.onlyEntering(one,counts.rows()-counts.entered(),null);
+        else for (var one:refusal.all) {
+          var entry=saved.get(one.path("field").asText());
+          if (entry!=null) RowCsvRows.onlyEntering(one,counts.rows()-counts.entered(),
+              RowCsvRows.nullTuple(entry.required("proposal"),frozen,proposed.get("plan"),read.asset().get("rowGroups")));
+        }
         saveRefusal(h,digest,hash(args.required("basis")),refusal);
         throw refusal;
       } catch (DomainFailure refused) {
@@ -2246,6 +2251,7 @@ public class RowCsvPractice {
     RowCsvChecked checked=null;
     com.fasterxml.jackson.databind.JsonNode rowOutcome=null;
     ObjectNode numbers=null;
+    var tuples=JSON.createObjectNode();
     RowCsvRows judged=null;
     if (pass) {
       boolean semanticPass=false;
@@ -2260,6 +2266,14 @@ public class RowCsvPractice {
       RowCsv.keys(model,frozen,localKeyEnabled());
       if (RowCsvNumbers.numbered(model)) numbers=RowCsvNumbers.facts(model,frozen.asset());
       rowOutcome=frozen.asset().get("rowGroups");
+      if (h.selection()!=null && CodelistPractice.present(model)) {
+        var proposals=savedProposals(h);
+        for (var leaf:model.at("/plan/leaves")) if (CodelistPractice.verified(leaf)) {
+          String field=leaf.required("field").asText();
+          tuples.set(field,RowCsvRows.nullTuple(proposals.required(field).required("proposal"),
+              frozen.columns(),model.get("plan"),rowOutcome));
+        }
+      }
       // The question needs every column of the file, also those that the reading does not keep.
       if (h.meaning()!=null && RowCsvRows.repeated(rowOutcome))
         judged=RowCsv.freeze(model,storage.getObject().get(h.staging()),h.choices()).rows();
@@ -2272,6 +2286,7 @@ public class RowCsvPractice {
     if (counts!=null) counts.put("questionCount",judged==null?0:judged.identical().size())
         .set("questions",RowCsvRowOutcome.json(judged==null?List.of():judged.questions(RowCsvRowOutcome.QUESTIONS)));
     if (numbers!=null) counts.set("rowNumbers",numbers);
+    if (!tuples.isEmpty()) counts.set("nullTuples",tuples);
     var rows=rowOutcome;
     long epoch=h.meaning()==null?0:catalogEpoch(h.tenant(),false);
     live(h);
@@ -2317,7 +2332,7 @@ public class RowCsvPractice {
   }
 
   private record RowTotals(int rows,int entered,int held,ObjectNode counts) {
-    ObjectNode page() { return counts.deepCopy().without(List.of("questions","questionCount")); }
+    ObjectNode page() { return counts.deepCopy().without(List.of("questions","questionCount","nullTuples")); }
     /** @param open whether the person can still answer: after the approval there is no question. */
     ObjectNode told(boolean open) {
       return RowCsvRowOutcome.of(counts,open?counts.get("questions"):JSON.createArrayNode(),open?counts.get("questionCount").intValue():0);
@@ -2336,7 +2351,10 @@ public class RowCsvPractice {
   private com.fasterxml.jackson.databind.node.ArrayNode codelists(Head h) {
     var all=CodelistReview.summaries(db,h.id(),h.model());
     if (!all.isEmpty()) rowTotals(h).ifPresent(totals->{
-      for (var one:all) RowCsvRows.onlyEntering((ObjectNode)one,totals.rows()-totals.entered());
+      for (var one:all) {
+        var tuple=totals.counts().path("nullTuples").get(one.path("field").asText());
+        RowCsvRows.onlyEntering((ObjectNode)one,totals.rows()-totals.entered(),tuple);
+      }
     });
     return all;
   }
@@ -2932,6 +2950,12 @@ public class RowCsvPractice {
     advance(h,Phase.IN_REVIEW);
   }
 
+  private ObjectNode savedProposals(Head h) {
+    return document(db.sql("""
+        select codelist_proposals from ouf_onboarding.csv_revision where practice_id=:p and revision=:r
+        """).param("p",h.id()).param("r",h.revision()).query(String.class).single());
+  }
+
   private String proposalHash(Head h) {
     return db.sql("select proposal_hash from ouf_onboarding.csv_revision where practice_id=:p and revision=:r and proposal_hash is not null")
         .param("p",h.id()).param("r",h.revision()).query(String.class).optional().orElseGet(()->hash(h.basis()));
@@ -3265,9 +3289,7 @@ public class RowCsvPractice {
     }
     if (repin && !reviewBindingsMatch(before,release)) throw stale();
     String digest=hash(JSON.valueToTree(List.of(id,challenge,cmd)));
-    var saved=before.selection()==null?null:document(db.sql("""
-        select codelist_proposals from ouf_onboarding.csv_revision where practice_id=:p and revision=:r
-        """).param("p",id).param("r",before.revision()).query(String.class).single());
+    var saved=before.selection()==null?null:savedProposals(before);
     var refreshed=JSON.createArrayNode();
     var checked=before.basis()==null?null:before.basis().deepCopy();
     if (release!=null && CodelistPractice.present(checked)) {

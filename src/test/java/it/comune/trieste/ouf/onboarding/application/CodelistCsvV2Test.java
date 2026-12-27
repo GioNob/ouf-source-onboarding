@@ -236,6 +236,9 @@ class CodelistCsvV2Test {
     var summary=CodelistEvidence.summary(r);
     assertEquals(8,summary.size());
     assertTrue(summary.get("rows").equals(r.get("rows")));
+    var receiptHash=hash(r);
+    summary.withObject("/rows").put("total",0);
+    assertEquals(receiptHash,hash(r));
     r.withObject("/rows").put("conflicting",r.at("/rows/unmatched").intValue()+1);
     assertThrows(IllegalArgumentException.class,()->CodelistEvidence.summary(r));
   }
@@ -261,6 +264,24 @@ class CodelistCsvV2Test {
     var blocked=assertThrows(CodelistPractice.Abstention.class,()->CodelistCsvV2.collect(context,proposal,columns,5));
     assertEquals("ORIGINAL_LIMIT",blocked.summary.path("reason").textValue());
     assertFalse(canonical(blocked.summary).contains("aaa"));
+  }
+
+  @Test void evidenceAndDateLimitsNameOnlyTheAffectedField() throws Exception {
+    var v=vector("11-observed");
+    var p=proposal(v.at("/published/rule"));
+    var columns=JSON.createObjectNode();
+    String field=p.get("field").asText();
+    var values=columns.putArray(field);
+    String prefix="x".repeat(4090);
+    for(int i=0;i<4100;i++) values.add(prefix+i);
+    var limit=assertThrows(CodelistPractice.Abstention.class,
+        ()->CodelistCsvV2.collect(v.withObject("/evidence/context"),p,columns,4100));
+    assertEquals("EVIDENCE_LIMIT",limit.summary.path("reason").asText());
+    assertEquals(Set.of(field),limit.fields());
+    var validity=JSON.createObjectNode().put("field",field);
+    var dates=assertThrows(CodelistPractice.Abstention.class,()->CodelistCsvV2.date(JSON.createObjectNode(),
+        validity,Map.of(field,JSON.createObjectNode().put("action","INCLUDE")),columns));
+    assertEquals("DATE_NOT_RECOGNIZED",dates.summary.path("reason").asText());
   }
 
   @Test void pinRequiresAuthorityForObservationAndField() throws Exception {
@@ -428,11 +449,12 @@ class CodelistCsvV2Test {
     badReceipt.withObject("/rows").put(third?"positive":"matched",0);
     inconsistent.set("receipt",badReceipt);
     when(abstain.codelistCsv(anyString(),any(),any())).thenReturn(inconsistent,noRule);
-    var retry=assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,
-        ()->CodelistPractice.verifyCsv(basis.deepCopy(),pin,columns,abstain,()->{},null));
-    assertEquals(503,retry.status().value());
-    assertEquals(true,retry.properties().get("retryable"));
-    verify(checkpoint,never()).advance(any(),anyString(),anyInt(),eq("ABSTAINED"));
+    var uncovered=basis.deepCopy();
+    assertTrue(CodelistPractice.verifyCsv(uncovered,pin,columns,abstain,()->{},null).isEmpty());
+    assertFalse(uncovered.at("/plan/leaves/1").has("codelist"));
+    assertEquals("IDENTITY",uncovered.at("/plan/leaves/1/reader").asText());
+    verify(checkpoint).advance(any(),anyString(),anyInt(),eq("ABSTAINED"));
+    clearInvocations(checkpoint);
     var refusal=assertThrows(CodelistPractice.Abstention.class,
         ()->CodelistPractice.verifyCsv(basis.deepCopy(),pin,columns,abstain,()->{},null));
     assertEquals("ABSTAINED",refusal.summary.path("status").asText());
@@ -440,6 +462,18 @@ class CodelistCsvV2Test {
     assertEquals(0,refusal.summary.at("/rows/total").intValue());
     assertTrue(refusal.summary.path("explanation").isTextual());
     verify(checkpoint).advance(any(),anyString(),eq(0),eq("ABSTAINED"));
+    if (!third) {
+      var pair=basis.deepCopy();
+      var extra=leaf.deepCopy().put("field",names.getFirst());
+      extra.withObject("/codelist").put("field",names.getFirst());
+      extra.withObject("/codelist/fields/0").put("field",names.getFirst());
+      pair.withArray("/plan/leaves").set(0,extra);
+      var input=columns.deepCopy();
+      ((ObjectNode)input).putArray(names.getFirst()).add("x".repeat(4097)).add("2");
+      assertEquals(1,CodelistPractice.verifyCsv(pair,pin,input,semantic,()->{},null).size());
+      assertFalse(extra.has("codelist"));
+      assertTrue(CodelistPractice.verified(pair.at("/plan/leaves/1")));
+    }
     var receipts=CodelistPractice.verifyCsv(basis,pin,columns,semantic,()->{},null);
     assertEquals(1,receipts.size());
     var unpinned=rule.deepCopy();

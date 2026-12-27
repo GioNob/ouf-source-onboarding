@@ -200,6 +200,32 @@ class RowCsvVersionTest {
     return new CsvVersionRows(model,RowCsv.freeze(model,file,choices),CsvIdentityPlan.first(model,UUID::randomUUID));
   }
 
+  @Test void transportKey() throws Exception {
+    var data=rows(split(false,"IDENTITY"),"é".repeat(550000)+";A;a\n2;A;b\n",RowCsvChoices.NONE);
+    CsvComparison.groups(data,(n,g)->{});
+    assertEquals(1,data.counts.get("represented").intValue());
+    assertTrue(data.item(0).get("identity").isNull());
+  }
+
+  @Test void aDestinationIsNeverDropped() {
+    var db=org.mockito.Mockito.mock(org.springframework.jdbc.core.simple.JdbcClient.class,org.mockito.Mockito.RETURNS_DEEP_STUBS);
+    var actor=new it.comune.trieste.ouf.authorization.PrincipalContext("author","tenant",
+        it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",
+        java.util.Set.of(ManagedOnboardingReviewService.PREPARE,ManagedOnboardingReviewService.READ));
+    var entries=new java.util.ArrayList<ObjectNode>();
+    for(int count:new int[]{10001,42}) {
+      var entry=JSON.createObjectNode().put("visibleRows",count);
+      entry.putObject("destination").put("sourceId","s"+count);
+      entries.add(entry);
+    }
+    org.mockito.Mockito.when(db.sql(org.mockito.ArgumentMatchers.anyString()).param("t",actor.tenantId())
+        .param("i",actor.issuer()).param("u",actor.subjectId())
+        .query(org.mockito.ArgumentMatchers.<org.springframework.jdbc.core.RowMapper<ObjectNode>>any()).list()).thenReturn(entries);
+    var service=org.mockito.Mockito.spy(new CsvVersionDestinations(db,null));
+    org.mockito.Mockito.doReturn(true).when(service).allowed(org.mockito.ArgumentMatchers.eq(actor),org.mockito.ArgumentMatchers.anyString());
+    assertEquals(JSON.createArrayNode().addAll(entries),service.list(actor));
+  }
+
   @Test void discriminatorAndCanonicalValues() throws Exception {
     String data="1;A;a\n2;A;b\n1;B;c\n2;B;d\n";
     var none=RowCsvChoices.NONE;

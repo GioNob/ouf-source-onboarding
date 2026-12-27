@@ -27,6 +27,8 @@ final class CodelistCsvV2 {
   // Verdicts of Semantic on the values themselves. Any other reason says nothing about the column.
   private static final Set<String> CONCLUSIVE=
       Set.of("INCOMPATIBLE","AMBIGUOUS_SCHEME","INSUFFICIENT_SUPPORT","DIVERGENT_IRIS","LIMIT");
+  private static final Set<String> LOCAL=Set.of("ORIGINAL_LIMIT","DISTINCT_LIMIT","EVIDENCE_LIMIT",
+      "PAGE_LIMIT","DATE_NOT_RECOGNIZED","CODELIST_COVERAGE");
   private static final int MAX_DISTINCT=8192, MAX_EVIDENCE_BYTES=16*1024*1024;
 
   static ObjectNode selection(JsonNode args,boolean enabled) {
@@ -68,7 +70,7 @@ final class CodelistCsvV2 {
 
   static CodelistPractice.Abstention pending(JsonNode p,String reason) {
     var summary=JSON.createObjectNode().put("contract",summaryContract(p))
-        .put("status","UNVERIFIED").put("reason",reason);
+        .put("status",LOCAL.contains(reason)?"ABSTAINED":"UNVERIFIED").put("reason",reason);
     if (p!=null && p.path("field").isTextual()) summary.set("field",p.get("field"));
     describe(summary);
     return new CodelistPractice.Abstention(summary);
@@ -221,7 +223,7 @@ final class CodelistCsvV2 {
   static ObjectNode summary(JsonNode receipt) {
     schema(receipt).part("receipt",receipt);
     var out=JSON.createObjectNode().put("contract",summaryContract(receipt));
-    for (String key:List.of("field","status","rows","distinct")) out.set(key,receipt.required(key));
+    for (String key:List.of("field","status","rows","distinct")) out.set(key,receipt.required(key).deepCopy());
     var rows=receipt.get("rows");
     var distinct=receipt.get("distinct");
     for (var counts:List.of(rows,distinct)) {
@@ -319,7 +321,7 @@ final class CodelistCsvV2 {
     // Never echo free text, unknown keys or the peer's copy of a field name.
     String code=CONCLUSIVE.contains(reason)?reason:"CODELIST_ABSTENTION";
     var safe=pending(proposal,code).summary.put("status","ABSTAINED");
-    if (receipt!=null) for (String key:List.of("rows","distinct")) safe.set(key,receipt.required(key));
+    if (receipt!=null) for (String key:List.of("rows","distinct")) safe.set(key,receipt.required(key).deepCopy());
     if (third(proposal)) {
       if (receipt==null && (message.has("rows") || message.has("distinct"))) {
         for (String key:List.of("rows","distinct")) {
@@ -370,7 +372,8 @@ final class CodelistCsvV2 {
   }
 
   static boolean unrecognized(JsonNode summary) {
-    return "ABSTAINED".equals(summary.path("status").textValue()) && CONCLUSIVE.contains(summary.path("reason").asText());
+    return "ABSTAINED".equals(summary.path("status").textValue()) && (CONCLUSIVE.contains(summary.path("reason").asText())
+        || LOCAL.contains(summary.path("reason").asText()));
   }
 
   /** One pass over every column with a vocabulary. The refusals leave together, in plan order. An unavailable
@@ -394,13 +397,27 @@ final class CodelistCsvV2 {
     }
     var receipts=JSON.createArrayNode();
     var refused=new ArrayList<ObjectNode>();
+    boolean local=false;
     for (var item:leaves.values()) if (item.has("codelist")) {
       try { receipts.add(column((ObjectNode)item,basis,pin,columns,semantic,authority,readers,leaves,maps,known)); }
-      catch (CodelistPractice.Abstention refusal) { refused.add(refusal.summary); }
+      catch (CodelistPractice.Abstention refusal) {
+        if (LOCAL.contains(refusal.summary.path("reason").asText())) {
+          original((ObjectNode)item);
+          local=true;
+        }
+        else refused.add(refusal.summary);
+      }
     }
     if (!refused.isEmpty()) throw new CodelistPractice.Abstention(refused);
-    require(!receipts.isEmpty(),"CODELIST_PIN");
+    require(local || !receipts.isEmpty(),"CODELIST_PIN");
     return receipts;
+  }
+
+  // Keep the original value in the draft submitted for semantic and human review.
+  private static void original(ObjectNode leaf) {
+    leaf.remove("codelist");
+    leaf.put("reader","IDENTITY").withObject("/target").put("role","PROPERTY");
+    leaf.putArray("dependsOn");
   }
 
   private static JsonNode column(ObjectNode leaf,ObjectNode basis,JsonNode pin,JsonNode columns,RowSemantic semantic,
@@ -447,16 +464,24 @@ final class CodelistCsvV2 {
     var checkpoint=semantic.checkpoint(key,p,false,pin.get("observedDate").asText());
     require(checkpoint.offset()<=evidence.get("observations").size(),"CODELIST_PAGE");
     checkpoint.advance(evidence,digest,checkpoint.offset(),"VERIFYING");
-    var reply=CodelistEvidence.exchange(tenant,request,evidence,digest,checkpoint,semantic,authority);
-    authority.run();
-    try { response(p,evidence,reply); }
-    catch (CodelistPractice.Abstention refusal) {
+    ObjectNode reply;
+    try {
+      reply=CodelistEvidence.exchange(tenant,request,evidence,digest,checkpoint,semantic,authority);
+      authority.run();
+      response(p,evidence,reply);
+    } catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure failure) {
+      if (!"CODELIST_EXCHANGE_REJECTED".equals(failure.code())
+          || !"CODELIST_COVERAGE".equals(RowRefusal.of(failure,false).code())) throw failure;
+      authority.run();
+      checkpoint.advance(evidence,digest,checkpoint.offset(),"ABSTAINED");
+      throw pending(p,"CODELIST_COVERAGE");
+    } catch (CodelistPractice.Abstention refusal) {
       checkpoint.advance(evidence,digest,checkpoint.offset(),"ABSTAINED");
       throw refusal;
     } catch (IllegalArgumentException invalid) {
       if (!"CODELIST_COVERAGE".equals(invalid.getMessage())) throw invalid;
-      throw SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
-          "ROW_SEMANTIC_UNAVAILABLE",true);
+      checkpoint.advance(evidence,digest,checkpoint.offset(),"ABSTAINED");
+      throw pending(p,"CODELIST_COVERAGE");
     }
     var receipt=reply.required("receipt");
     ObjectNode published=reply.required("published").deepCopy();

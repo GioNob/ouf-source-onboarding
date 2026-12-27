@@ -207,13 +207,13 @@ class RowCsvSheetTest {
     CodelistCsvV2.describe(summary.put("contract","ouf.codelist.summary.v3"));
     assertThat(summary.path("explanation").asText()).endsWith("Mancanti: 11.");
     var one=summary.deepCopy();
-    RowCsvRows.onlyEntering(one,8);
+    RowCsvRows.onlyEntering(one,8,JSON.createObjectNode().put("category","missing").put("frequency",3));
     assertThat(List.of(one.at("/rows/total").asInt(),one.at("/rows/missing").asInt(),one.at("/distinct/total").asInt()))
         .isEqualTo(List.of(293,3,8));
     // The sentences for the agent say the same.
     assertThat(one.path("meaning").asText()).isEqualTo("Righe esaminate: 293.");
     assertThat(one.path("explanation").asText()).isEqualTo("Abbinamenti: 280. Senza corrispondenza: 0. Dubbi: 10. Mancanti: 3.");
-    RowCsvRows.onlyEntering(summary,11);
+    RowCsvRows.onlyEntering(summary,11,JSON.createObjectNode().put("category","missing").put("frequency",0));
     assertThat(List.of(summary.at("/rows/total").asInt(),summary.at("/rows/missing").asInt(),
         summary.at("/distinct/total").asInt(),summary.at("/distinct/missing").asInt())).isEqualTo(List.of(290,0,7,0));
     assertThat(summary.path("route").asText()).isEqualTo("Valori distinti esaminati: 7.");
