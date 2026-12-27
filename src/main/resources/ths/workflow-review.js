@@ -1027,6 +1027,10 @@
     const next=element('button','Vai alla prossima colonna da scegliere',summary);
     next.type='button';
     const message=element('p','',summary);
+    if (card.meaningReview.sameFile)
+      element('p','Questo file è identico a quello già pubblicato. Se le scelte vanno bene come sono, non serve approvare: puoi chiudere la pagina.',summary);
+    if (card.meaningReview.baseUnavailable)
+      element('p','Non riesco a leggere la versione pubblicata. Puoi scegliere le colonne ora o ricaricare la pagina più tardi.',summary);
     element('p','Il file originale resta riservato.',article);
     element('p','Il file contiene '+source.observed.rowCount+' righe e '+total+' colonne.',article);
     const fileRows=card.rowCounts && element('section','',article);
@@ -1055,13 +1059,15 @@
       }
       const warning=Object.hasOwn(card.personalWarnings || {},field) && card.personalWarnings[field];
       const base=meaningChoice(column,column.choice,warning);
+      const previous=editable && column.published;
+      const suggested=previous && meaningChoice(column,{...previous,checked:false,open:previous.open && !warning},warning);
       const box=element('section','',list);
       box.className='csv-column meaning-column pending-column';
       const body=element('div','',box);
       const side=element('div','',box);
       const note=element('div','',box);
       flag('FIELD',field,note);
-      return {column,field,keyView,warning,base,choice:base,box,body,side};
+      return {column,field,keyView,warning,base,choice:column.choice ? base : suggested || null,suggested,box,body,side};
     });
     let cursor=-1;
     const view=article.meanings={rows,build,message,update,showConflicts,ready:()=>!view.recordProblem &&
@@ -1125,6 +1131,11 @@
       const title=meaningText(column.title) || 'Senza titolo';
       const heading=element('h4','Colonna '+(ordinal+1)+' di '+total+' — '+title,body);
       heading.id='column-'+ordinal;
+      const prior=row.suggested && element('p',warning && column.published.open
+        ? "L'ultima volta era pubblica. Verifica i valori per renderla di nuovo pubblica."
+        : 'Come nella versione pubblicata.',body);
+      if (column.previousLabel && !column.choice)
+        element('p',"L'ultima volta avevi scelto «"+meaningText(column.previousLabel)+"», che ora non è fra le proposte.",body);
       heading.tabIndex=-1;
       box.setAttribute('aria-labelledby',heading.id);
       valuesView(card,ordinal,row.field,side,box);
@@ -1202,6 +1213,7 @@
       const resolve=element('div','',body);
       row.sync=()=>{
         const choice=row.choice;
+        if (prior) prior.hidden=!sameChoice(choice,row.suggested);
         row.alert.textContent=row.notice || row.problem;
         resolve.hidden=!row.notice;
         if (row.notice && row.base) {

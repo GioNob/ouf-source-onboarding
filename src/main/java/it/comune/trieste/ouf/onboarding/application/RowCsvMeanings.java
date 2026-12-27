@@ -455,6 +455,52 @@ public final class RowCsvMeanings {
     return kept;
   }
 
+  // Only the route and reading are portable. Evidence and explanations concern the old file.
+  private static ObjectNode reading(JsonNode option) {
+    var leaf=option.required("leaf").<ObjectNode>deepCopy();
+    leaf.remove(List.of("reason","evidenceRefs","accessReason","dataAccessLabel"));
+    var nodes=option.required("nodes").<ArrayNode>deepCopy();
+    for (var node:nodes) ((ObjectNode)node).remove(List.of("reason","evidenceRefs"));
+    return leaf.set("nodes",nodes);
+  }
+
+  static void published(ObjectNode review,JsonNode offers,JsonNode model,JsonNode earlier,JsonNode choices,
+                        List<Integer> visible) {
+    var header=model.at("/source/projection/header");
+    var byName=new HashMap<String,JsonNode>();
+    for (var choice:choices) {
+      int i=choice.required("ordinal").intValue();
+      byName.put(header.required(i).asText(),choice);
+    }
+    for (var column:review.required("columns")) {
+      var view=(ObjectNode)column;
+      var choice=byName.get(view.required("title").asText());
+      if (choice==null || view.has("refused")) continue;
+      int i=choice.required("ordinal").intValue();
+      var old=earlier.required("columns").required(i);
+      if (!old.get("use").equals(view.get("use"))) continue;
+      var chosen=selected(old,choice);
+      var suggestion=JSON.createObjectNode().put("action",choice.get("action").asText()).put("open",false);
+      if (chosen!=null) {
+        var current=offers.required("columns").required(view.get("ordinal").intValue());
+        var meaning=reading(chosen);
+        JsonNode match=null;
+        if (earlier.get("rowClassRef").equals(offers.get("rowClassRef")))
+          for (var option:current.required("options")) if (meaning.equals(reading(option))) {
+            match=option;
+            break;
+          }
+        if (match==null) {
+          if (!view.hasNonNull("choice")) view.set("previousLabel",chosen.get("label"));
+          continue;
+        }
+        if ("SELECT".equals(choice.get("action").asText())) suggestion.set("optionId",match.get("optionId"));
+        suggestion.put("open",visible.contains(i) && RowV2.openable(match.get("leaf")));
+      }
+      view.set("published",suggestion);
+    }
+  }
+
   static ObjectNode review(JsonNode basis,JsonNode offers,JsonNode choices,boolean settled,JsonNode warnings) {
     return review(basis,offers,choices,settled,warnings,Map.of(),basis,JSON.createArrayNode());
   }

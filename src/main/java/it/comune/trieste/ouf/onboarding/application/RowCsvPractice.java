@@ -3405,7 +3405,7 @@ public class RowCsvPractice {
         throw staleCard();
       }
     }
-    return tx.execute(status->{
+    var result=tx.execute(status->{
       var current=head(h.tenant(),id,true);
       if (current.phase()==Phase.VERIFYING) throw refreshing();
       if (current.version()!=h.version() || catalogEpoch(h.tenant(),true)!=epoch) throw staleCard();
@@ -3467,6 +3467,48 @@ public class RowCsvPractice {
       }
       return card;
     });
+    // Keep an optional read failure outside the transaction that builds the ordinary card.
+    if (h.phase()==Phase.IN_REVIEW && h.meaning()!=null && CsvVersions.replaces(h.opening()))
+      publishedChoices(h,(ObjectNode)result.get("meaningReview"));
+    return result;
+  }
+
+  private void publishedChoices(Head h,ObjectNode review) {
+    try {
+      var destination=h.opening().required("destination");
+      var base=versions.base(owner(h),destination);
+      if (h.source().at("/observed/fileHash").equals(base.start().get("fileHash"))) review.put("sameFile",true);
+      var previous=UUID.fromString(destination.required("basePracticeRef").asText());
+      // Use the last selection covered by this approval, even after expiry of the old upload.
+      var selection=db.sql("""
+          select m.choices,r.meaning_offers from ouf_onboarding.approval_decision d
+          join ouf_onboarding.csv_meaning_command m on m.practice_id=d.onboarding_version_id
+            and m.version<=d.config_revision
+          join ouf_onboarding.csv_revision r on r.practice_id=m.practice_id and r.revision=m.revision
+          where d.decision_id=:d and d.decision='APPROVE' and m.practice_id=:p and m.tenant_id=:t
+          order by m.version desc limit 1
+          """).param("d",UUID.fromString(base.decisionId())).param("p",previous).param("t",h.tenant())
+          .query((r,i)->Map.entry(document(r.getString(1)).required("columns"),document(r.getString(2)))).optional();
+      if (selection.isEmpty()) return;
+      var choices=selection.get().getKey();
+      var visibility=new VisibilityStore(db).published(h.tenant(),h.sourceId(),previous);
+      var visible=new ArrayList<Integer>();
+      if (visibility.isPresent()) {
+        var m=visibility.get();
+        if (!m.busy() && !m.log.has("hidden") && !m.log.has("confirm") && !m.log.has("restoreLimit")
+            && !m.current().path("withdrawn").asBoolean(true))
+          VisibilityPlan.publicOrdinals(base.model(),VisibilityWire.iris(m.current().at("/open/columns")))
+              .ifPresent(visible::addAll);
+      } else if (!visibilityEnabled) {
+        for (var c:choices) if (c.path("open").asBoolean()) visible.add(c.get("ordinal").intValue());
+      }
+      RowCsvMeanings.published(review,h.meaning().offers(),base.model(),selection.get().getValue(),choices,visible);
+    } catch (RuntimeException failure) {
+      // Only a help: whatever happens here, the person can still choose every column.
+      LOG.warn("CSV_PUBLISHED_CHOICES_UNAVAILABLE cause={}",
+          failure.getClass().getSimpleName());
+      review.put("baseUnavailable",true);
+    }
   }
 
   /** One file at a time: the scan holds the whole file in memory. Who does not find room asks again. */

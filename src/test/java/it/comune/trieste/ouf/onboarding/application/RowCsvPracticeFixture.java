@@ -125,7 +125,14 @@ abstract class RowCsvPracticeFixture {
       id=(String)opened.get("sourceId");
       scope=new RowModelArchive.Scope((UUID)opened.get("onboardingVersionId"),analysis);
       source=RowCsv.source(id,open.get("unitProfileRef"),"projection-1",";",bytes);
-      when(semantic.terms(eq(tenant),any())).thenAnswer(call->terms());
+      when(semantic.terms(eq(tenant),any())).thenAnswer(call->{
+        // Like the registry: only the terms that were asked for, in the same order.
+        var terms=terms();
+        var known=RowModel.index(terms.get("terms"),"semanticId");
+        var asked=terms.putArray("terms");
+        for (var id:call.getArgument(1,ObjectNode.class).get("terms")) asked.add(known.get(id.asText()));
+        return terms;
+      });
       doThrow(new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(60)))
           .when(semantic).assessCsv(eq(tenant),any(),any());
     }

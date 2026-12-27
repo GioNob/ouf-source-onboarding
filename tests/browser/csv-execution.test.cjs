@@ -299,6 +299,58 @@ function choose(ui,id,checked=true) {
   field.onchange();
 }
 const posts=ui=>ui.calls.filter(c=>c.options.method==='POST');
+test('published choices use ordinary save without carrying checks or approval',async()=>{
+  const data=meaningData(4), columns=data.card.meaningReview.columns;
+  columns[0].published={action:'KEEP',open:false};
+  for (const i of [1,2]) columns[i].published={action:'SELECT',optionId:columns[i].options[0].optionId,open:i===1};
+  columns[3].published={action:'EXCLUDE'};
+  const ui=await page((path,o)=>o.method?response(412,{}):response(200,data));
+  assert.ok(meaningNode(ui,'meaning-0-0').checked);
+  assert.ok(meaningNode(ui,'private-1').checked && !meaningNode(ui,'checked-1').checked);
+  assert.ok(meaningNode(ui,'private-2').checked && meaningNode(ui,'exclude-3').checked);
+  assert.ok(ui.nodes.some(n=>n.textContent==="L'ultima volta era pubblica. Verifica i valori per renderla di nuovo pubblica."));
+  assert.ok(ui.nodes.some(n=>n.textContent==='Come nella versione pubblicata.'));
+  await ui.tick();
+  const body=JSON.parse(posts(ui)[0].options.body);
+  assert.equal(body.contract,'ouf.csv-meaning-selection.v1');
+  assert.equal(body.columns.length,4);
+  assert.ok(body.columns.every(c=>!c.checked && !c.open));
+});
+test('a fresh check allows one click to publish and unflagged columns keep their visibility',async()=>{
+  const data=meaningData(), columns=data.card.meaningReview.columns;
+  for (const i of [1,2]) columns[i].published={action:'SELECT',optionId:columns[i].options[0].optionId,open:true};
+  const ui=await page(()=>response(200,data));
+  assert.ok(meaningNode(ui,'public-2').checked);
+  assert.ok(meaningNode(ui,'public-1').disabled);
+  choose(ui,'checked-1');
+  choose(ui,'public-1');
+  assert.ok(meaningNode(ui,'public-1').checked);
+});
+test('an identical file says that nothing needs approval',async()=>{
+  const data=meaningData(), told=ui=>ui.nodes.some(n=>n.textContent?.startsWith('Questo file è identico a quello già pubblicato.'));
+  assert.ok(!told(await page(()=>response(200,data))));
+  data.card.meaningReview.sameFile=true;
+  assert.ok(told(await page(()=>response(200,data))));
+});
+test('unavailable base leaves manual selection usable',async()=>{
+  const data=meaningData();
+  data.card.meaningReview.baseUnavailable=true;
+  const ui=await page(()=>response(200,data));
+  assert.ok(ui.nodes.some(n=>n.textContent?.startsWith('Non riesco a leggere la versione pubblicata.')));
+  choose(ui,'meaning-1-0');
+  assert.ok(meaningNode(ui,'meaning-1-0').checked);
+});
+test('saved choice wins, missing option and new title stay undecided',async()=>{
+  const data=meaningData(), columns=data.card.meaningReview.columns;
+  columns[1].choice={action:'EXCLUDE'};
+  columns[1].published={action:'SELECT',optionId:columns[1].options[0].optionId,open:true};
+  columns[2].previousLabel='Data';
+  const ui=await page(()=>response(200,data));
+  assert.ok(meaningNode(ui,'exclude-1').checked);
+  assert.ok(!meaningNode(ui,'meaning-2-0').checked && !meaningNode(ui,'exclude-3').checked);
+  assert.ok(ui.nodes.some(n=>n.textContent==="L'ultima volta avevi scelto «Data», che ora non è fra le proposte."));
+  assert.equal(posts(ui).length,0);
+});
 test('pending privacy check survives another column but follows the selected meaning',async()=>{
   const data=meaningData();
   const ui=await page((path,o)=>o.method?response(412,{code:'THS_REVIEW_STALE_CARD'}):response(200,data));

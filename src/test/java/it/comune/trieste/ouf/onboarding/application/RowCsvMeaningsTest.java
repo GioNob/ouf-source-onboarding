@@ -9,6 +9,32 @@ import java.util.stream.StreamSupport;
 import org.junit.jupiter.api.Test;
 
 class RowCsvMeaningsTest {
+  @Test void publishedChoicesRequireSameHeaderPathAndReaderAndCurrentVisibility() throws Exception {
+    var basis=new RowCsvAccessTest().basis;
+    var old=offers(basis);
+    var choices=command(old).get("columns");
+    ((ObjectNode)choices.get(1)).put("open",true).put("checked",true);
+    var now=old.deepCopy();
+    var review=RowCsvMeanings.review(basis,now,JSON.createArrayNode(),false,JSON.createObjectNode());
+    RowCsvMeanings.published(review,now,basis,old,choices,List.of());
+    assertThat(review.at("/columns/0/published/action").asText()).isEqualTo("KEEP");
+    assertThat(review.requiredAt("/columns/1/published/open").booleanValue()).isFalse();
+    assertThat(review.at("/columns/1/published").has("checked")).isFalse();
+    RowCsvMeanings.published(review,now,basis,old,choices,List.of(1));
+    assertThat(review.requiredAt("/columns/1/published/open").booleanValue()).isTrue();
+    var linked=old.deepCopy();
+    linked.withArray("/columns/1/options").removeAll().add(addPath(option(basis.at("/plan/leaves/1")),basis));
+    var different=RowCsvMeanings.review(basis,linked,JSON.createArrayNode(),false,JSON.createObjectNode());
+    RowCsvMeanings.published(different,linked,basis,old,choices,List.of(1));
+    assertThat(different.at("/columns/1/previousLabel").asText()).isEqualTo("A");
+    now.withObject("/columns/1/options/0/leaf").put("reader","BOOLEAN_IT_V1");
+    var changed=RowCsvMeanings.review(basis,now,JSON.createArrayNode(),false,JSON.createObjectNode());
+    changed.withObject("/columns/0").put("title","Nuova");
+    RowCsvMeanings.published(changed,now,basis,old,choices,List.of(1));
+    assertThat(changed.at("/columns/0").has("published")).isFalse();
+    assertThat(changed.at("/columns/1/previousLabel").asText()).isEqualTo("A");
+    assertThat(changed.at("/columns/1").has("published")).isFalse();
+  }
   @Test void missingRecordPropertyIsNotAConflictBetweenColumns() throws Exception {
     var basis=new RowCsvAccessTest().basis;
     var reason="CSV_RECORD_PROPERTY_REQUIRED";

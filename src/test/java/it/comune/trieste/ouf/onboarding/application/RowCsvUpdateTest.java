@@ -129,6 +129,10 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
   /** The comparison runs on its own: what the person sees is only when it is ready. */
   private Map<String,Object> compared(Practice p) {
     p.propose();
+    return afterProposal(p);
+  }
+
+  private Map<String,Object> afterProposal(Practice p) {
     p.pages();
     p.attest();
     var out=p.prepare();
@@ -237,6 +241,47 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
       return;
     }
     throw new AssertionError("not in the list: "+lists);
+  }
+
+  private ObjectNode meaningReview(Practice p) {
+    var proposal=p.proposal();
+    RowCsvAccessTest.restrict(p.basis);
+    var offers=RowCsvMeaningsTest.offers(p.basis);
+    proposal.set("meaningOffers",offers);
+    assertThat(csv.propose(()->p.user,p.scope,1,proposal)).containsEntry("state","VERIFYING");
+    assertThat(afterProposal(p)).containsEntry("state","IN_REVIEW");
+    return RowCsvMeaningsTest.command(offers).put("configurationHash",(String)p.review.get("configurationHash"))
+        .put("expectedVersion",(int)p.review.get("version"));
+  }
+
+  @Test void publishedMeaningsAreSuggestionsUntilThePersonSavesAndApproves() throws Exception {
+    ReflectionTestUtils.setField(csv,"columnAccess",true);
+    ReflectionTestUtils.setField(csv,"meaningEnabled",true);
+    try {
+      var first=file("M1;Uno","M2;Due");
+      var human=new PrincipalContext("author",owner,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",first.user.scopes());
+      var body=meaningReview(first);
+      assertThat(card(first).at("/meaningReview/columns/0").has("published")).isFalse();
+      first.review=csv.meanings(human,(UUID)first.review.get("challengeId"),first.scope.practiceRef(),
+          RowCsvMeaningsTest.parseChoice(body));
+      approve(first,null);
+      first.publish();
+      new Load(first,1,null).run();
+      update(first.id);
+      var second=file("M1;Uno","M2;Due bis");
+      var draft=meaningReview(second).put("complete",false);
+      var review=card(second).required("meaningReview");
+      assertThat(review.required("settled").booleanValue()).isFalse();
+      assertThat(review.at("/columns/0/published/action").asText()).isEqualTo("KEEP");
+      assertThat(review.at("/columns/1/published/action").asText()).isEqualTo("SELECT");
+      draft.withObject("/columns/1").put("action","EXCLUDE").remove("optionId");
+      csv.meanings(human,(UUID)second.review.get("challengeId"),second.scope.practiceRef(),
+          RowCsvMeaningsTest.parseChoice(draft));
+      assertThat(card(second).at("/meaningReview/columns/1/choice/action").asText()).isEqualTo("EXCLUDE");
+    } finally {
+      ReflectionTestUtils.setField(csv,"columnAccess",false);
+      ReflectionTestUtils.setField(csv,"meaningEnabled",false);
+    }
   }
 
   @Test void aFileReplacesThePublishedListOnlyWhenItsOwnRowsAreVisible() throws Exception {
