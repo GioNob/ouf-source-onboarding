@@ -7,7 +7,7 @@
  function outcome(){if(card.renewal&&card.state==='PUBLISHED')return 'Rinnovo pubblicato.';return card.state==='PUBLISHED'?`Modifica pubblicata. Policy: ${card.finalPolicyRef}`:card.state==='REJECTED'?'Proposta rifiutata. Nessun permesso modificato.':`Proposta ${card.state}.`;}
  function text(tag,value,parent){const el=document.createElement(tag);el.textContent=String(value);parent.append(el);return el;}
  function pair(dl,label,value){text('dt',label,dl);text('dd',value,dl);}
- function capabilityName(id){
+ function capabilityName(id,showId=true){
   const meaning={
    'ouf.semantic.discovery.row-classes':'Consultare i tipi di entità suggeriti per le righe della tabella',
    'ouf.semantic.discovery.assess':'Chiedere una valutazione dei collegamenti proposti per la tabella',
@@ -16,7 +16,7 @@
    'ouf.semantic.row-model.read':'Leggere il catalogo dei significati, durante la bozza e anche dopo l’approvazione',
    'ouf.onboarding.row-model.invalidate':'Dichiarare superata una bozza quando cambia il catalogo dei significati: annulla la richiesta di approvazione aperta'
   }[id];
-  return meaning?meaning+' ('+id+')':id;
+  return meaning&&showId?meaning+' ('+id+')':meaning||id;
  }
  function grant(value,parent,revision){parent.replaceChildren();if(!value){text('p','Nessuna abilitazione con questo identificativo.',parent);return;}const dl=document.createElement('dl');parent.append(dl);pair(dl,'Capability',capabilityName(value.capabilityId));if(revision)pair(dl,'Revisione del descrittore',revision);pair(dl,'Soggetto',person(value.subjectId)||'—');pair(dl,'Ruolo IAM',value.constraints?.externalRoleRef||'—');pair(dl,'Effetto',effectName(value.constraints));pair(dl,'Valido da',when(value.validFrom));pair(dl,'Valido fino a',when(value.validUntil));if(value.servicePrincipalId)pair(dl,'Servizio',value.servicePrincipalId);limits(value.constraints,dl);}
  function effectName(constraints){const effect=constraints?.effect||'ALLOW';return {ALLOW:'Consente (ALLOW)',DENY:'Vieta (DENY)'}[effect]||effect;}
@@ -34,14 +34,22 @@
   for(const [name,value] of rows)pair(dl,(denied?'Il divieto vale per · ':'Limite · ')+(Object.hasOwn(names,name)?names[name]:name),
    Array.isArray(value)?value.join(', '):typeof value==='object'?JSON.stringify(value):value);
  }
- function renewal({count,roles,from,until,included,excluded}){
+ function renderDetails(){
+  const raw=$('details');
+  const panel=raw.closest?.('details')||raw;
+  panel.hidden=!!card.renewal;
+  raw.textContent=card.renewal?'':JSON.stringify(card,null,2);
+ }
+ function renewal({count,roles,from,until,included,unchanged,excluded}){
+  const label=item=>item.replace(/ — ([\w.-]+)(?= \(|$)/,(_,id)=>' — '+capabilityName(id,false));
+  const kept=unchanged.map(item=>label(item.label)+' · '+when(item.until));
   const before=$('before'),after=$('after');
   before.replaceChildren();after.replaceChildren();
-  text('p','Scadenze attuali: '+from.map(when).join(', '),before);
+  text('p','Si rinnovano solo i permessi in scadenza il '+when(from),before);
   text('p','Senza rinnovo, alla scadenza le persone e i servizi perdono gli accessi indicati. Le operazioni che li richiedono si fermano.',before);
   text('p',(count===1?'1 permesso':count+' permessi')+' fino al '+when(until)+'. Cambia solo la scadenza.',after);
   if(roles.length)text('p','Ruoli coinvolti: '+roles.join(', '),after);
-  for(const [parent,title,items] of [[after,'Permessi da rinnovare per destinatario',included],[before,'Esclusi e motivi',excluded]]){
+  for(const [parent,title,items] of [[after,'Permessi da rinnovare per destinatario',included.map(label)],[before,'Restano con la loro scadenza',kept],[before,'Esclusi e motivi',excluded.map(label)]]){
    const details=text('details','',parent);
    text('summary',title,details);
    const list=text('ul','',details);
@@ -51,7 +59,10 @@
  }
  function when(value){
   const date=/^\d{4}-\d\d-\d\dT/.test(value)?new Date(value):null;
-  return date&&Number.isFinite(date.valueOf())?date.toLocaleString('it-IT',{timeZoneName:'short'}):value;
+  if(!date||!Number.isFinite(date.valueOf()))return value;
+  const fraction=value.match(/\.(\d+)Z$/)?.[1];
+  const local=date.toLocaleString('it-IT',{timeZoneName:'short'});
+  return fraction?local.replace(/(\d\d:\d\d:\d\d)/,'$1,'+fraction):local;
  }
  function rotation({before,after},parent){
   if(!before.length||!after.length)return;
@@ -162,7 +173,7 @@
   }else if(card.csvDraft){
    csvRule(card.csvDraft.before,$('before'),'Regola attuale');
    csvRule(card.csvDraft.after,$('after'),card.csvDraft.after.length?'Concessione':'Revoca');
-  }else if(card.afterRoles){catalogue(card.beforeRoles,$('before'));catalogue(card.afterRoles,$('after'));}else{grant(card.before,$('before'),card.beforeCapabilityRevision);grant(card.after,$('after'),card.afterCapabilityRevision);}$('details').textContent=JSON.stringify(card,null,2);$('review').hidden=false;
+  }else if(card.afterRoles){catalogue(card.beforeRoles,$('before'));catalogue(card.afterRoles,$('after'));}else{grant(card.before,$('before'),card.beforeCapabilityRevision);grant(card.after,$('after'),card.afterCapabilityRevision);}renderDetails();$('review').hidden=false;
   controls(card.state==='PENDING');message(card.state==='PENDING'?'Verifica la modifica. Nessun permesso è ancora stato cambiato.':outcome());
  }
  // Reconcile an uncertain response before retrying the same idempotent decision.
@@ -225,7 +236,7 @@
    if(!r.ok||r.redirected){if([409,410,412].includes(r.status))throw new Error('La proposta è scaduta o il contesto è cambiato. Richiedi una nuova proposta al chatbot.');throw new Error('Esito non verificato. Ricarica la pagina per leggere lo stato della proposta; se necessario accedi nuovamente con IAM. Non ripetere la conferma senza verificarlo.');}
    const result=await r.json();
    if(!['PUBLISHED','REJECTED'].includes(result.state)||(result.state==='PUBLISHED'&&!result.finalPolicyRef))throw new Error('Esito non verificato. Ricarica la pagina per leggere lo stato della proposta.');
-   Object.assign(card,result);context();constraintWarnings();$('details').textContent=JSON.stringify(card,null,2);message(outcome());
+   Object.assign(card,result);context();constraintWarnings();renderDetails();message(outcome());
   }catch(e){message(e instanceof TypeError?'Connessione interrotta: esito non verificato. Ricarica la pagina per leggere lo stato della proposta. Non ripetere la conferma senza verificarlo.':e.message);}
   finally{clearTimeout(slow);$('decision').setAttribute('aria-busy','false');$('decision-status').focus();}
  }

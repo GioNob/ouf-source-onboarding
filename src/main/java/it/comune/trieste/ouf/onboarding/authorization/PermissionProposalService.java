@@ -33,7 +33,11 @@ public class PermissionProposalService {
  }
  public record Change(String operation,String grantId,Grant grant,String reason,OufRoleCatalogue.Snapshot roleCatalogue,
      @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String,Long> capabilityRevisions,
-     @JsonInclude(JsonInclude.Include.NON_NULL) Instant until){
+     @JsonInclude(JsonInclude.Include.NON_NULL) Instant until,
+     @JsonInclude(JsonInclude.Include.NON_NULL) Instant from){
+  public Change(String operation,String grantId,Grant grant,String reason,OufRoleCatalogue.Snapshot roleCatalogue,Map<String,Long> revisions,Instant until){
+   this(operation,grantId,grant,reason,roleCatalogue,revisions,until,null);
+  }
   public Change(String operation,String grantId,Grant grant,String reason,OufRoleCatalogue.Snapshot roleCatalogue,Map<String,Long> revisions){
    this(operation,grantId,grant,reason,roleCatalogue,revisions,null);
   }
@@ -104,14 +108,14 @@ public class PermissionProposalService {
  private static boolean csvChange(Change c){return c!=null&&(CsvDraftRule.ID.equals(c.grantId()) || CsvExecutionRule.ID.equals(c.grantId()));}
  private CsvRule template(Change c){return CsvExecutionRule.ID.equals(c.grantId())?execution:csv;}
  private boolean roleChange(Change c){return c!=null&&"REPLACE_ROLES".equals(c.operation());}
- private String proposalHash(PolicyBundle policy,Change c,OufRoleCatalogue.Snapshot before){return c.renewal()?hash.of(Map.of("policy",policy,"renewUntil",c.until(),"beforeRoles",before)):roleChange(c)?hash.of(Map.of("policy",policy,"roleCatalogue",c.roleCatalogue())):hash.of(policy);}
+ private String proposalHash(PolicyBundle policy,Change c,OufRoleCatalogue.Snapshot before){return c.renewal()?hash.of(Map.of("policy",policy,"renewFrom",c.from(),"renewUntil",c.until(),"beforeRoles",before)):roleChange(c)?hash.of(Map.of("policy",policy,"roleCatalogue",c.roleCatalogue())):hash.of(policy);}
  private void validate(Change c,PrincipalContext p){
   if(c!=null&&c.renewal()){
    if(c.until()==null||c.grantId()!=null||c.grant()!=null||c.reason()!=null||c.roleCatalogue()!=null||!c.capabilityRevisions().isEmpty())
     throw new IllegalArgumentException("AUTH_RENEW_DATE_ONLY");
    return;
   }
-  if(c!=null&&c.until()!=null)throw new IllegalArgumentException("AUTH_UNEXPECTED_EXPIRY");
+  if(c!=null&&(c.until()!=null||c.from()!=null))throw new IllegalArgumentException("AUTH_UNEXPECTED_EXPIRY");
   if(c!=null && c.grantId()!=null && (c.grantId().startsWith(CsvDraftRule.ID+":") || c.grantId().startsWith(CsvExecutionRule.ID+":")))
    throw new IllegalArgumentException("AUTH_CSV_MANAGED_GRANTS_PROTECTED");
   if(csvChange(c) && !c.capabilityRevisions().isEmpty())throw new IllegalArgumentException("AUTH_CSV_TEMPLATE_INVALID");
@@ -204,8 +208,9 @@ public class PermissionProposalService {
   var expires=time.plusSeconds(900);
   if(change.renewal()){
    roles.verifyManagedGrants(active);
-   var plan=PermissionExpiry.plan(active,beforeRoles,p.tenantId(),time,change.until(),maxDays);
-   if(plan.firstExpiry().isBefore(expires))expires=plan.firstExpiry();
+   var plan=PermissionExpiry.plan(active,beforeRoles,p.tenantId(),time,change.from(),change.until(),maxDays);
+   change=new Change(change.operation(),null,null,null,null,Map.of(),change.until(),plan.from());
+   if(plan.from().isBefore(expires))expires=plan.from();
    grants=new ArrayList<>(plan.grants());
   }else if(csvChange(change)){
    if(previous.isPresent())throw new IllegalArgumentException("AUTH_CSV_ID_CONFLICT");
@@ -250,7 +255,7 @@ public class PermissionProposalService {
       grantRevision(base,before),grantRevision(q.policy(),q.change().grant()),
       CsvDraftRule.ID.equals(q.change().grantId())?new CsvChange(csv.view(q.tenant(),base),csv.view(q.tenant(),q.policy())):null,
       CsvExecutionRule.ID.equals(q.change().grantId())?new CsvChange(execution.view(q.tenant(),base),execution.view(q.tenant(),q.policy())):null,
-      q.change().renewal()?PermissionExpiry.summary(base,q.beforeRoles(),q.tenant(),q.policy().publishedAt(),q.change().until(),revoked(base,q.tenant())):null);
+      q.change().renewal()?PermissionExpiry.summary(base,q.beforeRoles(),q.tenant(),q.policy().publishedAt(),q.change().from(),q.change().until(),revoked(base,q.tenant())):null);
  }
  private Long grantRevision(PolicyBundle policy,Grant grant){
   if(grant==null)return null;
@@ -281,7 +286,7 @@ public class PermissionProposalService {
     validate(q.change(),p);
     if(!roles.current(q.tenant()).equals(q.beforeRoles()))throw fail(HttpStatus.CONFLICT,"AUTH_ROLE_CATALOGUE_CHANGED");
     roles.verifyManagedGrants(active);
-    renewal=PermissionExpiry.plan(active,q.beforeRoles(),q.tenant(),q.policy().publishedAt(),q.change().until(),maxDays);
+    renewal=PermissionExpiry.plan(active,q.beforeRoles(),q.tenant(),q.policy().publishedAt(),q.change().from(),q.change().until(),maxDays);
     renewal.verify(active,q.policy());
     roles.stage(renewal.catalogue(),p,ref(q.policy()),active.capabilities());
    }

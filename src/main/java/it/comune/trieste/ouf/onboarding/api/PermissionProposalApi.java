@@ -23,8 +23,10 @@ public class PermissionProposalApi {
   try{
    var arguments=requestJson.readTree(raw).required("Arguments");
    if(type==PermissionProposalService.Change.class && "RENEW_EXPIRY".equals(arguments.path("operation").asText())){
-    if(arguments.size()!=2||!arguments.path("until").isTextual())throw new IllegalArgumentException("AUTH_RENEW_DATE_ONLY");
+    boolean hasFrom=arguments.has("from");
+    if(arguments.size()!=(hasFrom?3:2)||!arguments.path("until").isTextual()||hasFrom&&!arguments.get("from").isTextual())throw new IllegalArgumentException("AUTH_RENEW_DATE_ONLY");
     java.time.Instant.parse(arguments.get("until").textValue());
+    if(hasFrom)java.time.Instant.parse(arguments.get("from").textValue());
    }
    if(type==PermissionProposalService.Change.class)
     for(var revision:arguments.path("capabilityRevisions"))CapabilityRevision.requireJsonInteger(revision);

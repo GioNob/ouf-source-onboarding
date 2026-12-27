@@ -103,7 +103,7 @@ public class AuthorizationAdminService {
    var source=active.orElseThrow();
    renewal.verify(registry.load(source.bundleId(),source.version()),p);
    var now=db.sql("select clock_timestamp()").query((rs,n)->rs.getTimestamp(1).toInstant()).single();
-   if(!now.isBefore(expires)||!now.isBefore(renewal.firstExpiry()))throw failure(HttpStatus.GONE,"AUTH_PROPOSAL_EXPIRED");
+   if(!now.isBefore(expires)||!now.isBefore(renewal.from()))throw failure(HttpStatus.GONE,"AUTH_PROPOSAL_EXPIRED");
   }else if(!confirmedCsv)CsvDraftRule.preserve(active.map(a->registry.load(a.bundleId(),a.version())).orElse(null),p);
   if(bootstrapOpen()){
    if(actor.principal()==null)throw failure(HttpStatus.FORBIDDEN,"AUTH_BOOTSTRAP_TRUSTED_PRINCIPAL_REQUIRED");

@@ -9,8 +9,8 @@ for(const scenario of ['committed','pending','changed','expired','revoked','exha
   function get(id){if(!fields.has(id))fields.set(id,element(id));return fields.get(id);}
   const proposalId='11111111-2222-4333-8444-555555555555';
   const card={proposalId,revision:0,proposedHash:'hash',state:'PENDING',expiresAt:new Date(time+900000).toISOString(),
-    renewal:{count:3,roles:['Lettore'],from:['2027-01-01T00:00:00Z'],until:'2028-01-01T00:00:00Z',
-      included:['Lettore (3)'],excluded:['Mario (scaduto)','Rosa (revocato)']}};
+    renewal:{count:3,roles:['Lettore'],from:'2027-01-01T00:00:00Z',until:'2028-01-01T00:00:00Z',
+      unchanged:[{label:'Anna — ouf.semantic.discovery.row-classes',until:'2026-12-25T00:00:00Z'}],included:['Lettore (3)'],excluded:['Mario (scaduto)','Rosa (revocato)']}};
   const ThsSession={bind(){},async fetch(url,options){
    calls.push(options.method||'GET');
    if(calls.length===2)throw new TypeError('offline');
@@ -28,8 +28,9 @@ for(const scenario of ['committed','pending','changed','expired','revoked','exha
    setTimeout(fn,ms){if(ms!==8000){time+=ms;fn();}},clearTimeout(){}});
   await new Promise(resolve=>setImmediate(resolve));
   const output=nodes.map(n=>n.textContent).join(' ');
-  for(const word of ['3 permessi','Lettore','2027','2028','Senza rinnovo','scaduto','revocato'])assert.ok(output.includes(word),word);
-  assert.equal(nodes.filter(n=>n.tag==='details'&&n!==get('details')).length,2);
+  for(const word of ['Restano con la loro scadenza','Anna','Consultare i tipi','2026','3 permessi','Lettore','2027','2028','Senza rinnovo','scaduto','revocato'])assert.ok(output.includes(word),word);
+  assert.ok(!output.includes("ouf.semantic.discovery"));
+  assert.equal(nodes.filter(n=>n.tag==='details'&&n!==get('details')).length,3);
   get('checked').checked=true;
   get('decision').onsubmit({preventDefault(){}});
   await new Promise(resolve=>setImmediate(resolve));
