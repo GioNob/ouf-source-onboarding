@@ -1228,6 +1228,7 @@ class RowModelPostgresTest {
     assertThatThrownBy(()->service.project(()->user,scope,0,args)).isInstanceOf(SecurityException.class);
     verify(sources).verify(pin,tenant,user.subjectId());
     verify(sources).schemaMetadata(eq(tenant),eq(binding),eq("unit"),anyString());
+    verify(sources).registerProjection(eq(tenant),eq(id),eq(pin.profileId()),any());
     verifyNoMoreInteractions(sources);
   }
 
