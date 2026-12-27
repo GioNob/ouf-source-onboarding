@@ -465,7 +465,7 @@ public class RowModelService {
       if (page.size()<100) break;
     } while (true);
     if (!replay) {
-      if (csv!=null) csv.invalidate(p,release);
+      if (csv!=null) csv.invalidate(p,release,event.asText(),digest);
       archive.notifiedSuccessfully(tenant,event.asText(),digest);
     }
   }

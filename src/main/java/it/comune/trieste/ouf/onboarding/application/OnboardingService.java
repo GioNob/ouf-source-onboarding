@@ -461,16 +461,27 @@ public class OnboardingService {
     return db.sql("select cast(:bundle as jsonb)::text").param("bundle",write(bundle)).query(String.class).single();
   }
   @Transactional public Map<String,Object> attestIngestionCompatibility(String sourceId,UUID versionId,boolean compatible,String detail,Actor actor,String correlation){
-    if(!"SERVICE".equals(actor.type())||!actor.capabilities().contains("ouf.ingestion.configuration.attest"))throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_INGESTION_ATTESTATION_AUTHORITY_REQUIRED","Compatibility attestation requires the Authorization-owned Ingestion Runtime capability");Map<String,Object> v=version(sourceId,versionId);if(!Set.of("IN_REVIEW","APPROVED").contains(String.valueOf(v.get("state"))))throw invalid("Compatibility may be attested only for a frozen version");UUID id=UUID.randomUUID();db.sql("insert into ouf_onboarding.consumer_compatibility_attestation(attestation_id,onboarding_version_id,consumer,configuration_hash,compatible,detail,actor_subject) values(:i,:v,'INGESTION_RUNTIME',:h,:c,:d,:a)").param("i",id).param("v",versionId).param("h",v.get("configuration_hash")).param("c",compatible).param("d",detail).param("a",actor.subject()).update();audit(sourceId,versionId,correlation,actor,"INGESTION_COMPAT_ATTESTED",Map.of("compatible",compatible));return db.sql("select attestation_id,onboarding_version_id,consumer,configuration_hash,compatible,detail,actor_subject,created_at from ouf_onboarding.consumer_compatibility_attestation where attestation_id=:i").param("i",id).query().singleRow();
+    if(!"SERVICE".equals(actor.type())||!actor.capabilities().contains("ouf.ingestion.configuration.attest"))throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_INGESTION_ATTESTATION_AUTHORITY_REQUIRED","Compatibility attestation requires the Authorization-owned Ingestion Runtime capability");
+    return attestIngestionCompatibilityBound(sourceId,versionId,null,compatible,detail,actor,correlation);
   }
   @Transactional public Map<String,Object> attestIngestionCompatibilityBound(String sourceId,UUID versionId,String hash,boolean compatible,String detail,Actor actor,String correlation){
-    if(hash==null)return attestIngestionCompatibility(sourceId,versionId,compatible,detail,actor,correlation);
     requireCompatibilityActor(actor,"ouf.ingestion.configuration.attest");
-    db.sql("select onboarding_version_id from ouf_onboarding.onboarding_version where onboarding_version_id=:v for update").param("v",versionId).query(UUID.class).single();
-    var current=version(sourceId,versionId);requireCompatibilityHash(current,hash);
+    db.sql("select onboarding_version_id from ouf_onboarding.onboarding_version where onboarding_version_id=:v for update").param("v",versionId).query(UUID.class).optional();
+    var current=version(sourceId,versionId);
+    if(hash!=null) requireCompatibilityHash(current,hash);
+    else hash=(String)current.get("configuration_hash");
+    boolean frozen=Set.of("IN_REVIEW","APPROVED").contains(current.get("state"));
+    if(!frozen && !Set.of("ACTIVE","SUPERSEDED").contains(current.get("state")))
+      throw invalid("Compatibility may be attested only for a frozen version");
     var rows=compatibilityRows(versionId,hash);
-    if(!rows.isEmpty()&&Objects.equals(rows.getFirst().get("compatible"),compatible))return rows.getFirst();
-    return attestIngestionCompatibility(sourceId,versionId,compatible,detail,actor,correlation);
+    // The sender probes again after a lost answer: a new count is not a new verdict.
+    if(!rows.isEmpty() && Objects.equals(rows.getFirst().get("compatible"),compatible)) return rows.getFirst();
+    if(!frozen) throw invalid("Compatibility may be attested only for a frozen version");
+    UUID id=UUID.randomUUID();
+    db.sql("insert into ouf_onboarding.consumer_compatibility_attestation(attestation_id,onboarding_version_id,consumer,configuration_hash,compatible,detail,actor_subject) values(:i,:v,'INGESTION_RUNTIME',:h,:c,:d,:a)")
+        .param("i",id).param("v",versionId).param("h",hash).param("c",compatible).param("d",detail).param("a",actor.subject()).update();
+    audit(sourceId,versionId,correlation,actor,"INGESTION_COMPAT_ATTESTED",Map.of("compatible",compatible));
+    return compatibilityRows(versionId,hash).getFirst();
   }
   public Map<String,Object> ingestionCompatibility(String sourceId,UUID versionId,String hash,Actor actor){
     requireCompatibilityActor(actor,"ouf.onboarding.configuration.read");requireCompatibilityHash(version(sourceId,versionId),hash);

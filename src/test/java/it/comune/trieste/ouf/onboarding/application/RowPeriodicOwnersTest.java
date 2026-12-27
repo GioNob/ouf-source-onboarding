@@ -89,6 +89,15 @@ class RowPeriodicOwnersTest {
 
   private ObjectNode issue() { return replica(true).issue(actor(I,POST),key.source(),basis.request()); }
 
+  @Test void winnerDuringRemoteChecksIsReturnedWithoutPublishingAgain() {
+    var winner=issue();
+    clearInvocations(slots,evidence);
+    when(slots.issued(key,basis.request())).thenReturn(Optional.empty(),Optional.of(winner));
+    assertEquals(winner,issue());
+    verify(slots,never()).publish(any(),anyLong(),any());
+    verify(evidence,never()).retain(any(),anyBoolean());
+  }
+
   @Test void replayRereadsFourIndependentProofsForOneHash() {
     var pair=issue();
     assertEquals(pair,issue());

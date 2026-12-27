@@ -55,6 +55,8 @@ class RowExchangeApi {
         throw new IllegalArgumentException("ROW_IDEMPOTENCY");
       if(!actor.tenantId().equals(event.at("/lot/scope/tenant").textValue()) || !actor.scopes().equals(java.util.Set.of("ouf.onboarding.lot-outcome.write")))
         throw new SecurityException();
+    } else if(!keys.isEmpty() && (keys.size()!=1 || !keys.getFirst().equals(event.path("outcomeHash").textValue()))) {
+      return ResponseEntity.status(HttpStatus.CONFLICT).cacheControl(CacheControl.noStore()).build();
     }
     var receipt=exchange.receive(actor,event);
     if (receipt==null) return ResponseEntity.status(HttpStatus.CONFLICT).cacheControl(CacheControl.noStore()).build();
