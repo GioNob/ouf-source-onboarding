@@ -135,8 +135,8 @@ class LocalMandatePostgresTest {
     var settings = new AnalysisMandateSettings(s.installation(),s.issuer(),s.mcpWorkload(),s.thsClient(),
         hashes.ofBytes(der).substring(7),null,null,s.clockSkewMs(),s.mode(),s.local());
     var controller = BeanUtils.instantiateClass(AnalysisMandateApi.class.getDeclaredConstructor(
-        AnalysisMandateSettings.class,AnalysisMandateRegistry.class,ObjectMapper.class,CanonicalHash.class),
-        settings,replica(),json,hashes);
+        AnalysisMandateSettings.class,AnalysisMandateRegistry.class,ObjectMapper.class),
+        settings,replica(),json);
     var mvc = MockMvcBuilders.standaloneSetup(controller).build();
     try {
       db.sql("delete from ouf_authorization.active_policy_bundle where singleton_key").update();
