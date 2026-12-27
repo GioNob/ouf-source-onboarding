@@ -15,6 +15,8 @@ import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 @SpringBootTest(properties = {
+    "spring.task.scheduling.pool.size=3", "spring.task.scheduling.thread-name-prefix=probe-test-",
+    "spring.task.scheduling.shutdown.await-termination=true",
     "ouf.iam.enabled=true", "ouf.iam.issuer=https://iam.invalid", "ouf.iam.audience=gateway",
     "ouf.authorization.ths.enabled=true", "ouf.authorization.ths.public-origin=https://ouf.invalid",
     "spring.security.oauth2.client.registration.ouf-ths.provider=ente",
@@ -41,6 +43,19 @@ class StartupContextTest {
   static IamKeys jwtDecoder() {
     return new IamKeys("https://iam.invalid", "gateway", Clock.fixed(Instant.EPOCH, ZoneOffset.UTC),
         url -> { throw new StartupCheck.Waiting(); });
+  }
+
+  @Test void schedulerUsesBootSettings(@Autowired org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler scheduler) {
+    org.assertj.core.api.Assertions.assertThat(scheduler.getScheduledThreadPoolExecutor().getCorePoolSize()).isEqualTo(3);
+    org.assertj.core.api.Assertions.assertThat(scheduler.getThreadNamePrefix()).isEqualTo("probe-test-");
+    org.assertj.core.api.Assertions.assertThat(scheduler).extracting("waitForTasksToCompleteOnShutdown").isEqualTo(true);
+  }
+
+  @Test void poolKeepsDefaults() throws Exception {
+    var env = new org.springframework.boot.env.YamlPropertySourceLoader().load("production",
+        new org.springframework.core.io.ClassPathResource("application.yml")).getFirst();
+    org.assertj.core.api.Assertions.assertThat(env.getProperty("spring.datasource.hikari.minimum-idle")).isNull();
+    org.assertj.core.api.Assertions.assertThat(env.getProperty("spring.datasource.hikari.connection-timeout")).isNull();
   }
 
   @Test void dependenciesDown(@Autowired MockMvc http) throws Exception {

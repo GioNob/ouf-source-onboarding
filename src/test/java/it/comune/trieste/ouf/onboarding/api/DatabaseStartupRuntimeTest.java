@@ -59,6 +59,19 @@ class DatabaseStartupRuntimeTest {
       http.perform(get("/actuator/health/readiness")).andExpect(status().isOk());
       assertThat(db.sql("select count(*) from ouf_authorization.capability_registration")
           .query(Long.class).single()).isPositive();
+      var time = (ManualClock) startupClock;
+      ((PausedDatabase) dataSource).online = false;
+      time.now.set(Instant.EPOCH.plusSeconds(16));
+      startup.database.poll();
+      http.perform(get("/actuator/health/readiness")).andExpect(status().isOk());
+      time.now.set(Instant.EPOCH.plusSeconds(22));
+      startup.database.poll();
+      http.perform(get("/actuator/health/readiness")).andExpect(status().isServiceUnavailable());
+      http.perform(get("/actuator/health/liveness")).andExpect(status().isOk());
+      ((PausedDatabase) dataSource).online = true;
+      time.now.set(Instant.EPOCH.plusSeconds(40));
+      startup.database.poll();
+      http.perform(get("/actuator/health/readiness")).andExpect(status().isOk());
     } finally {
       ((ManualClock) startupClock).now.remove();
     }

@@ -10,9 +10,6 @@ spring:
       # Short queries only: compiling one can take seconds, running it takes milliseconds.
       connection-init-sql: set jit=off
       initialization-fail-timeout: -1
-      minimum-idle: 0
-      connection-timeout: 5000
-      validation-timeout: 2000
       data-source-properties:
         connectTimeout: 4
         loginTimeout: 5

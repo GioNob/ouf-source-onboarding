@@ -44,6 +44,9 @@ class StartupAvailability implements HealthIndicator, ApplicationRunner {
         }
       } catch (SQLException | RuntimeException failure) {
         if (failure instanceof StartupCheck.Waiting || temporary(failure)) throw new StartupCheck.Waiting();
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+          if (cause instanceof SQLException) throw new StartupCheck.Invalid();
+        }
         throw new IllegalStateException("Onboarding database initialization failed", failure);
       }
     });
@@ -72,44 +75,40 @@ class StartupAvailability implements HealthIndicator, ApplicationRunner {
   @Override public void run(ApplicationArguments arguments) {
     if (iam != null) iam.check.poll();
     database.poll();
-    if (iam != null) watch(iam.check, "IAM");
-    watch(database, "DATABASE");
+    if (iam != null) watch(iam.check);
+    watch(database);
   }
 
-  private void watch(StartupCheck check, String name) {
-    observers.scheduleWithFixedDelay(() -> {
-      try { check.poll(); }
-      catch (RuntimeException invalid) {
-        org.slf4j.LoggerFactory.getLogger(StartupAvailability.class).error("Invalid startup dependency {}", name);
-      }
-    }, 1, 1, TimeUnit.SECONDS);
+  private void watch(StartupCheck check) {
+    observers.scheduleWithFixedDelay(check::poll, 1, 1, TimeUnit.SECONDS);
   }
 
   @PreDestroy void stop() { observers.shutdownNow(); }
 
-  private boolean databaseReady() { return database.state() == StartupCheck.State.READY; }
-  private boolean iamReady() { return iam == null || iam.check.state() == StartupCheck.State.READY; }
+  private boolean iamReady() { return iam == null || iam.ready(); }
 
   @Override public Health health() {
-    var health = databaseReady() && iamReady() ? Health.up() : Health.outOfService();
-    if (!databaseReady()) health.withDetail("DATABASE", database.state().name());
-    if (!iamReady()) health.withDetail(iam.function(), iam.check.state().name());
+    var db = database.result();
+    boolean databaseReady = db.started() && db.failures() < 2;
+    boolean iamReady = iamReady();
+    var health = databaseReady && iamReady ? Health.up() : Health.outOfService();
+    if (db.state() != StartupCheck.State.READY) health.withDetail("DATABASE", db.state().name());
+    if (iam != null && (!iamReady || iam.check.state() != StartupCheck.State.READY))
+      health.withDetail(iam.function(), iam.check.state() == StartupCheck.State.INVALID ? "INVALID" : "WAITING");
     return health.build();
   }
 
   @Bean FilterRegistrationBean<Filter> startupBarrier() {
     Filter filter = (request, response, chain) -> {
       var r = (HttpServletRequest) request;
+      var db = database.result();
       var path = r.getRequestURI().substring(r.getContextPath().length());
       if (path.equals("/actuator/health") || path.startsWith("/actuator/health/")
-          || databaseReady() && iamReady()) {
+          || db.started() && iamReady()) {
         chain.doFilter(request, response);
       } else {
         var s = (HttpServletResponse) response;
-        if (database.state() == StartupCheck.State.INVALID || iam != null && iam.check.state() == StartupCheck.State.INVALID) {
-          ThsErrors.respond(r, s, 500);
-          return;
-        }
+        // An invalid answer is checked again too: health names it, people see a wait.
         s.setHeader("X-OUF-Startup", "waiting");
         s.setHeader("Retry-After", "5");
         ThsErrors.respond(r, s, 503);
@@ -121,10 +120,10 @@ class StartupAvailability implements HealthIndicator, ApplicationRunner {
   }
 
   // All module workers use fixed delay. Keep their cadence, without touching an unmigrated database.
-  @Bean ThreadPoolTaskScheduler taskScheduler() {
-    return new ThreadPoolTaskScheduler() {
+  @Bean ThreadPoolTaskScheduler taskScheduler(org.springframework.boot.task.ThreadPoolTaskSchedulerBuilder builder) {
+    return builder.configure(new ThreadPoolTaskScheduler() {
       private Runnable guarded(Runnable task) {
-        return () -> { if (databaseReady()) task.run(); };
+        return () -> { if (database.result().started()) task.run(); };
       }
       @Override public ScheduledFuture<?> scheduleWithFixedDelay(Runnable task, Instant start, Duration delay) {
         return super.scheduleWithFixedDelay(guarded(task), start, delay);
@@ -132,6 +131,6 @@ class StartupAvailability implements HealthIndicator, ApplicationRunner {
       @Override public ScheduledFuture<?> scheduleWithFixedDelay(Runnable task, Duration delay) {
         return super.scheduleWithFixedDelay(guarded(task), delay);
       }
-    };
+    });
   }
 }

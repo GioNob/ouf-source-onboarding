@@ -38,11 +38,12 @@ public class IamSecurityConfiguration {
   @Bean
   JwtDecoder jwtDecoder(
       @Value("${ouf.iam.issuer}") String issuer,
-      @Value("${ouf.iam.audience}") String audience) {
+      @Value("${ouf.iam.audience}") String audience,
+      @Value("${ouf.iam.key-max-age:15m}") java.time.Duration maxAge, java.time.Clock startupClock) {
     if (issuer == null || issuer.isBlank() || audience == null || audience.isBlank()) {
       throw new IllegalStateException("OUF IAM issuer and audience are required");
     }
-    return new IamKeys(issuer, audience);
+    return new IamKeys(issuer, audience, startupClock, maxAge);
   }
 
   static OAuth2TokenValidator<Jwt> requiredAudienceValidator(String audience) {

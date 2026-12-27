@@ -37,10 +37,10 @@ class StartupAvailabilityTest {
       if (calls.incrementAndGet() == 1) response(429, "3600").get(ISSUER);
     });
     check.poll();
-    at(3599);
+    at(299);
     check.poll();
     assertThat(calls.get()).isOne();
-    at(3600);
+    at(300);
     check.poll();
     assertThat(check.state()).isEqualTo(StartupCheck.State.READY);
   }
@@ -52,7 +52,7 @@ class StartupAvailabilityTest {
     return new IamKeys.Transport(clock, http, json);
   }
 
-  @Test void oneObserverRecoversAfterDaysThenClosesAgainOnKeyLoss() throws Exception {
+  @Test void oneObserverRecoversAfterDaysThenUsesVerifiedKeysUntilExpiry() throws Exception {
     at(0);
     var key = new RSAKeyGenerator(2048).keyID("one").generate();
     var jwks = json.readTree(new com.nimbusds.jose.jwk.JWKSet(key.toPublicJWK()).toString());
@@ -79,16 +79,18 @@ class StartupAvailabilityTest {
     IntStream.range(0,100).parallel().forEach(i -> keys.check.poll());
     assertThat(keys.check.state()).isEqualTo(StartupCheck.State.READY);
     assertThat(clients.findByRegistrationId("ouf-ths").getProviderDetails().getIssuerUri()).isEqualTo(ISSUER);
-    var jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("one").build(),
-        new JWTClaimsSet.Builder().subject("user").issuer(ISSUER).audience("gateway")
-            .expirationTime(java.util.Date.from(Instant.parse("2099-01-01T00:00:00Z"))).build());
-    jwt.sign(new RSASSASigner(key));
-    assertThat(keys.decode(jwt.serialize()).getSubject()).isEqualTo("user");
+    var jwt = token(key);
+    assertThat(keys.decode(jwt).getSubject()).isEqualTo("user");
     assertThat(calls.get()).isEqualTo(152);
     at(165060);
     keys.check.poll();
     assertThat(keys.function()).isEqualTo("IAM_PUBLIC_KEYS");
-    assertThatThrownBy(() -> keys.decode(jwt.serialize())).isInstanceOf(JwtException.class);
+    assertThat(keys.decode(jwt).getSubject()).isEqualTo("user");
+    at(165840);
+    keys.check.poll();
+    assertThat(keys.decode(jwt).getSubject()).isEqualTo("user");
+    at(165960);
+    assertThatThrownBy(() -> keys.decode(jwt)).isInstanceOf(JwtException.class);
   }
 
   private MockEnvironment settings(String issuer) {
@@ -99,14 +101,15 @@ class StartupAvailabilityTest {
         .withProperty("spring.security.oauth2.client.provider.ente.issuer-uri",issuer);
   }
 
-  @Test void issuerDriftAndMissingSecretFailImmediately() {
+  @Test void localConfigurationFailsImmediatelyAndRemoteDriftClosesAdmission() {
     at(0);
     var keys = new IamKeys(ISSUER,"gateway",clock,url -> json.createObjectNode().put("issuer","another"));
+    assertThatThrownBy(() -> new IamKeys("broken","gateway",clock,url -> null)).hasMessageContaining("IAM");
     var ths = new PermissionThsSecurity();
     assertThatThrownBy(() -> ths.thsRegistrations(settings("another"),keys,ISSUER)).hasMessageContaining("issuer");
     var absent = settings(ISSUER).withProperty("spring.security.oauth2.client.registration.ouf-ths.client-secret"," ");
     assertThatThrownBy(() -> ths.thsRegistrations(absent,keys,ISSUER)).hasMessageContaining("secret");
-    assertThatThrownBy(keys.check::poll).hasMessageContaining("issuer mismatch");
+    keys.check.poll();
     assertThat(keys.check.state()).isEqualTo(StartupCheck.State.INVALID);
   }
 
@@ -149,7 +152,7 @@ class StartupAvailabilityTest {
     try (var nimbus = mockStatic(NimbusJwtDecoder.class)) {
       nimbus.when(() -> NimbusJwtDecoder.withIssuerLocation("https://iam.invalid"))
           .thenThrow(new IllegalStateException("offline"));
-      var decoder = new IamSecurityConfiguration().jwtDecoder("https://iam.invalid", "gateway");
+      var decoder = new IamSecurityConfiguration().jwtDecoder("https://iam.invalid", "gateway", Duration.ofMinutes(15), clock);
       assertThatThrownBy(() -> decoder.decode("unverified")).isInstanceOf(JwtException.class);
       nimbus.verifyNoInteractions();
     }
@@ -161,5 +164,218 @@ class StartupAvailabilityTest {
     assertThat(response.getStatus()).isEqualTo(503);
     assertThat(response.getContentAsString()).contains("In attesa", "automaticamente").doesNotContain("Errore 503");
     assertThat(response.getHeader("Refresh")).isNotBlank();
+  }
+
+  @Test void localProbeBackoffStaysWithin72Seconds() {
+    var calls = new AtomicInteger();
+    var probe = new StartupCheck(clock, 60, () -> {
+      calls.incrementAndGet();
+      throw new StartupCheck.Waiting();
+    });
+    for (int i = 0; i < 10; i++) {
+      at(72L * i);
+      probe.poll();
+      assertThat(calls.get()).isEqualTo(i + 1);
+    }
+  }
+
+  private String token(com.nimbusds.jose.jwk.RSAKey key) throws Exception {
+    var jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(key.getKeyID()).build(),
+        new JWTClaimsSet.Builder().subject("user").issuer(ISSUER).audience("gateway")
+            .expirationTime(java.util.Date.from(Instant.parse("2099-01-01T00:00:00Z"))).build());
+    jwt.sign(new RSASSASigner(key));
+    return jwt.serialize();
+  }
+
+  @Test void refusedDiscoveryIsVisibleAndRechecked() throws Exception {
+    at(0);
+    var key = new RSAKeyGenerator(2048).keyID("one").generate();
+    var jwks = json.readTree(new com.nimbusds.jose.jwk.JWKSet(key.toPublicJWK()).toString());
+    var calls = new AtomicInteger();
+    var keys = new IamKeys(ISSUER, "gateway", clock, url -> {
+      if (calls.incrementAndGet() == 1) return response(404, "bad").get(url);
+      return url.endsWith("/keys") ? jwks : json.createObjectNode().put("issuer",ISSUER).put("jwks_uri",ISSUER+"/keys");
+    });
+    keys.check.poll();
+    assertThat(keys.check.state()).isEqualTo(StartupCheck.State.INVALID);
+    assertThat(keys.function()).isEqualTo("IAM");
+    at(6);
+    keys.check.poll();
+    assertThat(keys.decode(token(key)).getSubject()).isEqualTo("user");
+  }
+
+  @Test void strangeAnswersKeepVerifiedKeysOnlyUntilTheyExpire() throws Exception {
+    var key = new RSAKeyGenerator(2048).keyID("one").generate();
+    var jwt = token(key);
+    var jwks = json.readTree(new com.nimbusds.jose.jwk.JWKSet(key.toPublicJWK()).toString());
+    var calls = new AtomicInteger();
+    var keys = new IamKeys(ISSUER, "gateway", clock, url -> {
+      if (url.endsWith("/keys")) return jwks;
+      int call = calls.incrementAndGet();
+      if (call > 1 && call % 2 == 0) return response(404, "bad").get(url);
+      return json.createObjectNode().put("issuer",call == 1 ? ISSUER : "another").put("jwks_uri",ISSUER+"/keys");
+    });
+    at(0);
+    keys.check.poll();
+    for (long second = 72; second < 900; second += 72) {
+      at(second);
+      keys.check.poll();
+      assertThat(keys.check.state()).isEqualTo(StartupCheck.State.INVALID);
+      assertThat(keys.decode(jwt).getSubject()).isEqualTo("user");
+    }
+    at(900);
+    assertThat(keys.ready()).isFalse();
+    assertThatThrownBy(() -> keys.decode(jwt)).isInstanceOf(JwtException.class);
+  }
+
+  @Test void rotationAndConcurrentMissesUseOnlyOneEarlyProbePerThirtySeconds() throws Exception {
+    at(0);
+    var old = new RSAKeyGenerator(2048).keyID("old").generate();
+    var next = new RSAKeyGenerator(2048).keyID("next").generate();
+    var known = token(old);
+    var unknown = token(next);
+    var calls = new AtomicInteger();
+    var keys = new IamKeys(ISSUER, "gateway", clock, url -> {
+      if (!url.endsWith("/keys")) {
+        calls.incrementAndGet();
+        return json.createObjectNode().put("issuer",ISSUER).put("jwks_uri",ISSUER+"/keys");
+      }
+      if (calls.get() == 2) throw new StartupCheck.Waiting();
+      return json.valueToTree(new com.nimbusds.jose.jwk.JWKSet(
+          (calls.get() == 1 ? old : next).toPublicJWK()).toJSONObject());
+    });
+    keys.check.poll();
+    at(1);
+    IntStream.range(0,100).parallel().forEach(i -> {
+      assertThatThrownBy(() -> keys.decode(unknown)).isInstanceOf(JwtException.class);
+      keys.check.poll();
+    });
+    assertThat(calls.get()).isEqualTo(2);
+    assertThat(keys.decode(known).getSubject()).isEqualTo("user");
+    at(2);
+    assertThatThrownBy(() -> keys.decode(unknown)).isInstanceOf(JwtException.class);
+    keys.check.poll();
+    assertThat(calls.get()).isEqualTo(2);
+    at(31);
+    keys.check.poll();
+    assertThat(keys.decode(unknown).getSubject()).isEqualTo("user");
+    assertThatThrownBy(() -> keys.decode(known)).isInstanceOf(JwtException.class);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"28P01", "08001"})
+  void databaseReadinessDebouncesWithoutClosingAdmission(String sqlState) throws Exception {
+    at(0);
+    var source = mock(javax.sql.DataSource.class);
+    var connection = mock(java.sql.Connection.class);
+    when(connection.isValid(2)).thenReturn(true);
+    when(source.getConnection()).thenThrow(new java.sql.SQLException("denied",sqlState)).thenReturn(connection)
+        .thenThrow(new java.sql.SQLException("offline","08001"), new java.sql.SQLException("offline","08001"))
+        .thenReturn(connection);
+    var beans = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+    var auth = mock(AuthorizationRuntimeSynchronizer.class);
+    var startup = new StartupAvailability(source,beans.getBeanProvider(org.flywaydb.core.Flyway.class),
+        auth, mock(ReleaseCapabilityRegistration.class), beans.getBeanProvider(JwtDecoder.class), clock);
+    startup.database.poll();
+    assertThat(startup.health().getDetails()).containsEntry("DATABASE",sqlState.equals("28P01") ? "INVALID" : "WAITING");
+    at(6);
+    startup.database.poll();
+    at(16);
+    startup.database.poll();
+    assertThat(startup.health().getStatus().getCode()).isEqualTo("UP");
+    at(22);
+    startup.database.poll();
+    assertThat(startup.health().getStatus().getCode()).isEqualTo("OUT_OF_SERVICE");
+    var chain = new MockFilterChain();
+    var request = new MockHttpServletRequest("GET", "/api/onboarding/v1/sources/test");
+    startup.startupBarrier().getFilter().doFilter(request, new MockHttpServletResponse(), chain);
+    assertThat(chain.getRequest()).isSameAs(request);
+    at(40);
+    startup.database.poll();
+    assertThat(startup.health().getStatus().getCode()).isEqualTo("UP");
+    verify(auth).initialize();
+  }
+
+  @Test void onlyAnEmptyKeySetClosesBeforeTheVerifiedKeysExpire() throws Exception {
+    var key = new RSAKeyGenerator(2048).keyID("one").generate();
+    var jwt = token(key);
+    var jwks = json.readTree(new com.nimbusds.jose.jwk.JWKSet(key.toPublicJWK()).toString());
+    var http = new OkHttpClient.Builder().addInterceptor(chain -> {
+      throw new javax.net.ssl.SSLHandshakeException("fixture");
+    }).build();
+    var calls = new AtomicInteger();
+    var keys = new IamKeys(ISSUER, "gateway", clock, url -> {
+      if (!url.endsWith("/keys"))
+        return json.createObjectNode().put("issuer",ISSUER).put("jwks_uri",ISSUER+"/keys");
+      return switch (calls.incrementAndGet()) {
+        case 2 -> new IamKeys.Transport(clock,http,json).get(url);
+        case 3 -> json.createObjectNode().set("keys", json.createArrayNode());
+        case 4 -> throw new StartupCheck.Waiting();
+        default -> jwks;
+      };
+    });
+    at(0);
+    keys.check.poll();
+    assertThat(keys.decode(jwt).getSubject()).isEqualTo("user");
+    for (int i = 1; i <= 3; i++) {
+      at(72L * i);
+      keys.check.poll();
+      assertThat(keys.function()).isEqualTo("IAM_PUBLIC_KEYS");
+      assertThat(keys.check.state()).isEqualTo(i == 3 ? StartupCheck.State.WAITING : StartupCheck.State.INVALID);
+      // A failed handshake keeps the verified keys. An empty key set of the verified issuer closes.
+      if (i == 1) assertThat(keys.decode(jwt).getSubject()).isEqualTo("user");
+      else assertThatThrownBy(() -> keys.decode(jwt)).isInstanceOf(JwtException.class);
+    }
+    at(288);
+    keys.check.poll();
+    assertThat(keys.decode(jwt).getSubject()).isEqualTo("user");
+  }
+
+  @Test void configuredExpiryClosesHttpAndReadinessEvenBetweenTicks() throws Exception {
+    at(0);
+    var key = new RSAKeyGenerator(2048).keyID("one").generate();
+    var jwks = json.readTree(new com.nimbusds.jose.jwk.JWKSet(key.toPublicJWK()).toString());
+    var keys = new IamKeys(ISSUER, "gateway", clock, url -> {
+      if (clock.instant().isAfter(Instant.EPOCH)) throw new StartupCheck.Waiting();
+      return url.endsWith("/keys") ? jwks : json.createObjectNode().put("issuer",ISSUER).put("jwks_uri",ISSUER+"/keys");
+    }, Duration.ofSeconds(75));
+    var source = mock(javax.sql.DataSource.class);
+    var connection = mock(java.sql.Connection.class);
+    when(connection.isValid(2)).thenReturn(true);
+    when(source.getConnection()).thenReturn(connection);
+    var beans = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+    beans.registerSingleton("keys", keys);
+    var startup = new StartupAvailability(source,beans.getBeanProvider(org.flywaydb.core.Flyway.class),
+        mock(AuthorizationRuntimeSynchronizer.class), mock(ReleaseCapabilityRegistration.class),
+        beans.getBeanProvider(JwtDecoder.class), clock);
+    startup.database.poll();
+    keys.check.poll();
+    at(60);
+    keys.check.poll();
+    var filter = startup.startupBarrier().getFilter();
+    var request = new MockHttpServletRequest("GET", "/api/onboarding/v1/sources/test");
+    var response = new MockHttpServletResponse();
+    var chain = new MockFilterChain();
+    filter.doFilter(request, response, chain);
+    assertThat(chain.getRequest()).isSameAs(request);
+    assertThat(startup.health().getStatus().getCode()).isEqualTo("UP");
+    at(75);
+    filter.doFilter(request, response, new MockFilterChain());
+    assertThat(response.getStatus()).isEqualTo(503);
+    assertThat(startup.health().getStatus().getCode()).isEqualTo("OUT_OF_SERVICE");
+  }
+
+  @Test void localInitializationFailureStillStopsStartup() throws Exception {
+    at(0);
+    var source = mock(javax.sql.DataSource.class);
+    var connection = mock(java.sql.Connection.class);
+    when(connection.isValid(2)).thenReturn(true);
+    when(source.getConnection()).thenReturn(connection);
+    var beans = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+    var auth = mock(AuthorizationRuntimeSynchronizer.class);
+    doThrow(new IllegalStateException("local configuration")).when(auth).initialize();
+    var startup = new StartupAvailability(source,beans.getBeanProvider(org.flywaydb.core.Flyway.class),
+        auth, mock(ReleaseCapabilityRegistration.class), beans.getBeanProvider(JwtDecoder.class), clock);
+    assertThatThrownBy(startup.database::poll).hasRootCauseMessage("local configuration");
   }
 }

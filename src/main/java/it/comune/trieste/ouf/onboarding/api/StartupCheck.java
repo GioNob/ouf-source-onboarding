@@ -4,16 +4,20 @@ import java.time.*;
 import it.comune.trieste.ouf.onboarding.application.RowRetry;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** One background observer per dependency. Requests and health probes only read its snapshot. */
+/** One background observer per dependency. Requests can signal a miss but never perform I/O. */
 final class StartupCheck {
   enum State { WAITING, READY, INVALID }
   private final AtomicBoolean busy = new AtomicBoolean();
   private final Clock clock;
   private final Runnable check;
   private final int refreshSeconds;
-  private volatile State state = State.WAITING;
+  private volatile Result result = new Result(State.WAITING, false, 0);
   private Instant due = Instant.MIN;
-  private int step;
+  private Instant earlyAllowed = Instant.MIN;
+  private Instant retryAfter = Instant.MIN;
+  private final AtomicBoolean requested = new AtomicBoolean();
+
+  record Result(State state, boolean started, int failures) {}
 
   StartupCheck(Clock clock, int refreshSeconds, Runnable check) {
     this.clock = clock;
@@ -21,27 +25,46 @@ final class StartupCheck {
     this.check = check;
   }
 
-  State state() { return state; }
+  State state() { return result.state(); }
+  Result result() { return result; }
+  void requestRefresh() { requested.set(true); }
 
   void poll() {
     if (!busy.compareAndSet(false, true)) return;
     try {
-      if (state == State.INVALID || clock.instant().isBefore(due)) return;
+      var now = clock.instant();
+      if (now.isBefore(retryAfter)) return;
+      if (now.isBefore(due)) {
+        if (now.isBefore(earlyAllowed) || !requested.getAndSet(false)) return;
+        earlyAllowed = now.plusSeconds(30);
+      } else {
+        requested.set(false);
+      }
       check.run();
-      step = 0;
       due = clock.instant().plusSeconds(refreshSeconds);
-      state = State.READY;
+      result = new Result(State.READY, true, 0);
     } catch (Waiting unavailable) {
-      state = State.WAITING;
-      due = clock.instant().plusSeconds(RowRetry.seconds(step));
-      if (step < Integer.MAX_VALUE) step++;
-      if (unavailable.until.isAfter(due)) due = unavailable.until;
-    } catch (RuntimeException permanent) {
-      state = State.INVALID;
-      throw permanent;
+      failed(State.WAITING, unavailable.until);
+    } catch (Invalid invalid) {
+      failed(State.INVALID, invalid.until);
     } finally {
       busy.set(false);
     }
+  }
+
+  // Local probes v1: keep sampling at 5/15/60s (+ jitter), even after a long outage.
+  private void failed(State state, Instant hint) {
+    var now = clock.instant();
+    var previous = result;
+    due = now.plusSeconds(RowRetry.seconds(Math.min(2, previous.failures())));
+    retryAfter = hint.isAfter(now.plusSeconds(300)) ? now.plusSeconds(300) : hint;
+    result = new Result(state, previous.started(), Math.min(2, previous.failures() + 1));
+  }
+
+  static final class Invalid extends IllegalStateException {
+    final Instant until;
+    Invalid() { this(Instant.MIN); }
+    Invalid(Instant until) { this.until = until; }
   }
 
   static final class Waiting extends RuntimeException {
