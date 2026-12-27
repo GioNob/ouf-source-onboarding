@@ -54,6 +54,8 @@ abstract class RowCsvPracticeFixture {
   @MockitoBean RowSemantic semantic;
   @MockitoBean RowModelArchive archive;
   @MockitoBean AuthorizationPolicyRegistry grants;
+  // Its background refresh would call the registry while a test is stubbing it.
+  @MockitoBean it.comune.trieste.ouf.onboarding.authorization.AuthorizationRuntimeSynchronizer synchronizer;
 
   static byte[] small(int rows) {
     var text=new StringBuilder("sigla;titolo\n");

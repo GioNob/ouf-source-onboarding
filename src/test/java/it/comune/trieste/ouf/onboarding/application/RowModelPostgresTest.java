@@ -37,6 +37,8 @@ class RowModelPostgresTest {
   @Autowired RowModelArchive archive;
   @Autowired RowModelService configuredService;
   @MockitoBean AuthorizationPolicyRegistry grants;
+  // Its background refresh would call the registry while a test is stubbing it.
+  @MockitoBean it.comune.trieste.ouf.onboarding.authorization.AuthorizationRuntimeSynchronizer synchronizer;
   @MockitoBean it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateRegistry mandates;
   @MockitoBean SourceApiService sources;
   @MockitoBean RowSemantic semantic;

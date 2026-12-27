@@ -55,6 +55,8 @@ class RowCsvPersistenceTest {
   @MockitoBean RowSemantic semantic;
   @MockitoBean RowModelArchive archive;
   @MockitoBean AuthorizationPolicyRegistry grants;
+  // Its background refresh would call the registry while a test is stubbing it.
+  @MockitoBean it.comune.trieste.ouf.onboarding.authorization.AuthorizationRuntimeSynchronizer synchronizer;
   private final UUID asset=UUID.randomUUID(),profile=UUID.randomUUID();
   private final String tenant=UUID.randomUUID().toString();
   private final PrincipalContext user=new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,"mcp",

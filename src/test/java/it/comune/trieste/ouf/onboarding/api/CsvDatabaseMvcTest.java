@@ -86,6 +86,8 @@ class CsvDatabaseMvcTest {
   @MockitoBean RowExchange exchange;
   @MockitoBean RowIngestionDecision decisions;
   @MockitoBean AuthorizationPolicyRegistry policies;
+  // Its background refresh would call the registry while a test is stubbing it.
+  @MockitoBean it.comune.trieste.ouf.onboarding.authorization.AuthorizationRuntimeSynchronizer synchronizer;
   @MockitoBean AnalysisMandateSettings settings;
   @MockitoBean AnalysisMandateRegistry registry;
   @MockitoBean PermissionDelegationVerifier verifier;

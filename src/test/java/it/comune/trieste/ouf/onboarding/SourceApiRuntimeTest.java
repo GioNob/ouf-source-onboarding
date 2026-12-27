@@ -85,6 +85,8 @@ class SourceApiRuntimeTest {
   @Autowired ManagedOnboardingReviewService reviews;
   @Autowired OnboardingService onboarding;
   @MockitoBean AuthorizationPolicyRegistry grants;
+  // Its background refresh would call the registry while a test is stubbing it.
+  @MockitoBean it.comune.trieste.ouf.onboarding.authorization.AuthorizationRuntimeSynchronizer synchronizer;
   @Autowired SourceRevisionService revisions;
   @Autowired SourceApiRecovery recovery;
   @Autowired SourceApiService service;
