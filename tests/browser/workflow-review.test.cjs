@@ -689,7 +689,7 @@ async function semanticBatchReview(browser, base) {
     current = {...card.items[0],challenge_id:card.items[0].challengeId,reviewBatchId:card.challenge_id,status:'OPEN'};
     await page.goto(base+'/trusted-human/semantic/?challenge='+current.challenge_id);
     await page.getByText('Questa proposta si decide nella revisione del lotto').waitFor();
-    assert.equal(await page.getByRole('button').count(),0);
+    assert.deepEqual(await page.getByRole('button').allTextContents(),['Portami lì']);
     assert.equal(await page.getByRole('link',{name:'Apri la revisione del lotto'}).getAttribute('href'),'?challenge='+card.challenge_id);
     assert.deepEqual(errors,[]);
   } finally { await page.close(); }

@@ -785,7 +785,11 @@ function internetNotice(parent,kind,count) {
     if (state.draft?.status==='REFUSED') add(body,'p',explanation(state.draft.code,state.draft.notIncluded),'notice');
     if (active && state.waiting && page.input) button(body,'Rivedi le righe',()=>sendRule(page.input));
     if (active) { guide('done'); button(body,'Cambia',()=>choices()); }
-    else choices();
+    else {
+      choices();
+      // Nothing is waiting for the person: the internet is a further choice.
+      if (!state.draft && !page.result) guide('done','I dati sono già consultabili. Se vuoi metterli anche su internet, scegli qui sotto e premi «Prepara la bozza».');
+    }
   }
   // Only a confirmed navigation or a successful command may replace that exact form.
   async function refresh(editing=false,force=false,replace=null) {
