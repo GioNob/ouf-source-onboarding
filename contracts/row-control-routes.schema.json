@@ -46,6 +46,7 @@
             "enum": [
               "PREFLIGHT",
               "CHECK",
+              "CSV_VERSION",
               "PUBLISH",
               "WITHDRAW",
               "VISIBILITY",
@@ -154,6 +155,14 @@
               ]
             },
             "maxProperties": 11
+          },
+          {
+            "properties": {
+              "operation": {"const": "CSV_VERSION"},
+              "sourceId": {"const": "$CSV"},
+              "url": {"pattern": "^https://[^/?#@\\s]+/api/internal/v1/udp/csv-version$"}
+            },
+            "maxProperties": 10
           },
           {
             "properties": {
@@ -479,6 +488,16 @@
                 "scope": {"const": "ouf.udp.onboarding.visibility.write"},
                 "url": {"pattern": "/api/internal/v1/udp/row-model/onboarding/visibility$"},
                 "lookupUrl": {"pattern": "/api/internal/v1/udp/row-model/onboarding/visibility/lookup$"}
+              }
+            },
+            {
+              "properties": {
+                "operation": {"const": "CSV_VERSION"},
+                "recipient": {"const": "UDP"},
+                "producer": {"const": "ONBOARDING"},
+                "scope": {"const": "ouf.udp.mapping.check"},
+                "url": {"pattern": "/api/internal/v1/udp/csv-version$"},
+                "tokenFile": {"description": "Use a dedicated file, distinct from CHECK and every other route. The gateway checks path uniqueness."}
               }
             },
             {

@@ -389,18 +389,33 @@ class RowCustodyRouteTest {
     verifyNoInteractions(client);
   }
 
+  private com.fasterxml.jackson.databind.node.ObjectNode versionRoute() throws Exception {
+    var enabled=parse(Files.readAllBytes(Path.of("contracts/row-control-routes.csv-version.example.json")));
+    for(var route:enabled.get("routes"))
+      if("CSV_VERSION".equals(route.path("operation").asText()))
+        return (com.fasterxml.jackson.databind.node.ObjectNode)route;
+    throw new AssertionError("Missing CSV_VERSION");
+  }
+
+  @Test void csvVersionRouteContract() throws Exception {
+    var version=versionRoute();
+    var baseline=gateway(routes->{}).rehearsalProfile(TENANT,"csv-1").binding();
+    assertThat(gateway(routes->routes.add(version.deepCopy())).rehearsalProfile(TENANT,"csv-1").binding())
+        .isEqualTo(baseline);
+    for(Consumer<ArrayNode> invalid:List.<Consumer<ArrayNode>>of(
+        routes->routes.add(version.deepCopy()).add(version.deepCopy()),
+        routes->routes.add(version.deepCopy()).add(version.deepCopy().put("tokenFile","/run/other")),
+        routes->routes.add(version.deepCopy().put("scope","ouf.ingestion.mapping.check")),
+        routes->routes.add(version.deepCopy().put("recipient","INGESTION_RUNTIME")),
+        routes->routes.add(version.deepCopy().put("tokenFile","/run/credentials/onboarding/ouf.udp.mapping.check"))))
+      assertThatThrownBy(()->gateway(invalid).rehearsalProfile(TENANT,"csv-1"))
+          .isInstanceOfSatisfying(DomainFailure.class,f->assertThat(f.code()).isEqualTo("ONB_CONFIGURATION_INVALID"));
+  }
+
   /** The comparison of a version: the same permission as the check of a candidate, no approval yet, outside the binding. */
   @Test void theComparisonOfAVersionHasItsOwnOptionalRoute() throws Exception {
-    Consumer<ArrayNode> added=routes->{
-      for(var item:routes) if("CHECK".equals(item.path("operation").asText()) && "UDP".equals(item.path("recipient").asText())) {
-        var route=((com.fasterxml.jackson.databind.node.ObjectNode)item).deepCopy();
-        route.remove("exchangeUrl");
-        routes.add(route.put("operation","CSV_VERSION").put("tokenFile","/run/tokens/csv-version") // Every operation has its own.
-            .put("url",route.get("url").asText().replaceFirst("/udp/.*","/udp/csv-version")));
-        return;
-      }
-    };
-    var gateway=gateway(added);
+    var version=versionRoute();
+    var gateway=gateway(routes->routes.add(version));
     assertThat(gateway.rehearsalProfile(TENANT,"csv-1").binding())
         .isEqualTo(gateway(routes->{}).rehearsalProfile(TENANT,"csv-1").binding());
     var request=JSON.createObjectNode().put("comparisonRef",UUID.randomUUID().toString());

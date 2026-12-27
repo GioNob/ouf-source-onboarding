@@ -169,7 +169,7 @@ jobs:
       - name: Verify Onboarding staged rollout failure recovery
         run: python -m unittest tests.test_r4a_onboarding_rollout tests.test_r4a_onboarding_failed_rollout_reconcile
       - name: Verify the managed file execution proposal JSON contract
-        run: python -m unittest tests.test_managed_file_execution_proposal_schema tests.test_codelist_doubts_contract
+        run: python -m unittest tests.test_managed_file_execution_proposal_schema tests.test_codelist_doubts_contract tests.test_row_control_routes
       - uses: actions/cache/restore@v4
         id: maven-cache
         with:
