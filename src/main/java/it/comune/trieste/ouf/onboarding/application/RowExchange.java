@@ -108,7 +108,8 @@ public class RowExchange {
         from ouf_onboarding.row_mapping_bundle b join ouf_onboarding.published_configuration p using(publication_id,source_id)
         join ouf_onboarding.source s on s.source_id=b.source_id and s.status<>'DISABLED'
         join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.onboarding_version_id
-          and v.source_id=p.source_id and v.state in ('ACTIVE','SUPERSEDED') and v.configuration_hash=p.bundle->>'configurationHash'
+          and v.source_id=p.source_id and (v.state in ('ACTIVE','SUPERSEDED') or exists(
+            select from ouf_onboarding.row_install_pending i where i.publication_id=p.publication_id and i.is_head)) and v.configuration_hash=p.bundle->>'configurationHash'
         where not exists(select 1 from ouf_onboarding.row_mapping_withdrawal_outbox w where w.scope=b.bundle_ref)
           and b.bundle_ref=:ref and b.tenant_id=:t and (p.bundle->>'bundleId')||':'||(p.bundle->>'bundleVersion')||':'||p.checksum=:ref
         """).param("ref",ref).param("t",p.tenantId()).query().listOfRows();

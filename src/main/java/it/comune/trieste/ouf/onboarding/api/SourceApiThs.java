@@ -182,6 +182,9 @@ public class SourceApiThs {
     var prefix = ROOT + "/api/time-zero/" + id;
     String summary = "<p>Collezione <strong>" + esc(card.get("collection")) + "</strong></p><p>Cadenza "
         + esc(card.get("pollInterval")) + "</p>";
+    if (card.get("installMessage") instanceof String message)
+      return page(Boolean.TRUE.equals(card.get("installStopped")) ? "Modello non attivato" : "Modello in attesa",
+          summary + "<p>" + esc(message) + "</p>");
     if (Boolean.TRUE.equals(card.get("published"))) return page("Prima acquisizione confermata", summary);
     if ("DEFERRED".equals(card.get("decision"))) return page("Prima acquisizione rinviata", summary);
     if (!Boolean.TRUE.equals(card.get("publicationEnabled")))

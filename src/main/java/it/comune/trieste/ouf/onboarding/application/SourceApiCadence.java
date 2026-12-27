@@ -202,9 +202,12 @@ public class SourceApiCadence {
   // Count candidates before testing the pins. An ambiguous history must never auto-complete a selection.
   private static final String BOUND = """
       with candidates as (
-        select c.*,s.practice_id as resumed,s.profile_id,true as published,
+        select c.*,s.practice_id as resumed,s.profile_id,pub.active as published,
+          (select install_state from ouf_onboarding.row_install_status i where i.publication_id=c.publication_id) install_state,
           count(*) over (partition by s.practice_id,s.collection) as matches,
-          (origin.profile_id=s.profile_id and not origin.already_bound and pub.active and v.state='ACTIVE'
+          (origin.profile_id=s.profile_id and (not origin.already_bound or exists(
+             select from ouf_onboarding.row_install_intent i where i.publication_id=c.publication_id)) and (pub.active and v.state='ACTIVE' or exists(
+             select from ouf_onboarding.row_install_pending i where i.publication_id=pub.publication_id))
            and c.version_id=pub.onboarding_version_id and c.configuration_hash=v.configuration_hash
            and pub.bundle->>'createdFromOnboardingVersion'=c.version_id::text
            and pub.bundle->>'configurationHash'=c.configuration_hash and pub.bundle->>'bindingRef'=owner.binding_ref
@@ -230,6 +233,13 @@ public class SourceApiCadence {
         join ouf_onboarding.published_configuration pub on pub.publication_id=c.publication_id and pub.source_id=c.source_id
         join ouf_onboarding.onboarding_version v on v.onboarding_version_id=c.version_id and v.source_id=c.source_id
         where s.practice_id=:id and s.already_bound and s.profile_id is not null and s.completed_at is null
+          and not exists(select from ouf_onboarding.row_install_intent h
+            where h.publication_id=pub.publication_id and h.installed_at is not null and not pub.active)
+          and not exists(select from ouf_onboarding.onboarding_version newer
+            join ouf_onboarding.managed_onboarding_review mr on mr.onboarding_version_id=newer.onboarding_version_id
+            where newer.source_id=s.source_id and newer.version>v.version and newer.state in ('IN_REVIEW','APPROVED')
+              and mr.tenant_id=:t and mr.subject_id=:u and newer.configuration#>>'{rowModel,practiceRef}'=s.practice_id::text
+              and newer.configuration#>>'{rowModel,model,source,mode}'='SCHEMA')
           and owner.tenant_id=:t and owner.subject_id=:u and c.decision='CONFIRMED' and c.receipt_id is not null
       )
       """;
@@ -251,19 +261,35 @@ public class SourceApiCadence {
   boolean completeBoundSelections(PrincipalContext p, UUID practice) {
     return conversation.db.sql(BOUND + """
         update ouf_onboarding.api_conversation_selection s set completed_at=clock_timestamp()
-        where s.practice_id=:id and s.already_bound and s.completed_at is null and exists (
+        where s.practice_id=:id and s.already_bound and s.completed_at is null
+          and not exists(select from ouf_onboarding.api_conversation_cadence own
+            where own.practice_id=s.practice_id and own.collection=s.collection)
+          and exists (
           select 1 from candidates c where c.resumed=s.practice_id and c.source_id=s.source_id
             and c.collection=s.collection and c.profile_id=s.profile_id and c.matches=1 and c.matched
             and c.run_id is not null and c.confirmed_position_ref is not null)
         """).param("id",practice).param("t",p.tenantId()).param("u",p.subjectId()).update() > 0;
   }
 
-  private Map<String,Object> waiting(Map<String,Object> original, Map<String,Object> row) {
+  Map<String,Object> waiting(Map<String,Object> original, Map<String,Object> row) {
     var fields = new LinkedHashMap<>(original);
     var publication = (UUID)row.get("publication_id");
     fields.put("publicationId", publication.toString());
     fields.put("publicationRef", row.get("publication_ref"));
     fields.put("canonicalType", row.get("canonical_type"));
+    if (row.get("install_state") instanceof String state) {
+      String message=RowPeriodicInstall.message(state);
+      if (RowPeriodicInstall.stopped(state))
+        return answer("BLOCKED","SOURCE_API_INSTALL_"+state,fields,
+            SourceApiNext.blocked("SOURCE_API_INSTALL_"+state,"OPERATOR",List.of(),message));
+      var reason="SOURCE_API_INSTALL_PENDING";
+      var deadline=instant(row,"decided_at").plus(Duration.ofHours(24)).toString();
+      var next=SourceApiNext.poll(READ_TOOL,Map.of("view","OPEN","practiceRef",fields.get("practiceRef")),
+          reason,deadline,5);
+      next.put("terminalStates",List.of("TIME_ZERO_RUNNING","TIME_ZERO_COMPLETE","BLOCKED"));
+      next.put("userMessage",message);
+      return answer("INSTALL_PENDING",reason,fields,next);
+    }
     if (Boolean.TRUE.equals(row.get("published"))) {
       var reason = "SOURCE_API_TIME_ZERO_RUNNING";
       var args = new LinkedHashMap<String,Object>();
@@ -316,6 +342,10 @@ public class SourceApiCadence {
     card.put("pollInterval", Duration.ofSeconds(((Number)row.get("poll_seconds")).longValue()).toString());
     card.put("expiresAt", instant(row, "expires_at").toString());
     if (row.get("decision") != null) card.put("decision", row.get("decision"));
+    if (row.get("install_state") instanceof String state) {
+      card.put("installMessage",RowPeriodicInstall.message(state));
+      card.put("installStopped",RowPeriodicInstall.stopped(state));
+    }
     card.put("published", row.get("published"));
     card.put("publicationEnabled", publicationEnabled);
     return card;
@@ -326,6 +356,7 @@ public class SourceApiCadence {
   public TimeZero decide(PrincipalContext p, UUID publication, String publicationRef, boolean confirm) {
     var row = ownedPublication(p, publication);
     if (!Objects.equals(publicationRef, row.get("publication_ref"))) throw conflict("ONB_REVIEW_STALE_CARD");
+    if (confirm && row.get("install_state")!=null) return new TimeZero(null,null,0,false);
     if (confirm && !Boolean.TRUE.equals(row.get("published")) && !publicationEnabled) throw conflict(BRIDGE_REQUIRED);
     var limits = confirm && !Boolean.TRUE.equals(row.get("published"))
         ? windows(conversation.control(p, "quota", (String)row.get("binding_ref"),
@@ -337,7 +368,7 @@ public class SourceApiCadence {
       String outcome = confirm ? "CONFIRMED" : "DEFERRED";
       if (!Objects.equals(publicationRef, active.get("publication_ref"))) throw conflict("ONB_REVIEW_STALE_CARD");
       if (active.get("decision") != null && !outcome.equals(active.get("decision"))) throw conflict("SOURCE_API_TIME_ZERO_DECISION_CONFLICT");
-      if (Boolean.TRUE.equals(active.get("published")) || "DEFERRED".equals(active.get("decision")))
+      if (active.get("install_state")!=null || Boolean.TRUE.equals(active.get("published")) || "DEFERRED".equals(active.get("decision")))
         return new TimeZero(null, null, 0, false);
       var reservedLimits = conversation.db.sql("select distinct limit_ref from " + QUOTA + " where publication_id=:pub order by limit_ref")
           .param("pub", publication).query(String.class).list();
@@ -467,7 +498,11 @@ public class SourceApiCadence {
   }
 
   private static String published() {
-    return "exists(select 1 from ouf_onboarding.published_configuration p where p.publication_id=c.publication_id) as published";
+    return """
+        exists(select from ouf_onboarding.published_configuration p where p.publication_id=c.publication_id
+          and p.active) as published,
+        (select install_state from ouf_onboarding.row_install_status i where i.publication_id=c.publication_id) install_state
+        """;
   }
 
   static String publicationRef(Map<String,Object> bundle) {

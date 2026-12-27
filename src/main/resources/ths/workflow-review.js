@@ -3068,6 +3068,7 @@
         configuration.semanticReferenceBindings = configuration.semanticReferenceBindings.map(pinnedReference);
       detail('Configurazione da approvare', configuration, article);
       const activation = card.progress?.activationProgress;
+      if (card.progress?.installMessage) element('p', card.progress.installMessage, article);
       if (activation?.readiness_phase === 'BLOCKED' && card.onboardingState === 'APPROVED')
         article.querySelector('h2').after(blockedReadiness(card, activation));
       if (activation) detail('Avanzamento delle verifiche e tentativi disponibili', activation, article);

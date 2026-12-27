@@ -160,11 +160,17 @@ public class OnboardingService {
         .param("s",source).param("v",version).query(UUID.class).optional().orElseThrow(()->missing("version"));
     return version(source,version);
   }
+  static boolean periodic(Map<String,Object> version) {
+    var configuration=ManagedReviewSnapshot.object(version.get("configuration"));
+    return configuration.containsKey("rowModel")
+        && "SCHEMA".equals(RowJson.JSON.valueToTree(configuration.get("rowModel")).at("/model/source/mode").textValue());
+  }
+
   private Long reviewRevision(Map<String,Object> version) {
     if (!ManagedReviewSnapshot.object(version.get("configuration")).containsKey("rowModel")) return null;
     if (rowPublication()==null || !"IN_REVIEW".equals(version.get("state"))
         || !hashes.of(version.get("configuration")).equals(version.get("configuration_hash"))) throw precondition();
-    return ((Number)version.get("lock_version")).longValue();
+    return ((Number)version.get(periodic(version)?"version":"lock_version")).longValue();
   }
 
   @Transactional public Map<String,Object> createChallenge(String sourceId,UUID versionId,Actor actor,String correlation){
@@ -234,7 +240,7 @@ public class OnboardingService {
     var published=db.sql("""
         select p.onboarding_version_id,p.active,v.state from ouf_onboarding.published_configuration p
         join ouf_onboarding.onboarding_version v using(source_id,onboarding_version_id)
-        where p.source_id=:s order by p.active desc,p.effective_from desc limit 1
+        where p.source_id=:s and not exists(select from ouf_onboarding.row_install_pending i where i.publication_id=p.publication_id) order by p.active desc,p.effective_from desc limit 1
         """).param("s",sourceId).query().listOfRows();
     if (published.isEmpty()) return null;
     if (!Boolean.TRUE.equals(published.getFirst().get("active")) || !"ACTIVE".equals(published.getFirst().get("state")))
@@ -307,6 +313,31 @@ public class OnboardingService {
           for share of a
           """).param("p",revision.getFirst().get("replacement_profile_id")).param("v",versionId).query(UUID.class).optional();
       if(eligible.isEmpty())throw new DomainFailure(HttpStatus.CONFLICT,"ONB_REVISION_ASSET_DRIFT","Frozen asset is no longer eligible");
+    }
+    if (mapping && periodic(v)) {
+      if (cadence.isEmpty() || !hashes.of(configuration).equals(v.get("configuration_hash"))) throw invalid("ROW_CONTRACT");
+      db.sql("""
+          insert into ouf_onboarding.published_configuration(publication_id,source_id,onboarding_version_id,bundle_version,
+              bundle,checksum,active,effective_from)
+          values(:p,:s,:v,:n,cast(:b as jsonb),:h,false,transaction_timestamp())
+          """).param("p",publicationId).param("s",sourceId).param("v",versionId).param("n",v.get("version"))
+          .param("b",storedBundle).param("h",checksum).update();
+      // lockPublication serializes admission and the ACK switch. Never insert behind a later revision.
+      int staged=db.sql("""
+          insert into ouf_onboarding.row_install_intent(publication_id,tenant_id,source_id,revision,lock_version)
+          select :p,:t,:s,:n,:l where not exists(
+            select from ouf_onboarding.row_install_intent where tenant_id=:t and source_id=:s and revision>=:n)
+          and not exists(select from ouf_onboarding.onboarding_version earlier
+            where earlier.source_id=:s and earlier.version<:n and earlier.state='APPROVED'
+              and earlier.configuration#>>'{rowModel,model,source,mode}'='SCHEMA'
+              and not exists(select from ouf_onboarding.published_configuration prev
+                where prev.onboarding_version_id=earlier.onboarding_version_id))
+          """).param("p",publicationId).param("t",publicationEnvelopes.tenant()).param("s",sourceId)
+          .param("n",v.get("version")).param("l",v.get("lock_version")).update();
+      if(staged!=1) throw SourceApiConversation.conflict("SOURCE_API_INSTALL_ORDER");
+      rowPublication().publish(publicationEnvelopes.tenant(),publicationId,v,bundle);
+      audit(sourceId,versionId,correlation,actor,"VERSION_INSTALL_PENDING",Map.of("checksum",checksum));
+      return Map.of("publicationId",publicationId,"state","INSTALL_PENDING");
     }
     db.sql("update ouf_onboarding.published_configuration set active=false where source_id=:s and active=true").param("s",sourceId).update();
     db.sql("update ouf_onboarding.onboarding_version set state='SUPERSEDED',lock_version=lock_version+1,updated_at=transaction_timestamp() where source_id=:s and state='ACTIVE'").param("s",sourceId).update();

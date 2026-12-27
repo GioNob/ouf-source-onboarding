@@ -49,7 +49,8 @@ final class RowPeriodicPreflight {
         join ouf_onboarding.managed_onboarding_review r on r.challenge_id=c.challenge_id
           and r.readiness_generation=c.generation and r.onboarding_version_id=p.onboarding_version_id
         where j.event_id=:id and j.tenant_id=:t and j.source_id=:s and j.operation='INSTALL'
-          and j.payload=:payload and j.fresh_until>clock_timestamp() and p.active and r.readiness_phase='ACTIVE'
+          and j.payload=:payload and j.fresh_until>clock_timestamp() and (p.active or exists(select from ouf_onboarding.row_install_pending i
+            where i.publication_id=p.publication_id and i.is_head)) and r.readiness_phase='ACTIVE'
           and (c.archive::jsonb-'attestations')=(cast(:archive as jsonb)-'attestations')
           and (j.replaces is null and c.archive=:archive or exists(
             select from ouf_onboarding.row_periodic_attestation a where a.id=j.event_id and a.valid_until>clock_timestamp()
@@ -248,13 +249,25 @@ final class RowPeriodicPreflight {
           and k.decided_by=c.subject_id and k.decided_at<=clock_timestamp()
           and coalesce(k.quota_expires_at,k.expires_at)>clock_timestamp()
           and c.binding_ref=:binding and k.collection=:collection
-          and c.credential_state='BINDING_AVAILABLE' and not s.already_bound and s.completed_at is null
+          and c.credential_state='BINDING_AVAILABLE' and s.completed_at is null
+          and (not s.already_bound or exists(
+            select from ouf_onboarding.onboarding_version v
+            join ouf_onboarding.published_configuration previous using(source_id)
+            join ouf_onboarding.row_periodic_preflight prior on prior.publication_id=previous.publication_id
+            where v.onboarding_version_id=k.version_id and prior.tenant_id=c.tenant_id
+              and previous.bundle_version<v.version and previous.bundle->>'bindingRef'=c.binding_ref
+              and previous.bundle#>>'{extractionProfile,selection,collection}'=k.collection
+              and v.configuration#>>'{rowModel,practiceRef}'=k.practice_id::text
+              and v.configuration#>>'{rowModel,model,source,mode}'='SCHEMA'))
           and s.profile_id=:profile and r.challenge_id=:challenge and r.readiness_generation=:g
           and r.readiness_phase='CHECKING_IDENTITY' and r.readiness_lease_until>clock_timestamp()
           and exists(select from ouf_authorization.active_policy_bundle where singleton_key)
           and not exists(select from ouf_authorization.row_iam_revocation
               where tenant_id=:t and source_id=:s and closes)
-          and not exists(select from ouf_onboarding.published_configuration where source_id=:s)
+          and not exists(select from ouf_onboarding.published_configuration p where p.source_id=:s
+            and (p.bundle_version >= (select version from ouf_onboarding.onboarding_version where onboarding_version_id=:v)
+              or not exists(select from ouf_onboarding.row_periodic_preflight prior
+                where prior.publication_id=p.publication_id and prior.tenant_id=:t)))
           and not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=:ref)
         """).param("p",publication).param("t",tenant).param("s",claim.source()).param("v",claim.version())
         .param("cfg",claim.hash()).param("challenge",claim.challenge()).param("g",claim.generation())

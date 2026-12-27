@@ -210,6 +210,26 @@ class RowDraft {
     return basis;
   }
 
+  // Complete the proposal before THS sees it. Never rewrite a signed plan or an INSTALL replay.
+  static void periodicDependencies(JsonNode plan) {
+    for (var leaf:plan.required("leaves")) {
+      if (!"INCLUDE".equals(leaf.path("action").asText())) continue;
+      var deps=(ArrayNode)leaf.required("dependsOn");
+      var known=new LinkedHashSet<String>();
+      for (var input:leaf.at("/constructor/inputs")) known.add(input.required("fieldName").textValue());
+      for (var route:leaf.at("/codelist/rule/routes")) known.add(route.required("field").textValue());
+      if (leaf.at("/nativeList/listField").isTextual()) known.add(leaf.at("/nativeList/listField").textValue());
+      if ("PAIR".equals(leaf.at("/codelist/criterion").textValue()))
+        known.add(leaf.at("/codelist/descriptionField").textValue());
+      known.remove(leaf.required("field").textValue());
+      known.removeAll(RowModel.strings(deps));
+      for (String name:known) {
+        require(name!=null && !name.isBlank(),"INPUT_DEPENDENCY");
+        deps.add(name);
+      }
+    }
+  }
+
   static ObjectNode first(UUID analysis, ObjectNode material, ObjectNode profile) {
     var source = material.required("source");
     var policy = profile.required("policy");
@@ -247,6 +267,7 @@ class RowDraft {
           ? RowModel.strings(source.at("/projection/header")) : SourceApiSchemaV2.layout(source.get("projection"),true).columns.keySet()),
           "LEAF_COVERAGE");
       basis.set("plan",configured.deepCopy());
+      if ("SCHEMA".equals(source.path("mode").asText())) periodicDependencies(basis.get("plan"));
       return basis;
     }
     var evidence = basis.putArray("evidence");

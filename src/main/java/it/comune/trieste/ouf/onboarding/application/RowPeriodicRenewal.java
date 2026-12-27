@@ -127,7 +127,7 @@ final class RowPeriodicRenewal {
         from ouf_onboarding.row_periodic_preflight f
         join ouf_onboarding.row_lot_command j on j.scope_hash=f.scope_hash and j.operation='INSTALL'
         join ouf_onboarding.row_lot_delivery d using(event_id)
-        join ouf_onboarding.published_configuration p on p.publication_id=f.publication_id and p.active
+        join ouf_onboarding.published_configuration p on p.publication_id=f.publication_id and (p.active or exists(select from ouf_onboarding.row_install_pending i where i.publication_id=p.publication_id and i.is_head))
         join ouf_onboarding.row_periodic_renewal r on r.publication_id=f.publication_id
         join ouf_onboarding.source s on s.source_id=f.source_id and s.status<>'DISABLED'
         where not exists(select from ouf_onboarding.row_periodic_stopped z where z.publication_id=f.publication_id)
@@ -157,6 +157,7 @@ final class RowPeriodicRenewal {
         left join ouf_authorization.active_policy_bundle a on a.singleton_key
         left join ouf_onboarding.row_periodic_renewal r on r.publication_id=f.publication_id
         where f.state in ('ACTIVE','WAITING') and f.installation<=:installation and r.vetoed_at is null
+          and not exists(select from ouf_onboarding.row_install_pending i where i.publication_id=f.publication_id and not i.is_head)
           and (r.renew_at is null or r.renew_at<=clock_timestamp()
             or (r.renew_bundle,r.renew_version) is distinct from (a.bundle_id,a.version))
         order by r.renew_at nulls first,f.publication_id limit :n
@@ -192,6 +193,19 @@ final class RowPeriodicRenewal {
       try { drift=reservations.changed(x.id()); }
       catch (SecurityException | IllegalArgumentException unproven) { drift=true; }
       if (drift) standing.want(x.id());
+      // An inactive publication is absent from discovery. Establish both reader decisions under
+      // the original CHECK pair, without waiting for a scheduled read to ask for this mapping.
+      if (!drift && db.sql("""
+          select exists(select from ouf_onboarding.row_install_pending i
+            join ouf_onboarding.row_periodic_preflight f using(publication_id,tenant_id,source_id)
+            join ouf_onboarding.row_lot_command j on j.scope_hash=f.scope_hash and j.operation='INSTALL'
+            where i.publication_id=:p and i.is_head and j.replaces is null and j.fresh_until>clock_timestamp()
+              and ouf_onboarding.row_periodic_missing_reader(j.bundle_ref))
+          """).param("p",x.id()).query(Boolean.class).single()) {
+        var proof=standing.reserved(due.key,x,standing.scope(x.id()),readers);
+        if (proof.isEmpty()) return;
+        registry.firstPeriodicReads(readers.ingestion(),readers.udp(),due.key.tenant(),due.key.source(),x.ref());
+      }
       if (x.consent()!=null) until=until.map(end->end.isAfter(x.consent())?x.consent():end);
       var held=new RowRenewals(db,due.key.tenant(),due.key.source(),x.ref());
       if (changed) held.wake();
@@ -256,7 +270,9 @@ final class RowPeriodicRenewal {
           from ouf_onboarding.row_periodic_preflight_issue where publication_id=f.publication_id
           order by sequence_no desc limit 1) i on true
         left join ouf_onboarding.row_periodic_renewal r on r.publication_id=f.publication_id
-        where f.state in ('ACTIVE','WAITING') and f.closed is null and (i.expiry<=clock_timestamp()
+        where f.state in ('ACTIVE','WAITING') and f.closed is null
+          and not exists(select from ouf_onboarding.row_install_pending q where q.publication_id=f.publication_id and not q.is_head)
+          and (i.expiry<=clock_timestamp()
             or (least((f.archive::jsonb#>>'{attestations,0,expiresAt}')::timestamptz,
                       (f.archive::jsonb#>>'{attestations,1,expiresAt}')::timestamptz)<=clock_timestamp()
               and ouf_onboarding.row_periodic_missing_reader(f.bundle_ref)))

@@ -297,7 +297,8 @@ final class RowPeriodicEvidence {
           and a.config_revision=d.config_revision and a.configuration_hash=d.target_hash
         where j.operation='INSTALL' and j.scope_hash=:h and j.tenant_id=:t and j.source_id=:s and j.bundle_ref=:ref
           and not exists(select from ouf_onboarding.row_lot_command next where next.replaces=j.event_id)
-          and (not :fresh or j.fresh_until>clock_timestamp()) and p.publication_id=:pub and p.active and v.state='ACTIVE'
+          and (not :fresh or j.fresh_until>clock_timestamp()) and p.publication_id=:pub and (p.active and v.state='ACTIVE' or not :fresh and exists(
+            select from ouf_onboarding.row_install_pending i where i.publication_id=p.publication_id and i.is_head))
           and p.effective_from<=clock_timestamp() and (d.consent_until is null or d.consent_until>clock_timestamp())
           and not exists(select from ouf_onboarding.row_periodic_renewal w
             where w.publication_id=p.publication_id and w.vetoed_at is not null)
@@ -308,7 +309,7 @@ final class RowPeriodicEvidence {
           and p.checksum=p.bundle->>'checksum' and v.configuration_hash=p.bundle->>'configurationHash'
           and b.bundle_hash=b.artifact::jsonb->>'bundleHash' and b.receipt_ref=c.archive::jsonb->>'receiptRef'
           and not exists(select from ouf_onboarding.published_configuration other
-            where other.source_id=p.source_id and other.active and other.publication_id<>p.publication_id)
+            where p.active and other.source_id=p.source_id and other.active and other.publication_id<>p.publication_id)
           and not exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=b.bundle_ref)
         for share of p,v,k,r,a,o
         """).param("t",key.tenant()).param("s",key.source()).param("h",key.scopeHash()).param("ref",ref)

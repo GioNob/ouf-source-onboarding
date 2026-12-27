@@ -832,6 +832,12 @@ public class ManagedOnboardingReviewService {
       value.put("newBudgetProfile",Map.of("profile","managed-review-recovery.v1","maximumAttempts",3,"maximumElapsedSeconds",900));
       value.put("requiresAuthenticatedHumanResume",true);result.put("activationProgress",value);
     }
+    if ("APPROVED".equals(current.get("state")))
+      RowPeriodicInstall.status(db,(UUID)current.get("onboarding_version_id")).ifPresent(state->{
+        result.put("installMessage",RowPeriodicInstall.message(state));
+        result.put("activationProgress",Map.of("leased",!RowPeriodicInstall.stopped(state),
+            "humanActivationAllowed",false,"requiresAuthenticatedHumanResume",false,"installState",state));
+      });
     var fields=ManagedMcpObservation.version(result,SourceRevisionService.revisionEligible(db,current));
     String validator=hashes.of(Arrays.asList(fields,notes,latestRefusal));
     fields.put("observationVersion",validator);
@@ -1188,7 +1194,8 @@ public class ManagedOnboardingReviewService {
     String source=String.valueOf(review.get("source_id"));UUID version=(UUID)review.get("onboarding_version_id");
     var current=onboarding.version(source,version);String hash=String.valueOf(current.get("configuration_hash"));
     if(decision==null||!Objects.equals(decision.configurationHash(),hash)||!Objects.equals(review.get("configuration_hash"),hash))throw fail(HttpStatus.PRECONDITION_FAILED,"ONB_REVIEW_STALE_CARD");
-    if("ACTIVE".equals(current.get("state")))return new ActivationClaim(challenge,version,source,hash,((Number)current.get("lock_version")).longValue(),0,Map.of(),receipt(current,review),true,false);
+    if("ACTIVE".equals(current.get("state")) || "APPROVED".equals(current.get("state"))
+        && RowPeriodicInstall.status(db,version).isPresent())return new ActivationClaim(challenge,version,source,hash,((Number)current.get("lock_version")).longValue(),0,Map.of(),receipt(current,review),true,false);
     onboarding.requireCurrentApiRevision(version);
     onboarding.admittedApiCadence(source,version);
     if(!approvedReview(current,onboarding.approvalCard(challenge).get("status")))throw fail(HttpStatus.CONFLICT,"ONB_REVIEW_APPROVAL_REQUIRED");

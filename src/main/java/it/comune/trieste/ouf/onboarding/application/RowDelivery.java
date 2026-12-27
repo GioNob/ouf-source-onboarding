@@ -187,6 +187,15 @@ final class RowDelivery {
         """.formatted(lot?"row_lot_command":"row_control_event",lot?"j.operation='INSTALL'":"j.allowed");
   }
 
+  // Match by bundle, including replacement events after a proved ABSENT.
+  private String installing(String condition) {
+    return """
+        exists(select from ouf_onboarding.%s j join ouf_onboarding.row_mapping_bundle b using(bundle_ref)
+          join ouf_onboarding.row_install_pending i using(publication_id)
+          where j.event_id=d.event_id and %s and (%s))
+        """.formatted(lot?"row_lot_command":"row_control_event",lot?"j.operation='INSTALL'":"j.allowed",condition);
+  }
+
   private void reopen() {
     var last=reopened.get();
     long now=System.nanoTime();
@@ -204,8 +213,8 @@ final class RowDelivery {
     var statement=sql("""
         update {queue} d set state='PAUSED',reason='LOOKUP_REQUIRED',first_at=clock_timestamp(),absent_at=null,
           due_at=greatest(due_at,clock_timestamp())
-        where state in ('BLOCKED','EXHAUSTED') and %s and (%s (reason is distinct from 'INVALID' or %s) and %s)
-        """.formatted(free,"(d.absent_at is null and "+periodic()+") or "+unresolvedCsv()+" or "
+        where state in ('BLOCKED','EXHAUSTED') and not %s and %s and (%s (reason is distinct from 'INVALID' or %s) and %s)
+        """.formatted(installing("true"),free,"(d.absent_at is null and "+periodic()+") or "+unresolvedCsv()+" or "
             +(lot?"":"d.absent_at is null and "+RENEWAL+" or"),REVOCATION,valid()));
     statement.update();
   }
@@ -261,6 +270,7 @@ final class RowDelivery {
           join %s e using(event_id)
           where d.recipient=:recipient and d.state in ('READY','PAUSED','SENDING')
             and d.due_at<=clock_timestamp()
+            and not %s
           %s d.due_at,e.event_id
           limit 1 for update of d skip locked
         ), sending as (
@@ -273,20 +283,24 @@ final class RowDelivery {
         select s.*,e.* %s, exists(select from ouf_onboarding.csv_practice p
           where p.source_id=e.source_id and p.tenant_id=e.tenant_id) csv
         from sending s join %s e using(event_id)
-        """.formatted(source,filter,lot?"":", null::text payload",source)).param("recipient",recipient);
+        """.formatted(source,installing("not i.is_head or d.attempts>=128 or d.first_at+interval '24 hours'<=clock_timestamp()+interval '60 seconds'"),
+            filter,lot?"":", null::text payload",source)).param("recipient",recipient);
     return statement.query(RowDelivery::claim).optional();
   }
 
   boolean step(String recipient,Channel channel) {
     if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("ROW_DELIVERY_TX");
     reopen();
-    // Only what is no longer valid can run out of time.
+    // Staged revisions have a finite delivery budget even while valid. CSV keeps its own rules.
     var expired=sql("""
         update {queue} d set state='EXHAUSTED',reason='BUDGET',fence=null
         where recipient=:recipient and state in ('READY','SENDING','PAUSED')
           and (state<>'SENDING' or due_at<=clock_timestamp())
-          and (attempts>=128 or first_at+interval '24 hours'<=clock_timestamp()) and not\s"""+valid()
-        +" and not "+periodic()+" and not "+unresolvedCsv()+(lot?"":" and not "+RENEWAL))
+          and (
+            ((attempts>=128 or first_at+interval '24 hours'<=clock_timestamp()+interval '60 seconds') and %s)
+            or ((attempts>=128 or first_at+interval '24 hours'<=clock_timestamp())
+              and not %s and not %s and not %s %s))
+        """.formatted(installing("true"),valid(),periodic(),unresolvedCsv(),lot?"":"and not "+RENEWAL))
         .param("recipient",recipient);
     expired.update();
     var next=acquire(recipient);
@@ -331,6 +345,11 @@ final class RowDelivery {
         ack=channel.exchange(c.body.deepCopy(),recipient,true);
         if (missing(ack,c.event,digest)) {
           if (!current(c)) {
+            // Missing IAM can make a still-fresh decision temporarily invisible. ABSENT
+            // only permits a different event once this one's authority actually expires.
+            if (!c.csv && sql("select exists(select from {queue} d where d.event_id=:id and "
+                +installing("i.is_head and j.fresh_until>clock_timestamp()")+")")
+                .param("id",c.event).query(Boolean.class).single()) throw new Transient(0);
             fenced(c,"""
                 update {queue} set state='BLOCKED',reason='SUPERSEDED_ABSENT',
                   absent_at=clock_timestamp(),fence=null
@@ -441,14 +460,22 @@ final class RowDelivery {
         """+extra).param("id",c.event).param("r",c.recipient).param("f",c.fence);
   }
 
+  static long installDelay(int attempt,RuntimeException failure) {
+    long base=switch (attempt) { case 1->5; case 2->15; case 3->60; case 4->300; default->900; };
+    var requested=RowCsvPractice.retryDelay(failure);
+    return Math.max(base+ThreadLocalRandom.current().nextLong(base/5+1),requested==null?0:requested.toSeconds());
+  }
+
   private void pause(Claim c,RuntimeException failure) {
-    long seconds=RowRetry.seconds(c.attempt-1,failure,java.time.Duration.between(c.first,java.time.Instant.now()));
+    long seconds=lot && "SCHEMA".equals(c.body.at("/candidate/mapping/source/mode").textValue())
+        ?installDelay(c.attempt,failure)
+        :RowRetry.seconds(c.attempt-1,failure,java.time.Duration.between(c.first,java.time.Instant.now()));
     boolean invalid=RowRetry.definitive(failure);
     fenced(c,"""
-        update {queue} d set fence=null,state=case when :invalid and not (%s) then 'BLOCKED' else 'PAUSED' end,
+        update {queue} d set fence=null,state=case when :invalid and (not (%s) or %s) then 'BLOCKED' else 'PAUSED' end,
           reason=case when :invalid then 'INVALID' else :reason end,
           due_at=clock_timestamp()+make_interval(secs=>:delay)
-        """.formatted(periodic()+" or "+(lot?REVOCATION:REVOCATION+" or "+RENEWAL))).param("invalid",invalid).param("reason",RowRetry.reason(failure))
+        """.formatted(periodic()+" or "+(lot?REVOCATION:REVOCATION+" or "+RENEWAL),installing("true"))).param("invalid",invalid).param("reason",RowRetry.reason(failure))
         .param("delay",seconds).update();
     // The practice that waits for this installation would wait for ever: it ends, and says why.
     if(lot && c.csv && RowRetry.tooLarge(failure)) db.sql("""

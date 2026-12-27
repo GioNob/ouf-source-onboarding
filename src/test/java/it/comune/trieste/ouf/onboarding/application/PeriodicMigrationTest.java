@@ -13,7 +13,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 /** The periodic continuity arrives after the withdrawals and the open data, on an installation that has already run them. */
 class PeriodicMigrationTest {
-  @ParameterizedTest @ValueSource(strings={"107","113","114"})
+  @ParameterizedTest @ValueSource(strings={"107","113","114","119"})
   void itRunsWhereverTheInstallationHadStoppedAndLeavesTheSameSchema(String stopped) throws Exception {
     String url=System.getenv("OUF_ONB_DB_URL"),user=System.getenv("OUF_ONB_DB_USER"),password=System.getenv("OUF_ONB_DB_PASSWORD");
     var base=URI.create(url.substring(5));

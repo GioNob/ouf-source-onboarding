@@ -133,6 +133,7 @@ class RowPublication {
     require(projection.isObject() && projection.size()==1 && projection.has(type)
         && projection.equals(marker.required("nativeProjection")),"MODEL_PROJECTION");
     ((ObjectNode)projection).set(type,projection(marker.required("model"),projection.get(type)));
+    periodicIdentity(marker,nativeConfig);
     attachRelationships(marker,nativeConfig);
     validateExtraction(marker,nativeConfig);
     Map<String,Object> copy=JSON.convertValue(nativeConfig,Map.class);
@@ -140,8 +141,28 @@ class RowPublication {
     return copy;
   }
 
-  // Managed execution validates PROPERTY rules first. Only the pinned profile can supply
-  // additional graph labels, and only before the native configuration is hashed for THS.
+  static void periodicIdentity(JsonNode marker,ObjectNode config) {
+    if (!"SCHEMA".equals(marker.at("/model/source/mode").textValue())) return;
+    // Only an explicit resolution policy may supply a missing profile. A label is insufficient.
+    var identity=marker.at("/policy/identity");
+    if (identity.hasNonNull("strategyId") && identity.hasNonNull("strategyVersion") && identity.hasNonNull("policyRef")) {
+      var udp=config.at("/extractionProfile/runtime/udp");
+      require(udp.isObject() && (!udp.has("resolution") || identity.equals(udp.get("resolution"))),"ROW_EXECUTION_PINS");
+      ((ObjectNode)udp).set("resolution",identity.deepCopy());
+    }
+    // UDP compares group keys in order. Never let a different native key hide behind the same mapping.
+    var fields=config.at("/sourceObjectIdentityPolicy/sourceFields");
+    if (fields.isArray()) {
+      var paths=JSON.createArrayNode();
+      for (var field:fields) {
+        String name=field.asText();
+        paths.add(name.startsWith("/")?name:"/"+name.replace("~","~0").replace("/","~1"));
+      }
+      require(!paths.isEmpty() && paths.equals(marker.at("/model/source/projection/key")),"ROW_IDENTITY_KEY");
+    }
+  }
+
+  // Only the pinned profile may supply graph labels before the native configuration is hashed for THS.
   static void attachRelationships(JsonNode marker,ObjectNode config) {
     if (!marker.has("relationshipPolicies")) return;
     var labels=marker.required("relationshipPolicies");
@@ -302,7 +323,8 @@ class RowPublication {
           and r.readiness_lease_until>clock_timestamp() and l.material=:m
         """).param("v",id).param("t",tenant).param("s",source).param("h",version.get("configuration_hash"))
         .param("phase",activating?"ACTIVATING":"CHECKING_IDENTITY")
-        .param("rev",((Number)version.get("lock_version")).longValue()-1)
+        .param("rev",OnboardingService.periodic(version)?((Number)version.get("version")).longValue()
+            :((Number)version.get("lock_version")).longValue()-1)
         .param("m",canonical(link)).query().singleRow();
     var decisionId=decision.get("decision_id").toString();
     var revision=((Number)decision.get("config_revision")).longValue();

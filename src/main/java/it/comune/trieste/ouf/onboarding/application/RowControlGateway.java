@@ -886,6 +886,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         if ("PREFLIGHT".equals(route.key.operation) && status==429) periodicError(status,retry);
         if (id==null && status!=200) periodicError(status,retry,noStore && "HEAD".equals(route.key.operation));
         checkAvailability(status,retry);
+        if ("INSTALL".equals(route.key.operation) && "SCHEMA".equals(payload.at("/candidate/mapping/source/mode").textValue())
+            && Set.of(410,413,422).contains(status)) throw new RowRetry.Definitive("ROW_INSTALL_REFUSED");
         if (periodic) require(noStore,"ROW_RESPONSE");
         if (status==403) throw new SecurityException();
         if (status==400 || status==409) refused(status,in);

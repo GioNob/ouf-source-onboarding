@@ -89,7 +89,9 @@ final class RowPeriodicProjection implements Slots {
           and p.onboarding_version_id=k.version_id and p.active
         where k.publication_id=:id and k.decision='CONFIRMED' and k.receipt_id is not null
           and k.publication_ref=:ref and k.canonical_type=:type and k.source_id=:s and c.tenant_id=:t
-          and k.decided_at<=p.effective_from and k.decided_by=c.subject_id and not s.already_bound
+          and k.decided_at<=p.effective_from and k.decided_by=c.subject_id and (not s.already_bound or exists(
+            select from ouf_onboarding.row_install_intent i where i.publication_id=k.publication_id
+              and i.installed_at is not null and i.tenant_id=c.tenant_id and i.source_id=k.source_id))
           and s.profile_id=:profile and c.credential_state='BINDING_AVAILABLE' and c.binding_ref=p.bundle->>'bindingRef'
         for update of k
         """).param("id",publication).param("ref",text(scope,"bundleRef")).param("type",text(scope,"typeCode"))
