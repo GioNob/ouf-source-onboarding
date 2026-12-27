@@ -16,6 +16,16 @@ final class VisibilityStore {
         .query((r,i)->new VisibilityMachine(tenant,source,parseFile(r.getString(1)))).optional();
   }
 
+  // Bind the journal to the active receipt in the same database snapshot.
+  Optional<VisibilityMachine> published(String tenant,String source,UUID practice) {
+    return db.sql("select j.journal "+PUBLICATION+"""
+        join ouf_onboarding.csv_visibility j on j.tenant_id=p.tenant_id and j.source_id=p.source_id
+          and j.journal->'state'->>'bundleRef'=b.bundle_ref
+        where p.tenant_id=:t and p.source_id=:s and p.practice_id=:p
+        """+ACTIVE).param("t",tenant).param("s",source).param("p",practice)
+        .query((r,i)->new VisibilityMachine(tenant,source,parseFile(r.getString(1)))).optional();
+  }
+
   void ensure(String tenant,String source) {
     db.sql("insert into ouf_onboarding.csv_visibility(tenant_id,source_id) values(:t,:s) on conflict do nothing")
         .param("t",tenant).param("s",source).update();

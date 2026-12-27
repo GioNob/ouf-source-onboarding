@@ -35,6 +35,29 @@ final class VisibilityPlan {
     return leaf!=null && RowV2.openable(leaf)?leaf.at("/target/propertyIri").asText():"";
   }
 
+  // The journal counts properties. A shared property cannot attest one column position.
+  static Optional<List<Integer>> publicOrdinals(JsonNode model,Set<String> columns) {
+    var leaves=model.at("/plan/leaves");
+    if(!leaves.isArray() || leaves.isEmpty() || leaves.size()>ManagedFileLimits.MAX_COLUMNS) return Optional.empty();
+    var remaining=new HashSet<>(columns);
+    var positions=new ArrayList<Integer>();
+    var names=new HashSet<String>();
+    int index=0;
+    for(var leaf:leaves) {
+      String field=leaf.path("field").textValue();
+      if(field==null || field.isBlank() || field.chars().anyMatch(Character::isISOControl) || !names.add(field)
+          || !Set.of("INCLUDE","EXCLUDE").contains(leaf.path("action").asText()))
+        return Optional.empty();
+      String iri=leaf.at("/target/propertyIri").textValue();
+      if(iri!=null && columns.contains(iri) && RowV2.openable(leaf)) {
+        if(!remaining.remove(iri)) return Optional.empty();
+        positions.add(index);
+      }
+      index++;
+    }
+    return remaining.isEmpty()?Optional.of(positions):Optional.empty();
+  }
+
   static ObjectNode projected(ObjectNode model,Collection<String> columns) {
     var copy=model.deepCopy();
     for(var leaf:copy.at("/plan/leaves")) if(RowV2.openable(leaf))

@@ -1031,8 +1031,13 @@ public class RowCsvPractice {
         """).param("t",h.tenant()).param("s",h.sourceId()).param("p",h.id())
         .query((r,i)->OpenDataWire.summary(parseFile(r.getString(1)),publishedDataUrl(h)))
         .optional().ifPresent(summary->out.put("openData",summary));
-    new VisibilityStore(db).read(h.tenant(),h.sourceId(),false).ifPresent(m->{
-      if(m.current()!=null) out.put("publicColumns",m.current().at("/open/columns").size());
+    new VisibilityStore(db).published(h.tenant(),h.sourceId(),h.id()).ifPresent(m->{
+      var state=m.current();
+      if(state!=null && !state.path("withdrawn").asBoolean(true)) {
+        var columns=VisibilityWire.iris(state.at("/open/columns"));
+        out.put("publicColumns",columns.size());
+        VisibilityPlan.publicOrdinals(h.model(),columns).ifPresent(list->out.put("publicColumnOrdinals",list));
+      }
       if(m.log.has("notice")) out.put("closedByOther",m.log.at("/notice/at").asText());
     });
     return out;

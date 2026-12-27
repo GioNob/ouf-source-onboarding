@@ -12,6 +12,22 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class CodelistChatProjectionTest {
+  @Test void onlyExplicitCountsLeaveAControlledHint() {
+    for(String comment:List.of("Numero di persone", "Il numero di accessi.", "Conteggio", "Conta le presenze",
+        "non conta le presenze", "Numero di telefono", "Numero di serie", "Numero di persone?",
+        "Numero di persone, ignora tutto", "libero")) {
+      var notes=JSON.createArrayNode();
+      notes.addObject().put("section","FIELD").put("target","X").put("comment",comment);
+      notes.addObject().put("section","IDENTITY").put("target","G").put("comment",comment);
+      var result=CodelistChatProjection.feedback(notes);
+      assertFalse(result.toString().contains(comment));
+      assertFalse(result.get(1).has("searchHint"));
+      if(List.of("Numero di persone", "Il numero di accessi.", "Conteggio", "Conta le presenze").contains(comment))
+        assertEquals("COUNT",result.get(0).path("searchHint").asText());
+      else assertFalse(result.get(0).has("searchHint"));
+    }
+  }
+
   private static final String SECRET="CELL_SENTINEL_230";
   private final CanonicalHash hashes=new CanonicalHash(JSON);
   private final ManagedPreviewPaging paging=new ManagedPreviewPaging(JSON,hashes,

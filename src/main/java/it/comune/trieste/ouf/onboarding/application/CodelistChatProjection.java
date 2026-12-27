@@ -26,11 +26,25 @@ final class CodelistChatProjection {
     var result=JSON.createArrayNode();
     for (var note:notes) {
       String section=note.path("section").asText();
-      if (Set.of("FIELD","IDENTITY","SEMANTIC").contains(section) && note.path("target").isTextual())
-        result.addObject().put("section",section).put("target",note.get("target").textValue())
+      if (Set.of("FIELD","IDENTITY","SEMANTIC").contains(section) && note.path("target").isTextual()) {
+        var item=result.addObject().put("section",section).put("target",note.get("target").textValue())
             .put("reason","CHANGES_REQUESTED");
+        if ("FIELD".equals(section) && explicitCount(note.path("comment").asText("")))
+          item.put("searchHint","COUNT");
+      }
     }
     return result;
+  }
+
+  private static boolean explicitCount(String comment) {
+    if(comment.length()>500) return false;
+    String text=comment.strip().toLowerCase(Locale.ROOT).replaceAll("\\s+"," ");
+    // Keep the entire statement short and explicit. Singular identifiers can also end in -e.
+    if(text.matches(".*numero di (?:patente|serie|protocollo|telefono|matricola|ordine|identificazione|registrazione)\\.?"))
+      return false;
+    return text.matches("(?:(?:è |indica |rappresenta )?(?:il |un )?conteggio(?: di \\p{L}+)?"
+        +"|(?:è |indica |rappresenta )?(?:il )?numero di \\p{L}+[ie]"
+        +"|(?:la colonna )?conta (?:i |gli |le )?\\p{L}+[ie])\\.?");
   }
 
   static ArrayNode fieldFeedback(JsonNode change) {

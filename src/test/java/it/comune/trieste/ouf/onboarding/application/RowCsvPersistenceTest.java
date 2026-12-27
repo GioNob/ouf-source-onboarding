@@ -4533,6 +4533,15 @@ class RowCsvPersistenceTest {
     var restart=new VisibilityDelivery(db,transactions,Optional.of(channel),tenant,true,java.time.Instant.EPOCH.toString(),60);
     assertThat(restart.step()).isTrue();
     assertThat(journal.read(tenant,id,false).orElseThrow().busy()).isFalse();
+    assertThat(journal.published(tenant,id,practice).orElseThrow().current().at("/open/columns").size()).isZero();
+    assertThat(journal.published(tenant,id,UUID.randomUUID())).isEmpty();
+    transactions.executeWithoutResult(status->{
+      var wrong=journal.read(tenant,id,true).orElseThrow();
+      wrong.current().put("bundleRef",ref+"-other");
+      journal.save(wrong);
+      assertThat(journal.published(tenant,id,practice)).isEmpty();
+      status.setRollbackOnly();
+    });
     verify(channel,times(1)).visibility(any(),eq(false),any());
     var without=new VisibilityRecovery(db,tenant,java.time.Instant.now().minusMillis(100));
     transactions.executeWithoutResult(status->without.restore(null));

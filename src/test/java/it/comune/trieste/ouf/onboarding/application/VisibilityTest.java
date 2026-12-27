@@ -13,6 +13,22 @@ import java.util.*;
 import org.junit.jupiter.api.Test;
 
 class VisibilityTest {
+  @Test void publicPositionsFollowTheCurrentSetInFullPlanOrder() throws Exception {
+    var model=JSON.createObjectNode();
+    var leaves=model.putObject("plan").putArray("leaves");
+    leaves.addObject().put("action","EXCLUDE").put("field","skip");
+    for(String name:List.of("z","a","b"))
+      leaves.addObject().put("action","INCLUDE").put("field",name).put("dataAccessLabel","OPEN")
+          .putObject("target").put("propertyIri","urn:"+name);
+    assertEquals(Optional.of(List.of(1,3)),VisibilityPlan.publicOrdinals(model,Set.of("urn:z","urn:b")));
+    assertEquals(Optional.of(List.of(3)),VisibilityPlan.publicOrdinals(model,Set.of("urn:b")));
+    assertEquals(Optional.of(List.of()),VisibilityPlan.publicOrdinals(model,Set.of()));
+    assertTrue(VisibilityPlan.publicOrdinals(model,Set.of("urn:missing")).isEmpty());
+    ((ObjectNode)leaves.get(1).get("target")).put("propertyIri","urn:b");
+    assertTrue(VisibilityPlan.publicOrdinals(model,Set.of("urn:b")).isEmpty());
+    assertTrue(VisibilityPlan.publicOrdinals(model,Set.of("urn:b","urn:missing")).isEmpty());
+  }
+
   private final ObjectNode fixture=parse(Files.readAllBytes(Path.of("contracts/row-qualification/visibility.json")));
   private final ObjectNode start=fixture.at("/start/absent/state").deepCopy();
   private final ObjectNode closed=fixture.at("/cases/0/ack/state").deepCopy();
