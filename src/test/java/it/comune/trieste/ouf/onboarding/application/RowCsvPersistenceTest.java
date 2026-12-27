@@ -1587,6 +1587,21 @@ class RowCsvPersistenceTest {
     assertThat(count("csv_revision")).isEqualTo(corrected?2:1);
   }
 
+  @Test @Tag("beforePin") void coverageRefusalKeepsTheOriginalAndAdvancesTheRevision() throws Exception {
+    var proposal=jointProposal();
+    var rejected=SourceApiService.failure(HttpStatus.CONFLICT,"CODELIST_EXCHANGE_REJECTED",false);
+    rejected.initCause(refusal(400,"CODELIST_COVERAGE"));
+    doThrow(rejected).when(semantic).codelistCsv(eq(tenant),any(),any());
+    when(semantic.assessCsv(eq(tenant),any(),any()))
+        .thenThrow(new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(60)));
+    assertThat(csv.propose(()->user,scope,1,proposal)).containsEntry("state","VERIFYING");
+    assertThat(db.sql("""
+        select basis::jsonb#>>'{plan,leaves,1,reader}' from ouf_onboarding.csv_revision
+        where practice_id=:p and revision=1
+        """).param("p",scope.practiceRef()).query(String.class).single()).isEqualTo("IDENTITY");
+    assertThat(count("csv_pending_verification")).isZero();
+  }
+
   @Test @Tag("beforePin") void vocabularyRefusedWithoutAReasonRecordsNothingAndMayBeSentAgain() throws Exception {
     var proposal=jointProposal(true);
     var rejected=SourceApiService.failure(HttpStatus.CONFLICT,"CODELIST_EXCHANGE_REJECTED",false);
@@ -1599,9 +1614,9 @@ class RowCsvPersistenceTest {
     assertThat(count("csv_revision")+count("row_csv_binding")+count("csv_pending_verification")).isZero();
     // The same exchange, with a reason that the agent can correct.
     var explained=SourceApiService.failure(HttpStatus.CONFLICT,"CODELIST_EXCHANGE_REJECTED",false);
-    explained.initCause(refusal(400,"CODELIST_COVERAGE"));
+    explained.initCause(refusal(400,"CODELIST_PERIOD"));
     doThrow(explained).when(semantic).codelistCsv(eq(tenant),any(),any());
-    assertThatThrownBy(()->csv.propose(()->user,scope,1,proposal)).isInstanceOf(RowCsvPractice.InvalidPlan.class).hasMessage("CODELIST_COVERAGE");
+    assertThatThrownBy(()->csv.propose(()->user,scope,1,proposal)).isInstanceOf(RowCsvPractice.InvalidPlan.class).hasMessage("CODELIST_PERIOD");
     var outdated=SourceApiService.failure(HttpStatus.CONFLICT,"CODELIST_EXCHANGE_REJECTED",false);
     outdated.initCause(refusal(409,STALE_PROOF));
     doThrow(outdated).doThrow(explained).when(semantic).codelistCsv(eq(tenant),any(),any());

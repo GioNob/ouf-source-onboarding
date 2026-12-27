@@ -239,6 +239,24 @@ final class RowCsv {
           require(expected.required("nullCount").asLong()==missing && expected.required("distinctCount").asLong()==freq.size()
               && hash(freq).equals(expected.required("frequenciesHash").asText()),"CSV_FREQUENCIES");
         }
+        // Keep the source frequencies and row hashes above intact. Only the projected cells are bounded.
+        long overhead=256+size(projection.required("header"))+8L*columns.size();
+        for (int i=0;i<rows;i++) {
+          long upper=overhead;
+          for (var column:columns) {
+            var value=column.get(i).textValue();
+            if (value==null) continue;
+            if (value.length()>MAX_CELL_CHARS) ((ArrayNode)column).set(i,NullNode.instance);
+            else upper+=6L*value.length();
+          }
+          if (upper<=MAX_BYTES) continue;
+          try { page(basis,columns,hash(src),i,1,MAX_BYTES); }
+          catch (IllegalArgumentException failure) {
+            if (!"ROW_SIZE".equals(failure.getMessage())) throw failure;
+            if (!choices.notRecords().contains(i)) unreadable.set(i,RowCsvRows.Code.NO_GROUP);
+            for (var column:columns) ((ArrayNode)column).set(i,NullNode.instance);
+          }
+        }
         var judged=RowCsvRows.classify(basis,cells,unreadable,choices);
         asset.set("rowGroups",judged.outcome());
         return new Frozen(columns,asset,judged.minimal(),judged);
@@ -249,7 +267,7 @@ final class RowCsv {
   }
 
   /** What bounds a page is its size in bytes: a page of rows that is too large is halved. */
-  static final int PAGE_ROWS=32768;
+  static final int PAGE_ROWS=32768, MAX_CELL_CHARS=1_000_000;
 
   static ObjectNode page(JsonNode basis,JsonNode columns,String digest,int offset,int limit) {
     return page(basis,columns,digest,offset,limit,MAX_BYTES);

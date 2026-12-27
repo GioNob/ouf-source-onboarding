@@ -341,6 +341,22 @@ public class SourceApiService {
 
   // Row-model IRIs can contain fragments and @UUID pins. Inspect credential material
   // without confusing these references with user-provided endpoint URLs.
+  static void checkOutcomeMetadata(JsonNode event,JsonNode mapping) {
+    var fields=RowModel.index(mapping.required("include"),"field").keySet();
+    for (var section:event.properties()) {
+      if (!Set.of("measures","reviews","anomalies").contains(section.getKey()) || !section.getValue().isArray()) {
+        checkRowMetadata(section.getValue());
+        continue;
+      }
+      for (var item:section.getValue()) {
+        if (!item.isObject()) throw new IllegalArgumentException("REPORT_FIELD");
+        if (!item.path("field").isTextual() || !fields.contains(item.get("field").textValue()))
+          throw new IllegalArgumentException("REPORT_FIELD");
+        for (var part:item.properties()) if (!"field".equals(part.getKey())) checkRowMetadata(part.getValue());
+      }
+    }
+  }
+
   static void checkRowMetadata(JsonNode node) {
     if (node.isTextual() && SECRET_VALUE.matcher(node.textValue()).find())
       throw new IllegalArgumentException("ONB_API_PLAINTEXT_FORBIDDEN");

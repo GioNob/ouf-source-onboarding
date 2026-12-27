@@ -110,7 +110,7 @@ final class RowCsvCompiler {
         .put("semanticPublicationSetRef",a.manifest.required("publicationSetId").asText())
         .put("observationPolicy","ACQUISITION_TIME").put("authorityPolicyRef",a.policy)
         .put("expectedSize",file.size()).put("maxRows",Math.max(CsvLimits.DEFAULT.maxRows(),asset.get("rowHashes").size())).put("maxColumns",ManagedFileLimits.MAX_COLUMNS)
-        .put("maxCellChars",1000000).putArray("mappingRefs").add(mappingId);
+        .put("maxCellChars",RowCsv.MAX_CELL_CHARS).putArray("mappingRefs").add(mappingId);
     var udp=runtime.putObject("udp");
     var materialization=udp.putObject("materialization").put("policyRef",a.policy).put("checkpointInterval",100);
     materialization.putArray("bitemporalProperties");

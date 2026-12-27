@@ -282,7 +282,7 @@ public class RowExchange {
       return null; // Return the conflict after the durable incident commits.
     }
     try {
-      SourceApiService.checkRowMetadata(event);
+      SourceApiService.checkOutcomeMetadata(event,mapping);
       LotOutcome.validate(event,mapping);
     } catch(IllegalArgumentException | ArithmeticException invalid) {
       String code=switch(Objects.toString(invalid.getMessage(),"")) {

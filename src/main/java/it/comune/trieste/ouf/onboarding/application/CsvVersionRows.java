@@ -98,6 +98,11 @@ final class CsvVersionRows {
       String reason=links(i,null);
       if(reason!=null) hold(i,reason);
     }
+    // A held row can still have an identity. Check its actual wire item too.
+    for(int i=0;i<outcomes.size();i++) if(group(i)!=null && !CsvComparison.fits(i,item(i))) {
+      hold(i,"!KEY_MISSING");
+      copies.clear(i);
+    }
     ambiguousChildren();
     for(int i=copies.nextSetBit(0);i>=0;i=copies.nextSetBit(i+1)) {
       var original=outcomes.get(file.rows().related().get(i).getFirst()).asText();
@@ -219,7 +224,7 @@ final class CsvVersionRows {
         .put("rowHash",file.asset().get("rowHashes").get(row).asText()).putNull("identity");
     var links=item.putArray("nodes");
     var role=group(row);
-    if(role!=null) {
+    if(role!=null && !"!KEY_MISSING".equals(outcome)) {
       var key=parts(role.get("key"),row);
       if(key!=null) item.set("identity",identity(role,key));
       if(groups.containsKey(outcome)) require(links(row,links)==null,"CSV_DRIFT");
