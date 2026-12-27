@@ -650,11 +650,12 @@ async function semanticBatchReview(browser, base) {
     await comments.nth(2).fill(request.items[2].comment);
     const before = reads;
     await confirm.click();
-    await page.locator('#status').filter({hasText:'THS_WORKFLOW_OWNER_UNAVAILABLE'}).waitFor();
-    assert.equal(reads,before+1);
+    // The answer was lost: the page waits and reads again by itself. The decision is never sent twice.
+    await page.locator('#ths-turn').filter({hasText:'Aspetta qui'}).waitFor();
+    await page.waitForFunction(()=>document.title.includes('Aspetta qui'));
+    assert.ok(reads>before);
     assert.equal(await confirm.isDisabled(),true);
     mode = 'success';
-    await page.locator('#refresh').click();
     await page.locator('article p').filter({hasText:result}).waitFor();
     assert.equal(await confirm.count(),0);
     assert.equal(posts.length,2);
