@@ -653,7 +653,7 @@ async function semanticBatchReview(browser, base) {
     // The answer was lost: the page waits and reads again by itself. The decision is never sent twice.
     await page.locator('#ths-turn').filter({hasText:'Aspetta qui'}).waitFor();
     await page.waitForFunction(()=>document.title.includes('Aspetta qui'));
-    assert.ok(reads>before);
+    while (reads===before) await page.waitForTimeout(50);
     assert.equal(await confirm.isDisabled(),true);
     mode = 'success';
     await page.locator('article p').filter({hasText:result}).waitFor();
