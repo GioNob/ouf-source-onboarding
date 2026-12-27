@@ -95,6 +95,7 @@ class CodelistCsvV2Test {
     var headers=java.net.http.HttpHeaders.of(Map.of("Retry-After",List.of("7200")),(k,v)->true);
     for (int code:List.of(401,403,404,408,425,429,500,502,503,504,599)) {
       var failure=assertThrows(SourceApiFetchPort.Failure.class,()->RowSemantic.jointStatus(code,headers));
+      if(code==401 || code==403) assertEquals("ACCESS",RowRetry.reason(failure));
       assertTrue(failure.transientFailure());
       assertFalse(RowRetry.definitive(failure));
       assertEquals(7200,failure.retryAfter().toSeconds());

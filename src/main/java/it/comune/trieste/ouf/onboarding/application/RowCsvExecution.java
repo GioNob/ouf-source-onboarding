@@ -169,7 +169,7 @@ final class RowCsvExecution {
       case "ACCESS" -> " Il permesso per questo passaggio non è attivo.";
       case "PENDING" -> " Manca ancora una conferma.";
       case "CONFIGURATION" -> " Il collegamento tra i servizi è in verifica.";
-      default -> " Un servizio collegato non risponde.";
+      default -> " Un servizio collegato non è pronto.";
     });
     if(since!=null && next!=null)
       text.append(" In attesa dal ").append(CLOCK.format(since)).append(", prossimo tentativo il ")
@@ -201,6 +201,9 @@ final class RowCsvExecution {
           case "REVOKED" -> " L’autorizzazione non era più valida."+renew;
           case "EXPIRED" -> " Il consenso era scaduto."+renew;
           case "DISCARDED" -> " Il lotto è stato scartato."+renew;
+          case "CSV_BASE_CHANGED" -> " L’elenco è cambiato nel frattempo. Ricarica il file, rifai il confronto e approva le differenze.";
+          case RowControlGateway.INSTALL_HELD -> " Un controllo di ouf lo ha fermato e il problema può non dipendere dal file. Ricarica il file. "
+              +"Se succede di nuovo, avvisa l’amministratore e comunica il codice "+RowControlGateway.INSTALL_HELD+".";
           // Ingestion says INVALID also for a refusal between services, which nobody can correct in the file.
           default -> " Il motivo può non dipendere dal file: caricarlo di nuovo potrebbe non bastare. "
               +"Chiedi a un amministratore di verificare perché Ingestion ha chiuso il lotto.";
@@ -351,8 +354,9 @@ final class RowCsvExecution {
 
   CsvPracticeState progress(UUID practice,Map<String,Object> out) {
     var rows=db.sql("""
-        select %s,o.artifact,b.bundle_ref
+        select %s,o.artifact,b.bundle_ref,p.base_practice
         from ouf_onboarding.csv_execution x
+        join ouf_onboarding.csv_practice p using(practice_id)
         left join ouf_onboarding.row_mapping_bundle b on b.publication_id=x.publication_id
         left join ouf_onboarding.row_lot_outcome o on o.receipt_id=x.receipt_id
         where x.practice_id=:p
@@ -390,8 +394,12 @@ final class RowCsvExecution {
       return CsvPracticeState.REPLACED;
     }
     if(closed!=null) {
-      String message=stopped(practice,closed,!RENEWABLE.contains((String)row.get("phase")));
-      if(OUTCOME_ERRORS.containsKey(closed)) {
+      boolean installation=installIncident(closed)!=null;
+      String message=installation?installationMessage(closed,(UUID)row.get("base_practice"))
+          :stopped(practice,closed,!RENEWABLE.contains((String)row.get("phase")));
+      if(installation) {
+        out.put("state","HELD");
+      } else if(OUTCOME_ERRORS.containsKey(closed)) {
         out.put("state","HELD");
         message+=" Chiedi all’amministratore di verificare la ricevuta di Ingestion.";
       } else if(Set.of("SUPERSEDED","CONSENT_EXPIRED","REVOKED","CONTENT_CHANGED","VETO_CONFIRMED","CSV_INCOMPATIBLE","INVALID","CONFLICT").contains(closed)
@@ -400,7 +408,7 @@ final class RowCsvExecution {
         message+=NOTICE;
       }
       out.put("message",message);
-      out.put("next",SourceApiNext.blocked("HELD".equals(out.get("state"))?"CSV_"+closed
+      out.put("next",SourceApiNext.blocked(!installation && "HELD".equals(out.get("state"))?"CSV_"+closed
           :"DUPLICATE".equals(closed) && !alreadyPublished(practice)?"CSV_DUPLICATE_WITHDRAWN":"CSV_BLOCKED","OPERATOR",List.of(),message));
     }
     // Only told, so the run stays open: a later notice, a receipt or a recorded closure still replaces this answer.
@@ -432,7 +440,8 @@ final class RowCsvExecution {
         if(scheduled) message+=" "+waiting(row,true);
         out.put("message",message);
         poll.put("userMessage",message);
-      } else if(suspended || scheduled && !processing) {
+      } else if(suspended || scheduled && !processing
+          || "ACCESS".equals(row.get("waiting_reason")) && (scheduled || "INSTALLED".equals(state))) {
         waiting=true;
         String message=waiting(row,scheduled);
         out.put("message",message);
@@ -572,6 +581,12 @@ final class RowCsvExecution {
       process(w);
     } catch(RuntimeException failure) {
       String closed=closure(w.id);
+      String installation=failure instanceof RowRetry.Definitive?installIncident(failure.getMessage()):null;
+      if(closed==null && installation!=null
+          && Set.of("PUBLISHED","INSTALLING","INSTALLED").contains(w.phase)) {
+        stopInstallation(w.row,installation,w.fence);
+        return true;
+      }
       if(closed==null && RowRetry.closes(failure)) {
         closed=LIMITS.containsKey(failure.getMessage()) ||
             Set.of("CONTENT_CHANGED","VETO_CONFIRMED","VOCABULARY","SUPERSEDED","DUPLICATE","CSV_INCOMPATIBLE",BASE_CHANGED)
@@ -734,6 +749,47 @@ final class RowCsvExecution {
         join ouf_onboarding.managed_file_asset a using(asset_id)
         join ouf_onboarding.approval_challenge c on c.challenge_id=x.challenge_id where x.practice_id=:p
         """.formatted(SUPERSEDED)).param("p",practice).param("passing",PASSING).query(Boolean.class).single();
+  }
+
+  static String installIncident(String code) {
+    if(RowControlGateway.INSTALL_HELD.equals(code)) return code;
+    String prefix=RowControlGateway.INSTALL_HELD+":";
+    if(!code.startsWith(prefix)) return null;
+    String reason=code.substring(prefix.length());
+    return switch(reason) {
+      case "REVOKED","UDP_LOT_REVOKED" -> "REVOKED";
+      case "UDP_LOT_SUPERSEDED" -> "SUPERSEDED";
+      case "UDP_LOT_CONSENT_EXPIRED" -> "CONSENT_EXPIRED";
+      default -> RowControlGateway.INSTALL_REASONS.contains(reason)?code:null;
+    };
+  }
+
+  private String installationMessage(String code,UUID base) {
+    String effect=base==null?"Nessun dato di questo elenco è stato pubblicato."
+        :db.sql("select exists(select from ouf_onboarding.published_configuration where onboarding_version_id=:p and active)")
+            .param("p",base).query(Boolean.class).single()
+            ?"La versione precedente resta pubblicata e consultabile."
+            :"Questa versione non è stata pubblicata.";
+    return "Un controllo di ouf ha fermato il caricamento. Il problema potrebbe non dipendere dal file. "
+        +"Il caricamento non riprenderà da solo. "+effect+" Ricarica il file. Se succede di nuovo, "
+        +"avvisa l’amministratore e comunica il codice "+code+".";
+  }
+
+  // The rejection is evidence only for this attestation, before a grant. A concurrent grant or renewal wins.
+  private void stopInstallation(Map<String,Object> row,String incident,UUID fence) {
+    db.sql("""
+        with stopped as (
+          update ouf_onboarding.csv_execution set incident=:reason,fence=null,lease_until=null,waiting_reason=null,waiting_since=null
+          where practice_id=:p and phase=:phase and phase in ('PUBLISHED','INSTALLING','INSTALLED')
+            and incident is null and pair is null and receipt_id is null and proof_generation=:generation
+            and routes_binding=:binding and fence is not distinct from :f and (fence is null or lease_until>clock_timestamp())
+          returning publication_id
+        )
+        update ouf_onboarding.published_configuration set active=false
+        where active and publication_id in (select publication_id from stopped)
+        """).param("reason",incident).param("p",row.get("practice_id")).param("phase",row.get("phase"))
+        .param("generation",row.get("proof_generation")).param("binding",row.get("routes_binding"))
+        .param("f",fence,java.sql.Types.OTHER).update();
   }
 
   // What the person can do depends on what has happened to the other practice in the meantime.
@@ -1505,7 +1561,10 @@ final class RowCsvExecution {
       tx.executeWithoutResult(status->{
         lock(source);
         authorize(actor,source,requestCapability(roles));
-        veto(practice,refused?"CSV_INCOMPATIBLE":"INVALID");
+        String installation=installIncident(conflict.getMessage());
+        if(installation!=null && "INSTALLED".equals(row.get("phase")))
+          stopInstallation(row,installation,null);
+        else veto(practice,refused?"CSV_INCOMPATIBLE":"INVALID");
       });
       throw new SecurityException();
     } catch(IllegalArgumentException unusable) {
@@ -1554,6 +1613,15 @@ final class RowCsvExecution {
       for(String role:roles) observations.add(observe(role,source,p,proofs,request));
     } catch(SourceApiFetchPort.Failure failure) {
       if(RowRetry.closes(failure)) throw new RowRetry.Definitive(failure.code());
+      String cause=RowRetry.reason(failure);
+      if(renewal!=null && "ACCESS".equals(cause)) throw failure;
+      // Ingestion drives this retry. Report the last answer without inventing a local retry time.
+      if(renewal==null && "INSTALLED".equals(row.get("phase")) && !cause.equals(row.get("waiting_reason"))) db.sql("""
+          update ouf_onboarding.csv_execution set waiting_reason=:reason
+          where practice_id=:p and phase='INSTALLED' and incident is null and fence is null and reissue is null
+            and proof_generation=:generation and routes_binding=:binding
+          """).param("reason",cause).param("p",practiceId)
+          .param("generation",row.get("proof_generation")).param("binding",row.get("routes_binding")).update();
       throw pending(failure.transientFailure()?failure.callerWait():5);
     } catch(IllegalArgumentException unusable) {
       throw pending(60);
@@ -1676,7 +1744,7 @@ final class RowCsvExecution {
         throw new DomainFailure(HttpStatus.CONFLICT,"CSV_CONFLICT","Esecuzione già associata a un lotto.");
       recordAssents(row,observations,result);
       require(db.sql("""
-          update ouf_onboarding.csv_execution set pair=:pair,request_body=:body,phase=:next
+          update ouf_onboarding.csv_execution set pair=:pair,request_body=:body,phase=:next,waiting_reason=null
           where practice_id=:p and phase=:expected and pair is null and clock_timestamp()<:until
           """).param("expected",RowCsvFlow.GRANT.from).param("next",RowCsvFlow.GRANT.to)
           .param("p",row.get("practice_id")).param("pair",canonical(result)).param("body",canonical(request))

@@ -923,8 +923,10 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         throw invalid;
       }
       verifyToken(jwt,route,issuer,audience);
+      boolean readInstallation=route.template && installationRead(route.key);
       var builder=HttpRequest.newBuilder(url).timeout(Duration.ofSeconds(12+patience))
-          .header("Accept","application/json").header("Content-Type","application/json")
+          .header("Accept",readInstallation?"application/json, application/problem+json":"application/json")
+          .header("Content-Type","application/json")
           .header("Authorization","Bearer "+token);
       if (id!=null) builder.header("Idempotency-Key",id);
       boolean dynamic=route.template;
@@ -949,6 +951,10 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         boolean noStore=periodic && response.headers().allValues("Cache-Control").stream()
             .flatMap(v->Arrays.stream(v.split(","))).anyMatch(v->"no-store".equalsIgnoreCase(v.strip()));
         if (VERSION.equals(route.key.operation) && status!=200) return versionReply(status,retry,in);
+        if(dynamic && status==409 && id==null) {
+          var held=installRefusal(key,response.headers().allValues("Content-Type"),in);
+          if(held!=null) throw held;
+        }
         if (dynamic && status==422 && "INGESTION_RUNTIME".equals(route.key.recipient)
             && Set.of("PREFLIGHT","CHECK").contains(route.key.operation))
           throw ingestionRefusal(in);
@@ -1021,20 +1027,47 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     throw new DomainFailure(HttpStatus.valueOf(status),code,told.path("instruction").asText(code));
   }
 
-  static RuntimeException ingestionRefusal(InputStream body) throws InterruptedException {
+  static final String INSTALL_HELD="LOT_INSTALL_HELD";
+  static final Set<String> INSTALL_REASONS=Set.of("REVOKED","CONFLICT","UDP_LOT_INVALID",
+      "UDP_LOT_DATA_REJECTED","UDP_PINNED_PROFILE_INVALID","UDP_LOT_CONTENT_CHANGED","UDP_LOT_VETO",
+      "UDP_LOT_REVOKED","UDP_LOT_SUPERSEDED","UDP_LOT_CONSENT_EXPIRED","UDP_LOT_CONFLICT",
+      "UDP_RESOLUTION_PROFILE_UNSUPPORTED","UDP_GOVERNED_IDENTITY_PROFILE_INVALID","UDP_IDENTITY_DATATYPE_COMPARATOR_INVALID",
+      "UDP_SEMANTIC_REFERENCE_MISMATCH","UDP_SEMANTIC_REFERENCE_TOO_LARGE","UDP_CSV_BITEMPORAL_PROPERTIES_REQUIRED");
+
+  private static boolean installationRead(Key key) {
+    return "ONBOARDING".equals(key.producer) && "UDP".equals(key.recipient)
+        && Set.of("INSTALLED","HEAD").contains(key.operation);
+  }
+
+  static RowRetry.Definitive installRefusal(Key key,List<String> types,InputStream body) throws InterruptedException {
+    if(!installationRead(key) || types.size()!=1
+        || !"application/problem+json".equalsIgnoreCase(types.getFirst().split(";",2)[0].strip())) return null;
+    var problem=smallProblem(body);
+    if(problem==null || !INSTALL_HELD.equals(problem.path("code").textValue())) return null;
+    if(problem.size()==1) return new RowRetry.Definitive(INSTALL_HELD);
+    String reason=problem.path("reason").textValue();
+    return problem.size()==2 && reason!=null && INSTALL_REASONS.contains(reason)
+        ?new RowRetry.Definitive(INSTALL_HELD+":"+reason):null;
+  }
+
+  private static ObjectNode smallProblem(InputStream body) throws InterruptedException {
     var read=CompletableFuture.supplyAsync(()->{
       try { return body.readNBytes(4097); }
       catch(IOException e) { throw new UncheckedIOException(e); }
     });
     try {
       var raw=read.get(8,TimeUnit.SECONDS);
-      if(raw.length>0 && raw.length<=4096) {
-        String code=parse(raw).path("code").asText("");
-        if(RowCsvExecution.LIMITS.containsKey(code)) return new RowRetry.Definitive(code);
-      }
+      if(raw.length>0 && raw.length<=4096) return parse(raw);
     } catch(ExecutionException | TimeoutException | RuntimeException unreadable) {
-      // An incomplete or unknown response is no evidence of a file limit.
+      // An incomplete answer proves no specific refusal.
     }
+    return null;
+  }
+
+  static RuntimeException ingestionRefusal(InputStream body) throws InterruptedException {
+    var problem=smallProblem(body);
+    String code=problem==null?"":problem.path("code").asText("");
+    if(RowCsvExecution.LIMITS.containsKey(code)) return new RowRetry.Definitive(code);
     return new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
   }
 

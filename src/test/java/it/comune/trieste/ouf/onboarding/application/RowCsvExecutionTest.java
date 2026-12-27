@@ -8,6 +8,46 @@ import java.util.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 class RowCsvExecutionTest {
+  @Test void onlyTheUdpInstallationProblemClosesTheTwoReads() throws Exception {
+    String code="{\"code\":\"LOT_INSTALL_HELD\"";
+    String valid=code+",\"reason\":\"UDP_LOT_INVALID\"}";
+    for(String op:List.of("INSTALLED","HEAD")) {
+      var key=new RowControlGateway.Key("tenant","source","ONBOARDING","UDP",op);
+      var type=List.of("application/problem+json");
+      for(String body:List.of(valid,code+"}")) {
+        var held=RowControlGateway.installRefusal(key,type,new java.io.ByteArrayInputStream(body.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertThat(held).isInstanceOf(RowRetry.Definitive.class).hasMessageStartingWith("LOT_INSTALL_HELD");
+      }
+      for(String body:List.of("{}",valid+"{}",valid+" ".repeat(4096),code+",\"extra\":1}",
+          code+",\"reason\":null}",code+",\"reason\":\"UNKNOWN\"}",code+",\"code\":\"LOT_INSTALL_HELD\"}"))
+        assertThat(RowControlGateway.installRefusal(key,type,new java.io.ByteArrayInputStream(body.getBytes(java.nio.charset.StandardCharsets.UTF_8)))).isNull();
+      assertThat(RowControlGateway.installRefusal(key,List.of("application/json"),
+          new java.io.ByteArrayInputStream(valid.getBytes(java.nio.charset.StandardCharsets.UTF_8)))).isNull();
+    }
+  }
+
+  @Test void anAnsweredRequestIsNotSilence() {
+    for(int status:List.of(401,403,404,429,503)) {
+      var failure=new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null,null,null,null,status);
+      assertThat(RowRetry.closes(failure)).isFalse();
+      assertThat(RowRetry.reason(failure)).isEqualTo(switch(status) {
+        case 401,403 -> "ACCESS";
+        case 404 -> "CONFIGURATION";
+        default -> "SERVICE";
+      });
+    }
+  }
+
+  @Test void onlyKnownInstallationReasonsReachThePractice() {
+    for(String revoked:List.of("REVOKED","UDP_LOT_REVOKED"))
+      assertThat(RowCsvExecution.installIncident("LOT_INSTALL_HELD:"+revoked)).isEqualTo("REVOKED");
+    for(String reason:List.of("SUPERSEDED","CONSENT_EXPIRED"))
+      assertThat(RowCsvExecution.installIncident("LOT_INSTALL_HELD:UDP_LOT_"+reason)).isEqualTo(reason);
+    assertThat(RowCsvExecution.installIncident("LOT_INSTALL_HELD")).isEqualTo("LOT_INSTALL_HELD");
+    assertThat(RowCsvExecution.installIncident("LOT_INSTALL_HELD:OTHER")).isNull();
+    assertThat(RowCsvExecution.installIncident("ROW_HEAD_CONFLICT")).isNull();
+  }
+
   @Test void onlyKnownIngestionLimitsStopTheRun() throws Exception {
     for(var entry:Map.of("ING_CODELIST_MEMORY_LIMIT","elenchi ufficiali",
         "ING_FILE_TOO_LARGE","dividi il file").entrySet()) {

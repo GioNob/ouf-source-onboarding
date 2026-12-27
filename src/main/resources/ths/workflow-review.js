@@ -2969,7 +2969,7 @@
     if (item.waitTerms) return turn('checking','Verifico i significati nel registro.');
     if (card.csvPractice && card.status==='CONFIRMED' && card.progress?.next?.action==='POLL') return turn('loading');
     if (state==='VISIBLE') return turn('published',null,article.publishedLink?.hidden ? null : article.publishedLink);
-    if (csvStopped(state)) return turn('blocked');
+    if (csvStopped(state)) return turn('blocked',card.progress?.next?.userMessage);
     if (['CANCELLED','CANCELED','REVOKED'].includes(state)) return turn('cancelled');
     if ([state,card.status].includes('REJECTED')) return turn('rejected');
     if ([state,card.status].includes('CHANGES_REQUESTED')) return turn('changes');

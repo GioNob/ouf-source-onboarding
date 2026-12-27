@@ -295,6 +295,75 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
     approve(second,true);
   }
 
+  @Test void refusalOfANewListLeavesNoActivePublication() throws Exception {
+    var p=file("M1;Uno","M2;Due");
+    assertThat(compared(p)).containsEntry("state","IN_REVIEW");
+    approve(p,null);
+    p.publish();
+    var load=new Load(p,1,null);
+    load.installing();
+    for(int status:List.of(503,403)) {
+      doThrow(new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(2),null,null,null,status))
+          .when(p.transport).csvCall(eq(p.tenant),eq(p.id),eq("ONBOARDING"),eq("UDP"),eq("INSTALLED"),any(),any());
+      p.execution().resume();
+      var progress=card(p).path("progress");
+      assertThat(progress.at("/next/action").asText()).isEqualTo("POLL");
+      if(status==403) assertThat(progress.path("message").asText()).contains("Il permesso per questo passaggio non è attivo");
+      assertThat(db.sql("""
+          update ouf_onboarding.csv_execution set next_at=clock_timestamp()
+          where practice_id=:p and incident is null and phase='INSTALLING' and next_at>clock_timestamp()+interval '119 minutes'
+          """).param("p",p.scope.practiceRef()).update()).isOne();
+    }
+    load.refuse("INSTALLED");
+    p.execution().resume();
+    stopped(p,"Nessun dato");
+    assertThat(db.sql("select count(*) from ouf_onboarding.published_configuration where source_id=:s and active")
+        .param("s",p.id).query(Long.class).single()).isZero();
+  }
+
+  @Test void aRefusalAtGrantTimeLeavesTheBaseAndTheOtherUpdateAlone() throws Exception {
+    var base=published("M1;Uno","M2;Due");
+    update(base.id);
+    var refused=file("M1;Uno","M2;Due","M3;Tre");
+    var other=file("M1;Uno","M2;Due","M4;Quattro");
+    for(var branch:List.of(refused,other)) assertThat(compared(branch)).containsEntry("state","IN_REVIEW");
+    approve(refused,null);
+    refused.publish();
+    var load=new Load(refused,2,loads.get(base));
+    load.installing();
+    load.next("INSTALLED");
+    approve(other,null);
+    ReflectionTestUtils.setField(csv,"execution",refused.execution());
+    var request=load.request();
+    doThrow(new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null)).when(refused.transport)
+        .csvCall(eq(refused.tenant),eq(refused.id),eq("ONBOARDING"),eq("UDP"),eq("HEAD"),any(),any());
+    assertThatThrownBy(()->refused.execution().issue(load.service("worker-i","ouf.onboarding.lot-grant.request"),refused.id,request))
+        .isInstanceOf(DomainFailure.class);
+    assertThat(card(refused).at("/progress/message").asText()).contains("Il permesso per questo passaggio non è attivo");
+    load.refuse("HEAD");
+    assertThatThrownBy(()->refused.execution().issue(load.service("worker-i","ouf.onboarding.lot-grant.request"),refused.id,request))
+        .isInstanceOf(SecurityException.class);
+    stopped(refused,"precedente");
+    assertThat(visible(base.id)).isEqualTo(base.scope.practiceRef()+" ACTIVE");
+    update(base.id);
+    assertThat(csv.read(base.user,base.id,base.scope.practiceRef())).containsEntry("state","VISIBLE");
+    ReflectionTestUtils.setField(csv,"execution",other.execution());
+    other.publish();
+    new Load(other,2,loads.get(base)).run();
+    assertThat(visible(base.id)).isEqualTo(other.scope.practiceRef()+" ACTIVE");
+  }
+
+  private void stopped(Practice p,String effect) {
+    JsonNode read=JSON.valueToTree(csv.read(p.user,p.id,p.scope.practiceRef()));
+    assertThat(read.path("state").asText()).isEqualTo("HELD");
+    assertThat(read.at("/next/action").asText()).isEqualTo("BLOCKED");
+    assertThat(read.at("/next/reasonCode").asText()).isEqualTo("CSV_BLOCKED");
+    String message=read.path("message").asText();
+    assertThat(message).contains(effect,"UDP_LOT_INVALID","ouf","Ricarica","amministratore","non riprenderà");
+    assertThat(read.at("/next/userMessage").asText()).isEqualTo(message);
+    assertThat(card(p).at("/progress/message").asText()).isEqualTo(message);
+  }
+
   @Test void theFirstOfTwoFilesForTheSameVersionWins() throws Exception {
     var first=published("M1;Uno","M2;Due");
     update(first.id);
@@ -545,13 +614,25 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
       return out.put("outcomeHash",hash(out));
     }
 
-    void untilOutcome() {
+    void refuse(String operation) throws Exception {
+      var body=JSON.writeValueAsBytes(Map.of("code","LOT_INSTALL_HELD","reason","UDP_LOT_INVALID"));
+      var failure=RowControlGateway.installRefusal(new RowControlGateway.Key(p.tenant,p.id,"ONBOARDING","UDP",operation),
+          List.of("application/problem+json"),new java.io.ByteArrayInputStream(body));
+      doThrow(failure).when(p.transport)
+          .csvCall(eq(p.tenant),eq(p.id),eq("ONBOARDING"),eq("UDP"),eq(operation),any(),any());
+    }
+
+    void installing() {
       policy();
       next("CHECKING");
       next("PUBLISHED");
       readers();
       deliver();
       next("INSTALLING");
+    }
+
+    void untilOutcome() {
+      installing();
       next("INSTALLED");
       var request=request();
       p.execution().issue(service("worker-i","ouf.onboarding.lot-grant.request"),p.id,request);

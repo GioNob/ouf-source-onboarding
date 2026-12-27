@@ -2028,6 +2028,23 @@ for (const [outcomeName,state,text] of [['APPROVED','VISIBLE','Hai approvato que
     });
   }
 }
+test('a refused installation ends polling and gives the reason in the return-to-chat banner',async()=>{
+  const message='Un controllo di ouf ha fermato il caricamento. Codice LOT_INSTALL_HELD.';
+  let reads=0;
+  const ui=await page(()=>{
+    if (!reads++) return response(200,progressCard(meaningData(),'PUBLISHED','Attendo.',15));
+    const data=progressCard(meaningData(),'HELD',message);
+    data.card.progress.next.userMessage=message;
+    return response(200,data);
+  });
+  assert.equal(ui.context.turn[0],'loading');
+  ui.context.foreground();
+  await flush();
+  assert.equal(shown(ui),'Stato: ferma | '+message);
+  assert.equal(ui.context.turn[0],'blocked');
+  assert.equal(ui.context.turn[1],message);
+  assert.equal(ui.timers.size,0);
+});
 test('the link to the published data appears when the loading ends',async()=>{
   let reads=0;
   const ui=await page(()=>{

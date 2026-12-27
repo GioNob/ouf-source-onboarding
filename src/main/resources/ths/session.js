@@ -27,7 +27,7 @@ const ThsSession = (() => {
     expired:[2,'La scheda è scaduta. L’agente potrà richiederne una nuova.'],
     stale:[2,'La scheda è superata. L’agente cercherà la versione aggiornata.'],
     approved:[2,'L’agente leggerà la decisione e proseguirà.'],
-    blocked:[2,'L’agente verificherà il motivo del blocco.'],
+    blocked:[2,'Leggi il motivo del blocco nella scheda.'],
     done:[3,''], rejected:[3,'Proposta rifiutata.'], published:[3,'Dati pubblicati.'], cancelled:[3,'Operazione annullata.']
   };
   let bar, summary, jump, originalTitle;

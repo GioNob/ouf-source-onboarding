@@ -155,6 +155,14 @@ public final class RowRetry {
   /** A closed list: no detail of the dependency reaches the person. */
   static String reason(RuntimeException failure) {
     if(RowCsvPractice.classify(failure).database()) return "DATABASE";
+    int status=switch(failure) {
+      case SourceApiFetchPort.Failure f -> f.httpStatus();
+      case RowDelivery.Transient t -> t.status;
+      case DomainFailure d -> d.status().value();
+      default -> 0;
+    };
+    if(status==401 || status==403) return "ACCESS";
+    if(status>=400 && status<500 && !temporary(status)) return "CONFIGURATION";
     if(failure instanceof DomainFailure f && "CSV_PENDING".equals(f.code())) return "PENDING";
     if(failure instanceof SecurityException
         || failure instanceof DomainFailure denied && "SOURCE_ADMISSION_DENIED".equals(denied.code())

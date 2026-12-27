@@ -472,6 +472,8 @@ class RowSemantic {
     if (Set.of(400,409,410,422).contains(status))
       throw new SourceApiFetchPort.Failure(status==409?"SOURCE_REQUEST_REJECTED":"SOURCE_REQUEST_INVALID",null);
     var delay=Duration.ofSeconds(RowRetry.hint(headers.allValues("Retry-After")));
+    if(status==401 || status==403)
+      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",delay,null,null,null,status);
     throw new SourceApiFetchPort.Failure(status==429?"SOURCE_RATE_LIMITED":"SOURCE_UNAVAILABLE",delay);
   }
 
