@@ -951,13 +951,9 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         boolean noStore=periodic && response.headers().allValues("Cache-Control").stream()
             .flatMap(v->Arrays.stream(v.split(","))).anyMatch(v->"no-store".equalsIgnoreCase(v.strip()));
         if (VERSION.equals(route.key.operation) && status!=200) return versionReply(status,retry,in);
-        if(dynamic && status==409 && id==null) {
-          var held=installRefusal(key,response.headers().allValues("Content-Type"),in);
-          if(held!=null) throw held;
-        }
-        if (dynamic && status==422 && "INGESTION_RUNTIME".equals(route.key.recipient)
-            && Set.of("PREFLIGHT","CHECK").contains(route.key.operation))
-          throw ingestionRefusal(in);
+        if(dynamic && status>=400 && status<500 && !RowRetry.temporary(status)
+            && Set.of("PREFLIGHT","CHECK","INSTALLED","HEAD").contains(key.operation))
+          throw csvRefusal(key,status,retry,response.headers().allValues("Content-Type"),in);
         if (dynamic && (CodelistProfiles.joint(payload) || CodelistProfiles.joint(payload.get("publication"))
             || CodelistProfiles.joint(payload.at("/candidate/publication")))) {
           if (status==410 || status==422) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
@@ -1040,9 +1036,12 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   }
 
   static RowRetry.Definitive installRefusal(Key key,List<String> types,InputStream body) throws InterruptedException {
+    return installRefusal(key,types,smallProblem(body));
+  }
+
+  private static RowRetry.Definitive installRefusal(Key key,List<String> types,ObjectNode problem) {
     if(!installationRead(key) || types.size()!=1
         || !"application/problem+json".equalsIgnoreCase(types.getFirst().split(";",2)[0].strip())) return null;
-    var problem=smallProblem(body);
     if(problem==null || !INSTALL_HELD.equals(problem.path("code").textValue())) return null;
     if(problem.size()==1) return new RowRetry.Definitive(INSTALL_HELD);
     String reason=problem.path("reason").textValue();
@@ -1064,11 +1063,33 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     return null;
   }
 
-  static RuntimeException ingestionRefusal(InputStream body) throws InterruptedException {
-    var problem=smallProblem(body);
-    String code=problem==null?"":problem.path("code").asText("");
-    if(RowCsvExecution.LIMITS.containsKey(code)) return new RowRetry.Definitive(code);
-    return new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
+  static RuntimeException csvRefusal(Key key,int status,List<String> retry,List<String> types,InputStream body)
+      throws InterruptedException {
+    var problem=Set.of(400,409,422).contains(status)?smallProblem(body):null;
+    var held=status==409?installRefusal(key,types,problem):null;
+    String code=null;
+    if(problem!=null && !INSTALL_HELD.equals(problem.path("code").asText())) {
+      for(String field:List.of("reason","reasonCode","code")) {
+        String value=problem.path(field).asText("");
+        if(RowRetry.content(value) || RowCsvExecution.LIMITS.containsKey(value)) {
+          code=value;
+          break;
+        }
+      }
+    }
+    LOG.warn("CSV_REFUSAL operation={} service={} status={} code={}",key.operation,key.recipient,status,
+        held!=null?held.getMessage():code==null?"UNKNOWN":code);
+    if(held!=null) return held;
+    if(code!=null && RowCsvExecution.LIMITS.containsKey(code) && "INGESTION_RUNTIME".equals(key.recipient))
+      return new RowRetry.Definitive(code);
+    String kind=switch(status) {
+      case 401,403 -> "SOURCE_ADMISSION_DENIED";
+      case 409 -> "SOURCE_REQUEST_REJECTED";
+      case 413 -> "SOURCE_RESPONSE_TOO_LARGE";
+      case 400,422 -> "SOURCE_REQUEST_INVALID";
+      default -> "SOURCE_RESPONSE_INVALID";
+    };
+    return new SourceApiFetchPort.Failure(kind,Duration.ofSeconds(RowRetry.hint(retry)),code,null,null,status);
   }
 
   static void refused(int status,InputStream body) throws IOException {

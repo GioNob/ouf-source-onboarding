@@ -7071,7 +7071,7 @@ class RowCsvPersistenceTest {
     assertThat(incident()).isEqualTo(reason);
     var read=csv.read(user,id,scope.practiceRef());
     assertThat(read).containsEntry("state","HELD");
-    assertThat(read.get("message").toString()).contains("amministratore","THS");
+    assertThat(read.get("message").toString()).contains("amministratore").doesNotContain("THS");
     verify(channel,never()).csvCall(anyString(),anyString(),anyString(),anyString(),anyString(),any(),any());
   }
 
@@ -7384,7 +7384,7 @@ class RowCsvPersistenceTest {
     assertThat((String)lotWaiting.get("message")).contains("permesso","In attesa dal 01/01 alle 01:00","01/01 alle 01:15");
     assertThat(RowSchema.next((Map<?,?>)lotWaiting.get("next")).get("userMessage")).isEqualTo(lotWaiting.get("message"));
     owner.notice(decision,digest,"{\"nextAttemptAt\":\"2030-01-01T00:15:00Z\",\"reason\":\"CSV_APPROVAL_MISMATCH\",\"since\":\"2026-01-01T00:00:00Z\",\"state\":\"WAITING\"}");
-    assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("Il collegamento tra i servizi è in verifica.","01/01 alle 01:15");
+    assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("Il collegamento tra i servizi non funziona correttamente.","01/01 alle 01:15");
     owner.notice(decision,digest,"{\"state\":\"CLOSED\",\"reason\":\"INVALID\",\"since\":\"2026-01-01T00:00:00Z\"}");
     assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("si è fermato");
     phase("EXECUTING"); // Only told: nothing is closed or authorized by it.

@@ -72,11 +72,20 @@ public final class RowRetry {
     return failure instanceof SourceApiFetchPort.Failure f && f.httpStatus()==413;
   }
 
-  /**
-   * An approved run ends on a conflict that the owner recorded, never on a malformed request: ouf writes the request
-   * from approved content, so a 400 is a disagreement between services. No confirmation by a person can repair it.
-   */
+  static boolean content(String code) {
+    return RowRefusal.correctable(code) || code!=null && Set.of(RowCsvAccess.CONFLICT,
+        "CSV_PROPERTY_DATATYPE_CONFLICT","CSV_PROPERTY_RULE_CONFLICT","CSV_PROPERTY_MATERIALIZATION_CONFLICT",
+        "CSV_GROUP_CONFLICT").contains(code);
+  }
+
+  // Only a known content code qualifies a generic bad request or conflict.
   static boolean closes(RuntimeException failure) {
+    if(failure instanceof SourceApiFetchPort.Failure f && f.httpStatus()!=0)
+      return switch(f.httpStatus()) {
+        case 413,422 -> true;
+        case 400,409 -> content(f.reason());
+        default -> false;
+      };
     return definitive(failure) && !malformed(failure);
   }
 
@@ -152,6 +161,15 @@ public final class RowRetry {
     return asked==null?wait:Math.max(wait,credible(asked.toSeconds()));
   }
 
+  // CSV execution only. Cap the scale before applying jitter and any longer Retry-After.
+  static long executionDelay(int failures,RuntimeException failure,Duration waited) {
+    return seconds(administrative(reason(failure))?Math.min(failures,2):failures,failure,waited);
+  }
+
+  static boolean administrative(Object reason) {
+    return "ACCESS".equals(reason) || "CONFIGURATION".equals(reason);
+  }
+
   /** A closed list: no detail of the dependency reaches the person. */
   static String reason(RuntimeException failure) {
     if(RowCsvPractice.classify(failure).database()) return "DATABASE";
@@ -161,15 +179,15 @@ public final class RowRetry {
       case DomainFailure d -> d.status().value();
       default -> 0;
     };
+    if(failure instanceof DomainFailure pending && "CSV_PENDING".equals(pending.code())) return "PENDING";
+    if(temporary(status)) return "SERVICE";
     if(status==401 || status==403) return "ACCESS";
-    if(status>=400 && status<500 && !temporary(status)) return "CONFIGURATION";
-    if(failure instanceof DomainFailure f && "CSV_PENDING".equals(f.code())) return "PENDING";
+    if(status>=400 && status<500) return "CONFIGURATION";
     if(failure instanceof SecurityException
         || failure instanceof DomainFailure denied && "SOURCE_ADMISSION_DENIED".equals(denied.code())
         || failure instanceof SourceApiFetchPort.Failure f && "SOURCE_ADMISSION_DENIED".equals(f.code())) return "ACCESS";
     if(malformed(failure)) return "CONFIGURATION";
-    if(failure instanceof SourceApiFetchPort.Failure || failure instanceof DomainFailure d && d.status().value()==503
-        || failure instanceof RowDelivery.Transient) return "SERVICE";
+    if(failure instanceof SourceApiFetchPort.Failure || failure instanceof RowDelivery.Transient) return "SERVICE";
     return "CONFIGURATION";
   }
 }

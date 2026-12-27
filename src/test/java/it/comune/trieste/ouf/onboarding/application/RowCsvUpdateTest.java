@@ -340,6 +340,82 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
     approve(second,true);
   }
 
+  static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> responses() {
+    return List.of("APPROVED","PREFLIGHT","CHECKING","INSTALLING").stream().flatMap(phase->
+        List.of(0,413,422).stream().map(end->org.junit.jupiter.params.provider.Arguments.of(phase,end)));
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.MethodSource("responses")
+  void refusalOrAutomaticRecovery(String phase,int end) throws Exception {
+    var p=file("M1;Uno","M2;Due");
+    assertThat(compared(p)).containsEntry("state","IN_REVIEW");
+    approve(p,null);
+    var failure=new java.util.concurrent.atomic.AtomicReference<RuntimeException>();
+    String next;
+    if(phase.equals("APPROVED")) {
+      doAnswer(call->{ if(failure.get()!=null) throw failure.get(); return p.release; })
+          .when(semantic).catalog(p.tenant);
+      next="PREFLIGHT";
+    } else {
+      p.publish();
+      var load=new Load(p,1,null);
+      if(phase.equals("INSTALLING")) load.installing();
+      else {
+        load.policy();
+        if(phase.equals("CHECKING")) load.next("CHECKING");
+      }
+      String operation=switch(phase) {
+        case "CHECKING" -> "CHECK";
+        case "INSTALLING" -> "INSTALLED";
+        default -> "PREFLIGHT";
+      };
+      next=switch(phase) {
+        case "CHECKING" -> "PUBLISHED";
+        case "INSTALLING" -> "INSTALLED";
+        default -> "CHECKING";
+      };
+      String to=phase.equals("PREFLIGHT")?"INGESTION_RUNTIME":"UDP";
+      doAnswer(call->{
+        if(failure.get()!=null) throw failure.get();
+        return load.answer(to,operation,call.getArgument(5));
+      }).when(p.transport).csvCall(eq(p.tenant),eq(p.id),eq("ONBOARDING"),eq(to),eq(operation),any(),any());
+    }
+    for(int status:end==0?List.of(400,401,404,409,429,500,200,403):List.of(end)) {
+      failure.set(new SourceApiFetchPort.Failure(status==409?"SOURCE_REQUEST_REJECTED":"SOURCE_RESPONSE_INVALID",
+          null,status==409?"UNKNOWN":null,null,null,status));
+      p.execution().resume();
+      var progress=card(p).path("progress");
+      if(end!=0) {
+        assertThat(progress.at("/next/action").asText()).isEqualTo("BLOCKED");
+        assertThat(progress.path("message").asText()).contains(end==413?"Dividilo":"Ricarica");
+        assertThat(db.sql("select count(*) from ouf_onboarding.published_configuration where source_id=:s and active")
+            .param("s",p.id).query(Long.class).single()).isZero();
+        return;
+      }
+      assertThat(progress.at("/next/action").asText()).isEqualTo("POLL");
+      String cause=switch(status) {
+        case 401,403 -> "ACCESS";
+        case 400,404,409 -> "CONFIGURATION";
+        default -> "SERVICE";
+      };
+      assertThat(db.sql("""
+          update ouf_onboarding.csv_execution set waiting_since=clock_timestamp()-interval '11 minutes',
+            next_at=clock_timestamp()+interval '1 minute'
+          where practice_id=:p and phase=:phase and waiting_reason=:cause and incident is null
+          """).param("p",p.scope.practiceRef()).param("phase",phase).param("cause",cause).update()).isOne();
+      String message=card(p).at("/progress/message").asText();
+      if(cause.equals("SERVICE")) assertThat(message).doesNotContain("amministratore");
+      else assertThat(message).contains("amministratore","Non devi fare nulla");
+      db.sql("update ouf_onboarding.csv_execution set next_at=clock_timestamp() where practice_id=:p")
+          .param("p",p.scope.practiceRef()).update();
+    }
+    failure.set(null);
+    p.execution().resume();
+    assertThat(db.sql("select phase from ouf_onboarding.csv_execution where practice_id=:p and incident is null and waiting_since is null")
+        .param("p",p.scope.practiceRef()).query(String.class).single()).isEqualTo(next);
+  }
+
   @Test void refusalOfANewListLeavesNoActivePublication() throws Exception {
     var p=file("M1;Uno","M2;Due");
     assertThat(compared(p)).containsEntry("state","IN_REVIEW");
@@ -404,7 +480,7 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
     assertThat(read.at("/next/action").asText()).isEqualTo("BLOCKED");
     assertThat(read.at("/next/reasonCode").asText()).isEqualTo("CSV_BLOCKED");
     String message=read.path("message").asText();
-    assertThat(message).contains(effect,"UDP_LOT_INVALID","ouf","Ricarica","amministratore","non riprenderà");
+    assertThat(message).contains(effect,"ouf","Ricarica","amministratore","non riprenderà").doesNotContain("UDP_LOT_INVALID");
     assertThat(read.at("/next/userMessage").asText()).isEqualTo(message);
     assertThat(card(p).at("/progress/message").asText()).isEqualTo(message);
   }

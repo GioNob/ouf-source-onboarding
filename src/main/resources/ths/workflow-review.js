@@ -1275,6 +1275,8 @@
     const date=new Date(value);
     return value && Number.isFinite(date.valueOf()) ? ' ('+date.toLocaleString('it-IT',{dateStyle:'long',timeStyle:'short'})+')' : '';
   };
+  const csvMessage=text=>text?.replace(/ (Codice |e comunica il codice )LOT_INSTALL_HELD(?::[A-Z_]+)?\.$/,
+    (_,prefix)=>prefix==='Codice '?'':'.');
   const csvStopped=state=>['HELD','BLOCKED'].includes(state);
   function csvOutcome(card,article) {
     const section=element('section','',article);
@@ -1294,7 +1296,7 @@
     article.showOutcome=({onboardingState,progress,decision:taken,publishedDataUrl,rowCounts})=>{
       section.className=large || csvStopped(onboardingState)?'warnings':'state';
       // Written only when it changes, or a screen reader would repeat it at every read.
-      const texts=['Stato: '+(csvStates[onboardingState] || 'da verificare'),progress?.message || '',
+      const texts=['Stato: '+(csvStates[onboardingState] || 'da verificare'),csvMessage(progress?.message) || '',
         csvDecisions[taken?.outcome] ? csvDecisions[taken.outcome]+moment(taken.at)+'.' : ''];
       for (const [i,part] of [state,reason,decision].entries()) {
         if (part.textContent!==texts[i]) part.textContent=texts[i];
@@ -2986,7 +2988,7 @@
     if (item.waitTerms) return turn('checking','Verifico i significati nel registro.');
     if (card.csvPractice && card.status==='CONFIRMED' && card.progress?.next?.action==='POLL') return turn('loading');
     if (state==='VISIBLE') return turn('published',null,article.publishedLink?.hidden ? null : article.publishedLink);
-    if (csvStopped(state)) return turn('blocked',card.progress?.next?.userMessage);
+    if (csvStopped(state)) return turn('blocked',csvMessage(card.progress?.next?.userMessage));
     if (['CANCELLED','CANCELED','REVOKED'].includes(state)) return turn('cancelled');
     if ([state,card.status].includes('REJECTED')) return turn('rejected');
     if ([state,card.status].includes('CHANGES_REQUESTED')) return turn('changes');

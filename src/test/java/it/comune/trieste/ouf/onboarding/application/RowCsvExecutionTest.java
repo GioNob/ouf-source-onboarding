@@ -26,6 +26,48 @@ class RowCsvExecutionTest {
     }
   }
 
+  @Test void administrativeWaitHasAThresholdAndNeverStopsPolling() {
+    var since=java.time.Instant.EPOCH;
+    for(String reason:List.of("ACCESS","CONFIGURATION","SERVICE")) {
+      var clock=java.time.Clock.fixed(since.plusSeconds(600),java.time.ZoneOffset.UTC);
+      var next=since.plusSeconds(620);
+      assertThat(RowCsvExecution.waiting(reason,since,next,clock,601)).doesNotContain("amministratore");
+      String message=RowCsvExecution.waiting(reason,since,next,clock,600);
+      if(reason.equals("SERVICE")) assertThat(message).doesNotContain("amministratore");
+      else assertThat(message).contains("amministratore","Non devi fare nulla","automaticamente");
+    }
+  }
+
+  @Test void csvResponses() {
+    for(int status:List.of(400,401,403,404,409,413,422,429,500,200)) {
+      var failure=new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null,"UNKNOWN",null,null,status);
+      assertThat(RowRetry.closes(failure)).as("HTTP %s",status).isEqualTo(status==413 || status==422);
+      if(!RowRetry.closes(failure)) {
+        String reason=switch(status) {
+          case 401,403 -> "ACCESS";
+          case 400,404,409 -> "CONFIGURATION";
+          default -> "SERVICE";
+        };
+        assertThat(RowRetry.reason(failure)).isEqualTo(reason);
+        if(!reason.equals("SERVICE"))
+          assertThat(RowRetry.executionDelay(50,failure,java.time.Duration.ofHours(2))).isBetween(5L,72L);
+      }
+    }
+    for(int status:List.of(400,409))
+      assertThat(RowRetry.closes(new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null,"GROUP_MISSING",null,null,status))).isTrue();
+  }
+
+  @Test void onlyKnownContentConflictsCloseTheRun() throws Exception {
+    var key=new RowControlGateway.Key("t","s","ONBOARDING","UDP","CHECK");
+    for(String code:List.of("CSV_PROPERTY_DATATYPE_CONFLICT","GROUP_MISSING","UNKNOWN")) {
+      var failure=RowControlGateway.csvRefusal(key,409,List.of(),List.of(),
+          new java.io.ByteArrayInputStream(JSON.writeValueAsBytes(Map.of("code",code))));
+      assertThat(RowRetry.closes(failure)).isEqualTo(!code.equals("UNKNOWN"));
+      if(RowRetry.closes(failure))
+        assertThat(RowBothChecks.both(new RowDelivery.Transient(0,503),failure)).isSameAs(failure);
+    }
+  }
+
   @Test void anAnsweredRequestIsNotSilence() {
     for(int status:List.of(401,403,404,429,503)) {
       var failure=new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null,null,null,null,status);
@@ -59,14 +101,15 @@ class RowCsvExecutionTest {
           .contains(entry.getValue(),"nulla","amministra ouf").doesNotContain("verifica");
     }
     var unknown=refusal("UNEXPECTED");
-    assertThat(RowRetry.closes(unknown)).isFalse();
+    assertThat(RowRetry.closes(unknown)).isTrue();
     assertThat(RowRetry.reason(unknown)).isEqualTo("CONFIGURATION");
     assertThat(RowRetry.closes(new RowDelivery.Transient(5,503))).isFalse();
   }
 
   private static RuntimeException refusal(String code) throws Exception {
     var bytes=JSON.writeValueAsBytes(Map.of("code",code));
-    return RowControlGateway.ingestionRefusal(new java.io.ByteArrayInputStream(bytes));
+    return RowControlGateway.csvRefusal(new RowControlGateway.Key("t","s","ONBOARDING","INGESTION_RUNTIME","CHECK"),
+        422,List.of(),List.of(),new java.io.ByteArrayInputStream(bytes));
   }
 
   @Test void jointWaitNeverBecomesAVetoOnRereadOrRouteChange() throws Exception {

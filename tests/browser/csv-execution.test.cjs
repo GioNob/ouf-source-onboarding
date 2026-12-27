@@ -2089,13 +2089,21 @@ for (const [outcomeName,state,text] of [['APPROVED','VISIBLE','Hai approvato que
     });
   }
 }
+test('a missing permission explains who acts and the page resumes by itself',async()=>{
+  const message='Il permesso non è attivo. Serve l’amministratore. Non devi fare nulla.';
+  let reads=0;
+  const ui=await page(()=>response(200,progressCard(meaningData(),reads++?'VISIBLE':'INSTALLING',reads>1?'Dati disponibili.':message,15)));
+  assert.ok(shown(ui).includes(message));
+  await ui.tick();
+  assert.ok(shown(ui).includes('Dati disponibili.'));
+});
 test('a refused installation ends polling and gives the reason in the return-to-chat banner',async()=>{
-  const message='Un controllo di ouf ha fermato il caricamento. Codice LOT_INSTALL_HELD.';
+  const message='Un controllo di ouf ha fermato il caricamento.';
   let reads=0;
   const ui=await page(()=>{
     if (!reads++) return response(200,progressCard(meaningData(),'PUBLISHED','Attendo.',15));
-    const data=progressCard(meaningData(),'HELD',message);
-    data.card.progress.next.userMessage=message;
+    const data=progressCard(meaningData(),'HELD',message+' Codice LOT_INSTALL_HELD.');
+    data.card.progress.next.userMessage=data.card.progress.message;
     return response(200,data);
   });
   assert.equal(ui.context.turn[0],'loading');

@@ -32,11 +32,13 @@ final class RowBothChecks {
 
   /** The first decides, unless both only ask to wait: then the longer wait does. */
   static RuntimeException both(RuntimeException first,RuntimeException second) {
+    if(first==second) return first;
     var wait=RowCsvPractice.dependencyDelay(first);
     var other=RowCsvPractice.dependencyDelay(second);
     boolean longer=wait!=null && other!=null && other.compareTo(wait)>0;
-    var thrown=longer?second:first;
-    if(first!=second) thrown.addSuppressed(longer?first:second);
+    boolean preferSecond=!RowRetry.closes(first) && (RowRetry.closes(second) || longer);
+    var thrown=preferSecond?second:first;
+    thrown.addSuppressed(preferSecond?first:second);
     return thrown;
   }
 

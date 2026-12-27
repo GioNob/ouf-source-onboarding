@@ -441,7 +441,7 @@ class RowSemantic {
   static RuntimeException translated(SourceApiFetchPort.Failure failure,String capability) {
     if (!"SOURCE_ADMISSION_DENIED".equals(failure.code())) {
       var error=unavailable();
-      if (RowRetry.definitive(failure)) error.initCause(failure);
+      if (RowRetry.definitive(failure) || failure.httpStatus()!=0) error.initCause(failure);
       return error;
     }
     var status=failure.httpStatus()==401?HttpStatus.UNAUTHORIZED:HttpStatus.FORBIDDEN;
@@ -451,8 +451,10 @@ class RowSemantic {
     details.put("capability",capability);
     details.put("retryable",true);
     if(failure.retryAfter()!=null) details.put("retryAfter",failure.retryAfter().toSeconds());
-    return new it.comune.trieste.ouf.onboarding.domain.DomainFailure(status,failure.code(),
+    var denied=new it.comune.trieste.ouf.onboarding.domain.DomainFailure(status,failure.code(),
         "Accesso negato per "+capability,details);
+    denied.initCause(failure);
+    return denied;
   }
 
   static void exchangeStatus(int status,HttpHeaders headers) {
@@ -509,9 +511,11 @@ class RowSemantic {
             .filter(chain->chain.length>0).isEmpty()) throw invalid();
         int status = response.statusCode();
         // The code of the owner, when there is one. RowRefusal decides which codes a person can correct.
-        String refusal=Set.of(400,409,413,422).contains(status) && !(terms && status==422)?refusalCode(status,in):null;
-        if (refusal!=null) throw new SourceApiFetchPort.Failure(status==409?"SOURCE_REQUEST_REJECTED":"SOURCE_REQUEST_INVALID",
-            null,refusal,null,null,status);
+        if (Set.of(400,409,413,422).contains(status) && !(terms && status==422))
+          throw new SourceApiFetchPort.Failure(status==409?"SOURCE_REQUEST_REJECTED":"SOURCE_REQUEST_INVALID",
+              asked(response),refusalCode(status,in),null,null,status);
+        if(status>=400 && status<500 && status!=401 && status!=403 && status!=422 && !RowRetry.temporary(status))
+          throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",asked(response),null,null,null,status);
         boolean preliminary=codesEnabled() && request.uri().toString().equals(firstLotUrl);
         if (thirdRequest) thirdStatus(status,response.headers());
         else if (jointRequest) jointStatus(status,response.headers());
@@ -523,10 +527,8 @@ class RowSemantic {
         // Semantic names the next check when it knows it. None of these codes proves that a person has refused.
         if (status==401 || status==403) throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",asked(response),
             denialReason(in),null,null,status);
-        if (status==409) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
         boolean missingTerm=terms && status==422;
         if (!missingTerm) {
-          if (Set.of(400,413,422).contains(status)) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
           if (mtls && status!=200 || status<200 || status>=300) throw invalid();
         }
         // Closing the stream also bounds a stalled body, beyond the JDK header timeout.
@@ -540,7 +542,7 @@ class RowSemantic {
           var reply=bytes.length==0 && request.method().equals("POST") ? JSON.createObjectNode() : parse(bytes);
           if (missingTerm) {
             if (!TERM_NOT_IN_RELEASE.equals(reply.path("code").textValue()))
-              throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
+              throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",asked(response),null,null,null,status);
             return JSON.createObjectNode().put("code",TERM_NOT_IN_RELEASE);
           }
           return reply;

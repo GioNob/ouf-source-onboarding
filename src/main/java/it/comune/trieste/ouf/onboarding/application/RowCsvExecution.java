@@ -124,7 +124,7 @@ final class RowCsvExecution {
       case "REVOKED" -> "Caricamento fermato: l’autorizzazione è stata revocata o la fonte è stata disattivata. "
           +"Per caricare questi dati serve una nuova approvazione.";
       case "CONSENT_EXPIRED" -> "Il consenso della persona è scaduto.";
-      case "VETO_CONFIRMED","CSV_INCOMPATIBLE" -> "Il destinatario ha rifiutato il caricamento.";
+      case "VETO_CONFIRMED","CSV_INCOMPATIBLE" -> "Il destinatario ha rifiutato il caricamento. Verifica la proposta e ricarica il file.";
       case "CONTENT_CHANGED" -> "Il contenuto è diverso da quello approvato.";
       case TOO_LARGE -> tooLarge(0);
       case "VOCABULARY" -> "Caricamento fermato: dopo la tua approvazione il vocabolario condiviso è cambiato. "
@@ -156,22 +156,31 @@ final class RowCsvExecution {
   private static final java.time.format.DateTimeFormatter CLOCK=java.time.format.DateTimeFormatter
       .ofPattern("dd/MM 'alle' HH:mm").withZone(ZoneId.of("Europe/Rome"));
 
-  private static String waiting(Map<String,Object> row,boolean scheduled) {
+  @Value("${ouf.onboarding.row-model.csv-admin-after-seconds:600}")
+  private long adminAfterSeconds=600;
+
+  private String waiting(Map<String,Object> row,boolean scheduled) {
     String cause=scheduled && row.get("waiting_reason") instanceof String reason?reason:"ACCESS";
     return waiting(cause,scheduled && row.get("waiting_since") instanceof java.sql.Timestamp since?since.toInstant():null,
-        row.get("next_at") instanceof java.sql.Timestamp next?next.toInstant():null);
+        row.get("next_at") instanceof java.sql.Timestamp next?next.toInstant():null,Clock.systemUTC(),adminAfterSeconds);
   }
 
   static String waiting(String cause,Instant since,Instant next) {
+    return waiting(cause,since,next,Clock.systemUTC(),600);
+  }
+
+  static String waiting(String cause,Instant since,Instant next,Clock clock,long threshold) {
     var text=new StringBuilder("Un servizio è temporaneamente indisponibile. Il controllo riprenderà automaticamente.");
     text.append(switch(cause) {
       case "DATABASE" -> " La base dati non risponde.";
       case "ACCESS" -> " Il permesso per questo passaggio non è attivo.";
       case "PENDING" -> " Manca ancora una conferma.";
-      case "CONFIGURATION" -> " Il collegamento tra i servizi è in verifica.";
+      case "CONFIGURATION" -> " Il collegamento tra i servizi non funziona correttamente.";
       default -> " Un servizio collegato non è pronto.";
     });
-    if(since!=null && next!=null)
+    if(RowRetry.administrative(cause) && since!=null && Duration.between(since,clock.instant()).getSeconds()>=threshold)
+      text.append(" Serve l’intervento dell’amministratore. Non devi fare nulla.");
+    if(since!=null && next!=null && next.isAfter(clock.instant()))
       text.append(" In attesa dal ").append(CLOCK.format(since)).append(", prossimo tentativo il ")
           .append(CLOCK.format(next)).append('.');
     return text.toString();
@@ -210,7 +219,7 @@ final class RowCsvExecution {
         };
   }
 
-  private static String lot(ObjectNode notice) {
+  private String lot(ObjectNode notice) {
     if(notice==null || !"WAITING".equals(text(notice,"state"))) return null;
     return waiting(switch(text(notice,"reason")) {
       case "TOKEN","ACCESS" -> "ACCESS";
@@ -218,7 +227,7 @@ final class RowCsvExecution {
       case "PENDING" -> "PENDING";
       case "CONFIGURATION","TLS","CSV_APPROVAL_MISMATCH" -> "CONFIGURATION";
       default -> "SERVICE";
-    },instant(notice,"since"),instant(notice,"nextAttemptAt"));
+    },instant(notice,"since"),instant(notice,"nextAttemptAt"),Clock.systemUTC(),adminAfterSeconds);
   }
 
   // Until publication a new day can be opened without any effect outside: nothing has been installed.
@@ -350,7 +359,7 @@ final class RowCsvExecution {
     return done?CsvPracticeState.WITHDRAWN:CsvPracticeState.WAITING;
   }
 
-  private static final String NOTICE=" Avviso per l’amministratore. Verifica il motivo e chiedi una nuova conferma in THS.";
+  private static final String NOTICE=" Avviso per l’amministratore. Verifica il motivo del rifiuto.";
 
   CsvPracticeState progress(UUID practice,Map<String,Object> out) {
     var rows=db.sql("""
@@ -366,6 +375,7 @@ final class RowCsvExecution {
     String state=(String)row.get("phase");
     String closed=closure(practice);
     if(closed!=null) state="BLOCKED";
+    boolean administrative=RowRetry.administrative(row.get("waiting_reason"));
     boolean scheduled=row.get("next_at") instanceof java.sql.Timestamp at && at.toInstant().isAfter(Instant.now());
     boolean suspended=false;
     if(!"VISIBLE".equals(state) && !"BLOCKED".equals(state)) {
@@ -395,7 +405,7 @@ final class RowCsvExecution {
     }
     if(closed!=null) {
       boolean installation=installIncident(closed)!=null;
-      String message=installation?installationMessage(closed,(UUID)row.get("base_practice"))
+      String message=installation?installationMessage((UUID)row.get("base_practice"))
           :stopped(practice,closed,!RENEWABLE.contains((String)row.get("phase")));
       if(installation) {
         out.put("state","HELD");
@@ -437,13 +447,13 @@ final class RowCsvExecution {
       boolean processing="EXECUTING".equals(state) || "PROMOTING".equals(state);
       if(row.get("reissue")!=null) {
         String message="Sto verificando di nuovo le autorizzazioni per lo stesso lotto.";
-        if(scheduled) message+=" "+waiting(row,true);
+        if(scheduled || administrative) message+=" "+waiting(row,true);
         out.put("message",message);
         poll.put("userMessage",message);
       } else if(suspended || scheduled && !processing
-          || "ACCESS".equals(row.get("waiting_reason")) && (scheduled || "INSTALLED".equals(state))) {
+          || administrative) {
         waiting=true;
-        String message=waiting(row,scheduled);
+        String message=waiting(row,scheduled || administrative);
         out.put("message",message);
         poll.put("userMessage",message);
       } else if("EXECUTING".equals(state) && lot(doc(row,"lot_notice")) instanceof String message) {
@@ -452,7 +462,7 @@ final class RowCsvExecution {
       }
       if(scheduled) {
         long seconds=Duration.between(Instant.now(),((java.sql.Timestamp)row.get("next_at")).toInstant()).toSeconds();
-        poll.put("pollAfterSeconds",Math.max(5,Math.min(seconds,processing?60:900)));
+        poll.put("pollAfterSeconds",Math.max(5,Math.min(seconds,processing || administrative?60:900)));
       }
       poll.put("deadline",deadline.toString());
       out.put("next",poll);
@@ -580,10 +590,21 @@ final class RowCsvExecution {
     try {
       process(w);
     } catch(RuntimeException failure) {
+      if(failure instanceof SourceApiFetchPort.Failure f && f.httpStatus()>=400) {
+        String stage=Objects.toString(w.row.get("reissue"),w.phase);
+        LOG.warn("CSV_RUN_RESPONSE phase={} stage={} service={} status={} code={}",w.phase,stage,
+            switch(stage) {
+              case "APPROVED" -> "Semantic";
+              case "PREFLIGHT" -> "Ingestion";
+              case "CHECKING" -> "Ingestion/UDP";
+              default -> "UDP";
+            },f.httpStatus(),RowRetry.content(f.reason())?f.reason():f.code());
+      }
       String closed=closure(w.id);
       String installation=failure instanceof RowRetry.Definitive?installIncident(failure.getMessage()):null;
-      if(closed==null && installation!=null
-          && Set.of("PUBLISHED","INSTALLING","INSTALLED").contains(w.phase)) {
+      if(installation==null && failure instanceof SourceApiFetchPort.Failure && RowRetry.closes(failure))
+        installation=RowRetry.tooLarge(failure)?TOO_LARGE:"INVALID";
+      if(closed==null && installation!=null && Set.of("PUBLISHED","INSTALLING","INSTALLED").contains(w.phase)) {
         stopInstallation(w.row,installation,w.fence);
         return true;
       }
@@ -597,11 +618,12 @@ final class RowCsvExecution {
       }
       // Only failures of this phase: the total of past passes would turn a first wait into the longest one.
       var since=w.row.get("waiting_since") instanceof java.sql.Timestamp at?at.toInstant():Instant.now();
-      long wait=RowRetry.seconds((int)w.row.get("failures"),failure,Duration.between(since,Instant.now()));
+      long wait=RowRetry.executionDelay((int)w.row.get("failures"),failure,Duration.between(since,Instant.now()));
       var settled=db.sql("""
           update ouf_onboarding.csv_execution set fence=null,lease_until=null,incident=:closed,
             failures=failures+case when cast(:reason as text)='PENDING' then 0 else 1 end,
-            waiting_reason=:reason,waiting_since=coalesce(waiting_since,clock_timestamp()),
+            waiting_reason=:reason,waiting_since=case when waiting_reason=:reason then coalesce(waiting_since,clock_timestamp())
+              else clock_timestamp() end,
             next_at=clock_timestamp()+make_interval(secs=>:wait)
           where practice_id=:p and fence=:f and lease_until>clock_timestamp() and incident is null returning next_at
           """).param("wait",wait).param("closed",closed,java.sql.Types.VARCHAR).param("reason",RowRetry.reason(failure))
@@ -611,12 +633,12 @@ final class RowCsvExecution {
         var until=settled.get().toInstant();
         waits.put(w.id,new Wait(until,until.minusSeconds(Math.max(0,wait-asked.toSeconds()))));
       }
-      if(settled.isPresent() && closed==null && RowRetry.malformed(failure))
+      if(settled.isPresent() && closed==null && failure instanceof SourceApiFetchPort.Failure f && f.httpStatus()==0 && RowRetry.malformed(f))
         LOG.error("CSV_RUN_REQUEST_REFUSED phase={} action=CHECK_SERVICE_CONTRACTS",w.phase);
       if(settled.isPresent() && closed!=null && LIMITS.containsKey(closed))
         warnLimit(w.phase,closed);
       else if(settled.isPresent() && closed!=null)
-        LOG.warn("CSV_RUN_HELD phase={} reason={} action=THS_CONFIRMATION",w.phase,closed);
+        LOG.warn("CSV_RUN_HELD phase={} reason={} action=CHECK_REFUSAL",w.phase,closed);
     }
     return true;
   }
@@ -764,7 +786,7 @@ final class RowCsvExecution {
     };
   }
 
-  private String installationMessage(String code,UUID base) {
+  private String installationMessage(UUID base) {
     String effect=base==null?"Nessun dato di questo elenco è stato pubblicato."
         :db.sql("select exists(select from ouf_onboarding.published_configuration where onboarding_version_id=:p and active)")
             .param("p",base).query(Boolean.class).single()
@@ -772,7 +794,7 @@ final class RowCsvExecution {
             :"Questa versione non è stata pubblicata.";
     return "Un controllo di ouf ha fermato il caricamento. Il problema potrebbe non dipendere dal file. "
         +"Il caricamento non riprenderà da solo. "+effect+" Ricarica il file. Se succede di nuovo, "
-        +"avvisa l’amministratore e comunica il codice "+code+".";
+        +"avvisa l’amministratore.";
   }
 
   // The rejection is evidence only for this attestation, before a grant. A concurrent grant or renewal wins.
@@ -1179,8 +1201,12 @@ final class RowCsvExecution {
    */
   private static <T> T published(java.util.function.Supplier<T> question) {
     try { return question.get(); }
+    catch(DomainFailure translated) {
+      if(translated.getCause() instanceof SourceApiFetchPort.Failure original && original.httpStatus()!=0) throw original;
+      throw translated;
+    }
     catch(SourceApiFetchPort.Failure refused) {
-      if(!RowRetry.closes(refused)) throw refused;
+      if(refused.httpStatus()!=0 || !RowRetry.closes(refused)) throw refused;
       throw RowSemantic.translated(refused,RowSemantic.READ);
     }
   }
@@ -1562,8 +1588,9 @@ final class RowCsvExecution {
         lock(source);
         authorize(actor,source,requestCapability(roles));
         String installation=installIncident(conflict.getMessage());
-        if(installation!=null && "INSTALLED".equals(row.get("phase")))
-          stopInstallation(row,installation,null);
+        if("INSTALLED".equals(row.get("phase")) && (installation!=null ||
+            Set.of(TOO_LARGE,"SOURCE_REQUEST_REJECTED","SOURCE_REQUEST_INVALID").contains(conflict.getMessage())))
+          stopInstallation(row,installation!=null?installation:TOO_LARGE.equals(conflict.getMessage())?TOO_LARGE:"INVALID",null);
         else veto(practice,refused?"CSV_INCOMPATIBLE":"INVALID");
       });
       throw new SecurityException();
@@ -1612,12 +1639,12 @@ final class RowCsvExecution {
     try {
       for(String role:roles) observations.add(observe(role,source,p,proofs,request));
     } catch(SourceApiFetchPort.Failure failure) {
-      if(RowRetry.closes(failure)) throw new RowRetry.Definitive(failure.code());
+      if(RowRetry.closes(failure)) throw new RowRetry.Definitive(RowRetry.tooLarge(failure)?TOO_LARGE:failure.code());
       String cause=RowRetry.reason(failure);
-      if(renewal!=null && "ACCESS".equals(cause)) throw failure;
+      if(renewal!=null && RowRetry.administrative(cause)) throw failure;
       // Ingestion drives this retry. Report the last answer without inventing a local retry time.
       if(renewal==null && "INSTALLED".equals(row.get("phase")) && !cause.equals(row.get("waiting_reason"))) db.sql("""
-          update ouf_onboarding.csv_execution set waiting_reason=:reason
+          update ouf_onboarding.csv_execution set waiting_reason=:reason,waiting_since=clock_timestamp()
           where practice_id=:p and phase='INSTALLED' and incident is null and fence is null and reissue is null
             and proof_generation=:generation and routes_binding=:binding
           """).param("reason",cause).param("p",practiceId)
