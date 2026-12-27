@@ -2365,6 +2365,7 @@
     return show;
   }
 
+  let noticeSequence=0;
   function reviewCard(card, article, flags) {
     const snap = card.reviewSnapshot, file = snap.file, warnings = [];
     const editable = canApprove({card});
@@ -2390,6 +2391,9 @@
       const comment = element('textarea','',parent); comment.maxLength = 500; comment.rows = 2;
       comment.placeholder = 'Commento facoltativo (500 caratteri)';
       comment.setAttribute('aria-label','Commento per ' + name);
+      const notice=element('small','Il chatbot leggerà questa nota. Non scrivere nomi di persone o valori del file.',parent);
+      notice.id='chat-notice-'+(++noticeSequence);
+      comment.setAttribute('aria-describedby',notice.id);
       comment.hidden = true;
       if (card.meaningReview) {
         box.id='flag-'+flags.length;

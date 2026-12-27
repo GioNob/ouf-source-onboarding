@@ -601,6 +601,7 @@ public class RowModelService {
           || !expires(prior).isAfter(Instant.now()))) throw stale();
       var next=correction!=null?correction:RowReview.decide(prior.material(),action,feedback,receipt,decision.get("change"));
       decision.put("actor",p.subjectId()).put("authContext",p.authenticationContextRef()).put("channel","THS");
+      if ("changes".equals(action)) decision.put("chatNotice",true);
       next.set("decision",decision);
       if (!revisions.isEmpty()) archive.saveCodes(next.get("pending"),revisions,version+1);
       if ("confirm".equals(action) && CodelistPractice.present(next.path("model")))
@@ -740,7 +741,7 @@ public class RowModelService {
     }
     if (model.isObject() && e.material().has("codelists")) out.put(semantic.codesEnabled()?"codelistSummaries":"codelists",e.material().get("codelists"));
     if ("CHANGES_REQUESTED".equals(e.state()) && (semantic.codesEnabled() || e.material().has("codelists")))
-      out.put("reviewFeedback",CodelistChatProjection.fieldFeedback(e.material().at("/pending/plan/change")));
+      out.put("reviewFeedback",CodelistChatProjection.fieldFeedback(e.material()));
     if (RowV2.is(e.material()) && "DA_RIVEDERE".equals(e.state())) {
       out.put("next",SourceApiNext.blocked("ROW_VERIFICATION_REQUIRED","OPERATOR",List.of(),
           "Rivedi la proposta e richiedi una nuova verifica."));

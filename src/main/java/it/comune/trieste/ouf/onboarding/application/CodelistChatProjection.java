@@ -31,6 +31,7 @@ final class CodelistChatProjection {
             .put("reason","CHANGES_REQUESTED");
         if ("FIELD".equals(section) && explicitCount(note.path("comment").asText("")))
           item.put("searchHint","COUNT");
+        addNote(item,note,"comment");
       }
     }
     return result;
@@ -47,12 +48,21 @@ final class CodelistChatProjection {
         +"|(?:la colonna )?conta (?:i |gli |le )?\\p{L}+[ie])\\.?");
   }
 
-  static ArrayNode fieldFeedback(JsonNode change) {
+  private static void addNote(ObjectNode item,JsonNode decision,String key) {
+    if (!decision.path("chatNotice").booleanValue() || !decision.path(key).isTextual()) return;
+    String text=RowCsvSignals.chatNote(decision.get(key).textValue());
+    if (!text.isEmpty()) item.put("note",text);
+  }
+
+  static ArrayNode fieldFeedback(JsonNode material) {
+    var change=material.at("/pending/plan/change");
     var result=JSON.createArrayNode();
     String kind=change.path("kind").asText();
     if (!Set.of("ATTESTED","ERROR","UNKNOWN").contains(kind)) kind="CHANGES_REQUESTED";
-    for (var field:change.path("fields")) if (field.isTextual())
-      result.addObject().put("section","FIELD").put("target",field.textValue()).put("reason",kind);
+    for (var field:change.path("fields")) if (field.isTextual()) {
+      var item=result.addObject().put("section","FIELD").put("target",field.textValue()).put("reason",kind);
+      addNote(item,material.path("decision"),"feedback");
+    }
     return result;
   }
 

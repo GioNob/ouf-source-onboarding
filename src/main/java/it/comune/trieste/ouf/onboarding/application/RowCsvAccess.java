@@ -147,7 +147,7 @@ public final class RowCsvAccess {
   private static final Pattern HEADER=Pattern.compile(
       "(?iu)(?:^|[^\\p{L}])(?:e[ _-]?mail|posta elettronica|telefono|tel|cellulare|fax|recapito|phone|mobile|"
       +"codice[ _-]?fiscale|cf|iban|nome|cognome|nominativo|name|surname|first[ _-]?name|last[ _-]?name)(?:$|[^\\p{L}])");
-  private static final Pattern NAME=Pattern.compile("\\p{Lu}[\\p{L}’'-]+(?: +\\p{Lu}[\\p{L}’'-]+){1,4}");
+  static final Pattern NAME=Pattern.compile("\\p{Lu}[\\p{L}’'-]+(?: +\\p{Lu}[\\p{L}’'-]+){1,4}");
 
   private static final Pattern DATE=Pattern.compile("([0-9]{4}|[0-9]{1,2})([-./])([0-9]{1,2})\\2([0-9]{4}|[0-9]{1,2})");
   private static boolean calendarDate(String value) {
@@ -195,7 +195,7 @@ public final class RowCsvAccess {
     int names=0, total=0;
     while (values.hasNext()) {
       String value=values.next().strip();
-      if (value.contains("@") && value.contains(".")) return "Possibile indirizzo di posta elettronica.";
+      if (RowCsvSignals.email(value)) return "Possibile indirizzo di posta elettronica.";
       if (value.isEmpty()) continue;
       total++;
       String plain=RowCsvSignals.plain(value);

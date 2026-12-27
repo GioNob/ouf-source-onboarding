@@ -1203,7 +1203,8 @@ class RowModelPostgresTest {
       assertThat(notes.at("/0/target").asText()).isEqualTo("/codice");
       assertThat(notes.at("/0/section").asText()).isEqualTo("FIELD");
       assertThat(notes.at("/0/reason").asText()).isEqualTo("ATTESTED");
-      assertThat(notes.path(0).size()).isEqualTo(3);
+      assertThat(notes.at("/0/note")).isEqualTo(example("rettifica").at("/plan/change/answer"));
+      assertThat(notes.path(0).size()).isEqualTo(4);
       when(semantic.codesEnabled()).thenReturn(false);
     }
     assertThat(approved.version()).isEqualTo(8);
