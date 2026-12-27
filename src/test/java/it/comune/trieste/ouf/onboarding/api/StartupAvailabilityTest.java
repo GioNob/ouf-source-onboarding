@@ -321,8 +321,8 @@ class StartupAvailabilityTest {
       at(72L * i);
       keys.check.poll();
       assertThat(keys.function()).isEqualTo("IAM_PUBLIC_KEYS");
-      assertThat(keys.check.state()).isEqualTo(i == 3 ? StartupCheck.State.WAITING : StartupCheck.State.INVALID);
-      // A failed handshake keeps the verified keys. An empty key set of the verified issuer closes.
+      assertThat(keys.check.state()).isEqualTo(i == 2 ? StartupCheck.State.INVALID : StartupCheck.State.WAITING);
+      // A failed handshake is a wait and keeps the verified keys. An empty key set of the verified issuer closes.
       if (i == 1) assertThat(keys.decode(jwt).getSubject()).isEqualTo("user");
       else assertThatThrownBy(() -> keys.decode(jwt)).isInstanceOf(JwtException.class);
     }
