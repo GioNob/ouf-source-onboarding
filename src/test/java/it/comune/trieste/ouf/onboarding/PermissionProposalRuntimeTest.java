@@ -75,6 +75,60 @@ class PermissionProposalRuntimeTest {
   when(decoder.decode("human-session-only")).thenReturn(Jwt.withTokenValue("human-session-only").header("alg","RS256").issuer(ISSUER).subject("admin").audience(List.of("gateway")).issuedAt(now).expiresAt(now.plusSeconds(300)).claim("tenant_id","tenant-a").claim("ouf_actor_type","HUMAN").claim("acr","1").claim("scope","authorization.policy.admin").claim("externalRoleRefs",List.of("ente:bootstrap")).build());
  }
  PermissionProposalService.Change change(){return new PermissionProposalService.Change("UPSERT","status-grant",new Grant("status-grant","ouf.system.status","tenant-a","giovanni",null,null,now.minusSeconds(5),now.plusSeconds(3600)),"Concedere lettura stato");}
+ @Test void renewalRejectsAdditionalArgumentsBeforeBinding()throws Exception{
+  var args=json.createObjectNode().put("operation","RENEW_EXPIRY").put("until",now.plusSeconds(86400).toString());
+  for(String field:List.of("subjectId","roleCatalogue","grant","capabilityRevisions","resourceId","constraints","reason")){
+   var body=json.writeValueAsBytes(Map.of("Arguments",args.deepCopy().putNull(field)));
+   http.perform(post(API+"propose").header("X-OUF-Authorization-Receipt",
+       receipt("propose",PermissionProposalService.PROPOSE,body,now.plusSeconds(30).getEpochSecond()))
+       .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isBadRequest());
+  }
+  var body=json.writeValueAsBytes(Map.of("Arguments",args));
+  http.perform(post(API+"propose").header("X-OUF-Authorization-Receipt",
+      receipt("propose",PermissionProposalService.PROPOSE,body,now.plusSeconds(30).getEpochSecond()))
+      .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isOk());
+ }
+ @Test void renewalKeepsExpiredGrantsAndListsRemovedGrants(){
+  var active=registry.load("permissions",1);
+  var expired=new Grant("expired","ouf.system.status","tenant-a","giovanni",null,null,now.minusSeconds(120),now.minusSeconds(60));
+  var grants=new ArrayList<>(active.grants());
+  grants.add(expired);
+  grants.add(change().grant());
+  var draft=admin.create(new PolicyBundle("permissions",2,now,descriptors,grants),actor(root));
+  admin.publish(draft.id(),0,actor(root));
+  var revoke=new PermissionProposalService.Change("REVOKE","status-grant",null,"Rimuovere la lettura");
+  var removal=proposals.propose(proposer,revoke,"remove").proposalId();
+  proposals.decide(root,removal,0,new PermissionProposalService.Confirmation(proposals.card(root,removal).proposedHash()),true);
+  var request=new PermissionProposalService.Change("RENEW_EXPIRY",null,null,null,null,Map.of(),now.plusSeconds(86400));
+  var id=proposals.propose(proposer,request,"after-removal").proposalId();
+  var card=proposals.card(root,id);
+  assertThat(card.renewal().excluded()).contains("status-grant (revocato)").anyMatch(s->s.contains("scaduto"));
+  proposals.decide(root,id,0,new PermissionProposalService.Confirmation(card.proposedHash()),true);
+  assertThat(registry.load("permissions",4).grants()).contains(expired).noneMatch(g->g.grantId().equals("status-grant"));
+ }
+ @Test void renewalIsDateOnlyAtomicAndReplayable(){
+  var until=now.plusSeconds(864000);
+  var request=new PermissionProposalService.Change("RENEW_EXPIRY",null,null,null,null,Map.of(),until);
+  for(var invalid:List.of(
+      new PermissionProposalService.Change("RENEW_EXPIRY","status-grant",change().grant(),null,null,Map.of(),until),
+      new PermissionProposalService.Change("RENEW_EXPIRY",null,null,null,null,Map.of(SEARCH,2L),until),
+      new PermissionProposalService.Change("RENEW_EXPIRY",null,null,null,null,Map.of(),now.plusSeconds(60)),
+      new PermissionProposalService.Change("RENEW_EXPIRY",null,null,null,null,Map.of(),now.plusSeconds(401*86400L))))
+   assertThatIllegalArgumentException().isThrownBy(()->proposals.propose(proposer,invalid,"bad-renew"));
+  var first=proposals.propose(proposer,request,"renew");
+  assertThat(proposals.propose(proposer,request,"renew")).isEqualTo(first);
+  var other=proposals.propose(proposer,request,"other");
+  var card=proposals.card(root,first.proposalId());
+  assertThat(card.renewal().count()).isEqualTo(3);
+  var confirmation=new PermissionProposalService.Confirmation(card.proposedHash());
+  var result=proposals.decide(root,first.proposalId(),0,confirmation,true);
+  assertThat(proposals.decide(root,first.proposalId(),0,confirmation,true)).isEqualTo(result);
+  var stale=new PermissionProposalService.Confirmation(proposals.card(root,other.proposalId()).proposedHash());
+  assertThatThrownBy(()->proposals.decide(root,other.proposalId(),0,stale,true))
+      .isInstanceOf(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class);
+  assertThat(proposals.expiry(proposer).level()).isEqualTo(14);
+  assertThat(registry.load("permissions",2).grants()).allMatch(g->g.validUntil().equals(until));
+ }
  @Test void capabilityViewEnumeratesTheActiveHumanDescriptorSet()throws Exception{
   var envelope=json.createObjectNode();
   envelope.put("GatewayBindingRef","capability://"+PermissionProposalService.READ);
@@ -747,6 +801,26 @@ class PermissionProposalRuntimeTest {
         .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("PUBLISHED"));
     assertThat(registry.active().orElseThrow().version()).isEqualTo(step+1);
    }
+   var assign=new PermissionProposalService.Change("REPLACE_ROLES",null,null,"Operatore",catalogue(true));
+   var rolesId=proposals.propose(proposer,assign,"assign-before-renew").proposalId();
+   proposals.decide(root,rolesId,0,new PermissionProposalService.Confirmation(proposals.card(root,rolesId).proposedHash()),true);
+   var renewedUntil=now.plusSeconds(300L*86400);
+   var renew=new PermissionProposalService.Change("RENEW_EXPIRY",null,null,null,null,Map.of(),renewedUntil);
+   var rid=proposals.propose(proposer,renew,"renew-csv").proposalId();
+   var review=proposals.card(root,rid);
+   assertThat(review.renewal().roles()).containsExactly("Operatore");
+   assertThat(review.renewal().count()).isEqualTo(31);
+   var original=proposals.roleCatalogue(proposer);
+   new TransactionTemplate(transactions).executeWithoutResult(tx->{
+    proposals.decide(root,rid,0,new PermissionProposalService.Confirmation(review.proposedHash()),true);
+    tx.setRollbackOnly();
+   });
+   assertThat(proposals.roleCatalogue(proposer)).isEqualTo(original);
+   assertThat(registry.active().orElseThrow().version()).isEqualTo(5);
+   assertThat(proposals.status(proposer,rid).state()).isEqualTo("PENDING");
+   proposals.decide(root,rid,0,new PermissionProposalService.Confirmation(review.proposedHash()),true);
+   assertThat(proposals.roleCatalogue(proposer).assignments()).hasSize(2).allMatch(a->a.validUntil().equals(renewedUntil));
+   assertThat(registry.load("permissions",6).grants()).hasSize(31).allMatch(g->g.validUntil().equals(renewedUntil));
   } finally { ReflectionTestUtils.setField(proposals,"execution",saved); }
  }
  @Test void roleCatalogueIsPublishedWithItsGrantsOnlyAfterThsConfirmation()throws Exception{

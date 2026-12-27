@@ -28,7 +28,9 @@ final class CsvDatabaseResolver implements HandlerExceptionResolver, Ordered {
 
   @Override public ModelAndView resolveException(HttpServletRequest request,HttpServletResponse response,
                                                  Object handler,Exception failure) {
-    if (!CsvBinding.verified(request) || response.isCommitted()) return null;
+    boolean permissions=handler instanceof org.springframework.web.method.HandlerMethod method
+        && (method.getBeanType()==PermissionThsApi.class||method.getBeanType()==PermissionProposalApi.class);
+    if ((!permissions&&!CsvBinding.verified(request)) || response.isCommitted()) return null;
     var original=failure instanceof Denied denied?denied.original:failure;
     if (original instanceof SecurityException) return null;
     var diagnosis=DatabaseFailure.classify(original);
@@ -38,6 +40,7 @@ final class CsvDatabaseResolver implements HandlerExceptionResolver, Ordered {
     response.setHeader(HttpHeaders.CACHE_CONTROL,"no-store");
     // The least wait. The callers are services with a growing wait of their own.
     if (temporary) response.setHeader(HttpHeaders.RETRY_AFTER,"1");
+    if (temporary&&permissions) response.setHeader("X-OUF-Permission-Wait","database");
     return new ModelAndView();
   }
 }

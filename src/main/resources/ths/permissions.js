@@ -1,10 +1,10 @@
 'use strict';
 (() => {
  const $=id=>document.getElementById(id), id=new URLSearchParams(location.search).get('proposal');
- let card,csrfHeader,csrfToken,busy=false;
+ let card,csrfHeader,csrfToken,reviewer,busy=false;
  const message=value=>{$('status').textContent=value;$('decision-status').textContent=value;};
- function context(){const dl=$('context');dl.replaceChildren();pair(dl,'Ente / tenant',card.tenant);pair(dl,'Proposto da',card.proposedBy);pair(dl,'Scade',when(card.expiresAt));pair(dl,'Stato',card.state);if(card.finalPolicyRef)pair(dl,'Policy pubblicata',card.finalPolicyRef);}
- function outcome(){return card.state==='PUBLISHED'?`Modifica pubblicata. Policy: ${card.finalPolicyRef}`:card.state==='REJECTED'?'Proposta rifiutata. Nessun permesso modificato.':`Proposta ${card.state}.`;}
+ function context(){const dl=$('context');dl.replaceChildren();pair(dl,card.renewal?'Ente':'Ente / tenant',card.tenant);pair(dl,'Proposto da',card.proposedBy);pair(dl,'Proposta valida fino al',when(card.expiresAt));pair(dl,'Stato',card.renewal?({PENDING:'Da decidere',PUBLISHED:'Pubblicata',REJECTED:'Rifiutata',EXPIRED:'Scaduta'})[card.state]:card.state);if(!card.renewal&&card.finalPolicyRef)pair(dl,'Policy pubblicata',card.finalPolicyRef);}
+ function outcome(){if(card.renewal&&card.state==='PUBLISHED')return 'Rinnovo pubblicato.';return card.state==='PUBLISHED'?`Modifica pubblicata. Policy: ${card.finalPolicyRef}`:card.state==='REJECTED'?'Proposta rifiutata. Nessun permesso modificato.':`Proposta ${card.state}.`;}
  function text(tag,value,parent){const el=document.createElement(tag);el.textContent=String(value);parent.append(el);return el;}
  function pair(dl,label,value){text('dt',label,dl);text('dd',value,dl);}
  function capabilityName(id){
@@ -33,6 +33,21 @@
   if(!rows.length)pair(dl,denied?'Divieto':'Limiti',denied?'Il divieto vale per tutte le risorse di questa abilitazione.':'Nessun limite: vale per tutte le risorse di questa abilitazione.');
   for(const [name,value] of rows)pair(dl,(denied?'Il divieto vale per · ':'Limite · ')+(Object.hasOwn(names,name)?names[name]:name),
    Array.isArray(value)?value.join(', '):typeof value==='object'?JSON.stringify(value):value);
+ }
+ function renewal({count,roles,from,until,included,excluded}){
+  const before=$('before'),after=$('after');
+  before.replaceChildren();after.replaceChildren();
+  text('p','Scadenze attuali: '+from.map(when).join(', '),before);
+  text('p','Senza rinnovo, alla scadenza le persone e i servizi perdono gli accessi indicati. Le operazioni che li richiedono si fermano.',before);
+  text('p',(count===1?'1 permesso':count+' permessi')+' fino al '+when(until)+'. Cambia solo la scadenza.',after);
+  if(roles.length)text('p','Ruoli coinvolti: '+roles.join(', '),after);
+  for(const [parent,title,items] of [[after,'Permessi da rinnovare per destinatario',included],[before,'Esclusi e motivi',excluded]]){
+   const details=text('details','',parent);
+   text('summary',title,details);
+   const list=text('ul','',details);
+   for(const item of items)text('li',item,list);
+   if(!items.length)text('li','Nessuno',list);
+  }
  }
  function when(value){
   const date=/^\d{4}-\d\d-\d\dT/.test(value)?new Date(value):null;
@@ -130,14 +145,17 @@
  $('checked').onchange=()=>controls(!busy&&card?.state==='PENDING');
  async function load(){
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id||''))throw new Error('Apri il collegamento associato alla proposta.');
-  const r=await ThsSession.fetch(endpoint,{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
+  const r=await submit(null,{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
   if(!r.ok||r.redirected)throw new Error('Proposta non accessibile. Verifica account IAM e autorizzazioni.');
+  reviewer=r.headers?.get('X-OUF-Review-Actor');
   const data=await r.json();card=data.card;csrfHeader=data.csrfHeader;csrfToken=data.csrfToken;
   if(card.proposalId!==id||!csrfHeader||!csrfToken)throw new Error('Risposta di revisione non valida.');
   ThsSession.bind(JSON.stringify([id, card.proposedHash, card.revision, card.state]), [$('checked')]); context();
   catalogueAdditions(card.addedCapabilities||[]);
   constraintWarnings();
-  $('reason').textContent=`Motivo: ${card.reason}`;if(card.csvExecution){
+  $('reason').textContent=card.renewal?'Rinnovo dei permessi':`Motivo: ${card.reason}`;
+  if(card.renewal)renewal(card.renewal);
+  else if(card.csvExecution){
    executionRule(card.csvExecution.before,$('before'),'Regola attuale');
    executionRule(card.csvExecution.after,$('after'),card.csvExecution.after.length?'Regola proposta':'Revoca');
    rotation(card.csvExecution,$('after'));
@@ -147,19 +165,69 @@
   }else if(card.afterRoles){catalogue(card.beforeRoles,$('before'));catalogue(card.afterRoles,$('after'));}else{grant(card.before,$('before'),card.beforeCapabilityRevision);grant(card.after,$('after'),card.afterCapabilityRevision);}$('details').textContent=JSON.stringify(card,null,2);$('review').hidden=false;
   controls(card.state==='PENDING');message(card.state==='PENDING'?'Verifica la modifica. Nessun permesso è ancora stato cambiato.':outcome());
  }
+ // Reconcile an uncertain response before retrying the same idempotent decision.
+ // Never store the human decision, session, or token for replay after navigation.
+ async function submit(action,options){
+  if(action&&!card.renewal)return ThsSession.fetch(endpoint+'/'+action,options);
+  const waiting='Servizio in attesa. La pagina riprenderà da sola.';
+  const key=(action?'renewal-wait:':'proposal-read:')+id;
+  const deadline=action?Date.parse(card.expiresAt):Date.now()+86400000;
+  let check=false;
+  for(;;){
+   const state=JSON.parse(globalThis.sessionStorage?.getItem(key)||'{"attempt":0,"next":0}');
+   state.deadline=Math.min(deadline,state.deadline??deadline);
+   const delay=Math.max(0,state.next-Date.now());
+   if(state.attempt>=128||!(Date.now()+delay<state.deadline))throw new Error('Verifica lo stato della proposta. Il tempo per riprovare è terminato.');
+   if(delay){message(waiting);await new Promise(resolve=>setTimeout(resolve,delay));}
+   if(Date.now()>=state.deadline)continue;
+   state.attempt++;
+   globalThis.sessionStorage?.setItem(key,JSON.stringify(state));
+   let r;
+   try{
+    const signal=globalThis.AbortSignal?.timeout?.(Math.max(1,Math.min(30000,state.deadline-Date.now())));
+    r=!action?await ThsSession.fetch(endpoint,{...options,signal}):
+       check?await ThsSession.fetch(endpoint,{credentials:'same-origin',cache:'no-store',signal}):
+       await ThsSession.fetch(endpoint+'/'+action,{...options,signal});
+   }catch(error){
+    if(!(error instanceof TypeError)&&error.name!=='TimeoutError')throw error;
+   }
+   if(r&&!(r.status===503&&(r.headers.get('X-OUF-Permission-Wait')==='database'||r.headers.get('X-OUF-Startup')==='waiting'))){
+    if(!action){
+     if(r.ok)globalThis.sessionStorage?.removeItem?.(key);
+     return r;
+    }
+    if(!check||!r.ok||r.redirected)return r;
+    const fresh=(await r.json()).card;
+    if(!reviewer||reviewer!==r.headers.get('X-OUF-Review-Actor')||fresh.proposalId!==id||fresh.proposedHash!==card.proposedHash)
+     throw new Error('La persona o la proposta è cambiata. Riapri la pagina.');
+    if(fresh.state!=='PENDING')return Response.json(fresh);
+    if(fresh.revision!==card.revision||fresh.expiresAt!==card.expiresAt)throw new Error('La proposta è cambiata. Riapri la pagina.');
+    check=false;
+    continue;
+   }
+   check=true;
+   const retry=r?.headers.get('Retry-After');
+   const floor=retry&&isNaN(Number(retry))?Date.parse(retry):Date.now()+Number(retry||0)*1000;
+   const seconds=[5,15,60,300,900][Math.min(4,(state.failures||0))];
+   state.failures=(state.failures||0)+1;
+   state.next=Math.max(floor,Date.now()+seconds*1000*(1+Math.random()/5));
+   if(!globalThis.sessionStorage)throw new Error('Attesa interrotta. Riapri la pagina per verificare lo stato.');
+   sessionStorage.setItem(key,JSON.stringify(state));
+  }
+ }
  async function decide(action){
   if(busy||card?.state!=='PENDING'||(action==='confirm'&&(!$('checked').checked||card.constraintViolations?.length)))return;
   busy=true;controls(false);$('decision').setAttribute('aria-busy','true');
   message(action==='confirm'?'Pubblicazione in corso… Attendi l’esito.':'Rifiuto in corso… Attendi l’esito.');
   const slow=setTimeout(()=>message('La risposta sta richiedendo più tempo. Non ripetere la conferma; attendi l’esito oppure ricarica la pagina per verificarlo.'),8000);
   try{
-   const r=await ThsSession.fetch(endpoint+'/'+action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','If-Match':`"${card.revision}"`,[csrfHeader]:csrfToken},body:JSON.stringify({expectedHash:card.proposedHash})});
+   const r=await submit(action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','If-Match':`"${card.revision}"`,[csrfHeader]:csrfToken},body:JSON.stringify({expectedHash:card.proposedHash})});
    if(!r.ok||r.redirected){if([409,410,412].includes(r.status))throw new Error('La proposta è scaduta o il contesto è cambiato. Richiedi una nuova proposta al chatbot.');throw new Error('Esito non verificato. Ricarica la pagina per leggere lo stato della proposta; se necessario accedi nuovamente con IAM. Non ripetere la conferma senza verificarlo.');}
    const result=await r.json();
    if(!['PUBLISHED','REJECTED'].includes(result.state)||(result.state==='PUBLISHED'&&!result.finalPolicyRef))throw new Error('Esito non verificato. Ricarica la pagina per leggere lo stato della proposta.');
    Object.assign(card,result);context();constraintWarnings();$('details').textContent=JSON.stringify(card,null,2);message(outcome());
   }catch(e){message(e instanceof TypeError?'Connessione interrotta: esito non verificato. Ricarica la pagina per leggere lo stato della proposta. Non ripetere la conferma senza verificarlo.':e.message);}
-  finally{clearTimeout(slow);$('decision').setAttribute('aria-busy','false');$('decision-status').focus();} // Never automatically retry a possibly completed state change.
+  finally{clearTimeout(slow);$('decision').setAttribute('aria-busy','false');$('decision-status').focus();}
  }
  $('decision').onsubmit=e=>{e.preventDefault();decide('confirm');};$('reject').onclick=()=>decide('reject');
  load().catch(e=>{message(e.message);$('review').hidden=true;});

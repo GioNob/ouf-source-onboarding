@@ -84,19 +84,27 @@ public class AuthorizationAdminService {
  @Transactional public Draft grant(UUID id,long revision,String grantId,Grant grant,Actor actor){requireWriteAuthority(actor);ownDraft(id,actor);var d=editable(id,revision);var grants=new ArrayList<>(d.policy().grants());grants.removeIf(g->g.grantId().equals(grantId));if(grant!=null){if(!grant.grantId().equals(grantId))throw new IllegalArgumentException("grant id mismatch");grants.add(grant);}var p=d.policy();var updated=replace(id,revision,new PolicyBundle(p.bundleId(),p.version(),p.publishedAt(),p.capabilities(),grants),actor);audit(grant==null?"REVOKE_GRANT_IN_DRAFT":"UPSERT_GRANT",id+":"+grantId,actor);return updated;}
  @Transactional public Draft abandon(UUID id,long revision,Actor actor){requireWriteAuthority(actor);ownDraft(id,actor);editable(id,revision);db.sql("update ouf_authorization.policy_draft set state='ABANDONED',revision=revision+1 where draft_id=:id").param("id",id).update();audit("ABANDON_DRAFT",id.toString(),actor);return get(id);}
  @Transactional public Draft publish(UUID id,long revision,Actor actor){
-  return publish(id,revision,actor,false);
+  return publish(id,revision,actor,false,null,null);
  }
  // Only PermissionProposalService reaches this entry after the THS hash, base and workload checks.
  @Transactional Draft publishConfirmedCsv(UUID id,long revision,Actor actor){
-  return publish(id,revision,actor,true);
+  return publish(id,revision,actor,true,null,null);
  }
- private Draft publish(UUID id,long revision,Actor actor,boolean confirmedCsv){
+ @Transactional Draft publishRenewal(UUID id,long revision,Actor actor,PermissionExpiry.Plan renewal,Instant expires){
+  return publish(id,revision,actor,false,Objects.requireNonNull(renewal),expires);
+ }
+ private Draft publish(UUID id,long revision,Actor actor,boolean confirmedCsv,PermissionExpiry.Plan renewal,Instant expires){
   db.sql("select pg_advisory_xact_lock(741093)").query(Object.class).single();requireWriteAuthority(actor);ownDraft(id,actor);var d=editable(id,revision);
   CapabilityRevision.requirePublishable(d.policy());preserveOtherTenants(d.policy(),actor);
   if(!activeRef().equals(d.baseActiveRef()))throw failure(HttpStatus.CONFLICT,"AUTH_ACTIVE_CHANGED_REBASE_REQUIRED");validate(d.policy());
   var active=registry.active();if(active.isPresent()&&(!active.get().bundleId().equals(d.policy().bundleId())||d.policy().version()<=active.get().version()))throw failure(HttpStatus.CONFLICT,"AUTH_POLICY_VERSION_MUST_ADVANCE");
   var p=d.policy();
-  if(!confirmedCsv)CsvDraftRule.preserve(active.map(a->registry.load(a.bundleId(),a.version())).orElse(null),p);
+  if(renewal!=null){
+   var source=active.orElseThrow();
+   renewal.verify(registry.load(source.bundleId(),source.version()),p);
+   var now=db.sql("select clock_timestamp()").query((rs,n)->rs.getTimestamp(1).toInstant()).single();
+   if(!now.isBefore(expires)||!now.isBefore(renewal.firstExpiry()))throw failure(HttpStatus.GONE,"AUTH_PROPOSAL_EXPIRED");
+  }else if(!confirmedCsv)CsvDraftRule.preserve(active.map(a->registry.load(a.bundleId(),a.version())).orElse(null),p);
   if(bootstrapOpen()){
    if(actor.principal()==null)throw failure(HttpStatus.FORBIDDEN,"AUTH_BOOTSTRAP_TRUSTED_PRINCIPAL_REQUIRED");
    try{authority.installAtBootstrap(actor.principal());}
