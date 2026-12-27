@@ -403,8 +403,8 @@ public class RowCsvPractice {
 
   private static void checkProfile(Head h,JsonNode model) {
     var profile=CodelistProfiles.profile(model);
-    // Offers can introduce a vocabulary later or remove the last use without revoking the practice pin.
-    if (profile!=null || h.meaning()==null) CodelistProfiles.expect(h.pin(),profile);
+    // The last vocabulary can leave the model, by choice or because its values stay original. The practice pin remains.
+    if (profile!=null) CodelistProfiles.expect(h.pin(),profile);
   }
 
   /** One version of the source is approved. Each step then proves its own with {@link #approved}. */
