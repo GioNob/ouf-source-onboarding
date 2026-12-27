@@ -134,6 +134,11 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
     var out=p.prepare();
     for(int n=0;n<40 && !"IN_REVIEW".equals(out.get("state"));n++) {
       var next=(Map<?,?>)out.get("next");
+      // The background job may end the comparison between the check and the answer: the next step is the same call again.
+      if("CALL_TOOL".equals(next.get("action")) && "source.onboarding.review.prepare".equals(next.get("tool"))) {
+        out=p.prepare();
+        continue;
+      }
       if(!"POLL".equals(next.get("action"))) return out;
       assertThat(next.get("tool")).isEqualTo("source.onboarding.read");
       comparisons.resume();
