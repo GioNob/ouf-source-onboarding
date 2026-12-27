@@ -594,6 +594,171 @@ class RowPeriodicProjectionTest {
     });
   }
 
+  private UUID stage(JdbcClient db,Map<String,Object> base,int number,boolean expired,Instant until) {
+    var p=new HashMap<>(base);
+    p.put("ordinal",number);
+    p.put("command","approval-"+number);
+    p.put("expired",expired);
+    p.put("revision",number);
+    if (number>1) {
+      for (String id:List.of("p","pub","v","challenge","decision","r","analysis","event")) p.put(id,UUID.randomUUID());
+      p.put("ref","revision-"+number);
+      db.sql("""
+          insert into ouf_onboarding.onboarding_version(onboarding_version_id,source_id,version,state,configuration_hash,frozen_at)
+          values(:v,:s,:ordinal,'APPROVED',:hash,now())
+          """).params(p).update();
+      db.sql("""
+          insert into ouf_onboarding.api_conversation(practice_id,tenant_id,subject_id,binding_ref,custody_slot,
+            credential_state,credential_challenge,credential_expires_at)
+          values(:p,:t,'tester',:binding,'fixture','BINDING_AVAILABLE',gen_random_uuid(),now())
+          """).params(p).update();
+      db.sql("""
+          insert into ouf_onboarding.api_conversation_selection(practice_id,ordinal,collection,source_id,prepare_arguments,
+            prepare_key,already_bound,profile_id) values(:p,0,:collection,:s,'{}',gen_random_uuid(),true,:profile)
+          """).params(p).update();
+    }
+    confirmCadence(db,p);
+    var candidate=compiled.archive().deepCopy();
+    ((ObjectNode)candidate.get("evidence")).remove("attestations");
+    var mapping=(ObjectNode)candidate.get("mapping");
+    mapping.put("onboardingVersionId",p.get("v").toString()).put("configRevision",number);
+    ((ObjectNode)mapping.get("scope")).put("bundleRef",p.get("ref").toString()).put("bundleVersion",String.valueOf(number));
+    mapping.remove("bundleHash");
+    mapping.put("bundleHash",hash(mapping));
+    ((ObjectNode)candidate.get("publication")).put("bundleVersion",String.valueOf(number))
+        .put("createdFromOnboardingVersion",p.get("v").toString());
+    var facts=compiled.facts().deepCopy().put("expiresAt",until.toString());
+    db.sql("""
+        insert into ouf_onboarding.row_periodic_preflight(publication_id,tenant_id,source_id,scope_hash,binding_hash,candidate)
+        values(:pub,:t,:s,:scope,'binding',:candidate)
+        """).params(p).param("scope",hash(mapping.get("scope")).substring(7)).param("candidate",canonical(candidate)).update();
+    db.sql("""
+        insert into ouf_onboarding.row_periodic_preflight_issue(publication_id,sequence_no,facts,preflight_hash)
+        values(:pub,1,:facts,:digest)
+        """).params(p).param("facts",canonical(facts)).param("digest",hash(candidate)).update();
+    db.sql("""
+        insert into ouf_onboarding.row_install_intent(publication_id,tenant_id,source_id,revision,lock_version)
+        select :pub,:t,:s,:revision,lock_version from ouf_onboarding.onboarding_version where onboarding_version_id=:v
+        """).params(p).update();
+    seedAuthorities(db,p,new RowPeriodicPreflight.Frozen(candidate,facts,compiled.profile(),true),
+        mock(AuthorizationPolicyRegistry.class,RETURNS_DEEP_STUBS),mock(RowControlGateway.class),true,true);
+    return (UUID)p.get("pub");
+  }
+
+  private static void together(Runnable step) throws Exception {
+    var start=new CyclicBarrier(2);
+    try (var pool=Executors.newFixedThreadPool(2)) {
+      Callable<Void> work=()->{ start.await(10,TimeUnit.SECONDS); step.run(); return null; };
+      var one=pool.submit(work);
+      var two=pool.submit(work);
+      one.get(60,TimeUnit.SECONDS);
+      two.get(60,TimeUnit.SECONDS);
+    }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+      "REFUSED,2","REFUSED,3","REVOKED,2","REVOKED,3","LOST,2","LOST,3","ABSENT,2","ABSENT,3",
+      "EXPIRED,2","EXPIRED,3","OUTAGE,2","OUTAGE,3","SUPERSEDED,2","SUPERSEDED,3"})
+  void databaseInstallChain(String scenario,int count) throws Exception {
+    withDatabase((ds,db,tx,params)->{
+      Flyway.configure().dataSource(ds).schemas("ouf_onboarding").defaultSchema("ouf_onboarding").load().migrate();
+      // Advance the persisted retry deadlines, never sleep or depend on the JVM wall clock.
+      var origin=db.sql("select now()").query(java.sql.Timestamp.class).single().toInstant();
+      var until=origin.plusSeconds(3600);
+      var old=stage(db,params,1,scenario.equals("EXPIRED"),until);
+      var journal=mock(RowPeriodicPreflight.class);
+      when(journal.enabled()).thenReturn(true);
+      var onboarding=mock(OnboardingService.class);
+      doAnswer(call->db.sql("select source_id from ouf_onboarding.source where source_id=:s for update")
+          .params(params).query(String.class).single()).when(onboarding).lockPublication(anyString());
+      var projections=mock(RuntimeProjectionService.class);
+      Runnable tick=()->new RowPeriodicInstall(db,tx,journal,onboarding,projections).complete();
+      var trace=new CopyOnWriteArrayList<String>();
+      var offline=new java.util.concurrent.atomic.AtomicBoolean(scenario.equals("OUTAGE"));
+      boolean lost=scenario.equals("LOST") || scenario.equals("ABSENT");
+      var peer=new RowDelivery.Channel() {
+        public String fingerprint(ObjectNode body,String recipient) { return hash(body); }
+        public ObjectNode exchange(ObjectNode body,String recipient,boolean lookup) {
+          assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+          int revision=body.at("/candidate/mapping/configRevision").asInt();
+          trace.add(revision==0?"withdraw-"+recipient:(lookup?"lookup-":"install-")+revision);
+          var ack=JSON.createObjectNode().put("eventId",text(body,"eventId")).put("bodyHash",hash(body));
+          if (revision==1) {
+            if (offline.get()) throw new RowDelivery.Transient(0,503);
+            if (scenario.equals("REFUSED")) throw new RowRetry.Definitive("ROW_INSTALL_REFUSED");
+            if (lost && !lookup) throw new AssertionError("crash after dispatch");
+            if (lookup && !scenario.equals("LOST")) return ack.put("status","ABSENT");
+          }
+          return ack.put("receiptRef","udp:receipt").put("duplicate",lookup);
+        }
+      };
+      Runnable send=()->new RowDelivery(db,true).step("UDP",peer);
+      if (lost) assertEquals("crash after dispatch",assertThrows(AssertionError.class,send::run).getMessage());
+      if (scenario.equals("REFUSED") || offline.get()) send.run();
+      if (lost || scenario.equals("REVOKED"))
+        db.sql("update ouf_onboarding.onboarding_version set state='REVOKED' where onboarding_version_id=:v").params(params).update();
+      UUID last=old;
+      for(int n=2;n<=count;n++) last=stage(db,params,n,false,until);
+      String head="select publication_id from ouf_onboarding.row_install_pending where is_head";
+      if (scenario.equals("SUPERSEDED")) assertFalse(new RowDelivery(db,true).step("UDP",peer));
+      together(tick);
+      if (offline.get()) {
+        db.sql("""
+            update ouf_onboarding.row_lot_delivery set first_at=:first,attempts=:attempts,due_at=:due where state='PAUSED'
+            """).param("first",java.sql.Timestamp.from(origin.minusSeconds(90000))).param("attempts",count==2?1:127)
+            .param("due",java.sql.Timestamp.from(origin)).update();
+        for(int n=0;n<2;n++) {
+          together(send);
+          assertEquals(1,db.sql("select count(*) from ouf_onboarding.row_delivery_incident").query(Integer.class).single());
+          assertEquals("EXHAUSTED",RowPeriodicInstall.status(db,(UUID)params.get("v")).orElseThrow());
+          assertEquals(1,db.sql("""
+              update ouf_onboarding.row_lot_delivery set due_at=:due where state='PAUSED' and attempts=:attempts
+                and due_at>=:minimum and due_at<=clock_timestamp()+interval '900 seconds'
+              """).param("due",java.sql.Timestamp.from(origin)).param("attempts",count==2?2+n:128)
+              .param("minimum",java.sql.Timestamp.from(origin.plusSeconds(900))).update());
+        }
+        offline.set(false);
+        together(send);
+        together(tick);
+        verify(projections).publish(eq(old),anyMap());
+      } else {
+        String reason=lost?"REVOKED":scenario;
+        assertEquals(reason,RowPeriodicInstall.status(db,(UUID)params.get("v")).orElseThrow());
+        assertThrows(org.springframework.dao.DataAccessException.class,()->db.sql(
+            "update ouf_onboarding.row_install_intent set closed_at=null,closed_reason=null where publication_id=:p")
+            .param("p",old).update());
+      }
+      if (lost) {
+        assertTrue(db.sql(head).query(UUID.class).list().isEmpty());
+        assertFalse(new RowDelivery(db).step("UDP",peer));
+        assertEquals(1,db.sql("update ouf_onboarding.row_lot_delivery set due_at=:due where state='SENDING'")
+            .param("due",java.sql.Timestamp.from(origin)).update());
+        together(send);
+        assertEquals(List.of("install-1","lookup-1"),trace);
+      }
+      if (lost || scenario.equals("REVOKED")) {
+        for(String target:List.of("UDP","INGESTION_RUNTIME")) {
+          assertTrue(db.sql(head).query(UUID.class).list().isEmpty());
+          assertFalse(db.sql("select ouf_onboarding.row_install_advance(:p,0,1)").param("p",last).query(Boolean.class).single());
+          together(()->new RowDelivery(db).step(target,peer));
+        }
+        assertTrue(trace.contains("withdraw-UDP"));
+        assertTrue(db.sql("select ouf_onboarding.row_install_advance(:p,0,1)").param("p",last).query(Boolean.class).single());
+      }
+      assertEquals(last,db.sql(head).query(UUID.class).single());
+      together(send);
+      together(tick);
+      tick.run();
+      assertEquals(last,db.sql("select publication_id from ouf_onboarding.published_configuration where active").query(UUID.class).single());
+      verify(projections).publish(eq(last),anyMap());
+      assertEquals("install-"+count,trace.getLast());
+      assertEquals(1,Collections.frequency(trace,"install-"+count));
+      if(count==3) assertFalse(trace.contains("install-2"));
+      if(Set.of("SUPERSEDED","REVOKED","EXPIRED").contains(scenario)) assertFalse(trace.contains("install-1"));
+    });
+  }
+
   @Test void databaseOnlyVerifiedInstallSwitchesTheScheduleAfterLostReply() throws Exception {
     withDatabase((ds,db,tx,params)->{
       confirmCadence(db,params);
@@ -992,16 +1157,19 @@ class RowPeriodicProjectionTest {
         insert into ouf_onboarding.approval_challenge(challenge_id,onboarding_version_id,source_id,configuration_hash,
           status,expires_at,confirmed_at,config_revision) values(:challenge,:v,:s,:hash,'CONFIRMED',now(),now(),:revision)
         """).params(params).update();
+    // Older fixture migrations predate consent_until.
+    boolean expired=Boolean.TRUE.equals(params.get("expired"));
     db.sql("""
         insert into ouf_onboarding.approval_decision(decision_id,challenge_id,onboarding_version_id,actor_subject,
-          decision,target_hash,authentication_context_ref,config_revision)
-        values(:decision,:challenge,:v,'tester','APPROVE',:hash,'test',:revision)
-        """).params(params).update();
+          decision,target_hash,authentication_context_ref,config_revision%s)
+        values(:decision,:challenge,:v,'tester','APPROVE',:hash,'test',:revision%s)
+        """.formatted(expired?",consent_until":"",expired?",timestamp with time zone '2000-01-01 00:00:00Z'":""))
+        .params(params).update();
     db.sql("""
         insert into ouf_onboarding.managed_onboarding_review(tenant_id,subject_id,command_key,request_hash,source_id,
           onboarding_version_id,challenge_id,configuration_hash,readiness_phase,readiness_lease_until)
-        values(:t,'tester','test',:hash,:s,:v,:challenge,:hash,'CHECKING_IDENTITY',now()+interval '1 hour')
-        """).params(params).update();
+        values(:t,'tester',:command,:hash,:s,:v,:challenge,:hash,'CHECKING_IDENTITY',now()+interval '1 hour')
+        """).params(params).param("command",params.getOrDefault("command","test")).update();
   }
 
   void seedAuthorities(JdbcClient db,Map<String,Object> params,RowPeriodicPreflight.Frozen frozen,
@@ -1044,8 +1212,8 @@ class RowPeriodicProjectionTest {
     db.sql("""
         insert into ouf_onboarding.published_configuration(publication_id,source_id,onboarding_version_id,bundle_version,
           bundle,checksum,active,effective_from)
-        values(:pub,:s,:v,1,cast(:doc as jsonb),:checksum,:active,'2026-01-15T08:52:00Z')
-        """).params(params).param("active",!pending).param("doc",canonical(archive.get("publication")))
+        values(:pub,:s,:v,:number,cast(:doc as jsonb),:checksum,:active,'2026-01-15T08:52:00Z')
+        """).params(params).param("number",params.getOrDefault("ordinal",1)).param("active",!pending).param("doc",canonical(archive.get("publication")))
         .param("checksum",text(archive.get("publication"),"checksum")).update();
     db.sql("""
         insert into ouf_onboarding.row_mapping_bundle(bundle_ref,publication_id,tenant_id,source_id,analysis_id,
@@ -1054,7 +1222,8 @@ class RowPeriodicProjectionTest {
         """).params(params).param("bh",text(mapping,"bundleHash")).param("receipt",text(evidence,"receiptRef"))
         .param("mapping",canonical(mapping)).param("model",canonical(evidence.get("model")))
         .param("manifest",canonical(evidence.get("manifest"))).update();
-    db.sql("insert into ouf_onboarding.row_control_limits values(:t,:s,100,10,24)").params(params).update();
+    db.sql("insert into ouf_onboarding.row_control_limits values(:t,:s,100,10,24) on conflict do nothing").params(params).update();
+    if (Boolean.TRUE.equals(params.get("expired"))) return;
     var expiry=instant(facts,"expiresAt");
     db.sql("""
         insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,
@@ -1083,7 +1252,8 @@ class RowPeriodicProjectionTest {
     }
     db.sql("""
         update ouf_onboarding.row_control_delivery set state='ACK',ack_at=now(),receipt_ref='test',duplicate=false,body_hash='test'
-        """).update();
+        where event_id in (select event_id from ouf_onboarding.row_control_event where bundle_ref=:ref)
+        """).params(params).update();
     var install=RowLotCommands.install(UUID.randomUUID(),archive,JSON.getNodeFactory().missingNode());
     RowLotCommands.enqueue(db,install,"INSTALL",(String)params.get("ref"),expiry);
     if (!pending) db.sql("""

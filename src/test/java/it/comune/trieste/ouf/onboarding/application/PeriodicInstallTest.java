@@ -9,7 +9,7 @@ class PeriodicInstallTest {
   private Map<String,Object> conversation(String state) {
     var service=new SourceApiCadence(null,null,null,null,null,null,1,true);
     var row=Map.<String,Object>of("publication_id",UUID.randomUUID(),"published",true,"install_state",state,
-        "decided_at",java.sql.Timestamp.from(java.time.Instant.now()));
+        "decided_at",java.sql.Timestamp.from(java.time.Instant.parse("2026-01-01T00:00:00Z")));
     return service.waiting(Map.of("practiceRef",UUID.randomUUID().toString()),row);
   }
 
@@ -20,6 +20,14 @@ class PeriodicInstallTest {
     assertThat(result.get("next").toString()).contains("in attesa","source.api.read").doesNotContain("ouf.ingestion.status");
     assertThat(conversation("ACK").get("next").toString()).contains("in attesa");
     assertThat(conversation("REFUSED").get("next").toString()).contains("BLOCKED","respinto","operatore");
+  }
+
+  @Test void longOutageStillPollsAndClosedApprovalsExplainWhy() {
+    var pending=conversation("EXHAUSTED");
+    assertThat(pending.get("state")).isEqualTo("INSTALL_PENDING");
+    assertThat(pending.get("next").toString()).contains("continua a provare").doesNotContain("operatore");
+    assertThat(conversation("EXPIRED").get("next").toString()).contains("scaduto");
+    assertThat(conversation("REVOKED").get("next").toString()).contains("revocata");
   }
 
   @Test void knownInputsAreDeclaredOnceBeforeReview() {
@@ -83,6 +91,8 @@ class PeriodicInstallTest {
   }
 
   @Test void outageUsesBoundedJitterAndHonoursLongerDelays() {
+    assertThat(RowDelivery.outageDelay(new RowDelivery.Transient(0,503))).isEqualTo(900);
+    assertThat(RowDelivery.outageDelay(new RowDelivery.Transient(3600,429))).isEqualTo(3600);
     int attempt=1;
     for(long base:new long[]{5,15,60,300,900,900})
       assertThat(RowDelivery.installDelay(attempt++,new RowDelivery.Transient(0))).isBetween(base,base+base/5);

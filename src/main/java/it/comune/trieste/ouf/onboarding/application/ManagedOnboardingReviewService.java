@@ -832,7 +832,7 @@ public class ManagedOnboardingReviewService {
       value.put("newBudgetProfile",Map.of("profile","managed-review-recovery.v1","maximumAttempts",3,"maximumElapsedSeconds",900));
       value.put("requiresAuthenticatedHumanResume",true);result.put("activationProgress",value);
     }
-    if ("APPROVED".equals(current.get("state")))
+    if (Set.of("APPROVED","REVOKED","SUPERSEDED").contains(current.get("state")))
       RowPeriodicInstall.status(db,(UUID)current.get("onboarding_version_id")).ifPresent(state->{
         result.put("installMessage",RowPeriodicInstall.message(state));
         result.put("activationProgress",Map.of("leased",!RowPeriodicInstall.stopped(state),

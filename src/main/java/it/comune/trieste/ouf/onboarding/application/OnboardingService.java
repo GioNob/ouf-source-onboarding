@@ -240,7 +240,7 @@ public class OnboardingService {
     var published=db.sql("""
         select p.onboarding_version_id,p.active,v.state from ouf_onboarding.published_configuration p
         join ouf_onboarding.onboarding_version v using(source_id,onboarding_version_id)
-        where p.source_id=:s and not exists(select from ouf_onboarding.row_install_pending i where i.publication_id=p.publication_id) order by p.active desc,p.effective_from desc limit 1
+        where p.source_id=:s and not exists(select from ouf_onboarding.row_install_intent i where i.publication_id=p.publication_id and i.installed_at is null) order by p.active desc,p.effective_from desc limit 1
         """).param("s",sourceId).query().listOfRows();
     if (published.isEmpty()) return null;
     if (!Boolean.TRUE.equals(published.getFirst().get("active")) || !"ACTIVE".equals(published.getFirst().get("state")))
@@ -327,11 +327,7 @@ public class OnboardingService {
           insert into ouf_onboarding.row_install_intent(publication_id,tenant_id,source_id,revision,lock_version)
           select :p,:t,:s,:n,:l where not exists(
             select from ouf_onboarding.row_install_intent where tenant_id=:t and source_id=:s and revision>=:n)
-          and not exists(select from ouf_onboarding.onboarding_version earlier
-            where earlier.source_id=:s and earlier.version<:n and earlier.state='APPROVED'
-              and earlier.configuration#>>'{rowModel,model,source,mode}'='SCHEMA'
-              and not exists(select from ouf_onboarding.published_configuration prev
-                where prev.onboarding_version_id=earlier.onboarding_version_id))
+          -- An older approval without an intent has no INSTALL. The fence above prevents late admission.
           """).param("p",publicationId).param("t",publicationEnvelopes.tenant()).param("s",sourceId)
           .param("n",v.get("version")).param("l",v.get("lock_version")).update();
       if(staged!=1) throw SourceApiConversation.conflict("SOURCE_API_INSTALL_ORDER");

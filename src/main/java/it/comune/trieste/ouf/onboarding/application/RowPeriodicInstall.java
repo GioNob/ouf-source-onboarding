@@ -32,13 +32,16 @@ final class RowPeriodicInstall {
         .param("v",version).query(String.class).optional();
   }
 
-  static boolean stopped(String state) { return !Set.of("WAITING","ACK").contains(state); }
+  static boolean stopped(String state) { return !Set.of("WAITING","ACK","EXHAUSTED").contains(state); }
 
   static String message(String state) {
     return switch(state) {
       case "WAITING" -> "Modello in attesa della conferma di UDP. La pianificazione resta invariata.";
       case "ACK" -> "UDP ha confermato il modello. Pianificazione in attesa di aggiornamento.";
-      case "EXHAUSTED" -> "Tentativi esauriti. Chiedi a un operatore di verificare la consegna a UDP.";
+      case "EXHAUSTED" -> "UDP non ha ancora confermato il modello. ouf continua a provare automaticamente.";
+      case "EXPIRED" -> "Il consenso per questa revisione è scaduto.";
+      case "REVOKED" -> "La conferma di questa revisione è stata revocata.";
+      case "SUPERSEDED" -> "Una revisione più recente ha sostituito questa revisione.";
       case "REFUSED" -> "Un servizio ha respinto il modello o i suoi permessi. Chiedi a un operatore di verificare la configurazione.";
       default -> "La conferma o i permessi non sono più validi. Verifica la revisione con un operatore.";
     };
@@ -48,16 +51,34 @@ final class RowPeriodicInstall {
   void complete() {
     if (!preflight.enabled()) return;
     for (var item:db.sql("""
-        select source_id,publication_id from ouf_onboarding.row_install_status
-        where install_state='ACK' order by source_id,publication_id limit 50
+        select s.source_id,s.publication_id,s.install_state from ouf_onboarding.row_install_status s
+        join ouf_onboarding.row_install_pending i using(publication_id,source_id)
+        where s.install_state in ('ACK','REFUSED','REVOKED','EXPIRED','SUPERSEDED')
+        order by i.revision,s.source_id limit 50
         """).query().listOfRows()) {
       try {
-        tx.executeWithoutResult(ignored->activate((String)item.get("source_id"),(UUID)item.get("publication_id")));
+        var source=(String)item.get("source_id");
+        var publication=(UUID)item.get("publication_id");
+        tx.executeWithoutResult(ignored->{
+          if ("ACK".equals(item.get("install_state"))) activate(source,publication);
+          else close(source,publication);
+        });
       } catch(RuntimeException failure) {
         org.slf4j.LoggerFactory.getLogger(RowPeriodicInstall.class).warn("PERIODIC_INSTALL_DELAYED publication={} cause={}",
             item.get("publication_id"),failure.getClass().getSimpleName());
       }
     }
+  }
+
+  private void close(String source,UUID publication) {
+    // Same source fence as admission and HTTP dispatch. Never turn a stale observation into a closure.
+    onboarding.lockPublication(source);
+    db.sql("""
+        update ouf_onboarding.row_install_intent i set closed_reason=s.install_state,closed_at=clock_timestamp()
+        from ouf_onboarding.row_install_status s where s.publication_id=i.publication_id and i.publication_id=:p
+          and i.installed_at is null and i.closed_at is null
+          and s.install_state in ('REFUSED','REVOKED','EXPIRED','SUPERSEDED')
+        """).param("p",publication).update();
   }
 
   private void activate(String source,UUID publication) {

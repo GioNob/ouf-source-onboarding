@@ -191,15 +191,24 @@ final class RowDelivery {
   private String installing(String condition) {
     return """
         exists(select from ouf_onboarding.%s j join ouf_onboarding.row_mapping_bundle b using(bundle_ref)
-          join ouf_onboarding.row_install_pending i using(publication_id)
-          where j.event_id=d.event_id and %s and (%s))
+          join ouf_onboarding.row_install_intent i using(publication_id)
+          left join ouf_onboarding.row_install_pending q using(publication_id)
+          where i.installed_at is null and j.event_id=d.event_id and %s and (%s))
         """.formatted(lot?"row_lot_command":"row_control_event",lot?"j.operation='INSTALL'":"j.allowed",condition);
+  }
+
+  private String closingLookup() {
+    return installing("i.closed_at is not null and d.absent_at is null and (d.body_hash is not null or d.state='SENDING')");
   }
 
   private void reopen() {
     var last=reopened.get();
     long now=System.nanoTime();
     if (last!=null && now-last<REOPEN_NANOS || !reopened.compareAndSet(last,now)) return;
+    sql("""
+        update {queue} d set state='PAUSED',reason='LOOKUP_REQUIRED'
+        where state='EXHAUSTED' and reason='BUDGET' and d.absent_at is null and %s
+        """.formatted(installing("true"))).update();
     // A number that UDP has seen on the next decision never comes back, while Ingestion still waits for its own.
     // Otherwise a decision that is live again leaves again. A periodic one never does: its number goes to the next.
     String free=lot?"true":"""
@@ -220,15 +229,19 @@ final class RowDelivery {
   }
 
   private Optional<Claim> acquire(String recipient) {
+    // A worker can run between admission of the successor and the completion tick.
+    String waiting=lot?"not q.is_head or q.has_successor and d.body_hash is null and d.state<>'SENDING'":"not q.is_head";
     String filter=lot?"""
-            and not exists(select from ouf_onboarding.row_periodic_stopped z where z.bundle_ref=e.bundle_ref)
+            and (not exists(select from ouf_onboarding.row_periodic_stopped z where z.bundle_ref=e.bundle_ref) or %s)
             and (d.attempts>0 or e.fresh_until<=clock_timestamp()
               or exists(select from ouf_onboarding.row_mapping_withdrawal_outbox where scope=e.bundle_ref)
               or exists(select from ouf_onboarding.row_control_event n where n.bundle_ref=e.bundle_ref and not n.allowed
                 and n.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'UDP'))
               or ouf_onboarding.row_lot_ready(e.bundle_ref,'UDP'))
           order by
-        """:"""
+        """.formatted(closingLookup()):"""
+            and (e.operation<>'WITHDRAW' or not exists(select from ouf_onboarding.row_install_drain x
+              where x.bundle_ref=e.bundle_ref and x.uncertain))
             -- Ingestion requires exact history even when confirming an older lot. Leave its positive
             -- renewals queued until COMPLETE. Expired events can still be reconciled by lookup.
             and (d.recipient<>'INGESTION_RUNTIME' or not e.renewal or e.fresh_until<=clock_timestamp()
@@ -283,7 +296,7 @@ final class RowDelivery {
         select s.*,e.* %s, exists(select from ouf_onboarding.csv_practice p
           where p.source_id=e.source_id and p.tenant_id=e.tenant_id) csv
         from sending s join %s e using(event_id)
-        """.formatted(source,installing("not i.is_head or d.attempts>=128 or d.first_at+interval '24 hours'<=clock_timestamp()+interval '60 seconds'"),
+        """.formatted(source,installing("i.closed_at is null and ("+waiting+")"),
             filter,lot?"":", null::text payload",source)).param("recipient",recipient);
     return statement.query(RowDelivery::claim).optional();
   }
@@ -291,15 +304,13 @@ final class RowDelivery {
   boolean step(String recipient,Channel channel) {
     if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("ROW_DELIVERY_TX");
     reopen();
-    // Staged revisions have a finite delivery budget even while valid. CSV keeps its own rules.
+    // A staged INSTALL, including a final LOOKUP, keeps its original clock across outages.
     var expired=sql("""
         update {queue} d set state='EXHAUSTED',reason='BUDGET',fence=null
         where recipient=:recipient and state in ('READY','SENDING','PAUSED')
           and (state<>'SENDING' or due_at<=clock_timestamp())
-          and (
-            ((attempts>=128 or first_at+interval '24 hours'<=clock_timestamp()+interval '60 seconds') and %s)
-            or ((attempts>=128 or first_at+interval '24 hours'<=clock_timestamp())
-              and not %s and not %s and not %s %s))
+          and not %s and (attempts>=128 or first_at+interval '24 hours'<=clock_timestamp())
+          and not %s and not %s and not %s %s
         """.formatted(installing("true"),valid(),periodic(),unresolvedCsv(),lot?"":"and not "+RENEWAL))
         .param("recipient",recipient);
     expired.update();
@@ -308,6 +319,7 @@ final class RowDelivery {
     var c=next.get();
     String digest;
     ObjectNode ack;
+    boolean reconciling=false;
     try {
       digest=hash(c.body);
       var route=channel.fingerprint(c.body,recipient);
@@ -342,13 +354,16 @@ final class RowDelivery {
       // Ingestion cannot say that a decision is absent once a later one has arrived. It accepts the same one twice.
       boolean lookup=!late && (c.replay || !live);
       if (lookup) {
+        reconciling=true;
         ack=channel.exchange(c.body.deepCopy(),recipient,true);
+        reconciling=false;
         if (missing(ack,c.event,digest)) {
           if (!current(c)) {
             // Missing IAM can make a still-fresh decision temporarily invisible. ABSENT
             // only permits a different event once this one's authority actually expires.
             if (!c.csv && sql("select exists(select from {queue} d where d.event_id=:id and "
-                +installing("i.is_head and j.fresh_until>clock_timestamp()")+")")
+                +installing("q.is_head and j.fresh_until>clock_timestamp()"
+                    +(lot?"":" and j.withdrawal_head=ouf_onboarding.row_withdrawal_head(j.tenant_id,j.source_id)"))+")")
                 .param("id",c.event).query(Boolean.class).single()) throw new Transient(0);
             fenced(c,"""
                 update {queue} set state='BLOCKED',reason='SUPERSEDED_ABSENT',
@@ -373,7 +388,10 @@ final class RowDelivery {
       ack=channel.dispatch(c.body.deepCopy(),recipient,()->late?late(c):current(c));
       acknowledge(c,ack,digest,false);
     } catch (RuntimeException invalid) {
-      pause(c,invalid);
+      // Refusing a LOOKUP says nothing about the original POST.
+      pause(c,reconciling && lot && RowRetry.definitive(invalid) && sql(
+          "select exists(select from {queue} d where d.event_id=:id and "+installing("true")+")")
+          .param("id",c.event).query(Boolean.class).single()?new Transient(0):invalid);
       return true;
     }
     return true;
@@ -466,6 +484,11 @@ final class RowDelivery {
     return Math.max(base+ThreadLocalRandom.current().nextLong(base/5+1),requested==null?0:requested.toSeconds());
   }
 
+  static long outageDelay(RuntimeException failure) {
+    var requested=RowCsvPractice.retryDelay(failure);
+    return requested==null?900:Math.max(900,requested.toSeconds());
+  }
+
   private void pause(Claim c,RuntimeException failure) {
     long seconds=lot && "SCHEMA".equals(c.body.at("/candidate/mapping/source/mode").textValue())
         ?installDelay(c.attempt,failure)
@@ -474,8 +497,11 @@ final class RowDelivery {
     fenced(c,"""
         update {queue} d set fence=null,state=case when :invalid and (not (%s) or %s) then 'BLOCKED' else 'PAUSED' end,
           reason=case when :invalid then 'INVALID' else :reason end,
-          due_at=clock_timestamp()+make_interval(secs=>:delay)
-        """.formatted(periodic()+" or "+(lot?REVOCATION:REVOCATION+" or "+RENEWAL),installing("true"))).param("invalid",invalid).param("reason",RowRetry.reason(failure))
+          due_at=clock_timestamp()+make_interval(secs=>case when
+            (attempts>=128 or first_at+interval '24 hours'<=clock_timestamp()) and %s
+            then :maximum else :delay end)
+        """.formatted(periodic()+" or "+(lot?REVOCATION:REVOCATION+" or "+RENEWAL),installing("true"),installing("true")))
+        .param("maximum",outageDelay(failure)).param("invalid",invalid).param("reason",RowRetry.reason(failure))
         .param("delay",seconds).update();
     // The practice that waits for this installation would wait for ever: it ends, and says why.
     if(lot && c.csv && RowRetry.tooLarge(failure)) db.sql("""
@@ -486,8 +512,8 @@ final class RowDelivery {
     // The delivery goes on. The incident tells that it has been waiting for a day, and the ACK closes it.
     sql("""
         insert into ouf_onboarding.row_delivery_incident(event_id,recipient)
-        select event_id,recipient from {queue} where event_id=:id and recipient=:r and state='PAUSED'
+        select event_id,recipient from {queue} d where event_id=:id and recipient=:r and state='PAUSED' and not %s
           and (attempts>=128 or first_at+interval '24 hours'<=clock_timestamp()) on conflict do nothing
-        """).param("id",c.event).param("r",c.recipient).update();
+        """.formatted(installing("true"))).param("id",c.event).param("r",c.recipient).update();
   }
 }

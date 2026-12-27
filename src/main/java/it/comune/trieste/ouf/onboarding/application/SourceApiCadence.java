@@ -234,7 +234,7 @@ public class SourceApiCadence {
         join ouf_onboarding.onboarding_version v on v.onboarding_version_id=c.version_id and v.source_id=c.source_id
         where s.practice_id=:id and s.already_bound and s.profile_id is not null and s.completed_at is null
           and not exists(select from ouf_onboarding.row_install_intent h
-            where h.publication_id=pub.publication_id and h.installed_at is not null and not pub.active)
+            where h.publication_id=pub.publication_id and (h.closed_at is not null or h.installed_at is not null and not pub.active))
           and not exists(select from ouf_onboarding.onboarding_version newer
             join ouf_onboarding.managed_onboarding_review mr on mr.onboarding_version_id=newer.onboarding_version_id
             where newer.source_id=s.source_id and newer.version>v.version and newer.state in ('IN_REVIEW','APPROVED')

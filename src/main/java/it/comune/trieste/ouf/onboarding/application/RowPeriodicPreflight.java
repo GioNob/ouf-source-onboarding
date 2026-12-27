@@ -116,12 +116,14 @@ final class RowPeriodicPreflight {
   /** Compare the current installation with the latest immutable generation, even before expiry. */
   boolean changed(UUID publication) {
     return db.sql("""
-        select f.tenant_id,f.source_id,coalesce(i.binding_hash,f.binding_hash) binding,i.installation
+        select f.tenant_id,f.source_id,coalesce(i.binding_hash,f.binding_hash) binding,i.installation,
+          ouf_onboarding.row_install_advance(f.publication_id,(i.facts::jsonb->>'withdrawalSequence')::bigint,
+            ouf_onboarding.row_withdrawal_head(f.tenant_id,f.source_id)) advanced
         from ouf_onboarding.row_periodic_preflight f join ouf_onboarding.row_periodic_preflight_issue i using(publication_id)
         where f.publication_id=:p order by i.sequence_no desc limit 1
         """).param("p",publication).query((r,n)->{
           if (installation<r.getLong(4)) throw new SecurityException();
-          return installation>r.getLong(4) || !binding(route(r.getString(1),r.getString(2))).equals(r.getString(3));
+          return r.getBoolean("advanced") || installation>r.getLong(4) || !binding(route(r.getString(1),r.getString(2))).equals(r.getString(3));
         })
         .optional().orElse(false);
   }
@@ -201,6 +203,8 @@ final class RowPeriodicPreflight {
           select sequence_no,installation,fetch_scope,facts::jsonb as prior,coalesce(binding_hash,f.binding_hash) binding from ouf_onboarding.row_periodic_preflight_issue
           where publication_id=f.publication_id order by sequence_no desc limit 1
         ) last on true
+        cross join lateral (select :renewal and ouf_onboarding.row_install_advance(f.publication_id,
+          (last.prior->>'withdrawalSequence')::bigint,(cast(:facts as jsonb)->>'withdrawalSequence')::bigint) advanced) position_check
         where f.publication_id=:id and f.tenant_id=:t and f.source_id=:s and f.scope_hash=:scope
           and (f.binding_hash=:binding or :renewal) and f.candidate=:candidate
           and (last.fetch_scope is null or last.fetch_scope=:fetch)
@@ -211,12 +215,14 @@ final class RowPeriodicPreflight {
           and cast(cast(:facts as jsonb)->>'expiresAt' as timestamptz)>clock_timestamp()
           and (last.sequence_no is null or (
             ((last.installation=:installation and last.binding=:binding
-              and cast(last.prior->>'expiresAt' as timestamptz)<=clock_timestamp())
+              and (position_check.advanced or cast(last.prior->>'expiresAt' as timestamptz)<=clock_timestamp()))
               -- A route never seen in this generation goes on by itself. Going back to one needs the next generation.
               or :renewal and (last.installation<:installation or last.installation=:installation and not exists(
                 select from ouf_onboarding.row_periodic_preflight_issue old where old.publication_id=f.publication_id
                   and old.installation=:installation and coalesce(old.binding_hash,f.binding_hash)=:binding)))
-            and last.prior-'expiresAt'-'attestationExpiresAt'-'gatewayCertificateSha256'
+            and (case when position_check.advanced then jsonb_set(last.prior,'{withdrawalSequence}',
+                   cast(:facts as jsonb)->'withdrawalSequence') else last.prior end)
+                -'expiresAt'-'attestationExpiresAt'-'gatewayCertificateSha256'
                 =cast(:facts as jsonb)-'expiresAt'-'attestationExpiresAt'-'gatewayCertificateSha256'))
         on conflict do nothing
         """).param("id",publication).param("t",tenant).param("s",source).param("scope",scope)
