@@ -53,8 +53,13 @@ final class RowCsvSignals {
 
   // Test each possible end, including a space before the next word. No large integers.
   static boolean iban(String text){
+    return ibanRange(text,0)!=null;
+  }
+
+  private static int[] ibanRange(String text,int from){
     var start=START.matcher(text);
-    while(start.find()){
+    while(start.find(from)){
+      from=start.end();
       String prefix=start.group().toUpperCase(Locale.ROOT);
       int size=prefix.startsWith("IT")?27:0;
       int rem=0,n=4;
@@ -67,11 +72,35 @@ final class RowCsvSignals {
         if((size==0?n>=15:n==size) && (i+1==text.length() || !alnum(text.charAt(i+1)))){
           int check=rem;
           for(int k=0;k<4;k++)check=step(check,prefix.charAt(k));
-          if(check==1)return true;
+          if(check==1)return new int[]{start.start(),i+1};
         }
       }
     }
-    return false;
+    return null;
+  }
+
+  static boolean email(String value){
+    return value.contains("@") && value.contains(".");
+  }
+
+  static String chatNote(String value){
+    String text=plain(value).strip().replaceAll(" +"," ");
+    String mask="[omesso]";
+    // Match complete accounts before masking phone-like groups or cutting the note.
+    var out=new StringBuilder();
+    int from=0;
+    for(int[] range;(range=ibanRange(text,from))!=null;from=range[1])
+      out.append(text,from,range[0]).append(mask);
+    String[] words=out.append(text,from,text.length()).toString().split(" ");
+    for(int i=0;i<words.length;i++) if(email(words[i])) words[i]=mask;
+    text=TAX.matcher(String.join(" ",words)).replaceAll(mask);
+    text=PHONE.matcher(text).replaceAll(mask);
+    text=RowCsvAccess.NAME.matcher(text).replaceAll(mask);
+    if(text.length()<=500)return text;
+    int end=Character.isHighSurrogate(text.charAt(499))?499:500;
+    int last=text.lastIndexOf(mask,end);
+    if(last>=0 && last+mask.length()>end)end=last;
+    return text.substring(0,end).stripTrailing();
   }
 
   private static boolean alnum(char c){return c<128 && Character.isLetterOrDigit(c);}

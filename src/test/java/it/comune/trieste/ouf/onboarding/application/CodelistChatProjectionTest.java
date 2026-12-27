@@ -12,6 +12,33 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class CodelistChatProjectionTest {
+  @Test void onlyNotifiedNotesReachChat() {
+    for (String section:List.of("FIELD","IDENTITY","SEMANTIC")) {
+      var notes=JSON.createArrayNode();
+      var entry=notes.addObject().put("section",section).put("target","X")
+          .put("comment","  solo\n un numero  da pubblicare a@example.it RSSMRA85T10A562S 3331234567 IT60 X054 2811 1010 0000 0123 456 Mario Rossi ");
+      assertFalse(CodelistChatProjection.feedback(notes).get(0).has("note"));
+      entry.put("chatNotice",true);
+      assertEquals("solo un numero da pubblicare [omesso] [omesso] [omesso] [omesso] [omesso]",
+          CodelistChatProjection.feedback(notes).at("/0/note").asText());
+      entry.put("comment"," \t\u00a0");
+      assertFalse(CodelistChatProjection.feedback(notes).get(0).has("note"));
+      entry.put("comment","x".repeat(495)+" abc@example.it");
+      assertEquals("x".repeat(495),CodelistChatProjection.feedback(notes).at("/0/note").asText());
+    }
+  }
+
+  @Test void fieldNotesRequireNoticeOnDecision() {
+    var material=JSON.createObjectNode();
+    material.putObject("pending").putObject("plan").putObject("change").put("kind","ERROR").putArray("fields").add("X").add("Y");
+    var decision=material.putObject("decision").put("feedback"," solo  un numero ");
+    assertFalse(CodelistChatProjection.fieldFeedback(material).at("/0").has("note"));
+    decision.put("chatNotice",true);
+    var result=CodelistChatProjection.fieldFeedback(material);
+    assertEquals("solo un numero",result.at("/1/note").asText());
+    assertEquals("ERROR",result.at("/0/reason").asText());
+  }
+
   @Test void onlyExplicitCountsLeaveAControlledHint() {
     for(String comment:List.of("Numero di persone", "Il numero di accessi.", "Conteggio", "Conta le presenze",
         "non conta le presenze", "Numero di telefono", "Numero di serie", "Numero di persone?",

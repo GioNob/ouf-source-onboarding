@@ -2816,15 +2816,18 @@ class RowCsvPersistenceTest {
               .isInstanceOf(SecurityException.class);
         assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","IN_REVIEW");
         csv.decide(user,challenge,scope.practiceRef(),"changes",decision,"test");
-        assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","CHANGES_REQUESTED");
+        var plainPage=csv.read(user,id,scope.practiceRef());
+        assertThat(plainPage).containsEntry("state","CHANGES_REQUESTED");
         when(semantic.codesEnabled()).thenReturn(true);
         JsonNode notes=JSON.valueToTree(csv.read(user,id,scope.practiceRef()).get("reviewFeedback"));
+        assertThat(plainPage.get("reviewFeedback")).isEqualTo(notes);
         assertThat(notes.size()).isEqualTo(decision.reviewFeedback().size());
         var first=decision.reviewFeedback().getFirst();
         assertThat(notes.get(0).path("target").asText()).isEqualTo(first.target());
         assertThat(notes.get(0).path("section").asText()).isEqualTo(first.section());
         assertThat(notes.get(0).path("reason").asText()).isEqualTo("CHANGES_REQUESTED");
-        assertThat(notes.get(0).size()).isEqualTo(3);
+        assertThat(notes.get(0).path("note").asText()).isEqualTo(first.comment());
+        assertThat(notes.get(0).size()).isEqualTo(4);
         when(semantic.codesEnabled()).thenReturn(false);
       } else {
         assertThat(card).containsKeys("previousPlan","previousFeedback","configuration");

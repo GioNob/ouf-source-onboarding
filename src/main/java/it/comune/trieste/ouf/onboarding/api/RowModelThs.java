@@ -103,7 +103,8 @@ public class RowModelThs {
         }
         body.append("</fieldset>");
       }
-      body.append("<label>Motivo delle modifiche <textarea name=\"feedback\" maxlength=\"1024\"></textarea></label>")
+      body.append("<label>Motivo delle modifiche <textarea name=\"feedback\" maxlength=\"1024\" aria-describedby=\"chat-notice\"></textarea></label>")
+          .append("<small id=\"chat-notice\">Il chatbot leggerà questa nota. Non scrivere nomi di persone o valori del file.</small>")
           .append("<button name=\"action\" value=\"changes\">Chiedi modifiche</button>");
       if (pending && card.has("candidate")) body.append("<p>Scadenza ").append(service.expires(e))
           .append("</p><button name=\"action\" value=\"confirm\">Conferma schema</button>");

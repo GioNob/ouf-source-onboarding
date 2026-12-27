@@ -2635,7 +2635,7 @@ public class RowCsvPractice {
     if (h.phase()==Phase.CHANGES_REQUESTED) {
       var notes=feedback(h.challenge());
       if (summary) out.put("changesRequested",true);
-      out.put("reviewFeedback",summary?CodelistChatProjection.feedback(notes):notes);
+      out.put("reviewFeedback",CodelistChatProjection.feedback(notes));
     }
     if (duplicate(h)) {
       // No card and no link to one. The earlier practice can still be withdrawn: nothing is recorded here.
@@ -3806,8 +3806,9 @@ public class RowCsvPractice {
           && note.comment().chars().noneMatch(c->Character.isISOControl(c) && c!='\n' && c!='\r' && c!='\t')),
           "ONB_REVIEW_FEEDBACK_INVALID");
     }
-    var json=canonical(JSON.valueToTree(feedback));
-    require(json.getBytes(StandardCharsets.UTF_8).length<=48*1024,"ONB_REVIEW_FEEDBACK_TOO_LARGE");
-    return json;
+    JsonNode entries=JSON.valueToTree(feedback);
+    require(canonical(entries).getBytes(StandardCharsets.UTF_8).length<=48*1024,"ONB_REVIEW_FEEDBACK_TOO_LARGE");
+    for (var entry:entries) ((ObjectNode)entry).put("chatNotice",true);
+    return canonical(entries);
   }
 }

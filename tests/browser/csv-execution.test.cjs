@@ -818,6 +818,9 @@ test('meanings report every conflicting column and allow per-column feedback bef
   const flag=ui.nodes.find(n=>n['aria-label']?.startsWith('Nessuna di queste') && n['aria-label'].includes('Fioritura'));
   choose(ui,flag.id);
   const comment=ui.nodes.find(n=>n.tag==='textarea' && !n.hidden);
+  const notice=ui.nodes.find(n=>n.id && n.id===comment['aria-describedby']);
+  assert.equal(notice?.textContent,'Il chatbot leggerà questa nota. Non scrivere nomi di persone o valori del file.');
+  assert.ok(!notice.hidden);
   comment.value='Indica il periodo della fioritura.';
   assert.equal(ui.fields.changes.disabled,false);
   await ui.fields.changes.onclick();
