@@ -224,6 +224,7 @@ function internetNotice(parent,kind,count) {
       const result=await request('stop',{commandId:removal.id});
       if (result.commandId!==removal.id) throw new Error();
       removal=null;
+      exposureChanged();
       persistStop();
     } catch (e) {
       removal.halted=typeof e==='number' && e!==408 && e!==429 && e<500;
@@ -244,6 +245,9 @@ function internetNotice(parent,kind,count) {
     return sendStop();
   }
 
+  function exposureChanged() {
+    document.dispatchEvent(new Event('ouf-internet-changed'));
+  }
   const unsent=new Map();
   async function command(action,data={}) {
     if (closed || removal || sending) return;
@@ -258,6 +262,7 @@ function internetNotice(parent,kind,count) {
       const id=old?.intent===intent?old.id:crypto.randomUUID();
       unsent.set(action,{intent,id});
       await request(action,{commandId:id,...data});
+      if (action==='decide') exposureChanged();
       unsent.delete(action);
       if (turn===generation) {
         polls=0;
@@ -772,6 +777,9 @@ function internetNotice(parent,kind,count) {
     try {
       const {data,actor}=await request(null,null,force);
       if (turn!==generation) return;
+      if (page && (data.state?.status!==page.state?.status || !!data.state?.published!==!!page.state?.published ||
+          data.result!==page.result || !!data.publishing!==!!page.publishing ||
+          !!data.stopping!==!!page.stopping || !!data.pending!==!!page.pending)) exposureChanged();
       if (editor && editor!==replace) {
         errors?.replaceChildren();
         if (actor!==reviewActor) changed('È cambiato l’accesso alla pratica.',true);

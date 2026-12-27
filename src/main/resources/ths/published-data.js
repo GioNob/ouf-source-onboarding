@@ -370,10 +370,31 @@
     });
   }
   // The card is built only from what the server sent with its proof. Reading it changes nothing.
+  let generation=0, reviewed;
+  const conflicts={
+    WITHDRAW_VERSION_CHANGED:'Questa versione è stata sostituita. Apri la pubblicazione corrente.',
+    WITHDRAW_COLUMNS_CHANGED:'Sono cambiate le colonne pubbliche o i collegamenti.',
+    WITHDRAW_INTERNET_CHANGED:'È cambiata la pubblicazione su internet.',
+    WITHDRAW_ALREADY_REQUESTED:'Il ritiro era già stato chiesto.',
+    WITHDRAW_RESTORE_PENDING:'È in corso la verifica dopo un ripristino. Attendi prima di confermare.',
+    VISIBILITY_COMMAND_REUSED:'Questo comando è già stato usato per una richiesta diversa.'
+  };
+  function reread(feedback) {
+    clearTimeout(timer);
+    leavingShown=null;
+    leavingBody.replaceChildren();
+    leavingNote.textContent='Sto aggiornando la scheda del ritiro.';
+    return refresh(feedback,false,true);
+  }
+  document.addEventListener('ouf-internet-changed',()=>{
+    if (!page || page.withdrawn || submitting || !page.owner) return;
+    if (leavingOpen) reread();
+    else delete page.withdrawal;
+  });
   function withdrawal() {
     const card=page.withdrawal;
     leaving.hidden=!card;
-    const content=JSON.stringify([card,leavingOpen]);
+    const content=JSON.stringify([card?.cardHash,card?.approverName,leavingOpen,!!card]);
     if (content===leavingShown) return; // Whoever is writing the reason is not interrupted.
     leavingShown=content;
     leavingBody.replaceChildren();
@@ -381,20 +402,31 @@
     const toggle=open=>{
       leavingOpen=open;
       leavingNote.textContent='';
+      reviewed=null;
+      if (open) return reread();
       withdrawal();
-      leavingBody.querySelector(open?'h3':'button').focus();
+      leavingBody.querySelector('button').focus();
     };
     if (!leavingOpen) {
       child(leavingBody,'p','Togli i dati a tutti, anche se erano già pubblici. Prima di confermare vedi una scheda con che cosa succede.');
       button(leavingBody,'Apri la scheda del ritiro',()=>toggle(true));
       return;
     }
+    if (reviewed && reviewed.cardHash!==card.cardHash) {
+      const changes=[];
+      if (reviewed.bundleRef!==card.bundleRef) changes.push(conflicts.WITHDRAW_VERSION_CHANGED);
+      if (reviewed.internet!==card.internet) changes.push(conflicts.WITHDRAW_INTERNET_CHANGED);
+      if (JSON.stringify(reviewed.open)!==JSON.stringify(card.open)) changes.push(conflicts.WITHDRAW_COLUMNS_CHANGED);
+      leavingNote.textContent=(changes.join(' ') || 'Sono cambiati i dati della pubblicazione.')+' Controlla la scheda e conferma di nuovo.';
+    }
+    reviewed=card;
     const block=child(leavingBody,'section');
     child(block,'h3','Controlla prima di ritirare').tabIndex=-1;
     const facts=child(block,'dl');
     const known=card.open;
     for (const [label,value] of [['File',card.name],['Righe',card.rows.toLocaleString('it-IT')],
       ['Colonne pubbliche adesso',known ? names(known.columns) : 'Lo sto ancora verificando'],
+      ...(known?.links.length ? [['Collegamenti pubblici',links(known.links)]] : []),
       ['Approvata il',when(card.approvedAt)+' da '+person(card.approverName,card.approver)]]) {
       child(facts,'dt',label);
       child(facts,'dd',value);
@@ -416,6 +448,7 @@
       box.setAttribute('aria-invalid','false');
     };
     button(block,'Ritira per tutti',()=>{
+      if (!leavingOpen || page.withdrawal?.cardHash!==card.cardHash || !leavingShown) return;
       // Pasted text can carry invisible control characters, or half of a character cut at the limit.
       box.value=reason=reason.replace(/(?![\t\n\r])[\p{Cc}\p{Cs}]/gu,' ');
       if (!reason.trim()) {
@@ -424,7 +457,7 @@
         box.focus();
         return;
       }
-      send(WITHDRAW,{baseNumber:card.baseNumber,baseHash:card.baseHash,cardId:card.cardId,cardHash:card.cardHash,reason});
+      send(WITHDRAW,{baseNumber:page.withdrawal.baseNumber,baseHash:page.withdrawal.baseHash,cardId:card.cardId,cardHash:card.cardHash,reason});
     });
     button(block,'Annulla',()=>toggle(false)).className='quiet';
   }
@@ -510,6 +543,7 @@
   }
   async function send(path,extra,saved) {
     if (submitting) return;
+    ++generation;
     submitting=true;
     panel.inert=leaving.inert=true;
     spot=path===WITHDRAW ? leavingNote : note;
@@ -556,8 +590,15 @@
               return;
             }
             sessionStorage.removeItem(slot);
+            if (path===WITHDRAW && response.status===409) {
+              const code=(await response.json().catch(()=>null))?.code;
+              reason=job.body.reason;
+              leavingOpen=true;
+              return reread(()=>page.withdrawn ? conflicts.WITHDRAW_ALREADY_REQUESTED :
+                (conflicts[code] || 'La scheda è cambiata.')+' Il motivo è conservato.'+
+                (code==='WITHDRAW_RESTORE_PENDING' ? '' : ' Controlla la scheda e conferma di nuovo.'));
+            }
             if (path===WITHDRAW) return refresh(()=>page.withdrawn ? 'Il ritiro era già stato chiesto. Qui sotto trovi quando, da chi e perché.' :
-              response.status===409 ? 'Nel frattempo qualcosa è cambiato. La scheda è aggiornata e il motivo è conservato. Controllala e conferma di nuovo.' :
               [403,404].includes(response.status) ? 'Non ho potuto ritirare la pubblicazione. Può farlo solo chi l’ha approvata.' :
               'Non ho potuto ritirare la pubblicazione. Il motivo è conservato: riprova. Se succede ancora, chiedi assistenza.');
             return refresh(response.status===409?'Lo stato è cambiato o c’è una modifica in corso. Controlla di nuovo la scheda.':
@@ -576,11 +617,34 @@
       message('Non salvata. Questo browser non riesce a conservare la richiesta. Controlla lo stato prima di riprovare.');
     }
   }
-  async function refresh(feedback,again) {
+  async function refresh(feedback,again,opening=false) {
+    const turn=++generation;
+    function wait() {
+      leavingNote.textContent='Sono in attesa di aggiornare la scheda del ritiro. Il motivo è conservato.';
+      leavingBody.replaceChildren();
+      button(leavingBody,'Riprova',()=>reread(feedback));
+      submitting=false;
+      panel.inert=leaving.inert=false;
+    }
     try {
       const response=await ThsSession.fetch(practice?endpoint+'?'+new URLSearchParams({practice}):'api/publications',
-        {cache:'no-store',redirect:'error'});
+        {cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000)});
+      if (turn!==generation) return;
       if (!response.ok) {
+        if (opening && (response.status===408 || response.status===429 || response.status>=500)) return wait();
+        if (response.status===409) {
+          const code=(await response.json().catch(()=>null))?.code;
+          if (turn!==generation) return;
+          if (code==='WITHDRAW_VERSION_CHANGED') {
+            clearTimeout(timer);
+            leaving.hidden=true;
+            visibility.hidden=false;
+            panel.replaceChildren();
+            stop(409);
+            note.textContent=conflicts[code];
+            return;
+          }
+        }
         if (again && response.status!==403 && response.status!==404) return watch();
         visibility.hidden=response.status===403 || response.status===404;
         if (visibility.hidden) leaving.hidden=true;
@@ -588,6 +652,7 @@
         return;
       }
       const result=await response.json();
+      if (turn!==generation) return;
       if (again && submitting) return watch(); // The person has decided in the meantime.
       if (!practice) {
         byId('status').textContent='';
@@ -600,15 +665,24 @@
         return;
       }
       visibility.hidden=false;
+      if (opening) leavingNote.textContent='';
       page=result;
       const actor=response.headers.get('X-OUF-Review-Actor');
-      slot=actor && 'ouf-visibility:'+actor+':'+practice;
+      const currentSlot=actor && 'ouf-visibility:'+actor+':'+practice;
+      if (slot && slot!==currentSlot) {
+        reason='';
+        reviewed=null;
+        leavingOpen=false;
+        leavingShown=null;
+      }
+      slot=currentSlot;
       watch();
       // Drawing again would move the reader: only if something has changed. The CSRF token changes every time.
       const content=JSON.stringify({...result,csrfToken:null});
       if (again && content===shown) return;
       shown=content;
       show();
+      if (opening && page.withdrawal) leavingBody.querySelector('h3')?.focus();
       // The delivery is over, but that is not always what the person had asked for.
       if (again && !timer) note.textContent=page.withdrawn?'Ritiro confermato. I dati non sono più pubblicati.':page.owner && page.confirmation?'I dati sono ancora nascosti. Controlla la scheda e conferma le colonne.':
         page.review?'Lo stato è aggiornato, ma ci sono aperture non applicate. Controllale e, se servono, chiedile di nuovo.':
@@ -620,6 +694,8 @@
       const job=pending();
       if (job && job.body.practice===practice && ['','/confirm','/decide',WITHDRAW].includes(job.path)) send(job.path,null,job);
     } catch {
+      if (turn!==generation) return;
+      if (opening) return wait();
       if (again) return watch();
       visibility.hidden=false;
       message('Non riesco a leggere lo stato. Aggiorna la pagina tra poco.');

@@ -80,6 +80,18 @@ public final class RowVisibility {
             p.active && allowed(actor,OTHERS,p.source,"COMMAND",lock)).toList();
   }
 
+  private DomainFailure unavailable(PrincipalContext actor,UUID practice,boolean lock) {
+    // Only the owner who can still read this source may learn that the version was replaced.
+    var source=db.sql("select p.source_id "+PUBLICATION+"""
+        where p.tenant_id=:t and p.practice_id=:p and p.issuer=:i and p.subject_id=:u
+          and p.column_access_enabled and v.state='SUPERSEDED' and not c.active
+        """).param("t",actor.tenantId()).param("p",practice).param("i",actor.issuer()).param("u",actor.subjectId())
+        .query(String.class).optional();
+    if(source.isPresent() && allowed(actor,ManagedOnboardingReviewService.READ,source.get(),"READ",lock))
+      return problem(409,"WITHDRAW_VERSION_CHANGED");
+    return missing();
+  }
+
   public JsonNode publications(PrincipalContext actor) {
     var result=JSON.createArrayNode();
     var counts=new HashMap<String,Long>();
@@ -137,7 +149,9 @@ public final class RowVisibility {
     var state=m.current();
     var target=confirm?state.required("open"):seed.required("open");
     var out=plan.description().put("practice",p.practice.toString()).put("name",p.name).put("confirm",confirm);
-    out.set("state",state);
+    var facts=state.deepCopy().without(List.of("number","stateHash"));
+    out.put("tenant",m.tenant).put("source",p.source).put("issuer",p.issuer).put("subject",p.subject);
+    out.set("state",facts);
     out.set("open",target);
     out.set("opened",minus(target,state.required("open")));
     if(confirm) {
@@ -152,14 +166,14 @@ public final class RowVisibility {
       out.set("cardId",seed.required("cardId"));
       if(!now.isBefore(Instant.parse(out.get("expiresAt").asText()))) return null;
     }
-    return out.put("cardHash",hash(out));
+    out.put("cardHash",hash(out));
+    out.remove(List.of("tenant","source","issuer","subject"));
+    out.set("state",state);
+    return out;
   }
 
-  /**
-   * The card to withdraw the publication: nothing is saved until the person confirms it. Its hash covers all that it
-   * shows and the state it starts from. Before the first answer of UDP that state is unknown, and the card says so.
-   */
-  private ObjectNode withdrawal(Publication p,VisibilityMachine m) {
+  // Bind the owner and the approved meanings without exposing internal authority fields.
+  private ObjectNode withdrawal(String tenant,Publication p,VisibilityMachine m,ObjectNode description,ObjectNode request) {
     var state=m==null || m.current()==null || !p.ref.equals(m.current().path("bundleRef").asText())?null:m.current();
     var out=db.sql("""
         select d.decided_at,o.artifact from ouf_onboarding.csv_execution x
@@ -167,20 +181,52 @@ public final class RowVisibility {
         join ouf_onboarding.row_lot_outcome o on o.receipt_id=x.receipt_id where x.practice_id=:p
         """).param("p",p.practice).query((r,i)->JSON.createObjectNode().put("approvedAt",r.getTimestamp(1).toInstant().toString())
             .put("rows",parseFile(r.getString(2)).required("represented").asLong())).single();
-    out.put("practice",p.practice.toString()).put("name",p.name).put("bundleRef",p.ref).put("approver",p.subject)
-        .put("baseNumber",state==null?0:state.get("number").asLong()).put("baseHash",state==null?EMPTY:state.get("stateHash").asText());
+    out.put("practice",p.practice.toString()).put("name",p.name).put("bundleRef",p.ref).put("approver",p.subject);
     out.set("open",state==null?null:state.get("open"));
-    if("PUBLIC".equals(internet(p))) out.put("internet","PUBLIC");
-    out.put("cardId",UUID.nameUUIDFromBytes(hash(out).getBytes(java.nio.charset.StandardCharsets.US_ASCII)).toString());
-    return out.put("cardHash",hash(out));
+    if("PUBLIC".equals(internet(tenant,p,request!=null))) out.put("internet","PUBLIC");
+    out.put("tenant",tenant).put("source",p.source).put("issuer",p.issuer);
+    if(state!=null) {
+      var labels=out.putObject("labels");
+      for(String kind:List.of("columns","links")) {
+        var names=description.required(kind.equals("columns")?"fields":"links");
+        var selected=labels.putObject(kind);
+        for(var id:state.at("/open/"+kind)) selected.set(id.asText(),names.get(id.asText()));
+      }
+    }
+    return withdrawalProof(out,state,request);
+  }
+
+  static ObjectNode withdrawalProof(ObjectNode out,ObjectNode state,ObjectNode request) {
+    seal(out);
+    if(request!=null && !matches(request,out)) {
+      // Diagnose an internet-only change by proving the opposite effect against the same locked facts.
+      if(out.has("internet")) out.remove("internet"); else out.put("internet","PUBLIC");
+      seal(out);
+      if(matches(request,out)) throw problem(409,"WITHDRAW_INTERNET_CHANGED");
+      if(state==null || !baseMatches(request,state)) throw problem(409,"WITHDRAW_COLUMNS_CHANGED");
+      throw stale();
+    }
+    out.remove(List.of("tenant","source","issuer","labels"));
+    return out.put("baseNumber",state==null?0:state.get("number").asLong())
+        .put("baseHash",state==null?EMPTY:state.get("stateHash").asText());
+  }
+
+  private static void seal(ObjectNode facts) {
+    facts.remove(List.of("cardId","cardHash"));
+    facts.put("cardId",UUID.nameUUIDFromBytes(hash(facts).getBytes(java.nio.charset.StandardCharsets.US_ASCII)).toString());
+    facts.put("cardHash",hash(facts));
+  }
+
+  private static boolean matches(ObjectNode request,ObjectNode card) {
+    return request.get("cardId").equals(card.get("cardId")) && request.get("cardHash").equals(card.get("cardHash"));
   }
 
   /** Null if nothing ever left for the internet. OUT only after UDP has confirmed it, also after a recovery. */
-  private String internet(Publication p) {
+  private String internet(String tenant,Publication p,boolean lock) {
     if(!openData) return null;
     return db.sql("""
-        select journal,coalesce(last_read>=:epoch,false) from ouf_onboarding.csv_open_data where source_id=:s
-        """).param("s",p.source).param("epoch",java.sql.Timestamp.from(Instant.parse(cutoff))).query((r,i)->{
+        select journal,coalesce(last_read>=:epoch,false) from ouf_onboarding.csv_open_data where tenant_id=:t and source_id=:s
+        """+(lock?" for share":"")).param("t",tenant).param("s",p.source).param("epoch",java.sql.Timestamp.from(Instant.parse(cutoff))).query((r,i)->{
           var j=parseFile(r.getString(1));
           var state=j.path("state");
           boolean exposed=j.has("leaving")?j.get("leaving").asBoolean():OpenDataDelivery.exposed(j);
@@ -191,7 +237,7 @@ public final class RowVisibility {
   }
 
   public ObjectNode page(PrincipalContext actor,UUID practice) {
-    var p=available(actor,practice,false).stream().findFirst().orElseThrow(RowVisibility::missing);
+    var p=available(actor,practice,false).stream().findFirst().orElseThrow(()->unavailable(actor,practice,false));
     var out=JSON.createObjectNode().put("practice",practice.toString()).put("name",p.name)
         .put("owner",p.owner(actor)).put("withdrawn",p.withdrawn).put("done",p.done);
     var history=out.putArray("history");
@@ -215,14 +261,14 @@ public final class RowVisibility {
           """).param("ref",p.ref)
           .query((r,i)->out.put("at",r.getTimestamp(1).toInstant().toString())
               .put("actor",r.getString(2)).put("reason",r.getString(3)).put("actorName",r.getString(4))).single();
-      return out.put("internet",internet(p));
+      return out.put("internet",internet(actor.tenantId(),p,false));
     }
     var m=store.read(actor.tenantId(),p.source,false).orElse(null);
-    if(p.owner(actor)) out.set("withdrawal",withdrawal(p,m));
-    if(m==null || m.current()==null || !p.ref.equals(m.current().path("bundleRef").asText())) return out;
-    var plan=plan(p);
+    var plan=m!=null && m.current()!=null && p.ref.equals(m.current().path("bundleRef").asText())?plan(p):null;
+    if(plan!=null) out.setAll(plan.description());
+    if(p.owner(actor)) out.set("withdrawal",withdrawal(actor.tenantId(),p,m,out,null));
+    if(plan==null) return out;
     var now=Instant.now();
-    out.setAll(plan.description());
     out.set("state",m.current());
     var selected=m.selected();
     for(String section:List.of("sending","pending")) for(var item:m.log.path(section)) selected.removeAll(iris(item.get("columns")));
@@ -297,7 +343,7 @@ public final class RowVisibility {
       if(!epoch.equals(Instant.EPOCH) && !db.sql("""
           select exists(select from ouf_onboarding.csv_visibility_import where tenant_id=:t and epoch=:epoch)
           """).param("t",actor.tenantId()).param("epoch",java.sql.Timestamp.from(epoch)).query(Boolean.class).single())
-        throw problem(409,"VISIBILITY_CHANGE_IN_PROGRESS");
+        throw problem(409,action.equals("withdraw")?"WITHDRAW_RESTORE_PENDING":"VISIBILITY_CHANGE_IN_PROGRESS");
       db.sql("select bundle_id from ouf_authorization.active_policy_bundle where singleton_key for share")
           .query(String.class).optional().orElseThrow(SecurityException::new);
       // A second window waits here, and only then reads: it finds the withdrawal of the first one.
@@ -305,7 +351,8 @@ public final class RowVisibility {
           select s.source_id from ouf_onboarding.source s join ouf_onboarding.csv_practice p using(source_id)
           where p.practice_id=:p and p.tenant_id=:t for update of s
           """).param("p",practice).param("t",actor.tenantId()).query(String.class).optional();
-      var p=available(actor,practice,true).stream().findFirst().orElseThrow(RowVisibility::missing);
+      var p=available(actor,practice,true).stream().findFirst()
+          .orElseThrow(()->action.equals("withdraw")?unavailable(actor,practice,true):missing());
       if(p.owner(actor) && !allowed(actor,RowModelService.REVIEW,p.source,"COMMAND",true)) throw new SecurityException();
       if(!p.owner(actor) && !action.equals("visibility")) throw new SecurityException();
       var digest=hash(body);
@@ -342,7 +389,7 @@ public final class RowVisibility {
         response.put("result","SEEN");
       } else if(prior.isPresent()) response.put("result",prior.get());
       else if(action.equals("withdraw")) {
-        if(!p.active) throw stale();
+        if(!p.active) throw problem(409,p.withdrawn?"WITHDRAW_ALREADY_REQUESTED":"WITHDRAW_VERSION_CHANGED");
         withdraw(actor,name,p,body);
         response.put("result","WITHDRAWING");
       } else {
@@ -370,9 +417,12 @@ public final class RowVisibility {
   private void withdraw(PrincipalContext actor,String name,Publication p,ObjectNode body) {
     store.ensure(actor.tenantId(),p.source);
     var m=store.read(actor.tenantId(),p.source,true).orElseThrow();
-    var card=withdrawal(p,m);
-    for(String field:List.of("baseNumber","baseHash","cardId","cardHash"))
-      if(!body.get(field).asText().equals(card.get(field).asText())) throw stale();
+    if(m.current()!=null && !p.ref.equals(m.current().path("bundleRef").asText()))
+      throw problem(409,"WITHDRAW_VERSION_CHANGED");
+    if(m.current()!=null && m.current().path("withdrawn").asBoolean())
+      throw problem(409,"WITHDRAW_ALREADY_REQUESTED");
+    // Always reconstruct under the source and journal locks, including on a base mismatch.
+    var card=withdrawal(actor.tenantId(),p,m,m.current()==null?null:plan(p).description(),body);
     m.withdraw();
     store.save(m);
     store.history(m,actor.subjectId(),name,"WITHDRAW",card.get("open"),open(List.of(),List.of()),uuid(body.get("commandId")));
@@ -443,10 +493,10 @@ public final class RowVisibility {
   private String decide(PrincipalContext actor,String name,Publication p,VisibilityMachine m,VisibilityPlan plan,ObjectNode body) {
     var now=Instant.now();
     boolean confirm=!body.has("decision");
-    if(m.busy() || m.log.has("hidden") || confirm!=m.log.has("confirm") || !baseMatches(body,m.current())) throw stale();
+    if(m.busy() || m.log.has("hidden") || confirm!=m.log.has("confirm") || m.current().path("withdrawn").asBoolean()
+        || !baseMatches(body,m.current()) && body.get("baseNumber").asLong()>=m.current().get("number").asLong()) throw stale();
     var expected=card(p,m,plan,confirm,now);
-    if(expected==null || !body.get("cardId").equals(expected.get("cardId"))
-        || !body.get("cardHash").equals(expected.get("cardHash"))) throw stale();
+    if(expected==null || !matches(body,expected)) throw stale();
     UUID key=uuid(body.get("commandId"));
     String result=confirm?"CONFIRMED":body.get("decision").asText().equals("APPROVE")?"APPROVED":"REJECTED";
     var before=m.current().get("open");

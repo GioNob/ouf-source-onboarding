@@ -31,7 +31,8 @@ function service() {
       const known=this.answers.get(body.commandId);
       if (known) return [200,known];
       const same=body.cardHash===card(this.number).cardHash;
-      if (!same || this.reason && this.reason!==body.reason) return [409,{code:'VISIBILITY_CARD_STALE'}];
+      if (!same) return [409,{code:'WITHDRAW_COLUMNS_CHANGED'}];
+      if (this.reason && this.reason!==body.reason) return [409,{code:'WITHDRAW_ALREADY_REQUESTED'}];
       if (!this.reason) this.effects++;
       this.reason=body.reason;
       const answer={commandId:body.commandId,result:'WITHDRAWING',cardId:null,cardHash:null};
@@ -103,6 +104,7 @@ test('scheda, avvisi, motivo obbligatorio, conferma da tastiera, ritirata solo c
     await picture(page,'1-voce');
     await start(page).focus();
     await page.keyboard.press('Enter');
+    await motive(page).waitFor();
     assert.equal(await page.evaluate(()=>document.activeElement.textContent),'Controlla prima di ritirare');
     const text=await page.locator('#withdrawal').innerText();
     for (const shown of ['elenco.csv','1234','Indirizzo, Quartiere','20/12/2026','Ada Rossi','Questa pubblicazione non si può ripristinare.',
@@ -215,7 +217,7 @@ test('scheda cambiata nel frattempo: si ripropone aggiornata e il motivo resta',
     await motive(page).fill('motivo');
     owner.number=1;
     await confirm(page).click();
-    await page.getByText(/Nel frattempo qualcosa è cambiato/).waitFor();
+    await page.getByText(/Sono cambiate le colonne pubbliche/).waitFor();
     assert.equal(owner.effects,0);
     assert.equal(await motive(page).inputValue(),'motivo');
     assert.match(await page.locator('#withdrawal dl').innerText(),/adesso\s+Indirizzo\s+Approvata/);

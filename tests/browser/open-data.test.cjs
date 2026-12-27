@@ -26,7 +26,7 @@ function start(data,preview={},io={}) {
   let focused;
   const element=tag=>({tag,children:[],append(child){child.parentNode=this;this.children.push(child);},
     replaceChildren(){this.children=[];},setAttribute(k,v){this[k]=v;},focus(){focused=this;}});
-  const document={createElement:element,getElementById:id=>nodes[id]??=element(id),
+  const document={dispatchEvent:e=>io.notify?.(e.type),createElement:element,getElementById:id=>nodes[id]??=element(id),
     addEventListener(name,fn){if(io.events) io.events[name]=fn;}};
   const fetch=async(url,request)=>{
     if (request.method==='GET') return {ok:true,headers:{get:()=>io.actor || 'a'.repeat(64)},json:async()=>io.read?io.read(url):data};
@@ -40,7 +40,7 @@ function start(data,preview={},io={}) {
     }
     return {ok:true,json:async()=>({})};
   };
-  vm.runInNewContext(asset('open-data.js').toString('utf8'),{ThsSession:{fetch},document,location:{search:'?practice='+practice},
+  vm.runInNewContext(asset('open-data.js').toString('utf8'),{ThsSession:{fetch},Event,document,location:{search:'?practice='+practice},
     Date:io.clock || Date,sessionStorage,URLSearchParams,AbortSignal,crypto:require('node:crypto'),confirm:io.confirm || (()=>true),
     setTimeout:io.setTimeout || (fn=>timers.push(fn)),clearTimeout:io.clearTimeout || (()=>{})});
   const all=n=>[n,...n.children.flatMap(all)];
@@ -352,7 +352,8 @@ test('temi europei e descrizione disponibile',async()=>{
   assert.match(p.text(),/Tema · Descrizione del tema/);
 });
 test('anteprima reale, avviso e approvazione della sola scheda vista',async()=>{
-  const p=start(draft,{FILE:[{id:practice,values:['=1+1']}]});
+  const events=[];
+  const p=start(draft,{FILE:[{id:practice,values:['=1+1']}]},{notify:type=>events.push(type)});
   await wait();
   assert.equal(p.find('Togli da internet'),undefined);
   assert.ok(p.find('=1+1'));
@@ -362,6 +363,7 @@ test('anteprima reale, avviso e approvazione della sola scheda vista',async()=>{
   assert.equal(p.calls[0].sent.cursor,null);
   assert.equal(p.calls[1].sent.cardHash,'card');
   assert.equal(p.calls[1].sent.decision,'APPROVE');
+  assert.deepEqual(events,['ouf-internet-changed']);
 });
 test('prima pagina delle escluse, no storico e nuova esclusione dal file',async()=>{
   const no={id:practice,valueHash:'old',publish:false};
@@ -451,8 +453,8 @@ test('byte delle risorse della pagina di base (con il ritiro) nel checkout LF o 
   const same=(bytes,lf,crlf)=>assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'),windows?crlf:lf);
   same(asset('published-data.html'),'1b1ff0b7dab905c78aa409e1f43ac413ee7c9495257bc40205de2479c046b55a',
     '3cca16d8f86513907bbfd4cef1e095fc3cfa63984b9a2ee78f8b0aeacc96450e');
-  same(asset('published-data.js'),'e6380ab2e510097281c136f43a280b59d572321501853f4b74a3bab9c9cd4a23',
-    'ed1ef3b2c3c1ceedd43caa8e74355ccd24a176a6b8dcde3fe6b56f2e92f1cf94');
+  same(asset('published-data.js'),'adf4f61d6197656894dca7e3b76bb5b343556fb2b18539c5dccc17475dce24bb',
+    '377093548225c4a3892e385adcc30ccd6e8f24d5846241d34df76e6c5deb9ad2');
   same(asset('published-data.css'),'759cd6fb0d3d659ae33caaaa4028d020c67f782d74e3de7239ad31f9b8db6dab',
     '266bb64f8d7bc1bc6f215507100587a9d2069a18c0f14783f4eebead7d2962f9');
   same(require('node:fs').readFileSync(require.resolve('../../catalogue/row-model-v2-capabilities.json')),
@@ -622,4 +624,15 @@ test('aggiornamenti distinguibili',async()=>{
   const p=start(view); await wait();
   assert.match(p.find('Aggiorna lo stato')['aria-label'],/internet/);
   assert.match(asset('published-data.js').toString(),/Aggiorna lo stato dei dati pubblicati/);
+});
+
+test('il cambio di esposizione avvisa il ritiro anche durante la verifica',async()=>{
+  let data={...view,pending:true,publishing:true};
+  const events=[];
+  const p=start(data,{}, {read:()=>data,notify:type=>events.push(type)});
+  await wait();
+  data={...view,state:{status:'ACTIVE',published:{url:'https://public.test/file',rows:1}}};
+  await p.timers.shift()();
+  await wait();
+  assert.deepEqual(events,['ouf-internet-changed']);
 });

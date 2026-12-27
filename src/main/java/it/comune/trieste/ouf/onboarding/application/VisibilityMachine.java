@@ -81,6 +81,11 @@ final class VisibilityMachine {
     boolean version=before!=null && !remote.get("bundleRef").equals(before.get("bundleRef"));
     boolean same=before!=null && before.get("number").asLong()==remote.get("number").asLong()
         && before.get("stateHash").equals(remote.get("stateHash"));
+    // Only an idle forward observation can carry a pending review across a technical advance.
+    if((log.has("card") || log.has("confirm")) && !version && before!=null && !before.path("withdrawn").asBoolean() && sent==null && !busy()
+        && !log.has("restoreLimit") && !log.has("ceiling") && !log.has("hidden")
+        && remote.get("number").asLong()>before.get("number").asLong()
+        && remote.get("open").equals(before.get("open"))) same=true;
     if(log.has("restoreLimit")) {
       // UDP behind: the approvals kept here still hold. Otherwise the most closed of all copies.
       boolean behind=before!=null && remote.get("number").asLong()<before.get("number").asLong();

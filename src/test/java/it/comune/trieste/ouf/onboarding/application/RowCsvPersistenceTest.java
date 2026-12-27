@@ -4850,6 +4850,7 @@ class RowCsvPersistenceTest {
     var worker=visible(java.time.Instant.EPOCH);
     settleVisibility(worker);
     assertThat(choose(user,second)).isEqualTo("CLOSING");
+    var beforeVersion=pageOf.page(user,scope.practiceRef()).required("withdrawal");
     // The attempts of an earlier interruption do not slow it down.
     db.sql("update ouf_onboarding.csv_visibility set attempts=50,first_at=clock_timestamp() where tenant_id=:t").param("t",tenant).update();
     String next=entered.equals("REVISION")?ref:UUID.randomUUID().toString();
@@ -4876,6 +4877,10 @@ class RowCsvPersistenceTest {
     assertThat(peer.wire).hasSize(1);
     assertThat(peer.columns()).containsExactly(second);
     assertThat(peer.current().get("bundleRef").asText()).isEqualTo(next);
+    if(entered.equals("VERSION")) {
+      refusedRetirement(user,retirement(beforeVersion,"motivo"),409,"WITHDRAW_VERSION_CHANGED");
+      assertThat(withdrawalEvents()).isZero();
+    }
     assertThat(journal().busy()).isFalse();
   }
 
@@ -5128,6 +5133,82 @@ class RowCsvPersistenceTest {
         .query(Integer.class).single();
   }
 
+  @Test void equivalentVisibilityAdvancePreservesBothDecisions() throws Exception {
+    var worker=visible(java.time.Instant.EPOCH);
+    var unknown=pageOf.page(user,scope.practiceRef()).required("withdrawal");
+    settleVisibility(worker);
+    refusedRetirement(user,retirement(unknown,"motivo"),409,"WITHDRAW_COLUMNS_CHANGED");
+    assertThat(choose(user,second)).isEqualTo("CLOSING");
+    settleVisibility(worker);
+    assertThat(choose(user,first,second)).isEqualTo("CARD");
+    var page=pageOf.page(user,scope.practiceRef());
+    var card=page.required("card");
+    var old=page.required("withdrawal");
+    peer.enter(ref,peer.columns());
+    settleVisibility(worker);
+    var current=pageOf.page(user,scope.practiceRef());
+    assertThat(current.at("/withdrawal/baseNumber").asLong()).isGreaterThan(old.get("baseNumber").asLong());
+    for(String proof:List.of("cardId","cardHash")) {
+      assertThat(current.required("withdrawal").required(proof)).isEqualTo(old.get(proof));
+      assertThat(current.required("card").required(proof)).isEqualTo(card.get(proof));
+    }
+    assertThat(ask(user,"decide",body->{
+      body.put("decision","APPROVE");
+      for(String key:List.of("baseNumber","baseHash")) body.set(key,old.get(key));
+      for(String key:List.of("cardId","cardHash")) body.set(key,card.get(key));
+    }).path("result").asText()).isEqualTo("APPROVED");
+    assertThat(journal().flight().path("baseNumber").asLong()).isEqualTo(peer.current().path("number").asLong());
+    assertThat(journal().flight().get("baseHash")).isEqualTo(peer.current().get("stateHash"));
+    assertThat(retire(user,retirement(old,"motivo")).path("result").asText()).isEqualTo("WITHDRAWING");
+    assertThat(withdrawalEvents()).isOne();
+  }
+
+  @Test void renewalAndInternetReceiptPreserveTheReviewedEffect() throws Exception {
+    var worker=visible(java.time.Instant.EPOCH);
+    settleVisibility(worker);
+    travel(java.time.Duration.ofHours(13));
+    internet().ensure(id);
+    org.springframework.test.util.ReflectionTestUtils.setField(pageOf,"openData",true);
+    var pending=JSON.createObjectNode();
+    pending.set("state",internetState());
+    pending.set("flight",OpenDataWire.event(UUID.randomUUID(),tenant,id,internetState(),4,"APPROVE",null,
+        hash(internetState()),UUID.randomUUID(),java.time.Instant.now()));
+    internetJournal(pending);
+    var card=pageOf.page(user,scope.practiceRef()).required("withdrawal");
+    assertThat(card.path("internet").asText()).isEqualTo("PUBLIC");
+    renewal().renew();
+    assertThat(renewals()).isEqualTo(2);
+    deliver();
+    settleVisibility(worker);
+    var active=internetState().put("number",4).put("status","ACTIVE");
+    active.putObject("rule").put("name","prova");
+    pending.remove("flight");
+    pending.set("state",active);
+    internetJournal(pending);
+    assertThat(pageOf.page(user,scope.practiceRef()).at("/withdrawal/cardHash")).isEqualTo(card.get("cardHash"));
+    assertThat(retire(user,retirement(card,"motivo")).path("result").asText()).isEqualTo("WITHDRAWING");
+  }
+
+  @Test void withdrawalChecksAuthorityAndRestoreAgain() throws Exception {
+    settleVisibility(visible(java.time.Instant.EPOCH));
+    var body=retirement(pageOf.page(user,scope.practiceRef()).required("withdrawal"),"motivo");
+    for(String change:List.of("subject","issuer","tenant")) {
+      var other=new PrincipalContext(change.equals("subject")?"other":"author",change.equals("tenant")?"other":tenant,
+          PrincipalContext.ActorType.HUMAN,"mcp","acr",change.equals("issuer")?"other":"issuer","audience",user.scopes());
+      refusedRetirement(other,body,404,"VISIBILITY_NOT_FOUND");
+    }
+    org.springframework.test.util.ReflectionTestUtils.setField(pageOf,"cutoff",java.time.Instant.now().toString());
+    refusedRetirement(user,body,409,"WITHDRAW_RESTORE_PENDING");
+    org.springframework.test.util.ReflectionTestUtils.setField(pageOf,"cutoff",java.time.Instant.EPOCH.toString());
+    db.sql("""
+        insert into ouf_authorization.row_iam_revocation
+          (event_id,grant_ref,tenant_id,source_id,principal,revision,effective_at,owner_id,closes)
+        values(gen_random_uuid(),'fixture',:t,:s,'worker-old',1,clock_timestamp(),'revoker',true)
+        """).param("t",tenant).param("s",id).update();
+    refusedRetirement(user,body,404,"VISIBILITY_NOT_FOUND");
+    assertThat(withdrawalEvents()).isZero();
+  }
+
   @Test void thePersonWithdrawsOnceWhateverHappensToTheAnswer() throws Exception {
     var worker=visible(java.time.Instant.EPOCH);
     settleVisibility(worker);
@@ -5148,7 +5229,7 @@ class RowCsvPersistenceTest {
     // The card is older than what is public now.
     assertThat(choose(user,second)).isEqualTo("CLOSING");
     settleVisibility(worker);
-    refusedRetirement(user,retirement(card,"motivo"),409,"VISIBILITY_CARD_STALE");
+    refusedRetirement(user,retirement(card,"motivo"),409,"WITHDRAW_COLUMNS_CHANGED");
     assertThat(withdrawalEvents()).isZero();
     var fresh=pageOf.page(user,practice).required("withdrawal");
     assertThat(fresh.at("/open/columns")).hasSize(1);
@@ -5169,7 +5250,7 @@ class RowCsvPersistenceTest {
     assertThat(again).isEqualTo(JSON.createObjectNode().put("commandId",one.get("commandId").asText())
         .put("result","WITHDRAWING").putNull("cardId").putNull("cardHash"));
     refusedRetirement(user,one.deepCopy().put("reason","altro"),409,"VISIBILITY_COMMAND_REUSED");
-    refusedRetirement(user,retirement(fresh,"altro"),409,"VISIBILITY_CARD_STALE");
+    refusedRetirement(user,retirement(fresh,"altro"),409,"WITHDRAW_ALREADY_REQUESTED");
     assertThat(withdrawalEvents()).isEqualTo(1);
     assertThat(db.sql("select count(*) from ouf_onboarding.csv_visibility_history where source_id=:s and kind='WITHDRAW'")
         .param("s",id).query(Integer.class).single()).isEqualTo(1);
@@ -5257,6 +5338,7 @@ class RowCsvPersistenceTest {
     var internet=internet();
     internet.ensure(id);
     org.springframework.test.util.ReflectionTestUtils.setField(pageOf,"openData",true);
+    var beforeInternet=pageOf.page(user,scope.practiceRef()).required("withdrawal");
     boolean ever=!moment.equals("NEVER");
     var state=internetState();
     if(ever) {
@@ -5275,6 +5357,10 @@ class RowCsvPersistenceTest {
     }
     var card=pageOf.page(user,scope.practiceRef()).required("withdrawal");
     assertThat(card.path("internet").asText()).isEqualTo(ever?"PUBLIC":"");
+    if(ever) {
+      refusedRetirement(user,retirement(beforeInternet,"motivo"),409,"WITHDRAW_INTERNET_CHANGED");
+      assertThat(withdrawalEvents()).isZero();
+    }
     retire(user,retirement(card,"motivo"));
     // Not before the receipt of the withdrawal: until then the page says that it is waiting.
     internet.step(true);

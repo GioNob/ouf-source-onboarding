@@ -76,6 +76,35 @@ class VisibilityTest {
     return copy;
   }
 
+  @Test void withdrawalProofTracksFactsEvenWhenTheTechnicalBaseChanges() {
+    var facts=JSON.createObjectNode().put("tenant",tenant).put("source",source).put("issuer","issuer")
+        .put("practice",decision.toString()).put("approver","owner").put("rows",12).put("name","file.csv")
+        .put("bundleRef",closed.get("bundleRef").asText()).put("approvedAt",now.toString());
+    facts.set("open",closed.get("open"));
+    var card=RowVisibility.withdrawalProof(facts.deepCopy(),closed,null);
+    var next=closed.deepCopy().put("number",10).put("stateHash",EMPTY);
+    var refreshed=RowVisibility.withdrawalProof(facts.deepCopy(),next,card);
+    for(String key:List.of("cardId","cardHash")) assertEquals(card.get(key),refreshed.get(key));
+    assertEquals(10,refreshed.path("baseNumber").asInt());
+    for(String key:List.of("tenant","issuer","source","practice","approver","bundleRef","rows","name","approvedAt"))
+      assertThrows(DomainFailure.class,()->RowVisibility.withdrawalProof(facts.deepCopy().put(key,"other"),next,card),key);
+    assertEquals("WITHDRAW_INTERNET_CHANGED",assertThrows(DomainFailure.class,
+        ()->RowVisibility.withdrawalProof(facts.deepCopy().put("internet","PUBLIC"),next,card)).code());
+    facts.set("open",opened.get("open"));
+    assertEquals("WITHDRAW_COLUMNS_CHANGED",assertThrows(DomainFailure.class,
+        ()->RowVisibility.withdrawalProof(facts.deepCopy(),next,card)).code());
+  }
+
+  @Test void equivalentForwardLookupKeepsThePendingColumnCard() {
+    var m=machine(closed);
+    m.log.putObject("card").set("open",opened.get("open"));
+    var newer=closed.deepCopy().put("number",closed.get("number").asLong()+1).put("stateHash",EMPTY);
+    m.receive(newer,false,decision,now);
+    assertTrue(m.log.has("card"));
+    assertFalse(m.busy());
+    assertEquals(newer,m.current());
+  }
+
   @Test void pendingClosesMergeAcrossCrashesIncludingColumnBeingOpened() {
     var m=machine(closed);
     m.send(opened.get("open"),decision,now,2);

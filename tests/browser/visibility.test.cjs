@@ -17,16 +17,20 @@ function start(data,answers=[],storage=new Map()) {
   const nodes={},posts=[],timers=[];
   const next=value=>{data=value;};
   const element=tag=>({tag,children:[],dataset:{enabled:'true'},append(...items){this.children.push(...items);},
-    replaceChildren(...items){this.children=items;},setAttribute(){},focus(){this.focused=true;}});
-  const document={createElement:element,getElementById:id=>nodes[id]??=element(id)};
+    querySelector(tag){return all(this).find(n=>n.tag===tag);},replaceChildren(...items){this.children=items;},setAttribute(){},focus(){this.focused=true;}});
+  const events={};
+  const document={addEventListener:(name,fn)=>events[name]=fn,createElement:element,getElementById:id=>nodes[id]??=element(id)};
   const sessionStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
   const fetch=async(url,request)=>{
-    let status=url.startsWith('api/rows')?404:200, body=data;
+    let status=url.startsWith('api/rows')?404:200, body=await data;
+    if (typeof body==='number') status=body;
+    if (body?.code) status=409;
     if (request.method==='POST') {
       const sent=JSON.parse(request.body);
       posts.push({url,sent,headers:request.headers});
       const answer=answers.shift();
       if (typeof answer==='number') status=answer;
+      else if (answer?.code) { status=409; body=answer; }
       else {
         body={commandId:sent.commandId,result:answer};
         data={...data,card:answer==='CARD'?card:null};
@@ -38,7 +42,7 @@ function start(data,answers=[],storage=new Map()) {
     document,location:{search:'?practice='+practice},URLSearchParams,fetch,sessionStorage,AbortSignal,
     crypto:require('node:crypto'),confirm:()=>true,setTimeout:(fn,ms)=>timers.push(Object.assign(fn,{ms})),clearTimeout:()=>{}});
   const all=node=>[node,...node.children.flatMap(all)];
-  return {nodes,posts,timers,next,text:()=>all(nodes['visibility-body']).map(n=>n.textContent).filter(Boolean).join(' '),items:()=>all(nodes['visibility-body']),click:text=>all(nodes['visibility-body']).find(n=>n.textContent===text).onclick()};
+  return {events,withdraw:()=>all(nodes["withdrawal-body"]),nodes,posts,timers,next,text:()=>all(nodes['visibility-body']).map(n=>n.textContent).filter(Boolean).join(' '),items:()=>all(nodes['visibility-body']),click:text=>all(nodes['visibility-body']).find(n=>n.textContent===text).onclick()};
 }
 test('anche senza righe, stesse spunte e collegamento solo con decisione THS',async()=>{
   const p=start(view,['CARD','APPROVED']);
@@ -183,4 +187,94 @@ test('con la sessione scaduta la richiesta non è salvata e riparte dopo l’acc
   await ready();
   assert.deepEqual(again.posts[0].sent,p.posts[0].sent);
   assert.equal(storage.size,0);
+});
+
+const withdrawal={...card,baseNumber:0,baseHash:view.state.stateHash,rows:42,approvedAt:'2026-12-01',approver:'a'};
+const action=(p,label)=>p.withdraw().find(n=>n.textContent===label);
+test('ritiro dopo internet e prima risposta UDP usa la nuova scheda al primo clic',async()=>{
+  const p=start({...view,withdrawal:{...withdrawal,open:null}},['WITHDRAWING']);
+  await ready();
+  p.next({...view,withdrawal:{...withdrawal,internet:'PUBLIC',cardHash:'fresh'}});
+  action(p,'Apri la scheda del ritiro').onclick();
+  await ready();
+  assert.ok(action(p,'Il ritiro toglie il file anche da internet.'));
+  assert.ok(action(p,'Comune, Data'));
+  const box=p.withdraw().find(n=>n.tag==='textarea');
+  box.value='motivo';
+  box.oninput();
+  action(p,'Ritira per tutti').onclick();
+  await ready();
+  assert.deepEqual(p.posts.map(x=>x.sent.cardHash),['fresh']);
+});
+
+test('ritiro in attesa, un solo Riprova e una risposta tardiva non cambia la scheda',async()=>{
+  const p=start({...view,withdrawal});
+  await ready();
+  let resolve;
+  p.next(new Promise(done=>resolve=done));
+  action(p,'Apri la scheda del ritiro').onclick();
+  assert.equal(action(p,'Ritira per tutti'),undefined);
+  p.next(503);
+  p.events['ouf-internet-changed']();
+  await ready();
+  action(p,'Riprova').onclick();
+  await ready();
+  assert.equal(p.withdraw().filter(n=>n.tag==='button').length,1);
+  p.next({...view,withdrawal:{...withdrawal,internet:'PUBLIC',cardHash:'new'}});
+  action(p,'Riprova').onclick();
+  await ready();
+  resolve({...view,withdrawal});
+  await ready();
+  assert.ok(action(p,'Il ritiro toglie il file anche da internet.'));
+  assert.ok(action(p,'Ritira per tutti'));
+  assert.equal(action(p,'Riprova'),undefined);
+});
+
+test('internet cambia a scheda aperta, motivo conservato e nuova conferma',async()=>{
+  const p=start({...view,withdrawal});
+  await ready();
+  action(p,'Apri la scheda del ritiro').onclick();
+  await ready();
+  const box=p.withdraw().find(n=>n.tag==='textarea');
+  box.value='motivo';
+  box.oninput();
+  p.next({...view,withdrawal:{...withdrawal,internet:'PUBLIC',cardHash:'new'}});
+  p.events['ouf-internet-changed']();
+  assert.equal(action(p,'Ritira per tutti'),undefined);
+  await ready();
+  assert.equal(p.withdraw().find(n=>n.tag==='textarea').value,'motivo');
+  assert.match(p.nodes['withdrawal-status'].textContent,/internet.*conferma di nuovo/);
+  assert.ok(action(p,'Il ritiro toglie il file anche da internet.'));
+  assert.equal(p.posts.length,0);
+});
+
+for (const [code,message] of Object.entries({
+  WITHDRAW_COLUMNS_CHANGED:/colonne pubbliche/,
+  WITHDRAW_INTERNET_CHANGED:/internet/,
+  WITHDRAW_RESTORE_PENDING:/ripristino/,
+  VISIBILITY_COMMAND_REUSED:/comando/
+})) test('conflitto del ritiro '+code,async()=>{
+  const p=start({...view,withdrawal},[{code}]);
+  await ready();
+  action(p,'Apri la scheda del ritiro').onclick();
+  await ready();
+  const box=p.withdraw().find(n=>n.tag==='textarea');
+  box.value='motivo';
+  box.oninput();
+  action(p,'Ritira per tutti').onclick();
+  await ready();
+  assert.match(p.nodes['withdrawal-status'].textContent,message);
+  assert.equal(p.withdraw().find(n=>n.tag==='textarea').value,'motivo');
+  assert.equal(p.posts.length,1);
+});
+
+test('versione sostituita durante la lettura, nessun ritiro possibile',async()=>{
+  const p=start({...view,withdrawal});
+  await ready();
+  p.next({code:'WITHDRAW_VERSION_CHANGED'});
+  action(p,'Apri la scheda del ritiro').onclick();
+  await ready();
+  assert.match(p.nodes['visibility-status'].textContent,/versione.*sostituita/);
+  assert.equal(action(p,'Ritira per tutti'),undefined);
+  assert.equal(p.posts.length,0);
 });
