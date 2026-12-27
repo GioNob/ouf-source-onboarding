@@ -28,8 +28,9 @@ record OpenDataSettings(Set<String> personRoots,Set<String> organizationRoots,Se
         && "https".equals(base.getScheme()) && base.getHost()!=null && base.getUserInfo()==null
         && base.getRawFragment()==null && base.getRawQuery()==null && base.normalize().equals(base)
         && offices.containsKey(reviewOffice) && !themes.isEmpty() && frequencies.containsKey("IRREG")
-        && !hvdCategories.isEmpty() && !license.isBlank(),"OPEN_DATA_SETTINGS");
+        && !license.isBlank(),"OPEN_DATA_SETTINGS");
     publicBaseUrl=publicBaseUrl.replaceFirst("/+$","");
+    hvdCategories=hvdCategories==null?Map.of():hvdCategories;
     indexedChoices=indexedChoices==null?Map.of():indexedChoices;
   }
   private static SortedSet<String> roots(Set<String> people,Set<String> organizations,Set<String> addresses) {

@@ -131,6 +131,16 @@ class OpenDataRuleTest {
     rejects();
   }
 
+  /** An installation without European categories writes no line for them: the properties cannot say "empty". */
+  @Test void categoriesAreOptional() {
+    var settings=new OpenDataSettings(SETTINGS.personRoots(),SETTINGS.organizationRoots(),SETTINGS.addressRoots(),
+        SETTINGS.publicBaseUrl(),SETTINGS.offices(),SETTINGS.themes(),SETTINGS.frequencies(),null,"u",SETTINGS.license(),null);
+    assertEquals(Map.of(),settings.hvdCategories());
+    assertThrows(RuntimeException.class,()->new OpenDataSettings(SETTINGS.personRoots(),SETTINGS.organizationRoots(),
+        SETTINGS.addressRoots(),SETTINGS.publicBaseUrl(),SETTINGS.offices(),Map.of(),SETTINGS.frequencies(),null,"u",
+        SETTINGS.license(),null));
+  }
+
   @Test void prepareFromModelAndAnswersMatchesTheWholeContract() throws Exception {
     var example=parse(java.nio.file.Files.readAllBytes(java.nio.file.Path.of("contracts/row-qualification/open-data.json")))
         .requiredAt("/cases/0");
