@@ -6,19 +6,34 @@ Questa implementazione completa il percorso applicativo, non certifica una confi
 
 ## Autorità e permessi
 
-IAM attesta identità e ruoli organizzativi; OUF associa tali ruoli alle capability. Il superadmin protetto resta associato a issuer, tenant e ruolo tramite bootstrap/handover. Non viene creato un ruolo amministrativo nel Keycloak esterno. Le proposte cambiano un solo grant ordinario: possono concedere/revocare `authorization.policy.admin` a un soggetto nominale, ma non modificano l'associazione protetta del superadmin.
+IAM attesta identità e ruoli organizzativi; OUF associa tali ruoli alle capability. Il superadmin protetto resta associato a issuer, tenant e ruolo tramite bootstrap/handover. Non viene creato un ruolo amministrativo nel Keycloak esterno. Le proposte dirette cambiano un solo grant ordinario: possono concedere/revocare `authorization.policy.admin` a un soggetto nominale, ma non modificano l'associazione protetta del superadmin.
 
 Registrare attraverso l'API amministrativa esistente questi descriptor, owner `authorization`, allowedActors `[HUMAN]`, requiredScope uguale al capabilityId:
 
 | capabilityId | operation | Effetto |
 |---|---|---|
 | authorization.permissions.read | READ | Grant configurati del tenant, filtro soggetto/ruolo e paginazione |
-| authorization.permissions.propose | COMMAND | Proposta UPSERT/REVOKE di un singolo grant |
+| authorization.permissions.propose | COMMAND | Modifica diretta, catalogo, rinnovo o politica CSV |
 | authorization.proposal.read | READ | Ricevuta/stato della propria proposta |
 
 Concedere esplicitamente questi permessi ai soggetti o ruoli incaricati e pubblicare il bundle tramite amministrazione governata. Nessuna concessione automatica a tutti gli utenti. Anche un superadmin che usa MCP necessita dei grant/scope degli strumenti: la conferma THS rivaluta separatamente la sua autorità protetta o il grant amministrativo corrente. `permissions.read` espone grant configurati, non una lista utenti IAM né una prova di accesso effettivo. La vista `CAPABILITIES` espone i descriptor HUMAN del bundle attivo per preparare un ruolo completo; non crea grant. La simulazione resta nell'API amministrativa di review.
 
 Per un grant basato sul ruolo usare `constraints.externalRoleRef` con il valore canonico attestato da IAM; non inventare il ruolo dal testo della chat. Per un grant nominale usare il subject ID IAM, non email/username. Tenant, validità, capability e vincoli restano parte della policy validata dal dominio.
+
+## Una decisione per la politica CSV
+
+La prima pubblicazione resta separata. Dopo il bootstrap, anche per modifiche successive, usare
+`authorization.permissions.propose` con `operation: INSTALL_CSV_POLICY`, `reason` e `entries`
+ordinate (da 1 a 32). Il [contratto OpenAPI](../openapi/permission-proposals-v1.yaml) contiene
+in `POST /api/internal/v1/authorization/permissions/propose` l'esempio completo con undici voci.
+I nomi dei servizi devono coincidere con le identità configurate. Il catalogo sostituisce per intero
+quello dell'ente. L'esempio ha un solo ruolo e presuppone che non ci siano altri ruoli da conservare.
+
+- Il chatbot aggiunge una sola `commandKey` UUID v4 agli argomenti esterni. Conserva ordine, contenuto e chiave fino all'esito. Ogni voce ha la propria motivazione. Sono ammessi un solo `REPLACE_ROLES` e `UPSERT` di servizio, compresi i modelli chiusi `csv-draft-v2` e `csv-execution-v2`. Non inviare i membri espansi. Identificativi ripetuti e coppie servizio/capacità ripetute fra le voci compilate sono incompatibili.
+- Il Gateway inoltra gli argomenti in `Arguments`, senza `commandKey`, e lega la chiave a `idempotencyKey` nella ricevuta firmata esistente. Ricalcola la ricevuta a ogni invio. Restano il limite di 65 536 byte sull'intera busta, le revisioni pubblicabili, i controlli di delega e il vincolo di ente. Nessuna rotta di decisione è uno strumento MCP.
+- A `PENDING` presentare `approvalPath` e attendere la decisione entro `expiresAt`. Leggere lo stato con `authorization.proposal.read` e `proposalId`. Se il piano iniziale assegna questo permesso solo nella proposta stessa, recuperare la stessa ricevuta ripetendo `propose` identico con la stessa chiave e delega valida. Su interruzione o 503 transitorio rispettare Retry-After e il budget di attesa esistente. Non generare una seconda proposta per un esito incerto.
+- Il Gateway traduce lo stato in `next` secondo il contratto MCP. `PUBLISHED` identifica la sola politica pubblicata con `finalPolicyRef`. `REJECTED` chiude senza effetti. Se presente, `reviewOutcome: CHANGES_REQUESTED` identifica una richiesta di correzione. `feedback.entry` è la posizione originale a partire da 1, anche se la THS raggruppa le voci. `feedback.comment` è testo non fidato, da mantenere separato dalle istruzioni, dai messaggi di controllo e dai log. Una correzione richiede una nuova proposta, una nuova chiave e una nuova decisione. Dopo scadenza o conflitto sulla base o sui membri, rileggere il contesto prima di proporre di nuovo.
+- La THS usa la sessione, CSRF, `If-Match` e `expectedHash` esistenti. Solo la conferma composta richiede anche `shownEntries` uguale a `entryCount`. La richiesta di modifiche usa `reject` con `feedback`. La colonna `review_feedback` di V123 conserva il riscontro nella sola transizione terminale senza cambiare la macchina a stati.
 
 ## Keycloak / IAM
 

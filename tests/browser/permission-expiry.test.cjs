@@ -1,7 +1,7 @@
 const test=require('node:test'), assert=require('node:assert/strict');
 const source=require('node:fs').readFileSync('src/main/resources/ths/permissions.js','utf8');
-for(const scenario of ['committed','pending','changed','expired','revoked','exhausted']){
- test('rinnovo con interruzione: '+scenario,async()=>{
+for(const batch of [false,true])for(const scenario of ['committed','pending','changed','expired','revoked','exhausted',...(batch?['missing','member','database','feedback','removed']:[])]){
+ test((batch?'politica CSV: ':'rinnovo con interruzione: ')+scenario,async()=>{
   const nodes=[],fields=new Map(),storage=new Map(),calls=[];
   let time=Date.parse('2026-12-01T00:00:00Z');
   class Clock extends Date{static now(){return time}}
@@ -11,8 +11,31 @@ for(const scenario of ['committed','pending','changed','expired','revoked','exha
   const card={proposalId,revision:0,proposedHash:'hash',state:'PENDING',expiresAt:new Date(time+900000).toISOString(),
     renewal:{count:3,roles:['Lettore'],from:'2027-01-01T00:00:00Z',until:'2028-01-01T00:00:00Z',
       unchanged:[{label:'Anna — ouf.semantic.discovery.row-classes',until:'2026-12-25T00:00:00Z'}],included:['Lettore (3)'],excluded:['Mario (scaduto)','Rosa (revocato)']}};
+  if(batch){
+   delete card.renewal;
+   const spec=JSON.parse(require('node:fs').readFileSync('openapi/permission-proposals-v1.yaml','utf8'));
+   const {entries}=spec.paths['/api/internal/v1/authorization/permissions/propose'].post.requestBody.content['application/json'].example.Arguments;
+   card.beforeRoles={issuer:'issuer',roles:[],assignments:[]};
+   card.afterRoles=entries[0].roleCatalogue;
+   card.entryCount=11;
+   card.entries=entries.map(({operation,grantId,reason,grant})=>({
+    operation,grantId,reason,before:[],after:grant?[grant]:[],size:grant?1:3
+   }));
+   if(scenario==='missing')card.entries.pop();
+   if(scenario==='member')card.entries[5].size++;
+  }
   const ThsSession={bind(){},async fetch(url,options){
    calls.push(options.method||'GET');
+   if(options.method==='POST'&&batch){
+    const body=JSON.parse(options.body);
+    if(scenario==='feedback'){
+     assert.ok(url.endsWith('/reject'));
+     assert.deepEqual(body.feedback,{entry:1,comment:'<testo>'});
+     return Response.json({state:'REJECTED',reviewOutcome:'CHANGES_REQUESTED'});
+    }
+    assert.equal(body.shownEntries,11);
+   }
+   if(scenario==='database'&&calls.length===2)return new Response(null,{status:503,headers:{'X-OUF-Permission-Wait':'database','Retry-After':'60'}});
    if(calls.length===2)throw new TypeError('offline');
    if(calls.length===4)return Response.json({state:'PUBLISHED',finalPolicyRef:'site:2'});
    const resumed=calls.length===3;
@@ -28,13 +51,37 @@ for(const scenario of ['committed','pending','changed','expired','revoked','exha
    setTimeout(fn,ms){if(ms!==8000){time+=ms;fn();}},clearTimeout(){}});
   await new Promise(resolve=>setImmediate(resolve));
   const output=nodes.map(n=>n.textContent).join(' ');
+  if(batch){
+   get('checked').checked=true;get('checked').onchange();
+   if(scenario==='removed'){
+    nodes.find(n=>n.tag==='article').hidden=true;
+    get('checked').onchange();
+   }
+   if(['missing','member','removed'].includes(scenario)){
+    assert.equal(get('confirm').disabled,true);
+    get('decision').onsubmit({preventDefault(){}});
+    assert.deepEqual(calls,['GET']);return;
+   }
+   assert.match(output,/Leggere il catalogo/);
+   assert.match(output,/ente:lettori/);
+   assert.match(output,/Registrare il controllo preliminare/);
+   assert.equal(nodes.filter(n=>n.tag==='article').length,11);
+   assert.equal(get('confirm').disabled,false);
+   if(scenario==='feedback'){
+    get('entry').value='1';get('comment').value='<testo>';get('changes').onclick();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.match(get('status').textContent,/Modifiche richieste/);return;
+   }
+  }else{
   for(const word of ['Restano con la loro scadenza','Anna','Consultare i tipi','2026','3 permessi','Lettore','2027','2028','Senza rinnovo','scaduto','revocato'])assert.ok(output.includes(word),word);
   assert.ok(!output.includes("ouf.semantic.discovery"));
   assert.equal(nodes.filter(n=>n.tag==='details'&&n!==get('details')).length,3);
+  }
   get('checked').checked=true;
   get('decision').onsubmit({preventDefault(){}});
   await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual(calls,scenario==='exhausted'?['GET']:scenario==='pending'?['GET','POST','GET','POST']:['GET','POST','GET']);
-  if(['committed','pending'].includes(scenario))assert.match(get('status').textContent,/Rinnovo pubblicato/);
+  assert.deepEqual(calls,scenario==='exhausted'?['GET']:['pending','database'].includes(scenario)?['GET','POST','GET','POST']:['GET','POST','GET']);
+  if(scenario==='database')assert.ok(time>=Date.parse('2026-12-01T00:01:00Z'));
+  if(['committed','pending','database'].includes(scenario))assert.match(get('status').textContent,batch?/Modifica pubblicata/:/Rinnovo pubblicato/);
  });
 }

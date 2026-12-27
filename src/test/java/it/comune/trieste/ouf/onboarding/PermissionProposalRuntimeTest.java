@@ -870,4 +870,74 @@ class PermissionProposalRuntimeTest {
   assertThat(registry.load("permissions",2).capabilities()).isEqualTo(descriptors);
   assertThat(db.sql("select count(*) from ouf_authorization.policy_bundle").query(Long.class).single()).isEqualTo(2);
  }
+ @Test void csvPolicyAtomicPublicationAndRecovery() throws Exception {
+  var fixture=new CsvPolicyTest();
+  var draft=ReflectionTestUtils.getField(proposals,"csv");
+  var execution=ReflectionTestUtils.getField(proposals,"execution");
+  try{
+   fixture.configure(proposals);
+   fixture.descriptors.values().forEach(c->admin.register("fixture",c,actor(root)));
+   var batch=fixture.batch(json);
+   fixture.entries.add(change());
+   assertThatThrownBy(()->proposals.propose(proposer,fixture.batch(json),"invalid")).isInstanceOf(IllegalArgumentException.class);
+   fixture.entries.removeLast();
+   assertThat(db.sql("select count(*) from ouf_authorization.permission_proposal").query(Long.class).single()).isZero();
+   var request=json.writeValueAsBytes(Map.of("Arguments",Map.of("operation",batch.operation(),"reason",batch.reason(),"entries",batch.entries())));
+   var proof=receipt("propose",PermissionProposalService.PROPOSE,request,now.plusSeconds(30).getEpochSecond());
+   var response=http.perform(post(API+"propose").header("X-OUF-Authorization-Receipt",proof)
+       .contentType(MediaType.APPLICATION_JSON).content(request)).andExpect(status().isOk()).andReturn();
+   var receipt=json.readValue(response.getResponse().getContentAsByteArray(),PermissionProposalService.Receipt.class);
+   var altered=new PermissionProposalService.Change(batch.operation(),null,null,"Altro motivo",null,Map.of(),null,null,batch.entries());
+   assertThatThrownBy(()->proposals.propose(proposer,altered,"tool-attempt")).hasMessage("AUTH_IDEMPOTENCY_CONFLICT");
+   var id=receipt.proposalId();
+   var card=proposals.card(root,id);
+   assertThat(card.entries()).hasSize(11);
+   assertThat(card.entries().get(4).after()).hasSize(5);
+   assertThat(card.entries().get(5).after()).hasSize(27);
+   var ok=new PermissionProposalService.Confirmation(card.proposedHash(),11,null);
+   assertThatThrownBy(()->proposals.decide(root,id,0,new PermissionProposalService.Confirmation(card.proposedHash(),10,null),true))
+       .hasMessage("AUTH_REVIEW_INCOMPLETE");
+   ReflectionTestUtils.setField(fixture.execution,"openData",false);
+   assertThatThrownBy(()->proposals.decide(root,id,0,ok,true)).hasMessage("AUTH_CSV_WORKLOAD_CHANGED");
+   ReflectionTestUtils.setField(fixture.execution,"openData",true);
+   var tx=new TransactionTemplate(transactions);
+   // Force a version collision inside publication, after role staging.
+   var base=registry.load("permissions",1);
+   tx.executeWithoutResult(status->{
+    registry.publish(new PolicyBundle("permissions",2,now,descriptors,base.grants()),"fixture");
+    assertThatThrownBy(()->proposals.decide(root,id,0,ok,true)).isInstanceOf(IllegalStateException.class);
+    status.setRollbackOnly();
+   });
+   assertThat(proposals.roleCatalogue(proposer).assignments()).isEmpty();
+   assertThat(registry.active().orElseThrow().version()).isOne();
+   assertThat(proposals.propose(proposer,batch,"tool-attempt")).isEqualTo(receipt);
+   var expected=tx.execute(status->{
+    int i=0;
+    for(var entry:fixture.entries){
+     var single=proposals.propose(proposer,entry,"single-"+(++i));
+     var one=proposals.card(root,single.proposalId());
+     proposals.decide(root,one.proposalId(),0,new PermissionProposalService.Confirmation(one.proposedHash()),true);
+    }
+    status.setRollbackOnly();
+    return registry.load("permissions",12);
+   });
+   var stale=proposals.propose(proposer,batch,"stale");
+   var feedback=new PermissionProposalService.Feedback(4,"Ridurre la durata");
+   var correction=proposals.propose(proposer,batch,"correction");
+   proposals.decide(root,correction.proposalId(),0,new PermissionProposalService.Confirmation(
+       proposals.card(root,correction.proposalId()).proposedHash(),null,feedback),false);
+   assertThat(proposals.status(proposer,correction.proposalId()).feedback()).isEqualTo(feedback);
+   var result=proposals.decide(root,id,0,ok,true);
+   assertThat(proposals.decide(root,id,0,ok,true)).isEqualTo(result);
+   assertThat(proposals.propose(proposer,batch,"tool-attempt")).isEqualTo(result);
+   assertThat(registry.load("permissions",2)).usingRecursiveComparison().ignoringFields("version","publishedAt").isEqualTo(expected);
+   assertThat(proposals.roleCatalogue(proposer)).isEqualTo(fixture.entries.getFirst().roleCatalogue());
+   var old=proposals.card(root,stale.proposalId());
+   assertThatThrownBy(()->proposals.decide(root,old.proposalId(),0,new PermissionProposalService.Confirmation(old.proposedHash(),11,null),true))
+       .hasMessage("AUTH_ACTIVE_CHANGED_NEW_PROPOSAL_REQUIRED");
+  }finally{
+   ReflectionTestUtils.setField(proposals,"csv",draft);
+   ReflectionTestUtils.setField(proposals,"execution",execution);
+  }
+ }
 }

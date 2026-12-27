@@ -82,7 +82,11 @@ public final class PermissionConstraintCatalogue {
     Assessment assess(String tenant, OufRoleCatalogue.Snapshot before, PermissionProposalService.Change change,
             List<Grant> proposedGrants) {
         var result = new Assessment();
-        var after = change.roleCatalogue() == null ? before : change.roleCatalogue();
+        var after = change.resultingRoles() == null ? before : change.resultingRoles();
+        var changed = new HashSet<String>();
+        for (var entry : change.installation() ? change.entries() : List.of(change)) {
+            if (entry.grantId() != null) changed.add(entry.grantId());
+        }
         if (after != null) {
             var baseline = new HashMap<RolePermission, OufRoleCatalogue.Permission>();
             if (before != null) {
@@ -104,7 +108,7 @@ public final class PermissionConstraintCatalogue {
             // Old direct proposals did not snapshot roles. In that case retain the compiled grant identity.
             if (after != null && grant.grantId().startsWith(OufRoleCatalogue.PREFIX)) continue;
             inspect(result, null, grant.grantId(), grant.capabilityId(), grant.constraints(),
-                    !grant.grantId().equals(change.grantId()));
+                    !changed.contains(grant.grantId()));
         }
         return result;
     }

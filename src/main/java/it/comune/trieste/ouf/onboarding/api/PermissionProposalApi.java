@@ -28,8 +28,18 @@ public class PermissionProposalApi {
     java.time.Instant.parse(arguments.get("until").textValue());
     if(hasFrom)java.time.Instant.parse(arguments.get("from").textValue());
    }
-   if(type==PermissionProposalService.Change.class)
+   if(type==PermissionProposalService.Change.class){
     for(var revision:arguments.path("capabilityRevisions"))CapabilityRevision.requireJsonInteger(revision);
+    if(arguments.has("entries")||"INSTALL_CSV_POLICY".equals(arguments.path("operation").asText())){
+     var entries=arguments.path("entries");
+     if(arguments.size()!=3||!arguments.path("reason").isTextual()||!entries.isArray()||entries.isEmpty()||entries.size()>32)
+      throw new IllegalArgumentException("AUTH_POLICY_ENTRIES_INVALID");
+     for(var entry:entries){
+      if(entry.has("entries")||!entry.path("reason").isTextual())throw new IllegalArgumentException("AUTH_POLICY_ENTRIES_INVALID");
+      for(var revision:entry.path("capabilityRevisions"))CapabilityRevision.requireJsonInteger(revision);
+     }
+    }
+   }
    return admin.parse(arguments,type);
   }catch(java.io.IOException | java.time.format.DateTimeParseException e){throw new IllegalArgumentException("invalid body",e);}
  }

@@ -4,11 +4,76 @@
  let card,csrfHeader,csrfToken,reviewer,busy=false;
  const message=value=>{$('status').textContent=value;$('decision-status').textContent=value;};
  function context(){const dl=$('context');dl.replaceChildren();pair(dl,card.renewal?'Ente':'Ente / tenant',card.tenant);pair(dl,'Proposto da',card.proposedBy);pair(dl,'Proposta valida fino al',when(card.expiresAt));pair(dl,'Stato',card.renewal?({PENDING:'Da decidere',PUBLISHED:'Pubblicata',REJECTED:'Rifiutata',EXPIRED:'Scaduta'})[card.state]:card.state);if(!card.renewal&&card.finalPolicyRef)pair(dl,'Policy pubblicata',card.finalPolicyRef);}
- function outcome(){if(card.renewal&&card.state==='PUBLISHED')return 'Rinnovo pubblicato.';return card.state==='PUBLISHED'?`Modifica pubblicata. Policy: ${card.finalPolicyRef}`:card.state==='REJECTED'?'Proposta rifiutata. Nessun permesso modificato.':`Proposta ${card.state}.`;}
+ function outcome(){if(card.reviewOutcome==='CHANGES_REQUESTED')return 'Modifiche richieste. Nessun permesso modificato. Torna alla chat.';if(card.renewal&&card.state==='PUBLISHED')return 'Rinnovo pubblicato.';return card.state==='PUBLISHED'?`Modifica pubblicata. Policy: ${card.finalPolicyRef}`:card.state==='REJECTED'?'Proposta rifiutata. Nessun permesso modificato.':`Proposta ${card.state}.`;}
  function text(tag,value,parent){const el=document.createElement(tag);el.textContent=String(value);parent.append(el);return el;}
  function pair(dl,label,value){text('dt',label,dl);text('dd',value,dl);}
  function capabilityName(id,showId=true){
   const meaning={
+   ...(batch()?{
+   'ouf.system.status':'Consultare lo stato del sistema',
+   'ouf.semantic.codelist.artifact.read':'Leggere i vocabolari per controllare i valori delle righe',
+   'ouf.managed-source.file.upload':'Caricare il file della pratica',
+   'ouf.managed-source.file.profile':'Analizzare la struttura del file',
+   'ouf.managed-source.preview':'Vedere l’anteprima del file',
+   'ouf.managed-source.onboarding.create':'Aprire una pratica di importazione',
+   'ouf.managed-source.onboarding.read':'Consultare la pratica di importazione',
+   'ouf.managed-source.onboarding.review.prepare':'Preparare la pratica per la revisione',
+   'ouf.source.analysis.table-review.read':'Leggere l’analisi della tabella',
+   'ouf.source.analysis.table-review.patch':'Correggere l’analisi della tabella',
+   'ouf.source.analysis.table-review.submit':'Inviare l’analisi della tabella per la verifica',
+   'ouf.source.analysis.table-review.confirm':'Confermare l’analisi della tabella',
+   'ouf.semantic.search':'Cercare significati nel catalogo',
+   'ouf.semantic.search.batch':'Cercare più significati insieme',
+   'ouf.semantic.consultation.read':'Consultare i significati registrati',
+   'ouf.semantic.discovery':'Avviare la ricerca di significati',
+   'ouf.semantic.discovery.status':'Controllare lo stato della ricerca di significati',
+   'ouf.semantic.discovery.candidates':'Leggere i significati suggeriti',
+   'ouf.semantic.discovery.adopt':'Adottare i significati suggeriti',
+   'ouf.semantic.propose':'Proporre significati',
+   'ouf.semantic.proposal.read':'Leggere una proposta di significati',
+   'ouf.semantic.review.prepare':'Preparare la revisione dei significati',
+   'ouf.semantic.approval.request':'Chiedere l’approvazione dei significati',
+   'ouf.semantic.review':'Esaminare i significati proposti',
+   'ouf.semantic.approve':'Approvare i significati proposti',
+   'ouf.semantic.publish':'Pubblicare i significati approvati',
+   'ouf.onboarding.ths-links.semantic-review':'Ottenere il collegamento alla revisione dei significati',
+   'urban.object.search':'Cercare oggetti nei dati',
+   'urban.object.read':'Consultare gli oggetti',
+   'urban.object.related_search':'Cercare gli oggetti collegati',
+   'urban.relationship.read':'Consultare i legami fra oggetti',
+   'codelist.doubt.count':'Contare i valori dubbi nei vocabolari',
+   'codelist.doubt.read':'Leggere i casi dubbi nei vocabolari',
+   'codelist.doubt.decide':'Decidere sui casi dubbi nei vocabolari',
+   'ouf.onboarding.configuration.write':'Confermare la configurazione della pratica',
+   'ouf.managed-source.file.expiry.manage':'Modificare il termine di conservazione dei file',
+   'authorization.proposal.read':'Leggere lo stato delle proprie proposte di permesso',
+   'ouf.certificate-settings.manage':'Cambiare i tempi di gestione dei certificati',
+   'ouf.ingestion.lot-preflight.write':'Registrare il controllo preliminare del lotto in Ingestion',
+   'ouf.ingestion.mapping.check':'Verificare la corrispondenza delle colonne in Ingestion',
+   'ouf.udp.mapping.check':'Verificare la corrispondenza delle colonne in UDP',
+   'ouf.ingestion.onboarding.decisions.write':'Inviare le decisioni sulla pratica a Ingestion',
+   'ouf.udp.onboarding.decisions.write':'Inviare le decisioni sulla pratica a UDP',
+   'ouf.ingestion.onboarding.withdrawals.write':'Comunicare il ritiro della pratica a Ingestion',
+   'ouf.udp.onboarding.withdrawals.write':'Comunicare il ritiro della pratica a UDP',
+   'ouf.udp.onboarding.visibility.write':'Comunicare a UDP la visibilità decisa per i dati',
+   'ouf.udp.onboarding.open-data.write':'Trasmettere a UDP la decisione sulla pubblicazione in Internet. La decisione resta separata',
+   'ouf.udp.lot.onboarding.install':'Installare in UDP la configurazione del lotto',
+   'ouf.udp.lot.onboarding.installed.read':'Leggere la configurazione installata in UDP',
+   'ouf.udp.lot.onboarding.head.read':'Verificare la versione corrente del lotto in UDP',
+   'ouf.ingestion.authorization.decisions.write':'Inviare le decisioni sui permessi a Ingestion',
+   'ouf.udp.authorization.decisions.write':'Inviare le decisioni sui permessi a UDP',
+   'ouf.udp.lot.authorization.installed.read':'Leggere i permessi installati sul lotto in UDP',
+   'ouf.udp.lot.authorization.head.read':'Controllare la versione dei permessi sul lotto in UDP',
+   'ouf.onboarding.configuration.read':'Leggere la configurazione approvata',
+   'ouf.onboarding.lot-candidate.read':'Leggere la proposta di lotto',
+   'ouf.object-storage.content.read':'Leggere il contenuto del file',
+   'ouf.onboarding.mapping-evidence.read':'Leggere le verifiche sulle colonne',
+   'ouf.onboarding.lot-outcome.write':'Registrare l’esito del lotto',
+   'ouf.onboarding.lot-grant.request':'Richiedere i permessi per il lotto',
+   'ouf.onboarding.ingestion-decision.read':'Leggere la decisione di Onboarding sul caricamento',
+   'ouf.authorization.ingestion-decision.read':'Leggere la decisione sui permessi di caricamento',
+   'ouf.onboarding.lot-run.read':'Consultare l’esecuzione del lotto',
+   }:{}),
    'ouf.semantic.discovery.row-classes':'Consultare i tipi di entità suggeriti per le righe della tabella',
    'ouf.semantic.discovery.assess':'Chiedere una valutazione dei collegamenti proposti per la tabella',
    'ouf.udp.lot.ingestion.head.read':'Leggere lo stato dei caricamenti in UDP, prima di iniziarne uno e durante il lavoro',
@@ -90,9 +155,9 @@
   text('p','Non autorizza la consultazione dei dati, le bozze o le fonti API. La revoca dell’intera regola ferma le nuove operazioni anche sui lotti in corso.',parent);
   text('p','Validità dal '+when(grants[0].validFrom)+' al '+when(grants[0].validUntil)+'.',parent);
   for(const client of new Set(grants.map(g=>g.servicePrincipalId))){
-   const details=document.createElement('details');
-   text('summary','Operazioni del servizio '+client,details);
-   for(const g of grants.filter(g=>g.servicePrincipalId===client))text('p',g.capabilityId,details);
+   const details=document.createElement(batch()?'section':'details');
+   text(batch()?'h4':'summary','Operazioni del servizio '+client,details);
+   for(const g of grants.filter(g=>g.servicePrincipalId===client))text('p',capabilityName(g.capabilityId),details);
    parent.append(details);
   }
  }
@@ -152,7 +217,65 @@
   $('correction').hidden=violations.length===0||card.state!=='PENDING';
   $('correction').textContent=(card.truncated?'Sono mostrate le prime 64 violazioni. ':'')+'Rifiuta la proposta e richiedi la correzione dei vincoli.';
  }
- function controls(enabled){$('confirm').disabled=!enabled||!$('checked').checked||Boolean(card?.constraintViolations?.length);$('reject').disabled=!enabled;$('checked').disabled=!enabled;}
+ const displayed=[];
+ const batch=()=>card?.entryCount!=null||card?.entries!=null;
+ function complete(){
+  return !batch()||(!card.truncated&&card.entryCount>0&&displayed.length===card.entryCount
+   &&displayed.every(row=>!row.hidden&&row.isConnected!==false&&row.checkVisibility?.({visibilityProperty:true,opacityProperty:true})!==false));
+ }
+ function policy(){
+  $('heading').textContent='Autorizzazioni per le pratiche CSV';
+  $('single').hidden=true;
+  $('policy').hidden=false;
+  $('feedback').hidden=card.state!=='PENDING';
+  $('confirm').textContent='Conferma tutte le voci';
+  text('p','Una decisione per tutte le voci. La pubblicazione dei dati in Internet richiede una decisione separata.',$('policy'));
+  const entries=card.entries;
+  if(!Array.isArray(entries)||entries.length!==card.entryCount||entries.length>32)return;
+  const rows=c=>c.assignments.length+c.roles.reduce((n,r)=>n+1+r.permissions.length,0);
+  const group=e=>e.operation==='REPLACE_ROLES'?0:['csv-draft-v2','csv-execution-v2'].includes(e.grantId)?2:1;
+  for(const [index,label] of ['Ruoli e destinatari','Permessi dei servizi','Regole CSV'].entries()){
+   if(!entries.some(e=>group(e)===index))continue;
+   text('h2',label,$('policy'));
+   entries.forEach((e,i)=>{
+    if(group(e)!==index)return;
+    const role=index===0,draft=e.grantId==='csv-draft-v2';
+    if(!e.reason||(!role&&(e.operation!=='UPSERT'||!e.grantId||!e.after.length)))return;
+    if(index===1&&(e.after.length!==1||e.before.length>1||e.after[0].grantId!==e.grantId))return;
+    if(e.after.some(g=>!g.servicePrincipalId||!g.capabilityId||!g.validFrom||!g.validUntil))return;
+    if(e.size!==(role?rows(card.beforeRoles)+rows(card.afterRoles):e.before.length+e.after.length))return;
+    const title=(i+1)+' · '+(role?'Sostituzione del catalogo dei ruoli':index===2?(draft?'Verifica delle bozze':'Elaborazione dei CSV approvati'):e.after[0].servicePrincipalId+' — '+capabilityName(e.after[0].capabilityId,false));
+    const article=text('article','',$('policy'));
+    text('h3',title,article);
+    text('p','Motivazione proposta · '+e.reason,article);
+    for(const [side,caption] of [['before','Prima'],['after','Dopo la conferma']]){
+     const box=text('div','',article);
+     if(index===2){
+      if(draft)csvRule(e[side],box,caption);
+      else executionRule(e[side],box,caption);
+     }else{
+      text('h4',caption,box);
+      const content=text('div','',box);
+      if(role)catalogue(card[side+'Roles'],content);
+      else grant(e[side][0],content);
+     }
+    }
+    if(index===2&&!draft)rotation(e,article);
+    text('option',title,$('entry')).value=String(i+1);
+    displayed.push(article);
+   });
+  }
+  if(globalThis.MutationObserver)new MutationObserver(()=>{
+   displayed.length=0;
+   controls(!busy&&card.state==='PENDING');
+   message('La scheda è cambiata. Riapri la proposta per verificarla.');
+  })
+    .observe($('policy'),{subtree:true,childList:true,attributes:true,attributeFilter:['hidden','style','class']});
+ }
+ function controls(enabled){
+  $('changes').disabled=!enabled||!batch()||!complete();
+  $('feedback').hidden=!batch()||card.state!=='PENDING';
+  $('confirm').disabled=!enabled||!complete()||!$('checked').checked||Boolean(card?.constraintViolations?.length);$('reject').disabled=!enabled;$('checked').disabled=!enabled;}
  $('checked').onchange=()=>controls(!busy&&card?.state==='PENDING');
  async function load(){
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id||''))throw new Error('Apri il collegamento associato alla proposta.');
@@ -165,7 +288,8 @@
   catalogueAdditions(card.addedCapabilities||[]);
   constraintWarnings();
   $('reason').textContent=card.renewal?'Rinnovo dei permessi':`Motivo: ${card.reason}`;
-  if(card.renewal)renewal(card.renewal);
+  if(batch())policy();
+  else if(card.renewal)renewal(card.renewal);
   else if(card.csvExecution){
    executionRule(card.csvExecution.before,$('before'),'Regola attuale');
    executionRule(card.csvExecution.after,$('after'),card.csvExecution.after.length?'Regola proposta':'Revoca');
@@ -174,12 +298,12 @@
    csvRule(card.csvDraft.before,$('before'),'Regola attuale');
    csvRule(card.csvDraft.after,$('after'),card.csvDraft.after.length?'Concessione':'Revoca');
   }else if(card.afterRoles){catalogue(card.beforeRoles,$('before'));catalogue(card.afterRoles,$('after'));}else{grant(card.before,$('before'),card.beforeCapabilityRevision);grant(card.after,$('after'),card.afterCapabilityRevision);}renderDetails();$('review').hidden=false;
-  controls(card.state==='PENDING');message(card.state==='PENDING'?'Verifica la modifica. Nessun permesso è ancora stato cambiato.':outcome());
+  controls(card.state==='PENDING');message(!complete()?'Scheda incompleta. Conferma disabilitata.':card.state==='PENDING'?'Verifica la modifica. Nessun permesso è ancora stato cambiato.':outcome());
  }
  // Reconcile an uncertain response before retrying the same idempotent decision.
  // Never store the human decision, session, or token for replay after navigation.
  async function submit(action,options){
-  if(action&&!card.renewal)return ThsSession.fetch(endpoint+'/'+action,options);
+  if(action&&!card.renewal&&!batch())return ThsSession.fetch(endpoint+'/'+action,options);
   const waiting='Servizio in attesa. La pagina riprenderà da sola.';
   const key=(action?'renewal-wait:':'proposal-read:')+id;
   const deadline=action?Date.parse(card.expiresAt):Date.now()+86400000;
@@ -213,6 +337,7 @@
      throw new Error('La persona o la proposta è cambiata. Riapri la pagina.');
     if(fresh.state!=='PENDING')return Response.json(fresh);
     if(fresh.revision!==card.revision||fresh.expiresAt!==card.expiresAt)throw new Error('La proposta è cambiata. Riapri la pagina.');
+    if(action==='confirm'&&!complete())throw new Error('Scheda incompleta. Conferma disabilitata.');
     check=false;
     continue;
    }
@@ -226,21 +351,32 @@
    sessionStorage.setItem(key,JSON.stringify(state));
   }
  }
- async function decide(action){
+ async function decide(action,feedback){
+  if((action==='confirm'||feedback)&&!complete())return;
+  const body={expectedHash:card?.proposedHash};
+  if(batch()&&action==='confirm')body.shownEntries=displayed.length;
+  if(feedback)body.feedback=feedback;
   if(busy||card?.state!=='PENDING'||(action==='confirm'&&(!$('checked').checked||card.constraintViolations?.length)))return;
   busy=true;controls(false);$('decision').setAttribute('aria-busy','true');
-  message(action==='confirm'?'Pubblicazione in corso… Attendi l’esito.':'Rifiuto in corso… Attendi l’esito.');
+  message(action==='confirm'?'Pubblicazione in corso… Attendi l’esito.':feedback?'Invio della richiesta di modifiche…':'Rifiuto in corso… Attendi l’esito.');
   const slow=setTimeout(()=>message('La risposta sta richiedendo più tempo. Non ripetere la conferma; attendi l’esito oppure ricarica la pagina per verificarlo.'),8000);
   try{
-   const r=await submit(action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','If-Match':`"${card.revision}"`,[csrfHeader]:csrfToken},body:JSON.stringify({expectedHash:card.proposedHash})});
+   const r=await submit(action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','If-Match':`"${card.revision}"`,[csrfHeader]:csrfToken},body:JSON.stringify(body)});
    if(!r.ok||r.redirected){if([409,410,412].includes(r.status))throw new Error('La proposta è scaduta o il contesto è cambiato. Richiedi una nuova proposta al chatbot.');throw new Error('Esito non verificato. Ricarica la pagina per leggere lo stato della proposta; se necessario accedi nuovamente con IAM. Non ripetere la conferma senza verificarlo.');}
    const result=await r.json();
    if(!['PUBLISHED','REJECTED'].includes(result.state)||(result.state==='PUBLISHED'&&!result.finalPolicyRef))throw new Error('Esito non verificato. Ricarica la pagina per leggere lo stato della proposta.');
-   Object.assign(card,result);context();constraintWarnings();renderDetails();message(outcome());
+   Object.assign(card,result);controls(false);context();constraintWarnings();renderDetails();message(outcome());
   }catch(e){message(e instanceof TypeError?'Connessione interrotta: esito non verificato. Ricarica la pagina per leggere lo stato della proposta. Non ripetere la conferma senza verificarlo.':e.message);}
   finally{clearTimeout(slow);$('decision').setAttribute('aria-busy','false');$('decision-status').focus();}
  }
  $('decision').onsubmit=e=>{e.preventDefault();decide('confirm');};$('reject').onclick=()=>decide('reject');
+ $('changes').onclick=()=>{
+  const entry=Number($('entry').value),comment=$('comment').value;
+  if(!batch()||!Number.isInteger(entry)||entry<1||entry>card.entryCount||!comment.trim()||comment.length>1000){
+   message('Scegli una voce e scrivi la modifica richiesta.');return;
+  }
+  decide('reject',{entry,comment});
+ };
  load().catch(e=>{message(e.message);$('review').hidden=true;});
 })();
 
