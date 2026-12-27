@@ -316,6 +316,15 @@ test('published choices use ordinary save without carrying checks or approval',a
   assert.equal(body.columns.length,4);
   assert.ok(body.columns.every(c=>!c.checked && !c.open));
 });
+test('before approving the person reads which public columns would become private',async()=>{
+  const data=meaningData(3), review=data.card.meaningReview;
+  Object.assign(review,{confirmed:3,settled:true});
+  for (const c of review.columns) c.choice=c.use==='KEY'?{action:'KEEP'}:{action:'SELECT',optionId:c.options[0].optionId,open:false,checked:false};
+  review.columns[1].published={action:'SELECT',optionId:review.columns[1].options[0].optionId,open:true};
+  const ui=await page(()=>response(200,data));
+  assert.equal(ui.fields.approve.disabled,false);
+  assert.match(ui.fields.outside.textContent,/^La colonna «.+» oggi è pubblica e diventerà riservata\./);
+});
 test('a fresh check allows one click to publish and unflagged columns keep their visibility',async()=>{
   const data=meaningData(), columns=data.card.meaningReview.columns;
   for (const i of [1,2]) columns[i].published={action:'SELECT',optionId:columns[i].options[0].optionId,open:true};

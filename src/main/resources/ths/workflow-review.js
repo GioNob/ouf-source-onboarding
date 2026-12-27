@@ -2884,9 +2884,14 @@
 
   function describeApproval(items) {
     const outside=items.filter(item=>canApprove({...item,editing:false})).flatMap(item=>item.article?.outside || []);
-    const message=!$('approve').disabled && outside.length ? 'Se approvi così, chi legge non vedrà '+outside.join(', ')+
+    const closed=items.flatMap(item=>item.article?.meanings?.rows || [])
+      .filter(r=>r.column.published?.open && r.choice && !r.choice.open).map(r=>'«'+meaningText(r.column.title)+'»');
+    const message=$('approve').disabled ? '' : [outside.length ? 'Se approvi così, chi legge non vedrà '+outside.join(', ')+
       (outside.length===1?', anche se l’hai resa pubblica. Il motivo è scritto accanto alla colonna.':
-        ', anche se le hai rese pubbliche. Il motivo è scritto accanto a ciascuna colonna.') : '';
+        ', anche se le hai rese pubbliche. Il motivo è scritto accanto a ciascuna colonna.') : '',
+    closed.length ? (closed.length===1?'La colonna '+closed[0]+' oggi è pubblica e diventerà riservata.':
+      'Le colonne '+closed.join(', ')+' oggi sono pubbliche e diventeranno riservate.')+
+      ' Se non lo vuoi, verifica i valori e scegli «Rendi pubblica».' : ''].filter(Boolean).join(' ');
     $('outside').className=message ? 'warnings' : '';
     $('outside').hidden=!message;
     if (($('outside').textContent || '')!==message) $('outside').textContent=message;
