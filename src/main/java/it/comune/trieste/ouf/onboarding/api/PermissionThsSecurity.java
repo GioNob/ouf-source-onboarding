@@ -127,6 +127,13 @@ public class PermissionThsSecurity {
     http.authorizeHttpRequests(a -> a.requestMatchers("/oauth2/**","/login/oauth2/**").permitAll().anyRequest().authenticated());
     var resolver = new DefaultOAuth2AuthorizationRequestResolver(registrations,"/oauth2/authorization");
     resolver.setAuthorizationRequestCustomizer(OAuth2AuthorizationRequestCustomizers.withPkce());
+    String logoutPath="/trusted-human/authorization/logout";
+    http.logout(logout -> logout.logoutUrl(logoutPath)
+        .invalidateHttpSession(true).clearAuthentication(true)
+        .logoutSuccessHandler((request,response,authentication) -> {
+          response.setHeader("Cache-Control","no-store");
+          response.setStatus(HttpServletResponse.SC_NO_CONTENT);
+        }));
     http.requestCache(cache -> cache.disable());
     http.oauth2Login(o -> o.loginPage(LOGIN).authorizationEndpoint(e -> e.authorizationRequestResolver(resolver))
         .successHandler(thsLoginSuccess)
@@ -178,6 +185,11 @@ public class PermissionThsSecurity {
         }
         if (!CLIENT.equals(login.getAuthorizedClientRegistrationId())) {
           ThsErrors.respond(r, s, 403);
+          return;
+        }
+        // Closing the local session needs CSRF, but never a token refresh or a remote call.
+        if ("POST".equals(r.getMethod()) && r.getRequestURI().equals(r.getContextPath()+logoutPath)) {
+          chain.doFilter(r, s);
           return;
         }
         OAuth2AuthorizedClient client;

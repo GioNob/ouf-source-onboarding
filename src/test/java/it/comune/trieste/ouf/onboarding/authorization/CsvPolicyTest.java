@@ -58,6 +58,22 @@ public class CsvPolicyTest {
   ReflectionTestUtils.setField(service,"csv",draft);
   ReflectionTestUtils.setField(service,"execution",execution);
  }
+ @Test void administrativePreparationRequiresActiveAdminAndOnlyAcceptsInstallation(){
+  var json=new ObjectMapper().findAndRegisterModules();
+  var review=mock(AuthorizationReviewService.class);
+  var service=new PermissionProposalService(null,json,null,null,null,review,null,null,null,null);
+  var p=new PrincipalContext("admin",TENANT,PrincipalContext.ActorType.HUMAN,null,"1",ISSUER,"gateway",Set.of("authorization.policy.admin"));
+  assertThatThrownBy(()->service.prepareInstallation(p,entries.getFirst(),"one")).isInstanceOf(IllegalArgumentException.class);
+  when(review.authorized(p)).thenThrow(new SecurityException());
+  assertThatThrownBy(()->service.prepareInstallation(p,batch(json),"two")).isInstanceOf(SecurityException.class);
+  assertThatThrownBy(()->service.installationStatus(p,UUID.randomUUID())).isInstanceOf(SecurityException.class);
+ }
+ @Test void installationRequiresLocalClientIdentities(){
+  var beans=new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+  var rule=new CsvExecutionRule(true,true,TENANT,"onboarding","ingestion","udp",beans.getBeanProvider(CsvExecutionRule.Clients.class));
+  var start=Instant.now();
+  assertThatThrownBy(()->rule.compile(TENANT,start,start.plusSeconds(60))).isInstanceOf(SecurityException.class);
+ }
  @Test void orderedCompilationMatchesElevenSinglesAndRejectsConflicts()throws Exception{
   var json=new ObjectMapper().findAndRegisterModules();
   var change=batch(json);

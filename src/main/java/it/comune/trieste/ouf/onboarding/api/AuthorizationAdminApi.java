@@ -8,6 +8,7 @@ import it.comune.trieste.ouf.authorization.*;
 import it.comune.trieste.ouf.authorization.AuthorizationPolicy.*;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationAdminService;
 import it.comune.trieste.ouf.onboarding.authorization.CapabilityRevision;
+import it.comune.trieste.ouf.onboarding.authorization.PermissionProposalService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.util.*;
@@ -20,12 +21,15 @@ import org.springframework.web.server.ResponseStatusException;
 public class AuthorizationAdminApi {
  private final AuthorizationAdminService service;
  private final ObjectReader requestJson;
- public AuthorizationAdminApi(AuthorizationAdminService service,ObjectMapper json){
+ private final PermissionProposalService proposals;
+ public AuthorizationAdminApi(AuthorizationAdminService service,ObjectMapper json,PermissionProposalService proposals){
+  this.proposals=proposals;
   this.service=service;
   this.requestJson=json.reader().with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
  }
- private JsonNode body(byte[] raw){
-  try{return requestJson.readTree(raw);}
+ private JsonNode body(byte[] raw){return body(raw,requestJson);}
+ private JsonNode body(byte[] raw,ObjectReader reader){
+  try{return reader.readTree(raw);}
   catch(IOException e){throw new IllegalArgumentException("invalid body",e);}
  }
  private AuthorizationAdminService.Actor actor(HttpServletRequest r,boolean write){
@@ -50,6 +54,22 @@ public class AuthorizationAdminApi {
  }
  private long revision(String etag){if(etag==null||!etag.matches("\"[0-9]+\""))throw new ResponseStatusException(HttpStatus.PRECONDITION_REQUIRED,"AUTH_ETAG_REQUIRED");try{return Long.parseLong(etag.substring(1,etag.length()-1));}catch(NumberFormatException e){throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"AUTH_ETAG_INVALID");}}
  private ResponseEntity<AuthorizationAdminService.Draft> response(AuthorizationAdminService.Draft d){return ResponseEntity.ok().eTag(Long.toString(d.revision())).body(d);}
+ @PostMapping(value="/permission-proposals",consumes=MediaType.APPLICATION_JSON_VALUE)
+ ResponseEntity<?> prepare(@RequestBody byte[] raw,@RequestHeader("Idempotency-Key") String key,HttpServletRequest r){
+  TrustedWriteProof.require(r);
+  var input=body(raw,requestJson.with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS));
+  if(input==null||input.size()!=1)throw new IllegalArgumentException("AUTH_INSTALLATION_REQUIRED");
+  var arguments=input.required("Arguments");
+  PermissionProposalApi.validateInstallation(arguments);
+  var change=service.parse(arguments,PermissionProposalService.Change.class);
+  return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
+      proposals.prepareInstallation(ServletAuthorization.principal(r).context(),change,key));
+ }
+ @GetMapping("/permission-proposals/{id}")
+ ResponseEntity<?> installationStatus(@PathVariable UUID id,HttpServletRequest r){
+  return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
+      proposals.installationStatus(ServletAuthorization.principal(r).context(),id));
+ }
  public record Registration(String ownerRef,CapabilityDescriptor descriptor){}
  @PostMapping(value="/capabilities",consumes={MediaType.APPLICATION_JSON_VALUE,"application/*+json"})
  @ResponseStatus(HttpStatus.CREATED) void register(@RequestBody byte[] raw,HttpServletRequest r){

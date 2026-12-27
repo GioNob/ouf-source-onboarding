@@ -4,7 +4,7 @@
  let card,csrfHeader,csrfToken,reviewer,busy=false;
  const message=value=>{$('status').textContent=value;$('decision-status').textContent=value;};
  function context(){const dl=$('context');dl.replaceChildren();pair(dl,card.renewal?'Ente':'Ente / tenant',card.tenant);pair(dl,'Proposto da',card.proposedBy);pair(dl,'Proposta valida fino al',when(card.expiresAt));pair(dl,'Stato',card.renewal?({PENDING:'Da decidere',PUBLISHED:'Pubblicata',REJECTED:'Rifiutata',EXPIRED:'Scaduta'})[card.state]:card.state);if(!card.renewal&&card.finalPolicyRef)pair(dl,'Policy pubblicata',card.finalPolicyRef);}
- function outcome(){if(card.reviewOutcome==='CHANGES_REQUESTED')return 'Modifiche richieste. Nessun permesso modificato. Torna alla chat.';if(card.renewal&&card.state==='PUBLISHED')return 'Rinnovo pubblicato.';return card.state==='PUBLISHED'?`Modifica pubblicata. Policy: ${card.finalPolicyRef}`:card.state==='REJECTED'?'Proposta rifiutata. Nessun permesso modificato.':`Proposta ${card.state}.`;}
+ function outcome(){if(card.reviewOutcome==='CHANGES_REQUESTED')return 'Modifiche richieste. Nessun permesso modificato.';if(card.renewal&&card.state==='PUBLISHED')return 'Rinnovo pubblicato.';return card.state==='PUBLISHED'?`Modifica pubblicata. Policy: ${card.finalPolicyRef}`:card.state==='REJECTED'?'Proposta rifiutata. Nessun permesso modificato.':`Proposta ${card.state}.`;}
  function text(tag,value,parent){const el=document.createElement(tag);el.textContent=String(value);parent.append(el);return el;}
  function pair(dl,label,value){text('dt',label,dl);text('dd',value,dl);}
  function capabilityName(id,showId=true){
@@ -284,6 +284,7 @@
   reviewer=r.headers?.get('X-OUF-Review-Actor');
   const data=await r.json();card=data.card;csrfHeader=data.csrfHeader;csrfToken=data.csrfToken;
   if(card.proposalId!==id||!csrfHeader||!csrfToken)throw new Error('Risposta di revisione non valida.');
+  $('logout').disabled=false;
   ThsSession.bind(JSON.stringify([id, card.proposedHash, card.revision, card.state]), [$('checked')]); context();
   catalogueAdditions(card.addedCapabilities||[]);
   constraintWarnings();
@@ -326,7 +327,7 @@
    }catch(error){
     if(!(error instanceof TypeError)&&error.name!=='TimeoutError')throw error;
    }
-   if(r&&!(r.status===503&&(r.headers.get('X-OUF-Permission-Wait')==='database'||r.headers.get('X-OUF-Startup')==='waiting'))){
+   if(r&&!(r.status===503&&(r.headers.get('Retry-After')||r.headers.get('X-OUF-Permission-Wait')==='database'||r.headers.get('X-OUF-Startup')==='waiting'))){
     if(!action){
      if(r.ok)globalThis.sessionStorage?.removeItem?.(key);
      return r;
@@ -362,13 +363,25 @@
   const slow=setTimeout(()=>message('La risposta sta richiedendo più tempo. Non ripetere la conferma; attendi l’esito oppure ricarica la pagina per verificarlo.'),8000);
   try{
    const r=await submit(action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','If-Match':`"${card.revision}"`,[csrfHeader]:csrfToken},body:JSON.stringify(body)});
-   if(!r.ok||r.redirected){if([409,410,412].includes(r.status))throw new Error('La proposta è scaduta o il contesto è cambiato. Richiedi una nuova proposta al chatbot.');throw new Error('Esito non verificato. Ricarica la pagina per leggere lo stato della proposta; se necessario accedi nuovamente con IAM. Non ripetere la conferma senza verificarlo.');}
+   if(!r.ok||r.redirected){if([409,410,412].includes(r.status))throw new Error('La proposta è scaduta o il contesto è cambiato. Prepara una nuova proposta.');throw new Error('Esito non verificato. Ricarica la pagina per leggere lo stato della proposta; se necessario accedi nuovamente con IAM. Non ripetere la conferma senza verificarlo.');}
    const result=await r.json();
    if(!['PUBLISHED','REJECTED'].includes(result.state)||(result.state==='PUBLISHED'&&!result.finalPolicyRef))throw new Error('Esito non verificato. Ricarica la pagina per leggere lo stato della proposta.');
    Object.assign(card,result);controls(false);context();constraintWarnings();renderDetails();message(outcome());
   }catch(e){message(e instanceof TypeError?'Connessione interrotta: esito non verificato. Ricarica la pagina per leggere lo stato della proposta. Non ripetere la conferma senza verificarlo.':e.message);}
   finally{clearTimeout(slow);$('decision').setAttribute('aria-busy','false');$('decision-status').focus();}
  }
+ $('logout').onclick=async()=>{
+  $('logout').disabled=true;
+  try{
+   const r=await ThsSession.fetch('/trusted-human/authorization/logout',{method:'POST',credentials:'same-origin',headers:{[csrfHeader]:csrfToken}});
+   if(r.status!==204||r.redirected)throw new Error();
+   busy=true;controls(false);$('review').hidden=true;
+   $('status').textContent='Sessione chiusa.';
+  }catch{
+   $('logout').disabled=false;
+   $('status').textContent='Uscita non verificata. Riprova.';
+  }
+ };
  $('decision').onsubmit=e=>{e.preventDefault();decide('confirm');};$('reject').onclick=()=>decide('reject');
  $('changes').onclick=()=>{
   const entry=Number($('entry').value),comment=$('comment').value;

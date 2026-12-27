@@ -63,10 +63,14 @@ class PermissionProposalRuntimeTest {
  PrincipalContext root,proposer;Instant now;List<CapabilityDescriptor> descriptors;ClientRegistration registration;
  AuthorizationAdminService.Actor actor(PrincipalContext p){return new AuthorizationAdminService.Actor(p.subjectId(),p.tenantId(),"HUMAN","fixture:admin",UUID.randomUUID().toString(),p);}
  PrincipalContext person(String subject,String tenant,Set<String> roles,Set<String> scopes){return new PrincipalContext(subject,tenant,PrincipalContext.ActorType.HUMAN,null,"1",ISSUER,"gateway",scopes,new PrincipalContext.IdentityClaims(roles,"1",Set.of(),Instant.now()));}
- @BeforeEach void setup(){
+ @BeforeEach void setup(TestInfo test){
   db.sql("truncate ouf_authorization.role_catalogue,ouf_authorization.permission_proposal,ouf_authorization.superadmin_history,ouf_authorization.superadmin_transfer,ouf_authorization.superadmin_binding,ouf_authorization.admin_audit,ouf_authorization.policy_draft,ouf_authorization.capability_registration,ouf_authorization.authorization_decision_audit,ouf_authorization.active_policy_bundle,ouf_authorization.policy_bundle,ouf_authorization.bootstrap_latch cascade").update();db.sql("insert into ouf_authorization.bootstrap_latch(singleton_key,completed) values(true,false)").update();
   now=Instant.now();root=person("admin","tenant-a",Set.of("ente:bootstrap"),Set.of("authorization.bootstrap","authorization.policy.admin"));proposer=person("giovanni","tenant-a",Set.of(),Set.of(PermissionProposalService.READ,PermissionProposalService.PROPOSE,PermissionProposalService.STATUS));
   descriptors=List.of(AuthorizationCapabilities.POLICY_ADMIN,new CapabilityDescriptor(PermissionProposalService.READ,"READ",PermissionProposalService.READ,Set.of(PrincipalContext.ActorType.HUMAN)),new CapabilityDescriptor(PermissionProposalService.PROPOSE,"COMMAND",PermissionProposalService.PROPOSE,Set.of(PrincipalContext.ActorType.HUMAN)),new CapabilityDescriptor(PermissionProposalService.STATUS,"READ",PermissionProposalService.STATUS,Set.of(PrincipalContext.ActorType.HUMAN)),new CapabilityDescriptor("ouf.system.status","READ","operations.status.read",Set.of(PrincipalContext.ActorType.HUMAN)));
+  if(test.getTags().contains("installation")){
+   descriptors=List.of(AuthorizationCapabilities.POLICY_ADMIN,descriptors.getLast());
+   proposer=person("giovanni","tenant-a",Set.of(),Set.of());
+  }
   for(var c:descriptors)admin.register("authorization",c,actor(root));
   var grants=new ArrayList<Grant>();for(String cap:proposer.scopes())grants.add(new Grant(cap,cap,"tenant-a","giovanni",null,null,now.minusSeconds(60),now.plusSeconds(3600)));
   var d=admin.create(new PolicyBundle("permissions",1,now,descriptors,grants),actor(root));admin.publish(d.id(),0,actor(root));
@@ -869,6 +873,60 @@ class PermissionProposalRuntimeTest {
   assertThat(registry.active().orElseThrow().version()).isEqualTo(2);
   assertThat(registry.load("permissions",2).capabilities()).isEqualTo(descriptors);
   assertThat(db.sql("select count(*) from ouf_authorization.policy_bundle").query(Long.class).single()).isEqualTo(2);
+ }
+ @Tag("installation") @Test void administrativeCsvPolicyAndLogout() throws Exception {
+  String path="/api/trusted-human/v1/authorization/permission-proposals";
+  String logout="/trusted-human/authorization/logout";
+  String bearer="Bearer human-session-only";
+  var fixture=new CsvPolicyTest();
+  var draft=ReflectionTestUtils.getField(proposals,"csv");
+  var execution=ReflectionTestUtils.getField(proposals,"execution");
+  try{
+   fixture.configure(proposals);
+   fixture.descriptors.values().forEach(c->admin.register("fixture",c,actor(root)));
+   var batch=fixture.batch(json);
+   var body=json.writeValueAsString(Map.of("Arguments",Map.of("operation",batch.operation(),"reason",batch.reason(),"entries",batch.entries())));
+   java.util.function.BiFunction<String,String,org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder> prepare=
+       (key,input)->post(path).header("Authorization",bearer).header("Idempotency-Key",key).contentType(MediaType.APPLICATION_JSON).content(input);
+   http.perform(post(path).with(oauth2Login().clientRegistration(registration)).header("Idempotency-Key","one")
+       .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().is4xxClientError());
+   assertThatThrownBy(()->proposals.prepareInstallation(proposer,batch,"one")).hasMessage("AUTH_ADMIN_REQUIRED");
+   var first=http.perform(prepare.apply("one",body)).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("PENDING")).andReturn();
+   String id=json.readTree(first.getResponse().getContentAsByteArray()).required("proposalId").asText();
+   http.perform(prepare.apply("one",body)).andExpect(jsonPath("$.proposalId").value(id));
+   http.perform(prepare.apply("one",body.replace(batch.reason(),"Altro motivo"))).andExpect(status().isConflict());
+   assertThat(registry.active().orElseThrow().version()).isOne();
+   assertThat(db.sql("select count(*) from ouf_authorization.permission_proposal").query(Long.class).single()).isOne();
+   var other=person("other","tenant-a",Set.of("ente:bootstrap"),Set.of("authorization.policy.admin"));
+   assertThatThrownBy(()->proposals.installationStatus(other,UUID.fromString(id))).hasMessage("AUTH_PROPOSAL_NOT_FOUND");
+   var hash=proposals.card(root,UUID.fromString(id)).proposedHash();
+   var feedback=new PermissionProposalService.Feedback(4,"Ridurre la durata");
+   http.perform(post(THS+id+"/reject").with(oauth2Login().clientRegistration(registration)).with(csrf())
+       .header("If-Match","\"0\"").contentType(MediaType.APPLICATION_JSON)
+       .content(json.writeValueAsBytes(new PermissionProposalService.Confirmation(hash,null,feedback)))).andExpect(status().isOk());
+   http.perform(get(path+"/"+id).header("Authorization",bearer)).andExpect(jsonPath("$.reviewOutcome").value("CHANGES_REQUESTED"))
+       .andExpect(jsonPath("$.feedback.entry").value(4)).andExpect(jsonPath("$.feedback.comment").value(feedback.comment()));
+   var stale=proposals.prepareInstallation(root,batch,"stale");
+   var next=proposals.prepareInstallation(root,batch,"two");
+   var card=proposals.card(root,next.proposalId());
+   assertThat(card.entries()).hasSize(11);
+   http.perform(post(THS+next.proposalId()+"/confirm").with(oauth2Login().clientRegistration(registration)).with(csrf())
+       .header("If-Match","\"0\"").contentType(MediaType.APPLICATION_JSON)
+       .content(json.writeValueAsBytes(new PermissionProposalService.Confirmation(card.proposedHash(),11,null))))
+       .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("PUBLISHED"));
+   http.perform(prepare.apply("two",body)).andExpect(jsonPath("$.finalPolicyRef").value("permissions:2"));
+   http.perform(prepare.apply("stale",body)).andExpect(status().isConflict());
+   http.perform(get(path+"/"+stale.proposalId()).header("Authorization",bearer)).andExpect(status().isConflict());
+   var session=new org.springframework.mock.web.MockHttpSession();
+   http.perform(post(logout).session(session).with(oauth2Login().clientRegistration(registration))).andExpect(status().isForbidden());
+   assertThat(session.isInvalid()).isFalse();
+   http.perform(post(logout).session(session).with(oauth2Login().clientRegistration(registration)).with(csrf()))
+       .andExpect(status().isNoContent());
+   assertThat(session.isInvalid()).isTrue();
+  }finally{
+   ReflectionTestUtils.setField(proposals,"csv",draft);
+   ReflectionTestUtils.setField(proposals,"execution",execution);
+  }
  }
  @Test void csvPolicyAtomicPublicationAndRecovery() throws Exception {
   var fixture=new CsvPolicyTest();

@@ -1,4 +1,58 @@
-# Permessi tramite chatbot e conferma umana
+# Proposte di permessi e conferma umana
+
+## Installazione senza chatbot
+
+Dopo la prima pubblicazione verificare ACTIVE e togliere lo scope temporaneo
+`authorization.bootstrap`. Per preparare e rileggere la proposta usare il bearer HUMAN con
+`authorization.policy.admin`. È la stessa autorità già necessaria per amministrare e rivedere
+le policy. Il servizio verifica sotto lock il superadmin protetto oppure il grant attivo
+`EXECUTE` sulla capability omonima. La scrittura richiede anche la prova del filtro bearer.
+Non occorrono delega, grant MCP o ricevuta firmata. La stessa persona può confermare se è
+ancora amministratrice. Preparazione e conferma restano due azioni separate.
+
+Il [contratto amministrativo](../openapi/authorization-admin-v1.yaml) contiene gli esempi
+JSON completi della richiesta da undici voci, della ricevuta e del riscontro. Il
+[contratto della scheda](../openapi/permission-proposals-v1.yaml) contiene gli schemi
+condivisi, la conferma, il rifiuto e l'uscita.
+
+| Metodo e percorso da inoltrare | Requisiti |
+|---|---|
+| POST `/api/trusted-human/v1/authorization/permission-proposals` | Bearer HUMAN, `authorization.policy.admin`, `Content-Type: application/json`, `Idempotency-Key` |
+| GET `/api/trusted-human/v1/authorization/permission-proposals/{id}` | Stesso ente e proponente, bearer HUMAN, `authorization.policy.admin` |
+| GET `/trusted-human/authorization/?proposal={id}`, `permissions.js`, `permissions.css`, `session.js` nella stessa directory | Sessione THS OIDC |
+| GET `/trusted-human/authorization/api/proposals/{id}` | Sessione HUMAN con `authorization.policy.admin`, restituisce scheda e CSRF |
+| POST `/trusted-human/authorization/api/proposals/{id}/confirm` o `/reject` | Stessa autorità THS, CSRF, `If-Match` e controllo dell'impronta |
+| POST `/trusted-human/authorization/logout` | Sessione THS e CSRF, 204, invalidazione locale della sessione condivisa. Nessuno scope di logout o logout globale IAM |
+
+Conservare nel Gateway i percorsi OIDC esistenti, cookie, query, intestazioni CSRF,
+`X-OUF-Review-Actor`, `Retry-After`, `X-OUF-Permission-Wait` e `X-OUF-Startup`.
+Non esporre queste operazioni come strumenti MCP.
+
+1. Nel piano sostituire le undici proposte con un solo oggetto `Arguments` con
+   `operation` uguale a `INSTALL_CSV_POLICY`, motivazione e `entries` in ordine originale.
+   Includere il catalogo dei ruoli, gli otto grant e i due modelli. Calcolare l'impronta
+   dell'insieme e inviare la chiave stabile nell'header, fuori da `Arguments`.
+2. Registrare la ricevuta e aprire `approvalPath`. I permessi restano invariati fino alla
+   conferma THS. Rileggere lo stato con GET. Su risposta persa senza ID ripetere il POST
+   identico con la stessa chiave e identità. Un cambio di contenuto dà 409
+   `AUTH_IDEMPOTENCY_CONFLICT`. Su errore temporaneo attendere almeno `Retry-After`
+   nel budget persistente del chiamante, anche dopo riavvio. Non cambiare chiave per un timeout.
+3. Solo dopo `PUBLISHED` verificare `finalPolicyRef` e l'intero ACTIVE atteso alla versione 2.
+   `REJECTED` con `CHANGES_REQUESTED` riporta la voce da 1 e il commento non fidato.
+   Non riproporre automaticamente un rifiuto. Per una correzione, `EXPIRED` o 409
+   `AUTH_ACTIVE_CHANGED_NEW_PROPOSAL_REQUIRED` rileggere ACTIVE, verificare il piano
+   e usare una nuova chiave per la nuova proposta. La vecchia chiave non rinnova la scadenza.
+
+**Prerequisiti locali.** Prima della preparazione servono l'origine HTTPS THS, i descrittori
+registrati in Onboarding, row-model e v2 abilitati, tenant e identificativi workload coerenti
+(compreso `ouf.authorization.analysis-mandate.mcp-workload`), e le rotte locali di
+`ouf.onboarding.row-control.enabled=true` con le identità ONBOARDING e AUTHORIZATION
+per l'ente. Il compilatore usa il profilo locale di RowControlGateway senza interrogare
+cataloghi Semantic, UDP o MCP. Un file temporaneamente indisponibile genera attesa.
+Disabilitare il componente o omettere le identità impedisce la compilazione. Conservare
+la configurazione fino alla conferma, che ricompila tutte le voci.
+
+## Preparazione delegata
 
 L'admin OUF può consultare le abilitazioni e preparare una concessione/revoca tramite chatbot. La proposta non modifica ACTIVE. La THS di Onboarding mostra la modifica e la pubblica soltanto dopo una conferma esplicita dell'admin autenticato. Il chatbot non riceve il bearer umano e non dispone di strumenti di conferma.
 

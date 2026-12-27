@@ -66,8 +66,11 @@ class CsvDatabaseMvcTest {
   @ComponentScan(useDefaultFilters=false,includeFilters=@ComponentScan.Filter(
       type=FilterType.ASSIGNABLE_TYPE,classes=HandlerExceptionResolver.class))
   @Import({CsvBinding.class,ProblemHandler.class,RuntimePublicationApi.class,RowAuthorityApi.class,
-      RowExchangeApi.class,RowModelApi.class,AnalysisMandateApi.class})
+      RowExchangeApi.class,RowModelApi.class,AnalysisMandateApi.class,AuthorizationAdminApi.class})
   static class Config {
+    @Bean AuthorizationAdminService admin() {
+      return new AuthorizationAdminService(null,new ObjectMapper().findAndRegisterModules(),null,null,null,null,null,null);
+    }
     @Bean ObjectMapper json() { return JSON; }
     @Bean CanonicalHash hash() { return HASH; }
     @Bean ManagedFileStagingApi staging() { return new ManagedFileStagingApi(null,null,null,null); }
@@ -93,7 +96,35 @@ class CsvDatabaseMvcTest {
   @MockitoBean PermissionDelegationVerifier verifier;
   @MockitoBean RowModelService service;
   @MockitoBean RowCsvPractice csv;
+  @MockitoBean PermissionProposalService proposals;
   MockMvc mvc;
+
+  @Test void installationWaitsForDatabaseAndRejectsMalformedRequests() throws Exception {
+    String path="/api/trusted-human/v1/authorization/permission-proposals";
+    var data=JSON.readTree(java.nio.file.Files.readString(java.nio.file.Path.of("openapi/authorization-admin-v1.yaml")))
+        .path("paths").path(path).path("post").path("requestBody")
+        .path("content").path("application/json").path("example");
+    RequestPostProcessor human=request->{
+      it.comune.trieste.ouf.authorization.TestAuthorization.bind(request,"admin","HUMAN",Set.of("authorization.policy.admin"));
+      TrustedWriteProof.markStatelessBearer(request);
+      return request;
+    };
+    var outage=new DataAccessResourceFailureException("private",new SQLException("private","40001"));
+    when(proposals.prepareInstallation(any(),any(),eq("one"))).thenThrow(outage);
+    when(proposals.installationStatus(any(),any())).thenThrow(outage);
+    for(var request:List.of(post(path).contentType("application/json").content(data.toString()).header("Idempotency-Key","one"),
+                           get(path+"/"+UUID.randomUUID())))
+      mvc.perform(request.with(human)).andExpect(status().isServiceUnavailable()).andExpect(header().string("Retry-After","1"))
+          .andExpect(header().string("X-OUF-Permission-Wait","database")).andExpect(content().string(""));
+    for(String body:List.of("{}",data.toString()+"{}",data.toString().replace("INSTALL_CSV_POLICY","UPSERT"),
+        data.toString().replaceFirst("Arguments","Arguments\":{},\"Arguments")))
+      mvc.perform(post(path).with(human).contentType("application/json").content(body).header("Idempotency-Key","one"))
+          .andExpect(status().isBadRequest());
+    mvc.perform(post(path).with(human).contentType("application/json").content(data.toString())).andExpect(status().isBadRequest());
+    verify(proposals).prepareInstallation(any(),argThat(change->change.entries().size()==11),eq("one"));
+    verify(proposals).installationStatus(any(),any());
+    verifyNoMoreInteractions(proposals);
+  }
 
   @BeforeEach void setup(@Autowired WebApplicationContext context) {
     mvc=MockMvcBuilders.webAppContextSetup(context).build();

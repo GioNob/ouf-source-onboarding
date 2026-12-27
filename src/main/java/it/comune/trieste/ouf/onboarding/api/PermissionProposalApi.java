@@ -30,18 +30,19 @@ public class PermissionProposalApi {
    }
    if(type==PermissionProposalService.Change.class){
     for(var revision:arguments.path("capabilityRevisions"))CapabilityRevision.requireJsonInteger(revision);
-    if(arguments.has("entries")||"INSTALL_CSV_POLICY".equals(arguments.path("operation").asText())){
-     var entries=arguments.path("entries");
-     if(arguments.size()!=3||!arguments.path("reason").isTextual()||!entries.isArray()||entries.isEmpty()||entries.size()>32)
-      throw new IllegalArgumentException("AUTH_POLICY_ENTRIES_INVALID");
-     for(var entry:entries){
-      if(entry.has("entries")||!entry.path("reason").isTextual())throw new IllegalArgumentException("AUTH_POLICY_ENTRIES_INVALID");
-      for(var revision:entry.path("capabilityRevisions"))CapabilityRevision.requireJsonInteger(revision);
-     }
-    }
+    if(arguments.has("entries")||"INSTALL_CSV_POLICY".equals(arguments.path("operation").asText()))validateInstallation(arguments);
    }
    return admin.parse(arguments,type);
   }catch(java.io.IOException | java.time.format.DateTimeParseException e){throw new IllegalArgumentException("invalid body",e);}
+ }
+ static void validateInstallation(com.fasterxml.jackson.databind.JsonNode arguments){
+   var entries=arguments.path("entries");
+   if(!"INSTALL_CSV_POLICY".equals(arguments.path("operation").asText())||arguments.size()!=3||!arguments.path("reason").isTextual()||!entries.isArray()||entries.isEmpty()||entries.size()>32)
+    throw new IllegalArgumentException("AUTH_POLICY_ENTRIES_INVALID");
+   for(var entry:entries){
+    if(entry.has("entries")||!entry.path("reason").isTextual())throw new IllegalArgumentException("AUTH_POLICY_ENTRIES_INVALID");
+    for(var revision:entry.path("capabilityRevisions"))CapabilityRevision.requireJsonInteger(revision);
+   }
  }
  private PermissionDelegationVerifier.Delegated caller(HttpServletRequest r,byte[] raw,String cap){return verifier.verify(r.getHeader("X-OUF-Authorization-Receipt"),r.getRequestURI(),cap,raw);}
  @PostMapping("/read") Object read(@RequestBody byte[] raw,HttpServletRequest r){var p=caller(r,raw,PermissionProposalService.READ).principal();var q=body(raw,Query.class);if("EXPIRY".equals(q.view())||"ROLES".equals(q.view())||"CAPABILITIES".equals(q.view())){if(q.subjectId()!=null||q.externalRoleRef()!=null||q.limit()!=null||q.after()!=null||q.policyRef()!=null)throw new IllegalArgumentException("catalogue view does not accept grant filters");if("EXPIRY".equals(q.view()))return service.expiry(p);return "ROLES".equals(q.view())?service.roleCatalogue(p):service.humanCapabilities(p);}if(q.view()!=null&&!"GRANTS".equals(q.view()))throw new IllegalArgumentException("invalid view");return service.access(p,q.subjectId(),q.externalRoleRef(),q.limit()==null?100:q.limit(),q.after(),q.policyRef());}

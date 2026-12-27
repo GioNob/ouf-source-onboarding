@@ -13,7 +13,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Delegated preparation and direct human confirmation are distinct entry points. */
+/** Delegated and administrative preparation share one compiler. Decisions require THS review. */
 @Service
 public class PermissionProposalService {
  public static final String READ="authorization.permissions.read", PROPOSE="authorization.permissions.propose", STATUS="authorization.proposal.read";
@@ -285,7 +285,24 @@ public class PermissionProposalService {
   return proposed;
  }
  @Transactional public Receipt propose(PrincipalContext p,Change change,String idempotency){
-  var active=delegated(p,PROPOSE,"COMMAND");
+  return prepare(p,change,idempotency,delegated(p,PROPOSE,"COMMAND"),false);
+ }
+ @Transactional public Receipt prepareInstallation(PrincipalContext p,Change change,String key){
+  if(change==null||!change.installation())throw new IllegalArgumentException("AUTH_INSTALLATION_REQUIRED");
+  return prepare(p,change,key,review.authorized(p),true);
+ }
+ @Transactional public Receipt installationStatus(PrincipalContext p,UUID id){
+  var active=review.authorized(p);
+  var q=load(id,p.tenantId());
+  if(!q.subject().equals(p.subjectId())||!q.change().installation())throw fail(HttpStatus.NOT_FOUND,"AUTH_PROPOSAL_NOT_FOUND");
+  return installationReceipt(q,active);
+ }
+ private Receipt installationReceipt(Proposal q,PolicyBundle active){
+  if(state(q).equals("PENDING")&&(!q.baseRef().equals(ref(active))||!q.baseHash().equals(hash.of(active))))
+   throw fail(HttpStatus.CONFLICT,"AUTH_ACTIVE_CHANGED_NEW_PROPOSAL_REQUIRED");
+  return receipt(q);
+ }
+ private Receipt prepare(PrincipalContext p,Change change,String idempotency,PolicyBundle active,boolean administrative){
   validate(change,p);
   change.capabilityRevisions().values().forEach(CapabilityRevision::requirePublishable);
   if(idempotency==null||!idempotency.matches("[A-Za-z0-9_.:-]{1,128}"))throw new IllegalArgumentException("AUTH_IDEMPOTENCY_REQUIRED");
@@ -294,11 +311,12 @@ public class PermissionProposalService {
    var q=load(existing.get(),p.tenantId());
    var replay=change.capabilityRevisions().isEmpty()?change:withV1Defaults(change,basePolicy(q));
    if(!q.requestHash().equals(hash.of(replay)))throw fail(HttpStatus.CONFLICT,"AUTH_IDEMPOTENCY_CONFLICT");
-   return receipt(q);
+   return administrative?installationReceipt(q,active):receipt(q);
   }
   change=withV1Defaults(change,active);
   var requestHash=hash.of(change);
-  if(db.sql("select count(*) from ouf_authorization.permission_proposal where tenant_id=:tenant and state='PENDING' and expires_at>clock_timestamp()").param("tenant",p.tenantId()).query(Long.class).single()>=1000)throw fail(HttpStatus.TOO_MANY_REQUESTS,"AUTH_PROPOSAL_LIMIT");
+  if(db.sql("select count(*) from ouf_authorization.permission_proposal where tenant_id=:tenant and state='PENDING' and expires_at>clock_timestamp()").param("tenant",p.tenantId()).query(Long.class).single()>=1000)
+   throw new DomainFailure(HttpStatus.TOO_MANY_REQUESTS,"AUTH_PROPOSAL_LIMIT","AUTH_PROPOSAL_LIMIT",Map.of("retryable",true,"retryAfter",60));
   var beforeRoles=roles.current(p.tenantId());
   var time=now();
   var expires=time.plusSeconds(900);

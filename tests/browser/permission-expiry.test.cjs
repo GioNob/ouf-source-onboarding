@@ -1,6 +1,6 @@
 const test=require('node:test'), assert=require('node:assert/strict');
 const source=require('node:fs').readFileSync('src/main/resources/ths/permissions.js','utf8');
-for(const batch of [false,true])for(const scenario of ['committed','pending','changed','expired','revoked','exhausted',...(batch?['missing','member','database','feedback','removed']:[])]){
+for(const batch of [false,true])for(const scenario of ['committed','pending','changed','expired','revoked','exhausted',...(batch?['missing','member','database','configuration','feedback','removed','logout']:[])]){
  test((batch?'politica CSV: ':'rinnovo con interruzione: ')+scenario,async()=>{
   const nodes=[],fields=new Map(),storage=new Map(),calls=[];
   let time=Date.parse('2026-12-01T00:00:00Z');
@@ -26,6 +26,11 @@ for(const batch of [false,true])for(const scenario of ['committed','pending','ch
   }
   const ThsSession={bind(){},async fetch(url,options){
    calls.push(options.method||'GET');
+   if(scenario==='logout'&&options.method==='POST'){
+    assert.ok(url.endsWith('/logout'));
+    assert.equal(options.headers.h,'t');
+    return new Response(null,{status:204});
+   }
    if(options.method==='POST'&&batch){
     const body=JSON.parse(options.body);
     if(scenario==='feedback'){
@@ -35,6 +40,7 @@ for(const batch of [false,true])for(const scenario of ['committed','pending','ch
     }
     assert.equal(body.shownEntries,11);
    }
+   if(scenario==='configuration'&&calls.length===2)return new Response(null,{status:503,headers:{'Retry-After':'60'}});
    if(scenario==='database'&&calls.length===2)return new Response(null,{status:503,headers:{'X-OUF-Permission-Wait':'database','Retry-After':'60'}});
    if(calls.length===2)throw new TypeError('offline');
    if(calls.length===4)return Response.json({state:'PUBLISHED',finalPolicyRef:'site:2'});
@@ -51,6 +57,13 @@ for(const batch of [false,true])for(const scenario of ['committed','pending','ch
    setTimeout(fn,ms){if(ms!==8000){time+=ms;fn();}},clearTimeout(){}});
   await new Promise(resolve=>setImmediate(resolve));
   const output=nodes.map(n=>n.textContent).join(' ');
+  if(scenario==='logout'){
+   await get('logout').onclick();
+   assert.deepEqual(calls,['GET','POST']);
+   assert.equal(get('review').hidden,true);
+   assert.match(get('status').textContent,/Sessione chiusa/);
+   return;
+  }
   if(batch){
    get('checked').checked=true;get('checked').onchange();
    if(scenario==='removed'){
@@ -80,8 +93,8 @@ for(const batch of [false,true])for(const scenario of ['committed','pending','ch
   get('checked').checked=true;
   get('decision').onsubmit({preventDefault(){}});
   await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual(calls,scenario==='exhausted'?['GET']:['pending','database'].includes(scenario)?['GET','POST','GET','POST']:['GET','POST','GET']);
-  if(scenario==='database')assert.ok(time>=Date.parse('2026-12-01T00:01:00Z'));
-  if(['committed','pending','database'].includes(scenario))assert.match(get('status').textContent,batch?/Modifica pubblicata/:/Rinnovo pubblicato/);
+  assert.deepEqual(calls,scenario==='exhausted'?['GET']:['pending','database','configuration'].includes(scenario)?['GET','POST','GET','POST']:['GET','POST','GET']);
+  if(['database','configuration'].includes(scenario))assert.ok(time>=Date.parse('2026-12-01T00:01:00Z'));
+  if(['committed','pending','database','configuration'].includes(scenario))assert.match(get('status').textContent,batch?/Modifica pubblicata/:/Rinnovo pubblicato/);
  });
 }
