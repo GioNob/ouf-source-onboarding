@@ -398,7 +398,10 @@ function internetNotice(parent,kind,count) {
     fields.name.oninput();
     const options={YES:'Sì',NO:'No',UNKNOWN:'Non so'};
     fields.territorial=select(catalog,'Descrive soprattutto dove si trovano le cose?',options,saved.territorial);
-    fields.hvd=select(catalog,'Rientra nei dati di elevato valore europei?',options,saved.hvd);
+    // Without European categories in this installation there is nothing to declare.
+    const declarable=Object.keys(f.categories).length>0;
+    fields.hvd=select(catalog,'Rientra nei dati di elevato valore europei?',declarable?options:{NO:'No'},declarable?saved.hvd:'NO');
+    fields.hvd.parentNode.hidden=!declarable;
     fields.category=select(catalog,'Categoria europea',f.categories,saved.category);
     add(catalog,'p','Se scegli «Non so», la risposta vale «No». Registro il dubbio nella pratica senza inviarlo all’ufficio.');
     fields.hvd.onchange=()=>{fields.category.parentNode.hidden=fields.category.disabled=fields.hvd.value!=='YES';};

@@ -636,3 +636,15 @@ test('il cambio di esposizione avvisa il ritiro anche durante la verifica',async
   await wait();
   assert.deepEqual(events,['ouf-internet-changed']);
 });
+
+test('senza categorie europee la domanda non compare e vale no',async()=>{
+  const p=start({...view,form:{...view.form,categories:{}}});
+  await wait();
+  const label=p.find('Rientra nei dati di elevato valore europei?');
+  assert.equal(label.hidden,true);
+  assert.equal(label.children[0].value,'NO');
+  assert.equal(p.find('Categoria europea').hidden,true);
+  const shown=start(view);
+  await wait();
+  assert.equal(shown.find('Rientra nei dati di elevato valore europei?').hidden,false);
+});
