@@ -356,18 +356,19 @@ function internetNotice(parent,kind,count) {
         for (const signal of overridable) accepts.push({c,signal,accept});
       }
       if (!available) return;
-      const updateBox=()=>{
+      let removed=false;
+      const updateBox=(confirmed=false)=>{
         box.disabled=!!accept && !accept.checked;
         if (box.disabled) box.checked=false;
-        else if (previous && !flags.has('TAX_CODE') && !flags.has('NEW_VALUE')) box.checked=true;
+        else if (!removed && (previous || confirmed) && !flags.has('TAX_CODE') && !flags.has('NEW_VALUE')) box.checked=true;
       };
       updateBox();
       const header=edit(row,'Nome nel file',previous?.header || suggestHeader(c.field,headers),63);
       header.setAttribute('aria-label','Nome nel file \u00b7 '+title);
       header.pattern='[a-z][a-z0-9_]{0,62}';
       const toggle=()=>{header.disabled=!box.checked; header.parentNode.hidden=!box.checked;};
-      box.onchange=toggle;
-      if (accept) accept.onchange=()=>{updateBox(); toggle();};
+      box.onchange=()=>{removed=!box.checked; toggle();};
+      if (accept) accept.onchange=()=>{updateBox(true); toggle();};
       toggle();
       checks.push({c,box,header});
     });
@@ -425,23 +426,61 @@ function internetNotice(parent,kind,count) {
         some && !lists.length?'Non c’è una colonna con un elenco ufficiale disponibile. La tabella non esce.':'';
     }
     update();
+    form.noValidate=true;
+    const errorsByField=new Map();
+    columns.tabIndex=values.tabIndex=-1;
+    function validate() {
+      const missing=[];
+      function checkField(field,text,invalid=!field.value.trim() || field.validity?.valid===false) {
+        let note=errorsByField.get(field);
+        if (!note && invalid) {
+          note=add(field===columns?columns:field.parentNode,'small','','notice');
+          note.id='internet-error-'+errorsByField.size;
+          errorsByField.set(field,note);
+          field.setAttribute('aria-describedby',note.id);
+        }
+        if (!note) return;
+        note.hidden=!invalid;
+        note.textContent=invalid?text:'';
+        field.setAttribute('aria-invalid',String(!!invalid));
+        if (invalid) missing.push([field,text]);
+      }
+      checkField(reason,'Scrivi perché puoi pubblicare queste righe.');
+      if (!which.disabled) {
+        checkField(which,'Scegli una colonna con elenco ufficiale.');
+        const count=exclude.filter(([,box])=>box.checked).length;
+        if (exclude.length) checkField(values,'Scegli quali voci lasciare fuori e quali tenere.',!count || count===exclude.length);
+      }
+      checkField(columns,'Scegli almeno una colonna.',!checks.some(x=>x.box.checked));
+      for (const {box,header} of checks) if (box.checked)
+        checkField(header,'Controlla il nome della colonna nel file.');
+      const prompts={title:'Scrivi il titolo.',description:'Scrivi la descrizione.',name:'Controlla il nome nell’indirizzo internet.',
+        theme:'Scegli il tema.',office:'Scegli l’ufficio.',frequency:'Indica ogni quanto cambia la tabella.',
+        territorial:'Indica se la tabella descrive dove si trovano le cose.',
+        hvd:'Indica se sono dati di elevato valore europei.',category:'Scegli la categoria europea.'};
+      for (const [key,field] of Object.entries(fields)) if (!field.disabled) checkField(field,prompts[key]);
+      if (missing.length) {
+        message(missing.map(([,text])=>text).join(' '));
+        missing[0][0].focus();
+        return false;
+      }
+      return true;
+    }
     form.onsubmit=e=>{
       e.preventDefault();
-      if (rest.hidden || prepare.disabled || closed) return;
+      if (rest.hidden || prepare.disabled || closed || !validate()) return;
       const input=Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.value]));
       input.answer=answer;
       input.reason=reason.value;
       if (answer==='SOME_ROWS') {
         input.criterion=key(lists[which.value]);
         input.out=exclude.filter(([,b])=>b.checked).map(([id])=>id).sort();
-        if (!input.out.length || input.out.length===exclude.length) return message('Scegli quali voci lasciare fuori e quali tenere.',true);
       }
       input.columns=checks.filter(x=>x.box.checked).map(x=>({...key(x.c),header:x.header.value}));
       input.accepted=accepts.filter(x=>x.accept.checked &&
         (x.signal!=='FORMULA' || input.columns.some(col=>same(col,x.c))))
         .map(x=>({...key(x.c),signal:x.signal}));
       input.rows=rows.filter(row=>retained.get(row.id)?.checked!==false);
-      if (!input.columns.length) return message('Scegli almeno una colonna.',true);
       sendRule(input);
     };
   }
@@ -471,7 +510,10 @@ function internetNotice(parent,kind,count) {
     }
     const label=s=>{const c=f.columns.find(c=>same(c,s)); return c?.label || c?.field || 'Colonna riservata';};
     const emptyHeld=d.rows===0 && d.toDecide>0;
-    if (emptyHeld) button(body,'Righe da decidere',()=>preview('HELD'));
+    const pending=d.toDecide>0;
+    const partialWarning=pending?(d.toDecide===1?'1 riga su '+(d.rows+1)+' aspetta':d.toDecide+' righe su '+(d.rows+d.toDecide)+' aspettano')+
+      ' la tua decisione. '+(d.rows===1?'Se pubblichi adesso ne esce solo 1.':d.rows?'Se pubblichi adesso ne escono solo '+d.rows+'.':''):'';
+    if (pending) button(body,'Righe da decidere',()=>preview('HELD'),'primary');
     const summary=add(body,'section');
     add(summary,'h3',r.title);
     add(summary,'p',r.description);
@@ -514,15 +556,18 @@ function internetNotice(parent,kind,count) {
         !d.rows?'La bozza è vuota. Cambia le scelte per includere almeno una riga.':
         !viewedOut?'Apri «Righe escluse» prima di approvare.':
         !viewed?'Controlla «Vedi il file».':'Per approvare premi «Pubblica su internet».';
-      const held=!dirty && d.toDecide?d.toDecide+(d.toDecide===1?' riga da decidere.':' righe da decidere.'):'';
-      message([page.state.published?'Il file è su internet.':'Il file non è ancora su internet.',next,held].filter(Boolean).join(' '));
+      const state=page.state.published?'Il file è su internet.':'Il file non è ancora su internet.';
+      message(pending && !dirty ? partialWarning+' '+(emptyHeld || !viewedOut || !viewed?next:'Apri «Righe da decidere».')+' '+state : state+' '+next);
       if (dirty) {
         add(confirmArea,'p','Prepara una nuova bozza per vedere le righe scelte.');
         button(confirmArea,'Aggiorna la bozza',()=>sendRule({...input,accepted,rows:[...decisions.values()]}));
       } else if (d.rows>0 && viewed && viewedOut && page.ready) {
         add(confirmArea,'p','Puoi approvare fino al '+date(page.expires)+'.');
         add(confirmArea,'p',notice,'notice');
-        button(confirmArea,'Pubblica su internet',()=>command('decide',{cardHash:page.cardHash,decision:'APPROVE'}));
+        button(confirmArea,'Pubblica su internet',()=>{
+          if (pending && !confirm(partialWarning+' Vuoi pubblicare comunque?')) return;
+          return command('decide',{cardHash:page.cardHash,decision:'APPROVE'});
+        },pending?'secondary':'');
       }
     }
     function table(parent,data,rows,part) {
@@ -664,7 +709,7 @@ function internetNotice(parent,kind,count) {
       }
     }
     for (const [part,name] of [['FILE','Vedi il file'],['HELD','Righe da decidere'],['OUT','Righe escluse']]) {
-      if (part==='HELD' && emptyHeld) continue;
+      if (part==='HELD' && pending) continue;
       button(summary,name,()=>preview(part));
     }
     confirmFile();
@@ -681,7 +726,8 @@ function internetNotice(parent,kind,count) {
     const active=['ACTIVE','HELD'].includes(state?.status);
     if (!page.stopping && (publicFile || state?.status==='ACTIVE' || page.publishing))
       button(actions,'Togli da internet',stop,'danger');
-    button(actions,'Aggiorna lo stato',()=>{polls=0;return refresh(false,true);});
+    button(actions,'Aggiorna lo stato',()=>{polls=0;return refresh(false,true);})
+      .setAttribute('aria-label','Aggiorna lo stato della pubblicazione su internet');
     if (page.history.length) {
       const history=add(actions,'details');
       add(history,'summary','Storia delle modifiche');

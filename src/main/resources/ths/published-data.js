@@ -472,7 +472,7 @@
       decisions();
       choices();
     } else child(panel,'p','Sto verificando quali colonne sono pubbliche.');
-    button(panel,'Aggiorna lo stato',()=>location.reload());
+    button(panel,'Aggiorna lo stato',()=>location.reload()).setAttribute('aria-label','Aggiorna lo stato dei dati pubblicati');
     if (page.history.length) {
       const history=child(panel,'details');
       child(history,'summary','Storia delle modifiche');
