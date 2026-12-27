@@ -92,6 +92,8 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
       throw new Failure("SOURCE_REQUEST_REJECTED", null);
+    } catch (javax.net.ssl.SSLHandshakeException refused) {
+      throw new Failure("SOURCE_UNAVAILABLE",null);
     } catch (javax.net.ssl.SSLException identity) {
       throw new Failure("SOURCE_RESPONSE_INVALID", null);
     } catch (IOException network) {

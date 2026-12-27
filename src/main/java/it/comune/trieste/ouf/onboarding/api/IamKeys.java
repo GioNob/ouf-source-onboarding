@@ -146,6 +146,8 @@ final class IamKeys implements JwtDecoder {
           throw new StartupCheck.Invalid(until);
         }
         body = response.body().byteStream().readNBytes(1048577);
+      } catch (javax.net.ssl.SSLHandshakeException refused) {
+        throw new StartupCheck.Waiting();
       } catch (javax.net.ssl.SSLException invalid) {
         throw new StartupCheck.Invalid();
       } catch (IOException | NumberFormatException unavailable) {

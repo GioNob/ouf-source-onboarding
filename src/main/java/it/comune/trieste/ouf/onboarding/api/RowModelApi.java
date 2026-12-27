@@ -97,9 +97,7 @@ public class RowModelApi {
             instanceof java.security.cert.X509Certificate[] chain) || chain.length==0 || chain[0]==null)
       throw new SecurityException();
     try {
-      chain[0].checkValidity();
-      byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded());
-      if (!HexFormat.of().formatHex(digest).equals(gatewayCert)) throw new SecurityException();
+      if (!TlsIdentity.of(chain[0]).equals(gatewayCert)) throw new SecurityException();
     } catch (java.security.GeneralSecurityException e) { throw new SecurityException(); }
     var jwt=token.jwt();
     var actor=token.getPrincipal().context();

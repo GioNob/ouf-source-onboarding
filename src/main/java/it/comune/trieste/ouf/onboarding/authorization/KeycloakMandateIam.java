@@ -49,8 +49,10 @@ final class KeycloakMandateIam implements MandateIam, Configured.Owner {
 
   // The bundle must be declared. The files it names are read at the first use.
   private static Configured<HttpClient> client(AnalysisMandateSettings.Keycloak config, SslBundles bundles) {
-    var bundle = bundles.getBundle(config.sslBundle());
-    return Configured.once("CURRENT_RIGHTS", () -> client(config, bundle));
+    bundles.getBundle(config.sslBundle());
+    var client = Configured.once("CURRENT_RIGHTS", () -> client(config, bundles.getBundle(config.sslBundle())));
+    bundles.addBundleUpdateHandler(config.sslBundle(), updated -> client.invalidate());
+    return client;
   }
 
   private static HttpClient client(AnalysisMandateSettings.Keycloak config, SslBundle bundle) {

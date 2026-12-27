@@ -35,6 +35,9 @@ class RowCustodyRouteTest {
   private final JdbcClient database=mock(JdbcClient.class,RETURNS_DEEP_STUBS);
   private Consumer<String> withoutRoutes=content->{};
   private KeyPair keys;
+  private java.security.cert.X509Certificate workload;
+  private Consumer<SslBundle> refresh;
+  private String thumbprint;
 
   @BeforeEach void identity() throws Exception {
     keys=KeyPairGenerator.getInstance("RSA").generateKeyPair();
@@ -65,9 +68,15 @@ class RowCustodyRouteTest {
       when(store.aliases()).thenAnswer(call->Collections.enumeration(List.of(name)));
       when(store.isKeyEntry(name)).thenReturn(true);
       var certificate=mock(java.security.cert.X509Certificate.class,RETURNS_DEEP_STUBS);
+      when(certificate.getSubjectAlternativeNames()).thenReturn(null);
+      when(certificate.getExtendedKeyUsage()).thenReturn(null);
       when(certificate.getPublicKey().getEncoded()).thenReturn(name.getBytes(StandardCharsets.UTF_8));
       when(certificate.getEncoded()).thenReturn(name.getBytes(StandardCharsets.UTF_8));
-      when(store.getCertificate(name)).thenReturn(certificate);
+      if("onboarding-mtls".equals(name)) {
+        doAnswer(call->{ refresh=call.getArgument(1); return null; }).when(ssl).addBundleUpdateHandler(eq(name),any());
+        when(store.getCertificateChain(name)).thenAnswer(call->new java.security.cert.Certificate[]{workload==null?certificate:workload});
+      } else when(store.getCertificateChain(name)).thenReturn(new java.security.cert.Certificate[]{certificate});
+      when(tls.getManagers().getTrustManagers()).thenReturn(new javax.net.ssl.TrustManager[]{mock(javax.net.ssl.X509TrustManager.class)});
       when(tls.createSslContext()).thenReturn(javax.net.ssl.SSLContext.getDefault());
     }
     var db=database;
@@ -89,6 +98,51 @@ class RowCustodyRouteTest {
     return out;
   }
 
+  @Test void renewalKeepsCsvBindingAndWaitsForTheReplacementToken() throws Exception {
+    workload=it.comune.trieste.ouf.onboarding.api.RowAuthorityApiTest.certificate("primo");
+    var gateway=gateway(routes->{});
+    var before=gateway.rehearsalProfile(TENANT,"csv-1").binding();
+    var key=new RowControlGateway.Key(TENANT,"$CSV","ONBOARDING","UDP","CHECK");
+    var old=(RowControlGateway.Route)installed(gateway,"routes").get(key);
+    var digest=java.security.MessageDigest.getInstance("SHA-256");
+    thumbprint=Base64.getUrlEncoder().withoutPadding().encodeToString(digest.digest(workload.getEncoded()));
+    Files.writeString(old.credential(),token(old.client(),old.scope(),key.source()));
+    workload=it.comune.trieste.ouf.onboarding.api.RowAuthorityApiTest.certificate("rinnovato");
+    refresh.accept(null);
+    assertThat(gateway.rehearsalProfile(TENANT,"csv-1").binding()).isEqualTo(before);
+    var renewed=gateway.workloadHttp(TENANT,old.client(),null,null);
+    refresh.accept(null);
+    assertThat(gateway.workloadHttp(TENANT,old.client(),null,null)).isNotSameAs(renewed);
+    var routes=installed(gateway,"routes");
+    var current=(RowControlGateway.Route)routes.get(key);
+    assertThat(current.http()).isNotSameAs(old.http());
+    var client=mock(java.net.http.HttpClient.class);
+    var direct=new RowControlGateway.Route(current.post(),current.exchange(),current.lookup(),current.credential(),
+        current.fingerprint(),client,key,current.client(),current.scope(),false);
+    @SuppressWarnings("unchecked") var writable=(Map<RowControlGateway.Key,RowControlGateway.Route>)routes;
+    writable.put(key,direct);
+    org.assertj.core.api.ThrowableAssert.ThrowingCallable send=()->ReflectionTestUtils.invokeMethod(gateway,"send",
+        direct,direct.post(),null,JSON.createObjectNode(),4096,4096,(java.util.function.BooleanSupplier)()->true);
+    assertThatThrownBy(send).isInstanceOf(RowDelivery.Transient.class);
+    verifyNoInteractions(client);
+    thumbprint=Base64.getUrlEncoder().withoutPadding().encodeToString(digest.digest(workload.getEncoded()));
+    Files.writeString(current.credential(),token(current.client(),current.scope(),key.source()));
+    var response=mock(java.net.http.HttpResponse.class);
+    var session=mock(javax.net.ssl.SSLSession.class);
+    when(session.getLocalCertificates()).thenReturn(new java.security.cert.Certificate[]{workload});
+    when(response.sslSession()).thenReturn(Optional.of(session));
+    when(response.headers()).thenReturn(java.net.http.HttpHeaders.of(Map.of("Cache-Control",List.of("no-store")),(k,v)->true));
+    when(response.statusCode()).thenReturn(200);
+    when(response.body()).thenReturn(new java.io.ByteArrayInputStream("{}".getBytes(StandardCharsets.US_ASCII)));
+    doThrow(new javax.net.ssl.SSLHandshakeException("rotation")).doReturn(response).when(client).send(any(),any());
+    assertThatThrownBy(send).isInstanceOf(RowDelivery.Transient.class);
+    assertThatCode(send).doesNotThrowAnyException();
+    verify(client,times(2)).send(any(),any());
+    workload=it.comune.trieste.ouf.onboarding.api.RowAuthorityApiTest.certificate("altro-ruolo");
+    refresh.accept(null);
+    assertThatThrownBy(()->gateway.rehearsalProfile(TENANT,"csv-1")).isInstanceOf(DomainFailure.class);
+  }
+
   @Test void disabledRouteIsIgnoredEvenIfTheOptionalProfileRemains() throws Exception {
     var before=gateway(routes->{}).rehearsalProfile(TENANT,"csv-1");
     var off=gateway(routes->routes.add(((com.fasterxml.jackson.databind.node.ObjectNode)routes.get(0)).deepCopy().put("operation","OPEN_DATA")));
@@ -101,7 +155,8 @@ class RowCustodyRouteTest {
     var claims=new JWTClaimsSet.Builder().issuer("https://issuer.invalid").audience("test").expirationTime(Date.from(Instant.now().plusSeconds(300)))
         .issueTime(new Date()).subject("service").jwtID(UUID.randomUUID().toString())
         .claim("acr","1").claim("ouf_actor_type","SERVICE").claim("tenant_id",TENANT).claim("scope",scope)
-        .claim("azp",client).claim("source_id",source).build();
+        .claim("azp",client).claim("source_id",source)
+        .claim("cnf",thumbprint==null?null:Map.of("x5t#S256",thumbprint)).build();
     var token=new SignedJWT(new JWSHeader(JWSAlgorithm.RS256),claims);
     token.sign(new RSASSASigner(keys.getPrivate()));
     return token.serialize();

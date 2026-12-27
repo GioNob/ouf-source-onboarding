@@ -55,11 +55,20 @@ public final class Configured<T> {
 
   public T get() {
     if (!once) return load();
-    if (kept!=null) return kept;
+    T current=kept;
+    if (current!=null) return current;
     synchronized (this) {
       if (kept==null) kept=load();
       return kept;
     }
+  }
+
+  boolean current(T value) { return kept==value; }
+
+  public synchronized T invalidate() {
+    T old=kept;
+    kept=null;
+    return old;
   }
 
   public State state() {

@@ -6,7 +6,59 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
-class RowAuthorityApiTest {
+public class RowAuthorityApiTest {
+  @Test void commonTlsIdentities() throws Exception {
+    var request=new MockHttpServletRequest();
+    request.setSecure(true);
+    var vectors=new com.fasterxml.jackson.databind.ObjectMapper().readTree(
+        getClass().getResourceAsStream("/vettori/vettori.json")).required("vectors");
+    for(var entry:vectors.properties()) {
+      var name=entry.getKey();
+      var leaf=certificate(name);
+      leaf.verify(certificate("ca").getPublicKey());
+      request.setAttribute("jakarta.servlet.request.X509Certificate",new java.security.cert.X509Certificate[]{leaf});
+      var expected=entry.getValue();
+      assertEquals(!expected.isNull(),RowAuthorityApi.trustedPeer(request,"sha256:"+
+          (expected.isNull()?java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+              .digest(leaf.getEncoded())):expected.asText())),name);
+      assertEquals(name.equals("primo") || name.equals("rinnovato"),
+          RowAuthorityApi.trustedPeer(request,"sha256:"+vectors.required("primo").asText()),name);
+    }
+    assertNotEquals(certificate("primo").getPublicKey(),certificate("rinnovato").getPublicKey());
+  }
+
+  public static java.security.cert.X509Certificate certificate(String name) throws Exception {
+    try(var pem=RowAuthorityApiTest.class.getResourceAsStream("/vettori/"+name+".pem")) {
+      return (java.security.cert.X509Certificate)java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(pem);
+    }
+  }
+  @Test void rejectsExpiredLeafAndForeignAuthority() throws Exception {
+    var request=new MockHttpServletRequest();
+    request.setSecure(true);
+    var leaf=certificate("primo");
+    var expired=org.mockito.Mockito.mock(java.security.cert.X509Certificate.class);
+    org.mockito.Mockito.when(expired.getSubjectAlternativeNames()).thenReturn(leaf.getSubjectAlternativeNames());
+    org.mockito.Mockito.doThrow(new java.security.cert.CertificateExpiredException()).when(expired).checkValidity();
+    request.setAttribute("jakarta.servlet.request.X509Certificate",new java.security.cert.X509Certificate[]{expired});
+    assertFalse(RowAuthorityApi.trustedPeer(request,"sha256:"+it.comune.trieste.ouf.onboarding.application.TlsIdentity.of(leaf)));
+
+    // JSSE validates the chain before the servlet gets its request attribute.
+    var store=java.security.KeyStore.getInstance("PKCS12");
+    store.load(null,null);
+    var factory=javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+    var chain=new java.security.cert.X509Certificate[]{leaf};
+    store.setCertificateEntry("anchor",certificate("altro-ruolo"));
+    factory.init(store);
+    var foreign=(javax.net.ssl.X509TrustManager)factory.getTrustManagers()[0];
+    assertThrows(java.security.cert.CertificateException.class,()->foreign.checkClientTrusted(chain,"EC"));
+    assertThrows(java.security.cert.CertificateException.class,()->foreign.checkServerTrusted(chain,"EC"));
+    store.setCertificateEntry("anchor",certificate("ca"));
+    factory.init(store);
+    var local=(javax.net.ssl.X509TrustManager)factory.getTrustManagers()[0];
+    local.checkClientTrusted(chain,"EC");
+    local.checkServerTrusted(chain,"ECDHE_ECDSA");
+  }
+
   @Test void preservesConflictLimitAndTemporaryStatusWithoutExposingDetails() {
     var api=new RowAuthorityApi(null,null);
     for (int status:List.of(409,413,503)) {
