@@ -53,6 +53,12 @@ class CodelistMixedTest {
     when(nothing.optional()).thenReturn(Optional.empty());
     doReturn(nothing).when(never).query(org.mockito.ArgumentMatchers.<RowMapper<Object>>any());
     when(db.sql(contains("csv_row_refusal"))).thenReturn(never);
+    // The columns of this practice already have their permanent identity.
+    var registered=mock(JdbcClient.StatementSpec.class,RETURNS_SELF);
+    var known=mock(JdbcClient.MappedQuerySpec.class);
+    when(known.single()).thenReturn(true);
+    doReturn(known).when(registered).query(Boolean.class);
+    when(db.sql(contains("ouf_onboarding.source_column_version"))).thenReturn(registered);
     var strings=mock(JdbcClient.MappedQuerySpec.class);
     when(sql.query(String.class)).thenReturn(strings);
     when(strings.list()).thenReturn(List.of(pin.at("/evidenceHashes/0").asText()));
