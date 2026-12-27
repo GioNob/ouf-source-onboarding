@@ -9,19 +9,27 @@ spring:
     hikari:
       # Short queries only: compiling one can take seconds, running it takes milliseconds.
       connection-init-sql: set jit=off
+      initialization-fail-timeout: -1
+      data-source-properties:
+        connectTimeout: 4
+        loginTimeout: 5
   flyway:
     schemas: ouf_onboarding
     default-schema: ouf_onboarding
     create-schemas: true
 management:
   endpoints.web.exposure.include: health,info,metrics,prometheus
+  # StartupAvailability checks the pool without making every health request acquire a connection.
+  health.db.enabled: false
   endpoint.health:
     probes.enabled: true
+    group.liveness.include: livenessState
+    group.readiness.include: readinessState,startup
     # The functions that wait for a file of the installation: names and states only. The rest of the health tells no detail.
     group.functions:
-      include: configuration
+      include: configuration,startup
       show-details: always
-      status.order: INVALID,WAITING,UP
+      status.order: DOWN,OUT_OF_SERVICE,INVALID,WAITING,UP
 ouf:
   onboarding:
     csv-meaning-review-enabled: ${OUF_ONBOARDING_CSV_MEANING_REVIEW_ENABLED:false}

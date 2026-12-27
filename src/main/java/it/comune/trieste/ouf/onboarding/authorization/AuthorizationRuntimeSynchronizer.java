@@ -3,7 +3,6 @@ package it.comune.trieste.ouf.onboarding.authorization;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import it.comune.trieste.ouf.authorization.LocalAuthorization;
-import jakarta.annotation.PostConstruct;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -24,7 +23,6 @@ public class AuthorizationRuntimeSynchronizer {
     this.json = json;
   }
 
-  @PostConstruct
   public void initialize() {
     if (registry.active().isPresent()) refreshActive();
   }

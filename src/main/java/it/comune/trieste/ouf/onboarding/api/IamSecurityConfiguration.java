@@ -23,14 +23,11 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
-import org.springframework.security.oauth2.jwt.JwtValidators;
-import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -41,14 +38,12 @@ public class IamSecurityConfiguration {
   @Bean
   JwtDecoder jwtDecoder(
       @Value("${ouf.iam.issuer}") String issuer,
-      @Value("${ouf.iam.audience}") String audience) {
+      @Value("${ouf.iam.audience}") String audience,
+      @Value("${ouf.iam.key-max-age:15m}") java.time.Duration maxAge, java.time.Clock startupClock) {
     if (issuer == null || issuer.isBlank() || audience == null || audience.isBlank()) {
       throw new IllegalStateException("OUF IAM issuer and audience are required");
     }
-    var decoder = NimbusJwtDecoder.withIssuerLocation(issuer).build();
-    OAuth2TokenValidator<Jwt> issuerValidator = JwtValidators.createDefaultWithIssuer(issuer);
-    decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(issuerValidator, requiredAudienceValidator(audience)));
-    return decoder;
+    return new IamKeys(issuer, audience, startupClock, maxAge);
   }
 
   static OAuth2TokenValidator<Jwt> requiredAudienceValidator(String audience) {
