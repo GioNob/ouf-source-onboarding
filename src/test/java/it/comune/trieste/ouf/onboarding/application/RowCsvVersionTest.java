@@ -218,12 +218,18 @@ class RowCsvVersionTest {
       entry.putObject("destination").put("sourceId","s"+count);
       entries.add(entry);
     }
+    var rows=new ArrayList<CsvVersionDestinations.Entry>();
+    for(var entry:entries) rows.add(new CsvVersionDestinations.Entry(entry.at("/destination/sourceId").asText(),entry));
+    var legacy=JSON.createObjectNode().put("name","Scuole").put("reasonCode","CSV_BEFORE_VERSIONS");
+    rows.add(new CsvVersionDestinations.Entry("legacy",legacy));
+    rows.add(new CsvVersionDestinations.Entry("denied",legacy.deepCopy().put("name","Parchi")));
     org.mockito.Mockito.when(db.sql(org.mockito.ArgumentMatchers.anyString()).param("t",actor.tenantId())
         .param("i",actor.issuer()).param("u",actor.subjectId())
-        .query(org.mockito.ArgumentMatchers.<org.springframework.jdbc.core.RowMapper<ObjectNode>>any()).list()).thenReturn(entries);
+        .query(org.mockito.ArgumentMatchers.<org.springframework.jdbc.core.RowMapper<CsvVersionDestinations.Entry>>any()).list()).thenReturn(rows);
     var service=org.mockito.Mockito.spy(new CsvVersionDestinations(db,null));
     org.mockito.Mockito.doReturn(true).when(service).allowed(org.mockito.ArgumentMatchers.eq(actor),org.mockito.ArgumentMatchers.anyString());
-    assertEquals(JSON.createArrayNode().addAll(entries),service.list(actor));
+    org.mockito.Mockito.doReturn(false).when(service).allowed(actor,"denied");
+    assertEquals(JSON.createArrayNode().addAll(entries).add(legacy),service.list(actor));
   }
 
   @Test void discriminatorAndCanonicalValues() throws Exception {
