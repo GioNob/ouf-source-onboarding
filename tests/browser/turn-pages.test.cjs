@@ -1,0 +1,271 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const vm=require('node:vm');
+const asset=require('./ths-asset.cjs');
+const id='00000000-0000-4000-8000-000000000001';
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+const csrf={csrfHeader:'X-Test',csrfToken:'fixture'};
+const card=extra=>({...csrf,card:extra});
+const visibility={...csrf,practice:id,name:'Test',owner:true,selected:[],fields:{},links:{},history:[],
+  state:{number:1,stateHash:'v1',open:{columns:[],links:[]}}};
+const internet={...csrf,name:'Test',history:[],form:{columns:[],themes:{},offices:{},frequencies:{},categories:{}},
+  rule:{title:'Luoghi',columns:[],person:{reason:'Parchi'}},input:{answer:'THINGS',reason:'Parchi',columns:[]},
+  cardHash:'draft',ready:true,publishing:true,state:{status:'ACTIVE',published:{url:'https://example.test/a',rows:1},
+    draft:{status:'READY',draftHash:'draft',rows:1,toDecide:0,notIncluded:0,signals:[],unique:[],unread:[]}}};
+const pages={
+  'workflow-review':['challenge='+id,card({challenge_id:id,status:'CREATED',onboardingState:'IN_REVIEW',configuration_hash:'hash',
+    expires_at:'2099-01-01',configuration:{},progress:{}}),'reject'],
+  'published-data':['practice='+id,visibility,'Controlla le modifiche'],
+  'open-data':['practice='+id,internet,'Rifiuta la bozza'],
+  permissions:['proposal='+id,card({proposalId:id,state:'PENDING',proposedHash:'hash',revision:1,after:{capabilityId:'view'}}),'reject'],
+  'managed-file-picker':['handoff='+id,{...csrf,uploadStatus:'PENDING'},'send'],
+  'profile-recovery':['asset='+id+'&job='+id,card({status:'FAILED',canResume:true,reviewHash:'hash'}),'resume'],
+  'ingestion-run-recovery':['runId='+id+'&expectedVersion=1',{...card({state:'PAUSED',control_version:1}),linkCurrent:true},'confirm'],
+  'table-review':['tableReviewId='+id,card({phase:'DRAFT',revision:1,items:[],allowedActions:['submit']}),'submit'],
+  'codelist-doubts':['', {...csrf,page:{listId:id,page:1,values:1,items:[{doubtId:id,state:'OPEN',options:[{iri:'urn:1'}],context:[],rows:1,complete:true}]}},'stop'],
+  'file-expiry':['',{...csrf,term:{days:30,defaultDays:30,noticeDays:7,minDays:1,maxDays:60,changes:[]}},'check'],
+  'certificate-settings':['',{...csrf,page:{changes:[],inventory:{},report:{},fields:{days:{minimum:1,maximum:60}}}},'review'],
+  resolution:['',{...csrf,package:{issues:[{issueId:id,version:1,reviewHash:'hash',candidateRefs:[],incomingObject:{fields:{}}}]}},'confirm'],
+  r2f:['id='+id,{objectId:id,state:'OPEN',candidates:[{contributionId:'one'}]},'submit']
+};
+
+// No browser, sockets or services. Run each shipped script against the same controlled DOM and clock.
+async function surface(name,search) {
+  const [query,fixture,write]=pages[name], nodes={},listeners={},timers=new Map(),storage=new Map(),calls=[];
+  let now=100000,clock,answer=()=>fixture;
+  class Element {
+    constructor(tag) {
+      Object.assign(this,{tag,children:[],style:{},dataset:{},disabled:false,value:'',checked:false,isConnected:true,
+        textContent:'',validity:{valid:true},classList:{add(){},toggle(){},remove(){}}});
+    }
+    append(...items){for(const item of items){item.parentNode=this;this.children.push(item);}}
+    prepend(item){this.children.unshift(item);}
+    replaceChildren(...items){this.children=[];this.append(...items);}
+    replaceWith(item){this.parentNode.children[this.parentNode.children.indexOf(this)]=item;item.parentNode=this.parentNode;}
+    remove(){this.parentNode.children=this.parentNode.children.filter(c=>c!==this);}
+    setAttribute(k,v){this[k]=v;}
+    removeAttribute(k){delete this[k];}
+    addEventListener(k,fn){const old=this['on'+k];this['on'+k]=e=>{old?.(e);return fn(e);};}
+    dispatchEvent(e){this['on'+e.type]?.(e);}
+    closest(selector){return selector==='[data-ths-write]' && 'data-ths-write' in this ? this : null;}
+    querySelectorAll(selector){return this.children.flatMap(all).filter(n=>selector.split(',').some(s=>
+      s==='[data-ths-write]' ? 'data-ths-write' in n : s.startsWith('.') ? n.className===s.slice(1) : n.tag===s.split('.')[0]));}
+    querySelector(s){return this.querySelectorAll(s)[0];}
+    checkValidity(){return true;}
+    focus(){}
+    after(){}
+  }
+  const all=e=>[e,...e.children.flatMap(all)];
+  const body=new Element('body'), make=tag=>new Element(tag);
+  const get=k=>{
+    if(!nodes[k]){nodes[k]=make(k);nodes[k].id=k;body.append(nodes[k]);}
+    return nodes[k];
+  };
+  const doc={title:name,body,createElement:make,getElementById:get,visibilityState:'visible',
+    querySelector:get,querySelectorAll:s=>body.querySelectorAll(s),
+    addEventListener:(k,fn)=>(listeners[k]??=new Set()).add(fn),
+    removeEventListener:(k,fn)=>listeners[k].delete(fn),
+    dispatchEvent:e=>{for(const fn of [...listeners[e.type]||[]])fn(e);}};
+  get('visibility').dataset.enabled='true';
+  get('confirmed').checked=true;
+  get('#decision form').elements={action:Object.assign([{}],{value:'abort'})};
+  get('file').dataset.formats=JSON.stringify({csv:{maxBytes:100,mediaType:'text/csv'}});
+  get('file').files=[{name:'a.csv',size:1,arrayBuffer:async()=>new ArrayBuffer(1)}];
+  const location={pathname:'/trusted-human/'+(name==='workflow-review'?'onboarding':name)+'/',search:search??'?'+query};
+  const context={FormData:class {get(){return 'one';}},document:doc,window:{location},location,Event,CustomEvent,AbortController,AbortSignal,URLSearchParams,URL,
+    history:{replaceState(){}},crypto:require('node:crypto'),confirm:()=>true,Blob,Response,TypeError,
+    Date:class extends Date {static now(){return now;}},
+    sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
+    setInterval(fn){clock=fn;return fn;},clearInterval(){clock=null;},
+    setTimeout(fn,ms){timers.set(fn,ms);return fn;},clearTimeout:fn=>timers.delete(fn),
+    async fetch(path,options={}){
+      calls.push({path,method:options.method||'GET',receipt:options.headers?.['X-Upload-Receipt']});
+      const result=path.startsWith('api/rows')?404:path.endsWith('/preview')&&name==='open-data'?{draftHash:'draft',items:[]}:
+        path.startsWith('api/visibility')&&name==='open-data'?visibility:await answer(path,options);
+      return Response.json(result,{status:typeof result==='number'?result:200,headers:{'X-OUF-Review-Actor':'a'.repeat(64)}});
+    }};
+  const script=name==='open-data'?asset('published-data.js')+'\n;'+asset('open-data.js'):asset(name+'.js');
+  const session=vm.runInNewContext(script+'\n;ThsSession',context);
+  await tick();
+  function valid(){
+    if(name==='r2f')get('reason').value='Motivo';
+    if(name==='file-expiry')get('days').value='20';
+    if(name==='certificate-settings')get('general').querySelector('input').value='20';
+    if(name==='profile-recovery'){get('confirmed').checked=true;get('confirmed').onchange();}
+    if(name==='resolution'){const field=body.querySelector('.action');field.value='DISMISS';field.onchange();}
+  }
+  const find=k=>all(body).find(n=>n.id===k || n.textContent===k);
+  function dispatch(type,target,key){
+    let stopped=false;
+    const event={type,target,key,preventDefault(){},stopImmediatePropagation(){stopped=true;}};
+    doc.dispatchEvent(event);
+    if(!stopped)target['on'+type]?.(event);
+    return !stopped;
+  }
+  return {session,get,find,valid,write:()=>find(write),calls,dispatch,body,doc,timers,answer:fn=>answer=fn,
+    advance(ms){now+=ms;clock?.();},async retry(){
+      const [fn,ms]=[...timers].find(([,delay])=>delay>=5000 && delay<=6000)||[];
+      assert.ok(fn,'manca il tentativo automatico');
+      timers.delete(fn);now+=ms;fn();await tick();
+    }};
+}
+
+for(const name of Object.keys(pages)) test(name+' · stato × comando, tastiera, ritorno, servizio fermo e ripresa',async()=>{
+  const p=await surface(name);
+  const summary=()=>p.find('ths-turn').children[0].textContent;
+  assert.equal(p.session.state,'person',summary()+' '+p.get('status').textContent);
+  p.valid();
+  assert.equal(p.write()?.disabled,false,'comando iniziale');
+  const update=p.find('ths-turn').children[2];
+  const protect=p.find('Togli da internet');
+  if(name==='open-data')assert.ok(protect);
+  for(const [key,state] of Object.entries({saving:'sent',publishing:'working',unknown:'verify',done:'finished',
+      expired:'stale',stale:'stale',review:'person'})){
+    p.session.turn(key);
+    assert.equal(p.session.state,state);
+    assert.equal(p.write().disabled,state!=='person',key);
+    for(const button of p.body.querySelectorAll('[data-ths-write]'))
+      assert.equal(button.disabled,state!=='person' || p.session.limited(button),button.id||button.textContent);
+    assert.equal(update.disabled,false);
+    if(protect){
+      assert.equal(protect.disabled,false);
+      assert.equal(p.find('Cambia').disabled,state!=='person');
+      assert.equal(p.find('Vedi il file').disabled,false);
+    }
+    const read=p.get('read');
+    assert.equal(p.dispatch('click',read),true);
+    if(state!=='person'){
+      assert.equal(p.dispatch('click',p.write()),false);
+      assert.equal(p.dispatch('submit',p.get('form')),false);
+      for(const key of ['Enter',' '])for(const event of ['keydown','keyup'])
+        assert.equal(p.dispatch(event,p.write(),key),false);
+    }
+    if(state==='working'){
+      p.advance(27000);
+      assert.match(summary(),/pubblicazione.*27 s/);
+    }
+  }
+  const before=p.calls.length;
+  let release;
+  p.answer(()=>new Promise(resolve=>release=resolve));
+  p.doc.dispatchEvent({type:'visibilitychange'});
+  assert.equal(p.write().disabled,true);
+  await tick();
+  assert.ok(p.calls.length>before);
+  assert.equal(p.write().disabled,true);
+  release(503);
+  await tick();
+  assert.equal(p.write().disabled,true);
+  p.answer(()=>pages[name][1]);
+  await p.retry();
+  p.valid();
+  assert.equal(p.session.state,'person',summary());
+  assert.equal(p.write()?.disabled,false);
+  assert.equal(p.calls.filter(c=>c.method!=='GET'&&!c.path.endsWith('/preview')).length,0);
+});
+
+for(const name of Object.keys(pages)) test(name+' · doppio invio e risposta persa',async()=>{
+  const p=await surface(name);
+  p.valid();
+  if(name==='file-expiry' || name==='certificate-settings'){
+    p.answer(()=>({days:20,earliest:'2027-01-01'}));
+    p.dispatch('click',p.write());
+    await tick();
+    assert.equal(p.get('confirm').hidden,false);
+  }
+  const action=['file-expiry','certificate-settings'].includes(name)?p.get('save'):p.write();
+  const form={'managed-file-picker':'upload','ingestion-run-recovery':'#decision form',r2f:'decision'}[name];
+  const send=()=>form?p.dispatch('submit',p.get(form)):p.dispatch('click',action);
+  const start=p.calls.length;
+  let reject;
+  p.answer((path,options)=>options.method==='POST' ? new Promise((_,fail)=>reject=fail) : pages[name][1]);
+  assert.equal(send(),true);
+  assert.equal(action.disabled,true);
+  assert.equal(send(),false);
+  for(let i=0;i<20 && !reject;i++)await tick();
+  assert.ok(reject,'invio atteso');
+  const posts=()=>p.calls.slice(start).filter(c=>c.method==='POST'&&!c.path.endsWith('/preview')).length;
+  assert.equal(posts(),1);
+  reject(new TypeError('risposta persa'));
+  await tick();
+  assert.equal(posts(),1);
+  const writes=p.calls.slice(start);
+  assert.ok(writes.slice(writes.findIndex(c=>c.method==='POST')+1).some(c=>c.method==='GET'),'rilettura dopo la risposta persa');
+});
+
+test('fine della lavorazione internet · restano lettura e protezione, poi torna la decisione',async()=>{
+  const p=await surface('open-data');
+  const before=p.calls.length;
+  p.answer(()=>({...internet,pending:true}));
+  await p.session.refresh();
+  assert.equal(p.session.state,'working');
+  assert.equal(p.find('Controlla le modifiche').disabled,true);
+  assert.equal(p.find('Togli da internet').disabled,false);
+  const [timer,ms]=[...p.timers][0];
+  p.answer(()=>internet);
+  p.advance(ms);
+  await timer();
+  await tick();
+  assert.equal(p.session.state,'person');
+  assert.equal(p.find('Controlla le modifiche').disabled,false);
+  assert.equal(p.find('Pubblica su internet').disabled,false);
+  assert.equal(p.calls.slice(before).filter(c=>c.path.endsWith('/decide')).length,0);
+});
+
+test('la ricevuta del caricamento torna dopo la perdita della risposta',async()=>{
+  const p=await surface('managed-file-picker');
+  let staged=false;
+  p.answer((path,options)=>{
+    if (options.method==='POST') { staged=true; throw new TypeError('risposta persa'); }
+    return {...csrf,uploadStatus:staged?'STAGED':'PENDING'};
+  });
+  p.dispatch('submit',p.get('upload'));
+  for(let i=0;i<30 && p.session.state!=='finished';i++)await tick();
+  assert.equal(p.get('status').textContent,'File caricato.');
+  assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
+  assert.equal(p.write().disabled,true);
+});
+
+test('il ritorno conserva le risposte per gli stessi dubbi',async()=>{
+  const p=await surface('codelist-doubts');
+  p.body.querySelector('select').value='0';
+  await p.session.refresh();
+  assert.equal(p.body.querySelector('select').value,'0');
+});
+
+test('anche un file scelto senza link di chat ha una ricevuta verificabile',async()=>{
+  const p=await surface('managed-file-picker','');
+  let receipt;
+  p.answer((path,options)=>{
+    if (options.method==='POST') { receipt=options.headers['X-Upload-Receipt']; throw new TypeError('risposta persa'); }
+    return receipt && path.endsWith('?receipt='+receipt) ? {...csrf,uploadStatus:'STAGED',assetId:id} : csrf;
+  });
+  p.dispatch('submit',p.get('upload'));
+  for(let i=0;i<30 && !receipt;i++)await tick();
+  await tick();
+  assert.ok(receipt);
+  assert.match(p.get('result').textContent,new RegExp(id));
+  assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
+});
+
+test('il ritiro prevale su una lettura iniziata prima di Togli da internet',async()=>{
+  const p=await surface('open-data');
+  let release,removed=false;
+  p.answer((path,options)=>{
+    if (options.method==='POST') {
+      removed=true;
+      return {commandId:JSON.parse(options.body).commandId};
+    }
+    if (!removed) return new Promise(resolve=>release=resolve);
+    return {...csrf,history:[],state:{status:'STOPPED'}};
+  });
+  const pending=p.session.refresh();
+  await tick();
+  const stop=p.find('Togli da internet').onclick();
+  await tick();
+  assert.ok(removed);
+  release(internet);
+  await Promise.all([pending,stop]);
+  assert.match(p.get('internet-status').textContent,/tolto da internet/);
+  assert.equal(p.find('Togli da internet'),undefined);
+});

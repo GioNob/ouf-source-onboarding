@@ -217,6 +217,7 @@
   $('correction').hidden=violations.length===0||card.state!=='PENDING';
   $('correction').textContent=(card.truncated?'Sono mostrate le prime 64 violazioni. ':'')+'Rifiuta la proposta e richiedi la correzione dei vincoli.';
  }
+ let observer;
  const displayed=[];
  const batch=()=>card?.entryCount!=null||card?.entries!=null;
  function complete(){
@@ -265,27 +266,42 @@
     displayed.push(article);
    });
   }
-  if(globalThis.MutationObserver)new MutationObserver(()=>{
-   displayed.length=0;
-   controls(!busy&&card.state==='PENDING');
-   message('La scheda è cambiata. Riapri la proposta per verificarla.');
-  })
-    .observe($('policy'),{subtree:true,childList:true,attributes:true,attributeFilter:['hidden','style','class']});
+  if(globalThis.MutationObserver) {
+   observer=new MutationObserver(()=>{
+    displayed.length=0;
+    controls(false);
+    ThsSession.turn('stale');
+    message('La scheda è cambiata. Riapri la proposta per verificarla.');
+   });
+   observer.observe($('policy'),{subtree:true,childList:true,attributes:true,attributeFilter:['hidden','style','class']});
+  }
  }
  function controls(enabled){
-  $('changes').disabled=!enabled||!batch()||!complete();
+  ThsSession.limit($('changes'),!enabled||!batch()||!complete());
   $('feedback').hidden=!batch()||card.state!=='PENDING';
-  $('confirm').disabled=!enabled||!complete()||!$('checked').checked||Boolean(card?.constraintViolations?.length);$('reject').disabled=!enabled;$('checked').disabled=!enabled;}
+  ThsSession.limit($('confirm'),!enabled||!complete()||!$('checked').checked||Boolean(card?.constraintViolations?.length));ThsSession.limit($('reject'),!enabled);$('checked').disabled=!enabled;}
  $('checked').onchange=()=>controls(!busy&&card?.state==='PENDING');
  async function load(){
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id||''))throw new Error('Apri il collegamento associato alla proposta.');
   const r=await submit(null,{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
   if(!r.ok||r.redirected)throw new Error('Proposta non accessibile. Verifica account IAM e autorizzazioni.');
-  reviewer=r.headers?.get('X-OUF-Review-Actor');
+  const actor=r.headers?.get('X-OUF-Review-Actor');
+  const previous=card;
+  const sameActor=reviewer===actor;
+  reviewer=actor;
   const data=await r.json();card=data.card;csrfHeader=data.csrfHeader;csrfToken=data.csrfToken;
   if(card.proposalId!==id||!csrfHeader||!csrfToken)throw new Error('Risposta di revisione non valida.');
+  const same=sameActor && previous && previous.proposedHash===card.proposedHash && previous.revision===card.revision;
+  const entry=same ? $('entry').value : '';
+  if (!same) { $('checked').checked=false; $('comment').value=''; }
+  observer?.disconnect();
+  displayed.length=0;
+  $('policy').replaceChildren();
+  $('entry').replaceChildren();
+  $('policy').hidden=true;
+  $('single').hidden=false;
   $('logout').disabled=false;
-  ThsSession.bind(JSON.stringify([id, card.proposedHash, card.revision, card.state]), [$('checked')]); context();
+  context();
   catalogueAdditions(card.addedCapabilities||[]);
   constraintWarnings();
   $('reason').textContent=card.renewal?'Rinnovo dei permessi':`Motivo: ${card.reason}`;
@@ -299,7 +315,10 @@
    csvRule(card.csvDraft.before,$('before'),'Regola attuale');
    csvRule(card.csvDraft.after,$('after'),card.csvDraft.after.length?'Concessione':'Revoca');
   }else if(card.afterRoles){catalogue(card.beforeRoles,$('before'));catalogue(card.afterRoles,$('after'));}else{grant(card.before,$('before'),card.beforeCapabilityRevision);grant(card.after,$('after'),card.afterCapabilityRevision);}renderDetails();$('review').hidden=false;
-  if (card.state==='PENDING' && card.constraintViolations?.length)
+  if (entry) $('entry').value=entry;
+  ThsSession.bind(JSON.stringify([id,card.proposedHash,card.revision,card.state]),[$('checked'),$('entry'),$('comment')]);
+  if (card.state==='EXPIRED') ThsSession.turn('expired');
+  else if (card.state==='PENDING' && card.constraintViolations?.length)
     ThsSession.turn('permissions','Controlla i vincoli non rispettati. Per rifiutare premi «Rifiuta proposta».',$('reject'));
   else ThsSession.turn(card.state==='PENDING'?complete()?'permissions':'blocked':'done');
   controls(card.state==='PENDING');message(!complete()?'Scheda incompleta. Conferma disabilitata.':card.state==='PENDING'?'Verifica la modifica. Nessun permesso è ancora stato cambiato.':outcome());
@@ -307,6 +326,7 @@
  // Reconcile an uncertain response before retrying the same idempotent decision.
  // Never store the human decision, session, or token for replay after navigation.
  async function submit(action,options){
+  if(!action && ThsSession.read)return ThsSession.read(endpoint,options);
   if(action&&!card.renewal&&!batch())return ThsSession.fetch(endpoint+'/'+action,options);
   const waiting='Servizio in attesa. La pagina riprenderà da sola.';
   const key=(action?'renewal-wait:':'proposal-read:')+id;
@@ -317,7 +337,7 @@
    state.deadline=Math.min(deadline,state.deadline??deadline);
    const delay=Math.max(0,state.next-Date.now());
    if(state.attempt>=128||!(Date.now()+delay<state.deadline))throw new Error('Verifica lo stato della proposta. Il tempo per riprovare è terminato.');
-   if(delay){message(waiting);await new Promise(resolve=>setTimeout(resolve,delay));}
+   if(delay){ThsSession.turn('retry');message(waiting);await new Promise(resolve=>setTimeout(resolve,delay));}
    if(Date.now()>=state.deadline)continue;
    state.attempt++;
    globalThis.sessionStorage?.setItem(key,JSON.stringify(state));
@@ -361,26 +381,39 @@
   if(batch()&&action==='confirm')body.shownEntries=displayed.length;
   if(feedback)body.feedback=feedback;
   if(busy||card?.state!=='PENDING'||(action==='confirm'&&(!$('checked').checked||card.constraintViolations?.length)))return;
-  ThsSession.turn('saving');busy=true;controls(false);$('decision').setAttribute('aria-busy','true');
+  ThsSession.turn('saving');busy=true;$('logout').disabled=true;controls(false);$('decision').setAttribute('aria-busy','true');
   message(action==='confirm'?'Pubblicazione in corso… Attendi l’esito.':feedback?'Invio della richiesta di modifiche…':'Rifiuto in corso… Attendi l’esito.');
   const slow=setTimeout(()=>message('La risposta sta richiedendo più tempo. Non ripetere la conferma; attendi l’esito oppure ricarica la pagina per verificarlo.'),8000);
   try{
    const r=await submit(action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','If-Match':`"${card.revision}"`,[csrfHeader]:csrfToken},body:JSON.stringify(body)});
-   if(!r.ok||r.redirected){if([409,410,412].includes(r.status))throw new Error('La proposta è scaduta o il contesto è cambiato. Prepara una nuova proposta.');throw new Error('Esito non verificato. Ricarica la pagina per leggere lo stato della proposta; se necessario accedi nuovamente con IAM. Non ripetere la conferma senza verificarlo.');}
+   if(!r.ok||r.redirected){if([409,410,412].includes(r.status)){ThsSession.turn('stale');message('La proposta è scaduta o il contesto è cambiato. Prepara una nuova proposta.');return;}
+    if([401,403].includes(r.status)){ThsSession.turn('blocked');message('Verifica i permessi per questa proposta.');return;}throw new Error('Esito non verificato. Ricarica la pagina per leggere lo stato della proposta; se necessario accedi nuovamente con IAM. Non ripetere la conferma senza verificarlo.');}
    const result=await r.json();
    if(!['PUBLISHED','REJECTED'].includes(result.state)||(result.state==='PUBLISHED'&&!result.finalPolicyRef))throw new Error('Esito non verificato. Ricarica la pagina per leggere lo stato della proposta.');
    ThsSession.turn(action==='reject'?'rejected':feedback?'changes':'done');Object.assign(card,result);controls(false);context();constraintWarnings();renderDetails();message(outcome());
-  }catch(e){ThsSession.turn('unknown');message(e instanceof TypeError?'Connessione interrotta: esito non verificato. Ricarica la pagina per leggere lo stato della proposta. Non ripetere la conferma senza verificarlo.':e.message);}
-  finally{clearTimeout(slow);$('decision').setAttribute('aria-busy','false');$('decision-status').focus();}
+  }catch(e){
+   clearTimeout(slow);
+   ThsSession.turn('unknown');
+   message('Esito da verificare. Nessuna nuova conferma inviata.');
+   if(!card.renewal&&!batch()) {
+    busy=false;
+    await ThsSession.refresh?.();
+    if(card.state==='PENDING')message('Proposta ancora in attesa. Verifica le scelte prima di confermare di nuovo.');
+   }
+  }
+  finally{busy=false;$('logout').disabled=false;clearTimeout(slow);$('decision').setAttribute('aria-busy','false');$('decision-status').focus();}
  }
  $('logout').onclick=async()=>{
+  if(busy)return;
+  busy=true;ThsSession.turn('saving','Chiudo la sessione.');
   $('logout').disabled=true;
   try{
    const r=await ThsSession.fetch('/trusted-human/authorization/logout',{method:'POST',credentials:'same-origin',headers:{[csrfHeader]:csrfToken}});
    if(r.status!==204||r.redirected)throw new Error();
-   busy=true;controls(false);$('review').hidden=true;
+   busy=true;controls(false);$('review').hidden=true;ThsSession.turn('done');
    $('status').textContent='Sessione chiusa.';
   }catch{
+   busy=false;ThsSession.turn('unknown');
    $('logout').disabled=false;
    $('status').textContent='Uscita non verificata. Riprova.';
   }
@@ -393,6 +426,15 @@
   }
   decide('reject',{entry,comment});
  };
- load().catch(e=>{ThsSession.turn('unknown');message(e.message);$('review').hidden=true;});
+ async function refresh(){
+  if(busy)return;
+  busy=true;$('logout').disabled=true;
+  ThsSession.turn('reading');
+  try{await load();}
+  catch(e){ThsSession.turn('unknown');message(e.message);$('review').hidden=true;}
+  finally{busy=false;}
+ }
+ ThsSession.monitor?.(refresh);
+ refresh();
 })();
 

@@ -24,7 +24,7 @@ for(const batch of [false,true])for(const scenario of ['committed','pending','ch
    if(scenario==='missing')card.entries.pop();
    if(scenario==='member')card.entries[5].size++;
   }
-  const ThsSession={turn(){},bind(){},async fetch(url,options){
+  const ThsSession={limit:(b,d)=>b.disabled=d,turn(){},bind(){},async fetch(url,options){
    calls.push(options.method||'GET');
    if(scenario==='logout'&&options.method==='POST'){
     assert.ok(url.endsWith('/logout'));

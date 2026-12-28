@@ -83,11 +83,28 @@ public class ManagedFilePickerPage {
 
   @GetMapping("/trusted-human/managed-files/session")
   public ResponseEntity<Map<String,String>> session(HttpServletRequest request) {
-    requireSession(request);
+    var principal = requireSession(request);
     var csrf = (CsrfToken) request.getAttribute(CsrfToken.class.getName());
     if (csrf == null) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "THS_CSRF_REQUIRED");
-    return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-        .body(Map.of("csrfToken", csrf.getToken(), "csrfHeader", csrf.getHeaderName()));
+    var body = new java.util.HashMap<String,String>();
+    body.put("csrfToken", csrf.getToken());
+    body.put("csrfHeader", csrf.getHeaderName());
+    String handoff = request.getParameter("handoff");
+    String direct = request.getParameter("receipt");
+    if (handoff != null && direct != null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+    if (handoff != null || direct != null) {
+      UUID id = receiptId(handoff != null ? handoff : direct);
+      var receipt = handoff != null ? handoffs.result(id, principal.tenantId(), principal.subjectId())
+          : handoffs.uploadResult(id, principal.tenantId(), principal.subjectId());
+      if (direct != null && receipt.get("assetId") instanceof UUID asset) body.put("assetId", asset.toString());
+      body.put("uploadStatus", (String) receipt.get("status"));
+    }
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
+  }
+
+  private static UUID receiptId(String value) {
+    try { return UUID.fromString(value); }
+    catch (IllegalArgumentException invalid) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST); }
   }
 
   public record Rejection(String code) {}
@@ -123,6 +140,11 @@ public class ManagedFilePickerPage {
     byte[] verified;
     try (var source = request.getInputStream()) {
       verified = verifiedBody(source, declaredSize, format, inspector);
+    }
+    String direct = request.getHeader("X-Upload-Receipt");
+    if (direct != null) {
+      if (handoff != null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+      handoff = handoffs.reserveUpload(receiptId(direct), principal.tenantId(), principal.subjectId());
     }
     var connection = (HttpURLConnection) uploadUrl.toURL().openConnection();
     try {

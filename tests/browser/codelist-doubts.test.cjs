@@ -121,7 +121,7 @@ test('nessun dubbio', async () => {
   assert.equal(nodes.actions.hidden, true);
 });
 test('guasto durante il salvataggio: conserva le scelte e ripete lo stesso comando', async () => {
-  const {nodes, calls, timers, selects} = open('', page(), 503, TypeError('rete'), saved, page({page: 2}));
+  const {nodes, calls, timers, selects} = open('', page(), 503, 503, saved, page({page: 2}));
   await ready();
   selects()[0].value = '0';
   await nodes.next.onclick();
@@ -137,13 +137,14 @@ test('guasto durante il salvataggio: conserva le scelte e ripete lo stesso coman
   assert.equal(nodes.next.disabled, false);
 });
 for (const [status, message] of [[403, /permesso/i], [404, /elenco/i], [409, /ricarica/i], [422, /ricarica/i], [401, /sessione scaduta/i]]) {
-  test('approvazione rifiutata ' + status + ': nessun nuovo tentativo e valori tolti', async () => {
+  test('approvazione rifiutata ' + status + ': nessun nuovo tentativo, scelte conservate se autorizzate', async () => {
     const {nodes, timers, selects} = open('', page(), status);
     await ready();
     selects()[0].value = '0';
     await nodes.stop.onclick();
     assert.match(nodes.status.textContent, message);
-    assert.equal(nodes.items.children.length, 0);
+    if ([409,422].includes(status)) assert.equal(selects()[0].value,'0');
+    else assert.equal(nodes.items.children.length, 0);
     assert.equal(timers.length, 0);
   });
 }

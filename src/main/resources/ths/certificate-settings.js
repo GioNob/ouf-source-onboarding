@@ -156,7 +156,7 @@
   async function send(path,body,done,job = {path,body,actor,version,start:Date.now(),attempt:0,next:0}) {
     ThsSession.turn(job.attempt?'retry':body?'saving':'reading');
     const key = body ? slot : slot + '-read';
-    el('content').inert = true;
+    el('edit').inert = el('confirm').inert = true;
     const remaining = job.start + 86400000 - Date.now();
     if (job.attempt >= 128 || remaining <= 0 || job.next >= job.start + 86400000) {
       ThsSession.turn('unknown');
@@ -182,24 +182,28 @@
         say('Risposta non valida. Nessuna conferma ricevuta.');
         return;
       }
+      if (path==='settings' && body) {
+        sessionStorage.removeItem(key);
+        return reread('Risposta persa. Controlla la cronologia prima di confermare di nuovo.');
+      }
       response = null;
     }
     if (!response || [408,425,429,502,503,504].includes(response.status)) {
       const hint = response?.headers.get('Retry-After');
-      const delay = [5,15,60,300,900][Math.min(4,job.attempt-1)] * (1000+Math.random()*200);
+      const delay = ThsSession.backoff(job.attempt-1);
       job.next = Math.ceil(Math.max(Date.now()+delay, /^\d+$/.test(hint) ? Date.now()+1000*Number(hint) : Date.parse(hint)||0));
       sessionStorage.setItem(key,JSON.stringify(job));
       return send(path,body,done,job);
     }
     sessionStorage.removeItem(key);
-    el('content').inert = false;
+    el('edit').inert = el('confirm').inert = false;
     say('');
     if (response.ok) {
       if (!body) actor = response.headers.get('X-OUF-Review-Actor');
       return done(data);
     }
     ThsSession.turn(response.status===422?'certificates':'unknown');
-    if (response.status === 409) return load('Un altro amministratore ha salvato prima di te. Controlla le ultime modifiche.');
+    if (response.status === 409) return reread('Un altro amministratore ha salvato prima di te. Controlla le ultime modifiche.');
     if ([401,403].includes(response.status)) {
       el('content').hidden = true;
       sessionStorage.removeItem(slot);
@@ -208,6 +212,26 @@
     const problem = await response.json().catch(()=>null);
     say(response.status === 422 && problem?.detail || 'Richiesta non accettata. Controlla i valori.');
   }
+
+  function reread(message='') {
+    const owner=actor;
+    const edits=new Map((inputs || []).map(({id,k,field})=>[id+':'+k,field.value]));
+    return send('settings',null,data=>{
+      render(data);
+      if (actor && actor===owner) {
+        for (const {id,k,field} of inputs) {
+          const key=id+':'+k;
+          if (edits.has(key)) field.value=edits.get(key);
+        }
+        hints();
+      }
+      say(message);
+    });
+  }
+  for (const id of ['review','reset','cancel','save']) ThsSession.command(el(id));
+  ThsSession.monitor(()=>{
+    if (!readSlot(slot) && !readSlot(slot+'-read')) return reread();
+  });
 
   function save(job) {
     return send('settings',pending,()=>load('Modifiche salvate.'),job);

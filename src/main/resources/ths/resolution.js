@@ -143,7 +143,7 @@
   }
   function render(pkg) {
     rows.replaceChildren();
-    if (!pkg.issues.length) { ThsSession.turn('done'); message('Non ci sono casi incerti aperti per questo tenant.'); confirm.disabled = true; return; }
+    if (!pkg.issues.length) { ThsSession.turn('done'); message('Non ci sono casi incerti aperti per questo tenant.'); ThsSession.limit(confirm,true); return; }
     pkg.issues.forEach((issue, index) => {
       const row = node('article', 'case-card'); row.dataset.id = issue.issueId; row.dataset.version = issue.version; row.dataset.reviewHash = issue.reviewHash || ''; 
       const heading = node('header', 'case-heading');
@@ -172,7 +172,7 @@
       const rationale = node('div', 'rationale');
       const label = node('label', null, 'Nota facoltativa'), reason = node('textarea');
       label.htmlFor = `reason-${index}`; reason.id = label.htmlFor; reason.className = 'reason-input'; reason.maxLength = 1000;
-      reason.addEventListener('input', () => { confirm.disabled = !valid(); }); rationale.append(label, reason);
+      reason.addEventListener('input', () => { ThsSession.limit(confirm,!valid()); }); rationale.append(label, reason);
       const effect = node('p', 'decision-effect');
       defer.addEventListener('change', () => {
         if (defer.checked) deferredCases.add(issue.issueId); else deferredCases.delete(issue.issueId);
@@ -183,7 +183,7 @@
         effect.textContent = defer.checked ? 'Resta in quarantena: nessuna decisione verrà inviata per questo caso.' : action.value === 'APPROVE' ? 'Il record in ingresso verrà collegato all’oggetto candidato selezionato.' :
           action.value === 'CREATE_NEW' ? 'Verrà creato un oggetto distinto. Il candidato mostrato resta soltanto a confronto.' :
           action.value === 'DISMISS' ? 'Il caso verrà chiuso senza collegare il record al candidato.' : 'Scegli una decisione dopo aver confrontato i dati.';
-        selectionSummary(); confirm.disabled = !valid();
+        selectionSummary(); ThsSession.limit(confirm,!valid());
       }
       action.addEventListener('change', updateEffect); target.addEventListener('change', updateEffect);
       row.append(comparison(issue, target, action)); controls.append(actionBox, targetBox, rationale); row.append(controls, effect);
@@ -196,22 +196,25 @@
     });
     ThsSession.turn('cases',null,()=>rows.querySelector('select:enabled,input:enabled'));
     selectionSummary(); message(`${pkg.issues.length} casi aperti. Confronta i dati; lascia in quarantena quelli su cui vuoi decidere più tardi.`);
-    confirm.disabled = !valid();
+    ThsSession.limit(confirm,!valid());
   }
   async function load() {
     if (submitting) return;
-    confirm.disabled = true; message('Caricamento dei casi…');
+    ThsSession.turn('reading');
+    ThsSession.limit(confirm,true); message('Caricamento dei casi…');
     try {
       const response = await ThsSession.read('api/package', {credentials: 'same-origin', cache: 'no-store'});
+      if ([401,403,404].includes(response.status)) rows.replaceChildren();
       if (!response.ok) throw new Error(`Lettura non disponibile (HTTP ${response.status}).`);
       const data = await response.json(); current = data.package; csrf = {[data.csrfHeader]: data.csrfToken}; render(current);
-    } catch (error) { current = null; rows.replaceChildren(); message(error.message, true); }
+    } catch (error) { current = null; message(error.message, true); }
   }
-  refresh.addEventListener('click', load);
+  ThsSession.monitor(load);
+  refresh.addEventListener('click', ThsSession.refresh);
   confirm.addEventListener('click', async () => {
-    if (!valid()) return;
+    if (submitting || !valid()) return;
     ThsSession.turn('saving');
-    submitting = true; confirm.disabled = true; refresh.disabled = true;
+    submitting = true; ThsSession.limit(confirm,true);
     const fields = [...rows.querySelectorAll('input,select,textarea')].map(element => [element, element.disabled]);
     fields.forEach(([element]) => { element.disabled = true; });
     const choices = selectedRows().map(row => ({issueId: row.dataset.id, expectedVersion: Number(row.dataset.version),
@@ -230,14 +233,17 @@
             if (typeof candidate === 'string' && /^[A-Z][A-Z0-9_]{1,159}$/.test(candidate)) code = ` · ${candidate}`;
           } catch (_) { /* Never render arbitrary upstream response content. */ }
         }
+        if ([408,425,429,502,503,504].includes(response.status)) { submitting=false; return await load(); }
         throw new Error(`Conferma respinta (HTTP ${response.status}${code}). Aggiorna e verifica di nuovo il pacchetto.`);
       }
       const result = await response.json(); submitting = false; await load();
-      ThsSession.turn('done');
+      if (!current) return;
+      if (!current.issues.length) ThsSession.turn('done');
       message(`Pacchetto confermato: ${result.issueCount} decisioni, riferimento ${result.packageId}.`);
     } catch (error) {
+      if (['TypeError','TimeoutError','SyntaxError'].includes(error.name)) { submitting=false; return await load(); }
       current = null; message(`${error.message} Nessun invio viene ripetuto automaticamente.`, true);
-    } finally { submitting = false; refresh.disabled = false; fields.forEach(([element, disabled]) => { element.disabled = disabled; }); selectionSummary(); confirm.disabled = !valid(); }
+    } finally { submitting = false; fields.forEach(([element, disabled]) => { element.disabled = disabled; }); selectionSummary(); ThsSession.limit(confirm,!valid()); }
   });
   load();
 })();

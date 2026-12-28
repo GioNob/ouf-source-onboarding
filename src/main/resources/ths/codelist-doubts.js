@@ -36,7 +36,8 @@
     choices = [];
   }
   function busy(value) {
-    byId('stop').disabled = byId('next').disabled = value;
+    ThsSession.limit(byId('stop'),value);
+    ThsSession.limit(byId('next'),value);
     for (const {select} of choices) select.disabled = value;
   }
   function show(item, position) {
@@ -84,7 +85,8 @@
     const pages = Math.ceil(current.values / PAGE_SIZE);
     history.replaceState(null, '', '?' + new URLSearchParams({list: current.listId, page: current.page}));
     current.items.forEach((item, i) => show(item, (current.page - 1) * PAGE_SIZE + i + 1));
-    ThsSession.bind(current.listId + ':' + current.page, choices.map(c => c.select));
+    for (const {item,select} of choices)
+      ThsSession.bind(JSON.stringify([current.listId,item.doubtId,item.options.map(o=>o.iri)]),[select]);
     byId('place').textContent = 'Pagina ' + current.page + ' di ' + pages;
     byId('status').textContent = count(current.values, 'valore', 'valori') + ' in questo elenco, prima quelli che toccano più righe.';
     byId('next').hidden = current.page >= pages;
@@ -105,8 +107,9 @@
       });
       if (response.ok) return await done(await response.json());
       if (Object.hasOwn(messages, response.status)) {
-        clear();
-        ThsSession.turn('unknown');
+        if ([401,403,404].includes(response.status)) clear();
+        else busy(false);
+        ThsSession.turn(response.status===409?'stale':'unknown');
         byId('status').textContent = messages[response.status];
         return;
       }
@@ -114,17 +117,20 @@
       const hint=response.headers.get('Retry-After');
       after=Number(hint) || (Date.parse(hint)-Date.now())/1000 || 0;
     } catch (error) {
-      if (!options.method || error.name!=='TypeError' && error.name!=='TimeoutError') return ThsSession.turn('unknown');
+      if (!options.method || !['TypeError','TimeoutError','SyntaxError'].includes(error.name)) return ThsSession.turn('unknown');
+      // A broken response can follow a committed approval. Reconcile this list, never advance blindly.
+      return load('?' + new URLSearchParams({list:current.listId,page:current.page}));
     }
     const delay=ThsSession.backoff(attempt,after);
     if (attempt>=127 || Date.now()+delay>=start+86400000) return ThsSession.turn('unknown');
     ThsSession.turn('retry');
     byId('status').textContent = 'Il servizio non risponde. La pagina riprova da sola, le scelte restano qui.';
-    setTimeout(() => send(url, options, done, attempt+1, start), delay);
+    retryTimer=setTimeout(() => send(url, options, done, attempt+1, start), delay);
   }
   const load = query => send('api/page' + query, {}, render);
 
   function approve(proceed) {
+    if (ThsSession.state!=='person') return;
     const chosen = choices.filter(c => c.select.value !== '').map(({item, select}) =>
       ({doubtId: item.doubtId, iri: select.value === 'none' ? null : item.options[Number(select.value)].iri}));
     const body = JSON.stringify({contract: current.contract, listId: current.listId, page: current.page,
@@ -147,5 +153,10 @@
   }
   byId('stop').onclick = () => approve(false);
   byId('next').onclick = () => approve(true);
+  let retryTimer;
+  ThsSession.monitor(()=>{
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer=null; }
+    return load(location.search);
+  });
   load(location.search);
 })();

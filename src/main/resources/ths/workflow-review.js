@@ -1120,7 +1120,7 @@
         'Hai confermato '+count+(count===1?' colonna':' colonne')+' su '+total+'.';
       if (progress.textContent!==message) progress.textContent=message;
       const ready=view.ready();
-      if (confirmChoices) confirmChoices.disabled=!ready;
+      if (confirmChoices) ThsSession.limit(confirmChoices,!ready);
       next.disabled=ready;
       recap.hidden=!ready || !rows.some(row=>row.keyView);
       showLinks?.();
@@ -2045,10 +2045,12 @@
       Object.assign(book,{data:answer.data,message:'',again:false,attempts:0});
       moveRows(book);
       view.show();
-      return controls();
+      if (!view.answer) controls();
+      return;
     }
     if (view.moved?.(answer)) return;
     if (!answer.wait || ++book.attempts>8) {
+      if (view.answer) ThsSession.turn?.('unknown');
       Object.assign(book,{message:answer.wait?'Per ora non riesco a leggere le righe del file.':answer.message,again:answer.wait || answer.again});
       return view.show();
     }
@@ -2073,7 +2075,7 @@
       book.local=next;
       book.base=saved;
       sync();
-      controls();
+      if (!asking) controls();
     }
     function sync() {
       const {notRecords,guaranteed}=chosen();
@@ -2099,7 +2101,7 @@
       bar.text.textContent=asking ? waiting ? 'Registra la risposta, poi torna alla chat.' : 'La risposta è quella già contata qui sopra.' : busyElsewhere ? 'Controllo in corso. Potrai applicare le scelte sulle righe quando finisce.' : waiting ? 'Hai cambiato le scelte sulle righe. Applicale per ricontare le righe e ricontrollare i valori: l’approvazione si riattiva dopo.' :
         'Le scelte sulle righe sono quelle già contate qui sopra.';
       bar.box.className=waiting ? 'warnings csv-rows-bar' : 'csv-rows-bar';
-      bar.apply.disabled=!waiting || busyElsewhere || !!book.sending;
+      ThsSession.limit(bar.apply,!waiting || busyElsewhere || !!book.sending);
       bar.undo.disabled=!waiting || !!book.sending;
     }
     function rowItem(item,list,why=true) {
@@ -2164,7 +2166,7 @@
       for (const button of [bar.apply,bar.undo]) button.type='button';
       bar.apply.id='row-apply'; bar.undo.id='row-undo'; bar.undo.className='secondary';
       bar.apply.onclick=apply;
-      bar.undo.onclick=()=>{ book.local=null; book.changed?.clear(); for (const {no} of data.questions) no.checked=false; sync(); controls(); $('rows-title')?.focus(); };
+      bar.undo.onclick=()=>{ book.local=null; book.changed?.clear(); for (const {no} of data.questions) no.checked=false; sync(); if (!asking) controls(); $('rows-title')?.focus(); };
     };
     if (asking) addBar('Registra la risposta',()=>view.answer(bar.apply));
     for (const [i,group] of data.groups.entries()) {
@@ -2277,6 +2279,8 @@
     const name=element('h2','Righe del file',article), section=element('section','',article), book={attempts:0,local:null,changed:new Set()};
     const source='api/practices/'+id+'/rows';
     function mount() {
+      if (book.sending) return;
+      ThsSession.turn?.('reading');
       section.replaceChildren();
       rowsView(book,section,{source,answer:send});
       const show=book.view.show;
@@ -2345,6 +2349,7 @@
       }
       book.view.sync();
       ThsSession.turn?.('unknown');
+      if (!response || [408,425,429,502,503,504].includes(response.status)) return mount();
       status(response && response.status<500 && response.status!==429 ? response.status===403 || response.status===404 ? 'Non puoi rispondere per questa tabella.' :
         'La risposta non è stata accettata. Ricarica la pagina e riprova.' : 'Non so se la risposta è stata registrata. Premi di nuovo «Registra la risposta».',true);
     }
@@ -2362,6 +2367,7 @@
       else if (checking) status('La proposta è cambiata ed è in controllo. Aprirò la scheda appena è pronta.');
       return false;
     };
+    ThsSession.monitor?.(mount);
     mount();
   }
 
@@ -2831,17 +2837,17 @@
       const tooLarge = commentBytes > 32 * 1024 || new Blob([JSON.stringify(request)]).size > 60 * 1024;
       limit.textContent = tooLarge ? 'Riduci i commenti. Il totale consentito è 32 KiB e la decisione completa deve rientrare in 60 KiB.' : '';
       summary.textContent = `Approvi e pubblichi ${counts.APPROVED} termini in un solo insieme di pubblicazione. Chiedi modifiche per ${counts.CHANGES_REQUESTED}. Rifiuti ${counts.REJECTED}.`;
-      confirm.disabled = busy || review.needsRefresh || expired(card) || !valid || tooLarge;
+      ThsSession.limit(confirm,busy || review.needsRefresh || expired(card) || !valid || tooLarge);
       const missing=rows.find(r=>!r.decision.value || r.hint.textContent);
       const target=missing ? missing.decision.value && missing.comment.required ? missing.comment : missing.decision :
         tooLarge ? rows.find(r=>r.comment.value)?.comment : confirm;
       if (!busy && !expired(card)) {
         if (review.needsRefresh) ThsSession.turn?.('unknown');
-        else ThsSession.turn?.('terms',confirm.disabled ?
+        else ThsSession.turn?.('terms',ThsSession.limited(confirm) ?
           (missing?.hint.textContent || limit.textContent || 'Scegli per ogni termine.')+' Poi premi «Conferma le decisioni».' :
           'Premi «Conferma le decisioni».',target);
       }
-      return confirm.disabled ? null : request;
+      return ThsSession.limited(confirm) ? null : request;
     };
     confirm.onclick = () => {
       const request = review.updateBatch();
@@ -2870,6 +2876,7 @@
     const code = failure?.code || failure?.detail;
     const reason = typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,159}$/.test(code) ? ' · ' + code : '';
     const error = new Error(`${message} (HTTP ${response.status}${reason}).`);
+    error.httpStatus=response.status;
     error.code = code;
     if (code === 'ONB_FILE_EXPIRED' && typeof failure.detail === 'string') error.message = failure.detail;
     if (code === 'THS_REVIEW_TERMS_UNVERIFIED') error.termVerification = failure;
@@ -2975,7 +2982,7 @@
   function controls() {
     if (readFailure==='done') {
       $('actions').hidden=$('refresh').hidden=$('intro').hidden=true;
-      $('approve').disabled=true;
+      ThsSession.limit($('approve'),true);
       $('title').textContent=alreadyCurrent;
       for (const item of cards.values()) item.article.hidden=true;
       ThsSession.turn?.('done',alreadyCurrent);
@@ -2989,19 +2996,19 @@
       for (const item of reviews) item.updateBatch?.();
     }
     const items = selected(); $('actions').disabled = busy || items.length === 0;
-    if (items.some(item=>item.card.personalWarnings || item.card.meaningReview)) $('refresh').disabled=busy || items.some(item=>item.card.meaningReview && item.editing);
+    $('refresh').disabled=false;
     for (const item of items) if (item.card.personalWarnings || item.card.meaningReview) {
       item.article.inert=busy || !!item.pendingDecision || !!item.closing;
       const view=item.article.meanings;
-      if (view?.confirmChoices) view.confirmChoices.disabled=item.article.inert || !canApprove(item) ||
-        !view.ready() || pendingRows(rowBook(item.card));
+      if (view?.confirmChoices) ThsSession.limit(view.confirmChoices,item.article.inert || !canApprove(item) ||
+        !view.ready() || pendingRows(rowBook(item.card)));
       rowBooks.get(item.card.onboarding_version_id || item.card.challenge_id)?.view?.sync?.();
       if (item.stale || item.card.status==='CREATED' && expired(item.card))
         for (const field of item.article.querySelectorAll?.('input, button, textarea') || []) field.disabled = true;
     }
     const flagged = items.some(item => item.flags.some(flag => flag.box.checked));
     const reason=approvalReason(items,flagged);
-    $('approve').disabled=!!reason;
+    ThsSession.limit($('approve'),!!reason);
     if (reason) approvalKey=null;
     $('approvalReason').textContent=reason.text || reason;
     if (reason.build) {
@@ -3024,8 +3031,8 @@
     }
     $('approvalReason').hidden=!reason;
     $('approvalReason').className=reason?'warnings':'';
-    $('changes').disabled = !flagged || !items.every(canApprove);
-    $('reject').disabled = flagged || !items.length || !items.every(canApprove);
+    ThsSession.limit($('changes'),!flagged || !items.every(canApprove));
+    ThsSession.limit($('reject'),flagged || !items.length || !items.every(canApprove));
     const csv=items.some(item=>item.card.csvPractice);
     $('complete').hidden=csv;
     $('resume').hidden=$('budget').hidden=semantic || csv;
@@ -3045,16 +3052,16 @@
     $('reject').classList.toggle('danger',csv);
     const personal=$('personalReject');
     personal.hidden=!((csvCard?.columnAccess || csvCard?.meaningReview) && csvCard.personalWarnings && canApprove({card:csvCard}));
-    personal.disabled=busy || personal.hidden || items[0].stale || !!items[0].pendingDecision || !!(csvCard.meaningReview && items[0].editing);
+    ThsSession.limit(personal,busy || personal.hidden || items[0].stale || !!items[0].pendingDecision || !!(csvCard.meaningReview && items[0].editing));
     personal.onclick=()=>{
       if (busy || personal.disabled) return;
       clearTimeout(accessTimer);
       items[0].editing=false;
       decide('reject',true);
     };
-    $('complete').disabled = !items.length || !items.every(canComplete);
-    $('resume').disabled = !items.length || !items.every(canResume);
-    $('budget').disabled = !items.length || !items.every(canBudget);
+    ThsSession.limit($('complete'),!items.length || !items.every(canComplete));
+    ThsSession.limit($('resume'),!items.length || !items.every(canResume));
+    ThsSession.limit($('budget'),!items.length || !items.every(canBudget));
     guide(items,reason);
   }
   function guide(items,reason) {
@@ -3064,10 +3071,14 @@
     const item=items[0] || cards.values().next().value;
     if (!item) return turn(restoringMeanings?'checking':readFailure);
     const {card,article}=item, state=card.onboardingState;
+    if ([...cards.values()].some(entry=>entry.unverified)) return turn(readFailure);
+    if (card.status==='INVALIDATED' || state==='SUPERSEDED') return turn('stale');
     if (item.stale || state==='STALE' || card.status==='STALE') return turn('stale');
     if (card.status==='EXPIRED' || ['OPEN','CREATED'].includes(card.status) && expired(card)) return turn('expired');
     if (item.stopped || item.paused) return turn('unknown');
     if (item.waitTerms) return turn('checking','Verifico i significati nel registro.');
+    if (!card.csvPractice && activationPending(card))
+      return turn('checking','Verifico l’attivazione della fonte.');
     if (card.csvPractice && card.status==='CONFIRMED' && card.progress?.next?.action==='POLL')
       return turn('loading','Pubblicazione in corso'+(card.decision?.actor?' · Avviata da '+card.decision.actor+moment(card.decision.at):'')+'.');
     if (state==='VISIBLE') return turn('published',null,article.publishedLink?.hidden ? null : article.publishedLink);
@@ -3080,12 +3091,13 @@
     if (card.lifecycleStatus==='ACTIVE' || state==='ACTIVE') return turn('done');
     if (card.reviewBatchId && card.kind!=='REVIEW_BATCH' && uuid.test(card.reviewBatchId))
       return turn('terms','Premi «Apri la revisione del lotto».',()=>article.querySelector('a[href^="?challenge="]'));
-    if (card.progress?.activationProgress?.humanBudgetGrantAvailable && item.reason && $('budget').disabled)
+    if (card.progress?.activationProgress?.humanBudgetGrantAvailable && item.reason && ThsSession.limited($('budget')))
       return turn('recovery','Scrivi il motivo, poi premi «'+$('budget').textContent+'».',item.reason);
+    if (item.editing || item.pendingDecision || restoringMeanings)
+      return turn('checking',reason.build ? 'Verifico le scelte. '+reason.text : null);
     if (article.meanings?.rows.some(r=>r.review) && reason.build)
       return turn('choices',reason.text,()=>{ reason.build(); return $('column-'+reason.ordinal); });
-    if (item.editing || item.pendingDecision || restoringMeanings) return turn('checking');
-    if (article.meanings?.confirmChoices && !article.meanings.confirmChoices.disabled)
+    if (article.meanings?.confirmChoices && !ThsSession.limited(article.meanings.confirmChoices))
       return turn('choices',reason,article.meanings.confirmChoices);
     if (semantic && !item.checkbox) {
       if (!item.updateBatch) turn('unknown');
@@ -3094,10 +3106,12 @@
     if (semantic && !items.length) return turn('review','Seleziona la proposta, poi premi «'+$('approve').textContent+'».',item.checkbox);
     for (const id of ['complete','resume','budget','changes','approve']) {
       const field=$(id);
-      if (id==='approve' && card.csvPractice && !field.disabled)
+      if (id==='approve' && card.csvPractice && !ThsSession.limited(field))
         return turn('review','Con «Approva e pubblica» avvii subito la pubblicazione.',$('publicationSummary'));
-      if (!field.hidden && !field.disabled) return turn('review','Premi «'+field.textContent+'».',field);
+      if (!field.hidden && !ThsSession.limited(field)) return turn('review','Premi «'+field.textContent+'».',field);
     }
+    if (!$('reject').hidden && !ThsSession.limited($('reject')) && approvalBlocked(card))
+      return turn('review','Controlla il motivo del blocco. Puoi rifiutare la proposta.',$('reject'));
     if (card.csvPractice && card.progress?.next?.action==='BLOCKED') return turn('blocked');
     if (card.csvPractice && !Object.hasOwn(csvStates,state)) return turn('unknown');
     if (card.status==='CONFIRMED' || state==='APPROVED') return turn('approved');
@@ -3348,12 +3362,21 @@
     ThsSession.bind(JSON.stringify([id, card.target_content_hash || card.configuration_hash, card.status, card.lifecycleStatus,
       card.lockVersion, card.progress?.activationProgress?.readiness_generation, card.termReviewFingerprint]), fields);
   }
+  const activationFollow=ThsSession.observe?.(ids[0]);
+  function activationPending(card) {
+    if (semantic || card.csvPractice || card.status!=='CONFIRMED' || card.onboardingState!=='APPROVED') return false;
+    const progress=card.progress?.activationProgress;
+    return card.progress?.next?.action==='POLL' || Date.parse(progress?.readiness_lease_until)>Date.now() ||
+      Date.parse(progress?.readiness_next_at)>Date.now();
+  }
   function mountReview(id, review) {
     const previous = cards.get(id);
     if (previous) previous.article.replaceWith(review.article);
     else $('cards').append(review.article);
     cards.set(id, review);
     watchExpiry();
+    if (!semantic && !review.card.csvPractice && activationFollow)
+      review.paused=activationFollow(activationPending(review.card),'Verifico l’attivazione della fonte.')===false;
     if (!semantic && !review.card.meaningReview && canApprove(review) && termVerificationWaiting(review.card))
       waitForTerms(review);
     else termAttempts=0;
@@ -3486,11 +3509,12 @@
   async function refresh() {
     if (restoringMeanings) return;
     const current=cards.get(ids[0]);
+    if (current?.editing && !current.stopped) return;
     if (!busy && current?.card.meaningReview) {
       if (!current.editing) return readMeaning(current);
       return;
     }
-    if (busy) return; busy = true; controls();
+    if (busy) return; busy = true; controls(); ThsSession.turn?.('reading');
     if (!semantic) {
       let journal;
       try { journal=sessionStorage.getItem(meaningSlot(ids[0])); } catch { /* Use the server draft. */ }
@@ -3501,7 +3525,7 @@
           if (job.body) JSON.parse(job.body);
           busy=false;
           restoringMeanings=true;
-          $('refresh').disabled=true;
+          ThsSession.turn?.('checking');
           meaningStatus(null,job.polls && !job.failures?'Sto controllando le tue scelte':'Riprendo il controllo delle tue scelte.');
           return runMeaning(null,job);
         } catch { forgetMeaning(ids[0]); }
@@ -3527,6 +3551,7 @@
       status(selected().some(item=>item.card.csvPractice) ? 'Scheda della tabella aggiornata.' : hasBatch ? 'Scheda di revisione aggiornata.' : 'Esamina le proposte. Approvazione e pubblicazione o attivazione sono decisioni distinte.');
     }
     catch (error) {
+      for (const item of cards.values()) item.unverified=true;
       if (staleError(error) && error.closed?.reason==='CURRENT') {
         readFailure='done';
         status(alreadyCurrent);
@@ -3676,6 +3701,18 @@
           : `${completed} decisioni registrate. Puoi tornare alla chat per proseguire.`);
     } catch (error) {
       if (items[0].card.meaningReview) return reconcileMeaningDecision(items[0]);
+      if ([401,403,404,410].includes(error.httpStatus)) {
+        for (const item of items) item.unverified=true;
+        readFailure=error.httpStatus===410?'expired':'unknown';
+      }
+      if (ThsSession.refresh && (['TypeError','TimeoutError','SyntaxError'].includes(error.name) || [408,409,412,425,429,502,503,504].includes(error.httpStatus) && !staleError(error) && error.code!=='THS_REVIEW_TERMS_UNVERIFIED')) {
+        for (const item of items) item.unverified=true;
+        readFailure='unknown';
+        ThsSession.turn('unknown');
+        busy=false;
+        await ThsSession.refresh();
+        return;
+      }
       if (staleError(error)) status(closedReview(error),true);
       else if (error.code==='THS_REVIEW_TERMS_UNVERIFIED')
         status(termVerificationWaiting(error.termVerification)
@@ -3719,7 +3756,7 @@
         !confirm(zeroMessage+' Vuoi approvare comunque?')) return;
     return decide('approve');
   };
-  $('complete').onclick = () => decide('complete'); $('reject').onclick = () => decide('reject'); $('refresh').onclick = refresh;
+  $('complete').onclick = () => decide('complete'); $('reject').onclick = () => decide('reject'); $('refresh').onclick = ThsSession.refresh || refresh;
   if (flow==='onboarding' && params.size===1 && uuid.test(params.get('practice'))) refusedRows(params.get('practice').toLowerCase());
   else if (!semantic && !params.has('challenge') && !params.has('challenges')) {
     ThsSession.turn?.('done','Accesso effettuato. Apri il collegamento alla richiesta.');
@@ -3728,6 +3765,17 @@
     for (const id of ['intro','refresh','actions']) $(id).hidden = true;
     document.querySelector('.note').hidden = true;
   } else if (!['onboarding', 'semantic'].includes(flow) || ids.length > (semantic ? 21 : 1) || new Set(ids).size !== ids.length || !ids.every(id => uuid.test(id))) { ThsSession.turn?.('unknown'); status('Apri il collegamento di revisione fornito dalla chat.', true); }
-  else refresh();
+  else {
+    ThsSession.monitor?.(()=>{
+      const item=cards.get(ids[0]);
+      if (item?.waitTerms) return checkTerms(item);
+      if (item?.editing && !item.stopped) return;
+      if (item?.card.csvPractice && item.card.progress?.next?.action==='POLL' && !item.paused && !item.stopped)
+        return readLoading(item);
+      if (item?.stopped && item.job) return ThsSession.turn('unknown','Verifica sospesa. Le scelte restano conservate.');
+      return refresh();
+    });
+    refresh();
+  }
 })();
 

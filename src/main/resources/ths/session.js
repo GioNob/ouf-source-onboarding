@@ -30,9 +30,76 @@ const ThsSession = (() => {
     blocked:[2,'Leggi il motivo del blocco nella scheda.'],
     done:[3,''], rejected:[3,'Proposta rifiutata.'], published:[3,'Dati pubblicati.'], cancelled:[3,'Operazione annullata.']
   };
-  let bar, summary, jump, originalTitle;
-  function turn(key, detail, target) {
-    if (expired && key !== 'login' || typeof document==='undefined' || !document.body?.prepend) return;
+  // Page state       read / refresh / remove from internet     write (also requires local validation)
+  // person                         yes                          yes
+  // sent, working, verify          yes                          no
+  // finished, stale                yes                          no
+  const states = {
+    person:   {write:true,  priority:1},
+    sent:     {write:false, priority:4, timed:true},
+    working:  {write:false, priority:3, timed:true},
+    verify:   {write:false, priority:5},
+    finished: {write:false, priority:0},
+    stale:    {write:false, priority:6}
+  };
+  function stateFor(key) {
+    if (key==='saving' || key==='uploading') return 'sent';
+    if (key==='expired' || key==='stale' || key==='login') return 'stale';
+    if (!Object.hasOwn(turns,key)) return 'verify';
+    return ['person','working','finished','finished'][turns[key][0]];
+  }
+  let bar, summary, jump, originalTitle, update, clock, since;
+  let state='working', current=['reading'];
+  const constraints=new WeakMap();
+  function limit(button,disabled) {
+    if (!constraints.has(button)) button.setAttribute?.('data-ths-write','');
+    constraints.set(button,!!disabled);
+    const locked=!!disabled || !states[state].write;
+    if (button.disabled!==locked) button.disabled=locked;
+  }
+  function limited(button) {
+    return constraints.get(button) ?? button.disabled;
+  }
+  function command(button) {
+    limit(button,limited(button));
+    return button;
+  }
+  function guard(event) {
+    if (states[state].write || event.type.startsWith('key') && !['Enter',' '].includes(event.key)) return;
+    if (event.type==='submit' || event.target.closest?.('[data-ths-write]')) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }
+  if (typeof document!=='undefined' && document.body) {
+    for (const type of ['click','submit','keydown','keyup']) document.addEventListener?.(type,guard,true);
+  }
+  function turn(...args) {
+    if (expired && args[0]!=='login') return;
+    current=args;
+    if (checkAfterSend && stateFor(args[0])!=='sent') {
+      checkAfterSend=false;
+      checking=true;
+      render();
+      // Let the sending handler release its local busy flag before reading.
+      Promise.resolve().then(checkReaders);
+      return;
+    }
+    render();
+  }
+  function render(tick=false) {
+    const [key,detail,target]=checking && !expired && current[0]!=='retry' ? ['reading','Verifico lo stato aggiornato.'] : current;
+    state=stateFor(key);
+    if (typeof document==='undefined') return;
+    if (!tick) for (const button of document.querySelectorAll?.('[data-ths-write]') || []) limit(button,limited(button));
+    if (!document.body?.prepend) return;
+    if (states[state].timed) {
+      since ??= Date.now();
+      clock ??= globalThis.setInterval?.(()=>render(true),1000);
+    } else {
+      if (clock) clearInterval(clock);
+      clock=since=undefined;
+    }
     if (!bar) {
       bar = document.createElement('div');
       if (!bar.style) { bar=null; return; }
@@ -47,15 +114,25 @@ const ThsSession = (() => {
       jump.type = 'button';
       jump.textContent = 'Portami lì';
       Object.assign(jump.style,{marginLeft:'.75rem',background:'white',color:'#102e49',padding:'.45rem'});
-      bar.append(summary,jump);
+      update=document.createElement('button');
+      update.type='button';
+      update.textContent='Aggiorna lo stato';
+      update.hidden=!readers.length;
+      update.onclick=refresh;
+      Object.assign(update.style,jump.style);
+      bar.append(summary,jump,update);
       document.body.prepend(bar);
     }
     const [mode,text,id] = Object.hasOwn(turns,key) ? turns[key] :
-      [2,'Lo stato è da verificare. L’agente leggerà l’esito prima di proseguire.'];
-    const line = labels[mode]+' · '+(detail || text)+(mode===3?' Puoi chiudere la pagina.':'');
+      [2,'Aggiorna lo stato prima di decidere di nuovo.'];
+    const existing=document.getElementById?.('refresh');
+    update.hidden=expired || !readers.length || !!existing && !existing.hidden && !existing.disabled;
+    const label=state==='verify'?'Esito da verificare':state==='sent'?'Richiesta inviata':labels[mode];
+    const elapsed=since===undefined?'':' · da '+Math.floor((Date.now()-since)/1000)+' s';
+    const line = label+' · '+(detail || text)+elapsed+(mode===3?' Puoi chiudere la pagina.':'');
     if (summary.textContent !== line) {
       summary.textContent = line;
-      document.title = labels[mode]+' · '+originalTitle;
+      document.title = label+' · '+originalTitle;
     }
     const optional=mode===3 && target?.href;
     const caption=optional ? target.textContent : 'Portami lì';
@@ -72,15 +149,70 @@ const ThsSession = (() => {
       field.scrollIntoView({block:'center'});
     };
   }
-  // A withdrawal or visibility decision takes priority over the optional internet editor.
-  let visibility, internet, rows;
+  // Visibility, row delivery and the internet editor share one page. A ready
+  // section cannot unlock an older form while another section is still busy.
+  const sections=new Map();
   function publication(section,...args) {
-    if (section==='visibility') visibility=args;
-    else if (section==='rows') rows=args[0]?args:null;
-    else internet=args;
-    const active=visibility && visibility[0]!=='published' ? visibility :
-      rows && rows[0]!=='published' ? rows : internet || visibility || rows;
-    if (active) turn(...active);
+    if (args[0]) sections.set(section,args);
+    else sections.delete(section);
+    if (sections.get('visibility')?.[0]==='done') return turn(...sections.get('visibility'));
+    // Optional visibility edits come after the specific next step for the internet file.
+    const priority=([key])=>key==='choices' ? 0.5 : states[stateFor(key)].priority;
+    const active=['visibility','rows','internet'].map(name=>sections.get(name)).filter(Boolean)
+      .sort((a,b)=>priority(b)-priority(a))[0];
+    turn(...(active || ['reading']));
+  }
+  const readers=[], wakes=new Set();
+  let checking=false, checkAfterSend=false;
+  async function refresh() {
+    if (expired) return;
+    for (const wake of wakes) wake();
+    if (readersInFlight.size) return;
+    if (checking || !readers.length) return;
+    if (state==='sent') { checkAfterSend=true; return; }
+    checking=true;
+    render();
+    return checkReaders();
+  }
+  async function checkReaders() {
+    try {
+      if (expired) return;
+      const results=await Promise.allSettled(readers.map(async reader=>reader()));
+      if (results.some(result=>result.status==='rejected')) turn('unknown');
+    } catch { turn('unknown'); }
+    finally { checking=false; render(); }
+  }
+  // The barrier is synchronous, including on return from the browser's page cache.
+  function monitor(reader) {
+    readers.push(reader);
+    if (readers.length!==1) return;
+    if (update) render();
+    foreground(refresh);
+    globalThis.addEventListener?.('pageshow',event=>{ if (event.persisted) refresh(); });
+  }
+  // Finite observation of an accepted operation. Only the owner's GET is repeated.
+  function observe(name) {
+    const key='ouf-ths-observe-v1:'+location.pathname+':'+name;
+    let job,timer;
+    try { job=JSON.parse(sessionStorage.getItem(key)); } catch { /* Tab only. */ }
+    return function follow(waiting,detail) {
+      clearTimeout(timer);
+      if (!waiting) {
+        job=null;
+        try { sessionStorage.removeItem(key); } catch { /* Tab only. */ }
+        return;
+      }
+      job ??= {start:Date.now(),attempt:0};
+      const delay=backoff(job.attempt);
+      if (job.attempt>=128 || Date.now()+delay>=job.start+86400000) {
+        turn('unknown','Controllo automatico sospeso. Puoi aggiornare lo stato.');
+        return false;
+      }
+      job.attempt++;
+      try { sessionStorage.setItem(key,JSON.stringify(job)); } catch { /* Tab only. */ }
+      turn('checking',detail);
+      timer=setTimeout(refresh,delay);
+    };
   }
   function foreground(read) {
     document.addEventListener?.('visibilitychange',()=>{ if (document.visibilityState==='visible') read(); });
@@ -91,7 +223,7 @@ const ThsSession = (() => {
   }
   const slot = 'ouf-ths-return:' + location.pathname + location.search;
   const bindings = new Map();
-  let saved, pending, actor, expired = false;
+  let saved, pending, actor, cleanupScheduled=false, expired = false;
   try {
     const draft = JSON.parse(sessionStorage.getItem(slot));
     sessionStorage.removeItem(slot);
@@ -100,21 +232,36 @@ const ThsSession = (() => {
 
   // Each surface binds only editable choices, after reading the current owner revision.
   function bind(key, fields) {
-    if (!actor) return;
+    if (!actor || !fields.length) return;
     key = actor + ':' + key;
+    // Reuse only the very same actor and revision, including after a refused decision.
+    const previousFields=bindings.get(key);
+    const local=previousFields && previousFields[0]!==fields[0] ? valuesOf(previousFields) : null;
     for (const [previous, items] of bindings) {
-      if (!items[0].isConnected || items[0] === fields[0]) bindings.delete(previous);
+      if (items[0] === fields[0]) bindings.delete(previous);
     }
     bindings.set(key, fields);
-    const values = saved?.[key];
-    if (!Array.isArray(values) || values.length !== fields.length) return;
-    delete saved[key];
-    fields.forEach((field, index) => {
-      if (field.type === 'checkbox') field.checked = values[index] === true;
-      else field.value = values[index];
-      field.dispatchEvent(new Event('change', {bubbles: true}));
-      field.dispatchEvent(new Event('input', {bubbles: true}));
+    // A render can replace several groups. Keep their old values until that render ends.
+    if (!cleanupScheduled) globalThis.queueMicrotask?.(()=>{
+      cleanupScheduled=false;
+      for (const [name,group] of bindings) if (!group[0]?.isConnected) bindings.delete(name);
     });
+    cleanupScheduled=true;
+    const values = local || saved?.[key];
+    if (!Array.isArray(values) || values.length !== fields.length) return;
+    if (saved) delete saved[key];
+    fields.forEach((field, index) => {
+      if (field.type === 'checkbox' || field.type === 'radio') field.checked = values[index] === true;
+      else field.value = values[index];
+    });
+    fields.forEach(field=>{
+      field.dispatchEvent?.(new Event('change', {bubbles: true}));
+      field.dispatchEvent?.(new Event('input', {bubbles: true}));
+    });
+  }
+
+  function valuesOf(fields) {
+    return fields.map(field=>field.type==='checkbox' || field.type==='radio' ? field.checked : field.value);
   }
 
   function login() {
@@ -136,7 +283,7 @@ const ThsSession = (() => {
     pending = Object.assign(Object.create(null), saved);
     for (const [key, elements] of bindings) {
       if (elements.every(field => field.isConnected))
-        pending[key] = elements.map(field => field.type === 'checkbox' ? field.checked : field.value);
+        pending[key] = valuesOf(elements);
     }
     const notice = document.createElement('section'), title = document.createElement('h2');
     title.textContent = 'Sessione scaduta: accedi di nuovo';
@@ -154,26 +301,44 @@ const ThsSession = (() => {
   }
 
   // Page reads only. A single timer per attempt, also when the tab becomes visible.
-  async function read(url,options={}) {
+  const readersInFlight=new Map(), readBudgets=new Map();
+  async function read(url,{afterWrite=false,...options}={}) {
     if (options.method && options.method!=='GET') throw new Error('Lettura non valida');
+    if (readersInFlight.has(url)) {
+      const result=await readersInFlight.get(url);
+      // A read started before the decision cannot confirm its outcome.
+      if (afterWrite && !expired && result.ok) return read(url,options);
+      return result.clone();
+    }
+    const task=readWithBackoff(url,options);
+    readersInFlight.set(url,task);
+    try { return await task; }
+    finally { readersInFlight.delete(url); }
+  }
+  async function readWithBackoff(url,{onPause,...options}) {
     const key='ouf-ths-read-v1:'+location.pathname+':'+url;
-    let job;
-    try { job=JSON.parse(sessionStorage.getItem(key)); } catch { /* Tab storage can be disabled. */ }
+    let job=readBudgets.get(key);
+    try { job ??= JSON.parse(sessionStorage.getItem(key)); } catch { /* Tab storage can be disabled. */ }
     job ??= {start:Date.now(),attempt:0,due:0,after:0};
+    readBudgets.set(key,job);
     const end=job.start+86400000;
     const save=()=>{ try { sessionStorage.setItem(key,JSON.stringify(job)); } catch { /* In-memory budget. */ } };
     while (!expired && job.attempt<128 && Math.max(job.due,Date.now())<end) {
       if (job.due>Date.now()) {
-        turn('retry');
+        const description=turns[current[0]]?.[1];
+        if (onPause) onPause();
+        else turn('retry',current[0]==='retry' ? current[1] : [description,turns.retry[1]].filter(Boolean).join(' '));
         await new Promise(resolve=>{
           const timer=setTimeout(()=>wake(true),job.due-Date.now());
           function wake(timerFired){
             if (timerFired!==true && (document.visibilityState!=='visible' || Date.now()<job.after)) return;
+            wakes.delete(wake);
             clearTimeout(timer);
-            document.removeEventListener('visibilitychange',wake);
+            document.removeEventListener?.('visibilitychange',wake);
             resolve();
           }
-          document.addEventListener('visibilitychange',wake);
+          wakes.add(wake);
+          document.addEventListener?.('visibilitychange',wake);
         });
       }
       if (expired || Date.now()>=end) break;
@@ -186,6 +351,7 @@ const ThsSession = (() => {
         if (!['TypeError','TimeoutError'].includes(error.name)) throw error;
       }
       if (response && ![408,425,429,502,503,504].includes(response.status)) {
+        readBudgets.delete(key);
         try { sessionStorage.removeItem(key); } catch { /* No storage. */ }
         return response;
       }
@@ -194,11 +360,13 @@ const ThsSession = (() => {
       job.due=Math.max(job.after,Date.now()+Math.ceil(backoff(job.attempt-1)));
       save();
     }
-    turn('unknown');
+    if (!onPause) turn('unknown');
     throw new Error('Lettura sospesa. Lo stato resta da verificare.');
   }
   let waiting;
   async function request(url, options, managed=false) {
+    if (!options?.signal && globalThis.AbortSignal?.timeout)
+      options={...options,signal:AbortSignal.timeout(30000)};
     let response = await fetch(url, options);
     // Only the pre-dispatch barrier sets this header. Never resubmit a decision or an upload.
     while (!managed && response.status === 503 && response.headers?.get?.('X-OUF-Startup') === 'waiting') {
@@ -229,5 +397,5 @@ const ThsSession = (() => {
     return response;
   }
   turn('reading');
-  return {fetch: request, read, bind, turn, turns, publication, foreground, backoff};
+  return {fetch: request, read, bind, turn, turns, publication, foreground, backoff, command, limit, limited, monitor, observe, refresh, get state(){return state;}};
 })();

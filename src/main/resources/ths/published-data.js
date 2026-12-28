@@ -142,7 +142,7 @@
     }
   }
   let rowTimer, rowFailures=0;
-  ThsSession.foreground(()=>{ if (rowTimer && Date.now()>=resumeAt) load(); });
+  ThsSession.monitor(()=>{ if (rowTimer && Date.now()>=resumeAt) return load(); });
   function retry() {
     if (withdrawn) return stop();
     if (rowFailures>=128) {
@@ -172,6 +172,7 @@
     if (rowTimer) clearTimeout(rowTimer);
     rowTimer=null;
     loading=more.disabled=true;
+    ThsSession.publication('rows','loading');
     byId('status').textContent = 'Caricamento in corso…';
     try {
       const query = new URLSearchParams({practice});
@@ -282,7 +283,7 @@
   const address=path=>path===WITHDRAW ? 'api/withdraw' : endpoint+path;
   const leaving=byId('withdrawal'), leavingBody=byId('withdrawal-body'), leavingNote=byId('withdrawal-status');
   let spot=note, leavingOpen=false, reason='', leavingShown;
-  let page, slot, submitting=false, shown, timer, polls=0, read;
+  let page, slot, submitting=false, shown, timer, polls=0, read, deliveryTimer;
   const draft=new Map();
   let chooseOpening, stableVisibility, returnToInternet=false;
   document.addEventListener('ouf-open-column',event=>{
@@ -304,6 +305,9 @@
     b.type='button';
     b.onclick=action;
     return b;
+  }
+  function decision(parent,text,action) {
+    return ThsSession.command(button(parent,text,action));
   }
   function message(text) {
     spot.textContent=text;
@@ -332,10 +336,10 @@
     }
     child(block,'p','Puoi decidere fino al '+when(card.expiresAt)+'.');
     const proof={cardId:card.cardId,cardHash:card.cardHash};
-    if (card.confirm) button(block,'Conferma le colonne pubbliche',()=>send('/confirm',proof));
+    if (card.confirm) decision(block,'Conferma le colonne pubbliche',()=>send('/confirm',proof));
     else {
-      button(block,'Approva l’apertura',()=>send('/decide',{...proof,decision:'APPROVE'}));
-      button(block,'Rifiuta',()=>send('/decide',{...proof,decision:'REJECT'}));
+      decision(block,'Approva l’apertura',()=>send('/decide',{...proof,decision:'APPROVE'}));
+      decision(block,'Rifiuta',()=>send('/decide',{...proof,decision:'REJECT'}));
     }
   }
   function choices() {
@@ -360,7 +364,7 @@
       child(row,'span',fields.join(', ')+' · '+status);
       if (fields.length>1) child(row,'small','Queste colonne descrivono la stessa proprietà e cambiano insieme.');
     }
-    if (page.review) button(form,'Riprendi le aperture da controllare',()=>{
+    if (page.review) decision(form,'Riprendi le aperture da controllare',()=>{
       for (const [id,box] of checks) if (!box.disabled && page.review.includes(id)) box.checked=true;
       form.onchange();
     });
@@ -406,7 +410,7 @@
       box.focus();
       return true;
     };
-    button(form,'Controlla le modifiche',()=>{
+    decision(form,'Controlla le modifiche',()=>{
       const {closing,openColumns}=effect();
       if (closing.length && !confirm('Vuoi rendere riservate queste colonne? '+names(closing))) return;
       send('',{openColumns});
@@ -490,7 +494,7 @@
       reason=box.value;
       box.setAttribute('aria-invalid','false');
     };
-    button(block,'Ritira per tutti',()=>{
+    decision(block,'Ritira per tutti',()=>{
       if (!leavingOpen || page.withdrawal?.cardHash!==card.cardHash || !leavingShown) return;
       // Pasted text can carry invisible control characters, or half of a character cut at the limit.
       box.value=reason=reason.replace(/(?![\t\n\r])[\p{Cc}\p{Cs}]/gu,' ');
@@ -549,7 +553,7 @@
       decisions();
       choices();
     } else child(panel,'p','Sto verificando quali colonne sono pubbliche.');
-    button(panel,'Aggiorna lo stato',()=>location.reload()).setAttribute('aria-label','Aggiorna lo stato dei dati pubblicati');
+    button(panel,'Aggiorna lo stato',ThsSession.refresh).setAttribute('aria-label','Aggiorna lo stato dei dati pubblicati');
     if (page.history.length) {
       const history=child(panel,'details');
       child(history,'summary','Storia delle modifiche');
@@ -584,7 +588,7 @@
     else if (page.card) ThsSession.publication?.('visibility','review',
       'Controlla le colonne, poi premi «'+(page.card.confirm?'Conferma le colonne pubbliche':'Approva l’apertura')+'».',
       ()=>panel.querySelector('section button'));
-    else ThsSession.publication?.('visibility','published');
+    else ThsSession.publication('visibility','choices','Controlla le colonne pubbliche. Puoi modificarle qui sotto.',()=>panel.querySelector('fieldset'));
     if (!waiting) polls=0;
     else if (polls>=128) ThsSession.publication('visibility','unknown');
     else timer=setTimeout(()=>submitting ? watch() : refresh(null,true),Math.min(60,3+polls++)*1000);
@@ -594,10 +598,12 @@
   }
   async function send(path,extra,saved) {
     if (submitting) return;
+    clearTimeout(timer);
+    clearTimeout(deliveryTimer);
     ++generation;
     submitting=true;
     ThsSession.publication('visibility','saving');
-    panel.inert=leaving.inert=true;
+    // Only the decision buttons are locked. Reading and protective removal remain available.
     spot=path===WITHDRAW ? leavingNote : note;
     try {
       const body=saved?.body || {practice,baseNumber:page.state?.number,baseHash:page.state?.stateHash,...extra};
@@ -609,6 +615,7 @@
         job.started ??= Date.now();
         const end=job.started+86400000;
         if (job.attempts>=128 || Math.max(Date.now(),job.due || 0)>=end) {
+          submitting=false;
           ThsSession.publication('visibility','unknown');
           message('Invio sospeso. La richiesta è conservata. Verifica l’esito prima di proseguire.');
           return;
@@ -616,7 +623,9 @@
         if (job.due>Date.now()) {
           ThsSession.publication('visibility','retry');
           message('Non ancora salvata. Lascia aperta questa pagina. Riprovo da solo alle '+when(job.due)+'.');
-          setTimeout(attempt,Math.min(job.due-Date.now(),86400000));
+          submitting=false;
+          // Re-read under the current identity before reconciling the exact saved command.
+          deliveryTimer=setTimeout(()=>refresh(),Math.min(job.due-Date.now(),86400000));
           return;
         }
         job.attempts++;
@@ -629,7 +638,11 @@
             body:JSON.stringify({...job.body,commandId:job.id}),signal:AbortSignal.timeout(Math.max(1,Math.min(30000,end-Date.now())))});
           if (response.ok) {
             const answer=await response.json();
-            if (answer.commandId!==job.id) throw Error();
+            if (answer.commandId!==job.id) {
+              job.halted=true;
+              sessionStorage.setItem(slot,JSON.stringify(job));
+              return refresh('Ricevuta non verificata. Controlla la pubblicazione.');
+            }
             sessionStorage.removeItem(slot);
             draft.clear();
             if (path===WITHDRAW) {
@@ -643,7 +656,12 @@
               REJECTED:'Hai rifiutato l’apertura.',CONFIRMED:'Hai confermato le colonne.'};
             return refresh(feedback[answer.result]);
           }
-          if (response.status!==429 && response.status<500) {
+          if (![408,425,429,502,503,504].includes(response.status)) {
+            if (response.status>=500) {
+              job.halted=true;
+              sessionStorage.setItem(slot,JSON.stringify(job));
+              return refresh('Invio non confermato. Controlla la pubblicazione.');
+            }
             if (response.status===401) {
               spot.textContent='Non ancora salvata. Accedi di nuovo da questa scheda del browser: poi la invio da solo.';
               return;
@@ -663,35 +681,42 @@
             return refresh(response.status===409?'Lo stato è cambiato o c’è una modifica in corso. Controlla di nuovo la scheda.':
               'Non ho potuto salvare la modifica. Verifica i tuoi permessi e le colonne scelte.');
           }
-        } catch { /* A missing answer can follow a committed command. */ }
-        const wait=[5,15,60,300,900][Math.min(4,job.attempts-1)]*(1+Math.random()/5);
-        job.due=Math.max(Date.now()+Math.ceil(wait*1000),response?waitUntil(response):0);
+        } catch (error) {
+          if (!['TypeError','TimeoutError'].includes(error.name)) job.halted=true;
+          job.uncertain=true;
+        }
+        job.due=Math.max(Date.now()+Math.ceil(ThsSession.backoff(job.attempts-1)),response?waitUntil(response):0);
         sessionStorage.setItem(slot,JSON.stringify(job));
+        if (job.uncertain) return refresh('Verifico la modifica senza ripetere la decisione.');
         return attempt();
       };
       await attempt();
     } catch {
-      panel.inert=leaving.inert=false;
       submitting=false;
       ThsSession.publication('visibility','unknown');
       message('Non salvata. Questo browser non riesce a conservare la richiesta. Controlla lo stato prima di riprovare.');
     }
   }
   async function refresh(feedback,again,opening=false) {
+    clearTimeout(deliveryTimer);
     const turn=++generation;
-    function wait() {
+    function wait(transient=false,after=0) {
+      if (transient && polls<128 && after<Date.now()+86400000) {
+        ThsSession.publication('visibility','retry','Attendo la scheda del ritiro. Riprovo automaticamente.');
+        timer=setTimeout(()=>reread(feedback),Math.max(after-Date.now(),ThsSession.backoff(polls++)));
+      } else ThsSession.publication('visibility','unknown');
       leavingNote.textContent='Sono in attesa di aggiornare la scheda del ritiro. Il motivo è conservato.';
       leavingBody.replaceChildren();
       button(leavingBody,'Riprova',()=>reread(feedback));
       submitting=false;
-      panel.inert=leaving.inert=false;
     }
     try {
+      ThsSession.publication('visibility','reading','Verifico la visibilità delle colonne.');
       const response=await (opening ? ThsSession.fetch : ThsSession.read)(practice?endpoint+'?'+new URLSearchParams({practice}):'api/publications',
         {cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000)});
       if (turn!==generation) return;
       if (!response.ok) {
-        if (opening && (response.status===408 || response.status===429 || response.status>=500)) return wait();
+        if (opening && [408,425,429,502,503,504].includes(response.status)) return wait(true,waitUntil(response));
         if (response.status===409) {
           const code=(await response.json().catch(()=>null))?.code;
           if (turn!==generation) return;
@@ -701,11 +726,13 @@
             visibility.hidden=false;
             panel.replaceChildren();
             stop(409);
+            ThsSession.publication('visibility','stale');
             note.textContent=conflicts[code];
             return;
           }
         }
         if (again && [408,425,429,502,503,504].includes(response.status)) return watch();
+        submitting=false;
         visibility.hidden=response.status===403 || response.status===404;
         ThsSession.publication?.('visibility','unknown');
         if (visibility.hidden) leaving.hidden=true;
@@ -714,11 +741,12 @@
       }
       const result=await response.json();
       if (turn!==generation) return;
-      if (again && submitting) return watch(); // The person has decided in the meantime.
+      if (again && submitting) return; // The person has decided in the meantime.
       if (!practice) {
         ThsSession.publication?.('visibility','done');
         byId('status').textContent='';
         visibility.hidden=!result.length;
+        panel.replaceChildren();
         for (const item of result) {
           const line=child(panel,'p');
           child(line,'a',item.name+(item.owner?'':' · pubblicata da un collega')).href='?'+new URLSearchParams({practice:item.practice});
@@ -744,7 +772,7 @@
       watch();
       // Drawing again would move the reader: only if something has changed. The CSRF token changes every time.
       const content=JSON.stringify({...result,csrfToken:null});
-      if (again && content===shown) return;
+      if (again && content===shown && !submitting && !pending()) return;
       shown=content;
       show();
       if (opening && page.withdrawal) leavingBody.querySelector('h3')?.focus();
@@ -753,7 +781,6 @@
         page.review?'Lo stato è aggiornato, ma ci sono aperture non applicate. Controllale e, se servono, chiedile di nuovo.':
         'Lo stato è aggiornato e confermato.';
       submitting=false;
-      panel.inert=leaving.inert=false;
       if (page.withdrawn) spot=note;
       if (feedback) message(typeof feedback==='function' ? feedback() : feedback);
       if (!page.withdrawn && !timer && !page.busy && !page.closing && !page.hidden && page.state) {
@@ -767,16 +794,37 @@
         stableVisibility=hash;
       }
       const job=pending();
-      if (job && job.body.practice===practice && ['','/confirm','/decide',WITHDRAW].includes(job.path)) send(job.path,null,job);
-    } catch {
+      if (job && job.body.practice===practice && ['','/confirm','/decide',WITHDRAW].includes(job.path)) {
+        const changed=page.withdrawn || page.busy || page.closing || page.state?.stateHash!==job.body.baseHash ||
+          page.state?.number!==job.body.baseNumber;
+        if (job.halted) {
+          ThsSession.publication('visibility','unknown','Ricevuta da verificare. Invio automatico sospeso.');
+          return;
+        }
+        if (changed) {
+          // A command bound to an obsolete base may never be applied to a new one.
+          if (timer) return;
+          sessionStorage.removeItem(slot);
+          message('Lo stato è cambiato. Verifica la pubblicazione aggiornata prima di decidere di nuovo.');
+          return;
+        }
+        send(job.path,null,job);
+      }
+    } catch (error) {
       if (turn!==generation) return;
-      if (opening) return wait();
+      if (opening) return wait(['TypeError','TimeoutError'].includes(error.name));
+      submitting=false;
       visibility.hidden=false;
       ThsSession.publication?.('visibility','unknown');
       message('Non riesco a leggere lo stato della pubblicazione.');
     }
   }
-  ThsSession.foreground?.(()=>{ if (timer && !submitting) { clearTimeout(timer); timer=null; refresh(null,true); } });
+  ThsSession.monitor(()=>{
+    if (submitting) return;
+    clearTimeout(timer);
+    timer=null;
+    return refresh(null,true);
+  });
   if (practice) load();
   refresh();
 })();

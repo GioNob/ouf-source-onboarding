@@ -41,7 +41,7 @@ function start(data,preview={},io={}) {
     }
     return {ok:true,json:async()=>({})};
   };
-  vm.runInNewContext(asset('open-data.js').toString('utf8'),{ThsSession:{fetch,publication:(...args)=>io.turn=args},CustomEvent,Event,document,location:{search:'?practice='+practice},
+  vm.runInNewContext(asset('open-data.js').toString('utf8'),{ThsSession:{fetch,limit:(button,disabled)=>button.disabled=disabled,publication:(...args)=>io.turn=args},CustomEvent,Event,document,location:{search:'?practice='+practice},
     Date:io.clock || Date,sessionStorage,URLSearchParams,AbortSignal,crypto:require('node:crypto'),confirm:io.confirm || (()=>true),
     setTimeout:io.setTimeout || (fn=>timers.push(fn)),clearTimeout:io.clearTimeout || (()=>{})});
   const all=n=>[n,...n.children.flatMap(all)];
@@ -559,10 +559,10 @@ test('byte delle risorse della pagina di base (con il ritiro) nel checkout LF o 
   const same=(bytes,lf,crlf)=>assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'),windows?crlf:lf);
   same(asset('published-data.html'),'1b1ff0b7dab905c78aa409e1f43ac413ee7c9495257bc40205de2479c046b55a',
     '3cca16d8f86513907bbfd4cef1e095fc3cfa63984b9a2ee78f8b0aeacc96450e');
-  same(asset('published-data.js'),'8114f358d6bf5a0611d3888b080fbbb7cb354e124f6b34834f0824ab72cfa8ea',
-    'c5dbd0fc42cc395a9034da8ea1100003f8068b4e0b7fd5f06750978502735ca5');
-  same(asset('published-data.css'),'759cd6fb0d3d659ae33caaaa4028d020c67f782d74e3de7239ad31f9b8db6dab',
-    '266bb64f8d7bc1bc6f215507100587a9d2069a18c0f14783f4eebead7d2962f9');
+  same(asset('published-data.js'),'04f0130bc8a852e4e3d0dfca17d1624229da7ce4e20d7e9e691165d28181bc3f',
+    '23839ecce51c94cfeb2f88fdd920cd4c7aab3eecb6915a5846b076ec508c1654');
+  same(asset('published-data.css'),'bbaa19573ec77f7a0b8e8c860ebb9b37159c0dcf47c4b1f520db5f8ef89fbfe0',
+    'bebc937ec20819f6e5f14c37e5b318c08d14fbed012eb718581853f7274f16b3');
   same(require('node:fs').readFileSync(require.resolve('../../catalogue/row-model-v2-capabilities.json')),
     '4c526be19b9430819f2d15e15562f817c3795bce91f68d6fda98b9c832051011',
     '96b2402e88c3e15986c4dc5faf72d082d746694bcf2011264b163a53d7d1ee7d');
@@ -753,4 +753,14 @@ test('senza categorie europee la domanda non compare e vale no',async()=>{
   const shown=start(view);
   await wait();
   assert.equal(shown.find('Rientra nei dati di elevato valore europei?').hidden,false);
+});
+
+test('edizione pubblicata, ora italiana, sole colonne online e indirizzo stabile',async()=>{
+  const data=online();
+  data.form.columns[1].open=true;
+  const p=start(data);
+  await wait();
+  const link=p.find(data.state.published.url);
+  assert.match(p.text(),/Aggiornato alle 10:15, 1 colonna\. Il link può mostrare la versione precedente per circa un minuto/);
+  assert.equal(new URL(link.href).searchParams.get('edizione'),data.state.published.publishedAt);
 });

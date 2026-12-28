@@ -263,7 +263,7 @@ async function page(fetch,storage=new Map(),start=1000,initialId=firstId,browser
     Date:class extends Date {static now(){return time;}},crypto:{randomUUID:()=>require('node:crypto').randomUUID()},
     sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     setTimeout(fn,ms){timers.set(fn,ms);return fn;},clearTimeout(fn){timers.delete(fn);},
-    ThsSession:{bind(){},turn(...args){context.turn=args;},foreground(fn){context.foreground=fn;},async fetch(path,options){calls.push({path,options});return fetch(path,options);}},...browser};
+    ThsSession:{limit:(b,d)=>b.disabled=d,limited:b=>b.disabled,bind(){},turn(...args){context.turn=args;},foreground(fn){context.foreground=fn;},async fetch(path,options){calls.push({path,options});return fetch(path,options);}},...browser};
   require('node:vm').runInNewContext(view('workflow-review'),context);
   await flush();
   return {fields,calls,nodes,storage,timers,frames,prompts,context,time:()=>time,box:()=>nodes.findLast(n=>n.id==='csv-open-1'),

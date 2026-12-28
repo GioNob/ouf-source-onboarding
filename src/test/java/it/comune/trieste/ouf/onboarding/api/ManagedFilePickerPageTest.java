@@ -22,6 +22,32 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 class ManagedFilePickerPageTest {
+  @Test void sessionReadsOnlyTheOwnedUploadOutcome() {
+    var receipts=mock(it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff.class);
+    var picker=new ManagedFilePickerPage("https://gateway.example/api/managed-sources/v1/files",
+        false,null,mock(TrustedActorResolver.class),new ObjectMapper(),receipts,inspector);
+    var request=new MockHttpServletRequest("GET","/trusted-human/managed-files/session");
+    var id=java.util.UUID.randomUUID();
+    request.setParameter("handoff",id.toString());
+    assertThatThrownBy(()->picker.session(request)).isInstanceOf(ResponseStatusException.class);
+    verifyNoInteractions(receipts);
+    var principal=TestAuthorization.principal("persona","HUMAN",java.util.Set.of("ouf.managed-source.file.upload"));
+    request.setAttribute("ouf.permissionThsSession",true);
+    request.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL,principal);
+    request.setAttribute(org.springframework.security.web.csrf.CsrfToken.class.getName(),
+        new org.springframework.security.web.csrf.DefaultCsrfToken("X-CSRF","_csrf","fixture"));
+    when(receipts.result(id,principal.context().tenantId(),principal.context().subjectId()))
+        .thenReturn(java.util.Map.of("status","STAGED","assetId",java.util.UUID.randomUUID()));
+    assertThat(picker.session(request).getBody()).containsEntry("uploadStatus","STAGED").doesNotContainKey("assetId");
+    request.setParameter("receipt",id.toString());
+    assertThatThrownBy(()->picker.session(request)).isInstanceOf(ResponseStatusException.class);
+    request.removeParameter("handoff");
+    var asset=java.util.UUID.randomUUID();
+    when(receipts.uploadResult(id,principal.context().tenantId(),principal.context().subjectId()))
+        .thenReturn(java.util.Map.of("status","STAGED","assetId",asset));
+    assertThat(picker.session(request).getBody()).containsEntry("assetId",asset.toString());
+  }
+
   @Test void gatewayUploadRequiresSecureOriginOrExplicitInternalBinding() {
     var path="/api/managed-sources/v1/files";
     for (var host:java.util.List.of("https://gateway.example:9443","http://localhost","http://127.0.0.1:8080"))

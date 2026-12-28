@@ -70,12 +70,7 @@ public class ManagedFileChatHandoff {
     String base = ThsPublicOrigin.base(publicOrigin);
     reclaim();
     return tx.execute(ignored -> {
-      Instant issued = now();
-      db.update("insert into " + TABLE + """
-           (handoff_id, tenant_id, subject_id, command_key, issued_at, wait_until, state, observation_version, legacy)
-           values (?, ?, ?, ?, ?, ?, 'PENDING', 1, false) on conflict (command_key) do nothing
-          """, UUID.randomUUID(), tenant, subject, commandKey, Timestamp.from(issued),
-          Timestamp.from(issued.plusSeconds(waitSeconds)));
+      insert(UUID.randomUUID(),commandKey,tenant,subject);
       var rows = db.query("select * from " + TABLE + " where command_key=? and tenant_id=? and subject_id=?",
           Receipt::read, commandKey, tenant, subject);
       if (rows.isEmpty()) throw conflict("ONB_HANDOFF_COMMAND_CONFLICT");
@@ -85,6 +80,29 @@ public class ManagedFileChatHandoff {
           "issuedAt", receipt.issued().toString(), "waitUntil", receipt.until().toString(),
           "state", "PENDING", "observationVersion", "1");
     });
+  }
+
+  private int insert(UUID id, UUID commandKey, String tenant, String subject) {
+    Instant issued = now();
+    return db.update("insert into " + TABLE + """
+         (handoff_id, tenant_id, subject_id, command_key, issued_at, wait_until, state, observation_version, legacy)
+         values (?, ?, ?, ?, ?, ?, 'PENDING', 1, false) on conflict (command_key) do nothing
+        """, id, tenant, subject, commandKey, Timestamp.from(issued),
+        Timestamp.from(issued.plusSeconds(waitSeconds)));
+  }
+
+  /** A direct upload has no chat link. Claim its receipt once, before contacting the Gateway. */
+  public UUID reserveUpload(UUID commandKey, String tenant, String subject) {
+    reclaim();
+    UUID id = UUID.randomUUID();
+    if (insert(id,commandKey,tenant,subject) != 1) throw conflict("ONB_HANDOFF_COMMAND_CONFLICT");
+    return id;
+  }
+
+  public Map<String,Object> uploadResult(UUID commandKey, String tenant, String subject) {
+    var ids = db.queryForList("select handoff_id from " + TABLE +
+        " where command_key=? and tenant_id=? and subject_id=?", UUID.class, commandKey, tenant, subject);
+    return ids.isEmpty() ? LEGACY_PENDING : result(ids.getFirst(), tenant, subject);
   }
 
   public void complete(UUID id, UUID asset, String tenant, String subject) {

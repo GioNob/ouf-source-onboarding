@@ -12,7 +12,16 @@
   let term, csrf, pending;
 
   function busy(value) {
-    for (const id of ['days', 'check', 'save', 'cancel']) byId(id).disabled = value;
+    byId('days').disabled=value;
+    for (const id of ['check','save','cancel']) ThsSession.limit(byId(id),value);
+  }
+  function reread() {
+    const value=byId('days').value;
+    const editing=term && value!==String(term.days);
+    return send('api/term',{},data=>{
+      render(data);
+      if (editing) byId('days').value=value;
+    });
   }
   function render(data) {
     ThsSession.turn('expiry');
@@ -70,7 +79,7 @@
       });
       if (response.ok) return done(await response.json());
       if (response.status === 409) {
-        await send('api/term', {}, render);
+        await reread();
         byId('status').textContent = messages[409];
         return;
       }
@@ -86,13 +95,14 @@
       const hint=response.headers.get('Retry-After');
       after=Number(hint) || (Date.parse(hint)-Date.now())/1000 || 0;
     } catch (error) {
-      if (!options.method || error.name!=='TypeError' && error.name!=='TimeoutError') return ThsSession.turn('unknown');
+      if (options.method && ['TypeError','TimeoutError','SyntaxError'].includes(error.name)) return reread();
+      return ThsSession.turn('unknown');
     }
     const delay=ThsSession.backoff(attempt,after);
     if (attempt>=127 || Date.now()+delay>=start+86400000) return ThsSession.turn('unknown');
     ThsSession.turn('retry');
     byId('status').textContent = 'Il servizio non risponde. La pagina riprova da sola.';
-    setTimeout(() => send(url, options, done, attempt+1, start), delay);
+    retryTimer=setTimeout(() => send(url, options, done, attempt+1, start), delay);
   }
 
   byId('check').onclick = () => {
@@ -122,6 +132,11 @@
     ThsSession.turn('done');
     byId('status').textContent = 'Nuovo termine salvato: ' + days(term.days) + '.';
     byId('title').focus();
+  });
+  let retryTimer;
+  ThsSession.monitor(()=>{
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer=null; }
+    return reread();
   });
   send('api/term', {}, render);
 })();
