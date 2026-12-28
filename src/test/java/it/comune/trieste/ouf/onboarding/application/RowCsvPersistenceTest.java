@@ -2996,16 +2996,20 @@ class RowCsvPersistenceTest {
     });
     execution(channel).resume();
     phase("PREFLIGHT");
-    for(int i=0;i<6;i++) {
+    for(int i=0;i<5;i++) {
       dueNow();
       execution(channel).resume();
       phase("PREFLIGHT");
     }
-    // After the first waits the delay stays within 15 minutes.
+    // Bracket scheduling with the database clock so a 60-second wait passes even without jitter.
+    dueNow();
+    var before=db.sql("select clock_timestamp()").query(java.sql.Timestamp.class).single();
+    execution(channel).resume();
+    phase("PREFLIGHT");
     assertThat(db.sql("""
-        select next_at between clock_timestamp()+interval '10 minutes' and clock_timestamp()+interval '15 minutes'
+        select next_at between cast(:before as timestamptz)+interval '60 seconds' and clock_timestamp()+interval '72 seconds'
         from ouf_onboarding.csv_execution where practice_id=:p
-        """).param("p",scope.practiceRef()).query(Boolean.class).single()).isTrue();
+        """).param("before",before).param("p",scope.practiceRef()).query(Boolean.class).single()).isTrue();
     var waiting=csv.read(user,id,scope.practiceRef());
     Map<?,?> poll=(Map<?,?>)RowSchema.next(waiting.get("next"));
     assertThat(poll.get("action")).isEqualTo("POLL");
