@@ -90,18 +90,24 @@ paths:
     servers: [{url: /api/managed-sources/v1}]
     post:
       operationId: stageHumanManagedFile
-      description: Receives a HUMAN file through the governed Gateway. Only installation-enabled formats are accepted.
+      description: Receives a HUMAN file through the governed Gateway. Only installation-enabled formats are accepted. For XLS and XLSX the checksum covers the original. The returned asset and checksum refer to the confirmed UTF-8 CSV table.
       parameters:
         - {name: X-Content-SHA256, in: header, required: false, schema: {type: string}}
         - {name: X-File-Name, in: header, required: false, schema: {type: string}}
+        - name: X-Excel-Choice
+          in: header
+          description: Required only for Excel. Physical sheet index, one-based header row and fingerprint from the human preview.
+          schema: {type: string, pattern: '^[0-9]{1,2}:[1-9][0-9]{0,6}:sha256:[0-9a-f]{64}$'}
       requestBody:
         required: true
         content:
           text/csv: {schema: {type: string, format: binary}}
+          application/vnd.ms-excel: {schema: {type: string, format: binary}}
           application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: {schema: {type: string, format: binary}}
           application/geopackage+sqlite3: {schema: {type: string, format: binary}}
       responses:
         '201': {description: Managed file staged}
+        '429': {description: Excel reader is busy. No file was staged.}
         '415': {description: ONB_FILE_MEDIA_TYPE_UNSUPPORTED}
         '422': {description: "Media type mismatch, invalid length or hash, or ONB_FILE_LIMIT_EXCEEDED with the limit name"}
         default: {$ref: '#/components/responses/Problem'}

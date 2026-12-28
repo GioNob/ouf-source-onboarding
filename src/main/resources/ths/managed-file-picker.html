@@ -5,7 +5,18 @@
 <main>
   <h1>Importa un file in OUF</h1>
   <p>Seleziona un file dal tuo computer. OUF verificherà il formato prima del caricamento. Formati ammessi: {{labels}}.</p>
-  <form id="upload"><label for="file">Scegli file</label> <input id="file" type="file" accept="{{extensions}}" data-formats='{{formats}}' required><button id="send" type="submit">Carica file</button></form>
+  <form id="upload">
+    <label for="file">Scegli file</label> <input id="file" type="file" accept="{{extensions}}" data-formats='{{formats}}' required>
+    <fieldset id="excel" hidden>
+      <legend>Quale tabella vuoi caricare?</legend>
+      <label for="sheet">Foglio</label> <select id="sheet"></select>
+      <label for="header">Riga con i nomi delle colonne</label> <input id="header" type="number" min="1" max="1048576" step="1">
+      <table><caption>Prime righe con dati (fino a 24 colonne, testi abbreviati)</caption><tbody id="lines"></tbody></table>
+      <p id="columns"></p>
+      <ul id="warnings"></ul>
+    </fieldset>
+    <button id="send" type="submit">Carica file</button>
+  </form>
   <p id="status" role="status" aria-live="polite"></p>
   <p id="result" hidden></p>
 </main>

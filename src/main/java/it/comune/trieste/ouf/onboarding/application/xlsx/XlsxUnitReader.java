@@ -33,7 +33,7 @@ public final class XlsxUnitReader {
     public int recordCount() { return rows.size(); }
   }
   public record Result(String dateSystem, List<SheetUnit> sheets) {}
-  private record Value(String text, NativeType type) {}
+  record Value(String text, NativeType type) {}
   private static final Value EMPTY = new Value("", NativeType.EMPTY);
   private static final Pattern HEADER_WHITESPACE = Pattern.compile("^\\p{IsWhite_Space}+|\\p{IsWhite_Space}+$");
   private static final Pattern TOKENS = Pattern.compile("\"[^\"]*\"|\\\\.|\\[[^\\]]*\\]|am/pm|y+|d+|m+|h+|s+", Pattern.CASE_INSENSITIVE);
@@ -128,15 +128,15 @@ public final class XlsxUnitReader {
     return List.copyOf(names);
   }
 
-  private static Value lexical(XSSFCell cell, boolean epoch, ZoneId zone) {
+  static Value lexical(Cell cell, boolean epoch, ZoneId zone) {
     CellType type = cell.getCellType();
     String at = cell.getAddress().formatAsString();
     boolean formula = type == CellType.FORMULA;
-    if (formula) {
-      if (!cell.getCTCell().isSetV()) throw reject("XLSX_FORMULA_WITHOUT_CACHED_VALUE", at);
-      type = cell.getCachedFormulaResultType();
+    if (formula) type = cell.getCachedFormulaResultType();
+    if (formula && cell instanceof XSSFCell xml) {
+      if (!xml.getCTCell().isSetV()) throw reject("XLSX_FORMULA_WITHOUT_CACHED_VALUE", at);
       // POI may report BLANK for an empty numeric cache. A string cache may legitimately be empty.
-      String raw = cell.getRawValue();
+      String raw = xml.getRawValue();
       if (type == CellType.BLANK || type == CellType.NUMERIC && (raw == null || raw.isEmpty())
           || type == CellType.BOOLEAN && !"0".equals(raw) && !"1".equals(raw))
         throw reject("XLSX_FORMULA_WITHOUT_CACHED_VALUE", at);
@@ -148,7 +148,7 @@ public final class XlsxUnitReader {
       case NUMERIC -> {
         double value;
         try {
-          value = formula ? new BigDecimal(cell.getRawValue()).doubleValue() : cell.getNumericCellValue();
+          value = formula && cell instanceof XSSFCell xml ? new BigDecimal(xml.getRawValue()).doubleValue() : cell.getNumericCellValue();
           if (!Double.isFinite(value)) throw new NumberFormatException();
         } catch (NumberFormatException e) {
           throw reject(formula ? "XLSX_FORMULA_WITHOUT_CACHED_VALUE" : "XLSX_CELL_ERROR", at);
@@ -194,7 +194,7 @@ public final class XlsxUnitReader {
   }
 
   private static Rejected reject(String code, String at) { return new Rejected(new Rejection(code, at)); }
-  private static final class Rejected extends RuntimeException {
+  static final class Rejected extends RuntimeException {
     final Rejection reason;
     Rejected(Rejection reason) { super(reason.code()); this.reason = reason; }
   }

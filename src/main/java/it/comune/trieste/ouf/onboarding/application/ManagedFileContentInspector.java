@@ -27,15 +27,20 @@ public final class ManagedFileContentInspector {
   private static final String PREFIX = "ouf.onboarding.files.";
   private static final byte[] SQLITE = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
   private static final byte[] OLE = HexFormat.of().parseHex("d0cf11e0a1b11ae1");
-  private static final Map<String,String> EXTENSIONS = Map.of(CSV, "csv", XLSX, "xlsx", GPKG, "gpkg");
-  public record Format(String mediaType, int maxBytes) {}
+  private static final Map<String,String> EXTENSIONS = Map.of(CSV, "csv", XLSX, "xlsx", ExcelTables.XLS, "xls", GPKG, "gpkg");
+  public record Format(String mediaType, int maxBytes) {
+    public boolean excel() { return XLSX.equals(mediaType) || ExcelTables.XLS.equals(mediaType); }
+    public String extension() { return EXTENSIONS.get(mediaType); }
+  }
   private final Map<String,Format> formats;
   private final XlsxArchive.Limits xlsx;
   private final ZoneId zone;
   private final CsvFormatAdapter csv;
+  private final ExcelTables excel;
 
   public ManagedFileContentInspector(Environment env) {
-    csv = new CsvFormatAdapter(new CsvLimits(env));
+    var counts = new CsvLimits(env);
+    csv = new CsvFormatAdapter(counts);
     var enabled = new LinkedHashMap<String,Format>();
     var sizes = new HashMap<String,Integer>();
     EXTENSIONS.forEach((type, ext) -> {
@@ -43,7 +48,7 @@ public final class ManagedFileContentInspector {
       if (size < 1 || size > ceiling(type)) throw new IllegalArgumentException(ext + ".max-bytes");
       sizes.put(type, size);
     });
-    var configured = Binder.get(env).bind(PREFIX + "media-types", Bindable.listOf(String.class)).orElse(List.of(CSV, XLSX));
+    var configured = Binder.get(env).bind(PREFIX + "media-types", Bindable.listOf(String.class)).orElse(List.of(CSV, XLSX, ExcelTables.XLS));
     if (configured.isEmpty()) throw new IllegalArgumentException("Empty managed file media-types");
     for (String item : configured) {
       String type = item.strip();
@@ -64,6 +69,7 @@ public final class ManagedFileContentInspector {
     String tz = env.getProperty("ouf.onboarding.source-time-zone", "");
     if (!tz.isEmpty() && !ZoneId.getAvailableZoneIds().contains(tz)) throw new IllegalArgumentException("source-time-zone");
     zone = tz.isEmpty() ? null : ZoneId.of(tz);
+    excel = new ExcelTables(this,counts);
     // POI settings are JVM-wide. Install them once during startup, never around individual reads.
     ZipSecureFile.setMaxEntrySize(xlsx.maxEntryBytes());
     ZipSecureFile.setMinInflateRatio(xlsx.minInflateRatio());
@@ -74,16 +80,28 @@ public final class ManagedFileContentInspector {
   public static int ceiling(String mediaType) { return CSV.equals(mediaType) ? CEILING : MAX_BYTES; }
 
   public Map<String,Format> formats() { return formats; }
+  public ExcelTables excel() { return excel; }
   public ZoneId sourceTimeZone() { return zone; }
   public XlsxArchive.Limits xlsxLimits() { return xlsx; }
 
   public Format requireFormat(String header) {
+    return requireFormat(header,false);
+  }
+
+  /** BIFF is input to a human-confirmed derivation only, never a new standalone managed format. */
+  public Format uploadFormat(String header) {
+    var format = requireFormat(header,true);
+    if (format.excel()) requireFormat(CSV);
+    return format;
+  }
+
+  private Format requireFormat(String header, boolean upload) {
     if (header != null) {
       try {
         var mime = MediaType.parseMediaType(header);
         String type = mime.getType() + "/" + mime.getSubtype();
         var format = formats.get(EXTENSIONS.get(type.toLowerCase(Locale.ROOT)));
-        if (format != null) return format;
+        if (format != null && (upload || !ExcelTables.XLS.equals(format.mediaType()))) return format;
       } catch (IllegalArgumentException ignored) { /* Invalid MIME has no binding. */ }
     }
     throw new DomainFailure(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "ONB_FILE_MEDIA_TYPE_UNSUPPORTED", "Unsupported managed file format");

@@ -165,6 +165,25 @@ public class ManagedFileService {
     validateFileName(displayName);
     return registerBound(sourceId,stagingRef,contentHash,mediaType,size,uploadedBy,retentionRef,tenant,displayName);
   }
+  /** No worker or object store call under a transaction. The CSV and its private evidence become visible together. */
+  public Map<String,Object> registerExcel(String ref,byte[] original,ExcelTables.Table table,String subject,
+                                          String tenant,String displayName) {
+    var origin=table.origin();
+    var csv=table.csv();
+    if (!RowCsv.digest(original).equals(origin.originalHash()) || !RowCsv.digest(csv).equals(origin.tableHash()))
+      throw ExcelTables.Failure.CHOICE.error();
+    String evidence;
+    try { evidence=json.writeValueAsString(origin); }
+    catch (JsonProcessingException e) { throw new IllegalStateException("ONB_EXCEL_ORIGIN_INVALID"); }
+    return tx.execute(status->{
+      var asset=registerOwned(null,ref,origin.tableHash(),ManagedFileContentInspector.CSV,csv.length,
+          subject,"retention://managed-files/30d",tenant,displayName);
+      db.sql("insert into ouf_onboarding.excel_table(asset_id,original,origin) values (:id,:bytes,cast(:origin as jsonb))")
+          .param("id",asset.get("asset_id")).param("bytes",original,Types.BINARY).param("origin",evidence).update();
+      return asset;
+    });
+  }
+
   public static void validateFileName(String displayName){
     if(displayName!=null&&(displayName.isBlank()||displayName.length()>255||displayName.contains("/")||displayName.contains("\\")||displayName.chars().anyMatch(Character::isISOControl)))
       throw invalid("ONB_FILE_NAME_INVALID","Invalid file display name");

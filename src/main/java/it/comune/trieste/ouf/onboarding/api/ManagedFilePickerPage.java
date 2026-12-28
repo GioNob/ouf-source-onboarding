@@ -3,6 +3,8 @@ package it.comune.trieste.ouf.onboarding.api;
 import java.io.IOException;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileContentInspector;
+import it.comune.trieste.ouf.onboarding.application.ExcelTables;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.nio.charset.StandardCharsets;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
@@ -119,14 +121,37 @@ public class ManagedFilePickerPage {
     return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
   }
 
+  /** Read only. No staging, receipt reservation or session copy of workbook contents. */
+  @PostMapping(path="/trusted-human/managed-files/upload",params="preview")
+  public ResponseEntity<?> preview(HttpServletRequest request,
+      @RequestParam(value="sheet",required=false) Integer sheet,
+      @RequestParam(value="header",required=false) Integer header,
+      @RequestParam(value="handoff",required=false) UUID handoff) throws IOException {
+    var principal = requireSession(request);
+    if (handoff != null) handoffs.checkUpload(handoff,principal.tenantId(),principal.subjectId());
+    var format = inspector.uploadFormat(request.getContentType());
+    if (!format.excel()) throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+    try (var source = request.getInputStream()) {
+      byte[] bytes = verifiedBody(source,request.getContentLengthLong(),format,inspector);
+      var proposal = inspector.excel().preview(bytes,format.extension(),sheet,header);
+      return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(proposal);
+    } catch (DomainFailure failure) {
+      if (!failure.code().startsWith("ONB_EXCEL_")) throw failure;
+      return ResponseEntity.status(failure.status()).cacheControl(CacheControl.noStore())
+          .body(Map.of("detail",failure.getMessage()));
+    }
+  }
+
   /** Browser session adapter; invokes the one existing Gateway upload API. */
-  @PostMapping(path="/trusted-human/managed-files/upload")
+  @PostMapping(path="/trusted-human/managed-files/upload",params="!preview")
   public ResponseEntity<Map<String,String>> upload(HttpServletRequest request,
       @RequestHeader("X-Content-SHA256") String hash,
       @RequestParam(value="handoff",required=false) UUID handoff) throws IOException {
     var principal = requireSession(request);
     long declaredSize = request.getContentLengthLong();
-    var format = inspector.requireFormat(request.getContentType());
+    var format = inspector.uploadFormat(request.getContentType());
+    String choice = request.getHeader(ManagedFileStagingApi.CHOICE);
+    if (format.excel()) ExcelTables.Choice.parse(choice);
     inspector.checkSize(format, declaredSize);
     if (declaredSize == 0 || !hash.matches("sha256:[0-9a-f]{64}"))
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "UPLOAD_METADATA_INVALID");
@@ -150,13 +175,14 @@ public class ManagedFilePickerPage {
     try {
       connection.setInstanceFollowRedirects(false);
       connection.setConnectTimeout(5000);
-      connection.setReadTimeout(30000);
+      connection.setReadTimeout(format.excel() ? 60000 : 30000);
       connection.setRequestMethod("POST");
       connection.setDoOutput(true);
       connection.setFixedLengthStreamingMode(verified.length);
       connection.setRequestProperty("Authorization", "Bearer " + client.getAccessToken().getTokenValue());
       connection.setRequestProperty("Content-Type", format.mediaType());
       connection.setRequestProperty("X-Content-SHA256", hash);
+      if (format.excel()) connection.setRequestProperty(ManagedFileStagingApi.CHOICE,choice);
       String fileName=request.getHeader(ManagedFileStagingApi.FILE_NAME);
       if(fileName!=null && fileName.matches("[!-~]{1,3072}"))connection.setRequestProperty(ManagedFileStagingApi.FILE_NAME,fileName);
       try (var target = connection.getOutputStream()) {
@@ -169,11 +195,14 @@ public class ManagedFilePickerPage {
         byte[] bounded = body.readNBytes(4097);
         if (bounded.length > 4096) throw new IOException("Gateway upload result exceeded limit");
         var result = json.readTree(bounded);
+        if (format.excel() && !ManagedFileContentInspector.CSV.equals(result.path("media_type").asText()))
+          throw new IOException("Gateway upload result missing Excel derivation");
         var id = result.path("asset_id").asText();
         if (!id.matches("[0-9a-f-]{36}")) throw new IOException("Gateway upload result missing asset ID");
         if (handoff != null) handoffs.complete(handoff, UUID.fromString(id), principal.tenantId(), principal.subjectId());
         return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
-            .body(Map.of("assetId", id, "status", "STAGED", "mediaType", format.mediaType()));
+            .body(Map.of("assetId", id, "status", "STAGED", "mediaType",
+                format.excel() ? ManagedFileContentInspector.CSV : format.mediaType()));
       }
     } finally {
       connection.disconnect();
@@ -186,7 +215,8 @@ public class ManagedFilePickerPage {
     inspector.checkSize(format, bytes.length);
     if (bytes.length == 0 || declaredSize > 0 && declaredSize != bytes.length)
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "UPLOAD_SIZE_MISMATCH");
-    inspector.verify(format, bytes);
+    // The preview and the authoritative confirmation both open Excel exclusively in the child.
+    if (!format.excel()) inspector.verify(format, bytes);
     return bytes;
   }
 
@@ -194,10 +224,12 @@ public class ManagedFilePickerPage {
     byte[] body = ThsAssets.read(name);
     if (type.equals(MediaType.TEXT_HTML)) {
       // Extensions and MIME values come exclusively from the closed format registry.
+      var formats = new java.util.LinkedHashMap<>(inspector.formats());
+      if (!formats.containsKey("csv")) formats.values().removeIf(ManagedFileContentInspector.Format::excel);
       String html = new String(body, StandardCharsets.UTF_8)
-          .replace("{{formats}}", json.writeValueAsString(inspector.formats()))
-          .replace("{{extensions}}", "." + String.join(",.", inspector.formats().keySet()))
-          .replace("{{labels}}", String.join(", ", inspector.formats().keySet()).toUpperCase(java.util.Locale.ROOT));
+          .replace("{{formats}}", json.writeValueAsString(formats))
+          .replace("{{extensions}}", "." + String.join(",.", formats.keySet()))
+          .replace("{{labels}}", String.join(", ", formats.keySet()).toUpperCase(java.util.Locale.ROOT));
       body = html.getBytes(StandardCharsets.UTF_8);
     }
     return ResponseEntity.ok().contentType(type).cacheControl(CacheControl.noStore())

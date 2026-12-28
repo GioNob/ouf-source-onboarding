@@ -18,6 +18,19 @@ import org.springframework.mock.env.MockEnvironment;
 class ManagedFileContentInspectorTest {
   static final String PREFIX = "ouf.onboarding.files.";
 
+  @Test void refusesExternalRelationshipsEvenOutsideWorkbookRels() throws Exception {
+    try (var book = new XSSFWorkbook()) {
+      book.createSheet().createRow(0).createCell(0).setCellValue("Codice");
+      var file = withPart(XlsxUnitReaderTest.bytes(book), "xl/worksheets/_rels/sheet1.xml.rels", """
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+              TargetMode="External" Target="https://example.invalid/"/>
+          </Relationships>
+          """.getBytes(StandardCharsets.UTF_8));
+      mismatch(() -> XlsxArchive.verify(file, XlsxArchive.Limits.defaults()));
+    }
+  }
+
   @Test void csvLeavesEncodingAndNulToTheProfiler() {
     var inspector = new ManagedFileContentInspector(new MockEnvironment());
     var csv = inspector.requireFormat(CSV);
@@ -56,6 +69,25 @@ class ManagedFileContentInspectorTest {
               "application/vnd.ms-excel.sheet.macroEnabled.main+xml"));
       mismatch(() -> inspector.verify(format,macro));
       mismatch(() -> inspector.verify(inspector.requireFormat(CSV), original));
+    }
+  }
+
+  @Test void countsExpansionEvenWhenTheDirectoryClaimsOnlyOneByte() throws Exception {
+    try (var book = new XSSFWorkbook()) {
+      book.createSheet();
+      var file = withPart(XlsxUnitReaderTest.bytes(book),"padding",new byte[2 << 20]);
+      var b = ByteBuffer.wrap(file).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+      int directory = b.getInt(file.length-6);
+      int last = directory;
+      while (b.getInt(directory)==0x02014b50) {
+        last = directory;
+        directory += 46 + b.getShort(last+28) + b.getShort(last+30) + b.getShort(last+32);
+      }
+      b.putInt(last+24,1);
+      assertThat(file.length).isLessThan(16000);
+      var limits = new XlsxArchive.Limits(2<<20,1<<20,.01,100,10,100,100);
+      assertThatThrownBy(() -> XlsxArchive.verify(file,limits)).isInstanceOfSatisfying(DomainFailure.class,
+          e -> assertThat(e.properties()).containsEntry("limit","xlsx.max-entry-bytes"));
     }
   }
 

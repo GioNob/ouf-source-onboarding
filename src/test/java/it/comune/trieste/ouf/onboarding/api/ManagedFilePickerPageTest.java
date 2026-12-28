@@ -22,6 +22,32 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 class ManagedFilePickerPageTest {
+  @Test void excelPreviewRequiresHumanAndLeavesNoReceipt() throws Exception {
+    var receipts=mock(it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff.class);
+    var actors=mock(TrustedActorResolver.class);
+    var picker=new ManagedFilePickerPage("https://gateway.example/api/managed-sources/v1/files",
+        false,null,actors,new ObjectMapper(),receipts,inspector);
+    var request=new MockHttpServletRequest("POST","/trusted-human/managed-files/upload");
+    request.setContentType("application/vnd.ms-excel");
+    try (var book=new org.apache.poi.hssf.usermodel.HSSFWorkbook(); var out=new java.io.ByteArrayOutputStream()) {
+      var sheet=book.createSheet();
+      sheet.createRow(0).createCell(0).setCellValue("id");
+      sheet.createRow(1).createCell(0).setCellValue(1);
+      book.write(out);
+      request.setContent(out.toByteArray());
+    }
+    assertThatThrownBy(()->picker.preview(request,null,null,null)).isInstanceOf(ResponseStatusException.class);
+    request.setAttribute("ouf.permissionThsSession",true);
+    request.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL,
+        TestAuthorization.principal("persona","HUMAN",java.util.Set.of("ouf.managed-source.file.upload")));
+    var response=picker.preview(request,null,null,null);
+    verify(actors).requireHuman(request,"ouf.managed-source.file.upload");
+    assertThat(response.getHeaders().getCacheControl()).isEqualTo("no-store");
+    assertThat(response.getBody()).isInstanceOfSatisfying(
+        it.comune.trieste.ouf.onboarding.application.ExcelTables.Preview.class,p->assertThat(p.headerRow()).isEqualTo(1));
+    verifyNoInteractions(receipts);
+  }
+
   @Test void sessionReadsOnlyTheOwnedUploadOutcome() {
     var receipts=mock(it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff.class);
     var picker=new ManagedFilePickerPage("https://gateway.example/api/managed-sources/v1/files",

@@ -1,6 +1,7 @@
 package it.comune.trieste.ouf.onboarding.api;
 
 import it.comune.trieste.ouf.onboarding.application.ManagedFileService;
+import it.comune.trieste.ouf.onboarding.application.ExcelTables;
 import it.comune.trieste.ouf.authorization.ServletAuthorization;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileStagingStore;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
@@ -25,6 +26,7 @@ import org.springframework.web.bind.annotation.*;
 public class ManagedFileStagingApi {
   /** Declared by the person. X-OUF-* is reserved: the Gateway clears it from every browser request. */
   static final String FILE_NAME="X-File-Name";
+  static final String CHOICE="X-Excel-Choice";
   @org.springframework.beans.factory.annotation.Autowired private CsvBinding binding;
   @org.springframework.beans.factory.annotation.Autowired private it.comune.trieste.ouf.onboarding.application.CsvExecutionAccess access;
   private final ManagedFileContentInspector inspector;
@@ -44,7 +46,7 @@ public class ManagedFileStagingApi {
     String encodedName=request.getHeader(FILE_NAME);
     String fileName=encodedName==null?null:java.net.URLDecoder.decode(encodedName,java.nio.charset.StandardCharsets.UTF_8);
     ManagedFileService.validateFileName(fileName);
-    var format=inspector.requireFormat(request.getContentType());
+    var format=inspector.uploadFormat(request.getContentType());
     inspector.checkSize(format,request.getContentLengthLong());
     Path staged=Files.createTempFile("ouf-managed-intake-",".upload");
     try {
@@ -62,7 +64,19 @@ public class ManagedFileStagingApi {
       if(size==0)throw new DomainFailure(HttpStatus.BAD_REQUEST,"ONB_FILE_SIZE_INVALID","File is empty");
       String hash="sha256:"+java.util.HexFormat.of().formatHex(digest.digest());
       if(declaredHash!=null&&!hash.equals(declaredHash))throw new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,"ONB_FILE_HASH_MISMATCH","Upload checksum mismatch");
-      inspector.verify(format,Files.readAllBytes(staged));
+      byte[] original=Files.readAllBytes(staged);
+      if(format.excel()) {
+        var choice=ExcelTables.Choice.parse(request.getHeader(CHOICE));
+        var table=inspector.excel().confirm(original,format.extension(),choice);
+        byte[] csv=table.csv();
+        var csvFormat=inspector.requireFormat(ManagedFileContentInspector.CSV);
+        inspector.verify(csvFormat,csv);
+        String ref=storage.put(new java.io.ByteArrayInputStream(csv),csv.length,csvFormat.mediaType());
+        var asset=files.registerExcel(ref,original,table,actor.subject(),principal.tenantId(),fileName);
+        return ResponseEntity.created(URI.create("/api/onboarding/v1/managed-files/"+asset.get("asset_id"))).body(asset);
+      }
+      if(request.getHeader(CHOICE)!=null)throw ExcelTables.Failure.CHOICE.error();
+      inspector.verify(format,original);
       String ref;
       try(var source=Files.newInputStream(staged)){ref=storage.put(source,size,format.mediaType());}
       var asset=files.registerOwned(null,ref,hash,format.mediaType(),size,actor.subject(),"retention://managed-files/30d",principal.tenantId(),fileName);

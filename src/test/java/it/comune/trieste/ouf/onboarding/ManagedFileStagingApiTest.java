@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileContentInspector;
+import it.comune.trieste.ouf.onboarding.application.ExcelTables;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import it.comune.trieste.ouf.authorization.ServletAuthorization;
 import it.comune.trieste.ouf.authorization.TestAuthorization;
@@ -59,15 +60,29 @@ class ManagedFileStagingApiTest {
         .thenReturn(new OnboardingService.Actor("human:operator","HUMAN_USER",Set.of("ouf.managed-source.file.upload")));
     var inspector = new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment());
     var api = new ManagedFileStagingApi(store,files,inspector,actors);
+    if (declareWorkbook) {
+      assertThatThrownBy(() -> api.upload(request,null)).isInstanceOfSatisfying(DomainFailure.class,
+          e -> assertThat(e.code()).isEqualTo("ONB_EXCEL_CHOICE"));
+      verifyNoInteractions(store,files);
+      var choice=inspector.excel().preview(sendWorkbook?bytes:ManagedIntakeFixtures.workbook(),"xlsx",0,1).choice();
+      request.addHeader("X-Excel-Choice","0:1:"+choice.fingerprint());
+      request.setContent(bytes);
+    }
     if (sendWorkbook != declareWorkbook) {
       assertThatThrownBy(() -> api.upload(request,null)).isInstanceOfSatisfying(DomainFailure.class,
-          e -> assertThat(e.code()).isEqualTo("ONB_FILE_MEDIA_TYPE_MISMATCH"));
+          e -> assertThat(e.code()).isEqualTo(declareWorkbook?"ONB_EXCEL_INVALID":"ONB_FILE_MEDIA_TYPE_MISMATCH"));
       verifyNoInteractions(store,files);
     } else {
-      when(store.put(any(),eq((long)bytes.length),eq(type))).thenReturn("object://fixture/xlsx");
-      when(files.registerOwned(isNull(),eq("object://fixture/xlsx"),anyString(),eq(type),eq((long)bytes.length),
-          eq("human:operator"),anyString(),eq("tenant-a"),isNull())).thenReturn(Map.of("asset_id",UUID.randomUUID()));
+      byte[] expected="id\r\n1\r\n".getBytes(StandardCharsets.UTF_8);
+      when(store.put(any(),eq((long)expected.length),eq("text/csv"))).thenAnswer(call->{
+        assertThat(call.<InputStream>getArgument(0).readAllBytes()).isEqualTo(expected);
+        return "object://fixture/derived";
+      });
+      when(files.registerExcel(eq("object://fixture/derived"),eq(bytes),any(ExcelTables.Table.class),
+          eq("human:operator"),eq("tenant-a"),isNull())).thenReturn(Map.of("asset_id",UUID.randomUUID()));
       assertThat(api.upload(request,null).getStatusCode().value()).isEqualTo(201);
+      verify(files).registerExcel(eq("object://fixture/derived"),eq(bytes),
+          argThat(table->java.util.Arrays.equals(expected,table.csv())),eq("human:operator"),eq("tenant-a"),isNull());
     }
   }
 
