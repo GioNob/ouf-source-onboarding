@@ -1,6 +1,7 @@
 package it.comune.trieste.ouf.onboarding.application;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.io.*;
@@ -15,8 +16,24 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.mock.env.MockEnvironment;
 
 class ExcelTablesTest {
-  private final ExcelTables reader = new ExcelTables(new ManagedFileContentInspector(
-      new MockEnvironment().withProperty("ouf.onboarding.source-time-zone","Europe/Rome")), CsvLimits.DEFAULT);
+  @Test void ordinaryProfileOfDerivedCsvSkipsOnlyTheDamagedRow() {
+    byte[] bytes="id\r\n\"\",!EXCEL_ERROR\r\nok\r\n".getBytes(UTF_8);
+    var json=new com.fasterxml.jackson.databind.ObjectMapper();
+    var db=mock(org.springframework.jdbc.core.simple.JdbcClient.class,RETURNS_DEEP_STUBS);
+    var tx=mock(org.springframework.transaction.support.TransactionTemplate.class);
+    var id=UUID.randomUUID();
+    when(db.sql(contains("excel_table")).param("a",id).query(Boolean.class).single()).thenReturn(true);
+    var profiler=spy(new ManagedFileProfiler());
+    var files=spy(new ManagedFileService(db,json,new it.comune.trieste.ouf.onboarding.domain.CanonicalHash(json),
+        profiler,tx,null,null,null,null,null,null));
+    doReturn(Map.of("size_bytes",bytes.length,"content_hash",ExcelTables.digest(bytes),"media_type","text/csv")).when(files).asset(id);
+    files.profile(id,bytes,"sample");
+    verify(profiler).csvV2(bytes,null);
+    assertThat(profiler.csvV2(bytes).sample()).hasSize(1);
+  }
+  private final ExcelTables reader = new ManagedFileContentInspector(
+      new MockEnvironment().withProperty("ouf.onboarding.source-time-zone","Europe/Rome")
+          .withProperty("ouf.onboarding.row-model.csv-reader-proofs-v1","true")).excel();
 
   private static byte[] bytes(Workbook book) throws IOException {
     var out = new ByteArrayOutputStream();
@@ -142,14 +159,16 @@ class ExcelTablesTest {
       number(sheet.createRow(6),0,2,"yyyy-mm-dd hh:mm");
       var file = bytes(book);
       var table = reader.confirm(file,"xlsx",reader.preview(file,"xlsx",0,1).choice());
-      assertThat(table.origin().issues()).extracting(ExcelTables.Issue::row).containsExactly(2,3,4);
+      assertThat(table.origin().issues()).extracting(ExcelTables.Issue::row).containsExactly(2,3);
+      assertThat(table.origin().columns().getLast().name()).isEqualTo("Colonna B");
       assertThat(table.origin().sheetRows()).containsExactly(2,3,4,6,7);
       var text = CsvFormatAdapter.decode(table.csv());
       try (var parser = CsvFormatAdapter.format(",",'"').parse(new StringReader(text))) {
         var records = parser.getRecords();
         assertThat(records).hasSize(5);
-        for (int i=0;i<3;i++) {
-          assertThat(RowCsv.empty(records.get(i),1,text)).isFalse();
+        assertThat(records.get(2).get(1)).isEqualTo("fuori");
+        for (int i=0;i<2;i++) {
+          assertThat(RowCsv.empty(records.get(i),2,text)).isFalse();
           assertThat(RowCsvRows.unreadable(records.get(i),parser.getHeaderNames())).isEqualTo(RowCsvRows.Code.COLUMN_COUNT);
         }
         assertThat(records.get(3).get(0)).isEqualTo("1904-01-02");
@@ -159,11 +178,169 @@ class ExcelTablesTest {
   }
 
   @ParameterizedTest @ValueSource(strings={"xls","xlsx"})
-  void clearRefusalForProtectedFiles(String extension) throws Exception {
+  void readableDespiteSheetAndWorkbookEditProtection(String extension) throws Exception {
     try (Workbook book = extension.equals("xls") ? new HSSFWorkbook() : new XSSFWorkbook()) {
-      book.createSheet().protectSheet("fixture");
-      assertThatThrownBy(() -> reader.preview(bytes(book),extension,null,null))
-          .isInstanceOf(DomainFailure.class).hasMessageContaining("protetto");
+      var sheet = book.createSheet();
+      sheet.createRow(0).createCell(0).setCellValue("id");
+      sheet.createRow(1).createCell(0).setCellValue("001");
+      sheet.protectSheet("fixture");
+      if (book instanceof XSSFWorkbook xml) xml.lockStructure();
+      else ((HSSFWorkbook) book).writeProtectWorkbook("fixture","test");
+      assertThat(csv(book,extension)).isEqualTo("id\r\n001\r\n");
+    }
+  }
+
+  private String csv(Workbook book,String ext) throws IOException {
+    var file = bytes(book);
+    return new String(reader.confirm(file,ext,reader.preview(file,ext,0,1).choice()).csv(),UTF_8);
+  }
+
+  @Test void exactXmlNumbersAndFormulaCaches() throws Exception {
+    try (var book = new XSSFWorkbook()) {
+      var sheet = book.createSheet();
+      sheet.createRow(0).createCell(0).setCellValue("id");
+      var n = sheet.createRow(1).createCell(0);
+      n.setCellValue(1);
+      n.getCTCell().setV("9007199254740993");
+      var f = sheet.createRow(2).createCell(0);
+      f.setCellFormula("1/3");
+      f.getCTCell().setV("0.333333333333333333333");
+      assertThat(csv(book,"xlsx")).isEqualTo("id\r\n9007199254740993\r\n0.333333333333333333333\r\n");
+    }
+  }
+
+  @ParameterizedTest @ValueSource(strings={"xls","xlsx"})
+  void numericFormatsAndText(String extension) throws Exception {
+    try (Workbook book = extension.equals("xls") ? new HSSFWorkbook() : new XSSFWorkbook()) {
+      var s = book.createSheet();
+      s.createRow(0).createCell(0).setCellValue("valore");
+      number(s.createRow(1),0,23,"[Blue]00000");
+      number(s.createRow(2),0,0,"0.00%").setCellValue(0.125);
+      number(s.createRow(3),0,0,"\"€\" #,##0.00").setCellValue(12.345);
+      number(s.createRow(4),0,12345,"0.00E+00");
+      s.createRow(5).createCell(0).setCellValue("  0012\n03  ");
+      var f = s.createRow(6).createCell(0);
+      f.setCellFormula("0.1+0.2");
+      f.setCellValue(0.1+0.2);
+      s.createRow(7).createCell(0).setCellValue(0.1+0.2);
+      assertThat(csv(book,extension)).isEqualTo("valore\r\n00023\r\n0.125\r\n12.345\r\n12345\r\n\"  0012\n03  \"\r\n0.3\r\n0.30000000000000004\r\n");
+    }
+  }
+
+  @Test void gapOverlapAndInvalidDateAreLocal() throws Exception {
+    try (var book = new XSSFWorkbook()) {
+      var s = book.createSheet();
+      s.createRow(0).createCell(0).setCellValue("Ora");
+      for (var date : List.of("2026-03-29T02:30","2026-10-25T02:30","2026-10-25T03:30"))
+        number(s.createRow(s.getLastRowNum()+1),0,1,"yyyy-mm-dd hh:mm").setCellValue(java.time.LocalDateTime.parse(date));
+      number(s.createRow(4),0,-1,"yyyy-mm-dd");
+      var file=bytes(book);
+      var table=reader.confirm(file,"xlsx",reader.preview(file,"xlsx",0,1).choice());
+      assertThat(table.origin().issues()).extracting(ExcelTables.Issue::code)
+          .containsExactly("XLSX_TIME_GAP","XLSX_TIME_AMBIGUOUS","XLSX_DATE_OUT_OF_RANGE");
+      assertThat(new String(table.csv(),UTF_8)).contains("2026-10-25T03:30:00+01:00");
+    }
+  }
+
+  @Test void lateHeaderWithNeighboursAndHiddenFilteredValues() throws Exception {
+    try (var book = new XSSFWorkbook()) {
+      var s = book.createSheet();
+      for (int i=0;i<30;i++) s.createRow(i).createCell(0).setCellValue("r"+(i+1));
+      s.setColumnHidden(0,true);
+      s.setAutoFilter(CellRangeAddress.valueOf("A23:A30"));
+      s.getRow(23).setZeroHeight(true);
+      var file=bytes(book);
+      var p=reader.preview(file,"xlsx",0,23);
+      assertThat(p.lines()).extracting(ExcelTables.Line::row).containsSequence(22,23,24);
+      assertThat(p.warnings()).contains("HIDDEN_COLUMNS","FILTERS","HIDDEN_ROWS");
+      assertThat(reader.confirm(file,"xlsx",p.choice()).origin().sheetRows()).containsExactly(24,25,26,27,28,29,30);
+    }
+  }
+
+  @Test void typedReaderCeilingAlreadyInPreview() throws Exception {
+    try (var book = new XSSFWorkbook()) {
+      var s = book.createSheet();
+      var h=s.createRow(0);
+      for (int i=0;i<513;i++) h.createCell(i).setCellValue("c"+i);
+      s.createRow(1).createCell(0).setCellValue("ok");
+      var file=bytes(book);
+      var typed=reader.preview(file,"xlsx",0,1);
+      assertThat(typed.rejection()).isEqualTo("SHEET_LIMIT");
+      assertThat(typed.limits().columns()).isEqualTo(512);
+      assertThat(typed.choice()).isNull();
+      var ordinary=new ManagedFileContentInspector(new MockEnvironment()).excel().preview(file,"xlsx",0,1);
+      assertThat(ordinary.limits().columns()).isEqualTo(1024);
+      assertThat(ordinary.choice()).isNotNull();
+      h.removeCell(h.getCell(512));
+      assertThat(reader.preview(bytes(book),"xlsx",0,1).choice()).isNotNull();
+    }
+  }
+
+  @Test void editedProvisionalNameIsBoundToThePreview() throws Exception {
+    try (var book=new HSSFWorkbook(); var reserved=reader.reserve()) {
+      var s=book.createSheet();
+      s.createRow(0).createCell(0).setCellValue("id");
+      s.createRow(1).createCell(1).setCellValue("001");
+      var file=bytes(book);
+      String edits=java.net.URLEncoder.encode("{\"2\":\"Città\"}",UTF_8);
+      var edited=reserved.preview(file,"xls",0,1,edits);
+      assertThat(edited.columns().getLast().name()).isEqualTo("Città");
+      assertThatThrownBy(()->reserved.confirm(file,"xls",edited.choice(),null)).isInstanceOf(DomainFailure.class);
+      assertThat(new String(reserved.confirm(file,"xls",edited.choice(),edits).csv(),UTF_8)).startsWith("id,Città\r\n");
+    }
+  }
+
+  @Test void encryptedContainerStillRefused() throws Exception {
+    try (var fs=new org.apache.poi.poifs.filesystem.POIFSFileSystem()) {
+      fs.createDocument(new ByteArrayInputStream(new byte[8]),"EncryptedPackage");
+      var out=new ByteArrayOutputStream();
+      fs.writeFilesystem(out);
+      assertThatThrownBy(()->reader.preview(out.toByteArray(),"xlsx",0,1))
+          .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.code()).isEqualTo("ONB_EXCEL_PROTECTED"));
+    }
+  }
+
+  @Test void longPaddedIdentifiersAndUnrepresentableNumbers() throws Exception {
+    try (var book=new XSSFWorkbook()) {
+      var s=book.createSheet();
+      s.createRow(0).createCell(0).setCellValue("id");
+      var first=(org.apache.poi.xssf.usermodel.XSSFCell)number(s.createRow(1),0,1,"[Blue]000000000000000000");
+      first.getCTCell().setV("9007199254740993");
+      var broken=s.createRow(2).createCell(0);
+      broken.setCellValue(1);
+      broken.getCTCell().setV("1E+2000000000");
+      s.createRow(3).createCell(0).setCellValue(" 0007 ");
+      var file=bytes(book);
+      var p=reader.preview(file,"xlsx",0,1);
+      assertThat(p.issues()).containsExactly(new ExcelTables.Issue(3,1,"XLSX_NUMBER_OUT_OF_RANGE"));
+      assertThat(new String(reader.confirm(file,"xlsx",p.choice()).csv(),UTF_8))
+          .contains("009007199254740993","!EXCEL_ERROR","\" 0007 \"");
+    }
+  }
+
+  @Test void groupRowSuppliesNoteForAll61Rows() throws Exception {
+    try (var book=new XSSFWorkbook()) {
+      var s=book.createSheet();
+      var top=s.createRow(0);
+      top.createCell(0).setCellValue("Uno");
+      top.createCell(3).setCellValue("Due");
+      top.createCell(6).setCellValue("NOTE");
+      s.addMergedRegion(CellRangeAddress.valueOf("A1:C1"));
+      s.addMergedRegion(CellRangeAddress.valueOf("D1:F1"));
+      var header=s.createRow(1);
+      for (int i=0;i<6;i++) if (i!=2) header.createCell(i).setCellValue("c"+i);
+      for (int i=0;i<61;i++) {
+        var row=s.createRow(i+2);
+        for (int j=0;j<7;j++) row.createCell(j).setCellValue("dato"+i);
+      }
+      var file=bytes(book);
+      var p=reader.preview(file,"xlsx",0,2);
+      assertThat(p.columns()).extracting(ExcelTables.Column::name)
+          .containsExactly("Uno / c0","Uno / c1","Uno","Due / c3","Due / c4","Due / c5","NOTE");
+      var table=reader.confirm(file,"xlsx",p.choice());
+      assertThat(table.origin().sheetRows()).hasSize(61);
+      assertThat(table.origin().issues()).isEmpty();
+      assertThat(reader.preview(file,"xlsx",null,null).headerRow()).isEqualTo(2);
     }
   }
 

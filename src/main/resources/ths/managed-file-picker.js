@@ -9,7 +9,7 @@ const sendFile=document.getElementById('send');
 ThsSession.command?.(sendFile);
 const sessionUrl='/trusted-human/managed-files/session';
 const receiptKey='ouf-ths-upload-v1:'+handoff;
-let uncertain=false, completed=false, direct;
+let uncertain=false, completed=false, direct, retrying=false;
 try {
   const saved=sessionStorage.getItem(receiptKey);
   if (!handoff && /^[a-f0-9-]{36}$/.test(saved)) direct=saved;
@@ -34,7 +34,7 @@ function uploaded(assetId) {
   status.textContent = 'File caricato.';
 }
 async function checkUpload() {
-  if (!handoffValid || completed) return;
+  if (!handoffValid || completed || retrying) return;
   ThsSession.turn('reading','Verifico lo stato del caricamento.');
   try {
     const query=handoff?'?handoff='+handoff:direct?'?receipt='+direct:'';
@@ -74,9 +74,13 @@ async function reportRejection(code) {
 const field=id=>document.getElementById(id);
 const excel=field('excel'), sheet=field('sheet'), header=field('header');
 let proposal;
+let names={};
 const notes={
   HIDDEN_SHEET:'Hai scelto un foglio nascosto.',
   HIDDEN_ROWS:'La tabella comprende anche le righe nascoste.',
+  HIDDEN_COLUMNS:'La tabella comprende anche le colonne nascoste.',
+  FORMULA_PRECISION:'Sono stati rimossi residui di calcolo dai risultati salvati delle formule.',
+  INHERITED_NAMES:'Per alcune colonne è stato usato il titolo della riga sopra.',
   FILTERS:'I filtri non escludono righe.',
   CACHED_FORMULAS:'Le formule usano solo il risultato salvato, che potrebbe essere vecchio.',
   DUPLICATE_NAMES:'I nomi ripetuti sono numerati. Controlla i nomi proposti.',
@@ -87,9 +91,17 @@ const notes={
   PADDED_NUMBERS:'I codici mantengono gli zeri iniziali mostrati nel foglio.',
   TOTALS:'Possibili totali o subtotali inclusi. Puoi escluderli durante la verifica delle righe.',
   QUARANTINE:'Ci sono righe con celle non leggibili. Saranno isolate nella verifica.',
+  XLSX_TIME_GAP:'ora inesistente al cambio dell’ora',
+  XLSX_TIME_AMBIGUOUS:'ora ambigua al cambio dell’ora',
+  XLSX_TIME_ZONE_UNDECLARED:'fuso orario non dichiarato',
+  XLSX_DATE_OUT_OF_RANGE:'data fuori dal calendario ammesso',
+  XLSX_NUMBER_OUT_OF_RANGE:'numero fuori dai limiti di lettura',
+  XLSX_FORMULA_WITHOUT_CACHED_VALUE:'formula senza risultato salvato valido',
+  XLSX_CELL_ERROR:'errore nella cella Excel',
+  CELL_ERROR:'valore o formato non leggibile',
   EMPTY_SHEET:'Il foglio è vuoto. Scegline un altro.',
   NO_VISIBLE_SHEET:'Scegli un foglio. Nessun foglio è visibile.',
-  INVALID_HEADER:'Indica una riga con un nome per ogni colonna.',
+  INVALID_HEADER:'Indica una riga di intestazione non vuota.',
   MERGED_CELLS:'Ci sono celle unite nell’intestazione o nei dati. Controlla la riga scelta o separa le celle.',
   NO_DATA:'Non ci sono righe di dati dopo l’intestazione.'
 };
@@ -99,6 +111,7 @@ function element(tag,text) {
   return node;
 }
 function changed() {
+  names={};
   proposal=null;
   sendFile.textContent='Mostra anteprima';
   field('columns').textContent='';
@@ -119,7 +132,65 @@ if (excel) {
   header.oninput=changed;
   header.onchange=()=>form.requestSubmit();
 }
-async function showPreview(file,format,csrfHeader,csrfToken) {
+// Only this explicit refusal proves no upload took place. A lost reply still goes to the receipt.
+async function excelRequest(path,options,key) {
+  const slot='ouf-excel-busy-v1:'+key;
+  let job;
+  try { job=JSON.parse(sessionStorage.getItem(slot)); } catch { /* Tab only. */ }
+  job ??= {start:Date.now(),attempt:0,due:0};
+  const end=job.start+86400000;
+  const cancel=field('cancelRetry');
+  const directKey=direct;
+  while (job.attempt<128 && Math.max(job.due,Date.now())<end) {
+    if (job.due>Date.now()) {
+      retrying=true;
+      status.textContent='Lettore Excel occupato. Riprovo automaticamente.';
+      ThsSession.turn('retry',status.textContent);
+      const resume=await new Promise(resolve=>{
+        const timer=setTimeout(()=>resolve(true),job.due-Date.now());
+        if (cancel) {
+          cancel.hidden=false;
+          cancel.onclick=()=>{clearTimeout(timer);resolve(false);};
+        }
+      });
+      retrying=false;
+      if (cancel) cancel.hidden=true;
+      if (!resume || field('file').files[0]!==options.body || completed) {
+        status.textContent='Tentativi interrotti.';
+        ThsSession.turn('file',status.textContent);
+        return null;
+      }
+    }
+    if (ThsSession.state==='stale') return null;
+    if (Date.now()>=end) break;
+    if (job.attempt) {
+      const confirming=!!options.headers['X-Excel-Choice'];
+      status.textContent=confirming?'Riprovo il caricamento…':'Riprovo la lettura…';
+      ThsSession.turn(confirming?'uploading':'reading',status.textContent);
+    }
+    if (options.headers['X-Excel-Choice']) {
+      direct=directKey;
+      receipt(true);
+    }
+    job.attempt++;
+    try { sessionStorage.setItem(slot,JSON.stringify(job)); } catch { /* Tab only. */ }
+    const response=await ThsSession.fetch(path,{...options,
+      signal:globalThis.AbortSignal?.timeout(Math.max(1,Math.min(65000,end-Date.now())))});
+    if (response.status!==429 || (await response.json().catch(()=>null))?.code!=='ONB_EXCEL_BUSY') {
+      try { sessionStorage.removeItem(slot); } catch { /* Tab only. */ }
+      return response;
+    }
+    receipt(false);
+    const hint=response.headers?.get('Retry-After');
+    const after=/^\d+$/.test(hint)?Date.now()+1000*Number(hint):Date.parse(hint)||0;
+    job.due=Math.max(after,Date.now()+Math.ceil(ThsSession.backoff(job.attempt-1)));
+    try { sessionStorage.setItem(slot,JSON.stringify(job)); } catch { /* Tab only. */ }
+  }
+  status.textContent='Lettore occupato. Tentativi automatici sospesi. Chiedi assistenza.';
+  ThsSession.turn('blocked',status.textContent);
+  return null;
+}
+async function showPreview(file,format,csrfHeader,csrfToken,edits,hash) {
   proposal=null;
   const params=new URLSearchParams({preview:'1'});
   if (handoff) params.set('handoff',handoff);
@@ -127,11 +198,12 @@ async function showPreview(file,format,csrfHeader,csrfToken) {
     params.set('sheet',sheet.value);
     if (header.value) params.set('header',header.value);
   }
-  const response=await ThsSession.fetch('/trusted-human/managed-files/upload?'+params,{
+  const response=await excelRequest('/trusted-human/managed-files/upload?'+params,{
     method:'POST',credentials:'same-origin',cache:'no-store',
-    headers:{'Content-Type':format.mediaType,[csrfHeader]:csrfToken},body:file
-  });
-  const data=await response.json();
+    headers:{...edits,'Content-Type':format.mediaType,[csrfHeader]:csrfToken},body:file
+  },'preview:'+hash);
+  if (!response) return;
+  const data=await response.json().catch(()=>({}));
   if (!response.ok) {
     status.textContent=([422,429].includes(response.status) && data.detail) || 'Non posso leggere il file. Verifica la sessione e il formato.';
     ThsSession.turn('file',status.textContent);
@@ -155,11 +227,43 @@ async function showPreview(file,format,csrfHeader,csrfToken) {
   for (const line of data.lines) {
     const tr=document.createElement('tr');
     const tag=line.row===data.headerRow?'th':'td';
-    tr.append(element('th',String(line.row)),...line.cells.map(text=>element(tag,text)));
+    const label=line.row===data.headerRow?' (intestazione)':line.row<data.headerRow?' (esclusa)':'';
+    tr.append(element('th',line.row+label));
+    for (const text of line.cells) {
+      const cell=element(tag,'');
+      if (/\s{2}|^\s|\s$|[\r\n\t]/.test(text)) cell.append(element('pre',text));
+      else cell.textContent=text;
+      tr.append(cell);
+    }
     field('lines').append(tr);
   }
   field('columns').textContent=data.columns.length?'Colonne proposte — '+data.columns.map(c=>c.name).join(' · '):'';
+  for (const column of data.columns) if (!column.raw?.trim() || names[column.column]) {
+    const label=element('label',' Nome colonna '+column.column+' ');
+    const input=element('input','');
+    input.value=column.name;
+    input.maxLength=256;
+    input.oninput=()=>{
+      proposal=null;
+      if (input.value.trim()) names[column.column]=input.value.trim();
+      else delete names[column.column];
+      sendFile.textContent='Mostra anteprima';
+      ThsSession.turn('file','Controlla il nuovo nome con «Mostra anteprima».',()=>sendFile);
+    };
+    label.append(input);
+    field('columns').append(label);
+  }
   field('warnings').replaceChildren(...data.warnings.map(code=>element('li',notes[code] || code)));
+  if (data.issues?.length) field('warnings').append(element('li','Celle da verificare (fino a 12 esempi)'));
+  for (const issue of data.issues || []) field('warnings').append(element('li',
+    'Riga '+issue.row+', colonna '+issue.column+' — '+(notes[issue.code] || issue.code)+'.'));
+  if (data.headerRow) {
+    const skipped=data.headerRow-1;
+    const before=skipped===1?'Una riga precedente esclusa':skipped+' righe precedenti escluse';
+    field('warnings').append(element('li',before+'. La riga '+data.headerRow+' dà i nomi alle colonne.'));
+  }
+  const limits=data.limits;
+  if (limits) field('warnings').append(element('li','Limiti della tabella CSV — '+limits.columns+' colonne, '+limits.rows+' righe, '+limits.cells+' celle, '+limits.bytes+' byte.'));
   excel.hidden=false;
   if (data.choice) proposal={file,...data.choice};
   sendFile.textContent=proposal?'Conferma e carica':'Mostra anteprima';
@@ -169,7 +273,7 @@ async function showPreview(file,format,csrfHeader,csrfToken) {
 }
 form.addEventListener('submit', async event => {
   event.preventDefault();
-  if (sendFile.disabled || uncertain || completed) return;
+  if (sendFile.disabled || uncertain || completed || retrying) return;
   const file = document.getElementById('file').files?.[0];
   if (!handoffValid || !file) {
     status.textContent = 'Seleziona un file valido.';
@@ -206,18 +310,25 @@ form.addEventListener('submit', async event => {
     if (!session.ok) throw new Error('SESSION');
     const { csrfToken, csrfHeader } = await session.json();
     if (!csrfToken || !/^X-[A-Za-z-]+$/.test(csrfHeader)) throw new Error('SESSION');
-    if (preview) return await showPreview(file,format,csrfHeader,csrfToken);
-    const choice=workbook?{'X-Excel-Choice':[proposal.sheetIndex,proposal.headerRow,proposal.fingerprint].join(':')}:{};
+    const edits=Object.keys(names).length?{'X-Excel-Names':encodeURIComponent(JSON.stringify(names))}:{};
+    if (edits['X-Excel-Names']?.length>4096) {
+      status.textContent='Troppi nomi modificati insieme. Abbrevia i nomi o modifica il foglio.';
+      return ThsSession.turn('file',status.textContent);
+    }
     const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
     const hash = 'sha256:' + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+    if (preview) return await showPreview(file,format,csrfHeader,csrfToken,edits,hash);
+    const choice=workbook?{...edits,'X-Excel-Choice':[proposal.sheetIndex,proposal.headerRow,proposal.fingerprint].join(':')}:{};
     const uploadPath = '/trusted-human/managed-files/upload' + (handoff ? '?handoff=' + encodeURIComponent(handoff) : '');
     // The Gateway removes X-OUF-* from browser requests: the name chosen by the person is not one of its headers.
     if (!handoff) direct=crypto.randomUUID();
-    receipt(true);
-    const response = await ThsSession.fetch(uploadPath, {
+    if (!workbook) receipt(true);
+    const options = {
       method: 'POST', credentials: 'same-origin', cache: 'no-store',
       headers: { ...choice, ...(direct?{'X-Upload-Receipt':direct}:{}), 'Content-Type': format.mediaType, 'X-File-Name': encodeURIComponent(file.name), 'X-Content-SHA256': hash, [csrfHeader]: csrfToken }, body: file,
-    });
+    };
+    const response=workbook?await excelRequest(uploadPath,options,'confirm:'+proposal.fingerprint):await ThsSession.fetch(uploadPath,options);
+    if (!response) return;
     if (response.status === 422) {
       const problem = await response.json().catch(() => null);
       if (problem?.limit === 'csv.counts' && typeof problem.detail === 'string') {

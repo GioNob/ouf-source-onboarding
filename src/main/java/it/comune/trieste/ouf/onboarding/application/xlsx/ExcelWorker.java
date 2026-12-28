@@ -95,7 +95,6 @@ public final class ExcelWorker {
           inspectBiff(stream,limits);
         }
         var book = new HSSFWorkbook(root,false);
-        if (book.isWriteProtected()) throw Failure.PROTECTED.error();
         for (var record : book.getInternalWorkbook().getRecords()) {
           if (record instanceof NameRecord name && (name.isMacro() || name.isCommandName() || name.isFunctionName()))
             throw Failure.ACTIVE.error();
@@ -109,7 +108,6 @@ public final class ExcelWorker {
     ZipSecureFile.setMaxFileCount(limits.maxEntries());
     XlsxArchive.verify(bytes,limits,true);
     var book = new XSSFWorkbook(new ByteArrayInputStream(bytes));
-    if (book.getCTWorkbook().isSetWorkbookProtection()) throw Failure.PROTECTED.error();
     if (book.isMacroEnabled() || !book.getExternalLinksTable().isEmpty()) throw Failure.ACTIVE.error();
     return book;
   }
@@ -125,10 +123,7 @@ public final class ExcelWorker {
             BlankRecord.sid, FormulaRecord.sid -> cells++;
         case MulRKRecord.sid -> cells += Math.max(0,records.remaining()-6)/6;
         case MulBlankRecord.sid -> cells += Math.max(0,records.remaining()-6)/2;
-        case FilePassRecord.sid, WriteProtectRecord.sid -> throw Failure.PROTECTED.error();
-        case ProtectRecord.sid -> {
-          if (records.readUShort() != 0) throw Failure.PROTECTED.error();
-        }
+        case FilePassRecord.sid -> throw Failure.PROTECTED.error();
         case BOFRecord.sid -> {
           if (records.readUShort() != 0x0600) throw Failure.INVALID.error();
           int type = records.readUShort();

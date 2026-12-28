@@ -128,7 +128,11 @@ public final class XlsxUnitReader {
     return List.copyOf(names);
   }
 
-  static Value lexical(Cell cell, boolean epoch, ZoneId zone) {
+  private static Value lexical(Cell cell, boolean epoch, ZoneId zone) {
+    return lexical(cell,epoch,zone,false);
+  }
+
+  static Value lexical(Cell cell, boolean epoch, ZoneId zone, boolean derivedTable) {
     CellType type = cell.getCellType();
     String at = cell.getAddress().formatAsString();
     boolean formula = type == CellType.FORMULA;
@@ -146,23 +150,27 @@ public final class XlsxUnitReader {
       case STRING -> new Value(cell.getStringCellValue(), NativeType.STRING);
       case BOOLEAN -> new Value(Boolean.toString(cell.getBooleanCellValue()), NativeType.BOOLEAN);
       case NUMERIC -> {
-        double value;
+        BigDecimal value;
         try {
-          value = formula && cell instanceof XSSFCell xml ? new BigDecimal(xml.getRawValue()).doubleValue() : cell.getNumericCellValue();
-          if (!Double.isFinite(value)) throw new NumberFormatException();
+          // BIFF has only the binary double. OOXML already gives us the decimal, even in a formula cache.
+          value = cell instanceof XSSFCell xml ? new BigDecimal(xml.getRawValue()) : BigDecimal.valueOf(cell.getNumericCellValue());
+          // Bound plain-string expansion before allocating it, including hostile XML exponents.
+          if (Math.abs((long)value.scale()) > 32767 || value.precision() > 32767)
+            throw reject("XLSX_NUMBER_OUT_OF_RANGE",at);
         } catch (NumberFormatException e) {
           throw reject(formula ? "XLSX_FORMULA_WITHOUT_CACHED_VALUE" : "XLSX_CELL_ERROR", at);
         }
-        yield number(value, cell.getCellStyle().getDataFormatString(), epoch, zone, at);
+        yield number(value, cell.getCellStyle().getDataFormatString(), epoch, zone, at,derivedTable);
       }
       default -> throw reject("XLSX_CELL_ERROR", at);
     };
   }
 
-  private static Value number(double v, String format, boolean epoch, ZoneId zone, String at) {
+  private static Value number(BigDecimal value, String format, boolean epoch, ZoneId zone, String at,boolean derivedTable) {
     NativeType type = formatType(format);
     if (type == NativeType.NUMERIC)
-      return new Value(new BigDecimal(Double.toString(v)).stripTrailingZeros().toPlainString(), type);
+      return new Value(value.stripTrailingZeros().toPlainString(), type);
+    double v = value.doubleValue();
     if (v < 0 || v >= (epoch ? 2957004 : 2958466) || type != NativeType.TIME && !epoch && v < 61)
       throw reject("XLSX_DATE_OUT_OF_RANGE", at);
     LocalDateTime local = DateUtil.getLocalDateTime(type == NativeType.TIME ? v - Math.floor(v) : v, epoch, true);
@@ -170,7 +178,12 @@ public final class XlsxUnitReader {
     if (type == NativeType.TIME) return new Value(TIME.format(local), type);
     if (type == NativeType.DATE) return new Value(local.toLocalDate().toString(), type);
     if (zone == null) throw reject("XLSX_TIME_ZONE_UNDECLARED", at);
-    return new Value(DATETIME.format(ZonedDateTime.ofLocal(local, zone, null)), type);
+    // Frozen ouf.xlsx-cell-text.v1 vectors require ofLocal for historical worksheet units only.
+    if (!derivedTable) return new Value(DATETIME.format(ZonedDateTime.ofLocal(local,zone,null)),type);
+    var offsets = zone.getRules().getValidOffsets(local);
+    if (offsets.isEmpty()) throw reject("XLSX_TIME_GAP", at);
+    if (offsets.size()!=1) throw reject("XLSX_TIME_AMBIGUOUS", at);
+    return new Value(DATETIME.format(local.atOffset(offsets.getFirst())), type);
   }
 
   private static NativeType formatType(String format) {

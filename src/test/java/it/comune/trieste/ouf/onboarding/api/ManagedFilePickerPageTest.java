@@ -22,6 +22,24 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 class ManagedFilePickerPageTest {
+  @Test void busyBeforePreviewReadAndOnlyKnownGatewayRefusalCanRepeat() throws Exception {
+    var picker=new ManagedFilePickerPage("https://gateway.example/api/managed-sources/v1/files",
+        false,null,mock(TrustedActorResolver.class),new ObjectMapper(),null,inspector);
+    var request=spy(new MockHttpServletRequest("POST","/trusted-human/managed-files/upload"));
+    request.setContentType(ManagedFileContentInspector.XLSX);
+    request.setAttribute("ouf.permissionThsSession",true);
+    request.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL,
+        TestAuthorization.principal("persona","HUMAN",java.util.Set.of("ouf.managed-source.file.upload")));
+    try (var occupied=inspector.excel().reserve()) {
+      var response=picker.preview(request,null,null,null);
+      assertThat(response.getStatusCode().value()).isEqualTo(429);
+      assertThat(response.getBody().toString()).contains("ONB_EXCEL_BUSY");
+      verify(request,never()).getInputStream();
+    }
+    assertThat(picker.readerBusy(new ByteArrayInputStream("{\"code\":\"ONB_EXCEL_BUSY\"}".getBytes()))).isTrue();
+    assertThat(picker.readerBusy(new ByteArrayInputStream("{\"code\":\"RATE_LIMIT\"}".getBytes()))).isFalse();
+    assertThat(picker.readerBusy(null)).isFalse();
+  }
   @Test void excelPreviewRequiresHumanAndLeavesNoReceipt() throws Exception {
     var receipts=mock(it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff.class);
     var actors=mock(TrustedActorResolver.class);

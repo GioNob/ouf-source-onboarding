@@ -98,6 +98,10 @@ paths:
           in: header
           description: Required only for Excel. Physical sheet index, one-based header row and fingerprint from the human preview.
           schema: {type: string, pattern: '^[0-9]{1,2}:[1-9][0-9]{0,6}:sha256:[0-9a-f]{64}$'}
+        - name: X-Excel-Names
+          in: header
+          description: Optional percent-encoded UTF-8 JSON object mapping one-based unnamed Excel columns to labels. The confirmed fingerprint must cover the resulting names.
+          schema: {type: string, maxLength: 4096}
       requestBody:
         required: true
         content:

@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClientService;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
 import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.csrf.CsrfToken;
@@ -38,6 +39,8 @@ import it.comune.trieste.ouf.authorization.ServletAuthorization;
 @ConditionalOnBean(ManagedFileStagingStore.class)
 @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name="ouf.managed-file-picker.gateway-upload-url")
 public class ManagedFilePickerPage {
+  // Forwarding can call back into staging in this JVM. It must not hold the worker's permit.
+  private static final java.util.concurrent.Semaphore FORWARD=new java.util.concurrent.Semaphore(1);
   private final ManagedFileContentInspector inspector;
   private final URI uploadUrl;
   private final OAuth2AuthorizedClientService clients;
@@ -131,14 +134,14 @@ public class ManagedFilePickerPage {
     if (handoff != null) handoffs.checkUpload(handoff,principal.tenantId(),principal.subjectId());
     var format = inspector.uploadFormat(request.getContentType());
     if (!format.excel()) throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
-    try (var source = request.getInputStream()) {
+    try (var reader=inspector.excel().reserve();var source = request.getInputStream()) {
       byte[] bytes = verifiedBody(source,request.getContentLengthLong(),format,inspector);
-      var proposal = inspector.excel().preview(bytes,format.extension(),sheet,header);
+      var proposal = reader.preview(bytes,format.extension(),sheet,header,request.getHeader(ManagedFileStagingApi.NAMES));
       return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(proposal);
     } catch (DomainFailure failure) {
       if (!failure.code().startsWith("ONB_EXCEL_")) throw failure;
-      return ResponseEntity.status(failure.status()).cacheControl(CacheControl.noStore())
-          .body(Map.of("detail",failure.getMessage()));
+      return ProblemHandler.waiting(ResponseEntity.status(failure.status()),failure).cacheControl(CacheControl.noStore())
+          .body(Map.of("code",failure.code(),"detail",failure.getMessage()));
     }
   }
 
@@ -162,6 +165,17 @@ public class ManagedFilePickerPage {
     var client = clients.loadAuthorizedClient(session.getAuthorizedClientRegistrationId(), session.getName());
     if (client == null || !"ouf-ths".equals(client.getClientRegistration().getRegistrationId()))
       throw new ResponseStatusException(HttpStatus.FORBIDDEN, "THS_SESSION_REQUIRED");
+    if (format.excel() && !FORWARD.tryAcquire()) return busy(null);
+    try {
+      return forward(request,hash,handoff,principal,format,client,choice,declaredSize);
+    } finally { if (format.excel()) FORWARD.release(); }
+  }
+
+  private ResponseEntity<Map<String,String>> forward(HttpServletRequest request,String hash,UUID handoff,
+      PrincipalContext principal,ManagedFileContentInspector.Format format,OAuth2AuthorizedClient client,
+      String choice,long declaredSize) throws IOException {
+    String names=request.getHeader(ManagedFileStagingApi.NAMES);
+    if (names!=null && (!format.excel() || !names.matches("[!-~]{1,4096}"))) throw ExcelTables.Failure.CHOICE.error();
     byte[] verified;
     try (var source = request.getInputStream()) {
       verified = verifiedBody(source, declaredSize, format, inspector);
@@ -183,12 +197,17 @@ public class ManagedFilePickerPage {
       connection.setRequestProperty("Content-Type", format.mediaType());
       connection.setRequestProperty("X-Content-SHA256", hash);
       if (format.excel()) connection.setRequestProperty(ManagedFileStagingApi.CHOICE,choice);
+      if (names!=null) connection.setRequestProperty(ManagedFileStagingApi.NAMES,names);
       String fileName=request.getHeader(ManagedFileStagingApi.FILE_NAME);
       if(fileName!=null && fileName.matches("[!-~]{1,3072}"))connection.setRequestProperty(ManagedFileStagingApi.FILE_NAME,fileName);
       try (var target = connection.getOutputStream()) {
         target.write(verified);
       }
       int code = connection.getResponseCode();
+      if (format.excel() && code==429 && readerBusy(connection.getErrorStream())) {
+        if (direct!=null) handoffs.releaseUpload(handoff,receiptId(direct),principal.tenantId(),principal.subjectId());
+        return busy(connection.getHeaderField("Retry-After"));
+      }
       if (code != 201)
         throw new ResponseStatusException(HttpStatus.valueOf(code >= 400 && code < 600 ? code : 502), "GATEWAY_UPLOAD_REJECTED");
       try (InputStream body = connection.getInputStream()) {
@@ -207,6 +226,21 @@ public class ManagedFilePickerPage {
     } finally {
       connection.disconnect();
     }
+  }
+
+  boolean readerBusy(InputStream body) throws IOException {
+    if (body==null) return false;
+    try (body) {
+      byte[] bytes=body.readNBytes(4097);
+      return bytes.length<=4096 && "ONB_EXCEL_BUSY".equals(json.readTree(bytes).path("code").asText());
+    }
+  }
+
+  private static ResponseEntity<Map<String,String>> busy(String after) {
+    var reason=ExcelTables.busy();
+    return ResponseEntity.status(reason.status()).cacheControl(CacheControl.noStore())
+        .header("Retry-After",after==null?"5":after)
+        .body(Map.of("code",reason.code(),"detail",reason.getMessage()));
   }
 
   static byte[] verifiedBody(InputStream source, long declaredSize, ManagedFileContentInspector.Format format,

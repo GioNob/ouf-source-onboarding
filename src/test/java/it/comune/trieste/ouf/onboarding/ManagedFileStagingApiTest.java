@@ -24,6 +24,53 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 class ManagedFileStagingApiTest {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"rollback","absent","committed","unknown"})
+  void onlyUnregisteredDerivedObjectCanBeRemoved(String outcome) throws Exception {
+    var request=new MockHttpServletRequest();
+    bind(request);
+    byte[] data=ManagedIntakeFixtures.workbook();
+    request.setContentType(ManagedFileContentInspector.XLSX);
+    request.setContent(data);
+    var inspector=new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment());
+    request.addHeader("X-Excel-Choice","0:1:"+inspector.excel().preview(data,"xlsx",0,1).choice().fingerprint());
+    var store=mock(ManagedFileStagingStore.class);
+    var files=mock(ManagedFileService.class);
+    var actors=mock(TrustedActorResolver.class);
+    when(actors.requireHuman(request,"ouf.managed-source.file.upload"))
+        .thenReturn(new OnboardingService.Actor("human:operator","HUMAN_USER",Set.of()));
+    when(store.put(any(),anyLong(),anyString())).thenReturn("object://fixture/derived");
+    RuntimeException failure=outcome.equals("rollback")?new org.springframework.transaction.UnexpectedRollbackException("rollback")
+        :new org.springframework.transaction.TransactionSystemException("uncertain");
+    when(files.registerExcel(anyString(),any(),any(),any(),any(),any())).thenThrow(failure);
+    var reconcile=when(files.reconcileExcel(eq("object://fixture/derived"),any(),eq("human:operator"),eq("tenant-a")));
+    var id=UUID.randomUUID();
+    if (outcome.equals("committed")) reconcile.thenReturn(java.util.Optional.of(Map.of("asset_id",id)));
+    else if (outcome.equals("unknown")) reconcile.thenThrow(new IllegalStateException("unknown"));
+    else reconcile.thenReturn(java.util.Optional.empty());
+    var api=new ManagedFileStagingApi(store,files,inspector,actors);
+    if (outcome.equals("committed")) assertThat(api.upload(request,null).getBody()).containsEntry("asset_id",id);
+    else assertThatThrownBy(()->api.upload(request,null)).hasMessage(outcome.equals("unknown")?"unknown":failure.getMessage());
+    verify(store,times(Set.of("absent","rollback").contains(outcome)?1:0)).delete("object://fixture/derived");
+  }
+
+  @Test void occupiedReaderDoesNotConsumeStagingBody() throws Exception {
+    var request=spy(new MockHttpServletRequest());
+    bind(request);
+    request.setContentType(ManagedFileContentInspector.XLSX);
+    request.setContent(new byte[]{1});
+    request.addHeader("X-Excel-Choice","0:1:sha256:"+"0".repeat(64));
+    var actors=mock(TrustedActorResolver.class);
+    when(actors.requireHuman(request,"ouf.managed-source.file.upload"))
+        .thenReturn(new OnboardingService.Actor("human:operator","HUMAN_USER",Set.of()));
+    var inspector=new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment());
+    var api=new ManagedFileStagingApi(null,null,inspector,actors);
+    try (var occupied=inspector.excel().reserve()) {
+      assertThatThrownBy(()->api.upload(request,null)).isInstanceOfSatisfying(DomainFailure.class,
+          e->assertThat(e.code()).isEqualTo("ONB_EXCEL_BUSY"));
+      verify(request,never()).getInputStream();
+    }
+  }
   private static void bind(MockHttpServletRequest request){request.setContentType("text/csv");request.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL,TestAuthorization.principal("human:operator","HUMAN",Set.of("ouf.managed-source.file.upload")));}
   @Test void uploadsOriginalBomBytesAndRegistersExactHash() throws Exception {
     byte[] csv="\uFEFFcinema,indirizzo\r\nA,Trieste\r\n".getBytes(StandardCharsets.UTF_8);

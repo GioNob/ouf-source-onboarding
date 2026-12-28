@@ -99,6 +99,13 @@ public class ManagedFileChatHandoff {
     return id;
   }
 
+  /** Only the adapter that reserved this direct attempt can release it after a proven refusal. */
+  public void releaseUpload(UUID id,UUID commandKey,String tenant,String subject) {
+    if (db.update("delete from "+TABLE+" where handoff_id=? and command_key=? and tenant_id=? and subject_id=?"
+        +" and state='PENDING' and observation_version=1 and not legacy and not receipt_retired",
+        id,commandKey,tenant,subject)!=1) throw conflict("ONB_HANDOFF_OUTCOME_CONFLICT");
+  }
+
   public Map<String,Object> uploadResult(UUID commandKey, String tenant, String subject) {
     var ids = db.queryForList("select handoff_id from " + TABLE +
         " where command_key=? and tenant_id=? and subject_id=?", UUID.class, commandKey, tenant, subject);

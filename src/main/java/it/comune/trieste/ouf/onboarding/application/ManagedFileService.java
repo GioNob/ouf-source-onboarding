@@ -176,11 +176,35 @@ public class ManagedFileService {
     try { evidence=json.writeValueAsString(origin); }
     catch (JsonProcessingException e) { throw new IllegalStateException("ONB_EXCEL_ORIGIN_INVALID"); }
     return tx.execute(status->{
+      lockExcel(ref);
       var asset=registerOwned(null,ref,origin.tableHash(),ManagedFileContentInspector.CSV,csv.length,
           subject,"retention://managed-files/30d",tenant,displayName);
       db.sql("insert into ouf_onboarding.excel_table(asset_id,original,origin) values (:id,:bytes,cast(:origin as jsonb))")
           .param("id",asset.get("asset_id")).param("bytes",original,Types.BINARY).param("origin",evidence).update();
       return asset;
+    });
+  }
+
+  private void lockExcel(String ref) {
+    db.sql("select 1 from pg_advisory_xact_lock(hashtextextended(:r,125))")
+        .param("r",ref).query(Integer.class).single();
+  }
+
+  /** MinIO allocates a fresh reference per put. Never delete on an unavailable or conflicting record. */
+  public Optional<Map<String,Object>> reconcileExcel(String ref,ExcelTables.Origin origin,String subject,String tenant) {
+    return tx.execute(status->{
+      lockExcel(ref);
+      var records=db.sql("""
+          select a.asset_id,a.media_type,a.content_hash,a.uploaded_by,a.tenant_id,e.origin->>'originalHash' as original_hash
+          from ouf_onboarding.managed_file_asset a left join ouf_onboarding.excel_table e using(asset_id)
+          where a.staging_ref=:r
+          """).param("r",ref).query().listOfRows();
+      if (records.isEmpty()) return Optional.empty();
+      var row=records.getFirst();
+      if (records.size()!=1 || !Objects.equals(row.get("uploaded_by"),subject) || !Objects.equals(row.get("tenant_id"),tenant)
+          || !origin.tableHash().equals(row.get("content_hash")) || !origin.originalHash().equals(row.get("original_hash")))
+        throw conflict("ONB_FILE_OWNER_BINDING_CONFLICT","Excel registration requires reconciliation");
+      return Optional.of(Map.of("asset_id",row.get("asset_id"),"media_type",row.get("media_type")));
     });
   }
 
@@ -254,6 +278,9 @@ public class ManagedFileService {
       throw invalid("ONB_FILE_HASH_MISMATCH","Staged content hash does not match downloaded content");
     var media=String.valueOf(asset.get("media_type"));
     if(csvV2 && !"text/csv".equals(media))throw invalid("ONB_PROFILE_OPERATION_INVALID","CSV profile expected");
+    if(!csvV2 && ManagedFileContentInspector.CSV.equals(media))
+      csvV2=db.sql("select exists(select 1 from ouf_onboarding.excel_table where asset_id=:a)")
+          .param("a",assetId).query(Boolean.class).single();
     // The practice opened on this file needs exact counts of the same rows. One scan gives both.
     var tally=csvV2 && readerProofs
         ?new RowCsvTally(RowCsvReaderProofs.contract(RowCsvReaderProofs.V3),bytes.length):null;

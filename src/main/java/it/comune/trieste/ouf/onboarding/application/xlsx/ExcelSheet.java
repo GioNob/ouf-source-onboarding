@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.application.xlsx;
 import it.comune.trieste.ouf.onboarding.application.ExcelTables;
 import it.comune.trieste.ouf.onboarding.application.ExcelTables.*;
 import java.io.*;
+import java.math.*;
 import java.nio.charset.StandardCharsets;
 import java.time.ZoneId;
 import java.util.*;
@@ -48,8 +49,6 @@ final class ExcelSheet {
     for (int i = 0; i < book.getNumberOfSheets(); i++) {
       var sheet = book.getSheetAt(i);
       boolean selectable = !(sheet instanceof XSSFChartSheet);
-      if (selectable && (sheet.getProtect() || sheet instanceof XSSFSheet xml && xml.getCTWorksheet().isSetSheetProtection()))
-        throw Failure.PROTECTED.error();
       boolean hidden = book.isSheetHidden(i) || book.isSheetVeryHidden(i);
       if (request.sheet() == null && index < 0 && !hidden && selectable) index = i;
       sheets.add(new SheetInfo(i,sheet.getSheetName(),hidden,selectable));
@@ -70,7 +69,7 @@ final class ExcelSheet {
     if (sheets.get(index).hidden()) warnings.add("HIDDEN_SHEET");
     if (sheet instanceof XSSFSheet xml && (xml.getCTWorksheet().isSetAutoFilter() ||
         xml.getTables().stream().anyMatch(t -> t.getCTTable().isSetAutoFilter())) ||
-        book.getAllNames().stream().anyMatch(n -> n.getNameName().endsWith("_FilterDatabase"))) warnings.add("FILTERS");
+        book.getAllNames().stream().anyMatch(n -> n.getSheetIndex()==index && n.getNameName().endsWith("FilterDatabase"))) warnings.add("FILTERS");
     if (sheet.getNumMergedRegions() > 4096) throw Failure.LIMIT.error();
     var ranges = sheet.getMergedRegions();
     var candidates = new ArrayList<Row>();
@@ -80,23 +79,26 @@ final class ExcelSheet {
       if (row.getZeroHeight()) warnings.add("HIDDEN_ROWS");
       if (!present(row)) continue;
       last = row.getRowNum();
-      if (candidates.size() < 12) {
-        candidates.add(row);
-        var values = new ArrayList<String>();
-        for (int c = 0; c < Math.min(row.getLastCellNum(),24); c++) {
-          String value = value(row.getCell(c),false);
-          values.add(shorten(value,160));
-        }
-        lines.add(new Line(last+1,values));
-      }
+      candidates.add(row);
     }
     if (candidates.isEmpty()) return new Result(sheets,index,null,lines,"EMPTY_SHEET",null);
-    int number = request.header() == null ? propose(candidates,ranges) : request.header();
+    int number = request.header() == null ? propose(candidates.subList(0,Math.min(12,candidates.size())),ranges) : request.header();
     if (number < 1 || number > book.getSpreadsheetVersion().getMaxRows()) throw Failure.CHOICE.error();
     Row header = sheet.getRow(number-1);
+    int position=0;
+    while (position<candidates.size() && candidates.get(position).getRowNum()<number-1) position++;
+    int start=Math.max(0,Math.min(position-5,candidates.size()-12));
+    for (Row row:candidates.subList(start,Math.min(start+12,candidates.size()))) {
+      var values=new ArrayList<String>();
+      for (int c=0;c<Math.min(row.getLastCellNum(),24);c++) values.add(shorten(value(row.getCell(c),false),160));
+      lines.add(new Line(row.getRowNum()+1,values));
+    }
     int width = header == null ? 0 : width(header);
     if (width < 1) return new Result(sheets,index,number,lines,"INVALID_HEADER",null);
-    if (width > request.limits().maxColumns()) throw Failure.LIMIT.error();
+    for (int i=position+1;i<candidates.size();i++) width=Math.max(width,width(candidates.get(i)));
+    if (width > request.columns()) throw Failure.LIMIT.error();
+    for (int column:request.names().keySet()) if (column>width) throw Failure.CHOICE.error();
+    for (int i=0;i<width;i++) if (sheet.isColumnHidden(i)) warnings.add("HIDDEN_COLUMNS");
     var prefixes = new StringBuilder[width];
     Arrays.setAll(prefixes,i -> new StringBuilder());
     ranges.sort(Comparator.comparingInt(CellRangeAddress::getFirstRow).thenComparingInt(CellRangeAddress::getFirstColumn));
@@ -142,6 +144,9 @@ final class ExcelSheet {
       int score = 20*labels/width + Math.min(labels,8);
       if (ranges.stream().anyMatch(r -> r.getFirstColumn() < width && r.getFirstRow() <= row.getRowNum()
           && r.getLastRow() >= row.getRowNum())) score -= 50;
+      // The unmerged row just under a group can have gaps and a narrower last label.
+      if (ranges.stream().anyMatch(r -> r.getLastRow()==row.getRowNum()-1 && r.getFirstColumn()<width))
+        score+=40;
       for (int j = i+1; j < Math.min(sample.size(),i+5); j++) score += width(sample.get(j)) <= width ? 3 : -4;
       if (score > best) { best = score; proposal = row.getRowNum()+1; }
     }
@@ -151,14 +156,26 @@ final class ExcelSheet {
   private List<Column> columns(Row header, StringBuilder[] prefixes) {
     var names = new HashSet<String>();
     var columns = new ArrayList<Column>();
+    var above=header.getRowNum()==0 ? null : header.getSheet().getRow(header.getRowNum()-1);
     for (int i = 0; i < prefixes.length; i++) {
       String raw = value(header.getCell(i),false);
       String label = normalize(raw);
-      if (label.isEmpty()) {
-        warnings.add("MISSING_NAMES");
-        label = "Colonna " + org.apache.poi.ss.util.CellReference.convertNumToColString(i);
+      String base=prefixes[i]+label;
+      if (request.names().containsKey(i+1)) {
+        if (!label.isEmpty()) throw Failure.CHOICE.error();
+        base=normalize(request.names().get(i+1));
+        if (base.isEmpty()) throw Failure.CHOICE.error();
+      } else if (label.isEmpty() && !prefixes[i].isEmpty()) {
+        base=prefixes[i].substring(0,prefixes[i].length()-3);
+        warnings.add("INHERITED_NAMES");
+      } else if (label.isEmpty() && above!=null) {
+        base=normalize(value(above.getCell(i),false));
+        if (!base.isEmpty()) warnings.add("INHERITED_NAMES");
       }
-      String base = prefixes[i]+label;
+      if (base.isEmpty()) {
+        warnings.add("MISSING_NAMES");
+        base = "Colonna " + org.apache.poi.ss.util.CellReference.convertNumToColString(i);
+      }
       if (base.length() > 256) warnings.add("SHORTENED_NAMES");
       String name = shorten(base,256);
       for (int n = 2; !names.add(name); n++) {
@@ -173,6 +190,7 @@ final class ExcelSheet {
 
   private void write(Sheet sheet, List<Column> columns, int header) throws IOException {
     int width = columns.size();
+    var limits=request.bounds();
     try (var printer = new CSVPrinter(new OutputStreamWriter(output,StandardCharsets.UTF_8),CSVFormat.RFC4180)) {
       var names = columns.stream().map(Column::name).toList();
       // CSV intake detects comma versus semicolon from the first logical record alone.
@@ -187,7 +205,6 @@ final class ExcelSheet {
         int before = issues.size();
         boolean any = false;
         for (Cell cell : row) {
-          if (cell.getCellStyle().getFillPattern() != FillPatternType.NO_FILL) warnings.add("COLORS");
           String value = value(cell,true);
           if (!normalize(value).isEmpty()) {
             any = true;
@@ -201,11 +218,10 @@ final class ExcelSheet {
         if (issues.size() != before) values.add("!EXCEL_ERROR");
         else if (!any) continue;
         rows.add(row.getRowNum()+1);
-        if (rows.size() > Math.min(request.csv().maxRows(),request.limits().maxRows())
-            || (long)rows.size()*width > request.csv().maxCells()) throw Failure.LIMIT.error();
+        if (rows.size() > limits.rows() || (long)rows.size()*width > limits.cells()) throw Failure.LIMIT.error();
         printer.printRecord(values);
         printer.flush();
-        if (output.size() > Math.min(ExcelTables.MAX_CSV,request.csv().maxBytes())) throw Failure.LIMIT.error();
+        if (output.size() > limits.bytes()) throw Failure.LIMIT.error();
       }
     }
     if (!issues.isEmpty()) warnings.add("QUARANTINE");
@@ -216,26 +232,63 @@ final class ExcelSheet {
     if (cell.getCellType() == CellType.FORMULA) warnings.add("CACHED_FORMULAS");
     String result;
     try {
-      var lexical = XlsxUnitReader.lexical(cell,epoch,zone);
+      if (data && cell.getCellStyle().getFillPattern() != FillPatternType.NO_FILL) warnings.add("COLORS");
+      var lexical = XlsxUnitReader.lexical(cell,epoch,zone,true);
       result = lexical.text();
       if (lexical.type() == XlsxUnitReader.NativeType.NUMERIC) {
-        String format = cell.getCellStyle().getDataFormatString();
-        if (format != null && format.length() <= 128 && format.matches("(?:\"[^\"]*\"|[0#() /-]|\\\\.)*00(?:\"[^\"]*\"|[0#() /-]|\\\\.)*(;.*)?")
-            && cell.getNumericCellValue() == Math.rint(cell.getNumericCellValue())) {
-          result = formatter.formatRawCellContents(cell.getNumericCellValue(),cell.getCellStyle().getDataFormat(),format);
-          warnings.add("PADDED_NUMBERS");
-        }
+        result = numeric(cell,result);
       }
-      if (result.indexOf('\0') >= 0) throw new IllegalArgumentException();
+      if (result.indexOf('\0') >= 0 || result.length()>32767) throw new IllegalArgumentException();
     } catch (XlsxUnitReader.Rejected invalid) {
       if (data) issue(cell,invalid.reason.code());
       return "";
-    } catch (IllegalArgumentException | IllegalStateException invalid) {
+    } catch (IllegalArgumentException | IllegalStateException | IndexOutOfBoundsException | ArithmeticException invalid) {
       if (data) issue(cell,"CELL_ERROR");
       return "";
     }
-    if (result.length() > 32767 || (text += result.length()) > MAX_TEXT) throw Failure.LIMIT.error();
+    if ((text += result.length()) > MAX_TEXT) throw Failure.LIMIT.error();
     return result;
+  }
+
+  // Only a cached calculation in shortest double notation may lose a one-ULP tail.
+  // Never round a literal, an integer, or an XML decimal carrying additional precision.
+  private String numeric(Cell cell,String exact) {
+    var n=new BigDecimal(exact);
+    if (cell.getCellType()==CellType.FORMULA && n.scale()>0 && n.precision()>15) {
+      double d=n.doubleValue();
+      if (Double.isFinite(d) && BigDecimal.valueOf(d).compareTo(n)==0) {
+        var shortValue=n.round(new MathContext(15,RoundingMode.HALF_UP)).stripTrailingZeros();
+        if (n.subtract(shortValue).abs().compareTo(BigDecimal.valueOf(Math.ulp(d)))<=0) {
+          warnings.add("FORMULA_PRECISION");
+          exact=shortValue.toPlainString();
+          n=shortValue;
+        }
+      }
+    }
+    String format=cell.getCellStyle().getDataFormatString();
+    if (format==null || !format.contains("00")) return exact;
+    if (format.length()>256) throw new IllegalArgumentException();
+    String[] sections=format.split(";",-1);
+    String mask=sections[n.signum()<0 && sections.length>1 ? 1 : n.signum()==0 && sections.length>2 ? 2 : 0];
+    mask=mask.replaceAll("(?i)\\[(?:black|blue|cyan|green|magenta|red|white|yellow|color\\s*\\d+|\\$-[a-f0-9]+)\\]","");
+    // Decimal, currency, percent and scientific displays keep their unscaled numeric value.
+    if (mask.matches("#*0{2,}")) {
+      if (n.scale()>0) throw new IllegalArgumentException();
+      int padding=mask.length()-mask.indexOf('0')-n.abs().toPlainString().length();
+      if (padding>0) {
+        warnings.add("PADDED_NUMBERS");
+        return (n.signum()<0?"-":"")+"0".repeat(padding)+n.abs().toPlainString();
+      }
+    } else if (mask.matches("(?:\"[^\"]*\"|[0#() /-]|\\\\.)*00(?:\"[^\"]*\"|[0#() /-]|\\\\.)*")) {
+      // POI handles literal separators. Accept only if every digit survives the conversion.
+      if (n.scale()>0) throw new IllegalArgumentException();
+      var displayed=formatter.formatRawCellContents(n.doubleValue(),cell.getCellStyle().getDataFormat(),format);
+      if (!new BigDecimal(displayed.replaceAll("[^0-9]","")).equals(n.abs()) || n.signum()<0 && !displayed.contains("-"))
+        throw new IllegalArgumentException();
+      warnings.add("PADDED_NUMBERS");
+      return displayed;
+    } else if (mask.split("[.Ee%]",2)[0].contains("00")) throw new IllegalArgumentException();
+    return exact;
   }
 
   private void issue(Cell cell, String code) {

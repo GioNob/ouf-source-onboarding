@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public record CsvLimits(int maxRows,int maxBytes,int maxCells) {
+  public static final int TYPED_COLUMNS=512;
   /** The highest values that can be configured. */
   public static final int ROWS=1_000_000, BYTES=100<<20, CELLS=20_000_000;
   /** The values of an installation that configures nothing. */

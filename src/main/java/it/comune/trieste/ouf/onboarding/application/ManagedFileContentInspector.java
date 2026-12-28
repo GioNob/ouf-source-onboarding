@@ -37,6 +37,7 @@ public final class ManagedFileContentInspector {
   private final ZoneId zone;
   private final CsvFormatAdapter csv;
   private final ExcelTables excel;
+  private final int csvColumns;
 
   public ManagedFileContentInspector(Environment env) {
     var counts = new CsvLimits(env);
@@ -69,6 +70,8 @@ public final class ManagedFileContentInspector {
     String tz = env.getProperty("ouf.onboarding.source-time-zone", "");
     if (!tz.isEmpty() && !ZoneId.getAvailableZoneIds().contains(tz)) throw new IllegalArgumentException("source-time-zone");
     zone = tz.isEmpty() ? null : ZoneId.of(tz);
+    csvColumns = env.getProperty("ouf.onboarding.row-model.csv-reader-proofs-v1",Boolean.class,false)
+        ? CsvLimits.TYPED_COLUMNS : ManagedFileLimits.MAX_COLUMNS;
     excel = new ExcelTables(this,counts);
     // POI settings are JVM-wide. Install them once during startup, never around individual reads.
     ZipSecureFile.setMaxEntrySize(xlsx.maxEntryBytes());
@@ -81,6 +84,7 @@ public final class ManagedFileContentInspector {
 
   public Map<String,Format> formats() { return formats; }
   public ExcelTables excel() { return excel; }
+  int csvColumns() { return csvColumns; }
   public ZoneId sourceTimeZone() { return zone; }
   public XlsxArchive.Limits xlsxLimits() { return xlsx; }
 

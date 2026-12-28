@@ -269,7 +269,7 @@ record RowCsvReaderProofs(ObjectNode source,ObjectNode full,ObjectNode transport
     var header=source.at("/projection/header");
     var rule=PartialRule.of(p);
     require(contract.partial()==(rule!=null) && p.size()==(rule==null?6:7) && p.path("columns").isArray()
-        && header.size()>0 && header.size()<=512 && p.path("columns").size()==header.size(),INVALID);
+        && header.size()>0 && header.size()<=CsvLimits.TYPED_COLUMNS && p.path("columns").size()==header.size(),INVALID);
     require(hash(source).equals(p.path("profileHash").textValue())
         && source.at("/observed/fileHash").equals(p.get("fileHash"))
         && source.path("unitProfileRef").equals(p.get("unitProfileRef")),MISMATCH);

@@ -67,41 +67,140 @@ for (const [extension, format] of [['XLSX', xlsx], ['xls', {mediaType:'applicati
     nodes.file.files=[file];
     nodes.file.dataset={formats:JSON.stringify({[extension.toLowerCase()]:format})};
     nodes.upload.requestSubmit=()=>nodes.upload.onsubmit({preventDefault(){}});
-    const session = {turn(){},fetch:async (path,options)=>{
+    const help=[];
+    let busy=false;
+    const session = {turn:(key,detail)=>help.push([key,detail]),backoff:()=>5000,fetch:async (path,options)=>{
       if(path.endsWith('/session'))return {ok:true,json:async()=>({csrfToken:'fixture',csrfHeader:'X-CSRF'})};
       calls.push({path,options});
       const query=new URLSearchParams(path.split('?')[1]);
       const sheetIndex=Number(query.get('sheet')||0),headerRow=Number(query.get('header')||2);
+      if (busy) {
+        busy=false;
+        return {ok:false,status:429,headers:{get:()=> '7'},json:async()=>({code:'ONB_EXCEL_BUSY'})};
+      }
       return {ok:true,json:async()=>path.includes('preview')?
         {sheets:[{index:0,name:'Uno',selectable:true},{index:1,name:'Due',hidden:true,selectable:true}],
-         sheetIndex,headerRow,lines:[{row:2,cells:['<b>nome</b>']}],columns:[{name:'Gruppo / nome'}],
+         sheetIndex,headerRow,lines:[{row:headerRow,cells:['<b>nome</b>',' 001\n02 ']}],columns:[{column:1,name:'Colonna A',raw:''}],
+         issues:[{row:8,column:1,code:'XLSX_TIME_GAP'}],
+         limits:{columns:512,rows:10000,cells:2000000,bytes:10485760},
          warnings:['CACHED_FORMULAS'],choice:{sheetIndex,headerRow,fingerprint:'sha256:'+'1'.repeat(64)}}:
         {assetId:'00000000-0000-4000-8000-000000000001'}};
     }};
+    const delays=[];
+    const search=extension==='xls'?'?handoff=00000000-0000-4000-8000-000000000001':'';
     runInNewContext(script,{document:{getElementById:id=>nodes[id],createElement:element},
-      window:{location:{search:''}},URLSearchParams,crypto:webcrypto,ThsSession:session});
+      Date:{now:()=>1000,parse:()=>0},setTimeout:(fn,delay)=>{delays.push(delay);fn();},
+      window:{location:{search}},URLSearchParams,crypto:webcrypto,ThsSession:session});
     await nodes.upload.onsubmit({preventDefault(){}});
     assert.equal(calls.length,1);
     assert.match(calls[0].path,/preview/);
     assert.equal(nodes.sheet.children.length,2);
     assert.match(nodes.sheet.children[1].textContent,/nascosto/);
     assert.equal(nodes.lines.children[0].children[1].textContent,'<b>nome</b>');
+    assert.equal(nodes.lines.children[0].children[2].children[0].textContent,' 001\n02 ');
     assert.equal(nodes.header.value,'2');
     nodes.sheet.value='1';
     await nodes.sheet.onchange();
-    assert.match(calls[1].path,/preview=1&sheet=1$/);
+    assert.match(calls[1].path,/&sheet=1$/);
     nodes.header.value='3';
     nodes.header.oninput();
     await nodes.header.onchange();
-    assert.match(calls[2].path,/preview=1&sheet=1&header=3$/);
+    assert.match(calls[2].path,/&sheet=1&header=3$/);
+    const edit=nodes.columns.children.at(-1).children[0];
+    edit.value='Città';
+    edit.oninput();
+    assert.equal(nodes.send.textContent,'Mostra anteprima');
+    await nodes.upload.requestSubmit();
+    assert.match(calls[3].path,/preview/);
+    assert.deepEqual(JSON.parse(decodeURIComponent(calls[3].options.headers['X-Excel-Names'])),{'1':'Città'});
+    busy=true;
     await nodes.upload.onsubmit({preventDefault(){}});
-    assert.equal(calls.length,4);
-    assert.equal(calls[3].path,'/trusted-human/managed-files/upload');
-    assert.equal(calls[3].options.headers['X-Excel-Choice'],'1:3:sha256:'+'1'.repeat(64));
-    assert.equal(calls[3].options.body,file);
-    assert.equal(calls[3].options.headers['Content-Type'],format.mediaType);
+    assert.equal(calls.length,6);
+    assert.ok(help.some(([key,text])=>key==='retry' && /occupato.*automaticamente/i.test(text)));
+    assert.deepEqual(delays,[7000]);
+    assert.equal(calls[5].options.headers['X-Upload-Receipt'],calls[4].options.headers['X-Upload-Receipt']);
+    assert.equal(!!calls[5].options.headers['X-Upload-Receipt'],!search);
+    assert.equal(calls[5].options.headers['X-Excel-Names'],calls[3].options.headers['X-Excel-Names']);
+    assert.equal(nodes.status.textContent,'File caricato.');
+    assert.match(nodes.warnings.children.map(n=>n.textContent).join(' '),/2 righe.*escluse/);
+    assert.match(nodes.warnings.children.map(n=>n.textContent).join(' '),/512 colonne/);
+    assert.match(nodes.warnings.children.map(n=>n.textContent).join(' '),/Riga 8, colonna 1 .*ora inesistente/);
+    assert.equal(calls[5].path,'/trusted-human/managed-files/upload'+search);
+    assert.equal(calls[5].options.headers['X-Excel-Choice'],'1:3:sha256:'+'1'.repeat(64));
+    assert.equal(calls[5].options.body,file);
+    assert.equal(calls[5].options.headers['Content-Type'],format.mediaType);
   });
 }
+
+test('solo il rifiuto certo permette di ripetere la conferma, con limiti e interruzione', async () => {
+  const file={};
+  const storage=new Map();
+  const nodes={file:{files:[file]},send:{},status:{},upload:{addEventListener(){}},cancelRetry:{}};
+  let now=1000, attempts=0, code='RATE_LIMIT', cancel=false;
+  const context={document:{getElementById:id=>nodes[id]},URLSearchParams,window:{location:{search:''}},
+    Date:{now:()=>now,parse:()=>0},sessionStorage:{
+      getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)
+    },
+    ThsSession:{turn(){},backoff:()=>5000,fetch:async()=>{
+      attempts++;
+      return {status:429,json:async()=>({code}),headers:{get:()=>null}};
+    }},setTimeout(fn,delay){queueMicrotask(()=>{now+=delay;if(cancel) nodes.cancelRetry.onclick();else fn();});},clearTimeout(){}};
+  runInNewContext(script,context);
+  const send=()=>context.excelRequest('upload',{body:file,headers:{'X-Excel-Choice':'choice'}},'same');
+  assert.equal((await send()).status,429);
+  assert.equal(attempts,1);
+  assert.equal(runInNewContext('uncertain',context),true);
+  code='ONB_EXCEL_BUSY';
+  cancel=true;
+  await send();
+  assert.equal(attempts,2);
+  assert.equal(runInNewContext('uncertain',context),false);
+  cancel=false;
+  await send();
+  assert.equal(attempts,129);
+  await send();
+  assert.equal(attempts,129);
+  assert.match(nodes.status.textContent,/sospesi/);
+});
+
+test('anteprima occupata, riapertura, scadenza e revoca durante la pausa', async () => {
+  const file={};
+  let now=1000, attempts=0, pause, revoked=false;
+  const storage=new Map();
+  const open=()=>{
+    const nodes={file:{files:[file]},send:{},status:{},upload:{addEventListener(){}}};
+    const context={document:{getElementById:id=>nodes[id]},URLSearchParams,window:{location:{search:''}},
+      Date:{now:()=>now,parse:()=>0},sessionStorage:{
+        getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)
+      },
+      ThsSession:{turn(){},get state(){return revoked?'stale':'working';},backoff:()=>5000,fetch:async()=>{
+        attempts++;
+        if (attempts===2) return {ok:true,status:200};
+        return {status:429,json:async()=>({code:'ONB_EXCEL_BUSY'}),headers:{get:()=> '14400'}};
+      }},setTimeout(fn,delay){pause={fn,delay};}};
+    runInNewContext(script,context);
+    return ()=>context.excelRequest('preview',{body:file,headers:{}},'same');
+  };
+  open()();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(pause.delay,14400000);
+  now+=3600000;
+  const resumed=open()();
+  assert.equal(pause.delay,10800000);
+  now+=pause.delay;
+  pause.fn();
+  assert.equal((await resumed).status,200);
+  const waiting=open()();
+  await new Promise(resolve=>setImmediate(resolve));
+  revoked=true;
+  now+=pause.delay;
+  pause.fn();
+  assert.equal(await waiting,null);
+  revoked=false;
+  now+=86400000;
+  assert.equal(await open()(),null);
+  assert.equal(attempts,3);
+});
 
 test('dopo il caricamento dalla chat indica cosa scrivere', async () => {
   const {status,turn} = await submit('dati.csv', {csv}, 3, '?handoff=00000000-0000-4000-8000-000000000001');

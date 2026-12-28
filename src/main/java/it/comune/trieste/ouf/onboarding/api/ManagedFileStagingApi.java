@@ -27,6 +27,7 @@ public class ManagedFileStagingApi {
   /** Declared by the person. X-OUF-* is reserved: the Gateway clears it from every browser request. */
   static final String FILE_NAME="X-File-Name";
   static final String CHOICE="X-Excel-Choice";
+  static final String NAMES="X-Excel-Names";
   @org.springframework.beans.factory.annotation.Autowired private CsvBinding binding;
   @org.springframework.beans.factory.annotation.Autowired private it.comune.trieste.ouf.onboarding.application.CsvExecutionAccess access;
   private final ManagedFileContentInspector inspector;
@@ -49,7 +50,7 @@ public class ManagedFileStagingApi {
     var format=inspector.uploadFormat(request.getContentType());
     inspector.checkSize(format,request.getContentLengthLong());
     Path staged=Files.createTempFile("ouf-managed-intake-",".upload");
-    try {
+    try (var reader=format.excel()?inspector.excel().reserve():null) {
       MessageDigest digest=MessageDigest.getInstance("SHA-256");
       long size=0;
       try(var target=Files.newOutputStream(staged);InputStream source=request.getInputStream()) {
@@ -67,15 +68,31 @@ public class ManagedFileStagingApi {
       byte[] original=Files.readAllBytes(staged);
       if(format.excel()) {
         var choice=ExcelTables.Choice.parse(request.getHeader(CHOICE));
-        var table=inspector.excel().confirm(original,format.extension(),choice);
+        var table=reader.confirm(original,format.extension(),choice,request.getHeader(NAMES));
         byte[] csv=table.csv();
         var csvFormat=inspector.requireFormat(ManagedFileContentInspector.CSV);
         inspector.verify(csvFormat,csv);
         String ref=storage.put(new java.io.ByteArrayInputStream(csv),csv.length,csvFormat.mediaType());
-        var asset=files.registerExcel(ref,original,table,actor.subject(),principal.tenantId(),fileName);
+        Map<String,Object> asset;
+        try {
+          asset=files.registerExcel(ref,original,table,actor.subject(),principal.tenantId(),fileName);
+        } catch (RuntimeException failure) {
+          // A lost commit reply is not a rollback. Wait for the registering transaction to finish
+          // before trusting absence. If reconciliation fails, keep the object for intervention.
+          boolean rolledBack=failure instanceof org.springframework.transaction.UnexpectedRollbackException
+              || failure instanceof org.springframework.transaction.CannotCreateTransactionException;
+          var committed=rolledBack
+              ? java.util.Optional.<Map<String,Object>>empty()
+              : files.reconcileExcel(ref,table.origin(),actor.subject(),principal.tenantId());
+          if (committed.isEmpty()) {
+            storage.delete(ref);
+            throw failure;
+          }
+          asset=committed.get();
+        }
         return ResponseEntity.created(URI.create("/api/onboarding/v1/managed-files/"+asset.get("asset_id"))).body(asset);
       }
-      if(request.getHeader(CHOICE)!=null)throw ExcelTables.Failure.CHOICE.error();
+      if(request.getHeader(CHOICE)!=null || request.getHeader(NAMES)!=null)throw ExcelTables.Failure.CHOICE.error();
       inspector.verify(format,original);
       String ref;
       try(var source=Files.newInputStream(staged)){ref=storage.put(source,size,format.mediaType());}

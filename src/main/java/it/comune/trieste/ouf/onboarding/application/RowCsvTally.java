@@ -49,7 +49,7 @@ final class RowCsvTally {
 
   void header(List<String> names,String separator) {
     require(size<=CsvLimits.BYTES && Set.of(",",";").contains(separator),"CSV_DIALECT");
-    require(names.size()<=512 || names.size()>ManagedFileLimits.MAX_COLUMNS,"CSV_READER_LIMIT");
+    require(names.size()<=CsvLimits.TYPED_COLUMNS || names.size()>ManagedFileLimits.MAX_COLUMNS,"CSV_READER_LIMIT");
     RowCsv.header(names);
     header=List.copyOf(names);
     delimiter=separator;

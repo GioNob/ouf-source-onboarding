@@ -199,7 +199,7 @@ final class RowCsv {
         var readers=new LinkedHashMap<String,RowCsvReaderProofs.Column>();
         var contract=verifyReaders?RowCsvReaderProofs.contract(RowCsvReaderBinding.contract(basis)):null;
         if (verifyReaders) {
-          require(cells.size()<=512,"CSV_READER_LIMIT");
+          require(cells.size()<=CsvLimits.TYPED_COLUMNS,"CSV_READER_LIMIT");
           for (var field:parser.getHeaderNames()) readers.put(field,new RowCsvReaderProofs.Column(contract));
         }
         var header=parser.getHeaderNames();

@@ -21,10 +21,12 @@ public final class ExcelTables {
   private static final ObjectMapper JSON = new ObjectMapper();
   private final ManagedFileContentInspector inspector;
   private final CsvLimits csv;
+  private final int columns;
 
   public ExcelTables(ManagedFileContentInspector inspector, CsvLimits csv) {
     this.inspector = inspector;
     this.csv = csv;
+    columns = Math.min(inspector.xlsxLimits().maxColumns(),inspector.csvColumns());
   }
 
   public record SheetInfo(int index, String name, boolean hidden, boolean selectable) {}
@@ -39,8 +41,10 @@ public final class ExcelTables {
       return new Choice(Integer.parseInt(fields[0]),Integer.parseInt(fields[1]),fields[2]);
     }
   }
+  public record Bounds(int columns,int rows,int cells,int bytes) {}
   public record Preview(List<SheetInfo> sheets, int sheetIndex, Integer headerRow, List<Line> lines,
-                        List<Column> columns, List<String> warnings, String rejection, Choice choice) {}
+                        List<Column> columns, List<String> warnings, String rejection, Choice choice,
+                        Bounds limits,List<Issue> issues) {}
   public record Origin(String reader, String originalHash, String format, int sheetIndex, String sheet,
                        int headerRow, String calendar, String timeZone, List<Group> groups, List<Column> columns,
                        List<Integer> sheetRows, List<Issue> issues, List<String> warnings, String tableHash) {
@@ -58,37 +62,83 @@ public final class ExcelTables {
   }
 
   public record Request(String format, Integer sheet, Integer header, String zone,
-                        XlsxArchive.Limits limits, CsvLimits csv) {}
+                        XlsxArchive.Limits limits, CsvLimits csv, int columns, Map<Integer,String> names) {
+    public Request(String format,Integer sheet,Integer header,String zone,XlsxArchive.Limits limits,CsvLimits csv) {
+      this(format,sheet,header,zone,limits,csv,limits.maxColumns(),Map.of());
+    }
+    public Bounds bounds() {
+      return new Bounds(columns,Math.min(csv.maxRows(),limits.maxRows()),csv.maxCells(),Math.min(MAX_CSV,csv.maxBytes()));
+    }
+  }
   public record Result(List<SheetInfo> sheets, int sheetIndex, Integer headerRow, List<Line> lines,
                        String rejection, Origin origin) {}
   private record Read(Preview preview, Table table) {}
 
   public Preview preview(byte[] bytes, String format, Integer sheet, Integer header) {
-    return read(bytes,format,sheet,header).preview();
+    try (var reader=reserve()) { return reader.preview(bytes,format,sheet,header,null); }
   }
 
   public Table confirm(byte[] bytes, String format, Choice choice) {
-    if (choice == null) throw Failure.CHOICE.error();
-    var read = read(bytes,format,choice.sheetIndex(),choice.headerRow());
-    if (!choice.equals(read.preview().choice())) throw Failure.CHOICE.error();
-    return read.table();
+    try (var reader=reserve()) { return reader.confirm(bytes,format,choice,null); }
   }
 
-  private Read read(byte[] bytes, String format, Integer sheet, Integer header) {
-    if (!Set.of("xls","xlsx").contains(format) || bytes.length == 0) throw Failure.INVALID.error();
-    if (bytes.length > ManagedFileContentInspector.MAX_BYTES) throw Failure.LIMIT.error();
-    var zone = inspector.sourceTimeZone();
-    var request = new Request(format,sheet,header,zone == null ? null : zone.getId(),inspector.xlsxLimits(),csv);
-    if (!SLOT.tryAcquire()) throw new DomainFailure(HttpStatus.TOO_MANY_REQUESTS,"ONB_EXCEL_BUSY",
-        "È già in corso la lettura di un foglio. Attendi che finisca.");
-    try {
+  public static DomainFailure busy() {
+    return new DomainFailure(HttpStatus.TOO_MANY_REQUESTS,"ONB_EXCEL_BUSY",
+        "Il lettore Excel è occupato.",Map.of("retryable",true,"retryAfter",5));
+  }
+
+  /** Reserve before consuming the HTTP body. Keep the same permit until the large buffers are released. */
+  public Reader reserve() {
+    if (!SLOT.tryAcquire()) throw busy();
+    return new Reader();
+  }
+
+  public final class Reader implements AutoCloseable {
+    private boolean closed;
+    private Reader() {}
+    @Override public void close() {
+      if (!closed) { closed=true; SLOT.release(); }
+    }
+    public Preview preview(byte[] bytes,String format,Integer sheet,Integer header,String names) {
+      return read(bytes,format,sheet,header,names).preview();
+    }
+    public Table confirm(byte[] bytes,String format,Choice choice,String names) {
+      if (choice == null) throw Failure.CHOICE.error();
+      var read = read(bytes,format,choice.sheetIndex(),choice.headerRow(),names);
+      if (!choice.equals(read.preview().choice())) throw Failure.CHOICE.error();
+      return read.table();
+    }
+    private Read read(byte[] bytes,String format,Integer sheet,Integer header,String names) {
+      if (closed) throw new IllegalStateException();
+      if (!Set.of("xls","xlsx").contains(format) || bytes.length == 0) throw Failure.INVALID.error();
+      if (bytes.length > ManagedFileContentInspector.MAX_BYTES) throw Failure.LIMIT.error();
+      var zone = inspector.sourceTimeZone();
+      var request = new Request(format,sheet,header,zone == null ? null : zone.getId(),inspector.xlsxLimits(),csv,columns,edits(names));
       return run(request,bytes,30_000);
-    } finally { SLOT.release(); }
+    }
+  }
+
+  private static Map<Integer,String> edits(String encoded) {
+    if (encoded == null) return Map.of();
+    if (encoded.length()>4096 || !encoded.matches("[!-~]+")) throw Failure.CHOICE.error();
+    try {
+      var node=JSON.readTree(java.net.URLDecoder.decode(encoded,java.nio.charset.StandardCharsets.UTF_8));
+      if (!node.isObject()) throw Failure.CHOICE.error();
+      var edits=new TreeMap<Integer,String>();
+      node.fields().forEachRemaining(entry->{
+        String label=entry.getValue().textValue();
+        if (!entry.getKey().matches("[1-9][0-9]{0,3}") || label==null || label.isBlank()
+            || label.length()>ManagedFileLimits.MAX_COLUMN_NAME_CHARS || label.chars().anyMatch(Character::isISOControl))
+          throw Failure.CHOICE.error();
+        edits.put(Integer.parseInt(entry.getKey()),label);
+      });
+      return edits;
+    } catch (IOException | IllegalArgumentException bad) { throw Failure.CHOICE.error(); }
   }
 
   public enum Failure {
     INVALID("Il file Excel è danneggiato o il formato non corrisponde."),
-    PROTECTED("Il file Excel è protetto. Carica una copia senza password o protezioni."),
+    PROTECTED("Il file Excel è cifrato. Carica una copia senza password di apertura."),
     ACTIVE("Il file contiene macro, collegamenti esterni o oggetti non ammessi."),
     LIMIT("Il foglio supera i limiti di lettura. Dividilo in fogli più piccoli."),
     CHOICE("Il foglio o le regole sono cambiati. Controlla di nuovo l’anteprima."),
@@ -156,7 +206,8 @@ public final class ExcelTables {
         choice = new Choice(origin.sheetIndex(),origin.headerRow(),RowCsv.digest(JSON.writeValueAsBytes(origin)));
       }
       var preview = new Preview(result.sheets(),result.sheetIndex(),result.headerRow(),result.lines(),
-          origin == null ? List.of() : origin.columns(),origin == null ? List.of() : origin.warnings(),result.rejection(),choice);
+          origin == null ? List.of() : origin.columns(),origin == null ? List.of() : origin.warnings(),result.rejection(),choice,
+          request.bounds(),origin == null ? List.of() : origin.issues().stream().limit(12).toList());
       return new Read(preview,origin == null ? null : new Table(origin,csv));
     }
   }
