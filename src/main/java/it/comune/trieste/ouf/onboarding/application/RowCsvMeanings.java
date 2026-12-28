@@ -464,6 +464,39 @@ public final class RowCsvMeanings {
     return leaf.set("nodes",nodes);
   }
 
+  // Compare the actual selection, not offer IDs, assessment receipts or the old visibility at approval.
+  static boolean sameSelection(CsvMeaningHistory.Plan previous,JsonNode choices,List<Integer> visible,
+                               CsvMeaningHistory.Plan current,JsonNode columns) {
+    var model=previous.basis();
+    var proposed=current.basis();
+    var row=previous.offers().required("rowClassRef").asText();
+    if (!model.requiredAt("/source/projection/header").equals(proposed.requiredAt("/source/projection/header"))
+        || !previous.references().path(row).equals(current.references().path(row))
+        || !selectionPlan(model).equals(selectionPlan(proposed)) || choices.size()!=columns.size()) return false;
+    for (int i=0;i<columns.size();i++) {
+      var old=choices.required(i);
+      var next=columns.required(i);
+      if (old.required("ordinal").intValue()!=i || next.required("ordinal").intValue()!=i
+          || !old.required("action").equals(next.get("action")) || visible.contains(i)!=next.path("open").asBoolean()) return false;
+      var before=selected(previous.offers().required("columns").required(i),old);
+      var after=selected(current.offers().required("columns").required(i),next);
+      if (before==null) continue;
+      if (!before.required("label").equals(after.get("label")) || !reading(before).equals(reading(after))) return false;
+      for (var id:CsvMeaningCatalog.references(before))
+        if (!previous.references().path(id).equals(current.references().path(id))) return false;
+    }
+    return true;
+  }
+
+  private static ObjectNode selectionPlan(JsonNode model) {
+    ObjectNode plan=model.required("plan").deepCopy();
+    plan.remove("change");
+    for (var section:List.of("groups","nodes","leaves"))
+      for (var item:plan.required(section))
+        ((ObjectNode)item).remove(List.of("reason","evidenceRefs","accessReason","dataAccessLabel"));
+    return plan;
+  }
+
   static void published(ObjectNode review,JsonNode offers,JsonNode model,JsonNode earlier,JsonNode choices,
                         List<Integer> visible) {
     var header=model.at("/source/projection/header");

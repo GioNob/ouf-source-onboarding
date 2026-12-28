@@ -51,6 +51,7 @@ enum CsvPracticeState {
       case CHANGES_REQUESTED -> CHANGES_REQUESTED;
       case IN_REVIEW -> IN_REVIEW;
       case REJECTED -> REJECTED;
+      case CURRENT -> REPLACED;
       case APPROVED -> LOADING;
     };
   }

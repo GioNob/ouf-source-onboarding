@@ -44,6 +44,8 @@ final class CsvVersions {
 
   JsonNode destinations(it.comune.trieste.ouf.authorization.PrincipalContext actor) { return destinations.list(actor); }
 
+  Optional<CsvIdentityPlan.Base> latest(Owner owner,String source) { return destinations.latest(owner,source); }
+
   static final String BASE_CHANGED="L’elenco è cambiato nel frattempo. Ricarica il file, rifai il confronto e approva le differenze.";
 
   /** The published version that the person wants to replace, still the current one. */

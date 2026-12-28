@@ -512,13 +512,15 @@
     try { sessionStorage.setItem(meaningSlot(job.id),JSON.stringify(job)); }
     catch { forgetMeaning(job.id); }
   }
+  const alreadyCurrent='L’elenco è già aggiornato.';
   function stopMeaning(item,job,reason=meaningDenied) {
     clearTimeout(meaningTimer);
     forgetMeaning(job.id);
     restoringMeanings=false;
     if (item) item.stale=true;
+    if (reason===alreadyCurrent) readFailure='done';
     controls();
-    meaningStatus(item,reason,true);
+    meaningStatus(item,reason,reason!==alreadyCurrent);
   }
   function exhaustedMeaning(item,job) {
     job.started ??= Date.now();
@@ -734,7 +736,7 @@
       conflict?'Alcune colonne sono cambiate. Controlla le scelte indicate.':
       view.rows.some(r=>r.column.refused && !decided(r.choice))?'Almeno una scelta non è riuscita. Scegli di nuovo nelle colonne indicate.':
       current.article.matchesAccess() && !approvalBlocked(card)?'Scelte verificate. Controllale prima di approvare.':'Scheda aggiornata. Controlla le scelte.');
-    if (!job.rejected && canApprove(current) && (changed || view.ready() && !card.meaningReview.settled)) {
+    if (!job.rejected && canApprove(current) && (changed || !card.meaningReview.sameFile && view.ready() && !card.meaningReview.settled)) {
       if (job.stale || job.receipt) {
         const retry=meaningJob(current);
         retry.started=job.started;
@@ -867,6 +869,7 @@
         return;
       }
       if (response.status!==200 || !Number.isInteger(result.version) || result.version<command.expectedVersion) throw new Error();
+      if (!job.rows && whole && result.state==='CURRENT') return stopMeaning(item,job,alreadyCurrent);
       const sent=new Map((command.columns || []).map(({ordinal,...choice})=>[ordinal,choice]));
       const verified=result.state==='IN_REVIEW' && whole && uuid.test(result.challengeId) &&
         Number.isInteger(result.revision) && typeof result.configurationHash==='string';
@@ -1027,8 +1030,16 @@
     const next=element('button','Vai alla prossima colonna da scegliere',summary);
     next.type='button';
     const message=element('p','',summary);
-    if (card.meaningReview.sameFile)
-      element('p','Questo file è identico a quello già pubblicato. Se le scelte vanno bene come sono, non serve approvare: puoi chiudere la pagina.',summary);
+    let confirmChoices;
+    if (card.meaningReview.sameFile && editable && !card.meaningReview.settled) {
+      element('p','Questo file è identico a quello già pubblicato. Controlla le scelte. Se sono le stesse, la pratica si chiude senza approvazione.',summary);
+      confirmChoices=element('button','Conferma le scelte',summary);
+      confirmChoices.type='button';
+      confirmChoices.onclick=()=>{
+        const item=cards.get(card.challenge_id);
+        if (item && !item.stale && !busy && item.card===card && view.ready()) queueMeanings(item);
+      };
+    }
     if (card.meaningReview.baseUnavailable)
       element('p','Non riesco a leggere la versione pubblicata. Puoi scegliere le colonne ora o ricaricare la pagina più tardi.',summary);
     element('p','Il file originale resta riservato.',article);
@@ -1070,7 +1081,7 @@
       return {column,field,keyView,warning,base,choice:column.choice ? base : suggested || null,suggested,box,body,side};
     });
     let cursor=-1;
-    const view=article.meanings={rows,build,message,update,showConflicts,ready:()=>!view.recordProblem &&
+    const view=article.meanings={rows,build,message,update,showConflicts,confirmChoices,ready:()=>!view.recordProblem &&
       rows.length===total && rows.every(r=>decided(r.choice) && !r.problem && !r.notice)};
     article.matchesAccess=()=>card.meaningReview.settled===true && card.rowModel.result.status==='PASS' && view.ready() && rows.every(r=>sameChoice(r.choice,r.base)) &&
       !(fileRows && pendingRows(rowBook(card)));
@@ -1093,6 +1104,7 @@
         'Hai confermato '+count+(count===1?' colonna':' colonne')+' su '+total+'.';
       if (progress.textContent!==message) progress.textContent=message;
       const ready=view.ready();
+      if (confirmChoices) confirmChoices.disabled=!ready;
       next.disabled=ready;
       recap.hidden=!ready || !rows.some(row=>row.keyView);
       showLinks?.();
@@ -2552,7 +2564,7 @@
   const canResume = item => !item.card.csvPractice && !semantic && !item.needsRefresh && item.card.progress?.activationProgress?.humanRecheckAllowed === true;
   const staleReview = 'Questa scheda è superata. Torna alla chat per aprire la revisione aggiornata.';
   const closedReasons = {REPLACED:'Questa scheda è stata sostituita da una revisione più recente',STALE:'Questa scheda non è più valida'};
-  const closedReview = ({closed}) => closedReasons[closed?.reason]
+  const closedReview = ({closed}) => closed?.reason==='CURRENT' ? alreadyCurrent : closedReasons[closed?.reason]
     ? closedReasons[closed.reason]+moment(closed.at)+'. Torna alla chat per aprire la revisione aggiornata.' : staleReview;
   const linksChanged = 'È cambiato ciò che chi legge vedrà insieme. Ho riletto la scheda e le tue scelte sono conservate. Controlla la frase e approva di nuovo.';
   const tooLarge = 'Il caricamento è troppo grande e non è stato approvato. In cima alla scheda trovi i numeri e che cosa puoi fare.';
@@ -2867,6 +2879,7 @@
           ordinal:first.column.ordinal,build:()=>view.build(first)};
       }
       if (item.waitTerms) return 'Verifico i significati nel registro.';
+      if (view?.confirmChoices && view.ready()) return 'Controlla le colonne e premi «Conferma le scelte».';
       if (item.termsNeedRefresh) return 'I significati sono cambiati. Leggi i motivi nella scheda.';
       if (item.replacement?.checked===false) return 'Conferma nella scheda che sostituisci l’elenco con uno completamente diverso.';
       if (approvalBlocked(card)) {
@@ -2903,6 +2916,14 @@
   }
   let readFailure='unknown';
   function controls() {
+    if (readFailure==='done') {
+      $('actions').hidden=$('refresh').hidden=$('intro').hidden=true;
+      $('approve').disabled=true;
+      $('title').textContent=alreadyCurrent;
+      for (const item of cards.values()) item.article.hidden=true;
+      ThsSession.turn?.('done',alreadyCurrent);
+      return;
+    }
     if (semantic) {
       const reviews = [...cards.values()];
       const batchView = reviews.length > 0 && reviews.every(item => !item.checkbox);
@@ -3000,6 +3021,8 @@
     if (card.progress?.activationProgress?.humanBudgetGrantAvailable && item.reason && $('budget').disabled)
       return turn('recovery','Scrivi il motivo, poi premi «'+$('budget').textContent+'».',item.reason);
     if (item.editing || item.pendingDecision || restoringMeanings) return turn('checking');
+    if (article.meanings?.confirmChoices && article.meanings.ready())
+      return turn('choices',reason,article.meanings.confirmChoices);
     if (semantic && !item.checkbox) {
       if (!item.updateBatch) turn('unknown');
       return;
@@ -3432,12 +3455,20 @@
         const closed=meaningClosed(card);
         if (closed) return meaningStatus(item,closed);
         if (!canApprove(item) || termVerificationWaiting(card)) return readMeaning(item);
-        if (canApprove(item) && !card.meaningReview.settled && item.article.meanings.ready()) return queueMeanings(item);
+        if (!card.meaningReview.sameFile && canApprove(item) && !card.meaningReview.settled && item.article.meanings.ready()) return queueMeanings(item);
       }
       const hasBatch = semantic && [...cards.values()].some(item => !item.checkbox);
       status(selected().some(item=>item.card.csvPractice) ? 'Scheda della tabella aggiornata.' : hasBatch ? 'Scheda di revisione aggiornata.' : 'Esamina le proposte. Approvazione e pubblicazione o attivazione sono decisioni distinte.');
     }
-    catch (error) { readFailure=staleError(error)?'stale':'unknown'; status(staleError(error) ? closedReview(error) : error.message, true); }
+    catch (error) {
+      if (staleError(error) && error.closed?.reason==='CURRENT') {
+        readFailure='done';
+        status(alreadyCurrent);
+      } else {
+        readFailure=staleError(error)?'stale':'unknown';
+        status(staleError(error) ? closedReview(error) : error.message, true);
+      }
+    }
     finally { busy = false; controls(); }
   }
   async function decide(action,personal=false) {

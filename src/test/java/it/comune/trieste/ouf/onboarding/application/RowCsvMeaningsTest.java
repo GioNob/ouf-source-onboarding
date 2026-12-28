@@ -9,6 +9,29 @@ import java.util.stream.StreamSupport;
 import org.junit.jupiter.api.Test;
 
 class RowCsvMeaningsTest {
+  @Test void identicalSelectionsIgnoreReceiptsButRespectEveryColumnDecision() throws Exception {
+    var basis=new RowCsvAccessTest().basis;
+    var old=offers(basis);
+    var choices=command(old).get("columns");
+    var now=old.deepCopy();
+    now.withObject("/columns/1/options/0").put("optionId",hash(choices));
+    var selected=command(now).get("columns");
+    var previous=new CsvMeaningHistory.Plan(old,basis,1,JSON.createObjectNode());
+    var current=new CsvMeaningHistory.Plan(now,basis,1,JSON.createObjectNode());
+    assertThat(RowCsvMeanings.sameSelection(previous,choices,List.of(),current,selected)).isTrue();
+    assertThat(RowCsvMeanings.sameSelection(previous,choices,List.of(1),current,selected)).isFalse();
+    for (var section:List.of("/plan/leaves/1/target","/plan/groups/0","/plan/leaves/1")) {
+      var changed=basis.deepCopy();
+      var part=changed.withObject(section);
+      if (section.endsWith("target")) part.put("propertyIri","urn:test:other");
+      else if (section.endsWith("0")) part.putArray("key");
+      else part.put("valueMapRef","urn:test:other");
+      assertThat(RowCsvMeanings.sameSelection(previous,choices,List.of(),current.revision(changed),selected)).isFalse();
+    }
+    now.withObject("/columns/1/options/0").put("label","Nuovo nome");
+    assertThat(RowCsvMeanings.sameSelection(previous,choices,List.of(),current,selected)).isFalse();
+  }
+
   @Test void publishedChoicesRequireSameHeaderPathAndReaderAndCurrentVisibility() throws Exception {
     var basis=new RowCsvAccessTest().basis;
     var old=offers(basis);

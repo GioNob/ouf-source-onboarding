@@ -222,18 +222,18 @@ public class RowCsvPractice {
   }
 
   enum Phase {
-    DRAFT, VERIFYING, PASS, BLOCKED, IN_REVIEW, CHANGES_REQUESTED, REJECTED, APPROVED, STALE;
+    DRAFT, VERIFYING, PASS, BLOCKED, IN_REVIEW, CHANGES_REQUESTED, REJECTED, APPROVED, STALE, CURRENT;
     void check(Phase next) {
       boolean legal=switch (this) {
         case DRAFT, BLOCKED, STALE, CHANGES_REQUESTED -> next==VERIFYING;
         case VERIFYING -> next==PASS || next==BLOCKED;
         case PASS -> next==IN_REVIEW;
-        case IN_REVIEW -> next==DRAFT || next==VERIFYING || next==IN_REVIEW || next==CHANGES_REQUESTED || next==REJECTED || next==APPROVED;
-        case REJECTED, APPROVED -> false;
+        case IN_REVIEW -> next==DRAFT || next==VERIFYING || next==IN_REVIEW || next==CHANGES_REQUESTED || next==REJECTED || next==APPROVED || next==CURRENT;
+        case REJECTED, APPROVED, CURRENT -> false;
       };
       if (!legal && !(next==STALE && !closed())) throw stale();
     }
-    boolean closed() { return this==REJECTED || this==APPROVED; }
+    boolean closed() { return this==REJECTED || this==APPROVED || this==CURRENT; }
     boolean decided() { return closed() || this==CHANGES_REQUESTED; }
     /** The checks have passed and only the person is missing. A published content is held here, without a transition. */
     boolean awaitsPerson() { return this==PASS || this==IN_REVIEW; }
@@ -2588,7 +2588,7 @@ public class RowCsvPractice {
 
   Map<String,Object> read(PrincipalContext actor,String source,UUID id) {
     var h=readable(actor,source,id);
-    if (h.meaning()==null || h.withdrawn()) return progress(h);
+    if (h.meaning()==null || h.withdrawn() || h.phase()==Phase.CURRENT) return progress(h);
     mandate(h,h.batch());
     h=replaceExpired(h);
     var out=new LinkedHashMap<>(progress(h));
@@ -2646,6 +2646,11 @@ public class RowCsvPractice {
       out.put("message",next.get("userMessage"));
       out.put("next",next);
       return CsvPracticeState.REVOKED;
+    }
+    if (h.phase()==Phase.CURRENT) {
+      out.put("message",ALREADY_CURRENT);
+      out.put("next",SourceApiConversation.done("CSV_ALREADY_CURRENT",ALREADY_CURRENT,"SUCCEEDED"));
+      return CsvPracticeState.REPLACED;
     }
     vocabularyRefusal(h).ifPresent(refusal->{
       var known=JSON.createObjectNode().put("revision",refusal.revision()).put("basisHash",refusal.basis());
@@ -3259,6 +3264,13 @@ public class RowCsvPractice {
     var fileHash=evidence;
     return selection(actor,challenge,before,cmd,digest,h->{
       var outcome=snapshot(h).state().select(cmd.complete(),revision!=null);
+      if (cmd.complete() && CsvVersions.replaces(h.opening())
+          && alreadyCurrent(h,revision==null?plan.basis():revision,cmd.columns())) {
+        invalidateSelection(h,cmd,epoch);
+        meanings.append(id,challenge,h.revision(),h.version()+1,cmd,digest,CsvMeaningHistory.Outcome.CONFIRMED);
+        advance(h,Phase.CURRENT);
+        return accessResponse(head(h.tenant(),id,false));
+      }
       if (outcome==CsvMeaningHistory.Outcome.VERIFYING) {
         invalidateSelection(h,cmd,epoch);
         var wire=revision.deepCopy();
@@ -3352,7 +3364,11 @@ public class RowCsvPractice {
     });
   }
 
+  private static final String ALREADY_CURRENT="L’elenco è già aggiornato.";
+
   private Map<String,Object> accessResponse(Head h) {
+    if (h.phase()==Phase.CURRENT)
+      return Map.of("state","CURRENT","version",h.version(),"message",ALREADY_CURRENT);
     if (h.phase()==Phase.VERIFYING)
       return Map.of("state","VERIFYING","revision",h.revision(),"version",h.version());
     if (h.phase()!=Phase.IN_REVIEW || h.expired() || !"CREATED".equals(h.challengeStatus())) throw stale();
@@ -3482,36 +3498,60 @@ public class RowCsvPractice {
     return result;
   }
 
+  // The last selection covered by this approval, even after expiry of the old upload.
+  private Optional<Map.Entry<JsonNode,CsvMeaningHistory.Plan>> publishedSelection(Head h,CsvIdentityPlan.Base base) {
+    var previous=UUID.fromString(base.start().required("practiceRef").asText());
+    return db.sql("""
+        select m.choices,r.meaning_offers,r.meaning_basis,r.meaning_origin,r.meaning_references
+        from ouf_onboarding.approval_decision d
+        join ouf_onboarding.csv_meaning_command m on m.practice_id=d.onboarding_version_id
+          and m.version<=d.config_revision
+        join ouf_onboarding.csv_revision r on r.practice_id=m.practice_id and r.revision=m.revision
+        where d.decision_id=:d and d.decision='APPROVE' and m.practice_id=:p and m.tenant_id=:t
+        order by m.version desc limit 1
+        """).param("d",UUID.fromString(base.decisionId())).param("p",previous).param("t",h.tenant())
+        .query((r,i)->Map.entry(document(r.getString(1)).required("columns"),new CsvMeaningHistory.Plan(
+            document(r.getString(2)),document(r.getString(3)),r.getInt(4),document(r.getString(5))))).optional();
+  }
+
+  private Optional<List<Integer>> publishedOpen(Head h,CsvIdentityPlan.Base base,JsonNode choices) {
+    var previous=UUID.fromString(base.start().required("practiceRef").asText());
+    var visibility=new VisibilityStore(db).published(h.tenant(),h.sourceId(),previous);
+    if (visibility.isPresent()) {
+      var m=visibility.get();
+      if (m.busy() || m.log.has("hidden") || m.log.has("confirm") || m.log.has("restoreLimit")
+          || m.current().path("withdrawn").asBoolean(true)) return Optional.empty();
+      return VisibilityPlan.publicOrdinals(base.model(),VisibilityWire.iris(m.current().at("/open/columns")));
+    }
+    if (visibilityEnabled) return Optional.empty();
+    var visible=new ArrayList<Integer>();
+    for (var c:choices) if (c.path("open").asBoolean()) visible.add(c.get("ordinal").intValue());
+    return Optional.of(visible);
+  }
+
+  private boolean alreadyCurrent(Head h,ObjectNode proposed,JsonNode columns) {
+    var base=versions.latest(owner(h),h.sourceId()).orElse(null);
+    if (base==null || !h.source().requiredAt("/observed/fileHash").equals(base.start().get("fileHash"))
+        || !hash(h.choices().json()).equals(base.start().path("choicesHash").asText())) return false;
+    var selection=publishedSelection(h,base);
+    if (selection.isEmpty()) return false;
+    var prior=selection.get();
+    // Both sides use the person's choice of vocabulary, before verification adds its receipts.
+    new VisibilityStore(db).read(h.tenant(),h.sourceId(),true);
+    return publishedOpen(h,base,prior.getKey()).filter(open->RowCsvMeanings.sameSelection(
+        prior.getValue(),prior.getKey(),open,h.meaning().revision(proposed),columns)).isPresent();
+  }
+
   private void publishedChoices(Head h,ObjectNode review) {
     try {
       var destination=h.opening().required("destination");
       var base=versions.base(owner(h),destination);
       if (h.source().at("/observed/fileHash").equals(base.start().get("fileHash"))) review.put("sameFile",true);
-      var previous=UUID.fromString(destination.required("basePracticeRef").asText());
-      // Use the last selection covered by this approval, even after expiry of the old upload.
-      var selection=db.sql("""
-          select m.choices,r.meaning_offers from ouf_onboarding.approval_decision d
-          join ouf_onboarding.csv_meaning_command m on m.practice_id=d.onboarding_version_id
-            and m.version<=d.config_revision
-          join ouf_onboarding.csv_revision r on r.practice_id=m.practice_id and r.revision=m.revision
-          where d.decision_id=:d and d.decision='APPROVE' and m.practice_id=:p and m.tenant_id=:t
-          order by m.version desc limit 1
-          """).param("d",UUID.fromString(base.decisionId())).param("p",previous).param("t",h.tenant())
-          .query((r,i)->Map.entry(document(r.getString(1)).required("columns"),document(r.getString(2)))).optional();
+      var selection=publishedSelection(h,base);
       if (selection.isEmpty()) return;
       var choices=selection.get().getKey();
-      var visibility=new VisibilityStore(db).published(h.tenant(),h.sourceId(),previous);
-      var visible=new ArrayList<Integer>();
-      if (visibility.isPresent()) {
-        var m=visibility.get();
-        if (!m.busy() && !m.log.has("hidden") && !m.log.has("confirm") && !m.log.has("restoreLimit")
-            && !m.current().path("withdrawn").asBoolean(true))
-          VisibilityPlan.publicOrdinals(base.model(),VisibilityWire.iris(m.current().at("/open/columns")))
-              .ifPresent(visible::addAll);
-      } else if (!visibilityEnabled) {
-        for (var c:choices) if (c.path("open").asBoolean()) visible.add(c.get("ordinal").intValue());
-      }
-      RowCsvMeanings.published(review,h.meaning().offers(),base.model(),selection.get().getValue(),choices,visible);
+      var visible=publishedOpen(h,base,choices).orElse(List.of());
+      RowCsvMeanings.published(review,h.meaning().offers(),base.model(),selection.get().getValue().offers(),choices,visible);
     } catch (RuntimeException failure) {
       // Only a help: whatever happens here, the person can still choose every column.
       LOG.warn("CSV_PUBLISHED_CHOICES_UNAVAILABLE cause={}",
@@ -3682,7 +3722,7 @@ public class RowCsvPractice {
   // What happened to a card that has no successor to open: a newer revision, or a proposal to be corrected.
   private DomainFailure closed(Head h,UUID challenge) {
     var closed=new LinkedHashMap<String,Object>();
-    closed.put("reason",h.phase()==Phase.STALE || h.phase().decided()?"STALE":"REPLACED");
+    closed.put("reason",h.phase()==Phase.CURRENT?"CURRENT":h.phase()==Phase.STALE || h.phase().decided()?"STALE":"REPLACED");
     db.sql("""
         select t.recorded_at from ouf_onboarding.approval_challenge q
           join ouf_onboarding.csv_transition t on t.practice_id=q.onboarding_version_id and t.version>q.config_revision

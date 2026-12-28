@@ -79,6 +79,15 @@ final class CsvVersionDestinations {
         .orElseThrow(()->SourceApiConversation.conflict("CSV_BASE_CHANGED"));
   }
 
+  /** The practice holds a share lock on the source. Never use the opening selector as evidence of today's head. */
+  Optional<CsvIdentityPlan.Base> latest(CsvVersions.Owner owner,String source) {
+    return db.sql("select p.practice_id,b.bundle_ref "+OWNED+" and p.source_id=:s")
+        .param("t",owner.tenant()).param("i",owner.issuer()).param("u",owner.subject()).param("s",source)
+        .query((r,i)->JSON.createObjectNode().put("mode","REPLACE").put("sourceId",source)
+            .put("basePracticeRef",r.getString(1)).put("basePublicationRef",r.getString(2)))
+        .optional().flatMap(destination->base(owner,destination));
+  }
+
   /** The current version of a list of this owner, without its generation. The caller authorizes the operation. */
   Optional<CsvIdentityPlan.Base> base(CsvVersions.Owner owner,JsonNode destination) {
     CsvComparison.SCHEMA.part("destination",destination);

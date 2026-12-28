@@ -10,7 +10,7 @@ import java.util.function.Function;
 final class CsvMeaningCatalog {
   private CsvMeaningCatalog() {}
 
-  private static Set<String> references(JsonNode option) {
+  static Set<String> references(JsonNode option) {
     var ids=new TreeSet<String>();
     for (var node:option.required("nodes")) for (var step:node.required("path")) {
       ids.add(step.required("propertyIri").asText());

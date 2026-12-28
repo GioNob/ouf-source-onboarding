@@ -284,6 +284,59 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
     }
   }
 
+  @Test void identicalSelectionClosesOnceAgainstThePublicationVisibleAtConfirmation() throws Exception {
+    ReflectionTestUtils.setField(csv,"columnAccess",true);
+    ReflectionTestUtils.setField(csv,"meaningEnabled",true);
+    try {
+      var first=file("M1;Uno","M2;Due");
+      var human=new PrincipalContext("author",owner,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",first.user.scopes());
+      var original=meaningReview(first);
+      first.review=csv.meanings(human,(UUID)first.review.get("challengeId"),first.scope.practiceRef(),
+          RowCsvMeaningsTest.parseChoice(original));
+      approve(first,null);
+      first.publish();
+      var load=new Load(first,1,null);
+      load.run();
+      update(first.id);
+
+      var same=file("M1;Uno","M2;Due");
+      var command=RowCsvMeaningsTest.parseChoice(meaningReview(same));
+      var id=same.scope.practiceRef();
+      var challenge=(UUID)same.review.get("challengeId");
+      var answer=csv.meanings(human,challenge,id,command);
+      assertThat(answer).containsEntry("state","CURRENT").containsEntry("message","L’elenco è già aggiornato.");
+      assertThat(csv.meanings(human,challenge,id,command)).isEqualTo(answer);
+      var read=csv.read(same.user,same.id,id);
+      assertThat(read).containsEntry("message",answer.get("message")).doesNotContainKeys("challengeId","reviewUrl");
+      assertThat(JSON.valueToTree(read).at("/next/action").asText()).isEqualTo("DONE");
+      assertThatThrownBy(()->card(same)).isInstanceOfSatisfying(DomainFailure.class,f->
+          assertThat(JSON.valueToTree(f.properties()).at("/closed/reason").asText()).isEqualTo("CURRENT"));
+      assertThat(db.sql("select count(*) from ouf_onboarding.csv_execution where practice_id=:p")
+          .param("p",id).query(Integer.class).single()).isZero();
+      assertThat(visible(first.id)).isEqualTo(first.scope.practiceRef()+" ACTIVE");
+
+      var old=file("M1;Uno","M2;Due");
+      var oldChoices=RowCsvMeaningsTest.parseChoice(meaningReview(old));
+      var slow=file("M1;Uno","M2;Nuovo");
+      var pending=RowCsvMeaningsTest.parseChoice(meaningReview(slow));
+      var quick=file("M1;Uno","M2;Nuovo");
+      var changed=meaningReview(quick);
+      quick.review=csv.meanings(human,(UUID)quick.review.get("challengeId"),quick.scope.practiceRef(),
+          RowCsvMeaningsTest.parseChoice(changed));
+      approve(quick,null);
+      quick.publish();
+      new Load(quick,2,load).run();
+      assertThat(csv.meanings(human,(UUID)slow.review.get("challengeId"),slow.scope.practiceRef(),pending))
+          .containsEntry("state","CURRENT");
+      assertThat(csv.meanings(human,(UUID)old.review.get("challengeId"),old.scope.practiceRef(),oldChoices))
+          .doesNotContainEntry("state","CURRENT");
+      assertThat(visible(first.id)).isEqualTo(quick.scope.practiceRef()+" ACTIVE");
+    } finally {
+      ReflectionTestUtils.setField(csv,"columnAccess",false);
+      ReflectionTestUtils.setField(csv,"meaningEnabled",false);
+    }
+  }
+
   @Test void aFileReplacesThePublishedListOnlyWhenItsOwnRowsAreVisible() throws Exception {
     var first=file("M1;Uno","M2;Due","M3;Tre");
     assertThat(compared(first)).containsEntry("state","IN_REVIEW");

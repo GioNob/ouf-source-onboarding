@@ -335,7 +335,24 @@ test('a fresh check allows one click to publish and unflagged columns keep their
   choose(ui,'public-1');
   assert.ok(meaningNode(ui,'public-1').checked);
 });
-test('an identical file says that nothing needs approval',async()=>{
+test('only the confirmed choices can close an identical update',async()=>{
+  const data=meaningData(3), review=data.card.meaningReview;
+  review.sameFile=true;
+  for (const c of review.columns)
+    c.published=c.use==='KEY'?{action:'KEEP',open:false}:{action:'SELECT',optionId:c.options[0].optionId,open:false};
+  const ui=await page((path,o)=>o.method?response(200,{state:'CURRENT',version:6}):response(200,data));
+  assert.equal(posts(ui).length,0);
+  ui.nodes.find(n=>n.textContent==='Conferma le scelte').onclick();
+  await ui.tick();
+  assert.equal(posts(ui).length,1);
+  assert.equal(ui.fields.status.textContent,'L’elenco è già aggiornato.');
+  assert.ok(ui.fields.approve.disabled);
+  assert.ok(ui.fields.actions.hidden);
+  const reopened=await page(()=>response(412,{code:'THS_REVIEW_STALE_CARD',closed:{reason:'CURRENT'}}));
+  assert.equal(reopened.fields.status.textContent,ui.fields.status.textContent);
+  assert.ok(reopened.fields.actions.hidden);
+});
+test('an identical file is identified before the choices are confirmed',async()=>{
   const data=meaningData(), told=ui=>ui.nodes.some(n=>n.textContent?.startsWith('Questo file è identico a quello già pubblicato.'));
   assert.ok(!told(await page(()=>response(200,data))));
   data.card.meaningReview.sameFile=true;

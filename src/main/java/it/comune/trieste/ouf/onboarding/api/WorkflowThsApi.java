@@ -123,7 +123,7 @@ public class WorkflowThsApi {
     }
     var closed=failure.path("closed");
     var reason=closed.path("reason").asText();
-    if (Set.of("REPLACED","STALE").contains(reason)) {
+    if (Set.of("REPLACED","STALE","CURRENT").contains(reason)) {
       var shown=new LinkedHashMap<String,Object>();
       shown.put("reason",reason);
       try { shown.put("at",java.time.Instant.parse(closed.path("at").asText()).toString()); }
