@@ -7392,9 +7392,34 @@ class RowCsvPersistenceTest {
     assertThat(execution(channel).answer(decision,id,digest,"ONBOARDING").orElseThrow().get("allowed").booleanValue()).isTrue();
     assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("Attendo la ricevuta");
     owner.transactions=transactions;
+    var blocked="BLOCKED".equals(order);
+    var prepared=JSON.createArrayNode();
+    for(int i=0;i<(blocked?1:2);i++) {
+      var item=prepared.addObject().put("handoffId","handoff-"+i).put("lineageId",UUID.randomUUID().toString())
+          .put("payloadHash",hash(JSON.createArrayNode().add(lot).add(i))).put("sourceObjectId","row-"+i)
+          .put("typeCode",lot.at("/scope/typeCode").asText());
+      RowSchema.OUTCOME.part("manifestItem",item);
+    }
+    var outcome=JSON.createObjectNode().put("contract",RowV2.LOT).put("status",blocked?"BLOCKED":"COMPLETE")
+        .put("rows",2).put("represented",2).put("duplicateRows",0)
+        .put("handoffCount",prepared.size()).put("handoffsHash",hash(prepared));
+    outcome.set("lot",lot);
+    for(String k:List.of("excluded","blocks","anomalies","reviews","results","measures")) outcome.putArray(k);
+    if(blocked) outcome.withArray("blocks").addObject().put("code","QUALITY_FAILED").put("evidenceRef","fixture");
+    else for(var field:source.at("/projection/header")) {
+      var measure=outcome.withArray("measures").addObject().put("field",field.asText())
+          .put("observations",2).put("missing",0).put("distinct",1);
+      measure.putArray("distribution").addObject().put("bucketHash",hash(field)).put("count",2);
+      measure.putObject("coverage").put("matched",1).put("matchedRows",2).put("ambiguous",0)
+          .put("unmatched",0).put("unmatchedRows",0).put("ambiguousRows",0);
+    }
+    outcome.put("outcomeHash",hash(outcome));
+    var exchange=new RowExchange(db,grants,new RuntimePublicationEnvelope(JSON,tenant,2097152),"worker-i","worker-u");
+    org.springframework.test.util.ReflectionTestUtils.setField(exchange,"csv",worker);
+    org.springframework.test.util.ReflectionTestUtils.setField(exchange,"access",owner);
     if("STOPPED".equals(order)) {
       refused.set(true);
-      aStoppedLotReachesThePerson(worker,owner,digest);
+      aStoppedLotReachesThePerson(worker,owner,digest,exchange,outcome);
       return;
     }
     owner.notice(decision,digest,"{\"lotId\":\"l\",\"nextAttemptAt\":\"2030-01-01T00:15:00Z\",\"reason\":\"TOKEN\",\"since\":\"2026-01-01T00:00:00Z\",\"state\":\"WAITING\"}");
@@ -7445,28 +7470,6 @@ class RowCsvPersistenceTest {
       }
       return;
     }
-    var blocked="BLOCKED".equals(order);
-    var prepared=JSON.createArrayNode();
-    for(int i=0;i<(blocked?1:2);i++) {
-      var item=prepared.addObject().put("handoffId","handoff-"+i).put("lineageId",UUID.randomUUID().toString())
-          .put("payloadHash",hash(JSON.createArrayNode().add(lot).add(i))).put("sourceObjectId","row-"+i)
-          .put("typeCode",lot.at("/scope/typeCode").asText());
-      RowSchema.OUTCOME.part("manifestItem",item);
-    }
-    var outcome=JSON.createObjectNode().put("contract",RowV2.LOT).put("status",blocked?"BLOCKED":"COMPLETE")
-        .put("rows",2).put("represented",2).put("duplicateRows",0)
-        .put("handoffCount",prepared.size()).put("handoffsHash",hash(prepared));
-    outcome.set("lot",lot);
-    for(String k:List.of("excluded","blocks","anomalies","reviews","results","measures")) outcome.putArray(k);
-    if(blocked) outcome.withArray("blocks").addObject().put("code","QUALITY_FAILED").put("evidenceRef","fixture");
-    else for(var field:source.at("/projection/header")) {
-      var measure=outcome.withArray("measures").addObject().put("field",field.asText())
-          .put("observations",2).put("missing",0).put("distinct",1);
-      measure.putArray("distribution").addObject().put("bucketHash",hash(field)).put("count",2);
-      measure.putObject("coverage").put("matched",1).put("matchedRows",2).put("ambiguous",0)
-          .put("unmatched",0).put("unmatchedRows",0).put("ambiguousRows",0);
-    }
-    outcome.put("outcomeHash",hash(outcome));
     var receivedByUdp=new LinkedHashMap<String,JsonNode>();
     Runnable deliverPrefix=()->{
       for(var item:prepared) {
@@ -7489,9 +7492,6 @@ class RowCsvPersistenceTest {
       promote.run();
       assertThat(worker.answer(decision,id,digest,"ONBOARDING").orElseThrow().get("allowed").booleanValue()).isTrue();
     }
-    var exchange=new RowExchange(db,grants,new RuntimePublicationEnvelope(JSON,tenant,2097152),"worker-i","worker-u");
-    org.springframework.test.util.ReflectionTestUtils.setField(exchange,"csv",worker);
-    org.springframework.test.util.ReflectionTestUtils.setField(exchange,"access",owner);
     // COMPLETE reached UDP with its handoffs. For BLOCKED the valid prefix is still in transit.
     if("REJECT".equals(order)) {
       var invalid=outcome.deepCopy();
@@ -7700,7 +7700,8 @@ class RowCsvPersistenceTest {
   }
 
   /** Ingestion closed the lot and UDP holds it, so its head answers 403 and no decision can be given any more. */
-  private void aStoppedLotReachesThePerson(RowCsvExecution worker,CsvExecutionAccess owner,String digest) throws Exception {
+  private void aStoppedLotReachesThePerson(RowCsvExecution worker,CsvExecutionAccess owner,String digest,
+                                         RowExchange exchange,ObjectNode outcome) throws Exception {
     var decisions=new RowIngestionDecision(db,"worker-i",Optional.empty(),Optional.empty(),false,false);
     org.springframework.test.util.ReflectionTestUtils.setField(decisions,"csv",worker);
     var proxy=new org.springframework.aop.framework.ProxyFactory(owner);
@@ -7756,17 +7757,23 @@ class RowCsvPersistenceTest {
       assertThat((String)readings("HELD","APPROVED","READINESS_BLOCKED","NONE").get("message"))
           .contains("si è fermato","nuova approvazione");
     }
-    http.ask(tenant,"worker-i",digest,closed.apply("A_LATER_REASON"));
+    var warning=closed.apply("A_LATER_REASON");
+    assertThat(http.ask(tenant,"worker-i",digest,warning).getStatus()).isEqualTo(503);
     assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("si è fermato","amministratore");
     // The lot can stop before the grant is issued.
     phaseOf(scope.practiceRef(),"INSTALLED");
     readings("HELD","APPROVED","READINESS_BLOCKED","NONE");
     // A receipt recorded later counts more than the notice.
-    phaseOf(scope.practiceRef(),"PROMOTING");
-    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","OUTCOME_READY");
+    phaseOf(scope.practiceRef(),"EXECUTING");
+    var receipt=transactions.execute(status->exchange.receive(ingestion(RowExchange.WRITE),outcome));
+    assertThat(receipt.duplicate()).isFalse();
+    phase("PROMOTING");
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","OUTCOME_READY")
+        .containsEntry("outcomeReceiptRef",receipt.receiptRef());
     // The same warning reported again after that receipt now concerns delivery.
-    http.ask(tenant,"worker-i",digest,closed.apply("A_LATER_REASON"));
+    assertThat(http.ask(tenant,"worker-i",digest,warning).getStatus()).isEqualTo(503);
     var stopped=readings("HELD","APPROVED","READINESS_BLOCKED","NONE");
+    assertThat(stopped).containsEntry("outcomeReceiptRef",receipt.receiptRef());
     assertThat((String)stopped.get("message")).contains("La ricevuta è arrivata","consegna si è fermata");
     assertThat(JSON.valueToTree(stopped).at("/next/reasonCode").asText()).isEqualTo("CSV_LOT_STOPPED");
   }
