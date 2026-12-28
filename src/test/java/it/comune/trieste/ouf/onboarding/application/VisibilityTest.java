@@ -24,9 +24,12 @@ class VisibilityTest {
     assertEquals(Optional.of(List.of(3)),VisibilityPlan.publicOrdinals(model,Set.of("urn:b")));
     assertEquals(Optional.of(List.of()),VisibilityPlan.publicOrdinals(model,Set.of()));
     assertTrue(VisibilityPlan.publicOrdinals(model,Set.of("urn:missing")).isEmpty());
-    ((ObjectNode)leaves.get(1).get("target")).put("propertyIri","urn:b");
-    assertTrue(VisibilityPlan.publicOrdinals(model,Set.of("urn:b")).isEmpty());
+    ((ObjectNode)leaves.get(1).get("target")).put("propertyIri","urn:b").put("node","other");
+    assertEquals(Optional.of(List.of(1,3)),VisibilityPlan.publicOrdinals(model,Set.of("urn:b")));
+    assertEquals(Optional.of(List.of(1,2,3)),VisibilityPlan.publicOrdinals(model,Set.of("urn:a","urn:b")));
     assertTrue(VisibilityPlan.publicOrdinals(model,Set.of("urn:b","urn:missing")).isEmpty());
+    model.putObject("source").putObject("projection").putArray("header").add("b").add("a").add("skip").add("z");
+    assertEquals(Optional.of(List.of(0,3)),VisibilityPlan.publicOrdinals(model,Set.of("urn:b")));
   }
 
   private final ObjectNode fixture=parse(Files.readAllBytes(Path.of("contracts/row-qualification/visibility.json")));

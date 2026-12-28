@@ -37,10 +37,10 @@ final class RowBothChecks {
     var other=RowCsvPractice.dependencyDelay(second);
     boolean firstCloses=RowRetry.closes(first),secondCloses=RowRetry.closes(second);
     boolean preferSecond=!firstCloses && secondCloses;
-    if(wait!=null && other!=null && !firstCloses && !secondCloses) {
+    if(!firstCloses && !secondCloses) {
       boolean admin=RowRetry.administrative(RowRetry.reason(first));
       boolean otherAdmin=RowRetry.administrative(RowRetry.reason(second));
-      preferSecond=admin!=otherAdmin?otherAdmin:other.compareTo(wait)>0;
+      preferSecond=admin!=otherAdmin?otherAdmin:other!=null && (wait==null || other.compareTo(wait)>0);
     }
     var thrown=preferSecond?second:first;
     thrown.addSuppressed(preferSecond?first:second);

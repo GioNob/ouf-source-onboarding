@@ -3001,13 +3001,13 @@ class RowCsvPersistenceTest {
       execution(channel).resume();
       phase("PREFLIGHT");
     }
-    // Bracket scheduling with the database clock so a 60-second wait passes even without jitter.
+    // At the last step only the service can ask for more than fifteen minutes.
     dueNow();
     var before=db.sql("select clock_timestamp()").query(java.sql.Timestamp.class).single();
     execution(channel).resume();
     phase("PREFLIGHT");
     assertThat(db.sql("""
-        select next_at between cast(:before as timestamptz)+interval '60 seconds' and clock_timestamp()+interval '72 seconds'
+        select next_at between cast(:before as timestamptz)+interval '15 minutes' and clock_timestamp()+interval '15 minutes'
         from ouf_onboarding.csv_execution where practice_id=:p
         """).param("before",before).param("p",scope.practiceRef()).query(Boolean.class).single()).isTrue();
     var waiting=csv.read(user,id,scope.practiceRef());
@@ -3015,8 +3015,13 @@ class RowCsvPersistenceTest {
     assertThat(poll.get("action")).isEqualTo("POLL");
     assertThat((String)poll.get("userMessage")).contains("permesso","In attesa dal","prossimo tentativo");
     var first=executionDocument("facts");
+    assertThat((String)poll.get("userMessage")).contains("amministratore");
     db.sql("update ouf_onboarding.csv_execution set started_at=clock_timestamp()-interval '25 hours',attempts=128 where practice_id=:p")
         .param("p",scope.practiceRef()).update();
+    execution(channel).resume();
+    phase("APPROVED");
+    assertThat(nextIn("14 minutes")).isEqualTo("LATER");
+    dueNow();
     down.set(false);
     execution(channel).resume();
     phase("PREFLIGHT");
@@ -6261,6 +6266,14 @@ class RowCsvPersistenceTest {
   @Test void theReceiptOfTheInstallationWakesThePracticeThatWaitsForIt() {
     publishCsv();
     waitLong("INSTALLING");
+    assertThat(db.sql("""
+        update ouf_onboarding.row_lot_delivery d set state='PAUSED',reason='CONFIGURATION'
+        from ouf_onboarding.row_lot_command j where j.event_id=d.event_id and j.operation='INSTALL' and j.bundle_ref=:r
+        """).param("r",executionDocument("facts").at("/scope/bundleRef").asText()).update()).isOne();
+    dueNow();
+    execution(channel).resume();
+    phase("INSTALLING");
+    assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("collegamento");
     deliver(false);
     assertThat(nextIn("0 seconds")).isEqualTo("SOON");
   }
@@ -7521,6 +7534,16 @@ class RowCsvPersistenceTest {
     });
     assertThat(receipt.duplicate()).isFalse();
     phase(blocked?"BLOCKED":"PROMOTING");
+    if("COMPLETE".equals(order)) {
+      var now=java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+      owner.notice(decision,digest,canonical(JSON.createObjectNode().put("state","WAITING").put("reason","ACCESS")
+          .put("since",now.minusSeconds(720).toString()).put("nextAttemptAt",now.plusSeconds(120).toString())));
+      var progress=csv.read(user,id,scope.practiceRef());
+      assertThat(progress).containsEntry("state","OUTCOME_READY").containsEntry("outcomeReceiptRef",receipt.receiptRef());
+      assertThat((String)progress.get("message")).contains("permesso","amministratore");
+      owner.notice(decision,digest,"{\"state\":\"RUNNING\"}");
+      assertThat((String)csv.read(user,id,scope.practiceRef()).get("message")).contains("Elaborazione conclusa");
+    }
     deliverPrefix.run();
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state",blocked?"BLOCKED":"OUTCOME_READY");
     assertThatThrownBy(()->owner.file(ingestion(RowCsvGrant.CONTENT),"object://staging/"+asset)).isInstanceOf(SecurityException.class);

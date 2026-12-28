@@ -201,7 +201,8 @@ class RowV2PersistenceTest {
       ((ObjectNode)changed.get("lot")).put("sequenceNo",11);
       changed.remove("outcomeHash");
       changed.put("outcomeHash",hash(changed));
-      assertThat(exchange.receive(ingest,changed)).isNull();
+      assertThatThrownBy(()->exchange.receive(ingest,changed)).isInstanceOfSatisfying(RowExchange.RejectedOutcome.class,
+          conflict->assertThat(conflict.registered()).isEqualTo(first));
       assertThat(db.sql("select count(*) from ouf_onboarding.row_lot_conflict where lot_key=:k")
           .param("k",LotOutcome.key(event.get("lot"))).query(Integer.class).single()).isOne();
       doReturn(new AuthorizationDecision(false,"DENY","test","test",1)).when(access)

@@ -8,6 +8,88 @@ import java.util.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 class RowCsvExecutionTest {
+  @Test void installationWaitKeepsItsAdministrativeReason() {
+    var db=org.mockito.Mockito.mock(org.springframework.jdbc.core.simple.JdbcClient.class,org.mockito.Mockito.RETURNS_DEEP_STUBS);
+    var worker=new RowCsvExecution(db,null,Optional.empty(),null,null,null,null,null,null);
+    var facts=JSON.createObjectNode();
+    facts.putObject("scope").put("bundleRef","ref");
+    var query=db.sql(org.mockito.Mockito.anyString()).param("ref","ref").query(String.class);
+    for (String reason:List.of("CONFIGURATION","ACCESS","PAUSED")) {
+      org.mockito.Mockito.when(query.optional()).thenReturn(Optional.of(reason));
+      var wait=catchThrowableOfType(RuntimeException.class,()->
+          org.springframework.test.util.ReflectionTestUtils.invokeMethod(worker,"acknowledged",facts));
+      assertThat(RowRetry.reason(wait)).isEqualTo(reason.equals("PAUSED")?"PENDING":reason);
+      assertThat(RowRetry.closes(wait)).isFalse();
+    }
+  }
+  @Test void disabledCsvVersionCannotBlockInstallation() throws Exception {
+    var key=new RowControlGateway.Key("t","s","ONBOARDING","UDP","INSTALL");
+    for (String extension:List.of(CodelistProfiles.V2,CodelistProfiles.V3)) {
+      var payload=JSON.createObjectNode();
+      payload.putObject("candidate").putObject("publication").putArray("extensions").add(extension);
+      var body=new java.io.ByteArrayInputStream(JSON.writeValueAsBytes(Map.of("code","CSV_VERSION_DISABLED")));
+      var failure=catchThrowableOfType(RuntimeException.class,()->
+          RowControlGateway.checkCsvResponse(key,payload,422,List.of("120"),List.of(),body));
+      assertThat(RowRetry.definitive(failure)).isFalse();
+      assertThat(RowRetry.reason(failure)).isEqualTo("CONFIGURATION");
+      assertThat(RowCsvPractice.retryDelay(failure)).hasSeconds(120);
+    }
+  }
+  @Test void bothOwnersCanReportAStaleComparison() throws Exception {
+    var key=new RowControlGateway.Key("t","s","ONBOARDING","INGESTION_RUNTIME","CHECK");
+    var failure=RowControlGateway.csvRefusal(key,409,List.of(),List.of(),
+        new java.io.ByteArrayInputStream(JSON.writeValueAsBytes(Map.of("code","CSV_BASE_CHANGED"))));
+    assertThat(failure).isInstanceOf(RowRetry.Definitive.class).hasMessage(RowCsvExecution.BASE_CHANGED);
+  }
+
+  @Test void unreadableAnswerDoesNotHideMissingPermission() throws Exception {
+    for (boolean reverse:List.of(false,true)) {
+      var unreadable=new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null);
+      var denied=udp("CHECK",403,"UNKNOWN");
+      var both=reverse?RowBothChecks.both(denied,unreadable):RowBothChecks.both(unreadable,denied);
+      assertThat(RowRetry.reason(both)).isEqualTo("ACCESS");
+      assertThat(RowCsvPractice.retryDelay(both)).hasSeconds(90);
+    }
+  }
+
+  @Test void administrativeWaitReachesAFixedStepAndHonoursLongerHints() throws Exception {
+    var late=java.time.Duration.ofHours(30);
+    for(var failure:List.of(udp("HEAD",413,"UNKNOWN"),udp("CHECK",403,"UNKNOWN")))
+      assertThat(RowRetry.executionDelay(128,failure,late)).isEqualTo(900);
+    var denied=new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",java.time.Duration.ofHours(1));
+    assertThat(RowRetry.executionDelay(129,denied,late)).isEqualTo(3600);
+  }
+
+  @Test void lotPermissionIsStillVisibleWhilePromoting() {
+    var db=org.mockito.Mockito.mock(org.springframework.jdbc.core.simple.JdbcClient.class,org.mockito.Mockito.RETURNS_DEEP_STUBS);
+    var channel=org.mockito.Mockito.mock(RowControlGateway.class);
+    var worker=new RowCsvExecution(db,null,Optional.of(channel),null,null,null,null,null,null);
+    var id=UUID.randomUUID();
+    var row=new HashMap<String,Object>();
+    row.put("phase","PROMOTING");
+    row.put("started_at",java.sql.Timestamp.from(java.time.Instant.now()));
+    row.put("routes_binding","routes");
+    row.put("receipt_id",UUID.randomUUID());
+    var now=java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+    row.put("lot_notice",canonical(JSON.createObjectNode().put("state","WAITING").put("reason","ACCESS")
+        .put("since",now.minusSeconds(720).toString()).put("nextAttemptAt",now.toString())));
+    org.mockito.Mockito.when(channel.csvProfile(null,"s")).thenReturn(new RowControlGateway.PreflightRoute(null,"routes",null));
+    var query=db.sql(org.mockito.Mockito.anyString()).param("p",id);
+    org.mockito.Mockito.when(query.query().listOfRows()).thenReturn(List.of(row));
+    var closure=query.param("passing",RowCsvExecution.PASSING)
+        .query(org.mockito.Mockito.any(org.springframework.jdbc.core.RowMapper.class));
+    org.mockito.Mockito.doReturn(Optional.of(Optional.empty())).when(closure).optional();
+    var out=new HashMap<String,Object>();
+    out.put("sourceId","s");
+    worker.progress(id,out);
+    assertThat(out).containsEntry("state","OUTCOME_READY");
+    assertThat(out.get("message").toString()).contains("permesso","amministratore");
+    assertThat(JSON.valueToTree(out).at("/next/action").asText()).isEqualTo("POLL");
+    row.put("lot_notice",canonical(JSON.createObjectNode().put("state","CLOSED").put("reason","INVALID")));
+    worker.progress(id,out);
+    assertThat(out).containsEntry("state","HELD");
+    assertThat(out.get("message").toString()).doesNotContain("non è stato pubblicato nulla");
+  }
   private static RuntimeException udp(String operation,int status,String code) throws Exception {
     return RowControlGateway.csvRefusal(new RowControlGateway.Key("t","s","ONBOARDING","UDP",operation),
         status,List.of("90"),List.of(),new java.io.ByteArrayInputStream(JSON.writeValueAsBytes(Map.of("code",code))));
@@ -102,7 +184,7 @@ class RowCsvExecutionTest {
         };
         assertThat(RowRetry.reason(failure)).isEqualTo(reason);
         if(!reason.equals("SERVICE"))
-          assertThat(RowRetry.executionDelay(50,failure,java.time.Duration.ofHours(2))).isBetween(5L,72L);
+          assertThat(RowRetry.executionDelay(50,failure,java.time.Duration.ofHours(2))).isEqualTo(900);
       }
     }
     for(int status:List.of(400,409))

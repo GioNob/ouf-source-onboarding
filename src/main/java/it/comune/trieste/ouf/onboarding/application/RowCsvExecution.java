@@ -422,7 +422,10 @@ final class RowCsvExecution {
           :"DUPLICATE".equals(closed) && !alreadyPublished(practice)?"CSV_DUPLICATE_WITHDRAWN":"CSV_BLOCKED","OPERATOR",List.of(),message));
     }
     // Only told, so the run stays open: a later notice, a receipt or a recorded closure still replaces this answer.
-    String ended=Set.of("PUBLISHED","INSTALLING","INSTALLED","EXECUTING").contains(state)?ended(doc(row,"lot_notice")):null;
+    String ended=Set.of("PUBLISHED","INSTALLING","INSTALLED","EXECUTING","PROMOTING").contains(state)?ended(doc(row,"lot_notice")):null;
+    if(ended!=null && "PROMOTING".equals(state))
+      ended="La ricevuta è arrivata, ma Ingestion segnala che la consegna si è fermata. "
+          +"Chiedi all’amministratore di verificare la disponibilità dei dati.";
     if(ended!=null) {
       out.put("state","HELD");
       out.put("message",ended);
@@ -456,7 +459,7 @@ final class RowCsvExecution {
         String message=waiting(row,scheduled || administrative);
         out.put("message",message);
         poll.put("userMessage",message);
-      } else if("EXECUTING".equals(state) && lot(doc(row,"lot_notice")) instanceof String message) {
+      } else if(processing && lot(doc(row,"lot_notice")) instanceof String message) {
         out.put("message",message);
         poll.put("userMessage",message);
       }
@@ -843,7 +846,8 @@ final class RowCsvExecution {
     // Half of the day gone before any publication: compile and check again with a new day. Same approval,
     // new references. The consumers always receive a publication with most of its validity ahead.
     db.sql("""
-        update ouf_onboarding.csv_execution x set phase='APPROVED',started_at=clock_timestamp(),next_at=clock_timestamp(),
+        update ouf_onboarding.csv_execution x set phase='APPROVED',started_at=clock_timestamp(),
+          next_at=case when waiting_reason in ('ACCESS','CONFIGURATION') then next_at else clock_timestamp() end,
           candidate=null,facts=null,proofs=null,scope_hash=null,routes_binding=null,fence=null,lease_until=null
         from ouf_onboarding.csv_practice p where p.practice_id=x.practice_id and p.tenant_id=:t
           and incident is null and phase in (:renewable) and (lease_until is null or lease_until<=clock_timestamp())
@@ -1446,12 +1450,14 @@ final class RowCsvExecution {
 
   private void acknowledged(ObjectNode p) {
     var state=db.sql("""
-        select case when d.reason='INVALID' then 'INVALID' else state end
+        select case when d.reason in ('INVALID','ACCESS','CONFIGURATION') then d.reason else d.state end
         from ouf_onboarding.row_lot_command j join ouf_onboarding.row_lot_delivery d using(event_id)
         where j.operation='INSTALL' and j.bundle_ref=:ref and d.recipient='UDP'
           and not exists(select from ouf_onboarding.row_lot_command n where n.replaces=j.event_id)
         """).param("ref",text(p.get("scope"),"bundleRef")).query(String.class).optional().orElseThrow(SecurityException::new);
     RowRetry.same(!"INVALID".equals(state),"VETO_CONFIRMED");
+    if("ACCESS".equals(state)) throw new SecurityException();
+    if("CONFIGURATION".equals(state)) throw new IllegalStateException("CSV_INSTALL_CONFIGURATION");
     // A stopped delivery is looked up again as soon as it is valid.
     if(!"ACK".equals(state)) throw pending();
   }

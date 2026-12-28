@@ -35,27 +35,34 @@ final class VisibilityPlan {
     return leaf!=null && RowV2.openable(leaf)?leaf.at("/target/propertyIri").asText():"";
   }
 
-  // The journal counts properties. A shared property cannot attest one column position.
+  // The journal counts properties. All occurrences of a property share its access label.
   static Optional<List<Integer>> publicOrdinals(JsonNode model,Set<String> columns) {
     var leaves=model.at("/plan/leaves");
     if(!leaves.isArray() || leaves.isEmpty() || leaves.size()>ManagedFileLimits.MAX_COLUMNS) return Optional.empty();
     var remaining=new HashSet<>(columns);
-    var positions=new ArrayList<Integer>();
-    var names=new HashSet<String>();
-    int index=0;
+    var names=new LinkedHashMap<String,Boolean>();
     for(var leaf:leaves) {
       String field=leaf.path("field").textValue();
-      if(field==null || field.isBlank() || field.chars().anyMatch(Character::isISOControl) || !names.add(field)
+      if(field==null || field.isBlank() || field.chars().anyMatch(Character::isISOControl) || names.containsKey(field)
           || !Set.of("INCLUDE","EXCLUDE").contains(leaf.path("action").asText()))
         return Optional.empty();
       String iri=leaf.at("/target/propertyIri").textValue();
-      if(iri!=null && columns.contains(iri) && RowV2.openable(leaf)) {
-        if(!remaining.remove(iri)) return Optional.empty();
-        positions.add(index);
-      }
-      index++;
+      boolean open=iri!=null && columns.contains(iri) && RowV2.openable(leaf);
+      if(open) remaining.remove(iri);
+      names.put(field,open);
     }
-    return remaining.isEmpty()?Optional.of(positions):Optional.empty();
+    if(!remaining.isEmpty()) return Optional.empty();
+    // Choices use the header's order, even if the plan lists the leaves in another order.
+    var header=model.at("/source/projection/header");
+    var positions=new ArrayList<Integer>();
+    var order=header.isMissingNode()?JSON.valueToTree(names.keySet()):header;
+    if(!order.isArray() || order.size()!=names.size()) return Optional.empty();
+    for(int i=0;i<order.size();i++) {
+      var open=names.remove(order.get(i).textValue());
+      if(open==null) return Optional.empty();
+      if(open) positions.add(i);
+    }
+    return Optional.of(positions);
   }
 
   static ObjectNode projected(ObjectNode model,Collection<String> columns) {

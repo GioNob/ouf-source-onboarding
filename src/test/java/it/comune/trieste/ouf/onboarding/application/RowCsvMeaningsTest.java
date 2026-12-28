@@ -9,6 +9,46 @@ import java.util.stream.StreamSupport;
 import org.junit.jupiter.api.Test;
 
 class RowCsvMeaningsTest {
+  private static CsvMeaningHistory.Plan plan(ObjectNode offers,ObjectNode basis) {
+    var refs=JSON.createObjectNode().put(offers.get("rowClassRef").asText(),"CLASS:1");
+    for(var col:offers.get("columns")) for(var option:col.get("options"))
+      for(var id:CsvMeaningCatalog.references(option)) refs.put(id,"PROPERTY:1");
+    return new CsvMeaningHistory.Plan(offers,basis,1,refs);
+  }
+
+  private static void publish(ObjectNode review,CsvMeaningHistory.Plan current,CsvMeaningHistory.Plan previous,
+                              JsonNode choices,List<Integer> open) {
+    RowCsvMeanings.published(review,current,previous.basis(),previous,choices,open);
+  }
+
+  @Test void changedRevisionCannotSuggestPublicAccess() throws Exception {
+    var basis=new RowCsvAccessTest().basis;
+    var old=plan(offers(basis),basis);
+    var now=plan(offers(basis),basis);
+    var id=old.offers().at("/columns/1/options/0/leaf/target/propertyIri").asText();
+    now.references().put(id,"PROPERTY:2");
+    var review=RowCsvMeanings.review(basis,now.offers(),JSON.createArrayNode(),false,JSON.createObjectNode());
+    publish(review,now,old,command(old.offers()).get("columns"),List.of(1));
+    assertThat(review.at("/columns/1").has("published")).isFalse();
+    assertThat(review.at("/columns/1/wasPublic").asBoolean()).isTrue();
+    assertThat(review.at("/columns/0").has("published")).isTrue();
+    old.references().remove(id);
+    now.references().remove(id);
+    var missing=RowCsvMeanings.review(basis,now.offers(),JSON.createArrayNode(),false,JSON.createObjectNode());
+    publish(missing,now,old,command(old.offers()).get("columns"),List.of(1));
+    assertThat(missing.at("/columns/1").has("published")).isFalse();
+    assertThat(missing.at("/columns/1").has("previousLabel")).isTrue();
+  }
+
+  @Test void reopeningFollowsThePropertyEvenUnderAnotherHeading() throws Exception {
+    var basis=new RowCsvAccessTest().basis;
+    var old=plan(offers(basis),basis);
+    var review=RowCsvMeanings.review(basis,old.offers(),JSON.createArrayNode(),false,JSON.createObjectNode());
+    review.withObject("/columns/1").put("title","Altro");
+    publish(review,old,old,command(old.offers()).get("columns"),List.of());
+    assertThat(review.at("/columns/1/options/0/requiresReopening").asBoolean()).isTrue();
+    assertThat(review.at("/columns/1").has("published")).isFalse();
+  }
   @Test void identicalSelectionsIgnoreReceiptsButRespectEveryColumnDecision() throws Exception {
     var basis=new RowCsvAccessTest().basis;
     var old=offers(basis);
@@ -16,8 +56,8 @@ class RowCsvMeaningsTest {
     var now=old.deepCopy();
     now.withObject("/columns/1/options/0").put("optionId",hash(choices));
     var selected=command(now).get("columns");
-    var previous=new CsvMeaningHistory.Plan(old,basis,1,JSON.createObjectNode());
-    var current=new CsvMeaningHistory.Plan(now,basis,1,JSON.createObjectNode());
+    var previous=plan(old,basis);
+    var current=plan(now,basis);
     assertThat(RowCsvMeanings.sameSelection(previous,choices,List.of(),current,selected)).isTrue();
     assertThat(RowCsvMeanings.sameSelection(previous,choices,List.of(1),current,selected)).isFalse();
     for (var section:List.of("/plan/leaves/1/target","/plan/groups/0","/plan/leaves/1")) {
@@ -39,24 +79,25 @@ class RowCsvMeaningsTest {
     ((ObjectNode)choices.get(1)).put("open",true).put("checked",true);
     var now=old.deepCopy();
     var review=RowCsvMeanings.review(basis,now,JSON.createArrayNode(),false,JSON.createObjectNode());
-    RowCsvMeanings.published(review,now,basis,old,choices,List.of());
+    publish(review,plan(now,basis),plan(old,basis),choices,List.of());
     assertThat(review.at("/columns/0/published/action").asText()).isEqualTo("KEEP");
     assertThat(review.requiredAt("/columns/1/published/open").booleanValue()).isFalse();
     assertThat(review.at("/columns/1/published").has("checked")).isFalse();
-    RowCsvMeanings.published(review,now,basis,old,choices,List.of(1));
+    publish(review,plan(now,basis),plan(old,basis),choices,List.of(1));
     assertThat(review.requiredAt("/columns/1/published/open").booleanValue()).isTrue();
     var linked=old.deepCopy();
     linked.withArray("/columns/1/options").removeAll().add(addPath(option(basis.at("/plan/leaves/1")),basis));
     var different=RowCsvMeanings.review(basis,linked,JSON.createArrayNode(),false,JSON.createObjectNode());
-    RowCsvMeanings.published(different,linked,basis,old,choices,List.of(1));
+    publish(different,plan(linked,basis),plan(old,basis),choices,List.of(1));
     assertThat(different.at("/columns/1/previousLabel").asText()).isEqualTo("A");
     now.withObject("/columns/1/options/0/leaf").put("reader","BOOLEAN_IT_V1");
     var changed=RowCsvMeanings.review(basis,now,JSON.createArrayNode(),false,JSON.createObjectNode());
     changed.withObject("/columns/0").put("title","Nuova");
-    RowCsvMeanings.published(changed,now,basis,old,choices,List.of(1));
+    publish(changed,plan(now,basis),plan(old,basis),choices,List.of(1));
     assertThat(changed.at("/columns/0").has("published")).isFalse();
     assertThat(changed.at("/columns/1/previousLabel").asText()).isEqualTo("A");
     assertThat(changed.at("/columns/1").has("published")).isFalse();
+    assertThat(changed.at("/columns/1/wasPublic").asBoolean()).isTrue();
   }
   @Test void missingRecordPropertyIsNotAConflictBetweenColumns() throws Exception {
     var basis=new RowCsvAccessTest().basis;

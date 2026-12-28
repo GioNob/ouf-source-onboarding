@@ -951,15 +951,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         boolean noStore=periodic && response.headers().allValues("Cache-Control").stream()
             .flatMap(v->Arrays.stream(v.split(","))).anyMatch(v->"no-store".equalsIgnoreCase(v.strip()));
         if (VERSION.equals(route.key.operation) && status!=200) return versionReply(status,retry,in);
-        if(dynamic && status>=400 && status<500 && !RowRetry.temporary(status)
-            && Set.of("PREFLIGHT","CHECK","INSTALLED","HEAD").contains(key.operation))
-          throw csvRefusal(key,status,retry,response.headers().allValues("Content-Type"),in);
-        if (dynamic && (CodelistProfiles.joint(payload) || CodelistProfiles.joint(payload.get("publication"))
-            || CodelistProfiles.joint(payload.at("/candidate/publication")))) {
-          if (status==410 || status==422) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
-          if (Set.of(401,403,404).contains(status) || RowRetry.temporary(status))
-            throw new RowDelivery.Transient(RowRetry.hint(retry),status);
-        }
+        if(dynamic) checkCsvResponse(key,payload,status,retry,response.headers().allValues("Content-Type"),in);
         if (status==422 && Set.of(VISIBILITY,OPEN_DATA).contains(route.key.operation))
           throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
         // Only a document that grows with the file: the same refusal of a small request is a defect of a service.
@@ -1064,6 +1056,20 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     return null;
   }
 
+  static void checkCsvResponse(Key key,ObjectNode payload,int status,List<String> retry,List<String> types,InputStream body)
+      throws InterruptedException {
+    if(status>=400 && status<500 && !RowRetry.temporary(status)
+        && Set.of("PREFLIGHT","CHECK","INSTALLED","HEAD").contains(key.operation))
+      throw csvRefusal(key,status,retry,types,body);
+    if(CodelistProfiles.joint(payload) || CodelistProfiles.joint(payload.get("publication"))
+        || CodelistProfiles.joint(payload.at("/candidate/publication"))) {
+      if(status==422 && "INSTALL".equals(key.operation)) throw csvRefusal(key,status,retry,types,body);
+      if(status==410 || status==422) throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_INVALID",null);
+      if(Set.of(401,403,404).contains(status) || RowRetry.temporary(status))
+        throw new RowDelivery.Transient(RowRetry.hint(retry),status);
+    }
+  }
+
   static RuntimeException csvRefusal(Key key,int status,List<String> retry,List<String> types,InputStream body)
       throws InterruptedException {
     ObjectNode problem;
@@ -1088,7 +1094,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     LOG.warn("CSV_REFUSAL operation={} service={} status={} code={}",key.operation,key.recipient,status,
         held!=null?held.getMessage():code==null?"UNKNOWN":code);
     if(held!=null) return held;
-    if(status==409 && "UDP".equals(key.recipient) && "CHECK".equals(key.operation) && "CSV_BASE_CHANGED".equals(code))
+    if(status==409 && Set.of("UDP","INGESTION_RUNTIME").contains(key.recipient)
+        && "CHECK".equals(key.operation) && "CSV_BASE_CHANGED".equals(code))
       return new RowRetry.Definitive(RowCsvExecution.BASE_CHANGED);
     if(status==413 && installationRead(key))
       return new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",Duration.ofSeconds(RowRetry.hint(retry)),

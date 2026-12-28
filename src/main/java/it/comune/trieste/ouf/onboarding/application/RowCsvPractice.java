@@ -1839,10 +1839,11 @@ public class RowCsvPractice {
     var classified=classify(failure);
     var delay=classified.retryDelay();
     // RowBothChecks preserves the other service's Retry-After on the suppressed failure.
-    if(delay!=null && !classified.database()) for(var suppressed:failure.getSuppressed()) {
+    if(classified.database() || delay==null && RowRetry.closes(failure)) return delay;
+    for(var suppressed:failure.getSuppressed()) {
       if(suppressed instanceof RuntimeException other) {
         var asked=dependencyDelay(other);
-        if(asked!=null && asked.compareTo(delay)>0) delay=asked;
+        if(asked!=null && (delay==null || asked.compareTo(delay)>0)) delay=asked;
       }
     }
     return delay;
@@ -3548,10 +3549,17 @@ public class RowCsvPractice {
       var base=versions.base(owner(h),destination);
       if (h.source().at("/observed/fileHash").equals(base.start().get("fileHash"))) review.put("sameFile",true);
       var selection=publishedSelection(h,base);
-      if (selection.isEmpty()) return;
+      if (selection.isEmpty()) {
+        review.put("baseUnavailable",true);
+        return;
+      }
       var choices=selection.get().getKey();
-      var visible=publishedOpen(h,base,choices).orElse(List.of());
-      RowCsvMeanings.published(review,h.meaning().offers(),base.model(),selection.get().getValue().offers(),choices,visible);
+      var visible=publishedOpen(h,base,choices);
+      if (visible.isEmpty()) {
+        review.put("baseUnavailable",true);
+        return;
+      }
+      RowCsvMeanings.published(review,h.meaning(),base.model(),selection.get().getValue(),choices,visible.get());
     } catch (RuntimeException failure) {
       // Only a help: whatever happens here, the person can still choose every column.
       LOG.warn("CSV_PUBLISHED_CHOICES_UNAVAILABLE cause={}",

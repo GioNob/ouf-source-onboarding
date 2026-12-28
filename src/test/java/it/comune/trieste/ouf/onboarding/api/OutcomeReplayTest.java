@@ -10,6 +10,14 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.util.ReflectionTestUtils;
 
 class OutcomeReplayTest {
+  @Test void conflictingOutcomeIdentifiesOnlyTheRegisteredReceipt() throws Exception {
+    var api=new RowExchangeApi(mock(RowExchange.class));
+    var prior=new RowExchange.Receipt(UUID.randomUUID(),"sha256:"+"a".repeat(64),false);
+    var reply=api.invalid(new RowExchange.RejectedOutcome(prior),new MockHttpServletRequest("POST","/"));
+    assertThat(reply.getStatusCode().value()).isEqualTo(409);
+    assertThat(reply.getBody()).isEqualTo(Map.of("code","ONB_LOT_OUTCOME_CONFLICT",
+        "receiptRef",prior.receiptRef(),"outcomeHash",prior.outcomeHash()));
+  }
   @Test void sourceBoundDeliveryCannotReuseAnotherOutcomeKey() throws Exception {
     var exchange=mock(RowExchange.class);
     var api=new RowExchangeApi(exchange);

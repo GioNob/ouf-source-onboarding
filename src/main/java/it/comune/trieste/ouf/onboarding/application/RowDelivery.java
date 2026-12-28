@@ -490,9 +490,11 @@ final class RowDelivery {
   }
 
   private void pause(Claim c,RuntimeException failure) {
+    var waited=java.time.Duration.between(c.first,java.time.Instant.now());
     long seconds=lot && "SCHEMA".equals(c.body.at("/candidate/mapping/source/mode").textValue())
         ?installDelay(c.attempt,failure)
-        :RowRetry.seconds(c.attempt-1,failure,java.time.Duration.between(c.first,java.time.Instant.now()));
+        :lot && c.csv && c.body.has("candidate")?RowRetry.executionDelay(c.attempt-1,failure,waited)
+        :RowRetry.seconds(c.attempt-1,failure,waited);
     boolean invalid=RowRetry.definitive(failure);
     fenced(c,"""
         update {queue} d set fence=null,state=case when :invalid and (not (%s) or %s) then 'BLOCKED' else 'PAUSED' end,

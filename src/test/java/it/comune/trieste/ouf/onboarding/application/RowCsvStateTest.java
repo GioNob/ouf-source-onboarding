@@ -40,7 +40,8 @@ class RowCsvStateTest {
     assertThat(RowBothChecks.both(brief,asked)).isSameAs(asked).hasSuppressedException(brief);
     assertThat(RowBothChecks.both(asked,brief)).isSameAs(asked);
     assertThat(RowBothChecks.both(refused,asked)).isSameAs(refused);
-    assertThat(RowBothChecks.both(brief,refused)).isSameAs(brief);
+    assertThat(RowBothChecks.both(brief,refused)).isSameAs(refused);
+    assertThat(RowCsvPractice.retryDelay(refused)).hasSeconds(300);
   }
 
   @Test void unexecutableReviewCanBeCorrected() {

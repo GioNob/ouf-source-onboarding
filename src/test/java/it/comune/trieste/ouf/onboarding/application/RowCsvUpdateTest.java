@@ -274,6 +274,8 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
       assertThat(review.required("settled").booleanValue()).isFalse();
       assertThat(review.at("/columns/0/published/action").asText()).isEqualTo("KEEP");
       assertThat(review.at("/columns/1/published/action").asText()).isEqualTo("SELECT");
+      assertThat(review.requiredAt("/columns/1/wasPublic").asBoolean()).isFalse();
+      assertThat(review.requiredAt("/columns/1/options/0/requiresReopening").asBoolean()).isTrue();
       draft.withObject("/columns/1").put("action","EXCLUDE").remove("optionId");
       csv.meanings(human,(UUID)second.review.get("challengeId"),second.scope.practiceRef(),
           RowCsvMeaningsTest.parseChoice(draft));

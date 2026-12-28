@@ -1041,7 +1041,7 @@
       };
     }
     if (card.meaningReview.baseUnavailable)
-      element('p','Non riesco a leggere la versione pubblicata. Puoi scegliere le colonne ora o ricaricare la pagina più tardi.',summary);
+      element('p','Non riesco a leggere la versione pubblicata. Non posso verificare quali colonne siano pubbliche. Puoi scegliere le colonne ora o ricaricare la pagina più tardi.',summary);
     element('p','Il file originale resta riservato.',article);
     element('p','Il file contiene '+source.observed.rowCount+' righe e '+total+' colonne.',article);
     const fileRows=card.rowCounts && element('section','',article);
@@ -1070,7 +1070,7 @@
       }
       const warning=Object.hasOwn(card.personalWarnings || {},field) && card.personalWarnings[field];
       const base=meaningChoice(column,column.choice,warning);
-      const previous=editable && column.published;
+      const previous=editable && !card.meaningReview.baseUnavailable && column.published;
       const suggested=previous && meaningChoice(column,{...previous,checked:false,open:previous.open && !warning},warning);
       const box=element('section','',list);
       box.className='csv-column meaning-column pending-column';
@@ -1083,7 +1083,7 @@
     let cursor=-1;
     const view=article.meanings={rows,build,message,update,showConflicts,confirmChoices,ready:()=>!view.recordProblem &&
       rows.length===total && rows.every(r=>decided(r.choice) && !r.problem && !r.notice)};
-    article.matchesAccess=()=>card.meaningReview.settled===true && card.rowModel.result.status==='PASS' && view.ready() && rows.every(r=>sameChoice(r.choice,r.base)) &&
+    article.matchesAccess=()=>view.drawn && card.meaningReview.settled===true && card.rowModel.result.status==='PASS' && view.ready() && rows.every(r=>sameChoice(r.choice,r.base)) &&
       !(fileRows && pendingRows(rowBook(card)));
     if (fileRows) rowsView(rowBook(card),fileRows,{source:'api/'+card.challenge_id+'/rows',counts:card.rowCounts,card});
     // The key keeps its place. Any other column goes where the chosen proposal says.
@@ -1146,8 +1146,10 @@
       const prior=row.suggested && element('p',warning && column.published.open
         ? "L'ultima volta era pubblica. Verifica i valori per renderla di nuovo pubblica."
         : 'Come nella versione pubblicata.',body);
-      if (column.previousLabel && !column.choice)
-        element('p',"L'ultima volta avevi scelto «"+meaningText(column.previousLabel)+"», che ora non è fra le proposte.",body);
+      if (column.previousLabel && !column.choice) {
+        const label=meaningText(column.previousLabel);
+        element('p',"L'ultima volta avevi scelto "+(label?'«'+label+'»':'un significato')+". Non posso confermare che sia ancora lo stesso. Scegli di nuovo.",body);
+      }
       heading.tabIndex=-1;
       box.setAttribute('aria-labelledby',heading.id);
       valuesView(card,ordinal,row.field,side,box);
@@ -1216,6 +1218,7 @@
         };
       }
       const opened=radio(privacy,'access','public-'+ordinal,'Rendi pubblica',()=>change({...row.choice,open:true,checked:checked?.checked}));
+      const reopen=options.some(o=>o.requiresReopening) && element('p','Questa proprietà è chiusa. Anche se scegli «Rendi pubblica», resterà riservata finché non la riapri dalla pubblicazione.',privacy);
       const help=element('p','Per rendere pubblica questa colonna, seleziona prima «Ho verificato».',privacy);
       help.id='help-'+ordinal;
       opened.setAttribute('aria-describedby',help.id);
@@ -1241,6 +1244,8 @@
           }
         }
         const index=choice?.action==='KEEP'?0:options.findIndex(o=>o.optionId===choice?.optionId);
+        row.requiresReopening=!!options[index]?.requiresReopening;
+        if (reopen) reopen.hidden=!row.requiresReopening;
         buttons.forEach((b,i)=>b.checked=i===index);
         if (exclude) exclude.checked=choice?.action==='EXCLUDE';
         privacy.hidden=!options.some(o=>o.openable) || choice?.action==='EXCLUDE' || !!choice && !options[index]?.openable;
@@ -1268,7 +1273,9 @@
     function draw() {
       const end=Math.min(rows.length,index+16);
       while (index<end) build(rows[index++]);
-      if (index<rows.length) requestAnimationFrame(()=>{ if (article.isConnected) draw(); });
+      view.drawn=index===rows.length;
+      if (!view.drawn) requestAnimationFrame(()=>{ if (article.isConnected) draw(); });
+      else if (cards.get(card.challenge_id)?.article===article) controls();
     }
     draw();
     if (editable) element('p','Il caricamento inizierà soltanto quando approverai la scheda.',article);
@@ -2878,6 +2885,7 @@
           'Completa '+(missing.length===1?'la colonna ':'le colonne ')+numbers+'.',
           ordinal:first.column.ordinal,build:()=>view.build(first)};
       }
+      if (view && !view.drawn) return 'Sto mostrando le ultime colonne.';
       if (item.waitTerms) return 'Verifico i significati nel registro.';
       if (view?.confirmChoices && view.ready()) return 'Controlla le colonne e premi «Conferma le scelte».';
       if (item.termsNeedRefresh) return 'I significati sono cambiati. Leggi i motivi nella scheda.';
@@ -2899,14 +2907,18 @@
 
   function describeApproval(items) {
     const outside=items.filter(item=>canApprove({...item,editing:false})).flatMap(item=>item.article?.outside || []);
-    const closed=items.flatMap(item=>item.article?.meanings?.rows || [])
-      .filter(r=>r.column.published?.open && r.choice && !r.choice.open).map(r=>'«'+meaningText(r.column.title)+'»');
+    const rows=items.flatMap(item=>item.article?.meanings?.rows || []);
+    const name=({column})=>meaningText(column.title)?'«'+column.title+'»':String(column.ordinal+1);
+    const closed=rows.filter(r=>(r.column.wasPublic ?? r.column.published?.open) && r.choice && !r.choice.open).map(name);
+    const reopen=rows.filter(r=>r.choice?.open && r.requiresReopening).map(name);
     const message=$('approve').disabled ? '' : [outside.length ? 'Se approvi così, chi legge non vedrà '+outside.join(', ')+
       (outside.length===1?', anche se l’hai resa pubblica. Il motivo è scritto accanto alla colonna.':
         ', anche se le hai rese pubbliche. Il motivo è scritto accanto a ciascuna colonna.') : '',
     closed.length ? (closed.length===1?'La colonna '+closed[0]+' oggi è pubblica e diventerà riservata.':
       'Le colonne '+closed.join(', ')+' oggi sono pubbliche e diventeranno riservate.')+
-      ' Se non lo vuoi, verifica i valori e scegli «Rendi pubblica».' : ''].filter(Boolean).join(' ');
+      ' Se non lo vuoi, ricontrolla le scelte prima di approvare.' : '',
+    reopen.length ? (reopen.length===1?'La colonna '+reopen[0]+' resterà riservata. Per renderla pubblica, riapri la proprietà dalla pubblicazione.':
+      'Le colonne '+reopen.join(', ')+' resteranno riservate. Per renderle pubbliche, riapri le proprietà dalla pubblicazione.') : ''].filter(Boolean).join(' ');
     $('outside').className=message ? 'warnings' : '';
     $('outside').hidden=!message;
     if (($('outside').textContent || '')!==message) $('outside').textContent=message;

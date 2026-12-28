@@ -167,9 +167,11 @@ public final class RowRetry {
     return asked==null?wait:Math.max(wait,credible(asked.toSeconds()));
   }
 
-  // CSV execution only. Cap the scale before applying jitter and any longer Retry-After.
+  // Administrative waits keep the approval. After the initial steps, check once per quarter hour.
   static long executionDelay(int failures,RuntimeException failure,Duration waited) {
-    return seconds(administrative(reason(failure))?Math.min(failures,2):failures,failure,waited);
+    if(administrative(reason(failure)))
+      return failures>=SCALE.length-1?RowDelivery.outageDelay(failure):seconds(failures,failure);
+    return seconds(failures,failure,waited);
   }
 
   static boolean administrative(Object reason) {

@@ -59,7 +59,6 @@ class RowExchangeApi {
       return ResponseEntity.status(HttpStatus.CONFLICT).cacheControl(CacheControl.noStore()).build();
     }
     var receipt=exchange.receive(actor,event);
-    if (receipt==null) return ResponseEntity.status(HttpStatus.CONFLICT).cacheControl(CacheControl.noStore()).build();
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(receipt);
   }
 
@@ -97,6 +96,9 @@ class RowExchangeApi {
   ResponseEntity<?> invalid(RuntimeException failure,HttpServletRequest request) {
     var response=ResponseEntity.status(422).cacheControl(CacheControl.noStore());
     if(!"POST".equals(request.getMethod())) return response.build();
+    if(failure instanceof RowExchange.RejectedOutcome conflict && conflict.registered()!=null)
+      return ResponseEntity.status(HttpStatus.CONFLICT).cacheControl(CacheControl.noStore()).body(java.util.Map.of(
+          "code",conflict.getMessage(),"receiptRef",conflict.registered().receiptRef(),"outcomeHash",conflict.registered().outcomeHash()));
     String code=failure instanceof RowExchange.RejectedOutcome ? failure.getMessage()
         : "ROW_IDEMPOTENCY".equals(failure.getMessage()) ? "ROW_IDEMPOTENCY" : "OUTCOME_SCHEMA";
     return response.body(java.util.Map.of("code",code));

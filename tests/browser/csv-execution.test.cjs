@@ -316,6 +316,44 @@ test('published choices use ordinary save without carrying checks or approval',a
   assert.equal(body.columns.length,4);
   assert.ok(body.columns.every(c=>!c.checked && !c.open));
 });
+function verifiedChoices(count=3) {
+  const data=meaningData(count), review=data.card.meaningReview;
+  Object.assign(review,{confirmed:count,settled:true});
+  for (const c of review.columns) c.choice=c.use==='KEY'?{action:'KEEP'}:{action:'EXCLUDE'};
+  return data;
+}
+test('approval waits for the last column of a verified card',async()=>{
+  const ui=await page(()=>response(200,verifiedChoices(35)));
+  assert.ok(!meaningNode(ui,'column-34'));
+  assert.equal(ui.fields.approve.disabled,true);
+  await ui.fields.approve.onclick();
+  assert.equal(posts(ui).length,0);
+  while (ui.frames.length) ui.frames.shift()();
+  assert.ok(meaningNode(ui,'column-34'));
+  assert.equal(ui.fields.approve.disabled,false);
+});
+test('a different private meaning still warns about the public column',async()=>{
+  const data=verifiedChoices(), column=data.card.meaningReview.columns[2];
+  column.wasPublic=true;
+  column.choice={action:'SELECT',optionId:column.options[0].optionId,open:false,checked:false};
+  const ui=await page(()=>response(200,data));
+  assert.match(ui.fields.outside.textContent,/«Fioritura» oggi è pubblica e diventerà riservata/);
+});
+test('a filtered title uses its column number in the warning',async()=>{
+  const data=verifiedChoices(), column=data.card.meaningReview.columns[2];
+  column.title='TITOLO_CAMPO';
+  column.wasPublic=true;
+  column.published={action:'SELECT',optionId:column.options[0].optionId,open:true};
+  const ui=await page(()=>response(200,data));
+  assert.match(ui.fields.outside.textContent,/colonna 3 oggi è pubblica/);
+});
+test('requesting public access to a closed property explains where to reopen it',async()=>{
+  const data=verifiedChoices(), column=data.card.meaningReview.columns[2];
+  column.options[0].requiresReopening=true;
+  column.choice={action:'SELECT',optionId:column.options[0].optionId,open:true,checked:false};
+  const ui=await page(()=>response(200,data));
+  assert.match(ui.fields.outside.textContent,/«Fioritura».*riservata.*riapri.*pubblicazione/i);
+});
 test('before approving the person reads which public columns would become private',async()=>{
   const data=meaningData(3), review=data.card.meaningReview;
   Object.assign(review,{confirmed:3,settled:true});
@@ -361,7 +399,10 @@ test('an identical file is identified before the choices are confirmed',async()=
 test('unavailable base leaves manual selection usable',async()=>{
   const data=meaningData();
   data.card.meaningReview.baseUnavailable=true;
+  const column=data.card.meaningReview.columns[2];
+  column.published={action:'SELECT',optionId:column.options[0].optionId,open:true};
   const ui=await page(()=>response(200,data));
+  assert.ok(!meaningNode(ui,'public-2').checked && !meaningNode(ui,'meaning-2-0').checked);
   assert.ok(ui.nodes.some(n=>n.textContent?.startsWith('Non riesco a leggere la versione pubblicata.')));
   choose(ui,'meaning-1-0');
   assert.ok(meaningNode(ui,'meaning-1-0').checked);
@@ -374,7 +415,7 @@ test('saved choice wins, missing option and new title stay undecided',async()=>{
   const ui=await page(()=>response(200,data));
   assert.ok(meaningNode(ui,'exclude-1').checked);
   assert.ok(!meaningNode(ui,'meaning-2-0').checked && !meaningNode(ui,'exclude-3').checked);
-  assert.ok(ui.nodes.some(n=>n.textContent==="L'ultima volta avevi scelto «Data», che ora non è fra le proposte."));
+  assert.ok(ui.nodes.some(n=>/avevi scelto «Data».*Scegli di nuovo/.test(n.textContent)));
   assert.equal(posts(ui).length,0);
 });
 test('pending privacy check survives another column but follows the selected meaning',async()=>{

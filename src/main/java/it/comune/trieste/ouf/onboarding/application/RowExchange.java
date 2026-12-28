@@ -239,7 +239,13 @@ public class RowExchange {
   public record Receipt(UUID receiptRef,String outcomeHash,boolean duplicate) {}
 
   public static final class RejectedOutcome extends IllegalArgumentException {
-    RejectedOutcome(String code) { super(code); }
+    private final Receipt registered;
+    RejectedOutcome(String code) { super(code); registered=null; }
+    public RejectedOutcome(Receipt registered) {
+      super("ONB_LOT_OUTCOME_CONFLICT");
+      this.registered=registered;
+    }
+    public Receipt registered() { return registered; }
   }
 
   // Only before insertion. Commit the incident, never a partial receipt.
@@ -279,7 +285,9 @@ public class RowExchange {
         || !canonical(event).equals(prior.getFirst().get("artifact")))) {
       db.sql("insert into ouf_onboarding.row_lot_conflict(lot_key,conflicting_hash) values(:k,:h) on conflict do nothing")
           .param("k",key).param("h",digest).update();
-      return null; // Return the conflict after the durable incident commits.
+      // Only the stored receipt can attest this lot. Never acknowledge a different artifact.
+      var stored=prior.getFirst();
+      throw new RejectedOutcome(new Receipt((UUID)stored.get("receipt_id"),(String)stored.get("outcome_hash"),false));
     }
     try {
       SourceApiService.checkOutcomeMetadata(event,mapping);

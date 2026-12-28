@@ -464,6 +464,16 @@ public final class RowCsvMeanings {
     return leaf.set("nodes",nodes);
   }
 
+  private static boolean sameRevision(CsvMeaningHistory.Plan previous,CsvMeaningHistory.Plan current,String id) {
+    var before=previous.references().path(id);
+    return !before.asText("").isBlank() && before.equals(current.references().get(id));
+  }
+
+  private static boolean sameTerms(CsvMeaningHistory.Plan previous,CsvMeaningHistory.Plan current,JsonNode option) {
+    for (var id:CsvMeaningCatalog.references(option)) if (!sameRevision(previous,current,id)) return false;
+    return true;
+  }
+
   // Compare the actual selection, not offer IDs, assessment receipts or the old visibility at approval.
   static boolean sameSelection(CsvMeaningHistory.Plan previous,JsonNode choices,List<Integer> visible,
                                CsvMeaningHistory.Plan current,JsonNode columns) {
@@ -471,7 +481,7 @@ public final class RowCsvMeanings {
     var proposed=current.basis();
     var row=previous.offers().required("rowClassRef").asText();
     if (!model.requiredAt("/source/projection/header").equals(proposed.requiredAt("/source/projection/header"))
-        || !previous.references().path(row).equals(current.references().path(row))
+        || !row.equals(current.offers().path("rowClassRef").asText()) || !sameRevision(previous,current,row)
         || !selectionPlan(model).equals(selectionPlan(proposed)) || choices.size()!=columns.size()) return false;
     for (int i=0;i<columns.size();i++) {
       var old=choices.required(i);
@@ -482,8 +492,7 @@ public final class RowCsvMeanings {
       var after=selected(current.offers().required("columns").required(i),next);
       if (before==null) continue;
       if (!before.required("label").equals(after.get("label")) || !reading(before).equals(reading(after))) return false;
-      for (var id:CsvMeaningCatalog.references(before))
-        if (!previous.references().path(id).equals(current.references().path(id))) return false;
+      if (!sameTerms(previous,current,before)) return false;
     }
     return true;
   }
@@ -497,9 +506,20 @@ public final class RowCsvMeanings {
     return plan;
   }
 
-  static void published(ObjectNode review,JsonNode offers,JsonNode model,JsonNode earlier,JsonNode choices,
-                        List<Integer> visible) {
+  static void published(ObjectNode review,CsvMeaningHistory.Plan current,JsonNode model,CsvMeaningHistory.Plan previous,
+                        JsonNode choices,List<Integer> visible) {
     var header=model.at("/source/projection/header");
+    var offers=current.offers();
+    var earlier=previous.offers();
+    var row=earlier.required("rowClassRef").asText();
+    boolean sameRow=row.equals(offers.path("rowClassRef").asText()) && sameRevision(previous,current,row);
+    var open=Set.copyOf(visible);
+    var closed=new HashSet<String>();
+    var leaves=RowModel.index(model.requiredAt("/plan/leaves"),"field");
+    for (int i=0;i<header.size();i++) {
+      var leaf=leaves.get(header.get(i).asText());
+      if (RowV2.openable(leaf) && !open.contains(i)) closed.add(leaf.at("/target/propertyIri").asText());
+    }
     var byName=new HashMap<String,JsonNode>();
     for (var choice:choices) {
       int i=choice.required("ordinal").intValue();
@@ -507,19 +527,27 @@ public final class RowCsvMeanings {
     }
     for (var column:review.required("columns")) {
       var view=(ObjectNode)column;
+      var options=offers.required("columns").required(view.required("ordinal").intValue()).required("options");
+      for (int j=0;j<options.size();j++) {
+        var leaf=options.get(j).required("leaf");
+        if (RowV2.openable(leaf) && closed.contains(leaf.at("/target/propertyIri").asText()))
+          ((ObjectNode)view.required("options").required(j)).put("requiresReopening",true);
+      }
       var choice=byName.get(view.required("title").asText());
-      if (choice==null || view.has("refused")) continue;
+      if (choice==null) continue;
       int i=choice.required("ordinal").intValue();
+      boolean wasPublic=open.contains(i);
+      view.put("wasPublic",wasPublic);
+      if (view.has("refused")) continue;
       var old=earlier.required("columns").required(i);
       if (!old.get("use").equals(view.get("use"))) continue;
       var chosen=selected(old,choice);
       var suggestion=JSON.createObjectNode().put("action",choice.get("action").asText()).put("open",false);
       if (chosen!=null) {
-        var current=offers.required("columns").required(view.get("ordinal").intValue());
         var meaning=reading(chosen);
         JsonNode match=null;
-        if (earlier.get("rowClassRef").equals(offers.get("rowClassRef")))
-          for (var option:current.required("options")) if (meaning.equals(reading(option))) {
+        if (sameRow && sameTerms(previous,current,chosen))
+          for (var option:options) if (meaning.equals(reading(option))) {
             match=option;
             break;
           }
@@ -528,7 +556,7 @@ public final class RowCsvMeanings {
           continue;
         }
         if ("SELECT".equals(choice.get("action").asText())) suggestion.set("optionId",match.get("optionId"));
-        suggestion.put("open",visible.contains(i) && RowV2.openable(match.get("leaf")));
+        suggestion.put("open",wasPublic && RowV2.openable(match.get("leaf")));
       }
       view.set("published",suggestion);
     }
