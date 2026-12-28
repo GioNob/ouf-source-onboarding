@@ -35,7 +35,9 @@ async function surface(name,search) {
   let now=100000,clock,answer=()=>fixture;
   class Element {
     constructor(tag) {
-      Object.assign(this,{tag,children:[],style:{},dataset:{},disabled:false,value:'',checked:false,isConnected:true,
+      // A browser exposes the style property names through read-only numeric indices.
+      const style=Object.defineProperty({},'0',{enumerable:true,get:()=>Object.keys(style)[1]});
+      Object.assign(this,{tag,children:[],style,dataset:{},disabled:false,value:'',checked:false,isConnected:true,
         textContent:'',validity:{valid:true},classList:{add(){},toggle(){},remove(){}}});
     }
     append(...items){for(const item of items){item.parentNode=this;this.children.push(item);}}
@@ -80,7 +82,7 @@ async function surface(name,search) {
     setTimeout(fn,ms){timers.set(fn,ms);return fn;},clearTimeout:fn=>timers.delete(fn),
     async fetch(path,options={}){
       calls.push({path,method:options.method||'GET',receipt:options.headers?.['X-Upload-Receipt']});
-      const result=path.startsWith('api/rows')?404:path.endsWith('/preview')&&name==='open-data'?{draftHash:'draft',items:[]}:
+      const result=path.startsWith('api/rows')?404:path.endsWith('/preview')&&name==='open-data'?{draftHash:'draft',header:['id','nome'],items:[{id:'one',values:['Parco'],valueHash:'value'}]}:
         path.startsWith('api/visibility')&&name==='open-data'?visibility:await answer(path,options);
       return Response.json(result,{status:typeof result==='number'?result:200,headers:{'X-OUF-Review-Actor':'a'.repeat(64)}});
     }};
@@ -268,4 +270,96 @@ test('il ritiro prevale su una lettura iniziata prima di Togli da internet',asyn
   await Promise.all([pending,stop]);
   assert.match(p.get('internet-status').textContent,/tolto da internet/);
   assert.equal(p.find('Togli da internet'),undefined);
+});
+
+test('dopo un 401 senza scadenza esplicita la visibilità si può rileggere',async()=>{
+  const p=await surface('published-data');
+  p.answer((path,options)=>options.method==='POST'?401:visibility);
+  p.dispatch('click',p.write());
+  await tick();
+  assert.equal(p.session.state,'verify');
+  await p.session.refresh();
+  assert.equal(p.session.state,'person');
+  assert.equal(p.write().disabled,false);
+  assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
+});
+
+test('la protezione segue lo stato del file anche a parità di bozza',async()=>{
+  const p=await surface('open-data');
+  p.answer(()=>({...internet,publishing:false,state:{status:'OFF',draft:internet.state.draft}}));
+  await p.session.refresh();
+  assert.equal(!!p.find('Togli da internet'),false);
+  p.answer(()=>internet);
+  await p.session.refresh();
+  assert.equal(p.find('Togli da internet')?.disabled,false);
+});
+
+test('il modulo conserva le scelte e permette di togliere il file durante una nuova pubblicazione',async()=>{
+  const p=await surface('open-data');
+  const off={...internet,publishing:false,cardHash:null,state:{status:'OFF'}};
+  p.answer(()=>off);
+  await p.session.refresh();
+  const field=p.find('Titolo').querySelector('input');
+  field.value='Scelta locale';
+  p.answer(()=>({...off,publishing:true,pending:true}));
+  await p.session.refresh();
+  assert.equal(p.session.state,'working');
+  assert.equal(p.find('Togli da internet')?.disabled,false);
+  assert.equal(p.find('Titolo').querySelector('input').value,'Scelta locale');
+  p.answer(()=>off);
+  await p.session.refresh();
+  assert.equal(!!p.find('Togli da internet'),false);
+  assert.equal(p.find('Titolo').querySelector('input').value,'Scelta locale');
+});
+
+test('la risposta persa durante un aggiornamento non ripete la decisione sui permessi',async()=>{
+  const p=await surface('permissions');
+  let fail;
+  p.answer((path,options)=>options.method==='POST'?new Promise((_,reject)=>fail=reject):pages.permissions[1]);
+  p.dispatch('click',p.write());
+  p.doc.dispatchEvent({type:'visibilitychange'});
+  fail(new TypeError('risposta persa'));
+  await tick();
+  assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
+  assert.equal(p.session.state,'person');
+  assert.equal(p.write().disabled,false);
+});
+
+test('una risposta persa lascia la scelta sulla riga della stessa bozza',async()=>{
+  const p=await surface('open-data');
+  p.dispatch('click',p.find('Lascia fuori'));
+  p.answer((path,options)=>{
+    if (options.method==='POST') throw new TypeError('risposta persa');
+    return internet;
+  });
+  await p.find('Aggiorna la bozza').onclick();
+  await tick();
+  assert.equal(p.calls.filter(c=>c.path.endsWith('/prepare')).length,1);
+  assert.ok(p.find('Aggiorna la bozza'));
+  assert.equal(!!p.find('Pubblica su internet'),false);
+});
+
+test('la lettura dell’anteprima non riattiva le decisioni durante la consegna',async()=>{
+  const p=await surface('open-data');
+  p.dispatch('click',p.find('Lascia fuori'));
+  p.answer(()=>({...internet,pending:true}));
+  await p.session.refresh();
+  assert.equal(p.session.state,'working');
+  await p.find('Vedi il file').onclick();
+  assert.equal(p.session.state,'working');
+  assert.equal(p.write().disabled,true);
+  assert.equal(p.find('Togli da internet').disabled,false);
+  p.answer(()=>internet);
+  await p.session.refresh();
+  assert.equal(p.find('Aggiorna la bozza').disabled,false);
+});
+
+test('la rilettura dei certificati non trasforma valori non toccati in modifiche',async()=>{
+  const p=await surface('certificate-settings');
+  const page=pages['certificate-settings'][1].page;
+  const from={defaults:{},rows:{}};
+  const to={defaults:{days:30},rows:{}};
+  p.answer(()=>({...csrf,page:{...page,changes:[{from,to,version:1}]}}));
+  await p.session.refresh();
+  assert.equal(p.get('general').querySelector('input').value,'30');
 });

@@ -42,9 +42,10 @@
     $('identity').textContent=`File: ${asset}\nJob: ${job}\nContenuto: ${card.contentHash}\n${card.sessionId?'Sessione: '+card.sessionId+'\nDecisione: '+card.decisionRef:''}`;
     $('history').replaceChildren();for(const event of card.history||[]){const li=document.createElement('li');li.textContent=`${event.created_at} · ${event.event_type} · tentativi ${event.cumulative_attempts}`;$('history').append(li);}
     $('truncated').textContent=card.historyTruncated?'Sono mostrate le ultime 16 transizioni. La storia completa è conservata.':'';
-    if (binding!==card.reviewHash) $('confirmed').checked=false;
-    binding=card.reviewHash;
-    ThsSession.bind(JSON.stringify([asset,job,card.reviewHash,card.expectedGeneration,card.expectedVersion,card.status]), [$('reason'),$('confirmed')]);controls();
+    const revision=JSON.stringify([asset,job,card.reviewHash,card.expectedGeneration,card.expectedVersion,card.status]);
+    if (binding!==revision) $('confirmed').checked=false;
+    binding=revision;
+    ThsSession.bind(revision, [$('reason'),$('confirmed')]);controls();
   }
   function renderOwnership(){
     $('review').hidden=true;$('ownership-review').hidden=false;$('ownership-facts').replaceChildren();

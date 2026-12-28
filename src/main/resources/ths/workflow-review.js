@@ -1941,9 +1941,11 @@
       guaranteed:new Set([...move(local.guaranteed,base.guaranteed,saved.guaranteed)].filter(key=>keys.has(key)))};
     // An explicit No also counts when the original question was unanswered.
     if (book.changed) {
-      const available=new Set(book.data.questions.map(q=>keyOf(q.key)));
+      const available=new Map(book.data.questions.map(q=>[keyOf(q.key),q]));
       for (const key of book.changed) {
-        if (!available.has(key)) book.changed.delete(key);
+        const question=available.get(key);
+        // A lost response can hide an accepted answer. Version zero still means unanswered.
+        if (!question || question.version>0 && question.guaranteed===local.guaranteed.has(key)) book.changed.delete(key);
         else if (local.guaranteed.has(key)) next.guaranteed.add(key);
         else next.guaranteed.delete(key);
       }
@@ -2096,7 +2098,6 @@
       }
       if (!bar) return;
       const waiting=pendingRows(book), item=card && cards.get(card.challenge_id);
-      // The button that has started the count stays reachable: the focus is on it.
       const busyElsewhere=waiting && !!item?.editing && !item.job?.rows;
       bar.text.textContent=asking ? waiting ? 'Registra la risposta, poi torna alla chat.' : 'La risposta è quella già contata qui sopra.' : busyElsewhere ? 'Controllo in corso. Potrai applicare le scelte sulle righe quando finisce.' : waiting ? 'Hai cambiato le scelte sulle righe. Applicale per ricontare le righe e ricontrollare i valori: l’approvazione si riattiva dopo.' :
         'Le scelte sulle righe sono quelle già contate qui sopra.';
@@ -2257,6 +2258,8 @@
     book.sent=book.local;
     job.body=JSON.stringify({configurationHash:card.configuration_hash,expectedVersion:card.lockVersion,commandKey:crypto.randomUUID(),
       notRecords:[...book.local.notRecords].sort((a,b)=>a-b),guaranteed:[...book.local.guaranteed].sort().map(key=>JSON.parse(key))});
+    // Disabling the submit button drops keyboard focus before the replacement card arrives.
+    if (document.activeElement?.id==='row-apply') $('rows-title')?.focus({preventScroll:true});
     meaningStatus(item,'Sto ricontando le righe.');
     scheduleMeaning(item,job,Date.now());
   }
@@ -2290,6 +2293,8 @@
           if (book.conflict) status(book.changed.size ?
             'Le risposte sono cambiate in un’altra finestra. Ho ricaricato i conteggi e conservato le tue scelte non inviate. Controllale e registrale.' :
             'La proposta è cambiata. Ho ricaricato le domande disponibili.',true);
+          else if (book.request && book.changed.size && book.data.answerable)
+            status('Ho riletto le righe. Controlla la scelta. Premi di nuovo «Registra la risposta» per confermarla.',true);
           book.conflict=false;
         }
         show();
@@ -2301,7 +2306,8 @@
       if (entered) {
         $('title').textContent='Una parte delle righe può entrare';
         $('intro').textContent='Hai risposto alla domanda sulle righe uguali. Il caricamento non è iniziato.';
-        ThsSession.turn?.('uploaded');
+        if (answerable) ThsSession.turn?.('choices','Puoi correggere le risposte oppure tornare in chat e chiedere di continuare.',()=>document.querySelector('[id^=row-yes-]'));
+        else ThsSession.turn?.('uploaded');
         status('Torna alla chat e chiedi di continuare. Prima del caricamento vedrai la scheda da approvare.');
       } else {
         $('title').textContent='Nessuna riga può entrare';
@@ -3654,7 +3660,9 @@
             location.assign(url);
             return;
           }
-          if (readinessAction || error.code === 'ONB_PUBLICATION_ENVELOPE_TOO_LARGE') await load(id).catch(() => {});
+          if (readinessAction || error.code === 'ONB_PUBLICATION_ENVELOPE_TOO_LARGE') {
+            if (await load(id).catch(() => false)) return status(error.message,true);
+          }
           throw error;
         }
         if (card.meaningReview) forgetMeaning(id);
@@ -3711,6 +3719,7 @@
         ThsSession.turn('unknown');
         busy=false;
         await ThsSession.refresh();
+        if (ThsSession.state==='person') status('Stato riletto dopo la risposta incerta. Controlla la scheda, nessun invio viene ripetuto automaticamente.');
         return;
       }
       if (staleError(error)) status(closedReview(error),true);

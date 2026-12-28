@@ -71,8 +71,9 @@ class RowCsvExecutionTest {
     row.put("routes_binding","routes");
     row.put("receipt_id",UUID.randomUUID());
     var now=java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
-    row.put("lot_notice",canonical(JSON.createObjectNode().put("state","WAITING").put("reason","ACCESS")
-        .put("since",now.minusSeconds(720).toString()).put("nextAttemptAt",now.toString())));
+    var wait=JSON.createObjectNode().put("state","WAITING").put("reason","ACCESS")
+        .put("since",now.minusSeconds(720).toString()).put("nextAttemptAt",now.toString());
+    row.put("lot_notice",canonical(wait));
     org.mockito.Mockito.when(channel.csvProfile(null,"s")).thenReturn(new RowControlGateway.PreflightRoute(null,"routes",null));
     var query=db.sql(org.mockito.Mockito.anyString()).param("p",id);
     org.mockito.Mockito.when(query.query().listOfRows()).thenReturn(List.of(row));
@@ -83,9 +84,17 @@ class RowCsvExecutionTest {
     out.put("sourceId","s");
     worker.progress(id,out);
     assertThat(out).containsEntry("state","OUTCOME_READY");
+    assertThat(out.get("message").toString()).doesNotContain("permesso");
+    String receipt=row.get("receipt_id").toString();
+    row.put("lot_notice",canonical(wait.put("receiptId",receipt)));
+    worker.progress(id,out);
     assertThat(out.get("message").toString()).contains("permesso","amministratore");
     assertThat(JSON.valueToTree(out).at("/next/action").asText()).isEqualTo("POLL");
-    row.put("lot_notice",canonical(JSON.createObjectNode().put("state","CLOSED").put("reason","INVALID")));
+    var stopped=JSON.createObjectNode().put("state","CLOSED").put("reason","INVALID");
+    row.put("lot_notice",canonical(stopped));
+    worker.progress(id,out);
+    assertThat(out).containsEntry("state","OUTCOME_READY");
+    row.put("lot_notice",canonical(stopped.put("receiptId",receipt)));
     worker.progress(id,out);
     assertThat(out).containsEntry("state","HELD");
     assertThat(out.get("message").toString()).doesNotContain("non è stato pubblicato nulla");

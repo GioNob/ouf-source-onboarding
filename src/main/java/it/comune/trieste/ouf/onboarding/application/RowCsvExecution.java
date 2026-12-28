@@ -422,7 +422,10 @@ final class RowCsvExecution {
           :"DUPLICATE".equals(closed) && !alreadyPublished(practice)?"CSV_DUPLICATE_WITHDRAWN":"CSV_BLOCKED","OPERATOR",List.of(),message));
     }
     // Only told, so the run stays open: a later notice, a receipt or a recorded closure still replaces this answer.
-    String ended=Set.of("PUBLISHED","INSTALLING","INSTALLED","EXECUTING","PROMOTING").contains(state)?ended(doc(row,"lot_notice")):null;
+    var notice=doc(row,"lot_notice");
+    if ("PROMOTING".equals(state) && notice!=null && !notice.path("receiptId").asText().equals(String.valueOf(row.get("receipt_id"))))
+      notice=null;
+    String ended=Set.of("PUBLISHED","INSTALLING","INSTALLED","EXECUTING","PROMOTING").contains(state)?ended(notice):null;
     if(ended!=null && "PROMOTING".equals(state))
       ended="La ricevuta è arrivata, ma Ingestion segnala che la consegna si è fermata. "
           +"Chiedi all’amministratore di verificare la disponibilità dei dati.";
@@ -459,7 +462,7 @@ final class RowCsvExecution {
         String message=waiting(row,scheduled || administrative);
         out.put("message",message);
         poll.put("userMessage",message);
-      } else if(processing && lot(doc(row,"lot_notice")) instanceof String message) {
+      } else if(processing && lot(notice) instanceof String message) {
         out.put("message",message);
         poll.put("userMessage",message);
       }

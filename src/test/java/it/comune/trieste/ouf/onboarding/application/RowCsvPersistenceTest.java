@@ -994,11 +994,15 @@ class RowCsvPersistenceTest {
     assertThat(csv.card(human,last,practice)).doesNotContainKeys("decision","publishedDataUrl");
     csv.decide(human,last,practice,"reject",new Decision((String)result.get("configurationHash"),(int)result.get("version")),"test");
     assertThat(stale(first)).isEqualTo(Map.of("replacementChallengeId",last));
-    assertThat(csv.card(human,last,practice).get("decision")).isEqualTo(Map.of("outcome","REJECTED","at",
+    assertThat(csv.card(human,last,practice).get("decision")).isEqualTo(Map.of("outcome","REJECTED","actor",human.subjectId(),"at",
         db.sql("select decided_at from ouf_onboarding.approval_decision where challenge_id=:c").param("c",last)
             .query(java.time.OffsetDateTime.class).single().toInstant().toString()));
     var other=new PrincipalContext("other",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",user.scopes());
     assertThatThrownBy(()->csv.card(other,first,practice)).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->csv.card(other,last,practice)).isInstanceOf(SecurityException.class);
+    var chat=JSON.valueToTree(csv.read(user,id,practice));
+    assertThat(chat.findValues("actor")).isEmpty();
+    assertThat(chat.toString()).doesNotContain("\""+human.subjectId()+"\"");
   }
 
   @Test @Tag("columnAccess")
@@ -7760,6 +7764,11 @@ class RowCsvPersistenceTest {
     // A receipt recorded later counts more than the notice.
     phaseOf(scope.practiceRef(),"PROMOTING");
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","OUTCOME_READY");
+    // The same warning reported again after that receipt now concerns delivery.
+    http.ask(tenant,"worker-i",digest,closed.apply("A_LATER_REASON"));
+    var stopped=readings("HELD","APPROVED","READINESS_BLOCKED","NONE");
+    assertThat((String)stopped.get("message")).contains("La ricevuta è arrivata","consegna si è fermata");
+    assertThat(JSON.valueToTree(stopped).at("/next/reasonCode").asText()).isEqualTo("CSV_LOT_STOPPED");
   }
 
   // A renewal of promoted data leaves the receipts and the answers on the finished run as they were.

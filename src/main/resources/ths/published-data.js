@@ -417,7 +417,7 @@
     });
   }
   // The card is built only from what the server sent with its proof. Reading it changes nothing.
-  let generation=0, reviewed;
+  let generation=0, reviewed, deniedJob;
   const conflicts={
     WITHDRAW_VERSION_CHANGED:'Questa versione è stata sostituita. Apri la pubblicazione corrente.',
     WITHDRAW_COLUMNS_CHANGED:'Sono cambiate le colonne pubbliche o i collegamenti.',
@@ -663,6 +663,9 @@
               return refresh('Invio non confermato. Controlla la pubblicazione.');
             }
             if (response.status===401) {
+              submitting=false;
+              deniedJob=job.id;
+              ThsSession.publication('visibility','unknown');
               spot.textContent='Non ancora salvata. Accedi di nuovo da questa scheda del browser: poi la invio da solo.';
               return;
             }
@@ -808,7 +811,8 @@
           message('Lo stato è cambiato. Verifica la pubblicazione aggiornata prima di decidere di nuovo.');
           return;
         }
-        send(job.path,null,job);
+        // A refresh in the same document is a read, not a new login.
+        if (job.id!==deniedJob) send(job.path,null,job);
       }
     } catch (error) {
       if (turn!==generation) return;

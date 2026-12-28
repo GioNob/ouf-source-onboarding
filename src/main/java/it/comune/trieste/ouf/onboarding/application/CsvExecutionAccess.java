@@ -466,16 +466,25 @@ public class CsvExecutionAccess {
     if(notice==null) return;
     try {
       var told=db.sql("""
-          select x.practice_id,p.source_id from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
-          where p.tenant_id=:t and x.scope_hash=:h and x.lot_notice is distinct from :n
-          """).param("n",canonical(notice)).param("t",actor.tenantId()).param("h",digest).query().listOfRows();
+          select x.practice_id,p.source_id,x.receipt_id,x.lot_notice
+          from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
+          where p.tenant_id=:t and x.scope_hash=:h
+          """).param("t",actor.tenantId()).param("h",digest).query().listOfRows();
       if(told.size()!=1) return;
+      var row=told.getFirst();
+      // Only a receipt already seen here can precede this notice. Never trust a caller's clock or receipt.
+      var receipt=(UUID)row.get("receipt_id");
+      if(receipt!=null) notice.put("receiptId",receipt.toString());
+      String value=canonical(notice);
+      if(value.equals(row.get("lot_notice"))) return;
       transactions.executeWithoutResult(status->{
-        policies.requireExecution(actor,(String)told.getFirst().get("source_id"),"ouf.onboarding.ingestion-decision.read");
+        policies.requireExecution(actor,(String)row.get("source_id"),"ouf.onboarding.ingestion-decision.read");
         db.sql("""
             update ouf_onboarding.csv_execution set lot_notice=:n where practice_id in (
-              select practice_id from ouf_onboarding.csv_execution where practice_id=:p and scope_hash=:h for update skip locked)
-            """).param("n",canonical(notice)).param("p",told.getFirst().get("practice_id")).param("h",digest).update();
+              select practice_id from ouf_onboarding.csv_execution where practice_id=:p and scope_hash=:h
+                and receipt_id is not distinct from :r and lot_notice is not distinct from :old for update skip locked)
+            """).param("n",value).param("p",row.get("practice_id")).param("h",digest)
+            .param("r",receipt).param("old",row.get("lot_notice")).update();
       });
     } catch(SecurityException denied) { /* Nothing is kept from a caller without permission. */
     } catch(org.springframework.dao.DataAccessException later) { /* It comes again with the next request. */ }
