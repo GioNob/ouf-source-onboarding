@@ -1,0 +1,38 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "columnCount" : 3,
+  "columns" : [ {
+    "baseType" : "integer",
+    "dataAccessLabel" : "RESTRICTED",
+    "dataType" : "LONG",
+    "name" : "fid",
+    "ordinal" : 0,
+    "role" : "ATTRIBUTE"
+  }, {
+    "baseType" : "string",
+    "dataAccessLabel" : "RESTRICTED",
+    "dataType" : "STRING",
+    "name" : "IP",
+    "ordinal" : 1,
+    "role" : "ATTRIBUTE"
+  } ],
+  "hasMore" : true,
+  "nextOffset" : 2,
+  "offset" : 0,
+  "origin" : {
+    "assetId" : "62078cba-2f36-3b13-a8e0-f2803687bdf1",
+    "mediaType" : "application/geopackage+sqlite3"
+  },
+  "profileId" : "dcb319cd-ac6e-3465-8aee-be3047fe2684",
+  "profileVersion" : 1,
+  "reasonCode" : "COLUMN_PAGE",
+  "recordModel" : "ONE_FEATURE_ONE_SOURCE_OBJECT",
+  "schema" : "ouf.source-unit-profile.v1",
+  "schemaHash" : "sha256:0adf3cb3d27a534d9e00c1ffcaae03e5e45ee99cbbe97df4d6eabe839abbba31",
+  "sourceKind" : "FILE",
+  "status" : "READY",
+  "unitKind" : "LAYER",
+  "unitRef" : "layer:0",
+  "view" : "UNIT",
+  "workflowState" : "PROFILE_COLUMNS"
+}

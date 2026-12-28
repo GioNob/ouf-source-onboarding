@@ -566,11 +566,8 @@ public class ManagedFileService {
     UploadedFileExpiry.requireAvailable(db,assetId);
     var file=fileProfile(assetId,profileId);
     Map<String,Object> retained=preview(assetId,profileId,file);
-    var envelope=job==null?retained:new LinkedHashMap<>(job);
-    envelope.put("unitSummary",new SourceUnitProfiles(file,hashes).summary());
-    envelope.put("format",file.get("format"));
-    var page=previewPaging.profile(retained,job==null?null:envelope,Map.of(),tenant,subject);
-    return CodelistChatProjection.page(page,schemaNames(assetId,file));
+    retained.put("unitSummary",new SourceUnitProfiles(file,hashes).summary());
+    return previewPaging.chatProfile(retained,job,tenant,subject,schemaNames(assetId,file));
   }
 
   /** Immutable pages share the retained schema hash and exclude preview sample rows. */
@@ -581,15 +578,14 @@ public class ManagedFileService {
     if(offset<0||limit<1||limit>ManagedFileLimits.COLUMN_PAGE_SIZE)throw invalid("ONB_PROFILE_PAGE_INVALID","Invalid column page bounds");
     if(cursor!=null) throw DistinctValuesCursors.invalid();
     var file=fileProfile(assetId,profileId);
-    var page=previewPaging.columns(preview(assetId,profileId,file),Map.of(),tenant,subject,layer,offset,limit,null);
-    return CodelistChatProjection.page(page,schemaNames(assetId,file));
+    return previewPaging.chatColumns(preview(assetId,profileId,file),tenant,subject,layer,offset,limit,schemaNames(assetId,file));
   }
   @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.units.multiple-sources-per-asset:false}")
   private boolean multipleSourcesPerAsset;
 
   public record Selection(UUID assetId, UUID profileId, String layer, SourceUnitProfiles.Reference pin) {}
 
-  /** Historical COLUMNS binding. Keep the asset ready and owned until the mandate transaction commits. */
+  /** Bind the confirmed COLUMNS schema and keep ownership stable until the mandate commits. */
   public void verifyMandateProfile(UUID asset, UUID profile, String schemaHash, String tenant, String subject) {
     boolean ready = db.sql("""
         select 1 from ouf_onboarding.managed_file_asset a
@@ -599,7 +595,7 @@ public class ManagedFileService {
         .query(Integer.class).optional().isPresent();
     if (!ready) throw SourceUnitProfiles.error(HttpStatus.NOT_FOUND,"ONB_FILE_PROFILE_NOT_FOUND");
     var file = fileProfile(asset,profile);
-    if (!Set.of("CSV","XLSX").contains(file.get("format"))
+    if (!Set.of("CSV","XLSX").contains(file.get("format")) || !schemaNames(asset,file)
         || !previewPaging.matchesSchema(preview(asset,profile,file),schemaHash))
       throw conflict("ONB_FILE_SCHEMA_CHANGED","Retained file schema differs from the mandate");
   }

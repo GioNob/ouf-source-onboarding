@@ -9,6 +9,16 @@ import java.util.*;
 public final class CodelistChatProjection {
   private CodelistChatProjection() {}
 
+  private static final Set<String> REJECTIONS=Set.of("GPKG_METADATA_MISSING","GPKG_MULTIPLE_GEOMETRY_COLUMNS",
+      "GPKG_GEOMETRY_3D","GPKG_PRIMARY_KEY_INVALID","GPKG_CRS_UNDECLARED","XLSX_HEADER_INVALID",
+      "XLSX_MERGED_CELLS","XLSX_FORMULA_WITHOUT_CACHED_VALUE","XLSX_CELL_ERROR","XLSX_DATA_OUTSIDE_HEADER",
+      "XLSX_DATE_OUT_OF_RANGE","XLSX_TIME_ZONE_UNDECLARED","XLSX_ROW_LIMIT","XLSX_COLUMN_LIMIT","XLSX_EMPTY_SHEET");
+
+  private static void rejection(Map<?,?> input,Map<String,Object> out) {
+    if (input.get("rejection") instanceof Map<?,?> reason && reason.get("code") instanceof String code
+        && REJECTIONS.contains(code)) out.put("rejection",Map.of("code",code));
+  }
+
   private static Map<String,Object> fields(Map<?,?> input,String... names) {
     var out=new LinkedHashMap<String,Object>();
     for (String name:names) {
@@ -59,11 +69,28 @@ public final class CodelistChatProjection {
            "ONB_FILE_FIELD_DECISION_INVALID","ONB_REVIEW_INTERNAL_ERROR","ONB_PERSISTENCE_FAILURE",
            "ONB_DEPENDENCY_FAILURE","ONB_GOVERNED_IDENTITY_INVALID","ONB_MANAGED_EXECUTION_PROPOSAL_INVALID",
            "ONB_UNIT_REJECTED","ONB_UNIT_SELECTION_CHANGED","ONB_UNIT_PROFILE_OUTDATED",
+           "ONB_UNIT_SCHEMA_CHANGED","ONB_UNIT_PROFILE_CHANGED","ONB_PROFILE_UNIT_NOT_FOUND","ONB_UNIT_ALREADY_BOUND",
+           "ONB_UNIT_ASSET_ALREADY_BOUND","ONB_UNIT_FORMAT_UNSUPPORTED","ONB_FILE_MEDIA_TYPE_MISMATCH",
+           "ONB_FILE_MEDIA_TYPE_UNSUPPORTED","ONB_READ_OPTIONS_UNSUPPORTED","ONB_PROFILE_PAGE_FORMAT_UNSUPPORTED",
+           "ROW_PIN_PENDING","ROW_AUTHORITY_REQUIRED","ROW_EXECUTION_PINS","SEM_ASSESS_BINDING_STALE",
+           "CSV_LOCAL_KEY_INVALID","CSV_LOCAL_KEY_USAGE","CSV_RECORD_PROPERTY_REQUIRED","IDENTICAL_ROWS",
+           "KEY_INCOMPLETE","KEY_UNIQUENESS_OR_MINIMALITY","CSV_ROW_NUMBER_MIXED","CSV_ROW_NUMBER_USAGE",
+           "CSV_NATIVE_PROPERTY","CSV_NATIVE_READER","CSV_CONCEPT_REQUIRES_MAP_OR_LIST","CSV_CONSTRUCTOR",
+           "CSV_CONSTRUCTOR_INPUTS","CSV_POINT_REQUIRES_LAT_LON","LIST_TARGET","CSV_ACCESS_LABEL_UNSUPPORTED",
+           "ROW_DATASET","ROW_ID","ROW_PENDING_BASIS","VALUE_EVIDENCE_MISSING","LEAF_COVERAGE","ROW_LEAF",
+           "PREVIOUS_BASIS","RECHECK_COLLISIONS","UNKNOWN_CHANGE","CODELIST_PIN","PAIR_FIELD",
+           "CODELIST_DECISION_REQUIRED","CODELIST_COVERAGE","DUPLICATE_DEFAULT","GROUP_REASON","GROUP_MISSING",
+           "GROUP_OVERLAP","NO_RECORD_GROUP","RECORD_KEY","CHANGE_NOT_REQUESTED","RECHECK_DEPENDENCIES",
+           "ROW_ARGUMENTS","CSV_REQUEST_SHAPE_REJECTED","GROUP_CONDITION","RECORD_GROUP_REF","KEY_SCOPE",
+           "NODE_KEY","NODE_SCOPE","NODE_PORTION","NODE_CYCLE","UNKNOWN_PARENT","ROOT_SHADOW","INPUT_DEPENDENCY",
+           "EXCLUDED_DEPENDENCY","EXCLUDED_CONDITION","JOIN_TYPE","TRANSFORM_TYPE","LIST_TYPE","LIST_DEPENDENCY",
+           "DECIMAL_CONSTRAINT","CODELIST_CODES","CODELIST_PERIOD","SEM_TERM_NOT_IN_RELEASE",
            "ONB_CONFIGURATION_WAIT","CSV_SERVICE_WAIT","CSV_ALL_ROWS_QUARANTINED","ROW_DENIED",
            "CODELIST_ABSTAIN","CODELIST_REVERIFY_REQUIRED","CSV_VOCABULARY_UNVERIFIED",
            "IDEMPOTENCY_KEY_REUSE","ROW_INVALID","ROW_STALE","ROW_SIZE","ACCESS_POLICY_REQUIRED" -> code;
       default -> RowCsvPractice.readerError(code)?code:"ONB_REQUEST_FAILED";
     });
+    if ("ONB_UNIT_REJECTED".equals(code)) rejection(body,out);
     if (body!=null && Boolean.TRUE.equals(body.get("retryable")) && body.get("retryAfter") instanceof Number seconds) {
       out.put("retryable",true);
       out.put("retryAfter",seconds);
@@ -115,7 +142,31 @@ public final class CodelistChatProjection {
         "challengeRenewable","humanReviewPending","humanApprovalRequired","candidateDisposition","sameFileRedraftAllowed",
         "executionProposalRequired","changesRequested","termVerificationPending","termVerificationWaiting",
         "ingestionCompatibilityObserved","provenancePublicationBlocked","parentVersionId","parentConfigurationHash",
-        "publicationRef","canonicalType","outcomeReceiptRef","publishedDataUrl","visibilityUrl","closedByOther");
+        "publicationRef","canonicalType","outcomeReceiptRef","publishedDataUrl","visibilityUrl","closedByOther","publicColumns");
+    // CSV's executable configuration contains the private pin. Only THS uses it.
+    if (input.has("profileHash") && input.has("revision")) out.remove("configurationHash");
+    if (input.has("publicColumnOrdinals")) {
+      var ordinals=out.putArray("publicColumnOrdinals");
+      for (var index:input.path("publicColumnOrdinals")) if (index.isInt() && index.intValue()>=0) ordinals.add(index);
+    }
+    if (input.has("meaningReview")) out.set("meaningReview",select(input.path("meaningReview"),"total","confirmed","settled"));
+    if (input.has("meaningChange")) {
+      var change=select(input.path("meaningChange"),"originRevision","originBasisHash","revision","basisHash");
+      var columns=change.putArray("columns");
+      for (var item:input.at("/meaningChange/columns")) columns.add(select(item,"ordinal","action","open","optionId"));
+      out.set("meaningChange",change);
+    }
+    if (input.has("meaningRefresh")) {
+      var refresh=select(input.path("meaningRefresh"),"originRevision","originBasisHash","revision","basisHash");
+      var retired=refresh.putArray("retired");
+      for (var item:input.at("/meaningRefresh/retired")) {
+        var column=select(item,"ordinal");
+        var ids=column.putArray("optionIds");
+        for (var id:item.path("optionIds")) if (id.isTextual()) ids.add(id.textValue());
+        retired.add(column);
+      }
+      out.set("meaningRefresh",refresh);
+    }
     for (String key:List.of("allowedActions","missingSections")) if (input.has(key)) {
       var items=out.putArray(key);
       for (var item:input.path(key)) if (item.isTextual()) items.add(item);
@@ -127,9 +178,9 @@ public final class CodelistChatProjection {
       for (var index:input.at("/accessRevision/openOrdinals")) if (index.isInt()) ordinals.add(index);
       out.set("accessRevision",access);
     }
-    if (input.has("reviewFeedback")) {
+    if (body.get("reviewFeedback") instanceof ChatFeedback && "CHANGES_REQUESTED".equals(input.path("state").asText())) {
       var feedback=out.putArray("reviewFeedback");
-      for (var item:input.path("reviewFeedback")) feedback.add(select(item,"section","reason","searchHint"));
+      for (var item:input.path("reviewFeedback")) feedback.add(select(item,"section","target","reason","searchHint","note"));
     }
     if (input.has("unitProfileRef")) out.set("unitProfileRef",select(input.get("unitProfileRef"),"profileId","profileVersion","unitRef","schemaHash"));
     if (input.has("vocabularyRefusal")) {
@@ -148,14 +199,27 @@ public final class CodelistChatProjection {
     return out;
   }
 
+  // Only feedback produced here from the THS decision may cross the final workflow filter.
+  private static final class ChatFeedback extends ArrayNode {
+    ChatFeedback() { super(JSON.getNodeFactory()); }
+  }
+
+  private static void agentNote(ObjectNode item,JsonNode value) {
+    if (value.isTextual()) {
+      String text=RowCsvSignals.chatNote(value.textValue());
+      if (!text.isBlank()) item.put("note",text);
+    }
+  }
+
   static ArrayNode feedback(JsonNode notes) {
-    var result=JSON.createArrayNode();
+    var result=new ChatFeedback();
     for (var note:notes) {
       String section=note.path("section").asText();
       if (Set.of("FIELD","IDENTITY","SEMANTIC").contains(section) && note.path("target").isTextual()) {
         var item=result.addObject().put("section",section).put("target",note.get("target").textValue())
             .put("reason","CHANGES_REQUESTED");
-        if ("FIELD".equals(section) && explicitCount(note.path("comment").asText("")))
+        agentNote(item,note.path("agentNote"));
+        if ("FIELD".equals(section) && explicitCount(item.path("note").asText("")))
           item.put("searchHint","COUNT");
       }
     }
@@ -178,8 +242,11 @@ public final class CodelistChatProjection {
     var result=JSON.createArrayNode();
     String kind=change.path("kind").asText();
     if (!Set.of("ATTESTED","ERROR","UNKNOWN").contains(kind)) kind="CHANGES_REQUESTED";
+    var decision=material.path("decision");
     for (var field:change.path("fields")) if (field.isTextual()) {
-      result.addObject().put("section","FIELD").put("target",field.textValue()).put("reason",kind);
+      var item=result.addObject().put("section","FIELD").put("target",field.textValue()).put("reason",kind);
+      if ("THS".equals(decision.path("channel").asText()) && "changes".equals(decision.path("action").asText())
+          && decision.path("chatNotice").booleanValue()) agentNote(item,decision.path("feedback"));
     }
     return result;
   }
@@ -205,8 +272,11 @@ public final class CodelistChatProjection {
     if (body.get("origin") instanceof Map<?,?> origin) out.put("origin",fields(origin,"assetId","mediaType"));
     if (body.get("units") instanceof List<?> list) {
       var units=new ArrayList<Map<String,Object>>();
-      for (Object item:list) if (item instanceof Map<?,?> unit)
-        units.add(fields(unit,"unitRef","unitKind","columnCount","status","hidden","hasGeometry"));
+      for (Object item:list) if (item instanceof Map<?,?> unit) {
+        var entry=fields(unit,"unitRef","unitKind","columnCount","status","hidden","hasGeometry");
+        if ("REJECTED".equals(entry.get("status"))) rejection(unit,entry);
+        units.add(entry);
+      }
       out.put("units",units);
     }
     columns(body,out,names);
@@ -280,6 +350,63 @@ public final class CodelistChatProjection {
       }
     }
     out.set("projection",projection);
+    if ("CSV".equals(out.path("mode").asText()))
+      out.put("schemaHash",SourceApiSchemaV2.fingerprint(out.path("schemaVersion").asText(),projection));
+    return out;
+  }
+
+  // Hash exactly the public document. Even a one-cell CSV must not give the caller
+  // a digest of a file, private counts or the transport containing column hashes.
+  static ObjectNode csvPin(ObjectNode stored,ObjectNode original,RowCsvReaderProofs proofs) {
+    var out=pin(stored);
+    var source=source(original);
+    var header=source.at("/projection/header");
+    var stats=original.at("/observed/columns");
+    var rows=original.at("/observed/rowCount");
+    require(rows.isInt() && rows.intValue()>0 && rows.intValue()<=CsvLimits.ROWS
+        && header.isArray() && !header.isEmpty() && header.size()==stats.size()
+        && header.size()==source.at("/projection/columns").size()
+        && original.at("/observed/fileHash").equals(stored.get("fileHash"))
+        && hash(original).equals(stored.path("profileHash").textValue())
+        && original.required("unitProfileRef").equals(stored.get("unitProfileRef"))
+        && original.required("sourceId").equals(stored.get("sourceId")),RowCsvReaderProofs.MISMATCH);
+    for (var field:header) {
+      var col=stats.path(field.asText());
+      var missing=col.path("nullCount");
+      var distinct=col.path("distinctCount");
+      require(missing.isInt() && missing.intValue()>=0 && missing.intValue()<=rows.intValue()
+          && distinct.isInt() && distinct.intValue()>=0 && distinct.intValue()<=rows.intValue()-missing.intValue()
+          && "string".equals(source.at("/projection/columns").path(field.asText()).path("type").asText()),
+          RowCsvReaderProofs.MISMATCH);
+    }
+    out.put("profileHash",hash(source)).put("columnCount",header.size()).put("verification","PROFILE_VERIFIED");
+    if (proofs!=null) {
+      require(original.equals(proofs.source()) && proofs.marker().equals(stored.get("typedColumns")),RowCsvReaderProofs.MISMATCH);
+      ((ObjectNode)out.get("typedColumns")).put("proofHash",hash(readerResults(source,proofs)));
+    } else require(!stored.has("typedColumns"),RowCsvReaderProofs.MISMATCH);
+    return out;
+  }
+
+  static ObjectNode csvSource(ObjectNode original,RowCsvReaderProofs proofs) {
+    var source=(ObjectNode)source(original);
+    if (proofs==null) return source;
+    require(original.equals(proofs.source()),RowCsvReaderProofs.MISMATCH);
+    var envelope=JSON.createObjectNode().put("contract",proofs.contract().id());
+    envelope.set("readerProofs",readerResults(source,proofs));
+    envelope.set("source",source);
+    return envelope;
+  }
+
+  private static ObjectNode readerResults(JsonNode source,RowCsvReaderProofs proofs) {
+    return readers(proofs.transport()).put("profileHash",hash(source))
+        .put("columnCount",source.at("/projection/header").size());
+  }
+
+  static ObjectNode csvModel(JsonNode model,String proposalHash) {
+    var out=select(model,"contract","analysisId","revision");
+    var result=select(model.path("result"),"status");
+    result.putObject("binding").put("basisHash",proposalHash).put("profileHash",hash(source(model.required("source"))));
+    out.set("result",result);
     return out;
   }
 
@@ -301,11 +428,15 @@ public final class CodelistChatProjection {
     return out;
   }
 
+  static ObjectNode catalog(JsonNode document) {
+    return select(document.path("catalog"),"hash","version","publicationSetId");
+  }
+
   static ObjectNode pin(ObjectNode pin) {
-    var out=select(pin,"tenant","sourceId","practiceRef","assetId","profileHash","version","state",
+    var out=select(pin,"tenant","sourceId","practiceRef","assetId","version","state",
         "eligibleFrom","generation","accessPolicyRef");
     out.set("unitProfileRef",select(pin.path("unitProfileRef"),"profileId","profileVersion","unitRef","schemaHash"));
-    out.set("catalog",select(pin.path("catalog"),"hash","version","publicationSetId"));
+    out.set("catalog",catalog(pin));
     if (pin.has("typedColumns")) out.set("typedColumns",select(pin.path("typedColumns"),"contract"));
     for (String key:List.of("contracts","extensions")) if (pin.has(key)) {
       var values=out.putArray(key);
@@ -319,7 +450,7 @@ public final class CodelistChatProjection {
     var out=select(proofs,"contract");
     var columns=out.putArray("columns");
     for (var col:proofs.path("columns")) {
-      var item=select(col,"ordinal");
+      var item=select(col,"ordinal").put("reader","IDENTITY");
       for (var reader:RowCsvReaderProofs.Reader.values()) {
         var proof=col.path(reader.name());
         if (proof.path("validCount").asInt()>0 && (proof.path("invalidCount").asInt(-1)==0 || col.path("partial").asBoolean())

@@ -1,0 +1,27 @@
+{
+  "analysisId" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "basisHash" : "sha256:b160f2c57974824351df645c93750ed6df7a821db840bba3474ee96f7ada6226",
+  "codelistSummaries" : [ {
+    "contract" : "ouf.codelist.summary.v3",
+    "field" : "Codice",
+    "status" : "VERIFIED"
+  } ],
+  "evidenceVerified" : true,
+  "next" : {
+    "action" : "DONE",
+    "contract" : "ouf.next-step.v1",
+    "outcome" : "SUCCEEDED",
+    "reasonCode" : "ROW_MODEL_RECORDED",
+    "userMessage" : "Verifica della tabella."
+  },
+  "practiceRef" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "revision" : 1,
+  "state" : "PASS",
+  "verifiedCatalog" : {
+    "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+    "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+    "version" : "1"
+  },
+  "verifiedReceiptRef" : "1e11b989-ba2f-3e16-9cda-d604bf3de90b",
+  "version" : 3
+}

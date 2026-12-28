@@ -740,7 +740,7 @@ public class RowModelService {
       }
     }
     if (model.isObject() && e.material().has("codelists")) out.put(semantic.codesEnabled()?"codelistSummaries":"codelists",CodelistChatProjection.vocabularies(e.material().get("codelists")));
-    if ("CHANGES_REQUESTED".equals(e.state()) && (semantic.codesEnabled() || e.material().has("codelists")))
+    if ("CHANGES_REQUESTED".equals(e.state()))
       out.put("reviewFeedback",CodelistChatProjection.fieldFeedback(e.material()));
     if (RowV2.is(e.material()) && "DA_RIVEDERE".equals(e.state())) {
       out.put("next",SourceApiNext.blocked("ROW_VERIFICATION_REQUIRED","OPERATOR",List.of(),

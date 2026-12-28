@@ -29,13 +29,17 @@ class ManagedPreviewPagingTest {
   private final ObjectMapper json = new ObjectMapper();
   private final byte[] testKey = new byte[32];
 
-  @Test void historicalMandateChecksTheFullColumnsHashBeforePaging() {
+  @Test void mandateChecksTheEntirePublicSchemaEvenForASingleColumnPage() {
     var paging = paging(DEFAULT_BUDGET, NOW);
     var preview = preview(List.of("first","second"));
-    var page = paging.columns(preview,Map.of(),TENANT,SUBJECT,null,0,1,null);
+    var page = paging.chatColumns(preview,TENANT,SUBJECT,null,0,1,true);
     String hash = (String)page.get("schemaHash");
     assertThat(paging.matchesSchema(preview,hash)).isTrue();
     assertThat(paging.matchesSchema(preview(List.of("first","different")),hash)).isFalse();
+    var internal=paging.columns(preview,Map.of(),TENANT,SUBJECT,null,0,1,null);
+    assertThat(paging.matchesSchema(preview,(String)internal.get("schemaHash"))).isFalse();
+    assertThat(paging.chatColumns(preview,TENANT,SUBJECT,null,1,1,true)).containsEntry("schemaHash",hash);
+    assertThat(paging.chatColumns(preview,TENANT,SUBJECT,null,0,1,false)).doesNotContainKey("schemaHash");
   }
 
   @Test void d084_40f_01_escapedUtf8ProfileAndSingleColumnPagesPreserveAllValues() throws Exception {

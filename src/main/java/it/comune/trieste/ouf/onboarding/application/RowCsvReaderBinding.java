@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.application;
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import static it.comune.trieste.ouf.onboarding.application.RowCsvReaderProofs.*;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.*;
 
 /** Verify local facts. Semantic owns the opaque assessment binding and must attest this exact basis. */
@@ -38,11 +39,21 @@ final class RowCsvReaderBinding {
     return "";
   }
 
+  static void restore(ObjectNode basis,JsonNode source,RowCsvReaderProofs proofs) {
+    require(CodelistChatProjection.source(source).equals(basis.get("source")),MISMATCH);
+    for (var item:basis.path("evidence")) {
+      String id=item.path("id").asText();
+      if ("file".equals(id) || MARKER.equals(id) || id.startsWith("reader-")) require(!item.has("detail"),MISMATCH);
+    }
+    basis.set("source",source);
+    complete(basis,proofs);
+  }
+
   // MCP knows evidence IDs only. Resolve omitted details from the already bound owner
   // document. Supplied details are never repaired. The normal verifier still checks all bindings.
   static void complete(JsonNode basis,RowCsvReaderProofs proofs) {
     for (var item:basis.path("evidence")) {
-      if (!(item instanceof com.fasterxml.jackson.databind.node.ObjectNode entry) || entry.has("detail")) continue;
+      if (!(item instanceof ObjectNode entry) || entry.has("detail")) continue;
       String id=entry.path("id").asText();
       if ("file".equals(id)) entry.set("detail",basis.at("/source/observed/fileHash"));
       else if (proofs!=null && MARKER.equals(id)) entry.put("detail",hash(proofs.transport()));
@@ -58,7 +69,7 @@ final class RowCsvReaderBinding {
     for (var entry:basis.path("evidence")) {
       String id=entry.path("id").asText();
       if ("file".equals(id) || MARKER.equals(id) || id.matches("reader-[0-9]{1,3}"))
-        ((com.fasterxml.jackson.databind.node.ObjectNode)entry).remove("detail");
+        ((ObjectNode)entry).remove("detail");
     }
   }
 

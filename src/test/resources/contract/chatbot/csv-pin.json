@@ -1,0 +1,27 @@
+{
+  "accessPolicyRef" : "urn:ouf:csv:access:v1",
+  "assetId" : "7eb480a2-5bf1-3e28-9414-6e8a15380cc4",
+  "catalog" : {
+    "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+    "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+    "version" : "1"
+  },
+  "classifications" : [ ],
+  "columnCount" : 3,
+  "contracts" : [ "ouf.row-model.v2", "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1" ],
+  "eligibleFrom" : "2026-01-01T10:00:00Z",
+  "generation" : "urn:ouf:catalog:1",
+  "practiceRef" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "profileHash" : "sha256:67f4967c9761665efc26fbcbc333cfbf928c3c7e2518f046a0b3d737fc9216b6",
+  "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "state" : "ACTIVE",
+  "tenant" : "tenant",
+  "unitProfileRef" : {
+    "profileId" : "498e7ed9-b110-3d44-9fbe-9c0d61bbb1ea",
+    "profileVersion" : 1,
+    "schemaHash" : "sha256:397ee6f5ec4a72d58b1800a63e4de5981717c3ba7229464df5b46ea0231362d9",
+    "unitRef" : "table:0"
+  },
+  "verification" : "PROFILE_VERIFIED",
+  "version" : 1
+}

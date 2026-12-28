@@ -35,6 +35,16 @@ class RowCsvPracticeTest {
         .put("ref","http://www.w3.org/2001/XMLSchema#int");
     range.set("detail",p.transport().at("/columns/0/columnHash"));
     RowDraft.readers(model,p);
+    var sent=model.deepCopy();
+    RowCsvReaderBinding.references(sent);
+    assertThatThrownBy(()->RowCsvReaderBinding.restore(sent,p.source(),p)).hasMessage(RowCsvReaderProofs.MISMATCH);
+    sent.set("source",CodelistChatProjection.source(p.source()));
+    var unsolicited=sent.deepCopy();
+    ((ObjectNode)unsolicited.at("/evidence/3")).put("detail",hash(leaf));
+    assertThatThrownBy(()->RowCsvReaderBinding.restore(unsolicited,p.source(),p)).hasMessage(RowCsvReaderProofs.MISMATCH);
+    RowCsvReaderBinding.restore(sent,p.source(),p);
+    assertThat(sent).isEqualTo(model);
+    RowDraft.readers(sent,p);
     key.add("c0");
     assertThatThrownBy(()->RowDraft.readers(model,p)).hasMessage("CSV_IDENTITY_READER_FORBIDDEN");
     key.removeAll();

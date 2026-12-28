@@ -138,6 +138,20 @@ public final class ManagedPreviewPaging {
     return CodelistChatProjection.preview(retained);
   }
 
+  Map<String,Object> chatProfile(Map<String,Object> retained,Map<String,Object> job,String tenant,String subject,boolean names) {
+    var envelope=new LinkedHashMap<>(retained);
+    if (job!=null) for (String field:List.of("jobId","status","resultRef")) envelope.put(field,job.get(field));
+    var page=profile(envelope,null,Map.of(),tenant,subject);
+    page.put("schemaHash",chatSchemaHash(retained));
+    return CodelistChatProjection.page(page,names);
+  }
+
+  Map<String,Object> chatColumns(Map<String,Object> retained,String tenant,String subject,String layer,int offset,int limit,boolean names) {
+    var page=columns(retained,Map.of(),tenant,subject,layer,offset,limit,null);
+    page.put("schemaHash",chatSchemaHash(retained));
+    return CodelistChatProjection.page(page,names);
+  }
+
   Map<String,Object> schemaOnly(Map<String,Object> out,List<?> columns,int offset,int limit) {
     int end=Math.min(columns.size(),offset+limit);
     do {
@@ -345,10 +359,17 @@ public final class ManagedPreviewPaging {
     return new Column(metadata, retained.get(metadata.get("name")), layer, index);
   }
 
+  // The retained schema is also used to bind private cursors. Chat binds all
+  // pages to the same reduced schema, without counts, layer names or samples.
+  String chatSchemaHash(Map<String,Object> preview) {
+    var schema=CodelistChatProjection.page(preview,true);
+    return hashes.of(List.of(schema.get("columns"),object(schema.get("metadata")).getOrDefault("layers",List.of())));
+  }
+
   boolean matchesSchema(Map<String,Object> preview, String expected) {
-    var retained = schema(preview);
-    return !retained.columns().isEmpty() && retained.columns().size() <= ManagedFileLimits.MAX_COLUMNS
-        && retained.hash().equals(expected);
+    var columns=items(preview.get("columns"));
+    return !columns.isEmpty() && columns.size() <= ManagedFileLimits.MAX_COLUMNS
+        && chatSchemaHash(preview).equals(expected);
   }
 
   private Schema schema(Map<String,Object> preview) {

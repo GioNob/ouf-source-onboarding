@@ -1,0 +1,39 @@
+{
+  "allowedActions" : [ "RENEW_REVIEW" ],
+  "basisHash" : "sha256:b160f2c57974824351df645c93750ed6df7a821db840bba3474ee96f7ada6226",
+  "challengeExpired" : true,
+  "challengeRenewable" : true,
+  "challengeStatus" : "EXPIRED",
+  "expiresAt" : "2026-01-01T10:15:00Z",
+  "humanReviewPending" : false,
+  "lockVersion" : 4,
+  "next" : {
+    "action" : "CALL_TOOL",
+    "arguments" : {
+      "analysisId" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "commandKey" : "7bbaeb8c-6a00-3364-8d85-bec3f2c2b3fc",
+      "expectedVersion" : 4,
+      "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+      "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398",
+      "unitProfileRef" : {
+        "profileId" : "498e7ed9-b110-3d44-9fbe-9c0d61bbb1ea",
+        "profileVersion" : 1,
+        "schemaHash" : "sha256:397ee6f5ec4a72d58b1800a63e4de5981717c3ba7229464df5b46ea0231362d9",
+        "unitRef" : "table:0"
+      }
+    },
+    "contract" : "ouf.next-step.v1",
+    "reasonCode" : "PREPARE_SOURCE_REVIEW",
+    "tool" : "source.onboarding.review.prepare",
+    "userMessage" : "Prosegui con la verifica della fonte."
+  },
+  "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "profileHash" : "sha256:67f4967c9761665efc26fbcbc333cfbf928c3c7e2518f046a0b3d737fc9216b6",
+  "reasonCode" : "CHALLENGE_EXPIRED",
+  "receiptRef" : "1e11b989-ba2f-3e16-9cda-d604bf3de90b",
+  "revision" : 1,
+  "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "state" : "IN_REVIEW",
+  "version" : 4,
+  "workflowState" : "IN_REVIEW"
+}

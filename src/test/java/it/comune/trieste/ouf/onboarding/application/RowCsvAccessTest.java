@@ -32,17 +32,16 @@ class RowCsvAccessTest {
     sent.set("source",CodelistChatProjection.source(origin.get("source")));
     sent.withObject("/plan/change").put("previousBasisHash",previous);
     CodelistPractice.reset(sent);
+    var privateHash=hash(sent);
+    RowCsvReaderBinding.references(sent);
     var opened=RowCsvAccess.revise(origin,cmd,JSON.createObjectNode());
     var expected=sent.deepCopy().put("revision",3L);
     expected.withObject("/plan").remove("change");
     var selected=(ObjectNode)expected.at("/plan/leaves/1");
     selected.put("dataAccessLabel","OPEN").put("accessReason","Apertura esplicita in THS.");
     assertThat(RowCsvAccess.proposalHash(origin,hash(sent),previous,cmd,opened)).isEqualTo(hash(expected));
-    var references=sent.deepCopy();
-    RowCsvReaderBinding.references(references);
-    var expectedReferences=expected.deepCopy();
-    RowCsvReaderBinding.references(expectedReferences);
-    assertThat(RowCsvAccess.proposalHash(origin,hash(references),previous,cmd,opened)).isEqualTo(hash(expectedReferences));
+    assertThatThrownBy(()->RowCsvAccess.proposalHash(origin,privateHash,previous,cmd,opened))
+        .isInstanceOf(IllegalArgumentException.class);
     var correction=opened.deepCopy().put("revision",4);
     var change=correction.withObject("/plan/change").put("previousRevision",3)
         .put("previousBasisHash",hash(expected)).put("kind","ERROR");

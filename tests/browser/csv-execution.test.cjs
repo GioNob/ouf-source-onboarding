@@ -587,7 +587,7 @@ test('meanings require explicit choices including sole proposals, keys and publi
   const text=ui.nodes.map(n=>n.textContent).join(' ');
   for(const s of ['0 colonne su 5','Serve anche a distinguere le righe.','Opera → Ingombro','Dimensione rilevata.',
     'testo','numero intero','data di calendario','elenco ufficiale','Il titolo','Possibili dati personali.',
-    'Mantieni riservata','Rendi pubblica','Non ho trovato','La ricerca non ha potuto']) assert.ok(text.includes(s),s);
+    'Mantieni riservata','Apri alle persone autorizzate','Non ho trovato','La ricerca non ha potuto']) assert.ok(text.includes(s),s);
   assert.doesNotMatch(text,/sha256:|urn:|PROPERTY_LABEL|TYPE_COMPATIBLE|INTEGER_V1|DATE_ISO_V1/);
   choose(ui,'meaning-1-0');
   assert.ok(meaningNode(ui,'public-1').disabled);
@@ -1061,13 +1061,16 @@ test('meanings report every conflicting column and allow per-column feedback bef
   choose(ui,flag.id);
   const comment=ui.nodes.find(n=>n.tag==='textarea' && !n.hidden);
   const notice=ui.nodes.find(n=>n.id && n.id===comment['aria-describedby']);
-  assert.equal(notice?.textContent,'Il chatbot leggerà questa nota. Non scrivere nomi di persone o valori del file.');
+  assert.match(notice?.textContent,/La nota resta in ouf se non scegli di inviarla/);
+  const share=ui.nodes.find(n=>n['aria-label']?.startsWith('Invia la nota all’agente') && n['aria-label'].includes('Fioritura'));
+  assert.equal(share.checked,false);
+  share.checked=true;
   assert.ok(!notice.hidden);
   comment.value='Indica il periodo della fioritura.';
   assert.equal(ui.fields.changes.disabled,false);
   await ui.fields.changes.onclick();
   assert.equal(posts(ui).at(-1).path,'api/'+firstId+'/changes');
-  assert.deepEqual(JSON.parse(posts(ui).at(-1).options.body).reviewFeedback,[{section:'FIELD',target:'Fioritura',comment:comment.value}]);
+  assert.deepEqual(JSON.parse(posts(ui).at(-1).options.body).reviewFeedback,[{section:'FIELD',target:'Fioritura',agentNote:comment.value}]);
 });
 test('meanings stale selection rebases only matching options, preserves concurrent work and flags',async()=>{
   let reads=0;

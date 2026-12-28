@@ -1,0 +1,19 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "lockVersion" : 1,
+  "next" : {
+    "action" : "DONE",
+    "contract" : "ouf.next-step.v1",
+    "outcome" : "SUCCEEDED",
+    "reasonCode" : "ROW_MODEL_RECORDED",
+    "userMessage" : "Operazione conclusa. I dettagli sono disponibili in ouf."
+  },
+  "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "profileHash" : "sha256:67f4967c9761665efc26fbcbc333cfbf928c3c7e2518f046a0b3d737fc9216b6",
+  "reasonCode" : "CSV_REQUIREMENTS_COMPILED",
+  "revision" : 0,
+  "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "state" : "PINNED",
+  "version" : 1,
+  "workflowState" : "DRAFT"
+}

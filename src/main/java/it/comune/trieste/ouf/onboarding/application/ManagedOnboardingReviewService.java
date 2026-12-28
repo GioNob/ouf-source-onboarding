@@ -839,7 +839,8 @@ public class ManagedOnboardingReviewService {
             "humanActivationAllowed",false,"requiresAuthenticatedHumanResume",false,"installState",state));
       });
     var fields=ManagedMcpObservation.version(result,SourceRevisionService.revisionEligible(db,current));
-    String validator=hashes.of(Arrays.asList(fields,notes,latestRefusal));
+    // Never make an observation validator a digest of a private THS comment.
+    String validator=hashes.of(List.of(CodelistChatProjection.workflow(fields),notes!=null,latestRefusal));
     fields.put("observationVersion",validator);
     return new Observation(fields,notes,latestRefusal,validator);
   }
@@ -1322,7 +1323,18 @@ public class ManagedOnboardingReviewService {
     return receipt(current,review);
   }
 
-  public record Feedback(String section,String target,String comment){}
+  public record Feedback(String section,String target,String comment,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      String agentNote) {
+    public Feedback(String section,String target,String comment) { this(section,target,comment,null); }
+
+    boolean validNote() {
+      if (agentNote!=null && (comment!=null || agentNote.isBlank())) return false;
+      String text=agentNote!=null?agentNote:comment;
+      return text==null || text.length()<=500
+          && text.chars().noneMatch(c->Character.isISOControl(c) && c!='\n' && c!='\r' && c!='\t');
+    }
+  }
   public record Decision(String configurationHash,long expectedVersion,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
       List<Feedback> reviewFeedback,
@@ -1369,8 +1381,7 @@ public class ManagedOnboardingReviewService {
     for(var note:feedback){
       if(note==null||note.section()==null||!Set.of("FIELD","IDENTITY","SEMANTIC","LIMITS").contains(note.section())
           ||note.target()==null||!ManagedReviewSnapshot.child(snapshot,note.section()).containsKey(note.target())
-          ||!seen.add(List.of(note.section(),note.target()))||note.comment()!=null&&(note.comment().length()>500
-          ||note.comment().chars().anyMatch(c->Character.isISOControl(c)&&c!='\n'&&c!='\r'&&c!='\t')))
+          ||!seen.add(List.of(note.section(),note.target()))||note.agentNote()!=null||!note.validNote())
         throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_FEEDBACK_INVALID");
     }
     String value=onboarding.write(feedback);

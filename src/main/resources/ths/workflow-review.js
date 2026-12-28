@@ -1550,7 +1550,7 @@
     }
     if (previous) {
       element('h3','Cosa cambia rispetto alla revisione precedente?',article);
-      for (const note of card.previousFeedback || []) element('p',(note.section==='FIELD'?note.target:'Osservazione')+' · '+(note.comment || 'Da verificare'),article);
+      for (const note of card.previousFeedback || []) element('p',(note.section==='FIELD'?note.target:'Osservazione')+' · '+(note.agentNote || note.comment || 'Da verificare'),article);
       const changes=scrollTable('Confronto con la revisione precedente',
         ['Voce','Prima','Adesso','Perché è cambiata','Altre voci ricontrollate'],article,'csv-changes');
       function compare(name,a,b,explain) {
@@ -2507,7 +2507,19 @@
       const comment = element('textarea','',parent); comment.maxLength = 500; comment.rows = 2;
       comment.placeholder = 'Commento facoltativo (500 caratteri)';
       comment.setAttribute('aria-label','Commento per ' + name);
-      const notice=element('small','La nota resta in ouf. Il chatbot riceve solo la richiesta di modifica.',parent);
+      let share;
+      if (card.csvPractice) {
+        const label=element('label','',parent);
+        share=document.createElement('input');
+        share.type='checkbox';
+        share.checked=false;
+        share.setAttribute('aria-label','Invia la nota all’agente · '+name);
+        label.append(share);
+        element('span','Invia la nota all’agente',label);
+      }
+      const notice=element('small',share
+        ? 'La nota resta in ouf se non scegli di inviarla. Non inviare nomi di persone o valori del file.'
+        : 'La nota resta in ouf. Il chatbot riceve solo la richiesta di modifica.',parent);
       notice.id='chat-notice-'+(++noticeSequence);
       comment.setAttribute('aria-describedby',notice.id);
       comment.hidden = true;
@@ -2516,8 +2528,8 @@
         comment.id='comment-'+flags.length;
         if (alternative) comment.placeholder='Descrivi il significato senza riportare dati del file.';
       }
-      box.onchange = () => { comment.hidden = !box.checked; controls(); };
-      flags.push({section,target,box,comment});
+      box.onchange = () => { comment.hidden = !box.checked; if (share && !box.checked) share.checked=false; controls(); };
+      flags.push({section,target,box,comment,share});
     }
     const heading = editable && card.termVerification === 'COMPLETE' ? 'Stai approvando l’attivazione della fonte' : 'Richiesta di attivazione della fonte';
     element('h2', heading + ' «' + snap.sourceName + '» (' + card.source_id + ') del proprietario ' + snap.owner,article);
@@ -3367,7 +3379,7 @@
     }
     mountReview(id, { card, consent, replacement, csrfHeader: response.csrfHeader, csrfToken: response.csrfToken, checkbox, article, reason, intent, flags });
     checkbox.onchange = controls;
-    const fields = [intent, ...flags.flatMap(flag => [flag.box,flag.comment])];
+    const fields = [intent, ...flags.flatMap(flag => [flag.box,flag.comment,flag.share].filter(Boolean))];
     if (consent) fields.push(consent);
     if (replacement) {
       replacement.onchange = controls;
@@ -3582,7 +3594,10 @@
     const items = selected(); if (busy || !items.length) return;
     if (action === 'resume' ? !items.every(canResume) : action === 'budget' ? !items.every(canBudget) : action === 'complete' ? !items.every(canComplete) : !items.every(canApprove)) return;
     const feedback = items.flatMap(item => item.flags.filter(flag => flag.box.checked)
-      .map(flag => ({section:flag.section,target:flag.target,comment:flag.comment.value.trim()})));
+      .map(flag => {
+        const text=flag.comment.value.trim();
+        return {section:flag.section,target:flag.target,...(flag.share?.checked && text ? {agentNote:text} : {comment:text})};
+      }));
     if (['approve','reject'].includes(action) && feedback.length && !personal) return;
     if (action === 'approve' && items.some(item => item.termsNeedRefresh || item.replacement?.checked===false || approvalBlocked(item.card) || item.article?.matchesAccess?.()===false)) return;
     if (action === 'changes' && (!feedback.length || feedback.length > 128 || new Blob([JSON.stringify(feedback)]).size > 48*1024)) {

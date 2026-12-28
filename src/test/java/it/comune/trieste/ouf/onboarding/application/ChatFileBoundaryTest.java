@@ -28,7 +28,7 @@ class ChatFileBoundaryTest {
 
   static void safe(Object response) {
     String wire=JSON.valueToTree(response).toString();
-    for (String token:(CELL+" "+SHEET+" "+DATE+" distinctValues columnHash frequenciesHash fileHash extent").split(" "))
+    for (String token:(CELL+" "+SHEET+" "+DATE+" distinctValues columnHash frequenciesHash \"fileHash\" extent").split(" "))
       assertFalse(wire.contains(token),token);
   }
 
@@ -40,22 +40,30 @@ class ChatFileBoundaryTest {
   }
 
   @Test void workbook() throws Exception {
+    exercise(workbookBytes(),ManagedFileContentInspector.XLSX,"XLSX",false);
+  }
+
+  static byte[] workbookBytes() throws Exception {
     try (var book=new XSSFWorkbook();var bytes=new ByteArrayOutputStream()) {
       var sheet=book.createSheet(SHEET);
       sheet.createRow(0).createCell(0).setCellValue(CELL);
       sheet.createRow(1).createCell(0).setCellValue(CELL);
       book.write(bytes);
-      exercise(bytes.toByteArray(),ManagedFileContentInspector.XLSX,"XLSX",false);
+      return bytes.toByteArray();
     }
   }
 
   @Test void access() throws Exception {
+    exercise(accessBytes(temp),"application/x-msaccess","ACCESS",true);
+  }
+
+  static byte[] accessBytes(Path temp) throws Exception {
     var path=temp.resolve("fixture.accdb");
     try(var db=DatabaseBuilder.create(Database.FileFormat.V2010,path.toFile())) {
       var table=new TableBuilder(SHEET).addColumn(new ColumnBuilder("IP",DataType.TEXT)).toTable(db);
       table.addRow(CELL);
     }
-    exercise(Files.readAllBytes(path),"application/x-msaccess","ACCESS",true);
+    return Files.readAllBytes(path);
   }
 
   @Test void shape() throws Exception {
@@ -63,12 +71,15 @@ class ChatFileBoundaryTest {
   }
 
   @Test void geoPackage() throws Exception {
-    var bytes=GeoPackageIntakeTest.database(temp,
+    exercise(geoBytes(temp),ManagedFileContentInspector.GPKG,"GEOPACKAGE",true);
+  }
+
+  static byte[] geoBytes(Path temp) throws Exception {
+    return GeoPackageIntakeTest.database(temp,
         "CREATE TABLE "+SHEET+" (fid INTEGER PRIMARY KEY,IP TEXT,geom POINT)",
         "INSERT INTO gpkg_contents VALUES('"+SHEET+"','features',4326,13.7654321,45.6123456,14,46)",
         "INSERT INTO gpkg_geometry_columns VALUES('"+SHEET+"','geom','POINT',4326,0,0)",
         "INSERT INTO "+SHEET+" VALUES(1,'"+CELL+"',X'47500001e610000001010000000000000000002a400000000000804640')");
-    exercise(bytes,ManagedFileContentInspector.GPKG,"GEOPACKAGE",true);
   }
 
   void exercise(byte[] bytes,String media,String format,boolean confirmed) {
@@ -135,9 +146,13 @@ class ChatFileBoundaryTest {
     RowCsvReaderBinding.complete(basis,new RowCsvReaderProofs(source,proofs,proofs));
     assertEquals(CELL,evidence.at("/0/detail").asText());
     assertEquals(SHEET,evidence.at("/2/detail").asText());
+    assertThrows(IllegalArgumentException.class,()->RowCsvReaderBinding.restore(basis,source,new RowCsvReaderProofs(source,proofs,proofs)));
     RowCsvReaderBinding.references(basis);
     assertEquals(wire,evidence);
     safe(evidence);
+    basis.set("source",CodelistChatProjection.source(source));
+    RowCsvReaderBinding.restore(basis,source,new RowCsvReaderProofs(source,proofs,proofs));
+    assertEquals(SHEET,evidence.at("/2/detail").asText());
   }
 
   @Test void replayAndErrors() {

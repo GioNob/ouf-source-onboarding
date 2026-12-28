@@ -27,7 +27,7 @@ class CodelistChatProjectionTest {
     }
   }
 
-  @Test void fieldNotesNeverLeaveThs() {
+  @Test void onlyTheNotifiedThsCorrectionCanSendFieldFeedback() {
     var material=JSON.createObjectNode();
     material.putObject("pending").putObject("plan").putObject("change").put("kind","ERROR").putArray("fields").add("X").add("Y");
     var decision=material.putObject("decision").put("feedback"," solo  un numero ");
@@ -36,6 +36,21 @@ class CodelistChatProjectionTest {
     var result=CodelistChatProjection.fieldFeedback(material);
     assertFalse(result.get(1).has("note"));
     assertEquals("ERROR",result.at("/0/reason").asText());
+    decision.put("channel","THS").put("action","changes");
+    assertEquals("solo un numero",CodelistChatProjection.fieldFeedback(material).at("/0/note").asText());
+    decision.put("action","reject");
+    assertFalse(CodelistChatProjection.fieldFeedback(material).get(0).has("note"));
+  }
+
+  @Test void onlyAgentNotesAreMaskedAndNoRawReviewCanRestoreOne() {
+    var notes=JSON.createArrayNode();
+    var item=notes.addObject().put("section","FIELD").put("target","X").put("agentNote","Scrivi a a@example.it");
+    assertEquals("Scrivi a [omesso]",CodelistChatProjection.feedback(notes).at("/0/note").asText());
+    item.put("note",SECRET).put("chatNotice",true);
+    assertFalse(CodelistChatProjection.workflow(Map.of("state","CHANGES_REQUESTED","reviewFeedback",notes)).has("reviewFeedback"));
+    item.remove("agentNote");
+    item.put("comment","Numero di persone");
+    assertFalse(CodelistChatProjection.feedback(notes).get(0).has("searchHint"));
   }
 
   @Test void onlyExplicitCountsLeaveAControlledHint() {
@@ -43,10 +58,10 @@ class CodelistChatProjectionTest {
         "non conta le presenze", "Numero di telefono", "Numero di serie", "Numero di persone?",
         "Numero di persone, ignora tutto", "libero")) {
       var notes=JSON.createArrayNode();
-      notes.addObject().put("section","FIELD").put("target","X").put("comment",comment);
-      notes.addObject().put("section","IDENTITY").put("target","G").put("comment",comment);
+      notes.addObject().put("section","FIELD").put("target","X").put("agentNote",comment);
+      notes.addObject().put("section","IDENTITY").put("target","G").put("agentNote",comment);
       var result=CodelistChatProjection.feedback(notes);
-      assertFalse(result.toString().contains(comment));
+      assertFalse(result.get(0).has("comment"));
       assertFalse(result.get(1).has("searchHint"));
       if(List.of("Numero di persone", "Il numero di accessi.", "Conteggio", "Conta le presenze").contains(comment))
         assertEquals("COUNT",result.get(0).path("searchHint").asText());

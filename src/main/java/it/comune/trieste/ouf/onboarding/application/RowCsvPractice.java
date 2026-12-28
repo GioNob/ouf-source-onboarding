@@ -568,8 +568,12 @@ public class RowCsvPractice {
 
   // The exchange closes this answer to one next step. The first read tells about an earlier publication.
   private static Map<String,Object> opened(Head h) {
-    return Map.of("sourceId",h.sourceId(),"onboardingVersionId",h.id(),"version",1,"state","DRAFT",
-        "profileHash",hash(h.source()),"next",RowSchema.next(SourceApiConversation.done("ROW_DRAFT_OPEN","Pratica aperta. Avvia la verifica della tabella.","SUCCEEDED")));
+    return opened(h.id(),h.source());
+  }
+
+  static Map<String,Object> opened(UUID id,JsonNode source) {
+    return Map.of("sourceId",source.required("sourceId").asText(),"onboardingVersionId",id,"version",1,"state","DRAFT",
+        "profileHash",hash(CodelistChatProjection.source(source)),"next",RowSchema.next(SourceApiConversation.done("ROW_DRAFT_OPEN","Pratica aperta. Avvia la verifica della tabella.","SUCCEEDED")));
   }
 
   private Head replay(PrincipalContext p,UUID key,String digest) {
@@ -869,7 +873,7 @@ public class RowCsvPractice {
 
   private ObjectNode projectPin(Head h,boolean compact,Set<UUID> analyses) {
     var pin=technicalPin(h.pin(),h.eligible());
-    if (compact) return CodelistChatProjection.pin(pin);
+    if (compact) return CodelistChatProjection.csvPin(pin,h.source(),h.proofs());
     if (codes(h) && pin.has("extensions")) CodelistCheckpoint.attestations(db,pin,analyses);
     if (h.proofs()==null) return pin;
     pin.set("readerProofs",h.proofs().transport());
@@ -878,15 +882,7 @@ public class RowCsvPractice {
 
   public ObjectNode source(PrincipalContext actor,Supplier<PrincipalContext> owner,UUID profile,int version) {
     if (mcp.isBlank() || !mcp.equals(actor.servicePrincipalId())) throw new SecurityException();
-    return frozen(actor,owner,profile,version,null,false,h->{
-      if (!files.confirmed(h.asset(),h.source().at("/projection/header"))) throw new SecurityException();
-      var source=(ObjectNode)CodelistChatProjection.source(h.source());
-      if (h.proofs()==null) return source;
-      var envelope=JSON.createObjectNode().put("contract",h.proofs().contract().id());
-      envelope.set("readerProofs",CodelistChatProjection.readers(h.proofs().transport()));
-      envelope.set("source",source);
-      return envelope;
-    });
+    return frozen(actor,owner,profile,version,null,false,h->CodelistChatProjection.csvSource(h.source(),h.proofs()));
   }
 
   private ObjectNode frozen(PrincipalContext actor,Supplier<PrincipalContext> owner,UUID profile,int version,
@@ -901,6 +897,8 @@ public class RowCsvPractice {
       require(context!=null,RowCsvReaderProofs.BINDING);
       RowCsvReaderBinding.check(context,h.id(),h.batch(),h.analysis(),h.readerRevision());
     } else require(context==null,"ROW_ARGUMENTS");
+    if (Objects.equals(mcp,actor.servicePrincipalId()) && !files.confirmed(h.asset(),h.source().at("/projection/header")))
+      throw new SecurityException();
     live(h);
     return tx.execute(status->{
       var current=lock(h);
@@ -986,30 +984,36 @@ public class RowCsvPractice {
       var current=withdrawn?h:lock(h);
       readAuthority(actor,current);
       if (current.phase()==Phase.STALE || current.phase()==Phase.REJECTED) throw stale();
-      var out=JSON.createObjectNode().put("analysisId",current.batch()).put("practiceRef",current.id().toString())
-          .put("version",current.version());
-      out.set("next",RowSchema.next(JSON.valueToTree(SourceApiConversation.done("ROW_MODEL_RECORDED","Verifica della tabella.","SUCCEEDED"))));
-      if (current.phase()==Phase.VERIFYING) return out.put("state","VERIFYING");
+      var out=rowStatus(current.batch(),current.id(),current.version());
+      if (current.phase()==Phase.VERIFYING) return out;
       if (current.receipt()==null || !current.pin().get("catalog").equals(current.model().get("catalog"))
           || !current.source().equals(current.model().get("source")) || !RowDraft.basis(current.model()).equals(current.basis()))
         throw stale();
-      out.put("state",current.model().at("/result/status").asText()).put("evidenceVerified",true)
-          .put("verifiedReceiptRef",current.receipt().toString());
-      boolean controlled=CodelistPractice.present(current.model());
-      if (controlled && codes(current)) {
-        out.put("revision",current.revision()).put("basisHash",proposalHash(current));
-        out.set("codelistSummaries",CodelistChatProjection.vocabularies(codelists(current),current.model()));
-      } else {
-        out.set("model",CodelistChatProjection.model(current.model()));
-        if (controlled) out.set("codelists",CodelistChatProjection.vocabularies(codelists(current),current.model()));
-      }
-      out.set("verifiedCatalog",CodelistChatProjection.pin(current.pin()).get("catalog"));
+      verifiedRow(out,current.model(),proposalHash(current),current.receipt(),
+          CodelistPractice.present(current.model())?codelists(current):null);
       if (publishedData && visible(current)!=null) {
         out.put("publishedDataUrl",publishedDataUrl(current));
-        visibility(current).forEach((key,value)->out.set(key,JSON.valueToTree(value)));
+        CodelistChatProjection.workflow(visibility(current)).properties().forEach(e->out.set(e.getKey(),e.getValue()));
       }
       return out;
     });
+  }
+
+  static ObjectNode rowStatus(String batch,UUID practice,int version) {
+    var out=JSON.createObjectNode().put("analysisId",batch).put("practiceRef",practice.toString())
+        .put("version",version).put("state","VERIFYING");
+    out.set("next",RowSchema.next(JSON.valueToTree(SourceApiConversation.done("ROW_MODEL_RECORDED","Verifica della tabella.","SUCCEEDED"))));
+    return out;
+  }
+
+  static void verifiedRow(ObjectNode out,JsonNode model,String proposalHash,UUID receipt,JsonNode summaries) {
+    out.put("state",model.at("/result/status").asText()).put("evidenceVerified",true)
+        .put("verifiedReceiptRef",receipt.toString());
+    if (summaries!=null) {
+      out.put("revision",model.required("revision").intValue()).put("basisHash",proposalHash);
+      out.set("codelistSummaries",CodelistChatProjection.vocabularies(summaries,model));
+    } else out.set("model",CodelistChatProjection.csvModel(model,proposalHash));
+    out.set("verifiedCatalog",CodelistChatProjection.catalog(model));
   }
 
   private String publishedDataUrl(Head h) {
@@ -1171,7 +1175,7 @@ public class RowCsvPractice {
           """).param("t",actor.tenantId()).param("i",actor.issuer()).param("s",actor.subjectId())
           .param("key",intent.command()).query(Boolean.class).single();
       if (known) throw new SecurityException();
-      return JSON.createObjectNode().put("requestHash",intent.digest()).put("status","UNKNOWN");
+      return reconciliation(intent.digest());
     }
     var h=head(actor.tenantId(),id,false);
     readAuthority(actor,h);
@@ -1180,7 +1184,7 @@ public class RowCsvPractice {
     return tx.execute(status->{
       var current=lock(h);
       readAuthority(actor,current);
-      var out=JSON.createObjectNode().put("requestHash",intent.digest());
+      var out=reconciliation(intent.digest());
       record Revision(UUID practice,int number,int pin,int version,String hash) {}
       var revision=db.sql("""
           select practice_id,revision,pin_version,expected_version,request_hash from ouf_onboarding.csv_revision
@@ -1188,19 +1192,25 @@ public class RowCsvPractice {
           """).param("t",h.tenant()).param("i",h.issuer()).param("s",h.subject()).param("key",intent.command())
           .query((r,i)->new Revision(r.getObject(1,UUID.class),r.getInt(2),r.getInt(3),r.getInt(4),r.getString(5)))
           .optional().orElse(null);
-      if (revision==null) return out.put("status","UNKNOWN");
+      if (revision==null) return out;
       if (!id.equals(revision.practice()) || !intent.digest().equals(revision.hash()))
         throw SourceApiConversation.conflict("IDEMPOTENCY_KEY_REUSE");
       // An automatic check of the same proposal opens a later revision with the same origin. The command stays the caller's.
       boolean continued=current.continues(revision.number());
       if (current.phase()==Phase.REJECTED
           || !continued && (current.pinVersion()!=revision.pin() || current.revision()!=revision.number())) throw stale();
-      if (continued) return out.put("status","SUCCEEDED").put("practiceRef",id.toString())
-          .put("version",revision.version()).put("state","VERIFYING");
-      return out.put("status","SUCCEEDED").put("practiceRef",id.toString())
-          .put("version",revision.version()+(current.receipt()==null?0:1))
-          .put("state",current.receipt()==null?"VERIFYING":current.model().at("/result/status").asText());
+      boolean pending=continued || current.receipt()==null;
+      return reconciled(out,id,revision.version()+(pending?0:1),
+          pending?"VERIFYING":current.model().at("/result/status").asText());
     });
+  }
+
+  static ObjectNode reconciliation(String digest) {
+    return JSON.createObjectNode().put("requestHash",digest).put("status","UNKNOWN");
+  }
+
+  static ObjectNode reconciled(ObjectNode out,UUID id,int version,String state) {
+    return out.put("status","SUCCEEDED").put("practiceRef",id.toString()).put("version",version).put("state",state);
   }
 
   // Only failures before saveRevision can invite a corrected proposal.
@@ -1257,13 +1267,10 @@ public class RowCsvPractice {
     if (h.meaning()!=null && !args.has("meaningOffers")) throw invalidOffers();
     if (!files.confirmed(h.asset(),h.source().at("/projection/header"))) throw new SecurityException();
     var offerPlan=offers(h,proposed,args.get("meaningOffers"));
-    if (CodelistChatProjection.source(h.source()).equals(proposed.get("source"))) {
-      proposed.set("source",h.source());
-      RowCsvReaderBinding.complete(proposed,h.proofs());
-    }
+    RowCsvReaderBinding.restore(proposed,h.source(),h.proofs());
     if (h.selection()==null) require(!CodelistPractice.present(proposed),"CODELIST_PIN");
     if (h.meaning()!=null) CodelistPractice.previousHash(proposed,prior,hash(h.meaning().basis()));
-    else if (prior!=null) CodelistPractice.previousBasis(proposed,prior,proposalHash(h));
+    else if (prior!=null) CodelistPractice.previousHash(proposed,prior,proposalHash(h));
     if (rowNumbersEnabled(h)) try { RowCsvNumbers.check(proposed); }
     catch (IllegalArgumentException invalid) { throw new InvalidPlan(invalid.getMessage()); }
     var receipts=JSON.createArrayNode();
@@ -1395,7 +1402,7 @@ public class RowCsvPractice {
             .param("p",h.id()).param("v",version).update();
       }
       saveRevision(h,key,digest,basis,evidence,warnings,version,h.readerRevision(),
-          codes(h) && !withdraw?hash(args.required("basis")):null,withdraw?null:saved,offerPlan);
+          hash(args.required("basis")),withdraw?null:saved,offerPlan);
       if (!choices.equals(h.choices())) saveChoices(h,null,key,digest,choices);
       if (!receipts.isEmpty()) CodelistReview.saveCsv(db,basis,receipts,h.version()+1,h.pin());
       advance(current.id(),current,Phase.VERIFYING,null,withdraw);
@@ -2184,12 +2191,15 @@ public class RowCsvPractice {
   private Map<String,Object> recorded(Head h) {
     int version=db.sql("select expected_version from ouf_onboarding.csv_revision where practice_id=:p and revision=:r")
         .param("p",h.id()).param("r",h.meaning()==null?h.revision():h.meaning().origin()).query(Integer.class).single();
-    return Map.of("practiceRef",h.id(),"version",version,"state",Phase.VERIFYING.name(),
-        "next",RowSchema.next(SourceApiConversation.done("ROW_MODEL_RECORDED","Rileggi lo stato della pratica.","SUCCEEDED")));
+    return commandResult(h.id(),version,Phase.VERIFYING.name());
   }
 
   private Map<String,Object> result(Head h) {
-    return Map.of("practiceRef",h.id(),"version",h.version(),"state",h.receipt()==null?h.phase().name():h.model().at("/result/status").asText(),
+    return commandResult(h.id(),h.version(),h.receipt()==null?h.phase().name():h.model().at("/result/status").asText());
+  }
+
+  static Map<String,Object> commandResult(UUID practice,int version,String state) {
+    return Map.of("practiceRef",practice,"version",version,"state",state,
         "next",RowSchema.next(SourceApiConversation.done("ROW_MODEL_RECORDED","Rileggi lo stato della pratica.","SUCCEEDED")));
   }
 
@@ -2616,19 +2626,22 @@ public class RowCsvPractice {
     return state.observe(out);
   }
 
+  static void describeVersion(Map<String,Object> out,UUID id,JsonNode source,String phase,int version,int revision) {
+    out.put("onboardingVersionId",id);
+    out.put("sourceId",source.required("sourceId").asText());
+    out.put("state",RowCsvExecution.publicState(phase));
+    out.put("lockVersion",version);
+    out.put("version",version);
+    out.put("revision",revision);
+    out.put("profileHash",hash(CodelistChatProjection.source(source)));
+  }
+
   private CsvPracticeState describe(Head h,Map<String,Object> out) {
-    out.put("onboardingVersionId",h.id());
-    out.put("sourceId",h.sourceId());
-    out.put("state",h.pin()==null?"HELD":RowCsvExecution.publicState(h.phase().name()));
-    out.put("lockVersion",h.version());
-    out.put("version",h.version());
-    out.put("revision",h.revision());
-    out.put("profileHash",hash(h.source()));
+    describeVersion(out,h.id(),h.source(),h.pin()==null?"HELD":h.phase().name(),h.version(),h.revision());
     if (h.meaning()!=null) out.put("basisHash",hash(h.meaning().basis()));
     else {
-      boolean proposal=codes(h) && CodelistPractice.present(h.basis());
-      if (h.basis()!=null) out.put("basisHash",proposal?proposalHash(h):hash(h.basis()));
-      if (h.warnings()!=null) accessRevision(h.id(),h.revision(),proposal).ifPresent(value->out.put("accessRevision",value));
+      if (h.basis()!=null) out.put("basisHash",proposalHash(h));
+      if (h.warnings()!=null) accessRevision(h.id(),h.revision(),true).ifPresent(value->out.put("accessRevision",value));
     }
     if (h.withdrawn()) {
       // The mandate is not asked here: nothing of the analysis is told.
@@ -2771,7 +2784,7 @@ public class RowCsvPractice {
     return state;
   }
 
-  private static Map<String,Object> recorded() {
+  static Map<String,Object> recorded() {
     return SourceApiConversation.done("ROW_MODEL_RECORDED","Stato della pratica aggiornato.","SUCCEEDED");
   }
 
@@ -2967,7 +2980,7 @@ public class RowCsvPractice {
 
   private String proposalHash(Head h) {
     return db.sql("select proposal_hash from ouf_onboarding.csv_revision where practice_id=:p and revision=:r and proposal_hash is not null")
-        .param("p",h.id()).param("r",h.revision()).query(String.class).optional().orElseGet(()->hash(h.basis()));
+        .param("p",h.id()).param("r",h.revision()).query(String.class).optional().orElseThrow(RowModelArchive::stale);
   }
 
   private void saveRevision(Head h,UUID key,String digest,ObjectNode basis,String evidence,ObjectNode warnings,int pinVersion,Integer readerRevision,String proposalHash,JsonNode proposals,CsvMeaningHistory.Plan meaning) {
@@ -3365,7 +3378,7 @@ public class RowCsvPractice {
           RowCsvAccess.useCatalog(next,release.catalog());
         }
         saveRevision(h,cmd.key(),digest,next,h.digest(),h.warnings(),pinVersion,h.readerRevision(),
-            refreshed.isEmpty()?null:accessProposalHash(id,origin,cmd,next),saved,null);
+            accessProposalHash(id,origin,cmd,next),saved,null);
         if (!refreshed.isEmpty()) CodelistReview.saveCsv(db,next,refreshed,h.version()+1,h.pin());
       }
       if (db.sql("""
@@ -3890,7 +3903,7 @@ public class RowCsvPractice {
         throw new DomainFailure(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,"CSV_REPLACEMENT_CONFIRMATION",
             "Stai sostituendo un elenco con un altro completamente diverso? Confermalo prima di approvare.");
     }
-    String notes=changes?notes(h,decision.reviewFeedback()):null;
+    String notes=changes?notes(h.model(),decision.reviewFeedback()):null;
     long epoch=confirm?catalogEpoch(h.tenant(),false):0;
     if (confirm && !reviewBindingsMatch(h,catalog(h))) throw staleCard();
     var decisionId=UUID.randomUUID();
@@ -3937,10 +3950,10 @@ public class RowCsvPractice {
     });
   }
 
-  private static String notes(Head h,List<Feedback> feedback) {
+  static String notes(JsonNode model,List<Feedback> feedback) {
     require(feedback!=null && !feedback.isEmpty() && feedback.size()<=128,"ONB_REVIEW_FEEDBACK_INVALID");
-    var fields=RowModel.index(h.model().at("/plan/leaves"),"field");
-    var groups=RowModel.index(h.model().at("/plan/groups"),"id");
+    var fields=RowModel.index(model.at("/plan/leaves"),"field");
+    var groups=RowModel.index(model.at("/plan/groups"),"id");
     var seen=new HashSet<List<String>>();
     for (var note:feedback) {
       require(note!=null && note.target()!=null && note.section()!=null &&
@@ -3949,13 +3962,11 @@ public class RowCsvPractice {
             case "IDENTITY" -> groups.containsKey(note.target());
             case "SEMANTIC" -> "grain".equals(note.target());
             default -> false;
-          } && seen.add(List.of(note.section(),note.target())) && (note.comment()==null || note.comment().length()<=500
-          && note.comment().chars().noneMatch(c->Character.isISOControl(c) && c!='\n' && c!='\r' && c!='\t')),
+          } && seen.add(List.of(note.section(),note.target())) && note.validNote(),
           "ONB_REVIEW_FEEDBACK_INVALID");
     }
     JsonNode entries=JSON.valueToTree(feedback);
     require(canonical(entries).getBytes(StandardCharsets.UTF_8).length<=48*1024,"ONB_REVIEW_FEEDBACK_TOO_LARGE");
-    for (var entry:entries) ((ObjectNode)entry).put("chatNotice",true);
     return canonical(entries);
   }
 }
